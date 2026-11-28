@@ -19,6 +19,7 @@
 struct llama_model;
 class llama_batch_allocr;
 class llama_moe_cache;
+struct llama_expert_prefetch; // Lamplight 0019
 
 class llama_io_read_i;
 class llama_io_write_i;
@@ -442,6 +443,10 @@ private:
     };
 
     copy_experts_info copy_experts;
+
+    // Lamplight 0019: the next layer's experts copied to the card while this layer works (LLAMA_PREFETCH_EXPERTS=1)
+    std::unique_ptr<llama_expert_prefetch> expert_prefetch;
+    bool expert_prefetch_tried = false;
 
     // graph reallocations during inference where the backend assignments did not change, split by whether the
     // graph size is the same as the previously scheduled one (unexpected) or different
