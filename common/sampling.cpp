@@ -730,6 +730,86 @@ static float prob_of(const llama_token_data * data, size_t n, llama_token id) {
     return 0.0f;
 }
 
+// Lamplight 0120: mode-biased accept (mb-MTP), after llamAmpere (github.com/JakeATX/llamAmpere, MIT,
+// common_sampler_verify_pq_impl): a draft token the exact rule rejects is kept anyway when the target rates it at
+// least as likely as the replacement drawn for it, never for an end-of-generation token on either side and never while
+// a grammar shapes the output. Off unless LLAMA_SPEC_MB=1. LLAMA_SPEC_MB_KL=N audits the first N drafted positions of
+// each process: KL(p || the mb law) per position, the drift meter. The audit draws no random numbers.
+bool common_sampler_mb_enabled() {
+    static const bool on = [] {
+        const char * e = getenv("LLAMA_SPEC_MB");
+        return e != nullptr && atoi(e) == 1;
+    }();
+    return on;
+}
+
+static thread_local common_sampler_mb_stats mb_stats_cur;
+
+common_sampler_mb_stats common_sampler_mb_take() {
+    const common_sampler_mb_stats out = mb_stats_cur;
+    mb_stats_cur = {};
+    return out;
+}
+
+static int32_t mb_kl_left() {
+    static int32_t left = [] {
+        const char * e = getenv("LLAMA_SPEC_MB_KL");
+        return e ? std::max(0, std::min(1000000, atoi(e))) : 0;
+    }();
+    return left > 0 ? left-- : 0;
+}
+
+// the law mb draws from at one drafted position (llamAmpere's common_sampler_pq_mode_distribution, kappa = alpha = 1):
+// exact emits p; mb moves each rejected-draft/replacement pair's joint mass excess[d] * residual[y] / total from y to d
+// when p(d) >= p(y). Adds KL(p || law) to the stats. Skipped on candidate lists over 4096 (it is quadratic).
+static void mb_audit(const std::vector<float> & p, const std::vector<float> & q, const std::vector<bool> & ends) {
+    const size_t n = p.size();
+    if (n == 0 || n > 4096) {
+        return;
+    }
+    std::vector<double> law(n), residual(n), excess(n);
+    double total = 0.0;
+    for (size_t k = 0; k < n; ++k) {
+        law[k]      = p[k];
+        residual[k] = std::max(0.0, (double) p[k] - q[k]);
+        excess[k]   = std::max(0.0, (double) q[k] - p[k]);
+        total      += residual[k];
+    }
+    if (total > 0.0) {
+        for (size_t d = 0; d < n; ++d) {
+            if (excess[d] <= 0.0 || p[d] <= 0.0f || ends[d]) {
+                continue;
+            }
+            for (size_t y = 0; y < n; ++y) {
+                if (residual[y] <= 0.0 || p[d] < p[y] || ends[y]) {
+                    continue;
+                }
+                const double moved = excess[d]*residual[y]/total;
+                law[d] += moved;
+                law[y] -= moved;
+            }
+        }
+    }
+    double kl = 0.0;
+    bool   inf = false;
+    for (size_t k = 0; k < n; ++k) {
+        if (p[k] <= 0.0f) {
+            continue;
+        }
+        if (law[k] <= 1e-12) {
+            inf = true;
+            break;
+        }
+        kl += p[k]*std::log(p[k]/law[k]);
+    }
+    mb_stats_cur.kl_n++;
+    if (inf) {
+        mb_stats_cur.kl_inf++;
+    } else {
+        mb_stats_cur.kl_sum += std::max(0.0, kl);
+    }
+}
+
 // Accept a drafted token with probability min(1, p/q), else draw from norm(max(0, p - q)).
 // Preserves the target distribution exactly, and accepts more often than matching does when the
 // draft samples instead of taking its argmax.
@@ -746,6 +826,10 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
     std::vector<llama_token_data> residual;
 
     std::vector<llama_token_data> cand; // candidate array masked by the grammar, if there is one
+
+    // Lamplight 0120
+    const bool          mb    = common_sampler_mb_enabled();
+    const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
 
     size_t i = 0;
     for (; i < draft.size(); i++) {
@@ -792,6 +876,24 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
             }
         }
 
+        // Lamplight 0120: the drift audit, before any draw and drawing none, so it changes nothing
+        // (DSpark's q is dense, one entry per token, as below)
+        if (mb && mb_kl_left() > 0) {
+            bool qd = q.size() == (size_t) llama_vocab_n_tokens(vocab);
+            for (size_t k = 0; qd && k < q.size(); ++k) {
+                qd = q[k].id == (llama_token) k;
+            }
+            std::vector<float> pa(cur_p->size), qa(cur_p->size);
+            std::vector<bool>  ea(cur_p->size);
+            for (size_t k = 0; k < cur_p->size; ++k) {
+                const llama_token t = cur_p->data[k].id;
+                pa[k] = p_of(k);
+                qa[k] = qd && (size_t) t < q.size() ? q[t].p : prob_of(q.data(), q.size(), t);
+                ea[k] = llama_vocab_is_eog(vocab, t);
+            }
+            mb_audit(pa, qa, ea);
+        }
+
         if (q_x > 0.0f && (p_x >= q_x || uni(gsmpl->rng) < p_x / q_x)) {
             common_sampler_accept(gsmpl, draft[i], true);
             result.push_back(draft[i]);
@@ -803,27 +905,52 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
         for (size_t k = 0; dense && k < q.size(); ++k) {
             dense = q[k].id == (llama_token) k;
         }
+        // (Lamplight 0120: the logit field carries each entry's p, for the mode-biased accept below)
         residual.clear();
         float sum = 0.0f;
         for (size_t k = 0; k < cur_p->size; ++k) {
             const llama_token id = cur_p->data[k].id;
             const float r = p_of(k) - (dense && (size_t) id < q.size() ? q[id].p : prob_of(q.data(), q.size(), id));
             if (r > 0.0f) {
-                residual.push_back({ cur_p->data[k].id, 0.0f, r });
+                residual.push_back({ cur_p->data[k].id, p_of(k), r });
                 sum += r;
             }
         }
 
         llama_token id = id_tgt;
+        float p_id = -1.0f; // Lamplight 0120: the replacement's p
         if (sum > 0.0f) {
             float u = uni(gsmpl->rng) * sum;
-            id = residual.back().id;
+            id   = residual.back().id;
+            p_id = residual.back().logit;
             for (const auto & e : residual) {
                 u -= e.p;
                 if (u <= 0.0f) {
-                    id = e.id;
+                    id   = e.id;
+                    p_id = e.logit;
                     break;
                 }
+            }
+        }
+
+        // Lamplight 0120: mode-biased accept. Keep the draft token when the target rates it at least as likely as
+        // the replacement, and go on checking the next one, as an accepted token would. Never for an end token on
+        // either side, never while a grammar shapes the output (tool calls, JSON answers stay exact).
+        if (mb && id != draft[i] && p_x > 0.0f && !llama_vocab_is_eog(vocab, draft[i]) && !llama_vocab_is_eog(vocab, id) &&
+                (gsmpl->grmr == nullptr || !grammar_should_apply(gsmpl) || llama_sampler_grammar_awaiting_trigger(gsmpl->grmr))) {
+            if (p_id < 0.0f) {
+                for (size_t k = 0; k < cur_p->size; ++k) {
+                    if (cur_p->data[k].id == id) {
+                        p_id = p_of(k);
+                        break;
+                    }
+                }
+            }
+            if (p_id >= 0.0f && p_x >= p_id) {
+                mb_stats_cur.n_rescued++;
+                common_sampler_accept(gsmpl, draft[i], true);
+                result.push_back(draft[i]);
+                continue;
             }
         }
 

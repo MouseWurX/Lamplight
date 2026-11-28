@@ -430,6 +430,13 @@ struct server_slot_stats {
     uint64_t n_draft_accepted    = 0;
     uint64_t n_draft_verif_steps = 0;
 
+    // Lamplight 0120 (LLAMA_SPEC_MB=1): accepted draft tokens the exact rule would have thrown away, and the
+    // LLAMA_SPEC_MB_KL drift audit (positions, positions with a token made impossible, summed KL in nats)
+    uint64_t n_draft_rescued = 0;
+    uint64_t mb_kl_n         = 0;
+    uint64_t mb_kl_inf       = 0;
+    double   mb_kl_sum       = 0.0;
+
     // these are absolute timestamps (in us)
     // note: must be signed - they are subtracted before the later ones are set
     int64_t t_start       = 0;

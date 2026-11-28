@@ -1,4 +1,5 @@
 #include "common.h"
+#include "sampling.h" // Lamplight 0120
 #include "download.h"
 #include "log.h"
 #include "llama.h"
@@ -160,6 +161,15 @@ json server_slot_stats::to_json() const {
     if (n_draft_tokens > 0) {
         base["draft_n"]          = n_draft_tokens;
         base["draft_n_accepted"] = n_draft_accepted;
+        // Lamplight 0120: only with the mode-biased accept on
+        if (common_sampler_mb_enabled()) {
+            base["draft_n_rescued"] = n_draft_rescued;
+        }
+        if (mb_kl_n > 0) {
+            base["mb_kl_n"]   = mb_kl_n;
+            base["mb_kl_inf"] = mb_kl_inf;
+            base["mb_kl_sum"] = mb_kl_sum;
+        }
     }
 
     return base;

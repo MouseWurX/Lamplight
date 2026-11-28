@@ -86,6 +86,18 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
 std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sampler * gsmpl, struct llama_context * ctx, const std::vector<int> & idxs, const llama_tokens & draft, bool grammar_first = false);
 
 // as above, but verifies by rejection sampling; draft_q holds the draft's candidates per token
+// Lamplight 0120 (LLAMA_SPEC_MB=1, off unless set): the rejection path below also keeps a rejected draft token
+// when the target rates it at least as likely as its replacement (llamAmpere's mb-MTP). Changes words; Turbo only.
+// The counts since the last call (rescued tokens, and the LLAMA_SPEC_MB_KL drift audit), then zeroed.
+struct common_sampler_mb_stats {
+    int32_t n_rescued = 0;
+    int32_t kl_n      = 0;   // positions audited
+    int32_t kl_inf    = 0;   // of those, positions where mb makes a token p allows impossible
+    double  kl_sum    = 0.0; // sum of KL(p || mb law) over the finite ones, in nats
+};
+bool common_sampler_mb_enabled();
+common_sampler_mb_stats common_sampler_mb_take();
+
 std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct common_sampler * gsmpl, struct llama_context * ctx, const std::vector<int> & idxs, const llama_tokens & draft, const std::vector<std::vector<llama_token_data>> & draft_q, bool grammar_first = false);
 
 // assume idxs == [ 0, 1, 2, ..., draft.size() ]

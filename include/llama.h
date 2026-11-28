@@ -1623,6 +1623,10 @@ extern "C" {
                const llama_token * trigger_tokens,
                             size_t num_trigger_tokens);
 
+    /// Lamplight 0120: true while this grammar sampler constrains nothing yet (a lazy grammar still waiting for its
+    /// trigger, or an empty grammar). False for a live grammar and for any other sampler (llguidance included).
+    LLAMA_API bool llama_sampler_grammar_awaiting_trigger(const struct llama_sampler * smpl);
+
 
     /// NOTE: Avoid using on the full vocabulary as searching for repeated tokens can become slow. For example, apply top-k or top-p sampling first.
     LLAMA_API struct llama_sampler * llama_sampler_init_penalties(

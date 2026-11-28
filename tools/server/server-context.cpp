@@ -1141,6 +1141,16 @@ struct server_slot {
             SLT_INF(*this,
                     "draft acceptance = %0.5f (%5d accepted / %5d generated), mean len = %5.2f\n",
                     draft_ratio, n_draft_accepted, n_draft_total, mean_acc_len);
+            // Lamplight 0120
+            if (common_sampler_mb_enabled()) {
+                SLT_INF(*this, "mode-biased accept (LLAMA_SPEC_MB): %d of the %d accepted were kept past the exact rule\n",
+                        (int) stats.n_draft_rescued, n_draft_accepted);
+            }
+            if (stats.mb_kl_n > 0) {
+                const uint64_t fin = stats.mb_kl_n - stats.mb_kl_inf;
+                SLT_INF(*this, "mode-biased drift (LLAMA_SPEC_MB_KL): mean KL %.6f nats over %d positions, %d with a token made impossible\n",
+                        fin > 0 ? stats.mb_kl_sum / fin : 0.0, (int) stats.mb_kl_n, (int) stats.mb_kl_inf);
+            }
             SLT_TRC(*this,
                     "     acc per pos = (%s)\n", acceptance_rates_per_pos.c_str());
         }
@@ -1664,6 +1674,17 @@ private:
                 SRV_INF("drafts pause while fewer than %.0f%% of drafted words are kept (LLAMA_SPEC_GATE)\n", 100.0f*v);
             } else {
                 SRV_WRN("!!! LLAMA_SPEC_GATE=%s NOT USED: it must be between 0 and 1\n", g);
+            }
+        }
+        // Lamplight 0120: the mode-biased accept works where drafts are checked by rejection: a drafter that
+        // samples (--spec-draft-sampling probabilistic) and a temperature above 0
+        if (const char * m = getenv("LLAMA_SPEC_MB"); m != nullptr && *m != '\0') {
+            if (!common_sampler_mb_enabled()) {
+                SRV_WRN("!!! LLAMA_SPEC_MB=%s NOT USED: it must be 1\n", m);
+            } else if (!params.speculative.draft.probabilistic) {
+                SRV_WRN("%s", "!!! LLAMA_SPEC_MB=1 NOT USED: it needs --spec-draft-sampling probabilistic\n");
+            } else {
+                SRV_INF("%s", "mode-biased accept on (LLAMA_SPEC_MB): a rejected draft token is kept when the brain rates it at least as likely as its replacement; this changes words\n");
             }
         }
         load_progress_data load_progress_text  (this, "text_model");
@@ -6344,6 +6365,12 @@ private:
                     accepted = server_accept_replay(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft);
                 } else if (use_rejection) {
                     accepted = common_sampler_sample_and_accept_n_rejection(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft, slot.spec_draft_q);
+                    // Lamplight 0120: the mode-biased accept's counts for this check
+                    const auto mbs = common_sampler_mb_take();
+                    slot.stats.n_draft_rescued += mbs.n_rescued;
+                    slot.stats.mb_kl_n         += mbs.kl_n;
+                    slot.stats.mb_kl_inf       += mbs.kl_inf;
+                    slot.stats.mb_kl_sum       += mbs.kl_sum;
                 } else {
                     accepted = common_sampler_sample_and_accept_n(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft);
                 }
