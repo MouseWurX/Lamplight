@@ -287,7 +287,33 @@ private:
 
         ggml_tensor * k_rot = nullptr;
         ggml_tensor * v_rot = nullptr;
+
+        // Lamplight 0036 (LLAMA_KV_SPLIT): k and v are in RAM, and these hold a copy of the first split_hot cells
+        // on the layer's card, plus one cell that takes the writes of the cells after them
+        ggml_tensor * k_hot = nullptr;
+        ggml_tensor * v_hot = nullptr;
+        mutable bool  hot_stale = false; // something other than the split-aware attention wrote this layer
     };
+
+    mutable bool split_writing = false; // set while the split-aware attention stores K and V
+    mutable uint32_t split_told = 0;
+
+    uint32_t split_hot = 0; // Lamplight 0036: cells kept on the card, 0 = no split
+    void split_refresh();   // copies the first split_hot cells from RAM to the card (after a state read)
+public:
+    uint32_t get_split_hot() const { return split_hot; }
+    bool     has_split(int32_t il) const;
+    ggml_tensor * get_k_hot(ggml_context * ctx, int32_t il, uint32_t n_kv) const;
+    ggml_tensor * get_v_hot(ggml_context * ctx, int32_t il, uint32_t n_kv) const;
+    ggml_tensor * cpy_k_hot(ggml_context * ctx, ggml_tensor * k_cur, ggml_tensor * idxs_hot, int32_t il) const;
+    ggml_tensor * cpy_v_hot(ggml_context * ctx, ggml_tensor * v_cur, ggml_tensor * idxs_hot, int32_t il) const;
+    void set_input_idxs_hot(ggml_tensor * dst, const llama_ubatch * ubatch, const slot_info & sinfo) const;
+    bool split_hot_used(const slot_info & sinfo) const; // some cell before split_hot is in use
+    // true the first time a way of reading the split is used by this cache (for its log line)
+    bool split_first(int mode) const { const bool f = !(split_told & (1u << mode)); split_told |= 1u << mode; return f; }
+    void split_write_begin() const { split_writing = true; }
+    void split_write_end()   const { split_writing = false; }
+private:
 
     bool v_trans = true;  // the value tensor is transposed
 
@@ -427,6 +453,20 @@ public:
     uint32_t       get_n_swa()    const;
     llama_swa_type get_swa_type() const;
     bool           get_has_ext_2d() const; // Lamplight 0028
+
+    // Lamplight 0036
+    uint32_t      get_split_hot() const;
+    bool          has_split(int32_t il) const;
+    bool          split_hot_used() const;
+    bool          split_first(int mode) const;
+    void          split_write_begin() const;
+    void          split_write_end() const;
+    ggml_tensor * get_k_hot(ggml_context * ctx, int32_t il, uint32_t n) const;
+    ggml_tensor * get_v_hot(ggml_context * ctx, int32_t il, uint32_t n) const;
+    ggml_tensor * cpy_k_hot(ggml_context * ctx, ggml_tensor * k_cur, ggml_tensor * idxs_hot, int32_t il) const;
+    ggml_tensor * cpy_v_hot(ggml_context * ctx, ggml_tensor * v_cur, ggml_tensor * idxs_hot, int32_t il) const;
+    ggml_tensor * build_input_idxs_hot(ggml_context * ctx, const llama_ubatch & ubatch) const;
+    void          set_input_idxs_hot(ggml_tensor * dst, const llama_ubatch * ubatch) const;
 
     uint32_t get_n_kv_rows() const;
 

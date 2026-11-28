@@ -822,10 +822,37 @@ void llm_graph_input_attn_no_cache::set_input(const llama_ubatch * ubatch) {
     }
 }
 
+// Lamplight 0036: how attention reads a split KV cache for this batch
+static int kv_split_mode(const llama_kv_cache_context * mctx, uint32_t n_tokens, bool training) {
+    const uint32_t r = mctx->get_split_hot();
+    if (r == 0 || training) {
+        return 0;
+    }
+    if (mctx->get_n_kv() <= r) {
+        return 1;
+    }
+    return n_tokens == 1 && mctx->split_hot_used() ? 2 : 3;
+}
+
+// says once per cache, when a batch first runs a way of reading the split
+static void kv_split_tell(const llama_kv_cache_context * mctx, int used) {
+    if (used >= 2 && mctx->split_first(used)) {
+        if (used == 2) {
+            LLAMA_LOG_INFO("%s: KV split: writing past cell %u: the card attends to its copy and the processor to the rest, merged\n", __func__, mctx->get_split_hot());
+        } else {
+            LLAMA_LOG_INFO("%s: KV split: a batch past cell %u reads the RAM copy on the card\n", __func__, mctx->get_split_hot());
+        }
+    }
+}
+
 void llm_graph_input_attn_kv::set_input(const llama_ubatch * ubatch) {
     // the idxs are left unallocated when the KV cache is bypassed during training
     if (self_k_idxs && self_k_idxs->buffer) {
         mctx->set_input_k_idxs(self_k_idxs, ubatch);
+    }
+    if (self_kv_idxs_hot && self_kv_idxs_hot->buffer) {
+        mctx->set_input_idxs_hot(self_kv_idxs_hot, ubatch);
+        kv_split_tell(mctx, split_used);
     }
     if (self_v_idxs && self_v_idxs->buffer) {
         mctx->set_input_v_idxs(self_v_idxs, ubatch);
@@ -849,6 +876,8 @@ bool llm_graph_input_attn_kv::can_reuse(const llm_graph_params & params) {
   //res &= self_v_idxs->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
 
     res &= can_reuse_attn_mask(self_attn_mask, mctx, params.ubatch, params.cparams);
+
+    res &= split_mode == kv_split_mode(mctx, params.ubatch.n_tokens, params.cparams.training); // Lamplight 0036
 
     return res;
 }
@@ -1391,6 +1420,10 @@ void llm_graph_input_attn_cross::set_input(const llama_ubatch * ubatch) {
 void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
     mctx->get_attn()->set_input_k_idxs(inp_attn->self_k_idxs, ubatch);
     mctx->get_attn()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
+    if (inp_attn->self_kv_idxs_hot && inp_attn->self_kv_idxs_hot->buffer) {
+        mctx->get_attn()->set_input_idxs_hot(inp_attn->self_kv_idxs_hot, ubatch); // Lamplight 0036
+        kv_split_tell(mctx->get_attn(), inp_attn->split_used);
+    }
 
     // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
     mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
@@ -1419,6 +1452,8 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
   //res &= inp_attn->self_v_idxs->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
 
     res &= can_reuse_attn_mask(inp_attn->self_attn_mask, mctx->get_attn(), params.ubatch, params.cparams);
+
+    res &= inp_attn->split_mode == kv_split_mode(mctx->get_attn(), params.ubatch.n_tokens, params.cparams.training); // Lamplight 0036
 
     res &= inp_rs->s_copy->ne[0] == mctx->get_recr()->get_n_rs();
 
@@ -3412,6 +3447,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
                                       hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f);
         }
         res->add_fused_node({kv_rows ? LLM_FUSED_OP_FLASH_ATTN_KV_ROWS : LLM_FUSED_OP_FLASH_ATTN, cur, il});
+        if (fa_backend != nullptr) {
+            ggml_backend_sched_set_tensor_backend(sched, cur, fa_backend); // Lamplight 0036
+        }
 
         ggml_flash_attn_ext_add_sinks(cur, sinks);
         GGML_ASSERT(n_kv_max >= 0 && n_kv_max <= INT32_MAX);
@@ -3620,12 +3658,33 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
         inp->self_v_idxs = mctx_cur->build_input_v_idxs(ctx0, ubatch);
 
         inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur, ubatch, cparams);
+
+        // Lamplight 0036: a split cache also writes the card's copy, and reads it one of three ways
+        inp->split_mode = kv_split_mode(mctx_cur, ubatch.n_tokens, cparams.training);
+        if (inp->split_mode > 0) {
+            inp->self_kv_idxs_hot = mctx_cur->build_input_idxs_hot(ctx0, ubatch);
+        }
     }
 
     inp->self_k_rot = mctx_cur->get_k_rot();
     inp->self_v_rot = mctx_cur->get_v_rot();
 
     return inp;
+}
+
+// Lamplight 0036: the backend whose device holds a tensor
+static ggml_backend_t kv_split_backend_of(ggml_backend_sched_t sched, const ggml_tensor * t) {
+    if (t == nullptr || t->buffer == nullptr) {
+        return nullptr;
+    }
+    ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer));
+    for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+        ggml_backend_t b = ggml_backend_sched_get_backend(sched, i);
+        if (ggml_backend_get_device(b) == dev) {
+            return b;
+        }
+    }
+    return nullptr;
 }
 
 llm_graph_input_attn_kv * llm_graph_context::build_attn_inp_kv() const {
@@ -3715,6 +3774,14 @@ ggml_tensor * llm_graph_context::build_attn(
     ggml_tensor * k;
     ggml_tensor * v;
 
+    const auto & kq_mask = inp->self_attn_mask.raw;
+    const auto & kv_rows = inp->self_attn_mask.rows;
+
+    ggml_tensor * cur = nullptr;
+
+    // Lamplight 0036 (LLAMA_KV_SPLIT): this layer's K and V are in RAM with a copy of the first cells on the card
+    const bool split = !cparams.training && inp->split_mode > 0 && inp->self_kv_idxs_hot != nullptr && mctx_cur->has_split(il);
+
     if (cparams.training) {
         GGML_ASSERT(mctx_cur->get_n_kv() == n_tokens);
 
@@ -3725,18 +3792,84 @@ ggml_tensor * llm_graph_context::build_attn(
             const auto & k_idxs = inp->get_k_idxs();
             const auto & v_idxs = inp->get_v_idxs();
 
+            if (split) {
+                mctx_cur->split_write_begin();
+            }
             ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
             ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
+            if (split) {
+                mctx_cur->split_write_end();
+                ggml_build_forward_expand(gf, mctx_cur->cpy_k_hot(ctx0, k_cur, inp->self_kv_idxs_hot, il));
+                ggml_build_forward_expand(gf, mctx_cur->cpy_v_hot(ctx0, v_cur, inp->self_kv_idxs_hot, il));
+            }
         }
 
         k = mctx_cur->get_k(ctx0, il);
         v = mctx_cur->get_v(ctx0, il);
     }
 
-    const auto & kq_mask = inp->self_attn_mask.raw;
-    const auto & kv_rows = inp->self_attn_mask.rows;
+    const uint32_t n_kv  = split ? mctx_cur->get_n_kv() : 0;
+    const uint32_t n_hot = split ? mctx_cur->get_split_hot() : 0;
+    ggml_backend_t be_card = split ? kv_split_backend_of(sched, mctx_cur->get_k_hot(ctx0, il, 1)->view_src) : nullptr;
 
-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
+    if (split && be_card != nullptr && inp->split_mode == 1) {
+        // the whole chat fits in the card's copy
+        inp->split_used = std::max(inp->split_used, 1);
+        cur = build_attn_mha(q, mctx_cur->get_k_hot(ctx0, il, n_kv), mctx_cur->get_v_hot(ctx0, il, n_kv),
+                kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
+    } else if (split && be_card != nullptr && inp->split_mode == 2 && sinks == nullptr && kq_b == nullptr && kv_rows == nullptr &&
+               cparams.flash_attn && kq_mask != nullptr && kq_mask->type == GGML_TYPE_F16 && !hparams.attn_soft_cap &&
+               hparams.f_max_alibi_bias == 0.0f && n_tokens == 1) {
+        // writing past the card's copy: the card attends to cells [0, n_hot), the processor to [n_hot, n_kv), and the two
+        // are merged exactly. Each part's log-sum-exp is the other's sink, so each comes out already weighted by its share.
+        const uint32_t n_cold = n_kv - n_hot;
+        ggml_tensor * k_hot  = mctx_cur->get_k_hot(ctx0, il, n_hot);
+        ggml_tensor * v_hot  = mctx_cur->get_v_hot(ctx0, il, n_hot);
+        ggml_tensor * k_cold = ggml_view_4d(ctx0, k, k->ne[0], k->ne[1], n_cold, 1, k->nb[1], k->nb[2], k->nb[3], k->nb[2]*n_hot);
+        ggml_tensor * v_cold = ggml_view_4d(ctx0, v, v->ne[0], v->ne[1], n_cold, 1, v->nb[1], v->nb[2], v->nb[3], v->nb[2]*n_hot);
+        ggml_tensor * m_hot  = ggml_view_2d(ctx0, kq_mask, n_hot,  1, kq_mask->nb[1], 0);
+        ggml_tensor * m_cold = ggml_view_2d(ctx0, kq_mask, n_cold, 1, kq_mask->nb[1], ggml_row_size(kq_mask->type, n_hot));
+
+        auto pin = [&](ggml_tensor * t, ggml_backend_t be) {
+            ggml_backend_sched_set_tensor_backend(sched, t, be);
+            return t;
+        };
+        auto part_lse = [&](ggml_tensor * kp, ggml_tensor * mp, uint32_t n_part, ggml_backend_t be) {
+            ggml_tensor * qp = ggml_permute(ctx0, q, 0, 2, 1, 3);  // [d, n_tokens, n_head]
+            ggml_tensor * kt = ggml_permute(ctx0, kp, 0, 2, 1, 3); // [d, n_part, n_head_kv]
+            ggml_tensor * x  = pin(ggml_mul_mat(ctx0, kt, qp), be); // [n_part, n_tokens, n_head]
+            ggml_prec_set_acc(x, GGML_PREC_F32);
+            x = pin(ggml_scale(ctx0, x, kq_scale), be);
+            x = pin(ggml_add(ctx0, x, pin(ggml_cast(ctx0, mp, GGML_TYPE_F32), be)), be);
+            x = ggml_reshape_2d(ctx0, x, n_part, x->ne[1]*x->ne[2]);
+            ggml_tensor * c = pin(ggml_pool_1d(ctx0, x, GGML_OP_POOL_MAX, n_part, n_part, 0), be); // [1, n_head]
+            ggml_tensor * e = pin(ggml_exp(ctx0, pin(ggml_sub(ctx0, x, c), be)), be);
+            ggml_tensor * l = pin(ggml_add(ctx0, pin(ggml_log(ctx0, pin(ggml_sum_rows(ctx0, e), be)), be), c), be);
+            return ggml_reshape_1d(ctx0, l, l->ne[1]); // [n_head]
+        };
+
+        ggml_tensor * lse_hot  = part_lse(k_hot,  m_hot,  n_hot,  be_card);
+        ggml_tensor * lse_cold = part_lse(k_cold, m_cold, n_cold, backend_cpu);
+        cb(lse_hot,  "kv_split_lse_hot",  il);
+        cb(lse_cold, "kv_split_lse_cold", il);
+
+        fa_backend = be_card;
+        ggml_tensor * o_hot  = build_attn_mha(q, k_hot,  v_hot,  nullptr, m_hot,  nullptr, lse_cold, nullptr, 0, kq_scale, il);
+        fa_backend = backend_cpu;
+        ggml_tensor * o_cold = build_attn_mha(q, k_cold, v_cold, nullptr, m_cold, nullptr, lse_hot,  nullptr, 0, kq_scale, il);
+        fa_backend = nullptr;
+        cur = ggml_add(ctx0, o_hot, o_cold);
+        cb(cur, "kv_split_merged", il);
+        inp->split_used = 2;
+    } else if (split && be_card != nullptr) {
+        // a prompt past the card's copy: the card attends to the RAM copy, which the scheduler uploads for this layer
+        fa_backend = be_card;
+        inp->split_used = std::max(inp->split_used, 3);
+        cur = build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
+        fa_backend = nullptr;
+    } else {
+        cur = build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
+    }
     cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
     cb(cur, "kqv_out", il);
 

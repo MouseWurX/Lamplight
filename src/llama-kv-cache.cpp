@@ -162,6 +162,23 @@ llama_kv_cache::llama_kv_cache(
 
     const bool is_mla = hparams.is_mla();
 
+    // Lamplight 0036: LLAMA_KV_SPLIT=N keeps the first N cells of each card layer's K and V on the card and the
+    // whole of them in RAM; the graph reads the card's copy while the chat fits in it, and past it reads the rest from
+    // RAM (see build_attn). Plain caches only: one chat, flash attention, no shared cells.
+    uint32_t split_req = 0;
+    if (const char * ks = getenv("LLAMA_KV_SPLIT"); ks != nullptr && *ks != '\0' && atoll(ks) > 0) {
+        const uint32_t r = GGML_PAD((uint32_t) std::min<long long>(atoll(ks), UINT32_MAX - 512), 256u);
+        const char * why = !offload ? "the KV cache is in RAM already (-nkvo)" : v_trans ? "it needs flash attention" :
+            n_stream > 1 || n_seq_max > 1 ? "it works with one chat at a time (-np 1)" : is_mla ? "MLA brains keep a different cache" :
+            other != nullptr || share ? "this cache shares cells with another" : is_indexer ? "indexer caches stay as they are" :
+            swa_type != LLAMA_SWA_TYPE_NONE ? "sliding-window caches are small already" : r >= kv_size ? "the context is not bigger than the split" : nullptr;
+        if (why != nullptr) {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_KV_SPLIT=%s NOT USED%s%s: %s\n", __func__, ks, *name_tag ? " for the " : "", name_tag, why);
+        } else {
+            split_req = r;
+        }
+    }
+
     for (uint32_t il = 0; il < n_layer; il++) {
         if (!hparams.has_kv(il)) {
             LLAMA_LOG_DEBUG("%s: layer %3d: does not have KV cache\n", __func__, il);
@@ -212,12 +229,21 @@ llama_kv_cache::llama_kv_cache(
         const char * dev_name = "CPU";
 
         ggml_backend_buffer_type_t buft = ggml_backend_cpu_buffer_type();
+        ggml_backend_buffer_type_t buft_hot = nullptr; // Lamplight 0036
 
         if (offload) {
             auto * dev = model.dev_layer(il);
             buft = ggml_backend_dev_buffer_type(dev);
 
             dev_name = ggml_backend_dev_name(dev);
+
+            const auto dev_type = ggml_backend_dev_type(dev);
+            if (split_req > 0 && (dev_type == GGML_BACKEND_DEVICE_TYPE_GPU || dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU)) {
+                // the full copy goes in the card's pinned RAM when it has some, so the uploads past the split are quick
+                ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
+                buft_hot = buft;
+                buft     = host != nullptr ? host : ggml_backend_cpu_buffer_type();
+            }
         }
 
         LLAMA_LOG_DEBUG("%s: layer %3d: dev = %s\n", __func__, il, dev_name);
@@ -247,6 +273,26 @@ llama_kv_cache::llama_kv_cache(
         map_layer_ids[il] = layers.size();
 
         layers.push_back({ il, k, v, model.layers[il].k_cache_s, model.layers[il].v_cache_s, k_stream, v_stream, });
+
+        if (buft_hot != nullptr) {
+            ggml_context * ctx_hot = ctx_for_buft(buft_hot);
+            if (!ctx_hot) {
+                throw std::runtime_error("failed to create ggml context for kv cache");
+            }
+            auto & l = layers.back();
+            l.k_hot = has_k ? ggml_new_tensor_2d(ctx_hot, type_k, n_embd_k_gqa, split_req + 1) : nullptr;
+            l.v_hot = has_v ? ggml_new_tensor_2d(ctx_hot, type_v, n_embd_v_gqa, split_req + 1) : nullptr;
+            has_k && ggml_format_name(l.k_hot, "cache_%sk_hot_l%d", name_tag, il);
+            has_v && ggml_format_name(l.v_hot, "cache_%sv_hot_l%d", name_tag, il);
+            split_hot = split_req;
+        }
+    }
+    if (split_req > 0 && split_hot == 0) {
+        LLAMA_LOG_WARN("%s: !!! LLAMA_KV_SPLIT NOT USED%s%s: no layer of this cache is on a card\n", __func__, *name_tag ? " for the " : "", name_tag);
+    }
+    if (split_hot > 0) {
+        LLAMA_LOG_INFO("%s: KV split: the first %u of %u cells of each card layer on the card, all of them in RAM (LLAMA_KV_SPLIT)\n",
+            __func__, split_hot, kv_size);
     }
 
     if (reuse) {
@@ -1238,6 +1284,10 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
 }
 
 bool llama_kv_cache::get_can_shift() const {
+    // Lamplight 0036: a shift would rope the RAM copy and leave the card's copy behind
+    if (split_hot > 0) {
+        return false;
+    }
     // Step35 uses per-layer RoPE dims; K-shift assumes a single global n_rot.
     if (model.arch == LLM_ARCH_STEP35) {
         return false;
@@ -1494,10 +1544,97 @@ ggml_tensor * llama_kv_cache::get_v_scale(int32_t il) const {
     return layers[ikv].v_scale;
 }
 
+// Lamplight 0036: the KV split
+
+bool llama_kv_cache::has_split(int32_t il) const {
+    const auto it = map_layer_ids.find(il);
+    return split_hot > 0 && it != map_layer_ids.end() && layers[it->second].k_hot != nullptr && !layers[it->second].hot_stale;
+}
+
+// the card's copy is only kept right by the split-aware attention; a layer stored some other way reads RAM from then on
+static void split_mark_write(const bool split_writing, const llama_kv_cache * kv, bool & stale, bool has_hot, int32_t il) {
+    if (has_hot && !split_writing && !stale) {
+        stale = true;
+        LLAMA_LOG_WARN("%s: layer %d is stored outside the split-aware attention; it reads its whole K and V from RAM now\n", __func__, il);
+    }
+    GGML_UNUSED(kv);
+}
+
+ggml_tensor * llama_kv_cache::get_k_hot(ggml_context * ctx, int32_t il, uint32_t n_kv) const {
+    const auto & l = layers[map_layer_ids.at(il)];
+    ggml_tensor * k = l.k_hot;
+    GGML_ASSERT(k != nullptr && n_kv <= split_hot);
+    return ggml_view_4d(ctx, k, hparams.n_embd_head_k(il), hparams.n_head_kv(il), n_kv, 1,
+            ggml_row_size(k->type, hparams.n_embd_head_k(il)), k->nb[1], k->nb[1]*k->ne[1], 0);
+}
+
+ggml_tensor * llama_kv_cache::get_v_hot(ggml_context * ctx, int32_t il, uint32_t n_kv) const {
+    const auto & l = layers[map_layer_ids.at(il)];
+    ggml_tensor * v = l.v_hot;
+    GGML_ASSERT(v != nullptr && n_kv <= split_hot && !v_trans);
+    return ggml_view_4d(ctx, v, hparams.n_embd_head_v(il), hparams.n_head_kv(il), n_kv, 1,
+            ggml_row_size(v->type, hparams.n_embd_head_v(il)), v->nb[1], v->nb[1]*v->ne[1], 0);
+}
+
+ggml_tensor * llama_kv_cache::cpy_k_hot(ggml_context * ctx, ggml_tensor * k_cur, ggml_tensor * idxs_hot, int32_t il) const {
+    ggml_tensor * k = layers[map_layer_ids.at(il)].k_hot;
+    GGML_ASSERT(ggml_row_size(k_cur->type, k_cur->ne[0]) == k_cur->nb[1]);
+    k_cur = ggml_view_2d(ctx, k_cur, k_cur->ne[0]*k_cur->ne[1], k_cur->ne[2], k_cur->nb[2], 0);
+    return ggml_set_rows(ctx, k, k_cur, idxs_hot);
+}
+
+ggml_tensor * llama_kv_cache::cpy_v_hot(ggml_context * ctx, ggml_tensor * v_cur, ggml_tensor * idxs_hot, int32_t il) const {
+    ggml_tensor * v = layers[map_layer_ids.at(il)].v_hot;
+    GGML_ASSERT(ggml_row_size(v_cur->type, v_cur->ne[0]) == v_cur->nb[1]);
+    v_cur = ggml_view_2d(ctx, v_cur, v_cur->ne[0]*v_cur->ne[1], v_cur->ne[2], v_cur->nb[2], 0);
+    return ggml_set_rows(ctx, v, v_cur, idxs_hot);
+}
+
+void llama_kv_cache::set_input_idxs_hot(ggml_tensor * dst, const llama_ubatch * ubatch, const slot_info & sinfo) const {
+    GGML_ASSERT(ubatch->n_tokens == (int64_t) sinfo.size() && sinfo.n_stream() == 1);
+    GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer));
+    int64_t * data = (int64_t *) dst->data;
+    for (uint32_t i = 0; i < sinfo.size(); ++i) {
+        // a cell after the card's part goes to the spare cell at its end
+        data[i] = std::min<int64_t>(sinfo.idxs[0][i], split_hot);
+    }
+}
+
+bool llama_kv_cache::split_hot_used(const slot_info & sinfo) const {
+    const auto & cells = v_cells[sinfo.s0];
+    const uint32_t n = std::min(split_hot, cells.size());
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!cells.is_empty(i)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void llama_kv_cache::split_refresh() {
+    if (split_hot == 0) {
+        return;
+    }
+    std::vector<uint8_t> buf;
+    for (const auto & l : layers) {
+        for (auto [src, dst] : { std::make_pair(l.k, l.k_hot), std::make_pair(l.v, l.v_hot) }) {
+            if (src == nullptr || dst == nullptr) {
+                continue;
+            }
+            const size_t n = src->nb[1]*split_hot;
+            buf.resize(n);
+            ggml_backend_tensor_get(src, buf.data(), 0, n);
+            ggml_backend_tensor_set(dst, buf.data(), 0, n);
+        }
+    }
+}
+
 ggml_tensor * llama_kv_cache::cpy_k(ggml_context * ctx, ggml_tensor * k_cur, ggml_tensor * k_idxs, int32_t il, const slot_info & sinfo) const {
     GGML_UNUSED(sinfo);
 
     const int32_t ikv = map_layer_ids.at(il);
+
+    split_mark_write(split_writing, this, layers[ikv].hot_stale, layers[ikv].k_hot != nullptr, il); // Lamplight 0036
 
     ggml_tensor * k = layers[ikv].k;
 
@@ -1533,6 +1670,8 @@ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggm
     GGML_UNUSED(sinfo);
 
     const int32_t ikv = map_layer_ids.at(il);
+
+    split_mark_write(split_writing, this, layers[ikv].hot_stale, layers[ikv].v_hot != nullptr, il); // Lamplight 0036
 
     auto * v = layers[ikv].v;
 
@@ -2477,6 +2616,8 @@ const slot_info_vec_t *   sinfos_in) {
             (*sinfos_out)[s] = sinfo;
         }
     }
+
+    split_refresh(); // Lamplight 0036
 }
 
 void llama_kv_cache::state_write_meta(llama_io_write_i & io, const cell_ranges_t & cr, llama_seq_id seq_id) const {
@@ -3187,6 +3328,31 @@ ggml_type llama_kv_cache_context::type_k() const {
 
 ggml_type llama_kv_cache_context::type_v() const {
     return kv->type_v();
+}
+
+// Lamplight 0036
+uint32_t llama_kv_cache_context::get_split_hot() const { return kv->get_split_hot(); }
+bool llama_kv_cache_context::has_split(int32_t il) const { return kv->has_split(il); }
+bool llama_kv_cache_context::split_hot_used() const { return kv->split_hot_used(sinfos[i_cur]); }
+void llama_kv_cache_context::split_write_begin() const { kv->split_write_begin(); }
+bool llama_kv_cache_context::split_first(int mode) const { return kv->split_first(mode); }
+void llama_kv_cache_context::split_write_end() const { kv->split_write_end(); }
+ggml_tensor * llama_kv_cache_context::get_k_hot(ggml_context * ctx, int32_t il, uint32_t n) const { return kv->get_k_hot(ctx, il, n); }
+ggml_tensor * llama_kv_cache_context::get_v_hot(ggml_context * ctx, int32_t il, uint32_t n) const { return kv->get_v_hot(ctx, il, n); }
+ggml_tensor * llama_kv_cache_context::cpy_k_hot(ggml_context * ctx, ggml_tensor * k_cur, ggml_tensor * idxs_hot, int32_t il) const {
+    return kv->cpy_k_hot(ctx, k_cur, idxs_hot, il);
+}
+ggml_tensor * llama_kv_cache_context::cpy_v_hot(ggml_context * ctx, ggml_tensor * v_cur, ggml_tensor * idxs_hot, int32_t il) const {
+    return kv->cpy_v_hot(ctx, v_cur, idxs_hot, il);
+}
+ggml_tensor * llama_kv_cache_context::build_input_idxs_hot(ggml_context * ctx, const llama_ubatch & ubatch) const {
+    ggml_tensor * t = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, ubatch.n_tokens);
+    ggml_set_input(t);
+    ggml_set_name(t, "attn_inp_kv_idxs_hot");
+    return t;
+}
+void llama_kv_cache_context::set_input_idxs_hot(ggml_tensor * dst, const llama_ubatch * ubatch) const {
+    kv->set_input_idxs_hot(dst, ubatch, sinfos[i_cur]);
 }
 
 ggml_tensor * llama_kv_cache_context::get_k(ggml_context * ctx, int32_t il) const {

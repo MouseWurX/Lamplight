@@ -390,6 +390,11 @@ public:
     ggml_tensor * self_k_idxs = nullptr; // I64 [n_batch]
     ggml_tensor * self_v_idxs = nullptr; // I64 [n_batch] or [n_batch*n_embd_v_gqa]
 
+    // Lamplight 0036 (LLAMA_KV_SPLIT): where the card's copy of the first cells is written, and how attention reads
+    ggml_tensor * self_kv_idxs_hot = nullptr; // I64 [n_batch]
+    int split_mode = 0; // 0 no split, 1 card copy only, 2 card + processor merged (writing), 3 the RAM copy (prompts)
+    int split_used = 0; // the way the layers actually read it (a layer the merge can't take reads the RAM copy)
+
     llm_attn_mask self_attn_mask;
 
     // note: assumes v_rot^2 == I
@@ -1094,6 +1099,8 @@ struct llm_graph_context {
     ggml_backend_sched_t sched;
 
     ggml_backend_t backend_cpu; // TODO: needed by build_attn_mha, figure out a way to remove?
+
+    mutable ggml_backend_t fa_backend = nullptr; // Lamplight 0036: build_attn_mha pins its flash attention here when set
 
     const llama_adapter_cvec     * cvec;
     const llama_adapter_emask    * emask;
