@@ -354,6 +354,9 @@ json server_task_result_cmpl_final::to_json_non_oaicompat() {
     if (!expert_trace.is_null()) {
         res["expert_trace"] = expert_trace;
     }
+    if (!prompt_odds.is_null()) {
+        res["prompt_odds"] = prompt_odds; // Lamplight
+    }
     return response_fields.empty() ? res : json_get_nested_values(response_fields, res);
 }
 
@@ -449,6 +452,9 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat() {
     }
     if (!expert_trace.is_null()) {
         res["expert_trace"] = expert_trace; // Lamplight: the chat endpoint carries the trace too
+    }
+    if (!prompt_odds.is_null()) {
+        res["prompt_odds"] = prompt_odds; // Lamplight: and the prompt's odds
     }
     if (stats.is_set()) {
         res["timings"] = stats.to_json();

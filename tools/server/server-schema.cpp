@@ -48,6 +48,14 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
     add((new field_bool("expert_trace_mass", params.expert_trace_mass))
         ->set_desc("Lamplight: with `expert_trace` on a mixture-of-experts model, also return `mass`: for every layer and expert, the sum over its picks of the router weight times the size (L2 norm) of what the expert wrote (REAP; mass / picks is the REAP score)"));
 
+    add((new field_num("prompt_odds", params.prompt_odds))
+        ->set_hard_limits(0, 128)
+        ->set_desc("Lamplight: score the prompt itself. For every prompt token from `prompt_odds_from` on, return the log-probability the model gave it after reading the tokens before it, and the top N tokens it would have picked there, in the `prompt_odds` field of the final result ({from, n, k, ids, own, top_ids, top}). Teacher-forced scoring for distillation and perplexity. 0 = off"));
+
+    add((new field_num("prompt_odds_from", params.prompt_odds_from))
+        ->set_hard_limits(1, INT32_MAX)
+        ->set_desc("Lamplight: with `prompt_odds`, the first prompt token to score (default 1). The tokens before the one in front of it can come from the prompt cache"));
+
     add((new field_bool("return_progress", params.return_progress))
         ->set_desc("Include prompt processing progress events in stream mode"));
 

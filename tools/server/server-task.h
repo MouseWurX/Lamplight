@@ -87,6 +87,8 @@ struct task_params {
     bool expert_trace_stream = false; // Lamplight: with expert_trace and stream, every streamed piece carries the rows read since the last one
     bool expert_trace_mass  = false; // Lamplight: with expert_trace, also add up each expert's router-weighted output size (REAP)
     bool return_progress = false;
+    int32_t prompt_odds      = 0; // Lamplight: odds for the prompt's own tokens, with the top N other tokens at each place (0 = off)
+    int32_t prompt_odds_from = 1; // Lamplight: the first prompt token to score (the 0th has nothing before it)
 
     int32_t sse_ping_interval = 30; // seconds between SSE comment pings while the stream stays silent, -1 disables
 
@@ -444,6 +446,7 @@ struct server_task_result_cmpl_final : server_task_result {
     std::vector<std::string>  response_fields;
 
     json expert_trace; // Lamplight: null unless asked for
+    json prompt_odds;  // Lamplight: null unless asked for
 
     task_params generation_params;
 

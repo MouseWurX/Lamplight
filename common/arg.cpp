@@ -3618,6 +3618,19 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CACHE_REUSE"));
     add_opt(common_arg(
+        {"--prompt-odds-max"}, "N",
+        string_format(
+            "Lamplight: let requests score their own prompt (prompt_odds), reading up to N places per batch. Keeps room for N more\n"
+            "outputs, N x vocabulary x 4 bytes on the card and in memory (default: %d, prompt_odds refused)", params.prompt_odds_max
+        ),
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("--prompt-odds-max must be 0 or more");
+            }
+            params.prompt_odds_max = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_PROMPT_ODDS_MAX"));
+    add_opt(common_arg(
         {"--metrics"},
         string_format("enable prometheus compatible metrics endpoint (default: %s)", params.endpoint_metrics ? "enabled" : "disabled"),
         [](common_params & params) {
