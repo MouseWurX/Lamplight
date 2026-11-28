@@ -1,5 +1,6 @@
 // SCUT, Lamplight patch 0005: see scut.h for what it is and why.
 #include "scut.h"
+#include "scut-seal.h" // Lamplight 0006: every datagram signed and scrambled
 #include "log.h"
 
 #ifdef _WIN32
@@ -42,6 +43,7 @@ static void bl_close(scut_fd_t s) { close(s); }
 #include <map>
 #include <mutex>
 #include <random>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -52,6 +54,7 @@ static inline int64_t now_us() { return std::chrono::duration_cast<std::chrono::
 
 constexpr uint32_t MAGIC     = 0x54554353; // "SCUT"
 constexpr uint8_t  VERSION   = 1;
+constexpr uint8_t  VERSION_SEALED = 2; // 0006: a sealed offer. Engines without 0006 only take version 1, so they never switch to a link they can't read
 constexpr uint16_t PKT_MAGIC = 0xB0B1;
 constexpr size_t   SEG       = 1200;       // payload per datagram: stays under a 1500-byte Wi-Fi MTU with room to spare
 constexpr size_t   MAX_QUEUE = 16384;      // segments waiting or in flight (~19 MiB); the sender waits beyond this
@@ -60,6 +63,12 @@ constexpr size_t   RX_AHEAD  = 16384;      // out-of-order segments the receiver
 enum : uint8_t { T_DATA = 1, T_ACK = 2, T_PING = 3, T_PONG = 4, T_CLOSE = 5, T_FEC = 6 };
 // offer flags
 constexpr uint8_t OF_FEC = 1;   // understands repair packets (T_FEC)
+constexpr uint8_t OF_SEAL = 2;  // 0006: has a key, and every datagram is sealed (ChaCha20-Poly1305)
+// 0006: a sealed datagram is the 20-byte header (signed, readable), an 8-byte packet counter (signed, readable), the
+// scrambled body, and a 16-byte tag over all of it. The counter is the nonce: each direction has its own key and
+// counts up from 1, so a nonce is never used twice, and the receiver takes each counter once (no replays).
+constexpr size_t SEAL_CTR = 8, SEAL_TAG = 16, SEAL_EXTRA = SEAL_CTR + SEAL_TAG;
+constexpr size_t MAX_DGRAM = 2048;                   // the biggest datagram SCUT makes is ~1.3 KB
 constexpr uint32_t FEC_MAX = 8; // a burst of up to this many segments gets one repair packet
 
 #pragma pack(push, 1)
@@ -121,6 +130,14 @@ struct scut {
     uint32_t     cap_bps = 0;        // bytes per second, the lower of both sides' caps
     bool         awake = true;
     bool         fec = false;        // both sides understand repair packets (and GGML_RPC_SCUT_FEC isn't 0)
+    // 0006: the seal
+    bool         have_key = false;   // a key was given for this link (GGML_RPC_SCUT_KEY / GGML_RPC_SCUT_KEYS)
+    bool         sealed = false;     // switched on: every datagram both ways is sealed, unsealed ones are dropped
+    uint8_t      key[32] = {0};      // the key Bob gave; each direction's key is made from it and both offers
+    uint8_t      k_tx[32] = {0}, k_rx[32] = {0};
+    std::atomic<uint64_t> tx_ctr{0};
+    scut_seal::replay_window rx_seen;
+    uint64_t     n_bad = 0, n_replayed = 0;
 
     // test only: drop this share of outgoing datagrams (GGML_RPC_SCUT_TEST_DROP, per thousand)
     uint32_t     test_drop = 0;
@@ -191,12 +208,45 @@ struct scut {
         if (conn) timeEndPeriod(1);
 #endif
         if (conn) LOG_DBG("[scut] closed: %llu datagrams sent, %llu resent, %llu received, %llu repairs sent, %llu fixed by repairs; pace %.1f MB/s, round trip %.1f ms (quietest %.1f)\n", (unsigned long long) n_sent, (unsigned long long) n_resent, (unsigned long long) n_recv, (unsigned long long) n_fec_sent, (unsigned long long) n_fec_fixed, rate / 1e6, srtt / 1000, min_rtt / 1000);
+        if (conn && sealed) LOG_DBG("[scut] sealed link: %llu dropped for a bad seal, %llu dropped as replays\n", (unsigned long long) n_bad, (unsigned long long) n_replayed);
+        memset(key, 0, sizeof(key)); memset(k_tx, 0, sizeof(k_tx)); memset(k_rx, 0, sizeof(k_rx));
     }
 
     void raw_send(const void * p, size_t n) {
         if (test_drop && (rng() % 1000) < test_drop) { n_dropped_test++; return; }
-        sendto(udp, (const char *) p, (int) n, 0, (const sockaddr *) &peer, sizeof(peer));
+        xmit(p, n);
         last_tx = now_us();
+    }
+    // 0006: every datagram leaves through here: data, acks, repair packets, pings, pongs, close, and SUDDAR's probes.
+    void xmit(const void * p, size_t n) {
+        if (!sealed) { sendto(udp, (const char *) p, (int) n, 0, (const sockaddr *) &peer, sizeof(peer)); return; }
+        uint8_t out[MAX_DGRAM + SEAL_EXTRA];
+        if (n < sizeof(hdr_t) || n + SEAL_EXTRA > sizeof(out)) return;
+        uint64_t c = ++tx_ctr;
+        memcpy(out, p, sizeof(hdr_t));
+        scut_seal::st64(out + sizeof(hdr_t), c);
+        size_t bn = n - sizeof(hdr_t);
+        memcpy(out + sizeof(hdr_t) + SEAL_CTR, (const uint8_t *) p + sizeof(hdr_t), bn);
+        uint8_t nonce[12] = {0}; scut_seal::st64(nonce + 4, c);
+        scut_seal::seal(k_tx, nonce, out, sizeof(hdr_t) + SEAL_CTR, out + sizeof(hdr_t) + SEAL_CTR, bn, out + sizeof(hdr_t) + SEAL_CTR + bn);
+        sendto(udp, (const char *) out, (int) (n + SEAL_EXTRA), 0, (const sockaddr *) &peer, sizeof(peer));
+    }
+    // 0006: checks a received datagram's seal before anything in it is used, then unscrambles it in place and takes the
+    // counter and tag off, so it reads like an unsealed one. false = forged, damaged, sealed with another key, or a
+    // replay: drop it. Unsealed links pass everything through as before.
+    bool unseal(uint8_t * buf, int & n) {
+        if (!sealed) return true;
+        if (n < (int) (sizeof(hdr_t) + SEAL_EXTRA)) { n_bad++; return false; }
+        uint64_t c = scut_seal::ld64(buf + sizeof(hdr_t));
+        if (!rx_seen.fresh(c)) { n_replayed++; return false; }
+        size_t bn = (size_t) n - sizeof(hdr_t) - SEAL_EXTRA;
+        uint8_t * body = buf + sizeof(hdr_t) + SEAL_CTR;
+        uint8_t nonce[12] = {0}; scut_seal::st64(nonce + 4, c);
+        if (!scut_seal::open(k_rx, nonce, buf, sizeof(hdr_t) + SEAL_CTR, body, bn, body + bn)) { n_bad++; return false; }
+        rx_seen.mark(c);
+        memmove(buf + sizeof(hdr_t), body, bn);
+        n = (int) (sizeof(hdr_t) + bn);
+        return true;
     }
     // One repair packet for the burst [first, first+k): the XOR of its segments, so the receiver can rebuild any one
     // that the air loses without asking for it again (a lost last packet would otherwise wait for the resend timer).
@@ -456,6 +506,7 @@ struct scut {
                     hdr_t h; memcpy(&h, buf.data(), sizeof(h));
                     if (h.magic != PKT_MAGIC || h.conn != conn) continue;
                     if (from.sin_addr.s_addr != peer.sin_addr.s_addr) continue;
+                    if (!unseal(buf.data(), n)) continue; // 0006: checked before anything in it is used
                     n_recv++;
                     last_heard = t;
                     const uint8_t * body = buf.data() + sizeof(hdr_t);
@@ -551,11 +602,55 @@ bool scut_enabled() {
 bool scut_offered(const uint8_t * caps, size_t caps_size) {
     if (caps_size < sizeof(offer_t)) return false;
     offer_t o; memcpy(&o, caps, sizeof(o));
-    return o.magic == MAGIC && o.version == VERSION && o.udp_port != 0;
+    if (o.magic != MAGIC || o.udp_port == 0) return false;
+    return o.version == VERSION || (o.version == VERSION_SEALED && (o.flags & OF_SEAL)); // 0006: sealed offers too
+}
+
+// 0006: the key for this link. The lending side (server) has one: GGML_RPC_SCUT_KEY, 64 hex digits. The borrowing side
+// may talk to several lenders, each with its own: GGML_RPC_SCUT_KEYS="host:port=hex,host:port=hex" (or "host=hex"),
+// matched against the address it connected to, else GGML_RPC_SCUT_KEY. "host:port=off" means no SCUT with that one
+// (Bob asked for sealed packets and that lender can't seal). 1 = found, 0 = none, -1 = given but not a key, -2 = off.
+static int scut_key_for(scut_fd_t tcp_fd, bool server, uint8_t key[32]) {
+    if (!server) {
+        const char * list = std::getenv("GGML_RPC_SCUT_KEYS");
+        sockaddr_in pa = {}; socklen_compat_t pl = sizeof(pa);
+        if (list && *list && getpeername(tcp_fd, (sockaddr *) &pa, &pl) == 0 && pa.sin_family == AF_INET) {
+            char ip[INET_ADDRSTRLEN] = {0};
+            inet_ntop(AF_INET, &pa.sin_addr, ip, sizeof(ip));
+            std::string with_port = std::string(ip) + ":" + std::to_string(ntohs(pa.sin_port));
+            std::string all(list);
+            size_t at = 0;
+            while (at <= all.size()) {
+                size_t end = all.find_first_of(",;", at);
+                if (end == std::string::npos) end = all.size();
+                std::string item = all.substr(at, end - at);
+                size_t eq = item.find('=');
+                if (eq != std::string::npos) {
+                    std::string who = item.substr(0, eq), hex = item.substr(eq + 1);
+                    if (who == with_port || who == ip) return hex == "off" ? -2 : scut_seal::parse_key(hex.c_str(), hex.size(), key) ? 1 : -1;
+                }
+                at = end + 1;
+            }
+        }
+    }
+    const char * one = std::getenv("GGML_RPC_SCUT_KEY");
+    if (!one || !*one) return 0;
+    return scut_seal::parse_key(one, strlen(one), key) ? 1 : -1;
 }
 
 scut_ptr scut_prepare(scut_fd_t tcp_fd, bool server, uint8_t * caps, size_t caps_size) {
     if (caps_size < sizeof(offer_t)) return nullptr;
+    uint8_t key[32];
+    int got_key = scut_key_for(tcp_fd, server, key);
+    if (got_key == -2) {
+        LOG_INFO("[scut] SCUT is off for this card: it can't seal its packets, so the usual link is used\n");
+        return nullptr;
+    }
+    if (got_key < 0) {
+        // a key that was meant to be there but can't be read: never fall back to an unsealed SCUT link
+        LOG_WARN("[scut] the SCUT key isn't 64 hex digits, so SCUT stays off (the usual link is used)\n");
+        return nullptr;
+    }
     sockaddr_in local = {}; socklen_compat_t ll = sizeof(local);
     if (getsockname(tcp_fd, (sockaddr *) &local, &ll) != 0 || local.sin_family != AF_INET) return nullptr;
     scut_fd_t u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -585,6 +680,13 @@ scut_ptr scut_prepare(scut_fd_t tcp_fd, bool server, uint8_t * caps, size_t caps
     b->my_nonce = ((uint64_t) rd() << 32) ^ rd() ^ (uint64_t) now_us();
     offer_t o = {};
     o.magic = MAGIC; o.version = VERSION; o.udp_port = bound.sin_port; o.nonce = b->my_nonce;
+    if (got_key == 1) { // 0006: a sealed offer
+        b->have_key = true;
+        memcpy(b->key, key, sizeof(key));
+        o.version = VERSION_SEALED;
+        o.flags |= OF_SEAL;
+    }
+    memset(key, 0, sizeof(key));
     // behind a relay (Bob's gate passes UDP on its own port to this one), the offer names the relay's port
     if (server) { uint32_t pp = env_u32("GGML_RPC_SCUT_PUBLIC_PORT", 0); if (pp > 0 && pp < 65536) o.udp_port = htons((uint16_t) pp); }
     o.mbps = env_u32("GGML_RPC_SCUT_MBPS", 300);
@@ -609,10 +711,10 @@ static bool read_byte_with_pings(scut * b, uint8_t & out, int timeout_ms) {
             int n = (int) recvfrom(b->udp, (char *) buf.data(), (int) buf.size(), 0, (sockaddr *) &from, &fl);
             if (n >= (int) sizeof(hdr_t)) {
                 hdr_t h; memcpy(&h, buf.data(), sizeof(h));
-                if (h.magic == PKT_MAGIC && h.type == T_PING && h.conn == b->conn && from.sin_addr.s_addr == b->peer.sin_addr.s_addr) {
+                if (h.magic == PKT_MAGIC && h.type == T_PING && h.conn == b->conn && from.sin_addr.s_addr == b->peer.sin_addr.s_addr && b->unseal(buf.data(), n)) {
                     b->peer.sin_port = from.sin_port; // answer where it really came from
                     hdr_t o = h; o.type = T_PONG;
-                    sendto(b->udp, (const char *) &o, sizeof(o), 0, (const sockaddr *) &b->peer, sizeof(b->peer));
+                    b->xmit(&o, sizeof(o));
                 }
             }
         }
@@ -634,6 +736,24 @@ bool scut_activate(scut * b, const uint8_t * remote_caps, size_t caps_size) {
     if (!b->server) { uint32_t tp = env_u32("GGML_RPC_SCUT_TEST_UDP_PORT", 0); if (tp) b->peer.sin_port = htons((uint16_t) tp); } // tests: through a fake Wi-Fi
     uint64_t c = (b->server ? (ro.nonce ^ (b->my_nonce * 31)) : (b->my_nonce ^ (ro.nonce * 31)));
     b->conn = (uint32_t) (c ^ (c >> 32)) | 1u;
+    // 0006: both sides sealed, or neither. One with a key and one without stays on the usual link: a Bob that asked
+    // for sealed packets never gets plain ones. Both sides see both offers, so both decide the same without a word.
+    bool theirs_sealed = ro.version == VERSION_SEALED && (ro.flags & OF_SEAL);
+    if (theirs_sealed != b->have_key) {
+        LOG_WARN("[scut] %s, so SCUT stays off and the usual link is used\n", b->have_key ? "the other side doesn't seal its packets (no key there, or an older Lamplight)" : "the other side seals its packets and there's no key here");
+        return false;
+    }
+    if (b->have_key) {
+        if (ro.nonce == b->my_nonce) return false; // can't happen by chance; never let both directions share a key
+        // one key per direction, new for every connection: HChaCha20(key, client nonce | server nonce) and the reverse
+        uint8_t c2s[16], s2c[16];
+        uint64_t nc = b->server ? ro.nonce : b->my_nonce, ns = b->server ? b->my_nonce : ro.nonce;
+        scut_seal::st64(c2s, nc); scut_seal::st64(c2s + 8, ns);
+        scut_seal::st64(s2c, ns); scut_seal::st64(s2c + 8, nc);
+        scut_seal::hchacha20(b->key, b->server ? s2c : c2s, b->k_tx);
+        scut_seal::hchacha20(b->key, b->server ? c2s : s2c, b->k_rx);
+        b->sealed = true;
+    }
     uint32_t mine = env_u32("GGML_RPC_SCUT_MBPS", 300);
     uint32_t mbps = std::max<uint32_t>(1, std::min(mine ? mine : 300, ro.mbps ? ro.mbps : 300));
     b->cap_bps = mbps * 125000u;
@@ -651,7 +771,7 @@ bool scut_activate(scut * b, const uint8_t * remote_caps, size_t caps_size) {
         std::vector<uint8_t> buf(2048);
         for (int i = 0; i < 10 && !yes; i++) {
             hdr_t h = {}; h.magic = PKT_MAGIC; h.type = T_PING; h.conn = b->conn; h.seq = (uint32_t) i; h.ts = (uint32_t) now_us();
-            sendto(b->udp, (const char *) &h, sizeof(h), 0, (const sockaddr *) &b->peer, sizeof(b->peer));
+            b->xmit(&h, sizeof(h));
             int64_t end = now_us() + 100000;
             while (now_us() < end && !yes) {
                 pollfd p = {}; p.fd = b->udp; p.events = POLLIN;
@@ -660,7 +780,7 @@ bool scut_activate(scut * b, const uint8_t * remote_caps, size_t caps_size) {
                 int n = (int) recvfrom(b->udp, (char *) buf.data(), (int) buf.size(), 0, (sockaddr *) &from, &fl);
                 if (n < (int) sizeof(hdr_t)) continue;
                 hdr_t r; memcpy(&r, buf.data(), sizeof(r));
-                if (r.magic == PKT_MAGIC && r.type == T_PONG && r.conn == b->conn && from.sin_addr.s_addr == b->peer.sin_addr.s_addr) {
+                if (r.magic == PKT_MAGIC && r.type == T_PONG && r.conn == b->conn && from.sin_addr.s_addr == b->peer.sin_addr.s_addr && b->unseal(buf.data(), n)) {
                     b->peer.sin_port = from.sin_port;
                     uint32_t s = (uint32_t) now_us() - r.ts; b->rtt_sample((double) s);
                     yes = 1;
@@ -680,7 +800,7 @@ bool scut_activate(scut * b, const uint8_t * remote_caps, size_t caps_size) {
 #endif
     b->last_heard = b->last_data_activity = now_us();
     b->io = std::thread([b] { b->loop(); });
-    LOG_INFO("[scut] SCUT on: udp %s:%d, cap %u Mbit/s, round trip %.1f ms\n", inet_ntoa(b->peer.sin_addr), ntohs(b->peer.sin_port), mbps, b->srtt / 1000.0);
+    LOG_INFO("[scut] SCUT on: udp %s:%d, cap %u Mbit/s, round trip %.1f ms%s\n", inet_ntoa(b->peer.sin_addr), ntohs(b->peer.sin_port), mbps, b->srtt / 1000.0, b->sealed ? ", sealed (signed and scrambled)" : "");
     return true;
 }
 

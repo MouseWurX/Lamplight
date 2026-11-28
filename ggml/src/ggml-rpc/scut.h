@@ -13,6 +13,10 @@
 //   - while words are flowing it can send a tiny "stay awake" ping every 25 ms so a handheld's Wi-Fi doesn't doze
 //     between words (GGML_RPC_SCUT_AWAKE=0 turns that off).
 // The TCP connection stays open beside it, as the "are you still there" line.
+// Sealed (Lamplight patch 0006): with a key (GGML_RPC_SCUT_KEY on the lender, GGML_RPC_SCUT_KEYS or GGML_RPC_SCUT_KEY on
+// the borrower, 64 hex digits each) every datagram both ways is signed and scrambled with ChaCha20-Poly1305 (scut-seal.h),
+// with a fresh key per direction per connection and a packet counter, and anything that fails the check (forged, changed,
+// replayed, another key) is dropped before it is read. Both sides need a key, or neither: otherwise the usual link is used.
 
 #include <cstddef>
 #include <cstdint>
