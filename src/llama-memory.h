@@ -148,6 +148,14 @@ struct llama_memory_i {
     virtual llama_pos seq_pos_min(llama_seq_id seq_id) const = 0;
     virtual llama_pos seq_pos_max(llama_seq_id seq_id) const = 0;
 
+    // Lamplight 0154 (tree guesses): seq_id_dst becomes a branch of seq_id_src. It sees src's cells at positions below
+    // p_fork without copying them (attention) and starts from a copy of src's state (recurrent). seq_unbranch() drops
+    // the branch and everything written to it; seq_adopt() gives the branch's own cells and state to seq_id_dst,
+    // which first drops what it holds from the branch's fork on. A memory that can't do this says false.
+    virtual bool seq_branch  (llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p_fork) { (void) seq_id_src; (void) seq_id_dst; (void) p_fork; return false; }
+    virtual bool seq_unbranch(llama_seq_id seq_id)                                                { (void) seq_id; return false; }
+    virtual bool seq_adopt   (llama_seq_id seq_id_dst, llama_seq_id seq_id_branch)                { (void) seq_id_dst; (void) seq_id_branch; return false; }
+
     virtual std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const = 0;
 
     //

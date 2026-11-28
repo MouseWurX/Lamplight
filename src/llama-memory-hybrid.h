@@ -70,6 +70,11 @@ public:
     llama_pos seq_pos_min(llama_seq_id seq_id) const override;
     llama_pos seq_pos_max(llama_seq_id seq_id) const override;
 
+    // Lamplight 0154: tree guesses
+    bool seq_branch  (llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p_fork) override;
+    bool seq_unbranch(llama_seq_id seq_id) override;
+    bool seq_adopt   (llama_seq_id seq_id_dst, llama_seq_id seq_id_branch) override;
+
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
 
     // state write/load

@@ -831,6 +831,14 @@ extern "C" {
                  llama_pos p0,
                  llama_pos p1);
 
+    // Lamplight 0154 (tree guesses): seq_id_dst becomes a branch of seq_id_src that sees src's tokens below p_fork
+    // (attention, nothing copied) and starts from a copy of src's state (recurrent). unbranch drops the branch,
+    // adopt gives the branch's tokens and state to seq_id_dst (which first drops its own from the fork on).
+    // false: this memory can't branch (the caller then must not use branches).
+    LLAMA_API bool llama_memory_seq_branch  (llama_memory_t mem, llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p_fork);
+    LLAMA_API bool llama_memory_seq_unbranch(llama_memory_t mem, llama_seq_id seq_id);
+    LLAMA_API bool llama_memory_seq_adopt   (llama_memory_t mem, llama_seq_id seq_id_dst, llama_seq_id seq_id_branch);
+
     // Removes all tokens that do not belong to the specified sequence
     LLAMA_API void llama_memory_seq_keep(
             llama_memory_t mem,

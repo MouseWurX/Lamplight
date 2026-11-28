@@ -433,6 +433,10 @@ struct server_slot_stats {
     // Lamplight 0120 (LLAMA_SPEC_MB=1): accepted draft tokens the exact rule would have thrown away, and the
     // LLAMA_SPEC_MB_KL drift audit (positions, positions with a token made impossible, summed KL in nats)
     uint64_t n_draft_rescued = 0;
+    // Lamplight 0154: tree guesses: other paths checked, their tokens, and checks an other path won
+    uint64_t n_tree_alts       = 0;
+    uint64_t n_tree_alt_tokens = 0;
+    uint64_t n_tree_won        = 0;
     uint64_t mb_kl_n         = 0;
     uint64_t mb_kl_inf       = 0;
     double   mb_kl_sum       = 0.0;

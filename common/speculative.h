@@ -79,6 +79,11 @@ struct common_speculative_draft_params {
     // the target's temp and seed, read only when the drafter samples probabilistically
     float    temp = 1.0f;
     uint32_t seed = LLAMA_DEFAULT_SEED;
+
+    // Lamplight 0154 (tree guesses): when set, a drafter that can also gives up to n_alts other paths. Each is a whole
+    // guess from the first drafted token that leaves `result` somewhere; the target checks them all at once.
+    std::vector<llama_tokens> * result_alts = nullptr;
+    int32_t n_alts = 0;
 };
 
 common_speculative_draft_params & common_speculative_get_draft_params(common_speculative * spec, llama_seq_id seq_id);

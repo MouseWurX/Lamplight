@@ -165,6 +165,11 @@ json server_slot_stats::to_json() const {
         if (common_sampler_mb_enabled()) {
             base["draft_n_rescued"] = n_draft_rescued;
         }
+        if (n_tree_alts > 0) {
+            base["draft_tree_alts"]   = n_tree_alts; // Lamplight 0154
+            base["draft_tree_tokens"] = n_tree_alt_tokens;
+            base["draft_tree_won"]    = n_tree_won;
+        }
         if (mb_kl_n > 0) {
             base["mb_kl_n"]   = mb_kl_n;
             base["mb_kl_inf"] = mb_kl_inf;

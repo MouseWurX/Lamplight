@@ -156,6 +156,11 @@ public:
     llama_pos seq_pos_min(llama_seq_id seq_id) const override;
     llama_pos seq_pos_max(llama_seq_id seq_id) const override;
 
+    // Lamplight 0154: tree guesses
+    bool seq_branch  (llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p_fork) override;
+    bool seq_unbranch(llama_seq_id seq_id) override;
+    bool seq_adopt   (llama_seq_id seq_id_dst, llama_seq_id seq_id_branch) override;
+
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
 
     // state write/load
@@ -465,6 +470,11 @@ private:
 
     // maps from a sequence id to a stream id
     std::vector<uint32_t> seq_to_stream;
+
+    // Lamplight 0154: per sequence, -1 or the sequence whose cells below view_end[] it also sees (a tree branch)
+    std::vector<llama_seq_id> view_src;
+    std::vector<llama_pos>    view_end;
+    bool view_any = false;
 
     // pending stream copies that will be applied during the next update
     stream_copy_info sc_info;

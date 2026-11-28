@@ -1605,7 +1605,42 @@ static float inkling2_draft_token_prob(llama_context * ctx, int32_t i, llama_tok
     return (float) (std::exp(logits[id] - lmax) / sum);
 }
 
+// Lamplight 0163: the head's top two words at row i and their odds (t2 = -1 when there is no second)
+struct inkling2_top2_result { llama_token t1; llama_token t2; float p1; float p2; };
+static inkling2_top2_result inkling2_top2(llama_context * ctx, int32_t i) {
+    inkling2_top2_result r = { 0, -1, 1.0f, 0.0f };
+    const float * logits = llama_get_logits_ith(ctx, i);
+    if (logits == nullptr) {
+        return r;
+    }
+    const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
+    int b1 = 0, b2 = -1;
+    for (int k = 1; k < n_vocab; ++k) {
+        if (logits[k] > logits[b1]) {
+            b2 = b1;
+            b1 = k;
+        } else if (b2 < 0 || logits[k] > logits[b2]) {
+            b2 = k;
+        }
+    }
+    double sum = 0.0;
+    for (int k = 0; k < n_vocab; ++k) {
+        sum += std::exp(logits[k] - logits[b1]);
+    }
+    r.t1 = b1;
+    r.p1 = (float) (1.0 / sum);
+    if (b2 >= 0) {
+        r.t2 = b2;
+        r.p2 = (float) (std::exp(logits[b2] - logits[b1]) / sum);
+    }
+    return r;
+}
+
 struct common_speculative_impl_inkling2_dspark final : public common_speculative_impl_draft_dflash {
+    // Lamplight 0163: tree guesses, the least odds the head's runner-up needs to start another path
+    float tree_min = std::getenv("LLAMA_SPEC_TREE_MIN") ? (float) std::atof(std::getenv("LLAMA_SPEC_TREE_MIN")) : 0.2f;
+    std::vector<int32_t> n_alt_started;
+
     std::vector<common_params_sampling> sampler_cfg;
     std::vector<std::mt19937> rng;
     std::vector<int64_t> seeds;
@@ -1690,13 +1725,19 @@ struct common_speculative_impl_inkling2_dspark final : public common_speculative
     void draft(common_speculative_draft_params_vec & dparams) override {
         auto * ctx = params.ctx_dft;
         const size_t width = n_embd_dec;
+        n_alt_started.assign(n_seq, 0);
         struct block_data {
             llama_seq_id seq_id;
             int32_t count;
             std::vector<float> hidden;
             std::vector<float> input; // state, hidden row, committed context
+            // Lamplight 0163: another path of the tree (its whole guess so far), started where the head's runner-up
+            // had at least LLAMA_SPEC_TREE_MIN; it goes on with the head's top word from there
+            bool alt = false;
+            llama_tokens toks;
         };
         std::vector<block_data> blocks;
+        blocks.reserve((size_t) n_seq * 9); // alt blocks are added while pointers to blocks are held
         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
             auto & dp = dparams[seq_id];
             if (!dp.drafting || dp.pos0 < 1) {
@@ -1718,7 +1759,9 @@ struct common_speculative_impl_inkling2_dspark final : public common_speculative
             }
             const bool sample = params.probabilistic && dp.result_q && dp.temp > 0;
             const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
-            const bool backend = params.backend_sampling && params.p_min <= 0.0f && n_vocab > 1 && n_vocab <= (1 << 23) && (size_t) count < 2*width;
+            // Lamplight 0163: a tree needs the head on the host (one small graph per word), to see the runner-up
+            const bool tree = dp.result_alts && dp.n_alts > 0 && !sample;
+            const bool backend = !tree && params.backend_sampling && params.p_min <= 0.0f && n_vocab > 1 && n_vocab <= (1 << 23) && (size_t) count < 2*width;
             std::mt19937 next_rng;
             std::vector<float> input;
             if (backend) {
@@ -1800,7 +1843,7 @@ struct common_speculative_impl_inkling2_dspark final : public common_speculative
                     continue;
                 }
                 auto & dp = dparams[block.seq_id];
-                const llama_token prev = step ? dp.result->back() : dp.id_last;
+                const llama_token prev = block.alt ? block.toks.back() : step ? dp.result->back() : dp.id_last;
                 const int row = batch.add(prev, dp.pos0 + block_size, block.seq_id, true);
                 std::copy_n(block.hidden.data() + step*width, width, block.input.data() + width);
                 batch.set_embd_state(row, { block.input.data(), 1, block.input.size() });
@@ -1823,6 +1866,12 @@ struct common_speculative_impl_inkling2_dspark final : public common_speculative
                 for (int32_t i = 0; i < count; ++i) {
                     auto & block = *active[off + i];
                     auto & dp = dparams[block.seq_id];
+                    if (block.alt) {
+                        // Lamplight 0163: another path goes on with the head's top word
+                        block.toks.push_back(inkling2_top2(ctx, i).t1);
+                        std::copy_n(states + i*width, width, block.input.data());
+                        continue;
+                    }
                     auto * sampler = smpls[block.seq_id].get();
                     const llama_token id = common_sampler_sample(sampler, ctx, i, true);
                     if (params.p_min > 0.0f && inkling2_draft_token_prob(ctx, i, id) < params.p_min) {
@@ -1836,7 +1885,27 @@ struct common_speculative_impl_inkling2_dspark final : public common_speculative
                     }
                     common_sampler_accept(sampler, id, true);
                     std::copy_n(states + i*width, width, block.input.data());
+                    // Lamplight 0163: where the head's runner-up is likely enough, another path starts with it
+                    if (dp.result_alts && dp.n_alts > 0 && dp.result_q == nullptr && step + 1 < block.count &&
+                            (int32_t) (n_alt_started[block.seq_id]) < dp.n_alts && blocks.size() < blocks.capacity()) {
+                        const auto t2 = inkling2_top2(ctx, i);
+                        if (t2.t1 == id && t2.t2 >= 0 && t2.p2 >= tree_min) {
+                            block_data a = block; // the state after this word, the same hidden rows
+                            a.alt  = true;
+                            a.toks.assign(dp.result->begin(), dp.result->end() - 1);
+                            a.toks.push_back(t2.t2);
+                            n_alt_started[block.seq_id]++;
+                            blocks.push_back(std::move(a));
+                        }
+                    }
                 }
+            }
+        }
+        // Lamplight 0163: the other paths, each a whole guess from the first word
+        for (const auto & block : blocks) {
+            auto & dp = dparams[block.seq_id];
+            if (block.alt && dp.result_alts && !dp.result->empty()) {
+                dp.result_alts->push_back(block.toks);
             }
         }
         for (const auto & block : blocks) {
@@ -1845,6 +1914,9 @@ struct common_speculative_impl_inkling2_dspark final : public common_speculative
                 dp.result->clear();
                 if (dp.result_q) {
                     dp.result_q->clear();
+                }
+                if (dp.result_alts) {
+                    dp.result_alts->clear();
                 }
             }
         }
@@ -2708,6 +2780,9 @@ struct common_speculative_impl_ngram_suffix : public common_speculative_impl {
     int next_source = 0;
     llama_tokens ctx; // scratch: the tail being looked up
 
+    // Lamplight 0154: the least share of the vote the runner-up needs to start another path (LLAMA_SPEC_TREE_MIN)
+    float tree_min = std::getenv("LLAMA_SPEC_TREE_MIN") ? (float) std::atof(std::getenv("LLAMA_SPEC_TREE_MIN")) : 0.2f;
+
     explicit common_speculative_impl_ngram_suffix(uint32_t n_seq)
         : common_speculative_impl(COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX, n_seq, common_speculative_suffix_params().n_max)
         , store(common_speculative_suffix_params()) {
@@ -2758,7 +2833,12 @@ struct common_speculative_impl_ngram_suffix : public common_speculative_impl {
             const size_t keep = std::min(prompt.size(), (size_t) store.params.max_back);
             ctx.assign(prompt.end() - keep, prompt.end());
             ctx.push_back(dp.id_last);
-            store.draft(ctx.data(), ctx.size(), *dp.result);
+            if (dp.result_alts && dp.n_alts > 0) {
+                // Lamplight 0154: tree guesses
+                store.draft_tree(ctx.data(), ctx.size(), *dp.result, *dp.result_alts, dp.n_alts, tree_min);
+            } else {
+                store.draft(ctx.data(), ctx.size(), *dp.result);
+            }
         }
     }
 

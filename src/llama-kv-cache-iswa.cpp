@@ -124,6 +124,30 @@ void llama_kv_cache_iswa::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_ds
     kv_swa ->seq_cp(seq_id_src, seq_id_dst, p0, p1);
 }
 
+// Lamplight 0154: tree guesses, on both caches
+bool llama_kv_cache_iswa::seq_branch(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p_fork) {
+    if (!kv_base->seq_branch(seq_id_src, seq_id_dst, p_fork)) {
+        return false;
+    }
+    if (!kv_swa->seq_branch(seq_id_src, seq_id_dst, p_fork)) {
+        kv_base->seq_unbranch(seq_id_dst);
+        return false;
+    }
+    return true;
+}
+
+bool llama_kv_cache_iswa::seq_unbranch(llama_seq_id seq_id) {
+    const bool a = kv_base->seq_unbranch(seq_id);
+    const bool b = kv_swa ->seq_unbranch(seq_id);
+    return a && b;
+}
+
+bool llama_kv_cache_iswa::seq_adopt(llama_seq_id seq_id_dst, llama_seq_id seq_id_branch) {
+    const bool a = kv_base->seq_adopt(seq_id_dst, seq_id_branch);
+    const bool b = kv_swa ->seq_adopt(seq_id_dst, seq_id_branch);
+    return a && b;
+}
+
 void llama_kv_cache_iswa::seq_keep(llama_seq_id seq_id) {
     kv_base->seq_keep(seq_id);
     kv_swa ->seq_keep(seq_id);
