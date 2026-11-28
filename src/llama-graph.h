@@ -395,6 +395,16 @@ public:
     int split_mode = 0; // 0 no split, 1 card copy only, 2 card + processor merged (writing), 3 the RAM copy (prompts)
     int split_used = 0; // the way the layers actually read it (a layer the merge can't take reads the RAM copy)
 
+    // Lamplight 0039 (LLAMA_KV_TIERS): Progressive Memory. 0 none, 1 one word: each copy attended and merged,
+    // 2 a batch: the sharp copies laid over the main cache read as f16, 3 a batch too big: the rings written only
+    int tiers_mode = 0;
+    int tiers_used = 0;
+    std::vector<ggml_tensor *> tier_idxs;  // I64 [n_tokens]: each word's ring slot
+    std::vector<ggml_tensor *> tier_mask;  // mode 1: F16 [ring, 1]
+    ggml_tensor * tier_main_mask = nullptr; // mode 1: F16 [n_kv, 1], the main mask without the cells a tier holds
+    std::vector<ggml_tensor *> tier_slots; // mode 2: I32 [window]: ring slots of the newest words
+    std::vector<ggml_tensor *> tier_cells; // mode 2: I64 [window]: the cells they go over
+
     llm_attn_mask self_attn_mask;
 
     // note: assumes v_rot^2 == I

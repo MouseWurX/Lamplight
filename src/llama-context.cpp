@@ -407,7 +407,7 @@ llama_context::llama_context(
         cparams.fused_kv_rows = false;
 
         const char * LLAMA_KV_ROWS_DISABLE = getenv("LLAMA_KV_ROWS_DISABLE");
-        if (!LLAMA_KV_ROWS_DISABLE) {
+        if (!LLAMA_KV_ROWS_DISABLE && getenv("LLAMA_KV_TIERS") == nullptr) { // Lamplight 0039: Progressive Memory needs the plain mask
             cparams.auto_fkvr = cparams.kv_unified;
         } else {
             LLAMA_LOG_INFO("%s: LLAMA_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
@@ -3571,6 +3571,12 @@ uint32_t llama_context::graph_max_nodes() const {
     // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
     for (const auto & [seq_id, sampler] : sampling.samplers) {
         res += llama_sampler_backend_n_nodes(sampler) * cparams.n_outputs_max_per_seq;
+    }
+
+    // Lamplight 0039: Progressive Memory adds about 40 tensors per attention layer for each part it reads
+    if (const char * ts = getenv("LLAMA_KV_TIERS"); ts != nullptr && *ts != '\0') {
+        const uint32_t n_parts = 2 + (uint32_t) std::count(ts, ts + strlen(ts), ',');
+        res += model.hparams.n_layer() * n_parts * 40;
     }
 
     // Lamplight 0025: making a mask in the graph adds up to 64 blocks of at most 10 tensors, for up to 3 masks

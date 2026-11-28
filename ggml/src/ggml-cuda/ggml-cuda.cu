@@ -6412,6 +6412,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 ) {
                     return true;
                 }
+                // Lamplight 0039: a quantized cache read as f16 (Progressive Memory's batch overlay)
+                if (ggml_is_quantized(src0_type) && src1_type == GGML_TYPE_F16 && ggml_is_contiguous(op->src[1]) &&
+                    ggml_get_to_fp16_nc_cuda(src0_type) != nullptr && op->src[0]->nb[0] == ggml_type_size(src0_type)) {
+                    return true;
+                }
                 if (src0_type == GGML_TYPE_F32 && src1_type == GGML_TYPE_Q8_0) {
                     return true;
                 }

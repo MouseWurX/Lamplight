@@ -1,4 +1,5 @@
 #include "cpy.cuh"
+#include "convert.cuh"
 #include "dequantize.cuh"
 #include "cpy-utils.cuh"
 #if defined(GGML_USE_MUSA) && defined(GGML_MUSA_MUDNN_COPY)
@@ -456,6 +457,15 @@ void ggml_cuda_cpy(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, gg
 
     char * src0_ddc = (char *) src0->data;
     char * src1_ddc = (char *) src1->data;
+
+    // Lamplight 0039: a quantized cache read as f16, through the converters the matrix products use
+    if (ggml_is_quantized(src0->type) && src1->type == GGML_TYPE_F16 && ggml_is_contiguous(src1)) {
+        const auto convert = ggml_get_to_fp16_nc_cuda(src0->type);
+        GGML_ASSERT(convert != nullptr);
+        const size_t ts = ggml_type_size(src0->type);
+        convert(src0->data, (half *) src1->data, ne00, ne01, ne02, src0->ne[3], nb01/ts, nb02/ts, nb03/ts, main_stream);
+        return;
+    }
 
     const bool contiguous_srcs = ggml_is_contiguous(src0) && ggml_is_contiguous(src1);
     const bool can_be_transposed = nb01 == (int64_t)ggml_element_size(src0) &&

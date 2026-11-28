@@ -845,6 +845,58 @@ static void kv_split_tell(const llama_kv_cache_context * mctx, int used) {
     }
 }
 
+// Lamplight 0039: how attention reads Progressive Memory for this batch
+static int kv_tiers_mode(const llama_kv_cache_context * mctx, uint32_t n_tokens, bool training) {
+    const auto * kv = mctx->get_kv();
+    if (kv == nullptr || kv->n_tiers() == 0 || training) {
+        return 0;
+    }
+    return n_tokens == 1 ? 1 : kv->tiers_fit(n_tokens) ? 2 : 3;
+}
+
+static void kv_tiers_tell(const llama_kv_cache_context * mctx, int used) {
+    const auto * kv = mctx->get_kv();
+    if (used > 0 && kv->tiers_first(used)) {
+        if (used == 1) {
+            LLAMA_LOG_INFO("%s: Progressive Memory: writing: each word attends to the sharpest copy of every word, merged\n", __func__);
+        } else if (used == 2) {
+            LLAMA_LOG_INFO("%s: Progressive Memory: reading: the newest words' sharp copies laid over the cache\n", __func__);
+        } else if (used == 3) {
+            LLAMA_LOG_INFO("%s: Progressive Memory: a batch bigger than LLAMA_KV_TIERS_SLACK reads the main cache only (its words are still kept sharp)\n", __func__);
+        } else {
+            LLAMA_LOG_WARN("%s: !!! Progressive Memory NOT USED for some layers: this attention can't merge (sinks, soft-capping, ALiBi or no flash attention); they read the main cache\n", __func__);
+        }
+    }
+}
+
+static void kv_tiers_set_input(llm_graph_input_attn_kv * inp, const llama_kv_cache_context * mctx, const llama_ubatch * ubatch) {
+    if (inp->tiers_mode == 0) {
+        return;
+    }
+    const auto * kv = mctx->get_kv();
+    for (uint32_t t = 0; t < inp->tier_idxs.size(); ++t) {
+        if (inp->tier_idxs[t] && inp->tier_idxs[t]->buffer) {
+            kv->set_input_tier_idxs(inp->tier_idxs[t], ubatch, t);
+        }
+        if (t < inp->tier_mask.size() && inp->tier_mask[t] && inp->tier_mask[t]->buffer) {
+            kv->set_input_tier_mask(inp->tier_mask[t], ubatch, t);
+        }
+        if (t < inp->tier_slots.size() && inp->tier_slots[t] && inp->tier_slots[t]->buffer) {
+            kv->set_input_tier_fill(inp->tier_slots[t], inp->tier_cells[t], ubatch, t, mctx->get_n_kv());
+        }
+    }
+    // one word: the main cache's mask without the cells a tier holds (a copy of the plain mask's row)
+    // (filled the plain way first: the plain mask itself may be left unallocated when no layer reads it)
+    if (inp->tier_main_mask && inp->tier_main_mask->buffer) {
+        llm_attn_mask m = inp->self_attn_mask;
+        m.raw  = inp->tier_main_mask;
+        m.rows = nullptr;
+        mctx->set_input_attn_mask(m, ubatch, inp->cparams.causal_attn);
+        kv->tiers_cut_main_mask(inp->tier_main_mask, ubatch, mctx->get_n_kv());
+    }
+    kv_tiers_tell(mctx, inp->tiers_used);
+}
+
 void llm_graph_input_attn_kv::set_input(const llama_ubatch * ubatch) {
     // the idxs are left unallocated when the KV cache is bypassed during training
     if (self_k_idxs && self_k_idxs->buffer) {
@@ -863,6 +915,8 @@ void llm_graph_input_attn_kv::set_input(const llama_ubatch * ubatch) {
     if (self_attn_mask.raw && self_attn_mask.raw->buffer) {
         mctx->set_input_attn_mask(self_attn_mask, ubatch, cparams.causal_attn);
     }
+
+    kv_tiers_set_input(this, mctx, ubatch); // Lamplight 0039
 }
 
 bool llm_graph_input_attn_kv::can_reuse(const llm_graph_params & params) {
@@ -878,6 +932,7 @@ bool llm_graph_input_attn_kv::can_reuse(const llm_graph_params & params) {
     res &= can_reuse_attn_mask(self_attn_mask, mctx, params.ubatch, params.cparams);
 
     res &= split_mode == kv_split_mode(mctx, params.ubatch.n_tokens, params.cparams.training); // Lamplight 0036
+    res &= tiers_mode == kv_tiers_mode(mctx, params.ubatch.n_tokens, params.cparams.training); // Lamplight 0039
 
     return res;
 }
@@ -1427,6 +1482,7 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
 
     // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
     mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
+    kv_tiers_set_input(inp_attn.get(), mctx->get_attn(), ubatch); // Lamplight 0039
 
     const int64_t n_rs = mctx->get_recr()->get_n_rs();
 
@@ -1454,6 +1510,7 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
     res &= can_reuse_attn_mask(inp_attn->self_attn_mask, mctx->get_attn(), params.ubatch, params.cparams);
 
     res &= inp_attn->split_mode == kv_split_mode(mctx->get_attn(), params.ubatch.n_tokens, params.cparams.training); // Lamplight 0036
+    res &= inp_attn->tiers_mode == kv_tiers_mode(mctx->get_attn(), params.ubatch.n_tokens, params.cparams.training); // Lamplight 0039
 
     res &= inp_rs->s_copy->ne[0] == mctx->get_recr()->get_n_rs();
 
@@ -3664,6 +3721,40 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
         if (inp->split_mode > 0) {
             inp->self_kv_idxs_hot = mctx_cur->build_input_idxs_hot(ctx0, ubatch);
         }
+
+        // Lamplight 0039: Progressive Memory's inputs
+        inp->tiers_mode = kv_tiers_mode(mctx_cur, ubatch.n_tokens, cparams.training);
+        if (inp->tiers_mode > 0) {
+            const auto * kv = mctx_cur->get_kv();
+            for (uint32_t t = 0; t < kv->n_tiers(); ++t) {
+                ggml_tensor * ix = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, ubatch.n_tokens);
+                ggml_set_input(ix);
+                ggml_format_name(ix, "attn_inp_tier%u_idxs", t);
+                inp->tier_idxs.push_back(ix);
+                if (inp->tiers_mode == 1 && t == 0 && inp->self_attn_mask.raw && inp->self_attn_mask.raw->type == GGML_TYPE_F16 &&
+                    inp->self_attn_mask.rows == nullptr && inp->self_attn_mask.raw->ne[1] == 1 && inp->self_attn_mask.raw->ne[3] == 1) {
+                    inp->tier_main_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, inp->self_attn_mask.raw->ne[0], 1);
+                    ggml_set_input(inp->tier_main_mask);
+                    ggml_set_name(inp->tier_main_mask, "attn_inp_tier_main_mask");
+                }
+                if (inp->tiers_mode == 1) {
+                    ggml_tensor * m = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, kv->tier_ring(t), 1);
+                    ggml_set_input(m);
+                    ggml_format_name(m, "attn_inp_tier%u_mask", t);
+                    inp->tier_mask.push_back(m);
+                } else if (inp->tiers_mode == 2) {
+                    const uint32_t w = std::min(kv->tier_window(t), mctx_cur->get_n_kv());
+                    ggml_tensor * sl = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, w);
+                    ggml_tensor * ce = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, w);
+                    ggml_set_input(sl);
+                    ggml_set_input(ce);
+                    ggml_format_name(sl, "attn_inp_tier%u_slots", t);
+                    ggml_format_name(ce, "attn_inp_tier%u_cells", t);
+                    inp->tier_slots.push_back(sl);
+                    inp->tier_cells.push_back(ce);
+                }
+            }
+        }
     }
 
     inp->self_k_rot = mctx_cur->get_k_rot();
@@ -3781,6 +3872,11 @@ ggml_tensor * llm_graph_context::build_attn(
 
     // Lamplight 0036 (LLAMA_KV_SPLIT): this layer's K and V are in RAM with a copy of the first cells on the card
     const bool split = !cparams.training && inp->split_mode > 0 && inp->self_kv_idxs_hot != nullptr && mctx_cur->has_split(il);
+    // Lamplight 0039 (LLAMA_KV_TIERS): Progressive Memory, sharper copies of the newest words in rings
+    const llama_kv_cache * kvt = mctx_cur->get_kv();
+    const bool tiered = !cparams.training && inp->tiers_mode > 0 && kvt->has_tiers(il) && inp->tier_idxs.size() == kvt->n_tiers();
+    const bool tiers_can = tiered && cparams.flash_attn && sinks == nullptr && kq_b == nullptr && kv_rows == nullptr &&
+            kq_mask != nullptr && kq_mask->type == GGML_TYPE_F16 && !hparams.attn_soft_cap && hparams.f_max_alibi_bias == 0.0f && v_mla == nullptr;
 
     if (cparams.training) {
         GGML_ASSERT(mctx_cur->get_n_kv() == n_tokens);
@@ -3792,15 +3888,22 @@ ggml_tensor * llm_graph_context::build_attn(
             const auto & k_idxs = inp->get_k_idxs();
             const auto & v_idxs = inp->get_v_idxs();
 
-            if (split) {
+            if (split || tiered) {
                 mctx_cur->split_write_begin();
             }
             ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
             ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
-            if (split) {
+            if (split || tiered) {
                 mctx_cur->split_write_end();
+            }
+            if (split) {
                 ggml_build_forward_expand(gf, mctx_cur->cpy_k_hot(ctx0, k_cur, inp->self_kv_idxs_hot, il));
                 ggml_build_forward_expand(gf, mctx_cur->cpy_v_hot(ctx0, v_cur, inp->self_kv_idxs_hot, il));
+            }
+            // Lamplight 0039: every word also goes into each tier's ring, from the same full-precision K and V
+            for (uint32_t t = 0; tiered && t < kvt->n_tiers(); ++t) {
+                ggml_build_forward_expand(gf, kvt->cpy_k_tier(ctx0, k_cur, inp->tier_idxs[t], il, t));
+                ggml_build_forward_expand(gf, kvt->cpy_v_tier(ctx0, v_cur, inp->tier_idxs[t], il, t));
             }
         }
 
@@ -3812,7 +3915,75 @@ ggml_tensor * llm_graph_context::build_attn(
     const uint32_t n_hot = split ? mctx_cur->get_split_hot() : 0;
     ggml_backend_t be_card = split ? kv_split_backend_of(sched, mctx_cur->get_k_hot(ctx0, il, 1)->view_src) : nullptr;
 
-    if (split && be_card != nullptr && inp->split_mode == 1) {
+    if (tiered && !tiers_can && inp->tiers_mode < 3) {
+        inp->tiers_used = 4; // said once: these layers read the main cache
+    }
+    if (tiers_can && inp->tiers_mode == 1 && inp->tier_main_mask != nullptr) {
+        // one word: attend to the main cache (without the cells a tier holds) and to each ring, each part on its own
+        // with a sink far below every score (so a part with nothing to read gives 0, not 0/0), then weight each part
+        // by its share: the softmax of the parts' log-sum-exps, worked out from the same scores
+        const uint32_t n_kv = mctx_cur->get_n_kv();
+        struct part { ggml_tensor * k, * v, * m; int64_t n; };
+        std::vector<part> parts;
+        parts.push_back({ k, v, inp->tier_main_mask, (int64_t) n_kv });
+        for (uint32_t t = 0; t < kvt->n_tiers(); ++t) {
+            parts.push_back({ kvt->get_k_tier(ctx0, il, t), kvt->get_v_tier(ctx0, il, t), inp->tier_mask[t], (int64_t) kvt->tier_ring(t) });
+        }
+        const int64_t n_head = q->ne[1];
+        ggml_tensor * floor_sink = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, n_head), -1e30f);
+        ggml_tensor * lses = nullptr;
+        std::vector<ggml_tensor *> outs;
+        for (const auto & pt : parts) {
+            ggml_tensor * qp = ggml_permute(ctx0, q, 0, 2, 1, 3);       // [d, n_tokens, n_head]
+            ggml_tensor * kt = ggml_permute(ctx0, pt.k, 0, 2, 1, 3);    // [d, n, n_head_kv]
+            ggml_tensor * x  = ggml_mul_mat(ctx0, kt, qp);              // [n, n_tokens, n_head]
+            ggml_prec_set_acc(x, GGML_PREC_F32);
+            x = ggml_scale(ctx0, x, kq_scale);
+            x = ggml_add(ctx0, x, ggml_cast(ctx0, ggml_view_2d(ctx0, pt.m, pt.n, 1, pt.m->nb[1], 0), GGML_TYPE_F32));
+            x = ggml_reshape_2d(ctx0, x, pt.n, x->ne[1]*x->ne[2]);
+            ggml_tensor * c = ggml_clamp(ctx0, ggml_pool_1d(ctx0, x, GGML_OP_POOL_MAX, pt.n, pt.n, 0), -1e30f, 1e30f);
+            ggml_tensor * e = ggml_exp(ctx0, ggml_sub(ctx0, x, c));
+            ggml_tensor * l = ggml_add(ctx0, ggml_log(ctx0, ggml_sum_rows(ctx0, e)), c); // [1, n_head]
+            l = ggml_reshape_2d(ctx0, l, 1, n_head);
+            lses = lses == nullptr ? l : ggml_concat(ctx0, lses, l, 0);   // [n_parts, n_head]
+            outs.push_back(build_attn_mha(q, pt.k, pt.v, nullptr, pt.m, nullptr, floor_sink, nullptr, 0, kq_scale, il));
+        }
+        cb(lses, "tiers_lse", il);
+        ggml_tensor * w = ggml_soft_max(ctx0, lses);                      // [n_parts, n_head]
+        for (size_t i = 0; i < outs.size(); ++i) {
+            ggml_tensor * wi = ggml_cont(ctx0, ggml_view_2d(ctx0, w, 1, n_head, w->nb[1], i*ggml_element_size(w)));
+            ggml_tensor * oi = ggml_reshape_3d(ctx0, outs[i], outs[i]->ne[0]/n_head, n_head, outs[i]->ne[1]);
+            oi = ggml_mul(ctx0, oi, ggml_reshape_3d(ctx0, wi, 1, n_head, 1));
+            cur = cur == nullptr ? oi : ggml_add(ctx0, cur, oi);
+        }
+        cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]);
+        cb(cur, "tiers_merged", il);
+        inp->tiers_used = std::max(inp->tiers_used, 1);
+    } else if (tiers_can && inp->tiers_mode == 2 && inp->tier_slots.size() == kvt->n_tiers()) {
+        // a batch: read the main cache as f16 and lay each tier's copies of the newest words over it, the widest
+        // tier first so the sharpest one wins; then one plain attention over it
+        const uint32_t n_kv = mctx_cur->get_n_kv();
+        auto overlay = [&](ggml_tensor * main, bool is_k) {
+            ggml_tensor * f = ggml_cast(ctx0, main, GGML_TYPE_F16);      // [d, n_head_kv, n_kv, 1]
+            f = ggml_reshape_2d(ctx0, f, f->ne[0]*f->ne[1], f->ne[2]);
+            for (int t = (int) kvt->n_tiers() - 1; t >= 0; --t) {
+                ggml_tensor * ring = is_k ? kvt->get_k_tier(ctx0, il, t) : kvt->get_v_tier(ctx0, il, t);
+                ring = ggml_reshape_2d(ctx0, ring, ring->ne[0]*ring->ne[1], ring->ne[2]);
+                ggml_tensor * rows = ggml_get_rows(ctx0, ring, inp->tier_slots[t]); // f32 [d*h, w]
+                f = ggml_set_rows(ctx0, f, rows, inp->tier_cells[t]);
+            }
+            return ggml_reshape_4d(ctx0, f, main->ne[0], main->ne[1], n_kv, 1);
+        };
+        ggml_tensor * kf = overlay(k, true);
+        ggml_tensor * vf = overlay(v, false);
+        cb(kf, "tiers_k", il);
+        cb(vf, "tiers_v", il);
+        cur = build_attn_mha(q, kf, vf, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
+        inp->tiers_used = std::max(inp->tiers_used, 2);
+    } else if (tiered && inp->tiers_mode == 3) {
+        inp->tiers_used = std::max(inp->tiers_used, 3);
+        cur = build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
+    } else if (split && be_card != nullptr && inp->split_mode == 1) {
         // the whole chat fits in the card's copy
         inp->split_used = std::max(inp->split_used, 1);
         cur = build_attn_mha(q, mctx_cur->get_k_hot(ctx0, il, n_kv), mctx_cur->get_v_hot(ctx0, il, n_kv),

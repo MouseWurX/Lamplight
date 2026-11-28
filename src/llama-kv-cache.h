@@ -17,6 +17,13 @@ struct llama_context;
 // llama_kv_cache
 //
 
+// Lamplight 0039: what a tier looks like to the mask code
+struct llama_kv_cache_tier_view {
+    uint32_t window;
+    uint32_t ring;
+    const std::vector<llama_pos> * tag;
+};
+
 class llama_kv_cache : public llama_memory_i {
 public:
     struct stream_copy_info {
@@ -293,7 +300,25 @@ private:
         ggml_tensor * k_hot = nullptr;
         ggml_tensor * v_hot = nullptr;
         mutable bool  hot_stale = false; // something other than the split-aware attention wrote this layer
+
+        // Lamplight 0039 (LLAMA_KV_TIERS): rings with a sharper copy of the newest words, one per tier
+        std::vector<ggml_tensor *> k_tier;
+        std::vector<ggml_tensor *> v_tier;
     };
+
+    // Lamplight 0039 (LLAMA_KV_TIERS): Progressive Memory. The cache keeps every word at its own type (-ctk/-ctv);
+    // each tier keeps the newest `window` words again at a sharper type, in a ring of `ring` cells (slot = pos % ring).
+    // Each word is written to every tier straight from full precision, so nothing is rounded twice.
+    struct kv_tier {
+        ggml_type type;
+        uint32_t  window;
+        uint32_t  ring;
+        std::vector<llama_pos> tag; // the position each slot holds, -1 for none
+    };
+    std::vector<kv_tier> tiers;      // sharpest first (the smallest window)
+    uint32_t tier_slack = 0;         // the biggest batch whose words all keep their windows (ring - window)
+    mutable uint32_t tiers_told = 0;
+    void tiers_forget(llama_pos p0, llama_pos p1); // positions in [p0, p1) leave the tiers (p1 < 0: to the end)
 
     mutable bool split_writing = false; // set while the split-aware attention stores K and V
     mutable uint32_t split_told = 0;
@@ -313,6 +338,24 @@ public:
     bool split_first(int mode) const { const bool f = !(split_told & (1u << mode)); split_told |= 1u << mode; return f; }
     void split_write_begin() const { split_writing = true; }
     void split_write_end()   const { split_writing = false; }
+
+    // Lamplight 0039 (LLAMA_KV_TIERS)
+    uint32_t n_tiers() const { return (uint32_t) tiers.size(); }
+    uint32_t tier_window(uint32_t t) const { return tiers[t].window; }
+    uint32_t tier_ring(uint32_t t) const { return tiers[t].ring; }
+    bool     tiers_fit(uint32_t n_tokens) const { return !tiers.empty() && n_tokens <= tier_slack; }
+    bool     tiers_first(int mode) const { const bool f = !(tiers_told & (1u << mode)); tiers_told |= 1u << mode; return f; }
+    bool     has_tiers(int32_t il) const;
+    ggml_tensor * get_k_tier(ggml_context * ctx, int32_t il, uint32_t t) const;
+    ggml_tensor * get_v_tier(ggml_context * ctx, int32_t il, uint32_t t) const;
+    ggml_tensor * cpy_k_tier(ggml_context * ctx, ggml_tensor * k_cur, ggml_tensor * idxs, int32_t il, uint32_t t) const;
+    ggml_tensor * cpy_v_tier(ggml_context * ctx, ggml_tensor * v_cur, ggml_tensor * idxs, int32_t il, uint32_t t) const;
+    void set_input_tier_idxs(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t t) const;
+    // one word (writing): the tier's own mask, and the main mask without the cells a tier holds
+    void set_input_tier_mask(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t t) const;
+    void tiers_cut_main_mask(ggml_tensor * mask, const llama_ubatch * ubatch, uint32_t n_kv) const;
+    // a batch (reading): for the newest `window` words, the tier slot and the cell it goes over
+    void set_input_tier_fill(ggml_tensor * slots, ggml_tensor * cells_dst, const llama_ubatch * ubatch, uint32_t t, uint32_t n_kv) const;
 private:
 
     bool v_trans = true;  // the value tensor is transposed
@@ -467,6 +510,9 @@ public:
     ggml_tensor * cpy_v_hot(ggml_context * ctx, ggml_tensor * v_cur, ggml_tensor * idxs_hot, int32_t il) const;
     ggml_tensor * build_input_idxs_hot(ggml_context * ctx, const llama_ubatch & ubatch) const;
     void          set_input_idxs_hot(ggml_tensor * dst, const llama_ubatch * ubatch) const;
+
+    // Lamplight 0039
+    const llama_kv_cache * get_kv() const { return kv; }
 
     uint32_t get_n_kv_rows() const;
 
