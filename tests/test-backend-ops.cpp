@@ -5293,6 +5293,93 @@ struct test_gated_delta_net : public test_case {
     }
 };
 
+// Lamplight 0135: GGML_OP_GATED_DELTA_NET with replay (ggml_gated_delta_net_ext, 0130): the pending tokens of the
+// last ubatch run first, n_rep[s] of them for sequence s, and the state out is after the replay when keep is set
+struct test_gated_delta_net_replay : public test_case {
+    const int64_t head_count;
+    const int64_t head_size;
+    const int64_t n_seq_tokens;
+    const int64_t n_seqs;
+    const int64_t n_pend;
+    const int     v_repeat;
+    const bool    kda;
+    const bool    keep;
+
+    std::string vars() override {
+        return VARS_TO_STR8(head_count, head_size, n_seq_tokens, n_seqs, n_pend, v_repeat, kda, keep);
+    }
+
+    test_gated_delta_net_replay(int64_t head_count = 4, int64_t head_size = 64, int64_t n_seq_tokens = 1, int64_t n_seqs = 1,
+            int64_t n_pend = 3, int v_repeat = 1, bool kda = false, bool keep = false)
+        : head_count(head_count), head_size(head_size), n_seq_tokens(n_seq_tokens), n_seqs(n_seqs), n_pend(n_pend),
+          v_repeat(v_repeat), kda(kda), keep(keep) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int64_t H = head_count * v_repeat;
+        ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, head_count, n_seq_tokens, n_seqs);
+        ggml_tensor * k = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, head_count, n_seq_tokens, n_seqs);
+        ggml_tensor * v = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, H, n_seq_tokens, n_seqs);
+        ggml_set_name(q, "q");
+        ggml_set_name(k, "k");
+        ggml_set_name(v, "v");
+        const int64_t g_ne0 = kda ? head_size : 1;
+        ggml_tensor * g     = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, g_ne0, H, n_seq_tokens, n_seqs);
+        ggml_tensor * beta  = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, H, n_seq_tokens, n_seqs);
+        ggml_tensor * state = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, head_size, H, n_seqs);
+        ggml_set_name(g,     "g");
+        ggml_set_name(beta,  "beta");
+        ggml_set_name(state, "state");
+        ggml_tensor * pend_k  = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, head_count, n_pend, n_seqs);
+        ggml_tensor * pend_v  = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, H, n_pend, n_seqs);
+        ggml_tensor * pend_gb = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, g_ne0, H, 2*n_pend, n_seqs);
+        ggml_tensor * n_rep   = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_seqs);
+        ggml_set_name(pend_k,  "pend_k");
+        ggml_set_name(pend_v,  "v_pend");
+        ggml_set_name(pend_gb, "pend_gb");
+        ggml_set_name(n_rep,   "n_rep");
+        q      = ggml_l2_norm(ctx, q, 1e-6f);
+        k      = ggml_l2_norm(ctx, k, 1e-6f);
+        pend_k = ggml_l2_norm(ctx, pend_k, 1e-6f);
+        return ggml_gated_delta_net_ext(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, keep);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            if (ggml_is_view_op(t->op)) { continue; }
+            if (strcmp(t->name, "g") == 0) {
+                init_tensor_uniform(t, -20.0f, -1e-4f);
+            } else if (strcmp(t->name, "beta") == 0) {
+                init_tensor_uniform(t, 0.0f, 1.0f);
+            } else if (strcmp(t->name, "v") == 0 || strcmp(t->name, "v_pend") == 0) {
+                init_tensor_uniform(t, -0.3f, 5.0f);
+            } else if (strcmp(t->name, "pend_gb") == 0) {
+                // the gates of the n_pend tokens (negative), then their betas (0..1), for each sequence
+                std::vector<float> data(ggml_nelements(t));
+                std::uniform_real_distribution<float> gd(-20.0f, -1e-4f), bd(0.0f, 1.0f);
+                std::mt19937 rng(1234);
+                const int64_t per = t->ne[0] * t->ne[1];
+                for (int64_t s = 0; s < t->ne[3]; ++s) {
+                    for (int64_t i2 = 0; i2 < t->ne[2]; ++i2) {
+                        for (int64_t j = 0; j < per; ++j) {
+                            data[(s*t->ne[2] + i2)*per + j] = i2 < n_pend ? gd(rng) : bd(rng);
+                        }
+                    }
+                }
+                ggml_backend_tensor_set(t, data.data(), 0, data.size() * sizeof(float));
+            } else if (strcmp(t->name, "n_rep") == 0) {
+                // every count from none to all of them across the sequences
+                std::vector<int32_t> data(n_seqs);
+                for (int64_t s = 0; s < n_seqs; ++s) {
+                    data[s] = (int32_t) ((s*2 + n_pend) % (n_pend + 1));
+                }
+                ggml_backend_tensor_set(t, data.data(), 0, data.size() * sizeof(int32_t));
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+};
+
 // GGML_OP_GATED_DELTA_NET + GGML_OP_CPY (recurrent cache fusion)
 struct test_gated_delta_net_cache_fusion : public test_case {
     const ggml_type type;
@@ -9145,6 +9232,30 @@ struct test_flash_attn_ext : public test_case {
     }
 };
 
+// Lamplight 0135: flash attention that also hands back each row's log-sum-exp (0045, ggml_flash_attn_ext_with_lse),
+// Progressive Memory's way of joining its parts; the last slice of dim 3 holds the log-sum-exps
+struct test_flash_attn_ext_lse : public test_flash_attn_ext {
+    using test_flash_attn_ext::test_flash_attn_ext;
+
+    std::string vars() override {
+        return test_flash_attn_ext::vars() + ",lse=1";
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        test_flash_attn_ext::build_graph(ctx);
+        ggml_tensor * q = ggml_get_tensor(ctx, "q");
+        ggml_tensor * k = ggml_get_tensor(ctx, "k");
+        ggml_tensor * v = ggml_get_tensor(ctx, "v");
+        ggml_tensor * m = mask  ? ggml_get_tensor(ctx, "m") : nullptr;
+        ggml_tensor * s = sinks ? ggml_get_tensor(ctx, "s") : nullptr;
+        ggml_tensor * out = ggml_flash_attn_ext_with_lse(ctx, q, k, v, m, 1.0f/sqrtf(hsk), 0.0f, 0.0f);
+        ggml_flash_attn_ext_add_sinks(out, s);
+        ggml_prec_set_acc(out, prec);
+        ggml_set_name(out, "out_lse");
+        return out;
+    }
+};
+
 // large Q values, so the online softmax has to rescale the partial results
 struct test_flash_attn_ext_large_logits : public test_flash_attn_ext {
     static constexpr int q_range = 20;
@@ -10803,6 +10914,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_I32, { 1, 8, 1, 3 }, { 1, 1 }, 2, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_Q8_0, GGML_TYPE_I32, { 256, 5, 1, 3 }, { 1, 1, }, 1, false));
     for (ggml_type src_type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
+        for (ggml_type type : {GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV}) { // Lamplight 0135: the chat memory writes
+            for (int b : {1, 7}) {
+                for (bool v : {false, true}) {
+                    test_cases.emplace_back(new test_set_rows(src_type, type, GGML_TYPE_I64, { 256, 5,  b, 3 }, { 1, 1, }, 1, v));
+                    test_cases.emplace_back(new test_set_rows(src_type, type, GGML_TYPE_I32, { 256, 11, 1, b }, { 2, 3, }, 7, v));
+                }
+            }
+        }
+    }
+    for (ggml_type src_type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
         for (ggml_type type : all_types) {
             for (int b : {1, 7}) {
                 for (bool v : {false, true}) {
@@ -11296,6 +11417,20 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    for (ggml_type type_q : {GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV}) { // Lamplight 0135: chat memory copies both ways
+        test_cases.emplace_back(new test_cpy(GGML_TYPE_F32, type_q, {256, 4, 4, 4}));
+        test_cases.emplace_back(new test_cpy(GGML_TYPE_F32, type_q, {256, 2, 3, 4}, {-1,-1,-1,-1}, {0, 2, 1, 3}));
+        test_cases.emplace_back(new test_cpy(type_q, GGML_TYPE_F32, {256, 4, 4, 4}));
+        test_cases.emplace_back(new test_cpy(type_q, GGML_TYPE_F32, {256, 2, 3, 4}, {-1,-1,-1,-1}, {0, 2, 1, 3}));
+        test_cases.emplace_back(new test_cpy(type_q, type_q, {256, 4, 4, 4}));
+        test_cases.emplace_back(new test_get_rows(type_q, 256, 5, 4, 1, 1, false));
+        test_cases.emplace_back(new test_get_rows(type_q, 256, 5, 4, 7, 1, true));
+    }
+    // Lamplight 0135: a quantized cache read as f16 (0039, Progressive Memory's batch overlay)
+    for (ggml_type type_q : {GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q5_1, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_NL, GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV}) {
+        test_cases.emplace_back(new test_cpy(type_q, GGML_TYPE_F16, {256, 4, 4, 4}));
+        test_cases.emplace_back(new test_cpy(type_q, GGML_TYPE_F16, {256, 2, 3, 4}, {-1,-1,-1,-1}, {0, 2, 1, 3}));
+    }
     for (ggml_type type_src : {GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_F32}) {
         for (ggml_type type_dst : all_types) {
             test_cases.emplace_back(new test_cpy(type_src, type_dst, {256, 4, 4, 4}));
@@ -13014,6 +13149,39 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // Lamplight 0135: Progressive Memory's flash attention with its log-sum-exp (0045): one word (its use), a few, a
+    // batch; GQA; a long cache (split into parts on the card); with and without a sink
+    for (ggml_type t : { GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV }) {
+        for (int hs : { 64, 128 }) {
+            for (int nr2 : { 1, 4 }) {
+                for (int kv : { 113, 512, 8192 }) {
+                    for (int nb : { 1, 2, 40 }) {
+                        for (bool sinks : { false, true }) {
+                            test_cases.emplace_back(new test_flash_attn_ext_lse(hs, hs, 4, {nr2, 1}, kv, nb, true, sinks, 0.0f, 0.0f, GGML_PREC_F32, t, t));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Lamplight 0135: the 3-bit and 2-bit chat memory types (0038 q3_0, 0046 q2_kv), alone and under a sharper K
+    for (auto kv_types : std::vector<std::pair<ggml_type, ggml_type>>{
+            {GGML_TYPE_Q3_0, GGML_TYPE_Q3_0}, {GGML_TYPE_Q4_0, GGML_TYPE_Q3_0}, {GGML_TYPE_Q8_0, GGML_TYPE_Q3_0},
+            {GGML_TYPE_Q2_KV, GGML_TYPE_Q2_KV}, {GGML_TYPE_Q4_0, GGML_TYPE_Q2_KV}, {GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV}, {GGML_TYPE_F16, GGML_TYPE_Q3_0}}) {
+        for (int hs : { 64, 128 }) {
+            for (int nr2 : { 1, 4 }) {
+                for (int kv : { 113, 512 }) {
+                    for (int nb : { 1, 3, 32, 75 }) {
+                        for (ggml_prec prec : { GGML_PREC_F32, GGML_PREC_UNDEFINED }) {
+                            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {nr2, 1}, kv, nb, true, false, 0.0f, 0.0f, prec, kv_types.first, kv_types.second));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // asymmetric head_dim (hsk != hsv) with one or both sides not 64-aligned
     test_cases.emplace_back(new test_flash_attn_ext(72, 64, 4, {1, 1}, 256, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(64, 72, 4, {1, 1}, 256, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
@@ -13389,6 +13557,18 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 128, 1, 1));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 16, 1, 1));
+    // Lamplight 0135: replay of pending tokens (MTP on Qwen 3.5 / 3.6), every count 0..n_pend across sequences
+    for (bool keep : { false, true }) {
+        for (bool kda : { false, true }) {
+            for (int64_t T : { 1, 2, 4, 17, 64, 100 }) {
+                test_cases.emplace_back(new test_gated_delta_net_replay(4, 64,  T, 1, 3, 1, kda, keep));
+                test_cases.emplace_back(new test_gated_delta_net_replay(4, 64,  T, 4, 3, 1, kda, keep));
+                test_cases.emplace_back(new test_gated_delta_net_replay(2, 128, T, 3, 4, 2, kda, keep));
+            }
+            test_cases.emplace_back(new test_gated_delta_net_replay(4, 32,  4, 2, 1, 1, kda, keep));
+            test_cases.emplace_back(new test_gated_delta_net_replay(4, 16,  4, 5, 4, 1, kda, keep));
+        }
+    }
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 16, 1, 1, 1, true, true));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 16, 1, 1, 1, false, true));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 64, 1, 2));

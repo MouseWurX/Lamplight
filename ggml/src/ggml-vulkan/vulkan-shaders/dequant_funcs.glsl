@@ -155,6 +155,38 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
 }
 #endif
 
+// Lamplight 0135: q3_0 codes c = 0..7 for (c - 4) * d; q2_kv codes c = 0..3 for (2c - 3) * d/2 (get_dm gives d/2)
+#if defined(DATA_A_Q3_0)
+uint q3_0_code(uint ib, uint j, uint a_offset) {
+    return ((uint(data_a[a_offset + ib].qs[j / 4u]) >> (2u * (j % 4u))) & 3u) |
+           (((uint(data_a[a_offset + ib].qh[j / 8u]) >> (j % 8u)) & 1u) << 2u);
+}
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    return vec2(q3_0_code(ib, iqs, a_offset), q3_0_code(ib, iqs + 1u, a_offset)) - 4.0f;
+}
+vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+    return vec4(q3_0_code(ib, iqs, a_offset), q3_0_code(ib, iqs + 1u, a_offset),
+                q3_0_code(ib, iqs + 2u, a_offset), q3_0_code(ib, iqs + 3u, a_offset)) - 4.0f;
+}
+vec2 get_dm(uint ib, uint a_offset) {
+    return vec2(float(data_a[a_offset + ib].d), 0);
+}
+#endif
+
+#if defined(DATA_A_Q2_KV)
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    const uint bits = uint(data_a[a_offset + ib].qs[iqs / 4u]) >> (2u * (iqs % 4u));
+    return 2.0f * vec2(bits & 3u, (bits >> 2u) & 3u) - 3.0f;
+}
+vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+    const uint bits = uint(data_a[a_offset + ib].qs[iqs / 4u]);
+    return 2.0f * vec4(bits & 3u, (bits >> 2u) & 3u, (bits >> 4u) & 3u, bits >> 6u) - 3.0f;
+}
+vec2 get_dm(uint ib, uint a_offset) {
+    return vec2(0.5f * float(data_a[a_offset + ib].d), 0);
+}
+#endif
+
 #if defined(DATA_A_IQ1_S)
 vec2 dequantize(uint ib, uint iqs, uint a_offset) {
     const uint ib32 = iqs / 32;

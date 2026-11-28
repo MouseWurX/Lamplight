@@ -236,6 +236,55 @@ struct block_q2_0_packed16
 #define DATA_A_QUANT_LEGACY
 #endif
 
+// Lamplight 0135: the 3-bit and 2-bit chat memory types (0038 q3_0, 0046 q2_kv) for Vulkan, laid out as in ggml-common.h
+#define QUANT_K_Q3_0 32
+#define QUANT_R_Q3_0 1
+
+struct block_q3_0
+{
+    float16_t d;
+    uint8_t qs[QUANT_K_Q3_0 / 4]; // low two bits, value j at bits 2*(j%4) of qs[j/4]
+    uint8_t qh[QUANT_K_Q3_0 / 8]; // high bit, value j at bit j%8 of qh[j/8]
+};
+
+struct block_q3_0_packed16
+{
+    float16_t d;
+    uint16_t qs[QUANT_K_Q3_0 / 8];
+    uint16_t qh[QUANT_K_Q3_0 / 16];
+};
+
+#if defined(DATA_A_Q3_0)
+#define QUANT_K QUANT_K_Q3_0
+#define QUANT_R QUANT_R_Q3_0
+#define QUANT_AUXF 1
+#define A_TYPE block_q3_0
+#define A_TYPE_PACKED16 block_q3_0_packed16
+#endif
+
+#define QUANT_K_Q2_KV 32
+#define QUANT_R_Q2_KV 1
+
+struct block_q2_kv
+{
+    float16_t d;                   // two steps: values are (2c - 3) * d/2
+    uint8_t qs[QUANT_K_Q2_KV / 4]; // 2-bit codes, value j at bits 2*(j%4) of qs[j/4]
+};
+
+struct block_q2_kv_packed16
+{
+    float16_t d;
+    uint16_t qs[QUANT_K_Q2_KV / 8];
+};
+
+#if defined(DATA_A_Q2_KV)
+#define QUANT_K QUANT_K_Q2_KV
+#define QUANT_R QUANT_R_Q2_KV
+#define QUANT_AUXF 1
+#define A_TYPE block_q2_kv
+#define A_TYPE_PACKED16 block_q2_kv_packed16
+#endif
+
 #define QUANT_K_Q8_1 32
 #define QUANT_R_Q8_1 1
 

@@ -1031,10 +1031,11 @@ ggml_backend_buffer_t ggml_backend_dev_buffer_from_host_ptr(ggml_backend_dev_t d
 bool ggml_backend_dev_supports_op(ggml_backend_dev_t device, const struct ggml_tensor * op) {
     GGML_ASSERT(device);
     // Lamplight 0045: flash attention that also writes each row's log-sum-exp is known only to the processor,
-    // CUDA and card sharing (whose far side checks again); every other back end would leave that slice unwritten
+    // CUDA, Vulkan (Lamplight 0135) and card sharing (whose far side checks again); every other back end would leave that
+    // slice unwritten
     if (ggml_flash_attn_ext_has_lse(op)) {
         const char * reg = device->reg ? ggml_backend_reg_name(device->reg) : "";
-        if (strcmp(reg, "CPU") != 0 && strcmp(reg, "CUDA") != 0 && strncmp(reg, "RPC", 3) != 0) {
+        if (strcmp(reg, "CPU") != 0 && strcmp(reg, "CUDA") != 0 && strcmp(reg, "Vulkan") != 0 && strncmp(reg, "RPC", 3) != 0) {
             return false;
         }
     }
