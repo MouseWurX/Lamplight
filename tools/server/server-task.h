@@ -84,6 +84,7 @@ struct task_params {
     bool expert_trace    = false; // Lamplight: report which experts every layer picked for every token
     bool expert_trace_heads = false; // Lamplight: with expert_trace, report the busiest attention heads instead
     bool expert_trace_stream = false; // Lamplight: with expert_trace and stream, every streamed piece carries the rows read since the last one
+    bool expert_trace_mass  = false; // Lamplight: with expert_trace, also add up each expert's router-weighted output size (REAP)
     bool return_progress = false;
 
     int32_t sse_ping_interval = 30; // seconds between SSE comment pings while the stream stays silent, -1 disables

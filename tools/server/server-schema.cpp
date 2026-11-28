@@ -45,6 +45,9 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
     add((new field_bool("expert_trace_heads", params.expert_trace_heads))
         ->set_desc("Lamplight: with `expert_trace`, report the busiest attention heads of every layer (kind `heads`) instead of experts or neuron groups. Works for any model"));
 
+    add((new field_bool("expert_trace_mass", params.expert_trace_mass))
+        ->set_desc("Lamplight: with `expert_trace` on a mixture-of-experts model, also return `mass`: for every layer and expert, the sum over its picks of the router weight times the size (L2 norm) of what the expert wrote (REAP; mass / picks is the REAP score)"));
+
     add((new field_bool("return_progress", params.return_progress))
         ->set_desc("Include prompt processing progress events in stream mode"));
 
