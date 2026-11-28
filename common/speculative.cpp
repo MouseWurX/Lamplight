@@ -8,6 +8,7 @@
 #include "ngram-cache.h"
 #include "ngram-map.h"
 #include "ngram-mod.h"
+#include "ngram-suffix.h"
 #include "sampling.h"
 
 #include <algorithm>
@@ -84,7 +85,8 @@ const std::map<std::string, common_speculative_type> common_speculative_type_fro
     {"ngram-map-k",   COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K},
     {"ngram-map-k4v", COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V},
     {"ngram-mod",     COMMON_SPECULATIVE_TYPE_NGRAM_MOD},
-    {"ngram-cache",   COMMON_SPECULATIVE_TYPE_NGRAM_CACHE}
+    {"ngram-cache",   COMMON_SPECULATIVE_TYPE_NGRAM_CACHE},
+    {"ngram-suffix",  COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX}
 };
 
 static std::string common_speculative_get_devices_str(const std::vector<ggml_backend_dev_t> & devices) {
@@ -2677,6 +2679,94 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     }
 };
 
+// Lamplight 0153: suffix guesses (after Snowflake's Arctic Inference suffix decoding, Apache-2.0, as in vLLM). One
+// store for every sequence and every request since the server started, so a tool name, a file path or a reply Bob
+// wrote in another chat can be guessed here. Tunables: LLAMA_SPEC_SUFFIX_MIN_MATCH, _N_MAX, _FACTOR, _MIN_PROB,
+// _CORPUS_MAX (tokens kept).
+static common_ngram_suffix_params common_speculative_suffix_params() {
+    common_ngram_suffix_params p;
+    auto geti = [](const char * k, int32_t & v) { const char * e = std::getenv(k); if (e && *e) v = std::atoi(e); };
+    auto getf = [](const char * k, float & v)   { const char * e = std::getenv(k); if (e && *e) v = (float) std::atof(e); };
+    geti("LLAMA_SPEC_SUFFIX_MIN_MATCH", p.min_match);
+    geti("LLAMA_SPEC_SUFFIX_N_MAX",     p.n_max);
+    getf("LLAMA_SPEC_SUFFIX_FACTOR",    p.factor);
+    getf("LLAMA_SPEC_SUFFIX_MIN_PROB",  p.min_prob);
+    if (const char * e = std::getenv("LLAMA_SPEC_SUFFIX_CORPUS_MAX"); e && *e) {
+        p.corpus_max = (size_t) std::max(1024LL, std::atoll(e));
+    }
+    p.min_match = std::max(common_ngram_suffix::KEY, p.min_match);
+    p.n_max     = std::max(1, p.n_max);
+    return p;
+}
+
+struct common_speculative_impl_ngram_suffix : public common_speculative_impl {
+    common_ngram_suffix store;
+
+    // per sequence: the tokens of this sequence already in the store, so a chat's next turn adds only what is new
+    std::vector<llama_tokens> seen;
+    std::vector<int> source; // the store's source id of each sequence's current chat
+    int next_source = 0;
+    llama_tokens ctx; // scratch: the tail being looked up
+
+    explicit common_speculative_impl_ngram_suffix(uint32_t n_seq)
+        : common_speculative_impl(COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX, n_seq, common_speculative_suffix_params().n_max)
+        , store(common_speculative_suffix_params()) {
+        seen.resize(n_seq);
+        source.assign(n_seq, -1);
+        SPC_TRC("adding speculative implementation 'ngram-suffix' (min_match=%d, n_max=%d, factor=%.2f, min_prob=%.2f)\n",
+                store.params.min_match, store.params.n_max, store.params.factor, store.params.min_prob);
+    }
+
+    // add prompt[...] to the store, continuing this sequence's chat when the prompt extends what it already holds
+    void sync(llama_seq_id seq_id, const llama_tokens & prompt, size_t n) {
+        auto & s = seen[seq_id];
+        size_t common = 0;
+        const size_t m = std::min(s.size(), n);
+        while (common < m && s[common] == prompt[common]) {
+            ++common;
+        }
+        if (common < s.size() || source[seq_id] < 0) {
+            // another chat, or the history was edited: a new run in the store (the old one stays for later guesses)
+            source[seq_id] = next_source++;
+            store.boundary();
+            s.clear();
+            common = 0;
+        }
+        if (n > common) {
+            store.append(source[seq_id], prompt.data() + common, n - common);
+            s.insert(s.end(), prompt.begin() + common, prompt.begin() + n);
+        }
+    }
+
+    void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
+        sync(seq_id, prompt, prompt.size());
+    }
+
+    bool process(const common_batch & /*batch*/) override {
+        return true;
+    }
+
+    void draft(common_speculative_draft_params_vec & dparams) override {
+        assert(dparams.size() == n_seq);
+        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+            auto & dp = dparams[seq_id];
+            if (!dp.drafting) {
+                continue;
+            }
+            const llama_tokens & prompt = *dp.prompt;
+            sync(seq_id, prompt, prompt.size());
+            const size_t keep = std::min(prompt.size(), (size_t) store.params.max_back);
+            ctx.assign(prompt.end() - keep, prompt.end());
+            ctx.push_back(dp.id_last);
+            store.draft(ctx.data(), ctx.size(), *dp.result);
+        }
+    }
+
+    void accept(llama_seq_id /*seq_id*/, uint16_t /*n_accepted*/, bool /*is_other*/) override {
+        // the accepted tokens reach the store through the next prompt (sync)
+    }
+};
+
 struct common_speculative_impl_ngram_cache : public common_speculative_impl {
     common_params_speculative_ngram_cache params;
 
@@ -2893,6 +2983,7 @@ std::string common_speculative_type_to_str(common_speculative_type type) {
         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V: return "ngram-map-k4v";
         case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:     return "ngram-mod";
         case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:   return "ngram-cache";
+        case COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX:  return "ngram-suffix";
         default:                                    return "unknown";
     }
 }
@@ -2995,6 +3086,9 @@ int32_t common_speculative_n_max(const common_params_speculative * spec) {
                 break;
             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:
                 n_max = std::max(n_max, (int32_t) 8);
+                break;
+            case COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX:
+                n_max = std::max(n_max, common_speculative_suffix_params().n_max);
                 break;
             case COMMON_SPECULATIVE_TYPE_NONE:
             case COMMON_SPECULATIVE_TYPE_COUNT:
@@ -3273,7 +3367,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
         };
 
         // when adding a new type - update here the logic above
-        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 11);
+        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 12);
 
         // this list here defines the priority of the speculators
         // the one with highest priority are listed first
@@ -3282,6 +3376,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MOD);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_CACHE);
+        add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX);
 
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3, params.draft.ctx_dft != nullptr);
@@ -3363,6 +3458,10 @@ common_speculative * common_speculative_init(common_params_speculative & params,
             }
             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE: {
                 impls.push_back(create_state_ngram_cache(config, n_seq));
+                break;
+            }
+            case COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX: {
+                impls.push_back(std::make_unique<common_speculative_impl_ngram_suffix>(n_seq));
                 break;
             }
             default:
