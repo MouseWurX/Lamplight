@@ -1,4 +1,5 @@
 #include "llama-table-window.h" // Lamplight 0030
+#include "llama-page-warm.h"   // Lamplight 0141
 #include "llama-model.h"
 
 #include "llama-arch.h"
@@ -1374,6 +1375,13 @@ struct llama_model::impl {
     // model memory mapped files
     llama_mmaps mappings;
 
+    // Lamplight 0141: the helper that reads the mapped file's pages once after load; declared after the
+    // mappings so it is stopped before they are unmapped
+    struct page_warm_holder {
+        llama_page_warm * w = nullptr;
+        ~page_warm_holder() { llama_page_warm_stop(w); }
+    } page_warm;
+
     // Lamplight 0030: the lookup tables read through a window of our own (LLAMA_TABLE_DIRECT=1)
     struct table_windows {
         std::vector<llama_table_window *> list;
@@ -2183,9 +2191,53 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
 
+    // Lamplight 0141: the parts of the mapped file that stay in RAM, read once by a helper so the first answer
+    // finds their pages mapped (off unless LLAMA_PAGE_WARM=1)
+    std::vector<std::pair<const uint8_t *, size_t>> warm_ranges;
+    double warm_mib = 0.0;
+    const char * warm_env  = getenv("LLAMA_PAGE_WARM");
+    const char * drive_env = getenv("LLAMA_MOE_DRIVE");
+    const bool warm_on = warm_env && strcmp(warm_env, "1") == 0;
+    const bool drive_on = drive_env && atoi(drive_env) > 0;
+    if (warm_on && use_mmap_buffer && ml.use_mmap && !drive_on) {
+        for (const auto & [name, t] : tensors_by_name) {
+            if (t == nullptr || t->data == nullptr || t->buffer == nullptr || !ggml_backend_buffer_is_host(t->buffer) || ml.lazy.has(t)) {
+                continue;
+            }
+            const uint8_t * d = (const uint8_t *) t->data;
+            for (const auto & m : ml.mappings) {
+                const uint8_t * a = (const uint8_t *) m->addr();
+                if (d >= a && d + ggml_nbytes(t) <= a + m->size()) {
+                    warm_ranges.emplace_back(d, ggml_nbytes(t));
+                    warm_mib += ggml_nbytes(t)/1048576.0;
+                    break;
+                }
+            }
+        }
+    }
+
     if (use_mmap_buffer) {
         for (auto & mapping : ml.mappings) {
             pimpl->mappings.emplace_back(std::move(mapping));
+        }
+    }
+
+    if (!warm_on) {
+        // off unless LLAMA_PAGE_WARM=1: nothing to say
+    } else if (drive_on) {
+        LLAMA_LOG_WARN("%s: page warm-up (0141): NOT USED, the drive tier keeps the experts on the drive\n", __func__);
+    } else if (!(use_mmap_buffer && ml.use_mmap)) {
+        LLAMA_LOG_WARN("%s: page warm-up (0141): NOT USED, the brain was read into RAM, not mapped\n", __func__);
+    } else {
+        const char * fl = getenv("LLAMA_MOE_RAM_FLOOR_MIB");
+        const double floor_mib = fl && atof(fl) >= 0 ? atof(fl) : 512.0;
+        const double avail = llama_page_warm_avail_mib();
+        if (const char * why = llama_page_warm_refuse(warm_mib, avail, floor_mib)) {
+            LLAMA_LOG_WARN("%s: page warm-up (0141): NOT USED, %s (%.0f MiB to read, %.0f MiB free, floor %.0f MiB)\n",
+                    __func__, why, warm_mib, avail, floor_mib);
+        } else {
+            LLAMA_LOG_WARN("%s: page warm-up (0141): reading %.0f MiB of the brain file in the background\n", __func__, warm_mib);
+            pimpl->page_warm.w = llama_page_warm_start(std::move(warm_ranges));
         }
     }
 
