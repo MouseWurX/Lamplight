@@ -83,6 +83,7 @@ struct task_params {
     bool return_tokens   = false;
     bool expert_trace    = false; // Lamplight: report which experts every layer picked for every token
     bool expert_trace_heads = false; // Lamplight: with expert_trace, report the busiest attention heads instead
+    bool expert_trace_stream = false; // Lamplight: with expert_trace and stream, every streamed piece carries the rows read since the last one
     bool return_progress = false;
 
     int32_t sse_ping_interval = 30; // seconds between SSE comment pings while the stream stays silent, -1 disables
@@ -505,6 +506,7 @@ struct server_task_result_cmpl_partial : server_task_result {
     bool is_begin = false; // whether to send 200 status to HTTP client (begin of SSE stream)
                            // ref: https://github.com/ggml-org/llama.cpp/pull/23884
     bool audio_commit_drained = false; // realtime: non-final commit has fully decoded
+    json expert_trace_part; // Lamplight: with expert_trace_stream, the rows read since the last piece (null otherwise)
     completion_token_output prob_output;
     server_slot_stats stats;
     result_prompt_progress progress;

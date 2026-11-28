@@ -1079,6 +1079,9 @@ json server_task_result_cmpl_partial::to_json_non_oaicompat() {
     if (!prob_output.probs.empty()) {
         res["completion_probabilities"] = completion_token_output::probs_vector_to_json({prob_output}, post_sampling_probs);
     }
+    if (!expert_trace_part.is_null()) {
+        res["expert_trace_part"] = expert_trace_part; // Lamplight: the rows read since the last piece
+    }
     return res;
 }
 
@@ -1169,6 +1172,9 @@ json server_task_result_cmpl_partial::to_json_oaicompat_chat() {
         }
         if (is_progress) {
             last_json["prompt_progress"] = progress.to_json();
+        }
+        if (!expert_trace_part.is_null()) {
+            last_json["expert_trace_part"] = expert_trace_part; // Lamplight: the rows read since the last piece
         }
     }
 

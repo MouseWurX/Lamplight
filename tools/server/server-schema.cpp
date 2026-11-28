@@ -39,6 +39,9 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
     add((new field_bool("expert_trace", params.expert_trace))
         ->set_desc("Lamplight: for a mixture-of-experts model, return which experts every layer picked for every token read, in the `expert_trace` field of the final result. Only given to a request that ran alone"));
 
+    add((new field_bool("expert_trace_stream", params.expert_trace_stream))
+        ->set_desc("Lamplight: with `expert_trace` and `stream`, every streamed piece carries the trace rows read since the previous piece, in `expert_trace_part` ({from, n_prompt, rows} plus the shape fields), so a viewer can light up while the reply is written. The full trace still comes with the last piece"));
+
     add((new field_bool("expert_trace_heads", params.expert_trace_heads))
         ->set_desc("Lamplight: with `expert_trace`, report the busiest attention heads of every layer (kind `heads`) instead of experts or neuron groups. Works for any model"));
 
