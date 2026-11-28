@@ -1,6 +1,6 @@
 # Lamplight patches
 
-> In this repo each patch below is one commit on top of llama.cpp b12359 (see `git log b12359..lamplight`). The text was written while the patches lived in Bob's repo as files, so `engine/patches/`, `package.json` and `src/...` paths point there. `lamplight/export-patches.sh` writes them out as files again.
+> In this repo each patch below is one commit on top of llama.cpp b12359 (see `git log upstream-b12359..lamplight`). The text was written while the patches lived in Bob's repo as files, so `engine/patches/`, `package.json` and `src/...` paths point there. `lamplight/export-patches.sh` writes them out as files again.
 
 Lamplight is a fork of [llama.cpp](https://github.com/ggml-org/llama.cpp), created to give better flexibility when using AI models. It is not an official llama.cpp build.
 

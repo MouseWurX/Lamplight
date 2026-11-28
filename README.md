@@ -12,9 +12,9 @@ plus the bug fixes listed below.
 
 | What | Where |
 |---|---|
-| Untouched llama.cpp b12359 | tag `b12359` (llama.cpp's full history is in this repo) |
+| Untouched llama.cpp b12359 | branch `upstream-b12359` (llama.cpp's full history is in this repo) |
 | Lamplight, every patch applied | branch `lamplight` |
-| What one patch changed | its commit; or compare `b12359...lamplight` for all of them |
+| What one patch changed | its commit; or compare `upstream-b12359...lamplight` for all of them |
 | What each patch is for, and its switches | [lamplight/PATCHES.md](lamplight/PATCHES.md) |
 | Where each patch hooks into llama.cpp, and the rebase checklist | [lamplight/ENGINE-MAP.md](lamplight/ENGINE-MAP.md) |
 | Map of llama.cpp b12359 itself, and which parts we touch | [lamplight/llama-cpp-map.md](lamplight/llama-cpp-map.md) |
@@ -75,7 +75,7 @@ Stock llama.cpp refuses these, or reads them wrong:
 to `lamplight`. A release is made by hand only. Releases are named `lamplight-<N>b<llama.cpp build>`; `lamplight/VERSION`
 holds N, so build 46 on b12359 is **46b12359**. Bob downloads one pinned release.
 
-llama.cpp's own CI workflows are not run here. They are still in its history, under tag `b12359`.
+llama.cpp's own CI workflows are not run here. They are still in its history, on branch `upstream-b12359`.
 
 ## Moving to a newer llama.cpp
 
