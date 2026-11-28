@@ -18,9 +18,11 @@
 #  include <netdb.h>
 #  include <unistd.h>
 #endif
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <optional>
 
 #ifdef GGML_RPC_RDMA
@@ -163,6 +165,10 @@ struct socket_t::impl {
     bool        is_server = false;
     bool        use_bl = false;
     scut_ptr bl;
+    // Lamplight 0008: the link log. Bytes the RPC layer handed to this link and took from it, whatever carried them,
+    // and why SCUT isn't carrying them ("" when it is, or when nobody asked for it).
+    std::atomic<uint64_t> n_tx{0}, n_rx{0};
+    std::string           bl_why;
 };
 
 socket_t::impl::~impl() {
@@ -553,6 +559,7 @@ bool socket_t::impl::rdma_recv(void * data, size_t size) {
 #endif // GGML_RPC_RDMA
 
 bool socket_t::impl::send_data(const void * data, size_t size) {
+    n_tx.fetch_add(size, std::memory_order_relaxed);
     if (use_bl) {
         return scut_send(bl.get(), data, size);
     }
@@ -581,6 +588,7 @@ bool socket_t::impl::send_data(const void * data, size_t size) {
 }
 
 bool socket_t::impl::recv_data(void * data, size_t size) {
+    n_rx.fetch_add(size, std::memory_order_relaxed);
     if (use_bl) {
         return scut_recv(bl.get(), data, size);
     }
@@ -647,13 +655,18 @@ void socket_t::impl::get_caps(uint8_t * local_caps) {
     }
     if (!taken && scut_enabled()) {
         bl = scut_prepare(fd, is_server, local_caps, RPC_CONN_CAPS_SIZE);
+        bl_why = bl ? "" : scut_why();
+    } else {
+        bl_why = taken ? "RDMA is in use" : "SCUT is switched off on this machine";
     }
 }
 
 void socket_t::impl::update_caps(const uint8_t * remote_caps) {
     if (bl) {
+        bl_why = "the other side didn't offer SCUT (switched off there, or an older Lamplight)";
         if (scut_offered(remote_caps, RPC_CONN_CAPS_SIZE)) {
             use_bl = scut_activate(bl.get(), remote_caps, RPC_CONN_CAPS_SIZE);
+            bl_why = use_bl ? "" : scut_why();
         }
         if (!use_bl) {
             bl.reset();
@@ -733,6 +746,17 @@ void socket_t::update_caps(const uint8_t * remote_caps) {
 const char * socket_t::transport_name() const {
     return pimpl->use_bl ? "SCUT" : pimpl->use_rdma ? "RDMA" : "TCP";
 }
+
+// Lamplight 0008: the link log
+uint64_t socket_t::bytes_sent() const { return pimpl->n_tx.load(std::memory_order_relaxed); }
+uint64_t socket_t::bytes_received() const { return pimpl->n_rx.load(std::memory_order_relaxed); }
+std::string socket_t::link_name() const {
+    if (pimpl->use_bl || pimpl->use_rdma || pimpl->bl_why.empty()) {
+        return transport_name();
+    }
+    return std::string(transport_name()) + " (not SCUT: " + pimpl->bl_why + ")";
+}
+std::string socket_t::link_note() const { return pimpl->use_bl ? scut_note(pimpl->bl.get()) : std::string(); }
 
 static bool is_valid_fd(sockfd_t sockfd) {
 #ifdef _WIN32

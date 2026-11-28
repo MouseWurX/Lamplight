@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 
 #ifdef _WIN32
 #  ifndef NOMINMAX
@@ -51,3 +52,10 @@ bool scut_activate(scut * b, const uint8_t * remote_caps, size_t caps_size);
 bool scut_send(scut * b, const void * data, size_t size);
 bool scut_flush(scut * b);
 bool scut_recv(scut * b, void * data, size_t size);
+
+// Link log (Lamplight patch 0008).
+// Why SCUT wasn't used the last time this thread tried to set it up ("" when it was).
+const char * scut_why();
+// What the link carried since the last call: packets, resends, repairs, refused packets, pace, round trip.
+std::string scut_note(scut * b);
+double scut_round_trip_ms(scut * b);

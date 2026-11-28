@@ -343,14 +343,165 @@ static uint64_t fnv_hash(const uint8_t * data, size_t len, uint64_t hash = 0xcbf
     return hash;
 }
 
+// Lamplight 0008: the link log. Every GGML_RPC_STATS seconds (default 10, 0 = off) in which the link carried
+// anything, both ends write what it carried and where the time went: "[link] ..." lines, and SCUT's own counters as
+// "[scut] ...". Nothing is added to the protocol except one tiny GET_ALIGNMENT round trip per report, to time the link.
+static int rpc_stats_secs() {
+    static const int secs = [] {
+        const char * env = std::getenv("GGML_RPC_STATS");
+        if (env == nullptr || env[0] == '\0') {
+            return 10;
+        }
+        const int v = atoi(env);
+        return v < 0 ? 0 : v;
+    }();
+    return secs;
+}
+
+static inline double rpc_ms_since(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+struct rpc_link_log {
+    struct per_cmd {
+        uint64_t n      = 0;
+        uint64_t bytes  = 0; // request + answer
+        double   ms     = 0;
+        double   max_ms = 0;
+        double   card_ms = 0; // lending side: the part spent waiting for the card to finish its work
+        bool     answered = false; // borrowing side: the command waits for an answer
+    };
+    per_cmd  cmds[RPC_CMD_COUNT];
+    bool     any = false;
+    std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+    uint64_t tx_mark = 0, rx_mark = 0;
+    // lending side
+    double   idle_ms = 0, send_ms = 0;
+
+    void add(uint8_t cmd, uint64_t bytes, double ms, double card_ms = 0, bool answered = false) {
+        if (cmd >= RPC_CMD_COUNT) {
+            return;
+        }
+        per_cmd & c = cmds[cmd];
+        c.n++;
+        c.bytes += bytes;
+        c.ms += ms;
+        c.card_ms += card_ms;
+        c.answered |= answered;
+        c.max_ms = std::max(c.max_ms, ms);
+        any = true;
+    }
+
+    bool due() const {
+        const int secs = rpc_stats_secs();
+        return secs > 0 && any && std::chrono::steady_clock::now() - since >= std::chrono::seconds(secs);
+    }
+
+    // "GET_TENSOR x170 52.4 ms each (longest 80.1), SET_TENSOR x340 0.1 ms each, ...": the slowest six
+    std::string by_command(bool server) const {
+        std::vector<int> order;
+        for (int i = 0; i < RPC_CMD_COUNT; i++) {
+            if (cmds[i].n > 0) {
+                order.push_back(i);
+            }
+        }
+        std::sort(order.begin(), order.end(), [&](int a, int b) { return cmds[a].ms > cmds[b].ms; });
+        std::string out;
+        for (size_t k = 0; k < order.size() && k < 6; k++) {
+            const per_cmd & c = cmds[order[k]];
+            char buf[200];
+            if (server && c.card_ms > 0) {
+                snprintf(buf, sizeof(buf), "%s%s x%" PRIu64 " %.1f ms each (%.1f of it the card working; longest %.1f)", k ? "; " : "",
+                         rpc_cmd_name((enum rpc_cmd) order[k]), c.n, c.ms / c.n, c.card_ms / c.n, c.max_ms);
+            } else if (server) {
+                snprintf(buf, sizeof(buf), "%s%s x%" PRIu64 " %.1f ms each (longest %.1f)", k ? "; " : "",
+                         rpc_cmd_name((enum rpc_cmd) order[k]), c.n, c.ms / c.n, c.max_ms);
+            } else {
+                snprintf(buf, sizeof(buf), "%s%s x%" PRIu64 " %.1f ms each (longest %.1f), %s", k ? "; " : "",
+                         rpc_cmd_name((enum rpc_cmd) order[k]), c.n, c.ms / c.n, c.max_ms, rpc_log_format_size(c.bytes).c_str());
+            }
+            out += buf;
+        }
+        return out;
+    }
+
+    void reset(uint64_t tx, uint64_t rx) {
+        for (auto & c : cmds) {
+            c = per_cmd();
+        }
+        any = false;
+        idle_ms = send_ms = 0;
+        tx_mark = tx;
+        rx_mark = rx;
+        since = std::chrono::steady_clock::now();
+    }
+
+    // The borrowing side: what went to one lent card, how long its answers took, and how much of that is the link.
+    void report_client(const std::string & endpoint, const socket_ptr & sock, double round_trip_ms) {
+        const double secs = rpc_ms_since(since) / 1000.0;
+        uint64_t n_all = 0, n_answers = 0;
+        double busy_ms = 0, wait_ms = 0, longest = 0;
+        for (int i = 0; i < RPC_CMD_COUNT; i++) {
+            const per_cmd & c = cmds[i];
+            n_all += c.n;
+            busy_ms += c.ms;
+            // the commands that wait for an answer; the rest are sent and not waited for
+            if (c.answered) {
+                n_answers += c.n;
+                wait_ms += c.ms;
+                longest = std::max(longest, c.max_ms);
+            }
+        }
+        const uint64_t tx = sock->bytes_sent(), rx = sock->bytes_received();
+        char share[256] = "";
+        if (round_trip_ms > 0 && n_answers > 0 && wait_ms > 0) {
+            const double link = std::min(100.0, 100.0 * round_trip_ms * n_answers / wait_ms);
+            snprintf(share, sizeof(share), "; one small packet's round trip is %.1f ms (%.0f%% of that wait), the rest is the other card working or packets held up on the air: its own line says how long the card worked",
+                     round_trip_ms, link);
+        }
+        LOG_INFO("[link] %s over %s, %.1f s: %" PRIu64 " messages, %s sent, %s received; %.1f s spent on this card, %.1f s of it waiting for %" PRIu64 " answers (%.1f ms each, longest %.1f)%s\n",
+                 endpoint.c_str(), sock->link_name().c_str(), secs, n_all, rpc_log_format_size(tx - tx_mark).c_str(), rpc_log_format_size(rx - rx_mark).c_str(),
+                 busy_ms / 1000.0, wait_ms / 1000.0, n_answers, n_answers ? wait_ms / n_answers : 0.0, longest, share);
+        LOG_INFO("[link]   by command: %s\n", by_command(false).c_str());
+        const std::string note = sock->link_note();
+        if (!note.empty()) {
+            LOG_INFO("[scut]   %s\n", note.c_str());
+        }
+        reset(tx, rx);
+    }
+
+    // The lending side: how long the card worked, how long the answers took to send, and how long it sat waiting.
+    void report_server(const socket_ptr & sock, bool closing) {
+        const double secs = rpc_ms_since(since) / 1000.0;
+        uint64_t n_all = 0;
+        double busy_ms = 0, card_ms = 0;
+        for (int i = 0; i < RPC_CMD_COUNT; i++) {
+            n_all += cmds[i].n;
+            busy_ms += cmds[i].ms;
+            card_ms += cmds[i].card_ms;
+        }
+        const uint64_t tx = sock->bytes_sent(), rx = sock->bytes_received();
+        LOG_INFO("[link] lent card over %s, %.1f s%s: %" PRIu64 " messages, %s received, %s sent; the card worked %.1f s, sending answers took %.1f s, other handling %.1f s, waiting for the next message %.1f s\n",
+                 sock->link_name().c_str(), secs, closing ? " (closing)" : "", n_all, rpc_log_format_size(rx - rx_mark).c_str(), rpc_log_format_size(tx - tx_mark).c_str(),
+                 card_ms / 1000.0, send_ms / 1000.0, std::max(0.0, busy_ms - card_ms - send_ms) / 1000.0, idle_ms / 1000.0);
+        LOG_INFO("[link]   by command: %s\n", by_command(true).c_str());
+        const std::string note = sock->link_note();
+        if (!note.empty()) {
+            LOG_INFO("[scut]   %s\n", note.c_str());
+        }
+        reset(tx, rx);
+    }
+};
+
+// lending side: time spent sending answers and waiting for the card, added up for the link log
+static thread_local double g_rpc_send_ms = 0;
+static thread_local double g_rpc_card_ms = 0;
+
 static bool send_msg(socket_ptr sock, const void * msg, size_t msg_size) {
-    if (!sock->send_data(&msg_size, sizeof(msg_size))) {
-        return false;
-    }
-    if (!sock->send_data(msg, msg_size)) {
-        return false;
-    }
-    return sock->flush();
+    const auto t0 = std::chrono::steady_clock::now();
+    bool ok = sock->send_data(&msg_size, sizeof(msg_size)) && sock->send_data(msg, msg_size) && sock->flush();
+    g_rpc_send_ms += rpc_ms_since(t0);
+    return ok;
 }
 
 static bool recv_msg(socket_ptr sock, void * msg, size_t msg_size) {
@@ -506,6 +657,18 @@ public:
         return true;
     }
 
+    // Lamplight 0008: gives up after a while, so the link log gets written when the commands stop coming
+    bool pop_for(T* out, std::chrono::milliseconds wait, bool * timed_out) {
+        std::unique_lock<std::mutex> lock(mutex);
+        *timed_out = !cvar.wait_for(lock, wait, [this] { return !queue.empty() || interrupted; });
+        if (*timed_out || interrupted) {
+            return false;
+        }
+        *out = queue.front();
+        queue.pop();
+        return true;
+    }
+
     bool try_pop(T* out) {
         std::unique_lock<std::mutex> lock(mutex);
         if (interrupted || queue.empty()) {
@@ -578,6 +741,8 @@ private:
 
     rpc_msg_queue queue;
     socket_ptr    sock;
+    std::string   link_endpoint; // Lamplight 0008: the link log
+    rpc_link_log  link_log;
 
     rpc_dispatcher_flags flags = {};
 
@@ -684,6 +849,10 @@ bool rpc_dispatcher::start(const std::string & endpoint) {
         return false;
     }
     LOG_DBG("[%s] connected to %s\n", __func__, endpoint.c_str());
+    link_endpoint = endpoint;
+    if (rpc_stats_secs() > 0) {
+        LOG_INFO("[link] %s: connected over %s\n", endpoint.c_str(), sock->link_name().c_str());
+    }
     running = true;
     thread = std::thread(rpc_dispatcher_trampoline, this);
     return true;
@@ -699,6 +868,16 @@ void rpc_dispatcher::work() {
         if (spin) {
             if (!queue.try_pop(&msg_ptr)) {
                 rpc_cpu_relax();
+                continue;
+            }
+        } else if (link_log.any && rpc_stats_secs() > 0) {
+            // Lamplight 0008: the commands stopped coming: write what the link carried, then wait as before
+            bool timed_out = false;
+            if (!queue.pop_for(&msg_ptr, std::chrono::seconds(rpc_stats_secs()), &timed_out)) {
+                if (!timed_out) {
+                    break;
+                }
+                link_log.report_client(link_endpoint, sock, -1);
                 continue;
             }
         } else if (!queue.pop(&msg_ptr)) {
@@ -719,6 +898,26 @@ void rpc_dispatcher::work() {
             if (trace) {
                 const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - t0;
                 LOG_DBG3("[%s] %s done in %.3f ms\n", __func__, rpc_cmd_name(msg_ptr->cmd), elapsed.count());
+            }
+            // Lamplight 0008: the link log
+            link_log.add(msg_ptr->cmd, 9 + msg_ptr->input_size + msg_ptr->payload_size + (msg_ptr->output ? 8 + msg_ptr->output_size : 0), rpc_ms_since(t0), 0, msg_ptr->output != nullptr);
+            if (link_log.due()) {
+                // right after an answer the other side has nothing left to do, so a tiny question times the link alone
+                double round_trip_ms = -1;
+                if (msg_ptr->output) {
+                    rpc_msg_get_alignment_req  probe = {};
+                    rpc_msg_get_alignment_rsp  probe_rsp = {};
+                    for (int i = 0; i < 3; i++) {
+                        const auto p0 = std::chrono::steady_clock::now();
+                        if (!send_rpc_cmd(sock, RPC_CMD_GET_ALIGNMENT, &probe, sizeof(probe), &probe_rsp, sizeof(probe_rsp))) {
+                            round_trip_ms = -1;
+                            break;
+                        }
+                        const double ms = rpc_ms_since(p0);
+                        round_trip_ms = round_trip_ms < 0 ? ms : std::min(round_trip_ms, ms);
+                    }
+                }
+                link_log.report_client(link_endpoint, sock, round_trip_ms);
             }
         } else {
             LOG_DBG3("[%s] sync barrier\n", __func__);
@@ -2310,9 +2509,11 @@ bool rpc_server::graph_recompute(const rpc_msg_graph_recompute_req & request) {
 
 // graph compute is asynchronous; commands that read or write buffer data synchronize first
 void rpc_server::sync_all_backends() {
+    const auto t0 = std::chrono::steady_clock::now();
     for (ggml_backend_t backend : backends) {
         ggml_backend_synchronize(backend);
     }
+    g_rpc_card_ms += rpc_ms_since(t0); // Lamplight 0008: the link log
 }
 
 void rpc_server::comm_free_device(uint32_t dev_id) {
@@ -2715,10 +2916,50 @@ static void rpc_serve_client(const std::vector<ggml_backend_t> & backends, const
     // Activate transport upgrade using client's caps
     sock->update_caps(req.conn_caps);
     LOG_DBG("[%s] client connected, transport: %s\n", __func__, sock->transport_name());
+    // Lamplight 0008: the link log. Written every GGML_RPC_STATS seconds while messages come, and when the link closes.
+    struct link_log_guard {
+        rpc_link_log log;
+        socket_ptr   sock;
+        std::chrono::steady_clock::time_point t_cmd;
+        uint8_t      cmd = RPC_CMD_NONE;
+        bool         in_cmd = false;
+        void done() {
+            if (!in_cmd) {
+                return;
+            }
+            in_cmd = false;
+            const bool graph = cmd == RPC_CMD_GRAPH_COMPUTE || cmd == RPC_CMD_GRAPH_RECOMPUTE;
+            const double ms = rpc_ms_since(t_cmd);
+            log.add(cmd, 0, ms, graph ? ms : std::min(ms, g_rpc_card_ms));
+            log.send_ms += g_rpc_send_ms;
+        }
+        ~link_log_guard() {
+            done();
+            if (log.any && rpc_stats_secs() > 0) {
+                log.report_server(sock, true);
+            }
+        }
+    } ll;
+    ll.sock = sock;
+    ll.log.reset(sock->bytes_sent(), sock->bytes_received());
+    if (rpc_stats_secs() > 0) {
+        LOG_INFO("[link] a Bob connected over %s\n", sock->link_name().c_str());
+    }
     while (true) {
+        ll.done();
+        if (ll.log.due()) {
+            ll.log.report_server(sock, false);
+        }
+        const auto t_idle = std::chrono::steady_clock::now();
         if (!sock->recv_data(&cmd, 1)) {
             break;
         }
+        ll.log.idle_ms += rpc_ms_since(t_idle);
+        ll.t_cmd = std::chrono::steady_clock::now();
+        ll.cmd = cmd;
+        ll.in_cmd = true;
+        g_rpc_send_ms = 0;
+        g_rpc_card_ms = 0;
         if (cmd >= RPC_CMD_COUNT) {
             // fail fast if the command is invalid
             LOG_ERROR("Unknown command: %d\n", cmd);
