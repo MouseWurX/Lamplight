@@ -2786,8 +2786,34 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             }
         }
     }
+    // Lamplight 0043 (LLAMA_MOE_STANDIN): for a one-word batch the MoE cache reads the router scores with the picks,
+    // so it can let an expert on the card play a missed one; the weights then take its factors (below). Off: no change.
+    // A word written through the doorbell (0042) has no copy callback, so no stand-ins there
+    ggml_tensor * standin_scale = nullptr;
+    if (moe_cache != nullptr && !doorbell && il >= 0 && n_tokens == 1 && probs_in == nullptr && selected_experts_in == nullptr && !weight_before_ffn &&
+            (gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX || gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID) &&
+            n_expert == hparams.n_expert && hparams.n_expert_groups <= 1 && arch != LLM_ARCH_GROVEMOE &&
+            logits->ne[0] == n_expert && logits->ne[1] == 1 && logits->type == GGML_TYPE_F32) {
+        if (ggml_tensor * dst = moe_cache->get_standin_scores(il, n_tokens, gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID)) {
+            ggml_tensor * scores = ggml_cpy(ctx0, logits, dst);
+            cb(scores, "ffn_moe_standin_scores", il);
+            ggml_build_forward_expand(gf, scores);
+            standin_scale = moe_cache->get_standin_scale(il);
+        }
+    }
+
     const llm_graph_moe_cache_slots cache = doorbell ? llm_graph_moe_cache_slots{ nullptr, nullptr } :
         build_moe_cache_slots(selected_experts, up_exps, gate_exps, down_exps, gate_up_exps, can_cpu_share, il);
+
+    // Lamplight 0043: each pick's weight times the factor the cache set for its slot (1 unless a stand-in played in
+    // this word). Read through the slots, so it comes after the lookup that sets the factors
+    if (standin_scale != nullptr && cache.slots != nullptr) {
+        ggml_tensor * f = ggml_get_rows(ctx0, standin_scale, ggml_reshape_1d(ctx0, cache.slots, ggml_nelements(cache.slots))); // [1, n_expert_used]
+        f = ggml_reshape_3d(ctx0, f, 1, weights->ne[1], weights->ne[2]);
+        cb(f, "ffn_moe_standin_factor", il);
+        weights = ggml_mul(ctx0, weights, f);
+        cb(weights, "ffn_moe_weights_standin", il);
+    }
 
     // Lamplight: copy the picks into this layer's kept tensor. The copy comes after the router's last node, so the
     // fused top-k kernel and CUDA graphs stay on, nothing in the graph is marked as an output, and no eval callback
