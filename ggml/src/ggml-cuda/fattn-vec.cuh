@@ -112,7 +112,12 @@ static __global__ void flash_attn_ext_vec(
     K += nb13*sequence + nb12*(head / gqa_ratio);
     V += nb23*sequence + nb22*(head / gqa_ratio);
 
-    const half * maskh  = (const half  *) (mask + nb33*(sequence % ne33) + nb31*ic0);
+    // Lamplight 0026: nb31 < 0 is a position mask: the query rows' positions from ic0, the columns' after all rows
+    const bool  mpos     = nb31 < 0;
+    const int * mpos_q   = (const int *) (mask + nb33*(sequence % ne33)) + ic0;
+    const int * mpos_k   = (const int *) (mask + nb33*(sequence % ne33)) + ne01.z;
+    const int   mpos_swa = -nb31 - 1;
+    const half * maskh  = (const half  *) (mask + nb33*(sequence % ne33) + (mpos ? 0 : nb31*ic0));
 
     const float slope = get_alibi_slope(max_bias, head, n_head_log2, m0, m1);
 
@@ -301,7 +306,8 @@ static __global__ void flash_attn_ext_vec(
                 }
 
                 if (mask && (ncols == 1 || ic0 + j < int(ne01.z))) {
-                    sum += slope*__half2float(maskh[j*ne11 + i_KQ]);
+                    sum += slope*(mpos ? fattn_pos_mask(mpos_k[k_VKQ_0 + i_KQ], mpos_q[j], mpos_swa)
+                                       : __half2float(maskh[j*ne11 + i_KQ]));
                 }
 
                 KQ_max_new[j] = fmaxf(KQ_max_new[j], sum + FATTN_KQ_MAX_OFFSET);

@@ -42,6 +42,33 @@ typedef void (* fattn_kernel_t)(
                             const int32_t ne31, const int32_t ne32, const int32_t ne33,
                             const int32_t nb31, const int32_t nb32, const int64_t nb33);
 
+// Lamplight 0026: a position mask (ggml_flash_attn_ext_pos_mask_init) instead of the F16 table. The kernels get
+// nb31 < 0 for it: n_swa = -nb31 - 1; per stream (nb33 apart) the query rows' positions come first, then the K/V
+// columns' positions, so a kernel finds the columns at its query base + ne01.z (the number of query rows).
+static __device__ __forceinline__ float fattn_pos_mask(const int p0, const int p1, const int n_swa) {
+    return (p0 <= p1 && (n_swa == 0 || p1 - p0 < n_swa)) ? 0.0f : -INFINITY;
+}
+
+// The F16 table a position mask stands for, so every choice made from the mask's shape (kernel, tile skip, strides,
+// alignment) is the same as with the table; data still points at the positions.
+static inline const ggml_tensor * ggml_cuda_fattn_mask(const ggml_tensor * dst, ggml_tensor & virt) {
+    const ggml_tensor * mask = dst->src[3];
+    if (mask == nullptr || mask->type != GGML_TYPE_I32) {
+        return mask;
+    }
+    virt = *mask;
+    virt.type  = GGML_TYPE_F16;
+    virt.ne[0] = ggml_get_op_params_i32(mask, 0);
+    virt.ne[1] = ggml_get_op_params_i32(mask, 1);
+    virt.ne[2] = 1;
+    virt.ne[3] = mask->ne[3];
+    virt.nb[0] = sizeof(half);
+    virt.nb[1] = virt.nb[0]*virt.ne[0];
+    virt.nb[2] = virt.nb[1]*virt.ne[1];
+    virt.nb[3] = virt.nb[2];
+    return &virt;
+}
+
 typedef float (*vec_dot_KQ_t)(
     const char * __restrict__ K_c, const void * __restrict__ Q_v, const int * __restrict__ Q_q8 , const void * __restrict__ Q_ds);
 
@@ -774,6 +801,64 @@ static __global__ void flash_attn_mask_to_KV_max(
     KV_max[sequence*ne31 + jt] = KV_max_sj;
 }
 
+// Lamplight 0026: flash_attn_mask_to_KV_max for a position mask: the same tiles, the same answer for every real
+// query row (rows past the last one wrap around, as in the attention kernels, where the table scan read past the end)
+template <int ncols1>
+__launch_bounds__(FATTN_KQ_STRIDE/2, 1)
+static __global__ void flash_attn_pos_to_KV_max(
+        const int * pos_ptr, int * KV_max_ptr, const int ne30, const int n_q, const int64_t s33, const int n_swa) {
+    int * GGML_CUDA_RESTRICT KV_max = KV_max_ptr;
+
+    const int ne31     = gridDim.x;
+    const int tid      = threadIdx.x;
+    const int sequence = blockIdx.y;
+    const int jt       = blockIdx.x;
+
+    const int * GGML_CUDA_RESTRICT qp = pos_ptr + sequence*s33;
+    const int * GGML_CUDA_RESTRICT kp = qp + n_q;
+
+    __shared__ int buf_iw[WARP_SIZE];
+    if (tid < WARP_SIZE) {
+        buf_iw[tid] = 1;
+    }
+    ggml_cuda_pdl_sync();
+    __syncthreads();
+
+    int KV_max_sj = (ne30 - 1) * FATTN_KQ_STRIDE;
+    for (; KV_max_sj >= 0; KV_max_sj -= FATTN_KQ_STRIDE) {
+        int all_inf = 1;
+
+        const int k0 = kp[KV_max_sj + 2*tid + 0];
+        const int k1 = kp[KV_max_sj + 2*tid + 1];
+#pragma unroll
+        for (int j = 0; j < ncols1; ++j) {
+            const int p1 = qp[(jt*ncols1 + j) % n_q];
+            all_inf = all_inf && int(isinf(fattn_pos_mask(k0, p1, n_swa))) && int(isinf(fattn_pos_mask(k1, p1, n_swa)));
+        }
+
+        all_inf = warp_reduce_all(all_inf);
+        if (tid % WARP_SIZE == 0) {
+            buf_iw[tid / WARP_SIZE] = all_inf;
+        }
+        __syncthreads();
+        all_inf = buf_iw[tid % WARP_SIZE];
+        __syncthreads();
+        all_inf = warp_reduce_all(all_inf);
+
+        if (!all_inf) {
+            break;
+        }
+    }
+
+    KV_max_sj += FATTN_KQ_STRIDE;
+
+    if (threadIdx.x != 0) {
+        return;
+    }
+
+    KV_max[sequence*ne31 + jt] = KV_max_sj;
+}
+
 void ggml_cuda_flash_attn_ext_compact_mask(
         const ggml_tensor * mask, int32_t * indices, int32_t * counts, int32_t n_queries, int32_t ncols1, int32_t n_kv_max, cudaStream_t stream);
 
@@ -1042,9 +1127,12 @@ void launch_fattn(
 
     const bool V_is_K_view = V->view_src && (V->view_src == K || (V->view_src == K->view_src && V->view_offs == K->view_offs));
 
-    const ggml_tensor * mask    = dst->src[3];
+    ggml_tensor mask_virt; // Lamplight 0026
+    const ggml_tensor * mask    = ggml_cuda_fattn_mask(dst, mask_virt);
+    const ggml_tensor * pmask   = dst->src[3] && dst->src[3]->type == GGML_TYPE_I32 ? dst->src[3] : nullptr;
     const ggml_tensor * sinks   = dst->src[4];
     const ggml_tensor * kv_rows = dst->src[5];
+    GGML_ASSERT(!pmask || !use_sparse);
 
     // with kv_rows the kernel iterates over the mask columns and reads K/V rows through kv_rows
     const int64_t n_kv_cols = kv_rows ? kv_rows->ne[0] : K->ne[1];
@@ -1171,7 +1259,21 @@ void launch_fattn(
     // Only worth the overhead if there is at lease one FATTN_KQ_STRIDE x FATTN_KQ_STRIDE square to be skipped or
     //     multiple sequences of possibly different lengths, or kv_rows lists that end with padding.
     const bool scan_mask = !use_sparse && mask && n_kv_cols % FATTN_KQ_STRIDE == 0 && (Q->ne[1] >= 1024 || Q->ne[3] > 1 || kv_rows);
-    if (scan_mask) {
+    if (scan_mask && pmask) {
+        // Lamplight 0026
+        const dim3 blocks_num_KV_max(ntiles_x, Q->ne[3], 1);
+        const dim3 block_dim_KV_max(FATTN_KQ_STRIDE/2, 1, 1);
+
+        const int ne_KV_max = blocks_num_KV_max.x*blocks_num_KV_max.y;
+        const int iter_k = n_kv_cols / FATTN_KQ_STRIDE;
+
+        KV_max.alloc(ne_KV_max);
+        ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(blocks_num_KV_max, block_dim_KV_max, 0, main_stream);
+        ggml_cuda_kernel_launch(flash_attn_pos_to_KV_max<ncols1>, launch_params,
+            (const int *) pmask->data, KV_max.ptr, iter_k, (int) Q->ne[1], (int64_t) (pmask->nb[3] / sizeof(int)),
+            ggml_get_op_params_i32(pmask, 2));
+        CUDA_CHECK(cudaGetLastError());
+    } else if (scan_mask) {
         const int64_t s31 = mask->nb[1] / sizeof(half2);
         const int64_t s33 = mask->nb[3] / sizeof(half2);
 
@@ -1324,7 +1426,10 @@ void launch_fattn(
         K->ne[0], n_kv, K->ne[2], K->ne[3], nb11, nb12, nb13,
         nb21, nb22, nb23,
         mask ? mask->ne[1] : 0, mask ? mask->ne[2] : 0, mask ? mask->ne[3] : 0,
-        mask ? mask->nb[1] : 0, mask ? mask->nb[2] : 0, mask ? mask->nb[3] : 0
+        // Lamplight 0026: a position mask says so with nb31 < 0 (n_swa = -nb31 - 1)
+        pmask ? -(ggml_get_op_params_i32(pmask, 2) + 1) : mask ? mask->nb[1] : 0,
+        pmask ? 0 : mask ? mask->nb[2] : 0,
+        pmask ? pmask->nb[3] : mask ? mask->nb[3] : 0
     );
     CUDA_CHECK(cudaGetLastError());
 

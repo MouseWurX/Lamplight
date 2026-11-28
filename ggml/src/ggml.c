@@ -5420,7 +5420,7 @@ static struct ggml_tensor * ggml_flash_attn_ext_impl(
 
     if (kv_rows) {
         // k and v are shared by all q slices, kv_rows picks the rows of each slice
-        GGML_ASSERT(mask && mask->ne[0] == kv_rows->ne[0]);
+        GGML_ASSERT(mask && (mask->type == GGML_TYPE_I32 ? ggml_get_op_params_i32(mask, 0) : mask->ne[0]) == kv_rows->ne[0]); // Lamplight 0026: a position mask keeps n_kv in its op params
         GGML_ASSERT(kv_rows->type == GGML_TYPE_I32 && ggml_is_contiguous(kv_rows));
         GGML_ASSERT(kv_rows->ne[1] == q->ne[3] && kv_rows->ne[2] == 1 && kv_rows->ne[3] == 1);
         GGML_ASSERT(k->ne[3] == 1);
@@ -5430,7 +5430,17 @@ static struct ggml_tensor * ggml_flash_attn_ext_impl(
         GGML_ASSERT(q->ne[3] == v->ne[3]);
     }
 
-    if (mask) {
+    if (mask && mask->type == GGML_TYPE_I32) {
+        // Lamplight 0026: a position mask (see ggml_flash_attn_ext_pos_mask_init)
+        const int32_t n_kv_m = ggml_get_op_params_i32(mask, 0);
+        const int32_t n_q_m  = ggml_get_op_params_i32(mask, 1);
+        GGML_ASSERT(ggml_is_contiguous(mask));
+        GGML_ASSERT(mask->ne[0] == (int64_t) n_kv_m + n_q_m && mask->ne[1] == 1 && mask->ne[2] == 1);
+        GGML_ASSERT(n_q_m  == q->ne[1]);
+        GGML_ASSERT(n_kv_m == (kv_rows ? kv_rows->ne[0] : k->ne[1]));
+        GGML_ASSERT(q->ne[3] % mask->ne[3] == 0);
+        GGML_ASSERT(max_bias == 0.0f);
+    } else if (mask) {
         GGML_ASSERT(mask->type == GGML_TYPE_F16);
         GGML_ASSERT(ggml_is_contiguous(mask));
         //GGML_ASSERT(ggml_can_repeat_rows(mask, qk));
@@ -5493,6 +5503,19 @@ enum ggml_prec ggml_flash_attn_ext_get_prec(
     const int32_t prec_i32 = ggml_get_op_params_i32(a, 3);
 
     return (enum ggml_prec) prec_i32;
+}
+
+void ggml_flash_attn_ext_pos_mask_init(
+        struct ggml_tensor * m,
+        int32_t              n_kv,
+        int32_t              n_q,
+        int32_t              n_swa) {
+    GGML_ASSERT(m->type == GGML_TYPE_I32);
+    GGML_ASSERT(m->ne[0] == (int64_t) n_kv + n_q && m->ne[1] == 1 && m->ne[2] == 1);
+    GGML_ASSERT(n_kv > 0 && n_q > 0 && n_swa >= 0);
+    ggml_set_op_params_i32(m, 0, n_kv);
+    ggml_set_op_params_i32(m, 1, n_q);
+    ggml_set_op_params_i32(m, 2, n_swa);
 }
 
 void ggml_flash_attn_ext_set_n_kv_max(

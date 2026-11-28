@@ -384,6 +384,14 @@ llama_context::llama_context(
 
     // Lamplight 0025: LLAMA_KQ_MASK_BUILD=1 makes the attention mask in the graph from positions (off by default;
     // never for ALiBi brains, whose mask holds distances, not just 0 or -inf)
+    // Lamplight 0026: LLAMA_KQ_MASK_POS=1: no mask table at all with flash attention (off by default; same rules)
+    if (const char * mp = getenv("LLAMA_KQ_MASK_POS"); mp != nullptr && atoi(mp) > 0) {
+        if (model.hparams.use_alibi) {
+            LLAMA_LOG_WARN("%s: LLAMA_KQ_MASK_POS NOT USED: this brain uses ALiBi\n", __func__);
+        } else {
+            cparams.kq_mask_pos = true; // checked against the devices below
+        }
+    }
     if (const char * mb = getenv("LLAMA_KQ_MASK_BUILD"); mb != nullptr && atoi(mb) > 0) {
         if (model.hparams.use_alibi) {
             LLAMA_LOG_WARN("%s: LLAMA_KQ_MASK_BUILD NOT USED: this brain uses ALiBi\n", __func__);
@@ -667,6 +675,24 @@ llama_context::llama_context(
 
         if (!model.no_alloc()) {
             llama_expert_tiers_pin_warm(model); // Lamplight 0020, off unless LLAMA_EXPERT_WARM_MIB is set
+        }
+
+        // Lamplight 0026: only the CUDA and CPU flash attention read position masks; with layers on any other
+        // device (or split over several) the knob is dropped and the 0025 / stock mask is used
+        if (cparams.kq_mask_pos) {
+            ggml_backend_dev_t dev = model.dev_layer(0);
+            bool ok = dev != nullptr;
+            for (uint32_t il = 1; ok && il < model.hparams.n_layer(); ++il) {
+                ok = model.dev_layer(il) == dev;
+            }
+            const char * reg = ok ? ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)) : "";
+            ok = ok && (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU || strncmp(reg, "CUDA", 4) == 0);
+            if (ok) {
+                LLAMA_LOG_INFO("%s: attention mask as positions (no table) on %s, with flash attention\n", __func__, ggml_backend_dev_name(dev));
+            } else {
+                cparams.kq_mask_pos = false;
+                LLAMA_LOG_WARN("%s: LLAMA_KQ_MASK_POS NOT USED: needs every layer on one CUDA card (or the processor)\n", __func__);
+            }
         }
 
         // Lamplight 0025: the made mask goes on the card when one card runs every layer; otherwise the scheduler

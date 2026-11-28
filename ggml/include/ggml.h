@@ -2274,6 +2274,18 @@ extern "C" {
     GGML_API enum ggml_prec ggml_flash_attn_ext_get_prec(
             const struct ggml_tensor * a);
 
+    // Lamplight 0026: a position mask, in place of the F16 mask table, for plain causal attention.
+    // m: I32 [n_q + n_kv, 1, 1, ne3]: per stream, each query row's position, then each K/V column's position
+    // (INT32_MAX for a column no query may see). Column c is visible to row j when pos_kv[c] <= pos_q[j] and,
+    // with n_swa > 0, pos_q[j] - pos_kv[c] < n_swa; visible gives 0, hidden gives -inf, exactly as a table would.
+    // Call on the I32 tensor before passing it to ggml_flash_attn_ext(_rows) as the mask. No ALiBi.
+    // Backends: CPU and CUDA; check supports_op before using it elsewhere.
+    GGML_API void ggml_flash_attn_ext_pos_mask_init(
+            struct ggml_tensor * m,
+            int32_t              n_kv,
+            int32_t              n_q,
+            int32_t              n_swa);
+
     // Use finite mask entries as a sparse K/V set. Set 0 to disable.
     // n_kv_max must bound the number of finite entries in every mask row.
     GGML_API void ggml_flash_attn_ext_set_n_kv_max(

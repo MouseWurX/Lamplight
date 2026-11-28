@@ -57,7 +57,7 @@ static bool kq_mask_can_build(
         const llama_cparams & cparams,
         int64_t n_tps,
         int64_t ns) {
-    if (!cparams.kq_mask_build || !cparams.causal_attn || ubatch.is_pos_2d()) {
+    if (!(cparams.kq_mask_build || (cparams.kq_mask_pos && cparams.flash_attn)) || !cparams.causal_attn || ubatch.is_pos_2d()) {
         return false;
     }
     const llama_swa_type st = mctx->get_swa_type();
@@ -79,6 +79,24 @@ static bool kq_mask_can_build(
     return true;
 }
 
+// Lamplight 0026: the table shape a mask stands for: a position mask (I32) keeps it in its op params
+static void kq_mask_shape(const ggml_tensor * m, int64_t & n_kv, int64_t & n_q, int64_t & n_s) {
+    if (m->type == GGML_TYPE_I32) {
+        n_kv = ((const int32_t *) m->op_params)[0];
+        n_q  = ((const int32_t *) m->op_params)[1];
+    } else {
+        n_kv = m->ne[0];
+        n_q  = m->ne[1];
+    }
+    n_s = m->ne[3];
+}
+
+static int64_t kq_mask_n_kv(const ggml_tensor * m) {
+    int64_t n_kv, n_q, n_s;
+    kq_mask_shape(m, n_kv, n_q, n_s);
+    return n_kv;
+}
+
 static bool can_reuse_kq_mask(
         ggml_tensor * kq_mask,
         const llama_kv_cache_context * mctx,
@@ -90,10 +108,13 @@ static bool can_reuse_kq_mask(
 
     bool res = true;
 
-    res &= (kq_mask->ne[0] == n_kv);
-    res &= (kq_mask->ne[1] == n_tokens/n_stream);
+    int64_t m_kv, m_q, m_s; // Lamplight 0026
+    kq_mask_shape(kq_mask, m_kv, m_q, m_s);
+
+    res &= (m_kv == n_kv);
+    res &= (m_q  == n_tokens/n_stream);
     res &= (kq_mask->ne[2] == 1);
-    res &= (kq_mask->ne[3] == n_stream);
+    res &= (m_s  == n_stream);
 
     return res;
 }
@@ -116,7 +137,10 @@ static bool can_reuse_attn_mask(
     }
 
     // Lamplight 0025: and on whether the mask is made in the graph
-    if ((attn_mask.kv_pos != nullptr) != kq_mask_can_build(mctx, ubatch, cparams, attn_mask.raw->ne[1], attn_mask.raw->ne[3])) {
+    int64_t m_kv, m_q, m_s; // Lamplight 0026: a position mask keeps the table shape in its op params
+    kq_mask_shape(attn_mask.raw, m_kv, m_q, m_s);
+    const bool made = attn_mask.kv_pos != nullptr || attn_mask.raw->type == GGML_TYPE_I32;
+    if (made != kq_mask_can_build(mctx, ubatch, cparams, m_q, m_s)) {
         return false;
     }
 
@@ -128,9 +152,9 @@ static bool can_reuse_attn_mask(
     res &= attn_mask.n_kv == mctx->get_n_kv();
     res &= attn_mask.rows->ne[0] == n_kv_rows;
     res &= attn_mask.rows->ne[1] == n_slices;
-    res &= attn_mask.raw->ne[0] == n_kv_rows;
-    res &= attn_mask.raw->ne[1] == n_tokens/n_slices;
-    res &= attn_mask.raw->ne[3] == n_slices;
+    res &= m_kv == n_kv_rows;
+    res &= m_q  == n_tokens/n_slices;
+    res &= m_s  == n_slices;
 
     return res;
 }
@@ -250,9 +274,25 @@ static llm_attn_mask build_attn_inp_attn_mask(
         ggml_set_name(attn_mask.raw, "attn_inp_kq_mask");
     }
 
-    // Lamplight 0025
+    // Lamplight 0025 / 0026
     if (kq_mask_can_build(mctx, ubatch, cparams, attn_mask.raw->ne[1], attn_mask.raw->ne[3])) {
-        build_attn_inp_attn_mask_made(ctx, mctx, attn_mask);
+        if (cparams.kq_mask_pos && cparams.flash_attn) {
+            // 0026: no table: flash attention gets the positions (query rows first, then the cells) and works out
+            // the mask itself; the table tensor above is never used, so it is never allocated
+            const int64_t n_kv  = attn_mask.raw->ne[0];
+            const int64_t n_tps = attn_mask.raw->ne[1];
+            const int64_t ns    = attn_mask.raw->ne[3];
+            const int32_t n_swa = mctx->get_swa_type() == LLAMA_SWA_TYPE_STANDARD ? (int32_t) mctx->get_n_swa() : 0;
+            ggml_tensor * pm = ggml_new_tensor_4d(ctx, GGML_TYPE_I32, n_tps + n_kv, 1, 1, ns);
+            ggml_set_input(pm);
+            ggml_set_name(pm, "attn_inp_kq_mask_pos");
+            ggml_flash_attn_ext_pos_mask_init(pm, (int32_t) n_kv, (int32_t) n_tps, n_swa);
+            attn_mask.raw = pm;
+            LLAMA_LOG_DEBUG("%s: attention mask as positions: %lld cells x %lld words x %lld streams\n",
+                    __func__, (long long) n_kv, (long long) n_tps, (long long) ns);
+        } else {
+            build_attn_inp_attn_mask_made(ctx, mctx, attn_mask);
+        }
     }
 
     return attn_mask;
@@ -3301,6 +3341,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
     const bool use_flash_attn = cparams.flash_attn && kq_b == nullptr;
     GGML_ASSERT(use_flash_attn || kv_rows == nullptr);
+    GGML_ASSERT((use_flash_attn || kq_mask == nullptr || kq_mask->type != GGML_TYPE_I32) && "Lamplight 0026: a position mask needs flash attention");
     if (use_flash_attn) {
         GGML_ASSERT(kq_b == nullptr && "Flash attention does not support KQ bias yet");
 
@@ -3490,7 +3531,7 @@ ggml_tensor * llm_graph_context::build_attn(
     ggml_tensor * v = v_cur;
 
     // the KV values and the KQ bias are padded with zeros up to the KV dimension of the mask
-    const int64_t n_kv_pad = kq_mask->ne[0] - k->ne[2];
+    const int64_t n_kv_pad = kq_mask_n_kv(kq_mask) - k->ne[2]; // Lamplight 0026: a position mask keeps n_kv in its op params
 
     k = ggml_pad(ctx0, k, 0, 0, n_kv_pad, 0);
     v = ggml_pad(ctx0, v, 0, 0, n_kv_pad, 0);

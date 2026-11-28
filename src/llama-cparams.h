@@ -87,6 +87,10 @@ struct llama_cparams {
     bool           kq_mask_build   = false;
     ggml_backend_t kq_mask_backend = nullptr; // the card that runs every attention layer, where the mask is made
 
+    // Lamplight 0026 (LLAMA_KQ_MASK_POS): no mask table at all with flash attention: it reads each query word's
+    // and each cache cell's position (ggml_flash_attn_ext_pos_mask_init) and works the mask out itself
+    bool kq_mask_pos = false;
+
     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
     bool embeddings_layer_inp_dev; // write enabled layer inputs to a device buffer instead of host
     bool embeddings_nextn_dev;     // write the unmasked h_nextn rows to a device buffer instead of host, see llama_set_embeddings_nextn_dev()

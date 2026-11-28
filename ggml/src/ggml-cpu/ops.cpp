@@ -8724,6 +8724,13 @@ void ggml_compute_forward_top_k(
     }
 }
 
+// Lamplight 0026: a position mask (ggml_flash_attn_ext_pos_mask_init): 0 when column c is visible to the query
+// at position qpos, -inf otherwise, the same values an F16 table would hold
+static inline float ggml_fa_pos_mask_value(const int32_t * kpos, int32_t qpos, int32_t n_swa, int64_t c) {
+    const int32_t p0 = kpos[c];
+    return (p0 <= qpos && (n_swa == 0 || qpos - p0 < n_swa)) ? 0.0f : -INFINITY;
+}
+
 static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
         const ggml_compute_params * params,
         ggml_tensor * dst,
@@ -8827,7 +8834,13 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
 
         memset(VKQ32, 0, DV*sizeof(float));
 
-        const ggml_fp16_t * mp = mask ? (ggml_fp16_t *)((char *) mask->data + iq1*mask->nb[1] + (iq2%mask->ne[2])*mask->nb[2] + (iq3%mask->ne[3])*mask->nb[3]) : NULL;
+        const bool pmask = mask && mask->type == GGML_TYPE_I32; // Lamplight 0026
+        const ggml_fp16_t * mp = mask && !pmask ? (ggml_fp16_t *)((char *) mask->data + iq1*mask->nb[1] + (iq2%mask->ne[2])*mask->nb[2] + (iq3%mask->ne[3])*mask->nb[3]) : NULL;
+        const int32_t * pm_q  = pmask ? (const int32_t *)((const char *) mask->data + (iq3%mask->ne[3])*mask->nb[3]) : NULL;
+        const int32_t   pm_nq = pmask ? ggml_get_op_params_i32(mask, 1) : 0;
+        const int32_t * pm_k  = pmask ? pm_q + pm_nq : NULL;
+        const int32_t   pm_qp = pmask ? pm_q[iq1] : 0;
+        const int32_t   pm_sw = pmask ? ggml_get_op_params_i32(mask, 2) : 0;
 
         // k indices
         const int ik3 = iq3 / rk3;
@@ -8847,7 +8860,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
         // ref: https://arxiv.org/pdf/2112.05682.pdf
 
         for (int64_t ic = ic_start; ic < ic_end; ++ic) {
-            const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[ic]) : 0.0f;
+            const float mv = pm_k ? ggml_fa_pos_mask_value(pm_k, pm_qp, pm_sw, ic) : mp ? slope*GGML_CPU_FP16_TO_FP32(mp[ic]) : 0.0f;
             if (mv == -INFINITY) {
                 continue;
             }
@@ -9101,10 +9114,14 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
             // skip the tile entirely if all the masks are -inf
             if (mask) {
                 bool can_skip = true;
+                const bool pmask = mask->type == GGML_TYPE_I32; // Lamplight 0026
                 for (int tq = 0; tq < tile_rows; tq++) {
-                    const ggml_fp16_t * mp_row = (const ggml_fp16_t *)((const char *) mask->data + (iq1 + tq)*mask->nb[1] + (iq2%mask->ne[2])*mask->nb[2] + (iq3%mask->ne[3])*mask->nb[3]);
+                    const ggml_fp16_t * mp_row = pmask ? nullptr : (const ggml_fp16_t *)((const char *) mask->data + (iq1 + tq)*mask->nb[1] + (iq2%mask->ne[2])*mask->nb[2] + (iq3%mask->ne[3])*mask->nb[3]);
+                    const int32_t * pm_q = pmask ? (const int32_t *)((const char *) mask->data + (iq3%mask->ne[3])*mask->nb[3]) : nullptr;
+                    const int32_t * pm_k = pmask ? pm_q + ggml_get_op_params_i32(mask, 1) : nullptr;
                     for (int tk = 0; tk < kv_tile; tk++) {
-                        mask32[tq * KV_TILE_SZ + tk] = slope * GGML_CPU_FP16_TO_FP32(mp_row[ic + tk]);
+                        mask32[tq * KV_TILE_SZ + tk] = pmask ? ggml_fa_pos_mask_value(pm_k, pm_q[iq1 + tq], ggml_get_op_params_i32(mask, 2), ic + tk)
+                                                             : slope * GGML_CPU_FP16_TO_FP32(mp_row[ic + tk]);
                         if (mask32[tq * KV_TILE_SZ + tk] != -INFINITY) {
                             can_skip = false;
                         }

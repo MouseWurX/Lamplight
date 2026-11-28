@@ -637,7 +637,9 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
 
             if (!oob_check || i_KQ < k_VKQ_sup) {
                 KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0] += (ncols2 > 1 || mask) ?
-                    slope*__half2float(mask[j*stride_mask + k_VKQ_0 + i_KQ]) : 0.0f;
+                    slope*(stride_mask < 0 ? // Lamplight 0026: a position mask
+                        fattn_pos_mask(((const int *) mask)[ne01.z + k_VKQ_0 + i_KQ], ((const int *) mask)[j], -stride_mask - 1) :
+                        __half2float(mask[j*stride_mask + k_VKQ_0 + i_KQ])) : 0.0f;
 
                 KQ_max_new[jc0] = fmaxf(KQ_max_new[jc0], KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0] + FATTN_KQ_MAX_OFFSET);
             }
@@ -863,7 +865,7 @@ static __global__ void flash_attn_tile(
 
     const int stride_K2   = nb11 / sizeof(half2);
     const int stride_V2   = nb21 / sizeof(half2);
-    const int stride_mask = nb31 / sizeof(half);
+    const int stride_mask = nb31 < 0 ? nb31 : nb31 / (int) sizeof(half); // Lamplight 0026: < 0 = position mask
 
     const float slope = ncols2 == 1 ? get_alibi_slope(max_bias, head0, n_head_log2, m0, m1) : 1.0f;
 
@@ -1240,7 +1242,8 @@ static void launch_fattn_tile_switch_ncols2(ggml_backend_cuda_context & ctx, ggm
     const ggml_tensor * KQV  = dst;
     const ggml_tensor * Q    = dst->src[0];
     const ggml_tensor * K    = dst->src[1];
-    const ggml_tensor * mask = dst->src[3];
+    ggml_tensor mask_virt; // Lamplight 0026: a position mask is seen as the table it stands for
+    const ggml_tensor * mask = ggml_cuda_fattn_mask(dst, mask_virt);
 
     float max_bias = 0.0f;
     memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));

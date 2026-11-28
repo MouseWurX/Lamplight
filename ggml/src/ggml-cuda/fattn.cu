@@ -144,7 +144,8 @@ bool ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(const int cc, const ggml_
     const ggml_tensor * Q    = dst->src[0];
     const ggml_tensor * K    = dst->src[1];
     const ggml_tensor * V    = dst->src[2];
-    const ggml_tensor * mask = dst->src[3];
+    ggml_tensor mask_virt; // Lamplight 0026: a position mask is seen as the table it stands for
+    const ggml_tensor * mask = ggml_cuda_fattn_mask(dst, mask_virt);
 
     float max_bias = 0.0f;
     float logit_softcap = 0.0f;
@@ -162,7 +163,7 @@ bool ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(const int cc, const ggml_
     const int64_t n_gather = (ncols1 == 1 ? std::min<int64_t>(Q->ne[1], 64/ncols2) : ncols1) * (int64_t) n_kv_max;
 
     return ((GGML_CUDA_CC_IS_NVIDIA(cc) && turing_mma_available(cc)) || amd_mfma_available(cc)) && dst->src[5] == nullptr &&
-        mask != nullptr && n_kv_max > 0 && max_bias == 0.0f && logit_softcap == 0.0f &&
+        mask != nullptr && dst->src[3]->type == GGML_TYPE_F16 && n_kv_max > 0 && max_bias == 0.0f && logit_softcap == 0.0f &&
         mask->ne[0] == K->ne[1] && mask->ne[1] >= Q->ne[1] && mask->ne[2] == 1 &&
         K->ne[1] >= std::max<int64_t>(4096, GGML_CUDA_CC_IS_NVIDIA(cc) ? 2*n_gather : 2LL*n_kv_max);
 #endif // !defined(GGML_USE_MUSA)
@@ -214,7 +215,8 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2(ggml_backend_cuda_con
     const ggml_tensor * Q    = dst->src[0];
     const ggml_tensor * K    = dst->src[1];
     const ggml_tensor * V    = dst->src[2];
-    const ggml_tensor * mask = dst->src[3];
+    ggml_tensor mask_virt; // Lamplight 0026: a position mask is seen as the table it stands for
+    const ggml_tensor * mask = ggml_cuda_fattn_mask(dst, mask_virt);
 
     // with kv_rows the kernel iterates over the mask columns
     const int64_t n_kv = dst->src[5] ? dst->src[5]->ne[0] : K->ne[1];
@@ -311,7 +313,8 @@ static void ggml_cuda_flash_attn_ext_mma_f16(ggml_backend_cuda_context & ctx, gg
     const ggml_tensor * Q    = dst->src[0];
     const ggml_tensor * K    = dst->src[1];
     const ggml_tensor * V    = dst->src[2];
-    const ggml_tensor * mask = dst->src[3];
+    ggml_tensor mask_virt; // Lamplight 0026: a position mask is seen as the table it stands for
+    const ggml_tensor * mask = ggml_cuda_fattn_mask(dst, mask_virt);
 
     switch (Q->ne[0]) {
         case 40:
@@ -594,7 +597,8 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
     const ggml_tensor * Q     = dst->src[0];
     const ggml_tensor * K     = dst->src[1];
     const ggml_tensor * V     = dst->src[2];
-    const ggml_tensor * mask  = dst->src[3];
+    ggml_tensor mask_virt; // Lamplight 0026: a position mask is seen as the table it stands for
+    const ggml_tensor * mask  = ggml_cuda_fattn_mask(dst, mask_virt);
     const ggml_tensor * kv_rows = dst->src[5];
 
     // with kv_rows the kernel iterates over the mask columns

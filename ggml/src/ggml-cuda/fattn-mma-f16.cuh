@@ -529,6 +529,34 @@ static __device__ __forceinline__ void flash_attn_ext_f16_load_mask(
         const int stride_mask, const int k_VKQ_0, const int i_sup, const int j0, const uint3 ne01,
         const int32_t * const __restrict__ indices) {
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+    if (stride_mask < 0) {
+        // Lamplight 0026: a position mask: work each value out, into the same places the loads below fill (the
+        // padded rows of nbatch_fa + 8 halves), 0 past i_sup as the out-of-bounds load does; never sparse
+        const int * const qp = (const int *) mask_h;
+        const int * const kp = qp + ne01.z;
+        const int n_swa = -stride_mask - 1;
+#pragma unroll
+        for (int j1 = 0; j1 < ncols1; j1 += nwarps) {
+            const int j_sram = j1 + threadIdx.y;
+            const int j_vram = fastmodulo(j0 + j_sram, ne01);
+
+            if (j1 + nwarps > ncols1 && j_sram >= ncols1) {
+                break;
+            }
+
+            const int p1 = qp[j_vram];
+#pragma unroll
+            for (int i0 = 0; i0 < nbatch_fa; i0 += warp_size) {
+                const int i = i0 + threadIdx.x;
+                if (i0 + warp_size > nbatch_fa && i >= nbatch_fa) {
+                    break;
+                }
+                tile_mask[j_sram*(nbatch_fa + 8) + i] = (oob_check && i >= i_sup) ? half(0.0f) :
+                    __float2half(fattn_pos_mask(kp[k_VKQ_0 + i], p1, n_swa));
+            }
+        }
+        return;
+    }
     if constexpr (use_cp_async) {
         static_assert(nbatch_fa <= 8*warp_size && nbatch_fa % 8 == 0, "bad nbatch_fa");
         static_assert(!oob_check, "OOB check incompatible with cp_async");
@@ -1997,7 +2025,7 @@ static __global__ void flash_attn_ext_f16(
     const int stride_Q1   = nb01 / sizeof(float2);
     const int stride_Q2   = nb02 / sizeof(float2);
     const int stride_K    = nb11 / sizeof(half2);
-    const int stride_mask = nb31 / sizeof(half);
+    const int stride_mask = nb31 < 0 ? nb31 : nb31 / (int) sizeof(half); // Lamplight 0026: < 0 = position mask
 
     const int stride_V = V_is_K_view ? stride_K : nb21 / sizeof(half2);
 

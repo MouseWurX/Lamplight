@@ -1934,6 +1934,52 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
         cells.get_seq_cells(get_kv_rows_slices(*ubatch, n_slices, n_swa, swa_type), data, n_rows);
     }
 
+    // Lamplight 0026: a position mask: per stream the query rows' positions, then the cells' positions, INT32_MAX
+    // for a cell hidden from the stream (padding, empty, another chat), with the same rules as 0025 below
+    if (attn_mask.raw && attn_mask.raw->type == GGML_TYPE_I32) {
+        if (attn_mask.raw->buffer == nullptr) {
+            return;
+        }
+        GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.raw->buffer));
+        GGML_ASSERT(causal_attn);
+
+        const int64_t n_kv_m = ((const int32_t *) attn_mask.raw->op_params)[0];
+        const int64_t n_tps  = ((const int32_t *) attn_mask.raw->op_params)[1];
+        const int64_t ns     = attn_mask.raw->ne[3];
+        GGML_ASSERT(ns*n_tps == (int64_t) ubatch->n_tokens);
+
+        const int32_t * rows = attn_mask.rows && attn_mask.rows->buffer ? (const int32_t *) attn_mask.rows->data : nullptr;
+
+        int32_t * data = (int32_t *) attn_mask.raw->data;
+
+        uint32_t seq_first[LLAMA_MAX_SEQ];
+        std::fill(seq_first, seq_first + LLAMA_MAX_SEQ, ubatch->n_tokens);
+        for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+            seq_first[ubatch->seq_id[i][0]] = std::min(seq_first[ubatch->seq_id[i][0]], i);
+        }
+
+        for (int64_t s = 0; s < ns; ++s) {
+            int32_t * qp = data + s*(n_tps + n_kv_m);
+            int32_t * kp = qp + n_tps;
+
+            const llama_seq_id seq_id = ubatch->seq_id[s*n_tps][0];
+            const auto & cells = v_cells.at(seq_to_stream[seq_id]);
+
+            for (int64_t ii = 0; ii < n_tps; ++ii) {
+                const uint32_t i  = s*n_tps + ii;
+                GGML_ASSERT(ubatch->n_seq_id[i] == 1 && ubatch->seq_id[i][0] == seq_id);
+                const uint32_t iq = attn_mask.block_uniform ? seq_first[seq_id] : i;
+                qp[ii] = ubatch->pos[iq];
+            }
+            for (int64_t c = 0; c < n_kv_m; ++c) {
+                const int32_t j = rows ? rows[s*n_kv_m + c] : (int32_t) c;
+                const bool hide = j < 0 || cells.is_empty(j) || !cells.seq_has(j, seq_id);
+                kp[c] = hide ? INT32_MAX : cells.pos_get(j);
+            }
+        }
+        return;
+    }
+
     // Lamplight 0025: the mask is made in the graph, only its small inputs are filled here, with the same rules as
     // set_input_attn_mask_impl: a cell is hidden from a stream when it is padding, empty or not of the stream's chat
     // (its position becomes 1e9, later than any word), every other cell gives its position; the graph then hides later
