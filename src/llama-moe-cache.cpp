@@ -10,6 +10,7 @@
 #include "ggml-cpu.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -2067,7 +2068,7 @@ struct llama_moe_cache::impl {
                 for (size_t ip = 0; ip < layers[kl].experts.size(); ++ip) {
                     const ggml_tensor * w = layers[kl].experts[ip];
                     const size_t expert_size = w->nb[2];
-                    ggml_backend_tensor_set(g.banks[ip], (const uint8_t *) w->data + (size_t) ke*expert_size, (size_t) s*expert_size, expert_size);
+                    ggml_backend_tensor_set(g.banks[ip], (const uint8_t *) w->data + (size_t) ke*expert_size, (size_t) s*g.banks[ip]->nb[2], expert_size);
                     bytes += expert_size;
                 }
                 n_seeded++;
@@ -2227,13 +2228,14 @@ struct llama_moe_cache::impl {
             return 0;
         }
         int64_t n = 1;
-        while (e + n <= last && slots[e + n] < g.n_slots && slots[e + n] == slots[e] + n) {
+        while (!striped(g.banks[b.ip], w) && e + n <= last && slots[e + n] < g.n_slots && slots[e + n] == slots[e] + n) {
             n++;
         }
 
         ggml_tensor * bank = g.banks[b.ip];
         ggml_reset(ctx_views.get());
-        ggml_tensor * src_view = ggml_view_3d(ctx_views.get(), bank, bank->ne[0], bank->ne[1], n, bank->nb[1], bank->nb[2], slots[e]*bank->nb[2]);
+        // one slot of a striped bank (0051) takes the copy's stride, so the two views have the same layout
+        ggml_tensor * src_view = ggml_view_3d(ctx_views.get(), bank, bank->ne[0], bank->ne[1], n, bank->nb[1], n == 1 ? dst->nb[2] : bank->nb[2], slots[e]*bank->nb[2]);
         ggml_tensor * dst_view = ggml_view_3d(ctx_views.get(), dst,  dst->ne[0],  dst->ne[1],  n, dst->nb[1],  dst->nb[2],  e*dst->nb[2]);
         ggml_backend_view_init(src_view);
         ggml_backend_view_init(dst_view);
@@ -2379,14 +2381,15 @@ struct llama_moe_cache::impl {
             const size_t expert_size = w->nb[2];
             for (size_t i = 0; i < up.size();) {
                 size_t n = 1;
-                while (i + n < up.size() && up[i + n].expert == up[i].expert + (int32_t) n && up[i + n].slot == up[i].slot + (int32_t) n) {
+                while (!striped(bank, w) && i + n < up.size() && up[i + n].expert == up[i].expert + (int32_t) n && up[i + n].slot == up[i].slot + (int32_t) n) {
                     n++;
                 }
                 const uint8_t * src = (const uint8_t *) w->data + up[i].expert*expert_size;
+                const size_t    dst = (size_t) up[i].slot*bank->nb[2];
                 if (!dr_on || !dr_want(w, src, n*expert_size)) {
-                    ggml_backend_tensor_set_async(backend, bank, src, up[i].slot*expert_size, n*expert_size);
+                    ggml_backend_tensor_set_async(backend, bank, src, dst, n*expert_size);
                 } else {
-                    dr_jobs.push_back({ w, bank, (size_t) up[i].expert*expert_size, (size_t) up[i].slot*expert_size, n*expert_size, nullptr });
+                    dr_jobs.push_back({ w, bank, (size_t) up[i].expert*expert_size, dst, n*expert_size, nullptr });
                 }
                 bytes += n*expert_size;
                 i += n;
@@ -2798,8 +2801,8 @@ struct llama_moe_cache::impl {
                 continue;
             }
             size_t b = 0;
-            for (const ggml_tensor * bank : g.banks) {
-                b += bank->nb[2];
+            for (const ggml_tensor * w : g.ref) {
+                b += w->nb[2]; // a matrix of one expert (the banks may be striped, 0051)
             }
             bytes = std::max(bytes, b);
         }
@@ -2889,9 +2892,11 @@ struct llama_moe_cache::impl {
         }
         tl_entry & en = tl_entries[e];
         size_t at = 0;
-        for (const ggml_tensor * bank : g.banks) {
-            tl_copy(backend, bank->buffer, (char *) bank->data + (size_t) s*bank->nb[2], en.t->buffer, (char *) en.t->data + en.off + at, bank->nb[2]);
-            at += bank->nb[2];
+        for (size_t ip = 0; ip < g.banks.size(); ++ip) {
+            const ggml_tensor * bank = g.banks[ip];
+            const size_t n = g.ref[ip]->nb[2];
+            tl_copy(backend, bank->buffer, (char *) bank->data + (size_t) s*bank->nb[2], en.t->buffer, (char *) en.t->data + en.off + at, n);
+            at += n;
         }
         en.key   = key;
         en.stamp = ++tl_clock;
@@ -2934,9 +2939,11 @@ struct llama_moe_cache::impl {
             }
             const tl_entry & en = tl_entries[e];
             size_t at = 0;
-            for (const ggml_tensor * bank : g.banks) {
-                tl_copy(backend, en.t->buffer, (char *) en.t->data + en.off + at, bank->buffer, (char *) bank->data + (size_t) fills[i].slot*bank->nb[2], bank->nb[2]);
-                at += bank->nb[2];
+            for (size_t ip = 0; ip < g.banks.size(); ++ip) {
+                const ggml_tensor * bank = g.banks[ip];
+                const size_t n = g.ref[ip]->nb[2];
+                tl_copy(backend, en.t->buffer, (char *) en.t->data + en.off + at, bank->buffer, (char *) bank->data + (size_t) fills[i].slot*bank->nb[2], n);
+                at += n;
             }
             tl_hits++;
             tl_hit_bytes += at;
@@ -2954,9 +2961,9 @@ struct llama_moe_cache::impl {
         const tl_entry & en = tl_entries[it->second];
         size_t at = 0;
         for (int32_t ip = 0; ip < b.ip; ++ip) {
-            at += g.banks[ip]->nb[2];
+            at += g.ref[ip]->nb[2];
         }
-        const size_t n = g.banks[b.ip]->nb[2];
+        const size_t n = g.ref[b.ip]->nb[2];
         GGML_ASSERT((size_t) dst->nb[2] == n);
         tl_copy(backend, en.t->buffer, (char *) en.t->data + en.off + at, dst->buffer, (char *) dst->data + (size_t) e*dst->nb[2], n);
         tl_read_hits++;
@@ -3010,6 +3017,12 @@ struct llama_moe_cache::impl {
         for (const auto & [cell, e] : order) {
             tl_free.push_back(e);
         }
+    }
+
+    // Lamplight 0051: a bank is striped when its slots are not next to each other (borrowed reading lays the first
+    // group's banks out slot by slot, so lending slots lends from every bank alike); runs of slots then go one by one
+    static bool striped(const ggml_tensor * bank, const ggml_tensor * w) {
+        return (size_t) bank->nb[2] != (size_t) w->nb[2];
     }
 
     // Lamplight 0048 (LLAMA_MOE_CACHE_BORROW=1): borrowed reading. The working memory of the card and the cache share
@@ -3121,6 +3134,68 @@ struct llama_moe_cache::impl {
         return res;
     }
 
+    // Lamplight 0051: lay group bw_g's banks out slot by slot (slot s of every bank side by side), so the slots a
+    // read borrows come from every bank alike and the whole group can be lent, not just its first bank. The banks then
+    // have one stride (the bytes of a slot of all of them); runs of slots are copied one slot at a time.
+    bool bw_striped = false;
+    std::vector<std::pair<ggml_tensor *, std::array<size_t, 2>>> bw_native; // banks and their views, nb[2] and nb[3]
+
+    void bw_unstripe() {
+        for (auto & [t, nb] : bw_native) {
+            t->nb[2] = nb[0];
+            t->nb[3] = nb[1];
+        }
+        bw_native.clear();
+        bw_striped = false;
+    }
+
+    void bw_stripe(ggml_backend_buffer_t buf) {
+        if (getenv("LLAMA_MOE_CACHE_BORROW_FIRST_BANK") != nullptr) {
+            return; // the 0048 layout (tests)
+        }
+        group & g = groups[bw_g];
+        size_t slot = 0;
+        for (const ggml_tensor * bank : g.banks) {
+            if (bank->nb[2] % 256 != 0) {
+                LLAMA_LOG_WARN("llama_moe_cache: borrowed reading lends the first bank only: a slot of %zu bytes is not a multiple of 256\n", (size_t) bank->nb[2]);
+                return;
+            }
+            slot += bank->nb[2];
+        }
+        // the banks were placed one after another from banks[0]; slot by slot they fill the same bytes
+        device & d = devices[bw_dev];
+        const size_t align = ggml_backend_buft_get_alignment(d.buft);
+        for (size_t ip = 0; ip + 1 < g.banks.size(); ++ip) {
+            if ((char *) g.banks[ip + 1]->data != (char *) g.banks[ip]->data + GGML_PAD(ggml_nbytes(g.banks[ip]), align)) {
+                LLAMA_LOG_WARN("llama_moe_cache: borrowed reading lends the first bank only: the banks are not side by side\n");
+                return;
+            }
+        }
+        char * base = (char *) g.banks[0]->data;
+        size_t at = 0;
+        for (ggml_tensor * bank : g.banks) {
+            const size_t nb2 = bank->nb[2];
+            bw_native.push_back({ bank, { (size_t) bank->nb[2], (size_t) bank->nb[3] } });
+            GGML_ASSERT((char *) bank->data >= base);
+            bank->data  = base + at;
+            bank->nb[2] = slot;
+            bank->nb[3] = slot*bank->ne[2];
+            at += nb2;
+        }
+        GGML_ASSERT((size_t) (g.banks.back()->ne[2] - 1)*slot + at <= ggml_backend_buffer_get_size(buf) - (size_t) (base - (char *) ggml_backend_buffer_get_base(buf)));
+        // the views of the banks (the experts the graphs read) follow their bank's stride
+        for (ggml_tensor * t = ggml_get_first_tensor(d.ctx.get()); t != nullptr; t = ggml_get_next_tensor(d.ctx.get(), t)) {
+            for (ggml_tensor * bank : g.banks) {
+                if (t->view_src == bank) {
+                    bw_native.push_back({ t, { (size_t) t->nb[2], (size_t) t->nb[3] } });
+                    t->nb[2] = slot;
+                    t->nb[3] = slot*t->ne[2];
+                }
+            }
+        }
+        bw_striped = true;
+    }
+
     // (re)makes the region with own bytes in front of the banks and puts the experts back; true if the region is there
     bool bw_setup(size_t own) {
         if (!bw_on) {
@@ -3144,6 +3219,13 @@ struct llama_moe_cache::impl {
             t->buffer = nullptr;
         }
         d.buf.reset();
+        bw_unstripe();
+        bytes = 0;
+        for (ggml_tensor * t = ggml_get_first_tensor(d.ctx.get()); t != nullptr; t = ggml_get_next_tensor(d.ctx.get(), t)) {
+            if (t->view_src == nullptr) {
+                bytes += GGML_PAD(ggml_backend_buft_get_alloc_size(d.buft, t), align);
+            }
+        }
         ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(d.buft, own + bytes + align);
         if (buf == nullptr) {
             LLAMA_LOG_WARN("llama_moe_cache: !!! borrowed reading NOT USED: no room for a region of %.2f MiB, the cache goes back as it was\n",
@@ -3162,6 +3244,7 @@ struct llama_moe_cache::impl {
                 GGML_ASSERT(ggml_tallocr_alloc(&ta, t) == GGML_STATUS_SUCCESS);
             }
         }
+        bw_stripe(buf); // Lamplight 0051
         for (ggml_tensor * t = ggml_get_first_tensor(d.ctx.get()); t != nullptr; t = ggml_get_next_tensor(d.ctx.get(), t)) {
             if (t->view_src != nullptr) {
                 GGML_ASSERT(ggml_backend_view_init(t) == GGML_STATUS_SUCCESS);
@@ -3172,11 +3255,11 @@ struct llama_moe_cache::impl {
         d.buf_size = bytes;
         const group & g = groups[bw_g];
         bw_own  = (size_t) ((const char *) g.banks[0]->data - (const char *) ggml_backend_buffer_get_base(buf));
-        bw_lend = (size_t) g.n_slots*g.banks[0]->nb[2];
+        bw_lend = (size_t) g.n_slots*g.banks[0]->nb[2]; // striped: a slot of every bank
         const auto [up, n] = upload_slots([&](int32_t id) { return devices[id].backend; });
         LLAMA_LOG_INFO("llama_moe_cache: borrowed reading: region %.2f MiB = working memory %.2f MiB + cache %.2f MiB, up to %.2f MiB lent "
-            "(%d slots of the first bank); %zu experts put back in %.1f ms\n", ggml_backend_buffer_get_size(buf)/1024.0/1024.0,
-            bw_own/1024.0/1024.0, bytes/1024.0/1024.0, bw_lend/1024.0/1024.0, g.n_slots, n, (ggml_time_us() - t0)/1000.0);
+            "(%d slots%s); %zu experts put back in %.1f ms\n", ggml_backend_buffer_get_size(buf)/1024.0/1024.0,
+            bw_own/1024.0/1024.0, bytes/1024.0/1024.0, bw_lend/1024.0/1024.0, g.n_slots, bw_striped ? ", every bank, laid out slot by slot" : " of the first bank", n, (ggml_time_us() - t0)/1000.0);
         GGML_UNUSED(up);
         return true;
     }
@@ -3321,13 +3404,13 @@ struct llama_moe_cache::impl {
                 const int32_t ke = g.lru.key_expert(key);
                 // consecutive experts of a layer in consecutive slots go up together
                 int32_t c = 1;
-                while (s + c < g.n_slots && g.lru.key_of[s + c] == key + c && g.lru.key_layer(key + c) == kl) {
+                while (!striped(g.banks[0], layers[kl].experts[0]) && s + c < g.n_slots && g.lru.key_of[s + c] == key + c && g.lru.key_layer(key + c) == kl) {
                     c++;
                 }
                 for (size_t ip = 0; ip < layers[kl].experts.size(); ++ip) {
                     const ggml_tensor * w = layers[kl].experts[ip];
                     const size_t expert_size = w->nb[2];
-                    ggml_backend_tensor_set_async(backend, g.banks[ip], (const uint8_t *) w->data + (size_t) ke*expert_size, (size_t) s*expert_size, (size_t) c*expert_size);
+                    ggml_backend_tensor_set_async(backend, g.banks[ip], (const uint8_t *) w->data + (size_t) ke*expert_size, (size_t) s*g.banks[ip]->nb[2], (size_t) c*expert_size);
                     bytes += (size_t) c*expert_size;
                 }
                 n += c;
