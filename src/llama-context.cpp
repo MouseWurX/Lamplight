@@ -2371,6 +2371,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         return nullptr;
     }
 
+    // Lamplight 0042 (LLAMA_MOE_DOORBELL): between two words the card and the cache's thread are done; what the last
+    // word decided goes up now, and when the doorbell goes on or off the graph is made again
+    if (moe_cache && moe_cache->doorbell_between_words(ubatch.n_tokens > 1 ? cparams.n_threads_batch : cparams.n_threads)) {
+        gf_res_prev_active = nullptr;
+    }
+
     auto * res = get_gf_res_prev();
     auto * gf  = res->get_gf();
 

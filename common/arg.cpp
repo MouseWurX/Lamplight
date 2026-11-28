@@ -2750,7 +2750,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_env("LLAMA_ARG_MOE_CACHE_MIB"));
     add_opt(common_arg(
         {"--moe-cache-cpu-share"}, "F",
-        string_format("share of the MoE cache misses that the CPU computes from the host experts instead of uploading them to the GPU once the cache is full, from 0 to 1 (default: %.2f)", (double) params.moe_cache_cpu_share),
+        string_format("share of the MoE cache misses that the CPU computes from the host experts instead of uploading them to the GPU once the cache is full, from 0 to 1 (default: %.2f); doorbell (Lamplight 0042): env LLAMA_MOE_DOORBELL=1 runs the card's experts and the CPU's misses at the same time while writing, with a share above 0", (double) params.moe_cache_cpu_share),
         [](common_params & params, const std::string & value) {
             const float share = std::stof(value);
             if (share < 0.0f || share > 1.0f) {

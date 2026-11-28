@@ -2760,13 +2760,41 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     const std::array<ggml_tensor *, 4> exps = { up_exps, gate_exps, down_exps, gate_up_exps };
     const bool can_cpu_share = !weight_before_ffn && loras->empty() &&
         std::none_of(exps.begin(), exps.end(), [&](ggml_tensor * w) { return w != nullptr && hdmd != nullptr && hdmd->rot.count(w) > 0; });
-    const llm_graph_moe_cache_slots cache = build_moe_cache_slots(selected_experts, up_exps, gate_exps, down_exps, gate_up_exps, can_cpu_share, il);
+
+    // Lamplight 0042 (LLAMA_MOE_DOORBELL): while writing with a full cache and misses on the processor, no slot lookup
+    // through the copy callback (which stops the card) and no CPU split: one ring and one join on the card, the misses
+    // in the cache's own thread (see llama_moe_cache::doorbell_*). Every weight the processor's part reads must be on the host.
+    bool doorbell = false;
+    if (moe_cache != nullptr && can_cpu_share && il >= 0 && probs_in == nullptr && moe_cache->get_cpu_map(il, n_tokens) != nullptr &&
+            moe_cache->doorbell_on(il, n_tokens, n_expert_used, n_embd)) {
+        doorbell = true;
+        for (ggml_tensor * w : { up_exps, gate_exps, down_exps, gate_up_exps, up_exps_b, gate_exps_b, gate_up_exps_b, up_exps_s, gate_exps_s, down_exps_s }) {
+            if (w != nullptr && (w->buffer == nullptr || !ggml_backend_buffer_is_host(w->buffer))) {
+                doorbell = false;
+            }
+        }
+        for (ggml_tensor * w : { up_exps, gate_exps, down_exps, gate_up_exps }) {
+            ggml_tensor * experts = w != nullptr ? moe_cache->get_experts(w) : nullptr;
+            if (w != nullptr && experts == nullptr) {
+                doorbell = false;
+            }
+            if (doorbell && experts != nullptr) {
+                ggml_tensor * b = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, experts->ne[0], w == down_exps ? selected_experts->ne[0] : 1, selected_experts->ne[1]);
+                if (!ggml_backend_supports_op(moe_cache->backend(il), ggml_mul_mat_id(ctx0, experts, b, selected_experts))) {
+                    doorbell = false;
+                }
+            }
+        }
+    }
+    const llm_graph_moe_cache_slots cache = doorbell ? llm_graph_moe_cache_slots{ nullptr, nullptr } :
+        build_moe_cache_slots(selected_experts, up_exps, gate_exps, down_exps, gate_up_exps, can_cpu_share, il);
 
     // Lamplight: copy the picks into this layer's kept tensor. The copy comes after the router's last node, so the
     // fused top-k kernel and CUDA graphs stay on, nothing in the graph is marked as an output, and no eval callback
     // is needed: the context reads the kept tensors after each micro-batch
     // A layer read through the MoE cache slots gets no copy: the cache reads the same ids to the host for its lookup and
     // hands them over (llama_moe_cache::set_ids_sink), and a copy there would move the graph's splits around the lookup
+    // With the doorbell (0042) there is no lookup split, so the copy is made as for an uncached layer
     if (cache.slots == nullptr && cparams.keep_expert_ids && cparams.expert_ids_keep && il >= 0 && (uint32_t) il < cparams.expert_ids_keep_n) {
         ggml_tensor * keep = cparams.expert_ids_keep[il];
         if (keep && picks_made->type == GGML_TYPE_I32 && picks_made->ne[2] == 1 && picks_made->ne[3] == 1 &&
@@ -2952,7 +2980,35 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         return experts;
     };
 
-    ggml_tensor * experts = build_experts(cur, selected_experts, cache.slots, true);
+    ggml_tensor * experts = nullptr;
+    if (doorbell) {
+        ggml_tensor * ids = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(ctx0, selected_experts);
+        ggml_backend_t where = moe_cache->doorbell_backend(il, backend_cpu);
+        // the ring: slots from the mirror on the card's side, and the picks and the input handed to the processor
+        ggml_tensor * slots = moe_cache->doorbell_ring(ctx0, il, ggml_is_contiguous(cur) ? cur : ggml_cont(ctx0, cur), ids);
+        ggml_backend_sched_set_tensor_backend(sched, slots, where);
+        cb(slots, "ffn_moe_doorbell_ring", il);
+        experts = build_experts(cur, selected_experts, slots, true);
+        // the processor's part: the same steps as the old CPU part, made once per layer and size in the cache's own graph
+        {
+            const char * e = getenv("LLAMA_MOE_CACHE_CPU_ROUND");
+            const bool round = e == nullptr || strcmp(e, "0") != 0;
+            ggml_context *& ctx_ref = const_cast<ggml_context *&>(ctx0);
+            moe_cache->doorbell_side(il, n_tokens, n_expert_used, [&](ggml_context * ctx, ggml_tensor * c, ggml_tensor * i, ggml_tensor * ci) {
+                ggml_context * saved = ctx_ref;
+                ctx_ref = ctx;
+                ggml_tensor * res = build_experts(c, i, ci, false);
+                ctx_ref = saved;
+                return res;
+            }, round);
+        }
+        // the join: once a layer, the card's experts and the processor's misses
+        experts = moe_cache->doorbell_join(ctx0, il, experts, slots);
+        ggml_backend_sched_set_tensor_backend(sched, experts, where);
+        cb(experts, "ffn_moe_down_merged", il);
+    } else {
+        experts = build_experts(cur, selected_experts, cache.slots, true);
+    }
     if (cache.cpu_ids != nullptr) {
         // the cached experts and the misses computed from the host experts, each reads the others as zero
         // the cached experts come first in the graph, so that they are computed while the misses are

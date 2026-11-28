@@ -5,11 +5,17 @@
 #include "llama-model.h"
 
 #include "ggml-cpp.h"
+#include "ggml-alloc.h"
+#include "ggml-cpu.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <functional>
+#include <map>
 #include <mutex>
+#include <tuple>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -391,6 +397,8 @@ struct llama_moe_cache::impl {
         uint32_t cpu_acc = 0;               // fraction of a miss carried over to the next plan, in 1/65536
         int64_t  learn_tokens = 0;          // Lamplight 0031: tokens since this layer last let a miss into the cache
         ggml_tensor * guess = nullptr;      // Lamplight 0041: I32 [la_k, max_batch] on the device, the guessed experts of this layer
+        ggml_tensor * db_map = nullptr;     // Lamplight 0042: I32 [n_expert] on the device, the slot map as of the last word
+        ggml_tensor * db_map_host = nullptr; // the same in host memory: what the processor's part and its own ring read
         std::vector<ggml_tensor *> experts; // host expert tensors, in the order of the banks
     };
 
@@ -527,6 +535,32 @@ struct llama_moe_cache::impl {
             }
         }
 
+        // Lamplight 0042: LLAMA_MOE_DOORBELL=1, while writing with misses on the CPU, the card computes its experts and
+        // the processor its misses at the same time, joined once a layer, with no stop of the card to plan (see db_*)
+        if (const char * db = getenv("LLAMA_MOE_DOORBELL"); !no_alloc && db != nullptr && atoi(db) > 0) {
+            int n_dev = 0;
+            for (const device & d : devices) {
+                n_dev += d.host_bytes > 0;
+            }
+            if (cpu_share <= 0.0f) {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_DOORBELL NOT USED: it needs --moe-cache-cpu-share above 0 (with 0 there is no processor part)\n", __func__);
+            } else if (n_dev != 1) {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_DOORBELL NOT USED: it works with one card only\n", __func__);
+            } else if (n_expert_used > GGML_MOE_DOORBELL_MAX_USED) {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_DOORBELL NOT USED: more than %d experts per word\n", __func__, GGML_MOE_DOORBELL_MAX_USED);
+            } else {
+                db_on      = true;
+                db_n_embd  = model.hparams.n_embd;
+                if (const char * t = getenv("LLAMA_MOE_DOORBELL_TIMEOUT_MS"); t != nullptr && atoi(t) > 0) {
+                    db_timeout = atoi(t);
+                }
+                const char * st = getenv("LLAMA_MOE_DOORBELL_STALL");
+                db_stall = st != nullptr && atoi(st) > 0;
+                const char * pc = getenv("LLAMA_MOE_DOORBELL_CPU_RING");
+                db_force_cpu_ring = pc != nullptr && atoi(pc) > 0;
+            }
+        }
+
         // with misses on the CPU, the n_zero slots after the cached ones stay zero: the device computes these misses as zero
         // one extra slot at the end, CUDA MMQ can read past the last expert
         n_zero = cpu_share > 0.0f ? std::min<int32_t>(n_expert_used, 64) : 0;
@@ -608,8 +642,8 @@ struct llama_moe_cache::impl {
                 continue;
             }
             g.lru.init(model.layers.size(), n_expert, g.n_slots);
-            n_tensors[g.id] += g.ref.size()*(1 + g.layers.size()) + (la_max > 0 ? g.layers.size() : 0);
-            n_tensors_host  += g.layers.size()*(n_zero > 0 ? 3 : 1); // slot maps and CPU map
+            n_tensors[g.id] += g.ref.size()*(1 + g.layers.size()) + (la_max > 0 ? g.layers.size() : 0) + (db_on ? g.layers.size() : 0);
+            n_tensors_host  += g.layers.size()*(n_zero > 0 ? 3 : 1) + (db_on ? g.layers.size() : 0); // slot maps and CPU map
         }
         if (n_tensors_host == 0) {
             throw std::runtime_error("MoE cache is too small to hold the experts of one token");
@@ -663,6 +697,13 @@ struct llama_moe_cache::impl {
                 if (la_max > 0) {
                     l.guess = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, la_k, max_batch);
                     ggml_format_name(l.guess, "moe_cache.guess-%d", il);
+                }
+                if (db_on) {
+                    l.db_map = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, g.ref[0]->ne[2]);
+                    ggml_format_name(l.db_map, "moe_cache.db_map-%d", il);
+                    l.db_map_host = ggml_new_tensor_1d(ctx_host.get(), GGML_TYPE_I32, g.ref[0]->ne[2]);
+                    ggml_format_name(l.db_map_host, "moe_cache.db_map_host-%d", il);
+                    buf_host_size += GGML_PAD(ggml_nbytes(l.db_map_host), alignment_host);
                 }
                 l.slot_map = ggml_new_tensor_2d(ctx_host.get(), GGML_TYPE_I32, 1, g.ref[0]->ne[2]);
                 ggml_format_name(l.slot_map, "moe_cache.slot_map-%d", il);
@@ -764,6 +805,10 @@ struct llama_moe_cache::impl {
                         (double) g.n_slots/(g.layers.size()*n_expert_used));
                 }
             }
+        }
+
+        if (db_on) {
+            db_init();
         }
     }
 
@@ -991,6 +1036,495 @@ struct llama_moe_cache::impl {
         }
         la_cv.notify_all();
     }
+
+    // Lamplight 0042: the doorbell (LLAMA_MOE_DOORBELL=1, with --moe-cache-cpu-share above 0)
+    // Today each cached layer stops the card in copy(): the picks come back to the host, the host plans hits and misses,
+    // and only then is the card's part queued; the processor's part runs in its own split that the card waits on. With
+    // the doorbell, a written word's graph has no stop: the card looks up the slots itself in a mirror of the slot map
+    // (db_map, changed only between words), writes the picks and the expert input into shared memory and rings (seq + 1).
+    // A thread here (db_worker) sees the ring, computes the misses from the host experts with the same processor code as
+    // the old CPU part (a small graph per layer made from the same build_experts, db_side), writes them back, and sets
+    // done; the card waits for done after its own experts and adds the two once. The cache's bookkeeping (LRU, learning
+    // 0031, the trace) runs in that thread too, and what it decides to bring in goes up between words (db_pending).
+    // The mirror only changes between words, and with the CPU share at 1, a full cache and learning off nothing is
+    // brought in while writing, so the words are the same as share 1 without the doorbell.
+    bool    db_on       = false; // asked for and set up
+    bool    db_card     = false; // the card rings it (CUDA), else the processor's own steps (ggml-cpu) ring it
+    bool    db_stall    = false; // tests (LLAMA_MOE_DOORBELL_STALL): the thread never answers, so the wait times out
+    bool    db_force_cpu_ring = false; // LLAMA_MOE_DOORBELL_CPU_RING: the processor's own steps ring it, on any card (tests, the stand-in card)
+    bool    db_dirty    = true;  // the mirrors must be made again from the live slot maps before the next word
+    mutable bool db_built = false; // the last graph was made with the doorbell
+    int32_t db_timeout  = 10000; // ms the card waits for the processor's part, then it stops with a message
+    int64_t db_n_embd   = 0;
+    size_t  db_size     = 0;
+    ggml_moe_doorbell * db_bell = nullptr;
+    void *  db_bell_dev = nullptr;
+    void (*db_free_fn)(void *) = nullptr;
+    std::vector<uint8_t> db_bell_mem;   // the processor's version: plain memory
+    ggml_backend_buffer_ptr db_bell_buf; // the doorbell's memory as a CPU buffer, for the inputs and the result of db_side
+    struct db_fill { int32_t il, expert, slot, key; };
+    std::vector<db_fill> db_pending;    // decided while writing, uploaded between words
+    std::vector<moe_cache_lru::fill> db_fills, db_cpu;
+    size_t  db_rings = 0, db_rings_cpu = 0, db_deferred = 0, db_up = 0, db_up_bytes = 0;
+
+    // the processor's part of one layer for one batch size, made once and kept
+    struct db_side_graph {
+        ggml_context_ptr ctx;
+        ggml_backend_buffer_ptr cpu_buf; // over cpu_ids
+        ggml_cgraph * gf = nullptr;
+        ggml_gallocr_t galloc = nullptr;
+        std::vector<uint8_t> cpu_mem;
+        int32_t * cpu_ids = nullptr; // the picks the processor does, -1 for the card's (64-byte aligned in cpu_mem)
+        ~db_side_graph() {
+            if (galloc != nullptr) {
+                ggml_gallocr_free(galloc);
+            }
+        }
+    };
+    std::map<std::tuple<int32_t, int64_t, int64_t>, std::unique_ptr<db_side_graph>> db_sides;
+    std::mutex db_sides_mutex;
+
+    // the thread and its own processor backend (its own threads, so it never waits on the graph's)
+    ggml_backend_t db_cpu_backend = nullptr;
+    ggml_threadpool_t db_tp = nullptr;
+    void (*db_tp_free)(ggml_threadpool_t) = nullptr;
+    std::thread db_thread, db_watch;
+    std::mutex db_mutex;
+    std::condition_variable db_cv;
+    uint64_t db_arm = 0;
+    bool db_stop = false;
+
+    void db_init() {
+        const device & d = *std::find_if(devices.begin(), devices.end(), [](const device & x) { return x.host_bytes > 0; });
+        db_size = ggml_moe_doorbell_size(db_n_embd, n_expert_used);
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(d.backend));
+        using alloc_t = void * (*)(size_t, void **);
+        auto alloc_fn = reg ? (alloc_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_moe_doorbell_alloc") : nullptr;
+        auto free_fn  = reg ? (void (*)(void *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_moe_doorbell_free") : nullptr;
+        if (alloc_fn != nullptr && free_fn != nullptr && !db_force_cpu_ring) {
+            void * dev = nullptr;
+            void * host = alloc_fn(db_size, &dev);
+            if (host != nullptr) {
+                // can the card ring it? (Volta or newer, mapped memory)
+                ggml_tensor probe = {};
+                probe.op = GGML_OP_MOE_DOORBELL;
+                const int64_t dp = (int64_t) (intptr_t) dev;
+                memcpy(probe.op_params + 6, &dp, sizeof(dp));
+                if (ggml_backend_supports_op(d.backend, &probe)) {
+                    db_bell     = (ggml_moe_doorbell *) host;
+                    db_bell_dev = dev;
+                    db_free_fn  = free_fn;
+                    db_card     = true;
+                } else {
+                    free_fn(host);
+                }
+            }
+        }
+        if (!db_card && !db_force_cpu_ring) {
+            // Vulkan, Metal, the stand-in card: the old path, unchanged
+            LLAMA_LOG_WARN("llama_moe_cache: !!! LLAMA_MOE_DOORBELL NOT USED: this card can't ring it (it needs an NVIDIA card, Volta or newer)\n");
+            db_on = false;
+            return;
+        }
+        if (!db_card) {
+            db_bell_mem.assign(db_size + 64, 0);
+            db_bell = (ggml_moe_doorbell *) (((uintptr_t) db_bell_mem.data() + 63) & ~(uintptr_t) 63);
+        }
+        db_bell_buf.reset(ggml_backend_cpu_buffer_from_ptr(db_bell, db_size));
+        LLAMA_LOG_INFO("llama_moe_cache: the MoE cache rings a doorbell while writing (LLAMA_MOE_DOORBELL): the card's experts and "
+                       "the processor's misses run at the same time, joined once a layer; %s (%.0f KiB shared, wait at most %d ms)\n",
+                       db_card ? "the card rings it itself (mapped memory)" : "the processor's own steps ring it (LLAMA_MOE_DOORBELL_CPU_RING, it overlaps less)",
+                       db_size/1024.0, db_timeout);
+    }
+
+    bool db_ready() const {
+        if (!db_on || lent || filling || reading) {
+            return false;
+        }
+        for (const group & g : groups) {
+            if (g.n_slots > 0 && g.lru.n_filled < g.lru.n_slots) {
+                return false; // until the cache is full, misses are uploaded as they come (the old path)
+            }
+        }
+        return true;
+    }
+
+    bool doorbell_on(int32_t il, int64_t n_tokens, int64_t n_used, int64_t n_embd) const {
+        const bool res = db_ready() && il >= 0 && il < (int32_t) layers.size() && layers[il].ig >= 0 && layers[il].db_map != nullptr &&
+            n_tokens >= 1 && n_tokens <= GGML_MOE_DOORBELL_MAX_TOKENS && n_used >= 1 && n_used <= n_expert_used && n_used <= n_zero &&
+            n_embd == db_n_embd && n_tokens*n_used <= groups[layers[il].ig].n_slots;
+        if (res) {
+            db_built = true;
+        }
+        return res;
+    }
+
+    ggml_backend_t doorbell_backend(int32_t il, ggml_backend_t cpu) const {
+        return db_card ? backend(il) : cpu;
+    }
+
+    ggml_tensor * doorbell_ring(ggml_context * ctx, int32_t il, ggml_tensor * cur, ggml_tensor * ids) const {
+        const layer & l = layers[il];
+        return ggml_moe_doorbell_ring(ctx, cur, ids, db_card ? l.db_map : l.db_map_host, groups[l.ig].n_slots, il,
+            db_bell, db_card ? db_bell_dev : nullptr);
+    }
+
+    ggml_tensor * doorbell_join(ggml_context * ctx, int32_t il, ggml_tensor * cached, ggml_tensor * slots) const {
+        return ggml_moe_doorbell_join(ctx, cached, slots, groups[layers[il].ig].n_slots, il, db_timeout,
+            db_bell, db_card ? db_bell_dev : nullptr);
+    }
+
+    // the processor's part of layer il for n_tokens tokens, made by build() from inputs that sit in the doorbell's memory
+    void doorbell_side(int32_t il, int64_t n_tokens, int64_t n_used, const llama_moe_cache::doorbell_build_t & build, bool round) {
+        std::lock_guard<std::mutex> lock(db_sides_mutex);
+        auto & slot = db_sides[{ il, n_tokens, n_used }];
+        if (slot) {
+            return; // the same layer and sizes make the same steps
+        }
+        auto side = std::make_unique<db_side_graph>();
+        ggml_init_params params = {
+            /*.mem_size   =*/ 512*ggml_tensor_overhead() + ggml_graph_overhead_custom(512, false),
+            /*.mem_buffer =*/ nullptr,
+            /*.no_alloc   =*/ true,
+        };
+        side->ctx.reset(ggml_init(params));
+        ggml_context * ctx = side->ctx.get();
+        ggml_backend_buffer_t bb = db_bell_buf.get();
+        auto place = [&](ggml_tensor * t, void * data, ggml_backend_buffer_t buf) {
+            t->data   = data;
+            t->buffer = buf;
+        };
+        const size_t cpu_bytes = (size_t) n_used*n_tokens*sizeof(int32_t);
+        side->cpu_mem.assign(cpu_bytes + 64, 0xff);
+        side->cpu_ids = (int32_t *) (((uintptr_t) side->cpu_mem.data() + 63) & ~(uintptr_t) 63);
+        ggml_tensor * cur  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, db_n_embd, 1, n_tokens);
+        ggml_tensor * ids  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n_tokens);
+        ggml_tensor * cpu  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n_tokens);
+        place(cur, (uint8_t *) db_bell + GGML_MOE_DOORBELL_OFF_CUR, bb);
+        place(ids, (uint8_t *) db_bell + GGML_MOE_DOORBELL_OFF_IDS, bb);
+        side->cpu_buf.reset(ggml_backend_cpu_buffer_from_ptr(side->cpu_ids, cpu_bytes));
+        place(cpu, side->cpu_ids, side->cpu_buf.get());
+        ggml_tensor * res = build(ctx, cur, ids, cpu);
+        GGML_ASSERT(res->type == GGML_TYPE_F32 && res->ne[0] == db_n_embd && res->ne[1] == n_used && res->ne[2] == n_tokens);
+        // the result goes straight into the doorbell's memory, where the card's join reads it
+        void * out = (uint8_t *) db_bell + ggml_moe_doorbell_off_out(db_n_embd);
+        if (!ggml_is_view(res) && ggml_is_contiguous(res) && res->data == nullptr) {
+            place(res, out, bb);
+        } else {
+            ggml_tensor * dst = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, db_n_embd, n_used, n_tokens);
+            place(dst, out, bb);
+            res = ggml_cpy(ctx, res, dst);
+        }
+        side->gf = ggml_new_graph_custom(ctx, 512, false);
+        ggml_build_forward_expand(side->gf, res);
+        for (int i = 0; i < ggml_graph_n_nodes(side->gf); ++i) {
+            ggml_tensor * node = ggml_graph_node(side->gf, i);
+            // Lamplight 0040: round like the card, as the old CPU part did
+            if (round && node->op == GGML_OP_MUL_MAT_ID) {
+                const int32_t one = 1;
+                memcpy(node->op_params, &one, sizeof(one));
+            }
+            for (ggml_tensor * src : node->src) {
+                if (src != nullptr && src->op == GGML_OP_NONE && src->data != nullptr) {
+                    GGML_ASSERT(src->buffer != nullptr && ggml_backend_buffer_is_host(src->buffer) && "the doorbell's processor part reads a weight off the host");
+                }
+            }
+        }
+        side->galloc = ggml_gallocr_new(ggml_backend_cpu_buffer_type());
+        if (!ggml_gallocr_alloc_graph(side->galloc, side->gf)) {
+            throw std::runtime_error("failed to allocate the MoE doorbell's processor part");
+        }
+        slot = std::move(side);
+    }
+
+    db_side_graph * db_find_side(int32_t il, int64_t n_tokens, int64_t n_used) {
+        std::lock_guard<std::mutex> lock(db_sides_mutex);
+        auto it = db_sides.find({ il, n_tokens, n_used });
+        return it == db_sides.end() ? nullptr : it->second.get();
+    }
+
+    void db_start(int n_threads) {
+        ggml_backend_dev_t cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (cpu_dev == nullptr || (db_cpu_backend = ggml_backend_dev_init(cpu_dev, nullptr)) == nullptr) {
+            throw std::runtime_error("the MoE doorbell needs the processor backend");
+        }
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(cpu_dev);
+        auto tp_new = (decltype(ggml_threadpool_new) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new");
+        db_tp_free  = (decltype(ggml_threadpool_free) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
+        auto set_tp = (decltype(ggml_backend_cpu_set_threadpool) *) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool");
+        auto set_nt = (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads");
+        n_threads = std::max(1, n_threads);
+        if (set_nt) {
+            set_nt(db_cpu_backend, n_threads);
+        }
+        // a kept pool of threads: without one the processor backend starts new threads for each graph
+        if (tp_new && set_tp && db_tp_free) {
+            ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
+            db_tp = tp_new(&tpp);
+            if (db_tp) {
+                set_tp(db_cpu_backend, db_tp);
+            }
+        }
+        // read here, before the first ring can come: a thread that starts late must still answer it
+        const uint32_t served = ((volatile ggml_moe_doorbell *) db_bell)->seq;
+        db_thread = std::thread([this, served] { db_worker(served); });
+        if (db_card) {
+            db_watch = std::thread([this] { db_watchdog(); });
+        }
+    }
+
+    // the card gave up waiting: stop with the reason (the card stops itself a few seconds later if this doesn't run)
+    void db_check_err() const {
+        const volatile ggml_moe_doorbell * vb = db_bell;
+        if (vb != nullptr && vb->err != 0) {
+            GGML_ABORT("MoE doorbell (LLAMA_MOE_DOORBELL): layer %d waited %d ms for the processor's part of its experts and "
+                       "gave up: the processor's thread did not answer. Unset LLAMA_MOE_DOORBELL to use the old path, or raise "
+                       "LLAMA_MOE_DOORBELL_TIMEOUT_MS", (int) vb->err_layer, (int) vb->err_ms);
+        }
+    }
+
+    void db_watchdog() {
+        std::unique_lock<std::mutex> lock(db_mutex);
+        while (!db_stop) {
+            db_cv.wait_for(lock, std::chrono::milliseconds(5));
+            db_check_err();
+        }
+    }
+
+    // spins while a word is being written (woken by doorbell_between_words); after 20 ms without a ring it looks every
+    // 1 to 10 ms instead (a graph can take long to lay out between the wake and its first ring), so a ring is never missed
+    void db_worker(uint32_t served) {
+        volatile ggml_moe_doorbell * vb = db_bell;
+        uint64_t seen   = 0;
+        for (;;) {
+            auto last = std::chrono::steady_clock::now();
+            for (uint32_t spin = 0;; ++spin) {
+                const uint32_t seq = vb->seq;
+                if (seq != served) {
+                    std::atomic_thread_fence(std::memory_order_acquire);
+                    served = seq;
+                    if (db_answer(seq)) {
+                        std::atomic_thread_fence(std::memory_order_release);
+                        vb->done = seq;
+                    }
+                    last = std::chrono::steady_clock::now();
+                    spin = 0;
+                    continue;
+                }
+                if ((spin & 1023) == 1023) {
+                    std::lock_guard<std::mutex> lock(db_mutex);
+                    if (db_stop) {
+                        return;
+                    }
+                    if (db_arm != seen) {
+                        seen = db_arm;
+                        last = std::chrono::steady_clock::now();
+                    } else if (std::chrono::steady_clock::now() - last > std::chrono::milliseconds(20)) {
+                        break;
+                    }
+                }
+                if (spin > 65536) {
+                    std::this_thread::yield();
+                }
+            }
+            // resting: woken at once by the next word, and looking for a ring now and then
+            std::unique_lock<std::mutex> lock(db_mutex);
+            for (int ms = 1;; ms = std::min(ms + 1, 10)) {
+                db_cv.wait_for(lock, std::chrono::milliseconds(ms), [&] { return db_stop || db_arm != seen; });
+                if (db_stop) {
+                    return;
+                }
+                if (db_arm != seen || vb->seq != served) {
+                    seen = db_arm;
+                    break;
+                }
+            }
+        }
+    }
+
+    // one ring: the misses of the layer on the processor, then the bookkeeping; false if it must not answer (tests)
+    bool db_answer(uint32_t seq) {
+        GGML_UNUSED(seq);
+        const volatile ggml_moe_doorbell * vb = db_bell;
+        const int32_t il     = vb->layer;
+        const int32_t n_tok  = vb->n_tokens;
+        const int32_t n_used = vb->n_used;
+        db_side_graph * side = il >= 0 && il < (int32_t) layers.size() ? db_find_side(il, n_tok, n_used) : nullptr;
+        if (side == nullptr) {
+            GGML_ABORT("MoE doorbell: layer %d rang for %d tokens and %d experts, but has no processor part for that", il, n_tok, n_used);
+        }
+        const layer & l = layers[il];
+        group & g = groups[l.ig];
+        const int32_t * ids = (const int32_t *) ((const uint8_t *) db_bell + GGML_MOE_DOORBELL_OFF_IDS);
+        const int32_t * map = (const int32_t *) l.db_map_host->data;
+        const size_t n_ids = (size_t) n_tok*n_used;
+        bool any = false;
+        for (size_t i = 0; i < n_ids; ++i) {
+            const int32_t e = ids[i];
+            GGML_ASSERT(e >= 0 && e < g.lru.n_expert);
+            // the card read a zero slot for exactly these: they are the processor's
+            side->cpu_ids[i] = map[e] >= g.n_slots ? e : -1;
+            any = any || side->cpu_ids[i] >= 0;
+        }
+        db_rings++;
+        if (any) {
+            db_rings_cpu++;
+            if (ggml_backend_graph_compute(db_cpu_backend, side->gf) != GGML_STATUS_SUCCESS) {
+                GGML_ABORT("MoE doorbell: the processor's part of layer %d failed", il);
+            }
+        }
+        if (db_stall) {
+            return false;
+        }
+        db_plan(il, ids, n_ids, n_tok, n_used);
+        return true;
+    }
+
+    // what copy() does after its sync, for the next word: the LRU, learning (0031) and the trace
+    void db_plan(int32_t il, const int32_t * ids_in, size_t n_ids, int64_t n_tok, int32_t n_used) {
+        layer & l = layers[il];
+        group & g = groups[l.ig];
+        if (trace != nullptr) {
+            const int32_t rec[3] = { il, n_used, (int32_t) n_ids };
+            fwrite(rec, sizeof(int32_t), 3, trace);
+            fwrite(ids_in, sizeof(int32_t), n_ids, trace);
+        }
+        // no ids_sink here: it isn't safe from this thread, and the doorbell's graph keeps its own copy of the picks
+        const uint32_t share_q = g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
+        auto n_cpu = [&](size_t n_miss) {
+            const uint64_t acc = (uint64_t) n_miss*share_q + l.cpu_acc;
+            l.cpu_acc = acc & 0xffff;
+            return (size_t) (acc >> 16);
+        };
+        size_t n_learn = 0;
+        if (learn_every > 0 && share_q > 0) {
+            l.learn_tokens += n_tok;
+            if (l.learn_tokens >= learn_every) {
+                n_learn = 1;
+            }
+        }
+        const size_t learned_before = n_learned;
+        size_t n_hit = 0;
+        if (!g.lru.plan(il, ids_in, n_ids, n_tok, n_used, n_zero, n_cpu, db_fills, db_cpu, n_hit, n_learn, learn_margin, &n_learned)) {
+            GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
+        }
+        if (n_learned > learned_before) {
+            l.learn_tokens = 0;
+        }
+        // decide now, bring in next word: this word computed them on the processor
+        for (const auto & f : db_fills) {
+            db_pending.push_back({ il, f.expert, f.slot, g.lru.make_key(il, f.expert) });
+        }
+        db_deferred += db_fills.size();
+        stats & st = n_ids <= (size_t) 8*n_expert_used ? stats_small : stats_large;
+        st.hits   += n_hit;
+        st.misses += db_fills.size() + db_cpu.size();
+        st.cpu    += db_fills.size() + db_cpu.size();
+        if (log_every > 0 && ++n_updates % log_every == 0) {
+            log_stats();
+        }
+    }
+
+    // between two words: the card has finished (so every ring was answered), the experts decided on go up, the mirrors
+    // are made again, and the thread is woken for the next word. Returns true if the graphs must be made again.
+    bool doorbell_between_words(int n_threads) {
+        if (!db_on) {
+            return false;
+        }
+        for (const device & d : devices) {
+            if (d.buf) {
+                ggml_backend_synchronize(d.backend);
+            }
+        }
+        db_check_err();
+        const bool banks = !lent && !filling && !reading;
+        if (!db_pending.empty()) {
+            if (banks) {
+                for (const db_fill & f : db_pending) {
+                    group & g = groups[layers[f.il].ig];
+                    if (g.lru.key_of[f.slot] != f.key) {
+                        continue; // taken again later in the same word
+                    }
+                    for (size_t ip = 0; ip < layers[f.il].experts.size(); ++ip) {
+                        const ggml_tensor * w = layers[f.il].experts[ip];
+                        const size_t es = w->nb[2];
+                        ggml_backend_tensor_set_async(devices[g.id].backend, g.banks[ip], (const uint8_t *) w->data + (size_t) f.expert*es, (size_t) f.slot*es, es);
+                        db_up_bytes += es;
+                        stats_small.bytes += es;
+                    }
+                    db_up++;
+                }
+            }
+            db_pending.clear();
+            db_dirty = true;
+        }
+        if (db_dirty && banks) {
+            for (const group & g : groups) {
+                for (int32_t il : g.layers) {
+                    const layer & l = layers[il];
+                    if (l.db_map == nullptr || l.slot_map == nullptr) {
+                        continue;
+                    }
+                    memcpy(l.db_map_host->data, l.slot_map->data, ggml_nbytes(l.db_map_host));
+                    ggml_backend_tensor_set_async(devices[g.id].backend, l.db_map, l.db_map_host->data, 0, ggml_nbytes(l.db_map));
+                }
+            }
+            db_dirty = false;
+        }
+        const bool ready = db_ready();
+        const bool drop  = ready != db_built;
+        if (ready) {
+            if (db_cpu_backend == nullptr) {
+                db_start(n_threads);
+            }
+            {
+                std::lock_guard<std::mutex> lock(db_mutex);
+                db_arm++;
+            }
+            db_cv.notify_all();
+        }
+        if (drop) {
+            db_built = false; // set again by the next graph that rings
+        }
+        return drop;
+    }
+
+    // the banks are freed or laid out again from the slot maps (which hold what was decided), so nothing waits to go up
+    void db_lost() {
+        db_pending.clear();
+        db_dirty = true;
+    }
+
+    void db_shutdown() {
+        if (db_thread.joinable() || db_watch.joinable()) {
+            {
+                std::lock_guard<std::mutex> lock(db_mutex);
+                db_stop = true;
+            }
+            db_cv.notify_all();
+            if (db_thread.joinable()) {
+                db_thread.join();
+            }
+            if (db_watch.joinable()) {
+                db_watch.join();
+            }
+        }
+        db_sides.clear();
+        if (db_cpu_backend != nullptr) {
+            ggml_backend_free(db_cpu_backend);
+            db_cpu_backend = nullptr;
+        }
+        if (db_tp != nullptr && db_tp_free != nullptr) {
+            db_tp_free(db_tp);
+            db_tp = nullptr;
+        }
+        db_bell_buf.reset();
+        if (db_card && db_bell != nullptr && db_free_fn != nullptr) {
+            db_free_fn(db_bell);
+        }
+        db_bell = nullptr;
+    }
+
     uint64_t n_updates    = 0;
     uint32_t n_expert_all = 0; // experts per layer in the brain
 
@@ -1154,6 +1688,7 @@ struct llama_moe_cache::impl {
     }
 
     ~impl() {
+        db_shutdown();
         if (filler.joinable()) {
             filler.join();
         }
@@ -1284,6 +1819,7 @@ struct llama_moe_cache::impl {
         GGML_ASSERT(backend == devices[g.id].backend);
         GGML_ASSERT(!lent && !filling && "a graph read the MoE cache while it was lent");
         la_wait(il, backend); // Lamplight 0041
+        db_dirty = true;      // Lamplight 0042: the old path changes the slot maps and the banks, the mirrors follow next word
 
         // the get_rows that looks up the slots of the selected experts
         const int n_nodes = ggml_graph_n_nodes(graph);
@@ -1422,6 +1958,7 @@ struct llama_moe_cache::impl {
     bool lend() {
         la_drain();
         finish_fill();
+        db_lost();
         if (lent) {
             return false;
         }
@@ -1498,6 +2035,7 @@ struct llama_moe_cache::impl {
         if (!lent) {
             return;
         }
+        db_dirty = true;
         const int64_t t0 = ggml_time_us();
         alloc_banks();
         lent = false;
@@ -1529,6 +2067,7 @@ struct llama_moe_cache::impl {
         }
         const int64_t t0 = ggml_time_us();
         alloc_banks();
+        db_dirty  = true;
         lent      = false;
         filling   = true;
         fill_done = false;
@@ -1560,6 +2099,7 @@ struct llama_moe_cache::impl {
     // Lamplight 0024: switch the banks to whole layers for a long read; returns the number of resident layers
     int32_t begin_read_layout() {
         la_drain();
+        db_lost();
         if (reading || lent || filling) {
             return 0;
         }
@@ -1618,6 +2158,7 @@ struct llama_moe_cache::impl {
         if (!reading) {
             return;
         }
+        db_dirty = true;
         const int64_t t0 = ggml_time_us();
         for (device & d : devices) {
             if (d.buf) {
@@ -1654,6 +2195,10 @@ struct llama_moe_cache::impl {
         }
         if (learn_every > 0) {
             LLAMA_LOG_INFO("llama_moe_cache: learned while writing: %zu experts came in\n", n_learned);
+        }
+        if (db_on) {
+            LLAMA_LOG_INFO("llama_moe_cache: doorbell: %zu rings, %zu with processor work, %zu misses brought in a word later (%zu went up, %.2f MiB)\n",
+                db_rings, db_rings_cpu, db_deferred, db_up, db_up_bytes/1024.0/1024.0);
         }
         log("ubatch  > 8", stats_large);
         log("prompts read with misses on the CPU", stats_read);
@@ -1728,6 +2273,30 @@ bool llama_moe_cache::is_reading() const {
 void llama_moe_cache::set_ids_sink(ids_sink_t sink, void * user_data) {
     pimpl->ids_sink    = sink;
     pimpl->ids_sink_ud = user_data;
+}
+
+bool llama_moe_cache::doorbell_on(int32_t il, int64_t n_tokens, int64_t n_used, int64_t n_embd) const {
+    return pimpl->doorbell_on(il, n_tokens, n_used, n_embd);
+}
+
+ggml_backend_t llama_moe_cache::doorbell_backend(int32_t il, ggml_backend_t cpu) const {
+    return pimpl->doorbell_backend(il, cpu);
+}
+
+ggml_tensor * llama_moe_cache::doorbell_ring(ggml_context * ctx, int32_t il, ggml_tensor * cur, ggml_tensor * ids) const {
+    return pimpl->doorbell_ring(ctx, il, cur, ids);
+}
+
+ggml_tensor * llama_moe_cache::doorbell_join(ggml_context * ctx, int32_t il, ggml_tensor * cached, ggml_tensor * slots) const {
+    return pimpl->doorbell_join(ctx, il, cached, slots);
+}
+
+void llama_moe_cache::doorbell_side(int32_t il, int64_t n_tokens, int64_t n_used, const doorbell_build_t & build, bool round) const {
+    pimpl->doorbell_side(il, n_tokens, n_used, build, round);
+}
+
+bool llama_moe_cache::doorbell_between_words(int n_threads) {
+    return pimpl->doorbell_between_words(n_threads);
 }
 
 bool llama_moe_cache::copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {

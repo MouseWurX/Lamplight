@@ -2,6 +2,7 @@
 
 #include "ggml-backend.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -33,6 +34,23 @@ public:
     // the experts of layer il computed on the CPU: I32 [1, n_expert] in host memory, e for these experts, -1 for the others
     // nullptr if no misses of layer il are computed on the CPU for ubatches of n_tokens tokens
     ggml_tensor * get_cpu_map(int32_t il, int64_t n_tokens) const;
+
+    // Lamplight 0042 (LLAMA_MOE_DOORBELL): the doorbell between the card and the processor while writing.
+    // doorbell_on: layer il rings it for a batch of n_tokens (the cache is full, misses go to the processor, small batch)
+    bool doorbell_on(int32_t il, int64_t n_tokens, int64_t n_used, int64_t n_embd) const;
+    // where the ring and the join run: the card if it rings itself (CUDA), else the processor backend cpu
+    ggml_backend_t doorbell_backend(int32_t il, ggml_backend_t cpu) const;
+    // ring: the slots of the picks (looked up in the mirror of the slot map) and the picks and cur handed to the processor
+    ggml_tensor * doorbell_ring(ggml_context * ctx, int32_t il, ggml_tensor * cur, ggml_tensor * ids) const;
+    // join: cached (the card's part) plus the processor's part, once the processor has answered
+    ggml_tensor * doorbell_join(ggml_context * ctx, int32_t il, ggml_tensor * cached, ggml_tensor * slots) const;
+    // the processor's part of layer il: if the cache has none for these sizes yet, build makes it in ctx from cur
+    // (f32 [n_embd, 1, n_tokens]), ids (the picks) and cpu_ids (the picks the processor does, -1 for the others)
+    using doorbell_build_t = std::function<ggml_tensor * (ggml_context * ctx, ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * cpu_ids)>;
+    void doorbell_side(int32_t il, int64_t n_tokens, int64_t n_used, const doorbell_build_t & build, bool round) const;
+    // before each batch: waits for the card, brings in what the last word decided, makes the mirrors again and wakes
+    // the processor's thread; true if the graphs made before must be made again (the doorbell went on or off)
+    bool doorbell_between_words(int n_threads);
 
     // ggml_backend_sched copy callback, returns false if src is not a slot map
     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph);

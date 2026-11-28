@@ -74,6 +74,7 @@
 #include "ggml-cuda/fill.cuh"
 #include "ggml-cuda/lightning-indexer.cuh"
 #include "ggml-cuda/top-k-mask.cuh"
+#include "ggml-cuda/moe-doorbell.cuh"
 #include "ggml.h"
 
 #include <algorithm>
@@ -3054,6 +3055,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_TOP_K_MASK:
             ggml_cuda_op_top_k_mask(ctx, dst);
+            break;
+        case GGML_OP_MOE_DOORBELL:
+            ggml_cuda_op_moe_doorbell(ctx, dst);
             break;
         default:
             return false;
@@ -6686,6 +6690,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             return ggml_cuda_lightning_indexer_supported(dev_ctx->device, op);
         case GGML_OP_TOP_K_MASK:
             return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
+        case GGML_OP_MOE_DOORBELL:
+            return ggml_cuda_moe_doorbell_supported(dev_ctx->device, op);
 
         default:
             return false;
@@ -6880,6 +6886,13 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;
+    }
+    // Lamplight 0042: mapped pinned memory for the MoE doorbell
+    if (strcmp(name, "ggml_backend_cuda_moe_doorbell_alloc") == 0) {
+        return (void *)ggml_cuda_moe_doorbell_alloc;
+    }
+    if (strcmp(name, "ggml_backend_cuda_moe_doorbell_free") == 0) {
+        return (void *)ggml_cuda_moe_doorbell_free;
     }
     return nullptr;
 }

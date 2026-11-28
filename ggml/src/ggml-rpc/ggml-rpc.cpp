@@ -169,6 +169,7 @@ static constexpr int bob_wire_ops[] = {
     GGML_OP_OPT_STEP_ADAMW,         // 99
     GGML_OP_OPT_STEP_SGD,           // 100
     GGML_OP_GLU,                    // 101
+    GGML_OP_MOE_DOORBELL,           // 102, Lamplight 0042: never sent (it holds this computer's memory addresses)
 };
 static constexpr uint32_t BOB_WIRE_OP_COUNT = sizeof(bob_wire_ops) / sizeof(bob_wire_ops[0]);
 static constexpr bool bob_wire_covers_every_op() {
@@ -2291,6 +2292,11 @@ ggml_tensor * rpc_server::deserialize_tensor(struct ggml_context * ctx, const rp
         LOG_ERROR("[%s] the other Bob sent step number %u, which this Lamplight doesn't have (update the older Bob)\n", __func__, tensor->op);
         return nullptr;
     }
+    // Lamplight 0042: the doorbell points into the sender's own memory, so it can't run here
+    if (local_op == GGML_OP_MOE_DOORBELL) {
+        LOG_ERROR("[%s] the other Bob sent the MoE doorbell step, which only runs on the computer that made it\n", __func__);
+        return nullptr;
+    }
     result->op = (ggml_op) local_op;
     for (uint32_t i = 0; i < GGML_MAX_OP_PARAMS / sizeof(int32_t); i++) {
         result->op_params[i] = tensor->op_params[i];
@@ -3706,7 +3712,10 @@ static ggml_backend_buffer_type_t ggml_backend_rpc_device_get_buffer_type(ggml_b
 
 static bool ggml_backend_rpc_device_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op) {
     GGML_UNUSED(dev);
-    GGML_UNUSED(op);
+    // Lamplight 0042: the doorbell points into this computer's memory
+    if (op->op == GGML_OP_MOE_DOORBELL) {
+        return false;
+    }
     //TODO: call the remote backend and cache the results
     return true;
 }
