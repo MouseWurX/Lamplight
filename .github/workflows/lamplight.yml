@@ -1,6 +1,5 @@
 # Builds Lamplight (README.md): this repo's lamplight branch, which is llama.cpp at lamplight/BASE plus our commits.
-# Runs on pushes to lamplight and lamplight-next, on pull requests that are ready for review, and by hand.
-# Draft pull requests run nothing, so a work-in-progress commit never sends a failed-build e-mail.
+# Runs by hand only, from the Actions tab.
 # Windows x64: the llama.dll / llama-server.exe set, to put over a COPY of the official llama.cpp CUDA or Vulkan zip for
 # the same tag; when our commits change ggml, the zip also carries our own ggml, ggml-cpu, ggml-cuda and ggml-vulkan.
 # Linux x64: the same set, built in Ubuntu 22.04 (glibc 2.35). Every action is pinned to a full commit SHA.
@@ -8,12 +7,7 @@
 name: Lamplight
 
 on:
-  push:
-    branches: [lamplight, lamplight-next]
-    paths-ignore: ['**/*.md', 'docs/**']
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore: ['**/*.md', 'docs/**']
+  # By hand only for now (Actions tab, Run workflow), so nothing runs or e-mails on a push until the builds are proven.
   workflow_dispatch:
     inputs:
       publish:

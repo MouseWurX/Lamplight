@@ -6,7 +6,7 @@
 # Run from the folder that holds llama.cpp/.
 set -euo pipefail
 cd llama.cpp
-read -r tag sha < lamplight/BASE
+read -r tag sha < <(tr -d '\r' < lamplight/BASE)
 git cat-file -e "$sha^{commit}" || { echo "The llama.cpp commit under Lamplight ($sha) is not in this checkout: fetch deeper"; exit 1; }
 sed -i "s/set(BUILD_NUMBER \${COUNT})/set(BUILD_NUMBER ${tag#b})/" cmake/build-info.cmake
 if [ -n "${WITHOUT:-}" ]; then
