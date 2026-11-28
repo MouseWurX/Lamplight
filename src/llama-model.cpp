@@ -2222,6 +2222,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         ggml_backend_tensor_get(per_layer_tok_embd_s, &per_layer_tok_embd_scale, 0, sizeof(per_layer_tok_embd_scale));
     }
 
+    post_load_data(); // Lamplight 0111
+
     load_tensors_hadamard();
 
     return true;

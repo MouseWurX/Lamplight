@@ -3,6 +3,7 @@
 #include "llama-model.h"
 #include "llama-graph.h"
 #include "llama-model-loader.h"
+#include "ggml-cpp.h"
 
 // note: almost all graphs require at least sqrtf, so include cmath globally
 #include <cmath>
@@ -2356,6 +2357,9 @@ struct llama_model_falcon_h1 : public llama_model_base {
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
+// Lamplight 0111: LLAMA_INKLING_FUSE (0 off, else a sum of 1, 2, 4 and 8; 15, all, unless set)
+int llama_inkling_fuse_bits();
+
 struct llama_model_inkling2 : public llama_model_base {
     llama_model_inkling2(const struct llama_model_params & params) : llama_model_base(params) {}
     void load_arch_hparams(llama_model_loader & ml) override;
@@ -2372,6 +2376,10 @@ struct llama_model_inkling2 : public llama_model_base {
         ggml_tensor * ctrl_down[LOOP_CTRL_COUNT]   = {};
         ggml_tensor * ctrl_gain[LOOP_CTRL_COUNT]   = {};
         ggml_tensor * ctrl_forget[LOOP_CTRL_COUNT] = {};
+        // Lamplight 0111, fused controllers: the same weights read as one tensor where they lie side by side in memory
+        ggml_tensor * ctrl_gf[LOOP_CTRL_COUNT] = {}; // [rank, 2*n_embd]: the gain rows, then the forget rows
+        ggml_tensor * ctrl_down_qkv = nullptr;       // [2*n_embd, rank, 3]: the q, k and v downs
+        ggml_tensor * ctrl_gf_qkv   = nullptr;       // [rank, 2*n_embd, 3]: the q, k and v gains and forgets
     };
 
     struct graph : public llm_graph_context {
@@ -2386,7 +2394,7 @@ struct llama_model_inkling2 : public llama_model_base {
                 ggml_tensor * history,
                 llm_graph_input_rs * inp,
                 int64_t offset);
-        ggml_tensor * control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl);
+        ggml_tensor * control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl, bool fuse = false);
 
     protected:
         // the helpers alone, a derived graph builds its own body
@@ -2397,7 +2405,9 @@ struct llama_model_inkling2 : public llama_model_base {
         ggml_tensor * build_inputs();
         // cache slot il of physical layer ip; messages [n_embd, LOOP_CTRL_COUNT, n_tokens] are mixed into its inputs
         ggml_tensor * build_layer(int il, int ip, ggml_tensor * cur, std::vector<ggml_tensor *> & blocks,
-                ggml_tensor * messages = nullptr, const loop_layer * loop = nullptr);
+                ggml_tensor * messages = nullptr, const loop_layer * loop = nullptr, bool fuse = false);
+        // Lamplight 0111: the q, k and v controllers in one go; x [n_embd, n_tokens, 1 or 3], messages as above
+        ggml_tensor * control_qkv(ggml_tensor * x, ggml_tensor * messages, const loop_layer & loop);
         void build_output(ggml_tensor * cur, const std::vector<ggml_tensor *> & blocks);
 
         llm_graph_input_mem_hybrid_iswa_rel * inp  = nullptr;
@@ -2406,6 +2416,11 @@ struct llama_model_inkling2 : public llama_model_base {
 
         ggml_tensor * inp_out_ids = nullptr;
         ggml_tensor * tau         = nullptr; // log-scaled positions
+
+        // Lamplight 0111: each list of blocks normalized once (rows), for every mix over it; keyed by the list
+        ggml_tensor * blocks_normed(const std::vector<ggml_tensor *> & blocks, size_t n);
+        std::map<std::vector<ggml_tensor *>, ggml_tensor *> normed;
+        const bool fuse_mix = (llama_inkling_fuse_bits() & 8) != 0;
     };
 
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
@@ -2431,6 +2446,12 @@ struct llama_model_inkling2_loop : public llama_model_inkling2 {
 
     // indexed by physical layer - core_start
     std::vector<loop_layer> loop_layers;
+
+    // Lamplight 0111: fused loop controllers, LLAMA_INKLING_FUSE: 0 off, else a sum of 1 (the pass's messages at once),
+    // 2 (q, k and v together), 4 (gain and forget together) and 8 (the blocks of every mix normalized once); 15 unless set
+    int fuse_loop = 15;
+    ggml_context_ptr ctx_fused;
+    void post_load_data() override;
 
     struct graph : public llama_model_inkling2::graph {
         graph(const llm_graph_params & params);

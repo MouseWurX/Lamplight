@@ -174,13 +174,36 @@ ggml_tensor * llama_model_inkling2::graph::clip(ggml_tensor * cur, ggml_tensor *
     return ggml_mul(ctx0, cur, ggml_clamp(ctx0, factor, 0.0f, 1.0f));
 }
 
+int llama_inkling_fuse_bits() {
+    const char * e = getenv("LLAMA_INKLING_FUSE");
+    return e ? atoi(e) & 15 : 15;
+}
+
+// Lamplight 0111: the first n blocks, newest first, each row normalized: what mix() puts before cur. The norm works
+// row by row, so normalizing the blocks once and cur on its own gives the same numbers as normalizing them together
+ggml_tensor * llama_model_inkling2::graph::blocks_normed(const std::vector<ggml_tensor *> & blocks, size_t n) {
+    std::vector<ggml_tensor *> key(blocks.begin(), blocks.begin() + n);
+    auto it = normed.find(key);
+    if (it != normed.end()) {
+        return it->second;
+    }
+    ggml_tensor * last = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, blocks[n - 1], n_embd, 1, n_tokens), 1e-6f);
+    ggml_tensor * res  = n == 1 ? last : ggml_concat(ctx0, last, blocks_normed(blocks, n - 1), 1);
+    normed[key] = res;
+    return res;
+}
+
 // attention over the depth: mix the earlier block outputs and cur with learned queries
 ggml_tensor * llama_model_inkling2::graph::mix(const std::vector<ggml_tensor *> & blocks, ggml_tensor * cur, ggml_tensor * query) {
     ggml_tensor * states = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
-    for (ggml_tensor * block : blocks) {
-        states = ggml_concat(ctx0, ggml_reshape_3d(ctx0, block, n_embd, 1, n_tokens), states, 1);
+    if (fuse_mix && !blocks.empty()) {
+        states = ggml_concat(ctx0, blocks_normed(blocks, blocks.size()), ggml_rms_norm(ctx0, states, 1e-6f), 1);
+    } else {
+        for (ggml_tensor * block : blocks) {
+            states = ggml_concat(ctx0, ggml_reshape_3d(ctx0, block, n_embd, 1, n_tokens), states, 1);
+        }
+        states = ggml_rms_norm(ctx0, states, 1e-6f);
     }
-    states = ggml_rms_norm(ctx0, states, 1e-6f);
 
     ggml_tensor * queries = ggml_repeat(ctx0, query, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, n_embd, query->ne[1], n_tokens));
 
@@ -237,14 +260,45 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
 }
 
 // mix a cross-pass message into a looped layer input: (1 - forget)*cur + gain*message, both gated on cur and message
-ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl) {
+ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl, bool fuse) {
     ggml_tensor * gate = ggml_concat(ctx0, ggml_rms_norm(ctx0, cur, 1e-6f), ggml_rms_norm(ctx0, message, 1e-6f), 0);
     gate = build_lora_mm(loop.ctrl_down[ctrl], gate);
 
-    ggml_tensor * gain   = ggml_tanh(ctx0, build_lora_mm(loop.ctrl_gain[ctrl],   gate));
-    ggml_tensor * forget = ggml_tanh(ctx0, build_lora_mm(loop.ctrl_forget[ctrl], gate));
+    ggml_tensor * gain   = nullptr;
+    ggml_tensor * forget = nullptr;
+    if (fuse && loop.ctrl_gf[ctrl]) {
+        // Lamplight 0111: gain and forget from one product and one tanh, the same rows
+        ggml_tensor * gf = ggml_tanh(ctx0, ggml_mul_mat(ctx0, loop.ctrl_gf[ctrl], gate));
+        gain   = ggml_view_2d(ctx0, gf, n_embd, gf->ne[1], gf->nb[1], 0);
+        forget = ggml_view_2d(ctx0, gf, n_embd, gf->ne[1], gf->nb[1], n_embd*ggml_element_size(gf));
+    } else {
+        gain   = ggml_tanh(ctx0, build_lora_mm(loop.ctrl_gain[ctrl],   gate));
+        forget = ggml_tanh(ctx0, build_lora_mm(loop.ctrl_forget[ctrl], gate));
+    }
 
     return ggml_add(ctx0, ggml_sub(ctx0, cur, ggml_mul(ctx0, forget, cur)), ggml_mul(ctx0, gain, message));
+}
+
+// Lamplight 0111: control() for the q, k and v inputs at once, as a batch of 3 (the same numbers, a third of the steps)
+ggml_tensor * llama_model_inkling2::graph::control_qkv(ggml_tensor * x, ggml_tensor * messages, const loop_layer & loop) {
+    const int64_t nt = x->ne[1];
+    // the q, k and v messages, [n_embd, n_tokens, 3]
+    ggml_tensor * msg = ggml_view_3d(ctx0, messages, n_embd, 3, nt, messages->nb[1], messages->nb[2], LOOP_CTRL_Q*messages->nb[1]);
+    msg = ggml_cont(ctx0, ggml_permute(ctx0, msg, 0, 2, 1, 3));
+
+    ggml_tensor * x3   = x->ne[2] == 3 ? x : ggml_repeat(ctx0, x, msg);
+    ggml_tensor * norm = ggml_rms_norm(ctx0, x, 1e-6f);
+    if (norm->ne[2] != 3) {
+        norm = ggml_repeat(ctx0, norm, msg);
+    }
+    ggml_tensor * gate = ggml_concat(ctx0, norm, ggml_rms_norm(ctx0, msg, 1e-6f), 0);
+    gate = ggml_mul_mat(ctx0, loop.ctrl_down_qkv, gate);
+
+    ggml_tensor * gf     = ggml_tanh(ctx0, ggml_mul_mat(ctx0, loop.ctrl_gf_qkv, gate));
+    ggml_tensor * gain   = ggml_view_3d(ctx0, gf, n_embd, nt, 3, gf->nb[1], gf->nb[2], 0);
+    ggml_tensor * forget = ggml_view_3d(ctx0, gf, n_embd, nt, 3, gf->nb[1], gf->nb[2], n_embd*ggml_element_size(gf));
+
+    return ggml_add(ctx0, ggml_sub(ctx0, x3, ggml_mul(ctx0, forget, x3)), ggml_mul(ctx0, gain, msg));
 }
 
 ggml_tensor * llama_model_inkling2::graph::build_inputs() {
@@ -271,7 +325,7 @@ ggml_tensor * llama_model_inkling2::graph::build_inputs() {
 }
 
 ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tensor * cur, std::vector<ggml_tensor *> & blocks,
-        ggml_tensor * messages, const loop_layer * loop) {
+        ggml_tensor * messages, const loop_layer * loop, bool fuse) {
     GGML_ASSERT(!messages == !loop);
 
     const auto & layer = model.layers[il];
@@ -295,21 +349,41 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
 
     // attention inputs: SWA layers mix one, full-attention layers one each for Q, K and V
     ggml_tensor * inputs[3] = {cur, cur, cur};
+    ggml_tensor * mix_out = nullptr;
+    bool fused_normed = false; // Lamplight 0111
     if (layer.attn_res_query) {
-        ggml_tensor * mixed = mix(blocks, cur, layer.attn_res_query);
+        ggml_tensor * mixed = mix_out = mix(blocks, cur, layer.attn_res_query);
         for (int j = 0; j < 3; ++j) {
             inputs[j] = ggml_cont(ctx0, ggml_view_2d(ctx0, mixed, n_embd, n_tokens, mixed->nb[2], (is_swa ? 0 : j)*mixed->nb[1]));
         }
     }
 
-    if (messages) {
+    if (messages && fuse && loop->ctrl_down_qkv) {
+        // Lamplight 0111: one input (SWA, or no mix) or the three mixed ones, as [n_embd, n_tokens, 1 or 3]
+        ggml_tensor * x = inputs[0];
+        if (layer.attn_res_query && !is_swa) {
+            ggml_tensor * mixed = mix_out;
+            x = ggml_cont(ctx0, ggml_permute(ctx0, ggml_view_3d(ctx0, mixed, n_embd, 3, n_tokens, mixed->nb[1], mixed->nb[2], 0), 0, 2, 1, 3));
+        }
+        ggml_tensor * out = control_qkv(x, messages, *loop);
+        if (is_swa) {
+            // the three take the same norm: one step over the batch
+            out = build_norm(out, layer.attn_norm, nullptr, LLM_NORM_RMS, il);
+            fused_normed = true;
+        }
+        for (int j = 0; j < 3; ++j) {
+            inputs[j] = ggml_view_2d(ctx0, out, n_embd, n_tokens, out->nb[1], j*out->nb[2]);
+        }
+    } else if (messages) {
         // the messages make the Q, K and V inputs of a SWA layer differ
         for (int j = 0; j < 3; ++j) {
-            inputs[j] = control(inputs[j], message(LOOP_CTRL_Q + j), *loop, LOOP_CTRL_Q + j);
+            inputs[j] = control(inputs[j], message(LOOP_CTRL_Q + j), *loop, LOOP_CTRL_Q + j, fuse);
         }
     }
 
-    if (is_swa && messages) {
+    if (fused_normed) {
+        // already normalized above
+    } else if (is_swa && messages) {
         for (int j = 0; j < 3; ++j) {
             inputs[j] = build_norm(inputs[j], layer.attn_norm, nullptr, LLM_NORM_RMS, il);
         }
@@ -389,7 +463,7 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
     // MoE
     cur = ggml_reshape_2d(ctx0, mix(blocks, cur, layer.ffn_res_query), n_embd, n_tokens);
     if (messages) {
-        cur = control(cur, message(LOOP_CTRL_FFN), *loop, LOOP_CTRL_FFN);
+        cur = control(cur, message(LOOP_CTRL_FFN), *loop, LOOP_CTRL_FFN, fuse);
     }
     cur = build_norm(cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
 
