@@ -209,6 +209,8 @@ struct server_expert_trace {
         seen_tag = 0;
         seen_out = 0;
         seen_prompt = 0;
+        last_moe_il = -1;
+        pending.clear();
     }
 
     // Lamplight, streamed trace: how far the pieces sent so far reach (in tags, in tokens with an output, and in
@@ -224,6 +226,16 @@ struct server_expert_trace {
     // a piece carries at most this many of the slot's rows (a long prompt arrives as one piece: only its end is sent,
     // and "from" says where that end starts)
     static constexpr size_t part_max_rows = 64;
+
+    // Lamplight, read once per step: with llama_set_keep_expert_ids on, every layer's picks stay on the card until
+    // the step ends, so the callback only stops at the last layer with experts and reads them all there with one wait
+    // (stopping the card at every layer cost Riker about a fifth of his word speed). last_moe_il is learned on the
+    // first step, which still stops at every layer.
+    llama_context * ctx = nullptr;
+    bool keep = false;
+    int32_t last_moe_il = -1;
+    std::vector<struct ggml_tensor *> pending;
+    std::vector<std::vector<int32_t>> pbuf;
 
     // the hidden neurons of a layer's feed-forward block, after the activation: [n_ff, n_tokens]
     static int neuron_layer(const char * name) {
@@ -360,31 +372,78 @@ struct server_expert_trace {
         if (strncmp(t->name, prefix, sizeof(prefix) - 1) != 0) {
             return ask ? false : true;
         }
+        const int il = atoi(t->name + sizeof(prefix) - 1);
         if (ask) {
-            return tr->on;
+            if (!tr->on) {
+                return false;
+            }
+            if (!tr->keep) {
+                return true;
+            }
+            std::lock_guard<std::mutex> lock(tr->mutex);
+            tr->pending.push_back(t); // read with the rest at the last layer
+            return il >= tr->last_moe_il;
         }
         std::lock_guard<std::mutex> lock(tr->mutex);
         if (!tr->on) {
+            tr->pending.clear();
             return true;
         }
-        const int il = atoi(t->name + sizeof(prefix) - 1);
-        // the node is a view of the first k rows of the argsort, [k, n_tokens] over [n_expert, n_tokens]
-        const struct ggml_tensor * src = t->view_src ? t->view_src : t;
-        const int64_t k = t->ne[0], n_tok = t->ne[1], stride = src->ne[0];
-        if (il < 0 || il >= (int) tr->cols.size() || t->type != GGML_TYPE_I32 || src->type != GGML_TYPE_I32 ||
-                k <= 0 || stride < k || src->ne[1] != n_tok || t->ne[2] != 1 || t->ne[3] != 1 || t->view_offs != 0 ||
-                (tr->n_used != 0 && tr->n_used != k)) {
+        if (!tr->keep) {
+            tr->pending.assign(1, t);
+        }
+        // every layer waiting to be read, fetched together with one wait
+        const size_t n = tr->pending.size();
+        std::vector<struct ggml_tensor *> srcs(n, nullptr);
+        std::vector<void *> dsts(n, nullptr);
+        std::vector<size_t> sizes(n, 0);
+        tr->pbuf.resize(std::max(tr->pbuf.size(), n));
+        bool ok = true;
+        for (size_t j = 0; j < n; j++) {
+            struct ggml_tensor * p = tr->pending[j];
+            struct ggml_tensor * src = p->view_src ? p->view_src : p;
+            const int pil = atoi(p->name + sizeof(prefix) - 1);
+            const int64_t k = p->ne[0], n_tok = p->ne[1], stride = src->ne[0];
+            // the node is a view of the first k rows of the argsort, [k, n_tokens] over [n_expert, n_tokens]
+            if (pil < 0 || pil >= (int) tr->cols.size() || p->type != GGML_TYPE_I32 || src->type != GGML_TYPE_I32 ||
+                    k <= 0 || stride < k || src->ne[1] != n_tok || p->ne[2] != 1 || p->ne[3] != 1 || p->view_offs != 0 ||
+                    (tr->n_used != 0 && tr->n_used != k)) {
+                ok = false;
+                break;
+            }
+            tr->pbuf[j].resize(stride*n_tok);
+            srcs[j]  = src;
+            dsts[j]  = tr->pbuf[j].data();
+            sizes[j] = tr->pbuf[j].size()*sizeof(int32_t);
+        }
+        if (!ok) {
             tr->bad = true;
+            tr->pending.clear();
             return true;
         }
-        tr->n_used = (int32_t) k;
-        tr->buf.resize(stride*n_tok);
-        ggml_backend_tensor_get(src, tr->buf.data(), 0, tr->buf.size()*sizeof(int32_t));
-        auto & out = tr->cols[il];
-        for (int64_t i = 0; i < n_tok; i++) {
-            out.insert(out.end(), tr->buf.begin() + i*stride, tr->buf.begin() + i*stride + k);
+        if (tr->keep && tr->ctx) {
+            llama_get_tensors(tr->ctx, srcs.data(), dsts.data(), sizes.data(), (int32_t) n);
+        } else {
+            for (size_t j = 0; j < n; j++) {
+                if (sizes[j] > 0) {
+                    ggml_backend_tensor_get(srcs[j], dsts[j], 0, sizes[j]);
+                }
+            }
         }
-        tr->n_cols[il] += (int32_t) n_tok;
+        for (size_t j = 0; j < n; j++) {
+            const struct ggml_tensor * p = tr->pending[j];
+            const int pil = atoi(p->name + sizeof(prefix) - 1);
+            const int64_t k = p->ne[0], n_tok = p->ne[1], stride = (p->view_src ? p->view_src : p)->ne[0];
+            tr->n_used = (int32_t) k;
+            auto & out = tr->cols[pil];
+            const auto & b = tr->pbuf[j];
+            for (int64_t i = 0; i < n_tok; i++) {
+                out.insert(out.end(), b.begin() + i*stride, b.begin() + i*stride + k);
+            }
+            tr->n_cols[pil] += (int32_t) n_tok;
+            tr->last_moe_il = std::max(tr->last_moe_il, (int32_t) pil);
+        }
+        tr->pending.clear();
         return true;
     }
 };
@@ -5139,6 +5198,14 @@ private:
             etrace.mass    = want && !etrace.heads && !etrace.neurons && slot.task->params.expert_trace_mass;
             etrace.clear(want ? llama_model_n_layer(model_tgt) : 0);
         }
+        {
+            // Lamplight: with experts, read the picks once per step (see server_expert_trace::keep). The mass
+            // reads every layer's outputs anyway, so it keeps the old way.
+            std::lock_guard<std::mutex> lock(etrace.mutex);
+            etrace.ctx  = ctx_tgt;
+            etrace.keep = want && !etrace.neurons && !etrace.heads && !etrace.mass;
+        }
+        llama_set_keep_expert_ids(ctx_tgt, etrace.keep);
         if (want) {
             llama_set_eval_callback(ctx_tgt, server_expert_trace::cb_eval, &etrace);
         }
@@ -5281,8 +5348,10 @@ private:
         }
         if (!expert_trace_wanted(&slot)) {
             llama_set_eval_callback(ctx_tgt, nullptr, nullptr);
+            llama_set_keep_expert_ids(ctx_tgt, false);
             std::lock_guard<std::mutex> lock(etrace.mutex);
             etrace.on = false;
+            etrace.keep = false;
             etrace.clear(0);
         }
         return out;

@@ -2392,6 +2392,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(selected_experts->src[0], "ffn_moe_argsort", il);
     }
     cb(selected_experts, "ffn_moe_topk", il);
+    if (cparams.keep_expert_ids) {
+        // Lamplight: keep the picks until the step is done, so a trace can read every layer's at once at the end
+        // instead of stopping the card at every layer
+        ggml_set_output(selected_experts->view_src ? selected_experts->view_src : selected_experts);
+    }
 
     if (arch == LLM_ARCH_GROVEMOE && n_expert != hparams.n_expert) {
         // TODO: Use scalar div instead when/if implemented

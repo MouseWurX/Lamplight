@@ -50,6 +50,7 @@ struct llama_cparams {
     bool fused_kv_rows;      // unified cache: attend to the cells of each sequence only (ggml_flash_attn_ext_rows)
     bool auto_fkvr;
     bool no_perf;
+    bool keep_expert_ids = false; // Lamplight: keep every layer's expert picks until the step ends
     bool op_offload;
     bool kv_unified;
     bool pipeline_parallel;
