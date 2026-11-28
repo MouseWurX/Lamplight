@@ -178,6 +178,9 @@ llama_kv_cache::llama_kv_cache(
     // by default, all sequence ids are mapped to the 0th stream
     seq_to_stream.resize(LLAMA_MAX_SEQ, 0);
 
+    view_src.assign(LLAMA_MAX_SEQ, -1); // Lamplight 0154
+    view_end.assign(LLAMA_MAX_SEQ, -1);
+
     if (n_stream > 1) {
         seq_to_stream.resize(n_stream, 0);
         for (uint32_t s = 0; s < n_stream; ++s) {
@@ -703,6 +706,8 @@ void llama_kv_cache::init_rotation(const char * name_tag) {
 
 void llama_kv_cache::clear(bool data) {
     tiers_forget(0, -1); // Lamplight 0039
+    std::fill(view_src.begin(), view_src.end(), -1); // Lamplight 0154
+    view_any = false;
     for (uint32_t s = 0; s < n_stream; ++s) {
         v_cells[s].reset();
         v_heads[s] = 0;
@@ -1002,6 +1007,55 @@ llama_pos llama_kv_cache::seq_pos_min(llama_seq_id seq_id) const {
     const auto & cells = v_cells[seq_to_stream[seq_id]];
 
     return cells.seq_pos_min(seq_id);
+}
+
+// Lamplight 0154: tree guesses. A branch sees the cells of its source below the fork through the mask (nothing is
+// copied, so a long chat costs nothing), and writes cells of its own. One stream only (a unified cache).
+bool llama_kv_cache::seq_branch(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p_fork) {
+    if (other || n_stream != 1 || seq_id_src == seq_id_dst || seq_id_src < 0 || seq_id_dst < 0 ||
+            seq_id_src >= (llama_seq_id) n_seq_max || seq_id_dst >= (llama_seq_id) n_seq_max || view_src[seq_id_src] >= 0) {
+        return false;
+    }
+    seq_unbranch(seq_id_dst);
+    view_src[seq_id_dst] = seq_id_src;
+    view_end[seq_id_dst] = p_fork;
+    view_any = true;
+    return true;
+}
+
+bool llama_kv_cache::seq_unbranch(llama_seq_id seq_id) {
+    if (other || n_stream != 1 || seq_id < 0 || seq_id >= (llama_seq_id) n_seq_max) {
+        return false;
+    }
+    // straight on the cells: the branch's positions are not the chat's, so Progressive Memory's tiers stay as they are
+    auto & cells = v_cells[0];
+    const uint32_t new_head = cells.seq_rm(seq_id, 0, std::numeric_limits<llama_pos>::max());
+    if (new_head != cells.size() && new_head < v_heads[0]) {
+        v_heads[0] = new_head;
+    }
+    view_src[seq_id] = -1;
+    view_end[seq_id] = -1;
+    view_any = std::any_of(view_src.begin(), view_src.end(), [](llama_seq_id s) { return s >= 0; });
+    return true;
+}
+
+bool llama_kv_cache::seq_adopt(llama_seq_id seq_id_dst, llama_seq_id seq_id_branch) {
+    if (other || n_stream != 1 || seq_id_branch < 0 || seq_id_branch >= (llama_seq_id) n_seq_max ||
+            seq_id_dst < 0 || seq_id_dst >= (llama_seq_id) n_seq_max || view_src[seq_id_branch] < 0) {
+        return false;
+    }
+    seq_rm(seq_id_dst, view_end[seq_id_branch], -1);
+    auto & cells = v_cells[0];
+    std::vector<uint32_t> idxs;
+    for (const auto & pc : cells.seq_pos_get(seq_id_branch)) {
+        idxs.push_back(pc.second);
+    }
+    for (const uint32_t i : idxs) {
+        if (!cells.seq_has(i, seq_id_dst)) {
+            cells.seq_add(i, seq_id_dst);
+        }
+    }
+    return seq_unbranch(seq_id_branch);
 }
 
 llama_pos llama_kv_cache::seq_pos_max(llama_seq_id seq_id) const {
@@ -1667,7 +1721,8 @@ uint32_t llama_kv_cache::get_n_kv_slices(const llama_ubatch & ubatch) {
 }
 
 // per slice: the sequences whose cells form the list of the slice and the min position of the cells that are not masked by the SWA
-static std::vector<llama_kv_rows_slice> get_kv_rows_slices(const llama_ubatch & ubatch, uint32_t n_slices, uint32_t n_swa, llama_swa_type swa_type) {
+static std::vector<llama_kv_rows_slice> get_kv_rows_slices(const llama_ubatch & ubatch, uint32_t n_slices, uint32_t n_swa, llama_swa_type swa_type,
+        const llama_seq_id * view_src = nullptr) {
     std::vector<llama_kv_rows_slice> res(n_slices);
 
     if (n_slices == 1) {
@@ -1677,6 +1732,19 @@ static std::vector<llama_kv_rows_slice> get_kv_rows_slices(const llama_ubatch & 
 
         for (uint32_t s = 0; s < n_slices; ++s) {
             res[s].seq_ids = { ubatch.seq_id[s*n_tps][0] };
+        }
+    }
+
+    // Lamplight 0154: a tree branch also sees its source's cells (the mask hides the ones past the fork)
+    if (view_src) {
+        for (auto & sl : res) {
+            const size_t n = sl.seq_ids.size();
+            for (size_t k = 0; k < n; ++k) {
+                const llama_seq_id src = view_src[sl.seq_ids[k]];
+                if (src >= 0 && std::find(sl.seq_ids.begin(), sl.seq_ids.end(), src) == sl.seq_ids.end()) {
+                    sl.seq_ids.push_back(src);
+                }
+            }
         }
     }
 
@@ -1713,7 +1781,7 @@ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
 
     uint32_t n_max = 0;
 
-    const auto slices = get_kv_rows_slices(ubatch, n_slices, n_swa, swa_type);
+    const auto slices = get_kv_rows_slices(ubatch, n_slices, n_swa, swa_type, view_any ? view_src.data() : nullptr);
 
     for (uint32_t s = 0; s < n_slices; ++s) {
         // a cell shared by several sequences of the slice is counted once per sequence, an upper bound is enough
@@ -2520,6 +2588,10 @@ struct args_set_input_attn_mask {
 
     // every token of a sequence reuses the mask row of the first one (dspark draft blocks)
     bool block_uniform;
+
+    // Lamplight 0154: per sequence, -1 or the source a tree branch also sees below view_end (nullptr: no branches)
+    const llama_seq_id * view_src;
+    const llama_pos    * view_end;
 };
 
 template<typename T, bool causal, bool swa, bool is_2d, bool alibi>
@@ -2570,6 +2642,10 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
             const llama_seq_id seq_id = ubatch->seq_id[i][0];
 
             const auto & cells = v_cells.at(seq_to_stream[seq_id]);
+
+            // Lamplight 0154: a tree branch also sees its source's cells before the fork
+            const llama_seq_id vs = args.view_src ? args.view_src[seq_id] : -1;
+            const llama_pos    ve = vs >= 0 ? args.view_end[seq_id] : 0;
 
             // shared mask rows: every query of the sequence uses the row of its first token
             const uint32_t iq = args.block_uniform ? seq_first[seq_id] : i;
@@ -2633,7 +2709,7 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
                 }
 
                 // mask the token if not the same sequence
-                if (!cells.seq_has(j, seq_id)) {
+                if (!cells.seq_has(j, seq_id) && !(vs >= 0 && cells.seq_has(j, vs) && cells.pos_get(j) < ve)) {
                     goto skip;
                 }
 
@@ -2729,6 +2805,15 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
 }
 
 void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const {
+    // Lamplight 0154: the cell is the sequence's, or its tree branch's source's before the fork
+    auto cell_seen = [this](const llama_kv_cells & cells, int32_t j, llama_seq_id seq_id) {
+        if (cells.seq_has(j, seq_id)) {
+            return true;
+        }
+        const llama_seq_id vs = view_any ? view_src[seq_id] : -1;
+        return vs >= 0 && cells.seq_has(j, vs) && cells.pos_get(j) < view_end[seq_id];
+    };
+
     // fill the cell rows of each slice
     if (attn_mask.rows && attn_mask.rows->buffer) {
         GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.rows->buffer));
@@ -2740,7 +2825,7 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
         const auto & cells = v_cells[0];
         int32_t * data = (int32_t *) attn_mask.rows->data;
 
-        cells.get_seq_cells(get_kv_rows_slices(*ubatch, n_slices, n_swa, swa_type), data, n_rows);
+        cells.get_seq_cells(get_kv_rows_slices(*ubatch, n_slices, n_swa, swa_type, view_any ? view_src.data() : nullptr), data, n_rows);
     }
 
     // Lamplight 0026: a position mask: per stream the query rows' positions, then the cells' positions, INT32_MAX
@@ -2782,7 +2867,7 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
             }
             for (int64_t c = 0; c < n_kv_m; ++c) {
                 const int32_t j = rows ? rows[s*n_kv_m + c] : (int32_t) c;
-                const bool hide = j < 0 || cells.is_empty(j) || !cells.seq_has(j, seq_id);
+                const bool hide = j < 0 || cells.is_empty(j) || !cell_seen(cells, j, seq_id);
                 kp[c] = hide ? INT32_MAX : cells.pos_get(j);
             }
         }
@@ -2826,7 +2911,7 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
 
             for (int64_t c = 0; c < n_kv_m; ++c) {
                 const int32_t j = rows ? rows[s*n_kv_m + c] : (int32_t) c;
-                const bool hide = j < 0 || cells.is_empty(j) || !cells.seq_has(j, seq_id);
+                const bool hide = j < 0 || cells.is_empty(j) || !cell_seen(cells, j, seq_id);
                 kp[s*n_kv_m + c] = hide ? 1e9f : (float) cells.pos_get(j);
             }
             for (int64_t ii = 0; ii < n_tps; ++ii) {
@@ -2886,6 +2971,8 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
             /*.n_tps            =*/ n_tps,
             /*.rows             =*/ rows,
             /*.block_uniform    =*/ attn_mask.block_uniform,
+            /*.view_src         =*/ view_any ? view_src.data() : nullptr,
+            /*.view_end         =*/ view_any ? view_end.data() : nullptr,
         };
 
         if (dst->type == GGML_TYPE_F16) {

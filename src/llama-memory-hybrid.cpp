@@ -158,6 +158,30 @@ void llama_memory_hybrid::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_ds
     mem_recr->seq_cp(seq_id_src, seq_id_dst, p0, p1);
 }
 
+// Lamplight 0154: tree guesses, the attention part sees the source, the recurrent part copies its state
+bool llama_memory_hybrid::seq_branch(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p_fork) {
+    if (!mem_attn->seq_branch(seq_id_src, seq_id_dst, p_fork)) {
+        return false;
+    }
+    if (!mem_recr->seq_branch(seq_id_src, seq_id_dst, p_fork)) {
+        mem_attn->seq_unbranch(seq_id_dst);
+        return false;
+    }
+    return true;
+}
+
+bool llama_memory_hybrid::seq_unbranch(llama_seq_id seq_id) {
+    const bool a = mem_attn->seq_unbranch(seq_id);
+    const bool b = mem_recr->seq_unbranch(seq_id);
+    return a && b;
+}
+
+bool llama_memory_hybrid::seq_adopt(llama_seq_id seq_id_dst, llama_seq_id seq_id_branch) {
+    const bool a = mem_attn->seq_adopt(seq_id_dst, seq_id_branch);
+    const bool b = mem_recr->seq_adopt(seq_id_dst, seq_id_branch);
+    return a && b;
+}
+
 void llama_memory_hybrid::seq_keep(llama_seq_id seq_id) {
     mem_attn->seq_keep(seq_id);
     mem_recr->seq_keep(seq_id);

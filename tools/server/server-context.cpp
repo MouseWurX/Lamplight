@@ -96,6 +96,64 @@ static std::vector<llama_token> server_accept_replay(
     return result;
 }
 
+// Lamplight 0154 (LLAMA_SPEC_TREE): tree guesses. As common_sampler_sample_and_accept_n along the main draft, but where
+// the target's token leaves the path being followed, another path with that token there (and the same tokens before
+// it) takes over, read from its own rows. Exact in the same way: every kept token is the one the target samples
+// there, with exactly the kept tokens before it.
+struct server_tree_path {
+    const llama_tokens         * toks;
+    const std::vector<int32_t> * idxs; // the rows that predict toks[i], and toks.size() (the token after the path)
+};
+
+static std::vector<llama_token> server_accept_tree(common_sampler * smpl, llama_context * ctx,
+        const std::vector<server_tree_path> & paths, int32_t & won) {
+    const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
+
+    std::vector<llama_token> result;
+    won = -1;
+
+    size_t p = 0;
+    size_t i = 0;
+    while (true) {
+        const auto & toks = *paths[p].toks;
+        const auto & idxs = *paths[p].idxs;
+        GGML_ASSERT(idxs.size() == toks.size() + 1);
+
+        const llama_token id = common_sampler_sample(smpl, ctx, idxs[i]);
+        common_sampler_accept(smpl, id, true);
+        result.push_back(id);
+
+        if (i == toks.size()) {
+            break;
+        }
+        const bool eog   = llama_vocab_is_eog(vocab, id);
+        const bool match = toks[i] == id;
+        if (match && !(eog && i + 1 < toks.size())) {
+            i++;
+            continue;
+        }
+        if (match || eog) {
+            break;
+        }
+        size_t q = 0;
+        for (size_t k = 1; k < paths.size(); ++k) {
+            const auto & t = *paths[k].toks;
+            if (k != p && t.size() > i && t[i] == id && std::equal(t.begin(), t.begin() + i, result.begin())) {
+                q = k;
+                break;
+            }
+        }
+        if (q == 0) {
+            break;
+        }
+        p   = q;
+        won = (int32_t) q - 1;
+        i++;
+    }
+
+    return result;
+}
+
 // synthetic draft verification for benchmarking - accept draft tokens at random instead of by match with the target
 // on replay the draft was already accepted before a context checkpoint restore, so repeat the same decisions
 static std::vector<llama_token> server_sample_and_accept_synth(
@@ -466,6 +524,7 @@ struct server_batch {
         bool is_prompt; // for stats tracking
         int32_t decision_order = 0;
         int32_t i_embd = -1; // row in embd, -1 if this is a token
+        llama_seq_id seq_id = -1; // Lamplight 0154: the sequence written to, when not the slot's own (a tree branch)
     };
     std::vector<token> tokens;
     int32_t n_tokens_alloc = 0;
@@ -492,6 +551,15 @@ struct server_batch {
             return false;
         }
         tokens.push_back({ id_slot, token, { pos, 0, 0, 0 }, output, is_prompt });
+        return true;
+    }
+
+    // Lamplight 0154: a token of the slot's tree branch (another sequence)
+    bool add_branch(int32_t id_slot, llama_seq_id seq_id, llama_token token, llama_pos pos, bool output) {
+        if (!add(id_slot, token, pos, output, false)) {
+            return false;
+        }
+        tokens.back().seq_id = seq_id;
         return true;
     }
 
@@ -556,7 +624,7 @@ struct server_batch {
             if (t.i_embd >= 0) {
                 view.add_embd({ embd.data() + (size_t) t.i_embd * n_embd, 1, (size_t) n_embd }, t.pos.data(), t.id_slot, t.output);
             } else {
-                view.add(t.token, t.pos[0], t.id_slot, t.output);
+                view.add(t.token, t.pos[0], t.seq_id >= 0 ? t.seq_id : t.id_slot, t.output);
             }
             view.tokens.back().decision_order = t.decision_order;
         }
@@ -607,6 +675,108 @@ struct server_slot {
     std::vector<int32_t> spec_i_batch;
     common_prompt_checkpoint spec_ckpt;
     bool spec_is_replay = false;
+
+    // Lamplight 0154 (LLAMA_SPEC_TREE): tree guesses. The other paths of this draft (each a whole guess that leaves
+    // spec_draft somewhere), per path the batch rows that predict each of its tokens and the one after it, and the
+    // branch sequences they are written to (spec_tree_seq0 + j). With spec_tree_dup each branch is written from the
+    // sampled token on (a recurrent state can't be shared), padded to the main draft's length; otherwise it sees
+    // the main draft up to where it leaves it, and only its own tokens are written.
+    std::vector<llama_tokens>         spec_alts;
+    std::vector<std::vector<int32_t>> spec_alt_i;
+    int32_t      spec_tree_n    = 0; // branches allowed (0 = off)
+    llama_seq_id spec_tree_seq0 = 0;
+    bool         spec_tree_dup  = false;
+
+    // the paths that leave the draft, cut to its length, and only as many as the cache has room for
+    void tree_filter() {
+        if (spec_alts.empty()) {
+            return;
+        }
+        const size_t n = spec_draft.size();
+        int64_t room = (int64_t) n_ctx - prompt.n_tokens() - (int64_t) n - 3;
+        std::vector<llama_tokens> kept;
+        for (auto & alt : spec_alts) {
+            if (n == 0 || (int32_t) kept.size() >= spec_tree_n) {
+                break;
+            }
+            if (alt.size() > n) {
+                alt.resize(n);
+            }
+            size_t f = 0;
+            while (f < alt.size() && alt[f] == spec_draft[f]) {
+                f++;
+            }
+            if (f == alt.size() || std::find(kept.begin(), kept.end(), alt) != kept.end()) {
+                continue;
+            }
+            const int64_t need = spec_tree_dup ? (int64_t) n + 1 : (int64_t) (alt.size() - f);
+            if (need > room) {
+                break;
+            }
+            room -= need;
+            kept.push_back(std::move(alt));
+        }
+        spec_alts = std::move(kept);
+    }
+
+    // write the other paths to their branches, after the main draft (spec_i_batch is set)
+    void tree_add(server_batch & batch, llama_pos pos0) {
+        spec_alt_i.clear();
+        if (spec_alts.empty()) {
+            return;
+        }
+        auto * mem = llama_get_memory(ctx_tgt);
+        const size_t n = spec_draft.size();
+        std::vector<llama_tokens> kept;
+        for (auto & alt : spec_alts) {
+            const llama_seq_id sb = spec_tree_seq0 + (llama_seq_id) kept.size();
+            size_t f = 0;
+            while (f < alt.size() && alt[f] == spec_draft[f]) {
+                f++;
+            }
+            const int32_t need = spec_tree_dup ? (int32_t) n + 1 : (int32_t) (alt.size() - f);
+            if (batch.size() + need > batch.n_tokens_alloc ||
+                    !llama_memory_seq_branch(mem, id, sb, spec_tree_dup ? pos0 : pos0 + 1 + (llama_pos) f)) {
+                continue;
+            }
+            std::vector<int32_t> idx(alt.size() + 1);
+            bool ok = true;
+            if (spec_tree_dup) {
+                idx[0] = batch.size();
+                ok &= batch.add_branch(id, sb, sampled, pos0, true);
+                for (size_t i = 0; i < n; ++i) {
+                    const bool out = i < alt.size();
+                    if (out) {
+                        idx[i + 1] = batch.size();
+                    }
+                    ok &= batch.add_branch(id, sb, out ? alt[i] : alt.back(), pos0 + 1 + (llama_pos) i, out);
+                }
+            } else {
+                for (size_t i = 0; i <= f; ++i) {
+                    idx[i] = spec_i_batch[i];
+                }
+                for (size_t i = f; i < alt.size(); ++i) {
+                    idx[i + 1] = batch.size();
+                    ok &= batch.add_branch(id, sb, alt[i], pos0 + 1 + (llama_pos) i, true);
+                }
+            }
+            GGML_ASSERT(ok && "batch must be large enough to hold the tree branches");
+            kept.push_back(std::move(alt));
+            spec_alt_i.push_back(std::move(idx));
+        }
+        spec_alts = std::move(kept);
+    }
+
+    // drop every branch (what they wrote, and the view of the main sequence)
+    void tree_clear() {
+        if (spec_tree_n > 0 && ctx_tgt) {
+            for (int32_t j = 0; j < spec_tree_n; ++j) {
+                llama_memory_seq_unbranch(llama_get_memory(ctx_tgt), spec_tree_seq0 + j);
+            }
+        }
+        spec_alts.clear();
+        spec_alt_i.clear();
+    }
 
     // Lamplight 0034 (LLAMA_SPEC_GATE=rate): drafting pauses while too few drafted words are kept. The share kept is
     // averaged over the last drafts; below the rate, the slot writes without drafts for a while (8 words, doubling up
@@ -826,6 +996,7 @@ struct server_slot {
             spec_draft.clear();
             spec_i_batch.clear();
             spec_ckpt.clear();
+            tree_clear(); // Lamplight 0154
         }
         generated_tokens.clear();
         generated_token_probs.clear();
@@ -1035,11 +1206,14 @@ struct server_slot {
             }
 
             auto pos0 = prompt.tokens.pos_next();
+            const llama_pos pos_first = pos0;
 
             add_ok &= batch.add(id, sampled, pos0++, true, false);
             for (auto token : spec_draft) {
                 add_ok &= batch.add(this->id, token, pos0++, true, false);
             }
+
+            tree_add(batch, pos_first); // Lamplight 0154
         }
 
         GGML_ASSERT(add_ok && "batch must be large enough to hold the sampled and draft tokens");
@@ -1434,6 +1608,7 @@ public:
     // Lamplight 0034: LLAMA_SPEC_GATE, the share of drafted words that must be kept for drafting to go on (0 = off)
     float  spec_gate_rate   = 0.0f;
     size_t spec_gate_pauses = 0;
+    int32_t spec_tree       = 0; // Lamplight 0154: LLAMA_SPEC_TREE, other paths per draft (0 = off)
     bool   spec_gate_time   = false; // Lamplight 0142: LLAMA_SPEC_GATE_TIME=1
     size_t spec_time_pauses = 0;
 
@@ -1757,7 +1932,39 @@ private:
         const bool is_resume = sleeping;
 
         params_base = params;
-        const auto output_limits = server_output_limits(params_base);
+
+        // Lamplight 0154 (LLAMA_SPEC_TREE=N, off unless set): tree guesses, up to N other paths per draft, checked
+        // with it in one pass, each in a sequence of its own. For now only with guessers that need no draft brain
+        // (the n-gram kinds; only ngram-suffix makes other paths) and one slot.
+        spec_tree = 0;
+        params_base.n_seq_extra = 0;
+        if (const char * e = getenv("LLAMA_SPEC_TREE"); e != nullptr && *e != '\0' && atoi(e) > 0) {
+            const int n = std::min(8, atoi(e));
+            const auto & types = params_base.speculative.types;
+            const bool has_suffix = std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX) != types.end();
+            const bool has_model  = params_base.speculative.has_dft() || std::any_of(types.begin(), types.end(), [](auto t) {
+                return t == COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE || t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3 ||
+                       t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP    || t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH ||
+                       t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK;
+            });
+            const char * why = !has_suffix ? "it needs --spec-type ngram-suffix" :
+                               has_model ? "not next to a draft brain, MTP, EAGLE-3, DFlash or DSpark yet" :
+                               params_base.n_parallel != 1 ? "it needs one slot (-np 1)" :
+                               getenv("LLAMA_KV_TIERS") ? "not with Progressive Memory (LLAMA_KV_TIERS) yet" :
+                               params_base.speculative.has_synth() ? "not with synthetic drafts" : nullptr;
+            if (why) {
+                SRV_WRN("!!! LLAMA_SPEC_TREE=%s NOT USED: %s\n", e, why);
+            } else {
+                spec_tree = n;
+                params_base.n_seq_extra = n;
+                params_base.kv_unified  = true; // the branches see the chat's cells, so one cache for all
+            }
+        }
+
+        auto output_limits = server_output_limits(params_base);
+        if (spec_tree > 0) {
+            output_limits.total = std::min<int32_t>(params_base.n_batch, output_limits.per_seq * (1 + spec_tree));
+        }
         params_base.n_outputs_max = output_limits.total;
         // Lamplight: room for the places a batch scores for prompt_odds, on top of the usual outputs
         params_base.prompt_odds_max = std::min(std::max(0, params_base.prompt_odds_max), params_base.n_batch);
@@ -2030,6 +2237,23 @@ private:
             SRV_TRC("%s", "speculative decoding will use checkpoints\n");
         }
 
+        // Lamplight 0154: can this brain's memory make branches? (an empty memory, as common_context_can_seq_rm left it)
+        if (spec_tree > 0) {
+            auto * mem = llama_get_memory(ctx_tgt);
+            bool ok = ctx_tgt_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_NO;
+            for (int j = 0; ok && j < spec_tree; ++j) {
+                ok = llama_memory_seq_branch(mem, 0, 1 + j, 0) && llama_memory_seq_unbranch(mem, 1 + j);
+            }
+            if (!ok) {
+                SRV_WRN("%s", "!!! LLAMA_SPEC_TREE NOT USED: this brain's memory can't make branches\n");
+                spec_tree = 0;
+            } else {
+                SRV_INF("tree guesses on (LLAMA_SPEC_TREE): up to %d other paths per draft, %s\n", spec_tree,
+                        llama_model_is_recurrent(model_tgt) || llama_model_is_hybrid(model_tgt) ?
+                        "each written whole (this brain keeps a running state)" : "each sharing the draft's tokens before it leaves it");
+            }
+        }
+
         // setup slots
         SRV_INF("initializing, n_slots = %d, n_ctx_slot = %d, kv_unified = '%s'\n",
                 params_base.n_parallel, n_ctx_slot(), params_base.kv_unified ? "true" : "false");
@@ -2077,6 +2301,11 @@ private:
             slot.mem.init(ctx_tgt, ctx_dft);
             slot.spec    = spec.get();
             slot.n_ctx   = n_ctx_slot();
+
+            // Lamplight 0154: tree guesses, branches after the slots' own sequences
+            slot.spec_tree_n    = spec ? spec_tree : 0;
+            slot.spec_tree_seq0 = params_base.n_parallel;
+            slot.spec_tree_dup  = llama_model_is_recurrent(model_tgt) || llama_model_is_hybrid(model_tgt);
 
             slot.mctx                   = mctx;
             slot.prompt.tokens.has_mtmd = mctx != nullptr;
@@ -4908,6 +5137,14 @@ private:
                             /* .seed     = */ slot.task->params.sampling.seed,
                         };
 
+                        // Lamplight 0154: tree guesses, where the draft is checked by sample-and-match
+                        slot.spec_alts.clear();
+                        if (slot.spec_tree_n > 0 && !spec_reject) {
+                            auto & dpt = common_speculative_get_draft_params(spec.get(), slot.id);
+                            dpt.result_alts = &slot.spec_alts;
+                            dpt.n_alts      = slot.spec_tree_n;
+                        }
+
                         drafting.push_back(&slot);
                     }
                 }
@@ -4927,6 +5164,8 @@ private:
             auto & ckpt  = slot.spec_ckpt;
 
             slot.stats.n_draft_tokens += draft.size();
+
+            slot.tree_filter(); // Lamplight 0154
 
             // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
             const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
@@ -6159,8 +6398,8 @@ private:
                 for (int i = off; i < off + batch.view.size(); ++i) {
                     // with more than one request in a batch, llama may compute the tokens in another order
                     // than they were submitted, so the trace is only given to a request that ran alone
-                    if (batch.tokens[i].id_slot != batch.tokens[off].id_slot) {
-                        etrace.bad = true;
+                    if (batch.tokens[i].id_slot != batch.tokens[off].id_slot || batch.tokens[i].seq_id >= 0) {
+                        etrace.bad = true; // Lamplight 0154: nor with tree branches in the batch
                     }
                     etrace.tags.push_back({ batch.tokens[i].id_slot, batch.tokens[i].token, batch.tokens[i].is_prompt, batch.tokens[i].output });
                 }
@@ -6453,8 +6692,45 @@ private:
                     slot.stats.mb_kl_n         += mbs.kl_n;
                     slot.stats.mb_kl_inf       += mbs.kl_inf;
                     slot.stats.mb_kl_sum       += mbs.kl_sum;
+                } else if (!slot.spec_alt_i.empty()) {
+                    // Lamplight 0154: tree guesses, the main draft and its other paths
+                    std::vector<server_tree_path> paths = { { &slot.spec_draft, &spec_i_batch } };
+                    for (size_t j = 0; j < slot.spec_alts.size(); ++j) {
+                        paths.push_back({ &slot.spec_alts[j], &slot.spec_alt_i[j] });
+                        slot.stats.n_tree_alt_tokens += slot.spec_alts[j].size();
+                    }
+                    slot.stats.n_tree_alts += slot.spec_alts.size();
+                    int32_t won = -1;
+                    accepted = server_accept_tree(slot.smpl.get(), slot.ctx_tgt, paths, won);
+                    if (won >= 0) {
+                        if (llama_memory_seq_adopt(llama_get_memory(slot.ctx_tgt), slot.id, slot.spec_tree_seq0 + won)) {
+                            slot.stats.n_tree_won++;
+                            spec_i_batch = slot.spec_alt_i[won];
+                            if (trace > 0) {
+                                SLT_INF(slot, "tree: path %d of %zu kept %zu tokens\n", won + 1, slot.spec_alts.size(), accepted.size() - 1);
+                            }
+                        } else {
+                            // can't take the branch over: keep what the main draft shares with it, as a plain check would
+                            const auto & alt = slot.spec_alts[won];
+                            size_t f = 0;
+                            while (f < alt.size() && alt[f] == slot.spec_draft[f]) {
+                                f++;
+                            }
+                            SLT_WRN(slot, "tree: could not take branch %d over, keeping %zu tokens\n", won + 1, f);
+                            accepted.resize(f + 1);
+                            common_sampler_copy(smpl_save.get(), slot.smpl.get());
+                            for (const auto t : accepted) {
+                                common_sampler_accept(slot.smpl.get(), t, true);
+                            }
+                        }
+                    }
                 } else {
                     accepted = common_sampler_sample_and_accept_n(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft);
+                }
+
+                // Lamplight 0154: the branches are done with
+                if (!slot.spec_alts.empty()) {
+                    slot.tree_clear();
                 }
 
                 GGML_ASSERT(accepted.size() >= 1);

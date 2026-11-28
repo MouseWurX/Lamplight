@@ -339,6 +339,53 @@ void llama_memory_recurrent::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id
     }
 }
 
+// Lamplight 0154: tree guesses. A branch starts from its source's state (a shared cell, copied to a cell of its own
+// by the next find_slot) and reads the same pending rollback as its source. The fork position does not matter here:
+// a state holds everything before it. Adopting swaps the two sequences' cells, then drops the old one.
+bool llama_memory_recurrent::seq_branch(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p_fork) {
+    (void) p_fork;
+    if (seq_id_src == seq_id_dst || seq_id_src < 0 || seq_id_dst < 0 ||
+            (uint32_t) seq_id_src >= size || (uint32_t) seq_id_dst >= size || (uint32_t) seq_id_dst >= n_seq_max) {
+        return false;
+    }
+    seq_rm(seq_id_dst, -1, -1);
+    seq_cp(seq_id_src, seq_id_dst, -1, -1);
+    if ((size_t) seq_id_src < rs_idx.size()) {
+        rs_idx[seq_id_dst] = rs_idx[seq_id_src];
+    }
+    return true;
+}
+
+bool llama_memory_recurrent::seq_unbranch(llama_seq_id seq_id) {
+    if (seq_id < 0 || (uint32_t) seq_id >= size || (uint32_t) seq_id >= n_seq_max) {
+        return false;
+    }
+    return seq_rm(seq_id, -1, -1);
+}
+
+bool llama_memory_recurrent::seq_adopt(llama_seq_id seq_id_dst, llama_seq_id seq_id_branch) {
+    if (seq_id_dst == seq_id_branch || seq_id_dst < 0 || seq_id_branch < 0 ||
+            (uint32_t) seq_id_dst >= size || (uint32_t) seq_id_branch >= size) {
+        return false;
+    }
+    int32_t & ta = cells[seq_id_dst].tail;
+    int32_t & tb = cells[seq_id_branch].tail;
+    if (tb < 0 || cells[tb].seq_id.size() != 1) {
+        return false; // the branch has no state of its own (it wrote nothing)
+    }
+    if (ta >= 0) {
+        cells[ta].seq_id.erase(seq_id_dst);
+        cells[ta].seq_id.insert(seq_id_branch);
+    }
+    cells[tb].seq_id.erase(seq_id_branch);
+    cells[tb].seq_id.insert(seq_id_dst);
+    std::swap(ta, tb);
+    if ((size_t) seq_id_dst < rs_idx.size() && (size_t) seq_id_branch < rs_idx.size()) {
+        std::swap(rs_idx[seq_id_dst], rs_idx[seq_id_branch]);
+    }
+    return seq_rm(seq_id_branch, -1, -1);
+}
+
 void llama_memory_recurrent::seq_keep(llama_seq_id seq_id) {
     uint32_t new_head = size;
 

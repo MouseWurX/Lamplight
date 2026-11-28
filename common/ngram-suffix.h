@@ -38,12 +38,23 @@ struct common_ngram_suffix {
     // guess the tokens after ctx (the whole history, last token included); returns the longest match used (0 = no guess)
     int draft(const tok_t * ctx, size_t n_ctx, std::vector<tok_t> & out) const;
 
+    // Lamplight 0154: the same guess, and where the vote splits, the runner-up (at least alt_min of the vote) starts
+    // another path (up to n_alt), each a whole guess from the first token; out is exactly what draft() gives, except
+    // that a split vote the two top tokens carry together (min_prob) goes on along the top one instead of stopping
+    int draft_tree(const tok_t * ctx, size_t n_ctx, std::vector<tok_t> & out, std::vector<std::vector<tok_t>> & alts,
+                   int n_alt, float alt_min) const;
+
     size_t size() const { return corpus.size(); }
     void   reset();
 
     common_ngram_suffix_params params;
 
 private:
+    struct cand { uint32_t p; int len; };
+    int  gather(const tok_t * ctx, size_t n_ctx, std::vector<cand> & cs) const;
+    void follow(std::vector<cand> & cs, int d, int limit, std::vector<tok_t> & path,
+                std::vector<std::vector<tok_t>> * alts, int n_alt, float alt_min) const;
+
     std::vector<tok_t> corpus;
     std::unordered_map<uint64_t, std::vector<uint32_t>> index; // key hash -> positions just after the key, oldest first
     int last_source = -2;

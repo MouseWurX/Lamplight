@@ -7198,6 +7198,18 @@ bool llama_memory_seq_rm(
     return mem->seq_rm(seq_id, p0, p1);
 }
 
+bool llama_memory_seq_branch(llama_memory_t mem, llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p_fork) {
+    return mem && mem->seq_branch(seq_id_src, seq_id_dst, p_fork);
+}
+
+bool llama_memory_seq_unbranch(llama_memory_t mem, llama_seq_id seq_id) {
+    return mem && mem->seq_unbranch(seq_id);
+}
+
+bool llama_memory_seq_adopt(llama_memory_t mem, llama_seq_id seq_id_dst, llama_seq_id seq_id_branch) {
+    return mem && mem->seq_adopt(seq_id_dst, seq_id_branch);
+}
+
 void llama_memory_seq_cp(
         llama_memory_t mem,
           llama_seq_id seq_id_src,

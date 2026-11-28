@@ -2708,6 +2708,9 @@ struct common_speculative_impl_ngram_suffix : public common_speculative_impl {
     int next_source = 0;
     llama_tokens ctx; // scratch: the tail being looked up
 
+    // Lamplight 0154: the least share of the vote the runner-up needs to start another path (LLAMA_SPEC_TREE_MIN)
+    float tree_min = std::getenv("LLAMA_SPEC_TREE_MIN") ? (float) std::atof(std::getenv("LLAMA_SPEC_TREE_MIN")) : 0.2f;
+
     explicit common_speculative_impl_ngram_suffix(uint32_t n_seq)
         : common_speculative_impl(COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX, n_seq, common_speculative_suffix_params().n_max)
         , store(common_speculative_suffix_params()) {
@@ -2758,7 +2761,12 @@ struct common_speculative_impl_ngram_suffix : public common_speculative_impl {
             const size_t keep = std::min(prompt.size(), (size_t) store.params.max_back);
             ctx.assign(prompt.end() - keep, prompt.end());
             ctx.push_back(dp.id_last);
-            store.draft(ctx.data(), ctx.size(), *dp.result);
+            if (dp.result_alts && dp.n_alts > 0) {
+                // Lamplight 0154: tree guesses
+                store.draft_tree(ctx.data(), ctx.size(), *dp.result, *dp.result_alts, dp.n_alts, tree_min);
+            } else {
+                store.draft(ctx.data(), ctx.size(), *dp.result);
+            }
         }
     }
 
