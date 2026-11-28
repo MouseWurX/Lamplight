@@ -903,7 +903,8 @@ ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const void * first_node_
         const char * v = getenv("GGML_CUDA_GRAPHS_KEEP");
         const int n = v != nullptr ? atoi(v) : 0;
         if (n > 0) {
-            GGML_LOG_WARN("%s: Lamplight 0161: keeping the %d CUDA graphs used last (GGML_CUDA_GRAPHS_KEEP)\n", __func__, n);
+            // straight to stderr: llama-server showed neither a ggml info nor a warning line here on a real 4090
+            fprintf(stderr, "%s: Lamplight 0161: keeping the %d CUDA graphs used last (GGML_CUDA_GRAPHS_KEEP)\n", __func__, n);
         }
         return (size_t) std::max(0, n);
     }();
