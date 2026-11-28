@@ -80,6 +80,8 @@ struct task_params {
     bool include_usage   = false;
     bool cache_prompt    = true; // remember the prompt to avoid reprocessing all prompt
     bool return_tokens   = false;
+    bool expert_trace    = false; // Lamplight: report which experts every layer picked for every token
+    bool expert_trace_heads = false; // Lamplight: with expert_trace, report the busiest attention heads instead
     bool return_progress = false;
 
     int32_t sse_ping_interval = 30; // seconds between SSE comment pings while the stream stays silent, -1 disables
@@ -430,6 +432,8 @@ struct server_task_result_cmpl_final : server_task_result {
     bool post_sampling_probs;
     std::vector<completion_token_output> probs_output;
     std::vector<std::string>  response_fields;
+
+    json expert_trace; // Lamplight: null unless asked for
 
     task_params generation_params;
 

@@ -1386,6 +1386,16 @@ void llama_context::set_n_threads(int32_t n_threads, int32_t n_threads_batch) {
     cparams.n_threads_batch = n_threads_batch;
 }
 
+void llama_context::set_eval_callback(ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data) {
+    synchronize();
+
+    cparams.cb_eval           = cb_eval;
+    cparams.cb_eval_user_data = cb_eval_user_data;
+
+    // a reused graph keeps the scheduler's callback, so set it there too
+    ggml_backend_sched_set_eval_callback(sched.get(), cb_eval, cb_eval_user_data);
+}
+
 void llama_context::set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data) {
     LLAMA_LOG_DEBUG("%s: call\n", __func__);
 
@@ -4670,6 +4680,10 @@ int32_t llama_n_threads(llama_context * ctx) {
 
 int32_t llama_n_threads_batch(llama_context * ctx) {
     return ctx->n_threads_batch();
+}
+
+void llama_set_eval_callback(llama_context * ctx, ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data) {
+    ctx->set_eval_callback(cb_eval, cb_eval_user_data);
 }
 
 void llama_set_abort_callback(llama_context * ctx, bool (*abort_callback)(void * data), void * abort_callback_data) {

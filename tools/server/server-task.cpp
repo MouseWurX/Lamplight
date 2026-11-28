@@ -351,6 +351,9 @@ json server_task_result_cmpl_final::to_json_non_oaicompat() {
     if (!stream && !probs_output.empty()) {
         res["completion_probabilities"] = completion_token_output::probs_vector_to_json(probs_output, post_sampling_probs);
     }
+    if (!expert_trace.is_null()) {
+        res["expert_trace"] = expert_trace;
+    }
     return response_fields.empty() ? res : json_get_nested_values(response_fields, res);
 }
 
@@ -444,6 +447,9 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat() {
     if (verbose) {
         res["__verbose"] = to_json_non_oaicompat();
     }
+    if (!expert_trace.is_null()) {
+        res["expert_trace"] = expert_trace; // Lamplight: the chat endpoint carries the trace too
+    }
     if (stats.is_set()) {
         res["timings"] = stats.to_json();
     }
@@ -505,6 +511,9 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat_stream() {
         });
     }
 
+    if (!expert_trace.is_null() && !deltas.empty()) {
+        deltas.back()["expert_trace"] = expert_trace; // with the last piece of a streamed chat reply
+    }
     if (stats.is_set()) {
         deltas.back()["timings"] = stats.to_json();
     }

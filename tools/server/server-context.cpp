@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <cinttypes>
 #include <deque>
 #include <exception>
@@ -147,6 +148,179 @@ enum slot_state {
 };
 
 struct server_slot; // forward declaration
+
+// Lamplight: the expert trace. While a request asks for it, an eval callback copies what every layer's router
+// picked (the "ffn_moe_topk-<layer>" node) for every token computed. Tokens are computed in the order they were
+// submitted, so the columns of each layer line up with `tags`, one entry per submitted token.
+struct server_expert_trace {
+    std::mutex mutex;
+    bool on  = false;
+    bool bad = false; // a decode failed or a layer was seen in a shape we don't follow: no trace for this run
+    int32_t n_used = 0;
+    std::vector<std::vector<int32_t>> cols; // per layer, n_used ids per token
+    std::vector<int32_t> n_cols;            // per layer, tokens seen
+    struct tag { int32_t id_slot; llama_token token; bool is_prompt; bool output; };
+    std::vector<tag> tags; // per submitted token
+    std::vector<int32_t> buf;
+    // a brain without experts: the same trace over groups of neighbouring neurons. Each layer's hidden neurons
+    // (after the activation) are cut into n_group equal runs, and the N_NEURON_USED busiest runs (mean square)
+    // are reported for every token, busiest first.
+    static constexpr int32_t N_NEURON_GROUP = 256;
+    static constexpr int32_t N_NEURON_USED  = 8;
+    bool neurons = false;
+    // any brain: the same trace over attention heads. The attention output of a layer ("kqv_out-<layer>",
+    // [n_head*head_dim, n_tokens], one run per head) is cut into its heads and the busiest are reported.
+    bool heads = false;
+    int32_t n_head = 0;
+    // with neurons or heads: how hard each layer worked for each token (the mean square of the whole node)
+    std::vector<std::vector<float>> acts;
+    int32_t n_group = 0;
+    int32_t n_ff    = 0;
+    // a pass is one ubatch going through the layers in order, so a lower layer than the last one seen starts the next
+    // (a long prompt is computed in several ubatches within one decode). A later node of a layer in the same pass replaces.
+    std::vector<int64_t> at_pass; // per layer, the pass it was last filled in
+    int64_t pass    = 0;
+    int32_t last_il = -1;
+    std::vector<float> fbuf;
+    std::vector<std::pair<float, int32_t>> rank;
+
+    void clear(int32_t n_layer) {
+        bad = false;
+        n_used = 0;
+        n_group = 0;
+        n_ff = 0;
+        cols.assign(n_layer, {});
+        acts.assign(n_layer, {});
+        n_cols.assign(n_layer, 0);
+        at_pass.assign(n_layer, -1);
+        pass    = 0;
+        last_il = -1;
+        tags.clear();
+    }
+
+    // the hidden neurons of a layer's feed-forward block, after the activation: [n_ff, n_tokens]
+    static int neuron_layer(const char * name) {
+        static const char * const names[] = {
+            "ffn_swiglu_limited-", "ffn_swiglu_oai-", "ffn_swiglu-", "ffn_gate_par-", "ffn_geglu_erf-", "ffn_reglu-",
+            "ffn_gelu_erf-", "ffn_gelu-", "ffn_relu-", "ffn_silu-",
+        };
+        for (const char * p : names) {
+            const size_t n = strlen(p);
+            if (strncmp(name, p, n) == 0 && name[n] >= '0' && name[n] <= '9') {
+                return atoi(name + n);
+            }
+        }
+        return -1;
+    }
+
+    bool eval_neurons(struct ggml_tensor * t, int il) {
+        const int64_t n = t->ne[0], n_tok = t->ne[1];
+        if (n_tok == 0) {
+            return true; // the last layer of a part of a long prompt with no answer wanted: nothing computed
+        }
+        if (il >= (int) cols.size() || t->type != GGML_TYPE_F32 || (t->view_src != nullptr && !(heads && t->view_offs == 0)) || // the heads' node may be a plain reshape
+                n < (heads ? 1 : N_NEURON_USED) || n_tok <= 0 ||
+                t->ne[2] != 1 || t->ne[3] != 1 || (n_ff != 0 && n_ff != n)) {
+            bad = true;
+            return true;
+        }
+        if (heads && (n_head <= 0 || n % n_head != 0)) {
+            bad = true;
+            return true;
+        }
+        n_ff    = (int32_t) n;
+        n_group = heads ? n_head : (int32_t) std::min<int64_t>(N_NEURON_GROUP, n);
+        n_used  = heads ? std::max(1, std::min(N_NEURON_USED, n_head/4)) : N_NEURON_USED;
+        if (il < last_il) {
+            pass++;
+        }
+        last_il = il;
+        auto & out = cols[il];
+        if (at_pass[il] == pass) {
+            // a later node of the same layer in the same pass is nearer the block's real hidden state: it replaces
+            if (n_cols[il] < n_tok) {
+                bad = true;
+                return true;
+            }
+            out.resize(out.size() - n_tok*n_used);
+            acts[il].resize(acts[il].size() - n_tok);
+            n_cols[il] -= (int32_t) n_tok;
+        }
+        at_pass[il] = pass;
+        fbuf.resize(n*n_tok);
+        ggml_backend_tensor_get(t, fbuf.data(), 0, fbuf.size()*sizeof(float));
+        rank.resize(n_group);
+        for (int64_t i = 0; i < n_tok; i++) {
+            const float * v = fbuf.data() + i*n;
+            double all = 0.0;
+            for (int32_t g = 0; g < n_group; g++) {
+                const int64_t b = g*n/n_group, e = (g + 1)*n/n_group;
+                double sum = 0.0;
+                for (int64_t j = b; j < e; j++) {
+                    sum += (double) v[j]*v[j];
+                }
+                all += sum;
+                rank[g] = { (float) (sum/(double) (e - b)), g };
+            }
+            acts[il].push_back((float) (all/(double) n));
+            std::partial_sort(rank.begin(), rank.begin() + n_used, rank.end(), [](const auto & a, const auto & b) {
+                return a.first > b.first || (a.first == b.first && a.second < b.second);
+            });
+            for (int32_t j = 0; j < n_used; j++) {
+                out.push_back(rank[j].second);
+            }
+        }
+        n_cols[il] += (int32_t) n_tok;
+        return true;
+    }
+
+    static bool cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+        auto * tr = (server_expert_trace *) user_data;
+        if (tr->neurons || tr->heads) {
+            static const char kqv[] = "kqv_out-";
+            const int il = tr->heads ? (strncmp(t->name, kqv, sizeof(kqv) - 1) == 0 && t->name[sizeof(kqv) - 1] >= '0' && t->name[sizeof(kqv) - 1] <= '9' ? atoi(t->name + sizeof(kqv) - 1) : -1)
+                                     : neuron_layer(t->name);
+            if (il < 0) {
+                return ask ? false : true;
+            }
+            if (ask) {
+                return tr->on;
+            }
+            std::lock_guard<std::mutex> lock(tr->mutex);
+            return tr->on ? tr->eval_neurons(t, il) : true;
+        }
+        static const char prefix[] = "ffn_moe_topk-";
+        if (strncmp(t->name, prefix, sizeof(prefix) - 1) != 0) {
+            return ask ? false : true;
+        }
+        if (ask) {
+            return tr->on;
+        }
+        std::lock_guard<std::mutex> lock(tr->mutex);
+        if (!tr->on) {
+            return true;
+        }
+        const int il = atoi(t->name + sizeof(prefix) - 1);
+        // the node is a view of the first k rows of the argsort, [k, n_tokens] over [n_expert, n_tokens]
+        const struct ggml_tensor * src = t->view_src ? t->view_src : t;
+        const int64_t k = t->ne[0], n_tok = t->ne[1], stride = src->ne[0];
+        if (il < 0 || il >= (int) tr->cols.size() || t->type != GGML_TYPE_I32 || src->type != GGML_TYPE_I32 ||
+                k <= 0 || stride < k || src->ne[1] != n_tok || t->ne[2] != 1 || t->ne[3] != 1 || t->view_offs != 0 ||
+                (tr->n_used != 0 && tr->n_used != k)) {
+            tr->bad = true;
+            return true;
+        }
+        tr->n_used = (int32_t) k;
+        tr->buf.resize(stride*n_tok);
+        ggml_backend_tensor_get(src, tr->buf.data(), 0, tr->buf.size()*sizeof(int32_t));
+        auto & out = tr->cols[il];
+        for (int64_t i = 0; i < n_tok; i++) {
+            out.insert(out.end(), tr->buf.begin() + i*stride, tr->buf.begin() + i*stride + k);
+        }
+        tr->n_cols[il] += (int32_t) n_tok;
+        return true;
+    }
+};
 
 struct server_batch {
     common_batch view; // the rendered sub-batch [off, off + n_tokens), see render()
@@ -1115,6 +1289,7 @@ private:
     std::unique_ptr<server_prompt_cache> prompt_cache;
 
     std::vector<uint8_t> expert_keep; // empty = all experts on
+    server_expert_trace etrace;
 
     server_metrics metrics;
 
@@ -2103,6 +2278,8 @@ private:
 
         slot.task = std::make_unique<const server_task>(std::move(task));
 
+        expert_trace_begin(slot);
+
         if (slot.task->type == SERVER_TASK_TYPE_TTS) {
             slot.state = SLOT_STATE_PROCESSING_PROMPT;
         } else {
@@ -2430,6 +2607,7 @@ private:
         res->stats           = slot.stats;
         res->prompt          = slot.task->tokens.detokenize(ctx_tgt, true);
         res->response_fields = std::move(slot.task->params.response_fields);
+        res->expert_trace    = expert_trace_end(slot);
 
         res->truncated             = slot.truncated;
         res->n_decoded             = slot.stats.n_gen;
@@ -4784,6 +4962,131 @@ private:
         return true;
     }
 
+    // Lamplight: the expert trace is on while a slot's request asks for it; the callback is cleared as soon as none does
+    bool expert_trace_wanted(const server_slot * skip) {
+        for (auto & s : slots) {
+            if (&s != skip && s.is_processing() && s.task && s.task->params.expert_trace) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void expert_trace_begin(server_slot & slot) {
+        const bool want = slot.task->params.expert_trace;
+        if (!want && !etrace.on) {
+            return;
+        }
+        if (expert_trace_wanted(&slot)) {
+            return; // another request is being traced, the streams go on
+        }
+        llama_set_eval_callback(ctx_tgt, nullptr, nullptr); // waits for pending work
+        {
+            std::lock_guard<std::mutex> lock(etrace.mutex);
+            etrace.on = want;
+            etrace.heads   = want && slot.task->params.expert_trace_heads;
+            etrace.n_head  = llama_model_n_head(model_tgt);
+            etrace.neurons = !etrace.heads && llama_model_n_expert(model_tgt) <= 0;
+            etrace.clear(want ? llama_model_n_layer(model_tgt) : 0);
+        }
+        if (want) {
+            llama_set_eval_callback(ctx_tgt, server_expert_trace::cb_eval, &etrace);
+        }
+    }
+
+    // rows = every token this slot read, in order: {"t": the token's text, "e": [[expert ids] per layer]}.
+    // The first n_prompt rows are the prompt; the rest are the answer's own tokens being read back. The experts
+    // lit while reading a token are the ones that wrote the next one; "last" is the final token written (never read).
+    json expert_trace_end(server_slot & slot) {
+        json out = nullptr;
+        if (!slot.task->params.expert_trace || !etrace.on) {
+            return out;
+        }
+        llama_synchronize(ctx_tgt);
+        {
+            std::lock_guard<std::mutex> lock(etrace.mutex);
+            bool ok = !etrace.bad && etrace.n_used > 0;
+
+            int32_t n_layer_seen = 0;
+            int32_t n_output = 0;
+            for (const auto & tag : etrace.tags) {
+                n_output += tag.output ? 1 : 0;
+            }
+            // a layer saw every token, or (the last layer, which is only computed where an output is wanted)
+            // only the tokens with an output
+            std::vector<uint8_t> outputs_only(etrace.cols.size(), 0);
+            for (size_t il = 0; il < etrace.cols.size(); il++) {
+                if (etrace.n_cols[il] == 0) {
+                    continue; // a layer without a router
+                }
+                n_layer_seen++;
+                if (etrace.n_cols[il] == (int32_t) etrace.tags.size()) {
+                    continue;
+                }
+                outputs_only[il] = 1;
+                ok = ok && etrace.n_cols[il] == n_output;
+            }
+            if (ok && n_layer_seen > 0) {
+                const int32_t k = etrace.n_used;
+                json rows = json::array();
+                int32_t n_prompt = 0;
+                size_t i_output = 0; // index among the tokens with an output
+                for (size_t i = 0; i < etrace.tags.size(); i++) {
+                    const size_t i_out = i_output;
+                    i_output += etrace.tags[i].output ? 1 : 0;
+                    if (etrace.tags[i].id_slot != slot.id) {
+                        continue;
+                    }
+                    n_prompt += etrace.tags[i].is_prompt ? 1 : 0;
+                    json e = json::array();
+                    json a = json::array(); // how hard each layer worked for this token (neurons and heads only)
+                    const bool with_acts = etrace.neurons || etrace.heads;
+                    for (size_t il = 0; il < etrace.cols.size(); il++) {
+                        if (etrace.n_cols[il] == 0 || (outputs_only[il] && !etrace.tags[i].output)) {
+                            e.push_back(json::array());
+                            if (with_acts) {
+                                a.push_back(0.0f);
+                            }
+                            continue;
+                        }
+                        const size_t at = outputs_only[il] ? i_out : i;
+                        const auto b = etrace.cols[il].begin() + at*k;
+                        e.push_back(std::vector<int32_t>(b, b + k));
+                        if (with_acts) {
+                            a.push_back(at < etrace.acts[il].size() ? etrace.acts[il][at] : 0.0f);
+                        }
+                    }
+                    const llama_token tok = etrace.tags[i].token;
+                    rows.push_back(json {
+                        {"t", tok == LLAMA_TOKEN_NULL ? std::string() : common_token_to_piece(ctx_tgt, tok, true)},
+                        {"e", std::move(e)},
+                    });
+                    if (with_acts) {
+                        rows.back()["a"] = std::move(a);
+                    }
+                }
+                const int32_t n_gen = slot.stats.n_gen;
+                out = json {
+                    {"n_layer",       (int32_t) etrace.cols.size()},
+                    {"kind",          etrace.heads ? "heads" : etrace.neurons ? "neurons" : "experts"},
+                    {"n_expert",      etrace.neurons || etrace.heads ? etrace.n_group : llama_model_n_expert(model_tgt)},
+                    {"n_ff",          etrace.n_ff},
+                    {"n_expert_used", k},
+                    {"n_prompt",      n_prompt},
+                    {"rows",          std::move(rows)},
+                    {"last",          n_gen > 0 && slot.sampled != LLAMA_TOKEN_NULL ? common_token_to_piece(ctx_tgt, slot.sampled, true) : std::string()},
+                };
+            }
+        }
+        if (!expert_trace_wanted(&slot)) {
+            llama_set_eval_callback(ctx_tgt, nullptr, nullptr);
+            std::lock_guard<std::mutex> lock(etrace.mutex);
+            etrace.on = false;
+            etrace.clear(0);
+        }
+        return out;
+    }
+
     // returns true = success ; false = retry with smaller batch size
     // throw std::runtime_error on fatal error
     bool decode(int32_t & n_batch, int32_t off) {
@@ -4826,6 +5129,22 @@ private:
                 llama_synchronize(ctx_tgt);
             }
         });
+
+        if (etrace.on) {
+            std::lock_guard<std::mutex> lock(etrace.mutex);
+            if (ret != 0) {
+                etrace.bad = true;
+            } else {
+                for (int i = off; i < off + batch.view.size(); ++i) {
+                    // with more than one request in a batch, llama may compute the tokens in another order
+                    // than they were submitted, so the trace is only given to a request that ran alone
+                    if (batch.tokens[i].id_slot != batch.tokens[off].id_slot) {
+                        etrace.bad = true;
+                    }
+                    etrace.tags.push_back({ batch.tokens[i].id_slot, batch.tokens[i].token, batch.tokens[i].is_prompt, batch.tokens[i].output });
+                }
+            }
+        }
 
         if (ret != 0) {
             {

@@ -36,6 +36,12 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
     add((new field_bool("return_tokens", params.return_tokens))
         ->set_desc("Return the raw generated token ids in the `tokens` field"));
 
+    add((new field_bool("expert_trace", params.expert_trace))
+        ->set_desc("Lamplight: for a mixture-of-experts model, return which experts every layer picked for every token read, in the `expert_trace` field of the final result. Only given to a request that ran alone"));
+
+    add((new field_bool("expert_trace_heads", params.expert_trace_heads))
+        ->set_desc("Lamplight: with `expert_trace`, report the busiest attention heads of every layer (kind `heads`) instead of experts or neuron groups. Works for any model"));
+
     add((new field_bool("return_progress", params.return_progress))
         ->set_desc("Include prompt processing progress events in stream mode"));
 
