@@ -461,6 +461,7 @@ private:
     // Lamplight 0057: long reads' uploads from RAM through a pinned ring, copied by threads (LLAMA_MOE_PINNED_UPLOAD=1)
     std::unique_ptr<llama_pinned_upload> pinned_upload;
     bool pinned_upload_tried = false;
+    bool ram_registered_open = false; // Lamplight 0109
     // Lamplight 0059: on a long read, the layer's other expert weights go up on a second stream while this one computes
     std::unique_ptr<llama_stream_ahead> stream_ahead;
     bool stream_ahead_tried = false;

@@ -700,6 +700,8 @@ llama_context::llama_context(
                         __func__, take/1048576.0, cparams.moe_cache_size/1048576.0);
             }
         }
+        llama_ram_register_open(model, backend_ptrs); // Lamplight 0109 (off unless LLAMA_MOE_REGISTER_RAM=1)
+        ram_registered_open = true;
         if (cparams.moe_cache_size > 0) {
             moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
 
@@ -856,6 +858,9 @@ llama_context::llama_context(
 llama_context::~llama_context() {
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
+    if (ram_registered_open) {
+        llama_ram_register_close(model, backend_ptrs); // Lamplight 0109: after the cards finished
+    }
 
     // when training, ggml_opt allocates extra buffers through the scheduler, so the sizes no longer match the expectation
     if (!model.no_alloc() && !opt_ctx) {
@@ -4351,6 +4356,7 @@ struct llama_pinned_upload {
 
     uint64_t n_bytes = 0, n_pieces = 0, n_waits = 0, n_direct = 0;
     int64_t  t_copy_us = 0, t_wait_us = 0;
+    uint64_t n_registered = 0, n_registered_reported = 0; // Lamplight 0109: bytes that went straight up from registered RAM
 
     ~llama_pinned_upload() {
         if (last) {
@@ -4374,6 +4380,10 @@ struct llama_pinned_upload {
     // the totals so far, printed only when something new went through the ring
     uint64_t n_reported = 0;
     void report() {
+        if (n_registered != n_registered_reported) {
+            n_registered_reported = n_registered;
+            LLAMA_LOG_INFO("%s: %.2f MiB went straight up from RAM registered with the card (0109), past the ring\n", who, n_registered/1048576.0);
+        }
         if (n_pieces == n_reported) {
             return;
         }
@@ -4504,6 +4514,12 @@ struct llama_pinned_upload {
 
     // dst[offset .. offset + size) = src[0 .. size), queued on backend's stream like ggml_backend_tensor_set_async
     void upload(ggml_backend_t backend, ggml_tensor * dst, const uint8_t * src, size_t offset, size_t size) {
+        if (llama_ram_registered(src, size)) {
+            // Lamplight 0109: registered with the card already, so it goes straight up at the link's speed
+            ggml_backend_tensor_set_async(backend, dst, src, offset, size);
+            n_registered += size;
+            return;
+        }
         if (size < ((size_t) 256 << 10)) {
             ggml_backend_tensor_set_async(backend, dst, src, offset, size);   // a small copy isn't worth a slot
             n_direct++;

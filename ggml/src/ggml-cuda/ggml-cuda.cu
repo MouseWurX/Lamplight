@@ -1842,6 +1842,35 @@ static void ggml_backend_cuda_pinned_free(void * ptr) {
     }
 }
 
+// Lamplight 0109: register host memory the brain's map already holds (read-only, for every card), so uploads from it
+// are asynchronous at the link's speed. Not behind GGML_CUDA_REGISTER_HOST (that is upstream's own, unused, switch).
+// 0: registered, 1: the driver had it registered already, -1: refused (the error is cleared).
+static int ggml_backend_cuda_host_register(void * ptr, size_t size) {
+#if CUDART_VERSION >= 11010 || defined(GGML_USE_MUSA) || defined(GGML_USE_HIP)
+    cudaError_t err = cudaHostRegister(ptr, size, cudaHostRegisterPortable | cudaHostRegisterReadOnly);
+    if (err == cudaErrorHostMemoryAlreadyRegistered) {
+        (void) cudaGetLastError();
+        return 1;
+    }
+    if (err != cudaSuccess) {
+        (void) cudaGetLastError();
+        GGML_LOG_WARN("%s: the driver refused to register %.2f MiB: %s\n", __func__, size/1048576.0, cudaGetErrorString(err));
+        return -1;
+    }
+    return 0;
+#else
+    GGML_UNUSED(ptr);
+    GGML_UNUSED(size);
+    return -1;
+#endif
+}
+
+static void ggml_backend_cuda_host_unregister(void * ptr) {
+    if (cudaHostUnregister(ptr) != cudaSuccess) {
+        (void) cudaGetLastError();
+    }
+}
+
 static ggml_backend_buffer_t ggml_backend_cuda_host_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
     void * ptr = ggml_cuda_host_malloc(size);
 
@@ -7171,6 +7200,13 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_pinned_free") == 0) {
         return (void *)ggml_backend_cuda_pinned_free;
+    }
+    // Lamplight 0109: the brain map's experts registered in place
+    if (strcmp(name, "ggml_backend_cuda_host_register") == 0) {
+        return (void *)ggml_backend_cuda_host_register;
+    }
+    if (strcmp(name, "ggml_backend_cuda_host_unregister") == 0) {
+        return (void *)ggml_backend_cuda_host_unregister;
     }
     // Lamplight 0042: mapped pinned memory for the MoE doorbell
     if (strcmp(name, "ggml_backend_cuda_moe_doorbell_alloc") == 0) {
