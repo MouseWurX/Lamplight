@@ -1821,10 +1821,11 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     // Lamplight 0164 (LLAMA_SPEC_NGRAM_RS=1, off unless set): n-gram guessers (ngram-suffix, ngram-mod, ...) on a brain
     // with a running state roll back with recurrent snapshots, as model drafters do, instead of saving a checkpoint
     // before every check and checking the kept tokens a second time after a partial accept
-    if (cparams.n_rs_seq == 0) {
+    {
         const char * e = getenv("LLAMA_SPEC_NGRAM_RS");
         if (e != nullptr && atoi(e) != 0) {
-            cparams.n_rs_seq = (uint32_t) std::max(0, common_speculative_n_max(&params.speculative));
+            // the longest guess of any guesser in use (a suffix guess can be longer than a drafter's)
+            cparams.n_rs_seq = std::max(cparams.n_rs_seq, (uint32_t) std::max(0, common_speculative_n_max(&params.speculative)));
         }
     }
     cparams.n_outputs_max     = std::max(params.n_outputs_max, 0);
