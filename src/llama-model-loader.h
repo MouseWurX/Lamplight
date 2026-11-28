@@ -116,6 +116,7 @@ struct llama_model_loader {
     } lazy;
 
     llama_files files;
+    std::vector<std::string> file_paths; // Lamplight 0030: the path of each file, empty when opened from a FILE*
     llama_ftype ftype;
     llama_fver  fver;
 

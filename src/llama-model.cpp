@@ -1,3 +1,4 @@
+#include "llama-table-window.h" // Lamplight 0030
 #include "llama-model.h"
 
 #include "llama-arch.h"
@@ -1364,6 +1365,12 @@ struct llama_model::impl {
     // model memory mapped files
     llama_mmaps mappings;
 
+    // Lamplight 0030: the lookup tables read through a window of our own (LLAMA_TABLE_DIRECT=1)
+    struct table_windows {
+        std::vector<llama_table_window *> list;
+        ~table_windows() { for (auto * w : list) { llama_table_window_close(w); } }
+    } table_windows;
+
     // objects representing data potentially being locked in memory
     llama_mlocks mlock_bufs;
     llama_mlocks mlock_mmaps;
@@ -2163,6 +2170,26 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     if (use_mmap_buffer) {
         for (auto & mapping : ml.mappings) {
             pimpl->mappings.emplace_back(std::move(mapping));
+        }
+    }
+
+    // Lamplight 0030: read the lazy lookup tables with unbuffered I/O into a window of our own
+    if (const char * td = getenv("LLAMA_TABLE_DIRECT"); td && strcmp(td, "1") == 0) {
+        const char * tm = getenv("LLAMA_TABLE_DIRECT_MIB");
+        const double mib = tm && atof(tm) > 0 ? atof(tm) : 512.0; // a fraction is fine (the tests use a tiny window)
+        if (can_prefetch.empty()) {
+            LLAMA_LOG_INFO("%s: LLAMA_TABLE_DIRECT=1, but this brain has no lookup table read on demand\n", __func__);
+        }
+        for (const ggml_tensor * ct : can_prefetch) {
+            ggml_tensor * t = const_cast<ggml_tensor *>(ct);
+            const auto * w = ml.get_weight(ggml_get_name(t));
+            if (w == nullptr || w->idx >= ml.file_paths.size()) {
+                LLAMA_LOG_WARN("%s: !!! table window NOT USED for %s: its file is not known\n", __func__, ggml_get_name(t));
+                continue;
+            }
+            if (auto * win = llama_table_window_open(t, ml.file_paths[w->idx], w->offs, (size_t) (mib*1048576.0))) {
+                pimpl->table_windows.list.push_back(win);
+            }
         }
     }
 

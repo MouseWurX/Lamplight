@@ -1,4 +1,5 @@
 #include "llama-impl.h"
+#include "llama-table-window.h" // Lamplight 0030
 #include "llama-mmap.h"
 
 #include "ggml-backend.h"
@@ -20,6 +21,15 @@ struct llama_logger_state {
 static llama_logger_state g_logger_state;
 
 void llama_prefetch_rows(const ggml_tensor * tensor, const int32_t * rows, size_t n_rows) {
+    // Lamplight 0030: a table read through our own window is read in here, before the gather
+    if (tensor && n_rows > 0) {
+        if (llama_table_window * w = llama_table_window_of(tensor)) {
+            if (!llama_table_window_ensure(w, rows, n_rows)) {
+                GGML_ABORT("the lookup table %s could not be read (see the error above)", tensor->name);
+            }
+            return;
+        }
+    }
     if (!tensor || !tensor->data || !tensor->buffer || !ggml_backend_buffer_is_host(tensor->buffer) || n_rows == 0) {
         return;
     }
