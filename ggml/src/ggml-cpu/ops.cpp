@@ -8748,6 +8748,21 @@ static inline float ggml_fa_pos_mask_value(const int32_t * kpos, int32_t qpos, i
     return (p0 <= qpos && (n_swa == 0 || qpos - p0 < n_swa)) ? 0.0f : -INFINITY;
 }
 
+// Lamplight 0045: where a row's log-sum-exp goes when the op asks for it (ggml_flash_attn_ext_with_lse), else NULL:
+// the extra slice after the result, row iq1 of head h in stream iq3 at h + n_head*(iq1 + n_batch*iq3)
+static inline float * ggml_fa_lse_row(const ggml_tensor * dst, int64_t h, int64_t iq1, int64_t iq3) {
+    if (!ggml_flash_attn_ext_has_lse(dst)) {
+        return NULL;
+    }
+    const ggml_tensor * q = dst->src[0];
+    float * lse = (float *) ((char *) dst->data + dst->nb[3]*q->ne[3]);
+    return lse + h + q->ne[2]*(iq1 + q->ne[1]*iq3);
+}
+
+static inline float ggml_fa_lse_value(float M, float S) {
+    return S > 0.0f ? M + logf(S) : -INFINITY;
+}
+
 static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
         const ggml_compute_params * params,
         ggml_tensor * dst,
@@ -8967,6 +8982,10 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
             const int i1 = iq1;
             const int i2 = iq2;
             const int i3 = iq3;
+
+            if (float * lse = ggml_fa_lse_row(dst, iq2, iq1, iq3)) {
+                *lse = ggml_fa_lse_value(M, S); // Lamplight 0045
+            }
 
             // permute(0, 2, 1, 3)
             memcpy((char *) dst->data + (i3*ne2*ne1 + i2 + i1*ne1)*nb1, VKQ32, nb1);
@@ -9247,6 +9266,7 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
 
                 if (s > M[tq]) {
                     ms = expf(M[tq] - s);
+                    M[tq] = s; // Lamplight 0045: the log-sum-exp reads M
                     ggml_vec_scale_f32(DV, VKQ32 + tq * DV, ms);
                 } else {
                     vs = expf(s - M[tq]);
@@ -9265,6 +9285,10 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
             const int i1 = iq1 + tq;
             const int i2 = iq2;
             const int i3 = iq3;
+
+            if (float * lse = ggml_fa_lse_row(dst, i2, i1, i3)) {
+                *lse = ggml_fa_lse_value(M[tq], S[tq]); // Lamplight 0045
+            }
 
             // permute(0, 2, 1, 3)
             memcpy((char *) dst->data + (i3*ne2*ne1 + i2 + i1*ne1)*nb1, VKQ32 + tq * DV, nb1);
@@ -9340,6 +9364,9 @@ static void ggml_flash_attn_ext_reduce_partials(
         if (S_final != 0.0f) {
             const float S_inv = 1.0f / S_final;
             ggml_vec_scale_f32(DV, VKQ_final, S_inv);
+        }
+        if (float * lse = ggml_fa_lse_row(dst, q_head, 0, 0)) {
+            *lse = ggml_fa_lse_value(M_final, S_final); // Lamplight 0045
         }
         // iq1=0, iq3=0 for decode
         memcpy((char *) dst->data + (0*ne2*ne1 + q_head + 0*ne1)*nb1, VKQ_final, nb1);

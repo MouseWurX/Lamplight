@@ -1205,6 +1205,30 @@ static __global__ void flash_attn_combine_results(
     dst[tid] = VKQ_numerator / VKQ_denominator;
 }
 
+// Lamplight 0045: each row's log-sum-exp from the blocks' [max, sum] pairs, for ggml_flash_attn_ext_with_lse
+static __global__ void flash_attn_write_lse(
+        const float2 * meta_ptr,
+        float * lse_ptr,
+        const int nrows,
+        const int parallel_blocks) {
+    ggml_cuda_pdl_lc();
+    const int j = blockIdx.x*blockDim.x + threadIdx.x;
+    ggml_cuda_pdl_sync();
+    if (j >= nrows) {
+        return;
+    }
+    const float2 * meta = meta_ptr + int64_t(j)*parallel_blocks;
+    float kqmax = meta[0].x;
+    for (int l = 1; l < parallel_blocks; ++l) {
+        kqmax = fmaxf(kqmax, meta[l].x);
+    }
+    float kqsum = 0.0f;
+    for (int l = 0; l < parallel_blocks; ++l) {
+        kqsum += meta[l].y*expf(meta[l].x - kqmax);
+    }
+    lse_ptr[j] = kqsum > 0.0f ? kqmax + logf(kqsum) : -INFINITY;
+}
+
 template <int DV, int ncols1, int ncols2>
 void launch_fattn(
     ggml_backend_cuda_context & ctx, ggml_tensor * dst, fattn_kernel_t fattn_kernel, const int nwarps, const size_t nbytes_shared,
@@ -1240,6 +1264,10 @@ void launch_fattn(
     GGML_ASSERT(V->nb[0] == ggml_element_size(V));
 
     GGML_ASSERT(!mask || mask->type == GGML_TYPE_F16);
+
+    // Lamplight 0045: the vector kernel also hands back each row's [max, sum], made into the log-sum-exp below
+    const bool want_lse = ggml_flash_attn_ext_has_lse(KQV);
+    GGML_ASSERT(!want_lse || (!stream_k && !use_sparse && !kv_rows));
 
     ggml_cuda_pool & pool = ctx.pool();
     cudaStream_t main_stream = ctx.stream();
@@ -1477,6 +1505,8 @@ void launch_fattn(
         if (parallel_blocks > 1) {
             dst_tmp.alloc(parallel_blocks*ggml_nelements(KQV));
             dst_tmp_meta.alloc(parallel_blocks*ggml_nrows(KQV));
+        } else if (want_lse) {
+            dst_tmp_meta.alloc(ggml_nrows(KQV)); // one block: the kernel writes its [max, sum] when given somewhere to
         }
     }
 
@@ -1571,4 +1601,15 @@ void launch_fattn(
             dst_tmp.ptr, dst_tmp_meta.ptr, (float *) KQV->data, parallel_blocks);
     }
     CUDA_CHECK(cudaGetLastError());
+
+    if (want_lse) {
+        // rows in the order of the result: head fastest, then the query row, then the stream
+        const int nrows = int(Q->ne[1]*Q->ne[2]*Q->ne[3]);
+        float * lse = (float *) ((char *) KQV->data + KQV->nb[3]*Q->ne[3]);
+        const dim3 block_dim_lse(128, 1, 1);
+        const dim3 blocks_num_lse((nrows + 127)/128, 1, 1);
+        const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(blocks_num_lse, block_dim_lse, 0, main_stream);
+        ggml_cuda_kernel_launch(flash_attn_write_lse, launch_params, (const float2 *) dst_tmp_meta.ptr, lse, nrows, parallel_blocks);
+        CUDA_CHECK(cudaGetLastError());
+    }
 }

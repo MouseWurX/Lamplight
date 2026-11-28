@@ -3716,6 +3716,16 @@ static bool ggml_backend_rpc_device_supports_op(ggml_backend_dev_t dev, const st
     if (op->op == GGML_OP_MOE_DOORBELL) {
         return false;
     }
+    // Lamplight 0045: the far side may be a CUDA card, whose flash attention writes the log-sum-exp only in
+    // its vector kernel: 1 or 2 query rows, head size 64, 128 or 256, K/V a multiple of 256 cells long
+    if (ggml_flash_attn_ext_has_lse(op)) {
+        const ggml_tensor * q = op->src[0];
+        const ggml_tensor * k = op->src[1];
+        const ggml_tensor * v = op->src[2];
+        const int64_t d = k->ne[0];
+        return q->ne[1] <= 2 && (d == 64 || d == 128 || d == 256) && v->ne[0] == d && k->ne[1] % 256 == 0 &&
+            op->src[5] == nullptr && (op->src[3] == nullptr || op->src[3]->type == GGML_TYPE_F16);
+    }
     //TODO: call the remote backend and cache the results
     return true;
 }

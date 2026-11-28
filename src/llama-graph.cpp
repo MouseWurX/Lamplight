@@ -895,6 +895,13 @@ static void kv_tiers_set_input(llm_graph_input_attn_kv * inp, const llama_kv_cac
         kv->tiers_cut_main_mask(inp->tier_main_mask, ubatch, mctx->get_n_kv());
     }
     kv_tiers_tell(mctx, inp->tiers_used);
+    // Lamplight 0045: said once each, how writing got each part's share
+    if (inp->tiers_used == 1 && inp->tiers_lse == 1 && kv->tiers_first(5)) {
+        LLAMA_LOG_INFO("%s: Progressive Memory: writing: each part's share comes from its own flash attention (the main cache read once a word)\n", __func__);
+    } else if (inp->tiers_used == 1 && inp->tiers_lse == 2 && kv->tiers_first(6)) {
+        LLAMA_LOG_INFO("%s: Progressive Memory: writing: some parts' shares come from one more pass over their K "
+            "(LLAMA_KV_TIERS_EXPLICIT, or flash attention that can't hand them back on this back end)\n", __func__);
+    }
 }
 
 void llm_graph_input_attn_kv::set_input(const llama_ubatch * ubatch) {
@@ -3576,7 +3583,8 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          ggml_tensor * v_mla,
              int64_t   n_kv_max,
                float   kq_scale,
-                 int   il) const {
+                 int   il,
+         ggml_tensor ** lse) const {
     const bool v_trans = v->nb[1] > v->nb[2];
 
     // split the batch into streams if needed
@@ -3595,6 +3603,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
     const bool use_flash_attn = cparams.flash_attn && kq_b == nullptr;
     GGML_ASSERT(use_flash_attn || kv_rows == nullptr);
+    GGML_ASSERT(use_flash_attn || lse == nullptr);
     GGML_ASSERT((use_flash_attn || kq_mask == nullptr || kq_mask->type != GGML_TYPE_I32) && "Lamplight 0026: a position mask needs flash attention");
     if (use_flash_attn) {
         GGML_ASSERT(kq_b == nullptr && "Flash attention does not support KQ bias yet");
@@ -3612,7 +3621,12 @@ ggml_tensor * llm_graph_context::build_attn_mha(
             v = ggml_cast(ctx0, v, GGML_TYPE_F16);
         }
 
-        if (kv_rows) {
+        if (lse != nullptr) {
+            // Lamplight 0045: the same attention, and each row's log-sum-exp in one more slice
+            GGML_ASSERT(kv_rows == nullptr && v_mla == nullptr);
+            cur = ggml_flash_attn_ext_with_lse(ctx0, q, k, v, kq_mask, kq_scale, hparams.f_max_alibi_bias,
+                                               hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f);
+        } else if (kv_rows) {
             cur = ggml_flash_attn_ext_rows(ctx0, q, k, v, kq_mask, kv_rows, kq_scale, hparams.f_max_alibi_bias,
                                            hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f);
         } else {
@@ -3628,6 +3642,11 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         GGML_ASSERT(n_kv_max >= 0 && n_kv_max <= INT32_MAX);
         ggml_flash_attn_ext_set_n_kv_max(cur, static_cast<int32_t>(n_kv_max));
         ggml_prec_set_acc(cur, GGML_PREC_F32);
+
+        if (lse != nullptr) {
+            *lse = ggml_flash_attn_ext_get_lse(ctx0, cur);
+            cur  = ggml_flash_attn_ext_get_out(ctx0, cur);
+        }
 
         if (v_mla) {
 #if 0
@@ -4037,7 +4056,14 @@ ggml_tensor * llm_graph_context::build_attn(
     if (tiers_can && inp->tiers_mode == 1 && inp->tier_main_mask != nullptr) {
         // one word: attend to the main cache (without the cells a tier holds) and to each ring, each part on its own
         // with a sink far below every score (so a part with nothing to read gives 0, not 0/0), then weight each part
-        // by its share: the softmax of the parts' log-sum-exps, worked out from the same scores
+        // by its share: the softmax of the parts' log-sum-exps.
+        // Lamplight 0045: each part's log-sum-exp comes from its own flash attention, which keeps it anyway, so the
+        // main cache is read once a word as without tiers. A part whose back end can't hand it back (or every part,
+        // with LLAMA_KV_TIERS_EXPLICIT=1, for tests) works it out from its own scores, as 0039 did: one more pass over K.
+        static const bool lse_explicit = [] {
+            const char * e = getenv("LLAMA_KV_TIERS_EXPLICIT");
+            return e != nullptr && atoi(e) != 0;
+        }();
         const uint32_t n_kv = mctx_cur->get_n_kv();
         struct part { ggml_tensor * k, * v, * m; int64_t n; };
         std::vector<part> parts;
@@ -4049,20 +4075,59 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * floor_sink = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, n_head), -1e30f);
         ggml_tensor * lses = nullptr;
         std::vector<ggml_tensor *> outs;
+        // can the back end holding this part's K hand back the log-sum-exp? Asked with a stand-in node in a scratch
+        // context of its own, so nothing is added to the graph
+        auto fa_gives_lse = [&](ggml_tensor * kp, ggml_tensor * vp, ggml_tensor * mp) {
+            if (lse_explicit || n_tokens != 1) {
+                return false;
+            }
+            const ggml_tensor * kc = kp->view_src ? kp->view_src : kp;
+            ggml_backend_t be = kv_split_backend_of(sched, kc);
+            for (int i = 0; be == nullptr && kc->buffer != nullptr && i < ggml_backend_sched_get_n_backends(sched); ++i) {
+                // the processor's buffer type names no device: take the first back end that can use the buffer
+                ggml_backend_t b = ggml_backend_sched_get_backend(sched, i);
+                if (ggml_backend_supports_buft(b, ggml_backend_buffer_get_type(kc->buffer))) {
+                    be = b;
+                }
+            }
+            if (be == nullptr) {
+                return false;
+            }
+            ggml_init_params ip = { 16*ggml_tensor_overhead(), nullptr, true };
+            ggml_context * cx = ggml_init(ip);
+            if (cx == nullptr) {
+                return false;
+            }
+            ggml_tensor * probe = ggml_flash_attn_ext_with_lse(cx, ggml_permute(cx, q, 0, 2, 1, 3), ggml_permute(cx, kp, 0, 2, 1, 3),
+                    ggml_permute(cx, vp, 0, 2, 1, 3), mp, kq_scale, 0.0f, 0.0f);
+            ggml_flash_attn_ext_add_sinks(probe, floor_sink);
+            ggml_prec_set_acc(probe, GGML_PREC_F32);
+            const bool ok = ggml_backend_supports_op(be, probe);
+            ggml_free(cx);
+            return ok;
+        };
         for (const auto & pt : parts) {
-            ggml_tensor * qp = ggml_permute(ctx0, q, 0, 2, 1, 3);       // [d, n_tokens, n_head]
-            ggml_tensor * kt = ggml_permute(ctx0, pt.k, 0, 2, 1, 3);    // [d, n, n_head_kv]
-            ggml_tensor * x  = ggml_mul_mat(ctx0, kt, qp);              // [n, n_tokens, n_head]
-            ggml_prec_set_acc(x, GGML_PREC_F32);
-            x = ggml_scale(ctx0, x, kq_scale);
-            x = ggml_add(ctx0, x, ggml_cast(ctx0, ggml_view_2d(ctx0, pt.m, pt.n, 1, pt.m->nb[1], 0), GGML_TYPE_F32));
-            x = ggml_reshape_2d(ctx0, x, pt.n, x->ne[1]*x->ne[2]);
-            ggml_tensor * c = ggml_clamp(ctx0, ggml_pool_1d(ctx0, x, GGML_OP_POOL_MAX, pt.n, pt.n, 0), -1e30f, 1e30f);
-            ggml_tensor * e = ggml_exp(ctx0, ggml_sub(ctx0, x, c));
-            ggml_tensor * l = ggml_add(ctx0, ggml_log(ctx0, ggml_sum_rows(ctx0, e)), c); // [1, n_head]
-            l = ggml_reshape_2d(ctx0, l, 1, n_head);
+            ggml_tensor * l = nullptr;
+            if (fa_gives_lse(pt.k, pt.v, pt.m)) {
+                outs.push_back(build_attn_mha(q, pt.k, pt.v, nullptr, pt.m, nullptr, floor_sink, nullptr, 0, kq_scale, il, &l));
+                l = ggml_reshape_2d(ctx0, l, 1, n_head);                // [1, n_head]
+                inp->tiers_lse = std::max(inp->tiers_lse, 1);
+            } else {
+                ggml_tensor * qp = ggml_permute(ctx0, q, 0, 2, 1, 3);       // [d, n_tokens, n_head]
+                ggml_tensor * kt = ggml_permute(ctx0, pt.k, 0, 2, 1, 3);    // [d, n, n_head_kv]
+                ggml_tensor * x  = ggml_mul_mat(ctx0, kt, qp);              // [n, n_tokens, n_head]
+                ggml_prec_set_acc(x, GGML_PREC_F32);
+                x = ggml_scale(ctx0, x, kq_scale);
+                x = ggml_add(ctx0, x, ggml_cast(ctx0, ggml_view_2d(ctx0, pt.m, pt.n, 1, pt.m->nb[1], 0), GGML_TYPE_F32));
+                x = ggml_reshape_2d(ctx0, x, pt.n, x->ne[1]*x->ne[2]);
+                ggml_tensor * c = ggml_clamp(ctx0, ggml_pool_1d(ctx0, x, GGML_OP_POOL_MAX, pt.n, pt.n, 0), -1e30f, 1e30f);
+                ggml_tensor * e = ggml_exp(ctx0, ggml_sub(ctx0, x, c));
+                l = ggml_add(ctx0, ggml_log(ctx0, ggml_sum_rows(ctx0, e)), c); // [1, n_head]
+                l = ggml_reshape_2d(ctx0, l, 1, n_head);
+                outs.push_back(build_attn_mha(q, pt.k, pt.v, nullptr, pt.m, nullptr, floor_sink, nullptr, 0, kq_scale, il));
+                inp->tiers_lse = 2;
+            }
             lses = lses == nullptr ? l : ggml_concat(ctx0, lses, l, 0);   // [n_parts, n_head]
-            outs.push_back(build_attn_mha(q, pt.k, pt.v, nullptr, pt.m, nullptr, floor_sink, nullptr, 0, kq_scale, il));
         }
         cb(lses, "tiers_lse", il);
         ggml_tensor * w = ggml_soft_max(ctx0, lses);                      // [n_parts, n_head]

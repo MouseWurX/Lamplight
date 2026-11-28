@@ -5426,7 +5426,8 @@ static struct ggml_tensor * ggml_flash_attn_ext_impl(
         struct ggml_tensor  * kv_rows,
         float                 scale,
         float                 max_bias,
-        float                 logit_softcap) {
+        float                 logit_softcap,
+        bool                  with_lse) {
     GGML_ASSERT(ggml_can_mul_mat(k, q));
     // TODO: check if vT can be multiplied by (k*qT)
 
@@ -5466,11 +5467,16 @@ static struct ggml_tensor * ggml_flash_attn_ext_impl(
     }
 
     // permute(0, 2, 1, 3)
-    int64_t ne[4] = { v->ne[0], q->ne[2], q->ne[1], q->ne[3] };
+    // Lamplight 0045: with_lse adds one slice at the end of dim 3 for each row's log-sum-exp
+    GGML_ASSERT(!with_lse || q->ne[3] < v->ne[0]);
+    int64_t ne[4] = { v->ne[0], q->ne[2], q->ne[1], q->ne[3] + (with_lse ? 1 : 0) };
     struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
 
     float params[] = { scale, max_bias, logit_softcap };
     ggml_set_op_params(result, params, sizeof(params));
+    if (with_lse) {
+        ggml_set_op_params_i32(result, 5, 1);
+    }
 
     result->op     = GGML_OP_FLASH_ATTN_EXT;
     result->src[0] = q;
@@ -5491,7 +5497,7 @@ struct ggml_tensor * ggml_flash_attn_ext(
         float                 scale,
         float                 max_bias,
         float                 logit_softcap) {
-    return ggml_flash_attn_ext_impl(ctx, q, k, v, mask, NULL, scale, max_bias, logit_softcap);
+    return ggml_flash_attn_ext_impl(ctx, q, k, v, mask, NULL, scale, max_bias, logit_softcap, false);
 }
 
 struct ggml_tensor * ggml_flash_attn_ext_rows(
@@ -5504,7 +5510,7 @@ struct ggml_tensor * ggml_flash_attn_ext_rows(
         float                 scale,
         float                 max_bias,
         float                 logit_softcap) {
-    return ggml_flash_attn_ext_impl(ctx, q, k, v, mask, kv_rows, scale, max_bias, logit_softcap);
+    return ggml_flash_attn_ext_impl(ctx, q, k, v, mask, kv_rows, scale, max_bias, logit_softcap, false);
 }
 
 
@@ -5553,6 +5559,40 @@ void ggml_flash_attn_ext_add_sinks(
     GGML_ASSERT(sinks->type == GGML_TYPE_F32);
 
     a->src[4] = sinks;
+}
+
+// Lamplight 0045: flash attention with each row's log-sum-exp in one extra slice of dim 3 (op param 5 says so)
+
+struct ggml_tensor * ggml_flash_attn_ext_with_lse(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * q,
+        struct ggml_tensor  * k,
+        struct ggml_tensor  * v,
+        struct ggml_tensor  * mask,
+        float                 scale,
+        float                 max_bias,
+        float                 logit_softcap) {
+    return ggml_flash_attn_ext_impl(ctx, q, k, v, mask, NULL, scale, max_bias, logit_softcap, true);
+}
+
+bool ggml_flash_attn_ext_has_lse(const struct ggml_tensor * a) {
+    return a->op == GGML_OP_FLASH_ATTN_EXT && ggml_get_op_params_i32(a, 5) != 0;
+}
+
+struct ggml_tensor * ggml_flash_attn_ext_get_out(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a) {
+    GGML_ASSERT(ggml_flash_attn_ext_has_lse(a));
+    return ggml_view_4d(ctx, a, a->ne[0], a->ne[1], a->ne[2], a->ne[3] - 1, a->nb[1], a->nb[2], a->nb[3], 0);
+}
+
+struct ggml_tensor * ggml_flash_attn_ext_get_lse(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a) {
+    GGML_ASSERT(ggml_flash_attn_ext_has_lse(a));
+    const int64_t n_head = a->ne[1];
+    const int64_t n_batch = a->ne[2];
+    return ggml_view_3d(ctx, a, n_head, n_batch, a->ne[3] - 1, n_head*sizeof(float), n_head*n_batch*sizeof(float), a->nb[3]*(a->ne[3] - 1));
 }
 
 // ggml_flash_attn_back

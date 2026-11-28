@@ -2425,7 +2425,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             "KV cache data type for V\n"
             "allowed values: %s\n"
             "(default: %s)\n"
-            "Progressive Memory (Lamplight 0039): env LLAMA_KV_TIERS=type:window,... keeps the newest words again at sharper types",
+            "Progressive Memory (Lamplight 0039): env LLAMA_KV_TIERS=type:window,... keeps the newest words again at sharper types\n"
+            "(Lamplight 0045: env LLAMA_KV_TIERS_EXPLICIT=1 forces the old two-pass way of writing, for tests)",
             get_all_kv_cache_types().c_str(),
             ggml_type_name(params.cache_type_v)
         ),

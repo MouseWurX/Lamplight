@@ -399,6 +399,7 @@ public:
     // 2 a batch: the sharp copies laid over the main cache read as f16, 3 a batch too big: the rings written only
     int tiers_mode = 0;
     int tiers_used = 0;
+    int tiers_lse  = 0; // Lamplight 0045, mode 1: 1 every part's share came from its flash attention, 2 some from their scores
     std::vector<ggml_tensor *> tier_idxs;  // I64 [n_tokens]: each word's ring slot
     std::vector<ggml_tensor *> tier_mask;  // mode 1: F16 [ring, 1]
     ggml_tensor * tier_main_mask = nullptr; // mode 1: F16 [n_kv, 1], the main mask without the cells a tier holds
@@ -1343,7 +1344,8 @@ struct llm_graph_context {
             ggml_tensor * v_mla,   // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
                 int64_t   n_kv_max,
                   float   kq_scale,
-                    int   il) const;
+                    int   il,
+            ggml_tensor ** lse = nullptr) const; // Lamplight 0045: set, flash attention also hands back each row's log-sum-exp [n_head, n_tokens]
 
     llm_graph_input_attn_no_cache * build_attn_inp_no_cache() const;
 

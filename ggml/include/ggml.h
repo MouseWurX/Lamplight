@@ -2299,6 +2299,33 @@ extern "C" {
             struct ggml_tensor * a,
             struct ggml_tensor * sinks);
 
+    // Lamplight 0045: flash attention that also hands back each query row's log-sum-exp: the natural log of
+    // the softmax's sum (sink included), in the units of scale*KQ + mask. The result is ggml_flash_attn_ext's with
+    // one more slice at the end of dim 3: [n_embd_v, n_head, n_batch, ne3 + 1]. Read it through the two views:
+    //   ggml_flash_attn_ext_get_out: [n_embd_v, n_head, n_batch, ne3], the usual result
+    //   ggml_flash_attn_ext_get_lse: [n_head, n_batch, ne3] F32, row (i_batch, i3) of head h at h + n_head*(i_batch + n_batch*i3)
+    // Back ends: CPU, and CUDA for 1 or 2 query rows (its vector kernel). Every other back end refuses it in
+    // supports_op (checked once in ggml_backend_dev_supports_op), so check that before building on it.
+    GGML_API struct ggml_tensor * ggml_flash_attn_ext_with_lse(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * q,
+            struct ggml_tensor  * k,
+            struct ggml_tensor  * v,
+            struct ggml_tensor  * mask,
+            float                 scale,
+            float                 max_bias,
+            float                 logit_softcap);
+
+    GGML_API bool ggml_flash_attn_ext_has_lse(const struct ggml_tensor * a);
+
+    GGML_API struct ggml_tensor * ggml_flash_attn_ext_get_out(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a);
+
+    GGML_API struct ggml_tensor * ggml_flash_attn_ext_get_lse(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a);
+
     // TODO: needs to be adapted to ggml_flash_attn_ext
     GGML_API struct ggml_tensor * ggml_flash_attn_back(
            struct ggml_context * ctx,

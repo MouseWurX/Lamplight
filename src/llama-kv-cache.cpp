@@ -397,10 +397,21 @@ llama_kv_cache::llama_kv_cache(
         const size_t memory_size_k = size_k_bytes();
         const size_t memory_size_v = size_v_bytes();
 
-        LLAMA_LOG_INFO("%s: size = %7.2f MiB (%6u cells, %3d layers, %2u/%u seqs), K (%s): %7.2f MiB, V (%s): %7.2f MiB\n", __func__,
+        // Lamplight 0045: with Progressive Memory (0039) the line also says the rings' room, by type
+        std::string rings;
+        for (size_t t = 0; t < tiers.size(); ++t) {
+            size_t n = 0;
+            for (const auto & l : layers) {
+                n += t < l.k_tier.size() && l.k_tier[t] ? ggml_nbytes(l.k_tier[t]) : 0;
+                n += t < l.v_tier.size() && l.v_tier[t] ? ggml_nbytes(l.v_tier[t]) : 0;
+            }
+            rings += format(", sharp rings (%s): %7.2f MiB", ggml_type_name(tiers[t].type), n / (1024.0f * 1024.0f));
+        }
+
+        LLAMA_LOG_INFO("%s: size = %7.2f MiB (%6u cells, %3d layers, %2u/%u seqs), K (%s): %7.2f MiB, V (%s): %7.2f MiB%s\n", __func__,
                 (float)(memory_size_k + memory_size_v) / (1024.0f * 1024.0f), kv_size, (int) layers.size(), n_seq_max, n_stream,
                 ggml_type_name(type_k), (float)memory_size_k / (1024.0f * 1024.0f),
-                ggml_type_name(type_v), (float)memory_size_v / (1024.0f * 1024.0f));
+                ggml_type_name(type_v), (float)memory_size_v / (1024.0f * 1024.0f), rings.c_str());
     }
 
     // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]

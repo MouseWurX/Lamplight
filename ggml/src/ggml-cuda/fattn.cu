@@ -607,7 +607,7 @@ static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
     }
 }
 
-static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const ggml_tensor * dst) {
+static best_fattn_kernel ggml_cuda_get_best_fattn_kernel_any(const int device, const ggml_tensor * dst) {
 #ifndef FLASH_ATTN_AVAILABLE
     GGML_UNUSED(device); GGML_UNUSED(dst);
     return BEST_FATTN_KERNEL_NONE;
@@ -802,6 +802,21 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
         }
     }
     return BEST_FATTN_KERNEL_TILE;
+}
+
+// Lamplight 0045: only the vector kernel writes the log-sum-exp (ggml_flash_attn_ext_with_lse), so such a request is
+// taken only where it can run: 1 or 2 query rows, a head size it has, K/V a multiple of FATTN_KQ_STRIDE long
+static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const ggml_tensor * dst) {
+    const best_fattn_kernel best = ggml_cuda_get_best_fattn_kernel_any(device, dst);
+    if (best == BEST_FATTN_KERNEL_NONE || !ggml_flash_attn_ext_has_lse(dst)) {
+        return best;
+    }
+    const ggml_tensor * Q = dst->src[0];
+    const ggml_tensor * K = dst->src[1];
+    const ggml_tensor * V = dst->src[2];
+    const bool vec_ok = Q->ne[1] <= 2 && Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && V->ne[0] == K->ne[0] &&
+        K->ne[1] % FATTN_KQ_STRIDE == 0 && dst->src[5] == nullptr;
+    return vec_ok ? BEST_FATTN_KERNEL_VEC : BEST_FATTN_KERNEL_NONE;
 }
 
 size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * dst) {

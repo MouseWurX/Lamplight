@@ -1192,8 +1192,9 @@ class tensor_traits_common : public tensor_traits_base {
         const bool supported_types = (q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16);
         const bool supported_shape = (DK > 0 && DK <= 128 && DV > 0 && DV <= 128);
         const bool supported_vlen  = (__riscv_vlenb() == 128);
+        const bool supported_lse   = !ggml_flash_attn_ext_has_lse(dst); // Lamplight 0045: only the common path writes it
 
-        if (!(supported_prec && supported_types && supported_shape && supported_vlen)) {
+        if (!(supported_prec && supported_types && supported_shape && supported_vlen && supported_lse)) {
             ggml_compute_forward_flash_attn_ext(params, dst);
             return;
         }
