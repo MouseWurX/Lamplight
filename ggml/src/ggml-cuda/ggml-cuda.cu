@@ -895,38 +895,6 @@ ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
 
 #ifdef USE_CUDA_GRAPH
 ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const void * first_node_ptr, int64_t time_now) {
-    // Lamplight 0161 (GGML_CUDA_GRAPHS_KEEP=N, off unless set): keep the N graphs used last, by a count of uses, not a
-    // clock. The time sweep below drops every graph unused for 10 s, so a prompt read that takes over 10 s (a long chat
-    // on a brain with experts in RAM) loses the answer's small graphs (1 word, 1 word + guesses), and each runs once
-    // step by step and is captured again at the start of the answer. Same steps, same words. Idea from Avalon (MIT).
-    static const size_t keep_n = [] {
-        const char * v = getenv("GGML_CUDA_GRAPHS_KEEP");
-        const int n = v != nullptr ? atoi(v) : 0;
-        if (n > 0) {
-            // straight to stderr: llama-server showed neither a ggml info nor a warning line here on a real 4090
-            fprintf(stderr, "%s: Lamplight 0161: keeping the %d CUDA graphs used last (GGML_CUDA_GRAPHS_KEEP)\n", __func__, n);
-        }
-        return (size_t) std::max(0, n);
-    }();
-    if (keep_n > 0) {
-        auto it = cuda_graphs.find(first_node_ptr);
-        if (it == cuda_graphs.end()) {
-            while (cuda_graphs.size() >= keep_n) {
-                auto oldest = cuda_graphs.begin();
-                for (auto jt = cuda_graphs.begin(); jt != cuda_graphs.end(); ++jt) {
-                    if (jt->second->last_used_time < oldest->second->last_used_time) {
-                        oldest = jt;
-                    }
-                }
-                cuda_graphs.erase(oldest);
-            }
-            it = cuda_graphs.emplace(first_node_ptr, std::make_unique<ggml_cuda_graph>()).first;
-        }
-        it->second->last_used_time = ++graph_use_count;
-        GGML_UNUSED(time_now);
-        return it->second.get();
-    }
-
     // Give all cached graphs 10s to be reused after an idle period, without updating each graph.
     if (!cuda_graphs.empty() && time_now - last_graph_use_time >= 10'000'000) {
         next_graph_eviction_time = time_now + 10'000'000;

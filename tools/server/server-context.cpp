@@ -599,10 +599,6 @@ struct server_slot {
     // speculative decoding
     common_speculative * spec;
 
-    // Lamplight 0160 (LLAMA_SERVER_CKPT_EQUAL=1): tokens between the checkpoint before the end of the prompt and the
-    // prompt's last 4, set at the request's first prompt batch; -1: not set yet
-    int32_t n_ckpt_tail = -1;
-
     llama_tokens spec_draft;
 
     // draft candidates per token in spec_draft; only draft-simple and draft-mtp fill it
@@ -5027,7 +5023,6 @@ private:
                         slot.stats.update_prompt_start();
 
                         slot.state = SLOT_STATE_PROCESSING_PROMPT;
-                        slot.n_ckpt_tail = -1; // Lamplight 0160
 
                         SLT_TRC(slot, "new prompt, n_ctx_slot = %d, n_keep = %d, task.n_tokens = %d\n",
                                 slot.n_ctx, slot.task->params.n_keep, slot.task->n_tokens());
@@ -5482,30 +5477,6 @@ private:
 
                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
 
-                    // Lamplight 0160 (LLAMA_SERVER_CKPT_EQUAL=1, off unless set): the checkpoint "one ubatch before the end"
-                    // (llama.cpp#20288: 4 + n_ubatch tokens before it) is a forced break. A prompt a little longer than
-                    // n_ubatch then leaves its first tokens a small ubatch of their own, and with experts in RAM a small
-                    // ubatch copies the experts to the card just as a full one does. The checkpoint goes instead on the
-                    // last boundary of the prompt cut in equal ubatches: still at most one ubatch before the end, and no
-                    // more ubatches than the equal cut has. Same tokens, same checkpoints count. Idea from Avalon (MIT).
-                    if (slot.n_ckpt_tail < 0) {
-                        static const bool ckpt_equal = [] {
-                            const char * v = getenv("LLAMA_SERVER_CKPT_EQUAL");
-                            return v != nullptr && strcmp(v, "1") == 0;
-                        }();
-                        const int32_t g   = std::min(n_batch, n_ubatch);
-                        int32_t       rem = slot.task->n_tokens() - 4 - slot.prompt.n_tokens();
-                        slot.n_ckpt_tail = n_ubatch;
-                        if (ckpt_equal && do_checkpoint && g > 0 && rem > g) {
-                            for (int32_t k = (rem + g - 1) / g; k > 1; k--) {
-                                rem -= (rem + k - 1) / k;
-                            }
-                            slot.n_ckpt_tail = rem;
-                            SLT_INF(slot, "equal checkpoint cut: last prompt ubatch %d tokens (not %d)\n", rem, n_ubatch);
-                        }
-                    }
-                    const int32_t n_ckpt_tail = slot.n_ckpt_tail;
-
                     // add prompt tokens for processing in the current batch
                     while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
                         // get next token to process
@@ -5564,11 +5535,11 @@ private:
 
                         // process the last few tokens of the prompt separately in order to allow for a checkpoint to be created.
                         // create checkpoints that many tokens before the end of the prompt:
-                        //  - 4 + n_ckpt_tail (4 + n_ubatch unless Lamplight 0160 is on, see above)
+                        //  - 4 + n_ubatch
                         //  - 4
                         // ref: https://github.com/ggml-org/llama.cpp/pull/20288
                         if (do_checkpoint) {
-                            const int checkpoint_offsets[] = {4 + n_ckpt_tail, 4};
+                            static const int checkpoint_offsets[] = {4 + n_ubatch, 4};
 
                             bool should_break = false;
                             for (int offset : checkpoint_offsets) {
@@ -5589,8 +5560,7 @@ private:
 
                     const auto n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
 
-                    // Lamplight 0160: n_ckpt_tail is n_ubatch unless the equal cut is on, so the batch before the cut is not "near"
-                    const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + n_ckpt_tail;
+                    const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + n_ubatch;
 
                     const bool is_user_start = spans.is_user_start(n_tokens_start);
                     const bool is_last_user_message = n_tokens_start == last_user_pos;
