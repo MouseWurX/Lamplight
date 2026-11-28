@@ -64,6 +64,9 @@ public:
     // returns the number of experts copied, 0 if expert e is not in the cache
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last);
 
+    // Lamplight 0059: true if copy_experts would find expert e of w on the card now (in the cache or on the shelf)
+    bool holds(const ggml_tensor * w, int64_t e) const;
+
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
 
     // Lamplight: called with every layer's selected experts as the cache reads them (n ids, n_used per token), so

@@ -2396,6 +2396,23 @@ struct llama_moe_cache::impl {
         return it != bindings.end() ? it->second.cached : nullptr;
     }
 
+    bool holds(const ggml_tensor * w, int64_t e) const {
+        const auto it = lent || filling || reading ? bindings.end() : bindings.find(w);
+        if (it == bindings.end()) {
+            return false;
+        }
+        const binding & b = it->second;
+        const group & g = groups[layers[b.il].ig];
+        const int32_t * slots = g.lru.slot_map[b.il];
+        if (slots == nullptr || e < 0 || e >= w->ne[2]) {
+            return false;
+        }
+        if (slots[e] < g.n_slots) {
+            return true;
+        }
+        return tl_on && tl_of.count(g.lru.make_key(b.il, (int32_t) e)) > 0;
+    }
+
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
         la_drain(); // a slot filled ahead may still be going up
         const auto it = lent || filling || reading ? bindings.end() : bindings.find(w);
@@ -4206,6 +4223,10 @@ bool llama_moe_cache::copy(ggml_backend_t backend, const ggml_tensor * src, ggml
 
 int64_t llama_moe_cache::copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
     return pimpl->copy_experts(backend, w, dst, e, last);
+}
+
+bool llama_moe_cache::holds(const ggml_tensor * w, int64_t e) const {
+    return pimpl->holds(w, e);
 }
 
 std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown() const {

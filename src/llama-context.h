@@ -21,6 +21,7 @@ class llama_batch_allocr;
 class llama_moe_cache;
 struct llama_expert_prefetch; // Lamplight 0019
 struct llama_pinned_upload;   // Lamplight 0057
+struct llama_stream_ahead;    // Lamplight 0059
 
 class llama_io_read_i;
 class llama_io_write_i;
@@ -454,6 +455,9 @@ private:
     // Lamplight 0057: long reads' uploads from RAM through a pinned ring, copied by threads (LLAMA_MOE_PINNED_UPLOAD=1)
     std::unique_ptr<llama_pinned_upload> pinned_upload;
     bool pinned_upload_tried = false;
+    // Lamplight 0059: on a long read, the layer's other expert weights go up on a second stream while this one computes
+    std::unique_ptr<llama_stream_ahead> stream_ahead;
+    bool stream_ahead_tried = false;
 
     // graph reallocations during inference where the backend assignments did not change, split by whether the
     // graph size is the same as the previously scheduled one (unexpected) or different
