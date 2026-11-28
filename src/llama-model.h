@@ -949,6 +949,10 @@ struct llama_model {
     // which tensors can be prefetched - driven by TENSOR_READ_LAZY
     std::unordered_set<const ggml_tensor *> can_prefetch;
 
+    // Lamplight 0050 (LLAMA_MOE_DRIVE=1): the file and offset of each expert tensor read through the memory map, so the
+    // MoE cache can read cold experts straight from the drive (unbuffered); empty unless asked for
+    std::unordered_map<std::string, std::pair<std::string, size_t>> expert_file_of;
+
     // statically allocated context for assigning
     struct llama_meta_device_get_split_state_userdata get_split_state_ud;
 

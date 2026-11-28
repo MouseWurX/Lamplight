@@ -2173,6 +2173,15 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
 
+    // Lamplight 0050: where each mapped expert tensor lies in its file, for the MoE cache's drive tier
+    if (const char * dr = getenv("LLAMA_MOE_DRIVE"); dr && atoi(dr) > 0 && ml.use_mmap) {
+        for (const auto & [name, w] : ml.weights_map) {
+            if (name.find("_exps") != std::string::npos && w.idx < ml.file_paths.size()) {
+                expert_file_of[name] = { ml.file_paths[w.idx], w.offs };
+            }
+        }
+    }
+
     // Lamplight 0030: read the lazy lookup tables with unbuffered I/O into a window of our own
     if (const char * td = getenv("LLAMA_TABLE_DIRECT"); td && strcmp(td, "1") == 0) {
         const char * tm = getenv("LLAMA_TABLE_DIRECT_MIB");
