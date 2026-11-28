@@ -136,7 +136,9 @@ void quantize_row_q3_0_ref(const float * GGML_RESTRICT x, block_q3_0 * GGML_REST
         memset(y[i].qh, 0, sizeof(y[i].qh));
 
         for (int j = 0; j < qk; ++j) {
-            const float   v = x[i*qk + j]*id;
+            // the product rounded on its own (volatile), so no compiler fuses it with the + 4.5 into a multiply-add
+            // and every writer (processor, CUDA, Vulkan) picks the same code at a near-tie
+            volatile float v = x[i*qk + j]*id;
             const int32_t c = MAX(0, MIN(7, (int32_t) floorf(v + 4.5f)));
             y[i].qs[j/4] |= (uint8_t) ((c & 3) << (2*(j%4)));
             y[i].qh[j/8] |= (uint8_t) (((c >> 2) & 1) << (j%8));

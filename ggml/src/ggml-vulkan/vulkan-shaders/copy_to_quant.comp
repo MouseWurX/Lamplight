@@ -240,6 +240,32 @@ void quantize(uint dst_idx, uint src_idx)
 
 // Lamplight 0135: the 3-bit chat memory (0038), as quantize_row_q3_0_ref: d = the value of largest size / -4,
 // codes 0..7 for -4..3
+#if defined(DATA_A_Q3_0) || defined(DATA_A_Q2_KV)
+// Lamplight 0135 (canary fix): shared by the 3-bit and 2-bit writers
+// a/b for positive a, b, rounded to nearest like the processor's division: GLSL's own division may be a few ulp off,
+// so the nearest of the quotient and its neighbours is taken by the exact remainder a - q*b (one fused multiply-add)
+float lamp_div_rn(float a, float b)
+{
+    precise float q = a / b;
+    precise float r0 = fma(-q, b, a);
+    precise float y = 1.0 / b;
+    q = fma(r0, y, q);
+    float best = q;
+    precise float best_r = abs(fma(-q, b, a));
+    [[unroll]] for (int k = -2; k <= 2; ++k) {
+        if (k == 0) { continue; }
+        const float c = uintBitsToFloat(uint(int(floatBitsToUint(q)) + k));
+        precise float rc = abs(fma(-c, b, a));
+        if (rc < best_r || (rc == best_r && (floatBitsToUint(c) & 1u) == 0u)) {
+            best = c;
+            best_r = rc;
+        }
+    }
+    return best;
+}
+
+#endif
+
 #if defined(DATA_A_Q3_0)
 void quantize(uint dst_idx, uint src_idx)
 {
@@ -255,7 +281,9 @@ void quantize(uint dst_idx, uint src_idx)
     }
 
     const float d  = vmax / -4;
-    const float id = (d != 0.0) ? 1.0/d : 0.0;
+    // 1/d rounded to nearest like the processor's division (a card's 1.0/d may be an ulp off, which flips a code at a
+    // near-tie: seen on a real RTX 4090 with f16 input)
+    precise float id = d > 0.0 ? lamp_div_rn(1.0, d) : (d < 0.0 ? -lamp_div_rn(1.0, -d) : 0.0);
 
     data_q[dst_idx].d = float16_t(d);
 
@@ -278,28 +306,6 @@ void quantize(uint dst_idx, uint src_idx)
 // with the least squared error kept (the first on a tie); values rounded to the nearest of -1.5, -0.5, 0.5, 1.5 times d.
 // Every product is rounded on its own (precise), like the processor's and CUDA's writers, so all pick the same d.
 #if defined(DATA_A_Q2_KV)
-// a/b for positive a, b, rounded to nearest like the processor's division: GLSL's own division may be a few ulp off,
-// so the nearest of the quotient and its neighbours is taken by the exact remainder a - q*b (one fused multiply-add)
-float q2_kv_div_rn(float a, float b)
-{
-    precise float q = a / b;
-    precise float r0 = fma(-q, b, a);
-    precise float y = 1.0 / b;
-    q = fma(r0, y, q);
-    float best = q;
-    precise float best_r = abs(fma(-q, b, a));
-    [[unroll]] for (int k = -2; k <= 2; ++k) {
-        if (k == 0) { continue; }
-        const float c = uintBitsToFloat(uint(int(floatBitsToUint(q)) + k));
-        precise float rc = abs(fma(-c, b, a));
-        if (rc < best_r || (rc == best_r && (floatBitsToUint(c) & 1u) == 0u)) {
-            best = c;
-            best_r = rc;
-        }
-    }
-    return best;
-}
-
 // x (0 or more) rounded to the nearest f16 value, ties to even, as the processor's GGML_FP32_TO_FP16, done on the bits:
 // a plain float(float16_t(x)) may be folded away by the shader compiler (lavapipe does), and then d isn't d as stored
 float q2_kv_round_f16(float x)
@@ -332,8 +338,8 @@ void quantize(uint dst_idx, uint src_idx)
 
     [[unroll]] for (int s = 0; s < 4; ++s) {
         // d as stored (f16, rounded on the bits)
-        precise float d  = q2_kv_round_f16(q2_kv_div_rn(amax, ks[s]));
-        precise float id = d != 0.0 ? q2_kv_div_rn(1.0, d) : 0.0;
+        precise float d  = q2_kv_round_f16(lamp_div_rn(amax, ks[s]));
+        precise float id = d != 0.0 ? lamp_div_rn(1.0, d) : 0.0;
         precise float hd = 0.5*d;
 
         uint q0 = 0u, q1 = 0u;

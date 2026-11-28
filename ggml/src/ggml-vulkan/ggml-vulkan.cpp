@@ -1947,6 +1947,9 @@ static bool ggml_vk_fa_scalar_uses_mmq(const vk_device& device, ggml_type k_type
 #if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
     return device->integer_dot_product && device->integer_dot_signed && device->subgroup_clustered &&
            !ggml_vk_fa_type_needs_shmem(v_type) &&
+           // Lamplight 0135 (canary fix): the integer-dot shader gave -FLT_MAX for a 3-bit V on a real RTX 4090
+           // (K q8_0, head size 128, one query, f16 sums); the plain scalar shader reads it right
+           v_type != GGML_TYPE_Q3_0 && v_type != GGML_TYPE_Q2_KV &&
            (k_type == GGML_TYPE_Q4_0 || k_type == GGML_TYPE_Q4_1 ||
             k_type == GGML_TYPE_Q5_0 || k_type == GGML_TYPE_Q5_1 ||
             k_type == GGML_TYPE_Q8_0);
