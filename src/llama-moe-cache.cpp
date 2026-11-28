@@ -4575,6 +4575,10 @@ ggml_tensor * llama_moe_cache::get_cpu_map(int32_t il, int64_t n_tokens) const {
     return pimpl->get_cpu_map(il, n_tokens);
 }
 
+bool llama_moe_cache::copies(const ggml_tensor * src) const {
+    return pimpl->layer_of.count(src) > 0;
+}
+
 const void * llama_moe_cache::ram_lookup(const ggml_tensor * w, int32_t e) {
     return pimpl->rc_lookup(w, e);
 }
