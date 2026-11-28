@@ -52,6 +52,13 @@ public:
     void restore();
     bool is_lent() const;
 
+    // Lamplight 0023: like restore(), but the experts go up on a second stream in a thread while the caller goes on
+    // without the cache (no slots, nothing copied from it) until finish_fill(), which waits for the upload and puts the
+    // cache back in use, returning how long it waited (us). restore_behind() returns false if it had to restore() instead.
+    bool    restore_behind();
+    bool    is_filling() const;
+    int64_t finish_fill();
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;

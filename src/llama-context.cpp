@@ -629,6 +629,17 @@ llama_context::llama_context(
                     LLAMA_LOG_WARN("%s: LLAMA_MOE_CACHE_LEND=%s NOT USED: it must be over 32 and under the reading step (-ub %u)\n",
                             __func__, lend, cparams.n_ubatch);
                 }
+                if (cparams.moe_cache_lend_ub > 0) {
+                    if (const char * behind = getenv("LLAMA_MOE_CACHE_LEND_BEHIND"); behind != nullptr && *behind != '\0') {
+                        const long b = strtol(behind, nullptr, 10);
+                        if (b > 0 && b <= 4096) {
+                            cparams.moe_cache_lend_behind = (uint32_t) b;
+                            LLAMA_LOG_INFO("%s: MoE cache refilled behind the writing, in use again from written token %u\n", __func__, cparams.moe_cache_lend_behind);
+                        } else if (b != 0) {
+                            LLAMA_LOG_WARN("%s: LLAMA_MOE_CACHE_LEND_BEHIND=%s NOT USED: it must be 1 to 4096 tokens\n", __func__, behind);
+                        }
+                    }
+                }
             }
         }
 
@@ -2716,6 +2727,22 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         ids_keep_room(n_tokens_all);
     }
 
+    // Lamplight 0023: a refill running behind the writing; at the fixed token count, wait for it and use the cache
+    // again (the graphs made without it are dropped, so the next one gets its slots)
+    if (moe_cache && moe_cache->is_filling()) {
+        const bool big = cparams.moe_cache_lend_ub > 0 && (uint32_t) n_tokens_all > cparams.moe_cache_lend_ub;
+        if (big || cparams.moe_cache_fill_seen >= cparams.moe_cache_lend_behind) {
+            synchronize();
+            moe_cache->finish_fill();
+            gf_res_prev_active = nullptr;
+            for (auto & r : gf_res_prev) {
+                r->reset();
+            }
+        } else {
+            cparams.moe_cache_fill_seen += (uint32_t) n_tokens_all;
+        }
+    }
+
     // Lamplight 0022: lend the MoE cache to a big read, take it back when writing starts (or for a small tail)
     if (cparams.moe_cache_lend_ub > 0 && moe_cache) {
         const bool big   = (uint32_t) n_tokens_all > cparams.moe_cache_lend_ub;
@@ -2734,6 +2761,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             try {
                 if (big) {
                     moe_cache->lend();
+                } else if (cparams.moe_cache_lend_behind > 0 && moe_cache->restore_behind()) {
+                    cparams.moe_cache_fill_seen = (uint32_t) n_tokens_all; // this decode is the first without it
                 } else {
                     moe_cache->restore();
                 }

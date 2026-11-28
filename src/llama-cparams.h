@@ -74,6 +74,10 @@ struct llama_cparams {
     // a bigger reading step (n_ubatch); 0 = off. The working memory is laid out for this many tokens while not lent.
     uint32_t moe_cache_lend_ub = 0;
     bool     moe_cache_lent    = false;
+    // Lamplight 0023 (LLAMA_MOE_CACHE_LEND_BEHIND): the cache goes back behind the writing and is used again from
+    // this many written tokens on (a fixed count, so the words don't depend on how fast the upload was); 0 = wait for it
+    uint32_t moe_cache_lend_behind = 0;
+    uint32_t moe_cache_fill_seen   = 0; // tokens decoded since the refill started
 
     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
     bool embeddings_layer_inp_dev; // write enabled layer inputs to a device buffer instead of host

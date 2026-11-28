@@ -7,11 +7,13 @@
 #include "ggml-cpp.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -395,6 +397,13 @@ struct llama_moe_cache::impl {
     // Lamplight 0022: while lent, the device banks are freed so a bigger prompt-reading step can use their memory;
     // the LRU keeps what each slot held, and restore() uploads those experts again
     bool lent = false;
+
+    // Lamplight 0023: the experts go back on a second stream per device, in a thread, while the first words are
+    // written without the cache; finish_fill() waits for it and puts the cache back in use
+    bool filling = false;
+    std::thread filler;
+    std::atomic<bool> fill_done{false};
+    std::vector<ggml_backend_t> fill_backends; // per device, made on first use
 
     // slot maps in host memory
     ggml_context_ptr ctx_host;
@@ -826,6 +835,12 @@ struct llama_moe_cache::impl {
     }
 
     ~impl() {
+        if (filler.joinable()) {
+            filler.join();
+        }
+        for (ggml_backend_t f : fill_backends) {
+            ggml_backend_free(f);
+        }
         log_stats();
         if (trace != nullptr) {
             fclose(trace);
@@ -833,7 +848,7 @@ struct llama_moe_cache::impl {
     }
 
     ggml_tensor * get_slot_map(int32_t il, int64_t n_tokens, int64_t n_expert_used, bool cpu_part) const {
-        if (lent || il < 0 || il >= (int32_t) layers.size() || layers[il].ig < 0) {
+        if (lent || filling || il < 0 || il >= (int32_t) layers.size() || layers[il].ig < 0) {
             return nullptr;
         }
         const layer & l = layers[il];
@@ -872,7 +887,7 @@ struct llama_moe_cache::impl {
     }
 
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
-        const auto it = lent ? bindings.end() : bindings.find(w);
+        const auto it = lent || filling ? bindings.end() : bindings.find(w);
         if (it == bindings.end()) {
             return 0;
         }
@@ -917,7 +932,7 @@ struct llama_moe_cache::impl {
         group & g = groups[l.ig];
 
         GGML_ASSERT(backend == devices[g.id].backend);
-        GGML_ASSERT(!lent && "a graph read the MoE cache while it was lent");
+        GGML_ASSERT(!lent && !filling && "a graph read the MoE cache while it was lent");
 
         // the get_rows that looks up the slots of the selected experts
         const int n_nodes = ggml_graph_n_nodes(graph);
@@ -1015,6 +1030,7 @@ struct llama_moe_cache::impl {
     }
 
     bool lend() {
+        finish_fill();
         if (lent) {
             return false;
         }
@@ -1031,11 +1047,8 @@ struct llama_moe_cache::impl {
         return true;
     }
 
-    void restore() {
-        if (!lent) {
-            return;
-        }
-        const int64_t t0 = ggml_time_us();
+    // allocate the banks again (empty); the caller uploads what the slots held
+    void alloc_banks() {
         for (device & d : devices) {
             if (!d.ctx) {
                 continue;
@@ -1049,12 +1062,16 @@ struct llama_moe_cache::impl {
             ggml_backend_buffer_set_usage(d.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
             d.buf_size = ggml_backend_buffer_get_size(d.buf.get());
         }
-        lent = false;
-        // the same experts go back in the same slots, so the cache is as it was before the read
+    }
+
+    // the same experts go back in the same slots, so the cache is as it was before the read
+    // backend_of(device index) gives the backend whose stream does the uploads; returns the bytes and experts uploaded
+    template <typename F>
+    std::pair<size_t, size_t> upload_slots(F backend_of) {
         size_t bytes = 0;
         size_t n = 0;
         for (group & g : groups) {
-            ggml_backend_t backend = devices[g.id].backend;
+            ggml_backend_t backend = backend_of(g.id);
             for (int32_t s = 0; s < g.n_slots;) {
                 const int32_t key = g.lru.key_of[s];
                 if (key < 0) {
@@ -1078,13 +1095,75 @@ struct llama_moe_cache::impl {
                 s += c;
             }
         }
-        for (device & d : devices) {
-            if (d.buf) {
-                ggml_backend_synchronize(d.backend);
+        for (size_t id = 0; id < devices.size(); ++id) {
+            if (devices[id].buf) {
+                ggml_backend_synchronize(backend_of((int32_t) id));
             }
         }
+        return { bytes, n };
+    }
+
+    void restore() {
+        if (!lent) {
+            return;
+        }
+        const int64_t t0 = ggml_time_us();
+        alloc_banks();
+        lent = false;
+        const auto [bytes, n] = upload_slots([&](int32_t id) { return devices[id].backend; });
         LLAMA_LOG_INFO("llama_moe_cache: cache back from prompt reading: %zu experts (%.2f MiB) uploaded again in %.1f ms\n",
             n, bytes/1024.0/1024.0, (ggml_time_us() - t0)/1000.0);
+    }
+
+    // Lamplight 0023: allocate the banks now, upload behind the writing; the cache stays out of use until finish_fill()
+    // returns false (and does what restore() does) if a second stream can't be made
+    bool restore_behind() {
+        if (!lent) {
+            return true;
+        }
+        if (fill_backends.empty()) {
+            for (device & d : devices) {
+                ggml_backend_t b = ggml_backend_dev_init(ggml_backend_get_device(d.backend), nullptr);
+                if (b == nullptr) {
+                    for (ggml_backend_t f : fill_backends) {
+                        ggml_backend_free(f);
+                    }
+                    fill_backends.clear();
+                    LLAMA_LOG_WARN("llama_moe_cache: no second stream for the refill, the cache goes back before writing\n");
+                    restore();
+                    return false;
+                }
+                fill_backends.push_back(b);
+            }
+        }
+        const int64_t t0 = ggml_time_us();
+        alloc_banks();
+        lent      = false;
+        filling   = true;
+        fill_done = false;
+        filler = std::thread([this, t0]() {
+            const auto [bytes, n] = upload_slots([&](int32_t id) { return fill_backends[id]; });
+            LLAMA_LOG_INFO("llama_moe_cache: cache back from prompt reading: %zu experts (%.2f MiB) uploaded again behind the writing in %.1f ms\n",
+                n, bytes/1024.0/1024.0, (ggml_time_us() - t0)/1000.0);
+            fill_done = true;
+        });
+        return true;
+    }
+
+    // waits for the refill, if one is running, and puts the cache back in use; returns how long it waited, in us
+    int64_t finish_fill() {
+        if (!filling) {
+            return 0;
+        }
+        const int64_t t0 = ggml_time_us();
+        const bool was_done = fill_done;
+        if (filler.joinable()) {
+            filler.join();
+        }
+        filling = false;
+        const int64_t waited = was_done ? 0 : ggml_time_us() - t0;
+        LLAMA_LOG_INFO("llama_moe_cache: cache in use again (waited %.1f ms for the refill)\n", waited/1000.0);
+        return waited;
     }
 
     void log_stats() const {
@@ -1136,6 +1215,18 @@ void llama_moe_cache::restore() {
 
 bool llama_moe_cache::is_lent() const {
     return pimpl->lent;
+}
+
+bool llama_moe_cache::restore_behind() {
+    return pimpl->restore_behind();
+}
+
+bool llama_moe_cache::is_filling() const {
+    return pimpl->filling;
+}
+
+int64_t llama_moe_cache::finish_fill() {
+    return pimpl->finish_fill();
 }
 
 void llama_moe_cache::set_ids_sink(ids_sink_t sink, void * user_data) {
