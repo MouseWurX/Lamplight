@@ -57,6 +57,17 @@ static __device__ __forceinline__ void dequantize_q3_0(const void * vx, const in
     v.y = (q3_0_code(x + ib, iqs + 1) - 4) * d;
 }
 
+// Lamplight 0046: values iqs and iqs + 1 of a q2_kv block, (2c - 3) times d/2 (as dequantize_row_q2_kv)
+static __device__ __forceinline__ void dequantize_q2_kv(const void * vx, const int64_t ib, const int iqs, float2 & v){
+    const block_q2_kv * x = (const block_q2_kv *) vx;
+
+    const float dh = 0.5f*__half2float(x[ib].d);
+    const int   c  = x[ib].qs[iqs/4] >> (2*(iqs%4)); // iqs is even: both codes sit in this byte
+
+    v.x = (float) (2*((c     ) & 3) - 3) * dh;
+    v.y = (float) (2*((c >> 2) & 3) - 3) * dh;
+}
+
 static __device__ __forceinline__ void dequantize_q4_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
     const block_q4_0 * x = (const block_q4_0 *) vx;
 

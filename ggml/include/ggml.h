@@ -261,7 +261,8 @@ extern "C" {
         GGML_TYPE_Q2_0    = 42,
         GGML_TYPE_F8_E4M3 = 43,
         GGML_TYPE_Q3_0    = 44, // Lamplight 0038: 3.5 bits a value, made for the chat memory (KV cache)
-        GGML_TYPE_COUNT   = 45,
+        GGML_TYPE_Q2_KV   = 45, // Lamplight 0046: 2.5 bits a value, made for the chat memory (upstream's q2_0 is another, a brain-file type)
+        GGML_TYPE_COUNT   = 46,
     };
 
     // [TAG_GGML_PREC]

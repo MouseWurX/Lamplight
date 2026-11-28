@@ -173,6 +173,93 @@ size_t quantize_q3_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, 
     return nrow * row_size;
 }
 
+// Lamplight 0046: a product rounded to float on its own, so no compiler fuses it into a multiply-add: the card's
+// writer (quantize_f32_q2_kv_block) rounds every step the same way, and both must pick the same d and codes
+static float q2_kv_mul(float a, float b) {
+    volatile float r = a*b;
+    return r;
+}
+
+// Lamplight 0046: q2_kv, 2 bits centred on zero, each value rounded to the nearest of -1.5, -0.5, 0.5, 1.5 times d
+// (against d as stored in f16). d is the largest size / k for each k of GGML_Q2_KV_DIVISORS; the one with the least
+// squared error is kept, the first on a tie. 1.5 puts the largest value on the outer level (a block with a real
+// outlier), the others clip it to fit the rest better (a Gaussian-like block).
+void quantize_row_q2_kv_ref(const float * GGML_RESTRICT x, block_q2_kv * GGML_RESTRICT y, int64_t k) {
+    static const int qk = QK2_KV;
+    static const float ks[] = { GGML_Q2_KV_DIVISORS };
+
+    assert(k % qk == 0);
+
+    const int nb = k / qk;
+
+    for (int i = 0; i < nb; i++) {
+        const float * xb = x + i*qk;
+        float amax = 0.0f;
+
+        for (int j = 0; j < qk; j++) {
+            amax = MAX(amax, fabsf(xb[j]));
+        }
+
+        float       best_err = 0.0f;
+        ggml_fp16_t best_dh  = 0;
+        uint8_t     best_qs[QK2_KV/4] = {0};
+
+        for (int s = 0; s < (int) (sizeof(ks)/sizeof(ks[0])); ++s) {
+            const ggml_fp16_t dh = GGML_FP32_TO_FP16(amax / ks[s]);
+            const float       d  = GGML_FP16_TO_FP32(dh);
+            const float       id = d ? 1.0f/d : 0.0f;
+            const float       hd = 0.5f*d;
+
+            uint8_t qs[QK2_KV/4] = {0};
+            float   err = 0.0f;
+            for (int j = 0; j < qk; ++j) {
+                const int32_t c = MAX(0, MIN(3, (int32_t) floorf(q2_kv_mul(xb[j], id) + 2.0f)));
+                qs[j/4] |= (uint8_t) (c << (2*(j%4)));
+                const float e = xb[j] - (float) (2*c - 3)*hd; // the product is exact: no rounding to fuse away
+                err += q2_kv_mul(e, e);
+            }
+            if (s == 0 || err < best_err) {
+                best_err = err;
+                best_dh  = dh;
+                memcpy(best_qs, qs, sizeof(qs));
+            }
+        }
+
+        y[i].d = best_dh;
+        memcpy(y[i].qs, best_qs, sizeof(best_qs));
+    }
+}
+
+// Lamplight 0046: (2c - 3) times d/2, the very numbers CUDA's dequantize_q2_kv gives
+void dequantize_row_q2_kv(const block_q2_kv * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    static const int qk = QK2_KV;
+
+    assert(k % qk == 0);
+
+    const int nb = k / qk;
+
+    for (int i = 0; i < nb; i++) {
+        const float dh = 0.5f*GGML_FP16_TO_FP32(x[i].d);
+
+        for (int j = 0; j < qk; ++j) {
+            const int c = (x[i].qs[j/4] >> (2*(j%4))) & 3;
+            y[i*qk + j] = (float) (2*c - 3)*dh;
+        }
+    }
+}
+
+size_t quantize_q2_kv(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
+    GGML_UNUSED(quant_weights);
+    const size_t row_size = ggml_row_size(GGML_TYPE_Q2_KV, n_per_row);
+    char * qrow = (char *) dst;
+    for (int64_t row = 0; row < nrow; ++row) {
+        quantize_row_q2_kv_ref(src, (block_q2_kv *) qrow, n_per_row);
+        src  += n_per_row;
+        qrow += row_size;
+    }
+    return nrow * row_size;
+}
+
 void quantize_row_q4_0_ref(const float * GGML_RESTRICT x, block_q4_0 * GGML_RESTRICT y, int64_t k) {
     static const int qk = QK4_0;
 
@@ -5594,6 +5681,10 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
         case GGML_TYPE_Q3_0:
             {
                 VALIDATE_ROW_DATA_D_F16_IMPL(block_q3_0, data, nb);
+            } break;
+        case GGML_TYPE_Q2_KV:
+            {
+                VALIDATE_ROW_DATA_D_F16_IMPL(block_q2_kv, data, nb);
             } break;
         case GGML_TYPE_Q4_0:
             {

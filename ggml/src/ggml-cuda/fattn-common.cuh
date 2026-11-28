@@ -279,6 +279,40 @@ static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_q3_0(
     return sum;
 }
 
+// Lamplight 0046: four 2-bit codes a thread, spread into four bytes as q3_0's low parts (0044), doubled and less 3
+// a byte (-3, -1, 1, 3), one dp4a with the q8_1 Q, times d/2
+static __device__ __forceinline__ int q2_kv_unpack4(const int x) {
+    return __vsub4(q3_0_spread_lo(x) << 1, 0x03030303);
+}
+
+template<int D, int nthreads>
+static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_q2_kv(
+    const char * __restrict__ K_c, const void * __restrict__ Q_v, const int * __restrict__ Q_q8, const void * __restrict__ Q_ds_v) {
+
+    const block_q2_kv * K_q2_kv = (const block_q2_kv *) K_c;
+    GGML_UNUSED(Q_v);
+
+    float sum = 0.0f;
+
+#pragma unroll
+    for (int k_KQ_0 = 0; k_KQ_0 < int(D/sizeof(int)); k_KQ_0 += nthreads) {
+        const int k_KQ = k_KQ_0 + (nthreads == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads);
+
+        const int ib = k_KQ / QI8_1;
+        const int i4 = k_KQ % QI8_1; // values 4*i4 to 4*i4 + 3 of the block, all in qs[i4]
+
+        const int v = q2_kv_unpack4(K_q2_kv[ib].qs[i4]);
+        const int u = Q_q8[k_KQ_0/nthreads];
+
+        const int sumi = ggml_cuda_dp4a(v, u, 0);
+
+        const float2 Q_ds = ((const float2 *) Q_ds_v)[k_KQ_0/nthreads];
+        sum += (0.5f*__half2float(K_q2_kv[ib].d)) * (sumi*Q_ds.x);
+    }
+
+    return sum;
+}
+
 template<int D, int nthreads>
 static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_q4_1(
     const char * __restrict__ K_c, const void * __restrict__ Q_v, const int * __restrict__ Q_q8, const void * __restrict__ Q_ds_v) {
@@ -607,6 +641,36 @@ static __device__ __forceinline__ void dequantize_V_q3_0(const void * __restrict
     }
 }
 
+// Lamplight 0046: the ne codes from i0 (a multiple of ne) at once; made in float and rounded to half once, so a half
+// V holds the same numbers as the processor's q2_kv rounded to f16
+template <typename T, int ne>
+static __device__ __forceinline__ void dequantize_V_q2_kv(const void * __restrict__ vx, void * __restrict__ dst, const int64_t i0) {
+    const block_q2_kv * x = (const block_q2_kv *) vx;
+
+    const int64_t ib  = i0 / QK2_KV;
+    const int     iqs = i0 % QK2_KV;
+
+    static_assert(ne == 2 || ne == 4, "bad ne");
+    const int q = q2_kv_unpack4(x[ib].qs[iqs/4] >> (2*(iqs%4)));
+    const int8_t * q8 = (const int8_t *) &q;
+
+    const float dh = 0.5f*__half2float(x[ib].d);
+
+    if constexpr (std::is_same_v<T, half>) {
+#pragma unroll
+        for (int l0 = 0; l0 < ne; l0 += 2) {
+            ((half2 *) dst)[l0/2] = __floats2half2_rn(q8[l0 + 0]*dh, q8[l0 + 1]*dh);
+        }
+    } else if constexpr (std::is_same_v<T, float>) {
+#pragma unroll
+        for (int l = 0; l < ne; ++l) {
+            ((float *) dst)[l] = q8[l]*dh;
+        }
+    } else {
+        static_assert(std::is_same_v<T, void>, "bad type");
+    }
+}
+
 template <typename T, int ne>
 static __device__ __forceinline__ void dequantize_V_q4_1(const void * __restrict__ vx, void * __restrict__ dst, const int64_t i0) {
     const block_q4_1 * x = (const block_q4_1 *) vx;
@@ -792,6 +856,8 @@ constexpr __device__ vec_dot_KQ_t get_vec_dot_KQ() {
         return vec_dot_fattn_vec_KQ_q4_0<D, nthreads>;
     } else if constexpr (type_K == GGML_TYPE_Q3_0) {
         return vec_dot_fattn_vec_KQ_q3_0<D, nthreads>;
+    } else if constexpr (type_K == GGML_TYPE_Q2_KV) {
+        return vec_dot_fattn_vec_KQ_q2_kv<D, nthreads>;
     } else if constexpr (type_K == GGML_TYPE_Q4_1) {
         return vec_dot_fattn_vec_KQ_q4_1<D, nthreads>;
     } else if constexpr (type_K == GGML_TYPE_Q5_0) {
@@ -818,6 +884,8 @@ constexpr __device__ dequantize_V_t get_dequantize_V() {
         return dequantize_V_q4_0<T, ne>;
     } else if constexpr (type_V == GGML_TYPE_Q3_0) {
         return dequantize_V_q3_0<T, ne>;
+    } else if constexpr (type_V == GGML_TYPE_Q2_KV) {
+        return dequantize_V_q2_kv<T, ne>;
     } else if constexpr (type_V == GGML_TYPE_Q4_1) {
         return dequantize_V_q4_1<T, ne>;
     } else if constexpr (type_V == GGML_TYPE_Q5_0) {
