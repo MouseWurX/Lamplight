@@ -405,6 +405,14 @@ struct llama_moe_cache::impl {
     std::atomic<bool> fill_done{false};
     std::vector<ggml_backend_t> fill_backends; // per device, made on first use
 
+    // Lamplight 0024: in the read layout the banks hold whole layers (expert e of a resident layer in slot base + e),
+    // so big batches of those layers read their experts on the card and upload nothing; the hot-expert placement
+    // (key_of and the slot maps) is kept aside and goes back, uploaded again, when writing starts
+    bool reading = false;
+    std::vector<std::vector<int32_t>> saved_key_of;    // per group
+    std::vector<std::vector<int32_t>> saved_slot_map;  // per layer, empty if not cached
+    std::vector<bool> resident;                        // per layer, in the read layout
+
     // slot maps in host memory
     ggml_context_ptr ctx_host;
     ggml_backend_buffer_ptr buf_host;
@@ -852,6 +860,10 @@ struct llama_moe_cache::impl {
             return nullptr;
         }
         const layer & l = layers[il];
+        if (reading) {
+            // only the resident layers, and never with a CPU part (the read layout has no zero slots for it)
+            return n_tokens > 0 && !cpu_part && resident[il] ? l.slot_map : nullptr;
+        }
 
         // large batches use most experts of a layer, so they gain little from the cache and would evict the experts used in generation
         if (n_tokens == 0 || n_tokens > max_batch || std::min(n_tokens*n_expert_used, l.slot_map->ne[1]) > groups[l.ig].n_slots) {
@@ -887,7 +899,7 @@ struct llama_moe_cache::impl {
     }
 
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
-        const auto it = lent || filling ? bindings.end() : bindings.find(w);
+        const auto it = lent || filling || reading ? bindings.end() : bindings.find(w);
         if (it == bindings.end()) {
             return 0;
         }
@@ -958,6 +970,18 @@ struct llama_moe_cache::impl {
         GGML_ASSERT(sel->op == GGML_OP_RESHAPE); // of the [n_expert_used, n_tokens] ids, see build_moe_cache_slots
 
         const int32_t n_used = (int32_t) sel->src[0]->ne[0];
+
+        if (reading) {
+            // the read layout's slot map is fixed: nothing to plan or upload, only the map itself
+            if (ids_sink != nullptr && !has_cpu) {
+                ids.resize(ggml_nelements(sel));
+                ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
+                ggml_backend_synchronize(backend);
+                ids_sink(ids_sink_ud, il, ids.data(), ids.size(), n_used);
+            }
+            ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
+            return true;
+        }
 
         ids.resize(ggml_nelements(sel));
         ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
@@ -1166,6 +1190,86 @@ struct llama_moe_cache::impl {
         return waited;
     }
 
+    // Lamplight 0024: switch the banks to whole layers for a long read; returns the number of resident layers
+    int32_t begin_read_layout() {
+        if (reading || lent || filling) {
+            return 0;
+        }
+        const int64_t t0 = ggml_time_us();
+        for (device & d : devices) {
+            if (d.buf) {
+                ggml_backend_synchronize(d.backend);
+            }
+        }
+        saved_key_of.assign(groups.size(), {});
+        saved_slot_map.assign(layers.size(), {});
+        resident.assign(layers.size(), false);
+        int32_t n_res = 0;
+        size_t bytes = 0;
+        for (size_t ig = 0; ig < groups.size(); ++ig) {
+            group & g = groups[ig];
+            saved_key_of[ig] = g.lru.key_of;
+            const int32_t n_exp = (int32_t) g.ref[0]->ne[2];
+            int32_t base = 0;
+            for (int32_t il : g.layers) {
+                layer & l = layers[il];
+                if (l.slot_map == nullptr) {
+                    continue;
+                }
+                int32_t * map = (int32_t *) l.slot_map->data;
+                saved_slot_map[il].assign(map, map + l.slot_map->ne[1]);
+                if (base + n_exp > g.n_slots) {
+                    continue; // no room: this layer reads the stock way (host experts uploaded per batch)
+                }
+                for (int32_t e = 0; e < n_exp; ++e) {
+                    map[e] = base + e;
+                }
+                for (size_t ip = 0; ip < l.experts.size(); ++ip) {
+                    const ggml_tensor * w = l.experts[ip];
+                    ggml_backend_tensor_set_async(devices[g.id].backend, g.banks[ip], w->data, (size_t) base*w->nb[2], (size_t) n_exp*w->nb[2]);
+                    bytes += (size_t) n_exp*w->nb[2];
+                }
+                resident[il] = true;
+                base += n_exp;
+                n_res++;
+            }
+        }
+        for (device & d : devices) {
+            if (d.buf) {
+                ggml_backend_synchronize(d.backend);
+            }
+        }
+        reading = true;
+        LLAMA_LOG_INFO("llama_moe_cache: read layout: %d whole layers on the card (%.2f MiB) in %.1f ms\n",
+            n_res, bytes/1024.0/1024.0, (ggml_time_us() - t0)/1000.0);
+        return n_res;
+    }
+
+    // back to the hot experts: the saved placement, uploaded again
+    void end_read_layout() {
+        if (!reading) {
+            return;
+        }
+        const int64_t t0 = ggml_time_us();
+        for (device & d : devices) {
+            if (d.buf) {
+                ggml_backend_synchronize(d.backend);
+            }
+        }
+        for (size_t ig = 0; ig < groups.size(); ++ig) {
+            groups[ig].lru.key_of = saved_key_of[ig];
+        }
+        for (size_t il = 0; il < layers.size(); ++il) {
+            if (!saved_slot_map[il].empty()) {
+                std::copy(saved_slot_map[il].begin(), saved_slot_map[il].end(), (int32_t *) layers[il].slot_map->data);
+            }
+        }
+        reading = false;
+        const auto [bytes, n] = upload_slots([&](int32_t id) { return devices[id].backend; });
+        LLAMA_LOG_INFO("llama_moe_cache: hot experts back after the read layout: %zu experts (%.2f MiB) in %.1f ms\n",
+            n, bytes/1024.0/1024.0, (ggml_time_us() - t0)/1000.0);
+    }
+
     void log_stats() const {
         auto log = [](const char * name, const stats & st) {
             const size_t n = st.hits + st.misses;
@@ -1227,6 +1331,18 @@ bool llama_moe_cache::is_filling() const {
 
 int64_t llama_moe_cache::finish_fill() {
     return pimpl->finish_fill();
+}
+
+int32_t llama_moe_cache::begin_read_layout() {
+    return pimpl->begin_read_layout();
+}
+
+void llama_moe_cache::end_read_layout() {
+    pimpl->end_read_layout();
+}
+
+bool llama_moe_cache::is_reading() const {
+    return pimpl->reading;
 }
 
 void llama_moe_cache::set_ids_sink(ids_sink_t sink, void * user_data) {

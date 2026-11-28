@@ -59,6 +59,13 @@ public:
     bool    is_filling() const;
     int64_t finish_fill();
 
+    // Lamplight 0024: the read layout. begin_read_layout() fills the banks with as many whole layers as fit (expert e
+    // in slot base + e) and gives big batches of those layers a fixed slot map, so they read on the card; the other
+    // layers read the stock way. end_read_layout() puts the hot experts back as they were (uploaded again).
+    int32_t begin_read_layout();
+    void    end_read_layout();
+    bool    is_reading() const;
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;

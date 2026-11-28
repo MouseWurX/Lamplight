@@ -619,6 +619,18 @@ llama_context::llama_context(
             // cache, reads in steps of -ub, and the cache comes back (the same experts, uploaded again) when writing starts.
             // Off unless set; -ub must be bigger than it, and -b at least -ub, or nothing is ever lent. It is read in the
             // measuring pass too (no_alloc, used by --fit), so the fit sees the smaller step with the cache, not both at once.
+            // Lamplight 0024: LLAMA_MOE_CACHE_READ_LAYERS=<tokens>: a longer decode reads with the cache holding whole
+            // layers (they read on the card, nothing uploaded for them), back to the hot experts for writing. Off unless
+            // set; not together with LLAMA_MOE_CACHE_LEND (that one frees the cache instead).
+            if (const char * rl = getenv("LLAMA_MOE_CACHE_READ_LAYERS"); rl != nullptr && *rl != '\0' && getenv("LLAMA_MOE_CACHE_LEND") == nullptr) {
+                const long v = strtol(rl, nullptr, 10);
+                if (v > 32) {
+                    cparams.moe_cache_read_ub = (uint32_t) v;
+                    LLAMA_LOG_INFO("%s: MoE cache holds whole layers for reads of more than %u tokens\n", __func__, cparams.moe_cache_read_ub);
+                } else if (v != 0) {
+                    LLAMA_LOG_WARN("%s: LLAMA_MOE_CACHE_READ_LAYERS=%s NOT USED: it must be over 32 tokens\n", __func__, rl);
+                }
+            }
             if (const char * lend = getenv("LLAMA_MOE_CACHE_LEND"); lend != nullptr && *lend != '\0') {
                 const long v = strtol(lend, nullptr, 10);
                 if (v > 32 && (uint32_t) v < cparams.n_ubatch) {
@@ -2725,6 +2737,24 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     if (cparams.keep_expert_ids) {
         ids_keep_ensure();
         ids_keep_room(n_tokens_all);
+    }
+
+    // Lamplight 0024: whole layers in the cache for a long read, the hot experts back for writing
+    if (cparams.moe_cache_read_ub > 0 && moe_cache) {
+        const bool big   = (uint32_t) n_tokens_all > cparams.moe_cache_read_ub;
+        const bool small = n_tokens_all <= 32;
+        if ((big && !moe_cache->is_reading()) || (small && moe_cache->is_reading())) {
+            synchronize();
+            gf_res_prev_active = nullptr;
+            for (auto & r : gf_res_prev) {
+                r->reset();
+            }
+            if (big) {
+                moe_cache->begin_read_layout();
+            } else {
+                moe_cache->end_read_layout();
+            }
+        }
     }
 
     // Lamplight 0023: a refill running behind the writing; at the fixed token count, wait for it and use the cache

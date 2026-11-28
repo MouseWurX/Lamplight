@@ -78,6 +78,9 @@ struct llama_cparams {
     // this many written tokens on (a fixed count, so the words don't depend on how fast the upload was); 0 = wait for it
     uint32_t moe_cache_lend_behind = 0;
     uint32_t moe_cache_fill_seen   = 0; // tokens decoded since the refill started
+    // Lamplight 0024 (LLAMA_MOE_CACHE_READ_LAYERS): a decode of more tokens than this switches the cache to whole
+    // layers for the read, and the first write of 32 tokens or fewer switches it back; 0 = off
+    uint32_t moe_cache_read_ub = 0;
 
     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
     bool embeddings_layer_inp_dev; // write enabled layer inputs to a device buffer instead of host
