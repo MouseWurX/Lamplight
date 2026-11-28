@@ -836,6 +836,11 @@ struct llama_model {
     struct ggml_tensor * output_s    = nullptr;
     struct ggml_tensor * output_in_s = nullptr;
 
+    // BE 0150: banded output head (bits by word). The vocabulary is split into bands, each its own tensor and its own
+    // stock type; output points at band 0, output_band_pos[id] is the row of token id in the bands laid end to end.
+    std::vector<struct ggml_tensor *> output_bands;
+    struct ggml_tensor * output_band_pos = nullptr;
+
     // NextN/MTP model-level projections
     struct ggml_tensor * nextn_proj_pre  = nullptr;
     struct ggml_tensor * nextn_proj_post = nullptr;
