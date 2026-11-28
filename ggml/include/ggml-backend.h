@@ -387,6 +387,9 @@ extern "C" {
     // Set a callback to be called for each resulting node during graph compute
     GGML_API void                 ggml_backend_sched_set_eval_callback(ggml_backend_sched_t sched, ggml_backend_sched_eval_callback callback, void * user_data);
 
+    // Lamplight 0029: which kind of graph comes next, for the split timing (GGML_SCHED_TIMING); no effect when off
+    GGML_API void                 ggml_backend_sched_set_timing_kind(ggml_backend_sched_t sched, int n_tokens);
+
     // Set a callback to be called when the inputs weights of a split are being copied
     GGML_API void                 ggml_backend_sched_set_copy_callback(ggml_backend_sched_t sched, ggml_backend_sched_copy_callback callback, void * user_data);
 
