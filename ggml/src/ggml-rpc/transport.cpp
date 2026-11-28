@@ -1,5 +1,6 @@
 #include "transport.h"
 #include "log.h"
+#include "scut.h"
 
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
@@ -158,9 +159,14 @@ struct socket_t::impl {
 #endif // GGML_RPC_RDMA
     bool     use_rdma;
     sockfd_t fd;
+    // Lamplight 0005: SCUT (scut.h)
+    bool        is_server = false;
+    bool        use_bl = false;
+    scut_ptr bl;
 };
 
 socket_t::impl::~impl() {
+    bl.reset(); // before the TCP line closes
 #ifdef GGML_RPC_RDMA
     rdma.reset();
 #endif // GGML_RPC_RDMA
@@ -547,6 +553,9 @@ bool socket_t::impl::rdma_recv(void * data, size_t size) {
 #endif // GGML_RPC_RDMA
 
 bool socket_t::impl::send_data(const void * data, size_t size) {
+    if (use_bl) {
+        return scut_send(bl.get(), data, size);
+    }
     LOG_DBG3("[%s] transport: %s, size: %s\n", __func__, use_rdma ? "RDMA" : "TCP", rpc_log_format_size(size).c_str());
 #ifdef GGML_RPC_RDMA_APPLE
     if (use_rdma) {
@@ -572,6 +581,9 @@ bool socket_t::impl::send_data(const void * data, size_t size) {
 }
 
 bool socket_t::impl::recv_data(void * data, size_t size) {
+    if (use_bl) {
+        return scut_recv(bl.get(), data, size);
+    }
     LOG_DBG3("[%s] transport: %s, size: %s\n", __func__, use_rdma ? "RDMA" : "TCP", rpc_log_format_size(size).c_str());
 #ifdef GGML_RPC_RDMA_APPLE
     if (use_rdma) {
@@ -628,9 +640,26 @@ void socket_t::impl::get_caps(uint8_t * local_caps) {
     }
 #  endif
 #endif // GGML_RPC_RDMA
+    // SCUT only where nothing else took the caps (no RDMA here)
+    bool taken = false;
+    for (size_t i = 0; i < RPC_CONN_CAPS_SIZE; i++) {
+        taken |= local_caps[i] != 0;
+    }
+    if (!taken && scut_enabled()) {
+        bl = scut_prepare(fd, is_server, local_caps, RPC_CONN_CAPS_SIZE);
+    }
 }
 
 void socket_t::impl::update_caps(const uint8_t * remote_caps) {
+    if (bl) {
+        if (scut_offered(remote_caps, RPC_CONN_CAPS_SIZE)) {
+            use_bl = scut_activate(bl.get(), remote_caps, RPC_CONN_CAPS_SIZE);
+        }
+        if (!use_bl) {
+            bl.reset();
+        }
+        return;
+    }
 #ifdef GGML_RPC_RDMA
     // a peer that has no RDMA advertises all-zero caps and takes no further part
     // in the negotiation, so drop to TCP without reporting a failure
@@ -664,6 +693,9 @@ void socket_t::impl::update_caps(const uint8_t * remote_caps) {
 }
 
 bool socket_t::impl::flush() {
+    if (use_bl) {
+        return scut_flush(bl.get());
+    }
 #ifdef GGML_RPC_RDMA_APPLE
     if (use_rdma) {
         return rdma->flush();
@@ -699,7 +731,7 @@ void socket_t::update_caps(const uint8_t * remote_caps) {
 }
 
 const char * socket_t::transport_name() const {
-    return pimpl->use_rdma ? "RDMA" : "TCP";
+    return pimpl->use_bl ? "SCUT" : pimpl->use_rdma ? "RDMA" : "TCP";
 }
 
 static bool is_valid_fd(sockfd_t sockfd) {
@@ -733,7 +765,9 @@ socket_ptr socket_t::accept() {
         return nullptr;
     }
     LOG_DBG("[%s] accepted client connection\n", __func__);
-    return socket_ptr(new socket_t(std::make_unique<impl>(client_socket_fd)));
+    auto im = std::make_unique<impl>(client_socket_fd);
+    im->is_server = true;
+    return socket_ptr(new socket_t(std::move(im)));
 }
 
 socket_ptr socket_t::create_server(const char * host, int port) {

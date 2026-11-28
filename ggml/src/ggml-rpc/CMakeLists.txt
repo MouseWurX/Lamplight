@@ -4,10 +4,11 @@ ggml_add_backend_library(ggml-rpc
                          ggml-rpc.cpp
                          log.cpp
                          transport.cpp
+                         scut.cpp
                         )
 
 if (WIN32)
-    target_link_libraries(ggml-rpc PRIVATE ws2_32)
+    target_link_libraries(ggml-rpc PRIVATE ws2_32 winmm)
 endif()
 
 # RDMA auto-detection: Linux RoCE/IB via libibverbs, Apple RDMA-over-Thunderbolt via librdma
