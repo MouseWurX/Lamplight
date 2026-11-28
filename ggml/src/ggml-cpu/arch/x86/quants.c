@@ -4170,3 +4170,265 @@ void ggml_vec_dot_iq4_xs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const v
     ggml_vec_dot_iq4_xs_q8_K_generic(n, s, bs, vx, bx, vy, by, nrc);
 #endif
 }
+
+// Lamplight 0055: the iq types against q8_0 input (blocks of 32, as a CUDA card's q8_1) for the expert cache's
+// processor part (0040). Whole-number sums per block of 32 (per 16 where the type's scales are per 16), then one float
+// step with the weight scale and the input block's scale. a: the q8_0 row, da: its block scales as floats.
+#if defined(__AVX2__)
+static inline __m256i be_iq_dot(__m256i w, __m256i a) { // w unsigned 0..255, a signed
+#if defined(__AVXVNNI__) || (defined(__AVX512VNNI__) && defined(__AVX512VL__))
+    return _mm256_dpbusd_epi32(_mm256_setzero_si256(), w, a);
+#else
+    return _mm256_madd_epi16(_mm256_maddubs_epi16(w, a), _mm256_set1_epi16(1));
+#endif
+}
+static inline __m256i be_iq_sum(__m256i a) { return be_iq_dot(_mm256_set1_epi8(1), a); }
+static inline __m256i be_iq_hsum8(const __m256i * v) {
+    const __m256i t0 = _mm256_hadd_epi32(v[0], v[1]), t1 = _mm256_hadd_epi32(v[2], v[3]);
+    const __m256i t2 = _mm256_hadd_epi32(v[4], v[5]), t3 = _mm256_hadd_epi32(v[6], v[7]);
+    const __m256i u0 = _mm256_hadd_epi32(t0, t1), u1 = _mm256_hadd_epi32(t2, t3);
+    return _mm256_add_epi32(_mm256_permute2x128_si256(u0, u1, 0x20), _mm256_permute2x128_si256(u0, u1, 0x31));
+}
+// per-16 scales: s[16] floats, s[2k] for block k's first 16 values, s[2k+1] for its second 16
+static inline __m256 be_iq_acc16(__m256 acc, const __m256i * v, const float * s, const float * da) {
+    const __m256i t0 = _mm256_hadd_epi32(v[0], v[1]), t1 = _mm256_hadd_epi32(v[2], v[3]);
+    const __m256i t2 = _mm256_hadd_epi32(v[4], v[5]), t3 = _mm256_hadd_epi32(v[6], v[7]);
+    const __m256i u0 = _mm256_hadd_epi32(t0, t1), u1 = _mm256_hadd_epi32(t2, t3); // [b0..b3 first 16 | b0..b3 second 16]
+    const __m256 s0 = _mm256_setr_ps(s[0], s[2], s[4], s[6], s[1], s[3], s[5], s[7]);
+    const __m256 s1 = _mm256_setr_ps(s[8], s[10], s[12], s[14], s[9], s[11], s[13], s[15]);
+    acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(u0), _mm256_mul_ps(s0, _mm256_broadcast_ps((const __m128 *) da)), acc);
+    return _mm256_fmadd_ps(_mm256_cvtepi32_ps(u1), _mm256_mul_ps(s1, _mm256_broadcast_ps((const __m128 *) (da + 4))), acc);
+}
+static inline float be_iq_hsumf(__m256 acc) {
+    __m128 h = _mm_add_ps(_mm256_castps256_ps128(acc), _mm256_extractf128_ps(acc, 1));
+    h = _mm_add_ps(h, _mm_movehl_ps(h, h));
+    h = _mm_add_ss(h, _mm_movehdup_ps(h));
+    return _mm_cvtss_f32(h);
+}
+// four bytes of sign bits (bit j of byte l: value 8l+j is negative) to 32 bytes of +1/-1
+static inline __m256i be_iq_signs(uint32_t s4) {
+    const __m256i shuf = _mm256_setr_epi8(0,0,0,0,0,0,0,0, 1,1,1,1,1,1,1,1, 2,2,2,2,2,2,2,2, 3,3,3,3,3,3,3,3);
+    const __m256i bits = _mm256_set1_epi64x((long long) 0x8040201008040201ULL);
+    const __m256i b = _mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32((int) s4), shuf), bits);
+    return _mm256_or_si256(_mm256_cmpeq_epi8(b, bits), _mm256_set1_epi8(1));
+}
+// eight floats written one by one, read as a vector without a store-to-load stall
+static inline __m256 be_iq_f8(const float * f) { return _mm256_setr_ps(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]); }
+static inline __m256i be_iq_a(const block_q8_0 * a) { return _mm256_loadu_si256((const __m256i *) a->qs); }
+
+// four blocks' sums reduced as they come (few vectors live at once; keeping all eight spilled to the stack, ~12%)
+static inline __m256i be_red4(__m256i a0, __m256i a1, __m256i a2, __m256i a3) {
+    return _mm256_hadd_epi32(_mm256_hadd_epi32(a0, a1), _mm256_hadd_epi32(a2, a3)); // [a0..a3 low halves | a0..a3 high halves]
+}
+static inline __m256i be_red_fin(__m256i u0, __m256i u1) { // lane k: block k's whole sum
+    return _mm256_add_epi32(_mm256_permute2x128_si256(u0, u1, 0x20), _mm256_permute2x128_si256(u0, u1, 0x31));
+}
+static float be_iq2_xxs(const block_iq2_xxs * x, const block_q8_0 * a, const float * da, int64_t nbk) {
+    const uint64_t * signs64 = (const uint64_t *) keven_signs_q2xs;
+    __m256 acc = _mm256_setzero_ps();
+    for (int64_t i = 0; i < nbk; ++i) {
+        const float d = 0.125f * GGML_CPU_FP16_TO_FP32(x[i].d);
+        __m256i v[8]; float sc[8];
+        for (int k = 0; k < 8; ++k) {
+            uint32_t aux32[2]; memcpy(aux32, x[i].qs + 4*k, 8);
+            const uint8_t * aux8 = (const uint8_t *) aux32;
+            const __m256i w = _mm256_set_epi64x(iq2xxs_grid[aux8[3]], iq2xxs_grid[aux8[2]], iq2xxs_grid[aux8[1]], iq2xxs_grid[aux8[0]]);
+            const __m256i s = _mm256_set_epi64x(signs64[(aux32[1] >> 21) & 127], signs64[(aux32[1] >> 14) & 127],
+                                                signs64[(aux32[1] >>  7) & 127], signs64[(aux32[1] >>  0) & 127]);
+            v[k] = be_iq_dot(w, _mm256_sign_epi8(be_iq_a(a + i*8 + k), s));
+            sc[k] = d * (float) (2*(aux32[1] >> 28) + 1);
+        }
+        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(be_iq_hsum8(v)), _mm256_mul_ps(be_iq_f8(sc), _mm256_loadu_ps(da + i*8)), acc);
+    }
+    return be_iq_hsumf(acc);
+}
+static float be_iq2_xs(const block_iq2_xs * x, const block_q8_0 * a, const float * da, int64_t nbk) {
+    const uint64_t * signs64 = (const uint64_t *) keven_signs_q2xs;
+    __m256 acc = _mm256_setzero_ps();
+    for (int64_t i = 0; i < nbk; ++i) {
+        const float d = 0.125f * GGML_CPU_FP16_TO_FP32(x[i].d);
+        __m256i v[8]; float sc[16];
+        for (int k = 0; k < 8; ++k) {
+            const uint16_t * q = x[i].qs + 4*k;
+            const __m256i w = _mm256_set_epi64x(iq2xs_grid[q[3] & 511], iq2xs_grid[q[2] & 511], iq2xs_grid[q[1] & 511], iq2xs_grid[q[0] & 511]);
+            const __m256i s = _mm256_set_epi64x(signs64[q[3] >> 9], signs64[q[2] >> 9], signs64[q[1] >> 9], signs64[q[0] >> 9]);
+            v[k] = be_iq_dot(w, _mm256_sign_epi8(be_iq_a(a + i*8 + k), s));
+            sc[2*k]     = d * (float) (2*(x[i].scales[k] & 0xf) + 1);
+            sc[2*k + 1] = d * (float) (2*(x[i].scales[k] >>  4) + 1);
+        }
+        acc = be_iq_acc16(acc, v, sc, da + i*8);
+    }
+    return be_iq_hsumf(acc);
+}
+static inline __m256i be_iq2_s_blk(const block_iq2_s * x, int k, const int8_t * a) {
+    const uint8_t * q = x->qs + 4*k; const uint32_t h = x->qh[k];
+    const __m256i w = _mm256_set_epi64x(iq2s_grid[q[3] | ((h << 2) & 0x300)], iq2s_grid[q[2] | ((h << 4) & 0x300)],
+                                        iq2s_grid[q[1] | ((h << 6) & 0x300)], iq2s_grid[q[0] | ((h << 8) & 0x300)]);
+    uint32_t s4; memcpy(&s4, x->qs + QK_K/8 + 4*k, 4);
+    return be_iq_dot(w, _mm256_sign_epi8(_mm256_loadu_si256((const __m256i *) a), be_iq_signs(s4)));
+}
+static float be_iq2_s(const block_iq2_s * x, const block_q8_0 * a, const float * da, int64_t nbk) {
+    __m256 acc = _mm256_setzero_ps();
+    for (int64_t i = 0; i < nbk; ++i) {
+        const block_q8_0 * ab = a + i*8; const block_iq2_s * xi = x + i;
+        const __m256i u0 = be_red4(be_iq2_s_blk(xi, 0, ab[0].qs), be_iq2_s_blk(xi, 1, ab[1].qs), be_iq2_s_blk(xi, 2, ab[2].qs), be_iq2_s_blk(xi, 3, ab[3].qs));
+        const __m256i u1 = be_red4(be_iq2_s_blk(xi, 4, ab[4].qs), be_iq2_s_blk(xi, 5, ab[5].qs), be_iq2_s_blk(xi, 6, ab[6].qs), be_iq2_s_blk(xi, 7, ab[7].qs));
+        // per-16 scales: u0 lanes = blocks 0-3 first 16 | second 16, u1 the same for blocks 4-7; nibbles 2*(lo|hi)+1
+        const __m128i sb = _mm_loadl_epi64((const __m128i *) x[i].scales);
+        const __m128i lo = _mm_and_si128(sb, _mm_set1_epi8(0xF)), hi = _mm_and_si128(_mm_srli_epi16(sb, 4), _mm_set1_epi8(0xF));
+        const __m256 s0 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_unpacklo_epi32(lo, hi)));               // [lo0..3 | hi0..3]
+        const __m256 s1 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_unpacklo_epi32(_mm_srli_si128(lo, 4), _mm_srli_si128(hi, 4))));
+        const __m256 two = _mm256_set1_ps(2.0f), one = _mm256_set1_ps(1.0f);
+        const __m256 d = _mm256_set1_ps(0.125f * GGML_CPU_FP16_TO_FP32(x[i].d));
+        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(u0), _mm256_mul_ps(_mm256_mul_ps(d, _mm256_fmadd_ps(s0, two, one)), _mm256_broadcast_ps((const __m128 *) (da + i*8))), acc);
+        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(u1), _mm256_mul_ps(_mm256_mul_ps(d, _mm256_fmadd_ps(s1, two, one)), _mm256_broadcast_ps((const __m128 *) (da + i*8 + 4))), acc);
+    }
+    return be_iq_hsumf(acc);
+}
+static inline __m256i be_iq3_xxs_blk(const uint8_t * q, const uint8_t * ss4, const int8_t * a) {
+    const uint64_t * signs64 = (const uint64_t *) keven_signs_q2xs;
+    uint32_t aux; memcpy(&aux, ss4, 4);
+    const __m256i w = _mm256_set_epi32(iq3xxs_grid[q[7]], iq3xxs_grid[q[6]], iq3xxs_grid[q[5]], iq3xxs_grid[q[4]],
+                                       iq3xxs_grid[q[3]], iq3xxs_grid[q[2]], iq3xxs_grid[q[1]], iq3xxs_grid[q[0]]);
+    const __m256i s = _mm256_set_epi64x(signs64[(aux >> 21) & 127], signs64[(aux >> 14) & 127],
+                                        signs64[(aux >>  7) & 127], signs64[(aux >>  0) & 127]);
+    return _mm256_madd_epi16(_mm256_maddubs_epi16(w, _mm256_sign_epi8(_mm256_loadu_si256((const __m256i *) a), s)),
+                             _mm256_set1_epi16((short) (2*(aux >> 28) + 1)));
+}
+static float be_iq3_xxs(const block_iq3_xxs * x, const block_q8_0 * a, const float * da, int64_t nbk) {
+    __m256 acc = _mm256_setzero_ps();
+    for (int64_t i = 0; i < nbk; ++i) {
+        const float d = 0.25f * GGML_CPU_FP16_TO_FP32(x[i].d);
+        const uint8_t * qs = x[i].qs; const uint8_t * ss = x[i].qs + QK_K/4;
+        const block_q8_0 * ab = a + i*8;
+        // reduced as it goes, so only a few vectors are live at once
+        const __m256i t0 = _mm256_hadd_epi32(be_iq3_xxs_blk(qs +  0, ss +  0, ab[0].qs), be_iq3_xxs_blk(qs +  8, ss +  4, ab[1].qs));
+        const __m256i t1 = _mm256_hadd_epi32(be_iq3_xxs_blk(qs + 16, ss +  8, ab[2].qs), be_iq3_xxs_blk(qs + 24, ss + 12, ab[3].qs));
+        const __m256i u0 = _mm256_hadd_epi32(t0, t1);
+        const __m256i t2 = _mm256_hadd_epi32(be_iq3_xxs_blk(qs + 32, ss + 16, ab[4].qs), be_iq3_xxs_blk(qs + 40, ss + 20, ab[5].qs));
+        const __m256i t3 = _mm256_hadd_epi32(be_iq3_xxs_blk(qs + 48, ss + 24, ab[6].qs), be_iq3_xxs_blk(qs + 56, ss + 28, ab[7].qs));
+        const __m256i u1 = _mm256_hadd_epi32(t2, t3);
+        const __m256i sum = _mm256_add_epi32(_mm256_permute2x128_si256(u0, u1, 0x20), _mm256_permute2x128_si256(u0, u1, 0x31));
+        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(sum), _mm256_mul_ps(_mm256_set1_ps(d), _mm256_loadu_ps(da + i*8)), acc);
+    }
+    return be_iq_hsumf(acc);
+}
+static inline __m256i be_iq3_s_blk(const block_iq3_s * x, int k, const int8_t * a) {
+    const uint8_t * q = x->qs + 8*k; const uint32_t h = x->qh[k];
+    const __m256i w = _mm256_set_epi32(
+        iq3s_grid[q[7] | ((h << 1) & 256)], iq3s_grid[q[6] | ((h << 2) & 256)], iq3s_grid[q[5] | ((h << 3) & 256)], iq3s_grid[q[4] | ((h << 4) & 256)],
+        iq3s_grid[q[3] | ((h << 5) & 256)], iq3s_grid[q[2] | ((h << 6) & 256)], iq3s_grid[q[1] | ((h << 7) & 256)], iq3s_grid[q[0] | ((h << 8) & 256)]);
+    uint32_t s4; memcpy(&s4, x->signs + 4*k, 4);
+    return _mm256_madd_epi16(_mm256_maddubs_epi16(w, _mm256_sign_epi8(_mm256_loadu_si256((const __m256i *) a), be_iq_signs(s4))),
+                             _mm256_set1_epi16((short) (1 + 2*((x->scales[k/2] >> 4*(k%2)) & 0xf))));
+}
+static float be_iq3_s(const block_iq3_s * x, const block_q8_0 * a, const float * da, int64_t nbk) {
+    __m256 acc = _mm256_setzero_ps();
+    for (int64_t i = 0; i < nbk; ++i) {
+        const block_q8_0 * ab = a + i*8; const block_iq3_s * xi = x + i;
+        const __m256i u0 = be_red4(be_iq3_s_blk(xi, 0, ab[0].qs), be_iq3_s_blk(xi, 1, ab[1].qs), be_iq3_s_blk(xi, 2, ab[2].qs), be_iq3_s_blk(xi, 3, ab[3].qs));
+        const __m256i u1 = be_red4(be_iq3_s_blk(xi, 4, ab[4].qs), be_iq3_s_blk(xi, 5, ab[5].qs), be_iq3_s_blk(xi, 6, ab[6].qs), be_iq3_s_blk(xi, 7, ab[7].qs));
+        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(be_red_fin(u0, u1)), _mm256_mul_ps(_mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x[i].d)), _mm256_loadu_ps(da + i*8)), acc);
+    }
+    return be_iq_hsumf(acc);
+}
+// iq1_s: value = dl*(g + delta), g in -1..1, delta = +-1/8, so value = dl/8 * (8g +- 1): one whole-number dot
+static inline __m256i be_iq1_w(__m256i g, __m256i ds) {
+    const __m256i g2 = _mm256_add_epi8(g, g), g4 = _mm256_add_epi8(g2, g2);
+    return _mm256_add_epi8(_mm256_add_epi8(g4, g4), ds);
+}
+static float be_iq1_s(const block_iq1_s * x, const block_q8_0 * a, const float * da, int64_t nbk) {
+    __m256 acc = _mm256_setzero_ps();
+    for (int64_t i = 0; i < nbk; ++i) {
+        const float d = 0.125f * GGML_CPU_FP16_TO_FP32(x[i].d);
+        __m256i v[8];
+        for (int k = 0; k < 8; ++k) {
+            const uint8_t * q = x[i].qs + 4*k; const uint32_t h = x[i].qh[k];
+            const __m256i g = _mm256_set_epi64x(iq1s_grid[q[3] | (((h >> 9) & 7) << 8)], iq1s_grid[q[2] | (((h >> 6) & 7) << 8)],
+                                                iq1s_grid[q[1] | (((h >> 3) & 7) << 8)], iq1s_grid[q[0] | ((h & 7) << 8)]);
+            const __m256i w = be_iq1_w(g, _mm256_set1_epi8(h & 0x8000 ? -1 : 1));
+            // whole-number block scale applied before the sum (|w| <= 9, so the 16-bit pairs can't overflow)
+            v[k] = _mm256_madd_epi16(_mm256_maddubs_epi16(_mm256_sign_epi8(w, w), _mm256_sign_epi8(be_iq_a(a + i*8 + k), w)),
+                                     _mm256_set1_epi16((short) (2*((h >> 12) & 7) + 1)));
+        }
+        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(be_iq_hsum8(v)), _mm256_mul_ps(_mm256_set1_ps(d), _mm256_loadu_ps(da + i*8)), acc);
+    }
+    return be_iq_hsumf(acc);
+}
+static float be_iq1_m(const block_iq1_m * x, const block_q8_0 * a, const float * da, int64_t nbk) {
+    __m256 acc = _mm256_setzero_ps();
+    for (int64_t i = 0; i < nbk; ++i) {
+        const uint16_t * sc16 = (const uint16_t *) x[i].scales;
+        iq1m_scale_t scale;
+        scale.u16 = (sc16[0] >> 12) | ((sc16[1] >> 8) & 0x00f0) | ((sc16[2] >> 4) & 0x0f00) | (sc16[3] & 0xf000);
+        const float d = 0.125f * GGML_CPU_FP16_TO_FP32(scale.f16);
+        __m256i v[8];
+        for (int k = 0; k < 8; ++k) {
+            const uint8_t * q = x[i].qs + 4*k; const uint8_t * h = x[i].qh + 2*k;
+            const __m256i g = _mm256_set_epi64x(iq1s_grid[q[3] | ((h[1] << 4) & 0x700)], iq1s_grid[q[2] | ((h[1] << 8) & 0x700)],
+                                                iq1s_grid[q[1] | ((h[0] << 4) & 0x700)], iq1s_grid[q[0] | ((h[0] << 8) & 0x700)]);
+            // each group of 8 moves by +1/8, or -1/8 when its shift bit is set
+            const int bits = ((h[0] >> 3) & 1) | ((h[0] >> 6) & 2) | ((h[1] >> 1) & 4) | ((h[1] >> 4) & 8);
+            const __m256i lane = _mm256_set_epi64x(8, 4, 2, 1);
+            const __m256i ds = _mm256_or_si256(_mm256_cmpeq_epi64(_mm256_and_si256(_mm256_set1_epi64x(bits), lane), lane), _mm256_set1_epi8(1));
+            const __m256i w = be_iq1_w(g, ds);
+            const short l1 = (short) (2*((sc16[k/2] >> (6*(k%2) + 0)) & 0x7) + 1), l2 = (short) (2*((sc16[k/2] >> (6*(k%2) + 3)) & 0x7) + 1);
+            v[k] = _mm256_madd_epi16(_mm256_maddubs_epi16(_mm256_sign_epi8(w, w), _mm256_sign_epi8(be_iq_a(a + i*8 + k), w)),
+                                     MM256_SET_M128I(_mm_set1_epi16(l2), _mm_set1_epi16(l1)));
+        }
+        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(be_iq_hsum8(v)), _mm256_mul_ps(_mm256_set1_ps(d), _mm256_loadu_ps(da + i*8)), acc);
+    }
+    return be_iq_hsumf(acc);
+}
+static float be_iq4_xs(const block_iq4_xs * x, const block_q8_0 * a, const float * da, int64_t nbk) {
+    const __m256i tab = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) kvalues_iq4nl));
+    const __m128i m4 = _mm_set1_epi8(0xF);
+    __m256 acc = _mm256_setzero_ps();
+    for (int64_t i = 0; i < nbk; ++i) {
+        const float d = GGML_CPU_FP16_TO_FP32(x[i].d);
+        __m256i v[8]; float sc[8];
+        for (int k = 0; k < 8; ++k) {
+            const __m128i q = _mm_loadu_si128((const __m128i *) (x[i].qs + 16*k));
+            const __m256i idx = MM256_SET_M128I(_mm_and_si128(_mm_srli_epi16(q, 4), m4), _mm_and_si128(q, m4));
+            const __m256i w = _mm256_shuffle_epi8(tab, idx); // signed values
+            v[k] = be_iq_dot(_mm256_sign_epi8(w, w), _mm256_sign_epi8(be_iq_a(a + i*8 + k), w));
+            const int ls = ((x[i].scales_l[k/2] >> 4*(k%2)) & 0xf) | (((x[i].scales_h >> 2*k) & 3) << 4);
+            sc[k] = d * (float) (ls - 32);
+        }
+        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(be_iq_hsum8(v)), _mm256_mul_ps(be_iq_f8(sc), _mm256_loadu_ps(da + i*8)), acc);
+    }
+    return be_iq_hsumf(acc);
+}
+#endif
+
+bool ggml_be_card_round_iq(enum ggml_type t) {
+#if defined(__AVX2__)
+    switch (t) {
+        case GGML_TYPE_IQ1_S: case GGML_TYPE_IQ1_M: case GGML_TYPE_IQ2_XXS: case GGML_TYPE_IQ2_XS: case GGML_TYPE_IQ2_S:
+        case GGML_TYPE_IQ3_XXS: case GGML_TYPE_IQ3_S: case GGML_TYPE_IQ4_XS: return true;
+        default: return false;
+    }
+#else
+    UNUSED(t);
+    return false;
+#endif
+}
+
+float ggml_be_card_round_iq_dot(enum ggml_type t, const void * row, const void * a8, const float * da, int64_t nbk) {
+#if defined(__AVX2__)
+    const block_q8_0 * a = (const block_q8_0 *) a8;
+    switch (t) {
+        case GGML_TYPE_IQ1_S:   return be_iq1_s  ((const block_iq1_s   *) row, a, da, nbk);
+        case GGML_TYPE_IQ1_M:   return be_iq1_m  ((const block_iq1_m   *) row, a, da, nbk);
+        case GGML_TYPE_IQ2_XXS: return be_iq2_xxs((const block_iq2_xxs *) row, a, da, nbk);
+        case GGML_TYPE_IQ2_XS:  return be_iq2_xs ((const block_iq2_xs  *) row, a, da, nbk);
+        case GGML_TYPE_IQ2_S:   return be_iq2_s  ((const block_iq2_s   *) row, a, da, nbk);
+        case GGML_TYPE_IQ3_XXS: return be_iq3_xxs((const block_iq3_xxs *) row, a, da, nbk);
+        case GGML_TYPE_IQ3_S:   return be_iq3_s  ((const block_iq3_s   *) row, a, da, nbk);
+        case GGML_TYPE_IQ4_XS:  return be_iq4_xs ((const block_iq4_xs  *) row, a, da, nbk);
+        default: break;
+    }
+#endif
+    UNUSED(t); UNUSED(row); UNUSED(a8); UNUSED(da); UNUSED(nbk);
+    GGML_ABORT("ggml_be_card_round_iq_dot: type not covered");
+}
