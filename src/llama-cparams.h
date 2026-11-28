@@ -70,6 +70,11 @@ struct llama_cparams {
     size_t moe_cache_size;
     float  moe_cache_cpu_share;
 
+    // Lamplight 0022 (LLAMA_MOE_CACHE_LEND): a decode of more tokens than this lends the MoE cache's card memory to
+    // a bigger reading step (n_ubatch); 0 = off. The working memory is laid out for this many tokens while not lent.
+    uint32_t moe_cache_lend_ub = 0;
+    bool     moe_cache_lent    = false;
+
     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
     bool embeddings_layer_inp_dev; // write enabled layer inputs to a device buffer instead of host
     bool embeddings_nextn_dev;     // write the unmasked h_nextn rows to a device buffer instead of host, see llama_set_embeddings_nextn_dev()

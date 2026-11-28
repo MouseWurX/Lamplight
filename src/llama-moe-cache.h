@@ -45,6 +45,13 @@ public:
     using ids_sink_t = void (*)(void * user_data, int32_t il, const int32_t * ids, size_t n, int32_t n_used);
     void set_ids_sink(ids_sink_t sink, void * user_data);
 
+    // Lamplight 0022: lend() frees the device banks so prompt reading can use their memory (no graph may read the
+    // cache until restore()); restore() allocates them again and uploads the experts each slot held, so the cache is
+    // as it was. lend() returns false if the cache was already lent.
+    bool lend();
+    void restore();
+    bool is_lent() const;
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;

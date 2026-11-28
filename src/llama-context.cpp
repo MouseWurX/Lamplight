@@ -613,6 +613,23 @@ llama_context::llama_context(
 
         if (cparams.moe_cache_size > 0) {
             moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
+
+            // Lamplight 0022: LLAMA_MOE_CACHE_LEND=<tokens> lends the cache to prompt reading. Up to that many tokens a
+            // decode reads with the cache in place, in working memory laid out for that step; a bigger decode frees the
+            // cache, reads in steps of -ub, and the cache comes back (the same experts, uploaded again) when writing starts.
+            // Off unless set; -ub must be bigger than it, and -b at least -ub, or nothing is ever lent. It is read in the
+            // measuring pass too (no_alloc, used by --fit), so the fit sees the smaller step with the cache, not both at once.
+            if (const char * lend = getenv("LLAMA_MOE_CACHE_LEND"); lend != nullptr && *lend != '\0') {
+                const long v = strtol(lend, nullptr, 10);
+                if (v > 32 && (uint32_t) v < cparams.n_ubatch) {
+                    cparams.moe_cache_lend_ub = (uint32_t) v;
+                    LLAMA_LOG_INFO("%s: MoE cache lent to prompt reading above %u tokens (reading step %u, %u with the cache)\n",
+                            __func__, cparams.moe_cache_lend_ub, cparams.n_ubatch, cparams.moe_cache_lend_ub);
+                } else if (v != 0) {
+                    LLAMA_LOG_WARN("%s: LLAMA_MOE_CACHE_LEND=%s NOT USED: it must be over 32 and under the reading step (-ub %u)\n",
+                            __func__, lend, cparams.n_ubatch);
+                }
+            }
         }
 
         if (!model.no_alloc()) {
@@ -808,7 +825,9 @@ void llama_context::sched_reserve() {
     const int64_t t_start_us = ggml_time_us();
 
     const uint32_t n_seqs = cparams.n_seq_max;
-    const uint32_t n_tokens = std::min(cparams.n_ctx, cparams.n_ubatch);
+    // Lamplight 0022: with the cache in place, the working memory only needs the smaller step
+    const uint32_t n_tokens = std::min(cparams.n_ctx, cparams.moe_cache_lend_ub > 0 && !cparams.moe_cache_lent ?
+            std::min(cparams.n_ubatch, cparams.moe_cache_lend_ub) : cparams.n_ubatch);
 
     const size_t max_nodes = this->graph_max_nodes();
 
@@ -2695,6 +2714,37 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     if (cparams.keep_expert_ids) {
         ids_keep_ensure();
         ids_keep_room(n_tokens_all);
+    }
+
+    // Lamplight 0022: lend the MoE cache to a big read, take it back when writing starts (or for a small tail)
+    if (cparams.moe_cache_lend_ub > 0 && moe_cache) {
+        const bool big   = (uint32_t) n_tokens_all > cparams.moe_cache_lend_ub;
+        const bool small = n_tokens_all <= 32;
+        if ((big && !cparams.moe_cache_lent) || (small && cparams.moe_cache_lent)) {
+            const int64_t t0 = ggml_time_us();
+            synchronize();
+            // the working memory goes first, so the card never holds both layouts at once
+            gf_res_prev_active = nullptr;
+            for (auto & r : gf_res_prev) {
+                r->reset();
+            }
+            gf_res_reserve->reset();
+            sched.reset();
+            sched_need_reserve = true;
+            try {
+                if (big) {
+                    moe_cache->lend();
+                } else {
+                    moe_cache->restore();
+                }
+                cparams.moe_cache_lent = big;
+                sched_reserve();
+            } catch (const std::exception & err) {
+                LLAMA_LOG_ERROR("%s: %s while %s the MoE cache\n", __func__, err.what(), big ? "lending" : "taking back");
+                return -2;
+            }
+            LLAMA_LOG_INFO("%s: MoE cache %s in %.1f ms\n", __func__, big ? "lent" : "back", (ggml_time_us() - t0)/1000.0);
+        }
     }
 
     sched_reserve();

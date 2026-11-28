@@ -392,6 +392,10 @@ struct llama_moe_cache::impl {
     llama_moe_cache::ids_sink_t ids_sink = nullptr;
     void * ids_sink_ud = nullptr;
 
+    // Lamplight 0022: while lent, the device banks are freed so a bigger prompt-reading step can use their memory;
+    // the LRU keeps what each slot held, and restore() uploads those experts again
+    bool lent = false;
+
     // slot maps in host memory
     ggml_context_ptr ctx_host;
     ggml_backend_buffer_ptr buf_host;
@@ -829,7 +833,7 @@ struct llama_moe_cache::impl {
     }
 
     ggml_tensor * get_slot_map(int32_t il, int64_t n_tokens, int64_t n_expert_used, bool cpu_part) const {
-        if (il < 0 || il >= (int32_t) layers.size() || layers[il].ig < 0) {
+        if (lent || il < 0 || il >= (int32_t) layers.size() || layers[il].ig < 0) {
             return nullptr;
         }
         const layer & l = layers[il];
@@ -868,7 +872,7 @@ struct llama_moe_cache::impl {
     }
 
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
-        const auto it = bindings.find(w);
+        const auto it = lent ? bindings.end() : bindings.find(w);
         if (it == bindings.end()) {
             return 0;
         }
@@ -913,6 +917,7 @@ struct llama_moe_cache::impl {
         group & g = groups[l.ig];
 
         GGML_ASSERT(backend == devices[g.id].backend);
+        GGML_ASSERT(!lent && "a graph read the MoE cache while it was lent");
 
         // the get_rows that looks up the slots of the selected experts
         const int n_nodes = ggml_graph_n_nodes(graph);
@@ -1009,6 +1014,79 @@ struct llama_moe_cache::impl {
         return true;
     }
 
+    bool lend() {
+        if (lent) {
+            return false;
+        }
+        size_t bytes = 0;
+        for (device & d : devices) {
+            if (d.buf) {
+                ggml_backend_synchronize(d.backend);
+                bytes += d.buf_size;
+                d.buf.reset();
+            }
+        }
+        lent = true;
+        LLAMA_LOG_INFO("llama_moe_cache: lent %.2f MiB of the cache to prompt reading\n", bytes/1024.0/1024.0);
+        return true;
+    }
+
+    void restore() {
+        if (!lent) {
+            return;
+        }
+        const int64_t t0 = ggml_time_us();
+        for (device & d : devices) {
+            if (!d.ctx) {
+                continue;
+            }
+            for (ggml_tensor * t = ggml_get_first_tensor(d.ctx.get()); t != nullptr; t = ggml_get_next_tensor(d.ctx.get(), t)) {
+                t->data   = nullptr;
+                t->buffer = nullptr;
+            }
+            d.buf = llama_memory_bufs::alloc_buf(d.ctx.get(), d.buft, false, "MoE cache");
+            ggml_backend_buffer_clear(d.buf.get(), 0); // the zero slots and the padding
+            ggml_backend_buffer_set_usage(d.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            d.buf_size = ggml_backend_buffer_get_size(d.buf.get());
+        }
+        lent = false;
+        // the same experts go back in the same slots, so the cache is as it was before the read
+        size_t bytes = 0;
+        size_t n = 0;
+        for (group & g : groups) {
+            ggml_backend_t backend = devices[g.id].backend;
+            for (int32_t s = 0; s < g.n_slots;) {
+                const int32_t key = g.lru.key_of[s];
+                if (key < 0) {
+                    s++;
+                    continue;
+                }
+                const int32_t kl = g.lru.key_layer(key);
+                const int32_t ke = g.lru.key_expert(key);
+                // consecutive experts of a layer in consecutive slots go up together
+                int32_t c = 1;
+                while (s + c < g.n_slots && g.lru.key_of[s + c] == key + c && g.lru.key_layer(key + c) == kl) {
+                    c++;
+                }
+                for (size_t ip = 0; ip < layers[kl].experts.size(); ++ip) {
+                    const ggml_tensor * w = layers[kl].experts[ip];
+                    const size_t expert_size = w->nb[2];
+                    ggml_backend_tensor_set_async(backend, g.banks[ip], (const uint8_t *) w->data + (size_t) ke*expert_size, (size_t) s*expert_size, (size_t) c*expert_size);
+                    bytes += (size_t) c*expert_size;
+                }
+                n += c;
+                s += c;
+            }
+        }
+        for (device & d : devices) {
+            if (d.buf) {
+                ggml_backend_synchronize(d.backend);
+            }
+        }
+        LLAMA_LOG_INFO("llama_moe_cache: cache back from prompt reading: %zu experts (%.2f MiB) uploaded again in %.1f ms\n",
+            n, bytes/1024.0/1024.0, (ggml_time_us() - t0)/1000.0);
+    }
+
     void log_stats() const {
         auto log = [](const char * name, const stats & st) {
             const size_t n = st.hits + st.misses;
@@ -1046,6 +1124,18 @@ ggml_tensor * llama_moe_cache::get_experts(const ggml_tensor * w) const {
 
 ggml_tensor * llama_moe_cache::get_cpu_map(int32_t il, int64_t n_tokens) const {
     return pimpl->get_cpu_map(il, n_tokens);
+}
+
+bool llama_moe_cache::lend() {
+    return pimpl->lend();
+}
+
+void llama_moe_cache::restore() {
+    pimpl->restore();
+}
+
+bool llama_moe_cache::is_lent() const {
+    return pimpl->lent;
 }
 
 void llama_moe_cache::set_ids_sink(ids_sink_t sink, void * user_data) {
