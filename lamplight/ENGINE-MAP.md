@@ -1033,3 +1033,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `common/speculative.cpp`, `tools/server/server-context.cpp`.
 - **Re-check on rebase:** when upstream's DSpark lands (drop 0092), its head must still expose the runner-up and its odds per guess, and its context-feed call must still take a batch of target rows.
 - **Tests:** `lamplight/tests/spec-tree.py` (Nov 28, cloud, processor): DSpark alone with a tree makes other paths and writes the words of DSpark without one; suffix + DSpark with a tree writes the words without a tree, other paths win, and the words of no guesses in every chat. Speed on a real brain: unproven in our lab, as we have yet to test.
+
+### 0164-spec-ngram-rs: n-gram guessers roll back with snapshots
+- **Why:** upstream gives `n_rs_seq` only to model drafters (`need_n_rs_seq`), so an n-gram guesser on a brain with a running state uses the checkpoint path: a state copy before every check, and a second pass over the kept tokens after a partial accept.
+- **How:** `common_context_params_to_llama` (common/common.cpp): with `LLAMA_SPEC_NGRAM_RS=1` and no `n_rs_seq` yet, `n_rs_seq = common_speculative_n_max(&params.speculative)`. The context still clamps it to 0 on brains that can't roll back. A guess longer than `n_rs_seq` still uses the checkpoint, as before.
+- **Upstream files:** `common/common.cpp`.
+- **Re-check on rebase:** `need_n_rs_seq` in common.h (if upstream adds n-gram types there, drop this).
+- **Tests:** tiny Inkling 2 (cloud, processor): suffix guesses and suffix tree guesses with it write the same words as each other; the server log shows the rollback in use. Speed on a real brain: unproven in our lab, as we have yet to test.
