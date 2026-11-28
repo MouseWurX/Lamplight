@@ -2737,6 +2737,21 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     //call early so that topk-moe can be used
     ggml_build_forward_expand(gf, weights);
 
+    // Lamplight 0041 (LLAMA_MOE_LOOKAHEAD): guess the next layer's experts with its own router on this layer's expert
+    // input, for the MoE cache to upload them ahead while this layer computes. Only the guess is new: the picks and
+    // the experts used are the same, so the words are too
+    if (moe_cache != nullptr && il >= 0 && probs_in == nullptr && selected_experts_in == nullptr && (size_t) il + 1 < model.layers.size()) {
+        ggml_tensor * next_inp = model.layers[il + 1].ffn_gate_inp;
+        int32_t k = 0;
+        if (next_inp != nullptr && next_inp->ne[0] == cur->ne[0] && next_inp->ne[1] == n_expert && cur->ne[1] == n_tokens) {
+            if (ggml_tensor * dst = moe_cache->get_guess(ctx0, il, n_tokens, &k)) {
+                ggml_tensor * guess = ggml_argsort_top_k(ctx0, ggml_mul_mat(ctx0, next_inp, cur), k); // [k, n_tokens]
+                cb(guess, "ffn_moe_guess_next", il);
+                ggml_build_forward_expand(gf, ggml_cpy(ctx0, guess, dst));
+            }
+        }
+    }
+
     // compute the expert input before the slot lookup, so that the scheduler prefetches it for the CPU part (the router can read a different tensor)
     ggml_build_forward_expand(gf, cur);
 
