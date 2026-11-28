@@ -568,6 +568,8 @@ struct llama_moe_cache::impl {
                 }
                 l.slot_map = ggml_new_tensor_2d(ctx_host.get(), GGML_TYPE_I32, 1, g.ref[0]->ne[2]);
                 ggml_format_name(l.slot_map, "moe_cache.slot_map-%d", il);
+                // Lamplight 0038: its lookup starts a split, so the selected experts are always computed in an earlier one
+                l.slot_map->flags |= GGML_TENSOR_FLAG_SPLIT;
                 layer_of[l.slot_map] = { il, false };
                 buf_host_size += GGML_PAD(ggml_nbytes(l.slot_map), alignment_host);
                 if (n_zero > 0) {

@@ -1740,10 +1740,15 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
 
             // check if we should start a new split based on the sources of the current node
             bool need_new_split = false;
-            if (node_backend_id == cur_backend_id && split->n_inputs > 0) {
+            // Lamplight 0038: a weight flagged GGML_TENSOR_FLAG_SPLIT starts a new split even when the split has no
+            // inputs yet, as long as the split already has nodes (the MoE cache plans its copies from ids computed before)
+            if (node_backend_id == cur_backend_id && (split->n_inputs > 0 || i > split->i_start)) {
                 for (int j = 0; j < GGML_MAX_SRC; j++) {
                     struct ggml_tensor * src = node->src[j];
                     if (src == NULL) {
+                        continue;
+                    }
+                    if (split->n_inputs == 0 && !(src->flags & GGML_TENSOR_FLAG_SPLIT)) {
                         continue;
                     }
                     // check if a weight is on a different and incompatible backend
