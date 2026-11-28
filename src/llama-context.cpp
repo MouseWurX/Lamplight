@@ -1079,6 +1079,7 @@ void llama_context::sched_reserve() {
             }
             cparams.n_ubatch = own_ub;
             n_tokens = own_ub;
+            sched.reset(); // 0066: sched_new would reuse the scheduler made with the borrowing buffer type
             sched_new({
                 /*.max_nodes  =*/ max_nodes,
                 /*.parallel   =*/ cparams.pipeline_parallel,
@@ -1200,10 +1201,33 @@ void llama_context::sched_reserve() {
                     best_need = own_step;
                 }
             }
+            // Lamplight 0066: no bigger step and no borrowed writing: borrowing only costs here (lent slots, striped
+            // copies), so it's turned off and the card reads at the own step as without it. LLAMA_MOE_CACHE_BORROW_ALWAYS=1
+            // keeps it on anyway (tests).
+            const bool always = [] { const char * v = getenv("LLAMA_MOE_CACHE_BORROW_ALWAYS"); return v && atoi(v) > 0; }();
+            if (best <= own_ub && moe_cache->borrow_own() >= own_step && !always) {
+                LLAMA_LOG_WARN("%s: borrowed reading: no reading step bigger than the own %u fits here, so borrowing is turned off\n", __func__, own_ub);
+                moe_cache->borrow_off();
+                cparams.moe_cache_borrow = false;
+                for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+                    if (backend_ptrs[i] == bb && cparams.moe_cache_borrow_real_buft) {
+                        backend_buft[i] = cparams.moe_cache_borrow_real_buft;
+                    }
+                }
+                cparams.n_ubatch = own_ub;
+                n_tokens = own_ub;
+                sched.reset(); // sched_new would reuse the scheduler made with the borrowing buffer type
+                sched_new({
+                    /*.max_nodes  =*/ max_nodes,
+                    /*.parallel   =*/ cparams.pipeline_parallel,
+                    /*.op_offload =*/ cparams.op_offload,
+                });
+            } else {
             moe_cache->borrow_set_step(best_need);
             cparams.n_ubatch = best;
             n_tokens = std::min(cparams.n_ctx, best);
             LLAMA_LOG_INFO("%s: borrowed reading: reading step %u (own %u)\n", __func__, best, own_ub);
+            }
         }
     }
 

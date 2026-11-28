@@ -112,6 +112,7 @@ public:
     size_t borrow_own() const;
     // the working memory the reading step needs at most (measured): a read lends that much at its first borrowed graph
     void borrow_set_step(size_t bytes);
+    void borrow_off(); // Lamplight 0066
     // Lamplight 0065: with borrowed writing, a graph needing at most bytes (the own step) lends only what it needs
     void borrow_set_small(size_t bytes);
     // before a graph that uses peak bytes of the working memory (from its start): empties the slots it runs over

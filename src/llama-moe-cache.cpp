@@ -4066,6 +4066,38 @@ struct llama_moe_cache::impl {
         return true;
     }
 
+    // Lamplight 0066: borrowing turned off again after the steps were measured, when it gives no bigger reading step
+    // (and borrowed writing frees nothing): the region goes back to the plain banks, laid out as without borrowing (no
+    // stripes, so runs of experts copy in one go again), and the same experts go back in the same slots.
+    void bw_off() {
+        if (!bw_on) {
+            return;
+        }
+        const int64_t t0 = ggml_time_us();
+        device & d = devices[bw_dev];
+        finish_fill();
+        ggml_backend_synchronize(d.backend);
+        for (ggml_tensor * t = ggml_get_first_tensor(d.ctx.get()); t != nullptr; t = ggml_get_next_tensor(d.ctx.get(), t)) {
+            t->data   = nullptr;
+            t->buffer = nullptr;
+        }
+        d.buf.reset();
+        bw_unstripe();
+        bw_on   = false;
+        bw_own  = 0;
+        bw_lend = 0;
+        bw_rewarm_keys.clear();
+        for (group & g : groups) {
+            g.lru.lent_below = 0;
+        }
+        alloc_banks();
+        const auto [up, n] = upload_slots([&](int32_t id) { return devices[id].backend; });
+        GGML_UNUSED(up);
+        db_dirty = true;
+        LLAMA_LOG_INFO("llama_moe_cache: borrowed reading off: it gives no bigger reading step here, so the cache stays whole and unstriped (%zu experts put back in %.1f ms)\n",
+            n, (ggml_time_us() - t0)/1000.0);
+    }
+
     // Lamplight 0056: rewarm. The experts a long read dropped go back, hottest first, into the slots left empty, in one
     // go when the first small batch (writing) comes, instead of one miss at a time over the next words. Lossless: the same
     // experts, the same words. LLAMA_MOE_CACHE_REWARM=0 turns it off.
@@ -4572,6 +4604,10 @@ bool llama_moe_cache::borrow_setup(size_t own) {
 
 size_t llama_moe_cache::borrow_own() const {
     return pimpl->bw_own;
+}
+
+void llama_moe_cache::borrow_off() {
+    pimpl->bw_off();
 }
 
 void llama_moe_cache::borrow_set_step(size_t bytes) {
