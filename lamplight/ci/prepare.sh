@@ -14,8 +14,8 @@ if [ -n "${WITHOUT:-}" ]; then
   for n in $(echo "$WITHOUT" | tr ' ' '\n' | sort -r); do
     c=$(git log --format=%H --grep "^Lamplight $n " "$sha..HEAD")
     [ -n "$c" ] || { echo "No Lamplight commit for patch $n"; exit 1; }
-    echo "left out: $(git log -1 --format=%s "$c")"
-    git -c user.name=ci -c user.email=ci@localhost revert --no-edit "$c"
+    echo "left out: $(git log --no-walk --format=%s $c | tr '\n' ';')"
+    git -c user.name=ci -c user.email=ci@localhost revert --no-edit $c
   done
   git -c user.name=ci -c user.email=ci@localhost stash pop -q || true
 fi
