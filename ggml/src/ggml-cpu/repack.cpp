@@ -4866,6 +4866,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                     matrix_row_counts[i02] += 1;
                 }
             }
+
+            ggml_cpu_expert_read_whole(src0, matrix_row_counts, n_as); // Lamplight 0020, off unless asked
         }
 
         ggml_barrier(params->threadpool);

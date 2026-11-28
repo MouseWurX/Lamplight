@@ -71,6 +71,7 @@ struct llama_mlock {
 
     void init(void * ptr);
     void grow_to(size_t target_size);
+    bool failed() const; // Lamplight 0020: a lock was refused (the warning is already logged)
 
     static const bool SUPPORTED;
 

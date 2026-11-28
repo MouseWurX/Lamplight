@@ -15,6 +15,11 @@
 extern "C" {
 #endif
 
+// Lamplight 0020 (expert tiers, the cold tier): before a mixture-of-experts matrix product on the processor, ask the
+// operating system to read each picked expert's bytes in one go, when that expert hasn't been used lately (so it may be
+// back on the disk). Off unless LLAMA_EXPERT_READ_WHOLE=1. counts[e] > 0 marks expert e as picked. Call from one thread.
+void ggml_cpu_expert_read_whole(const struct ggml_tensor * src0, const int64_t * counts, int n_as);
+
 struct ggml_compute_params {
     // ith = thread index, nth = number of threads
     int ith, nth;
