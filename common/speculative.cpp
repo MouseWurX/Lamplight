@@ -1911,8 +1911,9 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     // probability was kept, Avalon's measured bins, times this reply's kept / expected over its last 16 rounds, held in
     // 0.5 - 1.5), R this reply's words per ms over its last 16 rounds, dT what one more guess adds to checking it (b, a
     // round's cost per guess, less a guess pass, which is made already). A round's time is learned as a + b * k for k
-    // guesses (least squares, forgetting 0.995), so the cost follows this card, this brain and how many experts sit in RAM.
-    // The first guess is always kept; the next is not made when even a sure guess could not pay for it. One round in 16
+    // guesses (least squares, forgetting 0.98, timed from the start of guessing to the end of the check), so the cost follows
+    // this card, this brain, the chat's length and how many experts sit in RAM. The first guess is dropped too when it can't
+    // pay (a round without guesses is a plain word); the next is not made when even a sure guess could not pay for it. One round in 16
     // guesses the full n_max, so the cost of long guesses keeps being seen. Same words: only how many guesses are checked
     // changes. Idea from Avalon (MIT, commit 37581e9: +5.2% on average over ten kinds of text on their card, worst -0.2%).
     static constexpr int AD_WIN = 16;
@@ -1922,7 +1923,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         double win[AD_WIN][4] = {};         // per round: kept, expected, words, ms
         int    win_n = 0, win_h = 0, rounds = 0;
         double obs = 0.0, exp = 0.0, tok = 0.0, ms = 0.0;
-        int64_t t_prev = 0;
+        int64_t t_start = 0;                // when this round's guessing began (its time runs to the check's end)
         bool   explore = false;
     };
     bool    ad_on = false, ad_log = false;
@@ -2264,6 +2265,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 a.s = a.exp >= 0.5 ? std::min(1.5, std::max(0.5, a.obs / a.exp)) : 1.0;
                 a.R = a.ms > 0.0 ? a.tok / a.ms : 0.0;   // 0: not known yet, guess as usual
                 a.explore = (++a.rounds % AD_WIN) == 0;
+                a.t_start = ad_t0;
             }
             // greedy drafting leaves no candidates behind, so the verifier falls back to sample-and-match
             if (!params.probabilistic) {
@@ -2352,11 +2354,10 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 bool ad_last = false;   // Lamplight 0162: kept, but the next guess could not pay: not made
                 if (ad_on) {
                     auto & a = ad[seq_id];
-                    const size_t j = dparams.at(seq_id).result->size();   // guessed so far
                     const float  q = ad_chance(cur_p->data[0].p);
                     const double c = a.c * std::min(1.0, a.s * q);
                     if (!a.explore && a.R > 0.0) {
-                        if (j > 0 && c < a.R * std::max(0.05, ad_b - ad_td)) {
+                        if (c < a.R * std::max(0.05, ad_b - ad_td)) {   // the first one too (4090 run: long chats lost 5-7%)
                             drafting[seq_id] = false;
                             n_drafting--;
 
@@ -2431,7 +2432,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             }
             if (ad_on && dp.result->empty()) {
                 ad[seq_id].ch.clear();
-                ad[seq_id].t_prev = 0;   // a round without guesses: the next round's clock starts again
+                ad[seq_id].t_start = 0;   // a round without guesses: nothing to time
             }
         }
         if (ad_on) {
@@ -2446,7 +2447,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         const int k = (int) a.ch.size();
         if (is_other) {
             a.ch.clear();
-            a.t_prev = 0;   // another guesser's round: neither its guesses nor its time are ours
+            a.t_start = 0;   // another guesser's round: neither its guesses nor its time are ours
             return;
         }
         if (k == 0) {
@@ -2458,13 +2459,13 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             e += c;
         }
         const int64_t now = ggml_time_us();
-        const double  dt  = a.t_prev > 0 ? (now - a.t_prev) / 1000.0 : 0.0;
+        const double  dt  = a.t_start > 0 ? (now - a.t_start) / 1000.0 : 0.0;
         double w_tok = 0.0, w_ms = 0.0;
         if (dt > 0.0) {
             const double x[2] = { 1.0, (double) k };
             const double pred = ad_a + ad_b * k;
             const double obs  = std::min(1.5 * pred, std::max(0.67 * pred, dt));   // one slow round can't rule a length out
-            const double lambda = 0.995;
+            const double lambda = 0.98;   // about 50 rounds: follows the chat's length as it grows
             const double Px[2] = { ad_P[0][0]*x[0] + ad_P[0][1]*x[1], ad_P[1][0]*x[0] + ad_P[1][1]*x[1] };
             const double den   = lambda + x[0]*Px[0] + x[1]*Px[1];
             const double K[2]  = { Px[0]/den, Px[1]/den };
@@ -2495,8 +2496,8 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             ad_td += 0.2 * (std::min(3.0 * ad_td, td) - ad_td);
         }
         a.ch.clear();
-        a.t_prev = now;
-        if (ad_log && ++ad_n % 100 == 0) {
+        a.t_start = 0;
+        if (ad_log && ++ad_n % 25 == 0) {
             LOG_INF("mtp adapt %d: round %.2f + %.2f ms a guess, guess pass %.2f ms, %.4f words/ms, kept/expected %.2f\n",
                     ad_n, ad_a, ad_b, ad_td, a.ms > 0 ? a.tok / a.ms : 0.0, a.exp > 0 ? a.obs / a.exp : 0.0);
         }
