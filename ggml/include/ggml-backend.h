@@ -366,6 +366,13 @@ extern "C" {
 
     GGML_API ggml_backend_buffer_type_t ggml_backend_sched_get_buffer_type(ggml_backend_sched_t sched, ggml_backend_t backend);
     GGML_API size_t                     ggml_backend_sched_get_buffer_size(ggml_backend_sched_t sched, ggml_backend_t backend);
+    // Lamplight 0048: a buffer type that is base in every way but where its buffers come from (alloc); free it with
+    // ggml_backend_buft_free_alloc_from once nothing uses it
+    typedef ggml_backend_buffer_t (*ggml_backend_buft_alloc_fn)(void * user_data, size_t size);
+    GGML_API ggml_backend_buffer_type_t ggml_backend_buft_new_alloc_from(ggml_backend_buffer_type_t base, ggml_backend_buft_alloc_fn alloc, void * user_data);
+    GGML_API void                       ggml_backend_buft_free_alloc_from(ggml_backend_buffer_type_t buft);
+    // Lamplight 0048: the bytes of the backend's compute buffer the current graph uses, counted from its start
+    GGML_API size_t                     ggml_backend_sched_get_plan_size(ggml_backend_sched_t sched, ggml_backend_t backend);
 
     GGML_API void                 ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node, ggml_backend_t backend);
     GGML_API ggml_backend_t       ggml_backend_sched_get_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node);

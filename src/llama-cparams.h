@@ -81,6 +81,12 @@ struct llama_cparams {
     // Lamplight 0024 (LLAMA_MOE_CACHE_READ_LAYERS): a decode of more tokens than this switches the cache to whole
     // layers for the read, and the first write of 32 tokens or fewer switches it back; 0 = off
     uint32_t moe_cache_read_ub = 0;
+    // Lamplight 0048 (LLAMA_MOE_CACHE_BORROW): reading steps above the own step (-ub) borrow the coldest slots of the
+    // MoE cache instead of owning working memory; n_ubatch becomes the biggest step that fits, up to the max step
+    bool     moe_cache_borrow        = false;
+    uint32_t moe_cache_borrow_own_ub = 0;
+    uint32_t moe_cache_borrow_max_ub = 0;
+    ggml_backend_buffer_type_t moe_cache_borrow_real_buft = nullptr; // the card's own buffer type, if borrowing goes off
 
     // Lamplight 0025 (LLAMA_KQ_MASK_BUILD): make the attention mask in the graph from each cache cell's position and
     // each query word's position (a few MB) instead of filling the whole table on the processor and copying it over

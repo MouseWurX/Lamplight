@@ -92,6 +92,23 @@ public:
     void    end_read_layout();
     bool    is_reading() const;
 
+    // Lamplight 0048 (LLAMA_MOE_CACHE_BORROW=1): borrowed reading. The card's working memory and the cache share one
+    // region; graphs at a bigger reading step borrow the coldest slots of the cache's first bank (see the impl).
+    bool borrow_on() const;
+    // the card whose working memory borrows (nullptr if off)
+    ggml_backend_t borrow_backend() const;
+    // the buffer type the scheduler must use for that card (buft itself if it is not that card's, or borrowing is off)
+    ggml_backend_buffer_type_t borrow_buft(ggml_backend_buffer_type_t buft) const;
+    // the most bytes the working memory may borrow past its own part
+    size_t borrow_lendable() const;
+    // makes the region with own bytes in front of the cache (again, only if it grew); false if borrowing went off
+    bool borrow_setup(size_t own);
+    size_t borrow_own() const;
+    // the working memory the reading step needs at most (measured): a read lends that much at its first borrowed graph
+    void borrow_set_step(size_t bytes);
+    // before a graph that uses peak bytes of the working memory (from its start): empties the slots it runs over
+    void borrow_before_graph(size_t peak);
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;

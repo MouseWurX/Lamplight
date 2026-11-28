@@ -946,6 +946,7 @@ struct ggml_backend_cuda_buffer_context {
     int device;
     void * dev_ptr = nullptr;
     std::string name;
+    bool owned = true; // Lamplight 0048: false for a buffer over memory another buffer owns
 
     ggml_backend_cuda_buffer_context(int device, void * dev_ptr) :
         device(device), dev_ptr(dev_ptr),
@@ -953,7 +954,9 @@ struct ggml_backend_cuda_buffer_context {
     }
 
     ~ggml_backend_cuda_buffer_context() {
-        CUDA_CHECK(cudaFree(dev_ptr));
+        if (owned) {
+            CUDA_CHECK(cudaFree(dev_ptr));
+        }
     }
 };
 
@@ -1213,6 +1216,22 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
     ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(buft_ctx->device, dev_ptr);
 
     return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
+}
+
+// Lamplight 0048: a CUDA buffer over size bytes at ptr inside the CUDA buffer parent, which keeps owning the memory
+// (freeing this one leaves it alone); parent must outlive it
+static ggml_backend_buffer_t ggml_backend_cuda_buffer_from_ptr(ggml_backend_buffer_t parent, void * ptr, size_t size) {
+    if (parent == nullptr || !ggml_backend_buffer_is_cuda(parent) || ptr == nullptr) {
+        return nullptr;
+    }
+    const char * base = (const char *) ggml_backend_buffer_get_base(parent);
+    if ((const char *) ptr < base || (const char *) ptr + size > base + ggml_backend_buffer_get_size(parent)) {
+        return nullptr;
+    }
+    ggml_backend_cuda_buffer_context * pctx = (ggml_backend_cuda_buffer_context *)parent->context;
+    ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(pctx->device, ptr);
+    ctx->owned = false;
+    return ggml_backend_buffer_init(parent->buft, ggml_backend_cuda_buffer_interface, ctx, size);
 }
 
 static size_t ggml_backend_cuda_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
@@ -6888,6 +6907,10 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;
+    }
+    // Lamplight 0048: a CUDA buffer over memory another CUDA buffer owns (the expert cache's borrowed reading)
+    if (strcmp(name, "ggml_backend_cuda_buffer_from_ptr") == 0) {
+        return (void *)ggml_backend_cuda_buffer_from_ptr;
     }
     // Lamplight 0042: mapped pinned memory for the MoE doorbell
     if (strcmp(name, "ggml_backend_cuda_moe_doorbell_alloc") == 0) {

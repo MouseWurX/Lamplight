@@ -480,6 +480,7 @@ struct ggml_backend_rpc_buffer_context {
     std::shared_ptr<rpc_dispatcher>   dispatcher;
     void                            * base_ptr;
     uint64_t                          remote_ptr;
+    bool                              owned = true; // Lamplight 0048: false for a range of another buffer
 };
 
 // RPC helper functions
@@ -1278,6 +1279,10 @@ static std::shared_ptr<rpc_dispatcher> get_dispatcher(const std::string & endpoi
 
 static void ggml_backend_rpc_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     ggml_backend_rpc_buffer_context * ctx = (ggml_backend_rpc_buffer_context *)buffer->context;
+    if (!ctx->owned) {
+        delete ctx;
+        return;
+    }
     auto request = std::make_shared<rpc_msg_free_buffer_req>();
     request->remote_ptr = ctx->remote_ptr;
     LOG_DBG2("[%s] remote_ptr: 0x%" PRIx64 "\n", __func__, request->remote_ptr);
@@ -3942,7 +3947,25 @@ static bool ggml_backend_rpc_comm_allreduce_tensor(void * comm_ctx_v, ggml_tenso
     return true;
 }
 
+// Lamplight 0048: a buffer over size bytes at ptr inside the RPC buffer parent (the far side's same buffer, so every
+// tensor in it is checked against the parent's range there); freeing it frees nothing on the far side
+static ggml_backend_buffer_t ggml_backend_rpc_buffer_from_ptr(ggml_backend_buffer_t parent, void * ptr, size_t size) {
+    if (parent == nullptr || !ggml_backend_buffer_is_rpc(parent) || ptr == nullptr) {
+        return nullptr;
+    }
+    const char * base = (const char *) ggml_backend_buffer_get_base(parent);
+    if ((const char *) ptr != base || size > ggml_backend_buffer_get_size(parent)) {
+        return nullptr; // only from the start: the far side's base is the parent's
+    }
+    ggml_backend_rpc_buffer_context * pctx = (ggml_backend_rpc_buffer_context *)parent->context;
+    ggml_backend_rpc_buffer_context * ctx = new ggml_backend_rpc_buffer_context{pctx->dispatcher, pctx->base_ptr, pctx->remote_ptr, false};
+    return ggml_backend_buffer_init(parent->buft, ggml_backend_rpc_buffer_interface, ctx, size);
+}
+
 static void * ggml_backend_rpc_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+    if (std::strcmp(name, "ggml_backend_rpc_buffer_from_ptr") == 0) {
+        return (void *)ggml_backend_rpc_buffer_from_ptr;
+    }
     if (std::strcmp(name, "ggml_backend_rpc_add_server") == 0) {
         return (void *)ggml_backend_rpc_add_server;
     }

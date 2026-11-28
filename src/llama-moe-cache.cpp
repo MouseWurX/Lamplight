@@ -119,6 +119,30 @@ struct moe_cache_lru {
         list_of[s] = c;
     }
 
+    // Lamplight 0048: slot s, now empty, to the least recently used end of list c, so victim() takes it first
+    void move_head(int32_t s, int c) {
+        const int from = list_of[s];
+        if (prev[s] >= 0) {
+            next[prev[s]] = next[s];
+        } else {
+            head[from] = next[s];
+        }
+        if (next[s] >= 0) {
+            prev[next[s]] = prev[s];
+        } else {
+            tail[from] = prev[s];
+        }
+        prev[s] = -1;
+        next[s] = head[c];
+        if (head[c] >= 0) {
+            prev[head[c]] = s;
+        } else {
+            tail[c] = s;
+        }
+        head[c] = s;
+        list_of[s] = c;
+    }
+
     // key = index of an expert of a layer in crf and last_use
     int32_t make_key(int32_t il, int32_t e) const { return il*n_expert + e; }
     int32_t key_layer (int32_t key) const { return key / n_expert; }
@@ -810,6 +834,8 @@ struct llama_moe_cache::impl {
                 fill_from_ranking(path);
             }
         }
+
+        bw_init(no_alloc); // Lamplight 0048
 
         for (size_t id = 0; id < devices.size(); ++id) {
             const device & d = devices[id];
@@ -2011,6 +2037,9 @@ struct llama_moe_cache::impl {
     }
 
     ~impl() {
+        if (bw_buft) {
+            ggml_backend_buft_free_alloc_from(bw_buft); // the context's scheduler, which used it, is gone by now
+        }
         db_shutdown();
         if (filler.joinable()) {
             filler.join();
@@ -2287,6 +2316,260 @@ struct llama_moe_cache::impl {
         }
 
         return true;
+    }
+
+    // Lamplight 0048 (LLAMA_MOE_CACHE_BORROW=1): borrowed reading. The working memory of the card and the cache share
+    // one region: the working memory owns its front (bw_own, the most any graph at the own step or writing needs), the
+    // banks follow, group bw_g's first bank first. A bigger graph runs over the front and the start of that bank, so
+    // before it runs the slots it covers are emptied: their hot experts move card to card into colder slots further on,
+    // the rest are dropped. Nothing is freed or allocated, and the scheduler is not made again; after the read the empty
+    // slots fill again from the misses while writing, as at load.
+    using bw_from_ptr_t = ggml_backend_buffer_t (*)(ggml_backend_buffer_t, void *, size_t);
+    bool          bw_on     = false;
+    int32_t       bw_dev    = -1;
+    int32_t       bw_g      = -1;
+    size_t        bw_own    = 0;   // bytes of the region the working memory owns, from its start
+    size_t        bw_lend   = 0;   // bytes after bw_own it may borrow: the slots of group bw_g's first bank
+    size_t        bw_step   = 0;   // the measured working memory of the reading step: a read lends that much at once
+    bw_from_ptr_t bw_from_ptr = nullptr;
+    ggml_backend_buffer_type_t bw_buft = nullptr; // the card's buffer type, but its buffers come from bw_alloc
+    ggml_context_ptr ctx_bw;       // a byte view of one slot, twice per bank of group bw_g, for the moves
+    std::vector<std::pair<ggml_tensor *, ggml_tensor *>> bw_views;
+    size_t        bw_moved = 0, bw_dropped = 0, bw_clears = 0;
+
+    // called at the end of the constructor; turns borrowing on if it is asked for and can work here
+    void bw_init(bool no_alloc) {
+        const char * on = getenv("LLAMA_MOE_CACHE_BORROW");
+        if (no_alloc || on == nullptr || atoi(on) <= 0) {
+            return;
+        }
+        auto refuse = [](const char * why) {
+            LLAMA_LOG_WARN("llama_moe_cache: !!! LLAMA_MOE_CACHE_BORROW NOT USED: %s\n", why);
+        };
+        int n_dev = 0;
+        for (size_t id = 0; id < devices.size(); ++id) {
+            if (devices[id].ctx) {
+                n_dev++;
+                bw_dev = (int32_t) id;
+            }
+        }
+        if (n_dev != 1) {
+            refuse("it works with one card only");
+            return;
+        }
+        if (cpu_share > 0.0f || n_zero > 0) {
+            refuse("it needs --moe-cache-cpu-share 0 (the zero slots must stay zero)");
+            return;
+        }
+        if (la_max > 0 || db_on || sp_mode != SP_OFF) {
+            refuse("not together with LLAMA_MOE_LOOKAHEAD, LLAMA_MOE_DOORBELL or LLAMA_MOE_STANDIN yet");
+            return;
+        }
+        if (getenv("LLAMA_MOE_CACHE_LEND") != nullptr || getenv("LLAMA_MOE_CACHE_READ_LAYERS") != nullptr) {
+            refuse("not together with LLAMA_MOE_CACHE_LEND or LLAMA_MOE_CACHE_READ_LAYERS (it replaces them)");
+            return;
+        }
+        device & d = devices[bw_dev];
+        const ggml_tensor * first = ggml_get_first_tensor(d.ctx.get());
+        for (size_t ig = 0; ig < groups.size(); ++ig) {
+            if (groups[ig].n_slots > 0 && !groups[ig].banks.empty() && groups[ig].banks[0] == first) {
+                bw_g = (int32_t) ig;
+            }
+        }
+        if (bw_g < 0) {
+            refuse("the cache's first bank was not found");
+            return;
+        }
+        ggml_backend_dev_t dev = ggml_backend_buft_get_device(d.buft);
+        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+        bw_from_ptr = reg ? (bw_from_ptr_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") : nullptr;
+        if (bw_from_ptr == nullptr && reg) {
+            bw_from_ptr = (bw_from_ptr_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_buffer_from_ptr"); // the stand-in card of the tests
+        }
+        if (bw_from_ptr == nullptr) {
+            refuse("this card's backend can't lend memory (CUDA, or card sharing for tests)");
+            return;
+        }
+        const group & g = groups[bw_g];
+        ggml_init_params params = {
+            /*.mem_size   =*/ 2*g.banks.size()*ggml_tensor_overhead(),
+            /*.mem_buffer =*/ nullptr,
+            /*.no_alloc   =*/ true,
+        };
+        ctx_bw.reset(ggml_init(params));
+        for (const ggml_tensor * bank : g.banks) {
+            ggml_tensor * a = ggml_new_tensor_1d(ctx_bw.get(), GGML_TYPE_I8, (int64_t) bank->nb[2]);
+            ggml_tensor * b = ggml_new_tensor_1d(ctx_bw.get(), GGML_TYPE_I8, (int64_t) bank->nb[2]);
+            bw_views.emplace_back(a, b);
+        }
+        bw_buft = ggml_backend_buft_new_alloc_from(d.buft, bw_alloc, this);
+        bw_on = true;
+        LLAMA_LOG_INFO("llama_moe_cache: borrowed reading on: big reading steps borrow the cache's coldest slots, nothing is freed\n");
+    }
+
+    // the scheduler's working memory buffers for the card come from here: the front of the region (and past it, what is lent)
+    static ggml_backend_buffer_t bw_alloc(void * user_data, size_t size) {
+        impl * o = (impl *) user_data;
+        device & d = o->devices[o->bw_dev];
+        if (!d.buf || o->bw_own == 0) {
+            LLAMA_LOG_ERROR("llama_moe_cache: borrowed reading: working memory asked for before the region was made\n");
+            return nullptr;
+        }
+        if (size > o->bw_own + o->bw_lend) {
+            LLAMA_LOG_ERROR("llama_moe_cache: borrowed reading: working memory of %.2f MiB asked for, the region lends %.2f MiB\n",
+                size/1024.0/1024.0, (o->bw_own + o->bw_lend)/1024.0/1024.0);
+            return nullptr;
+        }
+        ggml_backend_buffer_t res = o->bw_from_ptr(d.buf.get(), ggml_backend_buffer_get_base(d.buf.get()), std::max<size_t>(size, 1));
+        if (res == nullptr) {
+            LLAMA_LOG_ERROR("llama_moe_cache: borrowed reading: the card refused a buffer over the region\n");
+        }
+        return res;
+    }
+
+    // (re)makes the region with own bytes in front of the banks and puts the experts back; true if the region is there
+    bool bw_setup(size_t own) {
+        if (!bw_on) {
+            return false;
+        }
+        device & d = devices[bw_dev];
+        const size_t align = ggml_backend_buft_get_alignment(d.buft);
+        own = GGML_PAD(std::max<size_t>(own, 1), align);
+        if (bw_own > 0 && own <= bw_own) {
+            return true;
+        }
+        const int64_t t0 = ggml_time_us();
+        finish_fill();
+        ggml_backend_synchronize(d.backend);
+        size_t bytes = 0;
+        for (ggml_tensor * t = ggml_get_first_tensor(d.ctx.get()); t != nullptr; t = ggml_get_next_tensor(d.ctx.get(), t)) {
+            if (t->view_src == nullptr) {
+                bytes += GGML_PAD(ggml_backend_buft_get_alloc_size(d.buft, t), align);
+            }
+            t->data   = nullptr;
+            t->buffer = nullptr;
+        }
+        d.buf.reset();
+        ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(d.buft, own + bytes + align);
+        if (buf == nullptr) {
+            LLAMA_LOG_WARN("llama_moe_cache: !!! borrowed reading NOT USED: no room for a region of %.2f MiB, the cache goes back as it was\n",
+                (own + bytes)/1024.0/1024.0);
+            bw_on = false;
+            bw_own = 0;
+            alloc_banks();
+            upload_slots([&](int32_t id) { return devices[id].backend; });
+            return false;
+        }
+        ggml_backend_buffer_clear(buf, 0); // the padding of the banks
+        ggml_tallocr ta = ggml_tallocr_new(buf);
+        ta.offset += own;
+        for (ggml_tensor * t = ggml_get_first_tensor(d.ctx.get()); t != nullptr; t = ggml_get_next_tensor(d.ctx.get(), t)) {
+            if (t->view_src == nullptr) {
+                GGML_ASSERT(ggml_tallocr_alloc(&ta, t) == GGML_STATUS_SUCCESS);
+            }
+        }
+        for (ggml_tensor * t = ggml_get_first_tensor(d.ctx.get()); t != nullptr; t = ggml_get_next_tensor(d.ctx.get(), t)) {
+            if (t->view_src != nullptr) {
+                GGML_ASSERT(ggml_backend_view_init(t) == GGML_STATUS_SUCCESS);
+            }
+        }
+        ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        d.buf.reset(buf);
+        d.buf_size = bytes;
+        const group & g = groups[bw_g];
+        bw_own  = (size_t) ((const char *) g.banks[0]->data - (const char *) ggml_backend_buffer_get_base(buf));
+        bw_lend = (size_t) g.n_slots*g.banks[0]->nb[2];
+        const auto [up, n] = upload_slots([&](int32_t id) { return devices[id].backend; });
+        LLAMA_LOG_INFO("llama_moe_cache: borrowed reading: region %.2f MiB = working memory %.2f MiB + cache %.2f MiB, up to %.2f MiB lent "
+            "(%d slots of the first bank); %zu experts put back in %.1f ms\n", ggml_backend_buffer_get_size(buf)/1024.0/1024.0,
+            bw_own/1024.0/1024.0, bytes/1024.0/1024.0, bw_lend/1024.0/1024.0, g.n_slots, n, (ggml_time_us() - t0)/1000.0);
+        GGML_UNUSED(up);
+        return true;
+    }
+
+    // before a graph that uses peak bytes of the working memory: empty the slots it would run over
+    void bw_before_graph(size_t peak) {
+        if (!bw_on || bw_own == 0 || peak <= bw_own) {
+            return;
+        }
+        // lend what the reading step needs at its biggest right away (the attention grows as a read goes on), so the
+        // experts move once per read, not a few more with every step
+        peak = std::max(peak, std::min(bw_step, bw_own + bw_lend));
+        if (peak > bw_own + bw_lend) {
+            GGML_ABORT("MoE cache borrowed reading: a graph needs %zu bytes of working memory, only %zu can be lent", peak, bw_own + bw_lend);
+        }
+        group & g = groups[bw_g];
+        moe_cache_lru & lru = g.lru;
+        const size_t  nb2  = g.banks[0]->nb[2];
+        const int32_t dead = (int32_t) std::min<size_t>(g.n_slots, (peak - bw_own + nb2 - 1)/nb2);
+        std::vector<int32_t> src;
+        for (int32_t s = 0; s < dead; ++s) {
+            if (lru.key_of[s] >= 0) {
+                src.push_back(s);
+            }
+        }
+        if (src.empty()) {
+            return;
+        }
+        const int64_t t0 = ggml_time_us();
+        device & d = devices[bw_dev];
+        ggml_backend_synchronize(d.backend); // nothing may still read the slots that are moved over
+        auto heat = [&](int32_t key) { return lru.decayed_crf(lru.key_layer(key), key); };
+        // the hottest first, into the coldest slots past the lent ones (empty ones first)
+        std::sort(src.begin(), src.end(), [&](int32_t a, int32_t b) { return heat(lru.key_of[a]) > heat(lru.key_of[b]); });
+        std::vector<int32_t> dst;
+        for (int32_t s = dead; s < g.n_slots; ++s) {
+            dst.push_back(s);
+        }
+        std::sort(dst.begin(), dst.end(), [&](int32_t a, int32_t b) {
+            const int32_t ka = lru.key_of[a];
+            const int32_t kb = lru.key_of[b];
+            if ((ka < 0) != (kb < 0)) {
+                return ka < 0;
+            }
+            return ka >= 0 && heat(ka) < heat(kb);
+        });
+        char * base = (char *) ggml_backend_buffer_get_base(d.buf.get());
+        size_t moved = 0, dropped = 0;
+        size_t it = 0;
+        for (int32_t s : src) {
+            const int32_t key = lru.key_of[s];
+            const int32_t t   = it < dst.size() ? dst[it] : -1;
+            if (t >= 0 && (lru.key_of[t] < 0 || heat(lru.key_of[t]) < heat(key))) {
+                it++;
+                for (size_t ip = 0; ip < g.banks.size(); ++ip) {
+                    const ggml_tensor * bank = g.banks[ip];
+                    ggml_tensor * a = bw_views[ip].first;
+                    ggml_tensor * b = bw_views[ip].second;
+                    a->buffer = d.buf.get();
+                    b->buffer = d.buf.get();
+                    a->data   = (char *) bank->data + (size_t) s*bank->nb[2];
+                    b->data   = (char *) bank->data + (size_t) t*bank->nb[2];
+                    GGML_ASSERT((char *) a->data >= base && (char *) b->data >= base);
+                    ggml_backend_tensor_copy(a, b);
+                }
+                const int32_t tk = lru.key_of[t];
+                if (tk >= 0) {
+                    lru.slot_map[lru.key_layer(tk)][lru.key_expert(tk)] = lru.empty;
+                    lru.n_filled--;
+                }
+                lru.key_of[t] = key;
+                lru.slot_map[lru.key_layer(key)][lru.key_expert(key)] = t;
+                lru.move(t, lru.class_of(key));
+                moved++;
+            } else {
+                lru.slot_map[lru.key_layer(key)][lru.key_expert(key)] = lru.empty;
+                lru.n_filled--;
+                dropped++;
+            }
+            lru.key_of[s] = -1;
+            lru.move_head(s, 0);
+        }
+        bw_moved   += moved;
+        bw_dropped += dropped;
+        bw_clears++;
+        LLAMA_LOG_INFO("llama_moe_cache: borrowed reading: %.2f MiB lent (%d slots): %zu experts moved on the card, %zu dropped, in %.1f ms\n",
+            (peak - bw_own)/1024.0/1024.0, dead, moved, dropped, (ggml_time_us() - t0)/1000.0);
     }
 
     bool lend() {
@@ -2578,6 +2861,41 @@ ggml_tensor * llama_moe_cache::get_experts(const ggml_tensor * w) const {
 
 ggml_tensor * llama_moe_cache::get_cpu_map(int32_t il, int64_t n_tokens) const {
     return pimpl->get_cpu_map(il, n_tokens);
+}
+
+bool llama_moe_cache::borrow_on() const {
+    return pimpl->bw_on;
+}
+
+ggml_backend_t llama_moe_cache::borrow_backend() const {
+    return pimpl->bw_on ? pimpl->devices[pimpl->bw_dev].backend : nullptr;
+}
+
+ggml_backend_buffer_type_t llama_moe_cache::borrow_buft(ggml_backend_buffer_type_t buft) const {
+    if (!pimpl->bw_on || buft != pimpl->devices[pimpl->bw_dev].buft) {
+        return buft;
+    }
+    return pimpl->bw_buft;
+}
+
+size_t llama_moe_cache::borrow_lendable() const {
+    return pimpl->bw_on ? (size_t) pimpl->groups[pimpl->bw_g].n_slots*pimpl->groups[pimpl->bw_g].banks[0]->nb[2] : 0;
+}
+
+bool llama_moe_cache::borrow_setup(size_t own) {
+    return pimpl->bw_setup(own);
+}
+
+size_t llama_moe_cache::borrow_own() const {
+    return pimpl->bw_own;
+}
+
+void llama_moe_cache::borrow_set_step(size_t bytes) {
+    pimpl->bw_step = bytes;
+}
+
+void llama_moe_cache::borrow_before_graph(size_t peak) {
+    pimpl->bw_before_graph(peak);
 }
 
 bool llama_moe_cache::lend() {

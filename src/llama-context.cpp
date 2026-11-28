@@ -648,6 +648,29 @@ llama_context::llama_context(
             // Lamplight 0024: LLAMA_MOE_CACHE_READ_LAYERS=<tokens>: a longer decode reads with the cache holding whole
             // layers (they read on the card, nothing uploaded for them), back to the hot experts for writing. Off unless
             // set; not together with LLAMA_MOE_CACHE_LEND (that one frees the cache instead).
+            // Lamplight 0048: LLAMA_MOE_CACHE_BORROW=1, reading steps above -ub (up to LLAMA_MOE_CACHE_BORROW_UB, default
+            // 16384, at most -b) borrow the cache's coldest slots; the scheduler takes the card's working memory from the cache
+            if (moe_cache->borrow_on()) {
+                uint32_t max_ub = 16384;
+                if (const char * bu = getenv("LLAMA_MOE_CACHE_BORROW_UB"); bu != nullptr && atol(bu) > 0) {
+                    max_ub = (uint32_t) atol(bu);
+                }
+                max_ub = std::min({ max_ub, cparams.n_batch, cparams.n_ctx });
+                cparams.moe_cache_borrow        = true;
+                cparams.moe_cache_borrow_own_ub = cparams.n_ubatch;
+                cparams.moe_cache_borrow_max_ub = std::max(max_ub, cparams.n_ubatch);
+                for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+                    if (backend_ptrs[i] == moe_cache->borrow_backend()) {
+                        cparams.moe_cache_borrow_real_buft = backend_buft[i];
+                        backend_buft[i] = moe_cache->borrow_buft(backend_buft[i]);
+                    }
+                }
+                LLAMA_LOG_INFO("%s: borrowed reading: own step %u, bigger steps up to %u borrow from the MoE cache (-b %u)\n",
+                        __func__, cparams.moe_cache_borrow_own_ub, cparams.moe_cache_borrow_max_ub, cparams.n_batch);
+                if (cparams.moe_cache_borrow_max_ub <= cparams.n_ubatch) {
+                    LLAMA_LOG_WARN("%s: borrowed reading: no bigger step than -ub %u (raise -b to let it borrow)\n", __func__, cparams.n_ubatch);
+                }
+            }
             if (const char * rl = getenv("LLAMA_MOE_CACHE_READ_LAYERS"); rl != nullptr && *rl != '\0' && getenv("LLAMA_MOE_CACHE_LEND") == nullptr) {
                 const long v = strtol(rl, nullptr, 10);
                 if (v > 32) {
@@ -910,7 +933,7 @@ void llama_context::sched_reserve() {
 
     const uint32_t n_seqs = cparams.n_seq_max;
     // Lamplight 0022: with the cache in place, the working memory only needs the smaller step
-    const uint32_t n_tokens = std::min(cparams.n_ctx, cparams.moe_cache_lend_ub > 0 && !cparams.moe_cache_lent ?
+    uint32_t n_tokens = std::min(cparams.n_ctx, cparams.moe_cache_lend_ub > 0 && !cparams.moe_cache_lent ?
             std::min(cparams.n_ubatch, cparams.moe_cache_lend_ub) : cparams.n_ubatch);
 
     const size_t max_nodes = this->graph_max_nodes();
@@ -943,6 +966,99 @@ void llama_context::sched_reserve() {
 
     // avoid reserving graphs with zero outputs - assume one output per sequence
     const int n_outputs = n_seqs;
+
+    // Lamplight 0048: measure the working memory of writing and of the own step (it owns that much), then of bigger
+    // steps; the biggest step whose working memory fits in what it owns plus what the cache lends is the reading step
+    if (cparams.moe_cache_borrow && moe_cache && !model.no_alloc()) {
+        ggml_backend_t bb = moe_cache->borrow_backend();
+        int ib = -1;
+        for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+            if (backend_ptrs[i] == bb) {
+                ib = (int) i;
+            }
+        }
+        std::vector<size_t> sz(backend_ptrs.size(), 0);
+        auto measure = [&](uint32_t nt) -> size_t {
+            std::fill(sz.begin(), sz.end(), 0);
+            const uint32_t no = std::max<uint32_t>(1, std::min(nt, cparams.n_outputs_max));
+            if (!graph_reserve(nt, n_seqs, nt == n_seqs ? n_seqs : no, mctx.get(), true, sz.data())) {
+                return SIZE_MAX;
+            }
+            return ib >= 0 ? sz[ib] : SIZE_MAX;
+        };
+        const uint32_t own_ub = std::min(cparams.n_ctx, cparams.moe_cache_borrow_own_ub);
+        const size_t   own    = std::max(measure(n_seqs), measure(own_ub));
+        if (ib < 0 || own == SIZE_MAX || !moe_cache->borrow_setup(own)) {
+            LLAMA_LOG_WARN("%s: !!! borrowed reading NOT USED: reading at the own step %u\n", __func__, own_ub);
+            cparams.moe_cache_borrow = false;
+            for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+                if (backend_ptrs[i] == bb && cparams.moe_cache_borrow_real_buft) {
+                    backend_buft[i] = cparams.moe_cache_borrow_real_buft;
+                }
+            }
+            cparams.n_ubatch = own_ub;
+            n_tokens = own_ub;
+            sched_new({
+                /*.max_nodes  =*/ max_nodes,
+                /*.parallel   =*/ cparams.pipeline_parallel,
+                /*.op_offload =*/ cparams.op_offload,
+            });
+        } else {
+            const size_t room = moe_cache->borrow_own() + moe_cache->borrow_lendable();
+            uint32_t best = own_ub;
+            size_t   best_need = own;
+            std::vector<std::pair<uint32_t, size_t>> needs;
+            LLAMA_LOG_INFO("%s: borrowed reading: step %5u needs %8.2f MiB of working memory (owned)\n", __func__, own_ub, own/1024.0/1024.0);
+            for (uint32_t ub = own_ub*2; ; ub *= 2) {
+                const uint32_t u = std::min(ub, cparams.moe_cache_borrow_max_ub);
+                if (u <= best) {
+                    break;
+                }
+                const size_t need = measure(u);
+                const bool fits = need != SIZE_MAX && need <= room;
+                LLAMA_LOG_INFO("%s: borrowed reading: step %5u needs %8.2f MiB (%.2f MiB borrowed)%s\n", __func__, u, need/1024.0/1024.0,
+                        need > moe_cache->borrow_own() && need != SIZE_MAX ? (need - moe_cache->borrow_own())/1024.0/1024.0 : 0.0,
+                        fits ? "" : ", more than the cache lends");
+                if (!fits) {
+                    break;
+                }
+                needs.emplace_back(u, need);
+                best = u;
+                if (u == cparams.moe_cache_borrow_max_ub) {
+                    break;
+                }
+            }
+            // the card's own scratch (outside the scheduler) grows with the step too: keep room free for it
+            {
+                ggml_backend_dev_t dev = ggml_backend_get_device(bb);
+                size_t free = 0, total = 0;
+                ggml_backend_dev_memory(dev, &free, &total);
+                size_t spare = 512ull*1024*1024;
+                if (const char * sp = getenv("LLAMA_MOE_CACHE_BORROW_SPARE_MIB"); sp != nullptr && atol(sp) >= 0) {
+                    spare = (size_t) atol(sp)*1024*1024;
+                }
+                while (best > own_ub) {
+                    const size_t scratch = (size_t) (best - own_ub)*model.hparams.n_embd*std::max<uint32_t>(1, model.hparams.n_expert_used_max())*2;
+                    if (scratch + spare <= free) {
+                        break;
+                    }
+                    LLAMA_LOG_WARN("%s: borrowed reading: step %u would need about %.0f MiB of card scratch, %.0f MiB free: a smaller step\n",
+                            __func__, best, (scratch + spare)/1024.0/1024.0, free/1024.0/1024.0);
+                    best /= 2;
+                    best = std::max(best, own_ub);
+                }
+            }
+            for (const auto & [u, need] : needs) {
+                if (u == best) {
+                    best_need = need;
+                }
+            }
+            moe_cache->borrow_set_step(best_need);
+            cparams.n_ubatch = best;
+            n_tokens = std::min(cparams.n_ctx, best);
+            LLAMA_LOG_INFO("%s: borrowed reading: reading step %u (own %u)\n", __func__, best, own_ub);
+        }
+    }
 
     LLAMA_LOG_DEBUG("%s: worst-case: n_tokens = %d, n_seqs = %d, n_outputs = %d\n", __func__, n_tokens, n_seqs, n_outputs);
 
@@ -2426,6 +2542,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     // set the input data for the input tensors
     {
         //const auto t_start_us = ggml_time_us();
+
+        // Lamplight 0048: a graph at a borrowed step runs over the cache's first slots: empty them first
+        if (cparams.moe_cache_borrow && moe_cache) {
+            moe_cache->borrow_before_graph(ggml_backend_sched_get_plan_size(sched.get(), moe_cache->borrow_backend()));
+        }
 
         // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated
         res->set_inputs(&ubatch);
