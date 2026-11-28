@@ -35,6 +35,7 @@ enum server_task_type {
     SERVER_TASK_TYPE_DIALS,
     SERVER_TASK_TYPE_EXPERT_USED,
     SERVER_TASK_TYPE_TTS,
+    SERVER_TASK_TYPE_CONTEXT, // Lamplight 0035: change the context size, keeping the brain loaded when it can
 };
 
 // TODO: change this to more generic "response_format" to replace the "format_response_*" in server-common
@@ -261,6 +262,9 @@ struct server_task {
 
     // used by SERVER_TASK_TYPE_EXPERT_USED, null = only read the experts per word
     json expert_used;
+
+    // used by SERVER_TASK_TYPE_CONTEXT (Lamplight 0035): {"n_ctx": N, "moe_cache_mib": M}
+    json context_change;
 
     // used by SERVER_TASK_TYPE_TTS
     mtmd_helper::gen_audio::inp tts_inp;

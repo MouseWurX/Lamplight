@@ -1019,6 +1019,11 @@ struct common_init_result {
 
     std::vector<llama_adapter_lora_ptr> & lora();
 
+    // Lamplight 0035: hand the loaded brain over to the next common_init_result made with the same placement
+    // (same files, layers, devices, overrides, load mode), so a new context doesn't load the weights again. The
+    // context and everything else is freed as usual. Returns false (and keeps nothing) when it can't be kept.
+    bool keep_model_for_next();
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;

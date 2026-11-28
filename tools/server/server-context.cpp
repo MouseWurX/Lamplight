@@ -3824,6 +3824,59 @@ private:
                     res->data = expert_mask_json();
                     queue_results.send(std::move(res));
                 } break;
+            case SERVER_TASK_TYPE_CONTEXT:
+                {
+                    // Lamplight 0035: wait until no slot is busy, then make the context again
+                    bool busy = false;
+                    for (auto & slot : slots) {
+                        busy = busy || slot.is_processing();
+                    }
+                    if (busy) {
+                        queue_tasks.defer(std::move(task));
+                        break;
+                    }
+                    const json & c = task.context_change;
+                    common_params next = params_base;
+                    if (c.contains("n_ctx")) {
+                        next.n_ctx = c.at("n_ctx").get<int32_t>();
+                    }
+                    if (c.contains("moe_cache_mib")) {
+                        next.moe_cache_size = (size_t) std::max<int64_t>(0, c.at("moe_cache_mib").get<int64_t>()) << 20;
+                    }
+                    if (next.n_ctx < 0) {
+                        send_error(task, "n_ctx must be 0 (the brain's own) or more", ERROR_TYPE_INVALID_REQUEST);
+                        break;
+                    }
+                    const int32_t n_ctx_old = llama_n_ctx(ctx_tgt);
+                    const int64_t t0 = ggml_time_us();
+                    common_params prev = params_base;
+                    const bool kept = llama_init->keep_model_for_next();
+                    destroy();
+                    bool ok = load_model(next);
+                    std::string note;
+                    if (!ok) {
+                        // back to what worked; the brain may have to load again
+                        note = "the new size failed, the old one is back";
+                        if (!load_model(prev)) {
+                            GGML_ABORT("failed to load the brain again after a context change");
+                        }
+                    }
+                    SRV_INF("context %d -> %d tokens in %.2f s, brain %s\n", n_ctx_old, (int) llama_n_ctx(ctx_tgt),
+                            (ggml_time_us() - t0)/1e6, kept ? "offered to stay loaded" : "loaded again");
+                    if (!ok) {
+                        send_error(task, note, ERROR_TYPE_SERVER);
+                        break;
+                    }
+                    auto res = std::make_unique<server_task_result_expert_mask>();
+                    res->id   = task.id;
+                    res->data = json {
+                        {"n_ctx_old",  n_ctx_old},
+                        {"n_ctx",      llama_n_ctx(ctx_tgt)},
+                        {"n_ctx_slot", n_ctx_slot()},
+                        {"seconds",    (ggml_time_us() - t0)/1e6},
+                    };
+                    queue_results.send(std::move(res));
+                } break;
             case SERVER_TASK_TYPE_DIALS:
                 {
                     if (!task.dials.is_null()) {
@@ -7929,6 +7982,36 @@ void server_routes::init_routes() {
             return res;
         }
 
+        res->ok(result->to_json());
+        return res;
+    };
+
+    // Lamplight 0035: POST /context {"n_ctx": N, "moe_cache_mib": M} makes the context again with the new size once no
+    // slot is busy; the brain stays loaded when its placement doesn't change. The chats' caches are emptied (save and
+    // restore slots around it to keep them).
+    this->post_context = [this](const server_http_req & req) {
+        auto res = create_response();
+        json body = json::parse(req.body.empty() ? "{}" : req.body);
+        if (!body.is_object() || (!body.contains("n_ctx") && !body.contains("moe_cache_mib"))) {
+            res->error(format_error_response("give n_ctx and/or moe_cache_mib", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        auto & rd = res->rd;
+        {
+            server_task task(SERVER_TASK_TYPE_CONTEXT);
+            task.id = rd.get_new_id();
+            task.context_change = std::move(body);
+            rd.post_task(std::move(task));
+        }
+        auto result = rd.next(req.should_stop);
+        if (!result) {
+            GGML_ASSERT(req.should_stop());
+            return res;
+        }
+        if (result->is_error()) {
+            res->error(result->to_json());
+            return res;
+        }
         res->ok(result->to_json());
         return res;
     };
