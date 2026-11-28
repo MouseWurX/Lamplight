@@ -5,6 +5,7 @@
 #include "llama-kv-cells.h"
 #include "llama-memory.h"
 
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -356,7 +357,25 @@ public:
     void tiers_cut_main_mask(ggml_tensor * mask, const llama_ubatch * ubatch, uint32_t n_kv) const;
     // a batch (reading): for the newest `window` words, the tier slot and the cell it goes over
     void set_input_tier_fill(ggml_tensor * slots, ggml_tensor * cells_dst, const llama_ubatch * ubatch, uint32_t t, uint32_t n_kv) const;
+
+    // Lamplight 0049 (LLAMA_MOE_CACHE_TAIL): the cells from tail_lim to the end are lent to the MoE cache while the
+    // chat is short. take(from, to) is called before cells [from, to) are used again (the lender empties them and
+    // writes zeros there); lost() when the whole cache was cleared (the lender forgets what it kept there).
+    struct tail_hooks {
+        std::function<void(uint32_t from, uint32_t to)> take;
+        std::function<void()>                           lost;
+    };
+    const char * tail_refuse() const;                // why the tail can't be lent here, nullptr if it can
+    std::vector<ggml_tensor *> tail_tensors() const; // the tensors whose rows past tail_lim are lent (one row per cell)
+    void     tail_lend(uint32_t keep, uint32_t step, tail_hooks hooks);
+    uint32_t get_tail_lim() const { return tail_lim; }
 private:
+    uint32_t   tail_lim  = 0; // 0: nothing lent
+    uint32_t   tail_keep = 0;
+    uint32_t   tail_step = 0;
+    tail_hooks tail_cb;
+    bool       tail_share = false; // layers share or reuse tensors, or another cache's cells
+    bool tail_grow(uint32_t need); // cells up to need (padded) are the chat's again; false if all of them already are
 
     bool v_trans = true;  // the value tensor is transposed
 

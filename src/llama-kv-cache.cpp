@@ -88,6 +88,8 @@ llama_kv_cache::llama_kv_cache(
     v_cells_impl(other ? other->v_cells_impl : std::make_shared<llama_kv_cells_vec>()),
     v_cells(*v_cells_impl) {
 
+    tail_share = other != nullptr || (bool) reuse || (bool) share; // Lamplight 0049
+
     // shared cells view the source cache's K/V tensors, so the cell count
     // follows the source allocation: a fitted target can be smaller than the
     // draft default and oversized views would overflow the source tensors
@@ -556,6 +558,11 @@ void llama_kv_cache::clear(bool data) {
     }
 
     if (data) {
+        // Lamplight 0049: the lent tail is wiped too, so the lender forgets it and gets it back past the kept cells
+        if (tail_lim > 0 && tail_cb.lost) {
+            tail_cb.lost();
+            tail_lim = std::min(get_size(), tail_keep);
+        }
         for (auto & [_, buf] : ctxs_bufs) {
             ggml_backend_buffer_clear(buf.get(), 0);
         }
@@ -952,7 +959,11 @@ llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_
 
     for (const auto & ubatch : ubatches) {
         // only find a suitable slot for the ubatch. don't modify the cells yet
-        const auto sinfo_new = find_slot(ubatch, false);
+        auto sinfo_new = find_slot(ubatch, false);
+        // Lamplight 0049: no room before the lent tail, so take a step of it back and look again
+        while (sinfo_new.empty() && tail_grow(tail_lim + std::max(ubatch.n_tokens, tail_step))) {
+            sinfo_new = find_slot(ubatch, false);
+        }
         if (sinfo_new.empty()) {
             success = false;
             break;
@@ -1192,6 +1203,12 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
 
         uint32_t head_cur = v_heads[seq_to_stream[seq_id]];
 
+        // Lamplight 0049: the cells past tail_lim are lent, the search wraps there
+        const uint32_t n_cells = tail_lim > 0 ? std::min(tail_lim, cells.size()) : cells.size();
+        if (head_cur >= n_cells) {
+            head_cur = 0;
+        }
+
         // if we have enough unused cells before the current head ->
         //   better to start searching from the beginning of the cache, hoping to fill it
         if (head_cur > cells.get_used() + 2*n_tokens) {
@@ -1202,6 +1219,9 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
             LLAMA_LOG_ERROR("%s: n_tokens = %d > size = %u\n", __func__, n_tokens, cells.size());
             return { };
         }
+        if (n_tokens > n_cells) {
+            return { }; // the caller takes back more of the lent tail
+        }
 
         uint32_t n_tested = 0;
 
@@ -1210,8 +1230,8 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
         const uint32_t n_test = cont ? n_tokens : 1;
 
         while (true) {
-            if (head_cur + n_test > cells.size()) {
-                n_tested += cells.size() - head_cur;
+            if (head_cur + n_test > n_cells) {
+                n_tested += n_cells - head_cur;
                 head_cur = 0;
                 continue;
             }
@@ -1269,7 +1289,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
                 res.idxs[s].clear();
             }
 
-            if (n_tested >= cells.size()) {
+            if (n_tested >= n_cells) {
                 //LLAMA_LOG_ERROR("%s: failed to find a slot for %d tokens\n", __func__, n_tokens);
                 return { };
             }
@@ -2698,7 +2718,14 @@ ggml_cgraph * llama_kv_cache::build_graph_shift(llm_graph_result * res, llama_co
             continue;
         }
 
-        ggml_tensor * cur = build_rope_shift(cparams, ctx, layer.k, inp->k_shift, layer.k_rot, il);
+        // Lamplight 0049: only the chat's cells turn; the lent tail holds experts
+        ggml_tensor * k     = layer.k;
+        ggml_tensor * shift = inp->k_shift;
+        if (tail_lim > 0 && tail_lim < get_size()) {
+            k     = ggml_view_2d(ctx, layer.k, layer.k->ne[0], tail_lim, layer.k->nb[1], 0);
+            shift = ggml_view_1d(ctx, inp->k_shift, tail_lim, 0);
+        }
+        ggml_tensor * cur = build_rope_shift(cparams, ctx, k, shift, layer.k_rot, il);
 
         ggml_build_forward_expand(gf, cur);
     }
@@ -3085,6 +3112,9 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
             }
         } else {
             sinfo = find_slot(ubatch, false);
+            while (sinfo.empty() && tail_grow(tail_lim + std::max(cell_count, tail_step))) { // Lamplight 0049
+                sinfo = find_slot(ubatch, false);
+            }
             if (sinfo.empty()) {
                 LLAMA_LOG_ERROR("%s: failed to find %d available cells in kv cache\n", __func__,  cell_count);
                 return false;
@@ -3121,6 +3151,8 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
             LLAMA_LOG_ERROR("%s: not enough cells in kv cache\n", __func__);
             return false;
         }
+
+        tail_grow(cell_count); // Lamplight 0049: the cells go in from 0
 
         // the cells go in from 0, so a mirrored cache lands on the same ones as long as it restores the same count. the layout itself carries no more information here
         if (sinfo_in && (sinfo_in->empty() || sinfo_in->n_stream() != 1 || sinfo_in->idxs[0].size() != cell_count)) {
@@ -3447,6 +3479,58 @@ void llama_kv_cache::state_clear(llama_seq_id seq_id, uint32_t strm, const slot_
             }
         }
     }
+}
+
+// Lamplight 0049 (LLAMA_MOE_CACHE_TAIL)
+
+const char * llama_kv_cache::tail_refuse() const {
+    bool v_rows = true;
+    for (const auto & l : layers) {
+        if (l.k == nullptr || l.k_hot != nullptr || !l.k_tier.empty()) {
+            v_rows = false;
+        }
+    }
+    return n_stream > 1 || n_seq_max > 1 ? "it works with one chat at a time (-np 1)" :
+        tail_share ? "this cache shares cells or tensors with another" : is_indexer ? "indexer caches stay as they are" :
+        swa_type != LLAMA_SWA_TYPE_NONE ? "sliding-window caches are small already" : hparams.is_mla() ? "MLA brains keep a different cache" :
+        split_hot > 0 || !tiers.empty() || !v_rows ? "not together with LLAMA_KV_SPLIT or LLAMA_KV_TIERS" :
+        layers.empty() ? "no layer keeps chat memory" : nullptr;
+}
+
+std::vector<ggml_tensor *> llama_kv_cache::tail_tensors() const {
+    std::vector<ggml_tensor *> res;
+    for (const auto & l : layers) {
+        res.push_back(l.k);
+        if (l.v != nullptr && !v_trans) {
+            res.push_back(l.v); // a transposed V keeps a cell's values apart, one per row of the tensor
+        }
+    }
+    return res;
+}
+
+void llama_kv_cache::tail_lend(uint32_t keep, uint32_t step, tail_hooks hooks) {
+    tail_keep = std::min(get_size(), GGML_PAD(std::max<uint32_t>(keep, 256), 256u));
+    tail_step = GGML_PAD(std::max<uint32_t>(step, 256), 256u);
+    tail_cb   = std::move(hooks);
+    uint32_t used = 0;
+    for (uint32_t s = 0; s < n_stream; ++s) {
+        used = std::max(used, v_cells[s].used_max_p1());
+    }
+    tail_lim = std::max(tail_keep, std::min(get_size(), GGML_PAD(used, 256u)));
+}
+
+bool llama_kv_cache::tail_grow(uint32_t need) {
+    if (tail_lim == 0 || tail_lim >= get_size() || need <= tail_lim) {
+        return false;
+    }
+    const uint32_t to = std::min(get_size(), GGML_PAD(need, 256u));
+    LLAMA_LOG_INFO("%s: chat memory takes back cells %u to %u from the MoE cache (%u of %u now the chat's)\n", __func__,
+            tail_lim, to, to, get_size());
+    if (tail_cb.take) {
+        tail_cb.take(tail_lim, to);
+    }
+    tail_lim = to;
+    return true;
 }
 
 //

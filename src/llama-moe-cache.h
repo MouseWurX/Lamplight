@@ -109,6 +109,14 @@ public:
     // before a graph that uses peak bytes of the working memory (from its start): empties the slots it runs over
     void borrow_before_graph(size_t peak);
 
+    // Lamplight 0049 (LLAMA_MOE_CACHE_TAIL=1): the shelf. The chat memory's cells past `keep` (rows of tensors, each
+    // with size rows) hold evicted experts until the chat takes them back with tail_take(from, to); tail_lost() after
+    // the chat memory was wiped. tail_wanted: asked for, and nothing here refuses it.
+    bool tail_wanted() const;
+    bool tail_attach(const std::vector<ggml_tensor *> & tensors, uint32_t size, uint32_t keep);
+    void tail_take(uint32_t from, uint32_t to);
+    void tail_lost();
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;

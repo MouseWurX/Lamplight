@@ -12,6 +12,9 @@
 #include "llama-mmap.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
+#include "llama-kv-cache.h"
+#include "llama-kv-cache-iswa.h"
+#include "llama-memory-hybrid.h"
 #include "llama-expert-tiers.h"
 #include "llama-ext.h"
 #include "llama-sampler.h"
@@ -669,6 +672,33 @@ llama_context::llama_context(
                         __func__, cparams.moe_cache_borrow_own_ub, cparams.moe_cache_borrow_max_ub, cparams.n_batch);
                 if (cparams.moe_cache_borrow_max_ub <= cparams.n_ubatch) {
                     LLAMA_LOG_WARN("%s: borrowed reading: no bigger step than -ub %u (raise -b to let it borrow)\n", __func__, cparams.n_ubatch);
+                }
+            }
+            // Lamplight 0049: LLAMA_MOE_CACHE_TAIL=1 lends the chat memory past LLAMA_MOE_CACHE_TAIL_KEEP cells (default
+            // 8192) to the cache as a shelf for evicted experts; the chat takes it back LLAMA_MOE_CACHE_TAIL_STEP cells
+            // (default 8192) at a time as it grows
+            if (moe_cache->tail_wanted()) {
+                llama_kv_cache * kv = dynamic_cast<llama_kv_cache *>(memory.get());
+                if (auto * h = dynamic_cast<llama_memory_hybrid *>(memory.get())) {
+                    kv = h->get_mem_attn();
+                } else if (auto * w = dynamic_cast<llama_kv_cache_iswa *>(memory.get())) {
+                    kv = w->get_base();
+                }
+                auto env_u = [](const char * name, uint32_t def) {
+                    const char * v = getenv(name);
+                    return v != nullptr && atol(v) > 0 ? (uint32_t) atol(v) : def;
+                };
+                const uint32_t keep = GGML_PAD(std::max<uint32_t>(256, env_u("LLAMA_MOE_CACHE_TAIL_KEEP", 8192)), 256u);
+                const uint32_t step = env_u("LLAMA_MOE_CACHE_TAIL_STEP", 8192);
+                const char * why = kv == nullptr ? "this brain keeps no chat memory of that kind" : kv->tail_refuse();
+                if (why != nullptr) {
+                    LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_CACHE_TAIL NOT USED: %s\n", __func__, why);
+                } else if (moe_cache->tail_attach(kv->tail_tensors(), kv->get_size(), std::min(keep, kv->get_size()))) {
+                    llama_moe_cache * mc = moe_cache.get();
+                    kv->tail_lend(keep, step, {
+                        [mc](uint32_t from, uint32_t to) { mc->tail_take(from, to); },
+                        [mc]() { mc->tail_lost(); },
+                    });
                 }
             }
             if (const char * rl = getenv("LLAMA_MOE_CACHE_READ_LAYERS"); rl != nullptr && *rl != '\0' && getenv("LLAMA_MOE_CACHE_LEND") == nullptr) {
