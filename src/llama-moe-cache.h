@@ -98,6 +98,9 @@ public:
     // Lamplight 0048 (LLAMA_MOE_CACHE_BORROW=1): borrowed reading. The card's working memory and the cache share one
     // region; graphs at a bigger reading step borrow the coldest slots of the cache's first bank (see the impl).
     bool borrow_on() const;
+    // Lamplight 0060: the RAM cache's copy of expert e of the expert tensor w, or nullptr when it has none (or is
+    // off). A hit counts as a use. The bytes stay valid until the next MoE cache copy call. Main thread only.
+    const void * ram_lookup(const struct ggml_tensor * w, int32_t e);
     // the card whose working memory borrows (nullptr if off)
     ggml_backend_t borrow_backend() const;
     // the buffer type the scheduler must use for that card (buft itself if it is not that card's, or borrowing is off)
