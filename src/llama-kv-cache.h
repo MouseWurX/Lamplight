@@ -23,6 +23,7 @@ struct llama_kv_cache_tier_view {
     uint32_t window;
     uint32_t ring;
     const std::vector<llama_pos> * tag;
+    bool sink = false; // Lamplight 0122: the chat's first `window` positions, at slot = position
 };
 
 class llama_kv_cache : public llama_memory_i {
@@ -316,11 +317,16 @@ private:
         uint32_t  window;
         uint32_t  ring;
         std::vector<llama_pos> tag; // the position each slot holds, -1 for none
+        // Lamplight 0122 (LLAMA_KV_SINK): the sharp start. It holds the chat's FIRST `window` positions at slot =
+        // position, not the newest; later words go to two spare slots never read (the batch's newest word to the
+        // second, so a batch's overlay always has one real pair). Kept first, as the sharpest tier.
+        bool      sink = false;
     };
     std::vector<kv_tier> tiers;      // sharpest first (the smallest window)
     uint32_t tier_slack = 0;         // the biggest batch whose words all keep their windows (ring - window)
     mutable uint32_t tiers_told = 0;
     void tiers_forget(llama_pos p0, llama_pos p1); // positions in [p0, p1) leave the tiers (p1 < 0: to the end)
+    void tiers_forget_moved(llama_pos p0, llama_pos shift); // Lamplight 0122: words from p0 on moved by shift
 
     mutable bool split_writing = false; // set while the split-aware attention stores K and V
     mutable uint32_t split_told = 0;

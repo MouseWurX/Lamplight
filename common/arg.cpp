@@ -2427,7 +2427,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             "allowed values: %s\n"
             "(default: %s)\n"
             "Progressive Memory (Lamplight 0039): env LLAMA_KV_TIERS=type:window,... keeps the newest words again at sharper types\n"
-            "(Lamplight 0045: env LLAMA_KV_TIERS_EXPLICIT=1 forces the old two-pass way of writing, for tests)",
+            "(Lamplight 0045: env LLAMA_KV_TIERS_EXPLICIT=1 forces the old two-pass way of writing, for tests)\n"
+            "Sharp start (Lamplight 0122): env LLAMA_KV_SINK=type:tokens (e.g. f16:128) keeps the chat's first tokens again at a sharp type",
             get_all_kv_cache_types().c_str(),
             ggml_type_name(params.cache_type_v)
         ),

@@ -62,6 +62,30 @@ static void ggml_gen_hadamard(ggml_tensor * tensor) {
 // llama_kv_cache
 //
 
+// Lamplight 0122: LLAMA_ATTN_ROT_K_NROT / LLAMA_ATTN_ROT_V_NROT pick the rotation's block size for the drift runs
+// (a power of 2 from 64 that divides the head; 0 = the whole head's largest). Unset keeps upstream's choice.
+static uint32_t rot_size_env(const char * key, uint32_t dflt, int64_t head) {
+    const char * e = getenv(key);
+    if (e == nullptr || *e == '\0' || head <= 0) {
+        return dflt;
+    }
+    long long want = atoll(e);
+    if (want == 0) {
+        want = 64;
+        while (head % (2*want) == 0) {
+            want *= 2;
+        }
+    }
+    if (want < 64 || (want & (want - 1)) != 0 || head % want != 0) {
+        LLAMA_LOG_WARN("%s: !!! %s=%s NOT USED: a power of 2 from 64 that divides the head (%lld), or 0; keeping %u\n", __func__, key, e, (long long) head, dflt);
+        return dflt;
+    }
+    if ((uint32_t) want != dflt) {
+        LLAMA_LOG_INFO("%s: %s=%lld: rotation in blocks of %lld (upstream picks %u)\n", __func__, key, want, want, dflt);
+    }
+    return (uint32_t) want;
+}
+
 llama_kv_cache::llama_kv_cache(
         const llama_model & model,
                      bool   no_alloc,
@@ -184,14 +208,25 @@ llama_kv_cache::llama_kv_cache(
     // Lamplight 0039: LLAMA_KV_TIERS="q8_0:8192,q4_0:65536" (type:words, sharpest first) keeps the newest words
     // again at sharper types, in rings beside the cache; attention reads each word from the sharpest copy that has
     // it. LLAMA_KV_TIERS_SLACK (default 8192, rounded up to 256) is the biggest batch the windows hold through.
-    if (const char * ts = getenv("LLAMA_KV_TIERS"); ts != nullptr && *ts != '\0') {
+    // Lamplight 0122: LLAMA_KV_SINK="f16:128" (type:tokens) keeps the chat's first tokens again at a sharp type,
+    // read like a Progressive ring (it works with or without LLAMA_KV_TIERS)
+    const char * ks = getenv("LLAMA_KV_SINK");
+    if (ks != nullptr && *ks == '\0') {
+        ks = nullptr;
+    }
+    const char * ts_env = getenv("LLAMA_KV_TIERS");
+    if (ts_env != nullptr && *ts_env == '\0') {
+        ts_env = nullptr;
+    }
+    if (ts_env != nullptr || ks != nullptr) {
+        const char * ts = ts_env != nullptr ? ts_env : "";
         std::vector<kv_tier> want;
         std::string spec = ts, bad;
         uint32_t slack = 8192;
         if (const char * sl = getenv("LLAMA_KV_TIERS_SLACK"); sl != nullptr && atoll(sl) > 0) {
             slack = GGML_PAD((uint32_t) std::min<long long>(atoll(sl), 1 << 20), 256u);
         }
-        for (size_t at = 0; at <= spec.size() && bad.empty(); ) {
+        for (size_t at = 0; !spec.empty() && at <= spec.size() && bad.empty(); ) {
             const size_t end = std::min(spec.find(',', at), spec.size());
             const std::string item = spec.substr(at, end - at);
             const size_t colon = item.find(':');
@@ -214,14 +249,49 @@ llama_kv_cache::llama_kv_cache(
             }
             at = end + 1;
         }
+        // Lamplight 0122: the sharp start, type:tokens (16 to 4096), first in the list so it is the sharpest
+        std::string bad_sink;
+        uint32_t sink_n = 0;
+        if (ks != nullptr) {
+            const std::string item = ks;
+            const size_t colon = item.find(':');
+            ggml_type type = GGML_TYPE_COUNT;
+            for (int i = 0; colon != std::string::npos && i < GGML_TYPE_COUNT; ++i) {
+                const char * nm = ggml_type_name((ggml_type) i);
+                if (nm != nullptr && item.compare(0, colon, nm) == 0 && ggml_get_type_traits((ggml_type) i)->from_float_ref != nullptr) {
+                    type = (ggml_type) i;
+                }
+            }
+            const long long n = colon == std::string::npos ? 0 : atoll(item.c_str() + colon + 1);
+            if (type == GGML_TYPE_COUNT || n < 16 || n > 4096) {
+                bad_sink = "can't read \"" + item + "\" (type:tokens, 16 to 4096, for example f16:128)";
+            } else if (want.size() == 4) {
+                bad_sink = "at most 4 tiers, the sharp start counted";
+            } else {
+                sink_n = (uint32_t) n;
+                want.insert(want.begin(), kv_tier { type, sink_n, GGML_PAD(sink_n + 2, 256u), {}, true });
+            }
+        }
+        if (bad.empty() && !bad_sink.empty()) {
+            bad = bad_sink;
+        }
+        uint32_t widest = 0;
+        for (const auto & t : want) {
+            widest = std::max(widest, t.window);
+        }
         const char * why = !bad.empty() ? bad.c_str() : want.empty() ? "no tiers given" : v_trans ? "it needs flash attention" :
             n_stream > 1 || n_seq_max > 1 ? "it works with one chat at a time (-np 1)" : is_mla ? "MLA brains keep a different cache" :
             other != nullptr || share ? "this cache shares cells with another" : is_indexer ? "indexer caches stay as they are" :
             swa_type != LLAMA_SWA_TYPE_NONE ? "sliding-window caches are small already" : split_req > 0 ? "it can't be used with LLAMA_KV_SPLIT" :
             getenv("LLAMA_KQ_MASK_BUILD") || getenv("LLAMA_KQ_MASK_POS") ? "it needs the attention mask table (unset LLAMA_KQ_MASK_BUILD / _POS)" :
-            want.back().window >= kv_size ? "the context is not bigger than the biggest window" : nullptr;
+            widest >= kv_size ? "the context is not bigger than the biggest window" : nullptr;
         if (why != nullptr) {
-            LLAMA_LOG_WARN("%s: !!! LLAMA_KV_TIERS=%s NOT USED%s%s: %s\n", __func__, ts, *name_tag ? " for the " : "", name_tag, why);
+            if (ts_env != nullptr) {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_KV_TIERS=%s NOT USED%s%s: %s\n", __func__, ts, *name_tag ? " for the " : "", name_tag, why);
+            }
+            if (ks != nullptr) {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_KV_SINK=%s NOT USED%s%s: %s\n", __func__, ks, *name_tag ? " for the " : "", name_tag, why);
+            }
         } else {
             for (auto & t : want) {
                 t.tag.assign(t.ring, -1);
@@ -351,7 +421,7 @@ llama_kv_cache::llama_kv_cache(
     if (!tiers.empty()) {
         std::string list;
         for (const auto & t : tiers) {
-            list += format("%s%s for the newest %u", list.empty() ? "" : ", ", ggml_type_name(t.type), t.window);
+            list += format(t.sink ? "%s%s for the first %u (the sharp start, LLAMA_KV_SINK)" : "%s%s for the newest %u", list.empty() ? "" : ", ", ggml_type_name(t.type), t.window);
         }
         LLAMA_LOG_INFO("%s: Progressive Memory: every word at %s/%s, again at %s words (batches up to %u keep it; LLAMA_KV_TIERS)\n",
             __func__, ggml_type_name(type_k), ggml_type_name(type_v), list.c_str(), tier_slack);
@@ -407,7 +477,7 @@ llama_kv_cache::llama_kv_cache(
                 n += t < l.k_tier.size() && l.k_tier[t] ? ggml_nbytes(l.k_tier[t]) : 0;
                 n += t < l.v_tier.size() && l.v_tier[t] ? ggml_nbytes(l.v_tier[t]) : 0;
             }
-            rings += format(", sharp rings (%s): %7.2f MiB", ggml_type_name(tiers[t].type), n / (1024.0f * 1024.0f));
+            rings += format(tiers[t].sink ? ", sharp start (%s): %7.2f MiB" : ", sharp rings (%s): %7.2f MiB", ggml_type_name(tiers[t].type), n / (1024.0f * 1024.0f));
         }
 
         LLAMA_LOG_INFO("%s: size = %7.2f MiB (%6u cells, %3d layers, %2u/%u seqs), K (%s): %7.2f MiB, V (%s): %7.2f MiB%s\n", __func__,
@@ -462,6 +532,7 @@ llama_kv_cache::llama_kv_cache(
             while (n_embd_head_k_all % (2*n_rot_k) == 0) {
                 n_rot_k *= 2;
             }
+            n_rot_k = rot_size_env("LLAMA_ATTN_ROT_K_NROT", n_rot_k, n_embd_head_k_all); // Lamplight 0122
         }
         if (attn_rot_v) {
             n_rot_v = 64;
@@ -470,6 +541,7 @@ llama_kv_cache::llama_kv_cache(
             //while (hparams.n_embd_head_v() % (2*n_rot_v) == 0) {
             //    n_rot_v *= 2;
             //}
+            n_rot_v = rot_size_env("LLAMA_ATTN_ROT_V_NROT", n_rot_v, n_embd_head_v_all); // Lamplight 0122
         }
     }
 
@@ -753,7 +825,7 @@ void llama_kv_cache::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, ll
         return;
     }
 
-    if (shift != 0) { tiers_forget(0, -1); } // Lamplight 0039: moved words are read from the main cache until written again
+    if (shift != 0) { tiers_forget_moved(p0 < 0 ? 0 : p0, shift); } // Lamplight 0039, 0122: moved words are read from the main cache until written again
 
     GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
     GGML_ASSERT(hparams.n_pos_per_embd() == 1 && "seq_add() is only supported for n_pos_per_embd() == 1");
@@ -1332,7 +1404,11 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
 
             // Lamplight 0039: the graph writes this word into every tier's ring at pos % ring
             for (auto & t : tiers) {
-                t.tag[ubatch.pos[i] % t.ring] = ubatch.pos[i];
+                if (!t.sink) {
+                    t.tag[ubatch.pos[i] % t.ring] = ubatch.pos[i];
+                } else if (ubatch.pos[i] >= 0 && ubatch.pos[i] < (llama_pos) t.window) {
+                    t.tag[ubatch.pos[i]] = ubatch.pos[i]; // Lamplight 0122: the sharp start keeps only the first words
+                }
             }
 
             if (ubatch.is_pos_2d() || ubatch.token || hparams.ple_n_heads > 0) {
@@ -1756,14 +1832,36 @@ ggml_tensor * llama_kv_cache::cpy_v_tier(ggml_context * ctx, ggml_tensor * v_cur
 void llama_kv_cache::set_input_tier_idxs(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t t) const {
     GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer));
     int64_t * data = (int64_t *) dst->data;
+    const auto & x = tiers[t];
+    if (!x.sink) {
+        for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+            data[i] = ubatch->pos[i] % x.ring;
+        }
+        return;
+    }
+    // Lamplight 0122: the sharp start. The first words at slot = position; the batch's newest later word alone in
+    // spare slot window + 1 (so it holds exactly that word), every other later word in spare slot window
+    uint32_t i_new = 0;
+    for (uint32_t i = 1; i < ubatch->n_tokens; ++i) {
+        if (ubatch->pos[i] > ubatch->pos[i_new]) {
+            i_new = i;
+        }
+    }
     for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
-        data[i] = ubatch->pos[i] % tiers[t].ring;
+        const llama_pos p = ubatch->pos[i];
+        data[i] = p >= 0 && p < (llama_pos) x.window ? p : i == i_new ? x.window + 1 : x.window;
     }
 }
 
 // the tier that holds position p for a word at position p_cur, or -1 when only the main cache has it
 static int tier_of(const std::vector<llama_kv_cache_tier_view> & tv, llama_pos p, llama_pos p_cur) {
     for (size_t t = 0; t < tv.size(); ++t) {
+        if (tv[t].sink) { // Lamplight 0122: the sharp start holds the first words, at slot = position
+            if (p >= 0 && p <= p_cur && p < (llama_pos) tv[t].window && (*tv[t].tag)[p] == p) {
+                return (int) t;
+            }
+            continue;
+        }
         if (p <= p_cur && p_cur - p < (llama_pos) tv[t].window && (*tv[t].tag)[p % tv[t].ring] == p) {
             return (int) t;
         }
@@ -1775,7 +1873,7 @@ void llama_kv_cache::set_input_tier_mask(ggml_tensor * dst, const llama_ubatch *
     GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer) && dst->type == GGML_TYPE_F16 && ubatch->n_tokens == 1);
     std::vector<llama_kv_cache_tier_view> tv;
     for (const auto & x : tiers) {
-        tv.push_back({ x.window, x.ring, &x.tag });
+        tv.push_back({ x.window, x.ring, &x.tag, x.sink });
     }
     const llama_pos p_cur = ubatch->pos[0];
     ggml_fp16_t * data = (ggml_fp16_t *) dst->data;
@@ -1793,7 +1891,7 @@ void llama_kv_cache::tiers_cut_main_mask(ggml_tensor * mask, const llama_ubatch 
     GGML_ASSERT(ggml_backend_buffer_is_host(mask->buffer) && mask->type == GGML_TYPE_F16 && ubatch->n_tokens == 1);
     std::vector<llama_kv_cache_tier_view> tv;
     for (const auto & x : tiers) {
-        tv.push_back({ x.window, x.ring, &x.tag });
+        tv.push_back({ x.window, x.ring, &x.tag, x.sink });
     }
     const auto & cells = v_cells[0];
     const llama_pos p_cur = ubatch->pos[0];
@@ -1814,6 +1912,46 @@ void llama_kv_cache::set_input_tier_fill(ggml_tensor * slots, ggml_tensor * cell
     llama_pos p_new = -1;
     for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
         p_new = std::max(p_new, ubatch->pos[i]);
+    }
+    if (x.sink) {
+        // Lamplight 0122: the sharp start's first words, each with the cell that holds it
+        std::vector<int32_t> cell_of(x.window, -1);
+        int32_t c_new = -1;
+        for (uint32_t c = 0; c < n_kv && c < cells.size(); ++c) {
+            if (cells.is_empty(c)) {
+                continue;
+            }
+            const llama_pos p = cells.pos_get(c);
+            if (p >= 0 && p < (llama_pos) x.window) {
+                cell_of[p] = (int32_t) c;
+            }
+            if (p == p_new) {
+                c_new = (int32_t) c;
+            }
+        }
+        int32_t * sd = (int32_t *) slots->data;
+        int64_t * cd = (int64_t *) cells_dst->data;
+        const int64_t n = slots->ne[0];
+        int64_t k = 0;
+        for (uint32_t p = 0; p < x.window && k < n; ++p) {
+            if (cell_of[p] >= 0 && x.tag[p] == (llama_pos) p) {
+                sd[k] = (int32_t) p;
+                cd[k] = cell_of[p];
+                ++k;
+            }
+        }
+        if (k == 0) {
+            // nothing sharp to lay (a loaded chat): the batch's newest word, from the spare slot that holds only it
+            GGML_ASSERT(c_new >= 0);
+            sd[k] = (int32_t) (p_new < (llama_pos) x.window ? p_new : (llama_pos) x.window + 1);
+            cd[k] = c_new;
+            ++k;
+        }
+        for (int64_t j = k; j < n; ++j) {
+            sd[j] = sd[0];
+            cd[j] = cd[0];
+        }
+        return;
     }
     // the newest `window` positions, each with the cell that holds it (the cells are in this batch's view, < n_kv)
     std::vector<int32_t> cell_of(x.window, -1);
@@ -1846,6 +1984,19 @@ void llama_kv_cache::set_input_tier_fill(ggml_tensor * slots, ggml_tensor * cell
     for (int64_t j = k; j < n; ++j) {
         sd[j] = sd[0];
         cd[j] = cd[0];
+    }
+}
+
+// Lamplight 0122: words from p0 on moved by shift. The rings forget everything (their slots follow positions);
+// the sharp start keeps the words before both the moved range and where it lands (Bob's cut of old tool results)
+void llama_kv_cache::tiers_forget_moved(llama_pos p0, llama_pos shift) {
+    const llama_pos from = std::max<llama_pos>(0, std::min(p0, p0 + shift));
+    for (auto & t : tiers) {
+        for (auto & q : t.tag) {
+            if (q >= 0 && (!t.sink || q >= from)) {
+                q = -1;
+            }
+        }
     }
 }
 
