@@ -2950,6 +2950,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         {
             std::vector<ggml_tensor *> todo = { cpu_experts };
             int n_pinned = 0;
+            static const bool card_round = [] {
+                const char * e = getenv("LLAMA_MOE_CACHE_CPU_ROUND");
+                const bool on = e == nullptr || strcmp(e, "0") != 0;
+                LLAMA_LOG_INFO("%s: the expert cache's processor part rounds like the card (blocks of 32): %s\n", __func__, on ? "on" : "off (LLAMA_MOE_CACHE_CPU_ROUND=0)");
+                return on;
+            }();
             for (size_t i = 0; i < todo.size() && i < 256; ++i) {
                 ggml_tensor * t = todo[i];
                 if (t == nullptr || t == cur || t == selected_experts) {
@@ -2961,6 +2967,19 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 if (t->op == GGML_OP_MUL_MAT_ID) {
                     ggml_backend_sched_set_tensor_backend(sched, t, backend_cpu);
                     n_pinned++;
+                    // Lamplight 0040: the processor rounds the product's input in blocks of 32 like the card, so the
+                    // misses come out as the card would have made them (LLAMA_MOE_CACHE_CPU_ROUND=0: the k-quants' own 256)
+                    if (card_round) {
+                        const int32_t one = 1;
+                        memcpy(t->op_params, &one, sizeof(one));
+                        // repacked experts run in the repack code, which keeps the k-quants' own rounding
+                        static bool told = false;
+                        if (!told && t->src[0] != nullptr && t->src[0]->buffer != nullptr &&
+                            strstr(ggml_backend_buft_name(ggml_backend_buffer_get_type(t->src[0]->buffer)), "REPACK") != nullptr) {
+                            told = true;
+                            LLAMA_LOG_WARN("%s: !!! rounding like the card NOT USED for repacked experts (they keep blocks of 256)\n", __func__);
+                        }
+                    }
                 }
                 for (ggml_tensor * src : t->src) {
                     if (src != nullptr && src->op != GGML_OP_NONE) {
