@@ -77,6 +77,7 @@ class ServerProcess:
     n_ga: int | None = None
     n_ga_w: int | None = None
     n_predict: int | None = None
+    reverse_prompt: str | None = None
     n_prompts: int | None = 0
     slot_save_path: str | None = None
     id_slot: int | None = None
@@ -136,6 +137,7 @@ class ServerProcess:
     mcp_servers_json: str | None = None
     cors_origins: str | None = None
     llama_cache: str | None = None
+    share_console: bool = False  # Windows: console control events only reach a server on the console of the tests
 
     # session variables
     process: subprocess.Popen | None = None
@@ -248,6 +250,8 @@ class ServerProcess:
             server_args.extend(["-fa", self.fa])
         if self.n_predict:
             server_args.extend(["--n-predict", self.n_predict])
+        if self.reverse_prompt is not None:
+            server_args.extend(["--reverse-prompt", self.reverse_prompt])
         if self.slot_save_path:
             server_args.extend(["--slot-save-path", self.slot_save_path])
         if self.n_ga:
@@ -333,9 +337,10 @@ class ServerProcess:
 
         flags = 0
         if "nt" == os.name:
-            flags |= subprocess.DETACHED_PROCESS
             flags |= subprocess.CREATE_NEW_PROCESS_GROUP
-            flags |= subprocess.CREATE_NO_WINDOW
+            if not self.share_console:
+                flags |= subprocess.DETACHED_PROCESS
+                flags |= subprocess.CREATE_NO_WINDOW
 
         if self.log_path:
             self._log = open(self.log_path, "w")
