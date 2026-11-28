@@ -3771,6 +3771,14 @@ static void ggml_backend_rpc_device_event_synchronize(ggml_backend_dev_t dev, gg
     dispatcher->event_synchronize(event);
 }
 
+// Lamplight 0057 (tests only): the stand-in card takes big expert products from RAM as a real card does (op offload
+// at 32 rows or more), so the long reads' upload path runs in the tests. Off unless GGML_RPC_TEST_OFFLOAD is set.
+static bool ggml_backend_rpc_device_offload_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
+    GGML_UNUSED(dev);
+    static const bool on = getenv("GGML_RPC_TEST_OFFLOAD") && atoi(getenv("GGML_RPC_TEST_OFFLOAD")) != 0;
+    return on && op->op == GGML_OP_MUL_MAT_ID && op->ne[2] >= 32;
+}
+
 static const struct ggml_backend_device_i ggml_backend_rpc_device_i = {
     /* .get_name             = */ ggml_backend_rpc_device_get_name,
     /* .get_description      = */ ggml_backend_rpc_device_get_description,
@@ -3783,7 +3791,7 @@ static const struct ggml_backend_device_i ggml_backend_rpc_device_i = {
     /* .buffer_from_host_ptr = */ NULL,
     /* .supports_op          = */ ggml_backend_rpc_device_supports_op,
     /* .supports_buft        = */ ggml_backend_rpc_device_supports_buft,
-    /* .offload_op           = */ NULL,
+    /* .offload_op           = */ ggml_backend_rpc_device_offload_op,
     /* .event_new            = */ ggml_backend_rpc_device_event_new,
     /* .event_free           = */ ggml_backend_rpc_device_event_free,
     /* .event_synchronize    = */ ggml_backend_rpc_device_event_synchronize,

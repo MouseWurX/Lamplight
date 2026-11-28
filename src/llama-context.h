@@ -20,6 +20,7 @@ struct llama_model;
 class llama_batch_allocr;
 class llama_moe_cache;
 struct llama_expert_prefetch; // Lamplight 0019
+struct llama_pinned_upload;   // Lamplight 0057
 
 class llama_io_read_i;
 class llama_io_write_i;
@@ -449,6 +450,10 @@ private:
     // Lamplight 0019: the next layer's experts copied to the card while this layer works (LLAMA_PREFETCH_EXPERTS=1)
     std::unique_ptr<llama_expert_prefetch> expert_prefetch;
     bool expert_prefetch_tried = false;
+
+    // Lamplight 0057: long reads' uploads from RAM through a pinned ring, copied by threads (LLAMA_MOE_PINNED_UPLOAD=1)
+    std::unique_ptr<llama_pinned_upload> pinned_upload;
+    bool pinned_upload_tried = false;
 
     // graph reallocations during inference where the backend assignments did not change, split by whether the
     // graph size is the same as the previously scheduled one (unexpected) or different

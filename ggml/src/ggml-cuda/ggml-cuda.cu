@@ -1725,6 +1725,23 @@ static void * ggml_cuda_host_malloc(size_t size) {
     return ptr;
 }
 
+// Lamplight 0057: pinned memory even when GGML_CUDA_NO_PINNED is set (that switch is for the step buffer; the long
+// reads' upload ring must be pinned or its copies are not asynchronous). nullptr when the driver refuses.
+static void * ggml_backend_cuda_pinned_alloc(size_t size) {
+    void * ptr = nullptr;
+    if (cudaMallocHost(&ptr, size) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return nullptr;
+    }
+    return ptr;
+}
+
+static void ggml_backend_cuda_pinned_free(void * ptr) {
+    if (ptr) {
+        CUDA_CHECK(cudaFreeHost(ptr));
+    }
+}
+
 static ggml_backend_buffer_t ggml_backend_cuda_host_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
     void * ptr = ggml_cuda_host_malloc(size);
 
@@ -6911,6 +6928,13 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     // Lamplight 0048: a CUDA buffer over memory another CUDA buffer owns (the expert cache's borrowed reading)
     if (strcmp(name, "ggml_backend_cuda_buffer_from_ptr") == 0) {
         return (void *)ggml_backend_cuda_buffer_from_ptr;
+    }
+    // Lamplight 0057: pinned memory for the long reads' upload ring
+    if (strcmp(name, "ggml_backend_cuda_pinned_alloc") == 0) {
+        return (void *)ggml_backend_cuda_pinned_alloc;
+    }
+    if (strcmp(name, "ggml_backend_cuda_pinned_free") == 0) {
+        return (void *)ggml_backend_cuda_pinned_free;
     }
     // Lamplight 0042: mapped pinned memory for the MoE doorbell
     if (strcmp(name, "ggml_backend_cuda_moe_doorbell_alloc") == 0) {
