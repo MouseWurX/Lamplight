@@ -5678,6 +5678,12 @@ private:
         if (!slot.task->params.expert_trace || !slot.task->params.expert_trace_stream || !slot.task->params.stream || !etrace.on) {
             return out;
         }
+        // Lamplight 0018: a piece every N written words only (the first word always gets one, so a viewer lights up
+        // at once). No piece, no wait for the card: the rows in between stay counted and go in the next piece.
+        const int32_t every = std::clamp<int32_t>(slot.task->params.expert_trace_every, 1, (int32_t) server_expert_trace::part_max_rows);
+        if (every > 1 && slot.stats.n_gen > 1 && slot.stats.n_gen % every != 0) {
+            return out;
+        }
         llama_synchronize(ctx_tgt);
         std::lock_guard<std::mutex> lock(etrace.mutex);
         if (etrace.bad || etrace.n_used <= 0 || etrace.sent_tag >= etrace.tags.size()) {

@@ -85,6 +85,7 @@ struct task_params {
     bool expert_trace    = false; // Lamplight: report which experts every layer picked for every token
     bool expert_trace_heads = false; // Lamplight: with expert_trace, report the busiest attention heads instead
     bool expert_trace_stream = false; // Lamplight: with expert_trace and stream, every streamed piece carries the rows read since the last one
+    int32_t expert_trace_every = 1; // Lamplight 0018: with expert_trace_stream, a piece every N written words (1 to 64); the rows in between ride in the next piece
     bool expert_trace_mass  = false; // Lamplight: with expert_trace, also add up each expert's router-weighted output size (REAP)
     bool return_progress = false;
     int32_t prompt_odds      = 0; // Lamplight: odds for the prompt's own tokens, with the top N other tokens at each place (0 = off)

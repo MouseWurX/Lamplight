@@ -42,6 +42,9 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
     add((new field_bool("expert_trace_stream", params.expert_trace_stream))
         ->set_desc("Lamplight: with `expert_trace` and `stream`, every streamed piece carries the trace rows read since the previous piece, in `expert_trace_part` ({from, n_prompt, rows} plus the shape fields), so a viewer can light up while the reply is written. The full trace still comes with the last piece"));
 
+    add((new field_num("expert_trace_every", params.expert_trace_every))
+        ->set_desc("Lamplight: with `expert_trace_stream`, send the trace rows with every Nth written word only (1 to 64, default 1), so the engine waits for the card once every N words instead of every word. The rows in between ride in the next piece, and the full trace still comes with the last piece"));
+
     add((new field_bool("expert_trace_heads", params.expert_trace_heads))
         ->set_desc("Lamplight: with `expert_trace`, report the busiest attention heads of every layer (kind `heads`) instead of experts or neuron groups. Works for any model"));
 
