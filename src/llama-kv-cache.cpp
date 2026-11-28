@@ -1,11 +1,16 @@
 #include "llama-kv-cache.h"
 
+#include "sj_kvarn.h" // Lamplight 0123
+
 #include "llama-impl.h"
 #include "llama-io.h"
 #include "llama-model.h"
 #include "llama-context.h"
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
+#include <thread>
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -140,7 +145,7 @@ llama_kv_cache::llama_kv_cache(
         auto it = ctx_map.find(buft);
         if (it == ctx_map.end()) {
             ggml_init_params params = {
-                /*.mem_size   =*/ size_t(2u*(1 + n_stream + 4)*n_layer*ggml_tensor_overhead()), // Lamplight 0036, 0039: room for the card copy and up to 4 tier rings
+                /*.mem_size   =*/ size_t(2u*(1 + n_stream + 5)*n_layer*ggml_tensor_overhead()), // Lamplight 0036, 0039, 0123: room for the card copy, up to 4 tier rings and the sealed records
                 /*.mem_buffer =*/ NULL,
                 /*.no_alloc   =*/ true,
             };
@@ -301,6 +306,61 @@ llama_kv_cache::llama_kv_cache(
         }
     }
 
+    // Lamplight 0123: LLAMA_KV_BODY="4/4" (or "3/3", "3/2": K bits / V bits) seals the words older than the rings into
+    // SJ-KVaRN records (JakeATX's codec, sj_kvarn.h, MIT; the method is Huawei's KVarN): 128 words of one KV head per
+    // record, Hadamard-turned, balanced and rounded to 4.28 (4/4), 3.28 (3/3) or 2.78 (3/2) bits a value, with trellis
+    // codes at 3 bits and under. It needs a ring to seal from (LLAMA_KV_TIERS); the sharp start (LLAMA_KV_SINK) stays
+    // out of the records. Word-changing: Turbo only. LLAMA_KV_BODY_ITERS (default 16) sets the balancing steps.
+    if (const char * kb = getenv("LLAMA_KV_BODY"); kb != nullptr && *kb != '\0') {
+        int bk = 0, bv = 0;
+        const bool read_ok = sscanf(kb, "%d/%d", &bk, &bv) == 2;
+        int src = -1;
+        uint32_t start = 0;
+        for (size_t t = 0; t < tiers.size(); ++t) {
+            if (tiers[t].sink) {
+                start = tiers[t].window;
+            } else {
+                src = (int) t; // the widest ring keeps each word longest
+            }
+        }
+        uint32_t D = 0, H = 0;
+        bool same = true;
+        for (uint32_t il = 0; il < n_layer; ++il) {
+            if (!hparams.has_kv(il) || (filter && !filter(il))) {
+                continue;
+            }
+            const uint32_t dk = hparams.n_embd_head_k(il), dv = hparams.n_embd_head_v(il), h = hparams.n_head_kv(il);
+            same = same && dk == dv && (D == 0 || (dk == D && h == H));
+            D = dk;
+            H = h;
+        }
+        sj_kvarn_layout lay = {};
+        const int kind = read_ok ? sj_kvarn_body_resolve(SJKVARN_BODY_AUTO, bk, bv) : 0;
+        const bool lay_ok = read_ok && D > 0 && sj_kvarn_layout_init(&lay, (int) D, 128, bk, bv, kind) == 0;
+        const char * why = !read_ok ? "can't read it (K bits/V bits, for example 4/4, 3/3 or 3/2)" :
+            tiers.empty() || src < 0 ? "it needs a ring to seal from (LLAMA_KV_TIERS, for example f16:1024)" :
+            !same ? "K and V heads differ in size, or the layers do" :
+            D % 128 != 0 || (D & (D - 1)) != 0 ? "the head size must be 128, 256 or 512" :
+            !lay_ok ? "the codec has no such pair (4/4, 4/3, 4/2, 3/3, 3/2, 2/2 work)" :
+            kv_size <= start + 128 ? "the context is too short" : nullptr;
+        if (why != nullptr) {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_KV_BODY=%s NOT USED%s%s: %s\n", __func__, kb, *name_tag ? " for the " : "", name_tag, why);
+        } else {
+            body.bits_k   = bk;
+            body.bits_v   = bv;
+            body.kind     = kind;
+            body.start    = start;
+            body.src      = (uint32_t) src;
+            body.D        = D;
+            body.n_head_kv = H;
+            body.rec      = lay.bytes;
+            body.n_groups = (kv_size - start + 127) / 128;
+            if (const char * it = getenv("LLAMA_KV_BODY_ITERS"); it != nullptr && atoi(it) > 0) {
+                body.iters = std::min(atoi(it), 64);
+            }
+        }
+    }
+
     for (uint32_t il = 0; il < n_layer; il++) {
         if (!hparams.has_kv(il)) {
             LLAMA_LOG_DEBUG("%s: layer %3d: does not have KV cache\n", __func__, il);
@@ -417,6 +477,12 @@ llama_kv_cache::llama_kv_cache(
             has_k && ggml_format_name(l.k_tier.back(), "cache_%sk_tier%zu_l%d", name_tag, l.k_tier.size() - 1, il);
             has_v && ggml_format_name(l.v_tier.back(), "cache_%sv_tier%zu_l%d", name_tag, l.v_tier.size() - 1, il);
         }
+        // Lamplight 0123: the sealed records, beside the layer's K and V
+        if (body_on() && has_k && has_v) {
+            auto & l = layers.back();
+            l.body = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, (int64_t) body.rec * body.n_head_kv * body.n_groups);
+            ggml_format_name(l.body, "cache_%sbody_l%d", name_tag, il);
+        }
     }
     if (!tiers.empty()) {
         std::string list;
@@ -425,6 +491,16 @@ llama_kv_cache::llama_kv_cache(
         }
         LLAMA_LOG_INFO("%s: Progressive Memory: every word at %s/%s, again at %s words (batches up to %u keep it; LLAMA_KV_TIERS)\n",
             __func__, ggml_type_name(type_k), ggml_type_name(type_v), list.c_str(), tier_slack);
+    }
+    if (body_on()) {
+        body_args.resize(layers.size()*2);
+        size_t n = 0;
+        for (const auto & l : layers) {
+            n += l.body ? ggml_nbytes(l.body) : 0;
+        }
+        LLAMA_LOG_INFO("%s: sealed blocks: words from %u on, older than the %s ring's %u, sealed 128 at a time at %d/%d bits (%s, %.2f bits a value), %.2f MiB (LLAMA_KV_BODY, SJ-KVaRN)\n",
+            __func__, body.start, ggml_type_name(tiers[body.src].type), tiers[body.src].window, body.bits_k, body.bits_v,
+            body.kind == SJKVARN_BODY_TRELLIS ? "trellis" : "scalar", 8.0 * body.rec / (2.0 * body.D * 128), n / (1024.0 * 1024.0));
     }
     if (split_req > 0 && split_hot == 0) {
         LLAMA_LOG_WARN("%s: !!! LLAMA_KV_SPLIT NOT USED%s%s: no layer of this cache is on a card\n", __func__, *name_tag ? " for the " : "", name_tag);
@@ -507,7 +583,7 @@ llama_kv_cache::llama_kv_cache(
         bool attn_rot_k =
             !attn_rot_disable &&
             n_embd_head_k_all > 0 &&
-            ggml_is_quantized(type_k) &&
+            (ggml_is_quantized(type_k) || body_on()) && // Lamplight 0123: the records want Hadamard-turned words
             hparams.n_embd_head_k() % 64 == 0;
 
         // always create Hadamard rotation tensors for DeepSeek lightning indexers
@@ -521,7 +597,7 @@ llama_kv_cache::llama_kv_cache(
         const bool attn_rot_v =
             !attn_rot_disable &&
             n_embd_head_v_all > 0 &&
-            ggml_is_quantized(type_v) &&
+            (ggml_is_quantized(type_v) || body_on()) &&
             hparams.n_embd_head_v() % 64 == 0;
 
         if (attn_rot_k) {
@@ -541,6 +617,9 @@ llama_kv_cache::llama_kv_cache(
             //while (hparams.n_embd_head_v() % (2*n_rot_v) == 0) {
             //    n_rot_v *= 2;
             //}
+            if (body_on()) {
+                n_rot_v = (uint32_t) body.D; // Lamplight 0123: the codec's balancing assumes the whole head turned (as K)
+            }
             n_rot_v = rot_size_env("LLAMA_ATTN_ROT_V_NROT", n_rot_v, n_embd_head_v_all); // Lamplight 0122
         }
     }
@@ -1991,6 +2070,7 @@ void llama_kv_cache::set_input_tier_fill(ggml_tensor * slots, ggml_tensor * cell
 // the sharp start keeps the words before both the moved range and where it lands (Bob's cut of old tool results)
 void llama_kv_cache::tiers_forget_moved(llama_pos p0, llama_pos shift) {
     const llama_pos from = std::max<llama_pos>(0, std::min(p0, p0 + shift));
+    body_forget(from); // Lamplight 0123
     for (auto & t : tiers) {
         for (auto & q : t.tag) {
             if (q >= 0 && (!t.sink || q >= from)) {
@@ -2001,12 +2081,203 @@ void llama_kv_cache::tiers_forget_moved(llama_pos p0, llama_pos shift) {
 }
 
 void llama_kv_cache::tiers_forget(llama_pos p0, llama_pos p1) {
+    body_forget(p0); // Lamplight 0123: a group with a word gone (or about to change) is read from the main cache again
     for (auto & t : tiers) {
         for (auto & q : t.tag) {
             if (q >= 0 && q >= p0 && (p1 < 0 || q < p1)) {
                 q = -1;
             }
         }
+    }
+}
+
+// ---------- Lamplight 0123 (LLAMA_KV_BODY): sealed blocks ----------
+
+void llama_kv_cache::body_forget(llama_pos p0) {
+    if (!body_on()) {
+        return;
+    }
+    const uint32_t keep = p0 <= (llama_pos) body.start ? 0 : ((uint32_t) p0 - body.start) / body.G;
+    body.sealed = std::min(body.sealed, keep);
+}
+
+bool llama_kv_cache::has_body(int32_t il) const {
+    const auto it = map_layer_ids.find(il);
+    return body_on() && it != map_layer_ids.end() && layers[it->second].body != nullptr;
+}
+
+namespace {
+struct kv_body_read_args {
+    sj_kvarn_layout lay;
+    uint32_t start, G, H;
+    const uint32_t * sealed; // read when the graph runs: the seal before each batch moves it
+    bool is_v;
+};
+
+// dst f16 [d*h, n_kv] = src[0] (the main cache as f16), with every sealed word's rows decoded from its records (src[1])
+void kv_body_read_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
+    const auto * a = (const kv_body_read_args *) userdata;
+    const ggml_tensor * main = dst->src[0];
+    const ggml_tensor * pool = dst->src[1];
+    const ggml_tensor * pos  = dst->src[2];
+    const int64_t n_kv = dst->ne[1];
+    const int D = a->lay.D;
+    const uint32_t sealed = *a->sealed;
+    std::vector<float> row(D);
+    for (int64_t c = ith; c < n_kv; c += nth) {
+        ggml_fp16_t * out = (ggml_fp16_t *) ((char *) dst->data + c*dst->nb[1]);
+        const int32_t p = ((const int32_t *) pos->data)[c];
+        const bool in = p >= (int32_t) a->start && ((uint32_t) p - a->start) / a->G < sealed;
+        if (!in) {
+            memcpy(out, (const char *) main->data + c*main->nb[1], dst->nb[1]);
+            continue;
+        }
+        const uint32_t g = ((uint32_t) p - a->start) / a->G, t = ((uint32_t) p - a->start) % a->G;
+        for (uint32_t h = 0; h < a->H; ++h) {
+            const uint8_t * rec = (const uint8_t *) pool->data + ((size_t) g*a->H + h)*a->lay.bytes;
+            if (a->is_v) {
+                sj_kvarn_decode_v_row(&a->lay, rec, (int) t, row.data());
+            } else {
+                sj_kvarn_decode_k_row(&a->lay, rec, (int) t, row.data());
+            }
+            ggml_fp32_to_fp16_row(row.data(), out + (size_t) h*D, D);
+        }
+    }
+}
+} // namespace
+
+ggml_tensor * llama_kv_cache::body_read(ggml_context * ctx, ggml_tensor * main_f16, ggml_tensor * cell_pos, int32_t il, bool is_v) const {
+    const auto & l = layers[map_layer_ids.at(il)];
+    GGML_ASSERT(l.body != nullptr && main_f16->type == GGML_TYPE_F16 && ggml_is_contiguous(main_f16));
+    // the op's settings live as long as the cache (the graph keeps only the pointer); one per layer and side
+    static_assert(sizeof(kv_body_read_args) < 256, "kv_body_read_args");
+    auto & slot = body_args[(size_t) map_layer_ids.at(il)*2 + (is_v ? 1 : 0)];
+    if (!slot) {
+        auto * a = new kv_body_read_args;
+        sj_kvarn_layout_init(&a->lay, (int) body.D, (int) body.G, body.bits_k, body.bits_v, body.kind);
+        a->start  = body.start;
+        a->G      = body.G;
+        a->H      = body.n_head_kv;
+        a->sealed = &body.sealed;
+        a->is_v   = is_v;
+        slot = std::shared_ptr<void>(a, [](void * p) { delete (kv_body_read_args *) p; });
+    }
+    ggml_tensor * args[3] = { main_f16, l.body, cell_pos };
+    return ggml_custom_4d(ctx, GGML_TYPE_F16, main_f16->ne[0], main_f16->ne[1], 1, 1, args, 3, kv_body_read_op, GGML_N_TASKS_MAX, slot.get());
+}
+
+void llama_kv_cache::set_input_body_pos(ggml_tensor * dst, uint32_t n_kv) const {
+    GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer) && dst->type == GGML_TYPE_I32);
+    const auto & cells = v_cells[0];
+    int32_t * data = (int32_t *) dst->data;
+    for (int64_t c = 0; c < dst->ne[0]; ++c) {
+        data[c] = c < (int64_t) n_kv && c < (int64_t) cells.size() && !cells.is_empty((uint32_t) c) ? cells.pos_get((uint32_t) c) : -1;
+    }
+}
+
+// the groups that can be sealed before a batch starting at p0: whole groups below p0 whose words the ring still has
+struct kv_body_span { uint32_t start, G, n_groups, sealed; };
+static uint32_t body_target(const kv_body_span & b, const std::vector<llama_pos> & tag, uint32_t ring, llama_pos p0) {
+    if (p0 <= (llama_pos) b.start) {
+        return b.sealed;
+    }
+    uint32_t want = std::min(b.n_groups, ((uint32_t) p0 - b.start) / b.G);
+    uint32_t g = b.sealed;
+    for (; g < want; ++g) {
+        const llama_pos first = (llama_pos) (b.start + g*b.G);
+        if (tag[first % ring] != first || tag[(first + b.G - 1) % ring] != first + (llama_pos) b.G - 1) {
+            break; // gone from the ring: those words stay read from the main cache
+        }
+    }
+    return g;
+}
+
+bool llama_kv_cache::body_due(const llama_ubatch & ubatch) const {
+    if (!body_on() || ubatch.n_tokens == 0) {
+        return false;
+    }
+    llama_pos p0 = ubatch.pos[0];
+    for (uint32_t i = 1; i < ubatch.n_tokens; ++i) {
+        p0 = std::min(p0, ubatch.pos[i]);
+    }
+    const auto & r = tiers[body.src];
+    return body_target({ body.start, body.G, body.n_groups, body.sealed }, r.tag, r.ring, p0) > body.sealed;
+}
+
+void llama_kv_cache::body_seal(const llama_ubatch & ubatch, int n_threads) {
+    if (!body_due(ubatch)) {
+        return;
+    }
+    const int64_t t0 = ggml_time_us();
+    llama_pos p0 = ubatch.pos[0];
+    for (uint32_t i = 1; i < ubatch.n_tokens; ++i) {
+        p0 = std::min(p0, ubatch.pos[i]);
+    }
+    const auto & r = tiers[body.src];
+    const uint32_t g0 = body.sealed, g1 = body_target({ body.start, body.G, body.n_groups, body.sealed }, r.tag, r.ring, p0);
+    const uint32_t G = body.G, H = body.n_head_kv, D = body.D, ng = g1 - g0;
+    sj_kvarn_layout lay;
+    sj_kvarn_layout_init(&lay, (int) D, (int) G, body.bits_k, body.bits_v, body.kind);
+    const size_t ws = sj_kvarn_seal_workspace_bytes(&lay);
+    n_threads = std::max(1, std::min<int>(n_threads, (int) (ng*H)));
+    std::vector<std::vector<uint64_t>> work(n_threads, std::vector<uint64_t>((ws + 7) / 8));
+    std::vector<uint8_t> raw;
+    std::vector<float> f32;
+    std::vector<ggml_fp16_t> kh, vh; // [ng*G][H*D]
+    std::vector<uint8_t> recs;       // [ng][H][rec]
+    for (auto & l : layers) {
+        if (l.body == nullptr) {
+            continue;
+        }
+        // the group's rows from the ring, as f16 (they wrap around the ring's end at most once a group)
+        for (int side = 0; side < 2; ++side) {
+            ggml_tensor * ring = side == 0 ? l.k_tier[body.src] : l.v_tier[body.src];
+            auto & out = side == 0 ? kh : vh;
+            const size_t rb = ring->nb[1];
+            const int64_t n_el = ring->ne[0];
+            GGML_ASSERT(n_el == (int64_t) H*D);
+            out.resize((size_t) ng*G*n_el);
+            raw.resize(rb);
+            f32.resize(n_el);
+            const auto * tt = ggml_get_type_traits(ring->type);
+            for (uint32_t j = 0; j < ng*G; ++j) {
+                const llama_pos p = (llama_pos) (body.start + g0*G + j);
+                ggml_backend_tensor_get(ring, raw.data(), (size_t) (p % r.ring)*rb, rb);
+                if (ring->type == GGML_TYPE_F16) {
+                    memcpy(out.data() + (size_t) j*n_el, raw.data(), rb);
+                } else {
+                    GGML_ASSERT(tt->to_float != nullptr);
+                    tt->to_float(raw.data(), f32.data(), n_el);
+                    ggml_fp32_to_fp16_row(f32.data(), out.data() + (size_t) j*n_el, n_el);
+                }
+            }
+        }
+        recs.resize((size_t) ng*H*lay.bytes);
+        std::atomic<uint32_t> next { 0 };
+        auto run = [&](int ti) {
+            for (uint32_t job; (job = next.fetch_add(1)) < ng*H; ) {
+                const uint32_t g = job / H, h = job % H;
+                const size_t off = (size_t) g*G*H*D + (size_t) h*D;
+                sj_kvarn_seal_group(&lay, (const uint16_t *) kh.data() + off, (const uint16_t *) vh.data() + off, (size_t) H*D,
+                        body.iters, recs.data() + (size_t) job*lay.bytes, work[ti].data());
+            }
+        };
+        std::vector<std::thread> th;
+        for (int ti = 1; ti < n_threads; ++ti) {
+            th.emplace_back(run, ti);
+        }
+        run(0);
+        for (auto & x : th) {
+            x.join();
+        }
+        ggml_backend_tensor_set(l.body, recs.data(), (size_t) g0*H*lay.bytes, recs.size());
+    }
+    body.sealed = g1;
+    body.n_sealed += ng;
+    body.seal_ms += (ggml_time_us() - t0) / 1000.0;
+    if (body.n_sealed == ng || (body.n_sealed / 64) != ((body.n_sealed - ng) / 64)) {
+        LLAMA_LOG_INFO("%s: sealed blocks: %u groups sealed (words %u to %u), %.1f ms a group so far\n", __func__,
+            body.sealed, body.start, body.start + body.sealed*G - 1, body.seal_ms / body.n_sealed);
     }
 }
 

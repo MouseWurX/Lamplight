@@ -2781,6 +2781,20 @@ bool llama_context::set_dials(const struct llama_dial * d, size_t n) {
 }
 
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
+    // Lamplight 0123 (LLAMA_KV_BODY): before a batch, the whole groups of words before it are sealed from a ring, on
+    // the processor, once the back ends are done writing them (before apply, so no slot they sit in is reused yet)
+    if (mctx && memory) {
+        llama_kv_cache * kv = dynamic_cast<llama_kv_cache *>(memory.get());
+        if (auto * h = dynamic_cast<llama_memory_hybrid *>(memory.get())) {
+            kv = h->get_mem_attn();
+        } else if (auto * w = dynamic_cast<llama_kv_cache_iswa *>(memory.get())) {
+            kv = w->get_base();
+        }
+        if (kv != nullptr && kv->body_due(ubatch)) {
+            ggml_backend_sched_synchronize(sched.get());
+            kv->body_seal(ubatch, cparams.n_threads_batch);
+        }
+    }
     if (mctx && !mctx->apply()) {
         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
         ret = GGML_STATUS_FAILED;

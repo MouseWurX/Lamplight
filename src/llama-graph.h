@@ -405,6 +405,8 @@ public:
     ggml_tensor * tier_main_mask = nullptr; // mode 1: F16 [n_kv, 1], the main mask without the cells a tier holds
     std::vector<ggml_tensor *> tier_slots; // mode 2: I32 [window]: ring slots of the newest words
     std::vector<ggml_tensor *> tier_cells; // mode 2: I64 [window]: the cells they go over
+    ggml_tensor * body_pos = nullptr;      // Lamplight 0123, mode 2: I32 [n_kv]: each cell's position (sealed words)
+    int body_used = 0;
 
     llm_attn_mask self_attn_mask;
 

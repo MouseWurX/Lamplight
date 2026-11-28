@@ -851,7 +851,8 @@ static int kv_tiers_mode(const llama_kv_cache_context * mctx, uint32_t n_tokens,
     if (kv == nullptr || kv->n_tiers() == 0 || training) {
         return 0;
     }
-    return n_tokens == 1 ? 1 : kv->tiers_fit(n_tokens) ? 2 : 3;
+    // Lamplight 0123: with sealed blocks one word reads like a batch too (the records are laid over the main cache)
+    return n_tokens == 1 && !kv->body_on() ? 1 : kv->tiers_fit(n_tokens) ? 2 : 3;
 }
 
 static void kv_tiers_tell(const llama_kv_cache_context * mctx, int used) {
@@ -884,6 +885,12 @@ static void kv_tiers_set_input(llm_graph_input_attn_kv * inp, const llama_kv_cac
         if (t < inp->tier_slots.size() && inp->tier_slots[t] && inp->tier_slots[t]->buffer) {
             kv->set_input_tier_fill(inp->tier_slots[t], inp->tier_cells[t], ubatch, t, mctx->get_n_kv());
         }
+    }
+    if (inp->body_pos && inp->body_pos->buffer) {
+        kv->set_input_body_pos(inp->body_pos, mctx->get_n_kv()); // Lamplight 0123
+    }
+    if (inp->body_used && kv->tiers_first(7)) {
+        LLAMA_LOG_INFO("%s: sealed blocks: words older than the rings are read from their sealed records (LLAMA_KV_BODY)\n", __func__);
     }
     // one word: the main cache's mask without the cells a tier holds (a copy of the plain mask's row)
     // (filled the plain way first: the plain mask itself may be left unallocated when no layer reads it)
@@ -4071,6 +4078,11 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
                     inp->tier_cells.push_back(ce);
                 }
             }
+            if (inp->tiers_mode == 2 && kv->body_on()) {
+                inp->body_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, mctx_cur->get_n_kv()); // Lamplight 0123
+                ggml_set_input(inp->body_pos);
+                ggml_set_name(inp->body_pos, "attn_inp_body_pos");
+            }
         }
     }
 
@@ -4329,11 +4341,24 @@ ggml_tensor * llm_graph_context::build_attn(
         auto overlay = [&](ggml_tensor * main, bool is_k) {
             ggml_tensor * f = ggml_cast(ctx0, main, GGML_TYPE_F16);      // [d, n_head_kv, n_kv, 1]
             f = ggml_reshape_2d(ctx0, f, f->ne[0]*f->ne[1], f->ne[2]);
+            // Lamplight 0123: the sealed words, from their records. The decode is processor code, so it and the overlay
+            // that writes into its result stay on the processor (a card can't write into the processor's memory)
+            const bool on_cpu = inp->body_pos != nullptr && kvt->has_body(il) && backend_cpu != nullptr;
+            if (inp->body_pos != nullptr && kvt->has_body(il)) {
+                f = kvt->body_read(ctx0, f, inp->body_pos, il, !is_k);
+                if (on_cpu) {
+                    ggml_backend_sched_set_tensor_backend(sched, f, backend_cpu);
+                }
+                inp->body_used = 1;
+            }
             for (int t = (int) kvt->n_tiers() - 1; t >= 0; --t) {
                 ggml_tensor * ring = is_k ? kvt->get_k_tier(ctx0, il, t) : kvt->get_v_tier(ctx0, il, t);
                 ring = ggml_reshape_2d(ctx0, ring, ring->ne[0]*ring->ne[1], ring->ne[2]);
                 ggml_tensor * rows = ggml_get_rows(ctx0, ring, inp->tier_slots[t]); // f32 [d*h, w]
                 f = ggml_set_rows(ctx0, f, rows, inp->tier_cells[t]);
+                if (on_cpu) {
+                    ggml_backend_sched_set_tensor_backend(sched, f, backend_cpu);
+                }
             }
             return ggml_reshape_4d(ctx0, f, main->ne[0], main->ne[1], n_kv, 1);
         };
