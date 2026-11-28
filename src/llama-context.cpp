@@ -629,6 +629,14 @@ llama_context::llama_context(
             LLAMA_LOG_INFO("%s: pipeline parallelism enabled\n", __func__);
         }
 
+        // Lamplight 0027: with the KV cache in RAM (-nkvo) attention runs on the processor, the scheduler cuts the
+        // graph differently and the expert picks can land in the same split as the cache's lookup, which the cache
+        // can't handle (it aborted at warm-up). Refuse it here, plainly, and load without the cache.
+        if (cparams.moe_cache_size > 0 && !cparams.offload_kqv) {
+            LLAMA_LOG_WARN("%s: MoE cache NOT USED: it doesn't work with the KV cache in RAM (-nkvo); loading without it\n", __func__);
+            cparams.moe_cache_size = 0;
+        }
+
         if (cparams.moe_cache_size > 0) {
             moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
 
