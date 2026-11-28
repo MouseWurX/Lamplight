@@ -51,6 +51,11 @@ struct llama_cparams {
     bool auto_fkvr;
     bool no_perf;
     bool keep_expert_ids = false; // Lamplight: keep every layer's expert picks until the step ends
+    // Lamplight: with keep_expert_ids, per layer a tensor that each step copies its picks into ([k, n_ubatch] i32,
+    // nullptr for a layer without experts); the generation changes whenever they are made again
+    struct ggml_tensor * const * expert_ids_keep = nullptr;
+    uint32_t expert_ids_keep_n   = 0;
+    uint32_t expert_ids_keep_gen = 0;
 
     // Lamplight: experts per word set live (llama_set_expert_used), one count per layer, 0 = the model's own.
     // Points into the context's own list; expert_used_gen changes with every change, so a graph is never reused across one.

@@ -1158,10 +1158,18 @@ extern "C" {
     // The callback sees every graph node; while one is set, the graph is computed step by step, which is slower.
     LLAMA_API void llama_set_eval_callback(struct llama_context * ctx, ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data);
 
-    // Lamplight: keep every layer's expert picks ("ffn_moe_topk-<layer>" and the node it views) alive until the
-    // step ends, so an eval callback can read them all once, at the last layer, instead of stopping at every layer.
-    // Changing it rebuilds the graph. Waits for pending work first.
+    // Lamplight: keep every layer's expert picks. Each micro-batch copies its picks into a small tensor per layer
+    // that lives on the layer's device, and the context queues a copy of them to host memory right after it, so no
+    // eval callback is needed, the fused router kernel and CUDA graphs stay on, and the words don't change. Read them
+    // with llama_get_kept_expert_ids. Changing it rebuilds the graph. Waits for pending work first.
     LLAMA_API void llama_set_keep_expert_ids(struct llama_context * ctx, bool keep);
+
+    // Lamplight: the experts layer il picked for every token decoded since the last llama_clear_kept_expert_ids,
+    // in the order computed (k ids per token). Waits for pending work. Returns the number of tokens (0 for a layer
+    // without experts or with nothing kept, -1 when the picks couldn't be kept); *ids stays valid until the next
+    // decode or clear.
+    LLAMA_API int32_t llama_get_kept_expert_ids(struct llama_context * ctx, int32_t il, const int32_t ** ids, int32_t * k);
+    LLAMA_API void    llama_clear_kept_expert_ids(struct llama_context * ctx);
 
     // Lamplight: copy n tensors of the step being computed (from inside an eval callback) to host memory, queued
     // together and waited for once. sizes[i] bytes from the start of ts[i] go to dsts[i].

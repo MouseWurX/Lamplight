@@ -5,6 +5,7 @@
 #include "llama-hparams.h"
 #include "llama-adapter.h"
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <vector>
@@ -909,6 +910,7 @@ struct llm_graph_params {
             cparams.embeddings_nextn_masked == other.cparams.embeddings_nextn_masked &&
             cparams.causal_attn             == other.cparams.causal_attn             &&
             cparams.keep_expert_ids         == other.cparams.keep_expert_ids         &&
+            cparams.expert_ids_keep_gen     == other.cparams.expert_ids_keep_gen     &&
             cparams.expert_used_gen         == other.cparams.expert_used_gen         &&
             layer_inp_dev == other.layer_inp_dev &&
             layer_inp_src == other.layer_inp_src &&
@@ -972,6 +974,9 @@ public:
     void          set_hdmd_input(const ggml_tensor * cur, const ggml_tensor * rot, ggml_tensor * res);
 
     const std::vector<llm_graph_fused_node> & get_fused_nodes() const { return fused_nodes; }
+
+    // Lamplight: the layers whose picks this graph copies into the kept tensors: {layer, k, n_tokens}
+    std::vector<std::array<int32_t, 3>> ids_kept;
 
     void set_params(const llm_graph_params & params);
 

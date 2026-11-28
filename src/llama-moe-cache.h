@@ -40,6 +40,11 @@ public:
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
 
+    // Lamplight: called with every layer's selected experts as the cache reads them (n ids, n_used per token), so
+    // a kept expert trace can take them from here instead of copying them out of the graph; nullptr turns it off
+    using ids_sink_t = void (*)(void * user_data, int32_t il, const int32_t * ids, size_t n, int32_t n_used);
+    void set_ids_sink(ids_sink_t sink, void * user_data);
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;

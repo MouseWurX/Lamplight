@@ -122,6 +122,8 @@ struct llama_context {
     void set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data);
     void set_eval_callback(ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data);
     void set_keep_expert_ids(bool keep);
+    int32_t get_kept_expert_ids(int32_t il, const int32_t ** ids, int32_t * k);
+    void clear_kept_expert_ids();
     void get_tensors(ggml_tensor * const * ts, void * const * dsts, const size_t * sizes, int32_t n);
 
     void set_embeddings (bool value);
@@ -455,6 +457,48 @@ private:
 
     ggml_backend_t backend_cpu = nullptr;
     std::vector<ggml_backend_ptr> backends;
+
+    // Lamplight: the kept expert picks (see llama_set_keep_expert_ids). Per device one tensor [k_max, n_slots, n_ubatch]
+    // holds every layer's picks of a micro-batch token-major, so the first n tokens of all its layers are one block,
+    // copied to pinned host memory with a single async copy per micro-batch and sorted into layers when read.
+    struct ids_keep_state {
+        struct device {
+            ggml_backend_t            backend = nullptr;
+            ggml_tensor             * big     = nullptr;
+            int32_t                   k_max   = 0;
+            int32_t                   n_slots = 0;
+            ggml_backend_buffer_ptr   stage_buf;          // pinned when the device has a host buffer type
+            std::vector<int32_t>      stage_vec;          // otherwise
+            int32_t                 * stage   = nullptr;
+            size_t                    stage_n = 0;        // ints
+            size_t                    stage_at = 0;       // ints queued so far
+        };
+        struct pending {
+            int32_t dev = -1;      // >= 0: a block in that device's stage; -1: ids handed over by the MoE cache
+            size_t  at  = 0;       // where in the stage, or in side
+            int32_t il = -1, k = 0, n = 0; // the cache's layer (dev -1)
+            std::vector<std::array<int32_t, 3>> layers; // a stage block's layers: {il, k, n}
+        };
+        std::vector<ggml_context_ptr>        ctxs;
+        std::vector<ggml_backend_buffer_ptr> bufs;
+        std::vector<device>                  devs;
+        std::vector<ggml_tensor *>           t;       // per layer, a [k_alloc, n_ubatch] view into its device's tensor
+        std::vector<int32_t>                 dev_of;  // per layer
+        std::vector<int32_t>                 slot;    // per layer, its place among its device's layers
+        std::vector<int32_t>                 k_alloc;
+        uint32_t                             n_ubatch = 0;
+        uint32_t                             n_batch  = 0;
+        std::vector<pending>                 queued;  // in the order computed
+        std::vector<int32_t>                 side;    // ids handed over by the MoE cache, not yet sorted
+        std::vector<std::vector<int32_t>>    host;    // per layer, the picks read since the last clear
+        std::vector<int32_t>                 k;       // per layer, picks per token in host (0 = none yet)
+        std::vector<uint8_t>                 bad;     // per layer
+    } ids_keep;
+    bool ids_keep_ensure();                    // (re)make the kept tensors when missing or too small
+    void ids_keep_room(uint32_t n_tokens);     // sort what is queued first if the stages can't take n_tokens more
+    void ids_keep_read(const llm_graph_result * res);
+    void ids_keep_drain();                     // wait, then sort every queued block into the layers
+    static void ids_keep_sink(void * user_data, int32_t il, const int32_t * ids, size_t n, int32_t n_used);
 
     // training
     ggml_opt_context_t opt_ctx = nullptr;

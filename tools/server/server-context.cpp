@@ -5519,7 +5519,9 @@ private:
             etrace.keep = want && !etrace.neurons && !etrace.heads && !etrace.mass;
         }
         llama_set_keep_expert_ids(ctx_tgt, etrace.keep);
-        if (want) {
+        // with the picks kept, the context copies them out itself after each micro-batch: no eval callback, so the
+        // graph is computed whole, the fused router kernel and CUDA graphs stay on, and the words don't change
+        if (want && !etrace.keep) {
             llama_set_eval_callback(ctx_tgt, server_expert_trace::cb_eval, &etrace);
         }
     }
@@ -5829,7 +5831,28 @@ private:
                     }
                     etrace.tags.push_back({ batch.tokens[i].id_slot, batch.tokens[i].token, batch.tokens[i].is_prompt, batch.tokens[i].output });
                 }
+                if (etrace.keep) {
+                    // the picks of every micro-batch of this decode, in the order computed, as the callback gave them
+                    for (int il = 0; il < (int) etrace.cols.size(); il++) {
+                        const int32_t * ids = nullptr;
+                        int32_t k = 0;
+                        const int32_t n = llama_get_kept_expert_ids(ctx_tgt, il, &ids, &k);
+                        if (n < 0 || (n > 0 && etrace.k_of[il] != 0 && etrace.k_of[il] != k)) {
+                            etrace.bad = true;
+                            break;
+                        }
+                        if (n > 0) {
+                            etrace.k_of[il] = k;
+                            etrace.n_used   = std::max(etrace.n_used, k);
+                            etrace.cols[il].insert(etrace.cols[il].end(), ids, ids + (size_t) n*k);
+                            etrace.n_cols[il] += n;
+                        }
+                    }
+                }
             }
+        }
+        if (etrace.keep) {
+            llama_clear_kept_expert_ids(ctx_tgt);
         }
 
         if (ret != 0) {

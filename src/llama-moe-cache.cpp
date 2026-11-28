@@ -389,6 +389,8 @@ struct llama_moe_cache::impl {
 
     // LLAMA_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
     FILE * trace = nullptr;
+    llama_moe_cache::ids_sink_t ids_sink = nullptr;
+    void * ids_sink_ud = nullptr;
 
     // slot maps in host memory
     ggml_context_ptr ctx_host;
@@ -944,6 +946,9 @@ struct llama_moe_cache::impl {
         if (trace != nullptr) {
             write_trace(il, n_used);
         }
+        if (ids_sink != nullptr && !has_cpu) {
+            ids_sink(ids_sink_ud, il, ids.data(), ids.size(), n_used);
+        }
 
         // part of the misses is computed on the CPU once the cache is full, the carry keeps the share right on average
         const uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
@@ -1041,6 +1046,11 @@ ggml_tensor * llama_moe_cache::get_experts(const ggml_tensor * w) const {
 
 ggml_tensor * llama_moe_cache::get_cpu_map(int32_t il, int64_t n_tokens) const {
     return pimpl->get_cpu_map(il, n_tokens);
+}
+
+void llama_moe_cache::set_ids_sink(ids_sink_t sink, void * user_data) {
+    pimpl->ids_sink    = sink;
+    pimpl->ids_sink_ud = user_data;
 }
 
 bool llama_moe_cache::copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {

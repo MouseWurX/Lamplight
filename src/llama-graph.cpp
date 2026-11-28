@@ -1438,6 +1438,7 @@ void llm_graph_result::reset() {
 
     inputs.clear();
     fused_nodes.clear();
+    ids_kept.clear();
     hdmd_inputs.clear();
 
     const size_t meta_size = ggml_tensor_overhead()*max_nodes + ggml_graph_overhead_custom(max_nodes, false);
@@ -2400,11 +2401,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(selected_experts->src[0], "ffn_moe_argsort", il);
     }
     cb(selected_experts, "ffn_moe_topk", il);
-    if (cparams.keep_expert_ids) {
-        // Lamplight: keep the picks until the step is done, so a trace can read every layer's at once at the end
-        // instead of stopping the card at every layer
-        ggml_set_output(selected_experts->view_src ? selected_experts->view_src : selected_experts);
-    }
+    // Lamplight: the picks as the router made them, for the kept copy below
+    ggml_tensor * picks_made = selected_experts;
 
     if (arch == LLM_ARCH_GROVEMOE && n_expert != hparams.n_expert) {
         // TODO: Use scalar div instead when/if implemented
@@ -2471,6 +2469,25 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     const bool can_cpu_share = !weight_before_ffn && loras->empty() &&
         std::none_of(exps.begin(), exps.end(), [&](ggml_tensor * w) { return w != nullptr && hdmd != nullptr && hdmd->rot.count(w) > 0; });
     const llm_graph_moe_cache_slots cache = build_moe_cache_slots(selected_experts, up_exps, gate_exps, down_exps, gate_up_exps, can_cpu_share, il);
+
+    // Lamplight: copy the picks into this layer's kept tensor. The copy comes after the router's last node, so the
+    // fused top-k kernel and CUDA graphs stay on, nothing in the graph is marked as an output, and no eval callback
+    // is needed: the context reads the kept tensors after each micro-batch
+    // A layer read through the MoE cache slots gets no copy: the cache reads the same ids to the host for its lookup and
+    // hands them over (llama_moe_cache::set_ids_sink), and a copy there would move the graph's splits around the lookup
+    if (cache.slots == nullptr && cparams.keep_expert_ids && cparams.expert_ids_keep && il >= 0 && (uint32_t) il < cparams.expert_ids_keep_n) {
+        ggml_tensor * keep = cparams.expert_ids_keep[il];
+        if (keep && picks_made->type == GGML_TYPE_I32 && picks_made->ne[2] == 1 && picks_made->ne[3] == 1 &&
+                picks_made->ne[0] <= keep->ne[0] && picks_made->ne[1] <= keep->ne[1] && picks_made->ne[1] > 0) {
+            // keep is a view into its device's [k_max, n_slots, n_ubatch] tensor: its rows are a token apart
+            ggml_tensor * dst = ggml_view_2d(ctx0, keep, picks_made->ne[0], picks_made->ne[1], keep->nb[1], 0);
+            ggml_tensor * kept = ggml_cpy(ctx0, picks_made, dst);
+            cb(kept, "ffn_moe_topk_kept", il);
+            ggml_build_forward_expand(gf, kept);
+            res->ids_kept.push_back({ il, (int32_t) picks_made->ne[0], (int32_t) picks_made->ne[1] });
+        }
+    }
+
 
     cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
 
