@@ -20,6 +20,7 @@ plus the bug fixes listed below.
 | Map of llama.cpp b12359 itself, and which parts we touch | [lamplight/llama-cpp-map.md](lamplight/llama-cpp-map.md) |
 | The patches as plain `.patch` files | `lamplight/export-patches.sh`, and on every release |
 | Engine checks | [lamplight/tests/](lamplight/tests/) |
+| Tested hardware, brains and speeds | [lamplight/TESTED.md](lamplight/TESTED.md) |
 | llama.cpp's own README | [README-llama.cpp.md](README-llama.cpp.md) |
 
 ## What works without Bob
@@ -81,10 +82,20 @@ llama.cpp's own CI workflows are not run here. They are still in its history, un
 `lamplight/try-newer.sh b<NNNNN>` replays every Lamplight commit onto the new tag, on a new branch, using git's three-way
 merge. Then build, run the checks in ENGINE-MAP.md, and merge.
 
-## Status
+## Tested
 
-Speed and quality numbers come from Bob's test lab. Anything not tested there is marked "unproven in our lab, as we have
-yet to test". AMD and Intel graphics on Vulkan, Mac and phones are unproven in our lab, as we have yet to test.
+**[lamplight/TESTED.md](lamplight/TESTED.md)** lists the tested hardware, the brains proven on Lamplight with their job
+and photo scores, and the best measured speeds per device class. In short:
+
+- **Hardware:** a 16 GB RTX 5070 Ti desktop, a 6 GB RTX 3060 laptop, a 16 GB shared-memory AMD handheld (processor), and
+  rented RTX 4090, L40S, A100 and H200 cards.
+- **Best measured:** Qwen3.6 35B-A3B on the 16 GB card reads 4,593 and writes 112 tokens a second, with the first word
+  in 1.1 s.
+- **Speed tests:** [test results](https://github.com/MouseWurX/Bob/tree/main/app/docs/test-results) and
+  [brain races](https://github.com/MouseWurX/Bob/blob/main/app/docs/BRAIN-RACES.md) in Bob's repo.
+
+Unproven in our lab, as we have yet to test: AMD and Intel graphics cards on Vulkan, Mac, iPhone, Raspberry Pi, and
+12 GB cards.
 
 ## Licence
 
