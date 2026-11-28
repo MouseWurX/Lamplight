@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <filesystem>
 #include <algorithm>
@@ -114,8 +115,25 @@ static const char * rpc_cmd_name(enum rpc_cmd cmd) {
     }
 }
 
-// Try RPC_CMD_SET_TENSOR_HASH first when data size is larger than this threshold
-const size_t HASH_THRESHOLD = 10 * 1024 * 1024;
+// Try RPC_CMD_SET_TENSOR_HASH first when data size is larger than this threshold.
+// Lamplight: 1 MiB instead of 10 MiB, so that with `rpc-server -c` a reload over a slow link (Wi-Fi) re-sends
+// almost nothing: a mixture-of-experts brain has many weights between 1 and 10 MiB (attention, shared experts), and
+// upstream sent all of them again on every load. The server takes a hash for a tensor of any size, so this works
+// with any rpc-server. GGML_RPC_HASH_MIN (bytes) changes it; ggml-rpc-server --seed uses the same value.
+static size_t rpc_hash_threshold() {
+    static const size_t value = [] {
+        const char * env = std::getenv("GGML_RPC_HASH_MIN");
+        if (env && *env) {
+            char * end = nullptr;
+            const unsigned long long v = std::strtoull(env, &end, 10);
+            if (end && *end == '\0') {
+                return (size_t) v;
+            }
+        }
+        return (size_t) 1024 * 1024;
+    }();
+    return value;
+}
 
 // Maximum number of graphs cached per device; client and server must use the same value
 // so that both sides clear their caches at the same point in the message stream
@@ -862,7 +880,7 @@ static std::shared_ptr<uint8_t> serialize_set_tensor(const rpc_tensor & rpc_tens
 // to the cache directory and later served from there.
 // hashing is slow (~1 GB/s), so only do it when the server asks for tensor hashes.
 static bool rpc_use_hash_cache(const rpc_dispatcher & dispatcher, const ggml_tensor * tensor, size_t size) {
-    return dispatcher.get_send_tensor_hash() && size > HASH_THRESHOLD && tensor->buffer->usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS;
+    return dispatcher.get_send_tensor_hash() && size > rpc_hash_threshold() && tensor->buffer->usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS;
 }
 
 static void ggml_backend_rpc_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
