@@ -28,6 +28,9 @@ public:
     // Lamplight 0041 (LLAMA_MOE_LOOKAHEAD): where the graph of layer il writes its guess of layer il + 1's experts,
     // I32 [k, n_tokens] (top k of layer il + 1's router on layer il's expert input), nullptr if there is no look-ahead
     ggml_tensor * get_guess(ggml_context * ctx, int32_t il, int64_t n_tokens, int32_t * k) const;
+    // Lamplight 0091: the layer that runs after layer il (a looped brain runs some layers more than once and not in
+    // index order), -1 for the last
+    int32_t next_layer(int32_t il) const;
     // Lamplight 0043 (LLAMA_MOE_STANDIN): for a one-word batch of layer il, where the graph copies the router scores
     // (F32 [n_expert, 1], what the gating reads; sigmoid: the gating is a sigmoid, else a softmax), nullptr if there are
     // no stand-ins. A graph that takes it must multiply the picks' weights by get_rows(get_standin_scale(il), slots).

@@ -2413,6 +2413,7 @@ struct llama_model_inkling2_loop : public llama_model_inkling2 {
 
     int n_layer_phys() const override { return n_phys; }
     int layer_phys(int il) const;
+    std::vector<int32_t> layer_run_order() const override; // Lamplight 0091
 
     int      n_phys     = 0;
     uint32_t core_start = 0;

@@ -340,8 +340,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
     } else if (arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP) {
         n_embd  = 128;
         n_head  = 4;
-        n_ff    = 24;
-        n_layer = 3;
+        n_ff    = getenv("TLA_FF") ? atoi(getenv("TLA_FF")) : 24;
+        n_layer = getenv("TLA_LAYERS") ? atoi(getenv("TLA_LAYERS")) : 3;
     }
 
     uint32_t n_head_kv = n_head;
@@ -759,8 +759,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         ms.add_kv(LLM_KV_ACTIVATION_SITU_LINEAR_BETA, 0.3f);
         ms.add_kv(LLM_KV_EXPERT_WEIGHTS_SCALE,        8.0f);
         ms.add_kv(LLM_KV_FINAL_LOGIT_SOFTCAPPING,     30.0f);
-        ms.add_kv(LLM_KV_EXPERT_COUNT,                uint32_t(4));
-        ms.add_kv(LLM_KV_EXPERT_USED_COUNT,           uint32_t(2));
+        ms.add_kv(LLM_KV_EXPERT_COUNT,                uint32_t(getenv("TLA_EXPERTS") ? atoi(getenv("TLA_EXPERTS")) : 4));
+        ms.add_kv(LLM_KV_EXPERT_USED_COUNT,           uint32_t(getenv("TLA_USED") ? atoi(getenv("TLA_USED")) : 2));
         std::vector<bool> pattern(n_layer);
         for (uint32_t i = 0; i < n_layer; ++i) {
             pattern[i] = i % 2 == 0;
@@ -791,8 +791,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         ms.add_kv(LLM_KV_EXPERT_LATENT_LENGTH,       n_ff);
         ms.add_kv(LLM_KV_INTERLEAVE_MOE_LAYER_STEP,  uint32_t(2));
         // with more experts than a ubatch uses, the copy of the used experts in host memory skips some of them
-        ms.add_kv(LLM_KV_EXPERT_COUNT,               uint32_t(host_experts_test(arch) ? 64 : arch == LLM_ARCH_CLOVER_MOE ? 4 : 2));
-        ms.add_kv(LLM_KV_EXPERT_USED_COUNT,          uint32_t(2));
+        ms.add_kv(LLM_KV_EXPERT_COUNT,               uint32_t(getenv("TLA_EXPERTS") ? atoi(getenv("TLA_EXPERTS")) : host_experts_test(arch) ? 64 : arch == LLM_ARCH_CLOVER_MOE ? 4 : 2));
+        ms.add_kv(LLM_KV_EXPERT_USED_COUNT,          uint32_t(getenv("TLA_USED") ? atoi(getenv("TLA_USED")) : 2));
         ms.add_kv(LLM_KV_EXPERT_SHARED_COUNT,        uint32_t(1));
 
         uint32_t gating_func = 2;

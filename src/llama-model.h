@@ -1045,6 +1045,10 @@ struct llama_model {
     // optional, runs after the scale pass
     virtual void post_arch_tensors(llama_model_loader &) {}
 
+    // Lamplight 0091: the order the graph runs its layers in (model.layers indices), empty if index order. A looped
+    // brain lists a shared layer once per pass; the MoE cache follows it for what it does for the next layer
+    virtual std::vector<int32_t> layer_run_order() const { return {}; }
+
 protected:
     llama_model_params params;
 

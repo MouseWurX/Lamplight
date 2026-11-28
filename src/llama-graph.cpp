@@ -2858,8 +2858,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // Lamplight 0041 (LLAMA_MOE_LOOKAHEAD): guess the next layer's experts with its own router on this layer's expert
     // input, for the MoE cache to upload them ahead while this layer computes. Only the guess is new: the picks and
     // the experts used are the same, so the words are too
-    if (moe_cache != nullptr && il >= 0 && probs_in == nullptr && selected_experts_in == nullptr && (size_t) il + 1 < model.layers.size()) {
-        ggml_tensor * next_inp = model.layers[il + 1].ffn_gate_inp;
+    const int32_t il_next = moe_cache != nullptr ? moe_cache->next_layer(il) : -1; // 0091: in run order
+    if (moe_cache != nullptr && il >= 0 && probs_in == nullptr && selected_experts_in == nullptr && il_next >= 0) {
+        ggml_tensor * next_inp = model.layers[il_next].ffn_gate_inp;
         int32_t k = 0;
         if (next_inp != nullptr && next_inp->ne[0] == cur->ne[0] && next_inp->ne[1] == n_expert && cur->ne[1] == n_tokens) {
             if (ggml_tensor * dst = moe_cache->get_guess(ctx0, il, n_tokens, &k)) {
