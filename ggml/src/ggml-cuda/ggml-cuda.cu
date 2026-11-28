@@ -902,6 +902,9 @@ ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const void * first_node_
     static const size_t keep_n = [] {
         const char * v = getenv("GGML_CUDA_GRAPHS_KEEP");
         const int n = v != nullptr ? atoi(v) : 0;
+        if (n > 0) {
+            GGML_LOG_INFO("%s: Lamplight 0161: keeping the %d CUDA graphs used last (GGML_CUDA_GRAPHS_KEEP)\n", __func__, n);
+        }
         return (size_t) std::max(0, n);
     }();
     if (keep_n > 0) {

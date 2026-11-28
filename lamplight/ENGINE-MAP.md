@@ -1006,7 +1006,8 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Hook:** with the key, a new graph past N drops the least recently used one; `last_used_time` holds a use count. Upstream's 10 s sweep is skipped.
 - **Why:** Avalon's 01beb77 (llama.cpp #21611 added the sweep).
 - **Limits:** CUDA and HIP only. A graph holds its recorded steps, not big buffers, so 64 cost little.
-- **Tests:** compiles for CUDA in the cloud; graphs kept after a 10 s pause needs a real card.
+- **Log:** "Lamplight 0161: keeping the N CUDA graphs used last" once, at the first graph.
+- **Tests:** compiles for CUDA in the cloud; the gain after a long read needs a real card.
 
 ### 0150-output-bands: the output head in bands (bits by word)
 - **Why:** an error in a common word's row of the output head costs far more drift than the same error in a rare word's row. NariQ (Nari Labs, Nov 2026) splits the head into 16 bands by likelihood, each its own width, and reports 12% less drift at 3.0 bits (unproven in our lab, as we have yet to test). GGUF gives one type per tensor, so the bands are separate tensors.
