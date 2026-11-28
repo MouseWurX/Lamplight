@@ -700,6 +700,7 @@ struct llama_layer {
     struct ggml_tensor * attn_v_ctx      = nullptr;
     struct ggml_tensor * attn_k_ctx_norm = nullptr;
     struct ggml_tensor * dflare_norm     = nullptr;
+    struct ggml_tensor * dspark_ctx_mix  = nullptr; // Lamplight 0165: a softmaxed tap mix per layer (newer Inkling 2 DSpark)
 
     struct llama_layer_posnet posnet;
 
@@ -927,6 +928,8 @@ struct llama_model {
     struct ggml_tensor * dspark_norm         = nullptr;
     struct ggml_tensor * dspark_hidden_out   = nullptr;
     struct ggml_tensor * dspark_hidden_out_b = nullptr;
+    struct ggml_tensor * dspark_markov_w2_b  = nullptr; // Lamplight 0165: the newer layout (lm head folded into markov_w2)
+    struct ggml_tensor * dspark_markov_ctx_mix = nullptr;
 
     struct ggml_tensor * dflash_selector_prev   = nullptr;
     struct ggml_tensor * dflash_selector_next   = nullptr;

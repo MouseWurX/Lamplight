@@ -3221,7 +3221,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     const uint32_t n_tokens_all  = balloc->get_n_tokens();
     const uint32_t n_outputs_all = balloc->get_n_outputs();
 
-    const bool sampled_ids = model.dspark_fuse && batch_inp.tokens.front().has_state;
+    const bool sampled_ids = model.hparams.dspark_context_rank && batch_inp.tokens.front().has_state;
     const bool sampled_probs = sampled_ids && batch_inp.state[batch_inp.tokens.front().state_off + hparams.n_embd] > 0;
     if (sampled_ids) {
         const auto & first = batch_inp.tokens.front();

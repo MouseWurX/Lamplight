@@ -169,6 +169,23 @@ for name, target, draft in (('plain', plain, ink_plain), ('looped', loop, ink_lo
         check(f'{name}, head on the {side}: a sampled answer drafts and repeats with the same seed',
               a is not None and drafted(a) > 0 and words(a) == words(b))
 
+# Lamplight 0165: the newer drafter layout (upstream #32218, Unsloth's current file), made from the older drafter with the
+# same maths by dspark-newer.py: it must load as the newer layout and draft exactly the same blocks
+NEWER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dspark-newer.py')
+blocks = lambda log: [l.split('draft:', 1)[1] for l in log.splitlines() if 'inkling2 draft:' in l]
+for name, target, draft in (('plain', plain, ink_plain), ('looped', loop, ink_loop)):
+    newer = draft.replace('.gguf', '-newer.gguf')
+    subprocess.run([sys.executable, NEWER, draft, target, newer], check=True, stdout=subprocess.DEVNULL)
+    for side, extra in (('card side', ['--spec-draft-backend-sampling']), ('host', ['--no-spec-draft-backend-sampling'])):
+        for temp, seed, how in ((0.0, -1, 'greedy'), (0.8, 5, 'sampled')):
+            a, la = run(f'{name}-older-{side[:4]}-{how}', target, ['-md', draft, '-lv', '5'] + SPEC + extra, temp, seed)
+            b, lb = run(f'{name}-newer-{side[:4]}-{how}', target, ['-md', newer, '-lv', '5'] + SPEC + extra, temp, seed)
+            if how == 'greedy' and side == 'host':
+                check(f'{name}: the newer layout loads as itself', 'newer layout' in lb and 'older layout' in la, lb[-300:])
+            check(f'{name}, newer layout, head on the {side}, {how}: the same drafted blocks and words as the older layout',
+                  b is not None and len(blocks(lb)) > 0 and blocks(la) == blocks(lb) and words(a) == words(b),
+                  f'{len(blocks(la))} vs {len(blocks(lb))} blocks')
+
 ref, _ = run('qwen-ref', qwen, [])
 out, log = run('qwen-dspark', qwen, ['-md', dsp, '--spec-type', 'draft-dspark', '--spec-draft-n-max', '3'])
 check('another brain\'s DSpark draft gets the old drafter', "adding speculative implementation 'draft-dspark'" in log and 'Inkling2' not in log, log[-300:])
