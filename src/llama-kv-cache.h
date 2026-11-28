@@ -168,6 +168,8 @@ public:
     // Lamplight 0025
     uint32_t       get_n_swa()    const { return n_swa; }
     llama_swa_type get_swa_type() const { return swa_type; }
+    // Lamplight 0028: some cell may hold an M-RoPE picture place (see llama_kv_cells::get_has_ext_2d)
+    bool get_has_ext_2d() const;
     ggml_type type_v() const;
 
     std::vector<uint32_t> get_layer_ids() const;
@@ -424,6 +426,7 @@ public:
     // Lamplight 0025
     uint32_t       get_n_swa()    const;
     llama_swa_type get_swa_type() const;
+    bool           get_has_ext_2d() const; // Lamplight 0028
 
     uint32_t get_n_kv_rows() const;
 

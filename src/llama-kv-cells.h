@@ -78,6 +78,7 @@ public:
         }
 
         has_shift = false;
+        has_ext_2d = false; // Lamplight 0028
 
         used.clear();
 
@@ -211,7 +212,7 @@ public:
             }
 
             if (pos[idx] != -1 && other.pos[j] == -1) {
-                used.erase(i + j);
+                used_erase(i + j);
             }
 
             if (pos[idx] != -1) {
@@ -221,6 +222,7 @@ public:
             pos[idx] = other.pos[j];
             ext[idx] = other.ext[j];
             seq[idx] = other.seq[j];
+            ext_2d_check(idx); // Lamplight 0028
 
             if (pos[idx] != -1) {
                 seq_pos_add(i + j);
@@ -242,7 +244,7 @@ public:
             }
 
             if (pos[idx] != -1 && other.pos[j] == -1) {
-                used.erase(idx);
+                used_erase(idx);
             }
 
             if (pos[idx] != -1) {
@@ -252,6 +254,7 @@ public:
             pos[idx] = other.pos[j];
             ext[idx] = other.ext[j];
             seq[idx] = other.seq[j];
+            ext_2d_check(idx); // Lamplight 0028
 
             if (pos[idx] != -1) {
                 seq_pos_add(idx);
@@ -273,7 +276,7 @@ public:
         ext[i].reset();
         shift[i] = 0;
 
-        used.erase(i);
+        used_erase(i);
     }
 
     // note: call only if the cell has seq_id
@@ -292,7 +295,7 @@ public:
             ext[i].reset();
             shift[i] = 0;
 
-            used.erase(i);
+            used_erase(i);
 
             return true;
         }
@@ -322,7 +325,7 @@ public:
             ext[i].reset();
             shift[i] = 0;
 
-            used.erase(i);
+            used_erase(i);
 
             return true;
         }
@@ -534,6 +537,15 @@ public:
     void ext_set(uint32_t i, llama_kv_cell_ext p) {
         assert(i < ext.size());
         ext[i] = p;
+        ext_2d_check(i); // Lamplight 0028
+    }
+
+    // Lamplight 0028: true if some cell may hold an M-RoPE 2-D place (an image piece) other than the plain text
+    // [p, p] one, or was moved. Then the stock mask's extra 2-D rule (a cell at the same position as a word but further
+    // along the picture is hidden) could matter. It only turns off when the cells are empty again. Only M-RoPE brains
+    // read it; for the others it means nothing.
+    bool get_has_ext_2d() const {
+        return has_ext_2d;
     }
 
     // pos[i] = pos[i] + d
@@ -549,13 +561,14 @@ public:
         shift[i] += d;
 
         has_shift = true;
+        has_ext_2d = true; // Lamplight 0028: the 2-D place no longer matches the position
 
         if (pos[i] < 0) {
             seq[i].reset();
             pos[i] = -1;
             shift[i] = 0;
 
-            used.erase(i);
+            used_erase(i);
 
             return true;
         }
@@ -578,6 +591,7 @@ public:
 
         pos[i]   /= d;
         shift[i] += p_old - pos[i];
+        has_ext_2d = true; // Lamplight 0028
 
         seq_pos_add(i);
 
@@ -586,6 +600,22 @@ public:
 
 private:
     bool has_shift = false;
+
+    // Lamplight 0028: see get_has_ext_2d()
+    bool has_ext_2d = false;
+
+    void ext_2d_check(uint32_t i) {
+        if (pos[i] != -1 && (ext[i].x != pos[i] || ext[i].y != pos[i])) {
+            has_ext_2d = true;
+        }
+    }
+
+    void used_erase(uint32_t i) {
+        used.erase(i);
+        if (used.empty()) {
+            has_ext_2d = false;
+        }
+    }
 
     // set of indices of used cells (i.e. pos[i] != -1, allowed to not have any seq_id)
     std::set<uint32_t> used;
