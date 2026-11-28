@@ -42,6 +42,29 @@ private:
 using llama_adapter_cvec_ptr = std::shared_ptr<llama_adapter_cvec>;
 
 //
+// llama_adapter_emask
+//
+
+// per-layer expert mask: 0 for experts that are on, -inf for experts that are off
+struct llama_adapter_emask {
+    ggml_tensor * tensor_for(int il) const;
+
+    bool apply(const llama_model & model, const uint8_t * keep, size_t len);
+
+private:
+    bool init(const llama_model & model);
+
+    bool active = false;
+
+    std::vector<ggml_context_ptr> ctxs;
+    std::vector<ggml_backend_buffer_ptr> bufs;
+
+    std::vector<ggml_tensor *> tensors; // per layer
+};
+
+using llama_adapter_emask_ptr = std::shared_ptr<llama_adapter_emask>;
+
+//
 // llama_adapter_lora
 //
 

@@ -171,6 +171,7 @@ llama_context::llama_context(
               llama_context_params params) :
     model(model),
     cvec(std::make_unique<llama_adapter_cvec>()),
+    emask(std::make_unique<llama_adapter_emask>()),
     loras(std::make_unique<llama_adapter_loras>()),
     // MTP uses the embd input for the hidden state
     balloc(std::make_unique<llama_batch_allocr>(model.hparams.n_pos_per_embd(),
@@ -1814,6 +1815,14 @@ bool llama_context::set_adapter_cvec(
     return res;
 }
 
+bool llama_context::set_expert_mask(const uint8_t * keep, size_t len) {
+    bool res = emask->apply(model, keep, len);
+
+    sched_need_reserve = true;
+
+    return res;
+}
+
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
     if (mctx && !mctx->apply()) {
         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
@@ -3084,6 +3093,7 @@ llm_graph_params llama_context::graph_params(
         /*.sched       =*/ sched.get(),
         /*.backend_cpu =*/ backend_cpu,
         /*.cvec        =*/ cvec.get(),
+        /*.emask       =*/ emask.get(),
         /*.loras       =*/ loras.get(),
         /*.mctx        =*/ mctx,
         /*.cross       =*/ &cross,
@@ -4865,6 +4875,15 @@ int32_t llama_set_adapter_cvec(
               int32_t   il_start,
               int32_t   il_end) {
     bool res = ctx->set_adapter_cvec(data, len, n_embd, il_start, il_end);
+
+    return res ? 0 : -1;
+}
+
+int32_t llama_set_expert_mask(
+        llama_context * ctx,
+        const uint8_t * keep,
+               size_t   len) {
+    bool res = ctx->set_expert_mask(keep, len);
 
     return res ? 0 : -1;
 }

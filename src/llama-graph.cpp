@@ -1586,6 +1586,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     sched            (params.sched),
     backend_cpu      (params.backend_cpu),
     cvec             (params.cvec),
+    emask            (params.emask),
     loras            (params.loras),
     mctx             (params.mctx),
     cross            (params.cross),
@@ -2299,6 +2300,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(logits, "ffn_moe_logits_biased", il);
     }
 
+    // experts that are off get -inf, as if their router rows were removed
+    ggml_tensor * expert_mask = n_expert == hparams.n_expert ? emask->tensor_for(il) : nullptr;
+    if (expert_mask) {
+        logits = ggml_add(ctx0, logits, expert_mask);
+        cb(logits, "ffn_moe_logits_masked", il);
+    }
+
     ggml_tensor * probs = nullptr;
     switch (gating_op) {
         case LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX:
@@ -2328,6 +2336,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     if (exp_probs_b != nullptr) {
         selection_probs = ggml_add(ctx0, probs, exp_probs_b);
         cb(selection_probs, "ffn_moe_probs_biased", il);
+
+        if (expert_mask) {
+            selection_probs = ggml_add(ctx0, selection_probs, expert_mask);
+        }
     }
 
     // llama4 doesn't have exp_probs_b, and sigmoid is only used after top_k

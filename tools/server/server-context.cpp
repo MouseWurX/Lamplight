@@ -1114,6 +1114,8 @@ private:
 
     std::unique_ptr<server_prompt_cache> prompt_cache;
 
+    std::vector<uint8_t> expert_keep; // empty = all experts on
+
     server_metrics metrics;
 
     // queued prompt stats - llama_decode() is async, so the timing is only valid after a sync
@@ -3419,9 +3421,114 @@ private:
                     res->id = task.id;
                     queue_results.send(std::move(res));
                 } break;
+            case SERVER_TASK_TYPE_EXPERT_MASK:
+                {
+                    if (!task.expert_mask.is_null()) {
+                        std::string err = set_expert_mask(task.expert_mask);
+                        if (!err.empty()) {
+                            send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
+                    }
+                    auto res = std::make_unique<server_task_result_expert_mask>();
+                    res->id   = task.id;
+                    res->data = expert_mask_json();
+                    queue_results.send(std::move(res));
+                } break;
         }
 
         return true;
+    }
+
+    // body: {"keep": null} = all on, {"keep": [ids]} = same experts in every layer, {"keep": [[ids], ...]} = one list per layer (null = all)
+    std::string set_expert_mask(const json & body) {
+        const int64_t n_layer  = llama_model_n_layer(model_tgt);
+        const int64_t n_expert = llama_model_n_expert(model_tgt);
+
+        if (n_expert == 0) {
+            return "the model has no experts";
+        }
+        if (!body.is_object() || !body.contains("keep")) {
+            return "body must be an object with \"keep\"";
+        }
+        for (const auto & slot : slots) {
+            if (slot.is_processing()) {
+                return "a slot is busy, set the expert mask when the server is idle";
+            }
+        }
+
+        const json & keep = body.at("keep");
+        std::vector<uint8_t> new_keep;
+
+        if (!keep.is_null()) {
+            if (!keep.is_array()) {
+                return "\"keep\" must be null or an array";
+            }
+            const bool per_layer = !keep.empty() && (keep[0].is_array() || keep[0].is_null());
+            if (per_layer && (int64_t) keep.size() != n_layer) {
+                return string_format("\"keep\" has %zu layers, the model has %" PRId64, keep.size(), n_layer);
+            }
+            new_keep.assign(n_layer*n_expert, 0);
+            for (int64_t il = 0; il < n_layer; il++) {
+                const json & ids = per_layer ? keep[(size_t) il] : keep;
+                if (ids.is_null()) {
+                    std::fill(new_keep.begin() + il*n_expert, new_keep.begin() + (il + 1)*n_expert, 1);
+                    continue;
+                }
+                if (!ids.is_array()) {
+                    return "each layer must be null or an array of expert ids";
+                }
+                for (const auto & id : ids) {
+                    if (!id.is_number_integer() || id.get<int64_t>() < 0 || id.get<int64_t>() >= n_expert) {
+                        return string_format("expert ids must be integers from 0 to %" PRId64, n_expert - 1);
+                    }
+                    new_keep[il*n_expert + id.get<int64_t>()] = 1;
+                }
+            }
+        }
+
+        if (llama_set_expert_mask(ctx_tgt, new_keep.empty() ? nullptr : new_keep.data(), new_keep.size()) != 0) {
+            return "invalid expert mask, each layer must keep at least n_expert_used experts";
+        }
+        expert_keep = std::move(new_keep);
+
+        // cached prompts were computed with the old mask
+        for (auto & slot : slots) {
+            slot.prompt_clear();
+        }
+        if (prompt_cache) {
+            prompt_cache->states.clear();
+        }
+
+        SRV_INF("expert mask %s\n", expert_keep.empty() ? "cleared" : "set");
+
+        return "";
+    }
+
+    json expert_mask_json() const {
+        const int64_t n_layer  = llama_model_n_layer(model_tgt);
+        const int64_t n_expert = llama_model_n_expert(model_tgt);
+
+        json keep = nullptr;
+        if (!expert_keep.empty()) {
+            keep = json::array();
+            for (int64_t il = 0; il < n_layer; il++) {
+                json ids = json::array();
+                for (int64_t e = 0; e < n_expert; e++) {
+                    if (expert_keep[il*n_expert + e]) {
+                        ids.push_back(e);
+                    }
+                }
+                keep.push_back(ids);
+            }
+        }
+
+        return json {
+            {"n_layer",       n_layer},
+            {"n_expert",      n_expert},
+            {"n_expert_used", llama_model_n_expert_used(model_tgt)},
+            {"keep",          keep},
+        };
     }
 
     void iterate(std::vector<server_slot> & slots, std::function<void(server_slot &)> callback) {
@@ -6687,6 +6794,44 @@ void server_routes::init_routes() {
         GGML_ASSERT(dynamic_cast<server_task_result_apply_lora*>(result.get()) != nullptr);
         res->ok(result->to_json());
         return res;
+    };
+
+    auto expert_mask_handler = [this](const server_http_req & req, json body) {
+        auto res = create_response();
+
+        auto & rd = res->rd;
+        {
+            server_task task(SERVER_TASK_TYPE_EXPERT_MASK);
+            task.id = rd.get_new_id();
+            task.expert_mask = std::move(body);
+            rd.post_task(std::move(task));
+        }
+
+        auto result = rd.next(req.should_stop);
+        if (!result) {
+            GGML_ASSERT(req.should_stop());
+            return res;
+        }
+
+        if (result->is_error()) {
+            res->error(result->to_json());
+            return res;
+        }
+
+        res->ok(result->to_json());
+        return res;
+    };
+
+    this->get_expert_mask = [expert_mask_handler](const server_http_req & req) {
+        return expert_mask_handler(req, nullptr);
+    };
+
+    this->post_expert_mask = [expert_mask_handler](const server_http_req & req) {
+        json body = json::parse(req.body);
+        if (body.is_null()) {
+            body = json::object();
+        }
+        return expert_mask_handler(req, std::move(body));
     };
 }
 

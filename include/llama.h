@@ -583,6 +583,8 @@ extern "C" {
     LLAMA_API int32_t llama_model_n_embd_out   (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_layer      (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_layer_nextn(const struct llama_model * model);
+    LLAMA_API int32_t llama_model_n_expert     (const struct llama_model * model);
+    LLAMA_API int32_t llama_model_n_expert_used(const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_head       (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_head_kv    (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_swa        (const struct llama_model * model);
@@ -739,6 +741,14 @@ extern "C" {
                          int32_t   n_embd,
                          int32_t   il_start,
                          int32_t   il_end);
+
+    // Turn MoE experts on or off without reloading the model.
+    // keep has n_layer x n_expert values, layer by layer: 0 = off, other = on.
+    // Each layer must keep at least n_expert_used experts. keep = NULL turns all experts on.
+    LLAMA_API int32_t llama_set_expert_mask(
+            struct llama_context * ctx,
+                   const uint8_t * keep,
+                          size_t   len);
 
     //
     // Memory
