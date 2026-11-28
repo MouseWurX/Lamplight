@@ -1063,7 +1063,9 @@ void llama_context::sched_reserve() {
                 ggml_backend_dev_t dev = ggml_backend_get_device(bb);
                 size_t free = 0, total = 0;
                 ggml_backend_dev_memory(dev, &free, &total);
-                size_t spare = 512ull*1024*1024;
+                // Lamplight 0056: 1024 MiB on NVIDIA cards (CUDA's own pool grows outside the scheduler; Avalon ran out of
+                // memory at 400 on a 4090), 512 elsewhere
+                size_t spare = (strstr(ggml_backend_dev_name(dev), "CUDA") != nullptr ? 1024ull : 512ull)*1024*1024;
                 if (const char * sp = getenv("LLAMA_MOE_CACHE_BORROW_SPARE_MIB"); sp != nullptr && atol(sp) >= 0) {
                     spare = (size_t) atol(sp)*1024*1024;
                 }
