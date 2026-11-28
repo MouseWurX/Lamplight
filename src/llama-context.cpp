@@ -3951,6 +3951,9 @@ uint32_t llama_context::graph_max_nodes() const {
     if (model.arch == LLM_ARCH_RAON1) {
         // Raon-1 (BE 0080, from Krafton's fork): the n_tokens*40 budget below is exhausted at ubatch 3840
         res = std::max<uint32_t>(cparams.n_ubatch * 160u, 64u * model.n_tensors());
+    } else if (model.arch == LLM_ARCH_RAON1_NANO) {
+        // Raon-1 nano (BE 0081, from Krafton's fork): the graph does not grow with n_tokens
+        res = std::max<uint32_t>(1024u, 32u * model.n_tensors());
     } else if (model.arch == LLM_ARCH_KIMI_K3 || model.arch == LLM_ARCH_KIMI_K31 || model.arch == LLM_ARCH_GLM5_NEXT ||
         model.arch == LLM_ARCH_HRM_TEXT) {
         res = std::max<uint32_t>(1024u, 64u * model.n_tensors());

@@ -2489,6 +2489,10 @@ ggml_tensor * llm_graph_context::build_ffn(
         if (arch == LLM_ARCH_GLM4 || arch == LLM_ARCH_GLM4_MOE || arch == LLM_ARCH_JAIS2) {
             // GLM4, GLM4_MOE, and JAIS2 have numerical issues with F16 accumulators
             ggml_prec_set_acc(cur, GGML_PREC_BF16);
+        } else if (arch == LLM_ARCH_RAON1 || arch == LLM_ARCH_RAON1_NANO) {
+            // Raon-1 (from Krafton's fork): the FFN down projection of the last layers exceeds the F16 range (65504) with a
+            // half-precision accumulator (CUDA cuBLAS on prompts); the result is inf, then NaN logits
+            ggml_prec_set_acc(cur, GGML_PREC_F32);
         }
     }
 

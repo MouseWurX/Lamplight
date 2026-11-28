@@ -31,7 +31,7 @@ llama_memory_hybrid::llama_memory_hybrid(
     const layer_filter_cb & filter_attn,
     const layer_filter_cb & filter_recr) :
     hparams(model.hparams),
-    shift_ok(model.arch != LLM_ARCH_RAON1),
+    shift_ok(model.arch != LLM_ARCH_RAON1 && model.arch != LLM_ARCH_RAON1_NANO),
     mem_attn(new llama_kv_cache(
         model,
         no_alloc,

@@ -1340,7 +1340,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         ggml_backend_buffer_type_t buft = nullptr;
 
         // BE 0080: the strided-src1 probe is used for Raon-1 only, so other MLA brains keep their buffer types
-        const bool src1_noncont = info.src1_noncont && get_arch() == LLM_ARCH_RAON1;
+        const bool src1_noncont = info.src1_noncont && (get_arch() == LLM_ARCH_RAON1 || get_arch() == LLM_ARCH_RAON1_NANO);
 
         // check overrides
         if (tensor_buft_overrides) {
