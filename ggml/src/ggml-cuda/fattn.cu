@@ -467,6 +467,25 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
     const ggml_type type_K = type_K_in == GGML_TYPE_F32 ? GGML_TYPE_F16 : type_K_in;
     const ggml_type type_V = type_V_in == GGML_TYPE_F32 ? GGML_TYPE_F16 : type_V_in;
     FATTN_VEC_CASES_ALL_D(F16,  F16)
+    // Lamplight 0038: q3_0 with every other type (each compiled only if GGML_CUDA_FA_QUANTS has it)
+    FATTN_VEC_CASES_ALL_D(Q3_0, Q3_0)
+    FATTN_VEC_CASES_ALL_D(Q3_0, F16)
+    FATTN_VEC_CASES_ALL_D(F16, Q3_0)
+    FATTN_VEC_CASES_ALL_D(Q3_0, Q4_0)
+    FATTN_VEC_CASES_ALL_D(Q4_0, Q3_0)
+    FATTN_VEC_CASES_ALL_D(Q3_0, Q4_1)
+    FATTN_VEC_CASES_ALL_D(Q4_1, Q3_0)
+    FATTN_VEC_CASES_ALL_D(Q3_0, Q5_0)
+    FATTN_VEC_CASES_ALL_D(Q5_0, Q3_0)
+    FATTN_VEC_CASES_ALL_D(Q3_0, Q5_1)
+    FATTN_VEC_CASES_ALL_D(Q5_1, Q3_0)
+    FATTN_VEC_CASES_ALL_D(Q3_0, Q8_0)
+    FATTN_VEC_CASES_ALL_D(Q8_0, Q3_0)
+    FATTN_VEC_CASES_ALL_D(Q3_0, BF16)
+    FATTN_VEC_CASES_ALL_D(BF16, Q3_0)
+    FATTN_VEC_CASES_ALL_D(Q3_0, F8_E4M3)
+    FATTN_VEC_CASES_ALL_D(F8_E4M3, Q3_0)
+
     FATTN_VEC_CASES_ALL_D(Q4_0, F16)
     FATTN_VEC_CASES_ALL_D(Q4_1, F16)
     FATTN_VEC_CASES_ALL_D(Q5_0, F16)
@@ -575,6 +594,7 @@ static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
         case GGML_TYPE_F32:
         case GGML_TYPE_F16:
         case GGML_TYPE_BF16:
+        case GGML_TYPE_Q3_0: // Lamplight 0038
         case GGML_TYPE_Q4_0:
         case GGML_TYPE_Q4_1:
         case GGML_TYPE_Q5_0:

@@ -285,6 +285,7 @@ const std::vector<ggml_type> kv_cache_types = {
     GGML_TYPE_F8_E4M3,
     GGML_TYPE_Q8_0,
     GGML_TYPE_Q4_0,
+    GGML_TYPE_Q3_0, // Lamplight 0038
     GGML_TYPE_Q4_1,
     GGML_TYPE_IQ4_NL,
     GGML_TYPE_Q5_0,

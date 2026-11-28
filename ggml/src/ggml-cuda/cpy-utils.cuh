@@ -14,6 +14,43 @@ static __device__ __forceinline__ int best_index_int8(int n, const int8_t * val,
     return x - val[mu-1] < val[mu] - x ? mu-1 : mu;
 }
 
+// Lamplight 0038: as quantize_row_q3_0_ref
+static __device__ void quantize_f32_q3_0_block(const float * __restrict__ x, block_q3_0 * __restrict__ y) {
+    float amax = 0.0f;
+    float vmax = 0.0f;
+
+    for (int j = 0; j < QK3_0; ++j) {
+        const float v = x[j];
+        if (amax < fabsf(v)) {
+            amax = fabsf(v);
+            vmax = v;
+        }
+    }
+
+    const float d  = vmax / -4;
+    const float id = d ? 1.0f/d : 0.0f;
+
+    y->d = d;
+
+    uint8_t  qs[QK3_0/4] = {0};
+    uint32_t qh = 0;
+    for (int j = 0; j < QK3_0; ++j) {
+        const int c = max(0, min(7, (int) floorf(x[j]*id + 4.5f)));
+        qs[j/4] |= (uint8_t) ((c & 3) << (2*(j%4)));
+        qh      |= (uint32_t) ((c >> 2) & 1) << j;
+    }
+    for (int j = 0; j < QK3_0/4; ++j) {
+        y->qs[j] = qs[j];
+    }
+    for (int j = 0; j < QK3_0/8; ++j) {
+        y->qh[j] = (uint8_t) (qh >> (8*j));
+    }
+}
+
+static __device__ void cpy_blck_f32_q3_0(const char * cxi, char * cdsti) {
+    quantize_f32_q3_0_block((const float *)cxi, (block_q3_0 *)cdsti);
+}
+
 static __device__ void quantize_f32_q4_0_block(const float * __restrict__ x, block_q4_0 * __restrict__ y) {
     float amax = 0.0f;
     float vmax = 0.0f;

@@ -43,6 +43,20 @@ static __device__ __forceinline__ void dequantize_q2_0(const void * vx, const in
     v.y = (c1 - 1) * d;
 }
 
+// Lamplight 0038: values iqs and iqs + 1 of a q3_0 block
+static __device__ __forceinline__ int q3_0_code(const block_q3_0 * b, const int j) {
+    return ((b->qs[j/4] >> (2*(j%4))) & 3) | (((b->qh[j/8] >> (j%8)) & 1) << 2);
+}
+
+static __device__ __forceinline__ void dequantize_q3_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
+    const block_q3_0 * x = (const block_q3_0 *) vx;
+
+    const float d = x[ib].d;
+
+    v.x = (q3_0_code(x + ib, iqs + 0) - 4) * d;
+    v.y = (q3_0_code(x + ib, iqs + 1) - 4) * d;
+}
+
 static __device__ __forceinline__ void dequantize_q4_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
     const block_q4_0 * x = (const block_q4_0 *) vx;
 

@@ -99,6 +99,9 @@ typedef sycl::half2 ggml_half2;
 #define QI2_0 (QK2_0 / 32)
 #define QR2_0 1
 
+#define QI3_0 (QK3_0 / 32) // Lamplight 0038
+#define QR3_0 1
+
 
 #define QI4_0 (QK4_0 / (4 * QR4_0))
 #define QR4_0 2
@@ -190,6 +193,16 @@ typedef struct {
     uint8_t qs[QK2_0 / 4];   // 2 bits per element
 } block_q2_0;
 static_assert(sizeof(block_q2_0) == sizeof(ggml_half) + QK2_0 / 4, "wrong q2_0 block size/padding");
+
+// Lamplight 0038: 3-bit codes 0..7 for -4..3 times d; value j keeps its low two bits in qs[j/4] (bits 2*(j%4))
+// and its high bit in bit j of qh
+#define QK3_0 32
+typedef struct {
+    ggml_half d;           // delta
+    uint8_t qs[QK3_0 / 4]; // low two bits
+    uint8_t qh[QK3_0 / 8]; // high bit
+} block_q3_0;
+static_assert(sizeof(block_q3_0) == sizeof(ggml_half) + QK3_0 / 4 + QK3_0 / 8, "wrong q3_0 block size/padding");
 
 #define QK4_0 32
 typedef struct {
