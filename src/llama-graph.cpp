@@ -2858,14 +2858,34 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // Lamplight 0041 (LLAMA_MOE_LOOKAHEAD): guess the next layer's experts with its own router on this layer's expert
     // input, for the MoE cache to upload them ahead while this layer computes. Only the guess is new: the picks and
     // the experts used are the same, so the words are too
-    const int32_t il_next = moe_cache != nullptr ? moe_cache->next_layer(il) : -1; // 0091: in run order
-    if (moe_cache != nullptr && il >= 0 && probs_in == nullptr && selected_experts_in == nullptr && il_next >= 0) {
+    // Lamplight 0106: also la_depth layers ahead (LLAMA_MOE_LOOKAHEAD_DEPTH), each with the target layer's router, and
+    // with HotRod's learned correction (LLAMA_MOE_LOOKAHEAD_LEARN) added to its scores. None of it feeds the picks.
+    bool x_done = false; // the learner's copy of cur, once a layer
+    for (int32_t di = 0; moe_cache != nullptr && il >= 0 && probs_in == nullptr && selected_experts_in == nullptr; ++di) {
+        const int32_t depth = moe_cache->get_guess_depth(di);
+        const int32_t il_next = depth > 0 ? moe_cache->guess_target(il, di) : -1; // 0091: in run order
+        if (il_next < 0) {
+            break;
+        }
         ggml_tensor * next_inp = model.layers[il_next].ffn_gate_inp;
         int32_t k = 0;
         if (next_inp != nullptr && next_inp->ne[0] == cur->ne[0] && next_inp->ne[1] == n_expert && cur->ne[1] == n_tokens) {
-            if (ggml_tensor * dst = moe_cache->get_guess(ctx0, il, n_tokens, &k)) {
-                ggml_tensor * guess = ggml_argsort_top_k(ctx0, ggml_mul_mat(ctx0, next_inp, cur), k); // [k, n_tokens]
-                cb(guess, "ffn_moe_guess_next", il);
+            if (ggml_tensor * dst = moe_cache->get_guess(ctx0, il, n_tokens, &k, di)) {
+                ggml_tensor * scores = ggml_mul_mat(ctx0, next_inp, cur); // [n_expert, n_tokens]
+                llama_moe_cache::guess_learn gl;
+                if (moe_cache->get_guess_learn(il, di, n_tokens, &gl) && gl.a->ne[0] == cur->ne[0] && gl.b->ne[1] == n_expert) {
+                    ggml_tensor * u = ggml_mul_mat(ctx0, gl.a, cur); // [rank, n_tokens]
+                    if (gl.plain != nullptr) {
+                        ggml_build_forward_expand(gf, ggml_cpy(ctx0, scores, gl.plain));
+                    }
+                    if (gl.x != nullptr && !x_done) {
+                        x_done = true;
+                        ggml_build_forward_expand(gf, ggml_cpy(ctx0, cur, gl.x));
+                    }
+                    scores = ggml_add(ctx0, scores, ggml_mul_mat(ctx0, gl.b, u));
+                }
+                ggml_tensor * guess = ggml_argsort_top_k(ctx0, scores, k); // [k, n_tokens]
+                cb(guess, depth == 1 ? "ffn_moe_guess_next" : "ffn_moe_guess_ahead", il);
                 ggml_build_forward_expand(gf, ggml_cpy(ctx0, guess, dst));
             }
         }

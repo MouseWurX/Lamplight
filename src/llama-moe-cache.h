@@ -27,7 +27,22 @@ public:
 
     // Lamplight 0041 (LLAMA_MOE_LOOKAHEAD): where the graph of layer il writes its guess of layer il + 1's experts,
     // I32 [k, n_tokens] (top k of layer il + 1's router on layer il's expert input), nullptr if there is no look-ahead
-    ggml_tensor * get_guess(ggml_context * ctx, int32_t il, int64_t n_tokens, int32_t * k) const;
+    // Lamplight 0106 (LLAMA_MOE_LOOKAHEAD_DEPTH): di picks the depth, layer il guesses layer il + get_guess_depth(di)
+    ggml_tensor * get_guess(ggml_context * ctx, int32_t il, int64_t n_tokens, int32_t * k, int32_t di = 0) const;
+    // the di-th depth of the look-ahead (ascending, 1 for 0041's), 0 past the last
+    int32_t get_guess_depth(int32_t di) const;
+    // the layer that layer il guesses at depth di: 0091's next layer in run order for depth 1, -1 if none
+    int32_t guess_target(int32_t il, int32_t di) const;
+    // Lamplight 0106 (LLAMA_MOE_LOOKAHEAD_LEARN): the guess of depth di is the target's router on cur plus
+    // mul_mat(b, mul_mat(a, cur)); for a one-word batch the graph copies cur to x and the plain router's scores to plain
+    // (both nullptr otherwise). False if the guess has no learned part.
+    struct guess_learn {
+        ggml_tensor * a     = nullptr; // F32 [n_embd, rank]
+        ggml_tensor * b     = nullptr; // F32 [rank, n_expert]
+        ggml_tensor * plain = nullptr; // F32 [n_expert]
+        ggml_tensor * x     = nullptr; // F32 [n_embd]
+    };
+    bool get_guess_learn(int32_t il, int32_t di, int64_t n_tokens, guess_learn * out) const;
     // Lamplight 0091: the layer that runs after layer il (a looped brain runs some layers more than once and not in
     // index order), -1 for the last
     int32_t next_layer(int32_t il) const;

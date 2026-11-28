@@ -4069,6 +4069,16 @@ uint32_t llama_context::graph_max_nodes() const {
         res += model.hparams.n_layer() * n_parts * 40;
     }
 
+    // Lamplight 0106: each extra look-ahead depth adds a guess (about 6 tensors) to every layer, and the learned
+    // correction about 6 more per depth
+    if (cparams.moe_cache_size > 0 && getenv("LLAMA_MOE_LOOKAHEAD") != nullptr) {
+        const char * dp = getenv("LLAMA_MOE_LOOKAHEAD_DEPTH");
+        const uint32_t n_depth = dp != nullptr && *dp != '\0' ? 1 + (uint32_t) std::count(dp, dp + strlen(dp), ',') : 1;
+        const char * lr = getenv("LLAMA_MOE_LOOKAHEAD_LEARN");
+        const bool learn = lr != nullptr && atoi(lr) > 0;
+        res += model.hparams.n_layer()*std::min<uint32_t>(n_depth, 4)*(8 + (learn ? 8 : 0));
+    }
+
     // Lamplight 0025: making a mask in the graph adds up to 64 blocks of at most 10 tensors, for up to 3 masks
     if (cparams.kq_mask_build) {
         res += 3*64*10;
