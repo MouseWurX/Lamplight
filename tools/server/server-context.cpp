@@ -1609,6 +1609,20 @@ public:
     float  spec_gate_rate   = 0.0f;
     size_t spec_gate_pauses = 0;
     int32_t spec_tree       = 0; // Lamplight 0154: LLAMA_SPEC_TREE, other paths per draft (0 = off)
+
+    // Lamplight 0163: where branch j left the main draft (the first position it wrote itself)
+    static llama_pos tree_fork_pos(const server_slot & slot, int32_t j) {
+        const llama_pos pos0 = slot.prompt.tokens.pos_next() - (llama_pos) slot.spec_draft.size() - 1;
+        if (slot.spec_tree_dup) {
+            return pos0;
+        }
+        const auto & alt = slot.spec_alts[j];
+        size_t f = 0;
+        while (f < alt.size() && alt[f] == slot.spec_draft[f]) {
+            f++;
+        }
+        return pos0 + 1 + (llama_pos) f;
+    }
     bool   spec_gate_time   = false; // Lamplight 0142: LLAMA_SPEC_GATE_TIME=1
     size_t spec_time_pauses = 0;
 
@@ -1935,20 +1949,20 @@ private:
 
         // Lamplight 0154 (LLAMA_SPEC_TREE=N, off unless set): tree guesses, up to N other paths per draft, checked
         // with it in one pass, each in a sequence of its own. For now only with guessers that need no draft brain
-        // (the n-gram kinds; only ngram-suffix makes other paths) and one slot.
+        // (the n-gram kinds; ngram-suffix makes other paths) or Inkling 2's DSpark, and one slot.
         spec_tree = 0;
         params_base.n_seq_extra = 0;
         if (const char * e = getenv("LLAMA_SPEC_TREE"); e != nullptr && *e != '\0' && atoi(e) > 0) {
             const int n = std::min(8, atoi(e));
             const auto & types = params_base.speculative.types;
             const bool has_suffix = std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX) != types.end();
-            const bool has_model  = params_base.speculative.has_dft() || std::any_of(types.begin(), types.end(), [](auto t) {
+            const bool has_dspark = std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK) != types.end();
+            const bool has_model  = std::any_of(types.begin(), types.end(), [](auto t) {
                 return t == COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE || t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3 ||
-                       t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP    || t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH ||
-                       t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK;
-            });
-            const char * why = !has_suffix ? "it needs --spec-type ngram-suffix" :
-                               has_model ? "not next to a draft brain, MTP, EAGLE-3, DFlash or DSpark yet" :
+                       t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP    || t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH;
+            }) || (params_base.speculative.has_dft() && !has_dspark);
+            const char * why = !has_suffix && !has_dspark ? "it needs --spec-type ngram-suffix or draft-dspark" :
+                               has_model ? "not next to a draft brain, MTP, EAGLE-3 or DFlash yet" :
                                params_base.n_parallel != 1 ? "it needs one slot (-np 1)" :
                                getenv("LLAMA_KV_TIERS") ? "not with Progressive Memory (LLAMA_KV_TIERS) yet" :
                                params_base.speculative.has_synth() ? "not with synthetic drafts" : nullptr;
@@ -6703,9 +6717,23 @@ private:
                     int32_t won = -1;
                     accepted = server_accept_tree(slot.smpl.get(), slot.ctx_tgt, paths, won);
                     if (won >= 0) {
+                        const llama_pos p_fork = tree_fork_pos(slot, won);
                         if (llama_memory_seq_adopt(llama_get_memory(slot.ctx_tgt), slot.id, slot.spec_tree_seq0 + won)) {
                             slot.stats.n_tree_won++;
                             spec_i_batch = slot.spec_alt_i[won];
+                            // a drafter that reads the brain's inner rows (DSpark) read the main draft's: give it the
+                            // winning path's rows from the fork on instead
+                            if (slot.ctx_dft) {
+                                llama_memory_seq_rm(llama_get_memory(slot.ctx_dft), slot.id, p_fork, -1);
+                                common_batch rows;
+                                rows.tokens = batch.view.tokens;
+                                for (auto & t : rows.tokens) {
+                                    t.seq_id = t.seq_id == slot.spec_tree_seq0 + won ? slot.id : -1;
+                                }
+                                if (!common_speculative_process(spec.get(), rows)) {
+                                    SLT_WRN(slot, "%s", "tree: the drafter could not read the winning path\n");
+                                }
+                            }
                             if (trace > 0) {
                                 SLT_INF(slot, "tree: path %d of %zu kept %zu tokens\n", won + 1, slot.spec_alts.size(), accepted.size() - 1);
                             }

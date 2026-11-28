@@ -11,7 +11,9 @@
 #   - other paths are made and checked, and some of them win
 #   - a sampled answer (temperature 0.8, fixed seed) is the same with and without tree guesses
 #   - with the prompt cache, chats that pick up an earlier one write the words of plain suffix guesses (no leftovers)
-#   - the key is refused, with its reason, next to a second slot and without ngram-suffix
+#   - next to DSpark (Inkling 2's guesser, a tiny random draft): its head makes other paths, words unchanged; with
+#     ngram-suffix first, other paths win and DSpark is handed the winning path's rows
+#   - the key is refused, with its reason, next to a second slot and without ngram-suffix or DSpark
 # How much faster a real brain writes is measured on the PC, not here.
 import hashlib, json, os, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: spec-tree.py <Lamplight checkout, built> [work folder]')
@@ -62,14 +64,15 @@ def serve(brain, env, spec, prompts=PROMPTS, temp=0.0, np_=1, cache=False):
         p.terminate(); p.wait()
     return res, open(log, encoding='utf-8', errors='replace').read()
 
+def same(a, b):
+    n = min(len(a['toks']), len(b['toks']))
+    return n > 100 and a['toks'][:n] == b['toks'][:n]
+
 for name, brain in BRAINS.items():
     plain, _ = serve(brain, {}, ['--spec-type', 'none'])
     suf, _ = serve(brain, {}, ['--spec-type', 'ngram-suffix'])
     tree, log = serve(brain, {**TREE, 'LLAMA_TRACE': '1'}, ['--spec-type', 'ngram-suffix'])
     check(f'{name}: tree guesses are on', 'tree guesses on (LLAMA_SPEC_TREE)' in log, log[-400:])
-    def same(a, b):
-        n = min(len(a['toks']), len(b['toks']))
-        return n > 100 and a['toks'][:n] == b['toks'][:n]
     for i in range(len(PROMPTS)):
         check(f'{name} chat {i + 1}: the words of plain suffix guesses', tree[i]['md5'] == suf[i]['md5'], f"{tree[i]['n']} vs {suf[i]['n']} words")
         if same(suf[i], plain[i]):
@@ -91,9 +94,38 @@ for name, brain in BRAINS.items():
     st, _ = serve(brain, TREE, ['--spec-type', 'ngram-suffix'], PROMPTS[:2], 0.8)
     check(f'{name}: sampled (0.8, fixed seed) the same with tree guesses', all(same(a, b) for a, b in zip(sp, st)), f"{[r['n'] for r in sp]} {[r['n'] for r in st]}")
 
+# DSpark (Inkling 2's guesser): its head's runner-up starts other paths. The tiny Inkling DSpark draft is the one
+# inkling-dspark.py writes (run here into a folder of its own when it isn't there yet); its random guesses are rarely
+# kept, so ngram-suffix goes first next to it, as Bob can run them, and the winning path's rows reach DSpark
+dsd = os.path.join(WORK, 'dspark')
+if not os.path.exists(os.path.join(dsd, 'ink-draft.gguf')):
+    subprocess.run([sys.executable, os.path.join(SRC, 'lamplight', 'tests', 'inkling-dspark.py'), SRC, dsd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+ink, dft = os.path.join(dsd, 'inkling2-moe.gguf'), os.path.join(dsd, 'ink-draft.gguf')
+if os.path.exists(dft):
+    DS = ['-md', dft, '--spec-draft-n-max', '7', '--no-spec-draft-backend-sampling']
+    plain, _ = serve(ink, {}, ['--spec-type', 'none'])
+    lone, _ = serve(ink, {}, ['--spec-type', 'draft-dspark'] + DS)
+    # the random head is nearly flat, so its runner-up is rarely likely: a low bar here
+    lone_t, log = serve(ink, {**TREE, 'LLAMA_SPEC_TREE_MIN': '0.03'}, ['--spec-type', 'draft-dspark'] + DS)
+    check('DSpark: tree guesses are on next to it', 'tree guesses on (LLAMA_SPEC_TREE)' in log, log[-400:])
+    check('DSpark alone: its head makes other paths', sum(r['alts'] for r in lone_t) > 0)
+    check('DSpark alone: the words of DSpark without a tree', [r['md5'] for r in lone] == [r['md5'] for r in lone_t])
+    both, _ = serve(ink, {}, ['--spec-type', 'ngram-suffix,draft-dspark'] + DS)
+    both_t, _ = serve(ink, TREE, ['--spec-type', 'ngram-suffix,draft-dspark'] + DS)
+    check('suffix + DSpark: the words without a tree', [r['md5'] for r in both] == [r['md5'] for r in both_t])
+    check('suffix + DSpark: other paths win', sum(r['won'] for r in both_t) > 0, f"{[(r['alts'], r['won']) for r in both_t]}")
+    for i in range(len(PROMPTS)):
+        if same(both[i], plain[i]):
+            check(f'suffix + DSpark chat {i + 1}: the words without guesses as far as both go', same(both_t[i], plain[i]))
+    print(f"INFO DSpark alone: kept {sum(r['kept'] for r in lone)} vs {sum(r['kept'] for r in lone_t)} with a tree "
+          f"(other paths {sum(r['alts'] for r in lone_t)}, won {sum(r['won'] for r in lone_t)}); suffix + DSpark: other paths "
+          f"{sum(r['alts'] for r in both_t)}, won {sum(r['won'] for r in both_t)}")
+else:
+    check('DSpark: the tiny draft was written by inkling-dspark.py', False)
+
 _, log = serve(BRAINS['qwen3'], {'LLAMA_SPEC_TREE': '2'}, ['--spec-type', 'ngram-suffix'], PROMPTS[:1], 0.0, 2)
 check('refused next to a second slot, with its reason', 'NOT USED: it needs one slot' in log)
 _, log = serve(BRAINS['qwen3'], {'LLAMA_SPEC_TREE': '2'}, ['--spec-type', 'ngram-mod'], PROMPTS[:1])
-check('refused without ngram-suffix, with its reason', 'NOT USED: it needs --spec-type ngram-suffix' in log)
+check('refused without ngram-suffix or DSpark, with its reason', 'NOT USED: it needs --spec-type ngram-suffix or draft-dspark' in log)
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)
