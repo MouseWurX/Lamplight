@@ -164,6 +164,10 @@ public:
     bool get_has_shift() const;
 
     ggml_type type_k() const;
+
+    // Lamplight 0025
+    uint32_t       get_n_swa()    const { return n_swa; }
+    llama_swa_type get_swa_type() const { return swa_type; }
     ggml_type type_v() const;
 
     std::vector<uint32_t> get_layer_ids() const;
@@ -417,6 +421,10 @@ public:
     //
 
     uint32_t get_n_kv() const;
+    // Lamplight 0025
+    uint32_t       get_n_swa()    const;
+    llama_swa_type get_swa_type() const;
+
     uint32_t get_n_kv_rows() const;
 
     ggml_type type_k() const;

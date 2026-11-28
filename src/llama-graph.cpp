@@ -48,6 +48,37 @@ static ggml_tensor * build_attn_inp_kq_mask(
     return res;
 }
 
+// Lamplight 0025 (LLAMA_KQ_MASK_BUILD): can this ubatch's mask be made in the graph from positions? Only the plain
+// cases: causal, no ALiBi (kq_mask_build is off for ALiBi brains), no 2-D (vision) positions, no or standard sliding
+// window, and one chat per stream with every word in one chat. Everything else keeps the processor-filled table.
+static bool kq_mask_can_build(
+        const llama_kv_cache_context * mctx,
+        const llama_ubatch & ubatch,
+        const llama_cparams & cparams,
+        int64_t n_tps,
+        int64_t ns) {
+    if (!cparams.kq_mask_build || !cparams.causal_attn || ubatch.is_pos_2d()) {
+        return false;
+    }
+    const llama_swa_type st = mctx->get_swa_type();
+    if (st != LLAMA_SWA_TYPE_NONE && st != LLAMA_SWA_TYPE_STANDARD) {
+        return false;
+    }
+    if (n_tps*ns != (int64_t) ubatch.n_tokens) {
+        return false;
+    }
+    for (int64_t s = 0; s < ns; ++s) {
+        const llama_seq_id seq_id = ubatch.seq_id[s*n_tps][0];
+        for (int64_t ii = 0; ii < n_tps; ++ii) {
+            const int64_t i = s*n_tps + ii;
+            if (ubatch.n_seq_id[i] != 1 || ubatch.seq_id[i][0] != seq_id) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool can_reuse_kq_mask(
         ggml_tensor * kq_mask,
         const llama_kv_cache_context * mctx,
@@ -84,6 +115,11 @@ static bool can_reuse_attn_mask(
         return false;
     }
 
+    // Lamplight 0025: and on whether the mask is made in the graph
+    if ((attn_mask.kv_pos != nullptr) != kq_mask_can_build(mctx, ubatch, cparams, attn_mask.raw->ne[1], attn_mask.raw->ne[3])) {
+        return false;
+    }
+
     if (!use_rows) {
         return can_reuse_kq_mask(attn_mask.raw, mctx, ubatch, cparams);
     }
@@ -97,6 +133,94 @@ static bool can_reuse_attn_mask(
     res &= attn_mask.raw->ne[3] == n_slices;
 
     return res;
+}
+
+// Lamplight 0025: replace attn_mask.raw by a table made in the graph. For a block of query rows at a time:
+//   d       = cell position - query position                       (repeat + sub)
+//   allowed = step(0.5 - d)              (cell not later: causal)  (scale_bias + step)
+//           * step(d + n_swa - 0.5)      (inside the window: SWA)  (scale_bias + step + mul, standard SWA only)
+//   row     = log(allowed)               = 0 or -inf, the values the processor writes
+// then written into the table with set_rows (which also turns f32 into the f16 flash attention reads). Positions are
+// whole numbers below 2^24, exact in f32; hidden cells get 1e9 so the causal test hides them. A block is at most
+// 64 MiB of f32 unless that needs more than 64 blocks.
+static void build_attn_inp_attn_mask_made(
+        ggml_context * ctx,
+        const llama_kv_cache_context * mctx,
+        llm_attn_mask & attn_mask) {
+    ggml_tensor * tmpl = attn_mask.raw;
+
+    const int64_t n_kv  = tmpl->ne[0];
+    const int64_t n_tps = tmpl->ne[1];
+    const int64_t ns    = tmpl->ne[3];
+    GGML_ASSERT(tmpl->ne[2] == 1);
+
+    attn_mask.kv_pos = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, n_kv, 1, 1, ns);
+    ggml_set_input(attn_mask.kv_pos);
+    ggml_set_name(attn_mask.kv_pos, "attn_inp_kq_mask_kv_pos");
+
+    attn_mask.q_pos = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, n_tps, 1, ns);
+    ggml_set_input(attn_mask.q_pos);
+    ggml_set_name(attn_mask.q_pos, "attn_inp_kq_mask_q_pos");
+
+    attn_mask.q_rows = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, n_tps);
+    ggml_set_input(attn_mask.q_rows);
+    ggml_set_name(attn_mask.q_rows, "attn_inp_kq_mask_rows");
+
+    // the table itself: not an input any more, every row is written below
+    tmpl->flags &= ~GGML_TENSOR_FLAG_INPUT;
+    ggml_set_name(tmpl, "attn_kq_mask_made");
+    attn_mask.made.push_back(tmpl);
+
+    const llama_swa_type st    = mctx->get_swa_type();
+    const float          n_swa = (float) mctx->get_n_swa();
+
+    const int64_t blk_mem = std::max<int64_t>(1, (int64_t) (64u*1024*1024) / (n_kv*ns*(int64_t) sizeof(float)));
+    const int64_t blk     = std::min<int64_t>(n_tps, std::max<int64_t>(blk_mem, (n_tps + 63)/64));
+
+    ggml_tensor * cur = tmpl;
+    for (int64_t r0 = 0; r0 < n_tps; r0 += blk) {
+        const int64_t nr = std::min<int64_t>(blk, n_tps - r0);
+
+        ggml_tensor * q = ggml_view_4d(ctx, attn_mask.q_pos, 1, nr, 1, ns,
+                attn_mask.q_pos->nb[1], attn_mask.q_pos->nb[2], attn_mask.q_pos->nb[3], r0*attn_mask.q_pos->nb[1]);
+        if (ns > 1) {
+            q = ggml_cont(ctx, q);
+            attn_mask.made.push_back(q);
+        }
+
+        ggml_tensor * d = ggml_repeat_4d(ctx, attn_mask.kv_pos, n_kv, nr, 1, ns);
+        attn_mask.made.push_back(d);
+        d = ggml_sub_inplace(ctx, d, q);
+        attn_mask.made.push_back(d);
+
+        ggml_tensor * a = ggml_scale_bias(ctx, d, -1.0f, 0.5f);
+        attn_mask.made.push_back(a);
+        a = ggml_step_inplace(ctx, a);
+        attn_mask.made.push_back(a);
+
+        if (st == LLAMA_SWA_TYPE_STANDARD) {
+            ggml_tensor * w = ggml_scale_bias(ctx, d, 1.0f, n_swa - 0.5f);
+            attn_mask.made.push_back(w);
+            w = ggml_step_inplace(ctx, w);
+            attn_mask.made.push_back(w);
+            a = ggml_mul_inplace(ctx, a, w);
+            attn_mask.made.push_back(a);
+        }
+
+        a = ggml_log_inplace(ctx, a);
+        attn_mask.made.push_back(a);
+
+        ggml_tensor * idx = ggml_view_1d(ctx, attn_mask.q_rows, nr, r0*ggml_element_size(attn_mask.q_rows));
+
+        cur = ggml_set_rows(ctx, cur, a, idx);
+        attn_mask.made.push_back(cur);
+    }
+
+    ggml_set_name(cur, "attn_kq_mask");
+    attn_mask.raw = cur;
+
+    LLAMA_LOG_DEBUG("%s: attention mask made in the graph: %lld cells x %lld words x %lld streams, %lld rows a block\n",
+            __func__, (long long) n_kv, (long long) n_tps, (long long) ns, (long long) blk);
 }
 
 // KQ mask over the cell lists of kv_rows, or over the whole cache if kv_rows is not used
@@ -124,6 +248,11 @@ static llm_attn_mask build_attn_inp_attn_mask(
         attn_mask.raw = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, n_kv_rows, ubatch.n_tokens/n_slices, 1, n_slices);
         ggml_set_input(attn_mask.raw);
         ggml_set_name(attn_mask.raw, "attn_inp_kq_mask");
+    }
+
+    // Lamplight 0025
+    if (kq_mask_can_build(mctx, ubatch, cparams, attn_mask.raw->ne[1], attn_mask.raw->ne[3])) {
+        build_attn_inp_attn_mask_made(ctx, mctx, attn_mask);
     }
 
     return attn_mask;
@@ -2731,6 +2860,17 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     return moe_out;
 }
 
+// Lamplight 0025: the made mask and the ops that make it go on the card that runs the attention layers, so the
+// scheduler copies only the small inputs over
+void llm_graph_context::place_kq_mask(const llm_attn_mask & m) const {
+    if (cparams.kq_mask_backend == nullptr || m.kv_pos == nullptr) {
+        return;
+    }
+    for (ggml_tensor * t : m.made) {
+        ggml_backend_sched_set_tensor_backend(sched, t, cparams.kq_mask_backend);
+    }
+}
+
 llm_graph_moe_cache_slots llm_graph_context::build_moe_cache_slots(
          ggml_tensor * selected_experts,
          ggml_tensor * up_exps,
@@ -3405,6 +3545,7 @@ llm_graph_input_attn_kv * llm_graph_context::build_attn_inp_kv() const {
     const auto * mctx_cur = static_cast<const llama_kv_cache_context *>(mctx);
 
     auto inp = build_attn_inp_kv_impl(ctx0, ubatch, hparams, cparams, mctx_cur);
+    place_kq_mask(inp->self_attn_mask); // Lamplight 0025
 
     return (llm_graph_input_attn_kv *) res->add_input(std::move(inp));
 }
@@ -4058,6 +4199,7 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
         inp->self_v_idxs = mctx_cur->get_base()->build_input_v_idxs(ctx0, ubatch);
 
         inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur->get_base(), ubatch, cparams);
+        place_kq_mask(inp->self_attn_mask); // Lamplight 0025
     }
 
     {
@@ -4067,6 +4209,7 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
         inp->self_v_idxs_swa = mctx_cur->get_swa()->build_input_v_idxs(ctx0, ubatch);
 
         inp->self_attn_mask_swa = build_attn_inp_attn_mask(ctx0, mctx_cur->get_swa(), ubatch, cparams);
+        place_kq_mask(inp->self_attn_mask_swa); // Lamplight 0025
     }
 
     inp->self_k_rot = mctx_cur->get_base()->get_k_rot();
@@ -4328,6 +4471,7 @@ llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
 
     auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, mctx_cur->get_recr());
     auto inp_attn = build_attn_inp_kv_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_attn());
+    place_kq_mask(inp_attn->self_attn_mask); // Lamplight 0025
 
     auto inp = std::make_unique<llm_graph_input_mem_hybrid>(cparams, std::move(inp_attn), std::move(inp_rs), mctx_cur);
 

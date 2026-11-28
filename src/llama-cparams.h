@@ -82,6 +82,11 @@ struct llama_cparams {
     // layers for the read, and the first write of 32 tokens or fewer switches it back; 0 = off
     uint32_t moe_cache_read_ub = 0;
 
+    // Lamplight 0025 (LLAMA_KQ_MASK_BUILD): make the attention mask in the graph from each cache cell's position and
+    // each query word's position (a few MB) instead of filling the whole table on the processor and copying it over
+    bool           kq_mask_build   = false;
+    ggml_backend_t kq_mask_backend = nullptr; // the card that runs every attention layer, where the mask is made
+
     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
     bool embeddings_layer_inp_dev; // write enabled layer inputs to a device buffer instead of host
     bool embeddings_nextn_dev;     // write the unmasked h_nextn rows to a device buffer instead of host, see llama_set_embeddings_nextn_dev()

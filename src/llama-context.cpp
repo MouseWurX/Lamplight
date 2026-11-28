@@ -381,6 +381,16 @@ llama_context::llama_context(
 
     cparams.op_offload     = params.op_offload;
     cparams.kv_unified     = params.kv_unified;
+
+    // Lamplight 0025: LLAMA_KQ_MASK_BUILD=1 makes the attention mask in the graph from positions (off by default;
+    // never for ALiBi brains, whose mask holds distances, not just 0 or -inf)
+    if (const char * mb = getenv("LLAMA_KQ_MASK_BUILD"); mb != nullptr && atoi(mb) > 0) {
+        if (model.hparams.use_alibi) {
+            LLAMA_LOG_WARN("%s: LLAMA_KQ_MASK_BUILD NOT USED: this brain uses ALiBi\n", __func__);
+        } else {
+            cparams.kq_mask_build = true;
+        }
+    }
     cparams.moe_cache_size      = params.moe_cache_size;
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
 
@@ -657,6 +667,23 @@ llama_context::llama_context(
 
         if (!model.no_alloc()) {
             llama_expert_tiers_pin_warm(model); // Lamplight 0020, off unless LLAMA_EXPERT_WARM_MIB is set
+        }
+
+        // Lamplight 0025: the made mask goes on the card when one card runs every layer; otherwise the scheduler
+        // places it like any other op (it is still made from positions, just maybe on the processor)
+        if (cparams.kq_mask_build) {
+            ggml_backend_dev_t dev = model.dev_layer(0);
+            bool one = dev != nullptr && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU;
+            for (uint32_t il = 1; one && il < model.hparams.n_layer(); ++il) {
+                one = model.dev_layer(il) == dev;
+            }
+            for (ggml_backend_t b : backend_ptrs) {
+                if (one && ggml_backend_get_device(b) == dev) {
+                    cparams.kq_mask_backend = b;
+                }
+            }
+            LLAMA_LOG_INFO("%s: attention mask made from positions, on %s\n", __func__,
+                    cparams.kq_mask_backend ? ggml_backend_dev_name(dev) : "the scheduler's choice");
         }
 
         sched_reserve();
@@ -3509,6 +3536,11 @@ uint32_t llama_context::graph_max_nodes() const {
     // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
     for (const auto & [seq_id, sampler] : sampling.samplers) {
         res += llama_sampler_backend_n_nodes(sampler) * cparams.n_outputs_max_per_seq;
+    }
+
+    // Lamplight 0025: making a mask in the graph adds up to 64 blocks of at most 10 tensors, for up to 3 masks
+    if (cparams.kq_mask_build) {
+        res += 3*64*10;
     }
 
     if (cparams.training) {

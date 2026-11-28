@@ -341,6 +341,13 @@ struct llm_attn_mask {
 
     // fill every token of a sequence with the mask row of its first token (dspark draft blocks)
     bool block_uniform = false;
+
+    // Lamplight 0025 (LLAMA_KQ_MASK_BUILD): when set, raw is made in the graph from these small inputs, with the
+    // same 0 / -inf values the processor would write; nullptr = raw is filled on the processor as before
+    ggml_tensor * kv_pos = nullptr; // F32 [n_kv, 1, 1, n_stream]: each cell's position, 1e9 when hidden from the chat
+    ggml_tensor * q_pos  = nullptr; // F32 [1, n_tps, 1, n_stream]: each query word's position
+    ggml_tensor * q_rows = nullptr; // I64 [n_tps]: 0, 1, 2, ... (where each made row goes)
+    std::vector<ggml_tensor *> made; // the tensors that make it, placed on the card with the attention layers
 };
 
 class llm_graph_input_attn_no_cache : public llm_graph_input_i {
@@ -1264,6 +1271,9 @@ struct llm_graph_context {
 
     // the slots of the selected experts in the MoE cache, nullptr if the experts of the layer are not read from the cache
     // with cpu_part, also the misses computed from the host experts, if the cache leaves any to the CPU
+    // Lamplight 0025: put the made attention mask on the card (no-op when it isn't made in the graph)
+    void place_kq_mask(const llm_attn_mask & m) const;
+
     llm_graph_moe_cache_slots build_moe_cache_slots(
              ggml_tensor * selected_experts,
              ggml_tensor * up_exps,

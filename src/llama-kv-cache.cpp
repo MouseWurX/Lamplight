@@ -1934,6 +1934,59 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
         cells.get_seq_cells(get_kv_rows_slices(*ubatch, n_slices, n_swa, swa_type), data, n_rows);
     }
 
+    // Lamplight 0025: the mask is made in the graph, only its small inputs are filled here, with the same rules as
+    // set_input_attn_mask_impl: a cell is hidden from a stream when it is padding, empty or not of the stream's chat
+    // (its position becomes 1e9, later than any word), every other cell gives its position; the graph then hides later
+    // cells (causal) and cells outside the window (standard SWA). Only built for one chat per stream, causal, no ALiBi,
+    // no 2-D positions, so those branches aren't needed (see kq_mask_can_build in llama-graph.cpp).
+    if (attn_mask.kv_pos) {
+        if (attn_mask.kv_pos->buffer == nullptr || attn_mask.raw == nullptr || attn_mask.raw->buffer == nullptr) {
+            return;
+        }
+        GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.kv_pos->buffer));
+        GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.q_pos->buffer));
+        GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.q_rows->buffer));
+        GGML_ASSERT(causal_attn);
+
+        const int64_t n_kv_m = attn_mask.kv_pos->ne[0];
+        const int64_t ns     = attn_mask.kv_pos->ne[3];
+        const int64_t n_tps  = attn_mask.q_pos->ne[1];
+        GGML_ASSERT(ns*n_tps == (int64_t) ubatch->n_tokens);
+
+        const int32_t * rows = attn_mask.rows && attn_mask.rows->buffer ? (const int32_t *) attn_mask.rows->data : nullptr;
+
+        float   * kp = (float   *) attn_mask.kv_pos->data;
+        float   * qp = (float   *) attn_mask.q_pos->data;
+        int64_t * qr = (int64_t *) attn_mask.q_rows->data;
+
+        uint32_t seq_first[LLAMA_MAX_SEQ];
+        std::fill(seq_first, seq_first + LLAMA_MAX_SEQ, ubatch->n_tokens);
+        for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+            seq_first[ubatch->seq_id[i][0]] = std::min(seq_first[ubatch->seq_id[i][0]], i);
+        }
+
+        for (int64_t s = 0; s < ns; ++s) {
+            const llama_seq_id seq_id = ubatch->seq_id[s*n_tps][0];
+            const auto & cells = v_cells.at(seq_to_stream[seq_id]);
+
+            for (int64_t c = 0; c < n_kv_m; ++c) {
+                const int32_t j = rows ? rows[s*n_kv_m + c] : (int32_t) c;
+                const bool hide = j < 0 || cells.is_empty(j) || !cells.seq_has(j, seq_id);
+                kp[s*n_kv_m + c] = hide ? 1e9f : (float) cells.pos_get(j);
+            }
+            for (int64_t ii = 0; ii < n_tps; ++ii) {
+                const uint32_t i  = s*n_tps + ii;
+                GGML_ASSERT(ubatch->n_seq_id[i] == 1 && ubatch->seq_id[i][0] == seq_id);
+                const uint32_t iq = attn_mask.block_uniform ? seq_first[seq_id] : i;
+                qp[s*n_tps + ii] = (float) ubatch->pos[iq];
+            }
+        }
+        for (int64_t ii = 0; ii < n_tps; ++ii) {
+            qr[ii] = ii;
+        }
+        return;
+    }
+
     // the mask is left unallocated when the graph only stores K/V without attending
     if (attn_mask.raw && attn_mask.raw->buffer) {
         ggml_tensor * dst = attn_mask.raw;
@@ -3055,6 +3108,14 @@ uint32_t llama_kv_cache_context::get_n_kv() const {
 
 uint32_t llama_kv_cache_context::get_n_kv_rows() const {
     return n_kv_rows;
+}
+
+uint32_t llama_kv_cache_context::get_n_swa() const {
+    return kv->get_n_swa();
+}
+
+llama_swa_type llama_kv_cache_context::get_swa_type() const {
+    return kv->get_swa_type();
 }
 
 ggml_type llama_kv_cache_context::type_k() const {
