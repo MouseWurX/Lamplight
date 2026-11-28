@@ -298,6 +298,7 @@ struct llama_hparams {
     // e.g. hyper-connection models carry hc_mult * n_embd residual streams
     uint32_t n_embd_layer_inp_impl = 0;
 
+    uint32_t dspark_context_rank = 0;
     uint32_t dflash_block_size       = 0;
     uint32_t dflash_conv_kernel_size = 0;
     uint32_t dflash_conv_group_size  = 0;

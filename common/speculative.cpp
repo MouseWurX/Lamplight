@@ -38,7 +38,8 @@ static void spec_retune(
         const llama_model * model,
         llama_seq_id seq_id,
         float temp,
-        uint32_t seed) {
+        uint32_t seed,
+        int32_t top_k = 10) {
     if (cfg.size() != smpls.size()) {
         const size_t n_old = cfg.size();
         cfg.resize(smpls.size());
@@ -60,11 +61,14 @@ static void spec_retune(
 
     common_params_sampling sparams;
     sparams.no_perf  = false;
-    sparams.top_k    = 10;
+    sparams.top_k    = top_k;
     sparams.temp     = cur.temp;
     // must be explicit, the default reseeds at random; mixed so it differs from the target's
     sparams.seed     = cur.seed == LLAMA_DEFAULT_SEED ? cur.seed : cur.seed ^ 0x85ebca6bu;
-    sparams.samplers = { COMMON_SAMPLER_TYPE_TOP_K, COMMON_SAMPLER_TYPE_TEMPERATURE };
+    sparams.samplers = { COMMON_SAMPLER_TYPE_TEMPERATURE };
+    if (top_k > 0) {
+        sparams.samplers.insert(sparams.samplers.begin(), COMMON_SAMPLER_TYPE_TOP_K);
+    }
 
     smpls[seq_id].reset(common_sampler_init(model, sparams));
 }
@@ -1040,6 +1044,34 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     // inject target features from the target's device buffer instead of host copies (env LLAMA_DFLASH_DEV=0 disables)
     bool use_dev_features = false;
 
+    // Lamplight 0092: an Inkling 2 DSpark draft (upstream #32773) for an Inkling 2 target, see
+    // common_speculative_impl_inkling2_dspark; it keeps the committed context of the last block_size + 1 positions
+    bool is_inkling2 = false;
+    size_t context_rows = 0;
+    std::vector<float> context_embd;
+    std::vector<llama_pos> context_pos;
+
+    void store_context_features(llama_seq_id seq_id, int32_t n_chunk) {
+        if (!context_rows) {
+            return;
+        }
+        const float * projected = llama_get_embeddings_nextn(params.ctx_dft);
+        if (projected) {
+            const size_t seq_offset = (size_t) seq_id * context_rows;
+            const llama_pos pos_min = std::max(0, batch_inject.tokens.back().pos[0] - block_size);
+            for (int32_t i = 0; i < n_chunk; ++i) {
+                const llama_pos pos = batch_inject.tokens[i].pos[0];
+                if (pos < pos_min) {
+                    continue;
+                }
+                const size_t slot = seq_offset + (size_t) pos % context_rows;
+                std::memcpy(context_embd.data() + slot * (size_t) n_embd_dec,
+                        projected + (size_t) i * n_embd_dec, (size_t) n_embd_dec * sizeof(float));
+                context_pos[slot] = pos;
+            }
+        }
+    }
+
     common_speculative_impl_draft_dflash(const common_params_speculative & params, uint32_t n_seq,
             common_speculative_type type = COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH)
         : common_speculative_impl(type, n_seq, params.draft.n_max)
@@ -1097,7 +1129,18 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
         }
         mask_token_id = llama_vocab_mask(llama_model_get_vocab(model_dft));
 
-        if (is_dspark && this->params.p_min > 0.0f) {
+        if (is_dspark) {
+            char arch[64] = {};
+            if (llama_model_meta_val_str(model_tgt, "general.architecture", arch, sizeof(arch)) >= 0 &&
+                    (std::strcmp(arch, "inkling2") == 0 || std::strcmp(arch, "inkling2_loop") == 0)) {
+                is_inkling2  = true;
+                context_rows = (size_t) block_size + 1;
+                context_embd.resize((size_t) n_seq * context_rows * (size_t) n_embd_dec);
+                context_pos.assign((size_t) n_seq * context_rows, -1);
+            }
+        }
+
+        if (is_dspark && !is_inkling2 && this->params.p_min > 0.0f) {
             char buf[16] = {};
             const bool has_conf =
                 llama_model_meta_val_str(model_dft, "dflash.has_confidence_head", buf, sizeof(buf)) < 0 ||
@@ -1114,7 +1157,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
 
         // DFlash input is [id_last, <mask> * (block_size-1)]: in-place denoising yields at most
         // block_size-1 draft tokens, anchor-first DSpark yields a full block_size draft tokens
-        const int32_t n_draft_max = is_dspark && sample_from_anchor ? block_size : block_size - 1;
+        const int32_t n_draft_max = is_dspark && sample_from_anchor && !is_inkling2 ? block_size : block_size - 1;
         if (this->params.n_max > n_draft_max || this->params.n_min > n_draft_max) {
             LOG_WRN("%s: requested draft size (n_max=%d, n_min=%d) exceeds the trained block size %d -- clamping to %d\n",
                     __func__, this->params.n_max, this->params.n_min, block_size, n_draft_max);
@@ -1140,7 +1183,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
 
         // offload draft sampling to the backend
         backend_chains.assign(n_seq, nullptr);
-        if (this->params.backend_sampling && !is_dflash2 && !is_lilicorr) {
+        if (this->params.backend_sampling && !is_dflash2 && !is_lilicorr && !is_inkling2) {
             for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
                 llama_sampler * chain = llama_sampler_chain_init(llama_sampler_chain_default_params());
                 llama_sampler_chain_add(chain, llama_sampler_init_top_k(10));
@@ -1177,7 +1220,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
         }
 
         // DFlash2 reads its selector lattice from h_nextn and never consumes raw logits.
-        llama_set_embeddings_nextn(ctx_dft, true, /*masked*/ !is_dflash2 && !is_lilicorr);
+        llama_set_embeddings_nextn(ctx_dft, true, /*masked*/ !is_dflash2 && !is_lilicorr && !is_inkling2);
         llama_set_causal_attn(ctx_dft, causal_attn); // DFlash needs non-causal attention unless the model says otherwise
     }
 
@@ -1284,6 +1327,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                                 __func__, rc, (int) n_chunk, (int) offset);
                         return false;
                     }
+                    store_context_features(seq_id, n_chunk);
                     continue;
                 }
 
@@ -1314,6 +1358,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                             __func__, rc, (int) n_chunk, (int) offset);
                     return false;
                 }
+                store_context_features(seq_id, n_chunk);
                 if (is_lilicorr) {
                     // Ordinary DFlash can write to the KV cache, but LiliCorr needs to store embeddings across sequences.
                     const float * projected = llama_get_embeddings_nextn(ctx_dft);
@@ -1537,6 +1582,280 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
 
     void accept(llama_seq_id /*seq_id*/, uint16_t /*n_accepted*/, bool /*is_other*/) override {
         // noop
+    }
+};
+
+// Lamplight 0092: Inkling 2 DSpark (upstream #32773): the block runs once, then the rnn head draws each token, on the
+// card (backend sampling) or step by step on the host. Used only when the target is Inkling 2 (is_inkling2).
+
+// softmax probability of id under the raw logits of output i, used as the draft confidence
+static float inkling2_draft_token_prob(llama_context * ctx, int32_t i, llama_token id) {
+    const float * logits = llama_get_logits_ith(ctx, i);
+    if (logits == nullptr) {
+        return 1.0f;
+    }
+    const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
+    const float lmax = *std::max_element(logits, logits + n_vocab);
+    double sum = 0.0;
+    for (int k = 0; k < n_vocab; ++k) {
+        sum += std::exp(logits[k] - lmax);
+    }
+    return (float) (std::exp(logits[id] - lmax) / sum);
+}
+
+struct common_speculative_impl_inkling2_dspark final : public common_speculative_impl_draft_dflash {
+    std::vector<common_params_sampling> sampler_cfg;
+    std::vector<std::mt19937> rng;
+    std::vector<int64_t> seeds;
+
+    // adaptive drafting (LLAMA_SPEC_ADAPT): two states only (full draft or paused), because every change of the
+    // verification batch size forces a graph rebuild
+    struct adapt_state {
+        float   rate   = 0.5f;
+        int32_t last_n = 0;
+        int32_t n_seen = 0;
+        int32_t paused = 0;
+    };
+    std::vector<adapt_state> adapt;
+    bool  adapt_on  = false;
+    float adapt_min = 0.33f;
+
+    int32_t adapt_count(llama_seq_id seq_id, int32_t count) {
+        if (!adapt_on || (size_t) seq_id >= adapt.size()) {
+            return count;
+        }
+        auto & a = adapt[seq_id];
+        if (a.paused > 0) {
+            if (--a.paused == 0) {
+                a = {};
+            }
+            return 0;
+        }
+        if (a.n_seen >= 8 && a.rate < adapt_min) {
+            a.paused = 64;
+            return 0;
+        }
+        return count;
+    }
+
+    void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
+        common_speculative_impl_draft_dflash::accept(seq_id, n_accepted, is_other);
+        if (!adapt_on || (size_t) seq_id >= adapt.size()) {
+            return;
+        }
+        auto & a = adapt[seq_id];
+        if (a.last_n > 0) {
+            a.rate = 0.85f*a.rate + 0.15f*std::min(1.0f, (float) n_accepted / a.last_n);
+            a.n_seen++;
+        }
+        a.last_n = 0;
+    }
+
+    common_speculative_impl_inkling2_dspark(const common_params_speculative & config, uint32_t n_seq)
+        : common_speculative_impl_draft_dflash(config, n_seq, COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK), rng(n_seq), seeds(n_seq, -1), adapt(n_seq) {
+        if (const char * env_adapt = std::getenv("LLAMA_SPEC_ADAPT")) {
+            const float v = (float) std::atof(env_adapt);
+            adapt_on  = v > 0.0f;
+            adapt_min = v > 0.0f && v < 1.0f ? v : 0.33f;
+        }
+        const auto * model = llama_get_model(params.ctx_dft);
+        char buf[32];
+        if (!is_inkling2 || llama_model_meta_val_str(model, "dflash.sample_from_anchor", buf, sizeof(buf)) < 0 ||
+                std::strcmp(buf, "false") != 0 || causal_attn || n_embd_tgt != n_embd_dec ||
+                target_layer_ids[target_layer_ids_n - 1] != llama_model_n_layer(llama_get_model(params.ctx_tgt))) {
+            throw std::runtime_error("invalid Inkling2 DSpark target or attention configuration");
+        }
+        if (llama_n_ubatch(params.ctx_dft) < (uint32_t) block_size || llama_n_batch(params.ctx_dft) < (uint32_t) block_size) {
+            throw std::runtime_error("Inkling2 DSpark requires a draft batch and ubatch of at least one block");
+        }
+        LOG_INF("%s: Inkling2 DSpark: block_size=%d, n_max=%d, backend sampling=%s\n", __func__, block_size, params.n_max,
+                params.backend_sampling && params.p_min <= 0.0f ? "on" : "off");
+    }
+
+    void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
+        common_speculative_impl_draft_dflash::begin(seq_id, prompt);
+        if ((size_t) seq_id < seeds.size()) {
+            seeds[seq_id] = -1;
+        }
+        if ((size_t) seq_id < adapt.size()) {
+            adapt[seq_id] = {};
+        }
+        if ((size_t) seq_id < sampler_cfg.size()) {
+            sampler_cfg[seq_id].temp = NAN;
+        }
+    }
+
+    void draft(common_speculative_draft_params_vec & dparams) override {
+        auto * ctx = params.ctx_dft;
+        const size_t width = n_embd_dec;
+        struct block_data {
+            llama_seq_id seq_id;
+            int32_t count;
+            std::vector<float> hidden;
+            std::vector<float> input; // state, hidden row, committed context
+        };
+        std::vector<block_data> blocks;
+        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+            auto & dp = dparams[seq_id];
+            if (!dp.drafting || dp.pos0 < 1) {
+                continue;
+            }
+            if ((uint64_t) dp.pos0 + block_size > llama_n_ctx_seq(ctx)) {
+                continue;
+            }
+            const size_t slot = (size_t) seq_id*context_rows + (dp.pos0 - 1) % context_rows;
+            if (context_pos[slot] != dp.pos0 - 1) {
+                continue;
+            }
+            const int32_t count = adapt_count(seq_id, dp.n_max >= 0 ? std::min(params.n_max, dp.n_max) : params.n_max);
+            if (count < params.n_min || count == 0) {
+                continue;
+            }
+            if ((size_t) seq_id < adapt.size()) {
+                adapt[seq_id].last_n = count;
+            }
+            const bool sample = params.probabilistic && dp.result_q && dp.temp > 0;
+            const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
+            const bool backend = params.backend_sampling && params.p_min <= 0.0f && n_vocab > 1 && n_vocab <= (1 << 23) && (size_t) count < 2*width;
+            std::mt19937 next_rng;
+            std::vector<float> input;
+            if (backend) {
+                input.resize(3*width);
+                std::copy_n(context_embd.data() + slot*width, width, input.data());
+                if (sample) {
+                    if (seeds[seq_id] != dp.seed) {
+                        rng[seq_id].seed(dp.seed == LLAMA_DEFAULT_SEED ? std::random_device{}() : dp.seed ^ 0x85ebca6bu);
+                        seeds[seq_id] = dp.seed;
+                    }
+                    next_rng = rng[seq_id];
+                    input[width] = std::max(dp.temp, std::numeric_limits<float>::min());
+                    for (int i = 0; i < count; ++i) {
+                        input[width + 1 + i] = float(next_rng() >> 8);
+                    }
+                }
+            }
+            batch.clear();
+            for (int i = 0; i < block_size; ++i) {
+                int row = batch.add(i == 0 ? dp.id_last : mask_token_id, dp.pos0 + i, seq_id, backend && i > 0 && i <= count);
+                if (backend) {
+                    batch.set_embd_state(row, { input.data(), 1, input.size() });
+                }
+            }
+            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
+                LOG_WRN("%s: draft block decode failed for sequence %d\n", __func__, seq_id);
+                continue;
+            }
+            if (backend) {
+                bool valid = true;
+                for (int i = 1; valid && i <= count; ++i) {
+                    const auto id = llama_get_sampled_token_ith(ctx, i);
+                    valid = id >= 0 && id < n_vocab;
+                    dp.result->push_back(id);
+                    if (sample && valid) {
+                        const float * probs = llama_get_sampled_probs_ith(ctx, i);
+                        if (!probs) {
+                            valid = false;
+                            break;
+                        }
+                        auto & row = dp.result_q->emplace_back(n_vocab);
+                        double sum = 0;
+                        for (int j = 0; j < n_vocab; ++j) {
+                            row[j] = { j, 0.0f, probs[j] };
+                            valid &= probs[j] >= 0;
+                            sum += probs[j];
+                        }
+                        valid &= sum == 1 && probs[id] > 0;
+                    }
+                }
+                if (!valid) {
+                    LOG_WRN("%s: invalid Inkling2 proposal block for sequence %d\n", __func__, seq_id);
+                    dp.result->clear();
+                    if (dp.result_q) {
+                        dp.result_q->clear();
+                    }
+                } else if (sample) {
+                    rng[seq_id] = next_rng;
+                }
+                continue;
+            }
+            const float * rows = llama_get_embeddings_nextn(ctx);
+            if (rows == nullptr) {
+                continue;
+            }
+            blocks.push_back({ seq_id, count, {}, {} });
+            auto & block = blocks.back();
+            block.hidden.assign(rows + width, rows + (count + 1)*width);
+            block.input.resize(3*width);
+            std::copy_n(context_embd.data() + slot*width, width, block.input.data() + 2*width);
+            spec_retune(smpls, sampler_cfg, llama_get_model(ctx), seq_id, sample ? dp.temp : 0.0f, dp.seed, 0);
+        }
+
+        for (int step = 0; step < params.n_max; ++step) {
+            batch.clear();
+            std::vector<block_data *> active;
+            for (auto & block : blocks) {
+                if (step >= block.count) {
+                    continue;
+                }
+                auto & dp = dparams[block.seq_id];
+                const llama_token prev = step ? dp.result->back() : dp.id_last;
+                const int row = batch.add(prev, dp.pos0 + block_size, block.seq_id, true);
+                std::copy_n(block.hidden.data() + step*width, width, block.input.data() + width);
+                batch.set_embd_state(row, { block.input.data(), 1, block.input.size() });
+                active.push_back(&block);
+            }
+            if (active.empty()) {
+                break;
+            }
+            const int32_t capacity = std::min(llama_n_batch(ctx), llama_n_ubatch(ctx));
+            for (int32_t off = 0; off < batch.size(); off += capacity) {
+                const int32_t count = std::min(capacity, batch.size() - off);
+                if (llama_process(ctx, LLAMA_PROCESS_TYPE_ENCODE, batch.get_sub_batch(off, count)) != 0) {
+                    LOG_WRN("%s: draft head encode failed\n", __func__);
+                    for (int32_t i = 0; i < count; ++i) {
+                        active[off + i]->count = step;
+                    }
+                    continue;
+                }
+                const float * states = llama_get_embeddings_nextn(ctx);
+                for (int32_t i = 0; i < count; ++i) {
+                    auto & block = *active[off + i];
+                    auto & dp = dparams[block.seq_id];
+                    auto * sampler = smpls[block.seq_id].get();
+                    const llama_token id = common_sampler_sample(sampler, ctx, i, true);
+                    if (params.p_min > 0.0f && inkling2_draft_token_prob(ctx, i, id) < params.p_min) {
+                        block.count = step;
+                        continue;
+                    }
+                    dp.result->push_back(id);
+                    if (params.probabilistic && dp.result_q && dp.temp > 0) {
+                        const auto * q = common_sampler_get_candidates(sampler, false);
+                        dp.result_q->emplace_back(q->data, q->data + q->size);
+                    }
+                    common_sampler_accept(sampler, id, true);
+                    std::copy_n(states + i*width, width, block.input.data());
+                }
+            }
+        }
+        for (const auto & block : blocks) {
+            auto & dp = dparams[block.seq_id];
+            if ((int) dp.result->size() < params.n_min) {
+                dp.result->clear();
+                if (dp.result_q) {
+                    dp.result_q->clear();
+                }
+            }
+        }
+        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+            const auto & dp = dparams[seq_id];
+            if (dp.drafting && dp.result && !dp.result->empty()) {
+                std::string ids;
+                for (const auto id : *dp.result) {
+                    ids += " " + std::to_string(id);
+                }
+                LOG_DBG(" - seq_id %d, pos %d, inkling2 draft:%s\n", seq_id, (int) dp.pos0, ids.c_str());
+            }
+        }
     }
 };
 
@@ -2994,8 +3313,17 @@ common_speculative * common_speculative_init(common_params_speculative & params,
                 break;
             }
             case COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK: {
-                impls.push_back(std::make_unique<common_speculative_impl_draft_dflash>(
-                        config.params, n_seq, COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK));
+                // Lamplight 0092: an Inkling 2 target gets its own DSpark drafter
+                char arch[64] = {};
+                const llama_model * model_tgt = llama_get_model(config.params.draft.ctx_tgt);
+                const bool inkling2 = model_tgt && llama_model_meta_val_str(model_tgt, "general.architecture", arch, sizeof(arch)) >= 0 &&
+                        (std::strcmp(arch, "inkling2") == 0 || std::strcmp(arch, "inkling2_loop") == 0);
+                if (inkling2) {
+                    impls.push_back(std::make_unique<common_speculative_impl_inkling2_dspark>(config.params, n_seq));
+                } else {
+                    impls.push_back(std::make_unique<common_speculative_impl_draft_dflash>(
+                            config.params, n_seq, COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK));
+                }
                 break;
             }
             case COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE: {

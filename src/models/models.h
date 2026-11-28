@@ -1543,6 +1543,13 @@ struct llama_model_dflash : public llama_model_base {
         graph_mistral_large4(const llm_graph_params & params);
     };
 
+    // Lamplight 0092: Inkling 2 DSpark (upstream #32773): its own head graph, only for drafts with dspark_hidden_out
+    void load_tensors_inkling2();
+
+    struct graph_inkling2_head : public llm_graph_context {
+        graph_inkling2_head(const llm_graph_params & params);
+    };
+
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
