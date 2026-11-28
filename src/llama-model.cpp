@@ -1686,8 +1686,17 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     }
     hparams.rope_freq_scale_train = ropescale == 0.0f ? 1.0f : 1.0f/ropescale;
 
-    ml.get_key(LLM_KV_ROPE_SCALING_ATTN_FACTOR, hparams.rope_attn_factor, false);
-    ml.get_key(LLM_KV_ROPE_SCALING_ALPHA,       hparams.rope_scaling_alpha, false);
+    ml.get_key(LLM_KV_ROPE_SCALING_ATTN_FACTOR,      hparams.rope_attn_factor,   false);
+    ml.get_key(LLM_KV_ROPE_SCALING_ALPHA,            hparams.rope_scaling_alpha, false);
+    // Lamplight 0132 (upstream #33032): every family reads its file's YaRN settings only with LLAMA_YARN_KEYS=1 (off
+    // unless set; it changes words for brains whose file has them but whose family didn't read them). Unset, only the
+    // families that read them at b12359 do (grok, k2-horizon, laguna, mistral3, in their own load_arch_hparams).
+    if (getenv("LLAMA_YARN_KEYS") != nullptr && atoi(getenv("LLAMA_YARN_KEYS")) != 0) {
+        ml.get_key(LLM_KV_ROPE_SCALING_YARN_EXT_FACTOR,  hparams.yarn_ext_factor,    false);
+        ml.get_key(LLM_KV_ROPE_SCALING_YARN_ATTN_FACTOR, hparams.yarn_attn_factor,   false);
+        ml.get_key(LLM_KV_ROPE_SCALING_YARN_BETA_FAST,   hparams.yarn_beta_fast,     false);
+        ml.get_key(LLM_KV_ROPE_SCALING_YARN_BETA_SLOW,   hparams.yarn_beta_slow,     false);
+    }
 
     // non-transformer models do not have attention heads
     if (hparams.n_head() > 0) {
