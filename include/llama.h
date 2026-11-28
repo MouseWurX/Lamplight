@@ -750,6 +750,30 @@ extern "C" {
                    const uint8_t * keep,
                           size_t   len);
 
+    // Lamplight dials: turn a part of the model up or down without reloading it. Each dial multiplies what that
+    // part adds to the stream, which is the same as scaling its output weights, so 1 = as built, 0 = silent.
+    // kind: an expert of a layer (index = expert), an attention head of a layer (index = head), a layer's whole
+    // attention, or a layer's whole feed-forward block (index unused).
+    enum llama_dial_kind {
+        LLAMA_DIAL_EXPERT = 0,
+        LLAMA_DIAL_HEAD   = 1,
+        LLAMA_DIAL_ATTN   = 2,
+        LLAMA_DIAL_FFN    = 3,
+    };
+
+    struct llama_dial {
+        int32_t kind;
+        int32_t layer;
+        int32_t index;
+        float   scale;
+    };
+
+    // Replaces every dial with the given ones. n = 0 puts everything back to 1.
+    LLAMA_API int32_t llama_set_dials(
+            struct llama_context * ctx,
+         const struct llama_dial * dials,
+                          size_t   n);
+
     //
     // Memory
     //

@@ -801,6 +801,7 @@ struct llm_graph_params {
 
     const llama_adapter_cvec     * cvec;
     const llama_adapter_emask    * emask;
+    const llama_adapter_dials    * dials;
     const llama_adapter_loras    * loras;
     const llama_memory_context_i * mctx;
     const llama_cross            * cross;
@@ -915,6 +916,7 @@ struct llm_graph_params {
             gtype == other.gtype &&
             cvec  == other.cvec  &&
             emask == other.emask &&
+            dials == other.dials &&
             loras == other.loras &&
             cross == other.cross;
     }
@@ -1081,6 +1083,7 @@ struct llm_graph_context {
 
     const llama_adapter_cvec     * cvec;
     const llama_adapter_emask    * emask;
+    const llama_adapter_dials    * dials;
     const llama_adapter_loras    * loras;
     const llama_memory_context_i * mctx;
     const llama_cross            * cross;

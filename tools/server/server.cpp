@@ -216,6 +216,8 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
     ctx_http.post("/lora-adapters",            ex_wrapper(routes.post_lora_adapters));
     ctx_http.get ("/expert-mask",              ex_wrapper(routes.get_expert_mask));
     ctx_http.post("/expert-mask",              ex_wrapper(routes.post_expert_mask));
+    ctx_http.get ("/dials",                    ex_wrapper(routes.get_dials));
+    ctx_http.post("/dials",                    ex_wrapper(routes.post_dials));
     // Save & load slots
     ctx_http.get ("/slots",                    ex_wrapper(routes.get_slots));
     ctx_http.post("/slots/:id_slot",           ex_wrapper(routes.post_slots));
@@ -549,6 +551,8 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
     routes.post_lora_adapters          = models_routes->proxy_post;
     routes.get_expert_mask             = models_routes->proxy_get;
     routes.post_expert_mask            = models_routes->proxy_post;
+    routes.get_dials                   = models_routes->proxy_get;
+    routes.post_dials                  = models_routes->proxy_post;
     routes.get_slots                   = models_routes->proxy_get;
     routes.post_slots                  = models_routes->proxy_post;
 

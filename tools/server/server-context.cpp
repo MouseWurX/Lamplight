@@ -1289,6 +1289,7 @@ private:
     std::unique_ptr<server_prompt_cache> prompt_cache;
 
     std::vector<uint8_t> expert_keep; // empty = all experts on
+    json dials_now = json::array();   // Lamplight dials as they were set, empty = everything at 1
     server_expert_trace etrace;
 
     server_metrics metrics;
@@ -3613,9 +3614,87 @@ private:
                     res->data = expert_mask_json();
                     queue_results.send(std::move(res));
                 } break;
+            case SERVER_TASK_TYPE_DIALS:
+                {
+                    if (!task.dials.is_null()) {
+                        std::string err = set_dials(task.dials);
+                        if (!err.empty()) {
+                            send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
+                    }
+                    auto res = std::make_unique<server_task_result_expert_mask>();
+                    res->id   = task.id;
+                    res->data = json {
+                        {"n_layer",  llama_model_n_layer(model_tgt)},
+                        {"n_expert", llama_model_n_expert(model_tgt)},
+                        {"n_head",   llama_model_n_head(model_tgt)},
+                        {"dials",    dials_now},
+                    };
+                    queue_results.send(std::move(res));
+                } break;
         }
 
         return true;
+    }
+
+    // Lamplight dials. body: {"dials": null or []} = everything back to 1, or
+    // {"dials": [{"kind": "expert" | "head" | "attn" | "ffn", "layer": 0.., "index": 0.. (expert, head), "scale": 0..8}, ...]}
+    std::string set_dials(const json & body) {
+        if (!body.is_object() || !body.contains("dials")) {
+            return "body must be an object with \"dials\"";
+        }
+        for (const auto & slot : slots) {
+            if (slot.is_processing()) {
+                return "a slot is busy, set the dials when the server is idle";
+            }
+        }
+
+        const json & list = body.at("dials");
+        std::vector<llama_dial> dials;
+        json kept = json::array();
+
+        if (!list.is_null()) {
+            if (!list.is_array()) {
+                return "\"dials\" must be null or an array";
+            }
+            for (const auto & d : list) {
+                if (!d.is_object() || !d.contains("kind") || !d.at("kind").is_string() || !d.contains("layer") || !d.at("layer").is_number_integer() || !d.contains("scale") || !d.at("scale").is_number()) {
+                    return "each dial needs \"kind\", \"layer\" and \"scale\"";
+                }
+                const std::string kind = d.at("kind").get<std::string>();
+                llama_dial x;
+                x.kind  = kind == "expert" ? LLAMA_DIAL_EXPERT : kind == "head" ? LLAMA_DIAL_HEAD : kind == "attn" ? LLAMA_DIAL_ATTN : kind == "ffn" ? LLAMA_DIAL_FFN : -1;
+                x.layer = d.at("layer").get<int32_t>();
+                x.index = d.contains("index") && d.at("index").is_number_integer() ? d.at("index").get<int32_t>() : 0;
+                x.scale = d.at("scale").get<float>();
+                if (x.kind < 0) {
+                    return "\"kind\" must be expert, head, attn or ffn";
+                }
+                if (!(x.scale >= 0.0f && x.scale <= 8.0f)) {
+                    return "\"scale\" must be from 0 to 8";
+                }
+                dials.push_back(x);
+                kept.push_back({{"kind", kind}, {"layer", x.layer}, {"index", x.index}, {"scale", x.scale}});
+            }
+        }
+
+        if (llama_set_dials(ctx_tgt, dials.empty() ? nullptr : dials.data(), dials.size()) != 0) {
+            return "invalid dials: a layer, expert or head the model does not have";
+        }
+        dials_now = std::move(kept);
+
+        // cached prompts were computed with the old dials
+        for (auto & slot : slots) {
+            slot.prompt_clear();
+        }
+        if (prompt_cache) {
+            prompt_cache->states.clear();
+        }
+
+        SRV_INF("dials %s (%zu)\n", dials.empty() ? "cleared" : "set", dials.size());
+
+        return "";
     }
 
     // body: {"keep": null} = all on, {"keep": [ids]} = same experts in every layer, {"keep": [[ids], ...]} = one list per layer (null = all)
@@ -7139,6 +7218,44 @@ void server_routes::init_routes() {
 
         res->ok(result->to_json());
         return res;
+    };
+
+    auto dials_handler = [this](const server_http_req & req, json body) {
+        auto res = create_response();
+
+        auto & rd = res->rd;
+        {
+            server_task task(SERVER_TASK_TYPE_DIALS);
+            task.id = rd.get_new_id();
+            task.dials = std::move(body);
+            rd.post_task(std::move(task));
+        }
+
+        auto result = rd.next(req.should_stop);
+        if (!result) {
+            GGML_ASSERT(req.should_stop());
+            return res;
+        }
+
+        if (result->is_error()) {
+            res->error(result->to_json());
+            return res;
+        }
+
+        res->ok(result->to_json());
+        return res;
+    };
+
+    this->get_dials = [dials_handler](const server_http_req & req) {
+        return dials_handler(req, nullptr);
+    };
+
+    this->post_dials = [dials_handler](const server_http_req & req) {
+        json body = json::parse(req.body);
+        if (body.is_null()) {
+            body = json::object();
+        }
+        return dials_handler(req, std::move(body));
     };
 
     this->get_expert_mask = [expert_mask_handler](const server_http_req & req) {

@@ -1587,6 +1587,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     backend_cpu      (params.backend_cpu),
     cvec             (params.cvec),
     emask            (params.emask),
+    dials            (params.dials),
     loras            (params.loras),
     mctx             (params.mctx),
     cross            (params.cross),
@@ -2199,6 +2200,12 @@ ggml_tensor * llm_graph_context::build_ffn(
         cb(cur, "ffn_down_s", il);
     }
 
+    // Lamplight dials: the layer's feed-forward block as a whole
+    if (ggml_tensor * dial = dials->ffn_for(il)) {
+        cur = ggml_mul(ctx0, cur, dial);
+        cb(cur, "ffn_out_dialed", il);
+    }
+
     return cur;
 }
 
@@ -2429,6 +2436,14 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     if (w_scale != 0.0f && w_scale != 1.0f) {
         weights = ggml_scale(ctx0, weights, w_scale);
         cb(weights, "ffn_moe_weights_scaled", il);
+    }
+
+    // Lamplight dials: each picked expert's share is multiplied by its dial (1 = as built)
+    if (ggml_tensor * dial = n_expert == hparams.n_expert && n_tokens > 0 ? dials->expert_for(il) : nullptr) {
+        ggml_tensor * per_token = ggml_repeat_4d(ctx0, dial, 1, n_expert, n_tokens, 1); // [1, n_expert, n_tokens]
+        ggml_tensor * picked    = ggml_get_rows(ctx0, per_token, selected_experts);     // [1, n_expert_used, n_tokens]
+        weights = ggml_mul(ctx0, weights, picked);
+        cb(weights, "ffn_moe_weights_dialed", il);
     }
 
     //call early so that topk-moe can be used
@@ -2677,6 +2692,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
 
     cb(moe_out, "ffn_moe_out", il);
+
+    if (ggml_tensor * dial = dials->ffn_for(il)) {
+        moe_out = ggml_mul(ctx0, moe_out, dial);
+        cb(moe_out, "ffn_moe_out_dialed", il);
+    }
 
     return moe_out;
 }
@@ -3220,6 +3240,20 @@ ggml_tensor * llm_graph_context::build_attn_mha(
             // all nodes between the KV store and the attention output are run on the CPU
             ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
         }
+    }
+
+    // Lamplight dials: a head's part of the attention output, and the layer's attention as a whole
+    if (ggml_tensor * dial = dials->head_for(il)) {
+        const int64_t n_head_il = dial->ne[1];
+        if (ggml_n_dims(cur) <= 2 && cur->ne[0] % n_head_il == 0) {
+            const int64_t n_out = cur->ne[0], n_tok = cur->ne[1];
+            cur = ggml_reshape_3d(ctx0, cur, n_out/n_head_il, n_head_il, n_tok);
+            cur = ggml_mul(ctx0, cur, dial);
+            cur = ggml_reshape_2d(ctx0, cur, n_out, n_tok);
+        }
+    }
+    if (ggml_tensor * dial = dials->attn_for(il)) {
+        cur = ggml_mul(ctx0, cur, dial);
     }
 
     ggml_build_forward_expand(gf, cur);

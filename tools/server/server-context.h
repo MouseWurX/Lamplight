@@ -140,6 +140,8 @@ struct server_routes {
     server_http_context::handler_t post_lora_adapters;
     server_http_context::handler_t get_expert_mask;
     server_http_context::handler_t post_expert_mask;
+    server_http_context::handler_t get_dials;
+    server_http_context::handler_t post_dials;
 
     // to be used in router mode
     json get_model_info() const;

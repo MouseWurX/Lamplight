@@ -153,6 +153,8 @@ struct llama_context {
 
     bool set_expert_mask(const uint8_t * keep, size_t len);
 
+    bool set_dials(const struct llama_dial * d, size_t n);
+
     // process a single ubatch with a specific graph type
     // if memory_context is provided, it will be applied first to the context's memory
     // ret contains the status of the graph computation
@@ -343,6 +345,7 @@ private:
 
     llama_adapter_cvec_ptr  cvec;
     llama_adapter_emask_ptr emask;
+    llama_adapter_dials_ptr dials;
     llama_adapter_loras_ptr loras;
 
     llama_cross cross; // TODO: tmp for handling cross-attention - need something better probably
