@@ -85,6 +85,8 @@ public:
 
 private:
     const llama_hparams & hparams;
+    // BE 0080: Raon-1 refuses a context shift (its recurrent half cannot drop tokens); other brains keep the old rule
+    const bool shift_ok;
 
     const std::unique_ptr<llama_kv_cache_iswa> mem_attn;
     const std::unique_ptr<llama_memory_recurrent> mem_recr;

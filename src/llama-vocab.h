@@ -75,6 +75,7 @@ enum llama_vocab_pre_type {
     LLAMA_VOCAB_PRE_TYPE_NEMOTRON_3_5_EMBD = 64,
     LLAMA_VOCAB_PRE_TYPE_SOPRANO           = 65,
     LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3       = 66,
+    LLAMA_VOCAB_PRE_TYPE_RAON              = 67, // Lamplight 0080 (Krafton's fork numbers it 62)
 };
 
 // HF Metaspace pre-tokenizer prepend_scheme

@@ -580,6 +580,8 @@ extern "C" {
     LLAMA_API int32_t llama_model_n_ctx_train  (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_embd       (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_embd_inp   (const struct llama_model * model);
+    // floats per token of llama_get_embeddings_layer_inp: n_embd, or wider for hyper-connection streams (Raon-1)
+    LLAMA_API int32_t llama_model_n_embd_layer_inp(const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_embd_out   (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_layer      (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_layer_nextn(const struct llama_model * model);
@@ -673,6 +675,9 @@ extern "C" {
     // DFlash2 selector: number of candidate tokens the draft keeps per block position from its logits
     // (the packed lattice also holds the top_k x top_k pairwise transition scores); 0 if the model has no selector head
     LLAMA_API int32_t llama_model_dflash_selector_top_k(const struct llama_model * model);
+
+    // width of the fused target features a draft encoder expects per token (EAGLE3 / DFlash)
+    LLAMA_API int32_t llama_model_n_embd_inp_enc(const struct llama_model * model);
 
     // returns pointer to the target-model layer indices
     LLAMA_API const int32_t * llama_model_target_layer_ids  (const struct llama_model * model);

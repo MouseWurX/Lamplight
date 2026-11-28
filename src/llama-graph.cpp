@@ -2263,6 +2263,21 @@ llm_graph_qkv llm_graph_context::build_qkv(
 }
 
 
+ggml_tensor * llm_graph_context::build_situ(
+         ggml_tensor * gate,
+         ggml_tensor * up) const {
+    const float beta = hparams.situ_beta;
+    const float lb   = hparams.situ_linear_beta;
+
+    ggml_tensor * act = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, gate, 1.0f/beta)), beta);
+    act = ggml_mul(ctx0, act, ggml_sigmoid(ctx0, gate));
+
+    if (lb > 0.0f) {
+        up = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, up, 1.0f/lb)), lb);
+    }
+    return ggml_mul(ctx0, act, up);
+}
+
 ggml_tensor * llm_graph_context::build_ffn(
          ggml_tensor * cur,
          ggml_tensor * up,
@@ -2454,7 +2469,12 @@ ggml_tensor * llm_graph_context::build_ffn(
                 cb(cur, "ffn_reglu", il);
             } break;
         case LLM_FFN_SITU:
-            GGML_ABORT("not yet supported");
+            {
+                GGML_ASSERT(gate && type_gate == LLM_FFN_PAR);
+                cur = build_situ(cur, tmp);
+                cb(cur, "ffn_situ", il);
+                type_gate = LLM_FFN_SEQ;
+            } break;
         default:
             GGML_ABORT("fatal error");
     }
@@ -5240,6 +5260,9 @@ void llm_graph_context::build_layer_inp_dev() const {
         return;
     }
 
+    // Raon (BE 0080): a model with a wider residual (hyper-connection streams) exports n_embd_layer_inp() per tap
+    const int64_t n_w = hparams.n_embd_layer_inp();
+
     auto inp = std::make_unique<llm_graph_input_batch_idxs>();
 
     inp->idxs = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, n_tokens);
@@ -5254,13 +5277,13 @@ void llm_graph_context::build_layer_inp_dev() const {
 
         ggml_tensor * src = res->t_layer_inp[il];
         GGML_ASSERT(src != nullptr && "layer input tensor is null");
-        GGML_ASSERT(src->ne[0] == n_embd);
+        GGML_ASSERT(src->ne[0] == n_w);
 
-        ggml_tensor * dst = ggml_view_2d(ctx0, layer_inp_dev, n_embd, layer_inp_dev->ne[1], layer_inp_dev->nb[1], col*n_embd*ggml_element_size(layer_inp_dev));
-        ggml_build_forward_expand(gf, ggml_set_rows(ctx0, dst, ggml_reshape_2d(ctx0, src, n_embd, n_tokens), inp->idxs));
+        ggml_tensor * dst = ggml_view_2d(ctx0, layer_inp_dev, n_w, layer_inp_dev->ne[1], layer_inp_dev->nb[1], col*n_w*ggml_element_size(layer_inp_dev));
+        ggml_build_forward_expand(gf, ggml_set_rows(ctx0, dst, ggml_reshape_2d(ctx0, src, n_w, n_tokens), inp->idxs));
         col++;
     }
-    GGML_ASSERT(col*n_embd == layer_inp_dev->ne[0]);
+    GGML_ASSERT(col*n_w == layer_inp_dev->ne[0]);
 
     res->add_input(std::move(inp));
 }

@@ -31,6 +31,7 @@ llama_memory_hybrid::llama_memory_hybrid(
     const layer_filter_cb & filter_attn,
     const layer_filter_cb & filter_recr) :
     hparams(model.hparams),
+    shift_ok(model.arch != LLM_ARCH_RAON1),
     mem_attn(new llama_kv_cache(
         model,
         no_alloc,
@@ -132,8 +133,8 @@ llama_memory_context_ptr llama_memory_hybrid::init_update(llama_context * lctx, 
 }
 
 bool llama_memory_hybrid::get_can_shift() const {
-    // Shifting is trivially supported for recurrent
-    return mem_attn->get_can_shift();
+    // Shifting is trivially supported for recurrent, except on Raon-1 (see llama_memory_hybrid.h)
+    return shift_ok && mem_attn->get_can_shift();
 }
 
 void llama_memory_hybrid::clear(bool data) {
