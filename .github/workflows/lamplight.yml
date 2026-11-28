@@ -1,0 +1,516 @@
+# Builds Lamplight (README.md): this repo's lamplight branch, which is llama.cpp at lamplight/BASE plus our commits.
+# Runs on pushes to lamplight and lamplight-next, on pull requests that are ready for review, and by hand.
+# Draft pull requests run nothing, so a work-in-progress commit never sends a failed-build e-mail.
+# Windows x64: the llama.dll / llama-server.exe set, to put over a COPY of the official llama.cpp CUDA or Vulkan zip for
+# the same tag; when our commits change ggml, the zip also carries our own ggml, ggml-cpu, ggml-cuda and ggml-vulkan.
+# Linux x64: the same set, built in Ubuntu 22.04 (glibc 2.35). Every action is pinned to a full commit SHA.
+# Ported from the engine workflow that ran in Bob's repo, where the patches were files applied at build time.
+name: Lamplight
+
+on:
+  push:
+    branches: [lamplight, lamplight-next]
+    paths-ignore: ['**/*.md', 'docs/**']
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ['**/*.md', 'docs/**']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Also put the two files on a test pre-release (lamplight-<lamplight/VERSION>b<llama.cpp build>), for Get models, Engines'
+        type: boolean
+        default: false
+      vulkan_release:
+        description: 'Build only our own ggml-vulkan.dll (test builds for AMD/Intel graphics) and add it to this test pre-release (lamplight-<N>b<llama.cpp build>); empty = the usual build'
+        type: string
+        default: ''
+      vulkan_without:
+        description: 'With vulkan_release: leave out the commits whose patch numbers are these (space separated, e.g. "0102 0103"), for a before/after pair; the zip name then ends in -without-<numbers>'
+        type: string
+        default: ''
+      linux_release:
+        description: 'Build only the Linux files (processor + our own libggml-cuda.so, on Ubuntu 22.04 for glibc 2.35) and replace the Linux tar.gz on this test pre-release (lamplight-<N>b<llama.cpp build>); empty = the usual build'
+        type: string
+        default: ''
+      linux_without:
+        description: 'With linux_release: leave out the commits whose patch numbers are these (space separated), so a rebuild matches the patch set the release was built from (e.g. "0123" for Lamplight 46 on a later branch)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  # Nov 18 (Lamplight 17, patch 0026): a patch can change ggml itself (ggml-base, the CPU backend, the CUDA backend).
+  # Then the zip must carry our own ggml files too, built from the same patched tree: a mix with the official ones
+  # crashes or quietly runs the stock kernels. This job says which parts the patches touch.
+  detect:
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'workflow_dispatch' || inputs.vulkan_release == '') }}
+    runs-on: ubuntu-latest
+    outputs:
+      ggml: ${{ steps.d.outputs.ggml }}
+      cuda: ${{ steps.d.outputs.cuda }}
+      cudaver: ${{ steps.d.outputs.cudaver }}
+      cudaverlinux: ${{ steps.d.outputs.cudaverlinux }}
+      tag: ${{ steps.d.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: llama.cpp
+          fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
+      - id: d
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # ggml-rpc is ours already (0004 and later); anything else under ggml/ means our own ggml set.
+          base=$(cut -d' ' -f2 llama.cpp/lamplight/BASE)
+          files=$(git -C llama.cpp diff --name-only "$base" HEAD -- ggml src common tools include)
+          ggml=false; cuda=false
+          echo "$files" | grep '^ggml/' | grep -qv '^ggml/src/ggml-rpc/' && ggml=true
+          echo "$files" | grep -q '^ggml/src/ggml-cuda/' && cuda=true
+          tag=$(cut -d' ' -f1 llama.cpp/lamplight/BASE)
+          # The CUDA version of the official Windows CUDA zip for this tag (the newest, as Bob picks), so our
+          # ggml-cuda.dll uses the same CUDA runtime as the cudart and cublas DLLs beside it.
+          cudaver=$(gh release view "$tag" -R ggml-org/llama.cpp --json assets --jq '.assets[].name' | sed -n 's/^llama-.*-bin-win-cuda-\([0-9.]*\)-x64\.zip$/\1/p' | sort -V | tail -1)
+          # Nov 26: the same for Linux, from the official Ubuntu CUDA build (Bob puts its cudart beside our libggml-cuda.so);
+          # no official Ubuntu CUDA build = the Windows one's version.
+          cudaverlinux=$(gh release view "$tag" -R ggml-org/llama.cpp --json assets --jq '.assets[].name' | sed -n 's/^llama-.*-bin-ubuntu-cuda-\([0-9.]*\)-x64\.\(zip\|tar\.gz\)$/\1/p' | sort -V | tail -1)
+          [ -n "$cudaverlinux" ] || cudaverlinux="$cudaver"
+          echo "patches touch ggml: $ggml, CUDA: $cuda; official CUDA zip: $cudaver; official Ubuntu CUDA build: $cudaverlinux"
+          { echo "ggml=$ggml"; echo "cuda=$cuda"; echo "cudaver=$cudaver"; echo "cudaverlinux=$cudaverlinux"; echo "tag=$tag"; } >> "$GITHUB_OUTPUT"
+
+  # Our own ggml-cuda.dll, only when a patch changes the CUDA backend. Built like upstream's windows-cuda job:
+  # MSVC (VS 2022, which every CUDA 12 and 13 knows), the CUDA version of the official zip, upstream's default
+  # architectures (75 and 80 as PTX, 86 and 89 as code, 90 as PTX, 120a as code from CUDA 12.8).
+  cuda:
+    needs: detect
+    if: ${{ needs.detect.outputs.cuda == 'true' && (github.event_name != 'workflow_dispatch' || inputs.linux_release == '') }}
+    runs-on: windows-2022
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: llama.cpp
+          fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
+      - name: Fetch llama.cpp at the tested tag and apply the patches
+        shell: bash
+        run: |
+          bash llama.cpp/lamplight/ci/prepare.sh
+      - name: Install CUDA ${{ needs.detect.outputs.cudaver }} (NVIDIA's redistributable parts, compiler and headers only)
+        shell: pwsh
+        run: |
+          $want = '${{ needs.detect.outputs.cudaver }}'
+          if (-not $want) { throw 'No official CUDA zip found for this tag' }
+          $base = 'https://developer.download.nvidia.com/compute/cuda/redist/'
+          $list = (Invoke-WebRequest $base -UseBasicParsing).Content
+          $ver = [regex]::Matches($list, "redistrib_($([regex]::Escape($want))(\.\d+)*)\.json") | ForEach-Object { $_.Groups[1].Value } | Sort-Object { [version]$_ } | Select-Object -Last 1
+          if (-not $ver) { throw "No NVIDIA redistributable list for CUDA $want" }
+          "CUDA $want -> $ver"
+          $json = Invoke-RestMethod "$base/redistrib_$ver.json"
+          $cuda = "$env:RUNNER_TEMP\cuda"
+          New-Item -ItemType Directory -Force $cuda | Out-Null
+          $names = @($json.PSObject.Properties | Where-Object { $_.Value -is [psobject] } | ForEach-Object { $_.Name })
+          "parts in ${ver}: $($names -join ', ')"
+          # CCCL (CUB, Thrust) moved name over CUDA versions (cuda_cccl, then others): take whatever part carries it.
+          $want = @('cuda_nvcc','cuda_crt','libnvvm','cuda_cudart','cuda_nvrtc','cuda_nvtx','cuda_profiler_api','libcublas','cuda_nvml_dev') + @($names | Where-Object { $_ -match 'cccl' })
+          foreach ($n in $want) {
+            $part = $json.$n
+            if (-not $part) { "skip $n (not in $ver)"; continue }
+            $rel = $part.'windows-x86_64'.relative_path
+            if (-not $rel) { "skip $n (no Windows part)"; continue }
+            "get $n $($part.version)"
+            Invoke-WebRequest "$base/$rel" -OutFile part.zip
+            Expand-Archive part.zip -DestinationPath parts -Force
+            Remove-Item part.zip
+          }
+          Get-ChildItem parts -Directory | ForEach-Object { Copy-Item "$($_.FullName)\*" $cuda -Recurse -Force }
+          if (-not (Test-Path "$cuda\bin\nvcc.exe")) { throw 'nvcc did not install' }
+          # CMake's CUDA::cudart lists include\cccl from CUDA 13 on; without a CCCL part the folder must still be there,
+          # and the headers then come from NVIDIA's CCCL on GitHub at the tag that matches.
+          if (-not (Test-Path "$cuda\include\cccl\cub")) {
+            "No CCCL part in the list: getting it from github.com/NVIDIA/cccl"
+            $cv = Select-String -Path "$cuda\include\cuda\std\__cccl\version.h" -Pattern 'define CCCL_(MAJOR|MINOR|PATCH)_VERSION\s+(\d+)' -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches[0].Groups[2].Value }
+            $ctag = if ($cv.Count -eq 3) { "v$($cv -join '.')" } else { 'main' }
+            "CCCL tag: $ctag"
+            git clone --depth 1 --branch $ctag https://github.com/NVIDIA/cccl.git "$env:RUNNER_TEMP\cccl"
+            New-Item -ItemType Directory -Force "$cuda\include\cccl" | Out-Null
+            foreach ($d in 'cub\cub','thrust\thrust','libcudacxx\include\cuda','libcudacxx\include\nv') { Copy-Item "$env:RUNNER_TEMP\cccl\$d" "$cuda\include\cccl\" -Recurse -Force }
+          }
+          Get-ChildItem "$cuda\include\cccl" -ErrorAction SilentlyContinue | Select-Object -First 10 Name
+          "CUDA_PATH=$cuda" | Out-File -Append $env:GITHUB_ENV
+          "CUDAToolkit_ROOT=$cuda" | Out-File -Append $env:GITHUB_ENV
+          "$cuda\bin" | Out-File -Append $env:GITHUB_PATH
+      - name: Install Ninja
+        run: choco install ninja
+      - name: Build ggml-cuda
+        shell: cmd
+        working-directory: llama.cpp
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          nvcc --version
+          cmake -S . -B build -G "Ninja Multi-Config" -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU=OFF -DGGML_CUDA=ON -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF -DCMAKE_CUDA_COMPILER="%CUDA_PATH%\bin\nvcc.exe"
+          cmake --build build --config Release -j 4 --target ggml-cuda
+      - name: Keep ggml-cuda.dll
+        shell: bash
+        run: |
+          mkdir out
+          cp llama.cpp/build/bin/Release/ggml-cuda.dll out/
+          ls -la out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ggml-cuda-win-x64
+          path: out/ggml-cuda.dll
+
+  windows:
+    needs: [detect, cuda, vulkan]
+    # draft pull requests run nothing; waits for the CUDA job, which runs only when a patch changes the CUDA backend,
+    # and for the Vulkan job (Nov 26: every Lamplight release carries our own ggml-vulkan.dll)
+    if: ${{ always() && needs.detect.result == 'success' && (needs.cuda.result == 'success' || needs.cuda.result == 'skipped') && needs.vulkan.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.linux_release == '') }}
+    runs-on: windows-2025-vs2026
+    permissions:
+      contents: write # only used by the publish step, which runs only when asked for by hand
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: llama.cpp
+          fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
+      - name: Fetch llama.cpp at the tested tag and apply the patches
+        shell: bash
+        run: |
+          bash llama.cpp/lamplight/ci/prepare.sh env
+      - name: Install Ninja
+        run: choco install ninja
+      - name: Build (the official windows-cpu settings)
+        shell: cmd
+        working-directory: llama.cpp
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          rem Nov 20: the runner's MSVC STL (14.52) asks for Clang 22 and its LLVM is 20; the STL still works with it.
+          set "CFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+          set "CXXFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+          cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DLLAMA_BUILD_BORINGSSL=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON -DGGML_RPC=ON -DLLAMA_BUILD_EXAMPLES=ON -DLLAMA_BUILD_TESTS=ON
+          cmake --build build --config Release --target llama-server llama-bench llama-gguf-split ggml-rpc-server llama-diffusion-cli test-llama-archs
+          rem Nov 18: the engine's card check (0026), against ggml only; it loads every backend beside it.
+          rem Delayed expansion: inside ( ) a plain %VAR% is read before the set runs.
+          setlocal EnableDelayedExpansion
+          if exist lamplight\tests\mask-pos-check.cpp (
+            for /f "delims=" %%i in ('dir /s /b build\ggml.lib') do set "GGMLLIB=%%i"
+            for /f "delims=" %%i in ('dir /s /b build\ggml-base.lib') do set "GGMLBASELIB=%%i"
+            echo ggml.lib: !GGMLLIB!  ggml-base.lib: !GGMLBASELIB!
+            if not defined GGMLLIB exit /b 1
+            if not defined GGMLBASELIB exit /b 1
+            clang-cl /O2 /EHsc /std:c++17 /D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /I ggml\include lamplight\tests\mask-pos-check.cpp "!GGMLLIB!" "!GGMLBASELIB!" /Fe:build\bin\Release\mask-pos-check.exe || exit /b 1
+          )
+          rem Nov 20: the expert cache's CPU rounding check (0040), the same way.
+          if exist lamplight\tests\moe-round-check.cpp (
+            clang-cl /O2 /EHsc /std:c++17 /D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /I ggml\include lamplight\tests\moe-round-check.cpp "!GGMLLIB!" "!GGMLBASELIB!" /Fe:build\bin\Release\moe-round-check.exe || exit /b 1
+          )
+          rem Nov 20: the 2-bit chat memory check (0046), the same way.
+          if exist lamplight\tests\kv-q2-check.cpp (
+            clang-cl /O2 /EHsc /std:c++17 /D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /DBOB_CPU_IS_DLL /I ggml\include lamplight\tests\kv-q2-check.cpp "!GGMLLIB!" "!GGMLBASELIB!" /Fe:build\bin\Release\kv-q2-check.exe || exit /b 1
+          )
+      - name: Build llama-cvector-generator and llama-export-lora on their own (CPU, static; upstream skips it when the backends load at run time)
+        shell: cmd
+        working-directory: llama.cpp
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          rem Nov 20: the runner's MSVC STL (14.52) asks for Clang 22 and its LLVM is 20; the STL still works with it.
+          set "CFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+          set "CXXFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+          cmake -S . -B build-cv -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BACKEND_DL=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+          cmake --build build-cv --target llama-cvector-generator llama-export-lora
+      - name: Get our ggml-cuda.dll (only when a patch changes the CUDA backend)
+        if: ${{ needs.detect.outputs.cuda == 'true' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ggml-cuda-win-x64
+          path: ggml-cuda
+      - name: Get our ggml-vulkan.dll (AMD and Intel graphics, built from the same patched tree)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ggml-vulkan-win-x64
+          path: ggml-vulkan
+      - name: Pack (llama and server files, and the card-sharing backend; our own ggml set only when a patch changes ggml)
+        shell: bash
+        run: |
+          out=lamplight-$BEV-win-x64
+          mkdir "$out"
+          cd llama.cpp/build/bin/Release
+          cp llama-server.exe $(ls *.dll | grep -v '^ggml') "../../../../$out/"
+          # the four tools Bob uses beside the server: speed test, split/join, brain sharing over Tailscale, diffusion brains.
+          # ggml-rpc-server and the card-sharing backend (patch 0004) are copied by name (the ggml filter above is for the card backends, which stay the official ones).
+          cp llama-bench.exe llama-gguf-split.exe ggml-rpc-server.exe ggml-rpc.dll llama-diffusion-cli.exe "../../../../$out/"
+          cd ../../../..
+          cp llama.cpp/build-cv/bin/llama-cvector-generator.exe llama.cpp/build-cv/bin/llama-export-lora.exe "$out/"
+          cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
+          cp llama.cpp/README.md "$out/README-Lamplight.md"; cp llama.cpp/lamplight/PATCHES.md "$out/PATCHES-Lamplight.md"
+          # Nov 18 (0026): a patch changes ggml, so our own ggml.dll, ggml-base.dll and every ggml-cpu variant go in too
+          # (and ggml-cuda.dll from the CUDA job): never a mix with the official ones.
+          if [ "${{ needs.detect.outputs.ggml }}" = "true" ]; then
+            cp llama.cpp/build/bin/Release/ggml.dll llama.cpp/build/bin/Release/ggml-base.dll llama.cpp/build/bin/Release/ggml-cpu-*.dll "$out/"
+            ls llama.cpp/build/bin/Release/ggml-cpu-*.dll | wc -l
+          fi
+          if [ "${{ needs.detect.outputs.cuda }}" = "true" ]; then cp ggml-cuda/ggml-cuda.dll "$out/"; fi
+          # Nov 26: our own Vulkan backend, always, so AMD and Intel graphics run every Lamplight patch (never the official
+          # ggml-vulkan.dll under our ggml). lamplight-vulkan.json tells Bob it's ours and what it can do; on an NVIDIA
+          # card Bob leaves both out (the CUDA download has no Vulkan file, and one card must not show up twice).
+          cp ggml-vulkan/ggml-vulkan.dll "$out/"
+          if [ -f llama.cpp/lamplight/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/lamplight-vulkan.json "$out/"; fi
+          if [ -f llama.cpp/build/bin/Release/mask-pos-check.exe ]; then cp llama.cpp/build/bin/Release/mask-pos-check.exe "$out/"; fi
+          if [ -f llama.cpp/build/bin/Release/moe-round-check.exe ]; then cp llama.cpp/build/bin/Release/moe-round-check.exe "$out/"; fi
+          if [ -f llama.cpp/build/bin/Release/kv-q2-check.exe ]; then cp llama.cpp/build/bin/Release/kv-q2-check.exe "$out/"; fi
+          cp llama.cpp/build/bin/Release/test-llama-archs.exe "$out/" # Nov 19: every brain family loads and runs on these patches
+          ls -la "$out"
+      # Smart App Control (Bob's docs/SIGNING.md): off until the owner's Microsoft Artifact Signing account is set up.
+      # Then: variable ARTIFACT_SIGNING_ENABLED = true, ARTIFACT_SIGNING_ENDPOINT, ARTIFACT_SIGNING_ACCOUNT,
+      # ARTIFACT_SIGNING_PROFILE, AZURE_TENANT_ID, AZURE_CLIENT_ID, and the secret AZURE_CLIENT_SECRET.
+      - name: Sign every program file (Microsoft Artifact Signing)
+        if: ${{ vars.ARTIFACT_SIGNING_ENABLED == 'true' }}
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\lamplight-${{ env.BEV }}-win-x64
+          files-folder-filter: exe,dll
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Zip
+        shell: bash
+        run: 7z a "lamplight-$BEV-win-x64.zip" "./lamplight-$BEV-win-x64/*"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lamplight-win-x64
+          path: lamplight-*-win-x64.zip
+      - name: Publish to the test pre-release (by hand only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BE_GGML: ${{ needs.detect.outputs.ggml }}
+        run: bash llama.cpp/lamplight/ci/publish.sh "$BEV" "$TAG" lamplight-*-win-x64.zip
+
+  # Nov 26: Linux is built inside Ubuntu 22.04 (glibc 2.35), as upstream builds its Ubuntu downloads. On the runner's own
+  # newer Ubuntu the files needed glibc 2.43 and llama-server wouldn't start on Ubuntu 22.04 or 24.04. And when a patch
+  # changes the CUDA backend, Linux gets our own libggml-cuda.so too (as Windows gets ggml-cuda.dll): the official one
+  # beside our ggml-base would mix two ggml builds.
+  linux-cuda:
+    needs: detect
+    if: ${{ needs.detect.outputs.cuda == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: llama.cpp
+          fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
+      - name: Fetch llama.cpp at the tested tag and apply the patches
+        env:
+          TAG: ${{ needs.detect.outputs.tag }}
+          WITHOUT: ${{ inputs.linux_without }}
+        run: bash llama.cpp/lamplight/ci/prepare.sh
+      - name: Build libggml-cuda.so in Ubuntu 22.04 with CUDA ${{ needs.detect.outputs.cudaverlinux }}
+        env:
+          CUDAVER: ${{ needs.detect.outputs.cudaverlinux }}
+        run: docker run --rm -e CUDAVER -v "$PWD:/w" -w /w ubuntu:22.04 bash llama.cpp/lamplight/ci/linux-build.sh cuda
+      - name: Keep libggml-cuda.so
+        run: |
+          mkdir out
+          cp -P llama.cpp/build-cuda/bin/libggml-cuda.so* out/
+          ls -la out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ggml-cuda-linux-x64
+          path: out/
+
+  linux:
+    needs: [detect, linux-cuda, linux-vulkan]
+    # draft pull requests run nothing; waits for the Linux CUDA job, which runs only when a patch changes the CUDA backend,
+    # and for the Linux Vulkan job (Nov 26: every Lamplight release carries our own libggml-vulkan.so)
+    if: ${{ always() && needs.detect.result == 'success' && (needs.linux-cuda.result == 'success' || needs.linux-cuda.result == 'skipped') && needs.linux-vulkan.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # only used by the publish steps, which run only when asked for by hand
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: llama.cpp
+          fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
+      - name: Fetch llama.cpp at the tested tag and apply the patches
+        env:
+          TAG: ${{ needs.detect.outputs.tag }}
+          WITHOUT: ${{ inputs.linux_without }}
+        run: |
+          bash llama.cpp/lamplight/ci/prepare.sh env
+      - name: Build in Ubuntu 22.04
+        run: docker run --rm -v "$PWD:/w" -w /w ubuntu:22.04 bash llama.cpp/lamplight/ci/linux-build.sh cpu
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ needs.linux-cuda.result == 'success' }}
+        with:
+          name: ggml-cuda-linux-x64
+          path: cuda-out
+      - name: Get our libggml-vulkan.so
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ggml-vulkan-linux-x64
+          path: vulkan-out
+      - name: Pack
+        run: |
+          out=lamplight-$BEV-linux-x64
+          if [ -n "${{ inputs.linux_release }}" ]; then out="${{ inputs.linux_release }}-linux-x64"; fi
+          echo "OUT=$out" >> "$GITHUB_ENV"
+          sudo chown -R "$(id -u):$(id -g)" llama.cpp
+          mkdir "$out"
+          cp llama.cpp/build/bin/llama-server llama.cpp/build/bin/llama-bench llama.cpp/build/bin/llama-gguf-split llama.cpp/build/bin/ggml-rpc-server llama.cpp/build/bin/llama-diffusion-cli llama.cpp/build/bin/test-llama-archs llama.cpp/build-cv/bin/llama-cvector-generator llama.cpp/build-cv/bin/llama-export-lora $(ls llama.cpp/build/bin/*.so* | grep -v '/libggml') llama.cpp/build/bin/libggml-rpc.so* "$out/"
+          if [ "${{ needs.detect.outputs.ggml }}" = "true" ]; then cp -P llama.cpp/build/bin/libggml*.so* "$out/"; fi # Nov 18 (0026): our own ggml set
+          if [ -d cuda-out ]; then cp -P cuda-out/libggml-cuda.so* "$out/"; fi # Nov 26: our own CUDA backend, built from the same tree
+          # Nov 26: our own Vulkan backend (job linux-vulkan), like Windows; Bob leaves it out on an NVIDIA card
+          cp -P vulkan-out/libggml-vulkan.so* "$out/"
+          if [ -f llama.cpp/lamplight/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/lamplight-vulkan.json "$out/"; fi
+          cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
+          cp llama.cpp/README.md "$out/README-Lamplight.md"; cp llama.cpp/lamplight/PATCHES.md "$out/PATCHES-Lamplight.md"
+          # Nov 26: nothing in the download may need a glibc newer than Ubuntu 22.04's (2.35)
+          bad=0
+          for f in "$out"/*; do
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            v=$(objdump -T "$f" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
+            [ -n "$v" ] || continue
+            echo "$(basename "$f"): glibc $v"
+            if [ "$(printf '%s\n2.35\n' "$v" | sort -V | tail -1)" != "2.35" ]; then echo "::error::$(basename "$f") needs glibc $v (more than 2.35)"; bad=1; fi
+          done
+          # Nov 27: every file finds its neighbours in its own folder ($ORIGIN), never in the build machine's folders
+          for f in "$out"/*; do
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            rp=$(objdump -p "$f" 2>/dev/null | awk '/RUNPATH|RPATH/ {print $2}')
+            [ -z "$rp" ] || [ "$rp" = '$ORIGIN' ] || { echo "::error::$(basename "$f") looks for its libraries in $rp, not \$ORIGIN"; bad=1; }
+          done
+          [ "$bad" = 0 ]
+          ls -la "$out"
+          tar czf "$out.tar.gz" "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lamplight-linux-x64
+          path: ${{ env.OUT }}.tar.gz
+      - name: Publish to the test pre-release (by hand only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && inputs.linux_release == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BE_GGML: ${{ needs.detect.outputs.ggml }}
+        run: bash llama.cpp/lamplight/ci/publish.sh "$BEV" "$TAG" "$OUT.tar.gz"
+      - name: Replace the Linux file on the named test pre-release (linux_release)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.linux_release != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REL: ${{ inputs.linux_release }}
+        run: |
+          case "$REL" in lamplight-*) ;; *) echo "not a Lamplight test release: $REL"; exit 1;; esac
+          f="$OUT.tar.gz"
+          sha256sum "$f" | awk '{print $1}' > "$f.sha256"
+          cat "$f.sha256"
+          gh release upload "$REL" "$f" "$f.sha256" --clobber -R "$GITHUB_REPOSITORY"
+
+  linux-vulkan:
+    # Nov 26: our own libggml-vulkan.so for the Linux Lamplight, from the same patched tree, in Ubuntu 22.04 like the
+    # rest of Linux (glibc 2.35), with LunarG's Vulkan SDK as upstream's Ubuntu Vulkan download (Ubuntu's glslc is too old).
+    needs: detect
+    if: ${{ needs.detect.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: llama.cpp
+          fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
+      - name: Fetch llama.cpp at the tested tag and apply the patches
+        env:
+          TAG: ${{ needs.detect.outputs.tag }}
+          WITHOUT: ${{ inputs.linux_without }}
+        run: bash llama.cpp/lamplight/ci/prepare.sh
+      - name: Build libggml-vulkan.so in Ubuntu 22.04
+        run: docker run --rm -v "$PWD:/w" -w /w ubuntu:22.04 bash llama.cpp/lamplight/ci/linux-build.sh vulkan
+      - name: Keep libggml-vulkan.so
+        run: |
+          mkdir out
+          cp -P llama.cpp/build-vulkan/bin/libggml-vulkan.so* out/
+          ls -la out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ggml-vulkan-linux-x64
+          path: out/
+
+  vulkan:
+    # Nov 23: a Lamplight whose patches change ggml ships its own ggml and ggml-base, so the official Vulkan DLL (built
+    # against the official ggml) can't sit beside it. This builds ggml-vulkan.dll from the same patched tree.
+    # Nov 26: part of every Lamplight build now (the Windows job packs it), so AMD and Intel graphics get every patch.
+    # By hand with vulkan_release it also makes the old test zip for a named pre-release (with vulkan_without for a
+    # before/after pair). The Vulkan SDK is the one upstream's release uses at b12359.
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: windows-2025-vs2026
+    permissions:
+      contents: write # only used by the upload to the test pre-release, when one is named
+    env:
+      VULKAN_VERSION: 1.4.357.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: llama.cpp
+          fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
+      - name: Fetch llama.cpp at the tested tag and apply the patches
+        shell: bash
+        env:
+          VULKAN_WITHOUT: ${{ inputs.vulkan_without }}
+        run: |
+          WITHOUT="$VULKAN_WITHOUT" bash llama.cpp/lamplight/ci/prepare.sh env
+      - name: Install the Vulkan SDK
+        shell: pwsh
+        run: |
+          curl.exe -fL -o "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\bin"
+      - name: Install Ninja
+        run: choco install ninja
+      - name: Build ggml-vulkan (the same settings as the Windows Lamplight, plus Vulkan)
+        shell: cmd
+        working-directory: llama.cpp
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          set "CFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+          set "CXXFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+          cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DLLAMA_BUILD_BORINGSSL=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON -DGGML_RPC=ON -DGGML_VULKAN=ON -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=OFF
+          cmake --build build --config Release --target ggml-vulkan
+      - name: Pack
+        shell: bash
+        run: |
+          out=lamplight-vulkan-win-x64
+          mkdir "$out"
+          cp llama.cpp/build/bin/Release/ggml-vulkan.dll "$out/"
+          cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
+          printf 'ggml-vulkan.dll built from llama.cpp %s with the Lamplight commits (commit %s).\nPut it beside the Lamplight files of the same build (over a copy of the official %s Vulkan or CPU zip), replacing the official ggml-vulkan.dll.\nTest build only.\n' "$TAG" "$GITHUB_SHA" "$TAG" > "$out/README.txt"
+          7z a "$out.zip" "./$out/*"
+          ls -la "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lamplight-vulkan-win-x64
+          path: lamplight-vulkan-win-x64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ggml-vulkan-win-x64
+          path: llama.cpp/build/bin/Release/ggml-vulkan.dll
+      - name: Add it to the test pre-release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.vulkan_release != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REL: ${{ inputs.vulkan_release }}
+          WITHOUT: ${{ inputs.vulkan_without }}
+        run: |
+          case "$REL" in lamplight-*) ;; *) echo "not a Lamplight test release: $REL"; exit 1;; esac
+          f="$REL-win-x64-vulkan.zip"
+          if [ -n "$WITHOUT" ]; then f="$REL-win-x64-vulkan-without-$(echo $WITHOUT | tr ' ' '-').zip"; fi
+          mv lamplight-vulkan-win-x64.zip "$f"
+          sha256sum "$f" | awk '{print $1}' > "$f.sha256"
+          gh release upload "$REL" "$f" "$f.sha256" --clobber -R "$GITHUB_REPOSITORY"
