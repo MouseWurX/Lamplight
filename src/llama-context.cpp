@@ -1052,8 +1052,23 @@ void llama_context::sched_reserve() {
             }
             return ib >= 0 ? sz[ib] : SIZE_MAX;
         };
-        const uint32_t own_ub = std::min(cparams.n_ctx, cparams.moe_cache_borrow_own_ub);
-        const size_t   own    = std::max(measure(n_seqs), measure(own_ub));
+        const uint32_t own_ub   = std::min(cparams.n_ctx, cparams.moe_cache_borrow_own_ub);
+        const size_t   own_step = std::max(measure(n_seqs), measure(own_ub));
+        size_t         own      = own_step;
+        // Lamplight 0065 (LLAMA_MOE_CACHE_BORROW_WRITE=1, off unless set): borrowed writing buffers. The card owns only
+        // what writing needs (a graph of up to 16 tokens, so drafts fit too; =N sets N); every reading step, the own
+        // one too, borrows the cache's coldest slots. The working memory the own step held all the time is free for the
+        // cache. Same steps and graphs, so the same words. From Avalon's borrowed compute buffers (freriadoc/Avalon, MIT).
+        uint32_t bw_write = 0;
+        if (const char * v = getenv("LLAMA_MOE_CACHE_BORROW_WRITE"); v != nullptr && atoi(v) > 0) {
+            bw_write = std::min<uint32_t>(own_ub, std::max<uint32_t>(n_seqs, atoi(v) > 1 ? (uint32_t) atoi(v) : 16u));
+        }
+        if (bw_write > 0 && bw_write < own_ub && own_step != SIZE_MAX) {
+            const size_t w = std::max(measure(n_seqs), measure(bw_write));
+            if (w != SIZE_MAX && w < own_step) {
+                own = w;
+            }
+        }
         if (ib < 0 || own == SIZE_MAX || !moe_cache->borrow_setup(own)) {
             LLAMA_LOG_WARN("%s: !!! borrowed reading NOT USED: reading at the own step %u\n", __func__, own_ub);
             cparams.moe_cache_borrow = false;
@@ -1071,10 +1086,25 @@ void llama_context::sched_reserve() {
             });
         } else {
             const size_t room = moe_cache->borrow_own() + moe_cache->borrow_lendable();
+            if (own < own_step) {
+                if (own_step > room) {
+                    // 0065: the own step can't borrow its working memory here: the card owns it, as without the switch
+                    LLAMA_LOG_WARN("%s: !!! borrowed writing NOT USED: the own step %u needs %.2f MiB, the cache lends %.2f MiB\n",
+                            __func__, own_ub, own_step/1024.0/1024.0, room/1024.0/1024.0);
+                    own = own_step;
+                    moe_cache->borrow_setup(own);
+                } else {
+                    LLAMA_LOG_INFO("%s: borrowed writing: writing (up to %u tokens) owns %.2f MiB, the own step %u borrows its %.2f MiB: "
+                            "%.2f MiB of the card freed for the cache\n", __func__, bw_write, moe_cache->borrow_own()/1024.0/1024.0,
+                            own_ub, own_step/1024.0/1024.0, (own_step - std::min(own_step, moe_cache->borrow_own()))/1024.0/1024.0);
+                    moe_cache->borrow_set_small(own_step);
+                }
+            }
             uint32_t best = own_ub;
-            size_t   best_need = own;
+            size_t   best_need = own_step;
             std::vector<std::pair<uint32_t, size_t>> needs;
-            LLAMA_LOG_INFO("%s: borrowed reading: step %5u needs %8.2f MiB of working memory (owned)\n", __func__, own_ub, own/1024.0/1024.0);
+            LLAMA_LOG_INFO("%s: borrowed reading: step %5u needs %8.2f MiB of working memory (%s)\n", __func__, own_ub, own_step/1024.0/1024.0,
+                    own < own_step ? "borrowed" : "owned");
             for (uint32_t ub = own_ub*2; ; ub *= 2) {
                 const uint32_t u = std::min(ub, cparams.moe_cache_borrow_max_ub);
                 if (u <= best) {
@@ -1100,7 +1130,7 @@ void llama_context::sched_reserve() {
             // The step it picks is measured again before it's used. From Avalon's ubatch_fit (freriadoc/Avalon, MIT).
             const bool step_fit = [] { const char * v = getenv("LLAMA_MOE_STEP_FIT"); return v && atoi(v) > 0; }();
             if (step_fit) {
-                std::vector<std::pair<double, double>> pts = { { (double) own_ub, (double) own } };
+                std::vector<std::pair<double, double>> pts = { { (double) own_ub, (double) own_step } };
                 for (const auto & [u, need] : needs) {
                     pts.emplace_back((double) u, (double) need);
                 }
@@ -1164,10 +1194,10 @@ void llama_context::sched_reserve() {
                 }
             }
             if (best_need == 0) {
-                best_need = best == own_ub ? own : measure(best); // 0064: a grid step that wasn't measured yet
+                best_need = best == own_ub ? own_step : measure(best); // 0064: a grid step that wasn't measured yet
                 if (best_need == SIZE_MAX) {
                     best = own_ub;
-                    best_need = own;
+                    best_need = own_step;
                 }
             }
             moe_cache->borrow_set_step(best_need);
