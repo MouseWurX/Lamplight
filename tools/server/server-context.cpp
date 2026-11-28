@@ -3963,6 +3963,14 @@ private:
                     const int32_t n_ctx_old = llama_n_ctx(ctx_tgt);
                     const int64_t t0 = ggml_time_us();
                     common_params prev = params_base;
+                    // Lamplight 0086: the drafts go first, as in destroy(). An MTP draft still points at the main
+                    // context (its rows on the card) and lets go of them when it is freed; freeing it after
+                    // keep_model_for_next() has dropped the main context touched freed memory and stopped the engine
+                    // (GGML_ASSERT(backend) on the first step switch with draft-mtp on the card).
+                    spec.reset();
+                    spec_init.reset();
+                    ctx_dft   = nullptr;
+                    model_dft = nullptr;
                     const bool kept = llama_init->keep_model_for_next();
                     destroy();
                     bool ok = load_model(next);
