@@ -51,6 +51,12 @@ struct llama_cparams {
     bool auto_fkvr;
     bool no_perf;
     bool keep_expert_ids = false; // Lamplight: keep every layer's expert picks until the step ends
+
+    // Lamplight: experts per word set live (llama_set_expert_used), one count per layer, 0 = the model's own.
+    // Points into the context's own list; expert_used_gen changes with every change, so a graph is never reused across one.
+    const uint32_t * expert_used     = nullptr;
+    uint32_t         expert_used_n   = 0;
+    uint32_t         expert_used_gen = 0;
     bool op_offload;
     bool kv_unified;
     bool pipeline_parallel;

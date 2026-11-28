@@ -909,6 +909,7 @@ struct llm_graph_params {
             cparams.embeddings_nextn_masked == other.cparams.embeddings_nextn_masked &&
             cparams.causal_attn             == other.cparams.causal_attn             &&
             cparams.keep_expert_ids         == other.cparams.keep_expert_ids         &&
+            cparams.expert_used_gen         == other.cparams.expert_used_gen         &&
             layer_inp_dev == other.layer_inp_dev &&
             layer_inp_src == other.layer_inp_src &&
             h_nextn_dev   == other.h_nextn_dev   &&

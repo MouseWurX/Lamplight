@@ -3610,6 +3610,13 @@ int32_t llama_model_n_expert_used(const llama_model * model) {
     return model->hparams.n_expert_used_max();
 }
 
+int32_t llama_model_n_expert_used_layer(const llama_model * model, int32_t il) {
+    if (il < 0 || (uint32_t) il >= model->hparams.n_layer_all) {
+        return -1;
+    }
+    return model->hparams.n_expert_used(il);
+}
+
 int32_t llama_model_dflash_selector_top_k(const llama_model * model) {
     return model->hparams.dflash_selector_top_k;
 }

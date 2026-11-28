@@ -155,6 +155,9 @@ struct llama_context {
 
     bool set_expert_mask(const uint8_t * keep, size_t len);
 
+    int32_t set_expert_used(const int32_t * used, size_t n);
+    int32_t get_expert_used(int32_t il) const;
+
     bool set_dials(const struct llama_dial * d, size_t n);
 
     // process a single ubatch with a specific graph type
@@ -347,6 +350,11 @@ private:
 
     llama_adapter_cvec_ptr  cvec;
     llama_adapter_emask_ptr emask;
+
+    // Lamplight: experts per word set live, one per layer (0 = the model's own), empty = none set;
+    // and how many experts the expert mask keeps in each layer, empty = all
+    std::vector<uint32_t> expert_used_live;
+    std::vector<uint32_t> emask_n_keep;
     llama_adapter_dials_ptr dials;
     llama_adapter_loras_ptr loras;
 

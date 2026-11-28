@@ -585,6 +585,7 @@ extern "C" {
     LLAMA_API int32_t llama_model_n_layer_nextn(const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_expert     (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_expert_used(const struct llama_model * model);
+    LLAMA_API int32_t llama_model_n_expert_used_layer(const struct llama_model * model, int32_t il); // Lamplight: the model's own count for one layer
     LLAMA_API int32_t llama_model_n_head       (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_head_kv    (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_swa        (const struct llama_model * model);
@@ -773,6 +774,26 @@ extern "C" {
             struct llama_context * ctx,
          const struct llama_dial * dials,
                           size_t   n);
+
+    // Lamplight: change how many experts a mixture-of-experts model uses for each word, without reloading it.
+    // used has one count per layer (llama_model_n_layer values), 0 = the model's own count for that layer.
+    // used = NULL or n = 0 puts every layer back to the model's own count.
+    // The graph is rebuilt and its working memory laid out again before this returns, so call it between requests.
+    // Returns  0: done
+    //         -1: a count is below 0 or above the model's experts, or n is not n_layer
+    //         -2: the expert mask keeps fewer experts than that in a layer
+    //         -3: not enough memory to work with that many (the old counts stay)
+    //         -4: the model has no experts, or its layers share one router
+    //         -5: more than the model's own count while a MoE cache is on
+    LLAMA_API int32_t llama_set_expert_used(
+            struct llama_context * ctx,
+                   const int32_t * used,
+                          size_t   n);
+
+    // The count a layer uses for each word right now (the live one if set, else the model's own).
+    LLAMA_API int32_t llama_get_expert_used(
+      const struct llama_context * ctx,
+                         int32_t   il);
 
     //
     // Memory

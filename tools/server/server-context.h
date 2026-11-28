@@ -142,6 +142,8 @@ struct server_routes {
     server_http_context::handler_t post_expert_mask;
     server_http_context::handler_t get_dials;
     server_http_context::handler_t post_dials;
+    server_http_context::handler_t get_experts_per_word;
+    server_http_context::handler_t post_experts_per_word;
 
     // to be used in router mode
     json get_model_info() const;

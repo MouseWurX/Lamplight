@@ -156,8 +156,9 @@ struct server_expert_trace {
     std::mutex mutex;
     bool on  = false;
     bool bad = false; // a decode failed or a layer was seen in a shape we don't follow: no trace for this run
-    int32_t n_used = 0;
-    std::vector<std::vector<int32_t>> cols; // per layer, n_used ids per token
+    int32_t n_used = 0; // the most experts any layer picked for a token
+    std::vector<int32_t> k_of;              // per layer, the experts it picks for each token (experts per word can differ by layer)
+    std::vector<std::vector<int32_t>> cols; // per layer, k_of ids per token
     std::vector<int32_t> n_cols;            // per layer, tokens seen
     struct tag { int32_t id_slot; llama_token token; bool is_prompt; bool output; };
     std::vector<tag> tags; // per submitted token
@@ -192,6 +193,7 @@ struct server_expert_trace {
     void clear(int32_t n_layer) {
         bad = false;
         n_used = 0;
+        k_of.assign(n_layer, 0);
         n_group = 0;
         n_ff = 0;
         cols.assign(n_layer, {});
@@ -274,6 +276,7 @@ struct server_expert_trace {
             pass++;
         }
         last_il = il;
+        k_of[il] = n_used;
         auto & out = cols[il];
         if (at_pass[il] == pass) {
             // a later node of the same layer in the same pass is nearer the block's real hidden state: it replaces
@@ -327,7 +330,7 @@ struct server_expert_trace {
             return true;
         }
         if (il < 0 || il >= (int) cols.size() || t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t) || t->ne[3] != 1 ||
-                k != n_used || (int64_t) norms[il].size() + k*n_tok != (int64_t) cols[il].size()) {
+                k != k_of[il] || (int64_t) norms[il].size() + k*n_tok != (int64_t) cols[il].size()) {
             mass_bad = true;
             return true;
         }
@@ -407,7 +410,7 @@ struct server_expert_trace {
             // the node is a view of the first k rows of the argsort, [k, n_tokens] over [n_expert, n_tokens]
             if (pil < 0 || pil >= (int) tr->cols.size() || p->type != GGML_TYPE_I32 || src->type != GGML_TYPE_I32 ||
                     k <= 0 || stride < k || src->ne[1] != n_tok || p->ne[2] != 1 || p->ne[3] != 1 || p->view_offs != 0 ||
-                    (tr->n_used != 0 && tr->n_used != k)) {
+                    (tr->k_of[pil] != 0 && tr->k_of[pil] != k)) {
                 ok = false;
                 break;
             }
@@ -434,7 +437,8 @@ struct server_expert_trace {
             const struct ggml_tensor * p = tr->pending[j];
             const int pil = atoi(p->name + sizeof(prefix) - 1);
             const int64_t k = p->ne[0], n_tok = p->ne[1], stride = (p->view_src ? p->view_src : p)->ne[0];
-            tr->n_used = (int32_t) k;
+            tr->k_of[pil] = (int32_t) k;
+            tr->n_used = std::max(tr->n_used, (int32_t) k);
             auto & out = tr->cols[pil];
             const auto & b = tr->pbuf[j];
             for (int64_t i = 0; i < n_tok; i++) {
@@ -3762,6 +3766,20 @@ private:
                     };
                     queue_results.send(std::move(res));
                 } break;
+            case SERVER_TASK_TYPE_EXPERT_USED:
+                {
+                    if (!task.expert_used.is_null()) {
+                        std::string err = set_expert_used(task.expert_used);
+                        if (!err.empty()) {
+                            send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
+                    }
+                    auto res = std::make_unique<server_task_result_expert_mask>();
+                    res->id   = task.id;
+                    res->data = expert_used_json();
+                    queue_results.send(std::move(res));
+                } break;
         }
 
         return true;
@@ -3824,6 +3842,102 @@ private:
         SRV_INF("dials %s (%zu)\n", dials.empty() ? "cleared" : "set", dials.size());
 
         return "";
+    }
+
+    // Lamplight experts per word. body: {"used": null} = the model's own count in every layer,
+    // {"used": N} = N in every layer, {"used": [N, null, ...]} = one count per layer (null or 0 = the model's own)
+    std::string set_expert_used(const json & body) {
+        const int64_t n_layer  = llama_model_n_layer(model_tgt);
+        const int64_t n_expert = llama_model_n_expert(model_tgt);
+
+        if (!body.is_object() || !body.contains("used")) {
+            return "body must be an object with \"used\"";
+        }
+        if (n_expert == 0) {
+            return "the model has no experts";
+        }
+        for (const auto & slot : slots) {
+            if (slot.is_processing()) {
+                return "a slot is busy, set the experts per word when the server is idle";
+            }
+        }
+
+        const json & used = body.at("used");
+        std::vector<int32_t> counts;
+        if (!used.is_null()) {
+            auto one = [&](const json & v, int32_t & out) -> bool {
+                if (v.is_null()) {
+                    out = 0;
+                    return true;
+                }
+                if (!v.is_number_integer() || v.get<int64_t>() < 0 || v.get<int64_t>() > n_expert) {
+                    return false;
+                }
+                out = (int32_t) v.get<int64_t>();
+                return true;
+            };
+            counts.assign(n_layer, 0);
+            if (used.is_array()) {
+                if ((int64_t) used.size() != n_layer) {
+                    return string_format("\"used\" has %zu layers, the model has %" PRId64, used.size(), n_layer);
+                }
+                for (int64_t il = 0; il < n_layer; il++) {
+                    if (!one(used[(size_t) il], counts[il])) {
+                        return string_format("each count must be null or a whole number from 0 to %" PRId64, n_expert);
+                    }
+                }
+            } else {
+                int32_t n = 0;
+                if (!one(used, n)) {
+                    return string_format("\"used\" must be null, a whole number from 0 to %" PRId64 " or one per layer", n_expert);
+                }
+                std::fill(counts.begin(), counts.end(), n);
+            }
+        }
+
+        switch (llama_set_expert_used(ctx_tgt, counts.empty() ? nullptr : counts.data(), counts.size())) {
+            case  0: break;
+            case -2: return "the expert mask keeps fewer experts than that in a layer, switch more experts on first";
+            case -3: return "not enough memory to work with that many experts per word, the counts are as they were";
+            case -4: return "this model's layers share one router, so its experts per word can't change";
+            case -5: return "more experts per word than the model's own can't be used while the MoE cache is on";
+            default: return "invalid experts per word";
+        }
+
+        // cached prompts were computed with the old counts
+        for (auto & slot : slots) {
+            slot.prompt_clear();
+        }
+        if (prompt_cache) {
+            prompt_cache->states.clear();
+        }
+
+        SRV_INF("experts per word %s\n", counts.empty() ? "back to the model's own" : "set");
+
+        return "";
+    }
+
+    json expert_used_json() const {
+        const int64_t n_layer = llama_model_n_layer(model_tgt);
+
+        json own  = json::array();
+        json used = json::array();
+        bool live = false;
+        for (int64_t il = 0; il < n_layer; il++) {
+            const int32_t now = llama_get_expert_used(ctx_tgt, (int32_t) il);
+            own.push_back(llama_model_n_expert_used_layer(model_tgt, (int32_t) il));
+            used.push_back(now);
+            live = live || now != own.back().get<int32_t>();
+        }
+
+        return json {
+            {"n_layer",       n_layer},
+            {"n_expert",      llama_model_n_expert(model_tgt)},
+            {"n_expert_used", llama_model_n_expert_used(model_tgt)},
+            {"own",           own},
+            {"used",          used},
+            {"live",          live},
+        };
     }
 
     // body: {"keep": null} = all on, {"keep": [ids]} = same experts in every layer, {"keep": [[ids], ...]} = one list per layer (null = all)
@@ -5244,7 +5358,7 @@ private:
                 ok = ok && etrace.n_cols[il] == n_output;
             }
             if (ok && n_layer_seen > 0) {
-                const int32_t k = etrace.n_used;
+                const int32_t k = etrace.n_used; // the most any layer picked (a layer's own count can differ, see k_of)
                 json rows = json::array();
                 // for experts: how often each layer picked each expert for this slot's tokens ("layers"), and with
                 // mass the sum of those picks' weighted output sizes ("mass"), in the shape the Forge writes
@@ -5283,15 +5397,15 @@ private:
                             continue;
                         }
                         const size_t at = outputs_only[il] ? i_out : i;
-                        const auto b = etrace.cols[il].begin() + at*k;
-                        e.push_back(std::vector<int32_t>(b, b + k));
+                        const auto b = etrace.cols[il].begin() + at*etrace.k_of[il];
+                        e.push_back(std::vector<int32_t>(b, b + etrace.k_of[il]));
                         if (experts) {
-                            for (int32_t j = 0; j < k; j++) {
+                            for (int32_t j = 0; j < etrace.k_of[il]; j++) {
                                 const int32_t id = b[j];
                                 if (id >= 0 && id < n_exp) {
                                     picks[il][id]++;
                                     if (with_mass) {
-                                        msum[il][id] += etrace.norms[il][at*k + j];
+                                        msum[il][id] += etrace.norms[il][at*etrace.k_of[il] + j];
                                     }
                                 }
                             }
@@ -5420,11 +5534,11 @@ private:
                     continue;
                 }
                 const size_t at = outputs_only[il] ? i_out : i;
-                if ((at + 1)*k > etrace.cols[il].size()) {
+                if ((at + 1)*etrace.k_of[il] > etrace.cols[il].size()) {
                     return out; // not there yet
                 }
-                const auto b = etrace.cols[il].begin() + at*k;
-                e.push_back(std::vector<int32_t>(b, b + k));
+                const auto b = etrace.cols[il].begin() + at*etrace.k_of[il];
+                e.push_back(std::vector<int32_t>(b, b + etrace.k_of[il]));
                 if (with_acts) {
                     a.push_back(at < etrace.acts[il].size() ? etrace.acts[il][at] : 0.0f);
                 }
@@ -7544,6 +7658,44 @@ void server_routes::init_routes() {
             body = json::object();
         }
         return dials_handler(req, std::move(body));
+    };
+
+    auto expert_used_handler = [this](const server_http_req & req, json body) {
+        auto res = create_response();
+
+        auto & rd = res->rd;
+        {
+            server_task task(SERVER_TASK_TYPE_EXPERT_USED);
+            task.id = rd.get_new_id();
+            task.expert_used = std::move(body);
+            rd.post_task(std::move(task));
+        }
+
+        auto result = rd.next(req.should_stop);
+        if (!result) {
+            GGML_ASSERT(req.should_stop());
+            return res;
+        }
+
+        if (result->is_error()) {
+            res->error(result->to_json());
+            return res;
+        }
+
+        res->ok(result->to_json());
+        return res;
+    };
+
+    this->get_experts_per_word = [expert_used_handler](const server_http_req & req) {
+        return expert_used_handler(req, nullptr);
+    };
+
+    this->post_experts_per_word = [expert_used_handler](const server_http_req & req) {
+        json body = json::parse(req.body);
+        if (body.is_null()) {
+            body = json::object();
+        }
+        return expert_used_handler(req, std::move(body));
     };
 
     this->get_expert_mask = [expert_mask_handler](const server_http_req & req) {

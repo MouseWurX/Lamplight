@@ -33,6 +33,7 @@ enum server_task_type {
     SERVER_TASK_TYPE_SET_LORA,
     SERVER_TASK_TYPE_EXPERT_MASK,
     SERVER_TASK_TYPE_DIALS,
+    SERVER_TASK_TYPE_EXPERT_USED,
     SERVER_TASK_TYPE_TTS,
 };
 
@@ -254,6 +255,9 @@ struct server_task {
 
     // used by SERVER_TASK_TYPE_DIALS, null = only read the dials
     json dials;
+
+    // used by SERVER_TASK_TYPE_EXPERT_USED, null = only read the experts per word
+    json expert_used;
 
     // used by SERVER_TASK_TYPE_TTS
     mtmd_helper::gen_audio::inp tts_inp;

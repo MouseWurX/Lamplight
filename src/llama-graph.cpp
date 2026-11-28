@@ -2289,6 +2289,14 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     const int64_t n_tokens = cur->ne[1];
     const bool weight_before_ffn = arch == LLM_ARCH_LLAMA4; // for llama4, we apply the sigmoid-ed weights before the FFN
 
+    // Lamplight: experts per word set live (llama_set_expert_used) take the place of the model's own count
+    // for this layer. Never for a layer handed its picks by another.
+    const bool expert_used_live = cparams.expert_used != nullptr && selected_experts_in == nullptr &&
+        n_expert == hparams.n_expert && il >= 0 && (uint32_t) il < cparams.expert_used_n && cparams.expert_used[il] > 0;
+    if (expert_used_live) {
+        n_expert_used = cparams.expert_used[il];
+    }
+
     ggml_tensor * logits = nullptr;
 
     if (probs_in == nullptr) {
@@ -2675,7 +2683,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // Use per-layer n_expert_used to bound the graph even during warmup (avoids
     // the large-add-nodes issue for uniform arches; for Puzzle the per-layer
     // value is correct). ref: https://github.com/ggml-org/llama.cpp/pull/14753
-    const uint32_t n_expert_used_il = hparams.n_expert_used(il);
+    const uint32_t n_expert_used_il = expert_used_live ? (uint32_t) n_expert_used : hparams.n_expert_used(il);
     for (uint32_t i = 0; i < n_expert_used_il; ++i) {
         cur_experts[i] = ggml_view_2d(ctx0, experts, n_embd, n_tokens, experts->nb[2], i*experts->nb[1]);
 
