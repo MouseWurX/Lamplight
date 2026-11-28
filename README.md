@@ -69,6 +69,20 @@ Stock llama.cpp refuses these, or reads them wrong:
 - Coming in the next build: **trellis** weights (NariQ) and the `ptq1_0` ternary type. Each one gets listed here when
   it lands.
 
+## Recent additions
+
+Added from build 44 on. Built and in testing; unproven in our lab, as we have yet to test them on real jobs. Anything that could change a brain's answers stays off.
+
+| | |
+|---|---|
+| 🧰 **Tool calls read right** | llama.cpp's own fixes for reading tool calls. A Gemma 4 call made before its thinking ends now arrives as a call instead of being kept as thinking. Same prompts and tool lists for every brain Bob ships with. |
+| 🔢 **FP4 brains** | A brain that comes as FP4 runs as it is, on the RTX 50-series cards' FP4 units, with no switch. Turning another brain's experts into FP4 is a Lab job you start yourself, and won't be a default until it passes the real-jobs test. |
+| 🧠 **Inkling 2 Mini, quicker** | Its loop layers run in fewer steps with exactly the same numbers. |
+| 🏎 **Smarter expert guessing** | Off unless set: the engine guesses the next experts two or four layers ahead, learns from the brain's real picks, and keeps its expert caches in a better order. Copying guesses (prompt lookup) can work next to MTP. Same answers either way. |
+| 🧱 **Faster expert reads from memory** | Off unless set: experts kept in the computer's memory are shared with the card in place, so they move at the link's full speed. An idea from the Avalon project (MIT), with our own code. |
+
+The next build (47, branch `lamplight-next`) adds patches 0123 and 0128 to 0135, including Lamplight's own features on Vulkan cards. Each one is described at the end of [PATCHES.md](lamplight/PATCHES.md).
+
 ## Builds
 
 `.github/workflows/lamplight.yml` builds Windows x64 (CPU and our own CUDA and Vulkan ggml) and Linux x64 on every push
