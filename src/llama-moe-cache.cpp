@@ -510,6 +510,20 @@ struct llama_moe_cache::impl {
         // with misses on the CPU, the n_zero slots after the cached ones stay zero: the device computes these misses as zero
         // one extra slot at the end, CUDA MMQ can read past the last expert
         n_zero = cpu_share > 0.0f ? std::min<int32_t>(n_expert_used, 64) : 0;
+        // Lamplight 0032: LLAMA_MOE_CACHE_CPU_READ=N, prompts of 33 to N tokens read the cached experts in place and
+        // the processor computes every miss, so nothing crosses to the card for them. More misses meet in a token-heavy
+        // batch, so the zero slots go up to 64 (a miss that finds no free zero slot is copied in as usual).
+        if (const char * cr = getenv("LLAMA_MOE_CACHE_CPU_READ"); !no_alloc && cr != nullptr && *cr != '\0') {
+            const long long v = atoll(cr);
+            if (v > max_batch && v <= 16384 && n_expert_used <= 64) {
+                cpu_read = v;
+                n_zero   = 64;
+                LLAMA_LOG_INFO("%s: MoE cache: prompts of %lld to %lld tokens read the cached experts on the card and every miss on the processor\n",
+                    __func__, (long long) max_batch + 1, (long long) cpu_read);
+            } else {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_CACHE_CPU_READ=%s NOT USED: it must be %lld to 16384 tokens\n", __func__, cr, (long long) max_batch + 1);
+            }
+        }
         auto alloc_size = [&](const group & g, int32_t n_slots) {
             const size_t alignment = ggml_backend_buft_get_alignment(devices[g.id].buft);
             size_t res = 0;
@@ -732,6 +746,8 @@ struct llama_moe_cache::impl {
     uint64_t fingerprint  = 0;
     uint64_t log_every    = 0; // LLAMA_MOE_CACHE_LOG_EVERY
     int64_t  learn_every  = 0; // Lamplight 0031: LLAMA_MOE_CACHE_LEARN, 0 = off
+    int64_t  cpu_read     = 0; // Lamplight 0032: LLAMA_MOE_CACHE_CPU_READ, 0 = off
+    stats    stats_read;       // Lamplight 0032: batches of max_batch+1 to cpu_read tokens
     float    learn_margin = 2.0f;
     size_t   n_learned    = 0;
     uint64_t n_updates    = 0;
@@ -920,7 +936,9 @@ struct llama_moe_cache::impl {
         }
 
         // large batches use most experts of a layer, so they gain little from the cache and would evict the experts used in generation
-        if (n_tokens == 0 || n_tokens > max_batch || std::min(n_tokens*n_expert_used, l.slot_map->ne[1]) > groups[l.ig].n_slots) {
+        // Lamplight 0032: up to cpu_read tokens with the processor doing every miss
+        const int64_t max_tokens = cpu_part && cpu_read > 0 ? cpu_read : max_batch;
+        if (n_tokens == 0 || n_tokens > max_tokens || std::min(n_tokens*n_expert_used, l.slot_map->ne[1]) > groups[l.ig].n_slots) {
             return nullptr;
         }
         GGML_ASSERT(!cpu_part || l.slot_map_cpu != nullptr);
@@ -930,6 +948,13 @@ struct llama_moe_cache::impl {
     ggml_tensor * get_cpu_map(int32_t il, int64_t n_tokens) const {
         if (il < 0 || il >= (int32_t) layers.size() || layers[il].cpu_map == nullptr) {
             return nullptr;
+        }
+        // Lamplight 0032: the graph pins the CPU part of these batches to the processor (see build_moe_ffn)
+        if (cpu_read > 0 && n_tokens > max_batch) {
+            return n_tokens <= cpu_read && !lent && !filling && !reading ? layers[il].cpu_map : nullptr;
+        }
+        if (cpu_share <= 0.0f) {
+            return nullptr; // the zero slots are only there for 0032's prompt batches
         }
         // the scheduler would run the CPU part on a device that offloads such batches from host weights
         ggml_tensor probe = {};
@@ -1049,7 +1074,9 @@ struct llama_moe_cache::impl {
         }
 
         // part of the misses is computed on the CPU once the cache is full, the carry keeps the share right on average
-        const uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
+        // Lamplight 0032: a prompt batch of more than max_batch tokens sends every miss to the CPU, full cache or not
+        const bool     read_cpu = has_cpu && sel->src[0]->ne[1] > max_batch;
+        const uint32_t share_q  = read_cpu ? 65536u : has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
         auto n_cpu = [&](size_t n_miss) {
             const uint64_t acc = (uint64_t) n_miss*share_q + l.cpu_acc;
             l.cpu_acc = acc & 0xffff;
@@ -1058,7 +1085,7 @@ struct llama_moe_cache::impl {
         size_t n_hit = 0;
         // Lamplight 0031: one miss a layer may enter the cache every learn_every tokens, only when misses go to the CPU
         size_t n_learn = 0;
-        if (learn_every > 0 && share_q > 0) {
+        if (learn_every > 0 && share_q > 0 && !read_cpu) {
             l.learn_tokens += sel->src[0]->ne[1];
             if (l.learn_tokens >= learn_every) {
                 n_learn = 1;
@@ -1100,7 +1127,7 @@ struct llama_moe_cache::impl {
             }
         }
 
-        stats & st = ids.size() <= (size_t) 8*n_expert_used ? stats_small : stats_large;
+        stats & st = read_cpu ? stats_read : ids.size() <= (size_t) 8*n_expert_used ? stats_small : stats_large;
         st.hits   += n_hit;
         st.misses += fills.size() + cpu.size();
         st.cpu    += cpu.size();
@@ -1350,6 +1377,7 @@ struct llama_moe_cache::impl {
             LLAMA_LOG_INFO("llama_moe_cache: learned while writing: %zu experts came in\n", n_learned);
         }
         log("ubatch  > 8", stats_large);
+        log("prompts read with misses on the CPU", stats_read);
         if (stats_copy.hits > 0) {
             LLAMA_LOG_INFO("llama_moe_cache: large batches: %zu experts copied from the cache, %.2f MiB\n", stats_copy.hits, stats_copy.bytes/1024.0/1024.0);
         }
