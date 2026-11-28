@@ -1000,6 +1000,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Limits:** only where the server makes checkpoints (hybrid, recurrent and SWA brains; completion tasks; no pictures in the prompt). The user-message breaks are unchanged.
 - **Tests:** `tests/ckpt-equal.py` (tiny qwen35moe from test-llama-archs, -b/-ub 64): off, checkpoints at N-4-64 and N-4 as upstream; on, at the equal boundary and N-4, no more checkpoints, the same words, a one-step prompt untouched, the longer chat still reads from the cache.
 
+### 0161-cuda-graphs-keep: keep the card graphs used last, not a 10 s clock (after Avalon)
+- **Environment key (off unless set):** `GGML_CUDA_GRAPHS_KEEP=N` (N graphs; 0 or unset = upstream's sweep).
+- **Upstream files:** `ggml/src/ggml-cuda/ggml-cuda.cu` (`ggml_backend_cuda_context::cuda_graph`), `ggml/src/ggml-cuda/common.cuh` (`graph_use_count`).
+- **Hook:** with the key, a new graph past N drops the least recently used one; `last_used_time` holds a use count. Upstream's 10 s sweep is skipped.
+- **Why:** Avalon's 01beb77 (llama.cpp #21611 added the sweep).
+- **Limits:** CUDA and HIP only. A graph holds its recorded steps, not big buffers, so 64 cost little.
+- **Tests:** compiles for CUDA in the cloud; graphs kept after a 10 s pause needs a real card.
+
 ### 0150-output-bands: the output head in bands (bits by word)
 - **Why:** an error in a common word's row of the output head costs far more drift than the same error in a rare word's row. NariQ (Nari Labs, Nov 2026) splits the head into 16 bands by likelihood, each its own width, and reports 12% less drift at 3.0 bits (unproven in our lab, as we have yet to test). GGUF gives one type per tensor, so the bands are separate tensors.
 - **How:** `llama_model_base::create_tensor` (llama-model.cpp): when the brain's code asks for `output.weight` and the file has `output.band0.weight`, every `output.band<k>.weight` (k < 32, each {n_embd, rows}) and `output.band_pos` ({n_vocab}, F32) are created and band 0 is returned, so `model.output` is band 0 and tied-head fallbacks never fire. The bands must add up to the vocabulary and be n_embd wide, or loading stops with a message. `llm_graph_context::build_output_bands` (llama-graph.cpp): one `ggml_mul_mat` per band (the precision policy applied to each), a balanced tree of `ggml_concat` on dim 0, then `ggml_cast` of the positions to I32 and `ggml_get_rows` (one-word writing: on a reshaped column; more words: on the transposed logits, then transposed back). `build_lora_mm` calls it first (an output scale is applied after; adapters on the head are not applied to banded heads); `build_output_mm` replaces the plain `ggml_mul_mat(ctx0, model.output, cur)` in 15 brain files and the MTP head of deepseek4.
