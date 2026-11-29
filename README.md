@@ -64,6 +64,8 @@ Stock llama.cpp refuses these, or reads them wrong:
 
 - **Banded output** ("bits by word", 0150): a GGUF with `output.band0.weight` ... `output.bandN.weight` and
   `output.band_pos` instead of one `output.weight`.
+- **Tied experts** (0166): a GGUF with `<arch>.expert_tie`, where some layers use an earlier layer's routed experts
+  and the file stores them once (the size half of a looped brain). `expert_tie.py apply --twin` writes a plain copy.
 - **3-bit and 2-bit chat memory** (`q3_0`, `q2_kv`): these are memory types, not file types, but saved prompt caches
   that use them only load in Lamplight.
 - Coming in the next build: **trellis** weights (NariQ) and the `ptq1_0` ternary type. Each one gets listed here when

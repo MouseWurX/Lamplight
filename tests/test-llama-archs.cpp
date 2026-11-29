@@ -342,6 +342,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         n_head  = 4;
         n_ff    = getenv("TLA_FF") ? atoi(getenv("TLA_FF")) : 24;
         n_layer = getenv("TLA_LAYERS") ? atoi(getenv("TLA_LAYERS")) : 3;
+    } else if (arch == LLM_ARCH_QWEN4EXP && getenv("TLA_LAYERS")) {
+        n_layer = atoi(getenv("TLA_LAYERS")); // Lamplight 0166: a deeper Flash-Next for the tied experts test
     }
 
     uint32_t n_head_kv = n_head;
