@@ -841,6 +841,11 @@ struct llama_model {
     std::vector<struct ggml_tensor *> output_bands;
     struct ggml_tensor * output_band_pos = nullptr;
 
+    // Lamplight 0166: tied experts. expert_tie[il] is the layer whose routed expert tensors layer il uses (il itself
+    // when it has its own). Empty unless the file has the key %s.expert_tie. A tied layer keeps its own router,
+    // attention, norms and shared expert; only the routed experts (and their biases and scales) are shared.
+    std::vector<int32_t> expert_tie;
+
     // NextN/MTP model-level projections
     struct ggml_tensor * nextn_proj_pre  = nullptr;
     struct ggml_tensor * nextn_proj_post = nullptr;

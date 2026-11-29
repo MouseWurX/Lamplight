@@ -1684,6 +1684,33 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     // for decision models
     ml.get_arr(LLM_KV_DECISION_LABELS, decision_labels, false);
 
+    // Lamplight 0166: tied experts, read before the arch can expand its layers (a looped arch's extra slots are not in the map)
+    {
+        std::vector<int32_t> tie;
+        if (ml.get_arr(LLM_KV_EXPERT_TIE, tie, false)) {
+            const int32_t n_layer_file = (int32_t) hparams.n_layer();
+            if (hparams.n_expert == 0) {
+                throw std::runtime_error("expert_tie: the brain has no experts");
+            }
+            if ((int32_t) tie.size() != n_layer_file) {
+                throw std::runtime_error(format("expert_tie: %zu entries for %d layers", tie.size(), n_layer_file));
+            }
+            int32_t n_tied = 0;
+            for (int32_t il = 0; il < n_layer_file; ++il) {
+                const int32_t src = tie[il];
+                // a layer ties to an earlier layer that has its own experts, so the source is always made first
+                if (src < 0 || src > il || tie[src] != src) {
+                    throw std::runtime_error(format("expert_tie: layer %d ties to layer %d, which is not an earlier layer with its own experts", il, src));
+                }
+                n_tied += src != il;
+            }
+            if (n_tied > 0) {
+                expert_tie = std::move(tie);
+                LLAMA_LOG_INFO("%s: tied experts: %d of %d layers use an earlier layer's experts (0166)\n", __func__, n_tied, n_layer_file);
+            }
+        }
+    }
+
     // per-arch hparams
     load_arch_hparams(ml);
 
@@ -2015,6 +2042,33 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             }
         }
         post_arch_tensors(ml);
+
+        // Lamplight 0166: a tied layer points at its source layer's routed experts, with their biases and scales
+        for (size_t il = 0; il < expert_tie.size(); ++il) {
+            const int32_t src = expert_tie[il];
+            if (src == (int32_t) il) {
+                continue;
+            }
+            llama_layer & dst = layers[il];
+            const llama_layer & from = layers[src];
+            dst.ffn_gate_exps      = from.ffn_gate_exps;
+            dst.ffn_down_exps      = from.ffn_down_exps;
+            dst.ffn_up_exps        = from.ffn_up_exps;
+            dst.ffn_gate_up_exps   = from.ffn_gate_up_exps;
+            dst.ffn_gate_exps_b    = from.ffn_gate_exps_b;
+            dst.ffn_down_exps_b    = from.ffn_down_exps_b;
+            dst.ffn_up_exps_b      = from.ffn_up_exps_b;
+            dst.ffn_gate_up_exps_b = from.ffn_gate_up_exps_b;
+            dst.ffn_gate_exps_s    = from.ffn_gate_exps_s;
+            dst.ffn_down_exps_s    = from.ffn_down_exps_s;
+            dst.ffn_up_exps_s      = from.ffn_up_exps_s;
+            dst.ffn_gate_exps_in_s = from.ffn_gate_exps_in_s;
+            dst.ffn_down_exps_in_s = from.ffn_down_exps_in_s;
+            dst.ffn_up_exps_in_s   = from.ffn_up_exps_in_s;
+            if (dst.ffn_down_exps == nullptr) {
+                throw std::runtime_error(format("expert_tie: layer %d ties to layer %d, which has no experts", (int) il, src));
+            }
+        }
     }
 
     ml.done_getting_tensors();
@@ -2654,6 +2708,25 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
         model->output_band_pos = create_tensor(ml, this->tn(LLM_TENSOR_OUTPUT, "band_pos"), {n_vocab_head}, 0);
         LLAMA_LOG_INFO("%s: output head in %zu bands (bits by word)\n", __func__, model->output_bands.size());
         return model->output_bands[0];
+    }
+    // Lamplight 0166: a tied layer's routed experts are not in the file; it gets its source layer's tensor
+    // (load_tensors points every expert field at the source after the arch is done, scales and biases too)
+    if (tn.bid >= 0 && (size_t) tn.bid < model->expert_tie.size() && model->expert_tie[tn.bid] != tn.bid && !(flags & TENSOR_SKIP) &&
+            (tn.tensor == LLM_TENSOR_FFN_GATE_EXPS || tn.tensor == LLM_TENSOR_FFN_UP_EXPS ||
+             tn.tensor == LLM_TENSOR_FFN_DOWN_EXPS || tn.tensor == LLM_TENSOR_FFN_GATE_UP_EXPS)) {
+        if (ml.get_tensor_meta(tn.str().c_str()) != nullptr) {
+            throw std::runtime_error(format("expert_tie: %s is in the file, but its layer is tied", tn.str().c_str()));
+        }
+        const std::string src_name = LLM_TN_IMPL(tn.arch, tn.tensor, tn.suffix, model->expert_tie[tn.bid], tn.xid).str();
+        for (auto & [_, ctx] : ml.ctx_map) {
+            if (ggml_tensor * t = ggml_get_tensor(ctx.get(), src_name.c_str())) {
+                return t;
+            }
+        }
+        if (flags & TENSOR_NOT_REQUIRED) {
+            return nullptr;
+        }
+        throw std::runtime_error(format("expert_tie: %s ties to %s, which was not loaded", tn.str().c_str(), src_name.c_str()));
     }
     const buft_list_t * buft_list_layer = nullptr;
     if (tn.bid != -1) {
