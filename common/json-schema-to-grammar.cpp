@@ -1,4 +1,6 @@
 #include "json-schema-to-grammar.h"
+
+#include <cstdlib>
 #include "common.h"
 #include "trie.h"
 #include "unicode.h"
@@ -775,7 +777,23 @@ private:
             rule += prop_kv_rule_names[required_props[i]];
         }
 
-        if (!optional_props.empty()) {
+        // LLAMA_GRAMMAR_ANY_ORDER=1: optional properties may come in any order (each kept after the required ones,
+        // which stay in their declared order). Without it a model that writes a later optional property first can
+        // never write an earlier one: {"op": "add_slide", "at": 4, ...} could then only go on with "number", so the
+        // slide's "title" and "bullets" could not be sent at all. A property may then appear twice (the last wins).
+        static const bool any_order = [] { const char * e = getenv("LLAMA_GRAMMAR_ANY_ORDER"); return e && e[0] == '1'; }();
+        if (any_order && !optional_props.empty()) {
+            std::string alts;
+            for (size_t i = 0; i < optional_props.size(); i++) {
+                alts += (i ? " | " : "") + prop_kv_rule_names[optional_props[i]];
+            }
+            std::string kv = _add_rule(name + (name.empty() ? "" : "-") + "optional-kv", alts);
+            if (!required_props.empty()) {
+                rule += " ( \",\" space " + kv + " )*";
+            } else {
+                rule += " ( " + kv + " ( \",\" space " + kv + " )* )?";
+            }
+        } else if (!optional_props.empty()) {
             rule += " (";
             if (!required_props.empty()) {
                 rule += " \",\" space ( ";
