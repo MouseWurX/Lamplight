@@ -1114,6 +1114,15 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - Upstream #31564, in `common/chat*.cpp`. Lossless: a request that names no tool is unchanged. See 0128-0134 above.
 
 
+
+### 0138-dory: NVIDIA's looped Dory brain
+- **Why:** the owner asked (Nov 27) whether Dory1.0 4B could be a phone brain. Its GGUF (nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF, Q5_K_M, 3.67 GB) loads only with upstream pull request #30306, which is still open.
+- **How:** the PR's own changes at 8481bd0 (`git diff e300919 8481bd0`), tests left out. Hand merges: `enum llm_tensor` and gguf-py's `MODEL_TENSOR`/`TENSOR_NAMES` (new scale tensors at the top), `llm_arch_supports_sm_tensor`, `llama_kv_cache::get_can_shift` (next to 0036's split check: Dory never shifts). b12359 has no `graph_nodes_per_tensor` hook, so `graph_max_nodes` gives Dory 32 x 4 nodes per weight (enough for 4 loops).
+- **Where it hooks:** `src/models/dory.cpp` (new), `src/models/models.h`, `src/llama-arch.{h,cpp}` (arch, keys, tensors), `src/llama-model.{h,cpp}`, `src/llama-model-loader.cpp`, `src/llama-context.cpp`, `src/llama-kv-cache.cpp`, `src/llama-quant.cpp`, `src/llama-ext.h`, `common/fit.cpp`, `gguf-py`, `conversion/dory.py`.
+- **Phone:** the same port, made to fit the phone engine's older pin, is `android/patches/0001-dory.patch` (that pin has no per-layer RoPE settings, so the graph picks the sliding layers' base itself).
+- **Re-check on rebase:** drop this patch once upstream merges #30306; the loop layer map (`physical`, `cache_layer`) against 0016/0042/0069's per-layer keys (Dory is dense, so the MoE cache never sees it).
+- **Tests:** `lamplight/tests/dory-words.py` (Nov 27, cloud processor): 6 tiny random Dory brains (1, 2, 4 loops; per_loop and last_loop) give the PR head's greedy words, 24 of 24, whole prompt and in 7-token pieces; the loop count and the sliding layers' RoPE base change the words. The real brain, a card and a phone: unproven in our lab, as we have yet to test.
+
 ### 0137-vulkan-ptq1_0: PTQ1_0 on Vulkan
 - **Why:** 0136 has no Vulkan kernels, so on AMD and Intel cards (a handheld PC) a PTQ1_0 brain would stay on the processor.
 - **How:** from PrismML's fork (prism f70247610, MIT), PTQ1_0 only (its PQ2_0 and pq2_0m are left out): `ptq1_0.glsl` (the trit accessor), `dequant_ptq1_0.comp`, `mul_mat_vec_ptq1_0.comp`, `mul_mat_vecq_ptq1_0.comp` (integer-dot mat-vec), the block in `types.glsl`, `dequantize`/`get_dm` in `dequant_funcs.glsl`, the tile loader in `mul_mm_funcs.glsl`. In `vulkan-shaders-gen.cpp` PTQ1_0 joins the per-type (LUT) matmul list (load width 8) and is kept out of coopmat2. In `ggml-vulkan.cpp`: `FOR_EACH_PRISM_TYPE` inside `FOR_EACH_LUT_TYPE` (not the cm2 list), its pipelines beside Q1_0's and Q2_0's, the to-f16 / mat-vec / mat-vec-id switches, and `supports_op` for MUL_MAT and GET_ROWS. Left out: the fork's Intel Xe1 integer-dot opt-in.
