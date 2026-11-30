@@ -176,6 +176,21 @@ Then run `engine/try-newer.sh <tag>`. Every patch must go on, and the Linux buil
 - **What it does:** for every prompt token from `prompt_odds_from` on, the final result carries the log-probability the brain gave that token after reading the ones before it, and the K tokens it would have picked there (`prompt_odds`: from, n, k, ids, own, top_ids, top). Teacher-forced scoring for distillation and perplexity. It keeps room for N more outputs (N x vocabulary x 4 bytes on the card and in memory), so it costs memory only when the server is started with it.
 - **Note:** it was in Lamplight 9's build but missing from this folder until Nov 17; the copy here is byte-identical to the one Lamplight 9 and 10 were built with.
 
+#### 0015 in more detail (the Nov 16 write-up from Bob's engine branch)
+- **Upstream files:** `tools/server/server-context.cpp`, `server-task.{h,cpp}`, `server-schema.cpp`, `common/common.h`, `common/arg.cpp`. Nothing in libllama or ggml.
+- **Hooks:**
+  - `common_params::prompt_odds_max` and `--prompt-odds-max N`: `load_model` adds N (at most `n_batch`) to `n_outputs_max`, which llama.cpp 1.0 otherwise sets to one output per slot (plus speculative drafts); more outputs than that in a batch hit `GGML_ASSERT(n_outputs_max <= cparams.n_outputs_max)`. 0 (the default) refuses `prompt_odds`.
+  - `task_params` gets `prompt_odds` (K) and `prompt_odds_from`; the schema caps K at 128. `server_slot::podds` holds the rows.
+  - `launch_slot_with_task` refuses a prompt with a media placeholder (`LLAMA_TOKEN_NULL`: a token's position must be its place in the prompt) and a model with no memory or non-causal attention, turns backend sampling off for the request (the logits must reach the host), and `prompt_odds_begin` sizes the rows.
+  - The prompt cache: inside the `cache_prompt` branch, `n_past` is cut to `prompt_odds_from - 1`, so the token whose output gives the first odds is always read.
+  - The prompt loop (`update_slots`, and `add_prompt_mixed`) marks every place it needs as an output (`prompt_odds_wants`) and stops when the batch has used its N places (`podds_in_batch`, reset with `batch.clear()`), so a long prompt is read over several batches. `add_prompt_mixed` is untouched: models it serves (no memory, or non-causal) are refused at launch.
+  - `post_decode`, before the `i_batch` check: `prompt_odds_read` takes every output of the slot in the sub-batch (`batch.view`, `pos[0]` + 1 = the token it scores), and works out log-softmax, the own token and the top K (a K-sized heap over the raw logits, then one pass for the sum) on up to 16 threads.
+  - `send_final_response`: `prompt_odds_end` puts the JSON in `res->prompt_odds`; `server-task.cpp` adds it to the plain and the OpenAI chat results.
+- **Server:** start with `--prompt-odds-max N`; then `"prompt_odds": K`, `"prompt_odds_from": N` on a completion request. Answer: `prompt_odds` = `{from, n, k, ids, own, top_ids, top, missing}`.
+- **Bob callers:** `model-lab/forge/pod/teacher.py --engine URL` (teacher odds for a heal from a GGUF teacher). Nothing in the app sends it yet.
+- **Re-check on rebase:** upstream changes the prompt loop often (checkpoints, decisions, MTP). Check that the output flag still goes on every prompt token added for the slot, that `post_decode` still sees the rendered sub-batch as `batch.view` with view-relative logit indices, and that the cache trim still sits after `get_common_prefix`. If upstream ever adds its own prompt logprobs (an `echo` that works, or vLLM-style `prompt_logprobs`), compare and consider dropping this patch.
+- **Tests:** `lamplight/tests/prompt-odds.py <checkout>` builds a tiny brain and checks the odds against the engine's own `n_probs` when it writes each next token by itself, with a small `n_ubatch` (several batches), with the cache trimmed (`prompt_odds_from`), five places a batch next to a busy slot, and the refusals (no flag, K over 128). Nov 16 2026: all pass on a Linux CPU build of b12359 with 0001 to 0015; `experts-per-word.py` still passes with 0015 on.
+
 ### 0016-moe-cache-ranking: the expert cache filled at load
 - **Environment keys (both off unless set):** `LLAMA_MOE_CACHE_RANKING=<path of a ranking file>` (a FILE PATH, not a number or a random seed) and `LLAMA_MOE_CACHE_LOG_EVERY=<N cache updates>`.
 - **Upstream files:** `src/llama-moe-cache.cpp` only.
