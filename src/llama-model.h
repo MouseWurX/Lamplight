@@ -1026,6 +1026,14 @@ struct llama_model {
     void print_info() const;
 
     ggml_backend_dev_t dev_layer(int il) const;
+
+    // Lamplight 0171: move a layer's host weights onto a card (dev), or home again (dev = nullptr), with no context
+    // alive. Returns the bytes moved, 0 when there was nothing to move, -1 with err set when it can't.
+    int64_t layer_place(int il, ggml_backend_dev_t dev, std::string & err);
+    // the card a layer was moved onto live, or nullptr
+    ggml_backend_dev_t layer_moved_to(int il) const;
+    // bytes of a layer's weights in host memory (what a move would copy)
+    size_t layer_host_bytes(int il) const;
     ggml_backend_dev_t dev_output() const;
 
     ggml_backend_buffer_type_t select_buft(int il) const;

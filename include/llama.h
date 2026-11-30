@@ -588,6 +588,17 @@ extern "C" {
     LLAMA_API int32_t llama_model_n_expert     (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_expert_used(const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_expert_used_layer(const struct llama_model * model, int32_t il); // Lamplight: the model's own count for one layer
+
+    // Lamplight 0171: move layer il's weights that sit in host memory onto a card (dev), or home again (dev = NULL),
+    // while the brain stays loaded. Call it only while the brain has no context (make the context after it): the
+    // new context lays out its working memory and the layer's KV for where the layer is now. Going home is only a
+    // pointer change (the loaded bytes are kept); going onto a card copies the layer up.
+    // Returns the bytes moved (0: nothing to move), or -1 with a reason in err.
+    LLAMA_API int64_t llama_model_layer_place(struct llama_model * model, int32_t il, ggml_backend_dev_t dev, char * err, size_t err_len);
+    // the card a layer was moved onto with llama_model_layer_place, or NULL (where it was loaded)
+    LLAMA_API ggml_backend_dev_t llama_model_layer_moved_to(const struct llama_model * model, int32_t il);
+    // bytes of layer il's weights in host memory: what moving it onto a card would copy
+    LLAMA_API size_t llama_model_layer_host_bytes(const struct llama_model * model, int32_t il);
     LLAMA_API int32_t llama_model_n_head       (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_head_kv    (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_swa        (const struct llama_model * model);
