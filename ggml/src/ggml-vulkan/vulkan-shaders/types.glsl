@@ -212,6 +212,24 @@ struct block_q1_0
 #define A_TYPE block_q1_0
 #endif
 
+// Lamplight 0137: PTQ1_0, ternary at group 128 (from PrismML's fork). Field order is block_ptq1_0's: qs, qh, then d.
+#define QUANT_K_PTQ1_0 128
+#define QUANT_R_PTQ1_0 1
+
+struct block_ptq1_0
+{
+    uint8_t qs[24];
+    uint8_t qh[2];
+    float16_t d;
+};
+
+#if defined(DATA_A_PTQ1_0)
+#define QUANT_K QUANT_K_PTQ1_0
+#define QUANT_R QUANT_R_PTQ1_0
+#define QUANT_AUXF 1
+#define A_TYPE block_ptq1_0
+#endif
+
 #define QUANT_K_Q2_0 64
 #define QUANT_R_Q2_0 1
 
