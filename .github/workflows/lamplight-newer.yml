@@ -1,0 +1,117 @@
+# Once a week: do Lamplight's commits go onto a newer llama.cpp, and does that build? (lamplight/ci/try-newer-ci.sh)
+# It never builds a release and never changes a branch. When the commits go on and the Linux build passes, it opens
+# one issue, "New Lamplight ready on llama.cpp bNNNN - rebuild it?", with the moved commits attached as a download.
+# A later week edits that same open issue instead of opening another, and a week when a commit needs a hand says so in
+# the same issue. The run itself stays green either way, so it never sends a failed-build email.
+# (Was Bob's brain-engine-newer.yml; Squeak chose to keep it weekly here, Nov 30.)
+name: Lamplight newer llama.cpp check
+
+on:
+  schedule:
+    - cron: '17 9 * * 1' # Mondays
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'llama.cpp tag to try (empty = the newest)'
+        type: string
+        default: ''
+      branch:
+        description: 'Lamplight branch to move (empty = lamplight-next)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lamplight-newer
+  cancel-in-progress: true
+
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write # the one "new Lamplight ready" issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.branch || 'lamplight-next' }}
+          fetch-depth: 0
+          path: llama.cpp
+      - name: Try Lamplight's commits on the newest llama.cpp
+        id: try
+        shell: bash
+        run: |
+          set +e
+          bash llama.cpp/lamplight/ci/try-newer-ci.sh "${{ inputs.tag }}" try-newer | tee try.log
+          code=${PIPESTATUS[0]}
+          set -e
+          grep '^result' try.log | sed 's/^result\.\{0,1\}\([a-z]*\)=/\1=/; s/^=/result=/' >> "$GITHUB_OUTPUT"
+          if [ "$code" != 0 ] && [ "$code" != 3 ] && [ "$code" != 4 ]; then echo "result=broken" >> "$GITHUB_OUTPUT"; fi
+      - name: Build it (Linux, the same settings as the Lamplight build)
+        id: build
+        if: steps.try.outputs.result == 'applied'
+        continue-on-error: true
+        working-directory: llama.cpp
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_RPC=ON -DLLAMA_BUILD_EXAMPLES=ON
+          cmake --build build -j4 --target llama-server llama-bench llama-gguf-split ggml-rpc-server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.try.outputs.result == 'applied'
+        with:
+          name: lamplight-on-${{ steps.try.outputs.new }}
+          path: try-newer/patches/
+      - name: Tell the owner (one open issue, edited each week)
+        continue-on-error: true # GitHub being busy must not turn the run red
+        if: steps.try.outputs.result == 'applied' || steps.try.outputs.result == 'needs-a-hand'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ steps.try.outputs.result }}
+          BUILT: ${{ steps.build.outcome }}
+          OLD: ${{ steps.try.outputs.old }}
+          NEW: ${{ steps.try.outputs.new }}
+          PATCH: ${{ steps.try.outputs.patch }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          label=lamplight-newer
+          gh label create "$label" --color 5319e7 --description "Weekly check: Lamplight on a newer llama.cpp" -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          if [ "$RESULT" = applied ] && [ "$BUILT" = success ]; then
+            title="New Lamplight ready on llama.cpp $NEW - rebuild it?"
+            body="Lamplight's commits go onto llama.cpp **$NEW** (Lamplight is on $OLD now) and the Linux build passed.
+
+          The moved commits, as patch files, are in the run's downloads: $RUN
+
+          Say **rebuild it** and Lamplight moves onto $NEW (lamplight/try-newer.sh), the full build runs, then the PC test, then a release Bob can pin. Nothing changes until then."
+          elif [ "$RESULT" = applied ]; then
+            title="Lamplight on llama.cpp $NEW: commits go on, the build needs a hand"
+            body="Lamplight's commits go onto llama.cpp **$NEW** (Lamplight is on $OLD now), but the Linux build stopped. What it said: $RUN
+
+          Nothing changes. Next week's check tries the newest llama.cpp again."
+          else
+            title="Lamplight on llama.cpp $NEW: $PATCH needs a hand"
+            body="\`$PATCH\` doesn't go onto llama.cpp **$NEW** on its own (Lamplight is on $OLD now). Details: $RUN
+
+          Nothing changes. Moving it over by hand: lamplight/try-newer.sh."
+          fi
+          body="$body
+
+          _This issue is kept up to date by the weekly Lamplight check. Close it when you're done with it._"
+          n=$(gh issue list -R "$GITHUB_REPOSITORY" --label "$label" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then
+            gh issue edit "$n" -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --label "$label" --title "$title" --body "$body"
+          fi
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Lamplight newer llama.cpp check"
+            echo "- Lamplight is on: ${{ steps.try.outputs.old }}"
+            echo "- Newest tried: ${{ steps.try.outputs.new }}"
+            echo "- Commits: ${{ steps.try.outputs.result }} ${{ steps.try.outputs.patch }}"
+            echo "- Linux build: ${{ steps.build.outcome }}"
+          } >> "$GITHUB_STEP_SUMMARY"
