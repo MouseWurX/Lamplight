@@ -4,7 +4,7 @@
 # The checks that can see a fault: an f16 sharp start that holds the whole chat must give f16's tokens over a q3_0
 # cache; a sharp start of the cache's own type must give the plain cache's tokens; a loaded chat (nothing sharp kept)
 # must still answer. Drift on the random brain must not grow. Real numbers come from the PC.
-#   python3 engine/tests/kv-sink.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/kv-sink.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 # It needs llama-completion, llama-perplexity and ggml-rpc-server in <checkout>/build/bin.
 import os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: kv-sink.py <llama.cpp checkout, built> [work folder]')

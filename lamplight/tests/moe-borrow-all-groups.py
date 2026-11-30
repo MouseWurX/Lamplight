@@ -10,7 +10,7 @@
 #     zero again, and the words are those of reading inside the first group (with a share the words follow what the
 #     cache holds, so a plain run is no reference there)
 #   - off unless set; a one-group brain lends as before; NOT USED next to LLAMA_MOE_CACHE_CPU_READ with a share
-#   python3 engine/tests/moe-borrow-all-groups.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-borrow-all-groups.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-borrow-all-groups.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='allgroups-')

@@ -6,7 +6,7 @@
 #   - long reads read in place and take experts from the shelf, with the words of a plain run
 #   - the same with read ahead; with the CPU share of 0058 (whose long reads take the old path) the words of a plain run
 #   - with in-place reads off, the shelf works as before, the same words
-#   python3 engine/tests/moe-tail-in-place.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-tail-in-place.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(HERE, 'moe-tail.py'), encoding='utf-8').read().replace('\r\n', '\n')

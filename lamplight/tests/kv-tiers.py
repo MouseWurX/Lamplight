@@ -5,7 +5,7 @@
 # batch. The checks that can see a fault: a ring as sharp as f16 that holds the whole chat must give f16's words even
 # over a q3_0 cache, and a ring of the cache's own type must give the plain cache's words. Drift on the random brain
 # must sit between the ring's type and the cache's. Real numbers come from the PC.
-#   python3 engine/tests/kv-tiers.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/kv-tiers.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 # It needs llama-completion, llama-perplexity, test-quantize-fns and ggml-rpc-server in <checkout>/build/bin.
 import os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: kv-q3.py <llama.cpp checkout, built> [work folder]')

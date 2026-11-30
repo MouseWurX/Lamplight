@@ -9,7 +9,7 @@
 #   - without the memory map (--load-mode none) it says NOT USED
 #   - the saved hot set (LLAMA_MOE_CACHE_SAVE): a ranking file stamped with the brain is written while it runs, and a
 #     start with it as LLAMA_MOE_CACHE_RANKING fills the cache from it and gives the same words
-#   python3 engine/tests/moe-drive.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-drive.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-drive.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='drive-')

@@ -9,7 +9,7 @@
 #     at share 1 (below 1 the doorbell's words follow what the cache holds, so only that it answers)
 #   - with the learning cache on as well, it runs and answers (learning changes the words, so no words check)
 #   - look-ahead is still refused
-#   python3 engine/tests/moe-borrow-doorbell.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-borrow-doorbell.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-borrow-doorbell.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='borrow-db-')

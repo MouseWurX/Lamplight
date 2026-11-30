@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Lamplight 0034 test: with LLAMA_SPEC_GATE=rate, llama-server pauses drafting while fewer than that share of the
 # drafted words are kept, and tries again after a pause that doubles each time.
-#   python3 engine/tests/spec-gate.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
+#   python3 lamplight/tests/spec-gate.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
 # The tiny brain is the Qwen3.8-Flash-Next shaped one from llama.cpp's tests/test-llama-archs (as in table-window.py);
 # its random words make n-gram drafts that are mostly thrown away, the case the gate is for.
 # The brain's weights come from a seed (SPEC_GATE_SEED, 4 by default). That seed matters: on seeds 1 to 7 the gate

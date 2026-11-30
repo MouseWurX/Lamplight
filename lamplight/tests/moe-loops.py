@@ -9,7 +9,7 @@
 #     look-ahead, and in-place reads on and off, for a short prompt and one over 32 tokens
 #   - the host experts are counted once (8 layers of experts, not 16) and a small cache hits (a pass reuses the
 #     experts of the pass before)
-#   python3 engine/tests/moe-loops.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-loops.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-loops.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='loops-')

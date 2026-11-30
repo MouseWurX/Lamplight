@@ -2,7 +2,7 @@
 # Lamplight 0025/0026 test: the attention mask made from positions (LLAMA_KQ_MASK_BUILD=1, 0025) and the mask read
 # as positions by flash attention with no table (LLAMA_KQ_MASK_POS=1, 0026, flash attention only) give the same odds,
 # bit for bit, as the stock table filled on the processor.
-#   python3 engine/tests/mask-made.py <llama.cpp checkout with the patches, built> [work folder]
+#   python3 lamplight/tests/mask-made.py <llama.cpp checkout with the patches, built> [work folder]
 # It needs libllama built in <checkout>/build/bin, a C++ compiler, numpy and the checkout's gguf-py. Three tiny made-up
 # brains with random weights: a mixture-of-experts one (every layer sees the whole chat), a Gemma 2 shaped one
 # (every other layer sees only the last 6 words, a sliding window) and a Qwen 3.6 shaped one (M-RoPE positions,
