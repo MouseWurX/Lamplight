@@ -115,7 +115,18 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
                     if (!types.has(common_chat_schema::TYPE_STRING)) {
                         arg_value = p.tool_arg_json_value(p.schema(p.json(), rule_name + "-schema", doc, *param.schema)) + arg_close;
                     } else if (types.is_only(common_chat_schema::TYPE_STRING)) {
-                        arg_value = arg_string;
+                        // Lamplight tool-lock (LLAMA_TOOL_LOCK=1): an enum of strings is written as one of its values,
+                        // not free text, so a group or mode the tool doesn't have can't be sent
+                        auto choices = common_chat_string_choices(*param.schema);
+                        if (!choices.empty()) {
+                            auto one_of = p.choice();
+                            for (const auto & c : choices) {
+                                one_of |= p.literal(c);
+                            }
+                            arg_value = p.tool_arg_string_value(one_of) + arg_close;
+                        } else {
+                            arg_value = arg_string;
+                        }
                     } else {
                         // The string alternative accepts any text, so the grammar only keeps the raw string
                         // rule. The parser still tries the JSON alternatives first to type the value.
