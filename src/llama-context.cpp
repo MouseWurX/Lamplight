@@ -277,6 +277,16 @@ llama_context::llama_context(
                 throw std::runtime_error(model.arch_name() + " requires ctx_other to be set (this warning is normal during memory fitting)");
             }
             cparams.ctx_other = params.ctx_other;
+
+            // the draft reads the target's embedding and lm_head with plain get_rows / mul_mat, which a trellis-coded
+            // tensor does not support and a banded one (left null) does not have
+            const llama_model * target = llama_get_model(params.ctx_other);
+            auto shareable = [](const ggml_tensor * t) { return t != nullptr && !ggml_is_trellis_type(t->type); };
+            if ((model.tok_embd == nullptr && !shareable(target->tok_embd)) ||
+                (model.output   == nullptr && !shareable(target->output))) {
+                throw std::runtime_error(model.arch_name() + " needs the target model's token embedding and output, "
+                        "but the target has no plain one to share (missing, or trellis-coded)");
+            }
         } else if (model.arch == LLM_ARCH_DFLASH) {
             // used to read the target's layer input device buffer
             cparams.ctx_other = params.ctx_other;
@@ -657,6 +667,11 @@ llama_context::llama_context(
         // Lamplight 0027: with the KV cache in RAM (-nkvo) attention runs on the processor, the scheduler cuts the
         // graph differently and the expert picks can land in the same split as the cache's lookup, which the cache
         // can't handle (it aborted at warm-up). Refuse it here, plainly, and load without the cache.
+        // Lamplight 0139: coded experts (ggml_trellis_mul_mat_id) have no copy-cache path yet
+        if (cparams.moe_cache_size > 0 && model.trellis.experts) {
+            LLAMA_LOG_WARN("%s: MoE cache NOT USED: the experts are trellis-coded (NariQ); loading without it\n", __func__);
+            cparams.moe_cache_size = 0;
+        }
         if (cparams.moe_cache_size > 0 && !cparams.offload_kqv) {
             LLAMA_LOG_WARN("%s: MoE cache NOT USED: it doesn't work with the KV cache in RAM (-nkvo); loading without it\n", __func__);
             cparams.moe_cache_size = 0;

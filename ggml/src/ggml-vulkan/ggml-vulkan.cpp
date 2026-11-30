@@ -4028,6 +4028,100 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         ggml_vk_create_pipeline(device, device->pipeline_count_experts, "count_experts", count_experts_len, count_experts_data, "main", 3, sizeof(vk_op_count_experts_push_constants), {1, 1, 1}, {}, 1, true);
     }
 
+    // Lamplight 0139 (NariQ trellis)
+    {
+        static const char * const mv_names[6][4] = {
+            { "trellis_mv_1_1", "trellis_mv_1_2", "trellis_mv_1_4", "trellis_mv_1_8" },
+            { "trellis_mv_2_1", "trellis_mv_2_2", "trellis_mv_2_4", "trellis_mv_2_8" },
+            { "trellis_mv_3_1", "trellis_mv_3_2", "trellis_mv_3_4", "trellis_mv_3_8" },
+            { "trellis_mv_4_1", "trellis_mv_4_2", "trellis_mv_4_4", "trellis_mv_4_8" },
+            { "trellis_mv_5_1", "trellis_mv_5_2", "trellis_mv_5_4", "trellis_mv_5_8" },
+            { "trellis_mv_6_1", "trellis_mv_6_2", "trellis_mv_6_4", "trellis_mv_6_8" },
+        };
+        static const char * const dq_names[6] = { "trellis_dequant_1", "trellis_dequant_2", "trellis_dequant_3",
+                                                  "trellis_dequant_4", "trellis_dequant_5", "trellis_dequant_6" };
+        static const char * const runs_names[14] = { "trellis_runs_1", "trellis_runs_2", "trellis_runs_4", "trellis_runs_8",
+                                                     "trellis_runs_16", "trellis_runs_32", "trellis_runs_64", "trellis_runs_128",
+                                                     "trellis_runs_256", "trellis_runs_512", "trellis_runs_1024", "trellis_runs_2048",
+                                                     "trellis_runs_4096", "trellis_runs_8192" };
+        for (uint32_t b = 0; b < 6; ++b) {
+            for (uint32_t c = 0; c < 4; ++c) {
+                ggml_vk_create_pipeline(device, device->pipeline_trellis_mv[b][c], mv_names[b][c], trellis_mv_len, trellis_mv_data, "main", 4,
+                                        sizeof(vk_op_trellis_mv_push_constants), {1, 1, 1}, { b + 1, 1u << c }, 1);
+            }
+            static const char * const mv_id_names[6] = { "trellis_mv_id_1", "trellis_mv_id_2", "trellis_mv_id_3",
+                                                         "trellis_mv_id_4", "trellis_mv_id_5", "trellis_mv_id_6" };
+            for (uint32_t c = 0; c < 4; ++c) {
+                static const char * const mv2_names[6][4] = {
+                    { "trellis_mv2_1_1", "trellis_mv2_1_2", "trellis_mv2_1_4", "trellis_mv2_1_8" },
+                    { "trellis_mv2_2_1", "trellis_mv2_2_2", "trellis_mv2_2_4", "trellis_mv2_2_8" },
+                    { "trellis_mv2_3_1", "trellis_mv2_3_2", "trellis_mv2_3_4", "trellis_mv2_3_8" },
+                    { "trellis_mv2_4_1", "trellis_mv2_4_2", "trellis_mv2_4_4", "trellis_mv2_4_8" },
+                    { "trellis_mv2_5_1", "trellis_mv2_5_2", "trellis_mv2_5_4", "trellis_mv2_5_8" },
+                    { "trellis_mv2_6_1", "trellis_mv2_6_2", "trellis_mv2_6_4", "trellis_mv2_6_8" },
+                };
+                ggml_vk_create_pipeline(device, device->pipeline_trellis_mv2[b][c], mv2_names[b][c], trellis_mv2_len, trellis_mv2_data, "main", 4,
+                                        sizeof(vk_op_trellis_mv_push_constants), {1, 1, 1}, { b + 1, 1u << c }, 1);
+                static const char * const mv3_names[6][4] = {
+                    { "trellis_mv3_1_1", "trellis_mv3_1_2", "trellis_mv3_1_4", "trellis_mv3_1_8" },
+                    { "trellis_mv3_2_1", "trellis_mv3_2_2", "trellis_mv3_2_4", "trellis_mv3_2_8" },
+                    { "trellis_mv3_3_1", "trellis_mv3_3_2", "trellis_mv3_3_4", "trellis_mv3_3_8" },
+                    { "trellis_mv3_4_1", "trellis_mv3_4_2", "trellis_mv3_4_4", "trellis_mv3_4_8" },
+                    { "trellis_mv3_5_1", "trellis_mv3_5_2", "trellis_mv3_5_4", "trellis_mv3_5_8" },
+                    { "trellis_mv3_6_1", "trellis_mv3_6_2", "trellis_mv3_6_4", "trellis_mv3_6_8" },
+                };
+                ggml_vk_create_pipeline(device, device->pipeline_trellis_mv3[b][c], mv3_names[b][c], trellis_mv3_len, trellis_mv3_data, "main", 4,
+                                        sizeof(vk_op_trellis_mv_push_constants), {1, 1, 1}, { b + 1, 1u << c }, 1);
+            }
+            ggml_vk_create_pipeline(device, device->pipeline_trellis_mv_id[b], mv_id_names[b], trellis_mv_id_len, trellis_mv_id_data, "main", 5,
+                                    sizeof(vk_op_trellis_mv_id_push_constants), {1, 1, 1}, { b + 1 }, 1);
+            ggml_vk_create_pipeline(device, device->pipeline_trellis_dequant[b], dq_names[b], trellis_dequant_len, trellis_dequant_data, "main", 2,
+                                    sizeof(vk_op_trellis_dequant_push_constants), {1, 1, 1}, { b + 1 }, 1);
+        }
+        for (uint32_t i = 0; i < 14; ++i) {
+            const uint32_t L = 1u << i;
+            if (L * sizeof(float) > device->properties.limits.maxComputeSharedMemorySize) {
+                break;
+            }
+            const uint32_t wg = std::max(1u, std::min(L / 2, 256u));
+            ggml_vk_create_pipeline(device, device->pipeline_trellis_runs[i], runs_names[i], trellis_runs_len, trellis_runs_data, "main", 5,
+                                    sizeof(vk_op_trellis_side_push_constants), {1, 1, 1}, { L, wg }, 1);
+        }
+        ggml_vk_create_pipeline(device, device->pipeline_trellis_q8, "trellis_q8", trellis_q8_len, trellis_q8_data, "main", 5,
+                                sizeof(vk_op_trellis_q8_push_constants), {64, 1, 1}, {}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_trellis_sort, "trellis_sort", trellis_sort_len, trellis_sort_data, "main", 2,
+                                sizeof(vk_op_trellis_sort_push_constants), {1, 1, 1}, {}, 1);
+        {
+            // integer dot products where the device has them, else the same sums byte by byte
+            static const char * const mvq_names[6] = { "trellis_mvq_1", "trellis_mvq_2", "trellis_mvq_3",
+                                                       "trellis_mvq_4", "trellis_mvq_5", "trellis_mvq_6" };
+            const void * mvq_data = trellis_mvq_data;
+            size_t mvq_len = trellis_mvq_len;
+#if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
+            if (device->integer_dot_product) {
+                mvq_data = trellis_mvq_idot_data;
+                mvq_len = trellis_mvq_idot_len;
+            }
+#endif
+            for (uint32_t b = 0; b < 6; ++b) {
+                for (uint32_t c = 0; c < 4; ++c) {
+                    for (uint32_t x = 0; x < 2; ++x) {
+                        ggml_vk_create_pipeline(device, device->pipeline_trellis_mvq[b][c][x], mvq_names[b], mvq_len, mvq_data, "main", 5,
+                                                sizeof(vk_op_trellis_mvq_push_constants), {1, 1, 1}, { b + 1, 1u << c, x }, 1);
+                    }
+                }
+            }
+        }
+        ggml_vk_create_pipeline(device, device->pipeline_trellis_cross, "trellis_cross", trellis_cross_len, trellis_cross_data, "main", 2,
+                                sizeof(vk_op_trellis_side_push_constants), {256, 1, 1}, {}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_trellis_io, "trellis_io", trellis_io_len, trellis_io_data, "main", 4,
+                                sizeof(vk_op_trellis_side_push_constants), {256, 1, 1}, {}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_trellis_scale, "trellis_scale", trellis_scale_len, trellis_scale_data, "main", 2,
+                                sizeof(vk_op_trellis_scale_push_constants), {256, 1, 1}, {}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_trellis_scale_f16, "trellis_scale_f16", trellis_scale_f16_len, trellis_scale_f16_data, "main", 3,
+                                sizeof(vk_op_trellis_scale_push_constants), {256, 1, 1}, {}, 1);
+    }
+
     // comb holds a token's 4x4 matrix in one 16-lane slice of a subgroup, so it
     // needs at least 16 lanes, pinned to a known size.
     if (device->subgroup_basic && device->subgroup_shuffle && device->subgroup_require_full_support && device->subgroup_size >= 16) {
@@ -7896,6 +7990,472 @@ void ggml_vk_fwht(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_
     init_pushconst_tensor_offsets(ctx, pc, src, nullptr, nullptr, nullptr, dst);
 
     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { src_buf, dst_buf }, pc, { workgroups_x, 1, 1 });
+}
+
+// Lamplight 0139 (NariQ trellis, nariq/FORMAT.md): y = gather_pout(post * T_rows^T(W^ T_cols(pre * gather_pin(x)))).
+// The sides run as shared-memory butterflies per run (and a Paley cross for whole-slice sides), the product as a
+// decode GEMV for short batches, or as decode to f16 plus Vulkan's own f16 matrix multiply for long ones.
+struct ggml_vk_trellis_side_shape {
+    int kind;       // 0 none, 1 blockwise, 2 whole-slice
+    uint32_t len;   // slice length
+    uint32_t run;   // run length
+    uint32_t m;     // runs per slice
+    uint32_t shards;
+};
+
+// Lamplight 0139, for timing only: LAMPLIGHT_TRELLIS_VK_PROFILE=nodecode (1) skips the decode, =nomul (2) the matrix
+// multiply of long batches, =nogemv (3) the short-batch GEMV, leaving only the sides (wrong answers); LAMPLIGHT_TRELLIS_VK_PREC=default lets the device pick the f16 matmul's
+// accumulation as a plain f16 weight's MUL_MAT does (f16 on some cards: the unscaled values reach 126, so f32 stays the
+// default until that is measured and checked)
+static int trellis_vk_profile() {
+    static const int v = [] {
+        const char * e = getenv("LAMPLIGHT_TRELLIS_VK_PROFILE");
+        if (!e) {
+            return 0;
+        }
+        const std::string s(e);
+        return s == "nodecode" ? 1 : s == "nomul" ? 2 : s == "nogemv" ? 3 : 0;
+    }();
+    return v;
+}
+
+// Lamplight 0139: short batches and coded experts on integer dot products (trellis_mvq: int8 values, int8 input with
+// one scale per 16 inputs). Coded experts above 4 tokens take it by default (the owner, Nov 28, after runs 10-16 on an
+// RTX 4090: 16 tokens 98-106 us against 134-187 for plain experts, 3x the old path); short dense batches only with
+// LAMPLIGHT_TRELLIS_VK_MVQ=1 (run 15: no faster there than trellis_mv3/mv2); =0 turns it off for experts too
+static int trellis_vk_mvq_mode() {
+    static const int v = [] {
+        const char * e = getenv("LAMPLIGHT_TRELLIS_VK_MVQ");
+        return e != nullptr ? atoi(e) : -1;
+    }();
+    return v;
+}
+static bool trellis_vk_mvq() { return trellis_vk_mvq_mode() == 1; }
+static bool trellis_vk_mvq_experts() { return trellis_vk_mvq_mode() != 0; }
+
+static ggml_prec trellis_vk_prec() {
+    static const ggml_prec v = [] {
+        const char * e = getenv("LAMPLIGHT_TRELLIS_VK_PREC");
+        return e && std::string(e) == "default" ? GGML_PREC_F16 : GGML_PREC_F32;
+    }();
+    return v;
+}
+
+static bool ggml_vk_trellis_shape(int64_t n, int kind, int block, int shards, ggml_vk_trellis_side_shape & s) {
+    s = { kind, 0, 0, 1, 1 };
+    if (kind == 1) {
+        s.len = block;
+        s.run = block;
+        s.shards = (uint32_t) (n / block);
+    } else if (kind == 2) {
+        s.len = (uint32_t) (n / shards);
+        s.m = (uint32_t) ggml_trellis_hadfull_m(s.len);
+        if (s.m == 0) {
+            return false;
+        }
+        s.run = s.len / s.m;
+        s.shards = shards;
+    }
+    return true;
+}
+
+static int ggml_vk_trellis_log2(uint32_t v) {
+    int l = 0;
+    while ((1u << l) < v) {
+        ++l;
+    }
+    return (1u << l) == v ? l : -1;
+}
+
+static bool ggml_vk_trellis_side_ok(const vk_device & device, const ggml_vk_trellis_side_shape & s) {
+    if (s.kind == 0) {
+        return true;
+    }
+    const int l = ggml_vk_trellis_log2(s.run);
+    return l >= 0 && l < 14 && device->pipeline_trellis_runs[l] != nullptr &&
+           s.shards * s.m <= device->properties.limits.maxComputeWorkGroupCount[0] &&
+           s.shards <= device->properties.limits.maxComputeWorkGroupCount[1];
+}
+
+static bool ggml_vk_trellis_supported(const vk_device & device, const ggml_tensor * op) {
+    const ggml_tensor * w = op->src[0];
+    const ggml_tensor * x = op->src[1];
+    const int32_t * d = (const int32_t *) op->op_params;
+    if (op->src[7] != nullptr) {
+        // Lamplight 0139: coded experts: no gathers, sides of kind 0 or 1 (one run per slice), [., E] sides
+        const ggml_tensor * ids = op->src[7];
+        if (!w || !x || !ggml_is_trellis_type(w->type) || w->ne[3] != 1 || !ggml_is_contiguous(w) || op->src[5] || op->src[6] ||
+            ids->type != GGML_TYPE_I32 || ids->nb[0] != sizeof(int32_t) || ids->nb[1] % sizeof(int32_t) ||
+            x->type != GGML_TYPE_F32 || x->nb[0] != sizeof(float) || x->nb[1] % sizeof(float) || x->nb[2] % sizeof(float) ||
+            op->type != GGML_TYPE_F32 || !ggml_is_contiguous(op) || d[0] == 2 || d[3] == 2 ||
+            ggml_nbytes(w) > device->properties.limits.maxStorageBufferRange ||
+            w->ne[0] > (1 << 24) || w->ne[1] > (1 << 24) || ggml_nelements(ids) > (1 << 24) ||
+            !ggml_trellis_desc_supported(w->ne[0], w->ne[1], d, 7 + d[6]) || device->pipeline_trellis_mv_id[0] == nullptr) {
+            return false;
+        }
+        ggml_vk_trellis_side_shape rows, cols;
+        if (!ggml_vk_trellis_shape(w->ne[1], d[0], d[1], d[2], rows) || !ggml_vk_trellis_shape(w->ne[0], d[3], d[4], d[5], cols) ||
+            rows.m > 1 || cols.m > 1) {
+            return false;
+        }
+        return ggml_vk_trellis_side_ok(device, rows) && ggml_vk_trellis_side_ok(device, cols) &&
+               (uint64_t) w->ne[1] / 16 <= device->properties.limits.maxComputeWorkGroupCount[0];
+    }
+    if (!w || !x || !ggml_is_trellis_type(w->type) || !ggml_is_matrix(w) || !ggml_is_contiguous(w) ||
+        x->type != GGML_TYPE_F32 || x->nb[0] != sizeof(float) || x->ne[0] != w->ne[0] ||
+        op->type != GGML_TYPE_F32 || !ggml_is_contiguous(op) ||
+        w->ne[0] > (1 << 24) || w->ne[1] > (1 << 24) || ggml_nrows(x) > (1 << 24) ||
+        d[6] < 0 || d[6] > GGML_TRELLIS_MAX_PARTS || !ggml_trellis_desc_supported(w->ne[0], w->ne[1], d, 7 + d[6])) {
+        return false;
+    }
+    for (int i = 1; i < 4; ++i) {
+        if (x->nb[i] % sizeof(float)) {
+            return false;
+        }
+    }
+    const ggml_type types[] = { GGML_TYPE_F16, GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_I32, GGML_TYPE_I32 };
+    const int64_t sizes[] = { w->ne[0] / 16, w->ne[0], w->ne[1], w->ne[0], w->ne[1] };
+    for (int i = 0; i < 5; ++i) {
+        const ggml_tensor * t = op->src[i + 2];
+        if (!t) {
+            if (i < 3) {
+                return false;
+            }
+            continue;
+        }
+        if (t->type != types[i] || !ggml_is_contiguous(t) || ggml_nelements(t) != sizes[i]) {
+            return false;
+        }
+    }
+    ggml_vk_trellis_side_shape rows, cols;
+    if (!ggml_vk_trellis_shape(w->ne[1], d[0], d[1], d[2], rows) || !ggml_vk_trellis_shape(w->ne[0], d[3], d[4], d[5], cols)) {
+        return false;
+    }
+    return ggml_vk_trellis_side_ok(device, rows) && ggml_vk_trellis_side_ok(device, cols) &&
+           (uint64_t) w->ne[1] / 16 <= device->properties.limits.maxComputeWorkGroupCount[0];
+}
+
+// quadratic residues mod q as bits
+static void ggml_vk_trellis_residues(uint32_t q, uint32_t res[3]) {
+    res[0] = res[1] = res[2] = 0;
+    for (uint32_t i = 1; i < q; ++i) {
+        const uint32_t r = (i * i) % q;
+        res[r >> 5] |= 1u << (r & 31);
+    }
+}
+
+static int ggml_vk_trellis_mm_min() {
+    static const int v = [] {
+        const char * e = getenv("LAMPLIGHT_TRELLIS_VK_MM_MIN");
+        return e ? atoi(e) : 32;
+    }();
+    return v;
+}
+
+static void ggml_vk_trellis(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    const ggml_tensor * w    = dst->src[0];
+    const ggml_tensor * x    = dst->src[1];
+    const ggml_tensor * s16  = dst->src[2];
+    const ggml_tensor * pre  = dst->src[3];
+    const ggml_tensor * post = dst->src[4];
+    const ggml_tensor * pin  = dst->src[5];
+    const ggml_tensor * pout = dst->src[6];
+    const ggml_tensor * ids  = dst->src[7];  // Lamplight 0139: coded experts (rows r = token n_used + slot)
+    const int32_t * d = (const int32_t *) dst->op_params;
+    const vk_device & device = ctx->device;
+
+    const uint32_t K = (uint32_t) w->ne[0];
+    const uint32_t N = (uint32_t) w->ne[1];
+    const uint32_t T = (uint32_t) (ids ? ids->ne[0] * ids->ne[1] : ggml_nrows(x));
+    const uint32_t bits = (uint32_t) (w->type - GGML_TYPE_TRL1);  // 0-based
+
+    ggml_vk_trellis_side_shape rows, cols;
+    GGML_ASSERT(ggml_vk_trellis_shape(N, d[0], d[1], d[2], rows) && ggml_vk_trellis_shape(K, d[3], d[4], d[5], cols));
+
+    // long batches: decode to f16 and use the f16 x f32 matrix multiply
+    const std::vector<vk_matmul_pipeline_pair> * mmp = nullptr;
+    bool b16 = false;
+    if (!ids && (int) T >= ggml_vk_trellis_mm_min()) {
+        mmp = ggml_vk_get_mul_mat_mat_pipeline_map(ctx, GGML_TYPE_F16, GGML_TYPE_F32, trellis_vk_prec());
+        // coopmat devices (run 5: NVIDIA) have no f16 x f32 multiply, which left every batch on the GEMV: f16 x f16
+        // with the input rounded to f16 (LAMPLIGHT_TRELLIS_VK_B16=1 takes it on every device, for tests)
+        const char * e = getenv("LAMPLIGHT_TRELLIS_VK_B16");
+        if (!mmp || (e && atoi(e) == 1)) {
+            mmp = ggml_vk_get_mul_mat_mat_pipeline_map(ctx, GGML_TYPE_F16, GGML_TYPE_F16, trellis_vk_prec());
+            b16 = mmp != nullptr;
+        }
+    }
+
+    const uint32_t Tc = std::min<uint32_t>(T, 512);
+    const uint64_t align = std::max<uint64_t>(256, device->properties.limits.minStorageBufferOffsetAlignment);
+    const uint64_t szA = ROUNDUP_POW2((uint64_t) Tc * K * sizeof(float), align);
+    const uint64_t szB = ROUNDUP_POW2((uint64_t) Tc * N * sizeof(float), align);
+    // Lamplight 0139: the integer-dot GEMV's int8 input, its scales and (experts) the sorted picks and runs
+    const uint32_t E = (uint32_t) w->ne[2];
+    // experts: run 10 had 1-4 tokens slower on it than on the plain expert GEMV (27 against 19 us), 16 and up faster
+    const bool mvq = !mmp && (ids ? trellis_vk_mvq_experts() : trellis_vk_mvq()) && device->pipeline_trellis_mvq[bits][0][0] != nullptr && (!ids || (E <= 2048 && ids->ne[1] > 4));
+    const uint32_t mvq_nt = ids ? (ids->ne[1] == 1 ? 1u : 8u) : 0u;
+    const uint32_t max_runs = ids ? CEIL_DIV(Tc, std::max(mvq_nt, 1u)) + std::min(E, Tc) : 0u;
+    const uint64_t szQ = mvq ? ROUNDUP_POW2((uint64_t) Tc * K, align) : 0;
+    const uint64_t szS = mvq ? ROUNDUP_POW2((uint64_t) Tc * (K / 16) * sizeof(float), align) : 0;
+    const uint64_t szP = mvq && ids ? ROUNDUP_POW2(((uint64_t) Tc + 3ull * max_runs) * sizeof(uint32_t), align) : 0;
+    const uint64_t y_need = 2 * szA + 2 * szB + szQ + szS + szP;
+    uint32_t rows_chunk = 0;
+    uint64_t x_need = 0;
+    if (mmp) {
+        // chunks of rows (a multiple of 64, so the output window stays aligned) of at most 64 MiB of f16;
+        // LAMPLIGHT_TRELLIS_VK_CHUNK_MB picks another size (for tests: a chunk that fits the card's last-level cache
+        // can stay there between its decode and its multiply instead of going through memory)
+        static const uint64_t chunk_mb = [] {
+            const char * e = getenv("LAMPLIGHT_TRELLIS_VK_CHUNK_MB");
+            const long v = e ? atol(e) : 64;
+            return (uint64_t) (v >= 1 && v <= 1024 ? v : 64);
+        }();
+        const uint64_t cap = std::max<uint64_t>(64, ((chunk_mb << 20) / (2ull * K)) / 64 * 64);
+        rows_chunk = (uint32_t) std::min<uint64_t>(N, cap);
+        x_need = (uint64_t) rows_chunk * K * sizeof(ggml_fp16_t);
+    }
+    if (ctx->prealloc_size_y < y_need) {
+        ctx->prealloc_size_y = y_need;
+        ggml_vk_preallocate_buffers(ctx, subctx);
+    }
+    if (mmp && ctx->prealloc_size_x < x_need) {
+        ctx->prealloc_size_x = x_need;
+        ggml_vk_preallocate_buffers(ctx, subctx);
+    }
+    if (ctx->prealloc_y_need_sync || (mmp && ctx->prealloc_x_need_sync)) {
+        ggml_vk_sync_buffers(ctx, subctx);
+    }
+
+    const vk_buffer & Y = ctx->prealloc_y;
+    const vk_subbuffer A  = { Y, 0, szA };
+    const vk_subbuffer A2 = { Y, szA, szA };
+    const vk_subbuffer B  = { Y, 2 * szA, szB };
+    const vk_subbuffer B2 = { Y, 2 * szA + szB, szB };
+    const vk_subbuffer XQ = { Y, 2 * szA + 2 * szB, std::max<uint64_t>(szQ, align) };
+    const vk_subbuffer XS = { Y, 2 * szA + 2 * szB + szQ, std::max<uint64_t>(szS, align) };
+    const vk_subbuffer PB = { Y, 2 * szA + 2 * szB + szQ + szS, std::max<uint64_t>(szP, align) };
+
+    auto sub = [&](const ggml_tensor * t, uint32_t unit, uint32_t & off) {
+        const vk_subbuffer b = ggml_vk_tensor_subbuffer(ctx, t, true);
+        const uint32_t mis = get_misalign_bytes(ctx, t);
+        GGML_ASSERT(mis % unit == 0);
+        off = mis / unit;
+        return b;
+    };
+    uint32_t x_off, q_off, s_off, pre_off, post_off, pin_off = 0xFFFFFFFFu, pout_off = 0xFFFFFFFFu, d_off;
+    const vk_subbuffer xb    = sub(x, sizeof(float), x_off);
+    const vk_subbuffer qb    = sub(w, sizeof(uint32_t), q_off);
+    const vk_subbuffer sb    = sub(s16, sizeof(ggml_fp16_t), s_off);
+    const vk_subbuffer preb  = sub(pre, sizeof(float), pre_off);
+    const vk_subbuffer postb = sub(post, sizeof(float), post_off);
+    const vk_subbuffer pinb  = pin ? sub(pin, sizeof(int32_t), pin_off) : preb;
+    const vk_subbuffer poutb = pout ? sub(pout, sizeof(int32_t), pout_off) : postb;
+    const vk_subbuffer db    = sub(dst, sizeof(float), d_off);
+    uint32_t ids_off = 0;
+    const vk_subbuffer idsb  = ids ? sub(ids, sizeof(int32_t), ids_off) : db;
+    const uint32_t xmode = ids ? 8u : 0u;  // the sides' expert bit
+
+    vk_op_trellis_side_push_constants base = {};
+    base.x_offset = x_off;
+    base.x_nb1 = (uint32_t) (x->nb[1] / sizeof(float));
+    base.x_nb2 = (uint32_t) (x->nb[2] / sizeof(float));
+    base.x_nb3 = (uint32_t) (x->nb[3] / sizeof(float));
+    base.x_ne1 = (uint32_t) x->ne[1];
+    base.x_ne2 = (uint32_t) x->ne[2];
+    base.d_offset = d_off;
+    if (ids) {  // row r reads x[:, slot % n_x, token]; with one shared input the slot stride is 0
+        base.x_ne1 = (uint32_t) ids->ne[0];
+        base.x_nb1 = x->ne[1] == 1 ? 0 : (uint32_t) (x->nb[1] / sizeof(float));
+        base.x_ne2 = (uint32_t) ids->ne[1];
+        base.x_nb2 = (uint32_t) (x->nb[2] / sizeof(float));
+        base.x_nb3 = 0;
+        base.e_used = (uint32_t) ids->ne[0];
+        base.e_nb1 = (uint32_t) (ids->nb[1] / sizeof(int32_t));
+    }
+
+    auto side_pc = [&](uint32_t n, const ggml_vk_trellis_side_shape & s, const int32_t * parts, int nparts) {
+        vk_op_trellis_side_push_constants pc = base;
+        pc.n = n;
+        pc.len = s.kind == 0 ? n : s.len;
+        pc.run = s.kind == 0 ? n : s.run;
+        pc.m = s.m;
+        pc.shards = s.shards;
+        pc.nparts = s.kind == 2 ? (uint32_t) nparts : 0;
+        for (uint32_t i = 0; i < pc.nparts; ++i) {
+            pc.parts[i] = (uint32_t) parts[i];
+        }
+        if (s.m > 1) {
+            ggml_vk_trellis_residues(s.m - 1, pc.res);
+        }
+        return pc;
+    };
+    auto runs = [&](vk_op_trellis_side_push_constants pc, uint32_t tc, const vk_subbuffer & v, const vk_subbuffer & g,
+                    const vk_subbuffer & src, const vk_subbuffer & out) {
+        vk_pipeline & p = device->pipeline_trellis_runs[ggml_vk_trellis_log2(pc.run)];
+        pc.scale = (float) std::pow((double) pc.run, -0.5);
+        ggml_pipeline_request_descriptor_sets(ctx, p, 1);
+        ggml_vk_dispatch_pipeline(ctx, subctx, p, { xb, v, g, src, out }, pc, { pc.shards * pc.m, tc, 1 });
+    };
+    auto cross = [&](vk_op_trellis_side_push_constants pc, uint32_t tc, bool inverse, const vk_subbuffer & src, const vk_subbuffer & out) {
+        pc.mode = inverse ? 1 : 0;
+        pc.scale = (float) std::pow((double) pc.m, -0.5);
+        ggml_pipeline_request_descriptor_sets(ctx, device->pipeline_trellis_cross, 1);
+        ggml_vk_dispatch_pipeline(ctx, subctx, device->pipeline_trellis_cross, { src, out }, pc, { pc.len, pc.shards, tc });
+    };
+    auto io = [&](vk_op_trellis_side_push_constants pc, uint32_t tc, const vk_subbuffer & src, const vk_subbuffer & v,
+                  const vk_subbuffer & g, const vk_subbuffer & out) {
+        ggml_pipeline_request_descriptor_sets(ctx, device->pipeline_trellis_io, 1);
+        ggml_vk_dispatch_pipeline(ctx, subctx, device->pipeline_trellis_io, { src, v, g, out }, pc, { pc.n, tc, 1 });
+    };
+
+    for (uint32_t first = 0; first < T; first += Tc) {
+        const uint32_t tc = std::min(Tc, T - first);
+        base.first = first;
+
+        // input side: A = T_cols(pre * gather_pin(x))
+        vk_subbuffer in = A;
+        {
+            vk_op_trellis_side_push_constants pc = side_pc(K, cols, nullptr, 0);
+            pc.v_offset = pre_off;
+            pc.g_offset = ids ? ids_off : pin_off;
+            const vk_subbuffer & gb = ids ? idsb : pinb;
+            if (cols.kind == 0) {
+                pc.mode = 0 | xmode;
+                io(pc, tc, xb, preb, gb, A);
+            } else {
+                pc.mode = 1 | xmode;
+                runs(pc, tc, preb, gb, A, A);
+                if (cols.m > 1) {
+                    ggml_vk_sync_buffers(ctx, subctx);
+                    cross(pc, tc, false, A, A2);
+                    in = A2;
+                }
+            }
+            ggml_vk_sync_buffers(ctx, subctx);
+        }
+
+        // product: B = W^ in
+        if (mmp) {
+            // the f16 input goes into whichever of A and A2 the input side did not end in
+            const vk_subbuffer hb = { Y, in.offset == A.offset ? A2.offset : A.offset, (uint64_t) tc * K * sizeof(ggml_fp16_t) };
+            {
+                const vk_op_trellis_scale_push_constants spc = { K, s_off };
+                if (b16) {
+                    ggml_pipeline_request_descriptor_sets(ctx, device->pipeline_trellis_scale_f16, 1);
+                    ggml_vk_dispatch_pipeline(ctx, subctx, device->pipeline_trellis_scale_f16, { sb, in, hb }, spc, { K, tc, 1 });
+                } else {
+                    ggml_pipeline_request_descriptor_sets(ctx, device->pipeline_trellis_scale, 1);
+                    ggml_vk_dispatch_pipeline(ctx, subctx, device->pipeline_trellis_scale, { sb, in }, spc, { K, tc, 1 });
+                }
+                ggml_vk_sync_buffers(ctx, subctx);
+            }
+            const vk_subbuffer bin = b16 ? hb : vk_subbuffer{ in.buffer, in.offset, (uint64_t) tc * K * sizeof(float) };
+            const bool aligned = (K % ggml_vk_guess_matmul_pipeline_align_map(ctx, *mmp, rows_chunk, tc, false)) == 0 && rows_chunk > 8 && tc > 8;
+            for (uint32_t n0 = 0; n0 < N; n0 += rows_chunk) {
+                const uint32_t nc = std::min(rows_chunk, N - n0);
+                vk_pipeline dq = device->pipeline_trellis_dequant[bits];
+                const vk_op_trellis_dequant_push_constants dpc = { K, n0 / 16, q_off };
+                const vk_subbuffer wb = { ctx->prealloc_x, 0, (uint64_t) nc * K * sizeof(ggml_fp16_t) };
+                ggml_pipeline_request_descriptor_sets(ctx, dq, 1);
+                if (trellis_vk_profile() != 1) {
+                    ggml_vk_dispatch_pipeline(ctx, subctx, dq, { qb, wb }, dpc, { CEIL_DIV(K / 16, 8), nc / 16, 1 });
+                    ggml_vk_sync_buffers(ctx, subctx);
+                }
+                if (trellis_vk_profile() == 2) {
+                    continue;
+                }
+                vk_pipeline mm = ggml_vk_guess_matmul_pipeline_map(ctx, *mmp, nc, tc, aligned && nc > 8, false);
+                const vk_subbuffer ob = { Y, B.offset + (uint64_t) n0 * sizeof(float), szB - (uint64_t) n0 * sizeof(float) };
+                ggml_vk_matmul(ctx, subctx, mm, vk_subbuffer(wb), vk_subbuffer(bin),
+                               vk_subbuffer(ob), vk_subbuffer{},
+                               nc, tc, K, K, K, N, nc * K, tc * K, N * tc,
+                               1, 1, 1, 1, 1, 1, tc, (uint64_t) K * (b16 ? sizeof(ggml_fp16_t) : sizeof(float)), (uint64_t) N * sizeof(float));
+                ggml_vk_sync_buffers(ctx, subctx);
+            }
+        } else if (mvq) {
+            {
+                const vk_op_trellis_q8_push_constants qpc = { K, s_off, ids ? 1u : 0u, first, base.e_used, base.e_nb1, ids_off };
+                ggml_pipeline_request_descriptor_sets(ctx, device->pipeline_trellis_q8, 1);
+                ggml_vk_dispatch_pipeline(ctx, subctx, device->pipeline_trellis_q8, { sb, in, XQ, XS, idsb }, qpc, { K / 16, tc, 1 });
+            }
+            uint32_t nt, groups;
+            if (ids) {
+                nt = mvq_nt;
+                const uint32_t runs_n = CEIL_DIV(tc, nt) + std::min(E, tc);
+                const vk_op_trellis_sort_push_constants spc = { tc, E, first, base.e_used, base.e_nb1, ids_off, runs_n, nt };
+                ggml_pipeline_request_descriptor_sets(ctx, device->pipeline_trellis_sort, 1);
+                ggml_vk_dispatch_pipeline(ctx, subctx, device->pipeline_trellis_sort, { idsb, PB }, spc, { 1, 1, 1 });
+                groups = runs_n;
+            } else {
+                nt = tc == 1 ? 1u : tc == 2 ? 2u : tc <= 4 ? 4u : 8u;
+                groups = CEIL_DIV(tc, nt);
+            }
+            ggml_vk_sync_buffers(ctx, subctx);
+            const uint32_t c = nt == 1 ? 0 : nt == 2 ? 1 : nt == 4 ? 2 : 3;
+            vk_pipeline & p = device->pipeline_trellis_mvq[bits][c][ids ? 1 : 0];
+            const vk_op_trellis_mvq_push_constants pc = { K, N, tc, q_off };
+            ggml_pipeline_request_descriptor_sets(ctx, p, 1);
+            ggml_vk_dispatch_pipeline(ctx, subctx, p, { qb, XQ, XS, B, ids ? PB : XS }, pc, { N / 16, groups, 1 });
+            ggml_vk_sync_buffers(ctx, subctx);
+        } else if (ids) {
+            vk_pipeline & p = device->pipeline_trellis_mv_id[bits];
+            const vk_op_trellis_mv_id_push_constants pc = { K, N, tc, q_off, s_off, first, base.e_used, base.e_nb1, ids_off };
+            ggml_pipeline_request_descriptor_sets(ctx, p, 1);
+            ggml_vk_dispatch_pipeline(ctx, subctx, p, { qb, sb, in, B, idsb }, pc, { N / 16, tc, 1 });
+            ggml_vk_sync_buffers(ctx, subctx);
+        } else {
+            const uint32_t nt = tc == 1 ? 0 : tc == 2 ? 1 : tc <= 4 ? 2 : 3;
+            // 1: the first GEMV for every short batch; 2: the staged GEMV from 2 tokens (run 10: 10-30% faster at 4-16
+            // tokens, slower at one); 3, the default (the owner, Nov 28, after runs 13-16: one token 47-75 us against 52-141,
+            // 4-16 tokens up to 1.9x faster): the prefetching GEMV for one token, the staged one from 2
+            static const int mv = [] {
+                const char * e = getenv("LAMPLIGHT_TRELLIS_VK_MV");
+                return e != nullptr ? atoi(e) : 3;
+            }();
+            // 4 (tests): the prefetching GEMV for every short batch
+            vk_pipeline & p = mv == 4 ? device->pipeline_trellis_mv3[bits][nt]
+                            : (mv == 2 || mv == 3) && tc > 1 ? device->pipeline_trellis_mv2[bits][nt]
+                            : mv == 3 ? device->pipeline_trellis_mv3[bits][nt] : device->pipeline_trellis_mv[bits][nt];
+            const vk_op_trellis_mv_push_constants pc = { K, N, tc, q_off, s_off, 0, 0 };
+            if (trellis_vk_profile() != 3) {
+                ggml_pipeline_request_descriptor_sets(ctx, p, 1);
+                ggml_vk_dispatch_pipeline(ctx, subctx, p, { qb, sb, in, B }, pc, { N / 16, CEIL_DIV(tc, 1u << nt), 1 });
+                ggml_vk_sync_buffers(ctx, subctx);
+            }
+        }
+
+        // output side: dst = gather_pout(post * T_rows^T B)
+        {
+            vk_op_trellis_side_push_constants pc = side_pc(N, rows, d + 7, d[6]);
+            pc.v_offset = post_off;
+            pc.g_offset = ids ? ids_off : pout_off;
+            const vk_subbuffer & gb = ids ? idsb : poutb;
+            vk_subbuffer z = B;
+            if (rows.kind != 0) {
+                if (rows.m > 1) {
+                    cross(pc, tc, true, B, B2);
+                    ggml_vk_sync_buffers(ctx, subctx);
+                    z = B2;
+                }
+                pc.mode = (pout ? 0 : (2 | 4)) | xmode;
+                runs(pc, tc, postb, gb, z, pout ? z : db);
+                ggml_vk_sync_buffers(ctx, subctx);
+            }
+            if (rows.kind == 0 || pout) {
+                pc.mode = 1 | xmode;
+                io(pc, tc, z, postb, gb, db);
+                ggml_vk_sync_buffers(ctx, subctx);
+            }
+        }
+    }
+
+    ctx->prealloc_y_need_sync = true;
+    ctx->prealloc_y_last_pipeline_used = nullptr;
+    ctx->prealloc_y_last_tensor_used = nullptr;
+    if (mmp) {
+        ctx->prealloc_x_need_sync = true;
+    }
 }
 
 static uint32_t ggml_vk_nb_elem(const ggml_tensor * t, int i) {
@@ -13602,6 +14162,10 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         ggml_vk_cumsum(ctx, compute_ctx, src0, node);
 
         break;
+    case GGML_OP_TRELLIS:
+        ggml_vk_trellis(ctx, compute_ctx, node);
+
+        break;
     case GGML_OP_DSV4_HC_COMB:
         ggml_vk_dsv4_hc_comb(ctx, compute_ctx, src0, src1, src2, node);
 
@@ -16881,6 +17445,10 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                 }
                 return false;
             }
+        case GGML_OP_TRELLIS:
+            return ggml_vk_trellis_supported(device, op);
+        case GGML_OP_TRELLIS_GET_ROWS:
+            return false; // Lamplight 0139: the coded embedding stays in host memory (CPU op), as on CUDA and Metal
         case GGML_OP_DSV4_HC_COMB:
         case GGML_OP_DSV4_HC_PRE:
         case GGML_OP_DSV4_HC_POST:

@@ -1,0 +1,58 @@
+#version 450
+
+// Lamplight 0139: the int8 input of trellis_mvq: per row t and 16-input tile i, u = v[t][16 i + c] * s16[i] (the row's
+// expert's s16 for coded experts), one scale per tile xs = max |u| / 127 and q = round(u / xs) in -127..127, stored
+// as four words in the decode lanes' order: word c4 (lane % 4) holds inputs 2 c4, 2 c4 + 1, 2 c4 + 8, 2 c4 + 9.
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter {
+    uint K;
+    uint s_offset;  // halves
+    uint experts;   // 1: rows are picks r = first + t, s16 per expert (kt halves apart)
+    uint first;
+    uint e_used;
+    uint e_nb1;
+    uint i_offset;  // ids: ints
+} p;
+
+layout(binding = 0, std430) readonly buffer S { float16_t data_s[]; };
+layout(binding = 1, std430) readonly buffer V { float data_v[]; };
+layout(binding = 2, std430) writeonly buffer XQ { uint data_xq[]; };
+layout(binding = 3, std430) writeonly buffer XS { float data_xs[]; };
+layout(binding = 4, std430) readonly buffer I { int data_i[]; };
+
+void main() {
+    const uint kt = p.K / 16u;
+    const uint i = gl_GlobalInvocationID.x;
+    const uint t = gl_GlobalInvocationID.y;
+    if (i >= kt) {
+        return;
+    }
+    uint s0 = p.s_offset;
+    if (p.experts != 0u) {
+        const uint r = p.first + t;
+        s0 += uint(data_i[p.i_offset + (r / p.e_used) * p.e_nb1 + r % p.e_used]) * kt;
+    }
+    const float s = float(data_s[s0 + i]);
+    float u[16];
+    float mx = 0.0;
+    [[unroll]] for (uint k = 0; k < 16u; ++k) {
+        u[k] = data_v[t * p.K + 16u * i + k] * s;
+        mx = max(mx, abs(u[k]));
+    }
+    const float inv = mx > 0.0 ? 127.0 / mx : 0.0;
+    [[unroll]] for (uint c4 = 0; c4 < 4u; ++c4) {
+        const uint c = 2u * c4;
+        const int b0 = clamp(int(round(u[c] * inv)), -127, 127);
+        const int b1 = clamp(int(round(u[c + 1u] * inv)), -127, 127);
+        const int b2 = clamp(int(round(u[c + 8u] * inv)), -127, 127);
+        const int b3 = clamp(int(round(u[c + 9u] * inv)), -127, 127);
+        data_xq[(t * kt + i) * 4u + c4] = (uint(b0) & 255u) | ((uint(b1) & 255u) << 8) | ((uint(b2) & 255u) << 16) |
+                                          ((uint(b3) & 255u) << 24);
+    }
+    data_xs[t * kt + i] = mx / 127.0;
+}
