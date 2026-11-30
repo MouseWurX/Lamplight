@@ -1462,6 +1462,18 @@ struct llama_model::impl {
     bool has_tensor_overrides;
 
     std::vector<float> tensor_split_owned;
+
+    // Lamplight 0171: layers moved onto a card while the brain stays loaded. Each moved weight remembers its home
+    // (the buffer and address it was loaded into, which keeps its bytes), so going home is only a pointer change.
+    struct live_home {
+        ggml_tensor *         t;
+        ggml_backend_buffer_t buf;
+        void *                data;
+        void *                extra;
+    };
+    std::map<int, std::vector<live_home>>      live_moved;
+    std::map<int, ggml_backend_buffer_ptr>     live_bufs;
+    std::map<int, layer_dev>                   live_dev_home;
 };
 
 bool llama_prec_policy::apply(ggml_tensor * res) const {
@@ -3023,6 +3035,129 @@ ggml_backend_dev_t llama_model::dev_layer(int il) const {
     return pimpl->dev_layer.at(il).dev;
 }
 
+// Lamplight 0171: the weights of layer il (names "blk.<il>.")
+static std::vector<ggml_tensor *> llama_model_layer_tensors(const llama_model & model, int il) {
+    const std::string pre = "blk." + std::to_string(il) + ".";
+    std::vector<ggml_tensor *> out;
+    for (const auto & [name, t] : model.tensors_by_name) {
+        if (name.compare(0, pre.size(), pre) == 0) {
+            out.push_back(t);
+        }
+    }
+    return out;
+}
+
+size_t llama_model::layer_host_bytes(int il) const {
+    size_t n = 0;
+    for (ggml_tensor * t : llama_model_layer_tensors(*this, il)) {
+        if (t->buffer != nullptr && ggml_backend_buffer_is_host(t->buffer)) {
+            n += ggml_nbytes(t);
+        }
+    }
+    return n;
+}
+
+ggml_backend_dev_t llama_model::layer_moved_to(int il) const {
+    const auto it = pimpl->live_dev_home.find(il);
+    return it == pimpl->live_dev_home.end() ? nullptr : pimpl->dev_layer.at(il).dev;
+}
+
+int64_t llama_model::layer_place(int il, ggml_backend_dev_t dev, std::string & err) {
+    if (il < 0 || il >= (int) pimpl->dev_layer.size()) {
+        err = "layer " + std::to_string(il) + " is not in this brain";
+        return -1;
+    }
+    if (dev == nullptr) {
+        // home: every moved weight points at the bytes it was loaded into again, and the card copy is freed
+        const auto it = pimpl->live_moved.find(il);
+        if (it == pimpl->live_moved.end()) {
+            return 0;
+        }
+        int64_t n = 0;
+        for (const auto & h : it->second) {
+            h.t->buffer = h.buf;
+            h.t->data   = h.data;
+            h.t->extra  = h.extra;
+            n += (int64_t) ggml_nbytes(h.t);
+        }
+        pimpl->live_moved.erase(it);
+        pimpl->live_bufs.erase(il);
+        pimpl->dev_layer[il] = pimpl->live_dev_home.at(il);
+        pimpl->live_dev_home.erase(il);
+        return n;
+    }
+    if (pimpl->live_moved.count(il)) {
+        if (pimpl->dev_layer[il].dev == dev) {
+            return 0;
+        }
+        err = "layer " + std::to_string(il) + " is on another card already: send it home first";
+        return -1;
+    }
+    const auto it_list = pimpl->gpu_buft_list.find(dev);
+    if (it_list == pimpl->gpu_buft_list.end()) {
+        err = std::string("this brain does not use ") + ggml_backend_dev_name(dev);
+        return -1;
+    }
+    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
+    // only weights in plain host memory move: repacked processor weights (is_host false) have their own layout
+    std::vector<ggml_tensor *> todo;
+    for (ggml_tensor * t : llama_model_layer_tensors(*this, il)) {
+        if (t->buffer == nullptr || t->data == nullptr || t->view_src != nullptr) {
+            continue;
+        }
+        if (ggml_backend_buffer_is_host(t->buffer)) {
+            todo.push_back(t);
+        } else if (ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer)) == nullptr ||
+                   ggml_backend_dev_type(ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer))) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+            err = "layer " + std::to_string(il) + " has repacked processor weights (" + ggml_backend_buffer_name(t->buffer) +
+                  "), which can't be moved: start the brain with --no-repack";
+            return -1;
+        }
+    }
+    if (todo.empty()) {
+        return 0;
+    }
+    const size_t align = ggml_backend_buft_get_alignment(buft);
+    size_t size = 0;
+    for (ggml_tensor * t : todo) {
+        size += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
+    }
+    ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(buft, size);
+    if (buf == nullptr) {
+        err = "not enough room on " + std::string(ggml_backend_dev_name(dev)) + " for layer " + std::to_string(il) +
+              format(" (%.0f MiB)", size / 1048576.0);
+        return -1;
+    }
+    ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    std::vector<impl::live_home> homes;
+    char * base = (char *) ggml_backend_buffer_get_base(buf);
+    size_t offs = 0;
+    for (ggml_tensor * t : todo) {
+        homes.push_back({ t, t->buffer, t->data, t->extra });
+        void * src = t->data;
+        t->buffer = nullptr;
+        t->data   = nullptr;
+        t->extra  = nullptr;
+        if (ggml_backend_tensor_alloc(buf, t, base + offs) != GGML_STATUS_SUCCESS) {
+            for (const auto & h : homes) { // put back what was done so far
+                h.t->buffer = h.buf;
+                h.t->data   = h.data;
+                h.t->extra  = h.extra;
+            }
+            ggml_backend_buffer_free(buf);
+            err = "could not lay out layer " + std::to_string(il) + " on " + ggml_backend_dev_name(dev);
+            return -1;
+        }
+        ggml_backend_tensor_set(t, src, 0, ggml_nbytes(t));
+        offs += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
+    }
+    pimpl->live_moved[il]    = std::move(homes);
+    pimpl->live_bufs[il]     = ggml_backend_buffer_ptr(buf);
+    pimpl->live_dev_home[il] = pimpl->dev_layer[il];
+    pimpl->dev_layer[il]     = { dev, &it_list->second }; // the layer's KV and small steps follow it in the next context
+    return (int64_t) size;
+}
+
 ggml_backend_dev_t llama_model::dev_output() const {
     return pimpl->dev_output.dev;
 }
@@ -3826,6 +3961,24 @@ int32_t llama_model_n_layer_nextn(const llama_model * model) {
 
 int32_t llama_model_n_expert_used(const llama_model * model) {
     return model->hparams.n_expert_used_max();
+}
+
+// Lamplight 0171
+int64_t llama_model_layer_place(llama_model * model, int32_t il, ggml_backend_dev_t dev, char * err, size_t err_len) {
+    std::string e;
+    const int64_t n = model->layer_place(il, dev, e);
+    if (n < 0 && err != nullptr && err_len > 0) {
+        snprintf(err, err_len, "%s", e.c_str());
+    }
+    return n;
+}
+
+ggml_backend_dev_t llama_model_layer_moved_to(const llama_model * model, int32_t il) {
+    return il < 0 || (uint32_t) il >= model->hparams.n_layer_all ? nullptr : model->layer_moved_to(il);
+}
+
+size_t llama_model_layer_host_bytes(const llama_model * model, int32_t il) {
+    return il < 0 || (uint32_t) il >= model->hparams.n_layer_all ? 0 : model->layer_host_bytes(il);
 }
 
 int32_t llama_model_n_expert_used_layer(const llama_model * model, int32_t il) {

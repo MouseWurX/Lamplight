@@ -1024,10 +1024,17 @@ struct common_init_result {
     // context and everything else is freed as usual. Returns false (and keeps nothing) when it can't be kept.
     bool keep_model_for_next();
 
+    // Lamplight 0171: true when this result's brain is one kept from the last context (no weights loaded again)
+    bool model_was_kept() const;
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;
 };
+
+// Lamplight 0171: the brain kept by keep_model_for_next() until the next context takes it, or nullptr
+llama_model * common_kept_model();
+
 
 using common_init_result_ptr = std::unique_ptr<common_init_result>;
 
