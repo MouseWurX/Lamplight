@@ -115,3 +115,45 @@ jobs:
             echo "- Commits: ${{ steps.try.outputs.result }} ${{ steps.try.outputs.patch }}"
             echo "- Linux build: ${{ steps.build.outcome }}"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Squeak, Nov 30: "can it also check the other engines we got ideas from? to stay up to date and cutting edge".
+  # The same Monday run reads what's new in each engine in lamplight/watch.json since we last studied it, and keeps
+  # one issue ("What's new in the engines we learn from") up to date. Read-only, and green either way.
+  watch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write # the one "what's new" issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.branch || 'lamplight-next' }}
+      - name: What's new in the engines we learn from
+        id: watch
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash lamplight/ci/watch-engines.sh lamplight/watch.json watch.md | tee -a "$GITHUB_OUTPUT"
+          cat watch.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the one issue up to date
+        continue-on-error: true # GitHub being busy must not turn the run red
+        if: steps.watch.outputs.result == 'new'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          label=lamplight-watch
+          gh label create "$label" --color 0e8a16 --description "Weekly: what's new in the engines Lamplight learns from" -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          body="$(cat watch.md)
+
+          _Kept up to date by the weekly Lamplight check ($RUN). Close it when you're done with it._"
+          title="What's new in the engines we learn from (week of $(date -u +%Y-%m-%d))"
+          n=$(gh issue list -R "$GITHUB_REPOSITORY" --label "$label" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then
+            gh issue edit "$n" -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --label "$label" --title "$title" --body "$body"
+          fi

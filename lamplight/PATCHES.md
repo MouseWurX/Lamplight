@@ -143,6 +143,8 @@ Then: copy the moved patches into `engine/patches/`, set `bundledLlamaTag` in `p
 
 The **Lamplight newer llama.cpp check** (`.github/workflows/lamplight-newer.yml`, with `lamplight/ci/try-newer-ci.sh`) runs this every Monday on `lamplight-next` and builds the result on Linux. When the patches go on and it builds, it opens one issue, "New Lamplight ready on llama.cpp bNNNN - rebuild it?", with the moved patches as a download; later weeks edit that same issue. It never changes Bob, and the run stays green whatever it finds.
 
+The same Monday run also lists what's new in the other engines Lamplight takes ideas from (`lamplight/watch.json`: Avalon, ik_llama.cpp, llamAmpere, Strata, Strata-HotRod, PolyStrata, ExLlamaV3, the PrismML and Krafton forks, and releases of vLLM, SGLang, KTransformers and PowerInfer) since each was last studied, in one issue labelled `lamplight-watch`. After studying one, set its `studied` date.
+
 llama.cpp changes its card-sharing protocol now and then (b12359, llama.cpp 1.0, is version 10; b12282 was 9 and b12032 was 8), usually because it renumbers its list of math steps. From Lamplight 8, patch 0014 keeps one frozen numbering on the wire (protocol 9's, the one Lamplight 7 speaks) and HELLO says 9, so Lamplight 7 and every later build share cards both ways. When llama.cpp adds a step, add it at the end of `bob_wire_ops` in that patch; when it drops one, put -1 in its place (the build fails until every step has a number). A Lamplight 6 or older (protocol 8) still can't share with these.
 
 llama.cpp is MIT licensed: Copyright (c) 2023-2026 The ggml authors. Its licence text ships in every Lamplight zip as `LICENSE-llama.cpp`.

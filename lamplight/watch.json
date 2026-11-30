@@ -1,0 +1,18 @@
+{
+  "about": "Other engines Lamplight has taken ideas from (each credited in PATCHES.md / ENGINE-MAP.md). The weekly check (.github/workflows/lamplight-newer.yml) lists what changed in each since we last studied it. After a study, set its 'studied' to that date (and 'sha' to the commit read).",
+  "repos": [
+    { "repo": "freriadoc/Avalon", "why": "card memory sharing, MTP smart guess length (0162), CUDA graph keeping", "watch": "commits", "studied": "2026-11-28" },
+    { "repo": "ikawrakow/ik_llama.cpp", "why": "CPU expert kernels (iqk), KT trellis types, flash-attention tiles", "watch": "commits", "studied": "2026-11-28" },
+    { "repo": "JakeATX/llamAmpere", "why": "SJ-KVaRN sharp start and sealed blocks (0122, 0123), biased accept (0120)", "watch": "commits", "studied": "2026-11-28" },
+    { "repo": "Niko1221/Strata", "why": "Flash-Next speed tricks, DFlash", "watch": "commits", "studied": "2026-11-28" },
+    { "repo": "sangharshadhyeta/Strata-HotRod", "why": "expert stand-ins (0043), learned hot sets", "watch": "commits", "studied": "2026-11-28" },
+    { "repo": "VecSzn/PolyStrata", "why": "power throttling off (0140), page warm (0141), guess gate by time (0142)", "watch": "commits", "studied": "2026-11-28" },
+    { "repo": "turboderp-org/exllamav3", "why": "trellis-coded weights behind NariQ (0139)", "watch": "commits", "studied": "2026-11-28" },
+    { "repo": "PrismML-Eng/llama.cpp", "branch": "prism", "why": "PTQ1_0 ternary (0136, 0137)", "watch": "commits", "studied": "2026-11-28" },
+    { "repo": "krafton-ai/llama.cpp", "branch": "raon-1-mini-preview", "why": "Raon brains", "watch": "commits", "studied": "2026-11-28" },
+    { "repo": "vllm-project/vllm", "why": "speed tricks compared Nov 28 (tree and suffix guesses)", "watch": "releases", "studied": "2026-11-28" },
+    { "repo": "sgl-project/sglang", "why": "speed tricks compared Nov 28 (radix prefix sharing)", "watch": "releases", "studied": "2026-11-28" },
+    { "repo": "kvcache-ai/ktransformers", "why": "CPU expert maths (AVX-512)", "watch": "releases", "studied": "2026-11-28" },
+    { "repo": "SJTU-IPADS/PowerInfer", "why": "hot neurons for dense brains that spill", "watch": "releases", "studied": "2026-11-28" }
+  ]
+}
