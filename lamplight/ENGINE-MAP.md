@@ -176,6 +176,21 @@ Then run `engine/try-newer.sh <tag>`. Every patch must go on, and the Linux buil
 - **What it does:** for every prompt token from `prompt_odds_from` on, the final result carries the log-probability the brain gave that token after reading the ones before it, and the K tokens it would have picked there (`prompt_odds`: from, n, k, ids, own, top_ids, top). Teacher-forced scoring for distillation and perplexity. It keeps room for N more outputs (N x vocabulary x 4 bytes on the card and in memory), so it costs memory only when the server is started with it.
 - **Note:** it was in Lamplight 9's build but missing from this folder until Nov 17; the copy here is byte-identical to the one Lamplight 9 and 10 were built with.
 
+#### 0015 in more detail (the Nov 16 write-up from Bob's engine branch)
+- **Upstream files:** `tools/server/server-context.cpp`, `server-task.{h,cpp}`, `server-schema.cpp`, `common/common.h`, `common/arg.cpp`. Nothing in libllama or ggml.
+- **Hooks:**
+  - `common_params::prompt_odds_max` and `--prompt-odds-max N`: `load_model` adds N (at most `n_batch`) to `n_outputs_max`, which llama.cpp 1.0 otherwise sets to one output per slot (plus speculative drafts); more outputs than that in a batch hit `GGML_ASSERT(n_outputs_max <= cparams.n_outputs_max)`. 0 (the default) refuses `prompt_odds`.
+  - `task_params` gets `prompt_odds` (K) and `prompt_odds_from`; the schema caps K at 128. `server_slot::podds` holds the rows.
+  - `launch_slot_with_task` refuses a prompt with a media placeholder (`LLAMA_TOKEN_NULL`: a token's position must be its place in the prompt) and a model with no memory or non-causal attention, turns backend sampling off for the request (the logits must reach the host), and `prompt_odds_begin` sizes the rows.
+  - The prompt cache: inside the `cache_prompt` branch, `n_past` is cut to `prompt_odds_from - 1`, so the token whose output gives the first odds is always read.
+  - The prompt loop (`update_slots`, and `add_prompt_mixed`) marks every place it needs as an output (`prompt_odds_wants`) and stops when the batch has used its N places (`podds_in_batch`, reset with `batch.clear()`), so a long prompt is read over several batches. `add_prompt_mixed` is untouched: models it serves (no memory, or non-causal) are refused at launch.
+  - `post_decode`, before the `i_batch` check: `prompt_odds_read` takes every output of the slot in the sub-batch (`batch.view`, `pos[0]` + 1 = the token it scores), and works out log-softmax, the own token and the top K (a K-sized heap over the raw logits, then one pass for the sum) on up to 16 threads.
+  - `send_final_response`: `prompt_odds_end` puts the JSON in `res->prompt_odds`; `server-task.cpp` adds it to the plain and the OpenAI chat results.
+- **Server:** start with `--prompt-odds-max N`; then `"prompt_odds": K`, `"prompt_odds_from": N` on a completion request. Answer: `prompt_odds` = `{from, n, k, ids, own, top_ids, top, missing}`.
+- **Bob callers:** `model-lab/forge/pod/teacher.py --engine URL` (teacher odds for a heal from a GGUF teacher). Nothing in the app sends it yet.
+- **Re-check on rebase:** upstream changes the prompt loop often (checkpoints, decisions, MTP). Check that the output flag still goes on every prompt token added for the slot, that `post_decode` still sees the rendered sub-batch as `batch.view` with view-relative logit indices, and that the cache trim still sits after `get_common_prefix`. If upstream ever adds its own prompt logprobs (an `echo` that works, or vLLM-style `prompt_logprobs`), compare and consider dropping this patch.
+- **Tests:** `lamplight/tests/prompt-odds.py <checkout>` builds a tiny brain and checks the odds against the engine's own `n_probs` when it writes each next token by itself, with a small `n_ubatch` (several batches), with the cache trimmed (`prompt_odds_from`), five places a batch next to a busy slot, and the refusals (no flag, K over 128). Nov 16 2026: all pass on a Linux CPU build of b12359 with 0001 to 0015; `experts-per-word.py` still passes with 0015 on.
+
 ### 0016-moe-cache-ranking: the expert cache filled at load
 - **Environment keys (both off unless set):** `LLAMA_MOE_CACHE_RANKING=<path of a ranking file>` (a FILE PATH, not a number or a random seed) and `LLAMA_MOE_CACHE_LOG_EVERY=<N cache updates>`.
 - **Upstream files:** `src/llama-moe-cache.cpp` only.
@@ -1018,3 +1033,72 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-backend.cpp`, `src/llama-context.cpp`.
 - **Re-check on rebase:** pass 5's copy creation and `split->inputs` growth; every reader of a split input's copy (`tensor_copy(input, ...)` on a split input should go through `ggml_backend_sched_input_copy`); drop the llama-context part once upstream copies only each pass's experts.
 - **Tests:** `lamplight/tests/loop-copy-per-pass.py` 24 of 24 (Nov 27, cloud, the stand-in card, the 8-layer tiny looped brain of moe-loops.py, layers 2 to 5 three times): the same words and odds with the switch off and on with experts in RAM, every layer in RAM, steps of 8 and 64 and with the MoE cache; the card's working memory at step 64 15.66 -> 3.66 MiB (the 12 MiB is the 4 looped layers' experts), at 512 43.01 -> 31.01 MiB, every layer in RAM 14.44 -> 3.44 MiB; a brain without a loop: the same words and the same working memory. moe-loops.py still all pass. A laptop (Nov 28, Windows, RTX 3060 Laptop 6 GB, Inkling 2 Mini UD-Q2_K_XL, 32K, Bob's flags, Lamplight 47 test build of this patch): the fit's plan with dense weights on the card and every expert in RAM, step 512: 7425 -> 3395 MiB of working memory (3381 with everything on the card), so step 256 fits (1695 MiB, 1.37 GB of the card still free while reading). An ~9.5K-token read and 300 written at step 256: switch on 125 t/s read, 14.9 t/s write, 49 layers on the card; `--no-op-offload` 42 / 14.2; stock (spills, 0 layers on the card, 96 MiB free) 111 / 5.5. The switch's words were the same as stock's. Other looped brains and cards: unproven in our lab, as we have yet to test.
+
+### 0135-vulkan-lamplight: Lamplight's own features on Vulkan cards
+- **Keys:** none of its own. It makes the CUDA features work on Vulkan under their own switches: `LLAMA_RS_REPLAY=1` (0130), `-ctk/-ctv q3_0` and `q2_kv` (0038, 0046), `LLAMA_KV_TIERS` (0039, 0045) and `LLAMA_KV_SINK` (0122).
+- **Upstream files:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` (pipelines, `ggml_vk_get_cpy_pipeline`, `ggml_vk_flash_attn`, `get_fa_tuning_params`, `supports_op`), `ggml-vulkan-common.h`, `ggml-vulkan-types.h`, and shaders: `ggml_type_ids.glsl`, `types.glsl`, `dequant_funcs.glsl`, `copy_to_quant.comp`, `copy_from_quant.comp`, `fa_types.glsl`, `flash_attn_dequant.glsl`, `flash_attn_base.glsl`, `flash_attn.comp`, `flash_attn_split_k_reduce.comp`, `vulkan-shaders-gen.cpp`. One line of `ggml/src/ggml-backend.cpp` (0045's door lets "Vulkan" through for the log-sum-exp). `tests/test-backend-ops.cpp`.
+- **Hook:**
+  - *q3_0 / q2_kv:* block structs and type ids 44/45 in the shaders; dequantize, dequantize4 and get_dm like q4_0's; writers in `copy_to_quant.comp` that mirror `quantize_row_q3_0_ref` and `quantize_row_q2_kv_ref` (the 2-bit one tries the four divisors with every step rounded on its own, exact division and a bit-level float-to-half rounding, because drivers may fold `float(float16_t(x))`); get_rows, cpy both ways and set_rows pipelines; flash attention reads them through `FA_DEQUANT4_Q3_0` / `FA_DEQUANT4_Q2_KV`, scalar or coopmat1 only (coopmat2 has no reader for them, so `get_fa_tuning_params` steps down).
+  - *log-sum-exp:* `ggml_flash_attn_ext_has_lse(dst)` sets bit 25 of the mask word (`LSE_ENABLE_BIT`). `flash_attn.comp` writes `max(M, sink) + log(L)` after the output, at `HSV*ne1*ne2*neq3 + head + ne1*(row + ne2*seq)`; with split-k the reduce shader writes it instead (bit 1 of its sinks word). Sparse, Xe and coopmat2 paths are skipped when it is asked for (`force_scalar`).
+  - *quantized to f16:* `copy_from_quant.comp` built a second time with `D_TYPE float16_t` (`pipeline_cpy_quant_f16`).
+  - *Release:* `brain-engine.yml` builds `ggml-vulkan` on Windows (Vulkan SDK 1.4.357.0, upstream's at b12359) and on Linux (job `linux-vulkan`, `linux-build.sh vulkan` in Ubuntu 22.04 with LunarG's SDK, glibc 2.35 like the rest of Linux) and packs it with `lamplight/lamplight-vulkan.json`. Bob reads that file (`vulkanFeatures` in `src/engine-extras.js`) to offer q3_0/q2_kv on Vulkan, and `dropVulkanOverCuda` in `src/engines.js` removes both files when the base download is the CUDA one, and our `ggml-cuda` file when it isn't (no CUDA runtime there, so the install check would hold the update back).
+- **Why:** Nov 26: every feature should work on every card. Before this, a Vulkan Bob ran stock ggml-vulkan: no 3-bit or 2-bit chat memory, no Progressive Memory or sharp start on the card, and MTP replay untested.
+- **What can't move, and why:** CUDA-driver work with no Vulkan twin needed or possible: the doorbell and card borrowing (0042, 0048 family: CUDA streams and events), pinned uploads (0057) and registered RAM (0109: `cudaHostRegister`; Vulkan has its own staging buffers), WDDM budget reads (0068: Vulkan has the memory-budget extension upstream), CUDA fusion skips (0073, 0078), CUDA async inputs (0133) and the CUDA M-RoPE fusion (0128; Vulkan has upstream's RMS_NORM_MUL_ROPE). The position-made mask (0026) is CUDA and processor only; llama refuses it elsewhere and Bob never sets it.
+- **What to expect:** the same stored bytes as the processor for q3_0 and q2_kv, the same tokens as the processor for the replay brain. Speed on a real card: unmeasured.
+- **Re-check on rebase:** the pipeline lists in `ggml_vk_load_shaders`, the FA path picker (`get_fa_tuning_params`) and the mask word bits in `flash_attn_base.glsl` (bit 25 must stay free), the split-k reduce push constants, and the type lists in `vulkan-shaders-gen.cpp`.
+- **Tests:** `test-backend-ops -b Vulkan0` on lavapipe (`GGML_VK_VISIBLE_DEVICES=0`, since it is a processor-type device): GATED_DELTA_NET 147 of 147 (80 with replay), FLASH_ATTN_EXT with the log-sum-exp 288 of 288 (split-k, grouped heads, sinks, q3_0 and q2_kv among them), q3_0/q2_kv SET_ROWS, CPY, GET_ROWS and flash attention all OK, quantized-to-f16 CPY 16 of 16. `lamplight/tests/vulkan-replay.py`: a tiny Qwen 3.5-shaped MTP brain on the processor and on Vulkan, replay off and on: the same tokens all four ways, model and recurrent state on the card, no assert. The coopmat1/coopmat2 paths and real AMD, Intel and NVIDIA cards: unproven in our lab, as we have yet to test.
+
+### 0123-kv-body-sjkvarn: sealed blocks (SJ-KVaRN records for old words), first step
+- **Environment key (off unless set):** `LLAMA_KV_BODY=4/4|3/3|3/2` (K bits/V bits; the codec also takes 4/3, 4/2, 2/2), and `LLAMA_KV_BODY_ITERS` (balancing steps, default 16). Bob never sets it yet. It needs `LLAMA_KV_TIERS` (a ring to seal from) and heads of 128, 256 or 512 with K and V the same size. Otherwise it logs `!!! LLAMA_KV_BODY=... NOT USED: why`, and 0039's own refusals apply as well.
+- **Upstream files:**
+  - `src/llama-kv-cache.{h,cpp}`: the setup, the record pool per layer, `body_forget` from `tiers_forget`/`tiers_forget_moved`, the decode op, the host seal, and the rotation switch (whole head for K and V when on).
+  - `src/llama-graph.{h,cpp}`: one word reads in mode 2 when on; `attn_inp_body_pos`; the decode in the overlay, pinned to the processor.
+  - `src/llama-context.cpp`: the seal in `process_ubatch`, before `apply`, after a sched synchronize.
+  - `src/CMakeLists.txt`, the new `src/sj_kvarn.h` (vendored, MIT) and `src/sj-kvarn.c`.
+  - `common/arg.cpp`: the help line.
+- **Hook:**
+  - The records are one more layer under 0039's overlay: main (as f16), then the records, then the rings (widest first).
+  - Before each batch, the whole groups below its first word whose rows the widest ring still holds are sealed from that ring.
+  - The main cache is still written, so any word the records drop is read from it.
+- **Why:** llamAmpere's SJ-KVaRN cache (JakeATX, MIT). Part 1 (the sink) was 0122; this is the sealed body. The method is Huawei KVarN (Apache-2.0). The codec is used as published, and the glue is ours.
+- **What to expect:**
+  - Room: the records add 4.28 (4/4), 3.28 (3/3) or 2.78 (3/2) bits a value at head 256 on top of the main cache, for now.
+  - Speed: each word reads the whole cache as f16 (mode 2) and decodes the records on the processor. The seal is processor-only, and slow for trellis bodies.
+  - Words: they change; it's a lossy memory.
+- **Re-check on rebase:** everything 0039 and 0122 list, plus `process_ubatch`'s start and upstream's rotation choice.
+- **Tests:** `lamplight/tests/kv-body.py`, 14 of 14 (see above). CUDA on a real card, Windows and Android: unproven in our lab, as we have yet to test.
+
+### 0128-0134: the bigger upstream picks (to b12779), most behind keys
+- **Why:** the owner (Nov 26): bring in the bigger upstream wins too, including the ones that may change answers; different answers are fine as long as quality doesn't drop. So the word-changing ones wait behind engine keys (off unless set) until Bob's held-out real jobs pass on a card; the lossless ones are on.
+- **How:** upstream commits, applied over 0126/0127: 922cff9 (#32500) = 0128; c212d25 (#32828) and 82dd970 (#28992), hand ports = 0129; d35dc4d (#31669) and 72cda4a (#32721) = 0130; 7a4117e (#31045) = 0131; 2e2f5a0 (#33032) = 0132; 62d6c8c (#30685) = 0133; 5bd90fa (#31564) = 0134. Hand merges: 0129 onto b12359's `get_available_slot` and `server_prompt_cache::load` in `server-task.cpp`, since upstream's versions sit in the new `server-slot-sched.cpp` (#32154, not taken). 0130: our `llama_clear_tensor_data` kept with upstream's row size (a row now carries the replay columns), and the snapshot rollback that upstream removed from `build_recurrent_attn` put back for when the key is off. #32721 without the d96 `ssm_scan` pipeline (#32162, not taken). Test-file hunks that need upstream tests we don't carry are left out (#32500, #31669, #32721, #30685).
+- **Keys (all off unless set):**
+  - `GGML_CUDA_FUSE_MROPE=1` (0128): the M-RoPE fusion and the new block sizes. Unset, `ggml_cuda_should_fuse_rms_norm_mul_rope` refuses the M-RoPE modes, and the launch uses b12359's block sizes.
+  - `LLAMA_RS_REPLAY=1` (0130): sets `cparams.rs_replay` for the brains upstream picks (qwen35, qwen35moe, qwen4exp, clover-moe, the KDA brains, bailingmoe3) when guesses are kept (`n_rs_seq > 0`). The log says `rs_replay = true` and the recurrent size line says `replay`.
+  - `GGML_VK_MIXED_DOT=1` (0131): honours the mixed-sign integer dot in `ggml_vk_get_device` and the GPU info line.
+  - `LLAMA_YARN_KEYS=1` (0132): `llama_model_base::load_hparams` reads the four YaRN keys for every family.
+  - `GGML_CUDA_ASYNC_INPUTS=1` (0133): the CUDA device's `fast_async_host_input` cap.
+- **Words:** 0129 and 0134 are lossless. With every key off, the same numbers as before (see Tests). Each key on is what Bob's held-out jobs measure on a card before any becomes a Turbo switch or a default.
+- **Tests:** `lamplight/tests/upstream-picks-3.py` (cloud, processor): 8 of 8 pass. With every key off, `upstream-picks-2.py` gives 64 of 64, `tool-call-parsers` 128 of 128 and the prompt-cache tests all pass. MTP guess-ahead on a tiny Qwen 3.5 MoE brain gives the same words, calls and drafts as LL46 with the replay off and on, and the delta-net memory drops from 0.54 to 0.15 MiB with `LLAMA_RS_REPLAY=1`. Patches 0001-0134 apply and build together. The changed CUDA files compile for sm_120 and the Vulkan backend builds. The card keys are not run in the cloud: they wait for the quality check on Bob's held-out jobs.
+- **Upstream files:** `ggml/src/ggml-cuda/` (rope.cu(h), ggml-cuda.cu, gated_delta_net.cu(h), gated-delta-net-mma.cu(h)), `ggml/src/ggml-vulkan/` (ggml-vulkan.cpp, -types.h, -push-constants.h, -debug.cpp, gated_delta_net*.comp, mul_mmq*, fill.comp), `ggml/src/ggml-cpu/ops.cpp`, `ggml/src/ggml.c`, `ggml/include/ggml.h` (`ggml_gated_delta_net_ext`), `ggml/include/ggml-backend.h`, `ggml/src/ggml-backend.cpp`, `src/llama-memory-recurrent.{h,cpp}`, `src/llama-memory-hybrid*.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/models/delta-net-base.cpp` and the delta-net families, `src/llama-model.cpp`, `src/llama-context.cpp`, `src/llama-cparams.h`, `tools/server/server-task.{h,cpp}`, `tools/server/server-context.cpp`, `common/chat*.cpp`.
+- **Re-check on rebase:** drop each part once the base has it, and keep the key gates until the held-out jobs make a key a default. On a rebase past #32154, 0129 is upstream's.
+
+### 0128-cuda-fuse-mrope: the CUDA M-RoPE fusion for Qwen's picture-aware position step (`GGML_CUDA_FUSE_MROPE=1`)
+- Upstream #32500, in `ggml/src/ggml-cuda/rope.cu(h)` and `ggml-cuda.cu`. May change words a little on the card, so off until the held-out jobs pass. Why, keys, tests: see 0128-0134 above.
+
+### 0129-prompt-cache-fixes: the chat cache restores without a copy and picks the better saved chat (on)
+- Upstream #32828 and #28992, hand ported into `tools/server/server-task.{h,cpp}` and `server-context.cpp`. Lossless. See 0128-0134 above.
+
+### 0130-gdn-replay: delta-net MTP replay, less recurrent memory when guessing ahead (`LLAMA_RS_REPLAY=1`)
+- Upstream #31669 and the Vulkan #32721, in the delta-net graph, the recurrent memory and the CUDA and Vulkan gated delta-net kernels. With the key off, the snapshot path is ours as before. See 0128-0134 above.
+
+### 0131-vulkan-mixed-dot: the Vulkan mixed-sign integer dot (`GGML_VK_MIXED_DOT=1`)
+- Upstream #31045, in `ggml/src/ggml-vulkan/`. Matters on graphics without the signed dot. See 0128-0134 above.
+
+### 0132-yarn-keys: read the YaRN keys for every brain family (`LLAMA_YARN_KEYS=1`)
+- Upstream #33032, in `src/llama-model.cpp`. Off, the per-family reads are as in b12359. See 0128-0134 above.
+
+### 0133-cuda-async-inputs: CUDA copies its inputs without waiting (`GGML_CUDA_ASYNC_INPUTS=1`)
+- Upstream #30685, the `fast_async_host_input` device cap in `ggml-backend` and `ggml-cuda.cu`. See 0128-0134 above.
+
+### 0134-named-tool-choice: `tool_choice` can name one tool (on)
+- Upstream #31564, in `common/chat*.cpp`. Lossless: a request that names no tool is unchanged. See 0128-0134 above.

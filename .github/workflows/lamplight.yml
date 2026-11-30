@@ -273,6 +273,9 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+      - name: List unsigned files (Smart App Control; fails only once REQUIRE_SIGNED is "true")
+        shell: bash
+        run: node llama.cpp/lamplight/ci/check-signed.mjs "lamplight-$BEV-win-x64" --summary "$GITHUB_STEP_SUMMARY" ${{ vars.REQUIRE_SIGNED == 'true' && '--require' || '' }}
       - name: Zip
         shell: bash
         run: 7z a "lamplight-$BEV-win-x64.zip" "./lamplight-$BEV-win-x64/*"
