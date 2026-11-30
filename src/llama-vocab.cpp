@@ -3282,6 +3282,12 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
             special_eog_ids.insert(special_fim_sep_id);
         }
 
+        const char * glm_env = getenv("LLAMA_GLM_TURN_ENDS");
+        const bool glm_turn_ends = glm_env && std::string(glm_env) == "1";
+        if (glm_turn_ends && pre_type == LLAMA_VOCAB_PRE_TYPE_CHATGLM4) {
+            LLAMA_LOG_INFO("%s: Lamplight 0169 glm-turn-ends: <|user|> and <|observation|> end a turn\n", __func__);
+        }
+
         for (const auto & t : token_to_id) {
             auto & attr = id_to_token[t.second].attr;
 
@@ -3304,6 +3310,10 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
                     || t.first == "[EOS]" // Kimi-K2
                     || t.first == "<|end_of_text|>"
                     || (pre_type == LLAMA_VOCAB_PRE_TYPE_FLINT && (t.first == "<|user|>" || t.first == "<|observation|>"))
+                    // Lamplight 0169 glm-turn-ends (off; LLAMA_GLM_TURN_ENDS=1): GLM ends a turn with <|user|> (asks the
+                    // person) or <|observation|> (after a tool call). A GLM file that marks only one of them keeps
+                    // talking past a tool call and writes the tool's answer itself.
+                    || (pre_type == LLAMA_VOCAB_PRE_TYPE_CHATGLM4 && glm_turn_ends && (t.first == "<|user|>" || t.first == "<|observation|>"))
                     || t.first == "<end_of_utterance>" // smoldocling
                     || t.first == "<eos>"            // gemma4
                     || t.first == "<turn|>"          // gemma4
