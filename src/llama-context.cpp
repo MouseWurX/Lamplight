@@ -4050,6 +4050,10 @@ uint32_t llama_context::graph_max_nodes() const {
         res = std::max<uint32_t>(1024u, 12u*model.n_tensors());
     } else {
         res = std::max<uint32_t>(1024u, 8u*model.n_tensors());
+        // Lamplight 0168: a dense brain with few tensors per layer (Phi-4 14B: fused qkv and gate+up, 6 a layer) ran out of
+        // room with flash attention and a quantized KV cache (ggml_hash_insert "fatal error" in the scheduler, stock
+        // llama.cpp b12359 too). 16 more nodes a layer covers it with room to spare.
+        res += 16u*model.hparams.n_layer();
         for (const auto & lora : model.loras) {
             res += lora->get_n_nodes();
         }
