@@ -681,7 +681,8 @@ void llm_graph_input_cls::set_input(const llama_ubatch * ubatch) {
 void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
     const int64_t n_rs = mctx->get_n_rs();
 
-    if (s_copy) {
+    // s_copy stays unallocated when every layer reads its states in place (single-sequence decode shortcuts)
+    if (s_copy && s_copy->buffer) {
         GGML_ASSERT(ggml_backend_buffer_is_host(s_copy->buffer));
         int32_t * data = (int32_t *) s_copy->data;
 
@@ -1526,7 +1527,7 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
 
     const int64_t n_rs = mctx->get_recr()->get_n_rs();
 
-    if (inp_rs->s_copy) {
+    if (inp_rs->s_copy && inp_rs->s_copy->buffer) {  // unallocated when every state is read in place
         GGML_ASSERT(ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
         int32_t * data = (int32_t *) inp_rs->s_copy->data;
 
@@ -1577,7 +1578,7 @@ void llm_graph_input_mem_hybrid_k::set_input(const llama_ubatch * ubatch) {
 
     const int64_t n_rs = mctx->get_recr()->get_n_rs();
 
-    if (inp_rs->s_copy) {
+    if (inp_rs->s_copy && inp_rs->s_copy->buffer) {  // unallocated when every state is read in place
         GGML_ASSERT(ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
         int32_t * data = (int32_t *) inp_rs->s_copy->data;
 
@@ -1636,7 +1637,7 @@ void llm_graph_input_mem_hybrid_iswa::set_input(const llama_ubatch * ubatch) {
 
     const int64_t n_rs = mctx->get_recr()->get_n_rs();
 
-    if (inp_rs->s_copy) {
+    if (inp_rs->s_copy && inp_rs->s_copy->buffer) {  // unallocated when every state is read in place
         GGML_ASSERT(ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
         int32_t * data = (int32_t *) inp_rs->s_copy->data;
 
@@ -2093,6 +2094,40 @@ ggml_tensor * llm_graph_context::build_rope_indexer(ggml_tensor * cur, ggml_tens
     return rp.n_rot > 0 && rp.n_offs > 0 ? ggml_rope_set_offset(res, rp.n_offs) : res;
 }
 
+// trellis fork: the logits of a coded lm_head in frequency bands: every band's coded linear, concatenated in band order,
+// then each vocabulary row picked from its band (logits[t] = banded[vocab_gather[t]])
+ggml_tensor * llm_graph_context::build_trellis_bands(ggml_tensor * cur) const {
+    ggml_tensor * banded = nullptr;
+    if (ggml_nrows(cur) == 1) {
+        // one token: concatenate pairwise, so each band is copied log2(n_bands) times instead of up to n_bands times
+        std::vector<ggml_tensor *> level;
+        for (ggml_tensor * w : model.trellis.bands) {
+            level.push_back(build_lora_mm(w, cur));
+        }
+        while (level.size() > 1) {
+            size_t n = 0;
+            for (size_t i = 0; i < level.size(); i += 2) {
+                level[n++] = i + 1 < level.size() ? ggml_concat(ctx0, level[i], level[i + 1], 0) : level[i];
+            }
+            level.resize(n);
+        }
+        banded = level.front();
+    } else {
+        for (ggml_tensor * w : model.trellis.bands) {
+            ggml_tensor * y = build_lora_mm(w, cur);
+            banded = banded ? ggml_concat(ctx0, banded, y, 0) : y;
+        }
+    }
+    if (banded->ne[1] == 1) {  // one token: the transposes are reshapes
+        ggml_tensor * bt = ggml_reshape_2d(ctx0, banded, 1, banded->ne[0]);
+        bt = ggml_get_rows(ctx0, bt, model.trellis.vocab_gather);
+        return ggml_reshape_2d(ctx0, bt, bt->ne[1], 1);
+    }
+    ggml_tensor * bt = ggml_cont(ctx0, ggml_transpose(ctx0, banded));  // [n_tokens, n_vocab]
+    bt = ggml_get_rows(ctx0, bt, model.trellis.vocab_gather);          // rows in vocabulary order
+    return ggml_cont(ctx0, ggml_transpose(ctx0, bt));                  // [n_vocab, n_tokens]
+}
+
 ggml_tensor * llm_graph_context::build_output_bands(
           ggml_tensor * w,
           ggml_tensor * cur) const {
@@ -2144,6 +2179,21 @@ ggml_tensor * llm_graph_context::build_lora_mm(
           ggml_tensor * w,
           ggml_tensor * cur,
           ggml_tensor * w_s) const {
+    // trellis fork: a trellis-coded weight runs as one coded linear (its rotations, scales and gathers included)
+    if (const llama_trellis_weight * tw = model.trellis_weight(w)) {
+        ggml_tensor * x = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx0, cur);
+        ggml_tensor * res = ggml_trellis_mul_mat(ctx0, w, x, tw->s16, tw->pre, tw->post, tw->pin, tw->pout,
+                                                 tw->desc.data(), (int) tw->desc.size());
+        // placed in the graph now, so the coded linears that read one x (q/k/v, up/gate, the DeltaNet in-projections)
+        // are consecutive nodes: the CUDA backend runs them as one input group
+        if (gf) {
+            ggml_build_forward_expand(gf, res);
+        }
+        if (w_s) {
+            res = ggml_mul(ctx0, res, w_s);
+        }
+        return res;
+    }
     if (ggml_tensor * res = build_output_bands(w, cur)) {
         return w_s ? ggml_mul(ctx0, res, w_s) : res;
     }
@@ -2228,6 +2278,22 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
           ggml_tensor * w_s,
           ggml_tensor * slots,
                  bool   cached) const {
+    // Lamplight 0139: coded experts run as one coded expert op (the MoE copy cache is off for them, see llama_context)
+    if (const llama_trellis_weight * tw = model.trellis_weight(w)) {
+        GGML_ASSERT(slots == nullptr && "trellis: coded experts and the MoE copy cache");
+        ggml_tensor * x = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx0, cur);
+        ggml_tensor * res = ggml_trellis_mul_mat_id(ctx0, w, x, ids, tw->s16, tw->pre, tw->post,
+                                                    tw->desc.data(), (int) tw->desc.size());
+        if (w_s) {
+            const int64_t n_expert = w_s->ne[0];
+            const int64_t n_tokens = cur->ne[2];
+            ggml_tensor * s = ggml_reshape_3d(ctx0, w_s, 1, n_expert, 1);
+            s = ggml_repeat_4d(ctx0, s, 1, n_expert, n_tokens, 1);
+            s = ggml_get_rows(ctx0, s, ids);
+            res = ggml_mul(ctx0, res, s);
+        }
+        return res;
+    }
     // as in build_lora_mm: the folded weight reads the transformed input, the LoRA delta reads `cur`
     ggml_tensor * cur_mm = build_hadamard_input(w, cur);
     // the experts in the MoE cache are selected by their slots
@@ -3500,13 +3566,33 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
     // we use ggml_build_forward_order to make the GET_ROWS ops stick at the beginning of the compute graph
     // this way the embeddings remain in the host buffer, and the GET_ROWS run before any other computations
     {
-        embd0 = ggml_get_rows(ctx0, tok_embd, inp->tokens);
+        // trellis fork: a trellis-coded embedding decodes its rows (in host memory, on the CPU); one in frequency bands
+        // (tok_embd NULL) decodes each id's row from its band, one op per band writing in place
+        const llama_trellis_weight * tw = tok_embd ? model.trellis_weight(tok_embd) : nullptr;
+        auto get_rows = [&](ggml_tensor * ids) {
+            if (tok_embd == nullptr) {
+                GGML_ASSERT(!model.trellis.embed_bands.empty() && model.trellis.embed_gather != nullptr);
+                ggml_tensor * rows = nullptr;
+                int64_t row0 = 0;
+                for (ggml_tensor * w : model.trellis.embed_bands) {
+                    const llama_trellis_weight * bw = model.trellis_weight(w);
+                    rows = ggml_trellis_get_rows_band(ctx0, rows, w, ids, model.trellis.embed_gather, row0, bw->s16,
+                                                      bw->pre, bw->post, bw->desc.data(), (int) bw->desc.size());
+                    row0 += w->ne[1];
+                }
+                return rows;
+            }
+            return tw ? ggml_trellis_get_rows(ctx0, tok_embd, ids, tw->s16, tw->pre, tw->post, tw->desc.data(),
+                                              (int) tw->desc.size())
+                      : ggml_get_rows(ctx0, tok_embd, ids);
+        };
+        embd0 = get_rows(inp->tokens);
         ggml_build_forward_order(gf, embd0);
 
         embd1 = inp->embd;
 
         if (has_mixed) {
-            embd2 = ggml_get_rows(ctx0, tok_embd, inp->mixed_tokens);
+            embd2 = get_rows(inp->mixed_tokens);
             ggml_build_forward_order(gf, embd2);
         }
     }

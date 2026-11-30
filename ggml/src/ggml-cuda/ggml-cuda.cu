@@ -30,6 +30,7 @@
 #include "ggml-cuda/fattn.cuh"
 #include "ggml-cuda/fp8.cuh"
 #include "ggml-cuda/fwht.cuh"
+#include "ggml-cuda/trellis.cuh"
 #include "ggml-cuda/getrows.cuh"
 #include "ggml-cuda/im2col.cuh"
 #include "ggml-cuda/mmf.cuh"
@@ -2907,6 +2908,17 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
         nb1, nb2, nb3, stream);
 }
 
+// Lamplight 0139: libtrellis on sm_80+, the own kernels elsewhere; long batches through the exact q8_0
+// decode and MMQ (int8 tensor cores) on every card
+static void ggml_cuda_op_trellis_2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    const int cc = ggml_cuda_info().devices[ctx.device].cc;
+    if (ggml_cuda_trellis_use_lib(cc, dst) && !(ggml_cuda_trellis_own_supported(dst) && ggml_cuda_trellis_q8(cc, dst, true))) {
+        ggml_cuda_op_trellis(ctx, dst);
+    } else {
+        ggml_cuda_op_trellis_own(ctx, dst);
+    }
+}
+
 static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct ggml_tensor * dst) {
     switch (dst->op) {
         case GGML_OP_ARGMAX:
@@ -3030,6 +3042,17 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
                     break;
                 default:
                     return false;
+            }
+            break;
+        case GGML_OP_TRELLIS:
+            if (dst->src[7] != nullptr) {
+                if (ggml_cuda_trellis_id_card(ggml_cuda_info().devices[ctx.device].cc, dst)) {
+                    ggml_cuda_op_trellis_id_card(ctx, dst); // Lamplight 0139: coded experts, picks on the card
+                } else {
+                    ggml_cuda_op_trellis_id(ctx, dst, ggml_cuda_op_trellis_2d); // Lamplight 0139: coded experts
+                }
+            } else {
+                ggml_cuda_op_trellis_2d(ctx, dst);
             }
             break;
         case GGML_OP_GLU:
@@ -3426,6 +3449,12 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
 
         if (ggml_cuda_is_view_or_noop(node)) {
             continue;
+        }
+
+        // Lamplight 0139: coded experts read their picks back to the host, as the mul_mat_id fallback does
+        if (node->op == GGML_OP_TRELLIS && node->src[7] != nullptr &&
+            !ggml_cuda_trellis_id_card(ggml_cuda_info().devices[ggml_cuda_get_device()].cc, node)) {
+            use_cuda_graph = false;
         }
 
         // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
@@ -4647,6 +4676,26 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
 
     ggml_tensor * node = cgraph->nodes[i];
 
+    // trellis fork: an MLP's up/gate, swiglu and down as one chain; consecutive coded linears of one x as an input group
+    if (node->op == GGML_OP_TRELLIS && node->src[7] == nullptr && cuda_ctx->stream_context().concurrent_events.empty() &&
+        ggml_cuda_trellis_use_lib(ggml_cuda_info().devices[cuda_ctx->device].cc, node)) {  // Lamplight 0139: the fusions are libtrellis's
+        if (ggml_cuda_trellis_mlp_chain(cgraph, i) == 4) {
+            ggml_cuda_op_trellis_mlp_chain(*cuda_ctx, cgraph->nodes + i);
+            return 3;
+        }
+        const int n = ggml_cuda_trellis_group_size(cgraph, i);
+        if (n > 1) {
+            int outputs[TRELLIS_GROUP_MAX];
+            for (int j = 0; j < n; ++j) {
+                outputs[j] = i + j;
+            }
+            if (ggml_cuda_check_fusion_memory_ranges(cgraph, i, n, outputs, n)) {
+                ggml_cuda_op_trellis_group(*cuda_ctx, cgraph->nodes + i, n);
+                return n - 1;
+            }
+        }
+    }
+
     if (node->op == GGML_OP_MUL_MAT_ID && cuda_ctx->stream_context().concurrent_events.empty() &&
             ggml_cuda_match_shared_expert(cgraph, i, i + 3) &&
             ggml_cuda_should_fuse_mul_mat_vec_q(cgraph->nodes[i + 2]->src[1])) {
@@ -5734,6 +5783,14 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
 
     ggml_cuda_set_device(cuda_ctx->device);
 
+    cuda_ctx->graph_has_trellis_op = false;
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        if (cgraph->nodes[i]->op == GGML_OP_TRELLIS) {
+            cuda_ctx->graph_has_trellis_op = true;
+            break;
+        }
+    }
+
     bool use_cuda_graph             = false;
     bool cuda_graph_update_required = false;
     const void * graph_key = nullptr;
@@ -6631,11 +6688,24 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 default:
                     return false;
             }
+        case GGML_OP_TRELLIS:
+            // trellis fork: libtrellis's GEMV / GEMM need sm_80+ (the loader probes this op for a coded weight)
+            // Lamplight 0139: and the own kernels (trellis-own.cu) on every other card and shape
+            if (op->src[7] != nullptr) {
+                return ggml_cuda_trellis_id_card(ggml_cuda_info().devices[dev_ctx->device].cc, op) ||
+                    ggml_cuda_trellis_id_supported(ggml_cuda_info().devices[dev_ctx->device].cc, op); // Lamplight 0139: coded experts
+            }
+            return ggml_cuda_trellis_use_lib(ggml_cuda_info().devices[dev_ctx->device].cc, op) || ggml_cuda_trellis_own_supported(op);
+        case GGML_OP_TRELLIS_GET_ROWS:
+            return false; // trellis fork: the coded embedding stays in host memory (CPU op)
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
             {
                 struct ggml_tensor * a = op->src[0];
                 struct ggml_tensor * b = op->src[1];
+                if (ggml_is_trellis_type(a->type)) {
+                    return false; // trellis fork: a coded weight is only ever read by GGML_OP_TRELLIS
+                }
                 if (a->nb[0] != ggml_element_size(a) || b->nb[0] != ggml_element_size(b)) {
                     return false; // TODO this could in principle be implemented though currently there is no use case.
                 }

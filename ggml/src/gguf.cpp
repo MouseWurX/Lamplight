@@ -229,6 +229,9 @@ struct gguf_context {
     void * data = nullptr;
 };
 
+// Lamplight 0139: the id of TRL1 in NariQ files (TRL1..6 are 44..49 there)
+#define GGUF_TRELLIS_FILE_TYPE0 44
+
 struct gguf_reader {
     gguf_reader(
             gguf_reader_callback_t callback,
@@ -618,6 +621,10 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
         }
     }
 
+    // Lamplight 0139: a NariQ file (trellis.version) stores its trellis types as 44..49, ids this build gives to Q3_0
+    // and Q2_KV (cache-only types, never in a brain file), so they are read as GGML_TYPE_TRL1..6 (see ggml.h)
+    const bool trellis_file = gguf_find_key(ctx, "trellis.version") >= 0;
+
     // read the tensor info
     std::unordered_set<std::string> seen_tensor_names;
 
@@ -710,6 +717,12 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
             ok = ok && gr.read(type);
             if (!ok) {
                 break;
+            }
+
+            if (trellis_file && type >= GGUF_TRELLIS_FILE_TYPE0 && type < GGUF_TRELLIS_FILE_TYPE0 + 6) {
+                type = GGML_TYPE_TRL1 + (type - GGUF_TRELLIS_FILE_TYPE0);
+            } else if (!trellis_file && type >= GGML_TYPE_TRL1 && type <= GGML_TYPE_TRL6) {
+                type = GGML_TYPE_COUNT; // not a number any file uses for these: refused below
             }
 
             // check that tensor type is within defined range
@@ -1537,7 +1550,12 @@ struct gguf_writer_base {
         for (uint32_t j = 0; j < n_dims; ++j) {
             write(info.t.ne[j]);
         }
-        write(info.t.type);
+        // Lamplight 0139: trellis types go out under NariQ's numbers (44..49), so the file stays a NariQ file
+        if (ggml_is_trellis_type(info.t.type)) {
+            write(int32_t(GGUF_TRELLIS_FILE_TYPE0 + (info.t.type - GGML_TYPE_TRL1)));
+        } else {
+            write(info.t.type);
+        }
         write(info.offset);
     }
 

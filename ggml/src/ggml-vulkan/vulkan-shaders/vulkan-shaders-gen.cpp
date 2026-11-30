@@ -1147,6 +1147,23 @@ void process_shaders() {
     string_to_spv("fwht_shmem_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SHMEM", "1"}});
     string_to_spv("fwht_f16", "fwht.comp", {{"A_TYPE", "float16_t"}});
     string_to_spv("fwht_shmem_f16", "fwht.comp", {{"A_TYPE", "float16_t"}, {"FWHT_SHMEM", "1"}});
+    // Lamplight 0139 (NariQ trellis): widths, columns and run lengths are specialization constants
+    string_to_spv("trellis_mv", "trellis_mv.comp", {});
+    string_to_spv("trellis_mv2", "trellis_mv2.comp", {});
+    string_to_spv("trellis_mv3", "trellis_mv3.comp", {});
+    string_to_spv("trellis_mv_id", "trellis_mv_id.comp", {});
+    string_to_spv("trellis_dequant", "trellis_dequant.comp", {});
+    string_to_spv("trellis_runs", "trellis_runs.comp", {});
+    string_to_spv("trellis_cross", "trellis_cross.comp", {});
+    string_to_spv("trellis_io", "trellis_io.comp", {});
+    string_to_spv("trellis_scale", "trellis_scale.comp", {});
+    string_to_spv("trellis_scale_f16", "trellis_scale_f16.comp", {});
+    string_to_spv("trellis_q8", "trellis_q8.comp", {});
+    string_to_spv("trellis_sort", "trellis_sort.comp", {});
+    string_to_spv("trellis_mvq", "trellis_mvq.comp", {});
+#if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
+    string_to_spv("trellis_mvq_idot", "trellis_mvq.comp", {{"TRELLIS_IDOT", "1"}});
+#endif
     string_to_spv("count_equal_i32", "count_equal.comp", merge_maps(base_dict, {{"A_TYPE", "int"}, {"B_TYPE", "int"}, {"D_TYPE", "int"}}));
     string_to_spv("dsv4_hc_comb_f32", "dsv4_hc_comb.comp", {});
     string_to_spv("dsv4_hc_pre_f32",  "dsv4_hc_pre.comp",  {});

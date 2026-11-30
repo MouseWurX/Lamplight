@@ -7037,6 +7037,14 @@ class GGMLQuantizationType(IntEnum):
     F8_E4M3 = 43
     PTQ1_0  = 143
 
+    # trellis-coded weights at 1-6 bits (see nariq/FORMAT.md)
+    TRL1 = 44
+    TRL2 = 45
+    TRL3 = 46
+    TRL4 = 47
+    TRL5 = 48
+    TRL6 = 49
+
 
 class ExpertGatingFuncType(IntEnum):
     SOFTMAX       = 1
@@ -7273,6 +7281,13 @@ GGML_QUANT_SIZES: dict[GGMLQuantizationType, tuple[int, int]] = {
     GGMLQuantizationType.Q2_0:    (64, 2 + 16),
     GGMLQuantizationType.F8_E4M3: (1, 1),
     GGMLQuantizationType.PTQ1_0:  (128, 2 + 24 + 2),
+
+    GGMLQuantizationType.TRL1: (16, 2),
+    GGMLQuantizationType.TRL2: (16, 4),
+    GGMLQuantizationType.TRL3: (16, 6),
+    GGMLQuantizationType.TRL4: (16, 8),
+    GGMLQuantizationType.TRL5: (16, 10),
+    GGMLQuantizationType.TRL6: (16, 12),
 }
 
 

@@ -1,0 +1,138 @@
+#version 450
+
+// Lamplight 0139: y = W^ x for short batches, the second form: as trellis_mv.comp (one workgroup per 16-row tile row,
+// NT columns, four 32-lane groups, each lane decoding 8 weights per tile), but the workgroup stages each chunk of
+// 8 tiles' code words, their s16 and the chunk's 128 inputs of every column in shared memory with coalesced loads
+// (double-buffered, one barrier a chunk), instead of every lane loading its 4 words and 4 inputs a tile from memory.
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(constant_id = 0) const uint BITS = 3;
+layout(constant_id = 1) const uint NT = 1;
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter {
+    uint K;
+    uint N;
+    uint T;
+    uint q_offset;  // words
+    uint s_offset;  // halves
+    uint a_offset;  // floats
+    uint b_offset;  // floats
+} p;
+
+layout(binding = 0, std430) readonly buffer Q { uint data_q[]; };
+layout(binding = 1, std430) readonly buffer S { float16_t data_s[]; };
+layout(binding = 2, std430) readonly buffer A { float data_a[]; };
+layout(binding = 3, std430) writeonly buffer B { float data_b[]; };
+
+shared uint sq[2][8 * 8 * 6];
+shared float sx[2][NT * 128];
+shared float ss[2][8];
+shared float red[NT * 256];
+
+float trellis_value(uint state) {
+    const uint h = state * 0x83DCD12Du;
+    return float(int((((h >> 2) & 0x3f3f3f3fu) * 0x01010101u) >> 24) - 126);
+}
+
+uint trellis_state(uint hi, uint lo, uint o) {
+    return ((hi << o) | ((lo >> 1u) >> (31u - o))) >> 16u;
+}
+
+// the value as a float without an int-to-float convert (a quarter-rate instruction on NVIDIA): the field sum
+// 0..252 placed in the mantissa of 2^23, then 2^23 + 126 taken off; exact, the same value as trellis_value
+float trellis_value_fast(uint state) {
+    const uint h = state * 0x83DCD12Du;
+    return uintBitsToFloat(((((h >> 2) & 0x3f3f3f3fu) * 0x01010101u) >> 24) | 0x4B000000u) - 8388734.0;
+}
+
+void main() {
+    const uint J = gl_WorkGroupID.x;
+    const uint t0 = gl_WorkGroupID.y * NT;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint lane = tid & 31u, g = tid >> 5;
+    const uint c2 = 2u * (lane & 3u);
+    const uint kt = p.K / 16u;
+    const uint NW = 8u * BITS, TOTAL = 256u * BITS;
+    const uint nch = (kt + 7u) / 8u;
+    const uint start = ((8u * lane + 1u) * BITS + TOTAL - 16u) % TOTAL;
+    const uint w0 = start >> 5, o = start & 31u;
+
+    float acc0[NT], acc1[NT];
+    [[unroll]] for (uint t = 0; t < NT; ++t) {
+        acc0[t] = 0.0;
+        acc1[t] = 0.0;
+    }
+
+    // stage chunk c (tiles 8 c .. 8 c + 7 of this tile row) into buffer b
+    #define STAGE(c, b) {                                                                                          \
+        const uint tiles = min(8u, kt - 8u * (c));                                                                 \
+        const uint qbase = p.q_offset + (J * kt + 8u * (c)) * NW;                                                  \
+        for (uint i = tid; i < tiles * NW; i += 128u) {                                                            \
+            sq[b][i] = data_q[qbase + i];                                                                          \
+        }                                                                                                          \
+        for (uint i = tid; i < NT * 128u; i += 128u) {                                                             \
+            const uint t = i / 128u, k = 128u * (c) + i % 128u;                                                    \
+            sx[b][i] = (t0 + t < p.T && k < p.K) ? data_a[p.a_offset + (t0 + t) * p.K + k] : 0.0;                  \
+        }                                                                                                          \
+        if (tid < tiles) {                                                                                         \
+            ss[b][tid] = float(data_s[p.s_offset + 8u * (c) + tid]);                                               \
+        }                                                                                                          \
+    }
+
+    STAGE(0u, 0u)
+    barrier();
+    for (uint c = 0; c < nch; ++c) {
+        const uint b = c & 1u;
+        if (c + 1u < nch) {
+            STAGE(c + 1u, b ^ 1u)
+        }
+        [[unroll]] for (uint h = 0; h < 2u; ++h) {
+            const uint tt = 2u * g + h;
+            if (8u * c + tt < kt) {
+                const uint tw = tt * NW;
+                uint q[4];
+                [[unroll]] for (uint i = 0; i < 4u; ++i) {
+                    q[i] = sq[b][tw + (w0 + i) % NW];
+                }
+                // the stream from bit o aligned once, so each window's word and shift are constants (run 13: 1.4-2x
+                // faster one token in trellis_mv3)
+                const uint a0 = (q[0] << o) | ((q[1] >> 1u) >> (31u - o));
+                const uint a1 = (q[1] << o) | ((q[2] >> 1u) >> (31u - o));
+                const uint a2 = (q[2] << o) | ((q[3] >> 1u) >> (31u - o));
+                float v[8];
+                [[unroll]] for (uint j = 0; j < 8u; ++j) {
+                    const uint bo = j * BITS;
+                    v[j] = trellis_value_fast(bo < 32u ? trellis_state(a0, a1, bo) : trellis_state(a1, a2, bo - 32u));
+                }
+                const float s = ss[b][tt];
+                [[unroll]] for (uint t = 0; t < NT; ++t) {
+                    const uint xb = t * 128u + tt * 16u + c2;
+                    const float x0 = sx[b][xb], x1 = sx[b][xb + 1u], x8 = sx[b][xb + 8u], x9 = sx[b][xb + 9u];
+                    acc0[t] += s * (v[0] * x0 + v[1] * x1 + v[2] * x8 + v[3] * x9);
+                    acc1[t] += s * (v[4] * x0 + v[5] * x1 + v[6] * x8 + v[7] * x9);
+                }
+            }
+        }
+        barrier();
+    }
+    const uint r0 = lane >> 2, part = g * 4u + (lane & 3u);
+    [[unroll]] for (uint t = 0; t < NT; ++t) {
+        red[t * 256u + r0 * 16u + part] = acc0[t];
+        red[t * 256u + (r0 + 8u) * 16u + part] = acc1[t];
+    }
+    barrier();
+    for (uint e = tid; e < NT * 16u; e += 128u) {
+        const uint t = e / 16u, row = e % 16u;
+        float sum = 0.0;
+        [[unroll]] for (uint k = 0; k < 16u; ++k) {
+            sum += red[t * 256u + row * 16u + k];
+        }
+        if (t0 + t < p.T) {
+            data_b[p.b_offset + (t0 + t) * p.N + 16u * J + row] = sum;
+        }
+    }
+}

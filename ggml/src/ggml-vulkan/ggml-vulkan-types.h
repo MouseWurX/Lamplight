@@ -1001,6 +1001,22 @@ struct vk_device_struct {
     vk_pipeline pipeline_fwht_f32[num_fwht_pipelines];
     vk_pipeline pipeline_fwht_f16[num_fwht_pipelines];
     uint32_t    fwht_rows_per_wg[num_fwht_pipelines] = {};
+    // Lamplight 0139 (NariQ trellis): products by width (TRL1..6) and columns (1, 2, 4, 8), decode to f16 by width,
+    // side runs by log2 of the run length (1 .. 8192), Paley cross and the elementwise ends
+    vk_pipeline pipeline_trellis_mv[6][4];
+    vk_pipeline pipeline_trellis_mv_id[6]; // Lamplight 0139: coded experts
+    // Lamplight 0139: the integer-dot GEMV (dense and experts, 1/2/4/8 rows a workgroup), its int8 input, the expert sort
+    vk_pipeline pipeline_trellis_mvq[6][4][2];
+    vk_pipeline pipeline_trellis_q8;
+    vk_pipeline pipeline_trellis_mv2[6][4]; // Lamplight 0139: the staged GEMV (LAMPLIGHT_TRELLIS_VK_MV=2)
+    vk_pipeline pipeline_trellis_mv3[6][4]; // Lamplight 0139: the prefetching GEMV (LAMPLIGHT_TRELLIS_VK_MV=3)
+    vk_pipeline pipeline_trellis_sort;
+    vk_pipeline pipeline_trellis_dequant[6];
+    vk_pipeline pipeline_trellis_runs[14];
+    vk_pipeline pipeline_trellis_cross;
+    vk_pipeline pipeline_trellis_io;
+    vk_pipeline pipeline_trellis_scale;
+    vk_pipeline pipeline_trellis_scale_f16;
     vk_pipeline pipeline_cumsum_f32;
     vk_pipeline pipeline_cumsum_small_f32;
     vk_pipeline pipeline_cumsum_multipass1_f32;
