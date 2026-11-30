@@ -25,6 +25,7 @@
 #include <functional>
 #include <iomanip>
 #include <map>
+#include <mutex>
 
 #include <optional>
 #include <sstream>
@@ -1253,6 +1254,64 @@ static void map_developer_role_to_system(json & messages) {
 }
 
 
+// Lamplight 0173 fold-system (LLAMA_FOLD_SYSTEM=1 or auto, off by default): a system or developer message
+// after the first refused by templates such as Qwen's ("System message must be at the beginning"; Codex
+// sends two developer messages on every /v1/responses request). System messages before the first other
+// message are joined into one; later ones become a user note, as Bob's own foldSystem does.
+static std::string fold_system_text(const json & content) {
+    if (content.is_string()) {
+        return content.get<std::string>();
+    }
+    std::string out;
+    if (content.is_array()) {
+        for (const auto & part : content) {
+            if (part.is_object() && part.contains("text") && part.at("text").is_string()) {
+                out += (out.empty() ? "" : "\n") + part.at("text").get<std::string>();
+            }
+        }
+    }
+    return out;
+}
+
+static bool fold_system_messages(json & messages) {
+    if (!messages.is_array()) {
+        return false;
+    }
+    json out = json::array();
+    bool seen_other = false;
+    bool changed    = false;
+    for (const auto & m : messages) {
+        const bool is_sys = m.is_object() && m.value("role", "") == "system";
+        if (is_sys && !seen_other) {
+            if (!out.empty()) {
+                const std::string a = fold_system_text(out[0].at("content"));
+                const std::string b = fold_system_text(m.value("content", json()));
+                out[0]["content"] = a.empty() ? b : (b.empty() ? a : a + "\n\n" + b);
+                changed = true;
+            } else {
+                out.push_back(m);
+            }
+            continue;
+        }
+        seen_other = true;
+        if (is_sys) {
+            const std::string note = "[System note] " + fold_system_text(m.value("content", json()));
+            changed = true;
+            if (!out.empty() && out.back().value("role", "") == "user" && out.back().contains("content") && out.back().at("content").is_string()) {
+                out.back()["content"] = out.back().at("content").get<std::string>() + "\n\n" + note;
+            } else {
+                out.push_back(json { {"role", "user"}, {"content", note} });
+            }
+            continue;
+        }
+        out.push_back(m);
+    }
+    if (changed) {
+        messages = std::move(out);
+    }
+    return changed;
+}
+
 // if first message is system and template does not support it, merge it with next message
 static void system_message_not_supported(json & messages) {
     if (!messages.empty() && messages.front().at("role") == "system") {
@@ -1602,6 +1661,43 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
     if (src.find("<|channel|>") == std::string::npos) {
         // map developer to system for all models except for GPT-OSS
         workaround::map_developer_role_to_system(params.messages);
+    }
+
+    {
+        // Lamplight 0173 fold-system: 1 = always, auto = only when this template refuses a later system message
+        const char *      fold_env  = std::getenv("LLAMA_FOLD_SYSTEM");
+        const std::string fold_mode = fold_env ? fold_env : "";
+        if (!fold_mode.empty() && fold_mode != "0" && tmpl.original_caps().supports_system_role) {
+            bool fold = fold_mode != "auto";
+            if (!fold) {
+                static std::mutex mtx;
+                static std::map<std::string, bool> refuses; // per template source
+                std::lock_guard<std::mutex> lock(mtx);
+                auto it = refuses.find(tmpl.source());
+                if (it == refuses.end()) {
+                    bool refused = false;
+                    try {
+                        autoparser::generation_params probe;
+                        probe.add_generation_prompt = true;
+                        const json msgs = json::array({
+                            json { {"role", "system"}, {"content", "a"} },
+                            json { {"role", "user"},   {"content", "b"} },
+                            json { {"role", "system"}, {"content", "c"} },
+                            json { {"role", "user"},   {"content", "d"} },
+                        });
+                        common_chat_template_direct_apply_impl(tmpl, probe, msgs, std::nullopt, std::nullopt);
+                    } catch (const std::exception &) {
+                        refused = true;
+                    }
+                    it = refuses.emplace(tmpl.source(), refused).first;
+                    LOG_INF("%s: fold-system auto: this template %s a later system message\n", __func__, refused ? "refuses" : "takes");
+                }
+                fold = it->second;
+            }
+            if (fold && workaround::fold_system_messages(params.messages)) {
+                LOG_DBG("%s: fold-system: system messages folded\n", __func__);
+            }
+        }
     }
 
     if (!tmpl.original_caps().supports_system_role) {
