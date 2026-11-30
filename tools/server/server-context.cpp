@@ -3157,6 +3157,7 @@ private:
         res->res_type          = slot.task->params.res_type;
         res->oaicompat_model   = slot.task->params.oaicompat_model;
         res->oaicompat_cmpl_id = slot.task->params.oaicompat_cmpl_id;
+        res->oaicompat_resp_tools = slot.task->params.oaicompat_resp_tools;
 
         // populate res.probs_output
         if (slot.task->params.sampling.n_probs > 0) {
@@ -3226,6 +3227,7 @@ private:
         res->res_type          = slot.task->params.res_type;
         res->oaicompat_model   = slot.task->params.oaicompat_model;
         res->oaicompat_cmpl_id = slot.task->params.oaicompat_cmpl_id;
+        res->oaicompat_resp_tools = slot.task->params.oaicompat_resp_tools;
 
         // populate res.probs_output
         if (slot.task->params.sampling.n_probs > 0) {
@@ -7149,6 +7151,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             task.params.res_type          = res_type;
             task.params.oaicompat_cmpl_id = completion_id;
             task.params.oaicompat_model   = meta->model_name;
+            if (res_type == TASK_RESPONSE_TYPE_OAI_RESP && data.contains(SERVER_RESP_TOOL_MAP_KEY)) {
+                task.params.oaicompat_resp_tools = data.at(SERVER_RESP_TOOL_MAP_KEY); // Lamplight 0172
+            }
 
             // prepare child tasks
             if (task.params.n_cmpl > 1) {
