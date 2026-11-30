@@ -121,6 +121,7 @@ struct task_params {
     task_response_type res_type = TASK_RESPONSE_TYPE_NONE;
     std::string        oaicompat_model;
     std::string        oaicompat_cmpl_id;
+    json               oaicompat_resp_tools; // Lamplight 0172: Responses name map, null unless LLAMA_RESPONSES_ALL_TOOLS=1 renamed a tool
 
     // realtime control (SERVER_TASK_TYPE_CONTROL)
     server_control_action control_action = SERVER_CONTROL_ACTION_NONE;
@@ -163,6 +164,7 @@ struct task_result_state {
     const std::string oai_resp_reasoning_id;
     const std::string oai_resp_message_id;
     std::string oai_resp_fc_id; // function call ID for current args delta
+    std::string oai_resp_fc_name; // Lamplight 0172: its tool name
 
     task_result_state(common_chat_session session = {});
 
@@ -460,6 +462,7 @@ struct server_task_result_cmpl_final : server_task_result {
     task_response_type res_type = TASK_RESPONSE_TYPE_NONE;
     std::string        oaicompat_model;
     std::string        oaicompat_cmpl_id;
+    json               oaicompat_resp_tools; // Lamplight 0172
     common_chat_msg    oaicompat_msg; // to be populated by update()
 
     std::vector<common_chat_msg_diff> oaicompat_msg_diffs; // to be populated by update()
@@ -529,6 +532,7 @@ struct server_task_result_cmpl_partial : server_task_result {
     task_response_type res_type = TASK_RESPONSE_TYPE_NONE;
     std::string        oaicompat_model;
     std::string        oaicompat_cmpl_id;
+    json               oaicompat_resp_tools; // Lamplight 0172
     std::vector<common_chat_msg_diff> oaicompat_msg_diffs; // to be populated by update()
     bool is_updated = false;
 
@@ -542,7 +546,7 @@ struct server_task_result_cmpl_partial : server_task_result {
     std::string oai_resp_reasoning_id;
     std::string oai_resp_message_id;
     std::string oai_resp_fc_id;
-
+    std::string oai_resp_fc_name; // Lamplight 0172
     // for Anthropic API: track if any reasoning content has been generated
     bool anthropic_has_reasoning = false;
 

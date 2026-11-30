@@ -588,14 +588,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
     }
 
     for (const common_chat_tool_call & tool_call : oaicompat_msg.tool_calls) {
-        output.push_back(json {
-            {"id",        "fc_" + tool_call.id},
-            {"type",      "function_call"},
-            {"status",    "completed"},
-            {"arguments", tool_call.arguments},
-            {"call_id",   "call_" + tool_call.id},
-            {"name",      tool_call.name},
-        });
+        output.push_back(server_chat_resp_tool_call_item(oaicompat_resp_tools, tool_call.id, tool_call.name, tool_call.arguments, true));
     }
 
     std::time_t t = std::time(0);
@@ -698,14 +691,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
 
     for (const common_chat_tool_call & tool_call : oaicompat_msg.tool_calls) {
         const size_t item_output_index = output_index++;
-        const json output_item = {
-            {"id",        "fc_" + tool_call.id},
-            {"type",      "function_call"},
-            {"status",    "completed"},
-            {"arguments", tool_call.arguments},
-            {"call_id",   "call_" + tool_call.id},
-            {"name",      tool_call.name}
-        };
+        const json output_item = server_chat_resp_tool_call_item(oaicompat_resp_tools, tool_call.id, tool_call.name, tool_call.arguments, true);
         server_sent_events.push_back(json {
             {"event", "response.output_item.done"},
             {"data", json {
@@ -1034,6 +1020,7 @@ void server_task_result_cmpl_partial::update(task_result_state & state) {
     oai_resp_reasoning_id  = state.oai_resp_reasoning_id;
     oai_resp_message_id    = state.oai_resp_message_id;
     oai_resp_fc_id         = state.oai_resp_fc_id;
+    oai_resp_fc_name       = state.oai_resp_fc_name;
 
     // track if the accumulated message has any reasoning content
     anthropic_has_reasoning = !state.chat_msg.reasoning_content.empty();
@@ -1052,6 +1039,7 @@ void server_task_result_cmpl_partial::update(task_result_state & state) {
         }
         if (!diff.tool_call_delta.name.empty()) {
             state.oai_resp_fc_id = diff.tool_call_delta.id;
+            state.oai_resp_fc_name = diff.tool_call_delta.name;
         }
     }
 }
@@ -1323,20 +1311,15 @@ json server_task_result_cmpl_partial::to_json_oaicompat_resp() {
                 {"data", json {
                     {"type",  "response.output_item.added"},
                     {"output_index", (anthropic_has_reasoning ? 1 : 0) + (text_block_started ? 1 : 0) + diff.tool_call_index},
-                    {"item", json {
-                        {"id",        "fc_" + diff.tool_call_delta.id},
-                        {"arguments", ""},
-                        {"call_id",   "call_" + diff.tool_call_delta.id},
-                        {"name",      diff.tool_call_delta.name},
-                        {"type",      "function_call"},
-                        {"status",    "in_progress"},
-                    }},
+                    {"item", server_chat_resp_tool_call_item(oaicompat_resp_tools, diff.tool_call_delta.id, diff.tool_call_delta.name, "", false)},
                 }},
             });
             oai_resp_fc_id = diff.tool_call_delta.id;
+            oai_resp_fc_name = diff.tool_call_delta.name;
         }
 
-        if (!diff.tool_call_delta.arguments.empty()) {
+        if (!diff.tool_call_delta.arguments.empty() &&
+            server_chat_resp_tool_streams_arguments(oaicompat_resp_tools, oai_resp_fc_name)) {
             events.push_back(json {
                 {"event", "response.function_call_arguments.delta"},
                 {"data", json {
