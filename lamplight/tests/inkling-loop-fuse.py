@@ -6,7 +6,7 @@
 #   - on the processor (mapped and read in, a step of 8, 4 threads), on the stand-in card (a step of 8, the MoE cache) and
 #     half on the card: same words, same top-5 odds at every word, fewer graph nodes, and the log says how much it fused
 #   - the plain inkling2 (no loop: only the shared block norms apply) the same way
-#   python3 engine/tests/inkling-loop-fuse.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/inkling-loop-fuse.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: inkling-loop-fuse.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='loop-fuse-')

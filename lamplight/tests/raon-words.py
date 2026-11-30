@@ -7,7 +7,7 @@
 #   - the mini's experts go through Lamplight's expert cache with the same words as without it
 #   - a Raon brain refuses a context shift (its recurrent half can't forget tokens), and an ordinary hybrid brain
 #     (LFM2) still allows it, so other brains are unchanged
-#   python3 engine/tests/raon-words.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/raon-words.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 # Words against Krafton's own engine were checked by hand on Nov 23 2026 (cloud, CPU): the same tiny brains gave the same
 # perplexity to 4 decimals on both (mini 129.3247, nano 130.8344).
 import glob, json, os, subprocess, sys, tempfile, time, urllib.request

@@ -5,7 +5,7 @@
 # stand-in card (the processor too) gives the same numbers, so the words must match there too (on a real card the
 # processor's misses can differ in the last bits, as with the share itself). The ten-layer brain of
 # moe-lookahead-deep.py, a cache far smaller than its experts, on a stand-in card (ggml-rpc-server, GGML_RPC=ON).
-#   python3 engine/tests/moe-cache-lfru.py <llama.cpp checkout, built> [work folder] [bin folder of the build before 0107]
+#   python3 lamplight/tests/moe-cache-lfru.py <llama.cpp checkout, built> [work folder] [bin folder of the build before 0107]
 import os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-cache-lfru.py <llama.cpp checkout, built> [work folder] [old bin]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='lfru-')

@@ -5,7 +5,7 @@
 # brain on a stand-in card on this machine (ggml-rpc-server; build the checkout with GGML_RPC=ON), where the card and
 # the processor compute alike, so the words must match the split turned off. On a real card the merged attention can
 # differ from one pass in the last bits, so expect close odds there rather than the same words every time.
-#   python3 engine/tests/kv-split.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/kv-split.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 # It needs llama-completion, llama-server, test-llama-archs and ggml-rpc-server built in <checkout>/build/bin, numpy and gguf-py.
 import os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: kv-split.py <llama.cpp checkout, built> [work folder]')

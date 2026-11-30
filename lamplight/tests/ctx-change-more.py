@@ -4,7 +4,7 @@
 # is made (engine_keys, for example LLAMA_KV_SPLIT), with the brain kept loaded. Each change must give the words of a
 # server started with that setting. A tiny brain runs on a stand-in card on this machine (ggml-rpc-server; build the
 # checkout with GGML_RPC=ON), so the chat memory split has a card to use.
-#   python3 engine/tests/ctx-change-more.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/ctx-change-more.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: ctx-change-more.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='ctxmore-')

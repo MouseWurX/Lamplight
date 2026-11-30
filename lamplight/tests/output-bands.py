@@ -8,7 +8,7 @@
 #   - unband gives back a file that matches the candidate exactly;
 #   - wrong files are refused with a clear message (rows missing, a band of the wrong width).
 # Drift numbers on a random brain are mechanics only: real numbers come from a rental.
-#   python3 engine/tests/output-bands.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/output-bands.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 # It needs llama-quantize, llama-perplexity, llama-completion, llama-tokenize and ggml-rpc-server in <checkout>/build/bin.
 import json, os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: output-bands.py <llama.cpp checkout, built> [work folder]')

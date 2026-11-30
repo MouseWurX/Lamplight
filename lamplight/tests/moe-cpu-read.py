@@ -4,7 +4,7 @@
 # stand-in card runs on this machine (ggml-rpc-server; build the checkout with GGML_RPC=ON). On the stand-in the card
 # and the processor compute alike, so the words must be identical; on a real card the processor's experts can differ
 # in the last bits, as with --moe-cache-cpu-share itself.
-#   python3 engine/tests/moe-cpu-read.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-cpu-read.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-cpu-read.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='cpuread-')

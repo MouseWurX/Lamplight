@@ -5,7 +5,7 @@
 # the processor compute alike, so the words must match between the two. Quality on a real brain is measured on the PC
 # (perplexity within 3% of q4_0); the random tiny brain only shows that q3_0 drifts more than q4_0, which drifts more
 # than q8_0, never by how much a real brain would.
-#   python3 engine/tests/kv-q3.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/kv-q3.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 # It needs llama-completion, llama-perplexity, test-quantize-fns and ggml-rpc-server in <checkout>/build/bin.
 import os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: kv-q3.py <llama.cpp checkout, built> [work folder]')

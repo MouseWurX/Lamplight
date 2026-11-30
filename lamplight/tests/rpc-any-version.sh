@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Patch 0014: card sharing between two Lamplight builds (engine/ENGINE-MAP.md, 0014-rpc-any-version).
-# Usage: bash engine/tests/rpc-any-version.sh OLD_BIN NEW_BIN BRAIN.gguf
+# Usage: bash lamplight/tests/rpc-any-version.sh OLD_BIN NEW_BIN BRAIN.gguf
 #   OLD_BIN, NEW_BIN  build/bin folders of two Lamplight builds (each with ggml-rpc-server and llama-completion)
 #   BRAIN.gguf        any small brain; every layer runs on the lent card
 # Runs the brain greedily on its own, then with every layer on a lent card in all four pairings, and checks that every

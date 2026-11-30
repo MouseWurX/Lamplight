@@ -8,7 +8,7 @@
 #   - the same with the MoE cache off, next to the pinned ring (0057) and next to borrowed reading (0048)
 #   - a 1 MiB landing zone fills (the rest go up as before) with the same words
 #   - next to 0019's prefetch it says NOT USED and answers as that run
-#   python3 engine/tests/moe-stream-ahead.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-stream-ahead.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-stream-ahead.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='ahead-')

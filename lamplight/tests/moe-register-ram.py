@@ -10,7 +10,7 @@
 #   - a small budget registers only part (the rest through the ring), with the same words
 #   - the budget is at most half of free RAM, and keeps 4096 MiB free
 #   - too little free RAM, the drive tier and --load-mode none each say NOT USED and answer as a plain run
-#   python3 engine/tests/moe-register-ram.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-register-ram.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-register-ram.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='register-')

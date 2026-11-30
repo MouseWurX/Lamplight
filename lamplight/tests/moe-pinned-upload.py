@@ -7,7 +7,7 @@
 #   - with it, long reads go through the ring (pieces counted, the slots waited for, the copy threads used)
 #   - the words are the same as a plain run, with and without the MoE cache, and with a 1 MiB ring (many pieces)
 #   - it works next to borrowed reading (0048) with that run's words
-#   python3 engine/tests/moe-pinned-upload.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-pinned-upload.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-pinned-upload.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='pinned-')

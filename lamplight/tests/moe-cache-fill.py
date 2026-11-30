@@ -4,7 +4,7 @@
 # machine's free memory, so a spare of 0 grows the cache and a spare bigger than any machine keeps the size asked for.
 # It checks that the cache grows, the words stay a plain run's, and a huge spare keeps the size. 0072: the first
 # reserve measures the working memory and, on a card with no room left for it, shrinks the cache by that much.
-#   python3 engine/tests/moe-cache-fill.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-cache-fill.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-cache-fill.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='fill-')
