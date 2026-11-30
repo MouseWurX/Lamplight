@@ -5358,7 +5358,12 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
 
     // Later loop passes can select different experts from the same device copy.
     // TODO: copy only the experts needed by each pass (see #32807 and #32809).
-    if (lctx->model.arch == LLM_ARCH_INKLING2_LOOP) {
+    // Lamplight 0151: with GGML_SCHED_WEIGHT_COPY_PER_SPLIT each pass has its own copy, so it takes only its own picks
+    static const bool copy_per_split = [] {
+        const char * v = getenv("GGML_SCHED_WEIGHT_COPY_PER_SPLIT");
+        return v && atoi(v) > 0;
+    }();
+    if (lctx->model.arch == LLM_ARCH_INKLING2_LOOP && !copy_per_split) {
         return false;
     }
 
