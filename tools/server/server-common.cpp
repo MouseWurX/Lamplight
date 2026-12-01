@@ -172,6 +172,10 @@ json server_slot_stats::to_json() const {
         }
     }
 
+    if (!live_guard.is_null()) {
+        base["live_guard"] = live_guard; // Lamplight 0175
+    }
+
     return base;
 }
 

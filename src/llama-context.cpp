@@ -3384,6 +3384,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
     }
 
+    // Lamplight 0175: the live guard may read this decode at a smaller step (the card is slowed, or near its edge)
+    if (llama_live_guard * g = guard()) {
+        n_ub_use = g->step(n_ub_use, balloc->get_n_tokens());
+    }
+
     while (true) {
         mctx = memory->init_batch(*balloc, n_ub_use, embd_all);
         if (!mctx) {
@@ -6898,6 +6903,45 @@ uint32_t llama_n_batch(const llama_context * ctx) {
 
 uint32_t llama_n_ubatch(const llama_context * ctx) {
     return ctx->n_ubatch();
+}
+
+// Lamplight 0175: the live guard
+llama_live_guard * llama_context::guard() {
+    if (!llama_live_guard::enabled()) {
+        return nullptr;
+    }
+    if (!live_guard) {
+        std::vector<ggml_backend_dev_t> gpus;
+        for (ggml_backend_t b : backend_ptrs) {
+            ggml_backend_dev_t dev = ggml_backend_get_device(b);
+            if (dev != nullptr && (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU)) {
+                gpus.push_back(dev);
+            }
+        }
+        live_guard = std::make_unique<llama_live_guard>(std::move(gpus), cparams.n_ubatch);
+    }
+    return live_guard.get();
+}
+
+void llama_live_guard_get(const llama_context * ctx, llama_live_guard_state * out) {
+    memset(out, 0, sizeof(*out));
+    out->min_free_mib = -1;
+    out->spill_mib    = -1;
+    if (const llama_live_guard * g = ctx->guard_if_made()) {
+        g->state(out);
+    } else if (llama_live_guard::enabled()) {
+        out->on = true;
+    }
+}
+
+int64_t llama_live_guard_free_mib(llama_context * ctx) {
+    llama_live_guard * g = ctx->guard();
+    return g ? g->free_mib() : -1;
+}
+
+uint32_t llama_live_guard_margin_mib(const llama_context * ctx) {
+    const llama_live_guard * g = ctx->guard_if_made();
+    return g ? g->margin_mib() : (uint32_t) 512;
 }
 
 uint32_t llama_n_seq_max(const llama_context * ctx) {

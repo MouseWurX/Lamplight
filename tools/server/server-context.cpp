@@ -49,6 +49,39 @@
 
 constexpr int HTTP_POLLING_SECONDS = 1;
 
+// Lamplight 0175: the live guard's state for a reply's timings, null when LLAMA_LIVE_GUARD is not set
+static json live_guard_json(const llama_context * ctx) {
+    if (ctx == nullptr) {
+        return nullptr;
+    }
+    llama_live_guard_state st;
+    llama_live_guard_get(ctx, &st);
+    if (!st.on) {
+        return nullptr;
+    }
+    json j = {
+        {"hot",        st.hot},
+        {"chat_step",  st.chat_step},
+        {"step_cap",   st.step_cap},
+        {"last_step",  st.last_step},
+        {"n_hot",      st.n_hot},
+        {"n_edge",     st.n_edge},
+    };
+    if (st.heat_read) {
+        j["throttle_mask"] = st.throttle_mask;
+    }
+    if (st.hot) {
+        j["why"] = st.why;
+    }
+    if (st.min_free_mib >= 0) {
+        j["min_free_mib"] = st.min_free_mib;
+    }
+    if (st.spill_mib >= 0) {
+        j["spill_mib"] = st.spill_mib;
+    }
+    return j;
+}
+
 static common_speculative_output_limits server_output_limits(const common_params & params) {
     if (!params.mmproj.path.empty()) {
         const auto mcaps = mtmd_get_cap_from_file(params.mmproj.path.c_str());
@@ -3206,6 +3239,7 @@ private:
             res->tokens      = std::move(slot.generated_tokens);
         }
         res->stats           = slot.stats;
+        res->stats.live_guard = live_guard_json(ctx_tgt); // Lamplight 0175
         res->prompt          = slot.task->tokens.detokenize(ctx_tgt, true);
         res->response_fields = std::move(slot.task->params.response_fields);
         res->expert_trace    = expert_trace_end(slot);
@@ -4261,6 +4295,7 @@ private:
                         live_want = true;
                     }
                     const int32_t n_ctx_old = llama_n_ctx(ctx_tgt);
+                    const uint32_t n_ub_old = llama_n_ubatch(ctx_tgt); // Lamplight 0175
                     const int64_t t0 = ggml_time_us();
                     common_params prev = params_base;
                     // Lamplight 0086: the drafts go first, as in destroy(). An MTP draft still points at the main
@@ -4303,6 +4338,38 @@ private:
                         destroy();
                         if (!load_model(prev)) {
                             GGML_ABORT("failed to load the brain again after a context change");
+                        }
+                    }
+                    // Lamplight 0175 (LLAMA_LIVE_GUARD=1): a bigger step that leaves a card under the guard's margin
+                    // is undone at once, the way Bob's GUPPI stepped back (conductor.js stepBack), so the engine never
+                    // runs a step whose working memory pushes the card into shared memory. Not with card_layers in the
+                    // same request: moving layers is its own choice about the room.
+                    json guard_info = json::object();
+                    if (ok && !live_want && llama_live_guard_free_mib(ctx_tgt) >= 0 && llama_n_ubatch(ctx_tgt) > n_ub_old) {
+                        const int64_t  fr     = llama_live_guard_free_mib(ctx_tgt);
+                        const uint32_t margin = llama_live_guard_margin_mib(ctx_tgt);
+                        const uint32_t asked  = llama_n_ubatch(ctx_tgt);
+                        if (fr < (int64_t) margin) {
+                            SRV_WRN("live guard (0175): !!! step %u leaves %lld MiB free on a card (keeps %u), so it goes back to %u\n",
+                                    asked, (long long) fr, margin, n_ub_old);
+                            context_keys_set(keys_prev); // Lamplight 0017
+                            spec.reset();
+                            spec_init.reset();
+                            ctx_dft   = nullptr;
+                            model_dft = nullptr;
+                            llama_init->keep_model_for_next();
+                            destroy();
+                            if (!load_model(prev)) {
+                                GGML_ABORT("failed to load the brain again after the live guard stepped back");
+                            }
+                            guard_info = json {
+                                {"stepped_back", true},
+                                {"asked_ubatch", asked},
+                                {"free_mib",     fr},
+                                {"margin_mib",   margin},
+                            };
+                        } else {
+                            guard_info = json {{"stepped_back", false}, {"free_mib", fr}, {"margin_mib", margin}};
                         }
                     }
                     SRV_INF("context %d -> %d tokens in %.2f s, brain %s\n", n_ctx_old, (int) llama_n_ctx(ctx_tgt),
@@ -4350,6 +4417,7 @@ private:
                         {"card_layers", card_layers_now()},     // Lamplight 0171
                         {"layers_in_ram", layers_in_ram_now()}, // Lamplight 0171
                         {"card_layers_change", live_info},      // Lamplight 0171
+                        {"live_guard", guard_info},             // Lamplight 0175
                     };
                     queue_results.send(std::move(res));
                 } break;

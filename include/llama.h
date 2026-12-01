@@ -1192,6 +1192,26 @@ extern "C" {
     // together and waited for once. sizes[i] bytes from the start of ts[i] go to dsts[i].
     LLAMA_API void llama_get_tensors(struct llama_context * ctx, struct ggml_tensor * const * ts, void * const * dsts, const size_t * sizes, int32_t n);
 
+    // Lamplight 0175 (LLAMA_LIVE_GUARD=1): the live guard's state. on is false when the key is not set.
+    struct llama_live_guard_state {
+        bool     on;
+        bool     hot;           // the card is slowed for heat or by its power brake: reading at the chat step
+        bool     heat_read;     // a throttle reading was had (NVIDIA cards through NVML, or the test key)
+        uint32_t throttle_mask; // NVML's clocks event reasons, as nvidia-smi shows them
+        uint32_t chat_step;
+        uint32_t step_cap;      // the edge's cap on the step (0 = none)
+        uint32_t last_step;     // the step the last read bigger than the chat step was read at (0 = none yet)
+        int64_t  min_free_mib;  // the last free card memory read before a big step (-1 = unknown)
+        int64_t  spill_mib;     // this program's shared memory use above the start (Windows, -1 = unknown)
+        uint32_t n_hot;         // decodes read at the chat step for heat
+        uint32_t n_edge;        // times the edge lowered the cap
+        char     why[96];
+    };
+    LLAMA_API void    llama_live_guard_get(const struct llama_context * ctx, struct llama_live_guard_state * out);
+    // the lowest free memory over the context's cards (MiB) as the guard reads it, -1 = unknown or the guard is off
+    LLAMA_API int64_t llama_live_guard_free_mib(struct llama_context * ctx);
+    LLAMA_API uint32_t llama_live_guard_margin_mib(const struct llama_context * ctx);
+
     // Wait until all computations are finished
     // This is automatically done when using one of the functions below to obtain the computation results
     // and is not necessary to call it explicitly in most cases

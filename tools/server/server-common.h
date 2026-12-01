@@ -437,6 +437,9 @@ struct server_slot_stats {
     uint64_t mb_kl_inf       = 0;
     double   mb_kl_sum       = 0.0;
 
+    // Lamplight 0175: the live guard's state at the end of the reply (null when LLAMA_LIVE_GUARD is not set)
+    json live_guard;
+
     // these are absolute timestamps (in us)
     // note: must be signed - they are subtracted before the later ones are set
     int64_t t_start       = 0;
