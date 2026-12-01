@@ -11,7 +11,7 @@
 # The brain here is a tiny made-up MoE (random weights, 16 experts, 4 a word). Its drift numbers say nothing about a real
 # brain: they only show the switch works and roughly how the ways rank. The cache needs a card, so a stand-in card runs
 # on this machine (ggml-rpc-server; build the checkout with GGML_RPC=ON). The speed can only be seen on a real card.
-#   python3 engine/tests/moe-standins.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder] [bin folder before 0043]
+#   python3 lamplight/tests/moe-standins.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder] [bin folder before 0043]
 import os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-standins.py <llama.cpp checkout, built> [work folder] [bin folder before 0043]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='standins-')

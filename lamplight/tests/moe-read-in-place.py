@@ -8,7 +8,7 @@
 #   - the same with the RAM cache (drive tier on, every expert through it) and with bigger steps
 #   - the card's working memory for the step is smaller than with it off (no copy of a layer's experts)
 #   - =0 turns it off; next to stream ahead it says NOT USED; a cache with fewer slots than a layer has experts reads as before
-#   python3 engine/tests/moe-read-in-place.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-read-in-place.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-read-in-place.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='inplace-')

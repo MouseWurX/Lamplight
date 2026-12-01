@@ -11,7 +11,7 @@
 # Lamplight 0087: with CTX_FIT=1 there's no -ngl, so the fit places the brain; set LLAMA_ARG_FIT_TARGET to the stand-in
 # card's free MiB minus about 7 (16080 on the cloud's) so the fit leaves most of it on the processor. Each switch must then
 # reuse the kept brain: the fit runs once and no switch loads the weights again.
-#   python3 engine/tests/ctx-change-mtp.py <llama.cpp checkout with the patches, built with GGML_RPC=ON and LLAMA_BUILD_TESTS=ON> [work folder] [build folder, default build]
+#   python3 lamplight/tests/ctx-change-mtp.py <llama.cpp checkout with the patches, built with GGML_RPC=ON and LLAMA_BUILD_TESTS=ON> [work folder] [build folder, default build]
 import json, os, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: ctx-change-mtp.py <llama.cpp checkout, built> [work folder] [build folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='ctxmtp-')

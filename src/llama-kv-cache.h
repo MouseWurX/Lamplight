@@ -6,6 +6,7 @@
 #include "llama-memory.h"
 
 #include <functional>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -307,6 +308,9 @@ private:
         // Lamplight 0039 (LLAMA_KV_TIERS): rings with a sharper copy of the newest words, one per tier
         std::vector<ggml_tensor *> k_tier;
         std::vector<ggml_tensor *> v_tier;
+
+        // Lamplight 0123 (LLAMA_KV_BODY): the sealed blocks, one record per (group of 128 words, KV head)
+        ggml_tensor * body = nullptr;
     };
 
     // Lamplight 0039 (LLAMA_KV_TIERS): Progressive Memory. The cache keeps every word at its own type (-ctk/-ctv);
@@ -328,6 +332,25 @@ private:
     void tiers_forget(llama_pos p0, llama_pos p1); // positions in [p0, p1) leave the tiers (p1 < 0: to the end)
     void tiers_forget_moved(llama_pos p0, llama_pos shift); // Lamplight 0122: words from p0 on moved by shift
 
+    // Lamplight 0123 (LLAMA_KV_BODY): sealed blocks (SJ-KVaRN by JakeATX, after Huawei's KVarN). Words older than the
+    // rings are sealed, 128 at a time, into records of 3 to 4 bits from a ring's copy; attention reads them from there.
+    // The main cache is still written, so every word can always be read back from it (shifts, loads, cuts)
+    struct kv_body_cfg {
+        int      bits_k = 0, bits_v = 0, kind = 0, iters = 16;
+        uint32_t G = 128;        // words per group
+        uint32_t start = 0;      // the first position sealed (the sharp start keeps the ones before it)
+        uint32_t src = 0;        // the ring the seal reads
+        uint32_t n_groups = 0;   // room, in groups
+        uint32_t D = 0, n_head_kv = 0;
+        size_t   rec = 0;        // bytes per record
+        uint32_t sealed = 0;     // groups [0, sealed) hold their words
+        double   seal_ms = 0.0;  // time spent sealing, for the log
+        uint64_t n_sealed = 0;
+    };
+    kv_body_cfg body;
+    mutable std::vector<std::shared_ptr<void>> body_args; // the read op's settings, one per layer and side
+    void body_forget(llama_pos p0); // groups holding positions from p0 on are dropped
+
     mutable bool split_writing = false; // set while the split-aware attention stores K and V
     mutable uint32_t split_told = 0;
 
@@ -346,6 +369,15 @@ public:
     bool split_first(int mode) const { const bool f = !(split_told & (1u << mode)); split_told |= 1u << mode; return f; }
     void split_write_begin() const { split_writing = true; }
     void split_write_end()   const { split_writing = false; }
+
+    // Lamplight 0123 (LLAMA_KV_BODY)
+    bool body_on() const { return body.bits_k > 0; }
+    bool has_body(int32_t il) const;
+    // main_f16 [d*h, n_kv]: the cells whose words are sealed are replaced by the sealed copy
+    ggml_tensor * body_read(ggml_context * ctx, ggml_tensor * main_f16, ggml_tensor * cell_pos, int32_t il, bool is_v) const;
+    void set_input_body_pos(ggml_tensor * dst, uint32_t n_kv) const;
+    bool body_due(const llama_ubatch & ubatch) const;      // groups to seal before this batch
+    void body_seal(const llama_ubatch & ubatch, int n_threads); // the back ends must be done (synchronized)
 
     // Lamplight 0039 (LLAMA_KV_TIERS)
     uint32_t n_tiers() const { return (uint32_t) tiers.size(); }

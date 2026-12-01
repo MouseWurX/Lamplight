@@ -30,6 +30,12 @@ layout (binding = 2) readonly buffer V_PACKED_Q8_0 { block_q8_0_packed16 data[];
 layout (binding = 1) readonly buffer K_PACKED_IQ4_NL { block_iq4_nl_packed16 data[]; } k_packed_iq4_nl;
 layout (binding = 2) readonly buffer V_PACKED_IQ4_NL { block_iq4_nl_packed16 data[]; } v_packed_iq4_nl;
 
+// Lamplight 0135: the 3-bit and 2-bit chat memory types (0038, 0046)
+layout (binding = 1) readonly buffer K_PACKED_Q3_0 { block_q3_0_packed16 data[]; } k_packed_q3_0;
+layout (binding = 2) readonly buffer V_PACKED_Q3_0 { block_q3_0_packed16 data[]; } v_packed_q3_0;
+layout (binding = 1) readonly buffer K_PACKED_Q2_KV { block_q2_kv_packed16 data[]; } k_packed_q2_kv;
+layout (binding = 2) readonly buffer V_PACKED_Q2_KV { block_q2_kv_packed16 data[]; } v_packed_q2_kv;
+
 layout (binding = 1) readonly buffer K_PACKED_BF16 { u16vec4 data[]; } k_packed_bf16;
 layout (binding = 2) readonly buffer V_PACKED_BF16 { u16vec4 data[]; } v_packed_bf16;
 
@@ -115,6 +121,23 @@ layout (binding = 1) readonly buffer K_PACKED_Q5_1_P32 { block_q5_1_packed32 dat
                             kvalues_iq4nl[q.z], kvalues_iq4nl[q.w]);                              \
 }
 
+// Lamplight 0135: four values from iqs on (a multiple of 4): their low bits are one byte of qs, their high bits (q3_0)
+// four bits of qh. q3_0 is (c - 4) * d, q2_kv (2c - 3) * d/2.
+#define FA_DEQUANT4_Q3_0(BUF) {                                                                   \
+    const uint lo = (uint(BUF.data[a_offset + ib].qs[iqs / 8]) >> (8 * ((iqs / 4) & 1))) & 0xFF;  \
+    const uint hi = (uint(BUF.data[a_offset + ib].qh[iqs / 16]) >> (iqs & 0xF)) & 0xF;             \
+    FLOAT_TYPEV4 c = FLOAT_TYPEV4((lo & 3) | ((hi & 1) << 2), ((lo >> 2) & 3) | (hi & 2) << 1,     \
+                                  ((lo >> 4) & 3) | (hi & 4), ((lo >> 6) & 3) | ((hi & 8) >> 1));  \
+    return FLOAT_TYPE(BUF.data[a_offset + ib].d) * (c - FLOAT_TYPE(4.0f));                        \
+}
+
+#define FA_DEQUANT4_Q2_KV(BUF) {                                                                  \
+    const uint lo = (uint(BUF.data[a_offset + ib].qs[iqs / 8]) >> (8 * ((iqs / 4) & 1))) & 0xFF;  \
+    FLOAT_TYPEV4 c = FLOAT_TYPEV4(lo & 3, (lo >> 2) & 3, (lo >> 4) & 3, lo >> 6);                  \
+    return FLOAT_TYPE(0.5f) * FLOAT_TYPE(BUF.data[a_offset + ib].d)                                \
+         * (FLOAT_TYPE(2.0f) * c - FLOAT_TYPE(3.0f));                                              \
+}
+
 #define FA_DEQUANT4_BF16(BUF) \
     return FLOAT_TYPEV4(bf16_to_fp32(uvec4(BUF.data[(a_offset + ib) / 4])));
 
@@ -128,6 +151,8 @@ FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
             case GGML_TYPE_Q5_1: FA_DEQUANT4_Q5_1(k_packed_q5_1)
             case GGML_TYPE_Q8_0: FA_DEQUANT4_Q8_0(k_packed_q8_0)
             case GGML_TYPE_IQ4_NL: FA_DEQUANT4_IQ4_NL(k_packed_iq4_nl)
+            case GGML_TYPE_Q3_0: FA_DEQUANT4_Q3_0(k_packed_q3_0)
+            case GGML_TYPE_Q2_KV: FA_DEQUANT4_Q2_KV(k_packed_q2_kv)
             case GGML_TYPE_BF16: FA_DEQUANT4_BF16(k_packed_bf16)
         }
     } else {
@@ -139,6 +164,8 @@ FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
             case GGML_TYPE_Q5_1: FA_DEQUANT4_Q5_1(v_packed_q5_1)
             case GGML_TYPE_Q8_0: FA_DEQUANT4_Q8_0(v_packed_q8_0)
             case GGML_TYPE_IQ4_NL: FA_DEQUANT4_IQ4_NL(v_packed_iq4_nl)
+            case GGML_TYPE_Q3_0: FA_DEQUANT4_Q3_0(v_packed_q3_0)
+            case GGML_TYPE_Q2_KV: FA_DEQUANT4_Q2_KV(v_packed_q2_kv)
             case GGML_TYPE_BF16: FA_DEQUANT4_BF16(v_packed_bf16)
         }
     }

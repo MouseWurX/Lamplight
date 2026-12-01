@@ -238,6 +238,138 @@ void quantize(uint dst_idx, uint src_idx)
 }
 #endif
 
+// Lamplight 0135: the 3-bit chat memory (0038), as quantize_row_q3_0_ref: d = the value of largest size / -4,
+// codes 0..7 for -4..3
+#if defined(DATA_A_Q3_0) || defined(DATA_A_Q2_KV)
+// Lamplight 0135 (canary fix): shared by the 3-bit and 2-bit writers
+// a/b for positive a, b, rounded to nearest like the processor's division: GLSL's own division may be a few ulp off,
+// so the nearest of the quotient and its neighbours is taken by the exact remainder a - q*b (one fused multiply-add)
+float lamp_div_rn(float a, float b)
+{
+    precise float q = a / b;
+    precise float r0 = fma(-q, b, a);
+    precise float y = 1.0 / b;
+    q = fma(r0, y, q);
+    float best = q;
+    precise float best_r = abs(fma(-q, b, a));
+    [[unroll]] for (int k = -2; k <= 2; ++k) {
+        if (k == 0) { continue; }
+        const float c = uintBitsToFloat(uint(int(floatBitsToUint(q)) + k));
+        precise float rc = abs(fma(-c, b, a));
+        if (rc < best_r || (rc == best_r && (floatBitsToUint(c) & 1u) == 0u)) {
+            best = c;
+            best_r = rc;
+        }
+    }
+    return best;
+}
+
+#endif
+
+#if defined(DATA_A_Q3_0)
+void quantize(uint dst_idx, uint src_idx)
+{
+    float amax = 0.0;
+    float vmax = 0.0;
+
+    [[unroll]] for (int j = 0; j < QUANT_K_Q3_0; ++j) {
+        const float v = float(data_s[src_idx + j]);
+        if (amax < abs(v)) {
+            amax = abs(v);
+            vmax = v;
+        }
+    }
+
+    const float d  = vmax / -4;
+    // 1/d rounded to nearest like the processor's division (a card's 1.0/d may be an ulp off, which flips a code at a
+    // near-tie: seen on a real RTX 4090 with f16 input)
+    precise float id = d > 0.0 ? lamp_div_rn(1.0, d) : (d < 0.0 ? -lamp_div_rn(1.0, -d) : 0.0);
+
+    data_q[dst_idx].d = float16_t(d);
+
+    uint qs = 0u, qh = 0u;
+    [[unroll]] for (int j = 0; j < QUANT_K_Q3_0; ++j) {
+        precise float x = float(data_s[src_idx + j])*id;
+        const uint c = uint(clamp(int(floor(x + 4.5)), 0, 7));
+        if (j % 4 == 0) { qs = 0u; }
+        qs |= (c & 3u) << (2u*uint(j % 4));
+        qh |= ((c >> 2u) & 1u) << uint(j);
+        if (j % 4 == 3) { data_q[dst_idx].qs[j/4] = uint8_t(qs); }
+    }
+    [[unroll]] for (int j = 0; j < QUANT_K_Q3_0/8; ++j) {
+        data_q[dst_idx].qh[j] = uint8_t((qh >> (8u*uint(j))) & 0xFFu);
+    }
+}
+#endif
+
+// Lamplight 0135: the 2-bit chat memory (0046), as quantize_row_q2_kv_ref: d = the largest size / each divisor, the one
+// with the least squared error kept (the first on a tie); values rounded to the nearest of -1.5, -0.5, 0.5, 1.5 times d.
+// Every product is rounded on its own (precise), like the processor's and CUDA's writers, so all pick the same d.
+#if defined(DATA_A_Q2_KV)
+// x (0 or more) rounded to the nearest f16 value, ties to even, as the processor's GGML_FP32_TO_FP16, done on the bits:
+// a plain float(float16_t(x)) may be folded away by the shader compiler (lavapipe does), and then d isn't d as stored
+float q2_kv_round_f16(float x)
+{
+    const uint b = floatBitsToUint(x);
+    const int  e = int((b >> 23) & 0xFFu) - 127;
+    if (e < -25) { return 0.0; }
+    if (e >= 16) { return 65504.0; }
+    if (e == -25) { return x > uintBitsToFloat(0x33000000u) ? uintBitsToFloat(0x33800000u) : 0.0; } // 2^-25: half of 2^-24
+    const uint shift = e >= -14 ? 13u : uint(13 + (-14 - e));
+    const uint unit  = 1u << shift;
+    const uint rem   = b & (unit - 1u);
+    uint r = b & ~(unit - 1u);
+    if (rem > (unit >> 1) || (rem == (unit >> 1) && (r & unit) != 0u)) { r += unit; }
+    return min(uintBitsToFloat(r), 65504.0);
+}
+
+void quantize(uint dst_idx, uint src_idx)
+{
+    const float ks[4] = { 1.5f, 1.7f, 1.9f, 2.2f };
+    float amax = 0.0;
+
+    [[unroll]] for (int j = 0; j < QUANT_K_Q2_KV; ++j) {
+        amax = max(amax, abs(float(data_s[src_idx + j])));
+    }
+
+    float best_err = 0.0;
+    float best_d   = 0.0;
+    uint  best_qs  = 0u, best_qs2 = 0u;
+
+    [[unroll]] for (int s = 0; s < 4; ++s) {
+        // d as stored (f16, rounded on the bits)
+        precise float d  = q2_kv_round_f16(lamp_div_rn(amax, ks[s]));
+        precise float id = d != 0.0 ? lamp_div_rn(1.0, d) : 0.0;
+        precise float hd = 0.5*d;
+
+        uint q0 = 0u, q1 = 0u;
+        precise float err = 0.0;
+        [[unroll]] for (int j = 0; j < QUANT_K_Q2_KV; ++j) {
+            const float xj = float(data_s[src_idx + j]);
+            precise float p = xj*id;
+            precise float t = p + 2.0;
+            const uint c = uint(clamp(int(floor(t)), 0, 3));
+            if (j < 16) { q0 |= c << (2u*uint(j)); } else { q1 |= c << (2u*uint(j - 16)); }
+            precise float e = xj - float(2*int(c) - 3)*hd;
+            precise float ee = e*e;
+            err += ee;
+        }
+        if (s == 0 || err < best_err) {
+            best_err = err;
+            best_d   = d;
+            best_qs  = q0;
+            best_qs2 = q1;
+        }
+    }
+
+    data_q[dst_idx].d = float16_t(best_d);
+    [[unroll]] for (int j = 0; j < 4; ++j) {
+        data_q[dst_idx].qs[j]     = uint8_t((best_qs  >> (8u*uint(j))) & 0xFFu);
+        data_q[dst_idx].qs[j + 4] = uint8_t((best_qs2 >> (8u*uint(j))) & 0xFFu);
+    }
+}
+#endif
+
 #if defined(DATA_A_IQ4_NL)
 uint best_index(float x) {
     if (x <= kvalues_iq4nl[0]) return 0;

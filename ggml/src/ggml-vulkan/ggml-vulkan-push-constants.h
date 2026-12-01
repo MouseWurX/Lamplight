@@ -159,6 +159,77 @@ struct vk_op_push_constants {
     float param4;
 };
 
+// Lamplight 0139 (NariQ trellis): see vulkan-shaders/trellis_mv.comp, trellis_dequant.comp and trellis_side.glsl
+struct vk_op_trellis_mv_push_constants {
+    uint32_t K;
+    uint32_t N;
+    uint32_t T;
+    uint32_t q_offset;
+    uint32_t s_offset;
+    uint32_t a_offset;
+    uint32_t b_offset;
+};
+
+// Lamplight 0139: coded experts, one row per workgroup (trellis_mv_id.comp)
+struct vk_op_trellis_mv_id_push_constants {
+    uint32_t K;
+    uint32_t N;
+    uint32_t T;
+    uint32_t q_offset;
+    uint32_t s_offset;
+    uint32_t first;
+    uint32_t e_used;
+    uint32_t e_nb1;
+    uint32_t i_offset;
+};
+
+// Lamplight 0139: trellis_q8 / trellis_sort / trellis_mvq
+struct vk_op_trellis_q8_push_constants {
+    uint32_t K, s_offset, experts, first, e_used, e_nb1, i_offset;
+};
+struct vk_op_trellis_sort_push_constants {
+    uint32_t T, E, first, e_used, e_nb1, i_offset, max_runs, nt;
+};
+struct vk_op_trellis_mvq_push_constants {
+    uint32_t K, N, T, q_offset;
+};
+struct vk_op_trellis_dequant_push_constants {
+    uint32_t K;
+    uint32_t row0_tile;
+    uint32_t q_offset;
+};
+
+struct vk_op_trellis_scale_push_constants {
+    uint32_t K;
+    uint32_t s_offset;
+};
+
+struct vk_op_trellis_side_push_constants {
+    uint32_t n;
+    uint32_t len;
+    uint32_t run;
+    uint32_t m;
+    uint32_t shards;
+    uint32_t nparts;
+    uint32_t parts[8];
+    uint32_t mode;
+    uint32_t first;
+    uint32_t x_offset;
+    uint32_t x_nb1;
+    uint32_t x_nb2;
+    uint32_t x_nb3;
+    uint32_t x_ne1;
+    uint32_t x_ne2;
+    uint32_t v_offset;
+    uint32_t g_offset;
+    uint32_t d_offset;
+    float scale;
+    uint32_t res[3];
+    uint32_t e_used; // Lamplight 0139: coded experts (mode bit 3)
+    uint32_t e_nb1;
+};
+static_assert(sizeof(vk_op_trellis_side_push_constants) <= 128, "trellis side push constants exceed the guaranteed 128 bytes");
+
 struct vk_op_fwht_push_constants {
     uint32_t n_rows;
     uint32_t src_offset;
@@ -708,6 +779,10 @@ struct vk_op_gated_delta_net_push_constants {
     uint32_t neq1, rq3;
     float scale;
     uint32_t K;
+    uint32_t n_pend, keep;     // replay: pending tokens per seq, write the state after the replay
+    uint32_t spk1, spk2, spk3; // replay: pend_k, pend_v and pend_gb strides in floats
+    uint32_t spv1, spv2, spv3;
+    uint32_t spg1, spg2, spg3;
 };
 
 struct vk_op_ssm_scan_push_constants {

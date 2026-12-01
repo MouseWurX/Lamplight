@@ -8,7 +8,7 @@
 #   - with the RAM cache (drive tier on, every expert through it) experts come from the RAM cache, with a plain run's words
 #   - a 1 MiB next zone fills (the rest go up as before), with a plain run's words
 #   - it is off unless set, and says NOT USED without stream ahead's zone
-#   python3 engine/tests/moe-stream-next.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-stream-next.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-stream-ahead.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='next-')

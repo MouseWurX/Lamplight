@@ -6,7 +6,7 @@
 # read again. 0121: the RAM cache keeps nothing that would push free RAM under the floor, and keeps it with the floor off.
 # Two tiny made-up brains: a mixture of experts with attention in every layer, and a Qwen 3.6 shaped one with
 # recurrent layers (their state can't be cut back, so this is the case where a wrong restore would show).
-#   python3 engine/tests/prompt-cache.py <llama.cpp checkout with the patches, built> [work folder]
+#   python3 lamplight/tests/prompt-cache.py <llama.cpp checkout with the patches, built> [work folder]
 # It needs llama-server in <checkout>/build/bin, numpy and the checkout's gguf-py. Real speeds come from the PC.
 import json, os, shutil, subprocess, sys, tempfile, time, urllib.request, urllib.error
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: prompt-cache.py <llama.cpp checkout, built> [work folder]')

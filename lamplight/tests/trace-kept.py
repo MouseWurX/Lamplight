@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Lamplight 0021 test: the expert trace read from kept copies (no eval callback, no ggml_set_output), on the tiny
 # made-up mixture-of-experts brain from experts-per-word.py (16 experts, 2 per word, 4 layers, random weights).
-#   python3 engine/tests/trace-kept.py <llama.cpp checkout with the patches, built> [work folder]
+#   python3 lamplight/tests/trace-kept.py <llama.cpp checkout with the patches, built> [work folder]
 # Checks: the words and odds with the trace on are the same as off; the picks match the old way of reading them (the
 # eval callback, still used when the mass is asked for) token for token and layer for layer; a prompt read in many
 # small micro-batches is traced once per token, in order; turning the trace off and on again changes nothing.

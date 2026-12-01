@@ -310,6 +310,19 @@ public:
     ggml_tensor * s_copy_main; // I32 [n_seqs]
     ggml_tensor * s_copy_tail; // I32 [n_rs - 1]
 
+    // rs_replay: the ubatch first replays the kept pending tokens of the last ubatch (none is a no-op)
+    bool          has_rep  = false;
+    int64_t       n_conv   = 0;       // conv window columns, the widest conv of the model
+    int64_t       n_pend   = 0;       // pending slots per seq
+    ggml_tensor * rep_n    = nullptr; // I32 [n_seqs], kept pending tokens
+    ggml_tensor * rep_cols = nullptr; // I32 [n_conv, n_seqs], conv history columns of the window after the kept tokens
+
+    // views of rep_cols for the delta-net conv and the PLE conv windows, computed once per graph and shared across layers
+    ggml_tensor * rep_cols_r = nullptr;
+    ggml_tensor * rep_cols_p = nullptr;
+
+    void set_input_rep(const llama_memory_recurrent_context * mctx, const llama_ubatch * ubatch);
+
     const llama_memory_recurrent_context * mctx;
 
     // used in view offsets, need to match for valid graph reuse
@@ -405,6 +418,8 @@ public:
     ggml_tensor * tier_main_mask = nullptr; // mode 1: F16 [n_kv, 1], the main mask without the cells a tier holds
     std::vector<ggml_tensor *> tier_slots; // mode 2: I32 [window]: ring slots of the newest words
     std::vector<ggml_tensor *> tier_cells; // mode 2: I64 [window]: the cells they go over
+    ggml_tensor * body_pos = nullptr;      // Lamplight 0123, mode 2: I32 [n_kv]: each cell's position (sealed words)
+    int body_used = 0;
 
     llm_attn_mask self_attn_mask;
 
@@ -1224,6 +1239,9 @@ struct llm_graph_context {
               ggml_tensor * w,
               ggml_tensor * cur,
               ggml_tensor * w_s = nullptr) const;
+
+    // trellis fork: the logits of a coded lm_head in frequency bands (llama_trellis::bands)
+    ggml_tensor * build_trellis_bands(ggml_tensor * cur) const;
 
     // do mat_mul_id, while optionally apply lora and per-expert scale
     // if slots is set, the experts are selected by slots instead of ids, from the MoE cache if cached (see build_moe_cache_slots)

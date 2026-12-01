@@ -6,7 +6,7 @@
 # (ggml-rpc-server; build the checkout with GGML_RPC=ON). The stand-in can't ring the doorbell itself, so the test uses
 # the processor's own ring (LLAMA_MOE_DOORBELL_CPU_RING=1); the card's ring (CUDA kernels) and the speed can only be
 # seen on a real NVIDIA card.
-#   python3 engine/tests/moe-doorbell.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder] [bin folder of the build before 0042]
+#   python3 lamplight/tests/moe-doorbell.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder] [bin folder of the build before 0042]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-doorbell.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='doorbell-')

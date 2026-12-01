@@ -3,7 +3,7 @@
 # that don't (words per millisecond) and pauses drafting while it writes slower, trying again after pauses that double.
 # The drafter is made slow by a test key (LLAMA_SPEC_GATE_TIME_TEST_DRAFT_MS, a sleep in each round that drafts), so the
 # choice does not hang on this machine's speed. Same tiny brain as spec-gate.py.
-#   python3 engine/tests/spec-gate-time.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
+#   python3 lamplight/tests/spec-gate-time.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
 import hashlib, json, os, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: spec-gate-time.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='gate-time-')

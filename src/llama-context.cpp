@@ -208,6 +208,23 @@ llama_context::llama_context(
         cparams.n_rs_seq = 0;
     }
 
+    // delta-net rollback keeps one state and the inputs of the last ubatch; the gdn op replays the kept tokens before the new ones
+    cparams.rs_replay = cparams.n_rs_seq > 0 && (
+            model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN4EXP ||
+            model.arch == LLM_ARCH_CLOVER_MOE ||
+            // KDA
+            model.arch == LLM_ARCH_KIMI_K3 || model.arch == LLM_ARCH_KIMI_K31 || model.arch == LLM_ARCH_GLM5_NEXT ||
+            model.arch == LLM_ARCH_BAILINGMOE3);
+
+    // Lamplight 0130: upstream turns the replay on for these brains; here it waits behind LLAMA_RS_REPLAY=1 (off unless
+    // set) until Bob's held-out jobs show that guess-ahead on hybrid brains gives answers as good as with snapshots
+    if (cparams.rs_replay) {
+        const char * e = getenv("LLAMA_RS_REPLAY");
+        if (e == nullptr || atoi(e) == 0) {
+            cparams.rs_replay = false;
+        }
+    }
+
     cparams.n_threads               = params.n_threads;
     cparams.n_threads_batch         = params.n_threads_batch;
     cparams.yarn_ext_factor         = params.yarn_ext_factor  >= 0.0f ? params.yarn_ext_factor  : hparams.yarn_ext_factor;
@@ -260,6 +277,16 @@ llama_context::llama_context(
                 throw std::runtime_error(model.arch_name() + " requires ctx_other to be set (this warning is normal during memory fitting)");
             }
             cparams.ctx_other = params.ctx_other;
+
+            // the draft reads the target's embedding and lm_head with plain get_rows / mul_mat, which a trellis-coded
+            // tensor does not support and a banded one (left null) does not have
+            const llama_model * target = llama_get_model(params.ctx_other);
+            auto shareable = [](const ggml_tensor * t) { return t != nullptr && !ggml_is_trellis_type(t->type); };
+            if ((model.tok_embd == nullptr && !shareable(target->tok_embd)) ||
+                (model.output   == nullptr && !shareable(target->output))) {
+                throw std::runtime_error(model.arch_name() + " needs the target model's token embedding and output, "
+                        "but the target has no plain one to share (missing, or trellis-coded)");
+            }
         } else if (model.arch == LLM_ARCH_DFLASH) {
             // used to read the target's layer input device buffer
             cparams.ctx_other = params.ctx_other;
@@ -465,6 +492,7 @@ llama_context::llama_context(
     LLAMA_LOG_INFO("%s: freq_base             = %.1f\n", __func__, cparams.rope_freq_base);
     LLAMA_LOG_INFO("%s: freq_scale            = %g\n",   __func__, cparams.rope_freq_scale);
     LLAMA_LOG_INFO("%s: n_rs_seq              = %u\n",   __func__, cparams.n_rs_seq);
+    LLAMA_LOG_INFO("%s: rs_replay             = %s\n",   __func__, cparams.rs_replay ? "true" : "false");
     LLAMA_LOG_INFO("%s: n_outputs_max         = %u\n",   __func__, cparams.n_outputs_max);
     LLAMA_LOG_INFO("%s: n_outputs_max_per_seq = %u\n",   __func__, cparams.n_outputs_max_per_seq);
 
@@ -604,7 +632,7 @@ llama_context::llama_context(
         // enabling pipeline parallelism in the scheduler increases memory usage, so it is only done when necessary
         bool pipeline_parallel =
             model.n_devices() > 1 &&
-            model.n_gpu_layers() > model.hparams.n_layer_all &&
+            model.n_gpu_layers() > model.n_layer_physical() &&
             model.split_mode() == LLAMA_SPLIT_MODE_LAYER &&
             cparams.offload_kqv &&
             !model.has_tensor_overrides() &&
@@ -639,6 +667,11 @@ llama_context::llama_context(
         // Lamplight 0027: with the KV cache in RAM (-nkvo) attention runs on the processor, the scheduler cuts the
         // graph differently and the expert picks can land in the same split as the cache's lookup, which the cache
         // can't handle (it aborted at warm-up). Refuse it here, plainly, and load without the cache.
+        // Lamplight 0139: coded experts (ggml_trellis_mul_mat_id) have no copy-cache path yet
+        if (cparams.moe_cache_size > 0 && model.trellis.experts) {
+            LLAMA_LOG_WARN("%s: MoE cache NOT USED: the experts are trellis-coded (NariQ); loading without it\n", __func__);
+            cparams.moe_cache_size = 0;
+        }
         if (cparams.moe_cache_size > 0 && !cparams.offload_kqv) {
             LLAMA_LOG_WARN("%s: MoE cache NOT USED: it doesn't work with the KV cache in RAM (-nkvo); loading without it\n", __func__);
             cparams.moe_cache_size = 0;
@@ -2781,6 +2814,20 @@ bool llama_context::set_dials(const struct llama_dial * d, size_t n) {
 }
 
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
+    // Lamplight 0123 (LLAMA_KV_BODY): before a batch, the whole groups of words before it are sealed from a ring, on
+    // the processor, once the back ends are done writing them (before apply, so no slot they sit in is reused yet)
+    if (mctx && memory) {
+        llama_kv_cache * kv = dynamic_cast<llama_kv_cache *>(memory.get());
+        if (auto * h = dynamic_cast<llama_memory_hybrid *>(memory.get())) {
+            kv = h->get_mem_attn();
+        } else if (auto * w = dynamic_cast<llama_kv_cache_iswa *>(memory.get())) {
+            kv = w->get_base();
+        }
+        if (kv != nullptr && kv->body_due(ubatch)) {
+            ggml_backend_sched_synchronize(sched.get());
+            kv->body_seal(ubatch, cparams.n_threads_batch);
+        }
+    }
     if (mctx && !mctx->apply()) {
         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
         ret = GGML_STATUS_FAILED;
@@ -2802,13 +2849,6 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 
     if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {
         //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
-
-        // with pipeline parallelism, the previous graph_compute_async may still be running
-        // on the GPU. we must synchronize before set_inputs to avoid overwriting input tensors
-        // that the previous compute is still reading.
-        if (cparams.pipeline_parallel) {
-            ggml_backend_sched_synchronize(sched.get());
-        }
 
         n_reused++;
     } else {
@@ -4015,7 +4055,10 @@ void llama_context::output_reorder() {
 
 uint32_t llama_context::graph_max_nodes() const {
     uint32_t res;
-    if (model.arch == LLM_ARCH_RAON1) {
+    if (model.arch == LLM_ARCH_DORY) {
+        // Dory (PR #30306): every loop re-runs the shared block, so the graph grows with the loop count (at most 4)
+        res = std::max<uint32_t>(1024u, 32u * 4u * model.n_tensors());
+    } else if (model.arch == LLM_ARCH_RAON1) {
         // Raon-1 (BE 0080, from Krafton's fork): the n_tokens*40 budget below is exhausted at ubatch 3840
         res = std::max<uint32_t>(cparams.n_ubatch * 160u, 64u * model.n_tensors());
     } else if (model.arch == LLM_ARCH_RAON1_NANO) {
@@ -5333,7 +5376,12 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
 
     // Later loop passes can select different experts from the same device copy.
     // TODO: copy only the experts needed by each pass (see #32807 and #32809).
-    if (lctx->model.arch == LLM_ARCH_INKLING2_LOOP) {
+    // Lamplight 0151: with GGML_SCHED_WEIGHT_COPY_PER_SPLIT each pass has its own copy, so it takes only its own picks
+    static const bool copy_per_split = [] {
+        const char * v = getenv("GGML_SCHED_WEIGHT_COPY_PER_SPLIT");
+        return v && atoi(v) > 0;
+    }();
+    if (lctx->model.arch == LLM_ARCH_INKLING2_LOOP && !copy_per_split) {
         return false;
     }
 
@@ -5471,7 +5519,7 @@ llm_graph_cb llama_context::graph_get_cb() const {
         // - norm may be automatically assigned to the backend of the previous layer, increasing data transfer between backends
         // - force the last op of the layer on the specified backend to avoid running it on the backend of the next layer due to scheduling
         // FIXME: fix in ggml_backend_sched
-        const bool full_offload = model.n_gpu_layers() > model.hparams.n_layer_all;
+        const bool full_offload = model.n_gpu_layers() > model.n_layer_physical();
         if (ubatch.n_tokens < 32 || full_offload) {
             if (il != -1 && (strcmp(name, "norm") == 0 || strcmp(name, "l_last") == 0)) {
                 const auto & dev_layer = model.dev_layer(il);

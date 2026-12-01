@@ -77,7 +77,8 @@ void main() {
     L = tmpsh[0];
 
     float sink;
-    if (p.sinks != 0) {
+    float m_fin = m_max;
+    if ((p.sinks & 1u) != 0) {
         sink = data_s[n];
 
         float ms = 1.0f;
@@ -85,11 +86,17 @@ void main() {
 
         if (sink > m_max) {
             ms = exp(m_max - sink);
+            m_fin = sink;
         } else {
             vs = exp(sink - m_max);
         }
 
         L = L*ms + vs;
+    }
+
+    // Lamplight 0135 (0045 on Vulkan): bit 1 of sinks, also write the row's log-sum-exp into dst's last slice of dim 3
+    if ((p.sinks & 2u) != 0 && tid == 0 && gl_WorkGroupID.y == 0) {
+        data_d[D * p.ne1 * p.ne2 * (p.ne3 - 1) + n + p.ne1 * (i2 + p.ne2 * i3)] = m_fin + log(L);
     }
 
     L = (L == 0.0) ? 0.0 : 1.0 / L;
@@ -104,7 +111,7 @@ void main() {
             float m = data_a[m_offset + k * lm_stride];
             O += exp(m - m_max) * data_a[o_offset];
         }
-        if (p.sinks != 0) {
+        if ((p.sinks & 1u) != 0) {
             if (sink > m_max) {
                 float ms = 1.0f;
                 ms = exp(m_max - sink);

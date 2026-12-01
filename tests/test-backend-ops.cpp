@@ -35,6 +35,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <random>
 #include <regex>
 #include <set>
@@ -2670,6 +2671,331 @@ struct test_mul_mat_reorder_then_big_batch : public test_case {
     }
 };
 
+// a trellis side: kind 0 (none), 1 (blockwise Hadamard of block) or 2 (whole-slice Hadamard in shards slices)
+using trellis_side = std::array<int32_t, 3>;
+
+static std::vector<int32_t> trellis_desc(const trellis_side & rows, const trellis_side & cols, const std::vector<int32_t> & parts) {
+    std::vector<int32_t> desc = { rows[0], rows[1], rows[2], cols[0], cols[1], cols[2], (int32_t) parts.size() };
+    desc.insert(desc.end(), parts.begin(), parts.end());
+    return desc;
+}
+
+// fills the trellis test inputs from a fixed seed: any bytes are valid codes, and I32 tensors get a permutation except "ids" (tokens in [0, n_ids_max))
+static void init_trellis_tensors(ggml_context * ctx, uint32_t seed, int64_t n_ids_max) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> uni(-1.0f, 1.0f);
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+        if (ggml_is_view_op(t->op) || t->view_src != nullptr) {
+            continue;
+        }
+        const int64_t n = ggml_nelements(t);
+        if (ggml_is_trellis_type(t->type)) {
+            std::vector<uint8_t> codes(ggml_nbytes(t));
+            for (auto & c : codes) {
+                c = (uint8_t) rng();
+            }
+            ggml_backend_tensor_set(t, codes.data(), 0, codes.size());
+        } else if (t->type == GGML_TYPE_I32) {
+            std::vector<int32_t> idx(n);
+            if (strcmp(t->name, "ids") == 0) {
+                for (auto & i : idx) {
+                    i = (int32_t) (rng() % n_ids_max);
+                }
+            } else {
+                std::iota(idx.begin(), idx.end(), 0);
+                std::shuffle(idx.begin(), idx.end(), rng);
+            }
+            ggml_backend_tensor_set(t, idx.data(), 0, n * sizeof(int32_t));
+        } else if (t->type == GGML_TYPE_F16) {
+            // block scales: the codes are integers in [-126, 126]
+            std::vector<ggml_fp16_t> s(n);
+            for (auto & v : s) {
+                v = ggml_fp32_to_fp16(0.01f + 0.005f * uni(rng));
+            }
+            ggml_backend_tensor_set(t, s.data(), 0, n * sizeof(ggml_fp16_t));
+        } else if (t->type == GGML_TYPE_F32) {
+            std::vector<float> v(n);
+            for (auto & x : v) {
+                x = uni(rng);
+            }
+            ggml_backend_tensor_set(t, v.data(), 0, n * sizeof(float));
+        }
+    }
+}
+
+// GGML_OP_TRELLIS
+struct test_trellis : public test_case {
+    const ggml_type type;
+    const int64_t k; // inputs
+    const int64_t n; // outputs
+    const int64_t t; // tokens
+    const trellis_side rows;
+    const trellis_side cols;
+    const std::array<int32_t, 2> parts; // the fused parts of the outputs (0: none), for a whole-slice output side
+    const bool gather; // input and output gathers
+    const int64_t x_pad; // extra floats between the columns of x (non-contiguous x)
+
+    std::string vars() override {
+        std::string v = VARS_TO_STR8(type, k, n, t, rows, cols, parts, gather);
+        if (x_pad > 0) {
+            v += "," + VAR_TO_STR(x_pad);
+        }
+        return v;
+    }
+
+    // the CUDA kernels round the activations to FP16, with one scale per 128 inputs; Lamplight 0139: long batches
+    // take MMQ, which rounds them to q8_1 as for every quantized MUL_MAT, so the bar is test_mul_mat's
+    double max_nmse_err() override {
+        return 5e-4;
+    }
+
+    test_trellis(ggml_type type, int64_t k, int64_t n, int64_t t, trellis_side rows, trellis_side cols,
+            std::array<int32_t, 2> parts = {0, 0}, bool gather = false, int64_t x_pad = 0)
+        : type(type), k(k), n(n), t(t), rows(rows), cols(cols), parts(parts), gather(gather), x_pad(x_pad) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * w    = ggml_new_tensor_2d(ctx, type, k, n);
+        ggml_tensor * x    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k + x_pad, t);
+        ggml_tensor * s16  = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, k / 16);
+        ggml_tensor * pre  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, k);
+        ggml_tensor * post = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
+        ggml_tensor * pin  = gather ? ggml_new_tensor_1d(ctx, GGML_TYPE_I32, k) : nullptr;
+        ggml_tensor * pout = gather ? ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n) : nullptr;
+        ggml_set_name(w, "w");
+        ggml_set_name(x, "x");
+        if (x_pad > 0) {
+            x = ggml_view_2d(ctx, x, k, t, x->nb[1], 0);
+            ggml_set_name(x, "x_view");
+        }
+
+        std::vector<int32_t> p = { (int32_t) n };
+        if (parts[0] > 0) {
+            p = { parts[0], parts[1] };
+        }
+        const std::vector<int32_t> desc = trellis_desc(rows, cols, p);
+        ggml_tensor * out = ggml_trellis_mul_mat(ctx, w, x, s16, pre, post, pin, pout, desc.data(), (int) desc.size());
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        init_trellis_tensors(ctx, 1234, 0);
+    }
+};
+
+// Lamplight 0139: GGML_OP_TRELLIS on coded experts (ggml_trellis_mul_mat_id), as test_mul_mat_id: n_x 1 (b) is one
+// input shared by the used experts (gate / up), else one per slot (down)
+struct test_trellis_id : public test_case {
+    const ggml_type type;
+    const int64_t k;
+    const int64_t n;
+    const int n_expert;
+    const int n_used;
+    const bool b;
+    const int64_t t;
+    const trellis_side rows;
+    const trellis_side cols;
+
+    std::string vars() override {
+        return VARS_TO_STR9(type, k, n, n_expert, n_used, b, t, rows, cols);
+    }
+
+    double max_nmse_err() override {
+        return 5e-4;
+    }
+
+    uint64_t op_flops(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return 2 * (uint64_t) k * n * n_used * this->t;
+    }
+
+    test_trellis_id(ggml_type type, int64_t k, int64_t n, int n_expert, int n_used, bool b, int64_t t,
+            trellis_side rows, trellis_side cols)
+        : type(type), k(k), n(n), n_expert(n_expert), n_used(n_used), b(b), t(t), rows(rows), cols(cols) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * w    = ggml_new_tensor_3d(ctx, type, k, n, n_expert);
+        ggml_tensor * x    = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, b ? 1 : n_used, t);
+        ggml_tensor * ids  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, t);
+        ggml_tensor * s16  = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, k / 16, n_expert);
+        ggml_tensor * pre  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n_expert);
+        ggml_tensor * post = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, n_expert);
+        ggml_set_name(w, "w");
+        ggml_set_name(x, "x");
+        ggml_set_name(ids, "ids");
+        const std::vector<int32_t> desc = trellis_desc(rows, cols, { (int32_t) n });
+        ggml_tensor * out = ggml_trellis_mul_mat_id(ctx, w, x, ids, s16, pre, post, desc.data(), (int) desc.size());
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        init_trellis_tensors(ctx, 4321, n_expert);
+    }
+};
+
+// GGML_OP_TRELLIS twice on one input, a swiglu and a third GGML_OP_TRELLIS: a coded MLP, which a backend may fuse
+struct test_trellis_mlp : public test_case {
+    const ggml_type type;
+    const int64_t n_embd;
+    const int64_t n_ff;
+    const int64_t t;
+    const int32_t block; // the Hadamard block between up/gate and down
+
+    std::string vars() override {
+        return VARS_TO_STR5(type, n_embd, n_ff, t, block);
+    }
+
+    // Lamplight 0139: long batches take MMQ (q8_1 inputs, as for every quantized MUL_MAT): test_mul_mat's bar
+    double max_nmse_err() override {
+        return 5e-4;
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    test_trellis_mlp(ggml_type type, int64_t n_embd, int64_t n_ff, int64_t t, int32_t block)
+        : type(type), n_embd(n_embd), n_ff(n_ff), t(t), block(block) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, t);
+        ggml_set_name(x, "x");
+
+        auto linear = [&](ggml_tensor * inp, int64_t k, int64_t n, const trellis_side & rows, const trellis_side & cols) {
+            ggml_tensor * w    = ggml_new_tensor_2d(ctx, type, k, n);
+            ggml_tensor * s16  = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, k / 16);
+            ggml_tensor * pre  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, k);
+            ggml_tensor * post = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
+            const std::vector<int32_t> desc = trellis_desc(rows, cols, { (int32_t) n });
+            return ggml_trellis_mul_mat(ctx, w, inp, s16, pre, post, nullptr, nullptr, desc.data(), (int) desc.size());
+        };
+        ggml_tensor * gate = linear(x, n_embd, n_ff, {1, block, 1}, {1, 128, 1});
+        ggml_tensor * up   = linear(x, n_embd, n_ff, {1, block, 1}, {1, 128, 1});
+        ggml_tensor * glu  = ggml_swiglu_split(ctx, gate, up);
+        ggml_tensor * out  = linear(glu, n_ff, n_embd, {1, 128, 1}, {1, block, 1});
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        init_trellis_tensors(ctx, 4321, 0);
+    }
+};
+
+// GGML_OP_TRELLIS on one input with several output sides and widths, then a concat: an input group, which a backend may run as one launch
+struct test_trellis_group : public test_case {
+    const int64_t k;
+    const int64_t t;
+
+    std::string vars() override {
+        return VARS_TO_STR2(k, t);
+    }
+
+    // Lamplight 0139: long batches take MMQ (q8_1 inputs, as for every quantized MUL_MAT): test_mul_mat's bar
+    double max_nmse_err() override {
+        return 5e-4;
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "TRELLIS";
+    }
+
+    test_trellis_group(int64_t k, int64_t t) : k(k), t(t) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, t);
+        ggml_set_name(x, "x");
+
+        auto linear = [&](ggml_type type, int64_t n, const trellis_side & rows, bool gather) {
+            ggml_tensor * w    = ggml_new_tensor_2d(ctx, type, k, n);
+            ggml_tensor * s16  = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, k / 16);
+            ggml_tensor * pre  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, k);
+            ggml_tensor * post = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
+            ggml_tensor * pout = gather ? ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n) : nullptr;
+            const std::vector<int32_t> desc = trellis_desc(rows, {1, 128, 1}, { (int32_t) n });
+            return ggml_trellis_mul_mat(ctx, w, x, s16, pre, post, nullptr, pout, desc.data(), (int) desc.size());
+        };
+        // the members of a delta-net layer's and an attention layer's input groups, scaled down, as consecutive nodes
+        ggml_tensor * m[6] = {
+            linear(GGML_TYPE_TRL3, 4096, {1, 2048, 1}, true),
+            linear(GGML_TYPE_TRL4, 2048, {1, 2048, 1}, true),
+            linear(GGML_TYPE_TRL4, 4096, {1, 4096, 1}, false),
+            linear(GGML_TYPE_TRL5, 1024, {1, 1024, 1}, true),
+            linear(GGML_TYPE_TRL2,  512, {1,  256, 1}, false),
+            linear(GGML_TYPE_TRL5,   48, {0,    0, 1}, true),
+        };
+        if (mode == MODE_TEST) {
+            for (ggml_tensor * t : m) {
+                ggml_build_forward_expand(gf, t);
+            }
+        }
+        ggml_tensor * out = m[0];
+        for (int i = 1; i < 6; ++i) {
+            out = ggml_concat(ctx, out, m[i], 0);
+        }
+        // a delta-net gate on the last member, softplus(alpha + dt) * a
+        ggml_tensor * dt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, m[5]->ne[0], t);
+        ggml_tensor * a  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, m[5]->ne[0], t);
+        out = ggml_concat(ctx, out, ggml_mul(ctx, ggml_softplus(ctx, ggml_add(ctx, m[5], dt)), a), 0);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        init_trellis_tensors(ctx, 2468, 0);
+    }
+};
+
+// GGML_OP_TRELLIS_GET_ROWS: rows of a coded embedding; banded: two bands that each write their own rows in place (ggml_trellis_get_rows_band)
+struct test_trellis_get_rows : public test_case {
+    const ggml_type type;
+    const int64_t k; // row length
+    const int64_t n; // rows
+    const int64_t r; // rows to get
+    const trellis_side cols;
+    const bool banded;
+
+    std::string vars() override {
+        return VARS_TO_STR6(type, k, n, r, cols, banded);
+    }
+
+    test_trellis_get_rows(ggml_type type, int64_t k, int64_t n, int64_t r, trellis_side cols, bool banded)
+        : type(type), k(k), n(n), r(r), cols(cols), banded(banded) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, r);
+        ggml_set_name(ids, "ids");
+
+        const std::vector<int64_t> band_rows = banded ? std::vector<int64_t>{ n / 2, n - n / 2 } : std::vector<int64_t>{ n };
+        ggml_tensor * gather = banded ? ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n) : nullptr;
+        // the chain writes in place, so it starts from an initialized tensor
+        ggml_tensor * out = banded ? ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, r) : nullptr;
+        int64_t row0 = 0;
+        for (int64_t nb : band_rows) {
+            ggml_tensor * w    = ggml_new_tensor_2d(ctx, type, k, nb);
+            ggml_tensor * s16  = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, k / 16);
+            ggml_tensor * pre  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, k);
+            ggml_tensor * post = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, nb);
+            const std::vector<int32_t> desc = trellis_desc({0, 0, 1}, cols, { (int32_t) nb });
+            out = banded ? ggml_trellis_get_rows_band(ctx, out, w, ids, gather, row0, s16, pre, post, desc.data(), (int) desc.size())
+                         : ggml_trellis_get_rows(ctx, w, ids, s16, pre, post, desc.data(), (int) desc.size());
+            row0 += nb;
+        }
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        init_trellis_tensors(ctx, 5678, n);
+    }
+};
+
 // GGML_OP_GET_ROWS_BACK
 struct test_get_rows_back : public test_case {
     const ggml_type type;
@@ -5286,6 +5612,93 @@ struct test_gated_delta_net : public test_case {
                 ggml_backend_tensor_set(t, data.data(), 0, data.size() * sizeof(float));
             } else if (strcmp(t->name, "v") == 0) {
                 init_tensor_uniform(t, -0.3f, 5.0f);
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+};
+
+// Lamplight 0135: GGML_OP_GATED_DELTA_NET with replay (ggml_gated_delta_net_ext, 0130): the pending tokens of the
+// last ubatch run first, n_rep[s] of them for sequence s, and the state out is after the replay when keep is set
+struct test_gated_delta_net_replay : public test_case {
+    const int64_t head_count;
+    const int64_t head_size;
+    const int64_t n_seq_tokens;
+    const int64_t n_seqs;
+    const int64_t n_pend;
+    const int     v_repeat;
+    const bool    kda;
+    const bool    keep;
+
+    std::string vars() override {
+        return VARS_TO_STR8(head_count, head_size, n_seq_tokens, n_seqs, n_pend, v_repeat, kda, keep);
+    }
+
+    test_gated_delta_net_replay(int64_t head_count = 4, int64_t head_size = 64, int64_t n_seq_tokens = 1, int64_t n_seqs = 1,
+            int64_t n_pend = 3, int v_repeat = 1, bool kda = false, bool keep = false)
+        : head_count(head_count), head_size(head_size), n_seq_tokens(n_seq_tokens), n_seqs(n_seqs), n_pend(n_pend),
+          v_repeat(v_repeat), kda(kda), keep(keep) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int64_t H = head_count * v_repeat;
+        ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, head_count, n_seq_tokens, n_seqs);
+        ggml_tensor * k = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, head_count, n_seq_tokens, n_seqs);
+        ggml_tensor * v = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, H, n_seq_tokens, n_seqs);
+        ggml_set_name(q, "q");
+        ggml_set_name(k, "k");
+        ggml_set_name(v, "v");
+        const int64_t g_ne0 = kda ? head_size : 1;
+        ggml_tensor * g     = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, g_ne0, H, n_seq_tokens, n_seqs);
+        ggml_tensor * beta  = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, H, n_seq_tokens, n_seqs);
+        ggml_tensor * state = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, head_size, H, n_seqs);
+        ggml_set_name(g,     "g");
+        ggml_set_name(beta,  "beta");
+        ggml_set_name(state, "state");
+        ggml_tensor * pend_k  = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, head_count, n_pend, n_seqs);
+        ggml_tensor * pend_v  = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, H, n_pend, n_seqs);
+        ggml_tensor * pend_gb = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, g_ne0, H, 2*n_pend, n_seqs);
+        ggml_tensor * n_rep   = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_seqs);
+        ggml_set_name(pend_k,  "pend_k");
+        ggml_set_name(pend_v,  "v_pend");
+        ggml_set_name(pend_gb, "pend_gb");
+        ggml_set_name(n_rep,   "n_rep");
+        q      = ggml_l2_norm(ctx, q, 1e-6f);
+        k      = ggml_l2_norm(ctx, k, 1e-6f);
+        pend_k = ggml_l2_norm(ctx, pend_k, 1e-6f);
+        return ggml_gated_delta_net_ext(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, keep);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            if (ggml_is_view_op(t->op)) { continue; }
+            if (strcmp(t->name, "g") == 0) {
+                init_tensor_uniform(t, -20.0f, -1e-4f);
+            } else if (strcmp(t->name, "beta") == 0) {
+                init_tensor_uniform(t, 0.0f, 1.0f);
+            } else if (strcmp(t->name, "v") == 0 || strcmp(t->name, "v_pend") == 0) {
+                init_tensor_uniform(t, -0.3f, 5.0f);
+            } else if (strcmp(t->name, "pend_gb") == 0) {
+                // the gates of the n_pend tokens (negative), then their betas (0..1), for each sequence
+                std::vector<float> data(ggml_nelements(t));
+                std::uniform_real_distribution<float> gd(-20.0f, -1e-4f), bd(0.0f, 1.0f);
+                std::mt19937 rng(1234);
+                const int64_t per = t->ne[0] * t->ne[1];
+                for (int64_t s = 0; s < t->ne[3]; ++s) {
+                    for (int64_t i2 = 0; i2 < t->ne[2]; ++i2) {
+                        for (int64_t j = 0; j < per; ++j) {
+                            data[(s*t->ne[2] + i2)*per + j] = i2 < n_pend ? gd(rng) : bd(rng);
+                        }
+                    }
+                }
+                ggml_backend_tensor_set(t, data.data(), 0, data.size() * sizeof(float));
+            } else if (strcmp(t->name, "n_rep") == 0) {
+                // every count from none to all of them across the sequences
+                std::vector<int32_t> data(n_seqs);
+                for (int64_t s = 0; s < n_seqs; ++s) {
+                    data[s] = (int32_t) ((s*2 + n_pend) % (n_pend + 1));
+                }
+                ggml_backend_tensor_set(t, data.data(), 0, data.size() * sizeof(int32_t));
             } else {
                 init_tensor_uniform(t);
             }
@@ -9145,6 +9558,30 @@ struct test_flash_attn_ext : public test_case {
     }
 };
 
+// Lamplight 0135: flash attention that also hands back each row's log-sum-exp (0045, ggml_flash_attn_ext_with_lse),
+// Progressive Memory's way of joining its parts; the last slice of dim 3 holds the log-sum-exps
+struct test_flash_attn_ext_lse : public test_flash_attn_ext {
+    using test_flash_attn_ext::test_flash_attn_ext;
+
+    std::string vars() override {
+        return test_flash_attn_ext::vars() + ",lse=1";
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        test_flash_attn_ext::build_graph(ctx);
+        ggml_tensor * q = ggml_get_tensor(ctx, "q");
+        ggml_tensor * k = ggml_get_tensor(ctx, "k");
+        ggml_tensor * v = ggml_get_tensor(ctx, "v");
+        ggml_tensor * m = mask  ? ggml_get_tensor(ctx, "m") : nullptr;
+        ggml_tensor * s = sinks ? ggml_get_tensor(ctx, "s") : nullptr;
+        ggml_tensor * out = ggml_flash_attn_ext_with_lse(ctx, q, k, v, m, 1.0f/sqrtf(hsk), 0.0f, 0.0f);
+        ggml_flash_attn_ext_add_sinks(out, s);
+        ggml_prec_set_acc(out, prec);
+        ggml_set_name(out, "out_lse");
+        return out;
+    }
+};
+
 // large Q values, so the online softmax has to rescale the partial results
 struct test_flash_attn_ext_large_logits : public test_flash_attn_ext {
     static constexpr int q_range = 20;
@@ -10534,6 +10971,7 @@ static const ggml_type all_types[] = {
     GGML_TYPE_Q6_K,
     GGML_TYPE_TQ2_0,
     GGML_TYPE_TQ1_0,
+    GGML_TYPE_PTQ1_0,
     GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S,
     GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M,
     GGML_TYPE_IQ4_NL, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS,
@@ -10563,6 +11001,7 @@ static const ggml_type other_types[] = {
     GGML_TYPE_Q6_K,
     GGML_TYPE_TQ2_0,
     GGML_TYPE_TQ1_0,
+    GGML_TYPE_PTQ1_0,
     GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S,
     GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M,
     GGML_TYPE_IQ4_NL, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS,
@@ -10788,6 +11227,54 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32, 256, 8, 2, 1, 1, false, true, 3));
 
+    for (int bits = 1; bits <= 6; ++bits) {
+        const ggml_type type = (ggml_type) (GGML_TYPE_TRL1 + bits - 1);
+        for (bool gather : {false, true}) {
+            for (int64_t t : {1, 8, 65, 512}) {
+                test_cases.emplace_back(new test_trellis(type,  256, 256, t, {0,    0, 1}, {0,   0, 1}, {0, 0}, gather));
+                test_cases.emplace_back(new test_trellis(type,  512, 256, t, {1,  128, 1}, {1, 128, 1}, {0, 0}, gather));
+                test_cases.emplace_back(new test_trellis(type, 1280, 768, t, {2,    0, 1}, {2,   0, 1}, {0, 0}, gather));
+            }
+            // one column with a 2048-point input side, as a delta-net layer's out_proj
+            test_cases.emplace_back(new test_trellis(type, 4096, 256, 1, {1, 128, 1}, {1, 2048, 1}, {0, 0}, gather));
+            for (int64_t t : {1, 65}) {
+                test_cases.emplace_back(new test_trellis(type,  512,  48, t, {0,    0, 1}, {1, 128, 1}, {0, 0}, gather));
+                test_cases.emplace_back(new test_trellis(type,  512, 512, t, {1,  256, 1}, {1, 512, 1}, {0, 0}, gather));
+                test_cases.emplace_back(new test_trellis(type, 1280, 768, t, {2,    0, 2}, {2,   0, 2}, {512, 256}, gather));
+            }
+            for (int64_t t : {3, 35}) {
+                // the smallest blockwise side, shapes that are not multiples of 128, the whole-slice m = 68 at 1088 and a strided x
+                test_cases.emplace_back(new test_trellis(type,  256,  256, t, {1,    2, 1}, {1,    2, 1}, {0, 0}, gather));
+                test_cases.emplace_back(new test_trellis(type,  272,  304, t, {0,    0, 1}, {0,    0, 1}, {0, 0}, gather));
+                test_cases.emplace_back(new test_trellis(type,  272,  304, t, {1,   16, 1}, {2,    0, 1}, {0, 0}, gather));
+                test_cases.emplace_back(new test_trellis(type, 1088, 1088, t, {2,    0, 1}, {2,    0, 1}, {0, 0}, gather));
+                test_cases.emplace_back(new test_trellis(type,  512,  256, t, {1,  128, 1}, {1,  128, 1}, {0, 0}, gather, 16));
+            }
+            // an 8192-point blockwise input side
+            test_cases.emplace_back(new test_trellis(type, 8192, 64, 3, {0, 0, 1}, {1, 8192, 1}, {0, 0}, gather));
+        }
+        for (int64_t t : {1, 8, 65}) {
+            test_cases.emplace_back(new test_trellis_mlp(type, 512, 1024, t, 256));
+        }
+        // Lamplight 0139: coded experts, plain and rht128 (Flash-Next's sides), shared and per-slot inputs
+        for (int64_t t : {1, 7, 65}) {
+            for (bool b : {true, false}) {
+                test_cases.emplace_back(new test_trellis_id(type, 256, 128, 6, 2, b, t, {0, 0, 1}, {0, 0, 1}));
+                test_cases.emplace_back(new test_trellis_id(type, 640, 256, 6, 3, b, t, {1, 128, 1}, {1, 128, 1}));
+            }
+        }
+        for (const trellis_side & cols : std::vector<trellis_side>{ {0, 0, 1}, {1, 128, 1}, {2, 0, 1} }) {
+            const int64_t k = cols[0] == 2 ? 1280 : 256;
+            for (bool banded : {false, true}) {
+                test_cases.emplace_back(new test_trellis_get_rows(type, k, 96, 7, cols, banded));
+            }
+        }
+    }
+
+    for (int64_t t : {1, 8}) {
+        test_cases.emplace_back(new test_trellis_group(512, t));
+    }
+
     test_cases.emplace_back(new test_get_rows_back(GGML_TYPE_F32, 1, 8, 2, 1, false));
     test_cases.emplace_back(new test_get_rows_back(GGML_TYPE_F32, 1, 70000, 4, 1, false)); // row count > CUDA grid-y limit (65535)
     for (ggml_type type : all_types) {
@@ -10802,6 +11289,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_I64, { 1, 8, 1, 3 }, { 1, 1 }, 2, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_I32, { 1, 8, 1, 3 }, { 1, 1 }, 2, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_Q8_0, GGML_TYPE_I32, { 256, 5, 1, 3 }, { 1, 1, }, 1, false));
+    for (ggml_type src_type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
+        for (ggml_type type : {GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV}) { // Lamplight 0135: the chat memory writes
+            for (int b : {1, 7}) {
+                for (bool v : {false, true}) {
+                    test_cases.emplace_back(new test_set_rows(src_type, type, GGML_TYPE_I64, { 256, 5,  b, 3 }, { 1, 1, }, 1, v));
+                    test_cases.emplace_back(new test_set_rows(src_type, type, GGML_TYPE_I32, { 256, 11, 1, b }, { 2, 3, }, 7, v));
+                }
+            }
+        }
+    }
     for (ggml_type src_type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
         for (ggml_type type : all_types) {
             for (int b : {1, 7}) {
@@ -11296,6 +11793,20 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    for (ggml_type type_q : {GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV}) { // Lamplight 0135: chat memory copies both ways
+        test_cases.emplace_back(new test_cpy(GGML_TYPE_F32, type_q, {256, 4, 4, 4}));
+        test_cases.emplace_back(new test_cpy(GGML_TYPE_F32, type_q, {256, 2, 3, 4}, {-1,-1,-1,-1}, {0, 2, 1, 3}));
+        test_cases.emplace_back(new test_cpy(type_q, GGML_TYPE_F32, {256, 4, 4, 4}));
+        test_cases.emplace_back(new test_cpy(type_q, GGML_TYPE_F32, {256, 2, 3, 4}, {-1,-1,-1,-1}, {0, 2, 1, 3}));
+        test_cases.emplace_back(new test_cpy(type_q, type_q, {256, 4, 4, 4}));
+        test_cases.emplace_back(new test_get_rows(type_q, 256, 5, 4, 1, 1, false));
+        test_cases.emplace_back(new test_get_rows(type_q, 256, 5, 4, 7, 1, true));
+    }
+    // Lamplight 0135: a quantized cache read as f16 (0039, Progressive Memory's batch overlay)
+    for (ggml_type type_q : {GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q5_1, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_NL, GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV}) {
+        test_cases.emplace_back(new test_cpy(type_q, GGML_TYPE_F16, {256, 4, 4, 4}));
+        test_cases.emplace_back(new test_cpy(type_q, GGML_TYPE_F16, {256, 2, 3, 4}, {-1,-1,-1,-1}, {0, 2, 1, 3}));
+    }
     for (ggml_type type_src : {GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_F32}) {
         for (ggml_type type_dst : all_types) {
             test_cases.emplace_back(new test_cpy(type_src, type_dst, {256, 4, 4, 4}));
@@ -13014,6 +13525,39 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // Lamplight 0135: Progressive Memory's flash attention with its log-sum-exp (0045): one word (its use), a few, a
+    // batch; GQA; a long cache (split into parts on the card); with and without a sink
+    for (ggml_type t : { GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV }) {
+        for (int hs : { 64, 128 }) {
+            for (int nr2 : { 1, 4 }) {
+                for (int kv : { 113, 512, 8192 }) {
+                    for (int nb : { 1, 2, 40 }) {
+                        for (bool sinks : { false, true }) {
+                            test_cases.emplace_back(new test_flash_attn_ext_lse(hs, hs, 4, {nr2, 1}, kv, nb, true, sinks, 0.0f, 0.0f, GGML_PREC_F32, t, t));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Lamplight 0135: the 3-bit and 2-bit chat memory types (0038 q3_0, 0046 q2_kv), alone and under a sharper K
+    for (auto kv_types : std::vector<std::pair<ggml_type, ggml_type>>{
+            {GGML_TYPE_Q3_0, GGML_TYPE_Q3_0}, {GGML_TYPE_Q4_0, GGML_TYPE_Q3_0}, {GGML_TYPE_Q8_0, GGML_TYPE_Q3_0},
+            {GGML_TYPE_Q2_KV, GGML_TYPE_Q2_KV}, {GGML_TYPE_Q4_0, GGML_TYPE_Q2_KV}, {GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV}, {GGML_TYPE_F16, GGML_TYPE_Q3_0}}) {
+        for (int hs : { 64, 128 }) {
+            for (int nr2 : { 1, 4 }) {
+                for (int kv : { 113, 512 }) {
+                    for (int nb : { 1, 3, 32, 75 }) {
+                        for (ggml_prec prec : { GGML_PREC_F32, GGML_PREC_UNDEFINED }) {
+                            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {nr2, 1}, kv, nb, true, false, 0.0f, 0.0f, prec, kv_types.first, kv_types.second));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // asymmetric head_dim (hsk != hsv) with one or both sides not 64-aligned
     test_cases.emplace_back(new test_flash_attn_ext(72, 64, 4, {1, 1}, 256, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(64, 72, 4, {1, 1}, 256, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
@@ -13389,6 +13933,18 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 128, 1, 1));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 16, 1, 1));
+    // Lamplight 0135: replay of pending tokens (MTP on Qwen 3.5 / 3.6), every count 0..n_pend across sequences
+    for (bool keep : { false, true }) {
+        for (bool kda : { false, true }) {
+            for (int64_t T : { 1, 2, 4, 17, 64, 100 }) {
+                test_cases.emplace_back(new test_gated_delta_net_replay(4, 64,  T, 1, 3, 1, kda, keep));
+                test_cases.emplace_back(new test_gated_delta_net_replay(4, 64,  T, 4, 3, 1, kda, keep));
+                test_cases.emplace_back(new test_gated_delta_net_replay(2, 128, T, 3, 4, 2, kda, keep));
+            }
+            test_cases.emplace_back(new test_gated_delta_net_replay(4, 32,  4, 2, 1, 1, kda, keep));
+            test_cases.emplace_back(new test_gated_delta_net_replay(4, 16,  4, 5, 4, 1, kda, keep));
+        }
+    }
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 16, 1, 1, 1, true, true));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 16, 1, 1, 1, false, true));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 64, 1, 2));
@@ -13517,6 +14073,33 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 // Test cases for performance evaluation: should be representative of real-world use cases
 static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     std::vector<std::unique_ptr<test_case>> test_cases;
+
+    // Lamplight 0139: NariQ coded linears against plain GGUF weights of about the same size, at Qwen3.8-27B's MLP shape
+    // (5120 -> 17408 and back), one token (decode) to 512 (prefill); the speed bar is "not slower than the plain type"
+    for (int t : {1, 4, 16, 32, 64, 128, 512}) {
+        for (ggml_type type : {GGML_TYPE_TRL2, GGML_TYPE_TRL3, GGML_TYPE_TRL4}) {
+            test_cases.emplace_back(new test_trellis(type, 5120, 17408, t, {1, 128, 1}, {1, 128, 1}));
+            test_cases.emplace_back(new test_trellis(type, 17408, 5120, t, {1, 128, 1}, {1, 128, 1}));
+        }
+        // Lamplight 0139: Flash-Next's coded experts (gate/up 2560 -> 640 on one shared input, down 640 -> 2560),
+        // 64 of them with 8 used, against q4_K / q3_K / q2_K experts through mul_mat_id
+        for (ggml_type type : {GGML_TYPE_TRL2, GGML_TYPE_TRL3, GGML_TYPE_TRL4}) {
+            test_cases.emplace_back(new test_trellis_id(type, 2560, 640, 64, 8, true, t, {1, 128, 1}, {1, 128, 1}));
+            test_cases.emplace_back(new test_trellis_id(type, 640, 2560, 64, 8, false, t, {1, 128, 1}, {1, 128, 1}));
+        }
+        for (ggml_type type : {GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K}) {
+            test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 64, 8, true, 640, t, 2560));
+        }
+        // 640 is not a multiple of 256, so k-quant files store the down experts in a 32-wide fallback
+        for (ggml_type type : {GGML_TYPE_IQ4_NL, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0}) {
+            test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 64, 8, false, 2560, t, 640));
+        }
+        // q8_0 and f16: what the int8 and f16 long-batch paths multiply after their decode
+        for (ggml_type type : {GGML_TYPE_Q2_K, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ3_XXS, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_F16}) {
+            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 17408, t, 5120, {1, 1}, {1, 1}));
+            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 5120, t, 17408, {1, 1}, {1, 1}));
+        }
+    }
 
     for (float n : {128.0f, 4096.0f, 32768.0f, 1048576.0f}) {
         test_cases.emplace_back(new test_arange(GGML_TYPE_F32, 0.0f, n, 1.0f));

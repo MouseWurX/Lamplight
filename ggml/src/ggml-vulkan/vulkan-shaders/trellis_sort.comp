@@ -1,0 +1,71 @@
+#version 450
+
+// Lamplight 0139: coded experts for trellis_mvq: the chunk's picks r = first + t (t < T) sorted by expert on the card,
+// then cut in runs of at most NT picks of one expert. perm[j] = t in expert order; run c = (expert, start, count), or
+// expert -1 past the last run (those workgroups return).
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter {
+    uint T;
+    uint E;
+    uint first;
+    uint e_used;
+    uint e_nb1;
+    uint i_offset;
+    uint max_runs;
+    uint nt;  // picks per run at most
+} p;
+
+#define NT p.nt
+
+layout(binding = 0, std430) readonly buffer I { int data_i[]; };
+layout(binding = 1, std430) writeonly buffer P { uint data_p[]; };   // [T] perm, then [max_runs][3] runs
+
+#define MAX_E 2048
+shared uint cnt[MAX_E];
+shared uint fill[MAX_E];
+
+int pick(uint t) {
+    const uint r = p.first + t;
+    return data_i[p.i_offset + (r / p.e_used) * p.e_nb1 + r % p.e_used];
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    for (uint e = tid; e < p.E; e += 256u) {
+        cnt[e] = 0u;
+    }
+    barrier();
+    for (uint t = tid; t < p.T; t += 256u) {
+        const int e = pick(t);
+        if (e >= 0 && uint(e) < p.E) {
+            atomicAdd(cnt[uint(e)], 1u);
+        }
+    }
+    barrier();
+    if (tid == 0u) {
+        uint off = 0u, run = 0u;
+        for (uint e = 0u; e < p.E; ++e) {
+            const uint c = cnt[e];
+            fill[e] = off;
+            for (uint s = 0u; s < c; s += NT) {
+                data_p[p.T + 3u * run] = e;
+                data_p[p.T + 3u * run + 1u] = off + s;
+                data_p[p.T + 3u * run + 2u] = min(NT, c - s);
+                ++run;
+            }
+            off += c;
+        }
+        for (; run < p.max_runs; ++run) {
+            data_p[p.T + 3u * run] = 0xFFFFFFFFu;
+        }
+    }
+    barrier();
+    for (uint t = tid; t < p.T; t += 256u) {
+        const int e = pick(t);
+        if (e >= 0 && uint(e) < p.E) {
+            data_p[atomicAdd(fill[uint(e)], 1u)] = t;
+        }
+    }
+}

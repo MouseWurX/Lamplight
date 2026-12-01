@@ -2,7 +2,7 @@
 # Lamplight 0030 test: a lookup table read through our own window (LLAMA_TABLE_DIRECT=1, unbuffered I/O) gives the
 # same words as the memory map, with a big window, with a tiny one that keeps giving pages back, with the brain read
 # whole (--load-mode none) and with two chats at once.
-#   python3 engine/tests/table-window.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
+#   python3 lamplight/tests/table-window.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
 # The tiny brain is a Qwen3.8-Flash-Next shaped one (qwen4exp: n-gram table, hyper-connections, sparse attention)
 # made by llama.cpp's own tests/test-llama-archs, with sparse attention forced on (top_k 64) and a longer context.
 import os, subprocess, sys, tempfile

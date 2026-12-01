@@ -1,0 +1,25 @@
+#version 450
+
+// Lamplight 0139: v[t][k] *= s16[k / 16] in place, so the f16 weights of the long-batch product stay exact integers
+// (the per-16-input scale of a NariQ weight moves onto the input). One invocation per (entry, token).
+
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter {
+    uint K;
+    uint s_offset;
+} p;
+
+layout(binding = 0, std430) readonly buffer S { float16_t data_s[]; };
+layout(binding = 1, std430) buffer V { float data_v[]; };
+
+void main() {
+    const uint k = gl_GlobalInvocationID.x;
+    const uint t = gl_GlobalInvocationID.y;
+    if (k >= p.K) {
+        return;
+    }
+    data_v[t * p.K + k] *= float(data_s[p.s_offset + k / 16u]);
+}

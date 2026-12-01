@@ -956,6 +956,14 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
         .to_float                 = (ggml_to_float_t) dequantize_row_tq2_0,
         .from_float_ref           = (ggml_from_float_t) quantize_row_tq2_0_ref,
     },
+    [GGML_TYPE_PTQ1_0] = {
+        .type_name                = "ptq1_0",
+        .blck_size                = QK_PTQ1_0,
+        .type_size                = sizeof(block_ptq1_0),
+        .is_quantized             = true,
+        .to_float                 = (ggml_to_float_t) dequantize_row_ptq1_0,
+        .from_float_ref           = (ggml_from_float_t) quantize_row_ptq1_0_ref,
+    },
     [36] = { // GGML_TYPE_IQ4_NL_4_4
         .type_name                = "TYPE_IQ4_NL_4_4 REMOVED, use IQ4_NL with runtime repacking",
         .blck_size                = 0,
@@ -974,6 +982,13 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
         .type_size                = 0,
         .is_quantized             = false,
     },
+    // trellis fork: no per-row to_float because only 16-row groups decode on their own; only the trellis ops read these types
+    [GGML_TYPE_TRL1] = { .type_name = "trl1", .blck_size = 16, .type_size = 2, .is_quantized = true },
+    [GGML_TYPE_TRL2] = { .type_name = "trl2", .blck_size = 16, .type_size = 4, .is_quantized = true },
+    [GGML_TYPE_TRL3] = { .type_name = "trl3", .blck_size = 16, .type_size = 6, .is_quantized = true },
+    [GGML_TYPE_TRL4] = { .type_name = "trl4", .blck_size = 16, .type_size = 8, .is_quantized = true },
+    [GGML_TYPE_TRL5] = { .type_name = "trl5", .blck_size = 16, .type_size = 10, .is_quantized = true },
+    [GGML_TYPE_TRL6] = { .type_name = "trl6", .blck_size = 16, .type_size = 12, .is_quantized = true },
 };
 
 const struct ggml_type_traits * ggml_get_type_traits(enum ggml_type type) {
@@ -1130,9 +1145,12 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "GLU",
 
     "MOE_DOORBELL",
+
+    "TRELLIS",
+    "TRELLIS_GET_ROWS",
 };
 
-static_assert(GGML_OP_COUNT == 100, "GGML_OP_COUNT != 100");
+static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1245,9 +1263,12 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "glu(x)",
 
     "moe_doorbell(x)",
+
+    "trellis(w,x)",
+    "trellis_get_rows(w,ids)",
 };
 
-static_assert(GGML_OP_COUNT == 100, "GGML_OP_COUNT != 100");
+static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -1460,6 +1481,7 @@ enum ggml_type ggml_ftype_to_ggml_type(enum ggml_ftype ftype) {
         case GGML_FTYPE_MOSTLY_Q4_1:          wtype = GGML_TYPE_Q4_1;  break;
         case GGML_FTYPE_MOSTLY_Q1_0:          wtype = GGML_TYPE_Q1_0;  break;
         case GGML_FTYPE_MOSTLY_Q2_0:          wtype = GGML_TYPE_Q2_0;  break;
+        case GGML_FTYPE_MOSTLY_PTQ1_0:        wtype = GGML_TYPE_PTQ1_0; break;
         case GGML_FTYPE_MOSTLY_Q5_0:          wtype = GGML_TYPE_Q5_0;  break;
         case GGML_FTYPE_MOSTLY_Q5_1:          wtype = GGML_TYPE_Q5_1;  break;
         case GGML_FTYPE_MOSTLY_Q8_0:          wtype = GGML_TYPE_Q8_0;  break;
@@ -4000,6 +4022,157 @@ struct ggml_tensor * ggml_get_rows(
     return result;
 }
 
+// trellis fork: ggml_trellis_mul_mat, ggml_trellis_get_rows, ggml_trellis_get_rows_band
+
+bool ggml_is_trellis_type(enum ggml_type type) {
+    return type >= GGML_TYPE_TRL1 && type <= GGML_TYPE_TRL6;
+}
+
+static_assert(7 + GGML_TRELLIS_MAX_PARTS <= GGML_TRELLIS_BAND_ROW0, "trellis descriptor overlaps the band row0 slot");
+
+struct ggml_tensor * ggml_trellis_mul_mat(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * w,
+        struct ggml_tensor  * x,
+        struct ggml_tensor  * s16,
+        struct ggml_tensor  * pre,
+        struct ggml_tensor  * post,
+        struct ggml_tensor  * pin,
+        struct ggml_tensor  * pout,
+        const int32_t       * desc,
+        int                   n_desc) {
+    GGML_ASSERT(ggml_is_trellis_type(w->type) && ggml_is_matrix(w));
+    GGML_ASSERT(x->type == GGML_TYPE_F32 && x->ne[0] == w->ne[0]);
+    GGML_ASSERT(s16->type == GGML_TYPE_F16 && s16->ne[0] == w->ne[0] / 16);
+    GGML_ASSERT(pre->type == GGML_TYPE_F32 && pre->ne[0] == w->ne[0]);
+    GGML_ASSERT(post->type == GGML_TYPE_F32 && post->ne[0] == w->ne[1]);
+    GGML_ASSERT(pin == NULL || (pin->type == GGML_TYPE_I32 && pin->ne[0] == w->ne[0]));
+    GGML_ASSERT(pout == NULL || (pout->type == GGML_TYPE_I32 && pout->ne[0] == w->ne[1]));
+    GGML_ASSERT(ggml_trellis_desc_supported(w->ne[0], w->ne[1], desc, n_desc));
+
+    struct ggml_tensor * result = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, w->ne[1], x->ne[1], x->ne[2], x->ne[3]);
+    ggml_set_op_params(result, desc, n_desc * sizeof(int32_t));
+
+    result->op     = GGML_OP_TRELLIS;
+    result->src[0] = w;
+    result->src[1] = x;
+    result->src[2] = s16;
+    result->src[3] = pre;
+    result->src[4] = post;
+    result->src[5] = pin;
+    result->src[6] = pout;
+
+    return result;
+}
+
+struct ggml_tensor * ggml_trellis_mul_mat_id(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * w,
+        struct ggml_tensor  * x,
+        struct ggml_tensor  * ids,
+        struct ggml_tensor  * s16,
+        struct ggml_tensor  * pre,
+        struct ggml_tensor  * post,
+        const int32_t       * desc,
+        int                   n_desc) {
+    GGML_ASSERT(ggml_is_trellis_type(w->type) && w->ne[3] == 1 && ggml_is_contiguous(w));
+    const int64_t K = w->ne[0], N = w->ne[1], E = w->ne[2];
+    GGML_ASSERT(x->type == GGML_TYPE_F32 && x->ne[0] == K && x->ne[3] == 1);
+    GGML_ASSERT(ids->type == GGML_TYPE_I32 && ids->ne[2] == 1 && ids->ne[3] == 1 && ids->ne[1] == x->ne[2]);
+    GGML_ASSERT(x->ne[1] == 1 || x->ne[1] == ids->ne[0]);
+    GGML_ASSERT(s16->type == GGML_TYPE_F16 && s16->ne[0] == K / 16 && s16->ne[1] == E && ggml_is_contiguous(s16));
+    GGML_ASSERT(pre->type == GGML_TYPE_F32 && pre->ne[0] == K && pre->ne[1] == E && ggml_is_contiguous(pre));
+    GGML_ASSERT(post->type == GGML_TYPE_F32 && post->ne[0] == N && post->ne[1] == E && ggml_is_contiguous(post));
+    GGML_ASSERT(ggml_trellis_desc_supported(K, N, desc, n_desc));
+
+    struct ggml_tensor * result = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, N, ids->ne[0], ids->ne[1]);
+    ggml_set_op_params(result, desc, n_desc * sizeof(int32_t));
+
+    result->op     = GGML_OP_TRELLIS;
+    result->src[0] = w;
+    result->src[1] = x;
+    result->src[2] = s16;
+    result->src[3] = pre;
+    result->src[4] = post;
+    result->src[5] = NULL;
+    result->src[6] = NULL;
+    result->src[7] = ids;
+
+    return result;
+}
+
+struct ggml_tensor * ggml_trellis_get_rows(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * w,
+        struct ggml_tensor  * ids,
+        struct ggml_tensor  * s16,
+        struct ggml_tensor  * pre,
+        struct ggml_tensor  * post,
+        const int32_t       * desc,
+        int                   n_desc) {
+    GGML_ASSERT(ggml_is_trellis_type(w->type) && ggml_is_matrix(w));
+    GGML_ASSERT(ids->type == GGML_TYPE_I32 && ggml_is_vector(ids));
+    GGML_ASSERT(s16->type == GGML_TYPE_F16 && s16->ne[0] == w->ne[0] / 16);
+    GGML_ASSERT(pre->type == GGML_TYPE_F32 && pre->ne[0] == w->ne[0]);
+    GGML_ASSERT(post->type == GGML_TYPE_F32 && post->ne[0] == w->ne[1]);
+    GGML_ASSERT(ggml_trellis_desc_supported(w->ne[0], w->ne[1], desc, n_desc) && desc[0] == 0); // rows unrotated
+
+    struct ggml_tensor * result = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, w->ne[0], ids->ne[0]);
+    ggml_set_op_params(result, desc, n_desc * sizeof(int32_t));
+
+    result->op     = GGML_OP_TRELLIS_GET_ROWS;
+    result->src[0] = w;
+    result->src[1] = ids;
+    result->src[2] = s16;
+    result->src[3] = pre;
+    result->src[4] = post;
+
+    return result;
+}
+
+struct ggml_tensor * ggml_trellis_get_rows_band(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * prev,
+        struct ggml_tensor  * w,
+        struct ggml_tensor  * ids,
+        struct ggml_tensor  * gather,
+        int64_t               row0,
+        struct ggml_tensor  * s16,
+        struct ggml_tensor  * pre,
+        struct ggml_tensor  * post,
+        const int32_t       * desc,
+        int                   n_desc) {
+    GGML_ASSERT(ggml_is_trellis_type(w->type) && ggml_is_matrix(w));
+    GGML_ASSERT(ids->type == GGML_TYPE_I32 && ggml_is_vector(ids));
+    GGML_ASSERT(gather->type == GGML_TYPE_I32 && ggml_is_vector(gather));
+    GGML_ASSERT(row0 >= 0 && row0 + w->ne[1] <= gather->ne[0] && row0 <= INT32_MAX);
+    GGML_ASSERT(s16->type == GGML_TYPE_F16 && s16->ne[0] == w->ne[0] / 16);
+    GGML_ASSERT(pre->type == GGML_TYPE_F32 && pre->ne[0] == w->ne[0]);
+    GGML_ASSERT(post->type == GGML_TYPE_F32 && post->ne[0] == w->ne[1]);
+    GGML_ASSERT(ggml_trellis_desc_supported(w->ne[0], w->ne[1], desc, n_desc) && desc[0] == 0); // rows unrotated
+
+    struct ggml_tensor * result;
+    if (prev) {
+        GGML_ASSERT(prev->type == GGML_TYPE_F32 && prev->ne[0] == w->ne[0] && prev->ne[1] == ids->ne[0]);
+        result = ggml_view_tensor(ctx, prev);  // in place: the earlier bands' rows stay
+    } else {
+        result = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, w->ne[0], ids->ne[0]);
+    }
+    ggml_set_op_params(result, desc, n_desc * sizeof(int32_t));
+    ggml_set_op_params_i32(result, GGML_TRELLIS_BAND_ROW0, (int32_t) row0);
+
+    result->op     = GGML_OP_TRELLIS_GET_ROWS;
+    result->src[0] = w;
+    result->src[1] = ids;
+    result->src[2] = s16;
+    result->src[3] = pre;
+    result->src[4] = post;
+    result->src[5] = gather;
+    result->src[6] = prev;
+
+    return result;
+}
+
 // ggml_get_rows_back
 
 struct ggml_tensor * ggml_get_rows_back(
@@ -6383,7 +6556,7 @@ struct ggml_tensor * ggml_solve_tri(
 
 // ggml_gated_delta_net
 
-struct ggml_tensor * ggml_gated_delta_net(
+static struct ggml_tensor * ggml_gated_delta_net_impl(
         struct ggml_context * ctx,
         struct ggml_tensor  * q,
         struct ggml_tensor  * k,
@@ -6391,7 +6564,12 @@ struct ggml_tensor * ggml_gated_delta_net(
         struct ggml_tensor  * g,
         struct ggml_tensor  * beta,
         struct ggml_tensor  * state,
-        int64_t               K) {
+        struct ggml_tensor  * pend_k,
+        struct ggml_tensor  * pend_v,
+        struct ggml_tensor  * pend_gb,
+        struct ggml_tensor  * n_rep,
+        int64_t               K,
+        bool                  keep) {
     GGML_ASSERT(ggml_is_contiguous_rows(q));
     GGML_ASSERT(ggml_is_contiguous_rows(k));
     GGML_ASSERT(ggml_is_contiguous_rows(v));
@@ -6435,7 +6613,59 @@ struct ggml_tensor * ggml_gated_delta_net(
     result->src[4] = beta;
     result->src[5] = state;
 
+    const bool replay = pend_k != NULL;
+    GGML_ASSERT((pend_v != NULL) == replay && (pend_gb != NULL) == replay && (n_rep != NULL) == replay);
+    GGML_ASSERT(replay || !keep);
+    if (replay) {
+        const int64_t n_pend = pend_k->ne[2];
+
+        GGML_ASSERT(K == 1);
+        GGML_ASSERT(pend_k->type == GGML_TYPE_F32 && pend_v->type == GGML_TYPE_F32 && pend_gb->type == GGML_TYPE_F32);
+        GGML_ASSERT(n_rep->type == GGML_TYPE_I32);
+        GGML_ASSERT(pend_k->nb[0] == sizeof(float) && pend_v->nb[0] == sizeof(float) && pend_gb->nb[0] == sizeof(float));
+        GGML_ASSERT(pend_k->ne[0]  == k->ne[0] && pend_k->ne[1]  == k->ne[1] && pend_k->ne[3]  == n_seqs);
+        GGML_ASSERT(pend_v->ne[0]  == S_v      && pend_v->ne[1]  == H        && pend_v->ne[2]  == n_pend   && pend_v->ne[3]  == n_seqs);
+        GGML_ASSERT(pend_gb->ne[0] == g->ne[0] && pend_gb->ne[1] == H        && pend_gb->ne[2] == 2*n_pend && pend_gb->ne[3] == n_seqs);
+        GGML_ASSERT(ggml_is_contiguous(n_rep) && ggml_nelements(n_rep) == n_seqs);
+
+        ggml_set_op_params_i32(result, 1, (int32_t) n_pend);
+        ggml_set_op_params_i32(result, 2, keep ? 1 : 0);
+
+        result->src[6] = pend_k;
+        result->src[7] = pend_v;
+        result->src[8] = pend_gb;
+        result->src[9] = n_rep;
+    }
+
     return result;
+}
+
+struct ggml_tensor * ggml_gated_delta_net_ext(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * q,
+        struct ggml_tensor  * k,
+        struct ggml_tensor  * v,
+        struct ggml_tensor  * g,
+        struct ggml_tensor  * beta,
+        struct ggml_tensor  * state,
+        struct ggml_tensor  * pend_k,
+        struct ggml_tensor  * pend_v,
+        struct ggml_tensor  * pend_gb,
+        struct ggml_tensor  * n_rep,
+        bool                  keep) {
+    return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, 1, keep);
+}
+
+struct ggml_tensor * ggml_gated_delta_net(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * q,
+        struct ggml_tensor  * k,
+        struct ggml_tensor  * v,
+        struct ggml_tensor  * g,
+        struct ggml_tensor  * beta,
+        struct ggml_tensor  * state,
+        int64_t               K) {
+    return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, NULL, NULL, NULL, NULL, K, false);
 }
 
 // ggml_lightning_indexer
@@ -8191,6 +8421,7 @@ size_t ggml_quantize_chunk(
         case GGML_TYPE_Q6_K:    result = quantize_q6_K   (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case GGML_TYPE_TQ1_0:   result = quantize_tq1_0  (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case GGML_TYPE_TQ2_0:   result = quantize_tq2_0  (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
+        case GGML_TYPE_PTQ1_0:  result = quantize_ptq1_0 (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case GGML_TYPE_IQ2_XXS: result = quantize_iq2_xxs(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case GGML_TYPE_IQ2_XS:  result = quantize_iq2_xs (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case GGML_TYPE_IQ3_XXS: result = quantize_iq3_xxs(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;

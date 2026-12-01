@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Lamplight 0018 test: the live trace sent every N written words (expert_trace_every), on the same tiny made-up
 # mixture-of-experts brain as experts-per-word.py (16 experts, 2 per word, 4 layers).
-#   python3 engine/tests/trace-every.py <llama.cpp checkout with the patches, built> [work folder]
+#   python3 lamplight/tests/trace-every.py <llama.cpp checkout with the patches, built> [work folder]
 import json, os, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: trace-every.py <llama.cpp checkout with the patches, built> [work folder]')
 WORK = sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='te-')

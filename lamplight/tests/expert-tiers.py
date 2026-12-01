@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Lamplight 0020 test: the expert tiers (warm experts pinned in RAM, cold experts read whole) on the tiny made-up
 # mixture-of-experts brain from experts-per-word.py (16 experts, 2 per word, 4 layers, random weights).
-#   python3 engine/tests/expert-tiers.py <llama.cpp checkout with the patches, built> [work folder]
+#   python3 lamplight/tests/expert-tiers.py <llama.cpp checkout with the patches, built> [work folder]
 # It needs llama-server built in <checkout>/build/bin, numpy, and the checkout's gguf-py. Checks: with both tiers off
 # nothing is printed and nothing changes; with each tier on, and both, the words and odds are the same as off (the
 # tiers only move bytes, never change a number); the cold tier asks for picked experts and skips recently used ones;

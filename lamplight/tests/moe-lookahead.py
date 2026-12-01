@@ -4,7 +4,7 @@
 # misses go up ahead. Only where the experts sit changes, never which are used, so the words must be identical, also
 # with a guess that is wrong on purpose (LLAMA_MOE_LOOKAHEAD_SCRAMBLE). The cache needs a card, so a stand-in card runs
 # on this machine (ggml-rpc-server; build the checkout with GGML_RPC=ON). The speed can only be seen on a real card.
-#   python3 engine/tests/moe-lookahead.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-lookahead.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-lookahead.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='lookahead-')

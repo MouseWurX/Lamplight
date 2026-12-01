@@ -1,0 +1,138 @@
+#version 450
+
+// Lamplight 0139: y = W^ x for short batches on integer dot products: the decoded values v (-126..126) as packed
+// int8, the input as int8 with one scale per 16-input tile (trellis_q8.comp, s16 folded in), so each lane's four
+// products of a row are one dotPacked4x8EXT. One workgroup per (16-row tile row, run of up to NT rows); four 32-lane
+// groups split K; each lane decodes 8 weights per tile once for all the run's rows.
+// EXPERTS: rows are picks sorted by expert (trellis_sort.comp); a run's rows share an expert, whose slice is decoded.
+
+#extension GL_EXT_control_flow_attributes : require
+#ifdef TRELLIS_IDOT
+#extension GL_EXT_integer_dot_product : require
+#define dot4(a, b) dotPacked4x8EXT(a, b)
+#else
+// devices without integer dot products: the same sum, byte by byte
+int dot4(int a, int b) {
+    int s = 0;
+    [[unroll]] for (int i = 0; i < 32; i += 8) {
+        s += bitfieldExtract(a, i, 8) * bitfieldExtract(b, i, 8);
+    }
+    return s;
+}
+#endif
+
+layout(constant_id = 0) const uint BITS = 3;
+layout(constant_id = 1) const uint NT = 1;
+layout(constant_id = 2) const uint EXPERTS = 0;
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter {
+    uint K;
+    uint N;
+    uint T;         // rows
+    uint q_offset;  // words
+} p;
+
+layout(binding = 0, std430) readonly buffer Q { uint data_q[]; };
+layout(binding = 1, std430) readonly buffer XQ { int data_xq[]; };
+layout(binding = 2, std430) readonly buffer XS { float data_xs[]; };
+layout(binding = 3, std430) writeonly buffer B { float data_b[]; };
+layout(binding = 4, std430) readonly buffer P { uint data_p[]; };
+
+
+uint trellis_state(uint hi, uint lo, uint o) {
+    return ((hi << o) | ((lo >> 1u) >> (31u - o))) >> 16u;
+}
+
+// a lane's 8 values of the tile at word `tile`, as unsigned bytes v + 126 (0..252): lo = output a / 4, inputs
+// 2 (a % 4) + {0, 1, 8, 9}; hi = output + 8. The lane's stream from bit o is aligned once (wi, o: per lane, worked out
+// by the caller), so each window's word and shift are constants (run 13: 1.4-2x faster one token in trellis_mv3).
+void trellis_decode_packed(uint tile, const uint wi[4], uint o, out uint lo, out uint hi) {
+    uint q[4];
+    [[unroll]] for (uint i = 0; i < 4u; ++i) {
+        q[i] = data_q[tile + wi[i]];
+    }
+    const uint a0 = (q[0] << o) | ((q[1] >> 1u) >> (31u - o));
+    const uint a1 = (q[1] << o) | ((q[2] >> 1u) >> (31u - o));
+    const uint a2 = (q[2] << o) | ((q[3] >> 1u) >> (31u - o));
+    uint m[8];
+    [[unroll]] for (uint j = 0; j < 8u; ++j) {
+        const uint bo = j * BITS;
+        const uint st = bo < 32u ? trellis_state(a0, a1, bo) : trellis_state(a1, a2, bo - 32u);
+        // the four 6-bit fields' sum in the top byte
+        m[j] = (((st * 0x83DCD12Du) >> 2) & 0x3f3f3f3fu) * 0x01010101u;
+    }
+    lo = (m[0] >> 24) | ((m[1] >> 16) & 0xff00u) | ((m[2] >> 8) & 0xff0000u) | (m[3] & 0xff000000u);
+    hi = (m[4] >> 24) | ((m[5] >> 16) & 0xff00u) | ((m[6] >> 8) & 0xff0000u) | (m[7] & 0xff000000u);
+}
+
+shared float red[NT * 256];
+
+void main() {
+    const uint J = gl_WorkGroupID.x;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint lane = tid & 31u, g = tid >> 5;
+    const uint kt = p.K / 16u;
+    const uint nw = 8u * BITS, TOTAL = 256u * BITS;
+    uint st0 = (8u * lane + 1u) * BITS + TOTAL - 16u;
+    if (st0 >= TOTAL) st0 -= TOTAL;
+    const uint w0 = st0 >> 5, o = st0 & 31u;
+    uint wi[4];
+    [[unroll]] for (uint k = 0; k < 4u; ++k) {
+        wi[k] = w0 + k >= nw ? w0 + k - nw : w0 + k;
+    }
+
+    uint e = 0u, start = gl_WorkGroupID.y * NT, n = min(NT, p.T - min(p.T, start));
+    if (EXPERTS != 0u) {
+        const uint run = gl_WorkGroupID.y;
+        e = data_p[p.T + 3u * run];
+        if (e == 0xFFFFFFFFu) {
+            return;
+        }
+        start = data_p[p.T + 3u * run + 1u];
+        n = data_p[p.T + 3u * run + 2u];
+    }
+    uint rows[NT];
+    [[unroll]] for (uint t = 0; t < NT; ++t) {
+        rows[t] = EXPERTS != 0u ? data_p[start + min(t, n - 1u)] : start + min(t, n - 1u);
+    }
+    const uint q0 = p.q_offset + e * (p.N / 16u) * kt * nw;
+
+    float acc0[NT], acc1[NT];
+    [[unroll]] for (uint t = 0; t < NT; ++t) {
+        acc0[t] = 0.0;
+        acc1[t] = 0.0;
+    }
+    for (uint i = g; i < kt; i += 4u) {
+        uint lo, hi;
+        trellis_decode_packed(q0 + (J * kt + i) * nw, wi, o, lo, hi);
+        [[unroll]] for (uint t = 0; t < NT; ++t) {
+            if (t < n) {
+                const uint xi = rows[t] * kt + i;
+                const int xw = data_xq[xi * 4u + (lane & 3u)];
+                const float s = data_xs[xi];
+                // v = byte - 126 = (byte ^ 0x80, as a signed byte) + 2: add twice the lane's input sum to each dot
+                const int off = 2 * dot4(0x01010101, xw);
+                acc0[t] += float(dot4(int(lo ^ 0x80808080u), xw) + off) * s;
+                acc1[t] += float(dot4(int(hi ^ 0x80808080u), xw) + off) * s;
+            }
+        }
+    }
+    const uint r0 = lane >> 2, part = g * 4u + (lane & 3u);
+    [[unroll]] for (uint t = 0; t < NT; ++t) {
+        red[t * 256u + r0 * 16u + part] = acc0[t];
+        red[t * 256u + (r0 + 8u) * 16u + part] = acc1[t];
+    }
+    barrier();
+    for (uint c = tid; c < NT * 16u; c += 128u) {
+        const uint t = c / 16u, row = c % 16u;
+        float sum = 0.0;
+        [[unroll]] for (uint k = 0; k < 16u; ++k) {
+            sum += red[t * 256u + row * 16u + k];
+        }
+        if (t < n) {
+            data_b[rows[t] * p.N + 16u * J + row] = sum;
+        }
+    }
+}

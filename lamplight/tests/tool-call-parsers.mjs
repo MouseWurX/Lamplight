@@ -6,7 +6,7 @@
 // models/ggml-vocab-qwen35.gguf and ggml-vocab-gemma-4.gguf), then checked against the server's grammar.
 // With an old tree as well, the prompts must be the same in both (the tool shapes don't change) and every reply must
 // parse at least as well as before.
-//   node engine/tests/tool-call-parsers.mjs <llama.cpp checkout with the patches, built> [old checkout, built] [work folder]
+//   node lamplight/tests/tool-call-parsers.mjs <llama.cpp checkout with the patches, built> [old checkout, built] [work folder]
 // Each checkout needs build/bin/libllama-common.so (cmake -DLLAMA_BUILD_TESTS=ON, then ninja llama-common).
 import fs from 'node:fs';
 import os from 'node:os';

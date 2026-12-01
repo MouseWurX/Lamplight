@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Lamplight 0120 test: with LLAMA_SPEC_MB=1, llama-server keeps a rejected draft token when the brain rates it at
 # least as likely as its replacement (llamAmpere's mb-MTP). Off unless set; Turbo only in Bob.
-#   python3 engine/tests/spec-mb.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
+#   python3 lamplight/tests/spec-mb.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
 # Two tiny brains of the same shape (llama.cpp's tests/test-llama-archs, as in spec-gate.py) from different seeds: one
 # writes, the other drafts for it, so many drafts are thrown away, the case the mode-biased accept is for.
 import hashlib, json, os, subprocess, sys, tempfile, time, urllib.request

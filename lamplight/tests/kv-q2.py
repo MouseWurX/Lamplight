@@ -12,7 +12,7 @@
 #   - drift (llama-perplexity --kl-divergence against f16): q8_0 < q4_0 < q3_0 < q2_kv, and the sharp ring brings
 #     q2_kv's down. The random tiny brain only shows the order, never by how much a real brain would drift: it blows
 #     every rounding up (q4_0 already changes the top word half the time), so there is no bar on q2_kv's size here.
-#   python3 engine/tests/kv-q2.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/kv-q2.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 # It needs llama-completion, llama-perplexity, test-quantize-fns and ggml-rpc-server in <checkout>/build/bin, and a C++
 # compiler.
 import os, re, subprocess, sys, tempfile, time
