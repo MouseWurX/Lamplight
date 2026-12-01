@@ -17,6 +17,13 @@
 
 using json = common_json;
 
+// Lamplight tool-lock (LLAMA_TOOL_LOCK=1, off by default): a raw-string tool input whose schema is an enum or a
+// const of strings may only be written as one of those strings. Returns the allowed strings, longest first so an
+// ordered choice never stops on a shorter value that is the start of a longer one; empty when the input is free text
+// or the switch is off.
+bool common_chat_tool_lock_on();
+std::vector<std::string> common_chat_string_choices(const common_chat_schema & schema);
+
 // iterate over the function tools of an OpenAI-style tools array, passing each tool with its index in the array
 void foreach_function(const json & tools, const std::function<void(size_t, const json &)> & fn);
 

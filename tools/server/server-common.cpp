@@ -1631,6 +1631,42 @@ json oaicompat_chat_params_parse(
         }
     }
 
+    // Lamplight tool-lock (LLAMA_TOOL_LOCK=1, off by default): a step that offers no tools (or tool_choice "none")
+    // can't open a tool call. The brain's tool-call opener tokens are banned for that reply, so it answers in words
+    // instead of writing a call nobody will run. Only an opener that is one added token of the brain's own (control or user-defined) is banned; other text is untouched.
+    static const bool tool_lock = [] { const char * e = getenv("LLAMA_TOOL_LOCK"); return e && e[0] == '1'; }();
+    if (tool_lock && (!has_tools || inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_NONE) && vocab != nullptr) {
+        static const char * openers[] = {
+            "<tool_call>", "<|tool_call>", "<|tool_call_start|>", "<|tool_calls_section_begin|>",
+            "<|tool_calls_begin|>", "[TOOL_CALLS]", "<|python_tag|>",
+            "<\xef\xbd\x9c" "tool\xe2\x96\x81" "calls\xe2\x96\x81" "begin\xef\xbd\x9c>",  // DeepSeek's full-width bars
+        };
+        json bias = json::array();
+        if (llama_params.contains("logit_bias")) {
+            const auto & old = llama_params.at("logit_bias");
+            if (old.is_array()) {
+                bias = old;
+            } else if (old.is_object()) {
+                for (const auto & el : old.items()) {
+                    char * end;
+                    long tok = strtol(el.key().c_str(), &end, 10);
+                    bias.push_back(json::array({ *end == 0 ? json(tok) : json(el.key()), el.value() }));
+                }
+            }
+        }
+        int banned = 0;
+        for (const char * o : openers) {
+            const auto special = common_tokenize(vocab, o, false, true);
+            if (special.size() == 1 && (llama_vocab_get_attr(vocab, special[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                bias.push_back(json::array({ special[0], false }));
+                banned++;
+            }
+        }
+        if (banned) {
+            llama_params["logit_bias"] = bias;
+        }
+    }
+
     // the session owns these, the server applies them with server_task::apply_chat_session()
     for (const char * key : { "grammar_lazy", "grammar_triggers", "preserved_tokens" }) {
         llama_params.erase(key);
