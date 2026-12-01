@@ -84,29 +84,29 @@ Every build of Lamplight starts from b12359's source, and Bob lays Lamplight ove
 (the CUDA or Vulkan build and its CUDA runtime). Both came only from github.com/ggml-org/llama.cpp. We keep our own
 saved copy too, so nothing stops if that repo is ever gone:
 
-- **Our saved copy:** the pre-release [llama.cpp-b12359](https://github.com/MouseWurX/Bob/releases/tag/llama.cpp-b12359)
-  on Bob's GitHub, made by `.github/workflows/llama-copy.yml` (run by hand). It holds the whole git history up to b12359
-  as one bundle (`git clone llama.cpp-b12359.bundle` gives the same repo and commit as ggml-org's), the source alone as
-  a tar.gz, every file of ggml-org's b12359 release (byte for byte, checked against GitHub's sha256), the MIT licence and
-  `SHA256SUMS`. It's never marked latest, so Bob's own updates never see it.
-- **Lamplight builds** (`.github/workflows/brain-engine.yml`) get the source through
-  [`engine/fetch-llama.sh`](../engine/fetch-llama.sh): our copy first, ggml-org second, and the commit must be
-  `bob.bundledLlamaSha` either way.
-- **Rental pods** (`model-lab/forge/pod/llama-tools.sh`, `aifeui.sh`) try our copy first too.
-- **The Android app** (`android/tools/fetch-llama.*`) uses ggml-org, and our bundle if ggml-org doesn't answer (its
-  pinned commit is in b12359's history).
+- **Our saved copy:** the pre-release `llama.cpp-b12359` on Lamplight's GitHub (moved from Bob's on Dec 1 2026),
+  made by `.github/workflows/llama-copy.yml` (run by hand). It holds the whole git history up to b12359 as one bundle
+  (`git clone llama.cpp-b12359.bundle` gives the same repo and commit as ggml-org's), the source alone as a tar.gz,
+  every file of ggml-org's b12359 release (byte for byte, checked against GitHub's sha256), the MIT licence and
+  `SHA256SUMS`. It's never marked latest. Lamplight's own repo already holds llama.cpp's history up to `lamplight/BASE`.
+- **Rental pods** (Bob's `model-lab/forge/pod/llama-tools.sh`) try our copy first; the pods that build the engine
+  (`aifeui.sh`, `bits-pilot.sh`) clone Lamplight at the release Bob pins.
+- **The Android app** (Bob's `android/tools/fetch-llama.*`) uses ggml-org, and our bundle if ggml-org doesn't answer
+  (its pinned commit is in b12359's history).
 - **Bob on your computer** asks ggml-org for the tested llama.cpp release first, and our saved copy only if ggml-org
-  doesn't answer (`src/engines.js`, `findRelease`). The files and checksums are the same.
-- **Every Bob release** carries `Bob-<version>-llama.cpp-b12359-source.tar.gz` (`installer/make-llama-source.sh`):
-  llama.cpp b12359 unchanged with this map inside, and `lamplight/` with our patches, ENGINE-MAP.md, and the source
-  with every patch applied, so anyone can read or check exactly what we changed.
+  doesn't answer (Bob's `src/engines.js`, `findRelease`, `LLAMA_COPY_REPO`). The files and checksums are the same.
+- **Every Bob release** carries `Bob-<version>-llama.cpp-b12359-source.tar.gz` (Bob's
+  `installer/make-llama-source.sh`): llama.cpp b12359 unchanged with this map inside, and `lamplight/` with the
+  patches (from `lamplight/export-patches.sh`), ENGINE-MAP.md, PATCHES.md and Lamplight's source at the release Bob
+  pins, so anyone can read or check exactly what we changed.
 
-Still from ggml-org only: `engine/try-newer.sh` (it looks for newer llama.cpp builds, which only ggml-org has), the
-Lab's model converter (`src/lab-teach.js`, pinned to b12032), and the CUDA pod image `ghcr.io/ggml-org/llama.cpp`
-(`src/rental.js`). To save another tag, run the workflow with that tag.
+Still from ggml-org only: `lamplight/try-newer.sh` (it looks for newer llama.cpp builds, which only ggml-org has), the
+Lab's model converter (Bob's `src/lab-teach.js`, pinned to b12032), and the CUDA pod image `ghcr.io/ggml-org/llama.cpp`
+(Bob's `src/rental.js`). To save another tag, run the workflow with that tag.
 
 ## Moving to a newer llama.cpp
 
-Follow [engine/README.md](../engine/README.md) and the checklist in ENGINE-MAP.md. Then set `bob.bundledLlamaTag`
-and `bob.bundledLlamaSha` in `package.json` to the new tag and its full commit, run **Save our llama.cpp copy** for it,
-and update the counts on this page.
+Follow the checklist in ENGINE-MAP.md (`lamplight/try-newer.sh` and the weekly **Lamplight newer** check do the
+rebase). Then update `lamplight/BASE`, run **Save our llama.cpp copy** for the new tag, and update the counts on this
+page. Bob follows with `bob.bundledLlamaTag` and `bob.bundledLlamaSha` in his `package.json`, and the new release in
+`bob.brainEngine`.
