@@ -1202,7 +1202,7 @@ extern "C" {
         uint32_t step_cap;      // the edge's cap on the step (0 = none)
         uint32_t last_step;     // the step the last read bigger than the chat step was read at (0 = none yet)
         int64_t  min_free_mib;  // the last free card memory read before a big step (-1 = unknown)
-        int64_t  spill_mib;     // this program's shared memory use above the start (Windows, -1 = unknown)
+        int64_t  spill_mib;     // this program's shared (system) memory use, MiB (Windows, -1 = unknown); over the spill limit = spilled
         uint32_t n_hot;         // decodes read at the chat step for heat
         uint32_t n_edge;        // times the edge lowered the cap
         char     why[96];

@@ -14,8 +14,9 @@
 //  2. The card memory edge. Before a decode that would read at a step bigger than the chat step, it reads each card's
 //     free memory (ggml's own figure for the backend: cudaMemGetInfo, or WDDM's budget with GGML_CUDA_WDDM_BUDGET=1;
 //     Vulkan's memory budget) and, on Windows, this program's use of shared system memory (DXGI, every adapter, this
-//     process only). When a card is under LLAMA_LIVE_GUARD_MARGIN_MIB (512) free, or the shared use rose more than
-//     LLAMA_LIVE_GUARD_SPILL_MIB (512) since the context was made (the card spilled), the step is capped at the chat step,
+//     process only). When a card is under LLAMA_LIVE_GUARD_MARGIN_MIB (512) free, or the shared use is over
+//     LLAMA_LIVE_GUARD_SPILL_MIB (512) (the card spilled; counted from zero, not from when the context was made, since
+//     the laptop A/B showed a spill made while loading: 1.9 GB that a rise never saw), the step is capped at the chat step,
 //     as Bob's GUPPI stepped back (halving would not help: the free figure doesn't move with the step, since the working
 //     memory was set aside for the full step when the context was made). The cap holds until the context is made
 //     again. A smaller step works in less of the card's working memory; the memory itself goes back only when the
@@ -257,6 +258,13 @@ llama_live_guard::llama_live_guard(std::vector<ggml_backend_dev_t> gpus_, uint32
         pci.emplace_back(p.device_id ? p.device_id : "");
     }
     shared0 = shared_use_mib();
+    spill   = shared0;
+    spill_at = now_ms();
+    if (shared0 > spill_limit) {
+        LLAMA_LOG_WARN("live guard (0175): !!! the card already spilled %lld MiB into shared memory as this context was made: "
+                       "the brain and its context don't fit on the card, so it runs many times slower; a smaller context "
+                       "or fewer layers on the card fit\n", (long long) shared0);
+    }
     LLAMA_LOG_WARN("live guard (0175): on, chat step %u, step %u, %u MiB kept free on %zu card(s), heat read every %.0f s%s\n",
         chat, n_ubatch, margin, gpus.size(), every_ms/1000.0, shared0 >= 0 ? ", spill watched (Windows)" : "");
 }
@@ -325,8 +333,8 @@ int64_t llama_live_guard::free_mib() {
 
 void llama_live_guard::check_edge(uint32_t want) {
     min_free = free_mib();
-    const int64_t sh = shared0 >= 0 ? shared_use_mib() : -1;
-    spill = sh >= 0 ? std::max<int64_t>(0, sh - shared0) : -1;
+    spill    = shared0 >= 0 ? shared_use_mib() : -1;
+    spill_at = now_ms();
     const bool tight   = min_free >= 0 && min_free < (int64_t) margin;
     const bool spilled = spill > spill_limit;
     if (!tight && !spilled) {
@@ -346,7 +354,12 @@ void llama_live_guard::check_edge(uint32_t want) {
 }
 
 uint32_t llama_live_guard::step(uint32_t want, uint32_t n_tokens) {
-    read_heat(now_ms());
+    const int64_t now = now_ms();
+    read_heat(now);
+    if (shared0 >= 0 && now - spill_at >= every_ms) { // keep the spill figure in the replies fresh, at the heat cadence
+        spill    = shared_use_mib();
+        spill_at = now;
+    }
     uint32_t use = want;
     const bool big = n_tokens > chat && want > chat;
     if (big) {

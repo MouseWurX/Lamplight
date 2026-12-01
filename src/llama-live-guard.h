@@ -39,7 +39,7 @@ private:
     uint32_t margin;        // MiB kept free on every card
     int64_t  every_ms;      // heat read at most this often
     int64_t  clear_ms;      // clear of heat for this long before carrying on
-    int64_t  spill_limit;   // MiB of this program's shared (system) memory use above the start that counts as a spill
+    int64_t  spill_limit;   // MiB of this program's shared (system) memory use that counts as a spill
 
     bool        hot = false;
     int64_t     hot_since   = 0;
@@ -52,7 +52,8 @@ private:
     uint32_t cap       = 0;   // edge cap on the step (0 = none)
     int64_t  min_free  = -1;  // the last free figure read before a big step
     int64_t  shared0   = -1;  // this program's shared memory use when the guard started (Windows), MiB
-    int64_t  spill     = 0;   // the last spill figure, MiB
+    int64_t  spill     = -1;  // this program's shared memory use at the last read (Windows), MiB; -1 = no reading
+    int64_t  spill_at  = 0;   // when it was read, ms
     uint32_t n_hot     = 0;   // decodes taken at the chat step for heat
     uint32_t n_edge    = 0;   // times the edge lowered the cap
     uint32_t last_used = 0;
