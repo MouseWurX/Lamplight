@@ -2728,7 +2728,19 @@ struct llama_model_qwen35 : public llama_model_base {
 
     struct graph : public llm_build_delta_net_base {
         graph(const llm_graph_params & params);
-    private:
+        // Lamplight 0176: what a looped pass adds a low-rank change to (qwen35_loop)
+        enum { LOOP_LORA_QKV, LOOP_LORA_BETA, LOOP_LORA_ALPHA, LOOP_LORA_SSM_OUT, LOOP_LORA_Q, LOOP_LORA_O, LOOP_LORA_UP, LOOP_LORA_DOWN, LOOP_LORA_COUNT };
+    protected:
+        // Lamplight 0176: the helpers alone, qwen35_loop builds its own body
+        struct no_build {};
+        graph(const llm_graph_params & params, no_build) : llm_build_delta_net_base(params) {}
+
+        // Lamplight 0176: hooks for a looped pass inside build_layer_attn_linear; plain Qwen3.5 leaves them as they are.
+        // loop_lora adds a pass's low-rank change to y = W x (target: one of the LOOP_LORA_* below), loop_mask
+        // zeroes the words that stopped (rank: 3 for [*, n_seq_tokens, n_seqs], 4 for [*, *, n_seq_tokens, n_seqs])
+        virtual ggml_tensor * loop_lora(ggml_tensor * y, ggml_tensor * x, int target) const { GGML_UNUSED(x); GGML_UNUSED(target); return y; }
+        virtual ggml_tensor * loop_mask(ggml_tensor * t, int rank) const { GGML_UNUSED(rank); return t; }
+
         ggml_tensor * build_layer_attn(
         llm_graph_input_attn_kv * inp_attn,
                     ggml_tensor * cur,
@@ -2758,6 +2770,67 @@ struct llama_model_qwen35 : public llama_model_base {
 
     struct graph_mtp : public llm_graph_context {
         graph_mtp(const llm_graph_params & params);
+    };
+
+    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+};
+
+// Lamplight 0176: Qwen3.5 with a looped core and a per-word pass router (see src/models/qwen35-loop.cpp)
+struct llama_model_qwen35_loop : public llama_model_qwen35 {
+    llama_model_qwen35_loop(const struct llama_model_params & params) : llama_model_qwen35(params) {}
+    void load_arch_hparams(llama_model_loader & ml) override;
+    void load_arch_tensors(llama_model_loader & ml) override;
+    void post_arch_tensors(llama_model_loader & ml) override;
+
+    uint32_t n_layer_physical() const override { return n_phys; }
+    int layer_physical(int il) const override { return il < n_phys ? il : slot_phys.at(il - n_phys); }
+
+    int      n_phys     = 0;
+    uint32_t core_start = 0;
+    uint32_t core_end   = 0;
+    uint32_t max_passes = 0;
+    uint32_t min_passes = 1;
+
+    std::vector<int> lin_core;  // the core's linear-attention layers (physical ids), in order
+    std::vector<int> slot_phys; // cache slot n_phys + i -> physical layer
+    // cache slot of linear layer il on pass p (p 0 is the layer itself)
+    int slot_of(int il, int p) const;
+
+    struct lora {
+        ggml_tensor * a = nullptr; // {n_in, rank}
+        ggml_tensor * b = nullptr; // {rank, n_out}, scale folded in
+        ggml_tensor * g = nullptr; // {rank, max_passes - 1}: 1 + the pass's rank gate
+    };
+    struct loop_layer {
+        ggml_tensor * mix_norm  = nullptr;
+        ggml_tensor * mix_a     = nullptr; // {n_embd, rank}
+        ggml_tensor * mix_b     = nullptr; // {rank, n_embd}
+        ggml_tensor * mix_gamma = nullptr; // {n_embd, max_passes - 1}
+        ggml_tensor * mix_kappa = nullptr; // {n_embd, max_passes - 1}: 1 + delta kappa
+        lora lo[graph::LOOP_LORA_COUNT];
+    };
+    std::vector<loop_layer> loop_layers; // indexed by physical layer - core_start
+
+    ggml_tensor * entry_norm_s = nullptr;
+    ggml_tensor * entry_norm_a = nullptr;
+    ggml_tensor * entry_a      = nullptr; // {2 n_embd, rank}
+    ggml_tensor * entry_b      = nullptr; // {rank, n_embd}
+    ggml_tensor * entry_gs     = nullptr; // {n_embd, max_passes - 1}: tanh(state gate)
+    ggml_tensor * entry_gm     = nullptr; // {n_embd, max_passes - 1}
+    ggml_tensor * router_w     = nullptr; // {n_embd}: norm weight times head
+    ggml_tensor * router_b     = nullptr; // {max_passes}
+
+    struct graph : public llama_model_qwen35::graph {
+        graph(const llm_graph_params & params);
+    private:
+        int           lp_pass = 0;       // the pass being built, 0 = the plain layer
+        int           lp_il   = -1;      // its physical layer
+        ggml_tensor * lp_active = nullptr; // [1, n_tokens]: 1 while a word still runs, null = all run
+
+        ggml_tensor * loop_lora(ggml_tensor * y, ggml_tensor * x, int target) const override;
+        ggml_tensor * loop_mask(ggml_tensor * t, int rank) const override;
+        ggml_tensor * build_loop_attn(llm_graph_input_attn_kv * inp, ggml_tensor * cur, ggml_tensor * inp_pos, int il);
+        ggml_tensor * build_loop_ffn(ggml_tensor * cur, int il);
     };
 
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
