@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Lamplight 0035 test: POST /context {"n_ctx": N} makes llama-server's context again with a new size and keeps the
 # brain loaded (its placement didn't change), and the words match a server started at that size.
-#   python3 engine/tests/ctx-change.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
+#   python3 lamplight/tests/ctx-change.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
 # The tiny brain is the Qwen3.8-Flash-Next shaped one from llama.cpp's tests/test-llama-archs (as in table-window.py).
 import hashlib, json, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: ctx-change.py <llama.cpp checkout, built> [work folder]')

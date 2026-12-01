@@ -7,7 +7,7 @@
 #   - the same words as in-place reads without it and as without the cache, in line and queued by a thread,
 #     at a few cache sizes and with a 2048-token step; a cache too small for two halves reads with one zone as before
 #   - on unless =0 (0075), and quiet when unset where it can't run; NOT USED without in-place reads and next to the drive tier, with the same words
-#   python3 engine/tests/moe-read-ahead.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-read-ahead.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-read-ahead.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='readahead-')

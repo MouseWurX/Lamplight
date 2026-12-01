@@ -170,6 +170,8 @@ static constexpr int bob_wire_ops[] = {
     GGML_OP_OPT_STEP_SGD,           // 100
     GGML_OP_GLU,                    // 101
     GGML_OP_MOE_DOORBELL,           // 102, Lamplight 0042: never sent (it holds this computer's memory addresses)
+    GGML_OP_TRELLIS,                // 103, Lamplight 0139: a NariQ coded linear
+    GGML_OP_TRELLIS_GET_ROWS,       // 104, Lamplight 0139: rows of a NariQ coded embedding
 };
 static constexpr uint32_t BOB_WIRE_OP_COUNT = sizeof(bob_wire_ops) / sizeof(bob_wire_ops[0]);
 static constexpr bool bob_wire_covers_every_op() {
@@ -3696,6 +3698,7 @@ static void ggml_backend_rpc_device_get_props(ggml_backend_dev_t dev, struct ggm
         /* .buffer_from_host_ptr  = */ false,
         /* .events                = */ true,
         /* .mmap_support          = */ true,
+        /* .fast_async_host_input = */ false,
     };
 }
 

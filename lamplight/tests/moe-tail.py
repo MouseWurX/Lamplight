@@ -6,7 +6,7 @@
 #   - the chat takes cells back as it grows (while reading and while writing) and the shelf forgets what was there
 #   - the words are the same as a plain run, over a short read, a longer read and long writing; also with borrowing
 #   - it refuses (NOT USED) with two chats at once (-np 2); next to the CPU share and the doorbell it works (0058)
-#   python3 engine/tests/moe-tail.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-tail.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-tail.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='tail-')

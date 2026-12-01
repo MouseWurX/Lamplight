@@ -12,7 +12,7 @@
 #   - batches (modes 2 and 3) and plain chat memory give the very same logits and words as before 0045;
 #   - the cache size line also says the rings' MiB;
 #   - llama-bench writing speed at a few chat lengths, before and after (a brain with 32 heads of 128, q4_0 underneath).
-#   python3 engine/tests/kv-tiers-fast.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder] [bin folder of the build before 0045]
+#   python3 lamplight/tests/kv-tiers-fast.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder] [bin folder of the build before 0045]
 # It needs llama-completion, llama-perplexity, llama-bench and ggml-rpc-server in <checkout>/build/bin, and a C++ compiler.
 import csv, os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: kv-tiers-fast.py <llama.cpp checkout, built> [work folder] [bin before 0045]')

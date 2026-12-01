@@ -28,14 +28,16 @@ static __device__ void quantize_f32_q3_0_block(const float * __restrict__ x, blo
     }
 
     const float d  = vmax / -4;
-    const float id = d ? 1.0f/d : 0.0f;
+    // Lamplight 0135 (canary fix): the reciprocal, product and sum rounded on their own as on the processor (this file
+    // is built with fast math), so every writer picks the same code at a near-tie
+    const float id = d ? __frcp_rn(d) : 0.0f;
 
     y->d = d;
 
     uint8_t  qs[QK3_0/4] = {0};
     uint32_t qh = 0;
     for (int j = 0; j < QK3_0; ++j) {
-        const int c = max(0, min(7, (int) floorf(x[j]*id + 4.5f)));
+        const int c = max(0, min(7, (int) floorf(__fadd_rn(__fmul_rn(x[j], id), 4.5f))));
         qs[j/4] |= (uint8_t) ((c & 3) << (2*(j%4)));
         qh      |= (uint32_t) ((c >> 2) & 1) << j;
     }

@@ -6,7 +6,7 @@
 #   - borrowed reading at -ub 16 gives the first word's odds and the words of a plain run at its reading step
 #   - the same with rewarm off (LLAMA_MOE_CACHE_REWARM=0)
 #   - rewarm still puts the dropped experts back before writing
-#   python3 engine/tests/moe-borrow-last-row.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-borrow-last-row.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-step-fit.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='lastrow-')

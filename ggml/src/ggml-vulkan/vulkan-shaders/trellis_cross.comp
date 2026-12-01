@@ -1,0 +1,40 @@
+#version 450
+
+// Lamplight 0139: H_m (Paley, m = 12, 20 or 68) across the m runs of each slice of a NariQ side, scratch to scratch.
+// mode bit 0: H^T (the output side's inverse). One invocation per (slice entry, slice, token).
+
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+#include "trellis_side.glsl"
+
+layout(binding = 0, std430) readonly buffer SRC { float data_src[]; };
+layout(binding = 1, std430) writeonly buffer DST { float data_dst[]; };
+
+bool trellis_residue(uint d) {
+    const uint w = d >> 5, b = d & 31u;
+    const uint word = w == 0u ? p.res0 : w == 1u ? p.res1 : p.res2;
+    return ((word >> b) & 1u) != 0u;
+}
+
+void main() {
+    const uint l = gl_GlobalInvocationID.x;
+    const uint slice = gl_GlobalInvocationID.y;
+    const uint t = gl_GlobalInvocationID.z;
+    if (l >= p.len) {
+        return;
+    }
+    const uint a = l / p.run, j = l % p.run;
+    const bool inverse = (p.mode & 1u) != 0u;
+    const uint q = p.m - 1u;
+    float sum = 0.0;
+    for (uint b = 0u; b < p.m; ++b) {
+        const uint r = inverse ? b : a, c = inverse ? a : b;
+        // H = I + S: S[0][c] = 1, S[r][0] = -1, S[r][c] = chi(c - r) (the quadratic character mod m - 1)
+        const bool plus = r == c || r == 0u || (c != 0u && trellis_residue((c + q - r) % q));
+        const float x = data_src[t * p.n + trellis_stored(b * p.run + j, slice)];
+        sum += plus ? x : -x;
+    }
+    data_dst[t * p.n + trellis_stored(l, slice)] = sum * p.scale;
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Lamplight 0013 test: experts per word changed live on a tiny made-up mixture-of-experts brain (16 experts, 2 per
 # word, 4 layers, random weights; the qwen2 word list from llama.cpp's models/ folder).
-#   python3 engine/tests/experts-per-word.py <llama.cpp checkout with the patches, built> [work folder]
+#   python3 lamplight/tests/experts-per-word.py <llama.cpp checkout with the patches, built> [work folder]
 # It needs llama-server built in <checkout>/build/bin, numpy, and the checkout's gguf-py. Checks: switching 2 -> 3 -> 2
 # -> 4 live gives the same words and the same odds as starting with --override-kv at that count; one count per layer
 # is used layer by layer (seen in the expert trace, mass included); the refusals (too many, wrong layer count, more

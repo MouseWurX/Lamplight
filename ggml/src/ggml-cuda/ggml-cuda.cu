@@ -30,6 +30,7 @@
 #include "ggml-cuda/fattn.cuh"
 #include "ggml-cuda/fp8.cuh"
 #include "ggml-cuda/fwht.cuh"
+#include "ggml-cuda/trellis.cuh"
 #include "ggml-cuda/getrows.cuh"
 #include "ggml-cuda/im2col.cuh"
 #include "ggml-cuda/mmf.cuh"
@@ -2907,6 +2908,17 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
         nb1, nb2, nb3, stream);
 }
 
+// Lamplight 0139: libtrellis on sm_80+, the own kernels elsewhere; long batches through the exact q8_0
+// decode and MMQ (int8 tensor cores) on every card
+static void ggml_cuda_op_trellis_2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    const int cc = ggml_cuda_info().devices[ctx.device].cc;
+    if (ggml_cuda_trellis_use_lib(cc, dst) && !(ggml_cuda_trellis_own_supported(dst) && ggml_cuda_trellis_q8(cc, dst, true))) {
+        ggml_cuda_op_trellis(ctx, dst);
+    } else {
+        ggml_cuda_op_trellis_own(ctx, dst);
+    }
+}
+
 static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct ggml_tensor * dst) {
     switch (dst->op) {
         case GGML_OP_ARGMAX:
@@ -3030,6 +3042,17 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
                     break;
                 default:
                     return false;
+            }
+            break;
+        case GGML_OP_TRELLIS:
+            if (dst->src[7] != nullptr) {
+                if (ggml_cuda_trellis_id_card(ggml_cuda_info().devices[ctx.device].cc, dst)) {
+                    ggml_cuda_op_trellis_id_card(ctx, dst); // Lamplight 0139: coded experts, picks on the card
+                } else {
+                    ggml_cuda_op_trellis_id(ctx, dst, ggml_cuda_op_trellis_2d); // Lamplight 0139: coded experts
+                }
+            } else {
+                ggml_cuda_op_trellis_2d(ctx, dst);
             }
             break;
         case GGML_OP_GLU:
@@ -3357,6 +3380,14 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
     }
 
     if (backend_src != backend_dst) {
+        // the copy runs on the src stream, so it must wait for the work queued on the dst stream that still reads dst
+        if (!cuda_ctx_dst->copy_event) {
+            ggml_cuda_set_device(cuda_ctx_dst->device);
+            CUDA_CHECK(cudaEventCreateWithFlags(&cuda_ctx_dst->copy_event, cudaEventDisableTiming));
+        }
+        CUDA_CHECK(cudaEventRecord(cuda_ctx_dst->copy_event, cuda_ctx_dst->stream()));
+        CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx_src->stream(), cuda_ctx_dst->copy_event, 0));
+
         // copy on src stream
         // compare the backing physical devices: distinct virtual devices may share one physical GPU,
         // in which case a same-device copy (not a peer copy) is required
@@ -3418,6 +3449,12 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
 
         if (ggml_cuda_is_view_or_noop(node)) {
             continue;
+        }
+
+        // Lamplight 0139: coded experts read their picks back to the host, as the mul_mat_id fallback does
+        if (node->op == GGML_OP_TRELLIS && node->src[7] != nullptr &&
+            !ggml_cuda_trellis_id_card(ggml_cuda_info().devices[ggml_cuda_get_device()].cc, node)) {
+            use_cuda_graph = false;
         }
 
         // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
@@ -3623,6 +3660,10 @@ static bool ggml_cuda_should_fuse_rope_set_rows(const ggml_tensor * rope,
         mode != GGML_ROPE_TYPE_MROPE && mode != GGML_ROPE_TYPE_IMROPE) {
         return false;
     }
+    // Lamplight 0128: the M-RoPE modes fuse only with GGML_CUDA_FUSE_MROPE=1 (rope.cuh)
+    if ((mode & GGML_ROPE_TYPE_MROPE) && !ggml_cuda_fuse_mrope_on()) {
+        return false;
+    }
 
     return true;
 }
@@ -3659,10 +3700,23 @@ static bool ggml_cuda_should_fuse_rms_norm_mul_rope(const ggml_tensor * rms_norm
         return false;
     }
 
-    // the fused kernel handles the norm/neox rope modes only
     const int mode = ((const int32_t *) rope->op_params)[2];
-    if (mode != GGML_ROPE_TYPE_NORMAL && mode != GGML_ROPE_TYPE_NEOX) {
+    if (mode != GGML_ROPE_TYPE_NORMAL && mode != GGML_ROPE_TYPE_NEOX &&
+        mode != GGML_ROPE_TYPE_MROPE && mode != GGML_ROPE_TYPE_IMROPE) {
         return false;
+    }
+    // Lamplight 0128: the M-RoPE modes fuse only with GGML_CUDA_FUSE_MROPE=1 (rope.cuh)
+    if ((mode & GGML_ROPE_TYPE_MROPE) && !ggml_cuda_fuse_mrope_on()) {
+        return false;
+    }
+
+    if (mode & GGML_ROPE_TYPE_MROPE) {
+        int sections[4];
+        memcpy(sections, (const int32_t *) rope->op_params + 11, sizeof(int) * 4);
+        const int sect_dims = sections[0] + sections[1] + sections[2] + sections[3];
+        if ((sections[0] <= 0 && sections[1] <= 0 && sections[2] <= 0) || sect_dims <= 0) {
+            return false;
+        }
     }
 
     const int n_dims = ((const int32_t *) rope->op_params)[1];
@@ -3740,6 +3794,47 @@ static int ggml_cuda_try_gdn_cache_fusion(
 
     fused_state_cpy.data        = (float *) dst->data; // rollback group 0 (newest)
     fused_state_cpy.slot_stride = K > 1 ? (int64_t) (dst->nb[2] / sizeof(float)) : 0;
+
+    // rs_replay: the next 4 real nodes may store the k, v, g, beta inputs into the pending rows
+    if (gdn->src[6] != nullptr && gdn->src[3]->ne[0] == 1) {
+        int    j = node_idx + skip + 1;
+        int    skip_in = skip;
+        float * in_dst[4];
+        int64_t in_nb2[4];
+        int64_t in_nb3[4];
+        int i = 0;
+        for (; i < 4 && j < cgraph->n_nodes; ++j) {
+            const ggml_tensor * n = cgraph->nodes[j];
+            if (ggml_cuda_is_view_or_noop(n)) {
+                continue;
+            }
+            const ggml_tensor * in = gdn->src[1 + i];
+            const ggml_tensor * d  = n->src[1];
+            // the cpy reads the whole input, directly or through a view of the same data
+            const ggml_tensor * s0 = n->src[0];
+            const bool whole_in = s0 == in || (s0 != nullptr && s0->data == in->data && ggml_are_same_shape(s0, in) &&
+                                               ggml_are_same_stride(s0, in));
+            if (n->op != GGML_OP_CPY || (n->flags & GGML_TENSOR_FLAG_OUTPUT) || !whole_in ||
+                d->type != GGML_TYPE_F32 || d->data == nullptr || !ggml_are_same_shape(d, in) ||
+                d->nb[0] != sizeof(float) || d->nb[1] != d->ne[0]*sizeof(float) || d->nb[2] != d->ne[0]*d->ne[1]*sizeof(float)) {
+                break;
+            }
+            in_dst[i] = (float *) d->data;
+            in_nb2[i] = d->nb[2] / sizeof(float);
+            in_nb3[i] = d->nb[3] / sizeof(float);
+            skip_in   = j - node_idx;
+            ++i;
+        }
+        if (i == 4) {
+            for (int c = 0; c < 4; ++c) {
+                fused_state_cpy.in_dst[c] = in_dst[c];
+                fused_state_cpy.in_nb2[c] = in_nb2[c];
+                fused_state_cpy.in_nb3[c] = in_nb3[c];
+            }
+            skip = skip_in;
+        }
+    }
+
     return skip;
 }
 
@@ -4580,6 +4675,26 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
     }
 
     ggml_tensor * node = cgraph->nodes[i];
+
+    // trellis fork: an MLP's up/gate, swiglu and down as one chain; consecutive coded linears of one x as an input group
+    if (node->op == GGML_OP_TRELLIS && node->src[7] == nullptr && cuda_ctx->stream_context().concurrent_events.empty() &&
+        ggml_cuda_trellis_use_lib(ggml_cuda_info().devices[cuda_ctx->device].cc, node)) {  // Lamplight 0139: the fusions are libtrellis's
+        if (ggml_cuda_trellis_mlp_chain(cgraph, i) == 4) {
+            ggml_cuda_op_trellis_mlp_chain(*cuda_ctx, cgraph->nodes + i);
+            return 3;
+        }
+        const int n = ggml_cuda_trellis_group_size(cgraph, i);
+        if (n > 1) {
+            int outputs[TRELLIS_GROUP_MAX];
+            for (int j = 0; j < n; ++j) {
+                outputs[j] = i + j;
+            }
+            if (ggml_cuda_check_fusion_memory_ranges(cgraph, i, n, outputs, n)) {
+                ggml_cuda_op_trellis_group(*cuda_ctx, cgraph->nodes + i, n);
+                return n - 1;
+            }
+        }
+    }
 
     if (node->op == GGML_OP_MUL_MAT_ID && cuda_ctx->stream_context().concurrent_events.empty() &&
             ggml_cuda_match_shared_expert(cgraph, i, i + 3) &&
@@ -5668,6 +5783,14 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
 
     ggml_cuda_set_device(cuda_ctx->device);
 
+    cuda_ctx->graph_has_trellis_op = false;
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        if (cgraph->nodes[i]->op == GGML_OP_TRELLIS) {
+            cuda_ctx->graph_has_trellis_op = true;
+            break;
+        }
+    }
+
     bool use_cuda_graph             = false;
     bool cuda_graph_update_required = false;
     const void * graph_key = nullptr;
@@ -6477,6 +6600,9 @@ static void ggml_backend_cuda_device_get_props(ggml_backend_dev_t dev, ggml_back
         /* .buffer_from_host_ptr  = */ false,
         /* .events                = */ events,
         /* .mmap_support          = */ props->type != GGML_BACKEND_DEVICE_TYPE_IGPU,
+        // Lamplight 0133 (upstream #30685): a split's host inputs go up without a wait each only with
+        // GGML_CUDA_ASYNC_INPUTS=1 (off unless set) until the test PC shows it is safe beside the MoE cache's slot maps
+        /* .fast_async_host_input = */ ggml_cuda_env_flag("GGML_CUDA_ASYNC_INPUTS"),
     };
 }
 
@@ -6562,11 +6688,24 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 default:
                     return false;
             }
+        case GGML_OP_TRELLIS:
+            // trellis fork: libtrellis's GEMV / GEMM need sm_80+ (the loader probes this op for a coded weight)
+            // Lamplight 0139: and the own kernels (trellis-own.cu) on every other card and shape
+            if (op->src[7] != nullptr) {
+                return ggml_cuda_trellis_id_card(ggml_cuda_info().devices[dev_ctx->device].cc, op) ||
+                    ggml_cuda_trellis_id_supported(ggml_cuda_info().devices[dev_ctx->device].cc, op); // Lamplight 0139: coded experts
+            }
+            return ggml_cuda_trellis_use_lib(ggml_cuda_info().devices[dev_ctx->device].cc, op) || ggml_cuda_trellis_own_supported(op);
+        case GGML_OP_TRELLIS_GET_ROWS:
+            return false; // trellis fork: the coded embedding stays in host memory (CPU op)
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
             {
                 struct ggml_tensor * a = op->src[0];
                 struct ggml_tensor * b = op->src[1];
+                if (ggml_is_trellis_type(a->type)) {
+                    return false; // trellis fork: a coded weight is only ever read by GGML_OP_TRELLIS
+                }
                 if (a->nb[0] != ggml_element_size(a) || b->nb[0] != ggml_element_size(b)) {
                     return false; // TODO this could in principle be implemented though currently there is no use case.
                 }
@@ -6605,6 +6744,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_Q2_0:
                     case GGML_TYPE_Q3_0: // Lamplight 0038: through cuBLAS (dequantized to f16), for the KV split's and Progressive Memory's scores
                     case GGML_TYPE_Q2_KV: // Lamplight 0046: the same way
+                    case GGML_TYPE_PTQ1_0:
                     case GGML_TYPE_Q4_0:
                     case GGML_TYPE_Q4_1:
                     case GGML_TYPE_Q5_0:
@@ -6647,6 +6787,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_Q2_0:
                     case GGML_TYPE_Q3_0:
                     case GGML_TYPE_Q2_KV:
+                    case GGML_TYPE_PTQ1_0:
                     case GGML_TYPE_Q4_0:
                     case GGML_TYPE_Q4_1:
                     case GGML_TYPE_Q5_0:

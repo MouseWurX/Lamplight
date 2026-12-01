@@ -9,7 +9,7 @@
 #   - borrowed reading (0048) still turns on next to it
 #   - 0054's RAM floor is on with either (0062: or on its own when LLAMA_MOE_RAM_FLOOR_MIB is set), 512 MiB unless set, engages under it (free RAM pretended) without changing
 #     the words, and 0 turns it off
-#   python3 engine/tests/moe-drive-standin.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-drive-standin.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-drive-standin.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='drive-standin-')

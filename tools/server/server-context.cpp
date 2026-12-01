@@ -1526,6 +1526,10 @@ private:
 
     std::unique_ptr<server_prompt_cache> prompt_cache;
 
+    // Lamplight 0171: the settings of the first load, so POST /context can bring the picture reader or the guesser back
+    common_params params_first;
+    bool          have_params_first = false;
+
     std::vector<uint8_t> expert_keep; // empty = all experts on
     json dials_now = json::array();   // Lamplight dials as they were set, empty = everything at 1
     server_expert_trace etrace;
@@ -1718,12 +1722,205 @@ private:
                         std::optional<std::string>(value.is_string() ? value.get<std::string>() : value.dump()));
             }
         }
+        // Lamplight 0171: settings that belong to the context (or sit beside the brain), so a switch keeps the brain
+        // loaded: flash attention, where the KV lives, the picture reader and the guesser. Nothing changes unless
+        // the body names them.
+        if (c.contains("flash_attn")) {
+            const json & f = c.at("flash_attn");
+            const std::string v = f.is_boolean() ? (f.get<bool>() ? "on" : "off") : f.is_string() ? f.get<std::string>() : "";
+            if (v == "on") {
+                next.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+            } else if (v == "off") {
+                next.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+            } else if (v == "auto") {
+                next.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+            } else {
+                return "flash_attn must be on, off or auto";
+            }
+        }
+        if (c.contains("kv_on_card")) {
+            if (!c.at("kv_on_card").is_boolean()) {
+                return "kv_on_card must be true or false";
+            }
+            next.no_kv_offload = !c.at("kv_on_card").get<bool>();
+        }
+        // a squeezed V cache is read only by flash attention: say so here rather than fail the switch
+        if (next.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED && ggml_is_quantized(next.cache_type_v)) {
+            return "flash_attn off needs cache_type_v f16, bf16 or f32 (a squeezed V cache is read only by flash attention)";
+        }
+        if (c.contains("picture_reader")) {
+            if (!c.at("picture_reader").is_boolean()) {
+                return "picture_reader must be true or false";
+            }
+            if (!c.at("picture_reader").get<bool>()) {
+                next.mmproj.path.clear();
+            } else if (params_first.mmproj.path.empty()) {
+                return "picture_reader: this brain was started without a picture reader (--mmproj)";
+            } else {
+                next.mmproj = params_first.mmproj;
+            }
+        }
+        if (c.contains("guesser")) {
+            if (!c.at("guesser").is_boolean()) {
+                return "guesser must be true or false";
+            }
+            const bool first_mtp = std::find(params_first.speculative.types.begin(), params_first.speculative.types.end(),
+                                             COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params_first.speculative.types.end();
+            // the MTP head's weights stay loaded either way: they are part of the brain's placement, and dropping
+            // them would load the whole brain again
+            next.load_mtp = params_first.load_mtp || first_mtp;
+            if (!c.at("guesser").get<bool>()) {
+                next.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
+                next.speculative.draft.mparams = common_params_model();
+            } else {
+                next.speculative.types         = params_first.speculative.types;
+                next.speculative.draft.mparams = params_first.speculative.draft.mparams;
+            }
+        }
         return "";
+    }
+
+    // Lamplight 0171: {"device": "CUDA0", "layers": [30, 31]}; no device = the first card. An empty list sends every
+    // live-moved layer home.
+    static std::string card_layers_parse(const json & j, ggml_backend_dev_t & dev, std::vector<int> & layers) {
+        if (!j.is_object() || !j.contains("layers") || !j.at("layers").is_array()) {
+            return "card_layers must be {\"device\": \"CUDA0\", \"layers\": [numbers]}";
+        }
+        if (j.contains("device")) {
+            if (!j.at("device").is_string()) {
+                return "card_layers.device must be a device name such as CUDA0 or Vulkan0";
+            }
+            dev = ggml_backend_dev_by_name(j.at("device").get<std::string>().c_str());
+            if (dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+                return "card_layers.device: no card named " + j.at("device").get<std::string>();
+            }
+        } else {
+            for (size_t i = 0; i < ggml_backend_dev_count() && dev == nullptr; i++) {
+                if (ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
+                    dev = ggml_backend_dev_get(i);
+                }
+            }
+            if (dev == nullptr) {
+                return "card_layers: there is no card";
+            }
+        }
+        for (const auto & v : j.at("layers")) {
+            if (!v.is_number_integer() || v.get<int>() < 0) {
+                return "card_layers.layers must be layer numbers (0 or more)";
+            }
+            if (std::find(layers.begin(), layers.end(), v.get<int>()) == layers.end()) {
+                layers.push_back(v.get<int>());
+            }
+        }
+        return "";
+    }
+
+    // moves layers between the card and home on the kept brain (no context alive). A move that fails is undone,
+    // with every other move of this request, and the reason is given back; the rest of the switch goes on.
+    static json card_layers_apply(llama_model * model, ggml_backend_dev_t dev, const std::vector<int> & want) {
+        json out = json::object();
+        if (model == nullptr) {
+            out["error"] = "the brain could not stay loaded, so no layers moved";
+            return out;
+        }
+        const int64_t t0 = ggml_time_us();
+        const int n_layer = llama_model_n_layer(model);
+        std::vector<std::pair<int, ggml_backend_dev_t>> undo; // what to put back if a move fails
+        int64_t up = 0, home = 0;
+        std::string err;
+        for (int il = 0; il < n_layer && err.empty(); il++) { // homes first: they free room
+            ggml_backend_dev_t now = llama_model_layer_moved_to(model, il);
+            const bool wanted = std::find(want.begin(), want.end(), il) != want.end();
+            if (now != nullptr && (!wanted || now != dev)) {
+                char e[256] = "";
+                const int64_t n = llama_model_layer_place(model, il, nullptr, e, sizeof(e));
+                if (n < 0) {
+                    err = e;
+                } else {
+                    home += n;
+                    undo.emplace_back(il, now);
+                }
+            }
+        }
+        for (int il : want) {
+            if (!err.empty()) {
+                break;
+            }
+            if (il >= n_layer) {
+                err = "layer " + std::to_string(il) + " is not in this brain (it has " + std::to_string(n_layer) + ")";
+                break;
+            }
+            if (llama_model_layer_moved_to(model, il) == dev) {
+                continue;
+            }
+            char e[256] = "";
+            const int64_t n = llama_model_layer_place(model, il, dev, e, sizeof(e));
+            if (n < 0) {
+                err = e;
+            } else if (n > 0) {
+                up += n;
+                undo.emplace_back(il, nullptr);
+            }
+        }
+        if (!err.empty()) {
+            for (auto it = undo.rbegin(); it != undo.rend(); ++it) {
+                char e[256] = "";
+                if (llama_model_layer_place(model, it->first, nullptr, e, sizeof(e)) >= 0 && it->second != nullptr) {
+                    llama_model_layer_place(model, it->first, it->second, e, sizeof(e));
+                }
+            }
+            out["error"] = err + " (no layers moved)";
+            SRV_WRN("card layers: %s, no layers moved\n", err.c_str());
+        }
+        out["device"]      = ggml_backend_dev_name(dev);
+        out["mib_up"]      = err.empty() ? up >> 20 : 0;
+        out["mib_home"]    = err.empty() ? home >> 20 : 0;
+        out["seconds"]     = (ggml_time_us() - t0)/1e6;
+        if (err.empty()) {
+            SRV_INF("card layers: %lld MiB up, %lld MiB home in %.2f s\n", (long long) (up >> 20), (long long) (home >> 20),
+                    (ggml_time_us() - t0)/1e6);
+        }
+        return out;
+    }
+
+    json card_layers_now() const {
+        json j = json::array();
+        if (model_tgt == nullptr) {
+            return j;
+        }
+        for (int il = 0; il < llama_model_n_layer(model_tgt); il++) {
+            if (ggml_backend_dev_t d = llama_model_layer_moved_to(model_tgt, il)) {
+                j.push_back({{"layer", il}, {"device", ggml_backend_dev_name(d)}});
+            }
+        }
+        return j;
+    }
+
+    // layers with weights still in RAM, and how much each would copy onto a card
+    json layers_in_ram_now() const {
+        json j = json::array();
+        if (model_tgt == nullptr) {
+            return j;
+        }
+        for (int il = 0; il < llama_model_n_layer(model_tgt); il++) {
+            if (llama_model_layer_moved_to(model_tgt, il) != nullptr) {
+                continue;
+            }
+            const size_t n = llama_model_layer_host_bytes(model_tgt, il);
+            if (n > 0) {
+                j.push_back({{"layer", il}, {"mib", (n + (1 << 20) - 1) >> 20}});
+            }
+        }
+        return j;
     }
 
     // load the model and initialize llama_context
     // this may also be called to resume from sleeping state
     bool load_model(common_params & params) {
+        if (!have_params_first) { // Lamplight 0171: what the brain was started with, for POST /context to go back to
+            params_first      = params;
+            have_params_first = true;
+        }
         spec_gate_rate = 0.0f; // Lamplight 0017: a context change may have turned the key off
         spec_gate_time = false;
         if (const char * gt = getenv("LLAMA_SPEC_GATE_TIME"); gt != nullptr && strcmp(gt, "1") == 0) {
@@ -2403,7 +2600,8 @@ private:
             }
 
             if (ret != nullptr) {
-                const float f_keep = (f_sim_best*task.tokens.size()) / ret->prompt.tokens.size();
+                // empty slot: nothing to keep, avoid 0/0 (upstream #28992)
+                const float f_keep = ret->prompt.tokens.size() > 0 ? (f_sim_best*task.tokens.size()) / ret->prompt.tokens.size() : 0.0f;
 
                 if (task.id_slot == -1) {
                     SLT_INF(*ret, "selected slot by LCP similarity, f_sim_best = %.3f (> %.3f thold), f_keep = %.3f\n",
@@ -2435,6 +2633,10 @@ private:
 
             // cache prompts only for the tasks that reuse them
             update_cache = update_cache && !task.is_stateless();
+
+            // upstream #28992 (Lamplight 0129): the checks above only say whether the slot's chat is worth saving;
+            // the cache can still hold a better start for this task (another chat that shares the system prompt)
+            update_cache = update_cache || (prompt_cache && !task.is_stateless() && prompt_cache->has_better(ret->prompt, task.tokens));
 
             if (update_cache) {
                 SRV_TRC("%s", "updating prompt cache\n");
@@ -4044,6 +4246,18 @@ private:
                             break;
                         }
                     }
+                    // Lamplight 0171: the layers to have on a card on top of where they were loaded
+                    bool               live_want = false;
+                    ggml_backend_dev_t live_dev  = nullptr;
+                    std::vector<int>   live_set;
+                    if (c.contains("card_layers")) {
+                        const std::string err = card_layers_parse(c.at("card_layers"), live_dev, live_set);
+                        if (!err.empty()) {
+                            send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
+                        live_want = true;
+                    }
                     const int32_t n_ctx_old = llama_n_ctx(ctx_tgt);
                     const int64_t t0 = ggml_time_us();
                     common_params prev = params_base;
@@ -4057,12 +4271,34 @@ private:
                     model_dft = nullptr;
                     const bool kept = llama_init->keep_model_for_next();
                     destroy();
+                    json live_info = json::object();
+                    if (live_want) {
+                        live_info = card_layers_apply(kept ? common_kept_model() : nullptr, live_dev, live_set);
+                    }
                     bool ok = load_model(next);
                     std::string note;
                     if (!ok) {
                         // back to what worked; the brain may have to load again
                         note = "the new settings failed, the old ones are back";
                         context_keys_set(keys_prev); // Lamplight 0017
+                        // Lamplight 0171: the failed try still holds the brain (only its context failed). Before, the
+                        // old settings loaded the brain a second time beside it, ran out of card memory and stopped
+                        // the engine (a 16 GB card, flash attention off at step 2048: the bigger working memory didn't
+                        // fit). Now the try is let go first and its brain kept, so going back is a context change too.
+                        spec.reset();
+                        spec_init.reset();
+                        ctx_dft   = nullptr;
+                        model_dft = nullptr;
+                        const bool kept_back = llama_init && llama_init->keep_model_for_next();
+                        if (kept_back && live_want) {
+                            // layers this request moved up may be what took the room: all go home before going back
+                            json home = card_layers_apply(common_kept_model(), live_dev, {});
+                            if (home.contains("error")) {
+                                SRV_WRN("card layers: going home after a failed switch: %s\n", home["error"].get<std::string>().c_str());
+                            }
+                            note += ", and the layers moved onto the card are home";
+                        }
+                        destroy();
                         if (!load_model(prev)) {
                             GGML_ABORT("failed to load the brain again after a context change");
                         }
@@ -4102,6 +4338,16 @@ private:
                         {"seconds",    (ggml_time_us() - t0)/1e6},
                         {"moe_cache_mib", params_base.moe_cache_size >> 20}, // Lamplight 0047
                         {"devices",    devices},                            // Lamplight 0047
+                        // Lamplight 0171
+                        {"flash_attn", params_base.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_ENABLED ? "on" :
+                                       params_base.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED ? "off" : "auto"},
+                        {"kv_on_card", !params_base.no_kv_offload},
+                        {"picture_reader", mctx != nullptr},
+                        {"guesser",    spec != nullptr},
+                        {"brain_kept", kept && llama_init && llama_init->model_was_kept()},
+                        {"card_layers", card_layers_now()},     // Lamplight 0171
+                        {"layers_in_ram", layers_in_ram_now()}, // Lamplight 0171
+                        {"card_layers_change", live_info},      // Lamplight 0171
                     };
                     queue_results.send(std::move(res));
                 } break;
@@ -8241,14 +8487,17 @@ void server_routes::init_routes() {
         auto res = create_response();
         json body = json::parse(req.body.empty() ? "{}" : req.body);
         static const char * known[] = { "n_ctx", "moe_cache_mib", "n_batch", "n_ubatch", "cache_type_k", "cache_type_v",
-                                         "moe_cache_cpu_share", "engine_keys" }; // Lamplight 0017 added all but the first two
+                                         "moe_cache_cpu_share", "engine_keys", // Lamplight 0017 added all but the first two
+                                         "flash_attn", "kv_on_card", "picture_reader", "guesser", // Lamplight 0171
+                                         "card_layers" }; // Lamplight 0171
         bool any = false;
         for (const char * k : known) {
             any = any || (body.is_object() && body.contains(k));
         }
         if (!any) {
             res->error(format_error_response("give one or more of n_ctx, moe_cache_mib, n_batch, n_ubatch, cache_type_k, "
-                                             "cache_type_v, moe_cache_cpu_share, engine_keys", ERROR_TYPE_INVALID_REQUEST));
+                                             "cache_type_v, moe_cache_cpu_share, engine_keys, flash_attn, kv_on_card, picture_reader, guesser, card_layers",
+                                             ERROR_TYPE_INVALID_REQUEST));
             return res;
         }
         auto & rd = res->rd;

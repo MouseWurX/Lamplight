@@ -1,0 +1,31 @@
+#version 450
+
+// Lamplight 0139: the elementwise ends of a NariQ linear whose side has no rotation, or whose output has a gather.
+// mode 0 (input):  scratch[t][i] = x[first + t][pin ? pin[i] : i] * pre[i]
+// mode 1 (output): dst[first + t][i] = scratch[t][j] * post[j], j = pout ? pout[i] : i
+// mode bit 3: coded experts: pre / post of the row's expert, G the ids (trellis_side.glsl)
+// One invocation per (entry, token).
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+#include "trellis_side.glsl"
+
+layout(binding = 0, std430) readonly buffer X { float data_x[]; };
+layout(binding = 1, std430) readonly buffer V { float data_v[]; };
+layout(binding = 2, std430) readonly buffer G { int data_g[]; };
+layout(binding = 3, std430) writeonly buffer DST { float data_dst[]; };
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    const uint t = gl_GlobalInvocationID.y;
+    if (i >= p.n) {
+        return;
+    }
+    const uint g0 = TRELLIS_G(p.first + t), v0 = TRELLIS_V(p.first + t);
+    const uint j = g0 != 0xFFFFFFFFu ? uint(data_g[g0 + i]) : i;
+    if ((p.mode & 1u) == 0u) {
+        data_dst[t * p.n + i] = data_x[trellis_x_row(p.first + t) + j] * data_v[v0 + i];
+    } else {
+        data_dst[p.d_offset + (p.first + t) * p.n + i] = data_x[t * p.n + j] * data_v[v0 + j];
+    }
+}

@@ -8,7 +8,7 @@
 #   - greedy words with guess-ahead are the words without it (the target checks every guess), plain and looped brains
 #   - a sampled answer (temperature 0.8, fixed seed) comes back and repeats with the same seed
 #   - another brain's DSpark draft still gets the old drafter (no Inkling line), with the words of a run without it
-#   python3 engine/tests/inkling-dspark.py <llama.cpp checkout with the patches, built> [work folder]
+#   python3 lamplight/tests/inkling-dspark.py <llama.cpp checkout with the patches, built> [work folder]
 # The drafts of both Inkling paths were compared by hand with upstream #32773 on Nov 23 2026 (same tiny brains, cloud, CPU):
 # the same drafted words at every position. Other DFlash/DSpark drafts drafted the same words before and after 0092.
 import json, os, re, subprocess, sys, tempfile, time, urllib.request

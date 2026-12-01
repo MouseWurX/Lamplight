@@ -679,17 +679,44 @@ void llm_graph_input_cls::set_input(const llama_ubatch * ubatch) {
 }
 
 void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
-    GGML_UNUSED(ubatch);
-
     const int64_t n_rs = mctx->get_n_rs();
 
-    if (s_copy) {
+    // s_copy stays unallocated when every layer reads its states in place (single-sequence decode shortcuts)
+    if (s_copy && s_copy->buffer) {
         GGML_ASSERT(ggml_backend_buffer_is_host(s_copy->buffer));
         int32_t * data = (int32_t *) s_copy->data;
 
         // assuming copy destinations ALWAYS happen ONLY on the cells between head and head+n
         for (uint32_t i = 0; i < n_rs; ++i) {
             data[i] = mctx->s_copy(i);
+        }
+    }
+
+    set_input_rep(mctx, ubatch);
+}
+
+void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mctx, const llama_ubatch * ubatch) {
+    if (!has_rep) {
+        return;
+    }
+
+    const int64_t n_seqs = ubatch->n_seqs;
+
+    int32_t * reps = (int32_t *) rep_n->data;
+    int32_t * cols = (int32_t *) rep_cols->data;
+
+    GGML_ASSERT(ggml_backend_buffer_is_host(rep_n->buffer));
+    GGML_ASSERT(ggml_backend_buffer_is_host(rep_cols->buffer));
+
+    for (int64_t s = 0; s < n_seqs; ++s) {
+        const int64_t n_rep = mctx->get_rs_rep(s);
+        GGML_ASSERT(n_rep <= n_pend);
+
+        reps[s] = n_rep;
+
+        // the conv history is [window | pending]: the window after the kept tokens
+        for (int64_t c = 0; c < n_conv; ++c) {
+            cols[s*n_conv + c] = n_rep + c;
         }
     }
 }
@@ -851,7 +878,8 @@ static int kv_tiers_mode(const llama_kv_cache_context * mctx, uint32_t n_tokens,
     if (kv == nullptr || kv->n_tiers() == 0 || training) {
         return 0;
     }
-    return n_tokens == 1 ? 1 : kv->tiers_fit(n_tokens) ? 2 : 3;
+    // Lamplight 0123: with sealed blocks one word reads like a batch too (the records are laid over the main cache)
+    return n_tokens == 1 && !kv->body_on() ? 1 : kv->tiers_fit(n_tokens) ? 2 : 3;
 }
 
 static void kv_tiers_tell(const llama_kv_cache_context * mctx, int used) {
@@ -884,6 +912,12 @@ static void kv_tiers_set_input(llm_graph_input_attn_kv * inp, const llama_kv_cac
         if (t < inp->tier_slots.size() && inp->tier_slots[t] && inp->tier_slots[t]->buffer) {
             kv->set_input_tier_fill(inp->tier_slots[t], inp->tier_cells[t], ubatch, t, mctx->get_n_kv());
         }
+    }
+    if (inp->body_pos && inp->body_pos->buffer) {
+        kv->set_input_body_pos(inp->body_pos, mctx->get_n_kv()); // Lamplight 0123
+    }
+    if (inp->body_used && kv->tiers_first(7)) {
+        LLAMA_LOG_INFO("%s: sealed blocks: words older than the rings are read from their sealed records (LLAMA_KV_BODY)\n", __func__);
     }
     // one word: the main cache's mask without the cells a tier holds (a copy of the plain mask's row)
     // (filled the plain way first: the plain mask itself may be left unallocated when no layer reads it)
@@ -1493,7 +1527,7 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
 
     const int64_t n_rs = mctx->get_recr()->get_n_rs();
 
-    if (inp_rs->s_copy) {
+    if (inp_rs->s_copy && inp_rs->s_copy->buffer) {  // unallocated when every state is read in place
         GGML_ASSERT(ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
         int32_t * data = (int32_t *) inp_rs->s_copy->data;
 
@@ -1502,6 +1536,8 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
             data[i] = mctx->get_recr()->s_copy(i);
         }
     }
+
+    inp_rs->set_input_rep(mctx->get_recr(), ubatch);
 }
 
 bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
@@ -1542,7 +1578,7 @@ void llm_graph_input_mem_hybrid_k::set_input(const llama_ubatch * ubatch) {
 
     const int64_t n_rs = mctx->get_recr()->get_n_rs();
 
-    if (inp_rs->s_copy) {
+    if (inp_rs->s_copy && inp_rs->s_copy->buffer) {  // unallocated when every state is read in place
         GGML_ASSERT(ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
         int32_t * data = (int32_t *) inp_rs->s_copy->data;
 
@@ -1551,6 +1587,8 @@ void llm_graph_input_mem_hybrid_k::set_input(const llama_ubatch * ubatch) {
             data[i] = mctx->get_recr()->s_copy(i);
         }
     }
+
+    inp_rs->set_input_rep(mctx->get_recr(), ubatch);
 }
 
 bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
@@ -1599,7 +1637,7 @@ void llm_graph_input_mem_hybrid_iswa::set_input(const llama_ubatch * ubatch) {
 
     const int64_t n_rs = mctx->get_recr()->get_n_rs();
 
-    if (inp_rs->s_copy) {
+    if (inp_rs->s_copy && inp_rs->s_copy->buffer) {  // unallocated when every state is read in place
         GGML_ASSERT(ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
         int32_t * data = (int32_t *) inp_rs->s_copy->data;
 
@@ -1608,6 +1646,8 @@ void llm_graph_input_mem_hybrid_iswa::set_input(const llama_ubatch * ubatch) {
             data[i] = mctx->get_recr()->s_copy(i);
         }
     }
+
+    inp_rs->set_input_rep(mctx->get_recr(), ubatch);
 }
 
 bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params) {
@@ -1687,6 +1727,8 @@ void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch)
             data[i] = mctx->get_recr()->s_copy(i);
         }
     }
+
+    inp_rs->set_input_rep(mctx->get_recr(), ubatch);
 }
 
 bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & params) {
@@ -2052,6 +2094,40 @@ ggml_tensor * llm_graph_context::build_rope_indexer(ggml_tensor * cur, ggml_tens
     return rp.n_rot > 0 && rp.n_offs > 0 ? ggml_rope_set_offset(res, rp.n_offs) : res;
 }
 
+// trellis fork: the logits of a coded lm_head in frequency bands: every band's coded linear, concatenated in band order,
+// then each vocabulary row picked from its band (logits[t] = banded[vocab_gather[t]])
+ggml_tensor * llm_graph_context::build_trellis_bands(ggml_tensor * cur) const {
+    ggml_tensor * banded = nullptr;
+    if (ggml_nrows(cur) == 1) {
+        // one token: concatenate pairwise, so each band is copied log2(n_bands) times instead of up to n_bands times
+        std::vector<ggml_tensor *> level;
+        for (ggml_tensor * w : model.trellis.bands) {
+            level.push_back(build_lora_mm(w, cur));
+        }
+        while (level.size() > 1) {
+            size_t n = 0;
+            for (size_t i = 0; i < level.size(); i += 2) {
+                level[n++] = i + 1 < level.size() ? ggml_concat(ctx0, level[i], level[i + 1], 0) : level[i];
+            }
+            level.resize(n);
+        }
+        banded = level.front();
+    } else {
+        for (ggml_tensor * w : model.trellis.bands) {
+            ggml_tensor * y = build_lora_mm(w, cur);
+            banded = banded ? ggml_concat(ctx0, banded, y, 0) : y;
+        }
+    }
+    if (banded->ne[1] == 1) {  // one token: the transposes are reshapes
+        ggml_tensor * bt = ggml_reshape_2d(ctx0, banded, 1, banded->ne[0]);
+        bt = ggml_get_rows(ctx0, bt, model.trellis.vocab_gather);
+        return ggml_reshape_2d(ctx0, bt, bt->ne[1], 1);
+    }
+    ggml_tensor * bt = ggml_cont(ctx0, ggml_transpose(ctx0, banded));  // [n_tokens, n_vocab]
+    bt = ggml_get_rows(ctx0, bt, model.trellis.vocab_gather);          // rows in vocabulary order
+    return ggml_cont(ctx0, ggml_transpose(ctx0, bt));                  // [n_vocab, n_tokens]
+}
+
 ggml_tensor * llm_graph_context::build_output_bands(
           ggml_tensor * w,
           ggml_tensor * cur) const {
@@ -2103,6 +2179,21 @@ ggml_tensor * llm_graph_context::build_lora_mm(
           ggml_tensor * w,
           ggml_tensor * cur,
           ggml_tensor * w_s) const {
+    // trellis fork: a trellis-coded weight runs as one coded linear (its rotations, scales and gathers included)
+    if (const llama_trellis_weight * tw = model.trellis_weight(w)) {
+        ggml_tensor * x = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx0, cur);
+        ggml_tensor * res = ggml_trellis_mul_mat(ctx0, w, x, tw->s16, tw->pre, tw->post, tw->pin, tw->pout,
+                                                 tw->desc.data(), (int) tw->desc.size());
+        // placed in the graph now, so the coded linears that read one x (q/k/v, up/gate, the DeltaNet in-projections)
+        // are consecutive nodes: the CUDA backend runs them as one input group
+        if (gf) {
+            ggml_build_forward_expand(gf, res);
+        }
+        if (w_s) {
+            res = ggml_mul(ctx0, res, w_s);
+        }
+        return res;
+    }
     if (ggml_tensor * res = build_output_bands(w, cur)) {
         return w_s ? ggml_mul(ctx0, res, w_s) : res;
     }
@@ -2187,6 +2278,22 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
           ggml_tensor * w_s,
           ggml_tensor * slots,
                  bool   cached) const {
+    // Lamplight 0139: coded experts run as one coded expert op (the MoE copy cache is off for them, see llama_context)
+    if (const llama_trellis_weight * tw = model.trellis_weight(w)) {
+        GGML_ASSERT(slots == nullptr && "trellis: coded experts and the MoE copy cache");
+        ggml_tensor * x = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx0, cur);
+        ggml_tensor * res = ggml_trellis_mul_mat_id(ctx0, w, x, ids, tw->s16, tw->pre, tw->post,
+                                                    tw->desc.data(), (int) tw->desc.size());
+        if (w_s) {
+            const int64_t n_expert = w_s->ne[0];
+            const int64_t n_tokens = cur->ne[2];
+            ggml_tensor * s = ggml_reshape_3d(ctx0, w_s, 1, n_expert, 1);
+            s = ggml_repeat_4d(ctx0, s, 1, n_expert, n_tokens, 1);
+            s = ggml_get_rows(ctx0, s, ids);
+            res = ggml_mul(ctx0, res, s);
+        }
+        return res;
+    }
     // as in build_lora_mm: the folded weight reads the transformed input, the LoRA delta reads `cur`
     ggml_tensor * cur_mm = build_hadamard_input(w, cur);
     // the experts in the MoE cache are selected by their slots
@@ -3459,13 +3566,33 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
     // we use ggml_build_forward_order to make the GET_ROWS ops stick at the beginning of the compute graph
     // this way the embeddings remain in the host buffer, and the GET_ROWS run before any other computations
     {
-        embd0 = ggml_get_rows(ctx0, tok_embd, inp->tokens);
+        // trellis fork: a trellis-coded embedding decodes its rows (in host memory, on the CPU); one in frequency bands
+        // (tok_embd NULL) decodes each id's row from its band, one op per band writing in place
+        const llama_trellis_weight * tw = tok_embd ? model.trellis_weight(tok_embd) : nullptr;
+        auto get_rows = [&](ggml_tensor * ids) {
+            if (tok_embd == nullptr) {
+                GGML_ASSERT(!model.trellis.embed_bands.empty() && model.trellis.embed_gather != nullptr);
+                ggml_tensor * rows = nullptr;
+                int64_t row0 = 0;
+                for (ggml_tensor * w : model.trellis.embed_bands) {
+                    const llama_trellis_weight * bw = model.trellis_weight(w);
+                    rows = ggml_trellis_get_rows_band(ctx0, rows, w, ids, model.trellis.embed_gather, row0, bw->s16,
+                                                      bw->pre, bw->post, bw->desc.data(), (int) bw->desc.size());
+                    row0 += w->ne[1];
+                }
+                return rows;
+            }
+            return tw ? ggml_trellis_get_rows(ctx0, tok_embd, ids, tw->s16, tw->pre, tw->post, tw->desc.data(),
+                                              (int) tw->desc.size())
+                      : ggml_get_rows(ctx0, tok_embd, ids);
+        };
+        embd0 = get_rows(inp->tokens);
         ggml_build_forward_order(gf, embd0);
 
         embd1 = inp->embd;
 
         if (has_mixed) {
-            embd2 = ggml_get_rows(ctx0, tok_embd, inp->mixed_tokens);
+            embd2 = get_rows(inp->mixed_tokens);
             ggml_build_forward_order(gf, embd2);
         }
     }
@@ -4071,6 +4198,11 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
                     inp->tier_cells.push_back(ce);
                 }
             }
+            if (inp->tiers_mode == 2 && kv->body_on()) {
+                inp->body_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, mctx_cur->get_n_kv()); // Lamplight 0123
+                ggml_set_input(inp->body_pos);
+                ggml_set_name(inp->body_pos, "attn_inp_body_pos");
+            }
         }
     }
 
@@ -4329,11 +4461,24 @@ ggml_tensor * llm_graph_context::build_attn(
         auto overlay = [&](ggml_tensor * main, bool is_k) {
             ggml_tensor * f = ggml_cast(ctx0, main, GGML_TYPE_F16);      // [d, n_head_kv, n_kv, 1]
             f = ggml_reshape_2d(ctx0, f, f->ne[0]*f->ne[1], f->ne[2]);
+            // Lamplight 0123: the sealed words, from their records. The decode is processor code, so it and the overlay
+            // that writes into its result stay on the processor (a card can't write into the processor's memory)
+            const bool on_cpu = inp->body_pos != nullptr && kvt->has_body(il) && backend_cpu != nullptr;
+            if (inp->body_pos != nullptr && kvt->has_body(il)) {
+                f = kvt->body_read(ctx0, f, inp->body_pos, il, !is_k);
+                if (on_cpu) {
+                    ggml_backend_sched_set_tensor_backend(sched, f, backend_cpu);
+                }
+                inp->body_used = 1;
+            }
             for (int t = (int) kvt->n_tiers() - 1; t >= 0; --t) {
                 ggml_tensor * ring = is_k ? kvt->get_k_tier(ctx0, il, t) : kvt->get_v_tier(ctx0, il, t);
                 ring = ggml_reshape_2d(ctx0, ring, ring->ne[0]*ring->ne[1], ring->ne[2]);
                 ggml_tensor * rows = ggml_get_rows(ctx0, ring, inp->tier_slots[t]); // f32 [d*h, w]
                 f = ggml_set_rows(ctx0, f, rows, inp->tier_cells[t]);
+                if (on_cpu) {
+                    ggml_backend_sched_set_tensor_backend(sched, f, backend_cpu);
+                }
             }
             return ggml_reshape_4d(ctx0, f, main->ne[0], main->ne[1], n_kv, 1);
         };
@@ -5101,6 +5246,8 @@ ggml_tensor * llm_graph_context::build_rs(
 static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
            ggml_context * ctx0,
      const llama_ubatch & ubatch,
+    const llama_hparams & hparams,
+    const llama_cparams & cparams,
     const llama_memory_recurrent_context * mctx_cur) {
 
     auto inp = std::make_unique<llm_graph_input_rs>(mctx_cur);
@@ -5118,13 +5265,38 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
     inp->head = mctx_cur->get_head();
     inp->rs_z = mctx_cur->get_rs_z();
 
+    inp->has_rep = mctx_cur->get_rs_replay();
+    if (inp->has_rep) {
+        // the widest conv window of the model: the delta-net conv, or the PLE n-gram conv (qwen4exp)
+        const int64_t n_conv_r = hparams.ssm_d_conv - 1;
+        const int64_t n_conv_p = hparams.ple_conv_state() > 0 ? (int64_t) (hparams.ple_conv_kernel - 1)*hparams.ple_ngram_size : 0;
+
+        inp->n_conv = std::max(n_conv_r, n_conv_p);
+        inp->n_pend = cparams.n_rs_seq + 1;
+
+        inp->rep_cols = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->n_conv, n_seqs);
+        ggml_set_input(inp->rep_cols);
+        ggml_set_name(inp->rep_cols, "rs_rep_cols");
+
+        const auto win = [&](int64_t n) {
+            return n == inp->n_conv ? inp->rep_cols : ggml_view_2d(ctx0, inp->rep_cols, n, n_seqs, inp->rep_cols->nb[1], 0);
+        };
+
+        inp->rep_cols_r = win(n_conv_r);
+        inp->rep_cols_p = n_conv_p > 0 ? win(n_conv_p) : nullptr;
+
+        inp->rep_n = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_seqs);
+        ggml_set_input(inp->rep_n);
+        ggml_set_name(inp->rep_n, "rs_rep_n");
+    }
+
     return inp;
 }
 
 llm_graph_input_rs * llm_graph_context::build_rs_inp() const {
     const auto * mctx_cur = static_cast<const llama_memory_recurrent_context *>(mctx);
 
-    auto inp = build_rs_inp_impl(ctx0, ubatch, mctx_cur);
+    auto inp = build_rs_inp_impl(ctx0, ubatch, hparams, cparams, mctx_cur);
 
     return (llm_graph_input_rs *) res->add_input(std::move(inp));
 }
@@ -5251,7 +5423,7 @@ ggml_tensor * llm_graph_context::build_rwkv_token_shift_store(
 llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
     const auto * mctx_cur = static_cast<const llama_memory_hybrid_context *>(mctx);
 
-    auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, mctx_cur->get_recr());
+    auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, hparams, cparams, mctx_cur->get_recr());
     auto inp_attn = build_attn_inp_kv_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_attn());
     place_kq_mask(inp_attn->self_attn_mask); // Lamplight 0025
 
@@ -5263,7 +5435,7 @@ llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
 llm_graph_input_mem_hybrid_k * llm_graph_context::build_inp_mem_hybrid_k() const {
     const auto * mctx_cur = static_cast<const llama_memory_hybrid_context *>(mctx);
 
-    auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, mctx_cur->get_recr());
+    auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, hparams, cparams, mctx_cur->get_recr());
     auto inp_attn = build_attn_inp_k_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_attn());
 
     auto inp = std::make_unique<llm_graph_input_mem_hybrid_k>(cparams, std::move(inp_attn), std::move(inp_rs), mctx_cur);
@@ -5274,7 +5446,7 @@ llm_graph_input_mem_hybrid_k * llm_graph_context::build_inp_mem_hybrid_k() const
 llm_graph_input_mem_hybrid_iswa * llm_graph_context::build_inp_mem_hybrid_iswa() const {
     const auto * mctx_cur = static_cast<const llama_memory_hybrid_iswa_context *>(mctx);
 
-    auto inp_rs = build_rs_inp_impl(ctx0, ubatch, mctx_cur->get_recr());
+    auto inp_rs = build_rs_inp_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_recr());
 
     // build iswa attention input
     const auto * attn_ctx = mctx_cur->get_attn();
@@ -5311,7 +5483,7 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
         uint32_t extent_swa) const {
     const auto * mctx_cur = static_cast<const llama_memory_hybrid_iswa_context *>(mctx);
 
-    auto inp_rs = build_rs_inp_impl(ctx0, ubatch, mctx_cur->get_recr());
+    auto inp_rs = build_rs_inp_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_recr());
 
     const auto * attn_ctx = mctx_cur->get_attn();
 

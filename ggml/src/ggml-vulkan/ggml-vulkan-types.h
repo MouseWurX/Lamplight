@@ -767,6 +767,10 @@ struct vk_device_struct {
     bool shader_64b_indexing;
 
     bool integer_dot_product;
+    // Which 4x8 bit packed integer dot products are accelerated
+    bool integer_dot_signed {};
+    bool integer_dot_mixed {};
+    bool integer_dot_unsigned {};
     // 0: default, 1: force mmvq, -1: disable mmvq
     int32_t mmvq_mode;
 
@@ -901,6 +905,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_contig_cpy_32, pipeline_contig_cpy_f32_f16, pipeline_contig_cpy_16, pipeline_contig_cpy_f16_f32, pipeline_contig_cpy_f32_bf16, pipeline_contig_cpy_bf16_f32, pipeline_contig_cpy_bf16_f16, pipeline_contig_cpy_f32_i32, pipeline_contig_cpy_i32_f32;
     vk_pipeline pipeline_cpy_f32_quant[GGML_TYPE_COUNT];
     vk_pipeline pipeline_cpy_quant_f32[GGML_TYPE_COUNT];
+    vk_pipeline pipeline_cpy_quant_f16[GGML_TYPE_COUNT]; // Lamplight 0135
     vk_pipeline pipeline_cpy_transpose_16, pipeline_cpy_transpose_32;
     vk_pipeline pipeline_cpy_transpose_02_16, pipeline_cpy_transpose_02_32;
     // [src0 0=fp32,1=fp16][dst]
@@ -996,6 +1001,22 @@ struct vk_device_struct {
     vk_pipeline pipeline_fwht_f32[num_fwht_pipelines];
     vk_pipeline pipeline_fwht_f16[num_fwht_pipelines];
     uint32_t    fwht_rows_per_wg[num_fwht_pipelines] = {};
+    // Lamplight 0139 (NariQ trellis): products by width (TRL1..6) and columns (1, 2, 4, 8), decode to f16 by width,
+    // side runs by log2 of the run length (1 .. 8192), Paley cross and the elementwise ends
+    vk_pipeline pipeline_trellis_mv[6][4];
+    vk_pipeline pipeline_trellis_mv_id[6]; // Lamplight 0139: coded experts
+    // Lamplight 0139: the integer-dot GEMV (dense and experts, 1/2/4/8 rows a workgroup), its int8 input, the expert sort
+    vk_pipeline pipeline_trellis_mvq[6][4][2];
+    vk_pipeline pipeline_trellis_q8;
+    vk_pipeline pipeline_trellis_mv2[6][4]; // Lamplight 0139: the staged GEMV (LAMPLIGHT_TRELLIS_VK_MV=2)
+    vk_pipeline pipeline_trellis_mv3[6][4]; // Lamplight 0139: the prefetching GEMV (LAMPLIGHT_TRELLIS_VK_MV=3)
+    vk_pipeline pipeline_trellis_sort;
+    vk_pipeline pipeline_trellis_dequant[6];
+    vk_pipeline pipeline_trellis_runs[14];
+    vk_pipeline pipeline_trellis_cross;
+    vk_pipeline pipeline_trellis_io;
+    vk_pipeline pipeline_trellis_scale;
+    vk_pipeline pipeline_trellis_scale_f16;
     vk_pipeline pipeline_cumsum_f32;
     vk_pipeline pipeline_cumsum_small_f32;
     vk_pipeline pipeline_cumsum_multipass1_f32;
@@ -1026,11 +1047,11 @@ struct vk_device_struct {
     vk_pipeline pipeline_rwkv_wkv7_f32;
     vk_pipeline pipeline_gated_linear_attn_f32;
     vk_pipeline pipeline_lightning_indexer_f32[GGML_TYPE_COUNT];
-    // [size_idx][kda] where size_idx: 0=d16, 1=d32, 2=d64, 3=d128
-    vk_pipeline pipeline_gated_delta_net[4][2];
-    vk_pipeline pipeline_gated_delta_net_cm;
-    vk_pipeline pipeline_gated_delta_net_cm_v32;
-    vk_pipeline pipeline_gated_delta_net_cm_v128;
+    // [size_idx][kda][replay] where size_idx: 0=d16, 1=d32, 2=d64, 3=d128
+    vk_pipeline pipeline_gated_delta_net[4][2][2];
+    vk_pipeline pipeline_gated_delta_net_cm[2];
+    vk_pipeline pipeline_gated_delta_net_cm_v32[2];
+    vk_pipeline pipeline_gated_delta_net_cm_v128[2];
     vk_pipeline pipeline_ssm_scan_f32_d128;
     vk_pipeline pipeline_ssm_scan_f32_d256;
     vk_pipeline pipeline_ssm_conv_f32;

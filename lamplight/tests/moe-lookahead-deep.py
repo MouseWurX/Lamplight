@@ -3,7 +3,7 @@
 # (LLAMA_MOE_LOOKAHEAD_LEARN). Like 0041 they only move where experts sit, never which are used, so the words must be
 # identical to a run without them, with a wrong guess too, inline and on a second stream. A ten-layer tiny brain on a
 # stand-in card (ggml-rpc-server; build the checkout with GGML_RPC=ON), with a cache much smaller than its experts.
-#   python3 engine/tests/moe-lookahead-deep.py <llama.cpp checkout, built> [work folder] [bin folder of the build before 0106]
+#   python3 lamplight/tests/moe-lookahead-deep.py <llama.cpp checkout, built> [work folder] [bin folder of the build before 0106]
 # With the third argument, the run without look-ahead must give that build's words too. Speed: only on a real card.
 import os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-lookahead-deep.py <llama.cpp checkout, built> [work folder] [old bin]')

@@ -1141,6 +1141,7 @@ static void ggml_backend_openvino_device_get_props(ggml_backend_dev_t dev, ggml_
         /* .buffer_from_host_ptr  = */ false,
         /* .events                = */ false,
         /* .mmap_support          = */ true,
+        /* .fast_async_host_input = */ false,
     };
 }
 
@@ -1673,6 +1674,9 @@ static ggml_openvino_op_support is_op_supported_case(const ggml_tensor * op) {
         // K > 1 (multiple state snapshots) not supported by fused op
         if (((const int32_t *) op->op_params)[0] > 1) {
             return {false, "GATED_DELTA_NET with K > 1 (multiple state snapshots) is not supported"};
+        }
+        if (((const int32_t *) op->op_params)[1] != 0) {
+            return {false, "GATED_DELTA_NET with replay of pending tokens is not supported"};
         }
         break;
     }

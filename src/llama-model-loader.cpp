@@ -60,6 +60,7 @@ const char * llama_ftype_name(llama_ftype ftype) {
         case LLAMA_FTYPE_MOSTLY_Q6_K:      name = LLAMA_FTYPE_PREFIX "Q6_K"; break;
         case LLAMA_FTYPE_MOSTLY_TQ1_0:     name = LLAMA_FTYPE_PREFIX "TQ1_0 - 1.69 bpw ternary"; break;
         case LLAMA_FTYPE_MOSTLY_TQ2_0:     name = LLAMA_FTYPE_PREFIX "TQ2_0 - 2.06 bpw ternary"; break;
+        case LLAMA_FTYPE_MOSTLY_PTQ1_0:    name = LLAMA_FTYPE_PREFIX "PTQ1_0 - 1.75 bpw ternary"; break;
         case LLAMA_FTYPE_MOSTLY_IQ2_XXS:   name = LLAMA_FTYPE_PREFIX "IQ2_XXS - 2.0625 bpw"; break;
         case LLAMA_FTYPE_MOSTLY_IQ2_XS:    name = LLAMA_FTYPE_PREFIX "IQ2_XS - 2.3125 bpw"; break;
         case LLAMA_FTYPE_MOSTLY_IQ2_S:     name = LLAMA_FTYPE_PREFIX "IQ2_S - 2.5 bpw"; break;
@@ -416,6 +417,7 @@ namespace GGUFMeta {
     template bool llama_model_loader::get_arr<std::vector<int32_t>>(enum llm_kv kid, std::vector<int32_t> & result, bool required);
     template bool llama_model_loader::get_arr<std::array<uint32_t, LLAMA_MAX_LAYERS>>(enum llm_kv kid, std::array<uint32_t, LLAMA_MAX_LAYERS> & result, bool required);
     template bool llama_model_loader::get_arr<std::vector<uint32_t>>(enum llm_kv kid, std::vector<uint32_t> & result, bool required);
+    template bool llama_model_loader::get_arr<uint32_t>(const std::string & key, std::vector<uint32_t> & result, bool required);
     template bool llama_model_loader::get_arr<std::vector<uint64_t>>(enum llm_kv kid, std::vector<uint64_t> & result, bool required);
     template bool llama_model_loader::get_arr<std::array<uint64_t, LLAMA_MAX_PLE_NGRAM>>(enum llm_kv kid, std::array<uint64_t, LLAMA_MAX_PLE_NGRAM> & result, bool required);
     template bool llama_model_loader::get_arr<std::array<uint64_t, LLAMA_MAX_PLE_HEADS>>(enum llm_kv kid, std::array<uint64_t, LLAMA_MAX_PLE_HEADS> & result, bool required);
@@ -446,6 +448,10 @@ namespace GGUFMeta {
     template bool llama_model_loader::get_key<uint32_t>   (enum llm_kv kid, uint32_t & result,    bool required);
     template bool llama_model_loader::get_key<int32_t>    (enum llm_kv kid, int32_t & result,     bool required);
     template bool llama_model_loader::get_key<std::string>(enum llm_kv kid, std::string & result, bool required);
+
+    // trellis fork: the string-keyed forms read trellis.desc.<w>, trellis.lm_head_bands and trellis.embed_bands
+    template bool llama_model_loader::get_arr<int32_t>(const std::string & key, std::vector<int32_t> & result, bool required);
+    template bool llama_model_loader::get_key<uint32_t>(const std::string & key, uint32_t & result, bool required);
 
     template<>
     bool llama_model_loader::get_key(enum llm_kv kid, enum llama_pooling_type & result, bool required) {
@@ -807,6 +813,19 @@ llama_model_loader::llama_model_loader(
     n_kv      = gguf_get_n_kv(metadata);
     n_tensors = weights_map.size();
 
+    const int version_key = gguf_find_key(metadata, "trellis.version");
+    bool has_coded_tensors = false;
+    for (const auto & item : weights_map) {
+        // Lamplight 0139: without trellis.version gguf.cpp reads NariQ's type ids as Q3_0 / Q2_KV, so the side tensors' names count too
+        has_coded_tensors |= ggml_is_trellis_type(item.second.tensor->type) || item.first.find(".trellis_") != std::string::npos;
+    }
+    if (has_coded_tensors || version_key >= 0) {
+        if (version_key < 0 || gguf_get_kv_type(metadata, version_key) != GGUF_TYPE_UINT32 ||
+            gguf_get_val_u32(metadata, version_key) != 1) {
+            throw std::runtime_error("trellis: coded tensors require trellis.version = 1 (uint32)");
+        }
+    }
+
     fver = (enum llama_fver) gguf_get_version(metadata);
 
     LLAMA_LOG_INFO("%s: loaded meta data with %d key-value pairs and %d tensors from %s (version %s)\n",
@@ -857,6 +876,7 @@ llama_model_loader::llama_model_loader(
             case GGML_TYPE_Q6_K:    ftype = LLAMA_FTYPE_MOSTLY_Q6_K;    break;
             case GGML_TYPE_TQ1_0:   ftype = LLAMA_FTYPE_MOSTLY_TQ1_0;   break;
             case GGML_TYPE_TQ2_0:   ftype = LLAMA_FTYPE_MOSTLY_TQ2_0;   break;
+            case GGML_TYPE_PTQ1_0:  ftype = LLAMA_FTYPE_MOSTLY_PTQ1_0;  break;
             case GGML_TYPE_IQ2_XXS: ftype = LLAMA_FTYPE_MOSTLY_IQ2_XXS; break;
             case GGML_TYPE_IQ2_XS:  ftype = LLAMA_FTYPE_MOSTLY_IQ2_XS;  break;
             case GGML_TYPE_IQ2_S:   ftype = LLAMA_FTYPE_MOSTLY_IQ2_S;   break;
@@ -1025,7 +1045,7 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
     }
 
     ggml_init_params params = {
-        /*.mem_size   =*/ ggml_tensor_overhead()*8,
+        /*.mem_size   =*/ ggml_tensor_overhead()*16, // Lamplight 0139: the trellis expert probe makes 11
         /*.mem_buffer =*/ NULL,
         /*.no_alloc   =*/ true,
     };
@@ -1062,6 +1082,42 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
                     b = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, w->ne[0], 512, w->ne[2], w->ne[3]);
                 }
                 op_tensor = ggml_mul_mat(ctx, w, b);
+            } break;
+        case GGML_OP_TRELLIS:
+            {
+                // trellis fork: a coded weight's linear, with dummy sides (none on both sides)
+                const int32_t desc[7] = { 0, 0, 1, 0, 0, 1, 0 };
+                if (!ggml_trellis_desc_supported(w->ne[0], w->ne[1], desc, 7)) {
+                    throw std::runtime_error(format("trellis: unsupported shape for %s", ggml_get_name(w)));
+                }
+                ggml_tensor * b    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, w->ne[0], 512);
+                ggml_tensor * s16  = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, w->ne[0] / 16);
+                ggml_tensor * pre  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, w->ne[0]);
+                ggml_tensor * post = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, w->ne[1]);
+                if (w->ne[2] > 1 || strstr(ggml_get_name(w), "_exps") != nullptr) {
+                    // Lamplight 0139: coded experts, routed as mul_mat_id
+                    const int64_t E = w->ne[2];
+                    ggml_tensor * bx   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, w->ne[0], 1, 512);
+                    ggml_tensor * ids  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, std::min<int64_t>(E, 8), 512);
+                    ggml_tensor * es16 = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, w->ne[0] / 16, E);
+                    ggml_tensor * epre = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, w->ne[0], E);
+                    ggml_tensor * epst = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, w->ne[1], E);
+                    op_tensor = ggml_trellis_mul_mat_id(ctx, w, bx, ids, es16, epre, epst, desc, 7);
+                } else {
+                    op_tensor = ggml_trellis_mul_mat(ctx, w, b, s16, pre, post, nullptr, nullptr, desc, 7);
+                }
+            } break;
+        case GGML_OP_TRELLIS_GET_ROWS:
+            {
+                const int32_t desc[7] = { 0, 0, 1, 0, 0, 1, 0 };
+                if (!ggml_trellis_desc_supported(w->ne[0], w->ne[1], desc, 7)) {
+                    throw std::runtime_error(format("trellis: unsupported shape for %s", ggml_get_name(w)));
+                }
+                ggml_tensor * ids  = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 512);
+                ggml_tensor * s16  = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, w->ne[0] / 16);
+                ggml_tensor * pre  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, w->ne[0]);
+                ggml_tensor * post = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, w->ne[1]);
+                op_tensor = ggml_trellis_get_rows(ctx, w, ids, s16, pre, post, desc, 7);
             } break;
         case GGML_OP_MUL_MAT_ID:
             {
@@ -1153,6 +1209,10 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
                 ggml_tensor * b = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, n_embd_inp, w->ne[1], 1, 1);
                 op_tensor = ggml_im2col(ctx, w, b, 1, 0, 0, 0, 1, 0, false, GGML_TYPE_F16);
             } break;
+        case GGML_OP_CPY:
+            {
+                op_tensor = ggml_cast(ctx, w, GGML_TYPE_F32);
+            } break;
         case GGML_OP_SCALE:
             {
                 op_tensor = ggml_scale(ctx, w, 1.0f);
@@ -1173,6 +1233,33 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
 
 // find the first buffer type in the list that can use the tensor
 static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hparams, ggml_tensor * tensor, ggml_op op, bool src1_noncont, const buft_list_t * buft_list) {
+    // trellis fork: a coded weight's side tensors (<w>.trellis_s16 / pre / post / pin / pout) go where the weight goes,
+    // so they are placed by the same probe, on a stand-in coded weight
+    if (!ggml_is_trellis_type(tensor->type) && strstr(tensor->name, ".trellis_") != nullptr &&
+            (op == GGML_OP_MUL_MAT || op == GGML_OP_GET_ROWS || op == GGML_OP_MUL_MAT_ID)) {
+        ggml_init_params params = { ggml_tensor_overhead(), NULL, true };
+        ggml_context_ptr ctx { ggml_init(params) };
+        // Lamplight 0139: an expert tensor's sides are probed on stand-in coded experts
+        ggml_tensor * probe = op == GGML_OP_MUL_MAT_ID ? ggml_new_tensor_3d(ctx.get(), GGML_TYPE_TRL2, 256, 256, 2) :
+                                                          ggml_new_tensor_2d(ctx.get(), GGML_TYPE_TRL2, 256, 256);
+        ggml_set_name(probe, tensor->name);
+        return select_weight_buft(hparams, probe, op, src1_noncont, buft_list);
+    }
+    // trellis fork: a banded lm_head's output.vocab_gather is an index vector read by get_rows: placing it by MUL_MAT
+    // support would put it in host memory and split the graph after the logits (the sides took the branch above)
+    if (tensor->type == GGML_TYPE_I32 && op == GGML_OP_MUL_MAT && strcmp(tensor->name, "output.vocab_gather") == 0) {
+        op = GGML_OP_GET_ROWS;
+    }
+    // trellis fork: a coded weight is only ever read by its own ops (no backend runs a plain MUL_MAT or GET_ROWS on
+    // it), so its buffer type is the first that runs those: the GPU's where libtrellis runs, else host memory for the
+    // CPU backend's op (a CPU-only run, a layer left on the CPU, the embedding)
+    if (ggml_is_trellis_type(tensor->type)) {
+        if (op == GGML_OP_MUL_MAT || op == GGML_OP_MUL_MAT_ID) {  // Lamplight 0139: experts too
+            op = GGML_OP_TRELLIS;
+        } else if (op == GGML_OP_GET_ROWS) {
+            op = GGML_OP_TRELLIS_GET_ROWS;
+        }
+    }
     GGML_ASSERT(!buft_list->empty());
     for (const auto & cur : *buft_list) {
         ggml_backend_dev_t cur_dev = cur.first;
@@ -1374,6 +1461,15 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             buft = select_weight_buft(hparams, t_meta, op, src1_noncont, buft_list);
             if (!buft) {
                 throw std::runtime_error(format("failed to find a compatible buffer type for tensor %s", tn.str().c_str()));
+            }
+            // trellis fork: say once per load when a backend/device cannot run the coded linears; the
+            // coded embedding always stays in host memory, so it does not count
+            ggml_backend_dev_t gpu = buft_list->front().first;
+            if (op == GGML_OP_MUL_MAT && ggml_is_trellis_type(t_meta->type) && !trellis_gpu_warned && gpu != nullptr &&
+                    ggml_backend_dev_type(gpu) == GGML_BACKEND_DEVICE_TYPE_GPU && ggml_backend_buft_get_device(buft) != gpu) {
+                trellis_gpu_warned = true;
+                LLAMA_LOG_WARN("trellis: %s (%s) cannot run the coded linears on this backend/device; they run on the CPU, which is much slower\n",
+                        ggml_backend_dev_name(gpu), ggml_backend_dev_description(gpu));
             }
         }
 

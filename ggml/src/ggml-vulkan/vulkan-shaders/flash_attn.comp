@@ -731,6 +731,27 @@ void main() {
         }
     }
 
+    // Lamplight 0135 (0045 on Vulkan): each row's log-sum-exp, ln of the softmax's sum (sink included) in the units of
+    // scale*KQ + mask, into dst's last slice of dim 3: head h, batch row b at h + ne1*(b + ne2*iq3)
+    if ((p.mask_n_head_log2 & LSE_ENABLE_BIT) != 0 && d_tid == 0 && col_tid == 0) {
+        const uint32_t lse_base = HSV * p.ne1 * p.ne2 * p.neq3;
+        [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
+            float mfin = Mf[r];
+            if ((p.mask_n_head_log2 & SINK_ENABLE_BIT) != 0) {
+                mfin = max(mfin, float(perElemOpGetSink(tile_row(r), 0u, ACC_TYPE(0), iq2)));
+            }
+            const float lse = mfin + log(Lf[r]);
+            const uint row = tile_row(r);
+            if (p.gqa_ratio > 1) {
+                if (row < N) {
+                    data_o[lse_base + (iq2 + row) + p.ne1 * (gqa_iq1 + p.ne2 * iq3)] = D_TYPE(lse);
+                }
+            } else if (i * Br + row < N) {
+                data_o[lse_base + iq2 + p.ne1 * ((i * Br + row) + p.ne2 * iq3)] = D_TYPE(lse);
+            }
+        }
+    }
+
     float Lfrcp[rows_per_thread];
     [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
         Lfrcp[r] = (Lf[r] == 0.0) ? 0.0 : (1.0 / Lf[r]);

@@ -8,7 +8,7 @@
 #   - its words are those of a plain run reading at that step (same step, same words)
 #   - equal parts cut a 1,536-token batch at step 1,024 into two of 768, with the words of a plain run at step 768
 #   - both are off unless set (the same words and steps as without them)
-#   python3 engine/tests/moe-step-fit.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
+#   python3 lamplight/tests/moe-step-fit.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-step-fit.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='stepfit-')

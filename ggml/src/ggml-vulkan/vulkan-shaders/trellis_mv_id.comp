@@ -1,0 +1,70 @@
+#version 450
+
+// Lamplight 0139: coded experts (ggml_trellis_mul_mat_id): y = W_e^ x for one row per workgroup, W_e the slice of the
+// expert that row picked (ids). As trellis_mv.comp with one column: one workgroup per (16-row tile row, row), four
+// 32-lane groups split K, each lane decodes 8 weights per tile.
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(constant_id = 0) const uint BITS = 3;
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter {
+    uint K;
+    uint N;
+    uint T;         // rows in this chunk
+    uint q_offset;  // words
+    uint s_offset;  // halves
+    uint first;     // the chunk's first row (r = token n_used + slot)
+    uint e_used;    // slots per token
+    uint e_nb1;     // ids: ints per token
+    uint i_offset;  // ids: ints
+} p;
+
+layout(binding = 0, std430) readonly buffer Q { uint data_q[]; };
+layout(binding = 1, std430) readonly buffer S { float16_t data_s[]; };
+layout(binding = 2, std430) readonly buffer A { float data_a[]; };
+layout(binding = 3, std430) writeonly buffer B { float data_b[]; };
+layout(binding = 4, std430) readonly buffer I { int data_i[]; };
+
+#include "trellis_decode.glsl"
+
+shared float red[256];
+
+void main() {
+    const uint J = gl_WorkGroupID.x;
+    const uint t = gl_WorkGroupID.y;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint lane = tid & 31u, g = tid >> 5;
+    const uint c = 2u * (lane & 3u);
+    const uint kt = p.K / 16u;
+    const uint nw = 8u * BITS;
+    const uint r = p.first + t;
+    const uint e = uint(data_i[p.i_offset + (r / p.e_used) * p.e_nb1 + r % p.e_used]);
+    const uint q0 = p.q_offset + e * (p.N / 16u) * kt * nw;
+    const uint s0 = p.s_offset + e * kt;
+
+    float acc0 = 0.0, acc1 = 0.0;
+    for (uint i = g; i < kt; i += 4u) {
+        float v[8];
+        trellis_decode8(q0 + (J * kt + i) * nw, lane, v);
+        const float s = float(data_s[s0 + i]);
+        const uint xb = t * p.K + 16u * i + c;
+        const float x0 = data_a[xb], x1 = data_a[xb + 1u], x8 = data_a[xb + 8u], x9 = data_a[xb + 9u];
+        acc0 += s * (v[0] * x0 + v[1] * x1 + v[2] * x8 + v[3] * x9);
+        acc1 += s * (v[4] * x0 + v[5] * x1 + v[6] * x8 + v[7] * x9);
+    }
+    const uint r0 = lane >> 2, part = g * 4u + (lane & 3u);
+    red[r0 * 16u + part] = acc0;
+    red[(r0 + 8u) * 16u + part] = acc1;
+    barrier();
+    if (tid < 16u) {
+        float sum = 0.0;
+        [[unroll]] for (uint k = 0; k < 16u; ++k) {
+            sum += red[tid * 16u + k];
+        }
+        data_b[t * p.N + 16u * J + tid] = sum;
+    }
+}

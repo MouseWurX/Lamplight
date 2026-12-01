@@ -366,6 +366,17 @@ endif()
 
 llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
 
+if (GGML_CPU)
+    # trellis fork: the coded ops against the host reference; pass a backend name to test a device and mixed CPU/device graphs
+    llama_build_and_test(test-trellis.cpp  LABEL "main behavior backend"  LINK ggml)
+    if (GGML_METAL)
+        llama_test(test-trellis  NAME test-trellis-metal  LABEL "main behavior backend"  ARGS MTL0)
+    endif()
+    llama_build_and_test(test-trellis-metadata.cpp  LABEL "main behavior"  LINK llama ggml)
+    # full-model check that needs --model and --output, not registered as a test (run it manually)
+    llama_build(test-trellis-model.cpp  LINK llama ggml vendor::nlohmann)
+endif()
+
 llama_build_and_test(test-backend-tensor.cpp LINK ggml)
 
 if (BUILD_SHARED_LIBS)
@@ -389,6 +400,7 @@ if (NOT GGML_BACKEND_DL AND GGML_CPU)
     # these tests use the backends directly and cannot be built with dynamic loading
     llama_build_and_test(test-barrier.cpp  LABEL "main behavior"  LINK ggml)
     llama_build_and_test(test-quantize-fns.cpp  LABEL "main behavior"  LINK ggml)
+    llama_build_and_test(test-ptq1_0-element-map.cpp  LABEL "main behavior"  LINK ggml)
     llama_build_and_test(test-quantize-perf.cpp  LABEL "main behavior backend"  LINK ggml)
     llama_build_and_test(test-rope.cpp  LABEL "main behavior backend"  LINK ggml)
     llama_build_and_test(test-col2im-1d.cpp  LABEL "main behavior backend"  LINK ggml)

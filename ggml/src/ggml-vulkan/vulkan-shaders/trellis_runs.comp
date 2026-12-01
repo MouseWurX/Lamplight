@@ -1,0 +1,67 @@
+#version 450
+
+// Lamplight 0139: the normalised Sylvester butterflies of one run (L entries, a power of two) of a NariQ side in shared
+// memory, one workgroup per (run, token). It also does what sits next to it:
+//   mode bit 0: read x (gather pin, times pre) instead of the scratch row
+//   mode bit 1: times post after the butterflies
+//   mode bit 2: write the op's dst row (first + token) instead of the scratch row
+//   mode bit 3: coded experts: pre / post of the row's expert, G the ids (trellis_side.glsl)
+
+#extension GL_EXT_control_flow_attributes : require
+
+layout(constant_id = 0) const uint L = 128;
+layout(constant_id = 1) const uint WG = 64;
+
+layout(local_size_x_id = 1, local_size_y = 1, local_size_z = 1) in;
+
+#include "trellis_side.glsl"
+
+layout(binding = 0, std430) readonly buffer X { float data_x[]; };
+layout(binding = 1, std430) readonly buffer V { float data_v[]; };
+layout(binding = 2, std430) readonly buffer G { int data_g[]; };
+layout(binding = 3, std430) readonly buffer SRC { float data_src[]; };
+layout(binding = 4, std430) writeonly buffer DST { float data_dst[]; };
+
+shared float sh[L];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint slice = gl_WorkGroupID.x / p.m;
+    const uint base = (gl_WorkGroupID.x % p.m) * L;
+    const uint t = gl_WorkGroupID.y;
+    const bool from_x = (p.mode & 1u) != 0u;
+    const uint xrow = from_x ? trellis_x_row(p.first + t) : 0u;
+    const uint v0 = TRELLIS_V(p.first + t), g0 = TRELLIS_G(p.first + t);
+
+    for (uint e = tid; e < L; e += WG) {
+        const uint idx = trellis_stored(base + e, slice);
+        if (from_x) {
+            const uint j = g0 != 0xFFFFFFFFu ? uint(data_g[g0 + idx]) : idx;
+            sh[e] = data_x[xrow + j] * data_v[v0 + idx];
+        } else {
+            sh[e] = data_src[t * p.n + idx];
+        }
+    }
+    barrier();
+    [[unroll]] for (uint h = 1u; h < L; h *= 2u) {
+        for (uint j = tid; j < L / 2u; j += WG) {
+            const uint i = (j / h) * (2u * h) + j % h;
+            const float a = sh[i], b = sh[i + h];
+            sh[i] = a + b;
+            sh[i + h] = a - b;
+        }
+        barrier();
+    }
+    for (uint e = tid; e < L; e += WG) {
+        const uint idx = trellis_stored(base + e, slice);
+        float v = sh[e] * p.scale;
+        if ((p.mode & 2u) != 0u) {
+            v *= data_v[v0 + idx];
+        }
+        if ((p.mode & 4u) != 0u) {
+            data_dst[p.d_offset + (p.first + t) * p.n + idx] = v;
+        } else {
+            data_dst[t * p.n + idx] = v;
+        }
+    }
+}
