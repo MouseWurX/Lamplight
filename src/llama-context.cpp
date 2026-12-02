@@ -7065,6 +7065,11 @@ void llama_set_embeddings_nextn(llama_context * ctx, bool value, bool masked) {
     ctx->set_embeddings_nextn(value, masked);
 }
 
+// Lamplight 0193 (after Avalon 525aff21): the reservation a setting asked for since the last one, made now
+void llama_reserve_pending(llama_context * ctx) {
+    ctx->sched_reserve();
+}
+
 bool llama_set_embeddings_nextn_dev(llama_context * ctx, bool value) {
     return ctx->set_embeddings_nextn_dev(value);
 }

@@ -16,6 +16,7 @@
 #include "common.h"
 #include "fit.h"
 #include "llama.h"
+#include "../../src/llama-ext.h" // Lamplight 0193: llama_reserve_pending
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"
@@ -2545,6 +2546,17 @@ private:
                     SRV_WRN("%s", "chat template does NOT support preserving reasoning, --reasoning-preserve has no effect\n");
                 }
             }
+        }
+
+        // Lamplight 0193 (after Avalon 525aff21), LLAMA_RESERVE_AT_LOAD=1: the reservation of the compute graphs that the
+        // slots' setup asked for after the load is made now, so the first request does not pay for it. Off unless set
+        if (const char * rv = getenv("LLAMA_RESERVE_AT_LOAD"); rv != nullptr && strcmp(rv, "1") == 0) {
+            const int64_t t0 = ggml_time_us();
+            llama_reserve_pending(ctx_tgt);
+            if (ctx_dft) {
+                llama_reserve_pending(ctx_dft);
+            }
+            SRV_INF("reserved at load: %.1f ms\n", (ggml_time_us() - t0) / 1000.0);
         }
 
         return true;
