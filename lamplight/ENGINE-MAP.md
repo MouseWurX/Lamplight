@@ -1205,3 +1205,9 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-cuda/{mmq.cu,add-id.cu,getrows.cu,common.cuh,fattn-common.cuh,unary.cu,ggml-cuda.cu}`. In `supports_op`, LEAKY_RELU had fallen through to `return true` in b12359; it now says F32/F16 contiguous only.
 - **Re-check on rebase:** drop it on a tag at or after b12928.
 - **Tests:** `test-backend-ops -o ADD_ID,GET_ROWS,UNARY,LEAKY_RELU,FLASH_ATTN_EXT,MUL_MAT` on a CUDA card.
+
+### 0183-upstream-kv-fixes: node budget for KV rotation, shared SWA cells reused (on, lossless)
+- **Upstream:** ggml-org/llama.cpp #33382 (713fee7fb), #32309 (ce94c097b).
+- **Upstream files:** `src/llama-context.cpp` (`cparams.kv_quantized`, `graph_max_nodes`), `src/llama-cparams.h`, `src/llama-kv-cache.cpp` (`find_slot`, `apply_ubatch`).
+- **Re-check on rebase:** drop it on a tag at or after b12902. `kv_quantized` is set once when the context is made; 0171's POST /context makes a new context, so it stays right.
+- **Tests:** `test-kv-cache`.
