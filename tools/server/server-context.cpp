@@ -49,6 +49,39 @@
 
 constexpr int HTTP_POLLING_SECONDS = 1;
 
+// Lamplight 0175: the live guard's state for a reply's timings, null when LLAMA_LIVE_GUARD is not set
+static json live_guard_json(const llama_context * ctx) {
+    if (ctx == nullptr) {
+        return nullptr;
+    }
+    llama_live_guard_state st;
+    llama_live_guard_get(ctx, &st);
+    if (!st.on) {
+        return nullptr;
+    }
+    json j = {
+        {"hot",        st.hot},
+        {"chat_step",  st.chat_step},
+        {"step_cap",   st.step_cap},
+        {"last_step",  st.last_step},
+        {"n_hot",      st.n_hot},
+        {"n_edge",     st.n_edge},
+    };
+    if (st.heat_read) {
+        j["throttle_mask"] = st.throttle_mask;
+    }
+    if (st.hot) {
+        j["why"] = st.why;
+    }
+    if (st.min_free_mib >= 0) {
+        j["min_free_mib"] = st.min_free_mib;
+    }
+    if (st.spill_mib >= 0) {
+        j["spill_mib"] = st.spill_mib;
+    }
+    return j;
+}
+
 static common_speculative_output_limits server_output_limits(const common_params & params) {
     if (!params.mmproj.path.empty()) {
         const auto mcaps = mtmd_get_cap_from_file(params.mmproj.path.c_str());
@@ -3206,6 +3239,7 @@ private:
             res->tokens      = std::move(slot.generated_tokens);
         }
         res->stats           = slot.stats;
+        res->stats.live_guard = live_guard_json(ctx_tgt); // Lamplight 0175
         res->prompt          = slot.task->tokens.detokenize(ctx_tgt, true);
         res->response_fields = std::move(slot.task->params.response_fields);
         res->expert_trace    = expert_trace_end(slot);
@@ -4261,6 +4295,27 @@ private:
                         live_want = true;
                     }
                     const int32_t n_ctx_old = llama_n_ctx(ctx_tgt);
+                    const uint32_t n_ub_old = llama_n_ubatch(ctx_tgt); // Lamplight 0175
+                    // Lamplight 0175 ramp (LLAMA_LIVE_GUARD_RAMP=1 with the guard): a step more than twice the old one
+                    // is not made at once. A gentle first rung (double the old step) is made and the card's free memory
+                    // read, which gives what each step of working memory costs on this card; then the biggest step
+                    // that keeps the margin is worked out and made at once, in whole tiles, any size up to the asked
+                    // step in whole tiles of 128 (3328, not just 2048 or 4096), with one correction down if the card had less than worked
+                    // out. So a card near its edge is never driven to 0 MiB free (the laptop A/B: step 4096 at once
+                    // left 0 MiB free and the guard fell all the way back to 512).
+                    bool    ramp    = false;
+                    int64_t free_at_old = -1;
+                    if (!live_want && next.n_ubatch > (int32_t) n_ub_old * 2) {
+                        const char * rv = getenv("LLAMA_LIVE_GUARD_RAMP");
+                        if (rv != nullptr && rv[0] == '1') {
+                            free_at_old = llama_live_guard_free_mib(ctx_tgt);
+                            ramp = free_at_old >= 0;
+                        }
+                    }
+                    const int32_t asked_ub = next.n_ubatch;
+                    if (ramp) {
+                        next.n_ubatch = (int32_t) n_ub_old * 2;
+                    }
                     const int64_t t0 = ggml_time_us();
                     common_params prev = params_base;
                     // Lamplight 0086: the drafts go first, as in destroy(). An MTP draft still points at the main
@@ -4303,6 +4358,133 @@ private:
                         destroy();
                         if (!load_model(prev)) {
                             GGML_ABORT("failed to load the brain again after a context change");
+                        }
+                    }
+                    // Lamplight 0175 (LLAMA_LIVE_GUARD=1): a bigger step that leaves a card under the guard's margin
+                    // is undone at once, the way Bob's GUPPI stepped back (conductor.js stepBack), so the engine never
+                    // runs a step whose working memory pushes the card into shared memory. Not with card_layers in the
+                    // same request: moving layers is its own choice about the room.
+                    json guard_info = json::object();
+                    json ramp_info  = json::array();
+                    if (ok && ramp) {
+                        const uint32_t margin = llama_live_guard_margin_mib(ctx_tgt);
+                        const uint32_t rung1  = (uint32_t) next.n_ubatch;
+                        const int64_t  fr1    = llama_live_guard_free_mib(ctx_tgt);
+                        ramp_info.push_back(json {{"n_ubatch", rung1}, {"free_mib", fr1}});
+                        uint32_t kept_ub = rung1;
+                        bool     moved   = false; // the context now differs from the kept step
+                        // makes the context at step u; false when it can't be made at all
+                        auto make = [&](uint32_t u) -> bool {
+                            common_params p = next;
+                            p.n_ubatch = (int32_t) u;
+                            spec.reset();
+                            spec_init.reset();
+                            ctx_dft   = nullptr;
+                            model_dft = nullptr;
+                            if (llama_init) {
+                                llama_init->keep_model_for_next();
+                            }
+                            destroy();
+                            return load_model(p);
+                        };
+                        if (fr1 >= 0 && fr1 < (int64_t) margin) {
+                            kept_ub = n_ub_old; // no room even for the first rung
+                            moved   = true;
+                        } else if (fr1 >= 0) {
+                            // MiB per step: what the first rung cost over the old step (at least 1/16 MiB, so a card
+                            // that showed no change is still not run past its free memory in one go)
+                            // whole tiles: the card's big matrix kernels work 128 tokens at a time (CUDA's widest
+                            // MMQ tile, Vulkan's large tiles), so a step in 128s leaves no tile half used;
+                            // LLAMA_LIVE_GUARD_STEP_TILE sets another (32 is Vulkan's smallest tile)
+                            const char *  tv   = getenv("LLAMA_LIVE_GUARD_STEP_TILE");
+                            const int64_t tile = std::max<int64_t>(1, tv != nullptr && atoi(tv) > 0 ? atoi(tv) : 128);
+                            const double per = std::max(1.0/16, (double) (free_at_old - fr1) / (double) (rung1 - n_ub_old));
+                            auto fit = [&](int64_t fr_at, uint32_t at) -> uint32_t {
+                                const double room = (double) (fr_at - (int64_t) margin);
+                                int64_t u = (int64_t) at + (int64_t) (room / per);
+                                u = std::min<int64_t>(u, asked_ub);
+                                if (u < (int64_t) asked_ub) {
+                                    u = u / tile * tile;
+                                }
+                                return (uint32_t) std::max<int64_t>(u, 0);
+                            };
+                            uint32_t target = fit(fr1, rung1);
+                            for (int tries = 0; tries < 2 && target > kept_ub; tries++) {
+                                if (!make(target)) {
+                                    ramp_info.push_back(json {{"n_ubatch", target}, {"made", false}});
+                                    moved = true;
+                                    break;
+                                }
+                                const int64_t fr = llama_live_guard_free_mib(ctx_tgt);
+                                ramp_info.push_back(json {{"n_ubatch", target}, {"free_mib", fr}});
+                                if (fr < 0 || fr >= (int64_t) margin) {
+                                    kept_ub = target;
+                                    moved   = false;
+                                    break;
+                                }
+                                // short of the margin: one correction down by what is missing, at the measured cost
+                                moved = true;
+                                const int64_t  missing = (int64_t) margin - fr;
+                                const int64_t  down    = (int64_t) std::ceil((double) missing / per);
+                                const int64_t  u       = ((int64_t) target - down) / tile * tile;
+                                target = (uint32_t) std::max<int64_t>(u, 0);
+                            }
+                        }
+                        const bool short_of_asked = kept_ub < (uint32_t) asked_ub;
+                        if (moved) {
+                            if (kept_ub == n_ub_old) {
+                                context_keys_set(keys_prev); // Lamplight 0017
+                                spec.reset();
+                                spec_init.reset();
+                                ctx_dft   = nullptr;
+                                model_dft = nullptr;
+                                if (llama_init) {
+                                    llama_init->keep_model_for_next();
+                                }
+                                destroy();
+                                if (!load_model(prev)) {
+                                    GGML_ABORT("failed to load the brain again after the live guard ramp");
+                                }
+                            } else if (!make(kept_ub)) {
+                                GGML_ABORT("failed to load the brain again after the live guard ramp");
+                            }
+                        }
+                        if (short_of_asked) {
+                            SRV_WRN("live guard (0175): ramp: step %u keeps the card's %u MiB margin (asked %d)\n", kept_ub, margin, asked_ub);
+                        }
+                        guard_info = json {
+                            {"stepped_back", short_of_asked},
+                            {"asked_ubatch", asked_ub},
+                            {"kept_ubatch",  kept_ub},
+                            {"free_mib",     llama_live_guard_free_mib(ctx_tgt)},
+                            {"margin_mib",   margin},
+                            {"ramp",         ramp_info},
+                        };
+                    } else if (ok && !live_want && llama_live_guard_free_mib(ctx_tgt) >= 0 && llama_n_ubatch(ctx_tgt) > n_ub_old) {
+                        const int64_t  fr     = llama_live_guard_free_mib(ctx_tgt);
+                        const uint32_t margin = llama_live_guard_margin_mib(ctx_tgt);
+                        const uint32_t asked  = llama_n_ubatch(ctx_tgt);
+                        if (fr < (int64_t) margin) {
+                            SRV_WRN("live guard (0175): !!! step %u leaves %lld MiB free on a card (keeps %u), so it goes back to %u\n",
+                                    asked, (long long) fr, margin, n_ub_old);
+                            context_keys_set(keys_prev); // Lamplight 0017
+                            spec.reset();
+                            spec_init.reset();
+                            ctx_dft   = nullptr;
+                            model_dft = nullptr;
+                            llama_init->keep_model_for_next();
+                            destroy();
+                            if (!load_model(prev)) {
+                                GGML_ABORT("failed to load the brain again after the live guard stepped back");
+                            }
+                            guard_info = json {
+                                {"stepped_back", true},
+                                {"asked_ubatch", asked},
+                                {"free_mib",     fr},
+                                {"margin_mib",   margin},
+                            };
+                        } else {
+                            guard_info = json {{"stepped_back", false}, {"free_mib", fr}, {"margin_mib", margin}};
                         }
                     }
                     SRV_INF("context %d -> %d tokens in %.2f s, brain %s\n", n_ctx_old, (int) llama_n_ctx(ctx_tgt),
@@ -4350,6 +4532,7 @@ private:
                         {"card_layers", card_layers_now()},     // Lamplight 0171
                         {"layers_in_ram", layers_in_ram_now()}, // Lamplight 0171
                         {"card_layers_change", live_info},      // Lamplight 0171
+                        {"live_guard", guard_info},             // Lamplight 0175
                     };
                     queue_results.send(std::move(res));
                 } break;

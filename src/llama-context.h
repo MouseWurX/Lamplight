@@ -8,6 +8,7 @@
 #include "llama-impl.h"
 #include "llama-memory.h"
 #include "llama-moe-cache.h"
+#include "llama-live-guard.h"
 
 #include "ggml-cpp.h"
 #include "ggml-opt.h"
@@ -73,6 +74,10 @@ struct llama_context {
     uint32_t n_ctx_seq() const;
     uint32_t n_batch()   const;
     uint32_t n_ubatch()  const;
+
+    // Lamplight 0175: the live guard, made at the first use (nullptr when LLAMA_LIVE_GUARD is not set)
+    llama_live_guard *       guard();
+    const llama_live_guard * guard_if_made() const { return live_guard.get(); }
     uint32_t n_seq_max() const;
 
     uint32_t n_threads()       const;
@@ -368,6 +373,8 @@ private:
 
     llama_memory_ptr memory;
     llama_moe_cache_ptr moe_cache;
+    // Lamplight 0175: the live guard (LLAMA_LIVE_GUARD=1), made at the first use
+    std::unique_ptr<llama_live_guard> live_guard;
     // Lamplight 0072: set when LLAMA_MOE_CACHE_FILL grew the cache; the first reserve checks the working memory fits
     size_t moe_cache_fill_asked = 0;
     size_t moe_cache_fill_spare = 0;
