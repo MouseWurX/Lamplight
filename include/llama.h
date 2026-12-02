@@ -1212,6 +1212,23 @@ extern "C" {
     LLAMA_API int64_t llama_live_guard_free_mib(struct llama_context * ctx);
     LLAMA_API uint32_t llama_live_guard_margin_mib(const struct llama_context * ctx);
 
+    // Lamplight 0201: give RAM back while the brain stays loaded and nothing changes. The pages of the brain's weights
+    // that are read from the mapped file into RAM (with mmap on) are dropped from this process's working set; they stay
+    // in the drive's file and come back on the next touch (from the file cache, else from the drive), so the next words
+    // that use them may be slower, never different. experts_only: only the MoE expert tables (the dense weights are
+    // used every word). Before/after figures are this process's resident memory and the system's free RAM.
+    struct llama_ram_trim {
+        bool    ok;
+        int64_t asked_mib;        // mapped weight bytes asked to be dropped
+        double  resident_mib_before, resident_mib_after;
+        double  avail_mib_before,    avail_mib_after;
+        double  commit_mib;       // Windows: private commit; Linux: anonymous resident + swap
+        char    why[96];          // when nothing was asked: why
+    };
+    LLAMA_API struct llama_ram_trim llama_model_trim_ram(const struct llama_model * model, bool experts_only);
+    // this process's resident memory and the system's free RAM, MiB (-1 = unknown here)
+    LLAMA_API void llama_host_ram_mib(double * resident_mib, double * avail_mib, double * commit_mib);
+
     // Wait until all computations are finished
     // This is automatically done when using one of the functions below to obtain the computation results
     // and is not necessary to call it explicitly in most cases

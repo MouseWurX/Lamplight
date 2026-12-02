@@ -123,3 +123,38 @@ void llama_load_mem_report(const char * stage) {
 #endif
 }
 
+bool llama_trim_pages(void * addr, size_t n) {
+    if (addr == nullptr || n == 0) {
+        return true;
+    }
+#ifdef _WIN32
+    // VirtualUnlock on pages that are not locked takes them out of the working set (they go to the standby list,
+    // which counts as available, and soft-fault back in on the next touch). It then fails with
+    // ERROR_NOT_LOCKED, which is the expected answer here.
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    const size_t page = si.dwPageSize;
+    char * beg = (char *) (((uintptr_t) addr + page - 1) & ~(uintptr_t) (page - 1));
+    char * end = (char *) (((uintptr_t) addr + n) & ~(uintptr_t) (page - 1));
+    if (beg >= end) {
+        return true;
+    }
+    if (!VirtualUnlock(beg, end - beg) && GetLastError() != ERROR_NOT_LOCKED) {
+        return false;
+    }
+    return true;
+#elif defined(__linux__) || defined(__APPLE__)
+    const size_t page = (size_t) sysconf(_SC_PAGESIZE);
+    char * beg = (char *) (((uintptr_t) addr + page - 1) & ~(uintptr_t) (page - 1));
+    char * end = (char *) (((uintptr_t) addr + n) & ~(uintptr_t) (page - 1));
+    if (beg >= end) {
+        return true;
+    }
+    // MADV_DONTNEED on a read-only file mapping drops the pages from this process; the data stays in the file and
+    // the page cache, and is read again on the next touch. Never used on private writable memory here.
+    return madvise(beg, end - beg, MADV_DONTNEED) == 0;
+#else
+    (void) addr; (void) n;
+    return false;
+#endif
+}

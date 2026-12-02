@@ -1032,6 +1032,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the `from_mapping` / host / async-upload branches of `load_all_data` and `init_mappings`' prefetch ranges (`llama_mmap` lazy ranges).
 - **Tests:** `lamplight/tests/load-stream.py <tree built with GGML_RPC=ON>` (Dec 2, cloud, processor + ggml-rpc-server stand-in card): all pass.
 
+### 0201-ram-trim: mapped weight pages given back live (POST /context `trim_ram`)
+- **Why:** the conductor's memory ladder (never kill llama-server, shed memory live) needs a step that frees RAM without touching the words. Idea from PolyStrata 6aab3e6a (host RAM shrunk live, bounded pinned pool).
+- **How:** `llama_model_trim_ram(model, experts_only)` (llama-model.cpp, a friend of `llama_model` for `pimpl->mappings` / `mlock_mmaps`): every host tensor whose data lies inside a mapping (`_exps` only, or all) goes to `llama_trim_pages` (llama-load-stream.cpp). Server: `SERVER_TASK_TYPE_CONTEXT` handles `trim_ram` first; alone it answers at once. Warm tier: `llama_expert_tiers_pin_warm` caps its budget at free RAM minus `LLAMA_EXPERT_WARM_HEADROOM_MIB`; `llama_expert_tiers_warm_pinned()` tells the trim to stay away on Windows.
+- **New API:** `llama_model_trim_ram`, `llama_host_ram_mib`, struct `llama_ram_trim`.
+- **Words:** unchanged (pages come back from the file). Speed of the first words after a trim: unproven in our lab, as we have yet to test.
+- **Upstream files:** `include/llama.h`, `src/llama-model.{h,cpp}`, `src/llama-expert-tiers.{h,cpp}`, `tools/server/server-context.cpp`.
+- **Tests:** `lamplight/tests/load-stream.py` (the trim and warm checks).
+
 ### 0175-live-guard: GUPPI's live part in the engine (`LLAMA_LIVE_GUARD=1`)
 - **Why:** Bob's GUPPI read nvidia-smi before replies and stepped the reading step down when the card was slowed for heat or power, and stepped back a step change that left the card under 512 MiB free (`app/src/guppi-heat.js`, `conductor.js` `stepBack`). Moving it into the engine works per decode, needs no nvidia-smi process, and leaves less to port when Bob moves to Rust. The owner approved it Dec 1. GUPPI's calibration (cool-downs, trial loads, choosing settings) stays in Bob.
 - **Environment keys (off unless set):** `LLAMA_LIVE_GUARD=1`. Tuning: `LLAMA_LIVE_GUARD_CHAT_STEP` (default: the first context's `n_ubatch`), `LLAMA_LIVE_GUARD_MARGIN_MIB` (512), `LLAMA_LIVE_GUARD_SPILL_MIB` (512), `LLAMA_LIVE_GUARD_EVERY_MS` (10000), `LLAMA_LIVE_GUARD_CLEAR_MS` (60000). Tests: `LLAMA_LIVE_GUARD_TEST_THROTTLE=<file>` (hex mask), `LLAMA_LIVE_GUARD_TEST_FREE=<file>` (MiB).

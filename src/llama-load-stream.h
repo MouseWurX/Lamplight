@@ -28,3 +28,6 @@ bool           llama_load_mem_report_on();
 llama_host_mem llama_host_mem_now();
 void           llama_load_mem_report(const char * stage);
 
+// drop the pages of [addr, addr + n) from this process's working set (mapped file pages: they stay in the file cache
+// and come back on the next touch; nothing is changed). Returns false where the system has no way to do it.
+bool           llama_trim_pages(void * addr, size_t n);

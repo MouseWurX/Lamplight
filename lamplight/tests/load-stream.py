@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-# Lamplight 0200 load-stream test, on a stand-in card on this machine (ggml-rpc-server; build the
+# Lamplight 0200 load-stream and 0201 ram-trim test, on a stand-in card on this machine (ggml-rpc-server; build the
 # checkout with GGML_RPC=ON). The card weights of a mapped brain must be read past the mapping (the process keeps fewer
-# file pages resident), big RAM tensors with mmap off must be read unbuffered, and the words must not change.
+# file pages resident), big RAM tensors with mmap off must be read unbuffered, the words must not change, and
+# POST /context {"trim_ram": ...} must give mapped expert pages back while the brain stays loaded and answers the same.
+# The warm tier (0020) must cap its pin to free RAM minus the headroom.
 #   python3 lamplight/tests/load-stream.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 # It needs llama-completion, llama-server and ggml-rpc-server in <checkout>/build/bin, numpy and gguf-py.
 import json, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.request
@@ -42,6 +44,7 @@ def streamed(err):
     return (float(m.group(1)), float(m.group(2))) if m else None
 REPORT = {'LLAMA_LOAD_MEM_REPORT': '1'}
 STREAM = {'LLAMA_LOAD_STREAM': '1'}
+server = None
 try:
     # 0200, mapped brain on the stand-in card, experts in RAM
     code, base, err_b = run(REPORT, CARD + ('--load-mode', 'mmap'))
@@ -68,7 +71,60 @@ try:
     code, out_c, err_c = run(STREAM, CARD + ('--load-mode', 'mmap', '--check-tensors'))
     check('--check-tensors: nothing streamed, same words', code == 0 and streamed(err_c) is None and out_c == base, err_c[-300:])
 
+    # 0201: POST /context {"trim_ram": ...}
+    def post(path, body, timeout=120):
+        req = urllib.request.Request(f'http://127.0.0.1:18291{path}', data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r: return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e: return e.code, json.loads(e.read() or b'{}')
+    def start(extra, env={}):
+        log = open(os.path.join(WORK, 'server.log'), 'w')
+        p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, '--port', '18291', '-c', '512', '-t', '2', '-np', '1', *extra],
+                             stdout=log, stderr=subprocess.STDOUT, env={**{k: v for k, v in os.environ.items() if not k.startswith('LLAMA_')}, **env})
+        for _ in range(240):
+            try:
+                with urllib.request.urlopen('http://127.0.0.1:18291/health', timeout=2) as r:
+                    if r.status == 200: return p
+            except Exception: time.sleep(0.5)
+        p.kill(); sys.exit('server did not start: ' + open(os.path.join(WORK, 'server.log')).read()[-2000:])
+    def complete():
+        _, r = post('/completion', {'prompt': open(PROMPT).read(), 'n_predict': 32, 'temperature': 0, 'cache_prompt': False})
+        return r.get('content')
+    server = start(CARD + ('--load-mode', 'mmap'))
+    before = complete()
+    code, r = post('/context', {'trim_ram': 'experts'})
+    t = r.get('trim_ram') or {}
+    check('trim experts: answered at once (%s)' % t, code == 200 and t.get('ok') is True and t.get('what') == 'experts')
+    check('trim experts: asked about the expert tables (%s MiB)' % t.get('asked_mib'), 90 <= (t.get('asked_mib') or 0) <= 100)
+    check('trim experts: resident memory fell (%s MiB)' % t.get('freed_mib'), (t.get('freed_mib') or 0) > 50)
+    check('trim experts: free RAM before and after reported', (t.get('free_ram_mib_after') or 0) > 0 and (t.get('free_ram_mib_before') or 0) > 0)
+    check('trim: the brain stays loaded and answers the same', complete() == before and before)
+    code, r = post('/context', {'trim_ram': 'all'})
+    check('trim all: asks about more than the experts', code == 200 and (r.get('trim_ram') or {}).get('asked_mib', 0) > 100, r)
+    code, r = post('/context', {'trim_ram': 'some'})
+    check('trim with a wrong value: refused', code == 400, r)
+    check('trim: still the same words after both', complete() == before)
+    server.terminate(); server.wait(30)
+    server = start(('--load-mode', 'none'))
+    code, r = post('/context', {'trim_ram': True})
+    t = r.get('trim_ram') or {}
+    check('trim, mmap off: nothing asked, says why (%s)' % t.get('why'), code == 200 and t.get('asked_mib') == 0 and 'not mapped' in (t.get('why') or ''))
+    server.terminate(); server.wait(30); server = None
+
+    # 0201: warm tier capped to free RAM minus the headroom. Learn the fingerprint from a refusal first (as expert-tiers.py)
+    rank = os.path.join(WORK, 'ranking.txt')
+    with open(rank, 'w', newline='\n') as f: f.write('bob-moe-ranking 2 0 test\n0 1 5\n')
+    _, _, logw = run({'LLAMA_EXPERT_WARM_MIB': '64', 'LLAMA_EXPERT_WARM_RANKING': rank}, ('--load-mode', 'mmap'))
+    m = re.search(r'this brain ([0-9a-f]{16})', logw)
+    if m:
+        with open(rank, 'w', newline='\n') as f: f.write(f'bob-moe-ranking 2 {m.group(1)} test\n' + ''.join(f'{l} {e} {16 - e}\n' for l in range(4) for e in range(16)))
+    _, out_w, logw = run({'LLAMA_EXPERT_WARM_MIB': '64', 'LLAMA_EXPERT_WARM_RANKING': rank, 'LLAMA_EXPERT_WARM_HEADROOM_MIB': '100000000'}, ('--load-mode', 'mmap'))
+    check('warm: capped when the headroom leaves no room', m is not None and 'warm experts capped at 0 MiB' in logw, logw[-400:])
+    _, _, logw2 = run({'LLAMA_EXPERT_WARM_MIB': '64', 'LLAMA_EXPERT_WARM_RANKING': rank}, ('--load-mode', 'mmap'))
+    check('warm: not capped with room to spare', m is not None and 'warm experts capped' not in logw2)
+    check('warm capped: the same words', out_w == base_n)
 finally:
+    if server: server.kill()
     rpc.kill()
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)
