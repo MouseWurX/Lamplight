@@ -324,6 +324,10 @@ int64_t llama_live_guard::free_mib() {
         const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
         fclose(f);
         buf[n] = 0;
+        if (strncmp(buf, "line", 4) == 0) { // "line A B": free = A - B * step, MiB
+            double a = 0, b = 0;
+            return sscanf(buf + 4, "%lf %lf", &a, &b) == 2 ? (int64_t) (a - b * n_ubatch) : -1;
+        }
         if (strchr(buf, ':') == nullptr) {
             int64_t x = 0;
             return read_file_num(t, &x, false) ? x : -1;
