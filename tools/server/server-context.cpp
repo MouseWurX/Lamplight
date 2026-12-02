@@ -1555,6 +1555,8 @@ private:
     int trace = 0;        // env: LLAMA_TRACE
     int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
     int slots_n_diff = 0; // env: LLAMA_SERVER_SLOTS_N_DIFF
+    int ckpt_user_min = 0; // env: LLAMA_CKPT_LEAN (Lamplight 0194): no break nor checkpoint at a user message before it
+    bool ckpt_lean = false; // env: LLAMA_CKPT_LEAN=1 (Lamplight 0194)
 
     int n_empty_consecutive = 0;
 
@@ -2356,6 +2358,18 @@ private:
 
             if (slots_n_diff) {
                 SRV_WRN("LLAMA_SERVER_SLOTS_N_DIFF = %d\n", slots_n_diff);
+            }
+        }
+
+        {
+            // Lamplight 0194 (after Avalon 5f1cdc76), LLAMA_CKPT_LEAN=1: less host work around the context checkpoints.
+            // Off unless set
+            const char * LLAMA_CKPT_LEAN = getenv("LLAMA_CKPT_LEAN");
+            ckpt_lean = LLAMA_CKPT_LEAN != nullptr && strcmp(LLAMA_CKPT_LEAN, "1") == 0;
+            if (ckpt_lean) {
+                const char * um = getenv("LLAMA_CKPT_USER_MIN");
+                ckpt_user_min = um != nullptr && *um != '\0' ? std::max(0, atoi(um)) : 512;
+                SRV_INF("LLAMA_CKPT_LEAN = 1 (no checkpoint break before %d tokens, same-state checkpoints kept, freed off the main thread)\n", ckpt_user_min);
             }
         }
 
@@ -3554,8 +3568,33 @@ private:
     }
 
     // n_tokens_cur: the number of tokens added to the batch for the current slot
+    // Lamplight 0194 (LLAMA_CKPT_LEAN=1): a checkpoint that goes and is held nowhere else (not by the RAM cache) is freed
+    // by a thread of its own, not between two batches (about 10 ms per 100 MiB state)
+    void ckpt_drop(std::shared_ptr<const common_prompt_checkpoint> & ckpt) const {
+        if (ckpt_lean && ckpt && ckpt.use_count() == 1 && ckpt->size() >= (1u << 20)) {
+            std::thread([gone = std::move(ckpt)]() mutable { gone.reset(); }).detach();
+        }
+    }
+
     void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max) {
         const int id_task = slot.task->id;
+
+        // Lamplight 0194 (LLAMA_CKPT_LEAN=1, after Avalon 5f1cdc76): a checkpoint already made at this n_tokens holds the
+        // same state (the checkpoints kept cover tokens of this prompt only, the others were erased when it came), so it
+        // is kept instead of copied again. The checkpoint a request was restored from, at its last user message, was
+        // made a second time before its first batch. Only one made by a task (not read from a slot file, which may not load)
+        // with its draft part when there is a draft
+        if (ckpt_lean) {
+            const int64_t n_tokens_new = slot.prompt.n_tokens() - n_tokens_cur;
+            for (auto & c : slot.prompt.checkpoints) {
+                if (c->n_tokens == n_tokens_new && c->id_task != -1 && !c->data_tgt.empty() &&
+                        (ctx_dft == nullptr || !c->data_dft.empty())) {
+                    // (it is shared with the RAM cache, so it keeps the id of the task that made it)
+                    SLT_INF(slot, "context checkpoint at n_tokens = %" PRId64 " already made, kept\n", c->n_tokens);
+                    return;
+                }
+            }
+        }
 
         // evict checkpoints within min-step of a previous checkpoint, unless they were
         // created by the current task
@@ -3569,6 +3608,7 @@ private:
                 SLT_TRC(slot, "erasing context checkpoint too close to an earlier one (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                         cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
+                ckpt_drop(*it);
                 it = slot.prompt.checkpoints.erase(it);
                 continue;
             }
@@ -3584,6 +3624,7 @@ private:
             SLT_WRN(slot, "erasing old context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                     cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
+            ckpt_drop(slot.prompt.checkpoints.front());
             slot.prompt.checkpoints.erase(slot.prompt.checkpoints.begin());
         }
 
@@ -3593,6 +3634,7 @@ private:
             for (auto it = slot.prompt.checkpoints.begin(); it != slot.prompt.checkpoints.end(); ) {
                 if ((*it)->n_tokens == n_tokens_new) {
                     SLT_TRC(slot, "superseding context checkpoint at n_tokens = %" PRId64 "\n", (*it)->n_tokens);
+                    ckpt_drop(*it);
                     it = slot.prompt.checkpoints.erase(it);
                 } else {
                     ++it;
@@ -5759,6 +5801,7 @@ private:
                                     const auto & cur = **it;
                                     if (cur.pos_max > pos_next || cur.n_tokens > n_prefix) {
                                         SLT_TRC(slot, "erased invalidated context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", n_swa = %d, pos_next = %d, size = %.3f MiB)\n", cur.pos_min, cur.pos_max, cur.n_tokens, n_swa, pos_next, (float) cur.size() / 1024 / 1024);
+                                        ckpt_drop(*it);
                                         it = slot.prompt.checkpoints.erase(it);
                                     } else {
                                         ++it;
@@ -5911,7 +5954,11 @@ private:
                     }
 
                     const auto & spans = slot.task->params.message_spans;
-                    const auto last_user_pos = spans.last_user_message_pos();
+                    // Lamplight 0194 (LLAMA_CKPT_LEAN=1, after Avalon 5f1cdc76): no break nor checkpoint at a user message that
+                    // starts in the first ckpt_user_min tokens (512): what comes before it (a template header, a short
+                    // system prompt) is read again in a few ms inside a large batch, while the break made a small batch of
+                    // it, whose experts kept in RAM run on the processor. A longer system prompt keeps its checkpoint
+                    const auto last_user_pos = ckpt_lean && spans.last_user_message_pos() < ckpt_user_min ? -1 : spans.last_user_message_pos();
 
                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
 
@@ -5962,7 +6009,8 @@ private:
                         slot.prompt.tokens.push_back(cur_tok);
 
                         // break at the last user message, or at user messages at least min step past the last checkpoint
-                        if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens())) {
+                        if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens()) &&
+                                (!ckpt_lean || slot.prompt.n_tokens() >= ckpt_user_min)) {
                             const auto pos = slot.prompt.n_tokens();
                             const auto & checkpoints = slot.prompt.checkpoints;
 
