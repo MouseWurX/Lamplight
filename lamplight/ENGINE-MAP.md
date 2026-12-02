@@ -1212,3 +1212,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `src/llama-vocab.{h,cpp}`.
 - **Re-check on rebase:** drop when the base has #32859.
 - **Tests:** test-tokenizer-0 passes on every `models/ggml-vocab-*.gguf` with test files (15, Dec 2, cloud); same tokens as the tree before it on a large mixed text (see PATCHES.md).
+
+### 0222-httplib-0.69: cpp-httplib 0.66.0 -> 0.69.0
+- **Why:** security and correctness fixes in the web library under llama-server (0.67.0: Windows mount-point link escape, client keep-alive desync, stale Content-Length smuggling, stream connection takeover). Upstream #32563, #33259, #33310.
+- **How:** `vendor/cpp-httplib/httplib.{h,cpp}` replaced by upstream's vendored 0.69.0 files; `scripts/sync_vendor.py` pins v0.69.0.
+- **Words:** no change.
+- **Re-check on rebase:** take the base's copy if it is newer.
+- **Tests:** llama-server with a tiny made-up brain (Dec 2, cloud, Linux): health, chat plain and streamed, apply-template, props, `lamplight/tests/responses-tools.py` 6 of 6, a `..` path gives 404. Windows and Mac builds: the workflow.
