@@ -1056,6 +1056,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-alloc.c`, `ggml/src/ggml-alloc-plan.h` (new). Every backend: the allocator is backend-neutral (CPU, CUDA, Vulkan, Metal, RPC).
 - **Re-check on rebase:** `ggml_gallocr_allocate_node`'s in-place reuse (the block follows the parent), `ggml_gallocr_free_node`, and the walk loop in `ggml_gallocr_alloc_graph_impl`.
 - **Tests:** `lamplight/tests/alloc-plan-check.c` (1 000 random block sets, also under ASan + UBSan: no overlap, inside chunks, never under the live maximum, the kept order places again no worse; one-chunk sets 1.4 % above the live maximum against 14.6 % for place-on-arrival). `lamplight/tests/alloc-plan.py <tree built with GGML_RPC=ON>` (Dec 2, cloud, processor and stand-in card, tiny made-up llama dense and MoE, qwen35moe, qwen4exp, inkling2, deepseek2, gemma3, steps 512 and 2048, 2 slots, experts in RAM): all pass, same words and odds, no buffer larger; the tiny brains save 0 to 11 % (most 0), their graphs are too small to show the gain. Not yet run on a real card or a real brain.
+### 0207-inkling2-graph-order: Inkling 2's graph in upstream's order (on, lossless)
+- **Why:** upstream llama.cpp #33060 orders the conv steps so a backend can fuse them (0208); #33186 builds tau after the embeddings.
+- **How:** `convolve()` expands the taps input first and its scaled result right after the state store; `build_layer` expands the residual adds after the convolutions; `build_inputs` builds tau after the embeddings and expands it there.
+- **Words:** the same, bit for bit (tiny plain and looped brains, processor, stand-in card, MoE cache, step of 8).
+- **Upstream files:** `src/models/inkling2.cpp`.
+- **Re-check on rebase:** drop when the base has #33060 and #33186.
+- **Tests:** `lamplight/tests/inkling-upstream-ports.py <tree built> <tree without the patch, built>` (Dec 3, cloud, processor + RPC stand-in card): all pass.
 
 ### 0175-live-guard: GUPPI's live part in the engine (`LLAMA_LIVE_GUARD=1`)
 - **Why:** Bob's GUPPI read nvidia-smi before replies and stepped the reading step down when the card was slowed for heat or power, and stepped back a step change that left the card under 512 MiB free (`app/src/guppi-heat.js`, `conductor.js` `stepBack`). Moving it into the engine works per decode, needs no nvidia-smi process, and leaves less to port when Bob moves to Rust. The owner approved it Dec 1. GUPPI's calibration (cool-downs, trial loads, choosing settings) stays in Bob.
