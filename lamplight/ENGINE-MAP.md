@@ -1024,6 +1024,39 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the Qwen XML parameter rule in `qwen3-coder.cpp`, and where `oaicompat_chat_params_parse` erases `grammar_lazy`/`grammar_triggers` (the ban goes just before it).
 - **Tests:** `test-tool-lock models/templates/Qwen3.5-4B.jinja lamplight/tests/vocab-qwen35-toolcall.gguf` (llama.cpp's own Qwen 3.5 test vocab with `<tool_call>` restored at id 151657). Nov 30, cloud, on lamplight-next 3cb77a43: 9 of 9 with the switch unset, 14 of 14 with `LLAMA_TOOL_LOCK=1`; upstream `test-chat` passes both ways. Not yet run on a real brain.
 
+### 0192-qwen4-dense-prep: a dense qwen4exp block and `LLAMA_QWEN4_NORM_TOPK=0`
+- **Why:** Qwen 4 is due; the leak names a 27B dense brain with qwen4exp's hyper-connections, QSA and n-gram tables. Our qwen4exp was MoE-only and divided by zero loading a file with no experts.
+- **How:** `load_arch_tensors` loads `ffn_gate`/`ffn_up`/`ffn_down` (`{n_embd, n_ff}`) when `n_expert == 0`; `build_layer_ffn` runs `build_ffn` (SiLU, parallel gate) when a layer has no router. `load_arch_hparams` sets `hparams.expert_weights_norm` from `LLAMA_QWEN4_NORM_TOPK` (default on, as before) and `build_moe_ffn` reads it. gguf-py: `FFN_GATE`, `FFN_UP`, `FFN_DOWN` in qwen4exp's tensor list.
+- **Words:** no change for MoE files unless `LLAMA_QWEN4_NORM_TOPK=0`.
+- **Upstream files:** `src/models/qwen4exp.cpp`, `gguf-py/gguf/constants.py`.
+- **Re-check on rebase:** when upstream adds a Qwen 4 arch, compare its dense block and router norm and drop ours if it matches.
+- **Tests:** `lamplight/tests/qwen4-prep.py` (tiny dense brain made from the MoE one).
+
+### 0191-ple-gate-first: the n-gram gate queued first (`LLAMA_PLE_GATE_FIRST=1`, Avalon 64d4edd3)
+- **Why:** the graph walk placed the broadcast of the n-gram value before the gate that scales it, so it lived through the key and query; Avalon saw 43 MiB less compute buffer at 32K tokens.
+- **How:** `build_ple` expands `gate` into the graph before the `ggml_repeat_4d` of the value when the key is set.
+- **Words:** the same (node order only).
+- **Upstream files:** `src/models/qwen4exp.cpp`.
+- **Tests:** `lamplight/tests/qwen4-prep.py`.
+
+### 0190-ple-conv-matmul: qwen4exp's n-gram conv as one matrix product (upstream #33380)
+- **Why:** the old graph made a shifted copy, a weight column and a multiply-add per kernel tap; upstream folds the sequence into the channel axis so im2col writes the layout the batched product needs.
+- **How:** `src/models/qwen4exp.cpp` `build_ple` (im2col + `ggml_mul_mat`, no `ggml_cont` after the silu), `load_arch_tensors` (`ple_conv1d` as `{kern, 1, hc_dim}` with `TENSOR_ALLOW_RESHAPE`), `src/llama-arch.cpp` (`LLM_TENSOR_PLE_CONV1D` buffer op `GGML_OP_MUL_MAT`). Lamplight's own part: a non-F32 kernel is cast to F32 before the product (`LLAMA_PLE_CONV_F32=0` skips the cast, as upstream).
+- **Words:** the same as before 0190 (tiny brain, max KLD 1e-6).
+- **Upstream files:** `src/models/qwen4exp.cpp`, `src/llama-arch.cpp`.
+- **Re-check on rebase:** drop the upstream part when the base has #33380; keep the cast.
+- **Tests:** `lamplight/tests/qwen4-prep.py <new bin> [<old bin>]` (Dec 2, cloud, processor).
+
+### 0197-alloc-plan: the compute buffer placed offline (`GGML_ALLOC_PLAN=1`)
+- **Why:** the allocator's walk (above, "How the allocator places a graph") places each tensor when it is born, best fit, without knowing what comes later, so holes open and the compute buffer ends above the most bytes ever live at once. Avalon measured qwen4exp's prompt graph at 3 075 MiB for 2 666 live (AMD card). Item 15 of the Dec 2 upstream shortlist.
+- **Source:** Avalon (freriadoc/Avalon, MIT) 98bc077b, c10afc10, the ggml-alloc part of 05bd0648, c1d215a3, 25d85151 and 07b22954. `ggml/src/ggml-alloc-plan.h` is theirs as of 07b22954 (two unused helpers made `static inline`). Left out: their compute buffers borrowed from the MoE cache, the sealing of pipeline copies' chunks, the dump for their bench, and everything in those commits that needs their own AMD kernels (FP16 MoE block, hyper-connection mix, gated delta net cache, the elided and half-size tensors, the FP16 down rows). Lamplight has none of those kernels, so those savings do not exist here; the FP16 down rows would also be lossy.
+- **Environment keys (off unless set):** `GGML_ALLOC_PLAN=1`. `GGML_ALLOC_PLAN_LOG=1` prints one line per allocator and plan (walk, plan, live maximum, time, kept or not).
+- **How:** `ggml_gallocr_reserve_n_impl` records each block the walk makes (size, birth, death; in-place children share their parent's block), with a node's freed blocks ending after the next node's output is placed, so a fused kernel never has its output over its inputs. `ggml_gallocr_plan` then places each allocator's blocks with `ggml_alloc_plan_ex` (several orders: largest first, size weighted by life, size cubed, plus a local search) and keeps the result only when smaller than the walk's; the tensors' addresses and the chunk sizes are rewritten before `node_allocs` are filled. The last 8 plans are kept: a graph of the same topology with blocks no larger takes the smallest that fits; one with larger blocks (the next prompt batch) is placed in one pass in the kept order. Off, the walk runs exactly as before (nothing is recorded).
+- **Words:** the same: only where tensors sit changes. CUDA's fusions check memory ranges (`ggml_cuda_check_fusion_memory_ranges`), so a placement that put a fused output over an input would lose the fusion, not the words.
+- **Upstream files:** `ggml/src/ggml-alloc.c`, `ggml/src/ggml-alloc-plan.h` (new). Every backend: the allocator is backend-neutral (CPU, CUDA, Vulkan, Metal, RPC).
+- **Re-check on rebase:** `ggml_gallocr_allocate_node`'s in-place reuse (the block follows the parent), `ggml_gallocr_free_node`, and the walk loop in `ggml_gallocr_alloc_graph_impl`.
+- **Tests:** `lamplight/tests/alloc-plan-check.c` (1 000 random block sets, also under ASan + UBSan: no overlap, inside chunks, never under the live maximum, the kept order places again no worse; one-chunk sets 1.4 % above the live maximum against 14.6 % for place-on-arrival). `lamplight/tests/alloc-plan.py <tree built with GGML_RPC=ON>` (Dec 2, cloud, processor and stand-in card, tiny made-up llama dense and MoE, qwen35moe, qwen4exp, inkling2, deepseek2, gemma3, steps 512 and 2048, 2 slots, experts in RAM): all pass, same words and odds, no buffer larger; the tiny brains save 0 to 11 % (most 0), their graphs are too small to show the gain. Not yet run on a real card or a real brain.
+
 ### 0175-live-guard: GUPPI's live part in the engine (`LLAMA_LIVE_GUARD=1`)
 - **Why:** Bob's GUPPI read nvidia-smi before replies and stepped the reading step down when the card was slowed for heat or power, and stepped back a step change that left the card under 512 MiB free (`app/src/guppi-heat.js`, `conductor.js` `stepBack`). Moving it into the engine works per decode, needs no nvidia-smi process, and leaves less to port when Bob moves to Rust. The owner approved it Dec 1. GUPPI's calibration (cool-downs, trial loads, choosing settings) stays in Bob.
 - **Environment keys (off unless set):** `LLAMA_LIVE_GUARD=1`. Tuning: `LLAMA_LIVE_GUARD_CHAT_STEP` (default: the first context's `n_ubatch`), `LLAMA_LIVE_GUARD_MARGIN_MIB` (512), `LLAMA_LIVE_GUARD_SPILL_MIB` (512), `LLAMA_LIVE_GUARD_EVERY_MS` (10000), `LLAMA_LIVE_GUARD_CLEAR_MS` (60000). Tests: `LLAMA_LIVE_GUARD_TEST_THROTTLE=<file>` (hex mask), `LLAMA_LIVE_GUARD_TEST_FREE=<file>` (MiB).
@@ -1218,3 +1251,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** brains whose pre-tokenizer rule uses `\p{Lu}`/`\p{Ll}` can get different (correct) tokens; Qwen's rule does not use them.
 - **Re-check on rebase:** drop it on a tag at or after b12911.
 - **Tests:** `test-unicode`, `test-gguf`, `test-tokenizer-0` with `models/ggml-vocab-*.gguf`.
+
+### 0215-mmq-few-nvfp4: few-row MMQ for NVFP4 (upstream #32610)
+- **Keys:** `GGML_CUDA_MMQ_FEW_NVFP4=1` turns it on (off by default). `GGML_CUDA_MMQ_PREC=q4` also lets it use 4-bit activations (lossy, Turbo only).
+- **Why:** faster writing on Blackwell cards (the 5070 Ti) for NVFP4 brains when a step holds 7-24 tokens: several slots at once (Effort workers) or long guess-ahead checks.
+- **How:** upstream 94f17f6 (#32610, by anujj of NVIDIA), by hand. `mmq-few.cu`: an NVFP4 decoder for the int8 MMA kernel (E2M1 to int8 by table, UE4M3 scale per 16 values, src1 in block_nvfp4 value order) and a block-scaled FP4 MMA path (`mma_block_scaled_fp4`, m16n8k64) with a float scale per src1 column; `quantize.cu`: `quantize_mmq_few_nvfp4` and the `nvfp4_order` option of `quantize_mmq_few_q8_1`; `mmq.cu`: `ggml_cuda_mmq_get_prec_src1` and `ggml_cuda_mmq_prec_src1_supported` made public; `ggml-cuda.cu`: `ggml_cuda_should_use_mmq_few` takes the node (for its requested src1 precision). The on/off key is ours, in `ggml_cuda_mmq_few_min_ncols`.
+- **Left out:** the x_scale write-back (upstream #28898 is not in our base; `x_scale_d` is always null), BF16 src1 (#32533), AMD WMMA (#32224), upstream's refactor of `quantize_mmq_nvfp4` (the existing W4A4 quantizer is byte-for-byte as before).
+- **Words:** off = no change. On, default precision: W4A8 at 7-24 tokens (before: MMVQ W4A8 up to 8, MMQ W4A4 from 9 on Blackwell), so the same or closer to the full brain. Not bit-identical to MMVQ.
+- **Upstream files:** `ggml/src/ggml-cuda/` (ggml-cuda.cu, mmq-few.cu(h), mmq.cu(h), quantize.cu(h)), `tests/test-backend-ops.cpp`, `docs/build.md`.
+- **Re-check on rebase:** drop it once the base has #32610 (and #28898, #32533); keep the env key or flip the default only after a test shows a gain.
+- **Tests:** compiles for sm_120a (CUDA 13.5, cloud, no card): mmq-few.cu, quantize.cu, mmq.cu, ggml-cuda.cu and test-backend-ops.cpp. On a card: `GGML_CUDA_MMQ_FEW_NVFP4=1 test-backend-ops -o MUL_MAT -b CUDA0` (the NVFP4 cases at 6-24 columns), then llama-bench `-p 0 -n 32` with `-np`/draft sizes of 8, 13 and 24, key on vs off. Unproven in our lab, as we have yet to test.
