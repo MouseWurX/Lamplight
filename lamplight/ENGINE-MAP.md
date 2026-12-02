@@ -1196,3 +1196,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `common/jinja/caps.cpp`, `tools/server/server-common.cpp`, `tests/CMakeLists.txt` (+ `tests/test-reasoning-none.cpp`).
 - **Re-check on rebase:** drop this patch when the base has #32763 (and the rejected-levels list).
 - **Tests:** `tests/test-reasoning-none.cpp` 7 of 7 (Dec 2, cloud); llama-server with GPT-OSS's template: `/apply-template` gives `Reasoning: medium` off, `Reasoning: none` on; upstream test-chat passes.
+
+### 0220-jinja-scope-chain: template scopes look up through their parents (on, lossless)
+- **Why:** upstream ggml-org/llama.cpp #32396 (Xuan-Son Nguyen). Every loop pass, macro call and call block copied all variables into a new object.
+- **How:** `jinja::context` (common/jinja/runtime.h) gets a `parent` pointer; a child scope starts empty and `find_val` walks the chain. `call_statement` gives `caller()` a `snapshot()` (all visible variables flattened), since it can be saved and called after its scope ends.
+- **Words:** same rendered prompts.
+- **Upstream files:** `common/jinja/runtime.{h,cpp}`, `tests/test-jinja.cpp`.
+- **Re-check on rebase:** drop when the base has #32396. Any new code that keeps a `context` copy past its parent must use `snapshot()`.
+- **Tests:** upstream test-jinja (0 failures, with the saved-caller case) and test-chat pass (Dec 2, cloud).
