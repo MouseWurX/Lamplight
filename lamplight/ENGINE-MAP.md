@@ -1024,6 +1024,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the Qwen XML parameter rule in `qwen3-coder.cpp`, and where `oaicompat_chat_params_parse` erases `grammar_lazy`/`grammar_triggers` (the ban goes just before it).
 - **Tests:** `test-tool-lock models/templates/Qwen3.5-4B.jinja lamplight/tests/vocab-qwen35-toolcall.gguf` (llama.cpp's own Qwen 3.5 test vocab with `<tool_call>` restored at id 151657). Nov 30, cloud, on lamplight-next 3cb77a43: 9 of 9 with the switch unset, 14 of 14 with `LLAMA_TOOL_LOCK=1`; upstream `test-chat` passes both ways. Not yet run on a real brain.
 
+### 0190-ple-conv-matmul: qwen4exp's n-gram conv as one matrix product (upstream #33380)
+- **Why:** the old graph made a shifted copy, a weight column and a multiply-add per kernel tap; upstream folds the sequence into the channel axis so im2col writes the layout the batched product needs.
+- **How:** `src/models/qwen4exp.cpp` `build_ple` (im2col + `ggml_mul_mat`, no `ggml_cont` after the silu), `load_arch_tensors` (`ple_conv1d` as `{kern, 1, hc_dim}` with `TENSOR_ALLOW_RESHAPE`), `src/llama-arch.cpp` (`LLM_TENSOR_PLE_CONV1D` buffer op `GGML_OP_MUL_MAT`). Lamplight's own part: a non-F32 kernel is cast to F32 before the product (`LLAMA_PLE_CONV_F32=0` skips the cast, as upstream).
+- **Words:** the same as before 0190 (tiny brain, max KLD 1e-6).
+- **Upstream files:** `src/models/qwen4exp.cpp`, `src/llama-arch.cpp`.
+- **Re-check on rebase:** drop the upstream part when the base has #33380; keep the cast.
+- **Tests:** `lamplight/tests/qwen4-prep.py <new bin> [<old bin>]` (Dec 2, cloud, processor).
+
 ### 0197-alloc-plan: the compute buffer placed offline (`GGML_ALLOC_PLAN=1`)
 - **Why:** the allocator's walk (above, "How the allocator places a graph") places each tensor when it is born, best fit, without knowing what comes later, so holes open and the compute buffer ends above the most bytes ever live at once. Avalon measured qwen4exp's prompt graph at 3 075 MiB for 2 666 live (AMD card). Item 15 of the Dec 2 upstream shortlist.
 - **Source:** Avalon (freriadoc/Avalon, MIT) 98bc077b, c10afc10, the ggml-alloc part of 05bd0648, c1d215a3, 25d85151 and 07b22954. `ggml/src/ggml-alloc-plan.h` is theirs as of 07b22954 (two unused helpers made `static inline`). Left out: their compute buffers borrowed from the MoE cache, the sealing of pipeline copies' chunks, the dump for their bench, and everything in those commits that needs their own AMD kernels (FP16 MoE block, hyper-connection mix, gated delta net cache, the elided and half-size tensors, the FP16 down rows). Lamplight has none of those kernels, so those savings do not exist here; the FP16 down rows would also be lossy.
