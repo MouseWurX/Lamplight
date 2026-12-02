@@ -142,6 +142,38 @@ try:
 finally:
     p.terminate(); p.wait()
 
+# 7b. the ramp (LLAMA_LIVE_GUARD_RAMP=1): a big step comes on in doublings and stops at the last one that keeps the margin
+def free_by_step(pairs):
+    open(FREE, 'w').write(' '.join(f'{u}:{f}' for u, f in pairs) + '\n')
+card()
+p, log = serve(50405, {**GUARD, 'LLAMA_LIVE_GUARD_RAMP': '1'}, ub=256)
+try:
+    ask(50405)
+    free_by_step([(256, 3000), (512, 2000), (1024, 900), (2048, 300), (4096, 100)])
+    a = post(50405, '/context', {'n_batch': 4096, 'n_ubatch': 4096})
+    lg = a.get('live_guard', {})
+    check('ramp: stops at the last step that keeps the margin', a.get('n_ubatch') == 1024 and lg.get('kept_ubatch') == 1024 and lg.get('stepped_back') is True, json.dumps(lg or a)[:300])
+    check('ramp: tried 512, 1024, 2048 and never made 4096', [r.get('n_ubatch') for r in lg.get('ramp', [])] == [512, 1024, 2048], str(lg.get('ramp')))
+    check('ramp: the log says where it stopped', 'ramp: the card ran short of its 512 MiB margin past step 1024' in readlog(log))
+    h, g, _ = ask(50405)
+    check('ramp: replies go on at the kept step, the same words as a server started there', g and g['last_step'] == 1024 and h == plain, str(g))
+    post(50405, '/context', {'n_batch': 256, 'n_ubatch': 256})
+    free_by_step([(256, 3000), (512, 2000), (1024, 1500), (2048, 1000), (4096, 800)])
+    a = post(50405, '/context', {'n_batch': 4096, 'n_ubatch': 4096})
+    lg = a.get('live_guard', {})
+    check('ramp with room: all the way up', a.get('n_ubatch') == 4096 and lg.get('stepped_back') is False and len(lg.get('ramp', [])) == 4, json.dumps(lg or a)[:300])
+    post(50405, '/context', {'n_batch': 256, 'n_ubatch': 256})
+    free_by_step([(256, 3000), (512, 100)])
+    a = post(50405, '/context', {'n_batch': 4096, 'n_ubatch': 4096})
+    lg = a.get('live_guard', {})
+    check('ramp: no room even for the first rung -> the old step', a.get('n_ubatch') == 256 and lg.get('kept_ubatch') == 256 and lg.get('stepped_back') is True, json.dumps(lg or a)[:300])
+    h, g, _ = ask(50405)
+    check('ramp: after going back, the words of a server started at 256', h == plain256, str(g))
+    a = post(50405, '/context', {'n_batch': 512, 'n_ubatch': 512})
+    check('ramp: a step only double the old one is made at once (no rungs)', 'ramp' not in a.get('live_guard', {}), str(a.get('live_guard')))
+finally:
+    p.terminate(); p.wait()
+
 # 7. no reading at all (a card NVML can't read): nothing changes
 os.remove(THROTTLE)
 p, log = serve(50404, GUARD)

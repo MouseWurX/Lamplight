@@ -4296,6 +4296,26 @@ private:
                     }
                     const int32_t n_ctx_old = llama_n_ctx(ctx_tgt);
                     const uint32_t n_ub_old = llama_n_ubatch(ctx_tgt); // Lamplight 0175
+                    // Lamplight 0175 ramp (LLAMA_LIVE_GUARD_RAMP=1 with the guard): a step more than twice the old one
+                    // is not made at once. The context is made at double the old step first, then doubled again while
+                    // the card keeps its margin, up to the asked step, and the last one that kept it stays: the working
+                    // memory comes on in small rungs, so a card near its edge stops one rung short instead of being
+                    // driven to 0 MiB free (the laptop A/B: step 4096 at once left 0 MiB free, and the guard fell all
+                    // the way back to 512, where 1024 or 2048 may have fit).
+                    std::vector<uint32_t> rungs;
+                    if (!live_want && next.n_ubatch > (int32_t) n_ub_old * 2 && llama_live_guard_free_mib(ctx_tgt) >= 0) {
+                        const char * rv = getenv("LLAMA_LIVE_GUARD_RAMP");
+                        if (rv != nullptr && rv[0] == '1') {
+                            for (uint32_t u = n_ub_old * 2; u < (uint32_t) next.n_ubatch; u *= 2) {
+                                rungs.push_back(u);
+                            }
+                            rungs.push_back((uint32_t) next.n_ubatch);
+                        }
+                    }
+                    const int32_t asked_ub = next.n_ubatch;
+                    if (!rungs.empty()) {
+                        next.n_ubatch = (int32_t) rungs[0];
+                    }
                     const int64_t t0 = ggml_time_us();
                     common_params prev = params_base;
                     // Lamplight 0086: the drafts go first, as in destroy(). An MTP draft still points at the main
@@ -4345,7 +4365,64 @@ private:
                     // runs a step whose working memory pushes the card into shared memory. Not with card_layers in the
                     // same request: moving layers is its own choice about the room.
                     json guard_info = json::object();
-                    if (ok && !live_want && llama_live_guard_free_mib(ctx_tgt) >= 0 && llama_n_ubatch(ctx_tgt) > n_ub_old) {
+                    json ramp_info  = json::array();
+                    if (ok && !rungs.empty()) {
+                        const uint32_t margin = llama_live_guard_margin_mib(ctx_tgt);
+                        uint32_t kept_ub = n_ub_old;
+                        bool     stalled = false;
+                        for (size_t r = 0; r < rungs.size(); r++) {
+                            if (r > 0) {
+                                common_params rung = next;
+                                rung.n_ubatch = (int32_t) rungs[r];
+                                spec.reset();
+                                spec_init.reset();
+                                ctx_dft   = nullptr;
+                                model_dft = nullptr;
+                                llama_init->keep_model_for_next();
+                                destroy();
+                                if (!load_model(rung)) {
+                                    stalled = true; // a rung that can't be made at all: the last one that fit stays
+                                    ramp_info.push_back(json {{"n_ubatch", rungs[r]}, {"made", false}});
+                                    break;
+                                }
+                            }
+                            const int64_t fr = llama_live_guard_free_mib(ctx_tgt);
+                            ramp_info.push_back(json {{"n_ubatch", rungs[r]}, {"free_mib", fr}});
+                            if (fr >= 0 && fr < (int64_t) margin) {
+                                stalled = true;
+                                break;
+                            }
+                            kept_ub = rungs[r];
+                        }
+                        if (stalled) {
+                            SRV_WRN("live guard (0175): ramp: the card ran short of its %u MiB margin past step %u (asked %d), so step %u stays\n",
+                                    margin, kept_ub, asked_ub, kept_ub);
+                            if (kept_ub == n_ub_old) {
+                                context_keys_set(keys_prev); // Lamplight 0017
+                            }
+                            common_params back = kept_ub == n_ub_old ? prev : next;
+                            back.n_ubatch = (int32_t) kept_ub;
+                            spec.reset();
+                            spec_init.reset();
+                            ctx_dft   = nullptr;
+                            model_dft = nullptr;
+                            if (llama_init) {
+                                llama_init->keep_model_for_next();
+                            }
+                            destroy();
+                            if (!load_model(back)) {
+                                GGML_ABORT("failed to load the brain again after the live guard ramp");
+                            }
+                        }
+                        guard_info = json {
+                            {"stepped_back", kept_ub < (uint32_t) asked_ub},
+                            {"asked_ubatch", asked_ub},
+                            {"kept_ubatch",  kept_ub},
+                            {"free_mib",     llama_live_guard_free_mib(ctx_tgt)},
+                            {"margin_mib",   margin},
+                            {"ramp",         ramp_info},
+                        };
+                    } else if (ok && !live_want && llama_live_guard_free_mib(ctx_tgt) >= 0 && llama_n_ubatch(ctx_tgt) > n_ub_old) {
                         const int64_t  fr     = llama_live_guard_free_mib(ctx_tgt);
                         const uint32_t margin = llama_live_guard_margin_mib(ctx_tgt);
                         const uint32_t asked  = llama_n_ubatch(ctx_tgt);

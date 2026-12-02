@@ -315,8 +315,40 @@ void llama_live_guard::read_heat(int64_t now) {
 
 int64_t llama_live_guard::free_mib() {
     if (const char * t = getenv("LLAMA_LIVE_GUARD_TEST_FREE"); t && *t) {
-        int64_t x = 0;
-        return read_file_num(t, &x, false) ? x : -1;
+        // one number (free MiB at any step), or "step:free" pairs (free MiB by this context's step, for the ramp test)
+        FILE * f = fopen(t, "r");
+        if (f == nullptr) {
+            return -1;
+        }
+        char buf[512] = {0};
+        const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        if (strchr(buf, ':') == nullptr) {
+            int64_t x = 0;
+            return read_file_num(t, &x, false) ? x : -1;
+        }
+        int64_t got = -1;
+        for (char * p = buf; *p;) {
+            char * e = nullptr;
+            const long long ub = strtoll(p, &e, 10);
+            if (e == p || *e != ':') {
+                break;
+            }
+            p = e + 1;
+            const long long fr = strtoll(p, &e, 10);
+            if (e == p) {
+                break;
+            }
+            if ((uint32_t) ub == n_ubatch) {
+                got = fr;
+            }
+            p = e;
+            while (*p == ' ' || *p == '\n' || *p == '\r' || *p == ',') {
+                p++;
+            }
+        }
+        return got;
     }
     int64_t lo = -1;
     for (ggml_backend_dev_t d : gpus) {
