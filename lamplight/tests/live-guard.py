@@ -163,10 +163,10 @@ try:
     lg = a.get('live_guard', {})
     check('ramp with room: the asked step', a.get('n_ubatch') == 4096 and lg.get('stepped_back') is False and [r.get('n_ubatch') for r in lg.get('ramp', [])] == [512, 4096], json.dumps(lg or a)[:300])
     post(50405, '/context', {'n_batch': 256, 'n_ubatch': 256})
-    free_by_step([(256, 3000), (512, 2800), (3392, 300), (3072, 700)])  # the card has less than the first rung showed
+    free_by_step([(256, 3000), (512, 2800), (3328, 300), (2944, 700)])  # the card has less than the first rung showed
     a = post(50405, '/context', {'n_batch': 4096, 'n_ubatch': 4096})
     lg = a.get('live_guard', {})
-    check('ramp: short at the worked-out step -> one correction down', a.get('n_ubatch') == 3072 and lg.get('kept_ubatch') == 3072 and [r.get('n_ubatch') for r in lg.get('ramp', [])] == [512, 3392, 3072], json.dumps(lg or a)[:300])
+    check('ramp: short at the worked-out step -> one correction down', a.get('n_ubatch') == 2944 and lg.get('kept_ubatch') == 2944 and [r.get('n_ubatch') for r in lg.get('ramp', [])] == [512, 3328, 2944], json.dumps(lg or a)[:300])
     post(50405, '/context', {'n_batch': 256, 'n_ubatch': 256})
     free_by_step([(256, 3000), (512, 100)])
     a = post(50405, '/context', {'n_batch': 4096, 'n_ubatch': 4096})

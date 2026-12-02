@@ -4299,8 +4299,8 @@ private:
                     // Lamplight 0175 ramp (LLAMA_LIVE_GUARD_RAMP=1 with the guard): a step more than twice the old one
                     // is not made at once. A gentle first rung (double the old step) is made and the card's free memory
                     // read, which gives what each step of working memory costs on this card; then the biggest step
-                    // that keeps the margin is worked out and made at once, to the nearest 64, any size up to the asked
-                    // step (3392, not just 2048 or 4096), with one correction down if the card had less than worked
+                    // that keeps the margin is worked out and made at once, in whole tiles, any size up to the asked
+                    // step in whole tiles of 128 (3328, not just 2048 or 4096), with one correction down if the card had less than worked
                     // out. So a card near its edge is never driven to 0 MiB free (the laptop A/B: step 4096 at once
                     // left 0 MiB free and the guard fell all the way back to 512).
                     bool    ramp    = false;
@@ -4393,13 +4393,18 @@ private:
                         } else if (fr1 >= 0) {
                             // MiB per step: what the first rung cost over the old step (at least 1/16 MiB, so a card
                             // that showed no change is still not run past its free memory in one go)
+                            // whole tiles: the card's big matrix kernels work 128 tokens at a time (CUDA's widest
+                            // MMQ tile, Vulkan's large tiles), so a step in 128s leaves no tile half used;
+                            // LLAMA_LIVE_GUARD_STEP_TILE sets another (32 is Vulkan's smallest tile)
+                            const char *  tv   = getenv("LLAMA_LIVE_GUARD_STEP_TILE");
+                            const int64_t tile = std::max<int64_t>(1, tv != nullptr && atoi(tv) > 0 ? atoi(tv) : 128);
                             const double per = std::max(1.0/16, (double) (free_at_old - fr1) / (double) (rung1 - n_ub_old));
                             auto fit = [&](int64_t fr_at, uint32_t at) -> uint32_t {
                                 const double room = (double) (fr_at - (int64_t) margin);
                                 int64_t u = (int64_t) at + (int64_t) (room / per);
                                 u = std::min<int64_t>(u, asked_ub);
                                 if (u < (int64_t) asked_ub) {
-                                    u = u / 64 * 64;
+                                    u = u / tile * tile;
                                 }
                                 return (uint32_t) std::max<int64_t>(u, 0);
                             };
@@ -4421,7 +4426,7 @@ private:
                                 moved = true;
                                 const int64_t  missing = (int64_t) margin - fr;
                                 const int64_t  down    = (int64_t) std::ceil((double) missing / per);
-                                const int64_t  u       = ((int64_t) target - down) / 64 * 64;
+                                const int64_t  u       = ((int64_t) target - down) / tile * tile;
                                 target = (uint32_t) std::max<int64_t>(u, 0);
                             }
                         }
