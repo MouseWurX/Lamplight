@@ -1211,7 +1211,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** same tokens.
 - **Upstream files:** `src/llama-vocab.{h,cpp}`.
 - **Re-check on rebase:** drop when the base has #32859.
-- **Tests:** test-tokenizer-0 passes on every `models/ggml-vocab-*.gguf` with test files (15, Dec 2, cloud); same tokens as the tree before it on a large mixed text (see PATCHES.md).
+- **Tests:** test-tokenizer-0 passes on every `models/ggml-vocab-*.gguf` with test files (15, Dec 2, cloud); byte-identical tokens to the tree before it on a 1 MB mixed text with 4 BPE vocabs; llama-tokenize run 3-24% faster (see PATCHES.md).
 
 ### 0222-httplib-0.69: cpp-httplib 0.66.0 -> 0.69.0
 - **Why:** security and correctness fixes in the web library under llama-server (0.67.0: Windows mount-point link escape, client keep-alive desync, stale Content-Length smuggling, stream connection takeover). Upstream #32563, #33259, #33310.
