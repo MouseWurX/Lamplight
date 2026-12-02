@@ -1204,3 +1204,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `common/jinja/runtime.{h,cpp}`, `tests/test-jinja.cpp`.
 - **Re-check on rebase:** drop when the base has #32396. Any new code that keeps a `context` copy past its parent must use `snapshot()`.
 - **Tests:** upstream test-jinja (0 failures, with the saved-caller case) and test-chat pass (Dec 2, cloud).
+
+### 0221-bpe-faster: faster BPE tokenizing (on, lossless)
+- **Why:** upstream ggml-org/llama.cpp #30962 and #32859. Each merge lookup built two temporary strings and each queued pair kept its text.
+- **How:** `llama_vocab::impl::load_bpe_ranks` (one loader for both BPE vocab kinds) stores merge halves in a `std::deque<std::string>` and keys `bpe_ranks` by `string_view` pairs; `find_bpe_rank` takes `string_view`; `llm_bigram_bpe` drops `text`, and a stale pair is one whose two symbols no longer add up to its size.
+- **Words:** same tokens.
+- **Upstream files:** `src/llama-vocab.{h,cpp}`.
+- **Re-check on rebase:** drop when the base has #32859.
+- **Tests:** test-tokenizer-0 passes on every `models/ggml-vocab-*.gguf` with test files (15, Dec 2, cloud); same tokens as the tree before it on a large mixed text (see PATCHES.md).
