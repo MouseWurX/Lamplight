@@ -1199,3 +1199,9 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `common/jinja/runtime.cpp`, `common/jinja/string.cpp`, `common/jinja/value.{cpp,h}`. #33336 replaced b12359's float-to-int modulo branch (the one hand merge).
 - **Re-check on rebase:** drop it on a tag at or after b12892.
 - **Tests:** `test-jinja`, `test-chat`.
+
+### 0182-upstream-cuda-fixes: six CUDA fixes (on, lossless)
+- **Upstream:** ggml-org/llama.cpp #33136 (2a8bf0f59), #33162 (3ab385146), #33140 (765002119), #33384 (9e213cd93), #33322 (6fd26a7ea), #33383 (aa6dbb713).
+- **Upstream files:** `ggml/src/ggml-cuda/{mmq.cu,add-id.cu,getrows.cu,common.cuh,fattn-common.cuh,unary.cu,ggml-cuda.cu}`. In `supports_op`, LEAKY_RELU had fallen through to `return true` in b12359; it now says F32/F16 contiguous only.
+- **Re-check on rebase:** drop it on a tag at or after b12928.
+- **Tests:** `test-backend-ops -o ADD_ID,GET_ROWS,UNARY,LEAKY_RELU,FLASH_ATTN_EXT,MUL_MAT` on a CUDA card.
