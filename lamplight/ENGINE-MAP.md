@@ -1128,6 +1128,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-cuda/fattn-vec.cuh`, `ggml/src/ggml-cuda/fattn.cu`, `tests/test-backend-ops.cpp`.
 - **Tests:** compiled with clang 18 for sm_86 and sm_89 (fattn.cu, vec q8_0 and q3_0 instances: 3 more kernels each). Not yet run on a card: `GGML_CUDA_FA_VEC_ROWS=1 test-backend-ops -o FLASH_ATTN_EXT -b CUDA0`.
 
+### 0188-cuda-f16-rows: only the listed rows converted to F16 (on)
+- **Why:** upstream #33427. The MMA kernel through `kv_rows` converted the whole q8_0 cache to F16 each call.
+- **How:** upstream's change as it is: `dequantize_block_q8_0_f16<need_check, has_rows>` and `ggml_get_to_fp16_rows_cuda` (q8_0 only) in `convert.cu/.cuh`; `launch_fattn` uses it for K and V when `kv_rows` is set and the layout is plain rows, else the full conversion (also when that needs fewer blocks).
+- **Words:** no change (the same values for the rows read).
+- **Upstream files:** `ggml/src/ggml-cuda/convert.{cu,cuh}`, `ggml/src/ggml-cuda/fattn-common.cuh`, `tests/test-backend-ops.cpp`.
+- **Tests:** compiled with clang 18 (convert.cu, fattn.cu). Not yet run on a card.
+
 ### 0175-live-guard: GUPPI's live part in the engine (`LLAMA_LIVE_GUARD=1`)
 - **Why:** Bob's GUPPI read nvidia-smi before replies and stepped the reading step down when the card was slowed for heat or power, and stepped back a step change that left the card under 512 MiB free (`app/src/guppi-heat.js`, `conductor.js` `stepBack`). Moving it into the engine works per decode, needs no nvidia-smi process, and leaves less to port when Bob moves to Rust. The owner approved it Dec 1. GUPPI's calibration (cool-downs, trial loads, choosing settings) stays in Bob.
 - **Environment keys (off unless set):** `LLAMA_LIVE_GUARD=1`. Tuning: `LLAMA_LIVE_GUARD_CHAT_STEP` (default: the first context's `n_ubatch`), `LLAMA_LIVE_GUARD_MARGIN_MIB` (512), `LLAMA_LIVE_GUARD_SPILL_MIB` (512), `LLAMA_LIVE_GUARD_EVERY_MS` (10000), `LLAMA_LIVE_GUARD_CLEAR_MS` (60000). Tests: `LLAMA_LIVE_GUARD_TEST_THROTTLE=<file>` (hex mask), `LLAMA_LIVE_GUARD_TEST_FREE=<file>` (MiB).
