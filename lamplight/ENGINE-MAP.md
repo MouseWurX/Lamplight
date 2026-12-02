@@ -1193,3 +1193,9 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `tools/server/server-context.{cpp,h}` (replay accept, one condition), `tools/server/server-queue.{cpp,h}` (`recv`/`recv_with_timeout` return an error result when stopped), `common/json-schema-to-grammar.cpp`, `src/llama-grammar.cpp`.
 - **Re-check on rebase:** drop it on a tag at or after b12907 (all three are upstream there).
 - **Tests:** `test-server-component`, `tools/server/tests/unit/test_basic.py` (SIGTERM during a streamed reply exits 0).
+
+### 0181-upstream-jinja: six template fixes (on)
+- **Upstream:** ggml-org/llama.cpp #33319 (89bfabaf8), #33370 (0f72a8695), #33336 (7dfa24104), #33419 (2efe7f1d4), #33433 (c9dbfa577), #33461 (b9073e548).
+- **Upstream files:** `common/jinja/runtime.cpp`, `common/jinja/string.cpp`, `common/jinja/value.{cpp,h}`. #33336 replaced b12359's float-to-int modulo branch (the one hand merge).
+- **Re-check on rebase:** drop it on a tag at or after b12892.
+- **Tests:** `test-jinja`, `test-chat`.
