@@ -1024,6 +1024,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the Qwen XML parameter rule in `qwen3-coder.cpp`, and where `oaicompat_chat_params_parse` erases `grammar_lazy`/`grammar_triggers` (the ban goes just before it).
 - **Tests:** `test-tool-lock models/templates/Qwen3.5-4B.jinja lamplight/tests/vocab-qwen35-toolcall.gguf` (llama.cpp's own Qwen 3.5 test vocab with `<tool_call>` restored at id 151657). Nov 30, cloud, on lamplight-next 3cb77a43: 9 of 9 with the switch unset, 14 of 14 with `LLAMA_TOOL_LOCK=1`; upstream `test-chat` passes both ways. Not yet run on a real brain.
 
+### 0192-qwen4-dense-prep: a dense qwen4exp block and `LLAMA_QWEN4_NORM_TOPK=0`
+- **Why:** Qwen 4 is due; the leak names a 27B dense brain with qwen4exp's hyper-connections, QSA and n-gram tables. Our qwen4exp was MoE-only and divided by zero loading a file with no experts.
+- **How:** `load_arch_tensors` loads `ffn_gate`/`ffn_up`/`ffn_down` (`{n_embd, n_ff}`) when `n_expert == 0`; `build_layer_ffn` runs `build_ffn` (SiLU, parallel gate) when a layer has no router. `load_arch_hparams` sets `hparams.expert_weights_norm` from `LLAMA_QWEN4_NORM_TOPK` (default on, as before) and `build_moe_ffn` reads it. gguf-py: `FFN_GATE`, `FFN_UP`, `FFN_DOWN` in qwen4exp's tensor list.
+- **Words:** no change for MoE files unless `LLAMA_QWEN4_NORM_TOPK=0`.
+- **Upstream files:** `src/models/qwen4exp.cpp`, `gguf-py/gguf/constants.py`.
+- **Re-check on rebase:** when upstream adds a Qwen 4 arch, compare its dense block and router norm and drop ours if it matches.
+- **Tests:** `lamplight/tests/qwen4-prep.py` (tiny dense brain made from the MoE one).
+
 ### 0191-ple-gate-first: the n-gram gate queued first (`LLAMA_PLE_GATE_FIRST=1`, Avalon 64d4edd3)
 - **Why:** the graph walk placed the broadcast of the n-gram value before the gate that scales it, so it lived through the key and query; Avalon saw 43 MiB less compute buffer at 32K tokens.
 - **How:** `build_ple` expands `gate` into the graph before the `ggml_repeat_4d` of the value when the key is set.
