@@ -1,5 +1,6 @@
 #include "llama-table-window.h" // Lamplight 0030
 #include "llama-page-warm.h"   // Lamplight 0141
+#include "llama-load-stream.h"  // Lamplight 0200
 #include "llama-model.h"
 
 #include "llama-arch.h"
@@ -2173,6 +2174,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     // per-tensor activation precision policy
     prec_policy.load(ml, *this);
 
+    llama_load_mem_report("before mapping");
     ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
     pimpl->mappings.reserve(ml.mappings.size());
 
@@ -2316,6 +2318,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             return !bufs.empty() && !ggml_backend_buffer_is_host(bufs[0]);
         });
     }
+
+    llama_load_mem_report("buffers made");
 
     // load tensor data
     for (auto & [ctx, bufs] : ctx_bufs) {
