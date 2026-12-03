@@ -82,19 +82,21 @@ void iter(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const uint first_row, const
 
             const vec2 dm = get_dm(ib, a_offset);
             if (EXACT_SUMS != 0) {
-                // Lamplight 0243: no contraction the compiler could choose differently at another NUM_COLS
-                // (seen on NVIDIA: q8_0 rows differed between 1 and 2+ columns)
-                precise vec4 pv = v, pv2 = v2;
+                // Lamplight 0243: every multiply-add written as fma(), so the compiler has nothing left to fuse
+                // differently at another NUM_COLS (`precise` did the same but cost 18% on the 5070 Ti)
                 if (dm.y != 0) {
-                    pv = pv * dm.x + dm.y;
-                    pv2 = pv2 * dm.x + dm.y;
+                    v = fma(v, vec4(dm.x), vec4(dm.y));
+                    v2 = fma(v2, vec4(dm.x), vec4(dm.y));
                 }
-                precise FLOAT_TYPE rowtmp = dot(bv0, pv);
-                rowtmp += dot(bv1, pv2);
-                if (dm.y == 0)
-                    rowtmp *= dm.x;
-                precise FLOAT_TYPE acc = temp[j][n] + rowtmp;
-                temp[j][n] = acc;
+                FLOAT_TYPE rowtmp = FLOAT_TYPE(bv0.x * v.x);
+                rowtmp = fma(FLOAT_TYPE(bv0.y), FLOAT_TYPE(v.y), rowtmp);
+                rowtmp = fma(FLOAT_TYPE(bv0.z), FLOAT_TYPE(v.z), rowtmp);
+                rowtmp = fma(FLOAT_TYPE(bv0.w), FLOAT_TYPE(v.w), rowtmp);
+                rowtmp = fma(FLOAT_TYPE(bv1.x), FLOAT_TYPE(v2.x), rowtmp);
+                rowtmp = fma(FLOAT_TYPE(bv1.y), FLOAT_TYPE(v2.y), rowtmp);
+                rowtmp = fma(FLOAT_TYPE(bv1.z), FLOAT_TYPE(v2.z), rowtmp);
+                rowtmp = fma(FLOAT_TYPE(bv1.w), FLOAT_TYPE(v2.w), rowtmp);
+                temp[j][n] = dm.y == 0 ? fma(rowtmp, FLOAT_TYPE(dm.x), temp[j][n]) : temp[j][n] + rowtmp;
             } else {
             if (dm.y != 0) { // quant has min component
                 v = v * dm.x + dm.y;
