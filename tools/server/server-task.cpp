@@ -11,6 +11,7 @@
 #include "server-common.h"
 
 #include <sstream>
+#include <filesystem>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1774,10 +1775,201 @@ size_t server_prompt_cache::n_tokens() const {
     size_t res = 0;
 
     for (const auto & state : states) {
-        res += state.prompt.n_tokens();
+        res += state.on_disk() ? 0 : state.prompt.n_tokens(); // Lamplight 0253: an entry on disk holds no RAM
     }
 
     return res;
+}
+
+// ---------- Lamplight 0253 (LLAMA_CACHE_DISK): the prompt cache spills to disk ----------
+// After FLYX's host/disk SnapshotStore (enwove/flyx, Apache-2.0: `--kv-disk DIR[:GB]`), on top of upstream's RAM
+// cache: what the RAM cache would drop (its size limit, the RAM floor of 0121, the token limit) is written to a file
+// first, so a long chat pushed out by short side requests is read back from disk instead of read again from scratch.
+
+void server_prompt_cache::disk_init() {
+    const char * e = getenv("LLAMA_CACHE_DISK");
+    if (e == nullptr || *e == '\0') {
+        return;
+    }
+    std::string spec = e;
+    double gib = 16.0;
+    // DIR[:GiB]; a drive letter's colon (C:\x) is part of the folder
+    const size_t colon = spec.rfind(':');
+    if (colon != std::string::npos && colon + 1 < spec.size() && colon > 1 &&
+        spec.find_first_not_of("0123456789.", colon + 1) == std::string::npos) {
+        gib = atof(spec.c_str() + colon + 1);
+        spec.resize(colon);
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(spec, ec);
+    if (spec.empty() || !std::filesystem::is_directory(spec, ec) || gib <= 0.0) {
+        SRV_WRN("!!! LLAMA_CACHE_DISK=%s NOT USED: can't use the folder \"%s\" (DIR[:GiB], for example /tmp/lamplight-cache:16)\n", e, spec.c_str());
+        return;
+    }
+    disk_dir   = spec;
+    disk_limit = (size_t) (gib * 1024.0 * 1024.0 * 1024.0);
+    SRV_INF("prompt cache: entries leaving RAM go to %s, up to %.1f GiB (LLAMA_CACHE_DISK)\n", disk_dir.c_str(), gib);
+}
+
+server_prompt_cache::~server_prompt_cache() {
+    clear();
+}
+
+size_t server_prompt_cache::disk_bytes() const {
+    size_t res = 0;
+    for (const auto & st : states) {
+        res += st.disk_size;
+    }
+    return res;
+}
+
+static bool pc_write(FILE * f, const void * p, size_t n) {
+    return n == 0 || fwrite(p, 1, n, f) == n;
+}
+
+template <typename V>
+static bool pc_write_vec(FILE * f, const V & v) {
+    const uint64_t n = v.size();
+    return pc_write(f, &n, sizeof(n)) && pc_write(f, v.data(), n);
+}
+
+static bool pc_read(FILE * f, void * p, size_t n) {
+    return n == 0 || fread(p, 1, n, f) == n;
+}
+
+template <typename V>
+static bool pc_read_vec(FILE * f, V & v, uint64_t max) {
+    uint64_t n = 0;
+    if (!pc_read(f, &n, sizeof(n)) || n > max) {
+        return false;
+    }
+    v.resize(n);
+    return pc_read(f, v.data(), n);
+}
+
+static const char pc_magic[8] = { 'L', 'P', 'C', 'A', 'C', 'H', 'E', '1' };
+
+bool server_prompt_cache::spill(server_prompt_cache_state & st) {
+    if (disk_dir.empty() || st.on_disk()) {
+        return false;
+    }
+    const size_t need = st.size();
+    if (need > disk_limit) {
+        return false;
+    }
+    // room on disk: the oldest files go first
+    for (auto it = states.begin(); it != states.end() && disk_bytes() + need > disk_limit; ) {
+        it = it->on_disk() && &*it != &st ? drop(it) : std::next(it);
+    }
+    char name[96];
+    snprintf(name, sizeof(name), "lamplight-prompt-%llu-%llu.bin", (unsigned long long) ggml_time_us(), (unsigned long long) ++disk_seq);
+    const std::string path = (std::filesystem::path(disk_dir) / name).string();
+    const int64_t t0 = ggml_time_us();
+    FILE * f = fopen(path.c_str(), "wb");
+    if (f == nullptr) {
+        SRV_WRN(" - prompt cache: can't write %s, dropping the entry instead\n", path.c_str());
+        return false;
+    }
+    std::vector<char> buf(8 << 20);
+    setvbuf(f, buf.data(), _IOFBF, buf.size());
+    const uint32_t n_ckpt = (uint32_t) st.prompt.checkpoints.size();
+    bool ok = pc_write(f, pc_magic, sizeof(pc_magic)) && pc_write_vec(f, st.data.main) && pc_write_vec(f, st.data.drft) &&
+              pc_write(f, &n_ckpt, sizeof(n_ckpt));
+    for (const auto & c : st.prompt.checkpoints) {
+        const int64_t nt = c->n_tokens;
+        const int32_t meta[3] = { (int32_t) c->id_task, (int32_t) c->pos_min, (int32_t) c->pos_max };
+        ok = ok && pc_write(f, &nt, sizeof(nt)) && pc_write(f, meta, sizeof(meta)) &&
+             pc_write_vec(f, c->data_tgt) && pc_write_vec(f, c->data_dft) && pc_write_vec(f, c->data_spec);
+    }
+    ok = fclose(f) == 0 && ok;
+    if (!ok) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        SRV_WRN(" - prompt cache: writing %s failed (disk full?), dropping the entry instead\n", path.c_str());
+        return false;
+    }
+    SRV_INF(" - prompt cache: entry of %d tokens (%.3f MiB) to disk in %.1f ms\n", st.prompt.n_tokens(), need / (1024.0 * 1024.0),
+            (ggml_time_us() - t0) / 1000.0);
+    st.disk_path = path;
+    st.disk_size = need;
+    common_state_data().swap(st.data.main);
+    common_state_data().swap(st.data.drft);
+    st.prompt.checkpoints.clear();
+    return true;
+}
+
+bool server_prompt_cache::unspill(server_prompt_cache_state & st) {
+    if (!st.on_disk()) {
+        return true;
+    }
+    const int64_t t0 = ggml_time_us();
+    FILE * f = fopen(st.disk_path.c_str(), "rb");
+    bool ok = f != nullptr;
+    std::vector<char> buf(8 << 20);
+    char magic[sizeof(pc_magic)] = {};
+    uint32_t n_ckpt = 0;
+    server_prompt_data data;
+    std::list<std::shared_ptr<const common_prompt_checkpoint>> ckpts;
+    const uint64_t max = st.disk_size;
+    if (ok) {
+        setvbuf(f, buf.data(), _IOFBF, buf.size());
+        ok = pc_read(f, magic, sizeof(magic)) && memcmp(magic, pc_magic, sizeof(magic)) == 0 &&
+             pc_read_vec(f, data.main, max) && pc_read_vec(f, data.drft, max) && pc_read(f, &n_ckpt, sizeof(n_ckpt)) && n_ckpt < (1u << 20);
+        for (uint32_t i = 0; ok && i < n_ckpt; ++i) {
+            auto c = std::make_shared<common_prompt_checkpoint>();
+            int64_t nt = 0;
+            int32_t meta[3] = {};
+            ok = pc_read(f, &nt, sizeof(nt)) && pc_read(f, meta, sizeof(meta)) &&
+                 pc_read_vec(f, c->data_tgt, max) && pc_read_vec(f, c->data_dft, max) && pc_read_vec(f, c->data_spec, max);
+            c->n_tokens = nt;
+            c->id_task  = meta[0];
+            c->pos_min  = meta[1];
+            c->pos_max  = meta[2];
+            ckpts.push_back(std::move(c));
+        }
+        fclose(f);
+    }
+    std::error_code ec;
+    std::filesystem::remove(st.disk_path, ec);
+    if (!ok) {
+        SRV_WRN(" - prompt cache: can't read %s back, dropping the entry\n", st.disk_path.c_str());
+        return false;
+    }
+    SRV_INF(" - prompt cache: entry of %d tokens (%.3f MiB) back from disk in %.1f ms\n", st.prompt.n_tokens(),
+            st.disk_size / (1024.0 * 1024.0), (ggml_time_us() - t0) / 1000.0);
+    st.data = std::move(data);
+    st.prompt.checkpoints = std::move(ckpts);
+    st.disk_path.clear();
+    st.disk_size = 0;
+    return true;
+}
+
+std::list<server_prompt_cache_state>::iterator server_prompt_cache::drop(std::list<server_prompt_cache_state>::iterator it) {
+    if (it->on_disk()) {
+        std::error_code ec;
+        std::filesystem::remove(it->disk_path, ec);
+    }
+    return states.erase(it);
+}
+
+bool server_prompt_cache::evict_oldest() {
+    for (auto it = states.begin(); it != states.end(); ++it) {
+        if (it->on_disk()) {
+            continue;
+        }
+        if (!spill(*it)) {
+            SRV_WRN(" - removing oldest entry (size = %.3f MiB)\n", it->size() / (1024.0 * 1024.0));
+            drop(it);
+        }
+        return true;
+    }
+    return false;
+}
+
+void server_prompt_cache::clear() {
+    while (!states.empty()) {
+        drop(states.begin());
+    }
 }
 
 // Lamplight 0121: the prompt cache keeps the RAM floor. Upstream's cache (--cache-ram) holds up to its size limit
@@ -1831,7 +2023,8 @@ static double server_prompt_cache_avail_mib(size_t held) {
 }
 
 // drops the oldest entries until `extra` more bytes leave free RAM at or over the floor; false when it still doesn't fit
-static bool server_prompt_cache_keep_floor(std::list<server_prompt_cache_state> & states, size_t held, size_t extra) {
+static bool server_prompt_cache_keep_floor(server_prompt_cache & pc, size_t held, size_t extra) {
+    auto & states = pc.states;
     const double floor = server_prompt_cache_floor_mib();
     if (floor <= 0.0) {
         return true;
@@ -1842,12 +2035,14 @@ static bool server_prompt_cache_keep_floor(std::list<server_prompt_cache_state> 
     }
     const double need = extra/1048576.0;
     while (!states.empty() && avail - need < floor) {
-        const size_t n = states.front().size();
-        SRV_WRN(" - free RAM %.0f MiB would fall under the floor of %.0f MiB, removing oldest entry (size = %.3f MiB)\n",
-                avail - need, floor, n / (1024.0 * 1024.0));
-        states.pop_front();
-        avail += n/1048576.0; // what the entry held comes back
+        const size_t before = pc.size();
+        SRV_WRN(" - free RAM %.0f MiB would fall under the floor of %.0f MiB, the oldest entry leaves RAM\n", avail - need, floor);
+        if (!pc.evict_oldest()) { // Lamplight 0253: to disk when it can
+            break;
+        }
+        avail += (before - pc.size())/1048576.0; // what the entry held comes back
     }
+    (void) states;
     if (avail - need < floor) {
         if (extra > 0) {
             SRV_WRN(" - free RAM %.0f MiB would fall under the floor of %.0f MiB, not keeping this prompt (%.3f MiB)\n",
@@ -1878,7 +2073,8 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     const size_t state_size_new = state_size_tgt + state_size_dft + checkpoints_size;
 
     // skip over-limit entries to avoid disturbing the cache
-    if (limit_size > 0 && state_size_new > limit_size) {
+    // (Lamplight 0253: with a disk folder it is kept, and goes to disk at the next update)
+    if (limit_size > 0 && state_size_new > limit_size && (disk_dir.empty() || state_size_new > disk_limit)) {
         SRV_WRN(" - prompt state size %.3f MiB exceeds cache size limit %.3f MiB, skipping\n",
                 state_size_new / (1024.0 * 1024.0), limit_size / (1024.0 * 1024.0));
         return nullptr;
@@ -1891,7 +2087,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
         if (len == (int) it->prompt.tokens.size()) {
             SRV_TRC(" - removing obsolete cached prompt with length %d\n", len);
 
-            it = states.erase(it);
+            it = drop(it); // Lamplight 0253: its file too
         } else {
             ++it;
         }
@@ -1900,15 +2096,16 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     if (limit_size > 0) {
         // make room before allocating the new vectors to avoid breaching the limit
         while (!states.empty() && size() + state_size_new > limit_size) {
-            SRV_WRN(" - making room for prompt cache entry, removing oldest entry (size = %.3f MiB)\n",
-                    states.front().size() / (1024.0 * 1024.0));
+            SRV_WRN("%s", " - making room for prompt cache entry, the oldest entry leaves RAM\n");
 
-            states.pop_front();
+            if (!evict_oldest()) { // Lamplight 0253: to disk when it can
+                break;
+            }
         }
     }
 
     // Lamplight 0121: keep the RAM floor
-    if (!server_prompt_cache_keep_floor(states, size(), state_size_new)) {
+    if (!server_prompt_cache_keep_floor(*this, size(), state_size_new)) {
         return nullptr;
     }
 
@@ -1940,6 +2137,8 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
             /*.main =*/ std::move(state_data_tgt),
             /*.drft =*/ std::move(state_data_dft),
         },
+        /*.disk_path =*/ {},
+        /*.disk_size =*/ 0,
     });
 
     return &states.back();
@@ -1994,6 +2193,11 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
 
     const auto it_best = find_better(prompt, tokens_new, lcp_best);
 
+    if (it_best != states.end() && !unspill(*it_best)) { // Lamplight 0253: back from disk first
+        drop(it_best);
+        return load(prompt, tokens_new, ctx_tgt, ctx_dft, id_slot);
+    }
+
     if (it_best != states.end()) {
         SRV_TRC(" - found better prompt, lcp = %d\n", lcp_best);
 
@@ -2042,13 +2246,15 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
 }
 
 void server_prompt_cache::update() {
-    server_prompt_cache_keep_floor(states, size(), 0); // Lamplight 0121: RAM got tight since: the oldest go first
+    server_prompt_cache_keep_floor(*this, size(), 0); // Lamplight 0121: RAM got tight since: the oldest go first
 
     if (limit_size > 0) {
         while (!states.empty() && size() > limit_size) {
-            SRV_WRN(" - cache size limit reached, removing oldest entry (size = %.3f MiB)\n", states.front().size() / (1024.0 * 1024.0));
+            SRV_WRN("%s", " - cache size limit reached, the oldest entry leaves RAM\n");
 
-            states.pop_front();
+            if (!evict_oldest()) { // Lamplight 0253: to disk when it can
+                break;
+            }
         }
     }
 
@@ -2060,10 +2266,11 @@ void server_prompt_cache::update() {
 
     if (limit_tokens > 0) {
         while (!states.empty() && n_tokens() > limit_tokens_cur) {
-            SRV_WRN(" - cache token limit (%zu, est: %zu) reached, removing oldest entry (size = %.3f MiB)\n",
-                    limit_tokens, limit_tokens_cur, states.front().size() / (1024.0 * 1024.0));
+            SRV_WRN(" - cache token limit (%zu, est: %zu) reached, the oldest entry leaves RAM\n", limit_tokens, limit_tokens_cur);
 
-            states.pop_front();
+            if (!evict_oldest()) { // Lamplight 0253: to disk when it can
+                break;
+            }
         }
     }
 
@@ -2071,7 +2278,8 @@ void server_prompt_cache::update() {
             states.size(), size() / (1024.0 * 1024.0), limit_size / (1024.0 * 1024.0), limit_tokens, limit_tokens_cur);
 
     for (const auto & state : states) {
-        SRV_TRC("   - prompt %p: %7d tokens, checkpoints: %2zu, %9.3f MiB\n",
-                (const void *)&state, state.prompt.n_tokens(), state.prompt.checkpoints.size(), state.size() / (1024.0 * 1024.0));
+        SRV_TRC("   - prompt %p: %7d tokens, checkpoints: %2zu, %9.3f MiB%s\n",
+                (const void *)&state, state.prompt.n_tokens(), state.prompt.checkpoints.size(),
+                (state.on_disk() ? state.disk_size : state.size()) / (1024.0 * 1024.0), state.on_disk() ? " (on disk)" : "");
     }
 }
