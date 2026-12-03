@@ -4,6 +4,8 @@
 
 #include <vulkan/vulkan_core.h>
 
+#include "ggml-vulkan-tuning.h" // Lamplight 0244
+
 #if defined(GGML_VULKAN_RUN_TESTS) || defined(GGML_VULKAN_CHECK_RESULTS)
 #include <chrono>
 #include "ggml-cpu.h"
@@ -382,7 +384,9 @@ struct vk_queue {
     bool transfer_only;
 };
 
-static constexpr uint32_t mul_mat_vec_max_cols = 8;
+// Lamplight 0242: pipelines exist for 1..16 columns (rows of a round); upstream's 8 stays the default.
+static constexpr uint32_t mul_mat_vec_max_cols = 16;
+static constexpr uint32_t mul_mat_vec_default_cols = 8;
 
 static constexpr uint32_t p021_max_gqa_ratio = 8;
 
@@ -1108,6 +1112,7 @@ struct vk_device_struct {
     bool disable_graph_optimize;
     bool xe_fa_support {};
     bool disable_narrow_mul_mat;
+    vk_tuning tuning; // Lamplight 0244: GGML_VK_TUNING rules for this device
 
     std::unique_ptr<vk_memory_logger> memory_logger;
 

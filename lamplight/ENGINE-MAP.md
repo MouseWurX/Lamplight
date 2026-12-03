@@ -1527,3 +1527,27 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 
 ### 0256-vulkan-q2_kv-dmmv: Vulkan vector products for q2_kv and q3_0 (on)
 - **What:** on. Vulkan vector products for `q2_kv` and `q3_0` (0046, 0038), so 0252 can scan a 2-bit or 3-bit copy on a Vulkan card (before, it fell back with `NOT USED ... a vector product`). The generic `mul_mat_vec.comp` with 0135's dequantizers, all three reduction modes, f32 and f16 B; `supports_op` allows these types only where the vector path runs (one column, or up to the device's column limit). Test: `test-backend-ops -o MUL_MAT -p "q2_kv|q3_0"` on lavapipe (4 of 4), `tests/kv-strata.py` (Vulkan q2_kv and q3_0 copies used, words match).
+
+### 0242-vk-round-rows: rounds of up to 16 rows on Vulkan's matrix-vector kernels (`GGML_VK_ROUND_ROWS=N`)
+- **Why:** FLYX (enwove/flyx, Apache-2.0) verifies 1..16-row speculative rounds with kernels that read each weight once for all rows; Vulkan stopped at 8 rows (4 on coopmat2), so wider rounds read the weights tile by tile.
+- **How:** `mul_mat_vec_max_cols` is 16 (pipeline arrays and creation loop; pipelines compile lazily), `mul_mat_vec_default_cols` = 8 keeps upstream's limit. `ggml_vk_round_rows()` reads `GGML_VK_ROUND_ROWS`; `ggml_vk_mul_mat_vec_max_cols()` returns it when set. `ggml_vk_mul_mat_vec_cols_fit()` (cols x rows a workgroup x subgroup x 4 threads x 4 bytes <= maxComputeSharedMemorySize) guards widths over 8. `ggml_vk_use_mul_mat_vec_id` takes up to max(8, round rows) tokens. The `dst->ne[0] == 1` swap path keeps upstream's 8.
+- **Key:** `GGML_VK_ROUND_ROWS=N` (1..16); unset = upstream.
+- **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-types.h}`.
+- **Re-check on rebase:** new matrix-vector shaders whose shared memory grows with NUM_COLS; upstream changing `mul_mat_vec_max_cols`.
+- **Tests:** see 0243 (`test-round-rows`, `test-backend-ops` 9..16 rows).
+
+### 0243-vk-exact-rounds: a row's result does not depend on its round (`GGML_VK_EXACT_ROUNDS=1`)
+- **Why:** greedy guess-ahead keeps its words only when a verified row's logits are the bits of decoding that token alone. FLYX (enwove/flyx, Apache-2.0) builds every round kernel that way. On Vulkan, rows 9..16 switched from the matrix-vector to the tiled kernels, the MMVQ choice changed between 1 and 2+ rows, IQ3_S changed threads a block at 5 columns, and flash attention's split-K (and, for one-head attention, its tile) followed the token count.
+- **How:** `ggml_vk_exact_rounds()`; `ggml_vk_round_rows()` returns 16 under it. `ggml_vk_should_use_mmvq`: n <= 16 is decided as n = 1. `ggml_vk_flash_attn`: `exact_round` (key on, <= 16 tokens) lets the GQA layout take up to 16 tokens, computes split_k with workgroups_x (or Tr) = 1 and then splits K/V at fixed 256-position steps (split_kv = 256 rounded to the alignment), tunes gqa_ratio 1 with N = 1, turns off sparse gather, the 0205 fold and the Xe path. `mul_mat_vec_iq3_s.comp`: spec constant 3 `FIXED_TPB` (16 under the key). `mul_mat_vec.comp`: spec constant 4 `EXACT_SUMS` writes the K_PER_ITER 8 sums as explicit fma chains; every f32/f16 matrix-vector pipeline gets ids 3 and 4 (unused ids are ignored by Vulkan). The per-column sums of the matrix-vector shaders already do not depend on NUM_COLS or NUM_ROWS.
+- **Key:** `GGML_VK_EXACT_ROUNDS=1`.
+- **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,vulkan-shaders/mul_mat_vec_iq3_s.comp}`, `tests/CMakeLists.txt`; new `tests/test-round-rows.cpp`.
+- **Re-check on rebase:** any new N-dependent choice in `ggml_vk_flash_attn` or `ggml_vk_should_use_mmvq`; matrix-vector shaders whose per-thread split depends on NUM_COLS (run `test-round-rows Vulkan0 --exact`).
+- **Tests:** `test-round-rows Vulkan0 --exact` (fails on any differing bit); `test-backend-ops` with the key on.
+
+### 0244-vk-tuning-tables: per-card Vulkan tuning tables (`GGML_VK_TUNING=<file>`)
+- **Why:** FLYX (enwove/flyx, Apache-2.0) keeps measured kernel choices per card (`variants/<arch>/tables/<sku>.toml`, written by `cuda_bench tune`; +4.4% plain on the 5070 Ti per its notes). ggml-vulkan's equivalents are guesses by vendor.
+- **How:** new header `ggml-vulkan-tuning.h` (parser, no new dependency); `vk_device_struct::tuning` loaded at device init from `GGML_VK_TUNING` for sections whose `device =` is part of the card's name. Hooks: `ggml_vk_should_use_mmvq` (after FORCE/DISABLE and exact rounds, before the guesses), both matrix-vector workgroup heuristics (`dmmv_wg`), `ggml_vk_mul_mat_vec_max_cols` (`round_rows`, after `GGML_VK_ROUND_ROWS`). `lamplight/tools/vk-tune.py` times choices with `test-backend-ops perf`.
+- **Key:** `GGML_VK_TUNING=<file>`; env keys `GGML_VK_ROUND_ROWS`, `GGML_VK_FORCE_MMVQ`, `GGML_VK_DISABLE_MMVQ` win.
+- **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-types.h}`, `tests/test-backend-ops.cpp` (perf cases); new `ggml/src/ggml-vulkan/ggml-vulkan-tuning.h`, `lamplight/tools/vk-tune.py`.
+- **Re-check on rebase:** the MMVQ and workgroup heuristics moving.
+- **Tests:** see PATCHES.md.

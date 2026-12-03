@@ -375,6 +375,9 @@ endif()
 
 llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
 
+# Lamplight 0243: rows of a 1..16-row round against the same rows alone (pass a device and --exact; skips without a GPU)
+llama_build_and_test(test-round-rows.cpp  LABEL "main behavior backend"  LINK ggml)
+
 if (GGML_CPU)
     # trellis fork: the coded ops against the host reference; pass a backend name to test a device and mixed CPU/device graphs
     llama_build_and_test(test-trellis.cpp  LABEL "main behavior backend"  LINK ggml)
