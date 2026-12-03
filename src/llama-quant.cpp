@@ -326,7 +326,7 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
 
     // inkling2: short conv kernels, clip scales, residual mix queries, the relative bias projection and the loop tensors
     // Lamplight 0176: the loop's own weights are small, and its gates are multiplied word by word: they stay as made
-    if (arch == LLM_ARCH_QWEN35_LOOP) {
+    if (arch == LLM_ARCH_QWEN35_LOOP || arch == LLM_ARCH_QWEN4EXP) { // Lamplight 0177: and a looped qwen4exp
         quantize &= name.find("loop_") == std::string::npos;
     }
     if (arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP) {

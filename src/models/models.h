@@ -2934,10 +2934,74 @@ struct llama_model_qwen4exp : public llama_model_base {
 
     void load_arch_hparams(llama_model_loader & ml) override;
     void load_arch_tensors(llama_model_loader & ml) override;
+    void post_arch_tensors(llama_model_loader & ml) override; // Lamplight 0177
+
+    // Lamplight 0177: a looped core (src/models/qwen4exp-loop.cpp). A file with qwen4exp.loop.* keys runs its layers
+    // [loop_start, loop_end) up to loop_count times; every later pass has its own cache slots (keys, values, indexer
+    // keys and linear states), past the physical layers. A file without the keys is the plain brain (loop_count 0).
+    enum { LOOP_SITE_QKV, LOOP_SITE_Z, LOOP_SITE_BETA, LOOP_SITE_ALPHA, LOOP_SITE_SSM_OUT, LOOP_SITE_Q, LOOP_SITE_K,
+           LOOP_SITE_V, LOOP_SITE_O, LOOP_SITE_SH_GATE, LOOP_SITE_SH_UP, LOOP_SITE_SH_DOWN, LOOP_SITE_ROUTER, LOOP_SITE_COUNT };
+    struct loop_lora {
+        ggml_tensor * a  = nullptr; // {n_in, rank}
+        ggml_tensor * b  = nullptr; // {rank, n_out}, the scale folded in
+        ggml_tensor * gp = nullptr; // {rank, n_extra}: 1 + the pass gate (core layers only)
+        ggml_tensor * gr = nullptr; // {rank, n_extra}: the remaining-pass gate
+    };
+    struct loop_gate {
+        ggml_tensor * p = nullptr; // {n, n_extra}: base + the pass gate
+        ggml_tensor * r = nullptr; // {n, n_extra}: the remaining-pass gate
+    };
+    struct loop_layer {
+        ggml_tensor * mix_norm = nullptr; // {n_embd, hc}
+        ggml_tensor * mix_a    = nullptr; // {hc n_embd, rank}
+        ggml_tensor * mix_b    = nullptr; // {rank, hc n_embd}
+        loop_gate     mix_gamma;
+        loop_gate     mix_kappa;
+        loop_lora     lo[LOOP_SITE_COUNT];
+    };
+    int      n_phys       = 0;
+    uint32_t loop_start   = 0;
+    uint32_t loop_end     = 0;
+    uint32_t loop_count   = 0; // the most passes the cache has slots for, 0 = not looped
+    uint32_t loop_slot    = 0; // the last trained pass slot: later passes reuse it
+    uint32_t loop_coda    = 0; // layers after the core with a low-rank change (active when looped)
+    std::vector<loop_layer> loop_layers; // physical layer - loop_start, for the core and the coda layers with a change
+    ggml_tensor * entry_norm_s = nullptr; // {n_embd, hc}
+    ggml_tensor * entry_norm_a = nullptr; // {n_embd, hc}
+    ggml_tensor * entry_a      = nullptr; // {2 hc n_embd, rank}
+    ggml_tensor * entry_b      = nullptr; // {rank, hc n_embd}
+    loop_gate     entry_gs;
+    loop_gate     entry_gm;
+
+    bool looped() const { return loop_count > 0; }
+    int  loop_slot_of(int il, int p) const { return p == 0 ? il : n_phys + (p - 1)*(int) (loop_end - loop_start) + (il - (int) loop_start); }
+    uint32_t n_layer_physical() const override { return looped() ? (uint32_t) n_phys : hparams.n_layer_all; }
+    int layer_physical(int il) const override {
+        return looped() && il >= n_phys ? (int) loop_start + (il - n_phys) % (int) (loop_end - loop_start) : il;
+    }
+    int  loop_passes() const; // LLAMA_LOOP_PASSES (1 = the plain brain), the file's loop_count unless set
+    void load_loop_hparams(llama_model_loader & ml);
+    void load_loop_tensors(llama_model_loader & ml);
 
     struct graph : public llm_build_delta_net_base {
         graph(const llm_graph_params & params);
     protected:
+        // Lamplight 0177: the looped pass being built (0 = the plain layer), its physical layer, and whether the coda's
+        // change is on; lp_p and lp_r are the pass and remaining-pass gate rows
+        int  lp_pass = 0;
+        int  lp_il   = -1;
+        bool lp_coda = false;
+        int  lp_p    = 0;
+        int  lp_r    = 0;
+        // the low-rank change of site at the current pass on input x (2-D or more), or null for none
+        ggml_tensor * loop_delta(ggml_tensor * x, int site) const;
+        const loop_lora * loop_site(int site) const; // the site's change at the current pass, null for none
+        bool loop_has(int site) const { return loop_site(site) != nullptr; }
+        ggml_tensor * loop_gate_row(const loop_gate & g) const;
+        ggml_tensor * build_loop_entry(ggml_tensor * anchor, ggml_tensor * s_prev) const;
+        ggml_tensor * build_loop_mix(ggml_tensor * x, ggml_tensor * m_prev, int il) const;
+        ggml_tensor * stream_rms(ggml_tensor * x, float eps) const; // [n_embd, hc, T] -> [1, hc, T]
+
         // the helpers alone, graph_mtp builds its own body
         struct no_build {};
         graph(const llm_graph_params & params, no_build) :

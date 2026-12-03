@@ -50,6 +50,11 @@ int main(int argc, char ** argv) {
     cp.n_ubatch = 512;
     cp.n_threads = 2;
     cp.n_threads_batch = 2;
+    if (getenv("LOOP_CHECK_KV_F32")) { // Lamplight 0177: the keys and values in F32, to compare with a float32 reference
+        cp.type_k = GGML_TYPE_F32;
+        cp.type_v = GGML_TYPE_F32;
+        cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    }
     llama_context * ctx = llama_init_from_model(model, cp);
     if (!ctx) {
         fprintf(stderr, "FAIL context\n");
