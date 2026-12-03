@@ -2835,6 +2835,10 @@ struct common_speculative {
     // which implementaion was used for a given seq_id
     std::vector<common_speculative_impl *> impl_last;
 
+    // Lamplight 0226 (LLAMA_SPEC_LOOKUP_REST=1): words left before a sequence's lookup drafters draft again, after a
+    // lookup round kept fewer than 4 guesses (FLYX's RoundChooser: kLookupWorth 4, kLookupRest 32)
+    std::vector<int32_t> lookup_rest;
+
     std::vector<double> synth_probs;
 };
 
@@ -3380,6 +3384,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
         /* .dparams     = */ common_speculative_draft_params_vec(n_seq),
         /* .impls       = */ std::move(impls),
         /* .impl_last   = */ std::vector<common_speculative_impl *>(n_seq, nullptr),
+        /* .lookup_rest = */ std::vector<int32_t>(n_seq, 0),
         /* .synth_probs = */ {},
     });
 
@@ -3454,6 +3459,31 @@ bool common_speculative_process(common_speculative * spec, const common_batch & 
     return result;
 }
 
+// Lamplight 0226
+static bool spec_type_is_lookup(common_speculative_type t) {
+    return t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K ||
+           t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V || t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD ||
+           t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
+}
+
+static bool spec_lookup_rest_on() {
+    static const bool on = [] {
+        const char * e = getenv("LLAMA_SPEC_LOOKUP_REST");
+        if (e && *e && strcmp(e, "1") != 0) {
+            LOG_WRN("!!! LLAMA_SPEC_LOOKUP_REST=%s NOT USED: it must be 1\n", e);
+        }
+        return e && strcmp(e, "1") == 0;
+    }();
+    return on;
+}
+
+bool common_speculative_last_is_lookup(const common_speculative * spec, llama_seq_id seq_id) {
+    if (spec == nullptr || seq_id < 0 || seq_id >= (llama_seq_id) spec->impl_last.size() || spec->impl_last[seq_id] == nullptr) {
+        return false;
+    }
+    return spec_type_is_lookup(spec->impl_last[seq_id]->type);
+}
+
 void common_speculative_draft(common_speculative * spec) {
     if (spec == nullptr) {
         return;
@@ -3477,11 +3507,41 @@ void common_speculative_draft(common_speculative * spec) {
         }
     }
 
+    // Lamplight 0226: a resting sequence counts a round down; this round's caps by kind of drafter
+    const bool rest_on = spec_lookup_rest_on();
+    for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) dparams.size(); ++seq_id) {
+        if (dparams[seq_id].drafting && spec->lookup_rest[seq_id] > 0) {
+            spec->lookup_rest[seq_id]--;
+        }
+    }
+    std::vector<int32_t> n_max_model(dparams.size());
+    for (size_t s = 0; s < dparams.size(); ++s) {
+        n_max_model[s] = dparams[s].n_max;
+    }
+
     for (auto & impl : spec->impls) {
+        const bool lookup = spec_type_is_lookup(impl->type);
+        std::vector<bool> held(dparams.size(), false);
+        for (size_t s = 0; s < dparams.size(); ++s) {
+            auto & dp = dparams[s];
+            if (!dp.drafting) {
+                continue;
+            }
+            dp.n_max = lookup && dp.n_max_lookup > 0 ? dp.n_max_lookup : n_max_model[s];
+            if (lookup && rest_on && spec->lookup_rest[s] > 0) {
+                dp.drafting = false; // resting: this drafter skips the sequence, the next one may draft
+                held[s] = true;
+            }
+        }
         {
             common_time_meas tm(impl->t_draft_us, !impl->gen_perf);
             impl->draft(dparams);
             impl->n_call_draft++;
+        }
+        for (size_t s = 0; s < dparams.size(); ++s) {
+            if (held[s]) {
+                dparams[s].drafting = true;
+            }
         }
 
         int n_drafting = 0;
@@ -3546,6 +3606,16 @@ void common_speculative_draft(common_speculative * spec) {
 
 void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, uint16_t n_accepted) {
     common_speculative_impl * impl = spec->impl_last[seq_id];
+
+    // Lamplight 0226: a lookup round that kept fewer than 4 guesses cost more than a drafter's round would have
+    // (a rest is counted in words: one a round in draft(), plus the guesses other drafters' rounds kept)
+    if (impl != nullptr && spec_lookup_rest_on()) {
+        if (spec_type_is_lookup(impl->type)) {
+            spec->lookup_rest[seq_id] = n_accepted < 4 ? 32 : 0;
+        } else {
+            spec->lookup_rest[seq_id] = std::max(0, spec->lookup_rest[seq_id] - (int32_t) n_accepted);
+        }
+    }
 
     if (impl == nullptr) {
         GGML_ASSERT(n_accepted == 0);

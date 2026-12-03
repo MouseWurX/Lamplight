@@ -79,6 +79,10 @@ struct common_speculative_draft_params {
     // the target's temp and seed, read only when the drafter samples probabilistically
     float    temp = 1.0f;
     uint32_t seed = LLAMA_DEFAULT_SEED;
+
+    // Lamplight 0226: the most guesses a lookup (n-gram) drafter may give this round (-1: n_max). A chosen width
+    // (0224) caps the model drafters only; text that repeats is checked as far as it goes.
+    int32_t n_max_lookup = -1;
 };
 
 common_speculative_draft_params & common_speculative_get_draft_params(common_speculative * spec, llama_seq_id seq_id);
@@ -94,6 +98,9 @@ void common_speculative_draft(common_speculative * spec);
 
 // informs the speculative context that n_accepted tokens were accepted by the target model
 void common_speculative_accept(common_speculative * spec, llama_seq_id, uint16_t n_accepted);
+
+// Lamplight 0226: whether the last draft of this sequence came from a lookup (n-gram) drafter
+bool common_speculative_last_is_lookup(const common_speculative * spec, llama_seq_id seq_id);
 
 // (optional) get/set internal state
 bool common_speculative_get_state(common_speculative * spec, llama_seq_id seq_id, std::vector<uint8_t> & data);

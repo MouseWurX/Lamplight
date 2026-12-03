@@ -5470,6 +5470,11 @@ private:
                             /* .seed     = */ slot.task->params.sampling.seed,
                         };
 
+                        // Lamplight 0226: a chosen width (0224) caps the model drafters; lookups go as far as the text repeats
+                        if (spec_width_max > 0) {
+                            common_speculative_get_draft_params(spec.get(), slot.id).n_max_lookup = slot.get_n_draft_max();
+                        }
+
                         drafting.push_back(&slot);
                     }
                 }
@@ -5490,7 +5495,9 @@ private:
 
             slot.stats.n_draft_tokens += draft.size();
             if (spec_width_max > 0) {
-                slot.spec_w.drafted((int) draft.size()); // Lamplight 0224: the round's time counts for what it guessed
+                // Lamplight 0224: the round's time counts for what it guessed; a lookup round (0226) has no drafter cost,
+                // so it isn't timed as a model round of that width
+                slot.spec_w.drafted(common_speculative_last_is_lookup(spec.get(), slot.id) && !draft.empty() ? -1 : (int) draft.size());
             }
 
             // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
@@ -7031,7 +7038,8 @@ private:
                 GGML_ASSERT(accepted.size() >= 1);
 
                 // Lamplight 0224: what this round's guesses gave, for this slot and as the next replies' prior
-                if (spec_width_max > 0 && !slot.spec_is_replay && slot.spec_w.w_max == spec_width_max) {
+                if (spec_width_max > 0 && !slot.spec_is_replay && slot.spec_w.w_max == spec_width_max &&
+                    !common_speculative_last_is_lookup(spec.get(), slot.id)) { // Lamplight 0226: lookups have their own odds
                     const int n_kept = (int) accepted.size() - 1;
                     slot.spec_w.acc.add((int) n_draft, n_kept);
                     for (int i = 0; i < (int) n_draft && i <= n_kept && i < (int) spec_w_prior.size(); ++i) {
