@@ -1,6 +1,8 @@
 import pytest
 import requests
 import socket
+import signal
+import sys
 from utils import *
 
 server = ServerPreset.tinyllama2()
@@ -143,3 +145,22 @@ def test_server_model_aliases_and_tags():
     assert set(model["tags"]) == {"chat", "fim", "small"}
     # id is derived from first alias (alphabetical order from std::set)
     assert model["id"] == "code"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal")
+def test_server_sigterm_during_request():
+    global server
+    server.n_slots = 1
+    server.n_ctx = 131072
+    server.n_predict = -1
+    server.start()
+    stream = server.make_stream_request("POST", "/completion", data={
+        "prompt": "Once upon a time",
+        "ignore_eos": True,
+        "stream": True,
+    })
+    next(stream)
+    server.process.send_signal(signal.SIGTERM)
+    # the client keeps the connection open, so the HTTP thread must not wait for a result forever
+    assert server.process.wait(timeout=10) == 0
+    stream.close()

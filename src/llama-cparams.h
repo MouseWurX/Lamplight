@@ -65,6 +65,7 @@ struct llama_cparams {
     uint32_t         expert_used_gen = 0;
     bool op_offload;
     bool kv_unified;
+    bool kv_quantized;       // quantized K or V cache: the cache may rotate Q/K/V and the attention output
     bool pipeline_parallel;
     bool training;           // set by llama_opt_init()
 
