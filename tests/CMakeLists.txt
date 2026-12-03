@@ -196,6 +196,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     target_include_directories(test-chat PRIVATE ${PROJECT_SOURCE_DIR}/tools/server)
     target_link_libraries(test-chat PRIVATE server-context)
     llama_build_and_test(test-fold-system.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}) # Lamplight 0173
+    llama_build_and_test(test-reasoning-none.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}) # Lamplight 0219
     llama_build_and_test(test-responses-tools.cpp  LABEL behavior) # Lamplight 0172
     target_include_directories(test-responses-tools PRIVATE ${PROJECT_SOURCE_DIR}/tools/server)
     target_link_libraries(test-responses-tools PRIVATE server-context)

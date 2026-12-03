@@ -1024,6 +1024,29 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the Qwen XML parameter rule in `qwen3-coder.cpp`, and where `oaicompat_chat_params_parse` erases `grammar_lazy`/`grammar_triggers` (the ban goes just before it).
 - **Tests:** `test-tool-lock models/templates/Qwen3.5-4B.jinja lamplight/tests/vocab-qwen35-toolcall.gguf` (llama.cpp's own Qwen 3.5 test vocab with `<tool_call>` restored at id 151657). Nov 30, cloud, on lamplight-next 3cb77a43: 9 of 9 with the switch unset, 14 of 14 with `LLAMA_TOOL_LOCK=1`; upstream `test-chat` passes both ways. Not yet run on a real brain.
 
+### 0192-qwen4-dense-prep: a dense qwen4exp block and `LLAMA_QWEN4_NORM_TOPK=0`
+- **Why:** Qwen 4 is due; the leak names a 27B dense brain with qwen4exp's hyper-connections, QSA and n-gram tables. Our qwen4exp was MoE-only and divided by zero loading a file with no experts.
+- **How:** `load_arch_tensors` loads `ffn_gate`/`ffn_up`/`ffn_down` (`{n_embd, n_ff}`) when `n_expert == 0`; `build_layer_ffn` runs `build_ffn` (SiLU, parallel gate) when a layer has no router. `load_arch_hparams` sets `hparams.expert_weights_norm` from `LLAMA_QWEN4_NORM_TOPK` (default on, as before) and `build_moe_ffn` reads it. gguf-py: `FFN_GATE`, `FFN_UP`, `FFN_DOWN` in qwen4exp's tensor list.
+- **Words:** no change for MoE files unless `LLAMA_QWEN4_NORM_TOPK=0`.
+- **Upstream files:** `src/models/qwen4exp.cpp`, `gguf-py/gguf/constants.py`.
+- **Re-check on rebase:** when upstream adds a Qwen 4 arch, compare its dense block and router norm and drop ours if it matches.
+- **Tests:** `lamplight/tests/qwen4-prep.py` (tiny dense brain made from the MoE one).
+
+### 0191-ple-gate-first: the n-gram gate queued first (`LLAMA_PLE_GATE_FIRST=1`, Avalon 64d4edd3)
+- **Why:** the graph walk placed the broadcast of the n-gram value before the gate that scales it, so it lived through the key and query; Avalon saw 43 MiB less compute buffer at 32K tokens.
+- **How:** `build_ple` expands `gate` into the graph before the `ggml_repeat_4d` of the value when the key is set.
+- **Words:** the same (node order only).
+- **Upstream files:** `src/models/qwen4exp.cpp`.
+- **Tests:** `lamplight/tests/qwen4-prep.py`.
+
+### 0190-ple-conv-matmul: qwen4exp's n-gram conv as one matrix product (upstream #33380)
+- **Why:** the old graph made a shifted copy, a weight column and a multiply-add per kernel tap; upstream folds the sequence into the channel axis so im2col writes the layout the batched product needs.
+- **How:** `src/models/qwen4exp.cpp` `build_ple` (im2col + `ggml_mul_mat`, no `ggml_cont` after the silu), `load_arch_tensors` (`ple_conv1d` as `{kern, 1, hc_dim}` with `TENSOR_ALLOW_RESHAPE`), `src/llama-arch.cpp` (`LLM_TENSOR_PLE_CONV1D` buffer op `GGML_OP_MUL_MAT`). Lamplight's own part: a non-F32 kernel is cast to F32 before the product (`LLAMA_PLE_CONV_F32=0` skips the cast, as upstream).
+- **Words:** the same as before 0190 (tiny brain, max KLD 1e-6).
+- **Upstream files:** `src/models/qwen4exp.cpp`, `src/llama-arch.cpp`.
+- **Re-check on rebase:** drop the upstream part when the base has #33380; keep the cast.
+- **Tests:** `lamplight/tests/qwen4-prep.py <new bin> [<old bin>]` (Dec 2, cloud, processor).
+
 ### 0197-alloc-plan: the compute buffer placed offline (`GGML_ALLOC_PLAN=1`)
 - **Why:** the allocator's walk (above, "How the allocator places a graph") places each tensor when it is born, best fit, without knowing what comes later, so holes open and the compute buffer ends above the most bytes ever live at once. Avalon measured qwen4exp's prompt graph at 3 075 MiB for 2 666 live (AMD card). Item 15 of the Dec 2 upstream shortlist.
 - **Source:** Avalon (freriadoc/Avalon, MIT) 98bc077b, c10afc10, the ggml-alloc part of 05bd0648, c1d215a3, 25d85151 and 07b22954. `ggml/src/ggml-alloc-plan.h` is theirs as of 07b22954 (two unused helpers made `static inline`). Left out: their compute buffers borrowed from the MoE cache, the sealing of pipeline copies' chunks, the dump for their bench, and everything in those commits that needs their own AMD kernels (FP16 MoE block, hyper-connection mix, gated delta net cache, the elided and half-size tensors, the FP16 down rows). Lamplight has none of those kernels, so those savings do not exist here; the FP16 down rows would also be lossy.
@@ -1033,6 +1056,37 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-alloc.c`, `ggml/src/ggml-alloc-plan.h` (new). Every backend: the allocator is backend-neutral (CPU, CUDA, Vulkan, Metal, RPC).
 - **Re-check on rebase:** `ggml_gallocr_allocate_node`'s in-place reuse (the block follows the parent), `ggml_gallocr_free_node`, and the walk loop in `ggml_gallocr_alloc_graph_impl`.
 - **Tests:** `lamplight/tests/alloc-plan-check.c` (1 000 random block sets, also under ASan + UBSan: no overlap, inside chunks, never under the live maximum, the kept order places again no worse; one-chunk sets 1.4 % above the live maximum against 14.6 % for place-on-arrival). `lamplight/tests/alloc-plan.py <tree built with GGML_RPC=ON>` (Dec 2, cloud, processor and stand-in card, tiny made-up llama dense and MoE, qwen35moe, qwen4exp, inkling2, deepseek2, gemma3, steps 512 and 2048, 2 slots, experts in RAM): all pass, same words and odds, no buffer larger; the tiny brains save 0 to 11 % (most 0), their graphs are too small to show the gain. Not yet run on a real card or a real brain.
+### 0210-moe-cache-loop-tick-once: a looped layer's experts age once a word (`LLAMA_MOE_CACHE_LOOP_TICK_ONCE=1`)
+- **Why:** ik_llama.cpp #3015 shares cache entries across loop visits (0091 already does) and moves the clock only on the owner's visit; 0091 moved it on every pass.
+- **How:** `moe_cache_lru::plan` adds the step's tokens to `clock[P(il)]` only when `P(il) == il` with the key; one log line at load when a group has looped layers.
+- **Words:** no change (the cache only moves weights).
+- **Upstream files:** `src/llama-moe-cache.cpp`.
+- **Tests:** `lamplight/tests/inkling-upstream-ports.py` (Dec 3, cloud, looped tiny brains, stand-in card, cache 3 MiB, CPU share 0.5): same words and odds, log line only with the key.
+
+### 0209-inkling2-dflash2: DFlash2 drafts for Inkling 2 Mini
+- **Why:** upstream #33073 lets a DFlash2 draft trained on Inkling 2 Mini convert and run.
+- **How:** `conversion/qwen.py` `DFlashModel` (target detection, unpadded vocab, visit-counted target layers, `embed_norm` as `token_embd_norm`, `selector_softcap_mode`), `gguf-py` key `selector_softcap_after_correction`; `src/models/dflash.cpp` loads `token_embd_norm` (optional), norms the borrowed embeddings with it (not for 0092's DSpark block), and softcaps the selector scores after the correction when the key says so.
+- **Words:** no change for any other draft. Lossless (the target checks every guess).
+- **Upstream files:** `conversion/qwen.py`, `gguf-py/gguf/{constants.py,gguf_writer.py}`, `src/llama-arch.{h,cpp}`, `src/llama-hparams.h`, `src/models/dflash.cpp`.
+- **Re-check on rebase:** drop when the base has #33073 (our dflash.cpp holds DFlash2 in one file; upstream's is `dflash2.cpp`).
+- **Tests:** builds; no Inkling DFlash2 draft converted here yet: unproven in our lab, as we have yet to test.
+
+### 0208-inkling2-cuda-fuse: upstream's CUDA fused chains for Inkling 2 (`GGML_CUDA_INKLING_FUSE=1`)
+- **Why:** Inkling 2 Mini's graph is many small steps (short convs, depth mixes, loop controllers, clips); upstream fuses five chains into single kernels (#33060).
+- **Switch (off unless set):** `GGML_CUDA_INKLING_FUSE=1`, read once in ggml-cuda and once in libllama. On, the Inkling graph uses upstream's shapes (0090's graph plus #32940, #32855, #32948) and 0111's fused controllers stand down, so the kernels match.
+- **How:** `ggml/src/ggml-cuda/inkling2.{cu,cuh}` (new, upstream's), `l2_clip` in `norm.{cu,cuh}`, the matchers (`ggml_cuda_try_fuse_inkling2` and its five tries, from upstream's `fusion.cu` with #33504) placed before `ggml_cuda_try_fuse` in `ggml-cuda.cu` and called first there when the key is set. `graph::clip/mix/control` and `mixed_row` in `src/models/inkling2.cpp` give the upstream shapes; the loop graph skips 0111 with them.
+- **Words:** same math; on the processor the same words as the 0090 graph and log-odds within 1e-5. The CUDA kernels: unproven in our lab, as we have yet to test.
+- **Upstream files:** `ggml/src/ggml-cuda/{ggml-cuda.cu,norm.cu,norm.cuh}`, `src/models/{inkling2.cpp,inkling2-loop.cpp,models.h}`, `tests/test-backend-ops.cpp`.
+- **Re-check on rebase:** when the base has upstream's `fusion.cu` (#33087), move the matchers there and drop ours; when it has #32940/#32855/#32948, the shapes become the default graph and 0111 needs a fresh look.
+- **Tests:** `lamplight/tests/inkling-upstream-ports.py` (processor shapes, Dec 3: all pass); on a card, `test-backend-ops -o SHORT_CONV` etc. (upstream's cases, ported). Compiled with nvcc 13.0 for sm_120 here (device and host parse), not run.
+
+### 0207-inkling2-graph-order: Inkling 2's graph in upstream's order (on, lossless)
+- **Why:** upstream llama.cpp #33060 orders the conv steps so a backend can fuse them (0208); #33186 builds tau after the embeddings.
+- **How:** `convolve()` expands the taps input first and its scaled result right after the state store; `build_layer` expands the residual adds after the convolutions; `build_inputs` builds tau after the embeddings and expands it there.
+- **Words:** the same, bit for bit (tiny plain and looped brains, processor, stand-in card, MoE cache, step of 8).
+- **Upstream files:** `src/models/inkling2.cpp`.
+- **Re-check on rebase:** drop when the base has #33060 and #33186.
+- **Tests:** `lamplight/tests/inkling-upstream-ports.py <tree built> <tree without the patch, built>` (Dec 3, cloud, processor + RPC stand-in card): all pass.
 
 ### 0175-live-guard: GUPPI's live part in the engine (`LLAMA_LIVE_GUARD=1`)
 - **Why:** Bob's GUPPI read nvidia-smi before replies and stepped the reading step down when the card was slowed for heat or power, and stepped back a step change that left the card under 512 MiB free (`app/src/guppi-heat.js`, `conductor.js` `stepBack`). Moving it into the engine works per decode, needs no nvidia-smi process, and leaves less to port when Bob moves to Rust. The owner approved it Dec 1. GUPPI's calibration (cool-downs, trial loads, choosing settings) stays in Bob.
@@ -1043,6 +1097,32 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `include/llama.h`, `src/llama-context.{h,cpp}`, `src/CMakeLists.txt` (`${CMAKE_DL_LIBS}`), `tools/server/server-context.cpp`, `tools/server/server-common.{h,cpp}`.
 - **Re-check on rebase:** the `memory->init_batch(*balloc, n_ub_use, ...)` loop in `decode`, and the POST /context task (0035/0171).
 - **Tests:** `lamplight/tests/live-guard.py <tree built>` (Dec 1, cloud, processor, tiny made-up 4-layer llama, mock card): all pass: off says nothing; cool card full step and stock words; power cap alone changes nothing; driver thermal and power brake hold the chat step with the words of a server started there; clears after the clear spell; 300 MiB free caps at the chat step and holds; POST /context to a bigger step at the edge is undone, with room it stays; no reading changes nothing. Dec 2, ramp: free = 3000 - step MiB, 256 -> 4096 makes 512 then 2432 (the biggest step keeping 512 MiB, not a power of two) and never 4096; with room 512 then 4096; a card with less than the first rung showed gets one correction (512, 3328 short, 2944 kept); no room for the first rung goes back to the old step; a doubling is made at once. Windows: `llama-live-guard.cpp` compiles with MinGW g++ 13 (-Wall -Wextra, no warnings). Not yet run: real NVML, a real card's free memory, Windows spill, Vulkan.
+
+### 0212-rpc-typed-requests, 0213-rpc-one-request-context, 0214-rpc-supports-op: upstream card-sharing fixes
+- **Why:** upstream's RPC hardening (#32651, #32896) and its supports-op question (#32532), ported Dec 2 from the b12932 survey (`bob-wip/upstream-b12932/shortlist.md`). Credit: Aman Gupta (#32651, #32896), Radoslav Gerganov with Kevin Hopper, ZihaoMu and Yonghye Kwon (#32532), all MIT.
+- **Environment key:** `GGML_RPC_SUPPORTS_OP=1` on the borrowing side turns 0214's questions on (off unless set). 0212 and 0213 are always on; they change no message.
+- **How:** 0212 replaces the per-command server code with `rpc_serve<CMD>()` and `rpc_check_region()`; `deserialize_tensor` keeps 0014's `bob_op_from_wire` and 0042's doorbell refusal in place of upstream's `op >= GGML_OP_COUNT`. 0213 adds `rpc_server::request_ctx()`. 0214: server `supports_op()` (always answers; HELLO flag `RPC_DISPATCHER_FLAGS_SUPPORTS_OP` = bit 7, clear of upstream's bits); client `serialize_supports_op()` (asked steps plus their direct sources as leaves), `rpc_supports_op_local()` (doorbell and steps without a wire number never asked), `ggml_backend_rpc_device_supports_op()` falls back to the old rules when the lender doesn't answer; `ggml_backend_dev_graph_preprocess` proc address, called in `llama_context::graph_reserve`.
+- **Wire:** still protocol 9. `RPC_CMD_SUPPORTS_OP` sits after `COMM_FREE`, so `RPC_CMD_NONE`/`COUNT` move (local only). `ggml-rpc.h` keeps 10.0.0 (upstream went to 11).
+- **Upstream files:** `ggml/src/ggml-rpc/ggml-rpc.cpp`, `ggml/include/ggml-backend.h`, `src/llama-context.cpp`.
+- **Re-check on rebase:** drop all three once the base has #32651, #32896 and #32532, but keep the Lamplight parts: the wire-number check in `deserialize_tensor`, the HELLO flag gate and the shallow `serialize_supports_op` (upstream's `serialize_graph` aborts on a step with no wire number).
+- **Tests:** Dec 2, cloud, processor lender and borrower, tiny made-up brains from `test-llama-archs -d 0.5 -s 7 -o` (llama dense and MoE, llama4 MoE, qwen35moe, gemma3): every layer on the lent card, 24 greedy words, same as alone with the key unset and set, against a new lender (asked) and a Lamplight 0175 lender (not asked); `lamplight/tests/rpc-any-version.sh` old/new all four pairings PASS on all five; upstream `test-rpc-unreachable` and `test-rpc-multi-server.sh` pass. The questions are all at load (count the same at 4 and 64 words). Not yet run on real cards or Wi-Fi.
+
+### 0203-vulkan-upstream-fixes: three upstream Vulkan fixes (on)
+- **How:** upstream commits 8d0323c85 (#33232), ba16f3f8c (#32876), 7d58ebd90 (#32957), applied over 0175. Hand merges: `test_roll` gains upstream's shape argument; the ADD_ID 70,000-token case is #33162's test line (its CUDA half is in the CUDA lane). #32957's `log1p` (needs #32655's `utils.glsl` helper) is left out, so `topk_moe.comp` keeps `log(1.0f + exp(val))`.
+- **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-types.h,ggml-vulkan-push-constants.h}`, `vulkan-shaders/{add_id,roll,topk_moe}.comp`, `tests/test-backend-ops.cpp`.
+- **Why it matters here:** our `build_moe_ffn` uses `ggml_scale_bias` (not a clamp) for DeepSeek-V4.1 and for brains with `expert_weights_norm_eps`, so before #32957 the Vulkan top-k MoE fusion never matched those graphs.
+- **Re-check on rebase:** drop with a llama.cpp newer than Dec 2 2026 (all three are upstream). If #32655 comes in, take the `log1p` line back.
+
+### 0204-vulkan-upstream-speed-2: three upstream Vulkan speed-ups (on)
+- **How:** upstream commits 8f24c2288 (#32097), b7a59f3f5 (#32528), e5cd6e34b (#33197). Hand merges: the `soft_max_short` pipeline line in `ggml-vulkan-types.h`; #32097's test placed beside ours. Lamplight adds short-row cases for SOFT_MAX, SUM_ROWS and MEAN (upstream removed its own before merging).
+- **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-types.h,ggml-vulkan-push-constants.h}`, `vulkan-shaders/{mul_mmq_cm1.comp,mul_mmq_cm1_funcs.glsl,soft_max_short.comp,sum_rows_short.comp,vulkan-shaders-gen.cpp}`.
+- **Re-check on rebase:** drop with a llama.cpp newer than Dec 1 2026.
+
+### 0205-vulkan-fa-qtok-fold: several query tokens in one flash-attention row tile (`GGML_VK_FA_QTOK_FOLD=1`)
+- **How:** upstream commit 2f94007cc (#30190), hand merged: no indexed bias here, so `fa_bias_row` and the bias branches are left out and `GQA_TOK` is spec constant 16 (upstream 17, after `BiasBins`). The fold is skipped when `with_lse` (0135) is set, and its scalar re-tune passes our `force_scalar` (`with_lse`) argument. Upstream's `test_flash_attn_ext` `mask_padded` argument is added (we have no `mask_heads`, so it comes right after `q_head_padding`).
+- **Key:** `GGML_VK_FA_QTOK_FOLD=1` turns it on; `GGML_VK_FA_QTOK_FOLD_DISABLE` (upstream's) still wins.
+- **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-common.h,ggml-vulkan-types.h}`, `vulkan-shaders/{flash_attn.comp,flash_attn_base.glsl,flash_attn_cm1.comp,flash_attn_cm2.comp}`, `tests/test-backend-ops.cpp`.
+- **Re-check on rebase:** with a llama.cpp newer than Nov 30 2026, drop it and keep only the default-off line (or turn it on if the card test shows a gain).
 
 ### 0171-context-change-live-dials: load-time settings changed live
 - **Why:** GUPPI could switch the reading step, context, copy cache and KV type in place (~0.2 s), but placement, the picture reader, the guesser, flash attention and `-nkvo` were fixed at load; a placement change reloaded the whole brain (~15 s on the 35B). The owner asked for all of them live (Nov 27).
@@ -1207,3 +1287,34 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-cuda/` (ggml-cuda.cu, mmq-few.cu(h), mmq.cu(h), quantize.cu(h)), `tests/test-backend-ops.cpp`, `docs/build.md`.
 - **Re-check on rebase:** drop it once the base has #32610 (and #28898, #32533); keep the env key or flip the default only after a test shows a gain.
 - **Tests:** compiles for sm_120a (CUDA 13.5, cloud, no card): mmq-few.cu, quantize.cu, mmq.cu, ggml-cuda.cu and test-backend-ops.cpp. On a card: `GGML_CUDA_MMQ_FEW_NVFP4=1 test-backend-ops -o MUL_MAT -b CUDA0` (the NVFP4 cases at 6-24 columns), then llama-bench `-p 0 -n 32` with `-np`/draft sizes of 8, 13 and 24, key on vs off. Unproven in our lab, as we have yet to test.
+### 0219-reasoning-none: reasoning_effort "none" reaches templates that have it (`LLAMA_REASONING_NONE=1`)
+- **Why:** upstream ggml-org/llama.cpp #32763 (Aldehir Rojas). Stock turned `reasoning_effort: "none"` into thinking off and dropped the effort, so GPT-OSS's template fell back to `Reasoning: medium`.
+- **Environment key (off unless set):** `LLAMA_REASONING_NONE=1`, read when a template's caps are worked out.
+- **How:** `caps_get` (common/jinja/caps.cpp) also tries "none" (first in the list); `oaicompat_chat_params_parse` (server-common.cpp) passes "none" to the template when the template's `reasoning_effort_levels` lists it, else erases it as before. Hand merge: b12359 has no `reasoning_effort_rejected` list, so upstream's "none is never rejected" part is not needed.
+- **Words:** off, nothing changes. On, only templates that render "none" differently, and only for requests that ask for it.
+- **Upstream files:** `common/jinja/caps.cpp`, `tools/server/server-common.cpp`, `tests/CMakeLists.txt` (+ `tests/test-reasoning-none.cpp`).
+- **Re-check on rebase:** drop this patch when the base has #32763 (and the rejected-levels list).
+- **Tests:** `tests/test-reasoning-none.cpp` 7 of 7 (Dec 2, cloud); llama-server with GPT-OSS's template: `/apply-template` gives `Reasoning: medium` off, `Reasoning: none` on; upstream test-chat passes.
+
+### 0220-jinja-scope-chain: template scopes look up through their parents (on, lossless)
+- **Why:** upstream ggml-org/llama.cpp #32396 (Xuan-Son Nguyen). Every loop pass, macro call and call block copied all variables into a new object.
+- **How:** `jinja::context` (common/jinja/runtime.h) gets a `parent` pointer; a child scope starts empty and `find_val` walks the chain. `call_statement` gives `caller()` a `snapshot()` (all visible variables flattened), since it can be saved and called after its scope ends.
+- **Words:** same rendered prompts.
+- **Upstream files:** `common/jinja/runtime.{h,cpp}`, `tests/test-jinja.cpp`.
+- **Re-check on rebase:** drop when the base has #32396. Any new code that keeps a `context` copy past its parent must use `snapshot()`.
+- **Tests:** upstream test-jinja (0 failures, with the saved-caller case) and test-chat pass (Dec 2, cloud).
+
+### 0221-bpe-faster: faster BPE tokenizing (on, lossless)
+- **Why:** upstream ggml-org/llama.cpp #30962 and #32859. Each merge lookup built two temporary strings and each queued pair kept its text.
+- **How:** `llama_vocab::impl::load_bpe_ranks` (one loader for both BPE vocab kinds) stores merge halves in a `std::deque<std::string>` and keys `bpe_ranks` by `string_view` pairs; `find_bpe_rank` takes `string_view`; `llm_bigram_bpe` drops `text`, and a stale pair is one whose two symbols no longer add up to its size.
+- **Words:** same tokens.
+- **Upstream files:** `src/llama-vocab.{h,cpp}`.
+- **Re-check on rebase:** drop when the base has #32859.
+- **Tests:** test-tokenizer-0 passes on every `models/ggml-vocab-*.gguf` with test files (15, Dec 2, cloud); byte-identical tokens to the tree before it on a 1 MB mixed text with 4 BPE vocabs; llama-tokenize run 3-24% faster (see PATCHES.md).
+
+### 0222-httplib-0.69: cpp-httplib 0.66.0 -> 0.69.0
+- **Why:** security and correctness fixes in the web library under llama-server (0.67.0: Windows mount-point link escape, client keep-alive desync, stale Content-Length smuggling, stream connection takeover). Upstream #32563, #33259, #33310.
+- **How:** `vendor/cpp-httplib/httplib.{h,cpp}` replaced by upstream's vendored 0.69.0 files; `scripts/sync_vendor.py` pins v0.69.0.
+- **Words:** no change.
+- **Re-check on rebase:** take the base's copy if it is newer.
+- **Tests:** llama-server with a tiny made-up brain (Dec 2, cloud, Linux): health, chat plain and streamed, apply-template, props, `lamplight/tests/responses-tools.py` 6 of 6, a `..` path gives 404. Windows and Mac builds: the workflow.
