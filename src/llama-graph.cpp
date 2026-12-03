@@ -4746,7 +4746,14 @@ ggml_tensor * llm_graph_context::build_attn(
         auto part_lse = [&](ggml_tensor * kp, ggml_tensor * mp, uint32_t n_part, ggml_backend_t be) {
             ggml_tensor * qp = ggml_permute(ctx0, q, 0, 2, 1, 3);  // [d, n_tokens, n_head]
             ggml_tensor * kt = ggml_permute(ctx0, kp, 0, 2, 1, 3); // [d, n_part, n_head_kv]
-            ggml_tensor * x  = pin(ggml_mul_mat(ctx0, kt, qp), be); // [n_part, n_tokens, n_head]
+            ggml_tensor * x  = ggml_mul_mat(ctx0, kt, qp);         // [n_part, n_tokens, n_head]
+            if (be != backend_cpu && ggml_is_quantized(kp->type) && !ggml_backend_supports_op(be, x)) {
+                // Lamplight 0254: a card that can't take a quantized cache with its heads apart (Vulkan) scores an f32
+                // copy of its part
+                kt = ggml_permute(ctx0, pin(ggml_cast(ctx0, kp, GGML_TYPE_F32), be), 0, 2, 1, 3);
+                x  = ggml_mul_mat(ctx0, kt, qp);
+            }
+            x = pin(x, be);
             ggml_prec_set_acc(x, GGML_PREC_F32);
             x = pin(ggml_scale(ctx0, x, kq_scale), be);
             x = pin(ggml_add(ctx0, x, pin(ggml_cast(ctx0, mp, GGML_TYPE_F32), be)), be);
