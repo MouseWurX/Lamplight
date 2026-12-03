@@ -2441,6 +2441,15 @@ private:
             SRV_TRC("%s", "use `--cache-ram 0` to disable the prompt cache\n");
 
             prompt_cache = std::make_unique<server_prompt_cache>(params_base.cache_ram_mib, n_ctx);
+
+            // Lamplight 0273: entries pushed out of RAM go to disk
+            if (const char * dd = getenv("LLAMA_CACHE_DISK_DIR"); dd != nullptr && *dd != '\0') {
+                const char * dm = getenv("LLAMA_CACHE_DISK_MIB");
+                const long long mib = dm && *dm ? atoll(dm) : 16384;
+                if (mib > 0) {
+                    prompt_cache->disk_init(dd, (size_t) mib * 1024ull * 1024ull);
+                }
+            }
         } else {
             SRV_TRC("%s", "prompt cache is disabled - use `--cache-ram N` to enable it\n");
         }
