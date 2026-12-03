@@ -1386,3 +1386,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** a new `llama_ubatch` field needs every aggregate initializer (`/*.tree_up =*/`); the mask fill's column layout (`kv_rows`); the replay graph in `delta-net-base.cpp` (0130) and `find_slot`'s pending bookkeeping; any new hybrid input class needs `rs_tree_can_reuse`.
 - **Tests:** `lamplight/tests/tree-verify.py` (Dec 3, cloud CPU: 12 of 12).
 
+### 0261-dflash2-trees: DFlash2 guesses as a tree (a caller asks: 0262)
+- **Why:** FLYX (enwove/flyx, Apache-2.0) draws DFlash2's guesses as a tree: the chain, then branches best first. A round then covers the second-best words at early depths, where chains miss most.
+- **How:** `common/spec-tree.h`: `spec_best_first_tree(width, depths, k, cand, score, drafts, parents)` (FLYX's `ops/draft/ref.h` rule; `score(p, d, c)` takes the place `p` of the candidate before, as our lattice is laid out: row `beg + d + 1`, scores at `top_k + p*top_k`) and `spec_round_shape`. `common_speculative_draft_params::tree_width/result_parents` (last fields); the DFlash2 branch of `common_speculative_impl_draft_dflash::draft` builds the tree when both are set and it is not sampling; `common_speculative_draft` empties `result_parents` first and trims it with the guesses.
+- **Upstream files:** `common/speculative.{h,cpp}`, new `common/spec-tree.h`.
+- **Re-check on rebase:** the lattice layout of `build_dflash2_selector` (`src/models/dflash.cpp`); the draft params' aggregate initializers (new fields stay last).
+- **Tests:** `lamplight/tests/spec-tree.py`, part 1 (Dec 3, cloud CPU: 300 of 300).
+

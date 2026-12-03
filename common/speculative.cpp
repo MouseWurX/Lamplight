@@ -1,4 +1,5 @@
 #include "speculative.h"
+#include "spec-tree.h"
 
 #include "common.h"
 #include "ggml.h"
@@ -1461,6 +1462,33 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
 
                 std::vector<float>   probs;
                 std::vector<int32_t> sorted_idx;
+
+                // Lamplight 0261: a tree of guesses, the chain first then branches best first (FLYX's rule)
+                if (is_dflash2 && !sample && dp.tree_width > 0 && dp.result_parents) {
+                    const int32_t top_k  = selector_top_k;
+                    const int32_t depths = n_block_tokens - 1;
+                    const int32_t width  = std::min<int32_t>(dp.tree_width, dp.n_max > 0 ? dp.n_max : dp.tree_width);
+                    const size_t  stride = (size_t) n_embd_dec;
+                    auto cand = [&](int d, int c) {
+                        return (int32_t) lattice[(size_t) (beg + d + 1) * stride + c];
+                    };
+                    auto score = [&](int p, int d, int c) {
+                        return (double) lattice[(size_t) (beg + d + 1) * stride + top_k + (size_t) p * top_k + c];
+                    };
+                    result.resize(width);
+                    dp.result_parents->resize(width);
+                    if (width > 0 && depths > 0) {
+                        spec_best_first_tree(width, depths, top_k, cand, score, result.data(), dp.result_parents->data());
+                    } else {
+                        result.clear();
+                        dp.result_parents->clear();
+                    }
+                    if (result.size() < (size_t) params.n_min) {
+                        result.clear();
+                        dp.result_parents->clear();
+                    }
+                    continue;
+                }
 
                 int32_t predecessor = 0;
                 for (int32_t i = 1; i < (is_dflash2 ? n_block_tokens : params.n_max + 1); ++i) {
@@ -3468,6 +3496,9 @@ void common_speculative_draft(common_speculative * spec) {
 
             if (dp.drafting) {
                 n_drafting++;
+                if (dp.result_parents) {
+                    dp.result_parents->clear(); // Lamplight 0261: only a tree drafter fills it
+                }
             }
         }
 
@@ -3506,6 +3537,9 @@ void common_speculative_draft(common_speculative * spec) {
                         // trim the candidates only if the drafter produced them (n-gram drafters do not)
                         if (dp.result_q && !dp.result_q->empty()) {
                             dp.result_q->resize(dp.n_max);
+                        }
+                        if (dp.result_parents && !dp.result_parents->empty()) {
+                            dp.result_parents->resize(dp.n_max); // parents come before their children
                         }
                     }
                 }
