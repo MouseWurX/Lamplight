@@ -1396,3 +1396,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `tools/server/server-context.cpp`, `server-queue.h`.
 - **Re-check on rebase:** with 0268.
 - **Tests:** `lamplight/tests/session-keys.py` (0268, 0269 and 0270; needs a tiny brain, `test-llama-archs -a '^llama$' -o DIR`, with `llama.context_length` raised to 8192).
+
+### 0271-grammar-check: backend sampling kept with a grammar, the host checks each word (`LLAMA_GRAMMAR_CHECK=1`), from FLYX
+- **Why:** `common_sampler_init` turned backend sampling off whenever a request had a grammar, so tool-call and JSON requests lost it for every word, though the grammar only ever rejects a few. FLYX checks a round's words against the grammar after the round and chooses again only at the first rejected word.
+- **How:** libllama: `llama_set_sampler_keep_logits(ctx, seq, keep)` (a `std::set` beside `sampling.samplers`; `needs_raw_logits()` also copies the raw logits when an output's sequence is in it) and `llama_get_logits_raw_ith()` (`llama_get_logits_ith` returns the backend sampler's filtered list when there is one). common: `common_sampler::grammar_check`, `set_logits_raw()`, `apply_chain_on_host()` (a chain attached to the backend skips its backend samplers in `apply`, so each sampler is applied by hand); `common_sampler_sample` checks a backend-chosen token with the grammar and on rejection runs grammar + chain on the raw logits (`grammar_first` callers always get the host's choice under the grammar). Server: after `llama_set_sampler`, `llama_set_sampler_keep_logits(ctx, slot, backend && grammar_check)`; reset on slot reset.
+- **Words:** the same as host sampling with the grammar (greedy checked; with temperature the backend's random draw differs from the host's, as backend sampling always did).
+- **Upstream files:** `include/llama.h`, `src/llama-context.{h,cpp}`, `common/sampling.{h,cpp}`, `tools/server/server-context.cpp`.
+- **Re-check on rebase:** upstream's backend sampling is young (`[EXPERIMENTAL]`); if upstream lets grammars run on the backend, drop this.
+- **Tests:** `lamplight/tests/grammar-check.py` (6 checks, CPU, tiny brain).

@@ -878,6 +878,7 @@ struct server_slot {
         n_predict_max = -1;
 
         llama_set_sampler(ctx_tgt, id, nullptr);
+        llama_set_sampler_keep_logits(ctx_tgt, id, false); // Lamplight 0271
 
         // clear alora start
         alora_invocation_start = -1;
@@ -2955,6 +2956,10 @@ private:
             } else {
                 llama_set_sampler(ctx_tgt, slot.id, nullptr);
             }
+
+            // Lamplight 0271 (LLAMA_GRAMMAR_CHECK=1): a grammar with backend sampling keeps the raw logits, so the host
+            // can choose again when the grammar rejects the backend's token
+            llama_set_sampler_keep_logits(ctx_tgt, slot.id, use_backend_sampling && common_sampler_grammar_check(slot.smpl.get()));
 
             SLT_TRC(slot, "sampler chain: %s\n", common_sampler_print(slot.smpl.get()).c_str());
             SLT_TRC(slot, "sampler params: \n%s\n", task.params.sampling.print().c_str());
