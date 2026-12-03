@@ -94,9 +94,13 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
         self.gguf_writer.add_indexer_top_k(hp["indexer_budget"])
         ratio = hp["indexer_compress_ratio"]
         layer_types = hp["layer_types"]
+        # Lamplight 0223: the checkpoint says "full_attention", but transformers' Qwen4ExpTextConfig renames it
+        # "indexed_attention" on load, and the converter reads the config through it when transformers knows the
+        # model; matching only "full_attention" then wrote 0 for every trunk layer (no QSA anywhere but the MTP block)
+        qsa_types = ("full_attention", "indexed_attention")
         # the MTP block is a full-attention QSA layer too
         self.gguf_writer.add_attention_compress_ratios(
-            [ratio if layer_types[i] == "full_attention" else 0 for i in range(n_layer)]
+            [ratio if layer_types[i] in qsa_types else 0 for i in range(n_layer)]
             + [ratio] * (self.block_count - n_layer)
         )
 
