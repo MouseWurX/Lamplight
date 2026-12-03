@@ -309,6 +309,7 @@ struct llama_hparams {
     uint32_t dflash_conv_group_size  = 0;
     uint32_t dflash_selector_rank    = 0;
     uint32_t dflash_selector_top_k   = 0;
+    float    dspine_bridge_eps       = 0.0f;  // Lamplight 0265: a DSpine drafter's code bridge
     bool     dflash_softcap_post     = false; // Lamplight 0209: DFlash2 softcaps the selector scores instead of the logits
     uint32_t lilicorr_hidden_size    = 0;
     uint32_t lilicorr_candidate_topk = 0;

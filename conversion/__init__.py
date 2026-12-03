@@ -70,6 +70,7 @@ TEXT_MODEL_MAP: dict[str, str] = {
     "LiLiCorrDraftModel": "nemotron",
     "Qwen3DSparkModel": "qwen",
     "DSparkDraftModel": "qwen",
+    "DSpineDraftModel": "qwen",  # Lamplight 0265
     "DSparkSpeculator": "qwen",
     "Lfm2DSparkDraftModel": "qwen",
     "LingDSparkModel": "qwen",
