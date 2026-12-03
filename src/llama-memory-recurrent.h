@@ -56,6 +56,11 @@ public:
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
 
+    // Lamplight 0260: tree rounds on delta-net layers (LLAMA_TREE_GDN=1 with LLAMA_RS_REPLAY=1, Qwen 3.5 / 3.6 / 3.8)
+    bool tree_gdn = false;
+    const char * tree_unsupported() const override;
+    bool tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) override;
+
     bool prepare(const std::vector<llama_ubatch> & ubatches);
 
     // find a contiguous slot of memory cells and emplace the ubatch there
@@ -103,6 +108,15 @@ public:
         // rs_replay: valid tokens in the pending rows, and the pending tokens the current ubatch replays
         uint32_t rs_pend = 0;
         uint32_t rs_rep  = 0;
+
+        // Lamplight 0260: tree rounds. rs_path: the pending rows to replay, in order, when a tree round's accepted
+        // path isn't a prefix of them (empty: the first rs_pend rows); rs_rep_path: the ubatch's copy of it.
+        // tree_root: the root's row among the cell's pending rows in the last ubatch (-1: no tree), tree_pos0: the
+        // position of that ubatch's first row
+        std::vector<int32_t> rs_path;
+        std::vector<int32_t> rs_rep_path;
+        int32_t   tree_root = -1;
+        llama_pos tree_pos0 = -1;
 
         std::set<llama_seq_id> seq_id;
 
@@ -204,6 +218,7 @@ public:
 
     bool     get_rs_replay() const;
     uint32_t get_rs_rep(int i) const; // pending tokens replayed by ubatch seq i
+    const std::vector<int32_t> & get_rs_rep_path(int i) const; // Lamplight 0260: which pending rows, empty = the first ones
 
 private:
     const llama_memory_status status;
@@ -221,3 +236,6 @@ private:
 
     const bool is_full = false;
 };
+
+// Lamplight 0260: delta-net tree rounds are on for this brain and context (LLAMA_TREE_GDN=1, replay on, Qwen 3.5 / 3.6)
+bool llama_tree_gdn_on(llm_arch arch, bool rs_replay);

@@ -678,6 +678,45 @@ void llm_graph_input_cls::set_input(const llama_ubatch * ubatch) {
     }
 }
 
+// Lamplight 0260: a tree ubatch on delta-net layers, as root-to-leaf paths (see llm_graph_input_rs::tree_rows)
+struct rs_tree_plan {
+    int64_t n_paths = 0;
+    int64_t depth   = 0;
+    std::vector<std::vector<int32_t>> paths; // ubatch rows, root first
+    std::vector<int32_t> path_seq;            // ubatch seq of each path
+};
+
+static rs_tree_plan rs_tree_plan_make(const llama_ubatch & ub) {
+    rs_tree_plan plan;
+    const int64_t nst = ub.n_seq_tokens, ns = ub.n_seqs;
+    for (int64_t s = 0; s < ns; ++s) {
+        std::vector<int32_t> parent(nst, -1);
+        std::vector<uint8_t> has_child(nst, 0);
+        for (int64_t t = 0; t < nst; ++t) {
+            const int32_t up = ub.tree_up ? ub.tree_up[s*nst + t] : 0;
+            parent[t] = up > 0 ? (int32_t) (t - up) : (int32_t) t - 1;
+            if (parent[t] >= 0) {
+                has_child[parent[t]] = 1;
+            }
+        }
+        for (int64_t t = 0; t < nst; ++t) {
+            if (has_child[t]) {
+                continue;
+            }
+            std::vector<int32_t> path;
+            for (int32_t a = (int32_t) t; a >= 0; a = parent[a]) {
+                path.push_back((int32_t) (s*nst + a));
+            }
+            std::reverse(path.begin(), path.end());
+            plan.depth = std::max<int64_t>(plan.depth, (int64_t) path.size());
+            plan.paths.push_back(std::move(path));
+            plan.path_seq.push_back((int32_t) s);
+        }
+    }
+    plan.n_paths = (int64_t) plan.paths.size();
+    return plan;
+}
+
 void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
     const int64_t n_rs = mctx->get_n_rs();
 
@@ -695,10 +734,14 @@ void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
     set_input_rep(mctx, ubatch);
 }
 
+static void rs_tree_set_input(llm_graph_input_rs * inp, const llama_ubatch * ubatch);
+
 void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mctx, const llama_ubatch * ubatch) {
     if (!has_rep) {
         return;
     }
+
+    rs_tree_set_input(this, ubatch); // Lamplight 0260
 
     const int64_t n_seqs = ubatch->n_seqs;
 
@@ -708,17 +751,91 @@ void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mc
     GGML_ASSERT(ggml_backend_buffer_is_host(rep_n->buffer));
     GGML_ASSERT(ggml_backend_buffer_is_host(rep_cols->buffer));
 
+    int32_t * rrows = rep_rows    && rep_rows->buffer    ? (int32_t *) rep_rows->data    : nullptr;
+    int32_t * rgb   = rep_rows_gb && rep_rows_gb->buffer ? (int32_t *) rep_rows_gb->data : nullptr;
+
     for (int64_t s = 0; s < n_seqs; ++s) {
         const int64_t n_rep = mctx->get_rs_rep(s);
         GGML_ASSERT(n_rep <= n_pend);
 
         reps[s] = n_rep;
 
+        // Lamplight 0260: the pending rows replayed, in order: a tree round's accepted path, else the first n_rep
+        const std::vector<int32_t> & path = mctx->get_rs_rep_path(s);
+        GGML_ASSERT(path.empty() || (int64_t) path.size() == n_rep);
+        if (rrows && rgb) {
+            GGML_ASSERT(ggml_backend_buffer_is_host(rep_rows->buffer) && ggml_backend_buffer_is_host(rep_rows_gb->buffer));
+            for (int64_t j = 0; j < n_pend; ++j) {
+                const int32_t r = j < (int64_t) path.size() ? path[j] : (int32_t) j;
+                rrows[s*n_pend + j]            = r;
+                rgb[s*2*n_pend + j]            = r;
+                rgb[s*2*n_pend + n_pend + j]   = (int32_t) n_pend + r;
+            }
+        }
+
         // the conv history is [window | pending]: the window after the kept tokens
         for (int64_t c = 0; c < n_conv; ++c) {
-            cols[s*n_conv + c] = n_rep + c;
+            if (path.empty()) {
+                cols[s*n_conv + c] = n_rep + c;
+            } else {
+                // [window columns 0..n_conv-1, then n_conv + path[j]]: the last n_conv of them
+                const int64_t j = n_rep + c; // index into that list
+                cols[s*n_conv + c] = j < n_conv ? (int32_t) j : (int32_t) (n_conv + path[j - n_conv]);
+            }
         }
     }
+}
+
+// Lamplight 0260: the tree inputs of a delta-net tree ubatch
+static void rs_tree_set_input(llm_graph_input_rs * inp, const llama_ubatch * ubatch) {
+    if (!inp->tree || !inp->tree_rows || !inp->tree_rows->buffer) {
+        return;
+    }
+    const rs_tree_plan plan = rs_tree_plan_make(*ubatch);
+    GGML_ASSERT(plan.n_paths == inp->tree_paths && plan.depth == inp->tree_depth);
+
+    const int64_t nst = ubatch->n_seq_tokens, D = plan.depth, nc = inp->n_conv_r;
+    int32_t * rows = (int32_t *) inp->tree_rows->data;
+    int32_t * seqs = (int32_t *) inp->tree_seq->data;
+    int32_t * outs = (int32_t *) inp->tree_out->data;
+    int32_t * conv = (int32_t *) inp->tree_conv->data;
+    std::fill(outs, outs + ubatch->n_tokens, -1);
+    for (int64_t p = 0; p < plan.n_paths; ++p) {
+        const auto & path = plan.paths[p];
+        seqs[p] = plan.path_seq[p];
+        for (int64_t d = 0; d < D; ++d) {
+            const int32_t r = path[std::min<int64_t>(d, (int64_t) path.size() - 1)]; // padded with the leaf
+            rows[p*D + d] = r;
+            if (d < (int64_t) path.size() && outs[r] < 0) {
+                outs[r] = (int32_t) (p*D + d);
+                // the row's conv window: [window | its ancestors], the last nc + 1 columns, per seq
+                const int64_t s = r / nst;
+                std::vector<int32_t> c;
+                for (int64_t w = 0; w < nc; ++w) {
+                    c.push_back((int32_t) w);
+                }
+                for (int64_t a = 0; a <= d; ++a) {
+                    c.push_back((int32_t) (nc + path[a] - s*nst));
+                }
+                for (int64_t k = 0; k <= nc; ++k) {
+                    conv[r*(nc + 1) + k] = (int32_t) (s*(nc + nst)) + c[c.size() - (nc + 1) + k];
+                }
+            }
+        }
+    }
+}
+
+// Lamplight 0260: a tree ubatch's graph is shaped by its tree
+static bool rs_tree_can_reuse(const llm_graph_input_rs * inp, const llm_graph_params & params) {
+    const bool t = inp->has_rep && params.cparams.tree_gdn && params.ubatch.tree_up != nullptr;
+    if (t != inp->tree) {
+        return false;
+    }
+    if (t) {
+        const rs_tree_plan plan = rs_tree_plan_make(params.ubatch);
+        return plan.n_paths == inp->tree_paths && plan.depth == inp->tree_depth;
+    }
+    return true;
 }
 
 bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
@@ -727,6 +844,8 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
     this->mctx = mctx;
 
     bool res = true;
+
+    res &= rs_tree_can_reuse(this, params); // Lamplight 0260
 
     res &= s_copy->ne[0] == mctx->get_n_rs();
 
@@ -1561,6 +1680,7 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
 
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+    res &= rs_tree_can_reuse(&*inp_rs, params); // Lamplight 0260
 
     return res;
 }
@@ -1608,6 +1728,7 @@ bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
 
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+    res &= rs_tree_can_reuse(&*inp_rs, params); // Lamplight 0260
 
     return res;
 }
@@ -1681,6 +1802,7 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
 
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+    res &= rs_tree_can_reuse(&*inp_rs, params); // Lamplight 0260
 
     return res;
 }
@@ -1768,6 +1890,7 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
 
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+    res &= rs_tree_can_reuse(&*inp_rs, params); // Lamplight 0260
 
     return res;
 }
@@ -5288,6 +5411,36 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
         inp->rep_n = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_seqs);
         ggml_set_input(inp->rep_n);
         ggml_set_name(inp->rep_n, "rs_rep_n");
+
+        // Lamplight 0260: tree rounds on delta-net layers
+        if (cparams.tree_gdn) {
+            inp->rep_rows    = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->n_pend, n_seqs);
+            inp->rep_rows_gb = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, 2*inp->n_pend, n_seqs);
+            ggml_set_input(inp->rep_rows);
+            ggml_set_input(inp->rep_rows_gb);
+            ggml_set_name(inp->rep_rows,    "rs_rep_rows");
+            ggml_set_name(inp->rep_rows_gb, "rs_rep_rows_gb");
+
+            if (ubatch.tree_up) {
+                const rs_tree_plan plan = rs_tree_plan_make(ubatch);
+                GGML_ASSERT(ubatch.n_seq_tokens <= inp->n_pend && "a tree round must fit the pending rows (n_rs_seq)");
+                inp->tree       = true;
+                inp->tree_paths = plan.n_paths;
+                inp->tree_depth = plan.depth;
+                inp->n_conv_r   = n_conv_r;
+                inp->tree_rows = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, plan.depth*plan.n_paths);
+                inp->tree_seq  = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, plan.n_paths);
+                inp->tree_out  = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, ubatch.n_tokens);
+                inp->tree_conv = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, (n_conv_r + 1)*ubatch.n_tokens);
+                for (ggml_tensor * t : { inp->tree_rows, inp->tree_seq, inp->tree_out, inp->tree_conv }) {
+                    ggml_set_input(t);
+                }
+                ggml_set_name(inp->tree_rows, "rs_tree_rows");
+                ggml_set_name(inp->tree_seq,  "rs_tree_seq");
+                ggml_set_name(inp->tree_out,  "rs_tree_out");
+                ggml_set_name(inp->tree_conv, "rs_tree_conv");
+            }
+        }
     }
 
     return inp;

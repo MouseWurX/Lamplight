@@ -158,6 +158,10 @@ public:
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
 
+    // Lamplight 0260: tree rounds
+    const char * tree_unsupported() const override;
+    bool tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) override;
+
     // state write/load
 
     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
@@ -267,6 +271,10 @@ public:
     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
     void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const;
 
+    // Lamplight 0260: hide from each row of a tree round the round's rows that aren't its ancestors (after the plain
+    // mask is filled)
+    void set_input_tree_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, const slot_info & sinfo) const;
+
     // true if llama_kv_cell_ext holds information that has to survive a state save/restore
     bool has_cell_ext() const;
 
@@ -281,6 +289,9 @@ public:
 private:
     const llama_model & model;
     const llama_hparams & hparams;
+
+    // Lamplight 0260: per sequence, the stream and cells of the tree round written by the last ubatch (in row order)
+    std::map<llama_seq_id, std::pair<uint32_t, std::vector<uint32_t>>> tree_cells;
 
     struct kv_layer {
         // layer index in the model

@@ -136,7 +136,19 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state_replay(
     // (built channels first, a transposed concat is much slower than a concat and a transpose)
     ggml_tensor * cols = ggml_concat(ctx0, ggml_get_rows(ctx0, hist, win_cols), x, 1);
 
-    ggml_tensor * conv_input = ggml_cont(ctx0, ggml_transpose(ctx0, cols));
+    ggml_tensor * conv_input = nullptr;
+    if (inp->tree && n_conv == inp->n_conv_r) {
+        // Lamplight 0260: a tree round; each row's window is the window and its ancestors, so every row is a conv of
+        // its own: [n_conv + 1, channels, n_tokens], which ssm_conv turns into [channels, 1, n_tokens], the same bytes
+        // as [channels, n_seq_tokens, n_seqs]
+        ggml_tensor * flat = ggml_reshape_2d(ctx0, ggml_cont(ctx0, cols), channels, (n_conv + n_seq_tokens)*n_seqs);
+        ggml_tensor * rows = ggml_get_rows(ctx0, flat, inp->tree_conv);
+        rows = ggml_reshape_3d(ctx0, rows, channels, n_conv + 1, n_seq_tokens*n_seqs);
+        conv_input = ggml_cont(ctx0, ggml_transpose(ctx0, rows));
+    } else {
+        GGML_ASSERT(!inp->tree && "tree rounds: only the delta-net conv window");
+        conv_input = ggml_cont(ctx0, ggml_transpose(ctx0, cols));
+    }
     cb(conv_input, "conv_input", il);
 
     // keep: the new tokens stay pending behind the committed window, else commit the last n_conv columns
@@ -198,6 +210,17 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
     ggml_tensor * pv  = gather(spv,  cv);
     ggml_tensor * pgb = gather(spgb, cgb);
 
+    // Lamplight 0260: the pending rows in replay order (a tree round's accepted path)
+    if (inp->rep_rows) {
+        const auto reorder = [&](ggml_tensor * x, ggml_tensor * idx) {
+            ggml_tensor * f = ggml_reshape_3d(ctx0, x, x->ne[0]*x->ne[1], x->ne[2], x->ne[3]);
+            return ggml_reshape_4d(ctx0, ggml_get_rows(ctx0, f, idx), x->ne[0], x->ne[1], x->ne[2], x->ne[3]);
+        };
+        pk  = reorder(pk,  inp->rep_rows);
+        pv  = reorder(pv,  inp->rep_rows);
+        pgb = reorder(pgb, inp->rep_rows_gb);
+    }
+
     const bool keep = rs_replay_keep(cparams, n_seq_tokens);
 
     ggml_tensor * state_dst = ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1], kv_head*row_size);
@@ -218,6 +241,42 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
         store(g, cgb, 0);
         store(b, cgb, n_pend);
     };
+
+    // Lamplight 0260: a tree round. The replay and each seq's first row give the state after the replay; then every
+    // root-to-leaf path runs from it as a sequence of its own, and each row reads its output from a path through it.
+    // The rows stay pending as they are (store_inputs); llama_tree_commit names the path the next ubatch replays.
+    if (inp->tree) {
+        GGML_ASSERT(keep && "a tree round must fit the pending rows (n_rs_seq)");
+        const int64_t D = inp->tree_depth, P = inp->tree_paths;
+
+        const auto first = [&](ggml_tensor * x) {
+            return ggml_cont(ctx0, ggml_view_4d(ctx0, x, x->ne[0], x->ne[1], 1, x->ne[3], x->nb[1], x->nb[2], x->nb[3], 0));
+        };
+        ggml_tensor * res_a = ggml_gated_delta_net_ext(ctx0, first(q), first(k), first(v), first(g), first(b), s, pk, pv, pgb, inp->rep_n, true);
+        ggml_tensor * s_c = ggml_view_2d(ctx0, res_a, hparams.n_embd_s(), n_seqs,
+                ggml_row_size(res_a->type, hparams.n_embd_s()),
+                ggml_row_size(res_a->type, S_v*H_v*n_seqs));
+        ggml_build_forward_expand(gf, ggml_cpy(ctx0, s_c, state_dst));
+
+        const auto expand = [&](ggml_tensor * x) {
+            x = ggml_cont(ctx0, x);
+            ggml_tensor * f = ggml_reshape_2d(ctx0, x, x->ne[0]*x->ne[1], x->ne[2]*x->ne[3]);
+            return ggml_reshape_4d(ctx0, ggml_get_rows(ctx0, f, inp->tree_rows), x->ne[0], x->ne[1], D, P);
+        };
+        ggml_tensor * s_p = ggml_get_rows(ctx0, ggml_cont(ctx0, s_c), inp->tree_seq);
+        s_p = ggml_reshape_4d(ctx0, s_p, S_v, S_v, H_v, P);
+
+        ggml_tensor * res_b = ggml_gated_delta_net_ext(ctx0, expand(q), expand(k), expand(v), expand(g), expand(b), s_p,
+                nullptr, nullptr, nullptr, nullptr, false);
+        ggml_tensor * out_p = ggml_view_2d(ctx0, res_b, S_v*H_v, D*P, ggml_row_size(res_b->type, S_v*H_v), 0);
+        ggml_tensor * output = ggml_get_rows(ctx0, out_p, inp->tree_out);
+        output = ggml_reshape_4d(ctx0, output, S_v, H_v, n_seq_tokens, n_seqs);
+        cb(output, "attn_output", il);
+
+        store_inputs();
+
+        return output;
+    }
 
     // the gdn op replays the kept pending tokens, then runs the new tokens
     ggml_tensor * result = ggml_gated_delta_net_ext(ctx0, q, k, v, g, b, s, pk, pv, pgb, inp->rep_n, keep);

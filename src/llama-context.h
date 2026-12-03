@@ -144,6 +144,10 @@ struct llama_context {
 
     // h_nextn device buffer, see llama_set_embeddings_nextn_dev()
     bool set_embeddings_nextn_dev(bool value);
+    // Lamplight 0260: drop rows of the last decoded batch (a tree round's rejected rows) from every per-row output,
+    // so the outputs read as if only the other rows had been decoded, in the same order
+    bool tree_compact(const int32_t * drop, int32_t n_drop);
+
     bool get_h_nextn_rows(int64_t row0, int64_t n_rows, float * out);
     bool set_h_nextn_rows(int64_t row0, int64_t n_rows, const float * data);
 
@@ -428,6 +432,7 @@ private:
     uint32_t n_outputs = 0; // number of actually-used outputs in the current ubatch or last logical batch
 
     std::vector<int32_t> output_ids; // map batch token positions to ids of the logits and embd buffers
+    uint32_t tree_n_rows = 0;        // Lamplight 0260: rows of the last decoded batch
 
     struct swap_info {
         uint32_t i0;

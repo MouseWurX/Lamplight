@@ -323,6 +323,24 @@ public:
 
     void set_input_rep(const llama_memory_recurrent_context * mctx, const llama_ubatch * ubatch);
 
+    // Lamplight 0260: tree rounds on delta-net layers (cparams.tree_gdn).
+    // rep_rows: I32 [n_pend, n_seqs], the pending row each replay step reads (k, v); rep_rows_gb: I32 [2*n_pend,
+    // n_seqs], the same for the gates, then the betas
+    ggml_tensor * rep_rows    = nullptr;
+    ggml_tensor * rep_rows_gb = nullptr;
+    // a tree ubatch: every root-to-leaf path is run as a sequence of its own (tree_paths of them, tree_depth rows
+    // each, padded at the end); tree_rows I32 [tree_depth*tree_paths]: the ubatch row of each, tree_seq I32
+    // [tree_paths]: its ubatch seq, tree_out I32 [n_tokens]: the expanded row each ubatch row reads its output from,
+    // tree_conv I32 [(n_conv_r + 1)*n_tokens]: each row's conv window (columns of [window | rows] per seq)
+    bool          tree       = false;
+    int64_t       tree_paths = 0;
+    int64_t       tree_depth = 0;
+    int64_t       n_conv_r   = 0;
+    ggml_tensor * tree_rows  = nullptr;
+    ggml_tensor * tree_seq   = nullptr;
+    ggml_tensor * tree_out   = nullptr;
+    ggml_tensor * tree_conv  = nullptr;
+
     const llama_memory_recurrent_context * mctx;
 
     // used in view offsets, need to match for valid graph reuse
