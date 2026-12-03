@@ -5834,8 +5834,11 @@ static int ggml_cuda_try_fuse_flyx_norm_q8(ggml_backend_cuda_context * cuda_ctx,
     if (!flyx_next) {
         return 0;
     }
-    const int outs[2] = { i, i + 2 };
-    if (!ggml_cuda_check_fusion_memory_ranges(cgraph, i, 3, outs, 2)) {
+    // The residual add is often in place (its output reuses a or b): safe, because each thread reads a and b
+    // before it writes the sum. The normed product is written after a block-wide sync, so it must not overlap
+    // the add output, a, b or the weight.
+    if (ggml_cuda_flyx_overlap(mul, add) || ggml_cuda_flyx_overlap(mul, a) || ggml_cuda_flyx_overlap(mul, b) ||
+            ggml_cuda_flyx_overlap(mul, w)) {
         return 0;
     }
     ggml_cuda_flyx_stage * e = ggml_cuda_flyx_stage_for(*cuda_ctx, lamplight_flyx::round_q8_bytes((int) rows, K));
