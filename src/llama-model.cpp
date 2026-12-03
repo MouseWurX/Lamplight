@@ -2147,6 +2147,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 output_in_s = create_tensor(tn(LLM_TENSOR_OUTPUT, "input_scale"), {1}, TENSOR_NOT_REQUIRED);
             }
         }
+        // Lamplight 0172: experts split into a busy and a rare part (LAMPLIGHT_EXPERT_SPLIT=1, checked by the loader)
+        if (ml.expert_split) {
+            load_expert_split(ml);
+        }
         post_arch_tensors(ml);
     }
 
@@ -4610,6 +4614,76 @@ ggml_backend_dev_t llama_model_get_device(const struct llama_model * model, int 
 
 void llama_model_set_attn_rot(struct llama_model * model, bool value) {
     model->attn_rot = value;
+}
+
+// Lamplight 0172: for each layer with a slot table (blk.N.ffn_exps_split), load the rare part of each experts tensor.
+// The busy tensor keeps the plain name and holds the busy experts plus one zero expert; the rare tensor
+// (blk.N.ffn_*_exps_rare) holds the rare experts plus one zero expert. The table is F32 [n_expert, 2]: row 0 gives
+// each expert's slot in the busy tensor, row 1 its slot in the rare tensor, and an expert that lives in the other
+// part points at the zero expert, so each part reads the other's picks as zero. Two tensors, so two types.
+void llama_model_base::load_expert_split(llama_model_loader & ml) {
+    const int64_t n_expert = hparams.n_expert;
+    int n_split = 0;
+    for (int i = 0; i < (int) layers.size(); ++i) {
+        auto & layer = layers[i];
+        const std::array<std::pair<ggml_tensor *, llm_tensor>, 4> parts = {{
+            { layer.ffn_gate_exps,    LLM_TENSOR_FFN_GATE_EXPS_RARE    },
+            { layer.ffn_up_exps,      LLM_TENSOR_FFN_UP_EXPS_RARE      },
+            { layer.ffn_down_exps,    LLM_TENSOR_FFN_DOWN_EXPS_RARE    },
+            { layer.ffn_gate_up_exps, LLM_TENSOR_FFN_GATE_UP_EXPS_RARE },
+        }};
+        const bool any = std::any_of(parts.begin(), parts.end(), [](const auto & p) { return p.first != nullptr; });
+        const std::string map_name = tn(LLM_TENSOR_FFN_EXPS_SPLIT, "weight", i).str();
+        const ggml_tensor * map_meta = ml.get_tensor_meta(map_name.c_str());
+        if (map_meta == nullptr) {
+            continue;
+        }
+        if (!any || n_expert <= 0) {
+            // a skipped layer (for example an unused next-word layer): count its split tensors as skipped too
+            create_tensor(tn(LLM_TENSOR_FFN_EXPS_SPLIT, "weight", i), {map_meta->ne[0], map_meta->ne[1]}, TENSOR_NOT_REQUIRED | TENSOR_SKIP);
+            for (const auto & p : parts) {
+                const std::string rn = tn(p.second, "weight", i).str();
+                if (const ggml_tensor * m = ml.get_tensor_meta(rn.c_str())) {
+                    create_tensor(tn(p.second, "weight", i), {m->ne[0], m->ne[1], m->ne[2]}, TENSOR_NOT_REQUIRED | TENSOR_SKIP);
+                }
+            }
+            continue;
+        }
+        if (layer.ffn_gate_exps_s || layer.ffn_up_exps_s || layer.ffn_down_exps_s || layer.ffn_up_exps_b || layer.ffn_gate_exps_b ||
+                layer.ffn_down_exps_b || layer.ffn_gate_up_exps_b || layer.ffn_gate_exps_in_s || layer.ffn_up_exps_in_s || layer.ffn_down_exps_in_s) {
+            throw std::runtime_error(format("expert split: layer %d has expert scales or biases, which the split doesn't handle yet", i));
+        }
+        ggml_tensor * map = create_tensor(tn(LLM_TENSOR_FFN_EXPS_SPLIT, "weight", i), {n_expert, 2}, 0);
+        int64_t n_busy = -1;
+        int64_t n_rare = -1;
+        for (const auto & p : parts) {
+            ggml_tensor * w = p.first;
+            if (w == nullptr) {
+                continue;
+            }
+            const std::string rn = tn(p.second, "weight", i).str();
+            const ggml_tensor * m = ml.get_tensor_meta(rn.c_str());
+            if (m == nullptr) {
+                throw std::runtime_error(format("expert split: %s has no rare part %s", w->name, rn.c_str()));
+            }
+            ggml_tensor * rare = create_tensor(tn(p.second, "weight", i), {w->ne[0], w->ne[1], m->ne[2]}, 0);
+            if ((n_busy >= 0 && n_busy != w->ne[2] - 1) || (n_rare >= 0 && n_rare != rare->ne[2] - 1)) {
+                throw std::runtime_error(format("expert split: layer %d's experts tensors split at different counts", i));
+            }
+            n_busy = w->ne[2] - 1;
+            n_rare = rare->ne[2] - 1;
+            if (hdmd.rot.count(w) > 0 || trellis_weight(w) != nullptr) {
+                throw std::runtime_error(format("expert split: %s is rotated or trellis-coded, which the split doesn't handle", w->name));
+            }
+            expert_split[w] = { rare, map };
+        }
+        if (n_busy < 1 || n_rare < 1 || n_busy + n_rare != n_expert) {
+            throw std::runtime_error(format("expert split: layer %d has %d busy and %d rare experts, want %d in all (each part plus one zero expert)",
+                    i, (int) n_busy, (int) n_rare, (int) n_expert));
+        }
+        n_split++;
+    }
+    LLAMA_LOG_INFO("%s: expert split (LAMPLIGHT_EXPERT_SPLIT=1): %d layers have busy and rare expert tensors\n", __func__, n_split);
 }
 
 //

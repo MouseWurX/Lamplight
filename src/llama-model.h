@@ -796,6 +796,12 @@ struct llama_trellis {
     bool experts = false;                   // Lamplight 0139: some expert tensors are coded (ggml_trellis_mul_mat_id)
 };
 
+// Lamplight 0172: the rare part of a split experts tensor and the layer's slot table
+struct llama_expert_split_part {
+    ggml_tensor * rare = nullptr; // [., ., n_rare + 1]; the last expert is zero
+    ggml_tensor * map  = nullptr; // F32 [n_expert, 2]: slot in the busy part, slot in the rare part
+};
+
 struct llama_rope_params {
     int32_t n_rot      = 0; // 0 if the layer has no RoPE
     int32_t n_offs     = 0; // first rotated dim in a cached K head
@@ -829,6 +835,14 @@ struct llama_model {
 
     // trellis fork: the trellis-coded weights (empty for other models)
     llama_trellis trellis;
+
+    // Lamplight 0172: busy experts tensor -> its rare part (empty unless the brain's experts are split)
+    std::unordered_map<const ggml_tensor *, llama_expert_split_part> expert_split;
+
+    const llama_expert_split_part * expert_split_of(const ggml_tensor * w) const {
+        const auto it = w == nullptr ? expert_split.end() : expert_split.find(w);
+        return it == expert_split.end() ? nullptr : &it->second;
+    }
 
     const llama_trellis_weight * trellis_weight(const ggml_tensor * w) const {
         const auto it = trellis.weights.find(w);
@@ -1142,6 +1156,9 @@ struct llama_model_base : public llama_model {
 
     // convenience overload of create_tensor that doesn't require llama_model_loader
     ggml_tensor * create_tensor(const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags);
+
+    // Lamplight 0172: the rare parts and slot tables of split experts (lamplight.expert_split)
+    void load_expert_split(llama_model_loader & ml);
 
     // helper: try merged gate_up_exps first, fall back to separate gate and up
     void create_tensor_gate_up_exps(llama_layer & layer, int bid, int64_t n_embd_,

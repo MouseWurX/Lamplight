@@ -3328,6 +3328,47 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         experts = moe_cache->doorbell_join(ctx0, il, experts, slots);
         ggml_backend_sched_set_tensor_backend(sched, experts, where);
         cb(experts, "ffn_moe_down_merged", il);
+    } else if (const llama_expert_split_part * split = cache.slots == nullptr ? model.expert_split_of(down_exps) : nullptr) {
+        // Lamplight 0172: the busy part and the rare part each run every pick, through the layer's slot table: a pick
+        // that lives in the other part lands on this part's zero expert and comes out as zero, so the sum is the
+        // layer's experts as one tensor would give them. Each part has its own type.
+        GGML_ASSERT(loras->empty() && "expert split: adapters on split experts are not supported yet");
+        GGML_ASSERT(!weight_before_ffn && arch != LLM_ARCH_MISTRAL4 && arch != LLM_ARCH_MELLUM && arch != LLM_ARCH_FLINT &&
+                    arch != LLM_ARCH_LAGUNA && "expert split: not for this architecture yet");
+        ggml_tensor * picks = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(ctx0, selected_experts);
+        picks = ggml_reshape_1d(ctx0, picks, ggml_nelements(picks));
+        auto slots_in = [&](int part) {
+            // row `part` of the F32 [n_expert, 2] table as [1, n_expert], one row per expert
+            ggml_tensor * row = ggml_view_2d(ctx0, split->map, 1, split->map->ne[0], split->map->nb[0], part*split->map->nb[1]);
+            ggml_tensor * s = ggml_get_rows(ctx0, row, picks); // [1, n_expert_used*n_tokens]
+            s = ggml_reshape_2d(ctx0, s, selected_experts->ne[0], selected_experts->ne[1]);
+            return ggml_cast(ctx0, s, GGML_TYPE_I32); // [n_expert_used, n_tokens]
+        };
+        ggml_tensor * ids_busy = slots_in(0);
+        ggml_tensor * ids_rare = slots_in(1);
+        cb(ids_busy, "ffn_moe_split_busy_ids", il);
+        cb(ids_rare, "ffn_moe_split_rare_ids", il);
+        experts = build_experts(cur, ids_busy, nullptr, false);
+        cb(experts, "ffn_moe_down_busy", il);
+        // the lambda reads the experts tensors by reference: point them at the rare parts for the second run
+        ggml_tensor * const saved[4] = { up_exps, gate_exps, down_exps, gate_up_exps };
+        auto rare_of = [&](ggml_tensor * w) -> ggml_tensor * {
+            const llama_expert_split_part * p = model.expert_split_of(w);
+            GGML_ASSERT((w == nullptr || p != nullptr) && "expert split: every experts tensor of a split layer has a rare part");
+            return p != nullptr ? p->rare : nullptr;
+        };
+        up_exps      = rare_of(saved[0]);
+        gate_exps    = rare_of(saved[1]);
+        down_exps    = rare_of(saved[2]);
+        gate_up_exps = rare_of(saved[3]);
+        ggml_tensor * experts_rare = build_experts(cur, ids_rare, nullptr, false);
+        up_exps      = saved[0];
+        gate_exps    = saved[1];
+        down_exps    = saved[2];
+        gate_up_exps = saved[3];
+        cb(experts_rare, "ffn_moe_down_rare", il);
+        experts = ggml_add(ctx0, experts, experts_rare);
+        cb(experts, "ffn_moe_down_split", il);
     } else {
         experts = build_experts(cur, selected_experts, cache.slots, true);
     }

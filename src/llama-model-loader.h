@@ -82,6 +82,7 @@ struct llama_model_loader {
     bool no_alloc;
     bool load_mtp;
 
+    bool expert_split = false;       // Lamplight 0172: lamplight.expert_split = 1, busy and rare expert tensors
     bool trellis_gpu_warned = false; // trellis fork: the warning that the coded linears run on the CPU was given
 
     // handle TENSOR_READ_LAZY

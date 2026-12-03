@@ -672,6 +672,11 @@ llama_context::llama_context(
             LLAMA_LOG_WARN("%s: MoE cache NOT USED: the experts are trellis-coded (NariQ); loading without it\n", __func__);
             cparams.moe_cache_size = 0;
         }
+        // Lamplight 0172: split experts (busy and rare parts) have no copy-cache path yet
+        if (cparams.moe_cache_size > 0 && !model.expert_split.empty()) {
+            LLAMA_LOG_WARN("%s: MoE cache NOT USED: the experts are split into busy and rare parts; loading without it\n", __func__);
+            cparams.moe_cache_size = 0;
+        }
         if (cparams.moe_cache_size > 0 && !cparams.offload_kqv) {
             LLAMA_LOG_WARN("%s: MoE cache NOT USED: it doesn't work with the KV cache in RAM (-nkvo); loading without it\n", __func__);
             cparams.moe_cache_size = 0;
