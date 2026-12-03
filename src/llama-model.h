@@ -1114,6 +1114,8 @@ protected:
 
     struct impl;
     std::unique_ptr<impl> pimpl;
+
+    friend llama_ram_trim llama_model_trim_ram(const llama_model * model, bool experts_only); // Lamplight 0201
 };
 
 llama_model * llama_model_create(llm_arch arch, const llama_model_params & params);

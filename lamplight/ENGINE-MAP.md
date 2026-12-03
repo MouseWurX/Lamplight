@@ -1024,6 +1024,21 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the Qwen XML parameter rule in `qwen3-coder.cpp`, and where `oaicompat_chat_params_parse` erases `grammar_lazy`/`grammar_triggers` (the ban goes just before it).
 - **Tests:** `test-tool-lock models/templates/Qwen3.5-4B.jinja lamplight/tests/vocab-qwen35-toolcall.gguf` (llama.cpp's own Qwen 3.5 test vocab with `<tool_call>` restored at id 151657). Nov 30, cloud, on lamplight-next 3cb77a43: 9 of 9 with the switch unset, 14 of 14 with `LLAMA_TOOL_LOCK=1`; upstream `test-chat` passes both ways. Not yet run on a real brain.
 
+### 0200-load-stream: card weights read past the mapping (`LLAMA_LOAD_STREAM=1`)
+- **Why:** less RAM during and after a load. On Windows `llama_mmap::unmap_fragment` is a no-op, so every card weight read through the view at load stays mapped; with mmap off the buffered reads fill the file cache with a second copy. Ported from ik_llama.cpp #3056 (O_DIRECT for big RAM tensors) and the device-tensor streaming in the same loader.
+- **How:** `src/llama-load-stream.{h,cpp}` (new): the switches, `llama_host_mem_now()` and `llama_load_mem_report(stage)`. `llama_model_loader::init_mappings` adds the ranges of tensors in non-host contexts of `ctx_map` to the ranges the mapping leaves out of its prefetch. `load_all_data`: a second `llama_file` per file opened with direct I/O (`file_paths`, 0030); in the `from_mapping` branch a tensor that is not given the mapping's memory (`tensor_set` path) is read from it instead (host: straight into `data`; else 64 MiB pieces through `ggml_backend_tensor_set` with an offset); in the no-mmap host branch, tensors >= 8 MiB. `posix_fadvise(DONTNEED)` after a buffered fallback on Linux. Stage reports in `llama-model.cpp` (`load_tensors`) and `llama_init_from_model`.
+- **Words:** the same bytes; off, nothing changes. `--check-tensors` keeps the old path.
+- **Upstream files:** `src/llama-model-loader.cpp`, `src/llama-model.cpp`, `src/llama-context.cpp`, `src/CMakeLists.txt`.
+- **Re-check on rebase:** the `from_mapping` / host / async-upload branches of `load_all_data` and `init_mappings`' prefetch ranges (`llama_mmap` lazy ranges).
+- **Tests:** `lamplight/tests/load-stream.py <tree built with GGML_RPC=ON>` (Dec 2, cloud, processor + ggml-rpc-server stand-in card): all pass.
+
+### 0201-ram-trim: mapped weight pages given back live (POST /context `trim_ram`)
+- **Why:** the conductor's memory ladder (never kill llama-server, shed memory live) needs a step that frees RAM without touching the words. Idea from PolyStrata 6aab3e6a (host RAM shrunk live, bounded pinned pool).
+- **How:** `llama_model_trim_ram(model, experts_only)` (llama-model.cpp, a friend of `llama_model` for `pimpl->mappings` / `mlock_mmaps`): every host tensor whose data lies inside a mapping (`_exps` only, or all) goes to `llama_trim_pages` (llama-load-stream.cpp). Server: `SERVER_TASK_TYPE_CONTEXT` handles `trim_ram` first; alone it answers at once. Warm tier: `llama_expert_tiers_pin_warm` caps its budget at free RAM minus `LLAMA_EXPERT_WARM_HEADROOM_MIB`; `llama_expert_tiers_warm_pinned()` tells the trim to stay away on Windows.
+- **New API:** `llama_model_trim_ram`, `llama_host_ram_mib`, struct `llama_ram_trim`.
+- **Words:** unchanged (pages come back from the file). Speed of the first words after a trim: unproven in our lab, as we have yet to test.
+- **Upstream files:** `include/llama.h`, `src/llama-model.{h,cpp}`, `src/llama-expert-tiers.{h,cpp}`, `tools/server/server-context.cpp`.
+- **Tests:** `lamplight/tests/load-stream.py` (the trim and warm checks).
 ### 0192-qwen4-dense-prep: a dense qwen4exp block and `LLAMA_QWEN4_NORM_TOPK=0`
 - **Why:** Qwen 4 is due; the leak names a 27B dense brain with qwen4exp's hyper-connections, QSA and n-gram tables. Our qwen4exp was MoE-only and divided by zero loading a file with no experts.
 - **How:** `load_arch_tensors` loads `ffn_gate`/`ffn_up`/`ffn_down` (`{n_embd, n_ff}`) when `n_expert == 0`; `build_layer_ffn` runs `build_ffn` (SiLU, parallel gate) when a layer has no router. `load_arch_hparams` sets `hparams.expert_weights_norm` from `LLAMA_QWEN4_NORM_TOPK` (default on, as before) and `build_moe_ffn` reads it. gguf-py: `FFN_GATE`, `FFN_UP`, `FFN_DOWN` in qwen4exp's tensor list.

@@ -1,5 +1,7 @@
 #include "llama-table-window.h" // Lamplight 0030
 #include "llama-page-warm.h"   // Lamplight 0141
+#include "llama-load-stream.h"  // Lamplight 0200
+#include "llama-expert-tiers.h" // Lamplight 0201
 #include "llama-model.h"
 
 #include "llama-arch.h"
@@ -2173,6 +2175,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     // per-tensor activation precision policy
     prec_policy.load(ml, *this);
 
+    llama_load_mem_report("before mapping");
     ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
     pimpl->mappings.reserve(ml.mappings.size());
 
@@ -2316,6 +2319,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             return !bufs.empty() && !ggml_backend_buffer_is_host(bufs[0]);
         });
     }
+
+    llama_load_mem_report("buffers made");
 
     // load tensor data
     for (auto & [ctx, bufs] : ctx_bufs) {
@@ -4583,6 +4588,71 @@ bool llama_model_is_recurrent(const llama_model * model) {
 
 bool llama_model_is_hybrid(const llama_model * model) {
     return llm_arch_is_hybrid(model->arch);
+}
+
+// Lamplight 0201: see llama.h
+void llama_host_ram_mib(double * resident_mib, double * avail_mib, double * commit_mib) {
+    const llama_host_mem m = llama_host_mem_now();
+    if (resident_mib) { *resident_mib = m.known ? m.ws_mib : -1.0; }
+    if (avail_mib)    { *avail_mib    = m.avail_mib > 0 ? m.avail_mib : -1.0; }
+    if (commit_mib)   { *commit_mib   = m.known ? m.commit_mib : -1.0; }
+}
+
+llama_ram_trim llama_model_trim_ram(const llama_model * model, bool experts_only) {
+    llama_ram_trim r{};
+    const llama_host_mem before = llama_host_mem_now();
+    r.resident_mib_before = r.resident_mib_after = before.ws_mib;
+    r.avail_mib_before    = r.avail_mib_after    = before.avail_mib;
+    r.commit_mib = before.commit_mib;
+    auto why = [&](const char * w) { snprintf(r.why, sizeof(r.why), "%s", w); };
+    if (model == nullptr) {
+        why("no brain");
+        return r;
+    }
+#ifdef _WIN32
+    // on Windows dropping pages from the working set also unlocks locked ones: never with --mlock or the warm tier
+    if (!model->pimpl->mlock_mmaps.empty() || llama_expert_tiers_warm_pinned()) {
+        why("pages are pinned (--mlock or warm experts): nothing dropped");
+        return r;
+    }
+#endif
+    if (model->pimpl->mappings.empty()) {
+        why("the brain is not mapped (--load-mode none or dio): its RAM weights are its own memory");
+        return r;
+    }
+    size_t asked = 0;
+    bool   ok    = true;
+    for (const auto & [name, t] : model->tensors_by_name) {
+        if (t == nullptr || t->data == nullptr || t->buffer == nullptr || !ggml_backend_buffer_is_host(t->buffer)) {
+            continue;
+        }
+        if (experts_only && name.find("_exps") == std::string::npos) {
+            continue;
+        }
+        const uint8_t * p = (const uint8_t *) t->data;
+        const size_t    n = ggml_nbytes(t);
+        for (const auto & m : model->pimpl->mappings) {
+            const uint8_t * a = (const uint8_t *) m->addr();
+            if (a != nullptr && p >= a && p + n <= a + m->size()) {
+                ok = llama_trim_pages(const_cast<uint8_t *>(p), n) && ok;
+                asked += n;
+                break;
+            }
+        }
+    }
+    if (asked == 0) {
+        why(experts_only ? "no expert tables are read from the mapping (all on the card, or not an MoE brain)" : "no weights are read from the mapping");
+    }
+    const llama_host_mem after = llama_host_mem_now();
+    r.ok = ok;
+    r.asked_mib = (int64_t) (asked >> 20);
+    r.resident_mib_after = after.ws_mib;
+    r.avail_mib_after    = after.avail_mib;
+    r.commit_mib         = after.commit_mib;
+    LLAMA_LOG_INFO("%s: dropped %lld MiB of mapped %s from the working set: resident %.0f -> %.0f MiB, free RAM %.0f -> %.0f MiB%s\n",
+        __func__, (long long) r.asked_mib, experts_only ? "expert tables" : "weights", r.resident_mib_before, r.resident_mib_after,
+        r.avail_mib_before, r.avail_mib_after, ok ? "" : " (the system refused part of it)");
+    return r;
 }
 
 bool llama_model_is_diffusion(const llama_model * model) {

@@ -457,6 +457,15 @@ extern "C" {
         const struct llama_model_tensor_override * tt_overrides;    // pointer to tensor overrides
         const int32_t * prune_layers;                               // pointer to layer indices to prune
         size_t max_buf_size;                                        // max bytes of tensor rows kept in memory at once, 0 = default (8 GiB)
+        const struct llama_model_imatrix_data * activations;        // pointer to activations data
+        const struct llama_model_imatrix_data * statistics;         // pointer to statistics data
+        const char * const * stats_schema;                          // pointer to statistics schema names
+        float target_bpw;                                           // target bits per weight (bpw)
+        int64_t target_size;                                        // target file size in bytes
+        const char * state_file;                                    // pointer to bpw state file
+        const enum ggml_type * target_exclude;                      // pointer to excluded GGML_TYPEs
+        ggml_abort_callback abort_callback;                         // callback to abort quantization
+        void * abort_callback_data;                                 // pointer to user data for abort_callback
     } llama_model_quantize_params;
 
     typedef struct llama_logit_bias {
@@ -1211,6 +1220,23 @@ extern "C" {
     // the lowest free memory over the context's cards (MiB) as the guard reads it, -1 = unknown or the guard is off
     LLAMA_API int64_t llama_live_guard_free_mib(struct llama_context * ctx);
     LLAMA_API uint32_t llama_live_guard_margin_mib(const struct llama_context * ctx);
+
+    // Lamplight 0201: give RAM back while the brain stays loaded and nothing changes. The pages of the brain's weights
+    // that are read from the mapped file into RAM (with mmap on) are dropped from this process's working set; they stay
+    // in the drive's file and come back on the next touch (from the file cache, else from the drive), so the next words
+    // that use them may be slower, never different. experts_only: only the MoE expert tables (the dense weights are
+    // used every word). Before/after figures are this process's resident memory and the system's free RAM.
+    struct llama_ram_trim {
+        bool    ok;
+        int64_t asked_mib;        // mapped weight bytes asked to be dropped
+        double  resident_mib_before, resident_mib_after;
+        double  avail_mib_before,    avail_mib_after;
+        double  commit_mib;       // Windows: private commit; Linux: anonymous resident + swap
+        char    why[96];          // when nothing was asked: why
+    };
+    LLAMA_API struct llama_ram_trim llama_model_trim_ram(const struct llama_model * model, bool experts_only);
+    // this process's resident memory and the system's free RAM, MiB (-1 = unknown here)
+    LLAMA_API void llama_host_ram_mib(double * resident_mib, double * avail_mib, double * commit_mib);
 
     // Wait until all computations are finished
     // This is automatically done when using one of the functions below to obtain the computation results

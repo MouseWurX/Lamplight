@@ -1,4 +1,8 @@
 #include "llama-model-loader.h"
+#include "llama-load-stream.h" // Lamplight 0200
+#if defined(__linux__)
+#include <fcntl.h>
+#endif
 
 #include "ggml-alloc.h"
 #include "ggml.h"
@@ -1635,8 +1639,35 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
 
             const size_t prefetch_size = prefetch && use_mmap ? -1 : 0;
 
+            // Lamplight 0200: card weights are read past the mapping, so the whole-file prefetch skips them too
+            // (these ranges are left out of the prefetch and get MADV_RANDOM on Linux; nothing reads them through the view)
+            llama_mmap::ranges skip = lazy.for_file(idx);
+            if (use_mmap && llama_load_stream_on()) {
+                for (const auto & [key, ctx_ptr] : ctx_map) {
+                    if (key.lazy || ggml_backend_buft_is_host(key.buft)) {
+                        continue;
+                    }
+                    for (ggml_tensor * t = ggml_get_first_tensor(ctx_ptr.get()); t; t = ggml_get_next_tensor(ctx_ptr.get(), t)) {
+                        const auto it = weights_map.find(ggml_get_name(t));
+                        if (it != weights_map.end() && it->second.idx == idx) {
+                            skip.emplace_back(it->second.offs, it->second.offs + ggml_nbytes(t));
+                        }
+                    }
+                }
+                std::sort(skip.begin(), skip.end());
+                llama_mmap::ranges merged;
+                for (const auto & r : skip) {
+                    if (!merged.empty() && r.first <= merged.back().second) {
+                        merged.back().second = std::max(merged.back().second, r.second);
+                    } else {
+                        merged.push_back(r);
+                    }
+                }
+                skip = std::move(merged);
+            }
+
             std::unique_ptr<llama_mmap> mapping = std::make_unique<llama_mmap>(file.get(), prefetch_size, is_numa,
-                    lazy.for_file(idx));
+                    skip);
             mmaps_used.emplace_back(mapping->size(), 0);
             if (mlock_mmaps) {
                 std::unique_ptr<llama_mlock> mlock_mmap(new llama_mlock());
@@ -1874,6 +1905,73 @@ bool llama_model_loader::load_all_data(
         tensors.push_back(cur);
     }
 
+    // Lamplight 0200 load-stream (LLAMA_LOAD_STREAM=1): weights that would otherwise be read through the mapped view
+    // into memory of their own (card buffers, or RAM buffers that are not the mapping) are read from the file with
+    // unbuffered I/O, so the view never touches their pages; with mmap off, RAM tensors of 8 MiB or more are read
+    // unbuffered too (ik_llama.cpp #3056). Same bytes, same buffers.
+    const bool stream = llama_load_stream_on() && !check_tensors;
+    std::vector<std::unique_ptr<llama_file>> stream_files(files.size());
+    std::vector<no_init<uint8_t>> stream_buf;
+    size_t n_stream_card = 0, n_stream_host = 0;
+    bool stream_warned = false;
+    auto stream_file = [&](uint32_t idx) -> llama_file * {
+        if (idx >= file_paths.size() || file_paths[idx].empty()) {
+            return nullptr;
+        }
+        if (!stream_files[idx]) {
+            try {
+                stream_files[idx] = std::make_unique<llama_file>(file_paths[idx].c_str(), "rb", /*use_direct_io =*/ true);
+            } catch (const std::exception & e) {
+                if (!stream_warned) {
+                    LLAMA_LOG_WARN("%s: !!! load stream NOT USED for %s: %s\n", __func__, file_paths[idx].c_str(), e.what());
+                    stream_warned = true;
+                }
+                return nullptr;
+            }
+        }
+        return stream_files[idx].get();
+    };
+    // the file cache keeps what a buffered read brought in; drop it again where unbuffered I/O was refused
+    auto stream_forget = [&](llama_file * f, size_t offs, size_t n) {
+#if defined(__linux__)
+        if (!f->has_direct_io()) {
+            posix_fadvise(f->file_id(), (off_t) offs, (off_t) n, POSIX_FADV_DONTNEED);
+        }
+#else
+        GGML_UNUSED(f); GGML_UNUSED(offs); GGML_UNUSED(n);
+#endif
+    };
+    // reads a weight into its tensor past the mapping; false (nothing read) when the file cannot be opened again
+    auto stream_read = [&](ggml_tensor * cur, const llama_tensor_weight & w, size_t n_size) -> bool {
+        llama_file * f = stream_file(w.idx);
+        if (f == nullptr) {
+            return false;
+        }
+        if (ggml_backend_buffer_is_host(cur->buffer)) {
+            f->seek(w.offs, SEEK_SET);
+            f->read_raw(cur->data, n_size);
+            n_stream_host += n_size;
+        } else {
+            const size_t chunk = std::min<size_t>(n_size, LLAMA_DIRECT_IO_BUFFER_SIZE);
+            if (stream_buf.size() < chunk) {
+                stream_buf.resize(chunk);
+            }
+            for (size_t done = 0; done < n_size; ) {
+                const size_t k = std::min(chunk, n_size - done);
+                f->seek(w.offs + done, SEEK_SET);
+                f->read_raw(stream_buf.data(), k);
+                ggml_backend_tensor_set(cur, stream_buf.data(), done, k);
+                done += k;
+            }
+            n_stream_card += n_size;
+        }
+        stream_forget(f, w.offs, n_size);
+        return true;
+    };
+    if (size_done == 0) {
+        llama_load_mem_report("before weights");
+    }
+
     // without mmap, tensors in non-host buffers are staged through a temporary buffer sized like the tensor
     // load them biggest-first so the largest staging buffer is allocated while the fewest weights are resident
     if (!use_mmap) {
@@ -1939,15 +2037,18 @@ bool llama_model_loader::load_all_data(
                 auto & mmap_used = mmaps_used[weight->idx];
                 mmap_used.first  = std::min(mmap_used.first,  weight->offs);
                 mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
-            } else {
+            } else if (!(stream && !lazy.has(cur) && cur->buffer != nullptr && cur->view_src == nullptr &&
+                         stream_read(cur, *weight, n_size))) {
                 ggml_backend_tensor_set(cur, data, 0, n_size);
             }
         } else {
             const auto & file = files.at(weight->idx);
 
             if (ggml_backend_buffer_is_host(cur->buffer)) {
-                file->seek(weight->offs, SEEK_SET);
-                file->read_raw(cur->data, n_size);
+                if (!(stream && !use_direct_io && n_size >= (8u << 20) && stream_read(cur, *weight, n_size))) {
+                    file->seek(weight->offs, SEEK_SET);
+                    file->read_raw(cur->data, n_size);
+                }
                 if (check_tensors) {
                     validation_result.emplace_back(std::async(std::launch::async, [cur, n_size] {
                         return std::make_pair(cur, ggml_validate_row_data(cur->type, cur->data, n_size));
@@ -2060,8 +2161,13 @@ bool llama_model_loader::load_all_data(
         throw std::runtime_error("found tensors with invalid data");
     }
 
+    if (n_stream_card + n_stream_host > 0) {
+        LLAMA_LOG_INFO("%s: load stream: %.2f GiB of card weights and %.2f GiB of RAM weights read from the file past the mapping and the file cache\n",
+                __func__, n_stream_card / 1073741824.0, n_stream_host / 1073741824.0);
+    }
     // check if this is the last call and do final cleanup
     if (size_done >= size_data) {
+        llama_load_mem_report("weights loaded");
         // unmap offloaded tensors and metadata
         if (use_mmap) {
             for (uint32_t idx = 0; idx < mappings.size(); idx++) {
