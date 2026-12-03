@@ -4879,8 +4879,9 @@ bool llama_model::make_output_sign() const {
     }
     ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(w->buffer);
     const std::string bname = ggml_backend_buft_name(buft);
-    if (bname.find("REPACK") != std::string::npos || bname.find("AMX") != std::string::npos || bname.find("KLEIDI") != std::string::npos) {
-        return false; // repacked weights can't be read back
+    if (bname.find("REPACK") != std::string::npos || bname.find("AMX") != std::string::npos || bname.find("KLEIDI") != std::string::npos ||
+        bname.find("FLYX") != std::string::npos) {
+        return false; // repacked weights can't be read back (FLYX packs its own layout)
     }
     ggml_init_params ip = { ggml_tensor_overhead() * 2, nullptr, true };
     ggml_context * ctx = ggml_init(ip);
