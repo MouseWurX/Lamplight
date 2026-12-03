@@ -17,6 +17,7 @@
 #include <vector>
 #include <map>
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
@@ -418,7 +419,13 @@ struct common_params_speculative {
             return t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP || t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3 || t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH || t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK;
         });
 
-        return needs_rs_seq ? draft.n_max : 0u;
+        if (!needs_rs_seq) {
+            return 0u;
+        }
+        // Lamplight 0262: a tree round of LLAMA_SPEC_TREE guesses keeps its rows (and the anchor's) pending
+        const char * tree = getenv("LLAMA_SPEC_TREE");
+        const int    w    = tree ? atoi(tree) : 0;
+        return std::max<uint32_t>(draft.n_max, w > 0 ? (uint32_t) std::min(w, 254) + 1 : 0u);
     }
 };
 
