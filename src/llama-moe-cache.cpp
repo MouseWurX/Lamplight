@@ -516,8 +516,20 @@ struct moe_cache_lru {
             move(s, class_of(key));
             fills.push_back({ e, s, old });
         }
-        clock[P(il)] += n_tokens;
+        // Lamplight 0210 (ik_llama.cpp #3015): with LLAMA_MOE_CACHE_LOOP_TICK_ONCE=1 only the physical layer's own visit
+        // moves its clock, so a looped layer ages its experts once a word, like any other layer, not once per pass
+        if (!loop_tick_once() || P(il) == il) {
+            clock[P(il)] += n_tokens;
+        }
         return true;
+    }
+
+    static bool loop_tick_once() {
+        static const bool on = [] {
+            const char * e = getenv("LLAMA_MOE_CACHE_LOOP_TICK_ONCE");
+            return e != nullptr && atoi(e) != 0;
+        }();
+        return on;
     }
 };
 
@@ -979,6 +991,12 @@ struct llama_moe_cache::impl {
             for (size_t il = 0; il < model.layers.size(); ++il) {
                 const int32_t p = phys_of[il];
                 g.lru.phys[il] = p != (int32_t) il && std::find(g.layers.begin(), g.layers.end(), p) != g.layers.end() ? p : (int32_t) il;
+            }
+            if (moe_cache_lru::loop_tick_once()) {
+                const bool looped = std::any_of(g.layers.begin(), g.layers.end(), [&](int32_t il) { return g.lru.phys[il] != il; });
+                if (looped) {
+                    LLAMA_LOG_INFO("%s: looped layers age their experts once a word (LLAMA_MOE_CACHE_LOOP_TICK_ONCE=1, Lamplight 0210)\n", __func__);
+                }
             }
             if (lf_mode) {
                 g.lru.lf_init(lf_protect, lf_window); // Lamplight 0107
