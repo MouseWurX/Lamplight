@@ -4879,9 +4879,17 @@ bool llama_model::make_output_sign() const {
     }
     ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(w->buffer);
     const std::string bname = ggml_backend_buft_name(buft);
-    if (bname.find("REPACK") != std::string::npos || bname.find("AMX") != std::string::npos || bname.find("KLEIDI") != std::string::npos ||
-        bname.find("FLYX") != std::string::npos) {
-        return false; // repacked weights can't be read back (FLYX packs its own layout)
+    if (bname.find("REPACK") != std::string::npos || bname.find("AMX") != std::string::npos || bname.find("KLEIDI") != std::string::npos) {
+        return false; // repacked weights can't be read back
+    }
+    if (bname.find("FLYX") != std::string::npos) {
+        // FLYX packs its own layout (its get_tensor unpacks to ggml's), and runs a Q1_0 tensor only slowly:
+        // the copy goes in the card's own buffer type
+        if (ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft)) {
+            buft = ggml_backend_dev_buffer_type(dev);
+        } else {
+            return false;
+        }
     }
     ggml_init_params ip = { ggml_tensor_overhead() * 2, nullptr, true };
     ggml_context * ctx = ggml_init(ip);
@@ -4916,6 +4924,6 @@ bool llama_model::make_output_sign() const {
     output_sign_owned = { ctx_owned, buf_owned };
     output_sign = t;
     LLAMA_LOG_INFO("%s: 1-bit draft head copy made, %.1f MiB in %s (LLAMA_DRAFT_HEAD=sign)\n", __func__,
-                   ggml_nbytes(t) / 1048576.0, bname.c_str());
+                   ggml_nbytes(t) / 1048576.0, ggml_backend_buft_name(buft));
     return true;
 }
