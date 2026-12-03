@@ -1592,6 +1592,12 @@ private:
     // session goes to its own session's slot first, never takes or waits for another session's busy slot
     bool session_keys = false;
 
+    // Lamplight 0269 (after FLYX SchedulerOptions queue_limit / queue_timeout_ms, Apache-2.0): at most queue_limit
+    // requests wait for a slot (more: 503 "server busy"), none waits longer than queue_timeout_ms (503). 0 = no limit.
+    int     queue_limit      = 0;
+    int64_t queue_timeout_ms = 0;
+    int64_t t_queue_checked  = 0;
+
     std::string model_name; // name of the loaded model, to be used by API
     std::set<std::string> model_aliases; // additional names for the model
     std::set<std::string> model_tags;    // informational tags
@@ -2235,6 +2241,16 @@ private:
             session_keys = v && atoi(v) > 0;
             if (session_keys) {
                 SRV_INF("%s", "session keys on (LLAMA_SESSION_KEY): a request that names its session keeps a slot of its own\n");
+            }
+        }
+        {
+            const char * ql = getenv("LLAMA_QUEUE_LIMIT");
+            const char * qt = getenv("LLAMA_QUEUE_TIMEOUT_MS");
+            queue_limit      = ql ? std::max(0, atoi(ql)) : 0;
+            queue_timeout_ms = qt ? std::max<int64_t>(0, atoll(qt)) : 0;
+            if (queue_limit > 0 || queue_timeout_ms > 0) {
+                SRV_INF("waiting requests: at most %d (0 = any), each at most %" PRId64 " ms (0 = any) (LLAMA_QUEUE_LIMIT, LLAMA_QUEUE_TIMEOUT_MS)\n",
+                        queue_limit, queue_timeout_ms);
             }
         }
 
@@ -3528,6 +3544,25 @@ private:
         return true;
     }
 
+    // Lamplight 0269: answers the requests that waited for a slot past queue_timeout_ms (503), once a second at most
+    void expire_waiting() {
+        if (queue_timeout_ms <= 0) {
+            return;
+        }
+        const int64_t now = ggml_time_ms();
+        if (now - t_queue_checked < 1000) {
+            return;
+        }
+        t_queue_checked = now;
+        auto gone = queue_tasks.take_deferred_if([&](const server_task & t) {
+            return t.t_deferred_ms > 0 && now - t.t_deferred_ms > queue_timeout_ms;
+        });
+        for (auto & t : gone) {
+            send_error(t, string_format("server busy: the request waited %.1f s for a slot", (now - t.t_deferred_ms) / 1000.0),
+                       ERROR_TYPE_UNAVAILABLE);
+        }
+    }
+
     // Lamplight 0268 (after FLYX core/session/prefix_cache.cpp PrefixCache::history, Apache-2.0, Copyright 2026 The
     // flyx Authors). Slot choice for a request with a session key:
     //   1. the best of its own key's slots that its prompt continues (busy: the request waits for it);
@@ -4049,6 +4084,15 @@ private:
                     //
                     // slot scheduling logic
                     //
+
+                    if (slot == nullptr || slot->is_processing()) {
+                        // Lamplight 0269: a new request past the queue limit is refused (503)
+                        if (queue_limit > 0 && task.t_deferred_ms == 0 && (int) queue_tasks.queue_tasks_deferred_size() >= queue_limit) {
+                            send_error(task, string_format("server busy: %d requests waiting", (int) queue_tasks.queue_tasks_deferred_size()),
+                                       ERROR_TYPE_UNAVAILABLE);
+                            break;
+                        }
+                    }
 
                     if (slot == nullptr) {
                         // if no slot is available, we defer this task for processing later
@@ -5185,6 +5229,8 @@ private:
     }
 
     void update_slots() {
+        expire_waiting(); // Lamplight 0269
+
 #ifdef DEBUG_TIMINGS
         static int64_t t_prev = 0;
         int64_t t_start = ggml_time_us();

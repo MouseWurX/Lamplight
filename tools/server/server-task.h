@@ -189,6 +189,7 @@ struct server_task {
 
     // used by parallel sampling (multiple completions from same prompt)
     int id_parent  = -1;
+    int64_t t_deferred_ms = 0; // Lamplight 0269: when it first waited for a slot (ggml_time_ms), 0 = never
     // temporary store of child tasks for scheduling
     // note: accessing to elements is invalid after the task is moved to server_slot
     std::vector<server_task> child_tasks;

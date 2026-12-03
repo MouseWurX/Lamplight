@@ -1380,3 +1380,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `tools/server/server-context.cpp`, `server-common.{h,cpp}`, `server-task.h`, `tools/server/CMakeLists.txt`.
 - **Re-check on rebase:** upstream moved slot choice into a scheduler after b12359 (see 0129); port `get_keyed_slot()` there.
 - **Tests:** `lamplight/tests/session-keys.py` (with 0269 and 0270).
+
+### 0269-queue-limits: bounded wait for a slot (`LLAMA_QUEUE_LIMIT`, `LLAMA_QUEUE_TIMEOUT_MS`), from FLYX
+- **Why:** with every slot busy, llama-server defers new requests without limit; a client waits forever. FLYX bounds the queue and the wait.
+- **How:** `server_task::t_deferred_ms` (set on the first `server_queue::defer`). `server_queue::take_deferred_if()` takes waiting tasks out (deferred, or popped back to the main queue to retry). `server-context.cpp`: past the limit a new task gets `ERROR_TYPE_UNAVAILABLE` (503) instead of being deferred; `expire_waiting()` at the top of `update_slots()` answers tasks that waited too long.
+- **Words:** no change.
+- **Upstream files:** `tools/server/server-context.cpp`, `server-queue.{h,cpp}`, `server-task.h`.
+- **Re-check on rebase:** the deferred queue's shape (`queue_tasks_deferred`, `pop_deferred_task`).
+- **Tests:** `lamplight/tests/session-keys.py`.
