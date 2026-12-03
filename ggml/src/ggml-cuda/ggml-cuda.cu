@@ -3480,22 +3480,7 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
 }
 
 static const void * ggml_cuda_graph_get_key(ggml_cgraph * cgraph) {
-    // Lamplight 0231 (GGML_CUDA_GRAPH_SHAPE_KEY=1): one CUDA graph per batch shape. The first node's address is the
-    // same for every batch size of a model, so a guess-ahead check of 3 rows, then 8, then 5 resets the one graph's
-    // warm-up each time and runs its ~2,000 kernels one launch at a time; keyed by shape, each size keeps its own graph.
-    static const bool shape_key = ggml_cuda_env_flag("GGML_CUDA_GRAPH_SHAPE_KEY");
-    if (!shape_key || cgraph->n_nodes <= 0) {
-        return cgraph->nodes[0];
-    }
-    const ggml_tensor * a = cgraph->nodes[0];
-    const ggml_tensor * b = cgraph->nodes[cgraph->n_nodes - 1];
-    uint64_t h = (uint64_t) (uintptr_t) a;
-    const uint64_t parts[] = { (uint64_t) cgraph->n_nodes, (uint64_t) a->ne[0], (uint64_t) a->ne[1], (uint64_t) a->ne[2],
-                               (uint64_t) b->ne[0], (uint64_t) b->ne[1], (uint64_t) b->ne[2] };
-    for (uint64_t v : parts) {
-        h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
-    }
-    return (const void *) (uintptr_t) h;
+    return cgraph->nodes[0];
 }
 
 static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph) {
