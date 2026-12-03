@@ -38,6 +38,10 @@
 #include "ggml-cuda/mmq-few.cuh"
 #include "ggml-cuda/mmvf.cuh"
 #include "ggml-cuda/mmvq.cuh"
+#ifdef GGML_CUDA_FLYX
+#include "ggml-cuda/flyx/lamplight_blocks.h" // Lamplight 0232 flyx-rounds
+#include "ggml-cuda/flyx-norm.cuh"              // Lamplight 0234 flyx-norm-q8
+#endif
 #include "ggml-cuda/moe-weighted-reduction.cuh"
 #include "ggml-cuda/norm.cuh"
 #include "ggml-cuda/inkling2.cuh"
@@ -1398,6 +1402,451 @@ ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
     return &ggml_backend_cuda_buffer_types[device];
 }
 
+// Lamplight 0232 flyx-rounds: FLYX's rounds (1..16 rows) on GGML block weights (ggml-cuda/flyx, from enwove/flyx,
+// Apache-2.0). Weights that only MUL_MAT reads go to a buffer type of their own, "CUDA<n>_FLYX", which keeps each
+// tensor as FLYX does: its blocks without their binary16 scales (aligned for the kernels' loads), then the scales
+// in a plane of their own. A MUL_MAT of up to 16 rows on such a weight runs FLYX's round kernels, chosen by FLYX's
+// per-GPU tables (the RTX 5070 Ti has one); one of more rows unpacks the weight to ggml's layout in a scratch buffer
+// and runs ggml's own kernels. Off unless GGML_CUDA_FLYX_ROUNDS=1, on one CUDA device of compute capability 8.0+.
+#ifdef GGML_CUDA_FLYX
+struct ggml_cuda_flyx_device {
+    bool                      ready = false;
+    lamplight_flyx::DeviceInfo info;
+    float *                   split_parts = nullptr;
+    int *                     split_count = nullptr;
+    ggml_backend_buffer       unpacked_buffer{}; // stands for the default buffer type under an unpacked copy
+    std::atomic<int64_t>      k_max{0};          // the widest K of the device's FLYX weights (0233: the stage buffer)
+};
+
+static ggml_cuda_flyx_device & ggml_cuda_flyx_dev(int device) {
+    static ggml_cuda_flyx_device devs[GGML_CUDA_MAX_DEVICES];
+    return devs[device];
+}
+
+static bool ggml_cuda_flyx_rounds_on(int device) {
+    static const bool env = [] {
+        const char * e = getenv("GGML_CUDA_FLYX_ROUNDS");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    if (!env || ggml_backend_cuda_get_device_count() != 1) {
+        return false; // FLYX's launch helpers keep one device's properties
+    }
+    const int cc = ggml_cuda_info().devices[device].cc;
+    return !GGML_CUDA_CC_IS_AMD(cc) && !GGML_CUDA_CC_IS_MTHREADS(cc) && cc >= GGML_CUDA_CC_AMPERE;
+}
+
+// Once per device, outside any graph capture: the decoders' tables, the tuning table, the split kernel's sums.
+static void ggml_cuda_flyx_init(int device) {
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> lock(mutex);
+    ggml_cuda_flyx_device & d = ggml_cuda_flyx_dev(device);
+    if (d.ready) {
+        return;
+    }
+    ggml_cuda_set_device(device);
+    cudaDeviceProp prop;
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
+    d.info = lamplight_flyx::init_device(prop.name, 10*prop.major + prop.minor);
+    CUDA_CHECK(cudaMalloc((void **) &d.split_parts, lamplight_flyx::split_parts_floats()*sizeof(float)));
+    CUDA_CHECK(cudaMalloc((void **) &d.split_count, lamplight_flyx::split_count_ints()*sizeof(int)));
+    CUDA_CHECK(cudaMemset(d.split_count, 0, lamplight_flyx::split_count_ints()*sizeof(int)));
+    CUDA_CHECK(cudaDeviceSynchronize());
+    d.unpacked_buffer.buft  = ggml_backend_cuda_buffer_type(device);
+    d.unpacked_buffer.usage = GGML_BACKEND_BUFFER_USAGE_WEIGHTS;
+    const char * pdl_env = getenv("GGML_CUDA_PDL");
+    if (pdl_env != nullptr && atoi(pdl_env) == 0) {
+        d.info.pdl = false;
+    }
+    GGML_LOG_INFO("%s: flyx-rounds on device %d (%s): tuning table %s, code for sm_%d, PDL %s\n", __func__, device,
+        prop.name, d.info.table ? d.info.table : "none (defaults)", d.info.code_arch, d.info.pdl ? "on" : "off");
+    d.ready = true;
+}
+
+struct ggml_backend_cuda_flyx_buffer_type_context {
+    std::string name; // first (the CUDA buffer type's has device first), so the two get_name bodies differ too
+    int device;
+};
+
+static const char * ggml_backend_cuda_flyx_buffer_type_get_name(ggml_backend_buffer_type_t buft) {
+    return ((ggml_backend_cuda_flyx_buffer_type_context *) buft->context)->name.c_str();
+}
+
+// The FLYX buffer types, one per device. A buffer type is FLYX's when it is one of these: its get_name has the same
+// body as the CUDA buffer type's, and MSVC's identical-code folding (/OPT:ICF) can give both the same address, so a
+// test on the function pointer would take every CUDA buffer for a FLYX one.
+static ggml_backend_buffer_type ggml_cuda_flyx_bufts[GGML_CUDA_MAX_DEVICES];
+
+static bool ggml_backend_buft_is_cuda_flyx(ggml_backend_buffer_type_t buft) {
+    return buft != nullptr && buft >= &ggml_cuda_flyx_bufts[0] && buft < &ggml_cuda_flyx_bufts[GGML_CUDA_MAX_DEVICES] &&
+        buft->context != nullptr;
+}
+
+// Whether t's data are FLYX's planes (a weight in the FLYX buffer type, not a view of one).
+// A tensor of a type FLYX can't pack (e.g. a Q1_0 copy another patch makes in the weights' buffer type) is kept in
+// a FLYX buffer as plain ggml bytes and treated as an ordinary CUDA tensor.
+static bool ggml_cuda_flyx_packs(const ggml_tensor * t) {
+    return lamplight_flyx::supported(t->type, t->ne[0]);
+}
+
+static bool ggml_cuda_is_flyx(const ggml_tensor * t) {
+    return t != nullptr && t->buffer != nullptr && ggml_backend_buft_is_cuda_flyx(t->buffer->buft) && ggml_cuda_flyx_packs(t);
+}
+
+static size_t ggml_cuda_flyx_n_blocks(const ggml_tensor * t) {
+    return (size_t) (ggml_nelements(t) / lamplight_flyx::block_values(t->type));
+}
+
+struct ggml_backend_cuda_flyx_buffer_context {
+    int device;
+    void * dev_ptr = nullptr;
+    ~ggml_backend_cuda_flyx_buffer_context() {
+        if (dev_ptr) {
+            ggml_cuda_set_device(device);
+            CUDA_CHECK(cudaFree(dev_ptr));
+        }
+    }
+};
+
+static void ggml_backend_cuda_flyx_buffer_free_buffer(ggml_backend_buffer_t buffer) {
+    delete (ggml_backend_cuda_flyx_buffer_context *) buffer->context;
+}
+
+static void * ggml_backend_cuda_flyx_buffer_get_base(ggml_backend_buffer_t buffer) {
+    return ((ggml_backend_cuda_flyx_buffer_context *) buffer->context)->dev_ptr;
+}
+
+static void ggml_backend_cuda_flyx_buffer_memset_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, uint8_t value, size_t offset, size_t size) {
+    ggml_backend_cuda_flyx_buffer_context * ctx = (ggml_backend_cuda_flyx_buffer_context *) buffer->context;
+    ggml_cuda_set_device(ctx->device);
+    if (!ggml_cuda_flyx_packs(tensor)) {
+        CUDA_CHECK(cudaMemsetAsync((char *) tensor->data + offset, value, size, cudaStreamPerThread));
+        CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+        return;
+    }
+    // only whole tensors: a byte range of ggml's layout is not one of FLYX's planes
+    GGML_ASSERT(offset == 0 && size == ggml_nbytes(tensor) && "flyx-rounds: memset of part of a packed weight");
+    const size_t bytes = lamplight_flyx::packed_bytes(tensor->type, ggml_cuda_flyx_n_blocks(tensor));
+    CUDA_CHECK(cudaMemsetAsync(tensor->data, value, bytes, cudaStreamPerThread));
+    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+}
+
+// A packed tensor's planes: payload bytes a block, scale bytes a block, and where the scales start.
+static void ggml_cuda_flyx_planes(const ggml_tensor * t, size_t * payload_stride, size_t * scales_stride, size_t * scales_at) {
+    *payload_stride = (size_t) lamplight_flyx::payload_bytes(t->type);
+    *scales_stride  = (size_t) lamplight_flyx::scale_bytes(t->type);
+    *scales_at      = lamplight_flyx::scales_offset(t->type, ggml_cuda_flyx_n_blocks(t));
+}
+
+static void ggml_backend_cuda_flyx_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+    ggml_backend_cuda_flyx_buffer_context * ctx = (ggml_backend_cuda_flyx_buffer_context *) buffer->context;
+    ggml_cuda_set_device(ctx->device);
+    GGML_ASSERT(tensor->view_src == nullptr && offset + size <= ggml_nbytes(tensor));
+    if (size == 0) {
+        return;
+    }
+    if (!ggml_cuda_flyx_packs(tensor)) {
+        CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
+        CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+        return;
+    }
+    size_t ps, ss, sat;
+    ggml_cuda_flyx_planes(tensor, &ps, &ss, &sat);
+    const size_t B  = (size_t) lamplight_flyx::file_block_bytes(tensor->type);
+    const size_t b0 = offset / B, b1 = (offset + size + B - 1) / B; // blocks [b0, b1) touched
+    const size_t n  = b1 - b0;
+    uint8_t * dev = (uint8_t *) tensor->data;
+
+    // ggml's layout of the blocks touched; a block the range covers in part keeps its other bytes (read back)
+    std::vector<uint8_t> file(n * B);
+    std::vector<uint8_t> payload(n * ps), scales(n * ss);
+    const bool head_part = offset % B != 0, tail_part = (offset + size) % B != 0;
+    auto read_block = [&](size_t b, uint8_t * out) {
+        std::vector<uint8_t> p(ps), sc(ss);
+        CUDA_CHECK(cudaMemcpy(p.data(), dev + b * ps, ps, cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaMemcpy(sc.data(), dev + sat + b * ss, ss, cudaMemcpyDeviceToHost));
+        lamplight_flyx::unpack(tensor->type, p.data(), sc.data(), 1, out);
+    };
+    if (head_part) {
+        read_block(b0, file.data());
+    }
+    if (tail_part && (b1 - 1 != b0 || !head_part)) {
+        read_block(b1 - 1, file.data() + (n - 1) * B);
+    }
+    memcpy(file.data() + (offset - b0 * B), data, size);
+    lamplight_flyx::pack(tensor->type, file.data(), n, payload.data(), scales.data());
+    CUDA_CHECK(cudaMemcpyAsync(dev + b0 * ps, payload.data(), n * ps, cudaMemcpyHostToDevice, cudaStreamPerThread));
+    CUDA_CHECK(cudaMemcpyAsync(dev + sat + b0 * ss, scales.data(), n * ss, cudaMemcpyHostToDevice, cudaStreamPerThread));
+    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+}
+
+static void ggml_backend_cuda_flyx_buffer_get_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
+    ggml_backend_cuda_flyx_buffer_context * ctx = (ggml_backend_cuda_flyx_buffer_context *) buffer->context;
+    ggml_cuda_set_device(ctx->device);
+    GGML_ASSERT(tensor->view_src == nullptr && offset + size <= ggml_nbytes(tensor));
+    if (size == 0) {
+        return;
+    }
+    if (!ggml_cuda_flyx_packs(tensor)) {
+        CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+        CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+        return;
+    }
+    size_t ps, ss, sat;
+    ggml_cuda_flyx_planes(tensor, &ps, &ss, &sat);
+    const size_t B  = (size_t) lamplight_flyx::file_block_bytes(tensor->type);
+    const size_t b0 = offset / B, b1 = (offset + size + B - 1) / B;
+    const size_t n  = b1 - b0;
+    const uint8_t * dev = (const uint8_t *) tensor->data;
+    std::vector<uint8_t> payload(n * ps), scales(n * ss), file(n * B);
+    CUDA_CHECK(cudaMemcpyAsync(payload.data(), dev + b0 * ps, n * ps, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+    CUDA_CHECK(cudaMemcpyAsync(scales.data(), dev + sat + b0 * ss, n * ss, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+    lamplight_flyx::unpack(tensor->type, payload.data(), scales.data(), n, file.data());
+    memcpy(data, file.data() + (offset - b0 * B), size);
+}
+
+static void ggml_backend_cuda_flyx_buffer_clear(ggml_backend_buffer_t buffer, uint8_t value) {
+    ggml_backend_cuda_flyx_buffer_context * ctx = (ggml_backend_cuda_flyx_buffer_context *) buffer->context;
+    ggml_cuda_set_device(ctx->device);
+    CUDA_CHECK(cudaMemsetAsync(ctx->dev_ptr, value, buffer->size, cudaStreamPerThread));
+    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+}
+
+static const ggml_backend_buffer_i ggml_backend_cuda_flyx_buffer_interface = {
+    /* .free_buffer     = */ ggml_backend_cuda_flyx_buffer_free_buffer,
+    /* .get_base        = */ ggml_backend_cuda_flyx_buffer_get_base,
+    /* .init_tensor     = */ NULL,
+    /* .memset_tensor   = */ ggml_backend_cuda_flyx_buffer_memset_tensor,
+    /* .set_tensor      = */ ggml_backend_cuda_flyx_buffer_set_tensor,
+    /* .get_tensor      = */ ggml_backend_cuda_flyx_buffer_get_tensor,
+    /* .set_tensor_2d   = */ NULL,
+    /* .get_tensor_2d   = */ NULL,
+    /* .cpy_tensor      = */ NULL,
+    /* .clear           = */ ggml_backend_cuda_flyx_buffer_clear,
+    /* .reset           = */ NULL,
+    /* .set_tensor_n    = */ NULL,
+    /* .get_tensor_n    = */ NULL,
+    /* .cpy_tensor_n    = */ NULL,
+};
+
+static ggml_backend_buffer_t ggml_backend_cuda_flyx_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
+    ggml_backend_cuda_flyx_buffer_type_context * buft_ctx = (ggml_backend_cuda_flyx_buffer_type_context *) buft->context;
+    ggml_cuda_flyx_init(buft_ctx->device);
+    ggml_cuda_set_device(buft_ctx->device);
+    void * dev_ptr = nullptr;
+    size = std::max(size, (size_t) 1);
+    cudaError_t err = ggml_cuda_device_malloc(&dev_ptr, size, buft_ctx->device);
+    if (err != cudaSuccess) {
+        (void) cudaGetLastError();
+        GGML_LOG_ERROR("%s: allocating %.2f MiB on device %d: cudaMalloc failed: %s\n", __func__, size / 1024.0 / 1024.0, buft_ctx->device, cudaGetErrorString(err));
+        return nullptr;
+    }
+    ggml_backend_cuda_flyx_buffer_context * ctx = new ggml_backend_cuda_flyx_buffer_context{buft_ctx->device, dev_ptr};
+    return ggml_backend_buffer_init(buft, ggml_backend_cuda_flyx_buffer_interface, ctx, size);
+}
+
+static size_t ggml_backend_cuda_flyx_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
+    GGML_UNUSED(buft);
+    return 256;
+}
+
+static size_t ggml_backend_cuda_flyx_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
+    if (!lamplight_flyx::supported(tensor->type, tensor->ne[0])) {
+        return ggml_nbytes(tensor);
+    }
+    {
+        std::atomic<int64_t> & k_max = ggml_cuda_flyx_dev(((ggml_backend_cuda_flyx_buffer_type_context *) buft->context)->device).k_max;
+        int64_t k = k_max.load();
+        while (tensor->ne[0] > k && !k_max.compare_exchange_weak(k, tensor->ne[0])) {}
+    }
+    return lamplight_flyx::packed_bytes(tensor->type, ggml_cuda_flyx_n_blocks(tensor));
+}
+
+static const ggml_backend_buffer_type_i ggml_backend_cuda_flyx_buffer_type_interface = {
+    /* .get_name            = */ ggml_backend_cuda_flyx_buffer_type_get_name,
+    /* .alloc_buffer        = */ ggml_backend_cuda_flyx_buffer_type_alloc_buffer,
+    /* .alloc_buffer_n      = */ NULL,
+    /* .get_alignment       = */ ggml_backend_cuda_flyx_buffer_type_get_alignment,
+    /* .get_max_size        = */ NULL,
+    /* .get_alloc_size      = */ ggml_backend_cuda_flyx_buffer_type_get_alloc_size,
+    /* .get_alloc_size_n    = */ NULL,
+    /* .is_host             = */ NULL,
+};
+
+static ggml_backend_buffer_type_t ggml_backend_cuda_flyx_buffer_type(int device) {
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (device >= ggml_backend_cuda_get_device_count()) {
+        return nullptr;
+    }
+    ggml_backend_buffer_type * types = ggml_cuda_flyx_bufts;
+    static bool initialized = false;
+    if (!initialized) {
+        for (int i = 0; i < ggml_backend_cuda_get_device_count(); i++) {
+            types[i] = {
+                /* .iface    = */ ggml_backend_cuda_flyx_buffer_type_interface,
+                /* .device   = */ ggml_backend_reg_dev_get(ggml_backend_cuda_reg(), i),
+                /* .context  = */ new ggml_backend_cuda_flyx_buffer_type_context{GGML_CUDA_NAME + std::to_string(i) + "_FLYX", i},
+            };
+        }
+        initialized = true;
+    }
+    return &types[device];
+}
+
+// Whether the FLYX buffer type can hold op's src0 for this MUL_MAT (llama's weight placement asks this; so does the scheduler).
+static bool ggml_cuda_flyx_takes_mul_mat(const ggml_tensor * op) {
+    const ggml_tensor * w = op->src[0];
+    const ggml_tensor * x = op->src[1];
+    return op->op == GGML_OP_MUL_MAT && w != nullptr && x != nullptr && w->view_src == nullptr &&
+        lamplight_flyx::supported(w->type, w->ne[0]) && w->ne[1] <= INT32_MAX && w->ne[2] == 1 && w->ne[3] == 1 &&
+        ggml_is_contiguous(w) && x->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+        ggml_get_op_params_i32(op, 1) == GGML_HINT_NONE;
+}
+
+// Lamplight 0233 flyx-stage-once (GGML_CUDA_FLYX_STAGE_ONCE=1): the rows a round stages in 8 bits serve the next
+// rounds on the same input (q, k and v; gate and up; a delta-net layer's four inputs) instead of being staged again.
+// One entry a backend context (its stream 0 only): the last staged input, in a buffer allocated once, outside any graph
+// capture, for 16 rows of the device's widest K, and never moved (captured graphs keep its address). The entry is
+// cleared when a graph starts, so a tensor that a reused graph fills again is staged again.
+struct ggml_cuda_flyx_stage {
+    void *              buf   = nullptr;
+    size_t              cap   = 0;
+    const ggml_tensor * t     = nullptr;
+    const void *        data  = nullptr;
+    int64_t             K     = 0;
+    int64_t             rows  = 0;
+    size_t              nb1   = 0;
+};
+
+static bool ggml_cuda_flyx_stage_once_on() {
+    static const bool on = [] {
+        const char * e = getenv("GGML_CUDA_FLYX_STAGE_ONCE");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    return on;
+}
+
+static std::mutex ggml_cuda_flyx_stages_mutex;
+static std::unordered_map<const ggml_backend_cuda_context *, ggml_cuda_flyx_stage> ggml_cuda_flyx_stages;
+
+static ggml_cuda_flyx_stage & ggml_cuda_flyx_stage_of(const ggml_backend_cuda_context * ctx) {
+    std::lock_guard<std::mutex> lock(ggml_cuda_flyx_stages_mutex);
+    return ggml_cuda_flyx_stages[ctx]; // references into an unordered_map stay valid across inserts
+}
+
+static void ggml_cuda_flyx_stage_clear(const ggml_backend_cuda_context * ctx) {
+    std::lock_guard<std::mutex> lock(ggml_cuda_flyx_stages_mutex);
+    auto it = ggml_cuda_flyx_stages.find(ctx);
+    if (it != ggml_cuda_flyx_stages.end()) {
+        it->second.t = nullptr;
+    }
+}
+
+static void ggml_cuda_flyx_stage_free(const ggml_backend_cuda_context * ctx) {
+    std::lock_guard<std::mutex> lock(ggml_cuda_flyx_stages_mutex);
+    auto it = ggml_cuda_flyx_stages.find(ctx);
+    if (it != ggml_cuda_flyx_stages.end()) {
+        if (it->second.buf != nullptr) {
+            ggml_cuda_set_device(ctx->device);
+            CUDA_CHECK(cudaFree(it->second.buf));
+        }
+        ggml_cuda_flyx_stages.erase(it);
+    }
+}
+
+// The stage entry to use for this round, or null (the key off, another stream, or no buffer yet inside a capture).
+static ggml_cuda_flyx_stage * ggml_cuda_flyx_stage_for(ggml_backend_cuda_context & ctx, size_t need) {
+    if (!ggml_cuda_flyx_stage_once_on() || ctx.curr_stream_no != 0) {
+        return nullptr;
+    }
+    ggml_cuda_flyx_stage & e = ggml_cuda_flyx_stage_of(&ctx);
+    if (e.buf == nullptr) {
+        cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+        CUDA_CHECK(cudaStreamIsCapturing(ctx.stream(), &status));
+        if (status != cudaStreamCaptureStatusNone) {
+            return nullptr;
+        }
+        const int64_t k_max = std::max<int64_t>(ggml_cuda_flyx_dev(ctx.device).k_max.load(), 32);
+        e.cap = lamplight_flyx::round_q8_bytes(16, k_max);
+        CUDA_CHECK(cudaMalloc(&e.buf, e.cap));
+    }
+    return need <= e.cap ? &e : nullptr;
+}
+
+// MUL_MAT on a FLYX weight: a round of up to 16 rows on FLYX's kernels; more rows (or rows ggml's kernels must
+// gather) on ggml's own kernels over an unpacked copy.
+static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+static void ggml_cuda_flyx_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+    ggml_cuda_flyx_device & d = ggml_cuda_flyx_dev(ctx.device);
+    GGML_ASSERT(d.ready);
+    const int64_t K = src0->ne[0], N = src0->ne[1];
+    const int64_t rows = src1->ne[1]*src1->ne[2]*src1->ne[3];
+    // rows a stride apart in src1 and dst (FLYX's rounds take [rows][ld] float32)
+    const bool rows_x = src1->nb[0] == sizeof(float) && src1->nb[1] % (2*sizeof(float)) == 0 &&
+        src1->nb[2] == src1->ne[1]*src1->nb[1] && src1->nb[3] == src1->ne[2]*src1->nb[2] &&
+        (uintptr_t) src1->data % 16 == 0;
+    const bool rows_y = dst->nb[0] == sizeof(float) && dst->nb[1] % (2*sizeof(float)) == 0 &&
+        dst->nb[2] == dst->ne[1]*dst->nb[1] && dst->nb[3] == dst->ne[2]*dst->nb[2] &&
+        (uintptr_t) dst->data % 16 == 0;
+    size_t ps, ss, sat;
+    ggml_cuda_flyx_planes(src0, &ps, &ss, &sat);
+    const uint8_t * payload = (const uint8_t *) src0->data;
+    const uint8_t * scales  = payload + sat;
+    if (rows >= 1 && rows <= 16 && rows_x && rows_y) {
+        const size_t need = lamplight_flyx::round_q8_bytes((int) rows, K);
+        ggml_cuda_flyx_stage * e = ggml_cuda_flyx_stage_for(ctx, need);
+        ggml_cuda_pool_alloc<char> q8(ctx.pool());
+        lamplight_flyx::RoundArgs a;
+        a.ggml_type   = src0->type;
+        a.payload     = payload;
+        a.scales      = scales;
+        a.N           = (int) N;
+        a.K           = (int) K;
+        a.x           = (const float *) src1->data;
+        a.ldx         = (int64_t) (src1->nb[1] / sizeof(float));
+        a.rows        = (int) rows;
+        a.y           = (float *) dst->data;
+        a.ldy         = (int64_t) (dst->nb[1] / sizeof(float));
+        a.split_parts = d.split_parts;
+        a.split_count = d.split_count;
+        a.tuning      = d.info.tuning;
+        a.pdl         = d.info.pdl;
+        a.st          = ctx.stream();
+        if (e != nullptr) {
+            a.q8 = e->buf;
+            const bool same = e->t == src1 && e->data == src1->data && e->K == K && e->rows == rows && e->nb1 == src1->nb[1];
+            if (!same) {
+                lamplight_flyx::round_stage(a);
+                e->t = src1; e->data = src1->data; e->K = K; e->rows = rows; e->nb1 = src1->nb[1];
+            }
+            lamplight_flyx::round_gemm(a);
+            return;
+        }
+        a.q8 = q8.alloc(need);
+        lamplight_flyx::round(a);
+        return;
+    }
+    // ggml's layout in a scratch buffer, its rows padded as the CUDA buffer type pads a weight (zeros)
+    const size_t nbytes = ggml_nbytes(src0);
+    const size_t padded = ggml_backend_buft_get_alloc_size(ggml_backend_cuda_buffer_type(ctx.device), src0);
+    ggml_cuda_pool_alloc<char> native(ctx.pool(), padded);
+    if (padded > nbytes) {
+        CUDA_CHECK(cudaMemsetAsync(native.get() + nbytes, 0, padded - nbytes, ctx.stream()));
+    }
+    lamplight_flyx::unpack_device(src0->type, payload, scales, ggml_cuda_flyx_n_blocks(src0), native.get(), ctx.stream());
+    CUDA_CHECK(cudaGetLastError());
+    ggml_tensor w = *src0;
+    w.data     = native.get();
+    w.buffer   = &d.unpacked_buffer;
+    w.view_src = nullptr;
+    w.extra    = nullptr;
+    ggml_cuda_mul_mat(ctx, &w, src1, dst);
+}
+#else
+static bool ggml_cuda_is_flyx(const ggml_tensor * t) { GGML_UNUSED(t); return false; }
+#endif // GGML_CUDA_FLYX
+
 // Communication context for multi-GPU AllReduce during tensor parallelism.
 //
 // Created once per meta backend instance.  Resources for the selected mode
@@ -2303,6 +2752,9 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
     if (ggml_cuda_fusion_off("glu")) {
         return false;
     }
+    if (ggml_cuda_is_flyx(ffn_up->src[0]) || ggml_cuda_is_flyx(ffn_gate->src[0])) {
+        return false; // Lamplight 0232: FLYX weights are not in ggml's layout
+    }
     const bool has_bias = ffn_up_bias != nullptr || ffn_gate_bias != nullptr;
     const bool has_scale = ffn_up_scale != nullptr || ffn_gate_scale != nullptr;
 
@@ -2391,6 +2843,9 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
 }
 
 static bool ggml_cuda_should_fuse_mul_mat_vec_f(const ggml_tensor * tensor, const ggml_tensor * gate = nullptr) {
+    if (ggml_cuda_is_flyx(tensor->src[0]) || (gate && ggml_cuda_is_flyx(gate->src[0]))) {
+        return false; // Lamplight 0232
+    }
     ggml_tensor *       src0 = tensor->src[0];
     ggml_tensor *       src1 = tensor->src[1];
     const ggml_tensor * dst  = tensor;
@@ -2424,6 +2879,9 @@ static bool ggml_cuda_should_fuse_mul_mat_vec_f(const ggml_tensor * tensor, cons
 }
 
 static bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
+    if (ggml_cuda_is_flyx(tensor->src[0])) {
+        return false; // Lamplight 0232
+    }
     ggml_tensor *       src0 = tensor->src[0];
     ggml_tensor *       src1 = tensor->src[1];
     const ggml_tensor * dst  = tensor;
@@ -2460,6 +2918,12 @@ static bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
 static bool ggml_cuda_match_shared_expert(const ggml_cgraph * graph, int routed_idx, int shared_idx) {
     if (ggml_cuda_fusion_off("shared")) {
         return false;
+    }
+    for (int k = 0; k < 3; ++k) { // Lamplight 0232: no FLYX weight in the fused shared expert
+        if (shared_idx + k < graph->n_nodes && graph->nodes[shared_idx + k]->op == GGML_OP_MUL_MAT &&
+                ggml_cuda_is_flyx(graph->nodes[shared_idx + k]->src[0])) {
+            return false;
+        }
     }
     if (routed_idx + 2 >= graph->n_nodes || shared_idx + 2 >= graph->n_nodes || shared_idx < routed_idx + 3) {
         return false;
@@ -2596,6 +3060,9 @@ static bool ggml_cuda_mul_mat_q_fusion_matches(const ggml_tensor * up, const ggm
 
 static bool ggml_cuda_should_fuse_mul_mat_q(const ggml_tensor * up, const ggml_tensor * gate, const ggml_tensor * glu,
         const ggml_tensor * up_scale = nullptr, const ggml_tensor * gate_scale = nullptr) {
+    if (ggml_cuda_is_flyx(up->src[0]) || ggml_cuda_is_flyx(gate->src[0])) {
+        return false; // Lamplight 0232
+    }
     // A hinted matmul can be fused, but its unfused path may be faster (e.g. FWHT for GGML_HINT_SRC0_IS_HADAMARD).
     if (ggml_get_op_params_i32(up, 1) != GGML_HINT_NONE || ggml_get_op_params_i32(gate, 1) != GGML_HINT_NONE) {
         return false;
@@ -2635,6 +3102,13 @@ static bool ggml_cuda_should_fuse_mul_mat_q(const ggml_tensor * up, const ggml_t
 
 static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     GGML_TENSOR_BINARY_OP_LOCALS
+
+#ifdef GGML_CUDA_FLYX
+    if (ggml_cuda_is_flyx(src0)) { // Lamplight 0232 flyx-rounds
+        ggml_cuda_flyx_mul_mat(ctx, src0, src1, dst);
+        return;
+    }
+#endif
 
     if (ggml_cuda_op_mul_mat_use_fwht(dst) && ggml_cuda_op_fwht(ctx, src1, dst)) {
         return;
@@ -3310,6 +3784,9 @@ static const char * ggml_backend_cuda_get_name(ggml_backend_t backend) {
 static void ggml_backend_cuda_free(ggml_backend_t backend) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
 
+#ifdef GGML_CUDA_FLYX
+    ggml_cuda_flyx_stage_free(cuda_ctx); // Lamplight 0233
+#endif
     delete cuda_ctx;
     delete backend;
 }
@@ -3317,6 +3794,13 @@ static void ggml_backend_cuda_free(ggml_backend_t backend) {
 static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+#ifdef GGML_CUDA_FLYX
+    if (ggml_backend_buft_is_cuda_flyx(buf->buft)) { // Lamplight 0232: packed on the host, in order with the stream
+        CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+        ggml_backend_cuda_flyx_buffer_set_tensor(buf, tensor, data, offset, size);
+        return;
+    }
+#endif
 
     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
 
@@ -3326,6 +3810,13 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
 static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+#ifdef GGML_CUDA_FLYX
+    if (ggml_backend_buft_is_cuda_flyx(buf->buft)) { // Lamplight 0232
+        CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+        ggml_backend_cuda_flyx_buffer_get_tensor(buf, tensor, data, offset, size);
+        return;
+    }
+#endif
 
     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
 
@@ -5308,11 +5799,93 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
     }
 }
 
+#ifdef GGML_CUDA_FLYX
+// Lamplight 0234 flyx-norm-q8 (GGML_CUDA_FLYX_NORM_Q8=1, with 0233's key): a residual ADD, the RMS_NORM of its sum and
+// the MUL by the norm weight in one kernel that also stages the product in 8 bits for the FLYX rounds that read it
+// next (0233's stage entry), as FLYX's k_rmsnorm_q8 does. Same bits as the three kernels and the staging it replaces.
+static bool ggml_cuda_flyx_norm_q8_on() {
+    static const bool on = [] {
+        const char * e = getenv("GGML_CUDA_FLYX_NORM_Q8");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    return on && ggml_cuda_flyx_stage_once_on();
+}
+
+static bool ggml_cuda_flyx_overlap(const ggml_tensor * x, const ggml_tensor * y) {
+    const uintptr_t x0 = (uintptr_t) x->data, x1 = x0 + ggml_nbytes(x);
+    const uintptr_t y0 = (uintptr_t) y->data, y1 = y0 + ggml_nbytes(y);
+    return x0 < y1 && y0 < x1;
+}
+
+static int ggml_cuda_try_fuse_flyx_norm_q8(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    if (cuda_ctx->curr_stream_no != 0 || !cuda_ctx->stream_context().concurrent_events.empty() ||
+            !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_ADD, GGML_OP_RMS_NORM, GGML_OP_MUL }, { i, i + 2 })) {
+        return 0;
+    }
+    ggml_tensor * add = cgraph->nodes[i];
+    ggml_tensor * rms = cgraph->nodes[i + 1];
+    ggml_tensor * mul = cgraph->nodes[i + 2];
+    if (rms->src[0] != add || (mul->src[0] != rms && mul->src[1] != rms)) {
+        return 0;
+    }
+    const ggml_tensor * w = mul->src[0] == rms ? mul->src[1] : mul->src[0];
+    const ggml_tensor * a = add->src[0];
+    const ggml_tensor * b = add->src[1];
+    const int64_t K = add->ne[0], rows = add->ne[1];
+    auto f32_rows = [&](const ggml_tensor * t) {
+        return t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && ggml_are_same_shape(t, add) && ((uintptr_t) t->data % 16) == 0;
+    };
+    if (!f32_rows(add) || !f32_rows(a) || !f32_rows(b) || !f32_rows(rms) || !f32_rows(mul) ||
+            add->ne[2] != 1 || add->ne[3] != 1 || rows < 1 || rows > 16 || !ggml_cuda_flyx_norm_q8_takes(K) ||
+            w->type != GGML_TYPE_F32 || !ggml_is_contiguous(w) || w->ne[0] != K || ggml_nrows(w) != 1 ||
+            ((uintptr_t) w->data % 16) != 0) {
+        return 0;
+    }
+    // only where a FLYX round reads the product next (else the staging is wasted)
+    bool flyx_next = false;
+    for (int j = i + 3; j < cgraph->n_nodes && j < i + 12 && !flyx_next; ++j) {
+        const ggml_tensor * n = cgraph->nodes[j];
+        flyx_next = n->op == GGML_OP_MUL_MAT && n->src[1] == mul && ggml_cuda_is_flyx(n->src[0]);
+    }
+    if (!flyx_next) {
+        return 0;
+    }
+    // The residual add is often in place (its output reuses a or b): safe, because each thread reads a and b
+    // before it writes the sum. The normed product is written after a block-wide sync, so it must not overlap
+    // the add output, a, b or the weight.
+    if (ggml_cuda_flyx_overlap(mul, add) || ggml_cuda_flyx_overlap(mul, a) || ggml_cuda_flyx_overlap(mul, b) ||
+            ggml_cuda_flyx_overlap(mul, w)) {
+        return 0;
+    }
+    ggml_cuda_flyx_stage * e = ggml_cuda_flyx_stage_for(*cuda_ctx, lamplight_flyx::round_q8_bytes((int) rows, K));
+    if (e == nullptr) {
+        return 0;
+    }
+    float eps = 0.0f;
+    memcpy(&eps, rms->op_params, sizeof(float));
+    int8_t * q; float * d; float * sums;
+    lamplight_flyx::round_q8_planes(e->buf, (int) rows, K, &q, &d, &sums);
+    ggml_cuda_flyx_add_rms_norm_q8((const float *) a->data, (const float *) b->data, (float *) add->data,
+                                   (const float *) w->data, (float *) mul->data, (int) K, (int) rows, eps, q, d, sums,
+                                   cuda_ctx->stream());
+    e->t = mul; e->data = mul->data; e->K = K; e->rows = rows; e->nb1 = mul->nb[1];
+    return 2;
+}
+#endif // GGML_CUDA_FLYX
+
 static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
 
     if (ggml_cuda_fusion_disabled()) {
         return 0;
     }
+
+#ifdef GGML_CUDA_FLYX
+    if (cgraph->nodes[i]->op == GGML_OP_ADD && ggml_cuda_flyx_norm_q8_on()) {
+        if (int n = ggml_cuda_try_fuse_flyx_norm_q8(cuda_ctx, cgraph, i)) {
+            return n;
+        }
+    }
+#endif
 
     if (ggml_cuda_inkling2_fuse_on()) {
         if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
@@ -6429,6 +7002,12 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
 
     ggml_cuda_set_device(cuda_ctx->device);
 
+#ifdef GGML_CUDA_FLYX
+    if (ggml_cuda_flyx_stage_once_on()) {
+        ggml_cuda_flyx_stage_clear(cuda_ctx); // Lamplight 0233: a reused graph fills its tensors again
+    }
+#endif
+
     cuda_ctx->graph_has_trellis_op = false;
     for (int i = 0; i < cgraph->n_nodes; ++i) {
         if (cgraph->nodes[i]->op == GGML_OP_TRELLIS) {
@@ -7272,6 +7851,21 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_device_get_host_buffer_type(
 static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
     ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *) dev->context;
 
+#ifdef GGML_CUDA_FLYX
+    // Lamplight 0232: a FLYX weight is read by MUL_MAT alone, and only on its own device
+    for (int i = 0; i < GGML_MAX_SRC; i++) {
+        const ggml_tensor * t = op->src[i] ? (op->src[i]->view_src ? op->src[i]->view_src : op->src[i]) : nullptr;
+        if (t && t->buffer && ggml_backend_buft_is_cuda_flyx(t->buffer->buft)) {
+            if (t->buffer->buft->device != dev) {
+                return false;
+            }
+            if (ggml_cuda_flyx_packs(t) && (i != 0 || !ggml_cuda_flyx_takes_mul_mat(op))) {
+                return false;
+            }
+        }
+    }
+#endif
+
     // check if all the sources are allocated on this device
     for (int i = 0; i < GGML_MAX_SRC; i++) {
         if (op->src[i] && op->src[i]->buffer && ggml_backend_buft_is_cuda(op->src[i]->buffer->buft)) {
@@ -7793,6 +8387,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
 static bool ggml_backend_cuda_device_supports_buft(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft) {
     ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *) dev->context;
     const bool integrated = ggml_cuda_info().devices[dev_ctx->device].integrated;
+#ifdef GGML_CUDA_FLYX
+    if (ggml_backend_buft_is_cuda_flyx(buft)) { // Lamplight 0232
+        return buft->device == dev;
+    }
+#endif
     return (ggml_backend_buft_is_cuda(buft) && buft->device == dev) || (integrated && ggml_backend_buft_is_cuda_host(buft));
 }
 
@@ -7954,6 +8553,16 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
     GGML_UNUSED(reg);
 }
 
+#ifdef GGML_CUDA_FLYX
+static ggml_backend_buffer_type_t * ggml_backend_cuda_flyx_get_extra_bufts(ggml_backend_dev_t dev) {
+    ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *) dev->context;
+    static ggml_backend_buffer_type_t bufts[GGML_CUDA_MAX_DEVICES][2];
+    bufts[dev_ctx->device][0] = ggml_cuda_flyx_rounds_on(dev_ctx->device) ? ggml_backend_cuda_flyx_buffer_type(dev_ctx->device) : nullptr;
+    bufts[dev_ctx->device][1] = nullptr;
+    return bufts[dev_ctx->device];
+}
+#endif
+
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
     if (strcmp(name, "ggml_backend_comm_init") == 0) {
@@ -7979,6 +8588,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;
     }
+#ifdef GGML_CUDA_FLYX
+    // Lamplight 0232: the FLYX buffer type for weights, with GGML_CUDA_FLYX_ROUNDS=1
+    if (strcmp(name, "ggml_backend_dev_get_extra_bufts") == 0) {
+        return (void *)ggml_backend_cuda_flyx_get_extra_bufts;
+    }
+#endif
     // Lamplight 0048: a CUDA buffer over memory another CUDA buffer owns (the expert cache's borrowed reading)
     if (strcmp(name, "ggml_backend_cuda_buffer_from_ptr") == 0) {
         return (void *)ggml_backend_cuda_buffer_from_ptr;
