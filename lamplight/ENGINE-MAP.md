@@ -1056,6 +1056,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-alloc.c`, `ggml/src/ggml-alloc-plan.h` (new). Every backend: the allocator is backend-neutral (CPU, CUDA, Vulkan, Metal, RPC).
 - **Re-check on rebase:** `ggml_gallocr_allocate_node`'s in-place reuse (the block follows the parent), `ggml_gallocr_free_node`, and the walk loop in `ggml_gallocr_alloc_graph_impl`.
 - **Tests:** `lamplight/tests/alloc-plan-check.c` (1 000 random block sets, also under ASan + UBSan: no overlap, inside chunks, never under the live maximum, the kept order places again no worse; one-chunk sets 1.4 % above the live maximum against 14.6 % for place-on-arrival). `lamplight/tests/alloc-plan.py <tree built with GGML_RPC=ON>` (Dec 2, cloud, processor and stand-in card, tiny made-up llama dense and MoE, qwen35moe, qwen4exp, inkling2, deepseek2, gemma3, steps 512 and 2048, 2 slots, experts in RAM): all pass, same words and odds, no buffer larger; the tiny brains save 0 to 11 % (most 0), their graphs are too small to show the gain. Not yet run on a real card or a real brain.
+### 0210-moe-cache-loop-tick-once: a looped layer's experts age once a word (`LLAMA_MOE_CACHE_LOOP_TICK_ONCE=1`)
+- **Why:** ik_llama.cpp #3015 shares cache entries across loop visits (0091 already does) and moves the clock only on the owner's visit; 0091 moved it on every pass.
+- **How:** `moe_cache_lru::plan` adds the step's tokens to `clock[P(il)]` only when `P(il) == il` with the key; one log line at load when a group has looped layers.
+- **Words:** no change (the cache only moves weights).
+- **Upstream files:** `src/llama-moe-cache.cpp`.
+- **Tests:** `lamplight/tests/inkling-upstream-ports.py` (Dec 3, cloud, looped tiny brains, stand-in card, cache 3 MiB, CPU share 0.5): same words and odds, log line only with the key.
+
 ### 0209-inkling2-dflash2: DFlash2 drafts for Inkling 2 Mini
 - **Why:** upstream #33073 lets a DFlash2 draft trained on Inkling 2 Mini convert and run.
 - **How:** `conversion/qwen.py` `DFlashModel` (target detection, unpadded vocab, visit-counted target layers, `embed_norm` as `token_embd_norm`, `selector_softcap_mode`), `gguf-py` key `selector_softcap_after_correction`; `src/models/dflash.cpp` loads `token_embd_norm` (optional), norms the borrowed embeddings with it (not for 0092's DSpark block), and softcaps the selector scores after the correction when the key says so.
