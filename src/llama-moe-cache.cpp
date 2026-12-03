@@ -6669,11 +6669,14 @@ void llama_ram_register_open(const llama_model & model, const std::vector<ggml_b
     const double secs = (ggml_time_us() - t0)/1e6;
     if (br.runs.empty()) {
         if (refused) {
-            LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_REGISTER_RAM NOT USED: the driver refused to register the brain's memory map"
+            // the note is chosen outside the macro: a #ifdef inside macro arguments is undefined behaviour and
+            // MSVC's traditional preprocessor rejects it
 #ifdef _WIN32
-                " (Windows refuses read-only file maps; --load-mode none puts the experts in pinned memory instead, if RAM holds them)"
+            const char * win_note = " (Windows refuses read-only file maps; --load-mode none puts the experts in pinned memory instead, if RAM holds them)";
+#else
+            const char * win_note = "";
 #endif
-                "\n", who);
+            LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_REGISTER_RAM NOT USED: the driver refused to register the brain's memory map%s\n", who, win_note);
         } else {
             LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_REGISTER_RAM NOT USED: no room in its RAM budget (%.0f MiB)\n", who, budget/1048576.0);
         }
