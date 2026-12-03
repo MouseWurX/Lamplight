@@ -316,6 +316,12 @@ private:
         ggml_tensor * v_hot = nullptr;
         mutable bool  hot_stale = false; // something other than the split-aware attention wrote this layer
 
+        // Lamplight 0252 (LLAMA_KV_STRATA): StrataFlux's low-bit copy of every cell's K and V on the layer's card
+        // (Hadamard-turned like the cache), scanned in full; the most attended cells are then read exactly from RAM
+        ggml_tensor * k_strata = nullptr;
+        ggml_tensor * v_strata = nullptr;
+        mutable bool  strata_stale = false; // the copy no longer matches the cache (a shift); the layer reads as 0036 does
+
         // Lamplight 0039 (LLAMA_KV_TIERS): rings with a sharper copy of the newest words, one per tier
         std::vector<ggml_tensor *> k_tier;
         std::vector<ggml_tensor *> v_tier;
@@ -367,7 +373,30 @@ private:
 
     uint32_t split_hot = 0; // Lamplight 0036: cells kept on the card, 0 = no split
     void split_refresh();   // copies the first split_hot cells from RAM to the card (after a state read)
+
+    // Lamplight 0252 (LLAMA_KV_STRATA): StrataFlux on top of the split
+    struct kv_strata_cfg {
+        ggml_type type   = GGML_TYPE_COUNT; // the copy's type, GGML_TYPE_COUNT = off
+        uint32_t  denom  = 16;  // refine n_cold / denom cells per row and KV head ...
+        uint32_t  kmin   = 32;  // ... at least this many ...
+        uint32_t  kmax   = 256; // ... and at most this many
+        uint32_t  recent = 64;  // the newest words a row always refines
+        uint32_t  rows   = 16;  // batches up to this many rows use it; bigger ones read the RAM copy on the card (0036)
+    };
+    kv_strata_cfg strata;
+    void strata_refresh(); // the copy made again from the cache in RAM (after a state read)
 public:
+    bool strata_on() const { return strata.type != GGML_TYPE_COUNT; }
+    mutable int strata_card_ok = 0; // the card runs StrataFlux's ops on the copy's type: 0 not asked yet, 1 yes, -1 no
+    const kv_strata_cfg & get_strata() const { return strata; }
+    bool has_strata(int32_t il) const;
+    void strata_mark_stale() const; // every layer's copy is stale (a K shift)
+    // [D, n, H] view from cell c0 (copy or the cache in RAM), for ggml_get_rows with per-head cell lists
+    ggml_tensor * get_kv_heads(ggml_context * ctx, int32_t il, uint32_t c0, uint32_t n, bool is_v, bool copy) const;
+    ggml_tensor * cpy_kv_strata(ggml_context * ctx, ggml_tensor * cur, ggml_tensor * idxs, int32_t il, bool is_v) const;
+    // F32 [n_kv, n_tokens]: per row, +1e4 for the newest words, 0 for other visible cells, -1 for cells it can't see
+    void set_input_strata_prio(ggml_tensor * dst, const llama_ubatch * ubatch, const slot_info & sinfo, uint32_t n_kv) const;
+
     uint32_t get_split_hot() const { return split_hot; }
     bool     has_split(int32_t il) const;
     ggml_tensor * get_k_hot(ggml_context * ctx, int32_t il, uint32_t n_kv) const;
@@ -579,6 +608,7 @@ public:
     ggml_tensor * cpy_v_hot(ggml_context * ctx, ggml_tensor * v_cur, ggml_tensor * idxs_hot, int32_t il) const;
     ggml_tensor * build_input_idxs_hot(ggml_context * ctx, const llama_ubatch & ubatch) const;
     void          set_input_idxs_hot(ggml_tensor * dst, const llama_ubatch * ubatch) const;
+    void          set_input_strata_prio(ggml_tensor * dst, const llama_ubatch * ubatch) const; // Lamplight 0252
 
     // Lamplight 0039
     const llama_kv_cache * get_kv() const { return kv; }

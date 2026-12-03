@@ -423,8 +423,10 @@ public:
 
     // Lamplight 0036 (LLAMA_KV_SPLIT): where the card's copy of the first cells is written, and how attention reads
     ggml_tensor * self_kv_idxs_hot = nullptr; // I64 [n_batch]
-    int split_mode = 0; // 0 no split, 1 card copy only, 2 card + processor merged (writing), 3 the RAM copy (prompts)
+    int split_mode = 0; // 0 no split, 1 card copy only, 2 card + processor merged (writing), 3 the RAM copy (prompts),
+                        // 4 StrataFlux past the split (Lamplight 0252, LLAMA_KV_STRATA; batches up to its row count)
     int split_used = 0; // the way the layers actually read it (a layer the merge can't take reads the RAM copy)
+    ggml_tensor * strata_prio = nullptr; // Lamplight 0252, mode 4: F32 [n_kv, n_tokens], each row's cell priorities
 
     // Lamplight 0039 (LLAMA_KV_TIERS): Progressive Memory. 0 none, 1 one word: each copy attended and merged,
     // 2 a batch: the sharp copies laid over the main cache read as f16, 3 a batch too big: the rings written only
@@ -1440,6 +1442,18 @@ struct llm_graph_context {
                   float   kq_scale,
                     int   il,
             ggml_tensor ** lse = nullptr) const; // Lamplight 0045: set, flash attention also hands back each row's log-sum-exp [n_head, n_tokens]
+
+    // Lamplight 0252: whether the card runs StrataFlux's ops on the copy's type (asked once per cache)
+    bool strata_card_ok(llm_graph_input_attn_kv * inp, ggml_tensor * q, ggml_backend_t be_card, int il) const;
+
+    // Lamplight 0252 (LLAMA_KV_STRATA): StrataFlux attention past the split, row by row (q [D, n_head, n_tokens])
+    ggml_tensor * build_attn_strata(
+            llm_graph_input_attn_kv * inp,
+            ggml_tensor * q,
+            ggml_tensor * kq_mask,
+         ggml_backend_t be_card,
+                  float kq_scale,
+                    int il) const;
 
     llm_graph_input_attn_no_cache * build_attn_inp_no_cache() const;
 

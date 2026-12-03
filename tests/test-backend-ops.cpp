@@ -12242,6 +12242,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_cpy(type_q, type_q, {256, 4, 4, 4}));
         test_cases.emplace_back(new test_get_rows(type_q, 256, 5, 4, 1, 1, false));
         test_cases.emplace_back(new test_get_rows(type_q, 256, 5, 4, 7, 1, true));
+        // Lamplight 0255/0256: one word's scores against a StrataFlux copy (0252), its query heads sharing KV heads
+        test_cases.emplace_back(new test_mul_mat(type_q, GGML_TYPE_F32, 300, 1, 128, {8, 1}, {4, 1}));
+        test_cases.emplace_back(new test_mul_mat(type_q, GGML_TYPE_F32, 300, 4, 128, {1, 1}, {1, 1}));
     }
     // Lamplight 0135: a quantized cache read as f16 (0039, Progressive Memory's batch overlay)
     for (ggml_type type_q : {GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q5_1, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_NL, GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV}) {

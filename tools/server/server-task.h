@@ -757,6 +757,13 @@ struct server_prompt_cache_state {
     server_prompt prompt;
     server_prompt_data data;
 
+    // Lamplight 0253 (LLAMA_CACHE_DISK): set while the entry's state and checkpoints are in this file, not in RAM
+    // (data and prompt.checkpoints are empty then; the tokens stay in RAM, so the entry is still found)
+    std::string disk_path;
+    size_t      disk_size = 0;
+
+    bool on_disk() const { return !disk_path.empty(); }
+
     size_t size() const {
         size_t res = data.size();
 
@@ -772,7 +779,9 @@ struct server_prompt_cache {
     server_prompt_cache(int32_t limit_size_mib, size_t limit_tokens) {
         this->limit_size   = 1024ull*1024ull*(limit_size_mib < 0 ? 0 : limit_size_mib);
         this->limit_tokens = limit_tokens;
+        disk_init(); // Lamplight 0253
     }
+    ~server_prompt_cache();
 
     std::list<server_prompt_cache_state> states;
 
@@ -793,6 +802,20 @@ struct server_prompt_cache {
     bool has_better(const server_prompt & prompt, const server_tokens & tokens_new);
 
     void update();
+
+    // Lamplight 0253 (LLAMA_CACHE_DISK=DIR[:GiB]): an entry the cache would drop to make room in RAM goes to a file in
+    // DIR instead, and comes back from it when a prompt picks it. Off unless set.
+    std::string disk_dir;        // empty = off
+    size_t      disk_limit = 0;  // bytes the files may take (16 GiB unless given), the oldest file goes first
+    uint64_t    disk_seq   = 0;
+
+    void   disk_init();
+    size_t disk_bytes() const;
+    bool   spill(server_prompt_cache_state & st);   // false: not written (the caller drops the entry)
+    bool   unspill(server_prompt_cache_state & st); // false: the file is gone or broken (the caller drops the entry)
+    std::list<server_prompt_cache_state>::iterator drop(std::list<server_prompt_cache_state>::iterator it); // its file too
+    bool   evict_oldest(); // the oldest entry in RAM goes to disk, or away; false when no entry holds RAM
+    void   clear();        // every entry and file
 };
 
 // used exclusively by router mode
