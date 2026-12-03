@@ -1675,9 +1675,46 @@ static vk_xe_fa_tuning_params get_xe_fa_tuning_params(const vk_device_struct * d
     return params;
 }
 
+// Lamplight 0242 (port of FLYX's 1..16-row round kernels, enwove/flyx, Apache-2.0): GGML_VK_ROUND_ROWS=N (1..16)
+// sets how many rows (tokens) still take the matrix-vector kernels, so a speculative round of up to 16 rows reads the
+// weights once. Unset keeps upstream's 8 (4 with coopmat2).
+static uint32_t ggml_vk_round_rows() {
+    static const uint32_t rows = []() {
+        const char * e = getenv("GGML_VK_ROUND_ROWS");
+        uint32_t n = e != nullptr ? (uint32_t)std::clamp(atoi(e), 0, (int)mul_mat_vec_max_cols) : 0u;
+        return n;
+    }();
+    return rows;
+}
+
 // CM2 uses narrow tiles for 5 <= N <= 32; CM1 uses them for 9 <= N <= 32.
 static uint32_t ggml_vk_mul_mat_vec_max_cols(const vk_device & device) {
-    return device->coopmat2 && !device->disable_narrow_mul_mat ? 4u : mul_mat_vec_max_cols;
+    if (ggml_vk_round_rows() != 0) {
+        return ggml_vk_round_rows();
+    }
+    return device->coopmat2 && !device->disable_narrow_mul_mat ? 4u : mul_mat_vec_default_cols;
+}
+
+// Lamplight 0242: whether the matrix-vector kernels' shared memory (cols x rows a workgroup x its threads, 4 bytes
+// each, at the largest workgroup) fits the device for this many columns; wider rounds that do not fit take the tiled path.
+static bool ggml_vk_mul_mat_vec_cols_fit(const vk_device & device, ggml_type type, uint32_t cols) {
+    if (cols <= mul_mat_vec_default_cols) {
+        return true;
+    }
+    if (cols > mul_mat_vec_max_cols || type >= GGML_TYPE_COUNT) {
+        return false;
+    }
+    uint32_t rm = 1;
+    for (uint32_t w = 0; w < DMMV_WG_SIZE_COUNT; ++w) {
+        for (const vk_pipeline & p : { device->pipeline_dequant_mul_mat_vec_f32_f32[w][type][cols - 1],
+                                       device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][type][cols - 1] }) {
+            if (p) {
+                rm = std::max(rm, p->wg_denoms[0]);
+            }
+        }
+    }
+    const uint64_t shmem = (uint64_t)cols * rm * device->subgroup_size * 4u * sizeof(float);
+    return shmem <= device->properties.limits.maxComputeSharedMemorySize;
 }
 
 static uint32_t ggml_vk_gated_delta_net_shmem_size(uint32_t v, bool coopmat2, bool replay = false) {
@@ -8622,7 +8659,7 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
     } else if (ctx->num_additional_fused_ops == 0 &&
                (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16) &&
                (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16 || src1->type == GGML_TYPE_BF16 || ggml_is_quantized(src1->type)) &&
-               dst->ne[0] == 1 && dst->ne[1] > mul_mat_vec_max_cols &&
+               dst->ne[0] == 1 && dst->ne[1] > mul_mat_vec_default_cols &&
                src0->ne[2] == 1 && src0->ne[3] == 1 &&
                src1->ne[2] == 1 && src1->ne[3] == 1 &&
                ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst) &&
@@ -8630,7 +8667,8 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
         ggml_vk_mul_mat_vec_q_f16(ctx, subctx, cgraph, node_idx, true);
     // mul_mat_vec supports batching ne12*ne13 when ne11==1, or treating ne11 as the batch size (up to four)
     // when ne12 and ne13 are one.
-    } else if ((dst->ne[1] == 1 || (dst->ne[1] <= ggml_vk_mul_mat_vec_max_cols(ctx->device) && src1->ne[2] * src1->ne[3] == 1)) &&
+    } else if ((dst->ne[1] == 1 || (dst->ne[1] <= ggml_vk_mul_mat_vec_max_cols(ctx->device) && src1->ne[2] * src1->ne[3] == 1 &&
+                                    ggml_vk_mul_mat_vec_cols_fit(ctx->device, src0->type, (uint32_t)dst->ne[1]))) &&
                (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16 || ggml_is_quantized(src0->type))) {
         ggml_vk_mul_mat_vec_q_f16(ctx, subctx, cgraph, node_idx);
     } else {
@@ -9231,7 +9269,9 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
 static bool ggml_vk_use_mul_mat_vec_id(const ggml_tensor * dst) {
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * ids = dst->src[2];
-    return ids->ne[1] <= 8 && (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || ggml_is_quantized(src0->type));
+    // Lamplight 0242: rounds of up to GGML_VK_ROUND_ROWS tokens stay on the vector kernel
+    const int64_t max_tokens = std::max<int64_t>(8, ggml_vk_round_rows());
+    return ids->ne[1] <= max_tokens && (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || ggml_is_quantized(src0->type));
 }
 
 bool ggml_vk_use_mul_mat_vec_id(const struct ggml_cgraph * cgraph, int node_idx) {

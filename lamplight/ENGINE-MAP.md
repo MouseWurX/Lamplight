@@ -1372,3 +1372,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `conversion/qwen4exp.py`, `src/models/qwen4exp.cpp`.
 - **Re-check on rebase:** drop the engine repair once upstream's converter is fixed and old files are gone; keep the converter fix until upstream has it.
 - **Tests:** `lamplight/tests/qwen4-prep.py`.
+
+### 0242-vk-round-rows: rounds of up to 16 rows on Vulkan's matrix-vector kernels (`GGML_VK_ROUND_ROWS=N`)
+- **Why:** FLYX (enwove/flyx, Apache-2.0) verifies 1..16-row speculative rounds with kernels that read each weight once for all rows; Vulkan stopped at 8 rows (4 on coopmat2), so wider rounds read the weights tile by tile.
+- **How:** `mul_mat_vec_max_cols` is 16 (pipeline arrays and creation loop; pipelines compile lazily), `mul_mat_vec_default_cols` = 8 keeps upstream's limit. `ggml_vk_round_rows()` reads `GGML_VK_ROUND_ROWS`; `ggml_vk_mul_mat_vec_max_cols()` returns it when set. `ggml_vk_mul_mat_vec_cols_fit()` (cols x rows a workgroup x subgroup x 4 threads x 4 bytes <= maxComputeSharedMemorySize) guards widths over 8. `ggml_vk_use_mul_mat_vec_id` takes up to max(8, round rows) tokens. The `dst->ne[0] == 1` swap path keeps upstream's 8.
+- **Key:** `GGML_VK_ROUND_ROWS=N` (1..16); unset = upstream.
+- **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-types.h}`.
+- **Re-check on rebase:** new matrix-vector shaders whose shared memory grows with NUM_COLS; upstream changing `mul_mat_vec_max_cols`.
+- **Tests:** see 0243 (`test-round-rows`, `test-backend-ops` 9..16 rows).
