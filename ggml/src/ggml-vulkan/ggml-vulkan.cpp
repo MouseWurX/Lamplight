@@ -9837,6 +9837,12 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
         split_kv = ROUNDUP_POW2(std::max(1u, KV / split_k), alignment);
         split_k = CEIL_DIV(KV, split_kv);
     }
+    // Lamplight 0243: exact rounds split K/V at fixed positions (256 a split), so a round whose cache view is one
+    // padding step longer than a single token's (n_kv grows by 256) only adds fully masked splits, which add zeros
+    if (exact_round && !use_sparse) {
+        split_kv = ROUNDUP_POW2(256u, alignment);
+        split_k = CEIL_DIV(KV, split_kv);
+    }
 
     if (xe_fa_opt) {
         // Bypass mask_opt and split_k buffer grow when they are not in use

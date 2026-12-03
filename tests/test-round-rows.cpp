@@ -153,8 +153,10 @@ static int test_mul_mat_id(runner & R, ggml_type type, int64_t m, int64_t k, std
 }
 
 // FLASH_ATTN_EXT: n query tokens at positions p0.. over a cache of KV positions, causal mask
-static int test_flash_attn(runner & R, int64_t D, int64_t H, int64_t Hkv, int64_t KV, ggml_type kv_type, std::mt19937 & rng) {
-    const int64_t p0 = KV - 16 - 37; // the round's first position; the rest of the cache is masked
+// short_kv: a token alone sees a cache view 256 positions shorter than the round's (llama.cpp pads n_kv to 256, so a
+// round that crosses a padding step sees one more step than its first token would alone)
+static int test_flash_attn(runner & R, int64_t D, int64_t H, int64_t Hkv, int64_t KV, ggml_type kv_type, std::mt19937 & rng, bool short_kv = false) {
+    const int64_t p0 = short_kv ? KV - 256 - 16 - 37 : KV - 16 - 37; // the round's first position; the rest is masked
     std::normal_distribution<float> nd(0.0f, 1.0f);
     std::vector<float> q(16 * H * D), kf(KV * Hkv * D), vf(KV * Hkv * D);
     for (auto & v : q) v = nd(rng);
@@ -171,21 +173,26 @@ static int test_flash_attn(runner & R, int64_t D, int64_t H, int64_t Hkv, int64_
             for (int h = 0; h < H; ++h)
                 memcpy(&qn[(h * n + t) * D], &q[((first + t) * H + h) * D], D * sizeof(float));
         const int64_t n_pad = n;
-        std::vector<ggml_fp16_t> mask(KV * n_pad, ggml_fp32_to_fp16(-INFINITY));
+        const int64_t kv = (short_kv && n == 1) ? KV - 256 : KV;
+        std::vector<ggml_fp16_t> mask(kv * n_pad, ggml_fp32_to_fp16(-INFINITY));
         for (int t = 0; t < n; ++t)
             for (int64_t j = 0; j <= p0 + first + t; ++j)
-                mask[t * KV + j] = ggml_fp32_to_fp16(0.0f);
+                mask[t * kv + j] = ggml_fp32_to_fp16(0.0f);
         ggml_tensor * Q = nullptr, * K = nullptr, * V = nullptr, * M = nullptr;
         return R.run([&](ggml_context * ctx) {
             Q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, D, n, H);
             K = ggml_new_tensor_3d(ctx, kv_type, D, KV, Hkv);
             V = ggml_new_tensor_3d(ctx, kv_type, D, KV, Hkv);
-            M = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, KV, n_pad);
+            M = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, kv, n_pad);
+            if (kv != KV) { // the first kv positions of each head, as llama.cpp's cache view
+                K = ggml_view_3d(ctx, K, D, kv, Hkv, K->nb[1], K->nb[2], 0);
+                V = ggml_view_3d(ctx, V, D, kv, Hkv, V->nb[1], V->nb[2], 0);
+            }
             return ggml_flash_attn_ext(ctx, Q, K, V, M, scale, 0.0f, 0.0f); // [D, H, n]
         }, [&]() {
             ggml_backend_tensor_set(Q, qn.data(), 0, qn.size() * sizeof(float));
-            ggml_backend_tensor_set(K, kq.data(), 0, kq.size());
-            ggml_backend_tensor_set(V, vq.data(), 0, vq.size());
+            ggml_backend_tensor_set(K->view_src ? K->view_src : K, kq.data(), 0, kq.size());
+            ggml_backend_tensor_set(V->view_src ? V->view_src : V, vq.data(), 0, vq.size());
             ggml_backend_tensor_set(M, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
         });
     };
@@ -196,8 +203,8 @@ static int test_flash_attn(runner & R, int64_t D, int64_t H, int64_t Hkv, int64_
     for (int n = 2; n <= 16; ++n) {
         bad_rounds += compare_rows("flash_attn", n, run_n(n, 0), alone, D * H) != 0;
     }
-    printf("  FLASH_ATTN  %-8s D=%lld H=%lld/%lld KV=%lld: %s (%d of 15 round sizes differ)\n", ggml_type_name(kv_type),
-           (long long) D, (long long) H, (long long) Hkv, (long long) KV, bad_rounds ? "DIFFERS" : "exact", bad_rounds);
+    printf("  FLASH_ATTN  %-8s D=%lld H=%lld/%lld KV=%lld%s: %s (%d of 15 round sizes differ)\n", ggml_type_name(kv_type),
+           (long long) D, (long long) H, (long long) Hkv, (long long) KV, short_kv ? " (alone: 256 shorter)" : "", bad_rounds ? "DIFFERS" : "exact", bad_rounds);
     return bad_rounds;
 }
 
@@ -247,6 +254,8 @@ int main(int argc, char ** argv) {
     bad += test_flash_attn(R, 128, 8, 2, 512, GGML_TYPE_F16, rng);  // grouped-query (Qwen-style)
     bad += test_flash_attn(R, 128, 4, 4, 512, GGML_TYPE_F16, rng);  // one head per K/V head
     bad += test_flash_attn(R, 128, 8, 2, 512, GGML_TYPE_Q8_0, rng); // quantized cache
+    bad += test_flash_attn(R, 128, 8, 2, 1280, GGML_TYPE_F16, rng, true); // a round one cache padding step longer
+    bad += test_flash_attn(R, 128, 4, 4, 1280, GGML_TYPE_F16, rng, true);
 
     ggml_backend_free(backend);
     ggml_quantize_free();
