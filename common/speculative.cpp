@@ -1916,6 +1916,16 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     std::vector<std::vector<fuse_row>> fuse_rows; // [n_seq]
     std::vector<int32_t>               fuse_keep; // [n_seq] rows kept (accept()), -1 before accept()
 
+    // the held rows still follow what the draft memory holds; the server may have cleared or cut the sequence since
+    // (a finished request's last check is held when the next prompt clears the slot), and then they are stale
+    bool fuse_valid(llama_seq_id s) const {
+        if (fuse_rows[s].empty()) {
+            return false;
+        }
+        const llama_pos pos_max = llama_memory_seq_pos_max(llama_get_memory(this->params.ctx_dft), s);
+        return pos_max == fuse_rows[s][0].pos - 1;
+    }
+
     void fuse_flush(llama_seq_id only = -1) {
         auto * ctx_dft = this->params.ctx_dft;
         batch.clear();
@@ -1923,7 +1933,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             if ((only >= 0 && s != only) || fuse_rows[s].empty()) {
                 continue;
             }
-            if (fuse_keep[s] > 0) { // no draft came: the kept rows go in on their own
+            if (fuse_keep[s] > 0 && fuse_valid(s)) { // no draft came: the kept rows go in on their own
                 for (int32_t k = 0; k < fuse_keep[s] && k < (int32_t) fuse_rows[s].size(); ++k) {
                     auto & r = fuse_rows[s][k];
                     const int32_t idx = batch.add(r.id, r.pos, s, false);
@@ -2311,6 +2321,10 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             }
 
             // Lamplight 0227: the held check's kept rows go in the same step, before the last token
+            if (fuse && fuse_keep[seq_id] > 0 && !fuse_valid(seq_id)) {
+                fuse_rows[seq_id].clear(); // stale: the draft memory moved on without them
+                fuse_keep[seq_id] = -1;
+            }
             if (fuse && fuse_keep[seq_id] > 0) {
                 for (auto & r : fuse_rows[seq_id]) {
                     const int32_t ih = batch.add(r.id, r.pos, seq_id, false);
