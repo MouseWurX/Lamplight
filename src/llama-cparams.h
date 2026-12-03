@@ -16,6 +16,7 @@ struct llama_cparams {
     uint32_t n_rs_seq;        // number of recurrent-state snapshots per seq for rollback
     bool     rs_replay;       // roll back by replaying kept tokens instead of keeping n_rs_seq snapshots
     bool     tree_gdn = false; // Lamplight 0260: tree rounds on delta-net layers (LLAMA_TREE_GDN=1)
+    uint32_t draft_window = 0; // Lamplight 0266: a drafter's memory as a ring of this many positions (LLAMA_DRAFT_WINDOW)
     uint32_t n_outputs_max;   // max outputs supported by the context
     uint32_t n_outputs_max_per_seq;
     int32_t  n_threads;       // number of threads to use for generation

@@ -97,7 +97,7 @@ def rope(t, pos):  # NeoX halves
         o[r, :, :half], o[r, :, half:] = x0 * c - x1 * s, x0 * s + x1 * c
     return o
 
-def reference(feat, anchor, rows):
+def reference(feat, anchor, rows, window=0):
     n_ctx = feat.shape[0]
     g = rms(feat @ Wd['fc.weight'].T, Wd['enc.output_norm.weight'])
     Kc, Vc = [], []
@@ -119,11 +119,12 @@ def reference(feat, anchor, rows):
         att = np.zeros((rows, H, HD))
         for r in range(rows):
             n_keys = n_ctx + r + 1                      # causal: the context and the block up to the row
+            first = max(0, n_keys - window) if window else 0   # 0266: positions less than the window before it
             for hh in range(H):
                 kvh = hh // (H // KV)
-                s = Kall[:n_keys, kvh] @ q[r, hh] / np.sqrt(HD)
+                s = Kall[first:n_keys, kvh] @ q[r, hh] / np.sqrt(HD)
                 s = np.exp(s - s.max()); s /= s.sum()
-                att[r, hh] = s @ Vall[:n_keys, kvh]
+                att[r, hh] = s @ Vall[first:n_keys, kvh]
         x = x + att.reshape(rows, -1) @ Wd[b + 'attn_output.weight'].T
         t = rms(x, Wd[b + 'ffn_norm.weight'])
         gt = t @ Wd[b + 'ffn_gate.weight'].T
@@ -152,9 +153,13 @@ def reference(feat, anchor, rows):
     return logits, cands, score, walk
 
 ROWS = 6
-for anchor in (5, 77):
-    out = os.path.join(WORK, f'step-{anchor}.bin')
-    r = subprocess.run([exe, target, draft, out, str(anchor), str(ROWS)], capture_output=True, text=True)
+# the last case: Lamplight 0266's drafter ring (LLAMA_DRAFT_WINDOW=3): each row reads only the 3 positions up to it
+for anchor, window in ((5, 0), (77, 0), (77, 3)):
+    out = os.path.join(WORK, f'step-{anchor}-{window}.bin')
+    env = {**os.environ, 'LLAMA_DRAFT_WINDOW': str(window)} if window else None
+    r = subprocess.run([exe, target, draft, out, str(anchor), str(ROWS)], capture_output=True, text=True, env=env)
+    if window:
+        anchor = f'{anchor}, window {window}'
     check(f'anchor {anchor}: the DSpine file loads and drafts a block', r.returncode == 0, r.stderr[-800:])
     if r.returncode != 0:
         continue
@@ -163,12 +168,12 @@ for anchor in (5, 77):
     a = np.frombuffer(raw_b[16:], np.float32)
     feat = f64(a[:n_ctx * n_enc]).reshape(n_ctx, n_enc)
     lat = f64(a[n_ctx * n_enc:]).reshape(rows, n_embd)
-    logits, cands, score, walk = reference(feat, anchor, rows)
+    logits, cands, score, walk = reference(feat, int(str(anchor).split(',')[0]), rows, window)
     ok_c = ok_s = 0; worst = 0.0
     for rr_ in range(1, rows):
         got_c = lat[rr_, :K].astype(int)
         ok_c += set(got_c.tolist()) == set(cands[rr_].tolist())
-        preds = [anchor] * K if rr_ == 1 else lat[rr_ - 1, :K].astype(int)
+        preds = [int(str(anchor).split(',')[0])] * K if rr_ == 1 else lat[rr_ - 1, :K].astype(int)
         S = lat[rr_, K:K + K * K].reshape(K, K)            # [predecessor p, candidate c]
         want = np.array([score(rr_, int(p), got_c) for p in preds])
         err = np.abs(S - want).max() / max(1.0, np.abs(want).max())   # float32 against float64, relative
@@ -232,6 +237,9 @@ kept_n = [int(m) for m in re.findall(r'tree round: \d+ guesses, \d+ after the an
 print(f'  DSpine: chains kept {sum(a for _, a, _ in chain or [])}, tree rounds {n_tree}; planted kept per round {sorted(set(kept_n))}')
 check('server: planted DSpine trees keep 2 or more guesses in a round', max(kept_n, default=0) >= 2, log_d[-600:])
 check('server: planted DSpine trees, the same greedy words', words(deep) == words(ref))
+ring, log_r = run('ring', SPEC + ['-lv', '4'], {'LLAMA_DRAFT_WINDOW': '8'})
+check('server: LLAMA_DRAFT_WINDOW=8 makes the drafter\'s memory a ring', 'drafter memory: a ring' in log_r, log_r[-600:])
+check('server: DSpine with a ring of 8, the same greedy words', words(ring) == words(ref), log_r[-600:])
 
 # ---- 3. the converter -----------------------------------------------------------------------------------------------
 try:

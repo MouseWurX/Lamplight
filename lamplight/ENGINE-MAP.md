@@ -1420,3 +1420,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `src/llama-arch.{h,cpp}`, `src/llama-hparams.h`, `src/llama-model.h`, `src/models/dflash.cpp`, `src/llama-context.cpp` (graph node estimate), `conversion/{__init__,qwen}.py`, `gguf-py/gguf/{constants,gguf_writer}.py`.
 - **Re-check on rebase:** the DFlash `graph<false>` layer loop and its selector call; `build_dflash2_selector`'s lattice layout (the walk in `common/speculative.cpp` reads both).
 - **Tests:** `lamplight/tests/dspine.py` (Dec 3, cloud CPU: all passed).
+
+### 0266-drafter-rings: a drafter's memory as a sliding ring (off unless LLAMA_DRAFT_WINDOW)
+- **Why:** FLYX (enwove/flyx, Apache-2.0) keeps its MTP layer's exact window as a ring (`mtp_window`, `mtp_ring`). A drafter's cache at the full context is memory the card could use for the target's.
+- **How:** `llama_cparams::draft_window`, set in the `llama_context` constructor from `LLAMA_DRAFT_WINDOW` for an MTP context (`LLAMA_CONTEXT_TYPE_MTP`) or a DFLASH/EAGLE3 model. `llama_model::create_memory`, plain-cache branch (no SWA of the model's own): the cache gets `n_swa = window`, `LLAMA_SWA_TYPE_STANDARD`, and `GGML_PAD(min(n_ctx_seq, window*(unified ? n_seq_max : 1) + n_ubatch), 256)` cells, as `llama_kv_cache_iswa` sizes its SWA cache; the cache's own window masks and frees cells. Logs "drafter memory: a ring of N cells".
+- **Upstream files:** `src/llama-cparams.h`, `src/llama-context.cpp`, `src/llama-model.cpp`.
+- **Re-check on rebase:** `create_memory`'s default branch (the plain `llama_kv_cache` call) and which branch MTP contexts of hybrid brains take.
+- **Tests:** `lamplight/tests/dspine.py` (window part), `lamplight/tests/draft-window.py` (Dec 3, cloud CPU: all passed).

@@ -227,6 +227,14 @@ llama_context::llama_context(
     }
     cparams.tree_gdn = llama_tree_gdn_on(model.arch, cparams.rs_replay); // Lamplight 0260
 
+    // Lamplight 0266 drafter-rings: a drafter (an MTP context, a DFlash/DSpine/DSpark or EAGLE draft) reads only the
+    // last LLAMA_DRAFT_WINDOW positions, its memory a ring of that many (as FLYX's mtp_window and mtp_ring)
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP || model.arch == LLM_ARCH_DFLASH || model.arch == LLM_ARCH_EAGLE3) {
+        if (const char * w = getenv("LLAMA_DRAFT_WINDOW"); w != nullptr && atoi(w) > 0) {
+            cparams.draft_window = (uint32_t) atoi(w);
+        }
+    }
+
     cparams.n_threads               = params.n_threads;
     cparams.n_threads_batch         = params.n_threads_batch;
     cparams.yarn_ext_factor         = params.yarn_ext_factor  >= 0.0f ? params.yarn_ext_factor  : hparams.yarn_ext_factor;
