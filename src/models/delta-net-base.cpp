@@ -257,14 +257,17 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
         ggml_tensor * s_c = ggml_view_2d(ctx0, res_a, hparams.n_embd_s(), n_seqs,
                 ggml_row_size(res_a->type, hparams.n_embd_s()),
                 ggml_row_size(res_a->type, S_v*H_v*n_seqs));
-        ggml_build_forward_expand(gf, ggml_cpy(ctx0, s_c, state_dst));
+        // the paths start from the stored state, not from res_a's own state output: a backend may fuse the op with
+        // this copy and write the state straight into the cache, leaving res_a's output unwritten (CUDA does)
+        ggml_tensor * s_st = ggml_cpy(ctx0, s_c, state_dst);
+        ggml_build_forward_expand(gf, s_st);
 
         const auto expand = [&](ggml_tensor * x) {
             x = ggml_cont(ctx0, x);
             ggml_tensor * f = ggml_reshape_2d(ctx0, x, x->ne[0]*x->ne[1], x->ne[2]*x->ne[3]);
             return ggml_reshape_4d(ctx0, ggml_get_rows(ctx0, f, inp->tree_rows), x->ne[0], x->ne[1], D, P);
         };
-        ggml_tensor * s_p = ggml_get_rows(ctx0, ggml_cont(ctx0, s_c), inp->tree_seq);
+        ggml_tensor * s_p = ggml_get_rows(ctx0, ggml_cont(ctx0, s_st), inp->tree_seq);
         s_p = ggml_reshape_4d(ctx0, s_p, S_v, S_v, H_v, P);
 
         ggml_tensor * res_b = ggml_gated_delta_net_ext(ctx0, expand(q), expand(k), expand(v), expand(g), expand(b), s_p,
