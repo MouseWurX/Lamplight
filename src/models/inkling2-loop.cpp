@@ -164,7 +164,8 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
     }
 
     // Lamplight 0111: the controllers fuse unless an adapter could touch their weights
-    const bool fuse     = (m.fuse_loop & 7) && !(loras && !loras->empty());
+    // (not with 0208's upstream shapes, which build the 0090 graph)
+    const bool fuse     = !cuda_shapes && (m.fuse_loop & 7) && !(loras && !loras->empty());
     const bool fuse_msg = fuse && (m.fuse_loop & 1);
 
     // the bank's messages for every core layer: the bank is the same for the whole pass, only the queries differ, so
