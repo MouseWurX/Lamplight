@@ -1239,3 +1239,34 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-cuda/` (ggml-cuda.cu, mmq-few.cu(h), mmq.cu(h), quantize.cu(h)), `tests/test-backend-ops.cpp`, `docs/build.md`.
 - **Re-check on rebase:** drop it once the base has #32610 (and #28898, #32533); keep the env key or flip the default only after a test shows a gain.
 - **Tests:** compiles for sm_120a (CUDA 13.5, cloud, no card): mmq-few.cu, quantize.cu, mmq.cu, ggml-cuda.cu and test-backend-ops.cpp. On a card: `GGML_CUDA_MMQ_FEW_NVFP4=1 test-backend-ops -o MUL_MAT -b CUDA0` (the NVFP4 cases at 6-24 columns), then llama-bench `-p 0 -n 32` with `-np`/draft sizes of 8, 13 and 24, key on vs off. Unproven in our lab, as we have yet to test.
+### 0219-reasoning-none: reasoning_effort "none" reaches templates that have it (`LLAMA_REASONING_NONE=1`)
+- **Why:** upstream ggml-org/llama.cpp #32763 (Aldehir Rojas). Stock turned `reasoning_effort: "none"` into thinking off and dropped the effort, so GPT-OSS's template fell back to `Reasoning: medium`.
+- **Environment key (off unless set):** `LLAMA_REASONING_NONE=1`, read when a template's caps are worked out.
+- **How:** `caps_get` (common/jinja/caps.cpp) also tries "none" (first in the list); `oaicompat_chat_params_parse` (server-common.cpp) passes "none" to the template when the template's `reasoning_effort_levels` lists it, else erases it as before. Hand merge: b12359 has no `reasoning_effort_rejected` list, so upstream's "none is never rejected" part is not needed.
+- **Words:** off, nothing changes. On, only templates that render "none" differently, and only for requests that ask for it.
+- **Upstream files:** `common/jinja/caps.cpp`, `tools/server/server-common.cpp`, `tests/CMakeLists.txt` (+ `tests/test-reasoning-none.cpp`).
+- **Re-check on rebase:** drop this patch when the base has #32763 (and the rejected-levels list).
+- **Tests:** `tests/test-reasoning-none.cpp` 7 of 7 (Dec 2, cloud); llama-server with GPT-OSS's template: `/apply-template` gives `Reasoning: medium` off, `Reasoning: none` on; upstream test-chat passes.
+
+### 0220-jinja-scope-chain: template scopes look up through their parents (on, lossless)
+- **Why:** upstream ggml-org/llama.cpp #32396 (Xuan-Son Nguyen). Every loop pass, macro call and call block copied all variables into a new object.
+- **How:** `jinja::context` (common/jinja/runtime.h) gets a `parent` pointer; a child scope starts empty and `find_val` walks the chain. `call_statement` gives `caller()` a `snapshot()` (all visible variables flattened), since it can be saved and called after its scope ends.
+- **Words:** same rendered prompts.
+- **Upstream files:** `common/jinja/runtime.{h,cpp}`, `tests/test-jinja.cpp`.
+- **Re-check on rebase:** drop when the base has #32396. Any new code that keeps a `context` copy past its parent must use `snapshot()`.
+- **Tests:** upstream test-jinja (0 failures, with the saved-caller case) and test-chat pass (Dec 2, cloud).
+
+### 0221-bpe-faster: faster BPE tokenizing (on, lossless)
+- **Why:** upstream ggml-org/llama.cpp #30962 and #32859. Each merge lookup built two temporary strings and each queued pair kept its text.
+- **How:** `llama_vocab::impl::load_bpe_ranks` (one loader for both BPE vocab kinds) stores merge halves in a `std::deque<std::string>` and keys `bpe_ranks` by `string_view` pairs; `find_bpe_rank` takes `string_view`; `llm_bigram_bpe` drops `text`, and a stale pair is one whose two symbols no longer add up to its size.
+- **Words:** same tokens.
+- **Upstream files:** `src/llama-vocab.{h,cpp}`.
+- **Re-check on rebase:** drop when the base has #32859.
+- **Tests:** test-tokenizer-0 passes on every `models/ggml-vocab-*.gguf` with test files (15, Dec 2, cloud); byte-identical tokens to the tree before it on a 1 MB mixed text with 4 BPE vocabs; llama-tokenize run 3-24% faster (see PATCHES.md).
+
+### 0222-httplib-0.69: cpp-httplib 0.66.0 -> 0.69.0
+- **Why:** security and correctness fixes in the web library under llama-server (0.67.0: Windows mount-point link escape, client keep-alive desync, stale Content-Length smuggling, stream connection takeover). Upstream #32563, #33259, #33310.
+- **How:** `vendor/cpp-httplib/httplib.{h,cpp}` replaced by upstream's vendored 0.69.0 files; `scripts/sync_vendor.py` pins v0.69.0.
+- **Words:** no change.
+- **Re-check on rebase:** take the base's copy if it is newer.
+- **Tests:** llama-server with a tiny made-up brain (Dec 2, cloud, Linux): health, chat plain and streamed, apply-template, props, `lamplight/tests/responses-tools.py` 6 of 6, a `..` path gives 404. Windows and Mac builds: the workflow.
