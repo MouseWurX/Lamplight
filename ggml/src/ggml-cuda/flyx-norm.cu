@@ -17,7 +17,8 @@ static __device__ __forceinline__ uint32_t flyx_pack_q8_four(int p0, int p1, int
 }
 
 template <int block_size, int vpt>
-static __global__ void k_flyx_add_rms_norm_q8(const float * __restrict__ a, const float * __restrict__ b,
+// a or b may alias add_dst (in-place residual add): no __restrict__ on them
+static __global__ void k_flyx_add_rms_norm_q8(const float * a, const float * b,
                                               float * add_dst, const float * __restrict__ w, float * mul_dst,
                                               const int ncols, const float eps, int8_t * q, float * d, float * sums) {
     ggml_cuda_pdl_lc();

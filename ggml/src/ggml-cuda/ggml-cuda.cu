@@ -5774,6 +5774,12 @@ static bool ggml_cuda_flyx_norm_q8_on() {
     return on && ggml_cuda_flyx_stage_once_on();
 }
 
+static bool ggml_cuda_flyx_overlap(const ggml_tensor * x, const ggml_tensor * y) {
+    const uintptr_t x0 = (uintptr_t) x->data, x1 = x0 + ggml_nbytes(x);
+    const uintptr_t y0 = (uintptr_t) y->data, y1 = y0 + ggml_nbytes(y);
+    return x0 < y1 && y0 < x1;
+}
+
 static int ggml_cuda_try_fuse_flyx_norm_q8(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
     if (cuda_ctx->curr_stream_no != 0 || !cuda_ctx->stream_context().concurrent_events.empty() ||
             !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_ADD, GGML_OP_RMS_NORM, GGML_OP_MUL }, { i, i + 2 })) {
