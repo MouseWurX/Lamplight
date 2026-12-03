@@ -240,6 +240,24 @@ check('server: planted DSpine trees, the same greedy words', words(deep) == word
 ring, log_r = run('ring', SPEC + ['-lv', '4'], {'LLAMA_DRAFT_WINDOW': '8'})
 check('server: LLAMA_DRAFT_WINDOW=8 makes the drafter\'s memory a ring', 'drafter memory: a ring' in log_r, log_r[-600:])
 check('server: DSpine with a ring of 8, the same greedy words', words(ring) == words(ref), log_r[-600:])
+# Lamplight 0267: LLAMA_DRAFT_WEIGHTS=q8_0 quantizes the draft once into a cached copy and loads that
+cache = os.path.join(WORK, 'draft-cache'); os.makedirs(cache, exist_ok=True)
+for f_ in os.listdir(cache): os.remove(os.path.join(cache, f_))
+QENV = {'LLAMA_DRAFT_WEIGHTS': 'q8_0', 'LLAMA_DRAFT_WEIGHTS_DIR': cache}
+q1, log_q1 = run('q8-first', SPEC + ['-lv', '4'], QENV)
+qfile = os.path.join(cache, 'dspine.lamplight-q8_0.gguf')
+check('server: LLAMA_DRAFT_WEIGHTS=q8_0 quantizes the draft once', 'quantizing' in log_q1 and os.path.exists(qfile), log_q1[-600:])
+if os.path.exists(qfile):
+    qt = {t.name: t.tensor_type.name for t in GGUFReader(qfile).tensors}
+    check('the copy: matrices Q8_0, the code bridge 16-bit, norms f32', qt.get('blk.0.attn_q.weight') == 'Q8_0' and
+          qt.get('fc.weight') == 'Q8_0' and qt.get('dspine_codebook.weight') == 'F16' and
+          qt.get('blk.1.dspine_write.weight') == 'F16' and qt.get('output_norm.weight') == 'F32', str(qt))
+check('server: the q8_0 draft, the same greedy words', words(q1) == words(ref))
+q2, log_q2 = run('q8-again', SPEC + ['-lv', '4'], QENV)
+check('server: the second load uses the cached copy', 'using ' + qfile in log_q2 and 'quantizing' not in log_q2, log_q2[-600:])
+check('server: the cached q8_0 draft, the same greedy words', words(q2) == words(ref))
+bad, log_b = run('q-bad', SPEC + ['-lv', '4'], {'LLAMA_DRAFT_WEIGHTS': 'q9'})
+check('server: an unknown type loads the draft as it is', words(bad) == words(ref) and 'is not one of' in log_b, log_b[-400:])
 
 # ---- 3. the converter -----------------------------------------------------------------------------------------------
 try:

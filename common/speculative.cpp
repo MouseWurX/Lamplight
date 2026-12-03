@@ -11,6 +11,7 @@
 #include "ngram-map.h"
 #include "ngram-mod.h"
 #include "sampling.h"
+#include "gguf.h"
 
 #include <algorithm>
 #include <cassert>
@@ -21,6 +22,8 @@
 #include <map>
 #include <random>
 #include <cinttypes>
+#include <filesystem>
+#include <system_error>
 
 #define SPC_DBG(fmt, ...) LOG_DBG("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
 #define SPC_TRC(fmt, ...) LOG_TRC("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
@@ -3396,6 +3399,91 @@ struct common_speculative_init_result::impl {
     llama_context_ptr context;
 };
 
+// Lamplight 0267 drafter-requant: LLAMA_DRAFT_WEIGHTS=q8_0|q6_k|q5_k|q4_k|q4_0 quantizes a draft file's float matrices
+// once into a cached copy (beside the draft, or in LLAMA_DRAFT_WEIGHTS_DIR) and loads that; drafts read half the bytes
+// or less. As FLYX's draft_weights (enwove/flyx, Apache-2.0, docs/server.md: Q8_0 beside GGUF targets; the code ours,
+// on llama_model_quantize). Already quantized tensors stay as they are; the small code-bridge, selector, Markov and
+// candidate-head tensors stay 16-bit, as FLYX keeps DSpine's bridge. Any failure loads the draft file as it is.
+static std::string common_draft_requant(const std::string & path) {
+    const char * want = getenv("LLAMA_DRAFT_WEIGHTS");
+    if (want == nullptr || *want == '\0' || path.empty()) {
+        return path;
+    }
+    struct { const char * name; llama_ftype ftype; } types[] = {
+        { "q8_0", LLAMA_FTYPE_MOSTLY_Q8_0 }, { "q6_k", LLAMA_FTYPE_MOSTLY_Q6_K }, { "q5_k", LLAMA_FTYPE_MOSTLY_Q5_K_M },
+        { "q4_k", LLAMA_FTYPE_MOSTLY_Q4_K_M }, { "q4_0", LLAMA_FTYPE_MOSTLY_Q4_0 },
+    };
+    std::string want_lc(want);
+    std::transform(want_lc.begin(), want_lc.end(), want_lc.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+    const auto * type = std::find_if(std::begin(types), std::end(types), [&](const auto & t) { return want_lc == t.name; });
+    if (type == std::end(types)) {
+        LOG_WRN("%s: LLAMA_DRAFT_WEIGHTS=%s is not one of q8_0, q6_k, q5_k, q4_k, q4_0; the draft loads as it is\n", __func__, want);
+        return path;
+    }
+
+    // which tensors are already quantized (kept), and is there a float matrix to quantize at all
+    std::vector<std::string> kept_names;
+    std::vector<ggml_type>   kept_types;
+    bool any_float = false;
+    {
+        gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+        gguf_context * g = gguf_init_from_file(path.c_str(), gp);
+        if (g == nullptr) {
+            return path;
+        }
+        for (int64_t i = 0; i < gguf_get_n_tensors(g); ++i) {
+            const ggml_type t = gguf_get_tensor_type(g, i);
+            if (ggml_is_quantized(t)) {
+                kept_names.emplace_back("^" + std::string(gguf_get_tensor_name(g, i)) + "$");
+                kept_types.push_back(t);
+            } else if (t == GGML_TYPE_F32 || t == GGML_TYPE_F16 || t == GGML_TYPE_BF16) {
+                any_float = true;
+            }
+        }
+        gguf_free(g);
+    }
+    if (!any_float) {
+        return path;
+    }
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path src(path);
+    const char * dir = getenv("LLAMA_DRAFT_WEIGHTS_DIR");
+    const fs::path out = (dir && *dir ? fs::path(dir) : src.parent_path()) / (src.stem().string() + ".lamplight-" + type->name + ".gguf");
+    if (fs::exists(out, ec) && fs::file_size(out, ec) > 0 && fs::last_write_time(out, ec) >= fs::last_write_time(src, ec) && !ec) {
+        LOG_INF("%s: draft weights: using %s (LLAMA_DRAFT_WEIGHTS=%s)\n", __func__, out.string().c_str(), type->name);
+        return out.string();
+    }
+
+    std::vector<llama_model_tensor_override> overrides;
+    for (size_t i = 0; i < kept_names.size(); ++i) {
+        overrides.push_back({ kept_names[i].c_str(), kept_types[i] });
+    }
+    overrides.push_back({ "dspine_|selector_|markov_|cand_|lilicorr_|conv_base|conv_proj", GGML_TYPE_F16 });
+    overrides.push_back({ nullptr, GGML_TYPE_COUNT });
+
+    llama_model_quantize_params qp = llama_model_quantize_default_params();
+    qp.ftype                  = type->ftype;
+    qp.pure                   = true;
+    qp.quantize_output_tensor = true;
+    qp.tt_overrides           = overrides.data();
+    const fs::path tmp = out.string() + ".part";
+    LOG_INF("%s: draft weights: quantizing %s to %s once (LLAMA_DRAFT_WEIGHTS=%s)\n", __func__, path.c_str(), out.string().c_str(), type->name);
+    if (llama_model_quantize(path.c_str(), tmp.string().c_str(), &qp) != 0) {
+        fs::remove(tmp, ec);
+        LOG_WRN("%s: draft weights: quantizing failed; the draft loads as it is\n", __func__);
+        return path;
+    }
+    fs::rename(tmp, out, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        LOG_WRN("%s: draft weights: could not write %s; the draft loads as it is\n", __func__, out.string().c_str());
+        return path;
+    }
+    return out.string();
+}
+
 common_speculative_init_result::common_speculative_init_result(
     common_params & params,
       llama_model * model_tgt,
@@ -3426,7 +3514,11 @@ common_speculative_init_result::common_speculative_init_result(
         model_path = params.speculative.draft.mparams.path;
         LOG_INF("%s: loading draft model '%s'\n", __func__, model_path.c_str());
 
-        llama_model * model_dft = common_model_load(params.speculative.draft.mparams.get_paths(), mparams);
+        auto dft_paths = params.speculative.draft.mparams.get_paths();
+        if (dft_paths.size() == 1) {
+            dft_paths[0] = common_draft_requant(dft_paths[0]); // Lamplight 0267
+        }
+        llama_model * model_dft = common_model_load(dft_paths, mparams);
         if (model_dft == NULL) {
             LOG_ERR("%s: failed to load draft model, '%s'\n", __func__, model_path.c_str());
             return;

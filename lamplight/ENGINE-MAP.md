@@ -1427,3 +1427,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `src/llama-cparams.h`, `src/llama-context.cpp`, `src/llama-model.cpp`.
 - **Re-check on rebase:** `create_memory`'s default branch (the plain `llama_kv_cache` call) and which branch MTP contexts of hybrid brains take.
 - **Tests:** `lamplight/tests/dspine.py` (window part), `lamplight/tests/draft-window.py` (Dec 3, cloud CPU: all passed).
+
+### 0267-drafter-requant: draft weights quantized once into a cached copy (off unless LLAMA_DRAFT_WEIGHTS)
+- **Why:** FLYX (enwove/flyx, Apache-2.0) loads drafters at Q8_0 beside GGUF targets (`draft_weights=auto`); published DFlash2, DSpine and EAGLE-4 drafters are bf16, twice the bytes a draft reads.
+- **How:** `common_draft_requant` in `common/speculative.cpp`, called on a single-file draft before `common_model_load` in `common_speculative_init_result`: reads the GGUF header (`gguf_init_from_file`, no data), returns the path unchanged when the key is unset or unknown or nothing is float; else quantizes with `llama_model_quantize` (`pure`, the key's ftype, `tt_overrides`: every already-quantized tensor at its own type, `dspine_|selector_|markov_|cand_|lilicorr_|conv_base|conv_proj` at F16) to `<stem>.lamplight-<type>.gguf.part`, renames it, and loads it; a copy at least as new as the draft is reused.
+- **Upstream files:** `common/speculative.cpp`.
+- **Re-check on rebase:** `common_speculative_init_result`'s draft load; `llama_model_quantize_params` fields.
+- **Tests:** `lamplight/tests/dspine.py`, requant part (Dec 3, cloud CPU: all passed).
