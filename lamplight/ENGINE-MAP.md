@@ -1405,6 +1405,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** drop the engine repair once upstream's converter is fixed and old files are gone; keep the converter fix until upstream has it.
 - **Tests:** `lamplight/tests/qwen4-prep.py`.
 
+
+### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
+- **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
+- **How:** `conversion/qwen4exp.py` registers the four Qwen 4 class names on the qwen4exp text model and the two ConditionalGeneration ones on its vision model; `ple_layer_ids` may be absent. `conversion/__init__.py` lists them.
+- **Words:** checked against transformers' own classes on tiny random brains (max KLD 1e-6).
+- **Upstream files:** `conversion/qwen4exp.py`, `conversion/__init__.py`.
+- **Re-check on rebase:** when upstream llama.cpp adds its own Qwen 4 arch, compare tensor names and decide whether to read its files too.
+- **Tests:** `lamplight/tests/qwen4-hf-match.py` (needs a transformers with Qwen 4).
 ### 0260-tree-rounds: guess trees checked in one pass (no caller yet; delta-net brains behind LLAMA_TREE_GDN=1)
 - **Why:** FLYX (enwove/flyx, Apache-2.0) checks drafters' trees (EAGLE-2 style) in one pass, so a round can try several guesses at a depth. Its kernels are its own; this is the same rule inside llama.cpp.
 - **How:**
