@@ -1,4 +1,5 @@
 #include "server-context.h"
+#include "spec-width.h" // Lamplight 0224
 #include <atomic>
 #include <thread>
 #include "base64.hpp"
@@ -696,6 +697,9 @@ struct server_slot {
         }
         return false;
     }
+    // Lamplight 0224 (LLAMA_SPEC_WIDTH=auto): this slot's acceptance by position and the round being timed
+    spec_width_chooser spec_w;
+
     std::mt19937 spec_synth_rng;
 
     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
@@ -847,6 +851,7 @@ struct server_slot {
         spt_rate[0] = spt_rate[1] = -1.0;
         spt_n[0]    = spt_n[1]    = 0;
         spt_rounds        = 0;
+        spec_w.w_max      = 0; // Lamplight 0224: the next round starts the chooser over
 
         last_nl_pos    = 0;
         generated      = {};
@@ -1470,6 +1475,11 @@ public:
     size_t spec_gate_pauses = 0;
     bool   spec_gate_time   = false; // Lamplight 0142: LLAMA_SPEC_GATE_TIME=1
     size_t spec_time_pauses = 0;
+    // Lamplight 0224: LLAMA_SPEC_WIDTH=auto, the most guesses a round may take (0 = off), the cost of a round by
+    // width on this machine (shared by the slots), and the acceptance by position the replies so far had
+    int32_t              spec_width_max = 0;
+    spec_width_costs     spec_w_costs;
+    std::vector<double>  spec_w_prior;
 
     mtmd_context * mctx = nullptr;
     mtmd_helper_cap mtmd_cap = {};
@@ -1663,7 +1673,7 @@ private:
     static constexpr const char * CONTEXT_KEYS[] = {
         "LLAMA_KV_SPLIT", "LLAMA_MOE_CACHE_LEND", "LLAMA_MOE_CACHE_LEND_BEHIND", "LLAMA_MOE_CACHE_READ_LAYERS",
         "LLAMA_MOE_CACHE_CPU_READ", "LLAMA_MOE_CACHE_LEARN", "LLAMA_MOE_CACHE_LEARN_MARGIN",
-        "LLAMA_KQ_MASK_BUILD", "LLAMA_KQ_MASK_POS", "LLAMA_SPEC_GATE",
+        "LLAMA_KQ_MASK_BUILD", "LLAMA_KQ_MASK_POS", "LLAMA_SPEC_GATE", "LLAMA_SPEC_WIDTH", "LLAMA_SPEC_WIDTH_MAX",
     };
 
     static void context_key_put(const std::string & name, const std::optional<std::string> & value) {
@@ -1959,6 +1969,22 @@ private:
         }
         spec_gate_rate = 0.0f; // Lamplight 0017: a context change may have turned the key off
         spec_gate_time = false;
+        spec_width_max = 0; // Lamplight 0224
+        if (const char * sw = getenv("LLAMA_SPEC_WIDTH"); sw != nullptr && *sw != '\0') {
+            if (strcmp(sw, "auto") == 0) {
+                int w = params.speculative.draft.n_max;
+                if (const char * wm = getenv("LLAMA_SPEC_WIDTH_MAX"); wm != nullptr && atoi(wm) > 0) {
+                    w = std::min(atoi(wm), params.speculative.draft.n_max);
+                }
+                spec_width_max = std::max(1, std::min(w, 64));
+                spec_w_costs   = {};
+                spec_w_costs.resize(spec_width_max);
+                spec_w_prior.assign(spec_width_max, 0.7);
+                SRV_INF("guesses a round chosen by measured cost, up to %d (LLAMA_SPEC_WIDTH=auto; --spec-draft-n-max sets the most)\n", spec_width_max);
+            } else {
+                SRV_WRN("!!! LLAMA_SPEC_WIDTH=%s NOT USED: it must be auto\n", sw);
+            }
+        }
         if (const char * gt = getenv("LLAMA_SPEC_GATE_TIME"); gt != nullptr && strcmp(gt, "1") == 0) {
             spec_gate_time = true; // Lamplight 0142
             SRV_INF("%s", "drafts go on only while they write faster (LLAMA_SPEC_GATE_TIME=1)\n");
@@ -5385,7 +5411,14 @@ private:
                     SLT_INF(slot, "drafts paused for %d words: %.3f words/ms with drafts, %.3f without (time pause %zu)\n",
                             slot.spec_gate_skip, slot.spt_rate[1], slot.spt_rate[0], spec_time_pauses);
                 }
-                const int n_draft_max = slot.get_n_draft_max();
+                int n_draft_max = slot.get_n_draft_max();
+                // Lamplight 0224: this round's width, by expected words per ms (also times the last round)
+                if (spec_width_max > 0 && !slot.spec_is_replay && slot.spec_draft.empty()) {
+                    if (slot.spec_w.w_max != spec_width_max) {
+                        slot.spec_w.reset(spec_width_max, &spec_w_prior);
+                    }
+                    n_draft_max = std::min(n_draft_max, slot.spec_w.step(spec_w_costs, std::max(0, n_draft_max), ggml_time_us()));
+                }
                 if (spec_gate_time && !slot.spec_is_replay && slot.spec_draft.empty()) {
                     slot.spt_last_drafted = n_draft_max > 0;
                     // tests only: a drafter that costs this many ms a round, so the gate's choice can be checked
@@ -5456,6 +5489,9 @@ private:
             auto & ckpt  = slot.spec_ckpt;
 
             slot.stats.n_draft_tokens += draft.size();
+            if (spec_width_max > 0) {
+                slot.spec_w.drafted((int) draft.size()); // Lamplight 0224: the round's time counts for what it guessed
+            }
 
             // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
             const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
@@ -6993,6 +7029,15 @@ private:
                 }
 
                 GGML_ASSERT(accepted.size() >= 1);
+
+                // Lamplight 0224: what this round's guesses gave, for this slot and as the next replies' prior
+                if (spec_width_max > 0 && !slot.spec_is_replay && slot.spec_w.w_max == spec_width_max) {
+                    const int n_kept = (int) accepted.size() - 1;
+                    slot.spec_w.acc.add((int) n_draft, n_kept);
+                    for (int i = 0; i < (int) n_draft && i <= n_kept && i < (int) spec_w_prior.size(); ++i) {
+                        spec_w_prior[i] = 0.99*spec_w_prior[i] + 0.01*(i < n_kept ? 1.0 : 0.0);
+                    }
+                }
 
                 // Lamplight 0034: a new draft (not the replay of a kept part) counts toward the gate
                 if (spec_gate_rate > 0.0f && !slot.spec_is_replay) {
