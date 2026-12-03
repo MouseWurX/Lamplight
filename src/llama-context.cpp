@@ -871,10 +871,20 @@ llama_context::llama_context(
         }
 
         // Lamplight 0225: an MTP context with LLAMA_DRAFT_HEAD=sign drafts from the 1-bit copy of the head
+        // Lamplight 0230: on by default when the head sits on a card (test PC: +7% tok/s, draft time -30%, same guesses kept);
+        // LLAMA_DRAFT_HEAD=full keeps the full head
         if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
-            if (const char * dh = getenv("LLAMA_DRAFT_HEAD"); dh != nullptr && *dh != '\0') {
+            const char * dh = getenv("LLAMA_DRAFT_HEAD");
+            if (dh == nullptr || *dh == '\0') {
+                const ggml_tensor * w = model.output;
+                if (w && w->buffer && !ggml_backend_buffer_is_host(w->buffer) && model.make_output_sign()) {
+                    LLAMA_LOG_INFO("%s: MTP drafts use the 1-bit draft head (default on a card; LLAMA_DRAFT_HEAD=full turns it off)\n", __func__);
+                }
+            } else if (strcmp(dh, "full") == 0) {
+                // the full head
+            } else {
                 if (strcmp(dh, "sign") != 0) {
-                    LLAMA_LOG_WARN("%s: !!! LLAMA_DRAFT_HEAD=%s NOT USED: it must be sign\n", __func__, dh);
+                    LLAMA_LOG_WARN("%s: !!! LLAMA_DRAFT_HEAD=%s NOT USED: it must be sign or full\n", __func__, dh);
                 } else if (!model.make_output_sign()) {
                     LLAMA_LOG_WARN("%s: !!! LLAMA_DRAFT_HEAD=sign NOT USED: this head can't be copied (not loaded, banded, NVFP4-scaled, repacked or coded)\n", __func__);
                 }
