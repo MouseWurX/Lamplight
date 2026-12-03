@@ -328,6 +328,12 @@ public:
     // used in view offsets, need to match for valid graph reuse
     uint32_t head;
     int32_t rs_z;
+
+    // the states are read from the cache, see llama_memory_recurrent_context::get_rs_in_place
+    bool rs_in_place;
+
+    // rows to gather, shared by all layers; empty when rs_in_place
+    ggml_tensor * s_copy_rows; // I32 [n_rs] or [0]
 };
 
 class llm_graph_input_cross_embd : public llm_graph_input_i {
@@ -405,8 +411,10 @@ public:
 
     // Lamplight 0036 (LLAMA_KV_SPLIT): where the card's copy of the first cells is written, and how attention reads
     ggml_tensor * self_kv_idxs_hot = nullptr; // I64 [n_batch]
-    int split_mode = 0; // 0 no split, 1 card copy only, 2 card + processor merged (writing), 3 the RAM copy (prompts)
+    int split_mode = 0; // 0 no split, 1 card copy only, 2 card + processor merged (writing), 3 the RAM copy (prompts),
+                        // 4 StrataFlux past the split (Lamplight 0252, LLAMA_KV_STRATA; batches up to its row count)
     int split_used = 0; // the way the layers actually read it (a layer the merge can't take reads the RAM copy)
+    ggml_tensor * strata_prio = nullptr; // Lamplight 0252, mode 4: F32 [n_kv, n_tokens], each row's cell priorities
 
     // Lamplight 0039 (LLAMA_KV_TIERS): Progressive Memory. 0 none, 1 one word: each copy attended and merged,
     // 2 a batch: the sharp copies laid over the main cache read as f16, 3 a batch too big: the rings written only
@@ -1423,6 +1431,18 @@ struct llm_graph_context {
                     int   il,
             ggml_tensor ** lse = nullptr) const; // Lamplight 0045: set, flash attention also hands back each row's log-sum-exp [n_head, n_tokens]
 
+    // Lamplight 0252: whether the card runs StrataFlux's ops on the copy's type (asked once per cache)
+    bool strata_card_ok(llm_graph_input_attn_kv * inp, ggml_tensor * q, ggml_backend_t be_card, int il) const;
+
+    // Lamplight 0252 (LLAMA_KV_STRATA): StrataFlux attention past the split, row by row (q [D, n_head, n_tokens])
+    ggml_tensor * build_attn_strata(
+            llm_graph_input_attn_kv * inp,
+            ggml_tensor * q,
+            ggml_tensor * kq_mask,
+         ggml_backend_t be_card,
+                  float kq_scale,
+                    int il) const;
+
     llm_graph_input_attn_no_cache * build_attn_inp_no_cache() const;
 
     ggml_tensor * build_attn(
@@ -1566,6 +1586,7 @@ struct llm_graph_context {
     //       when moving, avoid passing `ggml_cgraph` - only pass `ggml_context`. would likely need to split the
     //         implementation in 2 separate methods. the goal is to avoid calling `ggml_build_forward_expand` in
     //         `llama_memory_recurrent`
+    // note: same rules as the build_rs overload below (readers before the store, one call per state tensor per graph)
     ggml_tensor * build_rs(
             ggml_tensor * s,
             ggml_tensor * state_copy,
@@ -1576,16 +1597,22 @@ struct llm_graph_context {
                uint32_t   rs_head,
                uint32_t   rs_size,
                 int32_t   rs_zero,
-            const llm_graph_get_rows_fn & get_state_rows = nullptr) const;
+            const llm_graph_get_rows_fn & get_state_rows = nullptr,
+                   bool   in_place = false,
+                   bool   from_cache = true) const;
 
     llm_graph_input_rs * build_rs_inp() const;
 
+    // the returned states can be a view of the cache, so callers must follow 2 rules:
+    // - expand every reader of the returned tensor before the store into s (the rwkv token shift gets this only from the expand order)
+    // - call it once per state tensor per graph: a second call would gather rows that the first already moved into [head, head + n_seqs)
     ggml_tensor * build_rs(
             llm_graph_input_rs * inp,
             ggml_tensor * s,
                 int32_t   state_size,
                 int32_t   n_seqs,
-            const llm_graph_get_rows_fn & get_state_rows = nullptr) const;
+            const llm_graph_get_rows_fn & get_state_rows = nullptr,
+                   bool   gathered = false) const; // gathered: always read a copy, never the cache
 
     // store the conv history of the ubatch cells, the last n_cols columns of conv_x {n_cols + n_seq_tokens, channels, n_seqs},
     // at byte offset offs of each row of s, and with n_rs_seq > 0 once per rollback slot of this ubatch
