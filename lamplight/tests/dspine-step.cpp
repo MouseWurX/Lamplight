@@ -31,6 +31,8 @@ int main(int argc, char ** argv) {
     llama_context * ctx_tgt = llama_init_from_model(tgt, cp);
     llama_context_params cd = cp;
     cd.ctx_other = ctx_tgt;
+    cd.type_k = GGML_TYPE_F32; // an exact cache, so the check is against float rounding only
+    cd.type_v = GGML_TYPE_F32;
     llama_context * ctx = llama_init_from_model(dft, cd);
     if (!ctx_tgt || !ctx) return 1;
     llama_set_causal_attn(ctx, true);
