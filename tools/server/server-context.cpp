@@ -4306,6 +4306,51 @@ private:
                 } break;
             case SERVER_TASK_TYPE_CONTEXT:
                 {
+                    // Lamplight 0201: {"trim_ram": "experts" | "all" | true} drops the brain's mapped weight pages from
+                    // the working set (lossless; they come back from the file on the next touch). Alone it runs at once,
+                    // between two decode steps, without waiting for the slots or making the context again.
+                    json trim_info = nullptr;
+                    if (task.context_change.contains("trim_ram")) {
+                        const json & tv = task.context_change.at("trim_ram");
+                        bool experts_only = true;
+                        bool want = true;
+                        if (tv.is_boolean()) {
+                            want = tv.get<bool>();
+                        } else if (tv.is_string() && (tv.get<std::string>() == "experts" || tv.get<std::string>() == "all")) {
+                            experts_only = tv.get<std::string>() == "experts";
+                        } else {
+                            send_error(task, "trim_ram is \"experts\", \"all\" or true (experts)", ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
+                        if (want) {
+                            const llama_ram_trim tr = llama_model_trim_ram(model_tgt, experts_only);
+                            trim_info = json {
+                                {"ok",                  tr.ok},
+                                {"what",                experts_only ? "experts" : "all"},
+                                {"asked_mib",           tr.asked_mib},
+                                {"freed_mib",           std::max(0.0, tr.resident_mib_before - tr.resident_mib_after)},
+                                {"resident_mib_before", tr.resident_mib_before},
+                                {"resident_mib_after",  tr.resident_mib_after},
+                                {"free_ram_mib_before", tr.avail_mib_before},
+                                {"free_ram_mib_after",  tr.avail_mib_after},
+                                {"commit_mib",          tr.commit_mib},
+                            };
+                            if (tr.why[0]) {
+                                trim_info["why"] = tr.why;
+                            }
+                        }
+                        if (task.context_change.size() == 1) {
+                            auto res = std::make_unique<server_task_result_expert_mask>();
+                            res->id   = task.id;
+                            res->data = json {
+                                {"n_ctx",    llama_n_ctx(ctx_tgt)},
+                                {"trim_ram", trim_info},
+                            };
+                            queue_results.send(std::move(res));
+                            break;
+                        }
+                        task.context_change.erase("trim_ram");
+                    }
                     // Lamplight 0035: wait until no slot is busy, then make the context again
                     bool busy = false;
                     for (auto & slot : slots) {
@@ -4588,6 +4633,9 @@ private:
                         {"card_layers_change", live_info},      // Lamplight 0171
                         {"live_guard", guard_info},             // Lamplight 0175
                     };
+                    if (!trim_info.is_null()) {
+                        res->data["trim_ram"] = trim_info;  // Lamplight 0201
+                    }
                     queue_results.send(std::move(res));
                 } break;
             case SERVER_TASK_TYPE_DIALS:
@@ -8737,14 +8785,15 @@ void server_routes::init_routes() {
         static const char * known[] = { "n_ctx", "moe_cache_mib", "n_batch", "n_ubatch", "cache_type_k", "cache_type_v",
                                          "moe_cache_cpu_share", "engine_keys", // Lamplight 0017 added all but the first two
                                          "flash_attn", "kv_on_card", "picture_reader", "guesser", // Lamplight 0171
-                                         "card_layers" }; // Lamplight 0171
+                                         "card_layers", // Lamplight 0171
+                                         "trim_ram" }; // Lamplight 0201
         bool any = false;
         for (const char * k : known) {
             any = any || (body.is_object() && body.contains(k));
         }
         if (!any) {
             res->error(format_error_response("give one or more of n_ctx, moe_cache_mib, n_batch, n_ubatch, cache_type_k, "
-                                             "cache_type_v, moe_cache_cpu_share, engine_keys, flash_attn, kv_on_card, picture_reader, guesser, card_layers",
+                                             "cache_type_v, moe_cache_cpu_share, engine_keys, flash_attn, kv_on_card, picture_reader, guesser, card_layers, trim_ram",
                                              ERROR_TYPE_INVALID_REQUEST));
             return res;
         }

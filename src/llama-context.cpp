@@ -1,4 +1,5 @@
 #include "llama-context.h"
+#include "llama-load-stream.h" // Lamplight 0200
 
 #include <deque>
 #include <map>
@@ -6887,6 +6888,7 @@ llama_context * llama_init_from_model(
             LLAMA_LOG_INFO("%s: n_ctx_train adjusted to %u\n", __func__, model->hparams.n_ctx_train);
         }
 
+        llama_load_mem_report("context made");
         return ctx;
     } catch (const std::exception & err) {
         LLAMA_LOG_ERROR("%s: failed to initialize the context: %s\n", __func__, err.what());
