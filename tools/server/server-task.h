@@ -776,8 +776,6 @@ struct server_prompt_cache {
         this->limit_tokens = limit_tokens;
     }
 
-    ~server_prompt_cache(); // Lamplight 0273: removes its files on disk
-
     std::list<server_prompt_cache_state> states;
 
     // in bytes, 0 = no limit
@@ -797,26 +795,6 @@ struct server_prompt_cache {
     bool has_better(const server_prompt & prompt, const server_tokens & tokens_new);
 
     void update();
-
-    // Lamplight 0273 (LLAMA_CACHE_DISK_DIR, LLAMA_CACHE_DISK_MIB; after FLYX SchedulerOptions disk_cache_dir /
-    // disk_cache_bytes, Apache-2.0): an entry pushed out of RAM is written to a file there instead of dropped (text
-    // prompts only, at most disk_limit bytes, the oldest files go first), and read back when a new prompt continues its
-    // whole prompt further than anything in RAM. Its checkpoints stay behind, so it is used only as a whole prefix.
-    struct disk_entry {
-        llama_tokens tokens;
-        std::string  path;
-        size_t       bytes = 0;
-    };
-    std::list<disk_entry> disk;
-    std::string disk_dir;
-    size_t      disk_limit = 0;
-    uint64_t    disk_count = 0;
-
-    void   disk_init(const std::string & dir, size_t limit_bytes);
-    size_t disk_size() const;
-    // drops the oldest RAM entry, writing it to disk first when the disk tier is on
-    void   evict_front();
-    std::list<disk_entry>::iterator disk_find(const server_tokens & tokens_new, int lcp_min);
 };
 
 // used exclusively by router mode
