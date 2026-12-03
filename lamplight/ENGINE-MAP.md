@@ -1372,3 +1372,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `conversion/qwen4exp.py`, `src/models/qwen4exp.cpp`.
 - **Re-check on rebase:** drop the engine repair once upstream's converter is fixed and old files are gone; keep the converter fix until upstream has it.
 - **Tests:** `lamplight/tests/qwen4-prep.py`.
+
+### 0268-session-keys: a slot per named session (`LLAMA_SESSION_KEY=1`), from FLYX
+- **Why:** coding agents (Claude Code, Codex, sub-agents) share a long system prompt and often the first question; choosing slots by prompt alone puts two sessions on one slot, so each pushes the other's chat out and every turn reads the whole prompt again. FLYX (enwove/flyx, Apache-2.0) keys slots by the client's session header.
+- **How:** `server-common.cpp` `lamplight_session_key()`: header (case-insensitive) or `prompt_cache_key`, trimmed, at most 512 bytes, no control bytes; SHA-256 of length-framed value + agent id, first 32 hex digits (`vendor::hash` linked into `server-context`). `server-task.h` `task_params::session_key`. `server-context.cpp`: `server_slot::session_owner` (set in `launch_slot_with_task`), `get_keyed_slot()` (own slot that the prompt continues: whole history or at least half kept; then an open slot; then a slot to take over), called from `get_available_slot()` before the similarity pick; the prompt cache update rules after it are unchanged.
+- **Words:** no change (slot choice only).
+- **Upstream files:** `tools/server/server-context.cpp`, `server-common.{h,cpp}`, `server-task.h`, `tools/server/CMakeLists.txt`.
+- **Re-check on rebase:** upstream moved slot choice into a scheduler after b12359 (see 0129); port `get_keyed_slot()` there.
+- **Tests:** `lamplight/tests/session-keys.py` (with 0269 and 0270).

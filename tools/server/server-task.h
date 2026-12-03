@@ -121,6 +121,7 @@ struct task_params {
     task_response_type res_type = TASK_RESPONSE_TYPE_NONE;
     std::string        oaicompat_model;
     std::string        oaicompat_cmpl_id;
+    std::string        session_key; // Lamplight 0268 (LLAMA_SESSION_KEY=1): a digest of the client's session header, "" = none
     json               oaicompat_resp_tools; // Lamplight 0172: Responses name map, null unless LLAMA_RESPONSES_ALL_TOOLS=1 renamed a tool
 
     // realtime control (SERVER_TASK_TYPE_CONTROL)
