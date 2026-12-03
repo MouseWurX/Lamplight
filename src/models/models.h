@@ -2414,6 +2414,7 @@ struct llama_model_falcon_h1 : public llama_model_base {
 
 // Lamplight 0111: LLAMA_INKLING_FUSE (0 off, else a sum of 1, 2, 4 and 8; 15, all, unless set)
 int llama_inkling_fuse_bits();
+bool llama_inkling_cuda_shapes(); // Lamplight 0208
 
 struct llama_model_inkling2 : public llama_model_base {
     llama_model_inkling2(const struct llama_model_params & params) : llama_model_base(params) {}
@@ -2476,6 +2477,9 @@ struct llama_model_inkling2 : public llama_model_base {
         ggml_tensor * blocks_normed(const std::vector<ggml_tensor *> & blocks, size_t n);
         std::map<std::vector<ggml_tensor *>, ggml_tensor *> normed;
         const bool fuse_mix = (llama_inkling_fuse_bits() & 8) != 0;
+        // Lamplight 0208: upstream's shapes of clip(), mix() and control(), for the CUDA fused chains (GGML_CUDA_INKLING_FUSE=1)
+        const bool cuda_shapes = llama_inkling_cuda_shapes();
+        ggml_tensor * mixed_row(ggml_tensor * mixed, int j);
     };
 
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
