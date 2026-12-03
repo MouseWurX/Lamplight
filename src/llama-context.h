@@ -15,6 +15,7 @@
 
 #include <array>
 #include <map>
+#include <set>
 #include <vector>
 
 struct llama_model;
@@ -305,6 +306,7 @@ public:
         uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only = false, size_t * sizes = nullptr);
 
     bool set_sampler(llama_seq_id seq_id, llama_sampler * sampler);
+    void set_sampler_keep_logits(llama_seq_id seq_id, bool keep); // Lamplight 0271
 
 private:
     llm_graph_result * get_gf_res_prev();
@@ -401,6 +403,7 @@ private:
         bool outputs_ready = false;
         // !samplers.empty() to check if any samplers are active
         std::map<llama_seq_id, llama_sampler *> samplers;
+        std::set<llama_seq_id> keep_logits; // Lamplight 0271: sequences whose raw logits are copied too
 
         buffer_view<float>       logits     = {nullptr, 0};
         buffer_view<llama_token> sampled    = {nullptr, 0};

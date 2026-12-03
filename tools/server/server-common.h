@@ -22,6 +22,7 @@
 #include <queue>
 #include <string>
 #include <vector>
+#include <map>
 
 using json = common_json;
 
@@ -105,6 +106,16 @@ std::filesystem::path get_server_exec_path();
 
 std::string random_string();
 std::string gen_chatcmplid();
+
+// Lamplight 0268 (after FLYX, enwove/flyx, Apache-2.0): the session a client names, from the first of its headers
+// x-session-id, x-claude-code-session-id, x-codex-session-id, x-conversation-id, thread-id (or the body's
+// prompt_cache_key), with x-claude-code-agent-id added so a sub-agent is a session of its own. Returned as the first
+// 32 hex digits of a SHA-256 digest, so the value the client sent is never kept or logged. "" when none is named.
+std::string lamplight_session_key(const std::map<std::string, std::string> & headers, const json & body);
+
+// Lamplight 0272 (LLAMA_DOCUMENTS=1): an OpenAI chat file part's "file" object ({filename, file_data} and Lamplight's
+// text, media_type, context, pages) read as the <document> text the brain reads; throws std::invalid_argument (400)
+std::string server_file_part_text(const json & f);
 std::string gen_tool_call_id();
 
 // get a random marker; note: each time the server restarts, the marker will be different

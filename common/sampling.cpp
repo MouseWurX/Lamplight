@@ -125,6 +125,32 @@ struct common_sampler {
     // for rejection sampling; independent of the draft, or the target distribution is not preserved
     std::mt19937 rng;
 
+    // Lamplight 0271 (LLAMA_GRAMMAR_CHECK=1, after FLYX core/exec/generation.cpp, Apache-2.0): the backend samples
+    // with the grammar off; the host checks each token it chose and chooses again (from the raw logits, kept for this
+    // sequence with llama_set_sampler_keep_logits) only when the grammar rejects it
+    bool grammar_check = false;
+    int  grammar_fixes = 0;
+
+    // the whole chain on the host: a chain attached to the backend skips the samplers the backend already ran
+    void apply_chain_on_host() {
+        const int n = llama_sampler_chain_n(chain);
+        for (int i = 0; i < n; ++i) {
+            llama_sampler_apply(llama_sampler_chain_get(chain, i), &cur_p);
+        }
+    }
+
+    void set_logits_raw(struct llama_context * ctx, int idx) {
+        const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
+        const int n_vocab = llama_vocab_n_tokens(vocab);
+        const auto * logits = llama_get_logits_raw_ith(ctx, idx);
+        GGML_ASSERT(logits != nullptr);
+        cur.resize(n_vocab);
+        for (llama_token token_id = 0; token_id < n_vocab; token_id++) {
+            cur[token_id] = llama_token_data{token_id, logits[token_id], 0.0f};
+        }
+        cur_p = { cur.data(), cur.size(), -1, false };
+    }
+
     void reset() {
         prev.clear();
 
@@ -420,7 +446,11 @@ struct common_sampler * common_sampler_init(
         llama_sampler_chain_add(chain, smpl);
     }
 
-    if (grmr && params.backend_sampling) {
+    // Lamplight 0271: with LLAMA_GRAMMAR_CHECK=1 the backend keeps sampling and the host checks its tokens
+    static const bool grammar_check_env = [] { const char * v = getenv("LLAMA_GRAMMAR_CHECK"); return v && atoi(v) > 0; }();
+    const bool grammar_check = grmr && params.backend_sampling && grammar_check_env && !rbudget;
+
+    if (grmr && params.backend_sampling && !grammar_check) {
         LOG_WRN("%s: backend sampling is not compatible with grammar, disabling\n", __func__);
 
         params.backend_sampling = false;
@@ -443,6 +473,8 @@ struct common_sampler * common_sampler_init(
         // mix it, the chain and the draft are seeded from this one too
         /* .rng     = */ std::mt19937(llama_sampler_get_seed(chain) ^ 0x9e3779b9u),
     };
+
+    result->grammar_check = grammar_check;
 
     return result;
 }
@@ -596,6 +628,14 @@ void common_perf_print(const struct llama_context * ctx, const struct common_sam
     }
 }
 
+bool common_sampler_grammar_check(const struct common_sampler * gsmpl) {
+    return gsmpl && gsmpl->grammar_check;
+}
+
+int common_sampler_grammar_fixes(const struct common_sampler * gsmpl) {
+    return gsmpl ? gsmpl->grammar_fixes : 0;
+}
+
 struct llama_sampler * common_sampler_get(const struct common_sampler * gsmpl) {
     if (!gsmpl) {
         return nullptr;
@@ -627,8 +667,32 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
         if (id != LLAMA_TOKEN_NULL) {
             LOG_DBG("%s: Backend sampler selected token: '%d'. Will not run any CPU samplers\n", __func__, id);
 
-            GGML_ASSERT(!gsmpl->grmr    && "using grammar in combination with backend sampling is not supported");
+            GGML_ASSERT((!gsmpl->grmr || gsmpl->grammar_check) && "using grammar in combination with backend sampling is not supported");
             GGML_ASSERT(!gsmpl->rbudget && "using reasoning budget in combination with backend sampling is not supported");
+
+            // Lamplight 0271: check the backend's token against the grammar; choose again on the host only when it fails
+            if (gsmpl->grmr && !grammar_first && grammar_should_apply(gsmpl)) {
+                llama_token_data       single_token_data       = { id, 1.0f, 0.0f };
+                llama_token_data_array single_token_data_array = { &single_token_data, 1, -1, false };
+
+                llama_sampler_apply(grmr, &single_token_data_array);
+
+                if (single_token_data_array.data[0].logit == -INFINITY) {
+                    gsmpl->set_logits_raw(ctx, idx);
+                    llama_sampler_apply(grmr,  &cur_p);
+                    gsmpl->apply_chain_on_host();
+                    GGML_ASSERT(cur_p.selected != -1 && "no selected token during sampling - check your sampling configuration");
+                    gsmpl->grammar_fixes++;
+                    return cur_p.data[cur_p.selected].id;
+                }
+            } else if (gsmpl->grmr && grammar_first && grammar_should_apply(gsmpl)) {
+                // a caller that wants the grammar applied first gets the host's choice under it
+                gsmpl->set_logits_raw(ctx, idx);
+                llama_sampler_apply(grmr,  &cur_p);
+                gsmpl->apply_chain_on_host();
+                GGML_ASSERT(cur_p.selected != -1 && "no selected token during sampling - check your sampling configuration");
+                return cur_p.data[cur_p.selected].id;
+            }
 
             for (size_t i = 0; i < cur_p.size; ++i) {
                 if (cur_p.data[i].id == id) {

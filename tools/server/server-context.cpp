@@ -1,5 +1,6 @@
 #include "server-context.h"
 #include <atomic>
+#include <tuple> // Lamplight 0268
 #include <thread>
 #include "base64.hpp"
 #include "server-chat.h"
@@ -706,6 +707,8 @@ struct server_slot {
     // used to determine the slot that has been used the longest
     int64_t t_last_used = -1;
 
+    std::string session_owner; // Lamplight 0268: the session key of the request it last ran ("" = none)
+
     // generation props
     int32_t n_ctx   = 0;  // context size per slot
     int32_t n_keep  = 0;
@@ -875,6 +878,7 @@ struct server_slot {
         n_predict_max = -1;
 
         llama_set_sampler(ctx_tgt, id, nullptr);
+        llama_set_sampler_keep_logits(ctx_tgt, id, false); // Lamplight 0271
 
         // clear alora start
         alora_invocation_start = -1;
@@ -1585,6 +1589,20 @@ private:
     // Necessary similarity of prompt for slot selection
     float slot_prompt_similarity = 0.0f;
 
+    // Lamplight 0268 (LLAMA_SESSION_KEY=1, after FLYX core/session/prefix_cache, Apache-2.0): a request that names its
+    // session goes to its own session's slot first, never takes or waits for another session's busy slot
+    bool session_keys = false;
+
+    // Lamplight 0270 (LLAMA_SUPERSEDE=1, after FLYX core/exec/scheduler.cpp, Apache-2.0): a new request for the same
+    // session whose prompt continues a running or waiting one's (a retry, or a follow-up sent without waiting) ends it
+    bool supersede = false;
+
+    // Lamplight 0269 (after FLYX SchedulerOptions queue_limit / queue_timeout_ms, Apache-2.0): at most queue_limit
+    // requests wait for a slot (more: 503 "server busy"), none waits longer than queue_timeout_ms (503). 0 = no limit.
+    int     queue_limit      = 0;
+    int64_t queue_timeout_ms = 0;
+    int64_t t_queue_checked  = 0;
+
     std::string model_name; // name of the loaded model, to be used by API
     std::set<std::string> model_aliases; // additional names for the model
     std::set<std::string> model_tags;    // informational tags
@@ -2223,6 +2241,32 @@ private:
         // Necessary similarity of prompt for slot selection
         slot_prompt_similarity = params_base.slot_prompt_similarity;
 
+        {
+            const char * v = getenv("LLAMA_SESSION_KEY");
+            session_keys = v && atoi(v) > 0;
+            if (session_keys) {
+                SRV_INF("%s", "session keys on (LLAMA_SESSION_KEY): a request that names its session keeps a slot of its own\n");
+            }
+        }
+        {
+            const char * v = getenv("LLAMA_SUPERSEDE");
+            supersede = v && atoi(v) > 0;
+            if (supersede && !session_keys) {
+                SRV_WRN("%s", "LLAMA_SUPERSEDE=1 NOT USED: it needs LLAMA_SESSION_KEY=1\n");
+                supersede = false;
+            } else if (supersede) {
+                SRV_INF("%s", "supersede on (LLAMA_SUPERSEDE): a new request for the same session ends the one it continues\n");
+            }
+            const char * ql = getenv("LLAMA_QUEUE_LIMIT");
+            const char * qt = getenv("LLAMA_QUEUE_TIMEOUT_MS");
+            queue_limit      = ql ? std::max(0, atoi(ql)) : 0;
+            queue_timeout_ms = qt ? std::max<int64_t>(0, atoll(qt)) : 0;
+            if (queue_limit > 0 || queue_timeout_ms > 0) {
+                SRV_INF("waiting requests: at most %d (0 = any), each at most %" PRId64 " ms (0 = any) (LLAMA_QUEUE_LIMIT, LLAMA_QUEUE_TIMEOUT_MS)\n",
+                        queue_limit, queue_timeout_ms);
+            }
+        }
+
         const int n_ctx_train = llama_model_n_ctx_train(model_tgt);
 
         {
@@ -2622,8 +2666,20 @@ private:
             }
         }
 
+        // Lamplight 0268: a request that names its session chooses by its key (get_keyed_slot)
+        const bool keyed = ret == nullptr && session_keys && !task.params.session_key.empty() && task.id_slot == -1;
+        if (keyed) {
+            ret = get_keyed_slot(task, update_cache);
+            if (ret != nullptr && ret->is_processing()) {
+                return ret; // its own session's slot is busy: the caller defers the task until it is free
+            }
+            if (ret == nullptr) {
+                return nullptr; // no idle slot: deferred
+            }
+        }
+
         // find the slot that has at least n% prompt similarity
-        if (slot_prompt_similarity != 0.0f) {
+        if (!keyed && slot_prompt_similarity != 0.0f) {
             float f_sim_best = 0;
 
             for (server_slot & slot : slots) {
@@ -2764,6 +2820,10 @@ private:
     }
 
     bool launch_slot_with_task(server_slot & slot, server_task && task) {
+        if (session_keys) {
+            slot.session_owner = task.params.session_key; // Lamplight 0268: the key of the request it last ran
+        }
+
         // process per-request lora adapters
         if (!task.params.lora.empty()) {
             auto task_loras = construct_lora_list(task.params.lora);
@@ -2896,6 +2956,10 @@ private:
             } else {
                 llama_set_sampler(ctx_tgt, slot.id, nullptr);
             }
+
+            // Lamplight 0271 (LLAMA_GRAMMAR_CHECK=1): a grammar with backend sampling keeps the raw logits, so the host
+            // can choose again when the grammar rejects the backend's token
+            llama_set_sampler_keep_logits(ctx_tgt, slot.id, use_backend_sampling && common_sampler_grammar_check(slot.smpl.get()));
 
             SLT_TRC(slot, "sampler chain: %s\n", common_sampler_print(slot.smpl.get()).c_str());
             SLT_TRC(slot, "sampler params: \n%s\n", task.params.sampling.print().c_str());
@@ -3497,6 +3561,166 @@ private:
         return true;
     }
 
+    // Lamplight 0270: whether `newer` continues `older`'s prompt: it holds all of it but the generation prompt's
+    // last few tokens (a retry holds all of it; a follow-up holds the conversation up to there)
+    static bool lamplight_continues_prompt(const server_tokens & older, const server_tokens & newer) {
+        const size_t n = older.size();
+        if (n == 0) {
+            return false;
+        }
+        const size_t lcp = older.get_common_prefix(newer);
+        const size_t tail = 16; // the generation prompt (the assistant's opening and a thinking tag) at most
+        return lcp + tail >= n && 2*lcp >= n;
+    }
+
+    // Lamplight 0270 (after FLYX Scheduler::submit, Apache-2.0, Copyright 2026 The flyx Authors): ends the running and
+    // waiting requests of the same session whose prompt `task` continues. Their clients get an error that says so
+    // (400, so a client does not send it again).
+    void supersede_for(const server_task & task) {
+        const std::string & key = task.params.session_key;
+        if (key.empty() || task.is_child() || task.is_parent()) {
+            return;
+        }
+        const std::string msg = "superseded: a newer request for the same session continues this one";
+        for (auto & slot : slots) {
+            if (!slot.is_processing() || slot.session_owner != key || !slot.task || slot.task->is_child() || slot.task->is_parent()) {
+                continue;
+            }
+            if (!lamplight_continues_prompt(slot.task->tokens, task.tokens)) {
+                continue;
+            }
+            SLT_INF(slot, "session key %.8s: a newer request continues this one, it ends (LLAMA_SUPERSEDE)\n", key.c_str());
+            send_error(slot, msg, ERROR_TYPE_INVALID_REQUEST);
+            slot.release();
+        }
+        auto gone = queue_tasks.take_deferred_if([&](const server_task & t) {
+            return t.type == SERVER_TASK_TYPE_COMPLETION && t.params.session_key == key && !t.is_child() && !t.is_parent() &&
+                   lamplight_continues_prompt(t.tokens, task.tokens);
+        });
+        for (auto & t : gone) {
+            SRV_INF("session key %.8s: a waiting request is superseded, id_task = %d\n", key.c_str(), t.id);
+            send_error(t, msg, ERROR_TYPE_INVALID_REQUEST);
+        }
+    }
+
+    // Lamplight 0269: answers the requests that waited for a slot past queue_timeout_ms (503), once a second at most
+    void expire_waiting() {
+        if (queue_timeout_ms <= 0) {
+            return;
+        }
+        const int64_t now = ggml_time_ms();
+        if (now - t_queue_checked < 1000) {
+            return;
+        }
+        t_queue_checked = now;
+        auto gone = queue_tasks.take_deferred_if([&](const server_task & t) {
+            return t.t_deferred_ms > 0 && now - t.t_deferred_ms > queue_timeout_ms;
+        });
+        for (auto & t : gone) {
+            send_error(t, string_format("server busy: the request waited %.1f s for a slot", (now - t.t_deferred_ms) / 1000.0),
+                       ERROR_TYPE_UNAVAILABLE);
+        }
+    }
+
+    // Lamplight 0268 (after FLYX core/session/prefix_cache.cpp PrefixCache::history, Apache-2.0, Copyright 2026 The
+    // flyx Authors). Slot choice for a request with a session key:
+    //   1. the best of its own key's slots that its prompt continues (busy: the request waits for it);
+    //   2. an idle slot of no key, or another key's idle slot whose whole history the prompt extends (a conversation
+    //      the client resent under a new key), that the prompt continues;
+    //   3. an idle slot to take over: its own key's that shares a real prefix (64 tokens or more), else the least
+    //      recently used of other keys or none (empty ones first), its own key's other slots last.
+    // It never takes or waits for another key's busy slot, so two sessions with the same prompt so far (agents with
+    // one system prompt) keep a slot each. A prompt continues a slot when it keeps its whole history or at least half.
+    server_slot * get_keyed_slot(const server_task & task, bool & update_cache) {
+        const std::string & key = task.params.session_key;
+
+        auto lcp_of = [&](const server_slot & slot) -> size_t {
+            return slot.prompt.tokens.empty() ? 0 : slot.prompt.tokens.get_common_prefix(task.tokens);
+        };
+        auto continues = [&](const server_slot & slot, size_t lcp) {
+            const size_t n = slot.prompt.tokens.size();
+            return n > 0 && lcp > 0 && (lcp == n || 2*lcp >= n);
+        };
+        auto pick = [&](auto && eligible) -> std::pair<server_slot *, size_t> {
+            server_slot * best = nullptr;
+            size_t best_lcp = 0;
+            for (server_slot & slot : slots) {
+                if (!eligible(slot)) {
+                    continue;
+                }
+                const size_t lcp = lcp_of(slot);
+                // equal: an idle slot before a busy one, then the least recently used
+                if (best == nullptr || lcp > best_lcp ||
+                    (lcp == best_lcp && (best->is_processing() > slot.is_processing() ||
+                                         (best->is_processing() == slot.is_processing() && slot.t_last_used < best->t_last_used)))) {
+                    best     = &slot;
+                    best_lcp = lcp;
+                }
+            }
+            return { best, best_lcp };
+        };
+        auto chose = [&](server_slot * slot, size_t lcp, const char * how) {
+            const size_t n = slot->prompt.tokens.size();
+            const float f_keep = n > 0 ? float(lcp) / n : 0.0f;
+            SLT_INF(*slot, "selected slot by session key %.8s (%s), lcp = %zu, f_keep = %.3f\n", key.c_str(), how, lcp, f_keep);
+            if (f_keep < 0.5f) {
+                update_cache = true;
+            }
+            return slot;
+        };
+
+        {
+            auto [own, lcp] = pick([&](const server_slot & slot) { return slot.session_owner == key; });
+            if (own != nullptr && continues(*own, lcp)) {
+                if (own->is_processing()) {
+                    SLT_DBG(*own, "session key %.8s: its own slot is busy, the request waits for it\n", key.c_str());
+                    return own;
+                }
+                return chose(own, lcp, "its own history");
+            }
+        }
+        {
+            auto [open, lcp] = pick([&](const server_slot & slot) {
+                if (slot.is_processing() || slot.session_owner == key) {
+                    return false;
+                }
+                return slot.session_owner.empty() || lcp_of(slot) == slot.prompt.tokens.size();
+            });
+            if (open != nullptr && continues(*open, lcp)) {
+                return chose(open, lcp, open->session_owner.empty() ? "a history of no session" : "the whole history of another session");
+            }
+        }
+
+        server_slot * best = nullptr;
+        size_t best_lcp = 0;
+        // rank: own key with a real prefix (by its length), then other keys or none (empty first, least recently used),
+        // then the key's own other slots
+        auto rank = [&](const server_slot & slot, size_t lcp) -> std::tuple<int, size_t, int, int64_t> {
+            const bool own = slot.session_owner == key;
+            if (own && lcp >= 64) {
+                return { 2, lcp, 0, -slot.t_last_used };
+            }
+            return { own ? 0 : 1, 0, slot.prompt.tokens.empty() ? 1 : 0, -slot.t_last_used };
+        };
+        for (server_slot & slot : slots) {
+            if (slot.is_processing()) {
+                continue;
+            }
+            const size_t lcp = lcp_of(slot);
+            if (best == nullptr || rank(slot, lcp) > rank(*best, best_lcp)) {
+                best     = &slot;
+                best_lcp = lcp;
+            }
+        }
+        if (best == nullptr) {
+            return nullptr;
+        }
+        update_cache = true;
+        SLT_INF(*best, "selected slot by session key %.8s (a slot to take over), n_tokens = %d, t_last = %" PRId64 "\n",
+                key.c_str(), best->prompt.n_tokens(), best->t_last_used);
+        return best;
+    }
+
     // idle slots that lose the least by being reused: empty slots first, then the least recently used ones
     std::vector<server_slot *> get_free_slots(size_t n_slots_needed, int exclude_id_slot) {
         std::vector<server_slot *> free_slots;
@@ -3914,11 +4138,24 @@ private:
 
                     const int id_task = task.id;
 
+                    if (supersede && task.t_deferred_ms == 0) {
+                        supersede_for(task); // Lamplight 0270
+                    }
+
                     server_slot * slot = get_available_slot(task);
 
                     //
                     // slot scheduling logic
                     //
+
+                    if (slot == nullptr || slot->is_processing()) {
+                        // Lamplight 0269: a new request past the queue limit is refused (503)
+                        if (queue_limit > 0 && task.t_deferred_ms == 0 && (int) queue_tasks.queue_tasks_deferred_size() >= queue_limit) {
+                            send_error(task, string_format("server busy: %d requests waiting", (int) queue_tasks.queue_tasks_deferred_size()),
+                                       ERROR_TYPE_UNAVAILABLE);
+                            break;
+                        }
+                    }
 
                     if (slot == nullptr) {
                         // if no slot is available, we defer this task for processing later
@@ -5055,6 +5292,8 @@ private:
     }
 
     void update_slots() {
+        expire_waiting(); // Lamplight 0269
+
 #ifdef DEBUG_TIMINGS
         static int64_t t_prev = 0;
         int64_t t_start = ggml_time_us();
@@ -7439,6 +7678,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
             task.id_slot = json_value(data, "id_slot", -1);
             sse_ping_interval = task.params.sse_ping_interval;
+
+            // Lamplight 0268 (LLAMA_SESSION_KEY=1): the session the client names, as a digest
+            static const bool session_keys_on = [] { const char * v = getenv("LLAMA_SESSION_KEY"); return v && atoi(v) > 0; }();
+            if (session_keys_on) {
+                task.params.session_key = lamplight_session_key(req.headers, data);
+            }
 
             // OAI-compat
             task.params.res_type          = res_type;
