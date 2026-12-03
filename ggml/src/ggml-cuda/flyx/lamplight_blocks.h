@@ -69,5 +69,9 @@ struct RoundArgs {
 };
 // y = x W^T: the rows staged in 8 bits, then the round's kernel by the tuning table's rules.
 void round(const RoundArgs & a);
+// The two halves of round(): the rows in 8 bits into a.q8 (x, ldx, rows, K), and the round's kernel on them (the rest).
+// A staged a.q8 serves every round on the same rows (Lamplight 0233 flyx-stage-once).
+void round_stage(const RoundArgs & a);
+void round_gemm(const RoundArgs & a);
 
 }  // namespace lamplight_flyx

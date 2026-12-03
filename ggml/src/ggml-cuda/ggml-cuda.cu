@@ -1414,6 +1414,7 @@ struct ggml_cuda_flyx_device {
     float *                   split_parts = nullptr;
     int *                     split_count = nullptr;
     ggml_backend_buffer       unpacked_buffer{}; // stands for the default buffer type under an unpacked copy
+    std::atomic<int64_t>      k_max{0};          // the widest K of the device's FLYX weights (0233: the stage buffer)
 };
 
 static ggml_cuda_flyx_device & ggml_cuda_flyx_dev(int device) {
@@ -1628,9 +1629,13 @@ static size_t ggml_backend_cuda_flyx_buffer_type_get_alignment(ggml_backend_buff
 }
 
 static size_t ggml_backend_cuda_flyx_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
-    GGML_UNUSED(buft);
     if (!lamplight_flyx::supported(tensor->type, tensor->ne[0])) {
         return ggml_nbytes(tensor);
+    }
+    {
+        std::atomic<int64_t> & k_max = ggml_cuda_flyx_dev(((ggml_backend_cuda_flyx_buffer_type_context *) buft->context)->device).k_max;
+        int64_t k = k_max.load();
+        while (tensor->ne[0] > k && !k_max.compare_exchange_weak(k, tensor->ne[0])) {}
     }
     return lamplight_flyx::packed_bytes(tensor->type, ggml_cuda_flyx_n_blocks(tensor));
 }
@@ -1677,6 +1682,76 @@ static bool ggml_cuda_flyx_takes_mul_mat(const ggml_tensor * op) {
         ggml_get_op_params_i32(op, 1) == GGML_HINT_NONE;
 }
 
+// Lamplight 0233 flyx-stage-once (GGML_CUDA_FLYX_STAGE_ONCE=1): the rows a round stages in 8 bits serve the next
+// rounds on the same input (q, k and v; gate and up; a delta-net layer's four inputs) instead of being staged again.
+// One entry a backend context (its stream 0 only): the last staged input, in a buffer allocated once, outside any graph
+// capture, for 16 rows of the device's widest K, and never moved (captured graphs keep its address). The entry is
+// cleared when a graph starts, so a tensor that a reused graph fills again is staged again.
+struct ggml_cuda_flyx_stage {
+    void *              buf   = nullptr;
+    size_t              cap   = 0;
+    const ggml_tensor * t     = nullptr;
+    const void *        data  = nullptr;
+    int64_t             K     = 0;
+    int64_t             rows  = 0;
+    size_t              nb1   = 0;
+};
+
+static bool ggml_cuda_flyx_stage_once_on() {
+    static const bool on = [] {
+        const char * e = getenv("GGML_CUDA_FLYX_STAGE_ONCE");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    return on;
+}
+
+static std::mutex ggml_cuda_flyx_stages_mutex;
+static std::unordered_map<const ggml_backend_cuda_context *, ggml_cuda_flyx_stage> ggml_cuda_flyx_stages;
+
+static ggml_cuda_flyx_stage & ggml_cuda_flyx_stage_of(const ggml_backend_cuda_context * ctx) {
+    std::lock_guard<std::mutex> lock(ggml_cuda_flyx_stages_mutex);
+    return ggml_cuda_flyx_stages[ctx]; // references into an unordered_map stay valid across inserts
+}
+
+static void ggml_cuda_flyx_stage_clear(const ggml_backend_cuda_context * ctx) {
+    std::lock_guard<std::mutex> lock(ggml_cuda_flyx_stages_mutex);
+    auto it = ggml_cuda_flyx_stages.find(ctx);
+    if (it != ggml_cuda_flyx_stages.end()) {
+        it->second.t = nullptr;
+    }
+}
+
+static void ggml_cuda_flyx_stage_free(const ggml_backend_cuda_context * ctx) {
+    std::lock_guard<std::mutex> lock(ggml_cuda_flyx_stages_mutex);
+    auto it = ggml_cuda_flyx_stages.find(ctx);
+    if (it != ggml_cuda_flyx_stages.end()) {
+        if (it->second.buf != nullptr) {
+            ggml_cuda_set_device(ctx->device);
+            CUDA_CHECK(cudaFree(it->second.buf));
+        }
+        ggml_cuda_flyx_stages.erase(it);
+    }
+}
+
+// The stage entry to use for this round, or null (the key off, another stream, or no buffer yet inside a capture).
+static ggml_cuda_flyx_stage * ggml_cuda_flyx_stage_for(ggml_backend_cuda_context & ctx, size_t need) {
+    if (!ggml_cuda_flyx_stage_once_on() || ctx.curr_stream_no != 0) {
+        return nullptr;
+    }
+    ggml_cuda_flyx_stage & e = ggml_cuda_flyx_stage_of(&ctx);
+    if (e.buf == nullptr) {
+        cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+        CUDA_CHECK(cudaStreamIsCapturing(ctx.stream(), &status));
+        if (status != cudaStreamCaptureStatusNone) {
+            return nullptr;
+        }
+        const int64_t k_max = std::max<int64_t>(ggml_cuda_flyx_dev(ctx.device).k_max.load(), 32);
+        e.cap = lamplight_flyx::round_q8_bytes(16, k_max);
+        CUDA_CHECK(cudaMalloc(&e.buf, e.cap));
+    }
+    return need <= e.cap ? &e : nullptr;
+}
+
 // MUL_MAT on a FLYX weight: a round of up to 16 rows on FLYX's kernels; more rows (or rows ggml's kernels must
 // gather) on ggml's own kernels over an unpacked copy.
 static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
@@ -1697,7 +1772,9 @@ static void ggml_cuda_flyx_mul_mat(ggml_backend_cuda_context & ctx, const ggml_t
     const uint8_t * payload = (const uint8_t *) src0->data;
     const uint8_t * scales  = payload + sat;
     if (rows >= 1 && rows <= 16 && rows_x && rows_y) {
-        ggml_cuda_pool_alloc<char> q8(ctx.pool(), lamplight_flyx::round_q8_bytes((int) rows, K));
+        const size_t need = lamplight_flyx::round_q8_bytes((int) rows, K);
+        ggml_cuda_flyx_stage * e = ggml_cuda_flyx_stage_for(ctx, need);
+        ggml_cuda_pool_alloc<char> q8(ctx.pool());
         lamplight_flyx::RoundArgs a;
         a.ggml_type   = src0->type;
         a.payload     = payload;
@@ -1709,12 +1786,22 @@ static void ggml_cuda_flyx_mul_mat(ggml_backend_cuda_context & ctx, const ggml_t
         a.rows        = (int) rows;
         a.y           = (float *) dst->data;
         a.ldy         = (int64_t) (dst->nb[1] / sizeof(float));
-        a.q8          = q8.get();
         a.split_parts = d.split_parts;
         a.split_count = d.split_count;
         a.tuning      = d.info.tuning;
         a.pdl         = d.info.pdl;
         a.st          = ctx.stream();
+        if (e != nullptr) {
+            a.q8 = e->buf;
+            const bool same = e->t == src1 && e->data == src1->data && e->K == K && e->rows == rows && e->nb1 == src1->nb[1];
+            if (!same) {
+                lamplight_flyx::round_stage(a);
+                e->t = src1; e->data = src1->data; e->K = K; e->rows = rows; e->nb1 = src1->nb[1];
+            }
+            lamplight_flyx::round_gemm(a);
+            return;
+        }
+        a.q8 = q8.alloc(need);
         lamplight_flyx::round(a);
         return;
     }
@@ -3675,6 +3762,9 @@ static const char * ggml_backend_cuda_get_name(ggml_backend_t backend) {
 static void ggml_backend_cuda_free(ggml_backend_t backend) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
 
+#ifdef GGML_CUDA_FLYX
+    ggml_cuda_flyx_stage_free(cuda_ctx); // Lamplight 0233
+#endif
     delete cuda_ctx;
     delete backend;
 }
@@ -6791,6 +6881,12 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
     ggml_cuda_set_device(cuda_ctx->device);
+
+#ifdef GGML_CUDA_FLYX
+    if (ggml_cuda_flyx_stage_once_on()) {
+        ggml_cuda_flyx_stage_clear(cuda_ctx); // Lamplight 0233: a reused graph fills its tensors again
+    }
+#endif
 
     cuda_ctx->graph_has_trellis_op = false;
     for (int i = 0; i < cgraph->n_nodes; ++i) {

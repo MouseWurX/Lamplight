@@ -329,13 +329,17 @@ size_t round_q8_bytes(int rows, int64_t K) {
 size_t split_parts_floats() { return size_t(4) * 16 * kRoundPartsColumns; }
 size_t split_count_ints() { return size_t(kRoundPartsColumns / 8); }
 
-void round(const RoundArgs & a) {
+namespace {
+void check_round(const RoundArgs & a) {
     const int dt = dtype_of(a.ggml_type);
     if (dt < 0 || a.rows < 1 || a.rows > 16 || a.K % 32 || (a.ldx & 1) || a.ldx > INT32_MAX || a.ldy > INT32_MAX) {
         std::fprintf(stderr, "lamplight flyx-rounds: a round it does not take (type %d, rows %d, K %d)\n",
                      a.ggml_type, a.rows, a.K);
         std::abort();
     }
+}
+// The scratch's three parts (round_q8_bytes): q8 at 0, the scales, the sums.
+Scratch carve(const RoundArgs & a) {
     uint8_t * base = static_cast<uint8_t *>(a.q8);
     const size_t r = size_t(a.rows), k = size_t(a.K);
     Scratch sc;
@@ -347,6 +351,13 @@ void round(const RoundArgs & a) {
     sc.round_parts_cap = a.split_parts ? split_parts_floats() : 0;
     sc.round_count = a.split_count;
     sc.round_count_cap = a.split_count ? split_count_ints() : 0;
+    return sc;
+}
+}  // namespace
+
+void round_stage(const RoundArgs & a) {
+    check_round(a);
+    const Scratch sc = carve(a);
     KernelOptions o;
     o.tuning = a.tuning;
     o.pdl = a.pdl;
@@ -356,13 +367,30 @@ void round(const RoundArgs & a) {
     L.opt = &o;
     launch_dependent(k_stage_q8_round_fast<true>, dim3((a.K / 32 + kStageGroups - 1) / kStageGroups, a.rows), dim3(32),
                      L, static_cast<const void *>(a.x), int(a.ldx), a.K, sc.q8, sc.q8_scale, sc.q8_sums);
+}
+
+void round_gemm(const RoundArgs & a) {
+    check_round(a);
+    const Scratch sc = carve(a);
+    KernelOptions o;
+    o.tuning = a.tuning;
+    o.pdl = a.pdl;
+    Launch L;
+    L.st = a.st;
+    L.scratch = &sc;
+    L.opt = &o;
     BlockMat W;
     W.data = static_cast<const uint8_t *>(a.payload);
     W.scales = static_cast<const uint16_t *>(a.scales);
-    W.dtype = dt;
+    W.dtype = dtype_of(a.ggml_type);
     W.rows = a.N;
     W.q8 = true;
     gemm_blocks_round_q8(W, a.K, a.y, int(a.ldy), a.rows, false, L);
+}
+
+void round(const RoundArgs & a) {
+    round_stage(a);
+    round_gemm(a);
 }
 
 }  // namespace lamplight_flyx
