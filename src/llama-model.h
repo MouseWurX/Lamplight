@@ -860,6 +860,12 @@ struct llama_model {
     struct ggml_tensor * output_norm_enc = nullptr;
 
 
+    // Lamplight 0225 (LLAMA_DRAFT_HEAD=sign): a 1-bit (Q1_0: signs, one scale a block) copy of output, made by an
+    // MTP context, for drafts' rough scores over the whole vocabulary (llm_graph_context::build_draft_head)
+    mutable struct ggml_tensor * output_sign = nullptr;
+    mutable std::vector<std::shared_ptr<void>> output_sign_owned; // its ggml context and buffer
+    bool make_output_sign() const;
+
     // NVFP4 per-tensor scale2, input_scale for LM head
     struct ggml_tensor * output_s    = nullptr;
     struct ggml_tensor * output_in_s = nullptr;

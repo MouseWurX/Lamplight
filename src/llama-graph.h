@@ -1240,6 +1240,13 @@ struct llm_graph_context {
               ggml_tensor * cur,
               ggml_tensor * w_s = nullptr) const;
 
+    // Lamplight 0225: a draft head's logits; with the model's 1-bit copy of the head (LLAMA_DRAFT_HEAD=sign) every
+    // token is scored roughly and only the best LLAMA_DRAFT_HEAD_K (256) exactly, the rest left at -1e30
+    ggml_tensor * build_draft_head(
+              ggml_tensor * w,
+              ggml_tensor * cur,
+              ggml_tensor * w_s = nullptr) const;
+
     // trellis fork: the logits of a coded lm_head in frequency bands (llama_trellis::bands)
     ggml_tensor * build_trellis_bands(ggml_tensor * cur) const;
 

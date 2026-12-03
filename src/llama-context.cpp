@@ -870,6 +870,16 @@ llama_context::llama_context(
                     cparams.kq_mask_backend ? ggml_backend_dev_name(dev) : "the scheduler's choice");
         }
 
+        // Lamplight 0225: an MTP context with LLAMA_DRAFT_HEAD=sign drafts from the 1-bit copy of the head
+        if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+            if (const char * dh = getenv("LLAMA_DRAFT_HEAD"); dh != nullptr && *dh != '\0') {
+                if (strcmp(dh, "sign") != 0) {
+                    LLAMA_LOG_WARN("%s: !!! LLAMA_DRAFT_HEAD=%s NOT USED: it must be sign\n", __func__, dh);
+                } else if (!model.make_output_sign()) {
+                    LLAMA_LOG_WARN("%s: !!! LLAMA_DRAFT_HEAD=sign NOT USED: this head can't be copied (not loaded, banded, NVFP4-scaled, repacked or coded)\n", __func__);
+                }
+            }
+        }
         sched_reserve();
 
         if (!cparams.flash_attn) {
