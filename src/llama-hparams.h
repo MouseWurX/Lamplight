@@ -67,6 +67,11 @@ struct llama_hparams {
     bool swin_norm;
     bool norm_before_residual = false;
     bool norm_before_fc       = false;
+    // Lamplight 0263: EAGLE-4 (an eagle3 file): each tap normalised before fc, the normalised output carried on,
+    // and the low-rank candidate head's candidates scored by the full head (0: no candidate head)
+    bool     eagle4_norm_per_tap = false;
+    bool     eagle4_norm_output  = false;
+    uint32_t eagle4_n_cands      = 0;
 
     uint32_t n_ctx_train; // context size the model was trained on
     uint32_t n_embd;

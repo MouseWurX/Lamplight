@@ -941,6 +941,8 @@ struct llama_model {
     struct ggml_tensor * fc_s    = nullptr;
     struct ggml_tensor * fc_in_s = nullptr;
     struct ggml_tensor * d2t = nullptr;  // draft to target vocabulary mapping
+    struct ggml_tensor * cand_down = nullptr; // Lamplight 0263: EAGLE-4's low-rank candidate head [n_embd, rank]
+    struct ggml_tensor * cand_up   = nullptr; // [rank, n_vocab]
 
     // dspark
     struct ggml_tensor * dspark_markov_w1   = nullptr;

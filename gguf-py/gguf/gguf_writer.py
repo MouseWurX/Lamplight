@@ -1130,6 +1130,15 @@ class GGUFWriter:
     def add_norm_before_fc(self, value: bool) -> None:
         self.add_bool(Keys.LLM.NORM_BEFORE_FC.format(arch=self.arch), value)
 
+    def add_norm_per_tap(self, value: bool) -> None:
+        self.add_bool(Keys.LLM.NORM_PER_TAP.format(arch=self.arch), value)
+
+    def add_norm_output(self, value: bool) -> None:
+        self.add_bool(Keys.LLM.NORM_OUTPUT.format(arch=self.arch), value)
+
+    def add_candidate_count(self, value: int) -> None:
+        self.add_uint32(Keys.LLM.CANDIDATE_COUNT.format(arch=self.arch), value)
+
     def add_attention_output_group_count(self, count: int) -> None:
         self.add_uint32(Keys.Attention.OUTPUT_GROUP_COUNT.format(arch=self.arch), count)
 

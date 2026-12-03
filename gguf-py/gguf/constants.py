@@ -186,6 +186,9 @@ class Keys:
         HAS_CONFIDENCE_HEAD               = "{arch}.has_confidence_head"
         NORM_BEFORE_RESIDUAL              = "{arch}.norm_before_residual"
         NORM_BEFORE_FC                    = "{arch}.norm_before_fc"
+        NORM_PER_TAP                      = "{arch}.norm_per_tap"     # Lamplight 0263: EAGLE-4
+        NORM_OUTPUT                       = "{arch}.norm_output"
+        CANDIDATE_COUNT                   = "{arch}.candidate_count"
         REALTIME_DELAY_TOKENS             = "{arch}.realtime_delay_tokens"
         CLASSIFIER_FREE_GUIDANCE          = "{arch}.classifier_free_guidance"
 
@@ -1449,6 +1452,8 @@ class MODEL_TENSOR(IntEnum):
     # eagle3
     FC                     = auto()  # feature fusion layer
     D2T                    = auto()  # draft to target vocabulary mapping
+    CAND_DOWN              = auto()  # Lamplight 0263: EAGLE-4 low-rank candidate head
+    CAND_UP                = auto()
     # dspark
     DSPARK_MARKOV_W1       = auto()  # markov head: prev-token embed
     DSPARK_MARKOV_W2       = auto()  # markov head: bias projection
@@ -2449,6 +2454,8 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.LILICORR_IN_HEAD:                      "lilicorr.in_head",
     MODEL_TENSOR.LILICORR_ANCHOR_OUT_HEAD:              "lilicorr.anchor_out_head",
     MODEL_TENSOR.D2T:                       "d2t",
+    MODEL_TENSOR.CAND_DOWN:                 "cand_down",
+    MODEL_TENSOR.CAND_UP:                   "cand_up",
     MODEL_TENSOR.ATTN_V_GATE:               "blk.{bid}.attn_v_gate",
     MODEL_TENSOR.ATTN_V_EXP:                "blk.{bid}.attn_v_exps",
 }
@@ -6218,6 +6225,8 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.FC,
         MODEL_TENSOR.ENC_OUTPUT_NORM,
         MODEL_TENSOR.D2T,
+        MODEL_TENSOR.CAND_DOWN,
+        MODEL_TENSOR.CAND_UP,
     ],
     MODEL_ARCH.DFLASH: [
         MODEL_TENSOR.ATTN_POST_NORM,

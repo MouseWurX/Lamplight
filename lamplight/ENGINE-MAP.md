@@ -1399,3 +1399,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `tools/server/server-context.cpp`, `common/common.h`.
 - **Re-check on rebase:** the verify block (`common_sampler_sample_and_accept_n` path) and where `common_speculative_process` runs after the decode; the draft-param initializer in `update_slots`.
 - **Tests:** `lamplight/tests/spec-tree.py`, part 2 (Dec 3, cloud CPU: all passed).
+
+### 0263-eagle4-drafter: EAGLE-4 drafters as eagle3 files
+- **Why:** FLYX (enwove/flyx, Apache-2.0) runs EAGLE-4 drafters (one layer like EAGLE-3, per-tap norms, the normalised output carried on, a low-rank candidate head). Our eagle3 path held all but those parts.
+- **How:** keys `%s.norm_per_tap`, `%s.norm_output`, `%s.candidate_count` (`LLM_KV_NORM_PER_TAP/NORM_OUTPUT/CANDIDATE_COUNT`, `hparams.eagle4_*`), tensors `cand_down`/`cand_up` (`LLM_TENSOR_CAND_DOWN/UP`, `llama_model::cand_down/cand_up`). `src/models/eagle3.cpp`: 1-8 taps when EAGLE-4; the encoder norms `[n_embd_tgt, n_taps, n_tokens]` column by column and multiplies by `enc.output_norm`; the decoder puts the normed output in `t_h_nextn`; the candidate head is `top_k(cand_up(cand_down(g)))`, `get_rows` of the head, a batched `mul_mat`, `set_rows` into a -inf row; an optional sliding window uses the iswa attention input. `common/speculative.cpp`: the eagle3 drafter takes 1-8 taps when the file says `norm_per_tap`. Converter: `conversion/llama.py` (`is_eagle4`), gguf-py constants and writer.
+- **Upstream files:** `src/llama-arch.{h,cpp}`, `src/llama-hparams.h`, `src/llama-model.h`, `src/models/eagle3.cpp`, `common/speculative.cpp`, `conversion/{__init__,llama}.py`, `gguf-py/gguf/{constants,gguf_writer}.py`.
+- **Re-check on rebase:** upstream eagle3 graph changes (`graph<false>`), `ggml_get_rows`/`ggml_set_rows` shape rules, the eagle3 converter block in `conversion/llama.py`.
+- **Tests:** `lamplight/tests/eagle4.py` (Dec 3, cloud CPU: all passed).

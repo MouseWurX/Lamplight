@@ -563,7 +563,10 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
 
         target_layer_ids   = llama_model_target_layer_ids  (model_dft);
         target_layer_ids_n = llama_model_target_layer_ids_n(model_dft);
-        if (target_layer_ids_n != 3) {
+        // Lamplight 0263: EAGLE-4 drafts (eagle3 files with norm_per_tap) take 1 to 8 taps
+        char e4[8] = {};
+        const bool is_eagle4 = llama_model_meta_val_str(model_dft, "eagle3.norm_per_tap", e4, sizeof(e4)) >= 0 && std::strcmp(e4, "true") == 0;
+        if (is_eagle4 ? target_layer_ids_n < 1 || target_layer_ids_n > 8 : target_layer_ids_n != 3) {
             throw std::runtime_error("draft model is not eagle3 (expected 3 extract layers, got " +
                                      std::to_string(target_layer_ids_n) + ")");
         }

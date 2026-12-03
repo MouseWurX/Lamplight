@@ -6,13 +6,37 @@ void llama_model_eagle3::load_arch_hparams(llama_model_loader & ml) {
     if (!ml.get_arr(LLM_KV_TARGET_LAYERS, target_layer_ids, false)) {
         throw std::runtime_error("EAGLE3 model requires 'extract_layers' in GGUF metadata");
     }
-    if (target_layer_ids.size() != 3) {
-        throw std::runtime_error("EAGLE3 requires exactly 3 entries in 'extract_layers'");
+
+    // Lamplight 0263: EAGLE-4 (after FLYX, enwove/flyx, Apache-2.0): 1 to 8 taps, each normalised before fc, the
+    // normalised output carried on, a low-rank candidate head, an optional sliding window
+    ml.get_key(LLM_KV_NORM_PER_TAP,    hparams.eagle4_norm_per_tap, false);
+    ml.get_key(LLM_KV_NORM_OUTPUT,     hparams.eagle4_norm_output,  false);
+    ml.get_key(LLM_KV_CANDIDATE_COUNT, hparams.eagle4_n_cands,      false);
+    const bool eagle4 = hparams.eagle4_norm_per_tap || hparams.eagle4_norm_output || hparams.eagle4_n_cands > 0;
+    if (eagle4 ? target_layer_ids.empty() || target_layer_ids.size() > 8 : target_layer_ids.size() != 3) {
+        throw std::runtime_error(eagle4 ? "EAGLE-4 takes 1 to 8 entries in 'extract_layers'"
+                                        : "EAGLE3 requires exactly 3 entries in 'extract_layers'");
     }
-    LLAMA_LOG_INFO("%s: EAGLE3 extract_layers = [%d, %d, %d]\n", __func__,
-            target_layer_ids[0],
-            target_layer_ids[1],
-            target_layer_ids[2]);
+    {
+        std::string ids;
+        for (size_t i = 0; i < target_layer_ids.size(); ++i) {
+            ids += (i ? ", " : "") + std::to_string(target_layer_ids[i]);
+        }
+        LLAMA_LOG_INFO("%s: %s extract_layers = [%s]\n", __func__, eagle4 ? "EAGLE-4" : "EAGLE3", ids.c_str());
+    }
+    if (eagle4) {
+        LLAMA_LOG_INFO("%s: EAGLE-4 norm_per_tap = %d, norm_output = %d, candidates = %u\n", __func__,
+                hparams.eagle4_norm_per_tap, hparams.eagle4_norm_output, hparams.eagle4_n_cands);
+    }
+    if (ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW, hparams.n_swa, false) && hparams.n_swa > 0) {
+        hparams.swa_type = LLAMA_SWA_TYPE_STANDARD;
+        hparams.set_swa_pattern(0);
+        for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
+            hparams.is_swa_impl[il] = true;
+        }
+        hparams.rope_freq_base_train_swa  = hparams.rope_freq_base_train;
+        hparams.rope_freq_scale_train_swa = hparams.rope_freq_scale_train;
+    }
 
     uint32_t n_embd_tgt = 0;
 
@@ -57,14 +81,25 @@ void llama_model_eagle3::load_arch_tensors(llama_model_loader &) {
     // Feature fusion layer: projects 3 target layers to draft hidden size
     fc = create_tensor(tn(LLM_TENSOR_FC, "weight"), {n_embd_inp, n_embd}, 0);
 
-    // RMSNorm on the fused target features (input to fc), only when norm_before_fc is set.
-    if (hparams.norm_before_fc) {
+    // RMSNorm on the fused target features (input to fc), only when norm_before_fc is set (EAGLE-4: per tap)
+    if (hparams.norm_before_fc || hparams.eagle4_norm_per_tap) {
         output_norm_enc = create_tensor(tn(LLM_TENSOR_ENC_OUTPUT_NORM, "weight"), {n_embd_inp}, 0);
     }
 
     // Output layer (uses draft vocab size)
     output_norm = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd}, 0);
     output      = create_tensor(tn(LLM_TENSOR_OUTPUT,      "weight"), {n_embd, n_draft_vocab}, TENSOR_NOT_REQUIRED);
+
+    // Lamplight 0263: EAGLE-4's candidate head, the full head then scores only its candidates
+    if (hparams.eagle4_n_cands > 0) {
+        const auto * meta = ml->require_tensor_meta(tn(LLM_TENSOR_CAND_DOWN, "weight").str().c_str());
+        const int64_t rank = meta->ne[1];
+        if (d2t || rank <= 0 || hparams.eagle4_n_cands > n_draft_vocab) {
+            throw std::runtime_error("EAGLE-4 candidate head: a draft vocabulary (d2t), no rank, or more candidates than words");
+        }
+        cand_down = create_tensor(tn(LLM_TENSOR_CAND_DOWN, "weight"), {n_embd, rank}, 0);
+        cand_up   = create_tensor(tn(LLM_TENSOR_CAND_UP,   "weight"), {rank, n_draft_vocab}, 0);
+    }
 
     // Token embeddings (optional - Llama 3.3 70B EAGLE3 has its own)
     const struct ggml_tensor * tok_embd_meta = ml->get_tensor_meta(tn(LLM_TENSOR_TOKEN_EMBD, "weight").str().c_str());
@@ -127,8 +162,14 @@ llama_model_eagle3::graph<true>::graph(const llm_graph_params & params) : llm_gr
 
     cur = build_inp_embd_enc();
 
-    // RMSNorm on the fused target features before fc
-    if (hparams.norm_before_fc) {
+    // Lamplight 0263: EAGLE-4 normalises each tap on its own: [n_embd_tgt, n_taps, n_tokens], one norm a column
+    if (hparams.eagle4_norm_per_tap) {
+        const int64_t n_taps = (int64_t) model.target_layer_ids.size();
+        const int64_t n_tgt  = hparams.n_embd_inp_enc() / n_taps;
+        cur = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, cur, n_tgt, n_taps, n_tokens), hparams.f_norm_rms_eps);
+        cur = ggml_mul(ctx0, ggml_reshape_2d(ctx0, cur, n_tgt * n_taps, n_tokens), model.output_norm_enc);
+        cb(cur, "enc_tap_norm", -1);
+    } else if (hparams.norm_before_fc) {
         cur = build_norm(cur, model.output_norm_enc, NULL, LLM_NORM_RMS, -1);
         cb(cur, "enc_input_norm", -1);
     }
@@ -191,7 +232,14 @@ llama_model_eagle3::graph<false>::graph(const llm_graph_params & params) : llm_g
     // inp_pos - contains the positions
     ggml_tensor * inp_pos = build_inp_pos();
 
-    auto * inp_attn = build_attn_inp_kv();
+    // Lamplight 0263: an EAGLE-4 draft may slide a window (all its one layer)
+    llm_graph_input_attn_kv      * inp_attn      = nullptr;
+    llm_graph_input_attn_kv_iswa * inp_attn_iswa = nullptr;
+    if (hparams.swa_type != LLAMA_SWA_TYPE_NONE) {
+        inp_attn_iswa = build_attn_inp_kv_iswa();
+    } else {
+        inp_attn = build_attn_inp_kv();
+    }
 
     const float kq_scale = 1.0f/sqrtf(float(n_embd_head));
 
@@ -241,7 +289,11 @@ llama_model_eagle3::graph<false>::graph(const llm_graph_params & params) : llm_g
         cb(Qcur, "Qcur_rope", il);
         cb(Kcur, "Kcur_rope", il);
 
-        cur = build_attn(inp_attn,
+        cur = inp_attn_iswa
+            ? build_attn(inp_attn_iswa,
+                model.layers[il].wo, NULL, nullptr,
+                Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il)
+            : build_attn(inp_attn,
                 model.layers[il].wo, NULL, nullptr,
                 Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
 
@@ -272,14 +324,22 @@ llama_model_eagle3::graph<false>::graph(const llm_graph_params & params) : llm_g
 
     cur = inpL;
 
-    // Output prenorm state (for next token's g_embeddings in autoregressive generation)
-    ggml_set_output(cur);
-    res->t_h_nextn = cur;
+    if (hparams.eagle4_norm_output) {
+        // Lamplight 0263: EAGLE-4 carries its normalised output on
+        cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
+        cb(cur, "result_norm", -1);
+        ggml_set_output(cur);
+        res->t_h_nextn = cur;
+    } else {
+        // Output prenorm state (for next token's g_embeddings in autoregressive generation)
+        ggml_set_output(cur);
+        res->t_h_nextn = cur;
 
-    cur = build_norm(cur,
-            model.output_norm, NULL,
-            LLM_NORM_RMS, -1);
-    cb(cur, "result_norm", -1);
+        cur = build_norm(cur,
+                model.output_norm, NULL,
+                LLM_NORM_RMS, -1);
+        cb(cur, "result_norm", -1);
+    }
 
     // lm_head - projects to draft vocabulary
     // if the draft has no own output projection, inherit the target model's lm_head
@@ -291,7 +351,25 @@ llama_model_eagle3::graph<false>::graph(const llm_graph_params & params) : llm_g
         GGML_ASSERT(model_other->output != nullptr && "EAGLE3 decoder requires an output projection (own or from target model)");
         output = model_other->output;
     }
-    cur = build_lora_mm(output, cur);
+    if (model.cand_down) {
+        // Lamplight 0263: EAGLE-4: the rank-r head picks n_cands words, the full head scores only those; the others
+        // get -inf, so the draft is the best candidate (FLYX's flyx_ref/eagle4.py step)
+        const int64_t n_cands = hparams.eagle4_n_cands;
+        const int64_t n_out   = cur->ne[1];
+        const int64_t n_voc   = output->ne[1];
+        ggml_tensor * rough = build_lora_mm(model.cand_up, build_lora_mm(model.cand_down, cur));
+        cb(rough, "cand_rough", -1);
+        ggml_tensor * cands = ggml_cont(ctx0, ggml_top_k(ctx0, rough, n_cands));       // [n_cands, n_out]
+        ggml_tensor * rows  = ggml_reshape_3d(ctx0,
+                ggml_get_rows(ctx0, output, ggml_reshape_1d(ctx0, cands, n_cands * n_out)),
+                output->ne[0], n_cands, n_out);                                        // [n_embd, n_cands, n_out]
+        ggml_tensor * exact = ggml_mul_mat(ctx0, rows, ggml_reshape_3d(ctx0, cur, cur->ne[0], 1, n_out)); // [n_cands, 1, n_out]
+        ggml_tensor * full  = ggml_fill(ctx0, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, n_voc, n_out), -INFINITY);
+        cur = ggml_set_rows(ctx0, full, ggml_reshape_3d(ctx0, exact, 1, n_cands, n_out), cands);
+        cur = ggml_reshape_2d(ctx0, cur, n_voc, n_out);
+    } else {
+        cur = build_lora_mm(output, cur);
+    }
 
     if (model.d2t) {
         const int64_t n_draft_vocab = cur->ne[0];
