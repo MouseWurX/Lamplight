@@ -202,6 +202,9 @@ struct common_speculative_impl {
     int64_t t_draft_us  = 0; // total time spent in generating drafts in this implementation in microseconds.
     int64_t t_accept_us = 0; // total time spent in accumulation of this implementation in microseconds.
 
+    // Lamplight 0227: per sequence, whether the next process() batch is a check of guesses (a drafter drafted since)
+    std::vector<uint8_t> verify_next;
+
     common_speculative_impl(common_speculative_type type, uint32_t n_seq, int32_t n_max) : type(type), n_seq(n_seq), n_max(n_max) {}
 
     virtual ~common_speculative_impl() = default;
@@ -1906,6 +1909,41 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     // raon1nano: the MTP block was trained on (h_i, x_{i+1}) pairs only, so position 0 (no h) is not decoded
     bool skip_pos0 = false;
 
+    // Lamplight 0227 (LLAMA_MTP_FUSE=1): the catch-up of a check of guesses is held back and run in the next draft's
+    // first step, for the kept rows only (FLYX drafts inside the round: one pass instead of two). Rows on the host.
+    struct fuse_row { llama_token id; llama_pos pos; std::vector<float> h; };
+    bool fuse = false;
+    std::vector<std::vector<fuse_row>> fuse_rows; // [n_seq]
+    std::vector<int32_t>               fuse_keep; // [n_seq] rows kept (accept()), -1 before accept()
+
+    void fuse_flush(llama_seq_id only = -1) {
+        auto * ctx_dft = this->params.ctx_dft;
+        batch.clear();
+        for (llama_seq_id s = 0; s < (llama_seq_id) n_seq; ++s) {
+            if ((only >= 0 && s != only) || fuse_rows[s].empty()) {
+                continue;
+            }
+            if (fuse_keep[s] > 0) { // no draft came: the kept rows go in on their own
+                for (int32_t k = 0; k < fuse_keep[s] && k < (int32_t) fuse_rows[s].size(); ++k) {
+                    auto & r = fuse_rows[s][k];
+                    const int32_t idx = batch.add(r.id, r.pos, s, false);
+                    batch.set_embd_state(idx, { r.h.data(), 1, (size_t) n_embd });
+                }
+            }
+            // fuse_keep < 0: the check was undone (a restored checkpoint), so are its rows
+        }
+        if (batch.size() > 0 && llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
+            SPC_ERR("%s", "fused catch-up flush failed\n");
+        }
+        batch.clear();
+        for (llama_seq_id s = 0; s < (llama_seq_id) n_seq; ++s) {
+            if (only < 0 || s == only) {
+                fuse_rows[s].clear();
+                fuse_keep[s] = -1;
+            }
+        }
+    }
+
     common_speculative_impl_draft_mtp(const common_params_speculative & params, uint32_t n_seq)
         : common_speculative_impl(COMMON_SPECULATIVE_TYPE_DRAFT_MTP, n_seq, params.draft.n_max)
         , params(params.draft)
@@ -1963,6 +2001,21 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
         is_mem_shared = llama_get_ctx_other(ctx_dft) == ctx_tgt;
         chain_heads   = n_mtp_layers > 1 && !is_mem_shared;
+
+        // Lamplight 0227
+        fuse_rows.assign(n_seq, {});
+        fuse_keep.assign(n_seq, -1);
+        if (const char * f = getenv("LLAMA_MTP_FUSE"); f != nullptr && *f != '\0') {
+            if (strcmp(f, "1") != 0) {
+                SPC_WRN("!!! LLAMA_MTP_FUSE=%s NOT USED: it must be 1\n", f);
+            } else if (chain_heads || is_mem_shared || skip_pos0 ||
+                       common_context_can_seq_rm(ctx_dft) == COMMON_CONTEXT_SEQ_RM_TYPE_FULL) {
+                SPC_WRN("%s", "!!! LLAMA_MTP_FUSE=1 NOT USED: this MTP head (chained heads, shared memory, no first row, or no partial removal) can't take it\n");
+            } else {
+                fuse = true;
+                SPC_INF("%s", "the MTP catch-up runs inside the next draft's first step (LLAMA_MTP_FUSE=1)\n");
+            }
+        }
 
         llama_set_embeddings_nextn(ctx_tgt, true, /*masked*/ is_mem_shared);
         llama_set_embeddings_nextn(ctx_dft, true, /*masked*/ true);
@@ -2022,6 +2075,11 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         // reset here rather than per round, or two identical requests differ
         common_sampler_reset(smpls[seq_id].get());
 
+        if (fuse && seq_id >= 0 && seq_id < (llama_seq_id) n_seq) { // Lamplight 0227: a new prompt drops a held check
+            fuse_rows[seq_id].clear();
+            fuse_keep[seq_id] = -1;
+        }
+
         const int32_t N = (int32_t) prompt.size();
         if (N <= 0) {
             return;
@@ -2049,6 +2107,10 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         }
 
         const int32_t n_tokens = batch_in.size();
+
+        if (fuse) {
+            fuse_flush(); // Lamplight 0227: a held check that no draft took
+        }
 
         // remember the first and last batch index for each sequence
         std::fill(i_batch_beg.begin(), i_batch_beg.end(), -1);
@@ -2091,12 +2153,37 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
             const float * h_tgt = dev_rows ? nullptr : llama_get_embeddings_nextn(ctx_tgt);
 
+            // Lamplight 0227: a check of guesses (text tokens only) is held, with its rows' h on the host
+            std::vector<uint8_t> hold(n_seq, 0);
+            if (fuse) {
+                for (llama_seq_id s = 0; s < (llama_seq_id) n_seq; ++s) {
+                    if (i_batch_beg[s] < 0 || s >= (llama_seq_id) verify_next.size() || !verify_next[s]) {
+                        continue;
+                    }
+                    bool text = true;
+                    for (int k = i_batch_beg[s]; k <= i_batch_end[s]; ++k) {
+                        text = text && batch_in.tokens[k].seq_id == s && batch_in.tokens[k].id != LLAMA_TOKEN_NULL;
+                    }
+                    hold[s] = text ? 1 : 0;
+                }
+            }
+
             for (int k = 0; k < n_tokens; ++k) {
                 const auto & t = batch_in.tokens[k];
 
                 const llama_seq_id seq_id = t.seq_id;
 
                 if (skip_pos0 && t.pos[0] == 0) {
+                    continue;
+                }
+
+                if (hold[seq_id]) {
+                    fuse_row r { t.id, t.pos[0], {} };
+                    if (k == i_batch_beg[seq_id]) {
+                        r.h = pending_h[seq_id]; // the row before the check: its h is pending_h now
+                    } // the others' h (row k - 1 of this check) arrive in accept(), for the kept rows only
+                    fuse_rows[seq_id].push_back(std::move(r));
+                    fuse_keep[seq_id] = -1;
                     continue;
                 }
 
@@ -2223,6 +2310,14 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 common_sampler_reset(smpls[seq_id].get());
             }
 
+            // Lamplight 0227: the held check's kept rows go in the same step, before the last token
+            if (fuse && fuse_keep[seq_id] > 0) {
+                for (auto & r : fuse_rows[seq_id]) {
+                    const int32_t ih = batch.add(r.id, r.pos, seq_id, false);
+                    batch.set_embd_state(ih, { r.h.data(), 1, (size_t) n_embd });
+                }
+            }
+
             const int32_t idx = batch.add(dp.id_last, dp.pos0, seq_id, true);
             batch.set_embd_state(idx, { pending_h[seq_id].data(), 1, (size_t) n_embd });
 
@@ -2253,6 +2348,14 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             }
 
             int ret = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+            if (fuse && i == 0) { // Lamplight 0227: the held rows went in with the first step
+                for (llama_seq_id s = 0; s < (llama_seq_id) n_seq; ++s) {
+                    if (drafting[s] && fuse_keep[s] > 0) {
+                        fuse_rows[s].clear();
+                        fuse_keep[s] = -1;
+                    }
+                }
+            }
             if (ret != 0) {
                 SPC_ERR("llama_process[%d] returned %d\n", i, ret);
                 break;
@@ -2368,6 +2471,24 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         }
 
         const int32_t i_h = std::min<int32_t>(n_accepted, n_rows - 1);
+
+        // Lamplight 0227: the held check keeps rows 0..i_h; row k's h is the check's row k - 1
+        if (fuse && !fuse_rows[seq_id].empty()) {
+            const int32_t keep = std::min<int32_t>(i_h + 1, (int32_t) fuse_rows[seq_id].size());
+            const size_t row_bytes = (size_t) n_embd * sizeof(float);
+            for (int32_t k = 1; k < keep; ++k) {
+                auto & h = fuse_rows[seq_id][k].h;
+                h.resize(n_embd);
+                if (dev_rows) {
+                    llama_get_embeddings_nextn_rows(params.ctx_tgt, verify_row0[seq_id] + k - 1, 1, h.data());
+                } else {
+                    std::memcpy(h.data(), verify_h[seq_id].data() + (size_t) (k - 1) * n_embd, row_bytes);
+                }
+            }
+            fuse_rows[seq_id].resize(keep);
+            fuse_keep[seq_id] = keep;
+        }
+
         if (dev_rows) {
             // process() already fetched the last row
             if (i_h != n_rows - 1) {
@@ -2382,6 +2503,10 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     bool get_state(llama_seq_id seq_id, std::vector<uint8_t> & data) const override {
         if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
             return false;
+        }
+
+        if (fuse && !fuse_rows[seq_id].empty()) { // Lamplight 0227: a saved state holds every kept row
+            const_cast<common_speculative_impl_draft_mtp *>(this)->fuse_flush(seq_id);
         }
 
         const size_t row_bytes = (size_t) n_embd * sizeof(float);
@@ -2838,6 +2963,9 @@ struct common_speculative {
     // Lamplight 0226 (LLAMA_SPEC_LOOKUP_REST=1): words left before a sequence's lookup drafters draft again, after a
     // lookup round kept fewer than 4 guesses (FLYX's RoundChooser: kLookupWorth 4, kLookupRest 32)
     std::vector<int32_t> lookup_rest;
+
+    // Lamplight 0227: sequences a drafter drafted for since the last process()
+    std::vector<uint8_t> drafted;
 
     std::vector<double> synth_probs;
 };
@@ -3385,6 +3513,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
         /* .impls       = */ std::move(impls),
         /* .impl_last   = */ std::vector<common_speculative_impl *>(n_seq, nullptr),
         /* .lookup_rest = */ std::vector<int32_t>(n_seq, 0),
+        /* .drafted     = */ std::vector<uint8_t>(n_seq, 0),
         /* .synth_probs = */ {},
     });
 
@@ -3453,8 +3582,10 @@ bool common_speculative_process(common_speculative * spec, const common_batch & 
     }
 
     for (auto & impl : spec->impls) {
+        impl->verify_next = spec->drafted; // Lamplight 0227
         result = result && impl->process(batch);
     }
+    std::fill(spec->drafted.begin(), spec->drafted.end(), 0);
 
     return result;
 }
@@ -3578,6 +3709,7 @@ void common_speculative_draft(common_speculative * spec) {
 
                     // remember which implementation was used
                     spec->impl_last[seq_id] = impl.get();
+                    spec->drafted[seq_id]   = 1; // Lamplight 0227
 
                     impl->n_gen_drafts++;
                     impl->n_gen_tokens += result.size();
