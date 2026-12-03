@@ -1364,3 +1364,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** no change.
 - **Re-check on rebase:** take the base's copy if it is newer.
 - **Tests:** llama-server with a tiny made-up brain (Dec 2, cloud, Linux): health, chat plain and streamed, apply-template, props, `lamplight/tests/responses-tools.py` 6 of 6, a `..` path gives 404. Windows and Mac builds: the workflow.
+
+### 0223-qwen4-qsa-ratio: trunk QSA ratios kept (converter) and repaired (engine)
+- **Why:** transformers 5.25+ renames Qwen4-Exp's "full_attention" layer type to "indexed_attention"; the converter wrote ratio 0 for every trunk attention layer, so a freshly converted Flash-Next / Qwen 4 file had QSA only in the MTP block and stopped at the first decode.
+- **How:** `conversion/qwen4exp.py` takes both names. `src/models/qwen4exp.cpp` `load_arch_hparams`: when `indexer_kpool > 0` but no non-recurrent trunk layer has a ratio, they all get `indexer_kpool`, with a warning.
+- **Words:** files with the trunk ratios set are unchanged; a broken file gives the same odds as a fixed one (stand-in, max KLD 1e-6).
+- **Upstream files:** `conversion/qwen4exp.py`, `src/models/qwen4exp.cpp`.
+- **Re-check on rebase:** drop the engine repair once upstream's converter is fixed and old files are gone; keep the converter fix until upstream has it.
+- **Tests:** `lamplight/tests/qwen4-prep.py`.

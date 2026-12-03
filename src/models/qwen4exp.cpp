@@ -166,6 +166,30 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
         }
     }
 
+    // Lamplight 0223: a converter run with a transformers that knows Qwen4-Exp reads layer_types as
+    // "indexed_attention" and wrote compress ratio 0 for every trunk attention layer, with only the MTP block's
+    // set. Such a file has QSA nowhere in the trunk (and stopped at the first decode on the unused k-pool input).
+    // Every attention layer of the Qwen4-Exp family is a QSA layer, so give the trunk ones the MTP block's ratio
+    if (hparams.indexer_kpool > 0) {
+        uint32_t n_attn = 0, n_qsa = 0;
+        for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+            if (!hparams.is_recr(il)) {
+                n_attn++;
+                n_qsa += hparams.dsv4_compress_ratios[il] > 0;
+            }
+        }
+        if (n_attn > 0 && n_qsa == 0) {
+            LLAMA_LOG_WARN("%s: this file sets no QSA compress ratio on its %u trunk attention layers (a converter "
+                           "that read layer_types as indexed_attention); using the MTP block's ratio %u for them\n",
+                           __func__, n_attn, hparams.indexer_kpool);
+            for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+                if (!hparams.is_recr(il)) {
+                    hparams.dsv4_compress_ratios[il] = hparams.indexer_kpool;
+                }
+            }
+        }
+    }
+
     // the PLE conv history is a row of the recurrent cache, which linear layers alone have
     for (uint32_t i = 0; i < hparams.n_layer_all; ++i) {
         if (hparams.is_ple(i) && !hparams.is_recr(i)) {
