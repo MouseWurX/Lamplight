@@ -38,6 +38,7 @@ void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_DFLASH_SELECTOR_RANK,    hparams.dflash_selector_rank,    false);
     ml.get_key(LLM_KV_DFLASH_SELECTOR_TOP_K,   hparams.dflash_selector_top_k,   false);
     ml.get_key(LLM_KV_DFLASH_SELECTOR_SOFTCAP_AFTER_CORRECTION, hparams.dflash_softcap_post, false); // Lamplight 0209
+    ml.get_key(LLM_KV_DSPINE_BRIDGE_EPS, hparams.dspine_bridge_eps, false); // Lamplight 0265
     const bool has_lilicorr = ml.get_key(LLM_KV_LILICORR_HIDDEN_SIZE, hparams.lilicorr_hidden_size, false);
     ml.get_key(LLM_KV_LILICORR_CANDIDATE_TOPK, hparams.lilicorr_candidate_topk, has_lilicorr);
     ml.get_key(LLM_KV_LILICORR_NUM_HEADS,      hparams.lilicorr_num_heads,      has_lilicorr);
@@ -440,6 +441,34 @@ void llama_model_dflash::load_arch_tensors(llama_model_loader &) {
             layer.dflash_ffn_conv_base  = create_tensor(tn(LLM_TENSOR_DFLASH_FFN_CONV_BASE, i), { n_embd, kernel, 2 }, 0);
             layer.dflash_ffn_conv_proj  = create_tensor(tn(LLM_TENSOR_DFLASH_FFN_CONV_PROJ,  "weight", i), { n_embd, projected }, 0);
         }
+    }
+
+    // Lamplight 0265 dspine-drafter: Tencent's DSpine, a causal block drafter with a code bridge after every layer
+    if (const ggml_tensor * cb_meta = ml->get_tensor_meta("dspine_codebook.weight")) {
+        const int64_t code = cb_meta->ne[0];
+        const ggml_tensor * gate_meta = ml->require_tensor_meta("dspine_gate.weight");
+        const int64_t rank = gate_meta->ne[1];
+        const int64_t top_k = hparams.dflash_selector_top_k;
+        if (selector_meta || conv_meta || hparams.lilicorr_layers > 0 || markov_meta || d2t_meta) {
+            throw std::runtime_error("DSpine drafter: DFlash2, DSpark or LiLiCorr parts beside the code bridge");
+        }
+        bool causal = false; // the walk's drafts depend on no later row only if the block attends causally
+        ml->get_key(LLM_KV_ATTENTION_CAUSAL, causal, false);
+        if (code <= 0 || rank <= 0 || top_k < 2 || top_k > 16 || !causal || !(hparams.dspine_bridge_eps > 0.0f) ||
+                hparams.dflash_block_size < 2 || n_embd < top_k * (top_k + 1)) {
+            throw std::runtime_error("DSpine drafter: needs causal blocks, a bridge eps, and a walk over 2..16 candidates");
+        }
+        dspine_codebook = create_tensor(tn(LLM_TENSOR_DSPINE_CODEBOOK, "weight"), { code, n_vocab }, 0);
+        dspine_gate     = create_tensor(tn(LLM_TENSOR_DSPINE_GATE,     "weight"), { code, rank }, 0);
+        dspine_gate_b   = create_tensor(tn(LLM_TENSOR_DSPINE_GATE,     "bias"),   { rank }, 0);
+        dspine_pred     = create_tensor(tn(LLM_TENSOR_DSPINE_PRED,     "weight"), { code, rank }, 0);
+        dspine_prev     = create_tensor(tn(LLM_TENSOR_DSPINE_PREV,     "weight"), { code, rank }, 0);
+        for (int i = 0; i < n_layer; ++i) {
+            layers[i].dspine_read  = create_tensor(tn(LLM_TENSOR_DSPINE_READ,  "weight", i), { n_embd, code }, 0);
+            layers[i].dspine_write = create_tensor(tn(LLM_TENSOR_DSPINE_WRITE, "weight", i), { rank, n_embd }, 0);
+        }
+        LLAMA_LOG_INFO("%s: DSpine code bridge: code %lld, rank %lld, walk over %lld candidates\n", __func__,
+                (long long) code, (long long) rank, (long long) top_k);
     }
 }
 
@@ -1268,6 +1297,144 @@ static void inkling2_build_block(llm_graph_context & g, const llama_model & mode
     res->add_input(std::move(inp));
 }
 
+// Lamplight 0265 dspine-drafter: Tencent's DSpine (Zhang et al., "Draft in Parallel, Condition Through Depth", 2026),
+// ported from FLYX (github.com/enwove/flyx, Apache-2.0, Copyright 2026 The flyx Authors;
+// python/reference/flyx_ref/dspine.py). After every layer the code bridge passes a low-rank message from each block
+// row to the row after it:
+//   rms_r = sqrt(mean(x_r^2)), u_r = read(x_r / (rms_r + eps)), c_r = sqrt(C) u_r / (|u_r| + eps) (row 0: its token's
+//   codebook row times sqrt(C)), m_r = sigmoid(gate c_r + pred c_{r-1} + gate_bias) * prev c_{r-1} (m_0 = 0),
+//   x_r += rms_r * write m_r.
+// The last layer's x, rms and gate c (before its write) are kept for the lattice.
+struct dspine_last {
+    ggml_tensor * raw = nullptr; // [n_embd, n_tokens]
+    ggml_tensor * rms = nullptr; // [1, n_tokens]
+    ggml_tensor * gq  = nullptr; // [rank, n_tokens], gate c_r + gate_bias
+};
+
+static ggml_tensor * build_dspine_write(llm_graph_context & g, const llama_model & model, const llama_layer & layer,
+        ggml_tensor * x, ggml_tensor * tokens, int64_t n_blocks, dspine_last & last) {
+    ggml_context * ctx0 = g.ctx0;
+    const int64_t n_tokens = x->ne[1];
+    const int64_t tpb      = n_tokens / n_blocks;
+    const int64_t code     = model.dspine_codebook->ne[0];
+    const int64_t rank     = model.dspine_gate->ne[1];
+    const float   eps      = g.hparams.dspine_bridge_eps;
+    const float   sq       = sqrtf((float) code);
+
+    ggml_tensor * rms = ggml_sqrt(ctx0, ggml_mean(ctx0, ggml_sqr(ctx0, x)));                 // [1, T]
+    ggml_tensor * u   = ggml_div(ctx0, ggml_mul_mat(ctx0, layer.dspine_read, x), ggml_scale_bias(ctx0, rms, 1.0f, eps));
+    ggml_tensor * un  = ggml_sqrt(ctx0, ggml_sum_rows(ctx0, ggml_sqr(ctx0, u)));             // [1, T]
+    ggml_tensor * c   = ggml_scale(ctx0, ggml_div(ctx0, u, ggml_scale_bias(ctx0, un, 1.0f, eps)), sq);
+    c = ggml_reshape_3d(ctx0, c, code, tpb, n_blocks);
+
+    // row 0's code is its token's (the anchor's)
+    ggml_tensor * anchor_ids = ggml_cont_1d(ctx0, ggml_view_2d(ctx0, tokens, 1, n_blocks, tpb * tokens->nb[0], 0), n_blocks);
+    ggml_tensor * c0 = ggml_reshape_3d(ctx0, ggml_scale(ctx0, ggml_get_rows(ctx0, model.dspine_codebook, anchor_ids), sq), code, 1, n_blocks);
+    c = ggml_concat(ctx0, c0, ggml_cont(ctx0, ggml_view_3d(ctx0, c, code, tpb - 1, n_blocks, c->nb[1], c->nb[2], c->nb[1])), 1);
+    c = ggml_reshape_2d(ctx0, c, code, n_tokens);
+
+    ggml_tensor * q  = ggml_add(ctx0, ggml_mul_mat(ctx0, model.dspine_gate, c), model.dspine_gate_b); // [R, T]
+    ggml_tensor * s  = ggml_reshape_3d(ctx0, ggml_mul_mat(ctx0, model.dspine_pred, c), rank, tpb, n_blocks);
+    ggml_tensor * v  = ggml_reshape_3d(ctx0, ggml_mul_mat(ctx0, model.dspine_prev, c), rank, tpb, n_blocks);
+    ggml_tensor * q3 = ggml_reshape_3d(ctx0, q, rank, tpb, n_blocks);
+
+    auto rows = [&](ggml_tensor * t, int64_t beg) {
+        return ggml_cont(ctx0, ggml_view_3d(ctx0, t, rank, tpb - 1, n_blocks, t->nb[1], t->nb[2], beg * t->nb[1]));
+    };
+    ggml_tensor * m = ggml_mul(ctx0, ggml_sigmoid(ctx0, ggml_add(ctx0, rows(q3, 1), rows(s, 0))), rows(v, 0));
+    m = ggml_concat(ctx0, ggml_fill(ctx0, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, rank, 1, n_blocks), 0.0f), m, 1);
+    m = ggml_reshape_2d(ctx0, m, rank, n_tokens);
+
+    last.raw = x;
+    last.rms = rms;
+    last.gq  = q;
+    return ggml_add(ctx0, x, ggml_mul(ctx0, ggml_mul_mat(ctx0, layer.dspine_write, m), rms));
+}
+
+// The DSpine walk as a DFlash2 lattice (build_dflash2_selector's layout): row r of a block holds the head's top-k
+// candidates, then each candidate's score after each candidate p of row r - 1 (the anchor for row 1): the head's
+// logit of the row redone with the drafted token's code e in place of the predicted c_{r-1} in the last write,
+//   x'_r = x_r + rms_r * write (sigmoid(gate c_r + pred e + gate_bias) * prev e),  score = head . norm(x'_r)
+// (FLYX takes the argmax of head . (x'_r * norm_w), the same choice; the full norm makes the scores logits, so the
+// sampled walk and the tree rule of Lamplight 0261 read them as DFlash2's).
+static void build_dspine_lattice(llm_graph_context & g, const llama_model & model, ggml_tensor * tokens,
+        const dspine_last & last, ggml_tensor * output, ggml_tensor * output_s, int64_t n_blocks) {
+    ggml_context * ctx0 = g.ctx0;
+    auto         & res  = g.res;
+    const auto & hparams = g.hparams;
+
+    const int64_t n_embd   = g.n_embd;
+    const int64_t n_tokens = g.n_tokens;
+    const int64_t top_k    = hparams.dflash_selector_top_k;
+    const int64_t code     = model.dspine_codebook->ne[0];
+    const int64_t rank     = model.dspine_gate->ne[1];
+    const float   sq       = sqrtf((float) code);
+    const int64_t tpb      = n_tokens / n_blocks;
+    const int64_t block_size = std::min<int64_t>(tpb, hparams.dflash_block_size);
+    const int64_t row_used = top_k + top_k * top_k;
+    ggml_tensor * write = model.layers[g.n_layer - 1].dspine_write;
+
+    ggml_tensor * cand_blk = ggml_reshape_3d(ctx0, ggml_top_k(ctx0, res->t_logits, top_k), top_k, tpb, n_blocks);
+    ggml_tensor * raw_blk  = ggml_reshape_3d(ctx0, last.raw, n_embd, tpb, n_blocks);
+    ggml_tensor * rms_blk  = ggml_reshape_3d(ctx0, last.rms, 1,      tpb, n_blocks);
+    ggml_tensor * gq_blk   = ggml_reshape_3d(ctx0, last.gq,  rank,   tpb, n_blocks);
+
+    auto run = [&](ggml_tensor * t, int64_t ne0, int64_t beg, int64_t n_pos) {
+        return ggml_reshape_4d(ctx0, ggml_cont(ctx0, ggml_view_3d(ctx0, t, ne0, n_pos, n_blocks, t->nb[1], t->nb[2], beg * t->nb[1])),
+                ne0, 1, n_pos, n_blocks);
+    };
+
+    auto score_run = [&](int64_t beg, int64_t n_pos, ggml_tensor * pred_ids) {
+        const int64_t n_pred = pred_ids->ne[0] / (n_pos * n_blocks);
+        ggml_tensor * e = ggml_reshape_4d(ctx0, ggml_scale(ctx0, ggml_get_rows(ctx0, model.dspine_codebook, pred_ids), sq),
+                code, n_pred, n_pos, n_blocks);
+        ggml_tensor * gate = ggml_sigmoid(ctx0, ggml_add(ctx0, ggml_mul_mat(ctx0, model.dspine_pred, e), run(gq_blk, rank, beg, n_pos)));
+        ggml_tensor * m    = ggml_mul(ctx0, gate, ggml_mul_mat(ctx0, model.dspine_prev, e));
+        ggml_tensor * xr   = ggml_add(ctx0, ggml_mul(ctx0, ggml_mul_mat(ctx0, write, m), run(rms_blk, 1, beg, n_pos)),
+                run(raw_blk, n_embd, beg, n_pos));                                          // [n_embd, n_pred, n_pos, n_blocks]
+        ggml_tensor * xn   = ggml_mul(ctx0, ggml_rms_norm(ctx0, xr, hparams.f_norm_rms_eps), model.output_norm);
+
+        ggml_tensor * cand_run = ggml_cont(ctx0, ggml_view_3d(ctx0, cand_blk, top_k, n_pos, n_blocks,
+                    cand_blk->nb[1], cand_blk->nb[2], beg * cand_blk->nb[1]));
+        ggml_tensor * head = ggml_reshape_4d(ctx0,
+                ggml_get_rows(ctx0, output, ggml_reshape_1d(ctx0, cand_run, top_k * n_pos * n_blocks)), n_embd, top_k, n_pos, n_blocks);
+        ggml_tensor * score = ggml_mul_mat(ctx0, head, xn);                                  // [top_k, n_pred, n_pos, n_blocks]
+        if (output_s) {
+            score = ggml_mul(ctx0, score, output_s);
+        }
+        if (hparams.f_logit_scale != 0.0f) {
+            score = ggml_scale(ctx0, score, hparams.f_logit_scale);
+        }
+        if (hparams.f_final_logit_softcapping > 0.0f) {
+            const float cap = hparams.f_final_logit_softcapping;
+            score = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, score, 1.0f / cap)), cap);
+        }
+        if (n_pred == 1) {
+            score = ggml_repeat_4d(ctx0, score, top_k, top_k, n_pos, n_blocks);
+        }
+        ggml_tensor * row = ggml_concat(ctx0, ggml_cast(ctx0, cand_run, GGML_TYPE_F32),
+                ggml_reshape_3d(ctx0, ggml_cont(ctx0, score), top_k * top_k, n_pos, n_blocks), 0);
+        return ggml_pad(ctx0, row, n_embd - row_used, 0, 0, 0);
+    };
+
+    ggml_tensor * packed = ggml_fill(ctx0, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, n_embd, 1, n_blocks), 0.0f);
+    if (block_size > 1) {
+        ggml_tensor * anchor_ids = ggml_cont_1d(ctx0, ggml_view_2d(ctx0, tokens, 1, n_blocks, tpb * tokens->nb[0], 0), n_blocks);
+        packed = ggml_concat(ctx0, packed, score_run(1, 1, anchor_ids), 1);
+    }
+    if (block_size > 2) {
+        ggml_tensor * prev_ids = ggml_reshape_1d(ctx0,
+                ggml_cont(ctx0, ggml_view_3d(ctx0, cand_blk, top_k, block_size - 2, n_blocks,
+                        cand_blk->nb[1], cand_blk->nb[2], cand_blk->nb[1])),
+                top_k * (block_size - 2) * n_blocks);
+        packed = ggml_concat(ctx0, packed, score_run(2, block_size - 2, prev_ids), 1);
+    }
+    packed = ggml_reshape_2d(ctx0, packed, n_embd, block_size * n_blocks);
+    g.cb(packed, "dspine_lattice", -1);
+    res->t_h_nextn = packed;
+    ggml_build_forward_expand(g.gf, packed);
+}
+
 template <>
 llama_model_dflash::graph<false>::graph(const llm_graph_params & params) : llm_graph_context(params) {
     const int64_t n_embd_inp = hparams.n_embd_inp_enc();
@@ -1438,6 +1605,11 @@ llama_model_dflash::graph<false>::graph(const llm_graph_params & params) : llm_g
     }
     cb(inpL, "inp_noise_embd", -1);
 
+    // Lamplight 0265: a DSpine drafter's code bridge needs whole blocks of two rows or more
+    const int64_t n_blocks_dspine = ubatch.n_seqs_unq > 0 && n_tokens % ubatch.n_seqs_unq == 0 ? ubatch.n_seqs_unq : 1;
+    const bool    dspine = model.dspine_codebook != nullptr && n_tokens / n_blocks_dspine >= 2;
+    dspine_last   dspine_kept;
+
     for (int il = 0; il < n_layer; ++il) {
         const auto & layer = model.layers[il];
 
@@ -1527,6 +1699,9 @@ llama_model_dflash::graph<false>::graph(const llm_graph_params & params) : llm_g
         if (layer.out_scale) {
             cur = ggml_mul(ctx0, cur, layer.out_scale);
         }
+        if (dspine) {
+            cur = build_dspine_write(*this, model, layer, cur, inp_tokens, n_blocks_dspine, dspine_kept);
+        }
         cb(cur, "l_out", il);
 
         inpL = cur;
@@ -1563,7 +1738,7 @@ llama_model_dflash::graph<false>::graph(const llm_graph_params & params) : llm_g
 
     // DFlash2 feeds these logits to the selector, so they need the target's output
     // transforms; DFlash1 and DSpark read them through the sampler instead
-    if (model.dflash_selector_hidden) {
+    if (model.dflash_selector_hidden || model.dspine_codebook) {
         if (hparams.f_logit_scale != 0.0f) {
             cur = ggml_scale(ctx0, cur, hparams.f_logit_scale);
         }
@@ -1599,6 +1774,8 @@ llama_model_dflash::graph<false>::graph(const llm_graph_params & params) : llm_g
 
     if (model.dflash_selector_hidden) {
         build_dflash2_selector(*this, model, inp_tokens);
+    } else if (dspine) {
+        build_dspine_lattice(*this, model, inp_tokens, dspine_kept, output, output_s, n_blocks_dspine);
     } else if (model.lilicorr_pass_hidden_proj && ubatch.embd_state && n_tokens == (int64_t) hparams.dflash_block_size * ubatch.n_seqs_unq) {
         build_lilicorr_scores(*this, model, tok_embd, inp_anchor);
     }

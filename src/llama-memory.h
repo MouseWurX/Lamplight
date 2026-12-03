@@ -150,6 +150,11 @@ struct llama_memory_i {
 
     virtual std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const = 0;
 
+    // Lamplight 0260: tree rounds (llama_batch_ext_set_tree_up). nullptr when this memory can verify one, else why
+    // not; tree_commit keeps the rows `keep` of seq_id's round in the last decode (0 = its root) and drops the rest
+    virtual const char * tree_unsupported() const { return "this kind of chat memory"; }
+    virtual bool tree_commit(llama_seq_id /*seq_id*/, const int32_t * /*keep*/, int32_t /*n_keep*/) { return false; }
+
     //
     // state write/read
     //

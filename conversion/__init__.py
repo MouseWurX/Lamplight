@@ -70,6 +70,7 @@ TEXT_MODEL_MAP: dict[str, str] = {
     "LiLiCorrDraftModel": "nemotron",
     "Qwen3DSparkModel": "qwen",
     "DSparkDraftModel": "qwen",
+    "DSpineDraftModel": "qwen",  # Lamplight 0265
     "DSparkSpeculator": "qwen",
     "Lfm2DSparkDraftModel": "qwen",
     "LingDSparkModel": "qwen",
@@ -193,6 +194,7 @@ TEXT_MODEL_MAP: dict[str, str] = {
     "Eagle3Speculator": "llama",
     "Eagle3LlamaForCausalLM": "llama",
     "LlamaForCausalLMEagle3": "llama",
+    "LlamaForCausalLMEagle4": "llama",
     "LlavaForConditionalGeneration": "llama",
     "LlavaOnevision2ForConditionalGeneration": "qwen",
     "LlavaStableLMEpochForCausalLM": "stablelm",

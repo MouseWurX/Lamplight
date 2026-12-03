@@ -407,6 +407,8 @@ struct llama_layer {
     struct ggml_tensor * dflash_attn_conv_proj = nullptr;
     struct ggml_tensor * dflash_ffn_conv_base  = nullptr;
     struct ggml_tensor * dflash_ffn_conv_proj  = nullptr;
+    struct ggml_tensor * dspine_read           = nullptr; // Lamplight 0265
+    struct ggml_tensor * dspine_write          = nullptr;
 
     struct ggml_tensor * lilicorr_attn_norm       = nullptr;
     struct ggml_tensor * lilicorr_mlp_norm        = nullptr;
@@ -941,6 +943,8 @@ struct llama_model {
     struct ggml_tensor * fc_s    = nullptr;
     struct ggml_tensor * fc_in_s = nullptr;
     struct ggml_tensor * d2t = nullptr;  // draft to target vocabulary mapping
+    struct ggml_tensor * cand_down = nullptr; // Lamplight 0263: EAGLE-4's low-rank candidate head [n_embd, rank]
+    struct ggml_tensor * cand_up   = nullptr; // [rank, n_vocab]
 
     // dspark
     struct ggml_tensor * dspark_markov_w1   = nullptr;
@@ -959,6 +963,13 @@ struct llama_model {
     struct ggml_tensor * dflash_selector_prev   = nullptr;
     struct ggml_tensor * dflash_selector_next   = nullptr;
     struct ggml_tensor * dflash_selector_hidden = nullptr;
+
+    // Lamplight 0265: a DSpine drafter's code bridge
+    struct ggml_tensor * dspine_codebook = nullptr;
+    struct ggml_tensor * dspine_gate     = nullptr;
+    struct ggml_tensor * dspine_gate_b   = nullptr;
+    struct ggml_tensor * dspine_pred     = nullptr;
+    struct ggml_tensor * dspine_prev     = nullptr;
 
     struct ggml_tensor * lilicorr_token_proj          = nullptr;
     struct ggml_tensor * lilicorr_token_proj_b        = nullptr;
