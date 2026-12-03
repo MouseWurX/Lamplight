@@ -136,11 +136,12 @@ if r.returncode == 0:
 # ---- 2. the server --------------------------------------------------------------------------------------------------
 PROMPTS = ['hello world this is', 'one two three four five six seven eight nine ten']
 port = [19100]
-def run(tag, args):
+def run(tag, args, env_extra={}):
     port[0] += 1
     log = os.path.join(WORK, f'{tag}.log')
     p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', target, '-c', '512', '-np', '1', '-t', '2',
-                          '--port', str(port[0])] + args, stdout=subprocess.DEVNULL, stderr=open(log, 'w'))
+                          '--port', str(port[0])] + args, stdout=subprocess.DEVNULL, stderr=open(log, 'w'),
+                         env={**os.environ, **env_extra})
     res = None
     try:
         for _ in range(300):
@@ -152,10 +153,14 @@ def run(tag, args):
         if p.poll() is None:
             res = []
             for pr in PROMPTS:
-                body = {'prompt': pr, 'n_predict': 48, 'temperature': 0.0, 'cache_prompt': False}
+                body = {'prompt': pr, 'n_predict': 48, 'temperature': 0.0, 'cache_prompt': False, 'n_probs': 1}
                 d = json.loads(urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port[0]}/completion',
                     json.dumps(body).encode(), {'Content-Type': 'application/json'}), timeout=300).read())
-                res.append((d['content'], d.get('timings', {}).get('draft_n', 0)))
+                toks = json.loads(urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port[0]}/tokenize',
+                    json.dumps({'content': pr, 'add_special': True}).encode(), {'Content-Type': 'application/json'}),
+                    timeout=60).read())['tokens']
+                res.append((d['content'], d.get('timings', {}).get('draft_n', 0),
+                            toks + [c['id'] for c in d.get('completion_probabilities', [])]))
     finally:
         p.terminate()
         try: p.wait(timeout=30)
@@ -164,9 +169,24 @@ def run(tag, args):
 
 ref, _ = run('ref', [])
 spec, log = run('eagle4', ['-md', draft, '--spec-type', 'draft-eagle3', '--spec-draft-n-max', '4'])
-check('server: it drafts', spec is not None and sum(n for _, n in spec) > 0, log[-600:])
-check('server: the same greedy words as without drafts', spec is not None and ref is not None and
-      [c for c, _ in spec] == [c for c, _ in ref])
+check('server: it drafts', spec is not None and sum(n for _, n, _ in spec) > 0, log[-600:])
+words = lambda o: [c for c, _, _ in o] if o else None
+check('server: the same greedy words as without drafts', words(spec) is not None and words(spec) == words(ref))
+
+# Lamplight 0264: EAGLE-2 trees (LLAMA_SPEC_TREE=15, beam 4 x 10 steps), plain and with the answer planted on paths
+TREE = {'LLAMA_SPEC_TREE': '15', 'LLAMA_TRACE': '1'}
+tree, log_t = run('eagle4-tree', ['-md', draft, '--spec-type', 'draft-eagle3', '--spec-draft-n-max', '15'], TREE)
+n_tree = len(re.findall(r'tree round: 15 guesses', log_t))
+check('server: EAGLE-4 tree rounds of 15 guesses', n_tree > 0, log_t[-800:])
+check('server: EAGLE-4 trees, the same greedy words', words(tree) == words(ref), f'{words(tree)} vs {words(ref)}')
+truth = os.path.join(WORK, 'truth.txt')
+open(truth, 'w').write('\n'.join(' '.join(map(str, ids)) for _, _, ids in ref) + '\n')
+deep, log_d = run('eagle4-tree-deep', ['-md', draft, '--spec-type', 'draft-eagle3', '--spec-draft-n-max', '15'],
+                  {**TREE, 'LLAMA_SPEC_TREE_TEST_TRUTH': truth})
+kept_n = [int(m) for m in re.findall(r'tree round: \d+ guesses, \d+ after the anchor, (\d+) kept', log_d)]
+print(f'  EAGLE-4 trees: {n_tree} rounds; planted: {len(kept_n)} rounds, kept per round {sorted(set(kept_n))}')
+check('server: planted EAGLE-4 trees keep 2 or more guesses in a round', max(kept_n, default=0) >= 2, log_d[-600:])
+check('server: planted EAGLE-4 trees, the same greedy words', words(deep) == words(ref))
 
 # ---- 3. the converter -----------------------------------------------------------------------------------------------
 try:

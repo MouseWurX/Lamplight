@@ -1406,3 +1406,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `src/llama-arch.{h,cpp}`, `src/llama-hparams.h`, `src/llama-model.h`, `src/models/eagle3.cpp`, `common/speculative.cpp`, `conversion/{__init__,llama}.py`, `gguf-py/gguf/{constants,gguf_writer}.py`.
 - **Re-check on rebase:** upstream eagle3 graph changes (`graph<false>`), `ggml_get_rows`/`ggml_set_rows` shape rules, the eagle3 converter block in `conversion/llama.py`.
 - **Tests:** `lamplight/tests/eagle4.py` (Dec 3, cloud CPU: all passed).
+
+### 0264-eagle-trees: EAGLE-2 trees from EAGLE-3/EAGLE-4 drafters (off unless LLAMA_SPEC_TREE)
+- **Why:** FLYX (enwove/flyx, Apache-2.0) checks EAGLE-4's guesses as EAGLE-2 trees beside its chains (3.79 against 3.15 words a round in its chat test).
+- **How:** `common_speculative_impl_draft_eagle3::draft_tree` (called from `draft` after the root step when the only drafting sequence asks for a tree, drafts are greedy and `llama_tree_unsupported(ctx_dft)` is null): nodes (token, parent, depth, summed log p, output row), the frontier re-run each step as a tree round with `common_batch::token::tree_up` (anchor row first, `seq_rm` from the anchor's position before each step and after the last), outputs read by batch row (`_ith` readers), the chain kept in the beam, the picks trunk-first. The draft context's output room grows to 16 rows a sequence with the key (`common_speculative_get_output_limits`... `eagle_tree`). The server side is 0262's.
+- **Upstream files:** `common/speculative.cpp`.
+- **Re-check on rebase:** the eagle3 drafter's `draft()` root step and `process()`/`accept()` pending-pair rules (0262 calls `process` on the kept rows, then `accept`).
+- **Tests:** `lamplight/tests/eagle4.py`, tree part (Dec 3, cloud CPU: all passed).
