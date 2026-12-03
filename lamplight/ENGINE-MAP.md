@@ -1404,3 +1404,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `include/llama.h`, `src/llama-context.{h,cpp}`, `common/sampling.{h,cpp}`, `tools/server/server-context.cpp`.
 - **Re-check on rebase:** upstream's backend sampling is young (`[EXPERIMENTAL]`); if upstream lets grammars run on the backend, drop this.
 - **Tests:** `lamplight/tests/grammar-check.py` (6 checks, CPU, tiny brain).
+
+### 0272-documents: PDF and Office documents in chat requests (`LLAMA_DOCUMENTS=1`), FLYX's readers
+- **Why:** agents send documents (Claude Code's Read of a PDF arrives as a `document` block in a tool result; Codex sends `input_file`); llama-server refused them. FLYX reads them in C++ with tight limits.
+- **How:** `tools/server/flyx/core/document/*`: FLYX f9098de, unchanged (Apache-2.0; `flyx/LICENSE`, `flyx/NOTICE`, `flyx/README.lamplight.md`), built as the C++20 static library `flyx-document`. `tools/server/flyx/core/{interfaces,vision,os,hub,resources}/*.h`: Lamplight's small stand-ins for the FLYX headers it includes (content parts, a clock, SHA-256 over `vendor::hash`, no core ledger, no image decoding). `server-documents.{h,cpp}`: `server_document_text()` (data URI or base64 or text -> `flyx::document::to_parts`, text only). `server-common.cpp`: `server_file_part_text()`; `oaicompat_content_load_media()` turns a `file` part into a `text` part. `server-chat.cpp`: Responses `input_file` -> `file` part; Anthropic `document` (base64, text or content source; `title`, `context`, `pages`) -> `file` part, or straight to text inside a `tool_result`.
+- **Words:** no change for requests without documents. llama.cpp's templates join a message's text parts with a line break, so a blank line follows `</document>` when more text comes after it (FLYX gives none); the document text itself is FLYX's byte for byte.
+- **Upstream files:** `tools/server/CMakeLists.txt`, `server-common.{h,cpp}`, `server-chat.cpp`.
+- **Re-check on rebase:** the content-part loop in `oaicompat_content_load_media` and the Anthropic/Responses converters. To update the readers, copy FLYX's `core/document/*` again.
+- **Tests:** `lamplight/tests/documents.py` (13 checks, adapted from FLYX's `documents.py`: PDF, .docx, .pptx, .xlsx, text with context, a tool result's PDF, pages, URL refused, damaged file, off).

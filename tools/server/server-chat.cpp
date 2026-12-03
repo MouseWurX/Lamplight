@@ -1,4 +1,5 @@
 #include "server-chat.h"
+#include "server-documents.h" // Lamplight 0272
 #include "server-common.h"
 
 #include <cstdlib>
@@ -358,6 +359,14 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                             }},
                             {"type", "image_url"},
                         });
+                    } else if (type == "input_file" && server_documents_enabled()) {
+                        // Lamplight 0272: read as a document (OpenAI chat's file part)
+                        json f = json::object();
+                        if (input_item.contains("file_data")) { f["file_data"] = input_item.at("file_data"); }
+                        if (input_item.contains("filename"))  { f["filename"]  = input_item.at("filename");  }
+                        if (input_item.contains("file_id"))   { f["file_id"]   = input_item.at("file_id");   }
+                        if (input_item.contains("file_url"))  { f["file_data"] = input_item.at("file_url");  }
+                        chatcmpl_content.push_back({{"type", "file"}, {"file", f}});
                     } else if (type == "input_file") {
                         throw std::invalid_argument("'input_file' is not supported by llamacpp at this moment");
                     } else {
@@ -659,6 +668,39 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
     return chatcmpl_body;
 }
 
+// Lamplight 0272: an Anthropic document block as an OpenAI chat file part's "file" object
+static json anthropic_document_file(const json & block) {
+    json source = json_value(block, "source", json::object());
+    std::string source_type = json_value(source, "type", std::string());
+    json f = {
+        {"filename", json_value(block, "title", std::string())},
+        {"context",  json_value(block, "context", std::string())},
+    };
+    if (source_type == "base64") {
+        f["file_data"]  = json_value(source, "data", std::string());
+        f["media_type"] = json_value(source, "media_type", std::string());
+    } else if (source_type == "text") {
+        f["text"]       = json_value(source, "data", std::string());
+        f["media_type"] = json_value(source, "media_type", std::string("text/plain"));
+    } else if (source_type == "content") {
+        // the client's own blocks: their text, as the document
+        std::string text;
+        for (const auto & b : json_value(source, "content", json::array())) {
+            if (json_value(b, "type", std::string()) == "text") {
+                text += json_value(b, "text", std::string());
+                text += "\n";
+            }
+        }
+        f["text"] = text;
+    } else {
+        throw std::invalid_argument("document source type '" + source_type + "': only base64, text and content are read here");
+    }
+    if (block.contains("pages") && block.at("pages").is_string()) {
+        f["pages"] = block.at("pages");
+    }
+    return f;
+}
+
 // Edits the cch section of an "x-anthropic-billing-header" system prompt.
 // Does nothing to any other prompt.
 //
@@ -790,6 +832,9 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                             }}
                         });
                     }
+                } else if (type == "document" && server_documents_enabled()) {
+                    // Lamplight 0272: Anthropic's document block, read as a document (OpenAI chat's file part)
+                    converted_content.push_back({{"type", "file"}, {"file", anthropic_document_file(block)}});
                 } else if (type == "tool_use") {
                     tool_calls.push_back({
                         {"id", json_value(block, "id", std::string())},
@@ -843,6 +888,14 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                                         {"image_url", {{"url", json_value(source, "url", std::string())}}}
                                     });
                                 }
+                            } else if (c_type == "document" && server_documents_enabled()) {
+                                // Lamplight 0272: a tool's document (Claude Code reading a PDF), as its text
+                                const std::string text = server_file_part_text(anthropic_document_file(c));
+                                result_text += text;
+                                content_parts.push_back({
+                                    {"type", "text"},
+                                    {"text", text}
+                                });
                             } else if (c_type == "tool_reference") {
                                 // tool search result naming a deferred tool
                                 keep_parts = true;

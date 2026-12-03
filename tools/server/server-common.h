@@ -112,6 +112,10 @@ std::string gen_chatcmplid();
 // prompt_cache_key), with x-claude-code-agent-id added so a sub-agent is a session of its own. Returned as the first
 // 32 hex digits of a SHA-256 digest, so the value the client sent is never kept or logged. "" when none is named.
 std::string lamplight_session_key(const std::map<std::string, std::string> & headers, const json & body);
+
+// Lamplight 0272 (LLAMA_DOCUMENTS=1): an OpenAI chat file part's "file" object ({filename, file_data} and Lamplight's
+// text, media_type, context, pages) read as the <document> text the brain reads; throws std::invalid_argument (400)
+std::string server_file_part_text(const json & f);
 std::string gen_tool_call_id();
 
 // get a random marker; note: each time the server restarts, the marker will be different

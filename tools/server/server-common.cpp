@@ -10,6 +10,7 @@
 
 #include "server-common.h"
 #include "hash/hash.h" // Lamplight 0268
+#include "server-documents.h" // Lamplight 0272
 
 #include <cpp-httplib/httplib.h>
 
@@ -1401,6 +1402,26 @@ void handle_media(
         out_files.push_back(decoded_data);
     }
 }
+// Lamplight 0272: see server-common.h
+std::string server_file_part_text(const json & f) {
+    server_document_in in;
+    in.data       = json_value(f, "file_data", std::string());
+    in.text       = json_value(f, "text",      std::string());
+    in.media_type = json_value(f, "media_type", std::string());
+    in.name       = json_value(f, "filename",  std::string());
+    in.context    = json_value(f, "context",   std::string());
+    in.pages      = json_value(f, "pages",     std::string());
+    if (in.data.empty() && !f.contains("text")) {
+        throw std::invalid_argument(f.contains("file_id") ? "a document must be sent as file_data: uploaded file ids are not kept here"
+                                                          : "a file part needs file.file_data");
+    }
+    std::string text, err;
+    if (!server_document_text(in, &text, &err)) {
+        throw std::invalid_argument(err);
+    }
+    return text;
+}
+
 // load media files from an OAI content array, then replace each media part with a media marker text part
 static void oaicompat_content_load_media(json & content, const server_chat_params & opt, std::vector<raw_buffer> & out_files) {
     for (auto & p : content) {
@@ -1448,6 +1469,11 @@ static void oaicompat_content_load_media(json & content, const server_chat_param
             p["text"] = get_media_marker();
             p.erase("input_video");
             p.erase("video_url");
+
+        } else if (type == "file" && server_documents_enabled()) {
+            // Lamplight 0272: a document (OpenAI chat's file part; Anthropic's document and the Responses API's
+            // input_file arrive here as one) is read into the user's text
+            p = json{{"type", "text"}, {"text", server_file_part_text(json_value(p, "file", json::object()))}};
 
         } else if (type != "text" && type != "tool_reference") {
             throw std::invalid_argument("unsupported content[].type");
