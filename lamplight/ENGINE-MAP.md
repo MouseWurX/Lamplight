@@ -1388,3 +1388,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `tools/server/server-context.cpp`, `server-queue.{h,cpp}`, `server-task.h`.
 - **Re-check on rebase:** the deferred queue's shape (`queue_tasks_deferred`, `pop_deferred_task`).
 - **Tests:** `lamplight/tests/session-keys.py`.
+
+### 0270-supersede: a retry ends the request it repeats (`LLAMA_SUPERSEDE=1`), from FLYX
+- **Why:** an agent that times out and retries, or sends a follow-up without waiting, leaves the first request generating into the void and holding its slot; the retry then waits for it.
+- **How:** `server-context.cpp` `supersede_for()` before slot choice (first try only): running slots of the same session key, and waiting tasks of that key (`take_deferred_if`), whose prompt the new one continues (`lamplight_continues_prompt`: all of it but at most 16 trailing tokens, the generation prompt) get `send_error(..., ERROR_TYPE_INVALID_REQUEST)` "superseded" and `slot.release()`. Parent/child (n > 1) tasks are left alone.
+- **Words:** no change.
+- **Upstream files:** `tools/server/server-context.cpp`, `server-queue.h`.
+- **Re-check on rebase:** with 0268.
+- **Tests:** `lamplight/tests/session-keys.py` (0268, 0269 and 0270; needs a tiny brain, `test-llama-archs -a '^llama$' -o DIR`, with `llama.context_length` raised to 8192).

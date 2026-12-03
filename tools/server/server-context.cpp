@@ -1592,6 +1592,10 @@ private:
     // session goes to its own session's slot first, never takes or waits for another session's busy slot
     bool session_keys = false;
 
+    // Lamplight 0270 (LLAMA_SUPERSEDE=1, after FLYX core/exec/scheduler.cpp, Apache-2.0): a new request for the same
+    // session whose prompt continues a running or waiting one's (a retry, or a follow-up sent without waiting) ends it
+    bool supersede = false;
+
     // Lamplight 0269 (after FLYX SchedulerOptions queue_limit / queue_timeout_ms, Apache-2.0): at most queue_limit
     // requests wait for a slot (more: 503 "server busy"), none waits longer than queue_timeout_ms (503). 0 = no limit.
     int     queue_limit      = 0;
@@ -2244,6 +2248,14 @@ private:
             }
         }
         {
+            const char * v = getenv("LLAMA_SUPERSEDE");
+            supersede = v && atoi(v) > 0;
+            if (supersede && !session_keys) {
+                SRV_WRN("%s", "LLAMA_SUPERSEDE=1 NOT USED: it needs LLAMA_SESSION_KEY=1\n");
+                supersede = false;
+            } else if (supersede) {
+                SRV_INF("%s", "supersede on (LLAMA_SUPERSEDE): a new request for the same session ends the one it continues\n");
+            }
             const char * ql = getenv("LLAMA_QUEUE_LIMIT");
             const char * qt = getenv("LLAMA_QUEUE_TIMEOUT_MS");
             queue_limit      = ql ? std::max(0, atoi(ql)) : 0;
@@ -3544,6 +3556,48 @@ private:
         return true;
     }
 
+    // Lamplight 0270: whether `newer` continues `older`'s prompt: it holds all of it but the generation prompt's
+    // last few tokens (a retry holds all of it; a follow-up holds the conversation up to there)
+    static bool lamplight_continues_prompt(const server_tokens & older, const server_tokens & newer) {
+        const size_t n = older.size();
+        if (n == 0) {
+            return false;
+        }
+        const size_t lcp = older.get_common_prefix(newer);
+        const size_t tail = 16; // the generation prompt (the assistant's opening and a thinking tag) at most
+        return lcp + tail >= n && 2*lcp >= n;
+    }
+
+    // Lamplight 0270 (after FLYX Scheduler::submit, Apache-2.0, Copyright 2026 The flyx Authors): ends the running and
+    // waiting requests of the same session whose prompt `task` continues. Their clients get an error that says so
+    // (400, so a client does not send it again).
+    void supersede_for(const server_task & task) {
+        const std::string & key = task.params.session_key;
+        if (key.empty() || task.is_child() || task.is_parent()) {
+            return;
+        }
+        const std::string msg = "superseded: a newer request for the same session continues this one";
+        for (auto & slot : slots) {
+            if (!slot.is_processing() || slot.session_owner != key || !slot.task || slot.task->is_child() || slot.task->is_parent()) {
+                continue;
+            }
+            if (!lamplight_continues_prompt(slot.task->tokens, task.tokens)) {
+                continue;
+            }
+            SLT_INF(slot, "session key %.8s: a newer request continues this one, it ends (LLAMA_SUPERSEDE)\n", key.c_str());
+            send_error(slot, msg, ERROR_TYPE_INVALID_REQUEST);
+            slot.release();
+        }
+        auto gone = queue_tasks.take_deferred_if([&](const server_task & t) {
+            return t.type == SERVER_TASK_TYPE_COMPLETION && t.params.session_key == key && !t.is_child() && !t.is_parent() &&
+                   lamplight_continues_prompt(t.tokens, task.tokens);
+        });
+        for (auto & t : gone) {
+            SRV_INF("session key %.8s: a waiting request is superseded, id_task = %d\n", key.c_str(), t.id);
+            send_error(t, msg, ERROR_TYPE_INVALID_REQUEST);
+        }
+    }
+
     // Lamplight 0269: answers the requests that waited for a slot past queue_timeout_ms (503), once a second at most
     void expire_waiting() {
         if (queue_timeout_ms <= 0) {
@@ -4078,6 +4132,10 @@ private:
                     }
 
                     const int id_task = task.id;
+
+                    if (supersede && task.t_deferred_ms == 0) {
+                        supersede_for(task); // Lamplight 0270
+                    }
 
                     server_slot * slot = get_available_slot(task);
 
