@@ -1414,7 +1414,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Limits:** one CUDA card; sm_80+; brains that read a matrix weight through a view are not supported with the key on.
 - **Words:** not bit-identical with the key off (other summing order); identical across row counts.
 - **Tests (Dec 3, cloud, no card):** the FLYX library builds for sm_86 and sm_120a with CUDA 13.5 and has no missing symbols; `ggml-cuda.cu` and `llama-model.cpp` compile; the pack/unpack round trip and the device unpack's byte map are right for all 21 types (`flyx/lamplight_blocks.cu` test, 37 random blocks each). Not run on a card yet. On the 5070 Ti: `GGML_CUDA_FLYX_ROUNDS=1` vs unset with the 27B UD-IQ3_XXS: llama-bench `-p 0 -n 128`, MTP on and off, and KLD against key-off logits. Unproven in our lab, as we have yet to test.
-- **Re-check on rebase:** `make_gpu_buft_list`, the fusion checks in `ggml-cuda.cu`, and `ggml_backend_buffer_i` (new members).
+- **Re-check on rebase:** `make_gpu_buft_list`, the fusion checks in `ggml-cuda.cu`, and `ggml_backend_buffer_i` (new members). The FLYX buffer type is told apart by its address, never by a function pointer: MSVC folds identical functions (Dec 3, npc: every CUDA buffer was taken for a FLYX one, so the 27B stopped at load even with the key off).
 
 
 ### 0228-msvc-log-ifdef: the moe-cache warning builds with MSVC's default preprocessor

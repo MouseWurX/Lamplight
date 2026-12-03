@@ -1461,16 +1461,22 @@ static void ggml_cuda_flyx_init(int device) {
 }
 
 struct ggml_backend_cuda_flyx_buffer_type_context {
+    std::string name; // first (the CUDA buffer type's has device first), so the two get_name bodies differ too
     int device;
-    std::string name;
 };
 
 static const char * ggml_backend_cuda_flyx_buffer_type_get_name(ggml_backend_buffer_type_t buft) {
     return ((ggml_backend_cuda_flyx_buffer_type_context *) buft->context)->name.c_str();
 }
 
+// The FLYX buffer types, one per device. A buffer type is FLYX's when it is one of these: its get_name has the same
+// body as the CUDA buffer type's, and MSVC's identical-code folding (/OPT:ICF) can give both the same address, so a
+// test on the function pointer would take every CUDA buffer for a FLYX one.
+static ggml_backend_buffer_type ggml_cuda_flyx_bufts[GGML_CUDA_MAX_DEVICES];
+
 static bool ggml_backend_buft_is_cuda_flyx(ggml_backend_buffer_type_t buft) {
-    return buft != nullptr && buft->iface.get_name == ggml_backend_cuda_flyx_buffer_type_get_name;
+    return buft != nullptr && buft >= &ggml_cuda_flyx_bufts[0] && buft < &ggml_cuda_flyx_bufts[GGML_CUDA_MAX_DEVICES] &&
+        buft->context != nullptr;
 }
 
 // Whether t's data are FLYX's planes (a weight in the FLYX buffer type, not a view of one).
@@ -1646,14 +1652,14 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_flyx_buffer_type(int device)
     if (device >= ggml_backend_cuda_get_device_count()) {
         return nullptr;
     }
-    static ggml_backend_buffer_type types[GGML_CUDA_MAX_DEVICES];
+    ggml_backend_buffer_type * types = ggml_cuda_flyx_bufts;
     static bool initialized = false;
     if (!initialized) {
         for (int i = 0; i < ggml_backend_cuda_get_device_count(); i++) {
             types[i] = {
                 /* .iface    = */ ggml_backend_cuda_flyx_buffer_type_interface,
                 /* .device   = */ ggml_backend_reg_dev_get(ggml_backend_cuda_reg(), i),
-                /* .context  = */ new ggml_backend_cuda_flyx_buffer_type_context{i, GGML_CUDA_NAME + std::to_string(i) + "_FLYX"},
+                /* .context  = */ new ggml_backend_cuda_flyx_buffer_type_context{GGML_CUDA_NAME + std::to_string(i) + "_FLYX", i},
             };
         }
         initialized = true;
