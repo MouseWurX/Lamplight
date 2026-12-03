@@ -1582,7 +1582,14 @@ json oaicompat_chat_params_parse(
         auto reasoning_effort = json_value(body, "reasoning_effort", std::string(""));
         if (reasoning_effort == "none") {
             inputs.enable_thinking = false;
-            inputs.chat_template_kwargs.erase("reasoning_effort");
+            // Lamplight 0219 reasoning-none (upstream #32763): some templates take reasoning_effort = none and some
+            // throw, so pass it only when the template's own levels list it (only checked with LLAMA_REASONING_NONE=1)
+            const auto levels = caps.at("reasoning_effort_levels").get<std::vector<std::string>>();
+            if (std::find(levels.begin(), levels.end(), reasoning_effort) != levels.end()) {
+                inputs.chat_template_kwargs["reasoning_effort"] = json(reasoning_effort).dump();
+            } else {
+                inputs.chat_template_kwargs.erase("reasoning_effort");
+            }
         } else if (!reasoning_effort.empty()) {
             inputs.chat_template_kwargs["reasoning_effort"] = json(reasoning_effort).dump();
         }
