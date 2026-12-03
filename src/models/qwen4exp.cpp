@@ -621,7 +621,9 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         for (int il = (int) mdl.loop_start; il < (int) mdl.loop_end; ++il) {
             res_hc = block(res_hc, il); // pass 0: the plain core
         }
-        ggml_tensor * s_prev = res_hc;
+        ggml_tensor * s_prev  = res_hc;
+        ggml_tensor * s_first = res_hc; // pass 0's exit
+        ggml_tensor * s_ref   = res_hc; // the exit before the last pass's
         for (int p = 1; p < T; ++p) {
             lp_pass = p;
             lp_p    = std::min<int>(p - 1, mdl.loop_slot);
@@ -633,7 +635,14 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                 h = build_loop_mix(h, s_prev, il);
                 h = block(h, mdl.loop_slot_of(il, p));
             }
+            s_ref  = s_prev;
             s_prev = h;
+        }
+        // Lamplight 0178: LoopCD nudges the core's exit along the last pass's change (off unless LLAMA_LOOP_CD)
+        if (T >= 2) {
+            if (ggml_tensor * cd = build_loop_cd(s_prev, mdl.loop_cd_ref_first() ? s_first : s_ref)) {
+                s_prev = cd;
+            }
         }
         lp_pass = 0;
         lp_il   = -1;

@@ -12,6 +12,8 @@
 #   - 1, 2, 3 passes on a 3-pass file and 4 passes on a 4-pass file (slots past t_max reuse the last trained one):
 #     Lamplight's odds = the reference's, whole prompt, one word at a time, and split
 #   - 1 pass = the plain file of the same brain, bit for bit; 2 passes differ from 1 (the loop is not blind)
+#   - Lamplight 0178 LoopCD (2 and 3 passes, reference the last but one or the first pass, RMS over all streams or
+#     each stream) = the reference; LoopCD changes the odds, and does nothing at 1 pass
 #   - q8_0 of the looped file keeps every loop tensor in F32 and mostly agrees
 # Numbers on a random brain are mechanics only.
 #   python3 lamplight/tests/qwen4exp-loop.py <Lamplight checkout, built (build/bin)> [work folder]
@@ -200,6 +202,7 @@ class Core(torch.nn.Module):
         super().__init__()
         self.core = torch.nn.ModuleList(layers)
         self.T = 1
+        self.cd = None  # Lamplight 0178 LoopCD: (omega, ref 'first'|'prev', rms 'global'|'stream')
 
     def forward(self, h, **kw):
         anchor = h
@@ -207,6 +210,7 @@ class Core(torch.nn.Module):
         for l in self.core:
             h = l(h, **kw)
         s_prev = h
+        s_first = s_ref = h
         T = self.T
         for p in range(1, T):
             state.update({'pass': p, 'p': clamp_slot(p - 1), 'r': clamp_slot(T - 1 - p)})
@@ -228,7 +232,14 @@ class Core(torch.nn.Module):
                 dk = gate(m + 'delta_kappa', m + 'dkappa_pass', m + 'dkappa_rem')
                 x = x + dk * x + gg * d
                 x = l(x, **kw)
-            s_prev = x
+            s_ref, s_prev = s_prev, x
+        if self.cd and T >= 2:
+            om, ref, how = self.cd
+            r = s_first if ref == 'first' else s_ref
+            c = s_prev + om * (s_prev - r)
+            sh = s_prev.shape if how == 'global' else (*s_prev.shape[:-1], HC, D)
+            rms = lambda t: torch.sqrt(t.reshape(sh).pow(2).mean(-1, keepdim=True) + 1e-6)
+            s_prev = (c.reshape(sh) * (rms(s_prev) / rms(c))).reshape(s_prev.shape)
         state['pass'] = 0
         state['coda'] = T >= 2
         return s_prev
@@ -239,8 +250,8 @@ core_mod = Core(orig_layers[CS:CE])
 tm.layers = torch.nn.ModuleList(orig_layers[:CS] + [core_mod] + [Passthru() for _ in range(CS + 1, CE)] + orig_layers[CE:])
 
 
-def reference(ids, T):
-    core_mod.T = T
+def reference(ids, T, cd=None):
+    core_mod.T, core_mod.cd = T, cd
     state.update({'pass': 0, 'p': 0, 'r': 0, 'coda': False})
     with torch.no_grad():
         out = hf(torch.tensor([ids]), use_cache=False).logits[0]
@@ -345,6 +356,17 @@ else:
 got_plain, got_one = engine(plain, 'batch', {}), engine(looped[3], 'batch', {'LLAMA_LOOP_PASSES': '1'})
 check('1 pass = the plain file, bit for bit', got_plain is not None and got_one is not None and torch.equal(got_plain, got_one),
       '' if got_plain is None or got_one is None else f'max diff {(got_plain - got_one).abs().max().item():.1e}')
+
+# Lamplight 0178 LoopCD: the core's exit nudged along the last pass's change, RMS matched, before the coda
+for n, om, ref, how in ((2, 0.3, 'prev', 'global'), (3, 0.3, 'prev', 'global'), (3, 0.5, 'first', 'stream')):
+    env = {'LLAMA_LOOP_PASSES': str(n), 'LLAMA_LOOP_CD': str(om), 'LLAMA_LOOP_CD_REF': ref, 'LLAMA_LOOP_CD_RMS': how}
+    rcd = reference(ids, n, (om, ref, how))
+    if n == 2 and how == 'global':
+        check('LoopCD changes the odds', (rcd - refs[2]).abs().max().item() > 1e-3, f'{(rcd - refs[2]).abs().max().item():.2e}')
+    for mode in ('batch', 'single'):
+        compare(f'LoopCD omega {om}, {n} passes, reference {ref}, RMS {how}, {mode}: odds = reference', engine(looped[3], mode, env), rcd)
+got_cd1 = engine(looped[3], 'batch', {'LLAMA_LOOP_PASSES': '1', 'LLAMA_LOOP_CD': '0.3'})
+check('LoopCD does nothing at 1 pass', got_cd1 is not None and got_one is not None and torch.equal(got_cd1, got_one))
 
 q8 = os.path.join(WORK, 'looped-q8_0.gguf')
 rq = subprocess.run([os.path.join(BIN, 'llama-quantize'), looped[3], q8, 'q8_0'], capture_output=True, text=True)

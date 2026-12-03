@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <string>
 
 namespace {
 
@@ -39,6 +40,28 @@ int llama_model_qwen4exp::loop_passes() const {
     }();
     return env > 0 ? std::min<int>(env, (int) loop_count) : (int) loop_count;
 }
+
+namespace {
+struct loop_cd_env {
+    float omega = 0.0f;
+    bool  first = false;
+    bool  stream = false;
+};
+const loop_cd_env & loop_cd_env_get() {
+    static const loop_cd_env e = [] {
+        loop_cd_env r;
+        if (const char * v = getenv("LLAMA_LOOP_CD"))     { r.omega  = (float) atof(v); }
+        if (const char * v = getenv("LLAMA_LOOP_CD_REF")) { r.first  = std::string(v) == "first"; }
+        if (const char * v = getenv("LLAMA_LOOP_CD_RMS")) { r.stream = std::string(v) == "stream"; }
+        return r;
+    }();
+    return e;
+}
+} // namespace
+
+float llama_model_qwen4exp::loop_cd_omega()     const { return loop_cd_env_get().omega; }
+bool  llama_model_qwen4exp::loop_cd_ref_first() const { return loop_cd_env_get().first; }
+bool  llama_model_qwen4exp::loop_cd_rms_stream() const { return loop_cd_env_get().stream; }
 
 void llama_model_qwen4exp::load_loop_hparams(llama_model_loader & ml) {
     loop_count = 0;
@@ -85,6 +108,10 @@ void llama_model_qwen4exp::load_loop_hparams(llama_model_loader & ml) {
         hparams.dsv4_compress_ratios[il] = hparams.dsv4_compress_ratios[p];
     }
 
+    if (loop_cd_omega() != 0.0f) {
+        LLAMA_LOG_WARN("%s: qwen4exp loop: LoopCD on (LLAMA_LOOP_CD=%.3f, reference the %s pass, RMS matched %s)\n", __func__,
+                loop_cd_omega(), loop_cd_ref_first() ? "first" : "last but one", loop_cd_rms_stream() ? "per stream" : "over all streams");
+    }
     const char * env = getenv("LLAMA_LOOP_PASSES");
     // a warning, so llama-server's default log shows it: the pass count changes the words, and a rental checks this line
     LLAMA_LOG_WARN("%s: qwen4exp loop: core [%u, %u) of %d layers, up to %u passes (%zu extra cache slots), %d passes now%s\n",
@@ -289,4 +316,27 @@ ggml_tensor * llama_model_qwen4exp::graph::build_loop_mix(ggml_tensor * x, ggml_
     out = ggml_add(ctx0, out, ggml_mul(ctx0, delta, g));
     cb(out, "loop_mix", il);
     return out;
+}
+
+// Lamplight 0178 LoopCD (arXiv 2610.02185, as the looped Flash-Next serves it): c = s + omega (s - ref), scaled back to
+// s's RMS, over all hc streams of a word (global) or each stream (stream). A nudge, not lossless: Bob's Turbo only.
+ggml_tensor * llama_model_qwen4exp::graph::build_loop_cd(ggml_tensor * s_last, ggml_tensor * s_ref) const {
+    const auto & m = static_cast<const llama_model_qwen4exp &>(model);
+    const float omega = m.loop_cd_omega();
+    if (omega == 0.0f) {
+        return nullptr;
+    }
+    const int64_t n_embd = s_last->ne[0];
+    const int64_t hc     = s_last->ne[1];
+    const int64_t T      = s_last->ne[2];
+    ggml_tensor * c = ggml_add(ctx0, s_last, ggml_scale(ctx0, ggml_sub(ctx0, s_last, s_ref), omega));
+    ggml_tensor * x = s_last;
+    if (!m.loop_cd_rms_stream()) {
+        c = ggml_reshape_3d(ctx0, c, n_embd*hc, 1, T);
+        x = ggml_reshape_3d(ctx0, x, n_embd*hc, 1, T);
+    }
+    c = ggml_mul(ctx0, c, ggml_div(ctx0, stream_rms(x, LOOP_EPS), stream_rms(c, LOOP_EPS)));
+    c = ggml_reshape_3d(ctx0, c, n_embd, hc, T);
+    cb(c, "loop_cd", -1);
+    return c;
 }

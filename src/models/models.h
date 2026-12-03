@@ -2980,6 +2980,11 @@ struct llama_model_qwen4exp : public llama_model_base {
         return looped() && il >= n_phys ? (int) loop_start + (il - n_phys) % (int) (loop_end - loop_start) : il;
     }
     int  loop_passes() const; // LLAMA_LOOP_PASSES (1 = the plain brain), the file's loop_count unless set
+    // Lamplight 0178 LoopCD: LLAMA_LOOP_CD=<omega> (off unless set, lossy: Bob's Turbo only), LLAMA_LOOP_CD_REF=first|prev
+    // (prev unless set), LLAMA_LOOP_CD_RMS=global|stream (global unless set)
+    float loop_cd_omega() const;
+    bool  loop_cd_ref_first() const;
+    bool  loop_cd_rms_stream() const;
     void load_loop_hparams(llama_model_loader & ml);
     void load_loop_tensors(llama_model_loader & ml);
 
@@ -3001,6 +3006,7 @@ struct llama_model_qwen4exp : public llama_model_base {
         ggml_tensor * build_loop_entry(ggml_tensor * anchor, ggml_tensor * s_prev) const;
         ggml_tensor * build_loop_mix(ggml_tensor * x, ggml_tensor * m_prev, int il) const;
         ggml_tensor * stream_rms(ggml_tensor * x, float eps) const; // [n_embd, hc, T] -> [1, hc, T]
+        ggml_tensor * build_loop_cd(ggml_tensor * s_last, ggml_tensor * s_ref) const; // Lamplight 0178: null when off
 
         // the helpers alone, graph_mtp builds its own body
         struct no_build {};
