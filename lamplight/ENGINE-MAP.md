@@ -1056,6 +1056,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-alloc.c`, `ggml/src/ggml-alloc-plan.h` (new). Every backend: the allocator is backend-neutral (CPU, CUDA, Vulkan, Metal, RPC).
 - **Re-check on rebase:** `ggml_gallocr_allocate_node`'s in-place reuse (the block follows the parent), `ggml_gallocr_free_node`, and the walk loop in `ggml_gallocr_alloc_graph_impl`.
 - **Tests:** `lamplight/tests/alloc-plan-check.c` (1 000 random block sets, also under ASan + UBSan: no overlap, inside chunks, never under the live maximum, the kept order places again no worse; one-chunk sets 1.4 % above the live maximum against 14.6 % for place-on-arrival). `lamplight/tests/alloc-plan.py <tree built with GGML_RPC=ON>` (Dec 2, cloud, processor and stand-in card, tiny made-up llama dense and MoE, qwen35moe, qwen4exp, inkling2, deepseek2, gemma3, steps 512 and 2048, 2 slots, experts in RAM): all pass, same words and odds, no buffer larger; the tiny brains save 0 to 11 % (most 0), their graphs are too small to show the gain. Not yet run on a real card or a real brain.
+### 0209-inkling2-dflash2: DFlash2 drafts for Inkling 2 Mini
+- **Why:** upstream #33073 lets a DFlash2 draft trained on Inkling 2 Mini convert and run.
+- **How:** `conversion/qwen.py` `DFlashModel` (target detection, unpadded vocab, visit-counted target layers, `embed_norm` as `token_embd_norm`, `selector_softcap_mode`), `gguf-py` key `selector_softcap_after_correction`; `src/models/dflash.cpp` loads `token_embd_norm` (optional), norms the borrowed embeddings with it (not for 0092's DSpark block), and softcaps the selector scores after the correction when the key says so.
+- **Words:** no change for any other draft. Lossless (the target checks every guess).
+- **Upstream files:** `conversion/qwen.py`, `gguf-py/gguf/{constants.py,gguf_writer.py}`, `src/llama-arch.{h,cpp}`, `src/llama-hparams.h`, `src/models/dflash.cpp`.
+- **Re-check on rebase:** drop when the base has #33073 (our dflash.cpp holds DFlash2 in one file; upstream's is `dflash2.cpp`).
+- **Tests:** builds; no Inkling DFlash2 draft converted here yet: unproven in our lab, as we have yet to test.
+
 ### 0208-inkling2-cuda-fuse: upstream's CUDA fused chains for Inkling 2 (`GGML_CUDA_INKLING_FUSE=1`)
 - **Why:** Inkling 2 Mini's graph is many small steps (short convs, depth mixes, loop controllers, clips); upstream fuses five chains into single kernels (#33060).
 - **Switch (off unless set):** `GGML_CUDA_INKLING_FUSE=1`, read once in ggml-cuda and once in libllama. On, the Inkling graph uses upstream's shapes (0090's graph plus #32940, #32855, #32948) and 0111's fused controllers stand down, so the kernels match.
