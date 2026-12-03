@@ -1862,6 +1862,22 @@ struct common_speculative_impl_inkling2_dspark final : public common_speculative
     }
 };
 
+// Lamplight 0277 (LLAMA_MTP_CHAIN=1): every MTP draft step of a round runs in one decode on the card
+static bool common_mtp_chain_on() {
+    static const bool on = [] {
+        const char * e = getenv("LLAMA_MTP_CHAIN");
+        if (e == nullptr || *e == '\0') {
+            return false;
+        }
+        if (strcmp(e, "1") != 0) {
+            LOG_WRN("!!! LLAMA_MTP_CHAIN=%s NOT USED: it must be 1\n", e);
+            return false;
+        }
+        return true;
+    }();
+    return on;
+}
+
 struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     common_params_speculative_draft params; // reuses the draft-model params slot (ctx_tgt/ctx_dft)
 
@@ -1883,6 +1899,8 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     int32_t n_mtp_layers  = 1;
     bool    is_mem_shared = false;   // gemma4
     bool    chain_heads   = false;   // derived in the ctor: n_mtp_layers > 1 && !is_mem_shared
+    bool    on_card_seen  = false;
+    bool    on_card       = false;   // Lamplight 0277 (LLAMA_MTP_CHAIN=1): a round's draft steps run in one decode
 
     // Per-sequence cross-batch carryover: pair (h_p, x_{p+1}) at MTP pos p+1.
     // The last h-row of one process() call needs the first token of the NEXT
@@ -2024,6 +2042,18 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             } else {
                 fuse = true;
                 SPC_INF("%s", "the MTP catch-up runs inside the next draft's first step (LLAMA_MTP_FUSE=1)\n");
+            }
+        }
+
+        // Lamplight 0277
+        if (common_mtp_chain_on()) {
+            char arch[64] = {0};
+            llama_model_meta_val_str(llama_get_model(ctx_dft), "general.architecture", arch, sizeof(arch));
+            if (chain_heads || is_mem_shared || fuse || (strcmp(arch, "qwen35") != 0 && strcmp(arch, "qwen35moe") != 0)) {
+                SPC_WRN("!!! LLAMA_MTP_CHAIN=1 NOT USED: this MTP head (%s, chained heads, shared memory or LLAMA_MTP_FUSE) can't take it\n", arch);
+            } else {
+                on_card = true;
+                SPC_INF("%s", "every MTP draft step of a round runs in one decode on the card (LLAMA_MTP_CHAIN=1)\n");
             }
         }
 
@@ -2287,10 +2317,84 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         return true;
     }
 
+    // Lamplight 0277: one sequence's greedy draft as a single decode of n_max rows; the graph chains the steps
+    bool draft_on_card(common_speculative_draft_params_vec & dparams) {
+        if (!on_card) {
+            return false;
+        }
+        llama_seq_id sid = -1;
+        for (llama_seq_id s = 0; s < (llama_seq_id) n_seq; ++s) {
+            if (dparams[s].drafting) {
+                if (sid >= 0) {
+                    return false; // several sequences: the stepwise path
+                }
+                sid = s;
+            }
+        }
+        if (sid < 0) {
+            return false;
+        }
+        auto & dp = dparams[sid];
+        if (params.probabilistic && dp.result_q) {
+            return false; // sampled guesses can differ from the graph's top pick
+        }
+        int32_t k = params.n_max;
+        if (dp.n_max > 0) {
+            k = std::min(k, dp.n_max);
+        }
+        if (k < 2) {
+            return false;
+        }
+
+        auto & ctx_dft = params.ctx_dft;
+        dp.result_q = nullptr;
+        common_sampler_reset(smpls[sid].get());
+
+        batch.clear();
+        for (int32_t i = 0; i < k; ++i) {
+            // rows past 0 get their token and state inside the graph; these are placeholders
+            const int32_t idx = batch.add(dp.id_last, dp.pos0 + i, sid, true);
+            batch.set_embd_state(idx, { pending_h[sid].data(), 1, (size_t) n_embd });
+        }
+
+        llama_set_mtp_chain(ctx_dft, true);
+        const int ret = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        llama_set_mtp_chain(ctx_dft, false);
+        if (ret != 0) {
+            SPC_ERR("llama_process (on-card chain of %d) returned %d\n", k, ret);
+            return true;
+        }
+
+        auto * smpl = smpls[sid].get();
+        auto & result = *dp.result;
+        for (int32_t i = 0; i < k; ++i) {
+            common_sampler_sample(smpl, ctx_dft, i, true);
+            const auto * cur_p = common_sampler_get_candidates(smpl, true);
+            if (cur_p->size == 0 || cur_p->data[0].p < params.p_min) {
+                break;
+            }
+            const llama_token id = cur_p->data[0].id;
+            common_sampler_accept(smpl, id, true);
+            result.push_back(id);
+        }
+        if (!on_card_seen) {
+            on_card_seen = true;
+            SPC_INF("first on-card chain: %d rows, %zu guesses kept\n", k, result.size());
+        }
+        if (result.size() < (size_t) params.n_min) {
+            result.clear();
+        }
+        return true;
+    }
+
     void draft(common_speculative_draft_params_vec & dparams) override {
         auto & ctx_dft = params.ctx_dft;
 
         batch.clear();
+
+        if (draft_on_card(dparams)) {
+            return;
+        }
 
         // keep track of which sequences are still drafting
         int n_drafting = 0;
@@ -3305,6 +3409,17 @@ common_params common_base_params_to_speculative(const common_params & params) {
         result.n_outputs_max = params.n_parallel * per_seq;
         if (params_spec.backend_sampling) {
             result.n_outputs_max_per_seq = per_seq;
+        }
+    }
+
+    // Lamplight 0277: an on-card MTP draft chain outputs one row per guess
+    const bool has_mtp = std::find(params.speculative.types.begin(), params.speculative.types.end(),
+                                   COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
+    if (has_mtp && common_mtp_chain_on()) {
+        const int32_t per_seq = std::max(1, params_spec.n_max);
+        result.n_outputs_max = std::max<int32_t>(result.n_outputs_max, params.n_parallel * per_seq);
+        if (params_spec.backend_sampling) {
+            result.n_outputs_max_per_seq = std::max<uint32_t>(result.n_outputs_max_per_seq, per_seq);
         }
     }
 
