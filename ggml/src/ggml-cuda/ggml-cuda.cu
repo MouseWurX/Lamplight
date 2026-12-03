@@ -1482,8 +1482,14 @@ static bool ggml_backend_buft_is_cuda_flyx(ggml_backend_buffer_type_t buft) {
 }
 
 // Whether t's data are FLYX's planes (a weight in the FLYX buffer type, not a view of one).
+// A tensor of a type FLYX can't pack (e.g. a Q1_0 copy another patch makes in the weights' buffer type) is kept in
+// a FLYX buffer as plain ggml bytes and treated as an ordinary CUDA tensor.
+static bool ggml_cuda_flyx_packs(const ggml_tensor * t) {
+    return lamplight_flyx::supported(t->type, t->ne[0]);
+}
+
 static bool ggml_cuda_is_flyx(const ggml_tensor * t) {
-    return t != nullptr && t->buffer != nullptr && ggml_backend_buft_is_cuda_flyx(t->buffer->buft);
+    return t != nullptr && t->buffer != nullptr && ggml_backend_buft_is_cuda_flyx(t->buffer->buft) && ggml_cuda_flyx_packs(t);
 }
 
 static size_t ggml_cuda_flyx_n_blocks(const ggml_tensor * t) {
@@ -1510,10 +1516,15 @@ static void * ggml_backend_cuda_flyx_buffer_get_base(ggml_backend_buffer_t buffe
 }
 
 static void ggml_backend_cuda_flyx_buffer_memset_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, uint8_t value, size_t offset, size_t size) {
-    // only whole tensors: a byte range of ggml's layout is not one of FLYX's planes
-    GGML_ASSERT(offset == 0 && size == ggml_nbytes(tensor) && "flyx-rounds: memset of part of a packed weight");
     ggml_backend_cuda_flyx_buffer_context * ctx = (ggml_backend_cuda_flyx_buffer_context *) buffer->context;
     ggml_cuda_set_device(ctx->device);
+    if (!ggml_cuda_flyx_packs(tensor)) {
+        CUDA_CHECK(cudaMemsetAsync((char *) tensor->data + offset, value, size, cudaStreamPerThread));
+        CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+        return;
+    }
+    // only whole tensors: a byte range of ggml's layout is not one of FLYX's planes
+    GGML_ASSERT(offset == 0 && size == ggml_nbytes(tensor) && "flyx-rounds: memset of part of a packed weight");
     const size_t bytes = lamplight_flyx::packed_bytes(tensor->type, ggml_cuda_flyx_n_blocks(tensor));
     CUDA_CHECK(cudaMemsetAsync(tensor->data, value, bytes, cudaStreamPerThread));
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
@@ -1531,6 +1542,11 @@ static void ggml_backend_cuda_flyx_buffer_set_tensor(ggml_backend_buffer_t buffe
     ggml_cuda_set_device(ctx->device);
     GGML_ASSERT(tensor->view_src == nullptr && offset + size <= ggml_nbytes(tensor));
     if (size == 0) {
+        return;
+    }
+    if (!ggml_cuda_flyx_packs(tensor)) {
+        CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
+        CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
         return;
     }
     size_t ps, ss, sat;
@@ -1568,6 +1584,11 @@ static void ggml_backend_cuda_flyx_buffer_get_tensor(ggml_backend_buffer_t buffe
     ggml_cuda_set_device(ctx->device);
     GGML_ASSERT(tensor->view_src == nullptr && offset + size <= ggml_nbytes(tensor));
     if (size == 0) {
+        return;
+    }
+    if (!ggml_cuda_flyx_packs(tensor)) {
+        CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+        CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
         return;
     }
     size_t ps, ss, sat;
@@ -7816,7 +7837,10 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
     for (int i = 0; i < GGML_MAX_SRC; i++) {
         const ggml_tensor * t = op->src[i] ? (op->src[i]->view_src ? op->src[i]->view_src : op->src[i]) : nullptr;
         if (t && t->buffer && ggml_backend_buft_is_cuda_flyx(t->buffer->buft)) {
-            if (i != 0 || t->buffer->buft->device != dev || !ggml_cuda_flyx_takes_mul_mat(op)) {
+            if (t->buffer->buft->device != dev) {
+                return false;
+            }
+            if (ggml_cuda_flyx_packs(t) && (i != 0 || !ggml_cuda_flyx_takes_mul_mat(op))) {
                 return false;
             }
         }
