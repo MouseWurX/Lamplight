@@ -1103,6 +1103,38 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** drop when the base has #33060 and #33186.
 - **Tests:** `lamplight/tests/inkling-upstream-ports.py <tree built> <tree without the patch, built>` (Dec 3, cloud, processor + RPC stand-in card): all pass.
 
+### 0185-moe-cache-picks-elsewhere: the MoE cache when the experts are picked on another card (on)
+- **Why:** upstream #33133 (ik_llama.cpp #3030 is the same bug). A looped brain split by layers over cards picks a later pass's experts on another card than its layer's MoE cache; the lookup's `src[1]` is then the scheduler's copy of the 1D picks, not the `ggml_reshape_1d` from `build_moe_cache_slots`, and `copy_slots` asserted `sel->op == GGML_OP_RESHAPE` and read `sel->src[0]->ne`.
+- **How:** `layer::n_used` (mutable) is set by `get_slot_map(il, n_tokens, n_expert_used, ...)`, which `build_moe_cache_slots` calls for every graph. `copy_slots` and `ip_copy` take `n_used` from it and the word count from `ggml_nelements(sel)/n_used` (`n_sel_tok`), in the 5 places that read `sel->src[0]` (long-read switch 0069, look-ahead 0041/0106, learner 0031, plan).
+- **Words:** no change.
+- **Upstream files:** `src/llama-moe-cache.cpp` only (Lamplight's own file; upstream's copy is much smaller).
+- **Re-check on rebase:** a new reader of the lookup's `sel` shape in `llama-moe-cache.cpp` (grep `src[0]->ne`).
+- **Tests:** `lamplight/tests/moe-loops-split.py` (Dec 2, cloud, processor + two RPC stand-in cards, `-sm layer -ts 1,1`, the tiny looped inkling2, also with the routers on the processor `-ot ffn_gate_inp=CPU`): every cache case matches the split's words and odds without the cache. These layouts do not reach upstream's crash in our tree (the old code passes too), so the fix itself is unproven in our lab, as we have yet to test a layout that copies the picks. `moe-loops.py`, `loop-copy-per-pass.py`, `moe-cache-fill.py`, `moe-cpu-read.py` pass.
+- **Found:** with a layer split, 0091 caches a loop slot only on its physical layer's card; loop slots placed on another card get no cache (`MoE cache budget is too small for N layers`, the group has no host experts of its own). Only matters with two or more cards.
+
+### 0186-rs-in-place: recurrent states read from the cache (on; `LLAMA_RS_IN_PLACE=0` turns it off)
+- **Why:** upstream #30139. `build_rs` gathered every state of the step with `ggml_get_rows` into a copy each step, even when each state already sat in its own cell.
+- **How:** upstream's change as it is, plus the off key. `llama_memory_recurrent_context::get_rs_in_place()` (every cell of the step is its own source, no zeroed or extra states, no snapshots) and `get_rs_from_cache()` (no MTP snapshots, key not 0). `build_rs` then moves the gathered states into their cells (0 rows when already in place) and hands back a view of the cache; readers run before the store. 0130's replay inputs pass `gathered = true` (always a copy). RWKV 6/7 read the shift state before storing it. `can_reuse` of every recurrent input checks `rs_in_place`.
+- **Rules for new brain code:** call `build_rs` once per state tensor per graph, and expand every reader before the store into the same state (see llama-graph.h). Raon (0100s) and the Inkling loop follow them: per-slot states, disjoint stores at channel offsets.
+- **Words:** no change, bit for bit (test).
+- **Upstream files:** `src/llama-graph.{h,cpp}`, `src/llama-memory-recurrent.{h,cpp}`, `src/models/delta-net-base.cpp`, `src/models/rwkv6.cpp`, `src/models/rwkv7.cpp`, `tests/llama-context/cases-rs.cpp`. Upstream's WebGPU part is left out (we ship no WebGPU).
+- **Re-check on rebase:** drop this patch once the base has #30139; keep the `LLAMA_RS_IN_PLACE` key if wanted.
+- **Tests:** Dec 2, cloud, processor: logits hashes of 22 tiny recurrent brains from `test-llama-archs -o` (2 chats, prompt steps 4 and 64, unified and not, `LLAMA_RS_REPLAY` on and off) equal `LLAMA_RS_IN_PLACE=0`; `test-llama-context` 13-18 pass on each, none fail; `replay-long.py --cpu-only`, `ctx-change-mtp.py`, `inkling-loop-fuse.py`, `live-guard.py` pass. Not yet run: a card (CUDA, Vulkan), real brains, speed.
+
+### 0187-cuda-fa-vec-kv-rows: the vec FA kernel reads K/V through kv_rows (`GGML_CUDA_FA_VEC_ROWS=1`)
+- **Why:** upstream #32520. With `kv_rows` (unified chat memory, parallel slots) CUDA took only the MMA kernel, which converts the whole non-F16 cache to F16 every call.
+- **How:** `flash_attn_ext_vec` gets a `use_kv_rows` template flag (default false): K/V rows are `rows[k]` of the sequence's list (negative = padding, row 0), no pointer stepping. `ggml_cuda_flash_attn_ext_vec_case_impl` picks it when `dst->src[5]` is set, for one column without softcap. `ggml_cuda_get_best_fattn_kernel_any` takes the vec kernel for kv_rows when the key is set, n_kv % FATTN_KQ_STRIDE == 0, K/V not both F16, neither F32, one query per slice, no softcap, and the pair's vec kernel is compiled. Upstream reached this through its indexed-bias vec kernel (#33063) and the bias API cleanup (#33178); we have neither, so only the kv_rows read is ported, on our `nb11/nb21` names.
+- **Words:** off, no change. On, the vec kernel's sums (Q in q8_1 for quantized K): words can change.
+- **Upstream files:** `ggml/src/ggml-cuda/fattn-vec.cuh`, `ggml/src/ggml-cuda/fattn.cu`, `tests/test-backend-ops.cpp`.
+- **Tests:** compiled with clang 18 for sm_86 and sm_89 (fattn.cu, vec q8_0 and q3_0 instances: 3 more kernels each). Not yet run on a card: `GGML_CUDA_FA_VEC_ROWS=1 test-backend-ops -o FLASH_ATTN_EXT -b CUDA0`.
+
+### 0188-cuda-f16-rows: only the listed rows converted to F16 (on)
+- **Why:** upstream #33427. The MMA kernel through `kv_rows` converted the whole q8_0 cache to F16 each call.
+- **How:** upstream's change as it is: `dequantize_block_q8_0_f16<need_check, has_rows>` and `ggml_get_to_fp16_rows_cuda` (q8_0 only) in `convert.cu/.cuh`; `launch_fattn` uses it for K and V when `kv_rows` is set and the layout is plain rows, else the full conversion (also when that needs fewer blocks).
+- **Words:** no change (the same values for the rows read).
+- **Upstream files:** `ggml/src/ggml-cuda/convert.{cu,cuh}`, `ggml/src/ggml-cuda/fattn-common.cuh`, `tests/test-backend-ops.cpp`.
+- **Tests:** compiled with clang 18 (convert.cu, fattn.cu). Not yet run on a card.
+
 ### 0175-live-guard: GUPPI's live part in the engine (`LLAMA_LIVE_GUARD=1`)
 - **Why:** Bob's GUPPI read nvidia-smi before replies and stepped the reading step down when the card was slowed for heat or power, and stepped back a step change that left the card under 512 MiB free (`app/src/guppi-heat.js`, `conductor.js` `stepBack`). Moving it into the engine works per decode, needs no nvidia-smi process, and leaves less to port when Bob moves to Rust. The owner approved it Dec 1. GUPPI's calibration (cool-downs, trial loads, choosing settings) stays in Bob.
 - **Environment keys (off unless set):** `LLAMA_LIVE_GUARD=1`. Tuning: `LLAMA_LIVE_GUARD_CHAT_STEP` (default: the first context's `n_ubatch`), `LLAMA_LIVE_GUARD_MARGIN_MIB` (512), `LLAMA_LIVE_GUARD_SPILL_MIB` (512), `LLAMA_LIVE_GUARD_EVERY_MS` (10000), `LLAMA_LIVE_GUARD_CLEAR_MS` (60000). Tests: `LLAMA_LIVE_GUARD_TEST_THROTTLE=<file>` (hex mask), `LLAMA_LIVE_GUARD_TEST_FREE=<file>` (MiB).

@@ -206,6 +206,7 @@ public:
     uint32_t get_head() const;
     int32_t  get_rs_z() const;
     uint32_t get_size() const;
+    bool     get_rs_in_place() const; // every state of the ubatch is read from its own cell
 
     ggml_tensor * get_r_l(int32_t il) const;
     ggml_tensor * get_s_l(int32_t il) const;
@@ -217,6 +218,8 @@ public:
     int32_t s_copy(int i) const;
 
     bool     get_rs_replay() const;
+    bool     get_rs_snapshots() const; // rollback keeps per-seq snapshots: the states are never in place
+    bool     get_rs_from_cache() const; // Lamplight 0186: the readers read the states from the cache (no snapshots, not turned off)
     uint32_t get_rs_rep(int i) const; // pending tokens replayed by ubatch seq i
     const std::vector<int32_t> & get_rs_rep_path(int i) const; // Lamplight 0260: which pending rows, empty = the first ones
 
