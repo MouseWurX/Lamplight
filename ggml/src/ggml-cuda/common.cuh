@@ -1190,7 +1190,7 @@ template<>
 struct ggml_cuda_type_traits<GGML_TYPE_Q2_KV> {
     static constexpr int qk = QK2_KV;
     static constexpr int qr = QR2_KV;
-    static constexpr int qi = QI2_KV;
+    static constexpr int qi = 2; // Lamplight 0255: 8 bytes of codes = 2 ints, read whole by one thread (mmvq)
     static constexpr int bs = sizeof(block_q2_kv);
 };
 

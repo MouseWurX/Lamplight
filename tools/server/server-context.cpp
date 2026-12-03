@@ -778,7 +778,7 @@ struct server_slot {
         const size_t n_dft = ctx_dft ? llama_state_seq_get_data_ext(ctx_dft, cur->data.drft.data(), cur_size_dft, id, LLAMA_STATE_SEQ_FLAGS_NONE) : 0;
         if (n_tgt != cur_size_tgt || n_dft != cur_size_dft) {
             SLT_ERR(*this, "%s", "failed to save complete prompt state\n");
-            prompt_cache.states.pop_back();
+            prompt_cache.drop(std::prev(prompt_cache.states.end()));
             return false;
         }
 
@@ -4754,7 +4754,7 @@ private:
             slot.prompt_clear();
         }
         if (prompt_cache) {
-            prompt_cache->states.clear();
+            prompt_cache->clear(); // Lamplight 0253: files too
         }
 
         SRV_INF("dials %s (%zu)\n", dials.empty() ? "cleared" : "set", dials.size());
@@ -4827,7 +4827,7 @@ private:
             slot.prompt_clear();
         }
         if (prompt_cache) {
-            prompt_cache->states.clear();
+            prompt_cache->clear(); // Lamplight 0253: files too
         }
 
         SRV_INF("experts per word %s\n", counts.empty() ? "back to the model's own" : "set");
@@ -4915,7 +4915,7 @@ private:
             slot.prompt_clear();
         }
         if (prompt_cache) {
-            prompt_cache->states.clear();
+            prompt_cache->clear(); // Lamplight 0253: files too
         }
 
         SRV_INF("expert mask %s\n", expert_keep.empty() ? "cleared" : "set");
