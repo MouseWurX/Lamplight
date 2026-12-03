@@ -353,3 +353,15 @@ const llama_kv_cache_context * llama_kv_cache_iswa_context::get_swa()  const {
 
     return static_cast<const llama_kv_cache_context *>(ctx_swa.get());
 }
+
+// Lamplight 0260
+const char * llama_kv_cache_iswa::tree_unsupported() const {
+    const char * r = kv_base->tree_unsupported();
+    return r ? r : kv_swa->tree_unsupported();
+}
+
+bool llama_kv_cache_iswa::tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) {
+    const bool a = kv_base->tree_commit(seq_id, keep, n_keep);
+    const bool b = kv_swa ->tree_commit(seq_id, keep, n_keep);
+    return a && b;
+}

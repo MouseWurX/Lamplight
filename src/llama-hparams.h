@@ -67,6 +67,11 @@ struct llama_hparams {
     bool swin_norm;
     bool norm_before_residual = false;
     bool norm_before_fc       = false;
+    // Lamplight 0263: EAGLE-4 (an eagle3 file): each tap normalised before fc, the normalised output carried on,
+    // and the low-rank candidate head's candidates scored by the full head (0: no candidate head)
+    bool     eagle4_norm_per_tap = false;
+    bool     eagle4_norm_output  = false;
+    uint32_t eagle4_n_cands      = 0;
 
     uint32_t n_ctx_train; // context size the model was trained on
     uint32_t n_embd;
@@ -304,6 +309,7 @@ struct llama_hparams {
     uint32_t dflash_conv_group_size  = 0;
     uint32_t dflash_selector_rank    = 0;
     uint32_t dflash_selector_top_k   = 0;
+    float    dspine_bridge_eps       = 0.0f;  // Lamplight 0265: a DSpine drafter's code bridge
     bool     dflash_softcap_post     = false; // Lamplight 0209: DFlash2 softcaps the selector scores instead of the logits
     uint32_t lilicorr_hidden_size    = 0;
     uint32_t lilicorr_candidate_topk = 0;

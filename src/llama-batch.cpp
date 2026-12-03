@@ -259,6 +259,10 @@ bool llama_batch_allocr::init(
             decision_order.resize(n_tok, 0);
             decision_order[i] = batch_inp.tokens[i].decision_order;
         }
+        if (batch_inp.tokens[i].tree_up != 0) {
+            tree_up.resize(n_tok, 0);
+            tree_up[i] = batch_inp.tokens[i].tree_up;
+        }
     }
 
     //
@@ -353,6 +357,7 @@ bool llama_batch_allocr::init(
             /*.output       =*/ batch.logits,
             /*.type         =*/ is_embd_vec.empty() ? nullptr : is_embd_vec.data(),
             /*.decision_order =*/ decision_order.empty() ? nullptr : decision_order.data(),
+            /*.tree_up        =*/ tree_up.empty() ? nullptr : tree_up.data(),
             /*.data         =*/ {},
         };
 
@@ -478,6 +483,57 @@ bool llama_batch_allocr::init(
         }
     }
 
+    // Lamplight 0260: tree rounds. A run of rows of one sequence: its root (tree_up -1, the round's anchor), then rows
+    // whose parent is tree_up rows earlier in the run, one position deeper. The run is the last of its sequence's
+    // tokens in the batch, so the split keeps it whole (tree_tail) and nothing of the sequence comes after it.
+    if (!tree_up.empty()) {
+        tree_tail.assign(LLAMA_MAX_SEQ, 0);
+        std::vector<int32_t> seq_last(LLAMA_MAX_SEQ, -1);
+        for (int32_t i = 0; i < batch.n_tokens; ++i) {
+            for (int32_t s = 0; s < batch.n_seq_id[i]; ++s) {
+                seq_last[batch.seq_id[i][s]] = i;
+            }
+        }
+        for (int32_t i = 0; i < batch.n_tokens; ++i) {
+            if (tree_up[i] != -1) {
+                if (tree_up[i] > 0) {
+                    LLAMA_LOG_ERROR("%s: tree row %d has no root before it\n", __func__, i);
+                    return false;
+                }
+                continue;
+            }
+            if (batch.n_seq_id[i] != 1) {
+                LLAMA_LOG_ERROR("%s: a tree round belongs to one sequence (row %d)\n", __func__, i);
+                return false;
+            }
+            if (!batch.token) {
+                LLAMA_LOG_ERROR("%s: a tree round is made of tokens (row %d)\n", __func__, i);
+                return false;
+            }
+            const llama_seq_id s = batch.seq_id[i][0];
+            if (tree_tail[s] != 0) {
+                LLAMA_LOG_ERROR("%s: sequence %d has two tree rounds in one batch\n", __func__, s);
+                return false;
+            }
+            int32_t end = i + 1;
+            while (end < batch.n_tokens && tree_up[end] > 0) {
+                const int32_t up = end - tree_up[end];
+                if (up < i || batch.n_seq_id[end] != 1 || batch.seq_id[end][0] != s ||
+                        batch.pos[end] != batch.pos[up] + 1) {
+                    LLAMA_LOG_ERROR("%s: tree row %d: its parent must be an earlier row of the same round, one position up\n", __func__, end);
+                    return false;
+                }
+                ++end;
+            }
+            if (seq_last[s] != end - 1 || end - i > 255) {
+                LLAMA_LOG_ERROR("%s: the tree round of sequence %d must be its last tokens in the batch, at most 255 rows\n", __func__, s);
+                return false;
+            }
+            tree_tail[s] = (uint8_t) (end - i);
+            i = end - 1;
+        }
+    }
+
     // disallow partial sequence sub-sets:
     //
     // invalid:          x
@@ -519,12 +575,15 @@ bool llama_batch_allocr::init(
                     return false;
                 }
 
-                if (pos < cur_seq_pos[seq_id]) {
+                // Lamplight 0260: a tree round's branches go back up to a shallower depth
+                const bool in_tree = !tree_up.empty() && tree_up[i] > 0;
+
+                if (pos < cur_seq_pos[seq_id] && !in_tree) {
                     LLAMA_LOG_ERROR("%s: sequence %d positions are decreasing (not allowed)\n", __func__, seq_id);
                     return false;
                 }
 
-                cur_seq_pos[seq_id] = pos;
+                cur_seq_pos[seq_id] = std::max(cur_seq_pos[seq_id], pos);
             }
         }
     }
@@ -579,6 +638,7 @@ llama_ubatch llama_batch_allocr::ubatch_reserve(uint32_t n_seq_tokens, uint32_t 
         /*.output       =*/ udata->output.data(),
         /*.type         =*/ nullptr,
         /*.decision_order =*/ nullptr,
+        /*.tree_up        =*/ nullptr,
         /*.data         =*/ std::move(udata),
     };
 
@@ -653,7 +713,29 @@ llama_ubatch llama_batch_allocr::split_simple(uint32_t n_ubatch) {
         }
     }
 
+    // Lamplight 0260: never cut a tree round in two; it goes whole into the next ubatch
+    if (!tree_up.empty() && !idxs.empty()) {
+        const uint32_t end = tree_cut((uint32_t) idxs.front(), cur_idx);
+        while (!idxs.empty() && (uint32_t) idxs.back() >= end) {
+            used[idxs.back()] = false;
+            --n_used;
+            idxs.pop_back();
+        }
+    }
+
     return ubatch_add(idxs, idxs.size(), false);
+}
+
+uint32_t llama_batch_allocr::tree_cut(uint32_t beg, uint32_t end) const {
+    if (tree_up.empty() || end >= (uint32_t) batch.n_tokens || tree_up[end] <= 0) {
+        return end;
+    }
+    uint32_t root = end;
+    while (root > 0 && tree_up[root] > 0) {
+        --root;
+    }
+    // a round longer than the ubatch is split anyway; the graph's tree check refuses it
+    return root > beg ? root : end;
 }
 
 llama_ubatch llama_batch_allocr::split_equal(uint32_t n_ubatch, bool sequential, uint32_t n_keep_tail) {
@@ -754,6 +836,17 @@ llama_ubatch llama_batch_allocr::split_equal(uint32_t n_ubatch, bool sequential,
     // if n_keep_tail > 0, keep only the seqs that either finish in this ubatch or have at least
     //   n_keep_tail tokens remaining for a future ubatch, so that the trailing n_keep_tail tokens
     //   of each seq are never split across ubatches
+    // Lamplight 0260: a sequence's tree round is its last tokens; keep it in one ubatch
+    if (!tree_tail.empty()) {
+        for (uint32_t s = 0; s < n_seqs; ++s) {
+            for (uint32_t q = 0; q < LLAMA_MAX_SEQ; ++q) {
+                if (cur_seq_set[s].test(q)) {
+                    n_keep_tail = std::max(n_keep_tail, (uint32_t) tree_tail[q]);
+                }
+            }
+        }
+    }
+
     if (n_keep_tail > 0) {
         GGML_ASSERT(n_ubatch > n_keep_tail);
 
@@ -852,6 +945,19 @@ llama_ubatch llama_batch_allocr::split_seq(uint32_t n_ubatch) {
         ++n_used;
 
         if (idxs.size() >= n_ubatch) {
+            // Lamplight 0260: never cut a tree round in two
+            if (!tree_up.empty()) {
+                uint32_t nxt = cur_idx + 1;
+                while (nxt < get_n_tokens() && used[nxt]) {
+                    ++nxt;
+                }
+                const uint32_t end = tree_cut((uint32_t) idxs.front(), nxt);
+                while (!idxs.empty() && (uint32_t) idxs.back() >= end) {
+                    used[idxs.back()] = false;
+                    --n_used;
+                    idxs.pop_back();
+                }
+            }
             break;
         }
 
@@ -887,6 +993,8 @@ void llama_batch_allocr::clear() {
     seq_id_unq  .clear();
     output      .clear();
     decision_order.clear();
+    tree_up.clear();
+    tree_tail.clear();
 
     for (auto & cur : seq_pos) {
         cur.clear();
@@ -943,6 +1051,7 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
     udata->output    .resize(n_tokens);
     udata->type      .resize(mixed ? n_tokens : 0);
     udata->decision_order.resize(decision_order.empty() ? 0 : n_tokens);
+    udata->tree_up.resize(tree_up.empty() ? 0 : n_tokens);
 
     udata->batch_idxs = idxs;
     udata->seq_id_data.reserve(n_tokens);
@@ -983,6 +1092,10 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
 
         if (!decision_order.empty()) {
             udata->decision_order[i] = decision_order[idxs[i]];
+        }
+
+        if (!tree_up.empty()) {
+            udata->tree_up[i] = tree_up[idxs[i]];
         }
 
         for (int s = 0; s < udata->n_seq_id[i]; ++s) {
@@ -1030,6 +1143,7 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
         /*.output       =*/ udata->output.data(),
         /*.type         =*/ mixed ? udata->type.data() : nullptr,
         /*.decision_order =*/ udata->decision_order.empty() ? nullptr : udata->decision_order.data(),
+        /*.tree_up        =*/ udata->tree_up.empty() ? nullptr : udata->tree_up.data(),
         /*.data         =*/ std::move(udata),
     };
 
@@ -1425,6 +1539,14 @@ bool llama_batch_ext::set_output(int32_t idx, bool output_last) {
     return true;
 }
 
+bool llama_batch_ext::set_tree_up(int32_t idx, int32_t up) {
+    if (idx < 0 || idx >= (int32_t) tokens.size() || up < -1 || up > idx) {
+        return false;
+    }
+    tokens[idx].tree_up = up;
+    return true;
+}
+
 bool llama_batch_ext::set_decision_order(int32_t idx, int32_t order) {
     if (idx < 0 || idx >= (int32_t) tokens.size()) {
         return false;
@@ -1510,6 +1632,10 @@ bool llama_batch_ext_set_output_embd(llama_batch_ext * batch, int32_t idx, bool 
 
 bool llama_batch_ext_set_output_logits(llama_batch_ext * batch, int32_t idx, bool value) {
     return batch->set_output(idx, value);
+}
+
+bool llama_batch_ext_set_tree_up(llama_batch_ext * batch, int32_t idx, int32_t up) {
+    return batch->set_tree_up(idx, up);
 }
 
 bool llama_batch_ext_set_decision_order(llama_batch_ext * batch, int32_t idx, llama_decision_order order) {

@@ -285,3 +285,15 @@ const llama_kv_cache_context * llama_memory_hybrid_context::get_attn() const {
 const llama_memory_recurrent_context * llama_memory_hybrid_context::get_recr() const {
     return static_cast<const llama_memory_recurrent_context *>(ctx_recr.get());
 }
+
+// Lamplight 0260
+const char * llama_memory_hybrid::tree_unsupported() const {
+    const char * r = mem_attn->tree_unsupported();
+    return r ? r : mem_recr->tree_unsupported();
+}
+
+bool llama_memory_hybrid::tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) {
+    const bool a = mem_attn->tree_commit(seq_id, keep, n_keep);
+    const bool b = mem_recr->tree_commit(seq_id, keep, n_keep);
+    return a && b;
+}

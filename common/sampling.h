@@ -55,6 +55,11 @@ void common_perf_print(const struct llama_context * ctx, const struct common_sam
 // get the underlying llama_sampler_chain
 struct llama_sampler * common_sampler_get(const struct common_sampler * gsmpl);
 
+// Lamplight 0271 (LLAMA_GRAMMAR_CHECK=1): this sampler keeps backend sampling with a grammar, checking each token on the
+// host; the caller must keep the sequence's raw logits (llama_set_sampler_keep_logits). Fixes: tokens chosen again.
+bool common_sampler_grammar_check(const struct common_sampler * gsmpl);
+int  common_sampler_grammar_fixes(const struct common_sampler * gsmpl);
+
 // extended sampling implementation:
 //
 // - set logits

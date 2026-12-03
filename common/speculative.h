@@ -79,6 +79,12 @@ struct common_speculative_draft_params {
     // the target's temp and seed, read only when the drafter samples probabilistically
     float    temp = 1.0f;
     uint32_t seed = LLAMA_DEFAULT_SEED;
+
+    // Lamplight 0261: guesses as a tree (DFlash2 greedy only): tree_width > 0 and result_parents set make the
+    // drafter write up to tree_width guesses into result and each guess's parent into result_parents (-1: the
+    // anchor, else an earlier guess; common/spec-tree.h). Emptied by every draft call; a chain leaves it empty.
+    int32_t                tree_width     = 0;
+    std::vector<int32_t> * result_parents = nullptr;
 };
 
 common_speculative_draft_params & common_speculative_get_draft_params(common_speculative * spec, llama_seq_id seq_id);

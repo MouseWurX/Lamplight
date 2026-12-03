@@ -62,6 +62,10 @@ public:
     // Get the next id for creating a new task
     int get_new_id();
 
+    // Lamplight 0269/0270: takes the deferred tasks `pred` picks out of the queue (a superseded request, one that
+    // waited too long) and returns them, so the caller can answer them
+    std::vector<server_task> take_deferred_if(const std::function<bool(const server_task &)> & pred);
+
     // Call when the state of one slot is changed, it will move one task from deferred to main queue
     // prioritize tasks that use the specified slot (otherwise, pop the first deferred task)
     void pop_deferred_task(int id_slot);

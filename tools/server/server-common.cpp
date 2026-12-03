@@ -9,6 +9,8 @@
 #include "base64.hpp"
 
 #include "server-common.h"
+#include "hash/hash.h" // Lamplight 0268
+#include "server-documents.h" // Lamplight 0272
 
 #include <cpp-httplib/httplib.h>
 
@@ -200,6 +202,57 @@ std::string random_string() {
 
 std::string gen_chatcmplid() {
     return "chatcmpl-" + random_string();
+}
+
+// Lamplight 0268 (after FLYX apps/flyx-server/http_util.cpp session_key, Apache-2.0, Copyright 2026 The flyx Authors)
+static std::string lamplight_session_value(std::string v) {
+    auto blank = [](char c) { return c == ' ' || c == '\t'; };
+    while (!v.empty() && blank(v.front())) { v.erase(v.begin()); }
+    while (!v.empty() && blank(v.back()))  { v.pop_back(); }
+    if (v.empty() || v.size() > 512) {
+        return {};
+    }
+    for (const unsigned char c : v) {
+        if (c < 0x20 || c == 0x7f) {
+            return {};
+        }
+    }
+    return v;
+}
+
+static std::string lamplight_header(const std::map<std::string, std::string> & headers, const char * name) {
+    for (const auto & [k, v] : headers) {
+        if (k.size() == strlen(name) && std::equal(k.begin(), k.end(), name, [](char a, char b) {
+                return std::tolower((unsigned char) a) == std::tolower((unsigned char) b); })) {
+            return lamplight_session_value(v);
+        }
+    }
+    return {};
+}
+
+std::string lamplight_session_key(const std::map<std::string, std::string> & headers, const json & body) {
+    static const char * k_headers[] = {
+        "x-flyx-session-id", "x-session-id", "x-claude-code-session-id", "x-codex-session-id", "x-conversation-id", "thread-id",
+    };
+    std::string value;
+    for (const char * h : k_headers) {
+        if (!(value = lamplight_header(headers, h)).empty()) {
+            break;
+        }
+    }
+    if (value.empty() && body.is_object()) {
+        if (body.contains("prompt_cache_key") && body.at("prompt_cache_key").is_string()) {
+            value = lamplight_session_value(body.at("prompt_cache_key").get<std::string>());
+        }
+    }
+    if (value.empty()) {
+        return {};
+    }
+    const std::string agent = lamplight_header(headers, "x-claude-code-agent-id");
+    // lengths first: no pair of values can make another pair's bytes
+    const std::string framed = "lamplight session " + std::to_string(value.size()) + ":" + value +
+                               " agent " + std::to_string(agent.size()) + ":" + agent;
+    return hash_sha256_hex(framed.data(), framed.size()).substr(0, 32);
 }
 
 std::string gen_tool_call_id() {
@@ -1349,6 +1402,26 @@ void handle_media(
         out_files.push_back(decoded_data);
     }
 }
+// Lamplight 0272: see server-common.h
+std::string server_file_part_text(const json & f) {
+    server_document_in in;
+    in.data       = json_value(f, "file_data", std::string());
+    in.text       = json_value(f, "text",      std::string());
+    in.media_type = json_value(f, "media_type", std::string());
+    in.name       = json_value(f, "filename",  std::string());
+    in.context    = json_value(f, "context",   std::string());
+    in.pages      = json_value(f, "pages",     std::string());
+    if (in.data.empty() && !f.contains("text")) {
+        throw std::invalid_argument(f.contains("file_id") ? "a document must be sent as file_data: uploaded file ids are not kept here"
+                                                          : "a file part needs file.file_data");
+    }
+    std::string text, err;
+    if (!server_document_text(in, &text, &err)) {
+        throw std::invalid_argument(err);
+    }
+    return text;
+}
+
 // load media files from an OAI content array, then replace each media part with a media marker text part
 static void oaicompat_content_load_media(json & content, const server_chat_params & opt, std::vector<raw_buffer> & out_files) {
     for (auto & p : content) {
@@ -1396,6 +1469,11 @@ static void oaicompat_content_load_media(json & content, const server_chat_param
             p["text"] = get_media_marker();
             p.erase("input_video");
             p.erase("video_url");
+
+        } else if (type == "file" && server_documents_enabled()) {
+            // Lamplight 0272: a document (OpenAI chat's file part; Anthropic's document and the Responses API's
+            // input_file arrive here as one) is read into the user's text
+            p = json{{"type", "text"}, {"text", server_file_part_text(json_value(p, "file", json::object()))}};
 
         } else if (type != "text" && type != "tool_reference") {
             throw std::invalid_argument("unsupported content[].type");

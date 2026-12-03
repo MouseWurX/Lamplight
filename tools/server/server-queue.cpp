@@ -76,9 +76,35 @@ int server_queue::post(std::vector<server_task> && tasks, bool front) {
 void server_queue::defer(server_task && task) {
     std::unique_lock<std::mutex> lock(mutex_tasks);
     QUE_DBG("defer task, id = %d\n", task.id);
+    if (task.t_deferred_ms == 0) {
+        task.t_deferred_ms = ggml_time_ms(); // Lamplight 0269: when it began to wait for a slot
+    }
     queue_tasks_deferred.push_back(std::move(task));
     time_last_task = ggml_time_ms();
     condition_tasks.notify_one();
+}
+
+std::vector<server_task> server_queue::take_deferred_if(const std::function<bool(const server_task &)> & pred) {
+    std::unique_lock<std::mutex> lock(mutex_tasks);
+    std::vector<server_task> out;
+    for (auto it = queue_tasks_deferred.begin(); it != queue_tasks_deferred.end();) {
+        if (pred(*it)) {
+            out.push_back(std::move(*it));
+            it = queue_tasks_deferred.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    // a deferred task popped back to the main queue to try a slot again is still waiting
+    for (auto it = queue_tasks.begin(); it != queue_tasks.end();) {
+        if (it->t_deferred_ms > 0 && pred(*it)) {
+            out.push_back(std::move(*it));
+            it = queue_tasks.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return out;
 }
 
 int server_queue::get_new_id() {

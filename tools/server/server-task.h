@@ -121,6 +121,7 @@ struct task_params {
     task_response_type res_type = TASK_RESPONSE_TYPE_NONE;
     std::string        oaicompat_model;
     std::string        oaicompat_cmpl_id;
+    std::string        session_key; // Lamplight 0268 (LLAMA_SESSION_KEY=1): a digest of the client's session header, "" = none
     json               oaicompat_resp_tools; // Lamplight 0172: Responses name map, null unless LLAMA_RESPONSES_ALL_TOOLS=1 renamed a tool
 
     // realtime control (SERVER_TASK_TYPE_CONTROL)
@@ -188,6 +189,7 @@ struct server_task {
 
     // used by parallel sampling (multiple completions from same prompt)
     int id_parent  = -1;
+    int64_t t_deferred_ms = 0; // Lamplight 0269: when it first waited for a slot (ggml_time_ms), 0 = never
     // temporary store of child tasks for scheduling
     // note: accessing to elements is invalid after the task is moved to server_slot
     std::vector<server_task> child_tasks;

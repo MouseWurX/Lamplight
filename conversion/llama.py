@@ -23,6 +23,7 @@ from .base import ModelBase, TextModel, gguf, logger
     "LlavaForConditionalGeneration",
     "VoxtralForConditionalGeneration",
     "LlamaForCausalLMEagle3",
+    "LlamaForCausalLMEagle4",
     "Eagle3LlamaForCausalLM",
     "Eagle3Speculator",
     "Eagle3DraftModel",
@@ -46,8 +47,12 @@ class LlamaModel(TextModel):
             hparams = ModelBase.load_hparams(self.dir_model, is_mistral_format=False)
             self.origin_hf_arch = hparams.get('architectures', [None])[0]
 
+        # Lamplight 0263: an EAGLE-4 drafter (LlamaForCausalLMEagle4, e.g. EAGLE-Corp/Qwen3.8-27B-EAGLE4) is an eagle3
+        # file with per-tap norms, its normalised output carried on and a low-rank candidate head (after FLYX's
+        # converter, enwove/flyx, Apache-2.0, python/convert/flyx_convert/eagle4.py)
+        self.is_eagle4 = self.hf_arch == "LlamaForCausalLMEagle4"
         # Detect eagle3 draft checkpoint by hparams (some models don't use a distinct HF arch name)
-        if "draft_vocab_size" in self.hparams and self.hparams["num_hidden_layers"] == 1:
+        if self.is_eagle4 or ("draft_vocab_size" in self.hparams and self.hparams["num_hidden_layers"] == 1):
             self.is_eagle3 = True
             self.model_arch = gguf.MODEL_ARCH.EAGLE3
             logger.info("Detected EAGLE-3 draft model, switching to EAGLE3 architecture")
@@ -75,7 +80,16 @@ class LlamaModel(TextModel):
             # if present, else derive from the target layer count.
             target_num_layers = target_config["num_hidden_layers"]
             aux_layer_ids = eagle3_raw_config.get("eagle_aux_hidden_state_layer_ids")
-            if aux_layer_ids:
+            if aux_layer_ids is None and "eagle_config" in eagle3_raw_config:
+                aux_layer_ids = eagle3_raw_config["eagle_config"].get("eagle_aux_hidden_state_layer_ids")
+            if self.is_eagle4:
+                # EAGLE-4's ids name the layers whose outputs it reads: the inputs of the next ones
+                if not aux_layer_ids or len(aux_layer_ids) > 8:
+                    raise ValueError(f"EAGLE-4: eagle_aux_hidden_state_layer_ids {aux_layer_ids!r} (1 to 8)")
+                target_layers = [i + 1 for i in aux_layer_ids]
+                if any(t >= target_num_layers for t in target_layers):
+                    raise ValueError(f"EAGLE-4: taps {target_layers} outside the target's {target_num_layers} layers")
+            elif aux_layer_ids:
                 target_layers = aux_layer_ids
             else:
                 target_layers = [2, target_num_layers // 2, target_num_layers - 3]
@@ -102,6 +116,22 @@ class LlamaModel(TextModel):
             norm_before_fc = eagle3_raw_config.get("norm_before_fc", False)
             logger.info(f"EAGLE-3: norm_before_fc = {norm_before_fc}")
             self.gguf_writer.add_norm_before_fc(norm_before_fc)
+
+            if self.is_eagle4:
+                c = eagle3_raw_config
+                head = c.get("efficient_lm_head_config") or {}
+                if c.get("fc_norm") is not True or c.get("norm_output") is not True or head.get("type") != "low_rank":
+                    raise ValueError("EAGLE-4: only the released variant converts (fc_norm, norm_output, a low_rank head)")
+                if c.get("tie_word_embeddings") or c.get("draft_vocab_size", c["vocab_size"]) != c["vocab_size"]:
+                    raise ValueError("EAGLE-4: tied embeddings or a draft vocabulary of its own")
+                self.eagle4_taps = len(target_layers)
+                self.gguf_writer.add_norm_per_tap(True)
+                self.gguf_writer.add_norm_output(True)
+                self.gguf_writer.add_candidate_count(int(head["num_candidates"]))
+                types = c.get("layer_types") or ["full_attention"]
+                if types[0] == "sliding_attention":
+                    self.gguf_writer.add_sliding_window(int(c["sliding_window"]))
+                logger.info(f"EAGLE-4: taps {target_layers}, {head['num_candidates']} candidates of rank {head['rank']}")
 
     def set_vocab(self):
         # eagle3: use tokenizer from target model if provided
@@ -213,8 +243,8 @@ class LlamaModel(TextModel):
         if "transformer_layer_config" in self.hparams:
             self.hparams = {**self.hparams, **self.hparams["transformer_layer_config"]}
 
-        # eagle3 detection
-        if "draft_vocab_size" in self.hparams and self.hparams["num_hidden_layers"] == 1:
+        # eagle3 detection (Lamplight 0263: and EAGLE-4)
+        if self.hparams.get("architectures", [None])[0] == "LlamaForCausalLMEagle4" or ("draft_vocab_size" in self.hparams and self.hparams["num_hidden_layers"] == 1):
             logger.info("EAGLE-3: renaming midlayer.* / layers.0.* to model.layers.0.*")
             new_tensors = {}
             for name, gen in tensors.items():
@@ -251,6 +281,24 @@ class LlamaModel(TextModel):
             if name.endswith(".hidden_norm.weight"):
                 yield (self.format_tensor_name(gguf.MODEL_TENSOR.ATTN_NORM_2, bid), data_torch)
                 return
+            if getattr(self, 'is_eagle4', False):
+                inner = name[len("model."):] if name.startswith("model.") else name
+                if inner.startswith("fc_norm."):
+                    # one norm a tap, written as one vector in tap order (enc.output_norm, read per tap)
+                    norms = self.__dict__.setdefault('_eagle4_fc_norms', {})
+                    norms[int(inner.split(".")[1])] = data_torch
+                    if len(norms) == self.eagle4_taps:
+                        yield (self.format_tensor_name(gguf.MODEL_TENSOR.ENC_OUTPUT_NORM),
+                               torch.cat([norms[i] for i in range(self.eagle4_taps)]))
+                    return
+                if inner == "efficient_lm_head_down_proj.weight":
+                    yield (self.format_tensor_name(gguf.MODEL_TENSOR.CAND_DOWN), data_torch)
+                    return
+                if inner == "efficient_lm_head.weight":
+                    yield (self.format_tensor_name(gguf.MODEL_TENSOR.CAND_UP), data_torch)
+                    return
+                if inner.startswith("embed_tokens."):
+                    return  # a copy of the target's: the target's is read
 
         n_head = self.find_hparam(["n_heads", "num_attention_heads"])
         n_kv_head = self.find_hparam(["n_kv_heads", "num_key_value_heads"])

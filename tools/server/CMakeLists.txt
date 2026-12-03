@@ -1,5 +1,22 @@
 include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
 
+# Lamplight 0272: FLYX's document readers (enwove/flyx, Apache-2.0; flyx/README.lamplight.md), built as C++20
+add_library(flyx-document STATIC
+    flyx/core/document/document.cpp
+    flyx/core/document/inflate.cpp
+    flyx/core/document/ooxml.cpp
+    flyx/core/document/pdf.cpp
+    flyx/core/document/pdf_glyphs.cpp
+    flyx/core/document/xml.cpp
+    flyx/core/document/zip.cpp
+)
+target_include_directories(flyx-document PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/flyx)
+target_compile_features(flyx-document PRIVATE cxx_std_20)
+target_link_libraries(flyx-document PRIVATE vendor::hash ${CMAKE_THREAD_LIBS_INIT})
+if (BUILD_SHARED_LIBS)
+    set_target_properties(flyx-document PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
+
 # server-context containing the core server logic, used by llama-server and CLI
 
 set(TARGET server-context)
@@ -27,6 +44,8 @@ add_library(${TARGET} STATIC
     server-mcp.h
     server-schema.cpp
     server-schema.h
+    server-documents.cpp
+    server-documents.h
 )
 
 if (BUILD_SHARED_LIBS)
@@ -36,6 +55,8 @@ endif()
 target_include_directories(${TARGET} PRIVATE ../mtmd)
 target_include_directories(${TARGET} PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(${TARGET} PUBLIC llama-common mtmd ${CMAKE_THREAD_LIBS_INIT})
+target_link_libraries(${TARGET} PRIVATE vendor::hash) # Lamplight 0268: session keys are SHA-256 digests
+target_link_libraries(${TARGET} PRIVATE flyx-document) # Lamplight 0272
 
 # llama-server-impl: server logic, reusable by app
 
