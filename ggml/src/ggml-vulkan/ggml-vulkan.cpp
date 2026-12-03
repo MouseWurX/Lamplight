@@ -1705,6 +1705,9 @@ static uint32_t ggml_vk_mul_mat_vec_max_cols(const vk_device & device) {
     if (ggml_vk_round_rows() != 0) {
         return ggml_vk_round_rows();
     }
+    if (device->tuning.round_rows != 0) { // Lamplight 0244
+        return device->tuning.round_rows;
+    }
     return device->coopmat2 && !device->disable_narrow_mul_mat ? 4u : mul_mat_vec_default_cols;
 }
 
@@ -5685,6 +5688,9 @@ vk_device ggml_vk_get_device(size_t idx) {
         device->partials_binding_alignment =
             std::max(4u, (uint32_t)device->properties.limits.minStorageBufferOffsetAlignment);
 
+        // Lamplight 0244: per-device tuning table (off unless GGML_VK_TUNING names one)
+        device->tuning = vk_tuning_load(getenv("GGML_VK_TUNING"), std::string(device->properties.deviceName.data()));
+
         device->mmvq_mode = 0;
         if (getenv("GGML_VK_DISABLE_MMVQ")) {
             device->mmvq_mode = -1;
@@ -6417,6 +6423,10 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context * 
             }
         }
     }
+    // Lamplight 0244: a tuning table's measured workgroup size wins over the guess
+    if (const int tuned = ctx->device->tuning.dmmv_wg_for(a_type); tuned >= 0) {
+        dmmv_wg = tuned ? DMMV_WG_SIZE_LARGE : DMMV_WG_SIZE_SUBGROUP;
+    }
 
     if (b_type == GGML_TYPE_Q8_1) {
         if (ctx->device->vendor_id == VK_VENDOR_ID_INTEL) {
@@ -6506,6 +6516,10 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec_id(ggml_backend_vk_context
                 dmmv_wg = DMMV_WG_SIZE_LARGE;
             }
         }
+    }
+    // Lamplight 0244: a tuning table's measured workgroup size wins over the guess
+    if (const int tuned = ctx->device->tuning.dmmv_wg_for(a_type); tuned >= 0) {
+        dmmv_wg = tuned ? DMMV_WG_SIZE_LARGE : DMMV_WG_SIZE_SUBGROUP;
     }
 
     if (b_type == GGML_TYPE_Q8_1) {
@@ -7464,16 +7478,21 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
         return false;
     }
 
+    // Lamplight 0243: exact rounds pick 8-bit activations or not as for one row, so every row of a round sums alike
+    if (ggml_vk_exact_rounds() && n <= mul_mat_vec_max_cols) {
+        n = 1;
+    }
+
+    // Lamplight 0244: a tuning table's measured choice wins over the guesses below
+    if (const int tuned = device->tuning.mmvq_for(src0_type, std::min(n, mul_mat_vec_max_cols)); tuned >= 0) {
+        return tuned != 0;
+    }
+
     // q6_k only has 2-byte alignment which makes it somewhat problematic,
     // using MMVQ is only a win on Intel.
     bool mmvq_q6 = device->vendor_id == VK_VENDOR_ID_INTEL;
     if (src0_type == GGML_TYPE_Q6_K && !mmvq_q6) {
         return false;
-    }
-
-    // Lamplight 0243: exact rounds pick 8-bit activations or not as for one row, so every row of a round sums alike
-    if (ggml_vk_exact_rounds() && n <= mul_mat_vec_max_cols) {
-        n = 1;
     }
 
     // MMVQ is generally good for batches

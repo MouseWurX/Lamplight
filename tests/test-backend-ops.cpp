@@ -14611,6 +14611,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
             test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 17408, t, 5120, {1, 1}, {1, 1}));
             test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 5120, t, 17408, {1, 1}, {1, 1}));
         }
+        // Lamplight 0244: the other types a Q3_K_M / UD-IQ3_XXS 27B mixes in, for lamplight/tools/vk-tune.py
+        for (ggml_type type : {GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS}) {
+            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 17408, t, 5120, {1, 1}, {1, 1}));
+            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 5120, t, 17408, {1, 1}, {1, 1}));
+        }
     }
 
     for (float n : {128.0f, 4096.0f, 32768.0f, 1048576.0f}) {

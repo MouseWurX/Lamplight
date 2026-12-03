@@ -1388,3 +1388,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,vulkan-shaders/mul_mat_vec_iq3_s.comp}`, `tests/CMakeLists.txt`; new `tests/test-round-rows.cpp`.
 - **Re-check on rebase:** any new N-dependent choice in `ggml_vk_flash_attn` or `ggml_vk_should_use_mmvq`; matrix-vector shaders whose per-thread split depends on NUM_COLS (run `test-round-rows Vulkan0 --exact`).
 - **Tests:** `test-round-rows Vulkan0 --exact` (fails on any differing bit); `test-backend-ops` with the key on.
+
+### 0244-vk-tuning-tables: per-card Vulkan tuning tables (`GGML_VK_TUNING=<file>`)
+- **Why:** FLYX (enwove/flyx, Apache-2.0) keeps measured kernel choices per card (`variants/<arch>/tables/<sku>.toml`, written by `cuda_bench tune`; +4.4% plain on the 5070 Ti per its notes). ggml-vulkan's equivalents are guesses by vendor.
+- **How:** new header `ggml-vulkan-tuning.h` (parser, no new dependency); `vk_device_struct::tuning` loaded at device init from `GGML_VK_TUNING` for sections whose `device =` is part of the card's name. Hooks: `ggml_vk_should_use_mmvq` (after FORCE/DISABLE and exact rounds, before the guesses), both matrix-vector workgroup heuristics (`dmmv_wg`), `ggml_vk_mul_mat_vec_max_cols` (`round_rows`, after `GGML_VK_ROUND_ROWS`). `lamplight/tools/vk-tune.py` times choices with `test-backend-ops perf`.
+- **Key:** `GGML_VK_TUNING=<file>`; env keys `GGML_VK_ROUND_ROWS`, `GGML_VK_FORCE_MMVQ`, `GGML_VK_DISABLE_MMVQ` win.
+- **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-types.h}`, `tests/test-backend-ops.cpp` (perf cases); new `ggml/src/ggml-vulkan/ggml-vulkan-tuning.h`, `lamplight/tools/vk-tune.py`.
+- **Re-check on rebase:** the MMVQ and workgroup heuristics moving.
+- **Tests:** see PATCHES.md.

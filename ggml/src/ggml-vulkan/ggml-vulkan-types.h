@@ -4,6 +4,8 @@
 
 #include <vulkan/vulkan_core.h>
 
+#include "ggml-vulkan-tuning.h" // Lamplight 0244
+
 #if defined(GGML_VULKAN_RUN_TESTS) || defined(GGML_VULKAN_CHECK_RESULTS)
 #include <chrono>
 #include "ggml-cpu.h"
@@ -1110,6 +1112,7 @@ struct vk_device_struct {
     bool disable_graph_optimize;
     bool xe_fa_support {};
     bool disable_narrow_mul_mat;
+    vk_tuning tuning; // Lamplight 0244: GGML_VK_TUNING rules for this device
 
     std::unique_ptr<vk_memory_logger> memory_logger;
 
