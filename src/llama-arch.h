@@ -620,6 +620,11 @@ enum llm_tensor {
     LLM_TENSOR_FFN_GATE_EXPS,
     LLM_TENSOR_FFN_UP_EXPS,
     LLM_TENSOR_FFN_GATE_UP_EXPS,
+    LLM_TENSOR_FFN_GATE_EXPS_RARE,    // Lamplight 0172: the rare part of split experts
+    LLM_TENSOR_FFN_DOWN_EXPS_RARE,
+    LLM_TENSOR_FFN_UP_EXPS_RARE,
+    LLM_TENSOR_FFN_GATE_UP_EXPS_RARE,
+    LLM_TENSOR_FFN_EXPS_SPLIT,        // Lamplight 0172: each expert's slot in the busy and the rare part
     LLM_TENSOR_FFN_DOWN_SHEXP,
     LLM_TENSOR_FFN_GATE_SHEXP,
     LLM_TENSOR_FFN_UP_SHEXP,

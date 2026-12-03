@@ -826,6 +826,28 @@ llama_model_loader::llama_model_loader(
         }
     }
 
+    // Lamplight 0172: experts split into a busy and a rare part (lamplight.expert_split = 1), each its own tensor so
+    // each can have its own type. Off by default: such a file loads only with LAMPLIGHT_EXPERT_SPLIT=1
+    {
+        const int split_key = gguf_find_key(metadata, "lamplight.expert_split");
+        bool has_rare = false;
+        for (const auto & item : weights_map) {
+            has_rare |= item.first.find("_exps_rare.") != std::string::npos;
+        }
+        if (split_key >= 0 || has_rare) {
+            if (split_key < 0 || gguf_get_kv_type(metadata, split_key) != GGUF_TYPE_UINT32 ||
+                gguf_get_val_u32(metadata, split_key) != 1) {
+                throw std::runtime_error("expert split: rare expert tensors require lamplight.expert_split = 1 (uint32)");
+            }
+            const char * e = getenv("LAMPLIGHT_EXPERT_SPLIT");
+            if (e == nullptr || strcmp(e, "1") != 0) {
+                throw std::runtime_error("expert split: this brain's experts are split into busy and rare parts; "
+                        "set LAMPLIGHT_EXPERT_SPLIT=1 to load it (off by default, unproven)");
+            }
+            expert_split = true;
+        }
+    }
+
     fver = (enum llama_fver) gguf_get_version(metadata);
 
     LLAMA_LOG_INFO("%s: loaded meta data with %d key-value pairs and %d tensors from %s (version %s)\n",
@@ -1541,7 +1563,18 @@ struct ggml_tensor * llama_model_loader::create_tensor(
     }
 
     LLAMA_LOG_DEBUG("%s: loading tensor %s\n", __func__, tn.str().c_str());
-    const struct ggml_tensor * cur = check_tensor_dims(tn.str(), ne, !(flags & TENSOR_NOT_REQUIRED), flags & TENSOR_ALLOW_RESHAPE);
+    // Lamplight 0172: a split brain's busy experts tensor holds its busy experts plus one zero expert, not n_expert
+    std::vector<int64_t> ne_want(ne);
+    if (expert_split && ne_want.size() == 3 && tn.suffix != nullptr && strcmp(tn.suffix, "weight") == 0 &&
+            (tn.tensor == LLM_TENSOR_FFN_GATE_EXPS || tn.tensor == LLM_TENSOR_FFN_UP_EXPS ||
+             tn.tensor == LLM_TENSOR_FFN_DOWN_EXPS || tn.tensor == LLM_TENSOR_FFN_GATE_UP_EXPS)) {
+        if (const ggml_tensor * m = get_tensor_meta(tn.str().c_str())) {
+            if (m->ne[0] == ne_want[0] && m->ne[1] == ne_want[1] && m->ne[2] >= 2 && m->ne[2] <= ne_want[2] + 1) {
+                ne_want[2] = m->ne[2];
+            }
+        }
+    }
+    const struct ggml_tensor * cur = check_tensor_dims(tn.str(), ne_want, !(flags & TENSOR_NOT_REQUIRED), flags & TENSOR_ALLOW_RESHAPE);
     if (cur == NULL) {
         return NULL;
     }
