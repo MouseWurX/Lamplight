@@ -46,6 +46,8 @@ DeviceInfo init_device(const char * device_name, int cc);
 // Device scratch of a round: the rows in 8 bits (q8 bytes [rows][K], scales [rows][K/32], sums [rows][K/16]) and the
 // split kernel's sums and counters (persistent, zero between launches: the kernel sets its counters back itself).
 size_t round_q8_bytes(int rows, int64_t K);
+// The three parts of such scratch (Lamplight 0234: a producer that stages rows itself writes them there).
+void round_q8_planes(void * q8, int rows, int64_t K, int8_t ** q, float ** d, float ** sums);
 size_t split_parts_floats();
 size_t split_count_ints();
 

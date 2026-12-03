@@ -326,6 +326,13 @@ size_t round_q8_bytes(int rows, int64_t K) {
     const size_t r = size_t(rows), k = size_t(K);
     return align256(r * k) + align256(r * (k / 32) * 4) + align256(r * (k / 16) * 4);
 }
+void round_q8_planes(void * q8, int rows, int64_t K, int8_t ** q, float ** d, float ** sums) {
+    uint8_t * base = static_cast<uint8_t *>(q8);
+    const size_t r = size_t(rows), k = size_t(K);
+    *q = reinterpret_cast<int8_t *>(base);
+    *d = reinterpret_cast<float *>(base + align256(r * k));
+    *sums = reinterpret_cast<float *>(base + align256(r * k) + align256(r * (k / 32) * 4));
+}
 size_t split_parts_floats() { return size_t(4) * 16 * kRoundPartsColumns; }
 size_t split_count_ints() { return size_t(kRoundPartsColumns / 8); }
 

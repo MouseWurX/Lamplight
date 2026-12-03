@@ -40,6 +40,7 @@
 #include "ggml-cuda/mmvq.cuh"
 #ifdef GGML_CUDA_FLYX
 #include "ggml-cuda/flyx/lamplight_blocks.h" // Lamplight 0232 flyx-rounds
+#include "ggml-cuda/flyx-norm.cuh"              // Lamplight 0234 flyx-norm-q8
 #endif
 #include "ggml-cuda/moe-weighted-reduction.cuh"
 #include "ggml-cuda/norm.cuh"
@@ -5761,11 +5762,84 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
     }
 }
 
+#ifdef GGML_CUDA_FLYX
+// Lamplight 0234 flyx-norm-q8 (GGML_CUDA_FLYX_NORM_Q8=1, with 0233's key): a residual ADD, the RMS_NORM of its sum and
+// the MUL by the norm weight in one kernel that also stages the product in 8 bits for the FLYX rounds that read it
+// next (0233's stage entry), as FLYX's k_rmsnorm_q8 does. Same bits as the three kernels and the staging it replaces.
+static bool ggml_cuda_flyx_norm_q8_on() {
+    static const bool on = [] {
+        const char * e = getenv("GGML_CUDA_FLYX_NORM_Q8");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    return on && ggml_cuda_flyx_stage_once_on();
+}
+
+static int ggml_cuda_try_fuse_flyx_norm_q8(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    if (cuda_ctx->curr_stream_no != 0 || !cuda_ctx->stream_context().concurrent_events.empty() ||
+            !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_ADD, GGML_OP_RMS_NORM, GGML_OP_MUL }, { i, i + 2 })) {
+        return 0;
+    }
+    ggml_tensor * add = cgraph->nodes[i];
+    ggml_tensor * rms = cgraph->nodes[i + 1];
+    ggml_tensor * mul = cgraph->nodes[i + 2];
+    if (rms->src[0] != add || (mul->src[0] != rms && mul->src[1] != rms)) {
+        return 0;
+    }
+    const ggml_tensor * w = mul->src[0] == rms ? mul->src[1] : mul->src[0];
+    const ggml_tensor * a = add->src[0];
+    const ggml_tensor * b = add->src[1];
+    const int64_t K = add->ne[0], rows = add->ne[1];
+    auto f32_rows = [&](const ggml_tensor * t) {
+        return t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && ggml_are_same_shape(t, add) && ((uintptr_t) t->data % 16) == 0;
+    };
+    if (!f32_rows(add) || !f32_rows(a) || !f32_rows(b) || !f32_rows(rms) || !f32_rows(mul) ||
+            add->ne[2] != 1 || add->ne[3] != 1 || rows < 1 || rows > 16 || !ggml_cuda_flyx_norm_q8_takes(K) ||
+            w->type != GGML_TYPE_F32 || !ggml_is_contiguous(w) || w->ne[0] != K || ggml_nrows(w) != 1 ||
+            ((uintptr_t) w->data % 16) != 0) {
+        return 0;
+    }
+    // only where a FLYX round reads the product next (else the staging is wasted)
+    bool flyx_next = false;
+    for (int j = i + 3; j < cgraph->n_nodes && j < i + 12 && !flyx_next; ++j) {
+        const ggml_tensor * n = cgraph->nodes[j];
+        flyx_next = n->op == GGML_OP_MUL_MAT && n->src[1] == mul && ggml_cuda_is_flyx(n->src[0]);
+    }
+    if (!flyx_next) {
+        return 0;
+    }
+    const int outs[2] = { i, i + 2 };
+    if (!ggml_cuda_check_fusion_memory_ranges(cgraph, i, 3, outs, 2)) {
+        return 0;
+    }
+    ggml_cuda_flyx_stage * e = ggml_cuda_flyx_stage_for(*cuda_ctx, lamplight_flyx::round_q8_bytes((int) rows, K));
+    if (e == nullptr) {
+        return 0;
+    }
+    float eps = 0.0f;
+    memcpy(&eps, rms->op_params, sizeof(float));
+    int8_t * q; float * d; float * sums;
+    lamplight_flyx::round_q8_planes(e->buf, (int) rows, K, &q, &d, &sums);
+    ggml_cuda_flyx_add_rms_norm_q8((const float *) a->data, (const float *) b->data, (float *) add->data,
+                                   (const float *) w->data, (float *) mul->data, (int) K, (int) rows, eps, q, d, sums,
+                                   cuda_ctx->stream());
+    e->t = mul; e->data = mul->data; e->K = K; e->rows = rows; e->nb1 = mul->nb[1];
+    return 2;
+}
+#endif // GGML_CUDA_FLYX
+
 static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
 
     if (ggml_cuda_fusion_disabled()) {
         return 0;
     }
+
+#ifdef GGML_CUDA_FLYX
+    if (cgraph->nodes[i]->op == GGML_OP_ADD && ggml_cuda_flyx_norm_q8_on()) {
+        if (int n = ggml_cuda_try_fuse_flyx_norm_q8(cuda_ctx, cgraph, i)) {
+            return n;
+        }
+    }
+#endif
 
     if (ggml_cuda_inkling2_fuse_on()) {
         if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
