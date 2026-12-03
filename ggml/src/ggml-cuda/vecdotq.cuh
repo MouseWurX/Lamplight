@@ -989,6 +989,33 @@ static __device__ __forceinline__ float vec_dot_q4_0_q8_1(
 }
 
 
+// Lamplight 0255: q2_kv (0046), the 2-bit copy StrataFlux (0252) scans every word. A block of 32: half d and 8 bytes of
+// codes c, value (2c - 3)*d/2 = d*c - 1.5*d, value j at bits 2*(j%4) of byte j/4. One thread takes a whole block: each
+// code byte spreads to 4 bytes (one code each) and meets 4 q8_1 bytes in a dp4a, so the copy is read once, never unpacked.
+#define VDR_Q2_KV_Q8_1_MMVQ 2
+
+static __device__ __forceinline__ float vec_dot_q2_kv_q8_1(
+    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
+
+    const block_q2_kv * bq = (const block_q2_kv *) vbq + kbx;
+    GGML_UNUSED(iqs);
+
+    int sumi = 0;
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int v = get_int_b2(bq->qs, i);
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const int b = (v >> (8*k)) & 0xFF;
+            const int c = (b | (b << 6) | (b << 12) | (b << 18)) & 0x03030303;
+            sumi = ggml_cuda_dp4a(c, get_int_b4(bq8_1->qs, 4*i + k), sumi);
+        }
+    }
+
+    const float2 ds8f = __half22float2(bq8_1->ds);
+    return __half2float(bq->d) * (sumi * ds8f.x - 1.5f * ds8f.y);
+}
+
 static __device__ __forceinline__ float vec_dot_q4_1_q8_1(
     const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
 

@@ -4146,6 +4146,13 @@ uint32_t llama_context::graph_max_nodes() const {
         res += 3*64*10;
     }
 
+    // Lamplight 0252 (LLAMA_KV_STRATA): StrataFlux builds each row's attention on its own, about 80 tensors a row
+    if (const char * st = getenv("LLAMA_KV_STRATA"); st != nullptr && *st != '\0') {
+        const char * sr = getenv("LLAMA_KV_STRATA_ROWS");
+        const uint32_t rows = sr != nullptr && atoi(sr) > 0 ? std::min(atoi(sr), 64) : 16;
+        res += model.hparams.n_layer()*rows*128u;
+    }
+
     if (cparams.training) {
         res *= 4;
     }
