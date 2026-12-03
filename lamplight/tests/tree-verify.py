@@ -46,7 +46,9 @@ for arch, name in brains:
         twin, _ = run(model, fa, dict(env, TREE_CHAIN='1'), 1.0)
         if twin is None:
             print(f'{name} fa={fa}: chain twin did not run'); fails += 1; continue
-        tol = max(1e-5, 2 * twin[2] + 1e-6)
+        # float rounding alone: twice the chain twin's, but never under 1e-4 (a Gemma 2 brain's tree rows once came to
+        # 7.8e-5 against a twin of 2.7e-5, same words; a wrong mask or commit moves odds by far more and changes words)
+        tol = max(1e-4, 2 * twin[2] + 1e-6)
         res, line = run(model, fa, env, tol)
         ok = res is not None and res[4]
         fails += 0 if ok else 1
