@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Iterable, cast
 
 import torch
@@ -58,6 +59,29 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
                     raise ValueError(f"PLE scale {name!r} must be a scalar, got {scale.numel()} values")
                 self._ple_scale = float(scale[0])
         super().dequant_model()
+
+    def set_vocab(self):
+        # no tokenizer.json at the root: load the one in tokenizer-compat/
+        compat = self.dir_model / "tokenizer-compat"
+        if (self.dir_model / "tokenizer.json").is_file() or not (compat / "tokenizer.json").is_file():
+            super().set_vocab()
+            return
+        dir_model = self.dir_model
+        self.dir_model = compat
+        try:
+            super().set_vocab()
+        finally:
+            self.dir_model = dir_model
+
+    def get_vocab_base_pre(self, tokenizer) -> str:
+        res = super().get_vocab_base_pre(tokenizer)
+        # Qwen4 hashes like Qwen3.5 but is tiktoken-encoded (ignore_merges)
+        tokenizer_json = self.dir_model / "tokenizer.json"
+        if res == "qwen35" and tokenizer_json.is_file():
+            with open(tokenizer_json, encoding="utf-8") as f:
+                if json.load(f).get("model", {}).get("ignore_merges"):
+                    res = "qwen4"
+        return res
 
     @classmethod
     def filter_tensors(cls, item):

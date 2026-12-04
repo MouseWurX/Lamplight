@@ -1475,6 +1475,15 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Result:** see PATCHES.md (test PC, lane 1 + lane 2: code 165.0 to 192.2 tok/s, same words).
 - **Upstream files:** `src/llama-model-loader.cpp`.
 - **Re-check on rebase:** `select_weight_buft`; lane 2's FLYX buffer type name.
+
+### 0280-mtp-chain-lean: the on-card MTP chain, one row a pass (`LLAMA_MTP_CHAIN=lean`)
+- **Off unless `LLAMA_MTP_CHAIN=lean`** (`=1` keeps 0277's chain). Logs `graph_mtp: MTP draft chain on the card, one row a pass` once, or `!!! LLAMA_MTP_CHAIN=lean NOT USED` when the attention input can't take it (then 0277's chain runs).
+- **Why:** 0277 ran n passes of n rows and lost (draft 5.8 to 7.6 ms a round). FLYX (enwove/flyx, Apache-2.0, `mtp_draft`) runs each draft step as one row inside one graph: no host round trip, no wasted rows.
+- **How:** `src/models/qwen35.cpp`: `mtp_pass_at(e, h, pos, attn)`; for pass s a copy of the attention input with views of row s's K and V cell indices and mask row, and a view of row s's positions (all sections with M-RoPE). Row 0 takes the batch's token and the target's state; row s + 1 the embedding of row s's top guess (1-bit draft head, argmax) and row s's output. The rows' outputs are joined for the usual head. The input copy is a graph-build-time object only (the graph's real inputs are unchanged).
+- **Limits:** dense qwen35 only (the MoE graph keeps 0277); one stream; `v_idxs` by row (flash attention); no `wqkv`; no KV split (0036) or tiers (0039).
+- **Upstream files:** `src/models/qwen35.cpp`, `common/speculative.cpp` (accepts `lean`; the on-card path logs its draft candidates like the stepwise one).
+- **Re-check on rebase:** `build_attn(llm_graph_input_attn_kv *)`'s reads of its input (indices, mask, split/tiers fields); `build_qkv`'s use of the batch's row count.
+- **Tests:** tiny dense brain (`tiny-mtp-brain.py <checkout> <qwen35 gguf> <out> qwen35`), llama-server `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-p-min 0 -v`, stepwise vs `=1` vs `=lean`: the same 660 draft rows and words (Dec 4, cloud CPU).
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
 - **How:** `conversion/qwen4exp.py` registers the four Qwen 4 class names on the qwen4exp text model and the two ConditionalGeneration ones on its vision model; `ple_layer_ids` may be absent. `conversion/__init__.py` lists them.

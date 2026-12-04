@@ -2085,8 +2085,8 @@ static bool common_mtp_chain_on() {
         if (e == nullptr || *e == '\0') {
             return false;
         }
-        if (strcmp(e, "1") != 0) {
-            LOG_WRN("!!! LLAMA_MTP_CHAIN=%s NOT USED: it must be 1\n", e);
+        if (strcmp(e, "1") != 0 && strcmp(e, "lean") != 0) { // Lamplight 0280: lean, one new row a pass
+            LOG_WRN("!!! LLAMA_MTP_CHAIN=%s NOT USED: it must be 1 or lean\n", e);
             return false;
         }
         return true;
@@ -2586,6 +2586,11 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         for (int32_t i = 0; i < k; ++i) {
             common_sampler_sample(smpl, ctx_dft, i, true);
             const auto * cur_p = common_sampler_get_candidates(smpl, true);
+            for (int c = 0; c < std::min(3, (int) cur_p->size); ++c) { // as the stepwise path's, so the two compare
+                SPC_DBG(" - seq_id %d, draft candidate %3d, pos %3d: %6d (%8.3f) '%s'\n",
+                        sid, c, i, cur_p->data[c].id, cur_p->data[c].p,
+                        common_token_to_piece(ctx_dft, cur_p->data[c].id).c_str());
+            }
             if (cur_p->size == 0 || cur_p->data[0].p < params.p_min) {
                 break;
             }
