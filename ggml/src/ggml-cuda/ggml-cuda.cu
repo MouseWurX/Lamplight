@@ -5873,6 +5873,58 @@ static int ggml_cuda_try_fuse_flyx_norm_q8(ggml_backend_cuda_context * cuda_ctx,
 }
 #endif // GGML_CUDA_FLYX
 
+#ifdef GGML_CUDA_FLYX
+// Lamplight 0283 flyx-glu-q8 (GGML_CUDA_FLYX_GLU_Q8=1, with 0233's key): a SWIGLU of split gate and up rows and the
+// 8-bit staging of its product for the FLYX round that reads it next (the feed-forward's down projection) in one
+// kernel; the round then finds its input staged (0233). The same bits: SWIGLU as unary.cu, staging as 0234's.
+static bool ggml_cuda_flyx_glu_q8_on() {
+    static const bool on = [] {
+        const char * e = getenv("GGML_CUDA_FLYX_GLU_Q8");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    return on && ggml_cuda_flyx_stage_once_on();
+}
+
+static int ggml_cuda_try_fuse_flyx_glu_q8(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    if (cuda_ctx->curr_stream_no != 0 || !cuda_ctx->stream_context().concurrent_events.empty() || i + 1 >= cgraph->n_nodes) {
+        return 0;
+    }
+    ggml_tensor * glu = cgraph->nodes[i];
+    ggml_tensor * mm  = cgraph->nodes[i + 1];
+    if (glu->op != GGML_OP_GLU || ggml_get_glu_op(glu) != GGML_GLU_OP_SWIGLU || ggml_get_op_params_i32(glu, 1) != 0 ||
+            mm->op != GGML_OP_MUL_MAT || mm->src[1] != glu || !ggml_cuda_is_flyx(mm->src[0]) || !ggml_cuda_flyx_takes_mul_mat(mm)) {
+        return 0;
+    }
+    const ggml_tensor * x = glu->src[0];
+    const ggml_tensor * g = glu->src[1];
+    const int64_t K = glu->ne[0], rows = ggml_nrows(glu);
+    auto rows_ok = [&](const ggml_tensor * t) {
+        return t != nullptr && t->type == GGML_TYPE_F32 && t->ne[0] == K && t->nb[0] == sizeof(float) &&
+            ggml_is_contiguous_1(t) && ggml_nrows(t) == rows && t->ne[2]*t->ne[3] == 1 && t->nb[1] % 16 == 0 &&
+            ((uintptr_t) t->data % 16) == 0;
+    };
+    if (!rows_ok(x) || !rows_ok(g) || !ggml_is_contiguous(glu) || glu->type != GGML_TYPE_F32 || ((uintptr_t) glu->data % 16) != 0 ||
+            rows < 1 || rows > 16 || !ggml_cuda_flyx_glu_q8_takes(K) || ggml_cuda_flyx_overlap(glu, x) || ggml_cuda_flyx_overlap(glu, g) ||
+            mm->src[0]->ne[0] != K) {
+        return 0;
+    }
+    ggml_cuda_flyx_stage * e = ggml_cuda_flyx_stage_for(*cuda_ctx, lamplight_flyx::round_q8_bytes((int) rows, K));
+    if (e == nullptr) {
+        return 0;
+    }
+    int8_t * q; float * d; float * sums;
+    lamplight_flyx::round_q8_planes(e->buf, (int) rows, K, &q, &d, &sums);
+    ggml_cuda_flyx_swiglu_q8((const float *) x->data, (const float *) g->data, (float *) glu->data, (int) K, (int) rows,
+                             (int64_t) (x->nb[1] / sizeof(float)), (int64_t) (g->nb[1] / sizeof(float)), q, d, sums,
+                             cuda_ctx->stream());
+    e->t = glu; e->data = glu->data; e->K = K; e->rows = rows; e->nb1 = glu->nb[1];
+    if (!ggml_cuda_compute_forward(*cuda_ctx, mm)) { // the round, which finds its input staged
+        GGML_ABORT("flyx-glu-q8: the round after the SWIGLU failed");
+    }
+    return 1;
+}
+#endif // GGML_CUDA_FLYX
+
 static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
 
     if (ggml_cuda_fusion_disabled()) {
@@ -5880,6 +5932,11 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
     }
 
 #ifdef GGML_CUDA_FLYX
+    if (cgraph->nodes[i]->op == GGML_OP_GLU && ggml_cuda_flyx_glu_q8_on()) {
+        if (int n = ggml_cuda_try_fuse_flyx_glu_q8(cuda_ctx, cgraph, i)) {
+            return n;
+        }
+    }
     if (cgraph->nodes[i]->op == GGML_OP_ADD && ggml_cuda_flyx_norm_q8_on()) {
         if (int n = ggml_cuda_try_fuse_flyx_norm_q8(cuda_ctx, cgraph, i)) {
             return n;

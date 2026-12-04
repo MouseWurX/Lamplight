@@ -14,3 +14,9 @@ bool ggml_cuda_flyx_norm_q8_takes(int64_t ncols);
 void ggml_cuda_flyx_add_rms_norm_q8(const float * a, const float * b, float * add_dst, const float * w, float * mul_dst,
                                     int ncols, int nrows, float eps, int8_t * q, float * d, float * sums,
                                     cudaStream_t stream);
+
+// Lamplight 0283 flyx-glu-q8: dst = silu(x) * g (rows of ncols, x and g rows ldx and ldg floats apart, dst contiguous),
+// as unary.cu's SWIGLU, and dst's rows in 8 bits as flyx_add_rms_norm_q8 writes them. ncols % 32 == 0, 16-byte aligned.
+bool ggml_cuda_flyx_glu_q8_takes(int64_t ncols);
+void ggml_cuda_flyx_swiglu_q8(const float * x, const float * g, float * dst, int ncols, int nrows, int64_t ldx, int64_t ldg,
+                              int8_t * q, float * d, float * sums, cudaStream_t stream);
