@@ -16,9 +16,12 @@ Keep $20 free on RunPod after the cap. `MODEL_URL` is the gather teacher GGUF (f
 
     runpodctl create pod --name lamplight-batchbench --gpuType "NVIDIA H200" --gpuCount 1 --secureCloud \
       --imageName runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04 --containerDiskSize 60 --volumeSize 120 \
-      --ports "8000/http" --env "MODEL_URL=<gguf url>" --env "CAP_USD=6" --env "PRICE_PER_HR=<pod price>" \
+      --ports "8000/http" --env "MODEL_URL=<gguf url>" --env "CAP_USD=6" --env "PRICE_PER_HR=<pod price>" --env "QUICK=1" \
       --args "bash -c 'curl -fsSL https://raw.githubusercontent.com/MouseWurX/Lamplight/claude/project-thread-8uljbu/lamplight/bench/batching/start.sh | bash'"
 
-When `https://<pod id>-8000.proxy.runpod.net/DONE` answers, fetch `summary.txt` and `bb-out.tgz` from the same address.
-The pod removes itself 45 minutes after it finishes; `runpodctl remove pod <pod id>` ends it sooner.
-`QUICK=1` runs the 8K prompts only (about half the time).
+Port 8000 serves the output folder from the first second: `https://<pod id>-8000.proxy.runpod.net/STATUS` shows each phase
+(booting, building, builds-done, each bench run, server-loop, nsys, DONE) and `run.log` the full log. Check STATUS about
+5 minutes in; if it does not answer, remove the pod at once. When STATUS says DONE, fetch `summary.txt` and `bb-out.tgz`.
+Money: 10 minutes before `CAP_USD` the bench is stopped and summarized as it stands; at `CAP_USD` the pod removes itself.
+After a normal finish it serves the results for up to 45 minutes (never past the cap), then removes itself.
+`QUICK=1` runs the 8K prompts only (needed to fit $6 at $5.29/h).

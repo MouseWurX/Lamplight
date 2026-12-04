@@ -2,32 +2,29 @@
 # Lamplight batching bench, runs ON an H200 pod. Lamplight 0279 batch-bench.
 # Measures why 8 slots give only ~1.3x of 1 slot: engine alone (llama-batched-bench) vs the server loop,
 # per-slot KV vs one shared pool (-kvu), q8_0 vs f16 KV, stock llama.cpp vs Lamplight, graph splits, nsys at 1 and 8 slots.
-# Needs: MODEL_URL (a GGUF) or MODEL (a local path). Optional: CAP_USD (6), PRICE_PER_HR (4.00), OUT (/workspace/bb-out),
+# Needs: MODEL_URL (a GGUF) or MODEL (a local path). Optional: OUT (/workspace/bb-out),
 #        STOCK_TAG (b12359), LAMPLIGHT_REF (lamplight-next), QUICK=1 (8K prompts only).
 set -uo pipefail
-CAP_USD="${CAP_USD:-6}"; PRICE_PER_HR="${PRICE_PER_HR:-4.00}"
 OUT="${OUT:-/workspace/bb-out}"; W=/workspace/bb; mkdir -p "$OUT" "$W"
 STOCK_TAG="${STOCK_TAG:-b12359}"; LAMPLIGHT_REF="${LAMPLIGHT_REF:-lamplight-next}"
 exec > >(tee -a "$OUT/run.log") 2>&1
-echo "start $(date -u +%FT%TZ) cap \$$CAP_USD at \$$PRICE_PER_HR/h"
+echo "start $(date -u +%FT%TZ)"
 
 PIDS=()
 cleanup() {
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
-  pkill -f llama-server 2>/dev/null; pkill -f llama-batched-bench 2>/dev/null; pkill -f 'nvidia-smi --query' 2>/dev/null
+  pkill -f llama-server 2>/dev/null; pkill -f llama-batched-bench 2>/dev/null; pkill -f 'nvidia-smi --query' 2>/dev/null; pkill -f 'nsys' 2>/dev/null
   echo "cleanup done $(date -u +%FT%TZ)"
 }
 trap cleanup EXIT INT TERM
 
-# money cap: stop this pod when the cap is reached, even if the laptop side is gone
-cap_s=$(python3 -c "print(int($CAP_USD/$PRICE_PER_HR*3600))")
-( sleep "$cap_s"; echo "CAP REACHED, stopping pod"; touch "$OUT/CAP_REACHED"
-  command -v runpodctl >/dev/null && [ -n "${RUNPOD_POD_ID:-}" ] && runpodctl stop pod "$RUNPOD_POD_ID" ) &
-PIDS+=($!)
+# the money cap and the file server live in start.sh
+phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
 
 nvidia-smi --query-gpu=timestamp,power.draw,utilization.gpu,memory.used,clocks.sm --format=csv -l 1 > "$OUT/smi.csv" &
 PIDS+=($!)
 
+phase building
 # ---- tools and builds
 export DEBIAN_FRONTEND=noninteractive
 command -v cmake >/dev/null || { apt-get update -qq && apt-get install -y -qq cmake ninja-build git curl > /dev/null; }
@@ -49,6 +46,7 @@ fi
 wait $b1 || { echo "stock build failed, see build-stock.log"; exit 1; }
 wait $b2 || { echo "Lamplight build failed, see build-lamplight.log"; exit 1; }
 echo "builds done $(date -u +%FT%TZ)"
+phase "builds-done"
 BIN_stock="$W/stock/build/bin"; BIN_lamplight="$W/lamplight/build/bin"
 
 # ---- engine alone: llama-batched-bench. Config = name engine kv pool
@@ -61,11 +59,13 @@ E lamplight q8_0 kvu
 F lamplight f16 slot
 G lamplight q8_0 slot
 H lamplight q8_0 kvu GGML_CUDA_FA_VEC_ROWS=1"
+phase engine-bench
 echo "$CONFIGS" | while read -r name eng kv pool envs; do
   bin="BIN_$eng"; extra=""; [ "$pool" = kvu ] && extra="-kvu"
   for pp in ${NPP//,/ }; do
     for npl in 1,4,8,16,32 1,4,8,16; do   # if 32 slots do not fit in memory, retry up to 16
       top=${npl##*,}; ctx=$(( top * (pp + 256) ))
+      phase "bb-$name-$pp-$npl"
       echo "== $name $eng kv=$kv pool=$pool pp=$pp npl=$npl $(date -u +%T)"
       env ${envs:-} timeout 1500 "${!bin}/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk "$kv" -ctv "$kv" $extra -c "$ctx" \
         -b 2048 -ub 512 -npp "$pp" -ntg 128 -npl "$npl" --output-format jsonl \
@@ -75,6 +75,7 @@ echo "$CONFIGS" | while read -r name eng kv pool envs; do
   done
 done
 
+phase server-loop
 # ---- server loop: the gather's real setup (stock, q8_0, per-slot) and Lamplight, real HTTP clients
 for eng in stock lamplight; do
   for np in 1 8 16; do
@@ -89,6 +90,7 @@ for eng in stock lamplight; do
   done
 done
 
+phase nsys
 # ---- nsys kernel summaries at 1 and 8 slots (gather setup, decode only, short prompt)
 if command -v nsys >/dev/null; then
   for np in 1 8; do
@@ -104,4 +106,4 @@ fi
 
 python3 "$(dirname "$0")/summarize.py" "$OUT" > "$OUT/summary.txt"
 cat "$OUT/summary.txt"
-echo "done $(date -u +%FT%TZ)"; touch "$OUT/DONE"
+echo "done $(date -u +%FT%TZ)"
