@@ -1665,10 +1665,10 @@ json oaicompat_chat_params_parse(
         throw std::invalid_argument("invalid type for \"enable_thinking\" (expected boolean, got string)");
     }
 
-    // Parse the OAI "reasoning_effort" field; "none" disables reasoning.
+    // Parse the OAI "reasoning_effort" field; "none" (or "off") disables reasoning.
     if (body.contains("reasoning_effort")) {
         auto reasoning_effort = json_value(body, "reasoning_effort", std::string(""));
-        if (reasoning_effort == "none") {
+        if (reasoning_effort == "none" || reasoning_effort == "off") {
             inputs.enable_thinking = false;
             // Lamplight 0219 reasoning-none (upstream #32763): some templates take reasoning_effort = none and some
             // throw, so pass it only when the template's own levels list it (only checked with LLAMA_REASONING_NONE=1)
