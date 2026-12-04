@@ -201,6 +201,8 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
         case 48: type = LLM_TYPE_A3B; break;
         default: type = LLM_TYPE_UNKNOWN;
     }
+    // Lamplight 0177: a looped core adds cache slots past the physical layers (after the type, which counts those)
+    load_loop_hparams(ml);
 }
 
 void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
@@ -348,12 +350,14 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
         layer.ffn_down_shexp     = create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP,     "weight", il), { n_ff_shexp, n_embd }, flags);
     };
 
-    for (int il = 0; il < n_layer; ++il) {
+    // Lamplight 0177: a looped file's cache slots past the physical layers share their tensors (post_arch_tensors)
+    const int n_load = looped() ? n_phys : n_layer;
+    for (int il = 0; il < n_load; ++il) {
         load_block(il, trunk_flags);
     }
 
     // the MTP block: one full-attention QSA layer fed by [enorm(e) ; hnorm(h)_s] -> eh_proj per hc stream
-    for (int il = n_layer; il < n_layer_all; ++il) {
+    for (int il = n_layer; il < (looped() ? n_layer : n_layer_all); ++il) {
         load_block(il, mtp_flags);
 
         auto & nextn = layers[il].nextn;
@@ -364,6 +368,9 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
         nextn.hc_head_norm = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_NORM, "weight", il), { n_embd, hc }, mtp_flags | TENSOR_ALLOW_RESHAPE);
         nextn.hc_head_down = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_DOWN, "weight", il), { hc_dim, hc_lr }, mtp_flags);
         nextn.hc_head_up   = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_UP,   "weight", il), { hc_lr, hc_dim }, mtp_flags);
+    }
+    if (looped()) {
+        load_loop_tensors(ml);
     }
 }
 
@@ -537,8 +544,12 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     // make sure hc_init is in the same graph split as the first layer (-sm tensor)
     ggml_build_forward_expand(gf, res_hc);
 
-    for (int il = 0; il < n_layer; ++il) {
-        if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+    // one layer on the hc-wide residual. il is the cache slot (a physical layer, or a looped pass's own slot)
+    const auto & mdl = static_cast<const llama_model_qwen4exp &>(model);
+    const int n_trunk = mdl.looped() ? mdl.n_phys : n_layer;
+    auto block = [&](ggml_tensor * res_hc, int il) -> ggml_tensor * {
+        const int ip = mdl.layer_physical(il);
+        if (il == ip && (size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
             cb(res->t_layer_inp[il], "layer_inp", il);
             ggml_build_forward_expand(gf, res->t_layer_inp[il]);
@@ -565,7 +576,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
             cur = build_layer_attn(inp->get_attn(), mctx_hyb, inp_kpool, cur, inp_pos, il);
         }
 
-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
+        if (il == n_trunk - 1 && crop_before_nextn(inp_out_ids)) {
             // everything below is per token, so drop the rows that produce no output
             cur = ggml_get_rows(ctx0, cur, inp_out_ids);
             attn_mix.inject = ggml_get_rows(ctx0, attn_mix.inject, inp_out_ids);
@@ -593,6 +604,66 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
         // "l_last" is the layer output name that build_cvec and imatrix look for
         cb(res_hc, "l_last", il);
+        return res_hc;
+    };
+
+    if (!mdl.looped()) {
+        for (int il = 0; il < n_layer; ++il) {
+            res_hc = block(res_hc, il);
+        }
+    } else {
+        // Lamplight 0177: the prelude once, the core loop_passes() times, the coda once (see qwen4exp-loop.cpp)
+        const int T = mdl.loop_passes();
+        for (int il = 0; il < (int) mdl.loop_start; ++il) {
+            res_hc = block(res_hc, il);
+        }
+        ggml_tensor * anchor = res_hc;
+        for (int il = (int) mdl.loop_start; il < (int) mdl.loop_end; ++il) {
+            res_hc = block(res_hc, il); // pass 0: the plain core
+        }
+        ggml_tensor * s_prev  = res_hc;
+        ggml_tensor * s_first = res_hc; // pass 0's exit
+        ggml_tensor * s_ref   = res_hc; // the exit before the last pass's
+        lp_cd_ref = nullptr;
+        for (int p = 1; p < T; ++p) {
+            lp_pass = p;
+            lp_p    = std::min<int>(p - 1, mdl.loop_slot);
+            lp_r    = std::min<int>(T - 1 - p, mdl.loop_slot);
+            ggml_tensor * h = build_loop_entry(anchor, s_prev);
+            cb(h, "loop_entry", p);
+            for (int il = (int) mdl.loop_start; il < (int) mdl.loop_end; ++il) {
+                lp_il = il;
+                h = build_loop_mix(h, s_prev, il);
+                h = block(h, mdl.loop_slot_of(il, p));
+            }
+            s_ref  = s_prev;
+            s_prev = h;
+        }
+        // Lamplight 0178: LoopCD nudges the core's exit along the last pass's change (off unless LLAMA_LOOP_CD)
+        if (T >= 2) {
+            if (ggml_tensor * cd = build_loop_cd(s_prev, mdl.loop_cd_ref_first() ? s_first : s_ref)) {
+                s_prev = cd;
+            }
+        }
+        lp_pass = 0;
+        lp_il   = -1;
+        res_hc  = s_prev;
+        lp_coda = T >= 2;
+        for (int il = (int) mdl.loop_end; il < mdl.n_phys; ++il) {
+            lp_il  = il;
+            res_hc = block(res_hc, il);
+        }
+        // Lamplight 0179: LoopCD-Logits reads the reference state out through the same layers, in their own slots
+        if (T >= 2 && mdl.loop_cd_logits()) {
+            ggml_tensor * r = mdl.loop_cd_ref_first() ? s_first : s_ref;
+            for (int il = (int) mdl.loop_end; il < mdl.n_phys; ++il) {
+                lp_il = il;
+                r = block(r, mdl.loop_ref_slot_of(il));
+            }
+            lp_cd_ref = r;
+        }
+        lp_coda = false;
+        lp_il   = -1;
     }
 
     // the MTP head reads the hc-wide residual, before the final mixer
@@ -617,6 +688,19 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
     cur = build_lora_mm(model.output, cur, model.output_s);
     cb(cur, "result_output", -1);
+
+    if (lp_cd_ref) {
+        // the same rows as the main path (it dropped the rows that produce no output)
+        ggml_tensor * r = lp_cd_ref;
+        if (r->ne[2] != res_hc->ne[2]) {
+            r = ggml_reshape_3d(ctx0, ggml_get_rows(ctx0, ggml_reshape_2d(ctx0, r, n_embd*hc, r->ne[2]), inp_out_ids), n_embd, hc, res_hc->ne[2]);
+        }
+        hc_mix ref_mix = build_hc_mix(r, model.hc_head_norm, model.hc_head_down, model.hc_head_up, nullptr, nullptr, -1);
+        ggml_tensor * z_ref = build_lora_mm(model.output, ref_mix.cur, model.output_s);
+        cb(z_ref, "loop_cd_ref_output", -1);
+        cur = build_loop_cd_logits(cur, z_ref);
+        lp_cd_ref = nullptr;
+    }
     res->t_logits = cur;
 }
 
@@ -1066,6 +1150,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
 
     // Qwen3Next uses a single Q projection that outputs query + gate
     ggml_tensor * Qcur_full = build_lora_mm(model.layers[il].wq, cur, model.layers[il].wq_s); // [ (n_embd_head * 2) * n_head, n_tokens ]
+    if (ggml_tensor * d = loop_delta(cur, LOOP_SITE_Q)) { // Lamplight 0177
+        Qcur_full = ggml_add(ctx0, Qcur_full, d);
+    }
     cb(Qcur_full, "Qcur_full", il);
 
     ggml_tensor * Qcur = ggml_view_3d(ctx0, Qcur_full, n_embd_head, n_head, n_tokens,
@@ -1077,9 +1164,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
     cb(Qcur, "Qcur_normed", il);
 
     ggml_tensor * Kcur = build_lora_mm(model.layers[il].wk, cur, model.layers[il].wk_s);
+    if (ggml_tensor * d = loop_delta(cur, LOOP_SITE_K)) {
+        Kcur = ggml_add(ctx0, Kcur, d);
+    }
     cb(Kcur, "Kcur", il);
 
     ggml_tensor * Vcur = build_lora_mm(model.layers[il].wv, cur, model.layers[il].wv_s);
+    if (ggml_tensor * d = loop_delta(cur, LOOP_SITE_V)) {
+        Vcur = ggml_add(ctx0, Vcur, d);
+    }
     cb(Vcur, "Vcur", il);
 
     Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
@@ -1120,7 +1213,11 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
     cur = ggml_mul(ctx0, cur, gate_sigmoid);
     cb(cur, "attn_gated", il);
 
-    cur = build_lora_mm(model.layers[il].wo, cur, model.layers[il].wo_s);
+    if (ggml_tensor * d = loop_delta(cur, LOOP_SITE_O)) { // Lamplight 0177
+        cur = ggml_add(ctx0, build_lora_mm(model.layers[il].wo, cur, model.layers[il].wo_s), d);
+    } else {
+        cur = build_lora_mm(model.layers[il].wo, cur, model.layers[il].wo_s);
+    }
     cb(cur, "attn_output", il);
 
     return cur;
@@ -1149,6 +1246,14 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
     ggml_tensor * qkv_mixed = qkvz.first;
     ggml_tensor * z         = qkvz.second;
 
+    // Lamplight 0177: a looped pass's low-rank change (null on plain layers)
+    if (ggml_tensor * d = loop_delta(cur, LOOP_SITE_QKV)) {
+        qkv_mixed = ggml_add(ctx0, qkv_mixed, ggml_reshape_3d(ctx0, d, d->ne[0], n_seq_tokens, n_seqs));
+    }
+    if (ggml_tensor * d = loop_delta(cur, LOOP_SITE_Z)) {
+        z = ggml_add(ctx0, z, d);
+    }
+
     ggml_tensor * beta  = nullptr;
     ggml_tensor * alpha = nullptr;
     if (model.layers[il].ssm_beta_alpha_cat) {
@@ -1166,6 +1271,12 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
 
         alpha = build_lora_mm(model.layers[il].ssm_alpha, cur, model.layers[il].ssm_alpha_s);
         alpha = ggml_reshape_3d(ctx0, alpha, num_v_heads, n_seq_tokens, n_seqs);
+    }
+    if (ggml_tensor * d = loop_delta(cur, LOOP_SITE_BETA)) { // Lamplight 0177
+        beta = ggml_add(ctx0, beta, ggml_reshape_4d(ctx0, d, 1, num_v_heads, n_seq_tokens, n_seqs));
+    }
+    if (ggml_tensor * d = loop_delta(cur, LOOP_SITE_ALPHA)) {
+        alpha = ggml_add(ctx0, alpha, ggml_reshape_3d(ctx0, d, num_v_heads, n_seq_tokens, n_seqs));
     }
     cb(beta, "beta", il);
     cb(alpha, "alpha", il);
@@ -1253,6 +1364,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
     cb(final_output, "final_output", il);
 
     cur = build_lora_mm(model.layers[il].ssm_out, final_output, model.layers[il].ssm_out_s);
+    if (ggml_tensor * d = loop_delta(final_output, LOOP_SITE_SSM_OUT)) { // Lamplight 0177
+        cur = ggml_add(ctx0, cur, d);
+    }
     cb(cur, "linear_attn_out", il);
 
     return cur;
@@ -1272,6 +1386,13 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
     }
     GGML_ASSERT(model.layers[il].ffn_gate_inp != nullptr);
 
+    // Lamplight 0177: a looped pass's change to the router's scores goes in as the scores
+    ggml_tensor * logits_in = nullptr;
+    if (ggml_tensor * d = loop_delta(cur, LOOP_SITE_ROUTER)) {
+        logits_in = ggml_add(ctx0, build_lora_mm(model.layers[il].ffn_gate_inp, cur), d);
+        cb(logits_in, "ffn_moe_logits", il);
+    }
+
     ggml_tensor * moe_out =
         build_moe_ffn(cur,
             model.layers[il].ffn_gate_inp,
@@ -1283,7 +1404,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
             LLM_FFN_SILU, hparams.expert_weights_norm,
             hparams.expert_weights_scale,
             LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
-            nullptr, model.layers[il].ffn_gate_up_exps,
+            logits_in, model.layers[il].ffn_gate_up_exps,
             model.layers[il].ffn_up_exps_s,
             model.layers[il].ffn_gate_exps_s,
             model.layers[il].ffn_down_exps_s);
@@ -1291,13 +1412,28 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
 
     // shared experts, as in the Qwen3Next reference
     if (model.layers[il].ffn_up_shexp != nullptr) {
-        ggml_tensor * ffn_shexp =
-            build_ffn(cur,
+        ggml_tensor * d_gate = loop_delta(cur, LOOP_SITE_SH_GATE); // Lamplight 0177
+        ggml_tensor * d_up   = loop_delta(cur, LOOP_SITE_SH_UP);
+        ggml_tensor * ffn_shexp = nullptr;
+        if (d_gate || d_up || loop_has(LOOP_SITE_SH_DOWN)) {
+            // the shared expert with a looped pass's change on its three matmuls
+            ggml_tensor * up = build_lora_mm(model.layers[il].ffn_up_shexp, cur, model.layers[il].ffn_up_shexp_s);
+            ggml_tensor * gt = build_lora_mm(model.layers[il].ffn_gate_shexp, cur, model.layers[il].ffn_gate_shexp_s);
+            up = d_up   ? ggml_add(ctx0, up, d_up)   : up;
+            gt = d_gate ? ggml_add(ctx0, gt, d_gate) : gt;
+            ggml_tensor * act = ggml_mul(ctx0, ggml_silu(ctx0, gt), up);
+            ffn_shexp = build_lora_mm(model.layers[il].ffn_down_shexp, act, model.layers[il].ffn_down_shexp_s);
+            if (ggml_tensor * d_down = loop_delta(act, LOOP_SITE_SH_DOWN)) {
+                ffn_shexp = ggml_add(ctx0, ffn_shexp, d_down);
+            }
+        } else {
+            ffn_shexp = build_ffn(cur,
                 model.layers[il].ffn_up_shexp, NULL, model.layers[il].ffn_up_shexp_s,
                 model.layers[il].ffn_gate_shexp, NULL, model.layers[il].ffn_gate_shexp_s,
                 model.layers[il].ffn_down_shexp, NULL, model.layers[il].ffn_down_shexp_s,
                 NULL,
                 LLM_FFN_SILU, LLM_FFN_PAR, il);
+        }
         cb(ffn_shexp, "ffn_shexp", il);
 
         // shared expert has its own sigmoided gate (ffn_gate_inp_shexp, one value per token)

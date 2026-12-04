@@ -44,6 +44,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
     { LLM_ARCH_QWEN3VL,          "qwen3vl"          },
     { LLM_ARCH_QWEN3VLMOE,       "qwen3vlmoe"       },
     { LLM_ARCH_QWEN35,           "qwen35"           },
+    { LLM_ARCH_QWEN35_LOOP,      "qwen35_loop"      }, // Lamplight 0176
     { LLM_ARCH_QWEN35MOE,        "qwen35moe"        },
     { LLM_ARCH_CLEF,             "clef"             },
     { LLM_ARCH_VLLM_DECISION2,   "vllm-decision2"   },
@@ -298,6 +299,8 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
     { LLM_KV_LOOP_COUNT,                        "%s.loop.count"                        },
     { LLM_KV_LOOP_GATE_RANK,                    "%s.loop.gate_rank"                    },
     { LLM_KV_LOOP_VARYING,                      "%s.loop.varying"                      },
+    { LLM_KV_LOOP_MIN_PASSES,                   "%s.loop.min_passes"                   }, // Lamplight 0176
+    { LLM_KV_LOOP_TRAINED_SLOT,                 "%s.loop.trained_slot"                 }, // Lamplight 0177
     { LLM_KV_METIS_PASS_COUNT,                  "%s.metis.pass_count"                  },
     { LLM_KV_METIS_MEMORY_LENGTH,               "%s.metis.memory_length"               },
     { LLM_KV_METIS_ROUTE_LENGTH,                "%s.metis.route_length"                },
@@ -620,6 +623,21 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
     { LLM_TENSOR_FFN_POST_CONV,                          "blk.%d.ffn_post_conv" },
     { LLM_TENSOR_FFN_RES_QUERY,                          "blk.%d.ffn_res_query" },
     { LLM_TENSOR_LOOP_MSG_QUERY,                         "blk.%d.loop_msg_query" },
+    { LLM_TENSOR_LOOP_ENTRY_NORM_S,                      "loop_entry_norm_s" }, // Lamplight 0176
+    { LLM_TENSOR_LOOP_ENTRY_NORM_A,                      "loop_entry_norm_a" },
+    { LLM_TENSOR_LOOP_ENTRY_A,                           "loop_entry_a" },
+    { LLM_TENSOR_LOOP_ENTRY_B,                           "loop_entry_b" },
+    { LLM_TENSOR_LOOP_ENTRY_GS,                          "loop_entry_gs" },
+    { LLM_TENSOR_LOOP_ENTRY_GM,                          "loop_entry_gm" },
+    { LLM_TENSOR_LOOP_ROUTER,                            "loop_router" },
+    { LLM_TENSOR_LOOP_MIX_NORM,                          "blk.%d.loop_mix_norm" },
+    { LLM_TENSOR_LOOP_MIX_A,                             "blk.%d.loop_mix_a" },
+    { LLM_TENSOR_LOOP_MIX_B,                             "blk.%d.loop_mix_b" },
+    { LLM_TENSOR_LOOP_MIX_GAMMA,                         "blk.%d.loop_mix_gamma" },
+    { LLM_TENSOR_LOOP_MIX_KAPPA,                         "blk.%d.loop_mix_kappa" },
+    { LLM_TENSOR_LOOP_LORA_A,                            "blk.%d.loop_lora_a" },
+    { LLM_TENSOR_LOOP_LORA_B,                            "blk.%d.loop_lora_b" },
+    { LLM_TENSOR_LOOP_LORA_G,                            "blk.%d.loop_lora_g" },
     { LLM_TENSOR_LOOP_Q_CTRL_DOWN,                       "blk.%d.loop_q_ctrl_down" },
     { LLM_TENSOR_LOOP_Q_CTRL_GAIN,                       "blk.%d.loop_q_ctrl_gain" },
     { LLM_TENSOR_LOOP_Q_CTRL_FORGET,                     "blk.%d.loop_q_ctrl_forget" },
@@ -1319,6 +1337,21 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
     {LLM_TENSOR_FFN_POST_CONV,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_SSM_CONV}},
     {LLM_TENSOR_FFN_RES_QUERY,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
     {LLM_TENSOR_LOOP_MSG_QUERY,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_LOOP_ENTRY_NORM_S,          {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}}, // Lamplight 0176
+    {LLM_TENSOR_LOOP_ENTRY_NORM_A,          {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
+    {LLM_TENSOR_LOOP_ENTRY_A,               {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_LOOP_ENTRY_B,               {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_LOOP_ENTRY_GS,              {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
+    {LLM_TENSOR_LOOP_ENTRY_GM,              {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
+    {LLM_TENSOR_LOOP_ROUTER,                {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_LOOP_MIX_NORM,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+    {LLM_TENSOR_LOOP_MIX_A,                 {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_LOOP_MIX_B,                 {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_LOOP_MIX_GAMMA,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+    {LLM_TENSOR_LOOP_MIX_KAPPA,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+    {LLM_TENSOR_LOOP_LORA_A,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_LOOP_LORA_B,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_LOOP_LORA_G,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
     {LLM_TENSOR_LOOP_Q_CTRL_DOWN,           {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
     {LLM_TENSOR_LOOP_Q_CTRL_GAIN,           {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
     {LLM_TENSOR_LOOP_Q_CTRL_FORGET,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
@@ -1511,6 +1544,7 @@ bool llm_arch_is_hybrid(const llm_arch & arch) {
         case LLM_ARCH_RAON1_NANO:
         case LLM_ARCH_GLM5_NEXT:
         case LLM_ARCH_QWEN35:
+        case LLM_ARCH_QWEN35_LOOP:
         case LLM_ARCH_QWEN35MOE:
         case LLM_ARCH_CLOVER_MOE:
         case LLM_ARCH_QWEN4EXP:
