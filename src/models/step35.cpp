@@ -525,7 +525,7 @@ llama_model_step35::graph_mtp::graph_mtp(const llm_graph_params & params)
 
     ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
     GGML_ASSERT(head_w && "STEP35 MTP: missing LM head (nextn.shared_head_head or model.output)");
-    cur = build_lora_mm(head_w, cur);
+    cur = build_draft_head(head_w, cur); // Lamplight 0225
     cb(cur, "result_output", -1);
 
     res->t_logits = cur;

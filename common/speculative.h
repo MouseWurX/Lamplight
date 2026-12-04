@@ -80,6 +80,9 @@ struct common_speculative_draft_params {
     float    temp = 1.0f;
     uint32_t seed = LLAMA_DEFAULT_SEED;
 
+    // Lamplight 0226: the most guesses a lookup (n-gram) drafter may give this round (-1: n_max). A chosen width
+    // (0224) caps the model drafters only; text that repeats is checked as far as it goes.
+    int32_t n_max_lookup = -1;
     // Lamplight 0261: guesses as a tree (DFlash2 greedy only): tree_width > 0 and result_parents set make the
     // drafter write up to tree_width guesses into result and each guess's parent into result_parents (-1: the
     // anchor, else an earlier guess; common/spec-tree.h). Emptied by every draft call; a chain leaves it empty.
@@ -100,6 +103,9 @@ void common_speculative_draft(common_speculative * spec);
 
 // informs the speculative context that n_accepted tokens were accepted by the target model
 void common_speculative_accept(common_speculative * spec, llama_seq_id, uint16_t n_accepted);
+
+// Lamplight 0226: whether the last draft of this sequence came from a lookup (n-gram) drafter
+bool common_speculative_last_is_lookup(const common_speculative * spec, llama_seq_id seq_id);
 
 // (optional) get/set internal state
 bool common_speculative_get_state(common_speculative * spec, llama_seq_id seq_id, std::vector<uint8_t> & data);

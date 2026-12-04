@@ -879,6 +879,26 @@ llama_context::llama_context(
                     cparams.kq_mask_backend ? ggml_backend_dev_name(dev) : "the scheduler's choice");
         }
 
+        // Lamplight 0225: an MTP context with LLAMA_DRAFT_HEAD=sign drafts from the 1-bit copy of the head
+        // Lamplight 0230: on by default when the head sits on a card (test PC: +7% tok/s, draft time -30%, same guesses kept);
+        // LLAMA_DRAFT_HEAD=full keeps the full head
+        if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+            const char * dh = getenv("LLAMA_DRAFT_HEAD");
+            if (dh == nullptr || *dh == '\0') {
+                const ggml_tensor * w = model.output;
+                if (w && w->buffer && !ggml_backend_buffer_is_host(w->buffer) && model.make_output_sign()) {
+                    LLAMA_LOG_INFO("%s: MTP drafts use the 1-bit draft head (default on a card; LLAMA_DRAFT_HEAD=full turns it off)\n", __func__);
+                }
+            } else if (strcmp(dh, "full") == 0) {
+                // the full head
+            } else {
+                if (strcmp(dh, "sign") != 0) {
+                    LLAMA_LOG_WARN("%s: !!! LLAMA_DRAFT_HEAD=%s NOT USED: it must be sign or full\n", __func__, dh);
+                } else if (!model.make_output_sign()) {
+                    LLAMA_LOG_WARN("%s: !!! LLAMA_DRAFT_HEAD=sign NOT USED: this head can't be copied (not loaded, banded, NVFP4-scaled, repacked or coded)\n", __func__);
+                }
+            }
+        }
         sched_reserve();
 
         if (!cparams.flash_attn) {
@@ -2656,6 +2676,10 @@ bool llama_context::supports_state_row() const {
 
 void llama_context::set_nextn_layer_offset(int32_t offset) {
     cparams.nextn_layer_offset = offset;
+}
+
+void llama_context::set_mtp_chain(bool value) {
+    cparams.mtp_chain = value;
 }
 
 void llama_context::set_causal_attn(bool value) {
@@ -7248,6 +7272,10 @@ void llama_set_embeddings_layer_inp(llama_context * ctx, uint32_t lid, bool valu
 
 void llama_set_nextn_layer_offset(llama_context * ctx, int32_t offset) {
     ctx->set_nextn_layer_offset(offset);
+}
+
+void llama_set_mtp_chain(llama_context * ctx, bool value) {
+    ctx->set_mtp_chain(value);
 }
 
 llama_memory_t llama_get_memory(const struct llama_context * ctx) {

@@ -23,6 +23,7 @@ struct llama_cparams {
     int32_t  n_threads_batch; // number of threads to use for batch processing
 
     int32_t  nextn_layer_offset = 0;
+    bool     mtp_chain          = false; // Lamplight 0277: one MTP decode runs every draft step on the card
 
     float rope_freq_base;
     float rope_freq_scale;
