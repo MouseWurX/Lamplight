@@ -701,6 +701,7 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
     }
 
     ggml_tensor * cur = nullptr;
+    ggml_tensor * lean_logits = nullptr; // Lamplight 0282: every pass's head output, so the rows' head isn't run twice
     if (lean) {
         ggml_tensor * tok_embd_w = layer.nextn.embed_tokens ? layer.nextn.embed_tokens : model.tok_embd;
         const int64_t npe = ggml_nelements(inp_pos) / n_tokens; // positions a row (4 with M-RoPE sections)
@@ -721,10 +722,11 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
             }
             ggml_tensor * out_s = mtp_pass_at(e_cur, h_cur, pos_s, &row_attn);
             cur = cur ? ggml_concat(ctx0, cur, out_s, 1) : out_s;
+            ggml_tensor * lg = build_draft_head(head_w, out_s, head_s);
+            lean_logits = lean_logits ? ggml_concat(ctx0, lean_logits, lg, 1) : lg;
             if (s == n_tokens - 1) {
                 break;
             }
-            ggml_tensor * lg = build_draft_head(head_w, out_s, head_s);
             ggml_tensor * am = ggml_argmax(ctx0, lg);
             cb(am, "mtp_chain_pick", il);
             e_cur = ggml_get_rows(ctx0, tok_embd_w, am);
@@ -784,10 +786,15 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
     cb(cur, "h_nextn", -1);
     res->t_h_nextn = cur;
 
-    cur = ggml_get_rows(ctx0, cur, inp_out_ids);
-    cb(cur, "mtp_shared_head_norm", -1);
+    if (lean_logits != nullptr) {
+        ggml_build_forward_expand(gf, cur); // the states are read back; the logits no longer depend on them
+        cur = ggml_get_rows(ctx0, lean_logits, inp_out_ids); // the output rows of the passes' own head outputs
+    } else {
+        cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+        cb(cur, "mtp_shared_head_norm", -1);
 
-    cur = build_draft_head(head_w, cur, head_s); // Lamplight 0225
+        cur = build_draft_head(head_w, cur, head_s); // Lamplight 0225
+    }
     cb(cur, "result_output", -1);
 
     res->t_logits = cur;
