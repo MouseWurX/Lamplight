@@ -1,6 +1,7 @@
 #include "server-context.h"
 #include "spec-width.h" // Lamplight 0224
 #include <atomic>
+#include <tuple> // Lamplight 0268
 #include <thread>
 #include "base64.hpp"
 #include "server-chat.h"
@@ -39,6 +40,7 @@
 #include <random>
 #include <utility>
 #include <fstream>
+#include <sstream>
 
 // fix problem with std::min and std::max
 #if defined(_WIN32)
@@ -98,8 +100,12 @@ static common_speculative_output_limits server_output_limits(const common_params
         return { params.n_batch, 1 };
     }
 
-    auto result = common_speculative_get_output_limits(
-            params.n_batch, params.n_parallel, common_speculative_n_max(&params.speculative));
+    // Lamplight 0262: a tree round outputs a row per guess, LLAMA_SPEC_TREE of them
+    int32_t n_spec = common_speculative_n_max(&params.speculative);
+    if (const char * t = getenv("LLAMA_SPEC_TREE"); t != nullptr && atoi(t) > 0 && n_spec > 0) {
+        n_spec = std::max(n_spec, std::min(atoi(t), 254));
+    }
+    auto result = common_speculative_get_output_limits(params.n_batch, params.n_parallel, n_spec);
 
     result.total   = std::max<int32_t>(1, result.total);
     result.per_seq = std::max<int32_t>(1, result.per_seq);
@@ -501,6 +507,7 @@ struct server_batch {
         bool is_prompt; // for stats tracking
         int32_t decision_order = 0;
         int32_t i_embd = -1; // row in embd, -1 if this is a token
+        int32_t tree_up = 0; // Lamplight 0262: rows up to the parent in a tree round (llama_batch_ext_set_tree_up)
     };
     std::vector<token> tokens;
     int32_t n_tokens_alloc = 0;
@@ -508,6 +515,9 @@ struct server_batch {
 
     // track if given slot can be batched with slots already in the batch
     server_slot * slot_batched = nullptr;
+
+    // Lamplight 0262: a tree round is in the batch (then it holds that round alone)
+    bool has_tree = false;
 
     // embedding entries, they can be mixed with tokens if the context supports it
     std::vector<float> embd; // n_embd per row
@@ -550,6 +560,7 @@ struct server_batch {
         embd.clear();
         view.clear();
         slot_batched      = nullptr;
+        has_tree          = false;
         alora_scale       = -1.0f;
         alora_disabled_id = 0;
     }
@@ -594,6 +605,7 @@ struct server_batch {
                 view.add(t.token, t.pos[0], t.id_slot, t.output);
             }
             view.tokens.back().decision_order = t.decision_order;
+            view.tokens.back().tree_up        = t.tree_up;
         }
     }
 };
@@ -638,6 +650,8 @@ struct server_slot {
 
     // draft candidates per token in spec_draft; only draft-simple and draft-mtp fill it
     std::vector<std::vector<llama_token_data>> spec_draft_q;
+    // Lamplight 0262: the parent of each guess in spec_draft when the drafter drew a tree (-1: the anchor); empty for a chain
+    std::vector<int32_t> spec_tree_parents;
     llama_tokens spec_prompt;
     std::vector<int32_t> spec_i_batch;
     common_prompt_checkpoint spec_ckpt;
@@ -709,6 +723,8 @@ struct server_slot {
 
     // used to determine the slot that has been used the longest
     int64_t t_last_used = -1;
+
+    std::string session_owner; // Lamplight 0268: the session key of the request it last ran ("" = none)
 
     // generation props
     int32_t n_ctx   = 0;  // context size per slot
@@ -863,6 +879,7 @@ struct server_slot {
 
         if (can_speculate()) {
             spec_draft.clear();
+            spec_tree_parents.clear();
             spec_i_batch.clear();
             spec_ckpt.clear();
         }
@@ -880,6 +897,7 @@ struct server_slot {
         n_predict_max = -1;
 
         llama_set_sampler(ctx_tgt, id, nullptr);
+        llama_set_sampler_keep_logits(ctx_tgt, id, false); // Lamplight 0271
 
         // clear alora start
         alora_invocation_start = -1;
@@ -1075,9 +1093,25 @@ struct server_slot {
 
             auto pos0 = prompt.tokens.pos_next();
 
-            add_ok &= batch.add(id, sampled, pos0++, true, false);
-            for (auto token : spec_draft) {
-                add_ok &= batch.add(this->id, token, pos0++, true, false);
+            if (!spec_tree_parents.empty()) {
+                // Lamplight 0262: a tree round: row 0 the anchor, row k guess k - 1 one deeper than its parent's row
+                GGML_ASSERT(spec_tree_parents.size() == spec_draft.size() && batch.size() == 0);
+                std::vector<llama_pos> depth(spec_draft.size() + 1, 0);
+                add_ok &= batch.add(id, sampled, pos0, true, false);
+                batch.tokens.back().tree_up = -1;
+                for (size_t k = 1; k <= spec_draft.size(); ++k) {
+                    const int32_t up_row = spec_tree_parents[k - 1] + 1;
+                    GGML_ASSERT(up_row >= 0 && up_row < (int32_t) k);
+                    depth[k] = depth[up_row] + 1;
+                    add_ok &= batch.add(this->id, spec_draft[k - 1], pos0 + depth[k], true, false);
+                    batch.tokens.back().tree_up = (int32_t) k - up_row;
+                }
+                batch.has_tree = true;
+            } else {
+                add_ok &= batch.add(id, sampled, pos0++, true, false);
+                for (auto token : spec_draft) {
+                    add_ok &= batch.add(this->id, token, pos0++, true, false);
+                }
             }
         }
 
@@ -1480,6 +1514,8 @@ public:
     int32_t              spec_width_max = 0;
     spec_width_costs     spec_w_costs;
     std::vector<double>  spec_w_prior;
+    int    spec_tree_width  = 0;     // Lamplight 0262: LLAMA_SPEC_TREE=<guesses a round>, 0 = chains
+    bool   spec_tree_logged = false; // the first tree round is logged (every one with tracing)
 
     mtmd_context * mctx = nullptr;
     mtmd_helper_cap mtmd_cap = {};
@@ -1594,6 +1630,20 @@ private:
 
     // Necessary similarity of prompt for slot selection
     float slot_prompt_similarity = 0.0f;
+
+    // Lamplight 0268 (LLAMA_SESSION_KEY=1, after FLYX core/session/prefix_cache, Apache-2.0): a request that names its
+    // session goes to its own session's slot first, never takes or waits for another session's busy slot
+    bool session_keys = false;
+
+    // Lamplight 0270 (LLAMA_SUPERSEDE=1, after FLYX core/exec/scheduler.cpp, Apache-2.0): a new request for the same
+    // session whose prompt continues a running or waiting one's (a retry, or a follow-up sent without waiting) ends it
+    bool supersede = false;
+
+    // Lamplight 0269 (after FLYX SchedulerOptions queue_limit / queue_timeout_ms, Apache-2.0): at most queue_limit
+    // requests wait for a slot (more: 503 "server busy"), none waits longer than queue_timeout_ms (503). 0 = no limit.
+    int     queue_limit      = 0;
+    int64_t queue_timeout_ms = 0;
+    int64_t t_queue_checked  = 0;
 
     std::string model_name; // name of the loaded model, to be used by API
     std::set<std::string> model_aliases; // additional names for the model
@@ -2249,6 +2299,32 @@ private:
         // Necessary similarity of prompt for slot selection
         slot_prompt_similarity = params_base.slot_prompt_similarity;
 
+        {
+            const char * v = getenv("LLAMA_SESSION_KEY");
+            session_keys = v && atoi(v) > 0;
+            if (session_keys) {
+                SRV_INF("%s", "session keys on (LLAMA_SESSION_KEY): a request that names its session keeps a slot of its own\n");
+            }
+        }
+        {
+            const char * v = getenv("LLAMA_SUPERSEDE");
+            supersede = v && atoi(v) > 0;
+            if (supersede && !session_keys) {
+                SRV_WRN("%s", "LLAMA_SUPERSEDE=1 NOT USED: it needs LLAMA_SESSION_KEY=1\n");
+                supersede = false;
+            } else if (supersede) {
+                SRV_INF("%s", "supersede on (LLAMA_SUPERSEDE): a new request for the same session ends the one it continues\n");
+            }
+            const char * ql = getenv("LLAMA_QUEUE_LIMIT");
+            const char * qt = getenv("LLAMA_QUEUE_TIMEOUT_MS");
+            queue_limit      = ql ? std::max(0, atoi(ql)) : 0;
+            queue_timeout_ms = qt ? std::max<int64_t>(0, atoll(qt)) : 0;
+            if (queue_limit > 0 || queue_timeout_ms > 0) {
+                SRV_INF("waiting requests: at most %d (0 = any), each at most %" PRId64 " ms (0 = any) (LLAMA_QUEUE_LIMIT, LLAMA_QUEUE_TIMEOUT_MS)\n",
+                        queue_limit, queue_timeout_ms);
+            }
+        }
+
         const int n_ctx_train = llama_model_n_ctx_train(model_tgt);
 
         {
@@ -2287,6 +2363,29 @@ private:
 
         if (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL) {
             SRV_TRC("%s", "speculative decoding will use checkpoints\n");
+        }
+
+        // Lamplight 0262: tree rounds (FLYX's tree verification, enwove/flyx, Apache-2.0): a drafter that can
+        // (DFlash2) guesses a tree of LLAMA_SPEC_TREE words, checked in one pass. Off by default.
+        spec_tree_width = 0;
+        if (const char * t = getenv("LLAMA_SPEC_TREE"); t != nullptr && atoi(t) > 0) {
+            int w = std::min(atoi(t), 254);
+            const char * why = llama_tree_unsupported(ctx_tgt);
+            if (why == nullptr && ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL) {
+                why = "this memory rolls back by checkpoints";
+            }
+            if (why == nullptr && ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS) {
+                w = std::min<int>(w, (int) llama_n_rs_seq(ctx_tgt) - 1); // the round's rows stay pending
+                if (w < 1) {
+                    why = "n_rs_seq is too small for a round";
+                }
+            }
+            if (why != nullptr) {
+                SRV_WRN("!!! LLAMA_SPEC_TREE=%s NOT USED: %s\n", t, why);
+            } else {
+                spec_tree_width = w;
+                SRV_INF("tree rounds of up to %d guesses where the drafter can draw them (LLAMA_SPEC_TREE)\n", w);
+            }
         }
 
         // setup slots
@@ -2648,8 +2747,20 @@ private:
             }
         }
 
+        // Lamplight 0268: a request that names its session chooses by its key (get_keyed_slot)
+        const bool keyed = ret == nullptr && session_keys && !task.params.session_key.empty() && task.id_slot == -1;
+        if (keyed) {
+            ret = get_keyed_slot(task, update_cache);
+            if (ret != nullptr && ret->is_processing()) {
+                return ret; // its own session's slot is busy: the caller defers the task until it is free
+            }
+            if (ret == nullptr) {
+                return nullptr; // no idle slot: deferred
+            }
+        }
+
         // find the slot that has at least n% prompt similarity
-        if (slot_prompt_similarity != 0.0f) {
+        if (!keyed && slot_prompt_similarity != 0.0f) {
             float f_sim_best = 0;
 
             for (server_slot & slot : slots) {
@@ -2790,6 +2901,10 @@ private:
     }
 
     bool launch_slot_with_task(server_slot & slot, server_task && task) {
+        if (session_keys) {
+            slot.session_owner = task.params.session_key; // Lamplight 0268: the key of the request it last ran
+        }
+
         // process per-request lora adapters
         if (!task.params.lora.empty()) {
             auto task_loras = construct_lora_list(task.params.lora);
@@ -2922,6 +3037,10 @@ private:
             } else {
                 llama_set_sampler(ctx_tgt, slot.id, nullptr);
             }
+
+            // Lamplight 0271 (LLAMA_GRAMMAR_CHECK=1): a grammar with backend sampling keeps the raw logits, so the host
+            // can choose again when the grammar rejects the backend's token
+            llama_set_sampler_keep_logits(ctx_tgt, slot.id, use_backend_sampling && common_sampler_grammar_check(slot.smpl.get()));
 
             SLT_TRC(slot, "sampler chain: %s\n", common_sampler_print(slot.smpl.get()).c_str());
             SLT_TRC(slot, "sampler params: \n%s\n", task.params.sampling.print().c_str());
@@ -3523,6 +3642,166 @@ private:
         return true;
     }
 
+    // Lamplight 0270: whether `newer` continues `older`'s prompt: it holds all of it but the generation prompt's
+    // last few tokens (a retry holds all of it; a follow-up holds the conversation up to there)
+    static bool lamplight_continues_prompt(const server_tokens & older, const server_tokens & newer) {
+        const size_t n = older.size();
+        if (n == 0) {
+            return false;
+        }
+        const size_t lcp = older.get_common_prefix(newer);
+        const size_t tail = 16; // the generation prompt (the assistant's opening and a thinking tag) at most
+        return lcp + tail >= n && 2*lcp >= n;
+    }
+
+    // Lamplight 0270 (after FLYX Scheduler::submit, Apache-2.0, Copyright 2026 The flyx Authors): ends the running and
+    // waiting requests of the same session whose prompt `task` continues. Their clients get an error that says so
+    // (400, so a client does not send it again).
+    void supersede_for(const server_task & task) {
+        const std::string & key = task.params.session_key;
+        if (key.empty() || task.is_child() || task.is_parent()) {
+            return;
+        }
+        const std::string msg = "superseded: a newer request for the same session continues this one";
+        for (auto & slot : slots) {
+            if (!slot.is_processing() || slot.session_owner != key || !slot.task || slot.task->is_child() || slot.task->is_parent()) {
+                continue;
+            }
+            if (!lamplight_continues_prompt(slot.task->tokens, task.tokens)) {
+                continue;
+            }
+            SLT_INF(slot, "session key %.8s: a newer request continues this one, it ends (LLAMA_SUPERSEDE)\n", key.c_str());
+            send_error(slot, msg, ERROR_TYPE_INVALID_REQUEST);
+            slot.release();
+        }
+        auto gone = queue_tasks.take_deferred_if([&](const server_task & t) {
+            return t.type == SERVER_TASK_TYPE_COMPLETION && t.params.session_key == key && !t.is_child() && !t.is_parent() &&
+                   lamplight_continues_prompt(t.tokens, task.tokens);
+        });
+        for (auto & t : gone) {
+            SRV_INF("session key %.8s: a waiting request is superseded, id_task = %d\n", key.c_str(), t.id);
+            send_error(t, msg, ERROR_TYPE_INVALID_REQUEST);
+        }
+    }
+
+    // Lamplight 0269: answers the requests that waited for a slot past queue_timeout_ms (503), once a second at most
+    void expire_waiting() {
+        if (queue_timeout_ms <= 0) {
+            return;
+        }
+        const int64_t now = ggml_time_ms();
+        if (now - t_queue_checked < 1000) {
+            return;
+        }
+        t_queue_checked = now;
+        auto gone = queue_tasks.take_deferred_if([&](const server_task & t) {
+            return t.t_deferred_ms > 0 && now - t.t_deferred_ms > queue_timeout_ms;
+        });
+        for (auto & t : gone) {
+            send_error(t, string_format("server busy: the request waited %.1f s for a slot", (now - t.t_deferred_ms) / 1000.0),
+                       ERROR_TYPE_UNAVAILABLE);
+        }
+    }
+
+    // Lamplight 0268 (after FLYX core/session/prefix_cache.cpp PrefixCache::history, Apache-2.0, Copyright 2026 The
+    // flyx Authors). Slot choice for a request with a session key:
+    //   1. the best of its own key's slots that its prompt continues (busy: the request waits for it);
+    //   2. an idle slot of no key, or another key's idle slot whose whole history the prompt extends (a conversation
+    //      the client resent under a new key), that the prompt continues;
+    //   3. an idle slot to take over: its own key's that shares a real prefix (64 tokens or more), else the least
+    //      recently used of other keys or none (empty ones first), its own key's other slots last.
+    // It never takes or waits for another key's busy slot, so two sessions with the same prompt so far (agents with
+    // one system prompt) keep a slot each. A prompt continues a slot when it keeps its whole history or at least half.
+    server_slot * get_keyed_slot(const server_task & task, bool & update_cache) {
+        const std::string & key = task.params.session_key;
+
+        auto lcp_of = [&](const server_slot & slot) -> size_t {
+            return slot.prompt.tokens.empty() ? 0 : slot.prompt.tokens.get_common_prefix(task.tokens);
+        };
+        auto continues = [&](const server_slot & slot, size_t lcp) {
+            const size_t n = slot.prompt.tokens.size();
+            return n > 0 && lcp > 0 && (lcp == n || 2*lcp >= n);
+        };
+        auto pick = [&](auto && eligible) -> std::pair<server_slot *, size_t> {
+            server_slot * best = nullptr;
+            size_t best_lcp = 0;
+            for (server_slot & slot : slots) {
+                if (!eligible(slot)) {
+                    continue;
+                }
+                const size_t lcp = lcp_of(slot);
+                // equal: an idle slot before a busy one, then the least recently used
+                if (best == nullptr || lcp > best_lcp ||
+                    (lcp == best_lcp && (best->is_processing() > slot.is_processing() ||
+                                         (best->is_processing() == slot.is_processing() && slot.t_last_used < best->t_last_used)))) {
+                    best     = &slot;
+                    best_lcp = lcp;
+                }
+            }
+            return { best, best_lcp };
+        };
+        auto chose = [&](server_slot * slot, size_t lcp, const char * how) {
+            const size_t n = slot->prompt.tokens.size();
+            const float f_keep = n > 0 ? float(lcp) / n : 0.0f;
+            SLT_INF(*slot, "selected slot by session key %.8s (%s), lcp = %zu, f_keep = %.3f\n", key.c_str(), how, lcp, f_keep);
+            if (f_keep < 0.5f) {
+                update_cache = true;
+            }
+            return slot;
+        };
+
+        {
+            auto [own, lcp] = pick([&](const server_slot & slot) { return slot.session_owner == key; });
+            if (own != nullptr && continues(*own, lcp)) {
+                if (own->is_processing()) {
+                    SLT_DBG(*own, "session key %.8s: its own slot is busy, the request waits for it\n", key.c_str());
+                    return own;
+                }
+                return chose(own, lcp, "its own history");
+            }
+        }
+        {
+            auto [open, lcp] = pick([&](const server_slot & slot) {
+                if (slot.is_processing() || slot.session_owner == key) {
+                    return false;
+                }
+                return slot.session_owner.empty() || lcp_of(slot) == slot.prompt.tokens.size();
+            });
+            if (open != nullptr && continues(*open, lcp)) {
+                return chose(open, lcp, open->session_owner.empty() ? "a history of no session" : "the whole history of another session");
+            }
+        }
+
+        server_slot * best = nullptr;
+        size_t best_lcp = 0;
+        // rank: own key with a real prefix (by its length), then other keys or none (empty first, least recently used),
+        // then the key's own other slots
+        auto rank = [&](const server_slot & slot, size_t lcp) -> std::tuple<int, size_t, int, int64_t> {
+            const bool own = slot.session_owner == key;
+            if (own && lcp >= 64) {
+                return { 2, lcp, 0, -slot.t_last_used };
+            }
+            return { own ? 0 : 1, 0, slot.prompt.tokens.empty() ? 1 : 0, -slot.t_last_used };
+        };
+        for (server_slot & slot : slots) {
+            if (slot.is_processing()) {
+                continue;
+            }
+            const size_t lcp = lcp_of(slot);
+            if (best == nullptr || rank(slot, lcp) > rank(*best, best_lcp)) {
+                best     = &slot;
+                best_lcp = lcp;
+            }
+        }
+        if (best == nullptr) {
+            return nullptr;
+        }
+        update_cache = true;
+        SLT_INF(*best, "selected slot by session key %.8s (a slot to take over), n_tokens = %d, t_last = %" PRId64 "\n",
+                key.c_str(), best->prompt.n_tokens(), best->t_last_used);
+        return best;
+    }
+
     // idle slots that lose the least by being reused: empty slots first, then the least recently used ones
     std::vector<server_slot *> get_free_slots(size_t n_slots_needed, int exclude_id_slot) {
         std::vector<server_slot *> free_slots;
@@ -3940,11 +4219,24 @@ private:
 
                     const int id_task = task.id;
 
+                    if (supersede && task.t_deferred_ms == 0) {
+                        supersede_for(task); // Lamplight 0270
+                    }
+
                     server_slot * slot = get_available_slot(task);
 
                     //
                     // slot scheduling logic
                     //
+
+                    if (slot == nullptr || slot->is_processing()) {
+                        // Lamplight 0269: a new request past the queue limit is refused (503)
+                        if (queue_limit > 0 && task.t_deferred_ms == 0 && (int) queue_tasks.queue_tasks_deferred_size() >= queue_limit) {
+                            send_error(task, string_format("server busy: %d requests waiting", (int) queue_tasks.queue_tasks_deferred_size()),
+                                       ERROR_TYPE_UNAVAILABLE);
+                            break;
+                        }
+                    }
 
                     if (slot == nullptr) {
                         // if no slot is available, we defer this task for processing later
@@ -5081,6 +5373,8 @@ private:
     }
 
     void update_slots() {
+        expire_waiting(); // Lamplight 0269
+
 #ifdef DEBUG_TIMINGS
         static int64_t t_prev = 0;
         int64_t t_start = ggml_time_us();
@@ -5475,6 +5769,21 @@ private:
                             common_speculative_get_draft_params(spec.get(), slot.id).n_max_lookup = slot.get_n_draft_max();
                         }
 
+                        // Lamplight 0262: a tree when this slot is the only one writing (the round is the whole batch)
+                        slot.spec_tree_parents.clear();
+                        if (spec_tree_width > 0 && !spec_reject && slot.inp_embd.empty() && !slot.audio_stream &&
+                                common_speculative_get_synth_probs(spec.get()).empty()) {
+                            int n_gen = 0;
+                            for (const auto & other : slots) {
+                                n_gen += other.state == SLOT_STATE_GENERATING;
+                            }
+                            if (n_gen == 1) {
+                                auto & dp = common_speculative_get_draft_params(spec.get(), slot.id);
+                                dp.tree_width     = std::min(spec_tree_width, n_draft_max);
+                                dp.result_parents = &slot.spec_tree_parents;
+                            }
+                        }
+
                         drafting.push_back(&slot);
                     }
                 }
@@ -5492,6 +5801,45 @@ private:
         iterate(drafting, [&](server_slot & slot) {
             auto & draft = slot.spec_draft;
             auto & ckpt  = slot.spec_ckpt;
+
+            // tests only (Lamplight 0262): LLAMA_SPEC_TREE_TEST_TRUTH names a file of known greedy answers (one line of
+            // token ids each: prompt, then answer); the answer's next words are planted on a random path of each tree,
+            // as in tree-verify.cpp, so walks that keep several guesses get checked with a random drafter
+            if (!slot.spec_tree_parents.empty()) {
+                static const char * truth_path = getenv("LLAMA_SPEC_TREE_TEST_TRUTH");
+                static std::vector<llama_tokens> truth;
+                static std::mt19937 truth_rng(11);
+                if (truth_path && truth.empty()) {
+                    std::ifstream f(truth_path);
+                    for (std::string line; std::getline(f, line); ) {
+                        std::istringstream ls(line);
+                        truth.emplace_back();
+                        for (llama_token t; ls >> t; ) {
+                            truth.back().push_back(t);
+                        }
+                    }
+                }
+                const auto & pr = slot.spec_prompt;
+                for (const auto & tr : truth) {
+                    if (tr.size() <= pr.size() + 1 || !std::equal(pr.begin(), pr.end(), tr.begin()) || tr[pr.size()] != slot.sampled) {
+                        continue;
+                    }
+                    const auto & par = slot.spec_tree_parents;
+                    int32_t node = -1;
+                    const int hidden = (int) (truth_rng() % 6);
+                    for (int d = 0; d < hidden && pr.size() + 1 + d < tr.size(); ++d) {
+                        std::vector<int32_t> kids;
+                        for (size_t k = 0; k < par.size(); ++k) {
+                            if (par[k] == node) kids.push_back((int32_t) k);
+                        }
+                        if (kids.empty()) break;
+                        const int32_t child = kids[truth_rng() % kids.size()];
+                        draft[child] = tr[pr.size() + 1 + d];
+                        node = child;
+                    }
+                    break;
+                }
+            }
 
             slot.stats.n_draft_tokens += draft.size();
             if (spec_width_max > 0) {
@@ -5554,7 +5902,8 @@ private:
         auto & alora_disabled_id = batch.alora_disabled_id;
 
         // next, batch any pending prompts without exceeding n_batch
-        if (params_base.cont_batching || batch.size() == 0) {
+        // Lamplight 0262: a tree round goes alone (its rows must be the whole batch), prompts wait a round
+        if ((params_base.cont_batching || batch.size() == 0) && !batch.has_tree) {
             bool add_ok = true; // false means the batch is full, skip remaining slots
 
             iterate(slots, [&](server_slot & slot) {
@@ -6822,7 +7171,8 @@ private:
         // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
         //       for now, always re-evaluate for simplicity
         //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
-        if (spec) {
+        // Lamplight 0262: a tree round's drafter catch-up runs after its walk, on the kept rows only
+        if (spec && !batch.has_tree) {
             bool ok = true;
             queue_tasks.yield_to_queue([&]() {
                 ok = common_speculative_process(spec.get(), batch.view);
@@ -7016,7 +7366,68 @@ private:
                 const bool use_rejection = slot.use_spec_rejection() && !slot.spec_draft_q.empty();
 
                 std::vector<llama_token> accepted;
-                if (!synth_probs.empty()) {
+                const bool is_tree = !slot.spec_tree_parents.empty();
+                if (is_tree) {
+                    // Lamplight 0262: walk the tree from its root: sample the row, go on to the child guessing that word
+                    GGML_ASSERT(slot.spec_tree_parents.size() == n_draft && !slot.spec_is_replay && batch.has_tree);
+                    const llama_vocab * vocab = llama_model_get_vocab(model_tgt);
+                    std::vector<int32_t> path = { 0 };
+                    int32_t cur = 0;
+                    while (true) {
+                        const llama_token tok = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, spec_i_batch[cur]);
+                        common_sampler_accept(slot.smpl.get(), tok, true);
+                        accepted.push_back(tok);
+                        int32_t next = -1;
+                        if (!llama_vocab_is_eog(vocab, tok)) {
+                            for (size_t k = 0; k < n_draft; ++k) {
+                                if (slot.spec_tree_parents[k] + 1 == cur && slot.spec_draft[k] == tok) {
+                                    next = (int32_t) k + 1;
+                                    break;
+                                }
+                            }
+                        }
+                        if (next < 0) {
+                            break;
+                        }
+                        path.push_back(next);
+                        cur = next;
+                    }
+                    std::vector<int32_t> drop;
+                    for (int32_t r = 0; r <= (int32_t) n_draft; ++r) {
+                        if (std::find(path.begin(), path.end(), r) == path.end()) {
+                            drop.push_back(r);
+                        }
+                    }
+                    if (!llama_tree_commit(slot.ctx_tgt, slot.id, path.data(), (int32_t) path.size()) ||
+                        !llama_tree_compact(slot.ctx_tgt, drop.data(), (int32_t) drop.size())) {
+                        throw std::runtime_error("failed to commit a tree round");
+                    }
+                    // the kept rows are now rows 0 .. path.size() - 1; the drafter catches up on them
+                    {
+                        common_batch kept(slot.ctx_tgt);
+                        const llama_pos pos0 = llama_memory_seq_pos_max(llama_get_memory(slot.ctx_tgt), slot.id) + 1 - (llama_pos) path.size();
+                        for (size_t i = 0; i < path.size(); ++i) {
+                            const llama_token t = i == 0 ? slot.sampled : slot.spec_draft[path[i] - 1];
+                            kept.add(t, pos0 + (llama_pos) i, slot.id, true);
+                        }
+                        bool ok = true;
+                        queue_tasks.yield_to_queue([&]() {
+                            ok = common_speculative_process(spec.get(), kept);
+                        });
+                        if (!ok) {
+                            throw std::runtime_error("failed to process speculative batch");
+                        }
+                    }
+                    for (size_t i = 0; i < spec_i_batch.size(); ++i) {
+                        spec_i_batch[i] = (int32_t) i; // populate_token_probs reads the compacted rows
+                    }
+                    if (!spec_tree_logged || trace > 0) {
+                        spec_tree_logged = true;
+                        const int n_kids0 = (int) std::count(slot.spec_tree_parents.begin(), slot.spec_tree_parents.end(), -1);
+                        SLT_INF(slot, "tree round: %zu guesses, %d after the anchor, %zu kept\n", n_draft, n_kids0, path.size() - 1);
+                    }
+                    slot.spec_tree_parents.clear();
+                } else if (!synth_probs.empty()) {
                     // synthetic acceptance replaces verification entirely, so it comes first
                     accepted = server_sample_and_accept_synth(
                             slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft,
@@ -7492,6 +7903,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
             task.id_slot = json_value(data, "id_slot", -1);
             sse_ping_interval = task.params.sse_ping_interval;
+
+            // Lamplight 0268 (LLAMA_SESSION_KEY=1): the session the client names, as a digest
+            static const bool session_keys_on = [] { const char * v = getenv("LLAMA_SESSION_KEY"); return v && atoi(v) > 0; }();
+            if (session_keys_on) {
+                task.params.session_key = lamplight_session_key(req.headers, data);
+            }
 
             // OAI-compat
             task.params.res_type          = res_type;

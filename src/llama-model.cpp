@@ -4054,6 +4054,19 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                     } else {
                         GGML_ASSERT(!hparams.is_swa_any());
 
+                        // Lamplight 0266 drafter-rings: the drafter's memory a sliding ring (sized as the iswa SWA cache)
+                        uint32_t        kv_size  = cparams.n_ctx_seq;
+                        uint32_t        n_swa    = hparams.n_swa;
+                        llama_swa_type  swa_type = hparams.swa_type;
+                        if (cparams.draft_window > 0 && cparams.draft_window < cparams.n_ctx_seq) {
+                            n_swa    = cparams.draft_window;
+                            swa_type = LLAMA_SWA_TYPE_STANDARD;
+                            kv_size  = GGML_PAD(std::min(cparams.n_ctx_seq,
+                                        n_swa*(cparams.kv_unified ? cparams.n_seq_max : 1) + cparams.n_ubatch), 256);
+                            LLAMA_LOG_INFO("%s: drafter memory: a ring of %u cells, reads the last %u positions (LLAMA_DRAFT_WINDOW)\n",
+                                    __func__, kv_size, n_swa);
+                        }
+
                         res = new llama_kv_cache(
                                 *this,
                                 params.no_alloc,
@@ -4063,10 +4076,10 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                                 !cparams.flash_attn,
                                 cparams.offload_kqv,
                                 cparams.kv_unified,
-                                cparams.n_ctx_seq,
+                                kv_size,
                                 cparams.n_seq_max,
-                                hparams.n_swa,
-                                hparams.swa_type,
+                                n_swa,
+                                swa_type,
                                 nullptr,
                                 filter,
                                 nullptr,

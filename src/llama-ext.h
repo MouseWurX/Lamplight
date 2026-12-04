@@ -142,6 +142,28 @@ enum llama_decision_order {
 // The embeddings output has one value per entry: row i is the score of option i
 LLAMA_API bool llama_batch_ext_set_decision_order(struct llama_batch_ext * batch, int32_t idx, enum llama_decision_order order);
 
+// Lamplight 0260: tree rounds (guess trees verified in one pass, after FLYX's tree verification, enwove/flyx,
+// Apache-2.0). Row idx of a tree round: up = -1 for its root (the round's anchor, attends like any row), up > 0 for a
+// draft whose parent is the row `up` entries earlier; such a row sits one position below its parent and attends to
+// the committed context, its ancestors and itself only (never a sibling). A round is the last entries of its
+// sequence in the batch, of one sequence, parents before children. 0 (default): an ordinary row.
+LLAMA_API bool llama_batch_ext_set_tree_up(struct llama_batch_ext * batch, int32_t idx, int32_t up);
+
+// Lamplight 0260: after a decode with a tree round for seq_id, keep the rows `keep` (batch-relative indices into
+// the round, 0 = its root, ascending, each the parent of the next: the accepted path) and drop the round's other
+// rows from the memory. Returns false when the context can't (no round of seq_id in the last decode, or a memory
+// kind that can't drop single rows, see llama_tree_supported).
+LLAMA_API bool llama_tree_commit(struct llama_context * ctx, llama_seq_id seq_id, const int32_t * keep, int32_t n_keep);
+
+// Lamplight 0260: 0 when this context can verify tree rounds, else a short reason (recurrent or delta-net layers,
+// chat-memory tiers, ...); callers fall back to chains
+LLAMA_API const char * llama_tree_unsupported(const struct llama_context * ctx);
+
+// Lamplight 0260: drop rows (batch indices of the last decode, e.g. a tree round's rejected rows) from the context's
+// per-row outputs (logits, embeddings, layer inputs, the device copies drafters read); the remaining rows keep their
+// order, so a reader that indexes the last batch by row sees the batch without them
+LLAMA_API bool llama_tree_compact(struct llama_context * ctx, const int32_t * drop, int32_t n_drop);
+
 // Label of option i of a decision model ("<arch>.decision.labels"), nullptr past the last one
 LLAMA_API const char * llama_model_decision_label(const struct llama_model * model, uint32_t i);
 

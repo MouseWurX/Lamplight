@@ -1,4 +1,6 @@
 #include "speculative.h"
+#include "spec-tree.h"
+#include "../src/llama-ext.h" // Lamplight 0264: llama_tree_unsupported
 
 #include "common.h"
 #include "ggml.h"
@@ -9,6 +11,7 @@
 #include "ngram-map.h"
 #include "ngram-mod.h"
 #include "sampling.h"
+#include "gguf.h"
 
 #include <algorithm>
 #include <cassert>
@@ -19,6 +22,8 @@
 #include <map>
 #include <random>
 #include <cinttypes>
+#include <filesystem>
+#include <system_error>
 
 #define SPC_DBG(fmt, ...) LOG_DBG("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
 #define SPC_TRC(fmt, ...) LOG_TRC("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
@@ -565,7 +570,10 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
 
         target_layer_ids   = llama_model_target_layer_ids  (model_dft);
         target_layer_ids_n = llama_model_target_layer_ids_n(model_dft);
-        if (target_layer_ids_n != 3) {
+        // Lamplight 0263: EAGLE-4 drafts (eagle3 files with norm_per_tap) take 1 to 8 taps
+        char e4[8] = {};
+        const bool is_eagle4 = llama_model_meta_val_str(model_dft, "eagle3.norm_per_tap", e4, sizeof(e4)) >= 0 && std::strcmp(e4, "true") == 0;
+        if (is_eagle4 ? target_layer_ids_n < 1 || target_layer_ids_n > 8 : target_layer_ids_n != 3) {
             throw std::runtime_error("draft model is not eagle3 (expected 3 extract layers, got " +
                                      std::to_string(target_layer_ids_n) + ")");
         }
@@ -856,6 +864,22 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
             return;
         }
 
+        // Lamplight 0264: one drafting sequence that asks for a tree (greedy drafts) grows EAGLE-2's tree
+        if (n_drafting == 1) {
+            for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+                auto & dp = dparams[seq_id];
+                if (drafting[seq_id] && dp.tree_width > 0 && dp.result_parents && !dp.result_q &&
+                        llama_tree_unsupported(ctx_dft) == nullptr) {
+                    draft_tree(seq_id, dp);
+                    if (dp.result->size() < (size_t) params.n_min) {
+                        dp.result->clear();
+                        dp.result_parents->clear();
+                    }
+                    return;
+                }
+            }
+        }
+
         int i = 0;
 
         while (n_drafting > 0) {
@@ -933,6 +957,171 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
             if (dp.result->size() < (size_t) params.n_min) {
                 dp.result->clear();
             }
+        }
+    }
+
+    // Lamplight 0264: EAGLE-2's dynamic tree for an EAGLE-3/EAGLE-4 drafter, after FLYX (enwove/flyx, Apache-2.0,
+    // docs/design/tree-verification.md; the code ours). The root's step (already run, output row 0) scores the
+    // anchor's children; each later step runs the frontier (the best `beam` nodes of the depth before, the chain's
+    // node always among them) as rows of one tree round over their ancestors, and every candidate a row scores
+    // becomes a node worth its path's summed log-probability. After `steps` steps the drafts are the chain (its first
+    // 7 nodes, each the best child of the one before) and then the best other nodes, a parent before its children,
+    // up to the width asked for. Differences from FLYX: a step scores the sampler's top candidates (normalised over
+    // them) rather than all of an EAGLE-4 head's candidates, and each step re-runs its ancestors' rows instead of
+    // keeping their K/V. LLAMA_EAGLE_TREE=BEAMxSTEPS (default 4x10).
+    void draft_tree(llama_seq_id seq_id, common_speculative_draft_params & dp) {
+        auto * ctx_dft = params.ctx_dft;
+        int beam = 4, steps = 10;
+        if (const char * e = getenv("LLAMA_EAGLE_TREE")) {
+            int b = 0, n = 0;
+            if (sscanf(e, "%dx%d", &b, &n) == 2 && b >= 1 && b <= 16 && n >= 1 && n <= 32) {
+                beam = b;
+                steps = n;
+            }
+        }
+        const int width = std::min<int>(dp.tree_width, dp.n_max > 0 ? dp.n_max : dp.tree_width);
+        const int trunk = std::min(width, 7);
+
+        struct node {
+            llama_token tok;
+            int32_t     parent; // -1: the anchor
+            int32_t     depth;  // 1: a child of the anchor
+            double      score;
+            int32_t     g;      // its row's output in gbuf once its row ran, else -1
+        };
+        std::vector<node>  nodes;
+        std::vector<float> gbuf; // outputs of the rows that ran (the next step's hidden); the root's first
+        auto * smpl = smpls[seq_id].get();
+
+        // the children of `parent` (-1: the anchor) from batch row i_out; returns the best child (or -1)
+        auto expand = [&](int32_t parent, int32_t i_out) {
+            common_sampler_sample(smpl, ctx_dft, i_out, true);
+            const auto * cur_p = common_sampler_get_candidates(smpl, true);
+            const double  base  = parent < 0 ? 0.0 : nodes[parent].score;
+            const int32_t depth = parent < 0 ? 1 : nodes[parent].depth + 1;
+            int32_t best = -1;
+            for (size_t k = 0; k < cur_p->size; ++k) {
+                if (!(cur_p->data[k].p > 0.0f)) {
+                    continue;
+                }
+                nodes.push_back({ cur_p->data[k].id, parent, depth, base + std::log((double) cur_p->data[k].p), -1 });
+                if (best < 0) {
+                    best = (int32_t) nodes.size() - 1; // sorted: the first is the best
+                }
+            }
+            return best;
+        };
+        auto store_g = [&](int32_t i_out) {
+            const float * g = llama_get_embeddings_nextn_ith(ctx_dft, i_out);
+            const int32_t at = (int32_t) (gbuf.size() / n_embd_dec);
+            gbuf.insert(gbuf.end(), g, g + n_embd_dec);
+            return at;
+        };
+
+        const int32_t g_root = store_g(0);
+        std::vector<int32_t> chain = { expand(-1, 0) };
+        if (chain[0] < 0) {
+            return;
+        }
+
+        const llama_pos P = pending_pos_last[seq_id];
+        std::vector<int32_t> expanded; // the nodes whose rows ran, parents first
+        for (int step = 1; step < steps; ++step) {
+            // the frontier: the best `beam` nodes of depth `step`, the chain's node among them
+            std::vector<int32_t> front;
+            for (int32_t n = 0; n < (int32_t) nodes.size(); ++n) {
+                if (nodes[n].depth == step) {
+                    front.push_back(n);
+                }
+            }
+            std::stable_sort(front.begin(), front.end(), [&](int32_t a, int32_t b) { return nodes[a].score > nodes[b].score; });
+            if (front.size() > (size_t) beam) {
+                front.resize(beam);
+            }
+            const int32_t cn = chain.size() == (size_t) step ? chain.back() : -1;
+            if (cn >= 0 && std::find(front.begin(), front.end(), cn) == front.end()) {
+                front.back() = cn;
+            }
+            std::sort(front.begin(), front.end());
+            const size_t n_old = expanded.size();
+            expanded.insert(expanded.end(), front.begin(), front.end());
+
+            // one tree round: the anchor (root), every node whose row ran, the new ones with outputs
+            llama_memory_seq_rm(llama_get_memory(ctx_dft), seq_id, P, -1);
+            batch.clear();
+            std::vector<int32_t> row_of(nodes.size(), -1);
+            {
+                const int32_t idx = batch.add(dp.id_last, P, seq_id, false);
+                batch.set_embd(idx, { pending_g_last[seq_id].data(), 1, (size_t) n_embd_dec });
+                batch.tokens[idx].tree_up = -1;
+            }
+            for (size_t e = 0; e < expanded.size(); ++e) {
+                const node & nd = nodes[expanded[e]];
+                const int32_t prow = nd.parent < 0 ? 0 : row_of[nd.parent];
+                const int32_t gi   = nd.parent < 0 ? g_root : nodes[nd.parent].g;
+                GGML_ASSERT(prow >= 0 && gi >= 0);
+                const int32_t idx = batch.add(nd.tok, P + nd.depth, seq_id, e >= n_old);
+                batch.set_embd(idx, { gbuf.data() + (size_t) gi * n_embd_dec, 1, (size_t) n_embd_dec });
+                batch.tokens[idx].tree_up = idx - prow;
+                row_of[expanded[e]] = idx;
+            }
+            if (llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
+                SPC_WRN("%s", "a tree step failed; the round keeps what it has\n");
+                break;
+            }
+            int32_t next_chain = -1;
+            for (size_t e = n_old; e < expanded.size(); ++e) {
+                const int32_t n = expanded[e];
+                const int32_t i_row = row_of[n]; // the _ith readers take the batch row
+                nodes[n].g = store_g(i_row);
+                const int32_t best = expand(n, i_row);
+                if (n == cn) {
+                    next_chain = best;
+                }
+            }
+            if (next_chain < 0) {
+                break;
+            }
+            chain.push_back(next_chain);
+        }
+        llama_memory_seq_rm(llama_get_memory(ctx_dft), seq_id, P, -1);
+
+        // the drafts: the chain's first `trunk` nodes, then the best others whose parents are in
+        std::vector<int32_t> pick;
+        std::vector<int32_t> at(nodes.size(), -1);
+        for (int t = 0; t < trunk && t < (int) chain.size(); ++t) {
+            at[chain[t]] = (int32_t) pick.size();
+            pick.push_back(chain[t]);
+        }
+        std::vector<int32_t> order(nodes.size());
+        for (int32_t n = 0; n < (int32_t) nodes.size(); ++n) {
+            order[n] = n;
+        }
+        std::stable_sort(order.begin(), order.end(), [&](int32_t a, int32_t b) { return nodes[a].score > nodes[b].score; });
+        std::vector<char> in_rest(nodes.size(), 0);
+        std::vector<int32_t> rest;
+        for (const int32_t n : order) {
+            if ((int) (pick.size() + rest.size()) >= width) {
+                break;
+            }
+            const int32_t p = nodes[n].parent;
+            if (at[n] >= 0 || (p >= 0 && at[p] < 0 && !in_rest[p])) {
+                continue;
+            }
+            rest.push_back(n);
+            in_rest[n] = 1;
+        }
+        std::sort(rest.begin(), rest.end()); // node order: a parent before its children
+        for (const int32_t n : rest) {
+            at[n] = (int32_t) pick.size();
+            pick.push_back(n);
+        }
+        auto & result = *dp.result;
+        result.clear();
+        dp.result_parents->clear();
+        for (const int32_t n : pick) {
+            result.push_back(nodes[n].tok);
+            dp.result_parents->push_back(nodes[n].parent < 0 ? -1 : at[nodes[n].parent]);
         }
     }
 
@@ -1464,6 +1653,33 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
 
                 std::vector<float>   probs;
                 std::vector<int32_t> sorted_idx;
+
+                // Lamplight 0261: a tree of guesses, the chain first then branches best first (FLYX's rule)
+                if (is_dflash2 && !sample && dp.tree_width > 0 && dp.result_parents) {
+                    const int32_t top_k  = selector_top_k;
+                    const int32_t depths = n_block_tokens - 1;
+                    const int32_t width  = std::min<int32_t>(dp.tree_width, dp.n_max > 0 ? dp.n_max : dp.tree_width);
+                    const size_t  stride = (size_t) n_embd_dec;
+                    auto cand = [&](int d, int c) {
+                        return (int32_t) lattice[(size_t) (beg + d + 1) * stride + c];
+                    };
+                    auto score = [&](int p, int d, int c) {
+                        return (double) lattice[(size_t) (beg + d + 1) * stride + top_k + (size_t) p * top_k + c];
+                    };
+                    result.resize(width);
+                    dp.result_parents->resize(width);
+                    if (width > 0 && depths > 0) {
+                        spec_best_first_tree(width, depths, top_k, cand, score, result.data(), dp.result_parents->data());
+                    } else {
+                        result.clear();
+                        dp.result_parents->clear();
+                    }
+                    if (result.size() < (size_t) params.n_min) {
+                        result.clear();
+                        dp.result_parents->clear();
+                    }
+                    continue;
+                }
 
                 int32_t predecessor = 0;
                 for (int32_t i = 1; i < (is_dflash2 ? n_block_tokens : params.n_max + 1); ++i) {
@@ -3403,6 +3619,16 @@ common_params common_base_params_to_speculative(const common_params & params) {
         [](common_speculative_type t) {
             return t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH || t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK;
         });
+    // Lamplight 0264: an EAGLE tree step outputs its frontier (up to 16 rows of one sequence)
+    const bool eagle_tree = getenv("LLAMA_SPEC_TREE") && atoi(getenv("LLAMA_SPEC_TREE")) > 0 && std::any_of(
+        params.speculative.types.begin(), params.speculative.types.end(),
+        [](common_speculative_type t) { return t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3; });
+    if (eagle_tree && !has_block_draft) {
+        result.n_outputs_max = params.n_parallel * 16;
+        if (params_spec.backend_sampling) {
+            result.n_outputs_max_per_seq = 16;
+        }
+    }
     if (has_block_draft) {
         // per-seq output positions: DFlash decodes anchor + n_max masks (n_max + 1); DSpark n_max -> +1 covers both
         const int32_t per_seq = std::max(1, params_spec.n_max + 1);
@@ -3435,6 +3661,91 @@ struct common_speculative_init_result::impl {
     llama_context_ptr context;
 };
 
+// Lamplight 0267 drafter-requant: LLAMA_DRAFT_WEIGHTS=q8_0|q6_k|q5_k|q4_k|q4_0 quantizes a draft file's float matrices
+// once into a cached copy (beside the draft, or in LLAMA_DRAFT_WEIGHTS_DIR) and loads that; drafts read half the bytes
+// or less. As FLYX's draft_weights (enwove/flyx, Apache-2.0, docs/server.md: Q8_0 beside GGUF targets; the code ours,
+// on llama_model_quantize). Already quantized tensors stay as they are; the small code-bridge, selector, Markov and
+// candidate-head tensors stay 16-bit, as FLYX keeps DSpine's bridge. Any failure loads the draft file as it is.
+static std::string common_draft_requant(const std::string & path) {
+    const char * want = getenv("LLAMA_DRAFT_WEIGHTS");
+    if (want == nullptr || *want == '\0' || path.empty()) {
+        return path;
+    }
+    struct { const char * name; llama_ftype ftype; } types[] = {
+        { "q8_0", LLAMA_FTYPE_MOSTLY_Q8_0 }, { "q6_k", LLAMA_FTYPE_MOSTLY_Q6_K }, { "q5_k", LLAMA_FTYPE_MOSTLY_Q5_K_M },
+        { "q4_k", LLAMA_FTYPE_MOSTLY_Q4_K_M }, { "q4_0", LLAMA_FTYPE_MOSTLY_Q4_0 },
+    };
+    std::string want_lc(want);
+    std::transform(want_lc.begin(), want_lc.end(), want_lc.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+    const auto * type = std::find_if(std::begin(types), std::end(types), [&](const auto & t) { return want_lc == t.name; });
+    if (type == std::end(types)) {
+        LOG_WRN("%s: LLAMA_DRAFT_WEIGHTS=%s is not one of q8_0, q6_k, q5_k, q4_k, q4_0; the draft loads as it is\n", __func__, want);
+        return path;
+    }
+
+    // which tensors are already quantized (kept), and is there a float matrix to quantize at all
+    std::vector<std::string> kept_names;
+    std::vector<ggml_type>   kept_types;
+    bool any_float = false;
+    {
+        gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+        gguf_context * g = gguf_init_from_file(path.c_str(), gp);
+        if (g == nullptr) {
+            return path;
+        }
+        for (int64_t i = 0; i < gguf_get_n_tensors(g); ++i) {
+            const ggml_type t = gguf_get_tensor_type(g, i);
+            if (ggml_is_quantized(t)) {
+                kept_names.emplace_back("^" + std::string(gguf_get_tensor_name(g, i)) + "$");
+                kept_types.push_back(t);
+            } else if (t == GGML_TYPE_F32 || t == GGML_TYPE_F16 || t == GGML_TYPE_BF16) {
+                any_float = true;
+            }
+        }
+        gguf_free(g);
+    }
+    if (!any_float) {
+        return path;
+    }
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path src(path);
+    const char * dir = getenv("LLAMA_DRAFT_WEIGHTS_DIR");
+    const fs::path out = (dir && *dir ? fs::path(dir) : src.parent_path()) / (src.stem().string() + ".lamplight-" + type->name + ".gguf");
+    if (fs::exists(out, ec) && fs::file_size(out, ec) > 0 && fs::last_write_time(out, ec) >= fs::last_write_time(src, ec) && !ec) {
+        LOG_INF("%s: draft weights: using %s (LLAMA_DRAFT_WEIGHTS=%s)\n", __func__, out.string().c_str(), type->name);
+        return out.string();
+    }
+
+    std::vector<llama_model_tensor_override> overrides;
+    for (size_t i = 0; i < kept_names.size(); ++i) {
+        overrides.push_back({ kept_names[i].c_str(), kept_types[i] });
+    }
+    overrides.push_back({ "dspine_|selector_|markov_|cand_|lilicorr_|conv_base|conv_proj", GGML_TYPE_F16 });
+    overrides.push_back({ nullptr, GGML_TYPE_COUNT });
+
+    llama_model_quantize_params qp = llama_model_quantize_default_params();
+    qp.ftype                  = type->ftype;
+    qp.pure                   = true;
+    qp.quantize_output_tensor = true;
+    qp.tt_overrides           = overrides.data();
+    const fs::path tmp = out.string() + ".part";
+    LOG_INF("%s: draft weights: quantizing %s to %s once (LLAMA_DRAFT_WEIGHTS=%s)\n", __func__, path.c_str(), out.string().c_str(), type->name);
+    if (llama_model_quantize(path.c_str(), tmp.string().c_str(), &qp) != 0) {
+        fs::remove(tmp, ec);
+        LOG_WRN("%s: draft weights: quantizing failed; the draft loads as it is\n", __func__);
+        return path;
+    }
+    fs::rename(tmp, out, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        LOG_WRN("%s: draft weights: could not write %s; the draft loads as it is\n", __func__, out.string().c_str());
+        return path;
+    }
+    return out.string();
+}
+
 common_speculative_init_result::common_speculative_init_result(
     common_params & params,
       llama_model * model_tgt,
@@ -3465,7 +3776,11 @@ common_speculative_init_result::common_speculative_init_result(
         model_path = params.speculative.draft.mparams.path;
         LOG_INF("%s: loading draft model '%s'\n", __func__, model_path.c_str());
 
-        llama_model * model_dft = common_model_load(params.speculative.draft.mparams.get_paths(), mparams);
+        auto dft_paths = params.speculative.draft.mparams.get_paths();
+        if (dft_paths.size() == 1) {
+            dft_paths[0] = common_draft_requant(dft_paths[0]); // Lamplight 0267
+        }
+        llama_model * model_dft = common_model_load(dft_paths, mparams);
         if (model_dft == NULL) {
             LOG_ERR("%s: failed to load draft model, '%s'\n", __func__, model_path.c_str());
             return;
@@ -3759,6 +4074,9 @@ void common_speculative_draft(common_speculative * spec) {
 
             if (dp.drafting) {
                 n_drafting++;
+                if (dp.result_parents) {
+                    dp.result_parents->clear(); // Lamplight 0261: only a tree drafter fills it
+                }
             }
         }
 
@@ -3827,6 +4145,9 @@ void common_speculative_draft(common_speculative * spec) {
                         // trim the candidates only if the drafter produced them (n-gram drafters do not)
                         if (dp.result_q && !dp.result_q->empty()) {
                             dp.result_q->resize(dp.n_max);
+                        }
+                        if (dp.result_parents && !dp.result_parents->empty()) {
+                            dp.result_parents->resize(dp.n_max); // parents come before their children
                         }
                     }
                 }

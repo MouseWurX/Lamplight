@@ -3793,6 +3793,22 @@ static int ggml_cuda_try_gdn_cache_fusion(
         return 0;
     }
 
+    // Lamplight 0260: the kernel then leaves its own state output unwritten, so nothing else may read it (a tree
+    // round's paths start from that state; they read the stored copy, and this keeps any other reader safe)
+    // (within the layer: up to the next delta-net op)
+    for (int j = node_idx + 1; j < cgraph->n_nodes && cgraph->nodes[j]->op != GGML_OP_GATED_DELTA_NET; ++j) {
+        const ggml_tensor * n = cgraph->nodes[j];
+        if (n == cpy) {
+            continue;
+        }
+        for (int si = 0; si < GGML_MAX_SRC; ++si) {
+            const ggml_tensor * t = n->src[si];
+            if (t != nullptr && t != src && t->view_src == gdn && t->view_offs + ggml_nbytes(t) > tail_off) {
+                return 0;
+            }
+        }
+    }
+
     fused_state_cpy.data        = (float *) dst->data; // rollback group 0 (newest)
     fused_state_cpy.slot_stride = K > 1 ? (int64_t) (dst->nb[2] / sizeof(float)) : 0;
 
