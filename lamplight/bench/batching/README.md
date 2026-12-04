@@ -17,7 +17,7 @@ Keep $20 free on RunPod after the cap. `MODEL_URL` is the gather teacher GGUF (f
     runpodctl create pod --name lamplight-batchbench --gpuType "NVIDIA H200" --gpuCount 1 --secureCloud \
       --imageName runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04 --containerDiskSize 60 --volumeSize 120 \
       --ports "8000/http" --env "MODEL_URL=<gguf url>" --env "CAP_USD=6" --env "PRICE_PER_HR=<pod price>" --env "QUICK=1" \
-      --args "bash -c 'curl -fsSL https://raw.githubusercontent.com/MouseWurX/Lamplight/claude/project-thread-8uljbu/lamplight/bench/batching/start.sh | bash'"
+      --args "bash -c 'curl -fsSL https://raw.githubusercontent.com/MouseWurX/Lamplight/claude/project-thread-8uljbu/lamplight/bench/batching/start.sh -o /bb-start.sh \&\& bash /bb-start.sh'"
 
 Port 8000 serves the output folder from the first second: `https://<pod id>-8000.proxy.runpod.net/STATUS` shows each phase
 (booting, building, builds-done, each bench run, server-loop, nsys, DONE) and `run.log` the full log. Check STATUS about

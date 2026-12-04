@@ -5,10 +5,11 @@
 #    at CAP_USD the pod removes itself. After a normal finish it serves the results for up to 45 minutes
 #    (never past the cap) and then removes itself.
 set -uo pipefail
+# Run me from a file, never as `curl | bash`: a child that reads stdin would eat the rest of this script.
 KIT_REF="${KIT_REF:-claude/project-thread-8uljbu}"; OUT=/workspace/bb-out
 CAP_USD="${CAP_USD:-6}"; PRICE_PER_HR="${PRICE_PER_HR:-5.29}"
 mkdir -p /workspace/kit "$OUT"; echo "booting $(date -u +%T)" > "$OUT/STATUS"
-python3 -m http.server 8000 --directory "$OUT" > /workspace/http.log 2>&1 &
+python3 -m http.server 8000 --directory "$OUT" < /dev/null > /workspace/http.log 2>&1 &
 t0=$(date +%s); cap_s=$(python3 -c "print(int($CAP_USD/$PRICE_PER_HR*3600))")
 deadline=$((t0 + cap_s)); soft=$((deadline - 600))
 remove_pod() { echo "removing pod $(date -u +%T)" >> "$OUT/STATUS"; sleep 2
@@ -20,7 +21,7 @@ for f in pod-bench.sh load.py summarize.py; do
   curl -fsSL --retry 4 "https://raw.githubusercontent.com/MouseWurX/Lamplight/$KIT_REF/lamplight/bench/batching/$f" -o "/workspace/kit/$f" \
     || echo "fetch $f failed" >> "$OUT/STATUS"
 done
-OUT="$OUT" bash /workspace/kit/pod-bench.sh &
+OUT="$OUT" bash /workspace/kit/pod-bench.sh < /dev/null &
 bp=$!
 while kill -0 $bp 2>/dev/null; do
   if [ "$(date +%s)" -ge "$soft" ]; then
