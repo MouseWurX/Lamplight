@@ -2975,8 +2975,15 @@ struct llama_model_qwen4exp : public llama_model_base {
 
     bool looped() const { return loop_count > 0; }
     int  loop_slot_of(int il, int p) const { return p == 0 ? il : n_phys + (p - 1)*(int) (loop_end - loop_start) + (il - (int) loop_start); }
+    // Lamplight 0179: with LoopCD-Logits, the layers after the core run a second time on the reference state, in slots of
+    // their own after the core passes' slots
+    int  loop_ref_base = 0; // first reference readout slot (0: none)
+    int  loop_ref_slot_of(int il) const { return loop_ref_base + (il - (int) loop_end); }
     uint32_t n_layer_physical() const override { return looped() ? (uint32_t) n_phys : hparams.n_layer_all; }
     int layer_physical(int il) const override {
+        if (looped() && loop_ref_base && il >= loop_ref_base) {
+            return (int) loop_end + (il - loop_ref_base);
+        }
         return looped() && il >= n_phys ? (int) loop_start + (il - n_phys) % (int) (loop_end - loop_start) : il;
     }
     int  loop_passes() const; // LLAMA_LOOP_PASSES (1 = the plain brain), the file's loop_count unless set
@@ -2985,6 +2992,13 @@ struct llama_model_qwen4exp : public llama_model_base {
     float loop_cd_omega() const;
     bool  loop_cd_ref_first() const;
     bool  loop_cd_rms_stream() const;
+    // Lamplight 0179 (arXiv 2610.02185): LLAMA_LOOP_CD_MODE=hidden|logits (hidden unless set); logits: z' = z_T + omega
+    // (z_T - z_ref), z_ref read out from the reference state through the layers after the core and the head (one more
+    // pass of those, in their own cache slots); LLAMA_LOOP_CD_ADAPT=1 (logits only): omega times 1 - (p1 - p2) per word;
+    // LLAMA_LOOP_CD_RMS=off: the hidden nudge without the RMS match (the paper's own form)
+    bool  loop_cd_logits() const;
+    bool  loop_cd_adapt() const;
+    bool  loop_cd_rms_off() const;
     void load_loop_hparams(llama_model_loader & ml);
     void load_loop_tensors(llama_model_loader & ml);
 
@@ -2996,6 +3010,7 @@ struct llama_model_qwen4exp : public llama_model_base {
         int  lp_pass = 0;
         int  lp_il   = -1;
         bool lp_coda = false;
+        ggml_tensor * lp_cd_ref = nullptr; // Lamplight 0179: the reference readout's state, for LoopCD-Logits
         int  lp_p    = 0;
         int  lp_r    = 0;
         // the low-rank change of site at the current pass on input x (2-D or more), or null for none
@@ -3007,6 +3022,7 @@ struct llama_model_qwen4exp : public llama_model_base {
         ggml_tensor * build_loop_mix(ggml_tensor * x, ggml_tensor * m_prev, int il) const;
         ggml_tensor * stream_rms(ggml_tensor * x, float eps) const; // [n_embd, hc, T] -> [1, hc, T]
         ggml_tensor * build_loop_cd(ggml_tensor * s_last, ggml_tensor * s_ref) const; // Lamplight 0178: null when off
+        ggml_tensor * build_loop_cd_logits(ggml_tensor * z_last, ggml_tensor * z_ref) const; // Lamplight 0179
 
         // the helpers alone, graph_mtp builds its own body
         struct no_build {};

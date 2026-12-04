@@ -13,7 +13,9 @@
 #     Lamplight's odds = the reference's, whole prompt, one word at a time, and split
 #   - 1 pass = the plain file of the same brain, bit for bit; 2 passes differ from 1 (the loop is not blind)
 #   - Lamplight 0178 LoopCD (2 and 3 passes, reference the last but one or the first pass, RMS over all streams or
-#     each stream) = the reference; LoopCD changes the odds, and does nothing at 1 pass
+#     each stream, or none as the paper) = the reference; LoopCD changes the odds, and does nothing at 1 pass
+#   - Lamplight 0179 LoopCD-Logits (fixed and adaptive omega, 2 and 3 passes, whole prompt / one word at a time / split)
+#     = z_T + omega (z_T - z_ref) from the reference; nothing at 1 pass
 #   - q8_0 of the looped file keeps every loop tensor in F32 and mostly agrees
 # Numbers on a random brain are mechanics only.
 #   python3 lamplight/tests/qwen4exp-loop.py <Lamplight checkout, built (build/bin)> [work folder]
@@ -202,7 +204,8 @@ class Core(torch.nn.Module):
         super().__init__()
         self.core = torch.nn.ModuleList(layers)
         self.T = 1
-        self.cd = None  # Lamplight 0178 LoopCD: (omega, ref 'first'|'prev', rms 'global'|'stream')
+        self.cd = None  # Lamplight 0178 LoopCD: (omega, ref 'first'|'prev', rms 'global'|'stream'|'off')
+        self.ret_ref = None  # Lamplight 0179: return this reference state ('first'|'prev') instead (the logits readout)
 
     def forward(self, h, **kw):
         anchor = h
@@ -233,7 +236,12 @@ class Core(torch.nn.Module):
                 x = x + dk * x + gg * d
                 x = l(x, **kw)
             s_ref, s_prev = s_prev, x
-        if self.cd and T >= 2:
+        if self.ret_ref and T >= 2:
+            s_prev = s_first if self.ret_ref == 'first' else s_ref
+        elif self.cd and T >= 2 and self.cd[2] == 'off':
+            om, ref, _ = self.cd
+            s_prev = s_prev + om * (s_prev - (s_first if ref == 'first' else s_ref))
+        elif self.cd and T >= 2:
             om, ref, how = self.cd
             r = s_first if ref == 'first' else s_ref
             c = s_prev + om * (s_prev - r)
@@ -250,8 +258,8 @@ core_mod = Core(orig_layers[CS:CE])
 tm.layers = torch.nn.ModuleList(orig_layers[:CS] + [core_mod] + [Passthru() for _ in range(CS + 1, CE)] + orig_layers[CE:])
 
 
-def reference(ids, T, cd=None):
-    core_mod.T, core_mod.cd = T, cd
+def reference(ids, T, cd=None, ret_ref=None):
+    core_mod.T, core_mod.cd, core_mod.ret_ref = T, cd, ret_ref
     state.update({'pass': 0, 'p': 0, 'r': 0, 'coda': False})
     with torch.no_grad():
         out = hf(torch.tensor([ids]), use_cache=False).logits[0]
@@ -365,6 +373,29 @@ for n, om, ref, how in ((2, 0.3, 'prev', 'global'), (3, 0.3, 'prev', 'global'), 
         check('LoopCD changes the odds', (rcd - refs[2]).abs().max().item() > 1e-3, f'{(rcd - refs[2]).abs().max().item():.2e}')
     for mode in ('batch', 'single'):
         compare(f'LoopCD omega {om}, {n} passes, reference {ref}, RMS {how}, {mode}: odds = reference', engine(looped[3], mode, env), rcd)
+# Lamplight 0179: the paper's own hidden form (no RMS match), and LoopCD-Logits: z' = z_T + omega (z_T - z_ref), z_ref read
+# out from the reference state through the layers after the core (their own cache slots), optionally adaptive per word
+rcd = reference(ids, 2, (0.5, 'first', 'off'))
+compare('LoopCD hidden, RMS off (the paper), 2 passes: odds = reference',
+        engine(looped[3], 'batch', {'LLAMA_LOOP_PASSES': '2', 'LLAMA_LOOP_CD': '0.5', 'LLAMA_LOOP_CD_REF': 'first', 'LLAMA_LOOP_CD_RMS': 'off'}), rcd)
+for n, om, ref, adapt in ((2, 0.5, 'first', False), (3, 0.5, 'first', False), (3, 1.5, 'prev', True)):
+    zr, z1 = refs[n], reference(ids, n, None, ref)
+    if adapt:
+        top = torch.softmax(zr.double(), -1).topk(2, -1).values
+        w = (om * (1 - (top[:, 0] - top[:, 1]))).float()[:, None]
+    else:
+        w = om
+    want = zr + w * (zr - z1)
+    if n == 2 and not adapt:
+        check('LoopCD-Logits changes the odds', (want - zr).abs().max().item() > 1e-3, f'{(want - zr).abs().max().item():.2e}')
+    env = {'LLAMA_LOOP_PASSES': str(n), 'LLAMA_LOOP_CD': str(om), 'LLAMA_LOOP_CD_REF': ref, 'LLAMA_LOOP_CD_MODE': 'logits'}
+    if adapt:
+        env['LLAMA_LOOP_CD_ADAPT'] = '1'
+    for mode in ('batch', 'single', 'split:13'):
+        compare(f'LoopCD-Logits omega {om}{" adaptive" if adapt else ""}, {n} passes, reference {ref}, {mode}: odds = reference',
+                engine(looped[3], mode, env), want)
+got_cdl1 = engine(looped[3], 'batch', {'LLAMA_LOOP_PASSES': '1', 'LLAMA_LOOP_CD': '0.5', 'LLAMA_LOOP_CD_MODE': 'logits'})
+check('LoopCD-Logits does nothing at 1 pass', got_cdl1 is not None and got_one is not None and torch.equal(got_cdl1, got_one))
 got_cd1 = engine(looped[3], 'batch', {'LLAMA_LOOP_PASSES': '1', 'LLAMA_LOOP_CD': '0.3'})
 check('LoopCD does nothing at 1 pass', got_cd1 is not None and got_one is not None and torch.equal(got_cd1, got_one))
 

@@ -624,6 +624,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         ggml_tensor * s_prev  = res_hc;
         ggml_tensor * s_first = res_hc; // pass 0's exit
         ggml_tensor * s_ref   = res_hc; // the exit before the last pass's
+        lp_cd_ref = nullptr;
         for (int p = 1; p < T; ++p) {
             lp_pass = p;
             lp_p    = std::min<int>(p - 1, mdl.loop_slot);
@@ -652,6 +653,15 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
             lp_il  = il;
             res_hc = block(res_hc, il);
         }
+        // Lamplight 0179: LoopCD-Logits reads the reference state out through the same layers, in their own slots
+        if (T >= 2 && mdl.loop_cd_logits()) {
+            ggml_tensor * r = mdl.loop_cd_ref_first() ? s_first : s_ref;
+            for (int il = (int) mdl.loop_end; il < mdl.n_phys; ++il) {
+                lp_il = il;
+                r = block(r, mdl.loop_ref_slot_of(il));
+            }
+            lp_cd_ref = r;
+        }
         lp_coda = false;
         lp_il   = -1;
     }
@@ -678,6 +688,19 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
     cur = build_lora_mm(model.output, cur, model.output_s);
     cb(cur, "result_output", -1);
+
+    if (lp_cd_ref) {
+        // the same rows as the main path (it dropped the rows that produce no output)
+        ggml_tensor * r = lp_cd_ref;
+        if (r->ne[2] != res_hc->ne[2]) {
+            r = ggml_reshape_3d(ctx0, ggml_get_rows(ctx0, ggml_reshape_2d(ctx0, r, n_embd*hc, r->ne[2]), inp_out_ids), n_embd, hc, res_hc->ne[2]);
+        }
+        hc_mix ref_mix = build_hc_mix(r, model.hc_head_norm, model.hc_head_down, model.hc_head_up, nullptr, nullptr, -1);
+        ggml_tensor * z_ref = build_lora_mm(model.output, ref_mix.cur, model.output_s);
+        cb(z_ref, "loop_cd_ref_output", -1);
+        cur = build_loop_cd_logits(cur, z_ref);
+        lp_cd_ref = nullptr;
+    }
     res->t_logits = cur;
 }
 

@@ -46,13 +46,18 @@ struct loop_cd_env {
     float omega = 0.0f;
     bool  first = false;
     bool  stream = false;
+    bool  logits = false; // 0179
+    bool  adapt  = false;
+    bool  rms_off = false;
 };
 const loop_cd_env & loop_cd_env_get() {
     static const loop_cd_env e = [] {
         loop_cd_env r;
         if (const char * v = getenv("LLAMA_LOOP_CD"))     { r.omega  = (float) atof(v); }
         if (const char * v = getenv("LLAMA_LOOP_CD_REF")) { r.first  = std::string(v) == "first"; }
-        if (const char * v = getenv("LLAMA_LOOP_CD_RMS")) { r.stream = std::string(v) == "stream"; }
+        if (const char * v = getenv("LLAMA_LOOP_CD_RMS")) { r.stream = std::string(v) == "stream"; r.rms_off = std::string(v) == "off"; }
+        if (const char * v = getenv("LLAMA_LOOP_CD_MODE")) { r.logits = std::string(v) == "logits"; }
+        if (const char * v = getenv("LLAMA_LOOP_CD_ADAPT")) { r.adapt = atoi(v) != 0; }
         return r;
     }();
     return e;
@@ -62,6 +67,9 @@ const loop_cd_env & loop_cd_env_get() {
 float llama_model_qwen4exp::loop_cd_omega()     const { return loop_cd_env_get().omega; }
 bool  llama_model_qwen4exp::loop_cd_ref_first() const { return loop_cd_env_get().first; }
 bool  llama_model_qwen4exp::loop_cd_rms_stream() const { return loop_cd_env_get().stream; }
+bool  llama_model_qwen4exp::loop_cd_logits()     const { return loop_cd_env_get().omega != 0.0f && loop_cd_env_get().logits; }
+bool  llama_model_qwen4exp::loop_cd_adapt()      const { return loop_cd_env_get().adapt; }
+bool  llama_model_qwen4exp::loop_cd_rms_off()    const { return loop_cd_env_get().rms_off; }
 
 void llama_model_qwen4exp::load_loop_hparams(llama_model_loader & ml) {
     loop_count = 0;
@@ -90,7 +98,17 @@ void llama_model_qwen4exp::load_loop_hparams(llama_model_loader & ml) {
     loop_slot = std::min<uint32_t>(loop_slot, loop_count - 2);
 
     const size_t n_core = loop_end - loop_start;
-    const size_t n_slot = n_phys + (size_t) (loop_count - 1)*n_core;
+    size_t n_slot = n_phys + (size_t) (loop_count - 1)*n_core;
+    loop_ref_base = 0;
+    if (loop_cd_logits()) {
+        for (uint32_t il = loop_end; il < (uint32_t) n_phys; ++il) {
+            if (hparams.is_ple(il)) {
+                throw std::runtime_error("qwen4exp loop: LoopCD-Logits can't read out twice through an n-gram (PLE) layer");
+            }
+        }
+        loop_ref_base = (int) n_slot;
+        n_slot += n_phys - loop_end;
+    }
     if (n_slot > LLAMA_MAX_LAYERS) {
         throw std::runtime_error(format("qwen4exp loop: %zu cache slots exceed the maximum of %d", n_slot, LLAMA_MAX_LAYERS));
     }
@@ -109,8 +127,14 @@ void llama_model_qwen4exp::load_loop_hparams(llama_model_loader & ml) {
     }
 
     if (loop_cd_omega() != 0.0f) {
-        LLAMA_LOG_WARN("%s: qwen4exp loop: LoopCD on (LLAMA_LOOP_CD=%.3f, reference the %s pass, RMS matched %s)\n", __func__,
-                loop_cd_omega(), loop_cd_ref_first() ? "first" : "last but one", loop_cd_rms_stream() ? "per stream" : "over all streams");
+        if (loop_cd_logits()) {
+            LLAMA_LOG_WARN("%s: qwen4exp loop: LoopCD on, logits (LLAMA_LOOP_CD=%.3f%s, reference the %s pass, %d readout slots)\n", __func__,
+                    loop_cd_omega(), loop_cd_adapt() ? " adaptive" : "", loop_cd_ref_first() ? "first" : "last but one", n_phys - (int) loop_end);
+        } else {
+            LLAMA_LOG_WARN("%s: qwen4exp loop: LoopCD on (LLAMA_LOOP_CD=%.3f, reference the %s pass, RMS matched %s)\n", __func__,
+                    loop_cd_omega(), loop_cd_ref_first() ? "first" : "last but one",
+                    loop_cd_rms_off() ? "off" : loop_cd_rms_stream() ? "per stream" : "over all streams");
+        }
     }
     const char * env = getenv("LLAMA_LOOP_PASSES");
     // a warning, so llama-server's default log shows it: the pass count changes the words, and a rental checks this line
@@ -323,13 +347,17 @@ ggml_tensor * llama_model_qwen4exp::graph::build_loop_mix(ggml_tensor * x, ggml_
 ggml_tensor * llama_model_qwen4exp::graph::build_loop_cd(ggml_tensor * s_last, ggml_tensor * s_ref) const {
     const auto & m = static_cast<const llama_model_qwen4exp &>(model);
     const float omega = m.loop_cd_omega();
-    if (omega == 0.0f) {
+    if (omega == 0.0f || m.loop_cd_logits()) {
         return nullptr;
     }
     const int64_t n_embd = s_last->ne[0];
     const int64_t hc     = s_last->ne[1];
     const int64_t T      = s_last->ne[2];
     ggml_tensor * c = ggml_add(ctx0, s_last, ggml_scale(ctx0, ggml_sub(ctx0, s_last, s_ref), omega));
+    if (m.loop_cd_rms_off()) {
+        cb(c, "loop_cd", -1);
+        return c;
+    }
     ggml_tensor * x = s_last;
     if (!m.loop_cd_rms_stream()) {
         c = ggml_reshape_3d(ctx0, c, n_embd*hc, 1, T);
@@ -339,4 +367,28 @@ ggml_tensor * llama_model_qwen4exp::graph::build_loop_cd(ggml_tensor * s_last, g
     c = ggml_reshape_3d(ctx0, c, n_embd, hc, T);
     cb(c, "loop_cd", -1);
     return c;
+}
+
+// Lamplight 0179 LoopCD-Logits (arXiv 2610.02185, eq. 3 and 4): z' = z_T + omega (z_T - z_ref) on raw logits; with
+// LLAMA_LOOP_CD_ADAPT=1 omega is scaled per word by 1 - (p1 - p2), the gap between the two likeliest words of softmax(z_T)
+ggml_tensor * llama_model_qwen4exp::graph::build_loop_cd_logits(ggml_tensor * z_last, ggml_tensor * z_ref) const {
+    const auto & m = static_cast<const llama_model_qwen4exp &>(model);
+    ggml_tensor * d = ggml_sub(ctx0, z_last, z_ref);
+    if (m.loop_cd_adapt()) {
+        const int64_t n_vocab = z_last->ne[0];
+        const int64_t n_rows  = z_last->ne[1];
+        ggml_tensor * p   = ggml_soft_max(ctx0, z_last);
+        ggml_tensor * top = ggml_argsort_top_k(ctx0, p, 2);                                     // [2, n_rows]
+        ggml_tensor * v   = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, p, 1, n_vocab, n_rows), top); // [1, 2, n_rows]
+        ggml_tensor * v1  = ggml_view_3d(ctx0, v, 1, 1, n_rows, v->nb[1], v->nb[2], 0);
+        ggml_tensor * v2  = ggml_view_3d(ctx0, v, 1, 1, n_rows, v->nb[1], v->nb[2], v->nb[1]);
+        ggml_tensor * gap = ggml_abs(ctx0, ggml_sub(ctx0, v1, v2));                             // p1 - p2
+        ggml_tensor * w   = ggml_scale_bias(ctx0, gap, -m.loop_cd_omega(), m.loop_cd_omega());  // omega (1 - gap)
+        d = ggml_mul(ctx0, d, ggml_reshape_2d(ctx0, w, 1, n_rows));
+    } else {
+        d = ggml_scale(ctx0, d, m.loop_cd_omega());
+    }
+    ggml_tensor * z = ggml_add(ctx0, z_last, d);
+    cb(z, "loop_cd_logits", -1);
+    return z;
 }
