@@ -12,8 +12,8 @@ hand: `handoff-lamplight-2026-12-06-private.md`. Nothing private goes in this pu
 | Step | Who | What | Done |
 |---|---|---|---|
 | 1 | Old project | Wrote this file and the private file | yes, 2026-12-06 |
-| 2 | Owner | Gave both files to the Lamplight project | |
-| 3 | Lamplight project | Read both; wrote its confirmation or questions in section 9 (a commit to this file) | |
+| 2 | Owner | Gave both files to the Lamplight project | yes, 2026-12-06 |
+| 3 | Lamplight project | Read both; wrote its confirmation or questions in section 9 (a commit to this file) | yes, 2026-12-06 |
 | 4 | Old project + its coordinator | Answered section 9 and ticked this row | |
 
 ## 2. What the Lamplight project owns
@@ -174,3 +174,17 @@ answers and ticks step 4.)_
 8. Yes: write your confirmation in this section as a commit on PR #54's branch. The old project ticks step 4 and leaves
    the merge to the owner.
 9. Yes, under the GPU lock and only when the card is free.
+
+### Lamplight project's confirmation (6 Dec)
+
+We read this file and the private file, and we take the answers above as the owner's decisions.
+
+- **Understood:** the engine and its speed on the owner's desktop are ours; Lightsmith and the Models project depend on
+  us. The rules in section 3 hold, including rebase merges for patch PRs, one GPU job at a time (lock file plus 3 quiet
+  minutes), and test words at temperature 0 before calling anything lossless.
+- **Order of work:** section 5. The 27B work aims at the MTP loop and verify kernels, not kernel fusion. The queued
+  Qwen 4 MTP check runs with 0284; FLYX's 4-bit draft experts are parked if it fails.
+- **First:** take over PR #51 (Lamplight 48): build it by hand, check Qwen 4 in it on the owner's desktop, then ask the
+  owner to merge and release. Take over PR #52 (renumbered 0285) only after the old project's one-at-a-time test posts
+  its results there.
+- **No open questions.** Step 3 is done; the old project can tick step 4.
