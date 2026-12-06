@@ -1,0 +1,54 @@
+# AMD bench (lamplight/bench/amd): one self-contained Windows Vulkan build (llama-server, test-round-rows and every DLL
+# they load) for the Legion Go run. Runs on a push to the bench branch only; nothing is published.
+name: AMD bench Vulkan build
+on:
+  push:
+    branches: [claude/project-thread-pw6pf8]
+    paths: ['.github/workflows/amd-bench-vulkan.yml', 'lamplight/bench/amd/**']
+permissions:
+  contents: read
+jobs:
+  win-vulkan:
+    runs-on: windows-2025-vs2026
+    env:
+      VULKAN_VERSION: 1.4.357.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: llama.cpp
+          fetch-depth: 400
+      - name: Prepare
+        shell: bash
+        run: bash llama.cpp/lamplight/ci/prepare.sh
+      - name: Install the Vulkan SDK
+        shell: pwsh
+        run: |
+          curl.exe -fL -o "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\bin"
+      - name: Install Ninja
+        run: choco install ninja
+      - name: Build
+        shell: cmd
+        working-directory: llama.cpp
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          set "CFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+          set "CXXFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+          cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DLLAMA_BUILD_BORINGSSL=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON -DGGML_VULKAN=ON -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=ON || exit /b 1
+          cmake --build build --config Release --target llama-server test-round-rows ggml-vulkan ggml-cpu || exit /b 2
+      - name: Pack
+        shell: bash
+        run: |
+          out=lamplight-amd-bench-win-vulkan; mkdir "$out"
+          cp llama.cpp/build/bin/Release/*.exe llama.cpp/build/bin/Release/*.dll "$out/"
+          cp llama.cpp/lamplight/bench/amd/go-bench.ps1 llama.cpp/lamplight/bench/amd/readme-excerpt.txt "$out/"
+          cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
+          (cd llama.cpp && git rev-parse --short HEAD) > "$out/commit.txt"
+          ls -la "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lamplight-amd-bench-win-vulkan
+          path: lamplight-amd-bench-win-vulkan/
+          retention-days: 7
