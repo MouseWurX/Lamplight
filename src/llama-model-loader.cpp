@@ -1236,6 +1236,9 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
 }
 
 // find the first buffer type in the list that can use the tensor
+// Lamplight 0288: true while this loader places a target whose head no drafter copies (see create_tensor below)
+static thread_local bool g_head_may_pack = false;
+
 static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hparams, ggml_tensor * tensor, ggml_op op, bool src1_noncont, const buft_list_t * buft_list) {
     // trellis fork: a coded weight's side tensors (<w>.trellis_s16 / pre / post / pin / pout) go where the weight goes,
     // so they are placed by the same probe, on a stand-in coded weight
@@ -1272,7 +1275,9 @@ static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hpara
         const char * e = getenv("LLAMA_DRAFT_HEAD");
         return !(e && strcmp(e, "full") == 0);
     }();
-    const bool skip_packed = head_unpacked && strcmp(tensor->name, "output.weight") == 0;
+    // Lamplight 0288 (GGML_CUDA_EXACT_ROUNDS=1): a target file with no MTP layer of its own keeps its head packed, so a
+    // check of 2-16 rows scores it with the same FLYX round kernel as a plain one-row step (the drafter's head, in its own file, stays out)
+    const bool skip_packed = head_unpacked && !g_head_may_pack && strcmp(tensor->name, "output.weight") == 0;
     for (const auto & cur : *buft_list) {
         ggml_backend_dev_t cur_dev = cur.first;
         ggml_backend_buffer_type_t cur_buft = cur.second;
@@ -1473,7 +1478,27 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         }
 
         if (!buft) {
+            // Lamplight 0288: a file with trunk layers and no MTP layer is a target whose head no drafter reads by rows
+            static const bool exact_rounds = [] {
+                const char * e = getenv("GGML_CUDA_EXACT_ROUNDS");
+                return e != nullptr && atoi(e) != 0;
+            }();
+            bool may_pack = false;
+            if (exact_rounds) {
+                bool trunk = false, nextn = false;
+                for (const auto & it : weights_map) {
+                    trunk = trunk || it.first.rfind("blk.0.", 0) == 0;
+                    nextn = nextn || it.first.find(".nextn.") != std::string::npos;
+                }
+                may_pack = trunk && !nextn;
+            }
+            g_head_may_pack = may_pack;
             buft = select_weight_buft(hparams, t_meta, op, src1_noncont, buft_list);
+            g_head_may_pack = false;
+            if (may_pack && buft && strcmp(t_meta->name, "output.weight") == 0 && strstr(ggml_backend_buft_name(buft), "_FLYX")) {
+                LLAMA_LOG_INFO("%s: output head packed in %s, checks score it as plain steps do (GGML_CUDA_EXACT_ROUNDS=1)\n",
+                        __func__, ggml_backend_buft_name(buft));
+            }
             if (!buft) {
                 throw std::runtime_error(format("failed to find a compatible buffer type for tensor %s", tn.str().c_str()));
             }

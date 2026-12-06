@@ -1476,6 +1476,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `src/llama-model-loader.cpp`.
 - **Re-check on rebase:** `select_weight_buft`; lane 2's FLYX buffer type name.
 
+### 0288-cuda-exact-rounds: a check's rows get a plain step's bits on NVIDIA (`GGML_CUDA_EXACT_ROUNDS=1`)
+- **Why:** greedy guess-ahead keeps plain's words only when each checked row's logits are the bits that token gets alone. With FLYX's lane-2 rounds (0232) the matrix products already are; flash attention and the output head were not, so wider rounds (n-max 15, 0224 auto width, DFlash 15, trees) changed words on the test PC.
+- **How:** `ggml_cuda_fattn_exact_rounds()` in `fattn-common.cuh`. `ggml_cuda_get_best_fattn_kernel_any`: 1-16 rows take MMA on Turing+. `ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1`: 1-16 rows take `ncols1 = 8/ncols2` (the one-row shape), never the sparse gather. `launch_fattn`: stream-K grid = tiles x min(ntiles_KV, 16), so every tile's K/V seams fall at the same places for any round size; `flash_attn_stream_k_fixup_uniform` joins them in order. Loader (`select_weight_buft`, `g_head_may_pack`): a target file with `blk.0.*` and no `*.nextn.*` tensors may put `output.weight` in `CUDA<n>_FLYX`.
+- **Key:** `GGML_CUDA_EXACT_ROUNDS=1` (off).
+- **Upstream files:** `ggml/src/ggml-cuda/{fattn.cu,fattn-common.cuh}`, `src/llama-model-loader.cpp`, `tests/test-round-rows.cpp`.
+- **Re-check on rebase:** new row-count-dependent choices in `ggml_cuda_get_best_fattn_kernel_any`, the ncols switches and `launch_fattn`'s stream-K block count; the MMA kernel's `kbc` formula (the split relies on `gridDim.x` being a multiple of the tile count).
+- **Tests:** `test-round-rows CUDA0 --exact`; `lamplight/bench/cuda-stack` (L-plainE vs L-XE*, L-df15E, L-dftreeE words).
+
 ### 0280-mtp-chain-lean: the on-card MTP chain, one row a pass (`LLAMA_MTP_CHAIN=lean`)
 - **Off unless `LLAMA_MTP_CHAIN=lean`** (`=1` keeps 0277's chain). Logs `graph_mtp: MTP draft chain on the card, one row a pass` once, or `!!! LLAMA_MTP_CHAIN=lean NOT USED` when the attention input can't take it (then 0277's chain runs).
 - **Why:** 0277 ran n passes of n rows and lost (draft 5.8 to 7.6 ms a round). FLYX (enwove/flyx, Apache-2.0, `mtp_draft`) runs each draft step as one row inside one graph: no host round trip, no wasted rows.

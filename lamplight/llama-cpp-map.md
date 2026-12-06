@@ -47,7 +47,7 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 | `src/llama-cparams.h` | small | 9 | Context settings |
 | `tools/server/server-task.h` | small | 9 | Server task types |
 | `ggml/src/ggml-rpc/ggml-rpc.cpp` | 3,432 | 8 | Card sharing (protocol version, commands) |
-| `ggml/src/ggml-cuda/fattn*.cu*` | | 8 | CUDA flash attention (our q3_0 and q2_kv chat memory types read here) |
+| `ggml/src/ggml-cuda/fattn*.cu*` | | 9 | CUDA flash attention (our q3_0 and q2_kv chat memory types read here; 0288's exact rounds pick the tile and K/V split here) |
 | `include/llama.h` | 1,737 | 8 | Public API (our new calls are added here) |
 | `ggml/include/ggml.h`, `ggml/src/ggml.c` | 2,814, 8,115 | 7, 5 | ggml types and operations (`GGML_TYPE_Q3_0`, `GGML_TYPE_Q2_KV`, `GGML_OP_MOE_DOORBELL`) |
 | `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` | 12,400 | 6, 6 | Processor flash attention and the expert product |
