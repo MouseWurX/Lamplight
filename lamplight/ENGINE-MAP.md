@@ -1663,3 +1663,69 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-types.h}`, `tests/test-backend-ops.cpp` (perf cases); new `ggml/src/ggml-vulkan/ggml-vulkan-tuning.h`, `lamplight/tools/vk-tune.py`.
 - **Re-check on rebase:** the MMVQ and workgroup heuristics moving.
 - **Tests:** see PATCHES.md.
+
+### 0193-reserve-at-load: late graph reservations made at the server's start (`LLAMA_RESERVE_AT_LOAD=1`), from Avalon
+- **Why:** a setting made after the load (a slot's backend sampler, the MTP draft's nextn outputs) left its graph reservation to the first request, which paid for it. Avalon 525aff21 makes it at the start.
+- **How:** new `llama_reserve_pending()` in `llama-ext.h` (runs the reservation `llama_context` had marked as pending); `server-context.cpp` calls it for the brain and the draft at the end of the start when the key is set.
+- **Words:** no change (same buffers, made earlier).
+- **Upstream files:** `src/llama-context.cpp`, `src/llama-ext.h`, `tools/server/server-context.cpp`.
+- **Re-check on rebase:** where `llama_context` defers a reservation (`sched_need_reserve`-style flags) and the server's load-finished path.
+- **Tests:** `lamplight/tests/ckpt-lean.py`.
+
+### 0194-ckpt-lean: less host work around context checkpoints (`LLAMA_CKPT_LEAN=1`), after Avalon
+- **Why:** recurrent brains (Qwen 3.5 / 3.6) copy a checkpoint per chat point; a retry copied the same state twice, a short system prompt got its own break, and freeing a checkpoint sat between two batches (Avalon 5f1cdc76).
+- **How:** all in `server-context.cpp`: (1) a task-made checkpoint already at the same `n_tokens` is kept, not copied again (with its draft part); (2) no break or checkpoint at a user message that starts inside the first `LLAMA_CKPT_USER_MIN` (512) tokens; (3) a dropped checkpoint of 1 MiB or more that the RAM prompt cache doesn't hold is freed on its own thread.
+- **Words:** the same tokens and odds; (2) changes batch sizes in the first 512 tokens only.
+- **Upstream files:** `tools/server/server-context.cpp`.
+- **Re-check on rebase:** the checkpoint create/restore code in the slot's prompt path.
+- **Tests:** `lamplight/tests/ckpt-lean.py`, `lamplight/tests/prompt-cache.py`.
+
+### 0217-quantize-target-size: `llama-quantize --target-bpw` / `--target-size`, upstream #15550
+- **Why:** picks each tensor's type to meet a size budget at the lowest measured error, instead of a fixed recipe.
+- **How:** upstream #15550 (Ed Addario) and its Windows follow-ups #32902, #33014, #33105, merged by hand into `src/llama-quant.cpp`; `llama_model_quantize_params` gains `activations`, `statistics`, `stats_schema`, `target_bpw`, `target_size`, `state_file`, `target_exclude` and an abort callback; `common/imatrix-loader.cpp` reads per-tensor statistics. Our shape fallback (`fallback_type_for`, PTQ1_0 -> Q4_0 from 0136) and Raon's / Dory's type rules kept on upstream's renamed tensor categories.
+- **Words:** files made without the new flags are byte for byte as before.
+- **Upstream files:** `src/llama-quant.cpp`, `include/llama.h`, `src/llama-ext.h`, `common/imatrix-loader.{h,cpp}`, `tools/quantize/`, `tests/CMakeLists.txt`; new `tests/test-quantize-target.cpp`.
+- **Re-check on rebase:** drop this patch once the base has 30ec35ae2; keep 0136's fallback and our type rules.
+- **Tests:** `lamplight/tests/quantize-target.py`, `test-quantize-target`.
+
+### 0218-iq2-quantize-cache: IQ2 quantizing reuses each group's scale curve, upstream #31910
+- **Why:** making IQ2_XXS / XS / S files redid the neighbour search for each of 13-19 trial scales; about 2-2.5x faster (matters for 0217's trials).
+- **How:** `ggml/src/ggml-quants.c`: per group pattern the quadratic's coefficients are worked out once; the exact search still runs when another neighbour is within float rounding of the winner; a trial scale giving the same codes as the last is skipped.
+- **Words:** the same bytes.
+- **Upstream files:** `ggml/src/ggml-quants.c`.
+- **Re-check on rebase:** drop once the base has 76f186df7.
+- **Tests:** `lamplight/tests/iq2-quantize-cache.sh`.
+
+### 0281-upstream-qwen4: upstream #33626, Unsloth's Qwen4 35B A3B (on)
+- **Why:** real Qwen 4 files need the `qwen4` pre-tokenizer, its chat template and parser.
+- **How:** `src/llama-vocab.cpp`: `qwen4` pre-tokenizer (Qwen 3.5's split, merges ignored). `conversion/qwen4exp.py`: picks it from tokenizer.json's `ignore_merges`, reads `tokenizer-compat/` when the root has no tokenizer.json. `models/templates/Qwen4-35B-A3B.jinja`; tool calls and thinking tags in `common/parsers/qwen3-coder.cpp`; `reasoning_effort: "off"` = `"none"` in `server-common.cpp`; 35B-A3B size label and per-layer `n_ff` dense blocks in `src/models/qwen4exp.cpp`. Hand-merged with 0192 / 0276.
+- **Words:** no change for other brains. Older engines (Lamplight 46 / 47) refuse these files: "unknown pre-tokenizer type: 'qwen4'".
+- **Upstream files:** `src/llama-vocab.cpp`, `src/models/qwen4exp.cpp`, `conversion/qwen4exp.py`, `gguf-py/gguf/constants.py`, `common/parsers/qwen3-coder.cpp`, `tools/server/server-common.cpp`, `tests/test-chat.cpp`; new `models/templates/Qwen4-35B-A3B.jinja`.
+- **Re-check on rebase:** drop the upstream parts once the base has #33626; keep 0192's dense path and 0276's QSA layer list.
+- **Tests:** `test-chat`, `test-llama-archs`; Qwen4 35B-A3B on the test PC (Lamplight 48 check, Dec 6: loads, 92.7 tok/s).
+
+### 0282-mtp-chain-lean-head-once: the lean chain's logits come from its passes' own head outputs
+- **Why:** with 0280 on, the draft head ran a second time over all rows at the end.
+- **How:** `src/models/qwen35.cpp`, `graph_mtp`: each lean pass's `build_draft_head` output is concatenated into `lean_logits`; the output rows are picked from it, and the hidden states are still expanded so they are read back.
+- **Key:** only with `LLAMA_MTP_CHAIN=lean` (0280).
+- **Words:** the same draft rows and words as step by step.
+- **Upstream files:** `src/models/qwen35.cpp`.
+- **Re-check on rebase:** 0280's lean loop in `graph_mtp`.
+- **Tests:** `lamplight/tests/tiny-mtp-brain.py` (qwen35), as 0280.
+
+### 0283-flyx-glu-q8: SWIGLU and the next FLYX round's 8-bit staging in one kernel (`GGML_CUDA_FLYX_GLU_Q8=1`)
+- **Why:** each of the 27B's 64 layers ran SWIGLU, then stage_q8, then the down round; FLYX fuses the first two (64 kernels of 2,253 a check).
+- **How:** `ggml/src/ggml-cuda/flyx-norm.{cu,cuh}`: the fused kernel (SWIGLU as unary.cu's expression, staging as 0234's); `ggml-cuda.cu`: the fusion check (1-16 rows, f32 rows a multiple of 32, 16-byte aligned, next node is that FLYX round), then the round finds its input staged.
+- **Key:** `GGML_CUDA_FLYX_GLU_Q8=1`, with 0232's and 0233's keys.
+- **Words:** the same bits.
+- **Upstream files:** `ggml/src/ggml-cuda/ggml-cuda.cu`.
+- **Re-check on rebase:** the fusion loop in `ggml_cuda_graph_evaluate_and_capture`.
+- **Tests:** see PATCHES.md (speed on a card unproven in our lab, as we have yet to test).
+
+### 0284-upstream-qwen4-mtp: upstream #33778 and #33702, Qwen4's MTP head (on)
+- **Why:** Qwen4 MTP drafts were off (the hidden input's norm ran per stream), and `eh_proj` ran once a token.
+- **How:** `src/models/qwen4exp.cpp`: RMS norm over the whole hc*n_embd width; `eh_proj` as one matmul over all streams and tokens.
+- **Words:** no change (the target checks every guess); more guesses kept.
+- **Upstream files:** `src/models/qwen4exp.cpp`.
+- **Re-check on rebase:** drop once the base has both upstream commits.
+- **Tests:** `test-llama-archs` qwen4exp (it does not run the MTP head).
