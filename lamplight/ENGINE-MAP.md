@@ -1484,6 +1484,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `src/models/qwen35.cpp`, `common/speculative.cpp` (accepts `lean`; the on-card path logs its draft candidates like the stepwise one).
 - **Re-check on rebase:** `build_attn(llm_graph_input_attn_kv *)`'s reads of its input (indices, mask, split/tiers fields); `build_qkv`'s use of the batch's row count.
 - **Tests:** tiny dense brain (`tiny-mtp-brain.py <checkout> <qwen35 gguf> <out> qwen35`), llama-server `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-p-min 0 -v`, stepwise vs `=1` vs `=lean`: the same 660 draft rows and words (Dec 4, cloud CPU).
+### 0291-standin-bench: the cloud stand-in for the owner's desktop (no engine change)
+- **What:** `.github/workflows/standin.yml` + `lamplight/bench/standin/`. GitHub builds `llama-server`, `test-round-rows`, `test-backend-ops` for CUDA (sm_120, static) and Vulkan (LunarG SDK glslc) in `nvidia/cuda:12.8.1-devel-ubuntu24.04`; `rent.py` checks the $20 floor, rents an RTX 5090 (`nvidia/cuda:12.8.1-runtime-ubuntu24.04`), waits, fetches, deletes; the pod runs `start.sh` / `pod-bench.sh`.
+- **Start:** a commit line `Standin: go` (or `Standin: build` for builds only), or Run workflow. Concurrency is per branch, so branches bench in parallel.
+- **Memory like the desktop:** `vram-hold.cu` keeps `STANDIN_FREE_MIB` (repo variable, default 15360) free, for CUDA and Vulkan alike, so GUPPI (0287) plans for a 16 GB card.
+- **Rows:** `{cu,vk}-g-{plain,mtp}` (GUPPI on, Turbo off, prompts a b c + d ~16K tokens), `{cu,vk}-cal-{plain,mtp}` (the desktop reference flags; `calibration.json`), `rr-*`, `tbo-*`; extra rows from `Standin-Rows:`.
+- **Re-check on rebase:** the flags in `pod-bench.sh` (`--spec-type`, `-dev`, `--no-webui`), the keys `GGML_CUDA_FLYX_ROUNDS`, `GGML_CUDA_FLYX_STAGE_ONCE`, `GGML_VK_EXACT_ROUNDS`, `LLAMA_RS_REPLAY`, `LLAMA_GUPPI`, GUPPI's `POST /context {"guppi":true}`, and `test-round-rows`' `--exact`.
+- **Tests:** `summarize.py` on made-up results (cloud). The first real run, and how well the desktop estimate tracks the desktop: unproven in our lab, as we have yet to test.
+
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
 - **How:** `conversion/qwen4exp.py` registers the four Qwen 4 class names on the qwen4exp text model and the two ConditionalGeneration ones on its vision model; `ple_layer_ids` may be absent. `conversion/__init__.py` lists them.
