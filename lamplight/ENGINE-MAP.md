@@ -1491,6 +1491,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** a model graph that crops `t_h_nextn` itself (then n_rows == ne[1] and the old copy runs); 0227's held-row code in `common_speculative_impl_draft_mtp`.
 - **Tests:** `lamplight/tests/mtp-fuse-drafts.py <bin> <tiny qwen35 MTP brain>`.
 
+### 0292-cuda-exact-products: matrix products give a row the same bits in any round (`GGML_CUDA_EXACT_ROUNDS=1`)
+- **Why:** the 5090 test (Dec 6): with 0288 attention was exact, but `test-round-rows --exact` failed every MUL_MAT and MUL_MAT_ID check (166), and exact-mode guess-ahead changed words.
+- **How:** `ggml/src/ggml-cuda/ggml-cuda.cu`: `ggml_cuda_mul_mat` (after the FLYX branch) splits 2-16 rows of a 2-D product into one-row calls; `ggml_cuda_mul_mat_id` splits 2-16 words (`ggml_cuda_exact_ids_split`, also used by `ggml_cuda_mul_mat_id_needs_sync`); `ggml_cuda_should_fuse_mul_mat*` return false and the scale/bias fusion loop stops. `ggml/src/ggml-cuda/common.cuh`: `ggml_cuda_exact_rounds()` (0288's helper moved here; `fattn-common.cuh` calls it).
+- **Cost:** a round reads a non-FLYX weight once per row; with `GGML_CUDA_FLYX_ROUNDS=1` most weights are FLYX's and keep one read.
+- **Upstream files:** `ggml/src/ggml-cuda/ggml-cuda.cu`, `common.cuh`, `fattn-common.cuh`.
+- **Re-check on rebase:** new kernel choices in `ggml_cuda_mul_mat`/`_id` and new matrix-product fusions (each must check the key).
+- **Tests:** `test-round-rows CUDA0 --exact` (every check exact); `lamplight/tests/round-graph.cpp <model> 8 [--nodes]` with the run's keys (0 rows differ); bench kit `lamplight/bench/cuda-stack` (RG and L-XE runs: same words as L-plainE).
+
 ### 0290-draft-head-top1: the on-card chain's pick from the head's K exact scores
 - **Why:** lean's six vocabulary-wide argmaxes cost ~0.23 ms a round on the test PC, about what kept it behind step by step.
 - **How:** `llm_graph_context::build_draft_head(w, cur, w_s, top1)`: with the 1-bit head and one row, `top1 = get_rows(cand, argmax(exact))`; otherwise `argmax` of the logits. `src/models/qwen35.cpp` (0277 chain and 0280 lean) and `src/models/qwen35moe.cpp` (0277 chain) use it.

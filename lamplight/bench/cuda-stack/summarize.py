@@ -10,7 +10,7 @@ def timed(d, k): return [r for r in d["prompts"].get(k, []) if not r.get("warmup
 def med(rs, key):
     v = [r.get(key) for r in rs if r.get(key)]
     return st.median(v) if v else None
-for f in ("builds.txt", "lamplight-commit.txt", "round-rows-off.txt", "round-rows-exact.txt"):
+for f in ("builds.txt", "lamplight-commit.txt", "round-rows-off.txt", "round-rows-exact.txt", "round-graph.txt"):
     p = os.path.join(out, f)
     if os.path.exists(p): print(open(p).read().strip())
 p = os.path.join(out, "gpu.txt")

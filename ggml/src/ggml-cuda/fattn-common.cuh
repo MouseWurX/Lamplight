@@ -1301,11 +1301,7 @@ static __global__ void flash_attn_write_lse(
 // rounds do (enwove/flyx, Apache-2.0): one MMA tile shape for every round size, and the K/V split of each tile fixed by
 // the K/V length alone (never by how many tiles the round has), so a row's partial sums and their fixup are the same.
 static inline bool ggml_cuda_fattn_exact_rounds() {
-    static const bool on = [] {
-        const char * e = getenv("GGML_CUDA_EXACT_ROUNDS");
-        return e != nullptr && atoi(e) != 0;
-    }();
-    return on;
+    return ggml_cuda_exact_rounds();
 }
 #define GGML_CUDA_FATTN_EXACT_MAX_ROWS 16
 #define GGML_CUDA_FATTN_EXACT_SPLIT    16

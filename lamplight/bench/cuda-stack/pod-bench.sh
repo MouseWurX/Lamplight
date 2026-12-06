@@ -80,7 +80,27 @@ if [ "$L_OK" = 1 ] && [ -x "$W/b/bin/test-round-rows" ]; then
   "$W/b/bin/test-round-rows" CUDA0 > "$OUT/round-rows-off.txt" 2>&1; echo "exit $?" >> "$OUT/round-rows-off.txt"
   "$W/b/bin/test-round-rows" CUDA0 --exact > "$OUT/round-rows-exact.txt" 2>&1; echo "exit $?" >> "$OUT/round-rows-exact.txt"
 fi
-E="$S GGML_CUDA_EXACT_ROUNDS=1"   # Lamplight 0288
+E="$S GGML_CUDA_EXACT_ROUNDS=1"   # Lamplight 0288, 0291
+# round-graph (lamplight/tests): a round of N words against the same words decoded one at a time, on the real brain;
+# --nodes names the first steps whose rows differ
+if [ "$L_OK" = 1 ] && want RG; then
+  phase round-graph
+  g++ -O2 -std=c++17 -I"$W/src/include" -I"$W/src/ggml/include" "$W/src/lamplight/tests/round-graph.cpp" \
+    -L"$W/b/bin" -lllama -lggml -lggml-base -Wl,-rpath,"$W/b/bin" -o "$W/round-graph" > "$OUT/rg-build.txt" 2>&1
+  if [ -x "$W/round-graph" ]; then
+    rg() { local name=$1 envs=$2; shift 2; echo "== $name: $envs $*" >> "$OUT/round-graph.txt"
+      env $envs timeout 900 "$W/round-graph" "$M" "$@" > "$OUT/rg-$name.txt" 2>&1; echo "exit $?" >> "$OUT/rg-$name.txt"
+      grep -E "^round-graph|differs:" "$OUT/rg-$name.txt" | head -12 >> "$OUT/round-graph.txt"; }
+    rg plain-8   ""                         8
+    rg exact-8   "GGML_CUDA_EXACT_ROUNDS=1" 8
+    rg exact-16  "GGML_CUDA_EXACT_ROUNDS=1" 16
+    rg S-8       "$S"                       8
+    rg E-8       "$E"                       8
+    rg E-16      "$E"                       16
+    rg E-8-nodes "$E"                       8 --nodes
+    rg exact-8-nodes "GGML_CUDA_EXACT_ROUNDS=1" 8 --nodes
+  else echo "round-graph did not build" >> "$OUT/round-graph.txt"; fi
+fi
 if [ "$L_OK" = 1 ]; then
   want L-plainE     && run L-plainE     "$E"
   want L-XE         && run L-XE         "$E $R" $BEST

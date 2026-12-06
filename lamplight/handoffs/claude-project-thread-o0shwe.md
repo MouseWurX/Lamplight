@@ -5,31 +5,34 @@ with plain's exact words. Bar: FLYX on the same card (owner's 5070 Ti: MTP 226.9
 plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
 
 ## State (update as work moves)
-- Lamplight 0288 cuda-exact-rounds (`GGML_CUDA_EXACT_ROUNDS=1`, off): written, CPU build OK, CUDA build and card test pending.
-- Lamplight 0289 mtp-fuse-state-row (on, a fix): found 0227's bug (draft context copied the first row's MTP state, not the last); CPU test mtp-fuse-drafts.py passes (fails before). Card gain of 0227 pending (pass 2 run L-XE-fuse).
-- Lamplight 0290 draft-head-top1: the on-card chain picks from the 1-bit head's K exact scores (lean's 0.23 ms a round of argmax). CPU: same drafts in all 223 rounds.
-- Untried lever in pass 2: token tables on the card (`-ot/-otd token_embd`, `nextn.embed_tokens`) to drop the processor split in every verify and draft step (owner's split listing, lean-dec4 splits).
-- Bench kit `lamplight/bench/cuda-stack/` (RunPod RTX 5090 stand-in for the owner's 5070 Ti): pass 1 (Dec 6) stopped in the build
-  (prebuilt web UI download, `scripts/ui-assets.cmake`, nothing to do with our code); pod deleted, about $0.75 spent of the $12 cap.
-  Fixed in `pod-bench.sh`: `-DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF` (server builds with no embedded UI; checked locally).
-  Exact pass try 1 (Dec 6, RTX 4090 $0.89/h, about $0.50): build passed, then the script hung on a bare `wait` (it also
-  waited for the endless nvidia-smi logger). Fixed: wait on the FLYX download only, stop the logger at the end. The DFlash2
-  draft path was wrong too; `find-dflash.py` now looks it up on Hugging Face. Spend so far about $1.25 of $12.
-  Rerun of both passes waits for the owner's typed go; results land in the renting machine's rentals folder (summary.txt, cs-out.tgz).
-- Pass 2 (to do): same kit with `LAMPLIGHT_REF=claude/project-thread-o0shwe`, `ONLY="L-plainS L-plainE L-XE L-XE-n15 L-XE-width L-XE-lean L-XE-fuse L-XE-emb L-XE-all L-XE-leanemb L-df15E L-dftreeE fx-mtp"`.
+- Dec 6 cloud results (RTX 5090, tok/s code / explain / summary; both pods deleted, about $2.15 of $12 spent today):
+  - FLYX 0.2.3: plain 128 / 129 / 128; MTP 407 / 277 / 341; DFlash2 505 / 270 / 378; first token 0.032 s. Same words as its plain.
+  - Lamplight: plain 103-106, plainS/E 113-114; L-XE-all (exact keys + MTP n7) 648 / 252 / 927; L-XS-fuse 896 / 172 / 492; first token 0.45-0.5 s.
+  - Words: every Lamplight guess-ahead run differed from plain, most also between their own two timed runs.
+    `test-round-rows --exact`: flash attention exact (0288 works), every MUL_MAT / MUL_MAT_ID check differs (166).
+- Lamplight 0288 cuda-exact-rounds: attention exact on the card. Number clashes with PR #58 (vk-wide-rows); renumber whichever merges second.
+- Lamplight 0289 mtp-fuse-state-row (on, a fix): CPU test passes. On the card LLAMA_MTP_FUSE=1 is now even with plain chain (L-XE-fuse 630-649 vs 638).
+- Lamplight 0290 draft-head-top1: CPU same drafts.
+- Lamplight 0292 cuda-exact-products (with GGML_CUDA_EXACT_ROUNDS=1): few-row products split into one-row products, expert products word by word, matrix-product fusions off. Host and device code pass a clang CUDA syntax check; not yet built with nvcc or run on a card. (0291 is taken by PR #59.)
+- New tool `lamplight/tests/round-graph.cpp`: round of N vs one by one on the real brain, `--nodes` names the first differing step. The kit's RG run builds it and runs it with plain, exact, S and E keys.
+- Next: rerun `ONLY="RG L-plainE L-XE L-XE-all L-XE-emb fx-mtp fx-plain"` on this branch; then the remaining gaps below.
 
 ## Ranked shortfalls (targets)
 1. MTP draft step ~0.9 ms vs ~0.35-0.45 ms expected from bytes read; draft part 7.5 ms of a 28 ms round (owner's nsys notes,
    flyx-profile lean-dec4 head-once). Target 226 / 143 / 174.
 2. 0227 fused catch-up: expected +4%, measured -38% and kept 48% -> 30%. Bug found and fixed (0289, src/llama-context.cpp nextn extraction).
-3. Wider rounds (n-max 15, 0224 auto width, DFlash 15, trees) changed words: 0288 is the fix. Target +10% over #1, same words.
-4. Plain 64 vs FLYX 70: ~20 stream syncs and 8 graph launches per token vs FLYX's few (owner's flyx-profile sync notes, Dec 3).
-5. 0078 doorbell expert-sum fusion: +4% but words differ; make it exact.
-6. Batching 8 slots = 1.3x one slot; H200 kit waits for the owner's "go bench" (memory batching-bench).
+3. Wider rounds (n-max 15, 0224 auto width, DFlash 15, trees) changed words: 0288 (attention) and 0292 (products) are the fix. Target +10% over #1, same words.
+4. First token 0.45 s vs FLYX 0.032 s on a repeated prompt (5090): FLYX reuses the cached prompt; ours likely re-reads it
+   (delta-net state can't step back without a checkpoint at the prompt's end). Target under 0.05 s on a repeat.
+5. Explain (the honest MTP test, few repeats): 252 vs FLYX 277 (5090). Target 290.
+6. Plain 64 vs FLYX 70 (5070 Ti), 114 vs 128 on the 5090: ~20 stream syncs and 8 graph launches per token vs FLYX's few (owner's flyx-profile sync notes, Dec 3).
+7. 0078 doorbell expert-sum fusion: +4% but words differ; make it exact.
+8. Batching 8 slots = 1.3x one slot; H200 kit waits for the owner's "go bench" (memory batching-bench).
 
 ## Code-map locations
 - CUDA flash attention choice: `ggml/src/ggml-cuda/fattn.cu` (`ggml_cuda_get_best_fattn_kernel_any`, `..._mma_f16_switch_ncols1`).
 - Stream-K split: `ggml/src/ggml-cuda/fattn-common.cuh` (`launch_fattn`), kernel `kbc` formula in `fattn-mma-f16.cuh`.
+- Few-row products (0292): `ggml/src/ggml-cuda/ggml-cuda.cu` (`ggml_cuda_mul_mat`, `ggml_cuda_mul_mat_id`, `ggml_cuda_exact_ids_split`, `ggml_cuda_should_fuse_mul_mat*`); MMVQ warps per row count: `mmvq.cu` (`calc_nwarps`). FLYX round kernels (exact by design): `ggml/src/ggml-cuda/flyx/gemm_blocks_round_impl.cuh`.
 - Head placement: `src/llama-model-loader.cpp` (`select_weight_buft`, 0279 and 0288).
 - MTP drafter, fused catch-up, on-card chain: `common/speculative.cpp` (`common_speculative_impl_draft_mtp`), `src/models/qwen35.cpp` (0277/0280).
 - Draft head: `src/llama-graph.cpp` (`build_draft_head`), `src/llama-model.cpp` (`make_output_sign`).

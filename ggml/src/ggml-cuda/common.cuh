@@ -40,6 +40,16 @@
 
 #include "ggml-common.h"
 
+// Lamplight 0288/0292 (GGML_CUDA_EXACT_ROUNDS=1): rounds of 1-16 rows give every row the bits it gets alone.
+static inline bool ggml_cuda_exact_rounds() {
+    static const bool on = [] {
+        const char * e = getenv("GGML_CUDA_EXACT_ROUNDS");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    return on;
+}
+#define GGML_CUDA_EXACT_MAX_ROWS 16
+
 #define STRINGIZE_IMPL(...) #__VA_ARGS__
 #define STRINGIZE(...) STRINGIZE_IMPL(__VA_ARGS__)
 
