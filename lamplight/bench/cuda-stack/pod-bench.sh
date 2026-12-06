@@ -20,7 +20,7 @@ apt-get update -qq > "$OUT/apt.log" 2>&1
 apt-get install -y -qq git curl cmake ninja-build python3 > /dev/null 2>>"$OUT/apt.log"
 command -v nsys >/dev/null || apt-get install -y -qq nsight-systems-cli > /dev/null 2>>"$OUT/apt.log" || echo "no nsys"
 nvidia-smi > "$OUT/gpu.txt" 2>&1; nvcc --version >> "$OUT/gpu.txt" 2>&1
-nvidia-smi --query-gpu=timestamp,temperature.gpu,clocks.sm,power.draw,utilization.gpu,memory.used --format=csv -l 2 > "$OUT/smi.csv" &
+nvidia-smi --query-gpu=timestamp,temperature.gpu,clocks.sm,power.draw,utilization.gpu,memory.used --format=csv -l 2 > "$OUT/smi.csv" & SMI=$!
 
 phase building
 [ -d "$W/src" ] || git clone -q --depth 1 --branch "$LAMPLIGHT_REF" https://github.com/MouseWurX/Lamplight "$W/src"
@@ -33,14 +33,14 @@ phase building
 # FLYX 0.2.3 release (enwove/flyx, Apache-2.0), the bar to beat on this card
 ( mkdir -p "$W/flyx" && cd "$W/flyx" &&
   { curl -fsSL --retry 3 -o fx.tgz https://github.com/enwove/flyx/releases/download/v0.2.3/flyx-0.2.3-linux-x86_64-cuda13.tar.gz || curl -fsSL --retry 3 -o fx.tgz "$(curl -fsSL https://api.github.com/repos/enwove/flyx/releases/latest | grep -o "https://[^\"]*linux-x86_64-cuda13.tar.gz" | head -1)"; } &&
-  tar xzf fx.tgz && find "$W/flyx" -name flyx -type f -perm -u+x | head -1 > "$W/flyx/path.txt" ) > "$OUT/flyx-get.log" 2>&1 &
+  tar xzf fx.tgz && find "$W/flyx" -name flyx -type f -perm -u+x | head -1 > "$W/flyx/path.txt" ) > "$OUT/flyx-get.log" 2>&1 & fx=$!
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
 dl "$HF/Qwen3.8-27B-UD-IQ3_XXS.gguf" "$M" & d1=$!
 dl "$HF/MTP/mtp-Qwen3.8-27B-Q4_0.gguf" "$D" & d2=$!
-( dl "$HF/dflash2/Qwen3.8-27B-DFlash2-Q4_K_M.gguf" "$DF"; [ -s "$DF" ] || dl "$HF/DFlash2/Qwen3.8-27B-DFlash2-Q4_K_M.gguf" "$DF" ) & d3=$!
+( u=$(python3 -I "$KIT/find-dflash.py" 2>>"$OUT/flyx-get.log"); echo "dflash2 draft: ${u:-not found}"; [ -z "$u" ] || dl "$u" "$DF" ) & d3=$!
 wait $d1 $d2 $d3; ls -l "$W"/*.gguf
 L_OK=0; wait $bb && L_OK=1 || { echo "Lamplight build failed"; tail -30 "$OUT/build.log"; }
-wait; FX=$(cat "$W/flyx/path.txt" 2>/dev/null); echo "lamplight_ok=$L_OK flyx=${FX:-none}" | tee "$OUT/builds.txt"
+wait $fx; FX=$(cat "$W/flyx/path.txt" 2>/dev/null); echo "lamplight_ok=$L_OK flyx=${FX:-none}" | tee "$OUT/builds.txt"
 phase builds-done
 
 PORT=8094
@@ -138,4 +138,5 @@ if command -v nsys >/dev/null && [ -z "$ONLY" ]; then
     sleep 3
   done
 fi
+kill $SMI 2>/dev/null
 echo "done $(date -u +%FT%TZ)"

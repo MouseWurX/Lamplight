@@ -12,7 +12,10 @@ plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
 - Bench kit `lamplight/bench/cuda-stack/` (RunPod RTX 5090 stand-in for the owner's 5070 Ti): pass 1 (Dec 6) stopped in the build
   (prebuilt web UI download, `scripts/ui-assets.cmake`, nothing to do with our code); pod deleted, about $0.75 spent of the $12 cap.
   Fixed in `pod-bench.sh`: `-DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF` (server builds with no embedded UI; checked locally).
-  Rerun of pass 1 waits for the owner's typed go; results land in the renting machine's rentals folder (summary.txt, cs-out.tgz).
+  Exact pass try 1 (Dec 6, RTX 4090 $0.89/h, about $0.50): build passed, then the script hung on a bare `wait` (it also
+  waited for the endless nvidia-smi logger). Fixed: wait on the FLYX download only, stop the logger at the end. The DFlash2
+  draft path was wrong too; `find-dflash.py` now looks it up on Hugging Face. Spend so far about $1.25 of $12.
+  Rerun of both passes waits for the owner's typed go; results land in the renting machine's rentals folder (summary.txt, cs-out.tgz).
 - Pass 2 (to do): same kit with `LAMPLIGHT_REF=claude/project-thread-o0shwe`, `ONLY="L-plainS L-plainE L-XE L-XE-n15 L-XE-width L-XE-lean L-XE-fuse L-XE-emb L-XE-all L-XE-leanemb L-df15E L-dftreeE fx-mtp"`.
 
 ## Ranked shortfalls (targets)

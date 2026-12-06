@@ -20,7 +20,7 @@ remove_pod() {
   fi
 }
 ( sleep "$cap_s"; echo "CAP REACHED" >> "$OUT/STATUS"; touch "$OUT/CAP_REACHED"; remove_pod ) &
-for f in pod-bench.sh client.py summarize.py readme-excerpt.txt; do
+for f in pod-bench.sh client.py summarize.py readme-excerpt.txt find-dflash.py; do
   curl -fsSL --retry 4 "https://raw.githubusercontent.com/MouseWurX/Lamplight/$KIT_REF/lamplight/bench/cuda-stack/$f" -o "$KIT/$f" \
     || echo "fetch $f failed" >> "$OUT/STATUS"
 done
