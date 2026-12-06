@@ -2,6 +2,7 @@
 
 Lamplight is llama.cpp plus our commits. Read [README.md](README.md) and [lamplight/ENGINE-MAP.md](lamplight/ENGINE-MAP.md)
 first. llama.cpp's own [AGENTS.md](AGENTS.md) is for contributions to ggml-org/llama.cpp; never open pull requests there from here.
+Lamplight's own agent notes, the project handoff and its handshake are in [lamplight/AGENTS.md](lamplight/AGENTS.md).
 
 - One change = one commit, subject `Lamplight NNNN <name>` (the next free number), described in lamplight/PATCHES.md.
 - Everything new is off by default (an environment key or flag turns it on) until a test shows a gain.
