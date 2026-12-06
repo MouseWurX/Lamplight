@@ -2602,6 +2602,13 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             on_card_seen = true;
             SPC_INF("first on-card chain: %d rows, %zu guesses kept\n", k, result.size());
         }
+        if (getenv("LLAMA_MTP_TRACE_DRAFTS") != nullptr) { // Lamplight 0289: the chain's rounds too
+            fprintf(stderr, "mtp draft pos0=%d:", (int) dp.pos0);
+            for (auto t : result) {
+                fprintf(stderr, " %d", t);
+            }
+            fprintf(stderr, "\n");
+        }
         if (result.size() < (size_t) params.n_min) {
             result.clear();
         }

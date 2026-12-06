@@ -724,8 +724,8 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
             if (s == n_tokens - 1) {
                 break;
             }
-            ggml_tensor * lg = build_draft_head(head_w, cols(cur, s, s + 1), head_s);
-            ggml_tensor * am = ggml_argmax(ctx0, lg);
+            ggml_tensor * am = nullptr; // Lamplight 0290: picked from the head's K exact scores
+            build_draft_head(head_w, cols(cur, s, s + 1), head_s, &am);
             cb(am, "mtp_chain_pick", il);
             e_new = cat(e_new, embed(am));
 

@@ -1491,6 +1491,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** a model graph that crops `t_h_nextn` itself (then n_rows == ne[1] and the old copy runs); 0227's held-row code in `common_speculative_impl_draft_mtp`.
 - **Tests:** `lamplight/tests/mtp-fuse-drafts.py <bin> <tiny qwen35 MTP brain>`.
 
+### 0290-draft-head-top1: the on-card chain's pick from the head's K exact scores
+- **Why:** lean's six vocabulary-wide argmaxes cost ~0.23 ms a round on the test PC, about what kept it behind step by step.
+- **How:** `llm_graph_context::build_draft_head(w, cur, w_s, top1)`: with the 1-bit head and one row, `top1 = get_rows(cand, argmax(exact))`; otherwise `argmax` of the logits. `src/models/qwen35.cpp` (0277 chain and 0280 lean) and `src/models/qwen35moe.cpp` (0277 chain) use it.
+- **Upstream files:** `src/llama-graph.{h,cpp}`, `src/models/qwen35.cpp`, `src/models/qwen35moe.cpp`, `common/speculative.cpp` (the chain's rounds in `LLAMA_MTP_TRACE_DRAFTS`).
+- **Re-check on rebase:** `build_draft_head`'s K/cand layout.
+- **Tests:** compare `LLAMA_MTP_TRACE_DRAFTS=1` drafts of step by step, `LLAMA_MTP_CHAIN=1` and `=lean` (same tokens).
+
 ### 0280-mtp-chain-lean: the on-card MTP chain, one row a pass (`LLAMA_MTP_CHAIN=lean`)
 - **Off unless `LLAMA_MTP_CHAIN=lean`** (`=1` keeps 0277's chain). Logs `graph_mtp: MTP draft chain on the card, one row a pass` once, or `!!! LLAMA_MTP_CHAIN=lean NOT USED` when the attention input can't take it (then 0277's chain runs).
 - **Why:** 0277 ran n passes of n rows and lost (draft 5.8 to 7.6 ms a round). FLYX (enwove/flyx, Apache-2.0, `mtp_draft`) runs each draft step as one row inside one graph: no host round trip, no wasted rows.

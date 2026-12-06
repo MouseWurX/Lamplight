@@ -722,12 +722,12 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
             }
             ggml_tensor * out_s = mtp_pass_at(e_cur, h_cur, pos_s, &row_attn);
             cur = cur ? ggml_concat(ctx0, cur, out_s, 1) : out_s;
-            ggml_tensor * lg = build_draft_head(head_w, out_s, head_s);
+            ggml_tensor * am = nullptr; // Lamplight 0290: the pick from the head's K exact scores, not a vocabulary-wide argmax
+            ggml_tensor * lg = build_draft_head(head_w, out_s, head_s, s == n_tokens - 1 ? nullptr : &am);
             lean_logits = lean_logits ? ggml_concat(ctx0, lean_logits, lg, 1) : lg;
             if (s == n_tokens - 1) {
                 break;
             }
-            ggml_tensor * am = ggml_argmax(ctx0, lg);
             cb(am, "mtp_chain_pick", il);
             e_cur = ggml_get_rows(ctx0, tok_embd_w, am);
             if (hdmd) {
@@ -769,8 +769,8 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
             if (s == n_tokens - 1) {
                 break;
             }
-            ggml_tensor * lg = build_draft_head(head_w, cols(cur, s, s + 1), head_s);
-            ggml_tensor * am = ggml_argmax(ctx0, lg);
+            ggml_tensor * am = nullptr; // Lamplight 0290: picked from the head's K exact scores
+            build_draft_head(head_w, cols(cur, s, s + 1), head_s, &am);
             cb(am, "mtp_chain_pick", il);
             e_new = cat(e_new, embed(am));
 
