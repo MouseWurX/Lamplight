@@ -83,6 +83,18 @@ streaming go on by default.
 The gap is the MTP loop (host round trips) and verify kernels; GPU idle between ~1,870 kernels a word (FLYX ~600) is
 worth only about 2%.
 
+**FLYX drafting port, lane 1 (dense 27B):** PR #39 is merged. The 165 tok/s base is cb77a9cf8, which skips the 1-bit
+sign head in FLYX buffers. Putting the sign head into the combined tree (164b881bd) dropped speed to 4.5 tok/s (the Q1_0
+head matmul took ~935 ms a round) and was reverted in d0b74a72a. Parked: profile it before any retry.
+
+**Trellis prompt keys** (`LAMPLIGHT_TRELLIS_CUDA_Q8_MIN` / `_FUSED_MIN`): 16 and 64 were within 1.5% of the default,
+with the same KLD, on the 5070 Ti. Inconclusive, because the test file had only 11 trellis tensors; retest on a fully
+trellised file. Defaults unchanged. The Models project's WICK-2 file reads 12,461 tok/s against IQ2_XXS 10,726 on the
+5070 Ti; on an L40S stock is ahead because its kernels scale better there.
+
+**Patch numbers:** #52 (lossless-defaults) and #53 (upstream Qwen 4 MTP fixes) both claim 0284. Renumber one before
+either merges.
+
 **Open draft PRs:** #2 (0152-0153), #3 (0162 mtp-adapt), #5 (0154/0163 tree guesses), #8 (0166 expert-tie), #9
 (0168-0169), #14 (0170 SCUT repair), #45 (0278 cache-ram-live, pairs with Lightsmith #18), #46 (0172 expert-split:
 busy and rare experts get their own types, for the Models project's I/K rule), #47 (0176-0179 looped cores), #51, #52.
@@ -116,6 +128,9 @@ busy and rare experts get their own types, for the Models project's I/K rule), #
 - A gain on one brain can be a loss on another (the 27B got slower). Test both the MoE and the dense brain.
 - Compiling a kernel is not enough: check register use (`ptxas -v`) and run a self-test before long builds.
 - Many patches merged off by default and never proven. Prove, then default, or drop.
+- Two GPU jobs starting together caused a driver reset on the owner's desktop (3 Dec). Hold the lock file, and also wait
+  for 3 quiet minutes on the card before starting.
+- After a driver reset, a stuck GPU overlay window can black out the owner's screen (see the private file).
 
 ## 8. Notes from the old project
 
