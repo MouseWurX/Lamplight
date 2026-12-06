@@ -50,7 +50,7 @@ phase building
 ( cd "$W/src" && git rev-parse --short HEAD > "$OUT/lamplight-commit.txt" )
 build_vk() {
   VKLIB=$(ls "$SDKDIR"/lib/libvulkan.so 2>/dev/null || ls /usr/lib/x86_64-linux-gnu/libvulkan.so 2>/dev/null || ls /usr/lib/x86_64-linux-gnu/libvulkan.so.1 2>/dev/null | head -1)
-  cmake -S "$W/src" -B "$W/b-vk" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON ${VKLIB:+-DVulkan_LIBRARY=$VKLIB} -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
+  cmake -S "$W/src" -B "$W/b-vk" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON ${VKLIB:+-DVulkan_LIBRARY=$VKLIB} -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
     -DLLAMA_BUILD_TESTS=ON > "$OUT/cmake-vk.log" 2>&1 &&
   cmake --build "$W/b-vk" -j"$(nproc)" --target llama-server test-round-rows test-backend-ops > "$OUT/build-vk.log" 2>&1
 }
