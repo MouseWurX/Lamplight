@@ -2,13 +2,13 @@
 # test-llama-archs' tiny qwen35moe brain gets Qwen 3.5's real vocabulary (llama.cpp's models/ggml-vocab-qwen35.gguf) and
 # one MTP block (a copy of its last full-attention block plus random nextn weights, so almost every guess is thrown away
 # and every step rolls the delta-net state back).
-#   python3 -I lamplight/tests/tiny-mtp-brain.py <llama.cpp checkout> <tiny qwen35moe gguf> <out gguf>
+#   python3 -I lamplight/tests/tiny-mtp-brain.py <llama.cpp checkout> <tiny qwen35moe gguf> <out gguf> [arch: qwen35moe or qwen35]
 import sys
 import numpy as np
 sys.path.insert(0, sys.argv[1] + '/gguf-py')
 import gguf
 
-ARCH = 'qwen35moe'
+ARCH = sys.argv[4] if len(sys.argv) > 4 else 'qwen35moe'  # qwen35 for the dense one (Lamplight 0280)
 src, voc = gguf.GGUFReader(sys.argv[2]), gguf.GGUFReader(sys.argv[1] + '/models/ggml-vocab-qwen35.gguf')
 n_vocab = len(voc.fields['tokenizer.ggml.tokens'].contents())
 n_layer = int(src.fields[f'{ARCH}.block_count'].contents())

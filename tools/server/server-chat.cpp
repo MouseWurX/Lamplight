@@ -1,32 +1,267 @@
 #include "server-chat.h"
+#include "server-documents.h" // Lamplight 0272
 #include "server-common.h"
 
+#include <cstdlib>
+#include <cstring>
+#include <set>
 #include <sstream>
 
-json server_chat_convert_responses_tools(const json & tools) {
+// Lamplight 0172 responses-tools (LLAMA_RESPONSES_ALL_TOOLS=1, off by default):
+// stock /v1/responses keeps only "function" tools and drops the rest with a log line, so a client
+// that groups tools ("namespace", as Codex does for its connected apps and helper agents) or sends
+// "custom" / "local_shell" tools silently loses them, and its history items for them are refused.
+// With the key on, those tools become plain functions for the model, a name map rides along with
+// the request, and calls go back out in the client's own shape.
+bool server_chat_responses_all_tools() {
+    const char * e = std::getenv("LLAMA_RESPONSES_ALL_TOOLS");
+    return e != nullptr && *e != '\0' && std::strcmp(e, "0") != 0;
+}
+
+static json responses_function_tool(json resp_tool) {
+    resp_tool.erase("type");
+    if (!resp_tool.contains("strict")) {
+        resp_tool["strict"] = true;
+    }
+    return json {
+        {"type",     "function"},
+        {"function", resp_tool},
+    };
+}
+
+static std::string responses_flat_name(const std::string & ns, const std::string & name) {
+    const bool has_sep = ns.size() >= 2 && ns.compare(ns.size() - 2, 2, "__") == 0;
+    return ns + (has_sep ? "" : "__") + name;
+}
+
+static std::string responses_unique_name(std::set<std::string> & used, const std::string & want) {
+    std::string name = want;
+    for (int i = 2; used.count(name); i++) {
+        name = want + "_" + std::to_string(i);
+    }
+    used.insert(name);
+    return name;
+}
+
+// a "custom" tool takes free text; the model sees a function with one string field, "input"
+static json responses_custom_as_function(const json & resp_tool, const std::string & name) {
+    std::string desc = json_value(resp_tool, "description", std::string());
+    if (resp_tool.contains("format") && resp_tool.at("format").is_object()) {
+        const json & fmt = resp_tool.at("format");
+        if (json_value(fmt, "type", std::string()) == "grammar" && fmt.contains("definition")) {
+            if (!desc.empty()) {
+                desc += "\n\n";
+            }
+            desc += "The input must follow this " + json_value(fmt, "syntax", std::string("grammar")) +
+                    " grammar:\n" + json_value(fmt, "definition", std::string());
+        }
+    }
+    return json {
+        {"type", "function"},
+        {"function", json {
+            {"name",        name},
+            {"description", desc},
+            {"parameters",  json {
+                {"type",       "object"},
+                {"properties", json { {"input", json { {"type", "string"}, {"description", "The raw input for the tool."} }} }},
+                {"required",   json::array({"input"})},
+            }},
+        }},
+    };
+}
+
+static json responses_local_shell_as_function(const std::string & name) {
+    return json {
+        {"type", "function"},
+        {"function", json {
+            {"name",        name},
+            {"description", "Run a command on the user's computer. 'command' is the program and its arguments, one per item."},
+            {"parameters",  json {
+                {"type",       "object"},
+                {"properties", json {
+                    {"command",           json { {"type", "array"}, {"items", json { {"type", "string"} }} }},
+                    {"working_directory", json { {"type", "string"} }},
+                    {"timeout_ms",        json { {"type", "integer"} }},
+                }},
+                {"required",   json::array({"command"})},
+            }},
+        }},
+    };
+}
+
+json server_chat_convert_responses_tools(const json & tools, json * tool_map) {
     if (!tools.is_array()) {
         throw std::invalid_argument("'tools' must be an array of objects");
     }
-    json chatcmpl_tools = json::array();
-    for (json resp_tool : tools) {
-        json chatcmpl_tool;
+    const bool all_tools = tool_map != nullptr && server_chat_responses_all_tools();
+    if (tool_map != nullptr && !tool_map->is_object()) {
+        *tool_map = json::object();
+    }
 
+    std::set<std::string> used;
+    for (const json & t : tools) {
+        if (json_value(t, "type", std::string()) == "function") {
+            used.insert(json_value(t, "name", std::string()));
+        }
+    }
+
+    json chatcmpl_tools = json::array();
+    for (const json & resp_tool : tools) {
         const std::string type = json_value(resp_tool, "type", std::string());
-        if (type != "function") {
-            // Non-function Responses tools have no Chat Completions equivalent.
-            SRV_WRN("unsupported Responses tool type '%s' skipped\n", type.c_str());
+        if (type == "function") {
+            chatcmpl_tools.push_back(responses_function_tool(resp_tool));
             continue;
         }
-        resp_tool.erase("type");
-        chatcmpl_tool["type"] = "function";
-
-        if (!resp_tool.contains("strict")) {
-            resp_tool["strict"] = true;
+        if (!all_tools) {
+            // Non-function Responses tools have no Chat Completions equivalent.
+            SRV_WRN("unsupported Responses tool type '%s' skipped (LLAMA_RESPONSES_ALL_TOOLS=1 passes namespace, custom and local_shell tools)\n", type.c_str());
+            continue;
         }
-        chatcmpl_tool["function"] = resp_tool;
-        chatcmpl_tools.push_back(chatcmpl_tool);
+        if (type == "namespace") {
+            const std::string ns = json_value(resp_tool, "name", std::string());
+            if (!resp_tool.contains("tools") || !resp_tool.at("tools").is_array()) {
+                throw std::invalid_argument("'namespace' tool requires a 'tools' array");
+            }
+            for (const json & sub : resp_tool.at("tools")) {
+                const std::string sub_type = json_value(sub, "type", std::string("function"));
+                const std::string sub_name = json_value(sub, "name", std::string());
+                if (sub_type != "function" && sub_type != "custom") {
+                    SRV_WRN("Responses tool type '%s' in namespace '%s' skipped, it only runs on the provider's servers\n", sub_type.c_str(), ns.c_str());
+                    continue;
+                }
+                const std::string flat = responses_unique_name(used, responses_flat_name(ns, sub_name));
+                (*tool_map)[flat] = json {
+                    {"kind",      sub_type == "custom" ? "custom" : "function"},
+                    {"namespace", ns},
+                    {"name",      sub_name},
+                };
+                if (sub_type == "custom") {
+                    chatcmpl_tools.push_back(responses_custom_as_function(sub, flat));
+                } else {
+                    json f = sub;
+                    f["name"] = flat;
+                    chatcmpl_tools.push_back(responses_function_tool(f));
+                }
+            }
+        } else if (type == "custom") {
+            const std::string name = json_value(resp_tool, "name", std::string());
+            const std::string flat = responses_unique_name(used, name);
+            (*tool_map)[flat] = json { {"kind", "custom"}, {"name", name} };
+            chatcmpl_tools.push_back(responses_custom_as_function(resp_tool, flat));
+        } else if (type == "local_shell") {
+            const std::string flat = responses_unique_name(used, "local_shell");
+            (*tool_map)[flat] = json { {"kind", "local_shell"}, {"name", "local_shell"} };
+            chatcmpl_tools.push_back(responses_local_shell_as_function(flat));
+        } else {
+            // web_search, file_search, code_interpreter, image_generation, computer_use_preview, remote "mcp", ...
+            // run on the provider's servers; nothing local can answer them.
+            SRV_WRN("Responses tool type '%s' skipped, it only runs on the provider's servers\n", type.c_str());
+        }
     }
     return chatcmpl_tools;
+}
+
+json server_chat_convert_responses_tools(const json & tools) {
+    return server_chat_convert_responses_tools(tools, nullptr);
+}
+
+// flat name the model saw for a call the client names by (namespace, name)
+static std::string responses_flat_for(const json & tool_map, const std::string & ns, const std::string & name, const std::string & kind) {
+    for (const auto & [flat, entry] : tool_map.items()) {
+        if (json_value(entry, "namespace", std::string()) == ns &&
+            json_value(entry, "name", std::string()) == name &&
+            (kind.empty() || json_value(entry, "kind", std::string()) == kind)) {
+            return flat;
+        }
+    }
+    return ns.empty() ? name : responses_flat_name(ns, name);
+}
+
+json server_chat_resp_tool_call_item(
+        const json        & tool_map,
+        const std::string & id,
+        const std::string & name,
+        const std::string & arguments,
+        bool                done) {
+    const std::string status = done ? "completed" : "in_progress";
+    const json * entry = nullptr;
+    if (tool_map.is_object() && tool_map.contains(name)) {
+        entry = &tool_map.at(name);
+    }
+    const std::string kind = entry ? json_value(*entry, "kind", std::string("function")) : "function";
+
+    if (kind == "custom" || kind == "local_shell") {
+        json args = json::object();
+        if (done && !arguments.empty()) {
+            try {
+                args = json::parse(arguments);
+            } catch (const std::exception &) {
+                args = json::object();
+                if (kind == "custom") {
+                    args["input"] = arguments; // not JSON: hand the text over as it is
+                }
+            }
+        }
+        if (kind == "custom") {
+            json item = {
+                {"id",      "ctc_" + id},
+                {"type",    "custom_tool_call"},
+                {"status",  status},
+                {"call_id", "call_" + id},
+                {"name",    json_value(*entry, "name", name)},
+                {"input",   args.is_object() && args.contains("input") && args.at("input").is_string()
+                                ? args.at("input").get<std::string>()
+                                : (args.is_object() && args.contains("input") ? args.at("input").dump() : std::string())},
+            };
+            if (entry->contains("namespace")) {
+                item["namespace"] = entry->at("namespace");
+            }
+            return item;
+        }
+        json action = {
+            {"type",    "exec"},
+            {"command", json::array()},
+            {"env",     json::object()},
+        };
+        if (args.is_object()) {
+            for (const char * k : { "command", "working_directory", "timeout_ms", "env", "user" }) {
+                if (args.contains(k)) {
+                    action[k] = args.at(k);
+                }
+            }
+            if (action.at("command").is_string()) {
+                action["command"] = json::array({ action.at("command") });
+            }
+        }
+        return json {
+            {"id",      "lsh_" + id},
+            {"type",    "local_shell_call"},
+            {"status",  status},
+            {"call_id", "call_" + id},
+            {"action",  action},
+        };
+    }
+
+    json item = {
+        {"id",        "fc_" + id},
+        {"type",      "function_call"},
+        {"status",    status},
+        {"arguments", arguments},
+        {"call_id",   "call_" + id},
+        {"name",      name},
+    };
+    if (entry && entry->contains("namespace")) {
+        item["namespace"] = entry->at("namespace");
+        item["name"]      = entry->at("name");
+    }
+    return item;
+}
+
+bool server_chat_resp_tool_streams_arguments(const json & tool_map, const std::string & name) {
+    if (!tool_map.is_object() || !tool_map.contains(name)) {
+        return true;
+    }
+    return json_value(tool_map.at(name), "kind", std::string("function")) == "function";
 }
 
 json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
@@ -40,7 +275,16 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
     const json input_value = response_body.at("input");
     json chatcmpl_body = response_body;
     chatcmpl_body.erase("input");
+    chatcmpl_body.erase(SERVER_RESP_TOOL_MAP_KEY); // only the server sets it
     std::vector<json> chatcmpl_messages;
+
+    // Lamplight 0172: tools first, so history calls can be matched to the names the model sees
+    const bool all_tools = server_chat_responses_all_tools();
+    json tool_map = json::object();
+    json chatcmpl_tools = json::array();
+    if (response_body.contains("tools")) {
+        chatcmpl_tools = server_chat_convert_responses_tools(response_body.at("tools"), &tool_map);
+    }
 
     if (response_body.contains("instructions")) {
         chatcmpl_messages.push_back({
@@ -115,6 +359,14 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                             }},
                             {"type", "image_url"},
                         });
+                    } else if (type == "input_file" && server_documents_enabled()) {
+                        // Lamplight 0272: read as a document (OpenAI chat's file part)
+                        json f = json::object();
+                        if (input_item.contains("file_data")) { f["file_data"] = input_item.at("file_data"); }
+                        if (input_item.contains("filename"))  { f["filename"]  = input_item.at("filename");  }
+                        if (input_item.contains("file_id"))   { f["file_id"]   = input_item.at("file_id");   }
+                        if (input_item.contains("file_url"))  { f["file_data"] = input_item.at("file_url");  }
+                        chatcmpl_content.push_back({{"type", "file"}, {"file", f}});
                     } else if (type == "input_file") {
                         throw std::invalid_argument("'input_file' is not supported by llamacpp at this moment");
                     } else {
@@ -193,10 +445,14 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                 item.at("type") == "function_call"
             ) {
                 // #responses_create-input-input_item_list-item-function_tool_call
+                std::string fc_name = item.at("name");
+                if (all_tools && exists_and_is_string(item, "namespace")) {
+                    fc_name = responses_flat_for(tool_map, item.at("namespace"), fc_name, "");
+                }
                 json tool_call = {
                     {"function", json {
                         {"arguments", item.at("arguments")},
-                        {"name",      item.at("name")},
+                        {"name",      fc_name},
                     }},
                     {"id",   item.at("call_id")},
                     {"type", "function"},
@@ -214,10 +470,68 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                         {"tool_calls", json::array({tool_call})}
                     });
                 }
+            } else if (all_tools &&
+                exists_and_is_string(item, "type") &&
+                ((item.at("type") == "custom_tool_call" && exists_and_is_string(item, "name") && exists_and_is_string(item, "input")) ||
+                 (item.at("type") == "local_shell_call" && item.contains("action") && item.at("action").is_object())) &&
+                (exists_and_is_string(item, "call_id") || exists_and_is_string(item, "id"))
+            ) {
+                // Lamplight 0172: custom and local_shell calls go back to the model as the function it saw
+                const bool is_custom = item.at("type") == "custom_tool_call";
+                std::string fc_name;
+                json args;
+                if (is_custom) {
+                    fc_name = responses_flat_for(tool_map, json_value(item, "namespace", std::string()), item.at("name"), "custom");
+                    args = json { {"input", item.at("input")} };
+                } else {
+                    fc_name = "local_shell";
+                    for (const auto & [flat, entry] : tool_map.items()) {
+                        if (json_value(entry, "kind", std::string()) == "local_shell") {
+                            fc_name = flat;
+                        }
+                    }
+                    args = item.at("action");
+                    args.erase("type");
+                }
+                json tool_call = {
+                    {"function", json {
+                        {"arguments", args.dump()},
+                        {"name",      fc_name},
+                    }},
+                    {"id",   exists_and_is_string(item, "call_id") ? item.at("call_id") : item.at("id")},
+                    {"type", "function"},
+                };
+                if (merge_prev) {
+                    auto & prev_msg = chatcmpl_messages.back();
+                    if (!exists_and_is_array(prev_msg, "tool_calls")) {
+                        prev_msg["tool_calls"] = json::array();
+                    }
+                    prev_msg["tool_calls"].push_back(tool_call);
+                } else {
+                    chatcmpl_messages.push_back(json {
+                        {"role",       "assistant"},
+                        {"tool_calls", json::array({tool_call})}
+                    });
+                }
+            } else if (all_tools &&
+                exists_and_is_string(item, "type") &&
+                (item.at("type") == "custom_tool_call_output" || item.at("type") == "local_shell_call_output") &&
+                !exists_and_is_string(item, "call_id") && exists_and_is_string(item, "id") &&
+                (exists_and_is_string(item, "output") || exists_and_is_array(item, "output"))
+            ) {
+                // local_shell_call_output names its call by "id"
+                item["call_id"] = item.at("id");
+                item["type"] = "function_call_output";
+                chatcmpl_messages.push_back(json {
+                    {"content",      item.at("output")},
+                    {"role",         "tool"},
+                    {"tool_call_id", item.at("call_id")},
+                });
             } else if (exists_and_is_string(item, "call_id") &&
                 (exists_and_is_string(item, "output") || exists_and_is_array(item, "output")) &&
                 exists_and_is_string(item, "type") &&
-                item.at("type") == "function_call_output"
+                (item.at("type") == "function_call_output" ||
+                 (all_tools && (item.at("type") == "custom_tool_call_output" || item.at("type") == "local_shell_call_output")))
             ) {
                 // #responses_create-input-input_item_list-item-function_tool_call_output
                 if (item.at("output").is_string()) {
@@ -290,10 +604,12 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
     chatcmpl_body["messages"] = chatcmpl_messages;
 
     if (response_body.contains("tools")) {
-        const json chatcmpl_tools = server_chat_convert_responses_tools(response_body.at("tools"));
         chatcmpl_body.erase("tools");
         if (!chatcmpl_tools.empty()) {
             chatcmpl_body["tools"] = chatcmpl_tools;
+        }
+        if (!tool_map.empty()) {
+            chatcmpl_body[SERVER_RESP_TOOL_MAP_KEY] = tool_map;
         }
     }
 
@@ -350,6 +666,39 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
     }
 
     return chatcmpl_body;
+}
+
+// Lamplight 0272: an Anthropic document block as an OpenAI chat file part's "file" object
+static json anthropic_document_file(const json & block) {
+    json source = json_value(block, "source", json::object());
+    std::string source_type = json_value(source, "type", std::string());
+    json f = {
+        {"filename", json_value(block, "title", std::string())},
+        {"context",  json_value(block, "context", std::string())},
+    };
+    if (source_type == "base64") {
+        f["file_data"]  = json_value(source, "data", std::string());
+        f["media_type"] = json_value(source, "media_type", std::string());
+    } else if (source_type == "text") {
+        f["text"]       = json_value(source, "data", std::string());
+        f["media_type"] = json_value(source, "media_type", std::string("text/plain"));
+    } else if (source_type == "content") {
+        // the client's own blocks: their text, as the document
+        std::string text;
+        for (const auto & b : json_value(source, "content", json::array())) {
+            if (json_value(b, "type", std::string()) == "text") {
+                text += json_value(b, "text", std::string());
+                text += "\n";
+            }
+        }
+        f["text"] = text;
+    } else {
+        throw std::invalid_argument("document source type '" + source_type + "': only base64, text and content are read here");
+    }
+    if (block.contains("pages") && block.at("pages").is_string()) {
+        f["pages"] = block.at("pages");
+    }
+    return f;
 }
 
 // Edits the cch section of an "x-anthropic-billing-header" system prompt.
@@ -483,6 +832,9 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                             }}
                         });
                     }
+                } else if (type == "document" && server_documents_enabled()) {
+                    // Lamplight 0272: Anthropic's document block, read as a document (OpenAI chat's file part)
+                    converted_content.push_back({{"type", "file"}, {"file", anthropic_document_file(block)}});
                 } else if (type == "tool_use") {
                     tool_calls.push_back({
                         {"id", json_value(block, "id", std::string())},
@@ -536,6 +888,14 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                                         {"image_url", {{"url", json_value(source, "url", std::string())}}}
                                     });
                                 }
+                            } else if (c_type == "document" && server_documents_enabled()) {
+                                // Lamplight 0272: a tool's document (Claude Code reading a PDF), as its text
+                                const std::string text = server_file_part_text(anthropic_document_file(c));
+                                result_text += text;
+                                content_parts.push_back({
+                                    {"type", "text"},
+                                    {"text", text}
+                                });
                             } else if (c_type == "tool_reference") {
                                 // tool search result naming a deferred tool
                                 keep_parts = true;

@@ -4,6 +4,8 @@
 
 #include <vulkan/vulkan_core.h>
 
+#include "ggml-vulkan-tuning.h" // Lamplight 0244
+
 #if defined(GGML_VULKAN_RUN_TESTS) || defined(GGML_VULKAN_CHECK_RESULTS)
 #include <chrono>
 #include "ggml-cpu.h"
@@ -382,7 +384,9 @@ struct vk_queue {
     bool transfer_only;
 };
 
-static constexpr uint32_t mul_mat_vec_max_cols = 8;
+// Lamplight 0242: pipelines exist for 1..16 columns (rows of a round); upstream's 8 stays the default.
+static constexpr uint32_t mul_mat_vec_max_cols = 16;
+static constexpr uint32_t mul_mat_vec_default_cols = 8;
 
 static constexpr uint32_t p021_max_gqa_ratio = 8;
 
@@ -449,10 +453,11 @@ struct vk_fa_pipeline_state {
     uint32_t limit_occupancy_shmem;
     ggml_type k_type;
     ggml_type v_type;
+    uint32_t gqa_tok;
 
     bool operator<(const vk_fa_pipeline_state &b) const {
-        return std::tie(HSK, HSV, Br, Bc, D_split, row_split, shmem_staging, path, workgroup_size, subgroup_size, aligned, f32acc, flags, limit_occupancy_shmem, k_type, v_type) <
-               std::tie(b.HSK, b.HSV, b.Br, b.Bc, b.D_split, b.row_split, b.shmem_staging, b.path, b.workgroup_size, b.subgroup_size, b.aligned, b.f32acc, b.flags, b.limit_occupancy_shmem, b.k_type, b.v_type);
+        return std::tie(HSK, HSV, Br, Bc, D_split, row_split, shmem_staging, path, workgroup_size, subgroup_size, aligned, f32acc, flags, limit_occupancy_shmem, k_type, v_type, gqa_tok) <
+               std::tie(b.HSK, b.HSV, b.Br, b.Bc, b.D_split, b.row_split, b.shmem_staging, b.path, b.workgroup_size, b.subgroup_size, b.aligned, b.f32acc, b.flags, b.limit_occupancy_shmem, b.k_type, b.v_type, b.gqa_tok);
     }
 };
 
@@ -533,21 +538,24 @@ static constexpr uint32_t fwht_max_subgroup_n    = 512;
 static constexpr uint32_t fwht_max_subgroup_el_w = 64;
 static constexpr uint32_t fwht_rows              = 4;
 
+template <ggml_op NormOp>
 static constexpr std::initializer_list<ggml_op> topk_moe_early_softmax_norm{ GGML_OP_SOFT_MAX, GGML_OP_RESHAPE,  GGML_OP_ARGSORT,
                                                                              GGML_OP_VIEW,     GGML_OP_GET_ROWS, GGML_OP_RESHAPE,
-                                                                             GGML_OP_SUM_ROWS, GGML_OP_CLAMP,    GGML_OP_DIV,
+                                                                             GGML_OP_SUM_ROWS, NormOp,    GGML_OP_DIV,
                                                                              GGML_OP_RESHAPE };
 
+template <ggml_op NormOp>
 static constexpr std::initializer_list<ggml_op> topk_moe_sigmoid_norm_bias{ GGML_OP_UNARY,    GGML_OP_RESHAPE,  GGML_OP_ADD,
                                                                             GGML_OP_ARGSORT,  GGML_OP_VIEW,     GGML_OP_GET_ROWS,
-                                                                            GGML_OP_RESHAPE,  GGML_OP_SUM_ROWS, GGML_OP_CLAMP,
+                                                                            GGML_OP_RESHAPE,  GGML_OP_SUM_ROWS, NormOp,
                                                                             GGML_OP_DIV,      GGML_OP_RESHAPE };
 
+template <ggml_op NormOp>
 static constexpr std::initializer_list<ggml_op> topk_moe_sqrt_softplus_norm_bias{ GGML_OP_UNARY,    GGML_OP_SQRT,
                                                                                   GGML_OP_RESHAPE,  GGML_OP_ADD,
                                                                                   GGML_OP_ARGSORT,  GGML_OP_VIEW,
                                                                                   GGML_OP_GET_ROWS, GGML_OP_RESHAPE,
-                                                                                  GGML_OP_SUM_ROWS, GGML_OP_CLAMP,
+                                                                                  GGML_OP_SUM_ROWS, NormOp,
                                                                                   GGML_OP_DIV,      GGML_OP_RESHAPE };
 
 static constexpr std::initializer_list<ggml_op> topk_moe_early_softmax     { GGML_OP_SOFT_MAX, GGML_OP_RESHAPE,  GGML_OP_ARGSORT,
@@ -602,9 +610,9 @@ static constexpr std::initializer_list<std::array<int, 3>> topk_moe_early_softma
     { 4, 1, 3 }, // get_rows->src[1] == view
     { 5, 0, 4 }, // reshape->src[0]  == get_rows
     { 6, 0, 5 }, // sum_rows->src[0] == reshape
-    { 7, 0, 6 }, // clamp->src[0]    == sum_rows
+    { 7, 0, 6 }, // denom->src[0]    == sum_rows
     { 8, 0, 5 }, // div->src[0]      == reshape
-    { 8, 1, 7 }, // div->src[1]      == clamp
+    { 8, 1, 7 }, // div->src[1]      == denom
     { 9, 0, 8 }, // reshape->src[0]  == div
 };
 
@@ -617,9 +625,9 @@ static constexpr std::initializer_list<std::array<int, 3>> topk_moe_sigmoid_norm
     { 5, 1, 4 }, // get_rows->src[1] == view
     { 6, 0, 5 }, // reshape->src[0]  == get_rows
     { 7, 0, 6 }, // sum_rows->src[0] == reshape
-    { 8, 0, 7 }, // clamp->src[0]    == sum_rows
+    { 8, 0, 7 }, // denom->src[0]    == sum_rows
     { 9, 0, 6 }, // div->src[0]      == reshape
-    { 9, 1, 8 }, // div->src[1]      == clamp
+    { 9, 1, 8 }, // div->src[1]      == denom
     {10, 0, 9 }, // reshape->src[0]  == div
 };
 
@@ -633,9 +641,9 @@ static constexpr std::initializer_list<std::array<int, 3>> topk_moe_sqrt_softplu
     { 6, 1, 5 }, // get_rows->src[1] == view
     { 7, 0, 6 }, // reshape->src[0]  == get_rows
     { 8, 0, 7 }, // sum_rows->src[0] == reshape
-    { 9, 0, 8 }, // clamp->src[0]    == sum_rows
+    { 9, 0, 8 }, // denom->src[0]    == sum_rows
     {10, 0, 7 }, // div->src[0]      == reshape
-    {10, 1, 9 }, // div->src[1]      == clamp
+    {10, 1, 9 }, // div->src[1]      == denom
     {11, 0,10 }, // reshape->src[0]  == div
 };
 
@@ -979,6 +987,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_leaky_relu[2];
     vk_pipeline pipeline_silu_back_f32;
     vk_pipeline pipeline_soft_max_f32, pipeline_soft_max_f32_f16;
+    vk_pipeline pipeline_soft_max_short_f32, pipeline_soft_max_short_f32_f16;
     vk_pipeline pipeline_soft_max_f32_wg512, pipeline_soft_max_f32_f16_wg512;
     vk_pipeline pipeline_soft_max_back_f32;
 
@@ -996,6 +1005,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_topk_radix_f32;
     vk_pipeline pipeline_topk_radix_qsa; // qwen4 QSA indexer fusion (f16 mask)
     vk_pipeline pipeline_sum_rows_f32;
+    vk_pipeline pipeline_sum_rows_short_f32;
     vk_pipeline pipeline_cross_entropy_loss_f32, pipeline_cross_entropy_loss_f32_wg512;
     vk_pipeline pipeline_cross_entropy_loss_back_f32, pipeline_cross_entropy_loss_back_f32_wg512;
     vk_pipeline pipeline_fwht_f32[num_fwht_pipelines];
@@ -1102,6 +1112,7 @@ struct vk_device_struct {
     bool disable_graph_optimize;
     bool xe_fa_support {};
     bool disable_narrow_mul_mat;
+    vk_tuning tuning; // Lamplight 0244: GGML_VK_TUNING rules for this device
 
     std::unique_ptr<vk_memory_logger> memory_logger;
 

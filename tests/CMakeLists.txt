@@ -184,6 +184,8 @@ llama_build(${LLAMA_CONTEXT_TEST_SRC})
 if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     # these tests are disabled on Windows because they use internal functions not exported with LLAMA_API (when building with shared libraries)
     llama_build_and_test(test-unicode.cpp  LABEL behavior  LINK llama)
+    llama_build_and_test(test-spec-width.cpp LABEL behavior) # Lamplight 0224
+    llama_build_and_test(test-draft-head.cpp LABEL behavior) # Lamplight 0225
     llama_build_and_test(test-sampling.cpp  LABEL behavior  LINK llama)
     llama_build_and_test(test-reasoning-budget.cpp  LABEL behavior)
     llama_build_and_test(test-grammar-parser.cpp  LABEL behavior  LINK llama)
@@ -195,6 +197,14 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-chat.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     target_include_directories(test-chat PRIVATE ${PROJECT_SOURCE_DIR}/tools/server)
     target_link_libraries(test-chat PRIVATE server-context)
+    llama_build_and_test(test-fold-system.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}) # Lamplight 0173
+    llama_build_and_test(test-reasoning-none.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}) # Lamplight 0219
+    llama_build_and_test(test-responses-tools.cpp  LABEL behavior) # Lamplight 0172
+    target_include_directories(test-responses-tools PRIVATE ${PROJECT_SOURCE_DIR}/tools/server)
+    target_link_libraries(test-responses-tools PRIVATE server-context)
+    llama_build(test-tool-lock.cpp)
+    target_include_directories(test-tool-lock PRIVATE ${PROJECT_SOURCE_DIR}/tools/server)
+    target_link_libraries(test-tool-lock PRIVATE server-context)
     llama_build_and_test(test-server-component.cpp  LABEL behavior)
     target_include_directories(test-server-component PRIVATE ${PROJECT_SOURCE_DIR}/tools/server)
     target_link_libraries(test-server-component PRIVATE server-context)
@@ -350,6 +360,7 @@ llama_build_and_test(test-thread-safety.cpp  LABEL "main backend"  ARGS -m "${MO
 set_tests_properties(test-thread-safety PROPERTIES FIXTURES_REQUIRED test-download-model)
 
 llama_build_and_test(test-arg-parser.cpp  LABEL behavior)
+llama_build_and_test(test-quantize-target.cpp  LABEL "main behavior backend"  LINK llama)
 llama_build_and_test(test-model-resolution.cpp  LABEL behavior)
 # the test serves its repos from an httplib server, and the library links it privately
 target_link_libraries(test-model-resolution PRIVATE cpp-httplib)
@@ -365,6 +376,9 @@ if (GGML_METAL AND NOT GGML_BACKEND_DL)
 endif()
 
 llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
+
+# Lamplight 0243: rows of a 1..16-row round against the same rows alone (pass a device and --exact; skips without a GPU)
+llama_build_and_test(test-round-rows.cpp  LABEL "main behavior backend"  LINK ggml)
 
 if (GGML_CPU)
     # trellis fork: the coded ops against the host reference; pass a backend name to test a device and mixed CPU/device graphs

@@ -3,6 +3,7 @@
 #include "llama-impl.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
+#include "llama-load-stream.h" // Lamplight 0201
 
 #include "ggml-backend.h"
 
@@ -82,6 +83,10 @@ static size_t tiers_page_size() {
     return (size_t) sysconf(_SC_PAGESIZE);
 #endif
 }
+
+static bool g_warm_pinned = false;
+
+bool llama_expert_tiers_warm_pinned() { return g_warm_pinned; }
 
 void llama_expert_tiers_pin_warm(const llama_model & model) {
     const char * mib_s = getenv("LLAMA_EXPERT_WARM_MIB");
@@ -176,7 +181,25 @@ void llama_expert_tiers_pin_warm(const llama_model & model) {
         return std::get<1>(a) == std::get<1>(b) && std::get<2>(a) == std::get<2>(b); }), cand.end());
 
     const size_t page   = tiers_page_size();
-    const size_t budget = (size_t) mib * 1024 * 1024;
+    size_t budget = (size_t) mib * 1024 * 1024;
+    // Lamplight 0201 (idea from PolyStrata 6aab3e6a, bounded pinned pool): never pin into the last
+    // LLAMA_EXPERT_WARM_HEADROOM_MIB (default 3072) of the RAM that is free now, so pinning can't starve the rest of
+    // the system. On Windows "available" includes the file cache, which may hold this brain's own pages, so the cap
+    // can still be generous there.
+    {
+        const char * hs = getenv("LLAMA_EXPERT_WARM_HEADROOM_MIB");
+        const double headroom_mib = hs && *hs ? atof(hs) : 3072.0;
+        const llama_host_mem m = llama_host_mem_now();
+        if (m.avail_mib > 0) {
+            const double room_mib = std::max(0.0, m.avail_mib - headroom_mib);
+            if (room_mib < (double) mib) {
+                budget = (size_t) (room_mib * 1048576.0);
+                LLAMA_LOG_WARN("%s: warm experts capped at %.0f MiB of the %llu MiB asked: %.0f MiB of RAM free, %.0f MiB kept free (LLAMA_EXPERT_WARM_HEADROOM_MIB)\n",
+                    __func__, room_mib, mib, m.avail_mib, headroom_mib);
+            }
+        }
+    }
+    g_warm_pinned = true;
     size_t pinned = 0, n_experts = 0, n_on_card = 0;
     bool   failed = false;
     for (const auto & c : cand) {

@@ -1,5 +1,7 @@
 #include "llama-table-window.h" // Lamplight 0030
 #include "llama-page-warm.h"   // Lamplight 0141
+#include "llama-load-stream.h"  // Lamplight 0200
+#include "llama-expert-tiers.h" // Lamplight 0201
 #include "llama-model.h"
 
 #include "llama-arch.h"
@@ -1393,10 +1395,8 @@ static buft_list_t make_gpu_buft_list(ggml_backend_dev_t dev, llama_split_mode s
         }
     }
 
-    // add the device default buffer type
-    buft_list.emplace_back(dev, ggml_backend_dev_buffer_type(dev));
-
-    // add the device extra buffer type (if any)
+    // add the device extra buffer types (if any) before the default one, as the CPU's are: a weight goes to the
+    // first that takes its op (Lamplight 0232: CUDA's FLYX buffer type, only with GGML_CUDA_FLYX_ROUNDS=1)
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
     if (reg) {
         auto ggml_backend_dev_get_extra_bufts_fn = (ggml_backend_dev_get_extra_bufts_t)
@@ -1410,6 +1410,9 @@ static buft_list_t make_gpu_buft_list(ggml_backend_dev_t dev, llama_split_mode s
             }
         }
     }
+
+    // add the device default buffer type
+    buft_list.emplace_back(dev, ggml_backend_dev_buffer_type(dev));
 
     return buft_list;
 }
@@ -2173,6 +2176,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     // per-tensor activation precision policy
     prec_policy.load(ml, *this);
 
+    llama_load_mem_report("before mapping");
     ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
     pimpl->mappings.reserve(ml.mappings.size());
 
@@ -2316,6 +2320,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             return !bufs.empty() && !ggml_backend_buffer_is_host(bufs[0]);
         });
     }
+
+    llama_load_mem_report("buffers made");
 
     // load tensor data
     for (auto & [ctx, bufs] : ctx_bufs) {
@@ -4049,6 +4055,19 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                     } else {
                         GGML_ASSERT(!hparams.is_swa_any());
 
+                        // Lamplight 0266 drafter-rings: the drafter's memory a sliding ring (sized as the iswa SWA cache)
+                        uint32_t        kv_size  = cparams.n_ctx_seq;
+                        uint32_t        n_swa    = hparams.n_swa;
+                        llama_swa_type  swa_type = hparams.swa_type;
+                        if (cparams.draft_window > 0 && cparams.draft_window < cparams.n_ctx_seq) {
+                            n_swa    = cparams.draft_window;
+                            swa_type = LLAMA_SWA_TYPE_STANDARD;
+                            kv_size  = GGML_PAD(std::min(cparams.n_ctx_seq,
+                                        n_swa*(cparams.kv_unified ? cparams.n_seq_max : 1) + cparams.n_ubatch), 256);
+                            LLAMA_LOG_INFO("%s: drafter memory: a ring of %u cells, reads the last %u positions (LLAMA_DRAFT_WINDOW)\n",
+                                    __func__, kv_size, n_swa);
+                        }
+
                         res = new llama_kv_cache(
                                 *this,
                                 params.no_alloc,
@@ -4058,10 +4077,10 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                                 !cparams.flash_attn,
                                 cparams.offload_kqv,
                                 cparams.kv_unified,
-                                cparams.n_ctx_seq,
+                                kv_size,
                                 cparams.n_seq_max,
-                                hparams.n_swa,
-                                hparams.swa_type,
+                                n_swa,
+                                swa_type,
                                 nullptr,
                                 filter,
                                 nullptr,
@@ -4585,6 +4604,71 @@ bool llama_model_is_hybrid(const llama_model * model) {
     return llm_arch_is_hybrid(model->arch);
 }
 
+// Lamplight 0201: see llama.h
+void llama_host_ram_mib(double * resident_mib, double * avail_mib, double * commit_mib) {
+    const llama_host_mem m = llama_host_mem_now();
+    if (resident_mib) { *resident_mib = m.known ? m.ws_mib : -1.0; }
+    if (avail_mib)    { *avail_mib    = m.avail_mib > 0 ? m.avail_mib : -1.0; }
+    if (commit_mib)   { *commit_mib   = m.known ? m.commit_mib : -1.0; }
+}
+
+llama_ram_trim llama_model_trim_ram(const llama_model * model, bool experts_only) {
+    llama_ram_trim r{};
+    const llama_host_mem before = llama_host_mem_now();
+    r.resident_mib_before = r.resident_mib_after = before.ws_mib;
+    r.avail_mib_before    = r.avail_mib_after    = before.avail_mib;
+    r.commit_mib = before.commit_mib;
+    auto why = [&](const char * w) { snprintf(r.why, sizeof(r.why), "%s", w); };
+    if (model == nullptr) {
+        why("no brain");
+        return r;
+    }
+#ifdef _WIN32
+    // on Windows dropping pages from the working set also unlocks locked ones: never with --mlock or the warm tier
+    if (!model->pimpl->mlock_mmaps.empty() || llama_expert_tiers_warm_pinned()) {
+        why("pages are pinned (--mlock or warm experts): nothing dropped");
+        return r;
+    }
+#endif
+    if (model->pimpl->mappings.empty()) {
+        why("the brain is not mapped (--load-mode none or dio): its RAM weights are its own memory");
+        return r;
+    }
+    size_t asked = 0;
+    bool   ok    = true;
+    for (const auto & [name, t] : model->tensors_by_name) {
+        if (t == nullptr || t->data == nullptr || t->buffer == nullptr || !ggml_backend_buffer_is_host(t->buffer)) {
+            continue;
+        }
+        if (experts_only && name.find("_exps") == std::string::npos) {
+            continue;
+        }
+        const uint8_t * p = (const uint8_t *) t->data;
+        const size_t    n = ggml_nbytes(t);
+        for (const auto & m : model->pimpl->mappings) {
+            const uint8_t * a = (const uint8_t *) m->addr();
+            if (a != nullptr && p >= a && p + n <= a + m->size()) {
+                ok = llama_trim_pages(const_cast<uint8_t *>(p), n) && ok;
+                asked += n;
+                break;
+            }
+        }
+    }
+    if (asked == 0) {
+        why(experts_only ? "no expert tables are read from the mapping (all on the card, or not an MoE brain)" : "no weights are read from the mapping");
+    }
+    const llama_host_mem after = llama_host_mem_now();
+    r.ok = ok;
+    r.asked_mib = (int64_t) (asked >> 20);
+    r.resident_mib_after = after.ws_mib;
+    r.avail_mib_after    = after.avail_mib;
+    r.commit_mib         = after.commit_mib;
+    LLAMA_LOG_INFO("%s: dropped %lld MiB of mapped %s from the working set: resident %.0f -> %.0f MiB, free RAM %.0f -> %.0f MiB%s\n",
+        __func__, (long long) r.asked_mib, experts_only ? "expert tables" : "weights", r.resident_mib_before, r.resident_mib_after,
+        r.avail_mib_before, r.avail_mib_after, ok ? "" : " (the system refused part of it)");
+    return r;
+}
+
 bool llama_model_is_diffusion(const llama_model * model) {
     return llm_arch_is_diffusion(model->arch);
 }
@@ -4789,4 +4873,63 @@ uint32_t llama_model_get_tok_embd_rows(const struct llama_model * model, const l
     }
 
     return n_tokens * (uint32_t) tensor->ne[0];
+}
+
+// Lamplight 0225: the 1-bit copy of the head that drafts score every token with (FLYX's two-stage draft head,
+// github.com/enwove/flyx draft_head.cu, Apache-2.0: signs with one scale of mean |w| a group). Made once, in row
+// chunks (the head as float32 would be several GB), in the head's own buffer type.
+bool llama_model::make_output_sign() const {
+    if (output_sign) {
+        return true;
+    }
+    ggml_tensor * w = output;
+    if (w == nullptr || w->buffer == nullptr || w->data == nullptr || !output_bands.empty() || output_s != nullptr || ggml_n_dims(w) != 2) {
+        return false;
+    }
+    const int64_t K = w->ne[0], N = w->ne[1];
+    const auto * tt = ggml_get_type_traits(w->type);
+    if (K % ggml_blck_size(GGML_TYPE_Q1_0) != 0 || (w->type != GGML_TYPE_F32 && tt->to_float == nullptr) || !ggml_is_contiguous(w)) {
+        return false;
+    }
+    ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(w->buffer);
+    const std::string bname = ggml_backend_buft_name(buft);
+    if (bname.find("REPACK") != std::string::npos || bname.find("AMX") != std::string::npos || bname.find("KLEIDI") != std::string::npos ||
+        bname.find("FLYX") != std::string::npos) {
+        return false; // repacked weights can't be read back (FLYX packs its own layout)
+    }
+    ggml_init_params ip = { ggml_tensor_overhead() * 2, nullptr, true };
+    ggml_context * ctx = ggml_init(ip);
+    if (!ctx) {
+        return false;
+    }
+    std::shared_ptr<void> ctx_owned(ctx, [](void * c) { ggml_free((ggml_context *) c); });
+    ggml_tensor * t = ggml_new_tensor_2d(ctx, GGML_TYPE_Q1_0, K, N);
+    ggml_set_name(t, "output_sign");
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
+    if (!buf) {
+        return false;
+    }
+    std::shared_ptr<void> buf_owned(buf, [](void * b) { ggml_backend_buffer_free((ggml_backend_buffer_t) b); });
+    ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+
+    const int64_t chunk = std::max<int64_t>(1, (int64_t) (64u << 20) / (K * (int64_t) sizeof(float)));
+    const size_t  rs_w  = ggml_row_size(w->type, K), rs_q = ggml_row_size(GGML_TYPE_Q1_0, K);
+    std::vector<uint8_t> raw(rs_w * chunk), q(rs_q * chunk);
+    std::vector<float> f((size_t) (K * chunk));
+    for (int64_t r0 = 0; r0 < N; r0 += chunk) {
+        const int64_t n = std::min(chunk, N - r0);
+        ggml_backend_tensor_get(w, raw.data(), r0 * rs_w, n * rs_w);
+        if (w->type == GGML_TYPE_F32) {
+            memcpy(f.data(), raw.data(), n * rs_w);
+        } else {
+            tt->to_float(raw.data(), f.data(), n * K);
+        }
+        ggml_quantize_chunk(GGML_TYPE_Q1_0, f.data(), q.data(), 0, n, K, nullptr);
+        ggml_backend_tensor_set(t, q.data(), r0 * rs_q, n * rs_q);
+    }
+    output_sign_owned = { ctx_owned, buf_owned };
+    output_sign = t;
+    LLAMA_LOG_INFO("%s: 1-bit draft head copy made, %.1f MiB in %s (LLAMA_DRAFT_HEAD=sign)\n", __func__,
+                   ggml_nbytes(t) / 1048576.0, bname.c_str());
+    return true;
 }

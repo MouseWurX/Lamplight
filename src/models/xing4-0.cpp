@@ -406,7 +406,7 @@ llama_model_xing4_0::graph_mtp::graph_mtp(const llama_model & model, const llm_g
 
     GGML_ASSERT(head_w && "xing4_0 MTP: missing LM head (nextn.shared_head_head or model.output)");
 
-    cur = build_lora_mm(head_w, cur, head_s);
+    cur = build_draft_head(head_w, cur, head_s); // Lamplight 0225
     cb(cur, "result_output", -1);
 
     res->t_logits = cur;

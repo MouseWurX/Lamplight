@@ -516,8 +516,20 @@ struct moe_cache_lru {
             move(s, class_of(key));
             fills.push_back({ e, s, old });
         }
-        clock[P(il)] += n_tokens;
+        // Lamplight 0210 (ik_llama.cpp #3015): with LLAMA_MOE_CACHE_LOOP_TICK_ONCE=1 only the physical layer's own visit
+        // moves its clock, so a looped layer ages its experts once a word, like any other layer, not once per pass
+        if (!loop_tick_once() || P(il) == il) {
+            clock[P(il)] += n_tokens;
+        }
         return true;
+    }
+
+    static bool loop_tick_once() {
+        static const bool on = [] {
+            const char * e = getenv("LLAMA_MOE_CACHE_LOOP_TICK_ONCE");
+            return e != nullptr && atoi(e) != 0;
+        }();
+        return on;
     }
 };
 
@@ -584,6 +596,9 @@ struct llama_moe_cache::impl {
         ggml_tensor * cpu_map  = nullptr;   // I32 [1, n_expert] in host memory, if cpu_share > 0
         std::vector<int32_t> cpu_experts;   // experts set in cpu_map
         uint32_t cpu_acc = 0;               // fraction of a miss carried over to the next plan, in 1/65536
+        // Lamplight 0185 (upstream #33133): experts selected per token, set when a graph asks for the slot map; the lookup's
+        // ids can be the scheduler's copy (experts selected on another backend), which has no source to read the shape from
+        mutable int32_t n_used = 0;
         int64_t  learn_tokens = 0;          // Lamplight 0031: tokens since this layer last let a miss into the cache
         // Lamplight 0041: I32 [la_k, max_batch] on the device, the guessed experts of this layer; Lamplight 0106:
         // guess[di] is the guess made la_depth[di] layers before (0041's is guess[0], one layer before)
@@ -979,6 +994,12 @@ struct llama_moe_cache::impl {
             for (size_t il = 0; il < model.layers.size(); ++il) {
                 const int32_t p = phys_of[il];
                 g.lru.phys[il] = p != (int32_t) il && std::find(g.layers.begin(), g.layers.end(), p) != g.layers.end() ? p : (int32_t) il;
+            }
+            if (moe_cache_lru::loop_tick_once()) {
+                const bool looped = std::any_of(g.layers.begin(), g.layers.end(), [&](int32_t il) { return g.lru.phys[il] != il; });
+                if (looped) {
+                    LLAMA_LOG_INFO("%s: looped layers age their experts once a word (LLAMA_MOE_CACHE_LOOP_TICK_ONCE=1, Lamplight 0210)\n", __func__);
+                }
             }
             if (lf_mode) {
                 g.lru.lf_init(lf_protect, lf_window); // Lamplight 0107
@@ -3304,7 +3325,7 @@ struct llama_moe_cache::impl {
         }
         rc_gen++;
         if (ids_sink != nullptr) {
-            ids_sink(ids_sink_ud, il, ids.data(), ids.size(), (int32_t) sel->src[0]->ne[0]);
+            ids_sink(ids_sink_ud, il, ids.data(), ids.size(), l.n_used);
         }
         const int32_t n_exp = (int32_t) l.slot_map->ne[1];
         const int32_t * slots = g.lru.slot_map[il];
@@ -3382,6 +3403,7 @@ struct llama_moe_cache::impl {
             return nullptr;
         }
         const layer & l = layers[il];
+        l.n_used = (int32_t) n_expert_used; // Lamplight 0185
         if (reading) {
             // only the resident layers, and never with a CPU part (the read layout has no zero slots for it)
             return n_tokens > 0 && !cpu_part && resident[il] ? l.slot_map : nullptr;
@@ -3518,6 +3540,8 @@ struct llama_moe_cache::impl {
 
         // the selected experts must be computed in an earlier split
         // the scheduler starts a new split at the lookup because it reads a host weight, unless the lookup is the first node of its split
+        // Lamplight 0185 (upstream #33133): if they are selected on another backend (the loop passes of a looped brain with a
+        // layer split), sel is the copy made by the scheduler before this callback
         const ggml_tensor * sel = lookup->src[1];
         for (int i = 0; i < n_nodes; ++i) {
             const ggml_tensor * node = ggml_graph_node(graph, i);
@@ -3526,9 +3550,11 @@ struct llama_moe_cache::impl {
             }
         }
         GGML_ASSERT(ggml_is_contiguous(sel));
-        GGML_ASSERT(sel->op == GGML_OP_RESHAPE); // of the [n_expert_used, n_tokens] ids, see build_moe_cache_slots
 
-        const int32_t n_used = (int32_t) sel->src[0]->ne[0];
+        // a copy of the 1D ids has no source to read the shape from: [n_expert_used, n_tokens], see build_moe_cache_slots
+        const int32_t n_used = l.n_used;
+        GGML_ASSERT(n_used > 0 && ggml_nelements(sel) % n_used == 0);
+        const int64_t n_sel_tok = ggml_nelements(sel)/n_used;
 
         if (reading) {
             // the read layout's slot map is fixed: nothing to plan or upload, only the map itself
@@ -3543,7 +3569,7 @@ struct llama_moe_cache::impl {
         }
 
         // Lamplight 0069: a long read's lookup, and the first other lookup after one gives the zone back
-        if (ip_on && !bw_on && !has_cpu && sel->src[0]->ne[1] > max_batch) {
+        if (ip_on && !bw_on && !has_cpu && n_sel_tok > max_batch) {
             return ip_copy(backend, il, l, g, sel, dst);
         }
         if (ip_active) {
@@ -3555,7 +3581,7 @@ struct llama_moe_cache::impl {
         ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
         // Lamplight 0041: the next layer's guess was made in the same split as this layer's picks
         // Lamplight 0106: and so were the deeper guesses, and what the learner reads
-        const int64_t n_tok   = sel->src[0]->ne[1];
+        const int64_t n_tok   = n_sel_tok;
         int32_t il_next[3] = { -1, -1, -1 };
         for (int32_t di = 0; di < la_nd; ++di) {
             il_next[di] = n_tok <= max_batch && !has_cpu ? la_next(il, backend, di) : -1;
@@ -3601,7 +3627,7 @@ struct llama_moe_cache::impl {
 
         // part of the misses is computed on the CPU once the cache is full, the carry keeps the share right on average
         // Lamplight 0032: a prompt batch of more than max_batch tokens sends every miss to the CPU, full cache or not
-        const bool     read_cpu = has_cpu && sel->src[0]->ne[1] > max_batch;
+        const bool     read_cpu = has_cpu && n_sel_tok > max_batch;
         const uint32_t share_q  = read_cpu ? 65536u : has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
         auto n_cpu = [&](size_t n_miss) {
             const uint64_t acc = (uint64_t) n_miss*share_q + l.cpu_acc;
@@ -3612,13 +3638,13 @@ struct llama_moe_cache::impl {
         // Lamplight 0031: one miss a layer may enter the cache every learn_every tokens, only when misses go to the CPU
         size_t n_learn = 0;
         if (learn_every > 0 && share_q > 0 && !read_cpu) {
-            l.learn_tokens += sel->src[0]->ne[1];
+            l.learn_tokens += n_sel_tok;
             if (l.learn_tokens >= learn_every) {
                 n_learn = 1;
             }
         }
         const size_t learned_before = n_learned;
-        if (!g.lru.plan(il, ids.data(), ids.size(), sel->src[0]->ne[1], n_used, n_zero, n_cpu, fills, cpu, n_hit, n_learn, learn_margin, &n_learned)) {
+        if (!g.lru.plan(il, ids.data(), ids.size(), n_sel_tok, n_used, n_zero, n_cpu, fills, cpu, n_hit, n_learn, learn_margin, &n_learned)) {
             GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
         }
         if (n_learned > learned_before) {
@@ -6643,11 +6669,14 @@ void llama_ram_register_open(const llama_model & model, const std::vector<ggml_b
     const double secs = (ggml_time_us() - t0)/1e6;
     if (br.runs.empty()) {
         if (refused) {
-            LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_REGISTER_RAM NOT USED: the driver refused to register the brain's memory map"
+            // the note is chosen outside the macro: a #ifdef inside macro arguments is undefined behaviour and
+            // MSVC's traditional preprocessor rejects it
 #ifdef _WIN32
-                " (Windows refuses read-only file maps; --load-mode none puts the experts in pinned memory instead, if RAM holds them)"
+            const char * win_note = " (Windows refuses read-only file maps; --load-mode none puts the experts in pinned memory instead, if RAM holds them)";
+#else
+            const char * win_note = "";
 #endif
-                "\n", who);
+            LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_REGISTER_RAM NOT USED: the driver refused to register the brain's memory map%s\n", who, win_note);
         } else {
             LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_REGISTER_RAM NOT USED: no room in its RAM budget (%.0f MiB)\n", who, budget/1048576.0);
         }

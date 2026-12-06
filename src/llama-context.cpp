@@ -1,4 +1,5 @@
 #include "llama-context.h"
+#include "llama-load-stream.h" // Lamplight 0200
 
 #include <deque>
 #include <map>
@@ -224,6 +225,15 @@ llama_context::llama_context(
             cparams.rs_replay = false;
         }
     }
+    cparams.tree_gdn = llama_tree_gdn_on(model.arch, cparams.rs_replay); // Lamplight 0260
+
+    // Lamplight 0266 drafter-rings: a drafter (an MTP context, a DFlash/DSpine/DSpark or EAGLE draft) reads only the
+    // last LLAMA_DRAFT_WINDOW positions, its memory a ring of that many (as FLYX's mtp_window and mtp_ring)
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP || model.arch == LLM_ARCH_DFLASH || model.arch == LLM_ARCH_EAGLE3) {
+        if (const char * w = getenv("LLAMA_DRAFT_WINDOW"); w != nullptr && atoi(w) > 0) {
+            cparams.draft_window = (uint32_t) atoi(w);
+        }
+    }
 
     cparams.n_threads               = params.n_threads;
     cparams.n_threads_batch         = params.n_threads_batch;
@@ -415,6 +425,7 @@ llama_context::llama_context(
 
     cparams.op_offload     = params.op_offload;
     cparams.kv_unified     = params.kv_unified;
+    cparams.kv_quantized   = ggml_is_quantized(params.type_k) || ggml_is_quantized(params.type_v);
 
     // Lamplight 0025: LLAMA_KQ_MASK_BUILD=1 makes the attention mask in the graph from positions (off by default;
     // never for ALiBi brains, whose mask holds distances, not just 0 or -inf)
@@ -868,6 +879,26 @@ llama_context::llama_context(
                     cparams.kq_mask_backend ? ggml_backend_dev_name(dev) : "the scheduler's choice");
         }
 
+        // Lamplight 0225: an MTP context with LLAMA_DRAFT_HEAD=sign drafts from the 1-bit copy of the head
+        // Lamplight 0230: on by default when the head sits on a card (test PC: +7% tok/s, draft time -30%, same guesses kept);
+        // LLAMA_DRAFT_HEAD=full keeps the full head
+        if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+            const char * dh = getenv("LLAMA_DRAFT_HEAD");
+            if (dh == nullptr || *dh == '\0') {
+                const ggml_tensor * w = model.output;
+                if (w && w->buffer && !ggml_backend_buffer_is_host(w->buffer) && model.make_output_sign()) {
+                    LLAMA_LOG_INFO("%s: MTP drafts use the 1-bit draft head (default on a card; LLAMA_DRAFT_HEAD=full turns it off)\n", __func__);
+                }
+            } else if (strcmp(dh, "full") == 0) {
+                // the full head
+            } else {
+                if (strcmp(dh, "sign") != 0) {
+                    LLAMA_LOG_WARN("%s: !!! LLAMA_DRAFT_HEAD=%s NOT USED: it must be sign or full\n", __func__, dh);
+                } else if (!model.make_output_sign()) {
+                    LLAMA_LOG_WARN("%s: !!! LLAMA_DRAFT_HEAD=sign NOT USED: this head can't be copied (not loaded, banded, NVFP4-scaled, repacked or coded)\n", __func__);
+                }
+            }
+        }
         sched_reserve();
 
         if (!cparams.flash_attn) {
@@ -2500,6 +2531,93 @@ bool llama_context::set_embeddings_nextn_dev(bool value) {
     return h_nextn_dev_alloc() && cparams.embeddings_nextn_dev == value;
 }
 
+// Lamplight 0260: after a tree round the rejected rows leave the outputs (host and device copies alike), so drafters
+// and samplers that read rows by batch index see the accepted path as a plain chain
+bool llama_context::tree_compact(const int32_t * drop, int32_t n_drop) {
+    if (n_drop <= 0) {
+        return true;
+    }
+    synchronize();
+    output_reorder();
+
+    const int64_t n_rows = std::min<int64_t>(tree_n_rows, (int64_t) output_ids.size()); // batch rows of the last decode
+    std::vector<uint8_t> gone(n_rows, 0);
+    for (int32_t k = 0; k < n_drop; ++k) {
+        if (drop[k] < 0 || drop[k] >= n_rows) {
+            LLAMA_LOG_ERROR("%s: row %d is not in the last batch (%lld rows)\n", __func__, drop[k], (long long) n_rows);
+            return false;
+        }
+        gone[drop[k]] = 1;
+    }
+
+    const uint64_t n_vocab    = model.vocab.n_tokens();
+    const uint64_t n_embd_out = model.hparams.n_embd_out();
+    const uint64_t n_embd_li  = model.hparams.n_embd_layer_inp();
+
+    auto move_rows = [](float * data, size_t row, int64_t from, int64_t to) {
+        if (data && from != to) {
+            std::memmove(data + (size_t) to*row, data + (size_t) from*row, row*sizeof(float));
+        }
+    };
+
+    // rows kept, in order; dense buffers are indexed by batch row
+    std::vector<int32_t> new_ids(n_rows, -1);
+    int64_t r_new = 0;
+    int32_t o_new = 0;
+    std::vector<std::pair<int64_t, int64_t>> dense_moves;
+    for (int64_t r = 0; r < n_rows; ++r) {
+        if (gone[r]) {
+            continue;
+        }
+        dense_moves.push_back({r, r_new});
+        const int32_t o = output_ids[r];
+        if (o >= 0) {
+            if (o != o_new) {
+                if (logits.has_data())    { move_rows(logits.data, n_vocab, o, o_new); }
+                if (embd.has_data())      { move_rows(embd.data, n_embd_out, o, o_new); }
+                if (embd_nextn.has_data() && cparams.embeddings_nextn_masked) { move_rows(embd_nextn.data, n_embd_out, o, o_new); }
+                if (sampling.logits.has_data())     { move_rows(sampling.logits.data, n_vocab, o, o_new); sampling.logits_count[o_new] = sampling.logits_count[o]; }
+                if (sampling.probs.has_data())      { move_rows(sampling.probs.data, n_vocab, o, o_new); sampling.probs_count[o_new] = sampling.probs_count[o]; }
+                if (sampling.candidates.has_data()) {
+                    std::memmove(sampling.candidates.data + (size_t) o_new*n_vocab, sampling.candidates.data + (size_t) o*n_vocab, n_vocab*sizeof(llama_token));
+                    sampling.candidates_count[o_new] = sampling.candidates_count[o];
+                }
+                if (sampling.sampled.has_data())    { sampling.sampled.data[o_new] = sampling.sampled.data[o]; }
+            }
+            new_ids[r_new] = o_new++;
+        }
+        ++r_new;
+    }
+    for (const auto & m : dense_moves) {
+        if (embd_nextn.has_data() && !cparams.embeddings_nextn_masked) {
+            move_rows(embd_nextn.data, n_embd_out, m.first, m.second);
+        }
+        for (auto & layer : embd_layer_inp) {
+            if (layer.has_data()) {
+                move_rows(layer.data, n_embd_li, m.first, m.second);
+            }
+        }
+    }
+    // the device copies drafters read in place
+    for (ggml_tensor * t : { layer_inp_dev, h_nextn_dev }) {
+        if (t == nullptr) {
+            continue;
+        }
+        std::vector<uint8_t> row(t->nb[1]);
+        for (const auto & m : dense_moves) {
+            if (m.first != m.second && m.first < t->ne[1]) {
+                ggml_backend_tensor_get(t, row.data(), m.first*t->nb[1], t->nb[1]);
+                ggml_backend_tensor_set(t, row.data(), m.second*t->nb[1], t->nb[1]);
+            }
+        }
+    }
+    std::fill(output_ids.begin(), output_ids.end(), -1);
+    std::copy(new_ids.begin(), new_ids.begin() + r_new, output_ids.begin());
+    tree_n_rows = (uint32_t) r_new;
+    n_outputs   = o_new;
+    return true;
+}
+
 bool llama_context::get_h_nextn_rows(int64_t row0, int64_t n_rows, float * out) {
     if (h_nextn_dev == nullptr || row0 < 0 || n_rows < 0 || row0 + n_rows > h_nextn_dev->ne[1]) {
         return false;
@@ -2560,6 +2678,10 @@ void llama_context::set_nextn_layer_offset(int32_t offset) {
     cparams.nextn_layer_offset = offset;
 }
 
+void llama_context::set_mtp_chain(bool value) {
+    cparams.mtp_chain = value;
+}
+
 void llama_context::set_causal_attn(bool value) {
     LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
 
@@ -2570,6 +2692,14 @@ void llama_context::set_causal_attn(bool value) {
 
 bool llama_context::get_causal_attn() const {
     return cparams.causal_attn;
+}
+
+void llama_context::set_sampler_keep_logits(llama_seq_id seq_id, bool keep) {
+    if (keep) {
+        sampling.keep_logits.insert(seq_id);
+    } else {
+        sampling.keep_logits.erase(seq_id);
+    }
 }
 
 bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
@@ -3138,16 +3268,18 @@ static void copy_tensor_async_rows(
     }
 }
 
-static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_seq_id, llama_sampler *> & samplers) {
+static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_seq_id, llama_sampler *> & samplers,
+                             const std::set<llama_seq_id> & keep_logits) {
     for (uint32_t i = 0; i < ubatch.n_tokens; i++) {
         if (!ubatch.output[i]) {
             continue;
         }
 
         // Check if the output token has at least one sequence without a backend sampler.
+        // Lamplight 0271: or one whose raw logits are kept beside its backend sampler
         for (int32_t j = 0; j < ubatch.n_seq_id[i]; ++j) {
             llama_seq_id seq_id = ubatch.seq_id[i][j];
-            if (samplers.find(seq_id) == samplers.end()) {
+            if (samplers.find(seq_id) == samplers.end() || keep_logits.count(seq_id) > 0) {
                 return true;
             }
         }
@@ -3234,6 +3366,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
 
     const uint32_t n_tokens_all  = balloc->get_n_tokens();
+    tree_n_rows = n_tokens_all; // Lamplight 0260: rows of this batch, for tree_compact
+    if (balloc->has_tree()) {
+        const char * why = memory ? memory->tree_unsupported() : "no chat memory";
+        if (why) {
+            LLAMA_LOG_ERROR("%s: this context can't verify tree rounds: %s\n", __func__, why);
+            return -1;
+        }
+    }
     const uint32_t n_outputs_all = balloc->get_n_outputs();
 
     const bool sampled_ids = model.dspark_fuse && batch_inp.tokens.front().has_state;
@@ -3382,6 +3522,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 LLAMA_LOG_INFO("%s: equal parts: %u tokens in %u parts of up to %u (step %u)\n", __func__, n_all, (n_all + part - 1)/part, part, cparams.n_ubatch);
             }
         }
+    }
+
+    // Lamplight 0175: the live guard may read this decode at a smaller step (the card is slowed, or near its edge)
+    if (llama_live_guard * g = guard()) {
+        n_ub_use = g->step(n_ub_use, balloc->get_n_tokens());
     }
 
     while (true) {
@@ -3547,7 +3692,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
 
         // extract logits
-        if (logits.data && t_logits && n_outputs > 0 && needs_raw_logits(ubatch, sampling.samplers)) {
+        if (logits.data && t_logits && n_outputs > 0 && needs_raw_logits(ubatch, sampling.samplers, sampling.keep_logits)) {
             ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(sched.get(), t_logits);
             GGML_ASSERT(backend_res != nullptr);
             GGML_ASSERT(logits.data != nullptr);
@@ -4087,7 +4232,7 @@ uint32_t llama_context::graph_max_nodes() const {
         model.arch == LLM_ARCH_INKLING2 ||
         model.arch == LLM_ARCH_INKLING2_LOOP) {
         res = std::max<uint32_t>(1024u, 32u * model.n_tensors());
-    } else if (model.arch == LLM_ARCH_DFLASH && model.hparams.dflash_selector_rank > 0) {
+    } else if (model.arch == LLM_ARCH_DFLASH && (model.hparams.dflash_selector_rank > 0 || model.hparams.dspine_bridge_eps > 0.0f)) {
         // DFlash2's convolutions and selector are shape work rather than matmuls,
         // so they cost ~8.6 nodes per tensor against ~5.9 for a plain DFlash draft
         res = std::max<uint32_t>(1024u, 12u*model.n_tensors());
@@ -4104,6 +4249,13 @@ uint32_t llama_context::graph_max_nodes() const {
         if (expert_used_live[il] > own) {
             res += 2*(expert_used_live[il] - own);
         }
+    }
+
+    // a quantized KV cache may rotate Q and K (K cache) and V and the attention output (V cache) of each layer,
+    // 3 nodes per rotation plus the rotation matrices, which the per-tensor estimate above does not cover for
+    // models with few tensors per layer (e.g. fused QKV)
+    if (cparams.kv_quantized) {
+        res += 16u*model.hparams.n_layer_all;
     }
 
     // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
@@ -4130,6 +4282,13 @@ uint32_t llama_context::graph_max_nodes() const {
     // Lamplight 0025: making a mask in the graph adds up to 64 blocks of at most 10 tensors, for up to 3 masks
     if (cparams.kq_mask_build) {
         res += 3*64*10;
+    }
+
+    // Lamplight 0252 (LLAMA_KV_STRATA): StrataFlux builds each row's attention on its own, about 80 tensors a row
+    if (const char * st = getenv("LLAMA_KV_STRATA"); st != nullptr && *st != '\0') {
+        const char * sr = getenv("LLAMA_KV_STRATA_ROWS");
+        const uint32_t rows = sr != nullptr && atoi(sr) > 0 ? std::min(atoi(sr), 64) : 16;
+        res += model.hparams.n_layer()*rows*128u;
     }
 
     if (cparams.training) {
@@ -4249,6 +4408,16 @@ ggml_cgraph * llama_context::graph_reserve(
 
     this->n_input_tensors = llama_graph_n_input_tensors(gf);
     this->n_outputs = save_n_outputs;
+
+    // let devices preprocess the graph (e.g. remote devices prefetch supports_op results)
+    for (auto & backend : backends) {
+        ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
+        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+        auto * graph_preprocess_fn = reg ? (ggml_backend_dev_graph_preprocess_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_graph_preprocess") : nullptr;
+        if (graph_preprocess_fn) {
+            graph_preprocess_fn(dev, gf);
+        }
+    }
 
     // initialize scheduler with the specified graph
     if (split_only) {
@@ -6872,6 +7041,7 @@ llama_context * llama_init_from_model(
             LLAMA_LOG_INFO("%s: n_ctx_train adjusted to %u\n", __func__, model->hparams.n_ctx_train);
         }
 
+        llama_load_mem_report("context made");
         return ctx;
     } catch (const std::exception & err) {
         LLAMA_LOG_ERROR("%s: failed to initialize the context: %s\n", __func__, err.what());
@@ -6898,6 +7068,45 @@ uint32_t llama_n_batch(const llama_context * ctx) {
 
 uint32_t llama_n_ubatch(const llama_context * ctx) {
     return ctx->n_ubatch();
+}
+
+// Lamplight 0175: the live guard
+llama_live_guard * llama_context::guard() {
+    if (!llama_live_guard::enabled()) {
+        return nullptr;
+    }
+    if (!live_guard) {
+        std::vector<ggml_backend_dev_t> gpus;
+        for (ggml_backend_t b : backend_ptrs) {
+            ggml_backend_dev_t dev = ggml_backend_get_device(b);
+            if (dev != nullptr && (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU)) {
+                gpus.push_back(dev);
+            }
+        }
+        live_guard = std::make_unique<llama_live_guard>(std::move(gpus), cparams.n_ubatch);
+    }
+    return live_guard.get();
+}
+
+void llama_live_guard_get(const llama_context * ctx, llama_live_guard_state * out) {
+    memset(out, 0, sizeof(*out));
+    out->min_free_mib = -1;
+    out->spill_mib    = -1;
+    if (const llama_live_guard * g = ctx->guard_if_made()) {
+        g->state(out);
+    } else if (llama_live_guard::enabled()) {
+        out->on = true;
+    }
+}
+
+int64_t llama_live_guard_free_mib(llama_context * ctx) {
+    llama_live_guard * g = ctx->guard();
+    return g ? g->free_mib() : -1;
+}
+
+uint32_t llama_live_guard_margin_mib(const llama_context * ctx) {
+    const llama_live_guard * g = ctx->guard_if_made();
+    return g ? g->margin_mib() : (uint32_t) 512;
 }
 
 uint32_t llama_n_seq_max(const llama_context * ctx) {
@@ -6999,6 +7208,13 @@ float * llama_get_logits_ith(llama_context * ctx, int32_t i) {
     return res;
 }
 
+// Lamplight 0271: the raw logits of output i, never the backend sampler's filtered list
+float * llama_get_logits_raw_ith(llama_context * ctx, int32_t i) {
+    ctx->synchronize();
+
+    return ctx->get_logits_ith(i);
+}
+
 float * llama_get_embeddings(llama_context * ctx) {
     ctx->synchronize();
 
@@ -7019,6 +7235,11 @@ float * llama_get_embeddings_seq(llama_context * ctx, llama_seq_id seq_id) {
 
 void llama_set_embeddings_nextn(llama_context * ctx, bool value, bool masked) {
     ctx->set_embeddings_nextn(value, masked);
+}
+
+// Lamplight 0193 (after Avalon 525aff21): the reservation a setting asked for since the last one, made now
+void llama_reserve_pending(llama_context * ctx) {
+    ctx->sched_reserve();
 }
 
 bool llama_set_embeddings_nextn_dev(llama_context * ctx, bool value) {
@@ -7053,12 +7274,31 @@ void llama_set_nextn_layer_offset(llama_context * ctx, int32_t offset) {
     ctx->set_nextn_layer_offset(offset);
 }
 
+void llama_set_mtp_chain(llama_context * ctx, bool value) {
+    ctx->set_mtp_chain(value);
+}
+
 llama_memory_t llama_get_memory(const struct llama_context * ctx) {
     if (!ctx) {
         return nullptr;
     }
 
     return ctx->get_memory();
+}
+
+// Lamplight 0260: tree rounds
+bool llama_tree_commit(llama_context * ctx, llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) {
+    llama_memory_t mem = llama_get_memory(ctx);
+    return mem && mem->tree_commit(seq_id, keep, n_keep);
+}
+
+const char * llama_tree_unsupported(const llama_context * ctx) {
+    llama_memory_t mem = llama_get_memory(ctx);
+    return mem ? mem->tree_unsupported() : "no chat memory";
+}
+
+bool llama_tree_compact(llama_context * ctx, const int32_t * drop, int32_t n_drop) {
+    return ctx->tree_compact(drop, n_drop);
 }
 
 float * llama_get_embeddings_nextn(llama_context * ctx) {
@@ -7081,6 +7321,10 @@ float * llama_get_embeddings_layer_inp(llama_context * ctx, uint32_t lid) {
 
 bool llama_set_sampler(llama_context * ctx, llama_seq_id seq_id, llama_sampler * smpl) {
     return ctx->set_sampler(seq_id, smpl);
+}
+
+void llama_set_sampler_keep_logits(llama_context * ctx, llama_seq_id seq_id, bool keep) {
+    ctx->set_sampler_keep_logits(seq_id, keep);
 }
 
 llama_token llama_get_sampled_token_ith(llama_context * ctx, int32_t i) {

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -36,6 +37,7 @@ llama_memory_recurrent::llama_memory_recurrent(
 
     this->n_rs_seq  = n_rs_seq;
     this->rs_replay = rs_replay && n_rs_seq > 0;
+    this->tree_gdn  = llama_tree_gdn_on(model.arch, this->rs_replay);
     rs_idx.assign(n_seq_max, 0);
 
     cells.clear();
@@ -690,6 +692,7 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
             std::swap(dst_cell.src, src_cell.src);
             std::swap(dst_cell.rs_max, src_cell.rs_max);
             std::swap(dst_cell.rs_pend, src_cell.rs_pend);
+            std::swap(dst_cell.rs_path, src_cell.rs_path);
             std::swap(dst_cell.seq_id, src_cell.seq_id);
             // the cell moved out only gets its final state copied, its rollback snapshots stay behind
             if (!rs_replay) {
@@ -715,7 +718,7 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
         const int32_t cell_id = s + min;
         auto & cell = cells[cell_id];
 
-        if (ubatch.n_pos == 1 && cell.pos >= 0 && last_pos != cell.pos + (llama_pos) n_seq_tokens) {
+        if (ubatch.n_pos == 1 && cell.pos >= 0 && last_pos != cell.pos + (llama_pos) n_seq_tokens && !ubatch.tree_up) {
             // What should happen when the pos backtracks or skips a value?
             // Clearing the state mid-batch would require special-casing which isn't done.
             LLAMA_LOG_WARN("%s: non-consecutive token position %d after %d for sequence %d with %u new tokens\n",
@@ -727,6 +730,18 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
             // replay what the last ubatch left pending, then keep this ubatch pending if it can be rolled back
             cell.rs_rep  = cell.src >= 0 ? cell.rs_pend : 0;
             cell.rs_pend = cell.rs_max > 0 ? n_seq_tokens : 0;
+            // Lamplight 0260: a tree round's accepted path is replayed by its rows
+            cell.rs_rep_path = cell.rs_rep > 0 ? cell.rs_path : std::vector<int32_t>();
+            cell.rs_path.clear();
+            cell.tree_root = -1;
+            cell.tree_pos0 = ubatch.pos[i];
+            if (ubatch.tree_up) {
+                for (uint32_t t = 0; t < n_seq_tokens; ++t) {
+                    if (ubatch.tree_up[i + t] == -1) {
+                        cell.tree_root = (int32_t) t;
+                    }
+                }
+            }
         }
         cell.seq_id.clear();
         for (int32_t j = 0; j < ubatch.n_seq_id[i]; ++j) {
@@ -1461,6 +1476,35 @@ int32_t llama_memory_recurrent_context::get_rs_z() const {
     return is_full ? 0 : mem->rs_z;
 }
 
+// Lamplight 0186 (upstream #30139): LLAMA_RS_IN_PLACE=0 brings back the copied states of b12359, for A/B checks
+static bool llama_rs_in_place_off() {
+    static const bool off = [] {
+        const char * v = getenv("LLAMA_RS_IN_PLACE");
+        return v != nullptr && v[0] == '0';
+    }();
+    return off;
+}
+
+bool llama_memory_recurrent_context::get_rs_from_cache() const {
+    return !get_rs_snapshots() && !llama_rs_in_place_off();
+}
+
+bool llama_memory_recurrent_context::get_rs_in_place() const {
+    // rollback snapshots, zeroed states and extra states go through the gather
+    if (is_full || !get_rs_from_cache() || mem->rs_z >= 0 || mem->n != get_ubatch().n_seqs) {
+        return false;
+    }
+
+    for (uint32_t i = 0; i < mem->n; ++i) {
+        // s_copy() would also reset the rollback idx, which set_input reads later
+        if (mem->cells[mem->head + i].src0 != (int32_t) (mem->head + i)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 uint32_t llama_memory_recurrent_context::get_size() const {
     return mem->size;
 }
@@ -1493,8 +1537,75 @@ bool llama_memory_recurrent_context::get_rs_replay() const {
     return mem->rs_replay;
 }
 
+bool llama_memory_recurrent_context::get_rs_snapshots() const {
+    // rs_replay keeps one state plane, so its states can be in place like without rollback
+    return mem->n_rs_seq != 0 && !mem->rs_replay;
+}
+
 uint32_t llama_memory_recurrent_context::get_rs_rep(int i) const {
     return is_full ? 0 : mem->cells[i + mem->head].rs_rep;
+}
+
+const std::vector<int32_t> & llama_memory_recurrent_context::get_rs_rep_path(int i) const {
+    static const std::vector<int32_t> none;
+    return is_full ? none : mem->cells[i + mem->head].rs_rep_path;
+}
+
+// Lamplight 0260: tree rounds on delta-net layers. The round's rows stay pending (rs_replay keeps their gdn inputs and
+// conv columns), so committing a path only says which of them the next ubatch replays, in order.
+bool llama_tree_gdn_on(llm_arch arch, bool rs_replay) {
+    if (!rs_replay || (arch != LLM_ARCH_QWEN35 && arch != LLM_ARCH_QWEN35MOE)) {
+        return false;
+    }
+    const char * e = getenv("LLAMA_TREE_GDN");
+    return e != nullptr && atoi(e) > 0;
+}
+
+const char * llama_memory_recurrent::tree_unsupported() const {
+    if (!rs_replay) {
+        return "delta-net layers without LLAMA_RS_REPLAY=1";
+    }
+    if (!tree_gdn) {
+        return "delta-net layers: set LLAMA_TREE_GDN=1 (Qwen 3.5 / 3.6 / 3.8 only)";
+    }
+    return nullptr;
+}
+
+bool llama_memory_recurrent::tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) {
+    if (!tree_gdn || seq_id < 0 || (uint32_t) seq_id >= size) {
+        return false;
+    }
+    const int32_t tail_id = cells[seq_id].tail;
+    if (tail_id < 0) {
+        return false;
+    }
+    auto & cell = cells[tail_id];
+    if (cell.tree_root < 0 || n_keep < 1 || keep[0] != 0 || cell.seq_id.size() > 1) {
+        LLAMA_LOG_ERROR("%s: seq %d has no tree round to commit\n", __func__, seq_id);
+        return false;
+    }
+    std::vector<int32_t> path;
+    for (int32_t t = 0; t < cell.tree_root; ++t) {
+        path.push_back(t);
+    }
+    for (int32_t k = 0; k < n_keep; ++k) {
+        const int32_t row = cell.tree_root + keep[k];
+        if (row >= (int32_t) cell.rs_pend || (k > 0 && keep[k] <= keep[k - 1])) {
+            LLAMA_LOG_ERROR("%s: kept row %d is not pending\n", __func__, keep[k]);
+            return false;
+        }
+        path.push_back(row);
+    }
+    bool prefix = true;
+    for (size_t j = 0; j < path.size(); ++j) {
+        prefix = prefix && path[j] == (int32_t) j;
+    }
+    cell.rs_pend   = (uint32_t) path.size();
+    cell.rs_path   = prefix ? std::vector<int32_t>() : path;
+    cell.rs_max    = 0;
+    cell.pos       = cell.tree_pos0 - 1 + (llama_pos) path.size();
+    cell.tree_root = -1;
+    return true;
 }
 
 int32_t llama_memory_recurrent_context::s_copy(int i) const {

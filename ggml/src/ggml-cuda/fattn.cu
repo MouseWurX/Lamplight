@@ -727,10 +727,27 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel_any(const int device, c
         }
     }
 
-    // only the MMA kernel reads K/V through kv_rows
+    // without a bias only the MMA kernel, and with GGML_CUDA_FA_VEC_ROWS=1 the vec kernel, read K/V through kv_rows
     if (kv_rows) {
-        return GGML_CUDA_CC_IS_NVIDIA(cc) && turing_mma_available(cc) && mask && Q->ne[0] != 40 && Q->ne[0] != 72 ?
-            BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_NONE;
+        if (!(GGML_CUDA_CC_IS_NVIDIA(cc) && turing_mma_available(cc) && mask)) {
+            return BEST_FATTN_KERNEL_NONE;
+        }
+        // Lamplight 0187 (upstream #32520): the vec kernel reads quantized/bf16/f8 K/V in place, the MMA kernel converts
+        // the whole cache to f16 first; only for K/V pairs with a compiled vec kernel (its f16 fallback also converts it all).
+        // Off unless set: the vec kernel sums in another order (q8_1 Q for quantized K), so words can change.
+        static const bool vec_rows_on = [] {
+            const char * e = getenv("GGML_CUDA_FA_VEC_ROWS");
+            return e != nullptr && atoi(e) != 0;
+        }();
+        float logit_softcap = 0.0f;
+        memcpy(&logit_softcap, (const float *) KQV->op_params + 2, sizeof(float));
+        const bool vec_rows = vec_rows_on && n_kv % FATTN_KQ_STRIDE == 0 &&
+            (K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16) && K->type != GGML_TYPE_F32 && V->type != GGML_TYPE_F32 &&
+            Q->ne[1] == 1 && logit_softcap == 0.0f && ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) != nullptr;
+        if (vec_rows) {
+            return BEST_FATTN_KERNEL_VEC;
+        }
+        return Q->ne[0] != 40 && Q->ne[0] != 72 ? BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_NONE;
     }
 
     // For small batch sizes the vector kernel may be preferable over the kernels optimized for large batch sizes:

@@ -868,6 +868,22 @@ class Qwen3_5MoeTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
 class DFlashModel(Qwen3Model):
     model_arch = gguf.MODEL_ARCH.DFLASH
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._target_is_inkling2 = False
+        if self.target_model_dir is not None:
+            target_hparams = ModelBase.load_hparams(self.target_model_dir, False)
+            self._target_is_inkling2 = get_model_architecture(target_hparams, ModelType.TEXT).startswith("Inkling2")
+            if self._target_is_inkling2:
+                # the target GGUF keeps only the tokenizer rows of the padded vocab
+                target_hparams = {**target_hparams, **target_hparams.get("text_config", {})}
+                self.hparams["vocab_size"] = target_hparams["unpadded_vocab_size"]
+                self.hparams["eos_token_id"] = target_hparams["eos_token_id"]
+                # the loop core runs num_passes times, other looping targets need their own visit count
+                self._target_n_visits = target_hparams["num_hidden_layers"]
+                if (loop := target_hparams.get("loop_config")) is not None:
+                    self._target_n_visits += (loop["num_passes"] - 1) * (loop["core_end"] - loop["core_start"])
+
     def set_vocab(self):
         if self.target_model_dir is None:
             raise ValueError(
@@ -917,6 +933,11 @@ class DFlashModel(Qwen3Model):
             self.gguf_writer.add_conv_group_size(int(dflash_config["conv_group_size"]))
             self.gguf_writer.add_selector_rank(int(dflash_config["selector_rank"]))
             self.gguf_writer.add_selector_top_k(int(dflash_config["selector_top_k"]))
+            softcap_mode = dflash_config.get("selector_softcap_mode", "before_correction")
+            if softcap_mode not in ("before_correction", "after_correction"):
+                raise ValueError(f"DFlash2: unknown selector_softcap_mode {softcap_mode!r}")
+            if softcap_mode == "after_correction":
+                self.gguf_writer.add_selector_softcap_after_correction(True)
 
         output_multiplier = dflash_config.get(
             "output_multiplier", self.hparams.get("output_multiplier")
@@ -942,7 +963,10 @@ class DFlashModel(Qwen3Model):
 
         target_layer_ids = dflash_config.get("target_layer_ids", self.hparams.get("target_layer_ids", []))
         if target_layer_ids:
-            extract_layer_ids = [i + 1 for i in target_layer_ids]
+            # Inkling ids count loop visits, the last one is the final norm output
+            if self._target_is_inkling2 and target_layer_ids[-1] != self._target_n_visits:
+                raise ValueError(f"Inkling2 DFlash2: target_layer_ids {target_layer_ids} must end at the Inkling final norm ({self._target_n_visits})")
+            extract_layer_ids = target_layer_ids if self._target_is_inkling2 else [i + 1 for i in target_layer_ids]
             self.gguf_writer.add_target_layers(extract_layer_ids)
 
         # per-tap feature width, as for EAGLE3 (and vLLM: fc input = target_hidden_size x taps)
@@ -990,19 +1014,6 @@ class DFlashModel(Qwen3Model):
     def generate_extra_tensors(self) -> Iterable[tuple[str, Tensor]]:
         yield from super().generate_extra_tensors()
 
-        mask_path = self.dir_model / "mask_embedding.pt"
-        if not mask_path.is_file():
-            return
-
-        mask = torch.load(mask_path, map_location="cpu", weights_only=True)
-        mask_id = self.hparams.get("dflash_config", {}).get("mask_token_id")
-        if mask_id is None or mask["mask_token_id"] != mask_id:
-            raise ValueError("mask_embedding.pt mask_token_id does not match dflash_config")
-        if tuple(mask["embedding"].shape) != (self.hparams["hidden_size"],):
-            raise ValueError("mask_embedding.pt has an unexpected embedding shape")
-        if not 0 <= mask_id < self.hparams["vocab_size"]:
-            raise ValueError("mask_embedding.pt mask_token_id is outside the vocabulary")
-
         def target_tensor(name: str) -> Tensor:
             if self.target_model_dir is None:
                 raise ValueError("mask_embedding.pt requires --target-model-dir with the target embeddings and output head")
@@ -1019,6 +1030,23 @@ class DFlashModel(Qwen3Model):
                     if name in part:
                         return LazyTorchTensor.from_local_tensor(part[name])
             raise ValueError(f"Target tensor {name!r} was not found in safetensors")
+
+        if self._target_is_inkling2:
+            # the draft borrows the raw target embeddings, Inkling norms them before its first layer
+            yield "model.embed_norm.weight", target_tensor("model.llm.embed_norm.weight")
+
+        mask_path = self.dir_model / "mask_embedding.pt"
+        if not mask_path.is_file():
+            return
+
+        mask = torch.load(mask_path, map_location="cpu", weights_only=True)
+        mask_id = self.hparams.get("dflash_config", {}).get("mask_token_id")
+        if mask_id is None or mask["mask_token_id"] != mask_id:
+            raise ValueError("mask_embedding.pt mask_token_id does not match dflash_config")
+        if tuple(mask["embedding"].shape) != (self.hparams["hidden_size"],):
+            raise ValueError("mask_embedding.pt has an unexpected embedding shape")
+        if not 0 <= mask_id < self.hparams["vocab_size"]:
+            raise ValueError("mask_embedding.pt mask_token_id is outside the vocabulary")
 
         embedding_name = "model.embed_tokens.weight"
         if embedding_name in self.model_tensors:
@@ -1082,9 +1110,109 @@ class DFlashModel(Qwen3Model):
             "model.candidate_selector.predecessor_codebook",
             "model.candidate_selector.successor_codebook",
         ):
+            # padded vocabs (Inkling): the selector only indexes the draft vocab
+            data_torch = data_torch[:self.hparams["vocab_size"]]
             name += ".weight"
 
         yield from super().modify_tensors(data_torch, name, bid)
+
+
+@ModelBase.register("DSpineDraftModel")
+@ModelBase.example("tencent/Qwen3-8B-DSpine-b16")
+class DSpineModel(DFlashModel):
+    # Lamplight 0265: Tencent's DSpine drafters, read as FLYX reads them (github.com/enwove/flyx, Apache-2.0,
+    # python/convert/flyx_convert/dspine.py): DFlash's layout with causal blocks and the code bridge under
+    # selected_prefix_bridge. (the read projections stacked, the last layer's apart; the writes stacked; one codebook
+    # and the gate's three projections). Only the variant both released drafters are is read; anything else is refused.
+    model_arch = gguf.MODEL_ARCH.DFLASH
+
+    _BRIDGE = "model.selected_prefix_bridge."
+    _VERSIONS = ("draft_block_causal_version", "last_write_refine_version",
+                 "selected_prefix_bridge.independent_write_version", "selected_prefix_bridge.terminal_disabled_version")
+
+    def _dspine_config(self) -> tuple[int, dict]:
+        dc = self.hparams.get("dflash_config") or {}
+        layers = int(self.hparams["num_hidden_layers"])
+
+        def need(ok: bool, what: str):
+            if not ok:
+                raise ValueError(f"DSpine drafter: {what}")
+        need(dc.get("draft_block_causal") is True, "draft_block_causal must be true")
+        need(dc.get("selected_prefix_terminal") is False, "a terminal write")
+        need(dc.get("selected_prefix_decode_mode") == "serial", f"decode mode {dc.get('selected_prefix_decode_mode')!r}")
+        need(dc.get("selected_prefix_feature_writes") is True and dc.get("selected_prefix_feature_write_mode") == "independent",
+             "independent writes after the layers")
+        need(dc.get("selected_prefix_feature_layers") == list(range(1, layers + 1)), "a write after every layer")
+        need(not dc.get("selected_prefix_terminal_residual_rank") and not dc.get("selected_prefix_feature_next_token_rows", False)
+             and dc.get("selected_prefix_feature_reliability") is None, "a terminal residual, next-token rows or reliability weights")
+        for key in ("conv_kernel_size", "selector_rank", "selector_top_k", "attention_value_scale", "attention_sink_bias"):
+            need(not dc.get(key), f"{key} (DFlash2's parts)")
+        widths = []
+        if (refine := dc.get("selected_prefix_last_write_refine")) is not None:
+            need(isinstance(refine, dict) and refine.get("kind") == "exact_sender" and refine.get("version") == 1,
+                 f"last-write refinement {refine!r}")
+            widths.append(int(refine["head_topk"]))
+        if (second := self.hparams.get("code_bridge_second_pass")) is not None:
+            need(second.get("mode") == "serial_table" and second.get("first_exact") == layers - 1, f"second pass {second!r}")
+            widths.append(int(second["head_topk"]))
+        need(len(set(widths)) == 1 and 2 <= widths[0] <= 16, f"refinement widths {widths} (one, 2..16)")
+        bridge = dc.get("selected_prefix_code_bridge")
+        need(isinstance(bridge, dict) and set(bridge) <= {"code_size", "rank", "eps", "kappa"} and float(bridge.get("eps", 0)) > 0,
+             f"selected_prefix_code_bridge {bridge!r}")
+        return widths[0], bridge
+
+    def set_gguf_parameters(self):
+        super().set_gguf_parameters()
+        top_k, bridge = self._dspine_config()
+        self.gguf_writer.add_selector_top_k(top_k)
+        self.gguf_writer.add_dspine_bridge_eps(float(bridge["eps"]))
+        causal = self.hparams.get("is_causal", (self.hparams.get("dflash_config") or {}).get("causal"))
+        if causal is False:
+            raise ValueError("DSpine drafter: its blocks attend causally")
+        if causal is None:
+            self.gguf_writer.add_causal_attention(True)
+
+    def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
+        inner = name[len("model."):] if name.startswith("model.") else name
+        if inner in self._VERSIONS:
+            v = LazyTorchTensor.to_eager(data_torch).reshape(-1)
+            if v.numel() != 1 or int(v[0]) != 1:
+                raise ValueError(f"DSpine drafter: {inner} must be 1")
+            return
+        if not name.startswith(self._BRIDGE):
+            yield from super().modify_tensors(data_torch, name, bid)
+            return
+        layers = int(self.hparams["num_hidden_layers"])
+        part = name[len(self._BRIDGE):]
+        T = gguf.MODEL_TENSOR
+        if part == "out.weight":  # the terminal write's projection, unused (and zero) without one
+            if bool(LazyTorchTensor.to_eager(data_torch).ne(0).any()):
+                raise ValueError("DSpine drafter: a terminal projection that is not zero")
+            return
+        if part == "read_weight":
+            yield self.format_tensor_name(T.DSPINE_READ, layers - 1), data_torch
+        elif part == "early_read_weights":
+            if data_torch.shape[0] != layers - 1:
+                raise ValueError(f"DSpine drafter: early_read_weights {list(data_torch.shape)}")
+            for j in range(layers - 1):
+                yield self.format_tensor_name(T.DSPINE_READ, j), data_torch[j]
+        elif part == "feature_write_weights":
+            if data_torch.shape[0] != layers:
+                raise ValueError(f"DSpine drafter: feature_write_weights {list(data_torch.shape)}")
+            for j in range(layers):
+                yield self.format_tensor_name(T.DSPINE_WRITE, j), data_torch[j]
+        elif part == "codebook":
+            yield self.format_tensor_name(T.DSPINE_CODEBOOK), data_torch[:self.hparams["vocab_size"]]
+        elif part == "gate.weight":
+            yield self.format_tensor_name(T.DSPINE_GATE), data_torch
+        elif part == "gate.bias":
+            yield self.format_tensor_name(T.DSPINE_GATE, suffix=".bias"), data_torch
+        elif part == "predecessor_gate.weight":
+            yield self.format_tensor_name(T.DSPINE_PRED), data_torch
+        elif part == "prev.weight":
+            yield self.format_tensor_name(T.DSPINE_PREV), data_torch
+        else:
+            raise ValueError(f"DSpine drafter: unknown bridge tensor {name!r}")
 
 
 @ModelBase.register(

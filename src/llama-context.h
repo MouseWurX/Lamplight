@@ -8,12 +8,14 @@
 #include "llama-impl.h"
 #include "llama-memory.h"
 #include "llama-moe-cache.h"
+#include "llama-live-guard.h"
 
 #include "ggml-cpp.h"
 #include "ggml-opt.h"
 
 #include <array>
 #include <map>
+#include <set>
 #include <vector>
 
 struct llama_model;
@@ -73,6 +75,10 @@ struct llama_context {
     uint32_t n_ctx_seq() const;
     uint32_t n_batch()   const;
     uint32_t n_ubatch()  const;
+
+    // Lamplight 0175: the live guard, made at the first use (nullptr when LLAMA_LIVE_GUARD is not set)
+    llama_live_guard *       guard();
+    const llama_live_guard * guard_if_made() const { return live_guard.get(); }
     uint32_t n_seq_max() const;
 
     uint32_t n_threads()       const;
@@ -139,6 +145,10 @@ struct llama_context {
 
     // h_nextn device buffer, see llama_set_embeddings_nextn_dev()
     bool set_embeddings_nextn_dev(bool value);
+    // Lamplight 0260: drop rows of the last decoded batch (a tree round's rejected rows) from every per-row output,
+    // so the outputs read as if only the other rows had been decoded, in the same order
+    bool tree_compact(const int32_t * drop, int32_t n_drop);
+
     bool get_h_nextn_rows(int64_t row0, int64_t n_rows, float * out);
     bool set_h_nextn_rows(int64_t row0, int64_t n_rows, const float * data);
 
@@ -146,6 +156,7 @@ struct llama_context {
     bool set_ctx_state_src(llama_context * ctx_src);
     bool supports_state_row() const;
     void set_nextn_layer_offset(int32_t offset);
+    void set_mtp_chain(bool value);
     void set_causal_attn(bool value);
 
     void set_adapters_lora(llama_adapter_lora ** adapters, size_t n_adapters, float * scales);
@@ -300,6 +311,7 @@ public:
         uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only = false, size_t * sizes = nullptr);
 
     bool set_sampler(llama_seq_id seq_id, llama_sampler * sampler);
+    void set_sampler_keep_logits(llama_seq_id seq_id, bool keep); // Lamplight 0271
 
 private:
     llm_graph_result * get_gf_res_prev();
@@ -368,6 +380,8 @@ private:
 
     llama_memory_ptr memory;
     llama_moe_cache_ptr moe_cache;
+    // Lamplight 0175: the live guard (LLAMA_LIVE_GUARD=1), made at the first use
+    std::unique_ptr<llama_live_guard> live_guard;
     // Lamplight 0072: set when LLAMA_MOE_CACHE_FILL grew the cache; the first reserve checks the working memory fits
     size_t moe_cache_fill_asked = 0;
     size_t moe_cache_fill_spare = 0;
@@ -394,6 +408,7 @@ private:
         bool outputs_ready = false;
         // !samplers.empty() to check if any samplers are active
         std::map<llama_seq_id, llama_sampler *> samplers;
+        std::set<llama_seq_id> keep_logits; // Lamplight 0271: sequences whose raw logits are copied too
 
         buffer_view<float>       logits     = {nullptr, 0};
         buffer_view<llama_token> sampled    = {nullptr, 0};
@@ -421,6 +436,7 @@ private:
     uint32_t n_outputs = 0; // number of actually-used outputs in the current ubatch or last logical batch
 
     std::vector<int32_t> output_ids; // map batch token positions to ids of the logits and embd buffers
+    uint32_t tree_n_rows = 0;        // Lamplight 0260: rows of the last decoded batch
 
     struct swap_info {
         uint32_t i0;

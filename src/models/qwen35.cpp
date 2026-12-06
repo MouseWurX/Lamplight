@@ -571,102 +571,230 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
 
     auto * inp_attn = build_attn_inp_kv();
 
-    ggml_tensor * h_norm = build_norm(h_embd, layer.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
-    cb(h_norm, "mtp_hnorm", il);
+    ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
+    ggml_tensor * head_s = layer.nextn.shared_head_head ? layer.nextn.shared_head_head_s : model.output_s;
+    GGML_ASSERT(head_w && "QWEN35 MTP: missing LM head (nextn.shared_head_head or model.output)");
 
-    ggml_tensor * e_norm = build_norm(tok_embd, layer.nextn.enorm, nullptr, LLM_NORM_RMS, il);
-    cb(e_norm, "mtp_enorm", il);
+    // one pass of the MTP block over every row: (token embedding, state) -> normed state
+    auto mtp_pass_at = [&](ggml_tensor * e_in, ggml_tensor * h_in, ggml_tensor * pos_in, llm_graph_input_attn_kv * attn_in) -> ggml_tensor * {
+        const int64_t n_tokens = e_in->ne[1]; // Lamplight 0280: a lean pass runs one row
+        ggml_tensor * h_norm = build_norm(h_in, layer.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
+        cb(h_norm, "mtp_hnorm", il);
 
-    ggml_tensor * concat = ggml_concat(ctx0, e_norm, h_norm, /*dim=*/ 0);
-    cb(concat, "mtp_concat", il);
+        ggml_tensor * e_norm = build_norm(e_in, layer.nextn.enorm, nullptr, LLM_NORM_RMS, il);
+        cb(e_norm, "mtp_enorm", il);
 
-    ggml_tensor * cur = build_lora_mm(layer.nextn.eh_proj, concat, layer.nextn.eh_proj_s);
-    cb(cur, "mtp_eh_proj", il);
+        ggml_tensor * concat = ggml_concat(ctx0, e_norm, h_norm, /*dim=*/ 0);
+        cb(concat, "mtp_concat", il);
 
-    ggml_tensor * inpSA = cur;
+        ggml_tensor * cur = build_lora_mm(layer.nextn.eh_proj, concat, layer.nextn.eh_proj_s);
+        cb(cur, "mtp_eh_proj", il);
 
-    cur = build_norm(cur, layer.attn_norm, nullptr, LLM_NORM_RMS, il);
-    cb(cur, "mtp_attn_norm", il);
+        ggml_tensor * inpSA = cur;
 
-    auto [Qcur_full, Kcur, Vcur] = build_qkv(layer, cur,
-            n_embd_head * 2, n_head,
-            n_embd_head,     n_head_kv,
-            n_embd_head,     n_head_kv,
-            il, false);
-    cb(Qcur_full, "mtp_Qcur_full", il);
+        cur = build_norm(cur, layer.attn_norm, nullptr, LLM_NORM_RMS, il);
+        cb(cur, "mtp_attn_norm", il);
 
-    ggml_tensor * Qcur = ggml_view_3d(ctx0, Qcur_full,
-            n_embd_head, n_head, n_tokens,
-            ggml_element_size(Qcur_full) * n_embd_head * 2,
-            ggml_element_size(Qcur_full) * n_embd_head * 2 * n_head,
-            0);
-    Qcur = build_norm(Qcur, layer.attn_q_norm, nullptr, LLM_NORM_RMS, il);
-    cb(Qcur, "mtp_Qcur_normed", il);
+        auto [Qcur_full, Kcur, Vcur] = build_qkv(layer, cur,
+                n_embd_head * 2, n_head,
+                n_embd_head,     n_head_kv,
+                n_embd_head,     n_head_kv,
+                il, false);
+        cb(Qcur_full, "mtp_Qcur_full", il);
 
-    ggml_tensor * gate = ggml_view_3d(ctx0, Qcur_full,
-            n_embd_head, n_head, n_tokens,
-            ggml_element_size(Qcur_full) * n_embd_head * 2,
-            ggml_element_size(Qcur_full) * n_embd_head * 2 * n_head,
-            ggml_element_size(Qcur_full) * n_embd_head);
-    gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
-    cb(gate, "mtp_gate", il);
+        ggml_tensor * Qcur = ggml_view_3d(ctx0, Qcur_full,
+                n_embd_head, n_head, n_tokens,
+                ggml_element_size(Qcur_full) * n_embd_head * 2,
+                ggml_element_size(Qcur_full) * n_embd_head * 2 * n_head,
+                0);
+        Qcur = build_norm(Qcur, layer.attn_q_norm, nullptr, LLM_NORM_RMS, il);
+        cb(Qcur, "mtp_Qcur_normed", il);
 
-    Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
-    Kcur = build_norm(Kcur, layer.attn_k_norm, nullptr, LLM_NORM_RMS, il);
-    cb(Kcur, "mtp_Kcur_normed", il);
+        ggml_tensor * gate = ggml_view_3d(ctx0, Qcur_full,
+                n_embd_head, n_head, n_tokens,
+                ggml_element_size(Qcur_full) * n_embd_head * 2,
+                ggml_element_size(Qcur_full) * n_embd_head * 2 * n_head,
+                ggml_element_size(Qcur_full) * n_embd_head);
+        gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
+        cb(gate, "mtp_gate", il);
 
-    Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
-    cb(Vcur, "mtp_Vcur", il);
+        Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
+        Kcur = build_norm(Kcur, layer.attn_k_norm, nullptr, LLM_NORM_RMS, il);
+        cb(Kcur, "mtp_Kcur_normed", il);
 
-    Qcur = build_rope(Qcur, inp_pos, il);
-    Kcur = build_rope(Kcur, inp_pos, il);
+        Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
+        cb(Vcur, "mtp_Vcur", il);
 
-    const float kq_scale = hparams.f_attention_scale == 0.0f
-            ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
+        Qcur = build_rope(Qcur, pos_in, il);
+        Kcur = build_rope(Kcur, pos_in, il);
 
-    cur = build_attn(inp_attn,
-            nullptr, nullptr, nullptr,
-            Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
-    cb(cur, "mtp_attn_pregate", il);
+        const float kq_scale = hparams.f_attention_scale == 0.0f
+                ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
 
-    cur = ggml_mul(ctx0, cur, ggml_sigmoid(ctx0, gate));
-    cur = build_lora_mm(layer.wo, cur, layer.wo_s);
-    cb(cur, "mtp_attn_out", il);
+        cur = build_attn(attn_in,
+                nullptr, nullptr, nullptr,
+                Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
+        cb(cur, "mtp_attn_pregate", il);
 
-    cur = ggml_add(ctx0, cur, inpSA);
-    cb(cur, "mtp_attn_residual", il);
+        cur = ggml_mul(ctx0, cur, ggml_sigmoid(ctx0, gate));
+        cur = build_lora_mm(layer.wo, cur, layer.wo_s);
+        cb(cur, "mtp_attn_out", il);
 
-    ggml_tensor * ffn_residual = cur;
-    cur = build_norm(cur, layer.attn_post_norm, nullptr, LLM_NORM_RMS, il);
-    cb(cur, "mtp_attn_post_norm", il);
+        cur = ggml_add(ctx0, cur, inpSA);
+        cb(cur, "mtp_attn_residual", il);
 
-    cur = build_ffn(cur,
-            layer.ffn_up,   nullptr, layer.ffn_up_s,
-            layer.ffn_gate, nullptr, layer.ffn_gate_s,
-            layer.ffn_down, nullptr, layer.ffn_down_s,
-            nullptr,
-            LLM_FFN_SILU, LLM_FFN_PAR, il);
-    cb(cur, "mtp_ffn_out", il);
+        ggml_tensor * ffn_residual = cur;
+        cur = build_norm(cur, layer.attn_post_norm, nullptr, LLM_NORM_RMS, il);
+        cb(cur, "mtp_attn_post_norm", il);
 
-    cur = ggml_add(ctx0, cur, ffn_residual);
-    cb(cur, "mtp_post_ffn", il);
+        cur = build_ffn(cur,
+                layer.ffn_up,   nullptr, layer.ffn_up_s,
+                layer.ffn_gate, nullptr, layer.ffn_gate_s,
+                layer.ffn_down, nullptr, layer.ffn_down_s,
+                nullptr,
+                LLM_FFN_SILU, LLM_FFN_PAR, il);
+        cb(cur, "mtp_ffn_out", il);
 
-    ggml_tensor * head_norm_w = layer.nextn.shared_head_norm
-            ? layer.nextn.shared_head_norm
-            : model.output_norm;
-    GGML_ASSERT(head_norm_w && "QWEN35 MTP: missing both nextn.shared_head_norm and output_norm");
-    cur = build_norm(cur, head_norm_w, nullptr, LLM_NORM_RMS, -1);
+        cur = ggml_add(ctx0, cur, ffn_residual);
+        cb(cur, "mtp_post_ffn", il);
+
+        ggml_tensor * head_norm_w = layer.nextn.shared_head_norm
+                ? layer.nextn.shared_head_norm
+                : model.output_norm;
+        GGML_ASSERT(head_norm_w && "QWEN35 MTP: missing both nextn.shared_head_norm and output_norm");
+        cur = build_norm(cur, head_norm_w, nullptr, LLM_NORM_RMS, -1);
+
+        return cur;
+    };
+    auto mtp_pass = [&](ggml_tensor * e_in, ggml_tensor * h_in) { return mtp_pass_at(e_in, h_in, inp_pos, inp_attn); };
+
+    // Lamplight 0277 (LLAMA_MTP_CHAIN=1): the n rows of one sequence are n chained draft steps run in one graph.
+    // Pass s makes rows 0..s exact; row s's top guess becomes row s + 1's token and its state row s + 1's state.
+    // Rows past s carry stale inputs, write their KV cells (rewritten by a later pass) and are seen by no exact row.
+    const bool chain = cparams.mtp_chain && ubatch.token && n_tokens >= 2 && ubatch.n_seqs_unq == 1;
+
+    // Lamplight 0280 (LLAMA_MTP_CHAIN=lean): pass s runs row s alone, as FLYX's mtp_draft (enwove/flyx, Apache-2.0,
+    // backends/cuda/regions/layers.cpp): its key and value go to its own cell, its attention reads the cache through
+    // its own mask row, and its top guess feeds row s + 1. n one-row passes instead of 0277's n passes of n rows.
+    // Needs one stream, keys and values by row (not transposed), and an attention input with no split or tiers.
+    static const bool lean_env = [] {
+        const char * e = getenv("LLAMA_MTP_CHAIN");
+        return e != nullptr && strcmp(e, "lean") == 0;
+    }();
+    const bool lean = chain && lean_env && inp_attn->self_attn_mask.rows == nullptr && inp_attn->self_attn_mask.raw != nullptr &&
+            inp_attn->self_attn_mask.raw->ne[1] >= n_tokens && inp_attn->self_attn_mask.raw->ne[3] == 1 &&
+            inp_attn->self_k_idxs != nullptr && inp_attn->self_v_idxs != nullptr &&
+            inp_attn->self_k_idxs->ne[0] == n_tokens && inp_attn->self_v_idxs->ne[0] == n_tokens &&
+            inp_attn->split_mode == 0 && inp_attn->tiers_mode == 0 && ggml_nelements(inp_pos) % n_tokens == 0 &&
+            layer.wqkv == nullptr; // build_qkv's fused path cuts by the batch's row count
+
+    if (chain && lean_env) {
+        static bool said = false;
+        if (!said) {
+            said = true;
+            if (lean) {
+                LLAMA_LOG_INFO("%s: MTP draft chain on the card, one row a pass (LLAMA_MTP_CHAIN=lean)\n", __func__);
+            } else {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_MTP_CHAIN=lean NOT USED: this attention input can't take it, 0277's chain runs\n", __func__);
+            }
+        }
+    }
+
+    ggml_tensor * cur = nullptr;
+    ggml_tensor * lean_logits = nullptr; // Lamplight 0282: every pass's head output, so the rows' head isn't run twice
+    if (lean) {
+        ggml_tensor * tok_embd_w = layer.nextn.embed_tokens ? layer.nextn.embed_tokens : model.tok_embd;
+        const int64_t npe = ggml_nelements(inp_pos) / n_tokens; // positions a row (4 with M-RoPE sections)
+        ggml_tensor * mask = inp_attn->self_attn_mask.raw;
+        ggml_tensor * e_cur = ggml_view_2d(ctx0, tok_embd, tok_embd->ne[0], 1, tok_embd->nb[1], 0);
+        ggml_tensor * h_cur = ggml_view_2d(ctx0, h_embd,   h_embd->ne[0],   1, h_embd->nb[1],   0);
+        for (int64_t s = 0; s < n_tokens; ++s) {
+            llm_graph_input_attn_kv row_attn = *inp_attn; // a view of row s's inputs; not added to the graph's inputs
+            row_attn.self_k_idxs = ggml_view_1d(ctx0, inp_attn->self_k_idxs, 1, s * inp_attn->self_k_idxs->nb[0]);
+            row_attn.self_v_idxs = ggml_view_1d(ctx0, inp_attn->self_v_idxs, 1, s * inp_attn->self_v_idxs->nb[0]);
+            row_attn.self_attn_mask.raw = ggml_view_4d(ctx0, mask, mask->ne[0], 1, 1, 1, mask->nb[1], mask->nb[2], mask->nb[3],
+                                                       s * mask->nb[1]);
+            ggml_tensor * pos_s = npe == 1 ? ggml_view_1d(ctx0, inp_pos, 1, s * inp_pos->nb[0])
+                                           : ggml_cont(ctx0, ggml_view_2d(ctx0, inp_pos, 1, npe, n_tokens * inp_pos->nb[0],
+                                                                          s * inp_pos->nb[0]));
+            if (npe != 1) {
+                pos_s = ggml_reshape_1d(ctx0, pos_s, npe);
+            }
+            ggml_tensor * out_s = mtp_pass_at(e_cur, h_cur, pos_s, &row_attn);
+            cur = cur ? ggml_concat(ctx0, cur, out_s, 1) : out_s;
+            ggml_tensor * lg = build_draft_head(head_w, out_s, head_s);
+            lean_logits = lean_logits ? ggml_concat(ctx0, lean_logits, lg, 1) : lg;
+            if (s == n_tokens - 1) {
+                break;
+            }
+            ggml_tensor * am = ggml_argmax(ctx0, lg);
+            cb(am, "mtp_chain_pick", il);
+            e_cur = ggml_get_rows(ctx0, tok_embd_w, am);
+            if (hdmd) {
+                if (const auto it = hdmd->inv.find(tok_embd_w); it != hdmd->inv.end()) {
+                    e_cur = llama_mul_mat_hadamard(ctx0, e_cur, it->second.rot);
+                    if (it->second.signs) {
+                        e_cur = ggml_mul(ctx0, e_cur, it->second.signs);
+                    }
+                }
+            }
+            h_cur = out_s;
+        }
+    } else if (!chain) {
+        cur = mtp_pass(tok_embd, h_embd);
+    } else {
+        ggml_tensor * tok_embd_w = layer.nextn.embed_tokens ? layer.nextn.embed_tokens : model.tok_embd;
+        auto embed = [&](ggml_tensor * ids) {
+            ggml_tensor * e = ggml_get_rows(ctx0, tok_embd_w, ids);
+            if (hdmd) {
+                if (const auto it = hdmd->inv.find(tok_embd_w); it != hdmd->inv.end()) {
+                    e = llama_mul_mat_hadamard(ctx0, e, it->second.rot);
+                    if (it->second.signs) {
+                        e = ggml_mul(ctx0, e, it->second.signs);
+                    }
+                }
+            }
+            return e;
+        };
+        auto cols = [&](ggml_tensor * t, int64_t c0, int64_t c1) {
+            return ggml_view_2d(ctx0, t, t->ne[0], c1 - c0, t->nb[1], c0 * t->nb[1]);
+        };
+        auto cat = [&](ggml_tensor * a, ggml_tensor * b) { return a ? ggml_concat(ctx0, a, b, 1) : b; };
+
+        ggml_tensor * e_cur = tok_embd;
+        ggml_tensor * h_cur = h_embd;
+        ggml_tensor * e_new = nullptr; // embeddings of the guesses so far: rows 1..s+1
+        for (int64_t s = 0; s < n_tokens; ++s) {
+            cur = mtp_pass(e_cur, h_cur);
+            if (s == n_tokens - 1) {
+                break;
+            }
+            ggml_tensor * lg = build_draft_head(head_w, cols(cur, s, s + 1), head_s);
+            ggml_tensor * am = ggml_argmax(ctx0, lg);
+            cb(am, "mtp_chain_pick", il);
+            e_new = cat(e_new, embed(am));
+
+            e_cur = cat(cols(tok_embd, 0, 1), e_new);
+            h_cur = cat(cols(h_embd, 0, 1), cols(cur, 0, s + 1));
+            if (s + 2 < n_tokens) {
+                e_cur = cat(e_cur, cols(tok_embd, s + 2, n_tokens));
+                h_cur = cat(h_cur, cols(h_embd,   s + 2, n_tokens));
+            }
+        }
+    }
 
     cb(cur, "h_nextn", -1);
     res->t_h_nextn = cur;
 
-    cur = ggml_get_rows(ctx0, cur, inp_out_ids);
-    cb(cur, "mtp_shared_head_norm", -1);
+    if (lean_logits != nullptr) {
+        ggml_build_forward_expand(gf, cur); // the states are read back; the logits no longer depend on them
+        cur = ggml_get_rows(ctx0, lean_logits, inp_out_ids); // the output rows of the passes' own head outputs
+    } else {
+        cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+        cb(cur, "mtp_shared_head_norm", -1);
 
-    ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
-    ggml_tensor * head_s = layer.nextn.shared_head_head ? layer.nextn.shared_head_head_s : model.output_s;
-    GGML_ASSERT(head_w && "QWEN35 MTP: missing LM head (nextn.shared_head_head or model.output)");
-    cur = build_lora_mm(head_w, cur, head_s);
+        cur = build_draft_head(head_w, cur, head_s); // Lamplight 0225
+    }
     cb(cur, "result_output", -1);
 
     res->t_logits = cur;
