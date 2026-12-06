@@ -21,7 +21,7 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 | Scheduler | `ggml/src/ggml-backend*.cpp` | Splits a graph between the card and the processor, moves tensors | 6 |
 | Processor backend | `ggml/src/ggml-cpu/` | Every operation on the processor (`ops.cpp`, `ggml-cpu.c`) | 9 |
 | CUDA backend | `ggml/src/ggml-cuda/` | Every operation on NVIDIA cards (171 files: flash attention `fattn*`, expert products, copies) | 16 |
-| Vulkan backend | `ggml/src/ggml-vulkan/` | AMD, Intel and NVIDIA through Vulkan; shaders in `vulkan-shaders/` | 2 |
+| Vulkan backend | `ggml/src/ggml-vulkan/` | AMD, Intel and NVIDIA through Vulkan; shaders in `vulkan-shaders/`. Guess-ahead rounds (0242-0244, 0288) hook the matrix-vector pipeline setup in `ggml_vk_load_shaders`, `ggml_vk_should_use_mmvq` and `ggml_vk_flash_attn` | 2 |
 | Card sharing | `ggml/src/ggml-rpc/` | `ggml-rpc-server` and its wire protocol, so one computer can use another's card | 10 |
 | Conversion | `convert_hf_to_gguf.py`, `conversion/`, `gguf-py/` | Hugging Face weights to GGUF | 8 |
 | Tests | `tests/` | `test-backend-ops`, `test-llama-archs` and others | 10 |

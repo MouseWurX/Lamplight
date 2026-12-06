@@ -82,11 +82,17 @@ if want round-rows; then
   phase round-rows-test
   "$B/test-round-rows" Vulkan0 > "$OUT/test-round-rows-off.txt" 2>&1; echo "exit $?" >> "$OUT/test-round-rows-off.txt"
   "$B/test-round-rows" Vulkan0 --exact -v > "$OUT/test-round-rows-exact.txt" 2>&1; echo "exit $?" >> "$OUT/test-round-rows-exact.txt"
+  for wr in 2 4 8; do
+    GGML_VK_WIDE_ROWS=$wr "$B/test-round-rows" Vulkan0 --exact > "$OUT/test-round-rows-exact-w$wr.txt" 2>&1; echo "exit $?" >> "$OUT/test-round-rows-exact-w$wr.txt"
+  done
 fi
 if want mm-perf; then
   phase mm-perf
-  "$B/test-backend-ops" perf -o MUL_MAT -b Vulkan0 > "$OUT/mm-perf-off.txt" 2>&1
-  GGML_VK_EXACT_ROUNDS=1 "$B/test-backend-ops" perf -o MUL_MAT -b Vulkan0 > "$OUT/mm-perf-exact.txt" 2>&1
+  F='n=(1|4|8|16),k='
+  "$B/test-backend-ops" perf -o MUL_MAT -b Vulkan0 -p "$F" > "$OUT/mm-perf-off.txt" 2>&1
+  for wr in 1 2 4 8; do
+    GGML_VK_EXACT_ROUNDS=1 GGML_VK_WIDE_ROWS=$wr "$B/test-backend-ops" perf -o MUL_MAT -b Vulkan0 -p "$F" > "$OUT/mm-perf-exact-w$wr.txt" 2>&1
+  done
 fi
 
 X="GGML_VK_EXACT_ROUNDS=1"
@@ -94,18 +100,20 @@ MTP() { echo "-md $D --spec-type draft-mtp --spec-draft-n-max $1 --spec-draft-p-
 BEST="-md $D --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling"
 run vk-plain ""
 run vk-plain-exact "$X"
-run vk-mtp3-exact "$X" $(MTP 3)
-run vk-mtp5-exact "$X" $(MTP 5)
 run vk-mtp7-exact "$X" $(MTP 7)
+for wr in 2 4 8; do run vk-mtp7-exact-w$wr "$X GGML_VK_WIDE_ROWS=$wr" $(MTP 7); done
+run vk-plain-exact-w4 "$X GGML_VK_WIDE_ROWS=4"
+run vk-mtp3-exact "$X" $(MTP 3)
+run vk-mtp5-exact-w4 "$X GGML_VK_WIDE_ROWS=4" $(MTP 5)
 run vk-mtp7 "" $(MTP 7)
-run vk-best-exact "$X LLAMA_RS_REPLAY=1" $BEST
-# extra runs a later kit revision adds (EXTRA_RUNS file: lines "name|env|args")
+run vk-best-exact-w4 "$X GGML_VK_WIDE_ROWS=4 LLAMA_RS_REPLAY=1" $BEST
+# extra runs a later kit revision adds (extra-runs.txt: lines "name|env|args", $D = the MTP file)
 if [ -s "$KIT/extra-runs.txt" ]; then
   while IFS='|' read -r n e a; do [ -z "$n" ] && continue; a=${a//\$D/$D}; run "$n" "$e" $a; done < "$KIT/extra-runs.txt"
 fi
 if want profile; then
   phase profile
-  CLIENT_ENV="KEYS=a RUNS=1" run vk-mtp7-exact-prof "$X GGML_VK_PERF_LOGGER=1" $(MTP 7)
+  CLIENT_ENV="KEYS=a RUNS=1" run vk-mtp7-exact-w4-prof "$X GGML_VK_WIDE_ROWS=4 GGML_VK_PERF_LOGGER=1" $(MTP 7)
   CLIENT_ENV="KEYS=a RUNS=1" run vk-plain-exact-prof "$X GGML_VK_PERF_LOGGER=1"
 fi
 kill $SMI 2>/dev/null; SMI=""
