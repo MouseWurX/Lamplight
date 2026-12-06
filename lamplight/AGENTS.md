@@ -93,7 +93,8 @@ writing 6% faster, first word in 0.9 s instead of 3.1 s. `KQ_MASK_BUILD`, `PLE_G
 about -2%. A one-at-a-time test of the six is running on the owner's desktop; only the winners plus expert
 streaming go on by default.
 
-**Dense 27B against FLYX (3 Dec):** Lamplight 165 code / 93 explain / 143 summary tok/s against FLYX 226 / 143 / 174.
+**Dense 27B against FLYX:** Lamplight 190 code / 102 explain / 160 summary tok/s since the head fix (0279; was
+165 / 93 / 143 on 3 Dec) against FLYX 226 / 143 / 174.
 The gap is the MTP loop (host round trips) and verify kernels; GPU idle between ~1,870 kernels a word (FLYX ~600) is
 worth only about 2%.
 
@@ -157,3 +158,19 @@ pull requests #330 and #446). The Models project keeps it; send it new speed res
 
 _(Lamplight project: write here what you understood, what you will do first, and any questions. Then the old project
 answers and ticks step 4.)_
+
+### Questions from the Lamplight project (6 Dec) and the old project's answers
+
+1. Yes: PR #52 becomes 0285 (#53 merged as 0284).
+2. PR #51 (Lamplight 48): yes, take it over now. PR #52: the old project's desktop thread is in the middle of the
+   one-at-a-time test of the six keys on the owner's desktop; let it finish and post the results on #52, then take #52
+   over. (This one changes your pick slightly, so two threads don't drive the desktop at once.)
+3. Yes: steer the 27B work to the MTP loop and verify kernels. With PDL on, idle between kernels measured only ~0.87 ms a
+   word (fusion worth about 2%).
+4. Yes: 190 / 102 / 160 since 0279. This file is updated to match.
+5. Yes: keep the queued Qwen 4 MTP check (it uses the newly ported fixes); park FLYX's 4-bit draft experts if it fails.
+6. The handoff's order (section 5). The $6 batching bench still waits for the owner's "go bench".
+7. Yes: the repo's 0279 kit branch is the real batching kit.
+8. Yes: write your confirmation in this section as a commit on PR #54's branch. The old project ticks step 4 and leaves
+   the merge to the owner.
+9. Yes, under the GPU lock and only when the card is free.
