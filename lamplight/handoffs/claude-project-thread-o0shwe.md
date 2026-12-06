@@ -6,15 +6,16 @@ plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
 
 ## State (update as work moves)
 - Lamplight 0288 cuda-exact-rounds (`GGML_CUDA_EXACT_ROUNDS=1`, off): written, CPU build OK, CUDA build and card test pending.
+- Lamplight 0289 mtp-fuse-state-row (on, a fix): found 0227's bug (draft context copied the first row's MTP state, not the last); CPU test mtp-fuse-drafts.py passes (fails before). Card gain of 0227 pending (pass 2 run L-XE-fuse).
 - Bench kit `lamplight/bench/cuda-stack/` (RunPod RTX 5090 stand-in for npc): pass 1 (lamplight-next, every exact key stacked,
   FLYX 0.2.3 on the same card, nsys of one round set) running on pod garhyt5r1i2o9y since 2:28 PM Edmonton, $1.39/h, cap $6.
   Results land in the laptop's S:\bob-test\rentals\cuda-stack-dec6\ (summary.txt, cs-out.tgz).
-- Pass 2 (to do): same kit with `LAMPLIGHT_REF=claude/project-thread-o0shwe`, `ONLY="L-plainS L-plainE L-XE L-XE-n15 L-XE-width L-XE-lean L-df15E L-dftreeE"`.
+- Pass 2 (to do): same kit with `LAMPLIGHT_REF=claude/project-thread-o0shwe`, `ONLY="L-plainS L-plainE L-XE L-XE-n15 L-XE-width L-XE-lean L-XE-fuse L-df15E L-dftreeE"`.
 
 ## Ranked shortfalls (targets)
 1. MTP draft step ~0.9 ms vs ~0.35-0.45 ms expected from bytes read; draft part 7.5 ms of a 28 ms round (npc nsys:
    C:\Unreal Projects\Bob\results\flyx-profile\lean-dec4\head-once.md). Target 226 / 143 / 174.
-2. 0227 fused catch-up: expected +4%, measured -38% and kept 48% -> 30%. A bug, not found yet (common/speculative.cpp, `fuse_*`).
+2. 0227 fused catch-up: expected +4%, measured -38% and kept 48% -> 30%. Bug found and fixed (0289, src/llama-context.cpp nextn extraction).
 3. Wider rounds (n-max 15, 0224 auto width, DFlash 15, trees) changed words: 0288 is the fix. Target +10% over #1, same words.
 4. Plain 64 vs FLYX 70: ~20 stream syncs and 8 graph launches per token vs FLYX's few (flyx-profile\sync-dec3.txt).
 5. 0078 doorbell expert-sum fusion: +4% but words differ; make it exact.

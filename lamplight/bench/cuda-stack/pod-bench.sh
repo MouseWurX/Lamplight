@@ -86,6 +86,7 @@ if [ "$L_OK" = 1 ]; then
   want L-XE-n15     && run L-XE-n15     "$E $R" ${BEST/n-max 7/n-max 15}
   want L-XE-width   && run L-XE-width   "$E $R LLAMA_SPEC_WIDTH=auto" ${BEST/n-max 7/n-max 15}
   want L-XE-lean    && run L-XE-lean    "$E $R LLAMA_MTP_CHAIN=lean" $BEST
+  want L-XE-fuse    && run L-XE-fuse    "$E $R LLAMA_MTP_FUSE=1" $BEST   # 0227 with 0289's fix
   if [ -s "$DF" ]; then
     want L-df15E    && run L-df15E      "$E $R" -md "$DF" --spec-type draft-dflash --spec-draft-n-max 15 --backend-sampling
     want L-dftreeE  && run L-dftreeE    "$E $R LLAMA_SPEC_TREE=15 LLAMA_TREE_GDN=1" -md "$DF" --spec-type draft-dflash --spec-draft-n-max 15
