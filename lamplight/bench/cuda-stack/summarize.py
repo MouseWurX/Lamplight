@@ -10,15 +10,15 @@ def timed(d, k): return [r for r in d["prompts"].get(k, []) if not r.get("warmup
 def med(rs, key):
     v = [r.get(key) for r in rs if r.get(key)]
     return st.median(v) if v else None
-for f in ("builds.txt", "lamplight-commit.txt"):
+for f in ("builds.txt", "lamplight-commit.txt", "round-rows-off.txt", "round-rows-exact.txt"):
     p = os.path.join(out, f)
     if os.path.exists(p): print(open(p).read().strip())
 p = os.path.join(out, "gpu.txt")
 if os.path.exists(p): print(next((l.strip() for l in open(p) if "RTX" in l or "NVIDIA" in l and "Driver" not in l), ""))
 names = sorted(os.path.basename(p)[:-5] for p in glob.glob(os.path.join(out, "*.json")) if not os.path.basename(p).startswith("ns-"))
 names.sort(key=lambda n: (n[0] != "L", "plain" not in n, n))
-plains = {n: load(n) for n in ("L-plain", "L-plainF", "L-plainS", "fx-plain")}
-print(f"\n{'run':12} {'code':>7} {'explain':>8} {'summary':>8} {'ttft c':>7}  {'kept/drafted a,b,c':26} same words as plain / plainF / plainS (a,b,c)")
+plains = {n: load(n) for n in ("L-plain", "L-plainF", "L-plainS", "L-plainE", "fx-plain")}
+print(f"\n{'run':12} {'code':>7} {'explain':>8} {'summary':>8} {'ttft c':>7}  {'kept/drafted a,b,c':26} same words as plain / plainF / plainS / plainE (a,b,c)")
 for n in names:
     d = load(n)
     if not d: continue
@@ -28,7 +28,7 @@ for n in names:
         m = med(rs, "eng_gen_tps") or med(rs, "client_gen_tps"); cells.append(f"{m:.1f}" if m else "-")
         acc.append(f"{rs[0]['draft_acc']}/{rs[0]['draft_n']}" if rs and rs[0].get("draft_n") else "-")
         w = rs[0]["content"] if rs else None
-        refs = ["fx-plain"] if n.startswith("fx") else ["L-plain", "L-plainF", "L-plainS"]
+        refs = ["fx-plain"] if n.startswith("fx") else ["L-plain", "L-plainF", "L-plainS", "L-plainE"]
         if w is None: same.append("-"); continue
         same.append("".join(("=" if plains[r] and timed(plains[r], k) and timed(plains[r], k)[0]["content"] == w else
                              ("x" if plains[r] else "?")) for r in refs))

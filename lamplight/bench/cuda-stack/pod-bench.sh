@@ -26,8 +26,9 @@ phase building
 [ -d "$W/src" ] || git clone -q --depth 1 --branch "$LAMPLIGHT_REF" https://github.com/MouseWurX/Lamplight "$W/src"
 ( cd "$W/src" && git log -1 --format='%h %s' > "$OUT/lamplight-commit.txt" )
 ( cmake -S "$W/src" -B "$W/b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="$ARCH" \
-    -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF > "$OUT/cmake.log" 2>&1 &&
-  cmake --build "$W/b" -j"$(nproc)" --target llama-server > "$OUT/build.log" 2>&1 ) & bb=$!
+    -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON > "$OUT/cmake.log" 2>&1 &&
+  cmake --build "$W/b" -j"$(nproc)" --target llama-server > "$OUT/build.log" 2>&1 &&
+  { cmake --build "$W/b" -j"$(nproc)" --target test-round-rows >> "$OUT/build.log" 2>&1 || echo "test-round-rows did not build"; } ) & bb=$!
 # FLYX 0.2.3 release (enwove/flyx, Apache-2.0), the bar to beat on this card
 ( mkdir -p "$W/flyx" && cd "$W/flyx" &&
   { curl -fsSL --retry 3 -o fx.tgz https://github.com/enwove/flyx/releases/download/v0.2.3/flyx-0.2.3-linux-x86_64-cuda13.tar.gz || curl -fsSL --retry 3 -o fx.tgz "$(curl -fsSL https://api.github.com/repos/enwove/flyx/releases/latest | grep -o "https://[^\"]*linux-x86_64-cuda13.tar.gz" | head -1)"; } &&
@@ -73,6 +74,23 @@ BEST="-md $D --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p
 ONLY="${ONLY:-}"   # space-separated run names to limit a rerun
 want() { [ -z "$ONLY" ] || [[ " $ONLY " == *" $1 "* ]]; }
 
+if [ "$L_OK" = 1 ] && [ -x "$W/b/bin/test-round-rows" ]; then
+  phase round-rows
+  "$W/b/bin/test-round-rows" CUDA0 > "$OUT/round-rows-off.txt" 2>&1; echo "exit $?" >> "$OUT/round-rows-off.txt"
+  "$W/b/bin/test-round-rows" CUDA0 --exact > "$OUT/round-rows-exact.txt" 2>&1; echo "exit $?" >> "$OUT/round-rows-exact.txt"
+fi
+E="$S GGML_CUDA_EXACT_ROUNDS=1"   # Lamplight 0288
+if [ "$L_OK" = 1 ]; then
+  want L-plainE     && run L-plainE     "$E"
+  want L-XE         && run L-XE         "$E $R" $BEST
+  want L-XE-n15     && run L-XE-n15     "$E $R" ${BEST/n-max 7/n-max 15}
+  want L-XE-width   && run L-XE-width   "$E $R LLAMA_SPEC_WIDTH=auto" ${BEST/n-max 7/n-max 15}
+  want L-XE-lean    && run L-XE-lean    "$E $R LLAMA_MTP_CHAIN=lean" $BEST
+  if [ -s "$DF" ]; then
+    want L-df15E    && run L-df15E      "$E $R" -md "$DF" --spec-type draft-dflash --spec-draft-n-max 15 --backend-sampling
+    want L-dftreeE  && run L-dftreeE    "$E $R LLAMA_SPEC_TREE=15 LLAMA_TREE_GDN=1" -md "$DF" --spec-type draft-dflash --spec-draft-n-max 15
+  fi
+fi
 if [ "$L_OK" = 1 ]; then
   want L-plain      && run L-plain      ""
   want L-plainF     && run L-plainF     "$F"
