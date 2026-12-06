@@ -2282,9 +2282,10 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_sampling());
     add_opt(common_arg(
         {"-bs", "--backend-sampling"},
-        "enable backend sampling (experimental) (default: disabled)",
-        [](common_params & params) {
-            params.sampling.backend_sampling = true;
+        {"--no-backend-sampling"},
+        "sample on the backend (Lamplight 0284: default: enabled, lossless)",
+        [](common_params & params, bool value) {
+            params.sampling.backend_sampling = value;
         }
     ).set_sampling().set_env("LLAMA_ARG_BACKEND_SAMPLING"));
     add_opt(common_arg(
