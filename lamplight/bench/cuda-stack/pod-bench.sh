@@ -26,7 +26,8 @@ phase building
 [ -d "$W/src" ] || git clone -q --depth 1 --branch "$LAMPLIGHT_REF" https://github.com/MouseWurX/Lamplight "$W/src"
 ( cd "$W/src" && git log -1 --format='%h %s' > "$OUT/lamplight-commit.txt" )
 ( cmake -S "$W/src" -B "$W/b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="$ARCH" \
-    -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON > "$OUT/cmake.log" 2>&1 &&
+    -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON \
+    -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF > "$OUT/cmake.log" 2>&1 &&
   cmake --build "$W/b" -j"$(nproc)" --target llama-server > "$OUT/build.log" 2>&1 &&
   { cmake --build "$W/b" -j"$(nproc)" --target test-round-rows >> "$OUT/build.log" 2>&1 || echo "test-round-rows did not build"; } ) & bb=$!
 # FLYX 0.2.3 release (enwove/flyx, Apache-2.0), the bar to beat on this card
