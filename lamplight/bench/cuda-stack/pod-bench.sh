@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Lamplight CUDA stack bench, runs ON an NVIDIA pod. The npc tests: Qwen3.8-27B UD-IQ3_XXS + MTP Q4_0 (+ DFlash2),
+# code / explain / summary, ctx 4096, greedy, 512 tokens, 1 warm-up + 2 timed runs. Every exact trick we have, stacked,
+# against plain; words compared with plain. FLYX 0.2.3 on the same card as the bar to beat. nsys of one round set.
+set -uo pipefail
+OUT="${OUT:-/workspace/cs-out}"; W=/workspace/cs; KIT="${KIT:-/workspace/kit}"; mkdir -p "$OUT" "$W"
+LAMPLIGHT_REF="${LAMPLIGHT_REF:-lamplight-next}"; ARCH="${ARCH:-120}"
+HF=https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main
+M="$W/model.gguf"; D="$W/mtp.gguf"; DF="$W/dflash2.gguf"
+exec > >(tee -a "$OUT/run.log") 2>&1
+echo "start $(date -u +%FT%TZ)"
+SP=""
+cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; pkill -f llama-server; pkill -f 'flyx serve'; pkill -f 'nvidia-smi --query'; echo "cleanup done $(date -u +%FT%TZ)"; }
+trap cleanup EXIT INT TERM
+phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
+
+phase setup
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq > "$OUT/apt.log" 2>&1
+apt-get install -y -qq git curl cmake ninja-build python3 > /dev/null 2>>"$OUT/apt.log"
+command -v nsys >/dev/null || apt-get install -y -qq nsight-systems-cli > /dev/null 2>>"$OUT/apt.log" || echo "no nsys"
+nvidia-smi > "$OUT/gpu.txt" 2>&1; nvcc --version >> "$OUT/gpu.txt" 2>&1
+nvidia-smi --query-gpu=timestamp,temperature.gpu,clocks.sm,power.draw,utilization.gpu,memory.used --format=csv -l 2 > "$OUT/smi.csv" &
+
+phase building
+[ -d "$W/src" ] || git clone -q --depth 1 --branch "$LAMPLIGHT_REF" https://github.com/MouseWurX/Lamplight "$W/src"
+( cd "$W/src" && git log -1 --format='%h %s' > "$OUT/lamplight-commit.txt" )
+( cmake -S "$W/src" -B "$W/b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="$ARCH" \
+    -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF > "$OUT/cmake.log" 2>&1 &&
+  cmake --build "$W/b" -j"$(nproc)" --target llama-server > "$OUT/build.log" 2>&1 ) & bb=$!
+# FLYX 0.2.3 release (enwove/flyx, Apache-2.0), the bar to beat on this card
+( mkdir -p "$W/flyx" && cd "$W/flyx" &&
+  { curl -fsSL --retry 3 -o fx.tgz https://github.com/enwove/flyx/releases/download/v0.2.3/flyx-0.2.3-linux-x86_64-cuda13.tar.gz || curl -fsSL --retry 3 -o fx.tgz "$(curl -fsSL https://api.github.com/repos/enwove/flyx/releases/latest | grep -o "https://[^\"]*linux-x86_64-cuda13.tar.gz" | head -1)"; } &&
+  tar xzf fx.tgz && find "$W/flyx" -name flyx -type f -perm -u+x | head -1 > "$W/flyx/path.txt" ) > "$OUT/flyx-get.log" 2>&1 &
+dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
+dl "$HF/Qwen3.8-27B-UD-IQ3_XXS.gguf" "$M" & d1=$!
+dl "$HF/MTP/mtp-Qwen3.8-27B-Q4_0.gguf" "$D" & d2=$!
+( dl "$HF/dflash2/Qwen3.8-27B-DFlash2-Q4_K_M.gguf" "$DF"; [ -s "$DF" ] || dl "$HF/DFlash2/Qwen3.8-27B-DFlash2-Q4_K_M.gguf" "$DF" ) & d3=$!
+wait $d1 $d2 $d3; ls -l "$W"/*.gguf
+L_OK=0; wait $bb && L_OK=1 || { echo "Lamplight build failed"; tail -30 "$OUT/build.log"; }
+wait; FX=$(cat "$W/flyx/path.txt" 2>/dev/null); echo "lamplight_ok=$L_OK flyx=${FX:-none}" | tee "$OUT/builds.txt"
+phase builds-done
+
+PORT=8094
+up() { local ok=0; for i in $(seq 1 240); do curl -fs localhost:$PORT/health >/dev/null && { ok=1; break; }
+  curl -fs localhost:$PORT/v1/models >/dev/null && [ $i -gt 4 ] && { ok=1; break; }; kill -0 $SP 2>/dev/null || break; sleep 1.5; done; echo $ok; }
+bench() { # name; server already started in $SP
+  local name=$1
+  if [ "$(up)" = 1 ]; then timeout 1200 python3 -I "$KIT/client.py" "$name" $PORT "$OUT/$name.json" "$KIT/readme-excerpt.txt" > "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
+  else echo "$name server did not start"; tail -8 "$OUT/$name.err.txt"; fi
+  kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 3
+}
+run() { # name env args...  (Lamplight)
+  local name=$1 envs=$2; shift 2
+  phase "run-$name"; printf 'env: %s\nargs: %s\n' "$envs" "$*" > "$OUT/$name.meta.txt"
+  env $envs "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 "$@" \
+    > "$OUT/$name.out.txt" 2> "$OUT/$name.err.txt" < /dev/null &
+  SP=$!; bench "$name"
+}
+fxrun() { # name args...
+  local name=$1; shift
+  [ -n "$FX" ] || { echo "no flyx, skip $name"; return; }
+  phase "run-$name"; printf 'args: %s\n' "$*" > "$OUT/$name.meta.txt"
+  "$FX" serve "$M" --host 127.0.0.1 --port $PORT --ctx 4096 --sessions 1 --kv 16 --kv-ram 0 --host-cache 0 --no-think \
+    --no-monitor --no-browser "$@" > "$OUT/$name.out.txt" 2> "$OUT/$name.err.txt" < /dev/null &
+  SP=$!; bench "$name"
+}
+
+F="GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1"
+S="$F GGML_CUDA_FLYX_NORM_Q8=1 GGML_CUDA_FLYX_GLU_Q8=1 GGML_ALLOC_PLAN=1 LLAMA_RESERVE_AT_LOAD=1"
+R="LLAMA_RS_REPLAY=1 LLAMA_CKPT_LEAN=1"
+BEST="-md $D --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling"
+ONLY="${ONLY:-}"   # space-separated run names to limit a rerun
+want() { [ -z "$ONLY" ] || [[ " $ONLY " == *" $1 "* ]]; }
+
+if [ "$L_OK" = 1 ]; then
+  want L-plain      && run L-plain      ""
+  want L-plainF     && run L-plainF     "$F"
+  want L-plainS     && run L-plainS     "$S"
+  want L-X          && run L-X          "$F LLAMA_RS_REPLAY=1" $BEST
+  want L-XS         && run L-XS         "$S $R" $BEST
+  want L-XS-lean    && run L-XS-lean    "$S $R LLAMA_MTP_CHAIN=lean" $BEST
+  want L-XS-fuse    && run L-XS-fuse    "$S $R LLAMA_MTP_FUSE=1" $BEST
+  want L-XS-n15     && run L-XS-n15     "$S $R" ${BEST/n-max 7/n-max 15}
+  want L-XS-width   && run L-XS-width   "$S $R LLAMA_SPEC_WIDTH=auto" ${BEST/n-max 7/n-max 15}
+  want L-mtp7S      && run L-mtp7S      "$S $R" -md "$D" --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+  if [ -s "$DF" ]; then
+    want L-df7S     && run L-df7S       "$S $R" -md "$DF" --spec-type draft-dflash --spec-draft-n-max 7 --backend-sampling
+    want L-df15S    && run L-df15S      "$S $R" -md "$DF" --spec-type draft-dflash --spec-draft-n-max 15 --backend-sampling
+    want L-dftreeS  && run L-dftreeS    "$S $R LLAMA_SPEC_TREE=15 LLAMA_TREE_GDN=1" -md "$DF" --spec-type draft-dflash --spec-draft-n-max 15
+  fi
+fi
+want fx-plain  && fxrun fx-plain --no-spec --no-lookup
+want fx-mtp    && fxrun fx-mtp --drafter mtp
+[ -s "$DF" ] && want fx-dflash2 && fxrun fx-dflash2 --drafter dflash2 --drafter-file "$DF"
+
+# nsys: one code reply each, Lamplight's stacked best vs FLYX MTP (kernel and API sums, the trace kept on the pod)
+if command -v nsys >/dev/null && [ -z "$ONLY" ]; then
+  phase nsys
+  ns() { local name=$1; shift
+    KEYS=a RUNS=1 MAXTOK=256 timeout 600 nsys profile -o "$OUT/ns-$name" --force-overwrite true -t cuda,nvtx --stats=false "$@" \
+      > "$OUT/ns-$name.log" 2>&1 & SP=$!; }
+  for n in L-XS fx-mtp; do
+    if [ "$n" = L-XS ]; then [ "$L_OK" = 1 ] || continue
+      ns "$n" env $S $R "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 $BEST
+    else [ -n "$FX" ] || continue
+      ns "$n" "$FX" serve "$M" --host 127.0.0.1 --port $PORT --ctx 4096 --sessions 1 --kv 16 --kv-ram 0 --host-cache 0 --no-think --no-monitor --no-browser --drafter mtp
+    fi
+    if [ "$(up)" = 1 ]; then KEYS=a RUNS=1 MAXTOK=256 timeout 300 python3 -I "$KIT/client.py" "ns-$n" $PORT "$OUT/ns-$n.json" "$KIT/readme-excerpt.txt" > /dev/null 2>&1; fi
+    pkill -INT -f llama-server; pkill -INT -f 'flyx serve'; wait $SP 2>/dev/null; SP=""
+    nsys stats -q -r cuda_gpu_kern_sum,cuda_api_sum -f csv -o "$OUT/ns-$n" "$OUT/ns-$n.nsys-rep" > /dev/null 2>&1
+    sleep 3
+  done
+fi
+echo "done $(date -u +%FT%TZ)"
