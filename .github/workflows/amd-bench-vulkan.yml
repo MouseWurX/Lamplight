@@ -4,7 +4,7 @@ name: AMD bench Vulkan build
 on:
   push:
     branches: [claude/project-thread-pw6pf8]
-    paths: ['.github/workflows/amd-bench-vulkan.yml', 'lamplight/bench/amd/**']
+    paths: ['.github/workflows/amd-bench-vulkan.yml', 'lamplight/bench/amd/*.ps1']
 permissions:
   contents: read
 jobs:
