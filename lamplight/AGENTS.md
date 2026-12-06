@@ -71,6 +71,9 @@ desktop, then ask the owner to merge and release.
   so 1M tokens is about 2.9 GB. Context-limit runs are queued on the owner's desktop.
 - Real builds must include RPC: the side build the old app runs Qwen 4 on was built without it, so every load first
   tried a networked spread and failed.
+- Qwen 4 conversion and quantizing (from the rental runs): 6b24f41 wrote no qwen4exp merges, so 8465b72d is required;
+  llama-quantize asserts on `per_layer_token_embd` with q4_K (blocks of 256, rows 128 wide), so use q4_0/q5_0/q8_0 or
+  leave it out; the MTP block (blk.40) has no imatrix entries, which is harmless.
 - WickTrim files (Models project) need patch 0139 (trellis); stock llama.cpp can't load them. The Models kits pin
   `lamplight-next` 8465b72d; the owner wants this in the main build (PR #51).
 - Bob's Lab rental chat uses release `lamplight-47b12359`. Its Linux build needs CUDA 13 runtime libraries (the kit
