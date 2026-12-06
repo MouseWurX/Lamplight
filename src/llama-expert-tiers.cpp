@@ -1,4 +1,5 @@
 #include "llama-expert-tiers.h"
+#include "llama.h"
 
 #include "llama-impl.h"
 #include "llama-mmap.h"
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <set>
 #include <string>
 #include <tuple>
@@ -88,50 +90,59 @@ static bool g_warm_pinned = false;
 
 bool llama_expert_tiers_warm_pinned() { return g_warm_pinned; }
 
-void llama_expert_tiers_pin_warm(const llama_model & model) {
-    const char * mib_s = getenv("LLAMA_EXPERT_WARM_MIB");
-    if (mib_s == nullptr || *mib_s == '\0') {
-        return;
-    }
-    const unsigned long long mib = strtoull(mib_s, nullptr, 10);
-    if (mib == 0) {
-        return;
-    }
+// Lamplight 0286: the warm tier keeps its ranking and its locks per brain, so it can let go of the coldest pinned
+// experts live (llama_model_warm_pin with a negative size, POST /context {"trim_ram": {"unpin": N}}) and pin the next
+// ranked ones when RAM frees up again ({"trim_ram": {"pin": N}}). GUPPI uses both to keep RAM free (LLAMA_GUPPI_RAM=1).
+namespace {
+struct warm_expert {
+    size_t bytes = 0;
+    std::vector<std::unique_ptr<llama_mlock>> locks;
+};
+struct warm_state {
+    bool ranked = false;                          // the ranking was read and checked
+    std::string why;                              // why there is no ranking
+    std::vector<std::tuple<double, int, int>> cand; // (count, layer, expert), busiest first
+    size_t next = 0;                              // the first ranked expert not looked at yet
+    std::vector<std::pair<size_t, warm_expert>> pinned; // (index in cand, locks), in rank order
+    size_t pinned_bytes = 0;
+    size_t n_on_card    = 0;
+    bool   refused      = false;                  // the system refused a lock: pin no more
+};
+std::mutex g_warm_mtx;
+std::map<const llama_model *, warm_state> g_warm;
+}
 
-    static std::mutex                                 mtx;
-    static std::set<const llama_model *>              done;
-    static std::vector<std::unique_ptr<llama_mlock>>  locks; // kept until the engine stops
-    std::lock_guard<std::mutex> lock(mtx);
-    if (!done.insert(&model).second) {
-        return;
+// reads and checks the ranking into st (once)
+static bool warm_rank(const llama_model & model, warm_state & st) {
+    if (st.ranked) {
+        return true;
     }
-
+    if (!st.why.empty()) {
+        return false;
+    }
     const char * path = getenv("LLAMA_EXPERT_WARM_RANKING");
     if (path == nullptr || *path == '\0') {
         path = getenv("LLAMA_MOE_CACHE_RANKING");
     }
     auto refuse = [&](const std::string & why) {
+        st.why = why;
         LLAMA_LOG_WARN("%s: !!! warm experts NOT PINNED: %s (%s). Nothing is pinned; the operating system manages the RAM as usual.\n",
             __func__, why.c_str(), path ? path : "no ranking file");
+        return false;
     };
     if (path == nullptr || *path == '\0') {
-        refuse("LLAMA_EXPERT_WARM_MIB is set but no ranking file is (LLAMA_EXPERT_WARM_RANKING or LLAMA_MOE_CACHE_RANKING)");
-        return;
+        return refuse("no ranking file is set (LLAMA_EXPERT_WARM_RANKING or LLAMA_MOE_CACHE_RANKING)");
     }
     if (!llama_mlock::SUPPORTED) {
-        refuse("this system can't pin memory");
-        return;
+        return refuse("this system can't pin memory");
     }
     const uint32_t n_expert = model.hparams.n_expert;
     if (n_expert == 0) {
-        refuse("this brain has no experts");
-        return;
+        return refuse("this brain has no experts");
     }
-
     FILE * f = fopen(path, "r");
     if (f == nullptr) {
-        refuse("the file can't be opened");
-        return;
+        return refuse("the file can't be opened");
     }
     char magic[32] = {0};
     int version = 0;
@@ -139,18 +150,16 @@ void llama_expert_tiers_pin_warm(const llama_model & model) {
     char stamp[256] = {0};
     if (fscanf(f, "%31s %d %llx %255s", magic, &version, &fp, stamp) != 4 || strcmp(magic, "bob-moe-ranking") != 0 || version != 2) {
         fclose(f);
-        refuse("not a bob-moe-ranking 2 file");
-        return;
+        return refuse("not a bob-moe-ranking 2 file");
     }
     const uint64_t fingerprint = tiers_fingerprint(model);
     if ((uint64_t) fp != fingerprint) {
         fclose(f);
         char why[128];
         snprintf(why, sizeof(why), "made on another brain (fingerprint %016llx, this brain %016llx)", fp, (unsigned long long) fingerprint);
-        refuse(why);
-        return;
+        return refuse(why);
     }
-    std::vector<std::tuple<double, int, int>> cand; // (count, layer, expert)
+    std::vector<std::tuple<double, int, int>> cand;
     int il = 0, e = 0;
     double count = 0.0;
     size_t n_bad = 0;
@@ -168,8 +177,7 @@ void llama_expert_tiers_pin_warm(const llama_model & model) {
         char why[160];
         snprintf(why, sizeof(why), "%s (%zu lines read, %zu naming a layer or expert this brain doesn't have)",
             !tail_ok ? "a line that can't be read" : cand.empty() ? "no experts in it" : "it doesn't fit this brain", cand.size() + n_bad, n_bad);
-        refuse(why);
-        return;
+        return refuse(why);
     }
     // the busiest first; ties by layer, then expert
     std::sort(cand.begin(), cand.end(), [](const auto & a, const auto & b) {
@@ -179,30 +187,19 @@ void llama_expert_tiers_pin_warm(const llama_model & model) {
     });
     cand.erase(std::unique(cand.begin(), cand.end(), [](const auto & a, const auto & b) {
         return std::get<1>(a) == std::get<1>(b) && std::get<2>(a) == std::get<2>(b); }), cand.end());
+    st.cand   = std::move(cand);
+    st.ranked = true;
+    return true;
+}
 
-    const size_t page   = tiers_page_size();
-    size_t budget = (size_t) mib * 1024 * 1024;
-    // Lamplight 0201 (idea from PolyStrata 6aab3e6a, bounded pinned pool): never pin into the last
-    // LLAMA_EXPERT_WARM_HEADROOM_MIB (default 3072) of the RAM that is free now, so pinning can't starve the rest of
-    // the system. On Windows "available" includes the file cache, which may hold this brain's own pages, so the cap
-    // can still be generous there.
-    {
-        const char * hs = getenv("LLAMA_EXPERT_WARM_HEADROOM_MIB");
-        const double headroom_mib = hs && *hs ? atof(hs) : 3072.0;
-        const llama_host_mem m = llama_host_mem_now();
-        if (m.avail_mib > 0) {
-            const double room_mib = std::max(0.0, m.avail_mib - headroom_mib);
-            if (room_mib < (double) mib) {
-                budget = (size_t) (room_mib * 1048576.0);
-                LLAMA_LOG_WARN("%s: warm experts capped at %.0f MiB of the %llu MiB asked: %.0f MiB of RAM free, %.0f MiB kept free (LLAMA_EXPERT_WARM_HEADROOM_MIB)\n",
-                    __func__, room_mib, mib, m.avail_mib, headroom_mib);
-            }
-        }
-    }
+// pins the next ranked experts until budget bytes more are pinned, or the system refuses; returns the bytes pinned
+static size_t warm_pin_more(const llama_model & model, warm_state & st, size_t budget, size_t * n_new) {
+    const size_t page = tiers_page_size();
+    size_t added = 0;
+    *n_new = 0;
     g_warm_pinned = true;
-    size_t pinned = 0, n_experts = 0, n_on_card = 0;
-    bool   failed = false;
-    for (const auto & c : cand) {
+    while (st.next < st.cand.size() && !st.refused) {
+        const auto & c = st.cand[st.next];
         const llama_layer & layer = model.layers[std::get<1>(c)];
         const int ex = std::get<2>(c);
         std::vector<std::pair<uintptr_t, size_t>> ranges;
@@ -217,30 +214,160 @@ void llama_expert_tiers_pin_warm(const llama_model & model) {
             need += t->nb[2];
         }
         if (ranges.empty()) {
-            n_on_card++;
+            st.n_on_card++;
+            st.next++;
             continue; // this layer's experts sit on the card
         }
-        if (pinned + need > budget) {
+        if (added + need > budget) {
             break;
         }
+        warm_expert we;
+        we.bytes = need;
         for (const auto & r : ranges) {
             auto ml = std::make_unique<llama_mlock>();
             ml->init((void *) r.first);
             ml->grow_to(r.second);
             const bool ok = !ml->failed();
-            locks.push_back(std::move(ml));
+            we.locks.push_back(std::move(ml));
             if (!ok) {
-                failed = true; // llama_mlock has logged why; the system's limit is reached, so stop here
+                st.refused = true; // llama_mlock has logged why; the system's limit is reached, so stop here
                 break;
             }
         }
-        if (failed) {
+        if (st.refused) {
+            for (auto & ml : we.locks) {
+                ml->unlock();
+            }
             break;
         }
-        pinned += need;
-        n_experts++;
+        st.pinned.emplace_back(st.next, std::move(we));
+        st.pinned_bytes += need;
+        added += need;
+        (*n_new)++;
+        st.next++;
     }
+    return added;
+}
+
+// the RAM free now less the headroom, in bytes; SIZE_MAX when the free RAM can't be read
+static size_t warm_room(double headroom_mib, double * avail_out) {
+    const llama_host_mem m = llama_host_mem_now();
+    *avail_out = m.avail_mib;
+    if (m.avail_mib <= 0) {
+        return SIZE_MAX;
+    }
+    return (size_t) (std::max(0.0, m.avail_mib - headroom_mib) * 1048576.0);
+}
+
+static double warm_headroom_mib() {
+    const char * hs = getenv("LLAMA_EXPERT_WARM_HEADROOM_MIB");
+    return hs && *hs ? atof(hs) : 3072.0;
+}
+
+void llama_expert_tiers_pin_warm(const llama_model & model) {
+    const char * mib_s = getenv("LLAMA_EXPERT_WARM_MIB");
+    if (mib_s == nullptr || *mib_s == '\0') {
+        return;
+    }
+    const unsigned long long mib = strtoull(mib_s, nullptr, 10);
+    if (mib == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_warm_mtx);
+    if (g_warm.count(&model)) {
+        return; // once per brain
+    }
+    warm_state & st = g_warm[&model];
+    if (!warm_rank(model, st)) {
+        return;
+    }
+    size_t budget = (size_t) mib * 1024 * 1024;
+    // Lamplight 0201 (idea from PolyStrata 6aab3e6a, bounded pinned pool): never pin into the last
+    // LLAMA_EXPERT_WARM_HEADROOM_MIB (default 3072) of the RAM that is free now, so pinning can't starve the rest of
+    // the system. On Windows "available" includes the file cache, which may hold this brain's own pages, so the cap
+    // can still be generous there.
+    {
+        const double headroom_mib = warm_headroom_mib();
+        double avail_mib = 0;
+        const size_t room = warm_room(headroom_mib, &avail_mib);
+        if (room < budget) {
+            budget = room;
+            LLAMA_LOG_WARN("%s: warm experts capped at %.0f MiB of the %llu MiB asked: %.0f MiB of RAM free, %.0f MiB kept free (LLAMA_EXPERT_WARM_HEADROOM_MIB)\n",
+                __func__, room/1048576.0, mib, avail_mib, headroom_mib);
+        }
+    }
+    size_t n_new = 0;
+    const size_t pinned = warm_pin_more(model, st, budget, &n_new);
     LLAMA_LOG_INFO("%s: warm experts: %zu experts pinned in RAM, %.1f MiB of the %llu MiB allowed (%zu ranked experts sit on the card, %zu ranked in all)%s\n",
-        __func__, n_experts, pinned/1024.0/1024.0, mib, n_on_card, cand.size(),
-        failed ? "; stopped early: the system refused to pin more (on Linux raise 'ulimit -l', on Windows the working set limit)" : "");
+        __func__, n_new, pinned/1024.0/1024.0, mib, st.n_on_card, st.cand.size(),
+        st.refused ? "; stopped early: the system refused to pin more (on Linux raise 'ulimit -l', on Windows the working set limit)" : "");
+}
+
+struct llama_warm_pin llama_model_warm_pin(const struct llama_model * model, int64_t mib) {
+    llama_warm_pin res = {};
+    if (model == nullptr) {
+        snprintf(res.why, sizeof(res.why), "no brain");
+        return res;
+    }
+    std::lock_guard<std::mutex> lock(g_warm_mtx);
+    warm_state & st = g_warm[model];
+    if (mib < 0) {
+        // unpin the coldest pinned experts first, until -mib MiB are given back
+        const size_t want = (size_t) (-mib) << 20;
+        size_t freed = 0;
+        while (!st.pinned.empty() && freed < want) {
+            auto & last = st.pinned.back();
+            for (auto & ml : last.second.locks) {
+                ml->unlock();
+            }
+            freed           += last.second.bytes;
+            st.pinned_bytes -= last.second.bytes;
+            st.next          = std::min(st.next, last.first); // pin more starts here again
+            st.pinned.pop_back();
+            res.n_experts--;
+        }
+        st.refused = false; // the system may take a lock again now
+        res.ok          = true;
+        res.changed_mib = -(int64_t) (freed >> 20);
+        if (st.pinned.empty() && freed < want) {
+            snprintf(res.why, sizeof(res.why), "%s", freed == 0 ? "nothing was pinned" : "everything pinned was given back");
+        }
+    } else if (mib > 0) {
+        if (!warm_rank(*model, st)) {
+            snprintf(res.why, sizeof(res.why), "%s", st.why.c_str());
+        } else {
+            double avail_mib = 0;
+            const size_t room = warm_room(warm_headroom_mib(), &avail_mib);
+            const size_t budget = std::min(room, (size_t) mib << 20);
+            size_t n_new = 0;
+            const size_t added = warm_pin_more(*model, st, budget, &n_new);
+            res.ok          = true;
+            res.changed_mib = (int64_t) (added >> 20);
+            res.n_experts   = (int32_t) n_new;
+            if (added == 0) {
+                snprintf(res.why, sizeof(res.why), "%s", st.next >= st.cand.size() ? "every ranked expert in RAM is pinned" :
+                    st.refused ? "the system refused to pin more" : "no RAM to spare above the headroom (LLAMA_EXPERT_WARM_HEADROOM_MIB)");
+            }
+        }
+    } else {
+        res.ok = true;
+    }
+    res.pinned_mib  = (int64_t) (st.pinned_bytes >> 20);
+    res.n_pinned    = (int32_t) st.pinned.size();
+    res.n_ranked    = (int32_t) st.cand.size();
+    return res;
+}
+
+void llama_expert_tiers_forget(const llama_model & model) {
+    std::lock_guard<std::mutex> lock(g_warm_mtx);
+    auto it = g_warm.find(&model);
+    if (it == g_warm.end()) {
+        return;
+    }
+    for (auto & pe : it->second.pinned) {
+        for (auto & ml : pe.second.locks) {
+            ml->unlock();
+        }
+    }
+    g_warm.erase(it);
 }

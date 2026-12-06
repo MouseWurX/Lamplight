@@ -4633,12 +4633,37 @@ private:
                         const json & tv = task.context_change.at("trim_ram");
                         bool experts_only = true;
                         bool want = true;
-                        if (tv.is_boolean()) {
+                        if (tv.is_object()) {
+                            // Lamplight 0286: {"unpin": N} gives the coldest N MiB of the warm tier back, {"pin": N}
+                            // pins the next ranked experts (up to N MiB more, above the headroom)
+                            const bool un = tv.contains("unpin");
+                            const json & nv = un ? tv.at("unpin") : (tv.contains("pin") ? tv.at("pin") : json());
+                            if (!nv.is_number() || nv.get<double>() < 0 || tv.size() != 1) {
+                                send_error(task, "trim_ram takes {\"unpin\": MiB} or {\"pin\": MiB}", ERROR_TYPE_INVALID_REQUEST);
+                                break;
+                            }
+                            const int64_t mib = (int64_t) nv.get<double>();
+                            const llama_warm_pin wp = llama_model_warm_pin(model_tgt, un ? -mib : mib);
+                            trim_info = json {
+                                {"ok",          wp.ok},
+                                {"what",        un ? "unpin" : "pin"},
+                                {"asked_mib",   mib},
+                                {"changed_mib", wp.changed_mib},
+                                {"pinned_mib",  wp.pinned_mib},
+                                {"experts",     wp.n_experts},
+                                {"pinned",      wp.n_pinned},
+                                {"ranked",      wp.n_ranked},
+                            };
+                            if (wp.why[0]) {
+                                trim_info["why"] = wp.why;
+                            }
+                            want = false;
+                        } else if (tv.is_boolean()) {
                             want = tv.get<bool>();
                         } else if (tv.is_string() && (tv.get<std::string>() == "experts" || tv.get<std::string>() == "all")) {
                             experts_only = tv.get<std::string>() == "experts";
                         } else {
-                            send_error(task, "trim_ram is \"experts\", \"all\" or true (experts)", ERROR_TYPE_INVALID_REQUEST);
+                            send_error(task, "trim_ram is \"experts\", \"all\", true (experts), {\"unpin\": MiB} or {\"pin\": MiB}", ERROR_TYPE_INVALID_REQUEST);
                             break;
                         }
                         if (want) {

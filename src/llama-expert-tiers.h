@@ -9,3 +9,6 @@ void llama_expert_tiers_pin_warm(const llama_model & model);
 
 // Lamplight 0201: true once the warm tier has pinned (or tried to pin) experts in this process
 bool llama_expert_tiers_warm_pinned();
+
+// Lamplight 0286: the brain is going: unpin its warm experts and forget them (called from ~llama_model)
+void llama_expert_tiers_forget(const llama_model & model);
