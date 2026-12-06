@@ -11,8 +11,10 @@ Image `nvidia/cuda:12.8.1-devel-ubuntu24.04`, one RTX 5090 (Blackwell like the 5
 env `NVIDIA_DRIVER_CAPABILITIES=all` (needed for the driver's Vulkan library), `CAP_USD` (default 5), `PRICE_PER_HR`
 (the pod's price), optional `RUNS_LIST` / `LAMPLIGHT_REF`. Start command:
 
-    bash -c 'curl -fsSL https://raw.githubusercontent.com/MouseWurX/Lamplight/claude/project-thread-cgpvjv/lamplight/bench/vk-nvidia/start.sh -o /vk-start.sh && bash /vk-start.sh'
+    bash -c 'apt-get update -qq && apt-get install -y -qq curl python3 >/dev/null; curl -fsSL https://raw.githubusercontent.com/MouseWurX/Lamplight/claude/project-thread-cgpvjv/lamplight/bench/vk-nvidia/start.sh -o /vk-start.sh && bash /vk-start.sh'
 
 `https://<pod id>-8000.proxy.runpod.net/STATUS` shows each phase; `summary.txt` and `vk-out.tgz` once STATUS says DONE.
-The pod removes itself at the cap and 30 minutes after DONE (only if `RUNPOD_API_KEY` or runpodctl works inside the pod);
+The pod removes itself at the cap and 30 minutes after DONE (only if runpodctl or the pod's `RUNPOD_API_KEY` works inside the pod, so the launching machine must delete it too);
 remove it yourself as soon as the files are saved.
+
+The CUDA images carry no curl or python3, hence the apt-get in the start command. Dec 6 first try: the build lacked libvulkan-dev (fixed in pod-bench.sh).

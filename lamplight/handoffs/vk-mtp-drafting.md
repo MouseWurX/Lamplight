@@ -31,7 +31,7 @@ MTP drafting through Vulkan as fast as on CUDA, with every answer word for word 
 ## Results and logs
 - npc Dec 3: `Bob\results\flyx-ab-dec3.md`, `Bob\tests\lamplight-src\logs\l3*` (C:\Unreal Projects); build
   `Bob\tests\lamplight-src\lane3\build` (6a0f020).
-- Pod results: `S:\Bob\results\vk-nvidia-dec6\` on the laptop (summary.txt, vk-out.tgz), once run.
+- Pod results: `S:\Bob\results\vk-nvidia-dec6\` on the laptop (summary.txt, vk-out.tgz). Rental driver: `S:\bob-test\rentals\jobs\vk-nvidia-dec6\vk-launch.ps1`. First try (Dec 6, $0.55) built nothing: no curl/python3 in the image, no libvulkan-dev; kit fixed.
 
 ## Code map
 - `lamplight/ENGINE-MAP.md`: 0242, 0243, 0244, 0288 sections.

@@ -20,7 +20,7 @@ phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
 phase setup
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq > "$OUT/apt.log" 2>&1
-apt-get install -y -qq git curl cmake ninja-build python3 xz-utils libxcb1 libx11-6 libxext6 libegl1 libgl1 > /dev/null 2>>"$OUT/apt.log"
+apt-get install -y -qq git curl cmake ninja-build python3 xz-utils libxcb1 libx11-6 libxext6 libegl1 libgl1 libvulkan1 libvulkan-dev vulkan-tools > /dev/null 2>>"$OUT/apt.log"
 # LunarG SDK (glslc with coopmat2 support, as npc's Vulkan SDK 1.4.363)
 if [ ! -d "$W/sdk" ]; then
   curl -fsSL --retry 4 -o "$W/sdk.tar.xz" https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz &&
@@ -28,12 +28,14 @@ if [ ! -d "$W/sdk" ]; then
 fi
 SDKDIR=$(ls -d "$W"/sdk/*/x86_64 2>/dev/null | head -1); echo "sdk=$SDKDIR"
 export VULKAN_SDK="$SDKDIR" PATH="$SDKDIR/bin:$PATH" LD_LIBRARY_PATH="$SDKDIR/lib:${LD_LIBRARY_PATH:-}"
-# the NVIDIA Vulkan ICD: the container toolkit mounts libGLX_nvidia with graphics capability; write the json if missing
+# the NVIDIA Vulkan ICD: the container toolkit mounts libGLX_nvidia with graphics capability; if no json came with it,
+# write one in /workspace (the icd.d folders can be read-only mounts) and point the loader at it
 if ! ls /usr/share/vulkan/icd.d/nvidia_icd.json /etc/vulkan/icd.d/nvidia_icd.json > /dev/null 2>&1; then
   LIB=$(ldconfig -p | grep -o '/[^ ]*libGLX_nvidia.so.0' | head -1)
   [ -z "$LIB" ] && LIB=$(ls /usr/lib/x86_64-linux-gnu/libGLX_nvidia.so.* 2>/dev/null | head -1)
-  if [ -n "$LIB" ]; then mkdir -p /etc/vulkan/icd.d
-    printf '{"file_format_version":"1.0.1","ICD":{"library_path":"%s","api_version":"1.4.0"}}\n' "$LIB" > /etc/vulkan/icd.d/nvidia_icd.json
+  if [ -n "$LIB" ]; then
+    printf '{"file_format_version":"1.0.1","ICD":{"library_path":"%s","api_version":"1.4.0"}}\n' "$LIB" > "$W/nvidia_icd.json"
+    export VK_ICD_FILENAMES="$W/nvidia_icd.json"
   else echo "no libGLX_nvidia in the container: start the pod with NVIDIA_DRIVER_CAPABILITIES=all"; fi
 fi
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv > "$OUT/gpu.txt" 2>&1
@@ -47,7 +49,8 @@ phase building
 [ -d "$W/src" ] || git clone -q --depth 1 --branch "$LAMPLIGHT_REF" https://github.com/MouseWurX/Lamplight "$W/src"
 ( cd "$W/src" && git rev-parse --short HEAD > "$OUT/lamplight-commit.txt" )
 build_vk() {
-  cmake -S "$W/src" -B "$W/b-vk" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
+  VKLIB=$(ls "$SDKDIR"/lib/libvulkan.so 2>/dev/null || ls /usr/lib/x86_64-linux-gnu/libvulkan.so 2>/dev/null || ls /usr/lib/x86_64-linux-gnu/libvulkan.so.1 2>/dev/null | head -1)
+  cmake -S "$W/src" -B "$W/b-vk" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON ${VKLIB:+-DVulkan_LIBRARY=$VKLIB} -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
     -DLLAMA_BUILD_TESTS=ON > "$OUT/cmake-vk.log" 2>&1 &&
   cmake --build "$W/b-vk" -j"$(nproc)" --target llama-server test-round-rows test-backend-ops > "$OUT/build-vk.log" 2>&1
 }
