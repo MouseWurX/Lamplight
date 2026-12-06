@@ -38,10 +38,10 @@ foreach ($c in $cfgs) {
   $name = $c.n; $log = Join-Path $Out $name
   foreach ($k in $keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
   foreach ($kv in ($c.e -split ';' | ? { $_ })) { $k, $v = $kv -split '=', 2; Set-Item "env:$k" $v }
-  $args = "-m `"$Model`" -ngl 99 -fa on --host 127.0.0.1 --port $Port --no-webui -c 4096 -np 1 -dev Vulkan0 $($c.a)"
-  "env: $($c.e)`nargs: $args" | Out-File "$log.meta.txt" -Encoding utf8
+  $al = "-m `"$Model`" -ngl 99 -fa on --host 127.0.0.1 --port $Port --no-webui -c 4096 -np 1 -dev Vulkan0 $($c.a)"
+  "env: $($c.e)`nargs: $al" | Out-File "$log.meta.txt" -Encoding utf8
   $t0 = Get-Date
-  $p = Start-Process -FilePath (Join-Path $Bin 'llama-server.exe') -ArgumentList $args -WorkingDirectory $Bin -WindowStyle Hidden -PassThru `
+  $p = Start-Process -FilePath (Join-Path $Bin 'llama-server.exe') -ArgumentList $al -WorkingDirectory $Bin -WindowStyle Hidden -PassThru `
        -RedirectStandardOutput "$log.out.txt" -RedirectStandardError "$log.err.txt"
   $ready = $false
   while (((Get-Date) - $t0).TotalSeconds -lt 400 -and -not $p.HasExited) {
@@ -70,7 +70,7 @@ foreach ($c in $cfgs) {
 foreach ($k in $keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
 
 # summary: median timed tok/s per prompt, kept/drafted, same words as plain (and as plain with exact rounds)
-function Med($runs) { $v = @($runs | ? { -not $_.warmup -and $_.gen } | % { [double]$_.gen } | Sort-Object); if ($v.Count) { $v[[int][math]::Floor(($v.Count - 1) / 2)] } }
+function Med($runs) { $v = @($runs | ? { -not $_.warmup -and $_.gen } | % { [double]$_.gen } | Sort-Object); $n = $v.Count; if ($n) { ($v[[int][math]::Floor(($n - 1) / 2)] + $v[[int][math]::Floor($n / 2)]) / 2 } }
 function Words($res, $k) { if ($res -and $res[$k]) { ($res[$k] | ? { -not $_.warmup } | Select-Object -First 1).content } }
 $lines = @("{0,-16} {1,7} {2,8} {3,8}   {4,-26} {5}" -f 'run','code','explain','summary','kept/drafted a,b,c','same words as plain / plain-exact (a,b,c)')
 foreach ($name in $results.Keys | Sort-Object) {
