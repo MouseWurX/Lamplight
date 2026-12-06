@@ -7,10 +7,12 @@ plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
 ## State (update as work moves)
 - Lamplight 0288 cuda-exact-rounds (`GGML_CUDA_EXACT_ROUNDS=1`, off): written, CPU build OK, CUDA build and card test pending.
 - Lamplight 0289 mtp-fuse-state-row (on, a fix): found 0227's bug (draft context copied the first row's MTP state, not the last); CPU test mtp-fuse-drafts.py passes (fails before). Card gain of 0227 pending (pass 2 run L-XE-fuse).
+- Lamplight 0290 draft-head-top1: the on-card chain picks from the 1-bit head's K exact scores (lean's 0.23 ms a round of argmax). CPU: same drafts in all 223 rounds.
+- Untried lever in pass 2: token tables on the card (`-ot/-otd token_embd`, `nextn.embed_tokens`) to drop the processor split in every verify and draft step (npc split listing: lean-dec4\splits-dec4\splits.md).
 - Bench kit `lamplight/bench/cuda-stack/` (RunPod RTX 5090 stand-in for npc): pass 1 (lamplight-next, every exact key stacked,
   FLYX 0.2.3 on the same card, nsys of one round set) running on pod garhyt5r1i2o9y since 2:28 PM Edmonton, $1.39/h, cap $6.
   Results land in the laptop's S:\bob-test\rentals\cuda-stack-dec6\ (summary.txt, cs-out.tgz).
-- Pass 2 (to do): same kit with `LAMPLIGHT_REF=claude/project-thread-o0shwe`, `ONLY="L-plainS L-plainE L-XE L-XE-n15 L-XE-width L-XE-lean L-XE-fuse L-df15E L-dftreeE"`.
+- Pass 2 (to do): same kit with `LAMPLIGHT_REF=claude/project-thread-o0shwe`, `ONLY="L-plainS L-plainE L-XE L-XE-n15 L-XE-width L-XE-lean L-XE-fuse L-XE-emb L-XE-all L-XE-leanemb L-df15E L-dftreeE fx-mtp"`.
 
 ## Ranked shortfalls (targets)
 1. MTP draft step ~0.9 ms vs ~0.35-0.45 ms expected from bytes read; draft part 7.5 ms of a 28 ms round (npc nsys:
