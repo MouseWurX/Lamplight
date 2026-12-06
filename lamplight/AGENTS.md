@@ -64,7 +64,17 @@ desktop, then ask the owner to merge and release.
   is why we write faster).
 - **MTP is settled: no gain on this card** with Qwen 4 (experts in RAM make every check cost CPU). Plain
   `--spec-type draft-mtp` alone still crashes at load on CUDA (in the target's graph reserve for 4 tokens); low priority.
-- Best known setup: `--fit on --fit-target 600 --moe-cache-mib 8000 --moe-cache-cpu-share 0`, q8 chat memory, no MTP.
+- Best known setup: `--fit on --fit-target 600 --moe-cache-mib 8000 --moe-cache-cpu-share 0`, q8 chat memory, no MTP,
+  about 90 to 100 tok/s at 64K. `-ot table=CPU` breaks `--fit` (use mmap and `--lazy-mode on`). Never `--load-mode none`
+  or mlock on qwen4exp brains. Only `ngram-mod,draft-mtp` runs; plain `draft-mtp` crashes at load.
+- Qwen 4 chat memory is small: about 2.9 MiB per 1K tokens at q8_0 (11 attention layers, 2 KV heads, 4x compressed),
+  so 1M tokens is about 2.9 GB. Context-limit runs are queued on the owner's desktop.
+- Real builds must include RPC: the side build the old app runs Qwen 4 on was built without it, so every load first
+  tried a networked spread and failed.
+- WickTrim files (Models project) need patch 0139 (trellis); stock llama.cpp can't load them. The Models kits pin
+  `lamplight-next` 8465b72d; the owner wants this in the main build (PR #51).
+- Bob's Lab rental chat uses release `lamplight-47b12359`. Its Linux build needs CUDA 13 runtime libraries (the kit
+  pip-installs them, falling back to building on the card); unproven in our lab, as we have yet to test.
 
 **Speed defaults (PR #52, draft, 0284 lossless-defaults).** Six keys were turned on by default: backend sampling, 0271
 grammar check, 0142 spec-gate-time, 0224 spec-width auto, 0193 reserve-at-load, 0194 ckpt-lean. The before/after on the
@@ -75,8 +85,9 @@ owner's desktop **failed**, so they stay off:
 - Qwen 4 gained only 4 to 10%, inside the noise.
 
 **The clear winner among the untested tricks: expert streaming (`LLAMA_MOE_STREAM_AHEAD`)**: prompts read 45% faster,
-writing 6% faster, first word in 0.9 s instead of 3.1 s. Memory mask, table gating and load streaming gained 4 to 6%,
-inside the noise. A one-at-a-time test of the six is running on the owner's desktop; only the winners plus expert
+writing 6% faster, first word in 0.9 s instead of 3.1 s. `KQ_MASK_BUILD`, `PLE_GATE_FIRST` and `LOAD_STREAM` gained 4 to
+6% (noise is about 5%). Losers on Qwen 4: `TABLE_DIRECT` -7.7%, `PREFETCH_EXPERTS` -3.5%, `PAGE_WARM` and `ALLOC_PLAN`
+about -2%. A one-at-a-time test of the six is running on the owner's desktop; only the winners plus expert
 streaming go on by default.
 
 **Dense 27B against FLYX (3 Dec):** Lamplight 165 code / 93 explain / 143 summary tok/s against FLYX 226 / 143 / 174.
@@ -92,8 +103,7 @@ with the same KLD, on the 5070 Ti. Inconclusive, because the test file had only 
 trellised file. Defaults unchanged. The Models project's WICK-2 file reads 12,461 tok/s against IQ2_XXS 10,726 on the
 5070 Ti; on an L40S stock is ahead because its kernels scale better there.
 
-**Patch numbers:** #52 (lossless-defaults) and #53 (upstream Qwen 4 MTP fixes) both claim 0284. Renumber one before
-either merges.
+**Patch numbers:** #53 (upstream Qwen 4 MTP fixes) merged as 0284, so #52 (lossless-defaults) must be renumbered 0285.
 
 **Open draft PRs:** #2 (0152-0153), #3 (0162 mtp-adapt), #5 (0154/0163 tree guesses), #8 (0166 expert-tie), #9
 (0168-0169), #14 (0170 SCUT repair), #45 (0278 cache-ram-live, pairs with Lightsmith #18), #46 (0172 expert-split:
@@ -111,7 +121,10 @@ busy and rare experts get their own types, for the Models project's I/K rule), #
 5. GUPPI fully in the engine (0175 live-guard is in `lamplight-next`, off; it tied Bob's own GUPPI on the laptop).
 6. Close the 27B gap to FLYX (MTP loop on the card, verify kernels).
 7. Fix the `draft-mtp`-alone crash at load (low).
-8. Old Bob still shows "Brain Engine" in its screens (rename is the app's job; Lightsmith says Lamplight).
+8. Ideas not started (all off by default when built): forced-token skip (jump-forward; credit XGrammar); a draft table
+   via the lookup caches (`-lcs`/`-lcd`), measuring acceptance offline with lookup-stats first; word-table bands for a
+   tied word table (0150 bands only an untied head); a per-expert cache-hit counter for the app's cube (the owner asked).
+9. Old Bob still shows "Brain Engine" in its screens (rename is the app's job; Lightsmith says Lamplight).
 
 ## 6. Where things are
 
@@ -134,8 +147,8 @@ busy and rare experts get their own types, for the Models project's I/K rule), #
 
 ## 8. Notes from the old project
 
-The old project's speed history is in the dissertation (chapter 5, "Running models fast", in the Bob repo's draft
-pull requests #330 and #446).
+The old project's speed history is in the dissertation (chapter 5, "Running models fast", table 5.12; Bob repo draft
+pull requests #330 and #446). The Models project keeps it; send it new speed results.
 
 ## 9. Confirmation from the Lamplight project
 
