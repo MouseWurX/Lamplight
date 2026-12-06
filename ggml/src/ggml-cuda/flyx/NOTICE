@@ -1,0 +1,8 @@
+flyx
+Copyright 2026 The flyx Authors
+
+The files in this folder that carry flyx's code come from flyx
+(https://github.com/enwove/flyx, commit f9098de), Apache License 2.0 (see
+LICENSE here). Lamplight changed them as LAMPLIGHT.md says. The rest of
+flyx's NOTICE names third-party code (JSON, HTTP, grammar, web page and
+tokenizer libraries) that is not part of this folder.

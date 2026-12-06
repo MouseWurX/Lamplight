@@ -17,6 +17,7 @@
 #include <vector>
 #include <map>
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
@@ -278,6 +279,7 @@ struct common_params_sampling {
     common_grammar                      grammar;          // optional grammar constraint (user / output-format / tool-calls)
     bool                                grammar_lazy = false;
     std::vector<common_grammar_trigger> grammar_triggers; // optional triggers (for lazy grammars)
+    std::string                         json_schema;      // schema the output-format grammar was built from, applied through the chat template
     std::set<llama_token>               preserved_tokens;
 
     std::vector<llama_logit_bias> logit_bias;     // logit biases to apply
@@ -417,7 +419,13 @@ struct common_params_speculative {
             return t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP || t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3 || t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH || t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK;
         });
 
-        return needs_rs_seq ? draft.n_max : 0u;
+        if (!needs_rs_seq) {
+            return 0u;
+        }
+        // Lamplight 0262: a tree round of LLAMA_SPEC_TREE guesses keeps its rows (and the anchor's) pending
+        const char * tree = getenv("LLAMA_SPEC_TREE");
+        const int    w    = tree ? atoi(tree) : 0;
+        return std::max<uint32_t>(draft.n_max, w > 0 ? (uint32_t) std::min(w, 254) + 1 : 0u);
     }
 };
 
@@ -1122,6 +1130,7 @@ struct common_batch {
         llama_embd   state; // non-owning view of the data passed to set_embd_state(), data == NULL if none
         std::vector<llama_seq_id> seq_ids_extra; // see add_seq()
         int32_t      decision_order = 0; // see llama_batch_ext_set_decision_order()
+        int32_t      tree_up = 0; // Lamplight 0260: see llama_batch_ext_set_tree_up()
         int32_t      embd_row = -1; // see add_embd_row(), -1 if none
         int32_t      state_row = -1; // see set_embd_state_row(), -1 if none
     };

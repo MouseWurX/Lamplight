@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "value.h"
 #include "runtime.h"
 #include "caps.h"
@@ -593,7 +594,15 @@ caps caps_get(jinja::program & prog) {
     if (result.supports_reasoning_effort) {
         JJ_DEBUG("%s\n", ">>> Running capability check: reasoning effort levels");
 
-        static const std::vector<std::string> candidates = { "minimal", "low", "medium", "high", "xhigh", "max" };
+        // Lamplight 0219 reasoning-none (upstream #32763): with LLAMA_REASONING_NONE=1, "none" is checked too, so a
+        // template that renders its own "none" gets it instead of the request's thinking switch alone
+        std::vector<std::string> candidates = { "minimal", "low", "medium", "high", "xhigh", "max" };
+        {
+            const char * none_env = std::getenv("LLAMA_REASONING_NONE");
+            if (none_env && std::string(none_env) == "1") {
+                candidates.insert(candidates.begin(), "none");
+            }
+        }
 
         // renders a single user turn with the given effort, nothing when the template raises
         const auto render = [&](const std::string & effort) {

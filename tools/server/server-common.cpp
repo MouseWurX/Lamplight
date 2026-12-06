@@ -9,6 +9,8 @@
 #include "base64.hpp"
 
 #include "server-common.h"
+#include "hash/hash.h" // Lamplight 0268
+#include "server-documents.h" // Lamplight 0272
 
 #include <cpp-httplib/httplib.h>
 
@@ -172,6 +174,10 @@ json server_slot_stats::to_json() const {
         }
     }
 
+    if (!live_guard.is_null()) {
+        base["live_guard"] = live_guard; // Lamplight 0175
+    }
+
     return base;
 }
 
@@ -196,6 +202,57 @@ std::string random_string() {
 
 std::string gen_chatcmplid() {
     return "chatcmpl-" + random_string();
+}
+
+// Lamplight 0268 (after FLYX apps/flyx-server/http_util.cpp session_key, Apache-2.0, Copyright 2026 The flyx Authors)
+static std::string lamplight_session_value(std::string v) {
+    auto blank = [](char c) { return c == ' ' || c == '\t'; };
+    while (!v.empty() && blank(v.front())) { v.erase(v.begin()); }
+    while (!v.empty() && blank(v.back()))  { v.pop_back(); }
+    if (v.empty() || v.size() > 512) {
+        return {};
+    }
+    for (const unsigned char c : v) {
+        if (c < 0x20 || c == 0x7f) {
+            return {};
+        }
+    }
+    return v;
+}
+
+static std::string lamplight_header(const std::map<std::string, std::string> & headers, const char * name) {
+    for (const auto & [k, v] : headers) {
+        if (k.size() == strlen(name) && std::equal(k.begin(), k.end(), name, [](char a, char b) {
+                return std::tolower((unsigned char) a) == std::tolower((unsigned char) b); })) {
+            return lamplight_session_value(v);
+        }
+    }
+    return {};
+}
+
+std::string lamplight_session_key(const std::map<std::string, std::string> & headers, const json & body) {
+    static const char * k_headers[] = {
+        "x-flyx-session-id", "x-session-id", "x-claude-code-session-id", "x-codex-session-id", "x-conversation-id", "thread-id",
+    };
+    std::string value;
+    for (const char * h : k_headers) {
+        if (!(value = lamplight_header(headers, h)).empty()) {
+            break;
+        }
+    }
+    if (value.empty() && body.is_object()) {
+        if (body.contains("prompt_cache_key") && body.at("prompt_cache_key").is_string()) {
+            value = lamplight_session_value(body.at("prompt_cache_key").get<std::string>());
+        }
+    }
+    if (value.empty()) {
+        return {};
+    }
+    const std::string agent = lamplight_header(headers, "x-claude-code-agent-id");
+    // lengths first: no pair of values can make another pair's bytes
+    const std::string framed = "lamplight session " + std::to_string(value.size()) + ":" + value +
+                               " agent " + std::to_string(agent.size()) + ":" + agent;
+    return hash_sha256_hex(framed.data(), framed.size()).substr(0, 32);
 }
 
 std::string gen_tool_call_id() {
@@ -1345,6 +1402,26 @@ void handle_media(
         out_files.push_back(decoded_data);
     }
 }
+// Lamplight 0272: see server-common.h
+std::string server_file_part_text(const json & f) {
+    server_document_in in;
+    in.data       = json_value(f, "file_data", std::string());
+    in.text       = json_value(f, "text",      std::string());
+    in.media_type = json_value(f, "media_type", std::string());
+    in.name       = json_value(f, "filename",  std::string());
+    in.context    = json_value(f, "context",   std::string());
+    in.pages      = json_value(f, "pages",     std::string());
+    if (in.data.empty() && !f.contains("text")) {
+        throw std::invalid_argument(f.contains("file_id") ? "a document must be sent as file_data: uploaded file ids are not kept here"
+                                                          : "a file part needs file.file_data");
+    }
+    std::string text, err;
+    if (!server_document_text(in, &text, &err)) {
+        throw std::invalid_argument(err);
+    }
+    return text;
+}
+
 // load media files from an OAI content array, then replace each media part with a media marker text part
 static void oaicompat_content_load_media(json & content, const server_chat_params & opt, std::vector<raw_buffer> & out_files) {
     for (auto & p : content) {
@@ -1392,6 +1469,11 @@ static void oaicompat_content_load_media(json & content, const server_chat_param
             p["text"] = get_media_marker();
             p.erase("input_video");
             p.erase("video_url");
+
+        } else if (type == "file" && server_documents_enabled()) {
+            // Lamplight 0272: a document (OpenAI chat's file part; Anthropic's document and the Responses API's
+            // input_file arrive here as one) is read into the user's text
+            p = json{{"type", "text"}, {"text", server_file_part_text(json_value(p, "file", json::object()))}};
 
         } else if (type != "text" && type != "tool_reference") {
             throw std::invalid_argument("unsupported content[].type");
@@ -1476,6 +1558,12 @@ json oaicompat_chat_params_parse(
         }
     }
 
+    // fall back to --json-schema if the request doesn't overwrite it
+    bool use_tools = has_tools && tool_choice != "none";
+    if (!opt.json_schema.empty() && !use_tools && json_schema.is_null() && grammar.empty() && !body.contains("response_format")) {
+        json_schema = json::parse(opt.json_schema);
+    }
+
     // an absent or empty schema means any object
     if (json_schema.is_object() && json_schema.empty()) {
         json_schema["type"] = "object";
@@ -1554,6 +1642,10 @@ json oaicompat_chat_params_parse(
         if (body.contains("grammar")) {
             throw std::invalid_argument("Cannot use custom grammar constraints with tools.");
         }
+        if (!json_schema.is_null()) {
+            // only a few models natively support response_format and tools, but none have support yet
+            throw std::invalid_argument("Cannot use response_format or json_schema with tools.");
+        }
     }
 
     // merge the template args provided from command line with the args provided in the user request
@@ -1573,12 +1665,19 @@ json oaicompat_chat_params_parse(
         throw std::invalid_argument("invalid type for \"enable_thinking\" (expected boolean, got string)");
     }
 
-    // Parse the OAI "reasoning_effort" field; "none" disables reasoning.
+    // Parse the OAI "reasoning_effort" field; "none" (or "off") disables reasoning.
     if (body.contains("reasoning_effort")) {
         auto reasoning_effort = json_value(body, "reasoning_effort", std::string(""));
-        if (reasoning_effort == "none") {
+        if (reasoning_effort == "none" || reasoning_effort == "off") {
             inputs.enable_thinking = false;
-            inputs.chat_template_kwargs.erase("reasoning_effort");
+            // Lamplight 0219 reasoning-none (upstream #32763): some templates take reasoning_effort = none and some
+            // throw, so pass it only when the template's own levels list it (only checked with LLAMA_REASONING_NONE=1)
+            const auto levels = caps.at("reasoning_effort_levels").get<std::vector<std::string>>();
+            if (std::find(levels.begin(), levels.end(), reasoning_effort) != levels.end()) {
+                inputs.chat_template_kwargs["reasoning_effort"] = json(reasoning_effort).dump();
+            } else {
+                inputs.chat_template_kwargs.erase("reasoning_effort");
+            }
         } else if (!reasoning_effort.empty()) {
             inputs.chat_template_kwargs["reasoning_effort"] = json(reasoning_effort).dump();
         }
@@ -1628,6 +1727,42 @@ json oaicompat_chat_params_parse(
         // Exception: if "n_predict" is present, we overwrite the value specified earlier by "max_tokens"
         if (!llama_params.contains(item.key()) || item.key() == "n_predict") {
             llama_params[item.key()] = item.value();
+        }
+    }
+
+    // Lamplight tool-lock (LLAMA_TOOL_LOCK=1, off by default): a step that offers no tools (or tool_choice "none")
+    // can't open a tool call. The brain's tool-call opener tokens are banned for that reply, so it answers in words
+    // instead of writing a call nobody will run. Only an opener that is one added token of the brain's own (control or user-defined) is banned; other text is untouched.
+    static const bool tool_lock = [] { const char * e = getenv("LLAMA_TOOL_LOCK"); return e && e[0] == '1'; }();
+    if (tool_lock && (!has_tools || inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_NONE) && vocab != nullptr) {
+        static const char * openers[] = {
+            "<tool_call>", "<|tool_call>", "<|tool_call_start|>", "<|tool_calls_section_begin|>",
+            "<|tool_calls_begin|>", "[TOOL_CALLS]", "<|python_tag|>",
+            "<\xef\xbd\x9c" "tool\xe2\x96\x81" "calls\xe2\x96\x81" "begin\xef\xbd\x9c>",  // DeepSeek's full-width bars
+        };
+        json bias = json::array();
+        if (llama_params.contains("logit_bias")) {
+            const auto & old = llama_params.at("logit_bias");
+            if (old.is_array()) {
+                bias = old;
+            } else if (old.is_object()) {
+                for (const auto & el : old.items()) {
+                    char * end;
+                    long tok = strtol(el.key().c_str(), &end, 10);
+                    bias.push_back(json::array({ *end == 0 ? json(tok) : json(el.key()), el.value() }));
+                }
+            }
+        }
+        int banned = 0;
+        for (const char * o : openers) {
+            const auto special = common_tokenize(vocab, o, false, true);
+            if (special.size() == 1 && (llama_vocab_get_attr(vocab, special[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                bias.push_back(json::array({ special[0], false }));
+                banned++;
+            }
+        }
+        if (banned) {
+            llama_params["logit_bias"] = bias;
         }
     }
 

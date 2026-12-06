@@ -678,6 +678,45 @@ void llm_graph_input_cls::set_input(const llama_ubatch * ubatch) {
     }
 }
 
+// Lamplight 0260: a tree ubatch on delta-net layers, as root-to-leaf paths (see llm_graph_input_rs::tree_rows)
+struct rs_tree_plan {
+    int64_t n_paths = 0;
+    int64_t depth   = 0;
+    std::vector<std::vector<int32_t>> paths; // ubatch rows, root first
+    std::vector<int32_t> path_seq;            // ubatch seq of each path
+};
+
+static rs_tree_plan rs_tree_plan_make(const llama_ubatch & ub) {
+    rs_tree_plan plan;
+    const int64_t nst = ub.n_seq_tokens, ns = ub.n_seqs;
+    for (int64_t s = 0; s < ns; ++s) {
+        std::vector<int32_t> parent(nst, -1);
+        std::vector<uint8_t> has_child(nst, 0);
+        for (int64_t t = 0; t < nst; ++t) {
+            const int32_t up = ub.tree_up ? ub.tree_up[s*nst + t] : 0;
+            parent[t] = up > 0 ? (int32_t) (t - up) : (int32_t) t - 1;
+            if (parent[t] >= 0) {
+                has_child[parent[t]] = 1;
+            }
+        }
+        for (int64_t t = 0; t < nst; ++t) {
+            if (has_child[t]) {
+                continue;
+            }
+            std::vector<int32_t> path;
+            for (int32_t a = (int32_t) t; a >= 0; a = parent[a]) {
+                path.push_back((int32_t) (s*nst + a));
+            }
+            std::reverse(path.begin(), path.end());
+            plan.depth = std::max<int64_t>(plan.depth, (int64_t) path.size());
+            plan.paths.push_back(std::move(path));
+            plan.path_seq.push_back((int32_t) s);
+        }
+    }
+    plan.n_paths = (int64_t) plan.paths.size();
+    return plan;
+}
+
 void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
     const int64_t n_rs = mctx->get_n_rs();
 
@@ -695,10 +734,14 @@ void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
     set_input_rep(mctx, ubatch);
 }
 
+static void rs_tree_set_input(llm_graph_input_rs * inp, const llama_ubatch * ubatch);
+
 void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mctx, const llama_ubatch * ubatch) {
     if (!has_rep) {
         return;
     }
+
+    rs_tree_set_input(this, ubatch); // Lamplight 0260
 
     const int64_t n_seqs = ubatch->n_seqs;
 
@@ -708,17 +751,91 @@ void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mc
     GGML_ASSERT(ggml_backend_buffer_is_host(rep_n->buffer));
     GGML_ASSERT(ggml_backend_buffer_is_host(rep_cols->buffer));
 
+    int32_t * rrows = rep_rows    && rep_rows->buffer    ? (int32_t *) rep_rows->data    : nullptr;
+    int32_t * rgb   = rep_rows_gb && rep_rows_gb->buffer ? (int32_t *) rep_rows_gb->data : nullptr;
+
     for (int64_t s = 0; s < n_seqs; ++s) {
         const int64_t n_rep = mctx->get_rs_rep(s);
         GGML_ASSERT(n_rep <= n_pend);
 
         reps[s] = n_rep;
 
+        // Lamplight 0260: the pending rows replayed, in order: a tree round's accepted path, else the first n_rep
+        const std::vector<int32_t> & path = mctx->get_rs_rep_path(s);
+        GGML_ASSERT(path.empty() || (int64_t) path.size() == n_rep);
+        if (rrows && rgb) {
+            GGML_ASSERT(ggml_backend_buffer_is_host(rep_rows->buffer) && ggml_backend_buffer_is_host(rep_rows_gb->buffer));
+            for (int64_t j = 0; j < n_pend; ++j) {
+                const int32_t r = j < (int64_t) path.size() ? path[j] : (int32_t) j;
+                rrows[s*n_pend + j]            = r;
+                rgb[s*2*n_pend + j]            = r;
+                rgb[s*2*n_pend + n_pend + j]   = (int32_t) n_pend + r;
+            }
+        }
+
         // the conv history is [window | pending]: the window after the kept tokens
         for (int64_t c = 0; c < n_conv; ++c) {
-            cols[s*n_conv + c] = n_rep + c;
+            if (path.empty()) {
+                cols[s*n_conv + c] = n_rep + c;
+            } else {
+                // [window columns 0..n_conv-1, then n_conv + path[j]]: the last n_conv of them
+                const int64_t j = n_rep + c; // index into that list
+                cols[s*n_conv + c] = j < n_conv ? (int32_t) j : (int32_t) (n_conv + path[j - n_conv]);
+            }
         }
     }
+}
+
+// Lamplight 0260: the tree inputs of a delta-net tree ubatch
+static void rs_tree_set_input(llm_graph_input_rs * inp, const llama_ubatch * ubatch) {
+    if (!inp->tree || !inp->tree_rows || !inp->tree_rows->buffer) {
+        return;
+    }
+    const rs_tree_plan plan = rs_tree_plan_make(*ubatch);
+    GGML_ASSERT(plan.n_paths == inp->tree_paths && plan.depth == inp->tree_depth);
+
+    const int64_t nst = ubatch->n_seq_tokens, D = plan.depth, nc = inp->n_conv_r;
+    int32_t * rows = (int32_t *) inp->tree_rows->data;
+    int32_t * seqs = (int32_t *) inp->tree_seq->data;
+    int32_t * outs = (int32_t *) inp->tree_out->data;
+    int32_t * conv = (int32_t *) inp->tree_conv->data;
+    std::fill(outs, outs + ubatch->n_tokens, -1);
+    for (int64_t p = 0; p < plan.n_paths; ++p) {
+        const auto & path = plan.paths[p];
+        seqs[p] = plan.path_seq[p];
+        for (int64_t d = 0; d < D; ++d) {
+            const int32_t r = path[std::min<int64_t>(d, (int64_t) path.size() - 1)]; // padded with the leaf
+            rows[p*D + d] = r;
+            if (d < (int64_t) path.size() && outs[r] < 0) {
+                outs[r] = (int32_t) (p*D + d);
+                // the row's conv window: [window | its ancestors], the last nc + 1 columns, per seq
+                const int64_t s = r / nst;
+                std::vector<int32_t> c;
+                for (int64_t w = 0; w < nc; ++w) {
+                    c.push_back((int32_t) w);
+                }
+                for (int64_t a = 0; a <= d; ++a) {
+                    c.push_back((int32_t) (nc + path[a] - s*nst));
+                }
+                for (int64_t k = 0; k <= nc; ++k) {
+                    conv[r*(nc + 1) + k] = (int32_t) (s*(nc + nst)) + c[c.size() - (nc + 1) + k];
+                }
+            }
+        }
+    }
+}
+
+// Lamplight 0260: a tree ubatch's graph is shaped by its tree
+static bool rs_tree_can_reuse(const llm_graph_input_rs * inp, const llm_graph_params & params) {
+    const bool t = inp->has_rep && params.cparams.tree_gdn && params.ubatch.tree_up != nullptr;
+    if (t != inp->tree) {
+        return false;
+    }
+    if (t) {
+        const rs_tree_plan plan = rs_tree_plan_make(params.ubatch);
+        return plan.n_paths == inp->tree_paths && plan.depth == inp->tree_depth;
+    }
+    return true;
 }
 
 bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
@@ -728,12 +845,15 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
 
     bool res = true;
 
+    res &= rs_tree_can_reuse(this, params); // Lamplight 0260
+
     res &= s_copy->ne[0] == mctx->get_n_rs();
 
     res &= s_copy_main->ne[0] == params.ubatch.n_seqs;
 
     res &= head == mctx->get_head();
     res &= rs_z == mctx->get_rs_z();
+    res &= rs_in_place == mctx->get_rs_in_place();
 
     return res;
 }
@@ -858,6 +978,10 @@ static int kv_split_mode(const llama_kv_cache_context * mctx, uint32_t n_tokens,
     if (mctx->get_n_kv() <= r) {
         return 1;
     }
+    // Lamplight 0252: StrataFlux takes writing and the small batches of guess-ahead rounds
+    if (mctx->get_kv()->strata_on() && n_tokens <= mctx->get_kv()->get_strata().rows && mctx->split_hot_used()) {
+        return 4;
+    }
     return n_tokens == 1 && mctx->split_hot_used() ? 2 : 3;
 }
 
@@ -866,6 +990,8 @@ static void kv_split_tell(const llama_kv_cache_context * mctx, int used) {
     if (used >= 2 && mctx->split_first(used)) {
         if (used == 2) {
             LLAMA_LOG_INFO("%s: KV split: writing past cell %u: the card attends to its copy and the processor to the rest, merged\n", __func__, mctx->get_split_hot());
+        } else if (used == 4) {
+            LLAMA_LOG_INFO("%s: StrataFlux: writing past cell %u: the card scans the copy and reads its most attended cells exactly from RAM\n", __func__, mctx->get_split_hot());
         } else {
             LLAMA_LOG_INFO("%s: KV split: a batch past cell %u reads the RAM copy on the card\n", __func__, mctx->get_split_hot());
         }
@@ -946,6 +1072,9 @@ void llm_graph_input_attn_kv::set_input(const llama_ubatch * ubatch) {
     if (self_kv_idxs_hot && self_kv_idxs_hot->buffer) {
         mctx->set_input_idxs_hot(self_kv_idxs_hot, ubatch);
         kv_split_tell(mctx, split_used);
+    }
+    if (strata_prio && strata_prio->buffer) {
+        mctx->set_input_strata_prio(strata_prio, ubatch); // Lamplight 0252
     }
     if (self_v_idxs && self_v_idxs->buffer) {
         mctx->set_input_v_idxs(self_v_idxs, ubatch);
@@ -1520,6 +1649,9 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
         mctx->get_attn()->set_input_idxs_hot(inp_attn->self_kv_idxs_hot, ubatch); // Lamplight 0036
         kv_split_tell(mctx->get_attn(), inp_attn->split_used);
     }
+    if (inp_attn->strata_prio && inp_attn->strata_prio->buffer) {
+        mctx->get_attn()->set_input_strata_prio(inp_attn->strata_prio, ubatch); // Lamplight 0252
+    }
 
     // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
     mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
@@ -1561,6 +1693,8 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
 
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+    res &= rs_tree_can_reuse(&*inp_rs, params); // Lamplight 0260
+    res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
 
     return res;
 }
@@ -1608,6 +1742,8 @@ bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
 
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+    res &= rs_tree_can_reuse(&*inp_rs, params); // Lamplight 0260
+    res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
 
     return res;
 }
@@ -1681,6 +1817,8 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
 
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+    res &= rs_tree_can_reuse(&*inp_rs, params); // Lamplight 0260
+    res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
 
     return res;
 }
@@ -1768,6 +1906,8 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
 
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+    res &= rs_tree_can_reuse(&*inp_rs, params); // Lamplight 0260
+    res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
 
     return res;
 }
@@ -4165,6 +4305,11 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
         if (inp->split_mode > 0) {
             inp->self_kv_idxs_hot = mctx_cur->build_input_idxs_hot(ctx0, ubatch);
         }
+        if (inp->split_mode == 4) { // Lamplight 0252
+            inp->strata_prio = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, mctx_cur->get_n_kv(), ubatch.n_tokens);
+            ggml_set_input(inp->strata_prio);
+            ggml_set_name(inp->strata_prio, "attn_inp_strata_prio");
+        }
 
         // Lamplight 0039: Progressive Memory's inputs
         inp->tiers_mode = kv_tiers_mode(mctx_cur, ubatch.n_tokens, cparams.training);
@@ -4234,6 +4379,200 @@ llm_graph_input_attn_kv * llm_graph_context::build_attn_inp_kv() const {
     place_kq_mask(inp->self_attn_mask); // Lamplight 0025
 
     return (llm_graph_input_attn_kv *) res->add_input(std::move(inp));
+}
+
+// Lamplight 0252: can the card run StrataFlux's ops on this copy type? Asked once per cache with stand-in nodes in a
+// scratch context, so nothing is added to the graph; a card that can't reads the RAM copy instead (as a prompt does)
+bool llm_graph_context::strata_card_ok(llm_graph_input_attn_kv * inp, ggml_tensor * q, ggml_backend_t be_card, int il) const {
+    const llama_kv_cache * kv = inp->mctx->get_kv();
+    if (kv->strata_card_ok != 0) {
+        return kv->strata_card_ok > 0;
+    }
+    ggml_init_params ip = { 32*ggml_tensor_overhead(), nullptr, true };
+    ggml_context * cx = ggml_init(ip);
+    if (cx == nullptr) {
+        return false;
+    }
+    const int64_t n = 4096, Hk = hparams.n_head_kv(il), H = q->ne[1], D = q->ne[0], Dv = hparams.n_embd_head_v(il);
+    const ggml_type t = kv->get_strata().type;
+    ggml_tensor * kc   = ggml_new_tensor_3d(cx, t, D,  n, Hk);
+    ggml_tensor * vc   = ggml_new_tensor_3d(cx, t, Dv, n, Hk);
+    ggml_tensor * qp   = ggml_new_tensor_3d(cx, GGML_TYPE_F32, D, 1, H);
+    ggml_tensor * mask = ggml_new_tensor_2d(cx, GGML_TYPE_F16, n, 1);
+    ggml_tensor * idx  = ggml_new_tensor_2d(cx, GGML_TYPE_I32, 256, Hk);
+    ggml_tensor * sel  = ggml_new_tensor_2d(cx, GGML_TYPE_F32, n, Hk);
+    ggml_tensor * mm   = ggml_mul_mat(cx, kc, qp);
+    ggml_prec_set_acc(mm, GGML_PREC_F32);
+    ggml_tensor * fa   = ggml_flash_attn_ext(cx, qp, kc, vc, mask, 1.0f, 0.0f, 0.0f);
+    ggml_prec_set_acc(fa, GGML_PREC_F32);
+    ggml_tensor * src  = ggml_permute(cx, ggml_new_tensor_3d(cx, GGML_TYPE_F32, D, Hk, 1), 0, 2, 1, 3);
+    const char * what = nullptr;
+    if (!ggml_backend_supports_op(be_card, mm)) {
+        what = "a vector product on it";
+    } else if (!ggml_backend_supports_op(be_card, fa)) {
+        what = "flash attention over it";
+    } else if (!ggml_backend_supports_op(be_card, ggml_get_rows(cx, kc, idx))) {
+        what = "reading picked rows of it";
+    } else if (!ggml_backend_supports_op(be_card, ggml_top_k(cx, sel, 256))) {
+        what = "picking the top cells";
+    } else if (!ggml_backend_supports_op(be_card, ggml_set_rows(cx, kc, src, ggml_new_tensor_1d(cx, GGML_TYPE_I64, 1)))) {
+        what = "writing it";
+    }
+    ggml_free(cx);
+    kv->strata_card_ok = what == nullptr ? 1 : -1;
+    if (what != nullptr) {
+        LLAMA_LOG_WARN("%s: !!! LLAMA_KV_STRATA NOT USED on %s: it can't run %s at %s; writing past the split reads the RAM copy "
+            "on the card instead\n", __func__, ggml_backend_name(be_card), what, ggml_type_name(t));
+    }
+    return what == nullptr;
+}
+
+// Lamplight 0252 (LLAMA_KV_STRATA): StrataFlux attention past the split, after FLYX's attention_strata.cu (enwove/flyx,
+// Apache-2.0; StrataFlux: Hyun et al., 2026). Built from ggml ops every back end has, so the processor, CUDA and
+// Vulkan all run it. Each row on its own, so a row's result depends on its own query and the cache only, never on how
+// many rows the batch has (a guess-ahead round reads the same words as one row at a time). For each row:
+//  1. the card scores every cold cell (from the split on) against the low-bit copy, and takes each head's log-sum-exp;
+//  2. each KV head picks its most attended cells (its query heads' copy weights summed; the newest words always);
+//  3. the processor reads just those cells' exact K and V from RAM, the card the same cells from the copy;
+//  4. the copy's attention is corrected with them (StrataFlux's equation 8): their copy share out, their exact share in;
+//  5. merged with the exact attention over the card's own cells [0, split), each part weighted by its share.
+ggml_tensor * llm_graph_context::build_attn_strata(
+        llm_graph_input_attn_kv * inp,
+        ggml_tensor * q,
+        ggml_tensor * kq_mask,
+     ggml_backend_t be_card,
+              float kq_scale,
+                int il) const {
+    const auto * mctx_cur = inp->mctx;
+    const llama_kv_cache * kv = mctx_cur->get_kv();
+    const auto & cfg = kv->get_strata();
+
+    const int64_t n_kv   = mctx_cur->get_n_kv();
+    const int64_t n_hot  = mctx_cur->get_split_hot();
+    const int64_t n_cold = n_kv - n_hot;
+    const int64_t D  = q->ne[0];
+    const int64_t H  = q->ne[1];
+    const int64_t T  = q->ne[2];
+    const int64_t Hk = hparams.n_head_kv(il);
+    const int64_t G  = H / Hk;
+    const int64_t Dv = hparams.n_embd_head_v(il);
+    const int64_t n_sel = std::min<int64_t>(n_cold, std::clamp<int64_t>(n_cold / cfg.denom, cfg.kmin, cfg.kmax));
+    GGML_ASSERT(n_cold > 0 && H % Hk == 0);
+
+    auto card = [&](ggml_tensor * t) { ggml_backend_sched_set_tensor_backend(sched, t, be_card);     return t; };
+    auto proc = [&](ggml_tensor * t) { ggml_backend_sched_set_tensor_backend(sched, t, backend_cpu); return t; };
+
+    ggml_tensor * k_hot = mctx_cur->get_k_hot(ctx0, il, n_hot);
+    ggml_tensor * v_hot = mctx_cur->get_v_hot(ctx0, il, n_hot);
+    ggml_tensor * kc3 = kv->get_kv_heads(ctx0, il, n_hot, n_cold, false, true);  // [D,  n_cold, Hk] the copy
+    ggml_tensor * vc3 = kv->get_kv_heads(ctx0, il, n_hot, n_cold, true,  true);
+    ggml_tensor * ke3 = kv->get_kv_heads(ctx0, il, n_hot, n_cold, false, false); // [D,  n_cold, Hk] the cache in RAM
+    ggml_tensor * ve3 = kv->get_kv_heads(ctx0, il, n_hot, n_cold, true,  false);
+
+    // a part's log-sum-exp per head from its own scores, on the card: [1, H]
+    // (kp: [D, Hk, n, 1] as the cache lays it out, or [D, n, Hk] head-major already, as the copy is)
+    auto scores_lse = [&](ggml_tensor * kp, bool head_major, ggml_tensor * qt, ggml_tensor * mp, int64_t n, ggml_tensor ** x_out) {
+        ggml_tensor * qp = ggml_permute(ctx0, qt, 0, 2, 1, 3);                  // [D, 1, H]
+        ggml_tensor * kt = head_major ? kp : ggml_permute(ctx0, kp, 0, 2, 1, 3); // [D, n, Hk]
+        ggml_tensor * x  = ggml_mul_mat(ctx0, kt, qp);                          // [n, 1, H]
+        if (!head_major && ggml_is_quantized(kp->type) && !ggml_backend_supports_op(be_card, x)) {
+            // a card that can't take a quantized cache with its heads apart (Vulkan) scores an f32 copy of the part
+            kt = ggml_permute(ctx0, card(ggml_cast(ctx0, kp, GGML_TYPE_F32)), 0, 2, 1, 3);
+            x  = ggml_mul_mat(ctx0, kt, qp);
+        }
+        x = card(x);
+        ggml_prec_set_acc(x, GGML_PREC_F32);
+        x = card(ggml_scale(ctx0, x, kq_scale));
+        x = card(ggml_add(ctx0, x, card(ggml_cast(ctx0, mp, GGML_TYPE_F32))));
+        x = ggml_reshape_2d(ctx0, x, n, H);
+        ggml_tensor * c = card(ggml_clamp(ctx0, card(ggml_pool_1d(ctx0, x, GGML_OP_POOL_MAX, n, n, 0)), -1e30f, 1e30f));
+        ggml_tensor * e = card(ggml_exp(ctx0, card(ggml_sub(ctx0, x, c))));
+        ggml_tensor * l = card(ggml_add(ctx0, card(ggml_log(ctx0, card(ggml_sum_rows(ctx0, e)))), c));
+        if (x_out != nullptr) {
+            *x_out = x;
+        }
+        return card(ggml_clamp(ctx0, l, -1e30f, 1e30f));                       // a part with nothing to read: -1e30
+    };
+
+    ggml_tensor * out = nullptr;
+    for (int64_t t = 0; t < T; ++t) {
+        ggml_tensor * qt     = ggml_view_3d(ctx0, q, D, H, 1, q->nb[1], q->nb[2], t*q->nb[2]);  // [D, H, 1]
+        ggml_tensor * m_hot  = ggml_view_2d(ctx0, kq_mask, n_hot,  1, kq_mask->nb[1], t*kq_mask->nb[1]);
+        ggml_tensor * m_cold = ggml_view_2d(ctx0, kq_mask, n_cold, 1, kq_mask->nb[1], t*kq_mask->nb[1] + ggml_row_size(kq_mask->type, n_hot));
+
+        // 1. the copy's scores of every cold cell and their log-sum-exp
+        ggml_tensor * x = nullptr;
+        ggml_tensor * lse = scores_lse(kc3, true, qt, m_cold, n_cold, &x);           // [1, H]
+        ggml_tensor * p   = card(ggml_exp(ctx0, card(ggml_sub(ctx0, x, lse)))); // [n_cold, H], the copy's softmax weights
+        cb(lse, "kv_strata_lse", il);
+
+        // 2. each KV head's picks
+        ggml_tensor * p3  = ggml_reshape_3d(ctx0, p, n_cold, G, Hk);
+        ggml_tensor * sel = nullptr;
+        for (int64_t g = 0; g < G; ++g) {
+            ggml_tensor * pg = ggml_view_2d(ctx0, p3, n_cold, Hk, p3->nb[2], g*p3->nb[1]);
+            sel = sel == nullptr ? pg : card(ggml_add(ctx0, sel, pg));
+        }
+        ggml_tensor * prio = ggml_view_2d(ctx0, inp->strata_prio, n_cold, 1, inp->strata_prio->nb[1],
+                t*inp->strata_prio->nb[1] + n_hot*ggml_element_size(inp->strata_prio));
+        sel = card(ggml_add(ctx0, sel, prio));                                   // [n_cold, Hk]
+        ggml_tensor * idx = card(ggml_top_k(ctx0, sel, n_sel));                  // I32 [n_sel, Hk]
+        cb(idx, "kv_strata_pick", il);
+
+        // 3. the picked cells: exactly from RAM (the processor reads only those rows), and from the copy on the card
+        ggml_tensor * keg = proc(ggml_get_rows(ctx0, ke3, idx));                 // [D,  n_sel, Hk]
+        ggml_tensor * veg = proc(ggml_get_rows(ctx0, ve3, idx));                 // [Dv, n_sel, Hk]
+        ggml_tensor * kcg = card(ggml_get_rows(ctx0, kc3, idx));
+        ggml_tensor * vcg = card(ggml_get_rows(ctx0, vc3, idx));
+        ggml_tensor * mv  = ggml_view_3d(ctx0, kq_mask, 1, n_cold, 1, ggml_element_size(kq_mask), kq_mask->nb[1],
+                t*kq_mask->nb[1] + ggml_row_size(kq_mask->type, n_hot));        // the row's mask, a cell a row
+        ggml_tensor * mg  = card(ggml_get_rows(ctx0, mv, ggml_reshape_2d(ctx0, idx, n_sel*Hk, 1)));
+        mg = ggml_reshape_3d(ctx0, mg, n_sel, 1, Hk);
+
+        // 4. their weights, exact and in the copy, relative to the copy's log-sum-exp
+        ggml_tensor * q3   = ggml_reshape_3d(ctx0, card(ggml_cont(ctx0, qt)), D, G, Hk);
+        ggml_tensor * lse3 = ggml_reshape_3d(ctx0, lse, 1, G, Hk);
+        auto weights = [&](ggml_tensor * kg) {
+            ggml_tensor * s = card(ggml_mul_mat(ctx0, kg, q3));                  // [n_sel, G, Hk]
+            ggml_prec_set_acc(s, GGML_PREC_F32);
+            s = card(ggml_scale(ctx0, s, kq_scale));
+            s = card(ggml_add(ctx0, s, mg));
+            s = card(ggml_sub(ctx0, s, lse3));
+            return card(ggml_exp(ctx0, card(ggml_clamp(ctx0, s, -1e30f, 60.0f))));
+        };
+        ggml_tensor * we = weights(keg);
+        ggml_tensor * wc = weights(kcg);
+        auto vsum = [&](ggml_tensor * vg, ggml_tensor * w) {
+            ggml_tensor * vt = card(ggml_cont(ctx0, ggml_permute(ctx0, vg, 1, 0, 2, 3))); // [n_sel, Dv, Hk]
+            return card(ggml_mul_mat(ctx0, vt, w));                                       // [Dv, G, Hk]
+        };
+
+        // 5. the copy's attention, corrected: (O_copy - sum wc vc + sum we ve) / (1 - sum wc + sum we)
+        // (flash attention on the head-major copy straight, [D, n, Hk]: build_attn_mha would take its strides for a
+        // transposed V)
+        ggml_tensor * oc = card(ggml_flash_attn_ext(ctx0, ggml_permute(ctx0, qt, 0, 2, 1, 3), kc3, vc3, m_cold, kq_scale, 0.0f, 0.0f));
+        ggml_prec_set_acc(oc, GGML_PREC_F32);
+        oc = ggml_reshape_3d(ctx0, oc, Dv, G, Hk);                                         // [Dv, H, 1, 1] out
+        ggml_tensor * num = card(ggml_add(ctx0, card(ggml_sub(ctx0, oc, vsum(vcg, wc))), vsum(veg, we)));
+        ggml_tensor * den = card(ggml_sub(ctx0, card(ggml_sum_rows(ctx0, we)), card(ggml_sum_rows(ctx0, wc)))); // [1, G, Hk]
+        den = card(ggml_clamp(ctx0, card(ggml_scale_bias(ctx0, den, 1.0f, 1.0f)), 1e-20f, 1e30f));
+        ggml_tensor * o_cold = card(ggml_div(ctx0, num, den));                             // [Dv, G, Hk]
+        ggml_tensor * l_cold = card(ggml_add(ctx0, lse3, card(ggml_log(ctx0, den))));      // [1, G, Hk]
+
+        // 6. the exact cells on the card, and both parts weighted by their shares
+        ggml_tensor * l_hot = ggml_reshape_3d(ctx0, scores_lse(k_hot, false, qt, m_hot, n_hot, nullptr), 1, G, Hk);
+        fa_backend = be_card;
+        ggml_tensor * o_hot = build_attn_mha(qt, k_hot, v_hot, nullptr, m_hot, nullptr, nullptr, nullptr, 0, kq_scale, il);
+        fa_backend = nullptr;
+        o_hot = ggml_reshape_3d(ctx0, o_hot, Dv, G, Hk);
+        ggml_tensor * w2 = card(ggml_soft_max(ctx0, card(ggml_concat(ctx0, l_hot, l_cold, 0))));        // [2, G, Hk]
+        ggml_tensor * wh = card(ggml_cont(ctx0, ggml_view_3d(ctx0, w2, 1, G, Hk, w2->nb[1], w2->nb[2], 0)));
+        ggml_tensor * wl = card(ggml_cont(ctx0, ggml_view_3d(ctx0, w2, 1, G, Hk, w2->nb[1], w2->nb[2], w2->nb[0])));
+        ggml_tensor * o  = card(ggml_add(ctx0, card(ggml_mul(ctx0, o_hot, wh)), card(ggml_mul(ctx0, o_cold, wl))));
+        o = ggml_reshape_2d(ctx0, o, Dv*H, 1);
+        out = out == nullptr ? o : card(ggml_concat(ctx0, out, o, 1));
+    }
+    return out; // [Dv*H, T]
 }
 
 static void build_attn_scale_kv_inputs(
@@ -4348,6 +4687,11 @@ ggml_tensor * llm_graph_context::build_attn(
             if (split) {
                 ggml_build_forward_expand(gf, mctx_cur->cpy_k_hot(ctx0, k_cur, inp->self_kv_idxs_hot, il));
                 ggml_build_forward_expand(gf, mctx_cur->cpy_v_hot(ctx0, v_cur, inp->self_kv_idxs_hot, il));
+            }
+            // Lamplight 0252: and StrataFlux's copy, from the same full-precision (turned) K and V
+            if (split && kvt->has_strata(il)) {
+                ggml_build_forward_expand(gf, kvt->cpy_kv_strata(ctx0, k_cur, k_idxs, il, false));
+                ggml_build_forward_expand(gf, kvt->cpy_kv_strata(ctx0, v_cur, v_idxs, il, true));
             }
             // Lamplight 0039: every word also goes into each tier's ring, from the same full-precision K and V
             for (uint32_t t = 0; tiered && t < kvt->n_tiers(); ++t) {
@@ -4496,6 +4840,20 @@ ggml_tensor * llm_graph_context::build_attn(
         inp->split_used = std::max(inp->split_used, 1);
         cur = build_attn_mha(q, mctx_cur->get_k_hot(ctx0, il, n_kv), mctx_cur->get_v_hot(ctx0, il, n_kv),
                 kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
+    } else if (split && be_card != nullptr && backend_cpu != nullptr && inp->split_mode == 4 && inp->strata_prio != nullptr &&
+               kvt->has_strata(il) && sinks == nullptr && kq_b == nullptr && kv_rows == nullptr && cparams.flash_attn &&
+               kq_mask != nullptr && kq_mask->type == GGML_TYPE_F16 && kq_mask->ne[2] == 1 && kq_mask->ne[3] == 1 &&
+               !hparams.attn_soft_cap && hparams.f_max_alibi_bias == 0.0f && n_kv > n_hot && strata_card_ok(inp, q, be_card, il)) {
+        // Lamplight 0252: StrataFlux past the split
+        cur = build_attn_strata(inp, q, kq_mask, be_card, kq_scale, il);
+        cb(cur, "kv_strata_out", il);
+        inp->split_used = 4;
+    } else if (split && be_card != nullptr && inp->split_mode == 4) {
+        // Lamplight 0252: a layer StrataFlux can't take here reads the RAM copy on the card, as a prompt does
+        fa_backend = be_card;
+        inp->split_used = std::max(inp->split_used, 3);
+        cur = build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
+        fa_backend = nullptr;
     } else if (split && be_card != nullptr && inp->split_mode == 2 && sinks == nullptr && kq_b == nullptr && kv_rows == nullptr &&
                cparams.flash_attn && kq_mask != nullptr && kq_mask->type == GGML_TYPE_F16 && !hparams.attn_soft_cap &&
                hparams.f_max_alibi_bias == 0.0f && n_tokens == 1) {
@@ -4516,7 +4874,14 @@ ggml_tensor * llm_graph_context::build_attn(
         auto part_lse = [&](ggml_tensor * kp, ggml_tensor * mp, uint32_t n_part, ggml_backend_t be) {
             ggml_tensor * qp = ggml_permute(ctx0, q, 0, 2, 1, 3);  // [d, n_tokens, n_head]
             ggml_tensor * kt = ggml_permute(ctx0, kp, 0, 2, 1, 3); // [d, n_part, n_head_kv]
-            ggml_tensor * x  = pin(ggml_mul_mat(ctx0, kt, qp), be); // [n_part, n_tokens, n_head]
+            ggml_tensor * x  = ggml_mul_mat(ctx0, kt, qp);         // [n_part, n_tokens, n_head]
+            if (be != backend_cpu && ggml_is_quantized(kp->type) && !ggml_backend_supports_op(be, x)) {
+                // Lamplight 0254: a card that can't take a quantized cache with its heads apart (Vulkan) scores an f32
+                // copy of its part
+                kt = ggml_permute(ctx0, pin(ggml_cast(ctx0, kp, GGML_TYPE_F32), be), 0, 2, 1, 3);
+                x  = ggml_mul_mat(ctx0, kt, qp);
+            }
+            x = pin(x, be);
             ggml_prec_set_acc(x, GGML_PREC_F32);
             x = pin(ggml_scale(ctx0, x, kq_scale), be);
             x = pin(ggml_add(ctx0, x, pin(ggml_cast(ctx0, mp, GGML_TYPE_F32), be)), be);
@@ -5210,7 +5575,9 @@ ggml_tensor * llm_graph_context::build_rs(
            uint32_t   rs_head,
            uint32_t   rs_size,
             int32_t   rs_zero,
-        const llm_graph_get_rows_fn & get_state_rows) const {
+        const llm_graph_get_rows_fn & get_state_rows,
+               bool   in_place,
+               bool   from_cache) const {
 
     GGML_UNUSED(rs_size);
     ggml_tensor * states = ggml_reshape_2d(ctx0, s, state_size, s->ne[1]);
@@ -5228,9 +5595,22 @@ ggml_tensor * llm_graph_context::build_rs(
 
     ggml_tensor * states_all = ggml_get_rows(ctx0, states, state_copy);
 
-    ggml_tensor * output_states = get_state_rows ?
-        get_state_rows(ctx0, states, state_copy_main) :
-        ggml_view_2d(ctx0, states_all, state_size, n_seqs, states_all->nb[1], 0);
+    ggml_tensor * output_states;
+    if (get_state_rows) {
+        output_states = get_state_rows(ctx0, states, state_copy_main);
+    } else if (!from_cache) {
+        // rollback snapshots: the states are never in place, so the readers read the gathered states directly
+        output_states = ggml_view_2d(ctx0, states_all, state_size, n_seqs, states_all->nb[1], 0);
+    } else {
+        // move the gathered states into their cells, the readers then read them from the cache
+        // when the states are already in place the gather and the move have no rows, so the graph only changes in size
+        const int64_t n_move = in_place ? 0 : n_seqs;
+        ggml_build_forward_expand(gf, ggml_cpy(ctx0,
+                ggml_view_2d(ctx0, states_all, state_size, n_move, states_all->nb[1], 0),
+                ggml_view_2d(ctx0, states,     state_size, n_move, states->nb[1],     rs_head*states->nb[1])));
+        // view of the cache: all readers must run after the move and before the new states are stored over it
+        output_states = ggml_view_2d(ctx0, states, state_size, n_seqs, states->nb[1], rs_head*states->nb[1]);
+    }
     ggml_build_forward_expand(gf, output_states);
 
     // copy extra states which won't be changed further (between n_seqs and n_rs)
@@ -5265,6 +5645,9 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
     inp->head = mctx_cur->get_head();
     inp->rs_z = mctx_cur->get_rs_z();
 
+    inp->rs_in_place = mctx_cur->get_rs_in_place();
+    inp->s_copy_rows = ggml_view_1d(ctx0, inp->s_copy, inp->rs_in_place ? 0 : n_rs, 0);
+
     inp->has_rep = mctx_cur->get_rs_replay();
     if (inp->has_rep) {
         // the widest conv window of the model: the delta-net conv, or the PLE n-gram conv (qwen4exp)
@@ -5288,6 +5671,36 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
         inp->rep_n = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_seqs);
         ggml_set_input(inp->rep_n);
         ggml_set_name(inp->rep_n, "rs_rep_n");
+
+        // Lamplight 0260: tree rounds on delta-net layers
+        if (cparams.tree_gdn) {
+            inp->rep_rows    = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->n_pend, n_seqs);
+            inp->rep_rows_gb = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, 2*inp->n_pend, n_seqs);
+            ggml_set_input(inp->rep_rows);
+            ggml_set_input(inp->rep_rows_gb);
+            ggml_set_name(inp->rep_rows,    "rs_rep_rows");
+            ggml_set_name(inp->rep_rows_gb, "rs_rep_rows_gb");
+
+            if (ubatch.tree_up) {
+                const rs_tree_plan plan = rs_tree_plan_make(ubatch);
+                GGML_ASSERT(ubatch.n_seq_tokens <= inp->n_pend && "a tree round must fit the pending rows (n_rs_seq)");
+                inp->tree       = true;
+                inp->tree_paths = plan.n_paths;
+                inp->tree_depth = plan.depth;
+                inp->n_conv_r   = n_conv_r;
+                inp->tree_rows = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, plan.depth*plan.n_paths);
+                inp->tree_seq  = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, plan.n_paths);
+                inp->tree_out  = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, ubatch.n_tokens);
+                inp->tree_conv = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, (n_conv_r + 1)*ubatch.n_tokens);
+                for (ggml_tensor * t : { inp->tree_rows, inp->tree_seq, inp->tree_out, inp->tree_conv }) {
+                    ggml_set_input(t);
+                }
+                ggml_set_name(inp->tree_rows, "rs_tree_rows");
+                ggml_set_name(inp->tree_seq,  "rs_tree_seq");
+                ggml_set_name(inp->tree_out,  "rs_tree_out");
+                ggml_set_name(inp->tree_conv, "rs_tree_conv");
+            }
+        }
     }
 
     return inp;
@@ -5306,16 +5719,24 @@ ggml_tensor * llm_graph_context::build_rs(
         ggml_tensor * s,
             int32_t   state_size,
             int32_t   n_seqs,
-        const llm_graph_get_rows_fn & get_state_rows) const {
+        const llm_graph_get_rows_fn & get_state_rows,
+               bool   gathered) const {
     const auto * kv_state = inp->mctx;
+
+    const bool in_place = inp->rs_in_place && !get_state_rows && !gathered;
+
+    // the snapshot mode is fixed per context, so the graph shape is stable
+    // Lamplight 0186: and LLAMA_RS_IN_PLACE=0 reads a copy, as before
+    const bool from_cache = !gathered && kv_state->get_rs_from_cache();
+    GGML_ASSERT(get_state_rows || !from_cache || s->type == GGML_TYPE_F32); // the states are read from the cache, the gather is F32
 
     // a custom getter reads the states of the ubatch straight from the cache, so the gather skips the first
     // state: it still holds the n_rs - n_seqs extra states and copies no state of a single sequence ubatch
-    ggml_tensor * state_copy = get_state_rows ? inp->s_copy_tail : inp->s_copy;
+    ggml_tensor * state_copy = get_state_rows ? inp->s_copy_tail : from_cache ? inp->s_copy_rows : inp->s_copy;
 
     return build_rs(s, state_copy, inp->s_copy_main, state_size, n_seqs,
                     kv_state->get_n_rs(), kv_state->get_head(), kv_state->get_size(), kv_state->get_rs_z(),
-                    get_state_rows);
+                    get_state_rows, in_place, from_cache);
 }
 
 void llm_graph_context::build_conv_state_store(
@@ -5894,4 +6315,34 @@ int32_t llama_relative_position_bucket(llama_pos x, llama_pos y, uint64_t n_buck
     relative_bucket += (relative_position < max_exact ? relative_position : relative_position_if_large);
 
     return relative_bucket;
+}
+
+// Lamplight 0225: the two-stage draft head (FLYX, github.com/enwove/flyx draft_head.cu, Apache-2.0; EAGLE's
+// "efficient LM head"): rough scores from the 1-bit copy, the best K rows of the real head scored exactly and put back
+// in place, every other token at -1e30 so it is never drafted. Drafts only: the target checks every guess.
+ggml_tensor * llm_graph_context::build_draft_head(ggml_tensor * w, ggml_tensor * cur, ggml_tensor * w_s) const {
+    if (w == nullptr || w != model.output || model.output_sign == nullptr || w_s != nullptr || cur->ne[0] != w->ne[0] ||
+        ggml_n_dims(cur) > 2 || cur->ne[1] < 1) {
+        return build_lora_mm(w, cur, w_s); // also a step that outputs no rows (a catch-up)
+    }
+    static const int k_env = [] {
+        const char * e = getenv("LLAMA_DRAFT_HEAD_K");
+        const int v = e ? atoi(e) : 0;
+        return v > 0 ? v : 256;
+    }();
+    const int64_t E = cur->ne[0], T = cur->ne[1], V = w->ne[1];
+    const int     K = (int) std::min<int64_t>(k_env, V);
+
+    ggml_tensor * rough = ggml_mul_mat(ctx0, model.output_sign, cur);       // [V, T]
+    cb(rough, "draft_head_rough", -1);
+    ggml_tensor * cand  = ggml_top_k(ctx0, rough, K);                       // [K, T] I32
+    ggml_tensor * rows  = ggml_get_rows(ctx0, w, ggml_reshape_1d(ctx0, cand, (int64_t) K * T)); // [E, K*T]
+    rows                = ggml_reshape_3d(ctx0, rows, E, K, T);
+    ggml_tensor * exact = ggml_mul_mat(ctx0, rows, ggml_reshape_3d(ctx0, cur, E, 1, T)); // [K, 1, T]
+    ggml_tensor * base  = ggml_scale_bias(ctx0, rough, 0.0f, -1e30f);       // [V, T]
+    ggml_tensor * out   = ggml_set_rows(ctx0, ggml_reshape_3d(ctx0, base, 1, V, T),
+                                        ggml_reshape_3d(ctx0, exact, 1, K, T), cand);
+    out = ggml_reshape_2d(ctx0, out, V, T);
+    cb(out, "draft_head_logits", -1);
+    return out;
 }

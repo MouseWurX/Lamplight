@@ -210,6 +210,37 @@ llama_kv_cache::llama_kv_cache(
         }
     }
 
+    // Lamplight 0252: LLAMA_KV_STRATA=q2_kv (the copy's type) is StrataFlux (Hyun et al., 2026), after FLYX
+    // (enwove/flyx, Apache-2.0): with the split, every cell's K and V also get a low-bit, Hadamard-turned copy on the
+    // card. Writing past the split scans the whole copy on the card, picks each row's most attended cells per KV head
+    // and reads only those exactly from RAM, correcting the copy's attention with them (StrataFlux's equation 8).
+    // Lossy (the cells it doesn't pick are read at the copy's bits): Turbo only, off unless set.
+    if (const char * ss = getenv("LLAMA_KV_STRATA"); ss != nullptr && *ss != '\0') {
+        ggml_type type = GGML_TYPE_COUNT;
+        for (int i = 0; i < GGML_TYPE_COUNT; ++i) {
+            const char * nm = ggml_type_name((ggml_type) i);
+            if (nm != nullptr && strcmp(nm, ss) == 0 && ggml_get_type_traits((ggml_type) i)->from_float_ref != nullptr) {
+                type = (ggml_type) i;
+            }
+        }
+        auto knob = [](const char * name, uint32_t def, uint32_t lo, uint32_t hi) {
+            const char * e = getenv(name);
+            return e != nullptr && *e != '\0' ? (uint32_t) std::min<long long>(std::max<long long>(atoll(e), lo), hi) : def;
+        };
+        const char * why = type == GGML_TYPE_COUNT ? "not a type the cache can hold (for example q2_kv, q3_0, q4_0 or q8_0)" :
+            split_req == 0 ? "it needs LLAMA_KV_SPLIT (the cells kept exactly on the card; the rest are read from RAM)" : nullptr;
+        if (why != nullptr) {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_KV_STRATA=%s NOT USED%s%s: %s\n", __func__, ss, *name_tag ? " for the " : "", name_tag, why);
+        } else {
+            strata.type   = type;
+            strata.denom  = knob("LLAMA_KV_STRATA_DENOM",  16, 1, 1 << 20);
+            strata.kmin   = knob("LLAMA_KV_STRATA_MIN",    32, 1, 1 << 16);
+            strata.kmax   = knob("LLAMA_KV_STRATA_MAX",   256, strata.kmin, 1 << 16);
+            strata.recent = knob("LLAMA_KV_STRATA_RECENT", 64, 0, 1 << 16);
+            strata.rows   = knob("LLAMA_KV_STRATA_ROWS",   16, 1, 64);
+        }
+    }
+
     // Lamplight 0039: LLAMA_KV_TIERS="q8_0:8192,q4_0:65536" (type:words, sharpest first) keeps the newest words
     // again at sharper types, in rings beside the cache; attention reads each word from the sharpest copy that has
     // it. LLAMA_KV_TIERS_SLACK (default 8192, rounded up to 256) is the biggest batch the windows hold through.
@@ -467,6 +498,15 @@ llama_kv_cache::llama_kv_cache(
             has_k && ggml_format_name(l.k_hot, "cache_%sk_hot_l%d", name_tag, il);
             has_v && ggml_format_name(l.v_hot, "cache_%sv_hot_l%d", name_tag, il);
             split_hot = split_req;
+            // Lamplight 0252: StrataFlux's copy of every cell, beside the hot cells on the card
+            if (strata_on()) {
+                // head-major, [D, cells, KV heads]: each head's cells in one run, as the card's products want them
+                const int64_t hk = hparams.n_head_kv(il);
+                l.k_strata = has_k ? ggml_new_tensor_3d(ctx_hot, strata.type, n_embd_k_gqa / hk, kv_size, hk) : nullptr;
+                l.v_strata = has_v ? ggml_new_tensor_3d(ctx_hot, strata.type, n_embd_v_gqa / hk, kv_size, hk) : nullptr;
+                has_k && ggml_format_name(l.k_strata, "cache_%sk_strata_l%d", name_tag, il);
+                has_v && ggml_format_name(l.v_strata, "cache_%sv_strata_l%d", name_tag, il);
+            }
         }
 
         // Lamplight 0039: the tiers' rings live beside the layer's K and V, on the same device
@@ -508,6 +548,20 @@ llama_kv_cache::llama_kv_cache(
     if (split_hot > 0) {
         LLAMA_LOG_INFO("%s: KV split: the first %u of %u cells of each card layer on the card, all of them in RAM (LLAMA_KV_SPLIT)\n",
             __func__, split_hot, kv_size);
+    }
+    if (strata_on()) {
+        size_t n = 0;
+        for (const auto & l : layers) {
+            n += (l.k_strata ? ggml_nbytes(l.k_strata) : 0) + (l.v_strata ? ggml_nbytes(l.v_strata) : 0);
+        }
+        if (n == 0) {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_KV_STRATA NOT USED%s%s: no layer of this cache is split onto a card\n", __func__, *name_tag ? " for the " : "", name_tag);
+            strata.type = GGML_TYPE_COUNT;
+        } else {
+            LLAMA_LOG_INFO("%s: StrataFlux: every cell again at %s on the card (%.2f MiB); writing past cell %u refines %u..%u cells "
+                "per row and KV head (1/%u), the newest %u always, batches up to %u rows (LLAMA_KV_STRATA)\n", __func__,
+                ggml_type_name(strata.type), n / (1024.0 * 1024.0), split_hot, strata.kmin, strata.kmax, strata.denom, strata.recent, strata.rows);
+        }
     }
 
     if (reuse) {
@@ -583,7 +637,7 @@ llama_kv_cache::llama_kv_cache(
         bool attn_rot_k =
             !attn_rot_disable &&
             n_embd_head_k_all > 0 &&
-            (ggml_is_quantized(type_k) || body_on()) && // Lamplight 0123: the records want Hadamard-turned words
+            (ggml_is_quantized(type_k) || body_on() || strata_on()) && // Lamplight 0123: the records want Hadamard-turned words; 0252: so does the copy
             hparams.n_embd_head_k() % 64 == 0;
 
         // always create Hadamard rotation tensors for DeepSeek lightning indexers
@@ -597,7 +651,7 @@ llama_kv_cache::llama_kv_cache(
         const bool attn_rot_v =
             !attn_rot_disable &&
             n_embd_head_v_all > 0 &&
-            (ggml_is_quantized(type_v) || body_on()) &&
+            (ggml_is_quantized(type_v) || body_on() || strata_on()) && // Lamplight 0252
             hparams.n_embd_head_v() % 64 == 0;
 
         if (attn_rot_k) {
@@ -1390,6 +1444,8 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
                 //    - (disabled) mask causally, if the sequence is the same as the one we are inserting
                 //    - mask SWA, using current max pos for that sequence in the cache
                 //                always insert in the cell with minimum pos
+                //  - the cell is shared by several sequences (e.g. after llama_memory_seq_cp in a unified cache):
+                //    - mask SWA, the cell must be masked for all of its sequences
                 bool can_use = cells.is_empty(idx);
 
                 if (!can_use && cells.seq_count(idx) == 1) {
@@ -1407,6 +1463,20 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
                         // SWA mask
                         if (llama_hparams::is_masked_swa(n_swa, swa_type, pos_cell, cells.seq_pos_max(seq_id_cell) + 1)) {
                             can_use = true;
+                        }
+                    }
+                } else if (!can_use && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
+                    const llama_pos pos_cell = cells.pos_get(idx);
+                    const auto &    seq_set  = cells.seq_get_all(idx);
+
+                    // SWA mask
+                    can_use = true;
+
+                    for (uint32_t seq_id_cell = 0; seq_id_cell < LLAMA_MAX_SEQ; ++seq_id_cell) {
+                        if (seq_set.test(seq_id_cell) &&
+                            !llama_hparams::is_masked_swa(n_swa, swa_type, pos_cell, cells.seq_pos_max(seq_id_cell) + 1)) {
+                            can_use = false;
+                            break;
                         }
                     }
                 }
@@ -1451,6 +1521,27 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
         return;
     }
 
+    // Lamplight 0260: remember where each tree round's rows go, for llama_tree_commit
+    if (ubatch.tree_up) {
+        for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
+            for (uint32_t ii = 0; ii < sinfo.size(); ++ii) {
+                const uint32_t i = s*sinfo.size() + ii;
+                if (ubatch.tree_up[i] == -1) {
+                    auto & tc = tree_cells[ubatch.seq_id[i][0]];
+                    tc.first = sinfo.strm[s];
+                    tc.second.clear();
+                }
+                if (ubatch.tree_up[i] != 0) {
+                    tree_cells[ubatch.seq_id[i][0]].second.push_back(sinfo.idxs[s][ii]);
+                }
+            }
+        }
+    } else if (!tree_cells.empty()) {
+        for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
+            tree_cells.erase(ubatch.seq_id[i][0]);
+        }
+    }
+
     // keep track of the max sequence position that we would overwrite with this ubatch
     // for non-SWA cache, this would be always empty
     llama_seq_id seq_pos_max_rm[LLAMA_MAX_SEQ];
@@ -1469,12 +1560,15 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
             const auto idx = sinfo.idxs[s][ii];
 
             if (!cells.is_empty(idx)) {
-                assert(cells.seq_count(idx) == 1);
+                // the cell can be shared by several sequences (see find_slot)
+                const auto &    seq_set = cells.seq_get_all(idx);
+                const llama_pos pos     = cells.pos_get(idx);
 
-                const llama_seq_id seq_id = cells.seq_get(idx);
-                const llama_pos    pos    = cells.pos_get(idx);
-
-                seq_pos_max_rm[seq_id] = std::max(seq_pos_max_rm[seq_id], pos);
+                for (uint32_t seq_id = 0; seq_id < LLAMA_MAX_SEQ; ++seq_id) {
+                    if (seq_set.test(seq_id)) {
+                        seq_pos_max_rm[seq_id] = std::max(seq_pos_max_rm[seq_id], pos);
+                    }
+                }
 
                 cells.rm(idx);
             }
@@ -1876,6 +1970,114 @@ bool llama_kv_cache::split_hot_used(const slot_info & sinfo) const {
         }
     }
     return false;
+}
+
+// ---------- Lamplight 0252 (LLAMA_KV_STRATA): StrataFlux ----------
+
+bool llama_kv_cache::has_strata(int32_t il) const {
+    if (!strata_on() || !has_split(il)) {
+        return false;
+    }
+    const auto & l = layers[map_layer_ids.at(il)];
+    return l.k_strata != nullptr && l.v_strata != nullptr && !l.strata_stale;
+}
+
+void llama_kv_cache::strata_mark_stale() const {
+    for (const auto & l : layers) {
+        if (l.k_strata != nullptr && !l.strata_stale) {
+            l.strata_stale = true;
+            LLAMA_LOG_WARN("%s: layer %d: StrataFlux's copy no longer matches the cache; the layer reads as LLAMA_KV_SPLIT does "
+                "until the chat is loaded again\n", __func__, l.il);
+        }
+    }
+}
+
+ggml_tensor * llama_kv_cache::get_kv_heads(ggml_context * ctx, int32_t il, uint32_t c0, uint32_t n, bool is_v, bool copy) const {
+    const auto & l = layers[map_layer_ids.at(il)];
+    ggml_tensor * t = copy ? (is_v ? l.v_strata : l.k_strata) : (is_v ? l.v : l.k);
+    GGML_ASSERT(t != nullptr && c0 + n <= t->ne[1] && (!is_v || !v_trans));
+    if (copy) {
+        return ggml_view_3d(ctx, t, t->ne[0], n, t->ne[2], t->nb[1], t->nb[2], t->nb[1]*c0);
+    }
+    const int64_t D = is_v ? hparams.n_embd_head_v(il) : hparams.n_embd_head_k(il);
+    return ggml_view_3d(ctx, t, D, n, hparams.n_head_kv(il), t->nb[1], ggml_row_size(t->type, D), t->nb[1]*c0);
+}
+
+ggml_tensor * llama_kv_cache::cpy_kv_strata(ggml_context * ctx, ggml_tensor * cur, ggml_tensor * idxs, int32_t il, bool is_v) const {
+    const auto & l = layers[map_layer_ids.at(il)];
+    ggml_tensor * t = is_v ? l.v_strata : l.k_strata;
+    GGML_ASSERT(t != nullptr && cur->ne[0] == t->ne[0] && cur->ne[1] == t->ne[2]);
+    // [D, H, T] -> [D, T, H]: each head's rows to its own run of cells, the cell list shared by the heads
+    return ggml_set_rows(ctx, t, ggml_permute(ctx, cur, 0, 2, 1, 3), idxs);
+}
+
+void llama_kv_cache::set_input_strata_prio(ggml_tensor * dst, const llama_ubatch * ubatch, const slot_info & sinfo, uint32_t n_kv) const {
+    GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer) && dst->type == GGML_TYPE_F32);
+    GGML_ASSERT(dst->ne[0] == (int64_t) n_kv && dst->ne[1] == (int64_t) ubatch->n_tokens);
+    const auto & cells = v_cells[sinfo.s0];
+    float * data = (float *) dst->data;
+    for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+        const llama_seq_id seq_id = ubatch->seq_id[i][0];
+        const llama_pos    p1     = ubatch->pos[i];
+        float * row = data + (size_t) i*n_kv;
+        for (uint32_t j = 0; j < n_kv; ++j) {
+            if (j >= cells.size() || cells.is_empty(j) || !cells.seq_has(j, seq_id) || cells.pos_get(j) > p1) {
+                row[j] = -1.0f;
+            } else {
+                row[j] = p1 - cells.pos_get(j) < (llama_pos) strata.recent ? 1e4f : 0.0f;
+            }
+        }
+    }
+}
+
+// the copy made again from the cache in RAM, which holds the same Hadamard-turned words the graph writes
+void llama_kv_cache::strata_refresh() {
+    if (!strata_on()) {
+        return;
+    }
+    const int64_t t0 = ggml_time_us();
+    std::vector<uint8_t> src;
+    std::vector<float>   f32;
+    std::vector<uint8_t> dst;
+    for (auto & l : layers) {
+        for (auto [from, to] : { std::make_pair(l.k, l.k_strata), std::make_pair(l.v, l.v_strata) }) {
+            if (from == nullptr || to == nullptr) {
+                continue;
+            }
+            const auto * tf = ggml_get_type_traits(from->type);
+            const int64_t n_per_row = from->ne[0];    // a cell: every KV head
+            const int64_t D  = to->ne[0];
+            const int64_t Hk = to->ne[2];
+            GGML_ASSERT(D*Hk == n_per_row);
+            const int64_t chunk = std::max<int64_t>(1, (64 << 20) / std::max<size_t>(1, from->nb[1]));
+            for (int64_t r0 = 0; r0 < to->ne[1]; r0 += chunk) {
+                const int64_t nr = std::min<int64_t>(chunk, to->ne[1] - r0);
+                src.resize(from->nb[1]*nr);
+                ggml_backend_tensor_get(from, src.data(), from->nb[1]*r0, src.size());
+                f32.resize(n_per_row*nr);
+                if (from->type == GGML_TYPE_F32) {
+                    memcpy(f32.data(), src.data(), f32.size()*sizeof(float));
+                } else {
+                    GGML_ASSERT(tf->to_float != nullptr);
+                    for (int64_t r = 0; r < nr; ++r) {
+                        tf->to_float(src.data() + from->nb[1]*r, f32.data() + n_per_row*r, n_per_row);
+                    }
+                }
+                // head-major: head h's run of cells [r0, r0 + nr)
+                std::vector<float> head(D*nr);
+                dst.resize(to->nb[1]*nr);
+                for (int64_t h = 0; h < Hk; ++h) {
+                    for (int64_t r = 0; r < nr; ++r) {
+                        memcpy(head.data() + D*r, f32.data() + n_per_row*r + D*h, D*sizeof(float));
+                    }
+                    ggml_quantize_chunk(to->type, head.data(), dst.data(), 0, nr, D, nullptr);
+                    ggml_backend_tensor_set(to, dst.data(), to->nb[2]*h + to->nb[1]*r0, dst.size());
+                }
+            }
+        }
+        l.strata_stale = false;
+    }
+    LLAMA_LOG_INFO("%s: StrataFlux: the copy made again from RAM in %.1f ms\n", __func__, (ggml_time_us() - t0) / 1000.0);
 }
 
 // ---------- Lamplight 0039 (LLAMA_KV_TIERS): Progressive Memory ----------
@@ -2904,6 +3106,141 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
     }
 }
 
+// Lamplight 0260: tree rounds, after FLYX's tree verification (enwove/flyx, Apache-2.0, docs/design/tree-verification.md):
+// row i of a round attends to the committed context, its ancestors and itself. The plain pass already hid deeper rows
+// (later positions); this hides the round's rows at the same or a shallower depth that aren't ancestors.
+void llama_kv_cache::set_input_tree_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, const slot_info & sinfo) const {
+    if (!ubatch->tree_up) {
+        return;
+    }
+    if (attn_mask.kv_pos || (attn_mask.raw && attn_mask.raw->type == GGML_TYPE_I32)) {
+        GGML_ABORT("tree round with a position-made mask (LLAMA_KQ_MASK_BUILD / LLAMA_KQ_MASK_POS): see llama_tree_unsupported");
+    }
+    if (!attn_mask.raw || !attn_mask.raw->buffer) {
+        return;
+    }
+    ggml_tensor * dst = attn_mask.raw;
+    GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer));
+    GGML_ASSERT(!attn_mask.block_uniform);
+
+    const int64_t n_kv = dst->ne[0];
+    const int32_t * rows_all = attn_mask.rows && attn_mask.rows->buffer ? (const int32_t *) attn_mask.rows->data : nullptr;
+    const uint32_t n_tps = sinfo.size();
+
+    for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
+        const int32_t * rows = rows_all ? rows_all + s*n_kv : nullptr;
+
+        // the mask column of each cell of a tree row, -1 if none
+        std::unordered_map<uint32_t, int64_t> col_of;
+        for (uint32_t ii = 0; ii < n_tps; ++ii) {
+            if (ubatch->tree_up[s*n_tps + ii] != 0) {
+                col_of[sinfo.idxs[s][ii]] = -1;
+            }
+        }
+        if (col_of.empty()) {
+            continue;
+        }
+        if (rows) {
+            for (int64_t c = 0; c < n_kv; ++c) {
+                auto it = rows[c] >= 0 ? col_of.find((uint32_t) rows[c]) : col_of.end();
+                if (it != col_of.end()) {
+                    it->second = c;
+                }
+            }
+        } else {
+            for (auto & it : col_of) {
+                it.second = it.first < (uint32_t) n_kv ? (int64_t) it.first : -1;
+            }
+        }
+
+        for (uint32_t r = 0; r < n_tps; ++r) {
+            if (ubatch->tree_up[s*n_tps + r] != -1) {
+                continue;
+            }
+            uint32_t e = r + 1;
+            while (e < n_tps && ubatch->tree_up[s*n_tps + e] > 0) {
+                ++e;
+            }
+            // ancestor lists, row-relative
+            const uint32_t n = e - r;
+            std::vector<std::vector<uint8_t>> anc(n, std::vector<uint8_t>(n, 0));
+            for (uint32_t k = 0; k < n; ++k) {
+                if (k > 0) {
+                    const int32_t up = ubatch->tree_up[s*n_tps + r + k];
+                    GGML_ASSERT(up > 0 && (uint32_t) up <= k && "tree round cut across ubatches");
+                    anc[k] = anc[k - up];
+                }
+                anc[k][k] = 1;
+            }
+            for (uint32_t k = 1; k < n; ++k) {
+                const uint64_t idst = (uint64_t) n_kv*(s*n_tps + r + k);
+                for (uint32_t m = 1; m < n; ++m) {
+                    if (anc[k][m]) {
+                        continue;
+                    }
+                    const int64_t c = col_of[sinfo.idxs[s][r + m]];
+                    if (c < 0) {
+                        continue;
+                    }
+                    if (dst->type == GGML_TYPE_F16) {
+                        ((ggml_fp16_t *) dst->data)[idst + c] = ggml_fp32_to_fp16(-INFINITY);
+                    } else {
+                        ((float *) dst->data)[idst + c] = -INFINITY;
+                    }
+                }
+            }
+        }
+    }
+}
+
+const char * llama_kv_cache::tree_unsupported() const {
+    if (other) {
+        return "a chat memory that shares its cells";
+    }
+    if (!tiers.empty()) {
+        return "chat memory tiers (LLAMA_KV_TIERS)";
+    }
+    if (hparams.ple_n_heads > 0) {
+        return "n-gram inputs that read the tokens before each row";
+    }
+    if (hparams.use_alibi) {
+        return "ALiBi";
+    }
+    if (getenv("LLAMA_KQ_MASK_BUILD") || getenv("LLAMA_KQ_MASK_POS")) {
+        return "the mask made from positions (LLAMA_KQ_MASK_BUILD / LLAMA_KQ_MASK_POS)";
+    }
+    return nullptr;
+}
+
+bool llama_kv_cache::tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) {
+    auto it = tree_cells.find(seq_id);
+    if (it == tree_cells.end()) {
+        return other != nullptr; // a sharing cache follows its owner
+    }
+    const auto & tc = it->second.second;
+    std::vector<uint8_t> kept(tc.size(), 0);
+    for (int32_t k = 0; k < n_keep; ++k) {
+        if (keep[k] < 0 || (size_t) keep[k] >= tc.size() || (k > 0 && keep[k] <= keep[k - 1])) {
+            LLAMA_LOG_ERROR("%s: bad kept row %d\n", __func__, keep[k]);
+            return false;
+        }
+        kept[keep[k]] = 1;
+    }
+    // the dropped rows' cells are freed, but the head stays after the round: words written next go after the kept
+    // path, so the cells keep the positions' order (an attention sum adds its cells in cell order), until the cache
+    // wraps around and fills the holes
+    auto & cells = v_cells[it->second.first];
+    for (size_t k = 0; k < tc.size(); ++k) {
+        const uint32_t idx = tc[k];
+        if (kept[k] || cells.is_empty(idx) || !cells.seq_has(idx, seq_id)) {
+            continue;
+        }
+        cells.seq_rm(idx, seq_id);
+    }
+    tree_cells.erase(it);
+    return true;
+}
+
 void llama_kv_cache::set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const {
     const int64_t n_tokens = ubatch->n_tokens;
 
@@ -3129,6 +3466,8 @@ ggml_cgraph * llama_kv_cache::build_graph_shift(llm_graph_result * res, llama_co
     // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
     GGML_ASSERT(!other);
 
+    strata_mark_stale(); // Lamplight 0252: the shift turns K in RAM only
+
     auto * ctx = res->get_ctx();
     auto * gf  = res->get_gf();
 
@@ -3313,6 +3652,7 @@ const slot_info_vec_t *   sinfos_in) {
     }
 
     split_refresh(); // Lamplight 0036
+    strata_refresh(); // Lamplight 0252
     tiers_forget(0, -1); // Lamplight 0039: a loaded chat is read from the main cache until new words are written
 }
 
@@ -4107,6 +4447,9 @@ ggml_tensor * llama_kv_cache_context::build_input_idxs_hot(ggml_context * ctx, c
 void llama_kv_cache_context::set_input_idxs_hot(ggml_tensor * dst, const llama_ubatch * ubatch) const {
     kv->set_input_idxs_hot(dst, ubatch, sinfos[i_cur]);
 }
+void llama_kv_cache_context::set_input_strata_prio(ggml_tensor * dst, const llama_ubatch * ubatch) const {
+    kv->set_input_strata_prio(dst, ubatch, sinfos[i_cur], n_kv);
+}
 
 ggml_tensor * llama_kv_cache_context::get_k(ggml_context * ctx, int32_t il) const {
     return kv->get_k(ctx, il, n_kv, sinfos[i_cur]);
@@ -4162,6 +4505,9 @@ void llama_kv_cache_context::set_input_v_idxs(ggml_tensor * dst, const llama_uba
 
 void llama_kv_cache_context::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const {
     kv->set_input_attn_mask(attn_mask, ubatch, causal_attn);
+    if (ubatch->tree_up) {
+        kv->set_input_tree_mask(attn_mask, ubatch, sinfos[i_cur]); // Lamplight 0260
+    }
 }
 
 void llama_kv_cache_context::set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const {

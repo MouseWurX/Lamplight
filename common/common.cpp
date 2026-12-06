@@ -2435,6 +2435,10 @@ llama_batch_ext * common_batch::get_sub_batch(int32_t off, int32_t n) {
         if (t.decision_order != 0) {
             llama_batch_ext_set_decision_order(res, idx, (llama_decision_order) t.decision_order);
         }
+        // Lamplight 0260: a tree row; a sub-batch must hold its whole round
+        if (t.tree_up != 0 && !llama_batch_ext_set_tree_up(res, idx, t.tree_up)) {
+            GGML_ABORT("%s: tree row %d is cut from its round (sub-batch at %d)\n", __func__, i, off);
+        }
     }
 
     return res;

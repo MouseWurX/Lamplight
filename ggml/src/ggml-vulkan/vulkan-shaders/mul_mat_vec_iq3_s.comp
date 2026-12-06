@@ -9,7 +9,9 @@ FLOAT_TYPE temp[NUM_COLS][NUM_ROWS];
 
 // invocations per superblock. with many columns, 8 invocations need too many
 // registers and spill, so use 16 to halve the per-invocation B working set
-const uint TPB = NUM_COLS <= 4 ? 8 : 16;
+// Lamplight 0243: exact rounds fix TPB (spec constant 3) so a row sums alike whatever the round's columns
+layout (constant_id = 3) const uint FIXED_TPB = 0;
+const uint TPB = FIXED_TPB != 0 ? FIXED_TPB : (NUM_COLS <= 4 ? 8 : 16);
 const uint NL  = 32 / TPB; // l steps per invocation
 
 void calc_superblock(const uint a_offset, const uint b_offset, const uint itid, const uint i, const uint num_blocks_per_row, const uint first_row, const uint num_rows) {
