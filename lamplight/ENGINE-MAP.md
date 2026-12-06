@@ -1678,3 +1678,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-types.h}`, `tests/test-backend-ops.cpp` (perf cases); new `ggml/src/ggml-vulkan/ggml-vulkan-tuning.h`, `lamplight/tools/vk-tune.py`.
 - **Re-check on rebase:** the MMVQ and workgroup heuristics moving.
 - **Tests:** see PATCHES.md.
+
+### 0286-warm-pin-live: the warm tier pinned and unpinned live (POST /context `trim_ram` `unpin` / `pin`)
+- **Why:** the owner asked (Dec 6) to keep about 3 GB of RAM free with the busy experts locked in RAM, giving the coldest back live and pinning more when RAM frees up. 0020 pinned once and kept the locks until the engine stopped.
+- **How:** `src/llama-expert-tiers.cpp`: a `warm_state` per brain (the checked ranking, busiest first; the next one to look at; the pinned experts in rank order, each with its `llama_mlock`s). `warm_pin_more` pins in rank order until a budget or a refused lock; `llama_model_warm_pin(model, mib)` unpins from the back (coldest) with `llama_mlock::unlock()` (new: the locks had no unlock) and moves `next` back, or pins more within free RAM less `LLAMA_EXPERT_WARM_HEADROOM_MIB`. `llama_expert_tiers_forget` from `~llama_model` unlocks before the mapping goes. Server: `trim_ram` takes an object `{"unpin": N}` / `{"pin": N}`; it runs at once like the trim.
+- **New API:** `llama_model_warm_pin`, struct `llama_warm_pin`.
+- **Words:** unchanged (the same bytes; only what stays in RAM changes). Neighbouring experts share a page at their edges, so an unpin can let one shared page go early (the system pages it back on the next touch).
+- **Upstream files:** `include/llama.h`, `src/llama-mmap.{h,cpp}`, `src/llama-model.cpp`, `tools/server/server-context.cpp` (and Lamplight's own `src/llama-expert-tiers.{h,cpp}`).
+- **Tests:** `lamplight/tests/guppi.py` (Dec 6, cloud, processor): pin, unpin, pin again, bad size; the RAM watch in 0287.
+
