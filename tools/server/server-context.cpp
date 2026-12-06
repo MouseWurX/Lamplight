@@ -2020,7 +2020,12 @@ private:
         spec_gate_rate = 0.0f; // Lamplight 0017: a context change may have turned the key off
         spec_gate_time = false;
         spec_width_max = 0; // Lamplight 0224
-        if (const char * sw = getenv("LLAMA_SPEC_WIDTH"); sw != nullptr && *sw != '\0') {
+        // Lamplight 0284: auto unless LLAMA_SPEC_WIDTH=off (or 0); lossless, only the number of guesses changes
+        const char * sw = getenv("LLAMA_SPEC_WIDTH");
+        if (sw == nullptr || *sw == '\0') {
+            sw = "auto";
+        }
+        if (strcmp(sw, "off") != 0 && strcmp(sw, "0") != 0) {
             if (strcmp(sw, "auto") == 0) {
                 int w = params.speculative.draft.n_max;
                 if (const char * wm = getenv("LLAMA_SPEC_WIDTH_MAX"); wm != nullptr && atoi(wm) > 0) {
@@ -2035,9 +2040,10 @@ private:
                 SRV_WRN("!!! LLAMA_SPEC_WIDTH=%s NOT USED: it must be auto\n", sw);
             }
         }
-        if (const char * gt = getenv("LLAMA_SPEC_GATE_TIME"); gt != nullptr && strcmp(gt, "1") == 0) {
+        // Lamplight 0284: on unless LLAMA_SPEC_GATE_TIME=0 (lossless: drafting pauses while it writes slower)
+        if (const char * gt = getenv("LLAMA_SPEC_GATE_TIME"); gt == nullptr || *gt == '\0' || strcmp(gt, "0") != 0) {
             spec_gate_time = true; // Lamplight 0142
-            SRV_INF("%s", "drafts go on only while they write faster (LLAMA_SPEC_GATE_TIME=1)\n");
+            SRV_INF("%s", "drafts go on only while they write faster (LLAMA_SPEC_GATE_TIME, on; =0 turns it off)\n");
         }
         if (const char * g = getenv("LLAMA_SPEC_GATE"); g != nullptr && *g != '\0') {
             const float v = (float) atof(g);
@@ -2488,9 +2494,9 @@ private:
 
         {
             // Lamplight 0194 (after Avalon 5f1cdc76), LLAMA_CKPT_LEAN=1: less host work around the context checkpoints.
-            // Off unless set
+            // On unless LLAMA_CKPT_LEAN=0 (Lamplight 0284)
             const char * LLAMA_CKPT_LEAN = getenv("LLAMA_CKPT_LEAN");
-            ckpt_lean = LLAMA_CKPT_LEAN != nullptr && strcmp(LLAMA_CKPT_LEAN, "1") == 0;
+            ckpt_lean = LLAMA_CKPT_LEAN == nullptr || *LLAMA_CKPT_LEAN == '\0' || strcmp(LLAMA_CKPT_LEAN, "0") != 0; // Lamplight 0284: on unless =0
             if (ckpt_lean) {
                 const char * um = getenv("LLAMA_CKPT_USER_MIN");
                 ckpt_user_min = um != nullptr && *um != '\0' ? std::max(0, atoi(um)) : 512;
@@ -2689,8 +2695,8 @@ private:
         }
 
         // Lamplight 0193 (after Avalon 525aff21), LLAMA_RESERVE_AT_LOAD=1: the reservation of the compute graphs that the
-        // slots' setup asked for after the load is made now, so the first request does not pay for it. Off unless set
-        if (const char * rv = getenv("LLAMA_RESERVE_AT_LOAD"); rv != nullptr && strcmp(rv, "1") == 0) {
+        // slots' setup asked for after the load is made now, so the first request does not pay for it. On unless =0 (Lamplight 0284)
+        if (const char * rv = getenv("LLAMA_RESERVE_AT_LOAD"); rv == nullptr || *rv == '\0' || strcmp(rv, "0") != 0) { // Lamplight 0284: on unless =0
             const int64_t t0 = ggml_time_us();
             llama_reserve_pending(ctx_tgt);
             if (ctx_dft) {

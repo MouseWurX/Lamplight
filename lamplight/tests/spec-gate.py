@@ -47,17 +47,19 @@ def serve(port, env, spec):
         p.terminate(); p.wait()
     return res, open(log, encoding='utf-8', errors='replace').read()
 
-plain, _ = serve(50251, {}, ['--spec-type', 'none'])
-off, _ = serve(50252, {}, SPEC)
+# Lamplight 0284: the time gate (0142) and the auto width (0224) are on by default; this test is about 0034 alone
+OFF = {'LLAMA_SPEC_GATE_TIME': '0', 'LLAMA_SPEC_WIDTH': 'off'}
+plain, _ = serve(50251, OFF, ['--spec-type', 'none'])
+off, _ = serve(50252, OFF, SPEC)
 check('drafting is on and mostly thrown away without the gate', off[0][1] > 50 and off[0][2] < 0.6*off[0][1], f'{off[0][1:]}')
-on, log = serve(50253, {'LLAMA_SPEC_GATE': '0.5'}, SPEC)
+on, log = serve(50253, {**OFF, 'LLAMA_SPEC_GATE': '0.5'}, SPEC)
 check('the gate says it is on', 'drafts pause while fewer than 50%' in log)
 check('the gate pauses drafting', log.count('drafts paused') >= 2, f'{log.count("drafts paused")} pauses')
 check('it tries again after a pause (drafts still made, far fewer)', 0 < on[0][1] < off[0][1]/2, f'{on[0][1]} vs {off[0][1]}')
 check('pauses grow (8, then 16 words)', 'drafts paused for 16 words' in log)
 check('two replies in a row give the same words', on[0][0] == on[1][0])
 check('the words are those of writing without drafts (on this brain)', on[0][0] == plain[0][0])
-_, log = serve(50254, {'LLAMA_SPEC_GATE': '2'}, SPEC)
+_, log = serve(50254, {**OFF, 'LLAMA_SPEC_GATE': '2'}, SPEC)
 check('a rate of 2 says NOT USED', 'LLAMA_SPEC_GATE=2 NOT USED' in log)
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

@@ -447,7 +447,8 @@ struct common_sampler * common_sampler_init(
     }
 
     // Lamplight 0271: with LLAMA_GRAMMAR_CHECK=1 the backend keeps sampling and the host checks its tokens
-    static const bool grammar_check_env = [] { const char * v = getenv("LLAMA_GRAMMAR_CHECK"); return v && atoi(v) > 0; }();
+    // Lamplight 0284: on unless LLAMA_GRAMMAR_CHECK=0
+    static const bool grammar_check_env = [] { const char * v = getenv("LLAMA_GRAMMAR_CHECK"); return v == nullptr || *v == '\0' || atoi(v) > 0; }();
     const bool grammar_check = grmr && params.backend_sampling && grammar_check_env && !rbudget;
 
     if (grmr && params.backend_sampling && !grammar_check) {

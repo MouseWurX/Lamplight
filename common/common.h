@@ -300,7 +300,7 @@ struct common_params_sampling {
     std::string               reasoning_budget_message;        // message injected before end tag when budget exhausted
     bool                      reasoning_control = false;       // create the budget sampler on demand so reasoning can be ended at runtime
 
-    bool backend_sampling = false;
+    bool backend_sampling = true; // Lamplight 0284: on by default (lossless; --no-backend-sampling turns it off)
 
     // print the parameters into a string
     std::string print() const;

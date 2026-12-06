@@ -65,10 +65,10 @@ def run_all():
 p, log_host = start({}, [], 'host')
 host = run_all()
 stop(p)
-p, log_off = start({}, ['--backend-sampling'], 'off')
+p, log_off = start({'LLAMA_GRAMMAR_CHECK': '0'}, ['--backend-sampling'], 'off')  # 0284: on by default
 off = run_all()
 stop(p)
-p, log_on = start({'LLAMA_GRAMMAR_CHECK': '1'}, ['--backend-sampling'], 'on')
+p, log_on = start({}, ['--backend-sampling'], 'on')  # 0284: on by default
 on = run_all()
 free = [gen(pr, '') for _ in GRAMMARS for pr in PROMPTS]
 stop(p)

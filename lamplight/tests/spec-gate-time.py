@@ -44,16 +44,18 @@ def serve(port, env, spec):
         p.terminate(); p.wait()
     return res, open(log, encoding='utf-8', errors='replace').read()
 
-plain, _ = serve(50351, {}, ['--spec-type', 'none'])
-off, _ = serve(50352, {}, SPEC)
+# Lamplight 0284: the gate and the auto width are on by default, so the 'off' runs turn them off by key
+OFF = {'LLAMA_SPEC_GATE_TIME': '0', 'LLAMA_SPEC_WIDTH': 'off'}
+plain, _ = serve(50351, OFF, ['--spec-type', 'none'])
+off, _ = serve(50352, OFF, SPEC)
 check('drafting is on without the gate', off[0][1] > 50, f'{off[0][1:]}')
-on, log = serve(50353, {'LLAMA_SPEC_GATE_TIME': '1', 'LLAMA_SPEC_GATE_TIME_TEST_DRAFT_MS': '40'}, SPEC)
+on, log = serve(50353, {'LLAMA_SPEC_WIDTH': 'off', 'LLAMA_SPEC_GATE_TIME_TEST_DRAFT_MS': '40'}, SPEC)  # 0284: the gate on by default
 check('the time gate says it is on', 'drafts go on only while they write faster' in log)
 check('a slow drafter is paused', log.count('time pause') >= 2, f'{log.count("time pause")} pauses')
 check('pauses grow (8, then 16 words)', 'drafts paused for 16 words' in log)
 check('far fewer drafts, but it still tries again', 0 < on[0][1] < off[0][1]/2, f'{on[0][1]} vs {off[0][1]}')
 check('the words are those of writing without drafts', on[0][0] == plain[0][0] and on[1][0] == plain[0][0])
-fast, flog = serve(50354, {'LLAMA_SPEC_GATE_TIME': '1'}, SPEC)
+fast, flog = serve(50354, {'LLAMA_SPEC_WIDTH': 'off'}, SPEC)  # 0284: the gate on by default
 check('without the slow drafter: the same words, and it still drafts', fast[0][0] == plain[0][0] and fast[0][1] > 0, f'{fast[0][1:]}')
 print(f'info: drafts made off {off[0][1]}, slow drafter {on[0][1]}, this machine {fast[0][1]} ({flog.count("time pause")} pauses)')
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
