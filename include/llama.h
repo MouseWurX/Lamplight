@@ -1220,6 +1220,8 @@ extern "C" {
     // the lowest free memory over the context's cards (MiB) as the guard reads it, -1 = unknown or the guard is off
     LLAMA_API int64_t llama_live_guard_free_mib(struct llama_context * ctx);
     LLAMA_API uint32_t llama_live_guard_margin_mib(const struct llama_context * ctx);
+    // Lamplight 0287: read prompts at this step from now on (0 = the step the context was made with; never more than it)
+    LLAMA_API void     llama_set_step_use(struct llama_context * ctx, uint32_t step);
 
     // Lamplight 0201: give RAM back while the brain stays loaded and nothing changes. The pages of the brain's weights
     // that are read from the mapped file into RAM (with mmap on) are dropped from this process's working set; they stay
