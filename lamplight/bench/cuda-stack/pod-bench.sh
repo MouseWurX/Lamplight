@@ -89,6 +89,7 @@ if [ "$L_OK" = 1 ]; then
   want L-XE-fuse    && run L-XE-fuse    "$E $R LLAMA_MTP_FUSE=1" $BEST   # 0227 with 0289's fix
   # the token tables on the card: no processor split (and its copies and waits) in every verify and draft step
   EMB=(-ot 'token_embd\.weight=CUDA0' -otd 'token_embd\.weight=CUDA0' -otd 'nextn\.embed_tokens=CUDA0')
+  want L-plainE-emb && run L-plainE-emb "$E" -ot 'token_embd\.weight=CUDA0'
   want L-XE-emb     && run L-XE-emb     "$E $R" $BEST "${EMB[@]}"
   want L-XE-all     && run L-XE-all     "$E $R LLAMA_MTP_FUSE=1" $BEST "${EMB[@]}"   # fuse and the lean chain do not mix
   want L-XE-leanemb && run L-XE-leanemb "$E $R LLAMA_MTP_CHAIN=lean" $BEST "${EMB[@]}"

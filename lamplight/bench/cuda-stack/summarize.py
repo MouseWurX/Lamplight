@@ -28,7 +28,7 @@ for n in names:
         m = med(rs, "eng_gen_tps") or med(rs, "client_gen_tps"); cells.append(f"{m:.1f}" if m else "-")
         acc.append(f"{rs[0]['draft_acc']}/{rs[0]['draft_n']}" if rs and rs[0].get("draft_n") else "-")
         w = rs[0]["content"] if rs else None
-        refs = ["fx-plain"] if n.startswith("fx") else ["L-plain", "L-plainF", "L-plainS", "L-plainE"]
+        refs = ["fx-plain"] if n.startswith("fx") else ["L-plain", "L-plainF", "L-plainS", "L-plainE"]  # plainE-emb is checked against plainE
         if w is None: same.append("-"); continue
         same.append("".join(("=" if plains[r] and timed(plains[r], k) and timed(plains[r], k)[0]["content"] == w else
                              ("x" if plains[r] else "?")) for r in refs))
