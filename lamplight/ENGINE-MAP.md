@@ -1484,6 +1484,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** new row-count-dependent choices in `ggml_cuda_get_best_fattn_kernel_any`, the ncols switches and `launch_fattn`'s stream-K block count; the MMA kernel's `kbc` formula (the split relies on `gridDim.x` being a multiple of the tile count).
 - **Tests:** `test-round-rows CUDA0 --exact`; `lamplight/bench/cuda-stack` (L-plainE vs L-XE*, L-df15E, L-dftreeE words).
 
+### 0289-mtp-fuse-state-row: a multi-row draft step hands on its last row's state (on, a fix)
+- **Why:** 0227's fused catch-up drafted from the wrong state after its first guess (kept 48% to 30% on the test PC).
+- **How:** `llama_context::decode`, the nextn extraction: with `embeddings_nextn_masked` and a `t_h_nextn` that still has every ubatch row (MTP graphs set it before `inp_out_ids`), copy the rows whose `ubatch.output[i]` is set, in order, instead of the first `n_outputs` rows. `common/speculative.cpp`: `LLAMA_MTP_TRACE_DRAFTS=1` prints each MTP round's draft.
+- **Upstream files:** `src/llama-context.cpp`, `common/speculative.cpp`.
+- **Re-check on rebase:** a model graph that crops `t_h_nextn` itself (then n_rows == ne[1] and the old copy runs); 0227's held-row code in `common_speculative_impl_draft_mtp`.
+- **Tests:** `lamplight/tests/mtp-fuse-drafts.py <bin> <tiny qwen35 MTP brain>`.
+
 ### 0280-mtp-chain-lean: the on-card MTP chain, one row a pass (`LLAMA_MTP_CHAIN=lean`)
 - **Off unless `LLAMA_MTP_CHAIN=lean`** (`=1` keeps 0277's chain). Logs `graph_mtp: MTP draft chain on the card, one row a pass` once, or `!!! LLAMA_MTP_CHAIN=lean NOT USED` when the attention input can't take it (then 0277's chain runs).
 - **Why:** 0277 ran n passes of n rows and lost (draft 5.8 to 7.6 ms a round). FLYX (enwove/flyx, Apache-2.0, `mtp_draft`) runs each draft step as one row inside one graph: no host round trip, no wasted rows.

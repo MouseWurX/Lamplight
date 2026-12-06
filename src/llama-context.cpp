@@ -3785,7 +3785,21 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 float * embd_nextn_out = embd_nextn.data + offset*n_embd;
 
                 GGML_ASSERT((offset + n_rows)*n_embd <= (int64_t) embd_nextn.size);
-                ggml_backend_tensor_get_async(backend_h, t_h_nextn, embd_nextn_out, 0, n_rows*n_embd*sizeof(float));
+                if (masked && t_h_nextn->ne[1] == (int64_t) ubatch.n_tokens && n_rows < (int64_t) ubatch.n_tokens) {
+                    // Lamplight 0289: the graph kept every row (an MTP draft step does), so only the output rows are
+                    // copied, in order; taking the first n_outputs rows handed a multi-row draft step (0227's fused
+                    // catch-up) the state of its first row instead of its last
+                    const size_t row_bytes = (size_t) n_embd*sizeof(float);
+                    int64_t k = 0;
+                    for (uint32_t i = 0; i < ubatch.n_tokens && k < n_rows; ++i) {
+                        if (ubatch.output[i]) {
+                            ggml_backend_tensor_get_async(backend_h, t_h_nextn, embd_nextn_out + k*n_embd, i*t_h_nextn->nb[1], row_bytes);
+                            ++k;
+                        }
+                    }
+                } else {
+                    ggml_backend_tensor_get_async(backend_h, t_h_nextn, embd_nextn_out, 0, n_rows*n_embd*sizeof(float));
+                }
                 extract_all_idxs = extract_all_idxs || !masked;
             }
         }

@@ -2793,6 +2793,14 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 continue;
             }
 
+            static const bool trace_drafts = getenv("LLAMA_MTP_TRACE_DRAFTS") != nullptr; // Lamplight 0289: one line a round, for tests
+            if (trace_drafts) {
+                fprintf(stderr, "mtp draft pos0=%d:", (int) dp.pos0);
+                for (auto t : *dp.result) {
+                    fprintf(stderr, " %d", t);
+                }
+                fprintf(stderr, "\n");
+            }
             if (dp.result->size() < (size_t) params.n_min) {
                 dp.result->clear();
             }
