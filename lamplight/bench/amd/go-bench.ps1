@@ -2,7 +2,7 @@
 # Same tests as npc and the pod kit: prompts a/b/c (code / explain / summary), ctx 4096, greedy, 512 tokens, thinking off,
 # 1 warm-up + 2 timed runs, median; plain, MTP n3 / n7, FLYX's Vulkan ports (GGML_VK_EXACT_ROUNDS, GGML_VK_ROUND_ROWS),
 # the npc best mix; every drafted answer compared word for word with plain. No Python or Node needed.
-# Usage: go-bench.ps1 -Bin <folder with llama-server.exe> -Model <gguf> -Mtp <mtp gguf> -Out <folder> [-Only name,name] [-CapSec 900]
+# Usage: go-bench.ps1 -Bin <folder with llama-server.exe> -Model <gguf> -Mtp <mtp gguf | embedded> -Out <folder> [-Only name,name] [-CapSec 900]
 param([Parameter(Mandatory)][string]$Bin, [Parameter(Mandatory)][string]$Model, [string]$Mtp = '',
       [Parameter(Mandatory)][string]$Out, [string[]]$Only = @(), [int]$CapSec = 900, [int]$Runs = 2, [int]$Port = 8094)
 $ErrorActionPreference = 'Continue'
@@ -12,9 +12,10 @@ $prompts = [ordered]@{
   a = 'Write a Python function that parses an ISO 8601 date string without using datetime, with tests.'
   b = 'Explain how a refrigerator works to a 12 year old, in about 300 words.'
   c = $readme + "`n`nSummarize this in 10 bullet points." }
-$mtp3 = "-md `"$Mtp`" --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.3"
-$mtp7 = "-md `"$Mtp`" --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3"
-$best = "-md `"$Mtp`" --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling"
+$md = if ($Mtp -eq 'embedded') { '' } else { "-md `"$Mtp`"" }   # -Mtp embedded: the MTP layer is inside the model file
+$mtp3 = "$md --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.3"
+$mtp7 = "$md --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3"
+$best = "$md --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling"
 $cfgs = @(
   @{n='vk-plain'; e=''; a=''}, @{n='vk-plain-exact'; e='GGML_VK_EXACT_ROUNDS=1'; a=''},
   @{n='vk-mtp3'; e=''; a=$mtp3}, @{n='vk-mtp3-exact'; e='GGML_VK_EXACT_ROUNDS=1'; a=$mtp3},
