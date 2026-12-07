@@ -249,6 +249,16 @@
    "ok": false,
    "line": "",
    "fails": []
+  },
+  "tbo-vk": {
+   "exit": "1",
+   "ok": false,
+   "line": "1/2 backends passed",
+   "fails": [
+    "[ADD] ERR = 0.000020082 > 0.000000100   LOOP_CTRL(n=2304,r=64,T=8): \u001b[1;31mFAIL\u001b[0m",
+    "Backend Vulkan0: \u001b[1;31mFAIL\u001b[0m",
+    "\u001b[1;31mFAIL\u001b[0m"
+   ]
   }
  },
  "checks": [
@@ -257,7 +267,8 @@
   "vk-cal-mtp: words differ from plain (yes,yes,NO,-)",
   "vk-g-mtp: words differ from plain (yes,yes,NO,-)",
   "rr-cuda-exact: exit 1",
-  "tbo-cuda: exit 134"
+  "tbo-cuda: exit 134",
+  "tbo-vk: exit 1"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }

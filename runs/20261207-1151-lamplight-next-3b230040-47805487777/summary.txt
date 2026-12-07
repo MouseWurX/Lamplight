@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - cu-cal-mtp: words differ from plain (NO,NO,NO,-); cu-g-mtp: words differ from plain (NO,NO,NO,yes); vk-cal-mtp: words differ from plain (yes,yes,NO,-); vk-g-mtp: words differ from plain (yes,yes,NO,-); rr-cuda-exact: exit 1; tbo-cuda: exit 134
+Lamplight stand-in bench: CHECK - cu-cal-mtp: words differ from plain (NO,NO,NO,-); cu-g-mtp: words differ from plain (NO,NO,NO,yes); vk-cal-mtp: words differ from plain (yes,yes,NO,-); vk-g-mtp: words differ from plain (yes,yes,NO,-); rr-cuda-exact: exit 1; tbo-cuda: exit 134; tbo-vk: exit 1
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -25,6 +25,10 @@ Tests
   rr-vk-exact      pass  
   rr-vk            pass  
   tbo-cuda         FAIL (exit 134)  
+  tbo-vk           FAIL (exit 1)  1/2 backends passed
+      [ADD] ERR = 0.000020082 > 0.000000100   LOOP_CTRL(n=2304,r=64,T=8): [1;31mFAIL[0m
+      Backend Vulkan0: [1;31mFAIL[0m
+      [1;31mFAIL[0m
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.
