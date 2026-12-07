@@ -9,7 +9,7 @@
 // Budget mode, for a key that cannot read the balance: STANDIN_BUDGET_USD = (the balance the owner gave) - 20. The
 // dispatcher then never commits more than that in total (each test's cap is held until it ends, then its real
 // cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account.
-// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (20), MAX_PRICE (2.0), MAX_AGE_H (12), POLL_S (60),
+// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (20), MAX_PRICE (2.8: the RTX PRO 6000 fallback is $2.69/h), MAX_AGE_H (12), POLL_S (60), RETRY_MIN (30),
 //      GPU_TYPES ("NVIDIA GeForce RTX 5090"), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
 // Ctrl+C or closing it deletes every pod it started. Needs Node 18+ and git (push rights for the results branch).
 import { execFileSync } from "node:child_process";
@@ -19,9 +19,10 @@ import path from "node:path";
 const E = process.env;
 const KEY = E.RUNPOD_API_KEY || "";
 const REPO = E.REPO || "MouseWurX/Lamplight";
-const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 20), MAXP = +(E.MAX_PRICE || 2.0);
-const MAX_AGE_H = +(E.MAX_AGE_H || 12), POLL_S = +(E.POLL_S || 60);
-const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5090").split(",").map((s) => s.trim()).filter(Boolean);
+const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 20), MAXP = +(E.MAX_PRICE || 2.8);
+const MAX_AGE_H = +(E.MAX_AGE_H || 12), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 30);
+// RTX 5090 first; then RTX PRO 6000 Blackwell (the same sm_120 chip family; the memory hold keeps 16 GB free on any card)
+const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5090,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
 const FREE_MIB = E.STANDIN_FREE_MIB || "15360";
 const IMAGE = E.IMAGE || "nvidia/cuda:12.8.1-devel-ubuntu24.04";
 const HOME = path.resolve(E.STANDIN_HOME || "standin-dispatch");
@@ -115,16 +116,24 @@ async function rent(req, run, cap, capMin, folder) {
   const env = { NVIDIA_DRIVER_CAPABILITIES: "all", CAP_MIN: String(capMin), REPO, LAMPLIGHT_REF: req.ref, STANDIN_FREE_MIB: FREE_MIB };
   if (req.runs) env.RUNS_LIST = req.runs;
   if (req.rows) env.EXTRA_ROWS = req.rows;
-  let pod = null, why = "no RTX 5090 free on RunPod; push the go again later";
-  rent: for (const cloud of ["SECURE", "COMMUNITY"]) {
-    for (const gpu of GPUS) {   // the v2 API takes one card type a call
-      const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, gpu: { id: gpu, count: 1 }, disk: 90,
-        ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
-      if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
-      log(`run ${run}: ${cloud} ${gpu} gave no pod (HTTP ${r.s}) ${JSON.stringify(r.j || r.e || "").slice(0, 200)}`);
-      if (r.s === 0) { why = `the RunPod API could not be reached (${String(r.e || "").slice(0, 120)})`; break rent; }
-      if ([401, 402, 403].includes(r.s)) { why = `RunPod refused the request (HTTP ${r.s}): the key or the account`; break rent; }
+  // Try every card type on both clouds; when none is free, try again every 3 minutes for up to RETRY_MIN (30) minutes.
+  // The real RunPod answer goes into the summary, so a thread can see why it got no card.
+  let pod = null, why = "", last = "";
+  const until = Date.now() + RETRY_MIN * 60000;
+  rent: for (let attempt = 1; ; attempt++) {
+    for (const cloud of ["SECURE", "COMMUNITY"]) {
+      for (const gpu of GPUS) {   // the v2 API takes one card type a call
+        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, gpu: { id: gpu, count: 1 }, disk: 90,
+          ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
+        if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
+        last = `${cloud} ${gpu}: HTTP ${r.s} ${JSON.stringify(r.j || r.e || "").slice(0, 300)}`;
+        log(`run ${run}: try ${attempt}: ${last}`);
+        if (r.s === 0) { why = `the RunPod API could not be reached (${last})`; break rent; }
+        if ([401, 402, 403].includes(r.s)) { why = `RunPod refused the request (${last}): the key or the account`; break rent; }
+      }
     }
+    if (Date.now() > until) { why = `no card free on RunPod after ${attempt} tries over ${RETRY_MIN} min (last answer: ${last})`; break; }
+    await sleep(180000);
   }
   if (!pod) { pushResults(folder, { "summary.txt": `not run: ${why}\n` }, `stand-in ${run}: not run`); return; }
   const id = pod.id, price = +((pod.cost && pod.cost.perHour) ?? (typeof pod.cost === "number" ? pod.cost : null) ?? pod.costPerHr ?? pod.adjustedCostPerHr ?? 0), t0 = Date.now();
