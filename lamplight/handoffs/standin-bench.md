@@ -34,6 +34,10 @@ Owner's rule (Dec 7): the RunPod key never goes on GitHub. It stays on the lapto
   aborts in `ggml-cuda/ssm-conv.cu:157` (a SHORT_CONV kernel size CUDA claims but doesn't support); (5) no GUPPI on
   lamplight-next yet (PR #55). Plain 114 t/s on the pod vs ~59 on the desktop (x1.94).
 
+- Dec 7 11:41: rerun gave honest numbers (5090: CUDA plain 111, MTP 321/171/262, words differ; Vulkan plain 79, MTP n3
+  34/47/90). Other threads ran pods in parallel. 12:50: "no card" answers now retry for 30 min, fall back to RTX PRO
+  6000 Blackwell, and carry RunPod's real answer into the summary. npc calibration of the cal rows waits on npc's lock.
+
 ## Next steps
 1. Merge this. Start `node dispatch.mjs` on the laptop with the owner's typed go (one go; it keeps running). Its key
    comes from the laptop's existing rental setup; never print or read it.
