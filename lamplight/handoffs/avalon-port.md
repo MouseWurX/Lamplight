@@ -2,7 +2,7 @@
 
 This file travels with the branch and is updated as the work moves. Delete it when the PR merges.
 
-**Where it stands (Dec 7, 4 AM Edmonton):** the survey below is done (Avalon at 2526ed9b, MIT, against lamplight-next
+**Where it stands (Dec 7, 4 AM Edmonton):** the survey below is done (Avalon at 2526ed9b, MIT, against lamplight-next Dec 7 4:40 AM: merged GUPPI's rewritten branch (38aa00f: step tuner, LLAMA_GUPPI_STEP_TUNE=1, opt-in); sw-35b re-queued after "no RTX 5090 free".
 6b34d65 plus GUPPI's branch, PR 55). The branch is GUPPI's branch with lamplight-next merged in, so its rows run with
 GUPPI on, plus Lamplight 0302 (kit only): `lamplight/bench/standin/ab-suites.sh`, `ab-summary.py`, `sweep-s35.txt`,
 `sweep-s27.txt`, and `pod-bench.sh` hooks. Three stand-in pods are queued by `Standin: go` commits, one suite each:
@@ -41,10 +41,10 @@ had a card test, one key a row). No engine change yet.
 | 525aff21, 5f1cdc76, 64d4edd3, 98bc077b.. | reserve at load, lean checkpoints, PLE gate first, offline alloc plan | 0193, 0194, 0191, 0197 | have, OFF (PR 52 turns 0193/0194 on); sw-35b |
 | 37581e9d | MTP draft length token by token (+5%) | 0162 (PR 3, open) | port pending merge |
 | 28ccdd20 | backend sampling on by default on NVIDIA | PR 52 | pending merge |
-| 333671647 | MMQ without stream-k for its own types (+11% prompt, 4090) | n/a (its types) | skip until IQ*_K |
+| 33367164 | MMQ without stream-k for its own types (+11% prompt, 4090) | n/a (its types) | skip until IQ*_K |
 | dcf596c6 | IQ4_K / IQ5_K / IQ6_K types (its 5-bit Qwen 4 file) | none | port later (quality per bit, not speed; needed to load Avalon's file) |
 | 32e1250d, f0ba8967, 05bd0648 | FP16 prompt MoE kernels at Qwen 4's shape, FP16 down rows | none | lossy math; Turbo only, after a words check |
-| b79304008, 76c3c643, 7a4f6135 | prompt GDN (delta-net) in chunks on tensor cores (mma.sync), default sm_80+ | stock GDN | PORT: biggest prompt item for Qwen 4 (3 of 4 layers are delta-net); words check needed |
+| b7930400, 76c3c643, 7a4f6135 | prompt GDN (delta-net) in chunks on tensor cores (mma.sync), default sm_80+ | stock GDN | PORT: biggest prompt item for Qwen 4 (3 of 4 layers are delta-net); words check needed |
 | 3c7e3fd5, 9e7b8cd8, 2c346ba1, d66513f4, 1200934a, e399c4cd | QSA_SELECT op, tile-list sparse attention, int8 per-query prompt attention | plain flash attention + mask | PORT: Qwen 4's long reads (19K-250K) |
 | 3e892815, 1a4f992b | radix top-k for the QSA indexer | stock top-k | port with QSA |
 | b48f0d84 (fused indexer top-k) | indexer top-k fused | none | port with QSA |
@@ -59,7 +59,7 @@ had a card test, one key a row). No engine change yet.
 | fb78456b | expert tail skip, OFF for Qwen 4 | n/a | lossy; Turbo only |
 | b9addc76 | copied tensors' pages dropped from the page cache after load | none | port (RAM, small) |
 | c43f3ad4, e58be908, 73638450, 179ceaa1 | HIP prefill ring CPU share, queue caps, scratch | AMD only | later, with the AMD bench |
-| 809e6888, a40bb4f5, 876357907 | several GPUs: per-layer cache, pipeline stages, expert split | none | skip (one-card goal) |
+| 809e6888, a40bb4f5, 87635790 | several GPUs: per-layer cache, pipeline stages, expert split | none | skip (one-card goal) |
 
 **Decisions already made:** words must match plain decoding (lossy only behind Turbo); GUPPI sets every dial, no hand
 flags (`LLAMA_GUPPI_UBATCH` is a lab A/B key only); every new piece off until a card test shows a gain; the step tuner
