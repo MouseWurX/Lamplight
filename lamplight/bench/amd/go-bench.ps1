@@ -52,14 +52,14 @@ foreach ($c in $cfgs) {
   $res = [ordered]@{}
   if ($ready) {
     foreach ($k in $prompts.Keys) {
-      $runs = @()
+      $got = @()
       for ($r = 0; $r -le $Runs; $r++) {
         if (((Get-Date) - $t0).TotalSeconds -gt $CapSec) { "[$name] CAP HIT" | Tee-Object "$log.meta.txt" -Append; break }
-        try { $x = Ask $prompts[$k]; $x | Add-Member warmup ($r -eq 0); $runs += $x
+        try { $x = Ask $prompts[$k]; $x | Add-Member warmup ($r -eq 0); $got += $x
               "[$name] $k run$r ct=$($x.ct) gen=$([math]::Round($x.gen,1)) acc=$($x.draft_acc)/$($x.draft_n)" | Tee-Object "$log.client.txt" -Append }
         catch { "[$name] $k run$r FAILED: $_" | Tee-Object "$log.client.txt" -Append; break }
       }
-      $res[$k] = $runs
+      $res[$k] = $got
     }
   } else { Get-Content "$log.err.txt" -Tail 15 }
   if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
