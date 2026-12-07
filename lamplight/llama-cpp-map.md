@@ -80,6 +80,8 @@ These aren't in llama.cpp at all; they come only from our patches.
 3. `ggml/src/ggml-backend.cpp` splits the graph between the card and the processor; `ggml-cuda/` or `ggml-cpu/` run it.
    The expert copy cache (`src/llama-moe-cache.cpp`) decides which experts are on the card for that step.
 4. `common/sampling.cpp` picks the next token; `common/` parsers turn tool calls back into JSON for Bob.
+   Qwen's tool calls (Qwen 4, 3.5, Coder) are read in `common/parsers/qwen3-coder.cpp`; 0296 lets long code with
+   `</parameter>` lines through and keeps text off the format as content (`test-chat`, `test_qwen4_long_code_tool_calls`).
 
 ## Where we get it from
 
