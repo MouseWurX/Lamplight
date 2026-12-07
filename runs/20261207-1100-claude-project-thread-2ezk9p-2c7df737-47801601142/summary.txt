@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: CHECK
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 0
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -39,5 +39,6 @@ s35-alloc-plan                 100.1    1.04      1238    1.04      34.81      -
 s35-mtp1                                         FAILED: no-start  LLAMA_GUPPI=1 LLAMA_RS_REPLAY=1 | -md /workspace/w/a35-mtp.gguf --spec-type draft-mtp --spec-draft-n-max 1 
 s35-mtp2                                         FAILED: no-start  LLAMA_GUPPI=1 LLAMA_RS_REPLAY=1 | -md /workspace/w/a35-mtp.gguf --spec-type draft-mtp --spec-draft-n-max 2 
 s35-mtp2-gate                                    FAILED: no-start  LLAMA_GUPPI=1 LLAMA_RS_REPLAY=1 LLAMA_SPEC_GATE_TIME=1 | -md /workspace/w/a35-mtp.gguf --spec-type draft-mtp --spec-draf
+s35-mtp2-fuse                                    FAILED: no-start  LLAMA_GUPPI=1 LLAMA_RS_REPLAY=1 LLAMA_MTP_FUSE=1 | -md /workspace/w/a35-mtp.gguf --spec-type draft-mtp --spec-draft-n-ma
 
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
