@@ -1,0 +1,9 @@
+{
+ "run": "47808548507",
+ "branch": "claude/project-thread-hnuhg6",
+ "ref": "ef2d58187f9683c4951424b9d340ec4f5e249736",
+ "runs": "cu-g-plain cu-g-mtp cu-cal-plain cu-cal-mtp rr-cuda",
+ "rows": "",
+ "cap": 3.0,
+ "queued": "2026-12-07T11:40:50.650443+00:00"
+}
