@@ -5,3 +5,4 @@ ready 10:13:52
 rr-cuda 10:13:52
 rr-cuda-exact 10:13:53
 run-cu-g-plain 10:13:54
+run-cu-g-mtp 10:15:06
