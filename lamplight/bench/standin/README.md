@@ -27,7 +27,9 @@ PowerShell, in a folder for its working files, with the laptop's own RunPod key 
     node dispatch.mjs
 
 It needs Node 18+ and git with push rights (results go to `standin-results`). Ctrl+C or closing the window deletes
-every pod it started. Settings: `MAX_PODS` (3), `FLOOR_USD` (20), `MAX_PRICE` (2.0), `MAX_AGE_H` (12: older requests are
+every pod it started. If the laptop's key cannot read the balance, set `STANDIN_BUDGET_USD` to (the balance the owner
+gives) - 20: the dispatcher then never commits more than that in total (spent so far in `standin-dispatch/spent.json`).
+Settings: `MAX_PODS` (3), `FLOOR_USD` (20), `MAX_PRICE` (2.0), `MAX_AGE_H` (12: older requests are
 skipped), `STANDIN_FREE_MIB` (15360). Its log: `standin-dispatch/dispatch.log`; full pod logs: `standin-dispatch/logs/`.
 The workflow file must be on the pushed branch (branches from lamplight-next after this PR merged have it).
 
@@ -49,6 +51,8 @@ The cal rows run in every pod, so the estimate follows that pod's own speed. How
 in our lab, as we have yet to test (first desktop confirmation pending, when the owner says so).
 
 ## Results
+- **Live** (owner's rule): at every new step the dispatcher pushes `STATUS` and the summary so far (first line
+  `RUNNING (so far ...)`) to the run's folder, so results stream back while the pod works.
 - Branch `standin-results`, folder `runs/<date>-<branch>-<commit>-<run>/`: `summary.txt`, `summary.json`, `pod.txt`
   (pod, price, minutes, cost). Read with `git fetch origin standin-results`.
 - `out.tgz` (every log) is in the results folder when under 50 MB, and always on the laptop in `standin-dispatch/logs/`.

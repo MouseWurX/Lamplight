@@ -19,12 +19,14 @@ cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; [ -n "$SMI" ] && kill "$SMI"
   pkill -f llama-server 2>/dev/null; pkill -f test-backend-ops 2>/dev/null; pkill -f test-round-rows 2>/dev/null; echo "cleanup done $(date -u +%FT%TZ)"; }
 trap cleanup EXIT INT TERM
 phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
+# live results: the summary so far, after every row and test (the dispatcher pushes it at each new STATUS line)
+live() { PARTIAL=1 python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.part" 2>&1 && mv "$OUT/summary.part" "$OUT/summary.txt"; }
 want() { [ -z "${RUNS_LIST:-}" ] && return 0; case " $RUNS_LIST " in *" $1 "*) return 0;; esac; return 1; }
 
 phase setup
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq > "$OUT/apt.log" 2>&1
-apt-get install -y -qq curl unzip python3 libgomp1 libvulkan1 vulkan-tools > /dev/null 2>>"$OUT/apt.log"
+apt-get install -y -qq curl unzip python3 libgomp1 libvulkan1 vulkan-tools libegl1 libgl1 libglvnd0 libx11-6 libxext6 libxcb1 > /dev/null 2>>"$OUT/apt.log"
 # models first: the longest wait
 M="$W/model.gguf"; D="$W/mtp.gguf"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
@@ -86,7 +88,7 @@ phase ready
 
 # quick kernel checks first (a minute), so a broken build shows before the long rows
 t() { local name=$1; shift; want "$name" || return 0; phase "$name"
-  timeout "${TO:-600}" "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; }
+  timeout "${TO:-600}" "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
 [ -x "$CU/test-round-rows" ] && { t rr-cuda "$CU/test-round-rows" CUDA0; t rr-cuda-exact "$CU/test-round-rows" CUDA0 --exact; }
 [ -x "$VK/test-round-rows" ] && [ "$HAVE_VK" = 1 ] && { t rr-vk "$VK/test-round-rows" Vulkan0; t rr-vk-exact "$VK/test-round-rows" Vulkan0 --exact; }
 
@@ -95,17 +97,22 @@ run() { # name bindir dev env args...
   local name=$1 bin=$2 dev=$3 envs=$4; shift 4
   want "$name" || return 0
   [ -x "$bin/llama-server" ] || { echo "$name: no server build"; return 0; }
-  phase "run-$name"; printf 'env: %s\nargs: %s\n' "$envs" "$*" > "$OUT/$name.meta.txt"
-  env $envs "$bin/llama-server" -m "$M" --host 127.0.0.1 --port $PORT --no-webui -dev "$dev" "$@" \
-    > "$OUT/$name.out.txt" 2> "$OUT/$name.err.txt" < /dev/null &
-  SP=$!
-  local ok=0; for i in $(seq 1 300); do curl -fs localhost:$PORT/health > /dev/null && { ok=1; break; }; kill -0 $SP 2>/dev/null || break; sleep 1.5; done
-  if [ $ok = 1 ]; then
-    curl -fs -X POST localhost:$PORT/context -H 'content-type: application/json' -d '{"guppi":true}' > "$OUT/$name.guppi.json" 2>/dev/null
-    nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader > "$OUT/$name.mem.txt" 2>&1
-    env ${CLIENT_ENV:-} timeout 1500 python3 -I "$KIT/client.py" "$name" $PORT "$OUT/$name.json" "$KIT/readme-excerpt.txt" > "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
-  else echo "$name server did not start"; tail -8 "$OUT/$name.err.txt"; echo "no-start" > "$OUT/$name.fail.txt"; fi
-  kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 3
+  phase "run-$name"; printf 'env: %s\nargs: %s\n' "$envs" "$*" > "$OUT/$name.meta.txt"; rm -f "$OUT/$name.json"
+  local pass
+  for pass in $(seq 1 "${RUNS:-2}"); do   # a fresh server each pass: nothing to replay from an earlier identical reply
+    env $envs "$bin/llama-server" -m "$M" --host 127.0.0.1 --port $PORT --no-webui -dev "$dev" "$@" \
+      > "$OUT/$name.out.txt" 2>> "$OUT/$name.err.txt" < /dev/null &
+    SP=$!
+    local ok=0; for i in $(seq 1 300); do curl -fs localhost:$PORT/health > /dev/null && { ok=1; break; }; kill -0 $SP 2>/dev/null || break; sleep 1.5; done
+    if [ $ok = 1 ]; then
+      [ "$pass" = 1 ] && curl -fs -X POST localhost:$PORT/context -H 'content-type: application/json' -d '{"guppi":true}' > "$OUT/$name.guppi.json" 2>/dev/null
+      [ "$pass" = 1 ] && nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader > "$OUT/$name.mem.txt" 2>&1
+      env ${CLIENT_ENV:-} APPEND=1 timeout 1500 python3 -I "$KIT/client.py" "$name" $PORT "$OUT/$name.json" "$KIT/readme-excerpt.txt" >> "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
+    else echo "$name server did not start"; tail -8 "$OUT/$name.err.txt"; echo "no-start" > "$OUT/$name.fail.txt"; fi
+    kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 2
+    [ $ok = 1 ] || break
+  done
+  live; sleep 1
 }
 G="LLAMA_GUPPI=1"                                   # GUPPI on, Turbo off (no LLAMA_GUPPI_TURBO)
 CAL="-ngl 99 -fa on -c 4096 -np 1"                  # the owner's reference flags

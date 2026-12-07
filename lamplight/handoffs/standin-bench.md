@@ -9,6 +9,30 @@ Owner's rule (Dec 7): the RunPod key never goes on GitHub. It stays on the lapto
 - Dec 7: this branch: GitHub only builds and queues (`standin-queue`); `dispatch.mjs` on the laptop rents with the
   laptop's own key. Checked end to end against a local stand-in for RunPod and git. Pods build the commit themselves
   with the flags GitHub proved. No real pod yet.
+- Dec 7: results stream back live (owner's rule): STATUS + summary so far pushed at every step. Offline test: two
+  requests in parallel, each pushed started / ready / DONE / final.
+
+- Dec 7 05:40: laptop setup tried. Blockers: starting the window was refused by the laptop's permission check; the
+  laptop key gets 401 on the balance query (added budget mode, `STANDIN_BUDGET_USD`); git on the laptop has no GitHub
+  login, so results can't be pushed (owner signs in once at the laptop). Launcher and key wiring are on the laptop
+  (private paths in project memory).
+
+- Dec 7 01:48 local: owner started the dispatcher (budget set, GitHub sign-in works, results push). First rents failed:
+  rest.runpod.io does not resolve from the laptop. Fixed: the RunPod v2 API the laptop's own rental script uses
+  (api.runpod.io/v2, one card type per call, no volume), and an unreachable API is no longer reported as "no card free".
+
+- Dec 7 07:55 UTC: first calibration run requested from this branch (`Standin: go`, $4 cap); waits for the owner's
+  restart of the laptop dispatcher with the v2 fix.
+
+- Dec 7 09:34 UTC: owner restarted the dispatcher (v2 copy). 09:40: calibration run pushed again.
+
+- Dec 7 10:07-10:17 UTC: FIRST REAL RUN worked end to end (pod rented, held to 15363 MiB free, results streamed,
+  pod deleted, 10 min, $0.23). Found: (1) timed passes on one server let ngram-mod replay the warm-up reply (502/502
+  kept, 892 t/s): fixed, a fresh server per pass and an unrelated warm-up prompt; (2) Vulkan didn't start on the pod
+  (NVIDIA ICD present, `vkCreateInstance` not found): added the GL/X libraries the driver needs; (3) CUDA MTP words
+  differ from plain on lamplight-next (explain from word ~15, code at a leap-second line); (4) `test-backend-ops`
+  aborts in `ggml-cuda/ssm-conv.cu:157` (a SHORT_CONV kernel size CUDA claims but doesn't support); (5) no GUPPI on
+  lamplight-next yet (PR #55). Plain 114 t/s on the pod vs ~59 on the desktop (x1.94).
 
 ## Next steps
 1. Merge this. Start `node dispatch.mjs` on the laptop with the owner's typed go (one go; it keeps running). Its key
