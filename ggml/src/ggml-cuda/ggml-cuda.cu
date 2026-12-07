@@ -2742,6 +2742,16 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
     }
 }
 
+// Lamplight 0292: with GGML_CUDA_EXACT_ROUNDS=1, a matrix product of up to 16 rows (decoding, checking guesses) runs
+// unfused, so one row and a round run the same kernels; longer passes (prompts) keep their fusions
+static bool ggml_cuda_exact_unfused(const ggml_tensor * mm) {
+    if (!ggml_cuda_exact_rounds()) {
+        return false;
+    }
+    const int64_t rows = mm->op == GGML_OP_MUL_MAT_ID ? mm->src[1]->ne[2] : mm->src[1]->ne[1]*mm->src[1]->ne[2]*mm->src[1]->ne[3];
+    return rows <= GGML_CUDA_EXACT_MAX_ROWS;
+}
+
 static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
                                           const ggml_tensor * ffn_gate,
                                           const ggml_tensor * glu,
@@ -2749,7 +2759,7 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
                                           const ggml_tensor * ffn_gate_bias = nullptr,
                                           const ggml_tensor * ffn_up_scale = nullptr,
                                           const ggml_tensor * ffn_gate_scale = nullptr) {
-    if (ggml_cuda_fusion_off("glu") || ggml_cuda_exact_rounds()) { // 0292: exact rounds run matrix products unfused
+    if (ggml_cuda_fusion_off("glu") || ggml_cuda_exact_unfused(ffn_up)) { // 0292: exact rounds run matrix products unfused
         return false;
     }
     if (ggml_cuda_is_flyx(ffn_up->src[0]) || ggml_cuda_is_flyx(ffn_gate->src[0])) {
@@ -2843,7 +2853,7 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
 }
 
 static bool ggml_cuda_should_fuse_mul_mat_vec_f(const ggml_tensor * tensor, const ggml_tensor * gate = nullptr) {
-    if (ggml_cuda_exact_rounds()) {
+    if (ggml_cuda_exact_unfused(tensor)) {
         return false; // Lamplight 0292
     }
     if (ggml_cuda_is_flyx(tensor->src[0]) || (gate && ggml_cuda_is_flyx(gate->src[0]))) {
@@ -2882,7 +2892,7 @@ static bool ggml_cuda_should_fuse_mul_mat_vec_f(const ggml_tensor * tensor, cons
 }
 
 static bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
-    if (ggml_cuda_exact_rounds()) {
+    if (ggml_cuda_exact_unfused(tensor)) {
         return false; // Lamplight 0292
     }
     if (ggml_cuda_is_flyx(tensor->src[0])) {
@@ -3066,7 +3076,7 @@ static bool ggml_cuda_mul_mat_q_fusion_matches(const ggml_tensor * up, const ggm
 
 static bool ggml_cuda_should_fuse_mul_mat_q(const ggml_tensor * up, const ggml_tensor * gate, const ggml_tensor * glu,
         const ggml_tensor * up_scale = nullptr, const ggml_tensor * gate_scale = nullptr) {
-    if (ggml_cuda_exact_rounds()) {
+    if (ggml_cuda_exact_unfused(up)) {
         return false; // Lamplight 0292
     }
     if (ggml_cuda_is_flyx(up->src[0]) || ggml_cuda_is_flyx(gate->src[0])) {
@@ -3128,19 +3138,29 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     // A round of 2-16 rows on a matrix runs as that many one-row products, each the very kernel plain decoding runs.
     if (ggml_cuda_exact_rounds() && ne11 > 1 && ne11 <= GGML_CUDA_EXACT_MAX_ROWS && ne02 == 1 && ne03 == 1 &&
             ne12 == 1 && ne13 == 1) {
-        for (int64_t i11 = 0; i11 < ne11; ++i11) {
+        // A quantized weight that one row reads with MMVQ takes as many rows a launch as keep MMVQ's warp count
+        // (one read of the weight for up to 4 rows on most cards); anything else, row by row.
+        const int  cc_x = ggml_cuda_info().devices[ctx.device].cc;
+        const bool vq   = ggml_is_quantized(src0->type) && ggml_cuda_should_use_mmvq(src0->type, cc_x, 1);
+        for (int64_t i11 = 0; i11 < ne11; ) {
+            const int64_t c = vq ? ggml_cuda_mmvq_exact_cols(src0->type, cc_x, ne11 - i11) : 1;
             ggml_tensor row_src1 = *src1;
-            row_src1.ne[1] = 1;
+            row_src1.ne[1] = c;
             row_src1.data  = (char *) src1->data + i11*nb11;
             row_src1.nb[2] = row_src1.nb[1]*row_src1.ne[1];
             row_src1.nb[3] = row_src1.nb[2];
             ggml_tensor row_dst = *dst;
-            row_dst.ne[1] = 1;
+            row_dst.ne[1] = c;
             row_dst.data  = (char *) dst->data + i11*nb1;
-            row_dst.nb[2] = row_dst.nb[1];
+            row_dst.nb[2] = row_dst.nb[1]*row_dst.ne[1];
             row_dst.nb[3] = row_dst.nb[2];
             row_dst.src[1] = &row_src1;
-            ggml_cuda_mul_mat(ctx, src0, &row_src1, &row_dst);
+            if (c > 1) {
+                ggml_cuda_mul_mat_vec_q(ctx, src0, &row_src1, nullptr, &row_dst);
+            } else {
+                ggml_cuda_mul_mat(ctx, src0, &row_src1, &row_dst);
+            }
+            i11 += c;
         }
         return;
     }
@@ -6707,8 +6727,8 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
                 break;
             }
 
-            if (ggml_cuda_exact_rounds()) {
-                break; // Lamplight 0292: no fused matrix products
+            if (ggml_cuda_exact_unfused(mm_node)) {
+                break; // Lamplight 0292: no fused matrix products in a round
             }
 
             if (op == GGML_OP_MUL_MAT && !with_bias && src0->type == GGML_TYPE_F8_E4M3 &&

@@ -113,6 +113,12 @@ if [ "$L_OK" = 1 ]; then
   want L-plainE-emb && run L-plainE-emb "$E" -ot 'token_embd\.weight=CUDA0'
   want L-XE-emb     && run L-XE-emb     "$E $R" $BEST "${EMB[@]}"
   want L-XE-all     && run L-XE-all     "$E $R LLAMA_MTP_FUSE=1" $BEST "${EMB[@]}"   # fuse and the lean chain do not mix
+  # which part of guess-ahead still changes words when every round is exact (round-graph: 0 rows differ)
+  want L-plainE-bs  && run L-plainE-bs  "$E" --backend-sampling "${EMB[@]}"
+  want L-XE-mtp     && run L-XE-mtp     "$E $R" -md $D --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling "${EMB[@]}"
+  want L-XE-ngram   && run L-XE-ngram   "$E $R" --spec-type ngram-mod --spec-draft-n-max 7 --backend-sampling "${EMB[@]}"
+  want L-XE-cpusamp && run L-XE-cpusamp "$E $R" ${BEST/ --backend-sampling/} "${EMB[@]}"
+  want L-XE-nolean  && run L-XE-nolean  "$E LLAMA_RS_REPLAY=1" $BEST "${EMB[@]}"
   want L-XE-leanemb && run L-XE-leanemb "$E $R LLAMA_MTP_CHAIN=lean" $BEST "${EMB[@]}"
   if [ -s "$DF" ]; then
     want L-df15E    && run L-df15E      "$E $R" -md "$DF" --spec-type draft-dflash --spec-draft-n-max 15 --backend-sampling
@@ -141,14 +147,15 @@ want fx-mtp    && fxrun fx-mtp --drafter mtp
 [ -s "$DF" ] && want fx-dflash2 && fxrun fx-dflash2 --drafter dflash2 --drafter-file "$DF"
 
 # nsys: one code reply each, Lamplight's stacked best vs FLYX MTP (kernel and API sums, the trace kept on the pod)
-if command -v nsys >/dev/null && [ -z "$ONLY" ]; then
+if command -v nsys >/dev/null && { [ -z "$ONLY" ] || want NS; }; then
   phase nsys
   ns() { local name=$1; shift
     KEYS=a RUNS=1 MAXTOK=256 timeout 600 nsys profile -o "$OUT/ns-$name" --force-overwrite true -t cuda,nvtx --stats=false "$@" \
       > "$OUT/ns-$name.log" 2>&1 & SP=$!; }
-  for n in L-XS fx-mtp; do
-    if [ "$n" = L-XS ]; then [ "$L_OK" = 1 ] || continue
-      ns "$n" env $S $R "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 $BEST
+  for n in L-XS L-XE fx-mtp; do
+    if [ "$n" = L-XS ] || [ "$n" = L-XE ]; then [ "$L_OK" = 1 ] || continue
+      if [ "$n" = L-XS ]; then envs="$S $R"; else envs="$E $R"; fi
+      ns "$n" env $envs "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 $BEST
     else [ -n "$FX" ] || continue
       ns "$n" "$FX" serve "$M" --host 127.0.0.1 --port $PORT --ctx 4096 --sessions 1 --kv 16 --kv-ram 0 --host-cache 0 --no-think --no-monitor --no-browser --drafter mtp
     fi

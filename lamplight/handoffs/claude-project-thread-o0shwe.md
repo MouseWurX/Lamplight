@@ -14,6 +14,11 @@ plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
 - Lamplight 0289 mtp-fuse-state-row (on, a fix): CPU test passes. On the card LLAMA_MTP_FUSE=1 is now even with plain chain (L-XE-fuse 630-649 vs 638).
 - Lamplight 0290 draft-head-top1: CPU same drafts.
 - Lamplight 0292 cuda-exact-products (with GGML_CUDA_EXACT_ROUNDS=1): few-row products split into one-row products, expert products word by word, matrix-product fusions off. Host and device code pass a clang CUDA syntax check; not yet built with nvcc or run on a card. (0291 is taken by PR #59.)
+- 0292 on the 5090 (Dec 7, $0.44): round-rows exact everywhere; round-graph 0 rows / 0 of 3993 steps differ (E keys, 8 and 16 rows).
+  Words: L-XE* match plainE on summary but not code/explain, and timed runs still differ (so something outside the round's
+  math: state rollback, sampling, catch-up). Speed fell: L-XE 130 / 120 / 170, L-XE-emb 494 / 203 / 764; first token 0.6-1.5 s.
+  Fix pushed: MMVQ takes 4 rows a launch (same warps, same bits), prompts keep fusions. Next run (preset next-run.env) adds
+  isolation runs (L-plainE-bs, L-XE-mtp, L-XE-ngram, L-XE-cpusamp, L-XE-nolean) and nsys of L-XE.
 - New tool `lamplight/tests/round-graph.cpp`: round of N vs one by one on the real brain, `--nodes` names the first differing step. The kit's RG run builds it and runs it with plain, exact, S and E keys.
 - Next: rerun `ONLY="RG L-plainE L-XE L-XE-all L-XE-emb fx-mtp fx-plain"` on this branch; then the remaining gaps below.
 

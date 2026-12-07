@@ -628,6 +628,24 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
     return 1;
 }
 
+// Lamplight 0292 (GGML_CUDA_EXACT_ROUNDS=1): how many of a round's rows (at most max_cols) one MMVQ launch may take
+// and still give each row the bits of a one-row launch. A row's sum depends only on the warps a block has (the K loop's
+// stride and the warps' reduction), never on how many rows the launch has; so any row count whose warp count equals
+// the one-row launch's will do. GB10 may widen the one-row block at run time: one row there.
+int ggml_cuda_mmvq_exact_cols(enum ggml_type type, int cc, int64_t max_cols) {
+    const mmvq_parameter_table_id table_id = get_device_table_id(cc);
+    if (table_id == MMVQ_PARAMETERS_GB10) {
+        return 1;
+    }
+    const int n1 = calc_nwarps(type, 1, table_id);
+    for (int c = (int) std::min<int64_t>(max_cols, MMVQ_MAX_BATCH_SIZE); c > 1; --c) {
+        if (calc_nwarps(type, c, table_id) == n1) {
+            return c;
+        }
+    }
+    return 1;
+}
+
 template <ggml_type type, int ncols_dst, bool has_fusion, bool small_k = false, bool halve_iters = false>
 __launch_bounds__(calc_nwarps(type, ncols_dst, get_device_table_id(), small_k, halve_iters)*ggml_cuda_get_physical_warp_size(), 1)
 static __global__ void mul_mat_vec_q(

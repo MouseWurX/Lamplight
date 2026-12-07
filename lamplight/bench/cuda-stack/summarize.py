@@ -38,7 +38,7 @@ for n in names:
     print(f"{n:12} {cells[0]:>7} {cells[1]:>8} {cells[2]:>8} {(f'{t:.3f}' if t else '-'):>7} {(f'{tc:.3f}' if tc else '-'):>7}  {', '.join(acc):26} {' '.join(same)}")
 print("\nttft c: first token on the summary prompt as timed (an engine may reuse its cache); cold c: on a prompt it has never seen.")
 print("'=' same words, 'x' different, '?' no reference, '!' timed runs differ from each other.")
-for n in ("L-XS", "fx-mtp"):
+for n in ("L-XS", "L-XE", "fx-mtp"):
     p = os.path.join(out, f"ns-{n}_cuda_api_sum.csv")
     if os.path.exists(p):
         print(f"\nnsys {n} API:", "; ".join(l.split(",")[-1].strip().strip('"') + " x" + l.split(",")[2] for l in open(p).read().splitlines()[1:7] if l.count(",") > 3))
