@@ -1,0 +1,228 @@
+# Lamplight stand-in bench (lamplight/bench/standin/README.md): a rented RTX 5090 on RunPod, card held to 16 GB, stands in
+# for the owner's desktop (RTX 5070 Ti 16 GB). Builds happen HERE (free for this public repo), so a pod never builds.
+# Starts on:
+#   - a push whose newest commit message has a line "Standin: go" (rent and bench) or "Standin: build" (builds only, free);
+#     optional lines "Standin-Runs: <row and test names>", "Standin-Cap: <USD>", "Standin-Rows: <name|cu or vk|env|args;...>"
+#   - Run workflow in the Actions tab (any branch or commit).
+# Every branch rents its own pod, so several threads test at once; a second go on the same branch waits for the first.
+# Money: RUNPOD_API_KEY repo secret; refuses unless the balance stays >= $20 after this cap; pod deleted at DONE or cap.
+name: Stand-in bench
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch or commit to build and bench'
+        default: 'lamplight-next'
+      runs:
+        description: 'Only these rows/tests (space separated, empty = all; e.g. "cu-g-plain cu-g-mtp rr-cuda")'
+        default: ''
+      rows:
+        description: 'Extra rows: name|cu or vk|env|args;...  ($D = the MTP file)'
+        default: ''
+      cap_usd:
+        description: 'Cost cap in USD for this pod'
+        default: '4'
+      rent:
+        description: 'Rent the pod (off = builds only)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.d.outputs.build }}
+      go: ${{ steps.d.outputs.go }}
+      ref: ${{ steps.d.outputs.ref }}
+      runs: ${{ steps.d.outputs.runs }}
+      rows: ${{ steps.d.outputs.rows }}
+      cap: ${{ steps.d.outputs.cap }}
+      name: ${{ steps.d.outputs.name }}
+    steps:
+      - id: d
+        env:
+          EV: ${{ github.event_name }}
+          MSG: ${{ github.event.head_commit.message }}
+          IN_REF: ${{ inputs.ref }}
+          IN_RUNS: ${{ inputs.runs }}
+          IN_ROWS: ${{ inputs.rows }}
+          IN_CAP: ${{ inputs.cap_usd }}
+          IN_RENT: ${{ inputs.rent }}
+          SHA: ${{ github.sha }}
+          BR: ${{ github.ref_name }}
+        run: |
+          build=false; go=false; ref="$SHA"; runs=""; rows=""; cap=4
+          if [ "$EV" = workflow_dispatch ]; then
+            build=true; [ "$IN_RENT" = true ] && go=true; ref="$IN_REF"; runs="$IN_RUNS"; rows="$IN_ROWS"; cap="$IN_CAP"
+          else
+            line() { printf '%s\n' "$MSG" | sed -n "s/^$1:[[:space:]]*//Ip" | head -1 | tr -d '\r'; }
+            v=$(line Standin)
+            case "$v" in go*) build=true; go=true;; build*) build=true;; esac
+            runs=$(line Standin-Runs); rows=$(line Standin-Rows); c=$(line Standin-Cap); [ -n "$c" ] && cap="$c"
+          fi
+          # cap: a plain number, at most 12 USD
+          cap=$(python3 -c "import sys; c=float(sys.argv[1]); print(min(max(c,0.5),12))" "$cap" 2>/dev/null || echo 4)
+          name="lamplight-standin-${GITHUB_RUN_ID}"
+          echo "build=$build go=$go ref=$ref cap=$cap runs=[$runs] branch=$BR"
+          { echo "build=$build"; echo "go=$go"; echo "ref=$ref"; echo "runs=$runs"; echo "rows=$rows"; echo "cap=$cap"; echo "name=$name"; } >> "$GITHUB_OUTPUT"
+
+  build-cuda:
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    container: nvidia/cuda:12.8.1-devel-ubuntu24.04
+    outputs:
+      art: ${{ steps.up.outputs.artifact-id }}
+    steps:
+      - name: Tools
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git cmake ninja-build python3 > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.ref }}
+      - name: Build (CUDA, Blackwell sm_120 like the 5070 Ti and 5090)
+        run: |
+          git config --global --add safe.directory "$PWD"
+          cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_CUDA=ON \
+            -DCMAKE_CUDA_ARCHITECTURES=120 -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
+            -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF
+          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops
+          nvcc -O2 -o b/bin/vram-hold lamplight/bench/standin/vram-hold.cu
+      - name: Pack
+        run: |
+          mkdir -p art && tar czf art/cuda.tar.gz -C b bin/llama-server bin/test-round-rows bin/test-backend-ops bin/vram-hold
+          git rev-parse --short HEAD | sed 's/^/cuda build /' > art/commit.txt; ls -la art
+      - id: up
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: standin-cuda
+          path: art/
+          retention-days: 3
+
+  build-vulkan:
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container: nvidia/cuda:12.8.1-devel-ubuntu24.04
+    outputs:
+      art: ${{ steps.up.outputs.artifact-id }}
+    steps:
+      - name: Tools and the LunarG Vulkan SDK (glslc with cooperative matrix 2, as on the owner's desktop)
+        run: |
+          apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git cmake ninja-build python3 curl xz-utils libvulkan-dev > /dev/null
+          mkdir -p /opt/vksdk && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C /opt/vksdk
+          sdk=$(ls -d /opt/vksdk/*/x86_64 | head -1); echo "SDK: $sdk"
+          echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"; echo "$sdk/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.ref }}
+      - name: Build (Vulkan)
+        run: |
+          git config --global --add safe.directory "$PWD"
+          glslc --version | head -2
+          cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_VULKAN=ON \
+            -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF \
+            -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF 2>&1 | tee cmake.log
+          grep -i "coopmat\|cooperative" cmake.log || true
+          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops
+      - name: Pack
+        run: |
+          mkdir -p art && tar czf art/vk.tar.gz -C b bin/llama-server bin/test-round-rows bin/test-backend-ops
+          git rev-parse --short HEAD | sed 's/^/vulkan build /' > art/commit.txt; ls -la art
+      - id: up
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: standin-vulkan
+          path: art/
+          retention-days: 3
+
+  rent:
+    needs: [gate, build-cuda, build-vulkan]
+    if: needs.gate.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 420
+    concurrency:
+      group: standin-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read   # the pod downloads the builds with this job's own token, which ends with the job
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.ref }}
+          sparse-checkout: lamplight/bench/standin
+      - id: kit
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: standin-kit
+          path: lamplight/bench/standin/
+          retention-days: 3
+      - name: Rent, bench, delete
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_ART_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ART_KIT: ${{ steps.kit.outputs.artifact-id }}
+          ART_CUDA: ${{ needs.build-cuda.outputs.art }}
+          ART_VK: ${{ needs.build-vulkan.outputs.art }}
+          CAP_USD: ${{ needs.gate.outputs.cap }}
+          RUNS_LIST: ${{ needs.gate.outputs.runs }}
+          EXTRA_ROWS: ${{ needs.gate.outputs.rows }}
+          RUN_NAME: ${{ needs.gate.outputs.name }}
+          GPU_TYPES: ${{ vars.STANDIN_GPUS || 'NVIDIA GeForce RTX 5090' }}
+          STANDIN_FREE_MIB: ${{ vars.STANDIN_FREE_MIB || '15360' }}
+        run: python3 -I lamplight/bench/standin/rent.py results
+      - name: Backstop (a cancelled run still deletes its pod)
+        if: always()
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUN_NAME: ${{ needs.gate.outputs.name }}
+        run: python3 -I lamplight/bench/standin/rent.py results --cleanup
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat results/summary.txt 2>/dev/null || echo "no summary"; echo; cat results/pod.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: standin-results
+          path: results/
+          retention-days: 30
+
+  # results kept where every thread can read them with git: branch standin-results, runs/<date>-<branch>-<commit>-<run>/
+  publish:
+    needs: [gate, rent]
+    if: always() && needs.gate.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: standin-results
+          path: results
+        continue-on-error: true
+      - name: Commit to standin-results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BR: ${{ github.ref_name }}
+          REF: ${{ needs.gate.outputs.ref }}
+          RENT: ${{ needs.rent.result }}
+        run: |
+          d="runs/$(date -u +%Y%m%d-%H%M)-$(echo "$BR" | tr '/' '-')-$(echo "$REF" | cut -c1-8)-${GITHUB_RUN_ID}"
+          git init -q r && cd r && git config user.name "lamplight-standin" && git config user.email "actions@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          if git fetch -q --depth 1 origin standin-results; then git checkout -q -b standin-results FETCH_HEAD; else git checkout -q --orphan standin-results; fi
+          mkdir -p "$d"; cp ../results/summary.txt ../results/summary.json ../results/pod.txt ../results/STATUS "$d/" 2>/dev/null || true
+          [ -s "$d/summary.txt" ] || echo "no summary: rent job $RENT, see the Actions run ${GITHUB_RUN_ID}" > "$d/summary.txt"
+          git add -A && git commit -qm "stand-in results: $BR $REF (run ${GITHUB_RUN_ID})"
+          for i in 1 2 3 4; do git push -q origin HEAD:standin-results && exit 0; sleep $((i*5)); git fetch -q --depth 1 origin standin-results && git rebase -q FETCH_HEAD || true; done
+          exit 1
