@@ -32,6 +32,12 @@ plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
   FLYX MTP 400 / 279 / 341, plain 114 vs 128. Products off was 5-6% faster everywhere: 0294 turns exactness off
   for drafter contexts only. Owner's own test PC (Dec 6 night, uncapped): 27B writing tied with FLYX ~175 (140-390
   swing), reading FLYX +14% (1925 vs 1690); Qwen 4 35B Lamplight ahead (2394 vs 1920 reading, 98 vs 82 writing).
+- 4090 run 5 (Dec 7, $0.43): BENCH ARTIFACT found. With exact words every repeat of a prompt is the same text, and
+  ngram-mod (its table lives across requests) copied the previous reply whole: 465/465 kept on all prompts, ~270 tok/s
+  everywhere. The earlier code/summary "wins" (502/502 kept) were largely the same effect. Fixed in the kit: FRESH=1
+  (default) starts a fresh server for every timed reply after an unrelated warm-up. Fair 4090 numbers from run 5:
+  plain 66 vs FLYX 72; MTP-only n3 183 / 138 / 163 vs FLYX MTP 238 / 156 / 206. ngram-mod needs a 24-token match
+  (n_match), so on a fresh server it rarely copies from the prompt.
 - New tool `lamplight/tests/round-graph.cpp`: round of N vs one by one on the real brain, `--nodes` names the first differing step. The kit's RG run builds it and runs it with plain, exact, S and E keys.
 - Next: rerun `ONLY="RG L-plainE L-XE L-XE-all L-XE-emb fx-mtp fx-plain"` on this branch; then the remaining gaps below.
 

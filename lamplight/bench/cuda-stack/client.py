@@ -54,6 +54,22 @@ def cold(text):
     return time.perf_counter() - t0
 
 res = {"label": label, "prompts": {}}
+if os.environ.get("FRESH") == "1":
+    # one timed reply on a fresh server: a short unrelated warm-up first (graphs, caches), then the prompt
+    if os.environ.get("APPEND") == "1" and os.path.exists(out):
+        try: res = json.load(open(out))
+        except Exception: pass
+    body = {"model": "m", "messages": [{"role": "user", "content": "Say hello in five words."}], "temperature": 0,
+            "max_tokens": 16, "stream": False, "chat_template_kwargs": {"enable_thinking": False}}
+    urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=json.dumps(body).encode(),
+                           headers={"content-type": "application/json"}), timeout=900).read()
+    for k in os.environ.get("KEYS", "abc"):
+        x = one(PROMPTS[k]); x["warmup"] = False
+        res["prompts"].setdefault(k, []).append(x)
+        if len(res["prompts"][k]) == 1: res.setdefault("ttft_cold", {})[k] = x["ttft_s"]  # a fresh server has seen nothing
+        print(f"{label} {k} fresh: ct={x['completion_tokens']} gen={x['eng_gen_tps']} acc={x['draft_acc']}/{x['draft_n']}", flush=True)
+    json.dump(res, open(out, "w"), indent=1)
+    sys.exit(0)
 for k in os.environ.get("KEYS", "abc"):
     runs = []
     for r in range(RUNS + 1):

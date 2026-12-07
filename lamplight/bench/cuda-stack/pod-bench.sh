@@ -48,8 +48,22 @@ phase builds-done
 PORT=8094
 up() { local ok=0; for i in $(seq 1 240); do curl -fs localhost:$PORT/health >/dev/null && { ok=1; break; }
   curl -fs localhost:$PORT/v1/models >/dev/null && [ $i -gt 4 ] && { ok=1; break; }; kill -0 $SP 2>/dev/null || break; sleep 1.5; done; echo $ok; }
-bench() { # name; server already started in $SP
+# FRESH=1 (default): a fresh server for every timed reply (after a short unrelated warm-up), so no guesser copies an
+# earlier identical reply (with exact words every repeat is the same text: lookup guessers then copy it whole)
+FRESH="${FRESH:-1}"
+bench() { # name; start_srv starts the server in $SP
   local name=$1
+  if [ "$FRESH" = 1 ]; then
+    rm -f "$OUT/$name.json"
+    for k in a b c; do for r in $(seq 1 "${RUNS:-2}"); do
+      start_srv
+      if [ "$(up)" = 1 ]; then FRESH=1 APPEND=1 KEYS=$k timeout 900 python3 -I "$KIT/client.py" "$name" $PORT "$OUT/$name.json" "$KIT/readme-excerpt.txt" >> "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
+      else echo "$name server did not start"; tail -8 "$OUT/$name.err.txt"; fi
+      kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 2
+    done; done
+    return
+  fi
+  start_srv
   if [ "$(up)" = 1 ]; then timeout 1200 python3 -I "$KIT/client.py" "$name" $PORT "$OUT/$name.json" "$KIT/readme-excerpt.txt" > "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
   else echo "$name server did not start"; tail -8 "$OUT/$name.err.txt"; fi
   kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 3
@@ -57,17 +71,21 @@ bench() { # name; server already started in $SP
 run() { # name env args...  (Lamplight)
   local name=$1 envs=$2; shift 2
   phase "run-$name"; printf 'env: %s\nargs: %s\n' "$envs" "$*" > "$OUT/$name.meta.txt"
-  env $envs "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 "$@" \
-    > "$OUT/$name.out.txt" 2> "$OUT/$name.err.txt" < /dev/null &
-  SP=$!; bench "$name"
+  : > "$OUT/$name.out.txt"; : > "$OUT/$name.err.txt"; : > "$OUT/$name.client.txt"
+  L_ENV="$envs"; L_ARGS=("$@")
+  start_srv() { env $L_ENV "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 "${L_ARGS[@]}" \
+    >> "$OUT/$name.out.txt" 2>> "$OUT/$name.err.txt" < /dev/null & SP=$!; }
+  bench "$name"
 }
 fxrun() { # name args...
   local name=$1; shift
   [ -n "$FX" ] || { echo "no flyx, skip $name"; return; }
   phase "run-$name"; printf 'args: %s\n' "$*" > "$OUT/$name.meta.txt"
-  "$FX" serve "$M" --host 127.0.0.1 --port $PORT --ctx 4096 --sessions 1 --kv 16 --kv-ram 0 --host-cache 0 --no-think \
-    --no-monitor --no-browser "$@" > "$OUT/$name.out.txt" 2> "$OUT/$name.err.txt" < /dev/null &
-  SP=$!; bench "$name"
+  : > "$OUT/$name.out.txt"; : > "$OUT/$name.err.txt"; : > "$OUT/$name.client.txt"
+  F_ARGS=("$@")
+  start_srv() { "$FX" serve "$M" --host 127.0.0.1 --port $PORT --ctx 4096 --sessions 1 --kv 16 --kv-ram 0 --host-cache 0 --no-think \
+    --no-monitor --no-browser "${F_ARGS[@]}" >> "$OUT/$name.out.txt" 2>> "$OUT/$name.err.txt" < /dev/null & SP=$!; }
+  bench "$name"
 }
 
 F="GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1"
