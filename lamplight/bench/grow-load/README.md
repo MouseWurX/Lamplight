@@ -17,3 +17,7 @@ Checks: grow's words equal grow-ref's and plain's; ready and answered before the
 for byte the plain one. `summary.txt` (first line PASS or CHECK) and `summary.json` stream back live on
 `standin-results`. The card is not held to 16 GB (the serverless shape). `MODEL_REPO`, `MODEL_QUANT`, `MODEL_URLS`,
 `GROW_CTX`, `GROW_EXTRA_ARGS` change the run (local dry run: `GROW_EXTRA_ARGS="--rpc host:port"` with a stand-in card).
+
+## Runs
+- Dec 7, 12:14 UTC (commit fde65e1, request 47812946778): not run, no RTX 5090 free on RunPod; nothing spent.
+- Dec 7, 12:46 UTC: asked again.
