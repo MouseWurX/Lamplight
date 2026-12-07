@@ -112,7 +112,7 @@ if want round-rows; then
   done
 fi
 if want mm-perf; then
-  F='type_a=(iq3_xxs|q4_K|q6_K),.*n=(1|8),k='
+  F='type_a=(iq3_xxs|iq2_xxs|iq2_s|q4_K),.*n=(1|8),k='
   for wr in 1 4; do
     phase "mm-perf-w$wr"
     GGML_VK_EXACT_ROUNDS=1 GGML_VK_WIDE_ROWS=$wr timeout 900 "$B/test-backend-ops" perf -o MUL_MAT -b Vulkan0 -p "$F" > "$OUT/mm-perf-exact-w$wr.txt" 2>&1
