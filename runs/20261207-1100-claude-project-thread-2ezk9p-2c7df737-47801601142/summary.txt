@@ -15,5 +15,6 @@ s35-base                        96.5    1.00      1190    1.00      36.21      -
 s35-lend                        94.7    0.98      1470    1.23      29.32      -     31167  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_CACHE_LEND=8192 | -b 8192 
 s35-lend-behind                 95.6    0.99      1441    1.21      29.93      -     31167  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_CACHE_LEND=8192 LLAMA_MOE_CACHE_LEND_BEHIND=256 | -b 8192 
 s35-read-layers                 84.2    0.87      1324    1.11      32.54      -     31167  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_CACHE_READ_LAYERS=1024 |  
+s35-mask-build                  85.8    0.89      1025    0.86      42.05      -     31165  a= d=          LLAMA_GUPPI=1 LLAMA_KQ_MASK_BUILD=1 |  
 
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
