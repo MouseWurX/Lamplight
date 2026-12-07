@@ -14,7 +14,7 @@ apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq git python3-pip >/dev
 pip install -q cmake numpy requests huggingface_hub hf_transfer >/dev/null 2>&1
 git clone -q --depth 1 -b $BRANCH https://github.com/MouseWurX/Lamplight.git src || { echo CLONE FAILED; touch $OUT/DONE; exit 1; }
 cd src
-cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$ARCH -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release > $OUT/cmake.txt 2>&1
+cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$ARCH -DLLAMA_CURL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DCMAKE_BUILD_TYPE=Release > $OUT/cmake.txt 2>&1
 cmake --build build -j$(nproc) --target llama-perplexity llama-completion test-llama-archs > $OUT/build.txt 2>&1 || { echo BUILD FAILED; tail -30 $OUT/build.txt; touch $OUT/DONE; exit 1; }
 # llama-server (the test's MTP part) needs the web UI's assets, which a fresh clone may fail to fetch: try, don't stop
 cmake --build build -j$(nproc) --target llama-server > $OUT/build-server.txt 2>&1 || echo "llama-server not built (UI assets); the test skips its MTP part"
