@@ -14,5 +14,6 @@ row                      short w t/s  x base  read t/s  x base 1st word s   kept
 s27-base                       101.0    1.00      3348    1.00      12.89      -     29661  base           LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 |  
 s27-async-in                   103.2    1.02      3349    1.00      12.89      -     29661  a= d=          LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_ASYNC_INPUTS=1 |  
 s27-mask-pos                   102.3    1.01      3351    1.00      12.89      -     29663  a= d=          LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_KQ_MASK_POS=1 |  
+s27-alloc-plan                 103.1    1.02      3295    0.98      13.10      -     29949  a= d=          LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_ALLOC_PLAN=1 |  
 
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
