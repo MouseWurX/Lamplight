@@ -582,6 +582,7 @@ llama_model_loader::llama_model_loader(
             /*.ctx      = */ &ctx,
         };
 
+        grow = llama_grow_open(fname); // Lamplight 0298: waits for the header of a brain still downloading
         metadata_ptr.reset(gguf_init_from_file(fname.c_str(), params));
         metadata = metadata_ptr.get();
         if (metadata == nullptr) {
@@ -659,6 +660,13 @@ llama_model_loader::llama_model_loader(
             return gguf_get_n_tensors(ctx) == 1 && std::strcmp(gguf_get_tensor_name(ctx, 0), "per_layer_token_embd.weight") == 0;
         };
         bool skip_shard_order_validation = false;
+        for (size_t idx = 1; idx < paths.size(); idx++) {
+            FILE * f = ggml_fopen(paths[idx].c_str(), "rb");
+            if (f != nullptr) {
+                fclose(f);
+                grow |= llama_grow_open(paths[idx]); // Lamplight 0298
+            }
+        }
         for (size_t idx = n_backbone; idx < paths.size(); idx++) {
             struct gguf_init_params probe_params = {
                 /*.no_alloc = */ true,
@@ -1648,7 +1656,9 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
                 }
             }
 
-            const size_t prefetch_size = prefetch && use_mmap ? -1 : 0;
+            // Lamplight 0298: a file still downloading is not read ahead (its holes would be read as zeros, for nothing)
+            const bool growing = idx < file_paths.size() && !file_paths[idx].empty() && llama_grow_is(file_paths[idx]);
+            const size_t prefetch_size = prefetch && use_mmap && !growing ? -1 : 0;
 
             // Lamplight 0200: card weights are read past the mapping, so the whole-file prefetch skips them too
             // (these ranges are left out of the prefetch and get MADV_RANDOM on Linux; nothing reads them through the view)
@@ -1680,6 +1690,9 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
             std::unique_ptr<llama_mmap> mapping = std::make_unique<llama_mmap>(file.get(), prefetch_size, is_numa,
                     skip);
             mmaps_used.emplace_back(mapping->size(), 0);
+            if (growing) {
+                llama_grow_map(file_paths[idx], mapping->addr(), mapping->size()); // Lamplight 0298
+            }
             if (mlock_mmaps) {
                 std::unique_ptr<llama_mlock> mlock_mmap(new llama_mlock());
                 mlock_mmap->init(mapping->addr());
@@ -1996,6 +2009,20 @@ bool llama_model_loader::load_all_data(
         });
     }
 
+    // Lamplight 0298 grow-load: a brain still downloading is read in file order (the order it arrives in, apart from
+    // what the engine asks for first), and every read waits for its bytes. The mapped expert weights (the ones the MoE
+    // cache copies to the card one expert at a time) are not waited for here: see llama_grow_settle.
+    if (grow) {
+        std::stable_sort(tensors.begin(), tensors.end(), [&](const ggml_tensor * a, const ggml_tensor * b) {
+            const auto * wa = get_weight(ggml_get_name(a));
+            const auto * wb = get_weight(ggml_get_name(b));
+            if (!wa || !wb) {
+                return wa != nullptr && wb == nullptr;
+            }
+            return wa->idx != wb->idx ? wa->idx < wb->idx : wa->offs < wb->offs;
+        });
+    }
+
     // staging buffer for non-host buffers without async uploads, reused because a fresh allocation per tensor page faults on every load
     std::vector<no_init<uint8_t>> read_buf;
     for (struct ggml_tensor * cur : tensors) {
@@ -2003,6 +2030,37 @@ bool llama_model_loader::load_all_data(
         if (weight == nullptr) {
             // this can happen with split experts models
             continue;
+        }
+
+        // Lamplight 0298 grow-load
+        if (grow && weight->idx < file_paths.size() && llama_grow_is(file_paths[weight->idx])) {
+            const std::string & gpath = file_paths[weight->idx];
+            const size_t gsize = ggml_nbytes(cur);
+            bool defer = false;
+            if (use_mmap && !check_tensors && !lazy.has(cur) && cur->data == nullptr) {
+                // an expert weight that stays in the mapping (its buffer is the mapped one, so nothing is copied now)
+                const std::string name = ggml_get_name(cur);
+                const auto ends = [&](const char * sfx) {
+                    const size_t n = strlen(sfx);
+                    return name.size() >= n && name.compare(name.size() - n, n, sfx) == 0;
+                };
+                if (ends("_exps.weight")) {
+                    const uint8_t * data = (const uint8_t *) mappings.at(weight->idx)->addr() + weight->offs;
+                    for (const auto & buf : bufs) {
+                        const uint8_t * base = (const uint8_t *) ggml_backend_buffer_get_base(buf);
+                        if (base && base <= data && data + gsize <= base + ggml_backend_buffer_get_size(buf) &&
+                            ggml_backend_buffer_is_host(buf)) {
+                            defer = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (defer) {
+                grow_deferred.push_back({ cur, gpath, weight->offs, gsize });
+            } else {
+                llama_grow_wait(gpath, weight->offs, gsize);
+            }
         }
 
         if (progress_callback) {

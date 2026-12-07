@@ -1,6 +1,7 @@
 #include "llama-mmap.h"
 
 #include "llama-impl.h"
+#include "llama-grow.h"
 
 #include "ggml.h"
 
@@ -904,7 +905,9 @@ struct llama_mmap::impl {
 
 llama_mmap::llama_mmap(struct llama_file * file, size_t prefetch, bool numa,
         const ranges & lazy_ranges) : pimpl(std::make_unique<impl>(file, prefetch, numa, lazy_ranges)) {}
-llama_mmap::~llama_mmap() = default;
+llama_mmap::~llama_mmap() {
+    llama_grow_unmap(pimpl ? addr() : nullptr); // Lamplight 0298
+}
 
 size_t llama_mmap::size() const { return pimpl->size; }
 void * llama_mmap::addr() const { return pimpl->addr; }

@@ -4,6 +4,7 @@
 #include "llama-memory.h"
 #include "llama-model.h"
 #include "llama-mmap.h"
+#include "llama-grow.h"
 
 #include "ggml-cpp.h"
 #include "ggml-alloc.h"
@@ -1187,7 +1188,13 @@ struct llama_moe_cache::impl {
             LLAMA_LOG_INFO("%s: MoE cache brain fingerprint = %016llx\n", __func__, (unsigned long long) fingerprint);
             ip_init(); // Lamplight 0069
             if (const char * path = getenv("LLAMA_MOE_CACHE_RANKING"); path != nullptr && *path != '\0') {
-                fill_from_ranking(path);
+                if (llama_grow_active()) {
+                    // Lamplight 0298: the fill would wait for every ranked expert to download before the first answer;
+                    // the downloader fetches them in this order anyway, and each comes in at its first use
+                    LLAMA_LOG_INFO("%s: MoE cache ranking not filled at load: the brain is still downloading (grow-load)\n", __func__);
+                } else {
+                    fill_from_ranking(path);
+                }
             }
             hs_init(); // Lamplight 0050
         }
@@ -1572,6 +1579,7 @@ struct llama_moe_cache::impl {
                 while (i + n < pf.size() && pf[i + n].expert == pf[i].expert + (int32_t) n && pf[i + n].slot == pf[i].slot + (int32_t) n) {
                     n++;
                 }
+                llama_grow_wait_ptr((const uint8_t *) w->data + pf[i].expert*es, n*es); // Lamplight 0298
                 jobs.push_back({ fb, gn.banks[ip], (const uint8_t *) w->data + pf[i].expert*es, pf[i].slot*es, n*es });
                 la_bytes += n*es;
                 i += n;
@@ -2075,6 +2083,7 @@ struct llama_moe_cache::impl {
                     for (size_t ip = 0; ip < layers[f.il].experts.size(); ++ip) {
                         const ggml_tensor * w = layers[f.il].experts[ip];
                         const size_t es = w->nb[2];
+                        llama_grow_wait_ptr((const uint8_t *) w->data + (size_t) f.expert*es, es); // Lamplight 0298
                         ggml_backend_tensor_set_async(devices[g.id].backend, g.banks[ip], (const uint8_t *) w->data + (size_t) f.expert*es, (size_t) f.slot*es, es);
                         db_up_bytes += es;
                         stats_small.bytes += es;
@@ -2620,6 +2629,9 @@ struct llama_moe_cache::impl {
                 const size_t n = std::min<size_t>(64, t->nb[2]);
                 for (const size_t off : { (size_t) 0, (size_t) (t->ne[2] - 1)*t->nb[2] + t->nb[2] - n }) {
                     uint8_t buf[64];
+                    if (t->buffer != nullptr && ggml_backend_buffer_is_host(t->buffer)) {
+                        llama_grow_wait_ptr((const uint8_t *) t->data + off, n); // Lamplight 0298
+                    }
                     ggml_backend_tensor_get(t, buf, off, n);
                     mix(buf, n);
                 }
@@ -2773,6 +2785,7 @@ struct llama_moe_cache::impl {
                 for (size_t ip = 0; ip < layers[kl].experts.size(); ++ip) {
                     const ggml_tensor * w = layers[kl].experts[ip];
                     const size_t expert_size = w->nb[2];
+                    llama_grow_wait_ptr((const uint8_t *) w->data + (size_t) ke*expert_size, expert_size); // Lamplight 0298
                     ggml_backend_tensor_set(g.banks[ip], (const uint8_t *) w->data + (size_t) ke*expert_size, (size_t) s*g.banks[ip]->nb[2], expert_size);
                     bytes += expert_size;
                 }
@@ -2890,6 +2903,7 @@ struct llama_moe_cache::impl {
                 }
                 const uint8_t * src = (const uint8_t *) w->data + up[i].expert*expert_size;
                 const size_t    dst = (size_t) up[i].slot*bank->nb[2];
+                llama_grow_wait_ptr(src, n*expert_size); // Lamplight 0298: a brain still downloading
                 if (!dr_on || !dr_want(w, src, n*expert_size)) {
                     ggml_backend_tensor_set_async(backend, bank, src, dst, n*expert_size);
                     if (rf_on) {
@@ -3130,6 +3144,7 @@ struct llama_moe_cache::impl {
                     ia_from_ram++;
                 } else {
                     src = (const uint8_t *) w->data + (size_t) e*es;
+                    llama_grow_wait_ptr(src, es); // Lamplight 0298
                 }
                 jb.copies.push_back({ g.banks[ip], src, (size_t) s*g.banks[ip]->nb[2], es });
                 ia_bytes += es;
@@ -3167,6 +3182,44 @@ struct llama_moe_cache::impl {
 
     bool ip_group_ok(const group & g) const {
         return g.n_slots >= (int32_t) g.ref[0]->ne[2];
+    }
+
+    // Lamplight 0298 grow-load: the expert weights this cache alone reads, one expert at a time through upload_fills
+    // and the other copies that wait for their bytes (llama_grow_wait_ptr), so they need not have arrived before the
+    // first answer. Only where nothing else can read them: every miss goes to the card (share 0, no CPU reads, no
+    // doorbell), every batch size goes through the cache (in-place long reads, a whole layer fits in a group), and
+    // none of the readers in other threads that a wait would stall is on. Otherwise empty, with the reason in why.
+    std::set<const ggml_tensor *> grow_served(std::string & why) const {
+        auto set = [](const char * k) { const char * v = getenv(k); return v != nullptr && *v != '\0' && strcmp(v, "0") != 0; };
+        const char * no =
+            cpu_share > 0.0f ? "--moe-cache-cpu-share above 0 (the processor would read missed experts itself)" :
+            cpu_read > 0     ? "LLAMA_MOE_CACHE_CPU_READ (the processor would read missed experts itself)" :
+            db_on            ? "LLAMA_MOE_DOORBELL (the processor would read missed experts itself)" :
+            !ip_on           ? "in-place long reads are off (long reads would copy whole expert weights)" :
+            bw_on            ? "LLAMA_MOE_CACHE_BORROW (long reads would copy whole expert weights)" :
+            la_max > 0       ? "LLAMA_MOE_LOOKAHEAD (not next to a download yet)" :
+            dr_on            ? "LLAMA_MOE_DRIVE (not next to a download yet)" :
+            set("LLAMA_MOE_CACHE_LEND") || set("LLAMA_MOE_CACHE_READ_LAYERS") ? "LLAMA_MOE_CACHE_LEND or _READ_LAYERS" :
+            set("LLAMA_PREFETCH_EXPERTS") ? "LLAMA_PREFETCH_EXPERTS (it copies whole expert weights)" : nullptr;
+        std::set<const ggml_tensor *> res;
+        if (no != nullptr) {
+            why = no;
+            return res;
+        }
+        for (const layer & l : layers) {
+            if (l.ig < 0) {
+                continue;
+            }
+            if (!ip_group_ok(groups[l.ig])) {
+                why = "the MoE cache can't hold one whole layer's experts (a big batch would read them the stock way)";
+                return {};
+            }
+            res.insert(l.experts.begin(), l.experts.end());
+        }
+        if (res.empty()) {
+            why = "no layer's experts are in the MoE cache";
+        }
+        return res;
     }
 
     // the zones, taken from the coldest slots of each group, before the first layer of a long read
@@ -4396,6 +4449,7 @@ struct llama_moe_cache::impl {
         const int64_t key = rc_key(it->second.second, e);
         const size_t  off = (size_t) e*w->nb[2];
         const uint8_t * src = (const uint8_t *) w->data + off;
+        llama_grow_wait_ptr(src, w->nb[2]); // Lamplight 0298
         int32_t s = -1;
         bool hit = false;
         {
@@ -5384,6 +5438,7 @@ struct llama_moe_cache::impl {
             for (size_t ip = 0; ip < layers[kl].experts.size(); ++ip) {
                 const ggml_tensor * w = layers[kl].experts[ip];
                 const size_t expert_size = w->nb[2];
+                llama_grow_wait_ptr((const uint8_t *) w->data + (size_t) ke*expert_size, expert_size); // Lamplight 0298
                 ggml_backend_tensor_set_async(backend, g.banks[ip], (const uint8_t *) w->data + (size_t) ke*expert_size, (size_t) s*g.banks[ip]->nb[2], expert_size);
                 if (rf_on) {
                     rf_note(w, (const uint8_t *) w->data + (size_t) ke*expert_size, expert_size);
@@ -5648,6 +5703,7 @@ struct llama_moe_cache::impl {
                 for (size_t ip = 0; ip < layers[kl].experts.size(); ++ip) {
                     const ggml_tensor * w = layers[kl].experts[ip];
                     const size_t expert_size = w->nb[2];
+                    llama_grow_wait_ptr((const uint8_t *) w->data + (size_t) ke*expert_size, (size_t) c*expert_size); // Lamplight 0298
                     ggml_backend_tensor_set_async(backend, g.banks[ip], (const uint8_t *) w->data + (size_t) ke*expert_size, (size_t) s*g.banks[ip]->nb[2], (size_t) c*expert_size);
                     bytes += (size_t) c*expert_size;
                 }
@@ -5771,6 +5827,7 @@ struct llama_moe_cache::impl {
                 }
                 for (size_t ip = 0; ip < l.experts.size(); ++ip) {
                     const ggml_tensor * w = l.experts[ip];
+                    llama_grow_wait_ptr(w->data, ggml_nbytes(w)); // Lamplight 0298
                     ggml_backend_tensor_set_async(devices[g.id].backend, g.banks[ip], w->data, (size_t) base*w->nb[2], (size_t) n_exp*w->nb[2]);
                     bytes += (size_t) n_exp*w->nb[2];
                 }
@@ -6317,6 +6374,10 @@ const void * llama_moe_cache::ram_lookup(const ggml_tensor * w, int32_t e) {
 
 bool llama_moe_cache::borrow_on() const {
     return pimpl->bw_on;
+}
+
+std::set<const ggml_tensor *> llama_moe_cache::grow_served(std::string & why) const {
+    return pimpl->grow_served(why);
 }
 
 ggml_backend_t llama_moe_cache::borrow_backend() const {

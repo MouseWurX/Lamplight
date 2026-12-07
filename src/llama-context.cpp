@@ -917,6 +917,17 @@ llama_context::llama_context(
             sampling.token_ids_full_vocab[i] = i;
         }
     }
+
+    // Lamplight 0298 grow-load: the brain's mapped expert weights may still be downloading. The MoE cache brings them to
+    // the card one expert at a time and waits for each one; where something else could read them, wait for all here.
+    if (!model.no_alloc() && !model.grow_deferred.empty() && llama_grow_active()) {
+        std::string why = "no MoE cache (--moe-cache-mib) to bring them in one expert at a time";
+        std::set<const ggml_tensor *> served;
+        if (moe_cache) {
+            served = moe_cache->grow_served(why);
+        }
+        llama_grow_settle(model.grow_deferred, served, why.c_str());
+    }
 }
 
 llama_context::~llama_context() {

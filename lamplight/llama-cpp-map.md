@@ -36,12 +36,12 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 
 | File | Lines | Patches | What it is |
 |---|---:|---:|---|
-| `src/llama-moe-cache.cpp` / `.h` | 916 | 39 / 17 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive |
-| `src/llama-context.cpp` / `.h` | 5,185 | 37 / 12 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace) |
+| `src/llama-moe-cache.cpp` / `.h` | 916 | 40 / 18 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive |
+| `src/llama-context.cpp` / `.h` | 5,185 | 38 / 12 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace) |
 | `src/llama-graph.cpp` / `.h` | 4,639 | 22 / 11 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
 | `tools/server/server-context.cpp` | 7,322 | 16 | Slots, tasks and routes of `llama-server` |
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 12 | The CUDA backend's front door: picks a kernel per operation, fusions |
-| `src/llama-model.cpp` / `.h` | 4,190 | 10 / 8 | Loads weights and places them (card, RAM, drive) |
+| `src/llama-model.cpp` / `.h` | 4,190 | 11 / 9 | Loads weights and places them (card, RAM, drive); with 0298, while the file still downloads |
 | `src/llama-kv-cache.cpp` / `.h` | 3,130 | 10 / 7 | The chat memory (KV cache): cells, types, shifting |
 | `common/arg.cpp` | 4,843 | 10 | Every command-line flag |
 | `src/llama-cparams.h` | small | 9 | Context settings |
@@ -59,6 +59,8 @@ These aren't in llama.cpp at all; they come only from our patches.
 
 - `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive).
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
+- `src/llama-grow.{h,cpp}`, `tools/grow-get/` (0298): loading a brain while it downloads, and the downloader that feeds it
+  (`lamplight/GROW-LOAD.md`). The loader (`src/llama-model-loader.cpp`) and the expert cache wait for each byte range.
 - `src/models/inkling2.cpp`, `inkling2-loop.cpp`, `raon1.cpp`, `raon1nano.cpp`, `tools/mtmd/models/inkling2v.cpp`: brain families.
 - `common/parsers/inkling.cpp`: Inkling's tool-call parser.
 - `ggml/src/ggml-cuda/moe-doorbell.{cu,cuh}`: the card and the processor working out experts at the same time.
