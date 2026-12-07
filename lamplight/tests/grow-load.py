@@ -62,7 +62,7 @@ web = TServer(('127.0.0.1', 0), Slow)
 threading.Thread(target=web.serve_forever, daemon=True).start()
 URL = f'http://127.0.0.1:{web.server_address[1]}/moe-128.gguf'
 
-RPC_PORT = 50299
+RPC_PORT = 50298
 rpc = subprocess.Popen([os.path.join(BIN, 'ggml-rpc-server'), '-p', str(RPC_PORT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1.5)
 CARD = ['--rpc', f'127.0.0.1:{RPC_PORT}', '-ngl', '99']
