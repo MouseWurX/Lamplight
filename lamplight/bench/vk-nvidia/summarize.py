@@ -14,7 +14,7 @@ def words(d, k):
 for f in ("gpu.txt", "builds.txt", "lamplight-commit.txt"):
     p = os.path.join(out, f)
     if os.path.exists(p): print(open(p).read().strip())
-for f in sorted(os.path.basename(x) for x in glob.glob(os.path.join(out, "test-round-rows*.txt"))):
+for f in sorted(os.path.basename(x) for x in glob.glob(os.path.join(out, "test-round-rows*.txt")) + glob.glob(os.path.join(out, "round-diff-capture?.txt"))):
     p = os.path.join(out, f)
     if os.path.exists(p):
         t = open(p, errors="replace").read().strip().splitlines(); print(f, "->", " | ".join(t[-3:]))

@@ -52,7 +52,7 @@ build_vk() {
   VKLIB=$(ls "$SDKDIR"/lib/libvulkan.so 2>/dev/null || ls /usr/lib/x86_64-linux-gnu/libvulkan.so 2>/dev/null || ls /usr/lib/x86_64-linux-gnu/libvulkan.so.1 2>/dev/null | head -1)
   cmake -S "$W/src" -B "$W/b-vk" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON ${VKLIB:+-DVulkan_LIBRARY=$VKLIB} -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
     -DLLAMA_BUILD_TESTS=ON > "$OUT/cmake-vk.log" 2>&1 &&
-  cmake --build "$W/b-vk" -j"$(nproc)" --target llama-server test-round-rows test-backend-ops > "$OUT/build-vk.log" 2>&1
+  cmake --build "$W/b-vk" -j"$(nproc)" --target llama-server test-round-rows test-backend-ops llama-round-diff > "$OUT/build-vk.log" 2>&1
 }
 build_vk & bv=$!
 M="$W/model.gguf"; D="$W/mtp.gguf"
@@ -84,6 +84,16 @@ run() { # name env args...
 X="GGML_VK_EXACT_ROUNDS=1"
 MTP() { echo "-md $D --spec-type draft-mtp --spec-draft-n-max $1 --spec-draft-p-min 0.3"; }
 summ() { python3 -I "$KIT/summarize.py" "$OUT" > "$OUT/summary.txt" 2>&1; }   # after every row, so a stop keeps it
+# Lamplight 0301: does a round on the real model differ from its tokens one at a time? (logits, every node, rollback)
+if want round-diff; then
+  printf '%s\n\nSummarize this in 10 bullet points.' "$(cat "$KIT/readme-excerpt.txt")" > "$W/rd-prompt.txt"
+  for cp in 0 1; do
+    phase "round-diff-capture$cp"
+    GGML_VK_EXACT_ROUNDS=1 RD_CAPTURE=$cp RD_GEN=120 timeout 900 "$B/llama-round-diff" -m "$M" -f "$W/rd-prompt.txt" -ngl 99 -fa on -c 4096 -dev Vulkan0 \
+      > "$OUT/round-diff-capture$cp.txt" 2> "$OUT/round-diff-capture$cp.err.txt"; echo "exit $?" >> "$OUT/round-diff-capture$cp.txt"
+  done
+  summ
+fi
 # the deciding rows first: same words as plain, and n7 speed with and without 0295
 run vk-plain-exact "$X"; summ
 run vk-mtp7-exact "$X" $(MTP 7); summ
@@ -91,6 +101,7 @@ run vk-mtp7-exact-w4 "$X GGML_VK_WIDE_ROWS=4" $(MTP 7); summ
 run vk-mtp7-exact-w2 "$X GGML_VK_WIDE_ROWS=2" $(MTP 7); summ
 run vk-mtp7-exact-w8 "$X GGML_VK_WIDE_ROWS=8" $(MTP 7); summ
 run vk-mtp3-exact "$X" $(MTP 3); summ
+run vk-mtp3-exact-w4 "$X GGML_VK_WIDE_ROWS=4" $(MTP 3); summ
 run vk-mtp5-exact-w4 "$X GGML_VK_WIDE_ROWS=4" $(MTP 5); summ
 run vk-mtp7 "" $(MTP 7); summ
 # kernel checks after (each writes its own file and a STATUS line when it ends)

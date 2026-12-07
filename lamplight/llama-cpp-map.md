@@ -21,7 +21,7 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 | Scheduler | `ggml/src/ggml-backend*.cpp` | Splits a graph between the card and the processor, moves tensors | 6 |
 | Processor backend | `ggml/src/ggml-cpu/` | Every operation on the processor (`ops.cpp`, `ggml-cpu.c`) | 9 |
 | CUDA backend | `ggml/src/ggml-cuda/` | Every operation on NVIDIA cards (171 files: flash attention `fattn*`, expert products, copies) | 16 |
-| Vulkan backend | `ggml/src/ggml-vulkan/` | AMD, Intel and NVIDIA through Vulkan; shaders in `vulkan-shaders/`. Guess-ahead rounds (0242-0244, 0295) hook the matrix-vector pipeline setup in `ggml_vk_load_shaders`, `ggml_vk_should_use_mmvq` and `ggml_vk_flash_attn` | 2 |
+| Vulkan backend | `ggml/src/ggml-vulkan/` | AMD, Intel and NVIDIA through Vulkan; shaders in `vulkan-shaders/`. Guess-ahead rounds (0242-0244, 0295) hook the matrix-vector pipeline setup in `ggml_vk_load_shaders`, `ggml_vk_should_use_mmvq`, `ggml_vk_flash_attn` and the fusion choices in `ggml_vk_build_graph` (0301) | 2 |
 | Card sharing | `ggml/src/ggml-rpc/` | `ggml-rpc-server` and its wire protocol, so one computer can use another's card | 10 |
 | Conversion | `convert_hf_to_gguf.py`, `conversion/`, `gguf-py/` | Hugging Face weights to GGUF; what each architecture's GGUF maps back to: [TRAINABLE-ARCH-MAP.md](TRAINABLE-ARCH-MAP.md) | 8 |
 | Tests | `tests/` | `test-backend-ops`, `test-llama-archs` and others | 10 |
@@ -66,6 +66,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-cuda/template-instances/fattn-vec-instance-*q3_0*`, `*q2_kv*`: flash attention for our chat memory types.
 - `ggml/src/ggml-rpc/scut.{h,cpp}`, `scut-seal.h`: SCUT, the faster card-sharing link.
 - `ggml/src/ggml-vulkan/vulkan-shaders/` (4 files): Vulkan shaders.
+- `examples/round-diff/` (0301): `llama-round-diff`, a guess-ahead round against its tokens one at a time, node by node.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every

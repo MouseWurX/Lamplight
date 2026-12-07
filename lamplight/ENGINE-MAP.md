@@ -1674,10 +1674,19 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 ### 0295-vk-wide-rows: wider rounds compute more weight rows per workgroup (`GGML_VK_WIDE_ROWS=N`)
 - **Why:** with exact rounds (0243) MTP n7's 8-row checks run on the matrix-vector kernels, which on the 5070 Ti through Vulkan ran at 52-54 tok/s against 90 on the tiled kernels (npc, Dec 3). Each workgroup re-reads all of the round's activation rows for its 2-4 weight rows; more weight rows a workgroup cut that re-reading.
 - **How:** `ggml_vk_wide_rows(device, cols, base_rows, subgroup)` (next to `ggml_vk_round_rows`); in `ggml_vk_load_shaders`, inside the per-width loop of the matrix-vector pipelines, every rows-per-workgroup value (`rm_stdq`, `rm_kq`, `rm_iq`, `rm_*_int`, the float types' 2) is multiplied by `wr` for widths of 2+, both as the shader's NUM_ROWS spec constant and as `wg_denoms[0]` (the dispatch). Capped by the same shared-memory formula as `ggml_vk_mul_mat_vec_cols_fit`, so a wide round never drops to the tiled path because of it. One-row pipelines are unchanged.
-- **Key:** `GGML_VK_WIDE_ROWS=2|4|8` (off when unset or 1).
-- **Upstream files:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`, `tests/test-backend-ops.cpp` (perf cases time 8 rows too).
+- **Also:** `vulkan-shaders/mul_mat_vec_iq3_xxs.comp`: `calc_superblock` takes `calc_superblock_cols_once` when NUM_COLS > 1 and spec constant 4 (exact sums) is set: activations loaded once per superblock half into registers, then every weight row; `calc_superblock_rowwise` is the old loop, still used for one column and without the key.
+- **Key:** `GGML_VK_WIDE_ROWS=2|4|8` (off when unset or 1); the IQ3_XXS loop order follows `GGML_VK_EXACT_ROUNDS=1`.
+- **Upstream files:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`, `vulkan-shaders/mul_mat_vec_iq3_xxs.comp`, `tests/test-backend-ops.cpp` (perf cases time 8 rows too).
 - **Re-check on rebase:** new matrix-vector pipelines in that loop (give them `wr`); any shader whose per-thread split of K depends on NUM_ROWS (would break exactness: run `test-round-rows Vulkan0 --exact` with the key).
 - **Tests:** `GGML_VK_WIDE_ROWS=N test-round-rows Vulkan0 --exact`; `test-backend-ops perf -o MUL_MAT -p 'n=(1|4|8|16),k='`; the pod kit `lamplight/bench/vk-nvidia`.
+
+### 0301-vk-exact-fusion: exact rounds keep graph fusion row-count independent; `llama-round-diff`
+- **Why:** under exact rounds every Vulkan kernel was row-count exact, but the ADD+RMS_NORM partial-sums fusion fires only for one row, so plain decoding and MTP checks normed in different orders and drafted words drifted.
+- **How:** in `ggml_vk_build_graph` (the `GGML_OP_ADD` branch that sets `do_add_rms_partials`), `!ggml_vk_exact_rounds()` joins the one-row condition. New tool `examples/round-diff/round-diff.cpp` (`llama-round-diff`): context A writes tokens one at a time, context B checks them as a round of 2/4/8; compares logits, every named f32 node (graph order, token dim found from the shapes) and the rollback (`llama_memory_seq_rm` to half the round, then one at a time). `RD_CAPTURE=0`: no node capture, so fusion runs as in the server.
+- **Key:** `GGML_VK_EXACT_ROUNDS=1` (no new key). Tool env: `RD_GEN`, `RD_FILTER`, `RD_MAX_REPORT`, `RD_CAPTURE`.
+- **Upstream files:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`, `examples/CMakeLists.txt`; new `examples/round-diff/`.
+- **Re-check on rebase:** every new Vulkan fusion or path chosen by row count (`ggml_nrows(...) == 1`, `ne[1] == 1`): under exact rounds it must not differ between one row and a round. Run `llama-round-diff` with `RD_CAPTURE=0` on a real model.
+- **Tests:** `GGML_VK_EXACT_ROUNDS=1 RD_CAPTURE=0 llama-round-diff -m <model> -f <prompt> -dev Vulkan0 -ngl 99 -fa on` (then `RD_CAPTURE=1` to name the first differing node).
 
 ### 0244-vk-tuning-tables: per-card Vulkan tuning tables (`GGML_VK_TUNING=<file>`)
 - **Why:** FLYX (enwove/flyx, Apache-2.0) keeps measured kernel choices per card (`variants/<arch>/tables/<sku>.toml`, written by `cuda_bench tune`; +4.4% plain on the 5070 Ti per its notes). ggml-vulkan's equivalents are guesses by vendor.
