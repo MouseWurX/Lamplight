@@ -94,11 +94,22 @@ sweep_rows() { # suite model
 # Per row: a warm-up, then capture R = one ~8K-token read (1 word out), capture W = a short prompt, 256 words out.
 # Tables (top kernels by GPU time, and GPU busy vs wall time) go into ab-summary.txt, so they stream live.
 pf_tools() {
+  local nb; nb=$(ls -d /opt/nvidia/nsight-systems*/*/bin /opt/nvidia/nsight-systems*/bin /usr/local/cuda/bin 2>/dev/null | tr '\n' ':')
+  export PATH="$PATH:$nb"
   command -v nsys > /dev/null && return 0
-  local pkg; pkg=$(apt-cache search --names-only '^nsight-systems' 2>/dev/null | awk '{print $1}' | sort -V | tail -1)
-  [ -n "$pkg" ] && apt-get install -y -qq "$pkg" > /dev/null 2>>"$OUT/apt.log"
-  command -v nsys > /dev/null || { N=$(ls -d /opt/nvidia/nsight-systems*/bin 2>/dev/null | tail -1); [ -n "$N" ] && export PATH="$N:$PATH"; }
-  command -v nsys > /dev/null || { echo "pf: no nsys (package '$pkg')" | tee -a "$OUT/ab-summary.txt"; return 1; }
+  apt-get update -qq > /dev/null 2>&1
+  local cands; cands=$(apt-cache search --names-only 'nsight-systems' 2>/dev/null | awk '{print $1}')
+  echo "pf: nsight packages: $(echo $cands | tr '\n' ' ')" >> "$OUT/apt.log"
+  local pkg
+  for pkg in $(echo "$cands" | grep -E '^cuda-nsight-systems-[0-9]' | sort -V | tail -1) \
+             $(echo "$cands" | grep -E '^nsight-systems-[0-9]' | sort -V | tail -1) \
+             $(echo "$cands" | grep -xE 'nsight-systems(-cli)?' | tail -1); do
+    apt-get install -y -qq "$pkg" > /dev/null 2>>"$OUT/apt.log" || continue
+    nb=$(ls -d /opt/nvidia/nsight-systems*/*/bin /opt/nvidia/nsight-systems*/bin /usr/local/cuda/bin 2>/dev/null | tr '\n' ':')
+    export PATH="$PATH:$nb"
+    command -v nsys > /dev/null && { echo "pf: nsys from $pkg" >> "$OUT/apt.log"; return 0; }
+  done
+  echo "pf: no nsys (tried: $(echo $cands | tr '\n' ' '))" | tee -a "$OUT/ab-summary.txt"; return 1
 }
 pf_ask() { # port kind(R|W)
   python3 -I - "$1" "$2" "$KIT/readme-excerpt.txt" <<'PY'

@@ -46,6 +46,7 @@ if [ "$AB" = 1 ]; then
   done
   AB_PY="$W/ab-summary.py"; . "$W/ab-suites.sh"
   av_fetch > "$OUT/av-download.log" 2>&1 & da=$!
+  want pf-35b && { pf_tools && phase pf-nsys-ok || phase pf-NO-NSYS; }   # known before the builds
 fi
 # The builds. The GitHub workflow already built this same commit with these same flags (its free check), so this
 # build is known to pass. With ART_CUDA/ART_VK and GH_ART_TOKEN set, the pod takes GitHub's builds instead.
