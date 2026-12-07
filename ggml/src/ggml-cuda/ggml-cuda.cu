@@ -8396,8 +8396,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_PAD:
             return true;
         case GGML_OP_UPSCALE:
-        case GGML_OP_PAD_REFLECT_1D:
         case GGML_OP_ARANGE:
+            // Lamplight 0300: ARANGE has no source; reading op->src[0] here (the 0182 hand merge) crashed every graph
+            // with an arange, e.g. draft-mtp on a hybrid brain (the recurrent rollback slots are an arange)
+            return op->type == GGML_TYPE_F32;
+        case GGML_OP_PAD_REFLECT_1D:
         case GGML_OP_TIMESTEP_EMBEDDING:
         case GGML_OP_LEAKY_RELU:
             return (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16) && ggml_is_contiguous(op->src[0]);
