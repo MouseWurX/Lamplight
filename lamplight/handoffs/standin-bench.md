@@ -9,6 +9,8 @@ Owner's rule (Dec 7): the RunPod key never goes on GitHub. It stays on the lapto
 - Dec 7: this branch: GitHub only builds and queues (`standin-queue`); `dispatch.mjs` on the laptop rents with the
   laptop's own key. Checked end to end against a local stand-in for RunPod and git. Pods build the commit themselves
   with the flags GitHub proved. No real pod yet.
+- Dec 7: results stream back live (owner's rule): STATUS + summary so far pushed at every step. Offline test: two
+  requests in parallel, each pushed started / ready / DONE / final.
 
 ## Next steps
 1. Merge this. Start `node dispatch.mjs` on the laptop with the owner's typed go (one go; it keeps running). Its key

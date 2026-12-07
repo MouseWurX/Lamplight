@@ -1,7 +1,8 @@
 // Lamplight stand-in dispatcher. Runs on the OWNER'S LAPTOP; the RunPod key never leaves it.
 // Threads push a commit with "Standin: go"; GitHub builds that commit (a free check that the build passes) and queues
-// requests/<run>.json on branch standin-queue. This script picks each request up, rents an RTX 5090 pod, waits for the
-// results, deletes the pod, and pushes the results to branch standin-results (runs/<date>-<branch>-<sha>-<run>/).
+// requests/<run>.json on branch standin-queue. This script picks each request up, rents an RTX 5090 pod, pushes the
+// results LIVE to branch standin-results (runs/<date>-<branch>-<sha>-<run>/: STATUS and the summary so far, at every
+// step), then the final results, and deletes the pod.
 //
 // Start (PowerShell, from a folder for its working files; the key comes from the laptop's own setup, never printed):
 //   node dispatch.mjs
@@ -117,7 +118,16 @@ async function job(req) {
       const s = await fetch(base + "/STATUS", { signal: AbortSignal.timeout(20000) }).catch(() => null);
       if (s && s.ok) {
         lastStatus = Date.now(); const t = await s.text();
-        if (t !== seen) { const nw = t.startsWith(seen) ? t.slice(seen.length) : t; for (const l of nw.split("\n").filter(Boolean)) log(`run ${run} [${el.toFixed(1)} min] ${l}`); seen = t; }
+        if (t !== seen) {
+          const nw = t.startsWith(seen) ? t.slice(seen.length) : t; for (const l of nw.split("\n").filter(Boolean)) log(`run ${run} [${el.toFixed(1)} min] ${l}`); seen = t;
+          // live results (owner's rule): push the status and the summary so far at every new step
+          const live = { STATUS: t };
+          for (const f of ["summary.txt", "summary.json"]) {
+            const r = await fetch(`${base}/${f}`, { signal: AbortSignal.timeout(30000) }).catch(() => null);
+            if (r && r.ok) live[f] = Buffer.from(await r.arrayBuffer());
+          }
+          pushResults(folder, live, `stand-in ${run}: ${nw.trim().split("\n").pop()}`);
+        }
         const dn = await fetch(base + "/DONE", { signal: AbortSignal.timeout(20000) }).catch(() => null);
         if (dn && dn.ok) break;
       } else if (Date.now() - lastStatus > 25 * 60000) { log(`run ${run}: no status for 25 min`); files["summary.txt"] = "not run: the pod never started the bench (no status for 25 minutes)\n"; break; }

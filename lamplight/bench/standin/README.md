@@ -49,6 +49,8 @@ The cal rows run in every pod, so the estimate follows that pod's own speed. How
 in our lab, as we have yet to test (first desktop confirmation pending, when the owner says so).
 
 ## Results
+- **Live** (owner's rule): at every new step the dispatcher pushes `STATUS` and the summary so far (first line
+  `RUNNING (so far ...)`) to the run's folder, so results stream back while the pod works.
 - Branch `standin-results`, folder `runs/<date>-<branch>-<commit>-<run>/`: `summary.txt`, `summary.json`, `pod.txt`
   (pod, price, minutes, cost). Read with `git fetch origin standin-results`.
 - `out.tgz` (every log) is in the results folder when under 50 MB, and always on the laptop in `standin-dispatch/logs/`.
