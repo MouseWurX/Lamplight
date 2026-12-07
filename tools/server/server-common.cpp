@@ -1,3 +1,4 @@
+#include <cstdlib> // Lamplight 0298: getenv
 #include "common.h"
 #include "sampling.h" // Lamplight 0120
 #include "download.h"
@@ -1339,6 +1340,13 @@ void handle_media(
     }
 
     if (string_starts_with(url, "http")) {
+        // Lamplight 0298 (no data out): the server fetches nothing from the internet on its own unless
+        // LAMPLIGHT_REMOTE_MEDIA=1; send pictures and sound as data: URLs or base64 instead
+        const char * remote_media = getenv("LAMPLIGHT_REMOTE_MEDIA");
+        if (remote_media == nullptr || remote_media[0] != '1') {
+            throw std::invalid_argument("Lamplight does not fetch media from web addresses (no data out): "
+                                        "send it as a data: URL or base64, or start the server with LAMPLIGHT_REMOTE_MEDIA=1");
+        }
         // download remote image
         // TODO @ngxson : maybe make these params configurable
         common_remote_params params;
