@@ -2727,6 +2727,109 @@ static void init_trellis_tensors(ggml_context * ctx, uint32_t seed, int64_t n_id
     }
 }
 
+// Lamplight 0304: GGML_OP_WICKBOOK (ggml_wickbook_mul_mat). Each 128-row tile takes the next book of `tiles`
+// ({dim, bits} pairs, cycled); random indices, books, scales and signs, the meta table from ggml_wickbook_meta
+struct test_wickbook : public test_case {
+    const int64_t k; // inputs
+    const int64_t n; // outputs
+    const int64_t t; // tokens
+    const std::vector<std::array<int, 2>> tiles;
+
+    std::vector<int32_t> books, desc, meta;
+    std::vector<float> book_scale;
+    int64_t idx_bytes = 0, book_bytes = 0;
+
+    std::string vars() override {
+        std::string ts;
+        for (const auto & b : tiles) {
+            ts += (ts.empty() ? "" : "+") + std::string("d") + std::to_string(b[0]) + "b" + std::to_string(b[1]);
+        }
+        return VARS_TO_STR3(k, n, t) + ",tiles=" + ts;
+    }
+
+    // the CPU sums in another order and turns the input in another way than a card
+    double max_nmse_err() override {
+        return 1e-6;
+    }
+
+    test_wickbook(int64_t k, int64_t n, int64_t t, std::vector<std::array<int, 2>> tiles)
+        : k(k), n(n), t(t), tiles(std::move(tiles)) {
+        std::mt19937 rng(42);
+        std::vector<int> book_of(this->tiles.size(), -1);
+        for (size_t i = 0; i < this->tiles.size(); i++) {
+            for (size_t j = 0; j < i && book_of[i] < 0; j++) {
+                if (this->tiles[j] == this->tiles[i]) {
+                    book_of[i] = book_of[j];
+                }
+            }
+            if (book_of[i] < 0) {
+                book_of[i] = (int) books.size() / 3;
+                books.insert(books.end(), { this->tiles[i][0], this->tiles[i][1], (int32_t) book_bytes });
+                book_bytes += ((int64_t) 1 << this->tiles[i][1]) * this->tiles[i][0];
+                book_scale.push_back(std::uniform_real_distribution<float>(0.5f, 2.0f)(rng) / 127.0f);
+            }
+        }
+        const int64_t n_tiles = (n + 127) / 128;
+        for (int64_t ti = 0; ti < n_tiles; ti++) {
+            const auto & b = this->tiles[ti % this->tiles.size()];
+            const int64_t rows = std::min<int64_t>(128, n - ti * 128);
+            desc.push_back(book_of[ti % this->tiles.size()]);
+            desc.push_back((int32_t) idx_bytes);
+            idx_bytes += rows * (k / b[0]) * b[1] / 8;
+        }
+        meta.resize(4 * n_tiles);
+        const char * err = ggml_wickbook_meta(k, n, books.data(), (int) books.size(), desc.data(), (int) desc.size(),
+                book_scale.data(), (int) book_scale.size(), book_bytes, idx_bytes, meta.data());
+        GGML_ASSERT(err == nullptr);
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, t);
+        ggml_tensor * idx  = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, idx_bytes);
+        ggml_tensor * book = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, book_bytes);
+        ggml_tensor * mt   = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 4, (n + 127) / 128);
+        ggml_tensor * rs   = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, n);
+        ggml_tensor * sign = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, k);
+        ggml_set_name(x, "x");
+        ggml_set_name(idx, "wb_idx");
+        ggml_set_name(book, "wb_book");
+        ggml_set_name(mt, "wb_meta");
+        ggml_set_name(rs, "wb_row_scale");
+        ggml_set_name(sign, "wb_sign");
+        ggml_tensor * out = ggml_wickbook_mul_mat(ctx, x, idx, book, mt, rs, sign);
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        std::mt19937 rng(1234);
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            const std::string name = ggml_get_name(t);
+            if (name == "wb_idx") {
+                std::vector<uint8_t> v(ggml_nelements(t));
+                for (auto & b : v) { b = (uint8_t) (rng() & 0xff); }
+                ggml_backend_tensor_set(t, v.data(), 0, v.size());
+            } else if (name == "wb_book") {
+                std::vector<int8_t> v(ggml_nelements(t));
+                for (auto & b : v) { b = (int8_t) ((int) (rng() % 255) - 127); }
+                ggml_backend_tensor_set(t, v.data(), 0, v.size());
+            } else if (name == "wb_meta") {
+                ggml_backend_tensor_set(t, meta.data(), 0, meta.size() * sizeof(int32_t));
+            } else if (name == "wb_row_scale") {
+                std::vector<ggml_fp16_t> v(ggml_nelements(t));
+                for (auto & h : v) { h = ggml_fp32_to_fp16(std::uniform_real_distribution<float>(0.5f, 1.5f)(rng)); }
+                ggml_backend_tensor_set(t, v.data(), 0, v.size() * sizeof(ggml_fp16_t));
+            } else if (name == "wb_sign") {
+                std::vector<int8_t> v(ggml_nelements(t));
+                for (auto & b : v) { b = (rng() & 1) ? 1 : -1; }
+                ggml_backend_tensor_set(t, v.data(), 0, v.size());
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+};
+
 // GGML_OP_TRELLIS
 struct test_trellis : public test_case {
     const ggml_type type;
@@ -11668,6 +11771,13 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32, 256, 8, 2, 1, 1, false, true, 3));
 
+    // Lamplight 0304: WickBook, every book shape, mixed tiles, a short last tile, 1 to 130 tokens
+    for (int64_t t : {1, 2, 7, 8, 33, 130}) {
+        test_cases.emplace_back(new test_wickbook(128, 384, t, {{4, 6}, {4, 8}, {2, 7}}));
+        test_cases.emplace_back(new test_wickbook(512, 200, t, {{4, 12}, {2, 8}}));
+        test_cases.emplace_back(new test_wickbook(1280, 640, t, {{4, 7}, {4, 9}, {4, 10}, {4, 11}, {4, 6}}));
+    }
+
     for (int bits = 1; bits <= 6; ++bits) {
         const ggml_type type = (ggml_type) (GGML_TYPE_TRL1 + bits - 1);
         for (bool gather : {false, true}) {
@@ -14606,6 +14716,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
             test_cases.emplace_back(new test_trellis(type, 5120, 17408, t, {1, 128, 1}, {1, 128, 1}));
             test_cases.emplace_back(new test_trellis(type, 17408, 5120, t, {1, 128, 1}, {1, 128, 1}));
         }
+        // Lamplight 0304: WickBook at 2 bits a weight (d4b8) and a mix (d4b8, d4b9), same shapes as the IQ2_XXS cases below
+        test_cases.emplace_back(new test_wickbook(5120, 17408, t, {{4, 8}}));
+        test_cases.emplace_back(new test_wickbook(17408, 5120, t, {{4, 8}}));
+        test_cases.emplace_back(new test_wickbook(5120, 17408, t, {{4, 8}, {4, 9}}));
         // Lamplight 0139: Flash-Next's coded experts (gate/up 2560 -> 640 on one shared input, down 640 -> 2560),
         // 64 of them with 8 used, against q4_K / q3_K / q2_K experts through mul_mat_id
         for (ggml_type type : {GGML_TYPE_TRL2, GGML_TYPE_TRL3, GGML_TYPE_TRL4}) {

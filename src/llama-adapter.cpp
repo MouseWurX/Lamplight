@@ -404,6 +404,9 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
     if (!model.trellis.weights.empty() || !model.trellis.bands.empty() || !model.trellis.embed_bands.empty()) {
         throw std::runtime_error("trellis: LoRA adapters are not supported for trellis-coded models");
     }
+    if (!model.wickbook.weights.empty()) {
+        throw std::runtime_error("wickbook: LoRA adapters are not supported for WickBook-coded models");
+    }
     ggml_context * ctx_init;
     gguf_init_params meta_gguf_params = {
         /* .no_alloc = */ true,

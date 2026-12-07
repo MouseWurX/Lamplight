@@ -4090,6 +4090,14 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         ggml_vk_create_pipeline(device, device->pipeline_count_experts, "count_experts", count_experts_len, count_experts_data, "main", 3, sizeof(vk_op_count_experts_push_constants), {1, 1, 1}, {}, 1, true);
     }
 
+    // Lamplight 0304 (WickBook): 1 and 8 tokens a workgroup; 24 KiB of shared memory
+    if (device->properties.limits.maxComputeSharedMemorySize >= 24 * 1024) {
+        ggml_vk_create_pipeline(device, device->pipeline_wickbook_mv[0], "wickbook_mv_1", wickbook_mv_len, wickbook_mv_data, "main", 7,
+                                sizeof(vk_op_wickbook_push_constants), {1, 1, 1}, { 1u }, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_wickbook_mv[1], "wickbook_mv_8", wickbook_mv_len, wickbook_mv_data, "main", 7,
+                                sizeof(vk_op_wickbook_push_constants), {1, 1, 1}, { 8u }, 1);
+    }
+
     // Lamplight 0139 (NariQ trellis)
     {
         static const char * const mv_names[6][4] = {
@@ -8235,6 +8243,46 @@ static int ggml_vk_trellis_mm_min() {
         return e ? atoi(e) : 32;
     }();
     return v;
+}
+
+// Lamplight 0304: a WickBook-coded linear (ggml_wickbook_mul_mat, wickbook_mv.comp)
+static bool ggml_vk_wickbook_supported(const vk_device & device, const ggml_tensor * op) {
+    const ggml_tensor * x = op->src[1];
+    const int64_t K = op->src[5]->ne[0], N = op->src[4]->ne[0];
+    return device->pipeline_wickbook_mv[0] != nullptr && x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) &&
+           op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) && K <= (1 << 24) && N <= (1 << 24) &&
+           ggml_nrows(x) <= (1 << 24) && (uint64_t) CEIL_DIV(N, 32) <= device->properties.limits.maxComputeWorkGroupCount[0] &&
+           (uint64_t) CEIL_DIV(ggml_nrows(x), 8) <= device->properties.limits.maxComputeWorkGroupCount[1] &&
+           ggml_nbytes(op->src[0]) <= device->properties.limits.maxStorageBufferRange;
+}
+
+static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    const vk_device & device = ctx->device;
+    vk_op_wickbook_push_constants pc {};
+    pc.K = (uint32_t) dst->src[5]->ne[0];
+    pc.N = (uint32_t) dst->src[4]->ne[0];
+    pc.T = (uint32_t) ggml_nrows(dst->src[1]);
+    auto sub = [&](const ggml_tensor * t, uint32_t unit, uint32_t & off) {
+        const vk_subbuffer b = ggml_vk_tensor_subbuffer(ctx, t, true);
+        const uint32_t mis = get_misalign_bytes(ctx, t);
+        GGML_ASSERT(mis % unit == 0);
+        off = mis / unit;
+        return b;
+    };
+    uint32_t mis_book = 0;
+    const vk_subbuffer idx  = sub(dst->src[0], 1, pc.idx_off);
+    const vk_subbuffer x    = sub(dst->src[1], sizeof(float), pc.x_off);
+    const vk_subbuffer book = sub(dst->src[2], 4, mis_book);
+    const vk_subbuffer meta = sub(dst->src[3], sizeof(int32_t), pc.meta_off);
+    const vk_subbuffer rs   = sub(dst->src[4], sizeof(ggml_fp16_t), pc.rs_off);
+    const vk_subbuffer sign = sub(dst->src[5], 1, pc.sign_off);
+    const vk_subbuffer d    = sub(dst, sizeof(float), pc.d_off);
+    pc.book_off = mis_book * 4;
+    const bool wide = pc.T > 1;
+    vk_pipeline & pl = device->pipeline_wickbook_mv[wide ? 1 : 0];
+    ggml_pipeline_request_descriptor_sets(ctx, pl, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, pl, { idx, x, book, meta, rs, sign, d }, pc,
+                              { CEIL_DIV(pc.N, 32u), CEIL_DIV(pc.T, wide ? 8u : 1u), 1 });
 }
 
 static void ggml_vk_trellis(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
@@ -14304,6 +14352,10 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         ggml_vk_trellis(ctx, compute_ctx, node);
 
         break;
+    case GGML_OP_WICKBOOK:
+        ggml_vk_wickbook(ctx, compute_ctx, node);
+
+        break;
     case GGML_OP_DSV4_HC_COMB:
         ggml_vk_dsv4_hc_comb(ctx, compute_ctx, src0, src1, src2, node);
 
@@ -17618,6 +17670,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
             }
         case GGML_OP_TRELLIS:
             return ggml_vk_trellis_supported(device, op);
+        case GGML_OP_WICKBOOK:
+            return ggml_vk_wickbook_supported(device, op);
         case GGML_OP_TRELLIS_GET_ROWS:
             return false; // Lamplight 0139: the coded embedding stays in host memory (CPU op), as on CUDA and Metal
         case GGML_OP_DSV4_HC_COMB:

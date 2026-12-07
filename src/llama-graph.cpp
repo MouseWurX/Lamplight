@@ -2334,6 +2334,12 @@ ggml_tensor * llm_graph_context::build_lora_mm(
         }
         return res;
     }
+    // Lamplight 0304: a WickBook-coded weight runs as one coded linear
+    if (const llama_wickbook_weight * ww = model.wickbook_weight(w)) {
+        ggml_tensor * x = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx0, cur);
+        ggml_tensor * res = ggml_wickbook_mul_mat(ctx0, x, ww->idx, ww->book, ww->meta, ww->row_scale, ww->sign);
+        return w_s ? ggml_mul(ctx0, res, w_s) : res;
+    }
     if (ggml_tensor * res = build_output_bands(w, cur)) {
         return w_s ? ggml_mul(ctx0, res, w_s) : res;
     }

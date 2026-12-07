@@ -31,6 +31,7 @@
 #include "ggml-cuda/fp8.cuh"
 #include "ggml-cuda/fwht.cuh"
 #include "ggml-cuda/trellis.cuh"
+#include "ggml-cuda/wickbook.cuh"
 #include "ggml-cuda/getrows.cuh"
 #include "ggml-cuda/im2col.cuh"
 #include "ggml-cuda/mmf.cuh"
@@ -3518,6 +3519,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
                 default:
                     return false;
             }
+            break;
+        case GGML_OP_WICKBOOK:
+            ggml_cuda_op_wickbook(ctx, dst); // Lamplight 0304
             break;
         case GGML_OP_TRELLIS:
             if (dst->src[7] != nullptr) {
@@ -7996,6 +8000,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             return ggml_cuda_trellis_use_lib(ggml_cuda_info().devices[dev_ctx->device].cc, op) || ggml_cuda_trellis_own_supported(op);
         case GGML_OP_TRELLIS_GET_ROWS:
             return false; // trellis fork: the coded embedding stays in host memory (CPU op)
+        case GGML_OP_WICKBOOK:
+            return ggml_cuda_wickbook_supported(op); // Lamplight 0304
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
             {

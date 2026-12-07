@@ -1,0 +1,167 @@
+#version 450
+
+// Lamplight 0304: a WickBook-coded linear (ggml_wickbook_mul_mat): y[n] = c_b * row_scale[n] * sum_j dot(E_b[index(n, j)],
+// x'[j*dim ..]), x' = H128 (sign * x). A workgroup takes R rows of one 128-row tile (one book, loaded into shared
+// memory) and TT tokens; the input is turned CH values at a time in shared memory (H128 is block-diagonal, so each
+// round of CH inputs turns on its own), and every thread decodes groups of 8 indices (`bits` bytes, byte-aligned).
+
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(constant_id = 0) const uint TT = 1; // tokens a workgroup
+
+#define R   32  // rows a workgroup
+#define TPR 4   // threads a row
+#define CH  256 // inputs a round (a multiple of 128)
+
+layout(push_constant) uniform parameter {
+    uint K; uint N; uint T;
+    uint x_off;    // floats
+    uint d_off;    // floats
+    uint idx_off;  // bytes
+    uint book_off; // bytes (a multiple of 4)
+    uint rs_off;   // halves
+    uint sign_off; // bytes
+    uint meta_off; // ints
+} p;
+
+layout(binding = 0, std430) readonly buffer IDX  { uint data_idx[]; };
+layout(binding = 1, std430) readonly buffer X    { float data_x[]; };
+layout(binding = 2, std430) readonly buffer BOOK { uint data_book[]; };
+layout(binding = 3, std430) readonly buffer META { int data_meta[]; };
+layout(binding = 4, std430) readonly buffer RS   { uint data_rs[]; };
+layout(binding = 5, std430) readonly buffer SIGN { uint data_sign[]; };
+layout(binding = 6, std430) writeonly buffer D   { float data_d[]; };
+
+shared float xs[8 * CH];  // TT <= 8
+shared uint  bk[4096];    // the largest book: 2^12 entries of 4 int8
+
+uint idx_byte(uint a) {
+    return (data_idx[a >> 2] >> ((a & 3u) * 8u)) & 0xffu;
+}
+
+void main() {
+    const uint tid  = gl_LocalInvocationID.x;
+    const uint row0 = gl_WorkGroupID.x * R;
+    const uint t0   = gl_WorkGroupID.y * TT;
+    const uint tile = row0 / 128u;
+
+    const int  m0   = data_meta[p.meta_off + 4u * tile + 0u];
+    const uint dim  = uint(m0) & 0xffu;
+    const uint bits = (uint(m0) >> 8) & 0xffu;
+    const uint boff = uint(data_meta[p.meta_off + 4u * tile + 1u]);
+    const uint ioff = uint(data_meta[p.meta_off + 4u * tile + 2u]);
+    const float bscale = intBitsToFloat(data_meta[p.meta_off + 4u * tile + 3u]);
+
+    // the tile's book
+    const uint nwords = ((1u << bits) * dim) >> 2;
+    const uint bw0 = (p.book_off + boff) >> 2;
+    for (uint i = tid; i < nwords; i += 128u) {
+        bk[i] = data_book[bw0 + i];
+    }
+
+    const uint r   = row0 + tid / TPR;
+    const uint sub = tid % TPR;
+    const bool live = r < p.N;
+    const uint rowbytes = (p.K / dim) * bits / 8u;
+    const uint rowstart = p.idx_off + ioff + (r % 128u) * rowbytes;
+    const uint mask = (1u << bits) - 1u;
+
+    float acc[8];
+    [[unroll]] for (uint t = 0; t < 8u; ++t) {
+        acc[t] = 0.0;
+    }
+
+    for (uint kc = 0; kc < p.K; kc += CH) {
+        const uint ch = min(CH, p.K - kc);  // a multiple of 128
+        const uint gpr = ch / (8u * dim);   // groups of 8 indices this round
+        barrier();
+        for (uint i = tid; i < TT * CH; i += 128u) {
+            const uint t = i / CH, k = kc + i % CH, tok = t0 + t;
+            float v = 0.0;
+            if (tok < p.T && i % CH < ch) {
+                const uint sb = p.sign_off + k;
+                const uint s = (data_sign[sb >> 2] >> ((sb & 3u) * 8u)) & 0x80u;
+                v = data_x[p.x_off + tok * p.K + k];
+                v = s != 0u ? -v : v;
+            }
+            xs[i] = v;
+        }
+        // H128 on each block of 128 (unnormalized; 1/sqrt(128) goes into the final scale)
+        [[unroll]] for (uint h = 1u; h < 128u; h *= 2u) {
+            barrier();
+            for (uint b = tid; b < TT * CH / 2u; b += 128u) {
+                const uint i0 = (b / h) * (2u * h) + (b % h);
+                const float a = xs[i0], c = xs[i0 + h];
+                xs[i0] = a + c;
+                xs[i0 + h] = a - c;
+            }
+        }
+        barrier();
+
+        if (live) {
+            for (uint g = sub; g < gpr; g += TPR) {
+                // the group's `bits` bytes (<= 12) as a 96-bit little-endian value q0 | q1 << 32 | q2 << 64
+                const uint a = rowstart + (kc / (8u * dim) + g) * bits;
+                const uint w = a >> 2, s = (a & 3u) * 8u;
+                // only the words the group touches (rows are whole words long, the tensor too: never past its end)
+                const uint nw = ((a & 3u) + bits + 3u) >> 2;
+                const uint w0 = data_idx[w];
+                const uint w1 = nw > 1u ? data_idx[w + 1u] : 0u;
+                const uint w2 = nw > 2u ? data_idx[w + 2u] : 0u;
+                const uint w3 = nw > 3u ? data_idx[w + 3u] : 0u;
+                const uint q0 = s != 0u ? (w0 >> s) | (w1 << (32u - s)) : w0;
+                const uint q1 = s != 0u ? (w1 >> s) | (w2 << (32u - s)) : w1;
+                const uint q2 = s != 0u ? (w2 >> s) | (w3 << (32u - s)) : w2;
+                const uint xb = g * 8u * dim;
+                [[unroll]] for (uint i = 0; i < 8u; ++i) {
+                    const uint pos = i * bits, wi = pos >> 5, sh = pos & 31u;
+                    const uint lo = wi == 0u ? q0 : wi == 1u ? q1 : q2;
+                    const uint hi = wi == 0u ? q1 : q2;
+                    const uint e = (sh == 0u ? lo : (lo >> sh) | (hi << (32u - sh))) & mask;
+                    if (dim == 4u) {
+                        const int ew = int(bk[e]);
+                        const float e0 = float(bitfieldExtract(ew, 0, 8)), e1 = float(bitfieldExtract(ew, 8, 8));
+                        const float e2 = float(bitfieldExtract(ew, 16, 8)), e3 = float(bitfieldExtract(ew, 24, 8));
+                        const uint xi = xb + i * 4u;
+                        [[unroll]] for (uint t = 0; t < TT; ++t) {
+                            const uint o = t * CH + xi;
+                            acc[t] += e0 * xs[o] + e1 * xs[o + 1u] + e2 * xs[o + 2u] + e3 * xs[o + 3u];
+                        }
+                    } else {
+                        const int ew = int(bk[e >> 1]) >> ((e & 1u) * 16u);
+                        const float e0 = float(bitfieldExtract(ew, 0, 8)), e1 = float(bitfieldExtract(ew, 8, 8));
+                        const uint xi = xb + i * 2u;
+                        [[unroll]] for (uint t = 0; t < TT; ++t) {
+                            const uint o = t * CH + xi;
+                            acc[t] += e0 * xs[o] + e1 * xs[o + 1u];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // the TPR partial sums of each row
+    barrier();
+    [[unroll]] for (uint t = 0; t < TT; ++t) {
+        xs[t * 128u + tid] = acc[t];
+    }
+    barrier();
+    if (live && sub == 0u) {
+        const uint hw = p.rs_off + r;
+        const vec2 rv = unpackHalf2x16(data_rs[hw >> 1]);
+        const float scale = bscale * ((hw & 1u) != 0u ? rv.y : rv.x) * 0.08838834764831845; // 1/sqrt(128)
+        [[unroll]] for (uint t = 0; t < TT; ++t) {
+            const uint tok = t0 + t;
+            if (tok < p.T) {
+                float sum = 0.0;
+                [[unroll]] for (uint j = 0; j < TPR; ++j) {
+                    sum += xs[t * 128u + tid + j];
+                }
+                data_d[p.d_off + tok * p.N + r] = sum * scale;
+            }
+        }
+    }
+}

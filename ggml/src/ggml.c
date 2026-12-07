@@ -1148,9 +1148,11 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
 
     "TRELLIS",
     "TRELLIS_GET_ROWS",
+
+    "WICKBOOK",
 };
 
-static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+static_assert(GGML_OP_COUNT == 103, "GGML_OP_COUNT != 103");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1266,9 +1268,11 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
 
     "trellis(w,x)",
     "trellis_get_rows(w,ids)",
+
+    "wickbook(w,x)",
 };
 
-static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+static_assert(GGML_OP_COUNT == 103, "GGML_OP_COUNT != 103");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -4126,6 +4130,37 @@ struct ggml_tensor * ggml_trellis_get_rows(
     result->src[2] = s16;
     result->src[3] = pre;
     result->src[4] = post;
+
+    return result;
+}
+
+// Lamplight 0304: a WickBook-coded linear (ggml.h)
+struct ggml_tensor * ggml_wickbook_mul_mat(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * x,
+        struct ggml_tensor  * idx,
+        struct ggml_tensor  * book,
+        struct ggml_tensor  * meta,
+        struct ggml_tensor  * row_scale,
+        struct ggml_tensor  * sign) {
+    const int64_t K = sign->ne[0], N = row_scale->ne[0];
+    GGML_ASSERT(x->type == GGML_TYPE_F32 && x->ne[0] == K && ggml_is_contiguous(x));
+    GGML_ASSERT(K % GGML_WICKBOOK_TILE == 0 && ggml_is_vector(sign) && sign->type == GGML_TYPE_I8);
+    GGML_ASSERT(row_scale->type == GGML_TYPE_F16 && ggml_is_vector(row_scale));
+    GGML_ASSERT(idx->type == GGML_TYPE_I8 && ggml_is_contiguous(idx));
+    GGML_ASSERT(book->type == GGML_TYPE_I8 && ggml_is_contiguous(book));
+    GGML_ASSERT(meta->type == GGML_TYPE_I32 && meta->ne[0] == 4 && meta->ne[1] == (N + GGML_WICKBOOK_TILE - 1) / GGML_WICKBOOK_TILE &&
+                ggml_is_contiguous(meta));
+
+    struct ggml_tensor * result = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, N, x->ne[1], x->ne[2], x->ne[3]);
+
+    result->op     = GGML_OP_WICKBOOK;
+    result->src[0] = idx;
+    result->src[1] = x;
+    result->src[2] = book;
+    result->src[3] = meta;
+    result->src[4] = row_scale;
+    result->src[5] = sign;
 
     return result;
 }
