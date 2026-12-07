@@ -18,7 +18,7 @@ if os.path.exists(p): print(next((l.strip() for l in open(p) if "RTX" in l or "N
 names = sorted(os.path.basename(p)[:-5] for p in glob.glob(os.path.join(out, "*.json")) if not os.path.basename(p).startswith("ns-"))
 names.sort(key=lambda n: (n[0] != "L", "plain" not in n, n))
 plains = {n: load(n) for n in ("L-plain", "L-plainF", "L-plainS", "L-plainE", "fx-plain")}
-print(f"\n{'run':12} {'code':>7} {'explain':>8} {'summary':>8} {'ttft c':>7}  {'kept/drafted a,b,c':26} same words as plain / plainF / plainS / plainE (a,b,c)")
+print(f"\n{'run':12} {'code':>7} {'explain':>8} {'summary':>8} {'ttft c':>7} {'cold c':>7}  {'kept/drafted a,b,c':26} same words as plain / plainF / plainS / plainE (a,b,c)")
 for n in names:
     d = load(n)
     if not d: continue
@@ -34,9 +34,10 @@ for n in names:
                              ("x" if plains[r] else "?")) for r in refs))
         # runs of the same config must agree with each other too
         if len({r["content"] for r in rs}) > 1: same[-1] += "!"
-    t = med(timed(d, "c"), "ttft_s")
-    print(f"{n:12} {cells[0]:>7} {cells[1]:>8} {cells[2]:>8} {(f'{t:.3f}' if t else '-'):>7}  {', '.join(acc):26} {' '.join(same)}")
-print("\n'=' same words, 'x' different, '?' no reference, '!' timed runs differ from each other.")
+    t = med(timed(d, "c"), "ttft_s"); tc = (d.get("ttft_cold") or {}).get("c")
+    print(f"{n:12} {cells[0]:>7} {cells[1]:>8} {cells[2]:>8} {(f'{t:.3f}' if t else '-'):>7} {(f'{tc:.3f}' if tc else '-'):>7}  {', '.join(acc):26} {' '.join(same)}")
+print("\nttft c: first token on the summary prompt as timed (an engine may reuse its cache); cold c: on a prompt it has never seen.")
+print("'=' same words, 'x' different, '?' no reference, '!' timed runs differ from each other.")
 for n in ("L-XS", "fx-mtp"):
     p = os.path.join(out, f"ns-{n}_cuda_api_sum.csv")
     if os.path.exists(p):

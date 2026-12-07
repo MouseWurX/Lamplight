@@ -6,8 +6,13 @@
 # Run me from a file, never as `curl | bash`.
 set -uo pipefail
 KIT_REF="${KIT_REF:-claude/project-thread-o0shwe}"; OUT=/workspace/cs-out; KIT=/workspace/kit
-CAP_USD="${CAP_USD:-6}"; PRICE_PER_HR="${PRICE_PER_HR:-1.0}"
 mkdir -p "$KIT" "$OUT"; echo "booting $(date -u +%T)" > "$OUT/STATUS"
+# next-run.env on the kit branch presets the next run (LAMPLIGHT_REF, ONLY, CAP_USD) so a bare "go" starts it;
+# its values win over the launcher's
+if curl -fsSL --retry 4 "https://raw.githubusercontent.com/MouseWurX/Lamplight/$KIT_REF/lamplight/bench/cuda-stack/next-run.env" -o "$KIT/next-run.env"; then
+  set -a; . "$KIT/next-run.env"; set +a; echo "preset: $(grep -v '^#' "$KIT/next-run.env" | tr '\n' ' ')" >> "$OUT/STATUS"
+fi
+CAP_USD="${CAP_USD:-6}"; PRICE_PER_HR="${PRICE_PER_HR:-1.0}"
 command -v python3 >/dev/null || { apt-get update -qq && apt-get install -y -qq python3 curl >/dev/null; }
 python3 -m http.server 8000 --directory "$OUT" < /dev/null > /workspace/http.log 2>&1 &
 t0=$(date +%s); cap_s=$(python3 -c "print(int($CAP_USD/$PRICE_PER_HR*3600))")

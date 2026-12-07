@@ -43,6 +43,16 @@ def one(text):
             "draft_n": timings.get("draft_n") if timings else None,
             "draft_acc": timings.get("draft_n_accepted") if timings else None, "content": content}
 
+def cold(text):
+    # first token on a prompt nothing has seen (a fresh first line): prompt reading without any prompt cache
+    body = {"model": "m", "messages": [{"role": "user", "content": f"Request {time.time_ns()}.\n" + text}], "temperature": 0,
+            "max_tokens": 1, "stream": False, "chat_template_kwargs": {"enable_thinking": False}, "cache_prompt": False}
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"content-type": "application/json"})
+    t0 = time.perf_counter()
+    with urllib.request.urlopen(req, timeout=900) as r: r.read()
+    return time.perf_counter() - t0
+
 res = {"label": label, "prompts": {}}
 for k in os.environ.get("KEYS", "abc"):
     runs = []
@@ -50,5 +60,6 @@ for k in os.environ.get("KEYS", "abc"):
         x = one(PROMPTS[k]); x["warmup"] = r == 0; runs.append(x)
         print(f"{label} {k} run{r}{'(warm)' if r == 0 else ''}: ct={x['completion_tokens']} gen={x['eng_gen_tps']} acc={x['draft_acc']}/{x['draft_n']}", flush=True)
         res["prompts"][k] = runs
+        if r == RUNS: res.setdefault("ttft_cold", {})[k] = cold(PROMPTS[k])
         json.dump(res, open(out, "w"), indent=1)
 print("DONE", label)
