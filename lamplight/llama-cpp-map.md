@@ -40,7 +40,7 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 | `src/llama-context.cpp` / `.h` | 5,185 | 37 / 12 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace) |
 | `src/llama-graph.cpp` / `.h` | 4,639 | 22 / 11 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
 | `tools/server/server-context.cpp` | 7,322 | 16 | Slots, tasks and routes of `llama-server` (GUPPI's live part, 0287: `guppi_tick`, `guppi_move` carries working slots across a context change) |
-| `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 12 | The CUDA backend's front door: picks a kernel per operation, fusions |
+| `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 13 | The CUDA backend's front door: picks a kernel per operation, fusions |
 | `src/llama-model.cpp` / `.h` | 4,190 | 10 / 8 | Loads weights and places them (card, RAM, drive) |
 | `src/llama-kv-cache.cpp` / `.h` | 3,130 | 10 / 7 | The chat memory (KV cache): cells, types, shifting |
 | `common/arg.cpp` | 4,843 | 10 | Every command-line flag |
@@ -81,6 +81,8 @@ These aren't in llama.cpp at all; they come only from our patches.
 3. `ggml/src/ggml-backend.cpp` splits the graph between the card and the processor; `ggml-cuda/` or `ggml-cpu/` run it.
    The expert copy cache (`src/llama-moe-cache.cpp`) decides which experts are on the card for that step.
 4. `common/sampling.cpp` picks the next token; `common/` parsers turn tool calls back into JSON for Bob.
+   Qwen's tool calls (Qwen 4, 3.5, Coder) are read in `common/parsers/qwen3-coder.cpp`; 0296 lets long code with
+   `</parameter>` lines through and keeps text off the format as content (`test-chat`, `test_qwen4_long_code_tool_calls`).
 
 ## Where we get it from
 

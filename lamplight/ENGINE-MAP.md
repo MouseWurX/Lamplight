@@ -1485,12 +1485,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `build_attn(llm_graph_input_attn_kv *)`'s reads of its input (indices, mask, split/tiers fields); `build_qkv`'s use of the batch's row count.
 - **Tests:** tiny dense brain (`tiny-mtp-brain.py <checkout> <qwen35 gguf> <out> qwen35`), llama-server `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-p-min 0 -v`, stepwise vs `=1` vs `=lean`: the same 660 draft rows and words (Dec 4, cloud CPU).
 ### 0291-standin-bench: the cloud stand-in for the owner's desktop (no engine change)
-- **What:** `.github/workflows/standin.yml` + `lamplight/bench/standin/`. GitHub builds `llama-server`, `test-round-rows`, `test-backend-ops` for CUDA (sm_120, static) and Vulkan (LunarG SDK glslc) in `nvidia/cuda:12.8.1-devel-ubuntu24.04`; `rent.py` checks the $20 floor, rents an RTX 5090 (`nvidia/cuda:12.8.1-runtime-ubuntu24.04`), waits, fetches, deletes; the pod runs `start.sh` / `pod-bench.sh`.
-- **Start:** a commit line `Standin: go` (or `Standin: build` for builds only), or Run workflow. Concurrency is per branch, so branches bench in parallel.
+- **What:** `.github/workflows/standin.yml` + `lamplight/bench/standin/`. GitHub builds `llama-server`, `test-round-rows`, `test-backend-ops` for CUDA (sm_120, static) and Vulkan (LunarG SDK glslc) in `nvidia/cuda:12.8.1-devel-ubuntu24.04` as a free check, then queues `requests/<run>.json` on branch `standin-queue`. The owner's laptop runs `dispatch.mjs` (RunPod key only there): $20 floor, rents an RTX 5090 (same image), pushes the status and the summary so far to `standin-results` at every step (live), then the final results, and deletes the pod. The pod runs `start.sh` / `pod-bench.sh`, which builds the same commit with the same flags.
+- **Start:** a commit line `Standin: go` (or `Standin: build` for builds only), or Run workflow. Up to 3 pods at once (`MAX_PODS`).
 - **Memory like the desktop:** `vram-hold.cu` keeps `STANDIN_FREE_MIB` (repo variable, default 15360) free, for CUDA and Vulkan alike, so GUPPI (0287) plans for a 16 GB card.
 - **Rows:** `{cu,vk}-g-{plain,mtp}` (GUPPI on, Turbo off, prompts a b c + d ~16K tokens), `{cu,vk}-cal-{plain,mtp}` (the desktop reference flags; `calibration.json`), `rr-*`, `tbo-*`; extra rows from `Standin-Rows:`.
 - **Re-check on rebase:** the flags in `pod-bench.sh` (`--spec-type`, `-dev`, `--no-webui`), the keys `GGML_CUDA_FLYX_ROUNDS`, `GGML_CUDA_FLYX_STAGE_ONCE`, `GGML_VK_EXACT_ROUNDS`, `LLAMA_RS_REPLAY`, `LLAMA_GUPPI`, GUPPI's `POST /context {"guppi":true}`, and `test-round-rows`' `--exact`.
-- **Tests:** `summarize.py` on made-up results (cloud). The first real run, and how well the desktop estimate tracks the desktop: unproven in our lab, as we have yet to test.
+- **Tests:** `summarize.py` on made-up results; `dispatch.mjs` end to end against a local stand-in for RunPod and git (rent, status, results pushed, pod deleted, old request skipped) (cloud). The first real run, and how well the desktop estimate tracks the desktop: unproven in our lab, as we have yet to test.
 
 ### 0294-trainable-arch-map: every architecture's GGUF to HF map, measured (no engine change)
 - **Why:** the owner's rule (Dec 7 2026): every architecture Lamplight runs must be fully trainable in the lab, all experts included, so the lab's trainer needs each GGUF's way back to HF weights and to know which can't make the trip.
@@ -1498,6 +1498,23 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Engine:** nothing changes. The page reads `src/llama-arch.cpp` (`LLM_ARCH_NAMES`) and `gguf-py` (`MODEL_TENSORS`) for the list of architectures and their parts.
 - **Re-check on rebase:** re-run the script when `conversion/`, `gguf-py/` or transformers change; any new `modify_tensors` transform that is not a slice, stack, concat, transpose, permutation or one of `TRANSFORMS` shows up as CHECK.
 - **Tests:** the script is the test. Dec 7 2026, cloud, transformers 5.26: see TRAINABLE-ARCH-MAP.md.
+
+### 0296-qwen-tool-long-code: Qwen tool calls carry long code whole
+- **On by default** (repairs). `LLAMA_TOOL_ARG_LOOKAHEAD=0`: a string argument ends at the first `\n</parameter>\n` again. `LLAMA_TOOL_KEEP_TAIL=0`: text the tool rules can't read is dropped again.
+- **Why:** the Models project's ask A3 (Dec 7): check that Qwen 4 tool calls carry long multi-line code intact (backslashes, quotes, Unicode maths, 4,000-character arguments) in the JSON and `<function=...>` forms.
+- **How:** `common/parsers/qwen3-coder.cpp`, tool branch. `arg_string`: `until_one_of({"\n</parameter>\n<parameter=", "\n</parameter>\n</function>"})` then a `tool_arg_close` of `"\n</parameter>\n"` plus a `peek` of the next `<parameter=` or `</function>` (atomic, so a stream never closes the string before it knows; GBNF drops the peek). Key off: the old `through(until("\n</parameter>\n"), arg_close)`. The parser's end gains `p.gbnf(p.content(p.rest()), "")`: whatever the rules stop short of becomes content, and the grammar never sees it.
+- **Words:** the grammar changes only for code holding a `\n</parameter>\n` line not followed by the next parameter or `</function>` (before, the model was forced to close the argument there). Every other output is parsed as before.
+- **Limits:** code holding `\n</parameter>\n<parameter=` or `\n</parameter>\n</function>` still ends the argument (Qwen's format has no escape). A call cut by the token limit keeps unfinished JSON arguments with finish reason `length` (dropping it would break the stream's diffs, `compute_diffs` refuses fewer calls).
+- **Upstream files:** `common/parsers/qwen3-coder.cpp`, `tests/test-chat.cpp`.
+- **Re-check on rebase:** `qwen3-coder.cpp`'s `arg_string`/`arg_close` and its final `return`; `common_chat_peg_mapper::map`'s handling of `TOOL_ARG_CLOSE` (closes the string quote) and of several `content` nodes (joined).
+- **Tests:** `test-chat` `test_qwen4_long_code_tool_calls`: run_code (language, code, tests) with Python/LaTeX, Lean and JavaScript (CRLF) payloads over 4,000 characters, thinking on and off, two calls in a turn, a JSON-valued `tests` list, a string-or-null argument that looks like JSON, the history rendered from an OpenAI JSON arguments string, a `</parameter>` line in code, the JSON form and text after a call kept. Each one streamed a codepoint at a time, matched against the grammar, and rendered back through the template. Dec 7 2026, cloud CPU: all chat tests pass (test-chat, test-chat-peg-parser, test-chat-auto-parser, test-chat-template).
+
+### 0300-cuda-arange-check: CUDA's support check of ARANGE reads no source (on, a fix)
+- **Why:** draft-mtp crashed on Qwen 4 at load and inside `--fit on`'s memory probe (Lightsmith's report, Dec 7).
+- **How:** `ggml/src/ggml-cuda/ggml-cuda.cu`, `ggml_backend_cuda_device_supports_op`: `GGML_OP_ARANGE` returns `op->type == GGML_TYPE_F32` before the PAD_REFLECT_1D / TIMESTEP_EMBEDDING / LEAKY_RELU group that 0182 gave a `src[0]` check. Who builds an arange: `src/llama-graph.cpp` (the conv rollback slots, `[TAG_RECURRENT_ROLLBACK_SPLITS]`, when `n_rs_seq` > 0 without replay), `src/models/glm5-next.cpp`, `dflash.cpp`, `minimax-m3.cpp`.
+- **Test key:** `LLAMA_TEST_N_RS_SEQ=N` in `common/common.cpp` (`common_context_params_to_llama`), rollback states without drafting.
+- **Re-check on rebase:** with 0182 dropped (upstream b12928+), check upstream's own `supports_op` for ARANGE.
+- **Tests:** `lamplight/bench/mtp-q4` jobs 03 (crash) and 04 (fixed) on a rented card; any arange graph under `test-backend-ops -o ARANGE`.
 
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
