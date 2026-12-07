@@ -660,6 +660,7 @@ void guppi_plan_load(common_params & p) {
     // the chat size. Turbo also has plain 4, 3 and 2-bit bodies for chats too small for rings.
     guppi_layout pick;
     int64_t n = 0;
+    int64_t want = target; // the chat the search aims for
     for (int pass = 0; pass < 2; ++pass) {
         if (pass == 1) {
             // the cache's floor squeezed the chat under the chat floor (Inkling-2-Mini, Dec 6: 4K): the chat comes
@@ -669,6 +670,8 @@ void guppi_plan_load(common_params & p) {
             }
             notes.push_back("the expert cache's floor left too little chat; the cache only gets what the chat leaves");
             cache_floor = 0;
+            want = chat_floor; // the chat gets its floor, no more: the cache keeps the rest (Avalon A/B, Dec 7: a
+                               // bigger step let the chat grow to 314K and the cache to nothing, 114 -> 50 tok/s)
             n = 0;
             pick = guppi_layout();
         }
@@ -685,7 +688,7 @@ void guppi_plan_load(common_params & p) {
             }
             return false;
         };
-        std::vector<guppi_layout> fams = guppi_layouts_for(b, target, turbo, floor_f16, tiers_ok);
+        std::vector<guppi_layout> fams = guppi_layouts_for(b, want, turbo, floor_f16, tiers_ok);
         if (turbo && tiers_ok) {
             for (const ggml_type t : { GGML_TYPE_Q4_0, GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV }) {
                 guppi_layout L;
@@ -697,9 +700,9 @@ void guppi_plan_load(common_params & p) {
             }
         }
         for (const auto & L : fams) {
-            if (guppi_fits(predict(L, target), avail, cache_floor)) {
+            if (guppi_fits(predict(L, want), avail, cache_floor)) {
                 pick = L;
-                n    = target;
+                n    = want;
                 break;
             }
         }
@@ -709,7 +712,7 @@ void guppi_plan_load(common_params & p) {
             std::vector<std::pair<int64_t, guppi_layout>> best_of;
             int64_t most = 0;
             for (const auto & fam : fams) {
-                int64_t lo = 0, hi = target;
+                int64_t lo = 0, hi = want;
                 while (hi - lo > 256) {
                     const int64_t mid = std::max<int64_t>(256, round_down((lo + hi)/2, 256));
                     guppi_layout Lm;
@@ -900,7 +903,9 @@ void guppi_plan_load(common_params & p) {
         // the fill (0061) grows it to what the card has left; a start of 256 MiB when the chat took the floor
         p.moe_cache_size = (size_t) std::max(cache_floor, std::min<double>((double) b.exps_bytes, 256.0*1048576.0));
         env_set("LLAMA_MOE_CACHE_FILL", "1");
-        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(margin >> 20));
+        // the guesser is made after the brain, so the fill leaves its room too (Avalon A/B, Dec 7: a 35B's MTP file died
+        // on a 1388 MiB cudaMalloc after the fill took the card)
+        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib));
         env_set("LLAMA_MOE_CACHE_FILL_STEP", std::to_string(ub));
         if (env_on("LLAMA_GUPPI_RAM") && env_str("LLAMA_EXPERT_WARM_MIB").empty()) {
             // 0286: pin as much of the busy experts as RAM allows, less the RAM kept free; GUPPI gives it back live
@@ -947,6 +952,7 @@ void guppi_plan_load(common_params & p) {
     plan["guesser"]        = guppi_has_guesser(p);
     plan["guesser_mib"]    = guesser_mib;
     plan["plan_need_mib"]  = plan_need_mib;
+    plan["fill_spare_mib"] = experts_home ? (int64_t) env_num("LLAMA_MOE_CACHE_FILL_SPARE_MIB", 0) : (int64_t) 0;
     plan["notes"]          = notes;
     plan["plan_ms"]        = (ggml_time_us() - t0) / 1000;
     g_plan = plan;

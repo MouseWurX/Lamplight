@@ -322,6 +322,16 @@ try:
         check('chat before the cache floor: when the floor squeezes the chat, the cache only gets what the chat leaves',
               plg.get('experts_in_ram') and (plg.get('n_ctx') == NATIVE or (plg.get('moe_cache_floor_mib') == 0 and
               any('only gets what the chat leaves' in n for n in plg.get('notes', [])))), plg)
+        # ... but only up to the floor: the cache keeps the rest (Avalon A/B, Dec 7: a bigger step dropped the floor and
+        # the chat grew to 314K with no cache, 114 -> 50 tok/s)
+        plh, _ = plan_at(home_at[0] * 0.5, {'LLAMA_GUPPI_CHAT_FLOOR': '16384', 'LLAMA_GUPPI_UBATCH': '4096'})
+        dropped = any('only gets what the chat leaves' in n for n in plh.get('notes', []))
+        check('chat before the cache floor: a dropped floor gives the chat its floor, no more',
+              not dropped or plh.get('n_ctx', 0) <= 16384, plh)
+        # the guesser is made after the fill, so the fill leaves its room (Avalon A/B, Dec 7: a 35B's MTP file died on cudaMalloc)
+        pli, _ = plan_at(home_at[0] * 0.5, extra=('-np', '1', '-md', brain, '--spec-draft-n-max', '4'))
+        check('experts in RAM with a guesser: the cache fill leaves the guesser its room',
+              not pli.get('experts_in_ram') or pli.get('fill_spare_mib', 0) >= pli.get('margin_mib', 0) + pli.get('guesser_mib', 1), pli)
 
     # ---- heat guard (Legion Go, Dec 7: hot and throttled, then a hard reset): rests between steps, same words ----
     tf, sf = os.path.join(WORK, 'temp.txt'), os.path.join(WORK, 'slow.txt')
