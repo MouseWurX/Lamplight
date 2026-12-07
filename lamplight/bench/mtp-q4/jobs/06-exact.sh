@@ -1,4 +1,4 @@
-# 0297 (output rows as plain) on this branch; then this branch merged with PR 57 (0288/0292/0293, GGML_CUDA_EXACT_ROUNDS=1:
+# A test build that also had a since-dropped last-layer change (0297 while tested, no effect on words); then this branch merged with PR 57 (0288/0292/0293, GGML_CUDA_EXACT_ROUNDS=1:
 # exact guess checks on CUDA). Plain vs draft-mtp n-max 1/2/3, words compared; mtp2 run twice for repeatability.
 . "$KIT/lib.inc"
 ref=$(git -C "$SRC" rev-parse HEAD); a=r-${ref:0:8}
