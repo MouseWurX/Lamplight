@@ -102,7 +102,10 @@ def ask():
     return r.get('content'), r.get('timings', {})
 tiers = {'LLAMA_KV_TIERS': 'q8_0:256,q4_0:600', 'LLAMA_KV_TIERS_SLACK': '256', 'LLAMA_KV_IDX_TYPE': 'q8_0'}
 got = {}
-for name, mtp in (('tiers', 0), ('tiers + MTP, draft memory f16', 1), ('tiers + MTP, draft memory q4_0', 2)):
+has_server = any(os.path.exists(os.path.join(BIN, b)) for b in ('llama-server', 'llama-server.exe'))
+if not has_server:
+    print('SKIP the MTP checks: no llama-server in this build')
+for name, mtp in ((('tiers', 0), ('tiers + MTP, draft memory f16', 1), ('tiers + MTP, draft memory q4_0', 2)) if has_server else ()):
     log = os.path.join(WORK, f'server-{mtp}.log')
     p = serve(tiers, mtp, log)
     try:
