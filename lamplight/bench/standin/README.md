@@ -29,7 +29,8 @@ PowerShell, in a folder for its working files, with the laptop's own RunPod key 
 It needs Node 18+ and git with push rights (results go to `standin-results`). Ctrl+C or closing the window deletes
 every pod it started. If the laptop's key cannot read the balance, set `STANDIN_BUDGET_USD` to (the balance the owner
 gives) - 20: the dispatcher then never commits more than that in total (spent so far in `standin-dispatch/spent.json`).
-Settings: `MAX_PODS` (3), `FLOOR_USD` (20), `MAX_PRICE` (2.0), `MAX_AGE_H` (12: older requests are
+Settings: `GPU_TYPES` (RTX 5090, then RTX PRO 6000 Blackwell), `RETRY_MIN` (30: no card free means another try every
+3 minutes; the real RunPod answer goes in the summary), `MAX_PODS` (3), `FLOOR_USD` (20), `MAX_PRICE` (2.8), `MAX_AGE_H` (12: older requests are
 skipped), `STANDIN_FREE_MIB` (15360). Its log: `standin-dispatch/dispatch.log`; full pod logs: `standin-dispatch/logs/`.
 The workflow file must be on the pushed branch (branches from lamplight-next after this PR merged have it).
 
@@ -61,8 +62,8 @@ in our lab, as we have yet to test (first desktop confirmation pending, when the
 
 ## Money and safety
 - No RunPod key on GitHub, ever (the owner's rule). Only the laptop holds it.
-- Refuses to rent unless balance - this cap - what is already running stays >= $20. Refuses a pod over $2/h.
-- The pod lives at most cap / $2 x 60 minutes (120 min at $4). The dispatcher deletes it at DONE or at the cap and
+- Refuses to rent unless balance - this cap - what is already running stays >= $20. Refuses a pod over $2.80/h.
+- The pod lives at most cap / $2.80 x 60 minutes (85 min at $4). The dispatcher deletes it at DONE or at the cap and
   checks it is gone; the pod also deletes itself at the cap when RunPod gives it a key.
 
 ## Files
