@@ -30,7 +30,21 @@ apt-get install -y -qq curl unzip python3 libgomp1 libvulkan1 vulkan-tools > /de
 # models first: the longest wait
 M="$W/model.gguf"; D="$W/mtp.gguf"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
-dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!
+# the 27B and its MTP file only when a 27B row or test is asked for (the A/B suites of 0302 alone need only Qwen 4)
+NEED27=0; for r in cu-g-plain cu-g-mtp cu-cal-plain cu-cal-mtp vk-g-plain vk-g-mtp vk-cal-plain vk-cal-mtp sw-27b; do want $r && NEED27=1; done
+[ -n "${EXTRA_ROWS:-}" ] && NEED27=1
+NEEDVK=0; for r in vk-g-plain vk-g-mtp vk-cal-plain vk-cal-mtp rr-vk rr-vk-exact tbo-vk; do want $r && NEEDVK=1; done
+d1=""; d2=""; da=""; AVB_PID=""
+[ "$NEED27" = 1 ] && { dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; }
+# Lamplight 0302: Avalon vs Lamplight (av-35b) and the card test of every off-by-default speed key (sw-35b, sw-27b)
+AB=0; for r in av-35b sw-35b; do want $r && [ -n "${RUNS_LIST:-}" ] && AB=1; done
+if [ "$AB" = 1 ]; then
+  for f in ab-suites.sh ab-summary.py; do
+    curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/${LAMPLIGHT_REF:-lamplight-next}/lamplight/bench/standin/$f" -o "$W/$f" || echo "no $f"
+  done
+  AB_PY="$W/ab-summary.py"; . "$W/ab-suites.sh"
+  av_fetch > "$OUT/av-download.log" 2>&1 & da=$!
+fi
 # The builds. The GitHub workflow already built this same commit with these same flags (its free check), so this
 # build is known to pass. With ART_CUDA/ART_VK and GH_ART_TOKEN set, the pod takes GitHub's builds instead.
 art() { # id dest
@@ -50,12 +64,13 @@ else
   ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 > "$OUT/cmake-cu.log" 2>&1 &&
     cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-cu.log" 2>&1 &&
     nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1 ) & bc=$!
-  ( mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
+  [ "$NEEDVK" = 1 ] && ( mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
     SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
     cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-vk.log" 2>&1 &&
     cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-vk.log" 2>&1 ) & bv=$!
+  want av-35b && [ "$AB" = 1 ] && { J=$J av_build & AVB_PID=$!; }
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
-  wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }
+  [ "$NEEDVK" = 1 ] && { wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
   mkdir -p "$W/cu" "$W/vk"; ln -sfn "$W/b-cu/bin" "$W/cu/bin"; ln -sfn "$W/b-vk/bin" "$W/vk/bin"
   git -C "$W/src" rev-parse --short HEAD | sed 's/^/built on the pod: /' > "$W/cu/commit.txt"
@@ -83,7 +98,9 @@ else echo "no vram-hold: card NOT held to 16 GB" > "$OUT/hold.txt"; fi
 cat "$OUT/gpu.txt" "$OUT/hold.txt"
 ( while :; do nvidia-smi --query-gpu=utilization.gpu,power.draw,memory.used --format=csv,noheader 2>/dev/null | sed "s/^/$(date +%T),/"; sleep 2; done ) > "$OUT/smi.csv" &
 SMI=$!
-wait $d1 $d2; ls -l "$M" "$D"
+want av-35b && [ "$AB" = 1 ] && [ -z "$AVB_PID" ] && { av_build & AVB_PID=$!; }   # GitHub's builds: Avalon only here
+[ -n "$AVB_PID" ] && { wait $AVB_PID; ls -l "$AVB/llama-server" 2>&1; }
+wait $d1 $d2 $da 2>/dev/null; ls -l "$W"/*.gguf "$W"/a35/ 2>/dev/null
 phase ready
 
 # quick kernel checks first (a minute), so a broken build shows before the long rows
@@ -132,6 +149,17 @@ if [ -n "${EXTRA_ROWS:-}" ]; then
   for r in "${rows[@]}"; do IFS='|' read -r n be e a <<< "$r"; [ -z "$n" ] && continue; a=${a//\$D/$D}
     if [ "$be" = vk ]; then CLIENT_ENV="KEYS=abcd" run "vk-$n" "$VK" Vulkan0 "$e" $a; else CLIENT_ENV="KEYS=abcd" run "cu-$n" "$CU" CUDA0 "$e" $a; fi
   done
+fi
+
+# Lamplight 0302's A/B suites (ab-suites.sh; summary in ab-summary.txt)
+if [ "$AB" = 1 ]; then
+  SW_MTP="$AMTP"
+  want av-35b && av_rows
+  want sw-35b && [ -s "$OUT/av-model-files.txt" ] && sweep_rows s35 "$A35/$(basename "$(head -1 "$OUT/av-model-files.txt")")"
+fi
+if want sw-27b && [ -n "${RUNS_LIST:-}" ]; then
+  [ "$AB" = 1 ] || { for f in ab-suites.sh ab-summary.py; do curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/${LAMPLIGHT_REF:-lamplight-next}/lamplight/bench/standin/$f" -o "$W/$f"; done; AB_PY="$W/ab-summary.py"; . "$W/ab-suites.sh"; }
+  SW_MTP="$D"; sweep_rows s27 "$M"
 fi
 
 # the full op checks against the processor (the longest part; the soft cap stops them first if money runs short)
