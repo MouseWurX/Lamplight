@@ -1,6 +1,6 @@
 #pragma once
 
-// Lamplight 0298 grow-load: load a brain while it is still downloading.
+// Lamplight 0299 grow-load: load a brain while it is still downloading.
 //
 // A downloader (tools/grow-get, or any other that keeps the same two side files) writes the brain into a file of its
 // full size and appends each finished byte range to "<brain>.lamplight-have":

@@ -2329,7 +2329,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             return false;
         }
     }
-    grow_deferred = std::move(ml.grow_deferred); // Lamplight 0298
+    grow_deferred = std::move(ml.grow_deferred); // Lamplight 0299
     if (ml.grow) {
         llama_grow_log_stats("brain loaded, experts still to come");
     }

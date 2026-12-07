@@ -1509,7 +1509,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `qwen3-coder.cpp`'s `arg_string`/`arg_close` and its final `return`; `common_chat_peg_mapper::map`'s handling of `TOOL_ARG_CLOSE` (closes the string quote) and of several `content` nodes (joined).
 - **Tests:** `test-chat` `test_qwen4_long_code_tool_calls`: run_code (language, code, tests) with Python/LaTeX, Lean and JavaScript (CRLF) payloads over 4,000 characters, thinking on and off, two calls in a turn, a JSON-valued `tests` list, a string-or-null argument that looks like JSON, the history rendered from an OpenAI JSON arguments string, a `</parameter>` line in code, the JSON form and text after a call kept. Each one streamed a codepoint at a time, matched against the grammar, and rendered back through the template. Dec 7 2026, cloud CPU: all chat tests pass (test-chat, test-chat-peg-parser, test-chat-auto-parser, test-chat-template).
 
-### 0298-grow-load: a brain loaded while it downloads (`LLAMA_LOAD_GROW=1`)
+### 0299-grow-load: a brain loaded while it downloads (`LLAMA_LOAD_GROW=1`)
 - **Off unless set.** `LLAMA_LOAD_GROW=1`, or `LLAMA_GUPPI=1` with `LLAMA_LOAD_GROW` unset. Only acts on a brain whose `<path>.lamplight-have` exists and doesn't say `done`.
 - **Why:** the owner (Dec 7): loading takes longer than downloading; stream the brain onto the card as it arrives, answer once the shared core is in, and bring the other experts in as they're needed. Serverless pods (RunPod, Lightsmith's case) pay from the first second.
 - **How:**

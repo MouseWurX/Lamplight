@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Lamplight 0298 grow-load test, on a stand-in card on this machine (ggml-rpc-server; build the checkout with
+# Lamplight 0299 grow-load test, on a stand-in card on this machine (ggml-rpc-server; build the checkout with
 # GGML_RPC=ON). A made-up mixture-of-experts brain is served over HTTP by a slow server here (range requests, a delay
 # per request and a bandwidth cap), fetched by llama-grow-get, and loaded by llama-server with LLAMA_LOAD_GROW=1 while
 # it arrives. The words and odds must be the same as a normal load of the finished file with every weight on the card,
@@ -62,7 +62,7 @@ web = TServer(('127.0.0.1', 0), Slow)
 threading.Thread(target=web.serve_forever, daemon=True).start()
 URL = f'http://127.0.0.1:{web.server_address[1]}/moe-128.gguf'
 
-RPC_PORT = 50298
+RPC_PORT = 50299
 rpc = subprocess.Popen([os.path.join(BIN, 'ggml-rpc-server'), '-p', str(RPC_PORT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1.5)
 CARD = ['--rpc', f'127.0.0.1:{RPC_PORT}', '-ngl', '99']

@@ -582,7 +582,7 @@ llama_model_loader::llama_model_loader(
             /*.ctx      = */ &ctx,
         };
 
-        grow = llama_grow_open(fname); // Lamplight 0298: waits for the header of a brain still downloading
+        grow = llama_grow_open(fname); // Lamplight 0299: waits for the header of a brain still downloading
         metadata_ptr.reset(gguf_init_from_file(fname.c_str(), params));
         metadata = metadata_ptr.get();
         if (metadata == nullptr) {
@@ -664,7 +664,7 @@ llama_model_loader::llama_model_loader(
             FILE * f = ggml_fopen(paths[idx].c_str(), "rb");
             if (f != nullptr) {
                 fclose(f);
-                grow |= llama_grow_open(paths[idx]); // Lamplight 0298
+                grow |= llama_grow_open(paths[idx]); // Lamplight 0299
             }
         }
         for (size_t idx = n_backbone; idx < paths.size(); idx++) {
@@ -1656,7 +1656,7 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
                 }
             }
 
-            // Lamplight 0298: a file still downloading is not read ahead (its holes would be read as zeros, for nothing)
+            // Lamplight 0299: a file still downloading is not read ahead (its holes would be read as zeros, for nothing)
             const bool growing = idx < file_paths.size() && !file_paths[idx].empty() && llama_grow_is(file_paths[idx]);
             const size_t prefetch_size = prefetch && use_mmap && !growing ? -1 : 0;
 
@@ -1691,7 +1691,7 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
                     skip);
             mmaps_used.emplace_back(mapping->size(), 0);
             if (growing) {
-                llama_grow_map(file_paths[idx], mapping->addr(), mapping->size()); // Lamplight 0298
+                llama_grow_map(file_paths[idx], mapping->addr(), mapping->size()); // Lamplight 0299
             }
             if (mlock_mmaps) {
                 std::unique_ptr<llama_mlock> mlock_mmap(new llama_mlock());
@@ -2009,7 +2009,7 @@ bool llama_model_loader::load_all_data(
         });
     }
 
-    // Lamplight 0298 grow-load: a brain still downloading is read in file order (the order it arrives in, apart from
+    // Lamplight 0299 grow-load: a brain still downloading is read in file order (the order it arrives in, apart from
     // what the engine asks for first), and every read waits for its bytes. The mapped expert weights (the ones the MoE
     // cache copies to the card one expert at a time) are not waited for here: see llama_grow_settle.
     if (grow) {
@@ -2032,7 +2032,7 @@ bool llama_model_loader::load_all_data(
             continue;
         }
 
-        // Lamplight 0298 grow-load
+        // Lamplight 0299 grow-load
         if (grow && weight->idx < file_paths.size() && llama_grow_is(file_paths[weight->idx])) {
             const std::string & gpath = file_paths[weight->idx];
             const size_t gsize = ggml_nbytes(cur);

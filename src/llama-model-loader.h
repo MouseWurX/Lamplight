@@ -120,8 +120,8 @@ struct llama_model_loader {
 
     llama_files files;
     std::vector<std::string> file_paths; // Lamplight 0030: the path of each file, empty when opened from a FILE*
-    bool grow = false;                         // Lamplight 0298: a file is still downloading (LLAMA_LOAD_GROW)
-    std::vector<llama_grow_deferred> grow_deferred; // Lamplight 0298: mapped expert weights not waited for at load
+    bool grow = false;                         // Lamplight 0299: a file is still downloading (LLAMA_LOAD_GROW)
+    std::vector<llama_grow_deferred> grow_deferred; // Lamplight 0299: mapped expert weights not waited for at load
     llama_ftype ftype;
     llama_fver  fver;
 

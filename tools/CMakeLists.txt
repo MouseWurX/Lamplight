@@ -28,7 +28,7 @@ else()
     endif()
     add_subdirectory(tokenize)
     if (LLAMA_BUILD_SERVER)
-        add_subdirectory(grow-get) # Lamplight 0298
+        add_subdirectory(grow-get) # Lamplight 0299
     endif()
     add_subdirectory(tts)
     add_subdirectory(mtmd)

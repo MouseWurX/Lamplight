@@ -906,7 +906,7 @@ struct llama_mmap::impl {
 llama_mmap::llama_mmap(struct llama_file * file, size_t prefetch, bool numa,
         const ranges & lazy_ranges) : pimpl(std::make_unique<impl>(file, prefetch, numa, lazy_ranges)) {}
 llama_mmap::~llama_mmap() {
-    llama_grow_unmap(pimpl ? addr() : nullptr); // Lamplight 0298
+    llama_grow_unmap(pimpl ? addr() : nullptr); // Lamplight 0299
 }
 
 size_t llama_mmap::size() const { return pimpl->size; }

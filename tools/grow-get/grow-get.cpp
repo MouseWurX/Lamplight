@@ -1,4 +1,4 @@
-// Lamplight 0298 grow-load: llama-grow-get, a downloader that lets Lamplight load a brain while it arrives.
+// Lamplight 0299 grow-load: llama-grow-get, a downloader that lets Lamplight load a brain while it arrives.
 //
 //   llama-grow-get <url> <out.gguf> [--ranking FILE] [--jobs N] [--urgent N] [--chunk-mib M] [--token-env NAME]
 //

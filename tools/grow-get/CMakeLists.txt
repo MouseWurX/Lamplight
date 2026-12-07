@@ -1,4 +1,4 @@
-# Lamplight 0298 grow-load: the downloader that lets Lamplight load a brain while it arrives
+# Lamplight 0299 grow-load: the downloader that lets Lamplight load a brain while it arrives
 set(TARGET llama-grow-get)
 add_executable(${TARGET} grow-get.cpp)
 if(LLAMA_TOOLS_INSTALL)

@@ -918,7 +918,7 @@ llama_context::llama_context(
         }
     }
 
-    // Lamplight 0298 grow-load: the brain's mapped expert weights may still be downloading. The MoE cache brings them to
+    // Lamplight 0299 grow-load: the brain's mapped expert weights may still be downloading. The MoE cache brings them to
     // the card one expert at a time and waits for each one; where something else could read them, wait for all here.
     if (!model.no_alloc() && !model.grow_deferred.empty() && llama_grow_active()) {
         std::string why = "no MoE cache (--moe-cache-mib) to bring them in one expert at a time";

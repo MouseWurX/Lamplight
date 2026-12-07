@@ -818,7 +818,7 @@ struct llama_rope_params {
 
 struct llama_model {
     llm_type type = LLM_TYPE_UNKNOWN;
-    std::vector<llama_grow_deferred> grow_deferred; // Lamplight 0298: mapped expert weights still downloading at load
+    std::vector<llama_grow_deferred> grow_deferred; // Lamplight 0299: mapped expert weights still downloading at load
     llm_arch arch = LLM_ARCH_UNKNOWN;
 
     std::string name = "n/a";

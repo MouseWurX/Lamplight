@@ -1,4 +1,4 @@
-# Grow-load: answering while the brain still downloads (patch 0298)
+# Grow-load: answering while the brain still downloads (patch 0299)
 
 Status: first version, off unless `LLAMA_LOAD_GROW=1` (or GUPPI on). Passes the stand-in card test. Speed on a real
 card and a real link is unproven in our lab, as we have yet to test.
@@ -75,7 +75,7 @@ small fraction of the plain time. That is an estimate, unproven in our lab, as w
 
 ## Code map
 
-ENGINE-MAP.md, section 0298-grow-load. Files: `src/llama-grow.{h,cpp}`, `src/llama-model-loader.cpp`
+ENGINE-MAP.md, section 0299-grow-load. Files: `src/llama-grow.{h,cpp}`, `src/llama-model-loader.cpp`
 (`llama_model_loader` constructor, `init_mappings`, `load_all_data`), `src/llama-moe-cache.cpp` (`grow_served`, every
 `llama_grow_wait_ptr`), `src/llama-context.cpp` (end of the constructor), `tools/grow-get/grow-get.cpp`, test
 `lamplight/tests/grow-load.py`.
