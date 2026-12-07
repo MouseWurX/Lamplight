@@ -7502,13 +7502,6 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
 }
 
 static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_t n, uint32_t k, ggml_type src0_type) {
-    // Lamplight 0301: under exact rounds keep float activations everywhere. The 8-bit (MMVQ) dot products sum a
-    // column with plain float math the compiler may fuse differently per round width; on a 5090 the 27B's 6144-wide
-    // projections (MMVQ above k=4096 on NVIDIA) differed for every token. The float kernels use explicit fma (0243).
-    // GGML_VK_EXACT_MMVQ=1 keeps the old choice, for testing.
-    if (ggml_vk_exact_rounds() && getenv("GGML_VK_EXACT_MMVQ") == nullptr) {
-        return false;
-    }
     if (device->mmvq_mode == 1) {
         return true;
     } else if (device->mmvq_mode == -1) {
@@ -7672,6 +7665,16 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
         to_q8_1 = ggml_vk_get_quantize_pipeline(ctx, GGML_TYPE_Q8_1);
     }
 
+    // Lamplight 0301: under exact rounds a round with 8-bit activations runs the one-column kernel once per column
+    // (columns as batches). The MMVQ dot products are plain float math the compiler may fuse differently per column
+    // count, so only the same compiled kernel gives each column exactly what decoding it alone gives.
+    // GGML_VK_EXACT_COLS_AS_BATCHES=1 does the same for float activations (a test hook: devices without integer dot).
+    static const bool cab_float = getenv("GGML_VK_EXACT_COLS_AS_BATCHES") != nullptr;
+    const bool cols_as_batches = (quantize_y || cab_float) && batch_n && !swap_inputs && ggml_vk_exact_rounds() && ne10 % 32 == 0;
+    if (cols_as_batches) {
+        dmmv = ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, quantize_y ? GGML_TYPE_Q8_1 : y_kernel_type, 1, ne20, ne00);
+    }
+
     if (ggml_nbytes(src0) > ctx->device->properties.limits.maxStorageBufferRange) {
         dmmv = ggml_vk_get_64b_indexing_pipeline(ctx, dmmv);
     }
@@ -7817,17 +7820,24 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
         fusion_flags |= MAT_VEC_FUSION_FLAGS_BIAS1;
     }
 
-    ggml_pipeline_request_descriptor_sets(ctx, dmmv, CEIL_DIV(ne12 * ne13, ctx->device->properties.limits.maxComputeWorkGroupCount[1]));
+    // columns as batches (0301): batch c reads column c of B and writes column c of D, A is shared (broadcast)
+    const uint64_t n_batches = cols_as_batches ? ne11 : ne12 * ne13;
+    const uint32_t pc_ne02 = cols_as_batches ? 1u : (uint32_t)ne02;
+    const uint32_t pc_ne12 = cols_as_batches ? (uint32_t)ne11 : (uint32_t)ne12;
+    const uint32_t pc_r2   = cols_as_batches ? (uint32_t)ne11 : (uint32_t)r2;
+    const uint32_t pc_r3   = cols_as_batches ? 1u : (uint32_t)r3;
+
+    ggml_pipeline_request_descriptor_sets(ctx, dmmv, CEIL_DIV(n_batches, ctx->device->properties.limits.maxComputeWorkGroupCount[1]));
 
     uint32_t base_work_group_y = 0;
-    while (base_work_group_y < ne12 * ne13) {
+    while (base_work_group_y < n_batches) {
 
-        uint32_t groups_y = std::min((uint32_t)(ne12 * ne13) - base_work_group_y, ctx->device->properties.limits.maxComputeWorkGroupCount[1]);
+        uint32_t groups_y = std::min((uint32_t)n_batches - base_work_group_y, ctx->device->properties.limits.maxComputeWorkGroupCount[1]);
         const vk_mat_vec_push_constants pc = {
             (uint32_t)ne00, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)ne01,
             stride_batch_x, stride_batch_y, stride_batch_d,
             fusion_flags, base_work_group_y,
-            (uint32_t)ne02, (uint32_t)ne12, (uint32_t)r2, (uint32_t)r3,
+            pc_ne02, pc_ne12, pc_r2, pc_r3,
         };
         ggml_vk_dispatch_pipeline(ctx, subctx, dmmv,
                                   {

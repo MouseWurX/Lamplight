@@ -34,8 +34,10 @@ MTP drafting through Vulkan as fast as on CUDA, with every answer word for word 
 
 - Run 5 (Dec 7, build 2d4a8bf): plain exact 80.5 / 79.5 / 79.3 (same words as run 4). round-diff on the 27B: every
   token of a round differs, first node `linear_attn_out-0` (6144 -> 5120 projection); nodes before it, incl. the
-  delta-net core, exact. Cause: MMVQ (8-bit activations) for one row above k=4096 on NVIDIA. Fix in 0301: no MMVQ
-  under exact rounds. Needs a card run (round-diff + test-round-rows) to confirm.
+  delta-net core, exact. Cause: MMVQ (8-bit activations) for one row above k=4096 on NVIDIA. First fix (f96f2bd, no MMVQ
+  under exact rounds): run 6 on the card exact (0 of 1604 nodes differ) but plain's own words changed (b, c) and
+  plain was 7-10% slower (74.9 / 74.0 / 71.5). Replaced by columns as batches (one-column MMVQ kernel per column);
+  needs a card run: round-diff, plain words vs run 5, mtp3.
 
 - Run 5 rows: mtp3 exact 117.7 / 90.6 / 101.7 (best; +46/14/28% vs plain), mtp3 exact w4 95.8 / 73.8 / 82.9,
   mtp7 exact w4 86.2 / 50.8 / 69.4 (read-once loop hurt it). n=8 still costs 7-9x n=1 on iq2/iq3: the real fix is
