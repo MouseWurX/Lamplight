@@ -31,8 +31,9 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 | Multimodal, quantize, vendored | `tools/mtmd/`, `tools/quantize/`, `vendor/cpp-httplib/` | Picture reader, `llama-quantize`, the web library | 1, 2, 1 |
 
 Not touched by us: `ggml-cann`, `ggml-musa` and the other backends not in the table (Metal, WebGPU, Hexagon,
-OpenCL, SYCL and HIP get only small changes from 0100, 0130, 0133, 0136 and 0139), `tools/` apart from the server, `mtmd`, `quantize` and `rpc`, `examples/`, the web UI (`tools/ui`, which Bob's builds
-switch off), `docs/`, `ci/`.
+OpenCL, SYCL and HIP get only small changes from 0100, 0130, 0133, 0136 and 0139), `tools/` apart from the server, `mtmd`, `quantize` and `rpc`, `examples/`, `docs/`, `ci/`.
+The web UI (`tools/ui`) only by 0298 (no data out), and since 0298 the release builds it from our source instead of upstream's
+prebuilt copy (see "Where the engine can reach the network").
 
 ## The files that matter most
 
@@ -89,6 +90,23 @@ These aren't in llama.cpp at all; they come only from our patches.
   layer for a prompt list, read through the scheduler's eval callback (`l_out-<il>` tensors). Lab only.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
+- `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
+- `lamplight/ci/build-ui.sh`: builds the web UI from our source for releases (0298).
+
+## Where the engine can reach the network
+
+Kept by 0298 (no data out): each of these runs only when the owner asks for it. Re-check this list on every rebase.
+
+| What | Where | When it goes out |
+|---|---|---|
+| Model downloads (`-hf`, `-mu`, `-dr`, the server's model load and Discover) | `common/download.cpp`, `common/hf-cache.cpp` | Only for files not on disk yet; `LAMPLIGHT_NET_REFRESH=1` also checks for newer copies. User-Agent `Lamplight`. |
+| Media at a web address (`image_url`, audio) | `tools/server/server-common.cpp` `handle_media` | Never, unless `LAMPLIGHT_REMOTE_MEDIA=1` |
+| MCP servers, MCP CORS proxy | `tools/server/server-mcp.cpp`, `server-cors-proxy.h`; flags `--mcp-servers-config`, `--ui-mcp-proxy` | Off unless set; UI-side MCP servers only when added by hand |
+| Peer-to-peer tunnel | `tools/server/server-connect.cpp` (`--connect`, needs `llama-connect`, which `LLAMA_CONNECT` (off) fetches at build time) | Off; not in our releases |
+| Card sharing | `ggml/src/ggml-rpc/` | Only to the addresses given with `--rpc` |
+| Web UI: Hugging Face Hub details, Discover Models | `tools/ui/src/lib/services/huggingface.service.ts`, `models-discover.constants.ts` (llama.app catalog) | Two UI settings, both off by default |
+| Web UI: pictures, favicons, HEIC decoder | `MarkdownContent/`, `utils/search-results.ts`, `utils/heic-to-jpeg.ts` | Never by itself (0298) |
+| Build time only | `.github/workflows/lamplight.yml`, `scripts/ui-assets.cmake` (HF bucket, off in our builds), `tools/connect/CMakeLists.txt` | GitHub's runners, not the owner's machine |
 
 ## How a reply flows through it
 
