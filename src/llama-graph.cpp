@@ -4331,7 +4331,10 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
                     ggml_set_input(m);
                     ggml_format_name(m, "attn_inp_tier%u_mask", t);
                     inp->tier_mask.push_back(m);
-                } else if (inp->tiers_mode == 2) {
+                }
+                // Lamplight 0293: one word reads them too on QSA (qwen4exp), which gathers its picked cells by them;
+                // plain attention leaves them unallocated then
+                if (inp->tiers_mode == 1 || inp->tiers_mode == 2) {
                     const uint32_t w = std::min(kv->tier_window(t), mctx_cur->get_n_kv());
                     ggml_tensor * sl = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, w);
                     ggml_tensor * ce = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, w);
