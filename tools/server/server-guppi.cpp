@@ -350,6 +350,8 @@ static void guppi_add_guesser(const common_params & p, int64_t n_ctx, ggml_type 
     }
 }
 
+common_speculative_output_limits server_output_limits(const common_params & params); // server-context.cpp
+
 static guppi_measure guppi_measure_at(const common_params & p, const llama_model_params & mp, int64_t n_ctx,
                                       const guppi_layout & L, int32_t ub) {
     guppi_measure m;
@@ -357,6 +359,16 @@ static guppi_measure guppi_measure_at(const common_params & p, const llama_model
     cp.n_ctx    = (uint32_t) n_ctx;
     cp.n_ubatch = (uint32_t) ub;
     cp.n_batch  = std::max<uint32_t>(cp.n_batch, (uint32_t) ub);
+    // the outputs a batch holds, as load_model sets them. Left at 0 the context reserves a row of scores for every
+    // token of a step (2048 x a 248K vocabulary = 1.9 GB on the card for a 27B): the 5090 sweep (Dec 7) left 2 GB
+    // of a 16 GB card unused, and a 27B with its MTP file got 4K of chat where 30K+ fit.
+    if (p.n_outputs_max <= 0) {
+        common_params po = p;
+        po.n_batch = (int32_t) cp.n_batch;
+        const auto lim = server_output_limits(po);
+        cp.n_outputs_max         = (uint32_t) (lim.total + std::min(std::max(0, p.prompt_odds_max), (int32_t) cp.n_batch));
+        cp.n_outputs_max_per_seq = (uint32_t) lim.per_seq;
+    }
     cp.type_k   = L.main;
     cp.type_v   = L.main;
     cp.moe_cache_size = 0; // GUPPI keeps the cache's floor itself
@@ -388,7 +400,16 @@ static guppi_measure guppi_measure_at(const common_params & p, const llama_model
         GUP_WRN("measuring at %lld tokens failed: %s\n", (long long) n_ctx, e.what());
     }
     // the guesser shares the cards (Dec 6: a 27B with its MTP guesser at 256K was sized without it and spilled)
+    const std::vector<int64_t> need_main = m.need;
     guppi_add_guesser(p, n_ctx, L.main, ub, m);
+    if (env_str("LLAMA_GUPPI_DEBUG") == "1") {
+        for (size_t i = 0; i < m.need.size(); ++i) {
+            GUP_INF("measure %s n=%lld ub=%d: need %lld MiB (main %lld, ctx %lld, cmp %lld), guesser total %lld MiB\n",
+                    L.name().c_str(), (long long) n_ctx, ub, (long long) (m.need[i] >> 20),
+                    (long long) (i < need_main.size() ? need_main[i] >> 20 : -1), (long long) (m.ctx[i] >> 20),
+                    (long long) (m.cmp[i] >> 20), (long long) m.extra_mib);
+        }
+    }
     if (tiers_old.empty()) {
         env_unset("LLAMA_KV_TIERS");
     } else {
@@ -809,6 +830,17 @@ void guppi_plan_load(common_params & p) {
         }
     }
 
+    // what the plan expects the load to hold on the card(s), checked against the real buffers once loaded (guppi_card_check)
+    int64_t plan_need_mib = -1;
+    if (on_card && !experts_home) {
+        const guppi_measure mf = guppi_measure_at(p, mp, n, pick, ub_max);
+        if (mf.ok) {
+            int64_t sum = 0;
+            for (const int64_t v : mf.need) { sum += v; }
+            plan_need_mib = sum >> 20;
+        }
+    }
+
     if (guppi_has_guesser(p)) {
         notes.push_back("the guesser (" + std::string(p.speculative.has_dft() ? "draft brain" : "MTP head") +
                         ") counted: " + std::to_string(guesser_mib) + " MiB on the card(s)");
@@ -914,6 +946,7 @@ void guppi_plan_load(common_params & p) {
     plan["kv_layers"]      = b.n_kv_layers;
     plan["guesser"]        = guppi_has_guesser(p);
     plan["guesser_mib"]    = guesser_mib;
+    plan["plan_need_mib"]  = plan_need_mib;
     plan["notes"]          = notes;
     plan["plan_ms"]        = (ggml_time_us() - t0) / 1000;
     g_plan = plan;
@@ -1266,6 +1299,10 @@ bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_d
             if (r.kind != common_memory_breakdown_row::DEVICE) {
                 continue;
             }
+            if (env_str("LLAMA_GUPPI_DEBUG") == "1") {
+                GUP_INF("loaded %s %s: model %lld, ctx %lld, cmp %lld MiB\n", c == ctx_tgt ? "brain" : "guesser", r.name.c_str(),
+                        (long long) (r.model >> 20), (long long) (r.context >> 20), (long long) (r.compute >> 20));
+            }
             auto & k = cards[r.name];
             k.need  += (skip_model ? 0 : (int64_t) r.model) + (int64_t) (r.context + r.compute);
             k.total  = r.total;
@@ -1274,6 +1311,16 @@ bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_d
     add(ctx_tgt, false);
     if (ctx_dft != nullptr) {
         add(ctx_dft, guesser_shares_model);
+    }
+    // the plan's measure against the real buffers: a gap here is chat GUPPI left on the table (or a spill it missed)
+    if (g_plan.is_object() && g_plan.value("plan_need_mib", (int64_t) -1) >= 0) {
+        int64_t held = 0;
+        for (const auto & [name, k] : cards) { held += k.need; }
+        held >>= 20;
+        const int64_t planned = g_plan["plan_need_mib"].get<int64_t>();
+        g_plan["load_need_mib"] = held;
+        GUP_INF("the plan measured %lld MiB for the card(s); the load holds %lld MiB (%+lld)\n",
+                (long long) planned, (long long) held, (long long) (held - planned));
     }
     const double test_kib = env_num("LLAMA_GUPPI_TEST_CARD_KIB", -1);
     // a little over is the spill watch's to fix live (LLAMA_GUPPI_SPILL_MIB); more is refused
