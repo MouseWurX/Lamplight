@@ -10,3 +10,5 @@ run-s27-mtp 10:44:23
 run-s27-mtp-norm-q8 10:44:43
 run-s27-mtp-glu-q8 10:45:03
 run-s27-mtp-fuse 10:45:23
+run-s27-mtp-chain 10:45:44
+run-s27-mtp-lean 10:46:04
