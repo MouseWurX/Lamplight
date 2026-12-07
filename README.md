@@ -46,8 +46,9 @@ Run `llama-server`, `llama-cli` or `llama-bench` as you would with llama.cpp. On
 These live in Lamplight, but they only help when something drives them. Bob does this; any other program can too, by
 sending the same calls.
 
-- **GUPPI**, Bob's fitter: picks the context, reading step, cache sizes and card split for your hardware, then moves
-  them live through `POST /context` and the cache keys. The engine just obeys. Without GUPPI you set those flags yourself.
+- **GUPPI**, the fitter: picks the context, reading step, cache sizes and card split for your hardware, then moves
+  them live through `POST /context` and the cache keys. It is moving into the engine: with `LLAMA_GUPPI=1` (patch
+  0287, off until the PC tests show a gain) the engine sets those dials itself. Without it you set those flags yourself.
 - **Live dials and `/context`:** the endpoints work for anyone (above). Bob's sliders and the Conductor are what change
   them while you chat.
 - **Per-chat engine cache:** the engine keeps prompt caches within a RAM floor (0121). Bob decides which chat owns
