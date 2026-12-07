@@ -101,6 +101,8 @@ if [ "$L_OK" = 1 ] && want RG; then
     rg E-16      "$E"                       16
     rg E-8-nodes "$E"                       8 --nodes
     rg exact-8-nodes "GGML_CUDA_EXACT_ROUNDS=1" 8 --nodes
+    rg E-8-fused "$E GGML_CUDA_EXACT_UNFUSE=0" 8
+    rg E-8-noprod "$E GGML_CUDA_EXACT_PRODUCTS=0" 8
   else echo "round-graph did not build" >> "$OUT/round-graph.txt"; fi
 fi
 if [ "$L_OK" = 1 ]; then
@@ -121,6 +123,10 @@ if [ "$L_OK" = 1 ]; then
   want L-XE-ngram   && run L-XE-ngram   "$E $R" --spec-type ngram-mod --spec-draft-n-max 7 --backend-sampling "${EMB[@]}"
   want L-XE-cpusamp && run L-XE-cpusamp "$E $R" ${BEST/ --backend-sampling/} "${EMB[@]}"
   want L-XE-nolean  && run L-XE-nolean  "$E LLAMA_RS_REPLAY=1" $BEST "${EMB[@]}"
+  # 0292's cost by part: products as before (not exact), fusions kept
+  want L-XE-noprod  && run L-XE-noprod  "$E $R GGML_CUDA_EXACT_PRODUCTS=0" $BEST "${EMB[@]}"
+  want L-XE-fused   && run L-XE-fused   "$E $R GGML_CUDA_EXACT_UNFUSE=0" $BEST "${EMB[@]}"
+  want L-XE-n3noprod && run L-XE-n3noprod "$E $R GGML_CUDA_EXACT_PRODUCTS=0" ${BEST/n-max 7/n-max 3} "${EMB[@]}"
   # shorter guesses (explain keeps ~1.7 of ~6.3 guessed a round)
   want L-XE-n3      && run L-XE-n3      "$E $R" ${BEST/n-max 7/n-max 3} "${EMB[@]}"
   want L-XE-n4      && run L-XE-n4      "$E $R" ${BEST/n-max 7/n-max 4} "${EMB[@]}"

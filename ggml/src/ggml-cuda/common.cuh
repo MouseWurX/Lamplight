@@ -49,6 +49,20 @@ static inline bool ggml_cuda_exact_rounds() {
     return on;
 }
 #define GGML_CUDA_EXACT_MAX_ROWS 16
+// Lamplight 0292's parts, to measure each one's cost (both on with the key): GGML_CUDA_EXACT_PRODUCTS=0 leaves the
+// matrix products as they were (rounds then are not exact), GGML_CUDA_EXACT_UNFUSE=0 keeps their fusions
+static inline bool ggml_cuda_exact_env_off(const char * name) {
+    const char * e = getenv(name);
+    return e != nullptr && atoi(e) == 0;
+}
+static inline bool ggml_cuda_exact_products() {
+    static const bool on = ggml_cuda_exact_rounds() && !ggml_cuda_exact_env_off("GGML_CUDA_EXACT_PRODUCTS");
+    return on;
+}
+static inline bool ggml_cuda_exact_unfuse() {
+    static const bool on = ggml_cuda_exact_products() && !ggml_cuda_exact_env_off("GGML_CUDA_EXACT_UNFUSE");
+    return on;
+}
 
 #define STRINGIZE_IMPL(...) #__VA_ARGS__
 #define STRINGIZE(...) STRINGIZE_IMPL(__VA_ARGS__)

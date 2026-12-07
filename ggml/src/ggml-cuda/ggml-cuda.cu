@@ -2745,7 +2745,7 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
 // Lamplight 0292: with GGML_CUDA_EXACT_ROUNDS=1, a matrix product of up to 16 rows (decoding, checking guesses) runs
 // unfused, so one row and a round run the same kernels; longer passes (prompts) keep their fusions
 static bool ggml_cuda_exact_unfused(const ggml_tensor * mm) {
-    if (!ggml_cuda_exact_rounds()) {
+    if (!ggml_cuda_exact_unfuse()) {
         return false;
     }
     const int64_t rows = mm->op == GGML_OP_MUL_MAT_ID ? mm->src[1]->ne[2] : mm->src[1]->ne[1]*mm->src[1]->ne[2]*mm->src[1]->ne[3];
@@ -3136,7 +3136,7 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     // Lamplight 0292 (GGML_CUDA_EXACT_ROUNDS=1): ggml's kernels for a few rows (MMVQ, MMVF: warps a block by the row
     // count; MMQ, MMF, cuBLAS past 8) add a row's products in an order that depends on how many rows the round has.
     // A round of 2-16 rows on a matrix runs as that many one-row products, each the very kernel plain decoding runs.
-    if (ggml_cuda_exact_rounds() && ne11 > 1 && ne11 <= GGML_CUDA_EXACT_MAX_ROWS && ne02 == 1 && ne03 == 1 &&
+    if (ggml_cuda_exact_products() && ne11 > 1 && ne11 <= GGML_CUDA_EXACT_MAX_ROWS && ne02 == 1 && ne03 == 1 &&
             ne12 == 1 && ne13 == 1) {
         // A quantized weight that one row reads with MMVQ takes as many rows a launch as keep MMVQ's warp count
         // (one read of the weight for up to 4 rows on most cards); anything else, row by row.
@@ -3228,7 +3228,7 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
 static bool ggml_cuda_exact_ids_split(const ggml_tensor * dst) {
     const ggml_tensor * src1 = dst->src[1];
     const ggml_tensor * ids  = dst->src[2];
-    return ggml_cuda_exact_rounds() && dst->ne[2] > 1 && dst->ne[2] <= GGML_CUDA_EXACT_MAX_ROWS && dst->ne[3] == 1 &&
+    return ggml_cuda_exact_products() && dst->ne[2] > 1 && dst->ne[2] <= GGML_CUDA_EXACT_MAX_ROWS && dst->ne[3] == 1 &&
         src1->ne[2] == dst->ne[2] && src1->ne[3] == 1 && ids->ne[1] == dst->ne[2];
 }
 
