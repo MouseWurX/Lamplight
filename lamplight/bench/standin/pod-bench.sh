@@ -28,7 +28,20 @@ apt-get install -y -qq curl unzip python3 libgomp1 libvulkan1 vulkan-tools > /de
 # models first: the longest wait
 M="$W/model.gguf"; D="$W/mtp.gguf"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
-dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!
+# the 27B and its MTP file only when a 27B row or test is asked for (tool-limits runs alone need only their own brain)
+NEED27=0; for r in cu-g-plain cu-g-mtp cu-cal-plain cu-cal-mtp vk-g-plain vk-g-mtp vk-cal-plain vk-cal-mtp; do want $r && NEED27=1; done
+[ -n "${EXTRA_ROWS:-}" ] && NEED27=1
+d1=""; d2=""; d3=""
+[ "$NEED27" = 1 ] && { dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; }
+# tool-limits (tool-limits.py): Qwen 4 35B-A3B UD-Q4_K_XL, asked for with Standin-Runs: tl-35b
+TL_HF="${TL_HF:-unsloth/Qwen4-35B-A3B-GGUF}"; TL_QUANT="${TL_QUANT:-UD-Q4_K_XL}"; T35="$W/tl35.gguf"
+tl_dl() { # the file name from the Hugging Face listing, so a renamed file is still found
+  local f u; f=$(curl -fsSL --retry 4 "https://huggingface.co/api/models/$TL_HF" | python3 -c "import json,sys; q=sys.argv[1]; fs=[s['rfilename'] for s in json.load(sys.stdin).get('siblings',[]) if s['rfilename'].endswith('.gguf') and q in s['rfilename'] and 'mmproj' not in s['rfilename']]; print(sorted(fs)[0] if fs else '')" "$TL_QUANT")
+  [ -z "$f" ] && { echo "tool-limits: no $TL_QUANT file in $TL_HF"; return 1; }
+  u="${TL_MODEL_URL:-https://huggingface.co/$TL_HF/resolve/main/$f}"; echo "tool-limits brain: $u" | tee "$OUT/tl-model.txt"
+  case "$f" in *-00001-of-*) echo "tool-limits: split files are not handled"; return 1;; esac
+  dl "$u" "$T35"; }
+want tl-35b && { tl_dl & d3=$!; }
 # The builds. The GitHub workflow already built this same commit with these same flags (its free check), so this
 # build is known to pass. With ART_CUDA/ART_VK and GH_ART_TOKEN set, the pod takes GitHub's builds instead.
 art() { # id dest
@@ -81,7 +94,7 @@ else echo "no vram-hold: card NOT held to 16 GB" > "$OUT/hold.txt"; fi
 cat "$OUT/gpu.txt" "$OUT/hold.txt"
 ( while :; do nvidia-smi --query-gpu=utilization.gpu,power.draw,memory.used --format=csv,noheader 2>/dev/null | sed "s/^/$(date +%T),/"; sleep 2; done ) > "$OUT/smi.csv" &
 SMI=$!
-wait $d1 $d2; ls -l "$M" "$D"
+wait $d1 $d2 $d3 2>/dev/null; ls -l "$W"/*.gguf
 phase ready
 
 # quick kernel checks first (a minute), so a broken build shows before the long rows
@@ -131,6 +144,23 @@ if [ -n "${EXTRA_ROWS:-}" ]; then
     if [ "$be" = vk ]; then CLIENT_ENV="KEYS=abcd" run "vk-$n" "$VK" Vulkan0 "$e" $a; else CLIENT_ENV="KEYS=abcd" run "cu-$n" "$CU" CUDA0 "$e" $a; fi
   done
 fi
+
+# tool-limits: the largest tool result and reply the 35B handles well with GUPPI on, Turbo off, nothing hand-set
+if want tl-35b && [ -s "$T35" ] && [ -x "$CU/llama-server" ]; then
+  TL="$KIT/tool-limits.py"; [ -s "$TL" ] || TL="$W/src/lamplight/bench/standin/tool-limits.py"
+  [ -s "$TL" ] || { curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/$LAMPLIGHT_REF/lamplight/bench/standin/tool-limits.py" -o "$W/tool-limits.py"; TL="$W/tool-limits.py"; }
+  phase run-tl-35b
+  LLAMA_GUPPI=1 "$CU/llama-server" -m "$T35" --host 127.0.0.1 --port $PORT --no-webui -dev CUDA0 \
+    > "$OUT/tl-35b.out.txt" 2> "$OUT/tl-35b.err.txt" < /dev/null & SP=$!
+  ok=0; for i in $(seq 1 400); do curl -fs localhost:$PORT/health > /dev/null && { ok=1; break; }; kill -0 $SP 2>/dev/null || break; sleep 1.5; done
+  if [ $ok = 1 ]; then
+    curl -fs -X POST localhost:$PORT/context -H 'content-type: application/json' -d '{"guppi":true}' > "$OUT/tl-35b.guppi.json" 2>/dev/null
+    nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader > "$OUT/tl-35b.mem.txt" 2>&1
+    timeout 4800 python3 -I "$TL" tl-35b $PORT "$OUT/tl-35b.tl" > "$OUT/tl-35b.client.txt" 2>&1 || echo "tl-35b client failed"
+    grep -i "guppi\|spill\|over the card" "$OUT/tl-35b.err.txt" | head -40 > "$OUT/tl-35b.guppi-log.txt"
+  else echo "tl-35b server did not start"; tail -8 "$OUT/tl-35b.err.txt"; echo "no-start" > "$OUT/tl-35b.fail.txt"; fi
+  kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 3
+elif want tl-35b; then echo "tl-35b: no brain file or no CUDA server"; echo "no-model" > "$OUT/tl-35b.fail.txt"; fi
 
 # the full op checks against the processor (the longest part; the soft cap stops them first if money runs short)
 [ -x "$CU/test-backend-ops" ] && TO=1500 t tbo-cuda "$CU/test-backend-ops" test -b CUDA0

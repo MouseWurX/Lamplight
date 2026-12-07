@@ -39,6 +39,7 @@ The workflow file must be on the pushed branch (branches from lamplight-next aft
 | `cu-cal-*`, `vk-cal-*` | the desktop reference flags (ctx 4096), to map pod numbers to the desktop |
 | `rr-cuda(-exact)`, `rr-vk(-exact)` | `test-round-rows` |
 | `tbo-cuda`, `tbo-vk` | `test-backend-ops` against the processor |
+| `tl-35b` (only when asked, `Standin-Runs: tl-35b`) | Qwen 4 35B-A3B UD-Q4_K_XL, GUPPI on: largest tool result and reply handled well (`tool-limits.py`, 0297) |
 
 Each MTP row's words are compared with plain's (same group, same keys). The summary also gives reading speed
 (tok/s on the long read), first-word time, kept drafts, the GUPPI plan of each row and its card memory.
