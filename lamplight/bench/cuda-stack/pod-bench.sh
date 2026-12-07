@@ -38,7 +38,9 @@ dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "
 dl "$HF/Qwen3.8-27B-UD-IQ3_XXS.gguf" "$M" & d1=$!
 dl "$HF/MTP/mtp-Qwen3.8-27B-Q4_0.gguf" "$D" & d2=$!
 ( u=$(python3 -I "$KIT/find-dflash.py" 2>>"$OUT/flyx-get.log"); echo "dflash2 draft: ${u:-not found}"; [ -z "$u" ] || dl "$u" "$DF" ) & d3=$!
-wait $d1 $d2 $d3; ls -l "$W"/*.gguf
+D8="$W/mtp-q8.gguf"   # the MTP drafter at 8 bits, if the repo has one
+( u=$(python3 -I "$KIT/find-file.py" unsloth/Qwen3.8-27B-GGUF mtp q8_0 2>>"$OUT/flyx-get.log"); echo "mtp q8_0: ${u:-not found}"; [ -z "$u" ] || dl "$u" "$D8" ) & d4=$!
+wait $d1 $d2 $d3 $d4; ls -l "$W"/*.gguf
 L_OK=0; wait $bb && L_OK=1 || { echo "Lamplight build failed"; tail -30 "$OUT/build.log"; }
 wait $fx; FX=$(cat "$W/flyx/path.txt" 2>/dev/null); echo "lamplight_ok=$L_OK flyx=${FX:-none}" | tee "$OUT/builds.txt"
 phase builds-done
@@ -124,6 +126,9 @@ if [ "$L_OK" = 1 ]; then
   want L-XE-n4      && run L-XE-n4      "$E $R" ${BEST/n-max 7/n-max 4} "${EMB[@]}"
   want L-XE-p5      && run L-XE-p5      "$E $R" ${BEST/p-min 0.3/p-min 0.5} "${EMB[@]}"
   want L-XE-p7      && run L-XE-p7      "$E $R" ${BEST/p-min 0.3/p-min 0.7} "${EMB[@]}"
+  # the guesser's own accuracy: the full head instead of the 1-bit shortcut; the MTP layer at 8 bits
+  want L-XE-fullhead && run L-XE-fullhead "$E $R LLAMA_DRAFT_HEAD=full" $BEST "${EMB[@]}"
+  want L-XE-mtp8    && [ -s "$D8" ] && run L-XE-mtp8 "$E $R" ${BEST/-md $D/-md $D8} "${EMB[@]}"
   want L-XE-mtp3    && run L-XE-mtp3    "$E $R" -md $D --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.3 --backend-sampling "${EMB[@]}"
   want L-XE-leanemb && run L-XE-leanemb "$E $R LLAMA_MTP_CHAIN=lean" $BEST "${EMB[@]}"
   if [ -s "$DF" ]; then
