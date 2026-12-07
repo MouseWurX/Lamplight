@@ -1492,6 +1492,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the flags in `pod-bench.sh` (`--spec-type`, `-dev`, `--no-webui`), the keys `GGML_CUDA_FLYX_ROUNDS`, `GGML_CUDA_FLYX_STAGE_ONCE`, `GGML_VK_EXACT_ROUNDS`, `LLAMA_RS_REPLAY`, `LLAMA_GUPPI`, GUPPI's `POST /context {"guppi":true}`, and `test-round-rows`' `--exact`.
 - **Tests:** `summarize.py` on made-up results (cloud). The first real run, and how well the desktop estimate tracks the desktop: unproven in our lab, as we have yet to test.
 
+### 0294-trainable-arch-map: every architecture's GGUF to HF map, measured (no engine change)
+- **Why:** the owner's rule (Dec 7 2026): every architecture Lamplight runs must be fully trainable in the lab, all experts included, so the lab's trainer needs each GGUF's way back to HF weights and to know which can't make the trip.
+- **How:** `lamplight/tests/trainable-roundtrip.py` builds a tiny random model per converter class from transformers' own config class (`shrink`, `ARCH_CFG`, `ARCH_EXTRA` adds MTP layers transformers doesn't build), gives every element a unique value, runs our `convert_hf_to_gguf.py` in a child process (tokenizer stubbed; `--mmproj` for towers), and finds each HF value in the GGUF by its bits (`analyse`: exact bits first, then `x+1`, `-exp(x)` and the like on what is left, one ulp). A bf16 twin goes through `--outtype bf16` and is rebuilt with that map (`rebuild_check`). `check_mxfp4` proves the gpt-oss and compressed-tensors MXFP4 repacks are bit permutations. `--maps` writes `lamplight/trainable-arch/` (ARCHES.md, NAME-MAPS.md, RESULTS.tsv).
+- **Engine:** nothing changes. The page reads `src/llama-arch.cpp` (`LLM_ARCH_NAMES`) and `gguf-py` (`MODEL_TENSORS`) for the list of architectures and their parts.
+- **Re-check on rebase:** re-run the script when `conversion/`, `gguf-py/` or transformers change; any new `modify_tensors` transform that is not a slice, stack, concat, transpose, permutation or one of `TRANSFORMS` shows up as CHECK.
+- **Tests:** the script is the test. Dec 7 2026, cloud, transformers 5.26: see TRAINABLE-ARCH-MAP.md.
+
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
 - **How:** `conversion/qwen4exp.py` registers the four Qwen 4 class names on the qwen4exp text model and the two ConditionalGeneration ones on its vision model; `ple_layer_ids` may be absent. `conversion/__init__.py` lists them.
