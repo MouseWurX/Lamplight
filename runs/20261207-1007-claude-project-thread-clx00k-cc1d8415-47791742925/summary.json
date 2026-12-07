@@ -1,0 +1,23 @@
+{
+ "rows": {},
+ "tests": {
+  "rr-cuda-exact": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": [
+    "test-round-rows: FAILED (240 checks differ with exact rounds on)"
+   ]
+  },
+  "rr-cuda": {
+   "exit": "0",
+   "ok": true,
+   "line": "",
+   "fails": []
+  }
+ },
+ "checks": [
+  "rr-cuda-exact: exit 1"
+ ],
+ "verdict": "RUNNING (so far CHECK)"
+}
