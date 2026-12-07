@@ -1,0 +1,4 @@
+pod zmfe27p7vr9n49
+price 1.39
+minutes 58.8
+spent_usd_about 1.36
