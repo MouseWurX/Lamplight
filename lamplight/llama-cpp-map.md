@@ -12,7 +12,7 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 
 | Layer | Where | What it does | Our patches there |
 |---|---|---|---|
-| Server | `tools/server/` | `llama-server`: the HTTP API Bob talks to (OpenAI-style chat, completions, slots, tasks) | 43 |
+| Server | `tools/server/` | `llama-server`: the HTTP API Bob talks to (OpenAI-style chat, completions, slots, tasks) | 44 |
 | Command line and helpers | `common/` | Flags (`arg.cpp`), chat templates and tool-call parsers (`chat*.cpp`, `parsers/`), sampling, speculative drafts, `--fit` | 47 |
 | Public API | `include/llama.h` | The C API every tool uses | 15 |
 | Model runtime | `src/` | Loading a GGUF, building each step's compute graph, the chat memory (KV cache), the expert cache | 113 |
