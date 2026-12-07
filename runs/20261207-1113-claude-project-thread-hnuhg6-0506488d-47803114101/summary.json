@@ -1,0 +1,13 @@
+{
+ "rows": {},
+ "tests": {
+  "rr-cuda": {
+   "exit": "0",
+   "ok": true,
+   "line": "",
+   "fails": []
+  }
+ },
+ "checks": [],
+ "verdict": "RUNNING (so far no problems)"
+}
