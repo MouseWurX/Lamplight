@@ -20,7 +20,9 @@ cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; [ -n "$SMI" ] && kill "$SMI"
 trap cleanup EXIT INT TERM
 phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
 # live results: the summary so far, after every row and test (the dispatcher pushes it at each new STATUS line)
-live() { PARTIAL=1 python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.part" 2>&1 && mv "$OUT/summary.part" "$OUT/summary.txt"; }
+live() { PARTIAL=1 python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.part" 2>&1
+  [ -s "$OUT/ab-summary.txt" ] && { echo; echo "== A/B suites (0302)"; cat "$OUT/ab-summary.txt"; } >> "$OUT/summary.part"   # live too
+  mv "$OUT/summary.part" "$OUT/summary.txt"; }
 want() { [ -z "${RUNS_LIST:-}" ] && return 0; case " $RUNS_LIST " in *" $1 "*) return 0;; esac; return 1; }
 
 phase setup
@@ -100,7 +102,7 @@ cat "$OUT/gpu.txt" "$OUT/hold.txt"
 SMI=$!
 want av-35b && [ "$AB" = 1 ] && [ -z "$AVB_PID" ] && { av_build & AVB_PID=$!; }   # GitHub's builds: Avalon only here
 [ -n "$AVB_PID" ] && { wait $AVB_PID; ls -l "$AVB/llama-server" 2>&1; }
-wait $d1 $d2 $da 2>/dev/null; ls -l "$W"/*.gguf "$W"/a35/ 2>/dev/null
+for p in $d1 $d2 $da; do wait $p; done; ls -l "$W"/*.gguf "$W"/a35/ 2>/dev/null
 phase ready
 
 # quick kernel checks first (a minute), so a broken build shows before the long rows
@@ -167,5 +169,6 @@ fi
 [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=1800 t tbo-vk "$VK/test-backend-ops" test -b Vulkan0
 kill $SMI 2>/dev/null; SMI=""
 python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.txt" 2>&1
+[ -s "$OUT/ab-summary.txt" ] && { echo; echo "== A/B suites (0302)"; cat "$OUT/ab-summary.txt"; } >> "$OUT/summary.txt"
 cat "$OUT/summary.txt"
 echo "done $(date -u +%FT%TZ)"
