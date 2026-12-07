@@ -81,35 +81,32 @@ run() { # name env args...
   kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 2
 }
 
+X="GGML_VK_EXACT_ROUNDS=1"
+MTP() { echo "-md $D --spec-type draft-mtp --spec-draft-n-max $1 --spec-draft-p-min 0.3"; }
+summ() { python3 -I "$KIT/summarize.py" "$OUT" > "$OUT/summary.txt" 2>&1; }   # after every row, so a stop keeps it
+# the deciding rows first: same words as plain, and n7 speed with and without 0295
+run vk-plain-exact "$X"; summ
+run vk-mtp7-exact "$X" $(MTP 7); summ
+run vk-mtp7-exact-w4 "$X GGML_VK_WIDE_ROWS=4" $(MTP 7); summ
+run vk-mtp7-exact-w2 "$X GGML_VK_WIDE_ROWS=2" $(MTP 7); summ
+run vk-mtp7-exact-w8 "$X GGML_VK_WIDE_ROWS=8" $(MTP 7); summ
+run vk-mtp3-exact "$X" $(MTP 3); summ
+run vk-mtp5-exact-w4 "$X GGML_VK_WIDE_ROWS=4" $(MTP 5); summ
+run vk-mtp7 "" $(MTP 7); summ
+# kernel checks after (each writes its own file and a STATUS line when it ends)
 if want round-rows; then
-  phase round-rows-test
-  "$B/test-round-rows" Vulkan0 > "$OUT/test-round-rows-off.txt" 2>&1; echo "exit $?" >> "$OUT/test-round-rows-off.txt"
-  "$B/test-round-rows" Vulkan0 --exact -v > "$OUT/test-round-rows-exact.txt" 2>&1; echo "exit $?" >> "$OUT/test-round-rows-exact.txt"
-  for wr in 2 4 8; do
-    GGML_VK_WIDE_ROWS=$wr "$B/test-round-rows" Vulkan0 --exact > "$OUT/test-round-rows-exact-w$wr.txt" 2>&1; echo "exit $?" >> "$OUT/test-round-rows-exact-w$wr.txt"
+  for wr in 1 4; do
+    phase "round-rows-w$wr"
+    GGML_VK_WIDE_ROWS=$wr timeout 1200 "$B/test-round-rows" Vulkan0 --exact > "$OUT/test-round-rows-exact-w$wr.txt" 2>&1; echo "exit $?" >> "$OUT/test-round-rows-exact-w$wr.txt"
   done
 fi
 if want mm-perf; then
-  phase mm-perf
-  F='n=(1|4|8|16),k='
-  "$B/test-backend-ops" perf -o MUL_MAT -b Vulkan0 -p "$F" > "$OUT/mm-perf-off.txt" 2>&1
-  for wr in 1 2 4 8; do
-    GGML_VK_EXACT_ROUNDS=1 GGML_VK_WIDE_ROWS=$wr "$B/test-backend-ops" perf -o MUL_MAT -b Vulkan0 -p "$F" > "$OUT/mm-perf-exact-w$wr.txt" 2>&1
+  F='type_a=(iq3_xxs|q4_K|q6_K),.*n=(1|8),k='
+  for wr in 1 4; do
+    phase "mm-perf-w$wr"
+    GGML_VK_EXACT_ROUNDS=1 GGML_VK_WIDE_ROWS=$wr timeout 900 "$B/test-backend-ops" perf -o MUL_MAT -b Vulkan0 -p "$F" > "$OUT/mm-perf-exact-w$wr.txt" 2>&1
   done
 fi
-
-X="GGML_VK_EXACT_ROUNDS=1"
-MTP() { echo "-md $D --spec-type draft-mtp --spec-draft-n-max $1 --spec-draft-p-min 0.3"; }
-BEST="-md $D --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling"
-run vk-plain ""
-run vk-plain-exact "$X"
-run vk-mtp7-exact "$X" $(MTP 7)
-for wr in 2 4 8; do run vk-mtp7-exact-w$wr "$X GGML_VK_WIDE_ROWS=$wr" $(MTP 7); done
-run vk-plain-exact-w4 "$X GGML_VK_WIDE_ROWS=4"
-run vk-mtp3-exact "$X" $(MTP 3)
-run vk-mtp5-exact-w4 "$X GGML_VK_WIDE_ROWS=4" $(MTP 5)
-run vk-mtp7 "" $(MTP 7)
-run vk-best-exact-w4 "$X GGML_VK_WIDE_ROWS=4 LLAMA_RS_REPLAY=1" $BEST
 # extra runs a later kit revision adds (extra-runs.txt: lines "name|env|args", $D = the MTP file)
 if [ -s "$KIT/extra-runs.txt" ]; then
   while IFS='|' read -r n e a; do [ -z "$n" ] && continue; a=${a//\$D/$D}; run "$n" "$e" $a; done < "$KIT/extra-runs.txt"

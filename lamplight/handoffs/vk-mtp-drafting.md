@@ -35,7 +35,7 @@ MTP drafting through Vulkan as fast as on CUDA, with every answer word for word 
 ## Results and logs
 - npc Dec 3: `Bob\results\flyx-ab-dec3.md`, `Bob\tests\lamplight-src\logs\l3*` (C:\Unreal Projects); build
   `Bob\tests\lamplight-src\lane3\build` (6a0f020).
-- Pod results: `S:\Bob\results\vk-nvidia-dec6\` on the laptop (summary.txt, vk-out.tgz). Rental driver: `S:\bob-test\rentals\jobs\vk-nvidia-dec6\vk-launch.ps1`. First try (Dec 6, $0.55) built nothing: no curl/python3 in the image, no libvulkan-dev; kit fixed. Second try ($0.05, RTX 4090): stopped at the web UI assets; the kit now builds without the UI (`-DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF`, llama-server checked to build that way in the cloud). npc is Squeak's until he says it is free.
+- Pod results: `S:\Bob\results\vk-nvidia-dec6\` on the laptop (summary.txt, vk-out.tgz). Rental driver: `S:\bob-test\rentals\jobs\vk-nvidia-dec6\vk-launch.ps1`. First try (Dec 6, $0.55) built nothing: no curl/python3 in the image, no libvulkan-dev; kit fixed. Second try ($0.05, RTX 4090): stopped at the web UI assets; the kit now builds without the UI (`-DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF`, llama-server checked to build that way in the cloud). npc is Squeak's until he says it is free. Run 3 ($1.28): built, but the stall rule stopped it in the long MUL_MAT timing and its files were lost; the kit now runs the deciding server rows first, writes summary.txt after each row, and keeps the kernel checks short.
 
 ## Code map
 - `lamplight/ENGINE-MAP.md`: 0242, 0243, 0244, 0295 sections.
