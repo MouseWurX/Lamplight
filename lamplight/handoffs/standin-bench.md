@@ -24,6 +24,8 @@ Owner's rule (Dec 7): the RunPod key never goes on GitHub. It stays on the lapto
 - Dec 7 07:55 UTC: first calibration run requested from this branch (`Standin: go`, $4 cap); waits for the owner's
   restart of the laptop dispatcher with the v2 fix.
 
+- Dec 7 09:34 UTC: owner restarted the dispatcher (v2 copy). 09:40: calibration run pushed again.
+
 ## Next steps
 1. Merge this. Start `node dispatch.mjs` on the laptop with the owner's typed go (one go; it keeps running). Its key
    comes from the laptop's existing rental setup; never print or read it.
