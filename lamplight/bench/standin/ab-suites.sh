@@ -70,6 +70,11 @@ av_rows() {
     local b=""; [ "$ub" -gt 2048 ] && b="LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=$ub"
     av_run "ll-ub-$ub" "$CU" "$G LLAMA_GUPPI_UBATCH=$ub $b"
   done
+  # the sweep's winners together (same words, Dec 7 sw-35b): 0109 register RAM, 0057 pinned upload, 0191, 0197
+  local WIN="LLAMA_MOE_REGISTER_RAM=1 LLAMA_MOE_PINNED_UPLOAD=1 LLAMA_PLE_GATE_FIRST=1 GGML_ALLOC_PLAN=1"
+  av_run ll-win "$CU" "$G $WIN"
+  av_run ll-win-ub4096 "$CU" "$G $WIN LLAMA_GUPPI_UBATCH=4096"
+  av_run ll-win-ub16k "$CU" "$G $WIN LLAMA_GUPPI_UBATCH=16384 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=16384"
   av_run ll-ub16k-mtp "$CU" "$G LLAMA_GUPPI_UBATCH=16384 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=16384 LLAMA_RS_REPLAY=1" $LL_M
   av_run av-plain   "$AVB" "$AV_E" $AV_C
   av_run av-mtp     "$AVB" "$AV_E" $AV_C $AV_M
@@ -157,5 +162,6 @@ pf_rows() {
   curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/$LAMPLIGHT_REF/lamplight/bench/standin/pf-summary.py" -o "$W/pf-summary.py"
   pf_row ll "$CU" "LLAMA_GUPPI=1"
   pf_row ll4k "$CU" "LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=4096"
+  pf_row win4k "$CU" "LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=4096 LLAMA_MOE_REGISTER_RAM=1 LLAMA_MOE_PINNED_UPLOAD=1 LLAMA_PLE_GATE_FIRST=1 GGML_ALLOC_PLAN=1"
   pf_row av "$AVB" "GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256" -c 65536 -b 4096 -ub 4096 -fa on -ctk q8_0 -ctv q8_0
 }
