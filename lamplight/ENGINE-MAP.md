@@ -1516,6 +1516,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** with 0182 dropped (upstream b12928+), check upstream's own `supports_op` for ARANGE.
 - **Tests:** `lamplight/bench/mtp-q4` jobs 03 (crash) and 04 (fixed) on a rented card; any arange graph under `test-backend-ops -o ARANGE`.
 
+### 0303-health-loading: the health check says "starting" while the model loads (`LAMPLIGHT_HEALTH_LOADING`)
+- **Why:** RunPod's serverless load balancer (Lightsmith's A8 worker) reads 204 as initializing and any code but 200/204 as unhealthy; upstream answers 503 while loading, so a loading worker looked dead.
+- **How:** `tools/server/server-http.cpp`, `server_http_context::init_listener`: `health_loading_status` reads the key once (200..299, else 0 = off); `middleware_server_state` answers a GET of `/health`, `/v1/health` or `AIP_HEALTH_ROUTE` with that code (no body for 204) while `is_ready` is false. Other routes keep 503.
+- **Words:** no change (server status only).
+- **Re-check on rebase:** `middleware_server_state` and the public health paths (`get_public_endpoints`).
+- **Tests:** `lamplight/tests/health-loading.py <llama-server> <tiny.gguf>` (tiny brain from `responses-tools-brain.py`), 4 of 4.
+
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
 - **How:** `conversion/qwen4exp.py` registers the four Qwen 4 class names on the qwen4exp text model and the two ConditionalGeneration ones on its vision model; `ple_layer_ids` may be absent. `conversion/__init__.py` lists them.
