@@ -3412,6 +3412,12 @@ private:
         }
         res->stats           = slot.stats;
         res->stats.live_guard = live_guard_json(ctx_tgt); // Lamplight 0175
+        if (res->stats.live_guard.is_object()) { // Lamplight 0278: the RAM side, for the conductor's logs
+            double avail = -1.0;
+            llama_host_ram_mib(nullptr, &avail, nullptr);
+            res->stats.live_guard["free_ram_mib"]     = avail;
+            res->stats.live_guard["prompt_cache_mib"] = prompt_cache ? prompt_cache->size() / 1048576.0 : 0.0;
+        }
         res->prompt          = slot.task->tokens.detokenize(ctx_tgt, true);
         res->response_fields = std::move(slot.task->params.response_fields);
         res->expert_trace    = expert_trace_end(slot);
@@ -4670,6 +4676,59 @@ private:
                         }
                         task.context_change.erase("trim_ram");
                     }
+                    // Lamplight 0278: {"cache_ram_mib": N} sets the size of the RAM cache of chats (--cache-ram) live. A
+                    // smaller size gives back the oldest chats at once (to the disk cache with 0253, else they go and the
+                    // chat is read again next time: lossless); 0 keeps none; a bigger size only lets it grow again. Alone
+                    // it runs at once, between two decode steps, like trim_ram. The answer says what it held before and
+                    // after, and free RAM, so the conductor can log what this rung gave back.
+                    json cache_info = nullptr;
+                    if (task.context_change.contains("cache_ram_mib")) {
+                        const json & cv = task.context_change.at("cache_ram_mib");
+                        if (!cv.is_number_integer() || cv.get<int64_t>() < 0) {
+                            send_error(task, "cache_ram_mib is a whole number of MiB, 0 or more", ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
+                        const int64_t want_mib  = cv.get<int64_t>();
+                        const double  held_b    = prompt_cache ? prompt_cache->size() / 1048576.0 : 0.0;
+                        double        avail_b   = -1.0;
+                        llama_host_ram_mib(nullptr, &avail_b, nullptr);
+                        if (!prompt_cache && want_mib > 0) {
+                            prompt_cache = std::make_unique<server_prompt_cache>((int32_t) want_mib, (size_t) llama_n_ctx(ctx_tgt));
+                        }
+                        if (prompt_cache) {
+                            // 0 would mean "no limit" to the cache itself, so "keep none" is one byte: nothing fits
+                            prompt_cache->limit_size = want_mib > 0 ? (size_t) want_mib << 20 : 1;
+                            prompt_cache->update();
+                        }
+                        params_base.cache_ram_mib = (int32_t) want_mib;
+                        const double held_a  = prompt_cache ? prompt_cache->size() / 1048576.0 : 0.0;
+                        double       avail_a = -1.0;
+                        llama_host_ram_mib(nullptr, &avail_a, nullptr);
+                        cache_info = json {
+                            {"limit_mib",           want_mib},
+                            {"held_mib_before",     held_b},
+                            {"held_mib_after",      held_a},
+                            {"freed_mib",           std::max(0.0, held_b - held_a)},
+                            {"entries",             prompt_cache ? prompt_cache->states.size() : 0},
+                            {"free_ram_mib_before", avail_b},
+                            {"free_ram_mib_after",  avail_a},
+                        };
+                        SRV_INF("cache_ram_mib: RAM cache of chats now %lld MiB, held %.0f -> %.0f MiB\n", (long long) want_mib, held_b, held_a);
+                        if (task.context_change.size() == 1) {
+                            auto res = std::make_unique<server_task_result_expert_mask>();
+                            res->id   = task.id;
+                            res->data = json {
+                                {"n_ctx",        llama_n_ctx(ctx_tgt)},
+                                {"prompt_cache", cache_info},
+                            };
+                            if (!trim_info.is_null()) {
+                                res->data["trim_ram"] = trim_info; // both rungs at once
+                            }
+                            queue_results.send(std::move(res));
+                            break;
+                        }
+                        task.context_change.erase("cache_ram_mib");
+                    }
                     // Lamplight 0035: wait until no slot is busy, then make the context again
                     bool busy = false;
                     for (auto & slot : slots) {
@@ -4954,6 +5013,9 @@ private:
                     };
                     if (!trim_info.is_null()) {
                         res->data["trim_ram"] = trim_info;  // Lamplight 0201
+                    }
+                    if (!cache_info.is_null()) {
+                        res->data["prompt_cache"] = cache_info; // Lamplight 0278
                     }
                     queue_results.send(std::move(res));
                 } break;
@@ -9258,14 +9320,15 @@ void server_routes::init_routes() {
                                          "moe_cache_cpu_share", "engine_keys", // Lamplight 0017 added all but the first two
                                          "flash_attn", "kv_on_card", "picture_reader", "guesser", // Lamplight 0171
                                          "card_layers", // Lamplight 0171
-                                         "trim_ram" }; // Lamplight 0201
+                                         "trim_ram", // Lamplight 0201
+                                         "cache_ram_mib" }; // Lamplight 0278
         bool any = false;
         for (const char * k : known) {
             any = any || (body.is_object() && body.contains(k));
         }
         if (!any) {
             res->error(format_error_response("give one or more of n_ctx, moe_cache_mib, n_batch, n_ubatch, cache_type_k, "
-                                             "cache_type_v, moe_cache_cpu_share, engine_keys, flash_attn, kv_on_card, picture_reader, guesser, card_layers, trim_ram",
+                                             "cache_type_v, moe_cache_cpu_share, engine_keys, flash_attn, kv_on_card, picture_reader, guesser, card_layers, trim_ram, cache_ram_mib",
                                              ERROR_TYPE_INVALID_REQUEST));
             return res;
         }

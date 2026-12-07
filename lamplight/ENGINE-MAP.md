@@ -1039,6 +1039,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** unchanged (pages come back from the file). Speed of the first words after a trim: unproven in our lab, as we have yet to test.
 - **Upstream files:** `include/llama.h`, `src/llama-model.{h,cpp}`, `src/llama-expert-tiers.{h,cpp}`, `tools/server/server-context.cpp`.
 - **Tests:** `lamplight/tests/load-stream.py` (the trim and warm checks).
+### 0278-cache-ram-live: the RAM cache of chats sized live (POST /context `cache_ram_mib`)
+- **Why:** the conductor's memory ladder gives the prompt cache back first: up to 8 GiB, full in every 35B run we logged.
+- **How:** `SERVER_TASK_TYPE_CONTEXT` reads `cache_ram_mib` after `trim_ram`: sets `server_prompt_cache::limit_size` (0 = one byte, so nothing fits, since 0 means no limit to the cache) and calls `update()`, which evicts the oldest through `evict_oldest` (0253's disk cache when on). Makes the cache when there was none and the size is above 0. Alone it answers at once; with other keys it runs first and the full answer carries `prompt_cache`. `live_guard_json` callers add `free_ram_mib` (`llama_host_ram_mib`) and `prompt_cache_mib`.
+- **Words:** unchanged (a chat not in the cache is read again).
+- **Upstream files:** `tools/server/server-context.cpp`.
+- **Tests:** `lamplight/tests/prompt-cache.py` (the 0278 checks).
 ### 0192-qwen4-dense-prep: a dense qwen4exp block and `LLAMA_QWEN4_NORM_TOPK=0`
 - **Why:** Qwen 4 is due; the leak names a 27B dense brain with qwen4exp's hyper-connections, QSA and n-gram tables. Our qwen4exp was MoE-only and divided by zero loading a file with no experts.
 - **How:** `load_arch_tensors` loads `ffn_gate`/`ffn_up`/`ffn_down` (`{n_embd, n_ff}`) when `n_expert == 0`; `build_layer_ffn` runs `build_ffn` (SiLU, parallel gate) when a layer has no router. `load_arch_hparams` sets `hparams.expert_weights_norm` from `LLAMA_QWEN4_NORM_TOPK` (default on, as before) and `build_moe_ffn` reads it. gguf-py: `FFN_GATE`, `FFN_UP`, `FFN_DOWN` in qwen4exp's tensor list.
