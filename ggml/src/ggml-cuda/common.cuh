@@ -41,12 +41,18 @@
 #include "ggml-common.h"
 
 // Lamplight 0288/0292 (GGML_CUDA_EXACT_ROUNDS=1): rounds of 1-16 rows give every row the bits it gets alone.
-static inline bool ggml_cuda_exact_rounds() {
+// Lamplight 0294: a backend whose graphs only draft (an MTP context) pauses it while it computes: drafts never
+// reach the words, so they keep the fastest kernels (ggml_backend_cuda_set_exact_rounds, set per backend).
+extern thread_local bool ggml_cuda_exact_paused;
+static inline bool ggml_cuda_exact_env() {
     static const bool on = [] {
         const char * e = getenv("GGML_CUDA_EXACT_ROUNDS");
         return e != nullptr && atoi(e) != 0;
     }();
     return on;
+}
+static inline bool ggml_cuda_exact_rounds() {
+    return ggml_cuda_exact_env() && !ggml_cuda_exact_paused;
 }
 #define GGML_CUDA_EXACT_MAX_ROWS 16
 // Lamplight 0292's parts, to measure each one's cost (both on with the key): GGML_CUDA_EXACT_PRODUCTS=0 leaves the
@@ -56,12 +62,12 @@ static inline bool ggml_cuda_exact_env_off(const char * name) {
     return e != nullptr && atoi(e) == 0;
 }
 static inline bool ggml_cuda_exact_products() {
-    static const bool on = ggml_cuda_exact_rounds() && !ggml_cuda_exact_env_off("GGML_CUDA_EXACT_PRODUCTS");
-    return on;
+    static const bool on = !ggml_cuda_exact_env_off("GGML_CUDA_EXACT_PRODUCTS");
+    return on && ggml_cuda_exact_rounds();
 }
 static inline bool ggml_cuda_exact_unfuse() {
-    static const bool on = ggml_cuda_exact_products() && !ggml_cuda_exact_env_off("GGML_CUDA_EXACT_UNFUSE");
-    return on;
+    static const bool on = !ggml_cuda_exact_env_off("GGML_CUDA_EXACT_UNFUSE");
+    return on && ggml_cuda_exact_products();
 }
 
 #define STRINGIZE_IMPL(...) #__VA_ARGS__
@@ -1490,6 +1496,7 @@ struct ggml_cuda_graph;
 struct ggml_cuda_stream_context;
 
 struct ggml_backend_cuda_context {
+    bool exact_paused = false; // Lamplight 0294: this backend's graphs only draft
     int device;
     std::string name;
     cudaEvent_t copy_event = nullptr;

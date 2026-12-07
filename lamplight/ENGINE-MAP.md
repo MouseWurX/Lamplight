@@ -1491,9 +1491,16 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** a model graph that crops `t_h_nextn` itself (then n_rows == ne[1] and the old copy runs); 0227's held-row code in `common_speculative_impl_draft_mtp`.
 - **Tests:** `lamplight/tests/mtp-fuse-drafts.py <bin> <tiny qwen35 MTP brain>`.
 
+### 0294-cuda-exact-drafts-off: drafters keep the fast kernels under exact rounds
+- **Why:** exactness only matters for the target's checks; 0292's one-row products and unfused kernels slowed the MTP drafter too.
+- **How:** `ggml/src/ggml-cuda/common.cuh`: `ggml_cuda_exact_rounds()` is the key and not `ggml_cuda_exact_paused` (thread-local, set from `ggml_backend_cuda_context::exact_paused` at the start of `ggml_backend_cuda_graph_compute`). `ggml-cuda.cu`: `ggml_backend_cuda_set_exact_rounds`, exported as a proc address. `src/llama-context.cpp`: MTP contexts and DFlash/EAGLE-3 brains call it with false.
+- **Upstream files:** `ggml/src/ggml-cuda/common.cuh`, `ggml/src/ggml-cuda/ggml-cuda.cu`, `src/llama-context.cpp`.
+- **Re-check on rebase:** other CUDA entry points that run kernels outside `graph_compute` (none use the key today).
+- **Tests:** bench kit L-XE-emb vs L-XE-noprod (same words as L-plainE; speed gap gone).
+
 ### 0293-spec-exact-rows-cap: guesses cut to 15 with exact rounds on
 - **Why:** ngram-mod's default drafts are 48-64 words; a check of more than 16 rows runs on the prompt kernels, so with exact rounds on its rounds still changed words (5090, Dec 7: every ngram-mod run; MTP-only runs exact).
-- **How:** `common/speculative.cpp`: `spec_exact_rows_cap()` (15 when `GGML_CUDA_EXACT_ROUNDS` or `GGML_VK_EXACT_ROUNDS` is on) caps `dp.n_max` for every drafter in `common_speculative_draft`; the usual truncation then cuts the draft.
+- **How:** `common/speculative.cpp`: `spec_exact_rows_cap()` (15 when `GGML_CUDA_EXACT_ROUNDS` or `GGML_VK_EXACT_ROUNDS` is on) caps `dp.n_max` for every drafter in `common_speculative_draft`; the usual truncation then cuts the draft. ngram-mod's `draft_one` drafts at most the cap (n_min lowered to it) so its acceptance check isn't fooled into resetting.
 - **Upstream files:** `common/speculative.cpp`.
 - **Re-check on rebase:** new drafters or draft paths that bypass `common_speculative_draft`'s truncation (trees: parents trimmed with it).
 - **Tests:** bench kit `lamplight/bench/cuda-stack` (L-XE-ngram, L-XE-emb: same words as L-plainE, timed runs agree).

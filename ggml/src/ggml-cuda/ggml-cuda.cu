@@ -7151,6 +7151,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
     ggml_cuda_set_device(cuda_ctx->device);
+    ggml_cuda_exact_paused = cuda_ctx->exact_paused; // Lamplight 0294
 
 #ifdef GGML_CUDA_FLYX
     if (ggml_cuda_flyx_stage_once_on()) {
@@ -7669,6 +7670,16 @@ static const ggml_backend_i ggml_backend_cuda_interface = {
 static ggml_guid_t ggml_backend_cuda_guid() {
     static ggml_guid guid = { 0x2c, 0xdd, 0xe8, 0x1c, 0x65, 0xb3, 0x65, 0x73, 0x6a, 0x12, 0x88, 0x61, 0x1c, 0xc9, 0xdc, 0x25 };
     return &guid;
+}
+
+// Lamplight 0294: with GGML_CUDA_EXACT_ROUNDS=1, false lets this backend's graphs (a draft context's) use the fastest
+// kernels; true (the default) keeps them exact. Found through ggml_backend_reg_get_proc_address.
+thread_local bool ggml_cuda_exact_paused = false;
+
+static void ggml_backend_cuda_set_exact_rounds(ggml_backend_t backend, bool on) {
+    if (ggml_backend_is_cuda(backend)) {
+        ((ggml_backend_cuda_context *) backend->context)->exact_paused = !on;
+    }
 }
 
 bool ggml_backend_is_cuda(ggml_backend_t backend) {
@@ -8729,6 +8740,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
         return (void *)ggml_backend_cuda_comm_init_rank;
     }
 #endif // GGML_USE_NCCL
+    if (strcmp(name, "ggml_backend_cuda_set_exact_rounds") == 0) {
+        return (void *)ggml_backend_cuda_set_exact_rounds; // Lamplight 0294
+    }
     if (strcmp(name, "ggml_backend_register_host_buffer") == 0) {
         return (void *)ggml_backend_cuda_register_host_buffer;
     }

@@ -571,6 +571,19 @@ llama_context::llama_context(
         }
         backends.emplace_back(backend_cpu);
 
+        // Lamplight 0294: a draft (MTP) context's graphs never reach the words, so with exact rounds on
+        // (GGML_CUDA_EXACT_ROUNDS=1) its backends keep their fastest kernels; likewise a drafter brain's (DFlash, EAGLE-3)
+        if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP || model.arch == LLM_ARCH_DFLASH || model.arch == LLM_ARCH_EAGLE3) {
+            for (auto & backend : backends) {
+                ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
+                ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+                auto * set_exact_fn = reg ? (void (*)(ggml_backend_t, bool)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_set_exact_rounds") : nullptr;
+                if (set_exact_fn) {
+                    set_exact_fn(backend.get(), false);
+                }
+            }
+        }
+
         // create a list of the set_n_threads functions in the backends
         for (auto & backend : backends) {
             ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());

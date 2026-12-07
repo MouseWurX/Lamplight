@@ -26,6 +26,12 @@ plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
   0292 cost: L-XE-emb 508 / 208 / 781 vs 646 / 248 / 941 before, even on summary (64-row rounds, untouched by the split),
   so the cost is likely the unfused draft model steps; knobs GGML_CUDA_EXACT_PRODUCTS=0 / _UNFUSE=0 measure it next.
   L-XE without the token-table placement (EMB) collapses to 122 / 115 / 164: always run with EMB. nsys didn't run (no nsys on the pod).
+- 5090 run 4 (Dec 7, $0.39): with 0293 every run had plainE's words and agreed run to run (first time for ngram-mod).
+  But ngram-mod barely drafted (75 a prompt): cut from 64 to 15, its acceptance check saw 15/64 and reset the table.
+  Fixed in 0293 (drafts at most the cap). Speeds then: L-XE-noprod 340 / 200 / 293, L-XE-n3noprod 305 / 228 / 267,
+  FLYX MTP 400 / 279 / 341, plain 114 vs 128. Products off was 5-6% faster everywhere: 0294 turns exactness off
+  for drafter contexts only. Owner's own test PC (Dec 6 night, uncapped): 27B writing tied with FLYX ~175 (140-390
+  swing), reading FLYX +14% (1925 vs 1690); Qwen 4 35B Lamplight ahead (2394 vs 1920 reading, 98 vs 82 writing).
 - New tool `lamplight/tests/round-graph.cpp`: round of N vs one by one on the real brain, `--nodes` names the first differing step. The kit's RG run builds it and runs it with plain, exact, S and E keys.
 - Next: rerun `ONLY="RG L-plainE L-XE L-XE-all L-XE-emb fx-mtp fx-plain"` on this branch; then the remaining gaps below.
 
