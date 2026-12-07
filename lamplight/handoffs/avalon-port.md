@@ -42,6 +42,9 @@ had a card test, one key a row). No engine change yet.
   `LLAMA_SPEC_GATE_TIME=1` changed the words against plain (the only MTP row that did): recheck with MTP alone before
   PR 52 turns it on by default. Re-run with MTP-only drafting queued.
 
+- pf-35b: 1st try no nsys (fixed 6af623e), 2nd and later tries "no RTX 5090 free" (from ~13:00 UTC Dec 7). Asked
+  the stand-in thread for sm_120 fallback cards (RTX 5080 16 GB) and retries. Combined-winners rows added (1e4d32a).
+
 **Still to do:**
 1. Read the three pods' `ab-summary.txt` (branch `standin-results`, folders `runs/*-claude-project-thread-2ezk9p-*`).
    Winners = faster with words `a= d=`; send them to the GUPPI thread to turn on, and add the A/B pairs to the rival
