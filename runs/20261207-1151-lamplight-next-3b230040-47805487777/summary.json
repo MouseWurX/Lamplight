@@ -108,6 +108,33 @@
    ],
    "guppi_plan": {}
   },
+  "vk-g-mtp": {
+   "tps": [
+    35.484930529871285,
+    49.25868776409296,
+    97.26457460974805
+   ],
+   "read_tps": 15.124233057125089,
+   "ttft_a": 0.3260923206107691,
+   "ttft_d": null,
+   "kept": [
+    "369/424",
+    "322/539",
+    "349/482"
+   ],
+   "same_words": [
+    "yes",
+    "yes",
+    "NO",
+    "-"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  },
   "vk-g-plain": {
    "tps": [
     82.82989217041998,
@@ -167,6 +194,7 @@
  "checks": [
   "cu-cal-mtp: words differ from plain (NO,NO,NO,-)",
   "cu-g-mtp: words differ from plain (NO,NO,NO,yes)",
+  "vk-g-mtp: words differ from plain (yes,yes,NO,-)",
   "rr-cuda-exact: exit 1"
  ],
  "verdict": "RUNNING (so far CHECK)"
