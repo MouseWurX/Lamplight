@@ -1695,3 +1695,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-types.h}`, `tests/test-backend-ops.cpp` (perf cases); new `ggml/src/ggml-vulkan/ggml-vulkan-tuning.h`, `lamplight/tools/vk-tune.py`.
 - **Re-check on rebase:** the MMVQ and workgroup heuristics moving.
 - **Tests:** see PATCHES.md.
+
+## Bench kits (no engine change)
+
+### lamplight/bench/amd: Lamplight on AMD graphics (ROCm and Vulkan)
+- **What:** the npc tests (Qwen3.8-27B UD-IQ3_XXS + its MTP file, prompts code / explain / summary, ctx 4096, greedy, 512 tokens) on AMD cards: plain, MTP n3 / n7, the npc best mix, 0242 (`GGML_VK_ROUND_ROWS=16`) and 0243 (`GGML_VK_EXACT_ROUNDS=1`), every drafted answer compared word for word with plain.
+- **Note:** on a PC whose only card is built-in graphics (the Go's 780M), run `test-round-rows Vulkan0`: with no name it asks for a discrete GPU and skips.
+- **Files:** `start.sh` + `pod-bench.sh` (a RunPod ROCm pod: builds HIP and Vulkan, money cap, serves results on port 8000), `client.py`, `summarize.py`; `go-bench.ps1` (Windows, Vulkan, no Python or Node; first target the Legion Go's 780M); `run-go-bench.ps1` + `watch-heat.ps1` (runs the configs headless, cools below 60 C before each, stops one at 95 C or a held halving of speed, one merged summary); `readme-excerpt.txt` (prompt c, byte for byte the npc one). `.github/workflows/amd-bench-vulkan.yml` builds a self-contained Windows Vulkan set (llama-server, test-round-rows, DLLs) on a push to the kit branch, as an artifact only.
+- **Re-check on a llama.cpp update:** the server's `timings` fields (`predicted_per_second`, `draft_n`, `draft_n_accepted`) and the spec flags (`--spec-type`, `--spec-draft-n-max`, `--spec-draft-p-min`).
