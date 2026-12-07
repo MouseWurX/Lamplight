@@ -1,8 +1,7 @@
 // Lamplight 0304: a WickBook-coded linear on CUDA (ggml.h, ggml_wickbook_mul_mat; the Models project's FORMAT.md v1).
 // The input is turned once (x' = H128 (sign * x) / sqrt(128), wb_rotate). Then:
-//  - up to 8 tokens (one word at a time, short drafts): wb_mv, a decode GEMV. A block takes 32 rows of one 128-row tile,
-//    with the tile's book in shared memory; each warp takes a row at a time and its lanes take groups of 8 indices
-//    (`bits` bytes each, byte-aligned).
+//  - up to 8 tokens (one word at a time, short drafts): wb_mv, a decode GEMV (see there): 64 rows of one tile a block,
+//    book and x' in shared memory, every row's sums in registers, lanes on groups of 8 indices (`bits` bytes each).
 //  - longer batches (prompts): the rows are decoded in chunks to whole-number f16 (exact: the entries are -127..127) and
 //    multiplied by x' in f16 with cuBLAS (f32 sums), or (LAMPLIGHT_WICKBOOK_CUDA_MM=q8) to q8_0 with d = 1 (exact) and
 //    multiplied with MMQ, which rounds x' to q8_1 as for every quantized MUL_MAT; then each row is scaled.
@@ -15,8 +14,8 @@
 #include <cstring>
 
 static constexpr int WB_TILE = GGML_WICKBOOK_TILE;
-static constexpr int WB_ROWS = 32;   // rows a wb_mv block
-static constexpr int WB_TT   = 8;    // the most tokens a wb_mv block takes
+static constexpr int WB_ROWS = 64;   // rows a wb_mv block (8 warps, 8 rows each)
+static constexpr int WB_TT   = 4;    // the most tokens a wb_mv block takes (2-8 tokens: blocks of 4)
 
 struct wb_tile {
     int dim, bits, boff, ioff;
@@ -83,11 +82,17 @@ static __global__ void wb_rotate(const float * __restrict__ x, int64_t x_stride,
     }
 }
 
-template <int TT>
-static __global__ void wb_mv(const uint8_t * __restrict__ idx, const int8_t * __restrict__ book, const int32_t * __restrict__ meta,
-                             const half * __restrict__ rs, const float * __restrict__ xr, float * __restrict__ dst,
-                             int K, int N, int T) {
+// The GEMV. A block (8 warps) takes WB_ROWS rows of one tile and TT tokens: the tile's book goes to shared memory once,
+// and x' goes there CH values (a token) at a time, laid out so that a warp's 32 lanes, each on its own group of 8
+// indices, read consecutive words for the same index (no bank conflicts). Each warp keeps WB_ROWS / 8 rows' sums in
+// registers through all of K, so x' is read from memory once a block, not once a row.
+template <int TT, int CH>
+static __global__ void __launch_bounds__(256) wb_mv(const uint8_t * __restrict__ idx, const int8_t * __restrict__ book,
+        const int32_t * __restrict__ meta, const half * __restrict__ rs, const float * __restrict__ xr, float * __restrict__ dst,
+        int K, int N, int T) {
+    constexpr int RW = WB_ROWS / 8;  // rows a warp
     __shared__ uint32_t bk[4096];
+    __shared__ float xs[TT * CH];
     const int row0 = blockIdx.x * WB_ROWS;
     const int t0 = blockIdx.y * TT;
     const wb_tile tl = wb_read_tile(meta, row0 / WB_TILE);
@@ -96,62 +101,81 @@ static __global__ void wb_mv(const uint8_t * __restrict__ idx, const int8_t * __
     for (int i = threadIdx.x; i < nwords; i += blockDim.x) {
         bk[i] = bw[i];
     }
-    __syncthreads();
-
     const int warp = threadIdx.x / WARP_SIZE, lane = threadIdx.x % WARP_SIZE;
-    const int nwarps = blockDim.x / WARP_SIZE;
-    const int ngroups = K / (8 * tl.dim);
+    const int gw = 8 * tl.dim;                                   // inputs a group
     const int64_t rowbytes = (int64_t) (K / tl.dim) * tl.bits / 8;
     const int nt = min(TT, T - t0);
 
-    for (int r = row0 + warp; r < min(row0 + WB_ROWS, N); r += nwarps) {
-        const int64_t rowstart = (int64_t) tl.ioff + (int64_t) (r % WB_TILE) * rowbytes;
-        float acc[TT];
+    float acc[RW][TT];
+#pragma unroll
+    for (int r = 0; r < RW; ++r) {
 #pragma unroll
         for (int t = 0; t < TT; ++t) {
-            acc[t] = 0.0f;
+            acc[r][t] = 0.0f;
         }
-        for (int g = lane; g < ngroups; g += WARP_SIZE) {
-            uint32_t q0, q1, q2;
-            wb_group(idx, rowstart + (int64_t) g * tl.bits, tl.bits, q0, q1, q2);
-            const int xb = g * 8 * tl.dim;
-            if (tl.dim == 4) {
+    }
+
+    for (int kc = 0; kc < K; kc += CH) {
+        const int ch = min(CH, K - kc);   // a multiple of 128
+        const int gch = ch / gw;          // groups this round
+        __syncthreads();
+        // x'[t][kc + g*gw + i*dim + d] -> xs[((t*8 + i)*gch + g)*dim + d]
+        for (int e = threadIdx.x; e < TT * ch; e += blockDim.x) {
+            const int t = e / ch, k = e % ch;
+            const int g = k / gw, w = k % gw, i = w / tl.dim, d = w % tl.dim;
+            xs[((t * 8 + i) * gch + g) * tl.dim + d] = t < nt ? xr[(int64_t) (t0 + t) * K + kc + k] : 0.0f;
+        }
+        __syncthreads();
+        const int64_t gbase = kc / gw;  // the round's first group in a row
 #pragma unroll
-                for (int i = 0; i < 8; ++i) {
-                    const uint32_t e = wb_index(q0, q1, q2, i, tl.bits);
-                    const int ew = (int) bk[e];
-                    const float e0 = (float) (int8_t) (ew), e1 = (float) (int8_t) (ew >> 8);
-                    const float e2 = (float) (int8_t) (ew >> 16), e3 = (float) (int8_t) (ew >> 24);
+        for (int rr = 0; rr < RW; ++rr) {
+            const int r = row0 + warp * RW + rr;
+            if (r >= N) {
+                break;
+            }
+            const int64_t rowstart = (int64_t) tl.ioff + (int64_t) (r % WB_TILE) * rowbytes;
+            for (int g = lane; g < gch; g += WARP_SIZE) {
+                uint32_t q0, q1, q2;
+                wb_group(idx, rowstart + (gbase + g) * tl.bits, tl.bits, q0, q1, q2);
+                if (tl.dim == 4) {
+                    const float4 * x4 = (const float4 *) xs;
 #pragma unroll
-                    for (int t = 0; t < TT; ++t) {
-                        if (t < nt) {
-                            const float4 xv = *(const float4 *) (xr + (int64_t) (t0 + t) * K + xb + i * 4);
-                            acc[t] += e0 * xv.x + e1 * xv.y + e2 * xv.z + e3 * xv.w;
+                    for (int i = 0; i < 8; ++i) {
+                        const int ew = (int) bk[wb_index(q0, q1, q2, i, tl.bits)];
+                        const float e0 = (float) (int8_t) (ew), e1 = (float) (int8_t) (ew >> 8);
+                        const float e2 = (float) (int8_t) (ew >> 16), e3 = (float) (int8_t) (ew >> 24);
+#pragma unroll
+                        for (int t = 0; t < TT; ++t) {
+                            const float4 xv = x4[(t * 8 + i) * gch + g];
+                            acc[rr][t] += e0 * xv.x + e1 * xv.y + e2 * xv.z + e3 * xv.w;
                         }
                     }
-                }
-            } else {
+                } else {
+                    const float2 * x2 = (const float2 *) xs;
 #pragma unroll
-                for (int i = 0; i < 8; ++i) {
-                    const uint32_t e = wb_index(q0, q1, q2, i, tl.bits);
-                    const int ew = (int) (bk[e >> 1] >> ((e & 1) * 16));
-                    const float e0 = (float) (int8_t) (ew), e1 = (float) (int8_t) (ew >> 8);
+                    for (int i = 0; i < 8; ++i) {
+                        const uint32_t e = wb_index(q0, q1, q2, i, tl.bits);
+                        const int ew = (int) (bk[e >> 1] >> ((e & 1) * 16));
+                        const float e0 = (float) (int8_t) (ew), e1 = (float) (int8_t) (ew >> 8);
 #pragma unroll
-                    for (int t = 0; t < TT; ++t) {
-                        if (t < nt) {
-                            const float2 xv = *(const float2 *) (xr + (int64_t) (t0 + t) * K + xb + i * 2);
-                            acc[t] += e0 * xv.x + e1 * xv.y;
+                        for (int t = 0; t < TT; ++t) {
+                            const float2 xv = x2[(t * 8 + i) * gch + g];
+                            acc[rr][t] += e0 * xv.x + e1 * xv.y;
                         }
                     }
                 }
             }
         }
-        const float scale = tl.scale * __half2float(rs[r]);
+    }
+
+#pragma unroll
+    for (int rr = 0; rr < RW; ++rr) {
+        const int r = row0 + warp * RW + rr;
 #pragma unroll
         for (int t = 0; t < TT; ++t) {
-            const float s = warp_reduce_sum(acc[t]);
-            if (lane == 0 && t < nt) {
-                dst[(int64_t) (t0 + t) * N + r] = s * scale;
+            const float s = warp_reduce_sum(acc[rr][t]);
+            if (lane == 0 && r < N && t < nt) {
+                dst[(int64_t) (t0 + t) * N + r] = s * tl.scale * __half2float(rs[r]);
             }
         }
     }
@@ -287,9 +311,9 @@ void ggml_cuda_op_wickbook(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
         if (!mm) {
             const int nb = (int) ((tc + WB_TT - 1) / WB_TT);
             if (tc == 1) {
-                wb_mv<1><<<dim3((N + WB_ROWS - 1) / WB_ROWS, 1), 256, 0, st>>>(q, bk, mt, rv, XR.ptr, yt, K, N, 1);
+                wb_mv<1, 2048><<<dim3((N + WB_ROWS - 1) / WB_ROWS, 1), 256, 0, st>>>(q, bk, mt, rv, XR.ptr, yt, K, N, 1);
             } else {
-                wb_mv<WB_TT><<<dim3((N + WB_ROWS - 1) / WB_ROWS, nb), 256, 0, st>>>(q, bk, mt, rv, XR.ptr, yt, K, N, (int) tc);
+                wb_mv<WB_TT, 1024><<<dim3((N + WB_ROWS - 1) / WB_ROWS, nb), 256, 0, st>>>(q, bk, mt, rv, XR.ptr, yt, K, N, (int) tc);
             }
             continue;
         }
