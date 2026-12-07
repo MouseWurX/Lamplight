@@ -10,7 +10,7 @@ phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
 phase grow-build
 apt-get install -y -qq git cmake ninja-build libssl-dev python3 curl > /dev/null 2>>"$OUT/apt.log"
 cmake -S "$SRC" -B "$W/b-grow" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_CUDA=ON \
-  -DCMAKE_CUDA_ARCHITECTURES=120 -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF \
+  -DCMAKE_CUDA_ARCHITECTURES=native -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF \
   -DLLAMA_OPENSSL=ON > "$OUT/cmake-grow.log" 2>&1 &&
 cmake --build "$W/b-grow" -j"$(nproc)" --target llama-server llama-grow-get > "$OUT/build-grow.log" 2>&1 ||
   { echo "CHECK - the build failed" > "$OUT/summary.txt"; tail -30 "$OUT/build-grow.log"; exit 1; }
