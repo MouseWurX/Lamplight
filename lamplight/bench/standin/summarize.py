@@ -100,6 +100,7 @@ for f in fails:
 if os.path.exists(os.path.join(out, "CAP_REACHED")): res["checks"].append("cost cap reached: some rows or tests did not run")
 
 res["verdict"] = "PASS" if not res["checks"] and (res["rows"] or tl) else "CHECK"
+if os.environ.get("PARTIAL"): res["verdict"] = "RUNNING (so far " + ("no problems" if not res["checks"] else "CHECK") + ")"
 lines.insert(0, f"Lamplight stand-in bench: {res['verdict']}" + ("" if not res["checks"] else " - " + "; ".join(res["checks"])))
 lines.append("\nwords = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.")
 lines.append("Pod numbers are a stand-in: the desktop confirms only when the owner says so.")

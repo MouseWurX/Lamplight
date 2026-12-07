@@ -19,6 +19,8 @@ cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; [ -n "$SMI" ] && kill "$SMI"
   pkill -f llama-server 2>/dev/null; pkill -f test-backend-ops 2>/dev/null; pkill -f test-round-rows 2>/dev/null; echo "cleanup done $(date -u +%FT%TZ)"; }
 trap cleanup EXIT INT TERM
 phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
+# live results: the summary so far, after every row and test (the dispatcher pushes it at each new STATUS line)
+live() { PARTIAL=1 python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.part" 2>&1 && mv "$OUT/summary.part" "$OUT/summary.txt"; }
 want() { [ -z "${RUNS_LIST:-}" ] && return 0; case " $RUNS_LIST " in *" $1 "*) return 0;; esac; return 1; }
 
 phase setup
@@ -99,7 +101,7 @@ phase ready
 
 # quick kernel checks first (a minute), so a broken build shows before the long rows
 t() { local name=$1; shift; want "$name" || return 0; phase "$name"
-  timeout "${TO:-600}" "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; }
+  timeout "${TO:-600}" "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
 [ -x "$CU/test-round-rows" ] && { t rr-cuda "$CU/test-round-rows" CUDA0; t rr-cuda-exact "$CU/test-round-rows" CUDA0 --exact; }
 [ -x "$VK/test-round-rows" ] && [ "$HAVE_VK" = 1 ] && { t rr-vk "$VK/test-round-rows" Vulkan0; t rr-vk-exact "$VK/test-round-rows" Vulkan0 --exact; }
 
@@ -118,7 +120,7 @@ run() { # name bindir dev env args...
     nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader > "$OUT/$name.mem.txt" 2>&1
     env ${CLIENT_ENV:-} timeout 1500 python3 -I "$KIT/client.py" "$name" $PORT "$OUT/$name.json" "$KIT/readme-excerpt.txt" > "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
   else echo "$name server did not start"; tail -8 "$OUT/$name.err.txt"; echo "no-start" > "$OUT/$name.fail.txt"; fi
-  kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 3
+  kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; live; sleep 3
 }
 G="LLAMA_GUPPI=1"                                   # GUPPI on, Turbo off (no LLAMA_GUPPI_TURBO)
 CAL="-ngl 99 -fa on -c 4096 -np 1"                  # the owner's reference flags
@@ -159,7 +161,7 @@ if want tl-35b && [ -s "$T35" ] && [ -x "$CU/llama-server" ]; then
     timeout 4800 python3 -I "$TL" tl-35b $PORT "$OUT/tl-35b.tl" > "$OUT/tl-35b.client.txt" 2>&1 || echo "tl-35b client failed"
     grep -i "guppi\|spill\|over the card" "$OUT/tl-35b.err.txt" | head -40 > "$OUT/tl-35b.guppi-log.txt"
   else echo "tl-35b server did not start"; tail -8 "$OUT/tl-35b.err.txt"; echo "no-start" > "$OUT/tl-35b.fail.txt"; fi
-  kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 3
+  kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; live; sleep 3
 elif want tl-35b; then echo "tl-35b: no brain file or no CUDA server"; echo "no-model" > "$OUT/tl-35b.fail.txt"; fi
 
 # the full op checks against the processor (the longest part; the soft cap stops them first if money runs short)

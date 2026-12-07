@@ -11,6 +11,8 @@ owner's desktop only if the owner says so.
 - Dec 7: `Standin: go` pushed with `Standin-Runs: tl-35b`; GitHub builds, then the request waits on `standin-queue`
   for the laptop dispatcher (started by the owner's go, see the stand-in handoff). Requests older than 12 h are skipped:
   if it lapses, push another `Standin: go` commit.
+- Dec 7 (11 PM Edmonton): merged lamplight-next (live results, budget mode, 0296); the tl row now pushes live results too.
+  The queued request still names 780a02f (the older kit, results only at the end); no second go, to avoid paying twice.
 
 ## What "handles well" means here
 - Tool result of T tokens (agent chat: ask, tool call, tool result, answer), 5 planted facts pairs at 5/30/50/70/95%:
