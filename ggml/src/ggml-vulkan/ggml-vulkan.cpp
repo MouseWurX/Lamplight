@@ -7502,6 +7502,13 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
 }
 
 static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_t n, uint32_t k, ggml_type src0_type) {
+    // Lamplight 0301: under exact rounds keep float activations everywhere. The 8-bit (MMVQ) dot products sum a
+    // column with plain float math the compiler may fuse differently per round width; on a 5090 the 27B's 6144-wide
+    // projections (MMVQ above k=4096 on NVIDIA) differed for every token. The float kernels use explicit fma (0243).
+    // GGML_VK_EXACT_MMVQ=1 keeps the old choice, for testing.
+    if (ggml_vk_exact_rounds() && getenv("GGML_VK_EXACT_MMVQ") == nullptr) {
+        return false;
+    }
     if (device->mmvq_mode == 1) {
         return true;
     } else if (device->mmvq_mode == -1) {

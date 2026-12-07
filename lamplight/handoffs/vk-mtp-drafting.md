@@ -32,6 +32,11 @@ MTP drafting through Vulkan as fast as on CUDA, with every answer word for word 
   activations are re-read less. Keeps exactness by construction. Software Vulkan: builds, `test-round-rows --exact`
   OK at N=1; N=2/4/8 pending. Real card: pending (pod run below).
 
+- Run 5 (Dec 7, build 2d4a8bf): plain exact 80.5 / 79.5 / 79.3 (same words as run 4). round-diff on the 27B: every
+  token of a round differs, first node `linear_attn_out-0` (6144 -> 5120 projection); nodes before it, incl. the
+  delta-net core, exact. Cause: MMVQ (8-bit activations) for one row above k=4096 on NVIDIA. Fix in 0301: no MMVQ
+  under exact rounds. Needs a card run (round-diff + test-round-rows) to confirm.
+
 ## Next steps
 - Run 5 (needs the owner's go, ~$1 left of today's $5): round-diff on the 27B, then plain-exact, mtp3-exact,
   mtp3-exact-w4, mtp7-exact-w4 with 0301 and the IQ3 change; summary words must all say yes.

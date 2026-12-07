@@ -248,8 +248,17 @@ int main(int argc, char ** argv) {
                                 GGML_TYPE_IQ3_S, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S,
                                 GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M }; // Lamplight 0295: the 27B UD-IQ3_XXS is mostly iq2/iq1
     for (ggml_type t : types) {
+        if (getenv("RR_QUICK")) break;
         bad += test_mul_mat(R, t, 256, 2048, rng);
     }
+    // Lamplight 0301: k above 4096 takes 8-bit activations (MMVQ) on NVIDIA for one row; the 27B's 6144-wide
+    // projections (linear_attn_out) differed there while every k=2048 case was exact
+    for (ggml_type t : { GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q3_K, GGML_TYPE_Q2_K,
+                         GGML_TYPE_IQ4_XS, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_S }) {
+        if (getenv("RR_QUICK") && t != GGML_TYPE_Q4_K && t != GGML_TYPE_IQ4_XS && t != GGML_TYPE_Q5_K) continue;
+        bad += test_mul_mat(R, t, 256, 6144, rng);
+    }
+    if (getenv("RR_QUICK")) { ggml_backend_free(backend); ggml_quantize_free(); printf("test-round-rows: quick, %d differ\n", bad); return bad ? 1 : 0; }
     for (ggml_type t : { GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ2_XXS }) {
         bad += test_mul_mat_id(R, t, 128, 1024, rng);
     }
