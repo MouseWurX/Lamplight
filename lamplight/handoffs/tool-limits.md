@@ -13,6 +13,9 @@ owner's desktop only if the owner says so.
   if it lapses, push another `Standin: go` commit.
 - Dec 7 (11 PM Edmonton): merged lamplight-next (live results, budget mode, 0296); the tl row now pushes live results too.
   The queued request still names 780a02f (the older kit, results only at the end); no second go, to avoid paying twice.
+- Dec 7 1:47 AM Edmonton: the dispatcher picked up 780a02f but RunPod had no RTX 5090 free ("no card", nothing spent).
+  Pushed the go again (owner said "do it"). If 5090s stay short, the laptop's GPU_TYPES could add another sm_120 card
+  (e.g. RTX PRO 6000); the build is sm_120 only.
 
 ## What "handles well" means here
 - Tool result of T tokens (agent chat: ask, tool call, tool result, answer), 5 planted facts pairs at 5/30/50/70/95%:
