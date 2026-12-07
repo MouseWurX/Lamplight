@@ -16,10 +16,17 @@ next50/next56 (Windows, 5070 Ti 16 GB). The same flags without draft-mtp work.
      first words match and the split moves later (char ~30-260).
   3. n_rs_seq 2 alone (LLAMA_TEST_N_RS_SEQ=2, no drafting) changes plain's words; 1 doesn't; with LLAMA_RS_REPLAY=1
      it doesn't (job 07). So n-max >= 2 wants LLAMA_RS_REPLAY=1.
-  4. The remaining splits are the guess checks (many-row kernels vs one-row steps): PR 57's GGML_CUDA_EXACT_ROUNDS=1.
-     Job 06 (fit on, so placement still differs) did not match; job 09 tests exact rounds at one placement.
-- Speed: at one placement (job 08) n-max 2 is 65/61/46 vs plain 49/49/46 tok/s; under fit on, no gain yet (plain
-  gets ~105-125 because it places more on the card).
+  4. The remaining splits were the guess checks. With PR 57's exact rounds (GGML_CUDA_EXACT_ROUNDS=1) at one
+     placement (job 09), n-max 1/2/3, with and without LLAMA_RS_REPLAY=1, give the SAME words as plain on all 3
+     prompts, and a repeat run is the same: plain 45-46 tok/s, n-max 2 66/59/46-50 (up to 1.4x), acceptance
+     0.82/0.62/0.42.
+  5. Under Lightsmith's --fit on command with exact rounds (job 10): n-max 1/2/3 write the same words as each other,
+     but not plain's (first word on 2 of 3 prompts): the fit places the experts differently once the MTP head counts.
+     There plain is 109/124/130 and MTP is slower (n-max 1: 107/112/106). Open: give plain and MTP one placement
+     under --fit (or GUPPI), then check speed again.
+- Rental Dec 7: one RTX 5090, ~97 min, ~$2.25, deleted.
+- laptop-run.py here still uses RunPod's v1 REST API; the laptop's working copy was moved to the v2 API (one card
+  type per request, one disk at /workspace) and a full python path. Port those before the next rental.
 - Results: the laptop's results folder (job logs, srv-*.log, words-*.txt).
 
 ## How it runs
