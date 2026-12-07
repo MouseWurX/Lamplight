@@ -89,3 +89,62 @@ sweep_rows() { # suite model
     av_run "$suite-$n" "$CU" "LLAMA_GUPPI=1 $e" $a < /dev/null
   done < "$f"
 }
+
+# pf-35b: where the time goes, kernel by kernel, for Avalon and Lamplight on the same card and file (Nsight Systems).
+# Per row: a warm-up, then capture R = one ~8K-token read (1 word out), capture W = a short prompt, 256 words out.
+# Tables (top kernels by GPU time, and GPU busy vs wall time) go into ab-summary.txt, so they stream live.
+pf_tools() {
+  command -v nsys > /dev/null && return 0
+  local pkg; pkg=$(apt-cache search --names-only '^nsight-systems' 2>/dev/null | awk '{print $1}' | sort -V | tail -1)
+  [ -n "$pkg" ] && apt-get install -y -qq "$pkg" > /dev/null 2>>"$OUT/apt.log"
+  command -v nsys > /dev/null || { N=$(ls -d /opt/nvidia/nsight-systems*/bin 2>/dev/null | tail -1); [ -n "$N" ] && export PATH="$N:$PATH"; }
+  command -v nsys > /dev/null || { echo "pf: no nsys (package '$pkg')" | tee -a "$OUT/ab-summary.txt"; return 1; }
+}
+pf_ask() { # port kind(R|W)
+  python3 -I - "$1" "$2" "$KIT/readme-excerpt.txt" <<'PY'
+import json, sys, time, urllib.request
+port, kind, rp = sys.argv[1], sys.argv[2], sys.argv[3]
+readme = open(rp, encoding="utf-8").read()
+text = ("\n\n".join(f"Part {i+1}.\n{readme}" for i in range(8)) + "\n\nIn one sentence, what is this about?") if kind == "R" \
+       else "Write a Python function that parses an ISO 8601 date string without using datetime, with tests."
+body = {"model": "m", "messages": [{"role": "user", "content": text}], "temperature": 0, "top_k": 1,
+        "max_tokens": 1 if kind == "R" else 256, "cache_prompt": False, "chat_template_kwargs": {"enable_thinking": False}}
+t = time.time()
+r = json.load(urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",
+    data=json.dumps(body).encode(), headers={"content-type": "application/json"}), timeout=900))
+tm = r.get("timings", {})
+print(json.dumps({"kind": kind, "wall_s": round(time.time() - t, 3), "pp": tm.get("prompt_n"), "pp_ms": tm.get("prompt_ms"),
+                  "gen": tm.get("predicted_n"), "gen_ms": tm.get("predicted_ms")}))
+PY
+}
+pf_row() { # name bindir env args...
+  local name=$1 bin=$2 envs=$3; shift 3
+  [ -x "$bin/llama-server" ] || { echo "$name: no build" >> "$OUT/ab-summary.txt"; return 0; }
+  phase "pf-$name"
+  env $envs nsys launch --session-new="pf$name" -t cuda,nvtx --wait=primary "$bin/llama-server" -m "${AB_MODEL:?}" \
+    --host 127.0.0.1 --port $PORT --no-webui --jinja -np 1 "$@" > "$OUT/pf-$name.out.txt" 2> "$OUT/pf-$name.err.txt" < /dev/null &
+  SP=$!
+  local ok=0; for i in $(seq 1 600); do curl -fs localhost:$PORT/health > /dev/null && { ok=1; break; }; kill -0 $SP 2>/dev/null || break; sleep 1.5; done
+  if [ $ok = 1 ]; then
+    pf_ask $PORT W > /dev/null 2>&1; pf_ask $PORT R > /dev/null 2>&1          # warm-up: experts, graphs
+    for k in R W; do
+      nsys start --session="pf$name" -o "$OUT/pf-$name-$k" > /dev/null 2>&1
+      pf_ask $PORT $k > "$OUT/pf-$name-$k.json" 2>&1
+      nsys stop --session="pf$name" > /dev/null 2>&1
+      nsys stats -q -r cuda_gpu_kern_sum -f csv -o "$OUT/pf-$name-$k" "$OUT/pf-$name-$k.nsys-rep" > /dev/null 2>&1
+    done
+  else echo "pf-$name: server did not start" >> "$OUT/ab-summary.txt"; tail -5 "$OUT/pf-$name.err.txt"; fi
+  kill $SP 2>/dev/null; pkill -f "nsys.*pf$name" 2>/dev/null; wait $SP 2>/dev/null; SP=""
+  python3 -I "$W/pf-summary.py" "$OUT" >> "$OUT/pf.part" 2>&1; mv "$OUT/pf.part" "$OUT/ab-summary.txt"
+  rm -f "$OUT"/pf-*.nsys-rep "$OUT"/pf-*.sqlite   # big; the csv keeps the kernels
+  live; sleep 3
+}
+pf_rows() {
+  [ -s "$OUT/av-model-files.txt" ] || { echo "pf: no model"; return 0; }
+  AB_MODEL="$A35/$(basename "$(head -1 "$OUT/av-model-files.txt")")"
+  pf_tools || return 0
+  curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/$LAMPLIGHT_REF/lamplight/bench/standin/pf-summary.py" -o "$W/pf-summary.py"
+  pf_row ll "$CU" "LLAMA_GUPPI=1"
+  pf_row ll4k "$CU" "LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=4096"
+  pf_row av "$AVB" "GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256" -c 65536 -b 4096 -ub 4096 -fa on -ctk q8_0 -ctv q8_0
+}

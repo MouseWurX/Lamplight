@@ -19,6 +19,13 @@ had a card test, one key a row). No engine change yet.
 - GUPPI (PR 55) and the lossless defaults (PR 52) are not merged, so the default build runs with none of it.
 
 **Results so far:**
+- av-35b (Dec 7, run 47796505940, build 1b74cb5 = GUPPI 996bebc, Avalon 2526ed9b; out.tgz in its standin-results
+  folder): same card and file. Lamplight GUPPI 114.1 tok/s writing, 1,637 reading 43K (26.3 s first word); Avalon
+  155.0 / 7,958 (5.4 s), MTP n2 237.5 / 11,242 (words differ from its own plain). Same 4K step: ours 2,404 vs 6,036.
+  Ours: ll-g-mtp didn't load (draft cudaMalloc 1388 MiB OOM under GUPPI); ll-ub-4096/8192 with borrowing read
+  2,404 / 3,584 but GUPPI set the cache floor to 0 and chat to 314K / 240K, writing 50 / 26; ll-ub-16384 chat only
+  10,240 (43K refused). Avalon: chat 64K q8_0 911 MiB, cache 11.1 GB, 93% hits. GUPPI bugs sent to its thread.
+  Next: pf-35b (kernel profile of both) to aim the ports.
 - sw-27b run 1 (Dec 7, run 47796622465, 5090 held to 16 GB, build ecc3fd0, GUPPI 996bebc): plain 106.9 tok/s code,
   3,470 tok/s reading a 43K-token prompt (12.4 s first word). `GGML_CUDA_ASYNC_INPUTS`, `LLAMA_KQ_MASK_POS`,
   `GGML_ALLOC_PLAN`: same words, no gain (within 1%). MTP rows invalid for speed (ngram-mod replayed the warm-up

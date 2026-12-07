@@ -39,7 +39,7 @@ NEEDVK=0; for r in vk-g-plain vk-g-mtp vk-cal-plain vk-cal-mtp rr-vk rr-vk-exact
 d1=""; d2=""; da=""; AVB_PID=""
 [ "$NEED27" = 1 ] && { dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; }
 # Lamplight 0302: Avalon vs Lamplight (av-35b) and the card test of every off-by-default speed key (sw-35b, sw-27b)
-AB=0; for r in av-35b sw-35b; do want $r && [ -n "${RUNS_LIST:-}" ] && AB=1; done
+AB=0; for r in av-35b sw-35b pf-35b; do want $r && [ -n "${RUNS_LIST:-}" ] && AB=1; done
 if [ "$AB" = 1 ]; then
   for f in ab-suites.sh ab-summary.py; do
     curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/${LAMPLIGHT_REF:-lamplight-next}/lamplight/bench/standin/$f" -o "$W/$f" || echo "no $f"
@@ -70,7 +70,7 @@ else
     SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
     cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-vk.log" 2>&1 &&
     cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-vk.log" 2>&1 ) & bv=$!
-  want av-35b && [ "$AB" = 1 ] && { J=$J av_build & AVB_PID=$!; }
+  { want av-35b || want pf-35b; } && [ "$AB" = 1 ] && { J=$J av_build & AVB_PID=$!; }
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
   [ "$NEEDVK" = 1 ] && { wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
@@ -100,7 +100,7 @@ else echo "no vram-hold: card NOT held to 16 GB" > "$OUT/hold.txt"; fi
 cat "$OUT/gpu.txt" "$OUT/hold.txt"
 ( while :; do nvidia-smi --query-gpu=utilization.gpu,power.draw,memory.used --format=csv,noheader 2>/dev/null | sed "s/^/$(date +%T),/"; sleep 2; done ) > "$OUT/smi.csv" &
 SMI=$!
-want av-35b && [ "$AB" = 1 ] && [ -z "$AVB_PID" ] && { av_build & AVB_PID=$!; }   # GitHub's builds: Avalon only here
+{ want av-35b || want pf-35b; } && [ "$AB" = 1 ] && [ -z "$AVB_PID" ] && { av_build & AVB_PID=$!; }   # GitHub's builds: Avalon only here
 [ -n "$AVB_PID" ] && { wait $AVB_PID; ls -l "$AVB/llama-server" 2>&1; }
 for p in $d1 $d2 $da; do wait $p; done; ls -l "$W"/*.gguf "$W"/a35/ 2>/dev/null
 phase ready
@@ -157,6 +157,7 @@ fi
 if [ "$AB" = 1 ]; then
   SW_MTP="$AMTP"
   want av-35b && av_rows
+  want pf-35b && pf_rows
   want sw-35b && [ -s "$OUT/av-model-files.txt" ] && sweep_rows s35 "$A35/$(basename "$(head -1 "$OUT/av-model-files.txt")")"
 fi
 if want sw-27b && [ -n "${RUNS_LIST:-}" ]; then
