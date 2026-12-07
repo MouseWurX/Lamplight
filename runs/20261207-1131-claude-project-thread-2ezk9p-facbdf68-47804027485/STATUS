@@ -18,3 +18,5 @@ run-s27-mtp-look-rest 11:48:32
 run-s27-mtp-async-in 11:49:07
 run-s27-mtp-reserve 11:49:42
 run-s27-mtp-ckpt 11:50:18
+bench exited 11:50:54
+DONE 11:50:54
