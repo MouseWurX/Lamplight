@@ -18,6 +18,15 @@ had a card test, one key a row). No engine change yet.
   Avalon's MTP head shares the expert cache and its draft borrows the cache's memory (7dcc8a75, e3b932c9).
 - GUPPI (PR 55) and the lossless defaults (PR 52) are not merged, so the default build runs with none of it.
 
+**Results so far:**
+- sw-27b run 1 (Dec 7, run 47796622465, 5090 held to 16 GB, build ecc3fd0, GUPPI 996bebc): plain 106.9 tok/s code,
+  3,470 tok/s reading a 43K-token prompt (12.4 s first word). `GGML_CUDA_ASYNC_INPUTS`, `LLAMA_KQ_MASK_POS`,
+  `GGML_ALLOC_PLAN`: same words, no gain (within 1%). MTP rows invalid for speed (ngram-mod replayed the warm-up
+  answer: 552 tok/s), and GUPPI gave every MTP row only 4,096 tokens of chat ("check measure was over" three times,
+  guesser 1,292 MiB) against 48,128 without MTP, so their 43K read was refused: sent to the GUPPI thread.
+  `LLAMA_SPEC_GATE_TIME=1` changed the words against plain (the only MTP row that did): recheck with MTP alone before
+  PR 52 turns it on by default. Re-run with MTP-only drafting queued.
+
 **Still to do:**
 1. Read the three pods' `ab-summary.txt` (branch `standin-results`, folders `runs/*-claude-project-thread-2ezk9p-*`).
    Winners = faster with words `a= d=`; send them to the GUPPI thread to turn on, and add the A/B pairs to the rival
