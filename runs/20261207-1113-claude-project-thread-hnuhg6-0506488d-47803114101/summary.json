@@ -1,5 +1,32 @@
 {
  "rows": {
+  "cu-cal-mtp": {
+   "tps": [
+    148.38221150648394,
+    113.54776582071575,
+    137.3370457597139
+   ],
+   "read_tps": 915.0248241524514,
+   "ttft_a": 0.24837141949683428,
+   "ttft_d": null,
+   "kept": [
+    "502/502",
+    "271/991",
+    "449/787"
+   ],
+   "same_words": [
+    "NO",
+    "NO",
+    "NO",
+    "-"
+   ],
+   "desktop_est": [
+    190.0,
+    102.0,
+    160.0
+   ],
+   "guppi_plan": null
+  },
   "cu-cal-plain": {
    "tps": [
     110.5694024767451,
@@ -48,9 +75,9 @@
     "yes"
    ],
    "desktop_est": [
-    null,
-    null,
-    null
+    222.75420271299674,
+    133.93985741938337,
+    193.24103511402424
    ],
    "guppi_plan": {
     "brain": "qwen35",
@@ -154,7 +181,8 @@
   }
  },
  "checks": [
+  "cu-cal-mtp: words differ from plain (NO,NO,NO,-)",
   "cu-g-mtp: words differ from plain (NO,NO,yes,yes)"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }
