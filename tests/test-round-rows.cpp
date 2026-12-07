@@ -76,7 +76,9 @@ static std::vector<uint8_t> quantize(ggml_type type, const std::vector<float> & 
     } else if (type == GGML_TYPE_F16) {
         ggml_fp32_to_fp16_row(w.data(), (ggml_fp16_t *) q.data(), rows * k);
     } else {
-        ggml_quantize_chunk(type, w.data(), q.data(), 0, rows, k, nullptr);
+        // Lamplight 0295: a flat importance matrix so iq2/iq1 (which need one) are tested too
+        std::vector<float> imatrix(k, 1.0f);
+        ggml_quantize_chunk(type, w.data(), q.data(), 0, rows, k, ggml_quantize_requires_imatrix(type) ? imatrix.data() : nullptr);
     }
     return q;
 }
@@ -243,12 +245,12 @@ int main(int argc, char ** argv) {
     int bad = 0;
     const ggml_type types[] = { GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
                                 GGML_TYPE_Q6_K, GGML_TYPE_Q3_K, GGML_TYPE_Q2_K, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ3_XXS,
-                                GGML_TYPE_IQ3_S };
+                                GGML_TYPE_IQ3_S, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S,
+                                GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M }; // Lamplight 0295: the 27B UD-IQ3_XXS is mostly iq2/iq1
     for (ggml_type t : types) {
-        if (ggml_quantize_requires_imatrix(t)) continue;
         bad += test_mul_mat(R, t, 256, 2048, rng);
     }
-    for (ggml_type t : { GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_IQ3_XXS }) {
+    for (ggml_type t : { GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ2_XXS }) {
         bad += test_mul_mat_id(R, t, 128, 1024, rng);
     }
     bad += test_flash_attn(R, 128, 8, 2, 512, GGML_TYPE_F16, rng);  // grouped-query (Qwen-style)
