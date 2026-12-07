@@ -13,8 +13,9 @@ PROMPTS = {
     "c": readme + "\n\nSummarize this in 10 bullet points.",
 }
 LONG = int(os.environ.get("LONG_TOKENS", "16000"))
+PROMPTS["w"] = "List five fruits and one fact about each."   # warm-up only, never timed
 PROMPTS["d"] = "\n\n".join([f"Part {i + 1}.\n{readme}" for i in range(max(1, LONG // 1000))]) + "\n\nIn one sentence, what is this about?"
-RUNS = int(os.environ.get("RUNS", "2")); MAXTOK = int(os.environ.get("MAXTOK", "512"))
+MAXTOK = int(os.environ.get("MAXTOK", "512"))
 
 def one(text, maxtok):
     body = {"model": "m", "messages": [{"role": "user", "content": text}], "temperature": 0, "top_k": 1,
@@ -48,11 +49,15 @@ def one(text, maxtok):
             "draft_acc": timings.get("draft_n_accepted") if timings else None, "content": content}
 
 res = {"label": label, "prompts": {}}
+if os.environ.get("APPEND") == "1" and os.path.exists(out):
+    try: res = json.load(open(out))
+    except Exception: pass
+# One server pass: a warm-up on prompt w, then each prompt once. The bench starts a FRESH server for every pass, because
+# ngram-mod (and any prompt cache) would otherwise replay the earlier identical reply and inflate the speed.
+w = one(PROMPTS["w"], 64); print(f"{label} warm-up: gen={w['eng_gen_tps']}", flush=True)
 for k in os.environ.get("KEYS", "abc"):
-    runs = []
-    for r in range(RUNS + 1):
-        x = one(PROMPTS[k], 32 if k == "d" else MAXTOK); x["warmup"] = r == 0; runs.append(x)
-        print(f"{label} {k} run{r}{'(warm)' if r == 0 else ''}: pt={x['prompt_tokens']} ct={x['completion_tokens']} gen={x['eng_gen_tps']} pp={x['eng_pp_tps']} ttft={x['ttft_s']} acc={x['draft_acc']}/{x['draft_n']}", flush=True)
-        res["prompts"][k] = runs
-        json.dump(res, open(out, "w"), indent=1)
+    x = one(PROMPTS[k], 32 if k == "d" else MAXTOK); x["warmup"] = False
+    res["prompts"].setdefault(k, []).append(x)
+    print(f"{label} {k}: pt={x['prompt_tokens']} ct={x['completion_tokens']} gen={x['eng_gen_tps']} pp={x['eng_pp_tps']} ttft={x['ttft_s']} acc={x['draft_acc']}/{x['draft_n']}", flush=True)
+    json.dump(res, open(out, "w"), indent=1)
 print("DONE", label)
