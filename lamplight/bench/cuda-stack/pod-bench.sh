@@ -119,6 +119,12 @@ if [ "$L_OK" = 1 ]; then
   want L-XE-ngram   && run L-XE-ngram   "$E $R" --spec-type ngram-mod --spec-draft-n-max 7 --backend-sampling "${EMB[@]}"
   want L-XE-cpusamp && run L-XE-cpusamp "$E $R" ${BEST/ --backend-sampling/} "${EMB[@]}"
   want L-XE-nolean  && run L-XE-nolean  "$E LLAMA_RS_REPLAY=1" $BEST "${EMB[@]}"
+  # shorter guesses (explain keeps ~1.7 of ~6.3 guessed a round)
+  want L-XE-n3      && run L-XE-n3      "$E $R" ${BEST/n-max 7/n-max 3} "${EMB[@]}"
+  want L-XE-n4      && run L-XE-n4      "$E $R" ${BEST/n-max 7/n-max 4} "${EMB[@]}"
+  want L-XE-p5      && run L-XE-p5      "$E $R" ${BEST/p-min 0.3/p-min 0.5} "${EMB[@]}"
+  want L-XE-p7      && run L-XE-p7      "$E $R" ${BEST/p-min 0.3/p-min 0.7} "${EMB[@]}"
+  want L-XE-mtp3    && run L-XE-mtp3    "$E $R" -md $D --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.3 --backend-sampling "${EMB[@]}"
   want L-XE-leanemb && run L-XE-leanemb "$E $R LLAMA_MTP_CHAIN=lean" $BEST "${EMB[@]}"
   if [ -s "$DF" ]; then
     want L-df15E    && run L-df15E      "$E $R" -md "$DF" --spec-type draft-dflash --spec-draft-n-max 15 --backend-sampling
