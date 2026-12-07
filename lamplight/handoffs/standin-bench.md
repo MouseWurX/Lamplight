@@ -21,6 +21,9 @@ Owner's rule (Dec 7): the RunPod key never goes on GitHub. It stays on the lapto
   rest.runpod.io does not resolve from the laptop. Fixed: the RunPod v2 API the laptop's own rental script uses
   (api.runpod.io/v2, one card type per call, no volume), and an unreachable API is no longer reported as "no card free".
 
+- Dec 7 07:55 UTC: first calibration run requested from this branch (`Standin: go`, $4 cap); waits for the owner's
+  restart of the laptop dispatcher with the v2 fix.
+
 ## Next steps
 1. Merge this. Start `node dispatch.mjs` on the laptop with the owner's typed go (one go; it keeps running). Its key
    comes from the laptop's existing rental setup; never print or read it.
