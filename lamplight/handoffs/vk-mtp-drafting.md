@@ -35,7 +35,7 @@ MTP drafting through Vulkan as fast as on CUDA, with every answer word for word 
 ## Next steps
 - Run 5 (needs the owner's go, ~$1 left of today's $5): round-diff on the 27B, then plain-exact, mtp3-exact,
   mtp3-exact-w4, mtp7-exact-w4 with 0301 and the IQ3 change; summary words must all say yes.
-- Same read-once loop for iq2_xxs / iq2_xs / iq2_s / iq1_s / iq1_m; add those types and GATED_DELTA_NET / SSM_CONV to
+- Done: read-once loop for iq2_xxs / iq2_xs / iq2_s, those types plus iq1 in test-round-rows. Left: iq1_s / iq1_m loop; GATED_DELTA_NET / SSM_CONV in
   `test-round-rows`.
 - Bigger prize: an exact tiled path (same tile shape for one token and rounds) to reach the inexact 128 tok/s.
 0. Runs now go through the stand-in bench (`lamplight/bench/standin`, PR 59): push a commit with `Standin: go` once the repo secret `RUNPOD_API_KEY` exists. Rows for this branch (names put them in the GUPPI group, so words are compared with `vk-g-plain`):
