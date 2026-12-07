@@ -4,11 +4,23 @@ Bug: `--spec-type draft-mtp` on Qwen4-35B-A3B (qwen4exp, MTP block in blk.40 wit
 the fit step (`--fit on`) and dies with an access violation after load (`--fit off -ngl 99 --n-cpu-moe 28`), on
 next50/next56 (Windows, 5070 Ti 16 GB). The same flags without draft-mtp work.
 
-## Where it stands
-- Processor only, tiny made-up qwen4exp + MTP block (lamplight/tests/tiny-qwen4-mtp-brain.py from PR #60): lamplight-next
-  da20ff5 runs draft-mtp with the reported flags, fit on and off, same words as plain. So the crash needs a card or the
-  real file.
-- This kit reproduces it on one rented card held to 16 GB free, then tests fixes.
+## Where it stands (Dec 7, rented RTX 5090 held to 16 GB free)
+- Crash: found and fixed, Lamplight 0300 (CUDA support check of ARANGE read a missing source; 0182 merge slip).
+  Job 03: next56 and lamplight-next crash in all 4 MTP runs, backtrace ggml_backend_cuda_device_supports_op <
+  ggml_backend_sched_split_graph < resolve_fused_ops (fit probe or context creation). Job 04: fixed build runs
+  n-max 1/2/3, fit on and off. The fit already counts the MTP head (common_fit_apply's extra model).
+- Words, not yet the same as plain (open):
+  1. Plain is repeatable (job 05).
+  2. Under --fit on, the MTP runs are placed differently (the head's memory counts), so some experts run on the other
+     device: the first word can differ (jobs 04-06). With one placement (--fit off -ngl 99 --n-cpu-moe 28, job 08) the
+     first words match and the split moves later (char ~30-260).
+  3. n_rs_seq 2 alone (LLAMA_TEST_N_RS_SEQ=2, no drafting) changes plain's words; 1 doesn't; with LLAMA_RS_REPLAY=1
+     it doesn't (job 07). So n-max >= 2 wants LLAMA_RS_REPLAY=1.
+  4. The remaining splits are the guess checks (many-row kernels vs one-row steps): PR 57's GGML_CUDA_EXACT_ROUNDS=1.
+     Job 06 (fit on, so placement still differs) did not match; job 09 tests exact rounds at one placement.
+- Speed: at one placement (job 08) n-max 2 is 65/61/46 vs plain 49/49/46 tok/s; under fit on, no gain yet (plain
+  gets ~105-125 because it places more on the card).
+- Results: the laptop's results folder (job logs, srv-*.log, words-*.txt).
 
 ## How it runs
 - Laptop: `python laptop-run.py <results dir>` rents one RTX 5090 (or 4090), mirrors the pod's files into the results

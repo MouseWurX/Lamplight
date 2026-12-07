@@ -1,4 +1,4 @@
-# Lamplight 0296 (CUDA ARANGE support check) on this branch: plain vs draft-mtp n-max 1/2/3, Lightsmith's command
+# Lamplight 0300 (CUDA ARANGE support check; numbered 0296 while tested) on this branch: plain vs draft-mtp n-max 1/2/3, Lightsmith's command
 # (fit on) plus its 32 GB RAM re-test flags; then the reported fit-off command. Words compared with plain.
 . "$KIT/lib.inc"
 ref=$(git -C "$SRC" rev-parse HEAD); name=fix-${ref:0:8}
