@@ -25,7 +25,15 @@ had a card test, one key a row). No engine change yet.
   Ours: ll-g-mtp didn't load (draft cudaMalloc 1388 MiB OOM under GUPPI); ll-ub-4096/8192 with borrowing read
   2,404 / 3,584 but GUPPI set the cache floor to 0 and chat to 314K / 240K, writing 50 / 26; ll-ub-16384 chat only
   10,240 (43K refused). Avalon: chat 64K q8_0 911 MiB, cache 11.1 GB, 93% hits. GUPPI bugs sent to its thread.
-  Next: pf-35b (kernel profile of both) to aim the ports.
+  Next: pf-35b (kernel profile of both) to aim the ports (first request found no 5090 free; re-queued).
+- sw-35b (run 47801601142, GUPPI 38aa00f, 1 timed run a row, +-5%): same words and faster: 0109 REGISTER_RAM
+  +15% write / +62% read, 0057 PINNED_UPLOAD +10% / +33%, 0191 PLE_GATE_FIRST +6% / +24%, 0197 ALLOC_PLAN +4% / +4%,
+  0071 READ_AHEAD read +4%. Slower: LOOKAHEAD (write halves), STREAM_NEXT and lfru (read 4-5x slower),
+  KQ_MASK_BUILD, READ_LAYERS, STEP_TUNE (744 vs 1,190 read). Faster read but long-read words change: LEND,
+  BORROW_WRITE, ALL_GROUPS, STREAM_AHEAD. CACHE_TAIL no start. CKPT_LEAN changed words on both prompts (PR 52 turns it
+  on). MTP rows: GUPPI -md OOM. Winners sent to the GUPPI thread.
+- sw-27b re-run (47804027485): no off key beats plain; MTP alone ~308 tok/s on a 5090 (words differ from plain without
+  PR 57's exact rounds); MTP_FUSE keeps words, 176.
 - sw-27b run 1 (Dec 7, run 47796622465, 5090 held to 16 GB, build ecc3fd0, GUPPI 996bebc): plain 106.9 tok/s code,
   3,470 tok/s reading a 43K-token prompt (12.4 s first word). `GGML_CUDA_ASYNC_INPUTS`, `LLAMA_KQ_MASK_POS`,
   `GGML_ALLOC_PLAN`: same words, no gain (within 1%). MTP rows invalid for speed (ngram-mod replayed the warm-up
