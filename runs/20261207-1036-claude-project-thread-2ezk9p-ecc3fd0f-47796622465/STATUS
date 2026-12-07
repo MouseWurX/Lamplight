@@ -5,3 +5,4 @@ ready 10:41:20
 run-s27-base 10:41:21
 run-s27-async-in 10:42:07
 run-s27-mask-pos 10:42:53
+run-s27-alloc-plan 10:43:38
