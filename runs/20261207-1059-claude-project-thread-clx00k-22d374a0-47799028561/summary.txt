@@ -12,8 +12,9 @@ CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Vulkan            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  vk-cal-plain      79.6     79.4     78.7         17    0.25 / -         -, -, -          ref,ref,ref,-   46/46/46
   vk-g-mtp          34.2     47.1     89.5         15    0.28 / -         369/424, 322/539, 349/482 yes,yes,NO,-    -/-/-
-  vk-g-plain        79.1     79.0     78.4       2804    0.26 / 7.89      -, -, -          ref,ref,ref,ref  -/-/-
+  vk-g-plain        79.1     79.0     78.4       2804    0.26 / 7.89      -, -, -          ref,ref,ref,ref  46/46/46
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Tests
