@@ -30,7 +30,9 @@ apt-get install -y -qq curl unzip python3 libgomp1 libvulkan1 vulkan-tools libeg
 # models first: the longest wait
 M="$W/model.gguf"; D="$W/mtp.gguf"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
-dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!
+# a RUNS_LIST of only op checks (op=..., perf=..., below) needs no model
+NEED_MODEL=1; if [ -n "${RUNS_LIST:-}" ]; then NEED_MODEL=0; for r in $RUNS_LIST; do case "$r" in *=*) ;; *) NEED_MODEL=1;; esac; done; fi
+d1=""; d2=""; [ "$NEED_MODEL" = 1 ] && { dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; }
 # The builds. The GitHub workflow already built this same commit with these same flags (its free check), so this
 # build is known to pass. With ART_CUDA/ART_VK and GH_ART_TOKEN set, the pod takes GitHub's builds instead.
 art() { # id dest
@@ -83,7 +85,7 @@ else echo "no vram-hold: card NOT held to 16 GB" > "$OUT/hold.txt"; fi
 cat "$OUT/gpu.txt" "$OUT/hold.txt"
 ( while :; do nvidia-smi --query-gpu=utilization.gpu,power.draw,memory.used --format=csv,noheader 2>/dev/null | sed "s/^/$(date +%T),/"; sleep 2; done ) > "$OUT/smi.csv" &
 SMI=$!
-wait $d1 $d2; ls -l "$M" "$D"
+[ "$NEED_MODEL" = 1 ] && { wait $d1 $d2; ls -l "$M" "$D"; }
 phase ready
 
 # quick kernel checks first (a minute), so a broken build shows before the long rows
@@ -142,6 +144,20 @@ fi
 # the full op checks against the processor (the longest part; the soft cap stops them first if money runs short)
 [ -x "$CU/test-backend-ops" ] && TO=1500 t tbo-cuda "$CU/test-backend-ops" test -b CUDA0
 [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=1800 t tbo-vk "$VK/test-backend-ops" test -b Vulkan0
+# one op's checks and timings without the full suite, asked for in RUNS_LIST (a thread's new kernel):
+#   op=NAME           test-backend-ops test -o NAME and perf -o NAME, on CUDA0 and Vulkan0
+#   perf=NAME@PARAMS  perf -o NAME -p PARAMS on both (PARAMS: a regex with no spaces), e.g. the plain type to beat
+t1() { local name=$1; shift; phase "$name"; timeout "${TO:-600}" "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
+for r in ${RUNS_LIST:-}; do
+  case "$r" in
+    op=*) o=${r#op=}
+      [ -x "$CU/test-backend-ops" ] && { TO=900 t1 "tbo-op-cuda-$o" "$CU/test-backend-ops" test -o "$o" -b CUDA0; TO=900 t1 "perf-cuda-$o" "$CU/test-backend-ops" perf -o "$o" -b CUDA0; }
+      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && { TO=900 t1 "tbo-op-vk-$o" "$VK/test-backend-ops" test -o "$o" -b Vulkan0; TO=900 t1 "perf-vk-$o" "$VK/test-backend-ops" perf -o "$o" -b Vulkan0; } ;;
+    perf=*) o=${r#perf=}; pp=${o#*@}; o=${o%%@*}; [ "$pp" = "$o" ] && pp=.
+      [ -x "$CU/test-backend-ops" ] && TO=900 t1 "perf-cuda-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)" "$CU/test-backend-ops" perf -o "$o" -p "$pp" -b CUDA0
+      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=900 t1 "perf-vk-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)" "$VK/test-backend-ops" perf -o "$o" -p "$pp" -b Vulkan0 ;;
+  esac
+done
 kill $SMI 2>/dev/null; SMI=""
 python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.txt" 2>&1
 cat "$OUT/summary.txt"
