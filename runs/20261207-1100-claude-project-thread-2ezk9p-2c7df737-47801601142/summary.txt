@@ -35,5 +35,7 @@ s35-async-in                    92.7    0.96      1259    1.06      34.22      -
 s35-ple-gate                   102.8    1.06      1478    1.24      29.16      -     31165  a= d=          LLAMA_GUPPI=1 LLAMA_PLE_GATE_FIRST=1 |  
 s35-reserve                     93.6    0.97      1184    1.00      36.38      -     31165  a= d=          LLAMA_GUPPI=1 LLAMA_RESERVE_AT_LOAD=1 |  
 s35-ckpt                        95.1    0.99      1654    1.39      26.06      -     31165  aX dX          LLAMA_GUPPI=1 LLAMA_CKPT_LEAN=1 |  
+s35-alloc-plan                 100.1    1.04      1238    1.04      34.81      -     31169  a= d=          LLAMA_GUPPI=1 GGML_ALLOC_PLAN=1 |  
+s35-mtp1                                         FAILED: no-start  LLAMA_GUPPI=1 LLAMA_RS_REPLAY=1 | -md /workspace/w/a35-mtp.gguf --spec-type draft-mtp --spec-draft-n-max 1 
 
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
