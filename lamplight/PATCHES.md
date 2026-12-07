@@ -149,6 +149,10 @@ llama.cpp changes its card-sharing protocol now and then (b12359, llama.cpp 1.0,
 
 llama.cpp is MIT licensed: Copyright (c) 2023-2026 The ggml authors. Its licence text ships in every Lamplight zip as `LICENSE-llama.cpp`.
 
+## Lamplight 49 (release lamplight-49b12359)
+
+Lamplight 48 plus 0298 (no-data-out, already on `lamplight`) and 0300 (cuda-arange-check, picked over from lamplight-next): draft-mtp no longer crashes on Qwen 4. Asked for by Lightsmith after 48. The rest of lamplight-next (0291, 0294, 0296 and the open PRs) waits for the next full move of lamplight-next onto `lamplight`.
+
 ## Lamplight 48 (release lamplight-48b12359)
 
 Published Dec 7 from the `lamplight` branch (Lamplight 48, PR #51): lamplight-next at 56779cc07 (the "next56" build, build_info 12617, which loads Qwen 4's `qwen4` pre-tokenizer that 46 and 47 can't) plus 0284 (upstream Qwen4 MTP fixes). Checked on the test PC Dec 6: Qwen4 35B-A3B loads, 92.7 tok/s against next56's 92.0, the same words. Asked for by Lightsmith so Bob can install an engine that loads Qwen 4. Files: `lamplight-48b12359-win-x64.zip` and `-linux-x64.tar.gz`, each with a `.sha256`.
