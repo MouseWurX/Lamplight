@@ -5,8 +5,9 @@ total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
 built on the pod: 3b23004
 
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  cu-cal-plain     113.1    113.1    112.4       2274    0.20 / -         -, -, -          ref,ref,ref,-   59/59/59
   cu-g-mtp         329.3    175.5    268.6       2890    0.26 / 7.62      420/626, 335/1036, 403/730 NO,NO,NO,yes    -/-/-
-  cu-g-plain       113.0    112.9    112.3       3057    0.21 / 7.19      -, -, -          ref,ref,ref,ref  -/-/-
+  cu-g-plain       113.0    112.9    112.3       3057    0.21 / 7.19      -, -, -          ref,ref,ref,ref  59/59/59
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Tests
