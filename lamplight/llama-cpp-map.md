@@ -37,9 +37,9 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 | File | Lines | Patches | What it is |
 |---|---:|---:|---|
 | `src/llama-moe-cache.cpp` / `.h` | 916 | 39 / 17 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive |
-| `src/llama-context.cpp` / `.h` | 5,185 | 37 / 12 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace) |
+| `src/llama-context.cpp` / `.h` | 5,185 | 37 / 12 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace, GUPPI's reading step `llama_set_step_use`, 0287) |
 | `src/llama-graph.cpp` / `.h` | 4,639 | 22 / 11 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
-| `tools/server/server-context.cpp` | 7,322 | 16 | Slots, tasks and routes of `llama-server` |
+| `tools/server/server-context.cpp` | 7,322 | 16 | Slots, tasks and routes of `llama-server` (GUPPI's live part, 0287: `guppi_tick`, `guppi_move` carries working slots across a context change) |
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 13 | The CUDA backend's front door: picks a kernel per operation, fusions |
 | `src/llama-model.cpp` / `.h` | 4,190 | 10 / 8 | Loads weights and places them (card, RAM, drive) |
 | `src/llama-kv-cache.cpp` / `.h` | 3,130 | 10 / 7 | The chat memory (KV cache): cells, types, shifting |
@@ -57,7 +57,8 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 
 These aren't in llama.cpp at all; they come only from our patches.
 
-- `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive).
+- `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive); since 0286 the warm tier's pins move live (`llama_model_warm_pin`).
+- `tools/server/server-guppi.{h,cpp}`: GUPPI in the engine (0287, `LLAMA_GUPPI=1`): measures the brain and the cards before load and sets chat size, chat memory types, expert cache, reading step; its live part (RAM watch, game mode) is driven from `server-context.cpp` (`guppi_tick`, `guppi_move`).
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
 - `src/models/inkling2.cpp`, `inkling2-loop.cpp`, `raon1.cpp`, `raon1nano.cpp`, `tools/mtmd/models/inkling2v.cpp`: brain families.
 - `common/parsers/inkling.cpp`: Inkling's tool-call parser.
