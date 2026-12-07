@@ -20,5 +20,6 @@ s35-mask-pos                    97.9    1.01      1177    0.99      36.62      -
 s35-lookahead                   42.8    0.44      1131    0.95      38.08      -     31165  a= d=          LLAMA_GUPPI=1 LLAMA_MOE_LOOKAHEAD=8 |  
 s35-look-deep                   44.6    0.46      1570    1.32      27.45      -     31165  a= d=          LLAMA_GUPPI=1 LLAMA_MOE_LOOKAHEAD=8 LLAMA_MOE_LOOKAHEAD_DEPTH=1,2,4 |  
 s35-borrow                      95.8    0.99      1145    0.96      37.64      -     31071  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_CACHE_BORROW=1 | -b 16384 
+s35-step-tune                   95.3    0.99       744    0.63      57.88      -     31071  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_STEP_TUNE=1 |  
 
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
