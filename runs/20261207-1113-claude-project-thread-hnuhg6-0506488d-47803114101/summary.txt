@@ -4,6 +4,9 @@ vulkan device: 0
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
 built on the pod: 0506488
 
+CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  cu-g-plain       107.9    108.3    107.0       3094    0.19 / 6.98      -, -, -          ref,ref,ref,ref  -/-/-
+
 Tests
   rr-cuda          pass  
 

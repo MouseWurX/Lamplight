@@ -1,5 +1,64 @@
 {
- "rows": {},
+ "rows": {
+  "cu-g-plain": {
+   "tps": [
+    107.89508358008146,
+    108.31899752506484,
+    106.9850085396729
+   ],
+   "read_tps": 3093.999955703318,
+   "ttft_a": 0.1909001570311375,
+   "ttft_d": 6.983443856530357,
+   "kept": [
+    "-",
+    "-",
+    "-"
+   ],
+   "same_words": [
+    "ref",
+    "ref",
+    "ref",
+    "ref"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {
+    "brain": "qwen35",
+    "native_ctx": 262144,
+    "n_ctx": 57344,
+    "yarn": 1.0,
+    "chat_memory": "q8_0",
+    "cache_type": "q8_0",
+    "kv_tiers": "",
+    "chat_mib": 2128,
+    "n_ubatch": 2048,
+    "step_max": 2048,
+    "experts_in_ram": false,
+    "moe_cache_floor_mib": 0,
+    "moe_cache_fill": false,
+    "card_room_mib": 13836,
+    "margin_mib": 1024,
+    "turbo": false,
+    "chat_floor": 65536,
+    "kv_layers": 65,
+    "guesser": false,
+    "guesser_mib": 0,
+    "plan_need_mib": 13145,
+    "notes": [
+     "the check measure was over; chat made smaller",
+     "reading step 4096 not taken: it needs 736 MiB more working memory (no room)",
+     "chat size 0 -> 57344",
+     "chat memory f16 -> q8_0",
+     "reading step 512 -> 2048"
+    ],
+    "plan_ms": 3322,
+    "load_need_mib": 13145
+   }
+  }
+ },
  "tests": {
   "rr-cuda": {
    "exit": "0",
