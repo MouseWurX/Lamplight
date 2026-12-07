@@ -1400,7 +1400,9 @@ bool guppi_steps::feed(uint32_t s, int32_t n_tokens, double ms) {
     if (++seen[s] < (int) std::max(1.0, env_num("LLAMA_GUPPI_STEP_READS", 3))) {
         return false;
     }
-    if (cur*2 <= max && (prev < 0 || rate[cur] > prev*1.03)) {
+    // up while a step isn't clearly slower (3%) than the one before: a level step goes on, since noise alone stopped
+    // the ramp early (5090, Dec 7: with the experts in RAM the tuner read 744 tok/s where step 2048 read 1,190)
+    if (cur*2 <= max && (prev < 0 || rate[cur] >= prev*0.97)) {
         prev = rate[cur];
         cur *= 2;
         return true;
