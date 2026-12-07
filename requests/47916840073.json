@@ -1,0 +1,9 @@
+{
+ "run": "47916840073",
+ "branch": "claude/project-thread-9tzhw2",
+ "ref": "9247ae846df9cda9278dc7977816e78946da29a7",
+ "runs": "op=WICKBOOK perf=MUL_MAT@type_a=iq2_xxs,type_b=f32,m=(17408|5120),",
+ "rows": "",
+ "cap": 3.0,
+ "queued": "2026-12-07T21:19:53.189988+00:00"
+}
