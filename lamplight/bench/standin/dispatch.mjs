@@ -6,6 +6,9 @@
 //
 // Start (PowerShell, from a folder for its working files; the key comes from the laptop's own setup, never printed):
 //   node dispatch.mjs
+// Budget mode, for a key that cannot read the balance: STANDIN_BUDGET_USD = (the balance the owner gave) - 20. The
+// dispatcher then never commits more than that in total (each test's cap is held until it ends, then its real
+// cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account.
 // Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (20), MAX_PRICE (2.0), MAX_AGE_H (12), POLL_S (60),
 //      GPU_TYPES ("NVIDIA GeForce RTX 5090"), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
 // Ctrl+C or closing it deletes every pod it started. Needs Node 18+ and git (push rights for the results branch).
@@ -74,6 +77,11 @@ function pushResults(folder, files, msg) {
   return false;
 }
 
+const BUDGET = E.STANDIN_BUDGET_USD ? +E.STANDIN_BUDGET_USD : null;
+const spentFile = path.join(HOME, "spent.json");
+let spent = fs.existsSync(spentFile) ? +JSON.parse(fs.readFileSync(spentFile, "utf8")).usd || 0 : 0;
+let held = 0;
+const addSpent = (usd) => { spent += usd; fs.writeFileSync(spentFile, JSON.stringify({ usd: +spent.toFixed(2), budget: BUDGET })); };
 const doneFile = path.join(HOME, "done.json");
 const done = new Set(fs.existsSync(doneFile) ? JSON.parse(fs.readFileSync(doneFile, "utf8")) : []);
 const saveDone = () => fs.writeFileSync(doneFile, JSON.stringify([...done]));
@@ -85,10 +93,22 @@ async function job(req) {
   const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
   const folder = `runs/${stamp}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${run}`;
   const b = await balance();
-  if (!b) { log(`run ${run}: cannot read the RunPod balance; not renting`); pushResults(folder, { "summary.txt": "not run: the RunPod balance could not be read\n" }, `stand-in ${run}: not run`); return; }
-  const after = b.bal - cap - b.spend * capMin / 60;
-  log(`run ${run} (${req.branch} ${String(req.ref).slice(0, 8)}): balance $${b.bal.toFixed(2)}, running $${b.spend.toFixed(2)}/h, cap $${cap} -> worst case $${after.toFixed(2)}`);
-  if (after < FLOOR) { pushResults(folder, { "summary.txt": `not run: renting could take the balance under $${FLOOR}\n` }, `stand-in ${run}: not run (floor)`); return; }
+  if (b) {
+    const after = b.bal - cap - b.spend * capMin / 60;
+    log(`run ${run} (${req.branch} ${String(req.ref).slice(0, 8)}): balance $${b.bal.toFixed(2)}, running $${b.spend.toFixed(2)}/h, cap $${cap} -> worst case $${after.toFixed(2)}`);
+    if (after < FLOOR) { pushResults(folder, { "summary.txt": `not run: renting could take the balance under $${FLOOR}\n` }, `stand-in ${run}: not run (floor)`); return; }
+  } else if (BUDGET !== null) {
+    log(`run ${run} (${req.branch} ${String(req.ref).slice(0, 8)}): budget $${BUDGET}, spent $${spent.toFixed(2)}, held for running tests $${held.toFixed(2)}, cap $${cap}`);
+    if (spent + held + cap > BUDGET) { log(`run ${run}: not run, budget used up`); pushResults(folder, { "summary.txt": `not run: the test budget is used up ($${spent.toFixed(2)} of $${BUDGET}); the owner sets a new one\n` }, `stand-in ${run}: not run (budget)`); return; }
+  } else {
+    log(`run ${run}: cannot read the RunPod balance and no STANDIN_BUDGET_USD; not renting`);
+    pushResults(folder, { "summary.txt": "not run: the RunPod balance could not be read and no budget is set\n" }, `stand-in ${run}: not run`); return;
+  }
+  held += cap;
+  try { await rent(req, run, cap, capMin, folder); }
+  finally { held -= cap; }
+}
+async function rent(req, run, cap, capMin, folder) {
   const raw = `https://raw.githubusercontent.com/${REPO}/${req.ref}/lamplight/bench/standin`;
   const start = "apt-get update -qq && apt-get install -y -qq curl unzip python3 >/dev/null 2>&1; mkdir -p /workspace/kit && cd /workspace/kit && " +
     KIT.map((f) => `curl -fsSL --retry 4 ${raw}/${f} -o ${f}`).join(" && ") + " && bash start.sh; sleep infinity";
@@ -145,6 +165,7 @@ async function job(req) {
     await del(id);
     running.delete(run);
     const mins = (Date.now() - t0) / 60000;
+    addSpent(Math.min(cap, mins / 60 * price + 0.05));
     files["pod.txt"] = `pod ${id}\nprice ${price}\nminutes ${mins.toFixed(1)}\nspent_usd_about ${(mins / 60 * price).toFixed(2)}\n`;
     if (!files["summary.txt"]) files["summary.txt"] = "no summary: see STATUS\n";
     pushResults(folder, files, `stand-in results: ${req.branch} ${String(req.ref).slice(0, 8)} (run ${run})`);
@@ -168,7 +189,7 @@ async function stopAll() {
 }
 process.on("SIGINT", stopAll); process.on("SIGTERM", stopAll); process.on("SIGHUP", stopAll);
 
-log(`dispatcher up: ${REPO}, up to ${MAX_PODS} pods, floor $${FLOOR}, ${GPUS.join("/")}, ${FREE_MIB} MiB free on the card`);
+log(`dispatcher up: ${REPO}, up to ${MAX_PODS} pods, floor $${FLOOR}${BUDGET !== null ? `, budget $${BUDGET} (spent $${spent.toFixed(2)})` : ""}, ${GPUS.join("/")}, ${FREE_MIB} MiB free on the card`);
 for (;;) {
   const q = branchDir("standin-queue");
   if (q && fs.existsSync(path.join(q, "requests"))) {
