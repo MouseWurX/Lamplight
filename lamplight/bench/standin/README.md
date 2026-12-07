@@ -29,8 +29,11 @@ PowerShell, in a folder for its working files, with the laptop's own RunPod key 
 It needs Node 18+ and git with push rights (results go to `standin-results`). Ctrl+C or closing the window deletes
 every pod it started. If the laptop's key cannot read the balance, set `STANDIN_BUDGET_USD` to (the balance the owner
 gives) - 20: the dispatcher then never commits more than that in total (spent so far in `standin-dispatch/spent.json`).
-Settings: `MAX_PODS` (3), `FLOOR_USD` (20), `MAX_PRICE` (2.0), `MAX_AGE_H` (12: older requests are
-skipped), `STANDIN_FREE_MIB` (15360). Its log: `standin-dispatch/dispatch.log`; full pod logs: `standin-dispatch/logs/`.
+Settings: `GPU_TYPES` (sm_120 cards only, as the builds are sm_120: RTX 5090, RTX 5080, RTX PRO 5000 Blackwell, RTX PRO
+6000 Blackwell), `REQUEUE_MIN` (10: when no card is free the request stays queued, its summary says `waiting:` with the
+real RunPod answer, and it is tried again this often until `MAX_AGE_H`; a restarted dispatcher picks waiting requests up
+again), `RETRY_MIN` (0: extra minutes of 3-minute retries inside one try), `MAX_PODS` (3), `FLOOR_USD` (20), `MAX_PRICE` (2.8),
+`MAX_AGE_H` (12: older requests are skipped; a waiting one then ends `not run: no card free on RunPod for 12 h`), `STANDIN_FREE_MIB` (15360). Its log: `standin-dispatch/dispatch.log`; full pod logs: `standin-dispatch/logs/`.
 The workflow file must be on the pushed branch (branches from lamplight-next after this PR merged have it).
 
 ## What it runs (27B UD-IQ3_XXS + MTP Q4_0, unsloth/Qwen3.8-27B-GGUF; prompts code / explain / summary, 512 words, greedy)
@@ -65,8 +68,8 @@ in our lab, as we have yet to test (first desktop confirmation pending, when the
 
 ## Money and safety
 - No RunPod key on GitHub, ever (the owner's rule). Only the laptop holds it.
-- Refuses to rent unless balance - this cap - what is already running stays >= $20. Refuses a pod over $2/h.
-- The pod lives at most cap / $2 x 60 minutes (120 min at $4). The dispatcher deletes it at DONE or at the cap and
+- Refuses to rent unless balance - this cap - what is already running stays >= $20. Refuses a pod over $2.80/h.
+- The pod lives at most cap / $2.80 x 60 minutes (85 min at $4). The dispatcher deletes it at DONE or at the cap and
   checks it is gone; the pod also deletes itself at the cap when RunPod gives it a key.
 
 ## Files

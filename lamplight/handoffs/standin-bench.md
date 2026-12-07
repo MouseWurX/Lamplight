@@ -21,6 +21,23 @@ Owner's rule (Dec 7): the RunPod key never goes on GitHub. It stays on the lapto
   rest.runpod.io does not resolve from the laptop. Fixed: the RunPod v2 API the laptop's own rental script uses
   (api.runpod.io/v2, one card type per call, no volume), and an unreachable API is no longer reported as "no card free".
 
+- Dec 7 07:55 UTC: first calibration run requested from this branch (`Standin: go`, $4 cap); waits for the owner's
+  restart of the laptop dispatcher with the v2 fix.
+
+- Dec 7 09:34 UTC: owner restarted the dispatcher (v2 copy). 09:40: calibration run pushed again.
+
+- Dec 7 10:07-10:17 UTC: FIRST REAL RUN worked end to end (pod rented, held to 15363 MiB free, results streamed,
+  pod deleted, 10 min, $0.23). Found: (1) timed passes on one server let ngram-mod replay the warm-up reply (502/502
+  kept, 892 t/s): fixed, a fresh server per pass and an unrelated warm-up prompt; (2) Vulkan didn't start on the pod
+  (NVIDIA ICD present, `vkCreateInstance` not found): added the GL/X libraries the driver needs; (3) CUDA MTP words
+  differ from plain on lamplight-next (explain from word ~15, code at a leap-second line); (4) `test-backend-ops`
+  aborts in `ggml-cuda/ssm-conv.cu:157` (a SHORT_CONV kernel size CUDA claims but doesn't support); (5) no GUPPI on
+  lamplight-next yet (PR #55). Plain 114 t/s on the pod vs ~59 on the desktop (x1.94).
+
+- Dec 7 11:41: rerun gave honest numbers (5090: CUDA plain 111, MTP 321/171/262, words differ; Vulkan plain 79, MTP n3
+  34/47/90). Other threads ran pods in parallel. 12:50: "no card" answers now retry for 30 min, fall back to RTX PRO
+  6000 Blackwell, and carry RunPod's real answer into the summary. npc calibration of the cal rows waits on npc's lock.
+
 ## Next steps
 1. Merge this. Start `node dispatch.mjs` on the laptop with the owner's typed go (one go; it keeps running). Its key
    comes from the laptop's existing rental setup; never print or read it.
@@ -43,3 +60,7 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
 - PR #59 (the kit). Kits it reuses: `lamplight/bench/vk-nvidia` (PR #58), `lamplight/bench/cuda-stack` (PR #57),
   `lamplight/bench/amd` (PR #56), batching kit (0279 branch).
 - RunPod REST: https://docs.runpod.io/api-reference/openapi.json
+- Dec 7 14:2x: since ~13:00 UTC RunPod had no RTX 5090 free. The card list now covers every sm_120 card (RTX 5090, RTX 5080
+  16 GB, RTX PRO 5000 / 6000 Blackwell), and a request with no card free stays queued (summary `waiting: ...`) and is
+  tried again every 10 min until 12 h old, also across a dispatcher restart. Mock-tested (wait, restart, card frees up;
+  wait until expiry). The laptop loads it on its next restart (`dispatch.mjs` around `rent()` and the main loop).
