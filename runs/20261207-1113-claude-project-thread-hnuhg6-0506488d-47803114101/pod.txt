@@ -1,0 +1,4 @@
+pod mb3rmizmjcmu80
+price 1.39
+minutes 18.1
+spent_usd_about 0.42
