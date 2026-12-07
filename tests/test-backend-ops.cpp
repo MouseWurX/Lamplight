@@ -11776,6 +11776,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_wickbook(128, 384, t, {{4, 6}, {4, 8}, {2, 7}}));
         test_cases.emplace_back(new test_wickbook(512, 200, t, {{4, 12}, {2, 8}}));
         test_cases.emplace_back(new test_wickbook(1280, 640, t, {{4, 7}, {4, 9}, {4, 10}, {4, 11}, {4, 6}}));
+        test_cases.emplace_back(new test_wickbook(640, 520, t, {{2, 9}, {2, 10}, {2, 11}, {2, 12}, {2, 8}})); // 4.5-6 bits a weight
     }
 
     for (int bits = 1; bits <= 6; ++bits) {
@@ -14720,6 +14721,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
         test_cases.emplace_back(new test_wickbook(5120, 17408, t, {{4, 8}}));
         test_cases.emplace_back(new test_wickbook(17408, 5120, t, {{4, 8}}));
         test_cases.emplace_back(new test_wickbook(5120, 17408, t, {{4, 8}, {4, 9}}));
+        test_cases.emplace_back(new test_wickbook(5120, 17408, t, {{2, 12}})); // 6 bits a weight, the top of the ladder
         // Lamplight 0139: Flash-Next's coded experts (gate/up 2560 -> 640 on one shared input, down 640 -> 2560),
         // 64 of them with 8 used, against q4_K / q3_K / q2_K experts through mul_mat_id
         for (ggml_type type : {GGML_TYPE_TRL2, GGML_TYPE_TRL3, GGML_TYPE_TRL4}) {

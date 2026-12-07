@@ -90,8 +90,8 @@ def write_pair(out_wb, out_twin, version=1, break_desc=False, drop=None):
     vocab = GGUFReader(os.path.join(SRC, 'models', 'ggml-vocab-llama-spm.gguf'))
     L, D, H, HKV, HD, FF = 2, 256, 4, 1, 64, 640
     rng = np.random.default_rng(7)
-    shapes = {'attn_q': [(4, 6), (4, 9)], 'attn_k': [(2, 7)], 'attn_v': [(4, 12)], 'attn_output': [(4, 8), (2, 8)],
-              'ffn_gate': [(4, 6), (4, 8), (2, 7)], 'ffn_up': [(4, 10), (4, 7), (4, 11)], 'ffn_down': [(4, 8), (2, 7)]}
+    shapes = {'attn_q': [(4, 6), (4, 9)], 'attn_k': [(2, 7)], 'attn_v': [(2, 12)], 'attn_output': [(4, 8), (2, 8)],
+              'ffn_gate': [(4, 6), (4, 8), (2, 7)], 'ffn_up': [(4, 10), (4, 7), (4, 11)], 'ffn_down': [(4, 8), (2, 9), (2, 10), (2, 11)]}
     dims = {'attn_q': (H * HD, D), 'attn_k': (HKV * HD, D), 'attn_v': (HKV * HD, D), 'attn_output': (D, H * HD),
             'ffn_gate': (FF, D), 'ffn_up': (FF, D), 'ffn_down': (D, FF)}
     writers = [GGUFWriter(out_wb, 'llama'), GGUFWriter(out_twin, 'llama')]

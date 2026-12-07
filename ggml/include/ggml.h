@@ -1655,7 +1655,7 @@ extern "C" {
     // Lamplight 0304 (WickBook v1, the Models project's code-book squeeze; FORMAT.md in its handoff): y = W x for a
     // coded part with K inputs and N outputs. x F32 [K, T, ...] contiguous; result F32 [N, T, ...].
     //   idx       I8 [bytes]   every tile's packed indices (little-endian bit stream, `bits` bits an index)
-    //   book      I8 [bytes]   every book's int8 entries (2^bits entries of dim values each)
+    //   book      I8 [bytes]   every book's int8 entries (2^bits entries of dim values each; dim 4 at 6-12 bits, dim 2 at 7-12)
     //   meta      I32 [4, n_tiles], n_tiles = ceil(N / 128), filled by ggml_wickbook_meta
     //   row_scale F16 [N], sign I8 [K] (+1 or -1)
     // y[n] = book_scale * row_scale[n] * sum_j dot(E[index(n, j)], x'[j*dim ..]) with x' = H128 (sign * x), H128 the

@@ -8,7 +8,7 @@
 #include <string.h>
 
 static int wickbook_shape_ok(int dim, int bits) {
-    return (dim == 4 && bits >= 6 && bits <= 12) || (dim == 2 && (bits == 7 || bits == 8));
+    return (dim == 4 && bits >= 6 && bits <= 12) || (dim == 2 && bits >= 7 && bits <= 12);
 }
 
 const char * ggml_wickbook_meta(int64_t K, int64_t N, const int32_t * books, int n_books, const int32_t * desc,
@@ -28,7 +28,7 @@ const char * ggml_wickbook_meta(int64_t K, int64_t N, const int32_t * books, int
         const int dim = books[3*b + 0], bits = books[3*b + 1];
         const int64_t off = books[3*b + 2];
         if (!wickbook_shape_ok(dim, bits)) {
-            return "a book has a dim and bits this version does not know (dim 4: bits 6-12, dim 2: bits 7 or 8)";
+            return "a book has a dim and bits this version does not know (dim 4: bits 6-12, dim 2: bits 7-12)";
         }
         if (off < 0 || off + ((int64_t) 1 << bits) * dim > book_bytes) {
             return "a book lies outside the book tensor";
