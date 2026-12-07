@@ -9,7 +9,8 @@
 // Budget mode, for a key that cannot read the balance: STANDIN_BUDGET_USD = (the balance the owner gave) - 20. The
 // dispatcher then never commits more than that in total (each test's cap is held until it ends, then its real
 // cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account.
-// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (20), MAX_PRICE (2.8: the RTX PRO 6000 fallback is $2.69/h), MAX_AGE_H (12), POLL_S (60), RETRY_MIN (30),
+// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (20), MAX_PRICE (2.8: the RTX PRO 6000 fallback is $2.69/h), MAX_AGE_H (12), POLL_S (60),
+//      REQUEUE_MIN (10: no card free keeps the request queued and tries again this often until MAX_AGE_H), RETRY_MIN (0),
 //      GPU_TYPES ("NVIDIA GeForce RTX 5090"), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
 // Ctrl+C or closing it deletes every pod it started. Needs Node 18+ and git (push rights for the results branch).
 import { execFileSync } from "node:child_process";
@@ -20,9 +21,10 @@ const E = process.env;
 const KEY = E.RUNPOD_API_KEY || "";
 const REPO = E.REPO || "MouseWurX/Lamplight";
 const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 20), MAXP = +(E.MAX_PRICE || 2.8);
-const MAX_AGE_H = +(E.MAX_AGE_H || 12), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 30);
-// RTX 5090 first; then RTX PRO 6000 Blackwell (the same sm_120 chip family; the memory hold keeps 16 GB free on any card)
-const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5090,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
+const MAX_AGE_H = +(E.MAX_AGE_H || 12), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 0), REQUEUE_MIN = +(E.REQUEUE_MIN || 10);
+// Blackwell (sm_120) cards only, since the builds are sm_120: RTX 5090, RTX 5080 (16 GB like the desktop), then RTX PRO
+// 5000 / 6000 Blackwell. The memory hold keeps 16 GB free on any of them. A name RunPod does not know just fails that call.
+const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5090,NVIDIA GeForce RTX 5080,NVIDIA RTX PRO 5000 Blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
 const FREE_MIB = E.STANDIN_FREE_MIB || "15360";
 const IMAGE = E.IMAGE || "nvidia/cuda:12.8.1-devel-ubuntu24.04";
 const HOME = path.resolve(E.STANDIN_HOME || "standin-dispatch");
@@ -87,12 +89,15 @@ const doneFile = path.join(HOME, "done.json");
 const done = new Set(fs.existsSync(doneFile) ? JSON.parse(fs.readFileSync(doneFile, "utf8")) : []);
 const saveDone = () => fs.writeFileSync(doneFile, JSON.stringify([...done]));
 const running = new Map(); // run -> pod id
+const waiting = new Map(); // run -> next try (ms), requests with no card free yet
+const folders = new Map(); // run -> its results folder, kept across tries
 
 async function job(req) {
   const run = String(req.run), cap = Math.min(Math.max(+req.cap || 4, 0.5), 12);
   const capMin = Math.floor(cap / MAXP * 60);
   const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
-  const folder = `runs/${stamp}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${run}`;
+  const folder = folders.get(run) || `runs/${stamp}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${run}`;
+  folders.set(run, folder);
   const b = await balance();
   if (b) {
     const after = b.bal - cap - b.spend * capMin / 60;
@@ -106,7 +111,7 @@ async function job(req) {
     pushResults(folder, { "summary.txt": "not run: the RunPod balance could not be read and no budget is set\n" }, `stand-in ${run}: not run`); return;
   }
   held += cap;
-  try { await rent(req, run, cap, capMin, folder); }
+  try { return await rent(req, run, cap, capMin, folder); }
   finally { held -= cap; }
 }
 async function rent(req, run, cap, capMin, folder) {
@@ -116,9 +121,10 @@ async function rent(req, run, cap, capMin, folder) {
   const env = { NVIDIA_DRIVER_CAPABILITIES: "all", CAP_MIN: String(capMin), REPO, LAMPLIGHT_REF: req.ref, STANDIN_FREE_MIB: FREE_MIB };
   if (req.runs) env.RUNS_LIST = req.runs;
   if (req.rows) env.EXTRA_ROWS = req.rows;
-  // Try every card type on both clouds; when none is free, try again every 3 minutes for up to RETRY_MIN (30) minutes.
+  // Try every card type on both clouds (every 3 minutes for RETRY_MIN minutes, 0 = one round). When none is free the
+  // request stays queued: the main loop tries it again every REQUEUE_MIN minutes until it is MAX_AGE_H old.
   // The real RunPod answer goes into the summary, so a thread can see why it got no card.
-  let pod = null, why = "", last = "";
+  let pod = null, why = "", last = "", nocard = false;
   const until = Date.now() + RETRY_MIN * 60000;
   rent: for (let attempt = 1; ; attempt++) {
     for (const cloud of ["SECURE", "COMMUNITY"]) {
@@ -132,9 +138,16 @@ async function rent(req, run, cap, capMin, folder) {
         if ([401, 402, 403].includes(r.s)) { why = `RunPod refused the request (${last}): the key or the account`; break rent; }
       }
     }
-    if (Date.now() > until) { why = `no card free on RunPod after ${attempt} tries over ${RETRY_MIN} min (last answer: ${last})`; break; }
+    if (Date.now() >= until) { why = `no card free on RunPod (last answer: ${last})`; nocard = true; break; }
     await sleep(180000);
   }
+  if (!pod && nocard) {
+    log(`run ${run}: no card free; stays queued, next try in ${REQUEUE_MIN} min`);
+    if (!waiting.has(run)) pushResults(folder, { "summary.txt": `waiting: no card free on RunPod yet; trying again every ${REQUEUE_MIN} min until the request is ${MAX_AGE_H} h old (last answer: ${last})\n` }, `stand-in ${run}: waiting for a card`);
+    waiting.set(run, Date.now() + REQUEUE_MIN * 60000);
+    return "nocard";
+  }
+  waiting.delete(run);
   if (!pod) { pushResults(folder, { "summary.txt": `not run: ${why}\n` }, `stand-in ${run}: not run`); return; }
   const id = pod.id, price = +((pod.cost && pod.cost.perHour) ?? (typeof pod.cost === "number" ? pod.cost : null) ?? pod.costPerHr ?? pod.adjustedCostPerHr ?? 0), t0 = Date.now();
   running.set(run, id);
@@ -210,12 +223,18 @@ for (;;) {
     const have = resDir && fs.existsSync(path.join(resDir, "runs")) ? fs.readdirSync(path.join(resDir, "runs")).join(" ") : "";
     for (const f of fs.readdirSync(path.join(q, "requests")).filter((f) => f.endsWith(".json")).sort()) {
       const req = JSON.parse(fs.readFileSync(path.join(q, "requests", f), "utf8")); const run = String(req.run);
-      if (done.has(run) || running.has(run) || have.includes(`-${run}`)) continue;
+      if (running.has(run) || (waiting.has(run) && waiting.get(run) > Date.now())) continue;
+      if (!waiting.has(run) && !running.has(run)) {
+        const mine = have.split(" ").find((d) => d.endsWith(`-${run}`));
+        const sum = mine ? path.join(resDir, "runs", mine, "summary.txt") : "";
+        if (sum && fs.existsSync(sum) && fs.readFileSync(sum, "utf8").startsWith("waiting:")) { folders.set(run, `runs/${mine}`); waiting.set(run, 0); }
+      }
+      if (!waiting.has(run) && (done.has(run) || have.includes(`-${run}`))) continue;
       const age = req.queued ? (Date.now() - Date.parse(req.queued)) / 3600e3 : 0;
-      if (age > MAX_AGE_H) { done.add(run); saveDone(); continue; }
+      if (age > MAX_AGE_H) { if (waiting.has(run)) { waiting.delete(run); pushResults(folders.get(run) || `runs/expired-${run}`, { "summary.txt": `not run: no card free on RunPod for ${MAX_AGE_H} h\n` }, `stand-in ${run}: gave up`); } done.add(run); saveDone(); continue; }
       if (running.size >= MAX_PODS) break;
       done.add(run); saveDone(); running.set(run, null);   // counts as busy from now, the pod id comes later
-      job(req).catch((e) => log(`run ${run}: error ${e}`)).finally(() => running.delete(run));
+      job(req).then((r) => { if (r === "nocard") { done.delete(run); saveDone(); } }).catch((e) => log(`run ${run}: error ${e}`)).finally(() => running.delete(run));
     }
   }
   if (E.ONCE === "1") { while (running.size) await sleep(10000); process.exit(0); }

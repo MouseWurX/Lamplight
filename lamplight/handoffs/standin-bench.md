@@ -60,3 +60,7 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
 - PR #59 (the kit). Kits it reuses: `lamplight/bench/vk-nvidia` (PR #58), `lamplight/bench/cuda-stack` (PR #57),
   `lamplight/bench/amd` (PR #56), batching kit (0279 branch).
 - RunPod REST: https://docs.runpod.io/api-reference/openapi.json
+- Dec 7 14:2x: since ~13:00 UTC RunPod had no RTX 5090 free. The card list now covers every sm_120 card (RTX 5090, RTX 5080
+  16 GB, RTX PRO 5000 / 6000 Blackwell), and a request with no card free stays queued (summary `waiting: ...`) and is
+  tried again every 10 min until 12 h old, also across a dispatcher restart. Mock-tested (wait, restart, card frees up;
+  wait until expiry). The laptop loads it on its next restart (`dispatch.mjs` around `rent()` and the main loop).
