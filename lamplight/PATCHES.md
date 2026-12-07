@@ -149,6 +149,10 @@ llama.cpp changes its card-sharing protocol now and then (b12359, llama.cpp 1.0,
 
 llama.cpp is MIT licensed: Copyright (c) 2023-2026 The ggml authors. Its licence text ships in every Lamplight zip as `LICENSE-llama.cpp`.
 
+## Lamplight 48 (release lamplight-48b12359)
+
+Published Dec 7 from the `lamplight` branch (Lamplight 48, PR #51): lamplight-next at 56779cc07 (the "next56" build, build_info 12617, which loads Qwen 4's `qwen4` pre-tokenizer that 46 and 47 can't) plus 0284 (upstream Qwen4 MTP fixes). Checked on the test PC Dec 6: Qwen4 35B-A3B loads, 92.7 tok/s against next56's 92.0, the same words. Asked for by Lightsmith so Bob can install an engine that loads Qwen 4. Files: `lamplight-48b12359-win-x64.zip` and `-linux-x64.tar.gz`, each with a `.sha256`.
+
 ## Next build (branch lamplight-next, not released yet)
 
 - `0123-kv-body-sjkvarn.patch`: `LLAMA_KV_BODY=4/4|3/3|3/2` (K bits/V bits, off unless set, needs `LLAMA_KV_TIERS`): sealed blocks, SJ-KVaRN part 2. Words older than Progressive Memory's rings are sealed 128 at a time into SJ-KVaRN records (JakeATX's `sj_kvarn.h`, MIT, vendored unchanged; method Huawei KVarN, Apache-2.0) and read back under the rings. First step: the main cache is still kept, so it costs memory and saves none, and sealing runs on the processor (slow for 3-bit trellis). No Bob setting yet; an engine key for drift tests. It changes words. Test: `tests/kv-body.py`. On real brains: unproven in our lab, as we have yet to test.
