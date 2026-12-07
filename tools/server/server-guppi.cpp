@@ -771,6 +771,44 @@ void guppi_plan_load(common_params & p) {
         }
     }
 
+    // the biggest reading step memory allows (the owner, Dec 7: "the step size dance"; Avalon reads at 16K to 32K): the
+    // context is made at it, and the step tuner (guppi_steps) reads prompts from 256 up to it, settling on the fastest.
+    // With the experts in RAM, bigger steps borrow the expert cache's coldest slots for a read (0048, 0064) instead of
+    // owning the memory, so the cache keeps its size for writing. Otherwise a step is taken only while its extra working
+    // memory fits beside the chat and stays under LLAMA_GUPPI_STEP_SHARE (0.125) of the card. Off unless
+    // LLAMA_GUPPI_STEP_TUNE=1: a step change can change the words, which the exact-words rule doesn't allow yet.
+    int32_t ub_max = ub;
+    const int32_t step_cap = (int32_t) std::min<int64_t>(env_num("LLAMA_GUPPI_STEP_MAX", 32768), round_down(n, 256));
+    if (on_card && experts_home && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_on("LLAMA_GUPPI_STEP_TUNE")) {
+        ub_max = std::max<int32_t>(ub, std::min<int32_t>(16384, step_cap));
+        env_set("LLAMA_MOE_CACHE_BORROW", "1");
+        env_set("LLAMA_MOE_CACHE_BORROW_UB", std::to_string(ub_max));
+        if (env_str("LLAMA_MOE_STEP_FIT").empty()) {
+            env_set("LLAMA_MOE_STEP_FIT", "1");
+        }
+        notes.push_back("reading steps up to " + std::to_string(ub_max) + " borrow from the expert cache (0048)");
+    } else if (on_card && env_on("LLAMA_GUPPI_STEP_TUNE")) {
+        const double share = env_num("LLAMA_GUPPI_STEP_SHARE", 0.125) * (double) card_total;
+        const guppi_measure m0 = guppi_measure_at(p, mp, n, pick, ub);
+        double need0 = 0;
+        for (const int64_t v : m0.need) { need0 += (double) v; }
+        for (int32_t u = std::max<int32_t>(4096, ub*2); m0.ok && u <= step_cap; u *= 2) {
+            const guppi_measure m = guppi_measure_at(p, mp, n, pick, u);
+            if (!m.ok || m.need.size() != avail.size()) {
+                break;
+            }
+            std::vector<double> need;
+            double sum = 0;
+            for (const int64_t v : m.need) { need.push_back((double) v); sum += (double) v; }
+            if (!guppi_fits(need, avail, cache_floor) || sum - need0 > share) {
+                notes.push_back("reading step " + std::to_string(u) + " not taken: it needs " + std::to_string((int64_t) ((sum - need0)/1048576.0)) +
+                                " MiB more working memory" + (sum - need0 > share ? " (over the step share)" : " (no room)"));
+                break;
+            }
+            ub_max = u;
+        }
+    }
+
     if (guppi_has_guesser(p)) {
         notes.push_back("the guesser (" + std::string(p.speculative.has_dft() ? "draft brain" : "MTP head") +
                         ") counted: " + std::to_string(guesser_mib) + " MiB on the card(s)");
@@ -815,9 +853,12 @@ void guppi_plan_load(common_params & p) {
         p.fit_params = true;
         std::fill(p.fit_params_target.begin(), p.fit_params_target.end(), (size_t) margin);
     }
-    said("reading step", std::to_string(p.n_ubatch), std::to_string(ub));
-    p.n_ubatch = ub;
-    p.n_batch  = std::max(p.n_batch, ub);
+    said("reading step", std::to_string(p.n_ubatch), std::to_string(experts_home ? ub : ub_max));
+    p.n_ubatch = experts_home ? ub : ub_max; // with borrowing, the own step stays small and reads borrow up to ub_max
+    p.n_batch  = std::max(p.n_batch, ub_max);
+    if (env_str("LLAMA_LIVE_GUARD_CHAT_STEP").empty()) {
+        env_set("LLAMA_LIVE_GUARD_CHAT_STEP", "256"); // the fallback when the card strains: a tiny step
+    }
     if (stretch > 1.0) {
         p.rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_YARN;
         p.yarn_orig_ctx     = (int32_t) native;
@@ -861,7 +902,8 @@ void guppi_plan_load(common_params & p) {
     plan["cache_type"]     = ggml_type_name(pick.main);
     plan["kv_tiers"]       = pick.tiers();
     plan["chat_mib"]       = (int64_t) kv_mib;
-    plan["n_ubatch"]       = ub;
+    plan["n_ubatch"]       = p.n_ubatch;
+    plan["step_max"]       = ub_max;
     plan["experts_in_ram"] = experts_home;
     plan["moe_cache_floor_mib"] = (int64_t) (cache_floor / 1048576.0);
     plan["moe_cache_fill"] = experts_home;
@@ -1257,4 +1299,67 @@ bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_d
         return false;
     }
     return true;
+}
+
+// ---- the step tuner ----
+
+void guppi_steps::init(uint32_t max_step) {
+    lo     = (uint32_t) std::max(32.0, env_num("LLAMA_GUPPI_STEP_MIN", 256));
+    max    = std::max(lo, max_step);
+    on     = env_on("LLAMA_GUPPI_STEP_TUNE") && max > lo;
+    cur    = lo;
+    prev   = -1;
+    settled = false;
+    rate.clear();
+    seen.clear();
+}
+
+uint32_t guppi_steps::step(int64_t now_ms) const {
+    if (!on) {
+        return 0;
+    }
+    return now_ms < strain_until ? lo : cur;
+}
+
+bool guppi_steps::feed(uint32_t s, int32_t n_tokens, double ms) {
+    if (!on || settled || s != cur || ms <= 0 || n_tokens < (int32_t) s) {
+        return false;
+    }
+    const double r = n_tokens / ms;
+    rate[s] = seen[s] == 0 ? r : 0.5*(rate[s] + r);
+    if (++seen[s] < 2) {
+        return false; // two reads at each step
+    }
+    if (cur*2 <= max && (prev < 0 || rate[cur] > prev*1.03)) {
+        prev = rate[cur];
+        cur *= 2;
+        return true;
+    }
+    uint32_t best = cur;
+    for (const auto & [k, v] : rate) {
+        if (v > rate[best]) { best = k; }
+    }
+    cur = best;
+    settled = true;
+    return true;
+}
+
+void guppi_steps::strain(int64_t now_ms, int64_t hold_ms) {
+    if (!on) {
+        return;
+    }
+    strain_until = now_ms + hold_ms;
+    cur = lo;
+    prev = -1;
+    settled = false;
+    rate.clear();
+    seen.clear();
+}
+
+common_json guppi_steps::to_json() const {
+    common_json r = common_json::object();
+    for (const auto & [k, v] : rate) {
+        r[std::to_string(k)] = v * 1000.0; // tokens per second
+    }
+    return common_json { {"on", on}, {"step", cur}, {"min", lo}, {"max", max}, {"settled", settled}, {"read_tok_s", r} };
 }

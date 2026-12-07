@@ -368,6 +368,30 @@ try:
     stop(p)
     check('heat: LLAMA_GUPPI_HEAT=0 turns it off', l5 == 0 and 'heat guard on' not in text(log), l5)
 
+    # ---- the step dance (the owner, Dec 7): the biggest step memory allows, prompts ramp from 256 and settle ----
+    # (at 256K of chat a step's mask alone is step x 256K x 2 bytes: 2 GiB at 4096, so the stand-in card is 16 GB here)
+    pl, t = plan_at(16_000_000, {'LLAMA_GUPPI_STEP_TUNE': '1'}, ('-np', '1', '-fa', 'on'))
+    pl0, _ = plan_at(16_000_000, extra=('-np', '1', '-fa', 'on'))
+    check('steps: off by default (the words rule): the base step only', pl0.get('step_max') == pl0.get('n_ubatch'), pl0)
+    check('steps: a roomy card makes the context at a bigger step than the base step', pl.get('step_max', 0) > 2048 and pl.get('n_ubatch') == pl.get('step_max'), pl)
+    tf2 = os.path.join(WORK, 'temp2.txt'); open(tf2, 'w').write('40')
+    senv = {**G, 'LLAMA_GUPPI_STEP_TUNE': '1', 'LLAMA_GUPPI_TEST_CARD_KIB': '16000000', 'LLAMA_GUPPI_STEP_MAX': '4096', 'LLAMA_GUPPI_TICK_MS': '200', 'LLAMA_GUPPI_TEST_TEMP': tf2}
+    p, log = serve(18360, senv, ['-np', '1', '-fa', 'on'])
+    LONG = [1] + [3 + (i * 53) % 300 for i in range(4200)]
+    def read_long():
+        return post(18360, '/completion', {'prompt': LONG, 'n_predict': 8, 'temperature': 0, 'cache_prompt': False, 'return_tokens': True})
+    outs = [read_long() for _ in range(12)]
+    st = (plan_of(18360).get('live') or {}).get('steps') or {}
+    after = [read_long().get('tokens') for _ in range(2)]
+    check('steps: the ramp starts at 256, tries a bigger step, and settles on the faster', st.get('settled') is True and '256' in st.get('read_tok_s', {}) and
+          len(st.get('read_tok_s', {})) >= 2 and 256 <= st.get('step', 0) <= 4096, st)
+    check('steps: once settled, the same words every time', after[0] == after[1] and after[0] is not None)
+    check('steps: the log shows the ramp', 'step tuner: prompts read from step 256' in text(log) and 'settled on step' in text(log))
+    open(tf2, 'w').write('90'); time.sleep(1)
+    st2 = (plan_of(18360).get('live') or {}).get('steps') or {}
+    stop(p)
+    check('steps: strain (heat) drops back to the tiny step and ramps again', st2.get('settled') is False and st2.get('step') == 256 and 'strain (heat)' in text(log), st2)
+
     # ---- over the card: always warned; refused with LLAMA_CARD_OVER=refuse (GUPPI off, --fit off, every layer on) ----
     over = ['-np', '1', '-c', str(NATIVE), '--fit', 'off', '-ngl', '99']
     p, log = serve(18340, {'LLAMA_GUPPI_TEST_CARD_KIB': '2000'}, over)

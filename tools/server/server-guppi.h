@@ -12,6 +12,7 @@
 #include "json.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,26 @@ struct guppi_live_out {
     bool    game_end   = false; // come back onto the card
     int     heat_level = 0;     // 0 full speed; 1 rest as long as each step works (half speed); 2 rest 4x (a fifth)
     std::string why;
+};
+
+// the step tuner: prompts are read from a tiny step (LLAMA_GUPPI_STEP_MIN, 256) up, doubling while reading gets at least
+// 3% faster (two reads at each step), then it settles on the fastest. Strain (heat, the card's edge, a spill) drops it to
+// the tiny step for a while and the ramp starts again. Only the reading step changes; like any step change it can move
+// the summing order, so a settled step is kept (the same words from then on). Off unless LLAMA_GUPPI_STEP_TUNE=1 (the words rule).
+struct guppi_steps {
+    bool     on = false;
+    uint32_t lo = 256, max = 0, cur = 256;
+    double   prev = -1;
+    bool     settled = false;
+    int64_t  strain_until = -1;
+    std::map<uint32_t, double> rate; // tokens per ms
+    std::map<uint32_t, int>    seen;
+
+    void     init(uint32_t max_step);
+    uint32_t step(int64_t now_ms) const;              // 0 = leave the context's own step
+    bool     feed(uint32_t s, int32_t n_tokens, double ms); // a read at step s; true when the step changed
+    void     strain(int64_t now_ms, int64_t hold_ms);
+    common_json to_json() const;
 };
 
 struct guppi_live {

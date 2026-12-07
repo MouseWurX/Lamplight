@@ -1663,6 +1663,9 @@ private:
     common_params     gup_card_params;   // what the brain ran with on the card, for coming back after a game
     json              gup_last = nullptr; // the last thing the live part did
     int               gup_spill_fixes = 0;
+    guppi_steps       gup_steps;           // Lamplight 0287: the step tuner
+    llama_context *   gup_steps_ctx = nullptr;
+    uint32_t          gup_steps_ub  = 0;
     int               gup_heat_level  = 0; // Lamplight 0287: the heat guard's rest level (0 none, 1 half speed, 2 a fifth)
     int64_t           gup_write_steps = 0;
     int64_t           gup_write_us    = 0;
@@ -1899,6 +1902,20 @@ private:
         }
         const guppi_live_out out = gup.tick(in);
         json did = json::object();
+        {
+            // strain drops the step tuner to the tiny step for a while (heat, the card's edge, a spill)
+            llama_live_guard_state st = {};
+            llama_live_guard_get(ctx_tgt, &st);
+            const char * sl = getenv("LLAMA_GUPPI_SPILL_MIB");
+            const int64_t limit = sl && atoll(sl) > 0 ? atoll(sl) : 256;
+            const bool strain = out.heat_level > 0 || (st.on && (st.hot || st.spill_mib > limit));
+            if (strain && gup_steps.on && (gup_steps.cur != gup_steps.lo || gup_steps.settled)) {
+                gup_steps.strain(in.now_ms, 30000);
+                SRV_INF("guppi: step tuner: strain (%s), reading at step %u for 30 s, then ramping again\n",
+                        out.heat_level > 0 ? "heat" : st.hot ? "the card is slowed" : "spill", gup_steps.lo);
+                did["step_strain"] = true;
+            }
+        }
         if (out.heat_level != gup_heat_level) {
             SRV_INF("guppi: heat level %d -> %d (%s; %.0f C, step %.1f ms, best %.1f ms)%s\n", gup_heat_level, out.heat_level,
                     gup.heat_why.c_str(), in.heat_c, gup.last_step_ms, gup.best_step_ms,
@@ -1980,6 +1997,7 @@ private:
         j["live"]["warm_pinned"] = wp.n_pinned;
         j["live"]["warm_ranked"] = wp.n_ranked;
         j["live"]["last"] = gup_last;
+        j["live"]["steps"] = gup_steps.to_json();
         return j;
     }
 
@@ -5917,7 +5935,22 @@ private:
         int32_t n_batch = llama_n_batch(ctx_tgt);
         for (int32_t off = 0; off < batch.size(); off = off_next) {
             const int32_t n_tokens = std::min(n_batch, batch.size() - off);
-            const int64_t t_step0 = gup_on ? ggml_time_us() : 0; // Lamplight 0287: the heat guard's step time
+            // Lamplight 0287: the step tuner sets this read's step (a context made again starts the ramp again)
+            uint32_t gup_step = 0;
+            if (guppi_enabled() && n_tokens > 16) {
+                const uint32_t ctx_ub = llama_n_ubatch(ctx_tgt);
+                if (gup_steps_ctx != ctx_tgt || gup_steps_ub != ctx_ub) {
+                    gup_steps_ctx = ctx_tgt;
+                    gup_steps_ub  = ctx_ub;
+                    gup_steps.init(ctx_ub);
+                    if (gup_steps.on) {
+                        SRV_INF("guppi: step tuner: prompts read from step %u up to %u, settling on the fastest\n", gup_steps.lo, gup_steps.max);
+                    }
+                }
+                gup_step = gup_steps.step(ggml_time_us()/1000);
+                llama_set_step_use(ctx_tgt, gup_step);
+            }
+            const int64_t t_step0 = gup_on || gup_step > 0 ? ggml_time_us() : 0; // Lamplight 0287: step and heat timing
             try {
                 scoped_timer t(t_decode, n_decode);
                 // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()
@@ -5954,6 +5987,14 @@ private:
             }
             // Lamplight 0287: GUPPI's heat guard. Writing steps (small batches) are timed for the throttle watch; when
             // hot, the loop rests as long as the step worked (level 1, half speed) or 4x (level 2). Waits only.
+            if (gup_step > 0 && n_tokens >= (int32_t) gup_step && !gup_steps.settled) {
+                llama_synchronize(ctx_tgt); // the read's real time (decode is async)
+                const uint32_t was = gup_steps.cur;
+                if (gup_steps.feed(gup_step, n_tokens, (ggml_time_us() - t_step0)/1000.0)) {
+                    SRV_INF("guppi: step tuner: %u tokens at step %u: %.0f tok/s; %s %u\n", n_tokens, was,
+                            gup_steps.rate[was]*1000.0, gup_steps.settled ? "settled on step" : "trying step", gup_steps.cur);
+                }
+            }
             if (gup_on) {
                 const int64_t step_us = ggml_time_us() - t_step0;
                 if (n_tokens <= 16) {
