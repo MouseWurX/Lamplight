@@ -64,3 +64,8 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   16 GB, RTX PRO 5000 / 6000 Blackwell), and a request with no card free stays queued (summary `waiting: ...`) and is
   tried again every 10 min until 12 h old, also across a dispatcher restart. Mock-tested (wait, restart, card frees up;
   wait until expiry). The laptop loads it on its next restart (`dispatch.mjs` around `rent()` and the main loop).
+- Dec 7 1:21-1:31 PM desktop time: desktop calibration (build 22d374a, same kit). calibration.json now holds these numbers.
+  Desktop / pod: plain CUDA 0.57-0.58, CUDA MTP 0.56-0.61, plain Vulkan 0.57-0.60: the estimate holds. Vulkan MTP 1.93 / 1.04
+  / 0.70: the pod's vk-cal-mtp row is suspect (code 34 tok/s, below its own plain 79); rerun it and find why before trusting
+  that row. CUDA MTP words differ from plain on explain and summary on the desktop too (repeatable, same places every pass;
+  code matches); Vulkan MTP n3 exact matches plain on all three on the desktop.
