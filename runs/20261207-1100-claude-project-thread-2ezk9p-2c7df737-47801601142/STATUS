@@ -29,3 +29,5 @@ run-s35-ckpt 11:52:54
 run-s35-alloc-plan 11:54:16
 run-s35-mtp1 11:55:53
 run-s35-mtp2 11:56:10
+run-s35-mtp2-gate 11:56:27
+run-s35-mtp2-fuse 11:56:44
