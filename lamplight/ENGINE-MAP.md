@@ -1671,6 +1671,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** any new N-dependent choice in `ggml_vk_flash_attn` or `ggml_vk_should_use_mmvq`; matrix-vector shaders whose per-thread split depends on NUM_COLS (run `test-round-rows Vulkan0 --exact`).
 - **Tests:** `test-round-rows Vulkan0 --exact` (fails on any differing bit); `test-backend-ops` with the key on.
 
+### 0295-vk-wide-rows: wider rounds compute more weight rows per workgroup (`GGML_VK_WIDE_ROWS=N`)
+- **Why:** with exact rounds (0243) MTP n7's 8-row checks run on the matrix-vector kernels, which on the 5070 Ti through Vulkan ran at 52-54 tok/s against 90 on the tiled kernels (npc, Dec 3). Each workgroup re-reads all of the round's activation rows for its 2-4 weight rows; more weight rows a workgroup cut that re-reading.
+- **How:** `ggml_vk_wide_rows(device, cols, base_rows, subgroup)` (next to `ggml_vk_round_rows`); in `ggml_vk_load_shaders`, inside the per-width loop of the matrix-vector pipelines, every rows-per-workgroup value (`rm_stdq`, `rm_kq`, `rm_iq`, `rm_*_int`, the float types' 2) is multiplied by `wr` for widths of 2+, both as the shader's NUM_ROWS spec constant and as `wg_denoms[0]` (the dispatch). Capped by the same shared-memory formula as `ggml_vk_mul_mat_vec_cols_fit`, so a wide round never drops to the tiled path because of it. One-row pipelines are unchanged.
+- **Key:** `GGML_VK_WIDE_ROWS=2|4|8` (off when unset or 1).
+- **Upstream files:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`, `tests/test-backend-ops.cpp` (perf cases time 8 rows too).
+- **Re-check on rebase:** new matrix-vector pipelines in that loop (give them `wr`); any shader whose per-thread split of K depends on NUM_ROWS (would break exactness: run `test-round-rows Vulkan0 --exact` with the key).
+- **Tests:** `GGML_VK_WIDE_ROWS=N test-round-rows Vulkan0 --exact`; `test-backend-ops perf -o MUL_MAT -p 'n=(1|4|8|16),k='`; the pod kit `lamplight/bench/vk-nvidia`.
+
 ### 0244-vk-tuning-tables: per-card Vulkan tuning tables (`GGML_VK_TUNING=<file>`)
 - **Why:** FLYX (enwove/flyx, Apache-2.0) keeps measured kernel choices per card (`variants/<arch>/tables/<sku>.toml`, written by `cuda_bench tune`; +4.4% plain on the 5070 Ti per its notes). ggml-vulkan's equivalents are guesses by vendor.
 - **How:** new header `ggml-vulkan-tuning.h` (parser, no new dependency); `vk_device_struct::tuning` loaded at device init from `GGML_VK_TUNING` for sections whose `device =` is part of the card's name. Hooks: `ggml_vk_should_use_mmvq` (after FORCE/DISABLE and exact rounds, before the guesses), both matrix-vector workgroup heuristics (`dmmv_wg`), `ggml_vk_mul_mat_vec_max_cols` (`round_rows`, after `GGML_VK_ROUND_ROWS`). `lamplight/tools/vk-tune.py` times choices with `test-backend-ops perf`.

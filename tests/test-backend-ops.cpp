@@ -14601,7 +14601,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
 
     // Lamplight 0139: NariQ coded linears against plain GGUF weights of about the same size, at Qwen3.8-27B's MLP shape
     // (5120 -> 17408 and back), one token (decode) to 512 (prefill); the speed bar is "not slower than the plain type"
-    for (int t : {1, 4, 16, 32, 64, 128, 512}) {
+    for (int t : {1, 4, 8, 16, 32, 64, 128, 512}) {
         for (ggml_type type : {GGML_TYPE_TRL2, GGML_TYPE_TRL3, GGML_TYPE_TRL4}) {
             test_cases.emplace_back(new test_trellis(type, 5120, 17408, t, {1, 128, 1}, {1, 128, 1}));
             test_cases.emplace_back(new test_trellis(type, 17408, 5120, t, {1, 128, 1}, {1, 128, 1}));
