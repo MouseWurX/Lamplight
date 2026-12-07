@@ -1378,10 +1378,13 @@ bool guppi_steps::feed(uint32_t s, int32_t n_tokens, double ms) {
     if (!on || settled || s != cur || ms <= 0 || n_tokens < (int32_t) s) {
         return false;
     }
+    // the best of LLAMA_GUPPI_STEP_READS (3) reads at each step: a read is only ever slowed (other work, a first
+    // read warming up), never sped up, so the best is the step's own speed (5090, Dec 7: two averaged reads with an
+    // MTP guesser put step 512 under 256 and settled at 256, reading 687 tok/s where hand-set flags read 915)
     const double r = n_tokens / ms;
-    rate[s] = seen[s] == 0 ? r : 0.5*(rate[s] + r);
-    if (++seen[s] < 2) {
-        return false; // two reads at each step
+    rate[s] = seen[s] == 0 ? r : std::max(rate[s], r);
+    if (++seen[s] < (int) std::max(1.0, env_num("LLAMA_GUPPI_STEP_READS", 3))) {
+        return false;
     }
     if (cur*2 <= max && (prev < 0 || rate[cur] > prev*1.03)) {
         prev = rate[cur];
