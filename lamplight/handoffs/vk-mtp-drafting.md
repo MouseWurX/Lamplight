@@ -37,10 +37,14 @@ MTP drafting through Vulkan as fast as on CUDA, with every answer word for word 
   delta-net core, exact. Cause: MMVQ (8-bit activations) for one row above k=4096 on NVIDIA. Fix in 0301: no MMVQ
   under exact rounds. Needs a card run (round-diff + test-round-rows) to confirm.
 
+- Run 5 rows: mtp3 exact 117.7 / 90.6 / 101.7 (best; +46/14/28% vs plain), mtp3 exact w4 95.8 / 73.8 / 82.9,
+  mtp7 exact w4 86.2 / 50.8 / 69.4 (read-once loop hurt it). n=8 still costs 7-9x n=1 on iq2/iq3: the real fix is
+  an exact tiled kernel (same tile and sum order for one token and a round).
+
 ## Next steps
 - Run 5 (needs the owner's go, ~$1 left of today's $5): round-diff on the 27B, then plain-exact, mtp3-exact,
   mtp3-exact-w4, mtp7-exact-w4 with 0301 and the IQ3 change; summary words must all say yes.
-- Done: read-once loop for iq2_xxs / iq2_xs / iq2_s, those types plus iq1 in test-round-rows. Left: iq1_s / iq1_m loop; GATED_DELTA_NET / SSM_CONV in
+- Read-once loop for IQ3/IQ2 tried and removed: run 5 mm-perf, iq3_xxs n=8 141.7 -> 170 us (register pressure). iq2/iq1 and k=6144 stay in test-round-rows. GATED_DELTA_NET / SSM_CONV matched in round-diff; could still go in
   `test-round-rows`.
 - Bigger prize: an exact tiled path (same tile shape for one token and rounds) to reach the inexact 128 tok/s.
 0. Runs now go through the stand-in bench (`lamplight/bench/standin`, PR 59): push a commit with `Standin: go` once the repo secret `RUNPOD_API_KEY` exists. Rows for this branch (names put them in the GUPPI group, so words are compared with `vk-g-plain`):
@@ -69,7 +73,7 @@ MTP drafting through Vulkan as fast as on CUDA, with every answer word for word 
   `ggml_vk_mul_mat_vec_cols_fit`, the per-width loop in `ggml_vk_load_shaders`, `ggml_vk_should_use_mmvq`,
   `ggml_vk_get_dequantize_mul_mat_vec`), shaders `vulkan-shaders/mul_mat_vec*.comp`, test `tests/test-round-rows.cpp`,
   tool `examples/round-diff/round-diff.cpp` (RD_GEN, RD_FILTER, RD_CAPTURE=0 keeps fusion), ADD+RMS_NORM merge test in
-  `ggml_vk_build_graph` (0301), IQ3 `calc_superblock_cols_once` in `vulkan-shaders/mul_mat_vec_iq3_xxs.comp`.
+  `ggml_vk_build_graph` (0301).
 
 ## Links
 - AMD kit this one is built from: PR #56 (`lamplight/bench/amd`).
