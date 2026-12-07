@@ -19,7 +19,8 @@ owner's desktop only if the owner says so.
 - Correction: both tries (780a02f, bb70fc8) died on the laptop's old dispatcher calling a RunPod address it can't
   reach (fixed by PR 71), not a card shortage. Dec 7 3:36 AM Edmonton: dispatcher restarted; go pushed a third time.
 - Third try (9a159b9, 4:00 AM) also came back "no RTX 5090 free" while other threads' pods rented minutes later;
-  fourth go pushed 5:20 AM Edmonton.
+  fourth go pushed 5:20 AM Edmonton; it also came back "no card". PR 75 (dispatcher retries 30 min, every card type,
+  RTX PRO 6000 fallback, RunPod's real answer in summary.txt) loads on the laptop's next restart. Fifth go 6:55 AM.
 
 ## What "handles well" means here
 - Tool result of T tokens (agent chat: ask, tool call, tool result, answer), 5 planted facts pairs at 5/30/50/70/95%:
