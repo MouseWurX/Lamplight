@@ -1,0 +1,7 @@
+{
+ "_about": "The owner's desktop (RTX 5070 Ti 16 GB) reference numbers, tok/s for prompts code / explain / summary, with the cal-* rows' flags. Sources: CUDA MTP 0279 (Dec 4), plain ~59 (Dec 6), Vulkan plain ~46 and MTP n3 exact (Dec 3, build 6a0f020; code 81 read Dec 6). Update when the desktop is measured again.",
+ "cu-cal-plain": [59, 59, 59],
+ "cu-cal-mtp":   [190, 102, 160],
+ "vk-cal-plain": [46, 46, 46],
+ "vk-cal-mtp":   [81, 61, 71]
+}
