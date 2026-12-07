@@ -15,6 +15,12 @@
    "line": "",
    "fails": []
   },
+  "rr-vk-exact": {
+   "exit": "0",
+   "ok": true,
+   "line": "",
+   "fails": []
+  },
   "rr-vk": {
    "exit": "0",
    "ok": true,

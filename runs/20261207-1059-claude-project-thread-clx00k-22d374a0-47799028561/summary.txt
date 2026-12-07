@@ -8,6 +8,7 @@ Tests
   rr-cuda-exact    FAIL (exit 1)  
       test-round-rows: FAILED (240 checks differ with exact rounds on)
   rr-cuda          pass  
+  rr-vk-exact      pass  
   rr-vk            pass  
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
