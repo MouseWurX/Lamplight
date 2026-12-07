@@ -22,4 +22,5 @@ for byte the plain one. `summary.txt` (first line PASS or CHECK) and `summary.js
 - Dec 7, 12:14 UTC (commit fde65e1, request 47812946778): not run, no RTX 5090 free on RunPod; nothing spent.
 - Dec 7, 13:10 UTC (commit 5de327a, request 47823520159): not run, no RTX 5090 free again; nothing spent.
 - Dec 7, 13:32 UTC (commit a74aba0, request 47828013053): not run, no RTX 5090 free; nothing spent. (The bench now builds for any card: CUDA arch native.)
-- Dec 7, 13:58 UTC: asked again.
+- Dec 7, 14:23 UTC (commit 344cfaf, request 47836477952): not run, no RTX 5090 free; nothing spent.
+- Dec 7, 14:35 UTC: asked a last time today.
