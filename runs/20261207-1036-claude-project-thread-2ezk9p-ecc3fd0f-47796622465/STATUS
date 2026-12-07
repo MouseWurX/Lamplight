@@ -16,3 +16,5 @@ run-s27-mtp-gate 10:46:24
 run-s27-mtp-sign-head 10:46:44
 run-s27-mtp-look-rest 10:47:04
 run-s27-mtp-async-in 10:47:24
+run-s27-mtp-reserve 10:47:44
+run-s27-mtp-ckpt 10:48:04
