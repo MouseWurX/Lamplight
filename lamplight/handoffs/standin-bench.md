@@ -17,6 +17,10 @@ Owner's rule (Dec 7): the RunPod key never goes on GitHub. It stays on the lapto
   login, so results can't be pushed (owner signs in once at the laptop). Launcher and key wiring are on the laptop
   (private paths in project memory).
 
+- Dec 7 01:48 local: owner started the dispatcher (budget set, GitHub sign-in works, results push). First rents failed:
+  rest.runpod.io does not resolve from the laptop. Fixed: the RunPod v2 API the laptop's own rental script uses
+  (api.runpod.io/v2, one card type per call, no volume), and an unreachable API is no longer reported as "no card free".
+
 ## Next steps
 1. Merge this. Start `node dispatch.mjs` on the laptop with the owner's typed go (one go; it keeps running). Its key
    comes from the laptop's existing rental setup; never print or read it.
