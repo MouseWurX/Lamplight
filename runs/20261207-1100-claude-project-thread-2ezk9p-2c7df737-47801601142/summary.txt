@@ -23,5 +23,7 @@ s35-borrow                      95.8    0.99      1145    0.96      37.64      -
 s35-step-tune                   95.3    0.99       744    0.63      57.88      -     31071  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_STEP_TUNE=1 |  
 s35-step-fit                    93.3    0.97      1241    1.04      34.74      -     31071  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_STEP_FIT=1 LLAMA_EQUAL_PARTS=1 | -b 16384 
 s35-borrow-write                82.7    0.86      1838    1.54      23.46      -     30095  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_WRITE=1 | -b 16384 
+s35-all-groups                  94.4    0.98      1544    1.30      27.91      -     31071  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=1 | -b 16384 
+s35-shelf                                        FAILED: no-start  LLAMA_GUPPI=1 LLAMA_MOE_CACHE_TAIL=1 |  
 
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
