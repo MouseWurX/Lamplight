@@ -4,6 +4,10 @@ vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
 built on the pod: 22d374a
 
+CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  cu-g-plain       111.2    111.3    110.6       3259    0.22 / 6.76      -, -, -          ref,ref,ref,ref  -/-/-
+  GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
+
 Tests
   rr-cuda-exact    FAIL (exit 1)  
       test-round-rows: FAILED (240 checks differ with exact rounds on)

@@ -1,5 +1,33 @@
 {
- "rows": {},
+ "rows": {
+  "cu-g-plain": {
+   "tps": [
+    111.16040508997051,
+    111.25350396321426,
+    110.57710961646895
+   ],
+   "read_tps": 3258.923512068349,
+   "ttft_a": 0.22419970610644668,
+   "ttft_d": 6.760859993984923,
+   "kept": [
+    "-",
+    "-",
+    "-"
+   ],
+   "same_words": [
+    "ref",
+    "ref",
+    "ref",
+    "ref"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  }
+ },
  "tests": {
   "rr-cuda-exact": {
    "exit": "1",
