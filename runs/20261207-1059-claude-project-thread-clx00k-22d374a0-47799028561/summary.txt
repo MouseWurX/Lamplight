@@ -11,6 +11,10 @@ CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b
   cu-g-plain       111.2    111.3    110.6       3259    0.22 / 6.76      -, -, -          ref,ref,ref,ref  59/59/59
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
+Vulkan            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  vk-g-plain        79.1     79.0     78.4       2804    0.26 / 7.89      -, -, -          ref,ref,ref,ref  -/-/-
+  GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
+
 Tests
   rr-cuda-exact    FAIL (exit 1)  
       test-round-rows: FAILED (240 checks differ with exact rounds on)
