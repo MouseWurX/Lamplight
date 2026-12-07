@@ -5,7 +5,9 @@
 #     optional lines "Standin-Runs: <row and test names>", "Standin-Cap: <USD>", "Standin-Rows: <name|cu or vk|env|args;...>"
 #   - Run workflow in the Actions tab (any branch or commit).
 # Every branch rents its own pod, so several threads test at once; a second go on the same branch waits for the first.
-# Money: RUNPOD_API_KEY repo secret; refuses unless the balance stays >= $20 after this cap; pod deleted at DONE or cap.
+# Renting: GitHub only builds (a free check) and queues a request on branch standin-queue. The owner's laptop runs
+# lamplight/bench/standin/dispatch.mjs, which keeps the RunPod key on the laptop, rents, and pushes results to
+# standin-results. No RunPod key is ever on GitHub. Money: refuses unless the balance stays >= $20 after the cap.
 name: Stand-in bench
 
 on:
@@ -25,7 +27,7 @@ on:
         description: 'Cost cap in USD for this pod'
         default: '4'
       rent:
-        description: 'Rent the pod (off = builds only)'
+        description: 'Queue a pod run for the laptop dispatcher (off = builds only)'
         type: boolean
         default: true
 
@@ -142,87 +144,34 @@ jobs:
           path: art/
           retention-days: 3
 
-  rent:
+  # A request for the owner's laptop dispatcher (dispatch.mjs), which holds the RunPod key on the laptop and rents
+  # the pod. No RunPod key is ever on GitHub. Branch standin-queue, requests/<run>.json; results come back on
+  # standin-results.
+  queue:
     needs: [gate, build-cuda, build-vulkan]
     if: needs.gate.outputs.go == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 420
-    concurrency:
-      group: standin-${{ github.ref }}
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      actions: read   # the pod downloads the builds with this job's own token, which ends with the job
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.gate.outputs.ref }}
-          sparse-checkout: lamplight/bench/standin
-      - id: kit
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: standin-kit
-          path: lamplight/bench/standin/
-          retention-days: 3
-      - name: Rent, bench, delete
-        env:
-          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
-          GH_ART_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          ART_KIT: ${{ steps.kit.outputs.artifact-id }}
-          ART_CUDA: ${{ needs.build-cuda.outputs.art }}
-          ART_VK: ${{ needs.build-vulkan.outputs.art }}
-          CAP_USD: ${{ needs.gate.outputs.cap }}
-          RUNS_LIST: ${{ needs.gate.outputs.runs }}
-          EXTRA_ROWS: ${{ needs.gate.outputs.rows }}
-          RUN_NAME: ${{ needs.gate.outputs.name }}
-          GPU_TYPES: ${{ vars.STANDIN_GPUS || 'NVIDIA GeForce RTX 5090' }}
-          STANDIN_FREE_MIB: ${{ vars.STANDIN_FREE_MIB || '15360' }}
-        run: python3 -I lamplight/bench/standin/rent.py results
-      - name: Backstop (a cancelled run still deletes its pod)
-        if: always()
-        env:
-          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
-          RUN_NAME: ${{ needs.gate.outputs.name }}
-        run: python3 -I lamplight/bench/standin/rent.py results --cleanup
-      - name: Summary
-        if: always()
-        run: |
-          { echo '```'; cat results/summary.txt 2>/dev/null || echo "no summary"; echo; cat results/pod.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: standin-results
-          path: results/
-          retention-days: 30
-
-  # results kept where every thread can read them with git: branch standin-results, runs/<date>-<branch>-<commit>-<run>/
-  publish:
-    needs: [gate, rent]
-    if: always() && needs.gate.outputs.go == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: standin-results
-          path: results
-        continue-on-error: true
-      - name: Commit to standin-results
+      - name: Queue the request
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BR: ${{ github.ref_name }}
           REF: ${{ needs.gate.outputs.ref }}
-          RENT: ${{ needs.rent.result }}
+          RUNS: ${{ needs.gate.outputs.runs }}
+          ROWS: ${{ needs.gate.outputs.rows }}
+          CAP: ${{ needs.gate.outputs.cap }}
         run: |
-          d="runs/$(date -u +%Y%m%d-%H%M)-$(echo "$BR" | tr '/' '-')-$(echo "$REF" | cut -c1-8)-${GITHUB_RUN_ID}"
-          git init -q r && cd r && git config user.name "lamplight-standin" && git config user.email "actions@users.noreply.github.com"
+          git init -q q && cd q && git config user.name "lamplight-standin" && git config user.email "actions@users.noreply.github.com"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
-          if git fetch -q --depth 1 origin standin-results; then git checkout -q -b standin-results FETCH_HEAD; else git checkout -q --orphan standin-results; fi
-          mkdir -p "$d"; cp ../results/summary.txt ../results/summary.json ../results/pod.txt ../results/STATUS "$d/" 2>/dev/null || true
-          [ -s "$d/summary.txt" ] || echo "no summary: rent job $RENT, see the Actions run ${GITHUB_RUN_ID}" > "$d/summary.txt"
-          git add -A && git commit -qm "stand-in results: $BR $REF (run ${GITHUB_RUN_ID})"
-          for i in 1 2 3 4; do git push -q origin HEAD:standin-results && exit 0; sleep $((i*5)); git fetch -q --depth 1 origin standin-results && git rebase -q FETCH_HEAD || true; done
+          sha=$(git ls-remote origin "$REF" | head -1 | cut -f1); [ -n "$sha" ] || sha="$REF"
+          python3 -c "import json,os,sys; json.dump({'run': os.environ['GITHUB_RUN_ID'], 'branch': os.environ['BR'], 'ref': sys.argv[1], 'runs': os.environ['RUNS'], 'rows': os.environ['ROWS'], 'cap': float(os.environ['CAP']), 'queued': __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()}, open('../req.json','w'), indent=1)" "$sha"
+          for i in 1 2 3 4 5; do
+            if git fetch -q --depth 1 origin standin-queue; then git checkout -q -B standin-queue FETCH_HEAD; else git checkout -q --orphan standin-queue; fi
+            mkdir -p requests && cp ../req.json "requests/${GITHUB_RUN_ID}.json" && git add requests && git commit -qm "stand-in request: $BR (run ${GITHUB_RUN_ID})"
+            git push -q origin HEAD:standin-queue && { echo "queued requests/${GITHUB_RUN_ID}.json"; cat ../req.json; exit 0; }
+            sleep $((i*4))
+          done
           exit 1

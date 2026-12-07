@@ -5,8 +5,10 @@ check, and only when the owner says so.
 
 **What it is:** a rented RTX 5090 on RunPod (Blackwell, the same chip family as the 5070 Ti, about $1.39/h) with its
 memory held down to the desktop's free 16 GB (`vram-hold`), so GUPPI plans the way it would on the desktop.
-Builds are made by GitHub (`.github/workflows/standin.yml`, free for this public repo), so the pod never builds.
-Every branch rents its own pod: several threads test at once.
+GitHub builds every requested commit first (`.github/workflows/standin.yml`, free for this public repo), so a commit
+that does not build never rents a pod; the pod then builds it with the same flags. The RunPod key never leaves the
+owner's laptop: the laptop runs `dispatch.mjs`, which rents. Up to 3 pods at once (one per request), so several threads
+test at the same time.
 
 ## Start a run
 Push a commit whose message has the line
@@ -16,6 +18,17 @@ Push a commit whose message has the line
 Optional lines: `Standin-Cap: 3` (USD, default 4, at most 12), `Standin-Runs: cu-g-plain cu-g-mtp rr-cuda` (only these),
 `Standin-Rows: myrow|cu|LLAMA_X=1|-md $D --spec-type draft-mtp;...` (extra rows). `Standin: build` only builds (free).
 Or: Actions tab, "Stand-in bench", Run workflow, pick a branch or commit.
+GitHub then queues the request on branch `standin-queue` (`requests/<run>.json`); the laptop dispatcher picks it up
+within a minute while it runs. A `CLAIMED` file appears in the results folder when its pod starts.
+
+## The laptop dispatcher (owner's laptop, started once)
+PowerShell, in a folder for its working files, with the laptop's own RunPod key in `RUNPOD_API_KEY`:
+
+    node dispatch.mjs
+
+It needs Node 18+ and git with push rights (results go to `standin-results`). Ctrl+C or closing the window deletes
+every pod it started. Settings: `MAX_PODS` (3), `FLOOR_USD` (20), `MAX_PRICE` (2.0), `MAX_AGE_H` (12: older requests are
+skipped), `STANDIN_FREE_MIB` (15360). Its log: `standin-dispatch/dispatch.log`; full pod logs: `standin-dispatch/logs/`.
 The workflow file must be on the pushed branch (branches from lamplight-next after this PR merged have it).
 
 ## What it runs (27B UD-IQ3_XXS + MTP Q4_0, unsloth/Qwen3.8-27B-GGUF; prompts code / explain / summary, 512 words, greedy)
@@ -37,19 +50,18 @@ in our lab, as we have yet to test (first desktop confirmation pending, when the
 
 ## Results
 - Branch `standin-results`, folder `runs/<date>-<branch>-<commit>-<run>/`: `summary.txt`, `summary.json`, `pod.txt`
-  (pod, price, minutes, cost, deleted). Read with `git fetch origin standin-results`.
-- The Actions run page: the summary, and artifact `standin-results` with `out.tgz` (every log, 30 days).
+  (pod, price, minutes, cost). Read with `git fetch origin standin-results`.
+- `out.tgz` (every log) is in the results folder when under 50 MB, and always on the laptop in `standin-dispatch/logs/`.
 - First line of `summary.txt`: `PASS`, or `CHECK - <what failed>`.
 
 ## Money and safety
-- Needs the repo secret `RUNPOD_API_KEY` (a RunPod key that can read the balance). Nobody reads it; GitHub passes it.
+- No RunPod key on GitHub, ever (the owner's rule). Only the laptop holds it.
 - Refuses to rent unless balance - this cap - what is already running stays >= $20. Refuses a pod over $2/h.
-- The pod lives at most cap / $2 x 60 minutes (120 min at $4). The workflow deletes it at DONE, at the cap, and again
-  in a backstop step if the run is cancelled; the pod also deletes itself at the cap when RunPod gives it a key.
-- The pod gets the workflow job's own GitHub token (read-only, ends with the job) to download the builds.
+- The pod lives at most cap / $2 x 60 minutes (120 min at $4). The dispatcher deletes it at DONE or at the cap and
+  checks it is gone; the pod also deletes itself at the cap when RunPod gives it a key.
 
 ## Files
-`rent.py` (runs in the workflow: floor check, rent, wait, fetch, delete), `start.sh` (pod: serves results on port 8000,
+`dispatch.mjs` (laptop: floor check, rent, wait, fetch, delete, push results), `start.sh` (pod: serves results on port 8000,
 soft stop 8 min before the cap), `pod-bench.sh` (pod: models, memory hold, rows, tests), `client.py` (the desktop
 harness in Python), `summarize.py`, `calibration.json`, `vram-hold.cu`, `readme-excerpt.txt` (prompt c's text).
 Built from the Vulkan kit (`lamplight/bench/vk-nvidia`, PR #58), the CUDA kit (`lamplight/bench/cuda-stack`, PR #57),

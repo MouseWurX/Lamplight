@@ -2,23 +2,25 @@
 
 Goal (owner, Dec 6): make sure Lamplight is good without the owner's desktop; threads stop queueing on one computer.
 Cloud pods are the default for every thread, several at once. The desktop only confirms, when the owner says so.
+Owner's rule (Dec 7): the RunPod key never goes on GitHub. It stays on the laptop.
 
 ## Where it stands (update as work moves)
-- Dec 6: kit + workflow written. `summarize.py` checked on made-up results. Pushed with `Standin: build` so GitHub
-  builds CUDA and Vulkan for free. Dec 7 00:19 UTC: both GitHub builds PASS (Vulkan 8 min, CUDA 29 min). No pod rented yet.
-- Blocker: the repo secret `RUNPOD_API_KEY` (owner adds it once; it must be able to read the balance).
+- Dec 7: PR #59 merged the kit (GitHub builds pass: CUDA 29 min, Vulkan 8 min). The owner refused a GitHub secret.
+- Dec 7: this branch: GitHub only builds and queues (`standin-queue`); `dispatch.mjs` on the laptop rents with the
+  laptop's own key. Checked end to end against a local stand-in for RunPod and git. Pods build the commit themselves
+  with the flags GitHub proved. No real pod yet.
 
 ## Next steps
-1. Done: GitHub builds pass. Still to confirm on the first pod: the Vulkan build found coopmat2 (cmake.log in the run).
-2. Owner adds `RUNPOD_API_KEY`. Then one `Standin: go` run on this branch ($4 cap): that run is the calibration and the
-   end-to-end check (5090 rented, memory held, all rows, tests, results on `standin-results`, pod deleted).
-3. Merge into lamplight-next so every new branch carries the workflow. Threads with older branches merge lamplight-next.
-4. When the owner says the desktop is free: one desktop run of the same rows; update `calibration.json` and record how
-   close the estimate was.
-Later: a 4090 fallback (needs sm_89 in the CUDA build), a small-card row (laptop 6 GB stand-in via a 6 GB hold).
+1. Merge this. Start `node dispatch.mjs` on the laptop with the owner's typed go (one go; it keeps running). Its key
+   comes from the laptop's existing rental setup; never print or read it.
+2. One `Standin: go` push from this branch ($4 cap): calibration + end-to-end check. Check: coopmat2 found in
+   cmake-vk.log, memory held (hold.txt), every row ran, pod deleted (pod.txt, RunPod console).
+3. Desktop confirmation only when the owner says so; then update `calibration.json`.
+Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card class.
 
 ## Results
-- `standin-results` branch, `runs/<date>-<branch>-<commit>-<run>/summary.txt`; full logs in the run's artifact.
+- `standin-results` branch, `runs/<date>-<branch>-<commit>-<run>/` (CLAIMED, summary.txt, summary.json, pod.txt).
+  Laptop copies of every pod log: the dispatcher's `standin-dispatch/logs/`.
 
 ## Code-map locations
 - `lamplight/ENGINE-MAP.md` section 0291-standin-bench; `lamplight/PATCHES.md` 0291 entry; `lamplight/llama-cpp-map.md`
@@ -27,6 +29,6 @@ Later: a 4090 fallback (needs sm_89 in the CUDA build), a small-card row (laptop
   Vulkan exact rounds (0243, `ggml/src/ggml-vulkan/ggml-vulkan.cpp`), FLYX rounds keys (`ggml/src/ggml-cuda/ggml-cuda.cu`).
 
 ## Links
-- Kits it reuses: `lamplight/bench/vk-nvidia` (PR #58), `lamplight/bench/cuda-stack` (PR #57), `lamplight/bench/amd`
-  (PR #56), batching kit (0279 branch).
+- PR #59 (the kit). Kits it reuses: `lamplight/bench/vk-nvidia` (PR #58), `lamplight/bench/cuda-stack` (PR #57),
+  `lamplight/bench/amd` (PR #56), batching kit (0279 branch).
 - RunPod REST: https://docs.runpod.io/api-reference/openapi.json
