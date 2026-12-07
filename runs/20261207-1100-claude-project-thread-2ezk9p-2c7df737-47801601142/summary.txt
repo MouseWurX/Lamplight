@@ -13,5 +13,6 @@ Pod numbers are a stand-in: the desktop confirms only when the owner says so.
 row                      short w t/s  x base  read t/s  x base 1st word s   kept  card MiB  words vs base  env/args
 s35-base                        96.5    1.00      1190    1.00      36.21      -     31165  base           LLAMA_GUPPI=1  |  
 s35-lend                        94.7    0.98      1470    1.23      29.32      -     31167  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_CACHE_LEND=8192 | -b 8192 
+s35-lend-behind                 95.6    0.99      1441    1.21      29.93      -     31167  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_CACHE_LEND=8192 LLAMA_MOE_CACHE_LEND_BEHIND=256 | -b 8192 
 
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
