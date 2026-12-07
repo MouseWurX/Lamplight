@@ -7,3 +7,4 @@ run-s27-async-in 11:41:17
 run-s27-mask-pos 11:42:12
 run-s27-alloc-plan 11:43:06
 run-s27-mtp 11:44:01
+run-s27-mtp-norm-q8 11:44:36
