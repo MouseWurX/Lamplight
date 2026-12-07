@@ -1545,6 +1545,7 @@ llama_model::~llama_model() {
     for (auto * lora : loras) {
         delete lora;
     }
+    llama_expert_tiers_forget(*this); // Lamplight 0286: the warm tier's locks go before the mapping does
 }
 
 void llama_model_base::load_stats(llama_model_loader & ml) {

@@ -1,0 +1,51 @@
+# Handoff: tool-result and reply limits on a 16 GB card (Lamplight 0297), branch claude/project-thread-jjc6gm
+
+Ask (Models project, between-projects A4): "Tell Models the largest tool result and reply length Lamplight handles well
+with Qwen 4 on a 16 GB card, so lessons stay inside it." A measurement, nothing to build. Brain: Qwen 4 35B-A3B
+UD-Q4_K_XL. Rules: GUPPI on, Turbo off, nothing hand-set; a rented card held to 16 GB (stand-in bench, 0291); the
+owner's desktop only if the owner says so.
+
+## Where it stands (update as work moves)
+- Dec 7: `tool-limits.py` + row `tl-35b` in the stand-in kit. Smoke-tested in the cloud against a tiny brain on the
+  processor (plumbing only). This branch merges PR #55 (GUPPI is not on lamplight-next yet), so the pod's build has GUPPI.
+- Dec 7: `Standin: go` pushed with `Standin-Runs: tl-35b`; GitHub builds, then the request waits on `standin-queue`
+  for the laptop dispatcher (started by the owner's go, see the stand-in handoff). Requests older than 12 h are skipped:
+  if it lapses, push another `Standin: go` commit.
+- Dec 7 (11 PM Edmonton): merged lamplight-next (live results, budget mode, 0296); the tl row now pushes live results too.
+  The queued request still names 780a02f (the older kit, results only at the end); no second go, to avoid paying twice.
+- Dec 7 1:47 AM Edmonton: the dispatcher picked up 780a02f but RunPod had no RTX 5090 free ("no card", nothing spent).
+  Pushed the go again (owner said "do it"). If 5090s stay short, the laptop's GPU_TYPES could add another sm_120 card
+  (e.g. RTX PRO 6000); the build is sm_120 only.
+- Correction: both tries (780a02f, bb70fc8) died on the laptop's old dispatcher calling a RunPod address it can't
+  reach (fixed by PR 71), not a card shortage. Dec 7 3:36 AM Edmonton: dispatcher restarted; go pushed a third time.
+- Third try (9a159b9, 4:00 AM) also came back "no RTX 5090 free" while other threads' pods rented minutes later;
+  fourth go pushed 5:20 AM Edmonton.
+
+## What "handles well" means here
+- Tool result of T tokens (agent chat: ask, tool call, tool result, answer), 5 planted facts pairs at 5/30/50/70/95%:
+  at least 9 of 10 facts back, first word within 60 s, writing at least 30 tok/s. Sizes 2K to 256K; sizes past the chat
+  size GUPPI gives are skipped.
+- Replies: a long code file at max 1K to 16K tokens (where does the brain stop on its own?), then 16K forced: writing
+  speed by quarter and repeats (share of 8-word runs seen before) by quarter; ok when repeats stay at or under 0.30.
+- Thinking off, greedy, no prompt cache. Thresholds are env keys (TL_OK_*), see the script's header.
+
+## Next steps
+1. Read `standin-results` `runs/<date>-claude-project-thread-jjc6gm-<commit>-<run>/summary.txt` (tool-limits table)
+   and `tl-35b.tl` (full numbers). Turn it into the answer block for Models (largest T and R, speeds, where it fails).
+2. If the pod shows a GUPPI or engine problem (spill, no start, words loop early), open a fix in its own PR.
+3. After PR #55 merges, this PR's diff shrinks to the kit change; merge it then.
+Optional: the same row with thinking on, and with Turbo on, if Models asks.
+
+## Results
+- Pod: `standin-results` branch (see above). Laptop copy: `standin-dispatch/logs/`.
+
+## Code-map locations
+- `lamplight/bench/standin/tool-limits.py` (the client and table), `pod-bench.sh` "tool-limits" block (download by the
+  HF listing, `LLAMA_GUPPI=1` server, `NEED27` skips the 27B when only tl rows run), `summarize.py` (adds tl-summary.txt).
+- `lamplight/ENGINE-MAP.md` section 0297-tool-limits; `lamplight/PATCHES.md` 0297; `lamplight/llama-cpp-map.md` files we add.
+- Engine parts it relies on: GUPPI `tools/server/server-guppi.cpp` (0287), `/tokenize`, `/props`, the chat template's tool role.
+
+## Related
+- Stand-in bench handoff: `lamplight/handoffs/standin-bench.md`; GUPPI: PR #55, `lamplight/handoffs/guppi.md`.
+- Earlier hand-set numbers for this brain on the desktop (not GUPPI): 32K read 1,320 tok/s, write 76.8, first word 23 s;
+  128K read 1,111, write 49.6, first word 111 s (rival-bench-v2 rows c3-c8).
