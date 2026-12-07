@@ -1729,3 +1729,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `src/models/qwen4exp.cpp`.
 - **Re-check on rebase:** drop once the base has both upstream commits.
 - **Tests:** `test-llama-archs` qwen4exp (it does not run the MTP head).
+
+### 0298-no-data-out: nothing goes out unless the owner asks (on)
+- **Why:** the owner's rule: nothing Lamplight ships or starts sends usage data. The engine has no telemetry, but `-hf` asked the Hub on every start, the User-Agent carried the build, the server fetched web-address media, and the web UI loaded code from a CDN and pictures from any host.
+- **How:** `common/download.cpp`: `common_download_get_hf_plan` tries the HF cache first (`hf_plan_resolved`, quiet `get_hf_plan_from`), `common_download_file_single` uses a file on disk with no HEAD, `common_download_user_agent()` = `Lamplight` (also `common/hf-cache.cpp` `api_get`), `common_download_net_refresh()` reads `LAMPLIGHT_NET_REFRESH`. `tools/server/server-common.cpp` `handle_media`: web addresses refused unless `LAMPLIGHT_REMOTE_MEDIA=1`. `tools/ui`: `utils/heic-to-jpeg.ts` (browser decoder, no CDN), `MarkdownContent/plugins/rehype/block-remote-media.ts` (picture -> link), `MarkdownContent/safe-html-config.ts` (DOMPurify hook: remote src/srcset/poster and CSS `url()` dropped), `utils/search-results.ts` (`faviconForUrl` returns null). Build: `lamplight/ci/build-ui.sh`, `.github/workflows/lamplight.yml` (Windows and Linux CPU jobs), `lamplight/ci/linux-build.sh`, all with `-DLLAMA_USE_PREBUILT_UI=OFF`.
+- **Words:** no change (no model code touched).
+- **Keys:** `LAMPLIGHT_NET_REFRESH=1` (Hub check for a newer copy on start), `LAMPLIGHT_REMOTE_MEDIA=1` (server fetches web-address media).
+- **Upstream files:** `common/download.{h,cpp}`, `common/hf-cache.cpp`, `tools/server/server-common.cpp`, `tools/ui/src/...`, `scripts/ui-assets.cmake` (read, not changed).
+- **Re-check on rebase:** grep the new base for outbound calls: `common_remote_get_content`, `common_http_client`, `get_repo_files`, `User-Agent`, and in `tools/ui/src` every `fetch(`, `import(` of a URL, `https://` constant and `<img>` path; check that `scripts/ui-assets.cmake` still takes `tools/ui/dist` first; re-run `lamplight/tests/no-data-out.py` and `lamplight/ci/build-ui.sh`.
+- **Tests:** `lamplight/tests/no-data-out.py` (+ `no-data-out-media.cpp`), `tools/ui/tests/unit/no-data-out.test.ts`, `tools/ui/tests/client/markdown-content-sanitize.svelte.test.ts`.

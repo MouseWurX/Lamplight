@@ -44,6 +44,8 @@ const RESOLVABLE_URL_PROTOCOLS: readonly string[] = ['https:', 'http:'];
 // Appended to the URL origin as a best-effort lookup target; ignore
 // 404s at render time.
 const FAVICON_PATH = '/favicon.ico';
+// Lamplight 0298: off; upstream loads https://<result host>/favicon.ico for every search result
+const LAMPLIGHT_REMOTE_FAVICONS = false;
 
 // Wire-format field names emitted by the search-result parser. String
 // values match the keys the chunk parser writes into the `fields` map
@@ -253,6 +255,10 @@ export function extractSearchQuery(toolArgs: string | undefined | null): string 
  * scheme — callers should fall back to a generic globe icon.
  */
 export function faviconForUrl(url: string): string | null {
+	// Lamplight 0298 (no data out): the UI fetches nothing from other hosts by itself, so search results show
+	// the generic globe icon instead of each site's favicon
+	if (!LAMPLIGHT_REMOTE_FAVICONS) return null;
+
 	try {
 		const parsed = new URL(url);
 

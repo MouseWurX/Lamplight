@@ -27,8 +27,9 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 | Tests | `tests/` | `test-backend-ops`, `test-llama-archs` and others | 42 |
 
 Not touched by us: the other backends (`ggml-metal`, `ggml-sycl`, `ggml-hip`, `ggml-opencl`, `ggml-cann`, `ggml-musa`,
-`ggml-webgpu` and the rest), `tools/` apart from the server, `examples/`, the web UI (`tools/ui`, which Bob's builds
-switch off), `docs/`, `ci/`.
+`ggml-webgpu` and the rest), `tools/` apart from the server and the web UI, `examples/`, `docs/`, `ci/`. The web UI
+(`tools/ui`) only by 0298 (no data out), and since 0298 the release builds it from our source instead of upstream's
+prebuilt copy (see "Where the engine can reach the network").
 
 ## The files that matter most
 
@@ -73,6 +74,23 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-cuda/libtrellis/`: trellis weights (0139).
 - `tools/server/flyx/`: FLYX's document readers (0272), Apache-2.0.
 - `models/templates/Qwen4-35B-A3B.jinja`: Qwen 4's chat template (0281).
+- `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
+- `lamplight/ci/build-ui.sh`: builds the web UI from our source for releases (0298).
+
+## Where the engine can reach the network
+
+Kept by 0298 (no data out): each of these runs only when the owner asks for it. Re-check this list on every rebase.
+
+| What | Where | When it goes out |
+|---|---|---|
+| Model downloads (`-hf`, `-mu`, `-dr`, the server's model load and Discover) | `common/download.cpp`, `common/hf-cache.cpp` | Only for files not on disk yet; `LAMPLIGHT_NET_REFRESH=1` also checks for newer copies. User-Agent `Lamplight`. |
+| Media at a web address (`image_url`, audio) | `tools/server/server-common.cpp` `handle_media` | Never, unless `LAMPLIGHT_REMOTE_MEDIA=1` |
+| MCP servers, MCP CORS proxy | `tools/server/server-mcp.cpp`, `server-cors-proxy.h`; flags `--mcp-servers-config`, `--ui-mcp-proxy` | Off unless set; UI-side MCP servers only when added by hand |
+| Peer-to-peer tunnel | `tools/server/server-connect.cpp` (`--connect`, needs `llama-connect`, which `LLAMA_CONNECT` (off) fetches at build time) | Off; not in our releases |
+| Card sharing | `ggml/src/ggml-rpc/` | Only to the addresses given with `--rpc` |
+| Web UI: Hugging Face Hub details, Discover Models | `tools/ui/src/lib/services/huggingface.service.ts`, `models-discover.constants.ts` (llama.app catalog) | Two UI settings, both off by default |
+| Web UI: pictures, favicons, HEIC decoder | `MarkdownContent/`, `utils/search-results.ts`, `utils/heic-to-jpeg.ts` | Never by itself (0298) |
+| Build time only | `.github/workflows/lamplight.yml`, `scripts/ui-assets.cmake` (HF bucket, off in our builds), `tools/connect/CMakeLists.txt` | GitHub's runners, not the owner's machine |
 
 ## How a reply flows through it
 
