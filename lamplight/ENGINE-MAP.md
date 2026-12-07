@@ -1491,6 +1491,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** a model graph that crops `t_h_nextn` itself (then n_rows == ne[1] and the old copy runs); 0227's held-row code in `common_speculative_impl_draft_mtp`.
 - **Tests:** `lamplight/tests/mtp-fuse-drafts.py <bin> <tiny qwen35 MTP brain>`.
 
+### 0293-spec-exact-rows-cap: guesses cut to 15 with exact rounds on
+- **Why:** ngram-mod's default drafts are 48-64 words; a check of more than 16 rows runs on the prompt kernels, so with exact rounds on its rounds still changed words (5090, Dec 7: every ngram-mod run; MTP-only runs exact).
+- **How:** `common/speculative.cpp`: `spec_exact_rows_cap()` (15 when `GGML_CUDA_EXACT_ROUNDS` or `GGML_VK_EXACT_ROUNDS` is on) caps `dp.n_max` for every drafter in `common_speculative_draft`; the usual truncation then cuts the draft.
+- **Upstream files:** `common/speculative.cpp`.
+- **Re-check on rebase:** new drafters or draft paths that bypass `common_speculative_draft`'s truncation (trees: parents trimmed with it).
+- **Tests:** bench kit `lamplight/bench/cuda-stack` (L-XE-ngram, L-XE-emb: same words as L-plainE, timed runs agree).
+
 ### 0292-cuda-exact-products: matrix products give a row the same bits in any round (`GGML_CUDA_EXACT_ROUNDS=1`)
 - **Why:** the 5090 test (Dec 6): with 0288 attention was exact, but `test-round-rows --exact` failed every MUL_MAT and MUL_MAT_ID check (166), and exact-mode guess-ahead changed words.
 - **How:** `ggml/src/ggml-cuda/ggml-cuda.cu`: `ggml_cuda_mul_mat` (after the FLYX branch) splits 2-16 rows of a 2-D product into launches of `ggml_cuda_mmvq_exact_cols` rows (`mmvq.cu`: row counts whose `calc_nwarps` equals one row's) for MMVQ weights, one row otherwise; `ggml_cuda_mul_mat_id` splits 2-16 words (`ggml_cuda_exact_ids_split`, also used by `ggml_cuda_mul_mat_id_needs_sync`); `ggml_cuda_exact_unfused` (up to 16 rows): `ggml_cuda_should_fuse_mul_mat*` return false and the scale/bias fusion loop stops. `ggml/src/ggml-cuda/common.cuh`: `ggml_cuda_exact_rounds()` (0288's helper moved here; `fattn-common.cuh` calls it).

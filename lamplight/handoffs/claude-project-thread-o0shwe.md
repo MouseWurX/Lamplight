@@ -19,6 +19,13 @@ plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
   math: state rollback, sampling, catch-up). Speed fell: L-XE 130 / 120 / 170, L-XE-emb 494 / 203 / 764; first token 0.6-1.5 s.
   Fix pushed: MMVQ takes 4 rows a launch (same warps, same bits), prompts keep fusions. Next run (preset next-run.env) adds
   isolation runs (L-plainE-bs, L-XE-mtp, L-XE-ngram, L-XE-cpusamp, L-XE-nolean) and nsys of L-XE.
+- 5090 guesser run (Dec 7, $0.62): MTP-only runs (L-XE-mtp, -mtp3) now match plainE on all prompts and agree run to run.
+  Every run with ngram-mod still varied: ngram-mod drafts 48-64 by default, past the 16 exact rows. Fix: 0293 (cap 15).
+  Explain: n-max 3 is best (235 vs 208 at 7; code 454, summary 683); p-min 0.5/0.7 worse; full draft head same as 1-bit
+  (the guesser's precision isn't the gap); no 8-bit MTP file published. Plain 110 (E) / 114 (E + backend sampling) vs FLYX 126.
+  0292 cost: L-XE-emb 508 / 208 / 781 vs 646 / 248 / 941 before, even on summary (64-row rounds, untouched by the split),
+  so the cost is likely the unfused draft model steps; knobs GGML_CUDA_EXACT_PRODUCTS=0 / _UNFUSE=0 measure it next.
+  L-XE without the token-table placement (EMB) collapses to 122 / 115 / 164: always run with EMB. nsys didn't run (no nsys on the pod).
 - New tool `lamplight/tests/round-graph.cpp`: round of N vs one by one on the real brain, `--nodes` names the first differing step. The kit's RG run builds it and runs it with plain, exact, S and E keys.
 - Next: rerun `ONLY="RG L-plainE L-XE L-XE-all L-XE-emb fx-mtp fx-plain"` on this branch; then the remaining gaps below.
 

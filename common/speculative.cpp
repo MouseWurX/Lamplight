@@ -4079,6 +4079,22 @@ bool common_speculative_last_is_lookup(const common_speculative * spec, llama_se
     return spec_type_is_lookup(spec->impl_last[seq_id]->type);
 }
 
+// Lamplight 0293: with exact rounds on (GGML_CUDA_EXACT_ROUNDS=1, 0288/0292; GGML_VK_EXACT_ROUNDS=1, 0243) a check
+// gives every row plain decoding's bits only up to 16 rows, so a draft is cut to 15 guesses (ngram-mod drafts 48-64 by
+// default: those rounds ran on the prompt kernels and changed words). 0 when neither key is on.
+static int spec_exact_rows_cap() {
+    static const int cap = [] {
+        for (const char * k : {"GGML_CUDA_EXACT_ROUNDS", "GGML_VK_EXACT_ROUNDS"}) {
+            const char * e = getenv(k);
+            if (e != nullptr && atoi(e) != 0) {
+                return 15;
+            }
+        }
+        return 0;
+    }();
+    return cap;
+}
+
 void common_speculative_draft(common_speculative * spec) {
     if (spec == nullptr) {
         return;
@@ -4126,6 +4142,9 @@ void common_speculative_draft(common_speculative * spec) {
                 continue;
             }
             dp.n_max = lookup && dp.n_max_lookup > 0 ? dp.n_max_lookup : n_max_model[s];
+            if (spec_exact_rows_cap() > 0 && (dp.n_max <= 0 || dp.n_max > spec_exact_rows_cap())) {
+                dp.n_max = spec_exact_rows_cap(); // Lamplight 0293: a check stays within the exact rounds' rows
+            }
             if (lookup && rest_on && spec->lookup_rest[s] > 0) {
                 dp.drafting = false; // resting: this drafter skips the sequence, the next one may draft
                 held[s] = true;
