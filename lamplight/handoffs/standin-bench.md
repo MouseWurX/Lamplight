@@ -12,6 +12,11 @@ Owner's rule (Dec 7): the RunPod key never goes on GitHub. It stays on the lapto
 - Dec 7: results stream back live (owner's rule): STATUS + summary so far pushed at every step. Offline test: two
   requests in parallel, each pushed started / ready / DONE / final.
 
+- Dec 7 05:40: laptop setup tried. Blockers: starting the window was refused by the laptop's permission check; the
+  laptop key gets 401 on the balance query (added budget mode, `STANDIN_BUDGET_USD`); git on the laptop has no GitHub
+  login, so results can't be pushed (owner signs in once at the laptop). Launcher and key wiring are on the laptop
+  (private paths in project memory).
+
 ## Next steps
 1. Merge this. Start `node dispatch.mjs` on the laptop with the owner's typed go (one go; it keeps running). Its key
    comes from the laptop's existing rental setup; never print or read it.

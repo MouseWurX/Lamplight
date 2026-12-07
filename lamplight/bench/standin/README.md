@@ -27,7 +27,9 @@ PowerShell, in a folder for its working files, with the laptop's own RunPod key 
     node dispatch.mjs
 
 It needs Node 18+ and git with push rights (results go to `standin-results`). Ctrl+C or closing the window deletes
-every pod it started. Settings: `MAX_PODS` (3), `FLOOR_USD` (20), `MAX_PRICE` (2.0), `MAX_AGE_H` (12: older requests are
+every pod it started. If the laptop's key cannot read the balance, set `STANDIN_BUDGET_USD` to (the balance the owner
+gives) - 20: the dispatcher then never commits more than that in total (spent so far in `standin-dispatch/spent.json`).
+Settings: `MAX_PODS` (3), `FLOOR_USD` (20), `MAX_PRICE` (2.0), `MAX_AGE_H` (12: older requests are
 skipped), `STANDIN_FREE_MIB` (15360). Its log: `standin-dispatch/dispatch.log`; full pod logs: `standin-dispatch/logs/`.
 The workflow file must be on the pushed branch (branches from lamplight-next after this PR merged have it).
 
