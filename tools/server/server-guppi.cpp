@@ -899,6 +899,11 @@ void guppi_plan_load(common_params & p) {
         p.yarn_orig_ctx     = (int32_t) native;
         p.rope_freq_scale   = (float) (1.0/stretch);
     }
+    // 0191 (Avalon): Qwen 4's n-gram gate queued before its broadcast; same nodes, their order alone (lossless).
+    // Card test (Dec 7): writing +6%, reading 43K +24%, same words. Only qwen4exp reads it.
+    if (env_str("LLAMA_PLE_GATE_FIRST").empty()) {
+        env_set("LLAMA_PLE_GATE_FIRST", "1");
+    }
     if (experts_home) {
         // the fill (0061) grows it to what the card has left; a start of 256 MiB when the chat took the floor
         p.moe_cache_size = (size_t) std::max(cache_floor, std::min<double>((double) b.exps_bytes, 256.0*1048576.0));
@@ -907,6 +912,15 @@ void guppi_plan_load(common_params & p) {
         // on a 1388 MiB cudaMalloc after the fill took the card)
         env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib));
         env_set("LLAMA_MOE_CACHE_FILL_STEP", std::to_string(ub));
+        // card-tested winners for experts in RAM (5090 held to 16 GB, Dec 7, Qwen 4 35B, same words as without):
+        // 0109 registers the experts' RAM with the card (writing +15%, reading 43K +62%), 0057 uploads long reads
+        // through pinned slots (+10% / +33%). A key the owner set by hand stays as set.
+        for (const char * k : { "LLAMA_MOE_REGISTER_RAM", "LLAMA_MOE_PINNED_UPLOAD" }) {
+            if (on_card && env_str(k).empty()) {
+                env_set(k, "1");
+                notes.push_back(std::string(k) + "=1 (card-tested winner with the experts in RAM)");
+            }
+        }
         if (env_on("LLAMA_GUPPI_RAM") && env_str("LLAMA_EXPERT_WARM_MIB").empty()) {
             // 0286: pin as much of the busy experts as RAM allows, less the RAM kept free; GUPPI gives it back live
             env_set("LLAMA_EXPERT_WARM_MIB", std::to_string(b.exps_bytes >> 20));
