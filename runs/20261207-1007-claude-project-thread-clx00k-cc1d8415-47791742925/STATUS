@@ -8,3 +8,6 @@ run-cu-g-plain 10:13:54
 run-cu-g-mtp 10:15:06
 run-cu-cal-plain 10:15:58
 run-cu-cal-mtp 10:16:49
+tbo-cuda 10:17:19
+bench exited 10:17:29
+DONE 10:17:29
