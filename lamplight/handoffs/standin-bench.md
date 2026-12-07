@@ -5,11 +5,11 @@ Cloud pods are the default for every thread, several at once. The desktop only c
 
 ## Where it stands (update as work moves)
 - Dec 6: kit + workflow written. `summarize.py` checked on made-up results. Pushed with `Standin: build` so GitHub
-  builds CUDA and Vulkan for free (checks the build half). No pod rented yet.
+  builds CUDA and Vulkan for free. Dec 7 00:19 UTC: both GitHub builds PASS (Vulkan 8 min, CUDA 29 min). No pod rented yet.
 - Blocker: the repo secret `RUNPOD_API_KEY` (owner adds it once; it must be able to read the balance).
 
 ## Next steps
-1. GitHub builds pass on this branch (Actions run for the `Standin: build` commit). Fix anything they show.
+1. Done: GitHub builds pass. Still to confirm on the first pod: the Vulkan build found coopmat2 (cmake.log in the run).
 2. Owner adds `RUNPOD_API_KEY`. Then one `Standin: go` run on this branch ($4 cap): that run is the calibration and the
    end-to-end check (5090 rented, memory held, all rows, tests, results on `standin-results`, pod deleted).
 3. Merge into lamplight-next so every new branch carries the workflow. Threads with older branches merge lamplight-next.
