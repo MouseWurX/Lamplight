@@ -7,3 +7,4 @@ rr-cuda-exact 10:13:53
 run-cu-g-plain 10:13:54
 run-cu-g-mtp 10:15:06
 run-cu-cal-plain 10:15:58
+run-cu-cal-mtp 10:16:49

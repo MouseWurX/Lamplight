@@ -1,12 +1,14 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - cu-g-mtp: words differ from plain (NO,NO,NO,yes); rr-cuda-exact: exit 1
+Lamplight stand-in bench: RUNNING (so far CHECK) - cu-cal-mtp: words differ from plain (NO,NO,NO,-); cu-g-mtp: words differ from plain (NO,NO,NO,yes); rr-cuda-exact: exit 1
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 0
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
 built on the pod: cc1d841
 
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
-  cu-g-mtp         894.1    173.3    492.3       3171    0.11 / 6.80      502/502, 271/991, 449/791 NO,NO,NO,yes    -/-/-
-  cu-g-plain       114.3    114.2    113.6       3316    0.09 / 6.50      -, -, -          ref,ref,ref,ref  -/-/-
+  cu-cal-mtp       892.5    174.4    493.5       2924    0.11 / -         502/502, 271/991, 449/787 NO,NO,NO,-      190/102/160
+  cu-cal-plain     114.4    114.4    113.6       3055    0.10 / -         -, -, -          ref,ref,ref,-   59/59/59
+  cu-g-mtp         894.1    173.3    492.3       3171    0.11 / 6.80      502/502, 271/991, 449/791 NO,NO,NO,yes    190/101/160
+  cu-g-plain       114.3    114.2    113.6       3316    0.09 / 6.50      -, -, -          ref,ref,ref,ref  59/59/59
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Tests
