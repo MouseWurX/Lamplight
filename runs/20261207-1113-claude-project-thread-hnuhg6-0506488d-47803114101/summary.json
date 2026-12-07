@@ -1,5 +1,64 @@
 {
  "rows": {
+  "cu-g-mtp": {
+   "tps": [
+    173.96190116272675,
+    149.10364278741375,
+    165.86970551318268
+   ],
+   "read_tps": 687.2142472318,
+   "ttft_a": 0.2691268839989789,
+   "ttft_d": 31.43797596450895,
+   "kept": [
+    "488/545",
+    "406/842",
+    "501/502"
+   ],
+   "same_words": [
+    "NO",
+    "NO",
+    "yes",
+    "yes"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {
+    "brain": "qwen35",
+    "native_ctx": 262144,
+    "n_ctx": 26624,
+    "yarn": 1.0,
+    "chat_memory": "q8_0",
+    "cache_type": "q8_0",
+    "kv_tiers": "",
+    "chat_mib": 1148,
+    "n_ubatch": 2048,
+    "step_max": 2048,
+    "experts_in_ram": false,
+    "moe_cache_floor_mib": 0,
+    "moe_cache_fill": false,
+    "card_room_mib": 13836,
+    "margin_mib": 1024,
+    "turbo": false,
+    "chat_floor": 65536,
+    "kv_layers": 65,
+    "guesser": true,
+    "guesser_mib": 1427,
+    "plan_need_mib": 13819,
+    "notes": [
+     "reading step 4096 not taken: it needs 1264 MiB more working memory (no room)",
+     "the guesser (draft brain) counted: 1427 MiB on the card(s)",
+     "chat size 0 -> 26624",
+     "chat memory f16 -> q8_0",
+     "guesser chat memory f16 -> q8_0",
+     "reading step 512 -> 2048"
+    ],
+    "plan_ms": 5475,
+    "load_need_mib": 13904
+   }
+  },
   "cu-g-plain": {
    "tps": [
     107.89508358008146,
@@ -67,6 +126,8 @@
    "fails": []
   }
  },
- "checks": [],
- "verdict": "RUNNING (so far no problems)"
+ "checks": [
+  "cu-g-mtp: words differ from plain (NO,NO,yes,yes)"
+ ],
+ "verdict": "RUNNING (so far CHECK)"
 }
