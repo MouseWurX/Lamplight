@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lamplight 0293 trainable-roundtrip: does a GGUF carry back to trainable HF weights, bit for bit?
+"""Lamplight 0294 trainable-roundtrip: does a GGUF carry back to trainable HF weights, bit for bit?
 
 For each converter architecture that transformers can build, this script:
   1. builds a tiny random-init HF model from the real transformers config class (dims shrunk,

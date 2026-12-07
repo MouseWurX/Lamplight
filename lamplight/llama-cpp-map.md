@@ -68,7 +68,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-vulkan/vulkan-shaders/` (4 files): Vulkan shaders.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
-  architecture's GGUF maps back to trainable HF weights, measured on tiny models (0293). No llama.cpp file changes.
+  architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294). No llama.cpp file changes.
 
 ## How a reply flows through it
 
