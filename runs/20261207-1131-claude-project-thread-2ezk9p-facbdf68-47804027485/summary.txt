@@ -20,5 +20,6 @@ s27-mtp-norm-q8                305.4    3.03         -       -          - 418/63
 s27-mtp-glu-q8                 312.0    3.09         -       -          - 418/633     29881  aX d?          LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_FLYX_GLU_Q8=1 LLAMA_RS_REPLAY=1 | -md /workspace/w/mtp.gguf --sp
 s27-mtp-fuse                   176.8    1.75         -       -          - 351/1084     29881  a= d?          LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_MTP_FUSE=1 LLAMA_RS_REPLAY=1 | -md /workspace/w/mtp.gguf --spec-type
 s27-mtp-chain                  297.5    2.95         -       -          - 418/640     29881  aX d?          LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_MTP_CHAIN=1 LLAMA_RS_REPLAY=1 | -md /workspace/w/mtp.gguf --spec-typ
+s27-mtp-lean                   300.2    2.97         -       -          - 418/633     29881  aX d?          LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_MTP_CHAIN=lean LLAMA_RS_REPLAY=1 | -md /workspace/w/mtp.gguf --spec-
 
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
