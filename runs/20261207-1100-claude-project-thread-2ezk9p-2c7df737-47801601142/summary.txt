@@ -30,5 +30,6 @@ s35-stream-ahead                94.8    0.98      1482    1.25      29.07      -
 s35-stream-next                 98.4    1.02       256    0.22     167.91      -     31167  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_STREAM_AHEAD=1 LLAMA_MOE_STREAM_NEXT=1 |  
 s35-read-ahead                  98.5    1.02      1234    1.04      34.92      -     31165  a= d=          LLAMA_GUPPI=1 LLAMA_MOE_CACHE_READ_AHEAD=1 |  
 s35-lfru                        98.5    1.02       328    0.28     131.22      -     31165  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_CACHE_ORDER=lfru |  
+s35-reg-ram                    110.8    1.15      1928    1.62      22.36      -     31165  a= d=          LLAMA_GUPPI=1 LLAMA_MOE_REGISTER_RAM=1 |  
 
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.

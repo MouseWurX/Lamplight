@@ -22,3 +22,4 @@ run-s35-stream-next 11:36:21
 run-s35-read-ahead 11:42:23
 run-s35-lfru 11:44:00
 run-s35-reg-ram 11:47:10
+run-s35-async-in 11:48:21
