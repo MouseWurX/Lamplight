@@ -1700,7 +1700,7 @@ static uint32_t ggml_vk_round_rows() {
     return rows;
 }
 
-// Lamplight 0288: GGML_VK_WIDE_ROWS=N (2, 4 or 8) makes the matrix-vector kernels of rounds of 2+ rows (tokens) compute
+// Lamplight 0295: GGML_VK_WIDE_ROWS=N (2, 4 or 8) makes the matrix-vector kernels of rounds of 2+ rows (tokens) compute
 // N times more weight rows per workgroup, so each workgroup reads the round's activations once for more weight rows
 // (at 8 columns a workgroup of 2-4 rows re-reads 8 activation rows for every few weight rows). A row's sum is split
 // over the threads exactly as before (the split follows the K size and the workgroup size, never the rows), so exact
@@ -3398,7 +3398,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
                                               SHADER_REDUCTION_MODE_SHMEM;
 
         for (uint32_t i = 0; i < mul_mat_vec_max_cols; ++i) {
-            // Lamplight 0288: wide rounds (2+ columns) compute more weight rows per workgroup (GGML_VK_WIDE_ROWS)
+            // Lamplight 0295: wide rounds (2+ columns) compute more weight rows per workgroup (GGML_VK_WIDE_ROWS)
             const uint32_t wr = ggml_vk_wide_rows(device, i + 1, std::max({2 * rm_stdq, rm_iq, 4 * rm_kq_int, rm_iq_int(i), 2u}), subgroup_size16);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_F32 ][i], "mul_mat_vec_f32_f32_f32",  arr_dmmv_f32_f32_f32_len[reduc],  arr_dmmv_f32_f32_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1, 1, 1}, {wg_size_subgroup, 1, i+1}, 1, false, use_subgroups, force_subgroup_size);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_F16 ][i], "mul_mat_vec_f16_f32_f32",  arr_dmmv_f16_f32_f32_len[reduc],  arr_dmmv_f16_f32_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {2*wr, 1, 1}, {wg_size_subgroup, 2*wr, i+1}, 1, false, use_subgroups, force_subgroup_size);

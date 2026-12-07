@@ -14,13 +14,17 @@ MTP drafting through Vulkan as fast as on CUDA, with every answer word for word 
 - Speed gap: n7 (8-row checks) on the exact kernels. npc Dec 3: n7 without the key 90.6 / 51.7 / 76.5 tok/s, words
   differ; n7 with 8-row rounds on the matrix-vector kernels (`GGML_VK_ROUND_ROWS=16`, what exact rounds force) only
   52-54 on code.
-- 0288 (`GGML_VK_WIDE_ROWS=N`, off by default): more weight rows per workgroup for rounds of 2+ rows, so the round's
+- 0295 (`GGML_VK_WIDE_ROWS=N`, off by default): more weight rows per workgroup for rounds of 2+ rows, so the round's
   activations are re-read less. Keeps exactness by construction. Software Vulkan: builds, `test-round-rows --exact`
   OK at N=1; N=2/4/8 pending. Real card: pending (pod run below).
 
 ## Next steps
+0. Runs now go through the stand-in bench (`lamplight/bench/standin`, PR 59): push a commit with `Standin: go` once the repo secret `RUNPOD_API_KEY` exists. Rows for this branch (names put them in the GUPPI group, so words are compared with `vk-g-plain`):
+   `Standin-Runs: rr-vk-exact vk-g-plain vk-g-mtp vk-cal-plain vk-cal-mtp vk-g-n7x vk-g-n7x-w2 vk-g-n7x-w4 vk-g-n7x-w8 vk-g-n5x-w4`
+   `Standin-Rows: g-n7x|vk|LLAMA_GUPPI=1 GGML_VK_EXACT_ROUNDS=1|-md $D --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3;` and the same with `GGML_VK_WIDE_ROWS=2/4/8` (n7) and `=4` (n5).
+   Patch renumbered 0288 -> 0295 (0288 is CUDA exact rounds on another branch).
 1. Pod run (RTX 5090 through Vulkan, $5 cap, kit `lamplight/bench/vk-nvidia`): `test-round-rows --exact` with
-   N=2/4/8, MUL_MAT us/run at 1/4/8/16 rows by N, then plain / n3 / n5 / n7 exact with and without 0288, words vs plain.
+   N=2/4/8, MUL_MAT us/run at 1/4/8/16 rows by N, then plain / n3 / n5 / n7 exact with and without 0295, words vs plain.
 2. If 8-row rounds stay slow: profile (`GGML_VK_PERF_LOGGER=1` runs in the kit), then candidates: activations in shared
    memory for wide rounds; the 1-bit draft head and FLYX round chooser are already backend-neutral (0225/0230, on by
    default on a card).
@@ -34,8 +38,8 @@ MTP drafting through Vulkan as fast as on CUDA, with every answer word for word 
 - Pod results: `S:\Bob\results\vk-nvidia-dec6\` on the laptop (summary.txt, vk-out.tgz). Rental driver: `S:\bob-test\rentals\jobs\vk-nvidia-dec6\vk-launch.ps1`. First try (Dec 6, $0.55) built nothing: no curl/python3 in the image, no libvulkan-dev; kit fixed. Second try ($0.05, RTX 4090): stopped at the web UI assets; the kit now builds without the UI (`-DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF`, llama-server checked to build that way in the cloud). npc is Squeak's until he says it is free.
 
 ## Code map
-- `lamplight/ENGINE-MAP.md`: 0242, 0243, 0244, 0288 sections.
-- `lamplight/PATCHES.md`: 0242, 0243, 0288 entries.
+- `lamplight/ENGINE-MAP.md`: 0242, 0243, 0244, 0295 sections.
+- `lamplight/PATCHES.md`: 0242, 0243, 0295 entries.
 - `lamplight/llama-cpp-map.md`: Vulkan backend row.
 - Code: `ggml/src/ggml-vulkan/ggml-vulkan.cpp` (`ggml_vk_exact_rounds`, `ggml_vk_round_rows`, `ggml_vk_wide_rows`,
   `ggml_vk_mul_mat_vec_cols_fit`, the per-width loop in `ggml_vk_load_shaders`, `ggml_vk_should_use_mmvq`,
