@@ -18,6 +18,8 @@ owner's desktop only if the owner says so.
   (e.g. RTX PRO 6000); the build is sm_120 only.
 - Correction: both tries (780a02f, bb70fc8) died on the laptop's old dispatcher calling a RunPod address it can't
   reach (fixed by PR 71), not a card shortage. Dec 7 3:36 AM Edmonton: dispatcher restarted; go pushed a third time.
+- Third try (9a159b9, 4:00 AM) also came back "no RTX 5090 free" while other threads' pods rented minutes later;
+  fourth go pushed 5:20 AM Edmonton.
 
 ## What "handles well" means here
 - Tool result of T tokens (agent chat: ask, tool call, tool result, answer), 5 planted facts pairs at 5/30/50/70/95%:
