@@ -34,5 +34,6 @@ s35-reg-ram                    110.8    1.15      1928    1.62      22.36      -
 s35-async-in                    92.7    0.96      1259    1.06      34.22      -     31165  a= d=          LLAMA_GUPPI=1 GGML_CUDA_ASYNC_INPUTS=1 |  
 s35-ple-gate                   102.8    1.06      1478    1.24      29.16      -     31165  a= d=          LLAMA_GUPPI=1 LLAMA_PLE_GATE_FIRST=1 |  
 s35-reserve                     93.6    0.97      1184    1.00      36.38      -     31165  a= d=          LLAMA_GUPPI=1 LLAMA_RESERVE_AT_LOAD=1 |  
+s35-ckpt                        95.1    0.99      1654    1.39      26.06      -     31165  aX dX          LLAMA_GUPPI=1 LLAMA_CKPT_LEAN=1 |  
 
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
