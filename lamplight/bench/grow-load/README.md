@@ -1,0 +1,19 @@
+# Grow-load bench (patch 0299)
+
+Runs on the stand-in kit's rented card: push a commit with the lines
+
+    Standin: go
+    Standin-Runs: grow-load
+
+The pod builds `llama-server` and `llama-grow-get` (CUDA, OpenSSL) from the commit, then `run.py`:
+
+- **plain:** curl every part of Qwen4-35B-A3B UD-Q4_K_XL (one stream a part), then a full load (`-ngl 99`), then two prompts.
+- **grow:** `llama-grow-get` into a fresh folder while `llama-server` loads it with `LLAMA_LOAD_GROW=1`
+  (`-ot exps=CPU --moe-cache-mib <whole brain> --moe-cache-cpu-share 0`). Time to ready, first answer, download end;
+  the prompts again once the download ends.
+- **grow-ref:** the grow layout on the finished file.
+
+Checks: grow's words equal grow-ref's and plain's; ready and answered before the download ended; the file is byte
+for byte the plain one. `summary.txt` (first line PASS or CHECK) and `summary.json` stream back live on
+`standin-results`. The card is not held to 16 GB (the serverless shape). `MODEL_REPO`, `MODEL_QUANT`, `MODEL_URLS`,
+`GROW_CTX`, `GROW_EXTRA_ARGS` change the run (local dry run: `GROW_EXTRA_ARGS="--rpc host:port"` with a stand-in card).

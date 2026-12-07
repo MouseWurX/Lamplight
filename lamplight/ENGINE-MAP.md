@@ -1522,7 +1522,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** the same bytes reach the same places as a load of the finished file. The cache path on the card numbers like a full load (test 0 below).
 - **Upstream files:** `src/llama-model-loader.{h,cpp}`, `src/llama-model.{h,cpp}`, `src/llama-mmap.cpp`, `src/llama-context.cpp`, `src/llama-moe-cache.{h,cpp}`, `src/CMakeLists.txt`, `tools/CMakeLists.txt`.
 - **Re-check on rebase:** any new read of a host tensor's mapped bytes in the MoE cache (grep `w->data` and `ggml_backend_tensor_set` with a weight as source) needs `llama_grow_wait_ptr`; any new feature that reads experts outside the cache belongs in `grow_served`'s refusals; `load_all_data`'s tensor order and branches.
-- **Tests:** `lamplight/tests/grow-load.py <tree built with GGML_RPC=ON>` (Dec 7, cloud CPU + ggml-rpc-server stand-in card, a slow local web server): 20 of 20. Real card, real link and Windows: unproven in our lab, as we have yet to test.
+- **Tests:** `lamplight/tests/grow-load.py <tree built with GGML_RPC=ON>` (Dec 7, cloud CPU + ggml-rpc-server stand-in card, a slow local web server): 20 of 20. Real card, real link and Windows: unproven in our lab, as we have yet to test. Real-card bench: `lamplight/bench/grow-load/` (`Standin-Runs: grow-load` on a stand-in request: plain download then full load vs grow-load, Qwen4-35B-A3B UD-Q4_K_XL, words compared).
 
 ### 0300-cuda-arange-check: CUDA's support check of ARANGE reads no source (on, a fix)
 - **Why:** draft-mtp crashed on Qwen 4 at load and inside `--fit on`'s memory probe (Lightsmith's report, Dec 7).

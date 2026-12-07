@@ -27,6 +27,14 @@ phase setup
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq > "$OUT/apt.log" 2>&1
 apt-get install -y -qq curl unzip python3 libgomp1 libvulkan1 vulkan-tools libegl1 libgl1 libglvnd0 libx11-6 libxext6 libxcb1 > /dev/null 2>>"$OUT/apt.log"
+# Lamplight 0299: "Standin-Runs: grow-load" alone runs the grow-load bench from the commit itself (its own models)
+if [ "${RUNS_LIST:-}" = "grow-load" ]; then
+  apt-get install -y -qq git > /dev/null 2>>"$OUT/apt.log"
+  mkdir -p "$W/src" && git -C "$W/src" init -q && git -C "$W/src" fetch -q --depth 1 "https://github.com/$REPO" "${LAMPLIGHT_REF:?}" &&
+    git -C "$W/src" checkout -q FETCH_HEAD || { echo "CHECK - checkout of $LAMPLIGHT_REF failed" > "$OUT/summary.txt"; exit 1; }
+  OUT="$OUT" W="$W" SRC="$W/src" bash "$W/src/lamplight/bench/grow-load/pod.sh"
+  exit 0
+fi
 # models first: the longest wait
 M="$W/model.gguf"; D="$W/mtp.gguf"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
