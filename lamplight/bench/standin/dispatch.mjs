@@ -25,7 +25,7 @@ const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5090").split(",").map((s) => s.
 const FREE_MIB = E.STANDIN_FREE_MIB || "15360";
 const IMAGE = E.IMAGE || "nvidia/cuda:12.8.1-devel-ubuntu24.04";
 const HOME = path.resolve(E.STANDIN_HOME || "standin-dispatch");
-const REST = E.REST_URL || "https://rest.runpod.io/v1";                 // the *_URL overrides are for the offline test
+const REST = E.REST_URL || "https://api.runpod.io/v2";                 // what the laptop's rental script uses (rest.runpod.io does not resolve there)                 // the *_URL overrides are for the offline test
 const GQL = E.GQL_URL || "https://api.runpod.io/graphql";
 const POD_URL = E.POD_URL || "https://{id}-8000.proxy.runpod.net";
 const GIT_URL = E.GIT_URL || `https://github.com/${REPO}.git`;
@@ -115,15 +115,19 @@ async function rent(req, run, cap, capMin, folder) {
   const env = { NVIDIA_DRIVER_CAPABILITIES: "all", CAP_MIN: String(capMin), REPO, LAMPLIGHT_REF: req.ref, STANDIN_FREE_MIB: FREE_MIB };
   if (req.runs) env.RUNS_LIST = req.runs;
   if (req.rows) env.EXTRA_ROWS = req.rows;
-  let pod = null;
-  for (const cloudType of ["SECURE", "COMMUNITY"]) {
-    const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, imageName: IMAGE, gpuTypeIds: GPUS, gpuCount: 1, cloudType,
-      containerDiskInGb: 40, volumeInGb: 50, volumeMountPath: "/workspace", ports: ["8000/http"], env, dockerStartCmd: ["bash", "-c", start] });
-    if (r.s === 200 || r.s === 201) { pod = r.j; break; }
-    log(`run ${run}: ${cloudType} gave no pod (HTTP ${r.s}) ${JSON.stringify(r.j || r.e || "").slice(0, 200)}`);
+  let pod = null, why = "no RTX 5090 free on RunPod; push the go again later";
+  rent: for (const cloud of ["SECURE", "COMMUNITY"]) {
+    for (const gpu of GPUS) {   // the v2 API takes one card type a call
+      const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, gpu: { id: gpu, count: 1 }, disk: 90,
+        ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
+      if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
+      log(`run ${run}: ${cloud} ${gpu} gave no pod (HTTP ${r.s}) ${JSON.stringify(r.j || r.e || "").slice(0, 200)}`);
+      if (r.s === 0) { why = `the RunPod API could not be reached (${String(r.e || "").slice(0, 120)})`; break rent; }
+      if ([401, 402, 403].includes(r.s)) { why = `RunPod refused the request (HTTP ${r.s}): the key or the account`; break rent; }
+    }
   }
-  if (!pod) { pushResults(folder, { "summary.txt": "not run: no RTX 5090 free on RunPod; push the go again later\n" }, `stand-in ${run}: no card`); return; }
-  const id = pod.id, price = +(pod.costPerHr || pod.adjustedCostPerHr || 0), t0 = Date.now();
+  if (!pod) { pushResults(folder, { "summary.txt": `not run: ${why}\n` }, `stand-in ${run}: not run`); return; }
+  const id = pod.id, price = +((pod.cost && pod.cost.perHour) ?? (typeof pod.cost === "number" ? pod.cost : null) ?? pod.costPerHr ?? pod.adjustedCostPerHr ?? 0), t0 = Date.now();
   running.set(run, id);
   log(`run ${run}: pod ${id} at $${price}/h, life at most ${capMin} min`);
   pushResults(folder, { "CLAIMED": `pod ${id} at $${price}/h, started ${new Date().toISOString()}\n` }, `stand-in ${run}: started`);

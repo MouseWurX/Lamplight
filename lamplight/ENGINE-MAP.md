@@ -1516,6 +1516,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `qwen3-coder.cpp`'s `arg_string`/`arg_close` and its final `return`; `common_chat_peg_mapper::map`'s handling of `TOOL_ARG_CLOSE` (closes the string quote) and of several `content` nodes (joined).
 - **Tests:** `test-chat` `test_qwen4_long_code_tool_calls`: run_code (language, code, tests) with Python/LaTeX, Lean and JavaScript (CRLF) payloads over 4,000 characters, thinking on and off, two calls in a turn, a JSON-valued `tests` list, a string-or-null argument that looks like JSON, the history rendered from an OpenAI JSON arguments string, a `</parameter>` line in code, the JSON form and text after a call kept. Each one streamed a codepoint at a time, matched against the grammar, and rendered back through the template. Dec 7 2026, cloud CPU: all chat tests pass (test-chat, test-chat-peg-parser, test-chat-auto-parser, test-chat-template).
 
+### 0300-cuda-arange-check: CUDA's support check of ARANGE reads no source (on, a fix)
+- **Why:** draft-mtp crashed on Qwen 4 at load and inside `--fit on`'s memory probe (Lightsmith's report, Dec 7).
+- **How:** `ggml/src/ggml-cuda/ggml-cuda.cu`, `ggml_backend_cuda_device_supports_op`: `GGML_OP_ARANGE` returns `op->type == GGML_TYPE_F32` before the PAD_REFLECT_1D / TIMESTEP_EMBEDDING / LEAKY_RELU group that 0182 gave a `src[0]` check. Who builds an arange: `src/llama-graph.cpp` (the conv rollback slots, `[TAG_RECURRENT_ROLLBACK_SPLITS]`, when `n_rs_seq` > 0 without replay), `src/models/glm5-next.cpp`, `dflash.cpp`, `minimax-m3.cpp`.
+- **Test key:** `LLAMA_TEST_N_RS_SEQ=N` in `common/common.cpp` (`common_context_params_to_llama`), rollback states without drafting.
+- **Re-check on rebase:** with 0182 dropped (upstream b12928+), check upstream's own `supports_op` for ARANGE.
+- **Tests:** `lamplight/bench/mtp-q4` jobs 03 (crash) and 04 (fixed) on a rented card; any arange graph under `test-backend-ops -o ARANGE`.
+
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
 - **How:** `conversion/qwen4exp.py` registers the four Qwen 4 class names on the qwen4exp text model and the two ConditionalGeneration ones on its vision model; `ple_layer_ids` may be absent. `conversion/__init__.py` lists them.

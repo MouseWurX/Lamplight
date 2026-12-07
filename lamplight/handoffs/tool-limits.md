@@ -16,6 +16,8 @@ owner's desktop only if the owner says so.
 - Dec 7 1:47 AM Edmonton: the dispatcher picked up 780a02f but RunPod had no RTX 5090 free ("no card", nothing spent).
   Pushed the go again (owner said "do it"). If 5090s stay short, the laptop's GPU_TYPES could add another sm_120 card
   (e.g. RTX PRO 6000); the build is sm_120 only.
+- Correction: both tries (780a02f, bb70fc8) died on the laptop's old dispatcher calling a RunPod address it can't
+  reach (fixed by PR 71), not a card shortage. Dec 7 3:36 AM Edmonton: dispatcher restarted; go pushed a third time.
 
 ## What "handles well" means here
 - Tool result of T tokens (agent chat: ask, tool call, tool result, answer), 5 planted facts pairs at 5/30/50/70/95%:
