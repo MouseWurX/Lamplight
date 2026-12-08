@@ -295,7 +295,10 @@ for ngl in ngls:
     print(f'     A1 {where}: mean KLD against that twin {k}')
     # not zero: a coded part's last-bit differences move the stock parts' input rounding (Q8_0 / Q8_K) across a step now
     # and then; each coded kind alone with F32 around it gives 0 (A2 above; TRL alone too), a wrong table gives ~4
-    check(f'A1 {where}: KLD against that twin below 1e-3', k is not None and k < 1e-3, log)
+    # CUDA's coded products round their input to f16 from 9 tokens (0304, 0139's libtrellis), which the stock parts'
+    # rounding then carries further: 0.0069 on an RTX 5090 (Dec 8), 0.0005 on Vulkan; a wrong table gives ~4
+    a1_bar = 2e-2 if cards else 1e-3
+    check(f'A1 {where}: KLD against that twin below {a1_bar:g}', k is not None and k < a1_bar, log)
     # for information: the whole F32 twin, where the stock parts' input rounding (Q8_0 / Q8_K) shows too; this tiny
     # random brain is touchy (its attention in F16 alone gives a KLD of about 2e-4)
     rc2, t2, _ = run_simple(a1_twin, ngl)

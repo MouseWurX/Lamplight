@@ -3957,8 +3957,8 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
             use_cuda_graph = false;
         }
 
-        // Lamplight 0309: WickBook experts read their picks back to the host too
-        if (node->op == GGML_OP_WICKBOOK && node->src[6] != nullptr) {
+        // Lamplight 0309: WickBook experts on the host path read their picks back to the host too
+        if (node->op == GGML_OP_WICKBOOK && node->src[6] != nullptr && ggml_cuda_wickbook_id_host()) {
             use_cuda_graph = false;
         }
 

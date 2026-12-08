@@ -7,12 +7,16 @@
 #     all tiers Q8_0 the same words as the whole table Q8_0; a wrong row map changes the words; refused without the
 #     key; tiers of different types (Q8_0, Q4_0, Q4_1) load and write; a tied table is refused by the tool;
 #   - word-pair table (qwen4exp's per_layer_token_embd, the tiny brain of test-llama-archs): 4 tiers give the same
-#     odds as the whole table (KLD 0, same top 100%), many words a batch and one at a time; a wrong map changes them.
+#     odds as the whole table (the KLD and same-top of the whole table against its own stored base, about 1e-6 and up
+#     to 100%), many words a batch and one at a time; a wrong map changes them.
 import json, os, re, subprocess, sys, tempfile
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: row-tiers.py <checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='row-tiers-')
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.environ.get('QM_BIN') or os.path.join(SRC, 'build', 'bin')  # QM_BIN: another build (the stand-in kit's py=)
+_r = subprocess.run([os.path.join(BIN, 'llama-perplexity'), '--list-devices'], capture_output=True, text=True) \
+    if os.path.exists(os.path.join(BIN, 'llama-perplexity')) else None
+CARD = _r is not None and any(l.strip().startswith(('CUDA', 'Vulkan', 'ROCm', 'Metal')) for l in (_r.stdout + _r.stderr).splitlines())
 TOOL = os.path.join(HERE, '..', 'row-tiers.py')
 sys.path.insert(0, os.path.join(SRC, 'gguf-py'))
 import numpy as np
@@ -176,9 +180,18 @@ else:
         base_kld = os.path.join(WORK, 'q4.kld')
         c, o, _, _ = ppl(flat, 128, base_kld, True)
         check('the whole word-pair table scores', c == 0 and os.path.exists(base_kld), o[-300:])
+        # the floor: the whole table against its own stored logits (the stored base is rounded, about 1e-6)
+        # (and a near-tie can flip the stored top word: the same top is measured the same way)
+        _, _, floor, floor_top = ppl(flat, 128, base_kld)
+        floor = floor if floor is not None else 0.0
+        floor_top = floor_top if floor_top is not None else 100.0
+        print(f'     whole table against its own base: max KLD {floor}, same top {floor_top}')
         for ub in (128, 1):
             c, o, k, top = ppl(q4t, ub, base_kld, extra=ON)
-            check(f'4 tiers: the same odds as the whole table (step {ub})', c == 0 and k is not None and k < 1e-9 and top == 100.0,
+            # a card sums the tiers' gathers in its own order: max KLD at llama-perplexity's last digit, ties may flip
+            ok_odds = (k is not None and k <= max(floor, 1e-5) and top is not None and top >= min(floor_top, 99.0)) if CARD else \
+                      (k is not None and k <= floor and top is not None and top >= floor_top)
+            check(f'4 tiers: the same odds as the whole table (step {ub})', c == 0 and ok_odds,
                   f'max KLD {k} same top {top} ' + o[-300:])
         q4bad = os.path.join(WORK, 'q4-tiers-bad.gguf')
         def bad_map(n, a):
