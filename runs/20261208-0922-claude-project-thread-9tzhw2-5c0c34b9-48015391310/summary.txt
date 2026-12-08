@@ -1,0 +1,16 @@
+Lamplight stand-in bench: RUNNING (so far no problems)
+NVIDIA RTX PRO 6000 Blackwell Server Edition, 595.112.07, 97887 MiB
+vulkan device: 1
+total 97251 MiB, held 81328 MiB, free now 15365 MiB (target 15360)
+built on the pod: 5c0c34b
+
+Tests
+
+WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kernels-*)
+  stock: unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-IQ2_XXS.gguf
+  wbprof-bench-cuda-stock
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | CUDA       |  99 |           pp512 |    19059.03 ± 724.07 |
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | CUDA       |  99 |           tg128 |        350.45 ± 1.65 |
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
