@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-new2: words differ from plain (NO,NO,NO,-); cu-q4-old2: words differ from plain (NO,NO,NO,-); cu-q4-ship2: words differ from plain (NO,NO,NO,-); vk-q4-new2: words differ from plain (NO,NO,NO,-); vk-q4-old2: words differ from plain (NO,NO,NO,-); vk-q4-ship2: words differ from plain (NO,NO,NO,-)
+Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-new2: words differ from plain (NO,NO,NO,-); cu-q4-old1: words differ from plain (NO,NO,NO,-); cu-q4-old2: words differ from plain (NO,NO,NO,-); cu-q4-ship2: words differ from plain (NO,NO,NO,-); vk-q4-new2: words differ from plain (NO,NO,NO,-); vk-q4-old2: words differ from plain (NO,NO,NO,-); vk-q4-ship2: words differ from plain (NO,NO,NO,-)
 NVIDIA L40S, 595.112.07, 46068 MiB
 vulkan device: 1
 total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
@@ -32,6 +32,7 @@ old/new MTP files: 32/32 tensors; type differences: none
 
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
   cu-q4-new2        23.6     19.5     19.8        525    1.06 / -         324/371, 222/367, 266/340 NO,NO,NO,-      -/-/-
+  cu-q4-old1        18.9     16.7     16.7        514    1.24 / -         245/265, 165/218, 207/244 NO,NO,NO,-      -/-/-
   cu-q4-old2        24.3     19.1     20.9        555    0.96 / -         324/371, 222/367, 266/340 NO,NO,NO,-      -/-/-
   cu-q4-plain       11.4     11.2     11.1        526    1.29 / -         -, -, -          ref,ref,ref,-   -/-/-
   cu-q4-ship2       22.7     18.1     20.3        527    1.11 / -         324/371, 222/367, 266/340 NO,NO,NO,-      -/-/-
