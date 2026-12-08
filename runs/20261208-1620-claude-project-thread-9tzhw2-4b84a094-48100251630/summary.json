@@ -17,11 +17,22 @@
     "Backend CUDA0: \u001b[1;31mFAIL\u001b[0m",
     "\u001b[1;31mFAIL\u001b[0m"
    ]
+  },
+  "tbo-vk": {
+   "exit": "1",
+   "ok": false,
+   "line": "1/2 backends passed",
+   "fails": [
+    "[ADD] ERR = 0.000021574 > 0.000000100   LOOP_CTRL(n=2304,r=64,T=8): \u001b[1;31mFAIL\u001b[0m",
+    "Backend Vulkan0: \u001b[1;31mFAIL\u001b[0m",
+    "\u001b[1;31mFAIL\u001b[0m"
+   ]
   }
  },
  "checks": [
   "tbo-cuda-shortconv: exit 134",
-  "tbo-cuda: exit 1"
+  "tbo-cuda: exit 1",
+  "tbo-vk: exit 1"
  ],
  "verdict": "RUNNING (so far CHECK)"
 }
