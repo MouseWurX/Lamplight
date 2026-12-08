@@ -1,0 +1,4 @@
+pod 52kpwovn9elyzr
+price 0.39
+minutes 25.3
+spent_usd_about 0.16
