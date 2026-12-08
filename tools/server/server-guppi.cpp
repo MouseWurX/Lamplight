@@ -99,6 +99,7 @@ struct guppi_brain {
     uint64_t    exps_bytes = 0;    // the expert tables
     int         n_kv_layers = 0;   // layers that keep chat memory
     int64_t     head_k = 0, head_v = 0; // a head's width in K and V (a chat memory type's block must divide it)
+    bool        mtp_head = false;  // an MTP head in the brain's own file (blk.N.nextn.*)
 };
 
 static int64_t gguf_int(const gguf_context * g, const std::string & key, int64_t def) {
@@ -169,6 +170,9 @@ static guppi_brain guppi_read_brain(const std::vector<std::string> & paths) {
             char rest[96] = {0};
             if (sscanf(name.c_str(), "blk.%d.%95s", &il, rest) == 2) {
                 const std::string r = rest;
+                if (r == "nextn.eh_proj.weight") {
+                    b.mtp_head = true;
+                }
                 if (r == "attn_k.weight" || r == "attn_qkv.weight" || r == "attn_kv_a_mqa.weight" || r == "attn_k_b.weight") {
                     kv_layers.insert(il);
                 }
@@ -483,6 +487,18 @@ void guppi_plan_load(common_params & p) {
     if (!b.ok) {
         GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain's file can't be read\n");
         return;
+    }
+
+    // Qwen 4's MTP head drafts by default when the brain's file carries one (the owner, Dec 8: words repeat exactly with
+    // it on, so it goes on; 5090 run 2 of the MTP-heads test: n-max 3 best on CUDA, 196/147/167 tok/s against 86 plain,
+    // a tie on Vulkan). Only when no guesser was asked for; LLAMA_GUPPI_MTP=0 keeps it off. It is measured as the
+    // guesser below like a hand-set one.
+    if (b.arch == "qwen4exp" && b.mtp_head && env_str("LLAMA_GUPPI_MTP") != "0" && !p.speculative.has_dft() &&
+        (p.speculative.types.empty() ||
+         p.speculative.types == std::vector<common_speculative_type>{ COMMON_SPECULATIVE_TYPE_NONE })) {
+        p.speculative.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
+        notes.push_back("MTP drafting on (the brain carries Qwen 4's MTP head; draft n-max " +
+                        std::to_string(p.speculative.draft.n_max) + "; LLAMA_GUPPI_MTP=0 turns it off)");
     }
 
     const bool turbo     = env_on("LLAMA_GUPPI_TURBO");
