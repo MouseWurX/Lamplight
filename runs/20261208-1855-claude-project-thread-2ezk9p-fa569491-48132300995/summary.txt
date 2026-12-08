@@ -14,6 +14,7 @@ row                      short w t/s  x base  read t/s  x base 1st word s   kept
 ll-g-plain                     190.4    1.00      3698    1.00      11.72 359/455     30981       90.2    1.00  base           LLAMA_GUPPI=1 |  
 ll-g-mtp                       161.6    0.85      2834    0.77      15.25 329/362     30981       82.9    0.92  aX dX          LLAMA_GUPPI=1 LLAMA_RS_REPLAY=1 | -md /workspace/w/a35-mtp.gguf --spec-type draft-mtp --spec-draft-n-max 2 
 ll-notune                      198.0    1.04      3381    0.91      12.81 359/455     31303       89.3    0.99  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_STEP_TUNE=0 |  
+ll-mtp16k-diag                 180.8    0.95      3028    0.82      14.29 359/455     31287       91.9    1.02  a= d=          LLAMA_GUPPI=1 LLAMA_GUPPI_STEP_MAX=16384 | -lv 4 
 
 long w t/s: writing speed of the 32 words after the long read (Lamplight 0316).
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
