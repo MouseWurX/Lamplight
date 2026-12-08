@@ -24,6 +24,7 @@ ll-win-ub4096                  133.4    1.00      5476    1.76       7.88      -
 ll-win-ub16k                   109.9    0.83      8718    2.81       4.96      -     31167       62.4    0.84  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_REGISTER_RAM=1 LLAMA_MOE_PINNED_UPLOAD=1 LLAMA_PLE_GATE_FIRST=1 GGML_ALLOC_PLAN=1 LLAMA_GUPPI_UBATCH=16384 LLAMA_MOE
 ll-ub16k-mtp                    40.8    0.31       479    0.15      89.87 320/380     31805       33.1    0.45  aX dX          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=16384 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=16384 LLAMA_RS_REPLAY=1 | -md /workspace/w/a35-mtp
 av-plain                       145.6    1.00      8352    1.00       5.20      -     31149       68.1    1.00  base           GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256 | -c 65536 -b 16384 -ub 16384 -fa on -ctk q8_0 -ctv q8_0 
+av-mtp                         262.4    1.80     11267    1.35       3.87 317/345     31153      115.7    1.70  aX dX          GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256 | -c 65536 -b 16384 -ub 16384 -fa on -ctk q8_0 -ctv q8_0 -md /workspace/w/a35-mtp.gguf --spec-type dra
 
 long w t/s: writing speed of the 32 words after the long read (Lamplight 0316).
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
