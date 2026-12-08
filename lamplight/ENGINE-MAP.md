@@ -1491,6 +1491,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** a model graph that crops `t_h_nextn` itself (then n_rows == ne[1] and the old copy runs); 0227's held-row code in `common_speculative_impl_draft_mtp`.
 - **Tests:** `lamplight/tests/mtp-fuse-drafts.py <bin> <tiny qwen35 MTP brain>`.
 
+### 0319-cuda-exact-fa-blocks: exact attention keeps its K/V blocks at fixed positions (with `GGML_CUDA_EXACT_ROUNDS=1`, a fix)
+- **Why:** the RTX PRO 6000 run (Dec 8) flipped one MTP summary word; `round-graph --spec` found every kept row exact until the first round whose cache view crossed a 256 boundary (word ~180 of a 1,330-token prompt). 0288 split a tile's K/V into min(tiles, 16) blocks, so past 16 tiles a view one padding step longer was cut at other places than the token's own.
+- **How:** `launch_fattn` in `fattn-common.cuh`: under exact rounds each block covers 256 positions (`256 / nbatch_fa` tiles; one tile when that does not divide the view), so a longer view only adds fully masked blocks. Vulkan already split at fixed 256 positions (0243).
+- **Upstream files:** `ggml/src/ggml-cuda/fattn-common.cuh`, `tests/test-round-rows.cpp`, `lamplight/tests/round-graph.cpp` (`--spec K R`).
+- **Re-check on rebase:** the stream-K block count and the kernel's `kbc` range division (blocks must divide the tile's K/V iterations evenly).
+- **Tests:** `test-round-rows CUDA0 --exact` (new: D=256 KV=2048 and D=128 KV=4096, alone 256 shorter); `round-graph <27B> --spec 400 4 --prompt readme-excerpt.txt` with the exact keys and `LLAMA_RS_REPLAY=1`; bench kit L-XE-mtp3 vs L-plainE.
+
 ### 0294-cuda-exact-drafts-off: drafters keep the fast kernels under exact rounds
 - **Why:** exactness only matters for the target's checks; 0292's one-row products and unfused kernels slowed the MTP drafter too.
 - **How:** `ggml/src/ggml-cuda/common.cuh`: `ggml_cuda_exact_rounds()` is the key and not `ggml_cuda_exact_paused` (thread-local, set from `ggml_backend_cuda_context::exact_paused` at the start of `ggml_backend_cuda_graph_compute`). `ggml-cuda.cu`: `ggml_backend_cuda_set_exact_rounds`, exported as a proc address. `src/llama-context.cpp`: MTP contexts and DFlash/EAGLE-3 brains call it with false.

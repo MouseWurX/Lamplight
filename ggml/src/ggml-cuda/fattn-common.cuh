@@ -1304,7 +1304,6 @@ static inline bool ggml_cuda_fattn_exact_rounds() {
     return ggml_cuda_exact_rounds();
 }
 #define GGML_CUDA_FATTN_EXACT_MAX_ROWS 16
-#define GGML_CUDA_FATTN_EXACT_SPLIT    16
 
 template <int DV, int ncols1, int ncols2>
 void launch_fattn(
@@ -1547,8 +1546,14 @@ void launch_fattn(
 
         const bool exact_split = ggml_cuda_fattn_exact_rounds() && Q->ne[1] <= GGML_CUDA_FATTN_EXACT_MAX_ROWS && !use_sparse;
         if (exact_split) {
-            // Lamplight 0288: every tile gets the same P blocks, P from the K/V length only; the uniform fixup joins them in order
-            blocks_num.x = ntiles_dst * std::min(ntiles_KV, GGML_CUDA_FATTN_EXACT_SPLIT);
+            // Lamplight 0288: every block of a tile covers the same K/V positions whatever the view's length: 256
+            // positions a block (a tile of nbatch_fa when 256 is not a whole number of them, or the length is not a
+            // multiple of 256). A round whose view is one padding step longer than a token's alone (n_kv grows by 256)
+            // then only adds fully masked blocks, which add zeros; the uniform fixup joins the blocks in order.
+            // Lamplight 0319: the cap of 16 blocks (0288) split a longer view at other places than a shorter one, so
+            // a round that crossed a 256 boundary past 16 K/V tiles changed the row's sums (an MTP word flip, Dec 8).
+            const int per = 256 % nbatch_fa == 0 && ntiles_KV % (256 / nbatch_fa) == 0 ? 256 / nbatch_fa : 1;
+            blocks_num.x = ntiles_dst * (ntiles_KV / per);
         } else if(use_stream_k) {
             const int nblocks_stream_k_raw = std::min(max_blocks, ntiles_KV*ntiles_dst);
             // Round down to a multiple of ntiles_dst so that each output tile gets the same number of blocks (avoids fixup).

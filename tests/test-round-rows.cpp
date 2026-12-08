@@ -259,6 +259,8 @@ int main(int argc, char ** argv) {
     bad += test_flash_attn(R, 128, 8, 2, 1280, GGML_TYPE_F16, rng, true); // a round one cache padding step longer
     bad += test_flash_attn(R, 128, 4, 4, 1280, GGML_TYPE_F16, rng, true);
     bad += test_flash_attn(R, 256, 24, 4, 2048, GGML_TYPE_F16, rng);  // Lamplight 0288: the 27B's full-attention layers
+    bad += test_flash_attn(R, 256, 24, 4, 2048, GGML_TYPE_F16, rng, true); // Lamplight 0319: past 16 K/V tiles, one step longer
+    bad += test_flash_attn(R, 128, 8, 2, 4096, GGML_TYPE_F16, rng, true);
 
     ggml_backend_free(backend);
     ggml_quantize_free();
