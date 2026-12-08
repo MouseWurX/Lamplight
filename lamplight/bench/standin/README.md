@@ -32,7 +32,6 @@ gives) - 10 (the floor, `FLOOR_USD`; the owner set $10 on Dec 8): the dispatcher
 A new balance from the owner goes into `standin-dispatch/balance.txt` (just the number): the running dispatcher sets the
 budget to it - 10 with nothing spent yet, without a restart, and renames the file `balance.used.txt`.
 A test cut off because the window closed mid-run runs again when the window is back. On Windows it turns QuickEdit off
-for its window at start, so a click in it cannot pause the tests. On Windows it turns QuickEdit off
 for its window at start, so a click in it cannot pause the tests.
 Batching (the owner, Dec 7): put all of a commit's tests into one `Standin: go` push. The dispatcher runs one test at a time
 per commit: the same commit with the same tests is skipped (`not run: the same commit and tests as run N`), other tests
