@@ -12,5 +12,6 @@ G-2048             32      459.6      14.4    69.63  5.28
 == Server loop (llama-server, q8_0 KV, per-slot, 2000-token prompts, 256 tokens each; base=temp 0.8, greedy=temp 0, bs=--backend-sampling, nocb=no continuous batching)
 engine/slots     total t/s  per-slot  ms/step
 lamplight-base-1             86.2      85.8     11.6
+lamplight-base-8            120.8      23.6    66.25
 
-GPU power: median 12 W, max 311 W over 723 s
+GPU power: median 12 W, max 311 W over 755 s
