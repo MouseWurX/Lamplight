@@ -6,6 +6,7 @@ built on the pod: d013ff5
 
 Tests
   tbo-op-cuda-WICKBOOK pass  2/2 backends passed
+  tbo-op-vk-WICKBOOK pass  2/2 backends passed
 
 Op timings (test-backend-ops perf, us a run)
   perf-cuda-WICKBOOK

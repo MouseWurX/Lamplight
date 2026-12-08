@@ -6,6 +6,12 @@
    "ok": true,
    "line": "2/2 backends passed",
    "fails": []
+  },
+  "tbo-op-vk-WICKBOOK": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
   }
  },
  "checks": [],
