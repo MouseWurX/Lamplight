@@ -1,0 +1,34 @@
+{
+ "rows": {
+  "cu-q4-plain": {
+   "tps": [
+    19.489592617238454,
+    19.457299698836323,
+    19.303219640009402
+   ],
+   "read_tps": 658.8315087161789,
+   "ttft_a": 0.7279158959863707,
+   "ttft_d": null,
+   "kept": [
+    "-",
+    "-",
+    "-"
+   ],
+   "same_words": [
+    "ref",
+    "ref",
+    "ref",
+    "-"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  }
+ },
+ "tests": {},
+ "checks": [],
+ "verdict": "RUNNING (so far no problems)"
+}
