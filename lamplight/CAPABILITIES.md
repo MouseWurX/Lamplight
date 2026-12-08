@@ -21,8 +21,8 @@ Written Dec 8, 2026 (Edmonton). The tables below are generated; this part is by 
   word-table row mask and hot rows (PR 83), the quality dials (PR 84), six lossless keys on by default (PR 52), exact
   CUDA rounds (PR 57), exact MTP checks on Vulkan (PR 58) and the Qwen 4 MTP head check (PR 100). Their keys do
   nothing on 50.
-- **Known gap:** 0298 no-data-out (nothing goes out on its own) is in release 50 but not yet on lamplight-next. It must
-  be carried over before the next release.
+- **0298 no-data-out is on lamplight-next again** (Dec 8, 0321): it had reached release 50 through the release branch only.
+  A build or push without it now fails (`lamplight/ci/check-no-data-out.sh`).
 
 **Things callers get wrong.**
 
@@ -78,7 +78,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Server and API](#server-and-api) (26)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (25)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (9)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (11)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -279,7 +279,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0271 grammar-check | backend sampling kept with a grammar, the host checks each word (`LLAMA_GRAMMAR_CHECK=1`), from FLYX | `LLAMA_GRAMMAR_CHECK=1`, `--backend-sampling` | off | - | all | not on a card yet | FLYX | in 50 + next |
 | 0272 documents | PDF and Office documents in chat requests (`LLAMA_DOCUMENTS=1`), FLYX's readers | `LLAMA_DOCUMENTS=1` | off | - | all | ? (note says nothing) | FLYX | in 50 + next |
 | 0296 qwen-tool-long-code | Qwen tool calls carry long code whole | `LLAMA_TOOL_ARG_LOOKAHEAD=0`, `LLAMA_TOOL_KEEP_TAIL=0` | on | - | all | not on a card yet | Lamplight | next only |
-| 0298 no-data-out | on (the owner's rule: nothing Lamplight ships or starts sends usage data or phones home). An audit of everything the release ships... | `LAMPLIGHT_NET_REFRESH=1`, `LAMPLIGHT_REMOTE_MEDIA=1`, `LLAMA_USE_PREBUILT_UI`, `--mcp-servers-config`, `--ui-mcp-proxy` +2 | on | - | all | card (partly; note says some is unmeasured) | upstream | in 50, MISSING on lamplight-next |
+| 0298 no-data-out | nothing goes out unless the owner asks (on) | `LAMPLIGHT_NET_REFRESH=1`, `LAMPLIGHT_REMOTE_MEDIA=1`, `LLAMA_USE_PREBUILT_UI`, `--mcp-servers-config`, `--ui-mcp-proxy` +2 | on | - | all | card (partly; note says some is unmeasured) | upstream | in 50 + next |
 | 0303 health-loading | the health check says "starting" while the model loads (`LAMPLIGHT_HEALTH_LOADING`) | `LAMPLIGHT_HEALTH_LOADING=204`, `GET /health` | off | - | all | not on a card yet | Lamplight | in 50 + next |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
@@ -336,6 +336,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0314 readme-tidy | front README and the lamplight/ folder (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
 | 0316 tidy-removals | finished kit and handoff removed (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
 | 0318 remove-losers | seven losing patches taken out | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0320 capabilities | every patch's capability in one list (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
+| 0321 no-data-out-guard | no build or push without 0298 (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 
