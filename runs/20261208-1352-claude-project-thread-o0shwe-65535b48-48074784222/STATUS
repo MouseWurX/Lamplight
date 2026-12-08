@@ -2,3 +2,6 @@ booting 13:53:01
 preset: LAMPLIGHT_REF=claude/project-thread-o0shwe CAP_USD=4 ONLY="L-plainE L-XE-mtp3 L-df15E fx-plain fx-mtp fx-dflash2 NS" 
 setup 13:53:02
 building 13:53:38
+builds-done 14:00:28
+round-rows 14:00:28
+run-L-plainE 14:00:33
