@@ -4,3 +4,6 @@ building 15:02:22
 builds-done 15:12:28
 engine-bench 15:12:28
 bb-G-2048-1,4,8,16,32 15:12:28
+server-loop 15:14:12
+srv-lamplight-base-1 15:14:12
+srv-lamplight-base-8 15:14:29
