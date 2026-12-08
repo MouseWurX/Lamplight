@@ -44,6 +44,24 @@ plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
 - New tool `lamplight/tests/round-graph.cpp`: round of N vs one by one on the real brain, `--nodes` names the first differing step. The kit's RG run builds it and runs it with plain, exact, S and E keys.
 - Next: rerun `ONLY="RG L-plainE L-XE L-XE-all L-XE-emb fx-mtp fx-plain"` on this branch; then the remaining gaps below.
 
+## Basalt ideas (jesdga95/basalt, MIT; owner's rule Dec 8: port what we lack, and where theirs is better find out why and fix ours)
+Basalt is its own CUDA engine (sm_120, Qwen4-35B DFlash 2), so each idea is rebuilt for ggml and every backend, off by
+default, card-tested, on through GUPPI if it wins. Basalt's own 5090 gains are per verify round.
+1. a18bf69 drafter kernels as PDL dependents + fused elementwise tails (conv half + pack, conv half + residual, SwiGLU + pack):
+   -1.3 to -2.7%. Ours: ggml_cuda_kernel_launch gives PDL to 31 of 79 .cu files (mmvq, fattn, mmvf yes; mmq, mmf, mmid,
+   softmax, argsort, top-k, convert, set/get-rows paths no). Port: PDL on the kernels the nsys round shows without it.
+2. 09dd8fc solo draft attention with every split, the drafter's context K/V for all layers in one launch: about -1%.
+   Ours: one K/V product per drafter layer. Port: one grouped product for all layers' K/V (graph-level concat of weights).
+3. 7e84cb3 commit of all T rows beside the head before the host knows what it keeps: -0.8 to -1.8%. Ours: the server
+   already calls common_speculative_process (drafter catch-up on every checked row) right after the target decode and
+   before sampling, so the order matches; unknown whether the drafter's stream really overlaps the target's head
+   (cross-context sync). Check in nsys, then fix the sync if it serializes.
+4. 2cbb9cc + ef1803b draft head over the draft vocabulary + 1024 context rows (int8 top-k): drafts change, words don't.
+   Ours: d2t for DFlash/EAGLE files that carry it; MTP scores all 248,320 rows with the 1-bit head (0225/0230).
+   Port: a short-vocab MTP head (frequent tokens from a table + recent prompt tokens).
+5. 017639c a request starts from another slot's checkpoint. Ours: RAM prompt cache only. Port for Qwen 3.8 snapshots.
+6. Bigger batch rounds + more graphs per slot: ours keeps a CUDA graph per first-node; exact rounds stop at 16 rows.
+
 ## Ranked shortfalls (targets)
 1. MTP draft step ~0.9 ms vs ~0.35-0.45 ms expected from bytes read; draft part 7.5 ms of a 28 ms round (owner's nsys notes,
    flyx-profile lean-dec4 head-once). Target 226 / 143 / 174.
