@@ -16,7 +16,7 @@ Bob's own code map lists these patches too: one line each, with the files they c
 4. **The card-sharing protocol version** (`ggml-rpc.cpp`, `RPC_PROTO_*`). b12359 (llama.cpp 1.0) is version 10, b12282 was 9 and b12032 was 8; from Lamplight 8, patch 0014 keeps protocol 9 numbering on the wire so builds 7 and up share (engine/README.md). Lamplight 6 and older can't share with 7 and up. If the version changed, say so in the release note. Also check that 0004's `RPC_CMD_SET_TENSOR_HASH` path and `serialize_set_tensor` still match upstream's message layout.
 5. **SCUT and RDMA sharing the HELLO caps field** (`ggml/src/ggml-rpc/transport.cpp`: `get_caps` / `update_caps`). 0005 claims one caps bit. If upstream adds caps (RDMA or anything new), make sure our bit doesn't collide, and that a peer without SCUT still connects on the plain link.
 
-Then run `engine/try-newer.sh <tag>`. Every patch must go on, and the Linux build must pass. Then do the PC test: the Lab's Peek (trace), switching experts off (mask), the fNRI dials, and Bigger Bobs with and without SCUT.
+Then run `lamplight/tools/try-newer.sh <tag>`. Every patch must go on, and the Linux build must pass. Then do the PC test: the Lab's Peek (trace), switching experts off (mask), the fNRI dials, and Bigger Bobs with and without SCUT.
 
 ## The patches
 
@@ -1522,6 +1522,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** no change (server status only).
 - **Re-check on rebase:** `middleware_server_state` and the public health paths (`get_public_endpoints`).
 - **Tests:** `lamplight/tests/health-loading.py <llama-server> <tiny.gguf>` (tiny brain from `responses-tools-brain.py`), 4 of 4.
+
+### 0314-readme-tidy: front README and the lamplight/ folder (no engine change)
+- **Why:** the README still described build 44-47 and quoted speeds from before the fresh-server fix; Lamplight's own scripts and settings sat loose in `lamplight/`.
+- **How:** `README.md` rewritten; `lamplight/README.md` added (folder guide). Moves: `lamplight/tools/{export-patches.sh,try-newer.sh}`, `lamplight/ci/{watch.json,lamplight-vulkan.json}`. Paths updated in `.github/workflows/{lamplight.yml,lamplight-newer.yml,llama-copy.yml}`, `lamplight/ci/{try-newer-ci.sh,watch-engines.sh}`, the scripts' own usage lines, PATCHES.md, ENGINE-MAP.md and llama-cpp-map.md.
+- **Words:** no change.
+- **Re-check on rebase:** nothing upstream. Scripts run from the repo root, so the moves change no behaviour; the release zip keeps `lamplight-vulkan.json` beside `ggml-vulkan`.
+- **Tests:** `bash -n` on the moved scripts; workflow paths checked with `git grep`.
 
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
