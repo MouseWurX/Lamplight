@@ -212,7 +212,7 @@ async function job(req) {
   finally { held -= cap; }
 }
 async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
-  const raw = `https://raw.githubusercontent.com/${REPO}/${req.ref}/lamplight/bench/standin`;
+  const raw = `${E.KIT_URL || `https://raw.githubusercontent.com/${REPO}`}/${req.ref}/lamplight/bench/standin`;
   const start = "apt-get update -qq && apt-get install -y -qq curl unzip python3 >/dev/null 2>&1; mkdir -p /workspace/kit && cd /workspace/kit && " +
     KIT.map((f) => `curl -fsSL --retry 4 ${raw}/${f} -o ${f}`).join(" && ") + " && bash start.sh; sleep infinity";
   const env = { NVIDIA_DRIVER_CAPABILITIES: "all", CAP_MIN: String(capMin), REPO, LAMPLIGHT_REF: req.ref, STANDIN_FREE_MIB: FREE_MIB };
@@ -222,10 +222,16 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
   // request stays queued: the main loop tries it again every REQUEUE_MIN minutes until it is MAX_AGE_H old.
   // The real RunPod answer goes into the summary, so a thread can see why it got no card.
   let pod = null, why = "", last = "", nocard = false;
+  // A branch whose kit predates the L40S fallback (PR 87) builds CUDA for sm_120 only, so on an L40S (sm_89) every CUDA
+  // row fails with "no kernel image" (Dec 8, run 47986544545). Such a branch gets Blackwell cards only.
+  const kit = await fetch(`${raw}/pod-bench.sh`, { signal: AbortSignal.timeout(30000) }).then((r) => (r.ok ? r.text() : "")).catch(() => "");
+  const anyArch = /compute_cap/.test(kit) && /CARCH/.test(kit);
+  if (!anyArch) log(`run ${run}: its kit builds for Blackwell only (merge lamplight-next for the L40S); Blackwell cards only`);
+  const cards = GPUS.filter((g) => (maxp >= 2.7 || !/RTX PRO/.test(g)) && (anyArch || /RTX (50|PRO)/.test(g)));
   const until = Date.now() + RETRY_MIN * 60000;
   rent: for (let attempt = 1; ; attempt++) {
     for (const cloud of ["SECURE", "COMMUNITY"]) {
-      for (const gpu of GPUS.filter((g) => maxp >= 2.7 || !/RTX PRO/.test(g))) {   // the v2 API takes one card type a call; RTX PRO cards cost $2.69/h
+      for (const gpu of cards) {   // the v2 API takes one card type a call; RTX PRO cards cost $2.69/h
         const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, gpu: { id: gpu, count: 1 }, disk: 90,
           ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
         if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
