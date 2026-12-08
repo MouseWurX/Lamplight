@@ -1,7 +1,8 @@
 // Lamplight 0304: a WickBook-coded linear on CUDA (ggml.h, ggml_wickbook_mul_mat; the Models project's FORMAT.md v1).
 // The input is turned once (x' = H128 (sign * x) / sqrt(128), wb_rotate). Then:
-//  - up to 8 tokens (one word at a time, short drafts): wb_mv, a decode GEMV (see there): 64 rows of one tile a block,
-//    book and x' in shared memory, every row's sums in registers, lanes on groups of 8 indices (`bits` bytes each).
+//  - up to 8 tokens (one word at a time, short drafts): wb_mv2, a decode GEMV (see there): 8 warps on 16-64 rows of one
+//    tile, lanes on input slots with x' in registers, the book in shared memory, entries made floats without I2F.
+//    LAMPLIGHT_WICKBOOK_CUDA_MV=v1 runs the first version (wb_mv); LAMPLIGHT_WICKBOOK_CUDA_MV_ROWS=2|4|8 sets rows a warp.
 //  - longer batches (prompts): the rows are decoded in chunks to whole-number f16 (exact: the entries are -127..127) and
 //    multiplied by x' in f16 with cuBLAS (f32 sums), or (LAMPLIGHT_WICKBOOK_CUDA_MM=q8) to q8_0 with d = 1 (exact) and
 //    multiplied with MMQ, which rounds x' to q8_1 as for every quantized MUL_MAT; then each row is scaled.
@@ -82,7 +83,7 @@ static __global__ void wb_rotate(const float * __restrict__ x, int64_t x_stride,
     }
 }
 
-// The GEMV. A block (8 warps) takes WB_ROWS rows of one tile and TT tokens: the tile's book goes to shared memory once,
+// The first GEMV (LAMPLIGHT_WICKBOOK_CUDA_MV=v1). A block (8 warps) takes WB_ROWS rows of one tile and TT tokens: the tile's book goes to shared memory once,
 // and x' goes there CH values (a token) at a time, laid out so that a warp's 32 lanes, each on its own group of 8
 // indices, read consecutive words for the same index (no bank conflicts). Each warp keeps WB_ROWS / 8 rows' sums in
 // registers through all of K, so x' is read from memory once a block, not once a row.
@@ -181,48 +182,179 @@ static __global__ void __launch_bounds__(256) wb_mv(const uint8_t * __restrict__
     }
 }
 
-// rows [n0, n0 + nc) as whole-number f16 (row-major, K a row) or q8_0 with d = 1
+// up to 48 bits of a row's index stream from bit pos; reads only the 32-bit words the field touches, so never past the
+// last byte (a row starts on 4 bytes: a row is K / dim * bits / 8 bytes, a multiple of 4 * bits)
+static __device__ __forceinline__ uint64_t wb_field(const uint32_t * __restrict__ rp, int64_t pos, int nb) {
+    const int64_t w = pos >> 5;
+    const int sh = (int) (pos & 31);
+    const int nw = (sh + nb + 31) >> 5;
+    const uint32_t a = rp[w];
+    const uint32_t b = nw > 1 ? rp[w + 1] : 0u;
+    const uint32_t c = nw > 2 ? rp[w + 2] : 0u;
+    const uint64_t v = ((uint64_t) __funnelshift_r(b, c, sh) << 32) | __funnelshift_r(a, b, sh);
+    return v & ((1ull << nb) - 1ull);
+}
+
+// an entry byte as a float without I2F (a quarter-rate op): the book is kept with each byte xor 0x80, the byte goes into the
+// low bits of 2^23 (0x4B000000) and 2^23 + 128 comes off; exact
+static __device__ __forceinline__ float wb_f(uint32_t ewx, uint32_t sel) {
+    return __int_as_float(__byte_perm(ewx, 0x4B000000u, sel)) - 8388736.0f;
+}
+
+// The GEMV, version 2 (the default; LAMPLIGHT_WICKBOOK_CUDA_MV=v1 runs wb_mv above). A block (8 warps) takes 8 * RW rows
+// of one tile and TT tokens; a warp takes RW rows. Lanes sit on input slots, not on groups: lane l takes inputs
+// kb + 4l .. kb + 4l + 3 (one entry of 4, or two of 2) for every row, so its x' (a float4 a token) is read once, coalesced,
+// and held in registers across the warp's rows; its index bits come from the same one or two words of each row. U slots
+// of 128 inputs a round, so U * RW index reads are in flight a lane. Sums: a lane's own, then across the warp.
+template <int DIM, int TT, int RW, int U>
+static __device__ __forceinline__ void wb_mv2_body(const uint32_t * __restrict__ bk, const uint32_t * __restrict__ rp0, int64_t rowwords,
+        int bits, const float * __restrict__ xr, int K, int nt, int nr, int lane, float (&acc)[RW][TT]) {
+    constexpr int PER = 4 / DIM;  // entries a lane a slot
+    const int nb = PER * bits;
+    const uint32_t mask = (1u << bits) - 1u;
+    for (int kb = 0; kb < K; kb += 128 * U) {
+        uint32_t f[U][RW];
+        float4 xv[U][TT];
+#pragma unroll
+        for (int u = 0; u < U; ++u) {
+            const int kpos = kb + u * 128 + 4 * lane;
+            const bool ok = kb + u * 128 < K;
+            const int64_t pos = (int64_t) (kpos / DIM) * bits;
+#pragma unroll
+            for (int r = 0; r < RW; ++r) {
+                f[u][r] = ok && r < nr ? (uint32_t) wb_field(rp0 + r * rowwords, pos, nb) : 0u;
+            }
+#pragma unroll
+            for (int t = 0; t < TT; ++t) {
+                xv[u][t] = ok && t < nt ? *(const float4 *) (xr + (int64_t) t * K + kpos) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            }
+        }
+#pragma unroll
+        for (int u = 0; u < U; ++u) {
+#pragma unroll
+            for (int r = 0; r < RW; ++r) {
+                float e0, e1, e2, e3;
+                if (DIM == 4) {
+                    const uint32_t ew = bk[f[u][r]];
+                    e0 = wb_f(ew, 0x7440); e1 = wb_f(ew, 0x7441); e2 = wb_f(ew, 0x7442); e3 = wb_f(ew, 0x7443);
+                } else {
+                    const uint32_t ia = f[u][r] & mask, ib = f[u][r] >> bits;
+                    const uint32_t wa = bk[ia >> 1], wbb = bk[ib >> 1];
+                    const uint32_t sa = 0x7440 | ((ia & 1) * 2), sb = 0x7440 | ((ib & 1) * 2);
+                    e0 = wb_f(wa, sa); e1 = wb_f(wa, sa + 1); e2 = wb_f(wbb, sb); e3 = wb_f(wbb, sb + 1);
+                }
+#pragma unroll
+                for (int t = 0; t < TT; ++t) {
+                    const float4 x = xv[u][t];
+                    acc[r][t] += e0 * x.x + e1 * x.y + e2 * x.z + e3 * x.w;
+                }
+            }
+        }
+    }
+}
+
+template <int TT, int RW, int U>
+static __global__ void __launch_bounds__(256) wb_mv2(const uint8_t * __restrict__ idx, const int8_t * __restrict__ book,
+        const int32_t * __restrict__ meta, const half * __restrict__ rs, const float * __restrict__ xr, float * __restrict__ dst,
+        int K, int N, int T) {
+    static_assert(WB_TILE % (8 * RW) == 0, "a block's rows lie in one tile");
+    __shared__ uint32_t bk[4096];
+    const int row0 = blockIdx.x * (8 * RW);
+    const int t0 = blockIdx.y * TT;
+    const wb_tile tl = wb_read_tile(meta, row0 / WB_TILE);
+    const int nwords = ((1 << tl.bits) * tl.dim) >> 2;
+    const uint32_t * bw = (const uint32_t *) (book + tl.boff);  // books start on multiples of 256 bytes
+    for (int i = threadIdx.x; i < nwords; i += blockDim.x) {
+        bk[i] = bw[i] ^ 0x80808080u;
+    }
+    __syncthreads();
+    const int warp = threadIdx.x / WARP_SIZE, lane = threadIdx.x % WARP_SIZE;
+    const int rbeg = row0 + warp * RW;
+    const int nr = min(RW, N - rbeg);
+    if (nr <= 0) {
+        return;
+    }
+    const int nt = min(TT, T - t0);
+    const int64_t rowwords = (int64_t) (K / tl.dim) * tl.bits / 32;
+    const uint32_t * rp0 = (const uint32_t *) (idx + tl.ioff) + (int64_t) (rbeg % WB_TILE) * rowwords;
+    const float * x0 = xr + (int64_t) t0 * K;
+
+    float acc[RW][TT];
+#pragma unroll
+    for (int r = 0; r < RW; ++r) {
+#pragma unroll
+        for (int t = 0; t < TT; ++t) {
+            acc[r][t] = 0.0f;
+        }
+    }
+    if (tl.dim == 4) {
+        wb_mv2_body<4, TT, RW, U>(bk, rp0, rowwords, tl.bits, x0, K, nt, nr, lane, acc);
+    } else {
+        wb_mv2_body<2, TT, RW, U>(bk, rp0, rowwords, tl.bits, x0, K, nt, nr, lane, acc);
+    }
+#pragma unroll
+    for (int r = 0; r < RW; ++r) {
+#pragma unroll
+        for (int t = 0; t < TT; ++t) {
+            const float s = warp_reduce_sum(acc[r][t]);
+            if (lane == 0 && r < nr && t < nt) {
+                dst[(int64_t) (t0 + t) * N + rbeg + r] = s * tl.scale * __half2float(rs[rbeg + r]);
+            }
+        }
+    }
+}
+
+// rows [n0, n0 + nc) as whole-number f16 (row-major, K a row) or q8_0 with d = 1: a thread a run of 8 inputs of a row
+// (2 entries of 4 or 4 of 2), so neighbouring threads write neighbouring 16 bytes (f16) or 8 bytes (q8_0)
 template <bool Q8>
 static __global__ void wb_decode(const uint8_t * __restrict__ idx, const int8_t * __restrict__ book, const int32_t * __restrict__ meta,
-                                 void * __restrict__ out, int K, int n0) {
-    const int r = blockIdx.y;                       // row within the chunk
+                                 void * __restrict__ out, int K, int n0, int nc) {
+    const int per = K / 8;
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t) nc * per) {
+        return;
+    }
+    const int r = (int) (i / per);
+    const int k0 = (int) (i % per) * 8;
     const int n = n0 + r;
     const wb_tile tl = wb_read_tile(meta, n / WB_TILE);
-    const int ngroups = K / (8 * tl.dim);
-    const int64_t rowstart = (int64_t) tl.ioff + (int64_t) (n % WB_TILE) * ((int64_t) (K / tl.dim) * tl.bits / 8);
+    const int64_t rowwords = (int64_t) (K / tl.dim) * tl.bits / 32;
+    const uint32_t * rp = (const uint32_t *) (idx + tl.ioff) + (int64_t) (n % WB_TILE) * rowwords;
     const int8_t * E = book + tl.boff;
-    for (int g = blockIdx.x * blockDim.x + threadIdx.x; g < ngroups; g += gridDim.x * blockDim.x) {
-        uint32_t q0, q1, q2;
-        wb_group(idx, rowstart + (int64_t) g * tl.bits, tl.bits, q0, q1, q2);
-        const int k0 = g * 8 * tl.dim;  // 32 (dim 4) or 16 (dim 2) values
-        int8_t v[32];
+    const uint32_t mask = (1u << tl.bits) - 1u;
+    uint32_t u[2];  // the 8 values, little-endian bytes
+    if (tl.dim == 4) {
+        const uint64_t f = wb_field(rp, (int64_t) (k0 / 4) * tl.bits, 2 * tl.bits);
+        u[0] = *(const uint32_t *) (E + 4 * (uint32_t) (f & mask));
+        u[1] = *(const uint32_t *) (E + 4 * (uint32_t) ((f >> tl.bits) & mask));
+    } else {
+        const uint64_t f = wb_field(rp, (int64_t) (k0 / 2) * tl.bits, 4 * tl.bits);
+        uint32_t h[4];
 #pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const uint32_t e = wb_index(q0, q1, q2, i, tl.bits);
-            if (tl.dim == 4) {
-                const int ew = *(const int *) (E + 4 * e);
-                v[4*i + 0] = (int8_t) ew; v[4*i + 1] = (int8_t) (ew >> 8);
-                v[4*i + 2] = (int8_t) (ew >> 16); v[4*i + 3] = (int8_t) (ew >> 24);
-            } else {
-                v[2*i + 0] = E[2 * e]; v[2*i + 1] = E[2 * e + 1];
-            }
+        for (int m = 0; m < 4; ++m) {
+            h[m] = *(const uint16_t *) (E + 2 * (uint32_t) ((f >> (m * tl.bits)) & mask));
         }
-        const int nv = 8 * tl.dim;
-        if (Q8) {
-            block_q8_0 * q = (block_q8_0 *) out + ((int64_t) r * K + k0) / QK8_0;
-            const int off = k0 % QK8_0;
-            if (off == 0) {
-                q->d = __float2half(1.0f);
-            }
-            for (int j = 0; j < nv; ++j) {
-                q->qs[off + j] = v[j];
-            }
-        } else {
-            half * o = (half *) out + (int64_t) r * K + k0;
-            for (int j = 0; j < nv; ++j) {
-                o[j] = __int2half_rn(v[j]);
-            }
+        u[0] = h[0] | (h[1] << 16);
+        u[1] = h[2] | (h[3] << 16);
+    }
+    if (Q8) {
+        block_q8_0 * q = (block_q8_0 *) out + ((int64_t) r * K + k0) / QK8_0;
+        const int off = k0 % QK8_0;
+        if (off == 0) {
+            q->d = __float2half(1.0f);
         }
+        uint16_t * o = (uint16_t *) (q->qs + off);  // 2-byte aligned (a block is 34 bytes)
+        o[0] = (uint16_t) u[0]; o[1] = (uint16_t) (u[0] >> 16);
+        o[2] = (uint16_t) u[1]; o[3] = (uint16_t) (u[1] >> 16);
+    } else {
+        uint32_t w[4];
+#pragma unroll
+        for (int m = 0; m < 4; ++m) {
+            const uint32_t s = u[m / 2] >> (16 * (m % 2));
+            const half2 hv = __halves2half2(__int2half_rn((int8_t) s), __int2half_rn((int8_t) (s >> 8)));
+            w[m] = *(const uint32_t *) &hv;
+        }
+        *(uint4 *) ((half *) out + (int64_t) r * K + k0) = make_uint4(w[0], w[1], w[2], w[3]);  // K % 128 == 0: 16-byte aligned
     }
 }
 
@@ -251,6 +383,34 @@ static int wb_mm_min() {
         return n >= 1 ? n : 9;
     }();
     return v;
+}
+
+// LAMPLIGHT_WICKBOOK_CUDA_MV=v1: the first GEMV (wb_mv), for comparison
+static bool wb_mv_v1() {
+    static const bool v = [] {
+        const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_MV");
+        return e != nullptr && strcmp(e, "v1") == 0;
+    }();
+    return v;
+}
+
+// rows a warp in wb_mv2: the most of 8, 4, 2 that still gives 2 blocks a multiprocessor (tall, narrow weights get more,
+// smaller blocks); LAMPLIGHT_WICKBOOK_CUDA_MV_ROWS (2, 4 or 8) sets it
+static int wb_mv_rows(int N, int nsm) {
+    static const int forced = [] {
+        const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_MV_ROWS");
+        const int n = e ? atoi(e) : 0;
+        return n == 2 || n == 4 || n == 8 ? n : 0;
+    }();
+    if (forced) {
+        return forced;
+    }
+    for (int rw = 8; rw > 2; rw /= 2) {
+        if ((N + 8 * rw - 1) / (8 * rw) >= 2 * nsm) {
+            return rw;
+        }
+    }
+    return 2;
 }
 
 static bool wb_mm_q8() {
@@ -309,21 +469,36 @@ void ggml_cuda_op_wickbook(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
         wb_rotate<<<dim3(K / WB_TILE, (unsigned) tc), WB_TILE, 0, st>>>((const float *) x->data, K, (const int8_t *) sign->data,
                 (mm && !q8) ? nullptr : XR.ptr, (mm && !q8) ? XH.ptr : nullptr, K, first);
         if (!mm) {
-            const int nb = (int) ((tc + WB_TT - 1) / WB_TT);
-            if (tc == 1) {
-                wb_mv<1, 2048><<<dim3((N + WB_ROWS - 1) / WB_ROWS, 1), 256, 0, st>>>(q, bk, mt, rv, XR.ptr, yt, K, N, 1);
+            if (wb_mv_v1()) {
+                const int nb = (int) ((tc + WB_TT - 1) / WB_TT);
+                if (tc == 1) {
+                    wb_mv<1, 2048><<<dim3((N + WB_ROWS - 1) / WB_ROWS, 1), 256, 0, st>>>(q, bk, mt, rv, XR.ptr, yt, K, N, 1);
+                } else {
+                    wb_mv<WB_TT, 1024><<<dim3((N + WB_ROWS - 1) / WB_ROWS, nb), 256, 0, st>>>(q, bk, mt, rv, XR.ptr, yt, K, N, (int) tc);
+                }
             } else {
-                wb_mv<WB_TT, 1024><<<dim3((N + WB_ROWS - 1) / WB_ROWS, nb), 256, 0, st>>>(q, bk, mt, rv, XR.ptr, yt, K, N, (int) tc);
+                const int rw = wb_mv_rows(N, ggml_cuda_info().devices[ctx.device].nsm);
+                const int tt = tc == 1 ? 1 : tc == 2 ? 2 : tc <= 4 ? 4 : 8;
+                const dim3 grid((N + 8 * rw - 1) / (8 * rw), (unsigned) ((tc + tt - 1) / tt));
+#define WB_MV2(TT_, RW_, U_) wb_mv2<TT_, RW_, U_><<<grid, 256, 0, st>>>(q, bk, mt, rv, XR.ptr, yt, K, N, (int) tc)
+#define WB_MV2_RW(TT_, U_) if (rw == 8) { WB_MV2(TT_, 8, U_); } else if (rw == 4) { WB_MV2(TT_, 4, U_); } else { WB_MV2(TT_, 2, U_); }
+                switch (tt) {
+                    case 1:  WB_MV2_RW(1, 2); break;
+                    case 2:  WB_MV2_RW(2, 2); break;
+                    case 4:  WB_MV2_RW(4, 1); break;
+                    default: WB_MV2_RW(8, 1); break;
+                }
+#undef WB_MV2_RW
+#undef WB_MV2
             }
             continue;
         }
         for (int n0 = 0; n0 < N; n0 += rows_chunk) {
             const int nc = std::min(rows_chunk, N - n0);
-            const int threads = 64;
-            const int ngroups_max = K / 16;  // dim 2
-            const dim3 grid((ngroups_max + threads - 1) / threads, nc);
+            const int threads = 256;
+            const unsigned grid = (unsigned) (((int64_t) nc * (K / 8) + threads - 1) / threads);
             if (q8) {
-                wb_decode<true><<<grid, threads, 0, st>>>(q, bk, mt, Q.ptr, K, n0);
+                wb_decode<true><<<grid, threads, 0, st>>>(q, bk, mt, Q.ptr, K, n0, nc);
                 ggml_tensor qw = {}, xf = {}, yb = {};
                 qw.type = GGML_TYPE_Q8_0;
                 qw.buffer = idx->buffer;
@@ -345,7 +520,7 @@ void ggml_cuda_op_wickbook(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
                 yb.src[1] = &xf;
                 ggml_cuda_mul_mat_q(ctx, &qw, &xf, nullptr, &yb);
             } else {
-                wb_decode<false><<<grid, threads, 0, st>>>(q, bk, mt, W.ptr, K, n0);
+                wb_decode<false><<<grid, threads, 0, st>>>(q, bk, mt, W.ptr, K, n0, nc);
                 const float alpha = 1.0f, beta = 0.0f;
                 cublasHandle_t h = ctx.cublas_handle();
                 CUBLAS_CHECK(cublasSetStream(h, st));
