@@ -2,3 +2,6 @@ booting 10:48:46
 task.sh from the commit 10:48:46
 kv-tiers-qsa setup 10:48:46
 building (CUDA arch 120) 10:49:01
+tiny test 10:54:33
+waiting for the Qwen 4 35B download 10:54:45
+row flat-256K 10:54:45
