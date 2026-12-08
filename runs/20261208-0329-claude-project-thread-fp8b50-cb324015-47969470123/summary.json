@@ -134,6 +134,33 @@
     null
    ],
    "guppi_plan": {}
+  },
+  "vk-q4-plain": {
+   "tps": [
+    25.798016264528574,
+    25.09024149956768,
+    24.96852888028434
+   ],
+   "read_tps": 88.5347687320788,
+   "ttft_a": 1.4089537990512326,
+   "ttft_d": null,
+   "kept": [
+    "-",
+    "-",
+    "-"
+   ],
+   "same_words": [
+    "ref",
+    "ref",
+    "ref",
+    "-"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
   }
  },
  "tests": {},
