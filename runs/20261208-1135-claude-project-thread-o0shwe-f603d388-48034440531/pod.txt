@@ -1,0 +1,4 @@
+pod acssgr9ncqwy2r
+price 0.39
+minutes 19.8
+spent_usd_about 0.13
