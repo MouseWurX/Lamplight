@@ -1,0 +1,66 @@
+Lamplight batching bench: PASS
+Lamplight commit 165ec60
+
+== Engine alone (llama-batched-bench), decode only, tg=128
+config/prompt   slots  total t/s  per-slot  ms/step  x vs 1 slot
+
+== Prefill, one slot (llama-batched-bench -ntg 1)
+ub1024   prompt   2048      2176 t/s
+ub1024   prompt   8192      2005 t/s
+ub2048   prompt   2048      2046 t/s
+ub2048   prompt   8192      1835 t/s
+ub512    prompt   2048      2180 t/s
+ub512    prompt   8192      2222 t/s
+
+== Server loop (llama-server, q8_0 KV, per-slot, 2000-token prompts, 256 tokens each; base=temp 0.8, greedy=temp 0, bs=--backend-sampling, nocb=no continuous batching)
+engine/slots     total t/s  per-slot  ms/step
+
+== nsys top kernels, Lamplight q8_0 per-slot, prefill
+card kernel time total: 3.60 s
+ 21.4%  n=    840  void mul_mat_vec_f<float, float, (int)1, (int)32, (bool)0, (bool)0>(const T1 *, const floa
+ 18.8%  n=    864  void k_get_rows_float_vec<float>(const T1 *, const int *, T1 *, long, long, uint3, unsigne
+  9.5%  n=   5948  void cpy_scalar<&cpy_1_scalar<float, float>>(const char *, char *, long, long, long, long,
+  7.6%  n=    768  void mul_mat_q<(ggml_type)12, (int)32, (bool)0, (ggml_prec)30, (bool)0>(const char *, cons
+  3.6%  n=    864  void cpy_scalar_contiguous<float, __half>(const char *, char *, long)
+  3.0%  n=   7920  void k_bin_bcast<&op_add, float, float, float, const float *>(const T2 *, const T3 *, T4 *
+  2.9%  n=   4288  void mul_mat_q<(ggml_type)12, (int)128, (bool)0, (ggml_prec)30, (bool)0>(const char *, con
+  2.8%  n=    448  void mul_mat_q<(ggml_type)6, (int)32, (bool)0, (ggml_prec)30, (bool)0>(const char *, const
+  2.8%  n=    768  void flash_attn_ext_f16<(int)128, (int)128, (int)64, (int)1, (bool)0, (bool)0, (bool)0>(co
+  2.2%  n=    320  void mul_mat_q<(ggml_type)8, (int)32, (bool)0, (ggml_prec)30, (bool)0>(const char *, const
+  2.0%  n=  11286  void scale_f32<float>(const T1 *, T1 *, float, float, unsigned int, uint3, uint3, uint3, u
+  1.9%  n=     72  void mul_mat_vec_f<float, float, (int)3, (int)32, (bool)0, (bool)0>(const T1 *, const floa
+  1.7%  n=   2628  void cpy_scalar_transpose<float>(const char *, char *, long, long, long, long, long, long,
+  1.7%  n=    816  void gemmSN_TN_kernel<float, (int)128, (int)16, (int)2, (int)4, (int)4, (int)4, (bool)1, c
+  1.3%  n=   8352  void k_bin_bcast<&op_mul, float, float, float, const float *>(const T2 *, const T3 *, T4 *
+kernel launches total: 129050
+  api  39.8%  n=  77698  cudaLaunchKernelExC_v11060
+  api  27.1%  n=  48948  cudaLaunchKernel
+  api  18.3%  n=   1849  cudaMemcpyAsync
+  api   4.9%  n=   2404  cuLaunchKernel
+  api   3.3%  n=      6  cudaMemGetInfo
+
+== nsys top kernels, Lamplight q8_0 per-slot, decode16
+card kernel time total: 0.53 s
+ 27.5%  n=    220  void mul_mat_vec_f<float, float, (int)1, (int)32, (bool)0, (bool)0>(const T1 *, const floa
+ 10.0%  n=    144  void mul_mat_q<(ggml_type)12, (int)32, (bool)0, (ggml_prec)30, (bool)0>(const char *, cons
+  3.8%  n=     84  void mul_mat_q<(ggml_type)6, (int)32, (bool)0, (ggml_prec)30, (bool)0>(const char *, const
+  3.6%  n=    804  void mul_mat_q<(ggml_type)12, (int)128, (bool)0, (ggml_prec)30, (bool)0>(const char *, con
+  3.3%  n=    288  void k_get_rows_float_vec<float>(const T1 *, const int *, T1 *, long, long, uint3, unsigne
+  3.1%  n=    960  void concat_non_cont<unsigned int, (int)0>(const char *, const char *, char *, long, long,
+  2.9%  n=     60  void mul_mat_q<(ggml_type)8, (int)32, (bool)0, (ggml_prec)30, (bool)0>(const char *, const
+  2.8%  n=   3135  void scale_f32<float>(const T1 *, T1 *, float, float, unsigned int, uint3, uint3, uint3, u
+  2.7%  n=   1660  void cpy_scalar<&cpy_1_scalar<float, float>>(const char *, char *, long, long, long, long,
+  2.5%  n=     20  void mul_mat_vec_f<float, float, (int)3, (int)32, (bool)0, (bool)0>(const T1 *, const floa
+  2.3%  n=    730  void cpy_scalar_transpose<float>(const char *, char *, long, long, long, long, long, long,
+  2.3%  n=    240  void gemmSN_TN_kernel<float, (int)128, (int)16, (int)2, (int)4, (int)4, (int)4, (bool)1, c
+  2.1%  n=   2200  void k_bin_bcast<&op_add, float, float, float, const float *>(const T2 *, const T3 *, T4 *
+  1.8%  n=   2320  void k_bin_bcast<&op_mul, float, float, float, const float *>(const T2 *, const T3 *, T4 *
+  1.6%  n=    480  void k_bin_bcast<&op_sub, float, float, float, const float *>(const T2 *, const T3 *, T4 *
+kernel launches total: 35819
+  api  61.6%  n=   4462  cudaStreamSynchronize
+  api  15.5%  n=   2758  cudaMemcpyAsync
+  api   5.0%  n=  31365  cudaLaunchKernelExC_v11060
+  api   3.6%  n=  18044  cudaLaunchKernel
+  api   3.4%  n=      6  cudaMemGetInfo
+
+GPU power: median 19 W, max 409 W over 330 s
