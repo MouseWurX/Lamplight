@@ -1,0 +1,4 @@
+pod d180uq5myimmkt
+price 1.39
+minutes 19.6
+spent_usd_about 0.45
