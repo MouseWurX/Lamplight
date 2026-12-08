@@ -1744,3 +1744,9 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **For the word-table asks (A11-A13, thread "Add word-table asks A11-A13"):** A12's banded widths can use this reader (`build_rows_tiered`) instead of a second one.
 - **Not yet:** a tied table, a trellis- or WickBook-coded tier, the map on disk instead of in RAM (4 bytes a row).
 - **Tests:** `lamplight/tests/row-tiers.py` (processor): token table (151,936 rows) in 3 tiers, F32 and all-Q8_0 the same words as whole, a wrong map changes them, refused without the key, Q8_0/Q4_0/Q4_1 tiers load and write; qwen4exp word-pair table (test-llama-archs' tiny brain) in 4 tiers: max KLD 0 and same top 100% against the whole table at a 128 and a 1-word step, a wrong map changes the odds. On a card and a real Qwen 4: unproven in our lab, as we have yet to test.
+
+### 0311-quality-mix-check: one file mixing stock, TRL and WickBook parts against its F32 twin (A1)
+- **Why:** the Models project's quality dials (Bob PR 477, ask A1): the Lab assembles files from parts coded once in different ways, so one file must load with every kind side by side and match its twin.
+- **How:** no engine change. `lamplight/tests/quality-mix.py` writes a tiny qwen3moe (2 layers, 8 experts) whose layers hold dense and expert parts in WickBook (its own writer and decoder, from `wickbook.py`), TRL3 (random codes; twin by `ggml_trellis_dequantize` / `_expert` through ctypes), Q4_K (random blocks; twin by gguf-py) and Q8_0 (gguf-py), plus two twins: all F32, and F32 for the coded parts with the stock bytes kept. Stand-in kit: `py=NAME` in `Standin-Runs` (`lamplight/bench/standin/pod-bench.sh`, README) runs `lamplight/tests/NAME.py` with the pod's CUDA and Vulkan builds (`QM_BIN`, `QM_GGML_LIB`).
+- **Words:** no change (a test).
+- **Tests:** the script itself; numbers in PATCHES.md.

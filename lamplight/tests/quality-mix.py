@@ -3,20 +3,25 @@
 # each against its F32 twin, on a tiny made-up mixture-of-experts brain (qwen3moe, 2 layers, 8 experts, 2 per word,
 # random weights).
 #   python3 lamplight/tests/quality-mix.py <checkout, built> [work folder]
-# Needs llama-simple, llama-perplexity and test-backend-ops in <checkout>/build/bin, numpy and the checkout's gguf-py.
+# Needs llama-simple, llama-perplexity, test-backend-ops and libggml-base.so in <checkout>/build/bin (or QM_BIN and
+# QM_GGML_LIB), numpy and the checkout's gguf-py. On a rented card: `Standin-Runs: py=quality-mix`.
 # The twins: WickBook parts decoded by this test's own decoder (from wickbook.py, written from FORMAT.md), TRL parts by
 # ggml_trellis_dequantize (Nari's reference decode, which test-trellis checks), Q4_K / Q8_0 parts by gguf-py.
 # Checks that can see a fault:
 #   - A2: every expert WickBook-coded, each with its own books and widths (expert 0's tiles at two widths): same words as
 #     the twin and a KLD near zero; swapping two experts' signs in the coded file moves the KLD far up; a tile table
 #     that skips bytes between experts is refused;
+#   - A1: per layer, dense and expert parts in WickBook, TRL3, Q4_K and Q8_0 (every kind in each layer): loads, same
+#     words and a small KLD against the twin with the WickBook and TRL parts in F32 and the stock parts kept (so only
+#     the coded parts can differ); against the all-F32 twin the words and KLD are printed for information (the stock
+#     parts round their input to 8 bits, and this tiny random brain is touchy);
 #   - on a card (when the build has one): the same, and no coded part runs on the processor (GGML_SCHED_DEBUG);
 #   - test-backend-ops -o WICKBOOK (experts included) where a second backend exists.
 import ctypes, os, re, subprocess, sys, tempfile
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: quality-mix.py <checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='quality-mix-')
 HERE = os.path.dirname(os.path.abspath(__file__))
-BIN = os.path.join(SRC, 'build', 'bin')
+BIN = os.environ.get('QM_BIN') or os.path.join(SRC, 'build', 'bin')  # QM_BIN: another build (the stand-in kit's py=)
 sys.path.insert(0, os.path.join(SRC, 'gguf-py'))
 import numpy as np
 from gguf import GGUFReader, GGUFWriter, GGUFValueType, GGMLQuantizationType as QT
@@ -35,8 +40,8 @@ def check(name, ok, why=''):
 
 
 # ---- the trellis reference decode (libggml-base) ----
-_libdir = BIN if os.path.exists(os.path.join(BIN, 'libggml-base.so')) else os.path.join(SRC, 'build', 'ggml', 'src')
-GGML = ctypes.CDLL(os.path.join(_libdir, 'libggml-base.so'))
+# QM_GGML_LIB: a shared libggml-base of the same checkout, for a static build
+GGML = ctypes.CDLL(os.environ.get('QM_GGML_LIB') or os.path.join(BIN, 'libggml-base.so'))
 GGML.ggml_trellis_dequantize.restype = ctypes.c_bool
 GGML.ggml_trellis_dequantize.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_void_p,
                                          ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
@@ -250,7 +255,9 @@ for ngl in ngls:
     k, log = kld(a2_twin, a2, ngl)
     a2_kld[ngl] = k
     print(f'     A2 {where}: mean KLD against the twin {k}')
-    check(f'A2 {where}: KLD against the twin below 1e-6', k is not None and k < 1e-6, log)
+    # a card's product from 9 tokens rounds the turned input to f16 (0304), so its bar is the A1 one
+    bar = 1e-3 if ngl else 1e-6
+    check(f'A2 {where}: KLD against the twin below {bar:g}', k is not None and k < bar, log)
     if ngl and any(c.startswith('CUDA') for c in cards):
         _, _, dbg = run_simple(a2, ngl, 2, {'GGML_SCHED_DEBUG': '1'})
         cpu = [l for l in dbg.splitlines() if l.startswith('## SPLIT') and ': CPU #' in l and 'CPU # 0 inputs' not in l]
@@ -266,6 +273,33 @@ gapf = os.path.join(WORK, 'a2-gap.gguf')
 write_model(gapf, os.path.join(WORK, 'a2-gap-twin.gguf'), lambda i, n: 'wb' if n.endswith('_exps') else 'f32', gap=True)
 rc, _, err = run_simple(gapf, 0, 2)
 check('A2: a tile table with a gap between experts is refused', rc != 0 and 'wickbook' in err, err[-300:])
+
+# ---- A1: one file, every kind in every layer ----
+MIX = {0: {'attn_q': 'wb', 'attn_k': 'trl', 'attn_v': 'q4k', 'attn_output': 'q8',
+           'ffn_gate_exps': 'wb', 'ffn_up_exps': 'trl', 'ffn_down_exps': 'q4k'},
+       1: {'attn_q': 'trl', 'attn_k': 'q4k', 'attn_v': 'wb', 'attn_output': 'f32',
+           'ffn_gate_exps': 'trl', 'ffn_up_exps': 'q4k', 'ffn_down_exps': 'wb'}}
+a1, a1_twin, a1_stock = (os.path.join(WORK, f) for f in ('a1-mix.gguf', 'a1-twin.gguf', 'a1-twin-stock-kept.gguf'))
+write_model(a1, a1_twin, lambda i, n: MIX[i][n], out_stock_twin=a1_stock)
+for ngl in ngls:
+    where = 'card' if ngl else 'processor'
+    rc0, t0, _ = run_simple(a1_stock, ngl)
+    rc1, t1, err = run_simple(a1, ngl)
+    check(f'A1 {where}: the mixed file loads', rc1 == 0, err[-400:])
+    check(f'A1 {where}: loader names the WickBook parts', 'WickBook-coded linears' in err)
+    # strict: against the twin whose stock parts are the same bytes, so only the WickBook and TRL parts can differ
+    check(f'A1 {where}: mixed file writes the words of its twin (WickBook and TRL parts in F32, stock parts kept)',
+          rc0 == 0 and t0 == t1 and t0 != b'', f'twin {t0!r}, mixed {t1!r}')
+    k, log = kld(a1_stock, a1, ngl)
+    print(f'     A1 {where}: mean KLD against that twin {k}')
+    # not zero: a coded part's last-bit differences move the stock parts' input rounding (Q8_0 / Q8_K) across a step now
+    # and then; each coded kind alone with F32 around it gives 0 (A2 above; TRL alone too), a wrong table gives ~4
+    check(f'A1 {where}: KLD against that twin below 1e-3', k is not None and k < 1e-3, log)
+    # for information: the whole F32 twin, where the stock parts' input rounding (Q8_0 / Q8_K) shows too; this tiny
+    # random brain is touchy (its attention in F16 alone gives a KLD of about 2e-4)
+    rc2, t2, _ = run_simple(a1_twin, ngl)
+    k2, _ = kld(a1_twin, a1, ngl)
+    print(f'     A1 {where}: against the all-F32 twin: same words {t2 == t1}, mean KLD {k2} (information only)')
 
 r = subprocess.run([os.path.join(BIN, 'test-backend-ops'), '-o', 'WICKBOOK'], capture_output=True, text=True, timeout=3600)
 out = r.stdout + r.stderr
