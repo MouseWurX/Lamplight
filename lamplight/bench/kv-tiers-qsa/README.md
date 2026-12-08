@@ -9,4 +9,5 @@ It builds CUDA, runs `tests/kv-tiers-qsa.py` on the card, downloads unsloth's Qw
 at 256K and 1M (flat q4_0, an 8-bit ring, the Turbo shape, small rings, flat q3_0): card memory, same words as flat q4_0,
 read and write tok/s. Fetch `http://<pod>-8000.proxy.runpod.net/summary.txt` (and the rest of the folder) once `DONE`
 exists, then delete the pod. Results are not the desktop's: the 5090 has 32 GB, so placement differs.
-Run 1 (Dec 8, 2:08 AM Edmonton, $0.22): the brain is in two files and only the first came down; fixed. Run 2 follows.
+Run 1 (Dec 8, 2:08 AM Edmonton, $0.22): only half of the two-file brain came down; fixed.
+Run 2 (Dec 8, 3:48 AM, $0.36, RTX PRO 6000): everything loads at 256K and 1M; an 8-bit indexer ate the rings' saving (1M: 7775 MiB vs flat 7200). Run 3 keeps the indexer at q4_0.

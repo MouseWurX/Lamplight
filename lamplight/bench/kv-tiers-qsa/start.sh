@@ -64,7 +64,7 @@ row() { # name ctx ctk tiers idx
   local rc=$?; kill $smi 2>/dev/null
   local peak=$(sort -n $OUT/smi-$name.txt | tail -1)
   local kv=$(grep -oE 'CUDA0 KV buffer size = +[0-9.]+ MiB' $OUT/err-$name.txt | grep -oE '[0-9.]+ MiB' | awk '{s+=$1} END {printf "%.0f", s}')
-  local cb=$(grep -oE 'CUDA0 compute buffer size = +[0-9.]+ MiB' $OUT/err-$name.txt | tail -1 | grep -oE '[0-9.]+')
+  local cb=$(grep -oE 'CUDA0 compute buffer size = +[0-9.]+ MiB' $OUT/err-$name.txt | tail -1 | grep -oE '[0-9.]+ MiB' | grep -oE '^[0-9.]+')
   local rd=$(grep -oE 'prompt eval time .*\( *[0-9.]+ ms per token, +[0-9.]+ tokens per second' $OUT/err-$name.txt | grep -oE '[0-9.]+ tokens per second' | grep -oE '^[0-9.]+')
   local wr=$(grep -oE ' eval time .*runs .*\( *[0-9.]+ ms per token, +[0-9.]+ tokens per second' $OUT/err-$name.txt | grep -v prompt | grep -oE '[0-9.]+ tokens per second' | grep -oE '^[0-9.]+')
   echo "$name rc=$rc kv_mib=$kv compute_mib=$cb card_peak_mib=$peak read_tps=$rd write_tps=$wr" | tee -a $OUT/rows.txt; live "row $name"
@@ -75,10 +75,12 @@ for ctx in 262144 1048576; do
   k=$((ctx/1024))K
   row flat-$k $ctx q4_0 "" ""
   row t8-$k $ctx q4_0 "q8_0:8192" ""                                   # 8-bit ring over q4_0 (no Turbo needed)
-  row turbo-$k $ctx q3_0 "q8_0:8192,q4_0:65536" "q8_0"                 # Turbo shape: less memory than flat q4_0
-  row turbo-small-$k $ctx q3_0 "q8_0:2048,q4_0:8192" "q8_0"            # small rings: the prompt's oldest words from q3_0
-  row q3flat-$k $ctx q3_0 "" "q8_0"                                    # q3_0 with no rings, for scale
-  for n in t8 turbo turbo-small q3flat; do echo "$n-$k same words as flat q4_0: $(same $n-$k flat-$k)" | tee -a $OUT/rows.txt; done
+  # run 2: an 8-bit indexer (2720 MiB at 1M) ate the rings' saving, so the Turbo rows keep the indexer at q4_0 like flat
+  row turbo-$k $ctx q3_0 "q8_0:8192,q4_0:65536" "q4_0"                 # Turbo shape: q3_0 main + rings, indexer q4_0
+  row turbo-i8-$k $ctx q3_0 "q8_0:8192,q4_0:65536" "q8_0"              # the same with an 8-bit indexer (sharper picks, more memory)
+  row turbo-small-$k $ctx q3_0 "q8_0:2048,q4_0:8192" "q4_0"            # small rings: the prompt's oldest words from q3_0
+  row q3flat-$k $ctx q3_0 "" "q4_0"                                    # q3_0 with no rings, for scale
+  for n in t8 turbo turbo-i8 turbo-small q3flat; do echo "$n-$k same words as flat q4_0: $(same $n-$k flat-$k)" | tee -a $OUT/rows.txt; done
 done
 grep -h "Progressive\|QSA\|NOT USED" $OUT/err-*.txt | sed 's/^[0-9.]* [A-Z] //' | sort | uniq -c > $OUT/tier-logs.txt
 { if grep -q "all passed" $OUT/tiny-test.txt && ! grep -q "rc=[1-9]" $OUT/rows.txt; then echo PASS; else echo CHECK; fi
