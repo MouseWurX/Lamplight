@@ -8325,7 +8325,7 @@ static const char * wb_vk_env(const char * name) {
     return e ? e : "";
 }
 static bool wb_vk_mv_v2() { static const bool v = std::string(wb_vk_env("LAMPLIGHT_WICKBOOK_VK_MV")) == "v2"; return v; }
-// the GEMV: wickbook_mv3.comp by default since the Dec 8 5090 run (a 4B's d4b8 copy writes 222.6 tok/s against 76.9
+// the GEMV: wickbook_mv3.comp by default since the Dec 8 RTX PRO 6000 Blackwell stand-in (a 4B's d4b8 copy writes 222.6 tok/s against 76.9
 // with wickbook_mv.comp); LAMPLIGHT_WICKBOOK_VK_MV=v1 the first, =v2 version 2
 static bool wb_vk_mv_v3() {
     static const bool v = [] { const std::string e = wb_vk_env("LAMPLIGHT_WICKBOOK_VK_MV"); return e != "v1" && e != "v2"; }();

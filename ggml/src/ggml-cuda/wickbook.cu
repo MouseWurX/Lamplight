@@ -817,8 +817,8 @@ static int wb_mm_min() {
     return v;
 }
 
-// the GEMV: wb_mv3 (the int8 GEMV) by default since the Dec 8 5090 run (a 4B's d4b8 copy writes 313.5 tok/s against
-// 97.8 with the first; one product at 5120 x 17408 / 17408 x 5120: 12.5 / 18.1 us against 34.2 / 54.6);
+// the GEMV: wb_mv3 (the int8 GEMV) by default since the Dec 8 stand-in on an RTX PRO 6000 Blackwell (a 4B's d4b8
+// copy writes 313.5 tok/s against 97.8 with the first; one product at 5120 x 17408 / 17408 x 5120: 12.5 / 18.1 us);
 // LAMPLIGHT_WICKBOOK_CUDA_MV=v1 runs the first (wb_mv), =v2 wb_mv2 (slower than the first on an A40)
 static const char * wb_mv_key() {
     static const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_MV");
