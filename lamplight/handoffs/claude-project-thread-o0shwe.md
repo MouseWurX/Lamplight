@@ -5,6 +5,11 @@ with plain's exact words. Bar: FLYX on the same card (owner's 5070 Ti: MTP 226.9
 plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
 
 ## State (update as work moves)
+- Dec 8 runs (standin-results runs/20261208-0652-...-16b08726-*, runs/20261208-0829-...-cfc15646-*; RTX PRO 6000):
+  best vs FLYX code 329 (df15E) vs 450, explain 183 (mtp3) vs 218, summary 237 (df15E) vs 320, plain 99 vs 112,
+  first token 0.82 vs 0.32 s. DFlash2 exact = plain words. ngram keys 12/8: no gain. MTP summary word flip ->
+  round-graph --spec found it -> 0319 (exact FA blocks at fixed 256 positions). Profile: nsys now traces graph nodes;
+  ns-gaps.py gives busy vs idle a word (next run, preset 0dfbadf).
 - Dec 8: branch now holds lamplight-next (stand-in system). Rent the cuda-stack kit with a commit carrying the lines
   `Standin: go`, `Standin-Runs: cuda-stack`, `Standin-Cap: 4`; lamplight/bench/standin/start.sh hands the pod to
   lamplight/bench/cuda-stack/start.sh (next-run.env picks the rows); results on branch standin-results.
