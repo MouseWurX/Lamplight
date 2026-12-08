@@ -1,5 +1,6 @@
 #include "models.h"
 #include "llama-impl.h"
+#include "llama-table-keep.h" // Lamplight 0305
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
 
@@ -1342,6 +1343,7 @@ public:
     }
 
     ggml_tensor * rows = nullptr;   // I32 [ple_n_heads * n_tokens]
+    ggml_tensor * keep = nullptr;   // Lamplight 0305: F32 [1, ple_n_heads * n_tokens], 1 or 0 per lookup (LLAMA_TABLE_KEEP)
 
     const llama_model & model;
 
@@ -1350,6 +1352,7 @@ public:
 
     // scratch, reused across set_input() calls
     std::vector<llama_token> prev;
+    std::vector<float> keep_val;
 };
 
 void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
@@ -1413,6 +1416,30 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
         }
     }
 
+    // Lamplight 0305 (A11b): count the rows the hash picked, before any mask
+    if (model.per_layer_tok_embd_count) {
+        model.per_layer_tok_embd_count->add(idx.data(), idx.size());
+    }
+
+    // Lamplight 0305: a dropped row reads the fill row (a kept one, so a table window never reads it for nothing) and is
+    // then multiplied by 0; a kept one by 1, which leaves it exactly as it was
+    if (keep) {
+        const llama_table_keep & tk = *model.per_layer_tok_embd_keep;
+        keep_val.resize(idx.size());
+        uint64_t dropped = 0;
+        for (size_t j = 0; j < idx.size(); ++j) {
+            const bool k = tk.kept(idx[j]);
+            keep_val[j] = k ? 1.0f : 0.0f;
+            if (!k) {
+                idx[j] = tk.fill_row;
+                ++dropped;
+            }
+        }
+        tk.n_looked  += idx.size();
+        tk.n_dropped += dropped;
+        ggml_backend_tensor_set(keep, keep_val.data(), 0, keep_val.size()*sizeof(float));
+    }
+
     {
         ggml_tensor * ple = model.per_layer_tok_embd;
 
@@ -1470,12 +1497,20 @@ ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(
     ple_inp->rows = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_heads * n_tokens);
     ggml_set_input(ple_inp->rows);
     ggml_tensor * rows = ple_inp->rows;
+    if (model.per_layer_tok_embd_keep) {
+        ple_inp->keep = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_heads * n_tokens);
+        ggml_set_input(ple_inp->keep);
+    }
+    ggml_tensor * keep = ple_inp->keep;
     res->add_input(std::move(ple_inp));
 
     // gather then flatten the heads: get_rows lays the head dimension out slowest, as the reference does
     ggml_tensor * emb = ggml_get_rows(ctx0, model.per_layer_tok_embd, rows);
     if (model.per_layer_tok_embd_s) {
         emb = ggml_scale(ctx0, emb, model.per_layer_tok_embd_scale);
+    }
+    if (keep) {
+        emb = ggml_mul(ctx0, emb, keep); // Lamplight 0305: dropped rows read as zeros
     }
     emb = ggml_reshape_2d(ctx0, emb, hparams.ple_head_dim * n_heads, n_tokens);
     cb(emb, "ple_embd", -1);

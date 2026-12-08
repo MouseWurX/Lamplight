@@ -1523,6 +1523,24 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `middleware_server_state` and the public health paths (`get_public_endpoints`).
 - **Tests:** `lamplight/tests/health-loading.py <llama-server> <tiny.gguf>` (tiny brain from `responses-tools-brain.py`), 4 of 4.
 
+### 0305-table-keep: a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`, Models ask A11)
+- **Why:** Models sweeps how much of Qwen 4's word-pair table (`per_layer_token_embd`, ~11.5 GB at IQ4_NL) can go before quality drops, from one file, before building any smaller table (A12 banded widths waits on this sweep).
+- **Environment keys (off unless set):** `LLAMA_TABLE_KEEP=<file>` (flag `--table-keep FILE`, `common/arg.cpp`, printed in `--help`); `LLAMA_TABLE_KEEP_TILE=N` (ids are tiles of N rows, default 1); `LLAMA_TABLE_KEEP_TOP=P` (first P percent of the table's tiles from an ordered list). `LLAMA_TABLE_COUNT=<out.u32>` (A11b: one uint32 read count per row, before the mask, written at exit by `~llama_table_count`).
+- **Files:** new `src/llama-table-keep.{h,cpp}` (`llama_table_list_read`: text / `.u32` / `.bits` lists, shared with 0306; `llama_table_keep_from_env`: one bit per tile, `fill_row`, lookup counters; `llama_table_count`); `src/llama-model.{h,cpp}` (`per_layer_tok_embd_keep`, made after the table windows, qwen4exp only, else `NOT USED`); `src/models/qwen4exp.cpp` (`llm_graph_input_qwen4exp_ple::set_input`: the count's `add` first, then dropped ids become `fill_row` and get 0 in the `keep` input before the prefetch; `build_inp_ple`: `ggml_mul(emb, keep)` after the scale); `src/CMakeLists.txt`.
+- **Words:** every row kept gives the same words (x * 1.0 is exact). Dropped rows read as zeros, exactly (checked against a copy of the brain with those rows zeroed in the file).
+- **Safety:** a list that can't be read, a bad id or a bad TILE/TOP stops the load; ids past the table's end are ignored with a warning. With 0030's window, dropped rows are never read from the drive.
+- **Re-check on rebase:** `llm_graph_input_qwen4exp_ple::set_input` (the keep step must stay before `llama_prefetch_rows`) and `build_inp_ple`.
+- **Tests:** `lamplight/tests/table-keep.py <built checkout> [work]` (tiny qwen4exp brain from `test-llama-archs`, table made 40x louder so dropped rows change the words).
+
+### 0306-table-hot: the busiest word-pair table rows stay in RAM (`LLAMA_TABLE_HOT`, Models ask A13)
+- **Why:** the table (~11.5 GB on Qwen 4 35B) is read on demand (0030); a word's rows are scattered, so a cold read costs the drive's latency every word. Keeping the rows most words use in RAM should cut first-word time and keep writing speed up on a 16 GB card with 32 GB RAM.
+- **Environment keys (off unless set):** `LLAMA_TABLE_HOT=<file>` (flag `--table-hot FILE`; turns `LLAMA_TABLE_DIRECT`'s window on), `LLAMA_TABLE_HOT_MIB=N` (default 1024), `LLAMA_TABLE_HOT_TOP=P`, `LLAMA_TABLE_HOT_TILE=N`. Lists as 0305 (`llama_table_list_read`).
+- **Files:** `src/llama-table-window.{h,cpp}` (`PINNED` pages: skipped by the eviction scan and by the `last_use` update, not in `n_resident`; `llama_table_window_pin_rows` picks pages in list order up to the cap and starts `pin_thread`, which reads sorted runs of up to 256 pages, 64 runs per lock; `llama_table_window_close` stops and joins it; `n_calls_read` counts gathers that read the drive); `src/llama-model.cpp` (after the windows are opened: the window of `per_layer_tok_embd`, rows from the list); `common/arg.cpp` (`--table-hot`, after `--table-keep`).
+- **Words:** no change (the same bytes, held longer).
+- **Safety:** a hot page is committed before it is read and marked only after the read; a failed read or commit stops the loader with a `!!!` warning and the window carries on as before.
+- **Re-check on rebase:** `llama_table_window_ensure` (every `last_use` write must leave `PINNED` alone).
+- **Tests:** `lamplight/tests/table-hot.py <built checkout> [work]`.
+
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
 - **How:** `conversion/qwen4exp.py` registers the four Qwen 4 class names on the qwen4exp text model and the two ConditionalGeneration ones on its vision model; `ple_layer_ids` may be absent. `conversion/__init__.py` lists them.

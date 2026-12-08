@@ -1,4 +1,5 @@
 #include "llama-table-window.h" // Lamplight 0030
+#include "llama-table-keep.h"   // Lamplight 0305
 #include "llama-page-warm.h"   // Lamplight 0141
 #include "llama-load-stream.h"  // Lamplight 0200
 #include "llama-expert-tiers.h" // Lamplight 0201
@@ -2390,7 +2391,12 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
     // Lamplight 0030: read the lazy lookup tables with unbuffered I/O into a window of our own
-    if (const char * td = getenv("LLAMA_TABLE_DIRECT"); td && strcmp(td, "1") == 0) {
+    // Lamplight 0306: LLAMA_TABLE_HOT (hot rows in RAM) needs the window, so it turns it on too
+    const char * table_hot = getenv("LLAMA_TABLE_HOT");
+    if (table_hot && !*table_hot) {
+        table_hot = nullptr;
+    }
+    if (const char * td = getenv("LLAMA_TABLE_DIRECT"); (td && strcmp(td, "1") == 0) || table_hot) {
         const char * tm = getenv("LLAMA_TABLE_DIRECT_MIB");
         const double mib = tm && atof(tm) > 0 ? atof(tm) : 512.0; // a fraction is fine (the tests use a tiny window)
         if (can_prefetch.empty()) {
@@ -2406,6 +2412,61 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             if (auto * win = llama_table_window_open(t, ml.file_paths[w->idx], w->offs, (size_t) (mib*1048576.0))) {
                 pimpl->table_windows.list.push_back(win);
             }
+        }
+        // Lamplight 0306 (Models ask A13): the busiest rows of the word-pair table stay in RAM, the rest are read on demand
+        if (table_hot) {
+            llama_table_window * win = per_layer_tok_embd ? llama_table_window_of(per_layer_tok_embd) : nullptr;
+            if (win == nullptr) {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_HOT NOT USED: no word-pair table read on demand (per_layer_token_embd with --lazy-mode on)\n", __func__);
+            } else {
+                int64_t tile = 1;
+                if (const char * t = getenv("LLAMA_TABLE_HOT_TILE"); t && *t) {
+                    tile = atoll(t);
+                    if (tile < 1) {
+                        throw std::runtime_error(format("LLAMA_TABLE_HOT_TILE=%s: must be 1 or more", t));
+                    }
+                }
+                const char * hm = getenv("LLAMA_TABLE_HOT_MIB");
+                const double hot_mib = hm && atof(hm) > 0 ? atof(hm) : 1024.0;
+                const int64_t n_rows  = per_layer_tok_embd->ne[1];
+                const int64_t n_units = (n_rows + tile - 1) / tile;
+                int64_t n_out = 0;
+                double hot_top = -1.0;   // the first P percent of the table's ids from the list, as LLAMA_TABLE_KEEP_TOP
+                if (const char * t = getenv("LLAMA_TABLE_HOT_TOP"); t && *t) {
+                    hot_top = atof(t);
+                    if (!(hot_top >= 0.0 && hot_top <= 100.0)) {
+                        throw std::runtime_error(format("LLAMA_TABLE_HOT_TOP=%s: must be a percent from 0 to 100", t));
+                    }
+                }
+                const std::vector<int64_t> units = llama_table_list_read("LLAMA_TABLE_HOT", table_hot, n_units, hot_top, &n_out);
+                std::vector<int64_t> rows;
+                rows.reserve(units.size() * tile);
+                for (int64_t u : units) {
+                    for (int64_t r = u * tile; r < std::min(n_rows, (u + 1) * tile); ++r) {
+                        rows.push_back(r);
+                    }
+                }
+                if (n_out > 0) {
+                    LLAMA_LOG_WARN("%s: LLAMA_TABLE_HOT: %lld ids past the table's end were ignored\n", __func__, (long long) n_out);
+                }
+                llama_table_window_pin_rows(win, rows, (size_t) (hot_mib * 1048576.0));
+            }
+        }
+    }
+
+    // Lamplight 0305: a live row mask for the word-pair table (Models ask A11)
+    if (const char * tc = getenv("LLAMA_TABLE_COUNT"); tc && *tc) {
+        if (arch == LLM_ARCH_QWEN4EXP && per_layer_tok_embd) {
+            per_layer_tok_embd_count = llama_table_count_from_env(ggml_get_name(per_layer_tok_embd), per_layer_tok_embd->ne[1]);
+        } else {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_COUNT NOT USED: only a qwen4exp brain's word-pair table (per_layer_token_embd) is counted\n", __func__);
+        }
+    }
+    if (const char * tk = getenv("LLAMA_TABLE_KEEP"); tk && *tk) {
+        if (arch == LLM_ARCH_QWEN4EXP && per_layer_tok_embd) {
+            per_layer_tok_embd_keep = llama_table_keep_from_env(ggml_get_name(per_layer_tok_embd), per_layer_tok_embd->ne[1]);
+        } else {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_KEEP NOT USED: only a qwen4exp brain's word-pair table (per_layer_token_embd) has a row mask\n", __func__);
         }
     }
 

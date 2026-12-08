@@ -132,11 +132,48 @@ if [ "$HAVE_VK" = 1 ]; then
   CLIENT_ENV="KEYS=abc"  run vk-cal-mtp   "$VK" Vulkan0 "$X" $CAL $VK_MTP
 fi
 # extra rows a thread adds without changing this file: EXTRA_ROWS="name|cu or vk|env|args;..." ($D = the MTP file)
+# STANDIN_MODEL=qwen4-35b in a row's env runs that row on Qwen4-35B-A3B UD-Q4_K_XL (found on Hugging Face, unsloth
+# first, downloaded once) instead of the 27B. /workspace/w/keep-all.txt is a keep list of every row (Lamplight 0305).
+echo "0-2147483647" > "$W/keep-all.txt"
+q4get() { # the first part's path, or nothing
+  [ -s "$W/q4/first.txt" ] && { cat "$W/q4/first.txt"; return; }
+  mkdir -p "$W/q4"; python3 -I - "$W/q4" > "$OUT/q4-download.log" 2>&1 <<'PY'
+import json, os, sys, urllib.request
+dest = sys.argv[1]
+def get(u): return json.load(urllib.request.urlopen(u, timeout=60))
+cands = [m["id"] for m in get("https://huggingface.co/api/models?search=Qwen4-35B-A3B-GGUF&limit=50")]
+cands.sort(key=lambda r: (not r.lower().startswith("unsloth/"), r))
+for r in cands:
+    files = [s["rfilename"] for s in get(f"https://huggingface.co/api/models/{r}").get("siblings", [])]
+    parts = sorted(f for f in files if f.endswith(".gguf") and "ud-q4_k_xl" in f.lower() and "mmproj" not in f.lower())
+    if parts: break
+else: sys.exit(f"no UD-Q4_K_XL files in {cands}")
+print("repo", r, "parts", parts, flush=True)
+for f in parts:
+    out = os.path.join(dest, os.path.basename(f))
+    if not os.path.exists(out) and os.system(f"curl -fL --retry 4 -s -o '{out}.part' 'https://huggingface.co/{r}/resolve/main/{f}' && mv '{out}.part' '{out}'"):
+        sys.exit("download failed: " + f)
+open(os.path.join(dest, "first.txt"), "w").write(os.path.join(dest, os.path.basename(parts[0])))
+PY
+  [ -s "$W/q4/first.txt" ] && cat "$W/q4/first.txt"; }
 if [ -n "${EXTRA_ROWS:-}" ]; then
   IFS=';' read -ra rows <<< "$EXTRA_ROWS"
+  M0="$M"
   for r in "${rows[@]}"; do IFS='|' read -r n be e a <<< "$r"; [ -z "$n" ] && continue; a=${a//\$D/$D}
-    if [ "$be" = vk ]; then CLIENT_ENV="KEYS=abcd" run "vk-$n" "$VK" Vulkan0 "$e" $a; else CLIENT_ENV="KEYS=abcd" run "cu-$n" "$CU" CUDA0 "$e" $a; fi
+    # a row with LLAMA_TABLE_COUNT=/workspace/w/q4-count.u32 (0305) leaves counts; the rows after it get /workspace/w/q4-hot.u32,
+    # the rows read at least once, busiest first (ties by lower id), for LLAMA_TABLE_HOT (0306)
+    if [ -s "$W/q4-count.u32" ] && [ ! -s "$W/q4-hot.u32" ]; then
+      python3 -c "import numpy" 2>/dev/null || apt-get install -y -qq python3-numpy > /dev/null 2>>"$OUT/apt.log"
+      python3 -I -c "import numpy as np,sys; c=np.fromfile(sys.argv[1],dtype='<u4'); r=np.nonzero(c)[0]; o=r[np.lexsort((r,-c[r].astype(np.int64)))]; o.astype('<u4').tofile(sys.argv[2]); print('hot list:',len(o),'of',c.size,'rows read, top count',int(c.max()))" "$W/q4-count.u32" "$W/q4-hot.u32" >> "$OUT/q4-hot.txt" 2>&1
+    fi
+    M="$M0"
+    case " $e " in *" STANDIN_MODEL=qwen4-35b "*)
+      e=$(echo " $e " | sed 's/ STANDIN_MODEL=qwen4-35b / /'); want "$be-$n" || continue
+      phase "download-qwen4"; M=$(q4get); [ -n "$M" ] || { echo "$be-$n: no Qwen 4 model"; echo "no-model" > "$OUT/$be-$n.fail.txt"; continue; } ;;
+    esac
+    if [ "$be" = vk ]; then [ "$HAVE_VK" = 1 ] && CLIENT_ENV="KEYS=abcd" run "vk-$n" "$VK" Vulkan0 "$e" $a; else CLIENT_ENV="KEYS=abcd" run "cu-$n" "$CU" CUDA0 "$e" $a; fi
   done
+  M="$M0"
 fi
 
 # the full op checks against the processor (the longest part; the soft cap stops them first if money runs short)
