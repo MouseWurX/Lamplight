@@ -53,3 +53,6 @@ wbprof-bench-vk-d4b8-WICKBOOK_VK_MM_f16_ 17:16:13
 wbprof-nsys-d4b8-WICKBOOK_VK_MM_f16_-pp 17:16:30
 wbprof-nsys-d4b8-WICKBOOK_VK_MM_f16_-tg 17:16:35
 wbprof-vkperf-d4b8-WICKBOOK_VK_MM_f16_-pp 17:16:39
+wbprof-vkperf-d4b8-WICKBOOK_VK_MM_f16_-tg 17:16:53
+bench exited 17:17:07
+DONE 17:17:08

@@ -34,5 +34,5 @@
   "tbo-cuda: exit 1",
   "tbo-vk: exit 1"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }
