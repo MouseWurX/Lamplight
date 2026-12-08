@@ -12,9 +12,20 @@
    "ok": true,
    "line": "2/2 backends passed",
    "fails": []
+  },
+  "tbo-py-cuda-quality-mix": {
+   "exit": "1",
+   "ok": false,
+   "line": "     test-backend-ops: 36/36 tests passed Backend CUDA0: \u001b[1;32mOK\u001b[0m",
+   "fails": [
+    "FAIL A1 processor: KLD against that twin below 1e-3 (8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3,q3_0-q3_0,q4_0-q3_0,q2_kv-q2_kv,q4_0-q2_kv | NATIVE_FP8 = 1 | BLACKWELL_NATIVE_FP4 = 1 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 |",
+    "FAIL A1 card: KLD against that twin below 1e-3 (8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3,q3_0-q3_0,q4_0-q3_0,q2_kv-q2_kv,q4_0-q2_kv | NATIVE_FP8 = 1 | BLACKWELL_NATIVE_FP4 = 1 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 |"
+   ]
   }
  },
- "checks": [],
+ "checks": [
+  "tbo-py-cuda-quality-mix: exit 1"
+ ],
  "perf": {
   "perf-cuda-WICKBOOK": [
    [
@@ -357,5 +368,5 @@
    ]
   ]
  },
- "verdict": "RUNNING (so far no problems)"
+ "verdict": "RUNNING (so far CHECK)"
 }
