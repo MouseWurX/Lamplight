@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: PASS
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -53,6 +53,21 @@ Op timings (test-backend-ops perf, us a run)
           656.78  WICKBOOK(k=17408,n=5120,t=512,tiles=d4b8)
           605.19  WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8+d4b9)
           625.94  WICKBOOK(k=5120,n=17408,t=512,tiles=d2b12)
+  perf-vk-MUL_MAT-type_a_iq2_xxs_type_b_f32_m__17408_5120_
+           22.40  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=1,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+           21.99  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=1,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+           67.71  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=4,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+           89.54  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=4,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+           69.46  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=16,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+           70.31  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=16,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+           86.17  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=32,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+           87.56  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=32,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+          152.55  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=64,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+          134.61  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=64,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+          155.41  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=128,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+          139.82  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=128,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+          467.08  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=512,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
+          502.82  MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=512,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)
   perf-vk-WICKBOOK
            57.94  WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)
           146.00  WICKBOOK(k=17408,n=5120,t=1,tiles=d4b8)

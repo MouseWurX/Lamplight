@@ -188,6 +188,64 @@
     625.94
    ]
   ],
+  "perf-vk-MUL_MAT-type_a_iq2_xxs_type_b_f32_m__17408_5120_": [
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=1,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    22.4
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=1,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    21.99
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=4,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    67.71
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=4,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    89.54
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=16,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    69.46
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=16,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    70.31
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=32,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    86.17
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=32,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    87.56
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=64,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    152.55
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=64,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    134.61
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=128,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    155.41
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=128,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    139.82
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=512,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    467.08
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=512,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    502.82
+   ]
+  ],
   "perf-vk-WICKBOOK": [
    [
     "WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)",
@@ -303,5 +361,5 @@
    ]
   ]
  },
- "verdict": "RUNNING (so far no problems)"
+ "verdict": "PASS"
 }

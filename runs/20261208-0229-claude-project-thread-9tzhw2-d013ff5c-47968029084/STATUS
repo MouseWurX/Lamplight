@@ -8,3 +8,5 @@ tbo-op-vk-WICKBOOK 02:41:32
 perf-vk-WICKBOOK 02:41:34
 perf-cuda-MUL_MAT-type_a_iq2_xxs_type_b_f32_m__17408_5120_ 02:42:47
 perf-vk-MUL_MAT-type_a_iq2_xxs_type_b_f32_m__17408_5120_ 02:43:27
+bench exited 02:44:22
+DONE 02:44:22
