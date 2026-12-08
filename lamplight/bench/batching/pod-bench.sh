@@ -57,14 +57,16 @@ BIN_stock="$W/stock/build/bin"; BIN_lamplight="$W/lamplight/build/bin"
 
 # ---- engine alone: llama-batched-bench. Config = name engine kv pool
 NPP="8192"; [ "${FULL:-0}" = 1 ] && NPP="8192,32768"   # 32K prompts double the time
-CONFIGS="A stock q8_0 kvu
-B stock q8_0 slot
-C stock f16 kvu
+# most telling first, so a run stopped at its cap still answers: today's gather setup (B), then the pool, f16, Lamplight
+CONFIGS="B stock q8_0 slot
+A stock q8_0 kvu
 D stock f16 slot
-E lamplight q8_0 kvu
-F lamplight f16 slot
 G lamplight q8_0 slot
 H lamplight q8_0 kvu GGML_CUDA_FA_VEC_ROWS=1"
+[ "${FULL:-0}" = 1 ] && CONFIGS="$CONFIGS
+C stock f16 kvu
+E lamplight q8_0 kvu
+F lamplight f16 slot"
 phase engine-bench
 echo "$CONFIGS" | while read -r name eng kv pool envs; do
   bin="BIN_$eng"; extra=""; [ "$pool" = kvu ] && extra="-kvu"
