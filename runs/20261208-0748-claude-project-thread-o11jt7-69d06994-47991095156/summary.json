@@ -216,6 +216,33 @@
    ],
    "guppi_plan": {}
   },
+  "cu-q4-mtp2": {
+   "tps": [
+    27.043425621044946,
+    21.76823541408522,
+    24.147643357814662
+   ],
+   "read_tps": 352.03236298041475,
+   "ttft_a": 0.9962704319987097,
+   "ttft_d": 61.30127773199638,
+   "kept": [
+    "323/374",
+    "234/394",
+    "251/340"
+   ],
+   "same_words": [
+    "NO",
+    "NO",
+    "NO",
+    "NO"
+   ],
+   "desktop_est": [
+    15.749596163205565,
+    11.994505922002084,
+    14.636690624395705
+   ],
+   "guppi_plan": {}
+  },
   "cu-q4-plain": {
    "tps": [
     15.373217664602848,
@@ -249,7 +276,8 @@
   "cu-bq-mtp: words differ from plain (NO,NO,NO,-)",
   "cu-cal-mtp: words differ from plain (NO,NO,NO,-)",
   "cu-gq-mtp: words differ from plain (NO,NO,NO,-)",
-  "cu-nq-mtp: words differ from plain (NO,NO,NO,-)"
+  "cu-nq-mtp: words differ from plain (NO,NO,NO,-)",
+  "cu-q4-mtp2: words differ from plain (NO,NO,NO,NO)"
  ],
  "verdict": "RUNNING (so far CHECK)"
 }
