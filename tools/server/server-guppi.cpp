@@ -922,11 +922,13 @@ void guppi_plan_load(common_params & p) {
     if (env_str("LLAMA_PLE_GATE_FIRST").empty()) {
         env_set("LLAMA_PLE_GATE_FIRST", "1");
     }
-    // with the experts in RAM each checked row reads more experts over the bus, so a long draft costs more than it
-    // keeps (Lightsmith, Dec 8, 16 GB card, ~13 GB of experts in RAM: Qwen 4 MTP n-max 3 at 0.97x plain, n-max 1 at 1.05x)
-    if (mtp_by_guppi && experts_home && p.speculative.draft.n_max > 1) {
-        said("MTP draft n-max (experts in RAM)", std::to_string(p.speculative.draft.n_max), "1");
-        p.speculative.draft.n_max = 1;
+    // with the experts in RAM a shorter draft may win (Lightsmith, Dec 8, ~13 GB of experts in RAM, likely the old head:
+    // n-max 3 at 0.97x plain, n-max 1 at 1.05x; but the new head measured ~2x plain at n-max 3 with experts in RAM).
+    // Off until a card run shows it beats n-max 3 on the new head: LLAMA_GUPPI_MTP_RAM_NMAX=1 sets it.
+    if (const int nm = (int) env_num("LLAMA_GUPPI_MTP_RAM_NMAX", 0); mtp_by_guppi && experts_home && nm > 0 &&
+        nm != p.speculative.draft.n_max) {
+        said("MTP draft n-max (experts in RAM)", std::to_string(p.speculative.draft.n_max), std::to_string(nm));
+        p.speculative.draft.n_max = nm;
     }
     if (experts_home) {
         // the fill (0061) grows it to what the card has left; a start of 256 MiB when the chat took the floor

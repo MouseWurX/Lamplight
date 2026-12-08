@@ -217,7 +217,10 @@ try:
     # experts in RAM: n-max 1 (Lightsmith, Dec 8: n-max 3 at 0.97x plain with ~13 GB of experts in RAM, n-max 1 at 1.05x)
     name = 'Qwen 4 with its MTP head, experts in RAM'
     plan, t, d, _ = run(name, 18803, [], model=q4, card_kib='20000')
-    check(f'{name}: the experts went to RAM and the draft is 1 long', plan.get('experts_in_ram') and
+    check(f'{name}: the experts went to RAM, the draft stays 3 long by default', plan.get('experts_in_ram') and
+          not any('n-max (experts in RAM)' in n for n in plan.get('notes', [])), plan.get('notes'))
+    plan, t, d, _ = run(name + ', LLAMA_GUPPI_MTP_RAM_NMAX=1', 18804, [], model=q4, card_kib='20000', env_more={'LLAMA_GUPPI_MTP_RAM_NMAX': '1'})
+    check(f'{name}: LLAMA_GUPPI_MTP_RAM_NMAX=1 drafts 1 word a round', plan.get('experts_in_ram') and
           any('n-max (experts in RAM) 3 -> 1' in n for n in plan.get('notes', [])), plan.get('notes'))
     name = 'Qwen 4 with its MTP head, LLAMA_GUPPI_MTP=0'
     plan, t, d, _ = run(name, 18802, [], model=q4, env_more={'LLAMA_GUPPI_MTP': '0'}, want_drafts=False)
