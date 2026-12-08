@@ -33,10 +33,10 @@ api = HfApi()
 cands = [m.id for m in api.list_models(author='unsloth', search='Qwen4-35B', limit=50) if 'GGUF' in m.id]
 print('repos', cands)
 for rid in cands:
-    files = [f for f in api.list_repo_files(rid) if f.endswith('.gguf') and 'UD-Q4_K_XL' in f and 'mmproj' not in f.lower()]
-    if files:
-        p = hf_hub_download(rid, sorted(files)[0], local_dir='/workspace/model')
-        print('MODEL', p); break
+    files = sorted(f for f in api.list_repo_files(rid) if f.endswith('.gguf') and 'UD-Q4_K_XL' in f and 'mmproj' not in f.lower())
+    if files:  # a split brain comes in several files: fetch them all, load the first
+        paths = [hf_hub_download(rid, f, local_dir='/workspace/model') for f in files]
+        print('MODEL', paths[0]); break
 PY
 DLP=$!
 phase "building (CUDA arch $ARCH)"
@@ -69,7 +69,8 @@ row() { # name ctx ctk tiers idx
   local wr=$(grep -oE ' eval time .*runs .*\( *[0-9.]+ ms per token, +[0-9.]+ tokens per second' $OUT/err-$name.txt | grep -v prompt | grep -oE '[0-9.]+ tokens per second' | grep -oE '^[0-9.]+')
   echo "$name rc=$rc kv_mib=$kv compute_mib=$cb card_peak_mib=$peak read_tps=$rd write_tps=$wr" | tee -a $OUT/rows.txt; live "row $name"
 }
-same() { cmp -s $OUT/out-$1.txt $OUT/out-$2.txt && echo yes || echo no; }
+same() { { [ -s $OUT/out-$1.txt ] && [ -s $OUT/out-$2.txt ]; } || { echo "no result"; return; }
+  cmp -s $OUT/out-$1.txt $OUT/out-$2.txt && echo yes || echo no; }
 for ctx in 262144 1048576; do
   k=$((ctx/1024))K
   row flat-$k $ctx q4_0 "" ""
