@@ -3,7 +3,7 @@
 # check that nothing but the MTP head changed between the two uploads, and lay out one small HF folder per upload
 # (config, tokenizer, and only the tensors an MTP-only GGUF needs) for convert_hf_to_gguf.py --mtp.
 # Usage: q4-heads.py <work dir> <check file>. Env: Q4H_REPO (Qwen/Qwen4-35B-A3B), Q4H_NEW / Q4H_OLD (full commit ids;
-# default: the newest commit whose title starts "Update MTP weights", and the commit before it).
+# default: the newest commit whose title starts "Update MTP weights", and the commit before the oldest such one).
 # Never stores a whole shard: each needed shard is streamed once, every tensor hashed, only the kept tensors written.
 import hashlib, json, os, struct, subprocess, sys, urllib.request
 
@@ -20,9 +20,10 @@ def resolve(rev, path):
 
 # 1. which two uploads
 commits = get_json(f"{API}/commits/main")
-new = os.environ.get("Q4H_NEW") or next(c["id"] for c in commits if c.get("title", "").startswith("Update MTP weights"))
-idx = next(i for i, c in enumerate(commits) if c["id"] == new)
-old = os.environ.get("Q4H_OLD") or commits[idx + 1]["id"]
+# newest first: new = the newest MTP update, old = the upload just before the FIRST one (Qwen pushed the update twice)
+ups = [i for i, c in enumerate(commits) if c.get("title", "").startswith("Update MTP weights")]
+new = os.environ.get("Q4H_NEW") or commits[ups[0]]["id"]
+old = os.environ.get("Q4H_OLD") or commits[ups[-1] + 1]["id"]
 title = lambda cid: next((f"{c.get('title')} ({c.get('date')})" for c in commits if c["id"] == cid), "?")
 say(f"repo {REPO}\nnew heads: {new[:12]} {title(new)}\nold heads: {old[:12]} {title(old)}")
 

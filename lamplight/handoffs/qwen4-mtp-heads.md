@@ -14,14 +14,17 @@ with the same words as plain decoding.
   first trunk layer is MTP-only); the converter writes one with `--mtp` (`conversion/qwen.py` `_QwenMtpMixin`,
   `conversion/qwen4exp.py`). Unsloth's file carries the shipped head inside (`blk.40.*`).
 - Stand-in support (this branch): `$Q4OLD` / `$Q4NEW` in an extra row (see `lamplight/bench/standin/README.md`).
-- First run: pushed with `Standin: go` (rows below). Results: unproven in our lab, as we have yet to test.
-
-## The run (one push, cap $4)
-Main: unsloth UD-Q4_K_XL, one placement for every row (`--fit off -ngl 99 --n-cpu-moe 32`, 16 GB held), greedy,
-prompts a b c, a fresh server per pass. Heads: shipped (inside the file), old and new (Qwen's BF16, converted by us,
-quantized to the shipped head's tensor types). Draft length 1, 2, 3 (`--spec-draft-p-min 0.3`). CUDA and Vulkan
-(`GGML_VK_EXACT_ROUNDS=1`). CUDA MTP words are known to differ from plain on lamplight-next without PR #57's exact
-rounds; Vulkan with exact rounds matched plain on the 27B.
+- Run 1 (e173f19, RTX 5090, 16 GB held, `--n-cpu-moe 32`; standin-results `runs/20261208-0847-...-e173f190-48014557836`):
+  - Qwen pushed the head update TWICE: e45bb95 (Dec 7 12:22 UTC) and c93e56b (Dec 8 06:25 UTC). The two are the same
+    bytes (only the README changed). Run 1 compared those two, so its "old" rows are the new head too (wasted rows).
+  - Main model unchanged: 1,238 tensors hashed in shards 31-33, 0 changed; all 33 shards keep their LFS ids. The MTP head is 31 tensors.
+  - Our converter needed a newer transformers than the pinned 4.57.6 (the script retries with the newest, which worked).
+  - The shipped head inside Unsloth's UD-Q4_K_XL is Q5_K (token_embd IQ4_NL, output Q6_K). Unsloth re-uploaded every
+    quant on Dec 7 ("Official Qwen4 MTP update"), so today's UD-Q4_K_XL already carries the NEW head.
+  - CPU experts (`--n-cpu-moe 32`) made it slow (CUDA plain 14 tok/s, Vulkan 3) and broke exact words (ship2 != plain on both).
+  - ship2 (new head, Unsloth's file): CUDA 23.2/18.7/19.5 vs plain 14.3/14.4/12.9, kept 87%/58%/77%; Vulkan 16.3/11.3/14.2 vs 3.0/3.2/7.7.
+- Run 2 (fix): old = the upload before the first MTP update (849378c), new = the newest; whole card (`HOLD=off`, `-ngl 99`,
+  no CPU experts) so the speed is the card's and the words can match.
 
 ## Next steps
 1. Read `standin-results` for this branch: `q4heads-check.txt` (main unchanged?), then the table (kept a,b,c and tok/s).

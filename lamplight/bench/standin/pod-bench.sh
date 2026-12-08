@@ -170,7 +170,8 @@ fi
 # extra rows a thread adds without changing this file: EXTRA_ROWS="name|cu or vk|env|args[|model];..." ($D = the 27B's MTP
 # file). model: empty = the 27B, "qwen4" = Qwen 4 35B-A3B (MTP inside the file: --spec-type draft-mtp, no -md).
 # $Q4OLD / $Q4NEW in args = Qwen's old / new Qwen 4 MTP head as an MTP-only file (-md $Q4NEW), made by q4-heads.sh in the
-# shipped head's tensor types. KEYS=abc in env = only those prompts (default abcd).
+# shipped head's tensor types. KEYS=abc in env = only those prompts (default abcd). HOLD=off in env = the whole card
+# from that row on (vram-hold stopped).
 if [ -n "${EXTRA_ROWS:-}" ]; then
   IFS=';' read -ra rows <<< "$EXTRA_ROWS"
   for r in "${rows[@]}"; do IFS='|' read -r n be e a mo <<< "$r"; [ -z "$n" ] && continue; a=${a//\$D/$D}; RM=""
@@ -182,7 +183,8 @@ if [ -n "${EXTRA_ROWS:-}" ]; then
       for f in $a; do case "$f" in "$W"/q4heads/*.gguf) [ -s "$f" ] || { echo "$n: $f missing (see q4heads-check.txt)"; continue 2; };; esac; done;;
     esac
     # KEYS=... in the env field picks the prompts for this row (client side, not passed to the server)
-    ck="abcd"; e2=""; for kv in $e; do case "$kv" in KEYS=*) ck=${kv#KEYS=};; *) e2="$e2 $kv";; esac; done; e=$e2
+    # HOLD=off in the env field gives the whole card from this row on (the vram-hold stops)
+    ck="abcd"; e2=""; for kv in $e; do case "$kv" in KEYS=*) ck=${kv#KEYS=};; HOLD=off) [ -n "$HOLD" ] && { kill $HOLD 2>/dev/null; wait $HOLD 2>/dev/null; HOLD=""; echo "vram-hold stopped: whole card from $n on" | tee -a "$OUT/hold.txt"; sleep 2; };; *) e2="$e2 $kv";; esac; done; e=$e2
     if [ "$mo" = qwen4 ]; then
       [ -n "$Q4M" ] && [ -s "$Q4M" ] || { echo "$n: no Qwen 4 model (download failed)"; continue; }; RM="$Q4M"
     fi
