@@ -1,4 +1,4 @@
-pod wrask9fom4nfir
+pod btoi5gn0yowbel
 price 1.39
-minutes 87.6
-spent_usd_about 2.03
+minutes 87.3
+spent_usd_about 2.02
