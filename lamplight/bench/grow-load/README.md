@@ -26,3 +26,4 @@ for byte the plain one. `summary.txt` (first line PASS or CHECK) and `summary.js
 - Dec 7, 14:35 UTC: asked a last time today.
 - Dec 7, 14:58 UTC (commit 9dd5ab1, request 47843593834): not run, no RTX 5090 free; nothing spent.
 - Dec 8: branch merged lamplight-next, so the dispatcher's own card list (5080, L40S, 5090, ...) and per-card CUDA build apply; asked again with `Standin-Where: cloud` (the download speed of a cloud host is the point).
+- Dec 8, 17:05 UTC (commit 52a8166, request 48107605281): not run, the $0.39/h pod never answered (no status for 25 min, about $0.17). At that price it was likely a 16 GB RTX 5080, too small for plain's "all on the card": run.py now sizes the cache to the card and plain uses the grow layout when the brain does not fit (`GROW_CARD_MIB` overrides). Dry run with a stand-in card: PASS.

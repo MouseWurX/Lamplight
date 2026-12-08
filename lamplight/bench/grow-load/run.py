@@ -2,7 +2,8 @@
 # Lamplight 0299 grow-load bench, runs ON a rented card (see README.md). Compares, on one real MoE brain from Hugging
 # Face (default: Qwen4-35B-A3B UD-Q4_K_XL, every part):
 #   plain:  download the whole file (curl, one stream per part, as a plain fetch does), then load with every weight on
-#           the card, then answer. Time to ready = download + load.
+#           the card (on a card too small for the brain: the grow layout with a cache that fits), then answer.
+#           Time to ready = download + load.
 #   grow:   llama-grow-get into a fresh folder while llama-server (LLAMA_LOAD_GROW=1, experts through the MoE cache at
 #           share 0, room for all of them) loads as it arrives. Time to ready, time to the first answer, download end.
 #   grow-ref: the same layout as grow on the finished file (no growing), the words grow must match.
@@ -11,6 +12,13 @@
 #   python3 run.py <bin dir> <work dir> <out dir>
 import json, os, shutil, subprocess, sys, time, urllib.request
 BIN, W, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
+# The card's memory (MiB): a brain bigger than the card cannot load "all on the card", so on a small card (the
+# dispatcher rents the cheapest free one, often a 16 GB RTX 5080) plain loads with the grow layout and a cache that fits.
+def card_mib():
+    try: return int(subprocess.run(['nvidia-smi', '--query-gpu=memory.total', '--format=csv,noheader,nounits'],
+                                   capture_output=True, text=True).stdout.split()[0])
+    except Exception: return 0
+CARD_MIB = int(os.environ.get('GROW_CARD_MIB', '0')) or card_mib()
 REPO = os.environ.get('MODEL_REPO', '')
 QUANT = os.environ.get('MODEL_QUANT', 'UD-Q4_K_XL')
 CTX = os.environ.get('GROW_CTX', '8192')
@@ -108,7 +116,14 @@ try:
     write_summary()
     status('plain-load')
     t1 = time.time()
-    p = server(os.path.join(pd, os.path.basename(urls[0])), ['-ngl', '99'], {}, 'plain.log')
+    brain_mib = int(res['rows']['plain']['GiB'] * 1024)
+    # whole cache when the card has room, else what fits after ~5 GiB for the shared core, chat memory and buffers
+    mib = str(min(brain_mib + 512, max(1024, CARD_MIB - 5120))) if CARD_MIB else str(brain_mib + 512)
+    cache_args = ['-ngl', '99', '-ot', 'exps=CPU', '--moe-cache-mib', mib, '--moe-cache-cpu-share', '0']
+    fits = not CARD_MIB or brain_mib + 3072 < CARD_MIB
+    plain_args = ['-ngl', '99'] if fits else cache_args
+    res['card_mib'] = CARD_MIB; res['rows']['plain']['layout'] = 'all on the card' if fits else f'experts via a {mib} MiB cache'
+    p = server(os.path.join(pd, os.path.basename(urls[0])), plain_args, {}, 'plain.log')
     ok = ready(p)
     t_load = time.time() - t1
     check('plain server ready', ok, open(os.path.join(OUT, 'plain.log'), errors='replace').read()[-400:])
@@ -129,8 +144,7 @@ try:
         h = os.path.join(gd, os.path.basename(u)) + '.lamplight-have'
         while not os.path.exists(h) and time.time() - t0 < 300: time.sleep(0.05)
     t_haves = time.time() - t0
-    mib = str(int(res['rows']['plain']['GiB'] * 1024) + 512)
-    args = ['-ngl', '99', '-ot', 'exps=CPU', '--moe-cache-mib', mib, '--moe-cache-cpu-share', '0']
+    args = cache_args
     p = server(os.path.join(gd, os.path.basename(urls[0])), args, {'LLAMA_LOAD_GROW': '1'}, 'grow.log')
     ok = ready(p)
     t_ready = time.time() - t0
@@ -175,7 +189,7 @@ try:
     ref = answer_all('grow-ref') if ok2 else {}
     stop(p)
     check('words: grow == grow-ref (same layout, finished file)', grow and grow == ref)
-    check('words: grow == plain (every weight on the card)', grow and grow == plain)
+    check(f"words: grow == plain ({res['rows']['plain'].get('layout', '')})", grow and grow == plain)
     if grow and plain and grow != plain:
         res['rows']['grow-ref']['note'] = 'grow-ref == plain: %s' % (ref == plain)
     if ok:
