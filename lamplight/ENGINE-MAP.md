@@ -1758,6 +1758,13 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Handoffs:** `handoffs/standin-bench.md` (0291), `handoffs/leftovers-audit.md` (0313, 0318).
 - **Tests named by no section:** `tests/bob-checks.mjs` (Bob's engine checks), `dspine-step.cpp` (0265), `eagle4-step.cpp` (0263), `grammar-any-order.cpp` and `.schema.json` (0167), `ling-cpu-share.py` (Ling with a processor share), `mask-made.cpp` (0025/0028), `tool-call-parsers-check.cpp` (0104), `tree-verify.cpp` (0260).
 
+### 0320-capabilities: every patch's capability in one list (no engine change)
+
+- Files: `lamplight/CAPABILITIES.md` (generated tables plus a hand-written guide), `lamplight/tools/capabilities.py` (the generator).
+- Reads: `lamplight/PATCHES.md` (each patch's note, keys, default), this file's `### NNNN-name: title` headings (the plain title), git subjects `Lamplight NNNN` between `upstream-b12359` and the release tag / HEAD (where each patch is), and the GUPPI branch's diff (keys GUPPI sets).
+- On a rebase: nothing to move. After a merge or a release: re-run it. A new patch shows up once PATCHES.md has its `- `NNNN-name`` line and this file its heading.
+- Hand-kept parts of the script: `DEFAULT_FIX` (defaults the note doesn't state early), `AREA_FIX`, `CARD_LATER` (card results recorded after a note was written).
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
