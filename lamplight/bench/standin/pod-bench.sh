@@ -59,7 +59,11 @@ else
     cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-vk.log" 2>&1 &&
     cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops llama-act-dump > "$OUT/build-vk.log" 2>&1 ) & bv=$!
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
-  wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }
+  # the Vulkan shader files need a lot of memory per compiler: a build killed for memory gets one retry, 2 at a time
+  wait $bv || { echo "Vulkan build failed, retrying with -j2"; tail -5 "$OUT/build-vk.log"
+    ( SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
+      cmake --build "$W/b-vk" -j2 --target llama-server test-round-rows test-backend-ops llama-act-dump >> "$OUT/build-vk.log" 2>&1 ) ||
+      { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
   mkdir -p "$W/cu" "$W/vk"; ln -sfn "$W/b-cu/bin" "$W/cu/bin"; ln -sfn "$W/b-vk/bin" "$W/vk/bin"
   git -C "$W/src" rev-parse --short HEAD | sed 's/^/built on the pod: /' > "$W/cu/commit.txt"
@@ -101,6 +105,7 @@ t() { local name=$1; shift; want "$name" || return 0; phase "$name"
 named() { case " ${RUNS_LIST:-} " in *" $1 "*) return 0;; esac; return 1; }
 lt_cvec() { # name bindir dev
   named "$1" || return 0
+  local RUNS_LIST=""  # t() checks want() on its own name (lt-cvec-*-tiny/-27b): this row was asked for, so run both
   [ -x "$2/llama-act-dump" ] && [ -f "$W/src/lamplight/tests/live-cvec.py" ] || { echo "$1: no act-dump build or no test source" | tee "$OUT/$1.txt"; return 0; }
   python3 -c 'import numpy' 2>/dev/null || apt-get install -y -qq python3-numpy > /dev/null 2>>"$OUT/apt.log"
   TO=900  t "$1-tiny" env LT_BIN="$2" python3 "$W/src/lamplight/tests/live-cvec.py" "$W/src" "$W/$1-tiny" -dev "$3" -ngl 99
