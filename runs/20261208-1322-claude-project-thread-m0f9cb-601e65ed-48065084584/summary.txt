@@ -5,7 +5,9 @@ total 15840 MiB, held 208 MiB, free now 15362 MiB (target 15360)
 built on the pod: 601e65e
 
 Tests
+  lt-cvec-cuda-27b pass  ALL PASS
   lt-cvec-cuda-tiny pass  ALL PASS
+  lt-cvec-vk-tiny  pass  ALL PASS
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.

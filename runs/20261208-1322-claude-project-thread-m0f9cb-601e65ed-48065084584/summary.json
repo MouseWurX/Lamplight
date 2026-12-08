@@ -1,7 +1,19 @@
 {
  "rows": {},
  "tests": {
+  "lt-cvec-cuda-27b": {
+   "exit": "0",
+   "ok": true,
+   "line": "ALL PASS",
+   "fails": []
+  },
   "lt-cvec-cuda-tiny": {
+   "exit": "0",
+   "ok": true,
+   "line": "ALL PASS",
+   "fails": []
+  },
+  "lt-cvec-vk-tiny": {
    "exit": "0",
    "ok": true,
    "line": "ALL PASS",
