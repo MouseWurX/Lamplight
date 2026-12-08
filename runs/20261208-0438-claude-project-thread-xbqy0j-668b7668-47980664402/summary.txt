@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - tbo-py-cuda-expert-dials: exit 1; tbo-py-cuda-quality-mix: exit 1; tbo-py-cuda-row-tiers: exit 1; tbo-py-vk-expert-dials: exit 1
+Lamplight stand-in bench: CHECK - tbo-py-cuda-expert-dials: exit 1; tbo-py-cuda-quality-mix: exit 1; tbo-py-cuda-row-tiers: exit 1; tbo-py-vk-expert-dials: exit 1; tbo-py-vk-row-tiers: exit 1
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -23,6 +23,9 @@ Tests
       FAIL skip: the RAM buffer is smaller by the cut experts (0.422 MiB) (None -> None)
       1 FAILED
   tbo-py-vk-quality-mix pass  test-backend-ops: 36/36 tests passed Backend Vulkan0: [1;32mOK[0m
+  tbo-py-vk-row-tiers FAIL (exit 1)  
+      FAIL 4 tiers: the same odds as the whole table (step 1) (max KLD 1e-06 same top 99.471 threads_batch = 2) / 120 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 
+      1 FAILED
 
 Op timings (test-backend-ops perf, us a run)
   perf-cuda-WICKBOOK

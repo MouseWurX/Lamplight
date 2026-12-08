@@ -57,13 +57,23 @@
    "ok": true,
    "line": "     test-backend-ops: 36/36 tests passed Backend Vulkan0: \u001b[1;32mOK\u001b[0m",
    "fails": []
+  },
+  "tbo-py-vk-row-tiers": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": [
+    "FAIL 4 tiers: the same odds as the whole table (step 1) (max KLD 1e-06 same top 99.471 threads_batch = 2) / 120 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 |",
+    "1 FAILED"
+   ]
   }
  },
  "checks": [
   "tbo-py-cuda-expert-dials: exit 1",
   "tbo-py-cuda-quality-mix: exit 1",
   "tbo-py-cuda-row-tiers: exit 1",
-  "tbo-py-vk-expert-dials: exit 1"
+  "tbo-py-vk-expert-dials: exit 1",
+  "tbo-py-vk-row-tiers: exit 1"
  ],
  "perf": {
   "perf-cuda-WICKBOOK": [
@@ -407,5 +417,5 @@
    ]
   ]
  },
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }
