@@ -1,5 +1,32 @@
 {
  "rows": {
+  "cu-g-mtp": {
+   "tps": [
+    184.64854938442267,
+    97.1613051702947,
+    140.6578953001279
+   ],
+   "read_tps": 2054.9402071820095,
+   "ttft_a": 0.2954420985188335,
+   "ttft_d": 10.652022158028558,
+   "kept": [
+    "422/616",
+    "349/1016",
+    "399/756"
+   ],
+   "same_words": [
+    "NO",
+    "NO",
+    "NO",
+    "yes"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  },
   "cu-g-plain": {
    "tps": [
     52.144354483135444,
@@ -29,6 +56,8 @@
   }
  },
  "tests": {},
- "checks": [],
- "verdict": "RUNNING (so far no problems)"
+ "checks": [
+  "cu-g-mtp: words differ from plain (NO,NO,NO,yes)"
+ ],
+ "verdict": "RUNNING (so far CHECK)"
 }
