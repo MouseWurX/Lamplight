@@ -1,0 +1,8 @@
+Lamplight stand-in bench: CHECK
+NVIDIA GeForce RTX 5090, 32607 MiB
+36997b5
+
+Tests
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
