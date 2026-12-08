@@ -1,0 +1,4 @@
+pod dnzytse03855ip
+price 2.69
+minutes 6.9
+spent_usd_about 0.31
