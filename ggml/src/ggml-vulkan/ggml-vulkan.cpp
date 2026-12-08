@@ -8341,6 +8341,10 @@ static uint32_t wb_vk_mv3_rows(uint32_t N, uint32_t cores) {
     }
     return 1;
 }
+// LAMPLIGHT_WICKBOOK_VK_GROUP=1 (off until a card shows the gain; CUDA's LAMPLIGHT_WICKBOOK_CUDA_GROUP): consecutive coded
+// linears of one input with one sign tensor (shared-sign files: q/k/v, gate/up) turn it once; the next part reads the
+// int8 copy the last one left in prealloc_y
+static bool wb_vk_group() { static const bool v = atoi(wb_vk_env("LAMPLIGHT_WICKBOOK_VK_GROUP")) != 0; return v; }
 static bool wb_vk_mmq() { static const bool v = std::string(wb_vk_env("LAMPLIGHT_WICKBOOK_VK_MM")) == "mmq"; return v; }
 static bool wb_vk_mm_f16() { static const bool v = std::string(wb_vk_env("LAMPLIGHT_WICKBOOK_VK_MM")) == "f16"; return v; }
 static uint32_t wb_vk_mm_min() {
@@ -8440,11 +8444,15 @@ static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx,
             ggml_vk_preallocate_buffers(ctx, subctx);
         }
     }
+    // the input this part needs is already in prealloc_y (wb_vk_group): skip its turn
+    const bool reuse = wb_vk_group() && i8 && !pc.plain && Tc == T && ctx->prealloc_size_y >= szX + szD + szB &&
+                       ctx->prealloc_y_last_pipeline_used == device->pipeline_wickbook_rot[2].get() &&
+                       ctx->prealloc_y_last_tensor_used == dst->src[1] && ctx->prealloc_y_wickbook_sign == dst->src[5];
     if (ctx->prealloc_size_y < szX + szD + szB) {
         ctx->prealloc_size_y = szX + szD + szB;
         ggml_vk_preallocate_buffers(ctx, subctx);
     }
-    if (ctx->prealloc_y_need_sync || (mmp && ctx->prealloc_x_need_sync)) {
+    if ((ctx->prealloc_y_need_sync && !reuse) || (mmp && ctx->prealloc_x_need_sync)) {
         ggml_vk_sync_buffers(ctx, subctx);
     }
     const vk_buffer & Y = ctx->prealloc_y;
@@ -8455,7 +8463,7 @@ static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx,
 
     for (uint32_t first = 0; first < T; first += Tc) {
         const uint32_t tc = std::min(Tc, T - first);
-        {
+        if (!reuse) {
             const vk_op_wickbook_rot_push_constants rpc = { K, pc.x_off, pc.sign_off, first, 0, pc.plain };
             ggml_pipeline_request_descriptor_sets(ctx, rot, 1);
             ggml_vk_dispatch_pipeline(ctx, subctx, rot, { x, sign, XB, DB }, rpc, { K / 128, tc, 1 });
@@ -8513,8 +8521,10 @@ static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx,
         }
     }
     ctx->prealloc_y_need_sync = true;
-    ctx->prealloc_y_last_pipeline_used = nullptr;
-    ctx->prealloc_y_last_tensor_used = nullptr;
+    const bool keep = wb_vk_group() && i8 && !pc.plain && Tc == T;  // prealloc_y holds this input, turned with this sign
+    ctx->prealloc_y_last_pipeline_used = keep ? device->pipeline_wickbook_rot[2].get() : nullptr;
+    ctx->prealloc_y_last_tensor_used = keep ? dst->src[1] : nullptr;
+    ctx->prealloc_y_wickbook_sign = keep ? dst->src[5] : nullptr;
     if (mmp) {
         ctx->prealloc_x_need_sync = true;
     }

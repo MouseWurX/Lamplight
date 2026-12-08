@@ -1369,6 +1369,7 @@ struct ggml_backend_vk_context {
     // Cache most recent tensor that was converted into prealloc_y, and what pipeline it used to convert.
     vk_pipeline_struct * prealloc_y_last_pipeline_used {};
     const ggml_tensor * prealloc_y_last_tensor_used {};
+    const ggml_tensor * prealloc_y_wickbook_sign {};  // Lamplight 0304: the sign tensor of the turned input in prealloc_y
     // True when the K dimension in prealloc_y is padded.
     bool prealloc_y_last_k_padded {};
 

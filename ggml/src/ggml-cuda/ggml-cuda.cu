@@ -5976,6 +5976,20 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
         }
     }
 
+    // Lamplight 0304: consecutive WickBook-coded linears of one input (q/k/v, gate/up) in one launch
+    if (node->op == GGML_OP_WICKBOOK && cuda_ctx->stream_context().concurrent_events.empty()) {
+        int members[4];
+        const int n = ggml_cuda_wickbook_group(cgraph, i, members);
+        if (n > 1) {
+            ggml_tensor * group[4];
+            for (int j = 0; j < n; ++j) {
+                group[j] = cgraph->nodes[members[j]];
+            }
+            ggml_cuda_op_wickbook_group(*cuda_ctx, group, n);
+            return members[n - 1] - i;
+        }
+    }
+
     if (node->op == GGML_OP_MUL_MAT_ID && cuda_ctx->stream_context().concurrent_events.empty() &&
             ggml_cuda_match_shared_expert(cgraph, i, i + 3) &&
             ggml_cuda_should_fuse_mul_mat_vec_q(cgraph->nodes[i + 2]->src[1])) {

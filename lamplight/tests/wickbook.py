@@ -170,9 +170,10 @@ write_pair(swb, stwin, share=True)
 for ngl in ([0, 99] if has_card() else [0]):
     where = 'card' if ngl else 'processor'
     rc0, t0, _ = run_simple(stwin, ngl)
-    for env in ({}, {'LAMPLIGHT_WICKBOOK_SHARED_TURN': '1'}):
+    for env in ({}, {'LAMPLIGHT_WICKBOOK_SHARED_TURN': '1'}, {'LAMPLIGHT_WICKBOOK_CUDA_GROUP': '1', 'LAMPLIGHT_WICKBOOK_VK_GROUP': '1'}):
         rc1, t1, err = run_simple(swb, ngl, env=env)
-        check(f'{where}: shared signs{" + one turn a group" if env else ""}: the twin\'s words', rc0 == 0 and rc1 == 0 and t0 == t1 and t0 != b'',
+        how = ' + one turn a group' if 'LAMPLIGHT_WICKBOOK_SHARED_TURN' in env else ' + parts grouped' if env else ''
+        check(f'{where}: shared signs{how}: the twin\'s words', rc0 == 0 and rc1 == 0 and t0 == t1 and t0 != b'',
               f'twin {t0!r}, coded {t1!r}, {err[-300:]}')
     check(f'{where}: loader finds the shared signs (6 parts)', '(6 share another' in err, err[-300:])
 

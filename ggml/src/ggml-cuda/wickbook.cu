@@ -626,12 +626,39 @@ static void wb_mmq_launch(const uint8_t * q, const int8_t * bk, const int32_t * 
 // dp4a; each 16-byte chunk (64 values of a 4-value book, 32 of a 2-value book, inside one 128) sums exactly in int32 and
 // is scaled once. A warp takes R rows of one tile, so the input bytes a lane loads serve all R rows. Tiles with other
 // widths take the same kernel a group of 8 indices at a time (correct, not tuned: only 8-bit widths need to be fast).
+// up to WB_PARTS parts that read the same input go in one launch (q/k/v, gate/up: ggml_cuda_op_wickbook_group); block
+// x of the grid belongs to the part p with first[p] <= x < first[p + 1]
+constexpr int WB_PARTS = 4;
+struct wb_parts {
+    int n;
+    int first[WB_PARTS + 1];
+    const uint8_t * idx[WB_PARTS];
+    const int8_t  * book[WB_PARTS];
+    const int32_t * meta[WB_PARTS];
+    const half    * rs[WB_PARTS];
+    const int8_t  * xq[WB_PARTS];
+    const float   * xd[WB_PARTS];
+    float         * dst[WB_PARTS];
+    int             N[WB_PARTS];
+};
+
 template <int TT, int R>
-static __global__ void __launch_bounds__(256) wb_mv3(const uint8_t * __restrict__ idx, const int8_t * __restrict__ book,
-        const int32_t * __restrict__ meta, const half * __restrict__ rs, const int8_t * __restrict__ xq, const float * __restrict__ xd,
-        float * __restrict__ dst, int K, int N, int T) {
+static __global__ void __launch_bounds__(256) wb_mv3(const wb_parts P, int K, int T) {
     __shared__ uint32_t bk[4096];
-    const int row0 = blockIdx.x * (8 * R);
+    int pi = 0;
+#pragma unroll
+    for (int j = 1; j < WB_PARTS; ++j) {
+        pi += j < P.n && (int) blockIdx.x >= P.first[j];
+    }
+    const uint8_t * __restrict__ idx  = P.idx[pi];
+    const int8_t  * __restrict__ book = P.book[pi];
+    const int32_t * __restrict__ meta = P.meta[pi];
+    const half    * __restrict__ rs   = P.rs[pi];
+    const int8_t  * __restrict__ xq   = P.xq[pi];
+    const float   * __restrict__ xd   = P.xd[pi];
+    float         * __restrict__ dst  = P.dst[pi];
+    const int N = P.N[pi];
+    const int row0 = ((int) blockIdx.x - P.first[pi]) * (8 * R);
     const int t0 = blockIdx.y * TT;
     const wb_tile tl = wb_read_tile(meta, row0 / WB_TILE);
     const int nwords = ((1 << tl.bits) * tl.dim) >> 2;
@@ -887,7 +914,10 @@ void ggml_cuda_op_wickbook(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
                     sg, XQ.ptr, XD.ptr, K, first);
             const int tt = tc == 1 ? 1 : tc == 2 ? 2 : tc <= 4 ? 4 : 8;
             const dim3 grid((N + 8 * r - 1) / (8 * r), (unsigned) ((tc + tt - 1) / tt));
-#define WB_MV3(TT_, R_) wb_mv3<TT_, R_><<<grid, 256, 0, st>>>(q, bk, mt, rv, XQ.ptr, XD.ptr, yt, K, N, tc)
+            wb_parts P = {};
+            P.n = 1; P.first[0] = 0; P.first[1] = (int) grid.x;
+            P.idx[0] = q; P.book[0] = bk; P.meta[0] = mt; P.rs[0] = rv; P.xq[0] = XQ.ptr; P.xd[0] = XD.ptr; P.dst[0] = yt; P.N[0] = N;
+#define WB_MV3(TT_, R_) wb_mv3<TT_, R_><<<grid, 256, 0, st>>>(P, K, tc)
 #define WB_MV3_R(TT_) if (r == 4) { WB_MV3(TT_, 4); } else if (r == 2) { WB_MV3(TT_, 2); } else { WB_MV3(TT_, 1); }
             switch (tt) {
                 case 1:  WB_MV3_R(1); break;
@@ -1009,4 +1039,114 @@ void ggml_cuda_op_wickbook(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
         }
         wb_scale_rows<<<dim3((N + 255) / 256, (unsigned) tc), 256, 0, st>>>(yt, mt, rv, N);
     }
+}
+
+// ---- consecutive coded linears of one input in one launch (q/k/v, gate/up; ggml-cuda.cu's fusion pass) ---------------
+// The same int8 GEMV as one part (wb_mv3); the input is turned once per distinct sign tensor (the loader gives parts with
+// byte-identical signs one tensor), so shared-sign files turn it once a group. Only where the GEMV runs (below
+// LAMPLIGHT_WICKBOOK_CUDA_MM_MIN tokens, the default GEMV); LAMPLIGHT_WICKBOOK_CUDA_GROUP=1 turns it on (off until a card
+// shows the gain). The sums are the same as one part at a time (the same lanes add the same chunks in the same order).
+static bool wb_group_on() {
+    static const bool v = [] {
+        const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_GROUP");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    return v;
+}
+
+static bool wb_groupable(const ggml_tensor * t) {
+    return t->op == GGML_OP_WICKBOOK && ggml_get_op_params_i32(t, 0) == 0 && ggml_nrows(t->src[1]) < wb_mm_min() &&
+           wb_mv_v3();
+}
+
+int ggml_cuda_wickbook_group(const ggml_cgraph * cgraph, int i, int * members) {
+    const ggml_tensor * a = cgraph->nodes[i];
+    if (!wb_group_on() || !wb_groupable(a)) {
+        return 1;
+    }
+    int n = 1;
+    members[0] = i;
+    for (int j = i + 1; j < cgraph->n_nodes && n < WB_PARTS; ++j) {
+        const ggml_tensor * b = cgraph->nodes[j];
+        if (ggml_is_empty(b) || b->op == GGML_OP_RESHAPE || b->op == GGML_OP_VIEW || b->op == GGML_OP_PERMUTE ||
+            b->op == GGML_OP_TRANSPOSE || b->op == GGML_OP_NONE) {
+            continue;  // views compute nothing
+        }
+        if (!wb_groupable(b) || (b->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 || b->src[1] != a->src[1] ||
+            b->src[5]->ne[0] != a->src[5]->ne[0]) {
+            break;
+        }
+        members[n++] = j;
+    }
+    // no output may overlap the input
+    for (int m = 0; m < n; ++m) {
+        const ggml_tensor * d = cgraph->nodes[members[m]], * x = a->src[1];
+        const char * d0 = (const char *) d->data, * x0 = (const char *) x->data;
+        if (d0 < x0 + ggml_nbytes(x) && x0 < d0 + ggml_nbytes(d)) {
+            return 1;
+        }
+    }
+    return n;
+}
+
+void ggml_cuda_op_wickbook_group(ggml_backend_cuda_context & ctx, ggml_tensor * const * nodes, int n) {
+    GGML_ASSERT(n >= 1 && n <= WB_PARTS);
+    cudaStream_t st = ctx.stream();
+    const ggml_tensor * x = nodes[0]->src[1];
+    const int K = (int) nodes[0]->src[5]->ne[0];
+    const int T = (int) ggml_nrows(x);
+    // one turned copy a distinct sign tensor
+    ggml_cuda_pool_alloc<int8_t> XQ(ctx.pool(), (size_t) n * T * K);
+    ggml_cuda_pool_alloc<float> XD(ctx.pool(), (size_t) n * T * (K / WB_TILE));
+    int copy_of[WB_PARTS];
+    int ncopy = 0;
+    for (int m = 0; m < n; ++m) {
+        copy_of[m] = -1;
+        for (int c = 0; c < m; ++c) {
+            if (nodes[c]->src[5]->data == nodes[m]->src[5]->data) {
+                copy_of[m] = copy_of[c];
+                break;
+            }
+        }
+        if (copy_of[m] < 0) {
+            copy_of[m] = ncopy++;
+            wb_rotate_q8<<<dim3(K / WB_TILE, (unsigned) T), WB_TILE, 0, st>>>((const float *) x->data, K,
+                    (const int8_t *) nodes[m]->src[5]->data, XQ.ptr + (size_t) copy_of[m] * T * K,
+                    XD.ptr + (size_t) copy_of[m] * T * (K / WB_TILE), K, 0);
+        }
+    }
+    int rows = 0;
+    for (int m = 0; m < n; ++m) {
+        rows += (int) nodes[m]->src[4]->ne[0];
+    }
+    const int r = wb_mv3_rows(rows, ggml_cuda_info().devices[ctx.device].nsm);
+    wb_parts P = {};
+    P.n = n;
+    int blocks = 0;
+    for (int m = 0; m < n; ++m) {
+        const ggml_tensor * d = nodes[m];
+        P.first[m] = blocks;
+        P.idx[m]  = (const uint8_t *) d->src[0]->data;
+        P.book[m] = (const int8_t *) d->src[2]->data;
+        P.meta[m] = (const int32_t *) d->src[3]->data;
+        P.rs[m]   = (const half *) d->src[4]->data;
+        P.xq[m]   = XQ.ptr + (size_t) copy_of[m] * T * K;
+        P.xd[m]   = XD.ptr + (size_t) copy_of[m] * T * (K / WB_TILE);
+        P.dst[m]  = (float *) d->data;
+        P.N[m]    = (int) d->src[4]->ne[0];
+        blocks += (P.N[m] + 8 * r - 1) / (8 * r);
+    }
+    P.first[n] = blocks;
+    const int tt = T == 1 ? 1 : T == 2 ? 2 : T <= 4 ? 4 : 8;
+    const dim3 grid((unsigned) blocks, (unsigned) ((T + tt - 1) / tt));
+#define WB_MV3(TT_, R_) wb_mv3<TT_, R_><<<grid, 256, 0, st>>>(P, K, T)
+#define WB_MV3_R(TT_) if (r == 4) { WB_MV3(TT_, 4); } else if (r == 2) { WB_MV3(TT_, 2); } else { WB_MV3(TT_, 1); }
+    switch (tt) {
+        case 1:  WB_MV3_R(1); break;
+        case 2:  WB_MV3_R(2); break;
+        case 4:  WB_MV3_R(4); break;
+        default: WB_MV3_R(8); break;
+    }
+#undef WB_MV3_R
+#undef WB_MV3
 }
