@@ -1,0 +1,4 @@
+pod a6g1t8px473kzz
+price 2.69
+minutes 12.9
+spent_usd_about 0.58
