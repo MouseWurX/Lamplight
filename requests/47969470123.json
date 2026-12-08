@@ -1,0 +1,9 @@
+{
+ "run": "47969470123",
+ "branch": "claude/project-thread-fp8b50",
+ "ref": "cb324015b3fd782e32c780e2836bc79a411e09a8",
+ "runs": "cu-q4-plain cu-q4-keepall cu-q4-top50 cu-q4d-plain cu-q4d-keepall vk-q4-plain vk-q4-keepall",
+ "rows": "q4-plain|cu|STANDIN_MODEL=qwen4-35b|-fa on -c 8192 -np 1 --lazy-mode on;q4-keepall|cu|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_KEEP=/workspace/w/keep-all.txt|-fa on -c 8192 -np 1 --lazy-mode on;q4-top50|cu|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_KEEP=/workspace/w/keep-all.txt LLAMA_TABLE_KEEP_TOP=50|-fa on -c 8192 -np 1 --lazy-mode on;q4d-plain|cu|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_DIRECT=1|-fa on -c 8192 -np 1 --lazy-mode on;q4d-keepall|cu|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_DIRECT=1 LLAMA_TABLE_KEEP=/workspace/w/keep-all.txt|-fa on -c 8192 -np 1 --lazy-mode on;q4-plain|vk|STANDIN_MODEL=qwen4-35b|-fa on -c 8192 -np 1 --lazy-mode on;q4-keepall|vk|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_KEEP=/workspace/w/keep-all.txt|-fa on -c 8192 -np 1 --lazy-mode on",
+ "cap": 4.0,
+ "queued": "2026-12-08T03:29:15.198728+00:00"
+}
