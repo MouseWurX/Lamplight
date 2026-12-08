@@ -67,6 +67,8 @@ jobs:
             case "$v" in go*) build=true; go=true;; build*) build=true;; esac
             runs=$(line Standin-Runs); rows=$(line Standin-Rows); c=$(line Standin-Cap); [ -n "$c" ] && cap="$c"
           fi
+          # the cuda-stack kit builds on the pod itself: no GitHub build to wait for
+          case " $runs " in *" cuda-stack "*) build=false;; esac
           # cap: a plain number, at most 12 USD
           cap=$(python3 -c "import sys; c=float(sys.argv[1]); print(min(max(c,0.5),12))" "$cap" 2>/dev/null || echo 4)
           name="lamplight-standin-${GITHUB_RUN_ID}"
@@ -149,7 +151,7 @@ jobs:
   # standin-results.
   queue:
     needs: [gate, build-cuda, build-vulkan]
-    if: needs.gate.outputs.go == 'true'
+    if: ${{ !cancelled() && !failure() && needs.gate.outputs.go == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
