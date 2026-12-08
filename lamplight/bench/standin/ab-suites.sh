@@ -88,10 +88,12 @@ sweep_rows() { # suite model
   local suite=$1; AB_MODEL=$2; local AB_RUNS=1; local f="$W/sweep-$suite.txt"
   curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/$LAMPLIGHT_REF/lamplight/bench/standin/sweep-$suite.txt" -o "$f" || { echo "sw-$suite: no list"; return 0; }
   [ -s "$AB_MODEL" ] || { echo "sw-$suite: no model"; return 0; }
-  while IFS='|' read -r n e a; do
+  while IFS='|' read -r n e a be; do
     case "$n" in ''|'#'*) continue;; esac
     a=${a//\$MTP/$SW_MTP}
-    av_run "$suite-$n" "$CU" "LLAMA_GUPPI=1 $e" $a < /dev/null
+    # a 4th field "vk" runs the row on the Vulkan build (Lamplight 0316: CUDA and Vulkan side by side)
+    local bin="$CU"; [ "$be" = vk ] && bin="$VK"
+    av_run "$suite-$n" "$bin" "LLAMA_GUPPI=1 $e" $a < /dev/null
   done < "$f"
 }
 

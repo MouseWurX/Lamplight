@@ -35,11 +35,11 @@ dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "
 # the 27B and its MTP file only when a 27B row or test is asked for (the A/B suites of 0302 alone need only Qwen 4)
 NEED27=0; for r in cu-g-plain cu-g-mtp cu-cal-plain cu-cal-mtp vk-g-plain vk-g-mtp vk-cal-plain vk-cal-mtp sw-27b; do want $r && NEED27=1; done
 [ -n "${EXTRA_ROWS:-}" ] && NEED27=1
-NEEDVK=0; for r in vk-g-plain vk-g-mtp vk-cal-plain vk-cal-mtp rr-vk rr-vk-exact tbo-vk; do want $r && NEEDVK=1; done
+NEEDVK=0; for r in vk-g-plain vk-g-mtp vk-cal-plain vk-cal-mtp rr-vk rr-vk-exact tbo-vk qs-35b; do want $r && NEEDVK=1; done
 d1=""; d2=""; da=""; AVB_PID=""
 [ "$NEED27" = 1 ] && { dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; }
 # Lamplight 0302: Avalon vs Lamplight (av-35b) and the card test of every off-by-default speed key (sw-35b, sw-27b)
-AB=0; for r in av-35b sw-35b pf-35b; do want $r && [ -n "${RUNS_LIST:-}" ] && AB=1; done
+AB=0; for r in av-35b sw-35b pf-35b qs-35b; do want $r && [ -n "${RUNS_LIST:-}" ] && AB=1; done
 if [ "$AB" = 1 ]; then
   for f in ab-suites.sh ab-summary.py; do
     curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/${LAMPLIGHT_REF:-lamplight-next}/lamplight/bench/standin/$f" -o "$W/$f" || echo "no $f"
@@ -169,6 +169,8 @@ if [ "$AB" = 1 ]; then
   want av-35b && av_rows
   want pf-35b && pf_rows
   want sw-35b && [ -s "$OUT/av-model-files.txt" ] && sweep_rows s35 "$A35/$(basename "$(head -1 "$OUT/av-model-files.txt")")"
+  # Lamplight 0316+: the Avalon kernel ports, each on CUDA and on Vulkan (list sweep-q35.txt)
+  want qs-35b && [ -s "$OUT/av-model-files.txt" ] && sweep_rows q35 "$A35/$(basename "$(head -1 "$OUT/av-model-files.txt")")"
 fi
 if want sw-27b && [ -n "${RUNS_LIST:-}" ]; then
   [ "$AB" = 1 ] || { for f in ab-suites.sh ab-summary.py; do curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/${LAMPLIGHT_REF:-lamplight-next}/lamplight/bench/standin/$f" -o "$W/$f"; done; AB_PY="$W/ab-summary.py"; . "$W/ab-suites.sh"; }
