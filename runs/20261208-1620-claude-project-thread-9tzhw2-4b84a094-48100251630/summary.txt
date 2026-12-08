@@ -33,6 +33,9 @@ WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kerne
   wbprof-bench-cuda-stock
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | CUDA       |  99 |           pp512 |     2267.27 ± 361.93 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | CUDA       |  99 |           tg128 |        344.34 ± 2.29 |
+  wbprof-bench-vk-d2b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | Vulkan     |  99 |           pp512 |      951.34 ± 114.24 |
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | Vulkan     |  99 |           tg128 |        164.42 ± 2.10 |
   wbprof-bench-vk-d2b8s
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | Vulkan     |  99 |           pp512 |       926.21 ± 80.36 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | Vulkan     |  99 |           tg128 |        202.60 ± 1.22 |
@@ -45,8 +48,12 @@ WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kerne
   wbprof-bench-vk-stock
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | Vulkan     |  99 |           pp512 |     1737.91 ± 254.23 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | Vulkan     |  99 |           tg128 |       248.07 ± 48.41 |
+  wbprof-kernels-cuda-d2b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_-pp
+  wbprof-kernels-cuda-d2b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_-tg
   wbprof-kernels-cuda-d2b8s-pp
   wbprof-kernels-cuda-d2b8s-tg
+  wbprof-kernels-cuda-d4b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_-pp
+  wbprof-kernels-cuda-d4b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_-tg
   wbprof-kernels-cuda-d4b8s-pp
   wbprof-kernels-cuda-d4b8s-tg
   wbprof-kernels-cuda-stock-pp
