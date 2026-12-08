@@ -1,8 +1,8 @@
 // Lamplight 0304: a WickBook-coded linear on CUDA (ggml.h, ggml_wickbook_mul_mat; the Models project's FORMAT.md v1).
 // The input is turned once (x' = H128 (sign * x) / sqrt(128), wb_rotate). Then:
-//  - up to 8 tokens (one word at a time, short drafts): wb_mv2, a decode GEMV (see there): 8 warps on 16-64 rows of one
-//    tile, lanes on input slots with x' in registers, the book in shared memory, entries made floats without I2F.
-//    LAMPLIGHT_WICKBOOK_CUDA_MV=v1 runs the first version (wb_mv); LAMPLIGHT_WICKBOOK_CUDA_MV_ROWS=2|4|8 sets rows a warp.
+//  - up to 8 tokens (one word at a time, short drafts): wb_mv, a decode GEMV (see there); LAMPLIGHT_WICKBOOK_CUDA_MV=v2
+//    runs wb_mv2 instead (lanes on input slots, x' in registers; slower on an A40), LAMPLIGHT_WICKBOOK_CUDA_MV_ROWS=2|4|8
+//    its rows a warp.
 //  - longer batches (prompts): the rows are decoded in chunks to whole-number f16 (exact: the entries are -127..127) and
 //    multiplied by x' in f16 with cuBLAS (f32 sums), or (LAMPLIGHT_WICKBOOK_CUDA_MM=q8) to q8_0 with d = 1 (exact) and
 //    multiplied with MMQ, which rounds x' to q8_1 as for every quantized MUL_MAT; then each row is scaled; or
@@ -84,7 +84,7 @@ static __global__ void wb_rotate(const float * __restrict__ x, int64_t x_stride,
     }
 }
 
-// The first GEMV (LAMPLIGHT_WICKBOOK_CUDA_MV=v1). A block (8 warps) takes WB_ROWS rows of one tile and TT tokens: the tile's book goes to shared memory once,
+// The GEMV (the default). A block (8 warps) takes WB_ROWS rows of one tile and TT tokens: the tile's book goes to shared memory once,
 // and x' goes there CH values (a token) at a time, laid out so that a warp's 32 lanes, each on its own group of 8
 // indices, read consecutive words for the same index (no bank conflicts). Each warp keeps WB_ROWS / 8 rows' sums in
 // registers through all of K, so x' is read from memory once a block, not once a row.
@@ -202,7 +202,7 @@ static __device__ __forceinline__ float wb_f(uint32_t ewx, uint32_t sel) {
     return __int_as_float(__byte_perm(ewx, 0x4B000000u, sel)) - 8388736.0f;
 }
 
-// The GEMV, version 2 (the default; LAMPLIGHT_WICKBOOK_CUDA_MV=v1 runs wb_mv above). A block (8 warps) takes 8 * RW rows
+// The GEMV, version 2 (LAMPLIGHT_WICKBOOK_CUDA_MV=v2; slower than wb_mv on an A40). A block (8 warps) takes 8 * RW rows
 // of one tile and TT tokens; a warp takes RW rows. Lanes sit on input slots, not on groups: lane l takes inputs
 // kb + 4l .. kb + 4l + 3 (one entry of 4, or two of 2) for every row, so its x' (a float4 a token) is read once, coalesced,
 // and held in registers across the warp's rows; its index bits come from the same one or two words of each row. U slots
@@ -640,11 +640,12 @@ static int wb_mm_min() {
     return v;
 }
 
-// LAMPLIGHT_WICKBOOK_CUDA_MV=v1: the first GEMV (wb_mv), for comparison
+// the GEMV: the first (wb_mv) by default; LAMPLIGHT_WICKBOOK_CUDA_MV=v2 runs wb_mv2, which measured slower on an A40
+// (Models, Dec 7: d4b8 159.9 / 145.4 us against 99.9 / 139.0 at 5120 x 17408 / 17408 x 5120)
 static bool wb_mv_v1() {
     static const bool v = [] {
         const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_MV");
-        return e != nullptr && strcmp(e, "v1") == 0;
+        return e == nullptr || strcmp(e, "v2") != 0;
     }();
     return v;
 }
