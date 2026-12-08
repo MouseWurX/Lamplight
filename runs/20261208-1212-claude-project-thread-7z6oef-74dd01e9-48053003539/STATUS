@@ -16,3 +16,6 @@ row turbo-1024K 12:29:07
 row turbo-i8-1024K 12:30:21
 row turbo-small-1024K 12:31:43
 row q3flat-1024K 12:32:56
+kv-tiers-qsa done 12:34:09
+bench exited 12:34:17
+DONE 12:34:17

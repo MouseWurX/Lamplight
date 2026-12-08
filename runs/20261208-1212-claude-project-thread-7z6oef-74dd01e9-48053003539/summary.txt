@@ -1,7 +1,8 @@
-RUNNING (so far: row turbo-small-1024K)
+PASS
 name, memory.total [MiB]
 NVIDIA GeForce RTX 5080, 16303 MiB
 commit 74dd01e
+model /workspace/model/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
 tiny test: all passed
 flat-256K rc=0 kv_mib=1800 compute_mib=1071.58 card_peak_mib=14838 read_tps=816.03 write_tps=20.20
 t8-256K rc=0 kv_mib=1970 compute_mib=1071.58 card_peak_mib=14862 read_tps=822.79 write_tps=25.54
@@ -19,3 +20,9 @@ t8-1024K rc=0 kv_mib=7370 compute_mib=4096.77 card_peak_mib=14836 read_tps=482.8
 turbo-1024K rc=0 kv_mib=6495 compute_mib=4073.84 card_peak_mib=14866 read_tps=509.77 write_tps=18.41
 turbo-i8-1024K rc=0 kv_mib=7775 compute_mib=4083.30 card_peak_mib=14892 read_tps=467.71 write_tps=15.03
 turbo-small-1024K rc=0 kv_mib=6116 compute_mib=4073.84 card_peak_mib=14806 read_tps=515.46 write_tps=18.82
+q3flat-1024K rc=0 kv_mib=5920 compute_mib=4073.83 card_peak_mib=14900 read_tps=527.05 write_tps=16.64
+t8-1024K same words as flat q4_0: no
+turbo-1024K same words as flat q4_0: no
+turbo-i8-1024K same words as flat q4_0: no
+turbo-small-1024K same words as flat q4_0: no
+q3flat-1024K same words as flat q4_0: no
