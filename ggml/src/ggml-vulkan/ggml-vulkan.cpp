@@ -8314,8 +8314,8 @@ static bool ggml_vk_wickbook_supported(const vk_device & device, const ggml_tens
            ggml_nbytes(op->src[0]) <= device->properties.limits.maxStorageBufferRange;
 }
 
-// keys, as CUDA's. Defaults are the first shader (wickbook_mv.comp) for every batch, as measured; every newer path is
-// off until a card shows it beats that (Models' rule, Dec 7): LAMPLIGHT_WICKBOOK_VK_MV=v2 (the GEMV, version 2, below
+// keys, as CUDA's. Defaults: wickbook_mv3.comp below LAMPLIGHT_WICKBOOK_VK_MM_MIN tokens, the first shader
+// (wickbook_mv.comp) from there, as measured; every newer path is off until a card shows it beats that (Models' rule, Dec 7): LAMPLIGHT_WICKBOOK_VK_MV=v2 (the GEMV, version 2, below
 // LAMPLIGHT_WICKBOOK_VK_MM_MIN tokens, default 9), LAMPLIGHT_WICKBOOK_VK_MM=f16 (from there: decode to f16 + the f16
 // matrix multiply, as CUDA's default) or =mmq (the fused int8 product, as CUDA's LAMPLIGHT_WICKBOOK_CUDA_MM=mmq),
 // LAMPLIGHT_WICKBOOK_VK_MV_ROWS=2|4|8 (rows a group in version 2); LAMPLIGHT_WICKBOOK_VK_MV=v3 (the int8 GEMV for 8-bit
@@ -8325,7 +8325,12 @@ static const char * wb_vk_env(const char * name) {
     return e ? e : "";
 }
 static bool wb_vk_mv_v2() { static const bool v = std::string(wb_vk_env("LAMPLIGHT_WICKBOOK_VK_MV")) == "v2"; return v; }
-static bool wb_vk_mv_v3() { static const bool v = std::string(wb_vk_env("LAMPLIGHT_WICKBOOK_VK_MV")) == "v3"; return v; }
+// the GEMV: wickbook_mv3.comp by default since the Dec 8 5090 run (a 4B's d4b8 copy writes 222.6 tok/s against 76.9
+// with wickbook_mv.comp); LAMPLIGHT_WICKBOOK_VK_MV=v1 the first, =v2 version 2
+static bool wb_vk_mv_v3() {
+    static const bool v = [] { const std::string e = wb_vk_env("LAMPLIGHT_WICKBOOK_VK_MV"); return e != "v1" && e != "v2"; }();
+    return v;
+}
 // rows a group in version 3: 4, 2 or 1, the most that still gives 2 workgroups a shader core (as CUDA's wb_mv3_rows)
 static uint32_t wb_vk_mv3_rows(uint32_t N, uint32_t cores) {
     const uint32_t c = cores ? cores : 64;

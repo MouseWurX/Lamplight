@@ -1,8 +1,8 @@
 // Lamplight 0304: a WickBook-coded linear on CUDA (ggml.h, ggml_wickbook_mul_mat; the Models project's FORMAT.md v1).
 // The input is turned once (x' = H128 (sign * x) / sqrt(128), wb_rotate). Then:
-//  - up to 8 tokens (one word at a time, short drafts): wb_mv, a decode GEMV (see there); LAMPLIGHT_WICKBOOK_CUDA_MV=v2
-//    runs wb_mv2 instead (lanes on input slots, x' in registers; slower on an A40), LAMPLIGHT_WICKBOOK_CUDA_MV_ROWS=2|4|8
-//    its rows a warp; =v3 runs wb_mv3, the int8 GEMV for 8-bit indices (see there).
+//  - up to 8 tokens (one word at a time, short drafts): wb_mv3, the int8 GEMV (see there; the default);
+//    LAMPLIGHT_WICKBOOK_CUDA_MV=v1 runs wb_mv, the first decode GEMV, =v2 wb_mv2 (lanes on input slots, x' in registers;
+//    slower than v1 on an A40), LAMPLIGHT_WICKBOOK_CUDA_MV_ROWS=2|4|8 its rows a warp.
 //  - longer batches (prompts): on NVIDIA sm_80+ wb_mmq, int8 tensor cores fed straight from the indices (see there; the
 //    default); elsewhere, or with LAMPLIGHT_WICKBOOK_CUDA_MM=f16, the rows are decoded in chunks to whole-number f16
 //    (exact: the entries are -127..127) and multiplied by x' in f16 with cuBLAS (f32 sums), or (=q8) to q8_0 with d = 1
@@ -619,7 +619,7 @@ static void wb_mmq_launch(const uint8_t * q, const int8_t * bk, const int32_t * 
     wb_mmq<BN><<<grid, 256, wb_mmq_smem(BN), st>>>(q, bk, mt, rv, xq, xd, y, K, N, T);
 }
 
-// ---- GEMV version 3 (LAMPLIGHT_WICKBOOK_CUDA_MV=v3; off by default until a card shows the gain) ---------------------
+// ---- GEMV version 3 (the default; LAMPLIGHT_WICKBOOK_CUDA_MV=v1 / v2 for the older ones) ---------------------------
 // The Models project's plan for 8-bit indices (SPEED.md): the input is rounded to int8 once (wb_rotate_q8, one scale per
 // 128 values a token, as the prompt product), each lane reads 16 index bytes of a row at a time (one 16-byte load, the
 // warp's 32 lanes a contiguous 512 bytes), looks each index up in the tile's book in shared memory and multiplies with
@@ -790,23 +790,18 @@ static int wb_mm_min() {
     return v;
 }
 
-// the GEMV: the first (wb_mv) by default; LAMPLIGHT_WICKBOOK_CUDA_MV=v2 runs wb_mv2, which measured slower on an A40
-// (Models, Dec 7: d4b8 159.9 / 145.4 us against 99.9 / 139.0 at 5120 x 17408 / 17408 x 5120)
-static bool wb_mv_v1() {
-    static const bool v = [] {
-        const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_MV");
-        return e == nullptr || (strcmp(e, "v2") != 0 && strcmp(e, "v3") != 0);
-    }();
-    return v;
+// the GEMV: wb_mv3 (the int8 GEMV) by default since the Dec 8 5090 run (a 4B's d4b8 copy writes 313.5 tok/s against
+// 97.8 with the first; one product at 5120 x 17408 / 17408 x 5120: 12.5 / 18.1 us against 34.2 / 54.6);
+// LAMPLIGHT_WICKBOOK_CUDA_MV=v1 runs the first (wb_mv), =v2 wb_mv2 (slower than the first on an A40)
+static const char * wb_mv_key() {
+    static const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_MV");
+    return e ? e : "";
 }
-
-// LAMPLIGHT_WICKBOOK_CUDA_MV=v3: wb_mv3, the int8 GEMV for 8-bit indices (off by default until a card shows the gain)
+static bool wb_mv_v1() {
+    return strcmp(wb_mv_key(), "v1") == 0;
+}
 static bool wb_mv_v3() {
-    static const bool v = [] {
-        const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_MV");
-        return e != nullptr && strcmp(e, "v3") == 0;
-    }();
-    return v;
+    return strcmp(wb_mv_key(), "v1") != 0 && strcmp(wb_mv_key(), "v2") != 0;
 }
 
 // rows a warp in wb_mv3: 4, 2 or 1, the most that still gives 2 blocks a multiprocessor

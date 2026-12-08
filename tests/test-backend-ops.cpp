@@ -2766,10 +2766,10 @@ struct test_wickbook : public test_case {
         // CUDA's default on NVIDIA sm_80+ is the int8 product (mmq): 1e-6 only with LAMPLIGHT_WICKBOOK_CUDA_MM=f16
         const char * cm = getenv("LAMPLIGHT_WICKBOOK_CUDA_MM");
         const bool cuda_int8 = (cm == nullptr || strcmp(cm, "f16") != 0) && int8_path_min("LAMPLIGHT_WICKBOOK_CUDA_MM_MIN");
-        // the int8 GEMV (LAMPLIGHT_WICKBOOK_CUDA_MV=v3 / LAMPLIGHT_WICKBOOK_VK_MV=v3) below those
-        auto mv3 = [&](const char * key, const char * min_key) {
+        // the int8 GEMV below those (the default; LAMPLIGHT_WICKBOOK_CUDA_MV / LAMPLIGHT_WICKBOOK_VK_MV = v1 or v2 for the f32 ones)
+        auto mv3 = [&](const char * key, const char * min_key) {  // the default: 1e-6 only with v1 or v2
             const char * mv = getenv(key);
-            return mv && strcmp(mv, "v3") == 0 && !int8_path_min(min_key);
+            return !(mv && (strcmp(mv, "v1") == 0 || strcmp(mv, "v2") == 0)) && !int8_path_min(min_key);
         };
         return cuda_int8 || int8_path("LAMPLIGHT_WICKBOOK_VK_MM", "LAMPLIGHT_WICKBOOK_VK_MM_MIN") ||
                mv3("LAMPLIGHT_WICKBOOK_CUDA_MV", "LAMPLIGHT_WICKBOOK_CUDA_MM_MIN") ||
