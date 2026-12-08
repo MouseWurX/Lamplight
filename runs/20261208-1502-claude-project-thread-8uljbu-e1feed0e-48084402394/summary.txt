@@ -13,5 +13,7 @@ G-2048             32      459.6      14.4    69.63  5.28
 engine/slots     total t/s  per-slot  ms/step
 lamplight-base-1             86.2      85.8     11.6
 lamplight-base-8            120.8      23.6    66.25
+lamplight-base-16           123.8      13.1   129.21
+lamplight-fitoff-1           86.1      85.8    11.61
 
-GPU power: median 12 W, max 311 W over 755 s
+GPU power: median 12 W, max 311 W over 822 s
