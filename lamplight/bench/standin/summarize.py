@@ -79,6 +79,8 @@ for be, title in (("cu", "CUDA"), ("vk", "Vulkan")):
         lines.append("  GUPPI: plain and MTP rows got different plans (see *.guppi.json)")
 
 lines.append("\nTests")
+for l in text("run.log").splitlines():
+    if l.strip() in ("CUDA build failed", "Vulkan build failed"): res["checks"].append(l.strip()); lines.append("  " + l.strip())
 for f in sorted(glob.glob(os.path.join(out, "rr-*.txt")) + glob.glob(os.path.join(out, "tbo-*.txt"))):
     n = os.path.basename(f)[:-4]; t = text(os.path.basename(f)).splitlines()
     code = next((l.split()[1] for l in reversed(t) if l.startswith("exit ")), "?")

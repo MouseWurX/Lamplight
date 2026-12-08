@@ -31,7 +31,7 @@ apt-get install -y -qq curl unzip python3 libgomp1 libvulkan1 vulkan-tools libeg
 M="$W/model.gguf"; D="$W/mtp.gguf"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
 # a RUNS_LIST of only op checks (op=..., perf=..., below) needs no model
-NEED_MODEL=1; if [ -n "${RUNS_LIST:-}" ]; then NEED_MODEL=0; for r in $RUNS_LIST; do case "$r" in *=*) ;; *) NEED_MODEL=1;; esac; done; fi
+NEED_MODEL=1; if [ -n "${RUNS_LIST:-}" ]; then NEED_MODEL=0; for r in $RUNS_LIST; do case "$r" in *=*|tbo-*) ;; *) NEED_MODEL=1;; esac; done; fi
 d1=""; d2=""; [ "$NEED_MODEL" = 1 ] && { dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; }
 # The builds. The GitHub workflow already built this same commit with these same flags (its free check), so this
 # build is known to pass. With ART_CUDA/ART_VK and GH_ART_TOKEN set, the pod takes GitHub's builds instead.
@@ -49,6 +49,12 @@ else
     git -C "$W/src" checkout -q FETCH_HEAD || echo "checkout of $LAMPLIGHT_REF failed"
   COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF"
   J=$(( $(nproc) / 2 )); [ "$J" -lt 2 ] && J=2
+  # two builds at once: keep about 6 GB of the pod's memory (its cgroup limit, not the host's) for each compile job,
+  # or the big generated Vulkan shader files get killed (a 5080 pod lost its Vulkan build that way)
+  MEMB=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null)
+  case "$MEMB" in ''|max|*[!0-9]*) MEMB=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) * 1024 ));; esac
+  JM=$(( MEMB / (12 * 1024 * 1024 * 1024) )); [ "$JM" -lt 1 ] && JM=1; [ "$J" -gt "$JM" ] && J=$JM; [ "$J" -lt 1 ] && J=1
+  echo "build jobs $J each (memory $((MEMB / 1073741824)) GB, $(nproc) cores)" >> "$OUT/apt.log"
   # the card's own architecture (an L40S is 89, an RTX 5090 120); 120 if the driver does not say
   CU_ARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -dc '0-9'); [ -n "$CU_ARCH" ] || CU_ARCH=120
   echo "cuda arch $CU_ARCH" >> "$OUT/apt.log"
@@ -59,8 +65,12 @@ else
     SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
     cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-vk.log" 2>&1 &&
     cmake --build "$W/b-vk" -j$J --target llama-server llama-bench test-round-rows test-backend-ops > "$OUT/build-vk.log" 2>&1 ) & bv=$!
-  wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
-  wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }
+  # a build killed for memory resumes once on two jobs (ninja keeps what finished)
+  wait $bc || cmake --build "$W/b-cu" -j2 --target llama-server llama-bench test-round-rows test-backend-ops >> "$OUT/build-cu.log" 2>&1 ||
+    { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
+  [ -x "$W/b-cu/bin/vram-hold" ] || nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1
+  wait $bv || cmake --build "$W/b-vk" -j2 --target llama-server llama-bench test-round-rows test-backend-ops >> "$OUT/build-vk.log" 2>&1 ||
+    { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
   mkdir -p "$W/cu" "$W/vk"; ln -sfn "$W/b-cu/bin" "$W/cu/bin"; ln -sfn "$W/b-vk/bin" "$W/vk/bin"
   git -C "$W/src" rev-parse --short HEAD | sed 's/^/built on the pod: /' > "$W/cu/commit.txt"
@@ -145,7 +155,11 @@ if [ -n "${EXTRA_ROWS:-}" ]; then
 fi
 
 # the full op checks against the processor (the longest part; the soft cap stops them first if money runs short)
-[ -x "$CU/test-backend-ops" ] && TO=1500 t tbo-cuda "$CU/test-backend-ops" test -b CUDA0
+# SHORT_CONV runs on its own: one of its CUDA cases aborts the program (ssm-conv.cu, an unsupported kernel size, older than
+# Lamplight 0304), which used to end the whole CUDA suite there; the regex is every op name except SHORT_CONV
+[ -x "$CU/test-backend-ops" ] && TO=1500 t tbo-cuda "$CU/test-backend-ops" test -b CUDA0 \
+  -o '^[^S]|^S[^H]|^SH[^O]|^SHO[^R]|^SHOR[^T]|^SHORT[^_]|^SHORT_[^C]|^SHORT_C[^O]|^SHORT_CO[^N]|^SHORT_CON[^V]|^SHORT_CONV.'
+[ -x "$CU/test-backend-ops" ] && TO=600 t tbo-cuda-shortconv "$CU/test-backend-ops" test -b CUDA0 -o SHORT_CONV
 [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=1800 t tbo-vk "$VK/test-backend-ops" test -b Vulkan0
 # one op's checks and timings without the full suite, asked for in RUNS_LIST (a thread's new kernel):
 #   op=NAME           test-backend-ops test -o NAME and perf -o NAME, on CUDA0 and Vulkan0

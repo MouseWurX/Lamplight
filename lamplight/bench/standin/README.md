@@ -49,7 +49,7 @@ The workflow file must be on the pushed branch (branches from lamplight-next aft
 | `vk-g-plain`, `vk-g-mtp` | the same through Vulkan (`GGML_VK_EXACT_ROUNDS=1`) |
 | `cu-cal-*`, `vk-cal-*` | the desktop reference flags (ctx 4096), to map pod numbers to the desktop |
 | `rr-cuda(-exact)`, `rr-vk(-exact)` | `test-round-rows` |
-| `tbo-cuda`, `tbo-vk` | `test-backend-ops` against the processor |
+| `tbo-cuda`, `tbo-cuda-shortconv`, `tbo-vk` | `test-backend-ops` against the processor (CUDA: every op but SHORT_CONV, then SHORT_CONV alone, as one of its cases aborts at ssm-conv.cu); need no model when asked for alone |
 
 Each MTP row's words are compared with plain's (same group, same keys). The summary also gives reading speed
 (tok/s on the long read), first-word time, kept drafts, the GUPPI plan of each row and its card memory.
