@@ -6,6 +6,52 @@ built on the pod: 86710ea
 
 Tests
   tbo-op-cuda-WICKBOOK pass  2/2 backends passed
+  tbo-op-vk-WICKBOOK pass  2/2 backends passed
+
+Op timings (test-backend-ops perf, us a run)
+  perf-cuda-WICKBOOK
+           36.08  WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)
+           57.65  WICKBOOK(k=17408,n=5120,t=1,tiles=d4b8)
+           35.80  WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8+d4b9)
+           45.14  WICKBOOK(k=5120,n=17408,t=1,tiles=d2b12)
+           18.29  WICKBOOK(k=2048,n=512,e=256,n_used=8,t=1,shared=1,tiles=d4b8)
+            8.05  WICKBOOK(k=512,n=2048,e=256,n_used=8,t=1,shared=0,tiles=d4b8)
+           62.08  WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8)
+           91.36  WICKBOOK(k=17408,n=5120,t=4,tiles=d4b8)
+           62.40  WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8+d4b9)
+           68.56  WICKBOOK(k=5120,n=17408,t=4,tiles=d2b12)
+           26.17  WICKBOOK(k=2048,n=512,e=256,n_used=8,t=4,shared=1,tiles=d4b8)
+           25.17  WICKBOOK(k=512,n=2048,e=256,n_used=8,t=4,shared=0,tiles=d4b8)
+          154.08  WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8)
+          157.06  WICKBOOK(k=17408,n=5120,t=16,tiles=d4b8)
+          145.30  WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8+d4b9)
+          170.13  WICKBOOK(k=5120,n=17408,t=16,tiles=d2b12)
+           82.20  WICKBOOK(k=2048,n=512,e=256,n_used=8,t=16,shared=1,tiles=d4b8)
+           80.46  WICKBOOK(k=512,n=2048,e=256,n_used=8,t=16,shared=0,tiles=d4b8)
+          136.21  WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8)
+          159.28  WICKBOOK(k=17408,n=5120,t=32,tiles=d4b8)
+          141.15  WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8+d4b9)
+          164.18  WICKBOOK(k=5120,n=17408,t=32,tiles=d2b12)
+          142.36  WICKBOOK(k=2048,n=512,e=256,n_used=8,t=32,shared=1,tiles=d4b8)
+          157.41  WICKBOOK(k=512,n=2048,e=256,n_used=8,t=32,shared=0,tiles=d4b8)
+          174.53  WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8)
+          178.57  WICKBOOK(k=17408,n=5120,t=64,tiles=d4b8)
+          157.46  WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8+d4b9)
+          182.71  WICKBOOK(k=5120,n=17408,t=64,tiles=d2b12)
+          296.11  WICKBOOK(k=2048,n=512,e=256,n_used=8,t=64,shared=1,tiles=d4b8)
+          309.62  WICKBOOK(k=512,n=2048,e=256,n_used=8,t=64,shared=0,tiles=d4b8)
+          225.07  WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8)
+          302.69  WICKBOOK(k=17408,n=5120,t=128,tiles=d4b8)
+          236.26  WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8+d4b9)
+          257.54  WICKBOOK(k=5120,n=17408,t=128,tiles=d2b12)
+          555.83  WICKBOOK(k=2048,n=512,e=256,n_used=8,t=128,shared=1,tiles=d4b8)
+          617.98  WICKBOOK(k=512,n=2048,e=256,n_used=8,t=128,shared=0,tiles=d4b8)
+          634.50  WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8)
+          604.56  WICKBOOK(k=17408,n=5120,t=512,tiles=d4b8)
+          610.97  WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8+d4b9)
+          625.07  WICKBOOK(k=5120,n=17408,t=512,tiles=d2b12)
+         2193.13  WICKBOOK(k=2048,n=512,e=256,n_used=8,t=512,shared=1,tiles=d4b8)
+         2339.24  WICKBOOK(k=512,n=2048,e=256,n_used=8,t=512,shared=0,tiles=d4b8)
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.
