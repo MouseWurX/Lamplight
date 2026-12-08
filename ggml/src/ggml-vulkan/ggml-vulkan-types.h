@@ -1031,6 +1031,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_wickbook_mv2[4][3]; // Lamplight 0304: tokens 1/2/4/8 x rows a group 2/4/8
     vk_pipeline pipeline_wickbook_rot[3];    // Lamplight 0304: x' as f32, f16, int8 + scales
     vk_pipeline pipeline_wickbook_dequant, pipeline_wickbook_scale, pipeline_wickbook_mmq;
+    vk_pipeline pipeline_wickbook_mv3[4][3]; // Lamplight 0304: int8 GEMV, tokens 1/2/4/8 x rows a group 1/2/4
     vk_pipeline pipeline_cumsum_f32;
     vk_pipeline pipeline_cumsum_small_f32;
     vk_pipeline pipeline_cumsum_multipass1_f32;

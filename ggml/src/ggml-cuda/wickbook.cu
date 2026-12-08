@@ -2,7 +2,7 @@
 // The input is turned once (x' = H128 (sign * x) / sqrt(128), wb_rotate). Then:
 //  - up to 8 tokens (one word at a time, short drafts): wb_mv, a decode GEMV (see there); LAMPLIGHT_WICKBOOK_CUDA_MV=v2
 //    runs wb_mv2 instead (lanes on input slots, x' in registers; slower on an A40), LAMPLIGHT_WICKBOOK_CUDA_MV_ROWS=2|4|8
-//    its rows a warp.
+//    its rows a warp; =v3 runs wb_mv3, the int8 GEMV for 8-bit indices (see there).
 //  - longer batches (prompts): on NVIDIA sm_80+ wb_mmq, int8 tensor cores fed straight from the indices (see there; the
 //    default); elsewhere, or with LAMPLIGHT_WICKBOOK_CUDA_MM=f16, the rows are decoded in chunks to whole-number f16
 //    (exact: the entries are -127..127) and multiplied by x' in f16 with cuBLAS (f32 sums), or (=q8) to q8_0 with d = 1
@@ -613,6 +613,146 @@ static void wb_mmq_launch(const uint8_t * q, const int8_t * bk, const int32_t * 
     wb_mmq<BN><<<grid, 256, wb_mmq_smem(BN), st>>>(q, bk, mt, rv, xq, xd, y, K, N, T);
 }
 
+// ---- GEMV version 3 (LAMPLIGHT_WICKBOOK_CUDA_MV=v3; off by default until a card shows the gain) ---------------------
+// The Models project's plan for 8-bit indices (SPEED.md): the input is rounded to int8 once (wb_rotate_q8, one scale per
+// 128 values a token, as the prompt product), each lane reads 16 index bytes of a row at a time (one 16-byte load, the
+// warp's 32 lanes a contiguous 512 bytes), looks each index up in the tile's book in shared memory and multiplies with
+// dp4a; each 16-byte chunk (64 values of a 4-value book, 32 of a 2-value book, inside one 128) sums exactly in int32 and
+// is scaled once. A warp takes R rows of one tile, so the input bytes a lane loads serve all R rows. Tiles with other
+// widths take the same kernel a group of 8 indices at a time (correct, not tuned: only 8-bit widths need to be fast).
+template <int TT, int R>
+static __global__ void __launch_bounds__(256) wb_mv3(const uint8_t * __restrict__ idx, const int8_t * __restrict__ book,
+        const int32_t * __restrict__ meta, const half * __restrict__ rs, const int8_t * __restrict__ xq, const float * __restrict__ xd,
+        float * __restrict__ dst, int K, int N, int T) {
+    __shared__ uint32_t bk[4096];
+    const int row0 = blockIdx.x * (8 * R);
+    const int t0 = blockIdx.y * TT;
+    const wb_tile tl = wb_read_tile(meta, row0 / WB_TILE);
+    const int nwords = ((1 << tl.bits) * tl.dim) >> 2;
+    const uint32_t * bw = (const uint32_t *) (book + tl.boff);
+    for (int i = threadIdx.x; i < nwords; i += blockDim.x) {
+        bk[i] = bw[i];
+    }
+    __syncthreads();
+    const uint16_t * bh = (const uint16_t *) bk;
+    const int warp = threadIdx.x / WARP_SIZE, lane = threadIdx.x % WARP_SIZE;
+    const int rbase = row0 + warp * R;
+    if (rbase >= N) {
+        return;
+    }
+    const int64_t rowbytes = (int64_t) (K / tl.dim) * tl.bits / 8;
+    const int nt = min(TT, T - t0);
+    const int KB = K / WB_TILE;
+    int64_t rstart[R];
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+        const int n = rbase + r < N ? rbase + r : rbase;  // rows past the end read a real row; never written
+        rstart[r] = (int64_t) tl.ioff + (int64_t) (n % WB_TILE) * rowbytes;
+    }
+    float acc[R][TT];
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int t = 0; t < TT; ++t) acc[r][t] = 0.0f;
+
+    if (tl.bits == 8) {
+        const int cw = 16 * tl.dim;  // values a 16-byte chunk
+        const int nch = K / cw;
+        for (int c = lane; c < nch; c += WARP_SIZE) {
+            uint4 q[R];
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                q[r] = *(const uint4 *) (idx + rstart[r] + (int64_t) c * 16);
+            }
+            const int k0 = c * cw;
+#pragma unroll
+            for (int t = 0; t < TT; ++t) {
+                const int64_t tok = t0 + (t < nt ? t : 0);
+                const int4 * xt = (const int4 *) (xq + tok * K + k0);
+                const float s = xd[tok * KB + k0 / WB_TILE];
+                int sum[R];
+#pragma unroll
+                for (int r = 0; r < R; ++r) sum[r] = 0;
+                if (tl.dim == 4) {
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        const int4 xv = xt[j];
+#pragma unroll
+                        for (int r = 0; r < R; ++r) {
+                            const uint32_t w = (&q[r].x)[j];
+                            sum[r] = ggml_cuda_dp4a((int) bk[w & 0xff], xv.x, sum[r]);
+                            sum[r] = ggml_cuda_dp4a((int) bk[(w >> 8) & 0xff], xv.y, sum[r]);
+                            sum[r] = ggml_cuda_dp4a((int) bk[(w >> 16) & 0xff], xv.z, sum[r]);
+                            sum[r] = ggml_cuda_dp4a((int) bk[w >> 24], xv.w, sum[r]);
+                        }
+                    }
+                } else {
+#pragma unroll
+                    for (int j = 0; j < 2; ++j) {
+                        const int4 xv = xt[j];
+#pragma unroll
+                        for (int r = 0; r < R; ++r) {
+                            const uint32_t w0 = (&q[r].x)[2 * j], w1 = (&q[r].x)[2 * j + 1];
+                            sum[r] = ggml_cuda_dp4a((int) (bh[w0 & 0xff] | ((uint32_t) bh[(w0 >> 8) & 0xff] << 16)), xv.x, sum[r]);
+                            sum[r] = ggml_cuda_dp4a((int) (bh[(w0 >> 16) & 0xff] | ((uint32_t) bh[w0 >> 24] << 16)), xv.y, sum[r]);
+                            sum[r] = ggml_cuda_dp4a((int) (bh[w1 & 0xff] | ((uint32_t) bh[(w1 >> 8) & 0xff] << 16)), xv.z, sum[r]);
+                            sum[r] = ggml_cuda_dp4a((int) (bh[(w1 >> 16) & 0xff] | ((uint32_t) bh[w1 >> 24] << 16)), xv.w, sum[r]);
+                        }
+                    }
+                }
+#pragma unroll
+                for (int r = 0; r < R; ++r) {
+                    acc[r][t] += s * (float) sum[r];
+                }
+            }
+        }
+    } else {
+        const int gw = 8 * tl.dim;
+        const int ng = K / gw;
+#pragma unroll
+        for (int r = 0; r < R; ++r) {
+            for (int g = lane; g < ng; g += WARP_SIZE) {
+                uint32_t q0, q1, q2;
+                wb_group(idx, rstart[r] + (int64_t) g * tl.bits, tl.bits, q0, q1, q2);
+                const int k0 = g * gw;
+#pragma unroll
+                for (int t = 0; t < TT; ++t) {
+                    const int64_t tok = t0 + (t < nt ? t : 0);
+                    const int * xt = (const int *) (xq + tok * K + k0);
+                    int sum = 0;
+                    if (tl.dim == 4) {
+#pragma unroll
+                        for (int i = 0; i < 8; ++i) {
+                            sum = ggml_cuda_dp4a((int) bk[wb_index(q0, q1, q2, i, tl.bits)], xt[i], sum);
+                        }
+                    } else {
+#pragma unroll
+                        for (int i = 0; i < 8; i += 2) {
+                            const uint32_t w = bh[wb_index(q0, q1, q2, i, tl.bits)] |
+                                               ((uint32_t) bh[wb_index(q0, q1, q2, i + 1, tl.bits)] << 16);
+                            sum = ggml_cuda_dp4a((int) w, xt[i / 2], sum);
+                        }
+                    }
+                    acc[r][t] += xd[tok * KB + k0 / WB_TILE] * (float) sum;
+                }
+            }
+        }
+    }
+
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+        const int n = rbase + r;
+#pragma unroll
+        for (int t = 0; t < TT; ++t) {
+            const float v = warp_reduce_sum(acc[r][t]);
+            if (lane == 0 && n < N && t < nt) {
+                dst[(int64_t) (t0 + t) * N + n] = v * tl.scale * __half2float(rs[n]);
+            }
+        }
+    }
+}
+
+
 // dst[t][n] *= book scale * row scale
 static __global__ void wb_scale_rows(float * __restrict__ dst, const int32_t * __restrict__ meta, const half * __restrict__ rs,
                                      int N) {
@@ -645,9 +785,28 @@ static int wb_mm_min() {
 static bool wb_mv_v1() {
     static const bool v = [] {
         const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_MV");
-        return e == nullptr || strcmp(e, "v2") != 0;
+        return e == nullptr || (strcmp(e, "v2") != 0 && strcmp(e, "v3") != 0);
     }();
     return v;
+}
+
+// LAMPLIGHT_WICKBOOK_CUDA_MV=v3: wb_mv3, the int8 GEMV for 8-bit indices (off by default until a card shows the gain)
+static bool wb_mv_v3() {
+    static const bool v = [] {
+        const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_MV");
+        return e != nullptr && strcmp(e, "v3") == 0;
+    }();
+    return v;
+}
+
+// rows a warp in wb_mv3: 4, 2 or 1, the most that still gives 2 blocks a multiprocessor
+static int wb_mv3_rows(int N, int nsm) {
+    for (int r = 4; r > 1; r /= 2) {
+        if ((N + 8 * r - 1) / (8 * r) >= 2 * nsm) {
+            return r;
+        }
+    }
+    return 1;
 }
 
 // rows a warp in wb_mv2: the most of 8, 4, 2 that still gives 2 blocks a multiprocessor (tall, narrow weights get more,
@@ -703,6 +862,31 @@ void ggml_cuda_op_wickbook(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const bool fused = mm && wb_mm_mode() == 2 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_AMPERE;
     const bool q8 = mm && !fused && wb_mm_mode() == 1;
     const int64_t Tc = std::min<int64_t>(T, mm ? (fused ? 65536 : 1024) : 65528);  // grid y limits
+
+    if (!mm && wb_mv_v3()) {
+        ggml_cuda_pool_alloc<int8_t> XQ(ctx.pool(), (size_t) Tc * K);
+        ggml_cuda_pool_alloc<float> XD(ctx.pool(), (size_t) Tc * (K / WB_TILE));
+        const int r = wb_mv3_rows(N, ggml_cuda_info().devices[ctx.device].nsm);
+        for (int64_t first = 0; first < T; first += Tc) {
+            const int tc = (int) std::min(Tc, T - first);
+            float * yt = y + first * N;
+            wb_rotate_q8<<<dim3(K / WB_TILE, (unsigned) tc), WB_TILE, 0, st>>>((const float *) x->data, K,
+                    (const int8_t *) sign->data, XQ.ptr, XD.ptr, K, first);
+            const int tt = tc == 1 ? 1 : tc == 2 ? 2 : tc <= 4 ? 4 : 8;
+            const dim3 grid((N + 8 * r - 1) / (8 * r), (unsigned) ((tc + tt - 1) / tt));
+#define WB_MV3(TT_, R_) wb_mv3<TT_, R_><<<grid, 256, 0, st>>>(q, bk, mt, rv, XQ.ptr, XD.ptr, yt, K, N, tc)
+#define WB_MV3_R(TT_) if (r == 4) { WB_MV3(TT_, 4); } else if (r == 2) { WB_MV3(TT_, 2); } else { WB_MV3(TT_, 1); }
+            switch (tt) {
+                case 1:  WB_MV3_R(1); break;
+                case 2:  WB_MV3_R(2); break;
+                case 4:  WB_MV3_R(4); break;
+                default: WB_MV3_R(8); break;
+            }
+#undef WB_MV3_R
+#undef WB_MV3
+        }
+        return;
+    }
 
     if (fused) {
         ggml_cuda_pool_alloc<int8_t> XQ(ctx.pool(), (size_t) Tc * K);

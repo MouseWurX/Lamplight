@@ -1173,8 +1173,10 @@ void process_shaders() {
     string_to_spv("wickbook_dequant", "wickbook_dequant.comp", {});
     string_to_spv("wickbook_scale", "wickbook_scale.comp", {});
     string_to_spv("wickbook_mmq", "wickbook_mmq.comp", {});
+    string_to_spv("wickbook_mv3", "wickbook_mv3.comp", {});
 #if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
     string_to_spv("wickbook_mmq_idot", "wickbook_mmq.comp", {{"WB_IDOT", "1"}});
+    string_to_spv("wickbook_mv3_idot", "wickbook_mv3.comp", {{"WB_IDOT", "1"}});
 #endif
     string_to_spv("trellis_io", "trellis_io.comp", {});
     string_to_spv("trellis_scale", "trellis_scale.comp", {});

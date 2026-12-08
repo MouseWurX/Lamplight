@@ -2765,7 +2765,14 @@ struct test_wickbook : public test_case {
         // CUDA's default on NVIDIA sm_80+ is the int8 product (mmq): 1e-6 only with LAMPLIGHT_WICKBOOK_CUDA_MM=f16
         const char * cm = getenv("LAMPLIGHT_WICKBOOK_CUDA_MM");
         const bool cuda_int8 = (cm == nullptr || strcmp(cm, "f16") != 0) && int8_path_min("LAMPLIGHT_WICKBOOK_CUDA_MM_MIN");
-        return cuda_int8 || int8_path("LAMPLIGHT_WICKBOOK_VK_MM", "LAMPLIGHT_WICKBOOK_VK_MM_MIN") ? 5e-4 : 1e-6;
+        // the int8 GEMV (LAMPLIGHT_WICKBOOK_CUDA_MV=v3 / LAMPLIGHT_WICKBOOK_VK_MV=v3) below those
+        auto mv3 = [&](const char * key, const char * min_key) {
+            const char * mv = getenv(key);
+            return mv && strcmp(mv, "v3") == 0 && !int8_path_min(min_key);
+        };
+        return cuda_int8 || int8_path("LAMPLIGHT_WICKBOOK_VK_MM", "LAMPLIGHT_WICKBOOK_VK_MM_MIN") ||
+               mv3("LAMPLIGHT_WICKBOOK_CUDA_MV", "LAMPLIGHT_WICKBOOK_CUDA_MM_MIN") ||
+               mv3("LAMPLIGHT_WICKBOOK_VK_MV", "LAMPLIGHT_WICKBOOK_VK_MM_MIN") ? 5e-4 : 1e-6;
     }
 
     test_wickbook(int64_t k, int64_t n, int64_t t, std::vector<std::array<int, 2>> tiles)
@@ -14738,6 +14745,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
         test_cases.emplace_back(new test_wickbook(17408, 5120, t, {{4, 8}}));
         test_cases.emplace_back(new test_wickbook(5120, 17408, t, {{4, 8}, {4, 9}}));
         test_cases.emplace_back(new test_wickbook(5120, 17408, t, {{2, 12}})); // 6 bits a weight, the top of the ladder
+        test_cases.emplace_back(new test_wickbook(5120, 17408, t, {{2, 8}}));  // 4 bits a weight, 8-bit indices (the fast set)
         // Lamplight 0139: Flash-Next's coded experts (gate/up 2560 -> 640 on one shared input, down 640 -> 2560),
         // 64 of them with 8 used, against q4_K / q3_K / q2_K experts through mul_mat_id
         for (ggml_type type : {GGML_TYPE_TRL2, GGML_TYPE_TRL3, GGML_TYPE_TRL4}) {

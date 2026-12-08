@@ -1,0 +1,181 @@
+#version 450
+
+// Lamplight 0304: the WickBook GEMV, version 3 (as CUDA's wb_mv3; LAMPLIGHT_WICKBOOK_VK_MV=v3, off by default): the int8
+// GEMV for 8-bit indices. The input comes rounded to int8 once (wickbook_rot.comp OUT_Q8, one scale per 128 a token);
+// a workgroup of 8 groups of 32 lanes takes 8 R rows of one tile and TT tokens, a group R rows. Each lane reads 16
+// index bytes of a row at a time (four words; a group's lanes a contiguous 512 bytes), looks each index up in the
+// tile's book in shared memory and takes integer dot products with the input words; each 16-byte chunk (64 values of
+// a 4-value book, 32 of a 2-value book, inside one 128) sums exactly in int32 and is scaled once. Tiles with other
+// widths go a group of 8 indices at a time (correct, not tuned). Sums meet by a butterfly in shared memory, as mv2.
+
+#extension GL_EXT_control_flow_attributes : require
+#ifdef WB_IDOT
+#extension GL_EXT_integer_dot_product : require
+#define dot4(a, b) dotPacked4x8EXT(a, b)
+#else
+int dot4(int a, int b) {
+    int s = 0;
+    [[unroll]] for (int i = 0; i < 32; i += 8) {
+        s += bitfieldExtract(a, i, 8) * bitfieldExtract(b, i, 8);
+    }
+    return s;
+}
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(constant_id = 0) const uint TT = 1;  // tokens a workgroup (1, 2, 4, 8)
+layout(constant_id = 1) const uint R = 4;   // rows a group (1, 2, 4)
+
+layout(push_constant) uniform parameter {
+    uint K; uint N; uint T;
+    uint d_off;    // floats
+    uint idx_off;  // bytes (a multiple of 4)
+    uint book_off; // bytes (a multiple of 4)
+    uint rs_off;   // halves
+    uint meta_off; // ints
+} p;
+
+layout(binding = 0, std430) readonly buffer IDX  { uint data_idx[]; };
+layout(binding = 1, std430) readonly buffer XQ   { int data_xq[]; };    // T x K/4 words
+layout(binding = 2, std430) readonly buffer XD   { float data_xd[]; };  // T x K/128 scales
+layout(binding = 3, std430) readonly buffer BOOK { uint data_book[]; };
+layout(binding = 4, std430) readonly buffer META { int data_meta[]; };
+layout(binding = 5, std430) readonly buffer RS   { uint data_rs[]; };
+layout(binding = 6, std430) writeonly buffer D   { float data_d[]; };
+
+#include "wickbook_common.glsl"
+
+shared uint bk[4096];
+shared float red[256];
+
+uint wb_half(uint e) {  // entry e of a 2-value book: its two bytes
+    return (bk[e >> 1] >> ((e & 1u) * 16u)) & 0xffffu;
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint grp = tid / 32u, lane = tid % 32u;
+    const uint row0 = gl_WorkGroupID.x * 8u * R;
+    const uint t0 = gl_WorkGroupID.y * TT;
+    const wb_tile tl = wb_read_tile(p.meta_off, row0 / 128u);
+    const uint nwords = ((1u << tl.bits) * tl.dim) >> 2;
+    const uint bw0 = (p.book_off + tl.boff) >> 2;
+    for (uint i = tid; i < nwords; i += 256u) {
+        bk[i] = data_book[bw0 + i];
+    }
+    barrier();
+
+    const uint rbeg = row0 + grp * R;
+    const uint nr = rbeg < p.N ? min(R, p.N - rbeg) : 0u;
+    const uint nt = min(TT, p.T - t0);
+    const uint rowbytes = (p.K / tl.dim) * tl.bits / 8u;
+    const uint KW = p.K / 4u, KB = p.K / 128u;
+    uint rstart[R];
+    [[unroll]] for (uint r = 0; r < R; ++r) {
+        rstart[r] = p.idx_off + tl.ioff + ((rbeg + (r < nr ? r : 0u)) % 128u) * rowbytes;
+    }
+    float acc[R][TT];
+    [[unroll]] for (uint r = 0; r < R; ++r) {
+        [[unroll]] for (uint t = 0; t < TT; ++t) {
+            acc[r][t] = 0.0;
+        }
+    }
+
+    if (nr > 0u) {
+        if (tl.bits == 8u) {
+            const uint cw = 16u * tl.dim;  // values a 16-byte chunk
+            const uint nch = p.K / cw;
+            for (uint c = lane; c < nch; c += 32u) {
+                uint q[R][4];
+                [[unroll]] for (uint r = 0; r < R; ++r) {
+                    const uint w = (rstart[r] + c * 16u) >> 2;
+                    [[unroll]] for (uint j = 0; j < 4u; ++j) {
+                        q[r][j] = data_idx[w + j];
+                    }
+                }
+                const uint k0 = c * cw;
+                [[unroll]] for (uint t = 0; t < TT; ++t) {
+                    const uint tok = t0 + (t < nt ? t : 0u);
+                    const uint xw = tok * KW + k0 / 4u;
+                    const float s = data_xd[tok * KB + k0 / 128u];
+                    int sum[R];
+                    [[unroll]] for (uint r = 0; r < R; ++r) {
+                        sum[r] = 0;
+                    }
+                    if (tl.dim == 4u) {
+                        [[unroll]] for (uint j = 0; j < 4u; ++j) {
+                            const int x0 = data_xq[xw + 4u * j], x1 = data_xq[xw + 4u * j + 1u];
+                            const int x2 = data_xq[xw + 4u * j + 2u], x3 = data_xq[xw + 4u * j + 3u];
+                            [[unroll]] for (uint r = 0; r < R; ++r) {
+                                const uint w = q[r][j];
+                                sum[r] += dot4(int(bk[w & 0xffu]), x0) + dot4(int(bk[(w >> 8) & 0xffu]), x1) +
+                                          dot4(int(bk[(w >> 16) & 0xffu]), x2) + dot4(int(bk[w >> 24]), x3);
+                            }
+                        }
+                    } else {
+                        [[unroll]] for (uint j = 0; j < 2u; ++j) {
+                            const int x0 = data_xq[xw + 4u * j], x1 = data_xq[xw + 4u * j + 1u];
+                            const int x2 = data_xq[xw + 4u * j + 2u], x3 = data_xq[xw + 4u * j + 3u];
+                            [[unroll]] for (uint r = 0; r < R; ++r) {
+                                const uint w0 = q[r][2u * j], w1 = q[r][2u * j + 1u];
+                                sum[r] += dot4(int(wb_half(w0 & 0xffu) | (wb_half((w0 >> 8) & 0xffu) << 16)), x0) +
+                                          dot4(int(wb_half((w0 >> 16) & 0xffu) | (wb_half(w0 >> 24) << 16)), x1) +
+                                          dot4(int(wb_half(w1 & 0xffu) | (wb_half((w1 >> 8) & 0xffu) << 16)), x2) +
+                                          dot4(int(wb_half((w1 >> 16) & 0xffu) | (wb_half(w1 >> 24) << 16)), x3);
+                            }
+                        }
+                    }
+                    [[unroll]] for (uint r = 0; r < R; ++r) {
+                        acc[r][t] += s * float(sum[r]);
+                    }
+                }
+            }
+        } else {
+            const uint gw = 8u * tl.dim;
+            const uint ng = p.K / gw;
+            [[unroll]] for (uint r = 0; r < R; ++r) {
+                for (uint g = lane; g < ng; g += 32u) {
+                    uint q0, q1, q2;
+                    wb_group(rstart[r] + g * tl.bits, tl.bits, q0, q1, q2);
+                    const uint k0 = g * gw;
+                    [[unroll]] for (uint t = 0; t < TT; ++t) {
+                        const uint tok = t0 + (t < nt ? t : 0u);
+                        const uint xw = tok * KW + k0 / 4u;
+                        int sum = 0;
+                        if (tl.dim == 4u) {
+                            [[unroll]] for (uint i = 0; i < 8u; ++i) {
+                                sum += dot4(int(bk[wb_index(q0, q1, q2, i, tl.bits)]), data_xq[xw + i]);
+                            }
+                        } else {
+                            [[unroll]] for (uint i = 0; i < 8u; i += 2u) {
+                                const uint w = wb_half(wb_index(q0, q1, q2, i, tl.bits)) |
+                                               (wb_half(wb_index(q0, q1, q2, i + 1u, tl.bits)) << 16);
+                                sum += dot4(int(w), data_xq[xw + i / 2u]);
+                            }
+                        }
+                        acc[r][t] += data_xd[tok * KB + k0 / 128u] * float(sum);
+                    }
+                }
+            }
+        }
+    }
+
+    [[unroll]] for (uint r = 0; r < R; ++r) {
+        [[unroll]] for (uint t = 0; t < TT; ++t) {
+            float s = acc[r][t];
+            [[unroll]] for (uint o = 16u; o > 0u; o >>= 1u) {
+                barrier();
+                red[tid] = s;
+                barrier();
+                s += red[tid ^ o];
+            }
+            if (lane == 0u && r < nr && t < nt) {
+                const uint n = rbeg + r;
+                const uint hw = p.rs_off + n;
+                const vec2 rv = unpackHalf2x16(data_rs[hw >> 1]);
+                data_d[p.d_off + (t0 + t) * p.N + n] = s * tl.scale * ((hw & 1u) != 0u ? rv.y : rv.x);
+            }
+        }
+    }
+}

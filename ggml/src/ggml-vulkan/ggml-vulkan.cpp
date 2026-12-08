@@ -4129,6 +4129,26 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             ggml_vk_create_pipeline(device, device->pipeline_wickbook_mmq, "wickbook_mmq", mmq_len, mmq_data, "main", 7,
                                     sizeof(vk_op_wickbook_mmq_push_constants), {1, 1, 1}, {}, 1);
         }
+        {
+            const void * mv3_data = wickbook_mv3_data;
+            size_t mv3_len = wickbook_mv3_len;
+#if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
+            if (device->integer_dot_product) {
+                mv3_data = wickbook_mv3_idot_data;
+                mv3_len = wickbook_mv3_idot_len;
+            }
+#endif
+            static const char * const mv3_names[4][3] = {
+                { "wickbook_mv3_1_1", "wickbook_mv3_1_2", "wickbook_mv3_1_4" }, { "wickbook_mv3_2_1", "wickbook_mv3_2_2", "wickbook_mv3_2_4" },
+                { "wickbook_mv3_4_1", "wickbook_mv3_4_2", "wickbook_mv3_4_4" }, { "wickbook_mv3_8_1", "wickbook_mv3_8_2", "wickbook_mv3_8_4" },
+            };
+            for (uint32_t a = 0; a < 4; ++a) {
+                for (uint32_t b = 0; b < 3; ++b) {
+                    ggml_vk_create_pipeline(device, device->pipeline_wickbook_mv3[a][b], mv3_names[a][b], mv3_len, mv3_data, "main", 7,
+                                            sizeof(vk_op_wickbook_mmq_push_constants), {1, 1, 1}, { 1u << a, 1u << b }, 1);
+                }
+            }
+        }
     }
 
     // Lamplight 0139 (NariQ trellis)
@@ -8293,12 +8313,24 @@ static bool ggml_vk_wickbook_supported(const vk_device & device, const ggml_tens
 // off until a card shows it beats that (Models' rule, Dec 7): LAMPLIGHT_WICKBOOK_VK_MV=v2 (the GEMV, version 2, below
 // LAMPLIGHT_WICKBOOK_VK_MM_MIN tokens, default 9), LAMPLIGHT_WICKBOOK_VK_MM=f16 (from there: decode to f16 + the f16
 // matrix multiply, as CUDA's default) or =mmq (the fused int8 product, as CUDA's LAMPLIGHT_WICKBOOK_CUDA_MM=mmq),
-// LAMPLIGHT_WICKBOOK_VK_MV_ROWS=2|4|8 (rows a group in version 2)
+// LAMPLIGHT_WICKBOOK_VK_MV_ROWS=2|4|8 (rows a group in version 2); LAMPLIGHT_WICKBOOK_VK_MV=v3 (the int8 GEMV for 8-bit
+// indices, wickbook_mv3.comp, as CUDA's =v3)
 static const char * wb_vk_env(const char * name) {
     const char * e = getenv(name);
     return e ? e : "";
 }
 static bool wb_vk_mv_v2() { static const bool v = std::string(wb_vk_env("LAMPLIGHT_WICKBOOK_VK_MV")) == "v2"; return v; }
+static bool wb_vk_mv_v3() { static const bool v = std::string(wb_vk_env("LAMPLIGHT_WICKBOOK_VK_MV")) == "v3"; return v; }
+// rows a group in version 3: 4, 2 or 1, the most that still gives 2 workgroups a shader core (as CUDA's wb_mv3_rows)
+static uint32_t wb_vk_mv3_rows(uint32_t N, uint32_t cores) {
+    const uint32_t c = cores ? cores : 64;
+    for (uint32_t r = 4; r > 1; r /= 2) {
+        if (CEIL_DIV(N, 8 * r) >= 2 * c) {
+            return r;
+        }
+    }
+    return 1;
+}
 static bool wb_vk_mmq() { static const bool v = std::string(wb_vk_env("LAMPLIGHT_WICKBOOK_VK_MM")) == "mmq"; return v; }
 static bool wb_vk_mm_f16() { static const bool v = std::string(wb_vk_env("LAMPLIGHT_WICKBOOK_VK_MM")) == "f16"; return v; }
 static uint32_t wb_vk_mm_min() {
@@ -8347,7 +8379,8 @@ static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx,
     const bool lng = T >= wb_vk_mm_min();
     const bool mmq = lng && wb_vk_mmq() && device->pipeline_wickbook_mmq != nullptr;
     const bool f16 = lng && wb_vk_mm_f16();
-    if (device->pipeline_wickbook_mv2[0][0] == nullptr || (lng ? !(mmq || f16) : !wb_vk_mv_v2())) {
+    const bool mv3 = !lng && wb_vk_mv_v3() && device->pipeline_wickbook_mv3[0][0] != nullptr;
+    if (device->pipeline_wickbook_mv2[0][0] == nullptr || (lng ? !(mmq || f16) : !(wb_vk_mv_v2() || mv3))) {
         const bool wide = T > 1;
         vk_pipeline & pl = device->pipeline_wickbook_mv[wide ? 1 : 0];
         ggml_pipeline_request_descriptor_sets(ctx, pl, 1);
@@ -8368,10 +8401,11 @@ static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx,
             b16 = mmp != nullptr;
         }
     }
+    const bool i8 = mmq || mv3;  // input as int8 + scales
     const uint32_t Tc = std::min<uint32_t>(T, mmp || mmq ? 512u : 65535u);  // grid y limits
     const uint64_t align = std::max<uint64_t>(256, device->properties.limits.minStorageBufferOffsetAlignment);
-    const uint64_t szX = ROUNDUP_POW2((uint64_t) Tc * K * (mmq ? 1 : b16 ? sizeof(ggml_fp16_t) : sizeof(float)), align);
-    const uint64_t szD = mmq ? ROUNDUP_POW2((uint64_t) Tc * (K / 128) * sizeof(float), align) : 0;
+    const uint64_t szX = ROUNDUP_POW2((uint64_t) Tc * K * (i8 ? 1 : b16 ? sizeof(ggml_fp16_t) : sizeof(float)), align);
+    const uint64_t szD = i8 ? ROUNDUP_POW2((uint64_t) Tc * (K / 128) * sizeof(float), align) : 0;
     const uint64_t szB = mmp ? ROUNDUP_POW2((uint64_t) Tc * N * sizeof(float), align) : 0;
     uint32_t rows_chunk = 0;
     if (mmp) {
@@ -8392,7 +8426,7 @@ static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx,
     const vk_subbuffer XB = { Y, 0, szX };
     const vk_subbuffer DB = { Y, szX, std::max<uint64_t>(szD, align) };
     const vk_subbuffer BB = { Y, szX + szD, std::max<uint64_t>(szB, align) };
-    vk_pipeline & rot = device->pipeline_wickbook_rot[mmq ? 2 : b16 ? 1 : 0];
+    vk_pipeline & rot = device->pipeline_wickbook_rot[i8 ? 2 : b16 ? 1 : 0];
 
     for (uint32_t first = 0; first < T; first += Tc) {
         const uint32_t tc = std::min(Tc, T - first);
@@ -8408,6 +8442,14 @@ static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx,
             ggml_pipeline_request_descriptor_sets(ctx, device->pipeline_wickbook_mmq, 1);
             ggml_vk_dispatch_pipeline(ctx, subctx, device->pipeline_wickbook_mmq, { idx, XB, DB, book, meta, rs, d }, mpc,
                                       { CEIL_DIV(tc, 64u), CEIL_DIV(N, 128u), 1 });
+        } else if (mv3) {
+            const uint32_t r = wb_vk_mv3_rows(N, device->shader_core_count);
+            const uint32_t tt = tc == 1 ? 1 : tc == 2 ? 2 : tc <= 4 ? 4 : 8;
+            vk_pipeline & pl = device->pipeline_wickbook_mv3[tt == 1 ? 0 : tt == 2 ? 1 : tt == 4 ? 2 : 3][r == 1 ? 0 : r == 2 ? 1 : 2];
+            const vk_op_wickbook_mmq_push_constants mpc = { K, N, tc, dofs, pc.idx_off, pc.book_off, pc.rs_off, pc.meta_off };
+            ggml_pipeline_request_descriptor_sets(ctx, pl, 1);
+            ggml_vk_dispatch_pipeline(ctx, subctx, pl, { idx, XB, DB, book, meta, rs, d }, mpc,
+                                      { CEIL_DIV(N, 8 * r), CEIL_DIV(tc, tt), 1 });
         } else if (mmp) {
             const bool aligned = (K % ggml_vk_guess_matmul_pipeline_align_map(ctx, *mmp, rows_chunk, tc, false)) == 0 && rows_chunk > 8 && tc > 8;
             for (uint32_t n0 = 0; n0 < N; n0 += rows_chunk) {
