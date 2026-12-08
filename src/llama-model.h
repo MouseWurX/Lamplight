@@ -934,6 +934,8 @@ struct llama_model {
     struct ggml_tensor * per_layer_tok_embd   = nullptr;
     struct ggml_tensor * per_layer_tok_embd_s = nullptr; // optional scalar scale of an FP8 table
     float per_layer_tok_embd_scale            = 1.0f;    // value of per_layer_tok_embd_s, read after load
+    // Lamplight 0305 (LLAMA_TABLE_KEEP): the rows of per_layer_tok_embd that are read; the rest read as zeros
+    std::shared_ptr<struct llama_table_keep> per_layer_tok_embd_keep;
 
     // limite value embeddings
     struct ggml_tensor * value_embd = nullptr;

@@ -59,6 +59,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 
 - `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive).
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
+- `src/llama-table-keep.{h,cpp}` (0305): a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`); hooks in `src/models/qwen4exp.cpp` (`set_input`, `build_inp_ple`).
 - `src/models/inkling2.cpp`, `inkling2-loop.cpp`, `raon1.cpp`, `raon1nano.cpp`, `tools/mtmd/models/inkling2v.cpp`: brain families.
 - `common/parsers/inkling.cpp`: Inkling's tool-call parser.
 - `ggml/src/ggml-cuda/moe-doorbell.{cu,cuh}`: the card and the processor working out experts at the same time.

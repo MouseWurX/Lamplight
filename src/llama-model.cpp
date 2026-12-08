@@ -1,4 +1,5 @@
 #include "llama-table-window.h" // Lamplight 0030
+#include "llama-table-keep.h"   // Lamplight 0305
 #include "llama-page-warm.h"   // Lamplight 0141
 #include "llama-load-stream.h"  // Lamplight 0200
 #include "llama-expert-tiers.h" // Lamplight 0201
@@ -2406,6 +2407,15 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             if (auto * win = llama_table_window_open(t, ml.file_paths[w->idx], w->offs, (size_t) (mib*1048576.0))) {
                 pimpl->table_windows.list.push_back(win);
             }
+        }
+    }
+
+    // Lamplight 0305: a live row mask for the word-pair table (Models ask A11)
+    if (const char * tk = getenv("LLAMA_TABLE_KEEP"); tk && *tk) {
+        if (arch == LLM_ARCH_QWEN4EXP && per_layer_tok_embd) {
+            per_layer_tok_embd_keep = llama_table_keep_from_env(ggml_get_name(per_layer_tok_embd), per_layer_tok_embd->ne[1]);
+        } else {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_KEEP NOT USED: only a qwen4exp brain's word-pair table (per_layer_token_embd) has a row mask\n", __func__);
         }
     }
 

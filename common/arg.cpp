@@ -2693,6 +2693,17 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_LAZY_MODE"));
     add_opt(common_arg(
+        {"--table-keep"}, "FILE",
+        "Lamplight 0305 (off unless set): a live row mask for a qwen4exp brain's word-pair table (per_layer_token_embd).\n"
+        "Rows on the keep list are read as before, every other row reads as zeros (lossy by design, for keep-level sweeps).\n"
+        "FILE: text ids and ranges (\"12 40-47\", commas, # comments), a .u32 file (uint32 ids) or a .bits file (1 bit per id)\n"
+        "env LLAMA_TABLE_KEEP_TILE=N: the ids are tiles of N rows (default 1)\n"
+        "env LLAMA_TABLE_KEEP_TOP=P: keep only the first P percent of the table's tiles, in the list's order (busiest first)",
+        [](common_params &, const std::string & value) {
+            common_set_env("LLAMA_TABLE_KEEP", value);
+        }
+    ).set_env("LLAMA_TABLE_KEEP"));
+    add_opt(common_arg(
         {"--numa"}, "TYPE",
         "attempt optimizations that help on some NUMA systems\n"
         "- distribute: spread execution evenly over all nodes\n"
