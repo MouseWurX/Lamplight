@@ -367,6 +367,11 @@ for (;;) {
       // Batching (the owner, Dec 7; pruning Dec 8): one test at a time per commit, and one live request per branch: a newer
       // commit on the branch (queued, running or finished) replaces a test not started yet. Requests older than MAX_AGE_H (6) drop.
       const key = (o) => `${o.runs || ""}|${o.rows || ""}`;
+      if (/^(lamplight-next|master|main)$/.test(String(req.branch)) && !req.cap_set) {   // a "Standin: go" carried in by a merge
+        done.add(run); saveDone(); log(`run ${run}: on shared branch ${req.branch} from a merge; not run`);
+        pushResults(folderFor(req), { "summary.txt": `not run: a "Standin: go" line carried into ${req.branch} by a merge; push it on a thread branch to test\n` }, `stand-in ${run}: shared branch`);
+        continue;
+      }
       const newer = all.find((o) => o !== req && o.branch === req.branch && o.ref !== req.ref && String(o.queued) > String(req.queued));
       if (newer) {   // not started yet (a running test is skipped above)
         waiting.delete(run); done.add(run); saveDone();
