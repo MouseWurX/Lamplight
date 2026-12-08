@@ -18,6 +18,7 @@ ll-mtp16k-diag                 180.8    0.95      3028    0.82      14.29 359/45
 ll-ub-256                      191.2    1.00      1154    0.31      37.37 359/455     30919       92.7    1.03  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=256  |  
 ll-ub-1024                     190.5    1.00      3009    0.81      14.37 359/455     31193       90.7    1.01  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=1024  |  
 ll-ub-4096                     176.6    0.93      5716    1.55       7.61 359/455     31279       85.4    0.95  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=4096 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=4096 |  
+ll-ub-8192                     136.3    0.72       776    0.21      55.52 359/455     31377       71.3    0.79  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=8192 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=8192 |  
 
 long w t/s: writing speed of the 32 words after the long read (Lamplight 0316).
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
