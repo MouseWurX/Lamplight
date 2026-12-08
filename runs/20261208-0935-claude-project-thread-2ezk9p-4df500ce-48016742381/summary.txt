@@ -10,22 +10,40 @@ words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.
 
 == A/B suites (0302)
-row                      short w t/s  x base  read t/s  x base 1st word s   kept  card MiB long w t/s  x base  words vs base  env/args
-ll-g-plain                     107.9    1.00       299    1.00     144.08      -     31067       62.5    1.00  base           LLAMA_GUPPI=1 |  
-ll-g-mtp                       131.4    1.22       230    0.77     187.35 318/384     31747       60.3    0.96  aX d=          LLAMA_GUPPI=1 LLAMA_RS_REPLAY=1 | -md /workspace/w/a35-mtp.gguf --spec-type draft-mtp --spec-draft-n-max 2 
-ll-ub-256                      110.7    1.03       279    0.93     154.31      -     31131       56.1    0.90  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=256  |  
-ll-ub-1024                     109.5    1.02       291    0.97     148.05      -     31025       57.2    0.91  a= d=          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=1024  |  
-ll-ub-4096                     106.8    0.99       521    1.74      82.72      -     31087       58.4    0.93  a= d=          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=4096 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=4096 |  
-ll-ub-8192                     109.9    1.02         -       -          -      -     31163          -       -  a= d?          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=8192 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=8192 |  
-ll-ub-16384                     87.2    0.81       250    0.83     172.63      -     31169       47.4    0.76  a= d=          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=16384 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=16384 |  
-ll-win                         106.8    0.99       293    0.98     147.17      -     31185       54.1    0.87  a= d=          LLAMA_GUPPI=1 LLAMA_MOE_REGISTER_RAM=1 LLAMA_MOE_PINNED_UPLOAD=1 LLAMA_PLE_GATE_FIRST=1 GGML_ALLOC_PLAN=1 |  
-ll-win-ub4096                  107.9    1.00       320    1.07     134.67      -     31165       58.4    0.93  a= dX          LLAMA_GUPPI=1 LLAMA_MOE_REGISTER_RAM=1 LLAMA_MOE_PINNED_UPLOAD=1 LLAMA_PLE_GATE_FIRST=1 GGML_ALLOC_PLAN=1 LLAMA_GUPPI_UBATCH=4096 |  
-ll-win-ub16k                    91.9    0.85       252    0.84     171.00      -     31167       51.5    0.82  a= d=          LLAMA_GUPPI=1 LLAMA_MOE_REGISTER_RAM=1 LLAMA_MOE_PINNED_UPLOAD=1 LLAMA_PLE_GATE_FIRST=1 GGML_ALLOC_PLAN=1 LLAMA_GUPPI_UBATCH=16384 LLAMA_MOE
-ll-ub16k-mtp                    34.1    0.32       212    0.71     203.00 320/380     31805       26.5    0.42  aX dX          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=16384 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=16384 LLAMA_RS_REPLAY=1 | -md /workspace/w/a35-mtp
-av-plain                       110.6    1.00      6495    1.00       6.75      -     31149       62.1    1.00  base           GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256 | -c 65536 -b 16384 -ub 16384 -fa on -ctk q8_0 -ctv q8_0 
-av-mtp                         152.2    1.38      9062    1.40       4.88 327/354     31153       88.3    1.42  aX dX          GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256 | -c 65536 -b 16384 -ub 16384 -fa on -ctk q8_0 -ctv q8_0 -md /workspace/w/a35-mtp.gguf --spec-type dra
-av-mtp-q4v                     180.5    1.63      9381    1.44       4.72 316/360     31153       74.4    1.20  aX dX          GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256 | -c 262144 -b 16384 -ub 16384 -fa on -ctk q8_0 -ctv q4_0 -md /workspace/w/a35-mtp.gguf --spec-type dr
-av-ub-4096                     109.1    0.99      4841    0.75       9.02      -     31147       77.1    1.24  aX dX          GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256 | -c 65536 -b 4096 -ub 4096 -fa on -ctk q8_0 -ctv q8_0 
+== pf-35b: kernel time by family (Nsight Systems), same card and file
 
-long w t/s: writing speed of the 32 words after the long read (Lamplight 0316).
-words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
+-- capture R (one ~8K-token read, 1 word out)
+ll     wall 35.907 s, engine 35871 ms (read 10784 tok, wrote 1), kernels 1731 ms in 136721 launches, GPU busy 5% of the engine's time
+       1012.5 ms   20072 x  mul_mat_q
+        154.9 ms   12782 x  mul_mat_q_stream_k_fixup
+         64.8 ms    1140 x  gdn_single
+         48.8 ms     410 x  flash_attn_ext_f16
+         44.8 ms    8694 x  rms_norm_f32
+         42.0 ms      41 x  im2col_kernel
+         40.0 ms   20072 x  quantize_mmq_q8_1
+         36.6 ms    4446 x  mm_ids_helper
+         35.6 ms    3200 x  dsv4_hc_post_f32
+         30.3 ms    1271 x  concat_non_cont
+         23.4 ms    8410 x  k_bin_bcast
+         20.6 ms    2318 x  Kernel2
+         18.0 ms    8897 x  unary_op_kernel_strided
+         15.8 ms    1640 x  k_set_rows_quant
+         12.7 ms    3240 x  dsv4_hc_pre_f32
+
+-- capture W (short prompt, 256 words out)
+ll     wall 3.398 s, engine 3223 ms (read 45 tok, wrote 256), kernels 53 ms in 16757 launches, GPU busy 2% of the engine's time
+         12.1 ms     640 x  mul_mat_q
+          9.8 ms    1862 x  mul_mat_vec_q
+          4.8 ms     404 x  mul_mat_q_few
+          2.3 ms    1266 x  rms_norm_f32
+          1.8 ms    1979 x  quantize_q8_1
+          1.7 ms     365 x  mul_mat_q_stream_k_fixup
+          1.4 ms     117 x  mul_mat_vec_q_moe
+          1.2 ms    1053 x  k_bin_bcast
+          1.2 ms      30 x  flash_attn_ext_vec
+          1.2 ms     112 x  mul_mat_f
+          1.0 ms     178 x  gated_delta_net_cuda
+          1.0 ms     240 x  fwht_cuda
+          0.8 ms     391 x  mul_mat_vec_f
+          0.8 ms    1016 x  scale_f32
+          0.8 ms     651 x  unary_op_kernel_strided
