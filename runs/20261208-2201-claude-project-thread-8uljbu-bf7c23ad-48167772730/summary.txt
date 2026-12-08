@@ -1,0 +1,17 @@
+Lamplight batching bench: RUNNING (so far PASS)
+Lamplight commit bf7c23a
+
+== Engine alone (llama-batched-bench), decode only, tg=128
+config/prompt   slots  total t/s  per-slot  ms/step  x vs 1 slot
+base-8192           1       62.1      62.1    16.10  1.00
+base-8192           8      228.5      28.6    35.01  3.68
+base-8192          16      313.4      19.6    51.06  5.04
+
+== Prefill, one slot (llama-batched-bench -ntg 1)
+base     prompt   2048      2008 t/s
+base     prompt   8192      1762 t/s
+
+== Server loop (llama-server, q8_0 KV, per-slot, 2000-token prompts, 256 tokens each; base=temp 0.8, greedy=temp 0, bs=--backend-sampling, nocb=no continuous batching)
+engine/slots     total t/s  per-slot  ms/step
+
+GPU power: median 34 W, max 346 W over 886 s
