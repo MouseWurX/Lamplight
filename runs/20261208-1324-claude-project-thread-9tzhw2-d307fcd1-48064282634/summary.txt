@@ -1,0 +1,10 @@
+Lamplight stand-in bench: RUNNING (so far no problems)
+NVIDIA GeForce RTX 5080, 580.65.06, 16303 MiB
+vulkan device: 1
+total 15840 MiB, held 208 MiB, free now 15362 MiB (target 15360)
+built on the pod: d307fcd
+
+Tests
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
