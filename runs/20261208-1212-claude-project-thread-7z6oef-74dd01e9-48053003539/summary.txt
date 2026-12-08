@@ -1,4 +1,4 @@
-RUNNING (so far: row turbo-i8-1024K)
+RUNNING (so far: row turbo-small-1024K)
 name, memory.total [MiB]
 NVIDIA GeForce RTX 5080, 16303 MiB
 commit 74dd01e
@@ -18,3 +18,4 @@ flat-1024K rc=0 kv_mib=7200 compute_mib=4096.77 card_peak_mib=14812 read_tps=492
 t8-1024K rc=0 kv_mib=7370 compute_mib=4096.77 card_peak_mib=14836 read_tps=482.80 write_tps=18.15
 turbo-1024K rc=0 kv_mib=6495 compute_mib=4073.84 card_peak_mib=14866 read_tps=509.77 write_tps=18.41
 turbo-i8-1024K rc=0 kv_mib=7775 compute_mib=4083.30 card_peak_mib=14892 read_tps=467.71 write_tps=15.03
+turbo-small-1024K rc=0 kv_mib=6116 compute_mib=4073.84 card_peak_mib=14806 read_tps=515.46 write_tps=18.82
