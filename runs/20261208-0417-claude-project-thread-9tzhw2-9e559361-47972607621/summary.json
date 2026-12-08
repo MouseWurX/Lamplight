@@ -28,6 +28,64 @@
  },
  "checks": [],
  "perf": {
+  "perf-cuda-MUL_MAT-type_a_iq2_xxs_type_b_f32_m__17408_5120_": [
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=1,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    16.42
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=1,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    14.88
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=4,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    24.85
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=4,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    23.4
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=16,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    28.75
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=16,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    29.79
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=32,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    36.13
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=32,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    36.93
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=64,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    49.6
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=64,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    50.58
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=128,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    78.58
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=128,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    80.76
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=17408,n=512,k=5120,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    281.78
+   ],
+   [
+    "MUL_MAT(type_a=iq2_xxs,type_b=f32,m=5120,n=512,k=17408,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0)",
+    283.32
+   ]
+  ],
   "perf-cuda-WICKBOOK-WICKBOOK_CUDA_MM_mmq_": [
    [
     "WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)",
@@ -256,6 +314,120 @@
     482.49
    ]
   ],
+  "perf-cuda-WICKBOOK-WICKBOOK_CUDA_MV_v1_": [
+   [
+    "WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)",
+    31.59
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=1,tiles=d4b8)",
+    90.63
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8+d4b9)",
+    32.01
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=1,tiles=d2b12)",
+    49.52
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8)",
+    60.79
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=4,tiles=d4b8)",
+    152.81
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8+d4b9)",
+    61.18
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=4,tiles=d2b12)",
+    76.86
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8)",
+    136.39
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=16,tiles=d4b8)",
+    145.01
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8+d4b9)",
+    136.74
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=16,tiles=d2b12)",
+    162.81
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8)",
+    131.65
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=32,tiles=d4b8)",
+    145.24
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8+d4b9)",
+    130.53
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=32,tiles=d2b12)",
+    156.98
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8)",
+    149.36
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=64,tiles=d4b8)",
+    172.91
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8+d4b9)",
+    151.26
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=64,tiles=d2b12)",
+    172.41
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8)",
+    213.56
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=128,tiles=d4b8)",
+    287.37
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8+d4b9)",
+    221.63
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=128,tiles=d2b12)",
+    241.99
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8)",
+    586.2
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=512,tiles=d4b8)",
+    579.77
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8+d4b9)",
+    586.9
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=512,tiles=d2b12)",
+    607.88
+   ]
+  ],
   "perf-cuda-WICKBOOK": [
    [
     "WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)",
@@ -371,5 +543,5 @@
    ]
   ]
  },
- "verdict": "RUNNING (so far no problems)"
+ "verdict": "PASS"
 }
