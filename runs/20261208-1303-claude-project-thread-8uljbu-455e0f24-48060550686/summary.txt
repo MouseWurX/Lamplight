@@ -1,4 +1,4 @@
-Lamplight batching bench: RUNNING (so far CHECK - no rows from bb-G-2048.jsonl)
+Lamplight batching bench: CHECK - no rows from bb-G-2048.jsonl
 Lamplight commit 455e0f2
 
 == Engine alone (llama-batched-bench), decode only, tg=128
@@ -12,5 +12,6 @@ lamplight-base-8             None      None     None  errors ['<urlopen error [E
 lamplight-base-16            None      None     None  errors ['<urlopen error [Errno 111] Connection refused>', '<urlopen error [Errno 111] Connection refused>', '<urlopen error [Errno 111] Connection refused>']
 lamplight-fitoff-1           None      None     None  errors ['<urlopen error [Errno 111] Connection refused>']
 lamplight-fitoff-8           None      None     None  errors ['<urlopen error [Errno 111] Connection refused>', '<urlopen error [Errno 111] Connection refused>', '<urlopen error [Errno 111] Connection refused>']
+lamplight-fitoff-16          None      None     None  errors ['<urlopen error [Errno 111] Connection refused>', '<urlopen error [Errno 111] Connection refused>', '<urlopen error [Errno 111] Connection refused>']
 
-GPU power: median 7 W, max 42 W over 2259 s
+GPU power: median 7 W, max 42 W over 2623 s
