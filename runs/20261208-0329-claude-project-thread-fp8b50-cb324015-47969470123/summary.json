@@ -81,6 +81,33 @@
    ],
    "guppi_plan": {}
   },
+  "cu-q4d-keepall": {
+   "tps": [
+    42.94234169367452,
+    42.5026162197499,
+    41.78527778905982
+   ],
+   "read_tps": 637.9142414269493,
+   "ttft_a": 0.3425417699618265,
+   "ttft_d": null,
+   "kept": [
+    "-",
+    "-",
+    "-"
+   ],
+   "same_words": [
+    "yes",
+    "yes",
+    "yes",
+    "-"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  },
   "cu-q4d-plain": {
    "tps": [
     42.887598549971,
