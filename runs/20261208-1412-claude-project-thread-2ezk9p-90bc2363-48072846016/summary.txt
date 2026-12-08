@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: CHECK
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -29,6 +29,22 @@ av     wall 2.144 s, engine 2127 ms (read 10784 tok, wrote 1), kernels 845 ms in
           7.2 ms     234 x  quantize_mmq_q8_1
           6.7 ms      30 x  lightning_indexer_kernel_tile
           6.5 ms     561 x  convert_unary_cont_vec4
+ll     wall 3.945 s, engine 3930 ms (read 10784 tok, wrote 1), kernels 933 ms in 23245 launches, GPU busy 24% of the engine's time
+        436.0 ms    3250 x  mul_mat_q
+         62.8 ms     180 x  gdn_single
+         46.3 ms      70 x  flash_attn_ext_f16
+         45.8 ms    1484 x  rms_norm_f32
+         44.5 ms     702 x  mm_ids_helper
+         40.8 ms       7 x  im2col_kernel
+         38.0 ms     546 x  dsv4_hc_post_f32
+         28.9 ms    3250 x  quantize_mmq_q8_1
+         27.1 ms     553 x  dsv4_hc_pre_f32
+         24.9 ms     217 x  concat_non_cont
+         17.8 ms     273 x  moe_weighted_reduction_f32
+         15.9 ms    1435 x  k_bin_bcast
+         15.7 ms    2200 x  mul_mat_q_stream_k_fixup
+         11.1 ms     616 x  unary_gated_op_kernel
+         10.0 ms     366 x  Kernel2
 ll4k   wall 2.276 s, engine 2262 ms (read 10784 tok, wrote 1), kernels 900 ms in 12542 launches, GPU busy 40% of the engine's time
         357.1 ms    1645 x  mul_mat_q
          65.2 ms      90 x  gdn_single
@@ -63,6 +79,22 @@ av     wall 2.15 s, engine 2050 ms (read 45 tok, wrote 256), kernels 105 ms in 3
           0.2 ms      20 x  k_mk_chain256
           0.2 ms      91 x  mul_mat_vec_f
           0.2 ms     181 x  quantize_mmq_q8_1
+ll     wall 2.105 s, engine 2059 ms (read 45 tok, wrote 256), kernels 56 ms in 16757 launches, GPU busy 3% of the engine's time
+         11.8 ms     640 x  mul_mat_q
+         10.8 ms    1862 x  mul_mat_vec_q
+          4.7 ms     404 x  mul_mat_q_few
+          3.0 ms    1266 x  rms_norm_f32
+          2.6 ms    1979 x  quantize_q8_1
+          1.6 ms     365 x  mul_mat_q_stream_k_fixup
+          1.5 ms     117 x  mul_mat_vec_q_moe
+          1.4 ms    1053 x  k_bin_bcast
+          1.3 ms     240 x  fwht_cuda
+          1.2 ms      30 x  flash_attn_ext_vec
+          1.2 ms     112 x  mul_mat_f
+          1.1 ms     178 x  gated_delta_net_cuda
+          1.0 ms    1016 x  scale_f32
+          0.9 ms     651 x  unary_op_kernel_strided
+          0.9 ms     471 x  dsv4_hc_post_f32
 ll4k   wall 2.101 s, engine 2056 ms (read 45 tok, wrote 256), kernels 57 ms in 16757 launches, GPU busy 3% of the engine's time
          11.9 ms     640 x  mul_mat_q
          10.8 ms    1862 x  mul_mat_vec_q
