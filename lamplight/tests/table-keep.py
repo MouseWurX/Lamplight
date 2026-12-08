@@ -3,6 +3,7 @@
 #  - every row kept gives the same words as no key, with LLAMA_TABLE_DIRECT=1 on and off, from text, .u32 and .bits lists
 #  - a mask that drops rows gives exactly the words of a copy of the brain whose dropped rows are zeros in the file
 #    (memory map and table window), from a text list, a .bits list, tiles of 16 and a TOP cut of an ordered list
+#  - LLAMA_TABLE_COUNT (A11b) writes one read count per row, taken before the mask; keeping only counted rows changes nothing
 #  - --table-keep FILE works like the key; a list that can't be read stops the load
 #   python3 lamplight/tests/table-keep.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
 import os, re, shutil, subprocess, sys, tempfile
@@ -143,6 +144,32 @@ code, out, err = run({**DIRECT[1], 'LLAMA_TABLE_KEEP': write('order.u32', data=o
 check('TOP=25 of an ordered .u32 list keeps its first quarter (window)', code == 0 and kept_of(err) == (q, N) and out == zqout,
       f'exit {code}, kept {kept_of(err)}')
 
+# 4) A11b: LLAMA_TABLE_COUNT writes one uint32 read count per row; dropping every row it never saw changes nothing
+cnt = os.path.join(WORK, 'count.u32')
+if os.path.exists(cnt): os.remove(cnt)
+code, out, err = run({'LLAMA_TABLE_COUNT': cnt})
+c = np.fromfile(cnt, dtype='<u4') if os.path.exists(cnt) else np.zeros(0, dtype='<u4')
+check('LLAMA_TABLE_COUNT writes one count per row and the same words', code == 0 and out == base and c.size == N and c.sum() > 0,
+      f'exit {code}, {c.size} counts, sum {c.sum()}')
+check('some rows were never read (so the next check means something)', (c == 0).sum() > 0)
+code, out2, err = run({'LLAMA_TABLE_COUNT': cnt})
+c2 = np.fromfile(cnt, dtype='<u4')
+check('the counts are the same run to run', np.array_equal(c, c2))
+code, out, err = run({**DIRECT[1], 'LLAMA_TABLE_COUNT': cnt, 'LLAMA_TABLE_KEEP': half_txt})
+c3 = np.fromfile(cnt, dtype='<u4')
+# with half the rows dropped the words change, so count the half-zeroed copy's run without a mask: the same rows read
+code, _, _ = run({'LLAMA_TABLE_COUNT': cnt + '.z'}, model=z_half)
+c4 = np.fromfile(cnt + '.z', dtype='<u4')
+check('the counts are taken before the mask (half dropped, window on = the zeroed copy unmasked)', np.array_equal(c3, c4) and c3.sum() > 0)
+used = np.nonzero(c)[0]
+ranked = np.array(sorted(used, key=lambda r: (-int(c[r]), int(r))), dtype='<u4')
+code, out, err = run({'LLAMA_TABLE_KEEP': write('used.u32', data=ranked.tobytes())})
+check('keeping only the rows the count saw gives the same words', code == 0 and out == base and kept_of(err) == (len(used), N),
+      f'exit {code}, kept {kept_of(err)}')
+top_n = max(1, len(used) // 4)
+code, out, err = run({'LLAMA_TABLE_KEEP': write('used.u32', data=ranked.tobytes()), 'LLAMA_TABLE_KEEP_TOP': str(100.0 * top_n / N)})
+check('TOP of the ranking keeps its busiest rows only', code == 0 and kept_of(err) == (top_n, N), f'kept {kept_of(err)}')
+
 # 3) the flag, a broken list, off
 code, out, err = run({}, ('--table-keep', half_txt))
 check('--table-keep FILE works like the key', code == 0 and out == zout and kept_of(err) == (len(half), N))
@@ -153,6 +180,6 @@ check('a list with a bad id stops the load', code != 0 and 'not an id' in err)
 code, out, err = run({'LLAMA_TABLE_KEEP': ''})
 check('an empty key leaves it off', code == 0 and out == base and 'table keep' not in err)
 help_out = subprocess.run([os.path.join(BIN, 'llama-completion'), '--help'], capture_output=True, text=True).stdout
-check('--help names the key', 'LLAMA_TABLE_KEEP' in help_out and 'LLAMA_TABLE_KEEP_TOP' in help_out)
+check('--help names the keys', all(k in help_out for k in ('LLAMA_TABLE_KEEP', 'LLAMA_TABLE_KEEP_TOP', 'LLAMA_TABLE_COUNT')))
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

@@ -936,6 +936,7 @@ struct llama_model {
     float per_layer_tok_embd_scale            = 1.0f;    // value of per_layer_tok_embd_s, read after load
     // Lamplight 0305 (LLAMA_TABLE_KEEP): the rows of per_layer_tok_embd that are read; the rest read as zeros
     std::shared_ptr<struct llama_table_keep> per_layer_tok_embd_keep;
+    std::shared_ptr<struct llama_table_count> per_layer_tok_embd_count; // LLAMA_TABLE_COUNT (A11b)
 
     // limite value embeddings
     struct ggml_tensor * value_embd = nullptr;

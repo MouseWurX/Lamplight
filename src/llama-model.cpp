@@ -2411,6 +2411,13 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
     // Lamplight 0305: a live row mask for the word-pair table (Models ask A11)
+    if (const char * tc = getenv("LLAMA_TABLE_COUNT"); tc && *tc) {
+        if (arch == LLM_ARCH_QWEN4EXP && per_layer_tok_embd) {
+            per_layer_tok_embd_count = llama_table_count_from_env(ggml_get_name(per_layer_tok_embd), per_layer_tok_embd->ne[1]);
+        } else {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_COUNT NOT USED: only a qwen4exp brain's word-pair table (per_layer_token_embd) is counted\n", __func__);
+        }
+    }
     if (const char * tk = getenv("LLAMA_TABLE_KEEP"); tk && *tk) {
         if (arch == LLM_ARCH_QWEN4EXP && per_layer_tok_embd) {
             per_layer_tok_embd_keep = llama_table_keep_from_env(ggml_get_name(per_layer_tok_embd), per_layer_tok_embd->ne[1]);

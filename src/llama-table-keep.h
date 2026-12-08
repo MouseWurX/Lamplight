@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,23 @@ struct llama_table_keep {
     ~llama_table_keep();
 };
 
+// read a list of ids (text, .u32 or .bits, see above) for a table of n_units ids: unique ids in the list's order (.bits:
+// ascending), cut to the first top percent of n_units when top >= 0; ids past the end are counted in *n_out. Throws when
+// the list can't be read. Also used by 0306's hot rows (LLAMA_TABLE_HOT).
+std::vector<int64_t> llama_table_list_read(const char * key, const std::string & path, int64_t n_units, double top, int64_t * n_out);
+
 // read the keep list named by LLAMA_TABLE_KEEP for a table of n_rows rows; nullptr when the key is not set.
 // A list that can't be read throws: a sweep must never run on the whole table by mistake.
 std::shared_ptr<llama_table_keep> llama_table_keep_from_env(const char * table_name, int64_t n_rows);
+
+// Lamplight 0305 (LLAMA_TABLE_COUNT=out.u32, Models ask A11b): how often each row of the table is read, counted from the
+// engine's own n-gram hash before any mask, written at exit as one little-endian uint32 per row (saturating). Off unless
+// set. Takes 4 bytes of RAM per row (about 640 MB for Qwen 4 35B's table).
+struct llama_table_count {
+    std::string path, what;
+    std::vector<uint32_t> n;
+    std::mutex mtx;
+    void add(const int32_t * rows, size_t n_rows);
+    ~llama_table_count();
+};
+std::shared_ptr<llama_table_count> llama_table_count_from_env(const char * table_name, int64_t n_rows);

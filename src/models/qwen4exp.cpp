@@ -1416,6 +1416,11 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
         }
     }
 
+    // Lamplight 0305 (A11b): count the rows the hash picked, before any mask
+    if (model.per_layer_tok_embd_count) {
+        model.per_layer_tok_embd_count->add(idx.data(), idx.size());
+    }
+
     // Lamplight 0305: a dropped row reads the fill row (a kept one, so a table window never reads it for nothing) and is
     // then multiplied by 0; a kept one by 1, which leaves it exactly as it was
     if (keep) {
