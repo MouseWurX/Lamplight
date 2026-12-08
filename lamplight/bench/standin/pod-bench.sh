@@ -117,6 +117,15 @@ else
   CARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d " .")
   case "$CARCH" in ""|*[!0-9]*) CARCH=120;; esac
   J=$(( $(nproc) / 2 )); [ "$J" -lt 2 ] && J=2
+  # and by memory: a CUDA compile takes up to ~3 GB and both builds run at once. A big host's many cores ran it out of
+  # memory and the pod restarted mid-build (Dec 8, L40S run 48132382664: 62 min, no results).
+  if [ "$NPC" = 0 ]; then
+    MEMK=$(awk '/MemAvailable/ {print $2}' /proc/meminfo 2>/dev/null)
+    CG=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null)
+    case "$CG" in ""|max|*[!0-9]*) ;; *) [ $((CG / 1024)) -lt "${MEMK:-999999999}" ] && MEMK=$((CG / 1024));; esac
+    if [ -n "$MEMK" ]; then JM=$(( MEMK / 1024 / 1024 / 6 )); [ "$JM" -lt 2 ] && JM=2; [ "$JM" -lt "$J" ] && J=$JM; fi
+    echo "build jobs: $J each (cores $(nproc), memory ${MEMK:-?} KiB)"
+  fi
   ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
     cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump > "$OUT/build-cu.log" 2>&1 &&
     { [ "$NPC" = 1 ] || nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1; } ) & bc=$!

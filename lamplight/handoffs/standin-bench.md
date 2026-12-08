@@ -116,3 +116,8 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   cloud/kit/old-kit requests rented). Not yet on npc: needs one setup by the npc device thread (npc-runner.json from
   npc-runner.example.json, a scheduled task every 5 min, a first manual run). Windows side unproven in our lab, as we
   have yet to test.
+- Dec 8 evening (from the Avalon thread, PR 72): L40S run 48132382664 restarted mid-build (STATUS began again at
+  "booting" 52 min in; 62 min, $1.13, no results), likely out of memory from -j(nproc/2) on a many-core host; run
+  48046966581 (a $0.39/h RTX 5080) never started the bench in 25 min. Now build jobs are also capped by memory (6 GB a
+  job pair), a pod whose STATUS restarts is dropped at once, and both cases get one more try on another pod (then
+  CHECK). Offline test: restarttest.
