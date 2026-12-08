@@ -46,7 +46,7 @@ Money (the owner, Dec 8: about $31 for a week): a request without `Standin-Cap:`
 request with only kernel tests or Qwen 4 rows does not download the 27B. Requests drop at 6 h; one live request per branch;
 a Standin: go merged into lamplight-next only builds. `budget-limit.txt` ("remaining_usd N") lowers what is left to spend.
 Settings: `GPU_TYPES` (cheapest first: RTX 5080, L40S, RTX 5090, then RTX PRO 5000 / 6000 Blackwell; the pod builds CUDA for the
-card it gets, and the desktop estimate uses that pod's own calibration rows), `REQUEUE_MIN` (10: when no card is free the request stays queued, its summary says `waiting:` with the
+card it gets; a branch whose kit predates that, i.e. has not merged lamplight-next since PR 87, gets Blackwell cards only, and the desktop estimate uses that pod's own calibration rows), `REQUEUE_MIN` (10: when no card is free the request stays queued, its summary says `waiting:` with the
 real RunPod answer, and it is tried again this often until `MAX_AGE_H`; a restarted dispatcher picks waiting requests up
 again), `RETRY_MIN` (0: extra minutes of 3-minute retries inside one try), `MAX_PODS` (3), `FLOOR_USD` (10), `MAX_PRICE` (1.5), `DEFAULT_CAP` (1.5), `HARD_MIN` (90),
 `MAX_AGE_H` (12: older requests are skipped; a waiting one then ends `not run: no card free on RunPod for 12 h`), `STANDIN_FREE_MIB` (15360). Its log: `standin-dispatch/dispatch.log`; full pod logs: `standin-dispatch/logs/`.

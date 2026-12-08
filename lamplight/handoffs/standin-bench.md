@@ -101,3 +101,7 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   cut-off bug (040byl run 48014557836 rerun at 10:15). Now a newer dispatcher on lamplight-next stops new tests from
   starting, waits for the running pods (at most HARD_MIN), then loads. Offline test: draintest (second branch held until
   pod 1 ended, then the new copy ran it). The copy on the laptop still needs one idle moment to load this one.
+- Dec 8: the false cut-off rerun of 47986544545 (fp8b50 c80fd76e) landed on an L40S, but that branch's kit predates PR 87
+  and built sm_120 only: every CUDA row "no kernel image" (~$0.38 wasted). The pod takes the kit from the request's
+  branch, so the dispatcher now reads that branch's pod-bench.sh first and rents Blackwell cards only when it has no
+  per-card build (offline test archtest: old kit -> 5090, new kit -> L40S).
