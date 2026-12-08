@@ -69,6 +69,11 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
+- `tools/server/server-context.cpp`, `server-task.h`, `server-context.h`, `server.cpp`, `common/arg.cpp`, `common/common.h` (0315):
+  the live control vector (`--live-control-vector`, `GET/POST /control-vector`), lab only, off. The engine side is
+  upstream's own `llama_set_adapter_cvec` (`src/llama-adapter.cpp`, `llama_adapter_cvec::apply`), unchanged.
+- `tools/act-dump/` (0315, new tool `llama-act-dump`, listed in `tools/CMakeLists.txt`): the hidden state after every
+  layer for a prompt list, read through the scheduler's eval callback (`l_out-<il>` tensors). Lab only.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294). No llama.cpp file changes.
 

@@ -33,6 +33,7 @@ enum server_task_type {
     SERVER_TASK_TYPE_SET_LORA,
     SERVER_TASK_TYPE_EXPERT_MASK,
     SERVER_TASK_TYPE_DIALS,
+    SERVER_TASK_TYPE_CVEC, // Lamplight 0315 live-cvec
     SERVER_TASK_TYPE_EXPERT_USED,
     SERVER_TASK_TYPE_TTS,
     SERVER_TASK_TYPE_CONTEXT, // Lamplight 0035: change the context size, keeping the brain loaded when it can
@@ -263,6 +264,9 @@ struct server_task {
 
     // used by SERVER_TASK_TYPE_DIALS, null = only read the dials
     json dials;
+
+    // Lamplight 0315: used by SERVER_TASK_TYPE_CVEC, null = only read the control vector
+    json cvec;
 
     // used by SERVER_TASK_TYPE_EXPERT_USED, null = only read the experts per word
     json expert_used;

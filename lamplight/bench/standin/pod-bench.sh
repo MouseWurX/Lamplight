@@ -52,12 +52,12 @@ else
   case "$CARCH" in ""|*[!0-9]*) CARCH=120;; esac
   J=$(( $(nproc) / 2 )); [ "$J" -lt 2 ] && J=2
   ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
-    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-cu.log" 2>&1 &&
+    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops llama-act-dump > "$OUT/build-cu.log" 2>&1 &&
     nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1 ) & bc=$!
   ( mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
     SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
     cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-vk.log" 2>&1 &&
-    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-vk.log" 2>&1 ) & bv=$!
+    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops llama-act-dump > "$OUT/build-vk.log" 2>&1 ) & bv=$!
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
   wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
@@ -95,6 +95,20 @@ t() { local name=$1; shift; want "$name" || return 0; phase "$name"
   timeout "${TO:-600}" "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
 [ -x "$CU/test-round-rows" ] && { t rr-cuda "$CU/test-round-rows" CUDA0; t rr-cuda-exact "$CU/test-round-rows" CUDA0 --exact; }
 [ -x "$VK/test-round-rows" ] && [ "$HAVE_VK" = 1 ] && { t rr-vk "$VK/test-round-rows" Vulkan0; t rr-vk-exact "$VK/test-round-rows" Vulkan0 --exact; }
+
+# Lamplight 0315: the live control vector and llama-act-dump on this card (lamplight/tests/live-cvec.py), first on a tiny
+# made-up model, then on the bench model. Only when named in Standin-Runs (lt-cvec-cuda, lt-cvec-vk): never by default.
+named() { case " ${RUNS_LIST:-} " in *" $1 "*) return 0;; esac; return 1; }
+lt_cvec() { # name bindir dev
+  named "$1" || return 0
+  [ -x "$2/llama-act-dump" ] && [ -f "$W/src/lamplight/tests/live-cvec.py" ] || { echo "$1: no act-dump build or no test source" | tee "$OUT/$1.txt"; return 0; }
+  python3 -c 'import numpy' 2>/dev/null || apt-get install -y -qq python3-numpy > /dev/null 2>>"$OUT/apt.log"
+  TO=900  t "$1-tiny" env LT_BIN="$2" python3 "$W/src/lamplight/tests/live-cvec.py" "$W/src" "$W/$1-tiny" -dev "$3" -ngl 99
+  TO=1800 t "$1-27b"  env LT_BIN="$2" LT_MODEL="$M" LT_CVEC_SCALE="${LT_CVEC_SCALE:-0.5}" python3 "$W/src/lamplight/tests/live-cvec.py" "$W/src" "$W/$1-27b" -dev "$3" -ngl 99
+  rm -rf "$W/$1-tiny" "$W/$1-27b"
+}
+lt_cvec lt-cvec-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_cvec lt-cvec-vk "$VK" Vulkan0
 
 PORT=8094
 run() { # name bindir dev env args...

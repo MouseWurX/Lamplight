@@ -1614,6 +1614,14 @@ private:
 
     std::vector<uint8_t> expert_keep; // empty = all experts on
     json dials_now = json::array();   // Lamplight dials as they were set, empty = everything at 1
+
+    // Lamplight 0315 live-cvec: the control vector set through POST /control-vector (empty = none set live),
+    // kept so a context remade by POST /context or a wake from sleep gets it again
+    bool    cvec_live  = false; // true once set or cleared live: it then wins over --control-vector on a remade context
+    std::vector<float> cvec_data;
+    int32_t cvec_start = -1;
+    int32_t cvec_end   = -1;
+    json    cvec_now   = nullptr;
     server_expert_trace etrace;
 
     int32_t podds_in_batch = 0; // Lamplight: places scored for prompt_odds in the batch being filled
@@ -2179,6 +2187,20 @@ private:
         }
 
         vocab = llama_model_get_vocab(model_tgt);
+
+        // Lamplight 0315 live-cvec: a context made again keeps the control vector that was set live
+        if (cvec_live && cvec_data.empty()) {
+            llama_set_adapter_cvec(ctx_tgt, nullptr, 0, llama_model_n_embd(model_tgt), -1, -1);
+        } else if (cvec_live) {
+            const int32_t n_embd_now = llama_model_n_embd(model_tgt);
+            if (cvec_data.size() != (size_t) n_embd_now * (llama_model_n_layer(model_tgt) - 1) ||
+                llama_set_adapter_cvec(ctx_tgt, cvec_data.data(), cvec_data.size(), n_embd_now, cvec_start, cvec_end) != 0) {
+                SRV_WRN("%s", "the live control vector does not fit the new context, it is cleared\n");
+                llama_set_adapter_cvec(ctx_tgt, nullptr, 0, n_embd_now, -1, -1);
+                cvec_data.clear();
+                cvec_now = nullptr;
+            }
+        }
 
         try {
             decision.init(model_tgt);
@@ -4976,6 +4998,30 @@ private:
                     };
                     queue_results.send(std::move(res));
                 } break;
+            case SERVER_TASK_TYPE_CVEC: // Lamplight 0315 live-cvec
+                {
+                    if (!params_base.live_cvec) {
+                        send_error(task, "the live control vector is off: start llama-server with --live-control-vector "
+                                         "(or LAMPLIGHT_LIVE_CONTROL_VECTOR=1)", ERROR_TYPE_NOT_SUPPORTED);
+                        break;
+                    }
+                    if (!task.cvec.is_null()) {
+                        std::string err = set_cvec(task.cvec);
+                        if (!err.empty()) {
+                            send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
+                    }
+                    auto res = std::make_unique<server_task_result_expert_mask>();
+                    res->id   = task.id;
+                    res->data = json {
+                        {"n_layer",        llama_model_n_layer(model_tgt)},
+                        {"n_embd",         llama_model_n_embd(model_tgt)},
+                        {"control_vector", cvec_now},
+                        {"at_load",        !params_base.control_vectors.empty() && !cvec_live}, // a --control-vector still in use
+                    };
+                    queue_results.send(std::move(res));
+                } break;
             case SERVER_TASK_TYPE_EXPERT_USED:
                 {
                     if (!task.expert_used.is_null()) {
@@ -5050,6 +5096,129 @@ private:
         }
 
         SRV_INF("dials %s (%zu)\n", dials.empty() ? "cleared" : "set", dials.size());
+
+        return "";
+    }
+
+    // Lamplight 0315 live-cvec: a control vector (activation steering) set, changed or cleared without a reload.
+    // It is added to the stream after each layer from "start" to "end" (as --control-vector does at load).
+    //   {} or {"clear": true}                                     = none (a vector given at load is cleared too)
+    //   {"file": "<cvector .gguf>", "scale": s, "start": .., "end": ..}  = a direction file, times s
+    //   {"entries": [{"layer": l, "index": i, "value": v}, ...], "start": .., "end": ..} = single values, the rest 0
+    // Every call replaces the whole vector. Defaults: scale 1, start 1, end n_layer - 1. Only while no slot is busy.
+    std::string set_cvec(const json & body) {
+        if (!body.is_object()) {
+            return "body must be an object";
+        }
+        for (const auto & slot : slots) {
+            if (slot.is_processing()) {
+                return "a slot is busy, set the control vector when the server is idle";
+            }
+        }
+        const int32_t n_layer = llama_model_n_layer(model_tgt);
+        const int32_t n_embd  = llama_model_n_embd(model_tgt);
+        if (n_layer < 2) {
+            return "the model has no layer a control vector can go after";
+        }
+        auto get_int = [&](const char * k, int32_t def, bool & bad) -> int32_t {
+            if (!body.contains(k)) {
+                return def;
+            }
+            if (!body.at(k).is_number_integer()) {
+                bad = true;
+                return def;
+            }
+            return body.at(k).get<int32_t>();
+        };
+        bool bad = false;
+        const bool has_file    = body.contains("file");
+        const bool has_entries = body.contains("entries");
+        const bool clear = (!has_file && !has_entries) &&
+                           (body.empty() || (body.size() == 1 && body.contains("clear") && body.at("clear") == true));
+        if (!clear && !has_file && !has_entries) {
+            return "give \"file\" (with \"scale\") or \"entries\", or {} to clear";
+        }
+        if (has_file && has_entries) {
+            return "give \"file\" or \"entries\", not both";
+        }
+        const int32_t start = get_int("start", 1, bad);
+        const int32_t end   = get_int("end", n_layer - 1, bad);
+        if (bad || (!clear && (start < 1 || end > n_layer - 1 || start > end))) {
+            return "\"start\" and \"end\" must be whole layers from 1 to " + std::to_string(n_layer - 1) + ", start <= end";
+        }
+
+        std::vector<float> data;
+        json kept = nullptr;
+        if (has_file) {
+            if (!body.at("file").is_string()) {
+                return "\"file\" must be a path";
+            }
+            float scale = 1.0f;
+            if (body.contains("scale")) {
+                if (!body.at("scale").is_number()) {
+                    return "\"scale\" must be a number";
+                }
+                scale = body.at("scale").get<float>();
+            }
+            if (!std::isfinite(scale) || std::fabs(scale) > 1000.0f) {
+                return "\"scale\" must be a number from -1000 to 1000";
+            }
+            common_control_vector_load_info info;
+            info.strength = scale;
+            info.fname    = body.at("file").get<std::string>();
+            const auto cv = common_control_vector_load({ info }, n_layer);
+            if (cv.n_embd == -1) {
+                return "the control vector file could not be read";
+            }
+            if (cv.n_embd != n_embd) {
+                return "the control vector was made for another model (n_embd " + std::to_string(cv.n_embd) +
+                       ", this model " + std::to_string(n_embd) + ")";
+            }
+            data.assign((size_t) n_embd * (n_layer - 1), 0.0f);
+            std::copy_n(cv.data.begin(), std::min(cv.data.size(), data.size()), data.begin());
+            kept = json {{"file", info.fname}, {"scale", scale}, {"start", start}, {"end", end}};
+        } else if (has_entries) {
+            if (!body.at("entries").is_array() || body.at("entries").empty()) {
+                return "\"entries\" must be a list of {\"layer\", \"index\", \"value\"}";
+            }
+            data.assign((size_t) n_embd * (n_layer - 1), 0.0f);
+            for (const auto & e : body.at("entries")) {
+                if (!e.is_object() || !e.contains("layer") || !e.at("layer").is_number_integer() ||
+                    !e.contains("index") || !e.at("index").is_number_integer() ||
+                    !e.contains("value") || !e.at("value").is_number()) {
+                    return "each entry needs a whole \"layer\" and \"index\" and a number \"value\"";
+                }
+                const int32_t l = e.at("layer").get<int32_t>();
+                const int32_t i = e.at("index").get<int32_t>();
+                const float   v = e.at("value").get<float>();
+                if (l < 1 || l > n_layer - 1 || i < 0 || i >= n_embd || !std::isfinite(v)) {
+                    return "an entry names a layer (1 to " + std::to_string(n_layer - 1) + ") or index (0 to " +
+                           std::to_string(n_embd - 1) + ") the model does not have, or a value that is not finite";
+                }
+                data[(size_t) n_embd * (l - 1) + i] += v;
+            }
+            kept = json {{"entries", body.at("entries").size()}, {"start", start}, {"end", end}};
+        }
+
+        if (llama_set_adapter_cvec(ctx_tgt, clear ? nullptr : data.data(), data.size(), n_embd,
+                                   clear ? -1 : start, clear ? -1 : end) != 0) {
+            return "the engine refused the control vector";
+        }
+        cvec_live  = true;
+        cvec_data  = std::move(data);
+        cvec_start = clear ? -1 : start;
+        cvec_end   = clear ? -1 : end;
+        cvec_now   = std::move(kept);
+
+        // cached prompts were computed with the old vector
+        for (auto & slot : slots) {
+            slot.prompt_clear();
+        }
+        if (prompt_cache) {
+            prompt_cache->clear();
+        }
+
+        SRV_INF("control vector %s\n", clear ? "cleared" : "set");
 
         return "";
     }
@@ -9287,6 +9456,45 @@ void server_routes::init_routes() {
         }
         res->ok(result->to_json());
         return res;
+    };
+
+    // Lamplight 0315 live-cvec: GET/POST /control-vector (answers an error unless --live-control-vector)
+    auto cvec_handler = [this](const server_http_req & req, json body) {
+        auto res = create_response();
+
+        auto & rd = res->rd;
+        {
+            server_task task(SERVER_TASK_TYPE_CVEC);
+            task.id = rd.get_new_id();
+            task.cvec = std::move(body);
+            rd.post_task(std::move(task));
+        }
+
+        auto result = rd.next(req.should_stop);
+        if (!result) {
+            GGML_ASSERT(req.should_stop());
+            return res;
+        }
+
+        if (result->is_error()) {
+            res->error(result->to_json());
+            return res;
+        }
+
+        res->ok(result->to_json());
+        return res;
+    };
+
+    this->get_control_vector = [cvec_handler](const server_http_req & req) {
+        return cvec_handler(req, nullptr);
+    };
+
+    this->post_control_vector = [cvec_handler](const server_http_req & req) {
+        json body = json::parse(req.body.empty() ? "{}" : req.body);
+        if (body.is_null()) {
+            body = json::object();
+        }
+        return cvec_handler(req, std::move(body));
     };
 
     this->get_dials = [dials_handler](const server_http_req & req) {

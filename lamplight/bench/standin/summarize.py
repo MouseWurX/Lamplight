@@ -79,10 +79,10 @@ for be, title in (("cu", "CUDA"), ("vk", "Vulkan")):
         lines.append("  GUPPI: plain and MTP rows got different plans (see *.guppi.json)")
 
 lines.append("\nTests")
-for f in sorted(glob.glob(os.path.join(out, "rr-*.txt")) + glob.glob(os.path.join(out, "tbo-*.txt"))):
+for f in sorted(glob.glob(os.path.join(out, "rr-*.txt")) + glob.glob(os.path.join(out, "tbo-*.txt")) + glob.glob(os.path.join(out, "lt-*.txt"))):
     n = os.path.basename(f)[:-4]; t = text(os.path.basename(f)).splitlines()
     code = next((l.split()[1] for l in reversed(t) if l.startswith("exit ")), "?")
-    passed = next((l for l in reversed(t) if re.search(r"\d+/\d+ tests passed|backends passed", l)), "")
+    passed = next((l for l in reversed(t) if re.search(r"\d+/\d+ tests passed|backends passed|ALL PASS|\d+ FAILED", l)), "")
     failed = [l.strip() for l in t if "FAIL" in l][:5]
     ok = code == "0"
     res["tests"][n] = {"exit": code, "ok": ok, "line": passed, "fails": failed}

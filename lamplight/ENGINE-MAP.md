@@ -1523,6 +1523,33 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `middleware_server_state` and the public health paths (`get_public_endpoints`).
 - **Tests:** `lamplight/tests/health-loading.py <llama-server> <tiny.gguf>` (tiny brain from `responses-tools-brain.py`), 4 of 4.
 
+### 0315-live-cvec-act-dump: a control vector set live, and the hidden state after every layer (lab only, off)
+- **Why:** Lightsmith's ask A14 (Dec 7): the model lab's steering sweeps and layer / sparse-autoencoder studies used two
+  pod-only patches on the old engine (the Forge's `0014-live-control-vector`, `0015-act-dump`). Written fresh for Lamplight,
+  same routes, flags and file layout so the lab's readers (`interp.py`) work unchanged.
+- **How, live vector:** `common/arg.cpp` `--live-control-vector` (env `LAMPLIGHT_LIVE_CONTROL_VECTOR`) sets
+  `common_params::live_cvec`. `tools/server/server.cpp` registers `GET/POST /control-vector` (and the router's proxies);
+  `server-context.cpp`: `cvec_handler` posts `SERVER_TASK_TYPE_CVEC`; `process_single_task` refuses it (501) when the key is
+  off, else `set_cvec` parses `{}`/`{"clear":true}`, `{"file","scale","start","end"}` (via `common_control_vector_load`) or
+  `{"entries":[{layer,index,value}]}`, refuses while a slot is busy, calls `llama_set_adapter_cvec` (which sets
+  `sched_need_reserve`, so reused graphs are dropped), keeps `cvec_data/start/end`, and empties slot prompts and the
+  prompt cache. `load_model` puts a live vector (or a live clear) back on a context remade by `POST /context` or a wake.
+- **How, act-dump:** `tools/act-dump/act-dump.cpp`. `on_tensor` (eval callback) asks for `l_out-<il>` of the chosen
+  layers and appends each row (f16 or f32) to `layer-<il>.<dtype>`; one prompt = one batch (n_batch/n_ubatch/n_ctx raised to
+  `--act-max`), memory cleared between prompts; every token is an output when the last layer is read (it is pruned to
+  the output rows otherwise); rows per layer are checked against the prompt's tokens (a looped layer fails loudly).
+- **Words:** key off, the route answers an error and nothing else runs: words are plain decoding's. Key on with no vector
+  set: plain too. Cleared: back to plain exactly. act-dump is a separate tool and samples nothing.
+- **Re-check on rebase:** `llama_adapter_cvec::apply` and `llm_graph_context::build_cvec` (where the vector is added, and the
+  `l_out` name right after it in each model file); `common_control_vector_load`'s file format; the server task switch.
+- **Limits:** model files without `build_cvec` ignore the vector (live or at load): bert-likes, mamba/rwkv bases, dory,
+  inkling2(-loop), mistral4, granite-moe, hy-v4, hunyuan-dense, lfm2moe, phimoe, nemotron-h-moe, plamo2, minicpm, metis16
+  and the drafter heads (eagle3, dflash, gemma4-assistant). A separate draft model (`-md`) gets no vector: drafts may be
+  kept less often, the words are still the target's.
+- **Tests:** `lamplight/tests/live-cvec.py <checkout, built> [work] [server args]` (tiny made-up brain; `LT_MODEL=<gguf>`
+  runs it on a real model). On a rented card: `Standin-Runs: lt-cvec-cuda lt-cvec-vk` (hook `lt_cvec` in
+  `lamplight/bench/standin/pod-bench.sh`, reported by `summarize.py` under Tests).
+
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
 - **How:** `conversion/qwen4exp.py` registers the four Qwen 4 class names on the qwen4exp text model and the two ConditionalGeneration ones on its vision model; `ple_layer_ids` may be absent. `conversion/__init__.py` lists them.
