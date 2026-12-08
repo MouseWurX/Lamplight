@@ -7,6 +7,7 @@ built on the pod: 340700f
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
   cu-q4-count       19.5     19.1     19.8        639    0.65 / -         -, -, -          yes,yes,yes,-   -/-/-
   cu-q4-plain       19.5     19.5     19.3        659    0.73 / -         -, -, -          ref,ref,ref,-   -/-/-
+  cu-q4d-plain      18.5     18.7     18.9        394    0.69 / -         -, -, -          ref,ref,ref,-   -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Tests
