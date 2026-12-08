@@ -3,10 +3,10 @@
 //  - up to 8 tokens (one word at a time, short drafts): wb_mv, a decode GEMV (see there); LAMPLIGHT_WICKBOOK_CUDA_MV=v2
 //    runs wb_mv2 instead (lanes on input slots, x' in registers; slower on an A40), LAMPLIGHT_WICKBOOK_CUDA_MV_ROWS=2|4|8
 //    its rows a warp.
-//  - longer batches (prompts): the rows are decoded in chunks to whole-number f16 (exact: the entries are -127..127) and
-//    multiplied by x' in f16 with cuBLAS (f32 sums), or (LAMPLIGHT_WICKBOOK_CUDA_MM=q8) to q8_0 with d = 1 (exact) and
-//    multiplied with MMQ, which rounds x' to q8_1 as for every quantized MUL_MAT; then each row is scaled; or
-//    (LAMPLIGHT_WICKBOOK_CUDA_MM=mmq, NVIDIA sm_80+) by wb_mmq, int8 tensor cores fed straight from the indices (see there).
+//  - longer batches (prompts): on NVIDIA sm_80+ wb_mmq, int8 tensor cores fed straight from the indices (see there; the
+//    default); elsewhere, or with LAMPLIGHT_WICKBOOK_CUDA_MM=f16, the rows are decoded in chunks to whole-number f16
+//    (exact: the entries are -127..127) and multiplied by x' in f16 with cuBLAS (f32 sums), or (=q8) to q8_0 with d = 1
+//    and multiplied with MMQ, which rounds x' to q8_1 as for every quantized MUL_MAT; then each row is scaled.
 // LAMPLIGHT_WICKBOOK_CUDA_MM_MIN (default 9): the fewest tokens for the second path.
 #include "wickbook.cuh"
 #include "mmq.cuh"
@@ -669,12 +669,13 @@ static int wb_mv_rows(int N, int nsm) {
     return 2;
 }
 
-// LAMPLIGHT_WICKBOOK_CUDA_MM: unset = decode to f16 + cuBLAS; q8 = decode to q8_0 + MMQ; mmq = the fused int8 product
-// (wb_mmq, NVIDIA sm_80+; other cards keep the f16 path)
+// LAMPLIGHT_WICKBOOK_CUDA_MM: unset or mmq = the fused int8 product (wb_mmq) on NVIDIA sm_80+, the default since the
+// Models project's A40 run (Dec 7: a 4B's prompts 0.96x stock IQ2_XXS against 0.80x for the f16 path, KLD 0.00008 against
+// its F32 twin, same words); other cards, and f16 = decode to f16 + cuBLAS (the default before); q8 = decode to q8_0 + MMQ
 static int wb_mm_mode() {
     static const int v = [] {
         const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_MM");
-        return e == nullptr ? 0 : strcmp(e, "q8") == 0 ? 1 : strcmp(e, "mmq") == 0 ? 2 : 0;
+        return e == nullptr ? 2 : strcmp(e, "q8") == 0 ? 1 : strcmp(e, "f16") == 0 ? 0 : 2;
     }();
     return v;
 }

@@ -2752,14 +2752,20 @@ struct test_wickbook : public test_case {
     // held to test_mul_mat's bar as every quantized product
     double max_nmse_err() override {
         // (Vulkan: LAMPLIGHT_WICKBOOK_VK_MM=mmq from LAMPLIGHT_WICKBOOK_VK_MM_MIN tokens)
+        auto int8_path_min = [&](const char * min_key) {
+            const char * mn = getenv(min_key);
+            return t >= (mn && atoi(mn) >= 1 ? atoi(mn) : 9);
+        };
         auto int8_path = [&](const char * key, const char * min_key) {
             const char * mm = getenv(key);
             const char * mn = getenv(min_key);
             const int64_t mm_min = mn && atoi(mn) >= 1 ? atoi(mn) : 9;
             return mm && (strcmp(mm, "q8") == 0 || strcmp(mm, "mmq") == 0) && t >= mm_min;
         };
-        return int8_path("LAMPLIGHT_WICKBOOK_CUDA_MM", "LAMPLIGHT_WICKBOOK_CUDA_MM_MIN") ||
-               int8_path("LAMPLIGHT_WICKBOOK_VK_MM", "LAMPLIGHT_WICKBOOK_VK_MM_MIN") ? 5e-4 : 1e-6;
+        // CUDA's default on NVIDIA sm_80+ is the int8 product (mmq): 1e-6 only with LAMPLIGHT_WICKBOOK_CUDA_MM=f16
+        const char * cm = getenv("LAMPLIGHT_WICKBOOK_CUDA_MM");
+        const bool cuda_int8 = (cm == nullptr || strcmp(cm, "f16") != 0) && int8_path_min("LAMPLIGHT_WICKBOOK_CUDA_MM_MIN");
+        return cuda_int8 || int8_path("LAMPLIGHT_WICKBOOK_VK_MM", "LAMPLIGHT_WICKBOOK_VK_MM_MIN") ? 5e-4 : 1e-6;
     }
 
     test_wickbook(int64_t k, int64_t n, int64_t t, std::vector<std::array<int, 2>> tiles)
