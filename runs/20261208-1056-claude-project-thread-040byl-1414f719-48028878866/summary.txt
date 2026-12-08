@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-new1: words differ from plain (NO,NO,NO,-); cu-q4-new2: words differ from plain (NO,NO,NO,-); cu-q4-new3: words differ from plain (NO,NO,NO,-); cu-q4-old1: words differ from plain (NO,NO,NO,-); cu-q4-old2: words differ from plain (NO,NO,NO,-); cu-q4-old3: words differ from plain (NO,NO,NO,-); vk-q4-new2: words differ from plain (NO,NO,NO,-); vk-q4-old2: words differ from plain (NO,NO,NO,-)
+Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-new1: words differ from plain (NO,NO,NO,-); cu-q4-new2: words differ from plain (NO,NO,NO,-); cu-q4-new3: words differ from plain (NO,NO,NO,-); cu-q4-old1: words differ from plain (NO,NO,NO,-); cu-q4-old2: words differ from plain (NO,NO,NO,-); cu-q4-old3: words differ from plain (NO,NO,NO,-); cu-q4-ship2: words differ from plain (NO,NO,NO,-); vk-q4-new2: words differ from plain (NO,NO,NO,-); vk-q4-old2: words differ from plain (NO,NO,NO,-)
 NVIDIA L40S, 595.112.07, 46068 MiB
 vulkan device: 1
 total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
@@ -38,6 +38,7 @@ CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b
   cu-q4-old2       167.5    138.8    153.1       1908    0.27 / -         305/401, 205/326, 239/338 NO,NO,NO,-      -/-/-
   cu-q4-old3       151.0    123.1    142.9       1860    0.26 / -         323/513, 216/424, 283/451 NO,NO,NO,-      -/-/-
   cu-q4-plain       86.4    118.8    118.0       2223    0.80 / -         -, -, -          ref,ref,ref,-   -/-/-
+  cu-q4-ship2      184.6    142.6    167.7       2400    0.24 / -         322/367, 203/361, 244/326 NO,NO,NO,-      -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Vulkan            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
