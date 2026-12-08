@@ -1,0 +1,4 @@
+pod ujf8tzb78vkefj
+price 0.39
+minutes 17.6
+spent_usd_about 0.11
