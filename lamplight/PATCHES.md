@@ -149,6 +149,10 @@ llama.cpp changes its card-sharing protocol now and then (b12359, llama.cpp 1.0,
 
 llama.cpp is MIT licensed: Copyright (c) 2023-2026 The ggml authors. Its licence text ships in every Lamplight zip as `LICENSE-llama.cpp`.
 
+## Lamplight 50 (release lamplight-50b12359)
+
+Lamplight 49 plus 0303 (health-loading, picked over from lamplight-next): with `LAMPLIGHT_HEALTH_LOADING` set, `/health` answers 204 while the model loads, for Lightsmith's RunPod serverless worker. Off unless set; unset, `/health` is the same as 49.
+
 ## Lamplight 49 (release lamplight-49b12359)
 
 Lamplight 48 plus 0298 (no-data-out, already on `lamplight`) and 0300 (cuda-arange-check, picked over from lamplight-next): draft-mtp no longer crashes on Qwen 4. Asked for by Lightsmith after 48. The rest of lamplight-next (0291, 0294, 0296 and the open PRs) waits for the next full move of lamplight-next onto `lamplight`.
