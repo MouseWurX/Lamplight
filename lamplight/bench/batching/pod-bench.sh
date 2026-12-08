@@ -44,8 +44,8 @@ if [ -n "$MEM" ] && [ "$MEM" -lt 24000 ]; then
 fi
 build() { # dir
   cmake -S "$1" -B "$1/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH \
-    -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF > "$OUT/cmake-$(basename "$1").log" 2>&1 &&
-  cmake --build "$1/build" -j"$(nproc)" --target llama-batched-bench llama-server > "$OUT/build-$(basename "$1").log" 2>&1
+    -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF > "$OUT/cmake-$(basename "$1").log" 2>&1 &&
+  cmake --build "$1/build" -j"$(nproc)" --target llama-batched-bench llama-server test-backend-ops > "$OUT/build-$(basename "$1").log" 2>&1
 }
 [ "${STOCK:-0}" = 1 ] && [ ! -d "$W/stock" ] && git clone -q --depth 1 --branch "$STOCK_TAG" https://github.com/ggml-org/llama.cpp "$W/stock"
 # LAMPLIGHT_REF may be a branch or a commit
@@ -80,6 +80,48 @@ H lamplight q8_0 kvu GGML_CUDA_FA_VEC_ROWS=1
 C stock f16 kvu
 E lamplight q8_0 kvu
 F lamplight f16 slot"
+if [ "${MODE:-fuse}" = fuse ]; then
+  # Dec 8 run 6: prefill is card-bound (~2,200 t/s at any ubatch size). Its kernel time: depth-mix mat-vecs 23% (mul_mat_vec_f,
+  # one per layer per ubatch), the relative-position bias gather 19% (get_rows of n_head x n_kv x n_tokens) plus its copies ~13%,
+  # the experts' MMQ only ~15%. 0208 (GGML_CUDA_INKLING_FUSE=1, upstream's fused Inkling chains incl. the depth mix) was never
+  # tried on a card: its kernel checks, then speed and words with the key off and on.
+  phase fuse-tbo
+  for op in SHORT_CONV DEPTH_MIX LOOP_CTRL L2_CLIP SITU; do
+    GGML_CUDA_INKLING_FUSE=1 timeout 600 "$BIN_lamplight/test-backend-ops" -o $op -b CUDA0 > "$OUT/tbo-$op.log" 2>&1
+    echo "tbo $op: $(grep -E 'tests passed|Backend CUDA0:|FAIL' "$OUT/tbo-$op.log" | tail -2 | tr '\n' ' ')" >> "$OUT/fuse.txt"
+  done
+  for key in 0 1; do
+    phase "fuse-$key"
+    GGML_CUDA_INKLING_FUSE=$key "$BIN_lamplight/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 16384 -b 2048 -ub 512 \
+      -npp 2048,8192 -ntg 1 -npl 1 --output-format jsonl > "$OUT/pf-fuse$key.jsonl" 2> "$OUT/pf-fuse$key.log"
+    GGML_CUDA_INKLING_FUSE=$key "$BIN_lamplight/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 40000 -b 2048 -ub 512 \
+      -npp 2048 -ntg 128 -npl 1,8,16 --output-format jsonl > "$OUT/bb-fuse$key-2048.jsonl" 2> "$OUT/bb-fuse$key-2048.log"
+    # words: greedy, 3 prompts, 200 tokens each
+    GGML_CUDA_INKLING_FUSE=$key "$BIN_lamplight/llama-server" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -np 1 -c 8192 --port 8092 --no-webui \
+      > "$OUT/words-$key.log" 2>&1 &
+    sp=$!; PIDS+=($sp)
+    for i in $(seq 1 180); do curl -fs localhost:8092/health >/dev/null && break; sleep 2; done
+    for q in "Write a Python function that merges two sorted lists, with a short explanation." \
+             "Explain how a refrigerator keeps food cold, in plain words." \
+             "Summarize the causes of the First World War in one paragraph."; do
+      python3 -c "import json,sys,urllib.request as u; b=json.dumps({'prompt':sys.argv[1],'n_predict':200,'temperature':0,'cache_prompt':False}).encode(); print(json.dumps(json.load(u.urlopen(u.Request('http://localhost:8092/completion',b,{'Content-Type':'application/json'}),timeout=600))['content']))" "$q" >> "$OUT/words-$key.txt"
+    done
+    kill $sp; wait $sp 2>/dev/null
+  done
+  python3 - "$OUT" >> "$OUT/fuse.txt" <<'PYW'
+import sys, os
+o = sys.argv[1]
+a = open(os.path.join(o, 'words-0.txt')).read().splitlines() if os.path.exists(os.path.join(o, 'words-0.txt')) else []
+b = open(os.path.join(o, 'words-1.txt')).read().splitlines() if os.path.exists(os.path.join(o, 'words-1.txt')) else []
+for i, (x, y) in enumerate(zip(a, b)):
+    n = next((k for k in range(min(len(x), len(y))) if x[k] != y[k]), None)
+    print(f'words prompt {i+1}: ' + ('same' if x == y else f'differ from char {n}'))
+if len(a) != 3 or len(b) != 3: print(f'words: missing ({len(a)} / {len(b)} answers)')
+PYW
+  python3 "$(dirname "$0")/summarize.py" "$OUT" > "$OUT/summary.txt"; cat "$OUT/fuse.txt" >> "$OUT/summary.txt"; echo '{"kit": "batching"}' > "$OUT/summary.json"
+  exit 0
+fi
+
 if [ "${MODE:-prefill}" = prefill ]; then
   # Dec 8 run 5 (RTX 5090): decode at 16 slots runs at ~20 t/s a slot in the server once prompts are done (~engine);
   # the server's loss is prompt work: prefill is only ~1,500-1,800 t/s in the engine too, flat over 1-32 slots.

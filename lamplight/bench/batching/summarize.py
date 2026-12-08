@@ -35,7 +35,7 @@ for f in sorted(glob.glob(os.path.join(out, 'bb-*.jsonl'))):
         if os.path.exists(src): splits |= set(re.findall(r'graph splits = (\d+)', open(src, errors='replace').read()))
     if splits: P(f'{"":15s} graph splits: {",".join(sorted(splits, key=int))}')
 
-pf = sorted(glob.glob(os.path.join(out, 'pf-ub*.jsonl')))
+pf = sorted(glob.glob(os.path.join(out, 'pf-*.jsonl')))
 if pf:
     P('\n== Prefill, one slot (llama-batched-bench -ntg 1)')
     for f in pf:
