@@ -5,6 +5,9 @@ with plain's exact words. Bar: FLYX on the same card (owner's 5070 Ti: MTP 226.9
 plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
 
 ## State (update as work moves)
+- Dec 8: branch now holds lamplight-next (stand-in system). Rent the cuda-stack kit with a commit carrying the lines
+  `Standin: go`, `Standin-Runs: cuda-stack`, `Standin-Cap: 4`; lamplight/bench/standin/start.sh hands the pod to
+  lamplight/bench/cuda-stack/start.sh (next-run.env picks the rows); results on branch standin-results.
 - Dec 6 cloud results (RTX 5090, tok/s code / explain / summary; both pods deleted, about $2.15 of $12 spent today):
   - FLYX 0.2.3: plain 128 / 129 / 128; MTP 407 / 277 / 341; DFlash2 505 / 270 / 378; first token 0.032 s. Same words as its plain.
   - Lamplight: plain 103-106, plainS/E 113-114; L-XE-all (exact keys + MTP n7) 648 / 252 / 927; L-XS-fuse 896 / 172 / 492; first token 0.45-0.5 s.

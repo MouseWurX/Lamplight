@@ -17,5 +17,5 @@ env `CAP_USD` (default 6), `PRICE_PER_HR` (the pod's price), start command:
     bash -c 'curl -fsSL https://raw.githubusercontent.com/MouseWurX/Lamplight/claude/project-thread-o0shwe/lamplight/bench/cuda-stack/start.sh -o /cs-start.sh && bash /cs-start.sh'
 
 Optional env: `LAMPLIGHT_REF` (branch to build, default lamplight-next), `ONLY` (space-separated run names), `ARCH` (120).
-`https://<pod id>-8000.proxy.runpod.net/STATUS` shows each phase; `summary.txt` and `cs-out.tgz` when STATUS says DONE.
+`https://<pod id>-8000.proxy.runpod.net/STATUS` shows each phase; `summary.txt` and `out.tgz` when STATUS says DONE. Rented through the stand-in dispatcher: push a commit with the lines `Standin: go`, `Standin-Runs: cuda-stack` and `Standin-Cap: 4`; results land on branch standin-results.
 The pod removes itself at the cap and 30 minutes after DONE. Remove it yourself as soon as the files are saved.

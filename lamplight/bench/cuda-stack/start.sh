@@ -16,6 +16,8 @@ CAP_USD="${CAP_USD:-6}"; PRICE_PER_HR="${PRICE_PER_HR:-1.0}"
 command -v python3 >/dev/null || { apt-get update -qq && apt-get install -y -qq python3 curl >/dev/null; }
 python3 -m http.server 8000 --directory "$OUT" < /dev/null > /workspace/http.log 2>&1 &
 t0=$(date +%s); cap_s=$(python3 -c "print(int($CAP_USD/$PRICE_PER_HR*3600))")
+# under the stand-in dispatcher (lamplight/bench/standin) CAP_MIN is the pod's whole life
+[ -n "${CAP_MIN:-}" ] && cap_s=$((CAP_MIN * 60))
 deadline=$((t0 + cap_s)); soft=$((deadline - 600))
 remove_pod() {
   echo "removing pod $(date -u +%T)" >> "$OUT/STATUS"; sleep 2
@@ -41,7 +43,7 @@ while kill -0 $bp 2>/dev/null; do
 done
 wait $bp 2>/dev/null; echo "bench exited $(date -u +%T)" >> "$OUT/STATUS"
 python3 -I "$KIT/summarize.py" "$OUT" > "$OUT/summary.txt" 2>&1
-(cd "$OUT" && tar czf /workspace/cs-out.tgz --exclude='*.nsys-rep' --exclude='*.sqlite' . && mv /workspace/cs-out.tgz "$OUT/")
+(cd "$OUT" && tar czf /workspace/out.tgz --exclude='*.nsys-rep' --exclude='*.sqlite' --exclude=out.tgz --exclude=STATUS --exclude=DONE . && mv /workspace/out.tgz "$OUT/")
 touch "$OUT/DONE"; echo "DONE $(date -u +%T)" >> "$OUT/STATUS"
 left=$((deadline - $(date +%s) - 30)); serve=$(( left < 1800 ? left : 1800 ))
 [ "$serve" -gt 0 ] && sleep "$serve"
