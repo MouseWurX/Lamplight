@@ -47,7 +47,8 @@
 #define GUP_WRN(fmt, ...) LOG_WRN("guppi: " fmt, __VA_ARGS__)
 
 static common_json g_plan = nullptr;
-static bool g_mask_pos_by_guppi = false; // GUPPI set LLAMA_KQ_MASK_POS=1 (0026), so it may take it away for rings
+static bool g_mask_pos_by_guppi = false;
+static std::string g_exps_cpu_regex; // the experts-in-RAM pattern, kept alive for the override's pointer // GUPPI set LLAMA_KQ_MASK_POS=1 (0026), so it may take it away for rings
 
 static std::string env_str(const char * k) {
     const char * v = getenv(k);
@@ -101,6 +102,8 @@ struct guppi_brain {
     int         n_kv_layers = 0;   // layers that keep chat memory
     int64_t     head_k = 0, head_v = 0; // a head's width in K and V (a chat memory type's block must divide it)
     bool        mtp_head = false;  // an MTP head in the brain's own file (blk.N.nextn.*)
+    int         mtp_layer = -1;    // its block
+    int64_t     n_embd = 0, n_expert_used = 0;
 };
 
 static int64_t gguf_int(const gguf_context * g, const std::string & key, int64_t def) {
@@ -155,6 +158,8 @@ static guppi_brain guppi_read_brain(const std::vector<std::string> & paths) {
             b.swa = gguf_int(g, b.arch + ".attention.sliding_window", 0) > 0;
             b.mla = gguf_int(g, b.arch + ".attention.kv_lora_rank", 0) > 0;
             const int64_t n_embd = gguf_int(g, b.arch + ".embedding_length", 0);
+            b.n_embd = n_embd;
+            b.n_expert_used = gguf_int(g, b.arch + ".expert_used_count", 0);
             const int64_t n_head = gguf_int(g, b.arch + ".attention.head_count", 0);
             const int64_t hd     = n_head > 0 ? n_embd / n_head : 0;
             b.head_k = gguf_int(g, b.arch + ".attention.key_length", hd);
@@ -173,6 +178,7 @@ static guppi_brain guppi_read_brain(const std::vector<std::string> & paths) {
                 const std::string r = rest;
                 if (r == "nextn.eh_proj.weight") {
                     b.mtp_head = true;
+                    b.mtp_layer = il;
                 }
                 if (r == "attn_k.weight" || r == "attn_qkv.weight" || r == "attn_kv_a_mqa.weight" || r == "attn_k_b.weight") {
                     kv_layers.insert(il);
@@ -620,13 +626,23 @@ void guppi_plan_load(common_params & p) {
             // the first free entry of the padded list (arg.cpp pads it for the fit), keeping the end marker
             auto it = std::find_if(p.tensor_buft_overrides.begin(), p.tensor_buft_overrides.end(),
                                    [](const llama_model_tensor_buft_override & o) { return o.pattern == nullptr; });
+            // the MTP head's own experts stay on the card: it reads every prompt step as well (Avalon A/B, Dec 8: Qwen 4
+            // with its head in RAM read 412 tok/s against 3,103 without MTP)
+            llama_model_tensor_buft_override ov = llm_ffn_exps_cpu_override();
+            bool mtp_guess = false;
+            const bool spec_mtp_here = guppi_has_guesser(p, &mtp_guess) && mtp_guess;
+            if (spec_mtp_here && b.mtp_head && b.mtp_layer >= 0) {
+                g_exps_cpu_regex = "^blk\\.(?!" + std::to_string(b.mtp_layer) + "\\.)[0-9]+" + std::string(LLM_FFN_EXPS_REGEX);
+                ov.pattern = g_exps_cpu_regex.c_str();
+                notes.push_back("the MTP head's experts stay on the card");
+            }
             if (it == p.tensor_buft_overrides.end() || it + 1 == p.tensor_buft_overrides.end()) {
-                p.tensor_buft_overrides.insert(p.tensor_buft_overrides.begin(), llm_ffn_exps_cpu_override());
+                p.tensor_buft_overrides.insert(p.tensor_buft_overrides.begin(), ov);
                 if (p.tensor_buft_overrides.back().pattern != nullptr) {
                     p.tensor_buft_overrides.push_back({nullptr, nullptr});
                 }
             } else {
-                *it = llm_ffn_exps_cpu_override();
+                *it = ov;
             }
             mp = common_model_params_to_llama(p);
             measure_line();
@@ -732,6 +748,12 @@ void guppi_plan_load(common_params & p) {
                 }
             }
         }
+        // with the experts in RAM every MiB the chat doesn't take is expert cache, which is speed: 8-bit chat memory first
+        // (the owner, Dec 6: q8_0 is fine without Turbo; Avalon A/B, Dec 8: Qwen 4 with its MTP head got 64K at f16)
+        if (experts_home) {
+            std::stable_partition(fams.begin(), fams.end(), [](const guppi_layout & L) {
+                return L.main == GGML_TYPE_Q8_0 && L.rings.empty(); });
+        }
         for (const auto & L : fams) {
             if (guppi_fits(predict(L, want), avail, cache_floor)) {
                 pick = L;
@@ -775,7 +797,8 @@ void guppi_plan_load(common_params & p) {
         }
         if (n < 4096) {
             n = 4096;
-            pick = fams.empty() ? guppi_layout() : fams.back();
+            const auto deepest = guppi_layouts_for(b, want, turbo, floor_f16, tiers_ok); // the deepest, not the reordered list's last
+            pick = deepest.empty() ? guppi_layout() : deepest.back();
             if (!pick.rings.empty()) {
                 pick.rings.clear();
             }
@@ -959,7 +982,15 @@ void guppi_plan_load(common_params & p) {
         env_set("LLAMA_MOE_CACHE_FILL", "1");
         // the guesser is made after the brain, so the fill leaves its room too (Avalon A/B, Dec 7: a 35B's MTP file died
         // on a 1388 MiB cudaMalloc after the fill took the card)
-        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib));
+        // and the card scratch a borrowed read needs (0048/0057: (step - own step) x n_embd x experts used x 2 bytes, checked
+        // at load against what the fill left; Avalon A/B, Dec 8: the fill left only the margin, so borrowing turned itself
+        // off: step 4096 read 5,453 tok/s and 16384 8,806 against 3,103 at 2048)
+        int64_t borrow_mib = 0;
+        if (ub_max > ub && env_str("LLAMA_MOE_CACHE_BORROW") == "1") {
+            borrow_mib = (int64_t) (((double) (ub_max - ub) * (double) b.n_embd * (double) std::max<int64_t>(1, b.n_expert_used) * 2.0) / 1048576.0) + 64;
+            notes.push_back("the cache fill leaves " + std::to_string(borrow_mib) + " MiB for borrowed reads up to step " + std::to_string(ub_max));
+        }
+        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib + borrow_mib));
         env_set("LLAMA_MOE_CACHE_FILL_STEP", std::to_string(ub));
         // card-tested winners for experts in RAM (5090 held to 16 GB, Dec 7, Qwen 4 35B, same words as without):
         // 0109 registers the experts' RAM with the card (writing +15%, reading 43K +62%), 0057 uploads long reads

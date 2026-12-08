@@ -219,6 +219,7 @@ try:
     plan, t, d, _ = run(name, 18803, [], model=q4, card_kib='20000')
     check(f'{name}: the experts went to RAM, the draft stays 3 long by default', plan.get('experts_in_ram') and
           not any('n-max (experts in RAM)' in n for n in plan.get('notes', [])), plan.get('notes'))
+    check(f'{name}: the MTP head\'s own experts stay on the card', any("MTP head's experts stay on the card" in n for n in plan.get('notes', [])), plan.get('notes'))
     plan, t, d, _ = run(name + ', LLAMA_GUPPI_MTP_RAM_NMAX=1', 18804, [], model=q4, card_kib='20000', env_more={'LLAMA_GUPPI_MTP_RAM_NMAX': '1'})
     check(f'{name}: LLAMA_GUPPI_MTP_RAM_NMAX=1 drafts 1 word a round', plan.get('experts_in_ram') and
           any('n-max (experts in RAM) 3 -> 1' in n for n in plan.get('notes', [])), plan.get('notes'))
