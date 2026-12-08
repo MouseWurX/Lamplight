@@ -21,7 +21,8 @@ For a new kernel, `Standin-Runs` also takes op checks that need no model (none o
 downloaded): `op=WICKBOOK` (test-backend-ops `test` and `perf -o WICKBOOK` on CUDA0 and Vulkan0, files `tbo-op-*`,
 `perf-*`), `perf=MUL_MAT@type_a=iq2_xxs` (`perf -o MUL_MAT -p <regex>`, the plain type to beat) and `py=quality-mix`
 (`lamplight/tests/quality-mix.py` with the CUDA build, then the Vulkan build; files `tbo-py-*`; also `py=expert-dials`,
-`py=row-tiers`).
+`py=row-tiers`). `op=` and `perf=` may end in `:KEY=VALUE[:KEY=VALUE]`, environment for that run only (its files get a
+suffix): `op=WICKBOOK:LAMPLIGHT_WICKBOOK_CUDA_MM=mmq`.
 Or: Actions tab, "Stand-in bench", Run workflow, pick a branch or commit.
 GitHub then queues the request on branch `standin-queue` (`requests/<run>.json`); the laptop dispatcher picks it up
 within a minute while it runs. A `CLAIMED` file appears in the results folder when its pod starts.

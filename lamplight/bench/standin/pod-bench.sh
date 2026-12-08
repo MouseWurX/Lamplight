@@ -56,7 +56,10 @@ else
         -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF > "$OUT/cmake-so.log" 2>&1 &&
       cmake --build "$W/b-so" -j2 --target ggml-base > "$OUT/build-so.log" 2>&1 ) || echo "shared ggml-base build failed" ;;
   esac
-  ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 > "$OUT/cmake-cu.log" 2>&1 &&
+  # the card's own architecture (an L40S is 89, an RTX 5090 120); 120 if the driver does not say
+  CU_ARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -dc '0-9'); [ -n "$CU_ARCH" ] || CU_ARCH=120
+  echo "cuda arch $CU_ARCH" >> "$OUT/apt.log"
+  ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CU_ARCH > "$OUT/cmake-cu.log" 2>&1 &&
     cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops $PYT > "$OUT/build-cu.log" 2>&1 &&
     nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1 ) & bc=$!
   ( mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
@@ -156,21 +159,26 @@ fi
 #   perf=NAME@PARAMS  perf -o NAME -p PARAMS on both (PARAMS: a regex with no spaces), e.g. the plain type to beat
 #   py=NAME           lamplight/tests/NAME.py of the checkout with the CUDA build, then the Vulkan build (QM_BIN, QM_GGML_LIB;
 #                     tests that take them: quality-mix, expert-dials, row-tiers), files tbo-py-cuda-NAME / tbo-py-vk-NAME
-t1() { local name=$1; shift; phase "$name"; timeout "${TO:-600}" "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
+#   either may end in :KEY=VALUE[:KEY=VALUE...], environment for that run only (its result files get a suffix), e.g.
+#   op=WICKBOOK:LAMPLIGHT_WICKBOOK_CUDA_MM=mmq
+t1() { local name=$1; shift; phase "$name"; timeout "${TO:-600}" env $OPENV "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
 for r in ${RUNS_LIST:-}; do
+  OPENV=""; sfx=""
+  case "$r" in *:*=*) OPENV=$(echo "${r#*:}" | tr ':' ' '); sfx="-$(echo "${r#*:}" | sed 's/LAMPLIGHT_//g' | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)"; r=${r%%:*} ;; esac
   case "$r" in
     op=*) o=${r#op=}
-      [ -x "$CU/test-backend-ops" ] && { TO=900 t1 "tbo-op-cuda-$o" "$CU/test-backend-ops" test -o "$o" -b CUDA0; TO=900 t1 "perf-cuda-$o" "$CU/test-backend-ops" perf -o "$o" -b CUDA0; }
-      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && { TO=900 t1 "tbo-op-vk-$o" "$VK/test-backend-ops" test -o "$o" -b Vulkan0; TO=900 t1 "perf-vk-$o" "$VK/test-backend-ops" perf -o "$o" -b Vulkan0; } ;;
+      [ -x "$CU/test-backend-ops" ] && { TO=900 t1 "tbo-op-cuda-$o$sfx" "$CU/test-backend-ops" test -o "$o" -b CUDA0; TO=900 t1 "perf-cuda-$o$sfx" "$CU/test-backend-ops" perf -o "$o" -b CUDA0; }
+      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && { TO=900 t1 "tbo-op-vk-$o$sfx" "$VK/test-backend-ops" test -o "$o" -b Vulkan0; TO=900 t1 "perf-vk-$o$sfx" "$VK/test-backend-ops" perf -o "$o" -b Vulkan0; } ;;
     py=*) n=${r#py=}; so="$W/b-so/bin/libggml-base.so"
       [ -f "$W/src/lamplight/tests/$n.py" ] || { echo "py=$n: no lamplight/tests/$n.py in the checkout"; continue; }
       [ -x "$CU/llama-simple" ] && TO=1800 t1 "tbo-py-cuda-$n" env QM_BIN="$CU" QM_GGML_LIB="$so" python3 "$W/src/lamplight/tests/$n.py" "$W/src" "$W/py-cu-$n"
       [ -x "$VK/llama-simple" ] && [ "$HAVE_VK" = 1 ] && TO=1800 t1 "tbo-py-vk-$n" env QM_BIN="$VK" QM_GGML_LIB="$so" python3 "$W/src/lamplight/tests/$n.py" "$W/src" "$W/py-vk-$n" ;;
     perf=*) o=${r#perf=}; pp=${o#*@}; o=${o%%@*}; [ "$pp" = "$o" ] && pp=.
-      [ -x "$CU/test-backend-ops" ] && TO=900 t1 "perf-cuda-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)" "$CU/test-backend-ops" perf -o "$o" -p "$pp" -b CUDA0
-      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=900 t1 "perf-vk-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)" "$VK/test-backend-ops" perf -o "$o" -p "$pp" -b Vulkan0 ;;
+      [ -x "$CU/test-backend-ops" ] && TO=900 t1 "perf-cuda-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)$sfx" "$CU/test-backend-ops" perf -o "$o" -p "$pp" -b CUDA0
+      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=900 t1 "perf-vk-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)$sfx" "$VK/test-backend-ops" perf -o "$o" -p "$pp" -b Vulkan0 ;;
   esac
 done
+OPENV=""
 kill $SMI 2>/dev/null; SMI=""
 python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.txt" 2>&1
 cat "$OUT/summary.txt"
