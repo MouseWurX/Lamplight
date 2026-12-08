@@ -1,4 +1,4 @@
-Lamplight batching bench: RUNNING (so far CHECK - no rows from bb-A-8192.jsonl bb-B-8192.jsonl bb-D-8192.jsonl)
+Lamplight batching bench: RUNNING (so far CHECK - no rows from bb-A-8192.jsonl bb-B-8192.jsonl bb-D-8192.jsonl bb-H-8192.jsonl)
 Lamplight commit 6a01ebd
 
 == Engine alone (llama-batched-bench), decode only, tg=128
@@ -6,8 +6,14 @@ config/prompt   slots  total t/s  per-slot  ms/step  x vs 1 slot
 A-8192          no results
 B-8192          no results
 D-8192          no results
+G-8192              1       90.6      90.6    11.04  1.00
+G-8192              4      194.7      48.7    20.55  2.15
+G-8192              8      256.8      32.1    31.16  2.84
+G-8192             16      345.9      21.6    46.26  3.82
+G-8192             32      410.3      12.8    77.98  4.53
+H-8192          no results
 
 == Server loop (llama-server, q8_0 KV, per-slot, 2000-token prompts, 256 tokens each)
 engine/slots     total t/s  per-slot  ms/step
 
-GPU power: median 21 W, max 26 W over 740 s
+GPU power: median 21 W, max 413 W over 994 s
