@@ -42,3 +42,8 @@ wbprof-vkperf-d2b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_-tg 17:15:04
 wbprof-download 17:15:10
 wbprof-fake-d4b8 17:15:11
 wbprof-bench-cuda-d4b8-WICKBOOK_VK_MM_mmq_ 17:15:25
+wbprof-bench-vk-d4b8-WICKBOOK_VK_MM_mmq_ 17:15:29
+wbprof-nsys-d4b8-WICKBOOK_VK_MM_mmq_-pp 17:15:43
+wbprof-nsys-d4b8-WICKBOOK_VK_MM_mmq_-tg 17:15:48
+wbprof-vkperf-d4b8-WICKBOOK_VK_MM_mmq_-pp 17:15:52
+wbprof-vkperf-d4b8-WICKBOOK_VK_MM_mmq_-tg 17:16:04
