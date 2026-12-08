@@ -1,0 +1,36 @@
+Lamplight stand-in bench: RUNNING (so far no problems)
+NVIDIA L40S, 595.112.07, 46068 MiB
+vulkan device: 1
+total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
+vram-hold stopped: whole card from q4-plain on
+built on the pod: 1414f71
+repo Qwen/Qwen4-35B-A3B
+new heads: c93e56b88723 Update MTP weights (1207) (2026-12-08T06:25:25.000Z)
+old heads: 849378c8db0d update README.md (2026-12-04T04:11:15.000Z)
+files changed between the uploads: 4: README.md, model-00031-of-00033.safetensors, model-00032-of-00033.safetensors, model-00033-of-00033.safetensors
+MTP tensors: 31 (shards ['model-00031-of-00033.safetensors', 'model-00032-of-00033.safetensors', 'model-00033-of-00033.safetensors'])
+new: streaming model-00031-of-00033.safetensors
+new: streaming model-00032-of-00033.safetensors
+new: streaming model-00033-of-00033.safetensors
+new: 33 tensors kept, 3.49 GiB
+old: streaming model-00031-of-00033.safetensors
+old: streaming model-00032-of-00033.safetensors
+old: streaming model-00033-of-00033.safetensors
+old: 33 tensors kept, 3.49 GiB
+tensors hashed in both uploads: 1238; changed: 31 (MTP 31, main 0)
+weight files with the same LFS id in both uploads (main unchanged there): 30
+main model unchanged: every non-MTP tensor in the changed files has the same bytes
+convert new failed with the pinned transformers, retrying with the newest
+shipped head types: blk.40.nextn.eh_proj.weight=Q5_K, blk.40.nextn.hc_head_norm.weight=F32, blk.40.nextn.hc_head_down.weight=Q5_K, blk.40.nextn.hc_head_up.weight=Q5_K, blk.40.hc_attn_norm.weight=F32, blk.40.hc_attn_down_inject.weight=Q5_K, blk.40.hc_attn_up.weight=Q5_K, blk.40.ffn_down_exps.weight=Q5_K, blk.40.ffn_gate_exps.weight=Q5_K, blk.40.ffn_up_exps.weight=Q5_K, blk.40.ffn_gate_inp.weight=F32, blk.40.ffn_down_shexp.weight=Q5_K, blk.40.ffn_gate_shexp.weight=Q5_K, blk.40.ffn_up_shexp.weight=Q5_K, blk.40.ffn_gate_inp_shexp.weight=F32, blk.40.hc_ffn_norm.weight=F32, blk.40.hc_ffn_down_inject.weight=Q5_K, blk.40.hc_ffn_up.weight=Q5_K, blk.40.indexer.q_proj.weight=BF16, blk.40.indexer.k_proj.weight=BF16, blk.40.indexer.k_norm.weight=F32, blk.40.indexer.q_norm.weight=F32, blk.40.attn_k_norm.weight=F32, blk.40.attn_k.weight=Q5_K, blk.40.attn_output.weight=Q5_K, blk.40.attn_q_norm.weight=F32, blk.40.attn_q.weight=Q5_K, blk.40.attn_v.weight=Q5_K, blk.40.nextn.enorm.weight=F32, blk.40.nextn.hnorm.weight=F32
+token_embd/output: IQ4_NL Q6_K
+new head: quantized to the shipped types (1.3G)
+old head: quantized to the shipped types (1.3G)
+
+CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  cu-q4-plain       86.4    118.8    118.0       2223    0.80 / -         -, -, -          ref,ref,ref,-   -/-/-
+  GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
+
+Tests
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
