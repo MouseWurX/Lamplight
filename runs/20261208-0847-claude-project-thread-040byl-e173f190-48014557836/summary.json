@@ -164,12 +164,12 @@
   },
   "cu-q4-plain": {
    "tps": [
-    14.306927310536098,
-    14.361044503038968,
-    12.91761086058392
+    12.913414343271352,
+    13.226904139928088,
+    12.508852842396113
    ],
-   "read_tps": 548.2471958029224,
-   "ttft_a": 1.0582886795746163,
+   "read_tps": 568.6553410467178,
+   "ttft_a": 1.0988128939643502,
    "ttft_d": null,
    "kept": [
     "-",
@@ -256,6 +256,33 @@
     "359/443",
     "239/484",
     "309/439"
+   ],
+   "same_words": [
+    "NO",
+    "NO",
+    "NO",
+    "-"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  },
+  "vk-q4-new1": {
+   "tps": [
+    11.638696334343871,
+    9.844409113953958,
+    11.88839603253325
+   ],
+   "read_tps": 301.8028820526641,
+   "ttft_a": 1.544586994452402,
+   "ttft_d": null,
+   "kept": [
+    "246/263",
+    "150/229",
+    "207/244"
    ],
    "same_words": [
     "NO",
@@ -417,10 +444,12 @@
   "cu-q4-ship1: words differ from plain (NO,NO,NO,-)",
   "cu-q4-ship2: words differ from plain (NO,NO,NO,-)",
   "cu-q4-ship3: words differ from plain (NO,NO,NO,-)",
+  "vk-q4-new1: words differ from plain (NO,NO,NO,-)",
   "vk-q4-new2: words differ from plain (NO,NO,NO,-)",
   "vk-q4-old1: words differ from plain (NO,NO,NO,-)",
   "vk-q4-old2: words differ from plain (NO,NO,NO,-)",
-  "vk-q4-ship2: words differ from plain (NO,NO,NO,-)"
+  "vk-q4-ship2: words differ from plain (NO,NO,NO,-)",
+  "cost cap reached: some rows or tests did not run"
  ],
  "verdict": "RUNNING (so far CHECK)"
 }

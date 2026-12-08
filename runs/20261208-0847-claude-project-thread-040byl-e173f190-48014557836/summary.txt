@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-new1: words differ from plain (NO,NO,NO,-); cu-q4-new2: words differ from plain (NO,NO,NO,-); cu-q4-new3: words differ from plain (NO,NO,NO,-); cu-q4-old1: words differ from plain (NO,NO,NO,-); cu-q4-old2: words differ from plain (NO,NO,NO,-); cu-q4-old3: words differ from plain (NO,NO,NO,-); cu-q4-ship1: words differ from plain (NO,NO,NO,-); cu-q4-ship2: words differ from plain (NO,NO,NO,-); cu-q4-ship3: words differ from plain (NO,NO,NO,-); vk-q4-new2: words differ from plain (NO,NO,NO,-); vk-q4-old1: words differ from plain (NO,NO,NO,-); vk-q4-old2: words differ from plain (NO,NO,NO,-); vk-q4-ship2: words differ from plain (NO,NO,NO,-)
+Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-new1: words differ from plain (NO,NO,NO,-); cu-q4-new2: words differ from plain (NO,NO,NO,-); cu-q4-new3: words differ from plain (NO,NO,NO,-); cu-q4-old1: words differ from plain (NO,NO,NO,-); cu-q4-old2: words differ from plain (NO,NO,NO,-); cu-q4-old3: words differ from plain (NO,NO,NO,-); cu-q4-ship1: words differ from plain (NO,NO,NO,-); cu-q4-ship2: words differ from plain (NO,NO,NO,-); cu-q4-ship3: words differ from plain (NO,NO,NO,-); vk-q4-new1: words differ from plain (NO,NO,NO,-); vk-q4-new2: words differ from plain (NO,NO,NO,-); vk-q4-old1: words differ from plain (NO,NO,NO,-); vk-q4-old2: words differ from plain (NO,NO,NO,-); vk-q4-ship2: words differ from plain (NO,NO,NO,-); cost cap reached: some rows or tests did not run
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -14,21 +14,6 @@ new: streaming model-00033-of-00033.safetensors
 new: 33 tensors kept, 3.49 GiB
 old: streaming model-00031-of-00033.safetensors
 old: streaming model-00032-of-00033.safetensors
-old: streaming model-00033-of-00033.safetensors
-old: 33 tensors kept, 3.49 GiB
-tensors hashed in both uploads: 1238; changed: 0 (MTP 0, main 0)
-weight files with the same LFS id in both uploads (main unchanged there): 33
-main model unchanged: every non-MTP tensor in the changed files has the same bytes
-MTP tensors with the same bytes in both: 31 (mtp.fc_embedding.weight, mtp.fc_hidden.weight, mtp.hyper_connection_mixer.hc_norm.weight, mtp.hyper_connection_mixer.input_mix_weight_down.weight, mtp.hyper_connection_mixer.input_mix_weight_up.weight, mtp.layers.0.attn_hyper_connection.block_inject_weight.weight, mtp.layers.0.attn_hyper_connection.hc_norm.weight, mtp.layers.0.attn_hyper_connection.input_mix_weight_down.weight, mtp.layers.0.attn_hyper_connection.input_mix_weight_up.weight, mtp.layers.0.mlp.experts.down_proj)
-convert new failed with the pinned transformers, retrying with the newest
-shipped head types: blk.40.nextn.eh_proj.weight=Q5_K, blk.40.nextn.hc_head_norm.weight=F32, blk.40.nextn.hc_head_down.weight=Q5_K, blk.40.nextn.hc_head_up.weight=Q5_K, blk.40.hc_attn_norm.weight=F32, blk.40.hc_attn_down_inject.weight=Q5_K, blk.40.hc_attn_up.weight=Q5_K, blk.40.ffn_down_exps.weight=Q5_K, blk.40.ffn_gate_exps.weight=Q5_K, blk.40.ffn_up_exps.weight=Q5_K, blk.40.ffn_gate_inp.weight=F32, blk.40.ffn_down_shexp.weight=Q5_K, blk.40.ffn_gate_shexp.weight=Q5_K, blk.40.ffn_up_shexp.weight=Q5_K, blk.40.ffn_gate_inp_shexp.weight=F32, blk.40.hc_ffn_norm.weight=F32, blk.40.hc_ffn_down_inject.weight=Q5_K, blk.40.hc_ffn_up.weight=Q5_K, blk.40.indexer.q_proj.weight=BF16, blk.40.indexer.k_proj.weight=BF16, blk.40.indexer.k_norm.weight=F32, blk.40.indexer.q_norm.weight=F32, blk.40.attn_k_norm.weight=F32, blk.40.attn_k.weight=Q5_K, blk.40.attn_output.weight=Q5_K, blk.40.attn_q_norm.weight=F32, blk.40.attn_q.weight=Q5_K, blk.40.attn_v.weight=Q5_K, blk.40.nextn.enorm.weight=F32, blk.40.nextn.hnorm.weight=F32
-token_embd/output: IQ4_NL Q6_K
-new head: quantized to the shipped types (1.3G)
-old head: quantized to the shipped types (1.3G)
-old/new MTP files: 32/32 tensors; type differences: none
--rw-r--r-- 1 root root 3763560096 Dec  8 08:58 /workspace/w/q4heads/new-bf16.gguf
--rw-r--r-- 1 root root 1308077728 Dec  8 09:00 /workspace/w/q4heads/new.gguf
--rw-r--r-- 1 root root 1308077728 Dec  8 09:00 /workspace/w/q4heads/old.gguf
 
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
   cu-q4-new1        18.6     16.8     17.8        616    1.05 / -         245/263, 177/248, 197/227 NO,NO,NO,-      -/-/-
@@ -37,13 +22,14 @@ CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b
   cu-q4-old1        17.4     17.1     17.5        571    1.15 / -         245/263, 177/248, 197/227 NO,NO,NO,-      -/-/-
   cu-q4-old2        24.1     17.6     19.5        548    1.10 / -         323/371, 234/402, 276/359 NO,NO,NO,-      -/-/-
   cu-q4-old3        24.4     17.7     20.1        576    1.09 / -         359/443, 239/484, 309/439 NO,NO,NO,-      -/-/-
-  cu-q4-plain       14.3     14.4     12.9        548    1.06 / -         -, -, -          ref,ref,ref,-   -/-/-
+  cu-q4-plain       12.9     13.2     12.5        569    1.10 / -         -, -, -          ref,ref,ref,-   -/-/-
   cu-q4-ship1       19.0     16.7     17.7        588    0.99 / -         245/263, 177/248, 197/227 NO,NO,NO,-      -/-/-
   cu-q4-ship2       23.2     18.7     19.5        549    1.10 / -         323/371, 234/402, 276/359 NO,NO,NO,-      -/-/-
   cu-q4-ship3       25.2     18.7     21.2        596    1.10 / -         359/443, 239/484, 309/439 NO,NO,NO,-      -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Vulkan            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  vk-q4-new1        11.6      9.8     11.9        302    1.54 / -         246/263, 150/229, 207/244 NO,NO,NO,-      -/-/-
   vk-q4-new2        11.6      8.6     10.3        282    1.35 / -         324/369, 193/335, 271/356 NO,NO,NO,-      -/-/-
   vk-q4-old1        10.6     10.2      9.7        305    1.86 / -         246/263, 150/229, 207/244 NO,NO,NO,-      -/-/-
   vk-q4-old2        16.4     12.7     14.0        335    1.26 / -         324/369, 193/335, 271/356 NO,NO,NO,-      -/-/-
