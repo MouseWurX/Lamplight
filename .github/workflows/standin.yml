@@ -93,11 +93,11 @@ jobs:
           cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_CUDA=ON \
             -DCMAKE_CUDA_ARCHITECTURES=120 -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
             -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF
-          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops
+          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops test-llama-archs
           nvcc -O2 -o b/bin/vram-hold lamplight/bench/standin/vram-hold.cu
       - name: Pack
         run: |
-          mkdir -p art && tar czf art/cuda.tar.gz -C b bin/llama-server bin/test-round-rows bin/test-backend-ops bin/vram-hold
+          mkdir -p art && tar czf art/cuda.tar.gz -C b bin/llama-server bin/test-round-rows bin/test-backend-ops bin/test-llama-archs bin/vram-hold
           git rev-parse --short HEAD | sed 's/^/cuda build /' > art/commit.txt; ls -la art
       - id: up
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -132,10 +132,10 @@ jobs:
             -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF \
             -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF 2>&1 | tee cmake.log
           grep -i "coopmat\|cooperative" cmake.log || true
-          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops
+          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops test-llama-archs
       - name: Pack
         run: |
-          mkdir -p art && tar czf art/vk.tar.gz -C b bin/llama-server bin/test-round-rows bin/test-backend-ops
+          mkdir -p art && tar czf art/vk.tar.gz -C b bin/llama-server bin/test-round-rows bin/test-backend-ops bin/test-llama-archs
           git rev-parse --short HEAD | sed 's/^/vulkan build /' > art/commit.txt; ls -la art
       - id: up
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
