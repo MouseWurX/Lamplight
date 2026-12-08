@@ -74,3 +74,5 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   fails within 2 min is rolled back, `bad-update.txt`); `SELF_UPDATE=0` off. L40S added as a fallback card; the pod builds
   CUDA for the card's compute capability (`CARCH` in `pod-bench.sh`). Mock-tested: good update, broken update rolled back,
   off switch, clean stop. The laptop needs one last restart to load it.
+- Dec 8: a new balance from the owner goes into standin-dispatch/balance.txt; the running dispatcher takes it (budget =
+  balance - 20, spent reset), no restart. Mock-tested.
