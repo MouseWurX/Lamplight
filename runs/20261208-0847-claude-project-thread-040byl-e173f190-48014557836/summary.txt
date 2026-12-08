@@ -1,0 +1,32 @@
+Lamplight stand-in bench: RUNNING (so far no problems)
+NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
+vulkan device: 1
+total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
+built on the pod: e173f19
+repo Qwen/Qwen4-35B-A3B
+new heads: c93e56b88723 Update MTP weights (1207) (2026-12-08T06:25:25.000Z)
+old heads: e45bb9529f2e Update MTP weights (1207) (2026-12-07T12:22:50.000Z)
+files changed between the uploads: 1: README.md
+MTP tensors: 31 (shards ['model-00031-of-00033.safetensors', 'model-00032-of-00033.safetensors', 'model-00033-of-00033.safetensors'])
+new: streaming model-00031-of-00033.safetensors
+new: streaming model-00032-of-00033.safetensors
+new: streaming model-00033-of-00033.safetensors
+new: 33 tensors kept, 3.49 GiB
+old: streaming model-00031-of-00033.safetensors
+old: streaming model-00032-of-00033.safetensors
+old: streaming model-00033-of-00033.safetensors
+old: 33 tensors kept, 3.49 GiB
+tensors hashed in both uploads: 1238; changed: 0 (MTP 0, main 0)
+weight files with the same LFS id in both uploads (main unchanged there): 33
+main model unchanged: every non-MTP tensor in the changed files has the same bytes
+MTP tensors with the same bytes in both: 31 (mtp.fc_embedding.weight, mtp.fc_hidden.weight, mtp.hyper_connection_mixer.hc_norm.weight, mtp.hyper_connection_mixer.input_mix_weight_down.weight, mtp.hyper_connection_mixer.input_mix_weight_up.weight, mtp.layers.0.attn_hyper_connection.block_inject_weight.weight, mtp.layers.0.attn_hyper_connection.hc_norm.weight, mtp.layers.0.attn_hyper_connection.input_mix_weight_down.weight, mtp.layers.0.attn_hyper_connection.input_mix_weight_up.weight, mtp.layers.0.mlp.experts.down_proj)
+convert new failed with the pinned transformers, retrying with the newest
+
+CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  cu-q4-plain       14.3     14.4     12.9        548    1.06 / -         -, -, -          ref,ref,ref,-   -/-/-
+  GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
+
+Tests
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
