@@ -1,0 +1,10 @@
+Lamplight stand-in bench: RUNNING (so far no problems)
+NVIDIA GeForce RTX 5080, 580.65.06, 16303 MiB
+vulkan device: 1
+no vram-hold: card NOT held to 16 GB
+built on the pod: fc1ccb9
+
+Tests
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
