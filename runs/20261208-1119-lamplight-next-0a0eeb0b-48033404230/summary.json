@@ -1,0 +1,13 @@
+{
+ "rows": {},
+ "tests": {
+  "tla-cuda": {
+   "exit": "0",
+   "ok": true,
+   "line": "Summary: all 2 test(s) passed",
+   "fails": []
+  }
+ },
+ "checks": [],
+ "verdict": "RUNNING (so far no problems)"
+}
