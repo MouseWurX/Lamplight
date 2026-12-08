@@ -27,7 +27,9 @@ cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; [ -n "$SMI" ] && kill "$SMI"
 trap cleanup EXIT INT TERM
 phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
 # live results: the summary so far, after every row and test (the dispatcher pushes it at each new STATUS line)
-live() { PARTIAL=1 "$PY" -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.part" 2>&1 && mv "$OUT/summary.part" "$OUT/summary.txt"; }
+live() { PARTIAL=1 "$PY" -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.part" 2>&1
+  [ -s "$OUT/ab-summary.txt" ] && { echo; echo "== A/B suites (0302)"; cat "$OUT/ab-summary.txt"; } >> "$OUT/summary.part"   # live too
+  mv "$OUT/summary.part" "$OUT/summary.txt"; }
 want() { [ -z "${RUNS_LIST:-}" ] && return 0; case " $RUNS_LIST " in *" $1 "*) return 0;; esac; return 1; }
 
 phase setup
@@ -67,7 +69,7 @@ dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "
 # py=, wbprof) and Qwen 4 rows does not need them (money, Dec 8)
 need_27b() { [ -z "${RUNS_LIST:-}" ] && return 0
   printf '%s' "${EXTRA_ROWS:-}" | tr ';' '\n' | grep -v '|qwen4' | grep -q '|' && return 0
-  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*) ;; *) return 0;; esac; done; return 1; }
+  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|av-35b|sw-35b|pf-35b|qs-35b) ;; *) return 0;; esac; done; return 1; }
 d1=""; d2=""
 if need_27b; then dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; else echo "no 27B row asked: the 27B is not downloaded"; fi
 # Qwen 4 (35B-A3B, its MTP head inside the file), only when an extra row asks for it (5th field "qwen4"):
@@ -97,6 +99,18 @@ open(os.path.join(dest, "first.txt"), "w").write(os.path.join(dest, os.path.base
 PY
   fi
 ;; esac
+da=""; AVB_PID=""
+# Lamplight 0302: Avalon vs Lamplight (av-35b), the card test of every off-by-default speed key (sw-35b, sw-27b),
+# the kernel profile (pf-35b) and the Avalon ports on CUDA and Vulkan (qs-35b)
+AB=0; for r in av-35b sw-35b pf-35b qs-35b; do want $r && [ -n "${RUNS_LIST:-}" ] && AB=1; done
+if [ "$AB" = 1 ]; then
+  for f in ab-suites.sh ab-summary.py; do
+    curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/${LAMPLIGHT_REF:-lamplight-next}/lamplight/bench/standin/$f" -o "$W/$f" || echo "no $f"
+  done
+  AB_PY="$W/ab-summary.py"; . "$W/ab-suites.sh"
+  av_fetch > "$OUT/av-download.log" 2>&1 & da=$!
+  want pf-35b && { pf_tools && phase pf-nsys-ok || phase pf-NO-NSYS; }   # known before the builds
+fi
 # The builds. The GitHub workflow already built this same commit with these same flags (its free check), so this
 # build is known to pass. With ART_CUDA/ART_VK and GH_ART_TOKEN set, the pod takes GitHub's builds instead.
 art() { # id dest
@@ -140,6 +154,7 @@ else
     ( if [ "$NPC" != 1 ]; then SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; fi
       cmake --build "$W/b-vk" -j2 --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump >> "$OUT/build-vk.log" 2>&1 ) ||
       { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }; }
+  { want av-35b || want pf-35b; } && [ "$AB" = 1 ] && { J=$J av_build & AVB_PID=$!; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
   mkdir -p "$W/cu" "$W/vk"; [ "$NPC" = 0 ] && { ln -sfn "$W/b-cu/bin" "$W/cu/bin"; ln -sfn "$W/b-vk/bin" "$W/vk/bin"; }
   git -C "$W/src" rev-parse --short HEAD | sed "s/^/built on the $([ "$NPC" = 1 ] && echo npc || echo pod): /" > "$W/cu/commit.txt"; rm -f "$W/vk/commit.txt"
@@ -157,6 +172,9 @@ cat "$OUT/gpu.txt" "$OUT/hold.txt"
 SMI=$!
 [ -n "$d1" ] && { wait $d1 $d2; ls -l "$M" "$D"; }
 if [ -n "$d3" ]; then wait $d3; Q4M=$(cat "$W/q4/first.txt" 2>/dev/null); echo "qwen4 model: ${Q4M:-download failed, see q4-download.log}"; fi
+{ want av-35b || want pf-35b; } && [ "$AB" = 1 ] && [ -z "$AVB_PID" ] && { av_build & AVB_PID=$!; }   # GitHub's builds: Avalon only here
+[ -n "$AVB_PID" ] && { wait $AVB_PID; ls -l "$AVB/llama-server" 2>&1; }
+[ -n "$da" ] && { wait $da; ls -l "$W"/a35/ 2>/dev/null; }
 phase ready
 
 # quick kernel checks first (a minute), so a broken build shows before the long rows
@@ -235,10 +253,25 @@ if [ -n "${EXTRA_ROWS:-}" ]; then
   done
 fi
 
+# Lamplight 0302's A/B suites (ab-suites.sh; summary in ab-summary.txt)
+if [ "$AB" = 1 ]; then
+  SW_MTP="$AMTP"
+  want av-35b && av_rows
+  want pf-35b && pf_rows
+  want sw-35b && [ -s "$OUT/av-model-files.txt" ] && sweep_rows s35 "$A35/$(basename "$(head -1 "$OUT/av-model-files.txt")")"
+  # Lamplight 0322+: the Avalon kernel ports, each on CUDA and on Vulkan (list sweep-q35.txt)
+  want qs-35b && [ -s "$OUT/av-model-files.txt" ] && sweep_rows q35 "$A35/$(basename "$(head -1 "$OUT/av-model-files.txt")")"
+fi
+if want sw-27b && [ -n "${RUNS_LIST:-}" ]; then
+  [ "$AB" = 1 ] || { for f in ab-suites.sh ab-summary.py; do curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/${LAMPLIGHT_REF:-lamplight-next}/lamplight/bench/standin/$f" -o "$W/$f"; done; AB_PY="$W/ab-summary.py"; . "$W/ab-suites.sh"; }
+  SW_MTP="$D"; sweep_rows s27 "$M"
+fi
+
 # the full op checks against the processor (the longest part; the soft cap stops them first if money runs short)
 exe "$CU/test-backend-ops" && TO=1500 t tbo-cuda "$CU/test-backend-ops" test -b CUDA0
 exe "$VK/test-backend-ops" && [ "$HAVE_VK" = 1 ] && TO=1800 t tbo-vk "$VK/test-backend-ops" test -b Vulkan0
 kill $SMI 2>/dev/null; SMI=""
 "$PY" -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.txt" 2>&1
+[ -s "$OUT/ab-summary.txt" ] && { echo; echo "== A/B suites (0302)"; cat "$OUT/ab-summary.txt"; } >> "$OUT/summary.txt"
 cat "$OUT/summary.txt"
 echo "done $(date -u +%FT%TZ)"

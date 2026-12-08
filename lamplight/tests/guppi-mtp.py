@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# Lamplight 0287 test: GUPPI (LLAMA_GUPPI=1) with an MTP guesser. The rival bench (Dec 6, a rented 4090) crashed before
+# load with GUPPI and a 27B whose MTP head came in its own file (-md): GUPPI measured that file as a whole brain
+# (qwen35 build_qkvz on a tensor the MTP-only file doesn't have). A tiny qwen35moe from tests/test-llama-archs gets one
+# MTP block (as ctx-change-mtp.py), then is split into a trunk-only and an MTP-only file. On a stand-in card
+# (ggml-rpc-server) each way must load, count the guesser in the plan, and draft:
+#   MTP head in the brain's file; MTP head in its own file (-md); a draft brain (-md the whole file, no MTP).
+#   python3 lamplight/tests/guppi-mtp.py <llama.cpp checkout, built with GGML_RPC=ON and LLAMA_BUILD_TESTS=ON> [work folder]
+import json, os, subprocess, sys, tempfile, time, urllib.request
+SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: guppi-mtp.py <llama.cpp checkout, built> [work folder]')
+WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='gmtp-')
+BIN = os.path.join(SRC, 'build', 'bin')
+sys.path.insert(0, os.path.join(SRC, 'gguf-py'))
+sys.path.insert(0, os.path.join(SRC, 'lamplight', 'tests'))
+import numpy as np
+import gguf
+os.makedirs(WORK, exist_ok=True)
+
+def add_mtp(src, dst):
+    r = gguf.GGUFReader(src)
+    arch = 'qwen35moe'
+    n_layer = int(r.fields[f'{arch}.block_count'].contents())
+    n_embd = int(r.fields[f'{arch}.embedding_length'].contents())
+    w = gguf.GGUFWriter(dst, arch)
+    for k, f in r.fields.items():
+        if k.startswith('GGUF.') or k == 'general.architecture':
+            continue
+        t = f.types[0]
+        if k == f'{arch}.block_count':
+            w.add_uint32(k, n_layer + 1); continue
+        if k == f'{arch}.nextn_predict_layers':
+            w.add_uint32(k, 1); continue
+        sub = f.types[-1] if t == gguf.GGUFValueType.ARRAY else None
+        v = f.contents()
+        if sub is not None and len(v) == 0:
+            continue
+        if sub is not None and k.endswith('recurrent_layers') and len(v) == n_layer:
+            v = v + [0]
+        w.add_key_value(k, v, t, sub_type=sub)
+    last = f'blk.{n_layer - 1}.'
+    def put(name, t):
+        w.add_tensor(name, np.array(t.data), raw_shape=list(reversed([int(x) for x in t.shape])), raw_dtype=t.tensor_type)
+    for t in r.tensors:
+        put(t.name, t)
+    for t in r.tensors:
+        if t.name.startswith(last):
+            put(f'blk.{n_layer}.' + t.name[len(last):], t)
+    rng = np.random.default_rng(7)
+    L = f'blk.{n_layer}.nextn.'
+    w.add_tensor(L + 'eh_proj.weight', (rng.standard_normal((n_embd, 2 * n_embd)) * 0.05).astype(np.float32))
+    w.add_tensor(L + 'enorm.weight', np.ones(n_embd, np.float32))
+    w.add_tensor(L + 'hnorm.weight', np.ones(n_embd, np.float32))
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+
+def split(src, dst, keep):
+    r = gguf.GGUFReader(src)
+    w = gguf.GGUFWriter(dst, 'qwen35moe')
+    for k, f in r.fields.items():
+        if k.startswith('GGUF.') or k == 'general.architecture':
+            continue
+        t = f.types[0]
+        sub = f.types[-1] if t == gguf.GGUFValueType.ARRAY else None
+        v = f.contents()
+        if sub is not None and len(v) == 0:
+            continue
+        w.add_key_value(k, v, t, sub_type=sub)
+    for t in r.tensors:
+        if keep(t.name):
+            w.add_tensor(t.name, np.array(t.data), raw_shape=list(reversed([int(x) for x in t.shape])), raw_dtype=t.tensor_type)
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+
+brain = os.path.join(WORK, 'q35-mtp.gguf')
+if not os.path.exists(brain):
+    subprocess.check_call([os.path.join(BIN, 'test-llama-archs'), '-a', 'qwen35moe', '-s', '4', '-o', WORK],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    add_mtp(os.path.join(WORK, 'qwen35moe-moe.gguf'), brain)
+n_layer = int(gguf.GGUFReader(brain).fields['qwen35moe.block_count'].contents()) - 1
+mtp_only = os.path.join(WORK, 'q35-mtp-only.gguf')
+if not os.path.exists(mtp_only):
+    split(brain, mtp_only, lambda n: not (n.startswith('blk.') and int(n.split('.')[1]) < n_layer))
+
+def widen(src, dst, ctx=262144, vocab=65536):
+    # a long native chat and a big vocabulary: a step's rows of scores are what the 5090 sweep (Dec 7) found GUPPI
+    # over-counting (a 27B with its MTP file got 4K of chat)
+    r = gguf.GGUFReader(src)
+    w = gguf.GGUFWriter(dst, 'qwen35moe')
+    for k, f in r.fields.items():
+        if k.startswith('GGUF.') or k == 'general.architecture':
+            continue
+        t = f.types[0]
+        sub = f.types[-1] if t == gguf.GGUFValueType.ARRAY else None
+        v = f.contents()
+        if sub is not None and len(v) == 0:
+            continue
+        if k == 'qwen35moe.context_length': v = ctx
+        if k.endswith('vocab_size'): v = vocab
+        if k == 'tokenizer.ggml.tokens': v = list(v) + [f'<x{i}>' for i in range(len(v), vocab)]
+        if k == 'tokenizer.ggml.token_type': v = list(v) + [1] * (vocab - len(v))
+        if k == 'tokenizer.ggml.scores': v = list(v) + [0.0] * (vocab - len(v))
+        w.add_key_value(k, v, t, sub_type=sub)
+    rng = np.random.default_rng(1)
+    for t in r.tensors:
+        a = np.array(t.data)
+        if t.name in ('token_embd.weight', 'output.weight'):
+            a = np.concatenate([a, (rng.standard_normal((vocab - a.shape[0], a.shape[1])) * 0.02).astype(a.dtype)])
+            w.add_tensor(t.name, a)
+            continue
+        w.add_tensor(t.name, a, raw_shape=list(reversed([int(x) for x in t.shape])), raw_dtype=t.tensor_type)
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+
+wide, wide_mtp = os.path.join(WORK, 'wide-mtp.gguf'), os.path.join(WORK, 'wide-mtp-only.gguf')
+if not os.path.exists(wide_mtp):
+    widen(brain, wide); widen(mtp_only, wide_mtp)
+
+def add_mtp_q4(src, dst):
+    # a tiny qwen4exp with an MTP block: the last block copied, the nextn tensors from the output mixer
+    A = 'qwen4exp'
+    r = gguf.GGUFReader(src); n = int(r.fields[f'{A}.block_count'].contents()); E = int(r.fields[f'{A}.embedding_length'].contents())
+    w = gguf.GGUFWriter(dst, A)
+    for k, f in r.fields.items():
+        if k.startswith('GGUF.') or k == 'general.architecture':
+            continue
+        t = f.types[0]; sub = f.types[-1] if t == gguf.GGUFValueType.ARRAY else None; v = f.contents()
+        if sub is not None and len(v) == 0:
+            continue
+        if k == f'{A}.block_count': v = n + 1
+        elif k == f'{A}.nextn_predict_layers': v = 1
+        elif sub is not None and len(v) == n and not k.startswith('tokenizer'): v = list(v) + [v[-1]]
+        w.add_key_value(k, v, t, sub_type=sub)
+    if f'{A}.nextn_predict_layers' not in r.fields:
+        w.add_uint32(f'{A}.nextn_predict_layers', 1)
+    def put(name, t):
+        w.add_tensor(name, np.array(t.data), raw_shape=list(reversed([int(x) for x in t.shape])), raw_dtype=t.tensor_type)
+    g = {}
+    for t in r.tensors:
+        put(t.name, t); g[t.name] = t
+    for t in r.tensors:
+        if t.name.startswith(f'blk.{n - 1}.'):
+            put(f'blk.{n}.' + t.name[len(f'blk.{n - 1}.'):], t)
+    L = f'blk.{n}.nextn.'
+    for nm, sn in [('hc_head_norm', 'output_hc_norm'), ('hc_head_down', 'output_hc_down'), ('hc_head_up', 'output_hc_up')]:
+        put(L + nm + '.weight', g[sn + '.weight'])
+    hc_dim = int(g['output_hc_down.weight'].shape[0])
+    rng = np.random.default_rng(3)
+    w.add_tensor(L + 'eh_proj.weight', (rng.standard_normal((E, 2 * E)) * 0.05).astype(np.float32))
+    w.add_tensor(L + 'enorm.weight', np.ones(E, np.float32))
+    w.add_tensor(L + 'hnorm.weight', np.ones(hc_dim, np.float32))
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+
+q4 = os.path.join(WORK, 'q4-mtp.gguf')
+if not os.path.exists(q4):
+    subprocess.check_call([os.path.join(BIN, 'test-llama-archs'), '-a', 'qwen4exp', '-s', '4', '-o', WORK],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    add_mtp_q4(os.path.join(WORK, 'qwen4exp-moe.gguf'), q4)
+
+fails = 0
+def check(name, ok, why=''):
+    global fails
+    print(('PASS ' if ok else 'FAIL ') + name + (f' ({why})' if why and not ok else ''), flush=True)
+    fails += not ok
+def post(port, path, body, timeout=120):
+    req = urllib.request.Request(f'http://127.0.0.1:{port}{path}', json.dumps(body).encode(), {'Content-Type': 'application/json'})
+    return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+
+RPC = 50297
+rpc = subprocess.Popen([os.path.join(BIN, 'ggml-rpc-server'), '-H', '127.0.0.1', '-p', str(RPC)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(1)
+procs = []
+def run(name, port, extra, model=None, card_kib='4000000', env_more=None, want_drafts=True):
+    log = os.path.join(WORK, f'{name}.log')
+    env = {**os.environ, 'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_MARGIN_MIB': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': card_kib, 'LLAMA_RS_REPLAY': '1', **(env_more or {})}
+    p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', model or brain, '--port', str(port), '-t', '2', '-np', '1',
+                          '--rpc', f'127.0.0.1:{RPC}', *extra], stdout=subprocess.DEVNULL, stderr=open(log, 'w'), env=env)
+    procs.append(p)
+    up = False
+    for _ in range(300):
+        if p.poll() is not None:
+            break
+        try:
+            urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=1).read(); up = True; break
+        except Exception:
+            time.sleep(0.2)
+    plan, drafted, words = {}, 0, []
+    if up:
+        plan = post(port, '/context', {'guppi': True}).get('plan') or {}
+        for _ in range(2):
+            r = post(port, '/completion', {'prompt': 'a b c d e f g h', 'n_predict': 32, 'temperature': 0, 'ignore_eos': True, 'cache_prompt': False})
+            drafted = max(drafted, (r.get('timings') or {}).get('draft_n') or 0)
+            words.append(r.get('content'))
+    p.terminate()
+    try: p.wait(timeout=20)
+    except subprocess.TimeoutExpired: p.kill(); p.wait()
+    t = open(log, errors='replace').read()
+    if want_drafts:
+        check(f'{name}: loads (no crash)', up, f'exit {p.returncode}: ' + t[-1200:])
+    if want_drafts:
+        check(f'{name}: the plan counts the guesser', plan.get('guesser') is True and plan.get('guesser_mib', 0) > 0, plan)
+        check(f'{name}: drafts', drafted > 0, drafted)
+    return plan, t, drafted, words
+try:
+    run('MTP head in the file', 18797, ['--spec-type', 'draft-mtp'])
+    run('MTP head in its own file (-md)', 18798, ['-md', mtp_only, '--spec-type', 'draft-mtp'])
+    run('draft brain (-md)', 18799, ['-md', brain])
+    # a 1 GB stand-in card, a 256K native chat and a 64K vocabulary, MTP head in its own file: the plan's measure must
+    # match the loaded buffers and the chat must use the card (before the fix: 232K of 256K, the step's score rows counted)
+    name = 'wide vocabulary, MTP file'
+    plan, t, _, _ = run(name, 18800, ['-md', wide_mtp, '--spec-type', 'draft-mtp'], model=wide, card_kib='1000000')
+    pn, ln = plan.get('plan_need_mib', -1), plan.get('load_need_mib', -1)
+    check(f'{name}: the plan measured what the load holds', pn > 0 and ln > 0 and abs(pn - ln) <= 16, (pn, ln))
+    check(f'{name}: the whole native chat fits', plan.get('n_ctx') == 262144, plan.get('n_ctx'))
+    check(f'{name}: the log says plan vs load', 'the plan measured' in t, t[-800:])
+    # Qwen 4's MTP head drafts by default (the owner, Dec 8: words repeat with it on, so it goes on)
+    name = 'Qwen 4 with its MTP head, nothing asked'
+    plan, t, d, words = run(name, 18801, [], model=q4)
+    check(f'{name}: MTP drafting turned on by GUPPI', any('MTP drafting on' in n for n in plan.get('notes', [])), plan.get('notes'))
+    check(f'{name}: the same words on both passes', words[0] is not None and words[0] == words[1], words)
+    # experts in RAM: n-max 1 (Lightsmith, Dec 8: n-max 3 at 0.97x plain with ~13 GB of experts in RAM, n-max 1 at 1.05x)
+    name = 'Qwen 4 with its MTP head, experts in RAM'
+    plan, t, d, _ = run(name, 18803, [], model=q4, card_kib='20000')
+    check(f'{name}: the experts went to RAM, the draft stays 3 long by default', plan.get('experts_in_ram') and
+          not any('n-max (experts in RAM)' in n for n in plan.get('notes', [])), plan.get('notes'))
+    check(f'{name}: the MTP head\'s own experts stay on the card', any("MTP head's experts stay on the card" in n for n in plan.get('notes', [])), plan.get('notes'))
+    plan, t, d, _ = run(name + ', LLAMA_GUPPI_MTP_RAM_NMAX=1', 18804, [], model=q4, card_kib='20000', env_more={'LLAMA_GUPPI_MTP_RAM_NMAX': '1'})
+    check(f'{name}: LLAMA_GUPPI_MTP_RAM_NMAX=1 drafts 1 word a round', plan.get('experts_in_ram') and
+          any('n-max (experts in RAM) 3 -> 1' in n for n in plan.get('notes', [])), plan.get('notes'))
+    name = 'Qwen 4 with its MTP head, LLAMA_GUPPI_MTP=0'
+    plan, t, d, _ = run(name, 18802, [], model=q4, env_more={'LLAMA_GUPPI_MTP': '0'}, want_drafts=False)
+    # (the tiny test file's MTP block doesn't load without MTP, so only the plan's log is read here)
+    check(f'{name}: GUPPI leaves MTP off', 'guppi: ' in t and 'MTP drafting on' not in t, t[-800:])
+finally:
+    for p in procs:
+        if p.poll() is None: p.kill()
+    rpc.terminate()
+    try: rpc.wait(timeout=10)
+    except subprocess.TimeoutExpired: rpc.kill()
+print(f'{fails} failed' if fails else 'all passed')
+sys.exit(1 if fails else 0)

@@ -1,0 +1,31 @@
+# Lamplight 0302: Qwen4-35B-A3B UD-Q4_K_XL on the card held to 16 GB, GUPPI on (added by ab-suites.sh), Turbo off.
+# One off-by-default key a row on top of GUPPI's plan; words compared with the base row. name|env|args ($MTP = MTP head)
+base||
+lend|LLAMA_MOE_CACHE_LEND=8192|-b 8192
+lend-behind|LLAMA_MOE_CACHE_LEND=8192 LLAMA_MOE_CACHE_LEND_BEHIND=256|-b 8192
+read-layers|LLAMA_MOE_CACHE_READ_LAYERS=1024|
+mask-build|LLAMA_KQ_MASK_BUILD=1|
+mask-pos|LLAMA_KQ_MASK_POS=1|
+lookahead|LLAMA_MOE_LOOKAHEAD=8|
+look-deep|LLAMA_MOE_LOOKAHEAD=8 LLAMA_MOE_LOOKAHEAD_DEPTH=1,2,4|
+borrow|LLAMA_MOE_CACHE_BORROW=1|-b 16384
+step-tune|LLAMA_GUPPI_STEP_TUNE=1|
+step-fit|LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_STEP_FIT=1 LLAMA_EQUAL_PARTS=1|-b 16384
+borrow-write|LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_WRITE=1|-b 16384
+all-groups|LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=1|-b 16384
+shelf|LLAMA_MOE_CACHE_TAIL=1|
+pinned|LLAMA_MOE_PINNED_UPLOAD=1|
+stream-ahead|LLAMA_MOE_STREAM_AHEAD=1|
+stream-next|LLAMA_MOE_STREAM_AHEAD=1 LLAMA_MOE_STREAM_NEXT=1|
+read-ahead|LLAMA_MOE_CACHE_READ_AHEAD=1|
+lfru|LLAMA_MOE_CACHE_ORDER=lfru|
+reg-ram|LLAMA_MOE_REGISTER_RAM=1|
+async-in|GGML_CUDA_ASYNC_INPUTS=1|
+ple-gate|LLAMA_PLE_GATE_FIRST=1|
+reserve|LLAMA_RESERVE_AT_LOAD=1|
+ckpt|LLAMA_CKPT_LEAN=1|
+alloc-plan|GGML_ALLOC_PLAN=1|
+mtp1|LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 1
+mtp2|LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 2
+mtp2-gate|LLAMA_RS_REPLAY=1 LLAMA_SPEC_GATE_TIME=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 2
+mtp2-fuse|LLAMA_RS_REPLAY=1 LLAMA_MTP_FUSE=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 2

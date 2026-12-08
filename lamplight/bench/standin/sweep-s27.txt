@@ -1,0 +1,19 @@
+# Lamplight 0302: 27B UD-IQ3_XXS (+ its MTP Q4_0 file) on the card held to 16 GB, GUPPI on, Turbo off, the FLYX keys of
+# every stand-in row (0232, 0233). One off-by-default key a row; words compared with the base row (plain).
+# MTP rows draft with MTP alone: ngram-mod learns the warm-up answer and replays it (552 tok/s, Dec 7 run 47796622465).
+base|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1|
+async-in|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_ASYNC_INPUTS=1|
+mask-pos|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_KQ_MASK_POS=1|
+alloc-plan|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_ALLOC_PLAN=1|
+mtp|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+mtp-norm-q8|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_FLYX_NORM_Q8=1 LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+mtp-glu-q8|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_FLYX_GLU_Q8=1 LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+mtp-fuse|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_MTP_FUSE=1 LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+mtp-chain|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_MTP_CHAIN=1 LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+mtp-lean|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_MTP_CHAIN=lean LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+mtp-gate|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_SPEC_GATE_TIME=1 LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+mtp-sign-head|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_DRAFT_HEAD=sign LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+mtp-look-rest|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_SPEC_LOOKUP_REST=1 LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+mtp-async-in|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_ASYNC_INPUTS=1 LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+mtp-reserve|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_RESERVE_AT_LOAD=1 LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling
+mtp-ckpt|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_CKPT_LEAN=1 LLAMA_RS_REPLAY=1|-md $MTP --spec-type draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling

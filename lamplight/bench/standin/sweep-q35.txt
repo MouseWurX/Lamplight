@@ -1,0 +1,7 @@
+# Lamplight 0322+: the Avalon kernel ports (lamplight/handoffs/avalon-port.md), Qwen4-35B-A3B UD-Q4_K_XL on the card
+# held to 16 GB, GUPPI on (added by ab-suites.sh), Turbo off. Each port off by default; every row on CUDA and on Vulkan.
+# name|env|args|backend (empty = CUDA, vk = Vulkan); words compared with the base row of the same backend.
+base||
+gather|LLAMA_QSA_GATHER=1|
+vk-base|||vk
+vk-gather|LLAMA_QSA_GATHER=1||vk

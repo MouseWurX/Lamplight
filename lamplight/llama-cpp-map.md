@@ -65,7 +65,8 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 
 These aren't in llama.cpp at all; they come only from our patches.
 
-- `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive).
+- `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive); since 0286 the warm tier's pins move live (`llama_model_warm_pin`).
+- `tools/server/server-guppi.{h,cpp}`: GUPPI in the engine (0287, `LLAMA_GUPPI=1`): measures the brain and the cards before load and sets chat size, chat memory types, expert cache, reading step; its live part (RAM watch, game mode) is driven from `server-context.cpp` (`guppi_tick`, `guppi_move`).
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
 - `src/models/inkling2.cpp`, `inkling2-loop.cpp`, `raon1.cpp`, `raon1nano.cpp`, `tools/mtmd/models/inkling2v.cpp`: brain families.
 - `common/parsers/inkling.cpp`: Inkling's tool-call parser.
@@ -81,6 +82,8 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-vulkan/vulkan-shaders/` (4 files): Vulkan shaders.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
+- `lamplight/bench/standin/ab-suites.sh`, `ab-summary.py`, `sweep-*.txt` (0302): A/B suites on the stand-in (Avalon vs Lamplight, every off-by-default key); no llama.cpp file changes.
+- `src/models/qwen4exp.cpp`, `src/models/models.h` (0322): `build_qsa_sel` / `build_attn_qsa` gather each word's picked cells when few words are read (`LLAMA_QSA_GATHER=1`).
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `src/models/ergo.cpp`, `conversion/ergo.py` (0312): Amazon Ergo, and cut Ergo with a different expert count per layer (`llama_hparams::n_expert_arr`, `n_expert_layer()`, `n_expert_varies()` in `src/llama-hparams.{h,cpp}`; the per-layer checks in `llama_model_base::load_hparams`; the refusals in `llama-context.cpp`, `llama-adapter.cpp`, `llama-expert-tiers.cpp`).
 - `tools/server/server-context.cpp`, `server-task.h`, `server-context.h`, `server.cpp`, `common/arg.cpp`, `common/common.h` (0315):

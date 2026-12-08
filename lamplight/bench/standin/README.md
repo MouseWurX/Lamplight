@@ -80,6 +80,11 @@ The workflow file must be on the pushed branch (branches from lamplight-next aft
 | `tbo-cuda`, `tbo-vk` | `test-backend-ops` against the processor |
 | `lt-cvec-cuda`, `lt-cvec-vk` | only when named in `Standin-Runs`: `lamplight/tests/live-cvec.py` (0315, live control vector + `llama-act-dump`) on a tiny model and on the bench model (`-tiny`, `-27b`) |
 
+**A/B suites (0302, only when `Standin-Runs:` names them):** `av-35b` = Avalon vs Lamplight on Qwen4-35B-A3B, same
+card and file (Avalon built on the pod); `sw-35b`, `sw-27b` = one off-by-default speed key a row on top of GUPPI. Lists in
+`sweep-s35.txt` / `sweep-s27.txt` (`name|env|args`, first line the base); results in `ab-summary.txt`. See
+`ab-suites.sh`.
+
 Each MTP row's words are compared with plain's (same group, same keys). The summary also gives reading speed
 (tok/s on the long read), first-word time, kept drafts, the GUPPI plan of each row and its card memory.
 
