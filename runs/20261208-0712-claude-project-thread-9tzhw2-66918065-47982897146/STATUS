@@ -25,3 +25,4 @@ perf-cuda-WICKBOOK-WICKBOOK_CUDA_MM_mmq_WICKBOOK_VK_MM_mmq_ 07:29:57
 tbo-op-vk-WICKBOOK-WICKBOOK_CUDA_MM_mmq_WICKBOOK_VK_MM_mmq_ 07:30:29
 perf-vk-WICKBOOK-WICKBOOK_CUDA_MM_mmq_WICKBOOK_VK_MM_mmq_ 07:30:31
 perf-cuda-MUL_MAT-type_a_iq2_xxs_type_b_f32_m__17408_5120_ 07:31:08
+perf-vk-MUL_MAT-type_a_iq2_xxs_type_b_f32_m__17408_5120_ 07:31:56
