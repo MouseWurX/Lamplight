@@ -1,0 +1,9 @@
+{
+ "run": "47991095156",
+ "branch": "claude/project-thread-o11jt7",
+ "ref": "69d06994957e3cb011416c1a0d8432c9651e8e5f",
+ "runs": "cu-cal-plain cu-cal-mtp cu-nq-plain cu-nq-mtp cu-gq-plain cu-gq-mtp cu-bq-plain cu-bq-mtp cu-q4-plain cu-q4-mtp2 cu-q4-mtp3",
+ "rows": "nq-plain|cu|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_FLYX_NORM_Q8=1|-ngl 99 -fa on -c 4096 -np 1;nq-mtp|cu|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_RS_REPLAY=1 GGML_CUDA_FLYX_NORM_Q8=1|-ngl 99 -fa on -c 4096 -np 1 -md $D --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling;gq-plain|cu|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_FLYX_GLU_Q8=1|-ngl 99 -fa on -c 4096 -np 1;gq-mtp|cu|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_RS_REPLAY=1 GGML_CUDA_FLYX_GLU_Q8=1|-ngl 99 -fa on -c 4096 -np 1 -md $D --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling;bq-plain|cu|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_FLYX_NORM_Q8=1 GGML_CUDA_FLYX_GLU_Q8=1|-ngl 99 -fa on -c 4096 -np 1;bq-mtp|cu|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_RS_REPLAY=1 GGML_CUDA_FLYX_NORM_Q8=1 GGML_CUDA_FLYX_GLU_Q8=1|-ngl 99 -fa on -c 4096 -np 1 -md $D --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling;q4-plain|cu|LLAMA_RS_REPLAY=1|-fa on --jinja -c 32768 -np 1 --fit off -ngl 99 --n-cpu-moe 28|qwen4;q4-mtp2|cu|LLAMA_RS_REPLAY=1|-fa on --jinja -c 32768 -np 1 --fit off -ngl 99 --n-cpu-moe 28 --spec-type draft-mtp --spec-draft-n-max 2|qwen4;q4-mtp3|cu|LLAMA_RS_REPLAY=1|-fa on --jinja -c 32768 -np 1 --fit off -ngl 99 --n-cpu-moe 28 --spec-type draft-mtp --spec-draft-n-max 3|qwen4",
+ "cap": 4.0,
+ "queued": "2026-12-08T06:15:01.201994+00:00"
+}
