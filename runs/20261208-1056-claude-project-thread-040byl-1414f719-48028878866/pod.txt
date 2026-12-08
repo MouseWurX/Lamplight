@@ -1,0 +1,4 @@
+pod cw4htkoshnoaez
+price 1.09
+minutes 28.3
+spent_usd_about 0.51
