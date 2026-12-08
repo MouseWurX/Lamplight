@@ -13,3 +13,5 @@ run-ll-ub-8192 14:36:03
 run-ll-ub-16384 14:36:19
 run-ll-win 14:36:39
 run-ll-win-ub4096 14:37:08
+run-ll-win-ub16k 14:37:30
+run-ll-ub16k-mtp 14:37:50
