@@ -87,7 +87,8 @@ static json live_guard_json(const llama_context * ctx) {
     return j;
 }
 
-static common_speculative_output_limits server_output_limits(const common_params & params) {
+// also used by GUPPI (server-guppi.cpp) so its measures reserve the outputs the server will ask for
+common_speculative_output_limits server_output_limits(const common_params & params) {
     if (!params.mmproj.path.empty()) {
         const auto mcaps = mtmd_get_cap_from_file(params.mmproj.path.c_str());
         if (mcaps.gen_audio) {

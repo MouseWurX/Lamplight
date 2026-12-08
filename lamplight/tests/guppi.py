@@ -322,6 +322,16 @@ try:
         check('chat before the cache floor: when the floor squeezes the chat, the cache only gets what the chat leaves',
               plg.get('experts_in_ram') and (plg.get('n_ctx') == NATIVE or (plg.get('moe_cache_floor_mib') == 0 and
               any('only gets what the chat leaves' in n for n in plg.get('notes', [])))), plg)
+        # ... but only up to the floor: the cache keeps the rest (Avalon A/B, Dec 7: a bigger step dropped the floor and
+        # the chat grew to 314K with no cache, 114 -> 50 tok/s)
+        plh, _ = plan_at(home_at[0] * 0.5, {'LLAMA_GUPPI_CHAT_FLOOR': '16384', 'LLAMA_GUPPI_UBATCH': '4096'})
+        dropped = any('only gets what the chat leaves' in n for n in plh.get('notes', []))
+        check('chat before the cache floor: a dropped floor gives the chat its floor, no more',
+              not dropped or plh.get('n_ctx', 0) <= 16384, plh)
+        # the guesser is made after the fill, so the fill leaves its room (Avalon A/B, Dec 7: a 35B's MTP file died on cudaMalloc)
+        pli, _ = plan_at(home_at[0] * 0.5, extra=('-np', '1', '-md', brain, '--spec-draft-n-max', '4'))
+        check('experts in RAM with a guesser: the cache fill leaves the guesser its room',
+              not pli.get('experts_in_ram') or pli.get('fill_spare_mib', 0) >= pli.get('margin_mib', 0) + pli.get('guesser_mib', 1), pli)
 
     # ---- heat guard (Legion Go, Dec 7: hot and throttled, then a hard reset): rests between steps, same words ----
     tf, sf = os.path.join(WORK, 'temp.txt'), os.path.join(WORK, 'slow.txt')
@@ -370,12 +380,12 @@ try:
 
     # ---- the step dance (the owner, Dec 7): the biggest step memory allows, prompts ramp from 256 and settle ----
     # (at 256K of chat a step's mask alone is step x 256K x 2 bytes: 2 GiB at 4096, so the stand-in card is 16 GB here)
-    pl, t = plan_at(16_000_000, {'LLAMA_GUPPI_STEP_TUNE': '1'}, ('-np', '1', '-fa', 'on'))
-    pl0, _ = plan_at(16_000_000, extra=('-np', '1', '-fa', 'on'))
-    check('steps: off by default (the words rule): the base step only', pl0.get('step_max') == pl0.get('n_ubatch'), pl0)
+    pl, t = plan_at(16_000_000, extra=('-np', '1', '-fa', 'on'))
+    pl0, _ = plan_at(16_000_000, {'LLAMA_GUPPI_STEP_TUNE': '0'}, ('-np', '1', '-fa', 'on'))
+    check('steps: LLAMA_GUPPI_STEP_TUNE=0 keeps the base step only', pl0.get('step_max', 0) <= 2048, pl0)
     check('steps: a roomy card makes the context at a bigger step than the base step', pl.get('step_max', 0) > 2048 and pl.get('n_ubatch') == pl.get('step_max'), pl)
     tf2 = os.path.join(WORK, 'temp2.txt'); open(tf2, 'w').write('40')
-    senv = {**G, 'LLAMA_GUPPI_STEP_TUNE': '1', 'LLAMA_GUPPI_TEST_CARD_KIB': '16000000', 'LLAMA_GUPPI_STEP_MAX': '4096', 'LLAMA_GUPPI_TICK_MS': '200', 'LLAMA_GUPPI_TEST_TEMP': tf2}
+    senv = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '16000000', 'LLAMA_GUPPI_STEP_MAX': '4096', 'LLAMA_GUPPI_TICK_MS': '200', 'LLAMA_GUPPI_TEST_TEMP': tf2}
     p, log = serve(18360, senv, ['-np', '1', '-fa', 'on'])
     LONG = [1] + [3 + (i * 53) % 300 for i in range(4200)]
     def read_long():

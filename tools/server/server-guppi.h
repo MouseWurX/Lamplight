@@ -63,7 +63,7 @@ struct guppi_live_out {
 // the step tuner: prompts are read from a tiny step (LLAMA_GUPPI_STEP_MIN, 256) up, doubling while reading gets at least
 // 3% faster (two reads at each step), then it settles on the fastest. Strain (heat, the card's edge, a spill) drops it to
 // the tiny step for a while and the ramp starts again. Only the reading step changes; like any step change it can move
-// the summing order, so a settled step is kept (the same words from then on). Off unless LLAMA_GUPPI_STEP_TUNE=1 (the words rule).
+// the summing order, so a settled step is kept (the same words from then on). On with GUPPI (the owner chose it, Dec 7); LLAMA_GUPPI_STEP_TUNE=0 turns it off.
 struct guppi_steps {
     bool     on = false;
     uint32_t lo = 256, max = 0, cur = 256;
