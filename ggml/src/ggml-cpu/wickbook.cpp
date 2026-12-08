@@ -9,6 +9,9 @@
 static constexpr int64_t WB_TILE = GGML_WICKBOOK_TILE;
 
 size_t ggml_compute_forward_wickbook_work_size(const ggml_tensor * dst, int n_tasks) {
+    if (ggml_get_op_params_i32(dst, 0) == 1) {
+        return 0;
+    }
     const int64_t K = dst->src[5]->ne[0];
     const int64_t T = ggml_nrows(dst->src[1]);
     // the turned columns, then one decoded row a thread (each padded to a cache line)
@@ -49,6 +52,21 @@ static void wb_decode_row(const uint8_t * idx, const int8_t * book, const int32_
 }
 
 void ggml_compute_forward_wickbook(const ggml_compute_params * params, ggml_tensor * dst) {
+    const int mode = ggml_get_op_params_i32(dst, 0);  // 0 turn + product, 1 the turn alone, 2 the product of a turned input
+    if (mode == 1) {
+        const ggml_tensor * x = dst->src[1];
+        const int8_t * sg = (const int8_t *) dst->src[5]->data;
+        const int64_t K = dst->src[5]->ne[0];
+        for (int64_t t = params->ith; t < ggml_nrows(x); t += params->nth) {
+            const float * xs = (const float *) ((const char *) x->data + t*x->nb[1]);
+            float * xo = (float *) dst->data + t*K;
+            for (int64_t k = 0; k < K; k++) {
+                xo[k] = sg[k] < 0 ? -xs[k] : xs[k];
+            }
+            ggml_wickbook_fwht(xo, K);
+        }
+        return;
+    }
     const ggml_tensor * idx  = dst->src[0];
     const ggml_tensor * x    = dst->src[1];
     const ggml_tensor * book = dst->src[2];
@@ -71,6 +89,10 @@ void ggml_compute_forward_wickbook(const ggml_compute_params * params, ggml_tens
     for (int64_t t = ith; t < T; t += nth) {
         const float * xs = (const float *) ((const char *) x->data + t*x->nb[1]);
         float * xo = xr + t*K;
+        if (mode == 2) {
+            memcpy(xo, xs, K*sizeof(float));
+            continue;
+        }
         for (int64_t k = 0; k < K; k++) {
             xo[k] = sg[k] < 0 ? -xs[k] : xs[k];
         }

@@ -72,10 +72,10 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294). No llama.cpp file changes.
 - `ggml/src/ggml-wickbook.c`, `ggml/src/ggml-cpu/wickbook.{h,cpp}`, `ggml/src/ggml-cuda/wickbook.{cu,cuh}`,
-  `ggml/src/ggml-vulkan/vulkan-shaders/wickbook_{mv,mv2,rot,dequant,scale,mmq}.comp`, `wickbook_common.glsl`, `lamplight/tests/wickbook.py`: WickBook, the Models
+  `ggml/src/ggml-vulkan/vulkan-shaders/wickbook_{mv,mv2,mv3,rot,dequant,scale,mmq}.comp`, `wickbook_common.glsl`, `lamplight/tests/wickbook.py`: WickBook, the Models
   project's code-book weights (0304); hooks in `src/llama-model.cpp` (`create_wickbook_part`, `load_wickbook_meta`),
   `src/llama-model-loader.cpp` (`select_weight_buft` / `weight_buft_supported`: parts placed by a WickBook probe) and
-  `src/llama-graph.cpp` (`build_lora_mm`).
+  `src/llama-graph.{h,cpp}` (`build_lora_mm`; `wb_turned`, one input turn for parts with shared signs).
 
 ## How a reply flows through it
 

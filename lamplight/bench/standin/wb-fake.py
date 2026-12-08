@@ -4,7 +4,9 @@
 # books and random indices of the asked width; every other tensor and key is copied as it is. The copy writes nonsense,
 # but it has exactly the shapes, sizes and kernels of a real WickBook brain (the Models project's files are private),
 # so it times the engine next to the stock file it came from on the same card.
-#   python3 -I wb-fake.py <src.gguf> <dst.gguf> [d4b8|d4b12|d2b12] [gguf-py folder]
+#   python3 -I wb-fake.py <src.gguf> <dst.gguf> [d4b8|d4b12|d2b12|...][s] [gguf-py folder]
+# A trailing s (d4b8s) shares signs as the Models project's shared-sign files do: in each block q/k/v/qkv/attn_gate keep
+# byte-identical copies of one sign vector a width, ffn gate/up of another.
 import os, sys
 src, dst = sys.argv[1], sys.argv[2]
 shape = sys.argv[3] if len(sys.argv) > 3 else 'd4b8'
@@ -12,7 +14,8 @@ sys.path.insert(0, sys.argv[4] if len(sys.argv) > 4 else os.path.join(os.path.di
 import numpy as np
 import gguf
 
-DIM, BITS = int(shape[1]), int(shape.split('b')[1])
+SHARE = shape.endswith('s')
+DIM, BITS = int(shape[1]), int(shape.rstrip('s').split('b')[1])
 assert (DIM, BITS) in ((4, 8), (4, 12), (2, 12)) or (DIM == 4 and 6 <= BITS <= 12) or (DIM == 2 and 7 <= BITS <= 12), shape
 LINEARS = {'attn_q', 'attn_k', 'attn_v', 'attn_output', 'attn_qkv', 'attn_gate', 'ffn_up', 'ffn_gate', 'ffn_down',
            'ssm_out', 'ssm_alpha', 'ssm_beta', 'ssm_in'}
@@ -58,6 +61,7 @@ w.write_header_to_file()
 w.write_kv_data_to_file()
 w.write_ti_data_to_file()
 rng = np.random.default_rng(1)
+shared = {}
 for p in plan:
     if p[0] == 'copy':
         w.write_tensor_data(p[1].data, tensor_endianess=r.endianess)
@@ -73,6 +77,10 @@ for p in plan:
         a = (rng.uniform(0.5, 1.5, size=n) / np.sqrt(K) / 64.0).astype(np.float16)
     else:
         a = np.where(rng.integers(0, 2, size=n) == 1, 1, -1).astype(np.int8)
+        part = stem.split('.')[2]
+        grp = {'attn_q': 'a', 'attn_k': 'a', 'attn_v': 'a', 'attn_qkv': 'a', 'attn_gate': 'a', 'ffn_gate': 'f', 'ffn_up': 'f'}.get(part)
+        if SHARE and grp:
+            a = shared.setdefault((stem.split('.')[1], grp, n), a)
     w.write_tensor_data(a)
 w.close()
 print(f'wb-fake: {coded} linears coded as {shape} in {dst}')

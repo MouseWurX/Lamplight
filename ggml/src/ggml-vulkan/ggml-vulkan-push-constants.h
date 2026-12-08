@@ -208,9 +208,10 @@ struct vk_op_trellis_scale_push_constants {
 struct vk_op_wickbook_push_constants {
     uint32_t K, N, T;
     uint32_t x_off, d_off, idx_off, book_off, rs_off, sign_off, meta_off;
+    uint32_t plain;  // the input is turned already (ggml_wickbook_mul_mat_turned)
 };
 // Lamplight 0304 (wickbook_rot.comp, wickbook_mv2.comp, wickbook_dequant.comp, wickbook_scale.comp, wickbook_mmq.comp and wickbook_mv3.comp)
-struct vk_op_wickbook_rot_push_constants { uint32_t K, x_off, sign_off, first; };
+struct vk_op_wickbook_rot_push_constants { uint32_t K, x_off, sign_off, first, o_off, plain; };
 struct vk_op_wickbook_mv2_push_constants { uint32_t K, N, T, x_off, d_off, idx_off, book_off, rs_off, meta_off; };
 struct vk_op_wickbook_dequant_push_constants { uint32_t K, n0, nc, idx_off, book_off, meta_off; };
 struct vk_op_wickbook_scale_push_constants { uint32_t N, d_off, rs_off, meta_off; };

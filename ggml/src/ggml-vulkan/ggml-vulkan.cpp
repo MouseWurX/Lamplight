@@ -8301,6 +8301,11 @@ static int ggml_vk_trellis_mm_min() {
 // Lamplight 0304: a WickBook-coded linear (ggml_wickbook_mul_mat, wickbook_mv.comp)
 static bool ggml_vk_wickbook_supported(const vk_device & device, const ggml_tensor * op) {
     const ggml_tensor * x = op->src[1];
+    if (ggml_get_op_params_i32(op, 0) == 1) {  // the turn alone
+        return device->pipeline_wickbook_rot[0] != nullptr && x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) &&
+               ggml_is_contiguous(op) && op->src[5]->ne[0] <= (1 << 24) &&
+               (uint64_t) ggml_nrows(x) <= device->properties.limits.maxComputeWorkGroupCount[1];
+    }
     const int64_t K = op->src[5]->ne[0], N = op->src[4]->ne[0];
     return device->pipeline_wickbook_mv[0] != nullptr && x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) &&
            op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) && K <= (1 << 24) && N <= (1 << 24) &&
@@ -8354,7 +8359,22 @@ static uint32_t wb_vk_mv_rows(uint32_t N, uint32_t cores) {
 
 static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
     const vk_device & device = ctx->device;
+    const int mode = ggml_get_op_params_i32(dst, 0);  // 0 turn + product, 1 the turn alone, 2 the product of a turned input
+    if (mode == 1) {
+        const ggml_tensor * x = dst->src[1], * sg = dst->src[5];
+        const uint32_t xmis = get_misalign_bytes(ctx, x), smis = get_misalign_bytes(ctx, sg), dmis = get_misalign_bytes(ctx, dst);
+        GGML_ASSERT(xmis % sizeof(float) == 0 && dmis % sizeof(float) == 0);
+        const uint32_t K = (uint32_t) sg->ne[0];
+        const vk_op_wickbook_rot_push_constants rpc = { K, xmis / 4, smis, 0, dmis / 4, 0 };
+        const vk_subbuffer xb = ggml_vk_tensor_subbuffer(ctx, x, true), sb = ggml_vk_tensor_subbuffer(ctx, sg, true);
+        const vk_subbuffer db = ggml_vk_tensor_subbuffer(ctx, dst, true);
+        vk_pipeline & rot = device->pipeline_wickbook_rot[0];
+        ggml_pipeline_request_descriptor_sets(ctx, rot, 1);
+        ggml_vk_dispatch_pipeline(ctx, subctx, rot, { xb, sb, db, db }, rpc, { K / 128, (uint32_t) ggml_nrows(x), 1 });
+        return;
+    }
     vk_op_wickbook_push_constants pc {};
+    pc.plain = mode == 2 ? 1u : 0u;
     pc.K = (uint32_t) dst->src[5]->ne[0];
     pc.N = (uint32_t) dst->src[4]->ne[0];
     pc.T = (uint32_t) ggml_nrows(dst->src[1]);
@@ -8431,7 +8451,7 @@ static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx,
     for (uint32_t first = 0; first < T; first += Tc) {
         const uint32_t tc = std::min(Tc, T - first);
         {
-            const vk_op_wickbook_rot_push_constants rpc = { K, pc.x_off, pc.sign_off, first };
+            const vk_op_wickbook_rot_push_constants rpc = { K, pc.x_off, pc.sign_off, first, 0, pc.plain };
             ggml_pipeline_request_descriptor_sets(ctx, rot, 1);
             ggml_vk_dispatch_pipeline(ctx, subctx, rot, { x, sign, XB, DB }, rpc, { K / 128, tc, 1 });
             ggml_vk_sync_buffers(ctx, subctx);

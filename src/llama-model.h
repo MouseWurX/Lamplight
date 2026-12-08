@@ -800,6 +800,7 @@ struct llama_wickbook_weight {
     ggml_tensor * meta      = nullptr; // I32 [4, n_tiles], filled at load (ggml_wickbook_meta), on idx's buffer type
     std::vector<int32_t> books, desc;  // wickbook.books.<stem>, wickbook.desc.<stem>
     int64_t K = 0, N = 0;
+    bool sign_shared = false;          // another part's signs are byte-identical; sign then points at one tensor for all
 };
 
 struct llama_wickbook {

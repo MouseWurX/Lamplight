@@ -4165,6 +4165,39 @@ struct ggml_tensor * ggml_wickbook_mul_mat(
     return result;
 }
 
+struct ggml_tensor * ggml_wickbook_mul_mat_turned(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * xr,
+        struct ggml_tensor  * idx,
+        struct ggml_tensor  * book,
+        struct ggml_tensor  * meta,
+        struct ggml_tensor  * row_scale,
+        struct ggml_tensor  * sign) {
+    struct ggml_tensor * result = ggml_wickbook_mul_mat(ctx, xr, idx, book, meta, row_scale, sign);
+    const int32_t mode = 2;
+    ggml_set_op_params_i32(result, 0, mode);
+    return result;
+}
+
+struct ggml_tensor * ggml_wickbook_turn(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * x,
+        struct ggml_tensor  * sign) {
+    const int64_t K = sign->ne[0];
+    GGML_ASSERT(x->type == GGML_TYPE_F32 && x->ne[0] == K && ggml_is_contiguous(x));
+    GGML_ASSERT(K % GGML_WICKBOOK_TILE == 0 && ggml_is_vector(sign) && sign->type == GGML_TYPE_I8);
+
+    struct ggml_tensor * result = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, K, x->ne[1], x->ne[2], x->ne[3]);
+
+    const int32_t mode = 1;
+    ggml_set_op_params_i32(result, 0, mode);
+    result->op     = GGML_OP_WICKBOOK;
+    result->src[1] = x;
+    result->src[5] = sign;
+
+    return result;
+}
+
 struct ggml_tensor * ggml_trellis_get_rows_band(
         struct ggml_context * ctx,
         struct ggml_tensor  * prev,

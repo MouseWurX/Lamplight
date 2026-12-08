@@ -86,7 +86,7 @@ def decode_part(p):
     return W.astype(np.float32)
 
 
-def write_pair(out_wb, out_twin, version=1, break_desc=False, drop=None):
+def write_pair(out_wb, out_twin, version=1, break_desc=False, drop=None, share=False):
     vocab = GGUFReader(os.path.join(SRC, 'models', 'ggml-vocab-llama-spm.gguf'))
     L, D, H, HKV, HD, FF = 2, 256, 4, 1, 64, 640
     rng = np.random.default_rng(7)
@@ -112,9 +112,15 @@ def write_pair(out_wb, out_twin, version=1, break_desc=False, drop=None):
     for i in range(L):
         for w in writers:
             w.add_tensor(f'blk.{i}.attn_norm.weight', np.ones(D, np.float32)); w.add_tensor(f'blk.{i}.ffn_norm.weight', np.ones(D, np.float32))
+        group_sign = {}
         for name, (N, K) in dims.items():
             stem = f'blk.{i}.{name}'
             p = code_part(rng, N, K, shapes[name])
+            # share: q/k/v keep byte-identical copies of one sign vector, gate/up of another (the Models project's
+            # shared-sign files: a copy in every part, no key)
+            grp = {'attn_q': 'qkv', 'attn_k': 'qkv', 'attn_v': 'qkv', 'ffn_gate': 'gu', 'ffn_up': 'gu'}.get(name) if share else None
+            if grp:
+                p['sign'] = group_sign.setdefault(grp, p['sign']).copy()
             writers[1].add_tensor(stem + '.weight', decode_part(p))
             desc = list(p['desc'])
             if break_desc and len(desc) > 2: desc[3] += 1
@@ -157,6 +163,18 @@ for ngl in ([0, 99] if has_card() else [0]):
         _, _, dbg = run_simple(wb, ngl, 2, {'GGML_SCHED_DEBUG': '1'})
         cpu = [l for l in dbg.splitlines() if l.startswith('## SPLIT') and ': CPU #' in l and 'CPU # 0 inputs' not in l]
         check('card: no coded part runs on the processor', '## SPLIT' in dbg and not cpu, '; '.join(cpu[:3]))
+
+# shared signs: found at load, and one input turn for each group (LAMPLIGHT_WICKBOOK_SHARED_TURN=1) writes the same words
+swb, stwin = os.path.join(WORK, 'tiny-wb-shared.gguf'), os.path.join(WORK, 'tiny-twin-shared.gguf')
+write_pair(swb, stwin, share=True)
+for ngl in ([0, 99] if has_card() else [0]):
+    where = 'card' if ngl else 'processor'
+    rc0, t0, _ = run_simple(stwin, ngl)
+    for env in ({}, {'LAMPLIGHT_WICKBOOK_SHARED_TURN': '1'}):
+        rc1, t1, err = run_simple(swb, ngl, env=env)
+        check(f'{where}: shared signs{" + one turn a group" if env else ""}: the twin\'s words', rc0 == 0 and rc1 == 0 and t0 == t1 and t0 != b'',
+              f'twin {t0!r}, coded {t1!r}, {err[-300:]}')
+    check(f'{where}: loader finds the shared signs (6 parts)', '(6 share another' in err, err[-300:])
 
 r = subprocess.run([os.path.join(BIN, 'test-backend-ops'), '-o', 'WICKBOOK'], capture_output=True, text=True, timeout=1800)
 check('test-backend-ops -o WICKBOOK', r.returncode == 0, (r.stdout + r.stderr)[-500:])

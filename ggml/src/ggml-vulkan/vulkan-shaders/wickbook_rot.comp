@@ -17,6 +17,8 @@ layout(push_constant) uniform parameter {
     uint x_off;    // floats
     uint sign_off; // bytes
     uint first;    // first token
+    uint o_off;    // output offset in values (the turn alone writes the op's result)
+    uint plain;    // 1: the input is turned already (only copied / rounded)
 } p;
 
 layout(binding = 0, std430) readonly buffer X    { float data_x[]; };
@@ -44,15 +46,18 @@ void main() {
     const uint sb = p.sign_off + k;
     const uint s = (data_sign[sb >> 2] >> ((sb & 3u) * 8u)) & 0x80u;
     const float xv = data_x[p.x_off + (p.first + t) * p.K + k];
-    v[i] = s != 0u ? -xv : xv;
-    [[unroll]] for (uint h = 1u; h < 128u; h *= 2u) {
-        barrier();
-        const float a = v[i], b = v[i ^ h];
-        barrier();
-        v[i] = (i & h) != 0u ? b - a : a + b;
+    float r = xv;
+    if (p.plain == 0u) {
+        v[i] = s != 0u ? -xv : xv;
+        [[unroll]] for (uint h = 1u; h < 128u; h *= 2u) {
+            barrier();
+            const float a = v[i], b = v[i ^ h];
+            barrier();
+            v[i] = (i & h) != 0u ? b - a : a + b;
+        }
+        r = v[i] * 0.08838834764831845;
     }
-    const float r = v[i] * 0.08838834764831845;
-    const uint o = t * p.K + k;
+    const uint o = p.o_off + t * p.K + k;
 #if defined(OUT_F16)
     data_o[o] = float16_t(r);
 #elif defined(OUT_Q8)

@@ -2734,6 +2734,7 @@ struct test_wickbook : public test_case {
     const int64_t n; // outputs
     const int64_t t; // tokens
     const std::vector<std::array<int, 2>> tiles;
+    const bool turned; // the input turned by its own op (ggml_wickbook_turn + ggml_wickbook_mul_mat_turned)
 
     std::vector<int32_t> books, desc, meta;
     std::vector<float> book_scale;
@@ -2744,7 +2745,7 @@ struct test_wickbook : public test_case {
         for (const auto & b : tiles) {
             ts += (ts.empty() ? "" : "+") + std::string("d") + std::to_string(b[0]) + "b" + std::to_string(b[1]);
         }
-        return VARS_TO_STR3(k, n, t) + ",tiles=" + ts;
+        return VARS_TO_STR3(k, n, t) + ",tiles=" + ts + (turned ? ",turned" : "");
     }
 
     // the CPU sums in another order and turns the input in another way than a card; the int8 prompt paths of CUDA
@@ -2775,8 +2776,8 @@ struct test_wickbook : public test_case {
                mv3("LAMPLIGHT_WICKBOOK_VK_MV", "LAMPLIGHT_WICKBOOK_VK_MM_MIN") ? 5e-4 : 1e-6;
     }
 
-    test_wickbook(int64_t k, int64_t n, int64_t t, std::vector<std::array<int, 2>> tiles)
-        : k(k), n(n), t(t), tiles(std::move(tiles)) {
+    test_wickbook(int64_t k, int64_t n, int64_t t, std::vector<std::array<int, 2>> tiles, bool turned = false)
+        : k(k), n(n), t(t), tiles(std::move(tiles)), turned(turned) {
         std::mt19937 rng(42);
         std::vector<int> book_of(this->tiles.size(), -1);
         for (size_t i = 0; i < this->tiles.size(); i++) {
@@ -2819,7 +2820,8 @@ struct test_wickbook : public test_case {
         ggml_set_name(mt, "wb_meta");
         ggml_set_name(rs, "wb_row_scale");
         ggml_set_name(sign, "wb_sign");
-        ggml_tensor * out = ggml_wickbook_mul_mat(ctx, x, idx, book, mt, rs, sign);
+        ggml_tensor * out = turned ? ggml_wickbook_mul_mat_turned(ctx, ggml_wickbook_turn(ctx, x, sign), idx, book, mt, rs, sign)
+                                   : ggml_wickbook_mul_mat(ctx, x, idx, book, mt, rs, sign);
         ggml_set_name(out, "out");
         return out;
     }
@@ -11800,6 +11802,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_wickbook(512, 200, t, {{4, 12}, {2, 8}}));
         test_cases.emplace_back(new test_wickbook(1280, 640, t, {{4, 7}, {4, 9}, {4, 10}, {4, 11}, {4, 6}}));
         test_cases.emplace_back(new test_wickbook(640, 520, t, {{2, 9}, {2, 10}, {2, 11}, {2, 12}, {2, 8}})); // 4.5-6 bits a weight
+        test_cases.emplace_back(new test_wickbook(512, 200, t, {{4, 8}, {2, 8}, {4, 12}}, true)); // a shared-sign turn
     }
 
     for (int bits = 1; bits <= 6; ++bits) {

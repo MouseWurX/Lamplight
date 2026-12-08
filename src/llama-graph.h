@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <vector>
 #include <memory>
+#include <map>
 #include <set>
 #include <functional>
 #include <map>
@@ -1262,6 +1263,9 @@ struct llm_graph_context {
     ggml_tensor * build_output_mm(
               ggml_tensor * w,
               ggml_tensor * cur) const;
+
+    // Lamplight 0304: inputs turned once for WickBook parts with shared signs, by (input, sign tensor)
+    mutable std::map<std::pair<const ggml_tensor *, const ggml_tensor *>, ggml_tensor *> wb_turned;
 
     // do mat_mul, while optionally apply lora and per-tensor scale
     ggml_tensor * build_lora_mm(

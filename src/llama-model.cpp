@@ -2987,7 +2987,25 @@ void llama_model_base::load_wickbook_meta() {
             at += GGML_PAD(ggml_backend_buft_get_alloc_size(it.first, ww->meta), align);
         }
     }
-    LLAMA_LOG_INFO("%s: %zu WickBook-coded linears\n", __func__, wickbook.weights.size());
+    // byte-identical signs (the Models project's shared-sign files keep a copy in every part; no key names a group):
+    // one tensor for the group, so the graph can turn an input once for every part of it that reads that input
+    std::map<std::string, llama_wickbook_weight *> by_sign;
+    size_t n_shared = 0;
+    for (auto & it : wickbook.weights) {
+        llama_wickbook_weight & ww = it.second;
+        std::string bytes(ggml_nbytes(ww.sign), '\0');
+        ggml_backend_tensor_get(ww.sign, bytes.data(), 0, bytes.size());
+        auto f = by_sign.find(bytes);
+        if (f == by_sign.end()) {
+            by_sign.emplace(std::move(bytes), &ww);
+            continue;
+        }
+        f->second->sign_shared = true;
+        ww.sign_shared = true;
+        ww.sign = f->second->sign;
+        n_shared++;
+    }
+    LLAMA_LOG_INFO("%s: %zu WickBook-coded linears (%zu share another's signs)\n", __func__, wickbook.weights.size(), n_shared);
 }
 
 // the trellis ops assert their inputs' types; a file with other types is refused here, naming the tensor

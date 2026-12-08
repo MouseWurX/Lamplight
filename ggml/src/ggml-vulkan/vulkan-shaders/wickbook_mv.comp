@@ -24,6 +24,7 @@ layout(push_constant) uniform parameter {
     uint rs_off;   // halves
     uint sign_off; // bytes
     uint meta_off; // ints
+    uint plain;    // 1: the input is turned already (ggml_wickbook_mul_mat_turned)
 } p;
 
 layout(binding = 0, std430) readonly buffer IDX  { uint data_idx[]; };
@@ -84,12 +85,15 @@ void main() {
                 const uint sb = p.sign_off + k;
                 const uint s = (data_sign[sb >> 2] >> ((sb & 3u) * 8u)) & 0x80u;
                 v = data_x[p.x_off + tok * p.K + k];
-                v = s != 0u ? -v : v;
+                v = s != 0u && p.plain == 0u ? -v : v;
             }
             xs[i] = v;
         }
         // H128 on each block of 128 (unnormalized; 1/sqrt(128) goes into the final scale)
         [[unroll]] for (uint h = 1u; h < 128u; h *= 2u) {
+            if (p.plain != 0u) {
+                break;
+            }
             barrier();
             for (uint b = tid; b < TT * CH / 2u; b += 128u) {
                 const uint i0 = (b / h) * (2u * h) + (b % h);
@@ -152,7 +156,7 @@ void main() {
     if (live && sub == 0u) {
         const uint hw = p.rs_off + r;
         const vec2 rv = unpackHalf2x16(data_rs[hw >> 1]);
-        const float scale = bscale * ((hw & 1u) != 0u ? rv.y : rv.x) * 0.08838834764831845; // 1/sqrt(128)
+        const float scale = bscale * ((hw & 1u) != 0u ? rv.y : rv.x) * (p.plain != 0u ? 1.0 : 0.08838834764831845); // 1/sqrt(128)
         [[unroll]] for (uint t = 0; t < TT; ++t) {
             const uint tok = t0 + t;
             if (tok < p.T) {

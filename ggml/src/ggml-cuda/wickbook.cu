@@ -65,17 +65,20 @@ static __global__ void wb_rotate(const float * __restrict__ x, int64_t x_stride,
     const int k = blockIdx.x * WB_TILE + i;
     const int64_t t = blockIdx.y;
     const float xv = x[(first + t) * x_stride + k];
-    v[i] = sign[k] < 0 ? -xv : xv;
+    float r = xv;   // sign == nullptr: the input is turned already (ggml_wickbook_mul_mat_turned)
+    if (sign) {
+        v[i] = sign[k] < 0 ? -xv : xv;
 #pragma unroll
-    for (int h = 1; h < WB_TILE; h *= 2) {
+        for (int h = 1; h < WB_TILE; h *= 2) {
+            __syncthreads();
+            const int j = i ^ h;
+            const float a = v[i], b = v[j];
+            __syncthreads();
+            v[i] = (i & h) ? b - a : a + b;
+        }
         __syncthreads();
-        const int j = i ^ h;
-        const float a = v[i], b = v[j];
-        __syncthreads();
-        v[i] = (i & h) ? b - a : a + b;
+        r = v[i] * 0.08838834764831845f;
     }
-    __syncthreads();
-    const float r = v[i] * 0.08838834764831845f;
     if (out) {
         out[t * K + k] = r;
     }
@@ -388,16 +391,19 @@ static __global__ void wb_rotate_q8(const float * __restrict__ x, int64_t x_stri
     const int k = blockIdx.x * WB_TILE + i;
     const int64_t t = blockIdx.y;
     const float xv = x[(first + t) * x_stride + k];
-    v[i] = sign[k] < 0 ? -xv : xv;
+    float r = xv;   // sign == nullptr: the input is turned already
+    if (sign) {
+        v[i] = sign[k] < 0 ? -xv : xv;
 #pragma unroll
-    for (int h = 1; h < WB_TILE; h *= 2) {
-        __syncthreads();
-        const int j = i ^ h;
-        const float a = v[i], b = v[j];
-        __syncthreads();
-        v[i] = (i & h) ? b - a : a + b;
+        for (int h = 1; h < WB_TILE; h *= 2) {
+            __syncthreads();
+            const int j = i ^ h;
+            const float a = v[i], b = v[j];
+            __syncthreads();
+            v[i] = (i & h) ? b - a : a + b;
+        }
+        r = v[i] * 0.08838834764831845f;
     }
-    const float r = v[i] * 0.08838834764831845f;
     float m = warp_reduce_max(fabsf(r));
     if (i % WARP_SIZE == 0) {
         wm[i / WARP_SIZE] = m;
@@ -766,6 +772,10 @@ static __global__ void wb_scale_rows(float * __restrict__ dst, const int32_t * _
 
 bool ggml_cuda_wickbook_supported(const ggml_tensor * op) {
     const ggml_tensor * x = op->src[1];
+    if (ggml_get_op_params_i32(op, 0) == 1) {  // the turn alone
+        return x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) && ggml_is_contiguous(op) && op->src[5]->ne[0] % WB_TILE == 0 &&
+               ggml_nrows(x) <= 65535;
+    }
     const int64_t K = op->src[5]->ne[0], N = op->src[4]->ne[0];
     return x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) && op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
            K % WB_TILE == 0 && K <= INT_MAX / 2 && N <= INT_MAX / 2;
@@ -847,6 +857,14 @@ void ggml_cuda_op_wickbook(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * rs   = dst->src[4];
     const ggml_tensor * sign = dst->src[5];
     cudaStream_t st = ctx.stream();
+    const int mode = ggml_get_op_params_i32(dst, 0);  // 0 turn + product, 1 the turn alone, 2 the product of a turned input
+    if (mode == 1) {
+        const int K1 = (int) sign->ne[0];
+        wb_rotate<<<dim3(K1 / WB_TILE, (unsigned) ggml_nrows(x)), WB_TILE, 0, st>>>((const float *) x->data, K1,
+                (const int8_t *) sign->data, (float *) dst->data, nullptr, K1, 0);
+        return;
+    }
+    const int8_t * sg = mode == 2 ? nullptr : (const int8_t *) sign->data;  // nullptr: the rotate kernels only copy
 
     const int K = (int) sign->ne[0], N = (int) rs->ne[0];
     const int64_t T = ggml_nrows(x);
@@ -871,7 +889,7 @@ void ggml_cuda_op_wickbook(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
             const int tc = (int) std::min(Tc, T - first);
             float * yt = y + first * N;
             wb_rotate_q8<<<dim3(K / WB_TILE, (unsigned) tc), WB_TILE, 0, st>>>((const float *) x->data, K,
-                    (const int8_t *) sign->data, XQ.ptr, XD.ptr, K, first);
+                    sg, XQ.ptr, XD.ptr, K, first);
             const int tt = tc == 1 ? 1 : tc == 2 ? 2 : tc <= 4 ? 4 : 8;
             const dim3 grid((N + 8 * r - 1) / (8 * r), (unsigned) ((tc + tt - 1) / tt));
 #define WB_MV3(TT_, R_) wb_mv3<TT_, R_><<<grid, 256, 0, st>>>(q, bk, mt, rv, XQ.ptr, XD.ptr, yt, K, N, tc)
@@ -895,7 +913,7 @@ void ggml_cuda_op_wickbook(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
             const int tc = (int) std::min(Tc, T - first);
             float * yt = y + first * N;
             wb_rotate_q8<<<dim3(K / WB_TILE, (unsigned) tc), WB_TILE, 0, st>>>((const float *) x->data, K,
-                    (const int8_t *) sign->data, XQ.ptr, XD.ptr, K, first);
+                    sg, XQ.ptr, XD.ptr, K, first);
             if (tc <= 32) {
                 wb_mmq_launch<32>(q, bk, mt, rv, XQ.ptr, XD.ptr, yt, K, N, tc, st);
             } else if (tc <= 64) {
@@ -930,7 +948,7 @@ void ggml_cuda_op_wickbook(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     for (int64_t first = 0; first < T; first += Tc) {
         const int64_t tc = std::min(Tc, T - first);
         float * yt = y + first * N;
-        wb_rotate<<<dim3(K / WB_TILE, (unsigned) tc), WB_TILE, 0, st>>>((const float *) x->data, K, (const int8_t *) sign->data,
+        wb_rotate<<<dim3(K / WB_TILE, (unsigned) tc), WB_TILE, 0, st>>>((const float *) x->data, K, sg,
                 (mm && !q8) ? nullptr : XR.ptr, (mm && !q8) ? XH.ptr : nullptr, K, first);
         if (!mm) {
             if (wb_mv_v1()) {

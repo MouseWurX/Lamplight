@@ -1669,6 +1669,21 @@ extern "C" {
             struct ggml_tensor  * meta,
             struct ggml_tensor  * row_scale,
             struct ggml_tensor  * sign);
+    // the input turn alone, x' = H128 (sign * x) (op_params[0] = 1; src[1] x, src[5] sign), and the product of an input
+    // already turned (op_params[0] = 2; xr = that x'), so parts with byte-identical signs that read the same input
+    // (the Models project's shared-sign files: q/k/v, gate/up) turn it once
+    GGML_API struct ggml_tensor * ggml_wickbook_turn(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * x,
+            struct ggml_tensor  * sign);
+    GGML_API struct ggml_tensor * ggml_wickbook_mul_mat_turned(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * xr,
+            struct ggml_tensor  * idx,
+            struct ggml_tensor  * book,
+            struct ggml_tensor  * meta,
+            struct ggml_tensor  * row_scale,
+            struct ggml_tensor  * sign);
     // host helper (ggml-wickbook.c): checks a part's tables (books: 3 ints a book, dim, bits, entry offset; desc: 2 ints
     // a tile, book number, index byte offset; book_scale: one float a book) against the sizes of its tensors, and fills
     // meta with 4 int32 a tile: dim | bits << 8, the book's first byte, the tile's first index byte, the book scale's
