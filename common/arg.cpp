@@ -2698,7 +2698,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "Rows on the keep list are read as before, every other row reads as zeros (lossy by design, for keep-level sweeps).\n"
         "FILE: text ids and ranges (\"12 40-47\", commas, # comments), a .u32 file (uint32 ids) or a .bits file (1 bit per id)\n"
         "env LLAMA_TABLE_KEEP_TILE=N: the ids are tiles of N rows (default 1)\n"
-        "env LLAMA_TABLE_KEEP_TOP=P: keep only the first P percent of the table's tiles, in the list's order (busiest first)\n"
+        "env LLAMA_TABLE_KEEP_TOP=P: keep the list's first P percent OF THE TABLE's tiles (not of the list), in the list's order\n"
         "env LLAMA_TABLE_COUNT=out.u32: write how often each row was read (one uint32 per row, at exit; 4 bytes of RAM a row)",
         [](common_params &, const std::string & value) {
             common_set_env("LLAMA_TABLE_KEEP", value);
@@ -2710,7 +2710,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "the rest from the drive on demand (turns on LLAMA_TABLE_DIRECT=1's window). Speed only, the words don't change.\n"
         "FILE: the hot rows, busiest first, as for --table-keep (text, .u32 or .bits)\n"
         "env LLAMA_TABLE_HOT_TILE=N: the ids are tiles of N rows (default 1)\n"
-        "env LLAMA_TABLE_HOT_TOP=P: only the first P percent of the table's ids from the list\n"
+        "env LLAMA_TABLE_HOT_TOP=P: only the list's first P percent of the table's ids (of the table, not of the list)\n"
+        "env LLAMA_TABLE_HOT_COUNTS=counts.u32: pick the hot pages by summed reads (LLAMA_TABLE_COUNT's file) instead of a list\n"
+        "env LLAMA_TABLE_DIRECT_THREADS=N: threads reading a gather's missing pages (default 8)\n"
         "env LLAMA_TABLE_HOT_MIB=N: RAM kept for hot rows at most (default 1024); LLAMA_TABLE_DIRECT_MIB: the rest's window",
         [](common_params &, const std::string & value) {
             common_set_env("LLAMA_TABLE_HOT", value);

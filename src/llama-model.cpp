@@ -2396,7 +2396,11 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     if (table_hot && !*table_hot) {
         table_hot = nullptr;
     }
-    if (const char * td = getenv("LLAMA_TABLE_DIRECT"); (td && strcmp(td, "1") == 0) || table_hot) {
+    const char * table_hot_counts = getenv("LLAMA_TABLE_HOT_COUNTS"); // read counts (LLAMA_TABLE_COUNT's file): pages by heat
+    if (table_hot_counts && !*table_hot_counts) {
+        table_hot_counts = nullptr;
+    }
+    if (const char * td = getenv("LLAMA_TABLE_DIRECT"); (td && strcmp(td, "1") == 0) || table_hot || table_hot_counts) {
         const char * tm = getenv("LLAMA_TABLE_DIRECT_MIB");
         const double mib = tm && atof(tm) > 0 ? atof(tm) : 512.0; // a fraction is fine (the tests use a tiny window)
         if (can_prefetch.empty()) {
@@ -2414,11 +2418,29 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             }
         }
         // Lamplight 0306 (Models ask A13): the busiest rows of the word-pair table stay in RAM, the rest are read on demand
-        if (table_hot) {
-            llama_table_window * win = per_layer_tok_embd ? llama_table_window_of(per_layer_tok_embd) : nullptr;
-            if (win == nullptr) {
-                LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_HOT NOT USED: no word-pair table read on demand (per_layer_token_embd with --lazy-mode on)\n", __func__);
-            } else {
+        llama_table_window * hot_win = per_layer_tok_embd ? llama_table_window_of(per_layer_tok_embd) : nullptr;
+        const char * hm = getenv("LLAMA_TABLE_HOT_MIB");
+        const double hot_mib = hm && atof(hm) > 0 ? atof(hm) : 1024.0;
+        if ((table_hot || table_hot_counts) && hot_win == nullptr) {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_HOT NOT USED: no word-pair table read on demand (per_layer_token_embd with --lazy-mode on)\n", __func__);
+        } else if (table_hot_counts) {
+            std::vector<uint32_t> counts;
+            if (FILE * f = fopen(table_hot_counts, "rb")) {
+                counts.resize((size_t) per_layer_tok_embd->ne[1]);
+                counts.resize(fread(counts.data(), sizeof(uint32_t), counts.size(), f));
+                fclose(f);
+            }
+            if (counts.size() != (size_t) per_layer_tok_embd->ne[1]) {
+                throw std::runtime_error(format("LLAMA_TABLE_HOT_COUNTS=%s: needs one uint32 per row (%lld rows), got %zu",
+                                                table_hot_counts, (long long) per_layer_tok_embd->ne[1], counts.size()));
+            }
+            if (table_hot) {
+                LLAMA_LOG_WARN("%s: LLAMA_TABLE_HOT ignored: LLAMA_TABLE_HOT_COUNTS is set\n", __func__);
+            }
+            llama_table_window_pin_counts(hot_win, counts, (size_t) (hot_mib * 1048576.0));
+        } else if (table_hot) {
+            llama_table_window * win = hot_win;
+            {
                 int64_t tile = 1;
                 if (const char * t = getenv("LLAMA_TABLE_HOT_TILE"); t && *t) {
                     tile = atoll(t);
@@ -2426,8 +2448,6 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                         throw std::runtime_error(format("LLAMA_TABLE_HOT_TILE=%s: must be 1 or more", t));
                     }
                 }
-                const char * hm = getenv("LLAMA_TABLE_HOT_MIB");
-                const double hot_mib = hm && atof(hm) > 0 ? atof(hm) : 1024.0;
                 const int64_t n_rows  = per_layer_tok_embd->ne[1];
                 const int64_t n_units = (n_rows + tile - 1) / tile;
                 int64_t n_out = 0;

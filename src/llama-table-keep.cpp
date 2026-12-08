@@ -19,7 +19,7 @@ static bool ends_with(const std::string & s, const char * end) {
 llama_table_keep::~llama_table_keep() {
     const uint64_t looked = n_looked.load(), dropped = n_dropped.load();
     if (looked > 0) {
-        LLAMA_LOG_INFO("table keep: %llu of %llu lookups of %s (%.2f%%) read a dropped row\n",
+        LLAMA_LOG_WARN("table keep: %llu of %llu lookups of %s (%.2f%%) read a dropped row\n",
                        (unsigned long long) dropped, (unsigned long long) looked, what.c_str(), 100.0 * dropped / looked);
     }
 }
@@ -161,7 +161,7 @@ std::shared_ptr<llama_table_keep> llama_table_keep_from_env(const char * table_n
     }
     k->fill_row = first < 0 ? 0 : (int32_t) (first * tile);
 
-    LLAMA_LOG_INFO("table keep: %s keeps %lld of %lld rows (%.2f%%), tiles of %lld rows, from %s%s\n",
+    LLAMA_LOG_WARN("table keep: %s keeps %lld of %lld rows (%.2f%%), tiles of %lld rows, from %s%s\n",
                    table_name, (long long) k->n_kept_rows, (long long) n_rows, 100.0 * k->n_kept_rows / std::max<int64_t>(n_rows, 1),
                    (long long) tile, path, top >= 0.0 ? format(", top %.4g%%", top).c_str() : "");
     if (n_out > 0) {
@@ -198,7 +198,7 @@ llama_table_count::~llama_table_count() {
         used  += v != 0;
     }
     if (ok) {
-        LLAMA_LOG_INFO("table count: %s: %llu reads over %llu of %zu rows written to %s\n", what.c_str(),
+        LLAMA_LOG_WARN("table count: %s: %llu reads over %llu of %zu rows written to %s\n", what.c_str(),
                        (unsigned long long) total, (unsigned long long) used, n.size(), path.c_str());
     } else {
         LLAMA_LOG_ERROR("table count: !!! could not write %s\n", path.c_str());
@@ -214,7 +214,7 @@ std::shared_ptr<llama_table_count> llama_table_count_from_env(const char * table
     c->path = path;
     c->what = table_name;
     c->n.assign((size_t) n_rows, 0);
-    LLAMA_LOG_INFO("table count: counting the reads of %s's %lld rows into %s (written at exit, %.0f MiB of RAM)\n",
+    LLAMA_LOG_WARN("table count: counting the reads of %s's %lld rows into %s (written at exit, %.0f MiB of RAM)\n",
                    table_name, (long long) n_rows, path, n_rows * 4.0 / 1048576.0);
     return c;
 }

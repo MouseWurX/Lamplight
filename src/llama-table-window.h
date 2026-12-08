@@ -22,3 +22,6 @@ bool                 llama_table_window_ensure(llama_table_window * w, const int
 // Lamplight 0306 (LLAMA_TABLE_HOT): keep the pages of these rows (busiest first) in RAM for good, up to max_bytes; they
 // are read by a thread of their own after load, and never count against the window's budget
 void                 llama_table_window_pin_rows(llama_table_window * w, const std::vector<int64_t> & rows, size_t max_bytes);
+// Lamplight 0306 (LLAMA_TABLE_HOT_COUNTS): the same, but the busiest pages by summed read counts (one uint32 per row, as
+// LLAMA_TABLE_COUNT writes), so a page holding many warm rows beats one holding a single hot row
+void                 llama_table_window_pin_counts(llama_table_window * w, const std::vector<uint32_t> & counts, size_t max_bytes);

@@ -3,6 +3,7 @@
 # (LLAMA_TABLE_HOT, Models ask A13). Speed only: the words must not change.
 #  - every row hot, a ranking from LLAMA_TABLE_COUNT cut by LLAMA_TABLE_HOT_MIB or LLAMA_TABLE_HOT_TOP, tiles of 16, with a
 #    tiny window that keeps giving pages back: the same words as the memory map; the hot pages are never given back
+#  - LLAMA_TABLE_HOT_COUNTS (pages by summed reads), 1 and 16 reader threads, the old faulting pages: the same words
 #  - the hot list alone turns the window on; with --lazy-mode off it says NOT USED; --table-hot FILE works like the key
 #   python3 lamplight/tests/table-hot.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
 import os, re, subprocess, sys, tempfile
@@ -90,6 +91,18 @@ code, out, err = run({**TINY, 'LLAMA_TABLE_HOT': ranked, 'LLAMA_TABLE_HOT_TOP': 
 check('LLAMA_TABLE_HOT_TOP=10 of the ranking gives the same words and takes 10% of the rows', code == 0 and out == base
       and h is not None and h[0] == min(len(used), -(-N // 10)), f'{h}')
 
+code, out, err = run({**TINY, 'LLAMA_TABLE_HOT_COUNTS': cnt, 'LLAMA_TABLE_HOT_MIB': str(4 * 4096 / 1048576)})
+check('LLAMA_TABLE_HOT_COUNTS (busiest pages by summed reads) gives the same words', code == 0 and out == base, f'exit {code}')
+m = re.search(r'the (\d+) busiest pages .* hold ([\d.]+)% of the counted reads', err)
+check('LLAMA_TABLE_HOT_COUNTS keeps exactly 4 pages and says what share of reads they hold', m is not None and int(m.group(1)) == 4
+      and hot_of(err)[1] == 4, f'{m.groups() if m else None} kept {hot_of(err)[1]}')
+code, out, err = run({**TINY, 'LLAMA_TABLE_HOT_COUNTS': write('short.u32', b'\0' * 8)})
+check('a counts file of the wrong size stops the load', code != 0 and 'one uint32 per row' in err)
+for name, env in (('one reader thread', {'LLAMA_TABLE_DIRECT_THREADS': '1'}), ('16 reader threads', {'LLAMA_TABLE_DIRECT_THREADS': '16'}),
+                  ('the old faulting pages (LLAMA_TABLE_DIRECT_GUARD=1)', {'LLAMA_TABLE_DIRECT_GUARD': '1'})):
+    code, out, err = run({**TINY, **env, 'LLAMA_TABLE_HOT': ranked, 'LLAMA_TABLE_HOT_MIB': str(2 * 4096 / 1048576)}, ('-b', '64', '-ub', '64'))
+    check(f'{name}, tiny window, small steps: the same words', code == 0 and out == base, f'exit {code}')
+
 tiles = write('tiles.txt', b'0 2 4 6')
 code, out, err = run({**TINY, 'LLAMA_TABLE_HOT': tiles, 'LLAMA_TABLE_HOT_TILE': '16'})
 (h, kept) = hot_of(err)
@@ -102,6 +115,6 @@ check('--table-hot FILE works like the key', code == 0 and out == base and hot_o
 code, out, err = run({'LLAMA_TABLE_HOT': os.path.join(WORK, 'no-such.u32')})
 check('a hot list that can\'t be read stops the load', code != 0)
 help_out = subprocess.run([os.path.join(BIN, 'llama-completion'), '--help'], capture_output=True, text=True).stdout
-check('--help names the keys', all(k in help_out for k in ('LLAMA_TABLE_HOT_MIB', 'LLAMA_TABLE_HOT_TOP', 'LLAMA_TABLE_HOT_TILE')))
+check('--help names the keys', all(k in help_out for k in ('LLAMA_TABLE_HOT_MIB', 'LLAMA_TABLE_HOT_TOP', 'LLAMA_TABLE_HOT_TILE', 'LLAMA_TABLE_HOT_COUNTS', 'LLAMA_TABLE_DIRECT_THREADS')))
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)
