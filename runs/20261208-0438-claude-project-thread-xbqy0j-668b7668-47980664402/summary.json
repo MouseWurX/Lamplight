@@ -1,0 +1,13 @@
+{
+ "rows": {},
+ "tests": {
+  "tbo-op-cuda-WICKBOOK": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
+  }
+ },
+ "checks": [],
+ "verdict": "RUNNING (so far no problems)"
+}

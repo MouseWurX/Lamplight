@@ -1,0 +1,11 @@
+Lamplight stand-in bench: RUNNING (so far no problems)
+NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
+vulkan device: 1
+total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
+built on the pod: 668b766
+
+Tests
+  tbo-op-cuda-WICKBOOK pass  2/2 backends passed
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
