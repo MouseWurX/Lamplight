@@ -1,0 +1,9 @@
+{
+ "run": "48034627865",
+ "branch": "claude/project-thread-7nimcv",
+ "ref": "34e7660b6696999264fd8e123b4e1f6ec025a3d7",
+ "runs": "cu-g-plain cu-g-mtp",
+ "rows": "",
+ "cap": 2.0,
+ "queued": "2026-12-08T10:20:43.434480+00:00"
+}
