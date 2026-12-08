@@ -54,6 +54,14 @@ for f in parts:
 open(os.path.join(dest, "first.txt"), "w").write(os.path.join(dest, os.path.basename(parts[0])))
 PY
 ;; esac
+# The old and new Qwen 4 MTP heads from Qwen's own repo (q4-heads.sh), only when a row names $Q4OLD or $Q4NEW
+d4=""
+case "${EXTRA_ROWS:-}" in *'$Q4OLD'*|*'$Q4NEW'*)
+  apt-get install -y -qq python3-venv python3-pip git cmake ninja-build > /dev/null 2>>"$OUT/apt.log"   # before the builds' apt
+  for f in q4-heads.sh q4-heads.py; do   # older dispatchers fetch only their own kit list
+    [ -s "$KIT/$f" ] || curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/${LAMPLIGHT_REF:-}/lamplight/bench/standin/$f" -o "$KIT/$f"; done
+  REPO="$REPO" LAMPLIGHT_REF="${LAMPLIGHT_REF:-}" bash "$KIT/q4-heads.sh" "$W" "$OUT" "$KIT" "$W/q4" & d4=$!
+;; esac
 # The builds. The GitHub workflow already built this same commit with these same flags (its free check), so this
 # build is known to pass. With ART_CUDA/ART_VK and GH_ART_TOKEN set, the pod takes GitHub's builds instead.
 art() { # id dest
@@ -161,13 +169,24 @@ if [ "$HAVE_VK" = 1 ]; then
 fi
 # extra rows a thread adds without changing this file: EXTRA_ROWS="name|cu or vk|env|args[|model];..." ($D = the 27B's MTP
 # file). model: empty = the 27B, "qwen4" = Qwen 4 35B-A3B (MTP inside the file: --spec-type draft-mtp, no -md).
+# $Q4OLD / $Q4NEW in args = Qwen's old / new Qwen 4 MTP head as an MTP-only file (-md $Q4NEW), made by q4-heads.sh in the
+# shipped head's tensor types. KEYS=abc in env = only those prompts (default abcd).
 if [ -n "${EXTRA_ROWS:-}" ]; then
   IFS=';' read -ra rows <<< "$EXTRA_ROWS"
   for r in "${rows[@]}"; do IFS='|' read -r n be e a mo <<< "$r"; [ -z "$n" ] && continue; a=${a//\$D/$D}; RM=""
+    want "$be-$n" || continue
+    # $Q4OLD / $Q4NEW: the MTP-only files q4-heads.sh makes (waits for it the first time a row needs one)
+    case "$a" in *'$Q4OLD'*|*'$Q4NEW'*)
+      if [ -n "$d4" ]; then phase q4heads-wait; wait $d4; d4=""; cat "$OUT/q4heads-check.txt" 2>/dev/null; fi
+      a=${a//\$Q4OLD/$W/q4heads/old.gguf}; a=${a//\$Q4NEW/$W/q4heads/new.gguf}
+      for f in $a; do case "$f" in "$W"/q4heads/*.gguf) [ -s "$f" ] || { echo "$n: $f missing (see q4heads-check.txt)"; continue 2; };; esac; done;;
+    esac
+    # KEYS=... in the env field picks the prompts for this row (client side, not passed to the server)
+    ck="abcd"; e2=""; for kv in $e; do case "$kv" in KEYS=*) ck=${kv#KEYS=};; *) e2="$e2 $kv";; esac; done; e=$e2
     if [ "$mo" = qwen4 ]; then
       [ -n "$Q4M" ] && [ -s "$Q4M" ] || { echo "$n: no Qwen 4 model (download failed)"; continue; }; RM="$Q4M"
     fi
-    if [ "$be" = vk ]; then CLIENT_ENV="KEYS=abcd" run "vk-$n" "$VK" Vulkan0 "$e" $a; else CLIENT_ENV="KEYS=abcd" run "cu-$n" "$CU" CUDA0 "$e" $a; fi
+    if [ "$be" = vk ]; then CLIENT_ENV="KEYS=$ck" run "vk-$n" "$VK" Vulkan0 "$e" $a; else CLIENT_ENV="KEYS=$ck" run "cu-$n" "$CU" CUDA0 "$e" $a; fi
     RM=""
   done
 fi
