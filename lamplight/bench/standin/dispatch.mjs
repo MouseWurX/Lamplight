@@ -10,7 +10,7 @@
 // dispatcher then never commits more than that in total (each test's cap is held until it ends, then its real
 // cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account. A new balance:
 // write it into standin-dispatch/balance.txt; the running dispatcher takes it (budget = balance - floor, spent reset).
-// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (10), MAX_PRICE (1.5; RTX PRO cards only when a request allows $2.7/h), DEFAULT_CAP (1.5), HARD_MIN (90), MAX_AGE_H (12), POLL_S (60),
+// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (10), MAX_PRICE (1.5; RTX PRO cards only when a request allows $2.7/h), DEFAULT_CAP (1.5), HARD_MIN (90), MAX_AGE_H (12), POLL_S (60), NPC_WAIT_MIN (20: a request that fits npc waits this long for npc-runner.mjs before it is rented; 0 = rent everything),
 //      REQUEUE_MIN (10: no card free keeps the request queued and tries again this often until MAX_AGE_H), RETRY_MIN (0),
 //      GPU_TYPES (see GPUS below), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
 //      SELF_UPDATE (1: it checks lamplight-next every RELOAD_MIN (10) minutes; with a newer dispatch.mjs it starts no new
@@ -186,6 +186,24 @@ const folders = new Map(); // run -> its results folder, kept across tries
 const folderFor = (req) => folders.get(String(req.run)) || `runs/${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-")}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${req.run}`;
 const reqs = new Map(); // run -> request, for the runs running or waiting
 const novk = new Map(); // run -> pods that had no NVIDIA Vulkan
+const npcLeft = new Set(), npcLate = new Set();   // runs logged as left to npc / rented after waiting for npc
+const NPC_WAIT_MIN = +(E.NPC_WAIT_MIN ?? 20);
+// the same rule as npc-runner.mjs
+function fitsNpc(req) {
+  const w = String(req.where || "auto").toLowerCase();
+  if (w === "npc") return true;
+  if (w === "cloud") return false;
+  return !/(^|\s)(kit:|cuda-stack)/.test(String(req.runs || "")) && !(+req.max_price >= 2.7);
+}
+const npcKit = new Map();   // ref -> its pod-bench.sh knows STANDIN_HOST
+async function kitKnowsNpc(ref) {
+  if (!npcKit.has(ref)) {
+    const r = await fetch(`${E.KIT_URL || `https://raw.githubusercontent.com/${REPO}`}/${ref}/lamplight/bench/standin/pod-bench.sh`, { signal: AbortSignal.timeout(30000) }).catch(() => null);
+    if (!r || !r.ok) return false;   // not cached: asked again next pass
+    npcKit.set(ref, /STANDIN_HOST/.test(await r.text()));
+  }
+  return npcKit.get(ref);
+}
 const held_ = new Set(); // runs held behind a test of the same commit (logged once)
 async function job(req) {
   // a request from a workflow without cap_set and with cap 4 took the old default: it gets the new one
@@ -426,6 +444,14 @@ for (;;) {
         continue;
       }
       if (twin) { if (!held_.has(run)) { held_.add(run); log(`run ${run}: held until run ${twin.run} (same commit) ends`); } continue; }
+      // npc first (the owner, Dec 8): a request that fits the 16 GB desktop is left to npc-runner.mjs, which claims it
+      // within minutes. Rented only when npc has not taken it after NPC_WAIT_MIN (the runner is off), never for
+      // "Standin-Where: npc". Kits from before npc runs (no STANDIN_HOST) rent at once.
+      if (NPC_WAIT_MIN > 0 && fitsNpc(req) && await kitKnowsNpc(req.ref)) {
+        const mins = req.queued ? (Date.now() - Date.parse(req.queued)) / 60000 : 0;
+        if (String(req.where) === "npc" || mins < NPC_WAIT_MIN) { if (!npcLeft.has(run)) { npcLeft.add(run); log(`run ${run}: fits npc; left to npc's job queue${String(req.where) === "npc" ? "" : ` (rented if npc has not taken it in ${NPC_WAIT_MIN} min)`}`); } continue; }
+        if (!npcLate.has(run)) { npcLate.add(run); log(`run ${run}: npc did not take it in ${NPC_WAIT_MIN} min; renting`); }
+      }
       if (draining || running.size >= MAX_PODS) break;
       reqs.set(run, req); done.add(run); saveDone(); running.set(run, null);   // counts as busy from now, the pod id comes later
       job(req).then((r) => { if (r === "nocard") { done.delete(run); saveDone(); } }).catch((e) => log(`run ${run}: error ${e}`)).finally(() => running.delete(run));

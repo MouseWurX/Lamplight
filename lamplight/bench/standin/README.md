@@ -21,6 +21,21 @@ Or: Actions tab, "Stand-in bench", Run workflow, pick a branch or commit.
 GitHub then queues the request on branch `standin-queue` (`requests/<run>.json`); the laptop dispatcher picks it up
 within a minute while it runs. A `CLAIMED` file appears in the results folder when its pod starts.
 
+## npc first (the owner's desktop, Dec 8)
+
+A request that fits the 16 GB card runs on npc, through npc's own job queue, and costs nothing. `npc-runner.mjs poll`
+(a scheduled task on npc) claims it on `standin-results` (summary `queued on npc: ...`) and writes one job file into the
+queue; the queue runs `npc-runner.mjs run RUN` when the card is free, which builds the commit and runs `pod-bench.sh` with
+`STANDIN_HOST=npc` (Git Bash in a Visual Studio x64 prompt; no card hold, builds and models kept between runs, only the
+bench's own processes stopped) and pushes the status and summary so far at every step, then the results (`pod.txt` says
+`pod npc`, $0). Settings: `npc-runner.json` on npc (see `npc-runner.example.json`; npc's paths never go in the repo).
+
+What goes where: `Standin-Where: npc` (npc only, never rented), `Standin-Where: cloud` (rented), or no line: npc, unless the
+request runs another kit (`kit:...`, `cuda-stack`) or asks for a big card (`Standin-MaxPrice: 2.7`). The laptop leaves a
+fitting request to npc for `NPC_WAIT_MIN` (20) minutes and rents it only if npc has not claimed it by then (the runner is
+off). A branch whose kit predates this (no `STANDIN_HOST` in its pod-bench.sh: merge lamplight-next) is rented as before.
+How well npc's numbers line up with the rented cards' desktop estimate: unproven in our lab, as we have yet to test.
+
 ## The laptop dispatcher (owner's laptop, started once)
 PowerShell, in a folder for its working files, with the laptop's own RunPod key in `RUNPOD_API_KEY`:
 

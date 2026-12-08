@@ -8,7 +8,13 @@
 # Every MTP row's words are compared with plain's in the same group (summarize.py). Then test-round-rows and
 # test-backend-ops on both backends. RUNS_LIST (optional): space-separated row/test names to do, default all.
 set -uo pipefail
-OUT="${OUT:-/workspace/out}"; W=/workspace/w; KIT="${KIT:-/workspace/kit}"; mkdir -p "$OUT" "$W"
+OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; KIT="${KIT:-/workspace/kit}"; mkdir -p "$OUT" "$W"
+# STANDIN_HOST=npc: the owner's own desktop (Windows, Git Bash inside a Visual Studio x64 prompt, started by npc-runner.mjs
+# through npc's job queue). No apt, no card hold (it IS the 16 GB card), builds and models kept in W between runs,
+# only this bench's own processes are stopped.
+NPC=0; [ "${STANDIN_HOST:-pod}" = npc ] && NPC=1
+PY="${PY:-python3}"
+exe() { [ -x "$1" ] || [ -x "$1.exe" ]; }
 REPO="${REPO:-MouseWurX/Lamplight}"; FREE_MIB="${STANDIN_FREE_MIB:-15360}"
 HF=https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main
 MODEL_URL="${MODEL_URL:-$HF/Qwen3.8-27B-UD-IQ3_XXS.gguf}"; MTP_URL="${MTP_URL:-$HF/MTP/mtp-Qwen3.8-27B-Q4_0.gguf}"
@@ -16,14 +22,16 @@ exec > >(tee -a "$OUT/run.log") 2>&1
 echo "start $(date -u +%FT%TZ)"
 SP=""; SMI=""; HOLD=""
 cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; [ -n "$SMI" ] && kill "$SMI" 2>/dev/null; [ -n "$HOLD" ] && kill "$HOLD" 2>/dev/null
+  [ "$NPC" = 1 ] && { echo "cleanup done $(date -u +%FT%TZ)"; return; }   # npc: never touch the owner's own servers
   pkill -f llama-server 2>/dev/null; pkill -f test-backend-ops 2>/dev/null; pkill -f test-round-rows 2>/dev/null; pkill -f test-llama-archs 2>/dev/null; echo "cleanup done $(date -u +%FT%TZ)"; }
 trap cleanup EXIT INT TERM
 phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
 # live results: the summary so far, after every row and test (the dispatcher pushes it at each new STATUS line)
-live() { PARTIAL=1 python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.part" 2>&1 && mv "$OUT/summary.part" "$OUT/summary.txt"; }
+live() { PARTIAL=1 "$PY" -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.part" 2>&1 && mv "$OUT/summary.part" "$OUT/summary.txt"; }
 want() { [ -z "${RUNS_LIST:-}" ] && return 0; case " $RUNS_LIST " in *" $1 "*) return 0;; esac; return 1; }
 
 phase setup
+if [ "$NPC" = 0 ]; then
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq > "$OUT/apt.log" 2>&1
 apt-get install -y -qq curl unzip python3 libgomp1 libvulkan1 vulkan-tools libegl1 libgl1 libglvnd0 libx11-6 libxext6 libxcb1 > /dev/null 2>>"$OUT/apt.log"
@@ -36,9 +44,11 @@ if ! ls /usr/share/vulkan/icd.d/nvidia_icd.json /etc/vulkan/icd.d/nvidia_icd.jso
     export VK_ICD_FILENAMES="$W/nvidia_icd.json"
   else echo "no libGLX_nvidia: the pod needs NVIDIA_DRIVER_CAPABILITIES=all"; fi
 fi
+fi
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT/gpu.txt" 2>&1
-vulkaninfo --summary > "$OUT/vulkaninfo.txt" 2>&1
+vulkaninfo --summary > "$OUT/vulkaninfo.txt" 2>&1 || { [ "$NPC" = 1 ] && vulkaninfoSDK --summary > "$OUT/vulkaninfo.txt" 2>&1; }
 HAVE_VK=0; grep -q 'PHYSICAL_DEVICE_TYPE_DISCRETE_GPU' "$OUT/vulkaninfo.txt" && HAVE_VK=1
+[ -n "${STANDIN_HAVE_VK:-}" ] && HAVE_VK=$STANDIN_HAVE_VK
 echo "vulkan device: $HAVE_VK" >> "$OUT/gpu.txt"
 # Without NVIDIA Vulkan (only llvmpipe; some RunPod hosts lack the driver's Vulkan part) every Vulkan row would be skipped.
 # When the request has Vulkan work, stop now and ask the dispatcher for another pod (it tries twice more).
@@ -51,7 +61,7 @@ if [ "$HAVE_VK" = 0 ] && need_vk && [ "${STANDIN_ALLOW_NO_VK:-0}" != 1 ]; then
   exit 0
 fi
 # models first: the longest wait
-M="$W/model.gguf"; D="$W/mtp.gguf"
+M="${MODEL_FILE:-$W/model.gguf}"; D="${MTP_FILE:-$W/mtp.gguf}"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
 # the 27B and its MTP head (~13 GB) only when a 27B row will run: a request of only kernel tests (rr-*, tbo-*, op=, perf=,
 # py=, wbprof) and Qwen 4 rows does not need them (money, Dec 8)
@@ -64,7 +74,8 @@ if need_27b; then dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; else
 # every part of one quant (Q4_QUANT, default UD-Q4_K_XL) from Q4_REPO, else the first Qwen4-35B-A3B GGUF repo found (unsloth first)
 Q4M=""; d3=""
 case "${EXTRA_ROWS:-}" in *"|qwen4"*)
-  python3 -I - "${Q4_REPO:-}" "${Q4_QUANT:-UD-Q4_K_XL}" "$W/q4" > "$OUT/q4-download.log" 2>&1 <<'PY' & d3=$!
+  if [ -n "${Q4_FILE:-}" ] && [ -s "$Q4_FILE" ]; then mkdir -p "$W/q4"; printf '%s' "$Q4_FILE" > "$W/q4/first.txt"; else
+  "$PY" -I - "${Q4_REPO:-}" "${Q4_QUANT:-UD-Q4_K_XL}" "$W/q4" > "$OUT/q4-download.log" 2>&1 <<'PY' & d3=$!
 import json, os, sys, urllib.request
 repo, quant, dest = sys.argv[1], sys.argv[2], sys.argv[3]; os.makedirs(dest, exist_ok=True)
 get = lambda u: json.load(urllib.request.urlopen(u, timeout=60))
@@ -78,10 +89,13 @@ else: sys.exit(f"no {quant} files in {cands}")
 print("repo", r, "parts", parts, flush=True)
 for f in parts:
     out = os.path.join(dest, os.path.basename(f))
-    if not os.path.exists(out) and os.system(f"curl -fL --retry 4 -s -o '{out}.part' 'https://huggingface.co/{r}/resolve/main/{f}' && mv '{out}.part' '{out}'"):
-        sys.exit(f"download failed: {f}")
+    if not os.path.exists(out):
+        import subprocess
+        if subprocess.run(["curl", "-fL", "--retry", "4", "-s", "-o", out + ".part", f"https://huggingface.co/{r}/resolve/main/{f}"]).returncode: sys.exit(f"download failed: {f}")
+        os.replace(out + ".part", out)
 open(os.path.join(dest, "first.txt"), "w").write(os.path.join(dest, os.path.basename(parts[0])))
 PY
+  fi
 ;; esac
 # The builds. The GitHub workflow already built this same commit with these same flags (its free check), so this
 # build is known to pass. With ART_CUDA/ART_VK and GH_ART_TOKEN set, the pod takes GitHub's builds instead.
@@ -95,7 +109,7 @@ if [ -n "${ART_CUDA:-}" ] && [ -n "${GH_ART_TOKEN:-}" ] && nvidia-smi --query-gp
   art "$ART_VK" "$W/vk" || echo "Vulkan build download failed"
 else
   phase building
-  apt-get install -y -qq git cmake ninja-build xz-utils libvulkan-dev > /dev/null 2>>"$OUT/apt.log"
+  [ "$NPC" = 0 ] && apt-get install -y -qq git cmake ninja-build xz-utils libvulkan-dev > /dev/null 2>>"$OUT/apt.log"
   mkdir -p "$W/src" && git -C "$W/src" init -q && git -C "$W/src" fetch -q --depth 1 "https://github.com/$REPO" "${LAMPLIGHT_REF:?LAMPLIGHT_REF not set}" &&
     git -C "$W/src" checkout -q FETCH_HEAD || echo "checkout of $LAMPLIGHT_REF failed"
   COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF"
@@ -105,23 +119,25 @@ else
   J=$(( $(nproc) / 2 )); [ "$J" -lt 2 ] && J=2
   ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
     cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs > "$OUT/build-cu.log" 2>&1 &&
-    nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1 ) & bc=$!
-  ( mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
-    SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
-    cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-vk.log" 2>&1 &&
+    { [ "$NPC" = 1 ] || nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1; } ) & bc=$!
+  ( if [ "$NPC" = 1 ]; then VKLIB=""   # npc: its own Vulkan SDK (VULKAN_SDK)
+    else mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
+      SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; VKLIB="-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so"; fi
+    cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON $VKLIB > "$OUT/cmake-vk.log" 2>&1 &&
     cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs > "$OUT/build-vk.log" 2>&1 ) & bv=$!
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
   wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
-  mkdir -p "$W/cu" "$W/vk"; ln -sfn "$W/b-cu/bin" "$W/cu/bin"; ln -sfn "$W/b-vk/bin" "$W/vk/bin"
-  git -C "$W/src" rev-parse --short HEAD | sed 's/^/built on the pod: /' > "$W/cu/commit.txt"
+  mkdir -p "$W/cu" "$W/vk"; [ "$NPC" = 0 ] && { ln -sfn "$W/b-cu/bin" "$W/cu/bin"; ln -sfn "$W/b-vk/bin" "$W/vk/bin"; }
+  git -C "$W/src" rev-parse --short HEAD | sed "s/^/built on the $([ "$NPC" = 1 ] && echo npc || echo pod): /" > "$W/cu/commit.txt"; rm -f "$W/vk/commit.txt"
 fi
-CU="$W/cu/bin"; VK="$W/vk/bin"
+CU="$W/cu/bin"; VK="$W/vk/bin"; [ "$NPC" = 1 ] && { CU="$W/b-cu/bin"; VK="$W/b-vk/bin"; }
 cat "$W/cu/commit.txt" "$W/vk/commit.txt" > "$OUT/lamplight-commit.txt" 2>/dev/null
 # hold the card down to the owner's free memory
-if [ -x "$CU/vram-hold" ]; then
+if exe "$CU/vram-hold"; then
   "$CU/vram-hold" "$FREE_MIB" > "$OUT/hold.txt" 2>&1 & HOLD=$!
   for i in $(seq 1 60); do [ -s "$OUT/hold.txt" ] && break; sleep 1; done
+elif [ "$NPC" = 1 ]; then echo "npc: the owner's own 16 GB card (not held; the desktop's own use counts)" > "$OUT/hold.txt"
 else echo "no vram-hold: card NOT held to 16 GB" > "$OUT/hold.txt"; fi
 cat "$OUT/gpu.txt" "$OUT/hold.txt"
 ( while :; do nvidia-smi --query-gpu=utilization.gpu,power.draw,memory.used --format=csv,noheader 2>/dev/null | sed "s/^/$(date +%T),/"; sleep 2; done ) > "$OUT/smi.csv" &
@@ -133,17 +149,17 @@ phase ready
 # quick kernel checks first (a minute), so a broken build shows before the long rows
 t() { local name=$1; shift; want "$name" || return 0; phase "$name"
   timeout "${TO:-600}" "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
-[ -x "$CU/test-round-rows" ] && { t rr-cuda "$CU/test-round-rows" CUDA0; t rr-cuda-exact "$CU/test-round-rows" CUDA0 --exact; }
-[ -x "$VK/test-round-rows" ] && [ "$HAVE_VK" = 1 ] && { t rr-vk "$VK/test-round-rows" Vulkan0; t rr-vk-exact "$VK/test-round-rows" Vulkan0 --exact; }
+exe "$CU/test-round-rows" && { t rr-cuda "$CU/test-round-rows" CUDA0; t rr-cuda-exact "$CU/test-round-rows" CUDA0 --exact; }
+exe "$VK/test-round-rows" && [ "$HAVE_VK" = 1 ] && { t rr-vk "$VK/test-round-rows" Vulkan0; t rr-vk-exact "$VK/test-round-rows" Vulkan0 --exact; }
 # tiny made-up brains of each architecture on the card against the processor (0312: TLA_ARCHS, a regex, default ergo)
-[ -x "$CU/test-llama-archs" ] && t tla-cuda "$CU/test-llama-archs" -a "${TLA_ARCHS:-^ergo$}" -b CUDA0
-[ -x "$VK/test-llama-archs" ] && [ "$HAVE_VK" = 1 ] && t tla-vk "$VK/test-llama-archs" -a "${TLA_ARCHS:-^ergo$}" -b Vulkan0
+exe "$CU/test-llama-archs" && t tla-cuda "$CU/test-llama-archs" -a "${TLA_ARCHS:-^ergo$}" -b CUDA0
+exe "$VK/test-llama-archs" && [ "$HAVE_VK" = 1 ] && t tla-vk "$VK/test-llama-archs" -a "${TLA_ARCHS:-^ergo$}" -b Vulkan0
 
 PORT=8094
 run() { # name bindir dev env args...
   local name=$1 bin=$2 dev=$3 envs=$4; shift 4
   want "$name" || return 0
-  [ -x "$bin/llama-server" ] || { echo "$name: no server build"; return 0; }
+  exe "$bin/llama-server" || { echo "$name: no server build"; return 0; }
   phase "run-$name"; printf 'env: %s\nargs: %s\n' "$envs" "$*" > "$OUT/$name.meta.txt"; rm -f "$OUT/$name.json"
   local pass
   for pass in $(seq 1 "${RUNS:-2}"); do   # a fresh server each pass: nothing to replay from an earlier identical reply
@@ -154,7 +170,7 @@ run() { # name bindir dev env args...
     if [ $ok = 1 ]; then
       [ "$pass" = 1 ] && curl -fs -X POST localhost:$PORT/context -H 'content-type: application/json' -d '{"guppi":true}' > "$OUT/$name.guppi.json" 2>/dev/null
       [ "$pass" = 1 ] && nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader > "$OUT/$name.mem.txt" 2>&1
-      env ${CLIENT_ENV:-} APPEND=1 timeout 1500 python3 -I "$KIT/client.py" "$name" $PORT "$OUT/$name.json" "$KIT/readme-excerpt.txt" >> "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
+      env ${CLIENT_ENV:-} APPEND=1 timeout 1500 "$PY" -I "$KIT/client.py" "$name" $PORT "$OUT/$name.json" "$KIT/readme-excerpt.txt" >> "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
     else echo "$name server did not start"; tail -8 "$OUT/$name.err.txt"; echo "no-start" > "$OUT/$name.fail.txt"; fi
     kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 2
     [ $ok = 1 ] || break
@@ -192,9 +208,9 @@ if [ -n "${EXTRA_ROWS:-}" ]; then
 fi
 
 # the full op checks against the processor (the longest part; the soft cap stops them first if money runs short)
-[ -x "$CU/test-backend-ops" ] && TO=1500 t tbo-cuda "$CU/test-backend-ops" test -b CUDA0
-[ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=1800 t tbo-vk "$VK/test-backend-ops" test -b Vulkan0
+exe "$CU/test-backend-ops" && TO=1500 t tbo-cuda "$CU/test-backend-ops" test -b CUDA0
+exe "$VK/test-backend-ops" && [ "$HAVE_VK" = 1 ] && TO=1800 t tbo-vk "$VK/test-backend-ops" test -b Vulkan0
 kill $SMI 2>/dev/null; SMI=""
-python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.txt" 2>&1
+"$PY" -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.txt" 2>&1
 cat "$OUT/summary.txt"
 echo "done $(date -u +%FT%TZ)"
