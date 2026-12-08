@@ -58,6 +58,8 @@ if REAL:
     rd = gguf.GGUFReader(brain)
     arch = bytes(rd.fields['general.architecture'].parts[-1]).decode()
     L = int(rd.fields[f'{arch}.block_count'].parts[-1][0]); D = int(rd.fields[f'{arch}.embedding_length'].parts[-1][0])
+    if f'{arch}.nextn_predict_layers' in rd.fields:  # MTP layers sit at the end of the file's blocks; the engine's n_layer leaves them out
+        L -= int(rd.fields[f'{arch}.nextn_predict_layers'].parts[-1][0])
     del rd
     print(f'real model {os.path.basename(brain)}: {arch}, {L} layers, n_embd {D}', flush=True)
 else:
