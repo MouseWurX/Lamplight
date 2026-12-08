@@ -1,0 +1,9 @@
+{
+ "run": "47972298853",
+ "branch": "claude/project-thread-2hzs0z",
+ "ref": "aee08ce03a54bf18b3bb137938e37f18bbfd6ef0",
+ "runs": "tla-cuda tla-vk",
+ "rows": "",
+ "cap": 2.0,
+ "queued": "2026-12-08T05:30:26.550262+00:00"
+}
