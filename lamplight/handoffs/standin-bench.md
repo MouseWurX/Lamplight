@@ -110,3 +110,9 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   the new one (the pod's own backstop delete needs a RunPod key in the pod, unproven in our lab, as we have yet to test).
   Now each folder whose CLAIMED pod has no matching pod.txt gets its pod deleted if still up, and a cut-off run
   (empty or RUNNING summary) reruns once (cut-off.txt); twice -> CHECK. Offline test: orphantest.
+- Dec 8 8 AM Edmonton: balance $23.25; budget-limit.txt 6. The owner: "tests can queue for npc again", and chose (card)
+  an npc runner: npc-runner.mjs (poll as a scheduled task; run as npc job-queue jobs), pod-bench.sh STANDIN_HOST=npc,
+  Standin-Where line, laptop NPC_WAIT_MIN (20). Offline test npctest (fits -> npc queue job -> live pushes -> pod npc;
+  cloud/kit/old-kit requests rented). Not yet on npc: needs one setup by the npc device thread (npc-runner.json from
+  npc-runner.example.json, a scheduled task every 5 min, a first manual run). Windows side unproven in our lab, as we
+  have yet to test.
