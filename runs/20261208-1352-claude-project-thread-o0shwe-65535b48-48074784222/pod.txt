@@ -1,0 +1,4 @@
+pod q6ey256z5ia85m
+price 0.39
+minutes 21.5
+spent_usd_about 0.14
