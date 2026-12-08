@@ -88,3 +88,6 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
 - Dec 9 UTC: some RunPod hosts have no NVIDIA Vulkan (vulkaninfo only llvmpipe). The pod now checks right after setup and,
   when the request has Vulkan work, stops with "retry:"; the dispatcher rents another pod (3 tries, then CHECK). A run
   that skipped Vulkan anyway says CHECK (summarize.py), never PASS. STANDIN_ALLOW_NO_VK=1 on the pod skips the check.
+- Dec 8 (2:41 AM Edmonton): a Qwen 4 run hit its cost cap; its last summary still said RUNNING, so the cut-off check
+  (PR 93) took it for a closed window and ran it again (~$2). Fixed: only a folder without pod.txt (never finished) counts
+  as cut off, and a final summary that still says RUNNING becomes CHECK - stopped before the end.

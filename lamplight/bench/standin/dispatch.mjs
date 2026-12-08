@@ -264,6 +264,9 @@ async function rent(req, run, cap, capMin, folder) {
     addSpent(Math.min(cap, mins / 60 * price + 0.05));
     files["pod.txt"] = `pod ${id}\nprice ${price}\nminutes ${mins.toFixed(1)}\nspent_usd_about ${(mins / 60 * price).toFixed(2)}\n`;
     if (!files["summary.txt"]) files["summary.txt"] = "no summary: see STATUS\n";
+    // a pod stopped by the cost cap or lost before its end still has a "RUNNING (so far ...)" summary: say what happened
+    files["summary.txt"] = String(files["summary.txt"]).replace(/^Lamplight stand-in bench: RUNNING \(so far [^)]*\)/,
+      "Lamplight stand-in bench: CHECK - stopped before the end (cost cap or the pod stopped answering); results so far below");
     if (String(files["summary.txt"]).startsWith("retry:")) {
       const n = (novk.get(run) || 0) + 1; novk.set(run, n);
       if (n <= 2) { again = true; waiting.set(run, Date.now()); log(`run ${run}: no NVIDIA Vulkan on that pod; renting another (try ${n + 1} of 3)`); }
@@ -324,7 +327,8 @@ for (;;) {
         if (first.startsWith("waiting:") || first.startsWith("retry:")) { folders.set(run, `runs/${mine}`); waiting.set(run, 0); }
         // a run that still says RUNNING is not this dispatcher's (its runs are in `running`): the window was closed mid-run.
         // Run it again (its old pod was deleted on close, or deletes itself at its cap).
-        else if (first.includes(": RUNNING") && (!req.queued || (Date.now() - Date.parse(req.queued)) / 3600e3 < MAX_AGE_H)) {
+        // pod.txt is written only by the final push: a folder with it ended (cap, timeout), it was not cut off
+        else if (first.includes(": RUNNING") && !fs.existsSync(path.join(resDir, "runs", mine, "pod.txt")) && (!req.queued || (Date.now() - Date.parse(req.queued)) / 3600e3 < MAX_AGE_H)) {
           folders.set(run, `runs/${mine}`); waiting.set(run, 0); done.delete(run);
           log(`run ${run}: was cut off mid-run (the window closed); running it again`);
           pushResults(`runs/${mine}`, { "summary.txt": "waiting: the first try was cut off when the dispatcher window closed; running it again\n" }, `stand-in ${run}: cut off, running again`);
