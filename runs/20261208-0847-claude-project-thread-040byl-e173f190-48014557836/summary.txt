@@ -25,10 +25,18 @@ shipped head types: blk.40.nextn.eh_proj.weight=Q5_K, blk.40.nextn.hc_head_norm.
 token_embd/output: IQ4_NL Q6_K
 new head: quantized to the shipped types (1.3G)
 old head: quantized to the shipped types (1.3G)
+old/new MTP files: 32/32 tensors; type differences: none
+-rw-r--r-- 1 root root 3763560096 Dec  8 08:58 /workspace/w/q4heads/new-bf16.gguf
+-rw-r--r-- 1 root root 1308077728 Dec  8 09:00 /workspace/w/q4heads/new.gguf
+-rw-r--r-- 1 root root 1308077728 Dec  8 09:00 /workspace/w/q4heads/old.gguf
 
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
   cu-q4-plain       14.3     14.4     12.9        548    1.06 / -         -, -, -          ref,ref,ref,-   -/-/-
   cu-q4-ship2       23.2     18.7     19.5        549    1.10 / -         323/371, 234/402, 276/359 NO,NO,NO,-      -/-/-
+  GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
+
+Vulkan            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  vk-q4-plain        3.0      3.2      7.7        196    2.56 / -         -, -, -          ref,ref,ref,-   -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Tests
