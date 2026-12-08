@@ -1,0 +1,9 @@
+{
+ "run": "48043978936",
+ "branch": "claude/project-thread-9tzhw2",
+ "ref": "30018b18af4bbb0299eb7dd1c85c7a1d6e19fdb5",
+ "runs": "wbprof=unsloth/Qwen3.5-4B-GGUF|bartowski/Qwen_Qwen3.5-4B-GGUF|unsloth/Qwen3-4B-GGUF@d4b8,d2b8 wbprof=unsloth/Qwen3.5-4B-GGUF|bartowski/Qwen_Qwen3.5-4B-GGUF|unsloth/Qwen3-4B-GGUF@d4b8,d2b8:LAMPLIGHT_WICKBOOK_VK_MM=mmq wbprof=unsloth/Qwen3.5-4B-GGUF|bartowski/Qwen_Qwen3.5-4B-GGUF|unsloth/Qwen3-4B-GGUF@d4b8:LAMPLIGHT_WICKBOOK_VK_MM=f16 op=WICKBOOK",
+ "rows": "",
+ "cap": 4.0,
+ "queued": "2026-12-08T11:12:06.734732+00:00"
+}
