@@ -393,10 +393,12 @@ try:
     outs = [read_long() for _ in range(12)]
     st = (plan_of(18360).get('live') or {}).get('steps') or {}
     after = [read_long().get('tokens') for _ in range(2)]
-    check('steps: the ramp starts at 256, tries a bigger step, and settles on the faster', st.get('settled') is True and '256' in st.get('read_tok_s', {}) and
-          len(st.get('read_tok_s', {})) >= 2 and 256 <= st.get('step', 0) <= 4096, st)
+    # the plan's step first (5090, Dec 8: starting at 256 read a fresh server's first 32K prompt at 299 tok/s, 1,637 at 2048)
+    check('steps: the ramp starts at the plan\'s step, tries a bigger step, and settles on the faster', st.get('settled') is True and
+          str(st.get('start')) in st.get('read_tok_s', {}) and '256' not in st.get('read_tok_s', {}) and
+          len(st.get('read_tok_s', {})) >= 2 and st.get('start', 0) <= st.get('step', 0) <= 4096, st)
     check('steps: once settled, the same words every time', after[0] == after[1] and after[0] is not None)
-    check('steps: the log shows the ramp', 'step tuner: prompts read from step 256' in text(log) and 'settled on step' in text(log))
+    check('steps: the log shows the ramp', "(the plan's)" in text(log) and 'settled on step' in text(log))
     open(tf2, 'w').write('90'); time.sleep(1)
     st2 = (plan_of(18360).get('live') or {}).get('steps') or {}
     stop(p)

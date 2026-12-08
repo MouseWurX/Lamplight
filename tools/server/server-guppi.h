@@ -66,18 +66,18 @@ struct guppi_live_out {
 // the summing order, so a settled step is kept (the same words from then on). On with GUPPI (the owner chose it, Dec 7); LLAMA_GUPPI_STEP_TUNE=0 turns it off.
 struct guppi_steps {
     bool     on = false;
-    uint32_t lo = 256, max = 0, cur = 256;
+    uint32_t lo = 256, max = 0, cur = 256, start = 256;
     double   prev = -1;
     bool     settled = false;
     int64_t  strain_until = -1;
     std::map<uint32_t, double> rate; // tokens per ms
     std::map<uint32_t, int>    seen;
 
-    void     init(uint32_t max_step);
+    void     init(uint32_t max_step, uint32_t start_step); // start at the plan's step, climb from there
     uint32_t step(int64_t now_ms) const;              // 0 = leave the context's own step
     bool     feed(uint32_t s, int32_t n_tokens, double ms); // a read at step s; true when the step changed
     void     strain(int64_t now_ms, int64_t hold_ms);
-    common_json to_json() const;
+    common_json to_json(int64_t now_ms) const;
 };
 
 struct guppi_live {

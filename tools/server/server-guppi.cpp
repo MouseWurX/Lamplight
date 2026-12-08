@@ -955,6 +955,7 @@ void guppi_plan_load(common_params & p) {
     plan["chat_mib"]       = (int64_t) kv_mib;
     plan["n_ubatch"]       = p.n_ubatch;
     plan["step_max"]       = ub_max;
+    plan["step_start"]     = ub;
     plan["experts_in_ram"] = experts_home;
     plan["moe_cache_floor_mib"] = (int64_t) (cache_floor / 1048576.0);
     plan["moe_cache_fill"] = experts_home;
@@ -1370,11 +1371,15 @@ bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_d
 
 // ---- the step tuner ----
 
-void guppi_steps::init(uint32_t max_step) {
+void guppi_steps::init(uint32_t max_step, uint32_t start_step) {
     lo     = (uint32_t) std::max(32.0, env_num("LLAMA_GUPPI_STEP_MIN", 256));
     max    = std::max(lo, max_step);
-    on     = env_str("LLAMA_GUPPI_STEP_TUNE") != "0" && max > lo;
-    cur    = lo;
+    // the plan's step first, so the first long prompt reads at full speed (5090, Dec 8: starting at 256 read a fresh
+    // server's first 32K prompt at 299 tok/s against 1,637 at the plan's 2048); the tuner climbs from there, and only
+    // strain takes it down to the small failsafe step
+    start  = std::min(max, std::max(lo, start_step));
+    on     = env_str("LLAMA_GUPPI_STEP_TUNE") != "0" && max > start;
+    cur    = start;
     prev   = -1;
     settled = false;
     rate.clear();
@@ -1421,17 +1426,17 @@ void guppi_steps::strain(int64_t now_ms, int64_t hold_ms) {
         return;
     }
     strain_until = now_ms + hold_ms;
-    cur = lo;
+    cur = start; // held at lo until strain_until, then from the plan's step again
     prev = -1;
     settled = false;
     rate.clear();
     seen.clear();
 }
 
-common_json guppi_steps::to_json() const {
+common_json guppi_steps::to_json(int64_t now_ms) const {
     common_json r = common_json::object();
     for (const auto & [k, v] : rate) {
         r[std::to_string(k)] = v * 1000.0; // tokens per second
     }
-    return common_json { {"on", on}, {"step", cur}, {"min", lo}, {"max", max}, {"settled", settled}, {"read_tok_s", r} };
+    return common_json { {"on", on}, {"step", step(now_ms)}, {"min", lo}, {"start", start}, {"max", max}, {"settled", settled}, {"read_tok_s", r} };
 }
