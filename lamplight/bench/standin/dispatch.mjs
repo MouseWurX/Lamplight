@@ -161,6 +161,7 @@ const folders = new Map(); // run -> its results folder, kept across tries
 
 const folderFor = (req) => folders.get(String(req.run)) || `runs/${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-")}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${req.run}`;
 const reqs = new Map(); // run -> request, for the runs running or waiting
+const novk = new Map(); // run -> pods that had no NVIDIA Vulkan
 const held_ = new Set(); // runs held behind a test of the same commit (logged once)
 async function job(req) {
   const run = String(req.run), cap = Math.min(Math.max(+req.cap || 4, 0.5), 12);
@@ -222,7 +223,7 @@ async function rent(req, run, cap, capMin, folder) {
   running.set(run, id);
   log(`run ${run}: pod ${id} at $${price}/h, life at most ${capMin} min`);
   pushResults(folder, { "CLAIMED": `pod ${id} at $${price}/h, started ${new Date().toISOString()}\n` }, `stand-in ${run}: started`);
-  const files = {};
+  const files = {}; let again = false;
   try {
     if (price > MAXP) { log(`run ${run}: price over $${MAXP}/h, deleting`); files["summary.txt"] = `not run: the pod cost $${price}/h, over the $${MAXP} limit\n`; return; }
     const base = POD_URL.replace("{id}", id);
@@ -263,9 +264,15 @@ async function rent(req, run, cap, capMin, folder) {
     addSpent(Math.min(cap, mins / 60 * price + 0.05));
     files["pod.txt"] = `pod ${id}\nprice ${price}\nminutes ${mins.toFixed(1)}\nspent_usd_about ${(mins / 60 * price).toFixed(2)}\n`;
     if (!files["summary.txt"]) files["summary.txt"] = "no summary: see STATUS\n";
+    if (String(files["summary.txt"]).startsWith("retry:")) {
+      const n = (novk.get(run) || 0) + 1; novk.set(run, n);
+      if (n <= 2) { again = true; waiting.set(run, Date.now()); log(`run ${run}: no NVIDIA Vulkan on that pod; renting another (try ${n + 1} of 3)`); }
+      else files["summary.txt"] = "Lamplight stand-in bench: CHECK - no NVIDIA Vulkan on 3 pods in a row; nothing was run\n";
+    }
     pushResults(folder, files, `stand-in results: ${req.branch} ${String(req.ref).slice(0, 8)} (run ${run})`);
     log(`run ${run}: done, about ${mins.toFixed(0)} min, $${(mins / 60 * price).toFixed(2)}; results in ${folder}`);
   }
+  return again ? "nocard" : undefined;
 }
 async function del(id) {
   for (let i = 0; i < 6; i++) {
@@ -314,7 +321,7 @@ for (;;) {
         const mine = have.split(" ").find((d) => d.endsWith(`-${run}`));
         const sum = mine ? path.join(resDir, "runs", mine, "summary.txt") : "";
         const first = sum && fs.existsSync(sum) ? fs.readFileSync(sum, "utf8").split("\n")[0] : "";
-        if (first.startsWith("waiting:")) { folders.set(run, `runs/${mine}`); waiting.set(run, 0); }
+        if (first.startsWith("waiting:") || first.startsWith("retry:")) { folders.set(run, `runs/${mine}`); waiting.set(run, 0); }
         // a run that still says RUNNING is not this dispatcher's (its runs are in `running`): the window was closed mid-run.
         // Run it again (its old pod was deleted on close, or deletes itself at its cap).
         else if (first.includes(": RUNNING") && (!req.queued || (Date.now() - Date.parse(req.queued)) / 3600e3 < MAX_AGE_H)) {
