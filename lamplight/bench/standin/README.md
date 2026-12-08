@@ -31,6 +31,9 @@ every pod it started. If the laptop's key cannot read the balance, set `STANDIN_
 gives) - 10 (the floor, `FLOOR_USD`; the owner set $10 on Dec 8): the dispatcher then never commits more than that in total (spent so far in `standin-dispatch/spent.json`).
 A new balance from the owner goes into `standin-dispatch/balance.txt` (just the number): the running dispatcher sets the
 budget to it - 10 with nothing spent yet, without a restart, and renames the file `balance.used.txt`.
+Batching (the owner, Dec 7): put all of a commit's tests into one `Standin: go` push. The dispatcher runs one test at a time
+per commit: the same commit with the same tests is skipped (`not run: the same commit and tests as run N`), other tests
+of that commit wait until it ends, and a newer commit on the branch replaces a test still waiting for a card.
 It updates itself: when no pod is running it checks `lamplight-next` every `RELOAD_MIN` (10) minutes, and when
 `dispatch.mjs` there is newer it saves it (the old copy as `dispatch.mjs.bak`) and starts it again in the same window. A new
 copy that fails within 2 minutes is rolled back and not loaded again. `SELF_UPDATE=0` turns this off. It never reloads

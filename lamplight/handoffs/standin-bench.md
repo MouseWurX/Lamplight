@@ -77,3 +77,5 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
 - Dec 8: a new balance from the owner goes into standin-dispatch/balance.txt; the running dispatcher takes it (budget =
   balance - 20, spent reset), no restart. Mock-tested.
 - Dec 8: the owner set the RunPod floor to $10 (was $20, meant for big rentals): FLOOR_USD default 10.
+- Dec 8: batching (owner's ask): one test at a time per commit (same tests skipped, other tests held), a newer commit on
+  the branch replaces a test still waiting for a card. Mock-tested. Threads are told via the handoffs.
