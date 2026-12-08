@@ -877,6 +877,13 @@ void guppi_plan_load(common_params & p) {
             env_set("LLAMA_MOE_STEP_FIT", "1");
         }
         notes.push_back("reading steps up to " + std::to_string(ub_max) + " borrow from the expert cache (0048)");
+        // a smaller own step leaves its working memory to the expert cache, so writing is faster, while reads borrow up
+        // to ub_max (Avalon A/B, L40S held to 16 GB, Dec 8, Qwen 4 35B: step 256 wrote 139.5 tok/s against 121 at
+        // 2048-4096). Off until a card run shows borrowed reads keep their speed with it: LLAMA_GUPPI_OWN_STEP=512.
+        if (const int32_t own = (int32_t) env_num("LLAMA_GUPPI_OWN_STEP", 0); own >= 64 && own < ub) {
+            notes.push_back("own step " + std::to_string(ub) + " -> " + std::to_string(own) + " (LLAMA_GUPPI_OWN_STEP): reads borrow above it");
+            ub = own;
+        }
     } else if (on_card && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
         const double share = env_num("LLAMA_GUPPI_STEP_SHARE", 0.125) * (double) card_total;
         const guppi_measure m0 = guppi_measure_at(p, mp, n, pick, ub);
