@@ -73,7 +73,8 @@ These aren't in llama.cpp at all; they come only from our patches.
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294). No llama.cpp file changes.
 - `ggml/src/ggml-wickbook.c`, `ggml/src/ggml-cpu/wickbook.{h,cpp}`, `ggml/src/ggml-cuda/wickbook.{cu,cuh}`,
   `ggml/src/ggml-vulkan/vulkan-shaders/wickbook_mv.comp`, `lamplight/tests/wickbook.py`: WickBook, the Models
-  project's code-book weights (0304); hooks in `src/llama-model.cpp` (`create_wickbook_part`, `load_wickbook_meta`) and
+  project's code-book weights (0304); hooks in `src/llama-model.cpp` (`create_wickbook_part`, `load_wickbook_meta`),
+  `src/llama-model-loader.cpp` (`select_weight_buft` / `weight_buft_supported`: parts placed by a WickBook probe) and
   `src/llama-graph.cpp` (`build_lora_mm`).
 
 ## How a reply flows through it

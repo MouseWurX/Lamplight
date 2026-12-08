@@ -129,10 +129,10 @@ def write_pair(out_wb, out_twin, version=1, break_desc=False, drop=None):
         w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
 
 
-def run_simple(model, ngl, n=24):
+def run_simple(model, ngl, n=24, env=None):
     """(exit code, the output line with the prompt as bytes, stderr); bytes, because random brains write broken UTF-8"""
     r = subprocess.run([os.path.join(BIN, 'llama-simple'), '-m', model, '-n', str(n), '-ngl', str(ngl), PROMPT],
-                       capture_output=True, timeout=600)
+                       capture_output=True, timeout=600, env=dict(os.environ, **(env or {})))
     lines = [l for l in r.stdout.splitlines() if PROMPT.encode() in l]
     return r.returncode, (lines[-1].strip() if lines else b''), r.stderr.decode('utf-8', 'replace')
 
@@ -151,6 +151,12 @@ for ngl in ([0, 99] if has_card() else [0]):
     check(f'{where}: coded file writes the twin\'s words', rc0 == 0 and rc1 == 0 and t0 == t1 and t0 != b'',
           f'twin {t0!r}, coded {t1!r}, {err[-300:]}')
     check(f'{where}: loader names the coded linears', 'WickBook-coded linears' in err)
+    if ngl:
+        # every coded linear must run on the card (only the embedding's split, with no inputs, on the processor): a part left in host memory makes the scheduler split the graph
+        # there and run the op on the processor (the first card runs did, at ~200 ms a token on a 4B)
+        _, _, dbg = run_simple(wb, ngl, 2, {'GGML_SCHED_DEBUG': '1'})
+        cpu = [l for l in dbg.splitlines() if l.startswith('## SPLIT') and ': CPU #' in l and 'CPU # 0 inputs' not in l]
+        check('card: no coded part runs on the processor', '## SPLIT' in dbg and not cpu, '; '.join(cpu[:3]))
 
 r = subprocess.run([os.path.join(BIN, 'test-backend-ops'), '-o', 'WICKBOOK'], capture_output=True, text=True, timeout=1800)
 check('test-backend-ops -o WICKBOOK', r.returncode == 0, (r.stdout + r.stderr)[-500:])
