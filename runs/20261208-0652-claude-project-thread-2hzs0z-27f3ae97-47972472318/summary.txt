@@ -1,0 +1,12 @@
+Lamplight stand-in bench: CHECK - tla-cuda: exit 134
+NVIDIA L40S, 595.112.07, 46068 MiB
+vulkan device: 1
+total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
+built on the pod: 27f3ae9
+
+Tests
+  tla-cuda         FAIL (exit 134)  
+  tla-vk           pass  Summary: all 2 test(s) passed
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.

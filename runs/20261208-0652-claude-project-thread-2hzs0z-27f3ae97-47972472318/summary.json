@@ -1,0 +1,21 @@
+{
+ "rows": {},
+ "tests": {
+  "tla-cuda": {
+   "exit": "134",
+   "ok": false,
+   "line": "",
+   "fails": []
+  },
+  "tla-vk": {
+   "exit": "0",
+   "ok": true,
+   "line": "Summary: all 2 test(s) passed",
+   "fails": []
+  }
+ },
+ "checks": [
+  "tla-cuda: exit 134"
+ ],
+ "verdict": "CHECK"
+}
