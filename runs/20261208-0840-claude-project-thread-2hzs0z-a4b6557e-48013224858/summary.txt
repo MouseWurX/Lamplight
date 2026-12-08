@@ -1,0 +1,12 @@
+Lamplight stand-in bench: CHECK
+NVIDIA RTX PRO 6000 Blackwell Server Edition, 595.112.07, 97887 MiB
+vulkan device: 1
+total 97251 MiB, held 81328 MiB, free now 15365 MiB (target 15360)
+built on the pod: a4b6557
+
+Tests
+  tla-cuda         pass  Summary: all 2 test(s) passed
+  tla-vk           pass  Summary: all 2 test(s) passed
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
