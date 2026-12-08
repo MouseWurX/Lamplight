@@ -8,6 +8,7 @@ CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b
   cu-async         110.2    110.4    109.6       3230    0.24 / 6.83      -, -, -          yes,yes,yes,yes  -/-/-
   cu-g-mtp         323.9    171.0    264.7       2697    0.29 / 8.17      420/626, 335/1036, 403/730 NO,NO,NO,yes    -/-/-
   cu-g-plain       110.0    110.2    109.5       3247    0.24 / 6.80      -, -, -          ref,ref,ref,ref  -/-/-
+  cu-maskpos       110.1    109.9    109.3       3247    0.24 / 6.80      -, -, -          yes,yes,yes,yes  -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Tests
