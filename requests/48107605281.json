@@ -1,0 +1,12 @@
+{
+ "run": "48107605281",
+ "branch": "claude/project-thread-mwvpi9",
+ "ref": "52a81662c1b4931b076bbb6c2332b7a539fa94a2",
+ "runs": "grow-load",
+ "rows": "",
+ "cap": 2.0,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "queued": "2026-12-08T17:05:13.115414+00:00"
+}
