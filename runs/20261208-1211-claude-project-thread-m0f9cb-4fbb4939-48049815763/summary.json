@@ -17,6 +17,12 @@
    "ok": true,
    "line": "ALL PASS",
    "fails": []
+  },
+  "lt-cvec-vk-tiny": {
+   "exit": "0",
+   "ok": true,
+   "line": "ALL PASS",
+   "fails": []
   }
  },
  "checks": [

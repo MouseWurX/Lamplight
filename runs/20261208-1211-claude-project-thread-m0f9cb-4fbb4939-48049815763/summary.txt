@@ -11,6 +11,7 @@ Tests
       FAIL entries of the same direction = the file (words)
       FAIL act-dump info ({'n_embd': 5120, 'n_layer': 64, 'layers': [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
   lt-cvec-cuda-tiny pass  ALL PASS
+  lt-cvec-vk-tiny  pass  ALL PASS
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.
