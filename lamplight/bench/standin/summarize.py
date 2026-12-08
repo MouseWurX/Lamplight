@@ -89,9 +89,22 @@ for f in sorted(glob.glob(os.path.join(out, "rr-*.txt")) + glob.glob(os.path.joi
     lines.append(f"  {n:16} {'pass' if ok else 'FAIL (exit ' + code + ')'}  {passed.strip()}")
     for l in failed: lines.append(f"      {l[:160]}")
     if not ok: res["checks"].append(f"{n}: exit {code}" + ("" if code != "124" else " (timed out)"))
+# op timings asked for in RUNS_LIST (op=..., perf=...): every case's time a run
+perf = sorted(glob.glob(os.path.join(out, "perf-*.txt")))
+if perf:
+    lines.append("\nOp timings (test-backend-ops perf, us a run)")
+    res["perf"] = {}
+    for f in perf:
+        n = os.path.basename(f)[:-4]; rows = []
+        for l in text(os.path.basename(f)).splitlines():
+            m = re.match(r"\s*(\S.*?\)):?\s+\d+ runs - +([\d.]+) us/run", l)
+            if m: rows.append((m.group(1), float(m.group(2))))
+        res["perf"][n] = rows
+        lines.append(f"  {n}")
+        for case, us in rows: lines.append(f"    {us:12.2f}  {case[:150]}")
 if os.path.exists(os.path.join(out, "CAP_REACHED")): res["checks"].append("cost cap reached: some rows or tests did not run")
 
-res["verdict"] = "PASS" if not res["checks"] and res["rows"] else "CHECK"
+res["verdict"] = "PASS" if not res["checks"] and (res["rows"] or res["tests"]) else "CHECK"
 if os.environ.get("PARTIAL"): res["verdict"] = "RUNNING (so far " + ("no problems" if not res["checks"] else "CHECK") + ")"
 lines.insert(0, f"Lamplight stand-in bench: {res['verdict']}" + ("" if not res["checks"] else " - " + "; ".join(res["checks"])))
 lines.append("\nwords = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.")

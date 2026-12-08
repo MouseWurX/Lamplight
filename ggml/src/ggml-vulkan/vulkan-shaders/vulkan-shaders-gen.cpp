@@ -1165,6 +1165,7 @@ void process_shaders() {
     string_to_spv("trellis_dequant", "trellis_dequant.comp", {});
     string_to_spv("trellis_runs", "trellis_runs.comp", {});
     string_to_spv("trellis_cross", "trellis_cross.comp", {});
+    string_to_spv("wickbook_mv", "wickbook_mv.comp", {}); // Lamplight 0304
     string_to_spv("trellis_io", "trellis_io.comp", {});
     string_to_spv("trellis_scale", "trellis_scale.comp", {});
     string_to_spv("trellis_scale_f16", "trellis_scale_f16.comp", {});

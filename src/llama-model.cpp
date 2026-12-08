@@ -2310,6 +2310,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
     if (ml.no_alloc) {
+        // Lamplight 0304: the WickBook meta tables share their indices' dummy buffer, so the scheduler leaves them be
+        for (auto & it : wickbook.weights) {
+            it.second.meta->buffer = it.second.idx->buffer;
+        }
         return true;
     }
 
@@ -2416,6 +2420,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     post_load_data(); // Lamplight 0111
 
     load_tensors_hadamard();
+
+    load_wickbook_meta(); // Lamplight 0304
 
     check_trellis_gathers(trellis);
     check_trellis_uses(*this);
@@ -2823,6 +2829,11 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
                     "(this tensor is used by %s)", tn.str().c_str(), ggml_op_name(op)));
         }
     }
+    if (meta == nullptr && !(flags & TENSOR_SKIP)) {
+        if (ggml_tensor * wb = create_wickbook_part(ml, tn, ne, flags)) {
+            return wb;
+        }
+    }
     ggml_tensor * t = ml.create_tensor(
         hparams, &pimpl->cpu_buft_list, pimpl->dev_input.buft_list, pimpl->dev_output.buft_list, buft_list_layer,
         tn, ne, flags);
@@ -2830,6 +2841,153 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
         create_trellis_sides(ml, tn, t);
     }
     return t;
+}
+
+llama_wickbook::~llama_wickbook() {
+    for (ggml_backend_buffer_t b : bufs) {
+        ggml_backend_buffer_free(b);
+    }
+    for (ggml_context * c : ctxs) {
+        ggml_free(c);
+    }
+}
+
+// Lamplight 0304: WickBook v1 (the Models project's FORMAT.md). A coded part <stem> has the keys wickbook.shape.<stem>
+// ([K, N]), wickbook.books.<stem> and wickbook.desc.<stem>, and the tensors <stem>.wb_idx, .wb_book, .wb_book_scale,
+// .wb_row_scale and .wb_sign, but no <stem>.weight
+ggml_tensor * llama_model_base::create_wickbook_part(llama_model_loader & ml, const LLM_TN_IMPL & tn,
+        const std::initializer_list<int64_t> & ne, int flags) {
+    const std::string name = tn.str();
+    if (name.size() <= 7 || name.compare(name.size() - 7, 7, ".weight") != 0) {
+        return nullptr;
+    }
+    const std::string stem = name.substr(0, name.size() - 7);
+    std::vector<int32_t> shape;
+    if (!ml.get_arr("wickbook.shape." + stem, shape, false)) {
+        return nullptr;
+    }
+    uint32_t version = 0;
+    if (!ml.get_key("wickbook.version", version, false) || version != 1) {
+        throw std::runtime_error(format("wickbook: %s is coded, but the file's wickbook.version is not 1", name.c_str()));
+    }
+    if (shape.size() != 2 || ne.size() != 2 || shape[0] != ne.begin()[0] || shape[1] != ne.begin()[1]) {
+        throw std::runtime_error(format("wickbook: %s has shape %s, expected a matrix [%lld, %lld]", name.c_str(),
+                shape.size() == 2 ? format("[%d, %d]", shape[0], shape[1]).c_str() : "(not 2 numbers)",
+                (long long) ne.begin()[0], (long long) (ne.size() > 1 ? ne.begin()[1] : 1)));
+    }
+    if (flags & TENSOR_DUPLICATED) {
+        throw std::runtime_error(format("wickbook: %s is coded and also used as another tensor (a tied embedding); "
+                "coded tensors cannot be shared", name.c_str()));
+    }
+    ggml_op op = GGML_OP_NONE;
+    try {
+        op = llm_tensor_info_for(tn.tensor).op;
+    } catch (const std::out_of_range &) {
+    }
+    if (op != GGML_OP_MUL_MAT) {
+        throw std::runtime_error(format("wickbook: %s is coded, but version 1 runs only linear weights (this tensor is "
+                "used by %s)", name.c_str(), ggml_op_name(op)));
+    }
+    std::string base = tn.suffix != nullptr ? tn.suffix : "";
+    base = base == "weight" ? std::string() : base.substr(0, base.size() - 7) + ".";
+    auto side = [&](const char * what, ggml_type type, int64_t n) {
+        const std::string suffix = base + what;
+        const LLM_TN_IMPL stn(tn.arch, tn.tensor, suffix.c_str(), tn.bid, tn.xid);
+        const ggml_tensor * m = ml.get_tensor_meta(stn.str().c_str());
+        if (m == nullptr || m->type != type || !ggml_is_vector(m) || (n > 0 && m->ne[0] != n)) {
+            throw std::runtime_error(format("wickbook: %s is missing or is not a %s vector%s", stn.str().c_str(),
+                    ggml_type_name(type), n > 0 ? format(" of %lld", (long long) n).c_str() : ""));
+        }
+        return create_tensor(ml, stn, {m->ne[0]}, 0);
+    };
+    const int64_t K = shape[0], N = shape[1];
+    llama_wickbook_weight ww;
+    ww.K = K;
+    ww.N = N;
+    ww.idx       = side("wb_idx",        GGML_TYPE_I8,  0);
+    ww.book      = side("wb_book",       GGML_TYPE_I8,  0);
+    ww.row_scale = side("wb_row_scale",  GGML_TYPE_F16, N);
+    ww.sign      = side("wb_sign",       GGML_TYPE_I8,  K);
+    // the book scales go into the meta table, so the tensor is read here and not kept
+    {
+        const std::string suffix = base + "wb_book_scale";
+        const LLM_TN_IMPL stn(tn.arch, tn.tensor, suffix.c_str(), tn.bid, tn.xid);
+        const ggml_tensor * m = ml.get_tensor_meta(stn.str().c_str());
+        if (m == nullptr || m->type != GGML_TYPE_F32 || !ggml_is_vector(m)) {
+            throw std::runtime_error(format("wickbook: %s is missing or is not an F32 vector", stn.str().c_str()));
+        }
+        // created and placed like the others (the loader counts every tensor of the file); its values are read
+        // in load_wickbook_meta, when the data is in place
+        ww.book_scale = create_tensor(ml, stn, {m->ne[0]}, 0);
+    }
+    ml.get_arr("wickbook.books." + stem, ww.books, true);
+    ml.get_arr("wickbook.desc." + stem, ww.desc, true);
+
+    // the stand-in: the layer's weight pointer, never allocated and never read by an op
+    if (wickbook.ctxs.empty()) {
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 4096, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        wickbook.ctxs.push_back(ggml_init(params));
+    }
+    ggml_tensor * w = ggml_new_tensor_2d(wickbook.ctxs[0], GGML_TYPE_F32, K, N);
+    if (w == nullptr) {
+        throw std::runtime_error("wickbook: too many coded parts for the stand-in context");
+    }
+    ggml_set_name(w, name.c_str());
+    // the meta table: allocated in load_wickbook_meta, next to the indices
+    ww.meta = ggml_new_tensor_2d(wickbook.ctxs[0], GGML_TYPE_I32, 4, (N + GGML_WICKBOOK_TILE - 1) / GGML_WICKBOOK_TILE);
+    if (ww.meta == nullptr) {
+        throw std::runtime_error("wickbook: too many coded parts for the stand-in context");
+    }
+    ggml_format_name(ww.meta, "%s.wb_meta", stem.c_str());
+    wickbook.weights[w] = std::move(ww);
+    return w;
+}
+
+void llama_model_base::load_wickbook_meta() {
+    if (wickbook.weights.empty()) {
+        return;
+    }
+    // one buffer for each buffer type the indices are in
+    std::map<ggml_backend_buffer_type_t, std::vector<llama_wickbook_weight *>> by_buft;
+    for (auto & it : wickbook.weights) {
+        llama_wickbook_weight & ww = it.second;
+        GGML_ASSERT(ww.idx->buffer != nullptr);
+        ggml_backend_buffer_type_t buft = ggml_backend_buffer_is_host(ww.idx->buffer) ?
+                ggml_backend_cpu_buffer_type() : ggml_backend_buffer_get_type(ww.idx->buffer);
+        by_buft[buft].push_back(&ww);
+    }
+    for (auto & it : by_buft) {
+        const size_t align = ggml_backend_buft_get_alignment(it.first);
+        size_t size = 0;
+        for (llama_wickbook_weight * ww : it.second) {
+            size += GGML_PAD(ggml_backend_buft_get_alloc_size(it.first, ww->meta), align);
+        }
+        ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(it.first, size);
+        if (buf == nullptr) {
+            throw std::runtime_error("wickbook: could not allocate the meta tables");
+        }
+        ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        wickbook.bufs.push_back(buf);
+        char * base = (char *) ggml_backend_buffer_get_base(buf);
+        size_t at = 0;
+        for (llama_wickbook_weight * ww : it.second) {
+            std::vector<float> scales(ggml_nelements(ww->book_scale));
+            ggml_backend_tensor_get(ww->book_scale, scales.data(), 0, ggml_nbytes(ww->book_scale));
+            std::vector<int32_t> table(ggml_nelements(ww->meta));
+            const char * err = ggml_wickbook_meta(ww->K, ww->N, ww->books.data(), (int) ww->books.size(), ww->desc.data(),
+                    (int) ww->desc.size(), scales.data(), (int) scales.size(), ggml_nelements(ww->book),
+                    ggml_nelements(ww->idx), table.data());
+            if (err != nullptr) {
+                throw std::runtime_error(format("wickbook: %s: %s", ggml_get_name(ww->idx), err));
+            }
+            if (ggml_backend_tensor_alloc(buf, ww->meta, base + at) != GGML_STATUS_SUCCESS) {
+                throw std::runtime_error("wickbook: could not place a meta table");
+            }
+            ggml_backend_tensor_set(ww->meta, table.data(), 0, table.size() * sizeof(int32_t));
+            at += GGML_PAD(ggml_backend_buft_get_alloc_size(it.first, ww->meta), align);
+        }
+    }
+    LLAMA_LOG_INFO("%s: %zu WickBook-coded linears\n", __func__, wickbook.weights.size());
 }
 
 // the trellis ops assert their inputs' types; a file with other types is refused here, naming the tensor

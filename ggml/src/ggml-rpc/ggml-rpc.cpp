@@ -173,6 +173,7 @@ static constexpr int bob_wire_ops[] = {
     GGML_OP_MOE_DOORBELL,           // 102, Lamplight 0042: never sent (it holds this computer's memory addresses)
     GGML_OP_TRELLIS,                // 103, Lamplight 0139: a NariQ coded linear
     GGML_OP_TRELLIS_GET_ROWS,       // 104, Lamplight 0139: rows of a NariQ coded embedding
+    GGML_OP_WICKBOOK,               // 105, Lamplight 0304: a WickBook coded linear
 };
 static constexpr uint32_t BOB_WIRE_OP_COUNT = sizeof(bob_wire_ops) / sizeof(bob_wire_ops[0]);
 static constexpr bool bob_wire_covers_every_op() {

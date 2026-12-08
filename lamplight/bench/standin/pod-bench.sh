@@ -30,7 +30,9 @@ apt-get install -y -qq curl unzip python3 libgomp1 libvulkan1 vulkan-tools libeg
 # models first: the longest wait
 M="$W/model.gguf"; D="$W/mtp.gguf"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
-dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!
+# a RUNS_LIST of only op checks (op=..., perf=..., below) needs no model
+NEED_MODEL=1; if [ -n "${RUNS_LIST:-}" ]; then NEED_MODEL=0; for r in $RUNS_LIST; do case "$r" in *=*) ;; *) NEED_MODEL=1;; esac; done; fi
+d1=""; d2=""; [ "$NEED_MODEL" = 1 ] && { dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; }
 # The builds. The GitHub workflow already built this same commit with these same flags (its free check), so this
 # build is known to pass. With ART_CUDA/ART_VK and GH_ART_TOKEN set, the pod takes GitHub's builds instead.
 art() { # id dest
@@ -47,7 +49,10 @@ else
     git -C "$W/src" checkout -q FETCH_HEAD || echo "checkout of $LAMPLIGHT_REF failed"
   COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF"
   J=$(( $(nproc) / 2 )); [ "$J" -lt 2 ] && J=2
-  ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 > "$OUT/cmake-cu.log" 2>&1 &&
+  # the card's own architecture (an L40S is 89, an RTX 5090 120); 120 if the driver does not say
+  CU_ARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -dc '0-9'); [ -n "$CU_ARCH" ] || CU_ARCH=120
+  echo "cuda arch $CU_ARCH" >> "$OUT/apt.log"
+  ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CU_ARCH > "$OUT/cmake-cu.log" 2>&1 &&
     cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-cu.log" 2>&1 &&
     nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1 ) & bc=$!
   ( mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
@@ -83,7 +88,7 @@ else echo "no vram-hold: card NOT held to 16 GB" > "$OUT/hold.txt"; fi
 cat "$OUT/gpu.txt" "$OUT/hold.txt"
 ( while :; do nvidia-smi --query-gpu=utilization.gpu,power.draw,memory.used --format=csv,noheader 2>/dev/null | sed "s/^/$(date +%T),/"; sleep 2; done ) > "$OUT/smi.csv" &
 SMI=$!
-wait $d1 $d2; ls -l "$M" "$D"
+[ "$NEED_MODEL" = 1 ] && { wait $d1 $d2; ls -l "$M" "$D"; }
 phase ready
 
 # quick kernel checks first (a minute), so a broken build shows before the long rows
@@ -142,6 +147,25 @@ fi
 # the full op checks against the processor (the longest part; the soft cap stops them first if money runs short)
 [ -x "$CU/test-backend-ops" ] && TO=1500 t tbo-cuda "$CU/test-backend-ops" test -b CUDA0
 [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=1800 t tbo-vk "$VK/test-backend-ops" test -b Vulkan0
+# one op's checks and timings without the full suite, asked for in RUNS_LIST (a thread's new kernel):
+#   op=NAME           test-backend-ops test -o NAME and perf -o NAME, on CUDA0 and Vulkan0
+#   perf=NAME@PARAMS  perf -o NAME -p PARAMS on both (PARAMS: a regex with no spaces), e.g. the plain type to beat
+#   either may end in :KEY=VALUE[:KEY=VALUE...], environment for that run only (its result files get a suffix), e.g.
+#   op=WICKBOOK:LAMPLIGHT_WICKBOOK_CUDA_MM=mmq
+t1() { local name=$1; shift; phase "$name"; timeout "${TO:-600}" env $OPENV "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
+for r in ${RUNS_LIST:-}; do
+  OPENV=""; sfx=""
+  case "$r" in *:*=*) OPENV=$(echo "${r#*:}" | tr ':' ' '); sfx="-$(echo "${r#*:}" | sed 's/LAMPLIGHT_//g' | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)"; r=${r%%:*} ;; esac
+  case "$r" in
+    op=*) o=${r#op=}
+      [ -x "$CU/test-backend-ops" ] && { TO=900 t1 "tbo-op-cuda-$o$sfx" "$CU/test-backend-ops" test -o "$o" -b CUDA0; TO=900 t1 "perf-cuda-$o$sfx" "$CU/test-backend-ops" perf -o "$o" -b CUDA0; }
+      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && { TO=900 t1 "tbo-op-vk-$o$sfx" "$VK/test-backend-ops" test -o "$o" -b Vulkan0; TO=900 t1 "perf-vk-$o$sfx" "$VK/test-backend-ops" perf -o "$o" -b Vulkan0; } ;;
+    perf=*) o=${r#perf=}; pp=${o#*@}; o=${o%%@*}; [ "$pp" = "$o" ] && pp=.
+      [ -x "$CU/test-backend-ops" ] && TO=900 t1 "perf-cuda-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)$sfx" "$CU/test-backend-ops" perf -o "$o" -p "$pp" -b CUDA0
+      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=900 t1 "perf-vk-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)$sfx" "$VK/test-backend-ops" perf -o "$o" -p "$pp" -b Vulkan0 ;;
+  esac
+done
+OPENV=""
 kill $SMI 2>/dev/null; SMI=""
 python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.txt" 2>&1
 cat "$OUT/summary.txt"

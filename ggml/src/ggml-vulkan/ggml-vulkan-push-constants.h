@@ -204,6 +204,12 @@ struct vk_op_trellis_scale_push_constants {
     uint32_t s_offset;
 };
 
+// Lamplight 0304 (wickbook_mv.comp)
+struct vk_op_wickbook_push_constants {
+    uint32_t K, N, T;
+    uint32_t x_off, d_off, idx_off, book_off, rs_off, sign_off, meta_off;
+};
+
 struct vk_op_trellis_side_push_constants {
     uint32_t n;
     uint32_t len;

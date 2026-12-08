@@ -789,6 +789,26 @@ struct llama_trellis_weight {
     std::vector<int32_t> desc;    // trellis.desc.<w>: the sides (ggml_trellis_mul_mat)
 };
 
+// Lamplight 0304: a WickBook-coded linear (ggml_wickbook_mul_mat). The file has no <stem>.weight; the layer holds a
+// stand-in of the weight's shape that no op reads (build_lora_mm runs the coded linear instead).
+struct llama_wickbook_weight {
+    ggml_tensor * idx       = nullptr; // I8, the packed indices
+    ggml_tensor * book      = nullptr; // I8, the books' entries
+    ggml_tensor * row_scale = nullptr; // F16 [N]
+    ggml_tensor * sign      = nullptr; // I8 [K]
+    ggml_tensor * book_scale = nullptr; // F32 [n_books], read at load into meta
+    ggml_tensor * meta      = nullptr; // I32 [4, n_tiles], filled at load (ggml_wickbook_meta), on idx's buffer type
+    std::vector<int32_t> books, desc;  // wickbook.books.<stem>, wickbook.desc.<stem>
+    int64_t K = 0, N = 0;
+};
+
+struct llama_wickbook {
+    std::unordered_map<const ggml_tensor *, llama_wickbook_weight> weights;
+    std::vector<ggml_context *> ctxs;          // the stand-ins and the meta tables (freed by the model)
+    std::vector<ggml_backend_buffer_t> bufs;   // the meta tables' buffers (freed by the model)
+    ~llama_wickbook();
+};
+
 struct llama_trellis {
     std::unordered_map<const ggml_tensor *, llama_trellis_weight> weights;
     std::vector<ggml_tensor *> bands;     // a coded lm_head in frequency bands (output.bandNN.weight), in order
@@ -835,6 +855,14 @@ struct llama_model {
     const llama_trellis_weight * trellis_weight(const ggml_tensor * w) const {
         const auto it = trellis.weights.find(w);
         return it == trellis.weights.end() ? nullptr : &it->second;
+    }
+
+    // Lamplight 0304: the WickBook-coded weights (empty for other models)
+    llama_wickbook wickbook;
+
+    const llama_wickbook_weight * wickbook_weight(const ggml_tensor * w) const {
+        const auto it = wickbook.weights.find(w);
+        return it == wickbook.weights.end() ? nullptr : &it->second;
     }
 
     // see llama_model_set_attn_rot
@@ -1177,6 +1205,12 @@ struct llama_model_base : public llama_model {
         int mtp;   // TENSOR_NOT_REQUIRED when the file holds only the trunk, TENSOR_SKIP when MTP is not loaded
     };
     nextn_flags_t nextn_flags(llama_model_loader & ml, llm_tensor trunk_probe = LLM_TENSOR_ATTN_NORM) const;
+
+    // Lamplight 0304: a WickBook-coded weight (no <stem>.weight in the file, `wickbook.shape.<stem>` instead): its four
+    // tensors, its tables and a stand-in of shape ne (called by create_tensor); nullptr if the file has no such part
+    ggml_tensor * create_wickbook_part(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags);
+    // Lamplight 0304: the meta tables, each in a buffer of its indices' type (after the weights are placed)
+    void load_wickbook_meta();
 
     // trellis fork: a coded weight's side tensors and `trellis.desc` (called by create_tensor)
     void create_trellis_sides(llama_model_loader & ml, const LLM_TN_IMPL & tn, ggml_tensor * w);

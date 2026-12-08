@@ -1111,6 +1111,26 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
                     op_tensor = ggml_trellis_mul_mat(ctx, w, b, s16, pre, post, nullptr, nullptr, desc, 7);
                 }
             } break;
+        case GGML_OP_WICKBOOK:
+            {
+                // Lamplight 0304: a WickBook part's tensor (<stem>.wb_idx / wb_book / wb_row_scale / wb_sign) in a
+                // stand-in coded linear, so it goes where the WickBook op runs (a plain MUL_MAT probe on an I8 vector
+                // put every part in host memory, and every coded linear ran on the processor)
+                const char * nm = ggml_get_name(w);
+                auto is = [&](const char * suf) {
+                    const size_t n = strlen(nm), m = strlen(suf);
+                    return n >= m && strcmp(nm + n - m, suf) == 0;
+                };
+                const int64_t K = is(".wb_sign") ? w->ne[0] : GGML_WICKBOOK_TILE;
+                const int64_t N = is(".wb_row_scale") ? w->ne[0] : GGML_WICKBOOK_TILE;
+                ggml_tensor * idx  = is(".wb_idx")       ? w : ggml_new_tensor_1d(ctx, GGML_TYPE_I8, K * N);
+                ggml_tensor * book = is(".wb_book")      ? w : ggml_new_tensor_1d(ctx, GGML_TYPE_I8, 1024);
+                ggml_tensor * rs   = is(".wb_row_scale") ? w : ggml_new_tensor_1d(ctx, GGML_TYPE_F16, N);
+                ggml_tensor * sign = is(".wb_sign")      ? w : ggml_new_tensor_1d(ctx, GGML_TYPE_I8, K);
+                ggml_tensor * meta = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 4, (N + GGML_WICKBOOK_TILE - 1) / GGML_WICKBOOK_TILE);
+                ggml_tensor * b    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, 512);
+                op_tensor = ggml_wickbook_mul_mat(ctx, b, idx, book, meta, rs, sign);
+            } break;
         case GGML_OP_TRELLIS_GET_ROWS:
             {
                 const int32_t desc[7] = { 0, 0, 1, 0, 0, 1, 0 };
@@ -1263,6 +1283,10 @@ static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hpara
         } else if (op == GGML_OP_GET_ROWS) {
             op = GGML_OP_TRELLIS_GET_ROWS;
         }
+    }
+    // Lamplight 0304: a WickBook part's tensors are read only by the WickBook op (the book scales only by the loader)
+    if (op == GGML_OP_MUL_MAT && tensor->type != GGML_TYPE_F32 && strstr(tensor->name, ".wb_") != nullptr) {
+        op = GGML_OP_WICKBOOK;
     }
     GGML_ASSERT(!buft_list->empty());
     // Lamplight 0279: the output head stays out of a packing buffer type (CUDA's FLYX): the 1-bit draft head (0225/0230)

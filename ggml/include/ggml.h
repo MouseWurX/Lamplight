@@ -447,6 +447,8 @@ extern "C" {
         GGML_OP_TRELLIS,          // trellis fork: a coded linear (ggml_trellis_mul_mat)
         GGML_OP_TRELLIS_GET_ROWS, // trellis fork: rows of a coded embedding (ggml_trellis_get_rows)
 
+        GGML_OP_WICKBOOK,         // Lamplight 0304: a WickBook-coded linear (ggml_wickbook_mul_mat)
+
         GGML_OP_COUNT,
     };
 
@@ -1649,6 +1651,37 @@ extern "C" {
                                              bool inverse, const float * pre, const float * post, float * tmp);
     // smallest m in 1, 12, 20, 68 such that len / m is a power of two, 0 if none
     GGML_API int ggml_trellis_hadfull_m(int64_t len);
+
+    // Lamplight 0304 (WickBook v1, the Models project's code-book squeeze; FORMAT.md in its handoff): y = W x for a
+    // coded part with K inputs and N outputs. x F32 [K, T, ...] contiguous; result F32 [N, T, ...].
+    //   idx       I8 [bytes]   every tile's packed indices (little-endian bit stream, `bits` bits an index)
+    //   book      I8 [bytes]   every book's int8 entries (2^bits entries of dim values each; dim 4 at 6-12 bits, dim 2 at 7-12)
+    //   meta      I32 [4, n_tiles], n_tiles = ceil(N / 128), filled by ggml_wickbook_meta
+    //   row_scale F16 [N], sign I8 [K] (+1 or -1)
+    // y[n] = book_scale * row_scale[n] * sum_j dot(E[index(n, j)], x'[j*dim ..]) with x' = H128 (sign * x), H128 the
+    // normalized 128 x 128 Sylvester Hadamard on each block of 128 inputs
+    #define GGML_WICKBOOK_TILE 128
+    GGML_API struct ggml_tensor * ggml_wickbook_mul_mat(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * x,
+            struct ggml_tensor  * idx,
+            struct ggml_tensor  * book,
+            struct ggml_tensor  * meta,
+            struct ggml_tensor  * row_scale,
+            struct ggml_tensor  * sign);
+    // host helper (ggml-wickbook.c): checks a part's tables (books: 3 ints a book, dim, bits, entry offset; desc: 2 ints
+    // a tile, book number, index byte offset; book_scale: one float a book) against the sizes of its tensors, and fills
+    // meta with 4 int32 a tile: dim | bits << 8, the book's first byte, the tile's first index byte, the book scale's
+    // float bits. Returns NULL when valid, else a message.
+    GGML_API const char * ggml_wickbook_meta(int64_t K, int64_t N, const int32_t * books, int n_books, const int32_t * desc,
+                                             int n_desc, const float * book_scale, int n_book_scale, int64_t book_bytes,
+                                             int64_t idx_bytes, int32_t * meta);
+    // the normalized 128-point Sylvester Hadamard in place on each block of 128 floats (n a multiple of 128)
+    GGML_API void ggml_wickbook_fwht(float * v, int64_t n);
+    // reference decode of rows [n0, n0 + n_rows) of the rotated weight Wr (book entry * book scale * row scale) into
+    // out (n_rows x K); W = Wr H128 diag(sign)
+    GGML_API void ggml_wickbook_decode_rows(const uint8_t * idx, const int8_t * book, const int32_t * meta,
+                                            const ggml_fp16_t * row_scale, int64_t K, int64_t n0, int64_t n_rows, float * out);
 
     GGML_API struct ggml_tensor * ggml_get_rows_back(
             struct ggml_context * ctx,
