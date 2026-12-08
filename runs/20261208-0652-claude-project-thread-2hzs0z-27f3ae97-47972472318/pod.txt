@@ -1,0 +1,4 @@
+pod u13b3klq4f3sy7
+price 1.09
+minutes 12.4
+spent_usd_about 0.23
