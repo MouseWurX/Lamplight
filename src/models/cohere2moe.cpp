@@ -408,7 +408,7 @@ llama_model_cohere2moe::graph_mtp::graph_mtp(const llm_graph_params & params) : 
 
     ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
     GGML_ASSERT(head_w && "COHERE2MOE MTP: missing LM head (nextn.shared_head_head or model.output)");
-    cur = build_lora_mm(head_w, cur, layer.nextn.shared_head_head ? layer.nextn.shared_head_head_s : nullptr);
+    cur = build_draft_head(head_w, cur, layer.nextn.shared_head_head ? layer.nextn.shared_head_head_s : nullptr); // Lamplight 0225
 
     if (hparams.f_logit_scale) {
         cur = ggml_scale(ctx0, cur, hparams.f_logit_scale);

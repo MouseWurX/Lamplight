@@ -6316,3 +6316,33 @@ int32_t llama_relative_position_bucket(llama_pos x, llama_pos y, uint64_t n_buck
 
     return relative_bucket;
 }
+
+// Lamplight 0225: the two-stage draft head (FLYX, github.com/enwove/flyx draft_head.cu, Apache-2.0; EAGLE's
+// "efficient LM head"): rough scores from the 1-bit copy, the best K rows of the real head scored exactly and put back
+// in place, every other token at -1e30 so it is never drafted. Drafts only: the target checks every guess.
+ggml_tensor * llm_graph_context::build_draft_head(ggml_tensor * w, ggml_tensor * cur, ggml_tensor * w_s) const {
+    if (w == nullptr || w != model.output || model.output_sign == nullptr || w_s != nullptr || cur->ne[0] != w->ne[0] ||
+        ggml_n_dims(cur) > 2 || cur->ne[1] < 1) {
+        return build_lora_mm(w, cur, w_s); // also a step that outputs no rows (a catch-up)
+    }
+    static const int k_env = [] {
+        const char * e = getenv("LLAMA_DRAFT_HEAD_K");
+        const int v = e ? atoi(e) : 0;
+        return v > 0 ? v : 256;
+    }();
+    const int64_t E = cur->ne[0], T = cur->ne[1], V = w->ne[1];
+    const int     K = (int) std::min<int64_t>(k_env, V);
+
+    ggml_tensor * rough = ggml_mul_mat(ctx0, model.output_sign, cur);       // [V, T]
+    cb(rough, "draft_head_rough", -1);
+    ggml_tensor * cand  = ggml_top_k(ctx0, rough, K);                       // [K, T] I32
+    ggml_tensor * rows  = ggml_get_rows(ctx0, w, ggml_reshape_1d(ctx0, cand, (int64_t) K * T)); // [E, K*T]
+    rows                = ggml_reshape_3d(ctx0, rows, E, K, T);
+    ggml_tensor * exact = ggml_mul_mat(ctx0, rows, ggml_reshape_3d(ctx0, cur, E, 1, T)); // [K, 1, T]
+    ggml_tensor * base  = ggml_scale_bias(ctx0, rough, 0.0f, -1e30f);       // [V, T]
+    ggml_tensor * out   = ggml_set_rows(ctx0, ggml_reshape_3d(ctx0, base, 1, V, T),
+                                        ggml_reshape_3d(ctx0, exact, 1, K, T), cand);
+    out = ggml_reshape_2d(ctx0, out, V, T);
+    cb(out, "draft_head_logits", -1);
+    return out;
+}

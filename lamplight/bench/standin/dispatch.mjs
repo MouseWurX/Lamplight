@@ -1,0 +1,327 @@
+// Lamplight stand-in dispatcher. Runs on the OWNER'S LAPTOP; the RunPod key never leaves it.
+// Threads push a commit with "Standin: go"; GitHub builds that commit (a free check that the build passes) and queues
+// requests/<run>.json on branch standin-queue. This script picks each request up, rents a pod (RTX 5090 first), pushes the
+// results LIVE to branch standin-results (runs/<date>-<branch>-<sha>-<run>/: STATUS and the summary so far, at every
+// step), then the final results, and deletes the pod.
+//
+// Start (PowerShell, from a folder for its working files; the key comes from the laptop's own setup, never printed):
+//   node dispatch.mjs
+// Budget mode, for a key that cannot read the balance: STANDIN_BUDGET_USD = (the balance the owner gave) - 10 (the floor). The
+// dispatcher then never commits more than that in total (each test's cap is held until it ends, then its real
+// cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account. A new balance:
+// write it into standin-dispatch/balance.txt; the running dispatcher takes it (budget = balance - floor, spent reset).
+// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (10), MAX_PRICE (2.8: the RTX PRO 6000 fallback is $2.69/h), MAX_AGE_H (12), POLL_S (60),
+//      REQUEUE_MIN (10: no card free keeps the request queued and tries again this often until MAX_AGE_H), RETRY_MIN (0),
+//      GPU_TYPES (see GPUS below), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
+//      SELF_UPDATE (1: when no pod runs, it checks lamplight-next every RELOAD_MIN (10) minutes and reloads itself with a
+//      newer dispatch.mjs; a new copy that dies within 2 minutes is rolled back), SELF_BRANCH (lamplight-next).
+// Ctrl+C or closing it deletes every pod it started. Needs Node 18+ and git (push rights for the results branch).
+import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const E = process.env;
+const KEY = E.RUNPOD_API_KEY || "";
+const REPO = E.REPO || "MouseWurX/Lamplight";
+const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 10), MAXP = +(E.MAX_PRICE || 2.8);
+const MAX_AGE_H = +(E.MAX_AGE_H || 12), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 0), REQUEUE_MIN = +(E.REQUEUE_MIN || 10);
+// RTX 5090 and RTX 5080 (Blackwell like the desktop), then L40S (Ada, often free), then RTX PRO 5000 / 6000 Blackwell.
+// The pod builds for the card it gets; the memory hold keeps 16 GB free on any of them; the desktop estimate uses that
+// pod's own calibration rows. A name RunPod does not know just fails that call.
+const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5090,NVIDIA GeForce RTX 5080,NVIDIA L40S,NVIDIA RTX PRO 5000 Blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
+const FREE_MIB = E.STANDIN_FREE_MIB || "15360";
+const IMAGE = E.IMAGE || "nvidia/cuda:12.8.1-devel-ubuntu24.04";
+const HOME = path.resolve(E.STANDIN_HOME || "standin-dispatch");
+const REST = E.REST_URL || "https://api.runpod.io/v2";                 // what the laptop's rental script uses (rest.runpod.io does not resolve there)                 // the *_URL overrides are for the offline test
+const GQL = E.GQL_URL || "https://api.runpod.io/graphql";
+const POD_URL = E.POD_URL || "https://{id}-8000.proxy.runpod.net";
+const GIT_URL = E.GIT_URL || `https://github.com/${REPO}.git`;
+const KIT = ["start.sh", "pod-bench.sh", "client.py", "summarize.py", "calibration.json", "vram-hold.cu", "readme-excerpt.txt"];
+
+fs.mkdirSync(HOME, { recursive: true });
+const LOG = path.join(HOME, "dispatch.log");
+const log = (...a) => { const l = `${new Date().toISOString()} ${a.join(" ")}`; console.log(l); fs.appendFileSync(LOG, l + "\n"); };
+if (!KEY) { log("RUNPOD_API_KEY is not set in this window: nothing to do."); process.exit(2); }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SELF = fileURLToPath(import.meta.url);
+const SELF_BRANCH = E.SELF_BRANCH || "lamplight-next", RELOAD_MIN = +(E.RELOAD_MIN || 10);
+const SELF_URL = E.SELF_URL || `https://raw.githubusercontent.com/${REPO}/${SELF_BRANCH}/lamplight/bench/standin/dispatch.mjs`;
+const RELOAD = 75; // exit code: "I updated my file, start me again"
+const hash = (t) => crypto.createHash("sha256").update(t.replace(/\r\n/g, "\n")).digest("hex").slice(0, 16);
+if (E.SELF_UPDATE !== "0" && E.STANDIN_CHILD !== "1") {
+  // Ctrl+C and closing the window reach the child directly (same console), and it deletes its pods; this process only
+  // waits for it. On Linux/macOS a SIGTERM is passed on.
+  let child = null, lastReload = 0, stopped = false;
+  for (const sig of ["SIGINT", "SIGHUP", "SIGBREAK"]) process.on(sig, () => {});
+  process.on("SIGTERM", () => { stopped = true; if (child && process.platform !== "win32") child.kill("SIGTERM"); });
+  for (;;) {
+    const t0 = Date.now();
+    child = spawn(process.execPath, [SELF], { stdio: "inherit", env: { ...E, STANDIN_CHILD: "1" } });
+    const code = await new Promise((r) => child.on("exit", (c) => r(c ?? 1)));
+    if (code === RELOAD && !stopped) { lastReload = Date.now(); continue; }
+    // exit 0 is a normal stop (Ctrl+C, closing, ONCE); a new copy that fails within 2 minutes goes back to the old one
+    if (!stopped && code !== 0 && lastReload && Date.now() - t0 < 120000 && fs.existsSync(SELF + ".bak")) {
+      const bad = fs.readFileSync(SELF, "utf8");
+      fs.copyFileSync(SELF + ".bak", SELF); fs.writeFileSync(path.join(HOME, "bad-update.txt"), hash(bad));
+      log(`the updated dispatcher stopped at once (exit ${code}); went back to the previous copy and will not load that one again`);
+      lastReload = 0; continue;
+    }
+    process.exit(code);
+  }
+}
+async function selfUpdate() {
+  const r = await fetch(SELF_URL, { signal: AbortSignal.timeout(30000) }).catch(() => null);
+  if (!r || !r.ok) return false;
+  const txt = await r.text(), cur = fs.readFileSync(SELF, "utf8");
+  if (!txt.startsWith("// Lamplight stand-in dispatcher") || hash(txt) === hash(cur)) return false;
+  const badFile = path.join(HOME, "bad-update.txt");
+  if (fs.existsSync(badFile) && fs.readFileSync(badFile, "utf8").trim() === hash(txt)) return false;
+  const tmp = SELF.replace(/\.mjs$/, "") + ".new.mjs";   // .mjs, so the check reads it as a module
+  fs.writeFileSync(tmp, txt);
+  try { execFileSync(process.execPath, ["--check", tmp], { stdio: "ignore" }); }
+  catch { log("a newer dispatcher is on GitHub but does not parse; keeping this one"); fs.rmSync(tmp, { force: true }); return false; }
+  fs.copyFileSync(SELF, SELF + ".bak"); fs.renameSync(tmp, SELF);
+  log(`loaded the newer dispatcher from ${SELF_BRANCH} (${hash(txt)}); starting it again`);
+  return true;
+}
+let nextSelfCheck = 0;
+const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+async function rp(method, p, body) {
+  try {
+    const r = await fetch(REST + p, { method, headers: { Authorization: `Bearer ${KEY}`, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(60000) });
+    return { s: r.status, j: await r.json().catch(() => null) };
+  } catch (e) { return { s: 0, j: null, e: String(e) }; }
+}
+async function balance() {
+  try {
+    const r = await fetch(GQL, { method: "POST", headers: { Authorization: `Bearer ${KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ query: "query { myself { clientBalance currentSpendPerHr } }" }), signal: AbortSignal.timeout(30000) });
+    const m = (await r.json()).data.myself; return { bal: +m.clientBalance, spend: +(m.currentSpendPerHr || 0) };
+  } catch { return null; }
+}
+
+// the two branches, each in its own small local repo (depth 1)
+function branchDir(name) {
+  const d = path.join(HOME, name);
+  if (!fs.existsSync(path.join(d, ".git"))) {
+    fs.mkdirSync(d, { recursive: true }); git(d, "init", "-q"); git(d, "remote", "add", "origin", GIT_URL);
+  }
+  try { git(d, "fetch", "-q", "--depth", "1", "origin", name); git(d, "checkout", "-q", "-B", name, "FETCH_HEAD"); git(d, "reset", "-q", "--hard", "FETCH_HEAD"); return d; }
+  catch { try { git(d, "checkout", "-q", "--orphan", name); } catch {} return d; }
+}
+function pushResults(folder, files, msg) {
+  for (let i = 0; i < 5; i++) {
+    try {
+      branchDir("standin-results");
+      const dir = path.join(HOME, "standin-results", folder); fs.mkdirSync(dir, { recursive: true });
+      for (const [n, buf] of Object.entries(files)) fs.writeFileSync(path.join(dir, n), buf);
+      git(path.join(HOME, "standin-results"), "add", "-A");
+      git(path.join(HOME, "standin-results"), "-c", "user.name=lamplight-standin", "-c", "user.email=standin@localhost", "commit", "-qm", msg);
+      git(path.join(HOME, "standin-results"), "push", "-q", "origin", "HEAD:standin-results");
+      return true;
+    } catch (e) { log("push failed, retrying:", String(e.stderr || e).split("\n")[0]); }
+  }
+  return false;
+}
+
+let BUDGET = E.STANDIN_BUDGET_USD ? +E.STANDIN_BUDGET_USD : null;
+const spentFile = path.join(HOME, "spent.json");
+let spent = fs.existsSync(spentFile) ? +JSON.parse(fs.readFileSync(spentFile, "utf8")).usd || 0 : 0;
+let held = 0;
+const addSpent = (usd) => { spent += usd; fs.writeFileSync(spentFile, JSON.stringify({ usd: +spent.toFixed(2), budget: BUDGET })); };
+const doneFile = path.join(HOME, "done.json");
+const done = new Set(fs.existsSync(doneFile) ? JSON.parse(fs.readFileSync(doneFile, "utf8")) : []);
+const saveDone = () => fs.writeFileSync(doneFile, JSON.stringify([...done]));
+const running = new Map(); // run -> pod id
+const waiting = new Map(); // run -> next try (ms), requests with no card free yet
+const folders = new Map(); // run -> its results folder, kept across tries
+
+const folderFor = (req) => folders.get(String(req.run)) || `runs/${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-")}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${req.run}`;
+const reqs = new Map(); // run -> request, for the runs running or waiting
+const held_ = new Set(); // runs held behind a test of the same commit (logged once)
+async function job(req) {
+  const run = String(req.run), cap = Math.min(Math.max(+req.cap || 4, 0.5), 12);
+  const capMin = Math.floor(cap / MAXP * 60);
+  const folder = folderFor(req);
+  folders.set(run, folder);
+  const b = await balance();
+  if (b) {
+    const after = b.bal - cap - b.spend * capMin / 60;
+    log(`run ${run} (${req.branch} ${String(req.ref).slice(0, 8)}): balance $${b.bal.toFixed(2)}, running $${b.spend.toFixed(2)}/h, cap $${cap} -> worst case $${after.toFixed(2)}`);
+    if (after < FLOOR) { pushResults(folder, { "summary.txt": `not run: renting could take the balance under $${FLOOR}\n` }, `stand-in ${run}: not run (floor)`); return; }
+  } else if (BUDGET !== null) {
+    log(`run ${run} (${req.branch} ${String(req.ref).slice(0, 8)}): budget $${BUDGET}, spent $${spent.toFixed(2)}, held for running tests $${held.toFixed(2)}, cap $${cap}`);
+    if (spent + held + cap > BUDGET) { log(`run ${run}: not run, budget used up`); pushResults(folder, { "summary.txt": `not run: the test budget is used up ($${spent.toFixed(2)} of $${BUDGET}); the owner sets a new one\n` }, `stand-in ${run}: not run (budget)`); return; }
+  } else {
+    log(`run ${run}: cannot read the RunPod balance and no STANDIN_BUDGET_USD; not renting`);
+    pushResults(folder, { "summary.txt": "not run: the RunPod balance could not be read and no budget is set\n" }, `stand-in ${run}: not run`); return;
+  }
+  held += cap;
+  try { return await rent(req, run, cap, capMin, folder); }
+  finally { held -= cap; }
+}
+async function rent(req, run, cap, capMin, folder) {
+  const raw = `https://raw.githubusercontent.com/${REPO}/${req.ref}/lamplight/bench/standin`;
+  const start = "apt-get update -qq && apt-get install -y -qq curl unzip python3 >/dev/null 2>&1; mkdir -p /workspace/kit && cd /workspace/kit && " +
+    KIT.map((f) => `curl -fsSL --retry 4 ${raw}/${f} -o ${f}`).join(" && ") + " && bash start.sh; sleep infinity";
+  const env = { NVIDIA_DRIVER_CAPABILITIES: "all", CAP_MIN: String(capMin), REPO, LAMPLIGHT_REF: req.ref, STANDIN_FREE_MIB: FREE_MIB };
+  if (req.runs) env.RUNS_LIST = req.runs;
+  if (req.rows) env.EXTRA_ROWS = req.rows;
+  // Try every card type on both clouds (every 3 minutes for RETRY_MIN minutes, 0 = one round). When none is free the
+  // request stays queued: the main loop tries it again every REQUEUE_MIN minutes until it is MAX_AGE_H old.
+  // The real RunPod answer goes into the summary, so a thread can see why it got no card.
+  let pod = null, why = "", last = "", nocard = false;
+  const until = Date.now() + RETRY_MIN * 60000;
+  rent: for (let attempt = 1; ; attempt++) {
+    for (const cloud of ["SECURE", "COMMUNITY"]) {
+      for (const gpu of GPUS) {   // the v2 API takes one card type a call
+        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, gpu: { id: gpu, count: 1 }, disk: 90,
+          ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
+        if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
+        last = `${cloud} ${gpu}: HTTP ${r.s} ${JSON.stringify(r.j || r.e || "").slice(0, 300)}`;
+        log(`run ${run}: try ${attempt}: ${last}`);
+        if (r.s === 0) { why = `the RunPod API could not be reached (${last})`; break rent; }
+        if ([401, 402, 403].includes(r.s)) { why = `RunPod refused the request (${last}): the key or the account`; break rent; }
+      }
+    }
+    if (Date.now() >= until) { why = `no card free on RunPod (last answer: ${last})`; nocard = true; break; }
+    await sleep(180000);
+  }
+  if (!pod && nocard) {
+    log(`run ${run}: no card free; stays queued, next try in ${REQUEUE_MIN} min`);
+    if (!waiting.has(run)) pushResults(folder, { "summary.txt": `waiting: no card free on RunPod yet; trying again every ${REQUEUE_MIN} min until the request is ${MAX_AGE_H} h old (last answer: ${last})\n` }, `stand-in ${run}: waiting for a card`);
+    waiting.set(run, Date.now() + REQUEUE_MIN * 60000);
+    return "nocard";
+  }
+  waiting.delete(run);
+  if (!pod) { pushResults(folder, { "summary.txt": `not run: ${why}\n` }, `stand-in ${run}: not run`); return; }
+  const id = pod.id, price = +((pod.cost && pod.cost.perHour) ?? (typeof pod.cost === "number" ? pod.cost : null) ?? pod.costPerHr ?? pod.adjustedCostPerHr ?? 0), t0 = Date.now();
+  running.set(run, id);
+  log(`run ${run}: pod ${id} at $${price}/h, life at most ${capMin} min`);
+  pushResults(folder, { "CLAIMED": `pod ${id} at $${price}/h, started ${new Date().toISOString()}\n` }, `stand-in ${run}: started`);
+  const files = {};
+  try {
+    if (price > MAXP) { log(`run ${run}: price over $${MAXP}/h, deleting`); files["summary.txt"] = `not run: the pod cost $${price}/h, over the $${MAXP} limit\n`; return; }
+    const base = POD_URL.replace("{id}", id);
+    let seen = "", lastStatus = Date.now();
+    for (;;) {
+      const el = (Date.now() - t0) / 60000;
+      if (el > capMin + 2) { log(`run ${run}: cost cap reached`); break; }
+      const s = await fetch(base + "/STATUS", { signal: AbortSignal.timeout(20000) }).catch(() => null);
+      if (s && s.ok) {
+        lastStatus = Date.now(); const t = await s.text();
+        if (t !== seen) {
+          const nw = t.startsWith(seen) ? t.slice(seen.length) : t; for (const l of nw.split("\n").filter(Boolean)) log(`run ${run} [${el.toFixed(1)} min] ${l}`); seen = t;
+          // live results (owner's rule): push the status and the summary so far at every new step
+          const live = { STATUS: t };
+          for (const f of ["summary.txt", "summary.json"]) {
+            const r = await fetch(`${base}/${f}`, { signal: AbortSignal.timeout(30000) }).catch(() => null);
+            if (r && r.ok) live[f] = Buffer.from(await r.arrayBuffer());
+          }
+          pushResults(folder, live, `stand-in ${run}: ${nw.trim().split("\n").pop()}`);
+        }
+        const dn = await fetch(base + "/DONE", { signal: AbortSignal.timeout(20000) }).catch(() => null);
+        if (dn && dn.ok) break;
+      } else if (Date.now() - lastStatus > 25 * 60000) { log(`run ${run}: no status for 25 min`); files["summary.txt"] = "not run: the pod never started the bench (no status for 25 minutes)\n"; break; }
+      await sleep(+(E.STEP_MS || 30000));
+    }
+    for (const f of ["summary.txt", "summary.json", "STATUS", "out.tgz"]) {
+      const r = await fetch(`${base}/${f}`, { signal: AbortSignal.timeout(300000) }).catch(() => null);
+      if (r && r.ok) {
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (f === "out.tgz") { const p = path.join(HOME, "logs", `${run}-out.tgz`); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, buf); if (buf.length < 50e6) files[f] = buf; }
+        else files[f] = buf;
+      }
+    }
+  } finally {
+    await del(id);
+    running.delete(run);
+    const mins = (Date.now() - t0) / 60000;
+    addSpent(Math.min(cap, mins / 60 * price + 0.05));
+    files["pod.txt"] = `pod ${id}\nprice ${price}\nminutes ${mins.toFixed(1)}\nspent_usd_about ${(mins / 60 * price).toFixed(2)}\n`;
+    if (!files["summary.txt"]) files["summary.txt"] = "no summary: see STATUS\n";
+    pushResults(folder, files, `stand-in results: ${req.branch} ${String(req.ref).slice(0, 8)} (run ${run})`);
+    log(`run ${run}: done, about ${mins.toFixed(0)} min, $${(mins / 60 * price).toFixed(2)}; results in ${folder}`);
+  }
+}
+async function del(id) {
+  for (let i = 0; i < 6; i++) {
+    const r = await rp("DELETE", `/pods/${id}`);
+    const g = await rp("GET", `/pods/${id}`);
+    if (g.s === 404 || g.s === 400 || (g.j && g.j.desiredStatus === "TERMINATED")) { log(`pod ${id} deleted`); return true; }
+    await sleep(10000 * (i + 1));
+  }
+  log(`!!! pod ${id} may still be running: delete it at runpod.io/console/pods`); return false;
+}
+let stopping = false;
+async function stopAll() {
+  if (stopping) return; stopping = true;
+  log("stopping: deleting every pod this dispatcher started");
+  await Promise.all([...running.values()].filter(Boolean).map(del)); process.exit(0);
+}
+process.on("SIGINT", stopAll); process.on("SIGTERM", stopAll); process.on("SIGHUP", stopAll);
+
+log(`dispatcher up (${hash(fs.readFileSync(SELF, "utf8"))}${E.SELF_UPDATE !== "0" ? `, updates itself from ${SELF_BRANCH} when idle` : ""}): ${REPO}, up to ${MAX_PODS} pods, floor $${FLOOR}${BUDGET !== null ? `, budget $${BUDGET} (spent $${spent.toFixed(2)})` : ""}, ${GPUS.join("/")}, ${FREE_MIB} MiB free on the card`);
+for (;;) {
+  // between runs only: no pod running and no rental being started
+  if (E.STANDIN_CHILD === "1" && running.size === 0 && Date.now() >= nextSelfCheck) {
+    nextSelfCheck = Date.now() + RELOAD_MIN * 60000;
+    if (await selfUpdate()) process.exit(RELOAD);
+  }
+  // a new balance from the owner: put the number in standin-dispatch/balance.txt and the budget becomes balance - floor
+  // with nothing spent yet (no restart needed); the file is renamed balance.used.txt once read
+  const balFile = path.join(HOME, "balance.txt");
+  if (fs.existsSync(balFile)) {
+    const nb = parseFloat(fs.readFileSync(balFile, "utf8").replace(/[^0-9.]/g, ""));
+    if (nb > 0) { BUDGET = +(nb - FLOOR).toFixed(2); spent = 0; addSpent(0); log(`new balance $${nb}: budget now $${BUDGET}, spent reset to $0`); }
+    else log("balance.txt has no number in it; ignored");
+    fs.renameSync(balFile, path.join(HOME, "balance.used.txt"));
+  }
+  const q = branchDir("standin-queue");
+  if (q && fs.existsSync(path.join(q, "requests"))) {
+    const resDir = branchDir("standin-results");
+    const have = resDir && fs.existsSync(path.join(resDir, "runs")) ? fs.readdirSync(path.join(resDir, "runs")).join(" ") : "";
+    const all = fs.readdirSync(path.join(q, "requests")).filter((f) => f.endsWith(".json")).sort()
+      .map((f) => { try { return JSON.parse(fs.readFileSync(path.join(q, "requests", f), "utf8")); } catch { return null; } }).filter(Boolean);
+    for (const req of all) {
+      const run = String(req.run);
+      if (running.has(run) || (waiting.has(run) && waiting.get(run) > Date.now())) continue;
+      if (!waiting.has(run) && !running.has(run)) {
+        const mine = have.split(" ").find((d) => d.endsWith(`-${run}`));
+        const sum = mine ? path.join(resDir, "runs", mine, "summary.txt") : "";
+        if (sum && fs.existsSync(sum) && fs.readFileSync(sum, "utf8").startsWith("waiting:")) { folders.set(run, `runs/${mine}`); waiting.set(run, 0); }
+      }
+      if (!waiting.has(run) && (done.has(run) || have.includes(`-${run}`))) continue;
+      if (waiting.has(run)) reqs.set(run, req);
+      const age = req.queued ? (Date.now() - Date.parse(req.queued)) / 3600e3 : 0;
+      if (age > MAX_AGE_H) { if (waiting.has(run)) { waiting.delete(run); pushResults(folders.get(run) || `runs/expired-${run}`, { "summary.txt": `not run: no card free on RunPod for ${MAX_AGE_H} h\n` }, `stand-in ${run}: gave up`); } done.add(run); saveDone(); continue; }
+      // Batching (the owner, Dec 7): one test at a time per commit, and a newer commit replaces a test still waiting for a card.
+      const key = (o) => `${o.runs || ""}|${o.rows || ""}`;
+      const newer = all.find((o) => o !== req && o.branch === req.branch && o.ref !== req.ref && String(o.queued) > String(req.queued) && (!done.has(String(o.run)) || running.has(String(o.run)) || waiting.has(String(o.run))));
+      if (waiting.has(run) && newer) {
+        waiting.delete(run); done.add(run); saveDone();
+        log(`run ${run}: replaced by run ${newer.run} (newer commit ${String(newer.ref).slice(0, 8)} on ${req.branch})`);
+        pushResults(folderFor(req), { "summary.txt": `not run: replaced by run ${newer.run}, a newer commit (${String(newer.ref).slice(0, 8)}) on the same branch\n` }, `stand-in ${run}: replaced`);
+        continue;
+      }
+      const busy = [...running.keys(), ...waiting.keys()].filter((r) => r !== run && reqs.has(r)).map((r) => reqs.get(r));
+      const twin = busy.find((o) => o.ref === req.ref);
+      if (twin && key(twin) === key(req)) {
+        done.add(run); saveDone();
+        log(`run ${run}: same commit and tests as run ${twin.run}, which is already running or waiting`);
+        pushResults(folderFor(req), { "summary.txt": `not run: the same commit and tests as run ${twin.run}; its results are the answer\n` }, `stand-in ${run}: same as ${twin.run}`);
+        continue;
+      }
+      if (twin) { if (!held_.has(run)) { held_.add(run); log(`run ${run}: held until run ${twin.run} (same commit) ends`); } continue; }
+      if (running.size >= MAX_PODS) break;
+      reqs.set(run, req); done.add(run); saveDone(); running.set(run, null);   // counts as busy from now, the pod id comes later
+      job(req).then((r) => { if (r === "nocard") { done.delete(run); saveDone(); } }).catch((e) => log(`run ${run}: error ${e}`)).finally(() => running.delete(run));
+    }
+  }
+  if (E.ONCE === "1") { while (running.size) await sleep(10000); process.exit(0); }
+  await sleep(POLL_S * 1000);
+}

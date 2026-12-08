@@ -1,5 +1,7 @@
 #include "parsers.h"
 
+#include <cstdlib>
+
 common_chat_params common_chat_params_init_qwen3_coder(const common_chat_template &          tmpl,
                                                               const autoparser::generation_params & inputs) {
     common_chat_params data;
@@ -20,12 +22,30 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
 
     auto is_qwen3_coder  = !supports_reasoning;
 
+    // Compact reasoning: "<think>" + reasoning + "</think>" + content with no separators (Qwen4), unlike the
+    // "<think>\n...\n</think>\n\n" of Qwen3.5. The template shows it when thinking is turned off.
+    bool compact_think = false;
+    if (supports_reasoning) {
+        autoparser::generation_params probe;
+        probe.messages              = json::array({ { { "role", "user" }, { "content", "x" } } });
+        probe.add_generation_prompt = true;
+        probe.enable_thinking       = false;
+        try {
+            compact_think = string_ends_with(common_chat_template_generation_prompt(tmpl, probe), "<think></think>");
+        } catch (const std::exception &) {
+            // a template that cannot render without thinking keeps the default layout
+        }
+    }
+
     if (supports_reasoning) {
         data.thinking_start_tag = "<think>";
         // Support both </think> and <tool_call> as reasoning end sequences.
         // The newline variant comes first so it is included in the forced message
         // <function= is omitted, as it is a workaround for Qwen3-Coder which is not a thinking model
         data.thinking_end_tags = { "\n</think>", "</think>", "<tool_call>" };
+        if (compact_think) {
+            data.thinking_end_tags = { "</think>", "<tool_call>" };
+        }
         data.preserved_tokens.insert(data.preserved_tokens.end(), { "<think>", "</think>" });
     }
 
@@ -33,6 +53,7 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
         { COMMON_CHAT_ROLE_ASSISTANT, "<|im_start|>assistant"             },
         { COMMON_CHAT_ROLE_TOOL,      "<|im_start|>user\n<tool_response>" }, // Qwen3-Coder, Qwen3.5, Nemotron Nano 3
         { COMMON_CHAT_ROLE_TOOL,      "<|im_start|>tool_response"         }, // StepFun-3.5-Flash
+        { COMMON_CHAT_ROLE_TOOL,      "<|im_start|>tool\n"                }, // Qwen4
         { COMMON_CHAT_ROLE_USER,      "<|im_start|>user"                  },
         { COMMON_CHAT_ROLE_SYSTEM,    "<|im_start|>system"                },
     };
@@ -47,9 +68,9 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
 
         data.generation_prompt = GEN_PREFIX;
         if (supports_reasoning) {
-            data.generation_prompt += "<think>\n" + msg.reasoning_content;
+            data.generation_prompt += (compact_think ? "<think>" : "<think>\n") + msg.reasoning_content;
             if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
-                data.generation_prompt += "\n</think>\n\n";
+                data.generation_prompt += compact_think ? "</think>" : "\n</think>\n\n";
             }
         }
         if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
@@ -87,8 +108,19 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
         // Tool call parser
         if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
             auto arg_close  = p.tool_arg_close(p.literal("\n</parameter>\n"));
-            auto arg_string = p.rule("xml-arg-string",
-                p.through(p.tool_arg_string_value(p.until("\n</parameter>\n")), arg_close));
+            // Lamplight 0296 tool-arg-lookahead: a string argument ends at "\n</parameter>\n" only when the next
+            // parameter or "</function>" follows, the way the template writes it, so code holding a line
+            // "</parameter>" (XML, tool-format tests) is carried whole instead of being cut there.
+            // LLAMA_TOOL_ARG_LOOKAHEAD=0 ends it at the first "\n</parameter>\n" again.
+            static const bool lookahead = [] {
+                const char * v = getenv("LLAMA_TOOL_ARG_LOOKAHEAD");
+                return !(v && std::string(v) == "0");
+            }();
+            auto arg_string = p.rule("xml-arg-string", lookahead
+                ? p.tool_arg_string_value(p.until_one_of({ "\n</parameter>\n<parameter=", "\n</parameter>\n</function>" })) +
+                      // the close waits for what follows it, so a stream never closes the string early
+                      p.tool_arg_close(p.literal("\n</parameter>\n") + p.peek(p.literal("<parameter=") | p.literal("</function>")))
+                : p.through(p.tool_arg_string_value(p.until("\n</parameter>\n")), arg_close));
 
             auto min_calls = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? 1 : 0;
 
@@ -183,7 +215,17 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
             // stop the content before them
             auto content_end = (p.literal("\n\n") + starts) | (p.literal("\n") + starts) | starts;
 
-            return generation_prompt + (reasoning << p.content(p.until(content_end)) << p.repeat(tool_calls, min_calls, 1));
+            // Lamplight 0296 tool-keep-tail: text the tool-call rules cannot read (a call off the format, such as the
+            // JSON form, or text after the calls) was dropped without a word at the end of the turn; it is kept as
+            // content instead. The grammar does not see it, so what the model may write is unchanged.
+            // LLAMA_TOOL_KEEP_TAIL=0 drops it again.
+            static const bool keep_tail = [] {
+                const char * v = getenv("LLAMA_TOOL_KEEP_TAIL");
+                return !(v && std::string(v) == "0");
+            }();
+            auto tail = keep_tail ? p.gbnf(p.content(p.rest()), "") : p.eps();
+
+            return generation_prompt + (reasoning << p.content(p.until(content_end)) << p.repeat(tool_calls, min_calls, 1)) + tail;
         }
 
         // Content only parser

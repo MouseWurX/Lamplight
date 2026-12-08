@@ -1395,10 +1395,8 @@ static buft_list_t make_gpu_buft_list(ggml_backend_dev_t dev, llama_split_mode s
         }
     }
 
-    // add the device default buffer type
-    buft_list.emplace_back(dev, ggml_backend_dev_buffer_type(dev));
-
-    // add the device extra buffer type (if any)
+    // add the device extra buffer types (if any) before the default one, as the CPU's are: a weight goes to the
+    // first that takes its op (Lamplight 0232: CUDA's FLYX buffer type, only with GGML_CUDA_FLYX_ROUNDS=1)
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
     if (reg) {
         auto ggml_backend_dev_get_extra_bufts_fn = (ggml_backend_dev_get_extra_bufts_t)
@@ -1412,6 +1410,9 @@ static buft_list_t make_gpu_buft_list(ggml_backend_dev_t dev, llama_split_mode s
             }
         }
     }
+
+    // add the device default buffer type
+    buft_list.emplace_back(dev, ggml_backend_dev_buffer_type(dev));
 
     return buft_list;
 }
@@ -4872,4 +4873,63 @@ uint32_t llama_model_get_tok_embd_rows(const struct llama_model * model, const l
     }
 
     return n_tokens * (uint32_t) tensor->ne[0];
+}
+
+// Lamplight 0225: the 1-bit copy of the head that drafts score every token with (FLYX's two-stage draft head,
+// github.com/enwove/flyx draft_head.cu, Apache-2.0: signs with one scale of mean |w| a group). Made once, in row
+// chunks (the head as float32 would be several GB), in the head's own buffer type.
+bool llama_model::make_output_sign() const {
+    if (output_sign) {
+        return true;
+    }
+    ggml_tensor * w = output;
+    if (w == nullptr || w->buffer == nullptr || w->data == nullptr || !output_bands.empty() || output_s != nullptr || ggml_n_dims(w) != 2) {
+        return false;
+    }
+    const int64_t K = w->ne[0], N = w->ne[1];
+    const auto * tt = ggml_get_type_traits(w->type);
+    if (K % ggml_blck_size(GGML_TYPE_Q1_0) != 0 || (w->type != GGML_TYPE_F32 && tt->to_float == nullptr) || !ggml_is_contiguous(w)) {
+        return false;
+    }
+    ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(w->buffer);
+    const std::string bname = ggml_backend_buft_name(buft);
+    if (bname.find("REPACK") != std::string::npos || bname.find("AMX") != std::string::npos || bname.find("KLEIDI") != std::string::npos ||
+        bname.find("FLYX") != std::string::npos) {
+        return false; // repacked weights can't be read back (FLYX packs its own layout)
+    }
+    ggml_init_params ip = { ggml_tensor_overhead() * 2, nullptr, true };
+    ggml_context * ctx = ggml_init(ip);
+    if (!ctx) {
+        return false;
+    }
+    std::shared_ptr<void> ctx_owned(ctx, [](void * c) { ggml_free((ggml_context *) c); });
+    ggml_tensor * t = ggml_new_tensor_2d(ctx, GGML_TYPE_Q1_0, K, N);
+    ggml_set_name(t, "output_sign");
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
+    if (!buf) {
+        return false;
+    }
+    std::shared_ptr<void> buf_owned(buf, [](void * b) { ggml_backend_buffer_free((ggml_backend_buffer_t) b); });
+    ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+
+    const int64_t chunk = std::max<int64_t>(1, (int64_t) (64u << 20) / (K * (int64_t) sizeof(float)));
+    const size_t  rs_w  = ggml_row_size(w->type, K), rs_q = ggml_row_size(GGML_TYPE_Q1_0, K);
+    std::vector<uint8_t> raw(rs_w * chunk), q(rs_q * chunk);
+    std::vector<float> f((size_t) (K * chunk));
+    for (int64_t r0 = 0; r0 < N; r0 += chunk) {
+        const int64_t n = std::min(chunk, N - r0);
+        ggml_backend_tensor_get(w, raw.data(), r0 * rs_w, n * rs_w);
+        if (w->type == GGML_TYPE_F32) {
+            memcpy(f.data(), raw.data(), n * rs_w);
+        } else {
+            tt->to_float(raw.data(), f.data(), n * K);
+        }
+        ggml_quantize_chunk(GGML_TYPE_Q1_0, f.data(), q.data(), 0, n, K, nullptr);
+        ggml_backend_tensor_set(t, q.data(), r0 * rs_q, n * rs_q);
+    }
+    output_sign_owned = { ctx_owned, buf_owned };
+    output_sign = t;
+    LLAMA_LOG_INFO("%s: 1-bit draft head copy made, %.1f MiB in %s (LLAMA_DRAFT_HEAD=sign)\n", __func__,
+                   ggml_nbytes(t) / 1048576.0, bname.c_str());
+    return true;
 }

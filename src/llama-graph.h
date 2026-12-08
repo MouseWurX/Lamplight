@@ -1009,6 +1009,9 @@ struct llm_graph_params {
         if (cparams.nextn_layer_offset != other.cparams.nextn_layer_offset) {
             return false;
         }
+        if (cparams.mtp_chain != other.cparams.mtp_chain) {
+            return false;
+        }
 
         return
             cparams.embeddings              == other.cparams.embeddings              &&
@@ -1262,6 +1265,13 @@ struct llm_graph_context {
 
     // do mat_mul, while optionally apply lora and per-tensor scale
     ggml_tensor * build_lora_mm(
+              ggml_tensor * w,
+              ggml_tensor * cur,
+              ggml_tensor * w_s = nullptr) const;
+
+    // Lamplight 0225: a draft head's logits; with the model's 1-bit copy of the head (LLAMA_DRAFT_HEAD=sign) every
+    // token is scored roughly and only the best LLAMA_DRAFT_HEAD_K (256) exactly, the rest left at -1e30
+    ggml_tensor * build_draft_head(
               ggml_tensor * w,
               ggml_tensor * cur,
               ggml_tensor * w_s = nullptr) const;

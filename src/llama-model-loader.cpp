@@ -1265,9 +1265,20 @@ static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hpara
         }
     }
     GGML_ASSERT(!buft_list->empty());
+    // Lamplight 0279: the output head stays out of a packing buffer type (CUDA's FLYX): the 1-bit draft head (0225/0230)
+    // is made from its bytes and reads its rows with GET_ROWS, which a packed head refuses, so each draft step copied the
+    // whole head off the card (4.5 tok/s on the test PC). LLAMA_DRAFT_HEAD=full keeps the old placement.
+    static const bool head_unpacked = [] {
+        const char * e = getenv("LLAMA_DRAFT_HEAD");
+        return !(e && strcmp(e, "full") == 0);
+    }();
+    const bool skip_packed = head_unpacked && strcmp(tensor->name, "output.weight") == 0;
     for (const auto & cur : *buft_list) {
         ggml_backend_dev_t cur_dev = cur.first;
         ggml_backend_buffer_type_t cur_buft = cur.second;
+        if (skip_packed && strstr(ggml_backend_buft_name(cur_buft), "_FLYX") != nullptr) {
+            continue;
+        }
         if (weight_buft_supported(hparams, tensor, op, src1_noncont, cur_buft, cur_dev)) {
             return cur_buft;
         }
