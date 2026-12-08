@@ -45,13 +45,14 @@ Run on Dec 7 2026 in the cloud container (4 cores, CPU only, about 10 minutes fo
 | LOSSLESS | Every HF weight comes back bit for bit, in f32 and in bf16. |
 | LOSSLESS-BF16 | A transform rounds in f32, but every bf16 source comes back bit for bit. |
 | NEAR-EXACT | Same function, same weights, except entries smaller than about 2^-16 that pass through `x+1` or `-exp(x)`: those come back off by at most 6e-8. Details below. |
+| NEAR-EXACT-GATES | Ergo only (0312): every tensor bit for bit except the residual gates, which the converter merges into the post norms; they come back through `ergo_gate_inverse` (bf16 run within 2.5e-6; see "Ergo" below). |
 | TEXT-LOSSLESS / TEXT-NEAR-EXACT | The language model is as above; the vision or audio tower is not carried (see "Vision and audio"). |
 | CHECK | Some weights are not in the GGUF at all (named in the note). |
 | UNPROVEN | No tiny model could be made or converted here (transformers has no class, or the test's tiny config was refused). Unproven in our lab, as we have yet to test. |
 | NO CONVERTER | Lamplight has no HF to GGUF converter for it: its GGUFs come from someone else's tool. |
 
-Count over the 177 GGUF architectures: 54 LOSSLESS, 1 LOSSLESS-BF16, 12 NEAR-EXACT, 3 TEXT-only, 96 UNPROVEN
-(62 of them have no transformers class), 11 NO CONVERTER. No trunk expert is lost in any architecture that
+Count over the 177 GGUF architectures of Dec 7: 54 LOSSLESS, 1 LOSSLESS-BF16, 12 NEAR-EXACT, 3 TEXT-only, 96 UNPROVEN
+(62 of them have no transformers class), 11 NO CONVERTER. Added since: `ergo` (Dec 8, 0312), NEAR-EXACT-GATES. No trunk expert is lost in any architecture that
 converted (DeepSeek V3's MTP layer, experts included, is the one dropped block; see flags).
 
 ## The lab's architectures
@@ -68,6 +69,7 @@ converted (DeepSeek V3's MTP layer, experts included, is the one dropped block; 
 | `deepseek2` | DeepSeek V2 / V3, GLM-4.7 Flash | LOSSLESS trunk; **V3's MTP layer is dropped** | as `qwen4exp`; MLA `kv_b_proj` split into `attn_k_b` (per head, transposed) and `attn_v_b` | MLA |
 | `deepseek4`, `deepseek41` | DeepSeek V4 / V4.1 | UNPROVEN (see flags) | MXFP4, repacked bit for bit | Hash routing (`tid2eid`), hyper-connections, sparse-attention indexer, Engram n-gram tables (V4.1), sinks |
 | `inkling2`, `inkling2_loop` | Inkling 2, Inkling 2 Mini | NO CONVERTER | (transformers config: 384 or 128 routed experts, 8 used) | Short convolutions, relative-position bias, looped layers (Mini) |
+| `ergo` | Amazon Ergo and cut Ergo (0312, Dec 8) | NEAR-EXACT-GATES | HF stacks experts `feed_forward.{up,down}_proj [E, in, out]`, stored transposed in `ffn_{up,down}_exps`; per-expert output norms `ffn_post_exp_norm [n_embd, E]`; router `gate_kernel` transposed into `ffn_gate_inp`, `router_bias` into `exp_probs_b`; shared expert `*_shexp` + `ffn_post_shexp_norm`. A cut Ergo stores only its kept experts, E per layer (`ergo.expert_count` array) | Residual gates (merged), per-expert output norm, global no-RoPE layers |
 | `raon1`, `raon1nano` | KRAFTON Raon-1 mini, nano | UNPROVEN (no transformers class) | | Linear attention, hyper-connections, MTP (nano) |
 
 ### Qwen 4 / Qwen4-Exp in detail (`qwen4exp`)
@@ -108,6 +110,27 @@ come back bit for bit:
 For bit-exact training state, Forge keeps the source checkpoint's own values of those few tensors (norm gammas and
 `A_log`, under 0.1% of the weights) next to the GGUF, or rebuilds them from the GGUF and accepts the 6e-8. A converter
 option that stores them raw is possible but would need an engine change in every graph that reads them; not done.
+
+## Ergo (0312)
+
+Measured Dec 8 with transformers 5.27's ErgoForCausalLM (`trainable-roundtrip.py ErgoForCausalLM`, and
+`lamplight/tests/ergo-hf-match.py` for cut brains).
+
+- **Residual gates.** HF keeps, per layer and branch, a post norm `n` and a gate `w`; the converter stores
+  `n * sigmoid(w)` (`post_attention_norm`, `post_ffw_norm`) and `sqrt(1 + sigmoid(w)) * exp(-softplus(w)/2)`
+  (`attn_resid_scale`, `ffn_resid_scale`), all F32. With `x = exp(w)` and `r` the stored scale,
+  `x = (u + sqrt(u)) / r^2`, `u = 1 - r^2`, then `n = stored_norm * (1 + x) / x` (`ergo_gate_inverse` in both test
+  scripts). Not bit for bit: the bf16 run comes back within 2.5e-6; gates far below 0 lose more, because `r` flattens
+  toward 1 (about 1e-4 at `w = -4.5`). For bit-exact gates, Forge keeps the checkpoint's own gate and post norm
+  tensors (4 vectors of `hidden_size` a layer, about 8 MB for the 1.1T) next to the GGUF.
+- **Everything else** is bit for bit, f32 and bf16, experts included.
+- **Cut Ergo.** Forge writes a cut checkpoint by storing only the kept experts of each layer (expert tensors,
+  `expert_output_norm.scale`, `gate_kernel` columns, `router_bias`), in kept order, and either sets
+  `num_experts_per_layer` in config.json (one per layer, dense layers 0) or leaves it out (the converter then reads the
+  counts from the tensors). The GGUF holds the same tensors, so it maps back the same way; stock transformers can't
+  load a cut checkpoint (one `num_experts` for every layer), so training a cut brain needs either Forge's own loader
+  or padding each layer back to the largest count with never-picked experts (router bias -1e4 reproduces the cut
+  brain's odds exactly, checked in `ergo-hf-match.py`).
 
 ## Rules for Forge: load, train, convert back
 
@@ -166,7 +189,8 @@ python3 lamplight/tests/trainable-roundtrip.py --out /tmp/rt --maps lamplight/tr
 
 ## Code map
 
-- `lamplight/tests/trainable-roundtrip.py`: `shrink()` (tiny configs), `ARCH_CFG` / `ARCH_CFG_POST` (per-arch config
+- `lamplight/tests/trainable-roundtrip.py`: `PAIRS` / `ergo_pairs()` / `ergo_gate_inverse()` (0312, two-tensor
+  inverses), `shrink()` (tiny configs), `ARCH_CFG` / `ARCH_CFG_POST` (per-arch config
   fixes), `ARCH_EXTRA` (MTP layers transformers does not build), `build_fixture()`, `convert()` (Lamplight's
   converter in a child process, tokenizer stubbed), `analyse()` (bit matching, two passes), `rebuild_check()` (bf16
   rebuild), `check_mxfp4()`, `write_maps()`, `write_arch_table()`.

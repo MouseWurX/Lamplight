@@ -69,6 +69,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
+- `src/models/ergo.cpp`, `conversion/ergo.py` (0312): Amazon Ergo, and cut Ergo with a different expert count per layer (`llama_hparams::n_expert_arr`, `n_expert_layer()`, `n_expert_varies()` in `src/llama-hparams.{h,cpp}`; the per-layer checks in `llama_model_base::load_hparams`; the refusals in `llama-context.cpp`, `llama-adapter.cpp`, `llama-expert-tiers.cpp`).
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294). No llama.cpp file changes.
 
