@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-new1: words differ from plain (NO,NO,NO,-); cu-q4-new2: words differ from plain (NO,NO,NO,-); cu-q4-new3: words differ from plain (NO,NO,NO,-); cu-q4-old1: words differ from plain (NO,NO,NO,-); cu-q4-old2: words differ from plain (NO,NO,NO,-); cu-q4-old3: words differ from plain (NO,NO,NO,-); cu-q4-ship2: words differ from plain (NO,NO,NO,-); vk-q4-new1: words differ from plain (NO,NO,NO,-); vk-q4-new2: words differ from plain (NO,NO,NO,-); vk-q4-old1: words differ from plain (NO,NO,NO,-); vk-q4-old2: words differ from plain (NO,NO,NO,-)
+Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-new1: words differ from plain (NO,NO,NO,-); cu-q4-new2: words differ from plain (NO,NO,NO,-); cu-q4-new3: words differ from plain (NO,NO,NO,-); cu-q4-old1: words differ from plain (NO,NO,NO,-); cu-q4-old2: words differ from plain (NO,NO,NO,-); cu-q4-old3: words differ from plain (NO,NO,NO,-); cu-q4-ship2: words differ from plain (NO,NO,NO,-); vk-q4-new1: words differ from plain (NO,NO,NO,-); vk-q4-new2: words differ from plain (NO,NO,NO,-); vk-q4-old1: words differ from plain (NO,NO,NO,-); vk-q4-old2: words differ from plain (NO,NO,NO,-); vk-q4-old3: words differ from plain (NO,NO,NO,-)
 NVIDIA L40S, 595.112.07, 46068 MiB
 vulkan device: 1
 total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
@@ -46,6 +46,7 @@ Vulkan            code  explain  summary   read t/s  1st word s (a / d)   kept a
   vk-q4-new2       146.9    121.4    131.4       1610    0.27 / -         324/365, 214/351, 268/350 NO,NO,NO,-      -/-/-
   vk-q4-old1       125.0    117.9    119.0       1711    0.26 / -         246/261, 173/217, 206/241 NO,NO,NO,-      -/-/-
   vk-q4-old2       130.9    116.6    123.4       1059    1.76 / -         303/400, 218/327, 260/359 NO,NO,NO,-      -/-/-
+  vk-q4-old3       114.1     98.1    109.3       1501    0.24 / -         316/527, 227/410, 274/463 NO,NO,NO,-      -/-/-
   vk-q4-plain      101.9    103.5    101.1       1187    1.17 / -         -, -, -          ref,ref,ref,-   -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
