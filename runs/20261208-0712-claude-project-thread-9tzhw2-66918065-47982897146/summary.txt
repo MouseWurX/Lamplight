@@ -7,9 +7,39 @@ built on the pod: 6691806
 Tests
   tbo-op-cuda-WICKBOOK-WICKBOOK_CUDA_MM_mmq_WICKBOOK_VK_MM_mmq_ pass  2/2 backends passed
   tbo-op-cuda-WICKBOOK pass  2/2 backends passed
+  tbo-op-vk-WICKBOOK-WICKBOOK_CUDA_MM_mmq_WICKBOOK_VK_MM_mmq_ pass  2/2 backends passed
   tbo-op-vk-WICKBOOK pass  2/2 backends passed
 
 Op timings (test-backend-ops perf, us a run)
+  perf-cuda-WICKBOOK-WICKBOOK_CUDA_MM_mmq_WICKBOOK_VK_MM_mmq_
+           32.28  WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)
+           91.36  WICKBOOK(k=17408,n=5120,t=1,tiles=d4b8)
+           32.61  WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8+d4b9)
+           50.12  WICKBOOK(k=5120,n=17408,t=1,tiles=d2b12)
+           62.48  WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8)
+          154.95  WICKBOOK(k=17408,n=5120,t=4,tiles=d4b8)
+           63.09  WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8+d4b9)
+           79.98  WICKBOOK(k=5120,n=17408,t=4,tiles=d2b12)
+           73.41  WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8)
+          150.45  WICKBOOK(k=17408,n=5120,t=16,tiles=d4b8)
+           72.19  WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8+d4b9)
+           92.76  WICKBOOK(k=5120,n=17408,t=16,tiles=d2b12)
+           47.07  WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8)
+          151.76  WICKBOOK(k=17408,n=5120,t=32,tiles=d4b8)
+           47.69  WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8+d4b9)
+           76.59  WICKBOOK(k=5120,n=17408,t=32,tiles=d2b12)
+           62.10  WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8)
+          197.60  WICKBOOK(k=17408,n=5120,t=64,tiles=d4b8)
+           62.37  WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8+d4b9)
+           91.79  WICKBOOK(k=5120,n=17408,t=64,tiles=d2b12)
+           91.94  WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8)
+          273.11  WICKBOOK(k=17408,n=5120,t=128,tiles=d4b8)
+           94.59  WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8+d4b9)
+          126.91  WICKBOOK(k=5120,n=17408,t=128,tiles=d2b12)
+          350.77  WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8)
+          339.67  WICKBOOK(k=17408,n=5120,t=512,tiles=d4b8)
+          354.37  WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8+d4b9)
+          534.02  WICKBOOK(k=5120,n=17408,t=512,tiles=d2b12)
   perf-cuda-WICKBOOK
            32.10  WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)
            91.27  WICKBOOK(k=17408,n=5120,t=1,tiles=d4b8)

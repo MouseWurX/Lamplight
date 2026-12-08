@@ -13,6 +13,12 @@
    "line": "2/2 backends passed",
    "fails": []
   },
+  "tbo-op-vk-WICKBOOK-WICKBOOK_CUDA_MM_mmq_WICKBOOK_VK_MM_mmq_": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
+  },
   "tbo-op-vk-WICKBOOK": {
    "exit": "0",
    "ok": true,
@@ -22,6 +28,120 @@
  },
  "checks": [],
  "perf": {
+  "perf-cuda-WICKBOOK-WICKBOOK_CUDA_MM_mmq_WICKBOOK_VK_MM_mmq_": [
+   [
+    "WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)",
+    32.28
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=1,tiles=d4b8)",
+    91.36
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8+d4b9)",
+    32.61
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=1,tiles=d2b12)",
+    50.12
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8)",
+    62.48
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=4,tiles=d4b8)",
+    154.95
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8+d4b9)",
+    63.09
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=4,tiles=d2b12)",
+    79.98
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8)",
+    73.41
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=16,tiles=d4b8)",
+    150.45
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8+d4b9)",
+    72.19
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=16,tiles=d2b12)",
+    92.76
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8)",
+    47.07
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=32,tiles=d4b8)",
+    151.76
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8+d4b9)",
+    47.69
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=32,tiles=d2b12)",
+    76.59
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8)",
+    62.1
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=64,tiles=d4b8)",
+    197.6
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8+d4b9)",
+    62.37
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=64,tiles=d2b12)",
+    91.79
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8)",
+    91.94
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=128,tiles=d4b8)",
+    273.11
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8+d4b9)",
+    94.59
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=128,tiles=d2b12)",
+    126.91
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8)",
+    350.77
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=512,tiles=d4b8)",
+    339.67
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8+d4b9)",
+    354.37
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=512,tiles=d2b12)",
+    534.02
+   ]
+  ],
   "perf-cuda-WICKBOOK": [
    [
     "WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)",
