@@ -1,0 +1,4 @@
+pod 8i749u35dmiq61
+price 1.39
+minutes 31.7
+spent_usd_about 0.74
