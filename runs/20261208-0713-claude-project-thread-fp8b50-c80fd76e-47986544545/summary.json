@@ -1,5 +1,33 @@
 {
- "rows": {},
+ "rows": {
+  "vk-q4d-plain": {
+   "tps": [
+    6.126540486040536,
+    5.879891768283883,
+    6.263862707052393
+   ],
+   "read_tps": 71.50755274102085,
+   "ttft_a": 2.801540884494898,
+   "ttft_d": null,
+   "kept": [
+    "-",
+    "-",
+    "-"
+   ],
+   "same_words": [
+    "ref",
+    "ref",
+    "ref",
+    "-"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  }
+ },
  "tests": {},
  "checks": [
   "cu-q4-count: server did not start",
@@ -8,7 +36,8 @@
   "cu-q4d-heat4g: server did not start",
   "cu-q4d-hot1g: server did not start",
   "cu-q4d-hot4g: server did not start",
-  "cu-q4d-plain: server did not start"
+  "cu-q4d-plain: server did not start",
+  "vk-q4d-heat4g: server did not start"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }

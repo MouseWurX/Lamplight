@@ -18,3 +18,7 @@ download-qwen4 10:21:52
 run-cu-q4d-heat4g 10:21:52
 download-qwen4 10:22:04
 run-vk-q4d-plain 10:22:04
+download-qwen4 10:30:55
+run-vk-q4d-heat4g 10:30:55
+bench exited 10:31:18
+DONE 10:31:18
