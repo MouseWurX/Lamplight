@@ -18,6 +18,17 @@
    "line": "ALL PASS",
    "fails": []
   },
+  "lt-cvec-vk-27b": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": [
+    "FAIL on: GET reads none ({'n_layer': 64, 'n_embd': 5120, 'control_vector': None, 'at_load': False})",
+    "FAIL set from entries ({'http_error': 400, 'body': '{\"error\":{\"code\":400,\"message\":\"an entry names a layer (1 to 63) or index (0 to 5119) the model does not have, or a value that is not finite\",\"type\":\"invalid_request_error)",
+    "FAIL entries of the same direction = the file (words)",
+    "FAIL act-dump info ({'n_embd': 5120, 'n_layer': 64, 'layers': [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63], 'prompts': 3, 'tokens': 18, 'dtype': 'f32'})"
+   ]
+  },
   "lt-cvec-vk-tiny": {
    "exit": "0",
    "ok": true,
@@ -26,7 +37,8 @@
   }
  },
  "checks": [
-  "lt-cvec-cuda-27b: exit 1"
+  "lt-cvec-cuda-27b: exit 1",
+  "lt-cvec-vk-27b: exit 1"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }

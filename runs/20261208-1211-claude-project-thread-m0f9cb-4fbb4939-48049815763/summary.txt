@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - lt-cvec-cuda-27b: exit 1
+Lamplight stand-in bench: CHECK - lt-cvec-cuda-27b: exit 1; lt-cvec-vk-27b: exit 1
 NVIDIA GeForce RTX 5080, 580.65.06, 16303 MiB
 vulkan device: 1
 total 15840 MiB, held 208 MiB, free now 15362 MiB (target 15360)
@@ -11,6 +11,11 @@ Tests
       FAIL entries of the same direction = the file (words)
       FAIL act-dump info ({'n_embd': 5120, 'n_layer': 64, 'layers': [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
   lt-cvec-cuda-tiny pass  ALL PASS
+  lt-cvec-vk-27b   FAIL (exit 1)  
+      FAIL on: GET reads none ({'n_layer': 64, 'n_embd': 5120, 'control_vector': None, 'at_load': False})
+      FAIL set from entries ({'http_error': 400, 'body': '{"error":{"code":400,"message":"an entry names a layer (1 to 63) or index (0 to 5119) the model does not hav
+      FAIL entries of the same direction = the file (words)
+      FAIL act-dump info ({'n_embd': 5120, 'n_layer': 64, 'layers': [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
   lt-cvec-vk-tiny  pass  ALL PASS
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
