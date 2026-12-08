@@ -6,8 +6,130 @@
    "ok": true,
    "line": "2/2 backends passed",
    "fails": []
+  },
+  "tbo-op-vk-WICKBOOK": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
   }
  },
  "checks": [],
+ "perf": {
+  "perf-cuda-WICKBOOK": [
+   [
+    "WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)",
+    32.1
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=1,tiles=d4b8)",
+    91.27
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8+d4b9)",
+    32.41
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=1,tiles=d2b12)",
+    49.94
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8)",
+    61.46
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=4,tiles=d4b8)",
+    153.37
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8+d4b9)",
+    62.0
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=4,tiles=d2b12)",
+    78.58
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8)",
+    140.1
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=16,tiles=d4b8)",
+    155.91
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8+d4b9)",
+    138.94
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=16,tiles=d2b12)",
+    171.2
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8)",
+    140.94
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=32,tiles=d4b8)",
+    154.04
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8+d4b9)",
+    135.43
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=32,tiles=d2b12)",
+    163.9
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8)",
+    159.09
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=64,tiles=d4b8)",
+    179.33
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8+d4b9)",
+    155.36
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=64,tiles=d2b12)",
+    179.5
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8)",
+    223.32
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=128,tiles=d4b8)",
+    294.19
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8+d4b9)",
+    221.89
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=128,tiles=d2b12)",
+    247.43
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8)",
+    599.95
+   ],
+   [
+    "WICKBOOK(k=17408,n=5120,t=512,tiles=d4b8)",
+    595.55
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8+d4b9)",
+    603.17
+   ],
+   [
+    "WICKBOOK(k=5120,n=17408,t=512,tiles=d2b12)",
+    624.34
+   ]
+  ]
+ },
  "verdict": "RUNNING (so far no problems)"
 }
