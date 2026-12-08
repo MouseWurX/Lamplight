@@ -13,6 +13,12 @@
    "line": "2/2 backends passed",
    "fails": []
   },
+  "tbo-py-cuda-expert-dials": {
+   "exit": "0",
+   "ok": true,
+   "line": "",
+   "fails": []
+  },
   "tbo-py-cuda-quality-mix": {
    "exit": "0",
    "ok": true,
