@@ -489,6 +489,7 @@ void guppi_plan_load(common_params & p) {
         return;
     }
 
+    bool mtp_by_guppi = false;
     // Qwen 4's MTP head drafts by default when the brain's file carries one (the owner, Dec 8: words repeat exactly with
     // it on, so it goes on; 5090 run 2 of the MTP-heads test: n-max 3 best on CUDA, 196/147/167 tok/s against 86 plain,
     // a tie on Vulkan). Only when no guesser was asked for; LLAMA_GUPPI_MTP=0 keeps it off. It is measured as the
@@ -497,6 +498,7 @@ void guppi_plan_load(common_params & p) {
         (p.speculative.types.empty() ||
          p.speculative.types == std::vector<common_speculative_type>{ COMMON_SPECULATIVE_TYPE_NONE })) {
         p.speculative.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
+        mtp_by_guppi = true;
         notes.push_back("MTP drafting on (the brain carries Qwen 4's MTP head; draft n-max " +
                         std::to_string(p.speculative.draft.n_max) + "; LLAMA_GUPPI_MTP=0 turns it off)");
     }
@@ -919,6 +921,12 @@ void guppi_plan_load(common_params & p) {
     // Card test (Dec 7): writing +6%, reading 43K +24%, same words. Only qwen4exp reads it.
     if (env_str("LLAMA_PLE_GATE_FIRST").empty()) {
         env_set("LLAMA_PLE_GATE_FIRST", "1");
+    }
+    // with the experts in RAM each checked row reads more experts over the bus, so a long draft costs more than it
+    // keeps (Lightsmith, Dec 8, 16 GB card, ~13 GB of experts in RAM: Qwen 4 MTP n-max 3 at 0.97x plain, n-max 1 at 1.05x)
+    if (mtp_by_guppi && experts_home && p.speculative.draft.n_max > 1) {
+        said("MTP draft n-max (experts in RAM)", std::to_string(p.speculative.draft.n_max), "1");
+        p.speculative.draft.n_max = 1;
     }
     if (experts_home) {
         // the fill (0061) grows it to what the card has left; a start of 256 MiB when the chat took the floor

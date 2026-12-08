@@ -214,6 +214,11 @@ try:
     plan, t, d, words = run(name, 18801, [], model=q4)
     check(f'{name}: MTP drafting turned on by GUPPI', any('MTP drafting on' in n for n in plan.get('notes', [])), plan.get('notes'))
     check(f'{name}: the same words on both passes', words[0] is not None and words[0] == words[1], words)
+    # experts in RAM: n-max 1 (Lightsmith, Dec 8: n-max 3 at 0.97x plain with ~13 GB of experts in RAM, n-max 1 at 1.05x)
+    name = 'Qwen 4 with its MTP head, experts in RAM'
+    plan, t, d, _ = run(name, 18803, [], model=q4, card_kib='20000')
+    check(f'{name}: the experts went to RAM and the draft is 1 long', plan.get('experts_in_ram') and
+          any('n-max (experts in RAM) 3 -> 1' in n for n in plan.get('notes', [])), plan.get('notes'))
     name = 'Qwen 4 with its MTP head, LLAMA_GUPPI_MTP=0'
     plan, t, d, _ = run(name, 18802, [], model=q4, env_more={'LLAMA_GUPPI_MTP': '0'}, want_drafts=False)
     # (the tiny test file's MTP block doesn't load without MTP, so only the plan's log is read here)
