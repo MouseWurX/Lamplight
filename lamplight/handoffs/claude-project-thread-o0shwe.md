@@ -5,6 +5,11 @@ with plain's exact words. Bar: FLYX on the same card (owner's 5070 Ti: MTP 226.9
 plain 69.7; Lamplight MTP best 190 / 102 / 160, plain ~64).
 
 ## State (update as work moves)
+- Dec 8 run 4 (RTX 5080, runs/20261208-1352-...-65535b48-*): 0319 confirmed (all words = plain). vs FLYX best:
+  plain 69 vs 73, code 246 vs 296 (FLYX DFlash2), explain 130 vs 160, summary 180 vs 219. Timeline (ns-gaps.py):
+  guess-ahead card busy 65% vs FLYX 94% (idle between draft and check = the gap: keep the round on the card);
+  plain busy 93% vs 98%, but 1557 kernels a word vs FLYX 612 (fuse). Qwen 4 rows: Standin-Runs names need the
+  cu-/vk- prefix (cu-q4-plain cu-q4-mtp3); the first try ran nothing.
 - Dec 8 runs (standin-results runs/20261208-0652-...-16b08726-*, runs/20261208-0829-...-cfc15646-*; RTX PRO 6000):
   best vs FLYX code 329 (df15E) vs 450, explain 183 (mtp3) vs 218, summary 237 (df15E) vs 320, plain 99 vs 112,
   first token 0.82 vs 0.32 s. DFlash2 exact = plain words. ngram keys 12/8: no gain. MTP summary word flip ->
