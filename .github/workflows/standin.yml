@@ -101,7 +101,7 @@ jobs:
           cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_CUDA=ON \
             -DCMAKE_CUDA_ARCHITECTURES=120 -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
             -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF
-          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops test-llama-archs
+          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump
           nvcc -O2 -o b/bin/vram-hold lamplight/bench/standin/vram-hold.cu
       - name: Pack
         run: |
@@ -140,7 +140,7 @@ jobs:
             -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF \
             -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF 2>&1 | tee cmake.log
           grep -i "coopmat\|cooperative" cmake.log || true
-          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops test-llama-archs
+          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump
       - name: Pack
         run: |
           mkdir -p art && tar czf art/vk.tar.gz -C b bin/llama-server bin/test-round-rows bin/test-backend-ops bin/test-llama-archs

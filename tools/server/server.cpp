@@ -219,6 +219,8 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
     ctx_http.post("/expert-mask",              ex_wrapper(routes.post_expert_mask));
     ctx_http.get ("/dials",                    ex_wrapper(routes.get_dials));
     ctx_http.post("/dials",                    ex_wrapper(routes.post_dials));
+    ctx_http.get ("/control-vector",           ex_wrapper(routes.get_control_vector));  // Lamplight 0315
+    ctx_http.post("/control-vector",           ex_wrapper(routes.post_control_vector)); // Lamplight 0315
     ctx_http.post("/context",                  ex_wrapper(routes.post_context));
     ctx_http.get ("/experts-per-word",         ex_wrapper(routes.get_experts_per_word));
     ctx_http.post("/experts-per-word",         ex_wrapper(routes.post_experts_per_word));
@@ -557,6 +559,8 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
     routes.post_expert_mask            = models_routes->proxy_post;
     routes.get_dials                   = models_routes->proxy_get;
     routes.post_dials                  = models_routes->proxy_post;
+    routes.get_control_vector          = models_routes->proxy_get;  // Lamplight 0315
+    routes.post_control_vector         = models_routes->proxy_post; // Lamplight 0315
     routes.post_context                = models_routes->proxy_post;
     routes.get_experts_per_word        = models_routes->proxy_get;
     routes.post_experts_per_word       = models_routes->proxy_post;

@@ -118,15 +118,19 @@ else
   case "$CARCH" in ""|*[!0-9]*) CARCH=120;; esac
   J=$(( $(nproc) / 2 )); [ "$J" -lt 2 ] && J=2
   ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
-    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs > "$OUT/build-cu.log" 2>&1 &&
+    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump > "$OUT/build-cu.log" 2>&1 &&
     { [ "$NPC" = 1 ] || nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1; } ) & bc=$!
   ( if [ "$NPC" = 1 ]; then VKLIB=""   # npc: its own Vulkan SDK (VULKAN_SDK)
     else mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
       SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; VKLIB="-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so"; fi
     cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON $VKLIB > "$OUT/cmake-vk.log" 2>&1 &&
-    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs > "$OUT/build-vk.log" 2>&1 ) & bv=$!
+    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump > "$OUT/build-vk.log" 2>&1 ) & bv=$!
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
-  wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }
+  # the Vulkan shader files need a lot of memory per compiler: a build killed for memory gets one retry, 2 at a time
+  wait $bv || { echo "Vulkan build failed, retrying with -j2"; tail -5 "$OUT/build-vk.log"
+    ( if [ "$NPC" != 1 ]; then SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; fi
+      cmake --build "$W/b-vk" -j2 --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump >> "$OUT/build-vk.log" 2>&1 ) ||
+      { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
   mkdir -p "$W/cu" "$W/vk"; [ "$NPC" = 0 ] && { ln -sfn "$W/b-cu/bin" "$W/cu/bin"; ln -sfn "$W/b-vk/bin" "$W/vk/bin"; }
   git -C "$W/src" rev-parse --short HEAD | sed "s/^/built on the $([ "$NPC" = 1 ] && echo npc || echo pod): /" > "$W/cu/commit.txt"; rm -f "$W/vk/commit.txt"
@@ -154,6 +158,21 @@ exe "$VK/test-round-rows" && [ "$HAVE_VK" = 1 ] && { t rr-vk "$VK/test-round-row
 # tiny made-up brains of each architecture on the card against the processor (0312: TLA_ARCHS, a regex, default ergo)
 exe "$CU/test-llama-archs" && t tla-cuda "$CU/test-llama-archs" -a "${TLA_ARCHS:-^ergo$}" -b CUDA0
 exe "$VK/test-llama-archs" && [ "$HAVE_VK" = 1 ] && t tla-vk "$VK/test-llama-archs" -a "${TLA_ARCHS:-^ergo$}" -b Vulkan0
+
+# Lamplight 0315: the live control vector and llama-act-dump on this card (lamplight/tests/live-cvec.py), first on a tiny
+# made-up model, then on the bench model. Only when named in Standin-Runs (lt-cvec-cuda, lt-cvec-vk): never by default.
+named() { case " ${RUNS_LIST:-} " in *" $1 "*) return 0;; esac; return 1; }
+lt_cvec() { # name bindir dev
+  named "$1" || return 0
+  local RUNS_LIST=""  # t() checks want() on its own name (lt-cvec-*-tiny/-27b): this row was asked for, so run both
+  [ -x "$2/llama-act-dump" ] && [ -f "$W/src/lamplight/tests/live-cvec.py" ] || { echo "$1: no act-dump build or no test source" | tee "$OUT/$1.txt"; return 0; }
+  python3 -c 'import numpy, yaml' 2>/dev/null || apt-get install -y -qq python3-numpy python3-yaml > /dev/null 2>>"$OUT/apt.log"  # gguf-py needs both
+  TO=900  t "$1-tiny" env LT_BIN="$2" python3 "$W/src/lamplight/tests/live-cvec.py" "$W/src" "$W/$1-tiny" -dev "$3" -ngl 99
+  TO=1800 t "$1-27b"  env LT_BIN="$2" LT_MODEL="$M" LT_CVEC_SCALE="${LT_CVEC_SCALE:-0.5}" python3 "$W/src/lamplight/tests/live-cvec.py" "$W/src" "$W/$1-27b" -dev "$3" -ngl 99
+  rm -rf "$W/$1-tiny" "$W/$1-27b"
+}
+lt_cvec lt-cvec-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_cvec lt-cvec-vk "$VK" Vulkan0
 
 PORT=8094
 run() { # name bindir dev env args...
