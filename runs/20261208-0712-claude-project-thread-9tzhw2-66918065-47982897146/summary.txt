@@ -1,0 +1,16 @@
+Lamplight stand-in bench: RUNNING (so far no problems)
+NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
+vulkan device: 1
+total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
+built on the pod: 6691806
+
+Tests
+
+WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kernels-*)
+  stock: unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-IQ2_XXS.gguf
+  wbprof-bench-cuda-stock
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | CUDA       |  99 |           pp512 |   20165.75 ± 1443.11 |
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | CUDA       |  99 |           tg128 |        391.18 ± 1.33 |
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.

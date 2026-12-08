@@ -3,3 +3,8 @@ setup 07:12:56
 building 07:13:07
 ready 07:25:41
 wbprof-download 07:25:41
+wbprof-fake-d4b8 07:26:27
+wbprof-fake-d4b12 07:26:27
+wbprof-fake-d2b12 07:26:28
+wbprof-bench-cuda-stock 07:26:28
+wbprof-bench-vk-stock 07:26:30
