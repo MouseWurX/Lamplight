@@ -1,0 +1,34 @@
+{
+ "rows": {
+  "cu-cal-plain": {
+   "tps": [
+    51.13585113651675,
+    51.0412066071152,
+    50.626732896001315
+   ],
+   "read_tps": 1542.316575779746,
+   "ttft_a": 0.2515831073978916,
+   "ttft_d": null,
+   "kept": [
+    "-",
+    "-",
+    "-"
+   ],
+   "same_words": [
+    "ref",
+    "ref",
+    "ref",
+    "-"
+   ],
+   "desktop_est": [
+    64.1,
+    64.0,
+    63.2
+   ],
+   "guppi_plan": {}
+  }
+ },
+ "tests": {},
+ "checks": [],
+ "verdict": "RUNNING (so far no problems)"
+}
