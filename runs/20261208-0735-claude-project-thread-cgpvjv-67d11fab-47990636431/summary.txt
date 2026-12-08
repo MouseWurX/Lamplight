@@ -7,6 +7,7 @@ built on the pod: 67d11fa
 Vulkan            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
   vk-cal-mtp        69.5     64.7     86.3         15    0.25 / -         370/421, 316/558, 349/482 yes,yes,NO,-    66/49/62
   vk-cal-plain      80.2     79.9     79.3         17    0.23 / -         -, -, -          ref,ref,ref,-   45/47/47
+  vk-nx-plain       80.4     80.5     79.3         17    0.23 / -         -, -, -          ref,ref,ref,-   46/48/47
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Tests
