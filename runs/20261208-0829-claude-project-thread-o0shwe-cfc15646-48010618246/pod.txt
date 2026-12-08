@@ -1,0 +1,4 @@
+pod m970jboswgt9qb
+price 2.69
+minutes 14.6
+spent_usd_about 0.65
