@@ -72,6 +72,11 @@ thread looking); (b) writing is faster at small steps (step 256 writes 139.5) be
 (c) MTP writing 121 vs Avalon's 185 = the MTP path itself (draft graph, hosted MoE for misses). The run for e8582bc did
 not start: the stand-in test budget is used up until the owner sets a new one.
 
+**Next run, once the owner sets a new test budget:** merge GUPPI's branch for be4327d (`LLAMA_GUPPI_OWN_STEP`, off),
+then add two `av_rows`: `ll-own512` (`LLAMA_GUPPI_OWN_STEP=512`, against ll-g-plain: write tok/s and the 43K read) and
+`ll-ub16k-mtp-diag` (`LLAMA_GUPPI_UBATCH=16384 LLAMA_GUPPI_DEBUG=1`, `-lv 4`, MTP default on: times the draft pass
+against the target's at a big step). Resolve PATCHES.md by hand (the 0287 line conflicts).
+
 **Still to do:**
 1. Read the three pods' `ab-summary.txt` (branch `standin-results`, folders `runs/*-claude-project-thread-2ezk9p-*`).
    Winners = faster with words `a= d=`; send them to the GUPPI thread to turn on, and add the A/B pairs to the rival
