@@ -35,6 +35,10 @@ CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b
   cu-q4-ship2       22.7     18.1     20.3        527    1.11 / -         324/371, 222/367, 266/340 NO,NO,NO,-      -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
+Vulkan            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  vk-q4-plain        6.2      6.4      6.1        183    2.25 / -         -, -, -          ref,ref,ref,-   -/-/-
+  GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
+
 Tests
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
