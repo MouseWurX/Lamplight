@@ -7,6 +7,7 @@ ap.add_argument('--port', type=int, default=8090)
 ap.add_argument('--clients', type=int, default=8)
 ap.add_argument('--tokens', type=int, default=256)
 ap.add_argument('--prompt-tokens', type=int, default=2000)
+ap.add_argument('--temp', type=float, default=0.8)
 a = ap.parse_args()
 
 words = 'river lamp stone garden window paper music silver orange quiet market winter bridge candle forest letter'.split()
@@ -16,7 +17,7 @@ def prompt(i):
 
 res = [None] * a.clients
 def run(i):
-    body = json.dumps({'prompt': prompt(i), 'n_predict': a.tokens, 'ignore_eos': True, 'temperature': 0.8,
+    body = json.dumps({'prompt': prompt(i), 'n_predict': a.tokens, 'ignore_eos': True, 'temperature': a.temp,
                        'cache_prompt': False}).encode()
     req = urllib.request.Request(f'http://localhost:{a.port}/completion', body, {'Content-Type': 'application/json'})
     t0 = time.time()

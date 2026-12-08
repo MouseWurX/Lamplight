@@ -41,32 +41,36 @@ build() { # dir
     -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF > "$OUT/cmake-$(basename "$1").log" 2>&1 &&
   cmake --build "$1/build" -j"$(nproc)" --target llama-batched-bench llama-server > "$OUT/build-$(basename "$1").log" 2>&1
 }
-[ -d "$W/stock" ] || git clone -q --depth 1 --branch "$STOCK_TAG" https://github.com/ggml-org/llama.cpp "$W/stock"
+[ "${STOCK:-0}" = 1 ] && [ ! -d "$W/stock" ] && git clone -q --depth 1 --branch "$STOCK_TAG" https://github.com/ggml-org/llama.cpp "$W/stock"
 # LAMPLIGHT_REF may be a branch or a commit
 [ -d "$W/lamplight/.git" ] || { git -C "$W/lamplight" init -q 2>/dev/null || { mkdir -p "$W/lamplight" && git -C "$W/lamplight" init -q; }
   git -C "$W/lamplight" fetch -q --depth 1 https://github.com/MouseWurX/Lamplight "$LAMPLIGHT_REF" && git -C "$W/lamplight" checkout -q FETCH_HEAD; }
 ( cd "$W/lamplight" && git rev-parse --short HEAD > "$OUT/lamplight-commit.txt" )
-build "$W/stock" & b1=$!; build "$W/lamplight" & b2=$!
+# stock b12359 cannot load the gather teacher (unknown architecture inkling2_loop, Dec 8 run), so it is built only with STOCK=1
+b1=""; [ "${STOCK:-0}" = 1 ] && { build "$W/stock" & b1=$!; }
+build "$W/lamplight" & b2=$!
 # model download runs alongside the builds
 if [ -z "${MODEL:-}" ]; then
   MODEL="$W/model.gguf"
   [ -s "$MODEL" ] || curl -fL --retry 4 -s -o "$MODEL" "${MODEL_URL:?set MODEL_URL or MODEL}" || { echo "model download failed"; exit 1; }
 fi
-wait $b1 || { echo "stock build failed, see build-stock.log"; exit 1; }
+[ -z "$b1" ] || wait $b1 || { echo "stock build failed, see build-stock.log"; exit 1; }
 wait $b2 || { echo "Lamplight build failed, see build-lamplight.log"; exit 1; }
 echo "builds done $(date -u +%FT%TZ)"
 phase "builds-done"
 BIN_stock="$W/stock/build/bin"; BIN_lamplight="$W/lamplight/build/bin"
 
 # ---- engine alone: llama-batched-bench. Config = name engine kv pool
-NPP="8192"; [ "${FULL:-0}" = 1 ] && NPP="8192,32768"   # 32K prompts double the time
+NPP="2048,8192"; [ "${FULL:-0}" = 1 ] && NPP="2048,8192,32768"   # 2048 matches the server-loop prompts
 # most telling first, so a run stopped at its cap still answers: today's gather setup (B), then the pool, f16, Lamplight
-CONFIGS="B stock q8_0 slot
+# Dec 8 run 2: the engine alone scales (G: 8 slots 2.8x, 16 slots 3.8x) but the server only 1.8x, so the engine part is
+# now just G at the server's prompt length; the rest with FULL=1 (stock rows also need STOCK=1)
+CONFIGS="G lamplight q8_0 slot"
+[ "${FULL:-0}" = 1 ] && CONFIGS="$CONFIGS
+B stock q8_0 slot
 A stock q8_0 kvu
 D stock f16 slot
-G lamplight q8_0 slot
-H lamplight q8_0 kvu GGML_CUDA_FA_VEC_ROWS=1"
-[ "${FULL:-0}" = 1 ] && CONFIGS="$CONFIGS
+H lamplight q8_0 kvu GGML_CUDA_FA_VEC_ROWS=1
 C stock f16 kvu
 E lamplight q8_0 kvu
 F lamplight f16 slot"
@@ -88,16 +92,22 @@ echo "$CONFIGS" | while read -r name eng kv pool envs; do
 done
 
 phase server-loop
-# ---- server loop: the gather's real setup (stock, q8_0, per-slot) and Lamplight, real HTTP clients
-for eng in stock lamplight; do
+# ---- server loop, Lamplight, real HTTP clients. Where does the server lose half the engine's speed?
+#   base   the gather's sampling (temperature 0.8, the default chain) on the processor, one slot after another
+#   greedy temperature 0: almost no sampling work, so base - greedy = the processor sampling cost per step
+#   bs     --backend-sampling: the sampler chain on the card (upstream's flag)
+#   nocb   base with continuous batching off (prompts no longer mixed into decode steps)
+lscpu | grep -E 'Model name|^CPU\(s\)' >> "$OUT/gpu.txt"
+for v in "base|0.8|" "greedy|0|" "bs|0.8|--backend-sampling" "nocb|0.8|-nocb"; do
+  IFS='|' read -r vn temp vargs <<< "$v"
   for np in 1 8 16; do
-    bin="BIN_$eng"; port=8090
-    "${!bin}/llama-server" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -np "$np" -c $(( np * 4096 )) \
-      --port $port --no-webui > "$OUT/srv-$eng-$np.log" 2>&1 &
+    port=8090; tag="lamplight-$vn-$np"; phase "srv-$tag"
+    "$BIN_lamplight/llama-server" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -np "$np" -c $(( np * 4096 )) $vargs \
+      --port $port --no-webui > "$OUT/srv-$tag.log" 2>&1 &
     sp=$!; PIDS+=($sp)
     for i in $(seq 1 180); do curl -fs "localhost:$port/health" >/dev/null && break; sleep 2; done
-    python3 "$(dirname "$0")/load.py" --port $port --clients "$np" --tokens 256 --prompt-tokens 2000 > "$OUT/srv-$eng-$np.json" \
-      || echo "server load $eng $np failed"
+    python3 "$(dirname "$0")/load.py" --port $port --clients "$np" --tokens 256 --prompt-tokens 2000 --temp "$temp" > "$OUT/srv-$tag.json" \
+      || echo "server load $tag failed"
     kill $sp; wait $sp 2>/dev/null; live
   done
 done
@@ -107,7 +117,7 @@ phase nsys
 if command -v nsys >/dev/null; then
   for np in 1 8; do
     timeout 600 nsys profile -o "$OUT/nsys-B-$np" --force-overwrite true -t cuda,nvtx --stats=false \
-      "$BIN_stock/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 65536 -npp 2048 -ntg 256 -npl $np \
+      "$BIN_lamplight/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 65536 -npp 2048 -ntg 256 -npl $np \
       > "$OUT/nsys-B-$np.log" 2>&1
     nsys stats -q -r cuda_gpu_kern_sum,cuda_api_sum -f csv -o "$OUT/nsys-B-$np" "$OUT/nsys-B-$np.nsys-rep" > /dev/null 2>&1
     rm -f "$OUT/nsys-B-$np.sqlite"

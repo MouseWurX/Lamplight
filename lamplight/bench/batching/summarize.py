@@ -35,12 +35,12 @@ for f in sorted(glob.glob(os.path.join(out, 'bb-*.jsonl'))):
         if os.path.exists(src): splits |= set(re.findall(r'graph splits = (\d+)', open(src, errors='replace').read()))
     if splits: P(f'{"":15s} graph splits: {",".join(sorted(splits, key=int))}')
 
-P('\n== Server loop (llama-server, q8_0 KV, per-slot, 2000-token prompts, 256 tokens each)')
+P('\n== Server loop (llama-server, q8_0 KV, per-slot, 2000-token prompts, 256 tokens each; base=temp 0.8, greedy=temp 0, bs=--backend-sampling, nocb=no continuous batching)')
 P('engine/slots     total t/s  per-slot  ms/step')
-for f in sorted(glob.glob(os.path.join(out, 'srv-*.json')), key=lambda s: (s.split('-')[-2], int(s.split('-')[-1][:-5]))):
+for f in sorted(glob.glob(os.path.join(out, 'srv-*.json')), key=lambda s: (s.rsplit('-', 1)[0], int(s.rsplit('-', 1)[1][:-5]))):
     try: j = json.load(open(f))
     except Exception: P(os.path.basename(f), 'no result'); continue
-    P(f"{os.path.basename(f)[4:-5]:15s}  {j.get('total_decode_tps')!s:>9}  {j.get('mean_per_slot_tps')!s:>8}  {j.get('step_ms')!s:>7}"
+    P(f"{os.path.basename(f)[4:-5]:22s}  {j.get('total_decode_tps')!s:>9}  {j.get('mean_per_slot_tps')!s:>8}  {j.get('step_ms')!s:>7}"
       + (f"  errors {j['errors']}" if j.get('errors') else ''))
 
 for np_ in (1, 8):
