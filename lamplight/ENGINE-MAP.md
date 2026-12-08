@@ -1536,6 +1536,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **What:** `lamplight/bench/mtp-q4/` (the Qwen 4 draft-mtp crash kit; 0300 fixed the crash, its run ended; last at a3bacc61f) and `lamplight/handoffs/qwen-tool-long-code.md` (0296 merged; its one open item is in 0296's section). The owner's ok, Dec 7.
 - **Words:** no change.
 
+### 0319-mtp-head-id: which MTP head a GGUF carries (no engine change)
+- **What:** `lamplight/tools/mtp-head-id.py` parses the GGUF header itself (no gguf-py needed, split files by their first part), hashes names and bytes of the F32 tensors `blk.N.nextn.enorm.weight`, `nextn.hnorm.weight`, `attn_q_norm.weight`, `attn_k_norm.weight` for every NextN block, and looks the first 16 hex digits up in `KNOWN`. Exit 0 known, 1 unknown, 2 no MTP head. `--hf repo@rev:part1,part2` reads the same from Hugging Face with range requests.
+- **Why norms:** the quantized tensors differ per quant; norms stay F32 in every quant and converter (bf16 -> f32 is exact). All 31 MTP tensors changed in Qwen's update (stand-in run, PR #100), norms included.
+- **Table:** `.github/workflows/mtp-head-id.yml` (push to the tool or the workflow, or Run workflow) prints the fingerprints of Unsloth's UD-Q4_K_XL and Q8_0 before and after Dec 7 and of their `MTP/` files as notices.
+- **Re-check on rebase:** the NextN tensor names in `src/llama-arch.cpp` (`LLM_TENSOR_NEXTN_ENORM`, `_HNORM`).
+
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
 - **How:** `conversion/qwen4exp.py` registers the four Qwen 4 class names on the qwen4exp text model and the two ConditionalGeneration ones on its vision model; `ple_layer_ids` may be absent. `conversion/__init__.py` lists them.
