@@ -1,0 +1,4 @@
+pod jsy4ze0zxi6zhy
+price 2.69
+minutes 21.1
+spent_usd_about 0.95
