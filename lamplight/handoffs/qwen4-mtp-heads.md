@@ -27,10 +27,11 @@ with the same words as plain decoding.
   no CPU experts) so the speed is the card's and the words can match.
 
 ## Next steps
-1. Read `standin-results` for this branch: `q4heads-check.txt` (main unchanged?), then the table (kept a,b,c and tok/s).
-2. Table heads x main x draft length -> the coordinator (for Models' issue #20).
-3. If the new head wins on a real card: the default comes from the file, so the default changes when Unsloth (or we)
-   ship a GGUF with the new head. Offer Models a re-made UD-Q4_K_XL with the new head grafted in.
+1. Exact words for Qwen 4 MTP: find the first op that differs on Vulkan with exact rounds (round-diff / GGML_VK_EXACT_TRACE
+   from the Vulkan MTP thread, PR #58) and land PR #57 for CUDA. Until then MTP on Qwen 4 stays off by default.
+2. The head default comes from the file: Unsloth's files from Dec 7 on carry the new head, so re-downloading is the
+   whole switch. Older files keep the old head; `-md` with an MTP-only file (q4-heads.sh makes one) swaps it.
+3. 16 GB placement numbers (run 1 is slow there: CPU experts), once the exact-words issue is fixed.
 4. WickBook mains when Models sends them (same rows, `Q4_REPO` / `Q4_QUANT`).
 5. A higher-precision main (Q8_0) needs a bigger card than 16 GB: an RTX PRO 6000 run without the hold.
 
