@@ -5,7 +5,8 @@
 //    LAMPLIGHT_WICKBOOK_CUDA_MV=v1 runs the first version (wb_mv); LAMPLIGHT_WICKBOOK_CUDA_MV_ROWS=2|4|8 sets rows a warp.
 //  - longer batches (prompts): the rows are decoded in chunks to whole-number f16 (exact: the entries are -127..127) and
 //    multiplied by x' in f16 with cuBLAS (f32 sums), or (LAMPLIGHT_WICKBOOK_CUDA_MM=q8) to q8_0 with d = 1 (exact) and
-//    multiplied with MMQ, which rounds x' to q8_1 as for every quantized MUL_MAT; then each row is scaled.
+//    multiplied with MMQ, which rounds x' to q8_1 as for every quantized MUL_MAT; then each row is scaled; or
+//    (LAMPLIGHT_WICKBOOK_CUDA_MM=mmq, NVIDIA sm_80+) by wb_mmq, int8 tensor cores fed straight from the indices (see there).
 // LAMPLIGHT_WICKBOOK_CUDA_MM_MIN (default 9): the fewest tokens for the second path.
 #include "wickbook.cuh"
 #include "mmq.cuh"
@@ -358,6 +359,260 @@ static __global__ void wb_decode(const uint8_t * __restrict__ idx, const int8_t 
     }
 }
 
+// ---- the fused int8 product for long batches (LAMPLIGHT_WICKBOOK_CUDA_MM=mmq; NVIDIA sm_80+) -------------------------
+// No decoded copy of the weight: each warp builds its mma A fragments straight from the index stream. A 4-value entry
+// is 4 int8 bytes, i.e. exactly one A register (no arithmetic at all past the index and the book lookup); a 2-value
+// entry pair is one byte_perm. The input x' is rounded to int8 with one scale per 128 values a token (wb_rotate_q8),
+// each 128-value chunk sums exactly in int32 over 4 mma steps and is scaled once.
+// Because a sum over k does not care about order, the k order inside a 32-step is chosen to suit the stream: lane
+// (g, q) of a warp takes values 32q .. 32q + 31 of each 128-chunk for its two rows (g and g + 8), which is one group of
+// 8 indices (4-value books) or two (2-value books), `bits` bytes each, contiguous in the row's stream. Step s's
+// registers: a0 / a2 = values 32q + 8s .. + 3 / 32q + 8s + 4 .. + 7 of row g, a1 / a3 the same of row g + 8; so the B
+// fragment of token n is b0 / b1 = x'q[n][32q + 8s .. + 3] / [.. + 4 .. + 7], 8 contiguous bytes, and a lane's 4
+// steps are its 32 contiguous bytes of the token (two 16-byte shared loads).
+// A block: 128 rows (one tile, one book in shared memory) x BN tokens; 8 warps of 16 rows, each over all BN tokens.
+// The input chunks (BN x 128 bytes + BN scales) come in by cp.async, two stages; each lane's next index groups are
+// loaded into registers while this chunk multiplies.
+constexpr int WB_QS = 128 + 16;  // shared row stride of an input chunk (conflict-free 16-byte loads)
+
+static size_t wb_mmq_smem(int bn) {
+    return 4096 * sizeof(uint32_t) + 2 * ((size_t) bn * WB_QS + (size_t) bn * sizeof(float));
+}
+
+// x'q[t][k] = round(x'[t][k] / d), d = max |x'| / 127 over each 128 (x' = H128 (sign x) / sqrt(128), as wb_rotate)
+static __global__ void wb_rotate_q8(const float * __restrict__ x, int64_t x_stride, const int8_t * __restrict__ sign,
+                                    int8_t * __restrict__ xq, float * __restrict__ xd, int K, int64_t first) {
+    __shared__ float v[WB_TILE];
+    __shared__ float wm[WB_TILE / WARP_SIZE];
+    const int i = threadIdx.x;
+    const int k = blockIdx.x * WB_TILE + i;
+    const int64_t t = blockIdx.y;
+    const float xv = x[(first + t) * x_stride + k];
+    v[i] = sign[k] < 0 ? -xv : xv;
+#pragma unroll
+    for (int h = 1; h < WB_TILE; h *= 2) {
+        __syncthreads();
+        const int j = i ^ h;
+        const float a = v[i], b = v[j];
+        __syncthreads();
+        v[i] = (i & h) ? b - a : a + b;
+    }
+    const float r = v[i] * 0.08838834764831845f;
+    float m = warp_reduce_max(fabsf(r));
+    if (i % WARP_SIZE == 0) {
+        wm[i / WARP_SIZE] = m;
+    }
+    __syncthreads();
+    m = fmaxf(fmaxf(wm[0], wm[1]), fmaxf(wm[2], wm[3]));
+    const float d = m / 127.0f;
+    const float id = d > 0.0f ? 1.0f / d : 0.0f;
+    xq[t * K + k] = (int8_t) __float2int_rn(r * id);
+    if (i == 0) {
+        xd[t * (K / WB_TILE) + blockIdx.x] = d;
+    }
+}
+
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#define WB_MMQ_ARCH 1
+#endif
+
+#ifdef WB_MMQ_ARCH
+static __device__ __forceinline__ void wb_cp16(void * smem, const void * gmem) {
+    const uint32_t a = (uint32_t) __cvta_generic_to_shared(smem);
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(a), "l"(gmem));
+}
+
+// two 2-value entries as one register: bytes (ea's two, eb's two)
+static __device__ __forceinline__ uint32_t wb_pair(const uint32_t * bk, uint32_t ea, uint32_t eb) {
+    return __byte_perm(bk[ea >> 1], bk[eb >> 1], ((ea & 1) ? 0x0032u : 0x0010u) | ((eb & 1) ? 0x7600u : 0x5400u));
+}
+
+// a lane's 16 A registers of one chunk (4 steps x a0..a3) from its rows' index groups q[row][group][3]
+template <int DIM>
+static __device__ __forceinline__ void wb_frag(const uint32_t * bk, const uint32_t (&q)[2][4 / DIM][3], int bits, uint32_t (&A)[4][4]) {
+#pragma unroll
+    for (int s = 0; s < 4; ++s) {
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {  // h: row g (a0, a2) or g + 8 (a1, a3)
+            if (DIM == 4) {
+                A[s][h]     = bk[wb_index(q[h][0][0], q[h][0][1], q[h][0][2], 2 * s,     bits)];
+                A[s][h + 2] = bk[wb_index(q[h][0][0], q[h][0][1], q[h][0][2], 2 * s + 1, bits)];
+            } else {
+                const int g = s >> 1, i = 4 * (s & 1);
+                const uint32_t * w = q[h][g];
+                A[s][h]     = wb_pair(bk, wb_index(w[0], w[1], w[2], i,     bits), wb_index(w[0], w[1], w[2], i + 1, bits));
+                A[s][h + 2] = wb_pair(bk, wb_index(w[0], w[1], w[2], i + 2, bits), wb_index(w[0], w[1], w[2], i + 3, bits));
+            }
+        }
+    }
+}
+
+template <int DIM>
+static __device__ __forceinline__ void wb_groups(const uint8_t * idx, const int64_t (&rowstart)[2], const bool (&ok)[2], int c,
+                                                 int tig, int bits, uint32_t (&q)[2][4 / DIM][3]) {
+    constexpr int G = 4 / DIM;
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+#pragma unroll
+        for (int g = 0; g < G; ++g) {
+            if (ok[h]) {
+                // chunk c of the row: 128 / DIM indices, G * 4 groups of 8; this lane's are groups G * tig + g
+                const int64_t a = rowstart[h] + ((int64_t) c * 4 * G + G * tig + g) * bits;
+                wb_group(idx, a, bits, q[h][g][0], q[h][g][1], q[h][g][2]);
+            } else {
+                q[h][g][0] = q[h][g][1] = q[h][g][2] = 0u;
+            }
+        }
+    }
+}
+
+template <int DIM, int BN>
+static __device__ __forceinline__ void wb_mmq_body(const uint8_t * __restrict__ idx, const uint32_t * bk, int bits,
+        const int64_t (&rowstart)[2], const bool (&ok)[2], const int8_t * __restrict__ xq, const float * __restrict__ xd,
+        int8_t * Xs, float * Xd, int K, int T, int tok0, float (&acc)[BN / 8][4]) {
+    constexpr int NT8 = BN / 8;
+    const int lane = threadIdx.x % WARP_SIZE;
+    const int gid = lane >> 2, tig = lane & 3;
+    const int nc = K / WB_TILE;
+    // stage loader: the chunk's BN x 128 input bytes (16 a copy) and BN scales
+    auto load = [&](int c, int st) {
+        int8_t * xs = Xs + st * (BN * WB_QS);
+        for (int e = threadIdx.x; e < BN * 8; e += blockDim.x) {
+            const int tk = e >> 3, part = e & 7;
+            const int t = min(tok0 + tk, T - 1);  // past the last token: a copy of it, never stored
+            wb_cp16(xs + tk * WB_QS + 16 * part, xq + (int64_t) t * K + (int64_t) c * WB_TILE + 16 * part);
+        }
+        for (int e = threadIdx.x; e < BN; e += blockDim.x) {
+            Xd[st * BN + e] = tok0 + e < T ? xd[(int64_t) (tok0 + e) * nc + c] : 0.0f;
+        }
+        asm volatile("cp.async.commit_group;");
+    };
+    uint32_t q[2][4 / DIM][3], qn[2][4 / DIM][3];
+    wb_groups<DIM>(idx, rowstart, ok, 0, tig, bits, q);
+    load(0, 0);
+    for (int c = 0; c < nc; ++c) {
+        const int st = c & 1;
+        if (c + 1 < nc) {
+            load(c + 1, st ^ 1);
+            wb_groups<DIM>(idx, rowstart, ok, c + 1, tig, bits, qn);
+            asm volatile("cp.async.wait_group 1;");
+        } else {
+            asm volatile("cp.async.wait_group 0;");
+        }
+        __syncthreads();
+        uint32_t A[4][4];
+        wb_frag<DIM>(bk, q, bits, A);
+        const int8_t * xs = Xs + st * (BN * WB_QS);
+        const float * xdd = Xd + st * BN;
+#pragma unroll
+        for (int nt = 0; nt < NT8; ++nt) {
+            const int8_t * b = xs + (8 * nt + gid) * WB_QS + 32 * tig;
+            const uint4 B0 = *(const uint4 *) b, B1 = *(const uint4 *) (b + 16);
+            const uint32_t Bw[8] = {B0.x, B0.y, B0.z, B0.w, B1.x, B1.y, B1.z, B1.w};
+            int ci[4] = {0, 0, 0, 0};
+#pragma unroll
+            for (int s = 0; s < 4; ++s) {
+                asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
+                             "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
+                             : "+r"(ci[0]), "+r"(ci[1]), "+r"(ci[2]), "+r"(ci[3])
+                             : "r"(A[s][0]), "r"(A[s][1]), "r"(A[s][2]), "r"(A[s][3]), "r"(Bw[2 * s]), "r"(Bw[2 * s + 1]));
+            }
+            const float2 d = *(const float2 *) (xdd + 8 * nt + 2 * tig);
+            // |ci| <= 128 * 127 * 127 < 2^22: int to float by the 1.5 * 2^23 trick (no quarter-rate I2F)
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                const float f = __int_as_float(ci[e] + 0x4B400000) - 12582912.0f;
+                acc[nt][e] += (e & 1 ? d.y : d.x) * f;
+            }
+        }
+        __syncthreads();  // the stage is refilled next round
+#pragma unroll
+        for (int h = 0; h < 2; ++h)
+#pragma unroll
+            for (int g = 0; g < 4 / DIM; ++g)
+#pragma unroll
+                for (int w = 0; w < 3; ++w) q[h][g][w] = qn[h][g][w];
+    }
+}
+#endif // WB_MMQ_ARCH
+
+template <int BN>
+static __global__ void __launch_bounds__(256) wb_mmq(const uint8_t * __restrict__ idx, const int8_t * __restrict__ book,
+        const int32_t * __restrict__ meta, const half * __restrict__ rs, const int8_t * __restrict__ xq, const float * __restrict__ xd,
+        float * __restrict__ dst, int K, int N, int T) {
+#ifdef WB_MMQ_ARCH
+    extern __shared__ __align__(16) uint32_t wb_smem[];
+    uint32_t * bk = wb_smem;
+    int8_t * Xs = (int8_t *) (bk + 4096);
+    float * Xd = (float *) (Xs + 2 * BN * WB_QS);
+    const int tok0 = blockIdx.x * BN;   // token tiles fastest: blocks running together share a row tile's indices in L2
+    const int row0 = blockIdx.y * WB_TILE;
+    const wb_tile tl = wb_read_tile(meta, row0 / WB_TILE);
+    const int nwords = ((1 << tl.bits) * tl.dim) >> 2;
+    const uint32_t * bw = (const uint32_t *) (book + tl.boff);
+    for (int i = threadIdx.x; i < nwords; i += blockDim.x) {
+        bk[i] = bw[i];
+    }
+    // (the first stage's barrier orders these writes before any lookup)
+    const int warp = threadIdx.x / WARP_SIZE, lane = threadIdx.x % WARP_SIZE;
+    const int gid = lane >> 2, tig = lane & 3;
+    const int64_t rowbytes = (int64_t) (K / tl.dim) * tl.bits / 8;
+    int64_t rowstart[2];
+    bool ok[2];
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+        const int r = 16 * warp + gid + 8 * h;  // row within the tile
+        ok[h] = row0 + r < N;
+        rowstart[h] = (int64_t) tl.ioff + (int64_t) r * rowbytes;
+    }
+    float acc[BN / 8][4];
+#pragma unroll
+    for (int a = 0; a < BN / 8; ++a)
+#pragma unroll
+        for (int e = 0; e < 4; ++e) acc[a][e] = 0.0f;
+    if (tl.dim == 4) {
+        wb_mmq_body<4, BN>(idx, bk, tl.bits, rowstart, ok, xq, xd, Xs, Xd, K, T, tok0, acc);
+    } else {
+        wb_mmq_body<2, BN>(idx, bk, tl.bits, rowstart, ok, xq, xd, Xs, Xd, K, T, tok0, acc);
+    }
+    float sc[2];
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+        const int n = row0 + 16 * warp + gid + 8 * h;
+        sc[h] = ok[h] ? tl.scale * __half2float(rs[n]) : 0.0f;
+    }
+#pragma unroll
+    for (int nt = 0; nt < BN / 8; ++nt) {
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            const int h = e >> 1;
+            const int n = row0 + 16 * warp + gid + 8 * h;
+            const int t = tok0 + 8 * nt + 2 * tig + (e & 1);
+            if (ok[h] && t < T) {
+                dst[(int64_t) t * N + n] = acc[nt][e] * sc[h];
+            }
+        }
+    }
+#else
+    GGML_UNUSED_VARS(idx, book, meta, rs, xq, xd, dst, K, N, T);
+    NO_DEVICE_CODE;
+#endif
+}
+
+template <int BN>
+static void wb_mmq_launch(const uint8_t * q, const int8_t * bk, const int32_t * mt, const half * rv, const int8_t * xq,
+                          const float * xd, float * y, int K, int N, int T, cudaStream_t st) {
+    static bool attr[GGML_CUDA_MAX_DEVICES] = {};  // per function and device
+    int dev = 0;
+    CUDA_CHECK(cudaGetDevice(&dev));
+    if (!attr[dev]) {
+        CUDA_CHECK(cudaFuncSetAttribute(wb_mmq<BN>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) wb_mmq_smem(BN)));
+        attr[dev] = true;
+    }
+    const dim3 grid((T + BN - 1) / BN, (N + WB_TILE - 1) / WB_TILE);
+    wb_mmq<BN><<<grid, 256, wb_mmq_smem(BN), st>>>(q, bk, mt, rv, xq, xd, y, K, N, T);
+}
+
 // dst[t][n] *= book scale * row scale
 static __global__ void wb_scale_rows(float * __restrict__ dst, const int32_t * __restrict__ meta, const half * __restrict__ rs,
                                      int N) {
@@ -413,10 +668,12 @@ static int wb_mv_rows(int N, int nsm) {
     return 2;
 }
 
-static bool wb_mm_q8() {
-    static const bool v = [] {
+// LAMPLIGHT_WICKBOOK_CUDA_MM: unset = decode to f16 + cuBLAS; q8 = decode to q8_0 + MMQ; mmq = the fused int8 product
+// (wb_mmq, NVIDIA sm_80+; other cards keep the f16 path)
+static int wb_mm_mode() {
+    static const int v = [] {
         const char * e = getenv("LAMPLIGHT_WICKBOOK_CUDA_MM");
-        return e != nullptr && strcmp(e, "q8") == 0;
+        return e == nullptr ? 0 : strcmp(e, "q8") == 0 ? 1 : strcmp(e, "mmq") == 0 ? 2 : 0;
     }();
     return v;
 }
@@ -440,8 +697,29 @@ void ggml_cuda_op_wickbook(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     GGML_ASSERT(((uintptr_t) q & 3) == 0 && ((uintptr_t) bk & 3) == 0);
 
     const bool mm = T >= wb_mm_min();
-    const bool q8 = mm && wb_mm_q8();
-    const int64_t Tc = std::min<int64_t>(T, mm ? 1024 : 65528);  // grid y limits
+    const int cc = ggml_cuda_info().devices[ctx.device].cc;
+    const bool fused = mm && wb_mm_mode() == 2 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_AMPERE;
+    const bool q8 = mm && !fused && wb_mm_mode() == 1;
+    const int64_t Tc = std::min<int64_t>(T, mm ? (fused ? 65536 : 1024) : 65528);  // grid y limits
+
+    if (fused) {
+        ggml_cuda_pool_alloc<int8_t> XQ(ctx.pool(), (size_t) Tc * K);
+        ggml_cuda_pool_alloc<float> XD(ctx.pool(), (size_t) Tc * (K / WB_TILE));
+        for (int64_t first = 0; first < T; first += Tc) {
+            const int tc = (int) std::min(Tc, T - first);
+            float * yt = y + first * N;
+            wb_rotate_q8<<<dim3(K / WB_TILE, (unsigned) tc), WB_TILE, 0, st>>>((const float *) x->data, K,
+                    (const int8_t *) sign->data, XQ.ptr, XD.ptr, K, first);
+            if (tc <= 32) {
+                wb_mmq_launch<32>(q, bk, mt, rv, XQ.ptr, XD.ptr, yt, K, N, tc, st);
+            } else if (tc <= 64) {
+                wb_mmq_launch<64>(q, bk, mt, rv, XQ.ptr, XD.ptr, yt, K, N, tc, st);
+            } else {
+                wb_mmq_launch<128>(q, bk, mt, rv, XQ.ptr, XD.ptr, yt, K, N, tc, st);
+            }
+        }
+        return;
+    }
 
     ggml_cuda_pool_alloc<float> XR(ctx.pool());
     ggml_cuda_pool_alloc<half> XH(ctx.pool()), W(ctx.pool());

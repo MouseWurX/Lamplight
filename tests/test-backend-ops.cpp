@@ -2747,9 +2747,14 @@ struct test_wickbook : public test_case {
         return VARS_TO_STR3(k, n, t) + ",tiles=" + ts;
     }
 
-    // the CPU sums in another order and turns the input in another way than a card
+    // the CPU sums in another order and turns the input in another way than a card; the int8 prompt paths of CUDA
+    // (LAMPLIGHT_WICKBOOK_CUDA_MM=q8 or mmq, from LAMPLIGHT_WICKBOOK_CUDA_MM_MIN tokens) also round the input to int8,
+    // held to test_mul_mat's bar as every quantized product
     double max_nmse_err() override {
-        return 1e-6;
+        const char * mm = getenv("LAMPLIGHT_WICKBOOK_CUDA_MM");
+        const char * mn = getenv("LAMPLIGHT_WICKBOOK_CUDA_MM_MIN");
+        const int64_t mm_min = mn && atoi(mn) >= 1 ? atoi(mn) : 9;
+        return mm && (strcmp(mm, "q8") == 0 || strcmp(mm, "mmq") == 0) && t >= mm_min ? 5e-4 : 1e-6;
     }
 
     test_wickbook(int64_t k, int64_t n, int64_t t, std::vector<std::array<int, 2>> tiles)
@@ -11772,7 +11777,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32, 256, 8, 2, 1, 1, false, true, 3));
 
     // Lamplight 0304: WickBook, every book shape, mixed tiles, a short last tile, 1 to 130 tokens
-    for (int64_t t : {1, 2, 7, 8, 33, 130}) {
+    for (int64_t t : {1, 2, 7, 8, 9, 33, 130}) {
         test_cases.emplace_back(new test_wickbook(128, 384, t, {{4, 6}, {4, 8}, {2, 7}}));
         test_cases.emplace_back(new test_wickbook(512, 200, t, {{4, 12}, {2, 8}}));
         test_cases.emplace_back(new test_wickbook(1280, 640, t, {{4, 7}, {4, 9}, {4, 10}, {4, 11}, {4, 6}}));
