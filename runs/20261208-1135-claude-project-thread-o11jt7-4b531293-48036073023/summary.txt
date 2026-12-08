@@ -1,10 +1,11 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: PASS
 NVIDIA L40S, 595.112.07, 46068 MiB
 vulkan device: 1
 total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
 built on the pod: 4b53129
 
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  cu-bq-plain       51.3     51.2     50.8       1487    0.24 / -         -, -, -          ref,ref,ref,-   64/64/63
   cu-cal-plain      51.1     51.0     50.6       1542    0.25 / -         -, -, -          ref,ref,ref,-   64/64/63
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
