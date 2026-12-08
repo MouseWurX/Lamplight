@@ -13,7 +13,7 @@ a clean replay of our commits. The project's front page is the [top-level README
 | `TESTED.md` | Tested hardware, brains and speeds. |
 | `TRAINABLE-ARCH-MAP.md`, `trainable-arch/` | GGUF to Hugging Face map per architecture (0294). |
 | `tests/` | Engine checks: one script or C++ test per patch, named after it. |
-| `bench/` | Rented-card bench kits. `standin/` is the default test path (0291); `mtp-q4/` is the finished Qwen 4 crash kit. |
+| `bench/` | Rented-card bench kits. `standin/` is the default test path (0291). |
 | `handoffs/` | Handoff notes for work still in progress. |
 | `tools/` | Hand-run tools: `try-newer.sh` (replay onto a newer llama.cpp), `export-patches.sh` (commits as `.patch` files), `vk-tune.py` (Vulkan tuning tables). |
 | `ci/` | Scripts and settings the workflows in `.github/workflows/` use: build, publish, the weekly newer-llama.cpp and engine-watch checks (`watch.json`), and `lamplight-vulkan.json`, which ships next to our Vulkan backend. |
