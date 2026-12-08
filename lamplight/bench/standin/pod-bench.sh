@@ -147,17 +147,22 @@ fi
 # one op's checks and timings without the full suite, asked for in RUNS_LIST (a thread's new kernel):
 #   op=NAME           test-backend-ops test -o NAME and perf -o NAME, on CUDA0 and Vulkan0
 #   perf=NAME@PARAMS  perf -o NAME -p PARAMS on both (PARAMS: a regex with no spaces), e.g. the plain type to beat
-t1() { local name=$1; shift; phase "$name"; timeout "${TO:-600}" "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
+#   either may end in :KEY=VALUE[:KEY=VALUE...], environment for that run only (its result files get a suffix), e.g.
+#   op=WICKBOOK:LAMPLIGHT_WICKBOOK_CUDA_MM=mmq
+t1() { local name=$1; shift; phase "$name"; timeout "${TO:-600}" env $OPENV "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
 for r in ${RUNS_LIST:-}; do
+  OPENV=""; sfx=""
+  case "$r" in *:*=*) OPENV=$(echo "${r#*:}" | tr ':' ' '); sfx="-$(echo "${r#*:}" | sed 's/LAMPLIGHT_//g' | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)"; r=${r%%:*} ;; esac
   case "$r" in
     op=*) o=${r#op=}
-      [ -x "$CU/test-backend-ops" ] && { TO=900 t1 "tbo-op-cuda-$o" "$CU/test-backend-ops" test -o "$o" -b CUDA0; TO=900 t1 "perf-cuda-$o" "$CU/test-backend-ops" perf -o "$o" -b CUDA0; }
-      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && { TO=900 t1 "tbo-op-vk-$o" "$VK/test-backend-ops" test -o "$o" -b Vulkan0; TO=900 t1 "perf-vk-$o" "$VK/test-backend-ops" perf -o "$o" -b Vulkan0; } ;;
+      [ -x "$CU/test-backend-ops" ] && { TO=900 t1 "tbo-op-cuda-$o$sfx" "$CU/test-backend-ops" test -o "$o" -b CUDA0; TO=900 t1 "perf-cuda-$o$sfx" "$CU/test-backend-ops" perf -o "$o" -b CUDA0; }
+      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && { TO=900 t1 "tbo-op-vk-$o$sfx" "$VK/test-backend-ops" test -o "$o" -b Vulkan0; TO=900 t1 "perf-vk-$o$sfx" "$VK/test-backend-ops" perf -o "$o" -b Vulkan0; } ;;
     perf=*) o=${r#perf=}; pp=${o#*@}; o=${o%%@*}; [ "$pp" = "$o" ] && pp=.
-      [ -x "$CU/test-backend-ops" ] && TO=900 t1 "perf-cuda-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)" "$CU/test-backend-ops" perf -o "$o" -p "$pp" -b CUDA0
-      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=900 t1 "perf-vk-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)" "$VK/test-backend-ops" perf -o "$o" -p "$pp" -b Vulkan0 ;;
+      [ -x "$CU/test-backend-ops" ] && TO=900 t1 "perf-cuda-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)$sfx" "$CU/test-backend-ops" perf -o "$o" -p "$pp" -b CUDA0
+      [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=900 t1 "perf-vk-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)$sfx" "$VK/test-backend-ops" perf -o "$o" -p "$pp" -b Vulkan0 ;;
   esac
 done
+OPENV=""
 kill $SMI 2>/dev/null; SMI=""
 python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.txt" 2>&1
 cat "$OUT/summary.txt"
