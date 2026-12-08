@@ -1,0 +1,9 @@
+{
+ "run": "48049815763",
+ "branch": "claude/project-thread-m0f9cb",
+ "ref": "4fbb4939bf26c771651e672eb110b95eeb29c3cb",
+ "runs": "lt-cvec-cuda lt-cvec-vk",
+ "rows": "",
+ "cap": 3.0,
+ "queued": "2026-12-08T11:57:36.451791+00:00"
+}
