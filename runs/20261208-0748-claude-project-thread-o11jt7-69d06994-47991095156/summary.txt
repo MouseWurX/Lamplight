@@ -1,10 +1,11 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - cu-cal-mtp: words differ from plain (NO,NO,NO,-); cu-gq-mtp: words differ from plain (NO,NO,NO,-); cu-nq-mtp: words differ from plain (NO,NO,NO,-)
+Lamplight stand-in bench: RUNNING (so far CHECK) - cu-bq-mtp: words differ from plain (NO,NO,NO,-); cu-cal-mtp: words differ from plain (NO,NO,NO,-); cu-gq-mtp: words differ from plain (NO,NO,NO,-); cu-nq-mtp: words differ from plain (NO,NO,NO,-)
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
 built on the pod: 69d0699
 
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  cu-bq-mtp        330.7    177.7    267.3       2225    0.30 / -         421/619, 350/1027, 402/742 NO,NO,NO,-      193/98/162
   cu-bq-plain      111.0    111.0    110.2       2442    0.25 / -         -, -, -          ref,ref,ref,-   64/64/63
   cu-cal-mtp       331.6    178.4    267.1       2128    0.33 / -         421/619, 350/1027, 402/742 NO,NO,NO,-      193/98/162
   cu-cal-plain     110.9    111.0    110.2       2351    0.27 / -         -, -, -          ref,ref,ref,-   64/64/63
