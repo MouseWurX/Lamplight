@@ -91,3 +91,6 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
 - Dec 8 (2:41 AM Edmonton): a Qwen 4 run hit its cost cap; its last summary still said RUNNING, so the cut-off check
   (PR 93) took it for a closed window and ran it again (~$2). Fixed: only a folder without pod.txt (never finished) counts
   as cut off, and a final summary that still says RUNNING becomes CHECK - stopped before the end.
+- Dec 8 (money tight, ~$31 for a week): default cap $1.50 (old-workflow requests with cap 4 count as default), MAX_PRICE
+  $1.50/h (Standin-MaxPrice: 2.7 allows RTX PRO), cheapest card first (5080, L40S, 5090), HARD_MIN 90 min a pod, and
+  no 27B download for requests of kernel tests / Qwen 4 rows only (pod-bench need_27b, branches that merge lamplight-next).

@@ -53,7 +53,13 @@ fi
 # models first: the longest wait
 M="$W/model.gguf"; D="$W/mtp.gguf"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
-dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!
+# the 27B and its MTP head (~13 GB) only when a 27B row will run: a request of only kernel tests (rr-*, tbo-*, op=, perf=,
+# py=, wbprof) and Qwen 4 rows does not need them (money, Dec 8)
+need_27b() { [ -z "${RUNS_LIST:-}" ] && return 0
+  printf '%s' "${EXTRA_ROWS:-}" | tr ';' '\n' | grep -v '|qwen4' | grep -q '|' && return 0
+  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*) ;; *) return 0;; esac; done; return 1; }
+d1=""; d2=""
+if need_27b; then dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; else echo "no 27B row asked: the 27B is not downloaded"; fi
 # Qwen 4 (35B-A3B, its MTP head inside the file), only when an extra row asks for it (5th field "qwen4"):
 # every part of one quant (Q4_QUANT, default UD-Q4_K_XL) from Q4_REPO, else the first Qwen4-35B-A3B GGUF repo found (unsloth first)
 Q4M=""; d3=""
@@ -120,7 +126,7 @@ else echo "no vram-hold: card NOT held to 16 GB" > "$OUT/hold.txt"; fi
 cat "$OUT/gpu.txt" "$OUT/hold.txt"
 ( while :; do nvidia-smi --query-gpu=utilization.gpu,power.draw,memory.used --format=csv,noheader 2>/dev/null | sed "s/^/$(date +%T),/"; sleep 2; done ) > "$OUT/smi.csv" &
 SMI=$!
-wait $d1 $d2; ls -l "$M" "$D"
+[ -n "$d1" ] && { wait $d1 $d2; ls -l "$M" "$D"; }
 if [ -n "$d3" ]; then wait $d3; Q4M=$(cat "$W/q4/first.txt" 2>/dev/null); echo "qwen4 model: ${Q4M:-download failed, see q4-download.log}"; fi
 phase ready
 
