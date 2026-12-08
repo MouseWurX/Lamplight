@@ -1,0 +1,11 @@
+{
+ "run": "48100066501",
+ "branch": "claude/project-thread-o0shwe",
+ "ref": "656c550129dc06d4ebeac64b3f63a7a7229b6a47",
+ "runs": "cu-q4-plain cu-q4-mtp3",
+ "rows": "q4-plain|cu|GGML_CUDA_EXACT_ROUNDS=1 LLAMA_RS_REPLAY=1|-fa on --jinja -c 32768 -np 1 --fit off -ngl 99 --n-cpu-moe 28|qwen4;q4-mtp3|cu|GGML_CUDA_EXACT_ROUNDS=1 LLAMA_RS_REPLAY=1|-fa on --jinja -c 32768 -np 1 --fit off -ngl 99 --n-cpu-moe 28 --spec-type draft-mtp --spec-draft-n-max 3|qwen4",
+ "cap": 4.0,
+ "cap_set": true,
+ "max_price": 0.0,
+ "queued": "2026-12-08T16:18:25.862135+00:00"
+}
