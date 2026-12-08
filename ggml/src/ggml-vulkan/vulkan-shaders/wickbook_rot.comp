@@ -1,0 +1,82 @@
+#version 450
+
+// Lamplight 0304: x' = H128 (sign * x) / sqrt(128) for every token, once a linear (as CUDA's wb_rotate / wb_rotate_q8):
+// a workgroup of 128 per (128-block, token). OUT_F16: x' as f16 (the f16 x f16 multiply of long batches); OUT_Q8: x'
+// rounded to int8 with one scale per 128 values a token (d = max |x'| / 127, round half to even), for the fused int8
+// product; else f32 (the GEMVs and the f16 x f32 multiply).
+
+#extension GL_EXT_control_flow_attributes : require
+#ifdef OUT_F16
+#extension GL_EXT_shader_16bit_storage : require
+#endif
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter {
+    uint K;
+    uint x_off;    // floats
+    uint sign_off; // bytes
+    uint first;    // first token
+} p;
+
+layout(binding = 0, std430) readonly buffer X    { float data_x[]; };
+layout(binding = 1, std430) readonly buffer SIGN { uint data_sign[]; };
+#if defined(OUT_F16)
+layout(binding = 2, std430) writeonly buffer O   { float16_t data_o[]; };
+#elif defined(OUT_Q8)
+layout(binding = 2, std430) writeonly buffer O   { uint data_o[]; };
+#else
+layout(binding = 2, std430) writeonly buffer O   { float data_o[]; };
+#endif
+layout(binding = 3, std430) writeonly buffer D   { float data_d[]; };
+
+shared float v[128];
+#ifdef OUT_Q8
+shared float m[128];
+shared int qb[128];
+#endif
+
+void main() {
+    const uint i = gl_LocalInvocationID.x;
+    const uint blk = gl_WorkGroupID.x;
+    const uint t = gl_WorkGroupID.y;
+    const uint k = blk * 128u + i;
+    const uint sb = p.sign_off + k;
+    const uint s = (data_sign[sb >> 2] >> ((sb & 3u) * 8u)) & 0x80u;
+    const float xv = data_x[p.x_off + (p.first + t) * p.K + k];
+    v[i] = s != 0u ? -xv : xv;
+    [[unroll]] for (uint h = 1u; h < 128u; h *= 2u) {
+        barrier();
+        const float a = v[i], b = v[i ^ h];
+        barrier();
+        v[i] = (i & h) != 0u ? b - a : a + b;
+    }
+    const float r = v[i] * 0.08838834764831845;
+    const uint o = t * p.K + k;
+#if defined(OUT_F16)
+    data_o[o] = float16_t(r);
+#elif defined(OUT_Q8)
+    m[i] = abs(r);
+    [[unroll]] for (uint h = 64u; h > 0u; h >>= 1u) {
+        barrier();
+        if (i < h) {
+            m[i] = max(m[i], m[i + h]);
+        }
+    }
+    barrier();
+    const float d = m[0] / 127.0;
+    const float id = d > 0.0 ? 1.0 / d : 0.0;
+    qb[i] = int(roundEven(r * id));
+    barrier();
+    if (i < 32u) {
+        // four values a word, little-endian bytes
+        const uint w = (uint(qb[4u * i]) & 0xffu) | ((uint(qb[4u * i + 1u]) & 0xffu) << 8) | ((uint(qb[4u * i + 2u]) & 0xffu) << 16) | ((uint(qb[4u * i + 3u]) & 0xffu) << 24);
+        data_o[(t * p.K + blk * 128u) / 4u + i] = w;
+    }
+    if (i == 0u) {
+        data_d[t * (p.K / 128u) + blk] = d;
+    }
+#else
+    data_o[o] = r;
+#endif
+}

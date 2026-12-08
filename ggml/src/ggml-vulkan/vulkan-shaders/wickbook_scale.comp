@@ -1,0 +1,29 @@
+#version 450
+
+// Lamplight 0304: dst[t][n] = B[t][n] * book scale * row scale (after the f16 matrix multiply of long batches)
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter {
+    uint N;
+    uint d_off;    // floats
+    uint rs_off;   // halves
+    uint meta_off; // ints
+} p;
+
+layout(binding = 0, std430) readonly buffer B    { float data_b[]; };
+layout(binding = 1, std430) readonly buffer META { int data_meta[]; };
+layout(binding = 2, std430) readonly buffer RS   { uint data_rs[]; };
+layout(binding = 3, std430) writeonly buffer D   { float data_d[]; };
+
+void main() {
+    const uint n = gl_GlobalInvocationID.x;
+    const uint t = gl_WorkGroupID.y;
+    if (n >= p.N) {
+        return;
+    }
+    const uint hw = p.rs_off + n;
+    const vec2 rv = unpackHalf2x16(data_rs[hw >> 1]);
+    const float sc = intBitsToFloat(data_meta[p.meta_off + 4u * (n / 128u) + 3u]) * ((hw & 1u) != 0u ? rv.y : rv.x);
+    data_d[p.d_off + t * p.N + n] = data_b[t * p.N + n] * sc;
+}

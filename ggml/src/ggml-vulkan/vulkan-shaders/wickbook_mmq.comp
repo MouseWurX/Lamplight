@@ -1,0 +1,134 @@
+#version 450
+
+// Lamplight 0304: the fused int8 product of long batches (as CUDA's wb_mmq; LAMPLIGHT_WICKBOOK_VK_MM=mmq): no decoded
+// copy of the weight. A workgroup: 128 rows (one tile, its book in shared memory) x 64 tokens; thread r of each half
+// takes row r and 32 tokens. Every 128-input chunk, each thread builds its row's 32 packed int8 words straight from the
+// index stream (a 4-value entry is one word as it is; a 2-value pair two half-words), the chunk's int8 inputs
+// (wickbook_rot.comp OUT_Q8: one scale per 128 a token) come into shared memory, and each token's chunk sum is 32
+// integer dot products, exact in int32, then scaled once (fma, as CUDA). Book and row scales at the end.
+
+#extension GL_EXT_control_flow_attributes : require
+#ifdef WB_IDOT
+#extension GL_EXT_integer_dot_product : require
+#define dot4(a, b) dotPacked4x8EXT(a, b)
+#else
+int dot4(int a, int b) {
+    int s = 0;
+    [[unroll]] for (int i = 0; i < 32; i += 8) {
+        s += bitfieldExtract(a, i, 8) * bitfieldExtract(b, i, 8);
+    }
+    return s;
+}
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+#define BN 64   // tokens a workgroup
+#define TH 32   // tokens a thread
+
+layout(push_constant) uniform parameter {
+    uint K; uint N; uint T;
+    uint d_off;    // floats
+    uint idx_off;  // bytes (a multiple of 4)
+    uint book_off; // bytes (a multiple of 4)
+    uint rs_off;   // halves
+    uint meta_off; // ints
+} p;
+
+layout(binding = 0, std430) readonly buffer IDX  { uint data_idx[]; };
+layout(binding = 1, std430) readonly buffer XQ   { int data_xq[]; };    // T x K/4 words
+layout(binding = 2, std430) readonly buffer XD   { float data_xd[]; };  // T x K/128 scales
+layout(binding = 3, std430) readonly buffer BOOK { uint data_book[]; };
+layout(binding = 4, std430) readonly buffer META { int data_meta[]; };
+layout(binding = 5, std430) readonly buffer RS   { uint data_rs[]; };
+layout(binding = 6, std430) writeonly buffer D   { float data_d[]; };
+
+#include "wickbook_common.glsl"
+
+shared uint bk[4096];
+shared int  xs[BN * 32];
+shared float xd[BN];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint row0 = gl_WorkGroupID.y * 128u;
+    const uint tok0 = gl_WorkGroupID.x * BN;
+    const wb_tile tl = wb_read_tile(p.meta_off, row0 / 128u);
+    const uint nwords = ((1u << tl.bits) * tl.dim) >> 2;
+    const uint bw0 = (p.book_off + tl.boff) >> 2;
+    for (uint i = tid; i < nwords; i += 256u) {
+        bk[i] = data_book[bw0 + i];
+    }
+
+    const uint r = tid % 128u, half_ = tid / 128u;
+    const uint n = row0 + r;
+    const bool live = n < p.N;
+    const uint rowbytes = (p.K / tl.dim) * tl.bits / 8u;
+    const uint rowstart = p.idx_off + tl.ioff + r * rowbytes;
+    const uint nc = p.K / 128u;
+    const uint cb = (128u / tl.dim) * tl.bits / 8u;  // a row's bytes a chunk
+    const uint ng = 16u / tl.dim;                    // groups of 8 indices a chunk
+
+    float acc[TH];
+    [[unroll]] for (uint t = 0; t < TH; ++t) {
+        acc[t] = 0.0;
+    }
+    for (uint c = 0; c < nc; ++c) {
+        barrier();
+        // the chunk's inputs: BN tokens x 32 words, and their scales (past the last token: zeros, never stored)
+        for (uint e = tid; e < BN * 32u; e += 256u) {
+            const uint tk = e / 32u, j = e % 32u, t = tok0 + tk;
+            xs[e] = t < p.T ? data_xq[t * (p.K / 4u) + c * 32u + j] : 0;
+        }
+        if (tid < BN) {
+            const uint t = tok0 + tid;
+            xd[tid] = t < p.T ? data_xd[t * nc + c] : 0.0;
+        }
+        // this row's 32 words of the chunk
+        int A[32];
+        if (live) {
+            [[unroll]] for (uint g = 0; g < 8u; ++g) {
+                if (g < ng) {
+                    uint q0, q1, q2;
+                    wb_group(rowstart + c * cb + g * tl.bits, tl.bits, q0, q1, q2);
+                    if (tl.dim == 4u) {
+                        [[unroll]] for (uint i = 0; i < 8u; ++i) {
+                            A[(8u * g + i) & 31u] = int(bk[wb_index(q0, q1, q2, i, tl.bits)]);
+                        }
+                    } else {
+                        [[unroll]] for (uint i = 0; i < 8u; i += 2u) {
+                            const uint ea = wb_index(q0, q1, q2, i, tl.bits), eb = wb_index(q0, q1, q2, i + 1u, tl.bits);
+                            const uint ha = (bk[ea >> 1] >> ((ea & 1u) * 16u)) & 0xffffu;
+                            const uint hb = (bk[eb >> 1] >> ((eb & 1u) * 16u)) & 0xffffu;
+                            A[(4u * g + i / 2u) & 31u] = int(ha | (hb << 16));
+                        }
+                    }
+                }
+            }
+        } else {
+            [[unroll]] for (uint j = 0; j < 32u; ++j) {
+                A[j] = 0;
+            }
+        }
+        barrier();
+        [[unroll]] for (uint t = 0; t < TH; ++t) {
+            const uint tk = half_ * TH + t;
+            int ci = 0;
+            [[unroll]] for (uint j = 0; j < 32u; ++j) {
+                ci += dot4(A[j], xs[tk * 32u + j]);
+            }
+            acc[t] = fma(xd[tk], float(ci), acc[t]);
+        }
+    }
+    if (live) {
+        const uint hw = p.rs_off + n;
+        const vec2 rv = unpackHalf2x16(data_rs[hw >> 1]);
+        const float sc = tl.scale * ((hw & 1u) != 0u ? rv.y : rv.x);
+        [[unroll]] for (uint t = 0; t < TH; ++t) {
+            const uint tok = tok0 + half_ * TH + t;
+            if (tok < p.T) {
+                data_d[p.d_off + tok * p.N + n] = acc[t] * sc;
+            }
+        }
+    }
+}

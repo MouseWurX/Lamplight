@@ -1166,6 +1166,16 @@ void process_shaders() {
     string_to_spv("trellis_runs", "trellis_runs.comp", {});
     string_to_spv("trellis_cross", "trellis_cross.comp", {});
     string_to_spv("wickbook_mv", "wickbook_mv.comp", {}); // Lamplight 0304
+    string_to_spv("wickbook_mv2", "wickbook_mv2.comp", {});
+    string_to_spv("wickbook_rot_f32", "wickbook_rot.comp", {});
+    string_to_spv("wickbook_rot_f16", "wickbook_rot.comp", {{"OUT_F16", "1"}});
+    string_to_spv("wickbook_rot_q8", "wickbook_rot.comp", {{"OUT_Q8", "1"}});
+    string_to_spv("wickbook_dequant", "wickbook_dequant.comp", {});
+    string_to_spv("wickbook_scale", "wickbook_scale.comp", {});
+    string_to_spv("wickbook_mmq", "wickbook_mmq.comp", {});
+#if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
+    string_to_spv("wickbook_mmq_idot", "wickbook_mmq.comp", {{"WB_IDOT", "1"}});
+#endif
     string_to_spv("trellis_io", "trellis_io.comp", {});
     string_to_spv("trellis_scale", "trellis_scale.comp", {});
     string_to_spv("trellis_scale_f16", "trellis_scale_f16.comp", {});

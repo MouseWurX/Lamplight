@@ -1,0 +1,115 @@
+#version 450
+
+// Lamplight 0304: the WickBook GEMV, version 2 (as CUDA's wb_mv2; wickbook_mv.comp is version 1): a workgroup of 8
+// groups of 32 lanes takes 8 RW rows of one tile and TT tokens; a group takes RW rows. Lanes sit on input slots: lane
+// l takes inputs kb + 4l .. kb + 4l + 3 of every 128 for all its group's rows, so its x' (4 floats a token, turned once
+// by wickbook_rot.comp) is read once and held across the rows, and its index bits are one or two words of each row.
+// Entries become floats without int-to-float converts (wb_f). Each lane's sums, then a butterfly over the 32 lanes in
+// shared memory, pairing as CUDA's warp_reduce_sum.
+
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(constant_id = 0) const uint TT = 1;  // tokens a workgroup (1, 2, 4, 8)
+layout(constant_id = 1) const uint RW = 8;  // rows a group (2, 4, 8)
+
+layout(push_constant) uniform parameter {
+    uint K; uint N; uint T;
+    uint x_off;    // floats (x', T x K)
+    uint d_off;    // floats
+    uint idx_off;  // bytes (a multiple of 4)
+    uint book_off; // bytes (a multiple of 4)
+    uint rs_off;   // halves
+    uint meta_off; // ints
+} p;
+
+layout(binding = 0, std430) readonly buffer IDX  { uint data_idx[]; };
+layout(binding = 1, std430) readonly buffer X    { vec4 data_x4[]; };
+layout(binding = 2, std430) readonly buffer BOOK { uint data_book[]; };
+layout(binding = 3, std430) readonly buffer META { int data_meta[]; };
+layout(binding = 4, std430) readonly buffer RS   { uint data_rs[]; };
+layout(binding = 5, std430) writeonly buffer D   { float data_d[]; };
+
+#include "wickbook_common.glsl"
+
+shared uint bk[4096];
+shared float red[256];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint grp = tid / 32u, lane = tid % 32u;
+    const uint row0 = gl_WorkGroupID.x * 8u * RW;
+    const uint t0 = gl_WorkGroupID.y * TT;
+    const wb_tile tl = wb_read_tile(p.meta_off, row0 / 128u);
+
+    const uint nwords = ((1u << tl.bits) * tl.dim) >> 2;
+    const uint bw0 = (p.book_off + tl.boff) >> 2;
+    for (uint i = tid; i < nwords; i += 256u) {
+        bk[i] = data_book[bw0 + i] ^ 0x80808080u;
+    }
+    barrier();
+
+    const uint rbeg = row0 + grp * RW;
+    const uint nr = rbeg < p.N ? min(RW, p.N - rbeg) : 0u;
+    const uint nt = min(TT, p.T - t0);
+    const uint rowwords = (p.K / tl.dim) * tl.bits / 32u;
+    const uint rw0 = (p.idx_off >> 2) + (tl.ioff >> 2) + (rbeg % 128u) * rowwords;
+    const uint per = 4u / tl.dim;          // entries a lane a slot
+    const uint nb = per * tl.bits;
+    const uint mask = (1u << tl.bits) - 1u;
+
+    float acc[RW][TT];
+    [[unroll]] for (uint r = 0; r < RW; ++r) {
+        [[unroll]] for (uint t = 0; t < TT; ++t) {
+            acc[r][t] = 0.0;
+        }
+    }
+    if (nr > 0u) {
+        for (uint kb = 0; kb < p.K; kb += 128u) {
+            const uint kpos = kb + 4u * lane;
+            const uint pos = (kpos / tl.dim) * tl.bits;
+            vec4 xv[TT];
+            [[unroll]] for (uint t = 0; t < TT; ++t) {
+                xv[t] = t < nt ? data_x4[(p.x_off + (t0 + t) * p.K + kpos) / 4u] : vec4(0.0);
+            }
+            [[unroll]] for (uint r = 0; r < RW; ++r) {
+                if (r < nr) {
+                    const uint f = wb_field(rw0 + r * rowwords, pos, nb);
+                    float e0, e1, e2, e3;
+                    if (tl.dim == 4u) {
+                        const uint ew = bk[f];
+                        e0 = wb_f(ew, 0u); e1 = wb_f(ew, 1u); e2 = wb_f(ew, 2u); e3 = wb_f(ew, 3u);
+                    } else {
+                        const uint ia = f & mask, ib = f >> tl.bits;
+                        const uint wa = bk[ia >> 1], wb = bk[ib >> 1];
+                        const uint sa = (ia & 1u) * 2u, sb = (ib & 1u) * 2u;
+                        e0 = wb_f(wa, sa); e1 = wb_f(wa, sa + 1u); e2 = wb_f(wb, sb); e3 = wb_f(wb, sb + 1u);
+                    }
+                    [[unroll]] for (uint t = 0; t < TT; ++t) {
+                        acc[r][t] += e0 * xv[t].x + e1 * xv[t].y + e2 * xv[t].z + e3 * xv[t].w;
+                    }
+                }
+            }
+        }
+    }
+
+    // each (row, token): the 32 lanes' sums by a butterfly, as CUDA's warp_reduce_sum
+    [[unroll]] for (uint r = 0; r < RW; ++r) {
+        [[unroll]] for (uint t = 0; t < TT; ++t) {
+            float s = acc[r][t];
+            [[unroll]] for (uint o = 16u; o > 0u; o >>= 1u) {
+                barrier();
+                red[tid] = s;
+                barrier();
+                s += red[tid ^ o];
+            }
+            if (lane == 0u && r < nr && t < nt) {
+                const uint n = rbeg + r;
+                const uint hw = p.rs_off + n;
+                const vec2 rv = unpackHalf2x16(data_rs[hw >> 1]);
+                data_d[p.d_off + (t0 + t) * p.N + n] = s * tl.scale * ((hw & 1u) != 0u ? rv.y : rv.x);
+            }
+        }
+    }
+}

@@ -1,0 +1,65 @@
+#version 450
+
+// Lamplight 0304: WickBook rows [n0, n0 + nc) as whole-number f16 (row-major, K a row), for the f16 matrix multiply of
+// long batches (exact: the entries are -127..127). A thread takes 8 values of a row (2 entries of 4, or 4 of 2), so
+// neighbouring threads write neighbouring 16 bytes (as CUDA's wb_decode).
+
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter {
+    uint K; uint n0; uint nc;
+    uint idx_off;  // bytes (a multiple of 4)
+    uint book_off; // bytes (a multiple of 4)
+    uint meta_off; // ints
+} p;
+
+layout(binding = 0, std430) readonly buffer IDX  { uint data_idx[]; };
+layout(binding = 1, std430) readonly buffer BOOK { uint data_book[]; };
+layout(binding = 2, std430) readonly buffer META { int data_meta[]; };
+layout(binding = 3, std430) writeonly buffer W   { uvec4 data_w[]; };
+
+#include "wickbook_common.glsl"
+
+int wb_byte(uint w, uint k) {
+    return bitfieldExtract(int(w), int(8u * k), 8);
+}
+
+void main() {
+    const uint per = p.K / 8u;
+    const uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
+    if (i >= p.nc * per) {
+        return;
+    }
+    const uint r = i / per, k0 = (i % per) * 8u;
+    const uint n = p.n0 + r;
+    const wb_tile tl = wb_read_tile(p.meta_off, n / 128u);
+    const uint rowwords = (p.K / tl.dim) * tl.bits / 32u;
+    const uint rw0 = (p.idx_off >> 2) + (tl.ioff >> 2) + (n % 128u) * rowwords;
+    const uint bw0 = (p.book_off + tl.boff) >> 2;
+    const uint mask = (1u << tl.bits) - 1u;
+    uint u0, u1;  // the 8 values as little-endian bytes
+    if (tl.dim == 4u) {
+        const uint f = wb_field(rw0, (k0 / 4u) * tl.bits, 2u * tl.bits);
+        u0 = data_book[bw0 + (f & mask)];
+        u1 = data_book[bw0 + ((f >> tl.bits) & mask)];
+    } else {
+        // 4 entries, up to 48 bits: two fields of 2 entries
+        const uint pos = (k0 / 2u) * tl.bits;
+        const uint fa = wb_field(rw0, pos, 2u * tl.bits), fb = wb_field(rw0, pos + 2u * tl.bits, 2u * tl.bits);
+        uint h[4];
+        const uint e[4] = { fa & mask, fa >> tl.bits, fb & mask, fb >> tl.bits };
+        [[unroll]] for (uint m = 0; m < 4u; ++m) {
+            h[m] = (data_book[bw0 + (e[m] >> 1)] >> ((e[m] & 1u) * 16u)) & 0xffffu;
+        }
+        u0 = h[0] | (h[1] << 16);
+        u1 = h[2] | (h[3] << 16);
+    }
+    uvec4 o;
+    o.x = packHalf2x16(vec2(wb_byte(u0, 0u), wb_byte(u0, 1u)));
+    o.y = packHalf2x16(vec2(wb_byte(u0, 2u), wb_byte(u0, 3u)));
+    o.z = packHalf2x16(vec2(wb_byte(u1, 0u), wb_byte(u1, 1u)));
+    o.w = packHalf2x16(vec2(wb_byte(u1, 2u), wb_byte(u1, 3u)));
+    data_w[(r * p.K + k0) / 8u] = o;
+}

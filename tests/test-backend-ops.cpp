@@ -2748,13 +2748,18 @@ struct test_wickbook : public test_case {
     }
 
     // the CPU sums in another order and turns the input in another way than a card; the int8 prompt paths of CUDA
-    // (LAMPLIGHT_WICKBOOK_CUDA_MM=q8 or mmq, from LAMPLIGHT_WICKBOOK_CUDA_MM_MIN tokens) also round the input to int8,
+    // (LAMPLIGHT_WICKBOOK_CUDA_MM=q8 or mmq, from LAMPLIGHT_WICKBOOK_CUDA_MM_MIN tokens) also round the input to int8
     // held to test_mul_mat's bar as every quantized product
     double max_nmse_err() override {
-        const char * mm = getenv("LAMPLIGHT_WICKBOOK_CUDA_MM");
-        const char * mn = getenv("LAMPLIGHT_WICKBOOK_CUDA_MM_MIN");
-        const int64_t mm_min = mn && atoi(mn) >= 1 ? atoi(mn) : 9;
-        return mm && (strcmp(mm, "q8") == 0 || strcmp(mm, "mmq") == 0) && t >= mm_min ? 5e-4 : 1e-6;
+        // (Vulkan: LAMPLIGHT_WICKBOOK_VK_MM=mmq from LAMPLIGHT_WICKBOOK_VK_MM_MIN tokens)
+        auto int8_path = [&](const char * key, const char * min_key) {
+            const char * mm = getenv(key);
+            const char * mn = getenv(min_key);
+            const int64_t mm_min = mn && atoi(mn) >= 1 ? atoi(mn) : 9;
+            return mm && (strcmp(mm, "q8") == 0 || strcmp(mm, "mmq") == 0) && t >= mm_min;
+        };
+        return int8_path("LAMPLIGHT_WICKBOOK_CUDA_MM", "LAMPLIGHT_WICKBOOK_CUDA_MM_MIN") ||
+               int8_path("LAMPLIGHT_WICKBOOK_VK_MM", "LAMPLIGHT_WICKBOOK_VK_MM_MIN") ? 5e-4 : 1e-6;
     }
 
     test_wickbook(int64_t k, int64_t n, int64_t t, std::vector<std::array<int, 2>> tiles)
