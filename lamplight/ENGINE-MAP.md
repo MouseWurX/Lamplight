@@ -1491,6 +1491,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** with 0182 dropped (upstream b12928+), check upstream's own `supports_op` for ARANGE.
 - **Tests:** `lamplight/bench/mtp-q4` jobs 03 (crash) and 04 (fixed) on a rented card; any arange graph under `test-backend-ops -o ARANGE`.
 
+### 0317-delete-branches: hand-run cleanup of merged branches (no engine change)
+- **Files:** `.github/workflows/delete-branches.yml`, `lamplight/ci/branches-to-delete.txt` (name + last commit per line).
+- **Safety:** deletes only branches still at the listed commit with no open pull request; protected names skipped; each run logs every branch.
+- **Re-check on rebase:** nothing upstream.
+
 ### 0303-health-loading: the health check says "starting" while the model loads (`LAMPLIGHT_HEALTH_LOADING`)
 - **Why:** RunPod's serverless load balancer (Lightsmith's A8 worker) reads 204 as initializing and any code but 200/204 as unhealthy; upstream answers 503 while loading, so a loading worker looked dead.
 - **How:** `tools/server/server-http.cpp`, `server_http_context::init_listener`: `health_loading_status` reads the key once (200..299, else 0 = off); `middleware_server_state` answers a GET of `/health`, `/v1/health` or `AIP_HEALTH_ROUTE` with that code (no body for 204) while `is_ready` is false. Other routes keep 503.

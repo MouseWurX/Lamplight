@@ -280,3 +280,5 @@ The build turns on `-DGGML_RPC=ON` so the card server exists. Its `ggml-rpc` bac
 
 The **Lamplight** workflow (`.github/workflows/brain-engine.yml`) builds them when `engine/` changes on main or in a pull request that is ready for review, and by hand. Pushes to work branches and draft pull requests build nothing, so a patch that is still being worked on never sends a failed-build e-mail. Check a new or changed patch with your own build first: `bash engine/try-newer.sh` for a move to a newer tag, or apply the patches to a clone of the tag and build the same targets as the workflow (on Windows too when the patch touches code that includes `windows.h`).
 
+
+- `0317-delete-branches`: no engine change. `.github/workflows/delete-branches.yml`, run by hand only, deletes the old branches in `lamplight/ci/branches-to-delete.txt` (33 whose pull requests merged, approved by the owner Dec 7). A branch goes only if it still points at the listed commit and has no open pull request; `lamplight`, `lamplight-next`, `upstream-*` and `standin-*` are never touched.
