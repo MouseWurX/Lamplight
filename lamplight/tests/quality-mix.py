@@ -255,10 +255,11 @@ for ngl in ngls:
     k, log = kld(a2_twin, a2, ngl)
     a2_kld[ngl] = k
     print(f'     A2 {where}: mean KLD against the twin {k}')
-    # a card's product from 9 tokens rounds the turned input to f16 (0304), so its bar is the A1 one
-    bar = 1e-3 if ngl else 1e-6
+    # a card's product sums in another order (CUDA from 9 tokens rounds the turned input to f16, 0304), so its bar is
+    # the A1 one; with a card in the build, -ngl 0 still sends prompt batches to it (op offload)
+    bar = 1e-3 if (ngl or cards) else 1e-6
     check(f'A2 {where}: KLD against the twin below {bar:g}', k is not None and k < bar, log)
-    if ngl and any(c.startswith('CUDA') for c in cards):
+    if ngl:  # CUDA and Vulkan both run coded experts on the card (0309)
         _, _, dbg = run_simple(a2, ngl, 2, {'GGML_SCHED_DEBUG': '1'})
         cpu = [l for l in dbg.splitlines() if l.startswith('## SPLIT') and ': CPU #' in l and 'CPU # 0 inputs' not in l]
         check('A2 card: no coded expert runs on the processor', '## SPLIT' in dbg and not cpu, '; '.join(cpu[:3]))

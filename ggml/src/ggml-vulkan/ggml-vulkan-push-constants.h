@@ -208,6 +208,7 @@ struct vk_op_trellis_scale_push_constants {
 struct vk_op_wickbook_push_constants {
     uint32_t K, N, T;
     uint32_t x_off, d_off, idx_off, book_off, rs_off, sign_off, meta_off;
+    uint32_t n_used, n_x, ids_off, ids_nb1, p_first; // Lamplight 0309: experts (wickbook_mv_id)
 };
 
 struct vk_op_trellis_side_push_constants {

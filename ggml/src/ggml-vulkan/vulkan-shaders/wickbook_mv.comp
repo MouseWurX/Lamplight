@@ -4,6 +4,9 @@
 // x'[j*dim ..]), x' = H128 (sign * x). A workgroup takes R rows of one 128-row tile (one book, loaded into shared
 // memory) and TT tokens; the input is turned CH values at a time in shared memory (H128 is block-diagonal, so each
 // round of CH inputs turns on its own), and every thread decodes groups of 8 indices (`bits` bytes, byte-aligned).
+// Lamplight 0309 (WB_ID, wickbook_mv_id): WickBook experts (ggml_wickbook_mul_mat_id). Workgroup y is one pick (token t,
+// slot u, pick p_first + y); it reads its expert e from the picks on the card and uses expert e's meta rows, row scales
+// and signs (the index and book offsets in meta are into the whole tensors); one pick a workgroup (TT = 1).
 
 #extension GL_EXT_control_flow_attributes : require
 
@@ -24,6 +27,11 @@ layout(push_constant) uniform parameter {
     uint rs_off;   // halves
     uint sign_off; // bytes
     uint meta_off; // ints
+    uint n_used;   // WB_ID: picks a token
+    uint n_x;      // WB_ID: inputs a token (1: shared, or n_used)
+    uint ids_off;  // WB_ID: ints
+    uint ids_nb1;  // WB_ID: ints between tokens' picks
+    uint p_first;  // WB_ID: the first pick of this dispatch
 } p;
 
 layout(binding = 0, std430) readonly buffer IDX  { uint data_idx[]; };
@@ -33,6 +41,9 @@ layout(binding = 3, std430) readonly buffer META { int data_meta[]; };
 layout(binding = 4, std430) readonly buffer RS   { uint data_rs[]; };
 layout(binding = 5, std430) readonly buffer SIGN { uint data_sign[]; };
 layout(binding = 6, std430) writeonly buffer D   { float data_d[]; };
+#ifdef WB_ID
+layout(binding = 7, std430) readonly buffer IDS  { int data_ids[]; };
+#endif
 
 shared float xs[8 * CH];  // TT <= 8
 shared uint  bk[4096];    // the largest book: 2^12 entries of 4 int8
@@ -44,15 +55,31 @@ uint idx_byte(uint a) {
 void main() {
     const uint tid  = gl_LocalInvocationID.x;
     const uint row0 = gl_WorkGroupID.x * R;
-    const uint t0   = gl_WorkGroupID.y * TT;
     const uint tile = row0 / 128u;
+#ifdef WB_ID
+    // one pick: its expert's tables, its input column, its output row
+    const uint pk = p.p_first + gl_WorkGroupID.y;
+    const uint pu = pk % p.n_used, pt = pk / p.n_used;
+    const uint e  = uint(data_ids[p.ids_off + pt * p.ids_nb1 + pu]);
+    const uint t0 = 0u;
+    const uint T_ = 1u;
+    const uint moff = p.meta_off + 4u * ((p.N + 127u) / 128u) * e;
+    const uint rsoff = p.rs_off + p.N * e;
+    const uint soff = p.sign_off + p.K * e;
+    const uint xoff = p.x_off + (pt * p.n_x + (p.n_x == 1u ? 0u : pu)) * p.K;
+    const uint doff = p.d_off + pk * p.N;
+#else
+    const uint t0   = gl_WorkGroupID.y * TT;
+    const uint T_ = p.T;
+    const uint moff = p.meta_off, rsoff = p.rs_off, soff = p.sign_off, xoff = p.x_off, doff = p.d_off;
+#endif
 
-    const int  m0   = data_meta[p.meta_off + 4u * tile + 0u];
+    const int  m0   = data_meta[moff + 4u * tile + 0u];
     const uint dim  = uint(m0) & 0xffu;
     const uint bits = (uint(m0) >> 8) & 0xffu;
-    const uint boff = uint(data_meta[p.meta_off + 4u * tile + 1u]);
-    const uint ioff = uint(data_meta[p.meta_off + 4u * tile + 2u]);
-    const float bscale = intBitsToFloat(data_meta[p.meta_off + 4u * tile + 3u]);
+    const uint boff = uint(data_meta[moff + 4u * tile + 1u]);
+    const uint ioff = uint(data_meta[moff + 4u * tile + 2u]);
+    const float bscale = intBitsToFloat(data_meta[moff + 4u * tile + 3u]);
 
     // the tile's book
     const uint nwords = ((1u << bits) * dim) >> 2;
@@ -80,10 +107,10 @@ void main() {
         for (uint i = tid; i < TT * CH; i += 128u) {
             const uint t = i / CH, k = kc + i % CH, tok = t0 + t;
             float v = 0.0;
-            if (tok < p.T && i % CH < ch) {
-                const uint sb = p.sign_off + k;
+            if (tok < T_ && i % CH < ch) {
+                const uint sb = soff + k;
                 const uint s = (data_sign[sb >> 2] >> ((sb & 3u) * 8u)) & 0x80u;
-                v = data_x[p.x_off + tok * p.K + k];
+                v = data_x[xoff + tok * p.K + k];
                 v = s != 0u ? -v : v;
             }
             xs[i] = v;
@@ -150,17 +177,17 @@ void main() {
     }
     barrier();
     if (live && sub == 0u) {
-        const uint hw = p.rs_off + r;
+        const uint hw = rsoff + r;
         const vec2 rv = unpackHalf2x16(data_rs[hw >> 1]);
         const float scale = bscale * ((hw & 1u) != 0u ? rv.y : rv.x) * 0.08838834764831845; // 1/sqrt(128)
         [[unroll]] for (uint t = 0; t < TT; ++t) {
             const uint tok = t0 + t;
-            if (tok < p.T) {
+            if (tok < T_) {
                 float sum = 0.0;
                 [[unroll]] for (uint j = 0; j < TPR; ++j) {
                     sum += xs[t * 128u + tid + j];
                 }
-                data_d[p.d_off + tok * p.N + r] = sum * scale;
+                data_d[doff + tok * p.N + r] = sum * scale;
             }
         }
     }
