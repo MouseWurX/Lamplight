@@ -6,7 +6,7 @@
 // rows on a device and compares row r against the same row computed alone.
 //
 // usage: test-round-rows [device name, e.g. Vulkan0] [--exact] [-v]
-//   --exact  sets GGML_VK_EXACT_ROUNDS=1 first and fails on any differing bit
+//   --exact  sets GGML_VK_EXACT_ROUNDS=1 and GGML_CUDA_EXACT_ROUNDS=1 (Lamplight 0288) first and fails on any differing bit
 //   without --exact the differences are only counted (upstream's paths are not row-count independent)
 // With no device given, the first GPU is used; with none, the test is skipped.
 
@@ -224,8 +224,10 @@ int main(int argc, char ** argv) {
     if (exact) {
 #ifdef _WIN32
         _putenv_s("GGML_VK_EXACT_ROUNDS", "1");
+        _putenv_s("GGML_CUDA_EXACT_ROUNDS", "1");
 #else
         setenv("GGML_VK_EXACT_ROUNDS", "1", 1);
+        setenv("GGML_CUDA_EXACT_ROUNDS", "1", 1);
 #endif
     }
 
@@ -256,6 +258,9 @@ int main(int argc, char ** argv) {
     bad += test_flash_attn(R, 128, 8, 2, 512, GGML_TYPE_Q8_0, rng); // quantized cache
     bad += test_flash_attn(R, 128, 8, 2, 1280, GGML_TYPE_F16, rng, true); // a round one cache padding step longer
     bad += test_flash_attn(R, 128, 4, 4, 1280, GGML_TYPE_F16, rng, true);
+    bad += test_flash_attn(R, 256, 24, 4, 2048, GGML_TYPE_F16, rng);  // Lamplight 0288: the 27B's full-attention layers
+    bad += test_flash_attn(R, 256, 24, 4, 2048, GGML_TYPE_F16, rng, true); // Lamplight 0319: past 16 K/V tiles, one step longer
+    bad += test_flash_attn(R, 128, 8, 2, 4096, GGML_TYPE_F16, rng, true);
 
     ggml_backend_free(backend);
     ggml_quantize_free();

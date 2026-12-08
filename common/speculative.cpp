@@ -2602,6 +2602,13 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             on_card_seen = true;
             SPC_INF("first on-card chain: %d rows, %zu guesses kept\n", k, result.size());
         }
+        if (getenv("LLAMA_MTP_TRACE_DRAFTS") != nullptr) { // Lamplight 0289: the chain's rounds too
+            fprintf(stderr, "mtp draft pos0=%d:", (int) dp.pos0);
+            for (auto t : result) {
+                fprintf(stderr, " %d", t);
+            }
+            fprintf(stderr, "\n");
+        }
         if (result.size() < (size_t) params.n_min) {
             result.clear();
         }
@@ -2793,6 +2800,14 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 continue;
             }
 
+            static const bool trace_drafts = getenv("LLAMA_MTP_TRACE_DRAFTS") != nullptr; // Lamplight 0289: one line a round, for tests
+            if (trace_drafts) {
+                fprintf(stderr, "mtp draft pos0=%d:", (int) dp.pos0);
+                for (auto t : *dp.result) {
+                    fprintf(stderr, " %d", t);
+                }
+                fprintf(stderr, "\n");
+            }
             if (dp.result->size() < (size_t) params.n_min) {
                 dp.result->clear();
             }
@@ -2967,6 +2982,22 @@ struct common_speculative_impl_ngram_map_k : public common_speculative_impl {
     }
 };
 
+// Lamplight 0293: with exact rounds on (GGML_CUDA_EXACT_ROUNDS=1, 0288/0292; GGML_VK_EXACT_ROUNDS=1, 0243) a check
+// gives every row plain decoding's bits only up to 16 rows, so a draft is cut to 15 guesses (ngram-mod drafts 48-64 by
+// default: those rounds ran on the prompt kernels and changed words). 0 when neither key is on.
+static int spec_exact_rows_cap() {
+    static const int cap = [] {
+        for (const char * k : {"GGML_CUDA_EXACT_ROUNDS", "GGML_VK_EXACT_ROUNDS"}) {
+            const char * e = getenv(k);
+            if (e != nullptr && atoi(e) != 0) {
+                return 15;
+            }
+        }
+        return 0;
+    }();
+    return cap;
+}
+
 struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     common_params_speculative_ngram_mod params;
 
@@ -3066,16 +3097,24 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
             sinfo.i_last = cur_len - n;
         }
 
-        result.resize(n + params.n_max);
+        // Lamplight 0293: with exact rounds the draft is cut to 15; draft only that much (and want no more), so the
+        // acceptance check below sees the real draft (15 of 64 kept read as a low-acceptance streak and reset the table)
+        int n_max = params.n_max, n_min = params.n_min;
+        if (spec_exact_rows_cap() > 0 && dparams.n_max > 0 && dparams.n_max < n_max) {
+            n_max = dparams.n_max;
+            n_min = std::min(n_min, n_max);
+        }
+
+        result.resize(n + n_max);
         for (size_t i = 0; i < n - 1; ++i) {
             result[i] = prompt.at(cur_len - n + 1 + i);
         }
         result[n - 1] = dparams.id_last;
 
-        for (int i = 0; i < params.n_max; ++i) {
+        for (int i = 0; i < n_max; ++i) {
             const llama_token token = mod.get(result.data() + i);
             if (token == common_ngram_mod::EMPTY) {
-                if (i < params.n_min) {
+                if (i < n_min) {
                     result.clear();
                     return;
                 }
@@ -4111,6 +4150,9 @@ void common_speculative_draft(common_speculative * spec) {
                 continue;
             }
             dp.n_max = lookup && dp.n_max_lookup > 0 ? dp.n_max_lookup : n_max_model[s];
+            if (spec_exact_rows_cap() > 0 && (dp.n_max <= 0 || dp.n_max > spec_exact_rows_cap())) {
+                dp.n_max = spec_exact_rows_cap(); // Lamplight 0293: a check stays within the exact rounds' rows
+            }
             if (lookup && rest_on && spec->lookup_rest[s] > 0) {
                 dp.drafting = false; // resting: this drafter skips the sequence, the next one may draft
                 held[s] = true;

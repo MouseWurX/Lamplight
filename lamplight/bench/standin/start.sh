@@ -4,6 +4,13 @@
 # Money: CAP_MIN minutes is all the pod may live. At CAP_MIN-8 the bench stops and summarizes; the workflow deletes the
 # pod when DONE appears or at CAP_MIN, and the pod deletes itself at CAP_MIN+5 as a backstop (when RunPod gives it a key).
 set -uo pipefail
+# A thread's own kit instead of the stand-in rows: "Standin-Runs: cuda-stack" runs lamplight/bench/cuda-stack (exact
+# words vs FLYX, fresh server per reply) from the same commit, inside this pod's CAP_MIN.
+case " ${RUNS_LIST:-} " in *" cuda-stack "*)
+  mkdir -p /workspace/kit && curl -fsSL --retry 4 \
+    "https://raw.githubusercontent.com/${REPO:-MouseWurX/Lamplight}/${LAMPLIGHT_REF}/lamplight/bench/cuda-stack/start.sh" \
+    -o /workspace/kit/cs-start.sh && KIT_REF="$LAMPLIGHT_REF" exec bash /workspace/kit/cs-start.sh ;;
+esac
 OUT=/workspace/out; KIT="$(cd "$(dirname "$0")" && pwd)"; CAP_MIN="${CAP_MIN:-120}"
 mkdir -p "$OUT"; echo "booting $(date -u +%T)" > "$OUT/STATUS"
 python3 -m http.server 8000 --directory "$OUT" < /dev/null > /workspace/http.log 2>&1 &

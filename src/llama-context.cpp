@@ -571,6 +571,19 @@ llama_context::llama_context(
         }
         backends.emplace_back(backend_cpu);
 
+        // Lamplight 0294: a draft (MTP) context's graphs never reach the words, so with exact rounds on
+        // (GGML_CUDA_EXACT_ROUNDS=1) its backends keep their fastest kernels; likewise a drafter brain's (DFlash, EAGLE-3)
+        if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP || model.arch == LLM_ARCH_DFLASH || model.arch == LLM_ARCH_EAGLE3) {
+            for (auto & backend : backends) {
+                ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
+                ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+                auto * set_exact_fn = reg ? (void (*)(ggml_backend_t, bool)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_set_exact_rounds") : nullptr;
+                if (set_exact_fn) {
+                    set_exact_fn(backend.get(), false);
+                }
+            }
+        }
+
         // create a list of the set_n_threads functions in the backends
         for (auto & backend : backends) {
             ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
@@ -3794,7 +3807,21 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 float * embd_nextn_out = embd_nextn.data + offset*n_embd;
 
                 GGML_ASSERT((offset + n_rows)*n_embd <= (int64_t) embd_nextn.size);
-                ggml_backend_tensor_get_async(backend_h, t_h_nextn, embd_nextn_out, 0, n_rows*n_embd*sizeof(float));
+                if (masked && t_h_nextn->ne[1] == (int64_t) ubatch.n_tokens && n_rows < (int64_t) ubatch.n_tokens) {
+                    // Lamplight 0289: the graph kept every row (an MTP draft step does), so only the output rows are
+                    // copied, in order; taking the first n_outputs rows handed a multi-row draft step (0227's fused
+                    // catch-up) the state of its first row instead of its last
+                    const size_t row_bytes = (size_t) n_embd*sizeof(float);
+                    int64_t k = 0;
+                    for (uint32_t i = 0; i < ubatch.n_tokens && k < n_rows; ++i) {
+                        if (ubatch.output[i]) {
+                            ggml_backend_tensor_get_async(backend_h, t_h_nextn, embd_nextn_out + k*n_embd, i*t_h_nextn->nb[1], row_bytes);
+                            ++k;
+                        }
+                    }
+                } else {
+                    ggml_backend_tensor_get_async(backend_h, t_h_nextn, embd_nextn_out, 0, n_rows*n_embd*sizeof(float));
+                }
                 extract_all_idxs = extract_all_idxs || !masked;
             }
         }

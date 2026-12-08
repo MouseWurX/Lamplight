@@ -1297,6 +1297,14 @@ static __global__ void flash_attn_write_lse(
     lse_ptr[j] = kqsum > 0.0f ? kqmax + logf(kqsum) : -INFINITY;
 }
 
+// Lamplight 0288 (GGML_CUDA_EXACT_ROUNDS=1): a check of 1-16 rows gives every row the bits it gets alone, as FLYX's exact
+// rounds do (enwove/flyx, Apache-2.0): one MMA tile shape for every round size, and the K/V split of each tile fixed by
+// the K/V length alone (never by how many tiles the round has), so a row's partial sums and their fixup are the same.
+static inline bool ggml_cuda_fattn_exact_rounds() {
+    return ggml_cuda_exact_rounds();
+}
+#define GGML_CUDA_FATTN_EXACT_MAX_ROWS 16
+
 template <int DV, int ncols1, int ncols2>
 void launch_fattn(
     ggml_backend_cuda_context & ctx, ggml_tensor * dst, fattn_kernel_t fattn_kernel, const int nwarps, const size_t nbytes_shared,
@@ -1536,7 +1544,17 @@ void launch_fattn(
         blocks_num.y = 1;
         blocks_num.z = 1;
 
-        if(use_stream_k) {
+        const bool exact_split = ggml_cuda_fattn_exact_rounds() && Q->ne[1] <= GGML_CUDA_FATTN_EXACT_MAX_ROWS && !use_sparse;
+        if (exact_split) {
+            // Lamplight 0288: every block of a tile covers the same K/V positions whatever the view's length: 256
+            // positions a block (a tile of nbatch_fa when 256 is not a whole number of them, or the length is not a
+            // multiple of 256). A round whose view is one padding step longer than a token's alone (n_kv grows by 256)
+            // then only adds fully masked blocks, which add zeros; the uniform fixup joins the blocks in order.
+            // Lamplight 0319: the cap of 16 blocks (0288) split a longer view at other places than a shorter one, so
+            // a round that crossed a 256 boundary past 16 K/V tiles changed the row's sums (an MTP word flip, Dec 8).
+            const int per = 256 % nbatch_fa == 0 && ntiles_KV % (256 / nbatch_fa) == 0 ? 256 / nbatch_fa : 1;
+            blocks_num.x = ntiles_dst * (ntiles_KV / per);
+        } else if(use_stream_k) {
             const int nblocks_stream_k_raw = std::min(max_blocks, ntiles_KV*ntiles_dst);
             // Round down to a multiple of ntiles_dst so that each output tile gets the same number of blocks (avoids fixup).
             // Only do this if the occupancy loss from rounding is acceptable.

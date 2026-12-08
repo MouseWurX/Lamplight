@@ -165,6 +165,14 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1(ggml_backend_cuda_con
     const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
     const ggml_tensor * Q = dst->src[0];
 
+    // Lamplight 0288: with exact rounds, 1-16 rows take the one-row tile shape (the plain step's) and no sparse gather
+    if (ggml_cuda_fattn_exact_rounds() && Q->ne[1] <= GGML_CUDA_FATTN_EXACT_MAX_ROWS && turing_mma_available(cc)) {
+        if constexpr (ncols2 <= 8) {
+            ggml_cuda_flash_attn_ext_mma_f16_case<DKQ, DV, 8/ncols2, ncols2>(ctx, dst);
+            return;
+        }
+    }
+
 #if !defined(GGML_USE_MUSA)
     if constexpr (ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(DKQ, DV, 1, ncols2)) {
         // a sparse variant at the full tile width gathers the union of its queries once, prefer it for large batches
@@ -756,6 +764,10 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel_any(const int device, c
 
     // If Turing tensor cores are available, use them:
     if (turing_mma_available(cc)) {
+        // Lamplight 0288: with exact rounds a plain step and a check of up to 16 rows use the same (MMA) kernel
+        if (ggml_cuda_fattn_exact_rounds() && Q->ne[1] <= GGML_CUDA_FATTN_EXACT_MAX_ROWS && Q->ne[0] != 40 && Q->ne[0] != 72) {
+            return BEST_FATTN_KERNEL_MMA_F16;
+        }
         if (can_use_vector_kernel) {
             if (!ggml_is_quantized(K->type) && !ggml_is_quantized(V->type)) {
                 // the sparse gather exists only in the MMA kernel: (DKQ, DV, 1, 8) with GQA > 4

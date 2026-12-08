@@ -1476,6 +1476,57 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `src/llama-model-loader.cpp`.
 - **Re-check on rebase:** `select_weight_buft`; lane 2's FLYX buffer type name.
 
+### 0288-cuda-exact-rounds: a check's rows get a plain step's bits on NVIDIA (`GGML_CUDA_EXACT_ROUNDS=1`)
+- **Why:** greedy guess-ahead keeps plain's words only when each checked row's logits are the bits that token gets alone. With FLYX's lane-2 rounds (0232) the matrix products already are; flash attention and the output head were not, so wider rounds (n-max 15, 0224 auto width, DFlash 15, trees) changed words on the test PC.
+- **How:** `ggml_cuda_fattn_exact_rounds()` in `fattn-common.cuh`. `ggml_cuda_get_best_fattn_kernel_any`: 1-16 rows take MMA on Turing+. `ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1`: 1-16 rows take `ncols1 = 8/ncols2` (the one-row shape), never the sparse gather. `launch_fattn`: stream-K grid = tiles x min(ntiles_KV, 16), so every tile's K/V seams fall at the same places for any round size; `flash_attn_stream_k_fixup_uniform` joins them in order. Loader (`select_weight_buft`, `g_head_may_pack`): a target file with `blk.0.*` and no `*.nextn.*` tensors may put `output.weight` in `CUDA<n>_FLYX`.
+- **Key:** `GGML_CUDA_EXACT_ROUNDS=1` (off).
+- **Upstream files:** `ggml/src/ggml-cuda/{fattn.cu,fattn-common.cuh}`, `src/llama-model-loader.cpp`, `tests/test-round-rows.cpp`.
+- **Re-check on rebase:** new row-count-dependent choices in `ggml_cuda_get_best_fattn_kernel_any`, the ncols switches and `launch_fattn`'s stream-K block count; the MMA kernel's `kbc` formula (the split relies on `gridDim.x` being a multiple of the tile count).
+- **Tests:** `test-round-rows CUDA0 --exact`; `lamplight/bench/cuda-stack` (L-plainE vs L-XE*, L-df15E, L-dftreeE words).
+
+### 0289-mtp-fuse-state-row: a multi-row draft step hands on its last row's state (on, a fix)
+- **Why:** 0227's fused catch-up drafted from the wrong state after its first guess (kept 48% to 30% on the test PC).
+- **How:** `llama_context::decode`, the nextn extraction: with `embeddings_nextn_masked` and a `t_h_nextn` that still has every ubatch row (MTP graphs set it before `inp_out_ids`), copy the rows whose `ubatch.output[i]` is set, in order, instead of the first `n_outputs` rows. `common/speculative.cpp`: `LLAMA_MTP_TRACE_DRAFTS=1` prints each MTP round's draft.
+- **Upstream files:** `src/llama-context.cpp`, `common/speculative.cpp`.
+- **Re-check on rebase:** a model graph that crops `t_h_nextn` itself (then n_rows == ne[1] and the old copy runs); 0227's held-row code in `common_speculative_impl_draft_mtp`.
+- **Tests:** `lamplight/tests/mtp-fuse-drafts.py <bin> <tiny qwen35 MTP brain>`.
+
+### 0319-cuda-exact-fa-blocks: exact attention keeps its K/V blocks at fixed positions (with `GGML_CUDA_EXACT_ROUNDS=1`, a fix)
+- **Why:** the RTX PRO 6000 run (Dec 8) flipped one MTP summary word; `round-graph --spec` found every kept row exact until the first round whose cache view crossed a 256 boundary (word ~180 of a 1,330-token prompt). 0288 split a tile's K/V into min(tiles, 16) blocks, so past 16 tiles a view one padding step longer was cut at other places than the token's own.
+- **How:** `launch_fattn` in `fattn-common.cuh`: under exact rounds each block covers 256 positions (`256 / nbatch_fa` tiles; one tile when that does not divide the view), so a longer view only adds fully masked blocks. Vulkan already split at fixed 256 positions (0243).
+- **Upstream files:** `ggml/src/ggml-cuda/fattn-common.cuh`, `tests/test-round-rows.cpp`, `lamplight/tests/round-graph.cpp` (`--spec K R`).
+- **Re-check on rebase:** the stream-K block count and the kernel's `kbc` range division (blocks must divide the tile's K/V iterations evenly).
+- **Tests:** `test-round-rows CUDA0 --exact` (new: D=256 KV=2048 and D=128 KV=4096, alone 256 shorter); `round-graph <27B> --spec 400 4 --prompt readme-excerpt.txt` with the exact keys and `LLAMA_RS_REPLAY=1`; bench kit L-XE-mtp3 vs L-plainE.
+
+### 0294-cuda-exact-drafts-off: drafters keep the fast kernels under exact rounds
+- **Why:** exactness only matters for the target's checks; 0292's one-row products and unfused kernels slowed the MTP drafter too.
+- **How:** `ggml/src/ggml-cuda/common.cuh`: `ggml_cuda_exact_rounds()` is the key and not `ggml_cuda_exact_paused` (thread-local, set from `ggml_backend_cuda_context::exact_paused` at the start of `ggml_backend_cuda_graph_compute`). `ggml-cuda.cu`: `ggml_backend_cuda_set_exact_rounds`, exported as a proc address. `src/llama-context.cpp`: MTP contexts and DFlash/EAGLE-3 brains call it with false.
+- **Upstream files:** `ggml/src/ggml-cuda/common.cuh`, `ggml/src/ggml-cuda/ggml-cuda.cu`, `src/llama-context.cpp`.
+- **Re-check on rebase:** other CUDA entry points that run kernels outside `graph_compute` (none use the key today).
+- **Tests:** bench kit L-XE-emb vs L-XE-noprod (same words as L-plainE; speed gap gone).
+
+### 0293-spec-exact-rows-cap: guesses cut to 15 with exact rounds on
+- **Why:** ngram-mod's default drafts are 48-64 words; a check of more than 16 rows runs on the prompt kernels, so with exact rounds on its rounds still changed words (5090, Dec 7: every ngram-mod run; MTP-only runs exact).
+- **How:** `common/speculative.cpp`: `spec_exact_rows_cap()` (15 when `GGML_CUDA_EXACT_ROUNDS` or `GGML_VK_EXACT_ROUNDS` is on) caps `dp.n_max` for every drafter in `common_speculative_draft`; the usual truncation then cuts the draft. ngram-mod's `draft_one` drafts at most the cap (n_min lowered to it) so its acceptance check isn't fooled into resetting.
+- **Upstream files:** `common/speculative.cpp`.
+- **Re-check on rebase:** new drafters or draft paths that bypass `common_speculative_draft`'s truncation (trees: parents trimmed with it).
+- **Tests:** bench kit `lamplight/bench/cuda-stack` (L-XE-ngram, L-XE-emb: same words as L-plainE, timed runs agree).
+
+### 0292-cuda-exact-products: matrix products give a row the same bits in any round (`GGML_CUDA_EXACT_ROUNDS=1`)
+- **Why:** the 5090 test (Dec 6): with 0288 attention was exact, but `test-round-rows --exact` failed every MUL_MAT and MUL_MAT_ID check (166), and exact-mode guess-ahead changed words.
+- **How:** `ggml/src/ggml-cuda/ggml-cuda.cu`: `ggml_cuda_mul_mat` (after the FLYX branch) splits 2-16 rows of a 2-D product into launches of `ggml_cuda_mmvq_exact_cols` rows (`mmvq.cu`: row counts whose `calc_nwarps` equals one row's) for MMVQ weights, one row otherwise; `ggml_cuda_mul_mat_id` splits 2-16 words (`ggml_cuda_exact_ids_split`, also used by `ggml_cuda_mul_mat_id_needs_sync`); `ggml_cuda_exact_unfused` (up to 16 rows): `ggml_cuda_should_fuse_mul_mat*` return false and the scale/bias fusion loop stops. `ggml/src/ggml-cuda/common.cuh`: `ggml_cuda_exact_rounds()` (0288's helper moved here; `fattn-common.cuh` calls it).
+- **Cost:** a round reads a non-FLYX MMVQ weight once per 4 rows (one row on GB10), other non-FLYX weights once per row; with `GGML_CUDA_FLYX_ROUNDS=1` most weights are FLYX's and keep one read.
+- **Upstream files:** `ggml/src/ggml-cuda/ggml-cuda.cu`, `common.cuh`, `fattn-common.cuh`.
+- **Re-check on rebase:** new kernel choices in `ggml_cuda_mul_mat`/`_id` and new matrix-product fusions (each must check the key).
+- **Tests:** `test-round-rows CUDA0 --exact` (every check exact); `lamplight/tests/round-graph.cpp <model> 8 [--nodes]` with the run's keys (0 rows differ); bench kit `lamplight/bench/cuda-stack` (RG and L-XE runs: same words as L-plainE).
+
+### 0290-draft-head-top1: the on-card chain's pick from the head's K exact scores
+- **Why:** lean's six vocabulary-wide argmaxes cost ~0.23 ms a round on the test PC, about what kept it behind step by step.
+- **How:** `llm_graph_context::build_draft_head(w, cur, w_s, top1)`: with the 1-bit head and one row, `top1 = get_rows(cand, argmax(exact))`; otherwise `argmax` of the logits. `src/models/qwen35.cpp` (0277 chain and 0280 lean) and `src/models/qwen35moe.cpp` (0277 chain) use it.
+- **Upstream files:** `src/llama-graph.{h,cpp}`, `src/models/qwen35.cpp`, `src/models/qwen35moe.cpp`, `common/speculative.cpp` (the chain's rounds in `LLAMA_MTP_TRACE_DRAFTS`).
+- **Re-check on rebase:** `build_draft_head`'s K/cand layout.
+- **Tests:** compare `LLAMA_MTP_TRACE_DRAFTS=1` drafts of step by step, `LLAMA_MTP_CHAIN=1` and `=lean` (same tokens).
+
 ### 0280-mtp-chain-lean: the on-card MTP chain, one row a pass (`LLAMA_MTP_CHAIN=lean`)
 - **Off unless `LLAMA_MTP_CHAIN=lean`** (`=1` keeps 0277's chain). Logs `graph_mtp: MTP draft chain on the card, one row a pass` once, or `!!! LLAMA_MTP_CHAIN=lean NOT USED` when the attention input can't take it (then 0277's chain runs).
 - **Why:** 0277 ran n passes of n rows and lost (draft 5.8 to 7.6 ms a round). FLYX (enwove/flyx, Apache-2.0, `mtp_draft`) runs each draft step as one row inside one graph: no host round trip, no wasted rows.
