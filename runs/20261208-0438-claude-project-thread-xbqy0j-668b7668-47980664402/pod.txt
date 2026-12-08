@@ -1,0 +1,4 @@
+pod 2lnt2o26kkalcf
+price 1.39
+minutes 25.2
+spent_usd_about 0.58
