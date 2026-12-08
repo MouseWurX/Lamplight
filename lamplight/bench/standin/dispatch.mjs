@@ -1,6 +1,6 @@
 // Lamplight stand-in dispatcher. Runs on the OWNER'S LAPTOP; the RunPod key never leaves it.
 // Threads push a commit with "Standin: go"; GitHub builds that commit (a free check that the build passes) and queues
-// requests/<run>.json on branch standin-queue. This script picks each request up, rents an RTX 5090 pod, pushes the
+// requests/<run>.json on branch standin-queue. This script picks each request up, rents a pod (RTX 5090 first), pushes the
 // results LIVE to branch standin-results (runs/<date>-<branch>-<sha>-<run>/: STATUS and the summary so far, at every
 // step), then the final results, and deletes the pod.
 //
@@ -11,20 +11,25 @@
 // cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account.
 // Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (20), MAX_PRICE (2.8: the RTX PRO 6000 fallback is $2.69/h), MAX_AGE_H (12), POLL_S (60),
 //      REQUEUE_MIN (10: no card free keeps the request queued and tries again this often until MAX_AGE_H), RETRY_MIN (0),
-//      GPU_TYPES ("NVIDIA GeForce RTX 5090"), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
+//      GPU_TYPES (see GPUS below), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
+//      SELF_UPDATE (1: when no pod runs, it checks lamplight-next every RELOAD_MIN (10) minutes and reloads itself with a
+//      newer dispatch.mjs; a new copy that dies within 2 minutes is rolled back), SELF_BRANCH (lamplight-next).
 // Ctrl+C or closing it deletes every pod it started. Needs Node 18+ and git (push rights for the results branch).
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const E = process.env;
 const KEY = E.RUNPOD_API_KEY || "";
 const REPO = E.REPO || "MouseWurX/Lamplight";
 const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 20), MAXP = +(E.MAX_PRICE || 2.8);
 const MAX_AGE_H = +(E.MAX_AGE_H || 12), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 0), REQUEUE_MIN = +(E.REQUEUE_MIN || 10);
-// Blackwell (sm_120) cards only, since the builds are sm_120: RTX 5090, RTX 5080 (16 GB like the desktop), then RTX PRO
-// 5000 / 6000 Blackwell. The memory hold keeps 16 GB free on any of them. A name RunPod does not know just fails that call.
-const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5090,NVIDIA GeForce RTX 5080,NVIDIA RTX PRO 5000 Blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
+// RTX 5090 and RTX 5080 (Blackwell like the desktop), then L40S (Ada, often free), then RTX PRO 5000 / 6000 Blackwell.
+// The pod builds for the card it gets; the memory hold keeps 16 GB free on any of them; the desktop estimate uses that
+// pod's own calibration rows. A name RunPod does not know just fails that call.
+const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5090,NVIDIA GeForce RTX 5080,NVIDIA L40S,NVIDIA RTX PRO 5000 Blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
 const FREE_MIB = E.STANDIN_FREE_MIB || "15360";
 const IMAGE = E.IMAGE || "nvidia/cuda:12.8.1-devel-ubuntu24.04";
 const HOME = path.resolve(E.STANDIN_HOME || "standin-dispatch");
@@ -39,6 +44,48 @@ const LOG = path.join(HOME, "dispatch.log");
 const log = (...a) => { const l = `${new Date().toISOString()} ${a.join(" ")}`; console.log(l); fs.appendFileSync(LOG, l + "\n"); };
 if (!KEY) { log("RUNPOD_API_KEY is not set in this window: nothing to do."); process.exit(2); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SELF = fileURLToPath(import.meta.url);
+const SELF_BRANCH = E.SELF_BRANCH || "lamplight-next", RELOAD_MIN = +(E.RELOAD_MIN || 10);
+const SELF_URL = E.SELF_URL || `https://raw.githubusercontent.com/${REPO}/${SELF_BRANCH}/lamplight/bench/standin/dispatch.mjs`;
+const RELOAD = 75; // exit code: "I updated my file, start me again"
+const hash = (t) => crypto.createHash("sha256").update(t.replace(/\r\n/g, "\n")).digest("hex").slice(0, 16);
+if (E.SELF_UPDATE !== "0" && E.STANDIN_CHILD !== "1") {
+  // Ctrl+C and closing the window reach the child directly (same console), and it deletes its pods; this process only
+  // waits for it. On Linux/macOS a SIGTERM is passed on.
+  let child = null, lastReload = 0, stopped = false;
+  for (const sig of ["SIGINT", "SIGHUP", "SIGBREAK"]) process.on(sig, () => {});
+  process.on("SIGTERM", () => { stopped = true; if (child && process.platform !== "win32") child.kill("SIGTERM"); });
+  for (;;) {
+    const t0 = Date.now();
+    child = spawn(process.execPath, [SELF], { stdio: "inherit", env: { ...E, STANDIN_CHILD: "1" } });
+    const code = await new Promise((r) => child.on("exit", (c) => r(c ?? 1)));
+    if (code === RELOAD && !stopped) { lastReload = Date.now(); continue; }
+    // exit 0 is a normal stop (Ctrl+C, closing, ONCE); a new copy that fails within 2 minutes goes back to the old one
+    if (!stopped && code !== 0 && lastReload && Date.now() - t0 < 120000 && fs.existsSync(SELF + ".bak")) {
+      const bad = fs.readFileSync(SELF, "utf8");
+      fs.copyFileSync(SELF + ".bak", SELF); fs.writeFileSync(path.join(HOME, "bad-update.txt"), hash(bad));
+      log(`the updated dispatcher stopped at once (exit ${code}); went back to the previous copy and will not load that one again`);
+      lastReload = 0; continue;
+    }
+    process.exit(code);
+  }
+}
+async function selfUpdate() {
+  const r = await fetch(SELF_URL, { signal: AbortSignal.timeout(30000) }).catch(() => null);
+  if (!r || !r.ok) return false;
+  const txt = await r.text(), cur = fs.readFileSync(SELF, "utf8");
+  if (!txt.startsWith("// Lamplight stand-in dispatcher") || hash(txt) === hash(cur)) return false;
+  const badFile = path.join(HOME, "bad-update.txt");
+  if (fs.existsSync(badFile) && fs.readFileSync(badFile, "utf8").trim() === hash(txt)) return false;
+  const tmp = SELF.replace(/\.mjs$/, "") + ".new.mjs";   // .mjs, so the check reads it as a module
+  fs.writeFileSync(tmp, txt);
+  try { execFileSync(process.execPath, ["--check", tmp], { stdio: "ignore" }); }
+  catch { log("a newer dispatcher is on GitHub but does not parse; keeping this one"); fs.rmSync(tmp, { force: true }); return false; }
+  fs.copyFileSync(SELF, SELF + ".bak"); fs.renameSync(tmp, SELF);
+  log(`loaded the newer dispatcher from ${SELF_BRANCH} (${hash(txt)}); starting it again`);
+  return true;
+}
+let nextSelfCheck = 0;
 const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
 async function rp(method, p, body) {
@@ -215,8 +262,13 @@ async function stopAll() {
 }
 process.on("SIGINT", stopAll); process.on("SIGTERM", stopAll); process.on("SIGHUP", stopAll);
 
-log(`dispatcher up: ${REPO}, up to ${MAX_PODS} pods, floor $${FLOOR}${BUDGET !== null ? `, budget $${BUDGET} (spent $${spent.toFixed(2)})` : ""}, ${GPUS.join("/")}, ${FREE_MIB} MiB free on the card`);
+log(`dispatcher up (${hash(fs.readFileSync(SELF, "utf8"))}${E.SELF_UPDATE !== "0" ? `, updates itself from ${SELF_BRANCH} when idle` : ""}): ${REPO}, up to ${MAX_PODS} pods, floor $${FLOOR}${BUDGET !== null ? `, budget $${BUDGET} (spent $${spent.toFixed(2)})` : ""}, ${GPUS.join("/")}, ${FREE_MIB} MiB free on the card`);
 for (;;) {
+  // between runs only: no pod running and no rental being started
+  if (E.STANDIN_CHILD === "1" && running.size === 0 && Date.now() >= nextSelfCheck) {
+    nextSelfCheck = Date.now() + RELOAD_MIN * 60000;
+    if (await selfUpdate()) process.exit(RELOAD);
+  }
   const q = branchDir("standin-queue");
   if (q && fs.existsSync(path.join(q, "requests"))) {
     const resDir = branchDir("standin-results");

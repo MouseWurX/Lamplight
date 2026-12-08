@@ -29,8 +29,12 @@ PowerShell, in a folder for its working files, with the laptop's own RunPod key 
 It needs Node 18+ and git with push rights (results go to `standin-results`). Ctrl+C or closing the window deletes
 every pod it started. If the laptop's key cannot read the balance, set `STANDIN_BUDGET_USD` to (the balance the owner
 gives) - 20: the dispatcher then never commits more than that in total (spent so far in `standin-dispatch/spent.json`).
-Settings: `GPU_TYPES` (sm_120 cards only, as the builds are sm_120: RTX 5090, RTX 5080, RTX PRO 5000 Blackwell, RTX PRO
-6000 Blackwell), `REQUEUE_MIN` (10: when no card is free the request stays queued, its summary says `waiting:` with the
+It updates itself: when no pod is running it checks `lamplight-next` every `RELOAD_MIN` (10) minutes, and when
+`dispatch.mjs` there is newer it saves it (the old copy as `dispatch.mjs.bak`) and starts it again in the same window. A new
+copy that fails within 2 minutes is rolled back and not loaded again. `SELF_UPDATE=0` turns this off. It never reloads
+during a run; tests waiting for a card are picked up again after the reload.
+Settings: `GPU_TYPES` (RTX 5090, RTX 5080, L40S, RTX PRO 5000 Blackwell, RTX PRO 6000 Blackwell; the pod builds CUDA for the
+card it gets, and the desktop estimate uses that pod's own calibration rows), `REQUEUE_MIN` (10: when no card is free the request stays queued, its summary says `waiting:` with the
 real RunPod answer, and it is tried again this often until `MAX_AGE_H`; a restarted dispatcher picks waiting requests up
 again), `RETRY_MIN` (0: extra minutes of 3-minute retries inside one try), `MAX_PODS` (3), `FLOOR_USD` (20), `MAX_PRICE` (2.8),
 `MAX_AGE_H` (12: older requests are skipped; a waiting one then ends `not run: no card free on RunPod for 12 h`), `STANDIN_FREE_MIB` (15360). Its log: `standin-dispatch/dispatch.log`; full pod logs: `standin-dispatch/logs/`.
