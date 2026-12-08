@@ -2705,6 +2705,18 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_TABLE_KEEP"));
     add_opt(common_arg(
+        {"--table-hot"}, "FILE",
+        "Lamplight 0306 (off unless set): keep the busiest rows of the word-pair table (per_layer_token_embd) in RAM and read\n"
+        "the rest from the drive on demand (turns on LLAMA_TABLE_DIRECT=1's window). Speed only, the words don't change.\n"
+        "FILE: the hot rows, busiest first, as for --table-keep (text, .u32 or .bits)\n"
+        "env LLAMA_TABLE_HOT_TILE=N: the ids are tiles of N rows (default 1)\n"
+        "env LLAMA_TABLE_HOT_TOP=P: only the first P percent of the table's ids from the list\n"
+        "env LLAMA_TABLE_HOT_MIB=N: RAM kept for hot rows at most (default 1024); LLAMA_TABLE_DIRECT_MIB: the rest's window",
+        [](common_params &, const std::string & value) {
+            common_set_env("LLAMA_TABLE_HOT", value);
+        }
+    ).set_env("LLAMA_TABLE_HOT"));
+    add_opt(common_arg(
         {"--numa"}, "TYPE",
         "attempt optimizations that help on some NUMA systems\n"
         "- distribute: spread execution evenly over all nodes\n"

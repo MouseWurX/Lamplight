@@ -1532,6 +1532,15 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `llm_graph_input_qwen4exp_ple::set_input` (the keep step must stay before `llama_prefetch_rows`) and `build_inp_ple`.
 - **Tests:** `lamplight/tests/table-keep.py <built checkout> [work]` (tiny qwen4exp brain from `test-llama-archs`, table made 40x louder so dropped rows change the words).
 
+### 0306-table-hot: the busiest word-pair table rows stay in RAM (`LLAMA_TABLE_HOT`, Models ask A13)
+- **Why:** the table (~11.5 GB on Qwen 4 35B) is read on demand (0030); a word's rows are scattered, so a cold read costs the drive's latency every word. Keeping the rows most words use in RAM should cut first-word time and keep writing speed up on a 16 GB card with 32 GB RAM.
+- **Environment keys (off unless set):** `LLAMA_TABLE_HOT=<file>` (flag `--table-hot FILE`; turns `LLAMA_TABLE_DIRECT`'s window on), `LLAMA_TABLE_HOT_MIB=N` (default 1024), `LLAMA_TABLE_HOT_TOP=P`, `LLAMA_TABLE_HOT_TILE=N`. Lists as 0305 (`llama_table_list_read`).
+- **Files:** `src/llama-table-window.{h,cpp}` (`PINNED` pages: skipped by the eviction scan and by the `last_use` update, not in `n_resident`; `llama_table_window_pin_rows` picks pages in list order up to the cap and starts `pin_thread`, which reads sorted runs of up to 256 pages, 64 runs per lock; `llama_table_window_close` stops and joins it; `n_calls_read` counts gathers that read the drive); `src/llama-model.cpp` (after the windows are opened: the window of `per_layer_tok_embd`, rows from the list); `common/arg.cpp` (`--table-hot`, after `--table-keep`).
+- **Words:** no change (the same bytes, held longer).
+- **Safety:** a hot page is committed before it is read and marked only after the read; a failed read or commit stops the loader with a `!!!` warning and the window carries on as before.
+- **Re-check on rebase:** `llama_table_window_ensure` (every `last_use` write must leave `PINNED` alone).
+- **Tests:** `lamplight/tests/table-hot.py <built checkout> [work]`.
+
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
 - **How:** `conversion/qwen4exp.py` registers the four Qwen 4 class names on the qwen4exp text model and the two ConditionalGeneration ones on its vision model; `ple_layer_ids` may be absent. `conversion/__init__.py` lists them.

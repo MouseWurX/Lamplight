@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct llama_table_window;
 
@@ -18,3 +19,6 @@ void                 llama_table_window_close(llama_table_window * w);
 llama_table_window * llama_table_window_of(const ggml_tensor * t);
 // read the rows the next gather needs; false if a read failed (logged)
 bool                 llama_table_window_ensure(llama_table_window * w, const int32_t * rows, size_t n_rows);
+// Lamplight 0306 (LLAMA_TABLE_HOT): keep the pages of these rows (busiest first) in RAM for good, up to max_bytes; they
+// are read by a thread of their own after load, and never count against the window's budget
+void                 llama_table_window_pin_rows(llama_table_window * w, const std::vector<int64_t> & rows, size_t max_bytes);
