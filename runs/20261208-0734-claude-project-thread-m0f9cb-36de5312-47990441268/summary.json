@@ -1,0 +1,15 @@
+{
+ "rows": {},
+ "tests": {
+  "lt-cvec-vk": {
+   "exit": "?",
+   "ok": false,
+   "line": "",
+   "fails": []
+  }
+ },
+ "checks": [
+  "lt-cvec-vk: exit ?"
+ ],
+ "verdict": "CHECK"
+}
