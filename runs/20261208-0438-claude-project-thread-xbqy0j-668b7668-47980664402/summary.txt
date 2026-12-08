@@ -10,6 +10,7 @@ Tests
   tbo-py-cuda-quality-mix FAIL (exit 1)  test-backend-ops: 36/36 tests passed Backend CUDA0: [1;32mOK[0m
       FAIL A1 processor: KLD against that twin below 1e-3 (8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3,q3_0-q3_0,q4_0-q3_0,q2_kv-q2_kv,q4_0-q2_kv | NATIVE_FP8 = 1 | BLACKWE
       FAIL A1 card: KLD against that twin below 1e-3 (8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3,q3_0-q3_0,q4_0-q3_0,q2_kv-q2_kv,q4_0-q2_kv | NATIVE_FP8 = 1 | BLACKWELL_NA
+  tbo-py-vk-quality-mix pass  test-backend-ops: 36/36 tests passed Backend Vulkan0: [1;32mOK[0m
 
 Op timings (test-backend-ops perf, us a run)
   perf-cuda-WICKBOOK
