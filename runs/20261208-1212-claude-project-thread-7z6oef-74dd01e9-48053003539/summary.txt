@@ -1,0 +1,6 @@
+RUNNING (so far: row flat-256K)
+name, memory.total [MiB]
+NVIDIA GeForce RTX 5080, 16303 MiB
+commit 74dd01e
+tiny test: all passed
+flat-256K rc=0 kv_mib=1800 compute_mib=1071.58 card_peak_mib=14838 read_tps=816.03 write_tps=20.20

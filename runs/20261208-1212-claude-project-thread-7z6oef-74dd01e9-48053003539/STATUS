@@ -5,3 +5,4 @@ building (CUDA arch 120) 12:14:01
 tiny test 12:21:07
 waiting for the Qwen 4 35B download 12:21:22
 row flat-256K 12:21:22
+row t8-256K 12:22:21
