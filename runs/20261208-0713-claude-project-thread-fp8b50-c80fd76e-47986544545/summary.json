@@ -4,7 +4,10 @@
  "checks": [
   "cu-q4-count: server did not start",
   "cu-q4-plain: server did not start",
+  "cu-q4d-heat1g: server did not start",
+  "cu-q4d-heat4g: server did not start",
   "cu-q4d-hot1g: server did not start",
+  "cu-q4d-hot4g: server did not start",
   "cu-q4d-plain: server did not start"
  ],
  "verdict": "RUNNING (so far CHECK)"

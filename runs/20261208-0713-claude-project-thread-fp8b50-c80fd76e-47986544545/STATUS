@@ -12,3 +12,9 @@ download-qwen4 10:21:09
 run-cu-q4d-hot1g 10:21:09
 download-qwen4 10:21:23
 run-cu-q4d-hot4g 10:21:23
+download-qwen4 10:21:37
+run-cu-q4d-heat1g 10:21:37
+download-qwen4 10:21:52
+run-cu-q4d-heat4g 10:21:52
+download-qwen4 10:22:04
+run-vk-q4d-plain 10:22:04

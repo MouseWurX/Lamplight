@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-count: server did not start; cu-q4-plain: server did not start; cu-q4d-hot1g: server did not start; cu-q4d-plain: server did not start
+Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-count: server did not start; cu-q4-plain: server did not start; cu-q4d-heat1g: server did not start; cu-q4d-heat4g: server did not start; cu-q4d-hot1g: server did not start; cu-q4d-hot4g: server did not start; cu-q4d-plain: server did not start
 NVIDIA L40S, 595.112.07, 46068 MiB
 vulkan device: 1
 total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
@@ -7,7 +7,10 @@ built on the pod: c80fd76
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
   cu-q4-count      server did not start (see cu-q4-count.err.txt)
   cu-q4-plain      server did not start (see cu-q4-plain.err.txt)
+  cu-q4d-heat1g    server did not start (see cu-q4d-heat1g.err.txt)
+  cu-q4d-heat4g    server did not start (see cu-q4d-heat4g.err.txt)
   cu-q4d-hot1g     server did not start (see cu-q4d-hot1g.err.txt)
+  cu-q4d-hot4g     server did not start (see cu-q4d-hot4g.err.txt)
   cu-q4d-plain     server did not start (see cu-q4d-plain.err.txt)
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
