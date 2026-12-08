@@ -80,7 +80,44 @@ H lamplight q8_0 kvu GGML_CUDA_FA_VEC_ROWS=1
 C stock f16 kvu
 E lamplight q8_0 kvu
 F lamplight f16 slot"
-if [ "${MODE:-fuse}" = fuse ]; then
+if [ "${MODE:-combo}" = combo ]; then
+  # Dec 8 run 8: 0322 (LLAMA_INKLING_F16_BIAS=1, the relative-position bias built in f16 in one copy: must give the same
+  # words, bit for bit) and 0208 (GGML_CUDA_INKLING_FUSE=1, +20% decode in run 7), alone and together
+  for combo in "base|" "f16bias|LLAMA_INKLING_F16_BIAS=1" "fuse|GGML_CUDA_INKLING_FUSE=1" "both|LLAMA_INKLING_F16_BIAS=1 GGML_CUDA_INKLING_FUSE=1"; do
+    IFS='|' read -r cn cenv <<< "$combo"; phase "combo-$cn"
+    env $cenv "$BIN_lamplight/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 16384 -b 2048 -ub 512 \
+      -npp 2048,8192 -ntg 1 -npl 1 --output-format jsonl > "$OUT/pf-$cn.jsonl" 2> "$OUT/pf-$cn.log"
+    env $cenv "$BIN_lamplight/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 140000 -b 2048 -ub 512 \
+      -npp 8192 -ntg 64 -npl 1,8,16 --output-format jsonl > "$OUT/bb-$cn-8192.jsonl" 2> "$OUT/bb-$cn-8192.log"
+    env $cenv "$BIN_lamplight/llama-server" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -np 1 -c 8192 --port 8092 --no-webui \
+      > "$OUT/words-$cn.log" 2>&1 &
+    sp=$!; PIDS+=($sp)
+    for i in $(seq 1 180); do curl -fs localhost:8092/health >/dev/null && break; sleep 2; done
+    for q in "Write a Python function that merges two sorted lists, with a short explanation." \
+             "Explain how a refrigerator keeps food cold, in plain words." \
+             "Summarize the causes of the First World War in one paragraph."; do
+      python3 -c "import json,sys,urllib.request as u; b=json.dumps({'prompt':sys.argv[1],'n_predict':200,'temperature':0,'cache_prompt':False}).encode(); print(json.dumps(json.load(u.urlopen(u.Request('http://localhost:8092/completion',b,{'Content-Type':'application/json'}),timeout=600))['content']))" "$q" >> "$OUT/words-$cn.txt"
+    done
+    kill $sp; wait $sp 2>/dev/null; live
+  done
+  python3 - "$OUT" > "$OUT/fuse.txt" <<'PYW'
+import sys, os
+o = sys.argv[1]
+rd = lambda n: open(os.path.join(o, f'words-{n}.txt')).read().splitlines() if os.path.exists(os.path.join(o, f'words-{n}.txt')) else []
+a = rd('base')
+for n in ('f16bias', 'fuse', 'both'):
+    b = rd(n)
+    res = []
+    for x, y in zip(a, b):
+        k = next((i for i in range(min(len(x), len(y))) if x[i] != y[i]), None)
+        res.append('same' if x == y else f'differ@{k}')
+    print(f'words {n} vs base: ' + ' '.join(res) + ('' if len(a) == len(b) == 3 else f' (answers {len(a)}/{len(b)})'))
+PYW
+  python3 "$(dirname "$0")/summarize.py" "$OUT" > "$OUT/summary.txt"; cat "$OUT/fuse.txt" >> "$OUT/summary.txt"; echo '{"kit": "batching"}' > "$OUT/summary.json"
+  exit 0
+fi
+
+if [ "${MODE:-}" = fuse ]; then
   # Dec 8 run 6: prefill is card-bound (~2,200 t/s at any ubatch size). Its kernel time: depth-mix mat-vecs 23% (mul_mat_vec_f,
   # one per layer per ubatch), the relative-position bias gather 19% (get_rows of n_head x n_kv x n_tokens) plus its copies ~13%,
   # the experts' MMQ only ~15%. 0208 (GGML_CUDA_INKLING_FUSE=1, upstream's fused Inkling chains incl. the depth mix) was never
@@ -122,7 +159,7 @@ PYW
   exit 0
 fi
 
-if [ "${MODE:-prefill}" = prefill ]; then
+if [ "${MODE:-}" = prefill ]; then
   # Dec 8 run 5 (RTX 5090): decode at 16 slots runs at ~20 t/s a slot in the server once prompts are done (~engine);
   # the server's loss is prompt work: prefill is only ~1,500-1,800 t/s in the engine too, flat over 1-32 slots.
   # So: prefill speed by ubatch size, then card kernel tables for one prefill and for 16-slot decode.

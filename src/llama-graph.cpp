@@ -5968,12 +5968,20 @@ ggml_tensor * llm_graph_context::build_attn(
 
     // a mask per head, in the dense layout of the input mask, which flash attention takes in F16
     ggml_tensor * kq_mask = attn_mask.raw;
-    if (kq_mask->type != GGML_TYPE_F32) {
-        kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F32);
-    }
-    kq_mask = ggml_add(ctx0, kq_b, kq_mask);
-    if (cparams.flash_attn) {
-        kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F16);
+    if (kq_b->type == GGML_TYPE_F16 && kq_mask->type == GGML_TYPE_F16 && cparams.flash_attn) {
+        // Lamplight 0322 (LLAMA_INKLING_F16_BIAS): the bias is already f16; f16 + f16, broadcast over the heads
+        kq_mask = ggml_add(ctx0, kq_b, kq_mask);
+    } else {
+        if (kq_b->type != GGML_TYPE_F32) {
+            kq_b = ggml_cast(ctx0, kq_b, GGML_TYPE_F32);
+        }
+        if (kq_mask->type != GGML_TYPE_F32) {
+            kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F32);
+        }
+        kq_mask = ggml_add(ctx0, kq_b, kq_mask);
+        if (cparams.flash_attn) {
+            kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F16);
+        }
     }
     cb(kq_mask, "kq_mask_rel_pos", il);
 
