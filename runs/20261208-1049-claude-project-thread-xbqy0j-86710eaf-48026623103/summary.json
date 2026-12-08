@@ -42,6 +42,12 @@
    "ok": true,
    "line": "     test-backend-ops: 36/36 tests passed Backend Vulkan0: \u001b[1;32mOK\u001b[0m",
    "fails": []
+  },
+  "tbo-py-vk-row-tiers": {
+   "exit": "0",
+   "ok": true,
+   "line": "",
+   "fails": []
   }
  },
  "checks": [],
@@ -387,5 +393,5 @@
    ]
   ]
  },
- "verdict": "RUNNING (so far no problems)"
+ "verdict": "PASS"
 }
