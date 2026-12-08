@@ -172,6 +172,9 @@ wb_profile() {
   repo=${spec%%@*}; shapes=${spec#*@}; [ "$shapes" = "$spec" ] && shapes=d4b8
   phase "wbprof-download"
   python3 -c "import numpy" 2>/dev/null || apt-get install -y -qq python3-numpy >> "$OUT/apt.log" 2>&1
+  # gguf-py imports yaml (its metadata module); the CUDA image has none, so wb-fake.py failed on the first profile run
+  python3 -c "import yaml" 2>/dev/null || apt-get install -y -qq python3-yaml >> "$OUT/apt.log" 2>&1 ||
+    python3 -m pip install -q pyyaml >> "$OUT/apt.log" 2>&1
   # REPO may list alternatives, a|b|c: the first with an IQ2_XXS file
   local cand; f=""
   for cand in $(echo "$repo" | tr '|' ' '); do
