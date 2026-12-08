@@ -36,6 +36,12 @@ apt-get update -qq > /dev/null 2>&1; apt-get install -y -qq cmake ninja-build gi
 CARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d " .")
 case "$CARCH" in ""|*[!0-9]*) CARCH=90;; esac
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader > "$OUT/gpu.txt" 2>&1
+# the 17.5 GB model needs a 24 GB+ card; the dispatcher may hand out a 16 GB RTX 5080 (Dec 8 run 4): stop at once
+MEM=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ')
+if [ -n "$MEM" ] && [ "$MEM" -lt 24000 ]; then
+  echo "card too small for the model ($MEM MiB)"; printf 'Lamplight batching bench: CHECK - card too small (%s, %s MiB); push again for a bigger one\n' "$(cut -d, -f1 "$OUT/gpu.txt")" "$MEM" > "$OUT/summary.txt"
+  echo '{"kit": "batching"}' > "$OUT/summary.json"; exit 1
+fi
 build() { # dir
   cmake -S "$1" -B "$1/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH \
     -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF > "$OUT/cmake-$(basename "$1").log" 2>&1 &&
