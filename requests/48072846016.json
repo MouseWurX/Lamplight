@@ -1,0 +1,9 @@
+{
+ "run": "48072846016",
+ "branch": "claude/project-thread-2ezk9p",
+ "ref": "90bc2363acef132ce07b3c40a75d31977eda3457",
+ "runs": "av-35b pf-35b",
+ "rows": "",
+ "cap": 4.0,
+ "queued": "2026-12-08T14:11:44.251259+00:00"
+}
