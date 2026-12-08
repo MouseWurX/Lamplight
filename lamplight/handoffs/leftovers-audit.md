@@ -18,8 +18,13 @@ removed without the owner's ok. Keep every patch, key and file code-mapped.
 - Branch deletes are refused from cloud sessions (GitHub proxy 403): the owner deletes the 42 merged branches
   (list: project file audits/deleted-branches-2026-12-07.txt) or a device session does it.
 
+- Dec 8 06:52 UTC stand-in (5090, 27B, $0.45; runs/20261208-0652-claude-project-thread-7nimcv-69366c06-47974148122):
+  0133 async inputs, 0026 mask from positions, 0197 alloc plan: same words, no speed change (all within 0.5%).
+  0142 gate by time: slower (307/165/236 vs MTP 324/171/265) and changed explain and summary words against MTP
+  without it -> removed in 0318. 0026 and 0197 exist to save memory, which this run didn't measure; they stay off.
+
 ## What's left
-1. Stand-in run from this branch (27B, 5090 held to 16 GB), commit lines:
+1. (Done Dec 8, see above.) Stand-in run from this branch (27B, 5090 held to 16 GB), commit lines:
    `Standin: go`, `Standin-Cap: 3`, `Standin-Runs: cu-g-plain cu-g-mtp cu-async cu-maskpos cu-alloc cu-gatetime`,
    `Standin-Rows:` async (0133 `GGML_CUDA_ASYNC_INPUTS=1`), maskpos (0026 `LLAMA_KQ_MASK_POS=1`, `-fa on`),
    alloc (0197 `GGML_ALLOC_PLAN=1`) against cu-g-plain; gatetime (0142 `LLAMA_SPEC_GATE_TIME=1`) against cu-g-mtp,

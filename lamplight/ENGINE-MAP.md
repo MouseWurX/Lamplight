@@ -1001,14 +1001,6 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the mapping loop in `load_tensors`, and `lazy.has()`.
 - **Tests:** `engine/tests/page-warm.py` (processor and stand-in card): off by default, on with the key with the same words, more read with experts on the processor than with all on the card, NOT USED with too little free RAM, the drive tier and `--load-mode none`, and no crash when stopped right after load. 8 of 8. Speed on the test PC: unproven in our lab, as we have yet to test.
 
-### 0142-spec-gate-time: guessing goes on only while it writes faster (after PolyStrata)
-- **Environment key (off unless set):** `LLAMA_SPEC_GATE_TIME=1`. Off by default until a test shows a gain, as 0140. `LLAMA_SPEC_GATE_TIME_TEST_DRAFT_MS` (tests only).
-- **Upstream files:** `tools/server/server-context.cpp` (the slot's `spt_*` fields and `spec_time_step()`, `reset()`, `load_model()`, and the generating loop before `get_n_draft_max()`).
-- **Hook:** once a round, before the drafter is asked (not for a replay of a kept part), the time since the last round and the words written are added to the drafted or plain average (0.8/0.2). It reuses 0034's `spec_gate_skip` and backoff, so both gates can pause.
-- **Why:** PolyStrata's draft policy compares the tokens a millisecond of rounds that ask the draft block with those that don't, and asks while asking is ahead. Ornith went from 154-183 to 182-197 tokens/s with it on their engine. 0034 only sees how many guesses are kept, not what asking costs.
-- **Limits:** with several slots writing at once, each round's time includes the others' work, on both sides alike.
-- **Tests:** `engine/tests/spec-gate-time.py` (0034's tiny brain): on, a slow drafter paused with growing pauses, far fewer drafts but still trying, the same words as no drafts, and without the slow drafter the same words while still drafting. 7 of 7. 0034's `spec-gate.py` fails 2 checks with or without 0142 on this build (the drafts on that seed are now mostly kept, 288 of 315, which that test calls the wrong case). Speed on the test PC: unproven in our lab, as we have yet to test.
-
 ### 0150-output-bands: the output head in bands (bits by word)
 - **Why:** an error in a common word's row of the output head costs far more drift than the same error in a rare word's row. NariQ (Nari Labs, Nov 2026) splits the head into 16 bands by likelihood, each its own width, and reports 12% less drift at 3.0 bits (unproven in our lab, as we have yet to test). GGUF gives one type per tensor, so the bands are separate tensors.
 - **How:** `llama_model_base::create_tensor` (llama-model.cpp): when the brain's code asks for `output.weight` and the file has `output.band0.weight`, every `output.band<k>.weight` (k < 32, each {n_embd, rows}) and `output.band_pos` ({n_vocab}, F32) are created and band 0 is returned, so `model.output` is band 0 and tied-head fallbacks never fire. The bands must add up to the vocabulary and be n_embd wide, or loading stops with a message. `llm_graph_context::build_output_bands` (llama-graph.cpp): one `ggml_mul_mat` per band (the precision policy applied to each), a balanced tree of `ggml_concat` on dim 0, then `ggml_cast` of the positions to I32 and `ggml_get_rows` (one-word writing: on a reshaped column; more words: on the transposed logits, then transposed back). `build_lora_mm` calls it first (an output scale is applied after; adapters on the head are not applied to banded heads); `build_output_mm` replaces the plain `ggml_mul_mat(ctx0, model.output, cur)` in 15 brain files and the MTP head of deepseek4.
@@ -1717,7 +1709,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check:** a script, not reading: every PATCHES.md number has a section here, and every `"LLAMA_..."`/`"GGML_..."`/`"LAMPLIGHT_..."` string our code adds on top of `lamplight/BASE` is named in a map.
 
 ### 0318-remove-losers: seven losing patches taken out
-- **What:** 0194, 0224, 0227, 0229, 0277, 0280, 0282 removed (code and sections); the 0226 lookup cap that only 0224 set; `lamplight/tests/ckpt-lean.py`. List with keys and last commits: PATCHES.md "Removed patches".
+- **What:** 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 removed (code and sections); the 0226 lookup cap that only 0224 set; `lamplight/tests/ckpt-lean.py`, `spec-gate-time.py`. List with keys and last commits: PATCHES.md "Removed patches".
 - **Upstream files:** `common/speculative.cpp`, `include/llama.h`, `src/llama-context.{h,cpp}`, `src/llama-cparams.h`, `src/llama-graph.h`, `src/models/qwen35.cpp`, `src/models/qwen35moe.cpp`, `tools/server/server-context.cpp`, `tests/CMakeLists.txt` (all back to before those patches).
 - **Tests:** CPU build and `test-chat` pass; CUDA and Vulkan builds pass on GitHub. MTP words on a card: next stand-in run.
 
@@ -1732,4 +1724,4 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 
 ## Removed patches
 
-See PATCHES.md, "Removed patches": 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
+See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.

@@ -5,7 +5,7 @@ commit `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`, by the ggml authors, MIT lice
 This page is the map of llama.cpp itself: what lives where, and which parts our patches touch.
 [ENGINE-MAP.md](ENGINE-MAP.md) is the other half: each patch, its hooks, and the rebase checklist.
 
-Counts are from lamplight-next on Dec 7 2026: 194 patches that change llama.cpp files (0001 to 0303; reverted 0231, dropped 0273 and the seven removed by 0318 left out),
+Counts are from lamplight-next on Dec 7 2026: 193 patches that change llama.cpp files (0001 to 0303; reverted 0231, dropped 0273 and the eight removed by 0318 left out),
 recounted with git (each patch's commits since `lamplight/BASE`).
 A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and CUDA files.
 
@@ -13,7 +13,7 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 
 | Layer | Where | What it does | Our patches there |
 |---|---|---|---|
-| Server | `tools/server/` | `llama-server`: the HTTP API Bob talks to (OpenAI-style chat, completions, slots, tasks) | 41 |
+| Server | `tools/server/` | `llama-server`: the HTTP API Bob talks to (OpenAI-style chat, completions, slots, tasks) | 40 |
 | Command line and helpers | `common/` | Flags (`arg.cpp`), chat templates and tool-call parsers (`chat*.cpp`, `parsers/`), sampling, speculative drafts, `--fit` | 44 |
 | Public API | `include/llama.h` | The C API every tool uses | 14 |
 | Model runtime | `src/` | Loading a GGUF, building each step's compute graph, the chat memory (KV cache), the expert cache | 112 |
@@ -42,7 +42,7 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 | `src/llama-moe-cache.cpp` / `.h` | 916 | 42 / 17 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive |
 | `src/llama-context.cpp` / `.h` | 5,185 | 57 / 15 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace) |
 | `src/llama-graph.cpp` / `.h` | 4,639 | 31 / 19 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
-| `tools/server/server-context.cpp` | 7,322 | 32 | Slots, tasks and routes of `llama-server` |
+| `tools/server/server-context.cpp` | 7,322 | 31 | Slots, tasks and routes of `llama-server` |
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 25 | The CUDA backend's front door: picks a kernel per operation, fusions |
 | `src/llama-model.cpp` / `.h` | 4,190 | 22 / 16 | Loads weights and places them (card, RAM, drive) |
 | `src/llama-kv-cache.cpp` / `.h` | 3,130 | 15 / 10 | The chat memory (KV cache): cells, types, shifting |
