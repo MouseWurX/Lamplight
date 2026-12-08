@@ -18,7 +18,12 @@ phase setup
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq > "$OUT/apt.log" 2>&1
 apt-get install -y -qq git curl cmake ninja-build python3 > /dev/null 2>>"$OUT/apt.log"
-command -v nsys >/dev/null || apt-get install -y -qq nsight-systems-cli > /dev/null 2>>"$OUT/apt.log" || echo "no nsys"
+command -v nsys >/dev/null || apt-get install -y -qq nsight-systems-cli > /dev/null 2>>"$OUT/apt.log" || {
+  # the CUDA repo names it by version (nsight-systems-2025.x.y)
+  p=$(apt-cache search --names-only '^nsight-systems-[0-9]' 2>/dev/null | sort -V | tail -1 | cut -d' ' -f1)
+  [ -n "$p" ] && apt-get install -y -qq "$p" > /dev/null 2>>"$OUT/apt.log"
+  command -v nsys >/dev/null || ln -sf "$(ls -d /opt/nvidia/nsight-systems/*/bin/nsys 2>/dev/null | tail -1)" /usr/local/bin/nsys 2>/dev/null
+  command -v nsys >/dev/null && echo "nsys: $(nsys --version)" || echo "no nsys"; }
 nvidia-smi > "$OUT/gpu.txt" 2>&1; nvcc --version >> "$OUT/gpu.txt" 2>&1
 nvidia-smi --query-gpu=timestamp,temperature.gpu,clocks.sm,power.draw,utilization.gpu,memory.used --format=csv -l 2 > "$OUT/smi.csv" & SMI=$!
 
@@ -153,6 +158,9 @@ if [ "$L_OK" = 1 ]; then
   # the guesser's own accuracy: the full head instead of the 1-bit shortcut; the MTP layer at 8 bits
   want L-XE-fullhead && run L-XE-fullhead "$E $R LLAMA_DRAFT_HEAD=full" $BEST "${EMB[@]}"
   want L-XE-mtp8    && [ -s "$D8" ] && run L-XE-mtp8 "$E $R" ${BEST/-md $D/-md $D8} "${EMB[@]}"
+  # copying from the prompt: ngram-mod wants a 24-token match and 48 tokens by default; shorter keys copy more
+  want L-XE-ng12    && run L-XE-ng12    "$E $R" ${BEST/n-max 7/n-max 3} --spec-ngram-mod-n-match 12 --spec-ngram-mod-n-min 4 "${EMB[@]}"
+  want L-XE-ng8     && run L-XE-ng8     "$E $R" ${BEST/n-max 7/n-max 3} --spec-ngram-mod-n-match 8 --spec-ngram-mod-n-min 4 "${EMB[@]}"
   want L-XE-mtp3    && run L-XE-mtp3    "$E $R" -md $D --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.3 --backend-sampling "${EMB[@]}"
   want L-XE-leanemb && run L-XE-leanemb "$E $R LLAMA_MTP_CHAIN=lean" $BEST "${EMB[@]}"
   if [ -s "$DF" ]; then
