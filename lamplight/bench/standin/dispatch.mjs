@@ -293,7 +293,15 @@ for (;;) {
       if (!waiting.has(run) && !running.has(run)) {
         const mine = have.split(" ").find((d) => d.endsWith(`-${run}`));
         const sum = mine ? path.join(resDir, "runs", mine, "summary.txt") : "";
-        if (sum && fs.existsSync(sum) && fs.readFileSync(sum, "utf8").startsWith("waiting:")) { folders.set(run, `runs/${mine}`); waiting.set(run, 0); }
+        const first = sum && fs.existsSync(sum) ? fs.readFileSync(sum, "utf8").split("\n")[0] : "";
+        if (first.startsWith("waiting:")) { folders.set(run, `runs/${mine}`); waiting.set(run, 0); }
+        // a run that still says RUNNING is not this dispatcher's (its runs are in `running`): the window was closed mid-run.
+        // Run it again (its old pod was deleted on close, or deletes itself at its cap).
+        else if (first.includes(": RUNNING") && (!req.queued || (Date.now() - Date.parse(req.queued)) / 3600e3 < MAX_AGE_H)) {
+          folders.set(run, `runs/${mine}`); waiting.set(run, 0); done.delete(run);
+          log(`run ${run}: was cut off mid-run (the window closed); running it again`);
+          pushResults(`runs/${mine}`, { "summary.txt": "waiting: the first try was cut off when the dispatcher window closed; running it again\n" }, `stand-in ${run}: cut off, running again`);
+        }
       }
       if (!waiting.has(run) && (done.has(run) || have.includes(`-${run}`))) continue;
       if (waiting.has(run)) reqs.set(run, req);
