@@ -8,7 +8,8 @@
 //   node dispatch.mjs
 // Budget mode, for a key that cannot read the balance: STANDIN_BUDGET_USD = (the balance the owner gave) - 20. The
 // dispatcher then never commits more than that in total (each test's cap is held until it ends, then its real
-// cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account.
+// cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account. A new balance:
+// write it into standin-dispatch/balance.txt; the running dispatcher takes it (budget = balance - floor, spent reset).
 // Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (20), MAX_PRICE (2.8: the RTX PRO 6000 fallback is $2.69/h), MAX_AGE_H (12), POLL_S (60),
 //      REQUEUE_MIN (10: no card free keeps the request queued and tries again this often until MAX_AGE_H), RETRY_MIN (0),
 //      GPU_TYPES (see GPUS below), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
@@ -127,7 +128,7 @@ function pushResults(folder, files, msg) {
   return false;
 }
 
-const BUDGET = E.STANDIN_BUDGET_USD ? +E.STANDIN_BUDGET_USD : null;
+let BUDGET = E.STANDIN_BUDGET_USD ? +E.STANDIN_BUDGET_USD : null;
 const spentFile = path.join(HOME, "spent.json");
 let spent = fs.existsSync(spentFile) ? +JSON.parse(fs.readFileSync(spentFile, "utf8")).usd || 0 : 0;
 let held = 0;
@@ -268,6 +269,15 @@ for (;;) {
   if (E.STANDIN_CHILD === "1" && running.size === 0 && Date.now() >= nextSelfCheck) {
     nextSelfCheck = Date.now() + RELOAD_MIN * 60000;
     if (await selfUpdate()) process.exit(RELOAD);
+  }
+  // a new balance from the owner: put the number in standin-dispatch/balance.txt and the budget becomes balance - floor
+  // with nothing spent yet (no restart needed); the file is renamed balance.used.txt once read
+  const balFile = path.join(HOME, "balance.txt");
+  if (fs.existsSync(balFile)) {
+    const nb = parseFloat(fs.readFileSync(balFile, "utf8").replace(/[^0-9.]/g, ""));
+    if (nb > 0) { BUDGET = +(nb - FLOOR).toFixed(2); spent = 0; addSpent(0); log(`new balance $${nb}: budget now $${BUDGET}, spent reset to $0`); }
+    else log("balance.txt has no number in it; ignored");
+    fs.renameSync(balFile, path.join(HOME, "balance.used.txt"));
   }
   const q = branchDir("standin-queue");
   if (q && fs.existsSync(path.join(q, "requests"))) {
