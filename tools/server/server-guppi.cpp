@@ -858,7 +858,17 @@ void guppi_plan_load(common_params & p) {
     // memory fits beside the chat and stays under LLAMA_GUPPI_STEP_SHARE (0.125) of the card. On with GUPPI
     // (the owner, Dec 7: dance, settle, then keep the step); LLAMA_GUPPI_STEP_TUNE=0 turns it off.
     int32_t ub_max = ub;
-    const int32_t step_cap = (int32_t) std::min<int64_t>(env_num("LLAMA_GUPPI_STEP_MAX", 32768), round_down(n, 256));
+    int64_t step_top = (int64_t) env_num("LLAMA_GUPPI_STEP_MAX", 32768);
+    {
+        // with an MTP guesser, steps other than 2048 and 4096 read 4-6x slower (Avalon A/B, Dec 8, Qwen 4 35B: 256/1024
+        // about 452 tok/s, 8192 630, 16384 489, against 2,954 and 4,870), until that is found: 4096 at most
+        bool mtp_g = false;
+        if (guppi_has_guesser(p, &mtp_g) && mtp_g && env_str("LLAMA_GUPPI_STEP_MAX").empty() && step_top > 4096) {
+            step_top = 4096;
+            notes.push_back("reading steps stop at 4096 with an MTP guesser (other steps read slowly with it; under study)");
+        }
+    }
+    const int32_t step_cap = (int32_t) std::min<int64_t>(step_top, round_down(n, 256));
     if (on_card && experts_home && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
         ub_max = std::max<int32_t>(ub, std::min<int32_t>(16384, step_cap));
         env_set("LLAMA_MOE_CACHE_BORROW", "1");
@@ -987,7 +997,13 @@ void guppi_plan_load(common_params & p) {
         // off: step 4096 read 5,453 tok/s and 16384 8,806 against 3,103 at 2048)
         int64_t borrow_mib = 0;
         if (ub_max > ub && env_str("LLAMA_MOE_CACHE_BORROW") == "1") {
-            borrow_mib = (int64_t) (((double) (ub_max - ub) * (double) b.n_embd * (double) std::max<int64_t>(1, b.n_expert_used) * 2.0) / 1048576.0) + 64;
+            // plus 0057's own spare, kept small here since GUPPI's margin is already free (Avalon A/B, Dec 8: with only
+            // the scratch left, 0057 still asked for its 1024 MiB spare on top and turned borrowing off again)
+            const int64_t bspare = 256;
+            if (env_str("LLAMA_MOE_CACHE_BORROW_SPARE_MIB").empty()) {
+                env_set("LLAMA_MOE_CACHE_BORROW_SPARE_MIB", std::to_string(bspare));
+            }
+            borrow_mib = (int64_t) (((double) (ub_max - ub) * (double) b.n_embd * (double) std::max<int64_t>(1, b.n_expert_used) * 2.0) / 1048576.0) + bspare + 64;
             notes.push_back("the cache fill leaves " + std::to_string(borrow_mib) + " MiB for borrowed reads up to step " + std::to_string(ub_max));
         }
         env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib + borrow_mib));
