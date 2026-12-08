@@ -1,0 +1,9 @@
+{
+ "run": "48036073023",
+ "branch": "claude/project-thread-o11jt7",
+ "ref": "4b531293215a36d10e703ae753c31795e8350982",
+ "runs": "cu-cal-plain cu-bq-plain",
+ "rows": "bq-plain|cu|GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_FLYX_NORM_Q8=1 GGML_CUDA_FLYX_GLU_Q8=1|-ngl 99 -fa on -c 4096 -np 1",
+ "cap": 2.0,
+ "queued": "2026-12-08T10:29:56.490389+00:00"
+}
