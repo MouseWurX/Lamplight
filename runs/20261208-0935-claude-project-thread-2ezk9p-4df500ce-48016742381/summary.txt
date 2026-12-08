@@ -18,6 +18,7 @@ ll-ub-1024                     109.5    1.02       291    0.97     148.05      -
 ll-ub-4096                     106.8    0.99       521    1.74      82.72      -     31087       58.4    0.93  a= d=          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=4096 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=4096 |  
 ll-ub-8192                     109.9    1.02         -       -          -      -     31163          -       -  a= d?          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=8192 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=8192 |  
 ll-ub-16384                     87.2    0.81       250    0.83     172.63      -     31169       47.4    0.76  a= d=          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=16384 LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=16384 |  
+ll-win                         106.8    0.99       293    0.98     147.17      -     31185       54.1    0.87  a= d=          LLAMA_GUPPI=1 LLAMA_MOE_REGISTER_RAM=1 LLAMA_MOE_PINNED_UPLOAD=1 LLAMA_PLE_GATE_FIRST=1 GGML_ALLOC_PLAN=1 |  
 
 long w t/s: writing speed of the 32 words after the long read (Lamplight 0316).
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
