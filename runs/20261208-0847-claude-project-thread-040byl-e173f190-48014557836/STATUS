@@ -6,3 +6,5 @@ run-cu-q4-plain 08:54:30
 run-cu-q4-ship2 08:58:29
 run-vk-q4-plain 09:01:48
 run-vk-q4-ship2 09:16:05
+q4heads-wait 09:20:40
+run-cu-q4-old2 09:20:40
