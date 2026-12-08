@@ -832,6 +832,17 @@ struct llama_expert_layout {
     ggml_tensor * place_cut   = nullptr;        // and of the router (ffn_gate_inp)
 };
 
+// Lamplight 0310: a table (token_embd, qwen4exp's per_layer_token_embd) split by row into up to 4 tier tensors
+// (<stem>.t<k>.weight), each its own type, with a row map <stem>.tier_map (I32 [n_rows], slot << 2 | tier). The model
+// holds a stand-in of the table's shape that no op reads; build_rows_tiered gathers each tier's rows instead.
+// Loads only with LAMPLIGHT_ROW_TIERS=1 and lamplight.row_tiers = 1.
+struct llama_row_tiers {
+    int32_t n = 0;                          // tiers, 1 to 4
+    std::array<ggml_tensor *, 4> t = {};    // [dim, rows of tier k]
+    std::vector<int32_t> map;               // [n_rows] slot << 2 | tier (read at load, kept in RAM)
+    int64_t dim = 0, n_rows = 0;
+};
+
 struct llama_expert_layouts {
     std::vector<llama_expert_layout> layers;                       // by layer; empty when neither 0307 nor 0308 is on
     std::unordered_map<const ggml_tensor *, int32_t> by_tensor;    // any group-0 experts tensor -> its layer
@@ -894,6 +905,15 @@ struct llama_model {
     const llama_wickbook_weight * wickbook_weight(const ggml_tensor * w) const {
         const auto it = wickbook.weights.find(w);
         return it == wickbook.weights.end() ? nullptr : &it->second;
+    }
+
+    // Lamplight 0310: tables in row tiers, by their stand-in (empty for other models)
+    std::unordered_map<const ggml_tensor *, llama_row_tiers> row_tiers;
+    std::vector<ggml_context *> row_tiers_ctxs;
+
+    const llama_row_tiers * row_tiers_of(const ggml_tensor * w) const {
+        const auto it = w == nullptr ? row_tiers.end() : row_tiers.find(w);
+        return it == row_tiers.end() ? nullptr : &it->second;
     }
 
     // Lamplight 0307 / 0308: expert groups and skipped experts (empty for other models)
@@ -1254,6 +1274,9 @@ struct llama_model_base : public llama_model {
     // they are placed), then their tables (after)
     void load_expert_layout(llama_model_loader & ml);
     void load_expert_layout_tables();
+    // Lamplight 0310: a table in row tiers (no <stem>.weight in the file, <stem>.t0.weight instead): its tiers and row map,
+    // and a stand-in of shape ne (called by create_tensor); nullptr if the file has no such table
+    ggml_tensor * create_row_tiers(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags);
 
     // trellis fork: a coded weight's side tensors and `trellis.desc` (called by create_tensor)
     void create_trellis_sides(llama_model_loader & ml, const LLM_TN_IMPL & tn, ggml_tensor * w);

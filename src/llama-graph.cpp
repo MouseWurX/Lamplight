@@ -393,6 +393,72 @@ bool llm_graph_input_embd::can_reuse(const llm_graph_params & params) {
     return res;
 }
 
+// Lamplight 0310
+void llm_graph_input_row_tiers::set_input(const llama_ubatch * ubatch) {
+    rows.clear();
+    rows_of(ubatch, rows);
+    const int64_t n = slots[0]->ne[0];
+    if ((int64_t) rows.size() != n) {
+        rows.assign(n, -1); // no rows read in this batch (an embd batch): every tier reads slot 0, kept by none
+    }
+    buf.resize(n);
+    std::vector<float> m(n);
+    for (int k = 0; k < rt->n; ++k) {
+        for (int64_t i = 0; i < n; ++i) {
+            const int32_t r = rows[i];
+            const int32_t v = r >= 0 && r < rt->n_rows ? rt->map[r] : -1;
+            const bool here = v >= 0 && (v & 3) == k;
+            buf[i] = here ? (int32_t) ((uint32_t) v >> 2) : 0;
+            m[i]   = here ? 1.0f : 0.0f;
+        }
+        if (prefetch) {
+            llama_prefetch_rows(rt->t[k], buf.data(), buf.size());
+        }
+        ggml_backend_tensor_set(slots[k], buf.data(), 0, n * sizeof(int32_t));
+        if (member[k] != nullptr) {
+            ggml_backend_tensor_set(member[k], m.data(), 0, n * sizeof(float));
+        }
+    }
+}
+
+bool llm_graph_input_row_tiers::can_reuse(const llm_graph_params & params) {
+    return slots[0] != nullptr && slots[0]->ne[0] == n_per_token * params.ubatch.n_tokens;
+}
+
+ggml_tensor * llm_graph_context::build_rows_tiered(ggml_tensor * table, ggml_tensor * ids,
+        llm_graph_input_row_tiers::rows_fn rows_of, int64_t n_per_token) const {
+    const llama_row_tiers * rt = model.row_tiers_of(table);
+    if (rt == nullptr) {
+        return ggml_get_rows(ctx0, table, ids);
+    }
+    // each tier gathers every row through its slots, the rows living elsewhere are multiplied by 0, and the tiers are
+    // summed: with every tier of one type, the rows are those of the whole table
+    bool prefetch = false;
+    for (int k = 0; k < rt->n; ++k) {
+        prefetch |= model.can_prefetch.count(rt->t[k]) > 0;
+    }
+    // the plain ids stay in the graph (their input still sets them), though no op reads them here
+    ggml_build_forward_expand(gf, ids);
+    auto inp = std::make_unique<llm_graph_input_row_tiers>(rt, std::move(rows_of), prefetch);
+    inp->n_per_token = n_per_token;
+    const int64_t n = ggml_nelements(ids);
+    ggml_tensor * out = nullptr;
+    for (int k = 0; k < rt->n; ++k) {
+        inp->slots[k] = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n);
+        ggml_set_input(inp->slots[k]);
+        ggml_tensor * part = ggml_get_rows(ctx0, rt->t[k], inp->slots[k]); // [dim, n]
+        if (rt->n > 1) {
+            inp->member[k] = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n);
+            ggml_set_input(inp->member[k]);
+            part = ggml_mul(ctx0, part, inp->member[k]);
+        }
+        out = out == nullptr ? part : ggml_add(ctx0, out, part);
+    }
+    res->add_input(std::move(inp));
+    cb(out, "rows_tiered", -1);
+    return out;
+}
+
 void llm_graph_input_embd_h::set_input(const llama_ubatch * ubatch) {
     ASSERT_EMBD_OR_TOKEN(*ubatch);
 
@@ -3776,9 +3842,21 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
                 }
                 return rows;
             }
-            return tw ? ggml_trellis_get_rows(ctx0, tok_embd, ids, tw->s16, tw->pre, tw->post, tw->desc.data(),
-                                              (int) tw->desc.size())
-                      : ggml_get_rows(ctx0, tok_embd, ids);
+            if (tw) {
+                return ggml_trellis_get_rows(ctx0, tok_embd, ids, tw->s16, tw->pre, tw->post, tw->desc.data(), (int) tw->desc.size());
+            }
+            // Lamplight 0310: a token table in row tiers reads the batch's token ids (the mixed path: its token rows)
+            const bool mixed = ids == inp->mixed_tokens;
+            return build_rows_tiered(tok_embd, ids, [mixed](const llama_ubatch * ub, std::vector<int32_t> & rows) {
+                if (ub->token == nullptr) {
+                    return;
+                }
+                for (uint32_t i = 0; i < ub->n_tokens; ++i) {
+                    if (!mixed || ub->type == nullptr || !ub->type[i]) {
+                        rows.push_back(ub->token[i]);
+                    }
+                }
+            });
         };
         embd0 = get_rows(inp->tokens);
         ggml_build_forward_order(gf, embd0);

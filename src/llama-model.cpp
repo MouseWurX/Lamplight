@@ -1545,6 +1545,9 @@ llama_model::~llama_model() {
     for (auto * lora : loras) {
         delete lora;
     }
+    for (ggml_context * c : row_tiers_ctxs) { // Lamplight 0310: the tables' stand-ins
+        ggml_free(c);
+    }
 }
 
 void llama_model_base::load_stats(llama_model_loader & ml) {
@@ -2161,6 +2164,15 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
 
         can_prefetch.insert(per_layer_tok_embd);
+    }
+    // Lamplight 0310: a table in row tiers reads each tier on demand the same way (its input prefetches the tier rows)
+    for (const auto & it : row_tiers) {
+        for (int k = 0; k < it.second.n; ++k) {
+            if (ml.lazy.has(it.second.t[k])) {
+                LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, it.second.t[k]->name);
+                can_prefetch.insert(it.second.t[k]);
+            }
+        }
     }
 
     if (output && tok_embd &&
@@ -2840,6 +2852,9 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
         }
     }
     if (meta == nullptr && !(flags & TENSOR_SKIP)) {
+        if (ggml_tensor * rt = create_row_tiers(ml, tn, ne, flags)) { // Lamplight 0310
+            return rt;
+        }
         if (ggml_tensor * wb = create_wickbook_part(ml, tn, ne, flags)) {
             return wb;
         }
@@ -2851,6 +2866,109 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
         create_trellis_sides(ml, tn, t);
     }
     return t;
+}
+
+// Lamplight 0310: see llama_row_tiers
+ggml_tensor * llama_model_base::create_row_tiers(llama_model_loader & ml, const LLM_TN_IMPL & tn,
+        const std::initializer_list<int64_t> & ne, int flags) {
+    const std::string name = tn.str();
+    if (name.size() <= 7 || name.compare(name.size() - 7, 7, ".weight") != 0) {
+        return nullptr;
+    }
+    const std::string stem = name.substr(0, name.size() - 7);
+    std::string base = tn.suffix != nullptr ? tn.suffix : "";
+    base = base == "weight" ? std::string() : base.substr(0, base.size() - 7) + ".";
+    auto sub = [&](const std::string & what) {
+        return LLM_TN_IMPL(tn.arch, tn.tensor, nullptr, tn.bid, tn.xid).str() + "." + base + what;
+    };
+    if (ml.get_tensor_meta(sub("t0.weight").c_str()) == nullptr) {
+        return nullptr;
+    }
+    uint32_t version = 0;
+    if (!ml.get_key("lamplight.row_tiers", version, false) || version != 1) {
+        throw std::runtime_error(format("row tiers: %s is in tiers, but the file's lamplight.row_tiers is not 1", name.c_str()));
+    }
+    const char * e = getenv("LAMPLIGHT_ROW_TIERS");
+    if (e == nullptr || strcmp(e, "1") != 0) {
+        throw std::runtime_error(format("row tiers: %s is split by row into tiers, each with its own type; set "
+                "LAMPLIGHT_ROW_TIERS=1 to load it (off by default, unproven)", name.c_str()));
+    }
+    ggml_op op = GGML_OP_NONE;
+    try {
+        op = llm_tensor_info_for(tn.tensor).op;
+    } catch (const std::out_of_range &) {
+    }
+    if (op != GGML_OP_GET_ROWS || ne.size() != 2) {
+        throw std::runtime_error(format("row tiers: %s is in tiers, but only tables read by rows can be (this tensor is used by %s)",
+                name.c_str(), ggml_op_name(op)));
+    }
+    if (flags & TENSOR_DUPLICATED) {
+        throw std::runtime_error(format("row tiers: %s is in tiers and also the output head (a tied table); give the file "
+                "an output.weight", name.c_str()));
+    }
+    llama_row_tiers rt;
+    rt.dim = ne.begin()[0];
+    rt.n_rows = ne.begin()[1];
+    std::array<int64_t, 4> rows = {};
+    for (int k = 0; k < 4; ++k) {
+        const std::string tk = sub(format("t%d.weight", k));
+        const ggml_tensor * m = ml.get_tensor_meta(tk.c_str());
+        if (m == nullptr) {
+            break;
+        }
+        if (m->ne[0] != rt.dim || m->ne[2] != 1 || m->ne[3] != 1) {
+            throw std::runtime_error(format("row tiers: %s must be [%lld, rows]", tk.c_str(), (long long) rt.dim));
+        }
+        const std::string suffix = base + format("t%d.weight", k);
+        rt.t[k] = create_tensor(ml, LLM_TN_IMPL(tn.arch, tn.tensor, suffix.c_str(), tn.bid, tn.xid), {rt.dim, m->ne[1]},
+                flags & (TENSOR_READ_LAZY | TENSOR_NOT_REQUIRED));
+        rows[k] = m->ne[1];
+        rt.n = k + 1;
+    }
+    if (ml.get_tensor_meta(sub("t4.weight").c_str()) != nullptr) {
+        throw std::runtime_error(format("row tiers: %s has more than 4 tiers", name.c_str()));
+    }
+    // the row map: read here, kept on the host (the inputs need it each batch), never placed
+    const std::string map_name = sub("tier_map");
+    const llama_model_loader::llama_tensor_weight * mw = ml.get_weight(map_name.c_str());
+    if (mw == nullptr || mw->tensor->type != GGML_TYPE_I32 || !ggml_is_vector(mw->tensor) || mw->tensor->ne[0] != rt.n_rows) {
+        throw std::runtime_error(format("row tiers: %s is missing or is not an I32 vector of %lld rows", map_name.c_str(), (long long) rt.n_rows));
+    }
+    rt.map.resize(rt.n_rows);
+    {
+        const auto & f = ml.files.at(mw->idx);
+        f->seek(mw->offs, SEEK_SET);
+        f->read_raw(rt.map.data(), rt.map.size() * sizeof(int32_t));
+    }
+    ml.n_created++;
+    ml.size_data -= ggml_nbytes(mw->tensor);
+    for (int64_t r = 0; r < rt.n_rows; ++r) {
+        const int32_t v = rt.map[r];
+        const int32_t k = v & 3, slot = (int32_t) ((uint32_t) v >> 2);
+        if (v < 0 || k >= rt.n || slot >= rows[k]) {
+            throw std::runtime_error(format("row tiers: %s: row %lld points at tier %d slot %d, out of range", map_name.c_str(),
+                    (long long) r, k, slot));
+        }
+    }
+    // the stand-in: the table's pointer, never placed and never read by an op
+    if (row_tiers_ctxs.empty()) {
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 64, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        row_tiers_ctxs.push_back(ggml_init(params));
+    }
+    ggml_tensor * w = ggml_new_tensor_2d(row_tiers_ctxs[0], GGML_TYPE_F32, rt.dim, rt.n_rows);
+    if (w == nullptr) {
+        throw std::runtime_error("row tiers: too many tables in tiers");
+    }
+    ggml_set_name(w, name.c_str());
+    LLAMA_LOG_INFO("%s: %s in %d row tiers (LAMPLIGHT_ROW_TIERS=1): %s\n", __func__, name.c_str(), rt.n, [&] {
+        std::string d;
+        for (int k = 0; k < rt.n; ++k) {
+            d += format("%s%lld rows %s", k ? ", " : "", (long long) rows[k], ggml_type_name(rt.t[k]->type));
+        }
+        return d;
+    }().c_str());
+    row_tiers[w] = std::move(rt);
+    return w;
 }
 
 llama_wickbook::~llama_wickbook() {

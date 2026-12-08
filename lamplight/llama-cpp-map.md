@@ -80,6 +80,9 @@ These aren't in llama.cpp at all; they come only from our patches.
   (0307-0308); hooks in `src/llama-model.cpp` (`load_expert_layout`, `load_expert_layout_tables`),
   `src/llama-model-loader.cpp` (`expert_skip_read`, `create_tensor`'s group count, `load_all_data`'s expert gather),
   `src/llama-graph.cpp` (`build_moe_ffn`, `build_lora_mm_id`) and `src/llama-context.cpp` (MoE cache off).
+- `lamplight/row-tiers.py`, `lamplight/tests/row-tiers.py`: tables in row tiers (0310); hooks in `src/llama-model.cpp`
+  (`create_row_tiers`), `src/llama-graph.cpp` (`build_rows_tiered`, `llm_graph_input_row_tiers`, `build_inp_embd`) and
+  `src/models/qwen4exp.cpp` (`build_inp_ple`).
 
 ## How a reply flows through it
 

@@ -1342,6 +1342,7 @@ public:
     }
 
     ggml_tensor * rows = nullptr;   // I32 [ple_n_heads * n_tokens]
+    std::vector<int32_t> last_rows; // Lamplight 0310: the rows of the last set_input, for a table in row tiers
 
     const llama_model & model;
 
@@ -1423,6 +1424,9 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
     }
 
     ggml_backend_tensor_set(rows, idx.data(), 0, idx.size()*ggml_element_size(rows));
+    if (model.row_tiers_of(model.per_layer_tok_embd) != nullptr) {
+        last_rows = idx; // Lamplight 0310
+    }
 }
 
 // Read a conv history out of its own recurrent row and write the new tail back.
@@ -1470,10 +1474,13 @@ ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(
     ple_inp->rows = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_heads * n_tokens);
     ggml_set_input(ple_inp->rows);
     ggml_tensor * rows = ple_inp->rows;
+    const llm_graph_input_qwen4exp_ple * ple_src = ple_inp.get();
     res->add_input(std::move(ple_inp));
 
     // gather then flatten the heads: get_rows lays the head dimension out slowest, as the reference does
-    ggml_tensor * emb = ggml_get_rows(ctx0, model.per_layer_tok_embd, rows);
+    // Lamplight 0310: a table in row tiers gathers each tier's rows, from the rows the input above computed
+    ggml_tensor * emb = build_rows_tiered(model.per_layer_tok_embd, rows,
+            [ple_src](const llama_ubatch *, std::vector<int32_t> & r) { r = ple_src->last_rows; }, n_heads);
     if (model.per_layer_tok_embd_s) {
         emb = ggml_scale(ctx0, emb, model.per_layer_tok_embd_scale);
     }
