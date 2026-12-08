@@ -25,3 +25,8 @@ wbprof-vkperf-d2b8-pp 09:28:46
 wbprof-vkperf-d2b8-tg 09:28:53
 wbprof-download 09:28:57
 wbprof-fake-d4b8s 09:28:57
+wbprof-fake-d2b8s 09:29:06
+wbprof-bench-cuda-d4b8s-WICKBOOK_CUDA_MV_v3_WICKBOOK_VK_MV_v3_ 09:29:15
+wbprof-bench-vk-d4b8s-WICKBOOK_CUDA_MV_v3_WICKBOOK_VK_MV_v3_ 09:29:17
+wbprof-bench-cuda-d2b8s-WICKBOOK_CUDA_MV_v3_WICKBOOK_VK_MV_v3_ 09:29:29
+wbprof-bench-vk-d2b8s-WICKBOOK_CUDA_MV_v3_WICKBOOK_VK_MV_v3_ 09:29:31
