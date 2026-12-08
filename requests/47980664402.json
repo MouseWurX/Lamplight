@@ -1,0 +1,9 @@
+{
+ "run": "47980664402",
+ "branch": "claude/project-thread-xbqy0j",
+ "ref": "668b76683878cb6645788c3b9159b18ca46e156f",
+ "runs": "op=WICKBOOK py=quality-mix py=expert-dials py=row-tiers",
+ "rows": "",
+ "cap": 3.0,
+ "queued": "2026-12-08T04:38:18.954000+00:00"
+}
