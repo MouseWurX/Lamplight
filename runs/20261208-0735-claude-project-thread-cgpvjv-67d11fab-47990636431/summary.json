@@ -1,5 +1,32 @@
 {
  "rows": {
+  "vk-cal-mtp": {
+   "tps": [
+    69.52706393318945,
+    64.69026532854542,
+    86.34853177645158
+   ],
+   "read_tps": 15.491329063906468,
+   "ttft_a": 0.24856307194568217,
+   "ttft_d": null,
+   "kept": [
+    "370/421",
+    "316/558",
+    "349/482"
+   ],
+   "same_words": [
+    "yes",
+    "yes",
+    "NO",
+    "-"
+   ],
+   "desktop_est": [
+    66.1,
+    49.2,
+    62.2
+   ],
+   "guppi_plan": {}
+  },
   "vk-cal-plain": {
    "tps": [
     80.16754991117048,
@@ -36,6 +63,8 @@
    "fails": []
   }
  },
- "checks": [],
- "verdict": "RUNNING (so far no problems)"
+ "checks": [
+  "vk-cal-mtp: words differ from plain (yes,yes,NO,-)"
+ ],
+ "verdict": "RUNNING (so far CHECK)"
 }
