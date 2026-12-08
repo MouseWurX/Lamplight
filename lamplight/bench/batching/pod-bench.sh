@@ -61,7 +61,7 @@ phase "builds-done"
 BIN_stock="$W/stock/build/bin"; BIN_lamplight="$W/lamplight/build/bin"
 
 # ---- engine alone: llama-batched-bench. Config = name engine kv pool
-NPP="2048,8192"; [ "${FULL:-0}" = 1 ] && NPP="2048,8192,32768"   # 2048 matches the server-loop prompts
+NPP="2048"; [ "${FULL:-0}" = 1 ] && NPP="2048,8192,32768"   # 2048 matches the server-loop prompts
 # most telling first, so a run stopped at its cap still answers: today's gather setup (B), then the pool, f16, Lamplight
 # Dec 8 run 2: the engine alone scales (G: 8 slots 2.8x, 16 slots 3.8x) but the server only 1.8x, so the engine part is
 # now just G at the server's prompt length; the rest with FULL=1 (stock rows also need STOCK=1)
@@ -93,12 +93,14 @@ done
 
 phase server-loop
 # ---- server loop, Lamplight, real HTTP clients. Where does the server lose half the engine's speed?
-#   base   the gather's sampling (temperature 0.8, the default chain) on the processor, one slot after another
-#   greedy temperature 0: almost no sampling work, so base - greedy = the processor sampling cost per step
-#   bs     --backend-sampling: the sampler chain on the card (upstream's flag)
-#   nocb   base with continuous batching off (prompts no longer mixed into decode steps)
+# VARIANTS="name|temperature|extra args;..." (run 3 used base, greedy=temp 0, bs=--backend-sampling, nocb=-nocb)
 lscpu | grep -E 'Model name|^CPU\(s\)' >> "$OUT/gpu.txt"
-for v in "base|0.8|" "greedy|0|" "bs|0.8|--backend-sampling" "nocb|0.8|-nocb"; do
+# Dec 8 run 3 (L40S): greedy and --backend-sampling changed nothing, and the card is ~90% busy in the server's decode,
+# so the extra time is card work. llama-server fits the model (common_fit, "with overrides"); batched-bench does not.
+#   fitoff  -fit off: the placement batched-bench gets.   base logs at -lv 4 so the fit's choices are visible.
+VARIANTS="${VARIANTS:-base|0.8|-lv 4;fitoff|0.8|-fit off}"
+IFS=';' read -ra VLIST <<< "$VARIANTS"
+for v in "${VLIST[@]}"; do
   IFS='|' read -r vn temp vargs <<< "$v"
   for np in 1 8 16; do
     port=8090; tag="lamplight-$vn-$np"; phase "srv-$tag"
