@@ -16,3 +16,5 @@ run-ll-win-ub4096 19:20:40
 run-ll-win-ub16k 19:22:22
 run-ll-ub16k-mtp 19:24:34
 run-av-plain 19:26:31
+run-av-mtp 19:27:01
+run-av-mtp-q4v 19:27:29
