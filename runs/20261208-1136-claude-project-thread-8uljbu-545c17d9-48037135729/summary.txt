@@ -26,5 +26,6 @@ lamplight-greedy-1           68.0      67.7     14.7
 lamplight-greedy-8          137.9      24.2    58.02
 lamplight-greedy-16         144.7      14.1    110.6
 lamplight-nocb-1             67.8      67.6    14.74
+lamplight-nocb-8            402.0      54.6     19.9
 
-GPU power: median 242 W, max 355 W over 1072 s
+GPU power: median 232 W, max 355 W over 1112 s
