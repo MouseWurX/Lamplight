@@ -1,3 +1,9 @@
 booting 13:03:35
 kit-batching 13:03:35
 building 13:03:35
+builds-done 13:10:52
+engine-bench 13:10:52
+bb-G-2048-1,4,8,16,32 13:10:52
+bb-G-2048-1,4,8,16 13:10:56
+server-loop 13:10:59
+srv-lamplight-base-1 13:10:59

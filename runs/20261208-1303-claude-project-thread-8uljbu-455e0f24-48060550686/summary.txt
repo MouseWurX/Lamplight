@@ -1,0 +1,11 @@
+Lamplight batching bench: RUNNING (so far CHECK - no rows from bb-G-2048.jsonl)
+Lamplight commit 455e0f2
+
+== Engine alone (llama-batched-bench), decode only, tg=128
+config/prompt   slots  total t/s  per-slot  ms/step  x vs 1 slot
+G-2048          no results
+
+== Server loop (llama-server, q8_0 KV, per-slot, 2000-token prompts, 256 tokens each; base=temp 0.8, greedy=temp 0, bs=--backend-sampling, nocb=no continuous batching)
+engine/slots     total t/s  per-slot  ms/step
+
+GPU power: median 8 W, max 42 W over 442 s
