@@ -1,0 +1,9 @@
+{
+ "run": "47990636431",
+ "branch": "claude/project-thread-cgpvjv",
+ "ref": "67d11fab22e6660f3cc133eb78627d328149106f",
+ "runs": "rr-vk-exact vk-cal-plain vk-cal-mtp vk-nx-plain vk-trace-mtp3",
+ "rows": "nx-plain|vk||-ngl 99 -fa on -c 4096 -np 1;trace-mtp3|vk|GGML_VK_EXACT_ROUNDS=1 GGML_VK_EXACT_TRACE=1|-ngl 99 -fa on -c 4096 -np 1 -md $D --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.3",
+ "cap": 3.0,
+ "queued": "2026-12-08T06:24:27.822913+00:00"
+}
