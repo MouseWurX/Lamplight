@@ -1,1 +1,1 @@
-waiting: the first try was cut off when the dispatcher window closed; running it again
+not run: a "Standin: go" line carried into lamplight-next by a merge; push it on a thread branch to test
