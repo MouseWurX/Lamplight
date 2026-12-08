@@ -7,7 +7,7 @@ removed without the owner's ok. Keep every patch, key and file code-mapped.
 - Dec 7 evening: audit done (project file audits/leftovers-2026-12-07.md). Map fixes committed here (0313): every
   patch number in PATCHES.md has an ENGINE-MAP section, every key our code reads is in a map, llama-cpp-map recounted
   from git (201 patches touch llama.cpp files).
-- Card test of the "might still win" keys: planned, waits for the owner's go (a paid stand-in run, about $1-3).
+- Dec 7 8:50 PM Edmonton: owner said go. Stand-in card test of the "might still win" keys requested from this branch (rows below, $3 cap).
 
 ## What's left
 1. Stand-in run from this branch (27B, 5090 held to 16 GB), commit lines:
