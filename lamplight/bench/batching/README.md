@@ -11,6 +11,12 @@ What it measures, all on the same GGUF:
 - Graph splits per config, GPU power each second, and nsys kernel summaries at 1 and 8 slots when nsys is present.
 - `summary.txt` puts it in one table: total t/s, per-slot t/s, ms per step, gain over 1 slot.
 
+## Modes (`MODE`, set in pod-bench.sh's default or the pod env)
+- `fuse` (default): 0208's kernel checks, prefill and decode speed, greedy words, `GGML_CUDA_INKLING_FUSE` off and on.
+- `prefill`: prompt reading by ubatch size, nsys kernel tables for one prefill and 16-slot decode.
+- anything else: the full batching run (engine at 1-32 slots, server with parallel clients, `VARIANTS`).
+Findings so far: lamplight/PATCHES.md, 0279 and 0208.
+
 ## Launch (the usual way: the stand-in dispatcher on the owner's laptop)
 Push a commit on a branch that has `.github/workflows/standin.yml`, with these lines in its message:
 
