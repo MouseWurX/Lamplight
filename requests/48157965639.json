@@ -1,0 +1,12 @@
+{
+ "run": "48157965639",
+ "branch": "claude/project-thread-2ezk9p",
+ "ref": "e8582bc43f2d20c2b60e21435998b52049147a61",
+ "runs": "av-35b",
+ "rows": "",
+ "cap": 4.0,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "queued": "2026-12-08T21:09:08.175866+00:00"
+}
