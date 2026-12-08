@@ -1,0 +1,24 @@
+CHECK
+name, memory.total [MiB]
+NVIDIA GeForce RTX 5090, 32607 MiB
+commit 127bb99
+model /workspace/model/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+tiny test: 3 failed
+flat-256K rc=1 kv_mib=0 compute_mib= card_peak_mib=2 read_tps= write_tps=
+t8-256K rc=1 kv_mib=0 compute_mib= card_peak_mib=2 read_tps= write_tps=
+turbo-256K rc=1 kv_mib=0 compute_mib= card_peak_mib=2 read_tps= write_tps=
+turbo-small-256K rc=1 kv_mib=0 compute_mib= card_peak_mib=2 read_tps= write_tps=
+q3flat-256K rc=1 kv_mib=0 compute_mib= card_peak_mib=2 read_tps= write_tps=
+t8-256K same words as flat q4_0: yes
+turbo-256K same words as flat q4_0: yes
+turbo-small-256K same words as flat q4_0: yes
+q3flat-256K same words as flat q4_0: yes
+flat-1024K rc=1 kv_mib=0 compute_mib= card_peak_mib=2 read_tps= write_tps=
+t8-1024K rc=1 kv_mib=0 compute_mib= card_peak_mib=2 read_tps= write_tps=
+turbo-1024K rc=1 kv_mib=0 compute_mib= card_peak_mib=2 read_tps= write_tps=
+turbo-small-1024K rc=1 kv_mib=0 compute_mib= card_peak_mib=2 read_tps= write_tps=
+q3flat-1024K rc=1 kv_mib=0 compute_mib= card_peak_mib=2 read_tps= write_tps=
+t8-1024K same words as flat q4_0: yes
+turbo-1024K same words as flat q4_0: yes
+turbo-small-1024K same words as flat q4_0: yes
+q3flat-1024K same words as flat q4_0: yes
