@@ -4,6 +4,10 @@ vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
 built on the pod: 67d11fa
 
+Vulkan            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  vk-cal-plain      80.2     79.9     79.3         17    0.23 / -         -, -, -          ref,ref,ref,-   45/47/47
+  GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
+
 Tests
   rr-vk-exact      pass  
 
