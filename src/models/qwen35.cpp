@@ -380,6 +380,16 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
     auto qkvz = build_qkvz(cur, il);
     ggml_tensor * qkv_mixed = qkvz.first;
     ggml_tensor * z         = qkvz.second;
+    ggml_tensor * x_in      = cur;
+
+    // Lamplight 0176: a looped pass adds its low-rank change and zeroes the conv input of words that stopped
+    {
+        ggml_tensor * q2 = loop_lora(nullptr, x_in, LOOP_LORA_QKV);
+        if (q2) {
+            qkv_mixed = ggml_add(ctx0, qkv_mixed, ggml_reshape_3d(ctx0, q2, q2->ne[0], n_seq_tokens, n_seqs));
+        }
+        qkv_mixed = loop_mask(qkv_mixed, 3);
+    }
 
     ggml_tensor * beta  = nullptr;
     ggml_tensor * alpha = nullptr;
@@ -398,10 +408,17 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
         alpha = build_lora_mm(model.layers[il].ssm_alpha, cur, model.layers[il].ssm_alpha_s);
         alpha = ggml_reshape_3d(ctx0, alpha, num_v_heads, n_seq_tokens, n_seqs);
     }
+    if (ggml_tensor * db = loop_lora(nullptr, x_in, LOOP_LORA_BETA)) {
+        beta = ggml_add(ctx0, beta, ggml_reshape_4d(ctx0, db, 1, num_v_heads, n_seq_tokens, n_seqs));
+    }
+    if (ggml_tensor * da = loop_lora(nullptr, x_in, LOOP_LORA_ALPHA)) {
+        alpha = ggml_add(ctx0, alpha, ggml_reshape_3d(ctx0, da, num_v_heads, n_seq_tokens, n_seqs));
+    }
     cb(beta, "beta", il);
     cb(alpha, "alpha", il);
 
     beta = ggml_sigmoid(ctx0, beta);
+    beta = loop_mask(beta, 4); // Lamplight 0176: a stopped word writes nothing (beta 0) ...
     cb(beta, "beta_sigmoid", il);
 
     ggml_tensor * alpha_biased   = ggml_add(ctx0, alpha, model.layers[il].ssm_dt);
@@ -412,6 +429,7 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
     cb(gate, "gate", il);
 
     gate = ggml_reshape_4d(ctx0, gate, 1, num_v_heads, n_seq_tokens, n_seqs);
+    gate = loop_mask(gate, 4); // ... and keeps the state as it is (decay exp(0) = 1)
 
     ggml_tensor * conv_states_all = mctx_cur->get_r_l(il);
     ggml_tensor * ssm_states_all  = mctx_cur->get_s_l(il);
@@ -490,6 +508,7 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
 
     // Output projection
     cur = build_lora_mm(model.layers[il].ssm_out, final_output, model.layers[il].ssm_out_s);
+    cur = loop_lora(cur, final_output, LOOP_LORA_SSM_OUT);
     cb(cur, "linear_attn_out", il);
 
     return cur;

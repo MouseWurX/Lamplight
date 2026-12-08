@@ -4639,12 +4639,18 @@ ggml_tensor * llm_graph_context::build_attn(
 
     GGML_ASSERT(v_mla == nullptr);
 
+    // Lamplight 0176: k_cur and v_cur null = read this layer's cache as it is, write nothing (a looped pass that
+    // shares the first pass's keys and values)
+    GGML_ASSERT((k_cur == nullptr) == (v_cur == nullptr));
+
     if (inp->self_k_rot[il]) {
         q_cur = llama_mul_mat_hadamard(ctx0, q_cur, inp->self_k_rot[il]);
-        k_cur = llama_mul_mat_hadamard(ctx0, k_cur, inp->self_k_rot[il]);
+        if (k_cur) {
+            k_cur = llama_mul_mat_hadamard(ctx0, k_cur, inp->self_k_rot[il]);
+        }
     }
 
-    if (inp->self_v_rot[il]) {
+    if (inp->self_v_rot[il] && v_cur) {
         v_cur = llama_mul_mat_hadamard(ctx0, v_cur, inp->self_v_rot[il]);
     }
 
@@ -4656,8 +4662,10 @@ ggml_tensor * llm_graph_context::build_attn(
     // by doing so, the number of splits in the graph is reduced
     // expand k later to enable rope fusion which directly writes into k-v cache
     ggml_build_forward_expand(gf, q_cur);
-    ggml_build_forward_expand(gf, v_cur);
-    ggml_build_forward_expand(gf, k_cur);
+    if (k_cur) {
+        ggml_build_forward_expand(gf, v_cur);
+        ggml_build_forward_expand(gf, k_cur);
+    }
 
     ggml_tensor * q = q_cur;
     ggml_tensor * k;
@@ -4678,11 +4686,12 @@ ggml_tensor * llm_graph_context::build_attn(
 
     if (cparams.training) {
         GGML_ASSERT(mctx_cur->get_n_kv() == n_tokens);
+        GGML_ASSERT(k_cur != nullptr);
 
         k = k_cur;
         v = v_cur;
     } else {
-        {
+        if (k_cur) {
             const auto & k_idxs = inp->get_k_idxs();
             const auto & v_idxs = inp->get_v_idxs();
 
