@@ -9,6 +9,7 @@ Tests
   tbo-op-vk-WICKBOOK pass  2/2 backends passed
   tbo-py-cuda-expert-dials pass  
   tbo-py-cuda-quality-mix pass  test-backend-ops: 36/36 tests passed Backend CUDA0: [1;32mOK[0m
+  tbo-py-cuda-row-tiers pass  
   tbo-py-vk-expert-dials pass  
   tbo-py-vk-quality-mix pass  test-backend-ops: 36/36 tests passed Backend Vulkan0: [1;32mOK[0m
 
