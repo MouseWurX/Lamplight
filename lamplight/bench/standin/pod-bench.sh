@@ -53,12 +53,12 @@ else
   CU_ARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -dc '0-9'); [ -n "$CU_ARCH" ] || CU_ARCH=120
   echo "cuda arch $CU_ARCH" >> "$OUT/apt.log"
   ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CU_ARCH > "$OUT/cmake-cu.log" 2>&1 &&
-    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-cu.log" 2>&1 &&
+    cmake --build "$W/b-cu" -j$J --target llama-server llama-bench test-round-rows test-backend-ops > "$OUT/build-cu.log" 2>&1 &&
     nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1 ) & bc=$!
   ( mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
     SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
     cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-vk.log" 2>&1 &&
-    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-vk.log" 2>&1 ) & bv=$!
+    cmake --build "$W/b-vk" -j$J --target llama-server llama-bench test-round-rows test-backend-ops > "$OUT/build-vk.log" 2>&1 ) & bv=$!
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
   wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
@@ -152,6 +152,68 @@ fi
 #   perf=NAME@PARAMS  perf -o NAME -p PARAMS on both (PARAMS: a regex with no spaces), e.g. the plain type to beat
 #   either may end in :KEY=VALUE[:KEY=VALUE...], environment for that run only (its result files get a suffix), e.g.
 #   op=WICKBOOK:LAMPLIGHT_WICKBOOK_CUDA_MM=mmq
+# wbprof=REPO[@SHAPES] (Lamplight 0304): a stock IQ2_XXS GGUF from the public Hugging Face repo REPO (or the first of a|b|c with one) and WickBook copies
+# of it (wb-fake.py: random indices, the real shapes; SHAPES e.g. d4b8,d4b12,d2b12, default d4b8), timed side by side:
+# llama-bench (pp512, tg128) on CUDA0 and Vulkan0, then a per-kernel profile of one prompt batch and of 32 single tokens
+# (CUDA: nsys's kernel summary; Vulkan: GGML_VK_PERF_LOGGER's per-op times)
+NSYS=""
+find_nsys() {
+  [ -n "$NSYS" ] && return 0
+  NSYS=$(command -v nsys || ls /usr/local/cuda/bin/nsys /opt/nvidia/nsight-systems*/bin/nsys /opt/nvidia/nsight-systems*/*/bin/nsys 2>/dev/null | head -1)
+  if [ -z "$NSYS" ]; then
+    apt-get install -y -qq "cuda-nsight-systems-$(nvcc --version | grep -o 'release [0-9]*\.[0-9]*' | tr -dc '0-9.' | tr . -)" >> "$OUT/apt.log" 2>&1 ||
+      apt-get install -y -qq nsight-systems-cli >> "$OUT/apt.log" 2>&1
+    NSYS=$(command -v nsys || ls /usr/local/cuda/bin/nsys /opt/nvidia/nsight-systems*/bin/nsys /opt/nvidia/nsight-systems*/*/bin/nsys 2>/dev/null | head -1)
+  fi
+  [ -n "$NSYS" ]
+}
+wb_profile() {
+  local spec=$1 repo shapes f m n
+  repo=${spec%%@*}; shapes=${spec#*@}; [ "$shapes" = "$spec" ] && shapes=d4b8
+  phase "wbprof-download"
+  python3 -c "import numpy" 2>/dev/null || apt-get install -y -qq python3-numpy >> "$OUT/apt.log" 2>&1
+  # REPO may list alternatives, a|b|c: the first with an IQ2_XXS file
+  local cand; f=""
+  for cand in $(echo "$repo" | tr '|' ' '); do
+    f=$(curl -fsSL --retry 2 "https://huggingface.co/api/models/$cand" 2>/dev/null | python3 -c "import json,sys; fs=[s['rfilename'] for s in json.load(sys.stdin).get('siblings',[]) if s['rfilename'].endswith('.gguf') and 'IQ2_XXS' in s['rfilename'].upper() and 'mmproj' not in s['rfilename']]; print(sorted(fs, key=len)[0] if fs else '')" 2>/dev/null)
+    [ -n "$f" ] && { repo=$cand; break; }
+  done
+  [ -n "$f" ] || { echo "wbprof: no IQ2_XXS .gguf in $repo" > "$OUT/wbprof-error.txt"; live; return; }
+  echo "stock: $repo/$f" > "$OUT/wbprof-files.txt"
+  dl "https://huggingface.co/$repo/resolve/main/$f" "$W/wbprof-stock.gguf"
+  [ -s "$W/wbprof-stock.gguf" ] || { echo "wbprof: download failed: $f" > "$OUT/wbprof-error.txt"; live; return; }
+  local models="stock"; [ -n "$sfx" ] && models=""  # a keyed run: the WickBook copies only (stock does not read the keys)
+  for sh in $(echo "$shapes" | tr ',' ' '); do
+    [ -s "$W/wbprof-$sh.gguf" ] || TO=1800 t1 "wbprof-fake-$sh" python3 -I "$W/src/lamplight/bench/standin/wb-fake.py" "$W/wbprof-stock.gguf" "$W/wbprof-$sh.gguf" "$sh" "$W/src/gguf-py"
+    [ -s "$W/wbprof-$sh.gguf" ] && models="$models $sh"
+  done
+  for n in $models; do
+    m="$W/wbprof-$n.gguf"
+    [ -x "$CU/llama-bench" ] && TO=1200 t1 "wbprof-bench-cuda-$n$sfx" "$CU/llama-bench" -m "$m" -ngl 99 -p 512 -n 128 -r 3
+    [ -x "$VK/llama-bench" ] && [ "$HAVE_VK" = 1 ] && TO=1200 t1 "wbprof-bench-vk-$n$sfx" "$VK/llama-bench" -m "$m" -ngl 99 -p 512 -n 128 -r 3
+  done
+  for n in $models; do
+    m="$W/wbprof-$n.gguf"
+    if [ -x "$CU/llama-bench" ] && find_nsys; then
+      for kind in pp tg; do
+        if [ $kind = pp ]; then a="-p 512 -n 0"; else a="-p 0 -n 32"; fi
+        phase "wbprof-nsys-$n$sfx-$kind"
+        env $OPENV timeout 900 "$NSYS" profile -t cuda -o "$W/wbprof-$n-$kind" --force-overwrite true "$CU/llama-bench" -m "$m" -ngl 99 $a -r 1 > "$OUT/wbprof-nsys-$n$sfx-$kind.log" 2>&1
+        timeout 600 "$NSYS" stats -q -r cuda_gpu_kern_sum -f table "$W/wbprof-$n-$kind.nsys-rep" 2>&1 | head -40 > "$OUT/wbprof-kernels-cuda-$n$sfx-$kind.txt"
+        live
+      done
+    fi
+    if [ -x "$VK/llama-bench" ] && [ "$HAVE_VK" = 1 ]; then
+      for kind in pp tg; do
+        if [ $kind = pp ]; then a="-p 512 -n 0"; else a="-p 0 -n 32"; fi
+        phase "wbprof-vkperf-$n$sfx-$kind"
+        env $OPENV GGML_VK_PERF_LOGGER=1 GGML_VK_PERF_LOGGER_FREQUENCY=1000 timeout 900 "$VK/llama-bench" -m "$m" -ngl 99 $a -r 1 2>&1 | tail -80 > "$OUT/wbprof-kernels-vk-$n$sfx-$kind.txt"
+        live
+      done
+    fi
+  done
+  [ -n "$NSYS" ] || echo "no nsys on this pod (the CUDA kernel profile did not run)" >> "$OUT/wbprof-files.txt"
+}
 t1() { local name=$1; shift; phase "$name"; timeout "${TO:-600}" env $OPENV "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
 for r in ${RUNS_LIST:-}; do
   OPENV=""; sfx=""
@@ -160,6 +222,7 @@ for r in ${RUNS_LIST:-}; do
     op=*) o=${r#op=}
       [ -x "$CU/test-backend-ops" ] && { TO=900 t1 "tbo-op-cuda-$o$sfx" "$CU/test-backend-ops" test -o "$o" -b CUDA0; TO=900 t1 "perf-cuda-$o$sfx" "$CU/test-backend-ops" perf -o "$o" -b CUDA0; }
       [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && { TO=900 t1 "tbo-op-vk-$o$sfx" "$VK/test-backend-ops" test -o "$o" -b Vulkan0; TO=900 t1 "perf-vk-$o$sfx" "$VK/test-backend-ops" perf -o "$o" -b Vulkan0; } ;;
+    wbprof=*) wb_profile "${r#wbprof=}" ;;
     perf=*) o=${r#perf=}; pp=${o#*@}; o=${o%%@*}; [ "$pp" = "$o" ] && pp=.
       [ -x "$CU/test-backend-ops" ] && TO=900 t1 "perf-cuda-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)$sfx" "$CU/test-backend-ops" perf -o "$o" -p "$pp" -b CUDA0
       [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=900 t1 "perf-vk-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)$sfx" "$VK/test-backend-ops" perf -o "$o" -p "$pp" -b Vulkan0 ;;

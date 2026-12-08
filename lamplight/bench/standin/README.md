@@ -20,7 +20,9 @@ Optional lines: `Standin-Cap: 3` (USD, default 4, at most 12), `Standin-Runs: cu
 For a new kernel, `Standin-Runs` also takes op checks that need no model (none of the rows above then run, nothing is
 downloaded): `op=WICKBOOK` (test-backend-ops `test` and `perf -o WICKBOOK` on CUDA0 and Vulkan0, files `tbo-op-*`,
 `perf-*`) and `perf=MUL_MAT@type_a=iq2_xxs` (`perf -o MUL_MAT -p <regex>`, the plain type to beat). Either may end in
-`:KEY=VALUE[:KEY=VALUE]`, environment for that run only (its files get a suffix): `op=WICKBOOK:LAMPLIGHT_WICKBOOK_CUDA_MM=mmq`.
+`:KEY=VALUE[:KEY=VALUE]`, environment for that run only (its files get a suffix): `op=WICKBOOK:LAMPLIGHT_WICKBOOK_CUDA_MM=mmq`. `wbprof=REPO[@d4b8,d4b12,d2b12]` profiles WickBook against stock: the shortest IQ2_XXS
+`.gguf` of the public repo REPO and WickBook copies of it (`wb-fake.py`: random indices, real shapes), llama-bench pp512/tg128
+on CUDA0 and Vulkan0, then per-kernel times of one prompt batch and 32 tokens (nsys on CUDA, GGML_VK_PERF_LOGGER on Vulkan).
 Or: Actions tab, "Stand-in bench", Run workflow, pick a branch or commit.
 GitHub then queues the request on branch `standin-queue` (`requests/<run>.json`); the laptop dispatcher picks it up
 within a minute while it runs. A `CLAIMED` file appears in the results folder when its pod starts.

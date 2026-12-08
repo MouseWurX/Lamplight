@@ -102,9 +102,23 @@ if perf:
         res["perf"][n] = rows
         lines.append(f"  {n}")
         for case, us in rows: lines.append(f"    {us:12.2f}  {case[:150]}")
+# wbprof=... (Lamplight 0304): llama-bench rows of the stock file and its WickBook copies, then the top kernels
+wbb = sorted(glob.glob(os.path.join(out, "wbprof-bench-*.txt")))
+if wbb or os.path.exists(os.path.join(out, "wbprof-error.txt")):
+    lines.append("\nWickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kernels-*)")
+    for extra in ("wbprof-files.txt", "wbprof-error.txt"):
+        if os.path.exists(os.path.join(out, extra)): lines += ["  " + l for l in text(extra).splitlines()[:4]]
+    for f in wbb:
+        rows = [l for l in text(os.path.basename(f)).splitlines() if l.startswith("|") and ("pp" in l or "tg" in l)]
+        lines.append(f"  {os.path.basename(f)[:-4]}")
+        lines += ["    " + l.strip()[:170] for l in rows]
+    for f in sorted(glob.glob(os.path.join(out, "wbprof-kernels-cuda-*.txt"))):
+        top = [l for l in text(os.path.basename(f)).splitlines() if re.match(r"\s*[\d.]+\s+[\d,]+", l)][:6]
+        lines.append(f"  {os.path.basename(f)[:-4]}")
+        lines += ["    " + l.strip()[:170] for l in top]
 if os.path.exists(os.path.join(out, "CAP_REACHED")): res["checks"].append("cost cap reached: some rows or tests did not run")
 
-res["verdict"] = "PASS" if not res["checks"] and (res["rows"] or res["tests"]) else "CHECK"
+res["verdict"] = "PASS" if not res["checks"] and (res["rows"] or res["tests"] or wbb) else "CHECK"
 if os.environ.get("PARTIAL"): res["verdict"] = "RUNNING (so far " + ("no problems" if not res["checks"] else "CHECK") + ")"
 lines.insert(0, f"Lamplight stand-in bench: {res['verdict']}" + ("" if not res["checks"] else " - " + "; ".join(res["checks"])))
 lines.append("\nwords = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.")
