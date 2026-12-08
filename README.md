@@ -1,118 +1,176 @@
 # Lamplight
 
-Lamplight is the engine behind [Bob](https://github.com/MouseWurX/Bob), a personal assistant that runs on your own computer.
-It is [llama.cpp](https://github.com/ggml-org/llama.cpp) **b12359** (commit `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`)
-with about a hundred changes on top, each one its own commit. It is not an official llama.cpp build.
+Lamplight is a speed-focused build of [llama.cpp](https://github.com/ggml-org/llama.cpp): llama.cpp **b12359**
+(commit `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`) with about 200 Lamplight changes on top, each one its own commit.
+It is the engine behind [Bob](https://github.com/MouseWurX/Bob), a personal assistant that runs on your own computer,
+and it works on its own too: the same files, flags and server API as llama.cpp. It is not an official llama.cpp build.
 
-Everything llama.cpp does, Lamplight does the same way: the same files, flags and server API. The changes add to it.
-Almost every new trick is **off unless you turn it on**, so a plain `llama-server` run behaves like stock llama.cpp b12359
-plus the bug fixes listed below.
+Three rules hold for every change:
+
+- **Same words.** A speed fix must give exactly the words plain decoding gives. If it changes the answer, it isn't a
+  speed fix.
+- **Off until proven.** Every new trick is off by default. An environment key or flag turns it on, and it only becomes
+  the default after a real-card test shows a gain with the same words.
+- **Lossy only behind Turbo.** Anything that can change the answer (smaller chat memory, expert stand-ins) runs only
+  when you pick Turbo and its quality check passes.
+
+Lamplight also sends nothing out: no usage data, no phone-home (patch 0298).
+
+## Install
+
+1. Get the latest release from [Releases](https://github.com/MouseWurX/Lamplight/releases). Today that is
+   **lamplight-49b12359** (Dec 7, 2026), for Windows x64 and Linux x64. Lamplight 50 (49 plus a `/health` answer while
+   the brain loads, patch 0303) is built and waiting for release.
+2. Download the official llama.cpp **b12359** release for your card (CUDA, Vulkan or CPU).
+3. Unpack Lamplight's zip or tarball over it, replacing the files with the same names. Lamplight ships its own ggml,
+   so its CPU, CUDA and Vulkan backend files replace the official ones. On an NVIDIA card over the CUDA download, leave
+   out `ggml-vulkan` and `lamplight-vulkan.json`; over any other download, leave out `ggml-cuda`.
+4. Check the download against its `.sha256` file, then run `llama-server`, `llama-cli` or `llama-bench` as usual.
+
+Bob does all of this for you (Get models, Engines). Release names are `lamplight-<N>b<llama.cpp build>`, so 49 on
+b12359 is `lamplight-49b12359`. Releases are made by hand only.
+
+## Backends
+
+| Backend | Builds | Status |
+|---|---|---|
+| CUDA (NVIDIA) | Windows x64, Linux x64 | Main target. Tested on RTX 5070 Ti, 3060 Laptop, and rented 4090, 5090, L40S, A100, H200. |
+| Vulkan (AMD, Intel, NVIDIA) | Windows x64, Linux x64, our own `ggml-vulkan` | Every Lamplight feature runs on it (0135). Tested on rented 5090s through Vulkan; AMD and Intel desktop cards unproven in our lab, as we have yet to test. |
+| CPU | Windows x64, Linux x64 | Tested on an AMD handheld (16 GB shared memory). |
+| ROCm (AMD) | not in releases | Bench kit only (PR 56). |
+| Metal, Android, other ARM | not in releases | Unproven in our lab, as we have yet to test. |
+
+## Speed
+
+All numbers are tokens per second for writing an answer (higher is better), and seconds to the first token. Every row
+below gave the same words as plain decoding unless it says otherwise. Each table says its date, card and method.
+
+### Qwen3.8 27B (UD-IQ3_XXS), RTX 5090, CUDA
+
+Dec 7, 2026, 8:39 PM Edmonton, rented RTX 5090 32 GB, brain fully on the card. Three short prompts (code, explain,
+summary), 512 tokens written each. **A fresh server for every timed answer**, so no guesser can copy an earlier reply.
+FLYX measured the same way on the same card.
+
+| | Code | Explain | Summary | First token |
+|---|---|---|---|---|
+| Lamplight, plain | 111 | 111 | 110 | 0.75 s |
+| Lamplight, best (MTP + n-gram guessing, exact-rounds build, PR 57) | 302 | 196 | 247 | 0.8 s |
+| FLYX, best (MTP, DFlash2 trained guesser) | 464 | 241 | 350 | 0.33 s |
+
+FLYX is ahead on every prompt. Where the gap is: each plain step costs us about 12% more (111 vs FLYX's 126), FLYX's
+best code and summary come from DFlash2, a separate trained guesser, and our prompt reading is about half FLYX's speed.
+The "best" row runs on PR 57's branch and is not in a release yet.
+
+### Qwen 4 35B-A3B (UD-Q4_K_XL), RTX 5090 held to 16 GB, CUDA
+
+Dec 7, 2026, rented RTX 5090 with 16 GB of its memory held back so it acts like a 16 GB card; experts that don't fit
+stay in RAM. Lamplight build `1b74cb5` with GUPPI on (PR 55) and Turbo off; Avalon with `-ub 16384` and 8-bit chat memory.
+Short prompt, 512 tokens written; reading is a 43K-token prompt.
+
+| | Writing | Reading 43K | First token (43K) |
+|---|---|---|---|
+| Lamplight, GUPPI, no guessing | 114 | 1,637 | 26.3 s |
+| Avalon, plain (`-ub 16384`) | 155 | 7,958 | 5.4 s |
+| Avalon, MTP 2 (its words change) | 238 | 11,242 | 3.9 s |
+
+Lamplight's MTP row did not start (a GUPPI memory bug, open on PR 55). Avalon has CUDA kernels for this brain
+that we don't have yet; the Avalon port (PR 72) works on that gap. Results: branch `standin-results`,
+`runs/20261207-1033-…-1b74cb51-…/out.tgz`.
+
+### Qwen3.8 27B (UD-IQ3_XXS), RTX 5090, Vulkan
+
+Dec 7, 2026, rented RTX 5090 through Vulkan, PR 58's branch (build `2d4a8bf`), exact rounds on, same prompts as above.
+
+| | Code | Explain | Summary |
+|---|---|---|---|
+| Lamplight, plain | 80.5 | 79.5 | 79.3 |
+| Lamplight, MTP 3 ahead | 117.7 | 90.6 | 101.7 |
+
+Not in a release yet. The handoff is `lamplight/handoffs/vk-mtp-drafting.md` on PR 58's branch.
+
+### A home card: RTX 5070 Ti 16 GB
+
+Dec 7, 2026, the owner's desktop (Ryzen 7 9800X3D, 32 GB), Qwen3.8 27B UD-IQ3_XXS, plain decoding, build `22d374a`:
+**64** tok/s on CUDA and **46** on Vulkan. Older desktop numbers for other brains (Qwen3.6 35B-A3B writes 112 and
+reads 4,593 on this card) are in [lamplight/TESTED.md](lamplight/TESTED.md), with their dates.
+
+### Numbers we no longer quote
+
+Before Dec 7, MTP + n-gram numbers (such as 189.8 on the 5070 Ti, or 494 and 764 on the 5090) were run against one
+warm server. With exact words every repeat is the same answer, so the n-gram guesser copied the previous reply and
+the numbers came out too high. The tables above use a fresh server per answer. Please don't cite the older ones.
+
+## Key features
+
+What works in any client, with nothing but `llama-server`:
+
+- **Bug fixes and lossless speed-ups ported from newer llama.cpp**, and fixed tool-call parsers. Always on.
+- **More brain families:** Qwen 4 (with its MTP guesser), Raon-1 mini and nano, Inkling 2 and Inkling 2 Mini with the
+  DSpark drafter. Banded output files (0150) and trellis weights (0139) load only in Lamplight.
+- **Server endpoints:** switch experts off (`/expert-mask`), turn parts of a brain up or down (`/dials`), experts per
+  word, the expert trace, prompt scoring, and `POST /context` to resize the context without reloading.
+- **Expert cache and memory keys** for brains bigger than the card or the RAM (`LLAMA_MOE_CACHE_*`, `LLAMA_KV_TIERS`,
+  `LLAMA_KV_SPLIT`, `LLAMA_KV_SINK`), each off until set.
+- **Guessing gates** that pause MTP, n-gram or draft-brain guessing when it stops paying off (`LLAMA_SPEC_GATE`).
+- **Card sharing** between two Lamplight builds over the network (SCUT, opt-in on both ends).
+- **FLYX's CUDA kernels** (Apache-2.0) for the round of checks a guesser needs.
+
+### GUPPI: every dial set for you
+
+GUPPI picks the chat size, chat memory type, reading step, expert cache size, RAM pinning and card split for your
+hardware, and keeps adjusting them while you chat: it shrinks the expert cache as the chat grows, ramps the reading
+step up and settles on the fastest, and gives the card back when a game starts. Today GUPPI lives in Bob and drives the
+engine through `POST /context` and the keys above. **GUPPI inside the engine** (patches 0286 and 0287, PR 55) is in
+testing and off by default:
+
+| Key | What it does |
+|---|---|
+| `LLAMA_GUPPI=1` | GUPPI sets every dial itself |
+| `LLAMA_GUPPI_STEP_TUNE=0` | turn the reading-step ramp off |
+| `LLAMA_GUPPI_RAM=1` | pin busy experts in RAM, keep 3 GB free |
+| `LLAMA_GUPPI_GAME=1` | leave the card when a game needs it, finish with the same words after |
+| `LLAMA_GUPPI_HEAT=0` | turn the heat guard off |
+| `LLAMA_GUPPI_YARN=1` | allow chat past the brain's native size, where memory allows |
+| `LLAMA_GUPPI_TURBO=1` | lossy chat memory (Turbo only) |
+
+### Turbo
+
+Turbo holds the lossy tricks: 4-bit and smaller chat memory, expert stand-ins (0043, 0053), kv-strata (0252) and the
+mode-biased accept (0120). Their keys are off unless set. Bob sets them only when you pick Turbo and its quality check
+passed. Benchmarks above are all with Turbo off.
+
+Every key and what it does is in [lamplight/PATCHES.md](lamplight/PATCHES.md).
 
 ## Where things are
 
 | What | Where |
 |---|---|
-| Untouched llama.cpp b12359 | branch `upstream-b12359` (llama.cpp's full history is in this repo) |
-| Lamplight, every patch applied | branch `lamplight` |
-| What one patch changed | its commit; or compare `upstream-b12359...lamplight` for all of them |
-| What each patch is for, and its switches | [lamplight/PATCHES.md](lamplight/PATCHES.md) |
+| Untouched llama.cpp b12359 | branch `upstream-b12359` |
+| The last release | branch `lamplight` |
+| The next release | branch `lamplight-next` |
+| What each patch is for, and its keys | [lamplight/PATCHES.md](lamplight/PATCHES.md) |
 | Where each patch hooks into llama.cpp, and the rebase checklist | [lamplight/ENGINE-MAP.md](lamplight/ENGINE-MAP.md) |
-| Map of llama.cpp b12359 itself, and which parts we touch | [lamplight/llama-cpp-map.md](lamplight/llama-cpp-map.md) |
-| The patches as plain `.patch` files | `lamplight/export-patches.sh`, and on every release |
-| Engine checks | [lamplight/tests/](lamplight/tests/) |
+| Map of llama.cpp itself, and which parts we touch | [lamplight/llama-cpp-map.md](lamplight/llama-cpp-map.md) |
 | Tested hardware, brains and speeds | [lamplight/TESTED.md](lamplight/TESTED.md) |
+| Everything else Lamplight adds (checks, bench kits, CI, tools) | [lamplight/README.md](lamplight/README.md) |
 | llama.cpp's own README | [README-llama.cpp.md](README-llama.cpp.md) |
 
-## What works without Bob
+The top-level folders are llama.cpp's own and keep llama.cpp's layout, so moving to a newer llama.cpp stays a clean
+replay of our commits. Everything that is only Lamplight's lives under `lamplight/`.
 
-Run `llama-server`, `llama-cli` or `llama-bench` as you would with llama.cpp. On top of stock you get:
+## Builds and newer llama.cpp
 
-- **Bug fixes and lossless speed-ups ported from newer llama.cpp** (0100, 0101, 0126, 0127; on Vulkan 0102, 0103), and
-  fixed tool-call parsers (0104). These are always on.
-- **New brain families:** Raon-1 mini and nano with the nano's draft head (0080 to 0082), Inkling 2 and Inkling 2 Mini
-  (0090, 0091, 0111, 0093), and Inkling 2's DSpark drafter (0092).
-- **Smaller chat memory types:** 3-bit `-ctk q3_0 -ctv q3_0` (0038, 0044) and 2-bit `q2_kv` (0046).
-- **Server endpoints, usable by any client:** switch experts off (`/expert-mask`, 0001), turn parts of a brain up or
-  down (`/dials`, 0003), change experts per word (`/experts-per-word`, 0013), the expert trace (0002, 0007, 0009, 0010,
-  0018, 0021), prompt scoring (0015), load progress lines (0012), and `POST /context` to resize the context without
-  reloading the brain (0035, 0037, 0047, 0086, 0087).
-- **Expert cache and memory switches** for brains bigger than the card or the RAM: environment keys such as
-  `LLAMA_MOE_CACHE_*`, `LLAMA_KV_TIERS`, `LLAMA_KV_SPLIT`, `LLAMA_KV_SINK`. Each is off until set, and PATCHES.md
-  describes each one.
-- **Card sharing over Wi-Fi** between two Lamplight builds (0004, 0011, 0014; SCUT 0005, 0006, 0008, opt-in on both ends).
+`.github/workflows/lamplight.yml` builds Windows x64 (CPU, CUDA and Vulkan) and Linux x64 on every push to `lamplight`.
+llama.cpp's own CI workflows are not run here.
 
-## What needs Bob (or a client that does what Bob does)
-
-These live in Lamplight, but they only help when something drives them. Bob does this; any other program can too, by
-sending the same calls.
-
-- **GUPPI**, Bob's fitter: picks the context, reading step, cache sizes and card split for your hardware, then moves
-  them live through `POST /context` and the cache keys. The engine just obeys. Without GUPPI you set those flags yourself.
-- **Live dials and `/context`:** the endpoints work for anyone (above). Bob's sliders and the Conductor are what change
-  them while you chat.
-- **Per-chat engine cache:** the engine keeps prompt caches within a RAM floor (0121). Bob decides which chat owns
-  which cache and when to save or restore it.
-- **Turbo:** lossy tricks such as expert stand-ins (0043, 0053) and the mode-biased accept (0120). They are off unless
-  their keys are set, and Bob sets them only when you pick Turbo and its quality check passed.
-- **The guesser (drafting):** n-gram, MTP and draft-brain guessing are llama.cpp's own. Lamplight adds gates that pause
-  guessing when it stops paying off (`LLAMA_SPEC_GATE`, 0034; `LLAMA_SPEC_GATE_TIME`, 0142). Bob's Engine tuning box sets them.
-- **The cube and Lab views** read the expert trace. The trace is plain JSON, but only Bob draws it.
-
-## Files only Lamplight loads
-
-Stock llama.cpp refuses these, or reads them wrong:
-
-- **Banded output** ("bits by word", 0150): a GGUF with `output.band0.weight` ... `output.bandN.weight` and
-  `output.band_pos` instead of one `output.weight`.
-- **3-bit and 2-bit chat memory** (`q3_0`, `q2_kv`): these are memory types, not file types, but saved prompt caches
-  that use them only load in Lamplight.
-- Coming in the next build: **trellis** weights (NariQ) and the `ptq1_0` ternary type. Each one gets listed here when
-  it lands.
-
-## Recent additions
-
-Added from build 44 on. Built and in testing; unproven in our lab, as we have yet to test them on real jobs. Anything that could change a brain's answers stays off.
-
-| | |
-|---|---|
-| 🧰 **Tool calls read right** | llama.cpp's own fixes for reading tool calls. A Gemma 4 call made before its thinking ends now arrives as a call instead of being kept as thinking. Same prompts and tool lists for every brain Bob ships with. |
-| 🔢 **FP4 brains** | A brain that comes as FP4 runs as it is, on the RTX 50-series cards' FP4 units, with no switch. Turning another brain's experts into FP4 is a Lab job you start yourself, and won't be a default until it passes the real-jobs test. |
-| 🧠 **Inkling 2 Mini, quicker** | Its loop layers run in fewer steps with exactly the same numbers. |
-| 🏎 **Smarter expert guessing** | Off unless set: the engine guesses the next experts two or four layers ahead, learns from the brain's real picks, and keeps its expert caches in a better order. Copying guesses (prompt lookup) can work next to MTP. Same answers either way. |
-| 🧱 **Faster expert reads from memory** | Off unless set: experts kept in the computer's memory are shared with the card in place, so they move at the link's full speed. An idea from the Avalon project (MIT), with our own code. |
-
-The next build (47, branch `lamplight-next`) adds patches 0123 and 0128 to 0135, including Lamplight's own features on Vulkan cards. Each one is described at the end of [PATCHES.md](lamplight/PATCHES.md).
-
-## Builds
-
-`.github/workflows/lamplight.yml` builds Windows x64 (CPU and our own CUDA and Vulkan ggml) and Linux x64 on every push
-to `lamplight`. A release is made by hand only. Releases are named `lamplight-<N>b<llama.cpp build>`; `lamplight/VERSION`
-holds N, so build 46 on b12359 is **46b12359**. Bob downloads one pinned release.
-
-llama.cpp's own CI workflows are not run here. They are still in its history, on branch `upstream-b12359`.
-
-## Moving to a newer llama.cpp
-
-`lamplight/try-newer.sh b<NNNNN>` replays every Lamplight commit onto the new tag, on a new branch, using git's three-way
-merge. Then build, run the checks in ENGINE-MAP.md, and merge.
-
-## Tested
-
-**[lamplight/TESTED.md](lamplight/TESTED.md)** lists the tested hardware, the brains proven on Lamplight with their job
-and photo scores, and the best measured speeds per device class. In short:
-
-- **Hardware:** a 16 GB RTX 5070 Ti desktop, a 6 GB RTX 3060 laptop, a 16 GB shared-memory AMD handheld (processor), and
-  rented RTX 4090, L40S, A100 and H200 cards.
-- **Best measured:** Qwen3.6 35B-A3B on the 16 GB card reads 4,593 and writes 112 tokens a second, with the first word
-  in 1.1 s.
-- **Speed tests:** [test results](https://github.com/MouseWurX/Bob/tree/main/app/docs/test-results) and
-  [brain races](https://github.com/MouseWurX/Bob/blob/main/app/docs/BRAIN-RACES.md) in Bob's repo.
-
-Unproven in our lab, as we have yet to test: AMD and Intel graphics cards on Vulkan, Mac, iPhone, Raspberry Pi, and
-12 GB cards.
+`lamplight/tools/try-newer.sh b<NNNNN>` replays every Lamplight commit onto a newer llama.cpp tag with git's three-way
+merge, on a new branch. A weekly check (`lamplight-newer.yml`) does the same and reports. `lamplight/tools/export-patches.sh`
+writes every commit as a plain `.patch` file.
 
 ## Licence
 
 MIT, like llama.cpp. llama.cpp is Copyright (c) 2023-2026 The ggml authors, and its licence is [LICENSE](LICENSE),
-unchanged. Lamplight's changes are by MouseWurX under the same licence. Some patches port ideas from other MIT projects,
-and PATCHES.md credits each one.
+unchanged. Lamplight's changes are by MouseWurX under the same licence. Some code comes from other projects under
+their own licences, kept next to it: FLYX's kernels (Apache-2.0, `ggml/src/ggml-cuda/flyx/`), libtrellis (Apache-2.0,
+`ggml/src/ggml-cuda/libtrellis/`) and exllamav3 (MIT, `licenses/LICENSE-exllamav3`). PATCHES.md credits each idea we
+ported.

@@ -1,4 +1,4 @@
-# Handoff: leftovers audit, code-map fixes and cleanup (Lamplight 0313, 0316), branch claude/project-thread-7nimcv
+# Handoff: leftovers audit, code-map fixes and cleanup (Lamplight 0313, 0318), branch claude/project-thread-7nimcv
 
 Goal (owner, Dec 7): is the engine a mess of leftovers? Audit read-only, propose keep / remove / unsure, nothing
 removed without the owner's ok. Keep every patch, key and file code-mapped.
@@ -10,7 +10,7 @@ removed without the owner's ok. Keep every patch, key and file code-mapped.
 - Dec 7 8:50 PM Edmonton: owner said go. Stand-in card test of the "might still win" keys requested from this branch (rows below, $3 cap).
 
 - Dec 7 ~11 PM Edmonton: owner approved the cleanup proposal (project file audits/cleanup-proposal-2026-12-07.md),
-  with Models' and Lightsmith's holds. Done in 0316: removed 0194, 0224, 0227, 0229, 0277, 0280, 0282 (code, maps,
+  with Models' and Lightsmith's holds. Done in 0318 (the crash kit and qwen-tool-long-code handoff went in 0316, PR 95): removed 0194, 0224, 0227, 0229, 0277, 0280, 0282 (code, maps,
   "Removed patches" list in PATCHES.md), the crash kit bench/mtp-q4, tests/ckpt-lean.py, and the finished
   qwen-tool-long-code handoff (folded into ENGINE-MAP 0296). PATCHES and ENGINE-MAP openings tidied.
   Closed PRs 3, 5, 54. Kept on purpose: 0023 and 0106's depths (woven through later expert-cache code; they stay

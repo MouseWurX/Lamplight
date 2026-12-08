@@ -14,7 +14,7 @@ Bob's own code map lists these patches too: one line each, with the files they c
 4. **The card-sharing protocol version** (`ggml-rpc.cpp`, `RPC_PROTO_*`). b12359 (llama.cpp 1.0) is version 10, b12282 was 9 and b12032 was 8; from Lamplight 8, patch 0014 keeps protocol 9 numbering on the wire so builds 7 and up share (engine/README.md). Lamplight 6 and older can't share with 7 and up. If the version changed, say so in the release note. Also check that 0004's `RPC_CMD_SET_TENSOR_HASH` path and `serialize_set_tensor` still match upstream's message layout.
 5. **SCUT and RDMA sharing the HELLO caps field** (`ggml/src/ggml-rpc/transport.cpp`: `get_caps` / `update_caps`). 0005 claims one caps bit. If upstream adds caps (RDMA or anything new), make sure our bit doesn't collide, and that a peer without SCUT still connects on the plain link.
 
-Then run `engine/try-newer.sh <tag>`. Every patch must go on, and the Linux build must pass. Then do the PC test: the Lab's Peek (trace), switching experts off (mask), the fNRI dials, and Bigger Bobs with and without SCUT.
+Then run `lamplight/tools/try-newer.sh <tag>`. Every patch must go on, and the Linux build must pass. Then do the PC test: the Lab's Peek (trace), switching experts off (mask), the fNRI dials, and Bigger Bobs with and without SCUT.
 
 ## The patches
 
@@ -1487,7 +1487,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Tests:** test-llama-archs qwen4exp (does not run the MTP head). Guesses kept on a card: unproven in our lab, as we have yet to test.
 
 ### 0291-standin-bench: the cloud stand-in for the owner's desktop (no engine change)
-- **What:** `.github/workflows/standin.yml` + `lamplight/bench/standin/`. GitHub builds `llama-server`, `test-round-rows`, `test-backend-ops` for CUDA (sm_120, static) and Vulkan (LunarG SDK glslc) in `nvidia/cuda:12.8.1-devel-ubuntu24.04` as a free check, then queues `requests/<run>.json` on branch `standin-queue`. The owner's laptop runs `dispatch.mjs` (RunPod key only there): $20 floor, rents an sm_120 card (RTX 5090, then 5080, RTX PRO 5000/6000 Blackwell; same image; no card free = the request waits and is retried every 10 min until 12 h old), pushes the status and the summary so far to `standin-results` at every step (live), then the final results, and deletes the pod. The pod runs `start.sh` / `pod-bench.sh`, which builds the same commit with the same flags.
+- **What:** `.github/workflows/standin.yml` + `lamplight/bench/standin/`. GitHub builds `llama-server`, `test-round-rows`, `test-backend-ops` for CUDA (sm_120, static) and Vulkan (LunarG SDK glslc) in `nvidia/cuda:12.8.1-devel-ubuntu24.04` as a free check, then queues `requests/<run>.json` on branch `standin-queue`. The owner's laptop runs `dispatch.mjs` (RunPod key only there): $10 floor, rents a card (RTX 5090, then 5080, L40S, RTX PRO 5000/6000 Blackwell; same image; the pod builds CUDA for the card's compute capability; no card free = the request waits and is retried every 10 min until 12 h old; between runs it reloads itself from lamplight-next, rolling back a copy that fails at start), pushes the status and the summary so far to `standin-results` at every step (live), then the final results, and deletes the pod. The pod runs `start.sh` / `pod-bench.sh`, which builds the same commit with the same flags.
 - **Start:** a commit line `Standin: go` (or `Standin: build` for builds only), or Run workflow. Up to 3 pods at once (`MAX_PODS`).
 - **Memory like the desktop:** `vram-hold.cu` keeps `STANDIN_FREE_MIB` (repo variable, default 15360) free, for CUDA and Vulkan alike, so GUPPI (0287) plans for a 16 GB card.
 - **Rows:** `{cu,vk}-g-{plain,mtp}` (GUPPI on, Turbo off, prompts a b c + d ~16K tokens), `{cu,vk}-cal-{plain,mtp}` (the desktop reference flags; `calibration.json`), `rr-*`, `tbo-*`; extra rows from `Standin-Rows:`.
@@ -1510,14 +1510,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `common/parsers/qwen3-coder.cpp`, `tests/test-chat.cpp`.
 - **Re-check on rebase:** `qwen3-coder.cpp`'s `arg_string`/`arg_close` and its final `return`; `common_chat_peg_mapper::map`'s handling of `TOOL_ARG_CLOSE` (closes the string quote) and of several `content` nodes (joined).
 - **Tests:** `test-chat` `test_qwen4_long_code_tool_calls`: run_code (language, code, tests) with Python/LaTeX, Lean and JavaScript (CRLF) payloads over 4,000 characters, thinking on and off, two calls in a turn, a JSON-valued `tests` list, a string-or-null argument that looks like JSON, the history rendered from an OpenAI JSON arguments string, a `</parameter>` line in code, the JSON form and text after a call kept. Each one streamed a codepoint at a time, matched against the grammar, and rendered back through the template. Dec 7 2026, cloud CPU: all chat tests pass (test-chat, test-chat-peg-parser, test-chat-auto-parser, test-chat-template).
-- **Open (from its handoff, folded in Dec 7):** when a real Qwen 4 file is out, one llama-server run with Models' `run_code` tool and a long Lean/LaTeX task, arguments checked byte for byte (unproven in our lab, as we have yet to test; a cloud CPU run is enough). Stream diffs: `common/chat.cpp` `compute_diffs`; server feed: `server-task.cpp` `update_chat_msg`.
+- **Open:** when a real Qwen 4 file is out, one llama-server run with the Models project's `run_code` tool and a long Lean/LaTeX task, checking the arguments byte for byte (unproven in our lab, as we have yet to test). A cloud CPU run of a small Qwen 4 quant is enough. (From its finished handoff, removed in 0316.)
 
 ### 0300-cuda-arange-check: CUDA's support check of ARANGE reads no source (on, a fix)
 - **Why:** draft-mtp crashed on Qwen 4 at load and inside `--fit on`'s memory probe (Lightsmith's report, Dec 7).
 - **How:** `ggml/src/ggml-cuda/ggml-cuda.cu`, `ggml_backend_cuda_device_supports_op`: `GGML_OP_ARANGE` returns `op->type == GGML_TYPE_F32` before the PAD_REFLECT_1D / TIMESTEP_EMBEDDING / LEAKY_RELU group that 0182 gave a `src[0]` check. Who builds an arange: `src/llama-graph.cpp` (the conv rollback slots, `[TAG_RECURRENT_ROLLBACK_SPLITS]`, when `n_rs_seq` > 0 without replay), `src/models/glm5-next.cpp`, `dflash.cpp`, `minimax-m3.cpp`.
 - **Test key:** `LLAMA_TEST_N_RS_SEQ=N` in `common/common.cpp` (`common_context_params_to_llama`), rollback states without drafting.
 - **Re-check on rebase:** with 0182 dropped (upstream b12928+), check upstream's own `supports_op` for ARANGE.
-- **Tests:** the crash kit's jobs 03 (crash) and 04 (fixed) on a rented card (kit removed by 0316; in git before it); any arange graph under `test-backend-ops -o ARANGE`.
+- **Tests:** the mtp-q4 kit's jobs 03 (crash) and 04 (fixed) on a rented card (kit removed in 0316; last at commit a3bacc61f); any arange graph under `test-backend-ops -o ARANGE`.
 
 ### 0303-health-loading: the health check says "starting" while the model loads (`LAMPLIGHT_HEALTH_LOADING`)
 - **Why:** RunPod's serverless load balancer (Lightsmith's A8 worker) reads 204 as initializing and any code but 200/204 as unhealthy; upstream answers 503 while loading, so a loading worker looked dead.
@@ -1525,6 +1525,17 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** no change (server status only).
 - **Re-check on rebase:** `middleware_server_state` and the public health paths (`get_public_endpoints`).
 - **Tests:** `lamplight/tests/health-loading.py <llama-server> <tiny.gguf>` (tiny brain from `responses-tools-brain.py`), 4 of 4.
+
+### 0314-readme-tidy: front README and the lamplight/ folder (no engine change)
+- **Why:** the README still described build 44-47 and quoted speeds from before the fresh-server fix; Lamplight's own scripts and settings sat loose in `lamplight/`.
+- **How:** `README.md` rewritten; `lamplight/README.md` added (folder guide). Moves: `lamplight/tools/{export-patches.sh,try-newer.sh}`, `lamplight/ci/{watch.json,lamplight-vulkan.json}`. Paths updated in `.github/workflows/{lamplight.yml,lamplight-newer.yml,llama-copy.yml}`, `lamplight/ci/{try-newer-ci.sh,watch-engines.sh}`, the scripts' own usage lines, PATCHES.md, ENGINE-MAP.md and llama-cpp-map.md.
+- **Words:** no change.
+- **Re-check on rebase:** nothing upstream. Scripts run from the repo root, so the moves change no behaviour; the release zip keeps `lamplight-vulkan.json` beside `ggml-vulkan`.
+- **Tests:** `bash -n` on the moved scripts; workflow paths checked with `git grep`.
+
+### 0316-tidy-removals: finished kit and handoff removed (no engine change)
+- **What:** `lamplight/bench/mtp-q4/` (the Qwen 4 draft-mtp crash kit; 0300 fixed the crash, its run ended; last at a3bacc61f) and `lamplight/handoffs/qwen-tool-long-code.md` (0296 merged; its one open item is in 0296's section). The owner's ok, Dec 7.
+- **Words:** no change.
 
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
@@ -1707,9 +1718,9 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 
 - **CI and releases:** `lamplight/ci/prepare.sh` and `publish.sh` (the by-hand release steps of `.github/workflows/lamplight.yml`), `ci/check-signed.mjs` (the unsigned-files check), `ci/watch-engines.sh` (the Monday list of what's new in the engines we take ideas from, `watch.json`).
 - **Stand-in bench (0291):** `lamplight/bench/standin/client.py` (sends a run and reads results back), `readme-excerpt.txt`.
-- **Handoffs:** `handoffs/standin-bench.md` (0291), `handoffs/leftovers-audit.md` (0313, 0316).
+- **Handoffs:** `handoffs/standin-bench.md` (0291), `handoffs/leftovers-audit.md` (0313, 0318).
 - **Tests named by no section:** `tests/bob-checks.mjs` (Bob's engine checks), `dspine-step.cpp` (0265), `eagle4-step.cpp` (0263), `grammar-any-order.cpp` and `.schema.json` (0167), `ling-cpu-share.py` (Ling with a processor share), `mask-made.cpp` (0025/0028), `tool-call-parsers-check.cpp` (0104), `tree-verify.cpp` (0260).
 
 ## Removed patches
 
-See PATCHES.md, "Removed patches": 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0316, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
+See PATCHES.md, "Removed patches": 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
