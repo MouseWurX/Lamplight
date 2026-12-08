@@ -103,16 +103,16 @@ saved copy too, so nothing stops if that repo is ever gone:
   doesn't answer (Bob's `src/engines.js`, `findRelease`, `LLAMA_COPY_REPO`). The files and checksums are the same.
 - **Every Bob release** carries `Bob-<version>-llama.cpp-b12359-source.tar.gz` (Bob's
   `installer/make-llama-source.sh`): llama.cpp b12359 unchanged with this map inside, and `lamplight/` with the
-  patches (from `lamplight/export-patches.sh`), ENGINE-MAP.md, PATCHES.md and Lamplight's source at the release Bob
+  patches (from `lamplight/tools/export-patches.sh`), ENGINE-MAP.md, PATCHES.md and Lamplight's source at the release Bob
   pins, so anyone can read or check exactly what we changed.
 
-Still from ggml-org only: `lamplight/try-newer.sh` (it looks for newer llama.cpp builds, which only ggml-org has), the
+Still from ggml-org only: `lamplight/tools/try-newer.sh` (it looks for newer llama.cpp builds, which only ggml-org has), the
 Lab's model converter (Bob's `src/lab-teach.js`, pinned to b12032), and the CUDA pod image `ghcr.io/ggml-org/llama.cpp`
 (Bob's `src/rental.js`). To save another tag, run the workflow with that tag.
 
 ## Moving to a newer llama.cpp
 
-Follow the checklist in ENGINE-MAP.md (`lamplight/try-newer.sh` and the weekly **Lamplight newer** check do the
+Follow the checklist in ENGINE-MAP.md (`lamplight/tools/try-newer.sh` and the weekly **Lamplight newer** check do the
 rebase). Then update `lamplight/BASE`, run **Save our llama.cpp copy** for the new tag, and update the counts on this
 page. Bob follows with `bob.bundledLlamaTag` and `bob.bundledLlamaSha` in his `package.json`, and the new release in
 `bob.brainEngine`.

@@ -249,7 +249,7 @@ jobs:
           # ggml-vulkan.dll under our ggml). lamplight-vulkan.json tells Bob it's ours and what it can do; on an NVIDIA
           # card Bob leaves both out (the CUDA download has no Vulkan file, and one card must not show up twice).
           cp ggml-vulkan/ggml-vulkan.dll "$out/"
-          if [ -f llama.cpp/lamplight/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/lamplight-vulkan.json "$out/"; fi
+          if [ -f llama.cpp/lamplight/ci/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/ci/lamplight-vulkan.json "$out/"; fi
           if [ -f llama.cpp/build/bin/Release/mask-pos-check.exe ]; then cp llama.cpp/build/bin/Release/mask-pos-check.exe "$out/"; fi
           if [ -f llama.cpp/build/bin/Release/moe-round-check.exe ]; then cp llama.cpp/build/bin/Release/moe-round-check.exe "$out/"; fi
           if [ -f llama.cpp/build/bin/Release/kv-q2-check.exe ]; then cp llama.cpp/build/bin/Release/kv-q2-check.exe "$out/"; fi
@@ -367,7 +367,7 @@ jobs:
           if [ -d cuda-out ]; then cp -P cuda-out/libggml-cuda.so* "$out/"; fi # Nov 26: our own CUDA backend, built from the same tree
           # Nov 26: our own Vulkan backend (job linux-vulkan), like Windows; Bob leaves it out on an NVIDIA card
           cp -P vulkan-out/libggml-vulkan.so* "$out/"
-          if [ -f llama.cpp/lamplight/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/lamplight-vulkan.json "$out/"; fi
+          if [ -f llama.cpp/lamplight/ci/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/ci/lamplight-vulkan.json "$out/"; fi
           cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
           cp llama.cpp/README.md "$out/README-Lamplight.md"; cp llama.cpp/lamplight/PATCHES.md "$out/PATCHES-Lamplight.md"
           # Nov 26: nothing in the download may need a glibc newer than Ubuntu 22.04's (2.35)
