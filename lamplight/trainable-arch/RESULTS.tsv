@@ -29,6 +29,7 @@ Dots1ForCausalLM	-	ERROR (fixture)	TypeError: empty() takes 1 positional argumen
 Dots3NoteForCausalLM	-	ERROR (fixture)	ValueError: SWA head_dim must equal qk_nope_head_dim + qk_rope_head_dim
 Dots3NoteForConditionalGeneration	-	ERROR (fixture)	ValueError: SWA head_dim must equal qk_nope_head_dim + qk_rope_head_dim
 EmbeddingGemma2Model	-	ERROR (convert)	AssertionError
+ErgoForCausalLM	ergo	NEAR-EXACT-GATES	bf16: 16 tensors off by at most 2.5e-06
 Ernie4_5ForCausalLM	ernie4_5	LOSSLESS	
 Ernie4_5_MoeForCausalLM	ernie4_5-moe	LOSSLESS	
 EuroBertModel	-	ERROR (convert)	NotImplementedError: Unsupported classifier_pooling: late

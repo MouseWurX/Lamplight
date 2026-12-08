@@ -173,6 +173,7 @@
 | `pockettts` | UNPROVEN | - | dense |  | PocketTTSModel: ValueError: <work>/hf32: the mimi encoder is partly zeroed out |
 | `k2-horizon` | UNPROVEN | - | stacked gate/up/down + shared |  | transformers has no class for K2HorizonForCausalLM |
 | `beam` | LOSSLESS | BeamForCausalLM | stacked gate/up/down |  |  |
+| `ergo` | NEAR-EXACT-GATES | ErgoForCausalLM | stacked gate/up/down + shared |  | bf16: 16 tensors off by at most 2.5e-06 |
 | `kolibri1` | LOSSLESS | Kolibri1ForCausalLM | stacked gate/up/down + shared |  |  |
 | `ricursive` | UNPROVEN | - | dense |  | transformers has no class for RicursiveForCausalLM |
 | `inkling2` | NO CONVERTER | - | ? (not in gguf-py) |  | no HF to GGUF converter in Lamplight: GGUFs come from elsewhere |

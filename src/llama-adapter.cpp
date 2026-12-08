@@ -212,6 +212,12 @@ bool llama_adapter_emask::apply(const llama_model & model, const uint8_t * keep,
         return false;
     }
 
+    if (hparams.n_expert_varies()) {
+        // Lamplight 0312: the mask is n_layer x n_expert, one count for every layer
+        LLAMA_LOG_ERROR("%s: this brain's layers have different expert counts (a cut brain); not supported yet\n", __func__);
+        return false;
+    }
+
     if (len != n_layer*n_expert) {
         LLAMA_LOG_ERROR("%s: expert mask has %zu values, expected %zu (n_layer x n_expert)\n", __func__, len, n_layer*n_expert);
         return false;
@@ -303,6 +309,12 @@ bool llama_adapter_dials::apply(const llama_model & model, const struct llama_di
 
     const size_t n_layer  = hparams.n_layer();
     const size_t n_expert = hparams.n_expert;
+
+    if (dials != nullptr && n > 0 && hparams.n_expert_varies()) {
+        // Lamplight 0312: expert dials are sized by one expert count for every layer
+        LLAMA_LOG_ERROR("%s: this brain's layers have different expert counts (a cut brain); not supported yet\n", __func__);
+        return false;
+    }
 
     if (dials == nullptr || n == 0) {
         on_expert.assign(n_layer, 0);
