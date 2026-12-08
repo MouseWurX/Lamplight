@@ -1,0 +1,13 @@
+{
+ "rows": {},
+ "tests": {
+  "lt-cvec-cuda-tiny": {
+   "exit": "0",
+   "ok": true,
+   "line": "ALL PASS",
+   "fails": []
+  }
+ },
+ "checks": [],
+ "verdict": "RUNNING (so far no problems)"
+}
