@@ -16,7 +16,7 @@ Bob's own code map lists these patches too: one line each, with the files they c
 4. **The card-sharing protocol version** (`ggml-rpc.cpp`, `RPC_PROTO_*`). b12359 (llama.cpp 1.0) is version 10, b12282 was 9 and b12032 was 8; from Lamplight 8, patch 0014 keeps protocol 9 numbering on the wire so builds 7 and up share (engine/README.md). Lamplight 6 and older can't share with 7 and up. If the version changed, say so in the release note. Also check that 0004's `RPC_CMD_SET_TENSOR_HASH` path and `serialize_set_tensor` still match upstream's message layout.
 5. **SCUT and RDMA sharing the HELLO caps field** (`ggml/src/ggml-rpc/transport.cpp`: `get_caps` / `update_caps`). 0005 claims one caps bit. If upstream adds caps (RDMA or anything new), make sure our bit doesn't collide, and that a peer without SCUT still connects on the plain link.
 
-Then run `engine/try-newer.sh <tag>`. Every patch must go on, and the Linux build must pass. Then do the PC test: the Lab's Peek (trace), switching experts off (mask), the fNRI dials, and Bigger Bobs with and without SCUT.
+Then run `lamplight/tools/try-newer.sh <tag>`. Every patch must go on, and the Linux build must pass. Then do the PC test: the Lab's Peek (trace), switching experts off (mask), the fNRI dials, and Bigger Bobs with and without SCUT.
 
 ## The patches
 
@@ -1485,7 +1485,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `build_attn(llm_graph_input_attn_kv *)`'s reads of its input (indices, mask, split/tiers fields); `build_qkv`'s use of the batch's row count.
 - **Tests:** tiny dense brain (`tiny-mtp-brain.py <checkout> <qwen35 gguf> <out> qwen35`), llama-server `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-p-min 0 -v`, stepwise vs `=1` vs `=lean`: the same 660 draft rows and words (Dec 4, cloud CPU).
 ### 0291-standin-bench: the cloud stand-in for the owner's desktop (no engine change)
-- **What:** `.github/workflows/standin.yml` + `lamplight/bench/standin/`. GitHub builds `llama-server`, `test-round-rows`, `test-backend-ops` for CUDA (sm_120, static) and Vulkan (LunarG SDK glslc) in `nvidia/cuda:12.8.1-devel-ubuntu24.04` as a free check, then queues `requests/<run>.json` on branch `standin-queue`. The owner's laptop runs `dispatch.mjs` (RunPod key only there): $20 floor, rents an sm_120 card (RTX 5090, then 5080, RTX PRO 5000/6000 Blackwell; same image; no card free = the request waits and is retried every 10 min until 12 h old), pushes the status and the summary so far to `standin-results` at every step (live), then the final results, and deletes the pod. The pod runs `start.sh` / `pod-bench.sh`, which builds the same commit with the same flags.
+- **What:** `.github/workflows/standin.yml` + `lamplight/bench/standin/`. GitHub builds `llama-server`, `test-round-rows`, `test-backend-ops` for CUDA (sm_120, static) and Vulkan (LunarG SDK glslc) in `nvidia/cuda:12.8.1-devel-ubuntu24.04` as a free check, then queues `requests/<run>.json` on branch `standin-queue`. The owner's laptop runs `dispatch.mjs` (RunPod key only there): $10 floor, rents a card (RTX 5090, then 5080, L40S, RTX PRO 5000/6000 Blackwell; same image; the pod builds CUDA for the card's compute capability; no card free = the request waits and is retried every 10 min until 12 h old; between runs it reloads itself from lamplight-next, rolling back a copy that fails at start), pushes the status and the summary so far to `standin-results` at every step (live), then the final results, and deletes the pod. The pod runs `start.sh` / `pod-bench.sh`, which builds the same commit with the same flags.
 - **Start:** a commit line `Standin: go` (or `Standin: build` for builds only), or Run workflow. Up to 3 pods at once (`MAX_PODS`).
 - **Memory like the desktop:** `vram-hold.cu` keeps `STANDIN_FREE_MIB` (repo variable, default 15360) free, for CUDA and Vulkan alike, so GUPPI (0287) plans for a 16 GB card.
 - **Rows:** `{cu,vk}-g-{plain,mtp}` (GUPPI on, Turbo off, prompts a b c + d ~16K tokens), `{cu,vk}-cal-{plain,mtp}` (the desktop reference flags; `calibration.json`), `rr-*`, `tbo-*`; extra rows from `Standin-Rows:`.
@@ -1508,13 +1508,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `common/parsers/qwen3-coder.cpp`, `tests/test-chat.cpp`.
 - **Re-check on rebase:** `qwen3-coder.cpp`'s `arg_string`/`arg_close` and its final `return`; `common_chat_peg_mapper::map`'s handling of `TOOL_ARG_CLOSE` (closes the string quote) and of several `content` nodes (joined).
 - **Tests:** `test-chat` `test_qwen4_long_code_tool_calls`: run_code (language, code, tests) with Python/LaTeX, Lean and JavaScript (CRLF) payloads over 4,000 characters, thinking on and off, two calls in a turn, a JSON-valued `tests` list, a string-or-null argument that looks like JSON, the history rendered from an OpenAI JSON arguments string, a `</parameter>` line in code, the JSON form and text after a call kept. Each one streamed a codepoint at a time, matched against the grammar, and rendered back through the template. Dec 7 2026, cloud CPU: all chat tests pass (test-chat, test-chat-peg-parser, test-chat-auto-parser, test-chat-template).
+- **Open:** when a real Qwen 4 file is out, one llama-server run with the Models project's `run_code` tool and a long Lean/LaTeX task, checking the arguments byte for byte (unproven in our lab, as we have yet to test). A cloud CPU run of a small Qwen 4 quant is enough. (From its finished handoff, removed in 0316.)
 
 ### 0300-cuda-arange-check: CUDA's support check of ARANGE reads no source (on, a fix)
 - **Why:** draft-mtp crashed on Qwen 4 at load and inside `--fit on`'s memory probe (Lightsmith's report, Dec 7).
 - **How:** `ggml/src/ggml-cuda/ggml-cuda.cu`, `ggml_backend_cuda_device_supports_op`: `GGML_OP_ARANGE` returns `op->type == GGML_TYPE_F32` before the PAD_REFLECT_1D / TIMESTEP_EMBEDDING / LEAKY_RELU group that 0182 gave a `src[0]` check. Who builds an arange: `src/llama-graph.cpp` (the conv rollback slots, `[TAG_RECURRENT_ROLLBACK_SPLITS]`, when `n_rs_seq` > 0 without replay), `src/models/glm5-next.cpp`, `dflash.cpp`, `minimax-m3.cpp`.
 - **Test key:** `LLAMA_TEST_N_RS_SEQ=N` in `common/common.cpp` (`common_context_params_to_llama`), rollback states without drafting.
 - **Re-check on rebase:** with 0182 dropped (upstream b12928+), check upstream's own `supports_op` for ARANGE.
-- **Tests:** `lamplight/bench/mtp-q4` jobs 03 (crash) and 04 (fixed) on a rented card; any arange graph under `test-backend-ops -o ARANGE`.
+- **Tests:** the mtp-q4 kit's jobs 03 (crash) and 04 (fixed) on a rented card (kit removed in 0316; last at commit a3bacc61f); any arange graph under `test-backend-ops -o ARANGE`.
 
 ### 0303-health-loading: the health check says "starting" while the model loads (`LAMPLIGHT_HEALTH_LOADING`)
 - **Why:** RunPod's serverless load balancer (Lightsmith's A8 worker) reads 204 as initializing and any code but 200/204 as unhealthy; upstream answers 503 while loading, so a loading worker looked dead.
@@ -1531,6 +1532,17 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** other brains unchanged (all `test-llama-archs` archs pass). Ergo matches transformers (max KLD 1e-6).
 - **Re-check on rebase:** drop the upstream parts once b12359 is behind #33485 and #33735; if #33735 merges in another form, keep file compatibility (`ergo.expert_count` as an array with 0 for dense layers) and our dense-layer change (it refuses scalar files as of a81f5a8).
 - **Tests:** `test-llama-archs -a ergo` (on a card: stand-in rows `tla-cuda`, `tla-vk`, `TLA_ARCHS` regex, in `lamplight/bench/standin/pod-bench.sh`); `lamplight/tests/ergo-hf-match.py build/bin` (needs torch and transformers 5.27+); `lamplight/tests/trainable-roundtrip.py --out DIR ErgoForCausalLM`.
+
+### 0314-readme-tidy: front README and the lamplight/ folder (no engine change)
+- **Why:** the README still described build 44-47 and quoted speeds from before the fresh-server fix; Lamplight's own scripts and settings sat loose in `lamplight/`.
+- **How:** `README.md` rewritten; `lamplight/README.md` added (folder guide). Moves: `lamplight/tools/{export-patches.sh,try-newer.sh}`, `lamplight/ci/{watch.json,lamplight-vulkan.json}`. Paths updated in `.github/workflows/{lamplight.yml,lamplight-newer.yml,llama-copy.yml}`, `lamplight/ci/{try-newer-ci.sh,watch-engines.sh}`, the scripts' own usage lines, PATCHES.md, ENGINE-MAP.md and llama-cpp-map.md.
+- **Words:** no change.
+- **Re-check on rebase:** nothing upstream. Scripts run from the repo root, so the moves change no behaviour; the release zip keeps `lamplight-vulkan.json` beside `ggml-vulkan`.
+- **Tests:** `bash -n` on the moved scripts; workflow paths checked with `git grep`.
+
+### 0316-tidy-removals: finished kit and handoff removed (no engine change)
+- **What:** `lamplight/bench/mtp-q4/` (the Qwen 4 draft-mtp crash kit; 0300 fixed the crash, its run ended; last at a3bacc61f) and `lamplight/handoffs/qwen-tool-long-code.md` (0296 merged; its one open item is in 0296's section). The owner's ok, Dec 7.
+- **Words:** no change.
 
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.

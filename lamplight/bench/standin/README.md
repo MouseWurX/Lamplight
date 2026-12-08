@@ -16,7 +16,7 @@ Push a commit whose message has the line
     Standin: go
 
 Optional lines: `Standin-Cap: 3` (USD, default 4, at most 12), `Standin-Runs: cu-g-plain cu-g-mtp rr-cuda` (only these),
-`Standin-Rows: myrow|cu|LLAMA_X=1|-md $D --spec-type draft-mtp;...` (extra rows). `Standin: build` only builds (free).
+`Standin-Rows: myrow|cu|LLAMA_X=1|-md $D --spec-type draft-mtp;...` (extra rows). An extra row may end in `|qwen4` to run on Qwen 4 35B-A3B instead of the 27B (`Q4_QUANT`, default UD-Q4_K_XL, every part of it from the first Qwen4-35B-A3B GGUF repo found, unsloth first; its MTP head is inside the file, so `--spec-type draft-mtp` with no `-md`). The pod downloads it only when a row asks. Name a row pair `q4-plain` / `q4-mtp...` so the words compare. `Standin: build` only builds (free).
 Or: Actions tab, "Stand-in bench", Run workflow, pick a branch or commit.
 GitHub then queues the request on branch `standin-queue` (`requests/<run>.json`); the laptop dispatcher picks it up
 within a minute while it runs. A `CLAIMED` file appears in the results folder when its pod starts.
@@ -28,11 +28,23 @@ PowerShell, in a folder for its working files, with the laptop's own RunPod key 
 
 It needs Node 18+ and git with push rights (results go to `standin-results`). Ctrl+C or closing the window deletes
 every pod it started. If the laptop's key cannot read the balance, set `STANDIN_BUDGET_USD` to (the balance the owner
-gives) - 20: the dispatcher then never commits more than that in total (spent so far in `standin-dispatch/spent.json`).
-Settings: `GPU_TYPES` (sm_120 cards only, as the builds are sm_120: RTX 5090, RTX 5080, RTX PRO 5000 Blackwell, RTX PRO
-6000 Blackwell), `REQUEUE_MIN` (10: when no card is free the request stays queued, its summary says `waiting:` with the
+gives) - 10 (the floor, `FLOOR_USD`; the owner set $10 on Dec 8): the dispatcher then never commits more than that in total (spent so far in `standin-dispatch/spent.json`).
+A new balance from the owner goes into `standin-dispatch/balance.txt` (just the number): the running dispatcher sets the
+budget to it - 10 with nothing spent yet, without a restart, and renames the file `balance.used.txt`.
+A test cut off because the window closed mid-run runs again when the window is back. On Windows it turns QuickEdit off
+for its window at start, so a click in it cannot pause the tests. A pod without NVIDIA Vulkan (only llvmpipe) is
+swapped for another when the request has Vulkan work (3 tries, then CHECK); a run that skipped Vulkan never says PASS.
+Batching (the owner, Dec 7): put all of a commit's tests into one `Standin: go` push. The dispatcher runs one test at a time
+per commit: the same commit with the same tests is skipped (`not run: the same commit and tests as run N`), other tests
+of that commit wait until it ends, and a newer commit on the branch replaces a test not started yet (queued or waiting for a card).
+It updates itself: when no pod is running it checks `lamplight-next` every `RELOAD_MIN` (10) minutes, and when
+`dispatch.mjs` there is newer it saves it (the old copy as `dispatch.mjs.bak`) and starts it again in the same window. A new
+copy that fails within 2 minutes is rolled back and not loaded again. `SELF_UPDATE=0` turns this off. It never reloads
+during a run; tests waiting for a card are picked up again after the reload.
+Settings: `GPU_TYPES` (RTX 5090, RTX 5080, L40S, RTX PRO 5000 Blackwell, RTX PRO 6000 Blackwell; the pod builds CUDA for the
+card it gets, and the desktop estimate uses that pod's own calibration rows), `REQUEUE_MIN` (10: when no card is free the request stays queued, its summary says `waiting:` with the
 real RunPod answer, and it is tried again this often until `MAX_AGE_H`; a restarted dispatcher picks waiting requests up
-again), `RETRY_MIN` (0: extra minutes of 3-minute retries inside one try), `MAX_PODS` (3), `FLOOR_USD` (20), `MAX_PRICE` (2.8),
+again), `RETRY_MIN` (0: extra minutes of 3-minute retries inside one try), `MAX_PODS` (3), `FLOOR_USD` (10), `MAX_PRICE` (2.8),
 `MAX_AGE_H` (12: older requests are skipped; a waiting one then ends `not run: no card free on RunPod for 12 h`), `STANDIN_FREE_MIB` (15360). Its log: `standin-dispatch/dispatch.log`; full pod logs: `standin-dispatch/logs/`.
 The workflow file must be on the pushed branch (branches from lamplight-next after this PR merged have it).
 

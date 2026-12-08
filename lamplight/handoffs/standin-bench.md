@@ -69,3 +69,22 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   / 0.70: the pod's vk-cal-mtp row is suspect (code 34 tok/s, below its own plain 79); rerun it and find why before trusting
   that row. CUDA MTP words differ from plain on explain and summary on the desktop too (repeatable, same places every pass;
   code matches); Vulkan MTP n3 exact matches plain on all three on the desktop.
+- Dec 8: the owner said yes to the dispatcher reloading itself (no more hand restarts per fix). When no pod runs it checks
+  lamplight-next every 10 min and restarts itself with a newer `dispatch.mjs` (the first process only supervises; a copy that
+  fails within 2 min is rolled back, `bad-update.txt`); `SELF_UPDATE=0` off. L40S added as a fallback card; the pod builds
+  CUDA for the card's compute capability (`CARCH` in `pod-bench.sh`). Mock-tested: good update, broken update rolled back,
+  off switch, clean stop. The laptop needs one last restart to load it.
+- Dec 8: a new balance from the owner goes into standin-dispatch/balance.txt; the running dispatcher takes it (budget =
+  balance - 20, spent reset), no restart. Mock-tested.
+- Dec 8: the owner set the RunPod floor to $10 (was $20, meant for big rentals): FLOOR_USD default 10.
+- Dec 8: batching (owner's ask): one test at a time per commit (same tests skipped, other tests held), a newer commit on
+  the branch replaces a test still waiting for a card. Mock-tested. Threads are told via the handoffs.
+- Dec 8: a run whose summary still says RUNNING when the dispatcher starts was cut off (window closed): it runs again
+  (same results folder). Mock-tested.
+- Dec 8: the window froze 90 min after a self-update (the owner had clicked in it: Windows QuickEdit pauses console writes).
+  Now QuickEdit is turned off for the window at start (PowerShell SetConsoleMode, input mode is per console), the child
+  logs to the file first and sends screen lines to the supervisor over IPC (never writes the console itself), and git calls
+  time out after 3 min. Windows part unproven in our lab, as we have yet to test (no Windows here).
+- Dec 9 UTC: some RunPod hosts have no NVIDIA Vulkan (vulkaninfo only llvmpipe). The pod now checks right after setup and,
+  when the request has Vulkan work, stops with "retry:"; the dispatcher rents another pod (3 tries, then CHECK). A run
+  that skipped Vulkan anyway says CHECK (summarize.py), never PASS. STANDIN_ALLOW_NO_VK=1 on the pod skips the check.

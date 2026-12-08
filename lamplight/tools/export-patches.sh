@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes every Lamplight commit since lamplight/BASE as a numbered .patch file, for anyone who wants plain
 # patch files to apply to an untouched llama.cpp checkout (git apply, in order).
-#   lamplight/export-patches.sh [out-dir]   (default: patches/)
+#   lamplight/tools/export-patches.sh [out-dir]   (default: patches/)
 set -euo pipefail
 out=${1:-patches}
 base=$(cut -d' ' -f2 lamplight/BASE)
