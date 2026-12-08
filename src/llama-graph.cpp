@@ -2507,6 +2507,21 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
         }
         return res;
     }
+    // Lamplight 0309: WickBook-coded experts run as one coded expert op (no MoE copy cache, no groups or skip yet)
+    if (const llama_wickbook_weight * ww = model.wickbook_weight(w)) {
+        GGML_ASSERT(slots == nullptr && "wickbook: coded experts with groups, skipping or the MoE copy cache");
+        ggml_tensor * x = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx0, cur);
+        ggml_tensor * res = ggml_wickbook_mul_mat_id(ctx0, x, ids, ww->idx, ww->book, ww->meta, ww->row_scale, ww->sign, ww->N);
+        if (w_s) {
+            const int64_t n_expert = w_s->ne[0];
+            const int64_t n_tokens = cur->ne[2];
+            ggml_tensor * s = ggml_reshape_3d(ctx0, w_s, 1, n_expert, 1);
+            s = ggml_repeat_4d(ctx0, s, 1, n_expert, n_tokens, 1);
+            s = ggml_get_rows(ctx0, s, ids);
+            res = ggml_mul(ctx0, res, s);
+        }
+        return res;
+    }
     // as in build_lora_mm: the folded weight reads the transformed input, the LoRA delta reads `cur`
     ggml_tensor * cur_mm = build_hadamard_input(w, cur);
     // the experts in the MoE cache are selected by their slots

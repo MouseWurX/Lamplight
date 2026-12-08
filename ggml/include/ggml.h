@@ -1669,6 +1669,21 @@ extern "C" {
             struct ggml_tensor  * meta,
             struct ggml_tensor  * row_scale,
             struct ggml_tensor  * sign);
+    // Lamplight 0309: WickBook experts. E coded experts of K inputs and N outputs, each its own part: meta I32
+    // [4, n_tiles * E] (expert e's tiles at 4 * n_tiles * e; the book and index offsets in it are into the whole idx and
+    // book tensors, so experts share them), row_scale F16 [N * E], sign I8 [K * E]. x F32 [K, n_x, T] contiguous with
+    // n_x 1 or n_used, ids I32 [n_used, T] (each pick's expert, 0 .. E-1); result F32 [N, n_used, T]. The op is
+    // GGML_OP_WICKBOOK with src[6] = ids and op_params {N, E}.
+    GGML_API struct ggml_tensor * ggml_wickbook_mul_mat_id(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * x,
+            struct ggml_tensor  * ids,
+            struct ggml_tensor  * idx,
+            struct ggml_tensor  * book,
+            struct ggml_tensor  * meta,
+            struct ggml_tensor  * row_scale,
+            struct ggml_tensor  * sign,
+            int64_t               N);
     // host helper (ggml-wickbook.c): checks a part's tables (books: 3 ints a book, dim, bits, entry offset; desc: 2 ints
     // a tile, book number, index byte offset; book_scale: one float a book) against the sizes of its tensors, and fills
     // meta with 4 int32 a tile: dim | bits << 8, the book's first byte, the tile's first index byte, the book scale's
@@ -1676,6 +1691,12 @@ extern "C" {
     GGML_API const char * ggml_wickbook_meta(int64_t K, int64_t N, const int32_t * books, int n_books, const int32_t * desc,
                                              int n_desc, const float * book_scale, int n_book_scale, int64_t book_bytes,
                                              int64_t idx_bytes, int32_t * meta);
+    // Lamplight 0309: the same for E experts of one tensor: desc holds every expert's tiles in expert order (2 * n_tiles
+    // * E ints), each expert's index bytes follow the last one's without gaps, and meta gets 4 * n_tiles * E ints with
+    // the index offsets into the whole index tensor
+    GGML_API const char * ggml_wickbook_meta_experts(int64_t K, int64_t N, int64_t E, const int32_t * books, int n_books,
+                                                     const int32_t * desc, int n_desc, const float * book_scale,
+                                                     int n_book_scale, int64_t book_bytes, int64_t idx_bytes, int32_t * meta);
     // the normalized 128-point Sylvester Hadamard in place on each block of 128 floats (n a multiple of 128)
     GGML_API void ggml_wickbook_fwht(float * v, int64_t n);
     // reference decode of rows [n0, n0 + n_rows) of the rotated weight Wr (book entry * book scale * row scale) into

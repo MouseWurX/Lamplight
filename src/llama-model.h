@@ -801,12 +801,14 @@ struct llama_wickbook_weight {
     ggml_tensor * meta      = nullptr; // I32 [4, n_tiles], filled at load (ggml_wickbook_meta), on idx's buffer type
     std::vector<int32_t> books, desc;  // wickbook.books.<stem>, wickbook.desc.<stem>
     int64_t K = 0, N = 0;
+    int64_t E = 1;                     // Lamplight 0309: experts in the tensor ([K, N, E]; row_scale [N*E], sign [K*E])
 };
 
 struct llama_wickbook {
     std::unordered_map<const ggml_tensor *, llama_wickbook_weight> weights;
     std::vector<ggml_context *> ctxs;          // the stand-ins and the meta tables (freed by the model)
     std::vector<ggml_backend_buffer_t> bufs;   // the meta tables' buffers (freed by the model)
+    bool experts = false;                      // Lamplight 0309: some expert tensors are coded
     ~llama_wickbook();
 };
 

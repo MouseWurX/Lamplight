@@ -76,6 +76,11 @@ These aren't in llama.cpp at all; they come only from our patches.
   project's code-book weights (0304); hooks in `src/llama-model.cpp` (`create_wickbook_part`, `load_wickbook_meta`),
   `src/llama-model-loader.cpp` (`select_weight_buft` / `weight_buft_supported`: parts placed by a WickBook probe) and
   `src/llama-graph.cpp` (`build_lora_mm`).
+- `ggml/src/ggml-cuda/wickbook-id.cu`, `lamplight/tests/quality-mix.py`: WickBook-coded experts (0309); a
+  `GGML_OP_WICKBOOK` node with `src[6]` (`ggml_wickbook_mul_mat_id`, `ggml_wickbook_meta_experts`), hooks in
+  `ggml-cpu/wickbook.cpp` (`wickbook_id`), `ggml-cuda.cu`, `ggml-vulkan.cpp` (refused), `src/llama-model.cpp`
+  (`create_wickbook_part`, `load_wickbook_meta`), `src/llama-model-loader.cpp` (expert probe) and `src/llama-graph.cpp`
+  (`build_lora_mm_id`).
 - `lamplight/expert-groups.py`, `lamplight/tests/expert-dials.py`: expert groups and the load-time expert skip
   (0307-0308); hooks in `src/llama-model.cpp` (`load_expert_layout`, `load_expert_layout_tables`),
   `src/llama-model-loader.cpp` (`expert_skip_read`, `create_tensor`'s group count, `load_all_data`'s expert gather),

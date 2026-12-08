@@ -17671,7 +17671,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
         case GGML_OP_TRELLIS:
             return ggml_vk_trellis_supported(device, op);
         case GGML_OP_WICKBOOK:
-            return ggml_vk_wickbook_supported(device, op);
+            // Lamplight 0309: WickBook experts (src[6], the picks) have no Vulkan path yet; they run on the processor
+            return op->src[6] == nullptr && ggml_vk_wickbook_supported(device, op);
         case GGML_OP_TRELLIS_GET_ROWS:
             return false; // Lamplight 0139: the coded embedding stays in host memory (CPU op), as on CUDA and Metal
         case GGML_OP_DSV4_HC_COMB:

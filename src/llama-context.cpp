@@ -683,6 +683,11 @@ llama_context::llama_context(
             LLAMA_LOG_WARN("%s: MoE cache NOT USED: the experts are trellis-coded (NariQ); loading without it\n", __func__);
             cparams.moe_cache_size = 0;
         }
+        // Lamplight 0309: nor WickBook-coded experts
+        if (cparams.moe_cache_size > 0 && model.wickbook.experts) {
+            LLAMA_LOG_WARN("%s: MoE cache NOT USED: the experts are WickBook-coded (0309); loading without it\n", __func__);
+            cparams.moe_cache_size = 0;
+        }
         // Lamplight 0307 / 0308: grouped or kept-only experts have no copy-cache path yet
         if (cparams.moe_cache_size > 0 && !model.expert_layouts.by_tensor.empty()) {
             LLAMA_LOG_WARN("%s: MoE cache NOT USED: the experts are in groups or some are skipped (0307 / 0308); loading without it\n", __func__);

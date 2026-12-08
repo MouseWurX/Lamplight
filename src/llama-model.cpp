@@ -2998,10 +2998,22 @@ ggml_tensor * llama_model_base::create_wickbook_part(llama_model_loader & ml, co
     if (!ml.get_key("wickbook.version", version, false) || version != 1) {
         throw std::runtime_error(format("wickbook: %s is coded, but the file's wickbook.version is not 1", name.c_str()));
     }
-    if (shape.size() != 2 || ne.size() != 2 || shape[0] != ne.begin()[0] || shape[1] != ne.begin()[1]) {
-        throw std::runtime_error(format("wickbook: %s has shape %s, expected a matrix [%lld, %lld]", name.c_str(),
-                shape.size() == 2 ? format("[%d, %d]", shape[0], shape[1]).c_str() : "(not 2 numbers)",
-                (long long) ne.begin()[0], (long long) (ne.size() > 1 ? ne.begin()[1] : 1)));
+    // Lamplight 0309: an expert tensor [K, N, n_expert] is E parts, each with its own tiles (so its own books and widths)
+    const bool experts = ne.size() == 3;
+    bool shape_ok = shape.size() == ne.size() && (ne.size() == 2 || ne.size() == 3);
+    for (size_t i = 0; shape_ok && i < ne.size(); i++) {
+        shape_ok = shape[i] == ne.begin()[i];
+    }
+    if (!shape_ok) {
+        std::string got = "[";
+        for (size_t i = 0; i < shape.size(); i++) {
+            got += format(i ? ", %d" : "%d", shape[i]);
+        }
+        std::string want = "[";
+        for (size_t i = 0; i < ne.size(); i++) {
+            want += format(i ? ", %lld" : "%lld", (long long) ne.begin()[i]);
+        }
+        throw std::runtime_error(format("wickbook: %s has shape %s], expected %s]", name.c_str(), got.c_str(), want.c_str()));
     }
     if (flags & TENSOR_DUPLICATED) {
         throw std::runtime_error(format("wickbook: %s is coded and also used as another tensor (a tied embedding); "
@@ -3012,9 +3024,9 @@ ggml_tensor * llama_model_base::create_wickbook_part(llama_model_loader & ml, co
         op = llm_tensor_info_for(tn.tensor).op;
     } catch (const std::out_of_range &) {
     }
-    if (op != GGML_OP_MUL_MAT) {
-        throw std::runtime_error(format("wickbook: %s is coded, but version 1 runs only linear weights (this tensor is "
-                "used by %s)", name.c_str(), ggml_op_name(op)));
+    if (op != (experts ? GGML_OP_MUL_MAT_ID : GGML_OP_MUL_MAT)) {
+        throw std::runtime_error(format("wickbook: %s is coded, but version 1 runs only linear weights and experts (this "
+                "tensor is used by %s)", name.c_str(), ggml_op_name(op)));
     }
     std::string base = tn.suffix != nullptr ? tn.suffix : "";
     base = base == "weight" ? std::string() : base.substr(0, base.size() - 7) + ".";
@@ -3028,14 +3040,15 @@ ggml_tensor * llama_model_base::create_wickbook_part(llama_model_loader & ml, co
         }
         return create_tensor(ml, stn, {m->ne[0]}, 0);
     };
-    const int64_t K = shape[0], N = shape[1];
+    const int64_t K = shape[0], N = shape[1], E = experts ? shape[2] : 1;
     llama_wickbook_weight ww;
     ww.K = K;
     ww.N = N;
+    ww.E = E;
     ww.idx       = side("wb_idx",        GGML_TYPE_I8,  0);
     ww.book      = side("wb_book",       GGML_TYPE_I8,  0);
-    ww.row_scale = side("wb_row_scale",  GGML_TYPE_F16, N);
-    ww.sign      = side("wb_sign",       GGML_TYPE_I8,  K);
+    ww.row_scale = side("wb_row_scale",  GGML_TYPE_F16, N * E);
+    ww.sign      = side("wb_sign",       GGML_TYPE_I8,  K * E);
     // the book scales go into the meta table, so the tensor is read here and not kept
     {
         const std::string suffix = base + "wb_book_scale";
@@ -3056,18 +3069,20 @@ ggml_tensor * llama_model_base::create_wickbook_part(llama_model_loader & ml, co
         ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 4096, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
         wickbook.ctxs.push_back(ggml_init(params));
     }
-    ggml_tensor * w = ggml_new_tensor_2d(wickbook.ctxs[0], GGML_TYPE_F32, K, N);
+    ggml_tensor * w = experts ? ggml_new_tensor_3d(wickbook.ctxs[0], GGML_TYPE_F32, K, N, E) :
+                                ggml_new_tensor_2d(wickbook.ctxs[0], GGML_TYPE_F32, K, N);
     if (w == nullptr) {
         throw std::runtime_error("wickbook: too many coded parts for the stand-in context");
     }
     ggml_set_name(w, name.c_str());
     // the meta table: allocated in load_wickbook_meta, next to the indices
-    ww.meta = ggml_new_tensor_2d(wickbook.ctxs[0], GGML_TYPE_I32, 4, (N + GGML_WICKBOOK_TILE - 1) / GGML_WICKBOOK_TILE);
+    ww.meta = ggml_new_tensor_2d(wickbook.ctxs[0], GGML_TYPE_I32, 4, E * ((N + GGML_WICKBOOK_TILE - 1) / GGML_WICKBOOK_TILE));
     if (ww.meta == nullptr) {
         throw std::runtime_error("wickbook: too many coded parts for the stand-in context");
     }
     ggml_format_name(ww.meta, "%s.wb_meta", stem.c_str());
     wickbook.weights[w] = std::move(ww);
+    wickbook.experts |= experts;
     return w;
 }
 
@@ -3102,7 +3117,11 @@ void llama_model_base::load_wickbook_meta() {
             std::vector<float> scales(ggml_nelements(ww->book_scale));
             ggml_backend_tensor_get(ww->book_scale, scales.data(), 0, ggml_nbytes(ww->book_scale));
             std::vector<int32_t> table(ggml_nelements(ww->meta));
-            const char * err = ggml_wickbook_meta(ww->K, ww->N, ww->books.data(), (int) ww->books.size(), ww->desc.data(),
+            const char * err = ww->E > 1 ?
+                ggml_wickbook_meta_experts(ww->K, ww->N, ww->E, ww->books.data(), (int) ww->books.size(), ww->desc.data(),
+                    (int) ww->desc.size(), scales.data(), (int) scales.size(), ggml_nelements(ww->book),
+                    ggml_nelements(ww->idx), table.data()) :
+                ggml_wickbook_meta(ww->K, ww->N, ww->books.data(), (int) ww->books.size(), ww->desc.data(),
                     (int) ww->desc.size(), scales.data(), (int) scales.size(), ggml_nelements(ww->book),
                     ggml_nelements(ww->idx), table.data());
             if (err != nullptr) {

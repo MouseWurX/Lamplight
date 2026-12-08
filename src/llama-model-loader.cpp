@@ -1265,8 +1265,16 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
                 ggml_tensor * rs   = is(".wb_row_scale") ? w : ggml_new_tensor_1d(ctx, GGML_TYPE_F16, N);
                 ggml_tensor * sign = is(".wb_sign")      ? w : ggml_new_tensor_1d(ctx, GGML_TYPE_I8, K);
                 ggml_tensor * meta = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 4, (N + GGML_WICKBOOK_TILE - 1) / GGML_WICKBOOK_TILE);
-                ggml_tensor * b    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, 512);
-                op_tensor = ggml_wickbook_mul_mat(ctx, b, idx, book, meta, rs, sign);
+                if (strstr(nm, "_exps.") != nullptr) {
+                    // Lamplight 0309: an expert part's tensor, probed in the expert op (one expert of K x N here)
+                    const int n_used = std::max<int>(1, (int) hparams.n_expert_used_max());
+                    ggml_tensor * b   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, K, n_used, 512);
+                    ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, 512);
+                    op_tensor = ggml_wickbook_mul_mat_id(ctx, b, ids, idx, book, meta, rs, sign, N);
+                } else {
+                    ggml_tensor * b    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, 512);
+                    op_tensor = ggml_wickbook_mul_mat(ctx, b, idx, book, meta, rs, sign);
+                }
             } break;
         case GGML_OP_TRELLIS_GET_ROWS:
             {
@@ -1422,7 +1430,9 @@ static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hpara
         }
     }
     // Lamplight 0304: a WickBook part's tensors are read only by the WickBook op (the book scales only by the loader)
-    if (op == GGML_OP_MUL_MAT && tensor->type != GGML_TYPE_F32 && strstr(tensor->name, ".wb_") != nullptr) {
+    // Lamplight 0309: and an expert part's tensors only by the WickBook expert op
+    if ((op == GGML_OP_MUL_MAT || op == GGML_OP_MUL_MAT_ID) && tensor->type != GGML_TYPE_F32 &&
+        strstr(tensor->name, ".wb_") != nullptr) {
         op = GGML_OP_WICKBOOK;
     }
     GGML_ASSERT(!buft_list->empty());
