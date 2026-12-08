@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-top50: words differ from plain (NO,NO,NO,-)
+Lamplight stand-in bench: CHECK - cu-q4-top50: words differ from plain (NO,NO,NO,-)
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -13,6 +13,7 @@ CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Vulkan            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  vk-q4-keepall     22.5     23.6     23.5         88    1.45 / -         -, -, -          yes,yes,yes,-   -/-/-
   vk-q4-plain       25.8     25.1     25.0         89    1.41 / -         -, -, -          ref,ref,ref,-   -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 

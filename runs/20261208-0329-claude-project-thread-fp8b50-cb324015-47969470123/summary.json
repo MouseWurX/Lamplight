@@ -135,6 +135,33 @@
    ],
    "guppi_plan": {}
   },
+  "vk-q4-keepall": {
+   "tps": [
+    22.45979366502489,
+    23.59327385834689,
+    23.47348495034967
+   ],
+   "read_tps": 88.26830055233438,
+   "ttft_a": 1.4496664139442146,
+   "ttft_d": null,
+   "kept": [
+    "-",
+    "-",
+    "-"
+   ],
+   "same_words": [
+    "yes",
+    "yes",
+    "yes",
+    "-"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  },
   "vk-q4-plain": {
    "tps": [
     25.798016264528574,
@@ -167,5 +194,5 @@
  "checks": [
   "cu-q4-top50: words differ from plain (NO,NO,NO,-)"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }
