@@ -171,6 +171,7 @@ Then run `engine/try-newer.sh <tag>`. Every patch must go on, and the Linux buil
 - **Tests:** `engine/tests/rpc-any-version.sh <old bin> <new bin> <gguf>` runs a brain with every layer on a lent card in all four pairings (old/new lender, old/new borrower) and checks the text matches a local run word for word. Nov 15 2026: all four matched on a tiny llama brain (CPU builds, Linux).
 
 ### 0015-prompt-odds: score the prompt itself
+- **Env key:** `LLAMA_ARG_PROMPT_ODDS_MAX` is the environment spelling of `--prompt-odds-max`.
 - **Turned on by:** `--prompt-odds-max N` on the server (default 0: requests asking for it are refused), then `"prompt_odds": K` (top K, 0 to 128) and optionally `"prompt_odds_from": i` on a request.
 - **Upstream files:** `common/arg.cpp`, `common/common.h`; `tools/server/server-context.cpp`, `server-schema.cpp`, `server-task.{h,cpp}`.
 - **What it does:** for every prompt token from `prompt_odds_from` on, the final result carries the log-probability the brain gave that token after reading the ones before it, and the K tokens it would have picked there (`prompt_odds`: from, n, k, ids, own, top_ids, top). Teacher-forced scoring for distillation and perplexity. It keeps room for N more outputs (N x vocabulary x 4 bytes on the card and in memory), so it costs memory only when the server is started with it.
@@ -607,6 +608,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Tests:** moe-borrow.py 13 of 13 (Nov 22): 6 and 15 dropped experts put back in 2-4 ms, with the same words with rewarm on and off. moe-tail.py and moe-drive-standin.py pass. On the test PC: unproven in our lab, as we have yet to test.
 
 ### 0057-moe-pinned-upload: long reads' uploads from RAM through a pinned ring
+- **Test-only key:** `LLAMA_MOE_PINNED_UPLOAD_TEST` (used by `tests/moe-pinned-upload.py`).
 - **Why:** on a long read, the experts the cache doesn't hold are uploaded from the brain's memory map, which is plain (pageable) memory. CUDA then stages each copy through its own small pinned buffer and returns only once the bytes are staged, so the upload runs well under PCIe speed and page faults land on the card's stream. Avalon avoids this on Linux by registering the brain's memory, which Windows refuses for a read-only file map (Avalon #47). Step 1 of the BE34 streaming design (another thread, Nov 22).
 - **How:** `LLAMA_MOE_PINNED_UPLOAD=1` (off unless set). The copy callback's uploads (`sched_copy_experts`) go through two slots of pinned memory (`LLAMA_MOE_PINNED_UPLOAD_MIB`, default 64 each, made with `cudaMallocHost` even when `GGML_CUDA_NO_PINNED` is set). Copy threads (`LLAMA_MOE_PINNED_UPLOAD_THREADS`, default 4, the calling thread is one) fill a slot from the map while the card takes the other; an event per slot says when it is free again. Copies under 256 KiB go direct as before. The same bytes reach the same place, so the words don't change. A line per long read gives the MiB, pieces, copy time and time waiting for a slot. Without pinned memory it says `!!! pinned upload NOT USED` and runs as before.
 - **Upstream files:** `src/llama-context.cpp`, `src/llama-context.h`, `ggml/src/ggml-cuda/ggml-cuda.cu` (two proc-address functions for pinned memory), `ggml/src/ggml-rpc/ggml-rpc.cpp` (a test-only `offload_op`, on only with `GGML_RPC_TEST_OFFLOAD=1`, so the stand-in card takes big expert products from RAM as a real card does).
@@ -825,6 +827,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 `src/llama-moe-cache.cpp` only. In `la_prefetch`, a guess 2 or more layers ahead uploads at most `la_deep_max` experts a layer (`LLAMA_MOE_LOOKAHEAD_DEEP_MAX`, default 1, 0 to `LLAMA_MOE_LOOKAHEAD`; out of range logs NOT USED), from the first `n_expert_used` of its ranked guesses only. The one-layer-ahead guess is unchanged. The test PC's BE44 row A (Nov 23): one ahead alone wrote 3-4% faster than none; adding 2 and 4 ahead sent 72 GB ahead with 23% used and wrote 17-23% slower, because the deep copies share the copy stream with the ones the next layer waits on. The learner (0106) is unchanged; its learned guess only beat the plain router at depth 4 (55.2% against 50.5%). Lossless: only placement changes. Test: `tests/moe-lookahead-deep.py`.
 
 ### 0109-moe-register-ram: the brain map's experts in RAM registered with the card
+- **Test-only key:** `LLAMA_MOE_REGISTER_RAM_TEST_FREE_MIB` pretends that much RAM is free, so the check runs without the driver (`tests/moe-register-ram.py`).
 - **Why:** the experts the card doesn't keep are uploaded from the brain's memory map, plain pageable memory. The driver copies each such upload through its own small pinned buffer and returns once it is staged, so the copy is neither asynchronous nor at the link's speed. 0057's ring stages long reads by hand; every other upload (the cache's fills while writing, rewarm, op offload without the cache) still went the slow way. Avalon registers the expert memory with the driver on Linux (see `avalon-how-it-shares-card-memory.md`, "Why it runs so well on Linux", item 1). Idea from Avalon (freriadoc/Avalon, MIT), code ours. Speedy's survey item 4 (Nov 23).
 - **How:** `LLAMA_MOE_REGISTER_RAM=1` (off unless set). At context start, `llama_ram_register_open` takes every `_exps` tensor of the model in a `Mapped` host buffer, rounds each to whole pages, joins those that touch, and registers the runs in file order with `cudaHostRegister(Portable | ReadOnly)` through a new proc address (`ggml_backend_cuda_host_register`, not behind upstream's unused `GGML_CUDA_REGISTER_HOST`). It stops at a budget: free RAM at start (MemAvailable, GlobalMemoryStatusEx, or free + inactive + purgeable on a Mac) minus `LLAMA_MOE_REGISTER_RAM_KEEP_MIB` (default 4096), or `LLAMA_MOE_REGISTER_RAM_MIB`; the last run may be cut to fit. One registry per brain, shared by its contexts; the last context to go waits for the cards and unregisters. `llama_ram_registered(p, n)` says whether a range is wholly registered: 0057's ring (and stream ahead's) sends those straight up with `ggml_backend_tensor_set_async` and counts them (`N MiB went straight up from RAM registered with the card`). Every other upload from the map needs no change: CUDA copies registered memory asynchronously by itself. One log line gives the MiB registered of the total, the runs and the time (registering reads the pages in).
 - **Refused (NOT USED, uploads as before):** next to the drive tier (0050), whose RAM floor (0054) gives pages back; with `--load-mode none` (the experts already sit in the card's pinned host buffer); a card without the proc (the stand-in, Vulkan, Metal); free RAM unknown without a set budget; no room in the budget; the driver refusing the first run (Windows refuses read-only file maps, Avalon #47). If the driver refuses a later run, what was registered stays and the log says so.
@@ -843,6 +846,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** nothing outside the Lamplight code.
 - **Tests:** moe-read-in-place.py 14 of 14 (Nov 23, cloud): the meter counts a stop for each cached layer of each read, inside the read's time. moe-read-ahead and moe-register-ram pass with it.
 ### 0102-vulkan-upstream-speed: four upstream Vulkan speed-ups
+- **Keys (upstream's, came with these picks):** `GGML_VK_FORCE_FA_FLIP` (use the flipped flash attention path everywhere), `GGML_VK_DISABLE_NARROW_MUL_MAT`, `GGML_VK_DISABLE_COOPMAT_MAINTENANCE1`; build check `GGML_VULKAN_COOPMAT_MAINTENANCE1_GLSLC_SUPPORT` (CMake).
 - **Why:** the the handheld (AMD Radeon 780M, RDNA3, built-in graphics) is Bob's Vulkan machine. Upstream sped up Vulkan in the ten days after b12359; these four are the ones that touch Bob's brains there. No rebase: cherry-picked onto b12359 with our patches, in upstream order.
 - **What:** d8f30a5 #31323 (prompt flash attention for RDNA3/RDNA4: less shared memory, and a "flipped" coopmat1 path where each subgroup owns 16 query rows, used only for f16/bf16 chat memory and never on AMD's own Windows driver, so not on the Go; `GGML_VK_DISABLE_FA_FLIP=1` turns it off), d20426b #31990 (matrix products for narrow N, as in short reads and writing), 16f80bd #30207 (GATED_DELTA_NET in chunks with coopmat shaders, Qwen 3.5 / 3.6's recurrent layers; on coopmat1 cards only when the driver offers bf16 coopmat and per-element ops, so whether the Go's 780M gets it is unproven in our lab, as we have yet to test; `GGML_VK_DISABLE_GDN_CHUNKED=1` turns it off), c0b97be #31149 (RMS_NORM_MUL_ROPE loop control). Applied cleanly, no hand edits. Left out: 573aa89 #28528 (stream-k MUL_MAT): upstream turns it on only for coopmat2, which is NVIDIA's, so on the Go it would be 2,400 lines that never run; the other four apply without it.
 - **Words:** upstream checks each against the processor with test-backend-ops (tolerances, not bit-identical: the same as any change of the card's math order). Same-words check on the Go against today's engine: unproven in our lab, as we have yet to test.
@@ -1046,6 +1050,22 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `src/models/qwen4exp.cpp`, `gguf-py/gguf/constants.py`.
 - **Re-check on rebase:** when upstream adds a Qwen 4 arch, compare its dense block and router norm and drop ours if it matches.
 - **Tests:** `lamplight/tests/qwen4-prep.py` (tiny dense brain made from the MoE one).
+
+### 0193-reserve-at-load: graph reservations made at server start (`LLAMA_RESERVE_AT_LOAD=1`)
+- **Off unless `LLAMA_RESERVE_AT_LOAD=1`.** From Avalon (freriadoc/Avalon) 525aff21.
+- **What:** the compute-graph reservation a later setting asks for (backend sampler, MTP nextn outputs) is made at the end of the server's start for the brain and the draft, not inside the first request. New `llama_reserve_pending()` in `llama-ext.h`.
+- **Words:** same buffers, made earlier; no change.
+- **Upstream files:** `src/llama-context.cpp`, `src/llama-ext.h`, `tools/server/server-context.cpp`.
+- **Re-check on rebase:** where upstream's server reserves graphs after load.
+- **Tests:** see PATCHES.md. Card gain: unproven in our lab, as we have yet to test.
+
+### 0194-ckpt-lean: less host work around context checkpoints (`LLAMA_CKPT_LEAN=1`)
+- **Off unless `LLAMA_CKPT_LEAN=1`.** After Avalon (freriadoc/Avalon) 5f1cdc76, rewritten for our server.
+- **What:** a checkpoint already made at the same n_tokens is kept instead of copied again (retries, restored requests), plus less copying around recurrent-brain snapshots.
+- **Words:** the Dec 7 card sweep saw changed words with it on (avalon-port findings); it stays off until that is explained.
+- **Upstream files:** `tools/server/server-context.cpp`.
+- **Re-check on rebase:** upstream's checkpoint code in `update_slots`.
+- **Tests:** `lamplight/tests/ckpt-lean.py`.
 
 ### 0191-ple-gate-first: the n-gram gate queued first (`LLAMA_PLE_GATE_FIRST=1`, Avalon 64d4edd3)
 - **Why:** the graph walk placed the broadcast of the n-gram value before the gate that scales it, so it lived through the key and query; Avalon saw 43 MiB less compute buffer at 32K tokens.
@@ -1365,6 +1385,20 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-cuda/` (ggml-cuda.cu, mmq-few.cu(h), mmq.cu(h), quantize.cu(h)), `tests/test-backend-ops.cpp`, `docs/build.md`.
 - **Re-check on rebase:** drop it once the base has #32610 (and #28898, #32533); keep the env key or flip the default only after a test shows a gain.
 - **Tests:** compiles for sm_120a (CUDA 13.5, cloud, no card): mmq-few.cu, quantize.cu, mmq.cu, ggml-cuda.cu and test-backend-ops.cpp. On a card: `GGML_CUDA_MMQ_FEW_NVFP4=1 test-backend-ops -o MUL_MAT -b CUDA0` (the NVFP4 cases at 6-24 columns), then llama-bench `-p 0 -n 32` with `-np`/draft sizes of 8, 13 and 24, key on vs off. Unproven in our lab, as we have yet to test.
+### 0217-quantize-target-size: llama-quantize picks types to hit a size (`--target-bpw`, `--target-size`)
+- **Off unless `llama-quantize` gets `--target-bpw N` or `--target-size N`** (with `--state-file`, `--target-exclude`). Upstream #15550 (Ed Addario, MIT) and its Windows follow-ups #32902, #33014, #33105.
+- **What:** chooses a type per tensor so the whole file meets a bits-per-weight or byte budget. Without the flags, files come out byte for byte as before. The engine reading files is unchanged.
+- **Upstream files:** `src/llama-quant.cpp`, `src/llama-ext.h`, `include/llama.h`, `common/imatrix-loader.{h,cpp}` (new), `tools/quantize/quantize.cpp`, `tools/quantize/README.md`, `tests/test-quantize-target.cpp`, `tests/CMakeLists.txt`.
+- **Re-check on rebase:** drop it once the base has #15550.
+- **Tests:** `tests/test-quantize-target.cpp`, `lamplight/tests/quantize-target.py`.
+
+### 0218-iq2-quantize-cache: faster IQ2 quantizing, same bytes
+- **On (lossless: the same bytes).** Upstream #31910 (merged as 76f186df7).
+- **What:** the IQ2_XXS/XS/S search reuses each group pattern's score coefficients across trial scales; the exact search still runs near ties. Only making files gets faster.
+- **Upstream files:** `ggml/src/ggml-quants.c`.
+- **Re-check on rebase:** drop it once the base has #31910.
+- **Tests:** `lamplight/tests/iq2-quantize-cache.{cpp,sh}` (same bytes as before).
+
 ### 0219-reasoning-none: reasoning_effort "none" reaches templates that have it (`LLAMA_REASONING_NONE=1`)
 - **Why:** upstream ggml-org/llama.cpp #32763 (Aldehir Rojas). Stock turned `reasoning_effort: "none"` into thinking off and dropped the effort, so GPT-OSS's template fell back to `Reasoning: medium`.
 - **Environment key (off unless set):** `LLAMA_REASONING_NONE=1`, read when a template's caps are worked out.
@@ -1484,6 +1518,32 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `src/models/qwen35.cpp`, `common/speculative.cpp` (accepts `lean`; the on-card path logs its draft candidates like the stepwise one).
 - **Re-check on rebase:** `build_attn(llm_graph_input_attn_kv *)`'s reads of its input (indices, mask, split/tiers fields); `build_qkv`'s use of the batch's row count.
 - **Tests:** tiny dense brain (`tiny-mtp-brain.py <checkout> <qwen35 gguf> <out> qwen35`), llama-server `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-p-min 0 -v`, stepwise vs `=1` vs `=lean`: the same 660 draft rows and words (Dec 4, cloud CPU).
+### 0281-upstream-qwen4: Qwen4 35B-A3B tokenizer, template and parser (upstream #33626)
+- **On.** Upstream #33626 (MIT), hand-merged with 0192 and 0276.
+- **What:** the `qwen4` pre-tokenizer, the Qwen 4 chat template, its tool-call and thinking parsing, `reasoning_effort: "off"`, the 35B-A3B size label, dense blocks sized by each layer's `n_ff`.
+- **Upstream files:** `src/llama-vocab.cpp`, `src/models/qwen4exp.cpp`, `common/parsers/qwen3-coder.cpp`, `tools/server/server-common.cpp`, `conversion/qwen4exp.py`, `gguf-py/gguf/constants.py`, `models/templates/Qwen4-35B-A3B.jinja` (new), `tests/test-chat.cpp`.
+- **Re-check on rebase:** drop the upstream parts once the base has #33626; keep our dense-path scale tensors and QSA list.
+
+### 0282-mtp-chain-lean-head-once: the lean chain's logits from its own passes (with `LLAMA_MTP_CHAIN=lean`)
+- **Only with 0280's `LLAMA_MTP_CHAIN=lean`.** The passes' draft-head outputs become the decode's logits, so the head does not run twice.
+- **Words:** same draft rows and words as step by step (cloud CPU). Card speed: unproven in our lab, as we have yet to test; 0280 itself was 3-4% slower on the test PC.
+- **Upstream files:** `src/models/qwen35.cpp`.
+- **Re-check on rebase:** with 0280.
+
+### 0283-flyx-glu-q8: SWIGLU and the next FLYX round's 8-bit staging in one kernel (`GGML_CUDA_FLYX_GLU_Q8=1`)
+- **Off unless `GGML_CUDA_FLYX_GLU_Q8=1`** (needs 0232's and 0233's keys). After FLYX's fused staging (enwove/flyx, Apache-2.0), like 0234.
+- **What:** 1-16 rows, f32 rows a multiple of 32, 16-byte aligned, and only when the next node is that FLYX round: one kernel does SWIGLU and the staging, the round skips its own.
+- **Words:** the same bits (SWIGLU is unary.cu's expression; staging is 0234's).
+- **Upstream files:** `ggml/src/ggml-cuda/ggml-cuda.cu`, `ggml/src/ggml-cuda/flyx-norm.{cu,cuh}`.
+- **Re-check on rebase:** ggml-cuda.cu's fusion checks around SWIGLU.
+
+### 0284-upstream-qwen4-mtp: Qwen4's MTP head as the reference runs it (upstream #33778, #33702)
+- **On.** Upstream #33778 and #33702 (MIT).
+- **What:** the MTP hidden input's RMS norm over the whole hc*n_embd width (it ran per stream, so drafts were worse, never the words), and `eh_proj` as one matmul over all streams and tokens.
+- **Upstream files:** `src/models/qwen4exp.cpp`.
+- **Re-check on rebase:** drop it once the base has both.
+- **Tests:** test-llama-archs qwen4exp (does not run the MTP head). Guesses kept on a card: unproven in our lab, as we have yet to test.
+
 ### 0291-standin-bench: the cloud stand-in for the owner's desktop (no engine change)
 - **What:** `.github/workflows/standin.yml` + `lamplight/bench/standin/`. GitHub builds `llama-server`, `test-round-rows`, `test-backend-ops` for CUDA (sm_120, static) and Vulkan (LunarG SDK glslc) in `nvidia/cuda:12.8.1-devel-ubuntu24.04` as a free check, then queues `requests/<run>.json` on branch `standin-queue`. The owner's laptop runs `dispatch.mjs` (RunPod key only there): $20 floor, rents an sm_120 card (RTX 5090, then 5080, RTX PRO 5000/6000 Blackwell; same image; no card free = the request waits and is retried every 10 min until 12 h old), pushes the status and the summary so far to `standin-results` at every step (live), then the final results, and deletes the pod. The pod runs `start.sh` / `pod-bench.sh`, which builds the same commit with the same flags.
 - **Start:** a commit line `Standin: go` (or `Standin: build` for builds only), or Run workflow. Up to 3 pods at once (`MAX_PODS`).
@@ -1644,12 +1704,6 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `make_gpu_buft_list`, the fusion checks in `ggml-cuda.cu`, and `ggml_backend_buffer_i` (new members). The FLYX buffer type is told apart by its address, never by a function pointer: MSVC folds identical functions (Dec 3, npc: every CUDA buffer was taken for a FLYX one, so the 27B stopped at load even with the key off).
 
 
-### 0228-msvc-log-ifdef: the moe-cache warning builds with MSVC's default preprocessor
-- **Always on (a build fix; same log text).** 0109's `LLAMA_MOE_REGISTER_RAM` refusal warning had a `#ifdef _WIN32` inside the arguments of `LLAMA_LOG_WARN(...)`. A preprocessor directive inside macro arguments is undefined behaviour; MSVC's traditional preprocessor (the default without `/Zc:preprocessor`) stops there, so a plain Windows build on the test PC failed in `src/llama-moe-cache.cpp`.
-- **How:** the Windows note is picked into a `const char *` before the call and passed as `%s`.
-- **Upstream files:** none (Lamplight's own file).
-- **Re-check on rebase:** nothing.
-
 ### 0233-flyx-stage-once: one 8-bit staging per shared input (`GGML_CUDA_FLYX_STAGE_ONCE=1`)
 - **Why:** the Dec 3 npc profile (`bob-wip/flyx/profile/`) found ~1,900 kernels a token against FLYX's ~600; ~470 of ours were 0232's staging kernels, one before every round, though q/k/v, gate/up and a delta-net layer's qkv/z/b/a share an input.
 - **Key:** `GGML_CUDA_FLYX_STAGE_ONCE=1` (off by default), with 0232's key on. Lossless (the same staged bits feed the same kernels).
@@ -1665,6 +1719,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `rms_norm_f32_dispatch`'s vectorized block sizes and `rms_norm_f32`'s do_vec arithmetic (norm.cu): the fused kernel must match them.
 
 ### 0252-kv-strata: StrataFlux past the split (`LLAMA_KV_STRATA`, Turbo only)
+- **Keys:** `LLAMA_KV_STRATA=<type>`; `LLAMA_KV_STRATA_MIN` and `LLAMA_KV_STRATA_MAX` (defaults 32 and 256) are the lower and upper bounds of how many cells it picks per word; also `_DENOM`, `_RECENT`, `_ROWS`.
 - **What:** off unless `LLAMA_KV_STRATA=<type>` (with 0036's `LLAMA_KV_SPLIT=N`); lossy, so Turbo only. StrataFlux attention past the split, ported from FLYX (enwove/flyx, Apache-2.0, `attention_strata.cu`; StrataFlux: Hyun et al., 2026). The card keeps a low-bit, rotated copy of every cell (`q2_kv`, `q3_0`, `q4_0` or `q8_0`, laid out head by head). Writing past the split, each row's query scans the whole copy on the card, each KV head picks its most attended cells (`clamp(n/LLAMA_KV_STRATA_DENOM, MIN, MAX)`, defaults 16, 32, 256; the newest `LLAMA_KV_STRATA_RECENT`=64 always), the processor reads only those cells' exact K and V from RAM, and the copy's attention is corrected with them (equation 8). That part is merged with the exact attention over the card's own cells by their log-sum-exps. Up to `LLAMA_KV_STRATA_ROWS`=16 rows a batch (guess-ahead rounds), each row on its own, so a row's words never depend on the batch. K and V rotation is forced on so cache, copy and query share one basis. A save/restore makes the copy again from RAM; a K shift marks it stale and the layer reads as the split alone. Built only from ggml ops every backend has (CPU, CUDA, Vulkan); a card that can't run them on the copy's type logs `!!! LLAMA_KV_STRATA NOT USED on <card>: it can't run <op>` and reads the RAM copy on the card. NOT USED without the split or for an unknown type. FLYX's other memory items were already in Lamplight: compact GDN state slots are upstream's rs_replay (0130 `LLAMA_RS_REPLAY=1`), load-time session reserve is llama.cpp's KV at load plus 0193 `LLAMA_RESERVE_AT_LOAD`, and its VMM tiering (card plus pinned RAM in one range) is what 0036 plus this patch do. Gain unproven in our lab, as we have yet to test. Test: `tests/kv-strata.py` (with every cell picked the words match the split alone: single rows, 8-row batches, Qwen 3.5's hybrid kind, the server's save/restore, Vulkan on lavapipe; its Vulkan checks need 0254 and 0256).
 
 ### 0253-prompt-cache-disk: the prompt cache spills to disk (`LLAMA_CACHE_DISK`)
@@ -1702,3 +1757,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-types.h}`, `tests/test-backend-ops.cpp` (perf cases); new `ggml/src/ggml-vulkan/ggml-vulkan-tuning.h`, `lamplight/tools/vk-tune.py`.
 - **Re-check on rebase:** the MMVQ and workgroup heuristics moving.
 - **Tests:** see PATCHES.md.
+
+## Lamplight's own files outside the patches
+
+Files under `lamplight/` and `.github/` that no patch section names. None change llama.cpp code.
+
+- **CI and releases:** `lamplight/ci/prepare.sh` and `publish.sh` (the by-hand release steps of `.github/workflows/lamplight.yml`), `ci/check-signed.mjs` (the unsigned-files check), `ci/watch-engines.sh` (the Monday list of what's new in the engines we take ideas from, `watch.json`).
+- **Stand-in bench (0291):** `lamplight/bench/standin/client.py` (sends a run and reads results back), `readme-excerpt.txt`.
+- **Qwen 4 draft-mtp crash kit (0300):** `lamplight/bench/mtp-q4/` (`pod.sh`, `lib.inc`, `hf-get.py`, `laptop-run.py`, `jobs/01-10`, `jobs/99-done.sh.off`). One-off; its run ended. Proposed for removal in the Dec 7 leftovers audit.
+- **Handoffs:** `lamplight/handoffs/qwen-tool-long-code.md` (0296), `handoffs/standin-bench.md` (0291).
+- **Tests named by no section:** `tests/bob-checks.mjs` (Bob's engine checks), `dspine-step.cpp` (0265), `eagle4-step.cpp` (0263), `grammar-any-order.cpp` and `.schema.json` (0167), `ling-cpu-share.py` (Ling with a processor share), `mask-made.cpp` (0025/0028), `tool-call-parsers-check.cpp` (0104), `tree-verify.cpp` (0260).
