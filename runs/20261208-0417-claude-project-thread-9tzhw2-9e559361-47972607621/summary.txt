@@ -5,7 +5,39 @@ total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
 built on the pod: 9e55936
 
 Tests
+  tbo-op-cuda-WICKBOOK-WICKBOOK_CUDA_MM_mmq_ pass  2/2 backends passed
   tbo-op-cuda-WICKBOOK pass  2/2 backends passed
+
+Op timings (test-backend-ops perf, us a run)
+  perf-cuda-WICKBOOK
+           34.22  WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)
+           54.63  WICKBOOK(k=17408,n=5120,t=1,tiles=d4b8)
+           34.24  WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8+d4b9)
+           43.18  WICKBOOK(k=5120,n=17408,t=1,tiles=d2b12)
+           59.89  WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8)
+           88.04  WICKBOOK(k=17408,n=5120,t=4,tiles=d4b8)
+           60.26  WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8+d4b9)
+           65.95  WICKBOOK(k=5120,n=17408,t=4,tiles=d2b12)
+          135.21  WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8)
+          144.77  WICKBOOK(k=17408,n=5120,t=16,tiles=d4b8)
+          135.77  WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8+d4b9)
+          162.04  WICKBOOK(k=5120,n=17408,t=16,tiles=d2b12)
+          130.50  WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8)
+          143.37  WICKBOOK(k=17408,n=5120,t=32,tiles=d4b8)
+          129.57  WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8+d4b9)
+          156.16  WICKBOOK(k=5120,n=17408,t=32,tiles=d2b12)
+          147.87  WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8)
+          169.63  WICKBOOK(k=17408,n=5120,t=64,tiles=d4b8)
+          150.09  WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8+d4b9)
+          173.56  WICKBOOK(k=5120,n=17408,t=64,tiles=d2b12)
+          213.54  WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8)
+          283.97  WICKBOOK(k=17408,n=5120,t=128,tiles=d4b8)
+          220.29  WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8+d4b9)
+          240.27  WICKBOOK(k=5120,n=17408,t=128,tiles=d2b12)
+          583.13  WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8)
+          574.52  WICKBOOK(k=17408,n=5120,t=512,tiles=d4b8)
+          585.76  WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8+d4b9)
+          607.17  WICKBOOK(k=5120,n=17408,t=512,tiles=d2b12)
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.
