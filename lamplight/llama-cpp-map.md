@@ -5,29 +5,32 @@ commit `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`, by the ggml authors, MIT lice
 This page is the map of llama.cpp itself: what lives where, and which parts our patches touch.
 [ENGINE-MAP.md](ENGINE-MAP.md) is the other half: each patch, its hooks, and the rebase checklist.
 
-Counts are from the engine branch's 101 patches (0001 to 0122; main carries 0001 to 0087 until the next release).
+Counts are from lamplight-next on Dec 7 2026: 193 patches that change llama.cpp files (0001 to 0303; reverted 0231, dropped 0273 and the eight removed by 0318 left out),
+recounted with git (each patch's commits since `lamplight/BASE`).
 A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and CUDA files.
 
 ## The layers, top to bottom
 
 | Layer | Where | What it does | Our patches there |
 |---|---|---|---|
-| Server | `tools/server/` | `llama-server`: the HTTP API Bob talks to (OpenAI-style chat, completions, slots, tasks) | 19 |
-| Command line and helpers | `common/` | Flags (`arg.cpp`), chat templates and tool-call parsers (`chat*.cpp`, `parsers/`), sampling, speculative drafts, `--fit` | 19 |
-| Public API | `include/llama.h` | The C API every tool uses | 8 |
-| Model runtime | `src/` | Loading a GGUF, building each step's compute graph, the chat memory (KV cache), the expert cache | 72 |
-| Model families | `src/models/` | One file per architecture (177 files): how its layers are wired | 8 |
-| Tensor library | `ggml/include/ggml.h`, `ggml/src/ggml.c` | ggml: tensor types, the list of operations (`GGML_OP_*`), graph building | 19 |
-| Scheduler | `ggml/src/ggml-backend*.cpp` | Splits a graph between the card and the processor, moves tensors | 6 |
-| Processor backend | `ggml/src/ggml-cpu/` | Every operation on the processor (`ops.cpp`, `ggml-cpu.c`) | 9 |
-| CUDA backend | `ggml/src/ggml-cuda/` | Every operation on NVIDIA cards (171 files: flash attention `fattn*`, expert products, copies) | 16 |
-| Vulkan backend | `ggml/src/ggml-vulkan/` | AMD, Intel and NVIDIA through Vulkan; shaders in `vulkan-shaders/` | 2 |
-| Card sharing | `ggml/src/ggml-rpc/` | `ggml-rpc-server` and its wire protocol, so one computer can use another's card | 10 |
-| Conversion | `convert_hf_to_gguf.py`, `conversion/`, `gguf-py/` | Hugging Face weights to GGUF; what each architecture's GGUF maps back to: [TRAINABLE-ARCH-MAP.md](TRAINABLE-ARCH-MAP.md) | 8 |
-| Tests | `tests/` | `test-backend-ops`, `test-llama-archs` and others | 10 |
+| Server | `tools/server/` | `llama-server`: the HTTP API Bob talks to (OpenAI-style chat, completions, slots, tasks) | 40 |
+| Command line and helpers | `common/` | Flags (`arg.cpp`), chat templates and tool-call parsers (`chat*.cpp`, `parsers/`), sampling, speculative drafts, `--fit` | 44 |
+| Public API | `include/llama.h` | The C API every tool uses | 14 |
+| Model runtime | `src/` | Loading a GGUF, building each step's compute graph, the chat memory (KV cache), the expert cache | 112 |
+| Model families | `src/models/` | One file per architecture (177 files): how its layers are wired | 27 |
+| Tensor library | `ggml/include/ggml.h`, `ggml/src/ggml.c` | ggml: tensor types, the list of operations (`GGML_OP_*`), graph building | 10 |
+| Scheduler | `ggml/src/ggml-backend*.cpp` | Splits a graph between the card and the processor, moves tensors | 11 |
+| Processor backend | `ggml/src/ggml-cpu/` | Every operation on the processor (`ops.cpp`, `ggml-cpu.c`) | 14 |
+| CUDA backend | `ggml/src/ggml-cuda/` | Every operation on NVIDIA cards (171 files: flash attention `fattn*`, expert products, copies) | 34 |
+| Vulkan backend | `ggml/src/ggml-vulkan/` | AMD, Intel and NVIDIA through Vulkan; shaders in `vulkan-shaders/` | 16 |
+| Card sharing | `ggml/src/ggml-rpc/` | `ggml-rpc-server` and its wire protocol, so one computer can use another's card | 15 |
+| Conversion | `convert_hf_to_gguf.py`, `conversion/`, `gguf-py/` | Hugging Face weights to GGUF; what each architecture's GGUF maps back to: [TRAINABLE-ARCH-MAP.md](TRAINABLE-ARCH-MAP.md) | 15 |
+| Tests | `tests/` | `test-backend-ops`, `test-llama-archs` and others | 42 |
+| Other card backends | `ggml/src/ggml-metal/`, `ggml-webgpu/`, `ggml-hexagon/`, `ggml-opencl/`, `ggml-sycl/`, `ggml-hip/` | Apple, WebGPU, Qualcomm, OpenCL, Intel SYCL and AMD HIP | 5 (0100, 0130, 0133, 0136, 0139) |
+| Multimodal, quantize, vendored | `tools/mtmd/`, `tools/quantize/`, `vendor/cpp-httplib/` | Picture reader, `llama-quantize`, the web library | 1, 2, 1 |
 
-Not touched by us: the other backends (`ggml-metal`, `ggml-sycl`, `ggml-hip`, `ggml-opencl`, `ggml-cann`, `ggml-musa`,
-`ggml-webgpu` and the rest), `tools/` apart from the server, `examples/`, the web UI (`tools/ui`, which Bob's builds
+Not touched by us: `ggml-cann`, `ggml-musa` and the other backends not in the table (Metal, WebGPU, Hexagon,
+OpenCL, SYCL and HIP get only small changes from 0100, 0130, 0133, 0136 and 0139), `tools/` apart from the server, `mtmd`, `quantize` and `rpc`, `examples/`, the web UI (`tools/ui`, which Bob's builds
 switch off), `docs/`, `ci/`.
 
 ## The files that matter most
@@ -36,22 +39,25 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 
 | File | Lines | Patches | What it is |
 |---|---:|---:|---|
-| `src/llama-moe-cache.cpp` / `.h` | 916 | 39 / 17 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive |
-| `src/llama-context.cpp` / `.h` | 5,185 | 37 / 12 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace) |
-| `src/llama-graph.cpp` / `.h` | 4,639 | 22 / 11 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
-| `tools/server/server-context.cpp` | 7,322 | 16 | Slots, tasks and routes of `llama-server` |
-| `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 13 | The CUDA backend's front door: picks a kernel per operation, fusions |
-| `src/llama-model.cpp` / `.h` | 4,190 | 10 / 8 | Loads weights and places them (card, RAM, drive) |
-| `src/llama-kv-cache.cpp` / `.h` | 3,130 | 10 / 7 | The chat memory (KV cache): cells, types, shifting |
-| `common/arg.cpp` | 4,843 | 10 | Every command-line flag |
-| `src/llama-cparams.h` | small | 9 | Context settings |
-| `tools/server/server-task.h` | small | 9 | Server task types |
-| `ggml/src/ggml-rpc/ggml-rpc.cpp` | 3,432 | 8 | Card sharing (protocol version, commands) |
-| `ggml/src/ggml-cuda/fattn*.cu*` | | 8 | CUDA flash attention (our q3_0 and q2_kv chat memory types read here) |
-| `include/llama.h` | 1,737 | 8 | Public API (our new calls are added here) |
-| `ggml/include/ggml.h`, `ggml/src/ggml.c` | 2,814, 8,115 | 7, 5 | ggml types and operations (`GGML_TYPE_Q3_0`, `GGML_TYPE_Q2_KV`, `GGML_OP_MOE_DOORBELL`) |
-| `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` | 12,400 | 6, 6 | Processor flash attention and the expert product |
-| `ggml/src/ggml-backend.cpp` | 2,991 | 6 | The scheduler |
+| `src/llama-moe-cache.cpp` / `.h` | 916 | 42 / 17 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive |
+| `src/llama-context.cpp` / `.h` | 5,185 | 57 / 15 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace) |
+| `src/llama-graph.cpp` / `.h` | 4,639 | 31 / 19 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
+| `tools/server/server-context.cpp` | 7,322 | 31 | Slots, tasks and routes of `llama-server` |
+| `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 25 | The CUDA backend's front door: picks a kernel per operation, fusions |
+| `src/llama-model.cpp` / `.h` | 4,190 | 22 / 16 | Loads weights and places them (card, RAM, drive) |
+| `src/llama-kv-cache.cpp` / `.h` | 3,130 | 15 / 10 | The chat memory (KV cache): cells, types, shifting |
+| `common/arg.cpp` | 4,843 | 12 | Every command-line flag |
+| `src/llama-cparams.h` | small | 13 | Context settings |
+| `tools/server/server-task.h` | small | 14 | Server task types |
+| `ggml/src/ggml-rpc/ggml-rpc.cpp` | 3,432 | 13 | Card sharing (protocol version, commands) |
+| `ggml/src/ggml-cuda/fattn*.cu*` | | 8 | 11
+| `include/llama.h` | 1,737 | 14 | Public API (our new calls are added here) |
+| `ggml/include/ggml.h`, `ggml/src/ggml.c` | 2,814, 8,115 | 10, 8 | ggml types and operations (`GGML_TYPE_Q3_0`, `GGML_TYPE_Q2_KV`, `GGML_OP_MOE_DOORBELL`) |
+| `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` | 12,400 | 9, 10 | Processor flash attention and the expert product |
+| `ggml/src/ggml-backend.cpp` | 2,991 | 10 | The scheduler |
+| `common/speculative.cpp` | | 8 | Guessing ahead (MTP, draft brains, lookups): rounds, gates, trees |
+| `ggml/src/ggml-vulkan/ggml-vulkan.cpp` | | 16 | The Vulkan backend's front door |
+| `src/models/qwen4exp.cpp`, `qwen35.cpp` | | 8, 2 | Qwen 4 and Qwen 3.5 / 3.6 graphs (dense prep, QSA, MTP head) |
 
 ## Files our patches add
 
@@ -65,6 +71,11 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-cuda/wddm-budget.{cu,cuh}`: card memory planned by Windows' own budget.
 - `ggml/src/ggml-cuda/template-instances/fattn-vec-instance-*q3_0*`, `*q2_kv*`: flash attention for our chat memory types.
 - `ggml/src/ggml-rpc/scut.{h,cpp}`, `scut-seal.h`: SCUT, the faster card-sharing link.
+- `ggml/src/ggml-cuda/flyx/` (22 files, 0232-0234, 0283): FLYX's 1-16 row round kernels, decoder and tuning tables (enwove/flyx, Apache-2.0; its `LAMPLIGHT.md` says what changed).
+- `ggml/src/ggml-cuda/libtrellis/` (10 files, 0139): the NariQ trellis decoder library.
+- `tools/server/flyx/` (22 files, 0272): FLYX's document readers, vendored unchanged (Apache-2.0, `flyx/LICENSE`, `flyx/NOTICE`).
+- `common/imatrix-loader.{h,cpp}` (0217): importance-matrix reading for `llama-quantize --target-size`.
+- `ggml/src/ggml-cuda/template-instances/` (37 new files) and `ggml/src/ggml-vulkan/vulkan-shaders/` (25 new files) in all: kernel instances and shaders for our types and rounds.
 - `ggml/src/ggml-vulkan/vulkan-shaders/` (4 files): Vulkan shaders.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes (Dec 8: `q4-heads.sh`/`q4-heads.py` make old/new Qwen 4 MTP-only files on the pod with `convert_hf_to_gguf.py --mtp` and `llama-quantize`, both unchanged).
@@ -72,7 +83,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `src/models/ergo.cpp`, `conversion/ergo.py` (0312): Amazon Ergo, and cut Ergo with a different expert count per layer (`llama_hparams::n_expert_arr`, `n_expert_layer()`, `n_expert_varies()` in `src/llama-hparams.{h,cpp}`; the per-layer checks in `llama_model_base::load_hparams`; the refusals in `llama-context.cpp`, `llama-adapter.cpp`, `llama-expert-tiers.cpp`).
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
-  architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294). No llama.cpp file changes.
+  architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
 
 ## How a reply flows through it
 
