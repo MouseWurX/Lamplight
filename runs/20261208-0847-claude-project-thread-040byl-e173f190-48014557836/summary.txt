@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-ship2: words differ from plain (NO,NO,NO,-)
 NVIDIA L40S, 595.112.07, 46068 MiB
 vulkan device: 1
 total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
@@ -23,9 +23,16 @@ MTP tensors with the same bytes in both: 31 (mtp.fc_embedding.weight, mtp.fc_hid
 convert new failed with the pinned transformers, retrying with the newest
 shipped head types: blk.40.nextn.eh_proj.weight=Q5_K, blk.40.nextn.hc_head_norm.weight=F32, blk.40.nextn.hc_head_down.weight=Q5_K, blk.40.nextn.hc_head_up.weight=Q5_K, blk.40.hc_attn_norm.weight=F32, blk.40.hc_attn_down_inject.weight=Q5_K, blk.40.hc_attn_up.weight=Q5_K, blk.40.ffn_down_exps.weight=Q5_K, blk.40.ffn_gate_exps.weight=Q5_K, blk.40.ffn_up_exps.weight=Q5_K, blk.40.ffn_gate_inp.weight=F32, blk.40.ffn_down_shexp.weight=Q5_K, blk.40.ffn_gate_shexp.weight=Q5_K, blk.40.ffn_up_shexp.weight=Q5_K, blk.40.ffn_gate_inp_shexp.weight=F32, blk.40.hc_ffn_norm.weight=F32, blk.40.hc_ffn_down_inject.weight=Q5_K, blk.40.hc_ffn_up.weight=Q5_K, blk.40.indexer.q_proj.weight=BF16, blk.40.indexer.k_proj.weight=BF16, blk.40.indexer.k_norm.weight=F32, blk.40.indexer.q_norm.weight=F32, blk.40.attn_k_norm.weight=F32, blk.40.attn_k.weight=Q5_K, blk.40.attn_output.weight=Q5_K, blk.40.attn_q_norm.weight=F32, blk.40.attn_q.weight=Q5_K, blk.40.attn_v.weight=Q5_K, blk.40.nextn.enorm.weight=F32, blk.40.nextn.hnorm.weight=F32
 token_embd/output: IQ4_NL Q6_K
+new head: quantized to the shipped types (1.3G)
+old head: quantized to the shipped types (1.3G)
+old/new MTP files: 32/32 tensors; type differences: none
+-rw-r--r-- 1 root root 3763560096 Dec  8 10:30 /workspace/w/q4heads/new-bf16.gguf
+-rw-r--r-- 1 root root 1308077728 Dec  8 10:32 /workspace/w/q4heads/new.gguf
+-rw-r--r-- 1 root root 1308077728 Dec  8 10:33 /workspace/w/q4heads/old.gguf
 
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
   cu-q4-plain       11.4     11.2     11.1        526    1.29 / -         -, -, -          ref,ref,ref,-   -/-/-
+  cu-q4-ship2       22.7     18.1     20.3        527    1.11 / -         324/371, 222/367, 266/340 NO,NO,NO,-      -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Tests
