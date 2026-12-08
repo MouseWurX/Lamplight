@@ -307,10 +307,10 @@ for (;;) {
       if (waiting.has(run)) reqs.set(run, req);
       const age = req.queued ? (Date.now() - Date.parse(req.queued)) / 3600e3 : 0;
       if (age > MAX_AGE_H) { if (waiting.has(run)) { waiting.delete(run); pushResults(folders.get(run) || `runs/expired-${run}`, { "summary.txt": `not run: no card free on RunPod for ${MAX_AGE_H} h\n` }, `stand-in ${run}: gave up`); } done.add(run); saveDone(); continue; }
-      // Batching (the owner, Dec 7): one test at a time per commit, and a newer commit replaces a test still waiting for a card.
+      // Batching (the owner, Dec 7): one test at a time per commit, and a newer commit replaces a test not started yet (queued or waiting for a card).
       const key = (o) => `${o.runs || ""}|${o.rows || ""}`;
       const newer = all.find((o) => o !== req && o.branch === req.branch && o.ref !== req.ref && String(o.queued) > String(req.queued) && (!done.has(String(o.run)) || running.has(String(o.run)) || waiting.has(String(o.run))));
-      if (waiting.has(run) && newer) {
+      if (newer) {   // not started yet (a running test is skipped above)
         waiting.delete(run); done.add(run); saveDone();
         log(`run ${run}: replaced by run ${newer.run} (newer commit ${String(newer.ref).slice(0, 8)} on ${req.branch})`);
         pushResults(folderFor(req), { "summary.txt": `not run: replaced by run ${newer.run}, a newer commit (${String(newer.ref).slice(0, 8)}) on the same branch\n` }, `stand-in ${run}: replaced`);
