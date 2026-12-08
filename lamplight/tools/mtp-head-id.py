@@ -10,7 +10,9 @@ import glob, hashlib, json, os, re, struct, sys, urllib.request
 # fingerprint = sha256 over the names and bytes of the F32 tensors in PROBE that the file has, first 16 hex digits
 PROBE = ("nextn.enorm.weight", "nextn.hnorm.weight", "attn_q_norm.weight", "attn_k_norm.weight")
 KNOWN = {
-    # Qwen/Qwen4-35B-A3B, filled from .github/workflows/mtp-head-id.yml (Unsloth's files before and after Dec 7)
+    # Qwen/Qwen4-35B-A3B, from .github/workflows/mtp-head-id.yml (Dec 8): the same in UD-Q4_K_XL, Q8_0 and every MTP/ file
+    "c0bc38e9c8a1289b": "qwen4-35b-a3b original MTP head (before Dec 7; Unsloth rev 85a5118)",
+    "80aa6346046b3bbc": "qwen4-35b-a3b MTP head of Qwen's Dec 7 update (Unsloth from Dec 7, rev 252c8a4)",
 }
 
 class Src:
