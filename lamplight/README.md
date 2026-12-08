@@ -1,0 +1,20 @@
+# The lamplight/ folder
+
+Everything here is Lamplight's own; the rest of the repo keeps llama.cpp's layout so a move to a newer llama.cpp stays
+a clean replay of our commits. The project's front page is the [top-level README](../README.md).
+
+| Path | What it holds |
+|---|---|
+| `BASE` | The llama.cpp tag and commit Lamplight sits on (b12359). Read by the tools and CI. |
+| `VERSION` | Lamplight's release number N (release names are `lamplight-<N>b<llama.cpp build>`). |
+| `CAPABILITIES.md` | Every patch's capability in one list: keys, default, GUPPI, tested, release (0320, generated). |
+| `PATCHES.md` | What each patch is for, its keys, and where its ideas come from. |
+| `ENGINE-MAP.md` | Where each patch hooks into llama.cpp, and the rebase checklist. |
+| `llama-cpp-map.md` | Map of llama.cpp itself, and which parts our patches touch. |
+| `TESTED.md` | Tested hardware, brains and speeds. |
+| `TRAINABLE-ARCH-MAP.md`, `trainable-arch/` | GGUF to Hugging Face map per architecture (0294). |
+| `tests/` | Engine checks: one script or C++ test per patch, named after it. |
+| `bench/` | Rented-card bench kits. `standin/` is the default test path (0291). |
+| `handoffs/` | Handoff notes for work still in progress. |
+| `tools/` | Hand-run tools: `try-newer.sh` (replay onto a newer llama.cpp), `export-patches.sh` (commits as `.patch` files), `vk-tune.py` (Vulkan tuning tables), `capabilities.py` (writes `CAPABILITIES.md`). |
+| `ci/` | Scripts and settings the workflows in `.github/workflows/` use: build, publish, the weekly newer-llama.cpp and engine-watch checks (`watch.json`), and `lamplight-vulkan.json`, which ships next to our Vulkan backend. |

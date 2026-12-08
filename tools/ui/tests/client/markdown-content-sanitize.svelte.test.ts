@@ -157,4 +157,22 @@ describe('MarkdownContent end to end', () => {
 
 		if (component) unmount(component);
 	});
+	// Lamplight 0298 (no data out): raw HTML may not make the browser fetch from another host by itself
+	it('drops web-address media and CSS url() (no data out)', () => {
+		const html = DOMPurify.sanitize(
+			'<p><img src="https://evil.example/a.png?q=secret" alt="x"></p>' +
+				'<img srcset="//evil.example/b.png 2x">' +
+				'<video poster="https://evil.example/p.png"><source src="https://evil.example/v.mp4"></video>' +
+				'<span style="color: red; background: url(https://evil.example/c.png)">t</span>' +
+				'<img src="data:image/png;base64,AAAA">',
+			SAFE_HTML_CONFIG
+		) as unknown as string;
+		const again = roundTrip(html);
+
+		expect(again).not.toMatch(/(src|srcset|poster)="(https?:)?\/\/evil/);
+		expect(again).not.toMatch(/url\(/);
+		expect(again).toContain('href="https://evil.example/a.png?q=secret"');
+		expect(again).toContain('src="data:image/png;base64,AAAA"');
+		expect(again).toContain('color: red');
+	});
 });

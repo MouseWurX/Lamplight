@@ -26,6 +26,7 @@
 #endif
 #include "gguf.h"
 #include "http.h"
+#include "download.h"
 
 #include <algorithm>
 #include <atomic>
@@ -233,7 +234,7 @@ size_t resolve(std::string & err) {
         cli.set_follow_location(false);
         cli.set_connection_timeout(30);
         cli.set_read_timeout(60);
-        httplib::Headers h = { { "Range", "bytes=0-0" }, { "User-Agent", "lamplight-grow-get" } };
+        httplib::Headers h = { { "Range", "bytes=0-0" }, { "User-Agent", common_download_user_agent() } };
         if (hop == 0 && !g_token.empty()) {
             h.emplace("Authorization", "Bearer " + g_token);
         }
@@ -445,7 +446,7 @@ struct downloader {
                     }
                 }
                 httplib::Headers h = { { "Range", "bytes=" + std::to_string(r.first) + "-" + std::to_string(r.second - 1) },
-                                       { "User-Agent", "lamplight-grow-get" } };
+                                       { "User-Agent", common_download_user_agent() } };
                 size_t at = r.first;
                 bool bad = false;
                 bool changed = false;

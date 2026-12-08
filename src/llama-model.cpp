@@ -350,6 +350,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_hrm_text(params);
         case LLM_ARCH_BEAM:
             return new llama_model_beam(params);
+        case LLM_ARCH_ERGO:
+            return new llama_model_ergo(params);
         case LLM_ARCH_LIMITE:
             return new llama_model_limite(params);
         case LLM_ARCH_COGVLM:
@@ -1594,7 +1596,9 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     GGML_ASSERT(hparams.n_layer_all > 0 && hparams.n_layer_all <= LLAMA_MAX_LAYERS);
     ml.get_key(LLM_KV_NEXTN_PREDICT_LAYERS,    hparams.n_layer_nextn,   false);
     GGML_ASSERT(hparams.n_layer_nextn <= hparams.n_layer_all);
-    ml.get_key(LLM_KV_EXPERT_COUNT,            hparams.n_expert,        false);
+    std::fill(hparams.n_expert_arr.begin(), hparams.n_expert_arr.end(), 0);
+    ml.get_key_or_arr(LLM_KV_EXPERT_COUNT,      hparams.n_expert_arr,      hparams.n_layer_all, false);
+    hparams.n_expert = hparams.n_expert_max();
     std::fill(hparams.n_expert_used_arr.begin(), hparams.n_expert_used_arr.end(), 0);
     ml.get_key_or_arr(LLM_KV_EXPERT_USED_COUNT, hparams.n_expert_used_arr, hparams.n_layer_all, false);
     ml.get_key(LLM_KV_EXPERT_GROUP_COUNT,      hparams.n_expert_groups, false);
@@ -1603,6 +1607,7 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     if (arch == LLM_ARCH_HUNYUAN_VL || arch == LLM_ARCH_HUNYUAN_DENSE) {
         if (hparams.n_expert <= 1) {
             hparams.n_expert = 0;
+            std::fill(hparams.n_expert_arr.begin(),      hparams.n_expert_arr.end(),      0);
             std::fill(hparams.n_expert_used_arr.begin(), hparams.n_expert_used_arr.end(), 0);
         }
     }
@@ -1624,19 +1629,52 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     // models may route a different number of experts per layer, so validate the maximum
     uint32_t n_expert_used_max = hparams.n_expert_used_max();
 
-    GGML_ASSERT(hparams.n_expert <= LLAMA_MAX_EXPERTS);
-    GGML_ASSERT(n_expert_used_max <= hparams.n_expert);
+    if (hparams.n_expert > LLAMA_MAX_EXPERTS) {
+        throw std::runtime_error(format("n_expert (%u) exceeds LLAMA_MAX_EXPERTS (%d)", hparams.n_expert, LLAMA_MAX_EXPERTS));
+    }
+    if (n_expert_used_max > hparams.n_expert) {
+        throw std::runtime_error(format("n_expert_used_max (%u) exceeds n_expert (%u)", n_expert_used_max, hparams.n_expert));
+    }
+    for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
+        const uint32_t n_exp = hparams.n_expert_layer(il);
+        const uint32_t n_exp_used = hparams.n_expert_used(il);
+        if (n_exp_used > n_exp) {
+            throw std::runtime_error(format("layer %u has n_expert_used (%u) > n_expert (%u)", il, n_exp_used, n_exp));
+        }
+    }
     if (hparams.n_expert > 0) {
-        GGML_ASSERT(n_expert_used_max > 0);
-        GGML_ASSERT(hparams.n_expert_groups < hparams.n_expert);
+        if (n_expert_used_max == 0) {
+            throw std::runtime_error("n_expert > 0 requires n_expert_used_max > 0");
+        }
+        if (hparams.n_expert_groups >= hparams.n_expert) {
+            throw std::runtime_error(format("n_expert_groups (%u) >= n_expert (%u)", hparams.n_expert_groups, hparams.n_expert));
+        }
+        for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
+            const uint32_t n_exp = hparams.n_expert_layer(il);
+            if (n_exp > 0) {
+                if (hparams.n_expert_groups >= n_exp) {
+                    throw std::runtime_error(format("layer %u has n_expert_groups (%u) >= n_expert (%u)", il, hparams.n_expert_groups, n_exp));
+                }
+                if (hparams.n_expert_groups > 1 && n_exp % hparams.n_expert_groups != 0) {
+                    throw std::runtime_error(format("layer %u has n_expert (%u) not divisible by n_expert_groups (%u)", il, n_exp, hparams.n_expert_groups));
+                }
+            }
+        }
         if (hparams.n_expert_groups > 1) {
-            GGML_ASSERT(hparams.n_expert % hparams.n_expert_groups == 0);
-            GGML_ASSERT(hparams.n_group_used > 0);
-            GGML_ASSERT(hparams.n_group_used < hparams.n_expert_groups);
+            if (hparams.n_group_used == 0) {
+                throw std::runtime_error("n_expert_groups > 1 requires n_group_used > 0");
+            }
+            if (hparams.n_group_used >= hparams.n_expert_groups) {
+                throw std::runtime_error(format("n_group_used (%u) >= n_expert_groups (%u)", hparams.n_group_used, hparams.n_expert_groups));
+            }
         }
     } else {
-        GGML_ASSERT(n_expert_used_max == 0);
-        GGML_ASSERT(hparams.n_expert_groups == 0);
+        if (n_expert_used_max != 0) {
+            throw std::runtime_error(format("n_expert == 0 requires n_expert_used_max == 0, got %u", n_expert_used_max));
+        }
+        if (hparams.n_expert_groups != 0) {
+            throw std::runtime_error(format("n_expert == 0 requires n_expert_groups == 0, got %u", hparams.n_expert_groups));
+        }
     }
 
     std::fill(hparams.n_head_arr.begin(),       hparams.n_head_arr.end(),       0);
@@ -1764,6 +1802,36 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
 
     // per-arch hparams
     load_arch_hparams(ml);
+
+    // arch-aware per-layer expert validation (after load_arch_hparams populates n_layer_dense_lead, etc.)
+    if (hparams.n_expert > 0) {
+        for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
+            const uint32_t n_exp = hparams.n_expert_layer(il);
+            const uint32_t n_exp_used = hparams.n_expert_used(il);
+            if (n_exp_used > n_exp) {
+                throw std::runtime_error(format("layer %u has n_expert_used (%u) > n_expert (%u)", il, n_exp_used, n_exp));
+            }
+            if (arch == LLM_ARCH_ERGO) {
+                // Lamplight 0312: a leading dense layer has no experts, so its counts are not checked. Upstream #33735
+                // refuses a used count there, which refuses every Ergo file written with one count for all layers
+                // (scalar keys, as upstream's own converter writes them).
+                if (il < hparams.n_layer_dense_lead) {
+                    continue;
+                } else if (il < hparams.n_layer()) {
+                    if (n_exp == 0) {
+                        throw std::runtime_error(format("ergo: routed layer %u has n_expert == 0", il));
+                    }
+                    if (n_exp_used == 0) {
+                        throw std::runtime_error(format("ergo: routed layer %u has n_expert_used == 0", il));
+                    }
+                }
+            } else if (arch != LLM_ARCH_NEMOTRON_H && n_exp > 0 && n_exp_used == 0) {
+                if (il >= hparams.n_layer_dense_lead && il < hparams.n_layer() && hparams.moe_every_n_layers == 0) {
+                    throw std::runtime_error(format("layer %u has n_expert (%u) > 0 but n_expert_used == 0", il, n_exp));
+                }
+            }
+        }
+    }
 
     pimpl->n_bytes = ml.n_bytes;
 
@@ -3075,8 +3143,8 @@ void llama_model::print_info() const {
         LLAMA_LOG_INFO("%s: f_attn_scale          = %.1e\n",   __func__, hparams.f_attention_scale);
         LLAMA_LOG_INFO("%s: f_attn_value_scale    = %.4f\n",   __func__, hparams.f_attn_value_scale);
         LLAMA_LOG_INFO("%s: n_ff                  = %s\n",     __func__, print_f([&](uint32_t il) { return hparams.n_ff(il); }, hparams.n_layer_all).c_str());
-        LLAMA_LOG_INFO("%s: n_expert              = %u\n",     __func__, hparams.n_expert);
-        LLAMA_LOG_INFO("%s: n_expert_used         = %u\n",     __func__, hparams.n_expert_used());
+        LLAMA_LOG_INFO("%s: n_expert              = %s\n",     __func__, print_f([&](uint32_t il) { return hparams.n_expert_layer(il); }, hparams.n_layer_all).c_str());
+        LLAMA_LOG_INFO("%s: n_expert_used         = %s\n",     __func__, print_f([&](uint32_t il) { return hparams.n_expert_used(il); }, hparams.n_layer_all).c_str());
         LLAMA_LOG_INFO("%s: n_expert_groups       = %d\n",     __func__, hparams.n_expert_groups);
         LLAMA_LOG_INFO("%s: n_group_used          = %d\n",     __func__, hparams.n_group_used);
         LLAMA_LOG_INFO("%s: causal attn           = %d\n",     __func__, hparams.causal_attn);
@@ -4351,6 +4419,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_NANBEIGE:
         case LLM_ARCH_POCKETTTS:
         case LLM_ARCH_LIMITE:
+        case LLM_ARCH_ERGO:
             return LLAMA_ROPE_TYPE_NORM;
         case LLM_ARCH_BAILINGMOE3:
             // VL files carry mrope sections; text-only files keep NORM rope

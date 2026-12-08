@@ -1,5 +1,4 @@
 #include "server-context.h"
-#include "spec-width.h" // Lamplight 0224
 #include <atomic>
 #include <tuple> // Lamplight 0268
 #include <thread>
@@ -664,56 +663,6 @@ struct server_slot {
     int32_t spec_gate_skip    = 0;     // words left to write without drafts
     int32_t spec_gate_backoff = 8;
     int32_t spec_gate_steps   = 0;     // drafts checked since the last pause
-
-    // Lamplight 0142 (LLAMA_SPEC_GATE_TIME=1): drafting goes on only while it writes faster. The time and the words
-    // of each round are kept apart for rounds that asked the drafter and rounds that didn't (words per millisecond,
-    // averaged). While drafting is behind, the slot writes without drafts (8 words, doubling up to 256), then asks
-    // again; while it is ahead, one round in 32 goes without, so both figures follow the reply. Idea from PolyStrata (MIT).
-    int64_t spt_t_last       = -1;    // when the last round started (us), -1 before the reply's first
-    int32_t spt_n_last       = 0;     // words written when it started
-    bool    spt_last_drafted = false; // whether that round asked the drafter
-    double  spt_rate[2]      = { -1.0, -1.0 }; // words per ms: [0] rounds without drafts, [1] rounds with
-    int32_t spt_n[2]         = { 0, 0 };
-    int32_t spt_rounds       = 0;
-
-    // Lamplight 0142: called once a round, before the drafter is asked; true when it paused drafting
-    bool spec_time_step() {
-        const int64_t now = ggml_time_us();
-        if (spt_t_last >= 0) {
-            const double ms    = (now - spt_t_last)/1000.0;
-            const int    words = stats.n_gen - spt_n_last;
-            if (ms > 0.0 && words > 0) {
-                const int k = spt_last_drafted ? 1 : 0;
-                const double r = words/ms;
-                spt_rate[k] = spt_rate[k] < 0.0 ? r : 0.8*spt_rate[k] + 0.2*r;
-                spt_n[k]++;
-            }
-        }
-        spt_t_last = now;
-        spt_n_last = stats.n_gen;
-        spt_rounds++;
-        if (spec_gate_skip > 0 || spt_n[1] < 2) {
-            return false; // writing without drafts already, or drafting not measured yet
-        }
-        if (spt_n[0] < 2) {
-            spec_gate_skip = 1; // a round without drafts, to have something to compare with
-            return false;
-        }
-        if (spt_rate[1] < spt_rate[0]) {
-            spec_gate_skip    = spec_gate_backoff;
-            spec_gate_backoff = std::min(256, spec_gate_backoff*2);
-            spt_n[1]          = 0; // the next try decides on its own rounds
-            return true;
-        }
-        spec_gate_backoff = 8;
-        if (spt_rounds % 32 == 0) {
-            spec_gate_skip = 1;
-        }
-        return false;
-    }
-    // Lamplight 0224 (LLAMA_SPEC_WIDTH=auto): this slot's acceptance by position and the round being timed
-    spec_width_chooser spec_w;
-
     std::mt19937 spec_synth_rng;
 
     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
@@ -862,12 +811,6 @@ struct server_slot {
         spec_gate_skip    = 0;
         spec_gate_backoff = 8;
         spec_gate_steps   = 0;
-        spt_t_last        = -1; // Lamplight 0142
-        spt_last_drafted  = false;
-        spt_rate[0] = spt_rate[1] = -1.0;
-        spt_n[0]    = spt_n[1]    = 0;
-        spt_rounds        = 0;
-        spec_w.w_max      = 0; // Lamplight 0224: the next round starts the chooser over
 
         last_nl_pos    = 0;
         generated      = {};
@@ -1507,13 +1450,6 @@ public:
     // Lamplight 0034: LLAMA_SPEC_GATE, the share of drafted words that must be kept for drafting to go on (0 = off)
     float  spec_gate_rate   = 0.0f;
     size_t spec_gate_pauses = 0;
-    bool   spec_gate_time   = false; // Lamplight 0142: LLAMA_SPEC_GATE_TIME=1
-    size_t spec_time_pauses = 0;
-    // Lamplight 0224: LLAMA_SPEC_WIDTH=auto, the most guesses a round may take (0 = off), the cost of a round by
-    // width on this machine (shared by the slots), and the acceptance by position the replies so far had
-    int32_t              spec_width_max = 0;
-    spec_width_costs     spec_w_costs;
-    std::vector<double>  spec_w_prior;
     int    spec_tree_width  = 0;     // Lamplight 0262: LLAMA_SPEC_TREE=<guesses a round>, 0 = chains
     bool   spec_tree_logged = false; // the first tree round is logged (every one with tracing)
 
@@ -1601,8 +1537,6 @@ private:
     int trace = 0;        // env: LLAMA_TRACE
     int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
     int slots_n_diff = 0; // env: LLAMA_SERVER_SLOTS_N_DIFF
-    int ckpt_user_min = 0; // env: LLAMA_CKPT_LEAN (Lamplight 0194): no break nor checkpoint at a user message before it
-    bool ckpt_lean = false; // env: LLAMA_CKPT_LEAN=1 (Lamplight 0194)
 
     int n_empty_consecutive = 0;
 
@@ -1614,6 +1548,14 @@ private:
 
     std::vector<uint8_t> expert_keep; // empty = all experts on
     json dials_now = json::array();   // Lamplight dials as they were set, empty = everything at 1
+
+    // Lamplight 0315 live-cvec: the control vector set through POST /control-vector (empty = none set live),
+    // kept so a context remade by POST /context or a wake from sleep gets it again
+    bool    cvec_live  = false; // true once set or cleared live: it then wins over --control-vector on a remade context
+    std::vector<float> cvec_data;
+    int32_t cvec_start = -1;
+    int32_t cvec_end   = -1;
+    json    cvec_now   = nullptr;
     server_expert_trace etrace;
 
     int32_t podds_in_batch = 0; // Lamplight: places scored for prompt_odds in the batch being filled
@@ -1723,7 +1665,7 @@ private:
     static constexpr const char * CONTEXT_KEYS[] = {
         "LLAMA_KV_SPLIT", "LLAMA_MOE_CACHE_LEND", "LLAMA_MOE_CACHE_LEND_BEHIND", "LLAMA_MOE_CACHE_READ_LAYERS",
         "LLAMA_MOE_CACHE_CPU_READ", "LLAMA_MOE_CACHE_LEARN", "LLAMA_MOE_CACHE_LEARN_MARGIN",
-        "LLAMA_KQ_MASK_BUILD", "LLAMA_KQ_MASK_POS", "LLAMA_SPEC_GATE", "LLAMA_SPEC_WIDTH", "LLAMA_SPEC_WIDTH_MAX",
+        "LLAMA_KQ_MASK_BUILD", "LLAMA_KQ_MASK_POS", "LLAMA_SPEC_GATE",
     };
 
     static void context_key_put(const std::string & name, const std::optional<std::string> & value) {
@@ -2018,27 +1960,6 @@ private:
             have_params_first = true;
         }
         spec_gate_rate = 0.0f; // Lamplight 0017: a context change may have turned the key off
-        spec_gate_time = false;
-        spec_width_max = 0; // Lamplight 0224
-        if (const char * sw = getenv("LLAMA_SPEC_WIDTH"); sw != nullptr && *sw != '\0') {
-            if (strcmp(sw, "auto") == 0) {
-                int w = params.speculative.draft.n_max;
-                if (const char * wm = getenv("LLAMA_SPEC_WIDTH_MAX"); wm != nullptr && atoi(wm) > 0) {
-                    w = std::min(atoi(wm), params.speculative.draft.n_max);
-                }
-                spec_width_max = std::max(1, std::min(w, 64));
-                spec_w_costs   = {};
-                spec_w_costs.resize(spec_width_max);
-                spec_w_prior.assign(spec_width_max, 0.7);
-                SRV_INF("guesses a round chosen by measured cost, up to %d (LLAMA_SPEC_WIDTH=auto; --spec-draft-n-max sets the most)\n", spec_width_max);
-            } else {
-                SRV_WRN("!!! LLAMA_SPEC_WIDTH=%s NOT USED: it must be auto\n", sw);
-            }
-        }
-        if (const char * gt = getenv("LLAMA_SPEC_GATE_TIME"); gt != nullptr && strcmp(gt, "1") == 0) {
-            spec_gate_time = true; // Lamplight 0142
-            SRV_INF("%s", "drafts go on only while they write faster (LLAMA_SPEC_GATE_TIME=1)\n");
-        }
         if (const char * g = getenv("LLAMA_SPEC_GATE"); g != nullptr && *g != '\0') {
             const float v = (float) atof(g);
             if (v > 0.0f && v < 1.0f) {
@@ -2179,6 +2100,20 @@ private:
         }
 
         vocab = llama_model_get_vocab(model_tgt);
+
+        // Lamplight 0315 live-cvec: a context made again keeps the control vector that was set live
+        if (cvec_live && cvec_data.empty()) {
+            llama_set_adapter_cvec(ctx_tgt, nullptr, 0, llama_model_n_embd(model_tgt), -1, -1);
+        } else if (cvec_live) {
+            const int32_t n_embd_now = llama_model_n_embd(model_tgt);
+            if (cvec_data.size() != (size_t) n_embd_now * (llama_model_n_layer(model_tgt) - 1) ||
+                llama_set_adapter_cvec(ctx_tgt, cvec_data.data(), cvec_data.size(), n_embd_now, cvec_start, cvec_end) != 0) {
+                SRV_WRN("%s", "the live control vector does not fit the new context, it is cleared\n");
+                llama_set_adapter_cvec(ctx_tgt, nullptr, 0, n_embd_now, -1, -1);
+                cvec_data.clear();
+                cvec_now = nullptr;
+            }
+        }
 
         try {
             decision.init(model_tgt);
@@ -2483,18 +2418,6 @@ private:
 
             if (slots_n_diff) {
                 SRV_WRN("LLAMA_SERVER_SLOTS_N_DIFF = %d\n", slots_n_diff);
-            }
-        }
-
-        {
-            // Lamplight 0194 (after Avalon 5f1cdc76), LLAMA_CKPT_LEAN=1: less host work around the context checkpoints.
-            // Off unless set
-            const char * LLAMA_CKPT_LEAN = getenv("LLAMA_CKPT_LEAN");
-            ckpt_lean = LLAMA_CKPT_LEAN != nullptr && strcmp(LLAMA_CKPT_LEAN, "1") == 0;
-            if (ckpt_lean) {
-                const char * um = getenv("LLAMA_CKPT_USER_MIN");
-                ckpt_user_min = um != nullptr && *um != '\0' ? std::max(0, atoi(um)) : 512;
-                SRV_INF("LLAMA_CKPT_LEAN = 1 (no checkpoint break before %d tokens, same-state checkpoints kept, freed off the main thread)\n", ckpt_user_min);
             }
         }
 
@@ -3874,33 +3797,8 @@ private:
     }
 
     // n_tokens_cur: the number of tokens added to the batch for the current slot
-    // Lamplight 0194 (LLAMA_CKPT_LEAN=1): a checkpoint that goes and is held nowhere else (not by the RAM cache) is freed
-    // by a thread of its own, not between two batches (about 10 ms per 100 MiB state)
-    void ckpt_drop(std::shared_ptr<const common_prompt_checkpoint> & ckpt) const {
-        if (ckpt_lean && ckpt && ckpt.use_count() == 1 && ckpt->size() >= (1u << 20)) {
-            std::thread([gone = std::move(ckpt)]() mutable { gone.reset(); }).detach();
-        }
-    }
-
     void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max) {
         const int id_task = slot.task->id;
-
-        // Lamplight 0194 (LLAMA_CKPT_LEAN=1, after Avalon 5f1cdc76): a checkpoint already made at this n_tokens holds the
-        // same state (the checkpoints kept cover tokens of this prompt only, the others were erased when it came), so it
-        // is kept instead of copied again. The checkpoint a request was restored from, at its last user message, was
-        // made a second time before its first batch. Only one made by a task (not read from a slot file, which may not load)
-        // with its draft part when there is a draft
-        if (ckpt_lean) {
-            const int64_t n_tokens_new = slot.prompt.n_tokens() - n_tokens_cur;
-            for (auto & c : slot.prompt.checkpoints) {
-                if (c->n_tokens == n_tokens_new && c->id_task != -1 && !c->data_tgt.empty() &&
-                        (ctx_dft == nullptr || !c->data_dft.empty())) {
-                    // (it is shared with the RAM cache, so it keeps the id of the task that made it)
-                    SLT_INF(slot, "context checkpoint at n_tokens = %" PRId64 " already made, kept\n", c->n_tokens);
-                    return;
-                }
-            }
-        }
 
         // evict checkpoints within min-step of a previous checkpoint, unless they were
         // created by the current task
@@ -3914,7 +3812,6 @@ private:
                 SLT_TRC(slot, "erasing context checkpoint too close to an earlier one (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                         cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
-                ckpt_drop(*it);
                 it = slot.prompt.checkpoints.erase(it);
                 continue;
             }
@@ -3930,7 +3827,6 @@ private:
             SLT_WRN(slot, "erasing old context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                     cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
-            ckpt_drop(slot.prompt.checkpoints.front());
             slot.prompt.checkpoints.erase(slot.prompt.checkpoints.begin());
         }
 
@@ -3940,7 +3836,6 @@ private:
             for (auto it = slot.prompt.checkpoints.begin(); it != slot.prompt.checkpoints.end(); ) {
                 if ((*it)->n_tokens == n_tokens_new) {
                     SLT_TRC(slot, "superseding context checkpoint at n_tokens = %" PRId64 "\n", (*it)->n_tokens);
-                    ckpt_drop(*it);
                     it = slot.prompt.checkpoints.erase(it);
                 } else {
                     ++it;
@@ -4976,6 +4871,30 @@ private:
                     };
                     queue_results.send(std::move(res));
                 } break;
+            case SERVER_TASK_TYPE_CVEC: // Lamplight 0315 live-cvec
+                {
+                    if (!params_base.live_cvec) {
+                        send_error(task, "the live control vector is off: start llama-server with --live-control-vector "
+                                         "(or LAMPLIGHT_LIVE_CONTROL_VECTOR=1)", ERROR_TYPE_NOT_SUPPORTED);
+                        break;
+                    }
+                    if (!task.cvec.is_null()) {
+                        std::string err = set_cvec(task.cvec);
+                        if (!err.empty()) {
+                            send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
+                    }
+                    auto res = std::make_unique<server_task_result_expert_mask>();
+                    res->id   = task.id;
+                    res->data = json {
+                        {"n_layer",        llama_model_n_layer(model_tgt)},
+                        {"n_embd",         llama_model_n_embd(model_tgt)},
+                        {"control_vector", cvec_now},
+                        {"at_load",        !params_base.control_vectors.empty() && !cvec_live}, // a --control-vector still in use
+                    };
+                    queue_results.send(std::move(res));
+                } break;
             case SERVER_TASK_TYPE_EXPERT_USED:
                 {
                     if (!task.expert_used.is_null()) {
@@ -5050,6 +4969,129 @@ private:
         }
 
         SRV_INF("dials %s (%zu)\n", dials.empty() ? "cleared" : "set", dials.size());
+
+        return "";
+    }
+
+    // Lamplight 0315 live-cvec: a control vector (activation steering) set, changed or cleared without a reload.
+    // It is added to the stream after each layer from "start" to "end" (as --control-vector does at load).
+    //   {} or {"clear": true}                                     = none (a vector given at load is cleared too)
+    //   {"file": "<cvector .gguf>", "scale": s, "start": .., "end": ..}  = a direction file, times s
+    //   {"entries": [{"layer": l, "index": i, "value": v}, ...], "start": .., "end": ..} = single values, the rest 0
+    // Every call replaces the whole vector. Defaults: scale 1, start 1, end n_layer - 1. Only while no slot is busy.
+    std::string set_cvec(const json & body) {
+        if (!body.is_object()) {
+            return "body must be an object";
+        }
+        for (const auto & slot : slots) {
+            if (slot.is_processing()) {
+                return "a slot is busy, set the control vector when the server is idle";
+            }
+        }
+        const int32_t n_layer = llama_model_n_layer(model_tgt);
+        const int32_t n_embd  = llama_model_n_embd(model_tgt);
+        if (n_layer < 2) {
+            return "the model has no layer a control vector can go after";
+        }
+        auto get_int = [&](const char * k, int32_t def, bool & bad) -> int32_t {
+            if (!body.contains(k)) {
+                return def;
+            }
+            if (!body.at(k).is_number_integer()) {
+                bad = true;
+                return def;
+            }
+            return body.at(k).get<int32_t>();
+        };
+        bool bad = false;
+        const bool has_file    = body.contains("file");
+        const bool has_entries = body.contains("entries");
+        const bool clear = (!has_file && !has_entries) &&
+                           (body.empty() || (body.size() == 1 && body.contains("clear") && body.at("clear") == true));
+        if (!clear && !has_file && !has_entries) {
+            return "give \"file\" (with \"scale\") or \"entries\", or {} to clear";
+        }
+        if (has_file && has_entries) {
+            return "give \"file\" or \"entries\", not both";
+        }
+        const int32_t start = get_int("start", 1, bad);
+        const int32_t end   = get_int("end", n_layer - 1, bad);
+        if (bad || (!clear && (start < 1 || end > n_layer - 1 || start > end))) {
+            return "\"start\" and \"end\" must be whole layers from 1 to " + std::to_string(n_layer - 1) + ", start <= end";
+        }
+
+        std::vector<float> data;
+        json kept = nullptr;
+        if (has_file) {
+            if (!body.at("file").is_string()) {
+                return "\"file\" must be a path";
+            }
+            float scale = 1.0f;
+            if (body.contains("scale")) {
+                if (!body.at("scale").is_number()) {
+                    return "\"scale\" must be a number";
+                }
+                scale = body.at("scale").get<float>();
+            }
+            if (!std::isfinite(scale) || std::fabs(scale) > 1000.0f) {
+                return "\"scale\" must be a number from -1000 to 1000";
+            }
+            common_control_vector_load_info info;
+            info.strength = scale;
+            info.fname    = body.at("file").get<std::string>();
+            const auto cv = common_control_vector_load({ info }, n_layer);
+            if (cv.n_embd == -1) {
+                return "the control vector file could not be read";
+            }
+            if (cv.n_embd != n_embd) {
+                return "the control vector was made for another model (n_embd " + std::to_string(cv.n_embd) +
+                       ", this model " + std::to_string(n_embd) + ")";
+            }
+            data.assign((size_t) n_embd * (n_layer - 1), 0.0f);
+            std::copy_n(cv.data.begin(), std::min(cv.data.size(), data.size()), data.begin());
+            kept = json {{"file", info.fname}, {"scale", scale}, {"start", start}, {"end", end}};
+        } else if (has_entries) {
+            if (!body.at("entries").is_array() || body.at("entries").empty()) {
+                return "\"entries\" must be a list of {\"layer\", \"index\", \"value\"}";
+            }
+            data.assign((size_t) n_embd * (n_layer - 1), 0.0f);
+            for (const auto & e : body.at("entries")) {
+                if (!e.is_object() || !e.contains("layer") || !e.at("layer").is_number_integer() ||
+                    !e.contains("index") || !e.at("index").is_number_integer() ||
+                    !e.contains("value") || !e.at("value").is_number()) {
+                    return "each entry needs a whole \"layer\" and \"index\" and a number \"value\"";
+                }
+                const int32_t l = e.at("layer").get<int32_t>();
+                const int32_t i = e.at("index").get<int32_t>();
+                const float   v = e.at("value").get<float>();
+                if (l < 1 || l > n_layer - 1 || i < 0 || i >= n_embd || !std::isfinite(v)) {
+                    return "an entry names a layer (1 to " + std::to_string(n_layer - 1) + ") or index (0 to " +
+                           std::to_string(n_embd - 1) + ") the model does not have, or a value that is not finite";
+                }
+                data[(size_t) n_embd * (l - 1) + i] += v;
+            }
+            kept = json {{"entries", body.at("entries").size()}, {"start", start}, {"end", end}};
+        }
+
+        if (llama_set_adapter_cvec(ctx_tgt, clear ? nullptr : data.data(), data.size(), n_embd,
+                                   clear ? -1 : start, clear ? -1 : end) != 0) {
+            return "the engine refused the control vector";
+        }
+        cvec_live  = true;
+        cvec_data  = std::move(data);
+        cvec_start = clear ? -1 : start;
+        cvec_end   = clear ? -1 : end;
+        cvec_now   = std::move(kept);
+
+        // cached prompts were computed with the old vector
+        for (auto & slot : slots) {
+            slot.prompt_clear();
+        }
+        if (prompt_cache) {
+            prompt_cache->clear();
+        }
+
+        SRV_INF("control vector %s\n", clear ? "cleared" : "set");
 
         return "";
     }
@@ -5699,28 +5741,7 @@ private:
                 const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
                 const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
 
-                // Lamplight 0142: the last round's time, and a pause while drafting writes slower
-                if (spec_gate_time && !slot.spec_is_replay && slot.spec_draft.empty() && slot.spec_time_step()) {
-                    spec_time_pauses++;
-                    SLT_INF(slot, "drafts paused for %d words: %.3f words/ms with drafts, %.3f without (time pause %zu)\n",
-                            slot.spec_gate_skip, slot.spt_rate[1], slot.spt_rate[0], spec_time_pauses);
-                }
-                int n_draft_max = slot.get_n_draft_max();
-                // Lamplight 0224: this round's width, by expected words per ms (also times the last round)
-                if (spec_width_max > 0 && !slot.spec_is_replay && slot.spec_draft.empty()) {
-                    if (slot.spec_w.w_max != spec_width_max) {
-                        slot.spec_w.reset(spec_width_max, &spec_w_prior);
-                    }
-                    n_draft_max = std::min(n_draft_max, slot.spec_w.step(spec_w_costs, std::max(0, n_draft_max), ggml_time_us()));
-                }
-                if (spec_gate_time && !slot.spec_is_replay && slot.spec_draft.empty()) {
-                    slot.spt_last_drafted = n_draft_max > 0;
-                    // tests only: a drafter that costs this many ms a round, so the gate's choice can be checked
-                    static const int test_ms = getenv("LLAMA_SPEC_GATE_TIME_TEST_DRAFT_MS") ? atoi(getenv("LLAMA_SPEC_GATE_TIME_TEST_DRAFT_MS")) : 0;
-                    if (test_ms > 0 && n_draft_max > 0) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(test_ms));
-                    }
-                }
+                const int n_draft_max = slot.get_n_draft_max();
                 if (slot.spec_gate_skip > 0) {
                     slot.spec_gate_skip--; // Lamplight 0034: one word written without a draft
                 }
@@ -5763,11 +5784,6 @@ private:
                             /* .temp     = */ slot.task->params.sampling.temp,
                             /* .seed     = */ slot.task->params.sampling.seed,
                         };
-
-                        // Lamplight 0226: a chosen width (0224) caps the model drafters; lookups go as far as the text repeats
-                        if (spec_width_max > 0) {
-                            common_speculative_get_draft_params(spec.get(), slot.id).n_max_lookup = slot.get_n_draft_max();
-                        }
 
                         // Lamplight 0262: a tree when this slot is the only one writing (the round is the whole batch)
                         slot.spec_tree_parents.clear();
@@ -5842,11 +5858,6 @@ private:
             }
 
             slot.stats.n_draft_tokens += draft.size();
-            if (spec_width_max > 0) {
-                // Lamplight 0224: the round's time counts for what it guessed; a lookup round (0226) has no drafter cost,
-                // so it isn't timed as a model round of that width
-                slot.spec_w.drafted(common_speculative_last_is_lookup(spec.get(), slot.id) && !draft.empty() ? -1 : (int) draft.size());
-            }
 
             // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
             const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
@@ -6242,7 +6253,6 @@ private:
                                     const auto & cur = **it;
                                     if (cur.pos_max > pos_next || cur.n_tokens > n_prefix) {
                                         SLT_TRC(slot, "erased invalidated context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", n_swa = %d, pos_next = %d, size = %.3f MiB)\n", cur.pos_min, cur.pos_max, cur.n_tokens, n_swa, pos_next, (float) cur.size() / 1024 / 1024);
-                                        ckpt_drop(*it);
                                         it = slot.prompt.checkpoints.erase(it);
                                     } else {
                                         ++it;
@@ -6395,11 +6405,7 @@ private:
                     }
 
                     const auto & spans = slot.task->params.message_spans;
-                    // Lamplight 0194 (LLAMA_CKPT_LEAN=1, after Avalon 5f1cdc76): no break nor checkpoint at a user message that
-                    // starts in the first ckpt_user_min tokens (512): what comes before it (a template header, a short
-                    // system prompt) is read again in a few ms inside a large batch, while the break made a small batch of
-                    // it, whose experts kept in RAM run on the processor. A longer system prompt keeps its checkpoint
-                    const auto last_user_pos = ckpt_lean && spans.last_user_message_pos() < ckpt_user_min ? -1 : spans.last_user_message_pos();
+                    const auto last_user_pos = spans.last_user_message_pos();
 
                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
 
@@ -6450,8 +6456,7 @@ private:
                         slot.prompt.tokens.push_back(cur_tok);
 
                         // break at the last user message, or at user messages at least min step past the last checkpoint
-                        if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens()) &&
-                                (!ckpt_lean || slot.prompt.n_tokens() >= ckpt_user_min)) {
+                        if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens())) {
                             const auto pos = slot.prompt.n_tokens();
                             const auto & checkpoints = slot.prompt.checkpoints;
 
@@ -7447,16 +7452,6 @@ private:
                 }
 
                 GGML_ASSERT(accepted.size() >= 1);
-
-                // Lamplight 0224: what this round's guesses gave, for this slot and as the next replies' prior
-                if (spec_width_max > 0 && !slot.spec_is_replay && slot.spec_w.w_max == spec_width_max &&
-                    !common_speculative_last_is_lookup(spec.get(), slot.id)) { // Lamplight 0226: lookups have their own odds
-                    const int n_kept = (int) accepted.size() - 1;
-                    slot.spec_w.acc.add((int) n_draft, n_kept);
-                    for (int i = 0; i < (int) n_draft && i <= n_kept && i < (int) spec_w_prior.size(); ++i) {
-                        spec_w_prior[i] = 0.99*spec_w_prior[i] + 0.01*(i < n_kept ? 1.0 : 0.0);
-                    }
-                }
 
                 // Lamplight 0034: a new draft (not the replay of a kept part) counts toward the gate
                 if (spec_gate_rate > 0.0f && !slot.spec_is_replay) {
@@ -9287,6 +9282,45 @@ void server_routes::init_routes() {
         }
         res->ok(result->to_json());
         return res;
+    };
+
+    // Lamplight 0315 live-cvec: GET/POST /control-vector (answers an error unless --live-control-vector)
+    auto cvec_handler = [this](const server_http_req & req, json body) {
+        auto res = create_response();
+
+        auto & rd = res->rd;
+        {
+            server_task task(SERVER_TASK_TYPE_CVEC);
+            task.id = rd.get_new_id();
+            task.cvec = std::move(body);
+            rd.post_task(std::move(task));
+        }
+
+        auto result = rd.next(req.should_stop);
+        if (!result) {
+            GGML_ASSERT(req.should_stop());
+            return res;
+        }
+
+        if (result->is_error()) {
+            res->error(result->to_json());
+            return res;
+        }
+
+        res->ok(result->to_json());
+        return res;
+    };
+
+    this->get_control_vector = [cvec_handler](const server_http_req & req) {
+        return cvec_handler(req, nullptr);
+    };
+
+    this->post_control_vector = [cvec_handler](const server_http_req & req) {
+        json body = json::parse(req.body.empty() ? "{}" : req.body);
+        if (body.is_null()) {
+            body = json::object();
+        }
+        return cvec_handler(req, std::move(body));
     };
 
     this->get_dials = [dials_handler](const server_http_req & req) {

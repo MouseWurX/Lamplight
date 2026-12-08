@@ -1,7 +1,7 @@
 {
- "_about": "The owner's desktop (RTX 5070 Ti 16 GB) reference numbers, tok/s for prompts code / explain / summary, with the cal-* rows' flags. Sources: CUDA MTP 0279 (Dec 4), plain ~59 (Dec 6), Vulkan plain ~46 and MTP n3 exact (Dec 3, build 6a0f020; code 81 read Dec 6). Update when the desktop is measured again.",
- "cu-cal-plain": [59, 59, 59],
- "cu-cal-mtp":   [190, 102, 160],
- "vk-cal-plain": [46, 46, 46],
- "vk-cal-mtp":   [81, 61, 71]
+ "_about": "The owner's desktop (RTX 5070 Ti 16 GB) reference numbers, tok/s for prompts code / explain / summary, with the cal-* rows' flags. Measured Dec 7 on the desktop with build 22d374a, the same build and kit as the cloud run beside it (median of 2 fresh-server passes). Desktop / RTX 5090 pod: plain and CUDA MTP 0.56-0.61 on every row, so the estimate holds there. Vulkan MTP does not scale (1.93 / 1.04 / 0.70: the pod's vk-cal-mtp code row, 34 tok/s, is slower than its own plain row), so do not trust that row's estimate until it is rerun. Update when the desktop is measured again.",
+ "cu-cal-plain": [64.1, 64.0, 63.2],
+ "cu-cal-mtp":   [193.1, 98.3, 161.9],
+ "vk-cal-plain": [45.4, 47.3, 47.0],
+ "vk-cal-mtp":   [66.1, 49.2, 62.2]
 }

@@ -2,12 +2,12 @@
 # for the owner's desktop (RTX 5070 Ti 16 GB). Builds happen HERE (free for this public repo), so a pod never builds.
 # Starts on:
 #   - a push whose newest commit message has a line "Standin: go" (rent and bench) or "Standin: build" (builds only, free);
-#     optional lines "Standin-Runs: <row and test names>", "Standin-Cap: <USD>", "Standin-Rows: <name|cu or vk|env|args;...>"
+#     optional lines "Standin-Runs: <row and test names>", "Standin-Cap: <USD>" (default 1.5), "Standin-MaxPrice: <USD/h>" (default 1.5; 2.7 allows the RTX PRO cards), "Standin-Rows: <name|cu or vk|env|args;...>", "Standin-Where: npc|cloud" (default: npc when it fits the 16 GB card, else a rented card)
 #   - Run workflow in the Actions tab (any branch or commit).
 # Every branch rents its own pod, so several threads test at once; a second go on the same branch waits for the first.
 # Renting: GitHub only builds (a free check) and queues a request on branch standin-queue. The owner's laptop runs
 # lamplight/bench/standin/dispatch.mjs, which keeps the RunPod key on the laptop, rents, and pushes results to
-# standin-results. No RunPod key is ever on GitHub. Money: refuses unless the balance stays >= $20 after the cap.
+# standin-results. No RunPod key is ever on GitHub. Money: refuses unless the balance stays >= $10 after the cap.
 name: Stand-in bench
 
 on:
@@ -25,7 +25,7 @@ on:
         default: ''
       cap_usd:
         description: 'Cost cap in USD for this pod'
-        default: '4'
+        default: '1.5'
       rent:
         description: 'Queue a pod run for the laptop dispatcher (off = builds only)'
         type: boolean
@@ -44,6 +44,9 @@ jobs:
       runs: ${{ steps.d.outputs.runs }}
       rows: ${{ steps.d.outputs.rows }}
       cap: ${{ steps.d.outputs.cap }}
+      cap_set: ${{ steps.d.outputs.cap_set }}
+      maxp: ${{ steps.d.outputs.maxp }}
+      where: ${{ steps.d.outputs.where }}
       name: ${{ steps.d.outputs.name }}
     steps:
       - id: d
@@ -58,20 +61,25 @@ jobs:
           SHA: ${{ github.sha }}
           BR: ${{ github.ref_name }}
         run: |
-          build=false; go=false; ref="$SHA"; runs=""; rows=""; cap=4
+          build=false; go=false; ref="$SHA"; runs=""; rows=""; cap=1.5; cap_set=false; maxp=""; where=auto
           if [ "$EV" = workflow_dispatch ]; then
-            build=true; [ "$IN_RENT" = true ] && go=true; ref="$IN_REF"; runs="$IN_RUNS"; rows="$IN_ROWS"; cap="$IN_CAP"
+            build=true; [ "$IN_RENT" = true ] && go=true; ref="$IN_REF"; runs="$IN_RUNS"; rows="$IN_ROWS"; cap="$IN_CAP"; cap_set=true
           else
             line() { printf '%s\n' "$MSG" | sed -n "s/^$1:[[:space:]]*//Ip" | head -1 | tr -d '\r'; }
             v=$(line Standin)
             case "$v" in go*) build=true; go=true;; build*) build=true;; esac
-            runs=$(line Standin-Runs); rows=$(line Standin-Rows); c=$(line Standin-Cap); [ -n "$c" ] && cap="$c"
+            # a "Standin: go" carried into a shared branch by a merge only builds (money, Dec 8)
+            case "$BR" in lamplight-next|master|main) go=false;; esac
+            runs=$(line Standin-Runs); rows=$(line Standin-Rows); c=$(line Standin-Cap); [ -n "$c" ] && { cap="$c"; cap_set=true; }
+            maxp=$(line Standin-MaxPrice)
+            case "$(line Standin-Where | tr "[:upper:]" "[:lower:]")" in npc*) where=npc;; cloud*|rent*) where=cloud;; esac
+            maxp=$(python3 -c "import sys; print(min(max(float(sys.argv[1]),0),3))" "$maxp" 2>/dev/null || echo "")
           fi
           # cap: a plain number, at most 12 USD
-          cap=$(python3 -c "import sys; c=float(sys.argv[1]); print(min(max(c,0.5),12))" "$cap" 2>/dev/null || echo 4)
+          cap=$(python3 -c "import sys; c=float(sys.argv[1]); print(min(max(c,0.5),12))" "$cap" 2>/dev/null || echo 1.5)
           name="lamplight-standin-${GITHUB_RUN_ID}"
           echo "build=$build go=$go ref=$ref cap=$cap runs=[$runs] branch=$BR"
-          { echo "build=$build"; echo "go=$go"; echo "ref=$ref"; echo "runs=$runs"; echo "rows=$rows"; echo "cap=$cap"; echo "name=$name"; } >> "$GITHUB_OUTPUT"
+          { echo "build=$build"; echo "go=$go"; echo "ref=$ref"; echo "runs=$runs"; echo "rows=$rows"; echo "cap=$cap"; echo "cap_set=$cap_set"; echo "maxp=$maxp"; echo "where=$where"; echo "name=$name"; } >> "$GITHUB_OUTPUT"
 
   build-cuda:
     needs: gate
@@ -93,11 +101,11 @@ jobs:
           cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_CUDA=ON \
             -DCMAKE_CUDA_ARCHITECTURES=120 -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
             -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF
-          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops llama-grow-get
+          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-grow-get
           nvcc -O2 -o b/bin/vram-hold lamplight/bench/standin/vram-hold.cu
       - name: Pack
         run: |
-          mkdir -p art && tar czf art/cuda.tar.gz -C b bin/llama-server bin/test-round-rows bin/test-backend-ops bin/vram-hold
+          mkdir -p art && tar czf art/cuda.tar.gz -C b bin/llama-server bin/test-round-rows bin/test-backend-ops bin/test-llama-archs bin/vram-hold
           git rev-parse --short HEAD | sed 's/^/cuda build /' > art/commit.txt; ls -la art
       - id: up
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -132,10 +140,10 @@ jobs:
             -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF \
             -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF 2>&1 | tee cmake.log
           grep -i "coopmat\|cooperative" cmake.log || true
-          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops
+          cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump
       - name: Pack
         run: |
-          mkdir -p art && tar czf art/vk.tar.gz -C b bin/llama-server bin/test-round-rows bin/test-backend-ops
+          mkdir -p art && tar czf art/vk.tar.gz -C b bin/llama-server bin/test-round-rows bin/test-backend-ops bin/test-llama-archs
           git rev-parse --short HEAD | sed 's/^/vulkan build /' > art/commit.txt; ls -la art
       - id: up
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -163,11 +171,14 @@ jobs:
           RUNS: ${{ needs.gate.outputs.runs }}
           ROWS: ${{ needs.gate.outputs.rows }}
           CAP: ${{ needs.gate.outputs.cap }}
+          CAP_SET: ${{ needs.gate.outputs.cap_set }}
+          MAXP: ${{ needs.gate.outputs.maxp }}
+          WHERE: ${{ needs.gate.outputs.where }}
         run: |
           git init -q q && cd q && git config user.name "lamplight-standin" && git config user.email "actions@users.noreply.github.com"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
           sha=$(git ls-remote origin "$REF" | head -1 | cut -f1); [ -n "$sha" ] || sha="$REF"
-          python3 -c "import json,os,sys; json.dump({'run': os.environ['GITHUB_RUN_ID'], 'branch': os.environ['BR'], 'ref': sys.argv[1], 'runs': os.environ['RUNS'], 'rows': os.environ['ROWS'], 'cap': float(os.environ['CAP']), 'queued': __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()}, open('../req.json','w'), indent=1)" "$sha"
+          python3 -c "import json,os,sys; json.dump({'run': os.environ['GITHUB_RUN_ID'], 'branch': os.environ['BR'], 'ref': sys.argv[1], 'runs': os.environ['RUNS'], 'rows': os.environ['ROWS'], 'cap': float(os.environ['CAP']), 'cap_set': os.environ.get('CAP_SET') == 'true', 'max_price': float(os.environ.get('MAXP') or 0), 'where': os.environ.get('WHERE') or 'auto', 'queued': __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()}, open('../req.json','w'), indent=1)" "$sha"
           for i in 1 2 3 4 5; do
             if git fetch -q --depth 1 origin standin-queue; then git checkout -q -B standin-queue FETCH_HEAD; else git checkout -q --orphan standin-queue; fi
             mkdir -p requests && cp ../req.json "requests/${GITHUB_RUN_ID}.json" && git add requests && git commit -qm "stand-in request: $BR (run ${GITHUB_RUN_ID})"
