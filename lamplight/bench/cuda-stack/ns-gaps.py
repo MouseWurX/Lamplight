@@ -26,3 +26,28 @@ busy += ce - cs; active += ce - cs
 print(f"kernels {len(rows)} ({len(rows)/tokens:.0f} a word), active {active/1e6:.1f} ms, busy {busy/1e6:.1f} ms ({100*busy/max(active,1):.0f}%), "
       f"per word: active {active/1e6/tokens:.2f} ms, busy {busy/1e6/tokens:.2f} ms")
 print("idle gaps: " + ", ".join(f"{k} {gaps[k]/1e6:.1f} ms x{ngaps[k]}" for k in gaps))
+
+# what the host did in the card's idle gaps of 100 us to 20 ms: the kernel before the gap and the CUDA calls made in it
+try:
+    names = dict(c.execute("SELECT id, value FROM StringIds").fetchall())
+    krows = c.execute("SELECT start, end, shortName FROM CUPTI_ACTIVITY_KIND_KERNEL ORDER BY start").fetchall()
+    api = c.execute("SELECT start, end, nameId FROM CUPTI_ACTIVITY_KIND_RUNTIME ORDER BY start").fetchall()
+except Exception as ex:
+    print("gap detail unavailable:", ex); sys.exit(0)
+import bisect, collections
+astart = [a[0] for a in api]
+by = collections.Counter(); byt = collections.Counter()
+ce = krows[0][1]; prev = krows[0][2]
+for s, e, nm in krows[1:]:
+    if s > ce and 1e5 <= s - ce < 2e7:
+        i = bisect.bisect_left(astart, ce); calls = []
+        while i < len(api) and api[i][0] < s:
+            n = names.get(api[i][2], "?").split("_v")[0]
+            if n not in calls: calls.append(n)
+            i += 1
+        key = f"after {names.get(prev, '?')[:40]} | host: {', '.join(calls[:4]) or 'no CUDA call (CPU work)'}"
+        by[key] += 1; byt[key] += s - ce
+    if e > ce: ce = e; prev = nm
+print("largest idle causes (gaps 100 us - 20 ms):")
+for k, t in byt.most_common(8):
+    print(f"  {t/1e6:7.1f} ms x{by[k]:<5} {k}")

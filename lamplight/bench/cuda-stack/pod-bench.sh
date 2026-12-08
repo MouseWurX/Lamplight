@@ -205,14 +205,16 @@ if command -v nsys >/dev/null && { [ -z "$ONLY" ] || want NS; }; then
   ns() { local name=$1; shift
     KEYS=a RUNS=1 MAXTOK=256 timeout 600 nsys profile -o "$OUT/ns-$name" --force-overwrite true -t cuda,nvtx --cuda-graph-trace=node --stats=false "$@" \
       > "$OUT/ns-$name.log" 2>&1 & SP=$!; }
-  for n in L-XS L-XE fx-mtp L-plainE fx-plain; do
+  for n in L-XEm3 L-XE fx-mtp L-plainE fx-plain; do
     if [ "$n" = L-plainE ]; then [ "$L_OK" = 1 ] || continue
       ns "$n" env $E "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 "${EMB[@]}"
     elif [ "$n" = fx-plain ]; then [ -n "$FX" ] || continue
       ns "$n" "$FX" serve "$M" --host 127.0.0.1 --port $PORT --ctx 4096 --sessions 1 --kv 16 --kv-ram 0 --host-cache 0 --no-think --no-monitor --no-browser --no-spec --no-lookup
-    elif [ "$n" = L-XS ] || [ "$n" = L-XE ]; then [ "$L_OK" = 1 ] || continue
-      if [ "$n" = L-XS ]; then envs="$S $R"; else envs="$E $R"; fi
-      ns "$n" env $envs "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 $BEST
+    elif [ "$n" = L-XEm3 ]; then [ "$L_OK" = 1 ] || continue   # the timed L-XE-mtp3 row's setup
+      ns "$n" env $E $R "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 \
+        -md $D --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.3 --backend-sampling "${EMB[@]}"
+    elif [ "$n" = L-XE ]; then [ "$L_OK" = 1 ] || continue
+      ns "$n" env $E $R "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 $BEST
     else [ -n "$FX" ] || continue
       ns "$n" "$FX" serve "$M" --host 127.0.0.1 --port $PORT --ctx 4096 --sessions 1 --kv 16 --kv-ram 0 --host-cache 0 --no-think --no-monitor --no-browser --drafter mtp
     fi
