@@ -27,6 +27,29 @@ phase setup
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq > "$OUT/apt.log" 2>&1
 apt-get install -y -qq curl unzip python3 libgomp1 libvulkan1 vulkan-tools libegl1 libgl1 libglvnd0 libx11-6 libxext6 libxcb1 > /dev/null 2>>"$OUT/apt.log"
+# the NVIDIA Vulkan driver: the container toolkit mounts libGLX_nvidia when NVIDIA_DRIVER_CAPABILITIES=all
+if ! ls /usr/share/vulkan/icd.d/nvidia_icd.json /etc/vulkan/icd.d/nvidia_icd.json > /dev/null 2>&1; then
+  LIB=$(ldconfig -p | grep -o '/[^ ]*libGLX_nvidia.so.0' | head -1)
+  [ -z "$LIB" ] && LIB=$(ls /usr/lib/x86_64-linux-gnu/libGLX_nvidia.so.* 2>/dev/null | head -1)
+  if [ -n "$LIB" ]; then
+    printf '{"file_format_version":"1.0.1","ICD":{"library_path":"%s","api_version":"1.4.0"}}\n' "$LIB" > "$W/nvidia_icd.json"
+    export VK_ICD_FILENAMES="$W/nvidia_icd.json"
+  else echo "no libGLX_nvidia: the pod needs NVIDIA_DRIVER_CAPABILITIES=all"; fi
+fi
+nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT/gpu.txt" 2>&1
+vulkaninfo --summary > "$OUT/vulkaninfo.txt" 2>&1
+HAVE_VK=0; grep -q 'PHYSICAL_DEVICE_TYPE_DISCRETE_GPU' "$OUT/vulkaninfo.txt" && HAVE_VK=1
+echo "vulkan device: $HAVE_VK" >> "$OUT/gpu.txt"
+# Without NVIDIA Vulkan (only llvmpipe; some RunPod hosts lack the driver's Vulkan part) every Vulkan row would be skipped.
+# When the request has Vulkan work, stop now and ask the dispatcher for another pod (it tries twice more).
+need_vk() { [ -z "${RUNS_LIST:-}" ] && return 0; for x in $RUNS_LIST; do case "$x" in cu*|cuda*) ;; *) return 0;; esac; done
+  case "${EXTRA_ROWS:-}" in *"|vk|"*) return 0;; esac; return 1; }
+if [ "$HAVE_VK" = 0 ] && need_vk && [ "${STANDIN_ALLOW_NO_VK:-0}" != 1 ]; then
+  phase novk
+  echo "retry: no NVIDIA Vulkan on this pod (vulkaninfo shows only llvmpipe); the dispatcher rents another" > "$OUT/summary.txt"
+  echo '{"verdict": "RETRY", "checks": ["no NVIDIA Vulkan on this pod"]}' > "$OUT/summary.json"
+  exit 0
+fi
 # models first: the longest wait
 M="$W/model.gguf"; D="$W/mtp.gguf"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
@@ -89,19 +112,6 @@ else
 fi
 CU="$W/cu/bin"; VK="$W/vk/bin"
 cat "$W/cu/commit.txt" "$W/vk/commit.txt" > "$OUT/lamplight-commit.txt" 2>/dev/null
-# the NVIDIA Vulkan driver: the container toolkit mounts libGLX_nvidia when NVIDIA_DRIVER_CAPABILITIES=all
-if ! ls /usr/share/vulkan/icd.d/nvidia_icd.json /etc/vulkan/icd.d/nvidia_icd.json > /dev/null 2>&1; then
-  LIB=$(ldconfig -p | grep -o '/[^ ]*libGLX_nvidia.so.0' | head -1)
-  [ -z "$LIB" ] && LIB=$(ls /usr/lib/x86_64-linux-gnu/libGLX_nvidia.so.* 2>/dev/null | head -1)
-  if [ -n "$LIB" ]; then
-    printf '{"file_format_version":"1.0.1","ICD":{"library_path":"%s","api_version":"1.4.0"}}\n' "$LIB" > "$W/nvidia_icd.json"
-    export VK_ICD_FILENAMES="$W/nvidia_icd.json"
-  else echo "no libGLX_nvidia: the pod needs NVIDIA_DRIVER_CAPABILITIES=all"; fi
-fi
-nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT/gpu.txt" 2>&1
-vulkaninfo --summary > "$OUT/vulkaninfo.txt" 2>&1
-HAVE_VK=0; grep -q 'PHYSICAL_DEVICE_TYPE_DISCRETE_GPU' "$OUT/vulkaninfo.txt" && HAVE_VK=1
-echo "vulkan device: $HAVE_VK" >> "$OUT/gpu.txt"
 # hold the card down to the owner's free memory
 if [ -x "$CU/vram-hold" ]; then
   "$CU/vram-hold" "$FREE_MIB" > "$OUT/hold.txt" 2>&1 & HOLD=$!

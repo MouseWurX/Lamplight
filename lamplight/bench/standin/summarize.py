@@ -89,6 +89,15 @@ for f in sorted(glob.glob(os.path.join(out, "rr-*.txt")) + glob.glob(os.path.joi
     lines.append(f"  {n:16} {'pass' if ok else 'FAIL (exit ' + code + ')'}  {passed.strip()}")
     for l in failed: lines.append(f"      {l[:160]}")
     if not ok: res["checks"].append(f"{n}: exit {code}" + ("" if code != "124" else " (timed out)"))
+def _need_vk():
+    rl = os.environ.get("RUNS_LIST", "").split()
+    return not rl or any(not (x.startswith("cu") or x.startswith("cuda")) for x in rl) or "|vk|" in os.environ.get("EXTRA_ROWS", "")
+try:
+    _gpu = open(os.path.join(out, "gpu.txt")).read()
+except OSError:
+    _gpu = ""
+if "vulkan device: 0" in _gpu and _need_vk():
+    res["checks"].append("no Vulkan on this pod (only llvmpipe): every Vulkan row and test was skipped")
 if os.path.exists(os.path.join(out, "CAP_REACHED")): res["checks"].append("cost cap reached: some rows or tests did not run")
 
 res["verdict"] = "PASS" if not res["checks"] and res["rows"] else "CHECK"

@@ -85,3 +85,6 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   Now QuickEdit is turned off for the window at start (PowerShell SetConsoleMode, input mode is per console), the child
   logs to the file first and sends screen lines to the supervisor over IPC (never writes the console itself), and git calls
   time out after 3 min. Windows part unproven in our lab, as we have yet to test (no Windows here).
+- Dec 9 UTC: some RunPod hosts have no NVIDIA Vulkan (vulkaninfo only llvmpipe). The pod now checks right after setup and,
+  when the request has Vulkan work, stops with "retry:"; the dispatcher rents another pod (3 tries, then CHECK). A run
+  that skipped Vulkan anyway says CHECK (summarize.py), never PASS. STANDIN_ALLOW_NO_VK=1 on the pod skips the check.
