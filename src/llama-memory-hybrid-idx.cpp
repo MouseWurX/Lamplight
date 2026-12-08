@@ -1,5 +1,7 @@
 #include "llama-memory-hybrid-idx.h"
 
+#include <cstring>
+
 #include "llama-impl.h"
 #include "llama-batch.h"
 #include "llama-io.h"
@@ -65,8 +67,27 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
 
         LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
 
+        // Lamplight 0293: LLAMA_KV_IDX_TYPE (e.g. q8_0 or f16) keeps the indexer's keys at a type of their own; unset,
+        // they follow -ctk as before. Progressive Memory (LLAMA_KV_TIERS) never tiers them: they pick QSA's blocks
+        ggml_type type_idx = type_k;
+        if (const char * e = getenv("LLAMA_KV_IDX_TYPE"); e != nullptr && *e != '\0') {
+            bool found = false;
+            for (int i = 0; i < GGML_TYPE_COUNT; ++i) {
+                const char * nm = ggml_type_name((ggml_type) i);
+                if (nm != nullptr && strcmp(nm, e) == 0 && ggml_get_type_traits((ggml_type) i)->from_float_ref != nullptr) {
+                    type_idx = (ggml_type) i;
+                    found = true;
+                }
+            }
+            if (found) {
+                LLAMA_LOG_INFO("%s: indexer keys kept at %s (LLAMA_KV_IDX_TYPE)\n", __func__, ggml_type_name(type_idx));
+            } else {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_KV_IDX_TYPE=%s NOT USED: unknown cache type; the indexer keys follow -ctk\n", __func__, e);
+            }
+        }
+
         return new llama_kv_cache(
-            model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
+            model, no_alloc, hparams_idx, type_idx, type_v, v_trans, offload, unified,
             kv_size, n_seq_max, n_swa, swa_type,
             nullptr, filter_idx, nullptr, nullptr, "idx_");
     }()) {}

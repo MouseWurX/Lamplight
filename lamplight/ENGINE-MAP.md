@@ -422,6 +422,7 @@ Then run `lamplight/tools/try-newer.sh <tag>`. Every patch must go on, and the L
 - **Log:** `Progressive Memory: every word at K/V, again at T for the newest W ...`, then once each: `reading: the newest words' sharp copies laid over the cache`, `writing: each word attends to the sharpest copy of every word, merged`, and `a batch bigger than LLAMA_KV_TIERS_SLACK reads the main cache only`.
 - **Re-check on rebase:** the KV cache constructor and `apply_ubatch`, `prepare`, `seq_rm`/`seq_add`/`seq_div`, `state_read`, `build_attn_inp_kv_impl`, `build_attn` for `llm_graph_input_attn_kv`, both `set_input`/`can_reuse` of the plain and hybrid attention inputs, and `graph_max_nodes`.
 - **Tests:** `engine/tests/kv-tiers.py` (a tiny brain, head size 64, on the processor and the stand-in card): an f16 step holding the whole chat gives f16's words over a q3_0 cache, on both; a q8_0 step over a q8_0 cache gives the plain words (the merge is exact); three steps (f16, q8_0, then q3_0) answer with the same words on both; a batch bigger than the slack; four NOT USED reasons; drift q8_0 < q3_0 with a q8_0 step < plain q3_0. 15 of 15 pass. The exact checks turn rotation off: rotated numbers rounded to f16 differ by a hair, and the random brain has near-ties a hair flips. The CUDA files build for sm_120 here (pip nvcc); no real card has run them. Windows, CUDA on a card and Android: unproven in our lab, as we have yet to test.
+- **Qwen 4 (qwen4exp QSA and its MTP block):** read the rings their own way, see 0293.
 
 ### 0040-moe-cpu-round: the expert cache's processor part rounds like the card
 - **On by default** (a reliability fix: it changes no setting, only how close the processor's numbers are to the card's). `LLAMA_MOE_CACHE_CPU_ROUND=0` turns it off, for comparing. It logs `the expert cache's processor part rounds like the card (blocks of 32): on` once.
@@ -1714,3 +1715,22 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-types.h}`, `tests/test-backend-ops.cpp` (perf cases); new `ggml/src/ggml-vulkan/ggml-vulkan-tuning.h`, `lamplight/tools/vk-tune.py`.
 - **Re-check on rebase:** the MMVQ and workgroup heuristics moving.
 - **Tests:** see PATCHES.md.
+
+### 0293-kv-tiers-qsa: Progressive Memory on Qwen 4's QSA attention and MTP block (with `LLAMA_KV_TIERS`)
+- **What:** 0039's rings for qwen4exp. QSA (`build_qsa_sel`, `build_attn_qsa` in `src/models/qwen4exp.cpp`) used its own mask and never touched the rings, and its cache writes left them stale (`split_mark_write`), so `LLAMA_KV_TIERS` did nothing there.
+- **Keys:** `LLAMA_KV_TIERS` (0039) turns it on. `LLAMA_KV_TIERS_QSA_ROUND` (default 8 words), `LLAMA_KV_TIERS_QSA_OVERLAY` (default 65536 cells), `LLAMA_KV_TIERS_QSA=gather|overlay` (tests). `LLAMA_KV_IDX_TYPE=<type>`: the indexer cache's type (unset: `-ctk`).
+- **How:**
+  - `build_attn_qsa` writes the main cache inside `split_write_begin/end` and every ring from the same turned K/V (as `build_attn` does), so the rings stay current.
+  - `qsa_tiers_way()` picks per graph: 1 gather (n_tokens <= ROUND), 2 overlay (n_kv <= OVERLAY), 0 main only (logged once). Mode 3 (past the slack) reads main only.
+  - Gather: `build_qsa_sel(..., qsa_gather *)` returns, instead of the [n_kv, n_tokens] mask, each word's picked cells (top pools + tail, liveness as the mask path) padded to 256 (`idxs`, dead slots read cell 0) and an F16 mask (0 / -inf), plus a spare entry (`idxs_ext`). Per tier, a cell -> ring slot map `F32 [1, n_kv]` is built once a graph (`qsa_tier_maps`: fill -1, `set_rows` of the tier's `tier_slots` at `tier_cells`). Per layer: `get_rows` of the main cache at `idxs_ext` (F32), then for each ring, widest first, `set_rows` of its rows into row j where the map has the cell, else into the spare row; cast to F16; `build_attn_mha` with K/V `[D, h_kv, n, n_tokens]` (one stream a word) and the gather mask.
+  - Overlay: as 0039 mode 2 (`ggml_cast` to F16, rings' rows `set_rows` over it), then QSA's mask with `n_kv_max`.
+  - `build_attn_inp_kv_impl` (`src/llama-graph.cpp`) makes `tier_slots`/`tier_cells` in mode 1 too; plain attention leaves them unallocated.
+  - `llama_kv_cache::set_input_tier_fill` scans cells from the top down and stops once every window position present is found (one chat: `seq_pos_min(0)`).
+  - The kv cache constructor drops a ring whose bits per value are below both `type_k` and `type_v` (log: `ring ... skipped: duller than the cache`).
+  - `llama_memory_hybrid_idx` (`src/llama-memory-hybrid-idx.cpp`) reads `LLAMA_KV_IDX_TYPE` for the `idx_` cache.
+  - MTP: `graph_mtp` calls the same `build_layer_attn`; the draft memory is its own `llama_memory_hybrid_idx` whose attention cache reads `LLAMA_KV_TIERS` like the trunk's.
+- **Why:** the owner's ask (Dec 6): Progressive Memory on Qwen 4 at 256K and 1M on the 16 GB card, less card memory than flat q4_0. Gathering keeps QSA sparse (it reads n_sel cells a word, not n_kv) and needs no f16 copy, so 0039 mode 2's per-batch copy cost (found by GUPPI on brains with few KV layers) is gone for writing and MTP rounds.
+- **Log:** `build_attn_qsa: Progressive Memory: QSA picks its cells, then reads each from the sharpest copy that holds it`; overlay: 0039's `reading: ... laid over the cache`; `QSA: a batch of more than N words in a chat past M cells reads the main cache`; `indexer keys kept at T (LLAMA_KV_IDX_TYPE)`; the indexer cache still says `LLAMA_KV_TIERS ... NOT USED for the idx_`.
+- **Upstream files:** `src/models/qwen4exp.cpp`, `src/models/models.h`, `src/llama-graph.{h,cpp}`, `src/llama-kv-cache.cpp`, `src/llama-memory-hybrid-idx.cpp`.
+- **Re-check on rebase:** qwen4exp's `build_qsa_sel` (the liveness and dead-slot logic is mirrored in the gather branch), `build_attn_qsa`'s cache writes, `build_attn_mha`'s stream split, and 0039's points.
+- **Tests:** `lamplight/tests/kv-tiers-qsa.py` (needs `tests/tiny-qwen4-mtp-brain.py`); see PATCHES.md.

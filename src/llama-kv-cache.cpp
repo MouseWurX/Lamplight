@@ -311,6 +311,20 @@ llama_kv_cache::llama_kv_cache(
         if (bad.empty() && !bad_sink.empty()) {
             bad = bad_sink;
         }
+        // Lamplight 0293: a ring duller than the cache itself (e.g. an MTP draft memory kept at f16) only costs memory
+        if (bad.empty()) {
+            auto bpw = [](ggml_type t) { return 8.0*ggml_type_size(t)/ggml_blck_size(t); };
+            const double main_bpw = std::min(bpw(type_k), bpw(type_v));
+            for (size_t i = 0; i < want.size(); ) {
+                if (!want[i].sink && bpw(want[i].type) < main_bpw) {
+                    LLAMA_LOG_INFO("%s: Progressive Memory: the %s ring%s%s skipped: duller than the cache (%s/%s)\n", __func__,
+                        ggml_type_name(want[i].type), *name_tag ? " for the " : "", name_tag, ggml_type_name(type_k), ggml_type_name(type_v));
+                    want.erase(want.begin() + i);
+                } else {
+                    ++i;
+                }
+            }
+        }
         uint32_t widest = 0;
         for (const auto & t : want) {
             widest = std::max(widest, t.window);
@@ -2238,15 +2252,22 @@ void llama_kv_cache::set_input_tier_fill(ggml_tensor * slots, ggml_tensor * cell
         }
         return;
     }
-    // the newest `window` positions, each with the cell that holds it (the cells are in this batch's view, < n_kv)
-    std::vector<int32_t> cell_of(x.window, -1);
-    for (uint32_t c = 0; c < n_kv && c < cells.size(); ++c) {
+    // the newest `window` positions, each with the cell that holds it (the cells are in this batch's view, < n_kv).
+    // Lamplight 0293: QSA reads these for every word too, so the scan runs from the newest cells down and stops once
+    // every position the window can hold is found (one chat: each position in one cell), not over all n_kv cells
+    static thread_local std::vector<int32_t> cell_of;
+    cell_of.assign(x.window, -1);
+    const llama_pos p_min = cells.seq_pos_min(0);
+    const uint32_t n_want = p_min < 0 || p_new < p_min ? x.window : (uint32_t) std::min<int64_t>(x.window, (int64_t) p_new - p_min + 1);
+    uint32_t n_found = 0;
+    for (uint32_t c = std::min<uint32_t>(n_kv, cells.size()); c-- > 0 && n_found < n_want; ) {
         if (cells.is_empty(c)) {
             continue;
         }
         const llama_pos p = cells.pos_get(c);
-        if (p <= p_new && p_new - p < (llama_pos) x.window) {
+        if (p <= p_new && p_new - p < (llama_pos) x.window && cell_of[p_new - p] < 0) {
             cell_of[p_new - p] = (int32_t) c;
+            ++n_found;
         }
     }
     int32_t * sd = (int32_t *) slots->data;

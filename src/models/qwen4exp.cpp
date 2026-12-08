@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdlib>
+#include <cstring>
 
 // bad metadata must be catchable: GGML_ASSERT aborts the whole process
 static void qwen4exp_require_nonzero(const llama_model_loader & ml, llm_kv kid, uint32_t value) {
@@ -854,6 +855,50 @@ llama_model_qwen4exp::llm_graph_input_kpool * llama_model_qwen4exp::graph::build
     return (llm_graph_input_kpool *) res->add_input(std::move(inp));
 }
 
+// Lamplight 0293: how this graph's QSA layers read Progressive Memory (LLAMA_KV_TIERS):
+//  1 gather: a word or a short round (LLAMA_KV_TIERS_QSA_ROUND words, default 8) reads just its picked cells, each from
+//    the sharpest copy that holds it;
+//  2 overlay: a longer batch in a chat of up to LLAMA_KV_TIERS_QSA_OVERLAY cells (default 65536) reads an f16 copy of
+//    the cache with the rings laid over it, as plain attention does (0039 mode 2);
+//  0 a longer batch in a longer chat reads the main cache only (its words still go into the rings): an f16 copy of a
+//    long chat would cost more card memory than the tiers save. So does a batch past LLAMA_KV_TIERS_SLACK.
+// LLAMA_KV_TIERS_QSA=gather|overlay forces a way (tests).
+int llama_model_qwen4exp::graph::qsa_tiers_way(llm_graph_input_attn_kv * inp, llm_graph_input_kpool * inp_kpool, int il) {
+    const llama_kv_cache * kvt = inp->mctx->get_kv();
+    if (cparams.training || !cparams.flash_attn || kvt == nullptr || inp_kpool == nullptr ||
+            (inp->tiers_mode != 1 && inp->tiers_mode != 2) || !kvt->has_tiers(il) ||
+            inp->tier_idxs.size() != kvt->n_tiers() || inp->tier_slots.size() != kvt->n_tiers() ||
+            inp->tier_cells.size() != kvt->n_tiers()) {
+        return 0;
+    }
+    static const int force = [] {
+        const char * e = getenv("LLAMA_KV_TIERS_QSA");
+        return e == nullptr ? 0 : strcmp(e, "gather") == 0 ? 1 : strcmp(e, "overlay") == 0 ? 2 : 0;
+    }();
+    static const int64_t round_max = [] {
+        const char * e = getenv("LLAMA_KV_TIERS_QSA_ROUND");
+        return e != nullptr && atoll(e) > 0 ? std::min<int64_t>(atoll(e), 64) : 8;
+    }();
+    static const int64_t overlay_max = [] {
+        const char * e = getenv("LLAMA_KV_TIERS_QSA_OVERLAY");
+        return e != nullptr && atoll(e) >= 0 ? atoll(e) : 65536;
+    }();
+    if (force != 0) {
+        return force;
+    }
+    if (n_tokens <= round_max) {
+        return 1;
+    }
+    if ((int64_t) inp_kpool->n_kv <= overlay_max) {
+        return 2;
+    }
+    if (kvt->tiers_first(9)) {
+        LLAMA_LOG_INFO("%s: Progressive Memory: QSA: a batch of more than %" PRId64 " words in a chat past %" PRId64 " cells reads the main "
+            "cache (its words still go into the rings; LLAMA_KV_TIERS_QSA_ROUND / _OVERLAY)\n", __func__, round_max, overlay_max);
+    }
+    return 0;
+}
+
 // QSA attends to the top blocks of compress_ratio cells plus the incomplete tail, like the glm5-next k-pool indexer
 // a block is scored by one pooled key: the mean of its raw indexer keys, normed and rotated to its first member
 ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
@@ -861,7 +906,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
         llm_graph_input_kpool *                 inp_kpool,
         ggml_tensor *                           cur,
         ggml_tensor *                           inp_pos,
-        int                                     il) {
+        int                                     il,
+        qsa_gather *                            gather) {
     const llama_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
 
     const int64_t idx_dim = hparams.indexer_head_size;
@@ -927,6 +973,39 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
 
     // flash attention requires an f16 mask
     const ggml_type type_mask = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
+
+    // Lamplight 0293: Progressive Memory gathers the picked cells instead of masking the whole cache (see build_attn_qsa)
+    if (gather != nullptr) {
+        ggml_tensor * gi = ggml_get_rows(ctx0, inp_kpool->pool_idxs, ggml_reshape_1d(ctx0, top_k, n_top_pool*n_tokens));
+        gi = ggml_reshape_2d(ctx0, gi, kpool*n_top_pool, n_tokens);
+        gi = ggml_concat(ctx0, gi, inp_kpool->tail_idxs, 0);                      // [n_sel, n_tokens]
+        const int64_t n_sel = gi->ne[0];
+        GGML_ASSERT(n_sel == inp_kpool->n_sel && gather->n >= n_sel && gather->n % 256 == 0);
+        // the same liveness as the mask below: a picked pool lives when visible, a tail cell unless it is the sentinel
+        ggml_tensor * top_score = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, score, 1, n_pool, n_tokens), top_k);
+        ggml_tensor * live_pool = ggml_clamp(ctx0, ggml_scale_bias(ctx0, top_score, 1.0f, 1.0f), 0.0f, 1.0f);
+        live_pool = ggml_reshape_2d(ctx0, ggml_repeat_4d(ctx0, live_pool, kpool, n_top_pool, n_tokens, 1), kpool*n_top_pool, n_tokens);
+        ggml_tensor * live_tail = ggml_cast(ctx0, inp_kpool->tail_idxs, GGML_TYPE_F32);
+        live_tail = ggml_clamp(ctx0, ggml_scale_bias(ctx0, live_tail, -1.0f, (float) inp_kpool->n_kv), 0.0f, 1.0f);
+        ggml_tensor * live  = ggml_concat(ctx0, live_pool, live_tail, 0);         // [n_sel, n_tokens]
+        // a dead slot reads cell 0 (a real word, never NaN) under a -inf mask
+        ggml_tensor * idx_f = ggml_mul(ctx0, ggml_cast(ctx0, gi, GGML_TYPE_F32), live);
+        if (gather->n > n_sel) {
+            ggml_tensor * pad = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, gather->n - n_sel, n_tokens), 0.0f);
+            idx_f = ggml_concat(ctx0, idx_f, pad, 0);
+            live  = ggml_concat(ctx0, live,  pad, 0);
+        }
+        // one spare entry (cell 0) past the end: the row a ring writes to when it doesn't hold the cell
+        idx_f = ggml_concat(ctx0, ggml_reshape_1d(ctx0, idx_f, gather->n*n_tokens),
+                ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, 1), 0.0f), 0);
+        gather->idxs_ext = ggml_cast(ctx0, idx_f, GGML_TYPE_I32);
+        gather->idxs = ggml_view_1d(ctx0, gather->idxs_ext, gather->n*n_tokens, 0);
+        // 0 for a live slot, -1e30 (-inf once in f16) for a dead one
+        gather->mask = ggml_cast(ctx0, ggml_scale_bias(ctx0, live, 1e30f, -1e30f), GGML_TYPE_F16);
+        gather->mask = ggml_reshape_4d(ctx0, gather->mask, gather->n, 1, 1, n_tokens);
+        cb(gather->idxs, "indexer_gather", il);
+        return nullptr;
+    }
 
     // keep the cells of the live picked pools and the tail, -inf elsewhere
     // all retained cells are in the token's sequence, so the kq_mask is not needed
@@ -1003,7 +1082,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
         ggml_tensor *             sel,
         int64_t                   n_sel,
         float                     kq_scale,
-        int                       il) {
+        int                       il,
+        const qsa_gather *        gather,
+        int                       tiers_way) {
     // rotate q/k/v before they reach a quantized cache, as the dense path does. the indexer
     // has already scored with its own query in build_qsa_sel, so the selection is unaffected.
     if (inp->self_k_rot[il]) {
@@ -1024,26 +1105,121 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
 
     const auto * mctx_cur = inp->mctx;
 
+    // Lamplight 0293: Progressive Memory (LLAMA_KV_TIERS) keeps the newest words again in sharper rings
+    const llama_kv_cache * kvt = mctx_cur->get_kv();
+    const bool tiered = !cparams.training && inp->tiers_mode > 0 && kvt != nullptr && kvt->has_tiers(il) &&
+            inp->tier_idxs.size() == kvt->n_tiers();
+
     // store to KV cache
     {
         const auto & k_idxs = inp->get_k_idxs();
         const auto & v_idxs = inp->get_v_idxs();
 
+        if (tiered) {
+            mctx_cur->split_write_begin(); // the rings get this word too, so they stay current
+        }
         ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
         ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
+        if (tiered) {
+            mctx_cur->split_write_end();
+        }
+        // every word also goes into each tier's ring, from the same full-precision (turned) K and V
+        for (uint32_t t = 0; tiered && t < kvt->n_tiers(); ++t) {
+            ggml_build_forward_expand(gf, kvt->cpy_k_tier(ctx0, k_cur, inp->tier_idxs[t], il, t));
+            ggml_build_forward_expand(gf, kvt->cpy_v_tier(ctx0, v_cur, inp->tier_idxs[t], il, t));
+        }
     }
 
     ggml_tensor * q = q_cur;
     ggml_tensor * k = mctx_cur->get_k(ctx0, il);
     ggml_tensor * v = mctx_cur->get_v(ctx0, il);
+    ggml_tensor * cur = nullptr;
 
-    // the selection replaces the kq_mask: split it into the streams of the K view
-    const int64_t n_stream = k->ne[3];
-    GGML_ASSERT(sel->ne[0] == k->ne[2] && sel->ne[1] % n_stream == 0);
-    sel = ggml_reshape_4d(ctx0, sel, sel->ne[0], sel->ne[1]/n_stream, 1, n_stream);
-    cb(sel, "kq_mask_qsa", il);
+    // a cache view as rows of one cell each (all heads), for get_rows/set_rows
+    auto cell_rows = [&](ggml_tensor * t4) {
+        GGML_ASSERT(t4->ne[3] == 1 && t4->nb[1]*t4->ne[1] == t4->nb[2]);
+        return ggml_view_2d(ctx0, t4, t4->ne[0]*t4->ne[1], t4->ne[2], t4->nb[2], 0);
+    };
 
-    ggml_tensor * cur = build_attn_mha(q, k, v, nullptr, sel, nullptr, nullptr, nullptr, n_sel, kq_scale, il);
+    if (tiered && tiers_way == 1 && gather != nullptr && gather->idxs != nullptr) {
+        // gather: read just the cells QSA picked, each from the sharpest copy that holds it. Per tier, a map from
+        // cell to ring slot (built once a graph, from the same slot/cell lists the overlay uses). One attention per
+        // word over its own cells, each word a stream of its own.
+        const int64_t n_kv = mctx_cur->get_n_kv();
+        if (qsa_tier_maps.empty()) {
+            for (uint32_t t = 0; t < kvt->n_tiers(); ++t) {
+                ggml_tensor * m  = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_kv), -1.0f);
+                ggml_tensor * sl = ggml_cast(ctx0, inp->tier_slots[t], GGML_TYPE_F32);
+                sl = ggml_reshape_2d(ctx0, sl, 1, sl->ne[0]);
+                m = ggml_set_rows(ctx0, m, sl, inp->tier_cells[t]);
+                ggml_format_name(m, "qsa_tier%u_map", t);
+                qsa_tier_maps.push_back(m);
+            }
+        }
+        GGML_ASSERT(qsa_tier_maps.size() == kvt->n_tiers() && qsa_tier_maps[0]->ne[1] == n_kv);
+        const int64_t N = gather->idxs->ne[0];
+        // per tier, where each picked cell's ring row goes: row j when the ring holds the cell (the sharpest is written
+        // last, so it wins), else the spare row N
+        ggml_tensor * iota = ggml_scale_bias(ctx0, ggml_cumsum(ctx0, ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, N), 1.0f)), 1.0f, -1.0f);
+        std::vector<ggml_tensor *> slot(kvt->n_tiers()), dest(kvt->n_tiers());
+        for (uint32_t t = 0; t < kvt->n_tiers(); ++t) {
+            ggml_tensor * s   = ggml_reshape_1d(ctx0, ggml_get_rows(ctx0, qsa_tier_maps[t], gather->idxs), N); // F32 [N], -1 none
+            ggml_tensor * has = ggml_clamp(ctx0, ggml_scale_bias(ctx0, s, 1.0f, 1.0f), 0.0f, 1.0f);
+            slot[t] = ggml_cast(ctx0, ggml_clamp(ctx0, s, 0.0f, (float) (kvt->tier_ring(t) - 1)), GGML_TYPE_I32);
+            // N + has*(j - N): j or N, small whole numbers, exact in f32
+            dest[t] = ggml_cast(ctx0, ggml_scale_bias(ctx0, ggml_mul(ctx0, ggml_scale_bias(ctx0, iota, 1.0f, -(float) N), has), 1.0f, (float) N), GGML_TYPE_I32);
+        }
+        // the picked cells from the main cache, then each ring's rows written over them, widest first; a picked row is
+        // copied, never mixed, so nothing is rounded on the way and a stale ring row never reaches the attention
+        auto read = [&](ggml_tensor * main4, bool is_k) {
+            ggml_tensor * g = ggml_get_rows(ctx0, cell_rows(main4), gather->idxs_ext);      // F32 [D, N + 1]
+            for (int t = (int) kvt->n_tiers() - 1; t >= 0; --t) {
+                ggml_tensor * ring = is_k ? kvt->get_k_tier(ctx0, il, t) : kvt->get_v_tier(ctx0, il, t);
+                g = ggml_set_rows(ctx0, g, ggml_get_rows(ctx0, cell_rows(ring), slot[t]), dest[t]);
+            }
+            ggml_tensor * f = ggml_cast(ctx0, ggml_view_2d(ctx0, g, g->ne[0], N, g->nb[1], 0), GGML_TYPE_F16); // [D, N]
+            return ggml_reshape_4d(ctx0, f, main4->ne[0], main4->ne[1], gather->n, N/gather->n);
+        };
+        ggml_tensor * kg = read(k, true);
+        ggml_tensor * vg = read(v, false);
+        cb(kg, "qsa_tiers_k", il);
+        cb(vg, "qsa_tiers_v", il);
+        // each word is its own stream over its own picked cells
+        cur = build_attn_mha(q, kg, vg, nullptr, gather->mask, nullptr, nullptr, nullptr, 0, kq_scale, il);
+        if (kvt->tiers_first(8)) {
+            LLAMA_LOG_INFO("%s: Progressive Memory: QSA picks its cells, then reads each from the sharpest copy that holds it\n", __func__);
+        }
+    } else {
+        if (tiered && tiers_way == 2 && inp->tier_slots.size() == kvt->n_tiers()) {
+            // overlay (a big batch): read the main cache as f16 and lay each ring's copies of the newest words over
+            // it, the widest first so the sharpest wins, as plain attention does (Lamplight 0039)
+            const int64_t n_kv = mctx_cur->get_n_kv();
+            auto overlay = [&](ggml_tensor * main4, bool is_k) {
+                ggml_tensor * f = ggml_cast(ctx0, main4, GGML_TYPE_F16);
+                f = ggml_reshape_2d(ctx0, f, f->ne[0]*f->ne[1], f->ne[2]);
+                for (int t = (int) kvt->n_tiers() - 1; t >= 0; --t) {
+                    ggml_tensor * ring = is_k ? kvt->get_k_tier(ctx0, il, t) : kvt->get_v_tier(ctx0, il, t);
+                    f = ggml_set_rows(ctx0, f, ggml_get_rows(ctx0, cell_rows(ring), inp->tier_slots[t]), inp->tier_cells[t]);
+                }
+                return ggml_reshape_4d(ctx0, f, main4->ne[0], main4->ne[1], n_kv, 1);
+            };
+            k = overlay(k, true);
+            v = overlay(v, false);
+            cb(k, "qsa_tiers_k", il);
+            cb(v, "qsa_tiers_v", il);
+            inp->tiers_used = std::max(inp->tiers_used, 2);
+        } else if (tiered && inp->tiers_mode == 3) {
+            inp->tiers_used = std::max(inp->tiers_used, 3); // a batch past the slack reads the main cache
+        }
+
+        // the selection replaces the kq_mask: split it into the streams of the K view
+        const int64_t n_stream = k->ne[3];
+        GGML_ASSERT(sel->ne[0] == k->ne[2] && sel->ne[1] % n_stream == 0);
+        sel = ggml_reshape_4d(ctx0, sel, sel->ne[0], sel->ne[1]/n_stream, 1, n_stream);
+        cb(sel, "kq_mask_qsa", il);
+
+        cur = build_attn_mha(q, k, v, nullptr, sel, nullptr, nullptr, nullptr, n_sel, kq_scale, il);
+    }
     cb(cur, "kqv_out", il);
 
     // the rotation is its own inverse, so undo it on the value side of the output
@@ -1067,7 +1243,12 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
     // indexer reads the same block input as q/k/v; no cache or no ratio means dense
     const bool qsa = inp_kpool != nullptr && hparams.dsv4_compress_ratios[il] > 0;
 
-    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il) : nullptr;
+    // Lamplight 0293: with Progressive Memory, QSA may gather its picked cells instead of masking the cache
+    const int tiers_way = qsa ? qsa_tiers_way(inp, inp_kpool, il) : 0;
+    qsa_gather gather;
+    gather.n = GGML_PAD((int64_t) (inp_kpool ? inp_kpool->n_sel : 0), 256);
+
+    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il, tiers_way == 1 ? &gather : nullptr) : nullptr;
 
     // Qwen3Next uses a single Q projection that outputs query + gate
     ggml_tensor * Qcur_full = build_lora_mm(model.layers[il].wq, cur, model.layers[il].wq_s); // [ (n_embd_head * 2) * n_head, n_tokens ]
@@ -1110,8 +1291,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
 
     const float kq_scale = hparams.f_attention_scale == 0.0f ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
 
-    if (sel) {
-        cur = build_attn_qsa(inp, Qcur, Kcur, Vcur, sel, inp_kpool->n_sel, kq_scale, il);
+    if (qsa) {
+        cur = build_attn_qsa(inp, Qcur, Kcur, Vcur, sel, inp_kpool->n_sel, kq_scale, il, &gather, tiers_way);
     } else {
         cur = build_attn(inp,
                     nullptr, nullptr, nullptr,

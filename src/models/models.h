@@ -2891,6 +2891,14 @@ struct llama_model_qwen4exp : public llama_model_base {
                     ggml_tensor * inject,
                             int   il);
 
+        // Lamplight 0293: QSA's picked cells, gathered (see build_qsa_sel)
+        struct qsa_gather {
+            int64_t       n    = 0;       // slots per token, a multiple of 256
+            ggml_tensor * idxs = nullptr; // I32 [n*n_tokens]
+            ggml_tensor * idxs_ext = nullptr; // I32 [n*n_tokens + 1]: idxs and a spare entry (cell 0)
+            ggml_tensor * mask = nullptr; // F16 [n, 1, 1, n_tokens]
+        };
+
         ggml_tensor * build_layer_attn(
               llm_graph_input_attn_kv * inp_attn,
   const llama_memory_hybrid_idx_context * mctx_hyb,
@@ -2908,18 +2916,29 @@ struct llama_model_qwen4exp : public llama_model_base {
                     ggml_tensor * sel,
                         int64_t   n_sel,
                           float   kq_scale,
-                            int   il);
+                            int   il,
+               const qsa_gather * gather = nullptr,
+                            int   tiers_way = 0);
 
         // the QSA layers share one set of k-pool inputs, see llama_memory_hybrid_idx
         llm_graph_input_kpool * build_inp_kpool(const llama_memory_hybrid_idx_context * mctx_hyb);
 
-        // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail
+        // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail.
+        // Lamplight 0293: with gather set, the picked cells instead, padded to gather->n: their I32 cells (dead slots
+        // read cell 0) and an F16 mask (0 live, -inf dead); the mask returned is then null
         ggml_tensor * build_qsa_sel(
   const llama_memory_hybrid_idx_context * mctx_hyb,
           llm_graph_input_kpool * inp_kpool,
                     ggml_tensor * cur,
                     ggml_tensor * inp_pos,
-                            int   il);
+                            int   il,
+                     qsa_gather * gather = nullptr);
+
+        // Lamplight 0293: Progressive Memory (LLAMA_KV_TIERS) on QSA. How this graph's QSA layers read the tiers:
+        // 0 the main cache only, 1 gather the picked cells from the sharpest copy, 2 lay the rings over an f16 copy
+        int qsa_tiers_way(llm_graph_input_attn_kv * inp, llm_graph_input_kpool * inp_kpool, int il);
+        // per tier, F32 [1, n_kv]: the ring slot holding each cell's word at that tier, -1 for none (built once)
+        std::vector<ggml_tensor *> qsa_tier_maps;
 
         ggml_tensor * build_layer_attn_linear(
              llm_graph_input_rs * inp,
