@@ -185,6 +185,7 @@ const folders = new Map(); // run -> its results folder, kept across tries
 
 const folderFor = (req) => folders.get(String(req.run)) || `runs/${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-")}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${req.run}`;
 const reqs = new Map(); // run -> request, for the runs running or waiting
+const badpod = new Map(); // run -> pods that restarted or never started the bench
 const novk = new Map(); // run -> pods that had no NVIDIA Vulkan
 const npcLeft = new Set(), npcLate = new Set();   // runs logged as left to npc / rented after waiting for npc
 const NPC_WAIT_MIN = +(E.NPC_WAIT_MIN ?? 20);
@@ -285,6 +286,9 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
       const s = await fetch(base + "/STATUS", { signal: AbortSignal.timeout(20000) }).catch(() => null);
       if (s && s.ok) {
         lastStatus = Date.now(); const t = await s.text();
+        // STATUS that starts again from "booting" means the pod's container restarted (e.g. out of memory): its work so far
+        // is gone and it would only start over. Stop and rent another (Dec 8, run 48132382664 burned 62 min this way).
+        if (seen && !t.startsWith(seen) && /^booting/.test(t)) { log(`run ${run}: the pod restarted mid-run; renting another`); files["summary.txt"] = "retry-pod: the pod restarted mid-run (likely out of memory)\n"; break; }
         if (t !== seen) {
           const nw = t.startsWith(seen) ? t.slice(seen.length) : t; for (const l of nw.split("\n").filter(Boolean)) log(`run ${run} [${el.toFixed(1)} min] ${l}`); seen = t;
           // live results (owner's rule): push the status and the summary so far at every new step
@@ -297,10 +301,11 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
         }
         const dn = await fetch(base + "/DONE", { signal: AbortSignal.timeout(20000) }).catch(() => null);
         if (dn && dn.ok) break;
-      } else if (Date.now() - lastStatus > 25 * 60000) { log(`run ${run}: no status for 25 min`); files["summary.txt"] = "not run: the pod never started the bench (no status for 25 minutes)\n"; break; }
+      } else if (Date.now() - lastStatus > 25 * 60000) { log(`run ${run}: no status for 25 min`); files["summary.txt"] = "retry-pod: the pod never started the bench (no status for 25 minutes)\n"; break; }
       await sleep(+(E.STEP_MS || 30000));
     }
     for (const f of ["summary.txt", "summary.json", "STATUS", "out.tgz"]) {
+      if (f === "summary.txt" && files[f]) continue;   // already says why it stopped
       const r = await fetch(`${base}/${f}`, { signal: AbortSignal.timeout(300000) }).catch(() => null);
       if (r && r.ok) {
         const buf = Buffer.from(await r.arrayBuffer());
@@ -318,6 +323,11 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
     // a pod stopped by the cost cap or lost before its end still has a "RUNNING (so far ...)" summary: say what happened
     files["summary.txt"] = String(files["summary.txt"]).replace(/^Lamplight stand-in bench: RUNNING \(so far [^)]*\)/,
       "Lamplight stand-in bench: CHECK - stopped before the end (cost cap or the pod stopped answering); results so far below");
+    if (String(files["summary.txt"]).startsWith("retry-pod:")) {   // a bad pod: one more try on another
+      const n = (badpod.get(run) || 0) + 1; badpod.set(run, n);
+      if (n <= 1) { again = true; waiting.set(run, Date.now()); log(`run ${run}: ${String(files["summary.txt"]).slice(10).trim()}; renting another (try 2 of 2)`); }
+      files["summary.txt"] = n <= 1 ? `waiting: ${String(files["summary.txt"]).slice(10).trim()}; trying once more on another pod\n` : `Lamplight stand-in bench: CHECK - ${String(files["summary.txt"]).slice(10).trim()}, twice; nothing was run\n`;
+    }
     if (String(files["summary.txt"]).startsWith("retry:")) {
       const n = (novk.get(run) || 0) + 1; novk.set(run, n);
       if (n <= 2) { again = true; waiting.set(run, Date.now()); log(`run ${run}: no NVIDIA Vulkan on that pod; renting another (try ${n + 1} of 3)`); }
