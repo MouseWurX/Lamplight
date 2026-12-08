@@ -164,6 +164,16 @@ for ngl in ([0, 99] if has_card() else [0]):
         cpu = [l for l in dbg.splitlines() if l.startswith('## SPLIT') and ': CPU #' in l and 'CPU # 0 inputs' not in l]
         check('card: no coded part runs on the processor', '## SPLIT' in dbg and not cpu, '; '.join(cpu[:3]))
 
+# a processor-only run with no card visible (a GPU build on a machine without one, the Models project's CPU check): the
+# parts must not go to an extra buffer type such as CPU_REPACK (its buffers cannot be read back; the load crashed with
+# no message, Dec 8). A copy of the twin made by the stand-in's wb-fake.py, every block linear coded at d4b8.
+fake = os.path.join(WORK, 'fake-d4b8.gguf')
+r = subprocess.run([sys.executable, '-I', os.path.join(SRC, 'lamplight', 'bench', 'standin', 'wb-fake.py'), twin, fake, 'd4b8',
+                    os.path.join(SRC, 'gguf-py')], capture_output=True, text=True, timeout=600)
+rc, got, err = run_simple(fake, 0, 4, {'CUDA_VISIBLE_DEVICES': '', 'GGML_VK_VISIBLE_DEVICES': '', 'HIP_VISIBLE_DEVICES': ''})
+check('processor only, no card visible: a coded file loads and writes', r.returncode == 0 and rc == 0 and got != b'',
+      (r.stderr + err)[-400:])
+
 # shared signs: found at load, and one input turn for each group (LAMPLIGHT_WICKBOOK_SHARED_TURN=1) writes the same words
 swb, stwin = os.path.join(WORK, 'tiny-wb-shared.gguf'), os.path.join(WORK, 'tiny-twin-shared.gguf')
 write_pair(swb, stwin, share=True)

@@ -1303,6 +1303,11 @@ static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hpara
         if (skip_packed && strstr(ggml_backend_buft_name(cur_buft), "_FLYX") != nullptr) {
             continue;
         }
+        // Lamplight 0304: WickBook parts only in a device's own buffer type, never an extra one (CPU_REPACK took them in a
+        // processor-only run: its buffers cannot be read back, so the loader's sign and book-scale reads crashed)
+        if (op == GGML_OP_WICKBOOK && cur_dev != nullptr && cur_buft != ggml_backend_dev_buffer_type(cur_dev)) {
+            continue;
+        }
         if (weight_buft_supported(hparams, tensor, op, src1_noncont, cur_buft, cur_dev)) {
             return cur_buft;
         }
