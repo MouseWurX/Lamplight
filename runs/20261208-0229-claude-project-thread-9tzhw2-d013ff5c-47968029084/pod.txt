@@ -1,0 +1,4 @@
+pod otthao25pegyaq
+price 1.39
+minutes 15.4
+spent_usd_about 0.36
