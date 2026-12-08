@@ -105,6 +105,7 @@ run vk-mtp7-exact-w4 "$X GGML_VK_WIDE_ROWS=4" $(MTP 7); summ
 run vk-mtp7-exact-w2 "$X GGML_VK_WIDE_ROWS=2" $(MTP 7); summ
 run vk-mtp7-exact-w8 "$X GGML_VK_WIDE_ROWS=8" $(MTP 7); summ
 run vk-mtp3-exact "$X" $(MTP 3); summ
+CLIENT_ENV="KEYS=c RUNS=1" run vk-mtp3-exact-trace "$X GGML_VK_EXACT_TRACE=1" $(MTP 3); summ  # which matmuls run another path in a round
 run vk-mtp3-exact-w4 "$X GGML_VK_WIDE_ROWS=4" $(MTP 3); summ
 run vk-mtp5-exact-w4 "$X GGML_VK_WIDE_ROWS=4" $(MTP 5); summ
 run vk-mtp7 "" $(MTP 7); summ

@@ -7674,6 +7674,23 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
     if (cols_as_batches) {
         dmmv = ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, quantize_y ? GGML_TYPE_Q8_1 : y_kernel_type, 1, ne20, ne00);
     }
+    // GGML_VK_EXACT_TRACE=1: print how each round's matrix-vector product runs (once per distinct case), to find a
+    // round that takes another path than decoding one token would (8-bit activations for one token, not for a round)
+    static const bool exact_trace = getenv("GGML_VK_EXACT_TRACE") != nullptr;
+    if (exact_trace && ggml_vk_exact_rounds()) {
+        static std::mutex trace_mutex;
+        static std::set<std::string> seen;
+        const bool mmvq_one = ctx->device->integer_dot_signed && src1->type == GGML_TYPE_F32 && ggml_vk_src1_prec_allows_q8(dst) &&
+                              ggml_vk_should_use_mmvq(ctx->device, ne01, 1, ne10, src0->type);
+        char key[256];
+        snprintf(key, sizeof(key), "%s type=%s m=%u k=%u n=%u contig=%d mmvq=%d mmvq_if_alone=%d cab=%d swap=%d fused=%d",
+                 dst->name, ggml_type_name(src0->type), (unsigned)ne01, (unsigned)ne10, (unsigned)ne11, (int)ggml_is_contiguous(src1),
+                 (int)quantize_y, (int)mmvq_one, (int)cols_as_batches, (int)swap_inputs, (int)ctx->num_additional_fused_ops);
+        std::lock_guard<std::mutex> lock(trace_mutex);
+        if (seen.insert(std::string(key)).second) {
+            fprintf(stderr, "vk-exact-trace: %s%s\n", key, (ne11 > 1 && mmvq_one != quantize_y) ? "  <-- differs from one token" : "");
+        }
+    }
 
     if (ggml_nbytes(src0) > ctx->device->properties.limits.maxStorageBufferRange) {
         dmmv = ggml_vk_get_64b_indexing_pipeline(ctx, dmmv);
