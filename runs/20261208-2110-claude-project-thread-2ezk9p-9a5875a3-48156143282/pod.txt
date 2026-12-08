@@ -1,0 +1,4 @@
+pod p92ta2wj9u0eew
+price 1.09
+minutes 45.4
+spent_usd_about 0.82
