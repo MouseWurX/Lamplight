@@ -759,6 +759,65 @@ def rebuild_check(recipe: dict, hf_path: Path, gguf_path) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- pair transforms (two HF tensors -> two GGUF tensors)
+
+def ergo_gate_inverse(norm_merged, resid_scale):
+    """Lamplight 0312, Ergo's residual gate: the converter writes post_norm * sigmoid(w) and
+    sqrt(1 + sigmoid(w)) * exp(-softplus(w) / 2). With x = exp(w), r^2 (1 + x)^2 = 1 + 2x has one root above 0."""
+    r = np.asarray(resid_scale, np.float64)
+    u = np.clip(1.0 - r * r, 0.0, None)
+    with np.errstate(all="ignore"):
+        x = (u + np.sqrt(u)) / (r * r)
+        w = np.log(x)
+        return np.asarray(norm_merged, np.float64) * (1.0 + x) / x, w
+
+
+def ergo_pairs(rep: dict, work: Path) -> None:
+    """The four gate tensors of each Ergo layer are LOST to the bit search; rebuild them through the inverse."""
+    from safetensors.numpy import load_file
+    worst = {"f32": 0.0, "bf16": 0.0}
+    for tag, hfdir in (("f32", "hf32"), ("bf16", "hf16")):
+        if not (work / f"{tag}.gguf").exists():
+            continue
+        import torch
+        from safetensors.torch import load_file as load_t
+        hf = {k: v.float().numpy() for k, v in load_t(str(work / hfdir / "model.safetensors")).items()}
+        gt, _ = load_gguf([work / f"{tag}.gguf"])
+        for name in list(hf):
+            m = re.match(r"layers\.(\d+)\.post_(attention|ffn)_(norm\.weight|residual\.scale)$", name)
+            if not m:
+                continue
+            il, br = m.group(1), m.group(2)
+            gn = f"blk.{il}.{'post_attention_norm' if br == 'attention' else 'post_ffw_norm'}.weight"
+            gs = f"blk.{il}.{'attn' if br == 'attention' else 'ffn'}_resid_scale.weight"
+            if gn not in gt or gs not in gt:
+                continue
+            n, w = ergo_gate_inverse(gt[gn]["data"], gt[gs]["data"])
+            back = n if m.group(3).startswith("norm") else w
+            err = float(np.max(np.abs(back - hf[name]) / np.maximum(1.0, np.abs(hf[name]))))
+            worst[tag] = max(worst[tag], err)
+            if tag == "f32":
+                rep["tensors"][name]["status"] = "pair-transform"
+                tf = ["ergo-gate: post norm x sigmoid(w)" if m.group(3).startswith("norm") else
+                      "ergo-gate: sqrt(1+sigmoid(w)) exp(-softplus(w)/2)", "inverse: ergo_gate_inverse(both)"]
+                rep["tensors"][name]["parts"] = {g: {"elements": int(back.size), "layout": "same order", "transform": tf,
+                                                     "inverse_exact_f32": False, "inverse_max_abs_err": err}
+                                                 for g in (gn, gs)}
+                for g in (gn, gs):
+                    rep.get("gguf_unclaimed", {}).pop(g, None)
+            else:
+                bf = rep.get("bf16", {})
+                if name in bf.get("missing", []):
+                    bf["missing"].remove(name)
+                    bf.setdefault("mismatch", []).append({"name": name, "bad": -1, "n": int(back.size), "max_abs_err": err,
+                                                          "max_abs_x_bad": float(np.abs(hf[name]).max()), "transformed": True,
+                                                          "pair": True})
+    rep["pair_inverse_max_err"] = worst
+
+
+PAIRS = {"ergo": ergo_pairs}
+
+
 # ---------------------------------------------------------------- driver
 
 def run_one(arch: str, out: Path) -> dict:
@@ -814,8 +873,20 @@ def run_one(arch: str, out: Path) -> dict:
         rep["bf16"] = {"error": err} if files16 is None else rebuild_check(recipe, work / "hf16" / "model.safetensors", files16)
     except Exception as e:  # noqa: BLE001
         rep["bf16"] = {"error": f"{type(e).__name__}: {e}"[:600]}
+    if rep.get("gguf_arch") in PAIRS:
+        PAIRS[rep["gguf_arch"]](rep, work)
     st = [t.get("status", "") for t in rep["tensors"].values()]
     bf = rep.get("bf16", {})
+    if any(s == "pair-transform" for s in st):
+        # Lamplight 0312: Ergo's residual gates are merged by the converter and come back through ergo_gate_inverse
+        rest = [s for s in st if s != "pair-transform"]
+        pair_ok = all(m.get("pair") and m["max_abs_err"] < 1e-3 for m in bf.get("mismatch", []))
+        if (all(s == "exact" or s.startswith("non-float") for s in rest) and pair_ok
+                and not bf.get("missing") and not bf.get("error")):
+            rep["verdict"] = "NEAR-EXACT-GATES"
+        else:
+            rep["verdict"] = "CHECK"
+        return rep
     bf_ok = not bf.get("mismatch") and not bf.get("missing") and not bf.get("error")
     if all(s == "exact" or s.startswith("non-float") for s in st) and bf_ok:
         rep["verdict"] = "LOSSLESS"
@@ -911,7 +982,7 @@ def _verdict_of(r: dict) -> tuple[str, str]:
     bad, towers = [], []
     for k, t in r["tensors"].items():
         st = t.get("status", "")
-        if st in ("exact", "transform-inexact") or st.startswith("non-float"):
+        if st in ("exact", "transform-inexact", "pair-transform") or st.startswith("non-float"):
             continue
         (towers if TOWER_RE.match(k.replace("model.language_model.", "")) else bad).append(k)
     v = r.get("verdict", "CHECK")
@@ -988,7 +1059,7 @@ def write_maps(out: Path, dest: Path) -> None:
     (dest.parent / "RESULTS.tsv").write_text("\n".join(rows) + "\n")
 
 
-RANK = ["LOSSLESS", "LOSSLESS-BF16", "TEXT-LOSSLESS", "NEAR-EXACT", "TEXT-NEAR-EXACT", "CHECK"]
+RANK = ["LOSSLESS", "LOSSLESS-BF16", "TEXT-LOSSLESS", "NEAR-EXACT", "TEXT-NEAR-EXACT", "NEAR-EXACT-GATES", "CHECK"]
 
 FEATURES = [  # (GGUF tensor kind substring, plain name)
     ("SSM_", "linear attention / SSM state (conv + recurrent state)"), ("TIME_MIX", "RWKV time mix (recurrent)"),
