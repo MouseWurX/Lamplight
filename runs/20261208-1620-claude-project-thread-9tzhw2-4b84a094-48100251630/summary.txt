@@ -18,9 +18,15 @@ Tests
 
 WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kernels-*)
   stock: unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-IQ2_XXS.gguf
+  wbprof-bench-cuda-d2b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | CUDA       |  99 |           pp512 |     2197.90 ± 361.23 |
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | CUDA       |  99 |           tg128 |        292.15 ± 2.52 |
   wbprof-bench-cuda-d2b8s
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | CUDA       |  99 |           pp512 |      2099.40 ± 93.89 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | CUDA       |  99 |           tg128 |        310.66 ± 1.14 |
+  wbprof-bench-cuda-d4b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           pp512 |     2387.82 ± 673.03 |
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           tg128 |        382.96 ± 3.47 |
   wbprof-bench-cuda-d4b8s
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           pp512 |     2219.93 ± 452.76 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           tg128 |        363.06 ± 1.98 |
@@ -30,6 +36,9 @@ WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kerne
   wbprof-bench-vk-d2b8s
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | Vulkan     |  99 |           pp512 |       926.21 ± 80.36 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | Vulkan     |  99 |           tg128 |        202.60 ± 1.22 |
+  wbprof-bench-vk-d4b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | Vulkan     |  99 |           pp512 |        731.35 ± 2.68 |
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | Vulkan     |  99 |           tg128 |        233.94 ± 0.93 |
   wbprof-bench-vk-d4b8s
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | Vulkan     |  99 |           pp512 |       744.59 ± 16.85 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | Vulkan     |  99 |           tg128 |        165.08 ± 2.53 |
