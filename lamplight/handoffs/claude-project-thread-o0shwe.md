@@ -60,6 +60,8 @@ default, card-tested, on through GUPPI if it wins. Basalt's own 5090 gains are p
    Ours: d2t for DFlash/EAGLE files that carry it; MTP scores all 248,320 rows with the 1-bit head (0225/0230).
    Port: a short-vocab MTP head (frequent tokens from a table + recent prompt tokens).
 5. 017639c a request starts from another slot's checkpoint. Ours: RAM prompt cache only. Port for Qwen 3.8 snapshots.
+Vulkan parity (owner, Dec 8): every port lands on CUDA and Vulkan in the same work. Vulkan has no PDL; its match is
+fewer pipeline barriers between dependent dispatches and the same fused tails in the shaders.
 6. Bigger batch rounds + more graphs per slot: ours keeps a CUDA graph per first-node; exact rounds stop at 16 rows.
 
 ## Ranked shortfalls (targets)
