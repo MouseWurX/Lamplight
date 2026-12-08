@@ -23,6 +23,8 @@ removed without the owner's ok. Keep every patch, key and file code-mapped.
   0142 gate by time: slower (307/165/236 vs MTP 324/171/265) and changed explain and summary words against MTP
   without it -> removed in 0318. 0026 and 0197 exist to save memory, which this run didn't measure; they stay off.
 
+- Dec 8 3:57 AM Edmonton: owner said go. MTP check of the removals requested (cu-g-plain, cu-g-mtp; words compared with the 69366c06 run).
+
 ## What's left
 1. (Done Dec 8, see above.) Stand-in run from this branch (27B, 5090 held to 16 GB), commit lines:
    `Standin: go`, `Standin-Cap: 3`, `Standin-Runs: cu-g-plain cu-g-mtp cu-async cu-maskpos cu-alloc cu-gatetime`,
