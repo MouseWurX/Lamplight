@@ -5,7 +5,7 @@ import csv, glob, json, os, re, statistics, sys
 out = sys.argv[1]
 P = lambda *x: print(*x)
 running = len(sys.argv) > 2 and sys.argv[2] == 'RUNNING'
-rows_any = glob.glob(os.path.join(out, 'bb-*.jsonl'))
+rows_any = glob.glob(os.path.join(out, 'bb-*.jsonl')) + [f for f in glob.glob(os.path.join(out, 'pf-*.jsonl')) if os.path.getsize(f)]
 fails = [os.path.basename(f) for f in glob.glob(os.path.join(out, 'bb-*.jsonl')) if os.path.getsize(f) == 0]
 P('Lamplight batching bench: ' + ('RUNNING (so far ' if running else '') + ('CHECK - no rows from ' + ' '.join(sorted(fails)) if fails else 'PASS' if rows_any else 'CHECK - stopped before any bench row, see run.log') + (')' if running else ''))
 for f in ('lamplight-commit.txt',):
@@ -35,6 +35,16 @@ for f in sorted(glob.glob(os.path.join(out, 'bb-*.jsonl'))):
         if os.path.exists(src): splits |= set(re.findall(r'graph splits = (\d+)', open(src, errors='replace').read()))
     if splits: P(f'{"":15s} graph splits: {",".join(sorted(splits, key=int))}')
 
+pf = sorted(glob.glob(os.path.join(out, 'pf-ub*.jsonl')))
+if pf:
+    P('\n== Prefill, one slot (llama-batched-bench -ntg 1)')
+    for f in pf:
+        for line in open(f, errors='replace'):
+            if line.startswith('{'):
+                try: j = json.loads(line)
+                except ValueError: continue
+                P(f"{os.path.basename(f)[3:-6]:8s} prompt {j['pp']:6d}  {j['speed_pp']:8.0f} t/s")
+
 P('\n== Server loop (llama-server, q8_0 KV, per-slot, 2000-token prompts, 256 tokens each; base=temp 0.8, greedy=temp 0, bs=--backend-sampling, nocb=no continuous batching)')
 P('engine/slots     total t/s  per-slot  ms/step')
 for f in sorted(glob.glob(os.path.join(out, 'srv-*.json')), key=lambda s: (s.rsplit('-', 1)[0], int(s.rsplit('-', 1)[1][:-5]))):
@@ -43,7 +53,7 @@ for f in sorted(glob.glob(os.path.join(out, 'srv-*.json')), key=lambda s: (s.rsp
     P(f"{os.path.basename(f)[4:-5]:22s}  {j.get('total_decode_tps')!s:>9}  {j.get('mean_per_slot_tps')!s:>8}  {j.get('step_ms')!s:>7}"
       + (f"  errors {j['errors']}" if j.get('errors') else ''))
 
-for np_ in ('bench-16', 'server-16'):
+for np_ in ('prefill', 'decode16', 'bench-16', 'server-16'):
     f = os.path.join(out, f'nsys-{np_}_cuda_gpu_kern_sum.csv')
     if not os.path.exists(f): continue
     P(f'\n== nsys top kernels, Lamplight q8_0 per-slot, {np_}')

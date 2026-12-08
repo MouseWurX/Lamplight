@@ -80,6 +80,37 @@ H lamplight q8_0 kvu GGML_CUDA_FA_VEC_ROWS=1
 C stock f16 kvu
 E lamplight q8_0 kvu
 F lamplight f16 slot"
+if [ "${MODE:-prefill}" = prefill ]; then
+  # Dec 8 run 5 (RTX 5090): decode at 16 slots runs at ~20 t/s a slot in the server once prompts are done (~engine);
+  # the server's loss is prompt work: prefill is only ~1,500-1,800 t/s in the engine too, flat over 1-32 slots.
+  # So: prefill speed by ubatch size, then card kernel tables for one prefill and for 16-slot decode.
+  phase prefill
+  for ub in 512 1024 2048; do
+    "$BIN_lamplight/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 16384 -b 2048 -ub $ub \
+      -npp 2048,8192 -ntg 1 -npl 1 --output-format jsonl > "$OUT/pf-ub$ub.jsonl" 2> "$OUT/pf-ub$ub.log" || echo "prefill ub $ub failed"
+  done
+  phase nsys
+  if ! command -v nsys > /dev/null; then
+    cv=$(nvcc --version 2>/dev/null | grep -o 'release [0-9]*\.[0-9]*' | grep -o '[0-9]*\.[0-9]*' | tr . -)
+    apt-get install -y -qq "cuda-nsight-systems-$cv" > "$OUT/nsys-install.log" 2>&1 || apt-get install -y -qq nsight-systems-cli >> "$OUT/nsys-install.log" 2>&1
+    n=$(find /opt/nvidia /usr/local/cuda* -name nsys -type f -perm -u+x 2>/dev/null | head -1); [ -n "$n" ] && export PATH="$(dirname "$n"):$PATH"
+  fi
+  if command -v nsys > /dev/null; then
+    nsys profile -o "$OUT/nsys-prefill" --force-overwrite true -t cuda --stats=false \
+      "$BIN_lamplight/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 16384 -b 2048 -ub 512 -npp 8192 -ntg 1 -npl 1 \
+      > "$OUT/nsys-prefill.log" 2>&1
+    nsys profile -o "$OUT/nsys-decode16" --force-overwrite true -t cuda --stats=false \
+      "$BIN_lamplight/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 40000 -npp 128 -ntg 128 -npl 16 \
+      > "$OUT/nsys-decode16.log" 2>&1
+    for n in prefill decode16; do
+      nsys stats -q -r cuda_gpu_kern_sum,cuda_api_sum -f csv -o "$OUT/nsys-$n" "$OUT/nsys-$n.nsys-rep" > /dev/null 2>&1
+      rm -f "$OUT/nsys-$n.sqlite" "$OUT/nsys-$n.nsys-rep"
+    done
+  else echo "no nsys (see nsys-install.log)"; fi
+  python3 "$(dirname "$0")/summarize.py" "$OUT" > "$OUT/summary.txt"; echo '{"kit": "batching"}' > "$OUT/summary.json"
+  exit 0
+fi
+
 phase engine-bench
 echo "$CONFIGS" | while read -r name eng kv pool envs; do
   bin="BIN_$eng"; extra=""; [ "$pool" = kvu ] && extra="-kvu"
