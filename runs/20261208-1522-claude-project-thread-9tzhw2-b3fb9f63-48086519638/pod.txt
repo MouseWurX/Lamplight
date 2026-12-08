@@ -1,0 +1,4 @@
+pod dgmrjmnql7hyit
+price 0.39
+minutes 25.4
+spent_usd_about 0.16
