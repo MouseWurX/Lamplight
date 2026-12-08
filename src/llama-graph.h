@@ -23,6 +23,7 @@ struct llama_layer;
 struct llama_model;
 struct llama_prec_policy;
 struct llama_hadamard;
+struct llama_row_tiers; // Lamplight 0310
 
 class llama_moe_cache;
 
@@ -152,6 +153,28 @@ public:
     float scale_tok = 1.0f;
 
     const int64_t n_embd = 0;
+};
+
+// Lamplight 0310: the rows a batch reads from a table in row tiers (llama_row_tiers): for each tier, the slot of each
+// row in that tier (0 when the row lives in another tier) and 1 or 0 for whether it lives there. rows_of gives the
+// row ids on the host (from the ubatch, or from an input set before this one).
+class llm_graph_input_row_tiers : public llm_graph_input_i {
+public:
+    using rows_fn = std::function<void(const llama_ubatch * ubatch, std::vector<int32_t> & rows)>;
+    llm_graph_input_row_tiers(const llama_row_tiers * rt, rows_fn rows_of, bool prefetch) :
+        rt(rt), rows_of(std::move(rows_of)), prefetch(prefetch) {}
+    virtual ~llm_graph_input_row_tiers() = default;
+
+    void set_input(const llama_ubatch * ubatch) override;
+    bool can_reuse(const llm_graph_params & params) override;
+
+    const llama_row_tiers * rt;
+    rows_fn rows_of;
+    bool prefetch;
+    int64_t n_per_token = 1;            // rows a token reads (the PLE heads)
+    ggml_tensor * slots[4] = {};        // I32 [n]
+    ggml_tensor * member[4] = {};       // F32 [1, n] (more than one tier)
+    std::vector<int32_t> rows, buf;     // scratch
 };
 
 // similar to llm_graph_input_embd but with an additional hidden state input, fed from ubatch.embd_state
@@ -1419,6 +1442,10 @@ struct llm_graph_context {
 
     // tok_scale: applied to token rows only
     ggml_tensor * build_inp_embd(ggml_tensor * tok_embd, float tok_scale = 1.0f) const;
+    // Lamplight 0310: ggml_get_rows(table, ids) for a table that may be in row tiers; rows_of gives the ids on the host
+    // (n_per_token ids a token). A plain table gives the plain get_rows.
+    ggml_tensor * build_rows_tiered(ggml_tensor * table, ggml_tensor * ids, llm_graph_input_row_tiers::rows_fn rows_of,
+                                    int64_t n_per_token = 1) const;
 
     // the state input of an MTP graph: rows of the h_nextn device buffer of ctx_state_src (see llama_set_ctx_state_src()),
     // or uploaded from ubatch.embd_state

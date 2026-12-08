@@ -4165,6 +4165,46 @@ struct ggml_tensor * ggml_wickbook_mul_mat(
     return result;
 }
 
+// Lamplight 0309: WickBook experts (ggml.h)
+struct ggml_tensor * ggml_wickbook_mul_mat_id(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * x,
+        struct ggml_tensor  * ids,
+        struct ggml_tensor  * idx,
+        struct ggml_tensor  * book,
+        struct ggml_tensor  * meta,
+        struct ggml_tensor  * row_scale,
+        struct ggml_tensor  * sign,
+        int64_t               N) {
+    const int64_t K = x->ne[0];
+    GGML_ASSERT(K > 0 && K % GGML_WICKBOOK_TILE == 0 && N > 0);
+    GGML_ASSERT(ggml_is_vector(sign) && sign->type == GGML_TYPE_I8 && sign->ne[0] % K == 0);
+    const int64_t E = sign->ne[0] / K;
+    GGML_ASSERT(x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) && x->ne[3] == 1);
+    GGML_ASSERT(ids->type == GGML_TYPE_I32 && ids->ne[2] == 1 && ids->ne[3] == 1 && ids->ne[1] == x->ne[2]);
+    GGML_ASSERT(x->ne[1] == 1 || x->ne[1] == ids->ne[0]);
+    GGML_ASSERT(row_scale->type == GGML_TYPE_F16 && ggml_is_vector(row_scale) && row_scale->ne[0] == N * E);
+    GGML_ASSERT(idx->type == GGML_TYPE_I8 && ggml_is_contiguous(idx));
+    GGML_ASSERT(book->type == GGML_TYPE_I8 && ggml_is_contiguous(book));
+    GGML_ASSERT(meta->type == GGML_TYPE_I32 && meta->ne[0] == 4 &&
+                meta->ne[1] == E * ((N + GGML_WICKBOOK_TILE - 1) / GGML_WICKBOOK_TILE) && ggml_is_contiguous(meta));
+
+    struct ggml_tensor * result = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, N, ids->ne[0], ids->ne[1]);
+    const int32_t params[2] = { (int32_t) N, (int32_t) E };
+    ggml_set_op_params(result, params, sizeof(params));
+
+    result->op     = GGML_OP_WICKBOOK;
+    result->src[0] = idx;
+    result->src[1] = x;
+    result->src[2] = book;
+    result->src[3] = meta;
+    result->src[4] = row_scale;
+    result->src[5] = sign;
+    result->src[6] = ids;
+
+    return result;
+}
+
 struct ggml_tensor * ggml_trellis_get_rows_band(
         struct ggml_context * ctx,
         struct ggml_tensor  * prev,

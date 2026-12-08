@@ -1545,6 +1545,9 @@ llama_model::~llama_model() {
     for (auto * lora : loras) {
         delete lora;
     }
+    for (ggml_context * c : row_tiers_ctxs) { // Lamplight 0310: the tables' stand-ins
+        ggml_free(c);
+    }
 }
 
 void llama_model_base::load_stats(llama_model_loader & ml) {
@@ -2150,6 +2153,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 output_in_s = create_tensor(tn(LLM_TENSOR_OUTPUT, "input_scale"), {1}, TENSOR_NOT_REQUIRED);
             }
         }
+        // Lamplight 0307 / 0308: expert groups and skipped experts (off unless their keys are set)
+        load_expert_layout(ml);
         post_arch_tensors(ml);
     }
 
@@ -2159,6 +2164,15 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
 
         can_prefetch.insert(per_layer_tok_embd);
+    }
+    // Lamplight 0310: a table in row tiers reads each tier on demand the same way (its input prefetches the tier rows)
+    for (const auto & it : row_tiers) {
+        for (int k = 0; k < it.second.n; ++k) {
+            if (ml.lazy.has(it.second.t[k])) {
+                LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, it.second.t[k]->name);
+                can_prefetch.insert(it.second.t[k]);
+            }
+        }
     }
 
     if (output && tok_embd &&
@@ -2314,6 +2328,13 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         for (auto & it : wickbook.weights) {
             it.second.meta->buffer = it.second.idx->buffer;
         }
+        // Lamplight 0307 / 0308: the same for the expert layout's tables
+        for (auto & L : expert_layouts.layers) {
+            for (ggml_tensor * t : { L.slots, L.member }) {
+                if (t != nullptr) { t->buffer = L.place_slots->buffer; }
+            }
+            if (L.cut != nullptr) { L.cut->buffer = L.place_cut->buffer; }
+        }
         return true;
     }
 
@@ -2422,6 +2443,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     load_tensors_hadamard();
 
     load_wickbook_meta(); // Lamplight 0304
+    load_expert_layout_tables(); // Lamplight 0307 / 0308
 
     check_trellis_gathers(trellis);
     check_trellis_uses(*this);
@@ -2830,6 +2852,9 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
         }
     }
     if (meta == nullptr && !(flags & TENSOR_SKIP)) {
+        if (ggml_tensor * rt = create_row_tiers(ml, tn, ne, flags)) { // Lamplight 0310
+            return rt;
+        }
         if (ggml_tensor * wb = create_wickbook_part(ml, tn, ne, flags)) {
             return wb;
         }
@@ -2841,6 +2866,109 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
         create_trellis_sides(ml, tn, t);
     }
     return t;
+}
+
+// Lamplight 0310: see llama_row_tiers
+ggml_tensor * llama_model_base::create_row_tiers(llama_model_loader & ml, const LLM_TN_IMPL & tn,
+        const std::initializer_list<int64_t> & ne, int flags) {
+    const std::string name = tn.str();
+    if (name.size() <= 7 || name.compare(name.size() - 7, 7, ".weight") != 0) {
+        return nullptr;
+    }
+    const std::string stem = name.substr(0, name.size() - 7);
+    std::string base = tn.suffix != nullptr ? tn.suffix : "";
+    base = base == "weight" ? std::string() : base.substr(0, base.size() - 7) + ".";
+    auto sub = [&](const std::string & what) {
+        return LLM_TN_IMPL(tn.arch, tn.tensor, nullptr, tn.bid, tn.xid).str() + "." + base + what;
+    };
+    if (ml.get_tensor_meta(sub("t0.weight").c_str()) == nullptr) {
+        return nullptr;
+    }
+    uint32_t version = 0;
+    if (!ml.get_key("lamplight.row_tiers", version, false) || version != 1) {
+        throw std::runtime_error(format("row tiers: %s is in tiers, but the file's lamplight.row_tiers is not 1", name.c_str()));
+    }
+    const char * e = getenv("LAMPLIGHT_ROW_TIERS");
+    if (e == nullptr || strcmp(e, "1") != 0) {
+        throw std::runtime_error(format("row tiers: %s is split by row into tiers, each with its own type; set "
+                "LAMPLIGHT_ROW_TIERS=1 to load it (off by default, unproven)", name.c_str()));
+    }
+    ggml_op op = GGML_OP_NONE;
+    try {
+        op = llm_tensor_info_for(tn.tensor).op;
+    } catch (const std::out_of_range &) {
+    }
+    if (op != GGML_OP_GET_ROWS || ne.size() != 2) {
+        throw std::runtime_error(format("row tiers: %s is in tiers, but only tables read by rows can be (this tensor is used by %s)",
+                name.c_str(), ggml_op_name(op)));
+    }
+    if (flags & TENSOR_DUPLICATED) {
+        throw std::runtime_error(format("row tiers: %s is in tiers and also the output head (a tied table); give the file "
+                "an output.weight", name.c_str()));
+    }
+    llama_row_tiers rt;
+    rt.dim = ne.begin()[0];
+    rt.n_rows = ne.begin()[1];
+    std::array<int64_t, 4> rows = {};
+    for (int k = 0; k < 4; ++k) {
+        const std::string tk = sub(format("t%d.weight", k));
+        const ggml_tensor * m = ml.get_tensor_meta(tk.c_str());
+        if (m == nullptr) {
+            break;
+        }
+        if (m->ne[0] != rt.dim || m->ne[2] != 1 || m->ne[3] != 1) {
+            throw std::runtime_error(format("row tiers: %s must be [%lld, rows]", tk.c_str(), (long long) rt.dim));
+        }
+        const std::string suffix = base + format("t%d.weight", k);
+        rt.t[k] = create_tensor(ml, LLM_TN_IMPL(tn.arch, tn.tensor, suffix.c_str(), tn.bid, tn.xid), {rt.dim, m->ne[1]},
+                flags & (TENSOR_READ_LAZY | TENSOR_NOT_REQUIRED));
+        rows[k] = m->ne[1];
+        rt.n = k + 1;
+    }
+    if (ml.get_tensor_meta(sub("t4.weight").c_str()) != nullptr) {
+        throw std::runtime_error(format("row tiers: %s has more than 4 tiers", name.c_str()));
+    }
+    // the row map: read here, kept on the host (the inputs need it each batch), never placed
+    const std::string map_name = sub("tier_map");
+    const llama_model_loader::llama_tensor_weight * mw = ml.get_weight(map_name.c_str());
+    if (mw == nullptr || mw->tensor->type != GGML_TYPE_I32 || !ggml_is_vector(mw->tensor) || mw->tensor->ne[0] != rt.n_rows) {
+        throw std::runtime_error(format("row tiers: %s is missing or is not an I32 vector of %lld rows", map_name.c_str(), (long long) rt.n_rows));
+    }
+    rt.map.resize(rt.n_rows);
+    {
+        const auto & f = ml.files.at(mw->idx);
+        f->seek(mw->offs, SEEK_SET);
+        f->read_raw(rt.map.data(), rt.map.size() * sizeof(int32_t));
+    }
+    ml.n_created++;
+    ml.size_data -= ggml_nbytes(mw->tensor);
+    for (int64_t r = 0; r < rt.n_rows; ++r) {
+        const int32_t v = rt.map[r];
+        const int32_t k = v & 3, slot = (int32_t) ((uint32_t) v >> 2);
+        if (v < 0 || k >= rt.n || slot >= rows[k]) {
+            throw std::runtime_error(format("row tiers: %s: row %lld points at tier %d slot %d, out of range", map_name.c_str(),
+                    (long long) r, k, slot));
+        }
+    }
+    // the stand-in: the table's pointer, never placed and never read by an op
+    if (row_tiers_ctxs.empty()) {
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 64, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        row_tiers_ctxs.push_back(ggml_init(params));
+    }
+    ggml_tensor * w = ggml_new_tensor_2d(row_tiers_ctxs[0], GGML_TYPE_F32, rt.dim, rt.n_rows);
+    if (w == nullptr) {
+        throw std::runtime_error("row tiers: too many tables in tiers");
+    }
+    ggml_set_name(w, name.c_str());
+    LLAMA_LOG_INFO("%s: %s in %d row tiers (LAMPLIGHT_ROW_TIERS=1): %s\n", __func__, name.c_str(), rt.n, [&] {
+        std::string d;
+        for (int k = 0; k < rt.n; ++k) {
+            d += format("%s%lld rows %s", k ? ", " : "", (long long) rows[k], ggml_type_name(rt.t[k]->type));
+        }
+        return d;
+    }().c_str());
+    row_tiers[w] = std::move(rt);
+    return w;
 }
 
 llama_wickbook::~llama_wickbook() {
@@ -2870,10 +2998,22 @@ ggml_tensor * llama_model_base::create_wickbook_part(llama_model_loader & ml, co
     if (!ml.get_key("wickbook.version", version, false) || version != 1) {
         throw std::runtime_error(format("wickbook: %s is coded, but the file's wickbook.version is not 1", name.c_str()));
     }
-    if (shape.size() != 2 || ne.size() != 2 || shape[0] != ne.begin()[0] || shape[1] != ne.begin()[1]) {
-        throw std::runtime_error(format("wickbook: %s has shape %s, expected a matrix [%lld, %lld]", name.c_str(),
-                shape.size() == 2 ? format("[%d, %d]", shape[0], shape[1]).c_str() : "(not 2 numbers)",
-                (long long) ne.begin()[0], (long long) (ne.size() > 1 ? ne.begin()[1] : 1)));
+    // Lamplight 0309: an expert tensor [K, N, n_expert] is E parts, each with its own tiles (so its own books and widths)
+    const bool experts = ne.size() == 3;
+    bool shape_ok = shape.size() == ne.size() && (ne.size() == 2 || ne.size() == 3);
+    for (size_t i = 0; shape_ok && i < ne.size(); i++) {
+        shape_ok = shape[i] == ne.begin()[i];
+    }
+    if (!shape_ok) {
+        std::string got = "[";
+        for (size_t i = 0; i < shape.size(); i++) {
+            got += format(i ? ", %d" : "%d", shape[i]);
+        }
+        std::string want = "[";
+        for (size_t i = 0; i < ne.size(); i++) {
+            want += format(i ? ", %lld" : "%lld", (long long) ne.begin()[i]);
+        }
+        throw std::runtime_error(format("wickbook: %s has shape %s], expected %s]", name.c_str(), got.c_str(), want.c_str()));
     }
     if (flags & TENSOR_DUPLICATED) {
         throw std::runtime_error(format("wickbook: %s is coded and also used as another tensor (a tied embedding); "
@@ -2884,9 +3024,9 @@ ggml_tensor * llama_model_base::create_wickbook_part(llama_model_loader & ml, co
         op = llm_tensor_info_for(tn.tensor).op;
     } catch (const std::out_of_range &) {
     }
-    if (op != GGML_OP_MUL_MAT) {
-        throw std::runtime_error(format("wickbook: %s is coded, but version 1 runs only linear weights (this tensor is "
-                "used by %s)", name.c_str(), ggml_op_name(op)));
+    if (op != (experts ? GGML_OP_MUL_MAT_ID : GGML_OP_MUL_MAT)) {
+        throw std::runtime_error(format("wickbook: %s is coded, but version 1 runs only linear weights and experts (this "
+                "tensor is used by %s)", name.c_str(), ggml_op_name(op)));
     }
     std::string base = tn.suffix != nullptr ? tn.suffix : "";
     base = base == "weight" ? std::string() : base.substr(0, base.size() - 7) + ".";
@@ -2900,14 +3040,15 @@ ggml_tensor * llama_model_base::create_wickbook_part(llama_model_loader & ml, co
         }
         return create_tensor(ml, stn, {m->ne[0]}, 0);
     };
-    const int64_t K = shape[0], N = shape[1];
+    const int64_t K = shape[0], N = shape[1], E = experts ? shape[2] : 1;
     llama_wickbook_weight ww;
     ww.K = K;
     ww.N = N;
+    ww.E = E;
     ww.idx       = side("wb_idx",        GGML_TYPE_I8,  0);
     ww.book      = side("wb_book",       GGML_TYPE_I8,  0);
-    ww.row_scale = side("wb_row_scale",  GGML_TYPE_F16, N);
-    ww.sign      = side("wb_sign",       GGML_TYPE_I8,  K);
+    ww.row_scale = side("wb_row_scale",  GGML_TYPE_F16, N * E);
+    ww.sign      = side("wb_sign",       GGML_TYPE_I8,  K * E);
     // the book scales go into the meta table, so the tensor is read here and not kept
     {
         const std::string suffix = base + "wb_book_scale";
@@ -2928,18 +3069,20 @@ ggml_tensor * llama_model_base::create_wickbook_part(llama_model_loader & ml, co
         ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 4096, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
         wickbook.ctxs.push_back(ggml_init(params));
     }
-    ggml_tensor * w = ggml_new_tensor_2d(wickbook.ctxs[0], GGML_TYPE_F32, K, N);
+    ggml_tensor * w = experts ? ggml_new_tensor_3d(wickbook.ctxs[0], GGML_TYPE_F32, K, N, E) :
+                                ggml_new_tensor_2d(wickbook.ctxs[0], GGML_TYPE_F32, K, N);
     if (w == nullptr) {
         throw std::runtime_error("wickbook: too many coded parts for the stand-in context");
     }
     ggml_set_name(w, name.c_str());
     // the meta table: allocated in load_wickbook_meta, next to the indices
-    ww.meta = ggml_new_tensor_2d(wickbook.ctxs[0], GGML_TYPE_I32, 4, (N + GGML_WICKBOOK_TILE - 1) / GGML_WICKBOOK_TILE);
+    ww.meta = ggml_new_tensor_2d(wickbook.ctxs[0], GGML_TYPE_I32, 4, E * ((N + GGML_WICKBOOK_TILE - 1) / GGML_WICKBOOK_TILE));
     if (ww.meta == nullptr) {
         throw std::runtime_error("wickbook: too many coded parts for the stand-in context");
     }
     ggml_format_name(ww.meta, "%s.wb_meta", stem.c_str());
     wickbook.weights[w] = std::move(ww);
+    wickbook.experts |= experts;
     return w;
 }
 
@@ -2974,7 +3117,11 @@ void llama_model_base::load_wickbook_meta() {
             std::vector<float> scales(ggml_nelements(ww->book_scale));
             ggml_backend_tensor_get(ww->book_scale, scales.data(), 0, ggml_nbytes(ww->book_scale));
             std::vector<int32_t> table(ggml_nelements(ww->meta));
-            const char * err = ggml_wickbook_meta(ww->K, ww->N, ww->books.data(), (int) ww->books.size(), ww->desc.data(),
+            const char * err = ww->E > 1 ?
+                ggml_wickbook_meta_experts(ww->K, ww->N, ww->E, ww->books.data(), (int) ww->books.size(), ww->desc.data(),
+                    (int) ww->desc.size(), scales.data(), (int) scales.size(), ggml_nelements(ww->book),
+                    ggml_nelements(ww->idx), table.data()) :
+                ggml_wickbook_meta(ww->K, ww->N, ww->books.data(), (int) ww->books.size(), ww->desc.data(),
                     (int) ww->desc.size(), scales.data(), (int) scales.size(), ggml_nelements(ww->book),
                     ggml_nelements(ww->idx), table.data());
             if (err != nullptr) {
@@ -2988,6 +3135,271 @@ void llama_model_base::load_wickbook_meta() {
         }
     }
     LLAMA_LOG_INFO("%s: %zu WickBook-coded linears\n", __func__, wickbook.weights.size());
+}
+
+llama_expert_layouts::~llama_expert_layouts() {
+    for (ggml_backend_buffer_t b : bufs) {
+        ggml_backend_buffer_free(b);
+    }
+    for (ggml_context * c : ctxs) {
+        ggml_free(c);
+    }
+}
+
+// Lamplight 0307 / 0308: see llama_expert_layout. Runs after the arch made its tensors and before they are placed, so a
+// group's tensors can shrink to its kept experts (their sizes decide the buffers).
+void llama_model_base::load_expert_layout(llama_model_loader & ml) {
+    const bool skip = !ml.expert_skip_path.empty();
+    if (!ml.expert_groups && !skip) {
+        return;
+    }
+    const int64_t n_expert = hparams.n_expert;
+    if (n_expert <= 0) {
+        if (skip) {
+            throw std::runtime_error("expert skip: LAMPLIGHT_EXPERT_SKIP is set, but this brain has no experts");
+        }
+        return;
+    }
+    const int64_t n_layer = hparams.n_layer();
+    if (skip && ml.expert_skip_per_layer && (int64_t) ml.expert_skip_keep.size() != n_layer) {
+        throw std::runtime_error(format("expert skip: %s has %zu layers, the brain has %lld",
+                ml.expert_skip_path.c_str(), ml.expert_skip_keep.size(), (long long) n_layer));
+    }
+    static const llm_tensor proj[4] = { LLM_TENSOR_FFN_GATE_EXPS, LLM_TENSOR_FFN_UP_EXPS, LLM_TENSOR_FFN_DOWN_EXPS, LLM_TENSOR_FFN_GATE_UP_EXPS };
+    expert_layouts.layers.assign(layers.size(), llama_expert_layout());
+    int n_grouped = 0, n_skipping = 0, max_groups = 1;
+    int64_t n_cut = 0;
+    size_t skipped = 0;
+    for (int il = 0; il < (int) layers.size(); ++il) {
+        auto & layer = layers[il];
+        ggml_tensor * own[4] = { layer.ffn_gate_exps, layer.ffn_up_exps, layer.ffn_down_exps, layer.ffn_gate_up_exps };
+        if (std::none_of(own, own + 4, [](ggml_tensor * w) { return w != nullptr; })) {
+            continue;
+        }
+        // each expert's group (0307)
+        std::vector<int32_t> grp(n_expert, 0);
+        const std::string key = format("lamplight.expert_group.%d", il);
+        const bool grouped = ml.expert_groups && gguf_find_key(ml.metadata, key.c_str()) >= 0;
+        int32_t G = 1;
+        if (grouped) {
+            ml.get_arr(key, grp, true);
+            if ((int64_t) grp.size() != n_expert) {
+                throw std::runtime_error(format("expert groups: %s has %zu values, the brain has %lld experts", key.c_str(), grp.size(), (long long) n_expert));
+            }
+            for (int32_t g : grp) {
+                if (g < 0 || g > 7) {
+                    throw std::runtime_error(format("expert groups: %s: groups are 0 to 7, found %d", key.c_str(), g));
+                }
+                G = std::max(G, g + 1);
+            }
+            for (int32_t g = 0; g < G; ++g) {
+                if (std::find(grp.begin(), grp.end(), g) == grp.end()) {
+                    throw std::runtime_error(format("expert groups: %s: group %d has no experts (groups are numbered from 0 without gaps)", key.c_str(), g));
+                }
+            }
+        }
+        // which experts it keeps (0308); a next-word layer past n_layer keeps all
+        std::vector<char> kept(n_expert, 1);
+        if (skip && il < n_layer && !(ml.expert_skip_per_layer && ml.expert_skip_all[il])) {
+            std::fill(kept.begin(), kept.end(), 0);
+            for (int32_t e : ml.expert_skip_keep[ml.expert_skip_per_layer ? il : 0]) {
+                if (e >= n_expert) {
+                    throw std::runtime_error(format("expert skip: %s: expert ids must be integers from 0 to %lld",
+                            ml.expert_skip_path.c_str(), (long long) n_expert - 1));
+                }
+                kept[e] = 1;
+            }
+            const int64_t nk = std::count(kept.begin(), kept.end(), 1);
+            if (nk < (int64_t) hparams.n_expert_used(il)) {
+                throw std::runtime_error(format("expert skip: layer %d keeps %lld experts, fewer than the %u it picks a word",
+                        il, (long long) nk, hparams.n_expert_used(il)));
+            }
+        }
+        const int64_t layer_cut = std::count(kept.begin(), kept.end(), 0);
+        if (G == 1 && layer_cut == 0) {
+            continue;
+        }
+        for (ggml_tensor * w : own) {
+            if (w != nullptr && hdmd.rot.count(w) > 0) {
+                throw std::runtime_error(format("expert %s: %s is rotated, which groups and skipping don't handle yet",
+                        grouped ? "groups" : "skip", w->name));
+            }
+            if (w != nullptr && wickbook_weight(w) != nullptr) {
+                throw std::runtime_error(format("expert %s: %s is WickBook-coded; WickBook experts with groups or skipping are not in this build",
+                        grouped ? "groups" : "skip", w->name));
+            }
+        }
+        llama_expert_layout & L = expert_layouts.layers[il];
+        L.n_groups = G;
+        L.group.assign(n_expert, -1);
+        L.slot.assign(n_expert, -1);
+        L.n_cut = layer_cut;
+        for (int32_t g = 0; g < G; ++g) {
+            // the group's experts in the file, in ascending order, and the ones it keeps
+            std::vector<int32_t> members, keep_src;
+            for (int32_t e = 0; e < n_expert; ++e) {
+                if (grp[e] != g) {
+                    continue;
+                }
+                if (kept[e]) {
+                    L.group[e] = g;
+                    L.slot[e]  = (int32_t) keep_src.size();
+                    keep_src.push_back((int32_t) members.size());
+                }
+                members.push_back(e);
+            }
+            // a group whose experts are all cut keeps one, unused, so its tensors still load
+            const bool none = keep_src.empty();
+            if (none) {
+                keep_src.push_back(0);
+            }
+            L.n_kept[g] = none ? 0 : (int32_t) keep_src.size();
+            for (int p = 0; p < 4; ++p) {
+                if (own[p] == nullptr) {
+                    continue;
+                }
+                ggml_tensor * t = own[p];
+                if (g > 0) {
+                    const std::string gs = format("g%d.weight", g);
+                    const std::string name = tn(proj[p], gs.c_str(), il).str();
+                    const ggml_tensor * m = ml.get_tensor_meta(name.c_str());
+                    if (m == nullptr) {
+                        throw std::runtime_error(format("expert groups: layer %d has experts in group %d but no %s", il, g, name.c_str()));
+                    }
+                    t = create_tensor(tn(proj[p], gs.c_str(), il), {own[p]->ne[0], own[p]->ne[1], m->ne[2]}, 0);
+                }
+                if (t->ne[2] != (int64_t) members.size()) {
+                    throw std::runtime_error(format("expert groups: %s holds %lld experts, %s says group %d has %zu",
+                            t->name, (long long) t->ne[2], key.c_str(), g, members.size()));
+                }
+                if (keep_src.size() < members.size()) {
+                    // keep only the kept experts: the tensor shrinks before it is placed, and the loader reads just them
+                    const size_t per = t->nb[2];
+                    const size_t gone = (members.size() - keep_src.size()) * per;
+                    t->ne[2] = (int64_t) keep_src.size();
+                    t->nb[3] = t->nb[2] * t->ne[2];
+                    ml.expert_gather[t] = { 2, keep_src };
+                    ml.size_data -= gone;
+                    skipped += gone;
+                    // a trellis-coded group's per-expert sides (Lamplight 0139) shrink with it
+                    if (const llama_trellis_weight * tw = trellis_weight(t)) {
+                        for (ggml_tensor * side : { tw->s16, tw->pre, tw->post }) {
+                            const size_t sper = side->nb[1];
+                            const size_t sgone = (members.size() - keep_src.size()) * sper;
+                            side->ne[1] = (int64_t) keep_src.size();
+                            side->nb[2] = side->nb[3] = side->nb[1] * side->ne[1];
+                            ml.expert_gather[side] = { 1, keep_src };
+                            ml.size_data -= sgone;
+                            skipped += sgone;
+                        }
+                    }
+                }
+                L.w[g][p] = t;
+            }
+        }
+        L.place_slots = own[2] != nullptr ? own[2] : own[3];
+        L.place_cut   = layer.ffn_gate_inp != nullptr ? layer.ffn_gate_inp : L.place_slots;
+        for (ggml_tensor * w : own) {
+            if (w != nullptr) {
+                expert_layouts.by_tensor[w] = il;
+            }
+        }
+        // the tables, placed and filled in load_expert_layout_tables
+        if (expert_layouts.ctxs.empty()) {
+            ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 3 * (layers.size() + 1), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+            expert_layouts.ctxs.push_back(ggml_init(params));
+        }
+        ggml_context * ctx = expert_layouts.ctxs[0];
+        L.slots = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_expert, G);
+        ggml_format_name(L.slots, "blk.%d.ffn_exps_slots", il);
+        if (G > 1) {
+            L.member = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_expert, G);
+            ggml_format_name(L.member, "blk.%d.ffn_exps_member", il);
+        }
+        if (layer_cut > 0) {
+            L.cut = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n_expert);
+            ggml_format_name(L.cut, "blk.%d.ffn_exps_cut", il);
+        }
+        n_grouped += G > 1;
+        n_skipping += layer_cut > 0;
+        max_groups = std::max(max_groups, (int) G);
+        n_cut += layer_cut;
+    }
+    ml.expert_gather_skipped = skipped;
+    if (ml.expert_groups) {
+        LLAMA_LOG_INFO("%s: expert groups (LAMPLIGHT_EXPERT_GROUPS=1): %d layers have their experts in groups (up to %d)\n",
+                __func__, n_grouped, max_groups);
+    }
+    if (skip) {
+        LLAMA_LOG_INFO("%s: expert skip (LAMPLIGHT_EXPERT_SKIP=%s): %lld experts cut in %d layers, %.2f MiB never read\n",
+                __func__, ml.expert_skip_path.c_str(), (long long) n_cut, n_skipping, skipped / 1048576.0);
+    }
+}
+
+void llama_model_base::load_expert_layout_tables() {
+    if (expert_layouts.ctxs.empty()) {
+        return;
+    }
+    // one buffer for each buffer type the tables go to (the down experts' for the slot tables, the router's for the cut)
+    std::map<ggml_backend_buffer_type_t, std::vector<std::pair<ggml_tensor *, std::vector<float>>>> by_buft;
+    auto buft_of = [](const ggml_tensor * w) {
+        GGML_ASSERT(w->buffer != nullptr);
+        return ggml_backend_buffer_is_host(w->buffer) ? ggml_backend_cpu_buffer_type() : ggml_backend_buffer_get_type(w->buffer);
+    };
+    size_t moved_card = 0, moved_host = 0;
+    for (auto & L : expert_layouts.layers) {
+        if (L.slots == nullptr) {
+            continue;
+        }
+        const int64_t n_expert = (int64_t) L.group.size();
+        std::vector<float> slots(n_expert * L.n_groups, 0.0f), member(n_expert * L.n_groups, 0.0f), cut(n_expert, 0.0f);
+        for (int64_t e = 0; e < n_expert; ++e) {
+            if (L.group[e] < 0) {
+                cut[e] = -INFINITY;
+                continue;
+            }
+            slots [L.group[e] * n_expert + e] = (float) L.slot[e];
+            member[L.group[e] * n_expert + e] = 1.0f;
+        }
+        by_buft[buft_of(L.place_slots)].push_back({ L.slots, std::move(slots) });
+        if (L.member != nullptr) {
+            by_buft[buft_of(L.place_slots)].push_back({ L.member, std::move(member) });
+        }
+        if (L.cut != nullptr) {
+            by_buft[buft_of(L.place_cut)].push_back({ L.cut, std::move(cut) });
+        }
+        for (int g = 0; g < L.n_groups; ++g) {
+            for (ggml_tensor * w : L.w[g]) {
+                if (w != nullptr && w->buffer != nullptr) {
+                    (ggml_backend_buffer_is_host(w->buffer) ? moved_host : moved_card) += ggml_nbytes(w);
+                }
+            }
+        }
+    }
+    for (auto & it : by_buft) {
+        const size_t align = ggml_backend_buft_get_alignment(it.first);
+        size_t size = 0;
+        for (auto & t : it.second) {
+            size += GGML_PAD(ggml_backend_buft_get_alloc_size(it.first, t.first), align);
+        }
+        ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(it.first, size);
+        if (buf == nullptr) {
+            throw std::runtime_error("expert layout: could not allocate the slot tables");
+        }
+        ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        expert_layouts.bufs.push_back(buf);
+        char * base = (char *) ggml_backend_buffer_get_base(buf);
+        size_t at = 0;
+        for (auto & t : it.second) {
+            if (ggml_backend_tensor_alloc(buf, t.first, base + at) != GGML_STATUS_SUCCESS) {
+                throw std::runtime_error("expert layout: could not place a slot table");
+            }
+            ggml_backend_tensor_set(t.first, t.second.data(), 0, t.second.size() * sizeof(float));
+            at += GGML_PAD(ggml_backend_buft_get_alloc_size(it.first, t.first), align);
+        }
+    }
+    LLAMA_LOG_INFO("%s: expert layout: grouped or kept experts hold %.2f MiB on cards and %.2f MiB in RAM\n", __func__,
+            moved_card / 1048576.0, moved_host / 1048576.0);
 }
 
 // the trellis ops assert their inputs' types; a file with other types is refused here, naming the tensor

@@ -49,16 +49,23 @@ else
     git -C "$W/src" checkout -q FETCH_HEAD || echo "checkout of $LAMPLIGHT_REF failed"
   COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF"
   J=$(( $(nproc) / 2 )); [ "$J" -lt 2 ] && J=2
+  # py=NAME runs (below) also need llama-simple, llama-perplexity, llama-completion, llama-quantize, test-llama-archs and a shared libggml-base (the test's reference decode)
+  PYT=""; case " ${RUNS_LIST:-} " in *" py="*) PYT="llama-simple llama-perplexity llama-completion llama-quantize test-llama-archs"
+    apt-get install -y -qq python3-numpy python3-yaml > /dev/null 2>>"$OUT/apt.log"
+    ( cmake -S "$W/src" -B "$W/b-so" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF > "$OUT/cmake-so.log" 2>&1 &&
+      cmake --build "$W/b-so" -j2 --target ggml-base > "$OUT/build-so.log" 2>&1 ) || echo "shared ggml-base build failed" ;;
+  esac
   # the card's own architecture (an L40S is 89, an RTX 5090 120); 120 if the driver does not say
   CU_ARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -dc '0-9'); [ -n "$CU_ARCH" ] || CU_ARCH=120
   echo "cuda arch $CU_ARCH" >> "$OUT/apt.log"
   ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CU_ARCH > "$OUT/cmake-cu.log" 2>&1 &&
-    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-cu.log" 2>&1 &&
+    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops $PYT > "$OUT/build-cu.log" 2>&1 &&
     nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1 ) & bc=$!
   ( mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
     SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
     cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-vk.log" 2>&1 &&
-    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-vk.log" 2>&1 ) & bv=$!
+    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops $PYT > "$OUT/build-vk.log" 2>&1 ) & bv=$!
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
   wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
@@ -150,6 +157,8 @@ fi
 # one op's checks and timings without the full suite, asked for in RUNS_LIST (a thread's new kernel):
 #   op=NAME           test-backend-ops test -o NAME and perf -o NAME, on CUDA0 and Vulkan0
 #   perf=NAME@PARAMS  perf -o NAME -p PARAMS on both (PARAMS: a regex with no spaces), e.g. the plain type to beat
+#   py=NAME           lamplight/tests/NAME.py of the checkout with the CUDA build, then the Vulkan build (QM_BIN, QM_GGML_LIB;
+#                     tests that take them: quality-mix, expert-dials, row-tiers), files tbo-py-cuda-NAME / tbo-py-vk-NAME
 #   either may end in :KEY=VALUE[:KEY=VALUE...], environment for that run only (its result files get a suffix), e.g.
 #   op=WICKBOOK:LAMPLIGHT_WICKBOOK_CUDA_MM=mmq
 t1() { local name=$1; shift; phase "$name"; timeout "${TO:-600}" env $OPENV "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
@@ -160,6 +169,10 @@ for r in ${RUNS_LIST:-}; do
     op=*) o=${r#op=}
       [ -x "$CU/test-backend-ops" ] && { TO=900 t1 "tbo-op-cuda-$o$sfx" "$CU/test-backend-ops" test -o "$o" -b CUDA0; TO=900 t1 "perf-cuda-$o$sfx" "$CU/test-backend-ops" perf -o "$o" -b CUDA0; }
       [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && { TO=900 t1 "tbo-op-vk-$o$sfx" "$VK/test-backend-ops" test -o "$o" -b Vulkan0; TO=900 t1 "perf-vk-$o$sfx" "$VK/test-backend-ops" perf -o "$o" -b Vulkan0; } ;;
+    py=*) n=${r#py=}; so="$W/b-so/bin/libggml-base.so"
+      [ -f "$W/src/lamplight/tests/$n.py" ] || { echo "py=$n: no lamplight/tests/$n.py in the checkout"; continue; }
+      [ -x "$CU/llama-simple" ] && TO=1800 t1 "tbo-py-cuda-$n" env QM_BIN="$CU" QM_GGML_LIB="$so" python3 "$W/src/lamplight/tests/$n.py" "$W/src" "$W/py-cu-$n"
+      [ -x "$VK/llama-simple" ] && [ "$HAVE_VK" = 1 ] && TO=1800 t1 "tbo-py-vk-$n" env QM_BIN="$VK" QM_GGML_LIB="$so" python3 "$W/src/lamplight/tests/$n.py" "$W/src" "$W/py-vk-$n" ;;
     perf=*) o=${r#perf=}; pp=${o#*@}; o=${o%%@*}; [ "$pp" = "$o" ] && pp=.
       [ -x "$CU/test-backend-ops" ] && TO=900 t1 "perf-cuda-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)$sfx" "$CU/test-backend-ops" perf -o "$o" -p "$pp" -b CUDA0
       [ -x "$VK/test-backend-ops" ] && [ "$HAVE_VK" = 1 ] && TO=900 t1 "perf-vk-$o-$(echo "$pp" | tr -c 'A-Za-z0-9_' '_' | cut -c1-40)$sfx" "$VK/test-backend-ops" perf -o "$o" -p "$pp" -b Vulkan0 ;;

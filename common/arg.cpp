@@ -3029,7 +3029,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"-m", "--model"}, "FNAME",
         ex == LLAMA_EXAMPLE_EXPORT_LORA
             ? "model path from which to load base model"
-            : "model path to load",
+            : "model path to load\n"
+              "quality dials (all off by default, unproven in our lab):\n"
+              "  Lamplight 0307: env LAMPLIGHT_EXPERT_GROUPS=1 loads a file whose experts are in up to 8 groups, each its own type\n"
+              "    (lamplight/expert-groups.py writes one)\n"
+              "  Lamplight 0308: env LAMPLIGHT_EXPERT_SKIP=keep.json (0001's /expert-mask keep shape) never picks the experts\n"
+              "    it leaves out and never reads their bytes (the file is read, not mapped)\n"
+              "  Lamplight 0310: env LAMPLIGHT_ROW_TIERS=1 loads a file whose token table or word-pair table is split by row\n"
+              "    into up to 4 tiers, each its own type (lamplight/row-tiers.py writes one)",
         [](common_params & params, const std::string & value) {
             params.model.path = value;
         }

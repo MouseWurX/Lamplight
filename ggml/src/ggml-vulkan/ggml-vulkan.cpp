@@ -4096,6 +4096,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
                                 sizeof(vk_op_wickbook_push_constants), {1, 1, 1}, { 1u }, 1);
         ggml_vk_create_pipeline(device, device->pipeline_wickbook_mv[1], "wickbook_mv_8", wickbook_mv_len, wickbook_mv_data, "main", 7,
                                 sizeof(vk_op_wickbook_push_constants), {1, 1, 1}, { 8u }, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_wickbook_mv_id, "wickbook_mv_id", wickbook_mv_id_len, wickbook_mv_id_data, "main", 8,
+                                sizeof(vk_op_wickbook_push_constants), {1, 1, 1}, { 1u }, 1); // Lamplight 0309
     }
 
     // Lamplight 0139 (NariQ trellis)
@@ -8256,11 +8258,24 @@ static bool ggml_vk_wickbook_supported(const vk_device & device, const ggml_tens
            ggml_nbytes(op->src[0]) <= device->properties.limits.maxStorageBufferRange;
 }
 
+// Lamplight 0309: WickBook experts (src[6] the picks; wickbook_mv_id: one pick a workgroup, its expert read on the card)
+static bool ggml_vk_wickbook_id_supported(const vk_device & device, const ggml_tensor * op) {
+    const ggml_tensor * x = op->src[1];
+    const ggml_tensor * ids = op->src[6];
+    const int64_t K = x->ne[0], N = op->op_params[0], E = op->op_params[1];
+    return device->pipeline_wickbook_mv_id != nullptr && x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) &&
+           op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) && ids->type == GGML_TYPE_I32 && ids->nb[0] == sizeof(int32_t) &&
+           ids->nb[1] % sizeof(int32_t) == 0 && K * E <= (1 << 30) && N * E <= (1 << 30) && ggml_nelements(op) <= (1ll << 31) &&
+           ggml_nelements(x) <= (1ll << 31) && (uint64_t) CEIL_DIV(N, 32) <= device->properties.limits.maxComputeWorkGroupCount[0] &&
+           ggml_nbytes(op->src[0]) <= device->properties.limits.maxStorageBufferRange;
+}
+
 static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
     const vk_device & device = ctx->device;
     vk_op_wickbook_push_constants pc {};
-    pc.K = (uint32_t) dst->src[5]->ne[0];
-    pc.N = (uint32_t) dst->src[4]->ne[0];
+    const bool experts = dst->src[6] != nullptr;  // Lamplight 0309
+    pc.K = (uint32_t) dst->src[1]->ne[0];
+    pc.N = experts ? (uint32_t) dst->op_params[0] : (uint32_t) dst->src[4]->ne[0];
     pc.T = (uint32_t) ggml_nrows(dst->src[1]);
     auto sub = [&](const ggml_tensor * t, uint32_t unit, uint32_t & off) {
         const vk_subbuffer b = ggml_vk_tensor_subbuffer(ctx, t, true);
@@ -8278,6 +8293,23 @@ static void ggml_vk_wickbook(ggml_backend_vk_context * ctx, vk_context & subctx,
     const vk_subbuffer sign = sub(dst->src[5], 1, pc.sign_off);
     const vk_subbuffer d    = sub(dst, sizeof(float), pc.d_off);
     pc.book_off = mis_book * 4;
+    if (experts) {
+        const ggml_tensor * ids_t = dst->src[6];
+        const vk_subbuffer ids = sub(ids_t, sizeof(int32_t), pc.ids_off);
+        pc.n_used  = (uint32_t) ids_t->ne[0];
+        pc.n_x     = (uint32_t) dst->src[1]->ne[1];
+        pc.ids_nb1 = (uint32_t) (ids_t->nb[1] / sizeof(int32_t));
+        const uint32_t P = (uint32_t) (ids_t->ne[0] * ids_t->ne[1]);
+        const uint32_t maxy = device->properties.limits.maxComputeWorkGroupCount[1];
+        vk_pipeline & pl = device->pipeline_wickbook_mv_id;
+        ggml_pipeline_request_descriptor_sets(ctx, pl, CEIL_DIV(P, maxy));
+        for (uint32_t first = 0; first < P; first += maxy) {
+            pc.p_first = first;
+            ggml_vk_dispatch_pipeline(ctx, subctx, pl, { idx, x, book, meta, rs, sign, d, ids }, pc,
+                                      { CEIL_DIV(pc.N, 32u), std::min(maxy, P - first), 1 });
+        }
+        return;
+    }
     const bool wide = pc.T > 1;
     vk_pipeline & pl = device->pipeline_wickbook_mv[wide ? 1 : 0];
     ggml_pipeline_request_descriptor_sets(ctx, pl, 1);
@@ -17671,7 +17703,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
         case GGML_OP_TRELLIS:
             return ggml_vk_trellis_supported(device, op);
         case GGML_OP_WICKBOOK:
-            return ggml_vk_wickbook_supported(device, op);
+            return op->src[6] != nullptr ? ggml_vk_wickbook_id_supported(device, op) : // Lamplight 0309: experts
+                                           ggml_vk_wickbook_supported(device, op);
         case GGML_OP_TRELLIS_GET_ROWS:
             return false; // Lamplight 0139: the coded embedding stays in host memory (CPU op), as on CUDA and Metal
         case GGML_OP_DSV4_HC_COMB:

@@ -7,6 +7,7 @@
 #include "llama-memory.h"
 #include "llama-vocab.h"
 
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -800,13 +801,56 @@ struct llama_wickbook_weight {
     ggml_tensor * meta      = nullptr; // I32 [4, n_tiles], filled at load (ggml_wickbook_meta), on idx's buffer type
     std::vector<int32_t> books, desc;  // wickbook.books.<stem>, wickbook.desc.<stem>
     int64_t K = 0, N = 0;
+    int64_t E = 1;                     // Lamplight 0309: experts in the tensor ([K, N, E]; row_scale [N*E], sign [K*E])
 };
 
 struct llama_wickbook {
     std::unordered_map<const ggml_tensor *, llama_wickbook_weight> weights;
     std::vector<ggml_context *> ctxs;          // the stand-ins and the meta tables (freed by the model)
     std::vector<ggml_backend_buffer_t> bufs;   // the meta tables' buffers (freed by the model)
+    bool experts = false;                      // Lamplight 0309: some expert tensors are coded
     ~llama_wickbook();
+};
+
+// Lamplight 0307 / 0308: a layer's experts laid out other than as one tensor per projection.
+//  - 0307 expert groups (LAMPLIGHT_EXPERT_GROUPS=1, a file with lamplight.expert_groups = 1): up to 8 groups, each with
+//    its own tensors (group 0 under the plain name, group g as <name>.g<g>.weight), so each group has its own type. Each
+//    group holds its experts in ascending expert order. The file's key lamplight.expert_group.<il> gives each expert's group.
+//  - 0308 expert skip (LAMPLIGHT_EXPERT_SKIP=<keep.json>): cut experts are never picked (-inf on the router, as 0001's
+//    mask) and their bytes are never read: each group's tensors hold only its kept experts.
+// The graph runs each group's experts on every pick through the slot table and keeps only the picks that live in the
+// group (member 1, else 0), then sums the groups; a layer with one group needs no member step.
+struct llama_expert_layout {
+    int32_t n_groups = 1;
+    std::vector<int32_t> group;                 // [n_expert] each expert's group, -1 if cut
+    std::vector<int32_t> slot;                  // [n_expert] its slot in its group's tensors, -1 if cut
+    std::array<int32_t, 8> n_kept = {};         // experts each group's tensors hold
+    std::array<std::array<ggml_tensor *, 4>, 8> w = {}; // [group][gate, up, down, gate_up]; group 0 = the layer's own
+    int64_t n_cut = 0;                          // experts cut (0308)
+    ggml_tensor * slots  = nullptr;             // F32 [n_expert, n_groups]: slot in group g (0 when not in it)
+    ggml_tensor * member = nullptr;             // F32 [n_expert, n_groups]: 1 in the expert's group, else 0 (n_groups > 1)
+    ggml_tensor * cut    = nullptr;             // F32 [n_expert]: 0 kept, -inf cut (0308)
+    ggml_tensor * place_slots = nullptr;        // where the tables go: the buffer of this tensor (down experts)
+    ggml_tensor * place_cut   = nullptr;        // and of the router (ffn_gate_inp)
+};
+
+// Lamplight 0310: a table (token_embd, qwen4exp's per_layer_token_embd) split by row into up to 4 tier tensors
+// (<stem>.t<k>.weight), each its own type, with a row map <stem>.tier_map (I32 [n_rows], slot << 2 | tier). The model
+// holds a stand-in of the table's shape that no op reads; build_rows_tiered gathers each tier's rows instead.
+// Loads only with LAMPLIGHT_ROW_TIERS=1 and lamplight.row_tiers = 1.
+struct llama_row_tiers {
+    int32_t n = 0;                          // tiers, 1 to 4
+    std::array<ggml_tensor *, 4> t = {};    // [dim, rows of tier k]
+    std::vector<int32_t> map;               // [n_rows] slot << 2 | tier (read at load, kept in RAM)
+    int64_t dim = 0, n_rows = 0;
+};
+
+struct llama_expert_layouts {
+    std::vector<llama_expert_layout> layers;                       // by layer; empty when neither 0307 nor 0308 is on
+    std::unordered_map<const ggml_tensor *, int32_t> by_tensor;    // any group-0 experts tensor -> its layer
+    std::vector<ggml_context *> ctxs;
+    std::vector<ggml_backend_buffer_t> bufs;
+    ~llama_expert_layouts();
 };
 
 struct llama_trellis {
@@ -863,6 +907,23 @@ struct llama_model {
     const llama_wickbook_weight * wickbook_weight(const ggml_tensor * w) const {
         const auto it = wickbook.weights.find(w);
         return it == wickbook.weights.end() ? nullptr : &it->second;
+    }
+
+    // Lamplight 0310: tables in row tiers, by their stand-in (empty for other models)
+    std::unordered_map<const ggml_tensor *, llama_row_tiers> row_tiers;
+    std::vector<ggml_context *> row_tiers_ctxs;
+
+    const llama_row_tiers * row_tiers_of(const ggml_tensor * w) const {
+        const auto it = w == nullptr ? row_tiers.end() : row_tiers.find(w);
+        return it == row_tiers.end() ? nullptr : &it->second;
+    }
+
+    // Lamplight 0307 / 0308: expert groups and skipped experts (empty for other models)
+    llama_expert_layouts expert_layouts;
+
+    const llama_expert_layout * expert_layout_of(const ggml_tensor * w) const {
+        const auto it = w == nullptr ? expert_layouts.by_tensor.end() : expert_layouts.by_tensor.find(w);
+        return it == expert_layouts.by_tensor.end() ? nullptr : &expert_layouts.layers[it->second];
     }
 
     // see llama_model_set_attn_rot
@@ -1211,6 +1272,13 @@ struct llama_model_base : public llama_model {
     ggml_tensor * create_wickbook_part(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags);
     // Lamplight 0304: the meta tables, each in a buffer of its indices' type (after the weights are placed)
     void load_wickbook_meta();
+    // Lamplight 0307 / 0308: each layer's expert groups and skipped experts (after the arch's tensors are made, before
+    // they are placed), then their tables (after)
+    void load_expert_layout(llama_model_loader & ml);
+    void load_expert_layout_tables();
+    // Lamplight 0310: a table in row tiers (no <stem>.weight in the file, <stem>.t0.weight instead): its tiers and row map,
+    // and a stand-in of shape ne (called by create_tensor); nullptr if the file has no such table
+    ggml_tensor * create_row_tiers(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags);
 
     // trellis fork: a coded weight's side tensors and `trellis.desc` (called by create_tensor)
     void create_trellis_sides(llama_model_loader & ml, const LLM_TN_IMPL & tn, ggml_tensor * w);

@@ -6,6 +6,8 @@
 
 #include <math.h>
 #include <string.h>
+#include <stdlib.h>
+#include <stdint.h>
 
 static int wickbook_shape_ok(int dim, int bits) {
     return (dim == 4 && bits >= 6 && bits <= 12) || (dim == 2 && bits >= 7 && bits <= 12);
@@ -65,6 +67,51 @@ const char * ggml_wickbook_meta(int64_t K, int64_t N, const int32_t * books, int
         return "the index tensor holds more bytes than the tiles use";
     }
     return NULL;
+}
+
+// Lamplight 0309: E experts, each checked as its own part against its own run of index bytes
+const char * ggml_wickbook_meta_experts(int64_t K, int64_t N, int64_t E, const int32_t * books, int n_books,
+                                       const int32_t * desc, int n_desc, const float * book_scale, int n_book_scale,
+                                       int64_t book_bytes, int64_t idx_bytes, int32_t * meta) {
+    if (E <= 0 || N <= 0) {
+        return "an expert tensor needs at least one expert and one row";
+    }
+    const int64_t n_tiles = (N + GGML_WICKBOOK_TILE - 1) / GGML_WICKBOOK_TILE;
+    if ((int64_t) n_desc != 2 * n_tiles * E) {
+        return "the tile table needs 2 numbers for each 128-row tile of each expert";
+    }
+    if (idx_bytes > (int64_t) UINT32_MAX) {
+        return "the index tensor is over 4 GiB, more than this version addresses";
+    }
+    int32_t * local = (int32_t *) malloc(sizeof(int32_t) * 2 * n_tiles);
+    if (local == NULL) {
+        return "out of memory";
+    }
+    const char * err = NULL;
+    for (int64_t e = 0; e < E && err == NULL; e++) {
+        const int32_t * d = desc + 2 * n_tiles * e;
+        const int64_t start = (uint32_t) d[1];
+        const int64_t end = e + 1 < E ? (int64_t) (uint32_t) desc[2 * n_tiles * (e + 1) + 1] : idx_bytes;
+        if (end < start) {
+            err = "the experts' index bytes are not in expert order";
+            break;
+        }
+        for (int64_t t = 0; t < n_tiles; t++) {
+            local[2*t + 0] = d[2*t + 0];
+            local[2*t + 1] = (int32_t) ((int64_t) (uint32_t) d[2*t + 1] - start);
+        }
+        int32_t * m = meta + 4 * n_tiles * e;
+        err = ggml_wickbook_meta(K, N, books, n_books, local, (int) (2 * n_tiles), book_scale, n_book_scale, book_bytes,
+                                 end - start, m);
+        for (int64_t t = 0; err == NULL && t < n_tiles; t++) {
+            m[4*t + 2] = (int32_t) (uint32_t) ((int64_t) (uint32_t) m[4*t + 2] + start);
+        }
+    }
+    if (err == NULL && E > 0 && (uint32_t) desc[1] != 0) {
+        err = "the first expert's index bytes do not start at 0";
+    }
+    free(local);
+    return err;
 }
 
 void ggml_wickbook_fwht(float * v, int64_t n) {

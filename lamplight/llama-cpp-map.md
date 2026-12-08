@@ -76,6 +76,20 @@ These aren't in llama.cpp at all; they come only from our patches.
   project's code-book weights (0304); hooks in `src/llama-model.cpp` (`create_wickbook_part`, `load_wickbook_meta`),
   `src/llama-model-loader.cpp` (`select_weight_buft` / `weight_buft_supported`: parts placed by a WickBook probe) and
   `src/llama-graph.cpp` (`build_lora_mm`).
+- `lamplight/tests/quality-mix.py` also checks one file mixing WickBook, TRL3, Q4_K and Q8_0 parts (0311); the
+  stand-in kit runs it on a card with `Standin-Runs: py=quality-mix` (`lamplight/bench/standin/pod-bench.sh`).
+- `ggml/src/ggml-cuda/wickbook-id.cu`, `lamplight/tests/quality-mix.py`: WickBook-coded experts (0309); a
+  `GGML_OP_WICKBOOK` node with `src[6]` (`ggml_wickbook_mul_mat_id`, `ggml_wickbook_meta_experts`), hooks in
+  `ggml-cpu/wickbook.cpp` (`wickbook_id`), `ggml-cuda.cu`, `ggml-vulkan.cpp` and `wickbook_mv.comp` (`WB_ID`, `wickbook_mv_id`), `src/llama-model.cpp`
+  (`create_wickbook_part`, `load_wickbook_meta`), `src/llama-model-loader.cpp` (expert probe) and `src/llama-graph.cpp`
+  (`build_lora_mm_id`).
+- `lamplight/expert-groups.py`, `lamplight/tests/expert-dials.py`: expert groups and the load-time expert skip
+  (0307-0308); hooks in `src/llama-model.cpp` (`load_expert_layout`, `load_expert_layout_tables`),
+  `src/llama-model-loader.cpp` (`expert_skip_read`, `create_tensor`'s group count, `load_all_data`'s expert gather),
+  `src/llama-graph.cpp` (`build_moe_ffn`, `build_lora_mm_id`) and `src/llama-context.cpp` (MoE cache off).
+- `lamplight/row-tiers.py`, `lamplight/tests/row-tiers.py`: tables in row tiers (0310); hooks in `src/llama-model.cpp`
+  (`create_row_tiers`), `src/llama-graph.cpp` (`build_rows_tiered`, `llm_graph_input_row_tiers`, `build_inp_embd`) and
+  `src/models/qwen4exp.cpp` (`build_inp_ple`).
 
 ## How a reply flows through it
 

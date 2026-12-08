@@ -1028,6 +1028,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_trellis_scale;
     vk_pipeline pipeline_trellis_scale_f16;
     vk_pipeline pipeline_wickbook_mv[2]; // Lamplight 0304: 1 and 8 tokens a workgroup
+    vk_pipeline pipeline_wickbook_mv_id; // Lamplight 0309: experts, one pick a workgroup
     vk_pipeline pipeline_cumsum_f32;
     vk_pipeline pipeline_cumsum_small_f32;
     vk_pipeline pipeline_cumsum_multipass1_f32;
