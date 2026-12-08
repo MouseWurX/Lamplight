@@ -1712,6 +1712,15 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the MMVQ and workgroup heuristics moving.
 - **Tests:** see PATCHES.md.
 
+### 0313-code-map-audit: every patch, key and file in the maps (no engine change)
+- **What:** ENGINE-MAP sections for patches that had none, the keys no map named, the list of Lamplight's own files below; llama-cpp-map recounted from git. Handoff: `lamplight/handoffs/leftovers-audit.md`.
+- **Re-check:** a script, not reading: every PATCHES.md number has a section here, and every `"LLAMA_..."`/`"GGML_..."`/`"LAMPLIGHT_..."` string our code adds on top of `lamplight/BASE` is named in a map.
+
+### 0318-remove-losers: seven losing patches taken out
+- **What:** 0194, 0224, 0227, 0229, 0277, 0280, 0282 removed (code and sections); the 0226 lookup cap that only 0224 set; `lamplight/tests/ckpt-lean.py`. List with keys and last commits: PATCHES.md "Removed patches".
+- **Upstream files:** `common/speculative.cpp`, `include/llama.h`, `src/llama-context.{h,cpp}`, `src/llama-cparams.h`, `src/llama-graph.h`, `src/models/qwen35.cpp`, `src/models/qwen35moe.cpp`, `tools/server/server-context.cpp`, `tests/CMakeLists.txt` (all back to before those patches).
+- **Tests:** CPU build and `test-chat` pass; CUDA and Vulkan builds pass on GitHub. MTP words on a card: next stand-in run.
+
 ## Lamplight's own files outside the patches
 
 Files under `lamplight/` and `.github/` that no patch section names. None change llama.cpp code.
