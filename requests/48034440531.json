@@ -1,0 +1,9 @@
+{
+ "run": "48034440531",
+ "branch": "claude/project-thread-o0shwe",
+ "ref": "f603d388b24690faa318928728e5112c079f4fd0",
+ "runs": "cuda-stack",
+ "rows": "",
+ "cap": 4.0,
+ "queued": "2026-12-08T09:57:46.177511+00:00"
+}
