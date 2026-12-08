@@ -1,0 +1,4 @@
+pod myo6tn9lj295gi
+price 0.39
+minutes 44.7
+spent_usd_about 0.29
