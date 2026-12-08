@@ -17,7 +17,7 @@ Push a commit whose message has the line
 
 Optional lines: `Standin-Cap: 3` (USD, default 4, at most 12), `Standin-Runs: cu-g-plain cu-g-mtp rr-cuda` (only these),
 `Standin-Rows: myrow|cu|LLAMA_X=1|-md $D --spec-type draft-mtp;...` (extra rows). `Standin: build` only builds (free).
-In a `Standin-Rows` row's env, `STANDIN_MODEL=qwen4-35b` runs that row on Qwen4-35B-A3B UD-Q4_K_XL (found on Hugging Face, unsloth first, downloaded once) instead of the 27B; `/workspace/w/keep-all.txt` is a keep list of every row for `LLAMA_TABLE_KEEP` (0305).
+In a `Standin-Rows` row's env, `STANDIN_MODEL=qwen4-35b` runs that row on Qwen4-35B-A3B UD-Q4_K_XL (found on Hugging Face, unsloth first, downloaded once) instead of the 27B; `/workspace/w/keep-all.txt` is a keep list of every row for `LLAMA_TABLE_KEEP` (0305). A row with `LLAMA_TABLE_COUNT=/workspace/w/q4-count.u32` leaves read counts, and the rows after it get `/workspace/w/q4-hot.u32` (rows read at least once, busiest first) for `LLAMA_TABLE_HOT` (0306).
 Or: Actions tab, "Stand-in bench", Run workflow, pick a branch or commit.
 GitHub then queues the request on branch `standin-queue` (`requests/<run>.json`); the laptop dispatcher picks it up
 within a minute while it runs. A `CLAIMED` file appears in the results folder when its pod starts.

@@ -160,6 +160,12 @@ if [ -n "${EXTRA_ROWS:-}" ]; then
   IFS=';' read -ra rows <<< "$EXTRA_ROWS"
   M0="$M"
   for r in "${rows[@]}"; do IFS='|' read -r n be e a <<< "$r"; [ -z "$n" ] && continue; a=${a//\$D/$D}
+    # a row with LLAMA_TABLE_COUNT=/workspace/w/q4-count.u32 (0305) leaves counts; the rows after it get /workspace/w/q4-hot.u32,
+    # the rows read at least once, busiest first (ties by lower id), for LLAMA_TABLE_HOT (0306)
+    if [ -s "$W/q4-count.u32" ] && [ ! -s "$W/q4-hot.u32" ]; then
+      python3 -c "import numpy" 2>/dev/null || apt-get install -y -qq python3-numpy > /dev/null 2>>"$OUT/apt.log"
+      python3 -I -c "import numpy as np,sys; c=np.fromfile(sys.argv[1],dtype='<u4'); r=np.nonzero(c)[0]; o=r[np.lexsort((r,-c[r].astype(np.int64)))]; o.astype('<u4').tofile(sys.argv[2]); print('hot list:',len(o),'of',c.size,'rows read, top count',int(c.max()))" "$W/q4-count.u32" "$W/q4-hot.u32" >> "$OUT/q4-hot.txt" 2>&1
+    fi
     M="$M0"
     case " $e " in *" STANDIN_MODEL=qwen4-35b "*)
       e=$(echo " $e " | sed 's/ STANDIN_MODEL=qwen4-35b / /'); want "$be-$n" || continue
