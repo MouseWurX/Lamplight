@@ -13,6 +13,7 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -83,6 +84,24 @@ struct llama_model_loader {
     bool load_mtp;
 
     bool trellis_gpu_warned = false; // trellis fork: the warning that the coded linears run on the CPU was given
+
+    // Lamplight 0307: the file's experts are in groups (lamplight.expert_groups = 1; loads only with LAMPLIGHT_EXPERT_GROUPS=1)
+    bool expert_groups = false;
+    // Lamplight 0308: LAMPLIGHT_EXPERT_SKIP=<keep.json>, 0001's keep shape: one list for every layer, or one a layer
+    // (null = the layer keeps all); empty when off
+    std::string expert_skip_path;
+    bool expert_skip_per_layer = false;
+    std::vector<std::vector<int32_t>> expert_skip_keep;
+    std::vector<bool> expert_skip_all;  // per layer (per_layer only): null, keeps every expert
+    // Lamplight 0308: a tensor that holds only some of the file's experts -> the dimension that counts experts (2 for
+    // an experts tensor, 1 for a trellis side) and the file's expert for each of its slots
+    struct expert_gather_plan {
+        int dim = 2;
+        std::vector<int32_t> src;
+    };
+    std::unordered_map<const ggml_tensor *, expert_gather_plan> expert_gather;
+    size_t expert_gather_skipped = 0; // bytes not read
+    void expert_skip_read(const char * path); // Lamplight 0308
 
     // handle TENSOR_READ_LAZY
     // use case: keep PLE / engrams embd tensors on disk, read them on demand

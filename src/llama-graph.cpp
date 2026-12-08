@@ -2426,9 +2426,10 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
                  bool   cached) const {
     // Lamplight 0139: coded experts run as one coded expert op (the MoE copy cache is off for them, see llama_context)
     if (const llama_trellis_weight * tw = model.trellis_weight(w)) {
-        GGML_ASSERT(slots == nullptr && "trellis: coded experts and the MoE copy cache");
+        GGML_ASSERT((slots == nullptr || !cached) && "trellis: coded experts and the MoE copy cache");
         ggml_tensor * x = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx0, cur);
-        ggml_tensor * res = ggml_trellis_mul_mat_id(ctx0, w, x, ids, tw->s16, tw->pre, tw->post,
+        // Lamplight 0307 / 0308: grouped or kept experts are read at their slots (the scales below keep the expert's id)
+        ggml_tensor * res = ggml_trellis_mul_mat_id(ctx0, w, x, slots != nullptr ? slots : ids, tw->s16, tw->pre, tw->post,
                                                     tw->desc.data(), (int) tw->desc.size());
         if (w_s) {
             const int64_t n_expert = w_s->ne[0];
@@ -3019,6 +3020,15 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(logits, "ffn_moe_logits_masked", il);
     }
 
+    // Lamplight 0307 / 0308: this layer's experts in groups, or with cut experts that were never loaded; the cut ones get
+    // -inf here, as 0001's mask gives them, so they are never picked
+    const llama_expert_layout * layout = n_expert == hparams.n_expert && selected_experts_in == nullptr ?
+        model.expert_layout_of(down_exps != nullptr ? down_exps : gate_up_exps) : nullptr;
+    if (layout != nullptr && layout->cut != nullptr) {
+        logits = ggml_add(ctx0, logits, layout->cut);
+        cb(logits, "ffn_moe_logits_cut", il);
+    }
+
     ggml_tensor * probs = nullptr;
     switch (gating_op) {
         case LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX:
@@ -3051,6 +3061,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
         if (expert_mask) {
             selection_probs = ggml_add(ctx0, selection_probs, expert_mask);
+        }
+        if (layout != nullptr && layout->cut != nullptr) {
+            selection_probs = ggml_add(ctx0, selection_probs, layout->cut);
         }
     }
 
@@ -3474,6 +3487,41 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         experts = moe_cache->doorbell_join(ctx0, il, experts, slots);
         ggml_backend_sched_set_tensor_backend(sched, experts, where);
         cb(experts, "ffn_moe_down_merged", il);
+    } else if (layout != nullptr && cache.slots == nullptr) {
+        // Lamplight 0307 / 0308: each group runs every pick through its slot table (the biases and scales keep the
+        // expert's own id), and keeps only the picks that live in it (1 or 0, so the sum is exact); one group needs no
+        // member step. The group tensors hold only the kept experts.
+        GGML_ASSERT(loras->empty() && "expert groups / skip: adapters on these experts are not supported yet");
+        ggml_tensor * picks = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(ctx0, selected_experts);
+        picks = ggml_reshape_1d(ctx0, picks, ggml_nelements(picks));
+        auto at_picks = [&](ggml_tensor * table, int g) {
+            // row g of an F32 [n_expert, n_groups] table, one value a pick: [1, n_expert_used, n_tokens]
+            ggml_tensor * row = ggml_view_2d(ctx0, table, 1, table->ne[0], table->nb[0], g * table->nb[1]);
+            ggml_tensor * v = ggml_get_rows(ctx0, row, picks);
+            return ggml_reshape_3d(ctx0, v, 1, selected_experts->ne[0], selected_experts->ne[1]);
+        };
+        ggml_tensor * const own[4] = { gate_exps, up_exps, down_exps, gate_up_exps };
+        for (int g = 0; g < layout->n_groups; ++g) {
+            if (layout->n_kept[g] == 0) {
+                continue;  // every expert of the group is cut
+            }
+            ggml_tensor * slots = ggml_reshape_2d(ctx0, at_picks(layout->slots, g), selected_experts->ne[0], selected_experts->ne[1]);
+            slots = ggml_cast(ctx0, slots, GGML_TYPE_I32);
+            cb(slots, "ffn_moe_group_slots", il);
+            // the lambda reads the experts tensors by reference: point them at this group's
+            gate_exps    = own[0] ? layout->w[g][0] : nullptr;
+            up_exps      = own[1] ? layout->w[g][1] : nullptr;
+            down_exps    = own[2] ? layout->w[g][2] : nullptr;
+            gate_up_exps = own[3] ? layout->w[g][3] : nullptr;
+            ggml_tensor * part = build_experts(cur, selected_experts, slots, false);
+            gate_exps = own[0]; up_exps = own[1]; down_exps = own[2]; gate_up_exps = own[3];
+            if (layout->member != nullptr) {
+                part = ggml_mul(ctx0, part, at_picks(layout->member, g));
+                cb(part, "ffn_moe_down_group", il);
+            }
+            experts = experts == nullptr ? part : ggml_add(ctx0, experts, part);
+        }
+        cb(experts, "ffn_moe_down_groups", il);
     } else {
         experts = build_experts(cur, selected_experts, cache.slots, true);
     }

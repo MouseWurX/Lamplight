@@ -76,6 +76,10 @@ These aren't in llama.cpp at all; they come only from our patches.
   project's code-book weights (0304); hooks in `src/llama-model.cpp` (`create_wickbook_part`, `load_wickbook_meta`),
   `src/llama-model-loader.cpp` (`select_weight_buft` / `weight_buft_supported`: parts placed by a WickBook probe) and
   `src/llama-graph.cpp` (`build_lora_mm`).
+- `lamplight/expert-groups.py`, `lamplight/tests/expert-dials.py`: expert groups and the load-time expert skip
+  (0307-0308); hooks in `src/llama-model.cpp` (`load_expert_layout`, `load_expert_layout_tables`),
+  `src/llama-model-loader.cpp` (`expert_skip_read`, `create_tensor`'s group count, `load_all_data`'s expert gather),
+  `src/llama-graph.cpp` (`build_moe_ffn`, `build_lora_mm_id`) and `src/llama-context.cpp` (MoE cache off).
 
 ## How a reply flows through it
 

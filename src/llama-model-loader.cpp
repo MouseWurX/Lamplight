@@ -12,6 +12,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <climits>
+#include <fstream>
+#include <iterator>
 #include <cinttypes>
 #include <cstdint>
 #include <cstring>
@@ -544,6 +548,104 @@ namespace GGUFMeta {
     template bool llama_model_loader::get_key_or_arr<std::array<float,    512>>(enum llm_kv kid, std::array<float,    512> & result, uint32_t n, bool required);
 
 
+// Lamplight 0308: reads LAMPLIGHT_EXPERT_SKIP's file: 0001's keep shape, {"keep": [ids]} or {"keep": [[ids] or null per
+// layer]}, or the keep value alone. A small reader for just that shape (numbers, arrays, null, one object level).
+void llama_model_loader::expert_skip_read(const char * path) {
+    std::string text;
+    {
+        std::ifstream f(path, std::ios::binary);
+        if (!f) {
+            throw std::runtime_error(format("expert skip: cannot read LAMPLIGHT_EXPERT_SKIP=%s", path));
+        }
+        text.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    size_t p = 0;
+    auto bad = [&](const char * what) {
+        return std::runtime_error(format("expert skip: %s: %s at byte %zu (want 0001's shape: {\"keep\": [ids]} or "
+                "{\"keep\": [[ids] or null, one a layer]})", path, what, p));
+    };
+    auto ws = [&]() { while (p < text.size() && isspace((unsigned char) text[p])) { p++; } };
+    auto lit = [&](const char * w) {
+        ws();
+        const size_t n = strlen(w);
+        if (text.compare(p, n, w) == 0) { p += n; return true; }
+        return false;
+    };
+    auto ids = [&](std::vector<int32_t> & out) {
+        // after '['
+        ws();
+        if (lit("]")) { return; }
+        for (;;) {
+            ws();
+            size_t used = 0;
+            long long v = 0;
+            try {
+                v = std::stoll(text.substr(p, 24), &used);
+            } catch (...) {
+                throw bad("an expert id must be a whole number");
+            }
+            if (used == 0 || v < 0 || v > INT32_MAX) {
+                throw bad("an expert id must be a whole number from 0");
+            }
+            p += used;
+            out.push_back((int32_t) v);
+            if (lit(",")) { continue; }
+            if (lit("]")) { return; }
+            throw bad("expected , or ]");
+        }
+    };
+    ws();
+    bool object = lit("{");
+    if (object) {
+        if (!lit("\"keep\"") || !lit(":")) {
+            throw bad("the object must start with \"keep\":");
+        }
+    }
+    if (lit("null")) {
+        LLAMA_LOG_INFO("%s: expert skip: %s keeps every expert (\"keep\": null); nothing is skipped\n", __func__, path);
+    } else {
+        if (!lit("[")) {
+            throw bad("\"keep\" must be null or an array");
+        }
+        ws();
+        if (p < text.size() && (text[p] == '[' || text.compare(p, 4, "null") == 0)) {
+            expert_skip_per_layer = true;
+            for (;;) {
+                if (lit("null")) {
+                    expert_skip_keep.emplace_back();
+                    expert_skip_all.push_back(true);
+                } else if (lit("[")) {
+                    expert_skip_keep.emplace_back();
+                    expert_skip_all.push_back(false);
+                    ids(expert_skip_keep.back());
+                } else {
+                    throw bad("each layer must be null or an array of expert ids");
+                }
+                if (lit(",")) { continue; }
+                if (lit("]")) { break; }
+                throw bad("expected , or ]");
+            }
+        } else {
+            expert_skip_keep.emplace_back();
+            ids(expert_skip_keep.back());
+        }
+        expert_skip_path = path;
+    }
+    if (object) {
+        ws();
+        if (lit(",")) {
+            throw bad("only \"keep\" is read; take the other keys out");
+        }
+        if (!lit("}")) {
+            throw bad("expected }");
+        }
+    }
+    ws();
+    if (p != text.size()) {
+        throw bad("text after the keep list");
+    }
+}
+
 llama_model_loader::llama_model_loader(
         struct gguf_context * meta,
         llama_model_set_tensor_data_t set_tensor_data,
@@ -830,6 +932,34 @@ llama_model_loader::llama_model_loader(
         }
     }
 
+    // Lamplight 0307: experts in groups, each group its own tensors (so its own type). Off by default: such a file loads
+    // only with LAMPLIGHT_EXPERT_GROUPS=1
+    {
+        const int key = gguf_find_key(metadata, "lamplight.expert_groups");
+        bool has_groups = false;
+        for (const auto & item : weights_map) {
+            const std::string & n = item.first;
+            const size_t g = n.find("_exps.g");
+            has_groups |= g != std::string::npos && n.size() > g + 8 && n.compare(n.size() - 7, 7, ".weight") == 0;
+        }
+        if (key >= 0 || has_groups) {
+            if (key < 0 || gguf_get_kv_type(metadata, key) != GGUF_TYPE_UINT32 || gguf_get_val_u32(metadata, key) != 1) {
+                throw std::runtime_error("expert groups: expert group tensors (<name>.g<N>.weight) need lamplight.expert_groups = 1 (uint32)");
+            }
+            const char * e = getenv("LAMPLIGHT_EXPERT_GROUPS");
+            if (e == nullptr || strcmp(e, "1") != 0) {
+                throw std::runtime_error("expert groups: this brain's experts are in groups, each with its own type; "
+                        "set LAMPLIGHT_EXPERT_GROUPS=1 to load it (off by default, unproven)");
+            }
+            expert_groups = true;
+        }
+    }
+
+    // Lamplight 0308: LAMPLIGHT_EXPERT_SKIP=<keep.json>: the experts it leaves out are never read
+    if (const char * e = getenv("LAMPLIGHT_EXPERT_SKIP"); e != nullptr && e[0] != '\0') {
+        expert_skip_read(e);
+    }
+
     fver = (enum llama_fver) gguf_get_version(metadata);
 
     LLAMA_LOG_INFO("%s: loaded meta data with %d key-value pairs and %d tensors from %s (version %s)\n",
@@ -943,6 +1073,13 @@ llama_model_loader::llama_model_loader(
 
     if (this->use_mmap && !llama_mmap::SUPPORTED) {
         LLAMA_LOG_WARN("%s: mmap is not supported on this platform\n", __func__);
+        this->use_mmap = false;
+    }
+
+    // Lamplight 0308: a mapped file would bring every expert in with its pages and keep the buffers at the file's layout;
+    // skipping reads each kept expert into its own buffer instead
+    if (this->use_mmap && !expert_skip_path.empty()) {
+        LLAMA_LOG_INFO("%s: expert skip (LAMPLIGHT_EXPERT_SKIP): the file is read, not mapped, so cut experts are never read\n", __func__);
         this->use_mmap = false;
     }
 
@@ -1580,7 +1717,20 @@ struct ggml_tensor * llama_model_loader::create_tensor(
     }
 
     LLAMA_LOG_DEBUG("%s: loading tensor %s\n", __func__, tn.str().c_str());
-    const struct ggml_tensor * cur = check_tensor_dims(tn.str(), ne, !(flags & TENSOR_NOT_REQUIRED), flags & TENSOR_ALLOW_RESHAPE);
+    // Lamplight 0307: a grouped layer's experts tensor holds its group's experts, not n_expert (load_expert_layout checks
+    // the counts against the layer's lamplight.expert_group key)
+    std::vector<int64_t> ne_want(ne);
+    if (expert_groups && ne_want.size() == 3 && tn.suffix != nullptr && strcmp(tn.suffix, "weight") == 0 &&
+            (tn.tensor == LLM_TENSOR_FFN_GATE_EXPS || tn.tensor == LLM_TENSOR_FFN_UP_EXPS ||
+             tn.tensor == LLM_TENSOR_FFN_DOWN_EXPS || tn.tensor == LLM_TENSOR_FFN_GATE_UP_EXPS) &&
+            gguf_find_key(metadata, format("lamplight.expert_group.%d", tn.bid).c_str()) >= 0) {
+        if (const ggml_tensor * m = get_tensor_meta(tn.str().c_str())) {
+            if (m->ne[0] == ne_want[0] && m->ne[1] == ne_want[1] && m->ne[2] >= 1 && m->ne[2] <= ne_want[2]) {
+                ne_want[2] = m->ne[2];
+            }
+        }
+    }
+    const struct ggml_tensor * cur = check_tensor_dims(tn.str(), ne_want, !(flags & TENSOR_NOT_REQUIRED), flags & TENSOR_ALLOW_RESHAPE);
     if (cur == NULL) {
         return NULL;
     }
@@ -2036,6 +2186,29 @@ bool llama_model_loader::load_all_data(
         }
 
         size_t n_size = ggml_nbytes(cur);
+
+        // Lamplight 0308: a tensor of kept experts only: each kept expert's bytes from its place in the file, the cut
+        // experts' bytes never read (the file is not mapped while skipping)
+        if (const auto it = expert_gather.find(cur); it != expert_gather.end()) {
+            GGML_ASSERT(!use_mmap && !lazy.has(cur) && cur->buffer != nullptr);
+            const auto & file = files.at(weight->idx);
+            const size_t per = cur->nb[it->second.dim];
+            std::vector<uint8_t> one(ggml_backend_buffer_is_host(cur->buffer) ? 0 : per);
+            for (size_t s = 0; s < it->second.src.size(); ++s) {
+                file->seek(weight->offs + (size_t) it->second.src[s] * per, SEEK_SET);
+                if (ggml_backend_buffer_is_host(cur->buffer)) {
+                    file->read_raw((uint8_t *) cur->data + s * per, per);
+                } else {
+                    file->read_raw(one.data(), per);
+                    ggml_backend_tensor_set(cur, one.data(), s * per, per);
+                }
+            }
+            if (check_tensors && ggml_backend_buffer_is_host(cur->buffer) && !ggml_validate_row_data(cur->type, cur->data, n_size)) {
+                throw std::runtime_error(format("tensor '%s' has invalid data", ggml_get_name(cur)));
+            }
+            size_done += n_size;
+            continue;
+        }
 
         const bool from_mapping = use_mmap || lazy.has(cur);
 
