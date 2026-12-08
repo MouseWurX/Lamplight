@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: PASS
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 0
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -9,6 +9,7 @@ Tests
   tbo-op-cuda-WICKBOOK pass  2/2 backends passed
   tbo-py-cuda-expert-dials pass  
   tbo-py-cuda-quality-mix pass  test-backend-ops: 36/36 tests passed Backend CUDA0: [1;32mOK[0m
+  tbo-py-cuda-row-tiers pass  
 
 Op timings (test-backend-ops perf, us a run)
   perf-cuda-WICKBOOK-WICKBOOK_CUDA_EXPERTS_host_
