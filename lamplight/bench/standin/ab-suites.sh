@@ -70,6 +70,8 @@ av_rows() {
   av_run ll-notune  "$CU" "$G LLAMA_GUPPI_STEP_TUNE=0"
   # Dec 8: where MTP's prompt pass spends its time at steps other than 2048/4096 (GUPPI thread's ask; -lv 4 logs)
   av_run ll-mtp16k-diag "$CU" "$G LLAMA_GUPPI_STEP_MAX=16384" -lv 4
+  # MTP guesses a round: GUPPI's n3 against Avalon's n2 (with the experts in RAM, a longer check touches more of them)
+  av_run ll-mtp-n2 "$CU" "$G" --spec-draft-n-max 2
   for ub in ${AV_UB_LIST:-256 1024 4096 8192 16384}; do
     local b=""; [ "$ub" -gt 2048 ] && b="LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=$ub"
     av_run "ll-ub-$ub" "$CU" "$G LLAMA_GUPPI_UBATCH=$ub $b"
