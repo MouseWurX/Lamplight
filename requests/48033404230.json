@@ -1,0 +1,9 @@
+{
+ "run": "48033404230",
+ "branch": "lamplight-next",
+ "ref": "0a0eeb0b73ceb75ec4529ff16554e6a3148dd6c3",
+ "runs": "tla-cuda tla-vk",
+ "rows": "",
+ "cap": 2.0,
+ "queued": "2026-12-08T10:19:47.973334+00:00"
+}
