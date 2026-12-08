@@ -219,6 +219,8 @@ if command -v nsys >/dev/null && { [ -z "$ONLY" ] || want NS; }; then
     if [ "$(up)" = 1 ]; then KEYS=a RUNS=1 MAXTOK=256 timeout 300 python3 -I "$KIT/client.py" "ns-$n" $PORT "$OUT/ns-$n.json" "$KIT/readme-excerpt.txt" > /dev/null 2>&1; fi
     pkill -INT -f llama-server; pkill -INT -f 'flyx serve'; wait $SP 2>/dev/null; SP=""
     nsys stats -q -r cuda_gpu_kern_sum,cuda_api_sum -f csv -o "$OUT/ns-$n" "$OUT/ns-$n.nsys-rep" > /dev/null 2>&1
+    nsys export -q --type sqlite --force-overwrite true -o "$OUT/ns-$n.sqlite" "$OUT/ns-$n.nsys-rep" > /dev/null 2>&1 &&
+      python3 -I "$KIT/ns-gaps.py" "$OUT/ns-$n.sqlite" "$(python3 -c "import json,sys; print(sum(r['completion_tokens'] for r in json.load(open(sys.argv[1]))['prompts']['a']))" "$OUT/ns-$n.json" 2>/dev/null || echo 1)" > "$OUT/ns-$n-gaps.txt" 2>&1
     sleep 3
   done
 fi

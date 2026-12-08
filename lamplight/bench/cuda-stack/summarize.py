@@ -52,3 +52,6 @@ for n in ("L-XS", "L-XE", "fx-mtp", "L-plainE", "fx-plain"):
             tot = sum(float(r[ti]) for r in rows[1:] if len(r) > ti)
             print(f"nsys {n} GPU busy {tot/1e6:.1f} ms; top kernels:", "; ".join(
                 f"{r[ni][:48]} {float(r[ti])/1e6:.1f} ms x{r[ii]}" for r in rows[1:9]))
+    g = os.path.join(out, f"ns-{n}-gaps.txt")
+    if os.path.exists(g):
+        print(f"nsys {n} timeline: " + " | ".join(open(g).read().split("\n")).strip(" |"))
