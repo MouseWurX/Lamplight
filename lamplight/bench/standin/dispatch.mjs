@@ -13,8 +13,9 @@
 // Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (10), MAX_PRICE (1.5; RTX PRO cards only when a request allows $2.7/h), DEFAULT_CAP (1.5), HARD_MIN (90), MAX_AGE_H (12), POLL_S (60),
 //      REQUEUE_MIN (10: no card free keeps the request queued and tries again this often until MAX_AGE_H), RETRY_MIN (0),
 //      GPU_TYPES (see GPUS below), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
-//      SELF_UPDATE (1: when no pod runs, it checks lamplight-next every RELOAD_MIN (10) minutes and reloads itself with a
-//      newer dispatch.mjs; a new copy that dies within 2 minutes is rolled back), SELF_BRANCH (lamplight-next).
+//      SELF_UPDATE (1: it checks lamplight-next every RELOAD_MIN (10) minutes; with a newer dispatch.mjs it starts no new
+//      test, waits for running pods to end, then reloads itself; a new copy that dies within 2 minutes is rolled back),
+//      SELF_BRANCH (lamplight-next).
 // Ctrl+C or closing it deletes every pod it started. Needs Node 18+ and git (push rights for the results branch).
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -93,13 +94,14 @@ if (E.SELF_UPDATE !== "0" && E.STANDIN_CHILD !== "1") {
     process.exit(code);
   }
 }
-async function selfUpdate() {
+async function selfUpdate(peek = false) {
   const r = await fetch(SELF_URL, { signal: AbortSignal.timeout(30000) }).catch(() => null);
   if (!r || !r.ok) return false;
   const txt = await r.text(), cur = fs.readFileSync(SELF, "utf8");
   if (!txt.startsWith("// Lamplight stand-in dispatcher") || hash(txt) === hash(cur)) return false;
   const badFile = path.join(HOME, "bad-update.txt");
   if (fs.existsSync(badFile) && fs.readFileSync(badFile, "utf8").trim() === hash(txt)) return false;
+  if (peek) return true;
   const tmp = SELF.replace(/\.mjs$/, "") + ".new.mjs";   // .mjs, so the check reads it as a module
   fs.writeFileSync(tmp, txt);
   try { execFileSync(process.execPath, ["--check", tmp], { stdio: "ignore" }); }
@@ -108,7 +110,7 @@ async function selfUpdate() {
   log(`loaded the newer dispatcher from ${SELF_BRANCH} (${hash(txt)}); starting it again`);
   return true;
 }
-let nextSelfCheck = 0, nextLimitCheck = 0;
+let nextSelfCheck = 0, nextLimitCheck = 0, draining = false;
 // lamplight/bench/standin/budget-limit.txt on lamplight-next: "remaining_usd N". When its text changes, what is left to
 // spend becomes at most N from that moment (never more than before). Anyone who can push can only make the tests spend less.
 const LIMIT_URL = E.LIMIT_URL || SELF_URL.replace(/dispatch\.mjs$/, "budget-limit.txt");
@@ -320,13 +322,16 @@ async function stopAll() {
 process.on("SIGINT", stopAll); process.on("SIGTERM", stopAll); process.on("SIGHUP", stopAll);
 
 if (!process.send) quickEditOff();   // no supervisor (SELF_UPDATE=0): this process owns the window
-log(`dispatcher up (${hash(fs.readFileSync(SELF, "utf8"))}${E.SELF_UPDATE !== "0" ? `, updates itself from ${SELF_BRANCH} when idle` : ""}): ${REPO}, up to ${MAX_PODS} pods, floor $${FLOOR}${BUDGET !== null ? `, budget $${BUDGET} (spent $${spent.toFixed(2)})` : ""}, ${GPUS.join("/")}, ${FREE_MIB} MiB free on the card`);
+log(`dispatcher up (${hash(fs.readFileSync(SELF, "utf8"))}${E.SELF_UPDATE !== "0" ? `, updates itself from ${SELF_BRANCH}` : ""}): ${REPO}, up to ${MAX_PODS} pods, floor $${FLOOR}${BUDGET !== null ? `, budget $${BUDGET} (spent $${spent.toFixed(2)})` : ""}, ${GPUS.join("/")}, ${FREE_MIB} MiB free on the card`);
 for (;;) {
   if (Date.now() >= nextLimitCheck) { nextLimitCheck = Date.now() + RELOAD_MIN * 60000; await applyLimit(); }
   // between runs only: no pod running and no rental being started
-  if (E.STANDIN_CHILD === "1" && running.size === 0 && Date.now() >= nextSelfCheck) {
+  // A newer copy loads when no pod runs. While pods run it waits for them and starts no new test (at most one pod's life,
+  // HARD_MIN), so a fix never waits behind a busy queue (Dec 8: a busy night kept an old copy, and its bug, for hours).
+  if (E.STANDIN_CHILD === "1" && (draining || Date.now() >= nextSelfCheck)) {
     nextSelfCheck = Date.now() + RELOAD_MIN * 60000;
-    if (await selfUpdate()) process.exit(RELOAD);
+    if (running.size === 0) { if (await selfUpdate()) process.exit(RELOAD); draining = false; }
+    else if (!draining && await selfUpdate(true)) { draining = true; log(`a newer dispatcher is on ${SELF_BRANCH}: no new tests until the ${running.size} running end, then it loads`); }
   }
   // a new balance from the owner: put the number in standin-dispatch/balance.txt and the budget becomes balance - floor
   // with nothing spent yet (no restart needed); the file is renamed balance.used.txt once read
@@ -388,7 +393,7 @@ for (;;) {
         continue;
       }
       if (twin) { if (!held_.has(run)) { held_.add(run); log(`run ${run}: held until run ${twin.run} (same commit) ends`); } continue; }
-      if (running.size >= MAX_PODS) break;
+      if (draining || running.size >= MAX_PODS) break;
       reqs.set(run, req); done.add(run); saveDone(); running.set(run, null);   // counts as busy from now, the pod id comes later
       job(req).then((r) => { if (r === "nocard") { done.delete(run); saveDone(); } }).catch((e) => log(`run ${run}: error ${e}`)).finally(() => running.delete(run));
     }

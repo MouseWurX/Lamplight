@@ -37,10 +37,10 @@ swapped for another when the request has Vulkan work (3 tries, then CHECK); a ru
 Batching (the owner, Dec 7): put all of a commit's tests into one `Standin: go` push. The dispatcher runs one test at a time
 per commit: the same commit with the same tests is skipped (`not run: the same commit and tests as run N`), other tests
 of that commit wait until it ends, and a newer commit on the branch replaces a test not started yet (queued or waiting for a card).
-It updates itself: when no pod is running it checks `lamplight-next` every `RELOAD_MIN` (10) minutes, and when
-`dispatch.mjs` there is newer it saves it (the old copy as `dispatch.mjs.bak`) and starts it again in the same window. A new
+It updates itself: it checks `lamplight-next` every `RELOAD_MIN` (10) minutes, and when `dispatch.mjs` there is newer it
+starts no new test, waits for the running pods to end (at most one pod's life, `HARD_MIN`), then saves it (the old copy as `dispatch.mjs.bak`) and starts it again in the same window. A new
 copy that fails within 2 minutes is rolled back and not loaded again. `SELF_UPDATE=0` turns this off. It never reloads
-during a run; tests waiting for a card are picked up again after the reload.
+during a run; tests not started yet stay queued and are picked up after the reload.
 Money (the owner, Dec 8: about $31 for a week): a request without `Standin-Cap:` gets $1.50; pods cost at most `MAX_PRICE`
 ($1.50/h) unless the commit has `Standin-MaxPrice: 2.7` (the RTX PRO cards); no pod lives over `HARD_MIN` (90) minutes; a
 request with only kernel tests or Qwen 4 rows does not download the 27B. Requests drop at 6 h; one live request per branch;
