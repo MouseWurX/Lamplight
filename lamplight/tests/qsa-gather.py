@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Lamplight 0316 test: with LLAMA_QSA_GATHER=1, Qwen 4's QSA layers let few queries (writing) attend only their
+# Lamplight 0322 test: with LLAMA_QSA_GATHER=1, Qwen 4's QSA layers let few queries (writing) attend only their
 # selected cells, gathered per query, instead of scanning the whole chat behind a mask. Same words as without it.
 #   python3 lamplight/tests/qsa-gather.py <llama.cpp checkout, built with LLAMA_BUILD_TESTS=ON> [work folder]
 # The tiny brain is the Qwen3.8-Flash-Next shaped one from tests/test-llama-archs (as in spec-gate.py), top_k 64

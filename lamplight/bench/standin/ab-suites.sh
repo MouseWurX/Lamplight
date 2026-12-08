@@ -97,7 +97,7 @@ sweep_rows() { # suite model
   while IFS='|' read -r n e a be; do
     case "$n" in ''|'#'*) continue;; esac
     a=${a//\$MTP/$SW_MTP}
-    # a 4th field "vk" runs the row on the Vulkan build (Lamplight 0316: CUDA and Vulkan side by side)
+    # a 4th field "vk" runs the row on the Vulkan build (Lamplight 0322: CUDA and Vulkan side by side)
     local bin="$CU"; [ "$be" = vk ] && bin="$VK"
     av_run "$suite-$n" "$bin" "LLAMA_GUPPI=1 $e" $a < /dev/null
   done < "$f"

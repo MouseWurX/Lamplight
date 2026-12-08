@@ -50,8 +50,8 @@ keep true 1-1 parity with Vulkan: every CUDA port gets its Vulkan version in the
 kernels where it fits):**
 - Queued (Dec 8, $4 cap each): `av-35b` (winners together vs Avalon) and `pf-35b` (Nsight kernel profile of both
   engines); `qs-35b` (the ports, CUDA and Vulkan rows, `sweep-q35.txt`). The profile sets the order of the ports.
-- 0316 card test (Dec 8, L40S held to 16 GB): LOSER, stays off. CUDA long-chat writing 0.94x and words changed on the long read; Vulkan short writing 7.6 vs 49.3. Note the L40S pod: CUDA 93 write / 419 read, Vulkan 49 / 134 (Vulkan parity gap to chase).
-- Done: 0316 `LLAMA_QSA_GATHER=1` (writing reads only the picked cells; stock ops, so CUDA, Vulkan and CPU run the same
+- 0322 card test (Dec 8, L40S held to 16 GB): LOSER, stays off. CUDA long-chat writing 0.94x and words changed on the long read; Vulkan short writing 7.6 vs 49.3. Note the L40S pod: CUDA 93 write / 419 read, Vulkan 49 / 134 (Vulkan parity gap to chase).
+- Done: 0322 `LLAMA_QSA_GATHER=1` (writing reads only the picked cells; stock ops, so CUDA, Vulkan and CPU run the same
   path; processor test `lamplight/tests/qsa-gather.py`, same words). The first A/B says writing falls about the same
   for both engines after a 43K read (ours 114 -> 77, Avalon 155 -> 111), so the writing gap is per word (MoE, hc,
   GDN), not attention, and the reading gap (2,404 vs 6,036 at the same 4K step) is the big one.
@@ -117,6 +117,6 @@ https://github.com/freriadoc/Avalon (README "Qwen4-35B-A3B", PRs #94-#100).
 
 **Where the code is (code map):** `lamplight/bench/standin/pod-bench.sh` (hooks: `NEED27`, `NEEDVK`, `AB`, the
 "Lamplight 0302" block before the op checks), `ab-suites.sh` (`av_fetch`, `av_build`, `av_run`, `av_rows`,
-`sweep_rows`), `ab-summary.py`, `sweep-s35.txt`, `sweep-s27.txt`, `sweep-q35.txt`. 0316: `src/models/qwen4exp.cpp` `build_qsa_sel` (the gather block, "Lamplight 0316") and
+`sweep_rows`), `ab-summary.py`, `sweep-s35.txt`, `sweep-s27.txt`, `sweep-q35.txt`. 0322: `src/models/qwen4exp.cpp` `build_qsa_sel` (the gather block, "Lamplight 0322") and
 `build_attn_qsa` (the `rows` branch). Engine files the next ports will touch:
 `src/models/qwen4exp.cpp`, `ggml/src/ggml-cuda/` (gated-delta-net, fattn, topk, mmvq), `src/llama-graph.cpp`.

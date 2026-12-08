@@ -142,6 +142,8 @@ struct server_routes {
     server_http_context::handler_t post_expert_mask;
     server_http_context::handler_t get_dials;
     server_http_context::handler_t post_dials;
+    server_http_context::handler_t get_control_vector;  // Lamplight 0315
+    server_http_context::handler_t post_control_vector; // Lamplight 0315
     server_http_context::handler_t post_context; // Lamplight 0035
     server_http_context::handler_t get_experts_per_word;
     server_http_context::handler_t post_experts_per_word;

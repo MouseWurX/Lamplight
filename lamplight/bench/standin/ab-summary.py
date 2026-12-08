@@ -13,7 +13,7 @@ def base_of(n):
     if n.startswith("ll-"): return "ll-g-plain"
     if n.startswith("av-"): return "av-plain"
     s, rest = n.split("-", 1) if "-" in n else (n, "")
-    if rest.startswith("vk-"): return s + "-vk-base"   # Lamplight 0316: Vulkan rows against the Vulkan base
+    if rest.startswith("vk-"): return s + "-vk-base"   # Lamplight 0322: Vulkan rows against the Vulkan base
     return s + "-base"
 
 def load(n):
@@ -61,6 +61,6 @@ for n in names:
     kept = f"{s['a']['acc']}/{s['a']['dn']}" if s["a"]["dn"] else "-"
     f = lambda v, p=1: f"{v:.{p}f}" if isinstance(v, (int, float)) else "-"
     lines.append(f"{n:24} {f(s['a']['gen']):>11} {x('a','gen')} {f(s['d']['pp'],0):>9} {x('d','pp')} {f(s['d']['ttft'],2):>10} {kept:>6} {mem:>9} {f(s['d']['gen']):>10} {x('d','gen')}  {words:13}  {meta[:140]}")
-lines.append("\nlong w t/s: writing speed of the 32 words after the long read (Lamplight 0316).")
+lines.append("\nlong w t/s: writing speed of the 32 words after the long read (Lamplight 0322).")
 lines.append("words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.")
 print("\n".join(lines))

@@ -1310,10 +1310,6 @@ extern "C" {
     // chain multiple trained NextN heads. Default 0 (first head).
     LLAMA_API void llama_set_nextn_layer_offset(struct llama_context * ctx, int32_t offset);
 
-    // Lamplight 0277: while on, a DECODER_MTP decode of n tokens (one sequence) runs n chained draft steps in
-    // one graph: row i's token is row i-1's top guess and its state row i-1's output. Models without it ignore it.
-    LLAMA_API void llama_set_mtp_chain(struct llama_context * ctx, bool value);
-
     // Get all nextn embeddings, mirroring llama_get_embeddings()
     LLAMA_API float * llama_get_embeddings_nextn(struct llama_context * ctx);
 

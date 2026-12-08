@@ -929,7 +929,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     // flash attention requires an f16 mask
     const ggml_type type_mask = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
 
-    // Lamplight 0316 (LLAMA_QSA_GATHER=1, idea from Avalon, freriadoc/Avalon, MIT): few queries (writing, a draft's
+    // Lamplight 0322 (LLAMA_QSA_GATHER=1, idea from Avalon, freriadoc/Avalon, MIT): few queries (writing, a draft's
     // check) attend only their selected cells, gathered per query (stock get_rows, then flash attention with one
     // stream per query), instead of scanning every cell of the chat behind a mask
     // that keeps n_sel of them. A dense scan reads n_kv cells once for all queries, the gather n_sel cells per
@@ -1099,7 +1099,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
     ggml_tensor * v = mctx_cur->get_v(ctx0, il);
 
     if (rows) {
-        // Lamplight 0316: each query attends its own gathered cells (Avalon's gather: stock get_rows and flash
+        // Lamplight 0322: each query attends its own gathered cells (Avalon's gather: stock get_rows and flash
         // attention, so every backend runs it the same way); all heads of a cell are adjacent, so a gathered row is
         // one whole cell
         GGML_ASSERT(k->ne[3] == 1 && v->ne[3] == 1 && v->nb[1] < v->nb[2]);
