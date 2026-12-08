@@ -33,9 +33,9 @@ jobs:
               for f in files:   # Unsloth's separate MTP-only files (folder MTP/), each on its own
                   if f.endswith(".gguf") and f.split("/")[-1].lower().startswith("mtp"): print(f"{tag} {f.split('/')[-1]} {R}@{rev}:{f}")
           PY
-          cat specs.txt
+          cat specs.txt; [ -s specs.txt ] || { echo "::error::no files found"; exit 1; }
           while read -r tag q spec; do
-            out=$(python3 -I lamplight/tools/mtp-head-id.py --hf "$spec" 2>&1); echo "$tag $q: $out"
+            out=$(python3 -I lamplight/tools/mtp-head-id.py --hf "$spec" 2>&1) || true; echo "$tag $q: $out"
             fp=$(printf '%s' "$out" | grep -o 'fingerprint [0-9a-f]*' | cut -d' ' -f2)
             echo "::notice title=mtp-head $tag $q::fingerprint ${fp:-none} ($spec)"
             echo "- $tag $q: \`${fp:-none}\` ($spec)" >> "$GITHUB_STEP_SUMMARY"
