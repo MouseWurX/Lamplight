@@ -69,6 +69,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
+- `src/models/ergo.cpp`, `conversion/ergo.py` (0312): Amazon Ergo, and cut Ergo with a different expert count per layer (`llama_hparams::n_expert_arr`, `n_expert_layer()`, `n_expert_varies()` in `src/llama-hparams.{h,cpp}`; the per-layer checks in `llama_model_base::load_hparams`; the refusals in `llama-context.cpp`, `llama-adapter.cpp`, `llama-expert-tiers.cpp`).
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294). No llama.cpp file changes.
 
@@ -103,16 +104,16 @@ saved copy too, so nothing stops if that repo is ever gone:
   doesn't answer (Bob's `src/engines.js`, `findRelease`, `LLAMA_COPY_REPO`). The files and checksums are the same.
 - **Every Bob release** carries `Bob-<version>-llama.cpp-b12359-source.tar.gz` (Bob's
   `installer/make-llama-source.sh`): llama.cpp b12359 unchanged with this map inside, and `lamplight/` with the
-  patches (from `lamplight/export-patches.sh`), ENGINE-MAP.md, PATCHES.md and Lamplight's source at the release Bob
+  patches (from `lamplight/tools/export-patches.sh`), ENGINE-MAP.md, PATCHES.md and Lamplight's source at the release Bob
   pins, so anyone can read or check exactly what we changed.
 
-Still from ggml-org only: `lamplight/try-newer.sh` (it looks for newer llama.cpp builds, which only ggml-org has), the
+Still from ggml-org only: `lamplight/tools/try-newer.sh` (it looks for newer llama.cpp builds, which only ggml-org has), the
 Lab's model converter (Bob's `src/lab-teach.js`, pinned to b12032), and the CUDA pod image `ghcr.io/ggml-org/llama.cpp`
 (Bob's `src/rental.js`). To save another tag, run the workflow with that tag.
 
 ## Moving to a newer llama.cpp
 
-Follow the checklist in ENGINE-MAP.md (`lamplight/try-newer.sh` and the weekly **Lamplight newer** check do the
+Follow the checklist in ENGINE-MAP.md (`lamplight/tools/try-newer.sh` and the weekly **Lamplight newer** check do the
 rebase). Then update `lamplight/BASE`, run **Save our llama.cpp copy** for the new tag, and update the counts on this
 page. Bob follows with `bob.bundledLlamaTag` and `bob.bundledLlamaSha` in his `package.json`, and the new release in
 `bob.brainEngine`.

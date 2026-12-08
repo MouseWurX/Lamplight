@@ -6,10 +6,11 @@
 //
 // Start (PowerShell, from a folder for its working files; the key comes from the laptop's own setup, never printed):
 //   node dispatch.mjs
-// Budget mode, for a key that cannot read the balance: STANDIN_BUDGET_USD = (the balance the owner gave) - 20. The
+// Budget mode, for a key that cannot read the balance: STANDIN_BUDGET_USD = (the balance the owner gave) - 10 (the floor). The
 // dispatcher then never commits more than that in total (each test's cap is held until it ends, then its real
-// cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account.
-// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (20), MAX_PRICE (2.8: the RTX PRO 6000 fallback is $2.69/h), MAX_AGE_H (12), POLL_S (60),
+// cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account. A new balance:
+// write it into standin-dispatch/balance.txt; the running dispatcher takes it (budget = balance - floor, spent reset).
+// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (10), MAX_PRICE (1.5; RTX PRO cards only when a request allows $2.7/h), DEFAULT_CAP (1.5), HARD_MIN (90), MAX_AGE_H (12), POLL_S (60),
 //      REQUEUE_MIN (10: no card free keeps the request queued and tries again this often until MAX_AGE_H), RETRY_MIN (0),
 //      GPU_TYPES (see GPUS below), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
 //      SELF_UPDATE (1: when no pod runs, it checks lamplight-next every RELOAD_MIN (10) minutes and reloads itself with a
@@ -24,12 +25,15 @@ import { fileURLToPath } from "node:url";
 const E = process.env;
 const KEY = E.RUNPOD_API_KEY || "";
 const REPO = E.REPO || "MouseWurX/Lamplight";
-const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 20), MAXP = +(E.MAX_PRICE || 2.8);
+const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 10), MAXP = +(E.MAX_PRICE || 1.5);
+// A week of tests on ~$31 (the owner, Dec 8): a default cap of $1.50, at most HARD_MIN (90) minutes a pod, cards at
+// most MAX_PRICE ($1.50/h). A request may ask for more with "Standin-Cap:" and "Standin-MaxPrice:" (the RTX PRO cards).
+const DEFAULT_CAP = +(E.DEFAULT_CAP || 1.5), HARD_MIN = +(E.HARD_MIN || 90);
 const MAX_AGE_H = +(E.MAX_AGE_H || 12), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 0), REQUEUE_MIN = +(E.REQUEUE_MIN || 10);
 // RTX 5090 and RTX 5080 (Blackwell like the desktop), then L40S (Ada, often free), then RTX PRO 5000 / 6000 Blackwell.
 // The pod builds for the card it gets; the memory hold keeps 16 GB free on any of them; the desktop estimate uses that
 // pod's own calibration rows. A name RunPod does not know just fails that call.
-const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5090,NVIDIA GeForce RTX 5080,NVIDIA L40S,NVIDIA RTX PRO 5000 Blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
+const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5080,NVIDIA L40S,NVIDIA GeForce RTX 5090,NVIDIA RTX PRO 5000 Blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
 const FREE_MIB = E.STANDIN_FREE_MIB || "15360";
 const IMAGE = E.IMAGE || "nvidia/cuda:12.8.1-devel-ubuntu24.04";
 const HOME = path.resolve(E.STANDIN_HOME || "standin-dispatch");
@@ -41,7 +45,11 @@ const KIT = ["start.sh", "pod-bench.sh", "client.py", "summarize.py", "calibrati
 
 fs.mkdirSync(HOME, { recursive: true });
 const LOG = path.join(HOME, "dispatch.log");
-const log = (...a) => { const l = `${new Date().toISOString()} ${a.join(" ")}`; console.log(l); fs.appendFileSync(LOG, l + "\n"); };
+// The file first, then the screen. The child never writes to the console itself: a click in a Windows console window
+// (QuickEdit) pauses every write to it until a key is pressed, and on Dec 8 that froze the tests for 90 minutes. Its lines
+// go to the supervisor over IPC instead, which queues them if the screen is paused, so the work goes on.
+const say = process.send ? (l) => { try { process.send(l); } catch { /* the supervisor is gone */ } } : (l) => console.log(l);
+const log = (...a) => { const l = `${new Date().toISOString()} ${a.join(" ")}`; fs.appendFileSync(LOG, l + "\n"); say(l); };
 if (!KEY) { log("RUNPOD_API_KEY is not set in this window: nothing to do."); process.exit(2); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SELF = fileURLToPath(import.meta.url);
@@ -49,15 +57,30 @@ const SELF_BRANCH = E.SELF_BRANCH || "lamplight-next", RELOAD_MIN = +(E.RELOAD_M
 const SELF_URL = E.SELF_URL || `https://raw.githubusercontent.com/${REPO}/${SELF_BRANCH}/lamplight/bench/standin/dispatch.mjs`;
 const RELOAD = 75; // exit code: "I updated my file, start me again"
 const hash = (t) => crypto.createHash("sha256").update(t.replace(/\r\n/g, "\n")).digest("hex").slice(0, 16);
+// Windows: turn QuickEdit off for this console window, so a stray click cannot pause it (the console's input mode is shared
+// by every process in the window, so a short PowerShell call in the same console can change it).
+function quickEditOff() {
+  if (process.platform !== "win32") return;
+  const ps = 'Add-Type -Name Q -Namespace W -MemberDefinition \'[DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int h); ' +
+    '[DllImport("kernel32.dll")] public static extern bool GetConsoleMode(System.IntPtr h, out uint m); ' +
+    '[DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr h, uint m);\'; ' +
+    '$h = [W.Q]::GetStdHandle(-10); $m = 0; if ([W.Q]::GetConsoleMode($h, [ref]$m)) { [void][W.Q]::SetConsoleMode($h, (($m -band (-bnot 0x40)) -bor 0x80)); "off" }';
+  try {
+    const out = execFileSync("powershell", ["-NoProfile", "-Command", ps], { stdio: ["inherit", "pipe", "ignore"], encoding: "utf8", timeout: 30000 });
+    log(out.includes("off") ? "QuickEdit is off for this window (a click no longer pauses it)" : "could not turn QuickEdit off; a click in this window pauses only the screen, not the tests");
+  } catch { log("could not turn QuickEdit off; a click in this window pauses only the screen, not the tests"); }
+}
 if (E.SELF_UPDATE !== "0" && E.STANDIN_CHILD !== "1") {
   // Ctrl+C and closing the window reach the child directly (same console), and it deletes its pods; this process only
   // waits for it. On Linux/macOS a SIGTERM is passed on.
   let child = null, lastReload = 0, stopped = false;
+  quickEditOff();
   for (const sig of ["SIGINT", "SIGHUP", "SIGBREAK"]) process.on(sig, () => {});
   process.on("SIGTERM", () => { stopped = true; if (child && process.platform !== "win32") child.kill("SIGTERM"); });
   for (;;) {
     const t0 = Date.now();
-    child = spawn(process.execPath, [SELF], { stdio: "inherit", env: { ...E, STANDIN_CHILD: "1" } });
+    child = spawn(process.execPath, [SELF], { stdio: ["inherit", "inherit", "inherit", "ipc"], env: { ...E, STANDIN_CHILD: "1" } });
+    child.on("message", (m) => console.log(String(m)));
     const code = await new Promise((r) => child.on("exit", (c) => r(c ?? 1)));
     if (code === RELOAD && !stopped) { lastReload = Date.now(); continue; }
     // exit 0 is a normal stop (Ctrl+C, closing, ONCE); a new copy that fails within 2 minutes goes back to the old one
@@ -86,7 +109,7 @@ async function selfUpdate() {
   return true;
 }
 let nextSelfCheck = 0;
-const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000 });
 
 async function rp(method, p, body) {
   try {
@@ -127,7 +150,7 @@ function pushResults(folder, files, msg) {
   return false;
 }
 
-const BUDGET = E.STANDIN_BUDGET_USD ? +E.STANDIN_BUDGET_USD : null;
+let BUDGET = E.STANDIN_BUDGET_USD ? +E.STANDIN_BUDGET_USD : null;
 const spentFile = path.join(HOME, "spent.json");
 let spent = fs.existsSync(spentFile) ? +JSON.parse(fs.readFileSync(spentFile, "utf8")).usd || 0 : 0;
 let held = 0;
@@ -139,11 +162,17 @@ const running = new Map(); // run -> pod id
 const waiting = new Map(); // run -> next try (ms), requests with no card free yet
 const folders = new Map(); // run -> its results folder, kept across tries
 
+const folderFor = (req) => folders.get(String(req.run)) || `runs/${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-")}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${req.run}`;
+const reqs = new Map(); // run -> request, for the runs running or waiting
+const novk = new Map(); // run -> pods that had no NVIDIA Vulkan
+const held_ = new Set(); // runs held behind a test of the same commit (logged once)
 async function job(req) {
-  const run = String(req.run), cap = Math.min(Math.max(+req.cap || 4, 0.5), 12);
-  const capMin = Math.floor(cap / MAXP * 60);
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
-  const folder = folders.get(run) || `runs/${stamp}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${run}`;
+  // a request from a workflow without cap_set and with cap 4 took the old default: it gets the new one
+  const asked = req.cap_set === true || (req.cap_set === undefined && +req.cap > 0 && +req.cap !== 4);
+  const run = String(req.run), cap = Math.min(Math.max(asked ? +req.cap : DEFAULT_CAP, 0.5), 12);
+  const maxp = Math.max(MAXP, Math.min(+req.max_price || 0, 3));
+  const capMin = Math.min(Math.floor(cap / maxp * 60), HARD_MIN);
+  const folder = folderFor(req);
   folders.set(run, folder);
   const b = await balance();
   if (b) {
@@ -158,10 +187,10 @@ async function job(req) {
     pushResults(folder, { "summary.txt": "not run: the RunPod balance could not be read and no budget is set\n" }, `stand-in ${run}: not run`); return;
   }
   held += cap;
-  try { return await rent(req, run, cap, capMin, folder); }
+  try { return await rent(req, run, cap, capMin, folder, maxp); }
   finally { held -= cap; }
 }
-async function rent(req, run, cap, capMin, folder) {
+async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
   const raw = `https://raw.githubusercontent.com/${REPO}/${req.ref}/lamplight/bench/standin`;
   const start = "apt-get update -qq && apt-get install -y -qq curl unzip python3 >/dev/null 2>&1; mkdir -p /workspace/kit && cd /workspace/kit && " +
     KIT.map((f) => `curl -fsSL --retry 4 ${raw}/${f} -o ${f}`).join(" && ") + " && bash start.sh; sleep infinity";
@@ -175,7 +204,7 @@ async function rent(req, run, cap, capMin, folder) {
   const until = Date.now() + RETRY_MIN * 60000;
   rent: for (let attempt = 1; ; attempt++) {
     for (const cloud of ["SECURE", "COMMUNITY"]) {
-      for (const gpu of GPUS) {   // the v2 API takes one card type a call
+      for (const gpu of GPUS.filter((g) => maxp >= 2.7 || !/RTX PRO/.test(g))) {   // the v2 API takes one card type a call; RTX PRO cards cost $2.69/h
         const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, gpu: { id: gpu, count: 1 }, disk: 90,
           ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
         if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
@@ -200,9 +229,9 @@ async function rent(req, run, cap, capMin, folder) {
   running.set(run, id);
   log(`run ${run}: pod ${id} at $${price}/h, life at most ${capMin} min`);
   pushResults(folder, { "CLAIMED": `pod ${id} at $${price}/h, started ${new Date().toISOString()}\n` }, `stand-in ${run}: started`);
-  const files = {};
+  const files = {}; let again = false;
   try {
-    if (price > MAXP) { log(`run ${run}: price over $${MAXP}/h, deleting`); files["summary.txt"] = `not run: the pod cost $${price}/h, over the $${MAXP} limit\n`; return; }
+    if (price > maxp) { log(`run ${run}: price over $${maxp}/h, deleting`); files["summary.txt"] = `not run: the pod cost $${price}/h, over the $${maxp} limit (a request may raise it with Standin-MaxPrice)\n`; return; }
     const base = POD_URL.replace("{id}", id);
     let seen = "", lastStatus = Date.now();
     for (;;) {
@@ -241,9 +270,18 @@ async function rent(req, run, cap, capMin, folder) {
     addSpent(Math.min(cap, mins / 60 * price + 0.05));
     files["pod.txt"] = `pod ${id}\nprice ${price}\nminutes ${mins.toFixed(1)}\nspent_usd_about ${(mins / 60 * price).toFixed(2)}\n`;
     if (!files["summary.txt"]) files["summary.txt"] = "no summary: see STATUS\n";
+    // a pod stopped by the cost cap or lost before its end still has a "RUNNING (so far ...)" summary: say what happened
+    files["summary.txt"] = String(files["summary.txt"]).replace(/^Lamplight stand-in bench: RUNNING \(so far [^)]*\)/,
+      "Lamplight stand-in bench: CHECK - stopped before the end (cost cap or the pod stopped answering); results so far below");
+    if (String(files["summary.txt"]).startsWith("retry:")) {
+      const n = (novk.get(run) || 0) + 1; novk.set(run, n);
+      if (n <= 2) { again = true; waiting.set(run, Date.now()); log(`run ${run}: no NVIDIA Vulkan on that pod; renting another (try ${n + 1} of 3)`); }
+      else files["summary.txt"] = "Lamplight stand-in bench: CHECK - no NVIDIA Vulkan on 3 pods in a row; nothing was run\n";
+    }
     pushResults(folder, files, `stand-in results: ${req.branch} ${String(req.ref).slice(0, 8)} (run ${run})`);
     log(`run ${run}: done, about ${mins.toFixed(0)} min, $${(mins / 60 * price).toFixed(2)}; results in ${folder}`);
   }
+  return again ? "nocard" : undefined;
 }
 async function del(id) {
   for (let i = 0; i < 6; i++) {
@@ -262,6 +300,7 @@ async function stopAll() {
 }
 process.on("SIGINT", stopAll); process.on("SIGTERM", stopAll); process.on("SIGHUP", stopAll);
 
+if (!process.send) quickEditOff();   // no supervisor (SELF_UPDATE=0): this process owns the window
 log(`dispatcher up (${hash(fs.readFileSync(SELF, "utf8"))}${E.SELF_UPDATE !== "0" ? `, updates itself from ${SELF_BRANCH} when idle` : ""}): ${REPO}, up to ${MAX_PODS} pods, floor $${FLOOR}${BUDGET !== null ? `, budget $${BUDGET} (spent $${spent.toFixed(2)})` : ""}, ${GPUS.join("/")}, ${FREE_MIB} MiB free on the card`);
 for (;;) {
   // between runs only: no pod running and no rental being started
@@ -269,23 +308,62 @@ for (;;) {
     nextSelfCheck = Date.now() + RELOAD_MIN * 60000;
     if (await selfUpdate()) process.exit(RELOAD);
   }
+  // a new balance from the owner: put the number in standin-dispatch/balance.txt and the budget becomes balance - floor
+  // with nothing spent yet (no restart needed); the file is renamed balance.used.txt once read
+  const balFile = path.join(HOME, "balance.txt");
+  if (fs.existsSync(balFile)) {
+    const nb = parseFloat(fs.readFileSync(balFile, "utf8").replace(/[^0-9.]/g, ""));
+    if (nb > 0) { BUDGET = +(nb - FLOOR).toFixed(2); spent = 0; addSpent(0); log(`new balance $${nb}: budget now $${BUDGET}, spent reset to $0`); }
+    else log("balance.txt has no number in it; ignored");
+    fs.renameSync(balFile, path.join(HOME, "balance.used.txt"));
+  }
   const q = branchDir("standin-queue");
   if (q && fs.existsSync(path.join(q, "requests"))) {
     const resDir = branchDir("standin-results");
     const have = resDir && fs.existsSync(path.join(resDir, "runs")) ? fs.readdirSync(path.join(resDir, "runs")).join(" ") : "";
-    for (const f of fs.readdirSync(path.join(q, "requests")).filter((f) => f.endsWith(".json")).sort()) {
-      const req = JSON.parse(fs.readFileSync(path.join(q, "requests", f), "utf8")); const run = String(req.run);
+    const all = fs.readdirSync(path.join(q, "requests")).filter((f) => f.endsWith(".json")).sort()
+      .map((f) => { try { return JSON.parse(fs.readFileSync(path.join(q, "requests", f), "utf8")); } catch { return null; } }).filter(Boolean);
+    for (const req of all) {
+      const run = String(req.run);
       if (running.has(run) || (waiting.has(run) && waiting.get(run) > Date.now())) continue;
       if (!waiting.has(run) && !running.has(run)) {
         const mine = have.split(" ").find((d) => d.endsWith(`-${run}`));
         const sum = mine ? path.join(resDir, "runs", mine, "summary.txt") : "";
-        if (sum && fs.existsSync(sum) && fs.readFileSync(sum, "utf8").startsWith("waiting:")) { folders.set(run, `runs/${mine}`); waiting.set(run, 0); }
+        const first = sum && fs.existsSync(sum) ? fs.readFileSync(sum, "utf8").split("\n")[0] : "";
+        if (first.startsWith("waiting:") || first.startsWith("retry:")) { folders.set(run, `runs/${mine}`); waiting.set(run, 0); }
+        // a run that still says RUNNING is not this dispatcher's (its runs are in `running`): the window was closed mid-run.
+        // Run it again (its old pod was deleted on close, or deletes itself at its cap).
+        // pod.txt is written only by the final push: a folder with it ended (cap, timeout), it was not cut off
+        else if (first.includes(": RUNNING") && !fs.existsSync(path.join(resDir, "runs", mine, "pod.txt")) && (!req.queued || (Date.now() - Date.parse(req.queued)) / 3600e3 < MAX_AGE_H)) {
+          folders.set(run, `runs/${mine}`); waiting.set(run, 0); done.delete(run);
+          log(`run ${run}: was cut off mid-run (the window closed); running it again`);
+          pushResults(`runs/${mine}`, { "summary.txt": "waiting: the first try was cut off when the dispatcher window closed; running it again\n" }, `stand-in ${run}: cut off, running again`);
+        }
       }
       if (!waiting.has(run) && (done.has(run) || have.includes(`-${run}`))) continue;
+      if (waiting.has(run)) reqs.set(run, req);
       const age = req.queued ? (Date.now() - Date.parse(req.queued)) / 3600e3 : 0;
       if (age > MAX_AGE_H) { if (waiting.has(run)) { waiting.delete(run); pushResults(folders.get(run) || `runs/expired-${run}`, { "summary.txt": `not run: no card free on RunPod for ${MAX_AGE_H} h\n` }, `stand-in ${run}: gave up`); } done.add(run); saveDone(); continue; }
+      // Batching (the owner, Dec 7): one test at a time per commit, and a newer commit replaces a test not started yet (queued or waiting for a card).
+      const key = (o) => `${o.runs || ""}|${o.rows || ""}`;
+      const newer = all.find((o) => o !== req && o.branch === req.branch && o.ref !== req.ref && String(o.queued) > String(req.queued) && (!done.has(String(o.run)) || running.has(String(o.run)) || waiting.has(String(o.run))));
+      if (newer) {   // not started yet (a running test is skipped above)
+        waiting.delete(run); done.add(run); saveDone();
+        log(`run ${run}: replaced by run ${newer.run} (newer commit ${String(newer.ref).slice(0, 8)} on ${req.branch})`);
+        pushResults(folderFor(req), { "summary.txt": `not run: replaced by run ${newer.run}, a newer commit (${String(newer.ref).slice(0, 8)}) on the same branch\n` }, `stand-in ${run}: replaced`);
+        continue;
+      }
+      const busy = [...running.keys(), ...waiting.keys()].filter((r) => r !== run && reqs.has(r)).map((r) => reqs.get(r));
+      const twin = busy.find((o) => o.ref === req.ref);
+      if (twin && key(twin) === key(req)) {
+        done.add(run); saveDone();
+        log(`run ${run}: same commit and tests as run ${twin.run}, which is already running or waiting`);
+        pushResults(folderFor(req), { "summary.txt": `not run: the same commit and tests as run ${twin.run}; its results are the answer\n` }, `stand-in ${run}: same as ${twin.run}`);
+        continue;
+      }
+      if (twin) { if (!held_.has(run)) { held_.add(run); log(`run ${run}: held until run ${twin.run} (same commit) ends`); } continue; }
       if (running.size >= MAX_PODS) break;
-      done.add(run); saveDone(); running.set(run, null);   // counts as busy from now, the pod id comes later
+      reqs.set(run, req); done.add(run); saveDone(); running.set(run, null);   // counts as busy from now, the pod id comes later
       job(req).then((r) => { if (r === "nocard") { done.delete(run); saveDone(); } }).catch((e) => log(`run ${run}: error ${e}`)).finally(() => running.delete(run));
     }
   }

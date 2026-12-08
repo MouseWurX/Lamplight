@@ -74,3 +74,23 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   fails within 2 min is rolled back, `bad-update.txt`); `SELF_UPDATE=0` off. L40S added as a fallback card; the pod builds
   CUDA for the card's compute capability (`CARCH` in `pod-bench.sh`). Mock-tested: good update, broken update rolled back,
   off switch, clean stop. The laptop needs one last restart to load it.
+- Dec 8: a new balance from the owner goes into standin-dispatch/balance.txt; the running dispatcher takes it (budget =
+  balance - 20, spent reset), no restart. Mock-tested.
+- Dec 8: the owner set the RunPod floor to $10 (was $20, meant for big rentals): FLOOR_USD default 10.
+- Dec 8: batching (owner's ask): one test at a time per commit (same tests skipped, other tests held), a newer commit on
+  the branch replaces a test still waiting for a card. Mock-tested. Threads are told via the handoffs.
+- Dec 8: a run whose summary still says RUNNING when the dispatcher starts was cut off (window closed): it runs again
+  (same results folder). Mock-tested.
+- Dec 8: the window froze 90 min after a self-update (the owner had clicked in it: Windows QuickEdit pauses console writes).
+  Now QuickEdit is turned off for the window at start (PowerShell SetConsoleMode, input mode is per console), the child
+  logs to the file first and sends screen lines to the supervisor over IPC (never writes the console itself), and git calls
+  time out after 3 min. Windows part unproven in our lab, as we have yet to test (no Windows here).
+- Dec 9 UTC: some RunPod hosts have no NVIDIA Vulkan (vulkaninfo only llvmpipe). The pod now checks right after setup and,
+  when the request has Vulkan work, stops with "retry:"; the dispatcher rents another pod (3 tries, then CHECK). A run
+  that skipped Vulkan anyway says CHECK (summarize.py), never PASS. STANDIN_ALLOW_NO_VK=1 on the pod skips the check.
+- Dec 8 (2:41 AM Edmonton): a Qwen 4 run hit its cost cap; its last summary still said RUNNING, so the cut-off check
+  (PR 93) took it for a closed window and ran it again (~$2). Fixed: only a folder without pod.txt (never finished) counts
+  as cut off, and a final summary that still says RUNNING becomes CHECK - stopped before the end.
+- Dec 8 (money tight, ~$31 for a week): default cap $1.50 (old-workflow requests with cap 4 count as default), MAX_PRICE
+  $1.50/h (Standin-MaxPrice: 2.7 allows RTX PRO), cheapest card first (5080, L40S, 5090), HARD_MIN 90 min a pod, and
+  no 27B download for requests of kernel tests / Qwen 4 rows only (pod-bench need_27b, branches that merge lamplight-next).

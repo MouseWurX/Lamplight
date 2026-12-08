@@ -127,6 +127,10 @@ void llama_expert_tiers_pin_warm(const llama_model & model) {
         refuse("this brain has no experts");
         return;
     }
+    if (model.hparams.n_expert_varies()) {
+        refuse("this brain's layers have different expert counts (a cut brain)"); // Lamplight 0312
+        return;
+    }
 
     FILE * f = fopen(path, "r");
     if (f == nullptr) {
