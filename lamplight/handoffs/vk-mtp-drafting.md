@@ -43,6 +43,13 @@ MTP drafting through Vulkan as fast as on CUDA, with every answer word for word 
   mtp7 exact w4 86.2 / 50.8 / 69.4 (read-once loop hurt it). n=8 still costs 7-9x n=1 on iq2/iq3: the real fix is
   an exact tiled kernel (same tile and sum order for one token and a round).
 
+- Run 6b (9c2e111, no MMVQ under exact): round-diff exact on the 27B (0 of 1604 nodes), mtp3 same words on all
+  prompts (99.4 / 74.0 / 86.9) but plain's own words changed on b/c vs runs 4-5 and plain 74.9 / 74.0 / 71.5.
+- Run 7 (ffae1fe, MMVQ kept, rounds as one-column batches): plain 81.8 / 81.7 / 81.0 with run 6b's words (still not
+  run 5's on b/c, cause unknown: model sizes and driver ruled out); mtp3 103.6 / 75.7 / 90.5, summary differs at
+  char 1299. Run 8 (9d61ad4 + GGML_VK_EXACT_TRACE) moves to the stand-in bench (commit line `Standin: go`, no typed
+  go needed): rows vk-cal-plain, vk-cal-mtp (n3 exact), vk-nx-plain (no exact key), vk-trace-mtp3, rr-vk-exact.
+
 ## Next steps
 - Run 5 (needs the owner's go, ~$1 left of today's $5): round-diff on the 27B, then plain-exact, mtp3-exact,
   mtp3-exact-w4, mtp7-exact-w4 with 0301 and the IQ3 change; summary words must all say yes.
