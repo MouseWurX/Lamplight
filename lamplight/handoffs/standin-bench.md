@@ -76,3 +76,4 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   off switch, clean stop. The laptop needs one last restart to load it.
 - Dec 8: a new balance from the owner goes into standin-dispatch/balance.txt; the running dispatcher takes it (budget =
   balance - 20, spent reset), no restart. Mock-tested.
+- Dec 8: the owner set the RunPod floor to $10 (was $20, meant for big rentals): FLOOR_USD default 10.
