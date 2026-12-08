@@ -5,6 +5,7 @@ total 15840 MiB, held 208 MiB, free now 15362 MiB (target 15360)
 built on the pod: d307fcd
 
 Tests
+  tbo-op-cuda-WICKBOOK pass  2/2 backends passed
 
 WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kernels-*)
   stock: unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-IQ2_XXS.gguf
@@ -14,6 +15,9 @@ WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kerne
   wbprof-bench-cuda-d2b8s
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | CUDA       |  99 |           pp512 |     9340.41 ± 316.38 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | CUDA       |  99 |           tg128 |        225.39 ± 0.23 |
+  wbprof-bench-cuda-d4b8-WICKBOOK_VK_MM_f16_
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           pp512 |    11020.57 ± 447.12 |
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           tg128 |        279.15 ± 0.92 |
   wbprof-bench-cuda-d4b8-WICKBOOK_VK_MM_mmq_
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           pp512 |    11029.87 ± 409.27 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           tg128 |        279.24 ± 0.78 |
@@ -30,6 +34,10 @@ WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kerne
   wbprof-kernels-cuda-d2b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_-tg
   wbprof-kernels-cuda-d2b8s-pp
   wbprof-kernels-cuda-d2b8s-tg
+  wbprof-kernels-cuda-d4b8-WICKBOOK_VK_MM_f16_-pp
+  wbprof-kernels-cuda-d4b8-WICKBOOK_VK_MM_f16_-tg
+  wbprof-kernels-cuda-d4b8-WICKBOOK_VK_MM_mmq_-pp
+  wbprof-kernels-cuda-d4b8-WICKBOOK_VK_MM_mmq_-tg
   wbprof-kernels-cuda-d4b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_-pp
   wbprof-kernels-cuda-d4b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_-tg
   wbprof-kernels-cuda-d4b8s-pp
