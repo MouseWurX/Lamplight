@@ -310,6 +310,22 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
   }
   return again ? "nocard" : undefined;
 }
+const podOf = (f) => (fs.existsSync(f) ? (fs.readFileSync(f, "utf8").match(/pod (\w+)/) || [])[1] : undefined);
+// A folder whose run started (CLAIMED) but never got its final push for that pod (pod.txt with the same pod) was cut off.
+function cutOff(dir, first) {
+  const claimed = podOf(path.join(dir, "CLAIMED")), ended = podOf(path.join(dir, "pod.txt"));
+  if (!claimed || (ended && ended === claimed)) return false;
+  return first === "" || first.includes(": RUNNING");
+}
+// A pod that an earlier dispatcher started and never saw end (crash, reload, closed window) may still be up and billing:
+// delete it. Checked once per pod a dispatcher's life.
+const swept = new Set();
+async function sweep(run, claimed, ended) {
+  if (!claimed || claimed === ended || swept.has(claimed)) return;
+  swept.add(claimed);
+  const g = await rp("GET", `/pods/${claimed}`);
+  if (g.s === 200 && g.j && g.j.desiredStatus && g.j.desiredStatus !== "TERMINATED") { log(`run ${run}: its pod ${claimed} from an earlier dispatcher is still up; deleting it`); await del(claimed); }
+}
 async function del(id) {
   for (let i = 0; i < 6; i++) {
     const r = await rp("DELETE", `/pods/${id}`);
@@ -364,12 +380,23 @@ for (;;) {
         if (first.startsWith("waiting:") || first.startsWith("retry:")) { folders.set(run, `runs/${mine}`); waiting.set(run, 0); }
         // a run that still says RUNNING is not this dispatcher's (its runs are in `running`): the window was closed mid-run.
         // Run it again (its old pod was deleted on close, or deletes itself at its cap).
-        // pod.txt is written only by the final push: a folder with it ended (cap, timeout), it was not cut off
-        else if (first.includes(": RUNNING") && !fs.existsSync(path.join(resDir, "runs", mine, "pod.txt")) && (!req.queued || (Date.now() - Date.parse(req.queued)) / 3600e3 < MAX_AGE_H)) {
+        // pod.txt is written only by the final push: a folder with it ended (cap, timeout), it was not cut off, unless
+        // CLAIMED names a later pod (a rerun). A run cut off while building has no summary yet, only CLAIMED (Dec 8,
+        // 48033481417). Its pod may still be up and billing (a crash or reload leaves it), so it is deleted first.
+        else if (mine && cutOff(path.join(resDir, "runs", mine), first)) {
+          const claimed = podOf(path.join(resDir, "runs", mine, "CLAIMED"));
+          await sweep(run, claimed);
+          const again = fs.existsSync(path.join(resDir, "runs", mine, "cut-off.txt"));   // one rerun at most
+          if (again || (req.queued && (Date.now() - Date.parse(req.queued)) / 3600e3 >= MAX_AGE_H)) {
+            done.add(run); saveDone();
+            pushResults(`runs/${mine}`, { "summary.txt": `CHECK - cut off mid-run when the dispatcher stopped${again ? " twice" : `, and the request is over ${MAX_AGE_H} h old`}; push Standin: go again to rerun\n` }, `stand-in ${run}: cut off, not run again`);
+            continue;
+          }
           folders.set(run, `runs/${mine}`); waiting.set(run, 0); done.delete(run);
-          log(`run ${run}: was cut off mid-run (the window closed); running it again`);
-          pushResults(`runs/${mine}`, { "summary.txt": "waiting: the first try was cut off when the dispatcher window closed; running it again\n" }, `stand-in ${run}: cut off, running again`);
+          log(`run ${run}: was cut off mid-run (the dispatcher restarted); running it again`);
+          pushResults(`runs/${mine}`, { "summary.txt": "waiting: the first try was cut off when the dispatcher stopped; running it again\n", "cut-off.txt": `pod ${claimed || "?"} cut off, noticed ${new Date().toISOString()}\n` }, `stand-in ${run}: cut off, running again`);
         }
+        else if (mine) await sweep(run, podOf(path.join(resDir, "runs", mine, "CLAIMED")), podOf(path.join(resDir, "runs", mine, "pod.txt")));
       }
       if (!waiting.has(run) && (done.has(run) || have.includes(`-${run}`))) continue;
       if (waiting.has(run)) reqs.set(run, req);

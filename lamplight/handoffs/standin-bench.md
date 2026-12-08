@@ -105,3 +105,8 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   and built sm_120 only: every CUDA row "no kernel image" (~$0.38 wasted). The pod takes the kit from the request's
   branch, so the dispatcher now reads that branch's pod-bench.sh first and rents Blackwell cards only when it has no
   per-card build (offline test archtest: old kit -> 5090, new kit -> L40S).
+- Dec 8 13:30 UTC: at 11:34 the laptop's dispatcher restarted with 3 pods in flight. Runs cut off while building had no
+  summary, so 48033481417 (fp8b50, A13) sat at "building" for 2 h, and the earlier copy's pods were never deleted by
+  the new one (the pod's own backstop delete needs a RunPod key in the pod, unproven in our lab, as we have yet to test).
+  Now each folder whose CLAIMED pod has no matching pod.txt gets its pod deleted if still up, and a cut-off run
+  (empty or RUNNING summary) reruns once (cut-off.txt); twice -> CHECK. Offline test: orphantest.
