@@ -1,1 +1,17 @@
-waiting: no card free on RunPod yet; trying again every 10 min until the request is 6 h old (last answer: COMMUNITY NVIDIA GeForce RTX 5090: HTTP 400 {"detail":"There are no longer any instances available with the requested specifications. Please refresh and try again.","status":400,"title":"Bad Request"})
+Lamplight stand-in bench: RUNNING (so far no problems)
+NVIDIA L40S, 595.112.07, 46068 MiB
+vulkan device: 1
+total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
+built on the pod: 9a5875a
+
+Tests
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
+
+== A/B suites (0302)
+row                      short w t/s  x base  read t/s  x base 1st word s   kept  card MiB long w t/s  x base  words vs base  env/args
+ll-g-plain                     121.3    1.00      2634    1.00      16.43 363/443     44306       63.9    1.00  base           LLAMA_GUPPI=1 |  
+
+long w t/s: writing speed of the 32 words after the long read (Lamplight 0316).
+words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
