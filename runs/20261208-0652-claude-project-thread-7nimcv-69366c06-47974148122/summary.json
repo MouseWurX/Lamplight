@@ -108,6 +108,33 @@
    ],
    "guppi_plan": {}
   },
+  "cu-gatetime": {
+   "tps": [
+    307.33191610613335,
+    165.042592761128,
+    235.6273477703651
+   ],
+   "read_tps": 2749.6037197549153,
+   "ttft_a": 0.28944241499266354,
+   "ttft_d": 8.014080286498938,
+   "kept": [
+    "414/636",
+    "335/1047",
+    "385/753"
+   ],
+   "same_words": [
+    "NO",
+    "NO",
+    "NO",
+    "yes"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  },
   "cu-maskpos": {
    "tps": [
     110.07638373628505,
@@ -138,7 +165,8 @@
  },
  "tests": {},
  "checks": [
-  "cu-g-mtp: words differ from plain (NO,NO,NO,yes)"
+  "cu-g-mtp: words differ from plain (NO,NO,NO,yes)",
+  "cu-gatetime: words differ from plain (NO,NO,NO,yes)"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }
