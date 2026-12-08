@@ -80,12 +80,40 @@
     null
    ],
    "guppi_plan": {}
+  },
+  "cu-mem-maskpos": {
+   "tps": [
+    52.285225358519035,
+    52.24207367668603,
+    51.87949551463204
+   ],
+   "read_tps": 2452.9409189156377,
+   "ttft_a": 0.2522289544576779,
+   "ttft_d": 8.94803457299713,
+   "kept": [
+    "-",
+    "-",
+    "-"
+   ],
+   "same_words": [
+    "yes",
+    "yes",
+    "NO",
+    "yes"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
   }
  },
  "tests": {},
  "checks": [
   "cu-g-mtp: words differ from plain (NO,NO,NO,yes)",
-  "cu-mem-base: words differ from plain (yes,yes,NO,yes)"
+  "cu-mem-base: words differ from plain (yes,yes,NO,yes)",
+  "cu-mem-maskpos: words differ from plain (yes,yes,NO,yes)"
  ],
  "verdict": "RUNNING (so far CHECK)"
 }
