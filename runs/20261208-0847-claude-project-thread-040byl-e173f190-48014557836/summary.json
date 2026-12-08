@@ -1,5 +1,32 @@
 {
  "rows": {
+  "cu-q4-old2": {
+   "tps": [
+    24.267962203956024,
+    19.067857718819774,
+    20.93008739927295
+   ],
+   "read_tps": 554.8500631496659,
+   "ttft_a": 0.9567793643800542,
+   "ttft_d": null,
+   "kept": [
+    "324/371",
+    "222/367",
+    "266/340"
+   ],
+   "same_words": [
+    "NO",
+    "NO",
+    "NO",
+    "-"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  },
   "cu-q4-plain": {
    "tps": [
     11.38656032550449,
@@ -111,6 +138,7 @@
  },
  "tests": {},
  "checks": [
+  "cu-q4-old2: words differ from plain (NO,NO,NO,-)",
   "cu-q4-ship2: words differ from plain (NO,NO,NO,-)",
   "vk-q4-ship2: words differ from plain (NO,NO,NO,-)"
  ],
