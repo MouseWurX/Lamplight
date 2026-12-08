@@ -41,12 +41,12 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 
 | File | Lines | Patches | What it is |
 |---|---:|---:|---|
-| `src/llama-moe-cache.cpp` / `.h` | 916 | 42 / 17 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive |
-| `src/llama-context.cpp` / `.h` | 5,185 | 57 / 15 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace) |
+| `src/llama-moe-cache.cpp` / `.h` | 916 | 43 / 18 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive |
+| `src/llama-context.cpp` / `.h` | 5,185 | 58 / 15 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace) |
 | `src/llama-graph.cpp` / `.h` | 4,639 | 31 / 19 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
 | `tools/server/server-context.cpp` | 7,322 | 31 | Slots, tasks and routes of `llama-server` |
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 25 | The CUDA backend's front door: picks a kernel per operation, fusions |
-| `src/llama-model.cpp` / `.h` | 4,190 | 22 / 16 | Loads weights and places them (card, RAM, drive) |
+| `src/llama-model.cpp` / `.h` | 4,190 | 23 / 17 | Loads weights and places them (card, RAM, drive); with 0299, while the file still downloads |
 | `src/llama-kv-cache.cpp` / `.h` | 3,130 | 15 / 10 | The chat memory (KV cache): cells, types, shifting |
 | `common/arg.cpp` | 4,843 | 12 | Every command-line flag |
 | `src/llama-cparams.h` | small | 13 | Context settings |
@@ -67,6 +67,8 @@ These aren't in llama.cpp at all; they come only from our patches.
 
 - `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive).
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
+- `src/llama-grow.{h,cpp}`, `tools/grow-get/` (0299): loading a brain while it downloads, and the downloader that feeds it
+  (`lamplight/GROW-LOAD.md`). The loader (`src/llama-model-loader.cpp`) and the expert cache wait for each byte range.
 - `src/models/inkling2.cpp`, `inkling2-loop.cpp`, `raon1.cpp`, `raon1nano.cpp`, `tools/mtmd/models/inkling2v.cpp`: brain families.
 - `common/parsers/inkling.cpp`: Inkling's tool-call parser.
 - `ggml/src/ggml-cuda/moe-doorbell.{cu,cuh}`: the card and the processor working out experts at the same time.
@@ -100,6 +102,7 @@ Kept by 0298 (no data out): each of these runs only when the owner asks for it. 
 | What | Where | When it goes out |
 |---|---|---|
 | Model downloads (`-hf`, `-mu`, `-dr`, the server's model load and Discover) | `common/download.cpp`, `common/hf-cache.cpp` | Only for files not on disk yet; `LAMPLIGHT_NET_REFRESH=1` also checks for newer copies. User-Agent `Lamplight`. |
+| Streaming load downloader (`llama-grow-get <url> <file>`, 0299) | `tools/grow-get/grow-get.cpp` | Only when the owner runs it: HTTP range requests to the one address given (plus redirects), nothing else. The token (`HF_TOKEN` or `--token-env NAME`) goes to the first host only. User-Agent `Lamplight`. The engine side (`src/llama-grow.cpp`) only reads and writes two local side files. |
 | Media at a web address (`image_url`, audio) | `tools/server/server-common.cpp` `handle_media` | Never, unless `LAMPLIGHT_REMOTE_MEDIA=1` |
 | MCP servers, MCP CORS proxy | `tools/server/server-mcp.cpp`, `server-cors-proxy.h`; flags `--mcp-servers-config`, `--ui-mcp-proxy` | Off unless set; UI-side MCP servers only when added by hand |
 | Peer-to-peer tunnel | `tools/server/server-connect.cpp` (`--connect`, needs `llama-connect`, which `LLAMA_CONNECT` (off) fetches at build time) | Off; not in our releases |
@@ -108,7 +111,7 @@ Kept by 0298 (no data out): each of these runs only when the owner asks for it. 
 | Web UI: pictures, favicons, HEIC decoder | `MarkdownContent/`, `utils/search-results.ts`, `utils/heic-to-jpeg.ts` | Never by itself (0298) |
 | Build time only | `.github/workflows/lamplight.yml`, `scripts/ui-assets.cmake` (HF bucket, off in our builds), `tools/connect/CMakeLists.txt` | GitHub's runners, not the owner's machine |
 
-Checked Dec 8 (0321) for patches merged after 0298: 0303 (`/health` answers while loading, inbound only), 0312 (Ergo, no network), 0315 (`GET/POST /control-vector` on the server's own port, inbound only; `llama-act-dump` reads local files), 0294 and 0320 (lab scripts, not shipped), 0291 (the stand-in bench talks to RunPod from the owner's laptop and GitHub, never from a shipped build). No new outbound path. Open pull requests add theirs when they merge: 0299 grow-load (PR 69) downloads a model the owner asked for and needs a row here. `lamplight/ci/check-no-data-out.sh` (0321) fails any build or push that lacks 0298.
+Checked Dec 8 (0321) for patches merged after 0298: 0303 (`/health` answers while loading, inbound only), 0312 (Ergo, no network), 0315 (`GET/POST /control-vector` on the server's own port, inbound only; `llama-act-dump` reads local files), 0294 and 0320 (lab scripts, not shipped), 0291 (the stand-in bench talks to RunPod from the owner's laptop and GitHub, never from a shipped build). No new outbound path. 0299 grow-load (PR 69) added its row above when it merged lamplight-next. `lamplight/ci/check-no-data-out.sh` (0321) fails any build or push that lacks 0298.
 
 ## How a reply flows through it
 

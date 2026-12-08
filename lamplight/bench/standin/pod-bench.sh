@@ -45,6 +45,15 @@ if ! ls /usr/share/vulkan/icd.d/nvidia_icd.json /etc/vulkan/icd.d/nvidia_icd.jso
   else echo "no libGLX_nvidia: the pod needs NVIDIA_DRIVER_CAPABILITIES=all"; fi
 fi
 fi
+# Lamplight 0299: "Standin-Runs: grow-load" alone runs the grow-load bench from the commit itself (its own models,
+# its own build for the card it lands on, no Vulkan needed)
+if [ "${RUNS_LIST:-}" = "grow-load" ]; then
+  apt-get install -y -qq git > /dev/null 2>>"$OUT/apt.log"
+  mkdir -p "$W/src" && git -C "$W/src" init -q && git -C "$W/src" fetch -q --depth 1 "https://github.com/$REPO" "${LAMPLIGHT_REF:?}" &&
+    git -C "$W/src" checkout -q FETCH_HEAD || { echo "CHECK - checkout of $LAMPLIGHT_REF failed" > "$OUT/summary.txt"; exit 1; }
+  OUT="$OUT" W="$W" SRC="$W/src" bash "$W/src/lamplight/bench/grow-load/pod.sh"
+  exit 0
+fi
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT/gpu.txt" 2>&1
 vulkaninfo --summary > "$OUT/vulkaninfo.txt" 2>&1 || { [ "$NPC" = 1 ] && vulkaninfoSDK --summary > "$OUT/vulkaninfo.txt" 2>&1; }
 HAVE_VK=0; grep -q 'PHYSICAL_DEVICE_TYPE_DISCRETE_GPU' "$OUT/vulkaninfo.txt" && HAVE_VK=1

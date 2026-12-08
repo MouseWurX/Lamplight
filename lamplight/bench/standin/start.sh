@@ -18,7 +18,7 @@ bp=$!
 while kill -0 $bp 2>/dev/null; do
   if [ "$(date +%s)" -ge "$soft" ]; then
     echo "soft cap: stopping the bench to keep results $(date -u +%T)" >> "$OUT/STATUS"; touch "$OUT/CAP_REACHED"
-    kill $bp; pkill -f pod-bench.sh; pkill -f llama-server; pkill -f client.py; pkill -f test-backend-ops; pkill -f vram-hold; sleep 5
+    kill $bp; pkill -f pod-bench.sh; pkill -f llama-server; pkill -f client.py; pkill -f test-backend-ops; pkill -f vram-hold; pkill -f grow-load/run.py; pkill -f llama-grow-get; sleep 5
     break
   fi
   sleep 10
