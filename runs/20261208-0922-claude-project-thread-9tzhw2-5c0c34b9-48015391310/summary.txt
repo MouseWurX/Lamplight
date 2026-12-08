@@ -5,6 +5,7 @@ total 97251 MiB, held 81328 MiB, free now 15365 MiB (target 15360)
 built on the pod: 5c0c34b
 
 Tests
+  tbo-op-cuda-WICKBOOK-WICKBOOK_CUDA_MV_v3_WICKBOOK_VK_MV_v3_ pass  2/2 backends passed
 
 WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kernels-*)
   stock: unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-IQ2_XXS.gguf
@@ -54,6 +55,8 @@ WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kerne
   wbprof-kernels-cuda-d2b8-tg
   wbprof-kernels-cuda-d2b8s-WICKBOOK_CUDA_MV_v3_WICKBOOK_VK_MV_v3_-pp
   wbprof-kernels-cuda-d2b8s-WICKBOOK_CUDA_MV_v3_WICKBOOK_VK_MV_v3_-tg
+  wbprof-kernels-cuda-d2b8s-WICKBOOK_CUDA_MV_v3_WICKBOOK_VK_MV_v3_WI-pp
+  wbprof-kernels-cuda-d2b8s-WICKBOOK_CUDA_MV_v3_WICKBOOK_VK_MV_v3_WI-tg
   wbprof-kernels-cuda-d4b8-pp
   wbprof-kernels-cuda-d4b8-tg
   wbprof-kernels-cuda-d4b8s-WICKBOOK_CUDA_MV_v3_WICKBOOK_VK_MV_v3_-pp

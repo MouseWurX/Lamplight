@@ -1,6 +1,13 @@
 {
  "rows": {},
- "tests": {},
+ "tests": {
+  "tbo-op-cuda-WICKBOOK-WICKBOOK_CUDA_MV_v3_WICKBOOK_VK_MV_v3_": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
+  }
+ },
  "checks": [],
  "verdict": "RUNNING (so far no problems)"
 }
