@@ -79,16 +79,25 @@ for be, title in (("cu", "CUDA"), ("vk", "Vulkan")):
         lines.append("  GUPPI: plain and MTP rows got different plans (see *.guppi.json)")
 
 lines.append("\nTests")
-for f in sorted(glob.glob(os.path.join(out, "rr-*.txt")) + glob.glob(os.path.join(out, "tbo-*.txt"))):
+for f in sorted(glob.glob(os.path.join(out, "rr-*.txt")) + glob.glob(os.path.join(out, "tla-*.txt")) + glob.glob(os.path.join(out, "tbo-*.txt")) + glob.glob(os.path.join(out, "lt-*.txt"))):
     n = os.path.basename(f)[:-4]; t = text(os.path.basename(f)).splitlines()
     code = next((l.split()[1] for l in reversed(t) if l.startswith("exit ")), "?")
-    passed = next((l for l in reversed(t) if re.search(r"\d+/\d+ tests passed|backends passed", l)), "")
+    passed = next((l for l in reversed(t) if re.search(r"\d+/\d+ tests passed|backends passed|test\(s\) passed|ALL PASS|\d+ FAILED", l)), "")
     failed = [l.strip() for l in t if "FAIL" in l][:5]
     ok = code == "0"
     res["tests"][n] = {"exit": code, "ok": ok, "line": passed, "fails": failed}
     lines.append(f"  {n:16} {'pass' if ok else 'FAIL (exit ' + code + ')'}  {passed.strip()}")
     for l in failed: lines.append(f"      {l[:160]}")
     if not ok: res["checks"].append(f"{n}: exit {code}" + ("" if code != "124" else " (timed out)"))
+def _need_vk():
+    rl = os.environ.get("RUNS_LIST", "").split()
+    return not rl or any(not (x.startswith("cu") or x.startswith("cuda")) for x in rl) or "|vk|" in os.environ.get("EXTRA_ROWS", "")
+try:
+    _gpu = open(os.path.join(out, "gpu.txt")).read()
+except OSError:
+    _gpu = ""
+if "vulkan device: 0" in _gpu and _need_vk():
+    res["checks"].append("no Vulkan on this pod (only llvmpipe): every Vulkan row and test was skipped")
 if os.path.exists(os.path.join(out, "CAP_REACHED")): res["checks"].append("cost cap reached: some rows or tests did not run")
 
 res["verdict"] = "PASS" if not res["checks"] and res["rows"] else "CHECK"

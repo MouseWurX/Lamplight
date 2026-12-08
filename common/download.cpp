@@ -40,6 +40,15 @@
 // downloader
 //
 
+std::string common_download_user_agent() {
+    return "Lamplight";
+}
+
+bool common_download_net_refresh() {
+    const char * v = getenv("LAMPLIGHT_NET_REFRESH");
+    return v != nullptr && v[0] == '1';
+}
+
 // the suffix of the file a download writes until it completes
 static const std::string PARTIAL_SUFFIX = ".downloadInProgress";
 
@@ -328,7 +337,7 @@ static int common_download_file_single_online(const std::string & url,
         headers.emplace(h.first, h.second);
     }
     if (headers.find("User-Agent") == headers.end()) {
-        headers.emplace("User-Agent", "llama-cpp/" + std::string(llama_build_info()));
+        headers.emplace("User-Agent", common_download_user_agent());
     }
     if (!opts.bearer_token.empty()) {
         headers.emplace("Authorization", "Bearer " + opts.bearer_token);
@@ -473,7 +482,7 @@ std::pair<long, std::vector<char>> common_remote_get_content(const std::string  
             headers.emplace(h.first, h.second);
         }
         if (headers.find("User-Agent") == headers.end()) {
-            headers.emplace("User-Agent", "llama-cpp/" + std::string(llama_build_info()));
+            headers.emplace("User-Agent", common_download_user_agent());
         }
 
         if (params.timeout > 0) {
@@ -518,7 +527,10 @@ int common_download_file_single(const std::string & url,
                                 bool skip_etag,
                                 const std::string & lock_path,
                                 const std::string & alt_path) {
-    if (!opts.offline) {
+    // Lamplight 0298: a file already on disk is used as it is, with no HEAD check against the server,
+    // unless LAMPLIGHT_NET_REFRESH=1 asks for upstream's check for a newer copy
+    const bool on_disk = std::filesystem::exists(path) || (!alt_path.empty() && std::filesystem::exists(alt_path));
+    if (!opts.offline && !(on_disk && !common_download_net_refresh())) {
         ProgressBar tty_cb;
         common_download_opts online_opts = opts;
         if (!online_opts.callback) {
@@ -527,7 +539,7 @@ int common_download_file_single(const std::string & url,
         return common_download_file_single_online(url, path, online_opts, skip_etag, lock_path, alt_path);
     }
 
-    if (!std::filesystem::exists(path)) {
+    if (!on_disk) {
         LOG_ERR("%s: required file is not available in cache (offline mode): %s\n", __func__, path.c_str());
         return -1;
     }
@@ -803,11 +815,31 @@ static void list_available_gguf_files(const hf_cache::hf_files & files) {
     }
 }
 
+static common_download_hf_plan get_hf_plan_from(const hf_cache::hf_files & all, const common_params_model & model,
+                                                const common_download_opts & opts, const std::string & repo,
+                                                const std::string & tag, bool quiet);
+
+static bool hf_plan_resolved(const common_download_hf_plan & plan, const common_download_opts & opts);
+
 common_download_hf_plan common_download_get_hf_plan(const common_params_model & model, const common_download_opts & opts) {
-    common_download_hf_plan plan;
     hf_cache::hf_files all;
 
     auto [repo, tag] = common_download_split_repo_tag(model.hf_repo);
+
+    // Lamplight 0298 (no data out): when the cache already holds what this start needs, use it and ask the
+    // Hub nothing (upstream asks the Hub for the repo's file list on every start). LAMPLIGHT_NET_REFRESH=1
+    // brings back upstream's check; a model or asked-for draft that isn't on disk yet is still fetched.
+    if (!opts.offline && !common_download_net_refresh()) {
+        const hf_cache::hf_files cached = hf_cache::get_cached_files(repo);
+        if (!cached.empty()) {
+            common_download_hf_plan plan = get_hf_plan_from(cached, model, opts, repo, tag, /*quiet=*/ true);
+            if (hf_plan_resolved(plan, opts)) {
+                LOG_INF("%s: %s found on disk, starting without asking the Hub (LAMPLIGHT_NET_REFRESH=1 checks for a newer copy)\n",
+                        __func__, model.hf_repo.c_str());
+                return plan;
+            }
+        }
+    }
 
     if (!opts.offline) {
         all = hf_cache::get_repo_files(repo, opts.bearer_token);
@@ -815,6 +847,13 @@ common_download_hf_plan common_download_get_hf_plan(const common_params_model & 
     if (all.empty()) {
         all = hf_cache::get_cached_files(repo);
     }
+    return get_hf_plan_from(all, model, opts, repo, tag, /*quiet=*/ false);
+}
+
+static common_download_hf_plan get_hf_plan_from(const hf_cache::hf_files & all, const common_params_model & model,
+                                                const common_download_opts & opts, const std::string & repo,
+                                                const std::string & tag, bool quiet) {
+    common_download_hf_plan plan;
     if (all.empty()) {
         return plan;
     }
@@ -837,8 +876,8 @@ common_download_hf_plan common_download_get_hf_plan(const common_params_model & 
             }
         }
         if (primary.path.empty()) {
-            LOG_ERR("%s: file '%s' not found in repository\n", __func__, model.hf_file.c_str());
-            list_available_gguf_files(all);
+            if (!quiet) LOG_ERR("%s: file '%s' not found in repository\n", __func__, model.hf_file.c_str());
+            if (!quiet) list_available_gguf_files(all);
             return plan;
         }
     } else {
@@ -848,8 +887,8 @@ common_download_hf_plan common_download_get_hf_plan(const common_params_model & 
             return s.draft && opts.*s.opt;
         });
         if (primary.path.empty() && !want_draft) {
-            LOG_ERR("%s: no GGUF files found in repository %s\n", __func__, repo.c_str());
-            list_available_gguf_files(all);
+            if (!quiet) LOG_ERR("%s: no GGUF files found in repository %s\n", __func__, repo.c_str());
+            if (!quiet) list_available_gguf_files(all);
             return plan;
         }
     }
@@ -875,11 +914,37 @@ common_download_hf_plan common_download_get_hf_plan(const common_params_model & 
         return s.draft && !(plan.*s.file).local_path.empty();
     });
     if (primary.path.empty() && !has_draft) {
-        LOG_ERR("%s: no GGUF files found in repository %s\n", __func__, repo.c_str());
-        list_available_gguf_files(all);
+        if (!quiet) LOG_ERR("%s: no GGUF files found in repository %s\n", __func__, repo.c_str());
+        if (!quiet) list_available_gguf_files(all);
     }
 
     return plan;
+}
+
+// Lamplight 0298: a plan read from the cache is enough to start with when it found the model (or, for a
+// draft-only repo, a draft) and every draft head asked for by name. When every draft kind is asked for at
+// once (the draft repo with no --spec-type, which discovers what the repo ships), any one found is enough.
+static bool hf_plan_resolved(const common_download_hf_plan & plan, const common_download_opts & opts) {
+    bool all_drafts_asked = true;
+    bool any_draft_found  = false;
+    bool asked_missing    = false;
+    for (const auto & s : common_download_sidecars()) {
+        if (!s.draft) {
+            continue;
+        }
+        const bool asked = opts.*s.opt;
+        const bool found = !(plan.*s.file).local_path.empty();
+        all_drafts_asked = all_drafts_asked && asked;
+        any_draft_found  = any_draft_found || found;
+        asked_missing    = asked_missing || (asked && !found);
+    }
+    if (!plan.preset.path.empty()) {
+        return true;
+    }
+    if (all_drafts_asked) {
+        return !plan.primary.path.empty() || any_draft_found;
+    }
+    return (!plan.primary.path.empty() || any_draft_found) && !asked_missing;
 }
 
 void common_download_run_tasks(const std::vector<common_download_task> & tasks) {

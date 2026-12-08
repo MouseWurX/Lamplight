@@ -91,11 +91,9 @@ a highlight`;
 		expect(extractSearchQuery('{"query":123}')).toBe('');
 	});
 
-	it('resolves favicon URLs from origins', () => {
-		expect(faviconForUrl('https://example.com/path/to/page')).toBe(
-			'https://example.com/favicon.ico'
-		);
-		expect(faviconForUrl('http://example.com/x')).toBe('http://example.com/favicon.ico');
+	it('never points at another host for a favicon (Lamplight 0298, no data out)', () => {
+		expect(faviconForUrl('https://example.com/path/to/page')).toBeNull();
+		expect(faviconForUrl('http://example.com/x')).toBeNull();
 		expect(faviconForUrl('not a url')).toBeNull();
 	});
 });

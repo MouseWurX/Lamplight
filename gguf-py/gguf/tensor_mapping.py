@@ -303,6 +303,7 @@ class TensorNameMap:
             "head.layers.{bid}.self_attn.in_proj",  # laya
             "layers.{bid}.linear_attn.in_proj_qkv",                                # qwen3.5 text
             "layers.{bid}.mixer.qkv",                                              # metis16
+            "layers.{bid}.attention.wqkv",  # ergo
         ),
 
         # Attention query
@@ -555,6 +556,7 @@ class TensorNameMap:
             "layers.{bid}.gate",                                # mistral-large
             "backbone.layers.{bid}.mixer.gate",                 # nemotron-h-moe
             "model.layers.{bid}.moe.gate",                      # step3.5
+            "layers.{bid}.feed_forward.gate_kernel",            # ergo
             "model.layers.{bid}.router.proj",                   # gemma4
             "layers.{bid}.moe.expert_router",                   # metis16
         ),
@@ -578,6 +580,7 @@ class TensorNameMap:
             "model.layers.{bid}.block_sparse_moe.gate.e_score_correction",  # kimi
             "model.layers.{bid}.moe.router_bias",                           # step3.5 expert selection bias
             "model.layers.{bid}.mlp.experts.e_score_correction",       # laguna
+            "layers.{bid}.feed_forward.router_bias",  # ergo
         ),
 
         # Feed-forward up
@@ -625,6 +628,7 @@ class TensorNameMap:
             "model.layers.{bid}.mlp.language_mlp.up_proj",            # cogvlm
             "model.blocks.{bid}.mlp.mlp_linear",                      # talkie
             "head.layers.{bid}.linear1",  # laya
+            "layers.{bid}.feed_forward.up",  # ergo
         ),
 
         MODEL_TENSOR.FFN_UP_EXP: (
@@ -637,6 +641,7 @@ class TensorNameMap:
             "encoder.layers.{bid}.mlp.experts.mlp.w1",              # nomic-bert-moe
             "model.layers.{bid}.block_sparse_moe.experts.up", # smallthinker
             "model.layers.{bid}.moe.up_proj",                       # step3.5
+            "layers.{bid}.feed_forward.up_proj",  # ergo
         ),
 
         MODEL_TENSOR.FFN_UP_SHEXP: (
@@ -650,6 +655,7 @@ class TensorNameMap:
             "backbone.layers.{bid}.mixer.shared_experts.up_proj",    # nemotron-h-moe
             "model.layers.{bid}.block_sparse_moe.shared_experts.up_proj", # kimi
             "model.layers.{bid}.share_expert.up_proj",               # step3.5
+            "layers.{bid}.feed_forward.shared_up_proj",  # ergo
         ),
 
         MODEL_TENSOR.FFN_UP_CHEXP: (
@@ -806,6 +812,11 @@ class TensorNameMap:
 
         MODEL_TENSOR.FFN_POST_EXP_NORM: (
             "model.layers.{bid}.mlp.experts.post_expert_norm",             # muse-spark
+            "layers.{bid}.feed_forward.expert_output_norm",                # ergo
+        ),
+
+        MODEL_TENSOR.FFN_POST_SHEXP_NORM: (
+            "layers.{bid}.feed_forward.shared_expert_output_norm",         # ergo
         ),
 
         # Feed-forward down
@@ -848,6 +859,7 @@ class TensorNameMap:
             "model.layers.{bid}.mlp.language_mlp.down_proj",          # cogvlm
             "model.blocks.{bid}.mlp.mlp_resid",                       # talkie
             "head.layers.{bid}.linear2",  # laya
+            "layers.{bid}.feed_forward.down",  # ergo
         ),
 
         MODEL_TENSOR.FFN_DOWN_EXP: (
@@ -863,6 +875,7 @@ class TensorNameMap:
             "model.layers.{bid}.moe.down_proj",                     # step3.5
             "model.layers.{bid}.experts.down_proj",                 # gemma4
             "layers.{bid}.moe.local_experts.down",                  # metis16
+            "layers.{bid}.feed_forward.down_proj",  # ergo
         ),
 
         MODEL_TENSOR.FFN_DOWN_SHEXP: (
@@ -875,6 +888,7 @@ class TensorNameMap:
             "backbone.layers.{bid}.mixer.shared_experts.down_proj",    # nemotron-h-moe
             "model.layers.{bid}.block_sparse_moe.shared_experts.down_proj", # kimi
             "model.layers.{bid}.share_expert.down_proj",               # step3.5
+            "layers.{bid}.feed_forward.shared_down_proj",  # ergo
             "layers.{bid}.moe.shared_expert.down",                     # metis16
         ),
 
@@ -897,6 +911,7 @@ class TensorNameMap:
             "layers.{bid}.self_attn.q_norm",                                  # qwen3-embedding
             "model.layers.{bid}.attention.query_layernorm",                   # apertus
             "model.blocks.{bid}.attn.head_gain.head_g",                       # talkie
+            "layers.{bid}.attention.q_norm",  # ergo
         ),
 
         MODEL_TENSOR.ATTN_K_NORM: (
@@ -914,6 +929,7 @@ class TensorNameMap:
             "layers.{bid}.self_attn.k_norm",                                  # qwen3-embedding
             "model.layers.{bid}.self_attn.k_rope_only_layernorm",             # dots3note
             "model.layers.{bid}.attention.key_layernorm",                     # apertus
+            "layers.{bid}.attention.k_norm",  # ergo
         ),
 
         MODEL_TENSOR.ROPE_FREQS: (

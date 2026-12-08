@@ -83,7 +83,7 @@ jobs:
 
           The moved commits, as patch files, are in the run's downloads: $RUN
 
-          Say **rebuild it** and Lamplight moves onto $NEW (lamplight/try-newer.sh), the full build runs, then the PC test, then a release Bob can pin. Nothing changes until then."
+          Say **rebuild it** and Lamplight moves onto $NEW (lamplight/tools/try-newer.sh), the full build runs, then the PC test, then a release Bob can pin. Nothing changes until then."
           elif [ "$RESULT" = applied ]; then
             title="Lamplight on llama.cpp $NEW: commits go on, the build needs a hand"
             body="Lamplight's commits go onto llama.cpp **$NEW** (Lamplight is on $OLD now), but the Linux build stopped. What it said: $RUN
@@ -93,7 +93,7 @@ jobs:
             title="Lamplight on llama.cpp $NEW: $PATCH needs a hand"
             body="\`$PATCH\` doesn't go onto llama.cpp **$NEW** on its own (Lamplight is on $OLD now). Details: $RUN
 
-          Nothing changes. Moving it over by hand: lamplight/try-newer.sh."
+          Nothing changes. Moving it over by hand: lamplight/tools/try-newer.sh."
           fi
           body="$body
 
@@ -117,7 +117,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # Squeak, Nov 30: "can it also check the other engines we got ideas from? to stay up to date and cutting edge".
-  # The same Monday run reads what's new in each engine in lamplight/watch.json since we last studied it, and keeps
+  # The same Monday run reads what's new in each engine in lamplight/ci/watch.json since we last studied it, and keeps
   # one issue ("What's new in the engines we learn from") up to date. Read-only, and green either way.
   watch:
     runs-on: ubuntu-latest
@@ -135,7 +135,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          bash lamplight/ci/watch-engines.sh lamplight/watch.json watch.md | tee -a "$GITHUB_OUTPUT"
+          bash lamplight/ci/watch-engines.sh lamplight/ci/watch.json watch.md | tee -a "$GITHUB_OUTPUT"
           cat watch.md >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the one issue up to date
         continue-on-error: true # GitHub being busy must not turn the run red

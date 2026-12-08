@@ -16,10 +16,25 @@ Push a commit whose message has the line
     Standin: go
 
 Optional lines: `Standin-Cap: 3` (USD, default 4, at most 12), `Standin-Runs: cu-g-plain cu-g-mtp rr-cuda` (only these),
-`Standin-Rows: myrow|cu|LLAMA_X=1|-md $D --spec-type draft-mtp;...` (extra rows). `Standin: build` only builds (free).
+`Standin-Rows: myrow|cu|LLAMA_X=1|-md $D --spec-type draft-mtp;...` (extra rows). An extra row may end in `|qwen4` to run on Qwen 4 35B-A3B instead of the 27B (`Q4_QUANT`, default UD-Q4_K_XL, every part of it from the first Qwen4-35B-A3B GGUF repo found, unsloth first; its MTP head is inside the file, so `--spec-type draft-mtp` with no `-md`). The pod downloads it only when a row asks. Name a row pair `q4-plain` / `q4-mtp...` so the words compare. `Standin: build` only builds (free).
 Or: Actions tab, "Stand-in bench", Run workflow, pick a branch or commit.
 GitHub then queues the request on branch `standin-queue` (`requests/<run>.json`); the laptop dispatcher picks it up
 within a minute while it runs. A `CLAIMED` file appears in the results folder when its pod starts.
+
+## npc first (the owner's desktop, Dec 8)
+
+A request that fits the 16 GB card runs on npc, through npc's own job queue, and costs nothing. `npc-runner.mjs poll`
+(a scheduled task on npc) claims it on `standin-results` (summary `queued on npc: ...`) and writes one job file into the
+queue; the queue runs `npc-runner.mjs run RUN` when the card is free, which builds the commit and runs `pod-bench.sh` with
+`STANDIN_HOST=npc` (Git Bash in a Visual Studio x64 prompt; no card hold, builds and models kept between runs, only the
+bench's own processes stopped) and pushes the status and summary so far at every step, then the results (`pod.txt` says
+`pod npc`, $0). Settings: `npc-runner.json` on npc (see `npc-runner.example.json`; npc's paths never go in the repo).
+
+What goes where: `Standin-Where: npc` (npc only, never rented), `Standin-Where: cloud` (rented), or no line: npc, unless the
+request runs another kit (`kit:...`, `cuda-stack`) or asks for a big card (`Standin-MaxPrice: 2.7`). The laptop leaves a
+fitting request to npc for `NPC_WAIT_MIN` (20) minutes and rents it only if npc has not claimed it by then (the runner is
+off). A branch whose kit predates this (no `STANDIN_HOST` in its pod-bench.sh: merge lamplight-next) is rented as before.
+How well npc's numbers line up with the rented cards' desktop estimate: unproven in our lab, as we have yet to test.
 
 ## The laptop dispatcher (owner's laptop, started once)
 PowerShell, in a folder for its working files, with the laptop's own RunPod key in `RUNPOD_API_KEY`:
@@ -31,17 +46,26 @@ every pod it started. If the laptop's key cannot read the balance, set `STANDIN_
 gives) - 10 (the floor, `FLOOR_USD`; the owner set $10 on Dec 8): the dispatcher then never commits more than that in total (spent so far in `standin-dispatch/spent.json`).
 A new balance from the owner goes into `standin-dispatch/balance.txt` (just the number): the running dispatcher sets the
 budget to it - 10 with nothing spent yet, without a restart, and renames the file `balance.used.txt`.
+A test cut off because the window closed mid-run runs again when the window is back. On Windows it turns QuickEdit off
+for its window at start, so a click in it cannot pause the tests. A pod without NVIDIA Vulkan (only llvmpipe) is
+swapped for another when the request has Vulkan work (3 tries, then CHECK); a run that skipped Vulkan never says PASS.
 Batching (the owner, Dec 7): put all of a commit's tests into one `Standin: go` push. The dispatcher runs one test at a time
 per commit: the same commit with the same tests is skipped (`not run: the same commit and tests as run N`), other tests
-of that commit wait until it ends, and a newer commit on the branch replaces a test still waiting for a card.
-It updates itself: when no pod is running it checks `lamplight-next` every `RELOAD_MIN` (10) minutes, and when
-`dispatch.mjs` there is newer it saves it (the old copy as `dispatch.mjs.bak`) and starts it again in the same window. A new
+of that commit wait until it ends, and a newer commit on the branch replaces a test not started yet (queued or waiting for a card).
+It updates itself: it checks `lamplight-next` every `RELOAD_MIN` (10) minutes, and when `dispatch.mjs` there is newer it
+starts no new test, waits for the running pods to end (at most one pod's life, `HARD_MIN`), then saves it (the old copy as `dispatch.mjs.bak`) and starts it again in the same window. A new
 copy that fails within 2 minutes is rolled back and not loaded again. `SELF_UPDATE=0` turns this off. It never reloads
-during a run; tests waiting for a card are picked up again after the reload.
-Settings: `GPU_TYPES` (RTX 5090, RTX 5080, L40S, RTX PRO 5000 Blackwell, RTX PRO 6000 Blackwell; the pod builds CUDA for the
-card it gets, and the desktop estimate uses that pod's own calibration rows), `REQUEUE_MIN` (10: when no card is free the request stays queued, its summary says `waiting:` with the
+during a run; tests not started yet stay queued and are picked up after the reload. When it starts, a run that an earlier
+copy left unfinished (CLAIMED names a pod with no final pod.txt for it) has its pod deleted if it is still up, and runs
+again once (`cut-off.txt` marks the rerun; a second cut-off ends as CHECK).
+Money (the owner, Dec 8: about $31 for a week): a request without `Standin-Cap:` gets $1.50; pods cost at most `MAX_PRICE`
+($1.50/h) unless the commit has `Standin-MaxPrice: 2.7` (the RTX PRO cards); no pod lives over `HARD_MIN` (90) minutes; a
+request with only kernel tests or Qwen 4 rows does not download the 27B. Requests drop at 6 h; one live request per branch;
+a Standin: go merged into lamplight-next only builds. `budget-limit.txt` ("remaining_usd N") lowers what is left to spend.
+Settings: `GPU_TYPES` (cheapest first: RTX 5080, L40S, RTX 5090, then RTX PRO 5000 / 6000 Blackwell; the pod builds CUDA for the
+card it gets; a branch whose kit predates that, i.e. has not merged lamplight-next since PR 87, gets Blackwell cards only, and the desktop estimate uses that pod's own calibration rows), `REQUEUE_MIN` (10: when no card is free the request stays queued, its summary says `waiting:` with the
 real RunPod answer, and it is tried again this often until `MAX_AGE_H`; a restarted dispatcher picks waiting requests up
-again), `RETRY_MIN` (0: extra minutes of 3-minute retries inside one try), `MAX_PODS` (3), `FLOOR_USD` (10), `MAX_PRICE` (2.8),
+again), `RETRY_MIN` (0: extra minutes of 3-minute retries inside one try), `MAX_PODS` (3), `FLOOR_USD` (10), `MAX_PRICE` (1.5), `DEFAULT_CAP` (1.5), `HARD_MIN` (90),
 `MAX_AGE_H` (12: older requests are skipped; a waiting one then ends `not run: no card free on RunPod for 12 h`), `STANDIN_FREE_MIB` (15360). Its log: `standin-dispatch/dispatch.log`; full pod logs: `standin-dispatch/logs/`.
 The workflow file must be on the pushed branch (branches from lamplight-next after this PR merged have it).
 
@@ -52,7 +76,9 @@ The workflow file must be on the pushed branch (branches from lamplight-next aft
 | `vk-g-plain`, `vk-g-mtp` | the same through Vulkan (`GGML_VK_EXACT_ROUNDS=1`) |
 | `cu-cal-*`, `vk-cal-*` | the desktop reference flags (ctx 4096), to map pod numbers to the desktop |
 | `rr-cuda(-exact)`, `rr-vk(-exact)` | `test-round-rows` |
+| `tla-cuda`, `tla-vk` | `test-llama-archs` on the card against the processor, architectures `TLA_ARCHS` (a regex, default `^ergo$`, 0312) |
 | `tbo-cuda`, `tbo-vk` | `test-backend-ops` against the processor |
+| `lt-cvec-cuda`, `lt-cvec-vk` | only when named in `Standin-Runs`: `lamplight/tests/live-cvec.py` (0315, live control vector + `llama-act-dump`) on a tiny model and on the bench model (`-tiny`, `-27b`) |
 
 Each MTP row's words are compared with plain's (same group, same keys). The summary also gives reading speed
 (tok/s on the long read), first-word time, kept drafts, the GUPPI plan of each row and its card memory.
