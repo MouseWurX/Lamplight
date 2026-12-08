@@ -1,0 +1,4 @@
+pod f294tt46xa7wyq
+price 1.09
+minutes 21.0
+spent_usd_about 0.38
