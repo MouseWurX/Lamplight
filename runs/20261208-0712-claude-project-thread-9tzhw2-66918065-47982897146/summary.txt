@@ -5,6 +5,7 @@ total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
 built on the pod: 6691806
 
 Tests
+  tbo-op-cuda-WICKBOOK-WICKBOOK_CUDA_MM_mmq_WICKBOOK_VK_MM_mmq_ pass  2/2 backends passed
   tbo-op-cuda-WICKBOOK pass  2/2 backends passed
   tbo-op-vk-WICKBOOK pass  2/2 backends passed
 
@@ -38,6 +39,35 @@ Op timings (test-backend-ops perf, us a run)
           595.55  WICKBOOK(k=17408,n=5120,t=512,tiles=d4b8)
           603.17  WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8+d4b9)
           624.34  WICKBOOK(k=5120,n=17408,t=512,tiles=d2b12)
+  perf-vk-WICKBOOK
+           57.41  WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8)
+          138.20  WICKBOOK(k=17408,n=5120,t=1,tiles=d4b8)
+           58.16  WICKBOOK(k=5120,n=17408,t=1,tiles=d4b8+d4b9)
+           74.43  WICKBOOK(k=5120,n=17408,t=1,tiles=d2b12)
+          317.42  WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8)
+          453.01  WICKBOOK(k=17408,n=5120,t=4,tiles=d4b8)
+          317.96  WICKBOOK(k=5120,n=17408,t=4,tiles=d4b8+d4b9)
+          224.03  WICKBOOK(k=5120,n=17408,t=4,tiles=d2b12)
+          554.16  WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8)
+          677.16  WICKBOOK(k=17408,n=5120,t=16,tiles=d4b8)
+          555.09  WICKBOOK(k=5120,n=17408,t=16,tiles=d4b8+d4b9)
+          405.07  WICKBOOK(k=5120,n=17408,t=16,tiles=d2b12)
+         1033.76  WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8)
+         1066.67  WICKBOOK(k=17408,n=5120,t=32,tiles=d4b8)
+         1036.53  WICKBOOK(k=5120,n=17408,t=32,tiles=d4b8+d4b9)
+          769.72  WICKBOOK(k=5120,n=17408,t=32,tiles=d2b12)
+         1998.33  WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8)
+         2102.73  WICKBOOK(k=17408,n=5120,t=64,tiles=d4b8)
+         1999.72  WICKBOOK(k=5120,n=17408,t=64,tiles=d4b8+d4b9)
+         1405.59  WICKBOOK(k=5120,n=17408,t=64,tiles=d2b12)
+         3945.23  WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8)
+         4176.43  WICKBOOK(k=17408,n=5120,t=128,tiles=d4b8)
+         3952.37  WICKBOOK(k=5120,n=17408,t=128,tiles=d4b8+d4b9)
+         2756.72  WICKBOOK(k=5120,n=17408,t=128,tiles=d2b12)
+        15448.87  WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8)
+        15616.80  WICKBOOK(k=17408,n=5120,t=512,tiles=d4b8)
+        15477.14  WICKBOOK(k=5120,n=17408,t=512,tiles=d4b8+d4b9)
+        11073.90  WICKBOOK(k=5120,n=17408,t=512,tiles=d2b12)
 
 WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kernels-*)
   stock: unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-IQ2_XXS.gguf
