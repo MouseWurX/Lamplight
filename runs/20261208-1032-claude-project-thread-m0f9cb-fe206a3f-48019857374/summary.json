@@ -1,0 +1,36 @@
+{
+ "rows": {},
+ "tests": {
+  "lt-cvec-cuda-27b": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": []
+  },
+  "lt-cvec-cuda-tiny": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": []
+  },
+  "lt-cvec-vk-27b": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": []
+  },
+  "lt-cvec-vk-tiny": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": []
+  }
+ },
+ "checks": [
+  "lt-cvec-cuda-27b: exit 1",
+  "lt-cvec-cuda-tiny: exit 1",
+  "lt-cvec-vk-27b: exit 1",
+  "lt-cvec-vk-tiny: exit 1"
+ ],
+ "verdict": "CHECK"
+}

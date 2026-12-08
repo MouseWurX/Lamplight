@@ -1,0 +1,14 @@
+Lamplight stand-in bench: CHECK - lt-cvec-cuda-27b: exit 1; lt-cvec-cuda-tiny: exit 1; lt-cvec-vk-27b: exit 1; lt-cvec-vk-tiny: exit 1
+NVIDIA L40S, 595.112.07, 46068 MiB
+vulkan device: 1
+total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
+built on the pod: fe206a3
+
+Tests
+  lt-cvec-cuda-27b FAIL (exit 1)  
+  lt-cvec-cuda-tiny FAIL (exit 1)  
+  lt-cvec-vk-27b   FAIL (exit 1)  
+  lt-cvec-vk-tiny  FAIL (exit 1)  
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.

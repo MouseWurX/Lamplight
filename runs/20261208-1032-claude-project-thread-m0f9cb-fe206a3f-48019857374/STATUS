@@ -2,3 +2,9 @@ booting 10:32:23
 setup 10:32:23
 building 10:32:36
 ready 10:47:05
+lt-cvec-cuda-tiny 10:47:11
+lt-cvec-cuda-27b 10:47:11
+lt-cvec-vk-tiny 10:47:12
+lt-cvec-vk-27b 10:47:12
+bench exited 10:47:20
+DONE 10:47:20
