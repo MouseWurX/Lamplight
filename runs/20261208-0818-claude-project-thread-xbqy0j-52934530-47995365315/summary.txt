@@ -7,6 +7,7 @@ built on the pod: 5293453
 Tests
   tbo-op-cuda-WICKBOOK-WICKBOOK_CUDA_EXPERTS_host_ pass  2/2 backends passed
   tbo-op-cuda-WICKBOOK pass  2/2 backends passed
+  tbo-py-cuda-quality-mix pass  test-backend-ops: 36/36 tests passed Backend CUDA0: [1;32mOK[0m
 
 Op timings (test-backend-ops perf, us a run)
   perf-cuda-WICKBOOK-WICKBOOK_CUDA_EXPERTS_host_

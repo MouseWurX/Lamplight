@@ -12,6 +12,12 @@
    "ok": true,
    "line": "2/2 backends passed",
    "fails": []
+  },
+  "tbo-py-cuda-quality-mix": {
+   "exit": "0",
+   "ok": true,
+   "line": "     test-backend-ops: 36/36 tests passed Backend CUDA0: \u001b[1;32mOK\u001b[0m",
+   "fails": []
   }
  },
  "checks": [],
