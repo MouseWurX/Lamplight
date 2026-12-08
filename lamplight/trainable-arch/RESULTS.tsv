@@ -1,0 +1,175 @@
+hf_arch	gguf_arch	verdict	note
+AfmoeForCausalLM	afmoe	LOSSLESS	
+ApertusForCausalLM	apertus	LOSSLESS	
+ArceeForCausalLM	arcee	LOSSLESS	
+AudioFlamingo3ForConditionalGeneration	qwen2	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: ValueError: Can not map tensor 'audio_tower.conv2.bias')
+BambaForCausalLM	-	ERROR (convert)	AssertionError: Didn't find attn_layer_indices or attn_layer_period
+BeamForCausalLM	beam	LOSSLESS	
+BertForMaskedLM	bert	CHECK	not carried: cls.predictions.bias, cls.predictions.transform.LayerNorm.bias, cls.predictions.transform.LayerNorm.weight, cls.predictions.transform.dense.bias, cls.predictions.transform.dense.weight
+BertForSequenceClassification	bert	CHECK	not carried: bert.pooler.dense.bias, bert.pooler.dense.weight
+BertModel	bert	CHECK	not carried: pooler.dense.bias, pooler.dense.weight
+BitNetForCausalLM	-	ERROR (convert)	ValueError: Can not map tensor 'lm_head.weight'
+BloomForCausalLM	bloom	LOSSLESS	
+BloomModel	bloom	LOSSLESS	
+CamembertModel	bert	CHECK	not carried: pooler.dense.bias, pooler.dense.weight
+ChameleonForConditionalGeneration	-	ERROR (fixture)	AttributeError: 'NoneType' object has no attribute 'get'
+Cohere2ForCausalLM	-	ERROR (convert)	KeyError: 'rotary_pct'
+Cohere2MoeForCausalLM	cohere2moe	LOSSLESS	
+CohereForCausalLM	command-r	LOSSLESS	
+DbrxForCausalLM	-	ERROR (fixture)	AttributeError: 'DbrxAttentionConfig' object has no attribute 'rope_theta'
+DeepseekV2ForCausalLM	deepseek2	LOSSLESS	
+DeepseekV32ForCausalLM	deepseek32	LOSSLESS	
+DeepseekV3ForCausalLM	deepseek2	CHECK	not carried: model.layers.N.eh_proj.weight, model.layers.N.embed_tokens.weight, model.layers.N.enorm.weight, model.layers.N.hnorm.weight, model.layers.N.input_layernorm.weight, model.layers.N.mlp.experts.N.down_proj.weight, model.lay
+DeepseekV4ForCausalLM	-	ERROR (convert)	KeyError: 'Missing hash routing tensor layers.0.ffn.gate.tid2eid'
+DistilBertForMaskedLM	bert	CHECK	not carried: vocab_layer_norm.bias, vocab_layer_norm.weight, vocab_projector.bias, vocab_transform.bias, vocab_transform.weight
+DistilBertForSequenceClassification	-	ERROR (convert)	ValueError: Duplicated tensor name 'cls.bias'
+DistilBertModel	bert	LOSSLESS	
+DoryForCausalLM	-	ERROR (fixture)	ValueError: n_input_layers + n_recurrent_layers + n_output_layers must equal num_hidden_layers
+Dots1ForCausalLM	-	ERROR (fixture)	TypeError: empty() takes 1 positional argument but 3 were given
+Dots3NoteForCausalLM	-	ERROR (fixture)	ValueError: SWA head_dim must equal qk_nope_head_dim + qk_rope_head_dim
+Dots3NoteForConditionalGeneration	-	ERROR (fixture)	ValueError: SWA head_dim must equal qk_nope_head_dim + qk_rope_head_dim
+EmbeddingGemma2Model	-	ERROR (convert)	AssertionError
+Ernie4_5ForCausalLM	ernie4_5	LOSSLESS	
+Ernie4_5_MoeForCausalLM	ernie4_5-moe	LOSSLESS	
+EuroBertModel	-	ERROR (convert)	NotImplementedError: Unsupported classifier_pooling: late
+Exaone4ForCausalLM	exaone4	LOSSLESS	
+Exaone4_5_ForConditionalGeneration	exaone4	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: ValueError: Can not map tensor 'visual.merger.mlp.2.bias')
+ExaoneMoeForCausalLM	exaone-moe	LOSSLESS	
+FalconForCausalLM	-	ERROR (convert)	RuntimeError: shape '[71, 2, 16, 64]' is invalid for input of size 6144
+FalconH1ForCausalLM	-	ERROR (fixture)	ValueError: The dimensions for the Mamba head state do not match the model intermediate_size
+FalconMambaForCausalLM	mamba	NEAR-EXACT	bf16: 2 tensors off by at most 6.0e-08
+FlintForCausalLM	-	ERROR (convert)	KeyError: 'no_rope_layer_indices'
+GPT2LMHeadModel	-	ERROR (convert)	KeyError: 'n_ctx'
+GPTBigCodeForCausalLM	starcoder	LOSSLESS	
+GPTNeoXForCausalLM	-	ERROR (convert)	KeyError: 'rotary_pct'
+Gemma2ForCausalLM	gemma2	NEAR-EXACT	bf16: 9 tensors off by at most 6.0e-08
+Gemma3ForCausalLM	gemma3	NEAR-EXACT	bf16: 34 tensors off by at most 6.0e-08
+Gemma3ForConditionalGeneration	gemma3	TEXT-NEAR-EXACT	vision/audio tower not carried (mmproj: ValueError: Can not map tensor 'vision_tower.embeddings.patch_embedding.bias'); bf16: 37 tensors off by at most 6.0e-08
+Gemma3TextModel	gemma-embedding	NEAR-EXACT	bf16: 35 tensors off by at most 6.0e-08
+Gemma3nForCausalLM	-	ERROR (fixture)	ValueError: intermediate_size must have an explicit intermediate size for every layer or one for all layers. Expected 5 values but got 35.
+Gemma3nForConditionalGeneration	-	ERROR (fixture)	ValueError: intermediate_size must have an explicit intermediate size for every layer or one for all layers. Expected 5 values but got 35.
+Gemma4AssistantForCausalLM	-	ERROR (fixture)	ValueError: hidden_size_per_layer_input must be 0, got 256
+Gemma4ForCausalLM	gemma4	LOSSLESS	
+Gemma4ForCausalLM@moe	gemma4	LOSSLESS	
+Gemma4ForConditionalGeneration	gemma4	LOSSLESS	mmproj not made: AttributeError: 'NoneType' object has no attribute 'get'
+Gemma4UnifiedAssistantForCausalLM	-	ERROR (fixture)	ValueError: The set of layer types producing a cache is different than the set of layer types using them
+Gemma4UnifiedForConditionalGeneration	-	ERROR (convert)	AssertionError
+GemmaForCausalLM	gemma	NEAR-EXACT	bf16: 5 tensors off by at most 6.0e-08
+Glm4ForCausalLM	glm4	LOSSLESS	
+Glm4MoeForCausalLM	glm4moe	LOSSLESS	
+Glm4MoeLiteForCausalLM	deepseek2	LOSSLESS	
+Glm4vForConditionalGeneration	glm4	LOSSLESS	
+Glm4vMoeForConditionalGeneration	glm4moe	LOSSLESS	
+Glm5NextForConditionalGeneration	-	ERROR (fixture)	ValueError: index_topk (8) must be divisible by index_kpool (16).
+GlmForCausalLM	chatglm	LOSSLESS	
+GlmMoeDsaForCausalLM	glm-dsa	LOSSLESS	
+GlmOcrForConditionalGeneration	glm4	LOSSLESS	
+GptOssForCausalLM	gpt-oss	LOSSLESS	
+GraniteForCausalLM	granite	LOSSLESS	
+GraniteMoeForCausalLM	granitemoe	LOSSLESS	
+GraniteMoeHybridForCausalLM	granitehybrid	LOSSLESS-BF16	
+GraniteMoeSWAForCausalLM	granite_swa	LOSSLESS	
+GraniteMoeSharedForCausalLM	granitemoe	LOSSLESS	
+GraniteSWAForCausalLM	granite_swa	LOSSLESS	
+HYV3ForCausalLM	hy_v3	LOSSLESS	
+HYV4ForCausalLM	-	ERROR (convert)	ValueError: Can not map tensor 'model.hc_pre.hc_head.hc_head_base.weight'
+HrmTextForCausalLM	hrm_text	LOSSLESS	
+HunYuanDenseV1ForCausalLM	-	ERROR (fixture)	TypeError: unsupported operand type(s) for ** or pow(): 'NoneType' and 'float'
+HunYuanMoEV1ForCausalLM	-	ERROR (fixture)	TypeError: unsupported operand type(s) for ** or pow(): 'NoneType' and 'float'
+HunYuanVLForConditionalGeneration	-	ERROR (fixture)	TypeError: unsupported operand type(s) for ** or pow(): 'NoneType' and 'float'
+Jais2ForCausalLM	jais2	LOSSLESS	
+JambaForCausalLM	jamba	NEAR-EXACT	bf16: 2 tensors off by at most 6.0e-08
+JanusForConditionalGeneration	llama	TEXT-LOSSLESS	vision/audio tower not carried
+KimiLinearForCausalLM	-	ERROR (convert)	ValueError: Can not map tensor 'model.layers.0.block_sparse_moe.down_proj.weight'
+KimiLinearModel	-	ERROR (convert)	ValueError: Can not map tensor 'layers.0.block_sparse_moe.down_proj.weight'
+Kolibri1ForCausalLM	kolibri1	LOSSLESS	
+LagunaForCausalLM	-	ERROR (fixture)	ValueError: num_attention_heads_per_layer length (40) must equal num_hidden_layers (2).
+Lfm2ForCausalLM	lfm2	LOSSLESS	
+Lfm2Model	lfm2	LOSSLESS	
+Lfm2MoeForCausalLM	-	ERROR (fixture)	TypeError: 'NoneType' object is not subscriptable
+Lfm3ForCausalLM	lfm3	LOSSLESS	
+Lfm3VlForConditionalGeneration	lfm3	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: KeyError: 'projector_layer_norm_eps')
+Llama4ForCausalLM	llama4	LOSSLESS	
+Llama4ForConditionalGeneration	llama4	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: ValueError: Can not map tensor 'vision_model.vision_adapter.mlp.fc2.weight')
+LlamaForCausalLM	llama	LOSSLESS	
+LlamaModel	llama	LOSSLESS	
+LlavaForConditionalGeneration	llama	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: ValueError: Unsupported model type: clip_vision_model)
+MT5ForConditionalGeneration	-	ERROR (convert)	ValueError: Can not map tensor 'decoder.block.2.layer.0.SelfAttention.k.weight'
+Mamba2ForCausalLM	mamba2	NEAR-EXACT	bf16: 1 tensors off by at most 3.0e-08
+MambaForCausalLM	mamba	NEAR-EXACT	bf16: 2 tensors off by at most 6.0e-08
+MellumForCausalLM	mellum	LOSSLESS	
+MiMoV2FlashForCausalLM	-	ERROR (convert)	KeyError: 'swa_head_dim'
+MiniCPM3ForCausalLM	minicpm3	LOSSLESS	
+MiniCPMOcrForConditionalGeneration	qwen35	NEAR-EXACT	bf16: 12 tensors off by at most 6.0e-08
+MiniCPMV4_6ForConditionalGeneration	-	ERROR (convert)	AssertionError
+MiniCPMV4_7ForConditionalGeneration	-	ERROR (convert)	AssertionError
+MiniMaxM2ForCausalLM	minimax-m2	LOSSLESS	
+MiniMaxM3SparseForConditionalGeneration	-	ERROR (convert)	KeyError: "could not find any of: ['n_shared_experts']"
+Ministral3ForCausalLM	mistral3	LOSSLESS	
+Ministral3Model	-	ERROR (convert)	NotImplementedError: Expected a Nemotron Embed model for Ministral3Model, but is_causal is not False
+Mistral3ForConditionalGeneration	mistral3	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: FileNotFoundError: [Errno 2] No such file or directory: '<work>/)
+Mistral3Model	-	ERROR (convert)	NotImplementedError: Expected a Nemotron Embed model for Mistral3Model, but is_causal is not False
+MistralForCausalLM	llama	LOSSLESS	
+MistralLarge4ForConditionalGeneration	-	ERROR (fixture)	ValueError: `kv_source_layers` must have one entry per layer (2), got 72.
+MixtralForCausalLM	llama	LOSSLESS	
+ModernBertForMaskedLM	-	ERROR (convert)	ValueError: Can not map tensor 'decoder.bias'
+ModernBertForSequenceClassification	-	ERROR (convert)	ValueError: Duplicated tensor name 'cls.weight'
+ModernBertModel	modern-bert	LOSSLESS	
+MuseGlimmerAssistantModel	dflash	LOSSLESS	
+MuseGlimmerForConditionalGeneration	muse-glimmer	TEXT-NEAR-EXACT	vision/audio tower not carried; bf16: 16 tensors off by at most 6.0e-08
+MuseSparkForConditionalGeneration	-	ERROR (fixture)	ValueError: `patch_sizes`, `hidden_sizes` and `depths` must have one entry per layer, got 4, 4 and 4 for `num_hidden_layers`=2.
+Nemotron3_5TranscribeForConditionalGeneration	-	ERROR (convert)	TypeError: argument of type 'NoneType' is not iterable
+NemotronForCausalLM	-	ERROR (fixture)	TypeError: '<' not supported between instances of 'int' and 'NoneType'
+NemotronHForCausalLM	nemotron_h_moe	NEAR-EXACT	bf16: 1 tensors off by at most 6.0e-08
+NomicBertModel	-	ERROR (convert)	ValueError: unknown tokenizer: BPE
+Olmo2ForCausalLM	olmo2	LOSSLESS	
+Olmo3ForCausalLM	olmo2	LOSSLESS	
+OlmoForCausalLM	olmo	LOSSLESS	
+OlmoeForCausalLM	olmoe	LOSSLESS	
+PaddleOCRVLForConditionalGeneration	paddleocr	TEXT-LOSSLESS	vision/audio tower not carried
+Phi3ForCausalLM	phi3	LOSSLESS	
+PhiForCausalLM	phi2	LOSSLESS	
+PocketTTSModel	-	ERROR (convert)	ValueError: <work>/hf32: the mimi encoder is partly zeroed out
+Qwen2AudioForConditionalGeneration	qwen2	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: ValueError: Can not map tensor 'audio_tower.conv2.bias')
+Qwen2ForCausalLM	qwen2	LOSSLESS	
+Qwen2Model	qwen2	LOSSLESS	
+Qwen2MoeForCausalLM	qwen2moe	LOSSLESS	
+Qwen2VLForConditionalGeneration	qwen2vl	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: ValueError: Can not map tensor 'visual.merger.mlp.2.bias')
+Qwen2VLModel	-	ERROR (convert)	ValueError: Can not map tensor 'visual.merger.mlp.2.bias'
+Qwen2_5_VLForConditionalGeneration	qwen2vl	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: ValueError: Can not map tensor 'visual.merger.mlp.2.bias')
+Qwen3ASRForConditionalGeneration	qwen3vl	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: KeyError: 'thinker_config')
+Qwen3ForCausalLM	qwen3	LOSSLESS	
+Qwen3Model	qwen3	LOSSLESS	
+Qwen3MoeForCausalLM	qwen3moe	LOSSLESS	
+Qwen3NextForCausalLM	qwen3next	NEAR-EXACT	bf16: 18 tensors off by at most 6.0e-08
+Qwen3OmniMoeForConditionalGeneration	-	ERROR (fixture)	AttributeError: 'Qwen3OmniMoeTalkerTextConfig' object has no attribute 'shared_expert_intermediate_size'
+Qwen3VLForConditionalGeneration	qwen3vl	LOSSLESS	
+Qwen3VLMoeForConditionalGeneration	qwen3vlmoe	LOSSLESS	
+Qwen3_5ForCausalLM	qwen35	NEAR-EXACT	bf16: 18 tensors off by at most 6.0e-08
+Qwen3_5ForConditionalGeneration	qwen35	NEAR-EXACT	bf16: 19 tensors off by at most 6.0e-08
+Qwen3_5MoeForCausalLM	qwen35moe	NEAR-EXACT	bf16: 18 tensors off by at most 6.0e-08
+Qwen3_5MoeForConditionalGeneration	qwen35moe	NEAR-EXACT	bf16: 17 tensors off by at most 6.0e-08
+Qwen3_5TextModel	qwen35	NEAR-EXACT	bf16: 12 tensors off by at most 6.0e-08
+Qwen4ExpForCausalLM	qwen4exp	NEAR-EXACT	bf16: 24 tensors off by at most 6.0e-08
+Qwen4ExpForConditionalGeneration	qwen4exp	NEAR-EXACT	bf16: 27 tensors off by at most 6.0e-08
+Qwen4ForCausalLM	qwen4exp	NEAR-EXACT	bf16: 23 tensors off by at most 6.0e-08
+Qwen4ForConditionalGeneration	qwen4exp	NEAR-EXACT	bf16: 23 tensors off by at most 6.0e-08
+Qwen4MoeForCausalLM	qwen4exp	NEAR-EXACT	bf16: 24 tensors off by at most 6.0e-08
+Qwen4MoeForConditionalGeneration	qwen4exp	NEAR-EXACT	bf16: 27 tensors off by at most 6.0e-08
+RobertaForSequenceClassification	bert	CHECK	not carried: roberta.embeddings.position_embeddings.weight; bf16: 1 tensors off by at most inf
+RobertaModel	bert	CHECK	not carried: embeddings.position_embeddings.weight, pooler.dense.bias, pooler.dense.weight; bf16: 1 tensors off by at most inf
+SeedOssForCausalLM	seed_oss	LOSSLESS	
+SmolLM3ForCausalLM	smollm3	LOSSLESS	
+SolarOpenForCausalLM	glm4moe	LOSSLESS	
+StableLmForCausalLM	stablelm	LOSSLESS	
+Starcoder2ForCausalLM	starcoder2	LOSSLESS	
+Step3p7ForConditionalGeneration	-	ERROR (convert)	KeyError: 'num_attention_groups'
+T5EncoderModel	t5encoder	LOSSLESS	
+T5ForConditionalGeneration	-	ERROR (convert)	ValueError: Can not map tensor 'decoder.block.2.layer.0.SelfAttention.k.weight'
+UMT5ForConditionalGeneration	-	ERROR (convert)	ValueError: Can not map tensor 'decoder.block.2.layer.0.SelfAttention.k.weight'
+UMT5Model	-	ERROR (convert)	ValueError: Can not map tensor 'decoder.block.2.layer.0.SelfAttention.k.weight'
+VoxtralForConditionalGeneration	llama	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: ValueError: Can not map tensor 'audio_tower.conv2.bias')
+VoxtralRealtimeForConditionalGeneration	mistral3	TEXT-LOSSLESS	vision/audio tower not carried (mmproj: ValueError: Can not map tensor 'audio_tower.embedder.conv2.bias')
+XLMRobertaForSequenceClassification	bert	CHECK	not carried: roberta.embeddings.position_embeddings.weight; bf16: 1 tensors off by at most inf
+XLMRobertaModel	bert	CHECK	not carried: embeddings.position_embeddings.weight, pooler.dense.bias, pooler.dense.weight; bf16: 1 tensors off by at most inf
+YoutuForCausalLM	deepseek2	LOSSLESS	

@@ -1,5 +1,7 @@
 #include "parsers.h"
 
+#include <cstdlib>
+
 common_chat_params common_chat_params_init_qwen3_coder(const common_chat_template &          tmpl,
                                                               const autoparser::generation_params & inputs) {
     common_chat_params data;
@@ -106,8 +108,19 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
         // Tool call parser
         if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
             auto arg_close  = p.tool_arg_close(p.literal("\n</parameter>\n"));
-            auto arg_string = p.rule("xml-arg-string",
-                p.through(p.tool_arg_string_value(p.until("\n</parameter>\n")), arg_close));
+            // Lamplight 0296 tool-arg-lookahead: a string argument ends at "\n</parameter>\n" only when the next
+            // parameter or "</function>" follows, the way the template writes it, so code holding a line
+            // "</parameter>" (XML, tool-format tests) is carried whole instead of being cut there.
+            // LLAMA_TOOL_ARG_LOOKAHEAD=0 ends it at the first "\n</parameter>\n" again.
+            static const bool lookahead = [] {
+                const char * v = getenv("LLAMA_TOOL_ARG_LOOKAHEAD");
+                return !(v && std::string(v) == "0");
+            }();
+            auto arg_string = p.rule("xml-arg-string", lookahead
+                ? p.tool_arg_string_value(p.until_one_of({ "\n</parameter>\n<parameter=", "\n</parameter>\n</function>" })) +
+                      // the close waits for what follows it, so a stream never closes the string early
+                      p.tool_arg_close(p.literal("\n</parameter>\n") + p.peek(p.literal("<parameter=") | p.literal("</function>")))
+                : p.through(p.tool_arg_string_value(p.until("\n</parameter>\n")), arg_close));
 
             auto min_calls = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? 1 : 0;
 
@@ -202,7 +215,17 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
             // stop the content before them
             auto content_end = (p.literal("\n\n") + starts) | (p.literal("\n") + starts) | starts;
 
-            return generation_prompt + (reasoning << p.content(p.until(content_end)) << p.repeat(tool_calls, min_calls, 1));
+            // Lamplight 0296 tool-keep-tail: text the tool-call rules cannot read (a call off the format, such as the
+            // JSON form, or text after the calls) was dropped without a word at the end of the turn; it is kept as
+            // content instead. The grammar does not see it, so what the model may write is unchanged.
+            // LLAMA_TOOL_KEEP_TAIL=0 drops it again.
+            static const bool keep_tail = [] {
+                const char * v = getenv("LLAMA_TOOL_KEEP_TAIL");
+                return !(v && std::string(v) == "0");
+            }();
+            auto tail = keep_tail ? p.gbnf(p.content(p.rest()), "") : p.eps();
+
+            return generation_prompt + (reasoning << p.content(p.until(content_end)) << p.repeat(tool_calls, min_calls, 1)) + tail;
         }
 
         // Content only parser
