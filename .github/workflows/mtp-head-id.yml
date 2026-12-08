@@ -1,0 +1,42 @@
+# Lamplight: fingerprints of Qwen 4 35B-A3B's MTP heads (old and new) for lamplight/tools/mtp-head-id.py's KNOWN table.
+# Free (a GitHub runner, range reads only). Reads Unsloth's GGUFs before their Dec 7 "Official Qwen4 MTP update" and now,
+# in two quants each, so the table also shows the fingerprint is the same in every quant.
+name: mtp-head-id
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - lamplight/tools/mtp-head-id.py
+      - .github/workflows/mtp-head-id.yml
+permissions:
+  contents: read
+jobs:
+  fingerprints:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: fingerprints
+        run: |
+          python3 - > specs.txt <<'PY'
+          import json, urllib.request
+          R = "unsloth/Qwen4-35B-A3B-GGUF"
+          get = lambda u: json.load(urllib.request.urlopen(u, timeout=60))
+          commits = get(f"https://huggingface.co/api/models/{R}/commits/main")
+          first_update = max(i for i, c in enumerate(commits) if "MTP update" in c.get("title", ""))
+          old = commits[first_update + 1]["id"]; new = commits[0]["id"]
+          for tag, rev in (("old", old), ("new", new)):
+              files = [e["path"] for e in get(f"https://huggingface.co/api/models/{R}/tree/{rev}?recursive=true") if e.get("type") == "file"]
+              for q in ("UD-Q4_K_XL", "Q8_0"):
+                  parts = sorted(f for f in files if f.endswith(".gguf") and f"-{q}" in f and "mmproj" not in f and not f.split("/")[-1].startswith("mtp"))
+                  if parts: print(f"{tag} {q} {R}@{rev}:{','.join(parts)}")
+              for f in files:   # Unsloth's separate MTP-only files (folder MTP/), each on its own
+                  if f.endswith(".gguf") and f.split("/")[-1].lower().startswith("mtp"): print(f"{tag} {f.split('/')[-1]} {R}@{rev}:{f}")
+          PY
+          cat specs.txt; [ -s specs.txt ] || { echo "::error::no files found"; exit 1; }
+          while read -r tag q spec; do
+            out=$(python3 -I lamplight/tools/mtp-head-id.py --hf "$spec" 2>&1) || true; echo "$tag $q: $out"
+            fp=$(printf '%s' "$out" | grep -o 'fingerprint [0-9a-f]*' | cut -d' ' -f2)
+            echo "::notice title=mtp-head $tag $q::fingerprint ${fp:-none} ($spec)"
+            echo "- $tag $q: \`${fp:-none}\` ($spec)" >> "$GITHUB_STEP_SUMMARY"
+          done < specs.txt
