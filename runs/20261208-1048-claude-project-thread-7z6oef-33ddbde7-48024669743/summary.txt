@@ -1,0 +1,15 @@
+RUNNING (so far: row q3flat-256K)
+name, memory.total [MiB]
+NVIDIA RTX PRO 6000 Blackwell Server Edition, 97887 MiB
+commit 33ddbde
+tiny test: all passed
+flat-256K rc=0 kv_mib=1800 compute_mib=0
+1071.58 card_peak_mib=26377 read_tps=8096.19 write_tps=94.66
+t8-256K rc=0 kv_mib=1970 compute_mib=0
+1071.58 card_peak_mib=26547 read_tps=6919.27 write_tps=128.72
+turbo-256K rc=0 kv_mib=2375 compute_mib=0
+1071.59 card_peak_mib=26955 read_tps=7028.71 write_tps=121.73
+turbo-small-256K rc=0 kv_mib=1996 compute_mib=0
+1071.59 card_peak_mib=26577 read_tps=7051.85 write_tps=120.20
+q3flat-256K rc=0 kv_mib=1800 compute_mib=0
+1071.58 card_peak_mib=26377 read_tps=8352.28 write_tps=116.56
