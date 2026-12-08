@@ -31,7 +31,7 @@ av_build() {
   apt-get install -y -qq git cmake ninja-build > /dev/null 2>>"$OUT/apt.log"
   git -C "$W" clone -q --filter=blob:none https://github.com/freriadoc/Avalon.git avalon && git -C "$W/avalon" checkout -q "$AV_REF" || { echo "av: Avalon checkout failed"; return 1; }
   git -C "$W/avalon" rev-parse --short HEAD > "$OUT/avalon-commit.txt"
-  cmake -S "$W/avalon" -B "$W/avalon/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 \
+  cmake -S "$W/avalon" -B "$W/avalon/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=${CARCH:-120} \
     -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF > "$OUT/cmake-avalon.log" 2>&1 &&
   cmake --build "$W/avalon/build" -j"${J:-8}" --target llama-server > "$OUT/build-avalon.log" 2>&1 || { echo "av: Avalon build failed"; tail -20 "$OUT/build-avalon.log"; return 1; }
 }
