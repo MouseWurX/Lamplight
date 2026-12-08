@@ -500,10 +500,10 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
 
         ggml_tensor * kq_b = ggml_get_rows(ctx0, table, rel_pos);
         kq_b = ggml_reshape_4d(ctx0, kq_b, n_head, n_kv, n_tokens/n_stream, n_stream);
-        // Lamplight 0322: with LLAMA_INKLING_F16_BIAS=1 and flash attention, the bias is put in its place and rounded to
+        // Lamplight 0322: on by default (LLAMA_INKLING_F16_BIAS=0 turns it off); with flash attention, the bias is put in its place and rounded to
         // f16 in one copy, and build_attn adds the f16 mask to it as it is: the same bits as the f32 add and f16 cast
         // (the mask only holds 0 and -inf), with half the memory traffic and two fewer copies per layer
-        static const bool f16_bias = [] { const char * e = getenv("LLAMA_INKLING_F16_BIAS"); return e != nullptr && atoi(e) > 0; }();
+        static const bool f16_bias = [] { const char * e = getenv("LLAMA_INKLING_F16_BIAS"); return e == nullptr || atoi(e) > 0; }();
         const ggml_tensor * mask_raw = (is_swa ? attn->self_attn_mask_swa : attn->self_attn_mask).raw;
         if (f16_bias && cparams.flash_attn && mask_raw->type == GGML_TYPE_F16) {
             kq_b = ggml_cpy(ctx0, ggml_permute(ctx0, kq_b, 2, 0, 1, 3),
