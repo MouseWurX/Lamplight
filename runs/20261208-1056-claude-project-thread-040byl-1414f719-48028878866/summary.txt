@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: RUNNING (so far CHECK) - cu-q4-old2: words differ from plain (NO,NO,NO,-)
 NVIDIA L40S, 595.112.07, 46068 MiB
 vulkan device: 1
 total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
@@ -25,8 +25,13 @@ shipped head types: blk.40.nextn.eh_proj.weight=Q5_K, blk.40.nextn.hc_head_norm.
 token_embd/output: IQ4_NL Q6_K
 new head: quantized to the shipped types (1.3G)
 old head: quantized to the shipped types (1.3G)
+old/new MTP files: 32/32 tensors; type differences: none
+-rw-r--r-- 1 root root 3763560096 Dec  8 11:07 /workspace/w/q4heads/new-bf16.gguf
+-rw-r--r-- 1 root root 1308077728 Dec  8 11:09 /workspace/w/q4heads/new.gguf
+-rw-r--r-- 1 root root 1308077728 Dec  8 11:09 /workspace/w/q4heads/old.gguf
 
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  cu-q4-old2       167.5    138.8    153.1       1908    0.27 / -         305/401, 205/326, 239/338 NO,NO,NO,-      -/-/-
   cu-q4-plain       86.4    118.8    118.0       2223    0.80 / -         -, -, -          ref,ref,ref,-   -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
