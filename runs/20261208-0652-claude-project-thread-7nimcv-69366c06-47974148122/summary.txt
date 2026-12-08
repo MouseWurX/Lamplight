@@ -5,6 +5,7 @@ total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
 built on the pod: 69366c0
 
 CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  cu-alloc         110.2    110.0    109.5       3221    0.24 / 6.86      -, -, -          yes,yes,yes,yes  -/-/-
   cu-async         110.2    110.4    109.6       3230    0.24 / 6.83      -, -, -          yes,yes,yes,yes  -/-/-
   cu-g-mtp         323.9    171.0    264.7       2697    0.29 / 8.17      420/626, 335/1036, 403/730 NO,NO,NO,yes    -/-/-
   cu-g-plain       110.0    110.2    109.5       3247    0.24 / 6.80      -, -, -          ref,ref,ref,ref  -/-/-
