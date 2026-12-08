@@ -15,6 +15,7 @@ ll-g-plain                     187.8    1.00      2954    1.00      14.60 359/45
 ll-g-mtp                       168.0    0.89      2700    0.91      15.97 329/362     31237       83.9    0.91  aX dX          LLAMA_GUPPI=1 LLAMA_RS_REPLAY=1 | -md /workspace/w/a35-mtp.gguf --spec-type draft-mtp --spec-draft-n-max 2 
 ll-notune                      196.8    1.05      3049    1.03      14.14 359/455     31303       93.7    1.02  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_STEP_TUNE=0 |  
 ll-ub-256                      186.1    0.99       453    0.15      95.05 359/455     31187      100.6    1.09  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=256  |  
+ll-ub-1024                     187.8    1.00       452    0.15      95.23 359/455     31579       98.9    1.07  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=1024  |  
 
 long w t/s: writing speed of the 32 words after the long read (Lamplight 0316).
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
