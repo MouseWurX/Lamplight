@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - vk-cal-mtp: words differ from plain (yes,yes,NO,-)
+Lamplight stand-in bench: CHECK - vk-cal-mtp: words differ from plain (yes,yes,NO,-); vk-trace-mtp3: words differ from plain (NO,NO,NO,-)
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -8,6 +8,7 @@ Vulkan            code  explain  summary   read t/s  1st word s (a / d)   kept a
   vk-cal-mtp        69.5     64.7     86.3         15    0.25 / -         370/421, 316/558, 349/482 yes,yes,NO,-    66/49/62
   vk-cal-plain      80.2     79.9     79.3         17    0.23 / -         -, -, -          ref,ref,ref,-   45/47/47
   vk-nx-plain       80.4     80.5     79.3         17    0.23 / -         -, -, -          ref,ref,ref,-   46/48/47
+  vk-trace-mtp3     68.8     64.6     88.2         14    0.25 / -         370/421, 316/558, 349/482 NO,NO,NO,-      65/49/64
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Tests

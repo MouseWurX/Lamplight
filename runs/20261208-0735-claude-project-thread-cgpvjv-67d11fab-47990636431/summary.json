@@ -80,6 +80,33 @@
     46.994880429435945
    ],
    "guppi_plan": {}
+  },
+  "vk-trace-mtp3": {
+   "tps": [
+    68.84284791070176,
+    64.56312226425543,
+    88.1886864903912
+   ],
+   "read_tps": 14.49170850067254,
+   "ttft_a": 0.251885678502731,
+   "ttft_d": null,
+   "kept": [
+    "370/421",
+    "316/558",
+    "349/482"
+   ],
+   "same_words": [
+    "NO",
+    "NO",
+    "NO",
+    "-"
+   ],
+   "desktop_est": [
+    65.44950972286279,
+    49.10330169877496,
+    63.52553062399909
+   ],
+   "guppi_plan": {}
   }
  },
  "tests": {
@@ -91,7 +118,8 @@
   }
  },
  "checks": [
-  "vk-cal-mtp: words differ from plain (yes,yes,NO,-)"
+  "vk-cal-mtp: words differ from plain (yes,yes,NO,-)",
+  "vk-trace-mtp3: words differ from plain (NO,NO,NO,-)"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }
