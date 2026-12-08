@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: CHECK
 NVIDIA GeForce RTX 5080, 580.65.06, 16303 MiB
 vulkan device: 1
 no vram-hold: card NOT held to 16 GB
