@@ -1,0 +1,9 @@
+{
+ "run": "47972747979",
+ "branch": "claude/project-thread-9tzhw2",
+ "ref": "f37a4c4602c9b171a67bdfe0223bef9dd1deb44d",
+ "runs": "op=WICKBOOK op=WICKBOOK:LAMPLIGHT_WICKBOOK_CUDA_MM=mmq op=WICKBOOK:LAMPLIGHT_WICKBOOK_CUDA_MM=q8 op=WICKBOOK:LAMPLIGHT_WICKBOOK_CUDA_MV=v1 perf=MUL_MAT@type_a=iq2_xxs,type_b=f32,m=(17408|5120),",
+ "rows": "",
+ "cap": 4.0,
+ "queued": "2026-12-08T05:40:34.322806+00:00"
+}
