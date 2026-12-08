@@ -8,3 +8,5 @@ download-qwen4 03:48:17
 run-cu-q4-keepall 03:48:17
 download-qwen4 03:49:45
 run-cu-q4-top50 03:49:45
+download-qwen4 03:51:19
+run-cu-q4d-plain 03:51:19

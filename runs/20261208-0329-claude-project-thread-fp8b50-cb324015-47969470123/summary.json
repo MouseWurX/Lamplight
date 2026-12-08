@@ -53,9 +53,38 @@
     null
    ],
    "guppi_plan": {}
+  },
+  "cu-q4-top50": {
+   "tps": [
+    45.573646896007034,
+    45.345874181241555,
+    44.48215923327153
+   ],
+   "read_tps": 1074.9776765133988,
+   "ttft_a": 0.34484094742219895,
+   "ttft_d": null,
+   "kept": [
+    "-",
+    "-",
+    "-"
+   ],
+   "same_words": [
+    "NO",
+    "NO",
+    "NO",
+    "-"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
   }
  },
  "tests": {},
- "checks": [],
- "verdict": "RUNNING (so far no problems)"
+ "checks": [
+  "cu-q4-top50: words differ from plain (NO,NO,NO,-)"
+ ],
+ "verdict": "RUNNING (so far CHECK)"
 }
