@@ -14,3 +14,6 @@ wbprof-bench-cuda-d4b8s 17:10:52
 wbprof-bench-vk-d4b8s 17:10:55
 wbprof-bench-cuda-d2b8s 17:11:11
 wbprof-bench-vk-d2b8s 17:11:15
+wbprof-nsys-stock-pp 17:11:47
+wbprof-nsys-stock-tg 17:11:52
+wbprof-vkperf-stock-pp 17:11:57
