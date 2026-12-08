@@ -97,3 +97,7 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
 - Dec 8 5 AM: pruning: requests drop at 6 h (MAX_AGE_H), one live request per branch (any newer commit, even finished,
   replaces a not-started one), a Standin: go merged into lamplight-next/master only builds. budget-limit.txt (repo) can
   only lower what is left (remaining_usd N, read every 10 min, kept over restarts; balance.txt clears it). Set to 28.
+- Dec 8 noon: the laptop stayed busy all morning, so it never went idle to load PRs 98-107 and kept the PR 93 false
+  cut-off bug (040byl run 48014557836 rerun at 10:15). Now a newer dispatcher on lamplight-next stops new tests from
+  starting, waits for the running pods (at most HARD_MIN), then loads. Offline test: draintest (second branch held until
+  pod 1 ended, then the new copy ran it). The copy on the laptop still needs one idle moment to load this one.
