@@ -24,3 +24,5 @@ for byte the plain one. `summary.txt` (first line PASS or CHECK) and `summary.js
 - Dec 7, 13:32 UTC (commit a74aba0, request 47828013053): not run, no RTX 5090 free; nothing spent. (The bench now builds for any card: CUDA arch native.)
 - Dec 7, 14:23 UTC (commit 344cfaf, request 47836477952): not run, no RTX 5090 free; nothing spent.
 - Dec 7, 14:35 UTC: asked a last time today.
+- Dec 7, 14:58 UTC (commit 9dd5ab1, request 47843593834): not run, no RTX 5090 free; nothing spent.
+- Dec 8: branch merged lamplight-next, so the dispatcher's own card list (5080, L40S, 5090, ...) and per-card CUDA build apply; asked again with `Standin-Where: cloud` (the download speed of a cloud host is the point).
