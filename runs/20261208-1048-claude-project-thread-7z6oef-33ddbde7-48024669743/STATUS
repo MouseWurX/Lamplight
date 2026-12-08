@@ -10,3 +10,7 @@ row turbo-256K 10:55:02
 row turbo-small-256K 10:55:10
 row q3flat-256K 10:55:18
 row flat-1024K 10:55:25
+row t8-1024K 10:55:33
+row turbo-1024K 10:55:42
+row turbo-small-1024K 10:55:50
+row q3flat-1024K 10:55:58
