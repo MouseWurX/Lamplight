@@ -58,6 +58,7 @@ build_vk & bv=$!
 M="$W/model.gguf"; D="$W/mtp.gguf"
 [ -s "$M" ] || curl -fL --retry 4 -s -o "$M" "$MODEL_URL" || echo "model download failed"
 [ -s "$D" ] || curl -fL --retry 4 -s -o "$D" "$MTP_URL" || echo "mtp download failed"
+sha256sum "$M" "$D" > "$OUT/model-sha256.txt" 2>&1  # same file across runs? (plain's words changed between runs 5 and 6b)
 ls -l "$M" "$D"
 VK_OK=0; wait $bv && VK_OK=1 || { echo "Vulkan build failed"; tail -30 "$OUT/build-vk.log"; }
 grep -i "coopmat\|cooperative" "$OUT/cmake-vk.log" | head -5 >> "$OUT/builds.txt"
@@ -96,6 +97,9 @@ if want round-diff; then
 fi
 # the deciding rows first: same words as plain, and n7 speed with and without 0295
 run vk-plain-exact "$X"; summ
+# plain without the exact key and exact without graph fusion: which one matches which (run 7 words question)
+run vk-plain "" ; summ
+run vk-plain-exact-nofuse "$X GGML_VK_DISABLE_FUSION=1"; summ
 run vk-mtp7-exact "$X" $(MTP 7); summ
 run vk-mtp7-exact-w4 "$X GGML_VK_WIDE_ROWS=4" $(MTP 7); summ
 run vk-mtp7-exact-w2 "$X GGML_VK_WIDE_ROWS=2" $(MTP 7); summ
