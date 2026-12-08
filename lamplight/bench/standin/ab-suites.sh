@@ -66,6 +66,8 @@ av_rows() {
   # Lamplight first: its build is ready before Avalon's
   av_run ll-g-plain "$CU" "$G"
   av_run ll-g-mtp   "$CU" "$G LLAMA_RS_REPLAY=1" $LL_M
+  # Dec 8: GUPPI's step tuner (on by default) reads a fresh server's first long prompt from step 256 (298 tok/s)
+  av_run ll-notune  "$CU" "$G LLAMA_GUPPI_STEP_TUNE=0"
   for ub in ${AV_UB_LIST:-256 1024 4096 8192 16384}; do
     local b=""; [ "$ub" -gt 2048 ] && b="LLAMA_MOE_CACHE_BORROW=1 LLAMA_MOE_CACHE_BORROW_UB=$ub"
     av_run "ll-ub-$ub" "$CU" "$G LLAMA_GUPPI_UBATCH=$ub $b"
@@ -152,7 +154,12 @@ pf_row() { # name bindir env args...
       nsys stats -q -r cuda_gpu_kern_sum -f csv -o "$OUT/pf-$name-$k" "$OUT/pf-$name-$k.nsys-rep" > /dev/null 2>&1
     done
   else echo "pf-$name: server did not start" >> "$OUT/ab-summary.txt"; tail -5 "$OUT/pf-$name.err.txt"; fi
-  kill $SP 2>/dev/null; pkill -f "nsys.*pf$name" 2>/dev/null; wait $SP 2>/dev/null; SP=""
+  # nsys launch's server is its child, not $SP: end the session and the server, then wait until it has let go of the card
+  # (Dec 8: the next rows failed to load on the memory it still held)
+  nsys shutdown --session="pf$name" > /dev/null 2>&1; kill $SP 2>/dev/null; pkill -f "nsys.*pf$name" 2>/dev/null
+  pkill -f "llama-server.*--port $PORT" 2>/dev/null
+  for i in $(seq 1 60); do pgrep -f "llama-server.*--port $PORT" > /dev/null || break; sleep 1; done
+  pkill -9 -f "llama-server.*--port $PORT" 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 3
   python3 -I "$W/pf-summary.py" "$OUT" >> "$OUT/pf.part" 2>&1; mv "$OUT/pf.part" "$OUT/ab-summary.txt"
   rm -f "$OUT"/pf-*.nsys-rep "$OUT"/pf-*.sqlite   # big; the csv keeps the kernels
   live; sleep 3
@@ -162,8 +169,8 @@ pf_rows() {
   AB_MODEL="$A35/$(basename "$(head -1 "$OUT/av-model-files.txt")")"
   pf_tools || return 0
   curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/$LAMPLIGHT_REF/lamplight/bench/standin/pf-summary.py" -o "$W/pf-summary.py"
-  pf_row ll "$CU" "LLAMA_GUPPI=1"
-  pf_row ll4k "$CU" "LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=4096"
-  pf_row win4k "$CU" "LLAMA_GUPPI=1 LLAMA_GUPPI_UBATCH=4096 LLAMA_MOE_REGISTER_RAM=1 LLAMA_MOE_PINNED_UPLOAD=1 LLAMA_PLE_GATE_FIRST=1 GGML_ALLOC_PLAN=1"
+  # Avalon first (the reference); Lamplight's rows with the step tuner off, so the capture is one fixed step's kernels
   pf_row av "$AVB" "GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256" -c 65536 -b 4096 -ub 4096 -fa on -ctk q8_0 -ctv q8_0
+  pf_row ll4k "$CU" "LLAMA_GUPPI=1 LLAMA_GUPPI_STEP_TUNE=0 LLAMA_GUPPI_UBATCH=4096"
+  pf_row ll "$CU" "LLAMA_GUPPI=1 LLAMA_GUPPI_STEP_TUNE=0"
 }
