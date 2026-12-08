@@ -69,3 +69,8 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   / 0.70: the pod's vk-cal-mtp row is suspect (code 34 tok/s, below its own plain 79); rerun it and find why before trusting
   that row. CUDA MTP words differ from plain on explain and summary on the desktop too (repeatable, same places every pass;
   code matches); Vulkan MTP n3 exact matches plain on all three on the desktop.
+- Dec 8: the owner said yes to the dispatcher reloading itself (no more hand restarts per fix). When no pod runs it checks
+  lamplight-next every 10 min and restarts itself with a newer `dispatch.mjs` (the first process only supervises; a copy that
+  fails within 2 min is rolled back, `bad-update.txt`); `SELF_UPDATE=0` off. L40S added as a fallback card; the pod builds
+  CUDA for the card's compute capability (`CARCH` in `pod-bench.sh`). Mock-tested: good update, broken update rolled back,
+  off switch, clean stop. The laptop needs one last restart to load it.
