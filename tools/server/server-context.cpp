@@ -1,5 +1,4 @@
 #include "server-context.h"
-#include "spec-width.h" // Lamplight 0224
 #include <atomic>
 #include <tuple> // Lamplight 0268
 #include <thread>
@@ -711,9 +710,6 @@ struct server_slot {
         }
         return false;
     }
-    // Lamplight 0224 (LLAMA_SPEC_WIDTH=auto): this slot's acceptance by position and the round being timed
-    spec_width_chooser spec_w;
-
     std::mt19937 spec_synth_rng;
 
     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
@@ -867,7 +863,6 @@ struct server_slot {
         spt_rate[0] = spt_rate[1] = -1.0;
         spt_n[0]    = spt_n[1]    = 0;
         spt_rounds        = 0;
-        spec_w.w_max      = 0; // Lamplight 0224: the next round starts the chooser over
 
         last_nl_pos    = 0;
         generated      = {};
@@ -1509,11 +1504,6 @@ public:
     size_t spec_gate_pauses = 0;
     bool   spec_gate_time   = false; // Lamplight 0142: LLAMA_SPEC_GATE_TIME=1
     size_t spec_time_pauses = 0;
-    // Lamplight 0224: LLAMA_SPEC_WIDTH=auto, the most guesses a round may take (0 = off), the cost of a round by
-    // width on this machine (shared by the slots), and the acceptance by position the replies so far had
-    int32_t              spec_width_max = 0;
-    spec_width_costs     spec_w_costs;
-    std::vector<double>  spec_w_prior;
     int    spec_tree_width  = 0;     // Lamplight 0262: LLAMA_SPEC_TREE=<guesses a round>, 0 = chains
     bool   spec_tree_logged = false; // the first tree round is logged (every one with tracing)
 
@@ -1601,8 +1591,6 @@ private:
     int trace = 0;        // env: LLAMA_TRACE
     int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
     int slots_n_diff = 0; // env: LLAMA_SERVER_SLOTS_N_DIFF
-    int ckpt_user_min = 0; // env: LLAMA_CKPT_LEAN (Lamplight 0194): no break nor checkpoint at a user message before it
-    bool ckpt_lean = false; // env: LLAMA_CKPT_LEAN=1 (Lamplight 0194)
 
     int n_empty_consecutive = 0;
 
@@ -1723,7 +1711,7 @@ private:
     static constexpr const char * CONTEXT_KEYS[] = {
         "LLAMA_KV_SPLIT", "LLAMA_MOE_CACHE_LEND", "LLAMA_MOE_CACHE_LEND_BEHIND", "LLAMA_MOE_CACHE_READ_LAYERS",
         "LLAMA_MOE_CACHE_CPU_READ", "LLAMA_MOE_CACHE_LEARN", "LLAMA_MOE_CACHE_LEARN_MARGIN",
-        "LLAMA_KQ_MASK_BUILD", "LLAMA_KQ_MASK_POS", "LLAMA_SPEC_GATE", "LLAMA_SPEC_WIDTH", "LLAMA_SPEC_WIDTH_MAX",
+        "LLAMA_KQ_MASK_BUILD", "LLAMA_KQ_MASK_POS", "LLAMA_SPEC_GATE",
     };
 
     static void context_key_put(const std::string & name, const std::optional<std::string> & value) {
@@ -2019,22 +2007,6 @@ private:
         }
         spec_gate_rate = 0.0f; // Lamplight 0017: a context change may have turned the key off
         spec_gate_time = false;
-        spec_width_max = 0; // Lamplight 0224
-        if (const char * sw = getenv("LLAMA_SPEC_WIDTH"); sw != nullptr && *sw != '\0') {
-            if (strcmp(sw, "auto") == 0) {
-                int w = params.speculative.draft.n_max;
-                if (const char * wm = getenv("LLAMA_SPEC_WIDTH_MAX"); wm != nullptr && atoi(wm) > 0) {
-                    w = std::min(atoi(wm), params.speculative.draft.n_max);
-                }
-                spec_width_max = std::max(1, std::min(w, 64));
-                spec_w_costs   = {};
-                spec_w_costs.resize(spec_width_max);
-                spec_w_prior.assign(spec_width_max, 0.7);
-                SRV_INF("guesses a round chosen by measured cost, up to %d (LLAMA_SPEC_WIDTH=auto; --spec-draft-n-max sets the most)\n", spec_width_max);
-            } else {
-                SRV_WRN("!!! LLAMA_SPEC_WIDTH=%s NOT USED: it must be auto\n", sw);
-            }
-        }
         if (const char * gt = getenv("LLAMA_SPEC_GATE_TIME"); gt != nullptr && strcmp(gt, "1") == 0) {
             spec_gate_time = true; // Lamplight 0142
             SRV_INF("%s", "drafts go on only while they write faster (LLAMA_SPEC_GATE_TIME=1)\n");
@@ -2483,18 +2455,6 @@ private:
 
             if (slots_n_diff) {
                 SRV_WRN("LLAMA_SERVER_SLOTS_N_DIFF = %d\n", slots_n_diff);
-            }
-        }
-
-        {
-            // Lamplight 0194 (after Avalon 5f1cdc76), LLAMA_CKPT_LEAN=1: less host work around the context checkpoints.
-            // Off unless set
-            const char * LLAMA_CKPT_LEAN = getenv("LLAMA_CKPT_LEAN");
-            ckpt_lean = LLAMA_CKPT_LEAN != nullptr && strcmp(LLAMA_CKPT_LEAN, "1") == 0;
-            if (ckpt_lean) {
-                const char * um = getenv("LLAMA_CKPT_USER_MIN");
-                ckpt_user_min = um != nullptr && *um != '\0' ? std::max(0, atoi(um)) : 512;
-                SRV_INF("LLAMA_CKPT_LEAN = 1 (no checkpoint break before %d tokens, same-state checkpoints kept, freed off the main thread)\n", ckpt_user_min);
             }
         }
 
@@ -3874,33 +3834,8 @@ private:
     }
 
     // n_tokens_cur: the number of tokens added to the batch for the current slot
-    // Lamplight 0194 (LLAMA_CKPT_LEAN=1): a checkpoint that goes and is held nowhere else (not by the RAM cache) is freed
-    // by a thread of its own, not between two batches (about 10 ms per 100 MiB state)
-    void ckpt_drop(std::shared_ptr<const common_prompt_checkpoint> & ckpt) const {
-        if (ckpt_lean && ckpt && ckpt.use_count() == 1 && ckpt->size() >= (1u << 20)) {
-            std::thread([gone = std::move(ckpt)]() mutable { gone.reset(); }).detach();
-        }
-    }
-
     void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max) {
         const int id_task = slot.task->id;
-
-        // Lamplight 0194 (LLAMA_CKPT_LEAN=1, after Avalon 5f1cdc76): a checkpoint already made at this n_tokens holds the
-        // same state (the checkpoints kept cover tokens of this prompt only, the others were erased when it came), so it
-        // is kept instead of copied again. The checkpoint a request was restored from, at its last user message, was
-        // made a second time before its first batch. Only one made by a task (not read from a slot file, which may not load)
-        // with its draft part when there is a draft
-        if (ckpt_lean) {
-            const int64_t n_tokens_new = slot.prompt.n_tokens() - n_tokens_cur;
-            for (auto & c : slot.prompt.checkpoints) {
-                if (c->n_tokens == n_tokens_new && c->id_task != -1 && !c->data_tgt.empty() &&
-                        (ctx_dft == nullptr || !c->data_dft.empty())) {
-                    // (it is shared with the RAM cache, so it keeps the id of the task that made it)
-                    SLT_INF(slot, "context checkpoint at n_tokens = %" PRId64 " already made, kept\n", c->n_tokens);
-                    return;
-                }
-            }
-        }
 
         // evict checkpoints within min-step of a previous checkpoint, unless they were
         // created by the current task
@@ -3914,7 +3849,6 @@ private:
                 SLT_TRC(slot, "erasing context checkpoint too close to an earlier one (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                         cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
-                ckpt_drop(*it);
                 it = slot.prompt.checkpoints.erase(it);
                 continue;
             }
@@ -3930,7 +3864,6 @@ private:
             SLT_WRN(slot, "erasing old context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                     cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
-            ckpt_drop(slot.prompt.checkpoints.front());
             slot.prompt.checkpoints.erase(slot.prompt.checkpoints.begin());
         }
 
@@ -3940,7 +3873,6 @@ private:
             for (auto it = slot.prompt.checkpoints.begin(); it != slot.prompt.checkpoints.end(); ) {
                 if ((*it)->n_tokens == n_tokens_new) {
                     SLT_TRC(slot, "superseding context checkpoint at n_tokens = %" PRId64 "\n", (*it)->n_tokens);
-                    ckpt_drop(*it);
                     it = slot.prompt.checkpoints.erase(it);
                 } else {
                     ++it;
@@ -5705,14 +5637,7 @@ private:
                     SLT_INF(slot, "drafts paused for %d words: %.3f words/ms with drafts, %.3f without (time pause %zu)\n",
                             slot.spec_gate_skip, slot.spt_rate[1], slot.spt_rate[0], spec_time_pauses);
                 }
-                int n_draft_max = slot.get_n_draft_max();
-                // Lamplight 0224: this round's width, by expected words per ms (also times the last round)
-                if (spec_width_max > 0 && !slot.spec_is_replay && slot.spec_draft.empty()) {
-                    if (slot.spec_w.w_max != spec_width_max) {
-                        slot.spec_w.reset(spec_width_max, &spec_w_prior);
-                    }
-                    n_draft_max = std::min(n_draft_max, slot.spec_w.step(spec_w_costs, std::max(0, n_draft_max), ggml_time_us()));
-                }
+                const int n_draft_max = slot.get_n_draft_max();
                 if (spec_gate_time && !slot.spec_is_replay && slot.spec_draft.empty()) {
                     slot.spt_last_drafted = n_draft_max > 0;
                     // tests only: a drafter that costs this many ms a round, so the gate's choice can be checked
@@ -5763,11 +5688,6 @@ private:
                             /* .temp     = */ slot.task->params.sampling.temp,
                             /* .seed     = */ slot.task->params.sampling.seed,
                         };
-
-                        // Lamplight 0226: a chosen width (0224) caps the model drafters; lookups go as far as the text repeats
-                        if (spec_width_max > 0) {
-                            common_speculative_get_draft_params(spec.get(), slot.id).n_max_lookup = slot.get_n_draft_max();
-                        }
 
                         // Lamplight 0262: a tree when this slot is the only one writing (the round is the whole batch)
                         slot.spec_tree_parents.clear();
@@ -5842,11 +5762,6 @@ private:
             }
 
             slot.stats.n_draft_tokens += draft.size();
-            if (spec_width_max > 0) {
-                // Lamplight 0224: the round's time counts for what it guessed; a lookup round (0226) has no drafter cost,
-                // so it isn't timed as a model round of that width
-                slot.spec_w.drafted(common_speculative_last_is_lookup(spec.get(), slot.id) && !draft.empty() ? -1 : (int) draft.size());
-            }
 
             // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
             const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
@@ -6242,7 +6157,6 @@ private:
                                     const auto & cur = **it;
                                     if (cur.pos_max > pos_next || cur.n_tokens > n_prefix) {
                                         SLT_TRC(slot, "erased invalidated context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", n_swa = %d, pos_next = %d, size = %.3f MiB)\n", cur.pos_min, cur.pos_max, cur.n_tokens, n_swa, pos_next, (float) cur.size() / 1024 / 1024);
-                                        ckpt_drop(*it);
                                         it = slot.prompt.checkpoints.erase(it);
                                     } else {
                                         ++it;
@@ -6395,11 +6309,7 @@ private:
                     }
 
                     const auto & spans = slot.task->params.message_spans;
-                    // Lamplight 0194 (LLAMA_CKPT_LEAN=1, after Avalon 5f1cdc76): no break nor checkpoint at a user message that
-                    // starts in the first ckpt_user_min tokens (512): what comes before it (a template header, a short
-                    // system prompt) is read again in a few ms inside a large batch, while the break made a small batch of
-                    // it, whose experts kept in RAM run on the processor. A longer system prompt keeps its checkpoint
-                    const auto last_user_pos = ckpt_lean && spans.last_user_message_pos() < ckpt_user_min ? -1 : spans.last_user_message_pos();
+                    const auto last_user_pos = spans.last_user_message_pos();
 
                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
 
@@ -6450,8 +6360,7 @@ private:
                         slot.prompt.tokens.push_back(cur_tok);
 
                         // break at the last user message, or at user messages at least min step past the last checkpoint
-                        if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens()) &&
-                                (!ckpt_lean || slot.prompt.n_tokens() >= ckpt_user_min)) {
+                        if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens())) {
                             const auto pos = slot.prompt.n_tokens();
                             const auto & checkpoints = slot.prompt.checkpoints;
 
@@ -7447,16 +7356,6 @@ private:
                 }
 
                 GGML_ASSERT(accepted.size() >= 1);
-
-                // Lamplight 0224: what this round's guesses gave, for this slot and as the next replies' prior
-                if (spec_width_max > 0 && !slot.spec_is_replay && slot.spec_w.w_max == spec_width_max &&
-                    !common_speculative_last_is_lookup(spec.get(), slot.id)) { // Lamplight 0226: lookups have their own odds
-                    const int n_kept = (int) accepted.size() - 1;
-                    slot.spec_w.acc.add((int) n_draft, n_kept);
-                    for (int i = 0; i < (int) n_draft && i <= n_kept && i < (int) spec_w_prior.size(); ++i) {
-                        spec_w_prior[i] = 0.99*spec_w_prior[i] + 0.01*(i < n_kept ? 1.0 : 0.0);
-                    }
-                }
 
                 // Lamplight 0034: a new draft (not the replay of a kept part) counts toward the gate
                 if (spec_gate_rate > 0.0f && !slot.spec_is_replay) {

@@ -1,4 +1,4 @@
-# Handoff: leftovers audit and code-map fixes (Lamplight 0313), branch claude/project-thread-7nimcv
+# Handoff: leftovers audit, code-map fixes and cleanup (Lamplight 0313, 0316), branch claude/project-thread-7nimcv
 
 Goal (owner, Dec 7): is the engine a mess of leftovers? Audit read-only, propose keep / remove / unsure, nothing
 removed without the owner's ok. Keep every patch, key and file code-mapped.
@@ -9,6 +9,15 @@ removed without the owner's ok. Keep every patch, key and file code-mapped.
   from git (201 patches touch llama.cpp files).
 - Dec 7 8:50 PM Edmonton: owner said go. Stand-in card test of the "might still win" keys requested from this branch (rows below, $3 cap).
 
+- Dec 7 ~11 PM Edmonton: owner approved the cleanup proposal (project file audits/cleanup-proposal-2026-12-07.md),
+  with Models' and Lightsmith's holds. Done in 0316: removed 0194, 0224, 0227, 0229, 0277, 0280, 0282 (code, maps,
+  "Removed patches" list in PATCHES.md), the crash kit bench/mtp-q4, tests/ckpt-lean.py, and the finished
+  qwen-tool-long-code handoff (folded into ENGINE-MAP 0296). PATCHES and ENGINE-MAP openings tidied.
+  Closed PRs 3, 5, 54. Kept on purpose: 0023 and 0106's depths (woven through later expert-cache code; they stay
+  off), 0242 (0243/0244 build on its code), and everything Models/Lightsmith asked to keep.
+- Branch deletes are refused from cloud sessions (GitHub proxy 403): the owner deletes the 42 merged branches
+  (list: project file audits/deleted-branches-2026-12-07.txt) or a device session does it.
+
 ## What's left
 1. Stand-in run from this branch (27B, 5090 held to 16 GB), commit lines:
    `Standin: go`, `Standin-Cap: 3`, `Standin-Runs: cu-g-plain cu-g-mtp cu-async cu-maskpos cu-alloc cu-gatetime`,
@@ -17,8 +26,8 @@ removed without the owner's ok. Keep every patch, key and file code-mapped.
    each with `LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1`.
 2. MoE-only keys (0071 read ahead, 0191 n-gram gate first) need a 35B MoE run; the stand-in kit runs 27B only
    (PR #72's sweep kit does 35B).
-3. Removals (0023, 0106 depths + 0108, 0224, 0227 + 0229, 0277, 0280 + 0282, 0242, 0194), the 42 merged branches and
-   the old PRs wait for the owner's ok.
+3. Delete the 42 merged branches (see above). PR 46 closes only once 0307 loads WickTrim's busy/rare split files.
+   Old PRs 2, 8, 9, 14, 45, 47: redo on lamplight-next with new numbers if still wanted.
 4. Patch-number clashes to fix in their own PRs: #52 (0284), #46 (0172), #57 and #60 (0293).
 
 ## Results
