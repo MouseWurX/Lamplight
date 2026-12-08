@@ -8,3 +8,7 @@ download-qwen4 10:20:41
 run-cu-q4-count 10:20:41
 download-qwen4 10:20:56
 run-cu-q4d-plain 10:20:56
+download-qwen4 10:21:09
+run-cu-q4d-hot1g 10:21:09
+download-qwen4 10:21:23
+run-cu-q4d-hot4g 10:21:23
