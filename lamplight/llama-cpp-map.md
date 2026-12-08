@@ -12,7 +12,7 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 
 | Layer | Where | What it does | Our patches there |
 |---|---|---|---|
-| Server | `tools/server/` | `llama-server`: the HTTP API Bob talks to (OpenAI-style chat, completions, slots, tasks) | 18 |
+| Server | `tools/server/` | `llama-server`: the HTTP API Bob talks to (OpenAI-style chat, completions, slots, tasks) | 19 |
 | Command line and helpers | `common/` | Flags (`arg.cpp`), chat templates and tool-call parsers (`chat*.cpp`, `parsers/`), sampling, speculative drafts, `--fit` | 19 |
 | Public API | `include/llama.h` | The C API every tool uses | 8 |
 | Model runtime | `src/` | Loading a GGUF, building each step's compute graph, the chat memory (KV cache), the expert cache | 73 |
@@ -40,7 +40,7 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 | `src/llama-context.cpp` / `.h` | 5,185 | 37 / 12 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace) |
 | `src/llama-graph.cpp` / `.h` | 4,639 | 23 / 12 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
 | `tools/server/server-context.cpp` | 7,322 | 16 | Slots, tasks and routes of `llama-server` |
-| `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 12 | The CUDA backend's front door: picks a kernel per operation, fusions |
+| `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 13 | The CUDA backend's front door: picks a kernel per operation, fusions |
 | `src/llama-model.cpp` / `.h` | 4,190 | 10 / 8 | Loads weights and places them (card, RAM, drive) |
 | `src/llama-kv-cache.cpp` / `.h` | 3,130 | 11 / 7 | The chat memory (KV cache): cells, types, shifting |
 | `common/arg.cpp` | 4,843 | 10 | Every command-line flag |
@@ -68,6 +68,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-vulkan/vulkan-shaders/` (4 files): Vulkan shaders.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
+- `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294). No llama.cpp file changes.
 
@@ -80,6 +81,8 @@ These aren't in llama.cpp at all; they come only from our patches.
 3. `ggml/src/ggml-backend.cpp` splits the graph between the card and the processor; `ggml-cuda/` or `ggml-cpu/` run it.
    The expert copy cache (`src/llama-moe-cache.cpp`) decides which experts are on the card for that step.
 4. `common/sampling.cpp` picks the next token; `common/` parsers turn tool calls back into JSON for Bob.
+   Qwen's tool calls (Qwen 4, 3.5, Coder) are read in `common/parsers/qwen3-coder.cpp`; 0296 lets long code with
+   `</parameter>` lines through and keeps text off the format as content (`test-chat`, `test_qwen4_long_code_tool_calls`).
 
 ## Where we get it from
 
