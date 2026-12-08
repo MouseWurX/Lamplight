@@ -42,7 +42,11 @@ const KIT = ["start.sh", "pod-bench.sh", "client.py", "summarize.py", "calibrati
 
 fs.mkdirSync(HOME, { recursive: true });
 const LOG = path.join(HOME, "dispatch.log");
-const log = (...a) => { const l = `${new Date().toISOString()} ${a.join(" ")}`; console.log(l); fs.appendFileSync(LOG, l + "\n"); };
+// The file first, then the screen. The child never writes to the console itself: a click in a Windows console window
+// (QuickEdit) pauses every write to it until a key is pressed, and on Dec 8 that froze the tests for 90 minutes. Its lines
+// go to the supervisor over IPC instead, which queues them if the screen is paused, so the work goes on.
+const say = process.send ? (l) => { try { process.send(l); } catch { /* the supervisor is gone */ } } : (l) => console.log(l);
+const log = (...a) => { const l = `${new Date().toISOString()} ${a.join(" ")}`; fs.appendFileSync(LOG, l + "\n"); say(l); };
 if (!KEY) { log("RUNPOD_API_KEY is not set in this window: nothing to do."); process.exit(2); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SELF = fileURLToPath(import.meta.url);
@@ -50,15 +54,30 @@ const SELF_BRANCH = E.SELF_BRANCH || "lamplight-next", RELOAD_MIN = +(E.RELOAD_M
 const SELF_URL = E.SELF_URL || `https://raw.githubusercontent.com/${REPO}/${SELF_BRANCH}/lamplight/bench/standin/dispatch.mjs`;
 const RELOAD = 75; // exit code: "I updated my file, start me again"
 const hash = (t) => crypto.createHash("sha256").update(t.replace(/\r\n/g, "\n")).digest("hex").slice(0, 16);
+// Windows: turn QuickEdit off for this console window, so a stray click cannot pause it (the console's input mode is shared
+// by every process in the window, so a short PowerShell call in the same console can change it).
+function quickEditOff() {
+  if (process.platform !== "win32") return;
+  const ps = 'Add-Type -Name Q -Namespace W -MemberDefinition \'[DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int h); ' +
+    '[DllImport("kernel32.dll")] public static extern bool GetConsoleMode(System.IntPtr h, out uint m); ' +
+    '[DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr h, uint m);\'; ' +
+    '$h = [W.Q]::GetStdHandle(-10); $m = 0; if ([W.Q]::GetConsoleMode($h, [ref]$m)) { [void][W.Q]::SetConsoleMode($h, (($m -band (-bnot 0x40)) -bor 0x80)); "off" }';
+  try {
+    const out = execFileSync("powershell", ["-NoProfile", "-Command", ps], { stdio: ["inherit", "pipe", "ignore"], encoding: "utf8", timeout: 30000 });
+    log(out.includes("off") ? "QuickEdit is off for this window (a click no longer pauses it)" : "could not turn QuickEdit off; a click in this window pauses only the screen, not the tests");
+  } catch { log("could not turn QuickEdit off; a click in this window pauses only the screen, not the tests"); }
+}
 if (E.SELF_UPDATE !== "0" && E.STANDIN_CHILD !== "1") {
   // Ctrl+C and closing the window reach the child directly (same console), and it deletes its pods; this process only
   // waits for it. On Linux/macOS a SIGTERM is passed on.
   let child = null, lastReload = 0, stopped = false;
+  quickEditOff();
   for (const sig of ["SIGINT", "SIGHUP", "SIGBREAK"]) process.on(sig, () => {});
   process.on("SIGTERM", () => { stopped = true; if (child && process.platform !== "win32") child.kill("SIGTERM"); });
   for (;;) {
     const t0 = Date.now();
-    child = spawn(process.execPath, [SELF], { stdio: "inherit", env: { ...E, STANDIN_CHILD: "1" } });
+    child = spawn(process.execPath, [SELF], { stdio: ["inherit", "inherit", "inherit", "ipc"], env: { ...E, STANDIN_CHILD: "1" } });
+    child.on("message", (m) => console.log(String(m)));
     const code = await new Promise((r) => child.on("exit", (c) => r(c ?? 1)));
     if (code === RELOAD && !stopped) { lastReload = Date.now(); continue; }
     // exit 0 is a normal stop (Ctrl+C, closing, ONCE); a new copy that fails within 2 minutes goes back to the old one
@@ -87,7 +106,7 @@ async function selfUpdate() {
   return true;
 }
 let nextSelfCheck = 0;
-const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000 });
 
 async function rp(method, p, body) {
   try {
@@ -265,6 +284,7 @@ async function stopAll() {
 }
 process.on("SIGINT", stopAll); process.on("SIGTERM", stopAll); process.on("SIGHUP", stopAll);
 
+if (!process.send) quickEditOff();   // no supervisor (SELF_UPDATE=0): this process owns the window
 log(`dispatcher up (${hash(fs.readFileSync(SELF, "utf8"))}${E.SELF_UPDATE !== "0" ? `, updates itself from ${SELF_BRANCH} when idle` : ""}): ${REPO}, up to ${MAX_PODS} pods, floor $${FLOOR}${BUDGET !== null ? `, budget $${BUDGET} (spent $${spent.toFixed(2)})` : ""}, ${GPUS.join("/")}, ${FREE_MIB} MiB free on the card`);
 for (;;) {
   // between runs only: no pod running and no rental being started
