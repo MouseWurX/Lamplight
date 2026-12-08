@@ -1,0 +1,30 @@
+Lamplight batching bench: PASS
+Lamplight commit 5d2213b
+
+== Engine alone (llama-batched-bench), decode only, tg=128
+config/prompt   slots  total t/s  per-slot  ms/step  x vs 1 slot
+fuse0-2048          1       84.9      84.9    11.78  1.00
+fuse0-2048          8      275.9      34.5    29.00  3.25
+fuse0-2048         16      401.2      25.1    39.88  4.72
+fuse1-2048          1      102.3     102.3     9.77  1.00
+fuse1-2048          8      347.0      43.4    23.06  3.39
+fuse1-2048         16      462.5      28.9    34.60  4.52
+
+== Prefill, one slot (llama-batched-bench -ntg 1)
+fuse0    prompt   2048      1937 t/s
+fuse0    prompt   8192      1981 t/s
+fuse1    prompt   2048      2127 t/s
+fuse1    prompt   8192      2070 t/s
+
+== Server loop (llama-server, q8_0 KV, per-slot, 2000-token prompts, 256 tokens each; base=temp 0.8, greedy=temp 0, bs=--backend-sampling, nocb=no continuous batching)
+engine/slots     total t/s  per-slot  ms/step
+
+GPU power: median 11 W, max 336 W over 2381 s
+tbo SHORT_CONV:   82/82 tests passed   Backend CUDA0: [1;32mOK[0m 
+tbo DEPTH_MIX:   22/22 tests passed   Backend CUDA0: [1;32mOK[0m 
+tbo LOOP_CTRL:   4/4 tests passed   Backend CUDA0: [1;32mOK[0m 
+tbo L2_CLIP:   16/16 tests passed   Backend CUDA0: [1;32mOK[0m 
+tbo SITU:   4/4 tests passed   Backend CUDA0: [1;32mOK[0m 
+words prompt 1: same
+words prompt 2: differ from char 5
+words prompt 3: differ from char 5
