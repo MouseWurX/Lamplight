@@ -1,0 +1,9 @@
+{
+ "run": "48044981003",
+ "branch": "claude/project-thread-9tzhw2",
+ "ref": "fc1ccb9dcf0906767e396f1da66d38aead601cbb",
+ "runs": "wbprof=unsloth/Qwen3.5-4B-GGUF|bartowski/Qwen_Qwen3.5-4B-GGUF|unsloth/Qwen3-4B-GGUF@d4b8s,d2b8s wbprof=unsloth/Qwen3.5-4B-GGUF|bartowski/Qwen_Qwen3.5-4B-GGUF|unsloth/Qwen3-4B-GGUF@d4b8s,d2b8s:LAMPLIGHT_WICKBOOK_CUDA_GROUP=1:LAMPLIGHT_WICKBOOK_VK_GROUP=1 wbprof=unsloth/Qwen3.5-4B-GGUF|bartowski/Qwen_Qwen3.5-4B-GGUF|unsloth/Qwen3-4B-GGUF@d4b8:LAMPLIGHT_WICKBOOK_VK_MM=mmq wbprof=unsloth/Qwen3.5-4B-GGUF|bartowski/Qwen_Qwen3.5-4B-GGUF|unsloth/Qwen3-4B-GGUF@d4b8:LAMPLIGHT_WICKBOOK_VK_MM=f16 op=WICKBOOK",
+ "rows": "",
+ "cap": 4.0,
+ "queued": "2026-12-08T11:28:01.623858+00:00"
+}
