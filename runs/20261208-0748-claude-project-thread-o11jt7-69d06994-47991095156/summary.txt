@@ -13,6 +13,7 @@ CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b
   cu-gq-plain      110.9    111.0    110.2       2449    0.25 / -         -, -, -          ref,ref,ref,-   64/64/63
   cu-nq-mtp        331.4    178.2    267.0       2187    0.30 / -         421/619, 350/1027, 402/742 NO,NO,NO,-      193/98/162
   cu-nq-plain      110.8    110.8    110.0       2448    0.25 / -         -, -, -          ref,ref,ref,-   64/64/63
+  cu-q4-plain       15.4     17.0     14.8        356    2.25 / 60.65     -, -, -          ref,ref,ref,ref  9/10/9
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Tests
