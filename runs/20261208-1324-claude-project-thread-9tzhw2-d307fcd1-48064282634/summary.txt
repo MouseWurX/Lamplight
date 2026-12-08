@@ -8,15 +8,27 @@ Tests
 
 WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kernels-*)
   stock: unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-IQ2_XXS.gguf
+  wbprof-bench-cuda-d2b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | CUDA       |  99 |           pp512 |     9343.21 ± 311.14 |
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | CUDA       |  99 |           tg128 |        234.23 ± 0.26 |
   wbprof-bench-cuda-d2b8s
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | CUDA       |  99 |           pp512 |     9340.41 ± 316.38 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   2.08 GiB |     2.42 B | CUDA       |  99 |           tg128 |        225.39 ± 0.23 |
+  wbprof-bench-cuda-d4b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           pp512 |    11016.96 ± 434.03 |
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           tg128 |        296.77 ± 0.81 |
   wbprof-bench-cuda-d4b8s
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           pp512 |    11019.64 ± 431.29 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.24 GiB |     1.53 B | CUDA       |  99 |           tg128 |        280.46 ± 0.82 |
   wbprof-bench-cuda-stock
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | CUDA       |  99 |           pp512 |    13840.88 ± 856.47 |
     | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | CUDA       |  99 |           tg128 |        287.52 ± 0.72 |
+  wbprof-kernels-cuda-d2b8s-pp
+  wbprof-kernels-cuda-d2b8s-tg
+  wbprof-kernels-cuda-d4b8s-pp
+  wbprof-kernels-cuda-d4b8s-tg
+  wbprof-kernels-cuda-stock-pp
+  wbprof-kernels-cuda-stock-tg
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.

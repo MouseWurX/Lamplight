@@ -8,3 +8,13 @@ wbprof-fake-d2b8s 13:34:46
 wbprof-bench-cuda-stock 13:35:01
 wbprof-bench-cuda-d4b8s 13:35:04
 wbprof-bench-cuda-d2b8s 13:35:07
+wbprof-nsys-stock-pp 13:35:28
+wbprof-nsys-stock-tg 13:35:32
+wbprof-nsys-d4b8s-pp 13:35:37
+wbprof-nsys-d4b8s-tg 13:35:41
+wbprof-nsys-d2b8s-pp 13:35:45
+wbprof-nsys-d2b8s-tg 13:35:50
+wbprof-download 13:35:54
+wbprof-bench-cuda-d4b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_ 13:35:55
+wbprof-bench-cuda-d2b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_ 13:35:57
+wbprof-nsys-d4b8s-WICKBOOK_CUDA_GROUP_1_WICKBOOK_VK_GROUP_-pp 13:36:00
