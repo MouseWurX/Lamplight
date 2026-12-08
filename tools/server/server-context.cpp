@@ -1998,7 +1998,7 @@ private:
         j["live"]["warm_pinned"] = wp.n_pinned;
         j["live"]["warm_ranked"] = wp.n_ranked;
         j["live"]["last"] = gup_last;
-        j["live"]["steps"] = gup_steps.to_json();
+        j["live"]["steps"] = gup_steps.to_json(ggml_time_us()/1000);
         return j;
     }
 
@@ -5943,9 +5943,10 @@ private:
                 if (gup_steps_ctx != ctx_tgt || gup_steps_ub != ctx_ub) {
                     gup_steps_ctx = ctx_tgt;
                     gup_steps_ub  = ctx_ub;
-                    gup_steps.init(ctx_ub);
+                    const common_json gp = guppi_plan_json();
+                    gup_steps.init(ctx_ub, gp.is_object() ? gp.value("step_start", (uint32_t) 2048) : 2048u);
                     if (gup_steps.on) {
-                        SRV_INF("guppi: step tuner: prompts read from step %u up to %u, settling on the fastest\n", gup_steps.lo, gup_steps.max);
+                        SRV_INF("guppi: step tuner: prompts read from step %u (the plan's) up to %u, settling on the fastest; %u is the failsafe under strain\n", gup_steps.start, gup_steps.max, gup_steps.lo);
                     }
                 }
                 gup_step = gup_steps.step(ggml_time_us()/1000);
