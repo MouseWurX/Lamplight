@@ -1548,7 +1548,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
   kept less often, the words are still the target's.
 - **Tests:** `lamplight/tests/live-cvec.py <checkout, built> [work] [server args]` (tiny made-up brain; `LT_MODEL=<gguf>`
   runs it on a real model). On a rented card: `Standin-Runs: lt-cvec-cuda lt-cvec-vk` (hook `lt_cvec` in
-  `lamplight/bench/standin/pod-bench.sh`, reported by `summarize.py` under Tests).
+  `lamplight/bench/standin/pod-bench.sh`, reported by `summarize.py` under Tests). Dec 8, RTX 5080: ALL PASS on CUDA and Vulkan, tiny brain and Qwen3.8-27B.
 
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
