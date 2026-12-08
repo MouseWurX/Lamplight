@@ -1,0 +1,9 @@
+{
+ "run": "48113294380",
+ "branch": "claude/project-thread-8uljbu",
+ "ref": "165ec60759a077c282f8c8556837391e304deb10",
+ "runs": "kit:batching",
+ "rows": "",
+ "cap": 4.0,
+ "queued": "2026-12-08T17:25:36.181651+00:00"
+}
