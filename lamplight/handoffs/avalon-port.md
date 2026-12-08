@@ -64,6 +64,14 @@ kernels where it fits):**
   (5) the expert ring / lower working memory (`moe-ring*.h`, `ubatch_fit`). Avalon's Vulkan side has only the basic
   hc and GDN shaders, so the Vulkan versions are ours to write.
 
+**Dec 8 late (run 48156143282, GUPPI 7175ec4, L40S held to 16 GB, Qwen 4 35B):** borrowing now has room (fill
+leaves 384 MiB) and the step tuner climbs 2048 -> 4096 (3,453 tok/s) and settles. GUPPI default (MTP n3): 121 write /
+2,634 read of 43K; fixed step 4096 reads 3,524. Avalon on the same card: MTP 185 / 7,152, plain 101 / 5,441. n3 beats
+n2 (121 vs 110). Left: (a) with MTP, steps 8192/16384 read 567/430 (big-step cache hit rate 37%; cause unknown, GUPPI
+thread looking); (b) writing is faster at small steps (step 256 writes 139.5) because working memory takes cache room;
+(c) MTP writing 121 vs Avalon's 185 = the MTP path itself (draft graph, hosted MoE for misses). The run for e8582bc did
+not start: the stand-in test budget is used up until the owner sets a new one.
+
 **Still to do:**
 1. Read the three pods' `ab-summary.txt` (branch `standin-results`, folders `runs/*-claude-project-thread-2ezk9p-*`).
    Winners = faster with words `a= d=`; send them to the GUPPI thread to turn on, and add the A/B pairs to the rival
