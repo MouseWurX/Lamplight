@@ -1,0 +1,14 @@
+Lamplight stand-in bench: RUNNING (so far no problems)
+NVIDIA L40S, 595.112.07, 46068 MiB
+vulkan device: 1
+total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
+built on the pod: 3508782
+
+CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b,c       words = plain   desktop est. (code/expl/summ)
+  cu-g-plain        52.1     52.1     51.7       2314    0.25 / 9.45      -, -, -          ref,ref,ref,ref  -/-/-
+  GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
+
+Tests
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
