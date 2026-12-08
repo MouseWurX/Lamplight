@@ -13,6 +13,7 @@ Pod numbers are a stand-in: the desktop confirms only when the owner says so.
 row                      short w t/s  x base  read t/s  x base 1st word s   kept  card MiB long w t/s  x base  words vs base  env/args
 ll-g-plain                     133.2    1.00      3103    1.00      13.90      -     31067       74.2    1.00  base           LLAMA_GUPPI=1 |  
 ll-g-mtp                       171.3    1.29       412    0.13     104.57 318/384     31747       89.1    1.20  aX dX          LLAMA_GUPPI=1 LLAMA_RS_REPLAY=1 | -md /workspace/w/a35-mtp.gguf --spec-type draft-mtp --spec-draft-n-max 2 
+ll-notune                      133.4    1.00      3108    1.00      13.87      -     31167       73.7    0.99  a= dX          LLAMA_GUPPI=1 LLAMA_GUPPI_STEP_TUNE=0 |  
 
 long w t/s: writing speed of the 32 words after the long read (Lamplight 0316).
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
