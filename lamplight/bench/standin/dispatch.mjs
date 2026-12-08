@@ -25,12 +25,15 @@ import { fileURLToPath } from "node:url";
 const E = process.env;
 const KEY = E.RUNPOD_API_KEY || "";
 const REPO = E.REPO || "MouseWurX/Lamplight";
-const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 10), MAXP = +(E.MAX_PRICE || 2.8);
+const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 10), MAXP = +(E.MAX_PRICE || 1.5);
+// A week of tests on ~$31 (the owner, Dec 8): a default cap of $1.50, at most HARD_MIN (90) minutes a pod, cards at
+// most MAX_PRICE ($1.50/h). A request may ask for more with "Standin-Cap:" and "Standin-MaxPrice:" (the RTX PRO cards).
+const DEFAULT_CAP = +(E.DEFAULT_CAP || 1.5), HARD_MIN = +(E.HARD_MIN || 90);
 const MAX_AGE_H = +(E.MAX_AGE_H || 12), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 0), REQUEUE_MIN = +(E.REQUEUE_MIN || 10);
 // RTX 5090 and RTX 5080 (Blackwell like the desktop), then L40S (Ada, often free), then RTX PRO 5000 / 6000 Blackwell.
 // The pod builds for the card it gets; the memory hold keeps 16 GB free on any of them; the desktop estimate uses that
 // pod's own calibration rows. A name RunPod does not know just fails that call.
-const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5090,NVIDIA GeForce RTX 5080,NVIDIA L40S,NVIDIA RTX PRO 5000 Blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
+const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5080,NVIDIA L40S,NVIDIA GeForce RTX 5090,NVIDIA RTX PRO 5000 Blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
 const FREE_MIB = E.STANDIN_FREE_MIB || "15360";
 const IMAGE = E.IMAGE || "nvidia/cuda:12.8.1-devel-ubuntu24.04";
 const HOME = path.resolve(E.STANDIN_HOME || "standin-dispatch");
@@ -164,8 +167,11 @@ const reqs = new Map(); // run -> request, for the runs running or waiting
 const novk = new Map(); // run -> pods that had no NVIDIA Vulkan
 const held_ = new Set(); // runs held behind a test of the same commit (logged once)
 async function job(req) {
-  const run = String(req.run), cap = Math.min(Math.max(+req.cap || 4, 0.5), 12);
-  const capMin = Math.floor(cap / MAXP * 60);
+  // a request from a workflow without cap_set and with cap 4 took the old default: it gets the new one
+  const asked = req.cap_set === true || (req.cap_set === undefined && +req.cap > 0 && +req.cap !== 4);
+  const run = String(req.run), cap = Math.min(Math.max(asked ? +req.cap : DEFAULT_CAP, 0.5), 12);
+  const maxp = Math.max(MAXP, Math.min(+req.max_price || 0, 3));
+  const capMin = Math.min(Math.floor(cap / maxp * 60), HARD_MIN);
   const folder = folderFor(req);
   folders.set(run, folder);
   const b = await balance();
@@ -181,10 +187,10 @@ async function job(req) {
     pushResults(folder, { "summary.txt": "not run: the RunPod balance could not be read and no budget is set\n" }, `stand-in ${run}: not run`); return;
   }
   held += cap;
-  try { return await rent(req, run, cap, capMin, folder); }
+  try { return await rent(req, run, cap, capMin, folder, maxp); }
   finally { held -= cap; }
 }
-async function rent(req, run, cap, capMin, folder) {
+async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
   const raw = `https://raw.githubusercontent.com/${REPO}/${req.ref}/lamplight/bench/standin`;
   const start = "apt-get update -qq && apt-get install -y -qq curl unzip python3 >/dev/null 2>&1; mkdir -p /workspace/kit && cd /workspace/kit && " +
     KIT.map((f) => `curl -fsSL --retry 4 ${raw}/${f} -o ${f}`).join(" && ") + " && bash start.sh; sleep infinity";
@@ -198,7 +204,7 @@ async function rent(req, run, cap, capMin, folder) {
   const until = Date.now() + RETRY_MIN * 60000;
   rent: for (let attempt = 1; ; attempt++) {
     for (const cloud of ["SECURE", "COMMUNITY"]) {
-      for (const gpu of GPUS) {   // the v2 API takes one card type a call
+      for (const gpu of GPUS.filter((g) => maxp >= 2.7 || !/RTX PRO/.test(g))) {   // the v2 API takes one card type a call; RTX PRO cards cost $2.69/h
         const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, gpu: { id: gpu, count: 1 }, disk: 90,
           ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
         if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
@@ -225,7 +231,7 @@ async function rent(req, run, cap, capMin, folder) {
   pushResults(folder, { "CLAIMED": `pod ${id} at $${price}/h, started ${new Date().toISOString()}\n` }, `stand-in ${run}: started`);
   const files = {}; let again = false;
   try {
-    if (price > MAXP) { log(`run ${run}: price over $${MAXP}/h, deleting`); files["summary.txt"] = `not run: the pod cost $${price}/h, over the $${MAXP} limit\n`; return; }
+    if (price > maxp) { log(`run ${run}: price over $${maxp}/h, deleting`); files["summary.txt"] = `not run: the pod cost $${price}/h, over the $${maxp} limit (a request may raise it with Standin-MaxPrice)\n`; return; }
     const base = POD_URL.replace("{id}", id);
     let seen = "", lastStatus = Date.now();
     for (;;) {
