@@ -5,3 +5,6 @@ ready 13:34:05
 wbprof-download 13:34:05
 wbprof-fake-d4b8s 13:34:32
 wbprof-fake-d2b8s 13:34:46
+wbprof-bench-cuda-stock 13:35:01
+wbprof-bench-cuda-d4b8s 13:35:04
+wbprof-bench-cuda-d2b8s 13:35:07
