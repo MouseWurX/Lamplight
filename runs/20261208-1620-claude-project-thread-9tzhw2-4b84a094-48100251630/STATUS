@@ -10,3 +10,5 @@ wbprof-fake-d4b8s 17:09:37
 wbprof-fake-d2b8s 17:09:52
 wbprof-bench-cuda-stock 17:10:08
 wbprof-bench-vk-stock 17:10:12
+wbprof-bench-cuda-d4b8s 17:10:52
+wbprof-bench-vk-d4b8s 17:10:55
