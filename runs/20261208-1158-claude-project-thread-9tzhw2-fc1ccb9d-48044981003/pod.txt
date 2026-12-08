@@ -1,0 +1,4 @@
+pod leolg3g4ll6gf5
+price 0.39
+minutes 12.8
+spent_usd_about 0.08
