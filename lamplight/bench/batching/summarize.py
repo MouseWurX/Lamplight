@@ -43,15 +43,17 @@ for f in sorted(glob.glob(os.path.join(out, 'srv-*.json')), key=lambda s: (s.rsp
     P(f"{os.path.basename(f)[4:-5]:22s}  {j.get('total_decode_tps')!s:>9}  {j.get('mean_per_slot_tps')!s:>8}  {j.get('step_ms')!s:>7}"
       + (f"  errors {j['errors']}" if j.get('errors') else ''))
 
-for np_ in (1, 8):
-    f = os.path.join(out, f'nsys-B-{np_}_cuda_gpu_kern_sum.csv')
+for np_ in ('bench-16', 'server-16'):
+    f = os.path.join(out, f'nsys-{np_}_cuda_gpu_kern_sum.csv')
     if not os.path.exists(f): continue
-    P(f'\n== nsys top kernels, stock q8_0 per-slot, {np_} slot(s)')
+    P(f'\n== nsys top kernels, Lamplight q8_0 per-slot, {np_}')
     rows = list(csv.DictReader(open(f)))
-    for r in rows[:12]:
+    tot = sum(float(r.get('Total Time (ns)', 0) or 0) for r in rows)
+    P(f'card kernel time total: {tot/1e9:.2f} s')
+    for r in rows[:15]:
         P(f"{float(r.get('Time (%)', 0)):5.1f}%  n={r.get('Instances','?'):>7}  {r.get('Name','')[:90]}")
     P(f'kernel launches total: {sum(int(r.get("Instances", 0) or 0) for r in rows)}')
-    g = os.path.join(out, f'nsys-B-{np_}_cuda_api_sum.csv')
+    g = os.path.join(out, f'nsys-{np_}_cuda_api_sum.csv')
     if os.path.exists(g):
         for r in list(csv.DictReader(open(g)))[:5]:
             P(f"  api {float(r.get('Time (%)', 0)):5.1f}%  n={r.get('Num Calls','?'):>7}  {r.get('Name','')}")

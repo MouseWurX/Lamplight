@@ -121,14 +121,25 @@ for v in "${VLIST[@]}"; do
 done
 
 phase nsys
-# ---- nsys kernel summaries at 1 and 8 slots (gather setup, decode only, short prompt)
+# ---- kernel summaries, engine alone vs the server, both at 16 slots (the CUDA image's apt repo has nsight-systems-cli)
+command -v nsys >/dev/null || apt-get install -y -qq nsight-systems-cli > /dev/null 2>&1 || \
+  { ls /opt/nvidia/nsight-systems*/bin/nsys > /dev/null 2>&1 && export PATH="$(dirname $(ls /opt/nvidia/nsight-systems*/bin/nsys | head -1)):$PATH"; }
 if command -v nsys >/dev/null; then
-  for np in 1 8; do
-    timeout 600 nsys profile -o "$OUT/nsys-B-$np" --force-overwrite true -t cuda,nvtx --stats=false \
-      "$BIN_lamplight/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 65536 -npp 2048 -ntg 256 -npl $np \
-      > "$OUT/nsys-B-$np.log" 2>&1
-    nsys stats -q -r cuda_gpu_kern_sum,cuda_api_sum -f csv -o "$OUT/nsys-B-$np" "$OUT/nsys-B-$np.nsys-rep" > /dev/null 2>&1
-    rm -f "$OUT/nsys-B-$np.sqlite"
+  timeout 600 nsys profile -o "$OUT/nsys-bench-16" --force-overwrite true -t cuda --stats=false \
+    "$BIN_lamplight/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 40000 -npp 2048 -ntg 128 -npl 16 \
+    > "$OUT/nsys-bench-16.log" 2>&1
+  # the server: start under nsys, load 16 clients, then stop (the profile covers load + prompts + decode)
+  nsys launch --trace=cuda --session-new=srv -o "$OUT/nsys-server-16" "$BIN_lamplight/llama-server" -m "$MODEL" -ngl 99 -fa on \
+    -ctk q8_0 -ctv q8_0 -np 16 -c 65536 --port 8091 --no-webui > "$OUT/nsys-server-16.log" 2>&1 &
+  sp=$!; PIDS+=($sp)
+  for i in $(seq 1 180); do curl -fs localhost:8091/health >/dev/null && break; sleep 2; done
+  nsys start --session=srv > /dev/null 2>&1
+  python3 "$(dirname "$0")/load.py" --port 8091 --clients 16 --tokens 256 --prompt-tokens 2000 > "$OUT/nsys-server-16.json"
+  nsys stop --session=srv > /dev/null 2>&1; sleep 5; kill $sp 2>/dev/null; wait $sp 2>/dev/null
+  for n in bench-16 server-16; do
+    r=$(ls "$OUT"/nsys-$n*.nsys-rep 2>/dev/null | head -1); [ -n "$r" ] || continue
+    nsys stats -q -r cuda_gpu_kern_sum,cuda_api_sum,cuda_gpu_mem_time_sum -f csv -o "$OUT/nsys-$n" "$r" > /dev/null 2>&1
+    rm -f "${r%.nsys-rep}.sqlite"
   done
 else
   echo "no nsys on this image, skipping kernel summaries"
