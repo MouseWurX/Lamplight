@@ -45,6 +45,24 @@ had a card test, one key a row). No engine change yet.
 - pf-35b: 1st try no nsys (fixed 6af623e), 2nd and later tries "no RTX 5090 free" (from ~13:00 UTC Dec 7). Asked
   the stand-in thread for sm_120 fallback cards (RTX 5080 16 GB) and retries. Combined-winners rows added (1e4d32a).
 
+**Dec 8 update (owner: "extract kernel efficiency from Avalon's engine and systems and integrate into Lamplight";
+keep true 1-1 parity with Vulkan: every CUDA port gets its Vulkan version in the same PR; apply an idea to our other
+kernels where it fits):**
+- Queued (Dec 8, $4 cap each): `av-35b` (winners together vs Avalon) and `pf-35b` (Nsight kernel profile of both
+  engines); `qs-35b` (the ports, CUDA and Vulkan rows, `sweep-q35.txt`). The profile sets the order of the ports.
+- Done: 0316 `LLAMA_QSA_GATHER=1` (writing reads only the picked cells; stock ops, so CUDA, Vulkan and CPU run the same
+  path; processor test `lamplight/tests/qsa-gather.py`, same words). The first A/B says writing falls about the same
+  for both engines after a 43K read (ours 114 -> 77, Avalon 155 -> 111), so the writing gap is per word (MoE, hc,
+  GDN), not attention, and the reading gap (2,404 vs 6,036 at the same 4K step) is the big one.
+- Found: we already have sparse flash attention from the mask (CUDA `use_sparse`, Vulkan `fa_sparse_compact`), and
+  `ggml_flash_attn_ext_rows` (kv_rows) on CUDA and CPU but NOT on Vulkan (`supports_op` refuses `src[5]`).
+- Next, in order unless the profile says otherwise: (1) QSA prompt path by tiles of 16 queries with no `[n_kv, n_tokens]`
+  mask (Avalon `ggml_qsa_select_tiles`, `qsa-select.cu`, the tile-mask read in its fattn); (2) GDN prompt recurrence in
+  chunks on tensor cores (Avalon `gdn-wmma.cu`, GGML_CUDA_GDN_TC2; Vulkan with coopmat); (3) the hc pre/post fusions
+  (`qwen4-hc.cu`, `hc-mix.cu`); (4) MoE prompt kernels (`moe-f16.cu`, down rows in FP16, `moe-weighted-reduction`);
+  (5) the expert ring / lower working memory (`moe-ring*.h`, `ubatch_fit`). Avalon's Vulkan side has only the basic
+  hc and GDN shaders, so the Vulkan versions are ours to write.
+
 **Still to do:**
 1. Read the three pods' `ab-summary.txt` (branch `standin-results`, folders `runs/*-claude-project-thread-2ezk9p-*`).
    Winners = faster with words `a= d=`; send them to the GUPPI thread to turn on, and add the A/B pairs to the rival
@@ -98,5 +116,6 @@ https://github.com/freriadoc/Avalon (README "Qwen4-35B-A3B", PRs #94-#100).
 
 **Where the code is (code map):** `lamplight/bench/standin/pod-bench.sh` (hooks: `NEED27`, `NEEDVK`, `AB`, the
 "Lamplight 0302" block before the op checks), `ab-suites.sh` (`av_fetch`, `av_build`, `av_run`, `av_rows`,
-`sweep_rows`), `ab-summary.py`, `sweep-s35.txt`, `sweep-s27.txt`. Engine files the ports will touch:
+`sweep_rows`), `ab-summary.py`, `sweep-s35.txt`, `sweep-s27.txt`, `sweep-q35.txt`. 0316: `src/models/qwen4exp.cpp` `build_qsa_sel` (the gather block, "Lamplight 0316") and
+`build_attn_qsa` (the `rows` branch). Engine files the next ports will touch:
 `src/models/qwen4exp.cpp`, `ggml/src/ggml-cuda/` (gated-delta-net, fattn, topk, mmvq), `src/llama-graph.cpp`.

@@ -70,6 +70,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `lamplight/bench/standin/ab-suites.sh`, `ab-summary.py`, `sweep-*.txt` (0302): A/B suites on the stand-in (Avalon vs Lamplight, every off-by-default key); no llama.cpp file changes.
+- `src/models/qwen4exp.cpp`, `src/models/models.h` (0316): `build_qsa_sel` / `build_attn_qsa` gather each word's picked cells when few words are read (`LLAMA_QSA_GATHER=1`).
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294). No llama.cpp file changes.

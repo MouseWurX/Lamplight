@@ -861,7 +861,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
         llm_graph_input_kpool *                 inp_kpool,
         ggml_tensor *                           cur,
         ggml_tensor *                           inp_pos,
-        int                                     il) {
+        int                                     il,
+        ggml_tensor **                          rows_out) {
     const llama_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
 
     const int64_t idx_dim = hparams.indexer_head_size;
@@ -927,6 +928,65 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
 
     // flash attention requires an f16 mask
     const ggml_type type_mask = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
+
+    // Lamplight 0316 (LLAMA_QSA_GATHER=1, idea from Avalon, freriadoc/Avalon, MIT): few queries (writing, a draft's
+    // check) attend only their selected cells, gathered per query (stock get_rows, then flash attention with one
+    // stream per query), instead of scanning every cell of the chat behind a mask
+    // that keeps n_sel of them. A dense scan reads n_kv cells once for all queries, the gather n_sel cells per
+    // query (Avalon's margin of 4 for the scattered reads). One sequence only: the rows index one stream's cells.
+    if (rows_out && cparams.flash_attn && ubatch.n_seqs_unq == 1 && (cparams.kv_unified || cparams.n_seq_max == 1)) {
+        static const bool qsa_gather = [] { const char * e = getenv("LLAMA_QSA_GATHER"); return e && atoi(e) != 0; }();
+        const int64_t n_sel_g = kpool*n_top_pool + inp_kpool->tail_idxs->ne[0];
+        if (qsa_gather && 4*n_tokens*n_sel_g < inp_kpool->n_kv) {
+            const int64_t n_kv = inp_kpool->n_kv;
+
+            ggml_tensor * idx = ggml_get_rows(ctx0, inp_kpool->pool_idxs,
+                    ggml_reshape_1d(ctx0, top_k, n_top_pool*n_tokens)); // [kpool, n_top_pool*n_tokens]
+            idx = ggml_reshape_2d(ctx0, idx, kpool*n_top_pool, n_tokens);
+            idx = ggml_concat(ctx0, idx, inp_kpool->tail_idxs, 0); // [n_sel, n_tokens], n_kv for a missing cell
+            GGML_ASSERT(idx->ne[0] == inp_kpool->n_sel);
+
+            // live slots as in the dense scatter below: a picked pool is live when visible (score >= 0, else -inf),
+            // a tail cell unless it is the n_kv sentinel; live slots name disjoint cells
+            ggml_tensor * top_score = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, score, 1, n_pool, n_tokens), top_k);
+            ggml_tensor * live_pool = ggml_clamp(ctx0, ggml_scale_bias(ctx0, top_score, 1.0f, 1.0f), 0.0f, 1.0f);
+            live_pool = ggml_reshape_2d(ctx0, ggml_repeat_4d(ctx0, live_pool, kpool, n_top_pool, n_tokens, 1), kpool*n_top_pool, n_tokens);
+            ggml_tensor * live_tail = ggml_cast(ctx0, inp_kpool->tail_idxs, GGML_TYPE_F32);
+            live_tail = ggml_clamp(ctx0, ggml_scale_bias(ctx0, live_tail, -1.0f, (float) n_kv), 0.0f, 1.0f);
+            ggml_tensor * live = ggml_concat(ctx0, live_pool, live_tail, 0); // [n_sel, n_tokens], exactly 0 or 1
+            ggml_tensor * idx_f = ggml_cast(ctx0, idx, GGML_TYPE_F32);
+
+            // the lists padded with dead slots to the kernels' K/V step (FATTN_KQ_STRIDE, 256): CUDA's vec kernel
+            // and its grouped-query batching want whole steps
+            const int64_t n_pad = GGML_PAD(n_sel_g, 256) - n_sel_g;
+            if (n_pad > 0) {
+                ggml_tensor * zero = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_pad, n_tokens), 0.0f);
+                live  = ggml_concat(ctx0, live,  zero, 0);
+                idx_f = ggml_concat(ctx0, idx_f, zero, 0);
+            }
+
+            // a dead slot gathers cell 0 behind the mask: rows = live*idx
+            ggml_tensor * rows = ggml_cast(ctx0, ggml_mul(ctx0, idx_f, live), GGML_TYPE_I32);
+            cb(rows, "indexer_rows", il);
+
+            // 0 at a live slot, the lowest f16 at a dead one: (live - 1)*65504, exact on every backend (an f32 to f16
+            // overflow is not), and exp of it underflows to exactly 0 as -inf does
+            ggml_tensor * mask = ggml_scale_bias(ctx0, live, 65504.0f, -65504.0f);
+            mask = ggml_cast(ctx0, mask, GGML_TYPE_F16);
+            cb(mask, "indexer_sel", il);
+
+            ggml_build_forward_expand(gf, rows);
+            ggml_build_forward_expand(gf, mask);
+            static bool said = false;
+            if (!said) {
+                said = true;
+                LLAMA_LOG_INFO("%s: QSA gather on (LLAMA_QSA_GATHER): %lld queries read %lld of %lld cells each\n", __func__,
+                        (long long) n_tokens, (long long) n_sel_g, (long long) n_kv);
+            }
+            *rows_out = rows;
+            return mask;
+        }
+    }
 
     // keep the cells of the live picked pools and the tail, -inf elsewhere
     // all retained cells are in the token's sequence, so the kq_mask is not needed
@@ -1003,7 +1063,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
         ggml_tensor *             sel,
         int64_t                   n_sel,
         float                     kq_scale,
-        int                       il) {
+        int                       il,
+        ggml_tensor *             rows) {
     // rotate q/k/v before they reach a quantized cache, as the dense path does. the indexer
     // has already scored with its own query in build_qsa_sel, so the selection is unaffected.
     if (inp->self_k_rot[il]) {
@@ -1037,6 +1098,37 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
     ggml_tensor * k = mctx_cur->get_k(ctx0, il);
     ggml_tensor * v = mctx_cur->get_v(ctx0, il);
 
+    if (rows) {
+        // Lamplight 0316: each query attends its own gathered cells (Avalon's gather: stock get_rows and flash
+        // attention, so every backend runs it the same way); all heads of a cell are adjacent, so a gathered row is
+        // one whole cell
+        GGML_ASSERT(k->ne[3] == 1 && v->ne[3] == 1 && v->nb[1] < v->nb[2]);
+        const int64_t n_q    = rows->ne[1];
+        const int64_t n_list = rows->ne[0]; // n_sel padded to 256
+        GGML_ASSERT(n_list >= n_sel && sel->ne[0] == n_list && sel->ne[1] == n_q && q->ne[2] == n_q);
+
+        ggml_tensor * idx   = ggml_reshape_1d(ctx0, rows, n_list*n_q);
+        ggml_tensor * k_sel = ggml_get_rows(ctx0, ggml_view_2d(ctx0, k, k->ne[0]*k->ne[1], k->ne[2], k->nb[2], 0), idx);
+        ggml_tensor * v_sel = ggml_get_rows(ctx0, ggml_view_2d(ctx0, v, v->ne[0]*v->ne[1], v->ne[2], v->nb[2], 0), idx);
+        // get_rows gives f32 and flash attention reads f16, the type the dense path converts a quantized cache to
+        k_sel = ggml_reshape_4d(ctx0, ggml_cast(ctx0, k_sel, GGML_TYPE_F16), k->ne[0], k->ne[1], n_list, n_q);
+        v_sel = ggml_reshape_4d(ctx0, ggml_cast(ctx0, v_sel, GGML_TYPE_F16), v->ne[0], v->ne[1], n_list, n_q);
+        cb(k_sel, "qsa_k_sel", il);
+        cb(v_sel, "qsa_v_sel", il);
+
+        ggml_tensor * mask = ggml_reshape_4d(ctx0, sel, n_list, 1, 1, n_q);
+        cb(mask, "kq_mask_qsa", il);
+
+        // K/V carry one stream per query: build_attn_mha splits the queries to match
+        ggml_tensor * cur = build_attn_mha(q, k_sel, v_sel, nullptr, mask, nullptr, nullptr, nullptr, 0, kq_scale, il);
+        cb(cur, "kqv_out", il);
+
+        if (inp->self_v_rot[il]) {
+            cur = llama_mul_mat_hadamard(ctx0, cur, inp->self_v_rot[il]);
+        }
+        return cur;
+    }
+
     // the selection replaces the kq_mask: split it into the streams of the K view
     const int64_t n_stream = k->ne[3];
     GGML_ASSERT(sel->ne[0] == k->ne[2] && sel->ne[1] % n_stream == 0);
@@ -1067,7 +1159,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
     // indexer reads the same block input as q/k/v; no cache or no ratio means dense
     const bool qsa = inp_kpool != nullptr && hparams.dsv4_compress_ratios[il] > 0;
 
-    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il) : nullptr;
+    ggml_tensor * qsa_rows = nullptr;
+    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il, &qsa_rows) : nullptr;
 
     // Qwen3Next uses a single Q projection that outputs query + gate
     ggml_tensor * Qcur_full = build_lora_mm(model.layers[il].wq, cur, model.layers[il].wq_s); // [ (n_embd_head * 2) * n_head, n_tokens ]
@@ -1111,7 +1204,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
     const float kq_scale = hparams.f_attention_scale == 0.0f ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
 
     if (sel) {
-        cur = build_attn_qsa(inp, Qcur, Kcur, Vcur, sel, inp_kpool->n_sel, kq_scale, il);
+        cur = build_attn_qsa(inp, Qcur, Kcur, Vcur, sel, inp_kpool->n_sel, kq_scale, il, qsa_rows);
     } else {
         cur = build_attn(inp,
                     nullptr, nullptr, nullptr,
