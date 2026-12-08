@@ -1,0 +1,4 @@
+pod zl8n9f651wx7za
+price 0.39
+minutes 13.0
+spent_usd_about 0.08
