@@ -1,0 +1,4 @@
+pod xm44kvby8g7slz
+price 1.39
+minutes 9.0
+spent_usd_about 0.21

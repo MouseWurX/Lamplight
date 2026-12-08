@@ -11,3 +11,5 @@ perf-cuda-WICKBOOK-WICKBOOK_CUDA_MM_q8_ 04:25:15
 tbo-op-cuda-WICKBOOK-WICKBOOK_CUDA_MV_v1_ 04:25:47
 perf-cuda-WICKBOOK-WICKBOOK_CUDA_MV_v1_ 04:25:47
 perf-cuda-MUL_MAT-type_a_iq2_xxs_type_b_f32_m__17408_5120_ 04:26:19
+bench exited 04:26:46
+DONE 04:26:46
