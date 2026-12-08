@@ -16,7 +16,7 @@ exec > >(tee -a "$OUT/run.log") 2>&1
 echo "start $(date -u +%FT%TZ)"
 SP=""; SMI=""; HOLD=""
 cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; [ -n "$SMI" ] && kill "$SMI" 2>/dev/null; [ -n "$HOLD" ] && kill "$HOLD" 2>/dev/null
-  pkill -f llama-server 2>/dev/null; pkill -f test-backend-ops 2>/dev/null; pkill -f test-round-rows 2>/dev/null; echo "cleanup done $(date -u +%FT%TZ)"; }
+  pkill -f llama-server 2>/dev/null; pkill -f test-backend-ops 2>/dev/null; pkill -f test-round-rows 2>/dev/null; pkill -f test-llama-archs 2>/dev/null; echo "cleanup done $(date -u +%FT%TZ)"; }
 trap cleanup EXIT INT TERM
 phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
 # live results: the summary so far, after every row and test (the dispatcher pushes it at each new STATUS line)
@@ -27,10 +27,39 @@ phase setup
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq > "$OUT/apt.log" 2>&1
 apt-get install -y -qq curl unzip python3 libgomp1 libvulkan1 vulkan-tools libegl1 libgl1 libglvnd0 libx11-6 libxext6 libxcb1 > /dev/null 2>>"$OUT/apt.log"
+# the NVIDIA Vulkan driver: the container toolkit mounts libGLX_nvidia when NVIDIA_DRIVER_CAPABILITIES=all
+if ! ls /usr/share/vulkan/icd.d/nvidia_icd.json /etc/vulkan/icd.d/nvidia_icd.json > /dev/null 2>&1; then
+  LIB=$(ldconfig -p | grep -o '/[^ ]*libGLX_nvidia.so.0' | head -1)
+  [ -z "$LIB" ] && LIB=$(ls /usr/lib/x86_64-linux-gnu/libGLX_nvidia.so.* 2>/dev/null | head -1)
+  if [ -n "$LIB" ]; then
+    printf '{"file_format_version":"1.0.1","ICD":{"library_path":"%s","api_version":"1.4.0"}}\n' "$LIB" > "$W/nvidia_icd.json"
+    export VK_ICD_FILENAMES="$W/nvidia_icd.json"
+  else echo "no libGLX_nvidia: the pod needs NVIDIA_DRIVER_CAPABILITIES=all"; fi
+fi
+nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT/gpu.txt" 2>&1
+vulkaninfo --summary > "$OUT/vulkaninfo.txt" 2>&1
+HAVE_VK=0; grep -q 'PHYSICAL_DEVICE_TYPE_DISCRETE_GPU' "$OUT/vulkaninfo.txt" && HAVE_VK=1
+echo "vulkan device: $HAVE_VK" >> "$OUT/gpu.txt"
+# Without NVIDIA Vulkan (only llvmpipe; some RunPod hosts lack the driver's Vulkan part) every Vulkan row would be skipped.
+# When the request has Vulkan work, stop now and ask the dispatcher for another pod (it tries twice more).
+need_vk() { [ -z "${RUNS_LIST:-}" ] && return 0; for x in $RUNS_LIST; do case "$x" in cu*|cuda*) ;; *) return 0;; esac; done
+  case "${EXTRA_ROWS:-}" in *"|vk|"*) return 0;; esac; return 1; }
+if [ "$HAVE_VK" = 0 ] && need_vk && [ "${STANDIN_ALLOW_NO_VK:-0}" != 1 ]; then
+  phase novk
+  echo "retry: no NVIDIA Vulkan on this pod (vulkaninfo shows only llvmpipe); the dispatcher rents another" > "$OUT/summary.txt"
+  echo '{"verdict": "RETRY", "checks": ["no NVIDIA Vulkan on this pod"]}' > "$OUT/summary.json"
+  exit 0
+fi
 # models first: the longest wait
 M="$W/model.gguf"; D="$W/mtp.gguf"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
-dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!
+# the 27B and its MTP head (~13 GB) only when a 27B row will run: a request of only kernel tests (rr-*, tbo-*, op=, perf=,
+# py=, wbprof) and Qwen 4 rows does not need them (money, Dec 8)
+need_27b() { [ -z "${RUNS_LIST:-}" ] && return 0
+  printf '%s' "${EXTRA_ROWS:-}" | tr ';' '\n' | grep -v '|qwen4' | grep -q '|' && return 0
+  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*) ;; *) return 0;; esac; done; return 1; }
+d1=""; d2=""
+if need_27b; then dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; else echo "no 27B row asked: the 27B is not downloaded"; fi
 # Qwen 4 (35B-A3B, its MTP head inside the file), only when an extra row asks for it (5th field "qwen4"):
 # every part of one quant (Q4_QUANT, default UD-Q4_K_XL) from Q4_REPO, else the first Qwen4-35B-A3B GGUF repo found (unsloth first)
 Q4M=""; d3=""
@@ -83,12 +112,12 @@ else
   case "$CARCH" in ""|*[!0-9]*) CARCH=120;; esac
   J=$(( $(nproc) / 2 )); [ "$J" -lt 2 ] && J=2
   ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
-    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-cu.log" 2>&1 &&
+    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs > "$OUT/build-cu.log" 2>&1 &&
     nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1 ) & bc=$!
   ( mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
     SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
     cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-vk.log" 2>&1 &&
-    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops > "$OUT/build-vk.log" 2>&1 ) & bv=$!
+    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs > "$OUT/build-vk.log" 2>&1 ) & bv=$!
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
   wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
@@ -97,19 +126,6 @@ else
 fi
 CU="$W/cu/bin"; VK="$W/vk/bin"
 cat "$W/cu/commit.txt" "$W/vk/commit.txt" > "$OUT/lamplight-commit.txt" 2>/dev/null
-# the NVIDIA Vulkan driver: the container toolkit mounts libGLX_nvidia when NVIDIA_DRIVER_CAPABILITIES=all
-if ! ls /usr/share/vulkan/icd.d/nvidia_icd.json /etc/vulkan/icd.d/nvidia_icd.json > /dev/null 2>&1; then
-  LIB=$(ldconfig -p | grep -o '/[^ ]*libGLX_nvidia.so.0' | head -1)
-  [ -z "$LIB" ] && LIB=$(ls /usr/lib/x86_64-linux-gnu/libGLX_nvidia.so.* 2>/dev/null | head -1)
-  if [ -n "$LIB" ]; then
-    printf '{"file_format_version":"1.0.1","ICD":{"library_path":"%s","api_version":"1.4.0"}}\n' "$LIB" > "$W/nvidia_icd.json"
-    export VK_ICD_FILENAMES="$W/nvidia_icd.json"
-  else echo "no libGLX_nvidia: the pod needs NVIDIA_DRIVER_CAPABILITIES=all"; fi
-fi
-nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT/gpu.txt" 2>&1
-vulkaninfo --summary > "$OUT/vulkaninfo.txt" 2>&1
-HAVE_VK=0; grep -q 'PHYSICAL_DEVICE_TYPE_DISCRETE_GPU' "$OUT/vulkaninfo.txt" && HAVE_VK=1
-echo "vulkan device: $HAVE_VK" >> "$OUT/gpu.txt"
 # hold the card down to the owner's free memory
 if [ -x "$CU/vram-hold" ]; then
   "$CU/vram-hold" "$FREE_MIB" > "$OUT/hold.txt" 2>&1 & HOLD=$!
@@ -118,7 +134,7 @@ else echo "no vram-hold: card NOT held to 16 GB" > "$OUT/hold.txt"; fi
 cat "$OUT/gpu.txt" "$OUT/hold.txt"
 ( while :; do nvidia-smi --query-gpu=utilization.gpu,power.draw,memory.used --format=csv,noheader 2>/dev/null | sed "s/^/$(date +%T),/"; sleep 2; done ) > "$OUT/smi.csv" &
 SMI=$!
-wait $d1 $d2; ls -l "$M" "$D"
+[ -n "$d1" ] && { wait $d1 $d2; ls -l "$M" "$D"; }
 if [ -n "$d3" ]; then wait $d3; Q4M=$(cat "$W/q4/first.txt" 2>/dev/null); echo "qwen4 model: ${Q4M:-download failed, see q4-download.log}"; fi
 phase ready
 
@@ -127,6 +143,9 @@ t() { local name=$1; shift; want "$name" || return 0; phase "$name"
   timeout "${TO:-600}" "$@" > "$OUT/$name.txt" 2>&1; echo "exit $?" >> "$OUT/$name.txt"; live; }
 [ -x "$CU/test-round-rows" ] && { t rr-cuda "$CU/test-round-rows" CUDA0; t rr-cuda-exact "$CU/test-round-rows" CUDA0 --exact; }
 [ -x "$VK/test-round-rows" ] && [ "$HAVE_VK" = 1 ] && { t rr-vk "$VK/test-round-rows" Vulkan0; t rr-vk-exact "$VK/test-round-rows" Vulkan0 --exact; }
+# tiny made-up brains of each architecture on the card against the processor (0312: TLA_ARCHS, a regex, default ergo)
+[ -x "$CU/test-llama-archs" ] && t tla-cuda "$CU/test-llama-archs" -a "${TLA_ARCHS:-^ergo$}" -b CUDA0
+[ -x "$VK/test-llama-archs" ] && [ "$HAVE_VK" = 1 ] && t tla-vk "$VK/test-llama-archs" -a "${TLA_ARCHS:-^ergo$}" -b Vulkan0
 
 PORT=8094
 run() { # name bindir dev env args...
