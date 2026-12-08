@@ -1,6 +1,9 @@
 {
  "rows": {},
  "tests": {},
- "checks": [],
- "verdict": "RUNNING (so far no problems)"
+ "checks": [
+  "cu-q4-count: server did not start",
+  "cu-q4-plain: server did not start"
+ ],
+ "verdict": "RUNNING (so far CHECK)"
 }

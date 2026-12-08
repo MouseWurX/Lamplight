@@ -3,3 +3,8 @@ setup 10:10:46
 building 10:10:55
 ready 10:16:17
 download-qwen4 10:16:17
+run-cu-q4-plain 10:20:29
+download-qwen4 10:20:41
+run-cu-q4-count 10:20:41
+download-qwen4 10:20:56
+run-cu-q4d-plain 10:20:56
