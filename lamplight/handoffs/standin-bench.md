@@ -85,6 +85,3 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
   Now QuickEdit is turned off for the window at start (PowerShell SetConsoleMode, input mode is per console), the child
   logs to the file first and sends screen lines to the supervisor over IPC (never writes the console itself), and git calls
   time out after 3 min. Windows part unproven in our lab, as we have yet to test (no Windows here).
-- Dec 8: the window froze 90 min after a self-update (the owner had clicked in it: Windows QuickEdit pauses console writes).
-  Now QuickEdit is turned off for the window at start (PowerShell SetConsoleMode), the child logs to the file first and
-  sends screen lines to the supervisor over IPC, and git calls time out after 3 min. Windows part unproven in our lab, as we have yet to test.
