@@ -1,0 +1,4 @@
+pod h232adikj8l9gd
+price 0.39
+minutes 28.9
+spent_usd_about 0.19
