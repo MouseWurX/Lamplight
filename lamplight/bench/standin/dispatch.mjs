@@ -29,7 +29,7 @@ const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 10), MAXP = +(E.MA
 // A week of tests on ~$31 (the owner, Dec 8): a default cap of $1.50, at most HARD_MIN (90) minutes a pod, cards at
 // most MAX_PRICE ($1.50/h). A request may ask for more with "Standin-Cap:" and "Standin-MaxPrice:" (the RTX PRO cards).
 const DEFAULT_CAP = +(E.DEFAULT_CAP || 1.5), HARD_MIN = +(E.HARD_MIN || 90);
-const MAX_AGE_H = +(E.MAX_AGE_H || 12), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 0), REQUEUE_MIN = +(E.REQUEUE_MIN || 10);
+const MAX_AGE_H = +(E.MAX_AGE_H || 6), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 0), REQUEUE_MIN = +(E.REQUEUE_MIN || 10);
 // RTX 5090 and RTX 5080 (Blackwell like the desktop), then L40S (Ada, often free), then RTX PRO 5000 / 6000 Blackwell.
 // The pod builds for the card it gets; the memory hold keeps 16 GB free on any of them; the desktop estimate uses that
 // pod's own calibration rows. A name RunPod does not know just fails that call.
@@ -108,7 +108,22 @@ async function selfUpdate() {
   log(`loaded the newer dispatcher from ${SELF_BRANCH} (${hash(txt)}); starting it again`);
   return true;
 }
-let nextSelfCheck = 0;
+let nextSelfCheck = 0, nextLimitCheck = 0;
+// lamplight/bench/standin/budget-limit.txt on lamplight-next: "remaining_usd N". When its text changes, what is left to
+// spend becomes at most N from that moment (never more than before). Anyone who can push can only make the tests spend less.
+const LIMIT_URL = E.LIMIT_URL || SELF_URL.replace(/dispatch\.mjs$/, "budget-limit.txt");
+async function applyLimit() {
+  if (BUDGET === null) return;
+  const r = await fetch(LIMIT_URL, { signal: AbortSignal.timeout(30000) }).catch(() => null);
+  if (!r || !r.ok) return;
+  const txt = await r.text(), h = hash(txt), mark = path.join(HOME, "limit-applied.txt");
+  if (fs.existsSync(mark) && fs.readFileSync(mark, "utf8").trim() === h) return;
+  fs.writeFileSync(mark, h);
+  const m = txt.match(/^remaining_usd\s+([0-9.]+)/m); if (!m) return;
+  const lim = +m[1], left = BUDGET - spent - held;
+  if (lim < left) { BUDGET = +(spent + held + lim).toFixed(2); limited = true; addSpent(0); log(`budget limit from the repo: at most $${lim} more; budget now $${BUDGET} (spent $${spent.toFixed(2)}, held $${held.toFixed(2)})`); }
+  else log(`budget limit from the repo ($${lim} more) is not lower than what is left ($${left.toFixed(2)}); unchanged`);
+}
 const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000 });
 
 async function rp(method, p, body) {
@@ -152,9 +167,13 @@ function pushResults(folder, files, msg) {
 
 let BUDGET = E.STANDIN_BUDGET_USD ? +E.STANDIN_BUDGET_USD : null;
 const spentFile = path.join(HOME, "spent.json");
-let spent = fs.existsSync(spentFile) ? +JSON.parse(fs.readFileSync(spentFile, "utf8")).usd || 0 : 0;
+const saved = fs.existsSync(spentFile) ? JSON.parse(fs.readFileSync(spentFile, "utf8")) : {};
+let spent = +saved.usd || 0;
+// a limit applied from the repo survives a restart (balance.txt clears it)
+if (saved.limited && BUDGET !== null && +saved.budget < BUDGET) BUDGET = +saved.budget;
+let limited = !!saved.limited;
 let held = 0;
-const addSpent = (usd) => { spent += usd; fs.writeFileSync(spentFile, JSON.stringify({ usd: +spent.toFixed(2), budget: BUDGET })); };
+const addSpent = (usd) => { spent += usd; fs.writeFileSync(spentFile, JSON.stringify({ usd: +spent.toFixed(2), budget: BUDGET, limited })); };
 const doneFile = path.join(HOME, "done.json");
 const done = new Set(fs.existsSync(doneFile) ? JSON.parse(fs.readFileSync(doneFile, "utf8")) : []);
 const saveDone = () => fs.writeFileSync(doneFile, JSON.stringify([...done]));
@@ -303,6 +322,7 @@ process.on("SIGINT", stopAll); process.on("SIGTERM", stopAll); process.on("SIGHU
 if (!process.send) quickEditOff();   // no supervisor (SELF_UPDATE=0): this process owns the window
 log(`dispatcher up (${hash(fs.readFileSync(SELF, "utf8"))}${E.SELF_UPDATE !== "0" ? `, updates itself from ${SELF_BRANCH} when idle` : ""}): ${REPO}, up to ${MAX_PODS} pods, floor $${FLOOR}${BUDGET !== null ? `, budget $${BUDGET} (spent $${spent.toFixed(2)})` : ""}, ${GPUS.join("/")}, ${FREE_MIB} MiB free on the card`);
 for (;;) {
+  if (Date.now() >= nextLimitCheck) { nextLimitCheck = Date.now() + RELOAD_MIN * 60000; await applyLimit(); }
   // between runs only: no pod running and no rental being started
   if (E.STANDIN_CHILD === "1" && running.size === 0 && Date.now() >= nextSelfCheck) {
     nextSelfCheck = Date.now() + RELOAD_MIN * 60000;
@@ -313,7 +333,7 @@ for (;;) {
   const balFile = path.join(HOME, "balance.txt");
   if (fs.existsSync(balFile)) {
     const nb = parseFloat(fs.readFileSync(balFile, "utf8").replace(/[^0-9.]/g, ""));
-    if (nb > 0) { BUDGET = +(nb - FLOOR).toFixed(2); spent = 0; addSpent(0); log(`new balance $${nb}: budget now $${BUDGET}, spent reset to $0`); }
+    if (nb > 0) { BUDGET = +(nb - FLOOR).toFixed(2); spent = 0; limited = false; addSpent(0); log(`new balance $${nb}: budget now $${BUDGET}, spent reset to $0`); }
     else log("balance.txt has no number in it; ignored");
     fs.renameSync(balFile, path.join(HOME, "balance.used.txt"));
   }
@@ -344,9 +364,10 @@ for (;;) {
       if (waiting.has(run)) reqs.set(run, req);
       const age = req.queued ? (Date.now() - Date.parse(req.queued)) / 3600e3 : 0;
       if (age > MAX_AGE_H) { if (waiting.has(run)) { waiting.delete(run); pushResults(folders.get(run) || `runs/expired-${run}`, { "summary.txt": `not run: no card free on RunPod for ${MAX_AGE_H} h\n` }, `stand-in ${run}: gave up`); } done.add(run); saveDone(); continue; }
-      // Batching (the owner, Dec 7): one test at a time per commit, and a newer commit replaces a test not started yet (queued or waiting for a card).
+      // Batching (the owner, Dec 7; pruning Dec 8): one test at a time per commit, and one live request per branch: a newer
+      // commit on the branch (queued, running or finished) replaces a test not started yet. Requests older than MAX_AGE_H (6) drop.
       const key = (o) => `${o.runs || ""}|${o.rows || ""}`;
-      const newer = all.find((o) => o !== req && o.branch === req.branch && o.ref !== req.ref && String(o.queued) > String(req.queued) && (!done.has(String(o.run)) || running.has(String(o.run)) || waiting.has(String(o.run))));
+      const newer = all.find((o) => o !== req && o.branch === req.branch && o.ref !== req.ref && String(o.queued) > String(req.queued));
       if (newer) {   // not started yet (a running test is skipped above)
         waiting.delete(run); done.add(run); saveDone();
         log(`run ${run}: replaced by run ${newer.run} (newer commit ${String(newer.ref).slice(0, 8)} on ${req.branch})`);
