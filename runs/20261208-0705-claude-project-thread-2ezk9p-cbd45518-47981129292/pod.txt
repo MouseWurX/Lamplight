@@ -1,0 +1,4 @@
+pod nm5bqznu8v50qa
+price 1.09
+minutes 29.7
+spent_usd_about 0.54
