@@ -1508,13 +1508,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `common/parsers/qwen3-coder.cpp`, `tests/test-chat.cpp`.
 - **Re-check on rebase:** `qwen3-coder.cpp`'s `arg_string`/`arg_close` and its final `return`; `common_chat_peg_mapper::map`'s handling of `TOOL_ARG_CLOSE` (closes the string quote) and of several `content` nodes (joined).
 - **Tests:** `test-chat` `test_qwen4_long_code_tool_calls`: run_code (language, code, tests) with Python/LaTeX, Lean and JavaScript (CRLF) payloads over 4,000 characters, thinking on and off, two calls in a turn, a JSON-valued `tests` list, a string-or-null argument that looks like JSON, the history rendered from an OpenAI JSON arguments string, a `</parameter>` line in code, the JSON form and text after a call kept. Each one streamed a codepoint at a time, matched against the grammar, and rendered back through the template. Dec 7 2026, cloud CPU: all chat tests pass (test-chat, test-chat-peg-parser, test-chat-auto-parser, test-chat-template).
+- **Open:** when a real Qwen 4 file is out, one llama-server run with the Models project's `run_code` tool and a long Lean/LaTeX task, checking the arguments byte for byte (unproven in our lab, as we have yet to test). A cloud CPU run of a small Qwen 4 quant is enough. (From its finished handoff, removed in 0316.)
 
 ### 0300-cuda-arange-check: CUDA's support check of ARANGE reads no source (on, a fix)
 - **Why:** draft-mtp crashed on Qwen 4 at load and inside `--fit on`'s memory probe (Lightsmith's report, Dec 7).
 - **How:** `ggml/src/ggml-cuda/ggml-cuda.cu`, `ggml_backend_cuda_device_supports_op`: `GGML_OP_ARANGE` returns `op->type == GGML_TYPE_F32` before the PAD_REFLECT_1D / TIMESTEP_EMBEDDING / LEAKY_RELU group that 0182 gave a `src[0]` check. Who builds an arange: `src/llama-graph.cpp` (the conv rollback slots, `[TAG_RECURRENT_ROLLBACK_SPLITS]`, when `n_rs_seq` > 0 without replay), `src/models/glm5-next.cpp`, `dflash.cpp`, `minimax-m3.cpp`.
 - **Test key:** `LLAMA_TEST_N_RS_SEQ=N` in `common/common.cpp` (`common_context_params_to_llama`), rollback states without drafting.
 - **Re-check on rebase:** with 0182 dropped (upstream b12928+), check upstream's own `supports_op` for ARANGE.
-- **Tests:** `lamplight/bench/mtp-q4` jobs 03 (crash) and 04 (fixed) on a rented card; any arange graph under `test-backend-ops -o ARANGE`.
+- **Tests:** the mtp-q4 kit's jobs 03 (crash) and 04 (fixed) on a rented card (kit removed in 0316; last at commit a3bacc61f); any arange graph under `test-backend-ops -o ARANGE`.
 
 ### 0303-health-loading: the health check says "starting" while the model loads (`LAMPLIGHT_HEALTH_LOADING`)
 - **Why:** RunPod's serverless load balancer (Lightsmith's A8 worker) reads 204 as initializing and any code but 200/204 as unhealthy; upstream answers 503 while loading, so a loading worker looked dead.
@@ -1529,6 +1530,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** no change.
 - **Re-check on rebase:** nothing upstream. Scripts run from the repo root, so the moves change no behaviour; the release zip keeps `lamplight-vulkan.json` beside `ggml-vulkan`.
 - **Tests:** `bash -n` on the moved scripts; workflow paths checked with `git grep`.
+
+### 0316-tidy-removals: finished kit and handoff removed (no engine change)
+- **What:** `lamplight/bench/mtp-q4/` (the Qwen 4 draft-mtp crash kit; 0300 fixed the crash, its run ended; last at a3bacc61f) and `lamplight/handoffs/qwen-tool-long-code.md` (0296 merged; its one open item is in 0296's section). The owner's ok, Dec 7.
+- **Words:** no change.
 
 ### 0276-qwen4-convert: Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp
 - **Why:** transformers #51678 adds `qwen4` (dense) and `qwen4_moe`, the Qwen4-Exp design under new class names; our converter didn't know the names.
