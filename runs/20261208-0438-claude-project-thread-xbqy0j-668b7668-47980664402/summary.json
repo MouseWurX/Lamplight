@@ -13,6 +13,17 @@
    "line": "2/2 backends passed",
    "fails": []
   },
+  "tbo-py-cuda-expert-dials": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": [
+    "FAIL the grouped brain writes the same words (F32) ('\u5c06\u662f_linux Hilfe validate nieruchomo prevState \u0412\u043e\u0437\u043c\u043e\u0436\u043d\u043einstallerHolaoho\"][$IB forgiveness Basically \u043e\u0431\u0440\u0430\u0442 \u05d5\u05db\u05d5+i\u76f4\u7ebfinitial\\n\\n' vs '(UnmanagedType rugged:Object Patri\u4e94\u4e00 provenRequested\u1303\ufffd\u4e0d\u5408\u7406\ud83d\udc61\u4ea7\u54c1\u7814\u53d1(URLolumnJapan\u05e1\u05d9\u05db\u05d5\u05dd tried HCI_preview Dub_scan \u0432\u044b\u0433\u043e\u0434\u6b66\u4fa0\u54b8\u9633\\n\\n')",
+    "FAIL skip: the RAM buffer is smaller by the cut experts (0.422 MiB) (None -> None)",
+    "FAIL groups + live mask match the whole brain + live mask",
+    "3 FAILED"
+   ]
+  },
   "tbo-py-cuda-quality-mix": {
    "exit": "1",
    "ok": false,
@@ -30,6 +41,7 @@
   }
  },
  "checks": [
+  "tbo-py-cuda-expert-dials: exit 1",
   "tbo-py-cuda-quality-mix: exit 1"
  ],
  "perf": {

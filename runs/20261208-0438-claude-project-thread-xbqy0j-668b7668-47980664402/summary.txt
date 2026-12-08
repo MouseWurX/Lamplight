@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - tbo-py-cuda-quality-mix: exit 1
+Lamplight stand-in bench: RUNNING (so far CHECK) - tbo-py-cuda-expert-dials: exit 1; tbo-py-cuda-quality-mix: exit 1
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -7,6 +7,11 @@ built on the pod: 668b766
 Tests
   tbo-op-cuda-WICKBOOK pass  2/2 backends passed
   tbo-op-vk-WICKBOOK pass  2/2 backends passed
+  tbo-py-cuda-expert-dials FAIL (exit 1)  
+      FAIL the grouped brain writes the same words (F32) ('将是_linux Hilfe validate nieruchomo prevState ВозможноinstallerHolaoho"][$IB forgiveness Basically обрат וכו
+      FAIL skip: the RAM buffer is smaller by the cut experts (0.422 MiB) (None -> None)
+      FAIL groups + live mask match the whole brain + live mask
+      3 FAILED
   tbo-py-cuda-quality-mix FAIL (exit 1)  test-backend-ops: 36/36 tests passed Backend CUDA0: [1;32mOK[0m
       FAIL A1 processor: KLD against that twin below 1e-3 (8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3,q3_0-q3_0,q4_0-q3_0,q2_kv-q2_kv,q4_0-q2_kv | NATIVE_FP8 = 1 | BLACKWE
       FAIL A1 card: KLD against that twin below 1e-3 (8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3,q3_0-q3_0,q4_0-q3_0,q2_kv-q2_kv,q4_0-q2_kv | NATIVE_FP8 = 1 | BLACKWELL_NA
