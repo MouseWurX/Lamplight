@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: CHECK
 NVIDIA L40S, 595.112.07, 46068 MiB
 vulkan device: 1
 total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
@@ -28,6 +28,7 @@ ll-ub16k-mtp                    36.3    0.30       424    0.16     101.84 326/37
 av-plain                       101.5    1.00      5441    1.00       7.99      -     44502       86.0    1.00  base           GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256 | -c 65536 -b 16384 -ub 16384 -fa on -ctk q8_0 -ctv q8_0 
 av-mtp                         184.7    1.82      7152    1.31       6.12 324/353     44500      100.8    1.17  aX dX          GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256 | -c 65536 -b 16384 -ub 16384 -fa on -ctk q8_0 -ctv q8_0 -md /workspace/w/a35-mtp.gguf --spec-type dra
 av-mtp-q4v                     177.0    1.74      7160    1.32       6.09 319/355     44500      111.4    1.30  aX dX          GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256 | -c 262144 -b 16384 -ub 16384 -fa on -ctk q8_0 -ctv q4_0 -md /workspace/w/a35-mtp.gguf --spec-type dr
+av-ub-4096                     101.6    1.00      5157    0.95       8.43      -     44500       82.6    0.96  aX dX          GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256 | -c 65536 -b 4096 -ub 4096 -fa on -ctk q8_0 -ctv q8_0 
 
 long w t/s: writing speed of the 32 words after the long read (Lamplight 0316).
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
