@@ -115,7 +115,16 @@ if [ "$L_OK" = 1 ] && want RG; then
   if [ -x "$W/round-graph" ]; then
     rg() { local name=$1 envs=$2; shift 2; echo "== $name: $envs $*" >> "$OUT/round-graph.txt"
       env $envs timeout 900 "$W/round-graph" "$M" "$@" > "$OUT/rg-$name.txt" 2>&1; echo "exit $?" >> "$OUT/rg-$name.txt"
-      grep -E "^round-graph|differs:" "$OUT/rg-$name.txt" | head -12 >> "$OUT/round-graph.txt"; }
+      grep -E "^round-graph|differs:|^first differing" "$OUT/rg-$name.txt" | head -12 >> "$OUT/round-graph.txt"; }
+    if [ -n "${RG_SET:-}" ]; then   # RG_SET="exact-4 exact-4-nodes ...": only these, names <env>-<N>[-nodes]
+      for x in $RG_SET; do
+        case "$x" in spec-*) r=${x##*-}; ev=${x#spec-}; ev=${ev%-*}   # spec-<E|exact|plain>-<R>: the guess-ahead walk
+          case "$ev" in exact) envs="GGML_CUDA_EXACT_ROUNDS=1 $R";; E) envs="$E $R";; *) envs="$R";; esac
+          rg "$x" "$envs" --spec "${SPEC_K:-400}" "$r" --prompt "$KIT/readme-excerpt.txt"; continue;; esac
+        n=${x%-nodes}; nn=${n##*-}; ev=${n%-*}; extra=""; [ "$x" != "$n" ] && extra=--nodes
+        case "$ev" in exact) envs="GGML_CUDA_EXACT_ROUNDS=1";; E) envs="$E";; S) envs="$S";; *) envs="";; esac
+        rg "$x" "$envs" "$nn" $extra; done
+    else
     rg plain-8   ""                         8
     rg exact-8   "GGML_CUDA_EXACT_ROUNDS=1" 8
     rg exact-16  "GGML_CUDA_EXACT_ROUNDS=1" 16
@@ -126,6 +135,7 @@ if [ "$L_OK" = 1 ] && want RG; then
     rg exact-8-nodes "GGML_CUDA_EXACT_ROUNDS=1" 8 --nodes
     rg E-8-fused "$E GGML_CUDA_EXACT_UNFUSE=0" 8
     rg E-8-noprod "$E GGML_CUDA_EXACT_PRODUCTS=0" 8
+    fi
   else echo "round-graph did not build" >> "$OUT/round-graph.txt"; fi
 fi
 if [ "$L_OK" = 1 ]; then
@@ -193,13 +203,13 @@ want fx-mtp    && fxrun fx-mtp --drafter mtp
 if command -v nsys >/dev/null && { [ -z "$ONLY" ] || want NS; }; then
   phase nsys
   ns() { local name=$1; shift
-    KEYS=a RUNS=1 MAXTOK=256 timeout 600 nsys profile -o "$OUT/ns-$name" --force-overwrite true -t cuda,nvtx --stats=false "$@" \
+    KEYS=a RUNS=1 MAXTOK=256 timeout 600 nsys profile -o "$OUT/ns-$name" --force-overwrite true -t cuda,nvtx --cuda-graph-trace=node --stats=false "$@" \
       > "$OUT/ns-$name.log" 2>&1 & SP=$!; }
   for n in L-XS L-XE fx-mtp L-plainE fx-plain; do
     if [ "$n" = L-plainE ]; then [ "$L_OK" = 1 ] || continue
       ns "$n" env $E "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 "${EMB[@]}"
     elif [ "$n" = fx-plain ]; then [ -n "$FX" ] || continue
-      ns "$n" "$FX" serve "$M" --host 127.0.0.1 --port $PORT --ctx 4096 --sessions 1 --kv 16 --kv-ram 0 --host-cache 0 --no-think --no-monitor --no-browser
+      ns "$n" "$FX" serve "$M" --host 127.0.0.1 --port $PORT --ctx 4096 --sessions 1 --kv 16 --kv-ram 0 --host-cache 0 --no-think --no-monitor --no-browser --no-spec --no-lookup
     elif [ "$n" = L-XS ] || [ "$n" = L-XE ]; then [ "$L_OK" = 1 ] || continue
       if [ "$n" = L-XS ]; then envs="$S $R"; else envs="$E $R"; fi
       ns "$n" env $envs "$W/b/bin/llama-server" -m "$M" -ngl 99 -fa on --host 127.0.0.1 --port $PORT --no-webui -c 4096 -np 1 $BEST

@@ -1,15 +1,20 @@
 // Lamplight round-graph: which step of the brain's graph gives a row different bits in a round of N words than when
 // that word is decoded alone (what a guess-ahead check must not do: the kept words must be plain decoding's).
 //   round-graph <model.gguf> [N=8] [--nodes] [-ngl 99]
+//   round-graph <model.gguf> --spec K R [--prompt FILE] [-ngl 99]
 // Reads a fixed prompt, decodes N words one at a time (plain, greedy), then reads the same prompt again in a second
 // context and checks those N words in one round. Without --nodes it compares only the logits (the graph runs as it
 // does in the server, every fusion on). With --nodes it also keeps every float32 step's rows (the scheduler then
 // runs node by node, so fusions can drop out) and prints the first steps whose rows differ, by layer and op.
+// --spec walks K plain words and checks them as a guess-ahead loop does: rounds of up to R words, keeping 1..R of
+// each (a fixed pattern) and removing the rest from memory (recurrent layers roll back, LLAMA_RS_REPLAY=1 as the
+// server's runs), then the next round from the first word not kept. It prints the first round whose kept rows differ.
 // Env keys (GGML_CUDA_EXACT_ROUNDS, GGML_CUDA_FLYX_ROUNDS, ...) are the caller's.
 #include "llama.h"
 #include "ggml.h"
 #include "ggml-backend.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -82,9 +87,11 @@ static bool cb(struct ggml_tensor * t, bool ask, void * ud) {
 
 int main(int argc, char ** argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s <model.gguf> [N=8] [--nodes] [-ngl 99]\n", argv[0]); return 2; }
-    int N = 8, ngl = 99; bool nodes = false;
+    int N = 8, ngl = 99; bool nodes = false; int spec_k = 0, spec_r = 4; const char * pfile = nullptr;
     for (int i = 2; i < argc; ++i) {
         if (!strcmp(argv[i], "--nodes")) nodes = true;
+        else if (!strcmp(argv[i], "--spec") && i + 2 < argc) { spec_k = atoi(argv[++i]); spec_r = atoi(argv[++i]); }
+        else if (!strcmp(argv[i], "--prompt") && i + 1 < argc) pfile = argv[++i];
         else if (!strcmp(argv[i], "-ngl") && i + 1 < argc) ngl = atoi(argv[++i]);
         else N = atoi(argv[i]);
     }
@@ -97,11 +104,93 @@ int main(int argc, char ** argv) {
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const int n_vocab = llama_vocab_n_tokens(vocab);
 
-    const char * text = "Write a short Python function that returns the n-th Fibonacci number, then explain it in two sentences.";
-    std::vector<llama_token> prompt(512);
-    int np = llama_tokenize(vocab, text, (int) strlen(text), prompt.data(), (int) prompt.size(), true, true);
+    std::string text = "Write a short Python function that returns the n-th Fibonacci number, then explain it in two sentences.";
+    if (pfile) {
+        FILE * f = fopen(pfile, "rb");
+        if (!f) { fprintf(stderr, "can't read %s\n", pfile); return 2; }
+        text.clear(); char buf[4096]; size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+        fclose(f);
+        text = "Summarize this in a few bullet points:\n\n" + text;
+    }
+    std::vector<llama_token> prompt(text.size() + 16);
+    int np = llama_tokenize(vocab, text.c_str(), (int) text.size(), prompt.data(), (int) prompt.size(), true, true);
     if (np <= 0) return 1;
     prompt.resize(np);
+
+    if (spec_k > 0) {
+        if (spec_r < 1 || spec_r > 16) { fprintf(stderr, "R must be 1..16\n"); return 2; }
+        auto ctx_of = [&](uint32_t n_rs) {
+            llama_context_params cp = llama_context_default_params();
+            cp.n_ctx = 8192; cp.n_batch = 2048; cp.n_ubatch = 512; cp.n_seq_max = 1; cp.n_rs_seq = n_rs;
+            cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+            return llama_init_from_model(model, cp);
+        };
+        auto read_prompt = [&](llama_context * c) {
+            llama_batch b = llama_batch_init(np, 0, 1);
+            for (int i = 0; i < np; ++i) { b.token[i] = prompt[i]; b.pos[i] = i; b.n_seq_id[i] = 1; b.seq_id[i][0] = 0; b.logits[i] = i == np - 1; }
+            b.n_tokens = np;
+            const int rc = llama_decode(c, b);
+            llama_batch_free(b);
+            return rc == 0;
+        };
+        auto argmax = [&](const float * l) { int b = 0; for (int i = 1; i < n_vocab; ++i) if (l[i] > l[b]) b = i; return b; };
+        // plain, one word at a time
+        llama_context * a = ctx_of(0);
+        if (!a || !read_prompt(a)) return 1;
+        std::vector<llama_token> words;
+        std::vector<std::vector<float>> la;
+        llama_token next = argmax(llama_get_logits_ith(a, -1));
+        for (int w = 0; w < spec_k; ++w) {
+            words.push_back(next);
+            llama_batch b = llama_batch_init(1, 0, 1);
+            b.token[0] = next; b.pos[0] = np + w; b.n_seq_id[0] = 1; b.seq_id[0][0] = 0; b.logits[0] = 1; b.n_tokens = 1;
+            if (llama_decode(a, b)) return 1;
+            llama_batch_free(b);
+            const float * l = llama_get_logits_ith(a, 0);
+            la.emplace_back(l, l + n_vocab);
+            next = argmax(l);
+        }
+        llama_free(a);
+        // the guess-ahead walk
+        llama_context * r = ctx_of((uint32_t) spec_r);
+        if (!r || !read_prompt(r)) return 1;
+        llama_memory_t mem = llama_get_memory(r);
+        int p = 0, round = 0, first_bad = -1, bad_rows = 0, top_changes = 0;
+        while (p < spec_k) {
+            const int n = std::min(spec_r, spec_k - p);
+            const int keep = 1 + (round * 5 + round / 3) % n;   // a fixed spread of kept counts
+            llama_batch b = llama_batch_init(n, 0, 1);
+            for (int w = 0; w < n; ++w) { b.token[w] = words[p + w]; b.pos[w] = np + p + w; b.n_seq_id[w] = 1; b.seq_id[w][0] = 0; b.logits[w] = 1; }
+            b.n_tokens = n;
+            if (llama_decode(r, b)) { fprintf(stderr, "decode failed at word %d\n", p); return 1; }
+            llama_batch_free(b);
+            for (int w = 0; w < keep; ++w) {
+                const float * l = llama_get_logits_ith(r, w);
+                float md = 0; for (int i = 0; i < n_vocab; ++i) md = std::max(md, std::fabs(l[i] - la[p + w][i]));
+                if (md != 0.0f) {
+                    ++bad_rows;
+                    const bool tc = argmax(l) != argmax(la[p + w].data());
+                    top_changes += tc;
+                    if (first_bad < 0) {
+                        first_bad = p + w;
+                        printf("first differing kept row: word %d (round %d of %d words, row %d, previous round kept %s), max diff %.3g%s\n",
+                               p + w, round, n, w, round == 0 ? "-" : "some", md, tc ? " (top word changes)" : "");
+                    }
+                }
+            }
+            if (keep < n && !llama_memory_seq_rm(mem, 0, np + p + keep, -1)) {
+                fprintf(stderr, "rollback refused at word %d (needs LLAMA_RS_REPLAY=1 on delta-net brains)\n", p + keep);
+                return 1;
+            }
+            p += keep; ++round;
+        }
+        printf("round-graph spec: %d words in %d rounds of up to %d, %d kept rows differ from plain, %d top words change\n",
+               spec_k, round, spec_r, bad_rows, top_changes);
+        llama_free(r);
+        llama_model_free(model);
+        return bad_rows ? 1 : 0;
+    }
 
     capture cap;
     auto make_ctx = [&]() {
