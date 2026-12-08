@@ -10,5 +10,6 @@ engine/slots     total t/s  per-slot  ms/step
 lamplight-base-1             None      None     None  errors ['<urlopen error [Errno 111] Connection refused>']
 lamplight-base-8             None      None     None  errors ['<urlopen error [Errno 111] Connection refused>', '<urlopen error [Errno 111] Connection refused>', '<urlopen error [Errno 111] Connection refused>']
 lamplight-base-16            None      None     None  errors ['<urlopen error [Errno 111] Connection refused>', '<urlopen error [Errno 111] Connection refused>', '<urlopen error [Errno 111] Connection refused>']
+lamplight-fitoff-1           None      None     None  errors ['<urlopen error [Errno 111] Connection refused>']
 
-GPU power: median 8 W, max 42 W over 1533 s
+GPU power: median 7 W, max 42 W over 1896 s
