@@ -1,0 +1,17 @@
+Lamplight stand-in bench: RUNNING (so far no problems)
+NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
+vulkan device: 1
+total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
+built on the pod: 90bc236
+
+Tests
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
+
+== A/B suites (0302)
+row                      short w t/s  x base  read t/s  x base 1st word s   kept  card MiB long w t/s  x base  words vs base  env/args
+ll-g-plain                     133.2    1.00      3103    1.00      13.90      -     31067       74.2    1.00  base           LLAMA_GUPPI=1 |  
+
+long w t/s: writing speed of the 32 words after the long read (Lamplight 0316).
+words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
