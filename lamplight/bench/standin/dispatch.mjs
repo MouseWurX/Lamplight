@@ -10,7 +10,7 @@
 // dispatcher then never commits more than that in total (each test's cap is held until it ends, then its real
 // cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account. A new balance:
 // write it into standin-dispatch/balance.txt; the running dispatcher takes it (budget = balance - floor, spent reset).
-// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (10), MAX_PRICE (2.8: the RTX PRO 6000 fallback is $2.69/h), MAX_AGE_H (12), POLL_S (60),
+// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (10), MAX_PRICE (1.5; RTX PRO cards only when a request allows $2.7/h), DEFAULT_CAP (1.5), HARD_MIN (90), MAX_AGE_H (12), POLL_S (60),
 //      REQUEUE_MIN (10: no card free keeps the request queued and tries again this often until MAX_AGE_H), RETRY_MIN (0),
 //      GPU_TYPES (see GPUS below), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
 //      SELF_UPDATE (1: when no pod runs, it checks lamplight-next every RELOAD_MIN (10) minutes and reloads itself with a
