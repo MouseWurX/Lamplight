@@ -13,18 +13,25 @@ remove_pod() { echo "removing pod $(date -u +%T)" >> "$OUT/STATUS"; sleep 2
   command -v runpodctl >/dev/null && runpodctl remove pod "$RUNPOD_POD_ID" && return
   [ -n "${RUNPOD_API_KEY:-}" ] && curl -fs -X DELETE -H "Authorization: Bearer $RUNPOD_API_KEY" "https://rest.runpod.io/v1/pods/$RUNPOD_POD_ID"; }
 ( sleep $((CAP_MIN * 60 + 300)); echo "CAP REACHED" >> "$OUT/STATUS"; remove_pod ) &
-OUT="$OUT" KIT="$KIT" bash "$KIT/pod-bench.sh" < /dev/null &
+# A branch can run its own task instead of the 27B bench: lamplight/bench/standin/task.sh at the requested commit
+# (off unless that file exists there). The task writes STATUS lines and summary.txt into $OUT as it goes.
+TASK=""
+if [ -n "${LAMPLIGHT_REF:-}" ] && curl -fsSL --retry 4 "https://raw.githubusercontent.com/${REPO:-MouseWurX/Lamplight}/$LAMPLIGHT_REF/lamplight/bench/standin/task.sh" -o "$KIT/task.sh" 2>/dev/null; then
+  TASK="$KIT/task.sh"; echo "task.sh from the commit $(date -u +%T)" >> "$OUT/STATUS"
+else rm -f "$KIT/task.sh"; fi
+OUT="$OUT" KIT="$KIT" bash "${TASK:-$KIT/pod-bench.sh}" < /dev/null &
 bp=$!
 while kill -0 $bp 2>/dev/null; do
   if [ "$(date +%s)" -ge "$soft" ]; then
     echo "soft cap: stopping the bench to keep results $(date -u +%T)" >> "$OUT/STATUS"; touch "$OUT/CAP_REACHED"
-    kill $bp; pkill -f pod-bench.sh; pkill -f llama-server; pkill -f client.py; pkill -f test-backend-ops; pkill -f vram-hold; sleep 5
+    kill $bp; pkill -f pod-bench.sh; pkill -f llama-server; pkill -f client.py; pkill -f test-backend-ops; pkill -f vram-hold
+    [ -n "$TASK" ] && { pkill -f task.sh; pkill -f llama-completion; pkill -f llama-perplexity; pkill -f llama-cli; }; sleep 5
     break
   fi
   sleep 10
 done
 wait $bp 2>/dev/null; echo "bench exited $(date -u +%T)" >> "$OUT/STATUS"
-[ -s "$OUT/summary.json" ] || python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.txt" 2>&1
+[ -n "$TASK" ] || [ -s "$OUT/summary.json" ] || python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.txt" 2>&1
 (cd "$OUT" && tar czf /workspace/out.tgz --exclude=out.tgz --exclude=STATUS --exclude=DONE . && mv /workspace/out.tgz "$OUT/")
 touch "$OUT/DONE"; echo "DONE $(date -u +%T)" >> "$OUT/STATUS"
 left=$((deadline - $(date +%s))); [ "$left" -gt 0 ] && sleep "$left"

@@ -17,6 +17,8 @@ Push a commit whose message has the line
 
 Optional lines: `Standin-Cap: 3` (USD, default 4, at most 12), `Standin-Runs: cu-g-plain cu-g-mtp rr-cuda` (only these),
 `Standin-Rows: myrow|cu|LLAMA_X=1|-md $D --spec-type draft-mtp;...` (extra rows). `Standin: build` only builds (free).
+Own task: a branch that holds `lamplight/bench/standin/task.sh` runs that file on the pod instead of the 27B bench (same
+pod, cap, live STATUS and summary.txt; the stand-in packs the logs and writes DONE). Remove it before the branch merges.
 Or: Actions tab, "Stand-in bench", Run workflow, pick a branch or commit.
 GitHub then queues the request on branch `standin-queue` (`requests/<run>.json`); the laptop dispatcher picks it up
 within a minute while it runs. A `CLAIMED` file appears in the results folder when its pod starts.
