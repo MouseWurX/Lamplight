@@ -13,6 +13,12 @@
    "line": "ALL PASS",
    "fails": []
   },
+  "lt-cvec-vk-27b": {
+   "exit": "0",
+   "ok": true,
+   "line": "ALL PASS",
+   "fails": []
+  },
   "lt-cvec-vk-tiny": {
    "exit": "0",
    "ok": true,
@@ -21,5 +27,5 @@
   }
  },
  "checks": [],
- "verdict": "RUNNING (so far no problems)"
+ "verdict": "CHECK"
 }

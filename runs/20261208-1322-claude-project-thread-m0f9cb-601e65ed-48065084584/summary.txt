@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: CHECK
 NVIDIA GeForce RTX 5080, 580.65.06, 16303 MiB
 vulkan device: 1
 total 15840 MiB, held 208 MiB, free now 15362 MiB (target 15360)
@@ -7,6 +7,7 @@ built on the pod: 601e65e
 Tests
   lt-cvec-cuda-27b pass  ALL PASS
   lt-cvec-cuda-tiny pass  ALL PASS
+  lt-cvec-vk-27b   pass  ALL PASS
   lt-cvec-vk-tiny  pass  ALL PASS
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
