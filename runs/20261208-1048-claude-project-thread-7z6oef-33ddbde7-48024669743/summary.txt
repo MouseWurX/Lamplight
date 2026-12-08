@@ -1,7 +1,8 @@
-RUNNING (so far: row turbo-small-1024K)
+PASS
 name, memory.total [MiB]
 NVIDIA RTX PRO 6000 Blackwell Server Edition, 97887 MiB
 commit 33ddbde
+model /workspace/model/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
 tiny test: all passed
 flat-256K rc=0 kv_mib=1800 compute_mib=0
 1071.58 card_peak_mib=26377 read_tps=8096.19 write_tps=94.66
@@ -25,3 +26,9 @@ turbo-1024K rc=0 kv_mib=7775 compute_mib=0
 4073.84 card_peak_mib=35357 read_tps=7002.94 write_tps=123.24
 turbo-small-1024K rc=0 kv_mib=7396 compute_mib=0
 4073.84 card_peak_mib=34979 read_tps=7174.86 write_tps=121.36
+q3flat-1024K rc=0 kv_mib=7200 compute_mib=0
+4073.83 card_peak_mib=34779 read_tps=8488.28 write_tps=115.89
+t8-1024K same words as flat q4_0: no
+turbo-1024K same words as flat q4_0: no
+turbo-small-1024K same words as flat q4_0: no
+q3flat-1024K same words as flat q4_0: no
