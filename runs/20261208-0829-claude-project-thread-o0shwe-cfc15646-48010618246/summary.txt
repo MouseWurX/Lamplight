@@ -1,0 +1,85 @@
+lamplight_ok=1 flyx=/workspace/cs/flyx/flyx-0.2.3-linux-x86_64-cuda13/bin/flyx
+cfc1564 cuda-stack kit: Dec 8 b run (word flip hunt, profile inside CUDA graphs; owner's go on the card)
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 97251 MiB):
+  Device 0: NVIDIA RTX PRO 6000 Blackwell Server Edition, compute capability 12.0, VMM: yes, VRAM: 97251 MiB
+test-round-rows on CUDA0
+  MUL_MAT     f16      m=256 k=2048: DIFFERS (15 of 15 round sizes differ)
+  MUL_MAT     q8_0     m=256 k=2048: DIFFERS (12 of 15 round sizes differ)
+  MUL_MAT     q4_0     m=256 k=2048: DIFFERS (12 of 15 round sizes differ)
+  MUL_MAT     q4_K     m=256 k=2048: DIFFERS (13 of 15 round sizes differ)
+  MUL_MAT     q5_K     m=256 k=2048: DIFFERS (14 of 15 round sizes differ)
+  MUL_MAT     q6_K     m=256 k=2048: DIFFERS (13 of 15 round sizes differ)
+  MUL_MAT     q3_K     m=256 k=2048: DIFFERS (14 of 15 round sizes differ)
+  MUL_MAT     q2_K     m=256 k=2048: DIFFERS (11 of 15 round sizes differ)
+  MUL_MAT     iq4_xs   m=256 k=2048: DIFFERS (11 of 15 round sizes differ)
+  MUL_MAT     iq3_xxs  m=256 k=2048: DIFFERS (8 of 15 round sizes differ)
+  MUL_MAT     iq3_s    m=256 k=2048: DIFFERS (12 of 15 round sizes differ)
+  MUL_MAT_ID  q4_K     m=128 k=1024: DIFFERS (8 of 15 round sizes differ)
+  MUL_MAT_ID  q8_0     m=128 k=1024: DIFFERS (15 of 15 round sizes differ)
+  MUL_MAT_ID  iq3_xxs  m=128 k=1024: DIFFERS (8 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=8/2 KV=512: DIFFERS (15 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=4/4 KV=512: DIFFERS (15 of 15 round sizes differ)
+  FLASH_ATTN  q8_0     D=128 H=8/2 KV=512: DIFFERS (14 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=8/2 KV=1280 (alone: 256 shorter): DIFFERS (15 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=4/4 KV=1280 (alone: 256 shorter): DIFFERS (15 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=256 H=24/4 KV=2048: DIFFERS (14 of 15 round sizes differ)
+test-round-rows: done (counts only; pass --exact to require exactness)
+exit 0
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 97251 MiB):
+  Device 0: NVIDIA RTX PRO 6000 Blackwell Server Edition, compute capability 12.0, VMM: yes, VRAM: 97251 MiB
+test-round-rows on CUDA0 (exact rounds)
+  MUL_MAT     f16      m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q8_0     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q4_0     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q4_K     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q5_K     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q6_K     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q3_K     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q2_K     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     iq4_xs   m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     iq3_xxs  m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     iq3_s    m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT_ID  q4_K     m=128 k=1024: exact (0 of 15 round sizes differ)
+  MUL_MAT_ID  q8_0     m=128 k=1024: exact (0 of 15 round sizes differ)
+  MUL_MAT_ID  iq3_xxs  m=128 k=1024: exact (0 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=8/2 KV=512: exact (0 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=4/4 KV=512: exact (0 of 15 round sizes differ)
+  FLASH_ATTN  q8_0     D=128 H=8/2 KV=512: exact (0 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=8/2 KV=1280 (alone: 256 shorter): exact (0 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=4/4 KV=1280 (alone: 256 shorter): exact (0 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=256 H=24/4 KV=2048: exact (0 of 15 round sizes differ)
+test-round-rows: OK, every row exact
+exit 0
+== spec-E-4: GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_FLYX_NORM_Q8=1 GGML_CUDA_FLYX_GLU_Q8=1 GGML_ALLOC_PLAN=1 LLAMA_RESERVE_AT_LOAD=1 GGML_CUDA_EXACT_ROUNDS=1 LLAMA_RS_REPLAY=1 LLAMA_CKPT_LEAN=1 --spec 400 4 --prompt /workspace/kit/readme-excerpt.txt
+first differing kept row: word 186 (round 93 of 4 words, row 0, previous round kept some), max diff 0.138
+round-graph spec: 400 words in 200 rounds of up to 4, 214 kept rows differ from plain, 0 top words change
+== spec-E-16: GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_FLYX_NORM_Q8=1 GGML_CUDA_FLYX_GLU_Q8=1 GGML_ALLOC_PLAN=1 LLAMA_RESERVE_AT_LOAD=1 GGML_CUDA_EXACT_ROUNDS=1 LLAMA_RS_REPLAY=1 LLAMA_CKPT_LEAN=1 --spec 400 16 --prompt /workspace/kit/readme-excerpt.txt
+first differing kept row: word 180 (round 30 of 16 words, row 0, previous round kept some), max diff 0.166
+round-graph spec: 400 words in 71 rounds of up to 16, 220 kept rows differ from plain, 0 top words change
+== spec-exact-4: GGML_CUDA_EXACT_ROUNDS=1 LLAMA_RS_REPLAY=1 LLAMA_CKPT_LEAN=1 --spec 400 4 --prompt /workspace/kit/readme-excerpt.txt
+first differing kept row: word 186 (round 93 of 4 words, row 0, previous round kept some), max diff 0.127
+round-graph spec: 400 words in 200 rounds of up to 4, 214 kept rows differ from plain, 0 top words change
+|   0  NVIDIA RTX PRO 6000 Blac...    On  |   00000000:41:00.0 Off |                    0 |
+
+run             code  explain  summary  ttft c  cold c  kept/drafted a,b,c         same words as plain / plainF / plainS / plainE (a,b,c)
+L-plainE        99.7     99.0     98.4   0.804   0.742  -, -, -                    ???= ???= ???=
+L-XE-mtp3      237.7    182.6    208.8   0.840   0.867  369/424, 306/485, 353/460  ???= ???= ???x
+fx-plain       111.5    111.9    112.1   0.321   0.321  -, -, -                    = = =
+fx-mtp         343.7    215.0    286.2   0.324   0.325  -, -, -                    = = =
+
+ttft c: first token on the summary prompt as timed (an engine may reuse its cache); cold c: on a prompt it has never seen.
+'=' same words, 'x' different, '?' no reference, '!' timed runs differ from each other.
+
+nsys L-XS API: cudaStreamSynchronize x9736; cudaMemcpyAsync x8686; cudaMemGetInfo x35; cudaMallocHost x11; cudaHostRegister x3; cudaGetDeviceProperties x146
+nsys L-XS GPU busy 1712.6 ms; top kernels: void k_bin_bcast<&op_add, float, float, float, c 114.3 ms x5095; void flyx::cuda::<unnamed>::k_round_blocks_split 110.5 ms x2024; k_flyx_swiglu_q8(const float *, const float *, f 103.2 ms x3029; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 95.2 ms x2022; void flyx::cuda::<unnamed>::k_round_blocks_split 82.5 ms x2034; void k_flyx_add_rms_norm_q8<(int)1024, (int)4>(c 78.4 ms x3465; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 63.2 ms x1200; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 60.3 ms x2171
+
+nsys L-XE API: cudaStreamSynchronize x9906; cudaMemcpyAsync x8795; cudaMemGetInfo x35; cudaMallocHost x11; cudaHostRegister x3; cudaGetDeviceProperties x146
+nsys L-XE GPU busy 1718.6 ms; top kernels: void k_bin_bcast<&op_add, float, float, float, c 114.5 ms x5098; void flyx::cuda::<unnamed>::k_round_blocks_split 109.3 ms x1976; k_flyx_swiglu_q8(const float *, const float *, f 103.6 ms x3043; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 91.3 ms x1980; void flyx::cuda::<unnamed>::k_round_blocks_split 80.8 ms x2030; void k_flyx_add_rms_norm_q8<(int)1024, (int)4>(c 78.0 ms x3441; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 64.9 ms x1228; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 59.4 ms x2124
+
+nsys fx-mtp API: cudaHostAlloc x8; cudaFreeHost x8; cudaGraphInstantiate x11; cudaMalloc x1194; cudaLaunchKernel x18409; cudaMemcpy x633
+nsys fx-mtp GPU busy 3052.8 ms; top kernels: void flyx::cuda::<unnamed>::k_round_blocks_warps 154.2 ms x4408; void flyx::cuda::<unnamed>::k_gdn_round<(int)128 140.1 ms x3888; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 126.7 ms x2673; void flyx::cuda::<unnamed>::k_round_blocks_split 121.3 ms x3726; void flyx::cuda::<unnamed>::k_sign_rough_lut<(in 102.1 ms x740; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 102.0 ms x2800; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 85.7 ms x2520; void flyx::cuda::<unnamed>::k_round_blocks_split 82.4 ms x1650
+
+nsys L-plainE API: cudaGetDeviceProperties x6; cuModuleGetLoadingMode x1; cuMemGetAllocationGranularity x1
+
+nsys fx-plain API: cudaHostAlloc x7; cudaMalloc x1171; cudaFreeHost x7; cudaMemcpy x383; cudaFree x1142; cuMemSetAccess x4
+nsys fx-plain GPU busy 6516.4 ms; top kernels: void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 689.4 ms x23599; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 477.5 ms x8208; void flyx::cuda::<unnamed>::k_gdn_round<(int)128 473.2 ms x24624; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 467.2 ms x9234; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 400.1 ms x14364; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 375.5 ms x14949; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 366.9 ms x12825; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 252.1 ms x522
