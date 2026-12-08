@@ -81,6 +81,33 @@
    ],
    "guppi_plan": {}
   },
+  "cu-q4d-hot4g": {
+   "tps": [
+    19.595796234527413,
+    19.91930990827433,
+    19.397823570715417
+   ],
+   "read_tps": 690.6782708800317,
+   "ttft_a": 0.6614546575001441,
+   "ttft_d": null,
+   "kept": [
+    "-",
+    "-",
+    "-"
+   ],
+   "same_words": [
+    "yes",
+    "yes",
+    "yes",
+    "-"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  },
   "cu-q4d-plain": {
    "tps": [
     18.455419659858812,
@@ -111,5 +138,5 @@
  },
  "tests": {},
  "checks": [],
- "verdict": "RUNNING (so far no problems)"
+ "verdict": "PASS"
 }

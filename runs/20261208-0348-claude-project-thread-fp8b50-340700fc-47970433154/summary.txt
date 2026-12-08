@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: PASS
 NVIDIA GeForce RTX 5090, 595.112.07, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -8,6 +8,7 @@ CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b
   cu-q4-count       19.5     19.1     19.8        639    0.65 / -         -, -, -          yes,yes,yes,-   -/-/-
   cu-q4-plain       19.5     19.5     19.3        659    0.73 / -         -, -, -          ref,ref,ref,-   -/-/-
   cu-q4d-hot1g      19.9     20.1     18.7        687    0.61 / -         -, -, -          yes,yes,yes,-   -/-/-
+  cu-q4d-hot4g      19.6     19.9     19.4        691    0.66 / -         -, -, -          yes,yes,yes,-   -/-/-
   cu-q4d-plain      18.5     18.7     18.9        394    0.69 / -         -, -, -          ref,ref,ref,-   -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
