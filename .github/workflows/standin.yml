@@ -67,6 +67,8 @@ jobs:
             line() { printf '%s\n' "$MSG" | sed -n "s/^$1:[[:space:]]*//Ip" | head -1 | tr -d '\r'; }
             v=$(line Standin)
             case "$v" in go*) build=true; go=true;; build*) build=true;; esac
+            # a "Standin: go" carried into a shared branch by a merge only builds (money, Dec 8)
+            case "$BR" in lamplight-next|master|main) go=false;; esac
             runs=$(line Standin-Runs); rows=$(line Standin-Rows); c=$(line Standin-Cap); [ -n "$c" ] && { cap="$c"; cap_set=true; }
             maxp=$(line Standin-MaxPrice)
             maxp=$(python3 -c "import sys; print(min(max(float(sys.argv[1]),0),3))" "$maxp" 2>/dev/null || echo "")

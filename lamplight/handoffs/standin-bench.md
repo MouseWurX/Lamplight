@@ -94,3 +94,6 @@ Later: a 4090 fallback (needs sm_89), a 6 GB hold row for the laptop's card clas
 - Dec 8 (money tight, ~$31 for a week): default cap $1.50 (old-workflow requests with cap 4 count as default), MAX_PRICE
   $1.50/h (Standin-MaxPrice: 2.7 allows RTX PRO), cheapest card first (5080, L40S, 5090), HARD_MIN 90 min a pod, and
   no 27B download for requests of kernel tests / Qwen 4 rows only (pod-bench need_27b, branches that merge lamplight-next).
+- Dec 8 5 AM: pruning: requests drop at 6 h (MAX_AGE_H), one live request per branch (any newer commit, even finished,
+  replaces a not-started one), a Standin: go merged into lamplight-next/master only builds. budget-limit.txt (repo) can
+  only lower what is left (remaining_usd N, read every 10 min, kept over restarts; balance.txt clears it). Set to 28.

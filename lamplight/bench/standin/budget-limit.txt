@@ -1,0 +1,4 @@
+remaining_usd 28
+# What the cloud tests may still spend from when this file changes (the laptop dispatcher reads it every 10 min,
+# even mid-run). It can only lower the budget. Dec 8 5:05 AM Edmonton: balance $41.85 at 3:53 AM, $10 floor, about $3.85
+# spent by tests since. Change the number to set a new limit.
