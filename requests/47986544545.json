@@ -1,0 +1,9 @@
+{
+ "run": "47986544545",
+ "branch": "claude/project-thread-fp8b50",
+ "ref": "c80fd76e4864c919fa7c81dc156bd5c71d92bae9",
+ "runs": "cu-q4-plain cu-q4-count cu-q4d-plain cu-q4d-hot1g cu-q4d-hot4g cu-q4d-heat1g cu-q4d-heat4g vk-q4d-plain vk-q4d-heat4g",
+ "rows": "q4-plain|cu|STANDIN_MODEL=qwen4-35b|-fa on -c 8192 -np 1 --lazy-mode on;q4-count|cu|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_COUNT=/workspace/w/q4-count.u32|-fa on -c 8192 -np 1 --lazy-mode on;q4d-plain|cu|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_DIRECT=1|-fa on -c 8192 -np 1 --lazy-mode on;q4d-hot1g|cu|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_DIRECT=1 LLAMA_TABLE_HOT=/workspace/w/q4-hot.u32 LLAMA_TABLE_HOT_MIB=1024|-fa on -c 8192 -np 1 --lazy-mode on;q4d-hot4g|cu|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_DIRECT=1 LLAMA_TABLE_HOT=/workspace/w/q4-hot.u32 LLAMA_TABLE_HOT_MIB=4096|-fa on -c 8192 -np 1 --lazy-mode on;q4d-heat1g|cu|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_DIRECT=1 LLAMA_TABLE_HOT_COUNTS=/workspace/w/q4-count.u32 LLAMA_TABLE_HOT_MIB=1024|-fa on -c 8192 -np 1 --lazy-mode on;q4d-heat4g|cu|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_DIRECT=1 LLAMA_TABLE_HOT_COUNTS=/workspace/w/q4-count.u32 LLAMA_TABLE_HOT_MIB=4096|-fa on -c 8192 -np 1 --lazy-mode on;q4d-plain|vk|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_DIRECT=1|-fa on -c 8192 -np 1 --lazy-mode on;q4d-heat4g|vk|STANDIN_MODEL=qwen4-35b LLAMA_TABLE_DIRECT=1 LLAMA_TABLE_HOT_COUNTS=/workspace/w/q4-count.u32 LLAMA_TABLE_HOT_MIB=4096|-fa on -c 8192 -np 1 --lazy-mode on",
+ "cap": 4.0,
+ "queued": "2026-12-08T06:01:37.253398+00:00"
+}
