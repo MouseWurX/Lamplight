@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: CHECK
 NVIDIA L40S, 595.112.07, 46068 MiB
 vulkan device: 1
 total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
@@ -14,6 +14,7 @@ row                      short w t/s  x base  read t/s  x base 1st word s   kept
 q35-base                        92.6    1.00       419    1.00     102.90      -     44380       69.4    1.00  base           LLAMA_GUPPI=1  |  
 q35-gather                      91.9    0.99       420    1.00     102.65      -     44380       64.9    0.94  a= dX          LLAMA_GUPPI=1 LLAMA_QSA_GATHER=1 |  
 q35-vk-base                     49.3    1.00       134    1.00     320.45      -     44735       35.0    1.00  base           LLAMA_GUPPI=1  |  
+q35-vk-gather                    7.6    0.15       124    0.92     347.03      -     44440       32.9    0.94  a= d=          LLAMA_GUPPI=1 LLAMA_QSA_GATHER=1 |  
 
 long w t/s: writing speed of the 32 words after the long read (Lamplight 0316).
 words: a/d = same answer as the base row in every timed run (=), or not (X). Avalon and Lamplight differ in math, so ll vs av words are not compared here.
