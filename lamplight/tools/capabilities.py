@@ -175,6 +175,7 @@ AREAS = [
     ("Tools, maps and test kits", r"bench|map|readme|tidy|audit|msvc|remove|standin|delete"),
 ]
 AREA_FIX = {
+    "0320": "Tools, maps and test kits", "0321": "Tools, maps and test kits",
     "0028": "Chat memory (KV cache) and context",
     "0181": "Server and API", "0184": "Server and API", "0220": "Server and API", "0296": "Server and API",
     "0217": "Tools, maps and test kits", "0218": "Tools, maps and test kits",

@@ -1774,6 +1774,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - On a rebase: nothing to move. After a merge or a release: re-run it. A new patch shows up once PATCHES.md has its `- `NNNN-name`` line and this file its heading.
 - Hand-kept parts of the script: `DEFAULT_FIX` (defaults the note doesn't state early), `AREA_FIX`, `CARD_LATER` (card results recorded after a note was written).
 
+### 0321-no-data-out-guard: no build or push without 0298 (no engine change)
+- **Why:** 0298 went into release 50 through the release branch only and was missing from lamplight-next (Dec 8); the next release would have shipped without it.
+- **Files:** `lamplight/ci/check-no-data-out.sh` (the check), `lamplight/ci/prepare.sh` (runs it in every by-hand build job), `.github/workflows/lamplight-guards.yml` (runs it on every push and pull request).
+- **On a rebase:** if 0298's code moves (a renamed function, a moved UI file), update the strings the check looks for in the same commit.
+- **Tests:** the check itself: passes on this branch, fails on lamplight-next before the carry-over.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.

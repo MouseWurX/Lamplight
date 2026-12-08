@@ -108,6 +108,8 @@ Kept by 0298 (no data out): each of these runs only when the owner asks for it. 
 | Web UI: pictures, favicons, HEIC decoder | `MarkdownContent/`, `utils/search-results.ts`, `utils/heic-to-jpeg.ts` | Never by itself (0298) |
 | Build time only | `.github/workflows/lamplight.yml`, `scripts/ui-assets.cmake` (HF bucket, off in our builds), `tools/connect/CMakeLists.txt` | GitHub's runners, not the owner's machine |
 
+Checked Dec 8 (0321) for patches merged after 0298: 0303 (`/health` answers while loading, inbound only), 0312 (Ergo, no network), 0315 (`GET/POST /control-vector` on the server's own port, inbound only; `llama-act-dump` reads local files), 0294 and 0320 (lab scripts, not shipped), 0291 (the stand-in bench talks to RunPod from the owner's laptop and GitHub, never from a shipped build). No new outbound path. Open pull requests add theirs when they merge: 0299 grow-load (PR 69) downloads a model the owner asked for and needs a row here. `lamplight/ci/check-no-data-out.sh` (0321) fails any build or push that lacks 0298.
+
 ## How a reply flows through it
 
 1. `tools/server/` takes the request, puts it in a slot, and turns the chat into a prompt (`common/chat.cpp`).
