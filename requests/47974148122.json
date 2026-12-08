@@ -1,0 +1,9 @@
+{
+ "run": "47974148122",
+ "branch": "claude/project-thread-7nimcv",
+ "ref": "69366c06b8cd3c1e1642395bab2b44622dc37d5c",
+ "runs": "cu-g-plain cu-g-mtp cu-async cu-maskpos cu-alloc cu-gatetime",
+ "rows": "async|cu|LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_CUDA_ASYNC_INPUTS=1|;maskpos|cu|LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_KQ_MASK_POS=1|-fa on;alloc|cu|LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 GGML_ALLOC_PLAN=1|;gatetime|cu|LLAMA_GUPPI=1 GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1 LLAMA_RS_REPLAY=1 LLAMA_SPEC_GATE_TIME=1|-md $D --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling",
+ "cap": 3.0,
+ "queued": "2026-12-08T06:09:50.895396+00:00"
+}
