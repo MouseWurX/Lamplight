@@ -6,6 +6,8 @@
 #        STOCK_TAG (b12359), LAMPLIGHT_REF (lamplight-next), FULL=1 (also 32K prompts).
 set -uo pipefail
 OUT="${OUT:-/workspace/bb-out}"; W=/workspace/bb; mkdir -p "$OUT" "$W"
+# the gather teacher, Inkling 2 Mini Heretic Q4_K_M (17.48 GB, sha256 5df3e717ba0d...)
+MODEL_URL="${MODEL_URL:-https://huggingface.co/mradermacher/Inkling-2-Mini-Heretic-GGUF/resolve/acc19f8fa0e521be7a42c86ec19640df732f424c/Inkling-2-Mini-Heretic.Q4_K_M.gguf}"
 STOCK_TAG="${STOCK_TAG:-b12359}"; LAMPLIGHT_REF="${LAMPLIGHT_REF:-lamplight-next}"
 [ -n "${KIT:-}" ] || exec > >(tee -a "$OUT/run.log") 2>&1   # under the stand-in, its pod-bench.sh already logs
 echo "start $(date -u +%FT%TZ)"
@@ -16,7 +18,8 @@ cleanup() {
   pkill -f llama-server 2>/dev/null; pkill -f llama-batched-bench 2>/dev/null; pkill -f 'nvidia-smi --query' 2>/dev/null; pkill -f 'nsys' 2>/dev/null
   echo "cleanup done $(date -u +%FT%TZ)"
 }
-trap cleanup EXIT INT TERM
+trap 'cleanup; [ -s "$OUT/summary.json" ] || { python3 "$(dirname "$0")/summarize.py" "$OUT" > "$OUT/summary.txt" 2>&1; echo "{\"kit\": \"batching\"}" > "$OUT/summary.json"; }' EXIT
+trap "exit 1" INT TERM
 
 # the money cap and the file server live in start.sh
 live() { python3 "$(dirname "$0")/summarize.py" "$OUT" RUNNING > "$OUT/summary.part" 2>&1 && mv "$OUT/summary.part" "$OUT/summary.txt"; }

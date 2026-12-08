@@ -5,8 +5,9 @@ import csv, glob, json, os, re, statistics, sys
 out = sys.argv[1]
 P = lambda *x: print(*x)
 running = len(sys.argv) > 2 and sys.argv[2] == 'RUNNING'
+rows_any = glob.glob(os.path.join(out, 'bb-*.jsonl'))
 fails = [os.path.basename(f) for f in glob.glob(os.path.join(out, 'bb-*.jsonl')) if os.path.getsize(f) == 0]
-P('Lamplight batching bench: ' + ('RUNNING (so far ' if running else '') + ('CHECK - no rows from ' + ' '.join(sorted(fails)) if fails else 'PASS') + (')' if running else ''))
+P('Lamplight batching bench: ' + ('RUNNING (so far ' if running else '') + ('CHECK - no rows from ' + ' '.join(sorted(fails)) if fails else 'PASS' if rows_any else 'CHECK - stopped before any bench row, see run.log') + (')' if running else ''))
 for f in ('lamplight-commit.txt',):
     if os.path.exists(os.path.join(out, f)): P('Lamplight commit', open(os.path.join(out, f)).read().strip())
 if os.path.exists(os.path.join(out, 'CAP_REACHED')): P('!! money cap reached, results may be partial')
