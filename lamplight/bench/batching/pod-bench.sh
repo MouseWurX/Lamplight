@@ -3,11 +3,11 @@
 # Measures why 8 slots give only ~1.3x of 1 slot: engine alone (llama-batched-bench) vs the server loop,
 # per-slot KV vs one shared pool (-kvu), q8_0 vs f16 KV, stock llama.cpp vs Lamplight, graph splits, nsys at 1 and 8 slots.
 # Needs: MODEL_URL (a GGUF) or MODEL (a local path). Optional: OUT (/workspace/bb-out),
-#        STOCK_TAG (b12359), LAMPLIGHT_REF (lamplight-next), QUICK=1 (8K prompts only).
+#        STOCK_TAG (b12359), LAMPLIGHT_REF (lamplight-next), FULL=1 (also 32K prompts).
 set -uo pipefail
 OUT="${OUT:-/workspace/bb-out}"; W=/workspace/bb; mkdir -p "$OUT" "$W"
 STOCK_TAG="${STOCK_TAG:-b12359}"; LAMPLIGHT_REF="${LAMPLIGHT_REF:-lamplight-next}"
-exec > >(tee -a "$OUT/run.log") 2>&1
+[ -n "${KIT:-}" ] || exec > >(tee -a "$OUT/run.log") 2>&1   # under the stand-in, its pod-bench.sh already logs
 echo "start $(date -u +%FT%TZ)"
 
 PIDS=()
@@ -19,6 +19,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # the money cap and the file server live in start.sh
+live() { python3 "$(dirname "$0")/summarize.py" "$OUT" RUNNING > "$OUT/summary.part" 2>&1 && mv "$OUT/summary.part" "$OUT/summary.txt"; }
 phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
 
 nvidia-smi --query-gpu=timestamp,power.draw,utilization.gpu,memory.used,clocks.sm --format=csv -l 1 > "$OUT/smi.csv" &
@@ -27,15 +28,20 @@ PIDS+=($!)
 phase building
 # ---- tools and builds
 export DEBIAN_FRONTEND=noninteractive
-command -v cmake >/dev/null || { apt-get update -qq && apt-get install -y -qq cmake ninja-build git curl > /dev/null; }
-command -v ninja >/dev/null || apt-get install -y -qq ninja-build > /dev/null
+apt-get update -qq > /dev/null 2>&1; apt-get install -y -qq cmake ninja-build git curl python3 > /dev/null 2>&1
+# build for the card this pod got (90 = H200, 120 = RTX 5090, 89 = L40S)
+CARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d " .")
+case "$CARCH" in ""|*[!0-9]*) CARCH=90;; esac
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader > "$OUT/gpu.txt" 2>&1
 build() { # dir
-  cmake -S "$1" -B "$1/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=90 \
-    -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF > "$OUT/cmake-$(basename "$1").log" 2>&1 &&
+  cmake -S "$1" -B "$1/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH \
+    -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF > "$OUT/cmake-$(basename "$1").log" 2>&1 &&
   cmake --build "$1/build" -j"$(nproc)" --target llama-batched-bench llama-server > "$OUT/build-$(basename "$1").log" 2>&1
 }
 [ -d "$W/stock" ] || git clone -q --depth 1 --branch "$STOCK_TAG" https://github.com/ggml-org/llama.cpp "$W/stock"
-[ -d "$W/lamplight" ] || git clone -q --depth 1 --branch "$LAMPLIGHT_REF" https://github.com/MouseWurX/Lamplight "$W/lamplight"
+# LAMPLIGHT_REF may be a branch or a commit
+[ -d "$W/lamplight/.git" ] || { git -C "$W/lamplight" init -q 2>/dev/null || { mkdir -p "$W/lamplight" && git -C "$W/lamplight" init -q; }
+  git -C "$W/lamplight" fetch -q --depth 1 https://github.com/MouseWurX/Lamplight "$LAMPLIGHT_REF" && git -C "$W/lamplight" checkout -q FETCH_HEAD; }
 ( cd "$W/lamplight" && git rev-parse --short HEAD > "$OUT/lamplight-commit.txt" )
 build "$W/stock" & b1=$!; build "$W/lamplight" & b2=$!
 # model download runs alongside the builds
@@ -50,7 +56,7 @@ phase "builds-done"
 BIN_stock="$W/stock/build/bin"; BIN_lamplight="$W/lamplight/build/bin"
 
 # ---- engine alone: llama-batched-bench. Config = name engine kv pool
-NPP="8192,32768"; [ "${QUICK:-0}" = 1 ] && NPP="8192"
+NPP="8192"; [ "${FULL:-0}" = 1 ] && NPP="8192,32768"   # 32K prompts double the time
 CONFIGS="A stock q8_0 kvu
 B stock q8_0 slot
 C stock f16 kvu
@@ -73,6 +79,7 @@ echo "$CONFIGS" | while read -r name eng kv pool envs; do
       echo "$name pp=$pp npl=$npl failed or timed out"
     done
   done
+  live
 done
 
 phase server-loop
@@ -80,13 +87,13 @@ phase server-loop
 for eng in stock lamplight; do
   for np in 1 8 16; do
     bin="BIN_$eng"; port=8090
-    "${!bin}/llama-server" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -np "$np" -c $(( np * 24576 )) \
+    "${!bin}/llama-server" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -np "$np" -c $(( np * 4096 )) \
       --port $port --no-webui > "$OUT/srv-$eng-$np.log" 2>&1 &
     sp=$!; PIDS+=($sp)
     for i in $(seq 1 180); do curl -fs "localhost:$port/health" >/dev/null && break; sleep 2; done
     python3 "$(dirname "$0")/load.py" --port $port --clients "$np" --tokens 256 --prompt-tokens 2000 > "$OUT/srv-$eng-$np.json" \
       || echo "server load $eng $np failed"
-    kill $sp; wait $sp 2>/dev/null
+    kill $sp; wait $sp 2>/dev/null; live
   done
 done
 
@@ -104,6 +111,6 @@ else
   echo "no nsys on this image, skipping kernel summaries"
 fi
 
-python3 "$(dirname "$0")/summarize.py" "$OUT" > "$OUT/summary.txt"
+python3 "$(dirname "$0")/summarize.py" "$OUT" > "$OUT/summary.txt"; echo '{"kit": "batching"}' > "$OUT/summary.json"
 cat "$OUT/summary.txt"
 echo "done $(date -u +%FT%TZ)"

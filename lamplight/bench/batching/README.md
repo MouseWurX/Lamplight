@@ -11,7 +11,18 @@ What it measures, all on the same GGUF:
 - Graph splits per config, GPU power each second, and nsys kernel summaries at 1 and 8 slots when nsys is present.
 - `summary.txt` puts it in one table: total t/s, per-slot t/s, ms per step, gain over 1 slot.
 
-## Launch (from a computer with `runpodctl` signed in)
+## Launch (the usual way: the stand-in dispatcher on the owner's laptop)
+Push a commit on a branch that has `.github/workflows/standin.yml`, with these lines in its message:
+
+    Standin: go
+    Standin-Runs: kit:batching
+    Standin-Cap: 6
+
+The stand-in pod (RTX 5090 or the next free card) then runs this kit instead of its own rows: it builds stock and the
+pushed commit for the card it got, and streams STATUS and summary.txt to branch `standin-results`. `FULL=1` is not
+reachable that way; 8K prompts only. The same hook takes any kit folder under `lamplight/bench/` with a `pod-bench.sh`.
+
+## Launch by hand (an H200 like the gather's)
 Keep $20 free on RunPod after the cap. `MODEL_URL` is the gather teacher GGUF (from the gather kit's settings).
 
     runpodctl create pod --name lamplight-batchbench --gpuType "NVIDIA H200" --gpuCount 1 --secureCloud \

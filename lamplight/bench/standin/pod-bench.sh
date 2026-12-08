@@ -21,6 +21,16 @@ trap cleanup EXIT INT TERM
 phase() { echo "$1 $(date -u +%T)" >> "$OUT/STATUS"; echo "== phase $1"; }
 # live results: the summary so far, after every row and test (the dispatcher pushes it at each new STATUS line)
 live() { PARTIAL=1 python3 -I "$KIT/summarize.py" "$OUT" "$KIT/calibration.json" > "$OUT/summary.part" 2>&1 && mv "$OUT/summary.part" "$OUT/summary.txt"; }
+# Another kit on the same dispatcher: "Standin-Runs: kit:<name>" runs lamplight/bench/<name>/pod-bench.sh from the tested
+# commit instead of the rows below (same pod, cap, live STATUS and results). That kit writes summary.txt and summary.json.
+case " ${RUNS_LIST:-} " in *" kit:"*)
+  k=$(echo " $RUNS_LIST " | grep -o ' kit:[A-Za-z0-9_-]*' | head -1 | cut -d: -f2); KD="$W/kit-$k"; mkdir -p "$KD"
+  phase "kit-$k"
+  for f in pod-bench.sh load.py summarize.py; do
+    curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/${LAMPLIGHT_REF:?}/lamplight/bench/$k/$f" -o "$KD/$f" || echo "fetch $k/$f failed"
+  done
+  OUT="$OUT" bash "$KD/pod-bench.sh"; exit $?;;
+esac
 want() { [ -z "${RUNS_LIST:-}" ] && return 0; case " $RUNS_LIST " in *" $1 "*) return 0;; esac; return 1; }
 
 phase setup
