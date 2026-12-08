@@ -5,6 +5,7 @@ total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
 built on the pod: 6691806
 
 Tests
+  tbo-op-cuda-WICKBOOK pass  2/2 backends passed
 
 WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kernels-*)
   stock: unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-IQ2_XXS.gguf
