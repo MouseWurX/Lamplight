@@ -15,5 +15,6 @@ lamplight-base-1             86.2      85.8     11.6
 lamplight-base-8            120.8      23.6    66.25
 lamplight-base-16           123.8      13.1   129.21
 lamplight-fitoff-1           86.1      85.8    11.61
+lamplight-fitoff-8          123.3      23.3    64.86
 
-GPU power: median 12 W, max 311 W over 822 s
+GPU power: median 12 W, max 311 W over 855 s
