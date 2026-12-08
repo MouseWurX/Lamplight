@@ -33,6 +33,15 @@
     "FAIL A1 card: KLD against that twin below 1e-3 (8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3,q3_0-q3_0,q4_0-q3_0,q2_kv-q2_kv,q4_0-q2_kv | NATIVE_FP8 = 1 | BLACKWELL_NATIVE_FP4 = 1 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 |"
    ]
   },
+  "tbo-py-vk-expert-dials": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": [
+    "FAIL skip: the RAM buffer is smaller by the cut experts (0.422 MiB) (None -> None)",
+    "1 FAILED"
+   ]
+  },
   "tbo-py-vk-quality-mix": {
    "exit": "0",
    "ok": true,
@@ -42,7 +51,8 @@
  },
  "checks": [
   "tbo-py-cuda-expert-dials: exit 1",
-  "tbo-py-cuda-quality-mix: exit 1"
+  "tbo-py-cuda-quality-mix: exit 1",
+  "tbo-py-vk-expert-dials: exit 1"
  ],
  "perf": {
   "perf-cuda-WICKBOOK": [
