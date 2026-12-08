@@ -2,3 +2,5 @@ booting 11:35:28
 preset: LAMPLIGHT_REF=claude/project-thread-o0shwe CAP_USD=4 ONLY="RG L-plainE L-XE-mtp3 L-df15E fx-plain fx-mtp NS" RG_SET="spec-E-4 spec-E-16" SPEC_K=400 
 setup 11:35:29
 building 11:36:04
+builds-done 11:42:52
+round-rows 11:42:52
