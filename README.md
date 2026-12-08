@@ -139,7 +139,7 @@ Turbo holds the lossy tricks: 4-bit and smaller chat memory, expert stand-ins (0
 mode-biased accept (0120). Their keys are off unless set. Bob sets them only when you pick Turbo and its quality check
 passed. Benchmarks above are all with Turbo off.
 
-Every key and what it does is in [lamplight/PATCHES.md](lamplight/PATCHES.md).
+Every key and what it does is in [lamplight/PATCHES.md](lamplight/PATCHES.md); one row per patch, with defaults and release, in [lamplight/CAPABILITIES.md](lamplight/CAPABILITIES.md).
 
 ## Where things are
 
@@ -148,6 +148,7 @@ Every key and what it does is in [lamplight/PATCHES.md](lamplight/PATCHES.md).
 | Untouched llama.cpp b12359 | branch `upstream-b12359` |
 | The last release | branch `lamplight` |
 | The next release | branch `lamplight-next` |
+| Every capability in one list (keys, defaults, release, tested) | [lamplight/CAPABILITIES.md](lamplight/CAPABILITIES.md) |
 | What each patch is for, and its keys | [lamplight/PATCHES.md](lamplight/PATCHES.md) |
 | Where each patch hooks into llama.cpp, and the rebase checklist | [lamplight/ENGINE-MAP.md](lamplight/ENGINE-MAP.md) |
 | Map of llama.cpp itself, and which parts we touch | [lamplight/llama-cpp-map.md](lamplight/llama-cpp-map.md) |

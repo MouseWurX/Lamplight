@@ -4,6 +4,7 @@ Lamplight, Bob's engine, is [llama.cpp](https://github.com/ggml-org/llama.cpp) *
 commit `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`, by the ggml authors, MIT licence) with our patches on top.
 This page is the map of llama.cpp itself: what lives where, and which parts our patches touch.
 [ENGINE-MAP.md](ENGINE-MAP.md) is the other half: each patch, its hooks, and the rebase checklist.
+[CAPABILITIES.md](CAPABILITIES.md) lists what each patch adds over this llama.cpp, with its keys, default and release (0320).
 
 Counts are from lamplight-next on Dec 7 2026: 193 patches that change llama.cpp files (0001 to 0303; reverted 0231, dropped 0273 and the eight removed by 0318 left out),
 recounted with git (each patch's commits since `lamplight/BASE`).
