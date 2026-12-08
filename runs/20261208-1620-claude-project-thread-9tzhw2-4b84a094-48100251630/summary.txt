@@ -16,5 +16,11 @@ Tests
       Backend Vulkan0: [1;31mFAIL[0m
       [1;31mFAIL[0m
 
+WickBook profile (wbprof): llama-bench, then the top kernels (files wbprof-kernels-*)
+  stock: unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-IQ2_XXS.gguf
+  wbprof-bench-cuda-stock
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | CUDA       |  99 |           pp512 |     2267.27 ± 361.93 |
+    | qwen35 4B IQ2_XXS - 2.0625 bpw |   1.41 GiB |     4.21 B | CUDA       |  99 |           tg128 |        344.34 ± 2.29 |
+
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.
