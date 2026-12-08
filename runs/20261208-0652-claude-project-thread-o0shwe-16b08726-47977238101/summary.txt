@@ -1,0 +1,81 @@
+lamplight_ok=1 flyx=/workspace/cs/flyx/flyx-0.2.3-linux-x86_64-cuda13/bin/flyx
+806d5ea Stand-in workflow: cuda-stack runs skip the GitHub builds
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 97251 MiB):
+  Device 0: NVIDIA RTX PRO 6000 Blackwell Server Edition, compute capability 12.0, VMM: yes, VRAM: 97251 MiB
+test-round-rows on CUDA0
+  MUL_MAT     f16      m=256 k=2048: DIFFERS (15 of 15 round sizes differ)
+  MUL_MAT     q8_0     m=256 k=2048: DIFFERS (12 of 15 round sizes differ)
+  MUL_MAT     q4_0     m=256 k=2048: DIFFERS (12 of 15 round sizes differ)
+  MUL_MAT     q4_K     m=256 k=2048: DIFFERS (13 of 15 round sizes differ)
+  MUL_MAT     q5_K     m=256 k=2048: DIFFERS (14 of 15 round sizes differ)
+  MUL_MAT     q6_K     m=256 k=2048: DIFFERS (13 of 15 round sizes differ)
+  MUL_MAT     q3_K     m=256 k=2048: DIFFERS (14 of 15 round sizes differ)
+  MUL_MAT     q2_K     m=256 k=2048: DIFFERS (11 of 15 round sizes differ)
+  MUL_MAT     iq4_xs   m=256 k=2048: DIFFERS (11 of 15 round sizes differ)
+  MUL_MAT     iq3_xxs  m=256 k=2048: DIFFERS (8 of 15 round sizes differ)
+  MUL_MAT     iq3_s    m=256 k=2048: DIFFERS (12 of 15 round sizes differ)
+  MUL_MAT_ID  q4_K     m=128 k=1024: DIFFERS (8 of 15 round sizes differ)
+  MUL_MAT_ID  q8_0     m=128 k=1024: DIFFERS (15 of 15 round sizes differ)
+  MUL_MAT_ID  iq3_xxs  m=128 k=1024: DIFFERS (8 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=8/2 KV=512: DIFFERS (15 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=4/4 KV=512: DIFFERS (15 of 15 round sizes differ)
+  FLASH_ATTN  q8_0     D=128 H=8/2 KV=512: DIFFERS (14 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=8/2 KV=1280 (alone: 256 shorter): DIFFERS (15 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=4/4 KV=1280 (alone: 256 shorter): DIFFERS (15 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=256 H=24/4 KV=2048: DIFFERS (14 of 15 round sizes differ)
+test-round-rows: done (counts only; pass --exact to require exactness)
+exit 0
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 97251 MiB):
+  Device 0: NVIDIA RTX PRO 6000 Blackwell Server Edition, compute capability 12.0, VMM: yes, VRAM: 97251 MiB
+test-round-rows on CUDA0 (exact rounds)
+  MUL_MAT     f16      m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q8_0     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q4_0     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q4_K     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q5_K     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q6_K     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q3_K     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     q2_K     m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     iq4_xs   m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     iq3_xxs  m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT     iq3_s    m=256 k=2048: exact (0 of 15 round sizes differ)
+  MUL_MAT_ID  q4_K     m=128 k=1024: exact (0 of 15 round sizes differ)
+  MUL_MAT_ID  q8_0     m=128 k=1024: exact (0 of 15 round sizes differ)
+  MUL_MAT_ID  iq3_xxs  m=128 k=1024: exact (0 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=8/2 KV=512: exact (0 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=4/4 KV=512: exact (0 of 15 round sizes differ)
+  FLASH_ATTN  q8_0     D=128 H=8/2 KV=512: exact (0 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=8/2 KV=1280 (alone: 256 shorter): exact (0 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=128 H=4/4 KV=1280 (alone: 256 shorter): exact (0 of 15 round sizes differ)
+  FLASH_ATTN  f16      D=256 H=24/4 KV=2048: exact (0 of 15 round sizes differ)
+test-round-rows: OK, every row exact
+exit 0
+|   0  NVIDIA RTX PRO 6000 Blac...    On  |   00000000:A1:00.0 Off |                    0 |
+
+run             code  explain  summary  ttft c  cold c  kept/drafted a,b,c         same words as plain / plainF / plainS / plainE (a,b,c)
+L-plainE        98.8     99.1     99.0   0.942   0.948  -, -, -                    ???= ???= ???=
+L-XE-mtp3      237.1    183.4    208.9   0.819   0.816  369/424, 306/485, 353/460  ???= ???= ???x
+L-XE-ng12      235.3    181.9    206.3   0.871   0.865  369/424, 306/485, 353/460  ???= ???= ???x
+L-XE-ng8       166.9    169.4    164.0   0.875   0.861  362/476, 305/497, 344/548  ???= ???= ???x
+L-df15E        329.3    180.7    237.3   1.013   1.007  430/563, 335/966, 400/772  ???= ???= ???=
+fx-plain       111.6    111.9    111.4   0.322   0.321  -, -, -                    = = =
+fx-dflash2     450.1    218.0    319.6   0.326   0.325  -, -, -                    = = =
+fx-mtp         342.7    214.1    285.4   0.325   0.324  -, -, -                    = = =
+
+ttft c: first token on the summary prompt as timed (an engine may reuse its cache); cold c: on a prompt it has never seen.
+'=' same words, 'x' different, '?' no reference, '!' timed runs differ from each other.
+
+nsys L-XS API: cudaStreamSynchronize x9736; cudaMemcpyAsync x8686; cudaMemGetInfo x35; cudaMallocHost x11; cudaGetDeviceProperties x146; cudaHostRegister x3
+nsys L-XS GPU busy 286.4 ms; top kernels: void k_bin_bcast<&op_add, float, float, float, c 16.4 ms x943; k_flyx_swiglu_q8(const float *, const float *, f 15.7 ms x457; void k_flyx_add_rms_norm_q8<(int)1024, (int)4>(c 13.1 ms x561; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 12.7 ms x275; void flyx::cuda::<unnamed>::k_round_blocks_warps 10.5 ms x270; void rms_norm_f32<(int)1024, (int)4, (bool)1, (b 10.0 ms x521; void flyx::cuda::<unnamed>::k_round_blocks_split 9.8 ms x230; void flyx::cuda::<unnamed>::k_round_blocks_split 9.8 ms x176
+
+nsys L-XE API: cudaStreamSynchronize x9906; cudaMemcpyAsync x8796; cudaMemGetInfo x35; cudaMallocHost x11; cudaHostRegister x3; cudaGetDeviceProperties x146
+nsys L-XE GPU busy 290.9 ms; top kernels: void k_bin_bcast<&op_add, float, float, float, c 16.3 ms x943; k_flyx_swiglu_q8(const float *, const float *, f 15.7 ms x457; void k_flyx_add_rms_norm_q8<(int)1024, (int)4>(c 13.0 ms x561; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 12.6 ms x275; void flyx::cuda::<unnamed>::k_round_blocks_warps 10.4 ms x270; void flyx::cuda::<unnamed>::k_round_blocks_split 9.9 ms x230; void flyx::cuda::<unnamed>::k_round_blocks_split 9.9 ms x176; void rms_norm_f32<(int)1024, (int)4, (bool)1, (b 9.8 ms x521
+
+nsys fx-mtp API: cudaHostAlloc x8; cudaMalloc x1194; cudaFreeHost x8; cudaMemcpy x633; cudaLaunchKernel x18409; cudaGraphInstantiate x11
+nsys fx-mtp GPU busy 364.5 ms; top kernels: void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 68.5 ms x984; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 59.8 ms x936; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 29.4 ms x432; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 20.4 ms x156; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 15.1 ms x204; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 13.8 ms x588; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 12.6 ms x192; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 11.8 ms x144
+
+nsys L-plainE API: cudaStreamSynchronize x10180; cudaMemcpyAsync x5868; cudaHostRegister x4; cudaMemGetInfo x16; cudaGetDeviceProperties x86; cudaLaunchKernelExC x23477
+nsys L-plainE GPU busy 328.4 ms; top kernels: void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 16.8 ms x404; void k_bin_bcast<&op_add, float, float, float, c 15.8 ms x1116; void flyx::cuda::<unnamed>::k_stage_q8_round_fas 15.7 ms x896; k_flyx_swiglu_q8(const float *, const float *, f 15.1 ms x512; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 14.8 ms x360; void flyx::cuda::<unnamed>::k_unpack_blocks<flyx 13.5 ms x240; void rms_norm_f32<(int)1024, (int)4, (bool)1, (b 13.2 ms x646; void flyx::cuda::<unnamed>::k_round_blocks_q8<fl 12.9 ms x318
+
+nsys fx-plain API: cudaHostAlloc x8; cudaMalloc x1194; cudaFreeHost x8; cudaLaunchKernel x18409; cudaGraphInstantiate x11; cudaMemcpy x633
+nsys fx-plain GPU busy 362.7 ms; top kernels: void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 68.1 ms x984; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 59.4 ms x936; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 29.2 ms x432; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 20.4 ms x156; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 15.0 ms x204; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 13.7 ms x588; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 12.6 ms x192; void flyx::cuda::<unnamed>::k_gemm_blocks_q8<fly 11.8 ms x144
