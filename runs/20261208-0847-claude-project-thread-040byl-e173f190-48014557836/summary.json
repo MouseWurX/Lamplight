@@ -297,6 +297,33 @@
    ],
    "guppi_plan": {}
   },
+  "vk-q4-old1": {
+   "tps": [
+    11.821939738223497,
+    11.18168739866741,
+    11.872716316822174
+   ],
+   "read_tps": 308.7477758098231,
+   "ttft_a": 1.246495482395403,
+   "ttft_d": null,
+   "kept": [
+    "238/272",
+    "176/236",
+    "183/220"
+   ],
+   "same_words": [
+    "NO",
+    "NO",
+    "NO",
+    "-"
+   ],
+   "desktop_est": [
+    null,
+    null,
+    null
+   ],
+   "guppi_plan": {}
+  },
   "vk-q4-old2": {
    "tps": [
     13.904043362672923,
@@ -391,6 +418,7 @@
   "cu-q4-ship2: words differ from plain (NO,NO,NO,-)",
   "cu-q4-ship3: words differ from plain (NO,NO,NO,-)",
   "vk-q4-new2: words differ from plain (NO,NO,NO,-)",
+  "vk-q4-old1: words differ from plain (NO,NO,NO,-)",
   "vk-q4-old2: words differ from plain (NO,NO,NO,-)",
   "vk-q4-ship2: words differ from plain (NO,NO,NO,-)"
  ],
