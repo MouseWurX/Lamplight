@@ -8,6 +8,7 @@ CUDA            code  explain  summary   read t/s  1st word s (a / d)   kept a,b
   cu-q4-keepall     45.4     47.2     44.6       1049    0.36 / -         -, -, -          yes,yes,yes,-   -/-/-
   cu-q4-plain       45.8     47.2     46.1       1072    0.33 / -         -, -, -          ref,ref,ref,-   -/-/-
   cu-q4-top50       45.6     45.3     44.5       1075    0.34 / -         -, -, -          NO,NO,NO,-      -/-/-
+  cu-q4d-plain      42.9     42.0     42.1        633    0.35 / -         -, -, -          ref,ref,ref,-   -/-/-
   GUPPI: no plan answer (this build has no GUPPI, or the server did not answer)
 
 Tests
