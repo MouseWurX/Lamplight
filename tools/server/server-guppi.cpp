@@ -47,6 +47,7 @@
 #define GUP_WRN(fmt, ...) LOG_WRN("guppi: " fmt, __VA_ARGS__)
 
 static common_json g_plan = nullptr;
+static bool g_mask_pos_by_guppi = false; // GUPPI set LLAMA_KQ_MASK_POS=1 (0026), so it may take it away for rings
 
 static std::string env_str(const char * k) {
     const char * v = getenv(k);
@@ -385,6 +386,9 @@ static guppi_measure guppi_measure_at(const common_params & p, const llama_model
     } else {
         env_set("LLAMA_KV_TIERS", L.tiers());
     }
+    if (g_mask_pos_by_guppi) {
+        if (L.rings.empty()) { env_set("LLAMA_KQ_MASK_POS", "1"); } else { env_unset("LLAMA_KQ_MASK_POS"); }
+    }
     try {
         const auto rows = common_fit_measure(p.model.get_paths(), &mp, &cp, nullptr, nullptr, GGML_LOG_LEVEL_ERROR);
         for (const auto & r : rows) {
@@ -489,6 +493,17 @@ void guppi_plan_load(common_params & p) {
         return;
     }
 
+    // 0026: flash attention reads each word's and each cell's position instead of a mask table, so a step's mask
+    // (step x chat x 2 bytes: 2 GiB at a 4096 step and 256K of chat) never takes card memory. Card-tested (5090 held to
+    // 16 GB, Dec 7, 27B): same words, same speed, GUPPI's chat 48K -> 53K; the leftovers audit (Dec 8): 256 MiB freed at
+    // 32K with a 4096 step. Set before the measures, so the plan counts the room. It falls back to the table by itself
+    // where it can't run (Vulkan, Metal, no flash attention, layers split). A hand-set value stays.
+    // Progressive Memory's rings need the table (0039), so a layout with rings is measured and run without it.
+    g_mask_pos_by_guppi = false;
+    if (env_str("LLAMA_KQ_MASK_POS").empty()) {
+        env_set("LLAMA_KQ_MASK_POS", "1");
+        g_mask_pos_by_guppi = true;
+    }
     bool mtp_by_guppi = false;
     // Qwen 4's MTP head drafts by default when the brain's file carries one (the owner, Dec 8: words repeat exactly with
     // it on, so it goes on; 5090 run 2 of the MTP-heads test: n-max 3 best on CUDA, 196/147/167 tok/s against 86 plain,
@@ -889,6 +904,14 @@ void guppi_plan_load(common_params & p) {
         env_unset("LLAMA_KV_TIERS");
     } else {
         env_set("LLAMA_KV_TIERS", pick.tiers());
+    }
+    if (g_mask_pos_by_guppi) {
+        if (pick.rings.empty()) {
+            env_set("LLAMA_KQ_MASK_POS", "1");
+        } else {
+            env_unset("LLAMA_KQ_MASK_POS");
+            notes.push_back("the position mask (0026) stays off: Progressive Memory's rings need the mask table");
+        }
     }
     if (guppi_has_guesser(p)) {
         // the guesser's chat memory follows the main one (it was measured that way)
