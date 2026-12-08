@@ -14,7 +14,7 @@ hand: `handoff-lamplight-2026-12-06-private.md`. Nothing private goes in this pu
 | 1 | Old project | Wrote this file and the private file | yes, 2026-12-06 |
 | 2 | Owner | Gave both files to the Lamplight project | yes, 2026-12-06 |
 | 3 | Lamplight project | Read both; wrote its confirmation or questions in section 9 (a commit to this file) | yes, 2026-12-06 |
-| 4 | Old project + its coordinator | Answered section 9 and ticked this row | |
+| 4 | Old project + its coordinator | Answered section 9 and ticked this row | yes, 2026-12-08 |
 
 ## 2. What the Lamplight project owns
 
