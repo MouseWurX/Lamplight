@@ -1,4 +1,4 @@
-Lamplight batching bench: RUNNING (so far PASS)
+Lamplight batching bench: PASS
 Lamplight commit bf7c23a
 
 == Engine alone (llama-batched-bench), decode only, tg=128
@@ -6,6 +6,9 @@ config/prompt   slots  total t/s  per-slot  ms/step  x vs 1 slot
 base-8192           1       62.1      62.1    16.10  1.00
 base-8192           8      228.5      28.6    35.01  3.68
 base-8192          16      313.4      19.6    51.06  5.04
+both-8192           1       78.9      78.9    12.67  1.00
+both-8192           8      289.7      36.2    27.61  3.67
+both-8192          16      376.1      23.5    42.54  4.77
 f16bias-8192        1       61.3      61.3    16.30  1.00
 f16bias-8192        8      231.6      28.9    34.54  3.78
 f16bias-8192       16      315.5      19.7    50.72  5.14
@@ -16,6 +19,8 @@ fuse-8192          16      364.6      22.8    43.88  4.66
 == Prefill, one slot (llama-batched-bench -ntg 1)
 base     prompt   2048      2008 t/s
 base     prompt   8192      1762 t/s
+both     prompt   2048      2469 t/s
+both     prompt   8192      2091 t/s
 f16bias  prompt   2048      2022 t/s
 f16bias  prompt   8192      1858 t/s
 fuse     prompt   2048      2447 t/s
@@ -24,4 +29,7 @@ fuse     prompt   8192      1912 t/s
 == Server loop (llama-server, q8_0 KV, per-slot, 2000-token prompts, 256 tokens each; base=temp 0.8, greedy=temp 0, bs=--backend-sampling, nocb=no continuous batching)
 engine/slots     total t/s  per-slot  ms/step
 
-GPU power: median 34 W, max 355 W over 1188 s
+GPU power: median 34 W, max 356 W over 1326 s
+words f16bias vs base: same same same
+words fuse vs base: same differ@5 differ@569
+words both vs base: same differ@5 differ@569
