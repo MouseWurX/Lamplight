@@ -140,11 +140,13 @@ const running = new Map(); // run -> pod id
 const waiting = new Map(); // run -> next try (ms), requests with no card free yet
 const folders = new Map(); // run -> its results folder, kept across tries
 
+const folderFor = (req) => folders.get(String(req.run)) || `runs/${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-")}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${req.run}`;
+const reqs = new Map(); // run -> request, for the runs running or waiting
+const held_ = new Set(); // runs held behind a test of the same commit (logged once)
 async function job(req) {
   const run = String(req.run), cap = Math.min(Math.max(+req.cap || 4, 0.5), 12);
   const capMin = Math.floor(cap / MAXP * 60);
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
-  const folder = folders.get(run) || `runs/${stamp}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${run}`;
+  const folder = folderFor(req);
   folders.set(run, folder);
   const b = await balance();
   if (b) {
@@ -283,8 +285,10 @@ for (;;) {
   if (q && fs.existsSync(path.join(q, "requests"))) {
     const resDir = branchDir("standin-results");
     const have = resDir && fs.existsSync(path.join(resDir, "runs")) ? fs.readdirSync(path.join(resDir, "runs")).join(" ") : "";
-    for (const f of fs.readdirSync(path.join(q, "requests")).filter((f) => f.endsWith(".json")).sort()) {
-      const req = JSON.parse(fs.readFileSync(path.join(q, "requests", f), "utf8")); const run = String(req.run);
+    const all = fs.readdirSync(path.join(q, "requests")).filter((f) => f.endsWith(".json")).sort()
+      .map((f) => { try { return JSON.parse(fs.readFileSync(path.join(q, "requests", f), "utf8")); } catch { return null; } }).filter(Boolean);
+    for (const req of all) {
+      const run = String(req.run);
       if (running.has(run) || (waiting.has(run) && waiting.get(run) > Date.now())) continue;
       if (!waiting.has(run) && !running.has(run)) {
         const mine = have.split(" ").find((d) => d.endsWith(`-${run}`));
@@ -292,10 +296,29 @@ for (;;) {
         if (sum && fs.existsSync(sum) && fs.readFileSync(sum, "utf8").startsWith("waiting:")) { folders.set(run, `runs/${mine}`); waiting.set(run, 0); }
       }
       if (!waiting.has(run) && (done.has(run) || have.includes(`-${run}`))) continue;
+      if (waiting.has(run)) reqs.set(run, req);
       const age = req.queued ? (Date.now() - Date.parse(req.queued)) / 3600e3 : 0;
       if (age > MAX_AGE_H) { if (waiting.has(run)) { waiting.delete(run); pushResults(folders.get(run) || `runs/expired-${run}`, { "summary.txt": `not run: no card free on RunPod for ${MAX_AGE_H} h\n` }, `stand-in ${run}: gave up`); } done.add(run); saveDone(); continue; }
+      // Batching (the owner, Dec 7): one test at a time per commit, and a newer commit replaces a test still waiting for a card.
+      const key = (o) => `${o.runs || ""}|${o.rows || ""}`;
+      const newer = all.find((o) => o !== req && o.branch === req.branch && o.ref !== req.ref && String(o.queued) > String(req.queued) && (!done.has(String(o.run)) || running.has(String(o.run)) || waiting.has(String(o.run))));
+      if (waiting.has(run) && newer) {
+        waiting.delete(run); done.add(run); saveDone();
+        log(`run ${run}: replaced by run ${newer.run} (newer commit ${String(newer.ref).slice(0, 8)} on ${req.branch})`);
+        pushResults(folderFor(req), { "summary.txt": `not run: replaced by run ${newer.run}, a newer commit (${String(newer.ref).slice(0, 8)}) on the same branch\n` }, `stand-in ${run}: replaced`);
+        continue;
+      }
+      const busy = [...running.keys(), ...waiting.keys()].filter((r) => r !== run && reqs.has(r)).map((r) => reqs.get(r));
+      const twin = busy.find((o) => o.ref === req.ref);
+      if (twin && key(twin) === key(req)) {
+        done.add(run); saveDone();
+        log(`run ${run}: same commit and tests as run ${twin.run}, which is already running or waiting`);
+        pushResults(folderFor(req), { "summary.txt": `not run: the same commit and tests as run ${twin.run}; its results are the answer\n` }, `stand-in ${run}: same as ${twin.run}`);
+        continue;
+      }
+      if (twin) { if (!held_.has(run)) { held_.add(run); log(`run ${run}: held until run ${twin.run} (same commit) ends`); } continue; }
       if (running.size >= MAX_PODS) break;
-      done.add(run); saveDone(); running.set(run, null);   // counts as busy from now, the pod id comes later
+      reqs.set(run, req); done.add(run); saveDone(); running.set(run, null);   // counts as busy from now, the pod id comes later
       job(req).then((r) => { if (r === "nocard") { done.delete(run); saveDone(); } }).catch((e) => log(`run ${run}: error ${e}`)).finally(() => running.delete(run));
     }
   }
