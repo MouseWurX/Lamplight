@@ -1,0 +1,4 @@
+pod kccwj9fqnjf9qx
+price 1.09
+minutes 9.7
+spent_usd_about 0.18
