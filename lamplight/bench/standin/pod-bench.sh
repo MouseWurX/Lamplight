@@ -107,7 +107,7 @@ lt_cvec() { # name bindir dev
   named "$1" || return 0
   local RUNS_LIST=""  # t() checks want() on its own name (lt-cvec-*-tiny/-27b): this row was asked for, so run both
   [ -x "$2/llama-act-dump" ] && [ -f "$W/src/lamplight/tests/live-cvec.py" ] || { echo "$1: no act-dump build or no test source" | tee "$OUT/$1.txt"; return 0; }
-  python3 -c 'import numpy' 2>/dev/null || apt-get install -y -qq python3-numpy > /dev/null 2>>"$OUT/apt.log"
+  python3 -c 'import numpy, yaml' 2>/dev/null || apt-get install -y -qq python3-numpy python3-yaml > /dev/null 2>>"$OUT/apt.log"  # gguf-py needs both
   TO=900  t "$1-tiny" env LT_BIN="$2" python3 "$W/src/lamplight/tests/live-cvec.py" "$W/src" "$W/$1-tiny" -dev "$3" -ngl 99
   TO=1800 t "$1-27b"  env LT_BIN="$2" LT_MODEL="$M" LT_CVEC_SCALE="${LT_CVEC_SCALE:-0.5}" python3 "$W/src/lamplight/tests/live-cvec.py" "$W/src" "$W/$1-27b" -dev "$3" -ngl 99
   rm -rf "$W/$1-tiny" "$W/$1-27b"
