@@ -83,7 +83,7 @@ F lamplight f16 slot"
 if [ "${MODE:-combo}" = combo ]; then
   # Dec 8 run 8: 0322 (LLAMA_INKLING_F16_BIAS=1, the relative-position bias built in f16 in one copy: must give the same
   # words, bit for bit) and 0208 (GGML_CUDA_INKLING_FUSE=1, +20% decode in run 7), alone and together
-  for combo in "base|" "f16bias|LLAMA_INKLING_F16_BIAS=1" "fuse|GGML_CUDA_INKLING_FUSE=1" "both|LLAMA_INKLING_F16_BIAS=1 GGML_CUDA_INKLING_FUSE=1"; do
+  for combo in "base|LLAMA_INKLING_F16_BIAS=0 GGML_CUDA_INKLING_FUSE=0" "f16bias|LLAMA_INKLING_F16_BIAS=1 GGML_CUDA_INKLING_FUSE=0" "fuse|LLAMA_INKLING_F16_BIAS=0 GGML_CUDA_INKLING_FUSE=1" "both|LLAMA_INKLING_F16_BIAS=1 GGML_CUDA_INKLING_FUSE=1"; do
     IFS='|' read -r cn cenv <<< "$combo"; phase "combo-$cn"
     env $cenv "$BIN_lamplight/llama-batched-bench" -m "$MODEL" -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 16384 -b 2048 -ub 512 \
       -npp 2048,8192 -ntg 1 -npl 1 --output-format jsonl > "$OUT/pf-$cn.jsonl" 2> "$OUT/pf-$cn.log"
