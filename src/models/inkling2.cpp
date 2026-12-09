@@ -3,7 +3,7 @@
 
 void llama_model_inkling2::load_arch_hparams(llama_model_loader & ml) {
     if (llama_inkling_cuda_shapes()) {
-        LLAMA_LOG_INFO("%s: inkling2: upstream graph shapes for the CUDA fused chains (GGML_CUDA_INKLING_FUSE=1, Lamplight 0208)\n", __func__);
+        LLAMA_LOG_INFO("%s: inkling2: upstream graph shapes for the CUDA fused chains (Lamplight 0208; GGML_CUDA_INKLING_FUSE=0 turns it off)\n", __func__);
     }
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
     ml.get_key(LLM_KV_ATTENTION_QK_CLIP,           hparams.f_qk_clip);
@@ -182,10 +182,13 @@ ggml_tensor * llama_model_inkling2::graph::clip(ggml_tensor * cur, ggml_tensor *
     return ggml_mul(ctx0, cur, ggml_clamp(ctx0, factor, 0.0f, 1.0f));
 }
 
+// Lamplight 0208: on by default where the CUDA backend is loaded (card test Dec 8, Squeak's go Dec 9); GGML_CUDA_INKLING_FUSE=0
+// keeps 0090's graph (and 0111's fused controllers), =1 forces upstream's shapes on any backend.
 bool llama_inkling_cuda_shapes() {
     static const bool on = [] {
         const char * e = getenv("GGML_CUDA_INKLING_FUSE");
-        return e != nullptr && atoi(e) != 0;
+        if (e != nullptr) return atoi(e) != 0;
+        return ggml_backend_reg_by_name("CUDA") != nullptr;
     }();
     return on;
 }

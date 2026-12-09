@@ -5177,11 +5177,11 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
 
 // try and fuse nodes and return the number of nodes to skip
 // Lamplight 0208: the fused op chains of the Inkling 2 graph, from upstream llama.cpp #33060 (Aman Gupta), with #33504
-// (the short conv fusion when past is the state cell). Off unless GGML_CUDA_INKLING_FUSE=1.
+// (the short conv fusion when past is the state cell). On by default since its card test; GGML_CUDA_INKLING_FUSE=0 turns it off.
 static bool ggml_cuda_inkling2_fuse_on() {
     static const bool on = [] {
         const char * e = getenv("GGML_CUDA_INKLING_FUSE");
-        return e != nullptr && atoi(e) != 0;
+        return e == nullptr || atoi(e) != 0;
     }();
     return on;
 }
