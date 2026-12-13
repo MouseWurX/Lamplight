@@ -5,6 +5,7 @@ a clean replay of our commits. The project's front page is the [top-level README
 
 | Path | What it holds |
 |---|---|
+| `AGENTS.md` | Start here: where everything is and the rules (routing only). Each working folder has a `CONTEXT.md` contract. |
 | `BASE` | The llama.cpp tag and commit Lamplight sits on (b12359). Read by the tools and CI. |
 | `VERSION` | Lamplight's release number N (release names are `lamplight-<N>b<llama.cpp build>`). |
 | `CAPABILITIES.md` | Every patch's capability in one list: keys, default, GUPPI, tested, release (0320, generated). |
@@ -16,5 +17,6 @@ a clean replay of our commits. The project's front page is the [top-level README
 | `tests/` | Engine checks: one script or C++ test per patch, named after it. |
 | `bench/` | Rented-card bench kits. `standin/` is the default test path (0291). |
 | `handoffs/` | Handoff notes for work still in progress. |
+| `_archive/` | Finished or dead files, read by nothing; one line each in its README. |
 | `tools/` | Hand-run tools: `try-newer.sh` (replay onto a newer llama.cpp), `export-patches.sh` (commits as `.patch` files), `vk-tune.py` (Vulkan tuning tables), `capabilities.py` (writes `CAPABILITIES.md`). |
 | `ci/` | Scripts and settings the workflows in `.github/workflows/` use: build, publish, the weekly newer-llama.cpp and engine-watch checks (`watch.json`), and `lamplight-vulkan.json`, which ships next to our Vulkan backend. |
