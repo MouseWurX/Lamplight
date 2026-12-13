@@ -144,6 +144,28 @@ for name, model in brains.items():
     stop(p)
     check(f'{name}: 0121 with the floor off keeps it as upstream does', same(got, ref) and got['read'] == ref['read'], f"read {got['read']}")
 
+    # 4b. 0278: POST /context {"cache_ram_mib": N} sizes the RAM cache live, the brain kept loaded
+    p = start(model, log=f'{name}-live')
+    gen(A); gen(B)
+    r = req('/context', {'cache_ram_mib': 0})
+    pc = r.get('prompt_cache') or {}
+    check(f'{name}: 0278 cache_ram_mib 0 gives the held chats back at once', pc.get('freed_mib', 0) > 0 and pc.get('entries', -1) == 0 and pc.get('held_mib_after', 1) == 0, json.dumps(r)[:300])
+    check(f'{name}: 0278 the answer says free RAM before and after', 'free_ram_mib_before' in pc and 'free_ram_mib_after' in pc, json.dumps(pc)[:200])
+    got = gen(a2_prompt)
+    check(f'{name}: 0278 with none kept the chat is read again, the fresh engine\'s tokens', got['read'] == len(a2_prompt) and same(got, cold), f"read {got['read']}")
+    r = req('/context', {'cache_ram_mib': 2048})
+    check(f'{name}: 0278 a bigger size is taken', (r.get('prompt_cache') or {}).get('limit_mib') == 2048, json.dumps(r)[:200])
+    gen(B)  # chat A (read whole just now) goes into the grown cache when chat B takes the slot
+    held = (req('/context', {'cache_ram_mib': 2048}).get('prompt_cache') or {})
+    check(f'{name}: 0278 grown again, the RAM cache keeps chats again', held.get('entries', 0) >= 1 and held.get('held_mib_after', 0) > 0, json.dumps(held)[:200])
+    got = gen(a2_prompt)
+    check(f'{name}: 0278 grown again, chat A comes back from it with the same tokens, not read whole', same(got, cold) and got['read'] < len(a2_prompt), f"read {got['read']}")
+    r = req('/context', {'cache_ram_mib': -5})
+    check(f'{name}: 0278 a size under 0 is refused', r.get('_status', 200) == 400, json.dumps(r)[:200])
+    r = req('/context', {'cache_ram_mib': 1, 'n_ctx': 4096})
+    check(f'{name}: 0278 with other keys the context change still runs and reports the cache', 'prompt_cache' in r and r.get('n_ctx') == 4096, json.dumps(r)[:300])
+    stop(p)
+
     # 5. a file cut short (a crash in the middle of a save) is refused; the chat is read again, same as a fresh engine
     full = open(os.path.join(SAVE, 'a.bin'), 'rb').read()
     open(os.path.join(SAVE, 'cut.bin'), 'wb').write(full[:len(full) // 2])
