@@ -71,14 +71,14 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (13)
-- [Brain families and file types](#brain-families-and-file-types) (27)
+- [Brain families and file types](#brain-families-and-file-types) (28)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (17)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (50)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (26)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (25)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (11)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (12)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -137,7 +137,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0191 ple-gate-first | the n-gram gate queued first (`LLAMA_PLE_GATE_FIRST=1`, Avalon 64d4edd3) | `LLAMA_PLE_GATE_FIRST=1` | off | LLAMA_PLE_GATE_FIRST | all | card: maybe a small gain (35B sweep), not proven | Avalon | in 50 + next |
 | 0192 qwen4-dense-prep | a dense qwen4exp block and `LLAMA_QWEN4_NORM_TOPK=0` | `LLAMA_QWEN4_NORM_TOPK=0` | off | - | all | not on a card yet | upstream | in 50 + next |
 | 0207 inkling2-graph-order | Inkling 2's graph in upstream's order (on, lossless) | - | on for that brain's files | - | all | card | upstream #33060, #33186 | in 50 + next |
-| 0208 inkling2-cuda-fuse | upstream's CUDA fused chains for Inkling 2 (`GGML_CUDA_INKLING_FUSE=1`) | `GGML_CUDA_INKLING_FUSE=1` | off | - | CUDA | card (partly; note says some is unmeasured) | upstream #33060, #33141, #33504 | in 50 + next |
+| 0208 inkling2-cuda-fuse | upstream's CUDA fused chains for Inkling 2 (`GGML_CUDA_INKLING_FUSE=1`) | `GGML_CUDA_INKLING_FUSE=0` | on | - | CUDA | card | upstream #33060, #33141, #33504 | in 50 + next |
 | 0209 inkling2-dflash2 | DFlash2 drafts for Inkling 2 Mini | - | on for that brain's files | - | all | not on a card yet | upstream #33073 | in 50 + next |
 | 0210 moe-cache-loop-tick-once | a looped layer's experts age once a word (`LLAMA_MOE_CACHE_LOOP_TICK_ONCE=1`) | `LLAMA_MOE_CACHE_LOOP_TICK_ONCE=1` | off | - | all | not on a card yet | upstream, ik_llama | in 50 + next |
 | 0223 qwen4-qsa-ratio | trunk QSA ratios kept (converter) and repaired (engine) | `GGML_ASSERT` | on | - | all | card | upstream | in 50 + next |
@@ -145,6 +145,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0281 upstream-qwen4 | Qwen4 35B-A3B tokenizer, template and parser (upstream #33626) | - | on for that brain's files | - | all | not on a card yet | upstream #33626 | in 50 + next |
 | 0284 upstream-qwen4-mtp | Qwen4's MTP head as the reference runs it (upstream #33778, #33702) | - | on for that brain's files | - | all | card (partly; note says some is unmeasured) | upstream #33778, #33702, #33734, Avalon | in 50 + next |
 | 0312 ergo | Amazon Ergo, and cut Ergo with a different expert count per layer | - | on for that brain's files | - | all | card (partly; note says some is unmeasured) | upstream #33485, #33735, Forge | next only |
+| 0322 inkling-f16-bias | on by default since its card test (lossless and faster); LLAMA_INKLING_F16_BIAS=0 turns it off. With flash attention and an f16 mask,... | `LLAMA_INKLING_F16_BIAS=0` | on | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Guessing ahead (MTP, drafts, n-gram, trees)
 
@@ -337,7 +338,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0316 tidy-removals | finished kit and handoff removed (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
 | 0318 remove-losers | seven losing patches taken out | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0320 capabilities | every patch's capability in one list (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
-| 0321 no-data-out-guard | no build or push without 0298 (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0321 no-data-out-guard | no build or push without 0298 (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
+| 0323 icm-cleanup | routing guide, folder contracts, named-paths check (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 
@@ -362,6 +364,7 @@ Built and tested on their branches, but not merged: no release and not lamplight
 
 | PR | Title | Draft |
 |---|---|---|
+| [119](https://github.com/MouseWurX/Lamplight/pull/119) | Lamplight 0297 tool-limits + 0286-0287 GUPPI: merge onto lamplight-next | true |
 | [100](https://github.com/MouseWurX/Lamplight/pull/100) | Lamplight 0291 standin-bench: Qwen 4 old vs new MTP heads + 0319 mtp-head-id | false |
 | [84](https://github.com/MouseWurX/Lamplight/pull/84) | Lamplight 0307-0311 quality dials: expert groups, expert skip, row tiers, WickBook experts (all off) | true |
 | [83](https://github.com/MouseWurX/Lamplight/pull/83) | Lamplight 0305-0306: word-table row mask + read counts (A11, A11b) and hot rows in RAM (A13), off | true |
