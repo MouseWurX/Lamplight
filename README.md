@@ -120,12 +120,12 @@ What works in any client, with nothing but `llama-server`:
 GUPPI picks the chat size, chat memory type, reading step, expert cache size, RAM pinning and card split for your
 hardware, and keeps adjusting them while you chat: it shrinks the expert cache as the chat grows, ramps the reading
 step up and settles on the fastest, and gives the card back when a game starts. Today GUPPI lives in Bob and drives the
-engine through `POST /context` and the keys above. **GUPPI inside the engine** (patches 0286 and 0287, PR 55) is in
-testing and off by default:
+engine through `POST /context` and the keys above. **GUPPI inside the engine** (patches 0286, 0287 and 0324) is on by
+default (the owner, Dec 13); `LLAMA_GUPPI=0` turns it off for hand-set runs:
 
 | Key | What it does |
 |---|---|
-| `LLAMA_GUPPI=1` | GUPPI sets every dial itself |
+| `LLAMA_GUPPI=0` | GUPPI off: the hand-set flags apply (on by default) |
 | `LLAMA_GUPPI_STEP_TUNE=0` | turn the reading-step ramp off |
 | `LLAMA_GUPPI_RAM=1` | pin busy experts in RAM, keep 3 GB free |
 | `LLAMA_GUPPI_GAME=1` | leave the card when a game needs it, finish with the same words after |
