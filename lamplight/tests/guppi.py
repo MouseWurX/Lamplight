@@ -15,6 +15,7 @@
 #   RAM watch (LLAMA_GUPPI_RAM=1): free RAM under the line unpins everything, plenty pins again;
 #   weights first: the whole brain stays on the card while it holds LLAMA_GUPPI_CHAT_FLOOR (64K) of chat;
 #   the guesser (a draft brain) is measured and counted; over the card: warned, refused with GUPPI (MTP: guppi-mtp.py);
+#   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
 #     goes on; the reply has every word and the same words as a reply that never moved; the card coming back moves it
 #     back; asked by POST /context {"guppi_game": true/false} too.
@@ -321,6 +322,87 @@ try:
         check('chat before the cache floor: when the floor squeezes the chat, the cache only gets what the chat leaves',
               plg.get('experts_in_ram') and (plg.get('n_ctx') == NATIVE or (plg.get('moe_cache_floor_mib') == 0 and
               any('only gets what the chat leaves' in n for n in plg.get('notes', [])))), plg)
+        # ... but only up to the floor: the cache keeps the rest (Avalon A/B, Dec 7: a bigger step dropped the floor and
+        # the chat grew to 314K with no cache, 114 -> 50 tok/s)
+        plh, _ = plan_at(home_at[0] * 0.5, {'LLAMA_GUPPI_CHAT_FLOOR': '16384', 'LLAMA_GUPPI_UBATCH': '4096'})
+        dropped = any('only gets what the chat leaves' in n for n in plh.get('notes', []))
+        check('chat before the cache floor: a dropped floor gives the chat its floor, no more',
+              not dropped or plh.get('n_ctx', 0) <= 16384, plh)
+        # the guesser is made after the fill, so the fill leaves its room (Avalon A/B, Dec 7: a 35B's MTP file died on cudaMalloc)
+        pli, _ = plan_at(home_at[0] * 0.5, extra=('-np', '1', '-md', brain, '--spec-draft-n-max', '4'))
+        check('experts in RAM with a guesser: the cache fill leaves the guesser its room',
+              not pli.get('experts_in_ram') or pli.get('fill_spare_mib', 0) >= pli.get('margin_mib', 0) + pli.get('guesser_mib', 1), pli)
+
+    # ---- heat guard (Legion Go, Dec 7: hot and throttled, then a hard reset): rests between steps, same words ----
+    tf, sf = os.path.join(WORK, 'temp.txt'), os.path.join(WORK, 'slow.txt')
+    open(tf, 'w').write('60'); open(sf, 'w').write('1')
+    henv = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000', 'LLAMA_GUPPI_TICK_MS': '200', 'LLAMA_GUPPI_HEAT_COOL_MS': '1500',
+            'LLAMA_GUPPI_TEST_TEMP': tf, 'LLAMA_GUPPI_TEST_SLOW': sf}
+    p, log = serve(18350, henv, ['-np', '1'])
+    def lvl(): return (plan_of(18350).get('live') or {}).get('heat_level')
+    def speed(n=200):
+        (k, toks, _), r = ask(18350, n)
+        return toks, (r.get('timings') or {}).get('predicted_per_second', 0)
+    ref, v0 = speed()
+    l0 = lvl()
+    open(tf, 'w').write('90'); time.sleep(1)
+    l1 = lvl()
+    t1, v1 = speed()
+    open(tf, 'w').write('97'); time.sleep(1)
+    l2 = lvl()
+    t2, v2 = speed()
+    open(tf, 'w').write('50'); time.sleep(0.8)
+    l3 = lvl(); time.sleep(2)
+    l4 = lvl()
+    check('heat: cool runs at full speed (level 0)', l0 == 0, l0)
+    check('heat: 90 C rests at half speed (level 1)', l1 == 1 and v1 < v0 * 0.75, (l1, v0, v1))
+    check('heat: 97 C rests 4x (level 2)', l2 == 2 and v2 < v1 * 0.75, (l2, v1, v2))
+    check('heat: the words never change', ref == t1 == t2 and ref is not None)
+    check('heat: cool again steps down one level at a time', l3 == 1 and l4 == 0, (l3, l4))
+    # throttling with no temperature: writing that falls to under 60% of its best speed
+    open(tf, 'w').write('-1')
+    speed(300)
+    open(sf, 'w').write('3')
+    th = threading.Thread(target=lambda: speed(1500)); th.start()
+    seen = 0
+    for _ in range(40):
+        time.sleep(0.25); seen = max(seen, lvl() or 0)
+        if seen: break
+    th.join()
+    stop(p)
+    check('heat: throttled writing (no sensor) rests too', seen >= 1, (seen, [l for l in text(log).splitlines() if 'heat' in l][-4:]))
+    check('heat: the log says why', 'heat level 0 -> 1' in text(log) and 'heat guard on' in text(log))
+    p, log = serve(18351, {**henv, 'LLAMA_GUPPI_HEAT': '0'}, ['-np', '1'])
+    open(tf, 'w').write('99'); time.sleep(1)
+    l5 = lvl.__call__() if False else (post(18351, '/context', {'guppi': True}).get('live') or {}).get('heat_level')
+    stop(p)
+    check('heat: LLAMA_GUPPI_HEAT=0 turns it off', l5 == 0 and 'heat guard on' not in text(log), l5)
+
+    # ---- the step dance (the owner, Dec 7): the biggest step memory allows, prompts ramp from 256 and settle ----
+    # (at 256K of chat a step's mask alone is step x 256K x 2 bytes: 2 GiB at 4096, so the stand-in card is 16 GB here)
+    pl, t = plan_at(16_000_000, extra=('-np', '1', '-fa', 'on'))
+    pl0, _ = plan_at(16_000_000, {'LLAMA_GUPPI_STEP_TUNE': '0'}, ('-np', '1', '-fa', 'on'))
+    check('steps: LLAMA_GUPPI_STEP_TUNE=0 keeps the base step only', pl0.get('step_max', 0) <= 2048, pl0)
+    check('steps: a roomy card makes the context at a bigger step than the base step', pl.get('step_max', 0) > 2048 and pl.get('n_ubatch') == pl.get('step_max'), pl)
+    tf2 = os.path.join(WORK, 'temp2.txt'); open(tf2, 'w').write('40')
+    senv = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '16000000', 'LLAMA_GUPPI_STEP_MAX': '4096', 'LLAMA_GUPPI_TICK_MS': '200', 'LLAMA_GUPPI_TEST_TEMP': tf2}
+    p, log = serve(18360, senv, ['-np', '1', '-fa', 'on'])
+    LONG = [1] + [3 + (i * 53) % 300 for i in range(4200)]
+    def read_long():
+        return post(18360, '/completion', {'prompt': LONG, 'n_predict': 8, 'temperature': 0, 'cache_prompt': False, 'return_tokens': True})
+    outs = [read_long() for _ in range(12)]
+    st = (plan_of(18360).get('live') or {}).get('steps') or {}
+    after = [read_long().get('tokens') for _ in range(2)]
+    # the plan's step first (5090, Dec 8: starting at 256 read a fresh server's first 32K prompt at 299 tok/s, 1,637 at 2048)
+    check('steps: the ramp starts at the plan\'s step, tries a bigger step, and settles on the faster', st.get('settled') is True and
+          str(st.get('start')) in st.get('read_tok_s', {}) and '256' not in st.get('read_tok_s', {}) and
+          len(st.get('read_tok_s', {})) >= 2 and st.get('start', 0) <= st.get('step', 0) <= 4096, st)
+    check('steps: once settled, the same words every time', after[0] == after[1] and after[0] is not None)
+    check('steps: the log shows the ramp', "(the plan's)" in text(log) and 'settled on step' in text(log))
+    open(tf2, 'w').write('90'); time.sleep(1)
+    st2 = (plan_of(18360).get('live') or {}).get('steps') or {}
+    stop(p)
+    check('steps: strain (heat) drops back to the tiny step and ramps again', st2.get('settled') is False and st2.get('step') == 256 and 'strain (heat)' in text(log), st2)
 
     # ---- over the card: always warned; refused with LLAMA_CARD_OVER=refuse (GUPPI off, --fit off, every layer on) ----
     over = ['-np', '1', '-c', str(NATIVE), '--fit', 'off', '-ngl', '99']

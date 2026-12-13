@@ -7,7 +7,7 @@
 #   t3 gptoss  gpt-oss-20b: the whole brain must stay on the card (weights first)
 #   t4 game    35B, LLAMA_GUPPI_GAME=1 (GAME_MIB 512): a second hold takes all free card memory mid-reply (the "game"); the brain must leave the card,
 #              the reply pause, then finish with the same words as a run without the game when the hold is freed
-# Needs: M35_URL M27_URL MTP27_URL GPTOSS_URL (GGUF download links), and CUDA_TGZ (the stand-in workflow's prebuilt
+# Needs: M35_URL M27_URL MTP27_URL GPTOSS_URL (GGUF download links; a split model as its parts' links, space separated), and CUDA_TGZ (the stand-in workflow's prebuilt
 # cuda.tar.gz for this branch, preferred: the pod doesn't build) or COMMIT (built here). Optional FREE_MIB (15360).
 # Writes /workspace/out/summary.txt (first line PASS or CHECK) and logs. Cleans up its processes. Note: a held 5090
 # still reports 32 GB in all, so over-the-card refusal (total) and Windows' spill can't happen here; plans use free.
@@ -22,7 +22,11 @@ echo "start $(date -u +%T)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq git cmake curl python3 >/dev/null 2>&1
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
-dl "$M35_URL" "$W/m35.gguf" & dl "$M27_URL" "$W/m27.gguf" & dl "$MTP27_URL" "$W/mtp27.gguf" & dl "$GPTOSS_URL" "$W/gptoss.gguf" &
+# a model given as several links (a split GGUF, space separated) keeps its file names; the first part is what loads
+dlm() { local name=$1; shift; local first=""; for u in $@; do local f="$W/${name}-$(basename "${u%%\?*}")"; [ -z "$first" ] && first=$f; dl "$u" "$f"; done
+  echo "$first" > "$W/$name.path"; } # not a link: a split model finds its parts by its first part's own name
+mp() { cat "$W/$1.path"; }
+dlm m35 $M35_URL & dlm m27 $M27_URL & dlm mtp27 $MTP27_URL & dlm gptoss $GPTOSS_URL &
 if [ -n "${CUDA_TGZ:-}" ] && [ -s "$CUDA_TGZ" ]; then
   # the prebuilt binaries of the stand-in workflow (.github/workflows/standin.yml, artifact standin-cuda: cuda.tar.gz with
   # bin/llama-server and bin/vram-hold), so the pod doesn't build
@@ -30,12 +34,12 @@ if [ -n "${CUDA_TGZ:-}" ] && [ -s "$CUDA_TGZ" ]; then
 else
   git clone -q --filter=blob:none https://github.com/MouseWurX/Lamplight "$W/src" && git -C "$W/src" checkout -q "$COMMIT"
   git -C "$W/src" rev-parse HEAD > "$OUT/commit.txt"
-  cmake -S "$W/src" -B "$W/b" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_BUILD_UI=OFF >"$OUT/cmake.log" 2>&1
+  cmake -S "$W/src" -B "$W/b" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DGGML_NATIVE=OFF >"$OUT/cmake.log" 2>&1
   cmake --build "$W/b" --target llama-server -j"$(nproc)" >"$OUT/build.log" 2>&1 || { echo "CHECK - build failed" > "$OUT/summary.txt"; tail -30 "$OUT/build.log"; exit 1; }
   nvcc -O2 -o "$W/b/bin/vram-hold" "$W/src/lamplight/bench/standin/vram-hold.cu" || { echo "CHECK - vram-hold build failed" > "$OUT/summary.txt"; exit 1; }
 fi
 wait
-ls -l "$W"/*.gguf
+ls -l "$W"/*.gguf; cat "$W"/*.path
 S="$W/b/bin/llama-server"
 "$W/b/bin/vram-hold" "$FREE_MIB" > "$OUT/hold.txt" 2>&1 & H1=$!
 for i in $(seq 60); do [ -s "$OUT/hold.txt" ] && break; sleep 1; done; cat "$OUT/hold.txt"
@@ -59,15 +63,15 @@ PY
 }
 python3 -c "print(' '.join(['The keeper wrote in her log about the weather, the ships, the lamp and the sea.']*1200))" > "$W/long.txt"
 # t1
-if up 35b "LLAMA_GUPPI=1" "$W/m35.gguf"; then ask "$OUT/35b.a.json" 512 -; ask "$OUT/35b.d.json" 64 "$W/long.txt"; fi; down
+if up 35b "LLAMA_GUPPI=1" "$(mp m35)"; then ask "$OUT/35b.a.json" 512 -; ask "$OUT/35b.d.json" 64 "$W/long.txt"; fi; down
 # t2
-if up 27b-mtp "LLAMA_GUPPI=1 LLAMA_RS_REPLAY=1" "$W/m27.gguf" -md "$W/mtp27.gguf" --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling; then
+if up 27b-mtp "LLAMA_GUPPI=1 LLAMA_RS_REPLAY=1" "$(mp m27)" -md "$(mp mtp27)" --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling; then
   ask "$OUT/27b-mtp.a.json" 512 -; fi; down
 # t3
-if up gptoss "LLAMA_GUPPI=1" "$W/gptoss.gguf"; then ask "$OUT/gptoss.a.json" 512 -; fi; down
+if up gptoss "LLAMA_GUPPI=1" "$(mp gptoss)"; then ask "$OUT/gptoss.a.json" 512 -; fi; down
 # t4: reference, then the game
-if up game-ref "LLAMA_GUPPI=1" "$W/m35.gguf"; then ask "$OUT/game-ref.json" 2500 -; fi; down
-if up game "LLAMA_GUPPI=1 LLAMA_GUPPI_GAME=1 LLAMA_GUPPI_GAME_MIB=512" "$W/m35.gguf"; then
+if up game-ref "LLAMA_GUPPI=1" "$(mp m35)"; then ask "$OUT/game-ref.json" 2500 -; fi; down
+if up game "LLAMA_GUPPI=1 LLAMA_GUPPI_GAME=1 LLAMA_GUPPI_GAME_MIB=512" "$(mp m35)"; then
   ( ask "$OUT/game.json" 2500 - > "$OUT/game.ask.txt" 2>&1 ) & A=$!
   sleep 25; t0=$(date +%s)
   # the "game" takes all the card has left (the expert cache already fills it to GUPPI's margin), 512 MiB is enough to see

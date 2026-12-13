@@ -143,7 +143,6 @@ static bool warm_rank(const llama_model & model, warm_state & st) {
     if (model.hparams.n_expert_varies()) {
         return refuse("this brain's layers have different expert counts (a cut brain)"); // Lamplight 0312
     }
-
     FILE * f = fopen(path, "r");
     if (f == nullptr) {
         return refuse("the file can't be opened");

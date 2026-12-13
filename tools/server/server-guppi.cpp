@@ -47,6 +47,8 @@
 #define GUP_WRN(fmt, ...) LOG_WRN("guppi: " fmt, __VA_ARGS__)
 
 static common_json g_plan = nullptr;
+static bool g_mask_pos_by_guppi = false;
+static std::string g_exps_cpu_regex; // the experts-in-RAM pattern, kept alive for the override's pointer // GUPPI set LLAMA_KQ_MASK_POS=1 (0026), so it may take it away for rings
 
 static std::string env_str(const char * k) {
     const char * v = getenv(k);
@@ -99,6 +101,9 @@ struct guppi_brain {
     uint64_t    exps_bytes = 0;    // the expert tables
     int         n_kv_layers = 0;   // layers that keep chat memory
     int64_t     head_k = 0, head_v = 0; // a head's width in K and V (a chat memory type's block must divide it)
+    bool        mtp_head = false;  // an MTP head in the brain's own file (blk.N.nextn.*)
+    int         mtp_layer = -1;    // its block
+    int64_t     n_embd = 0, n_expert_used = 0;
 };
 
 static int64_t gguf_int(const gguf_context * g, const std::string & key, int64_t def) {
@@ -153,6 +158,8 @@ static guppi_brain guppi_read_brain(const std::vector<std::string> & paths) {
             b.swa = gguf_int(g, b.arch + ".attention.sliding_window", 0) > 0;
             b.mla = gguf_int(g, b.arch + ".attention.kv_lora_rank", 0) > 0;
             const int64_t n_embd = gguf_int(g, b.arch + ".embedding_length", 0);
+            b.n_embd = n_embd;
+            b.n_expert_used = gguf_int(g, b.arch + ".expert_used_count", 0);
             const int64_t n_head = gguf_int(g, b.arch + ".attention.head_count", 0);
             const int64_t hd     = n_head > 0 ? n_embd / n_head : 0;
             b.head_k = gguf_int(g, b.arch + ".attention.key_length", hd);
@@ -169,6 +176,10 @@ static guppi_brain guppi_read_brain(const std::vector<std::string> & paths) {
             char rest[96] = {0};
             if (sscanf(name.c_str(), "blk.%d.%95s", &il, rest) == 2) {
                 const std::string r = rest;
+                if (r == "nextn.eh_proj.weight") {
+                    b.mtp_head = true;
+                    b.mtp_layer = il;
+                }
                 if (r == "attn_k.weight" || r == "attn_qkv.weight" || r == "attn_kv_a_mqa.weight" || r == "attn_k_b.weight") {
                     kv_layers.insert(il);
                 }
@@ -350,6 +361,8 @@ static void guppi_add_guesser(const common_params & p, int64_t n_ctx, ggml_type 
     }
 }
 
+common_speculative_output_limits server_output_limits(const common_params & params); // server-context.cpp
+
 static guppi_measure guppi_measure_at(const common_params & p, const llama_model_params & mp, int64_t n_ctx,
                                       const guppi_layout & L, int32_t ub) {
     guppi_measure m;
@@ -357,6 +370,16 @@ static guppi_measure guppi_measure_at(const common_params & p, const llama_model
     cp.n_ctx    = (uint32_t) n_ctx;
     cp.n_ubatch = (uint32_t) ub;
     cp.n_batch  = std::max<uint32_t>(cp.n_batch, (uint32_t) ub);
+    // the outputs a batch holds, as load_model sets them. Left at 0 the context reserves a row of scores for every
+    // token of a step (2048 x a 248K vocabulary = 1.9 GB on the card for a 27B): the 5090 sweep (Dec 7) left 2 GB
+    // of a 16 GB card unused, and a 27B with its MTP file got 4K of chat where 30K+ fit.
+    if (p.n_outputs_max <= 0) {
+        common_params po = p;
+        po.n_batch = (int32_t) cp.n_batch;
+        const auto lim = server_output_limits(po);
+        cp.n_outputs_max         = (uint32_t) (lim.total + std::min(std::max(0, p.prompt_odds_max), (int32_t) cp.n_batch));
+        cp.n_outputs_max_per_seq = (uint32_t) lim.per_seq;
+    }
     cp.type_k   = L.main;
     cp.type_v   = L.main;
     cp.moe_cache_size = 0; // GUPPI keeps the cache's floor itself
@@ -368,6 +391,9 @@ static guppi_measure guppi_measure_at(const common_params & p, const llama_model
         env_unset("LLAMA_KV_TIERS");
     } else {
         env_set("LLAMA_KV_TIERS", L.tiers());
+    }
+    if (g_mask_pos_by_guppi) {
+        if (L.rings.empty()) { env_set("LLAMA_KQ_MASK_POS", "1"); } else { env_unset("LLAMA_KQ_MASK_POS"); }
     }
     try {
         const auto rows = common_fit_measure(p.model.get_paths(), &mp, &cp, nullptr, nullptr, GGML_LOG_LEVEL_ERROR);
@@ -388,7 +414,16 @@ static guppi_measure guppi_measure_at(const common_params & p, const llama_model
         GUP_WRN("measuring at %lld tokens failed: %s\n", (long long) n_ctx, e.what());
     }
     // the guesser shares the cards (Dec 6: a 27B with its MTP guesser at 256K was sized without it and spilled)
+    const std::vector<int64_t> need_main = m.need;
     guppi_add_guesser(p, n_ctx, L.main, ub, m);
+    if (env_str("LLAMA_GUPPI_DEBUG") == "1") {
+        for (size_t i = 0; i < m.need.size(); ++i) {
+            GUP_INF("measure %s n=%lld ub=%d: need %lld MiB (main %lld, ctx %lld, cmp %lld), guesser total %lld MiB\n",
+                    L.name().c_str(), (long long) n_ctx, ub, (long long) (m.need[i] >> 20),
+                    (long long) (i < need_main.size() ? need_main[i] >> 20 : -1), (long long) (m.ctx[i] >> 20),
+                    (long long) (m.cmp[i] >> 20), (long long) m.extra_mib);
+        }
+    }
     if (tiers_old.empty()) {
         env_unset("LLAMA_KV_TIERS");
     } else {
@@ -462,6 +497,31 @@ void guppi_plan_load(common_params & p) {
     if (!b.ok) {
         GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain's file can't be read\n");
         return;
+    }
+
+    // 0026: flash attention reads each word's and each cell's position instead of a mask table, so a step's mask
+    // (step x chat x 2 bytes: 2 GiB at a 4096 step and 256K of chat) never takes card memory. Card-tested (5090 held to
+    // 16 GB, Dec 7, 27B): same words, same speed, GUPPI's chat 48K -> 53K; the leftovers audit (Dec 8): 256 MiB freed at
+    // 32K with a 4096 step. Set before the measures, so the plan counts the room. It falls back to the table by itself
+    // where it can't run (Vulkan, Metal, no flash attention, layers split). A hand-set value stays.
+    // Progressive Memory's rings need the table (0039), so a layout with rings is measured and run without it.
+    g_mask_pos_by_guppi = false;
+    if (env_str("LLAMA_KQ_MASK_POS").empty()) {
+        env_set("LLAMA_KQ_MASK_POS", "1");
+        g_mask_pos_by_guppi = true;
+    }
+    bool mtp_by_guppi = false;
+    // Qwen 4's MTP head drafts by default when the brain's file carries one (the owner, Dec 8: words repeat exactly with
+    // it on, so it goes on; 5090 run 2 of the MTP-heads test: n-max 3 best on CUDA, 196/147/167 tok/s against 86 plain,
+    // a tie on Vulkan). Only when no guesser was asked for; LLAMA_GUPPI_MTP=0 keeps it off. It is measured as the
+    // guesser below like a hand-set one.
+    if (b.arch == "qwen4exp" && b.mtp_head && env_str("LLAMA_GUPPI_MTP") != "0" && !p.speculative.has_dft() &&
+        (p.speculative.types.empty() ||
+         p.speculative.types == std::vector<common_speculative_type>{ COMMON_SPECULATIVE_TYPE_NONE })) {
+        p.speculative.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
+        mtp_by_guppi = true;
+        notes.push_back("MTP drafting on (the brain carries Qwen 4's MTP head; draft n-max " +
+                        std::to_string(p.speculative.draft.n_max) + "; LLAMA_GUPPI_MTP=0 turns it off)");
     }
 
     const bool turbo     = env_on("LLAMA_GUPPI_TURBO");
@@ -566,13 +626,23 @@ void guppi_plan_load(common_params & p) {
             // the first free entry of the padded list (arg.cpp pads it for the fit), keeping the end marker
             auto it = std::find_if(p.tensor_buft_overrides.begin(), p.tensor_buft_overrides.end(),
                                    [](const llama_model_tensor_buft_override & o) { return o.pattern == nullptr; });
+            // the MTP head's own experts stay on the card: it reads every prompt step as well (Avalon A/B, Dec 8: Qwen 4
+            // with its head in RAM read 412 tok/s against 3,103 without MTP)
+            llama_model_tensor_buft_override ov = llm_ffn_exps_cpu_override();
+            bool mtp_guess = false;
+            const bool spec_mtp_here = guppi_has_guesser(p, &mtp_guess) && mtp_guess;
+            if (spec_mtp_here && b.mtp_head && b.mtp_layer >= 0) {
+                g_exps_cpu_regex = "^blk\\.(?!" + std::to_string(b.mtp_layer) + "\\.)[0-9]+" + std::string(LLM_FFN_EXPS_REGEX);
+                ov.pattern = g_exps_cpu_regex.c_str();
+                notes.push_back("the MTP head's experts stay on the card");
+            }
             if (it == p.tensor_buft_overrides.end() || it + 1 == p.tensor_buft_overrides.end()) {
-                p.tensor_buft_overrides.insert(p.tensor_buft_overrides.begin(), llm_ffn_exps_cpu_override());
+                p.tensor_buft_overrides.insert(p.tensor_buft_overrides.begin(), ov);
                 if (p.tensor_buft_overrides.back().pattern != nullptr) {
                     p.tensor_buft_overrides.push_back({nullptr, nullptr});
                 }
             } else {
-                *it = llm_ffn_exps_cpu_override();
+                *it = ov;
             }
             mp = common_model_params_to_llama(p);
             measure_line();
@@ -639,6 +709,7 @@ void guppi_plan_load(common_params & p) {
     // the chat size. Turbo also has plain 4, 3 and 2-bit bodies for chats too small for rings.
     guppi_layout pick;
     int64_t n = 0;
+    int64_t want = target; // the chat the search aims for
     for (int pass = 0; pass < 2; ++pass) {
         if (pass == 1) {
             // the cache's floor squeezed the chat under the chat floor (Inkling-2-Mini, Dec 6: 4K): the chat comes
@@ -648,6 +719,8 @@ void guppi_plan_load(common_params & p) {
             }
             notes.push_back("the expert cache's floor left too little chat; the cache only gets what the chat leaves");
             cache_floor = 0;
+            want = chat_floor; // the chat gets its floor, no more: the cache keeps the rest (Avalon A/B, Dec 7: a
+                               // bigger step let the chat grow to 314K and the cache to nothing, 114 -> 50 tok/s)
             n = 0;
             pick = guppi_layout();
         }
@@ -664,7 +737,7 @@ void guppi_plan_load(common_params & p) {
             }
             return false;
         };
-        std::vector<guppi_layout> fams = guppi_layouts_for(b, target, turbo, floor_f16, tiers_ok);
+        std::vector<guppi_layout> fams = guppi_layouts_for(b, want, turbo, floor_f16, tiers_ok);
         if (turbo && tiers_ok) {
             for (const ggml_type t : { GGML_TYPE_Q4_0, GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV }) {
                 guppi_layout L;
@@ -675,10 +748,16 @@ void guppi_plan_load(common_params & p) {
                 }
             }
         }
+        // with the experts in RAM every MiB the chat doesn't take is expert cache, which is speed: 8-bit chat memory first
+        // (the owner, Dec 6: q8_0 is fine without Turbo; Avalon A/B, Dec 8: Qwen 4 with its MTP head got 64K at f16)
+        if (experts_home) {
+            std::stable_partition(fams.begin(), fams.end(), [](const guppi_layout & L) {
+                return L.main == GGML_TYPE_Q8_0 && L.rings.empty(); });
+        }
         for (const auto & L : fams) {
-            if (guppi_fits(predict(L, target), avail, cache_floor)) {
+            if (guppi_fits(predict(L, want), avail, cache_floor)) {
                 pick = L;
-                n    = target;
+                n    = want;
                 break;
             }
         }
@@ -688,7 +767,7 @@ void guppi_plan_load(common_params & p) {
             std::vector<std::pair<int64_t, guppi_layout>> best_of;
             int64_t most = 0;
             for (const auto & fam : fams) {
-                int64_t lo = 0, hi = target;
+                int64_t lo = 0, hi = want;
                 while (hi - lo > 256) {
                     const int64_t mid = std::max<int64_t>(256, round_down((lo + hi)/2, 256));
                     guppi_layout Lm;
@@ -718,7 +797,8 @@ void guppi_plan_load(common_params & p) {
         }
         if (n < 4096) {
             n = 4096;
-            pick = fams.empty() ? guppi_layout() : fams.back();
+            const auto deepest = guppi_layouts_for(b, want, turbo, floor_f16, tiers_ok); // the deepest, not the reordered list's last
+            pick = deepest.empty() ? guppi_layout() : deepest.back();
             if (!pick.rings.empty()) {
                 pick.rings.clear();
             }
@@ -771,6 +851,72 @@ void guppi_plan_load(common_params & p) {
         }
     }
 
+    // the biggest reading step memory allows (the owner, Dec 7: "the step size dance"; Avalon reads at 16K to 32K): the
+    // context is made at it, and the step tuner (guppi_steps) reads prompts from 256 up to it, settling on the fastest.
+    // With the experts in RAM, bigger steps borrow the expert cache's coldest slots for a read (0048, 0064) instead of
+    // owning the memory, so the cache keeps its size for writing. Otherwise a step is taken only while its extra working
+    // memory fits beside the chat and stays under LLAMA_GUPPI_STEP_SHARE (0.125) of the card. On with GUPPI
+    // (the owner, Dec 7: dance, settle, then keep the step); LLAMA_GUPPI_STEP_TUNE=0 turns it off.
+    int32_t ub_max = ub;
+    int64_t step_top = (int64_t) env_num("LLAMA_GUPPI_STEP_MAX", 32768);
+    {
+        // with an MTP guesser, steps other than 2048 and 4096 read 4-6x slower (Avalon A/B, Dec 8, Qwen 4 35B: 256/1024
+        // about 452 tok/s, 8192 630, 16384 489, against 2,954 and 4,870), until that is found: 4096 at most
+        bool mtp_g = false;
+        if (guppi_has_guesser(p, &mtp_g) && mtp_g && env_str("LLAMA_GUPPI_STEP_MAX").empty() && step_top > 4096) {
+            step_top = 4096;
+            notes.push_back("reading steps stop at 4096 with an MTP guesser (other steps read slowly with it; under study)");
+        }
+    }
+    const int32_t step_cap = (int32_t) std::min<int64_t>(step_top, round_down(n, 256));
+    if (on_card && experts_home && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
+        ub_max = std::max<int32_t>(ub, std::min<int32_t>(16384, step_cap));
+        env_set("LLAMA_MOE_CACHE_BORROW", "1");
+        env_set("LLAMA_MOE_CACHE_BORROW_UB", std::to_string(ub_max));
+        if (env_str("LLAMA_MOE_STEP_FIT").empty()) {
+            env_set("LLAMA_MOE_STEP_FIT", "1");
+        }
+        notes.push_back("reading steps up to " + std::to_string(ub_max) + " borrow from the expert cache (0048)");
+        // a smaller own step leaves its working memory to the expert cache, so writing is faster, while reads borrow up
+        // to ub_max (Avalon A/B, L40S held to 16 GB, Dec 8, Qwen 4 35B: step 256 wrote 139.5 tok/s against 121 at
+        // 2048-4096). Off until a card run shows borrowed reads keep their speed with it: LLAMA_GUPPI_OWN_STEP=512.
+        if (const int32_t own = (int32_t) env_num("LLAMA_GUPPI_OWN_STEP", 0); own >= 64 && own < ub) {
+            notes.push_back("own step " + std::to_string(ub) + " -> " + std::to_string(own) + " (LLAMA_GUPPI_OWN_STEP): reads borrow above it");
+            ub = own;
+        }
+    } else if (on_card && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
+        const double share = env_num("LLAMA_GUPPI_STEP_SHARE", 0.125) * (double) card_total;
+        const guppi_measure m0 = guppi_measure_at(p, mp, n, pick, ub);
+        double need0 = 0;
+        for (const int64_t v : m0.need) { need0 += (double) v; }
+        for (int32_t u = std::max<int32_t>(4096, ub*2); m0.ok && u <= step_cap; u *= 2) {
+            const guppi_measure m = guppi_measure_at(p, mp, n, pick, u);
+            if (!m.ok || m.need.size() != avail.size()) {
+                break;
+            }
+            std::vector<double> need;
+            double sum = 0;
+            for (const int64_t v : m.need) { need.push_back((double) v); sum += (double) v; }
+            if (!guppi_fits(need, avail, cache_floor) || sum - need0 > share) {
+                notes.push_back("reading step " + std::to_string(u) + " not taken: it needs " + std::to_string((int64_t) ((sum - need0)/1048576.0)) +
+                                " MiB more working memory" + (sum - need0 > share ? " (over the step share)" : " (no room)"));
+                break;
+            }
+            ub_max = u;
+        }
+    }
+
+    // what the plan expects the load to hold on the card(s), checked against the real buffers once loaded (guppi_card_check)
+    int64_t plan_need_mib = -1;
+    if (on_card && !experts_home) {
+        const guppi_measure mf = guppi_measure_at(p, mp, n, pick, ub_max);
+        if (mf.ok) {
+            int64_t sum = 0;
+            for (const int64_t v : mf.need) { sum += v; }
+            plan_need_mib = sum >> 20;
+        }
+    }
+
     if (guppi_has_guesser(p)) {
         notes.push_back("the guesser (" + std::string(p.speculative.has_dft() ? "draft brain" : "MTP head") +
                         ") counted: " + std::to_string(guesser_mib) + " MiB on the card(s)");
@@ -799,6 +945,14 @@ void guppi_plan_load(common_params & p) {
     } else {
         env_set("LLAMA_KV_TIERS", pick.tiers());
     }
+    if (g_mask_pos_by_guppi) {
+        if (pick.rings.empty()) {
+            env_set("LLAMA_KQ_MASK_POS", "1");
+        } else {
+            env_unset("LLAMA_KQ_MASK_POS");
+            notes.push_back("the position mask (0026) stays off: Progressive Memory's rings need the mask table");
+        }
+    }
     if (guppi_has_guesser(p)) {
         // the guesser's chat memory follows the main one (it was measured that way)
         said("guesser chat memory", ggml_type_name(p.speculative.draft.cache_type_k), ggml_type_name(pick.main));
@@ -815,20 +969,61 @@ void guppi_plan_load(common_params & p) {
         p.fit_params = true;
         std::fill(p.fit_params_target.begin(), p.fit_params_target.end(), (size_t) margin);
     }
-    said("reading step", std::to_string(p.n_ubatch), std::to_string(ub));
-    p.n_ubatch = ub;
-    p.n_batch  = std::max(p.n_batch, ub);
+    said("reading step", std::to_string(p.n_ubatch), std::to_string(experts_home ? ub : ub_max));
+    p.n_ubatch = experts_home ? ub : ub_max; // with borrowing, the own step stays small and reads borrow up to ub_max
+    p.n_batch  = std::max(p.n_batch, ub_max);
+    if (env_str("LLAMA_LIVE_GUARD_CHAT_STEP").empty()) {
+        env_set("LLAMA_LIVE_GUARD_CHAT_STEP", "256"); // the fallback when the card strains: a tiny step
+    }
     if (stretch > 1.0) {
         p.rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_YARN;
         p.yarn_orig_ctx     = (int32_t) native;
         p.rope_freq_scale   = (float) (1.0/stretch);
     }
+    // 0191 (Avalon): Qwen 4's n-gram gate queued before its broadcast; same nodes, their order alone (lossless).
+    // Card test (Dec 7): writing +6%, reading 43K +24%, same words. Only qwen4exp reads it.
+    if (env_str("LLAMA_PLE_GATE_FIRST").empty()) {
+        env_set("LLAMA_PLE_GATE_FIRST", "1");
+    }
+    // with the experts in RAM a shorter draft may win (Lightsmith, Dec 8, ~13 GB of experts in RAM, likely the old head:
+    // n-max 3 at 0.97x plain, n-max 1 at 1.05x; but the new head measured ~2x plain at n-max 3 with experts in RAM).
+    // Off until a card run shows it beats n-max 3 on the new head: LLAMA_GUPPI_MTP_RAM_NMAX=1 sets it.
+    if (const int nm = (int) env_num("LLAMA_GUPPI_MTP_RAM_NMAX", 0); mtp_by_guppi && experts_home && nm > 0 &&
+        nm != p.speculative.draft.n_max) {
+        said("MTP draft n-max (experts in RAM)", std::to_string(p.speculative.draft.n_max), std::to_string(nm));
+        p.speculative.draft.n_max = nm;
+    }
     if (experts_home) {
         // the fill (0061) grows it to what the card has left; a start of 256 MiB when the chat took the floor
         p.moe_cache_size = (size_t) std::max(cache_floor, std::min<double>((double) b.exps_bytes, 256.0*1048576.0));
         env_set("LLAMA_MOE_CACHE_FILL", "1");
-        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(margin >> 20));
+        // the guesser is made after the brain, so the fill leaves its room too (Avalon A/B, Dec 7: a 35B's MTP file died
+        // on a 1388 MiB cudaMalloc after the fill took the card)
+        // and the card scratch a borrowed read needs (0048/0057: (step - own step) x n_embd x experts used x 2 bytes, checked
+        // at load against what the fill left; Avalon A/B, Dec 8: the fill left only the margin, so borrowing turned itself
+        // off: step 4096 read 5,453 tok/s and 16384 8,806 against 3,103 at 2048)
+        int64_t borrow_mib = 0;
+        if (ub_max > ub && env_str("LLAMA_MOE_CACHE_BORROW") == "1") {
+            // plus 0057's own spare, kept small here since GUPPI's margin is already free (Avalon A/B, Dec 8: with only
+            // the scratch left, 0057 still asked for its 1024 MiB spare on top and turned borrowing off again)
+            const int64_t bspare = 256;
+            if (env_str("LLAMA_MOE_CACHE_BORROW_SPARE_MIB").empty()) {
+                env_set("LLAMA_MOE_CACHE_BORROW_SPARE_MIB", std::to_string(bspare));
+            }
+            borrow_mib = (int64_t) (((double) (ub_max - ub) * (double) b.n_embd * (double) std::max<int64_t>(1, b.n_expert_used) * 2.0) / 1048576.0) + bspare + 64;
+            notes.push_back("the cache fill leaves " + std::to_string(borrow_mib) + " MiB for borrowed reads up to step " + std::to_string(ub_max));
+        }
+        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib + borrow_mib));
         env_set("LLAMA_MOE_CACHE_FILL_STEP", std::to_string(ub));
+        // card-tested winners for experts in RAM (5090 held to 16 GB, Dec 7, Qwen 4 35B, same words as without):
+        // 0109 registers the experts' RAM with the card (writing +15%, reading 43K +62%), 0057 uploads long reads
+        // through pinned slots (+10% / +33%). A key the owner set by hand stays as set.
+        for (const char * k : { "LLAMA_MOE_REGISTER_RAM", "LLAMA_MOE_PINNED_UPLOAD" }) {
+            if (on_card && env_str(k).empty()) {
+                env_set(k, "1");
+                notes.push_back(std::string(k) + "=1 (card-tested winner with the experts in RAM)");
+            }
+        }
         if (env_on("LLAMA_GUPPI_RAM") && env_str("LLAMA_EXPERT_WARM_MIB").empty()) {
             // 0286: pin as much of the busy experts as RAM allows, less the RAM kept free; GUPPI gives it back live
             env_set("LLAMA_EXPERT_WARM_MIB", std::to_string(b.exps_bytes >> 20));
@@ -861,7 +1056,9 @@ void guppi_plan_load(common_params & p) {
     plan["cache_type"]     = ggml_type_name(pick.main);
     plan["kv_tiers"]       = pick.tiers();
     plan["chat_mib"]       = (int64_t) kv_mib;
-    plan["n_ubatch"]       = ub;
+    plan["n_ubatch"]       = p.n_ubatch;
+    plan["step_max"]       = ub_max;
+    plan["step_start"]     = ub;
     plan["experts_in_ram"] = experts_home;
     plan["moe_cache_floor_mib"] = (int64_t) (cache_floor / 1048576.0);
     plan["moe_cache_fill"] = experts_home;
@@ -872,6 +1069,8 @@ void guppi_plan_load(common_params & p) {
     plan["kv_layers"]      = b.n_kv_layers;
     plan["guesser"]        = guppi_has_guesser(p);
     plan["guesser_mib"]    = guesser_mib;
+    plan["plan_need_mib"]  = plan_need_mib;
+    plan["fill_spare_mib"] = experts_home ? (int64_t) env_num("LLAMA_MOE_CACHE_FILL_SPARE_MIB", 0) : (int64_t) 0;
     plan["notes"]          = notes;
     plan["plan_ms"]        = (ggml_time_us() - t0) / 1000;
     g_plan = plan;
@@ -896,6 +1095,190 @@ void guppi_live::init_from_env() {
     game_mib      = (int64_t) env_num("LLAMA_GUPPI_GAME_MIB", 1024);
     game_clear_ms = (int64_t) env_num("LLAMA_GUPPI_GAME_CLEAR_MS", 30000);
     trim_every_ms = (int64_t) env_num("LLAMA_GUPPI_TRIM_EVERY_MS", 60000);
+    heat          = env_str("LLAMA_GUPPI_HEAT") != "0";
+    heat_hot_c    = env_num("LLAMA_GUPPI_HEAT_C", 88);
+    heat_stop_c   = env_num("LLAMA_GUPPI_HEAT_STOP_C", 94);
+    heat_slow     = env_num("LLAMA_GUPPI_HEAT_SLOW", 0.6);
+    heat_cool_ms  = (int64_t) env_num("LLAMA_GUPPI_HEAT_COOL_MS", 60000);
+}
+
+// ---- heat readings ----
+
+#if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <pdh.h>
+#  include <pdhmsg.h>
+#else
+#  include <dirent.h>
+#  include <dlfcn.h>
+#endif
+
+// NVIDIA's own library (it comes with the driver), loaded only if there: the hottest card
+static double guppi_heat_nvml() {
+    typedef int (*init_t)();
+    typedef int (*count_t)(unsigned int *);
+    typedef int (*handle_t)(unsigned int, void **);
+    typedef int (*temp_t)(void *, int, unsigned int *);
+    static bool tried = false;
+    static init_t init = nullptr; static count_t count = nullptr; static handle_t handle = nullptr; static temp_t temp = nullptr;
+    if (!tried) {
+        tried = true;
+#if defined(_WIN32)
+        HMODULE h = LoadLibraryA("nvml.dll");
+        if (!h) { h = LoadLibraryA("C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvml.dll"); }
+        auto sym = [&](const char * n) { return h ? (void *) GetProcAddress(h, n) : nullptr; };
+#else
+        void * h = dlopen("libnvidia-ml.so.1", RTLD_LAZY | RTLD_LOCAL);
+        auto sym = [&](const char * n) { return h ? dlsym(h, n) : nullptr; };
+#endif
+        init   = (init_t)   sym("nvmlInit_v2");
+        count  = (count_t)  sym("nvmlDeviceGetCount_v2");
+        handle = (handle_t) sym("nvmlDeviceGetHandleByIndex_v2");
+        temp   = (temp_t)   sym("nvmlDeviceGetTemperature");
+        if (!init || !count || !handle || !temp || init() != 0) {
+            init = nullptr;
+        }
+    }
+    if (!init) {
+        return -1;
+    }
+    unsigned int n = 0;
+    double hot = -1;
+    if (count(&n) == 0) {
+        for (unsigned int i = 0; i < n; ++i) {
+            void * d = nullptr; unsigned int t = 0;
+            if (handle(i, &d) == 0 && temp(d, 0 /* NVML_TEMPERATURE_GPU */, &t) == 0) {
+                hot = std::max(hot, (double) t);
+            }
+        }
+    }
+    return hot;
+}
+
+// Windows: the thermal zones' performance counters (no admin needed; the AMD bench thread read the Legion Go this way,
+// Dec 7): "\Thermal Zone Information(*)\Temperature" in Kelvin, and "% Passive Limit" under 100 when the firmware is
+// already slowing the chip down. pdh.dll is loaded only when asked for, so nothing new is linked.
+static double guppi_heat_pdh(bool * passive) {
+    *passive = false;
+#if defined(_WIN32)
+    typedef PDH_STATUS (WINAPI *open_t)(LPCSTR, DWORD_PTR, PDH_HQUERY *);
+    typedef PDH_STATUS (WINAPI *add_t)(PDH_HQUERY, LPCSTR, DWORD_PTR, PDH_HCOUNTER *);
+    typedef PDH_STATUS (WINAPI *collect_t)(PDH_HQUERY);
+    typedef PDH_STATUS (WINAPI *array_t)(PDH_HCOUNTER, DWORD, LPDWORD, LPDWORD, PPDH_FMT_COUNTERVALUE_ITEM_A);
+    static bool tried = false, ok = false;
+    static collect_t collect = nullptr; static array_t arr = nullptr;
+    static PDH_HQUERY q = nullptr; static PDH_HCOUNTER c_temp = nullptr, c_pass = nullptr;
+    if (!tried) {
+        tried = true;
+        HMODULE h = LoadLibraryA("pdh.dll");
+        if (h) {
+            auto open = (open_t) GetProcAddress(h, "PdhOpenQueryA");
+            auto add  = (add_t)  GetProcAddress(h, "PdhAddEnglishCounterA");
+            collect   = (collect_t) GetProcAddress(h, "PdhCollectQueryData");
+            arr       = (array_t)   GetProcAddress(h, "PdhGetFormattedCounterArrayA");
+            if (open && add && collect && arr && open(nullptr, 0, &q) == ERROR_SUCCESS &&
+                add(q, "\\Thermal Zone Information(*)\\Temperature", 0, &c_temp) == ERROR_SUCCESS) {
+                add(q, "\\Thermal Zone Information(*)\\% Passive Limit", 0, &c_pass);
+                ok = collect(q) == ERROR_SUCCESS;
+            }
+        }
+    }
+    if (!ok || collect(q) != ERROR_SUCCESS) {
+        return -1;
+    }
+    auto read = [&](PDH_HCOUNTER c, bool want_max) -> double {
+        if (!c) { return -1; }
+        DWORD size = 0, n = 0;
+        if (arr(c, PDH_FMT_DOUBLE, &size, &n, nullptr) != (PDH_STATUS) PDH_MORE_DATA || size == 0) { return -1; }
+        std::vector<char> buf(size);
+        auto * items = (PPDH_FMT_COUNTERVALUE_ITEM_A) buf.data();
+        if (arr(c, PDH_FMT_DOUBLE, &size, &n, items) != ERROR_SUCCESS) { return -1; }
+        double v = want_max ? -1 : 1e9;
+        for (DWORD i = 0; i < n; ++i) {
+            if (items[i].FmtValue.CStatus == ERROR_SUCCESS) {
+                v = want_max ? std::max(v, items[i].FmtValue.doubleValue) : std::min(v, items[i].FmtValue.doubleValue);
+            }
+        }
+        return v >= 1e9 ? -1 : v;
+    };
+    const double k = read(c_temp, true);
+    const double p = read(c_pass, false);
+    *passive = p >= 0 && p < 100;
+    return k > 200 ? k - 273.15 : -1;
+#else
+    return -1;
+#endif
+}
+
+// Linux: the kernel's sensors for the card (amdgpu, nouveau) and the processor (k10temp, zenpower, coretemp)
+static double guppi_heat_hwmon() {
+#if defined(_WIN32)
+    return -1;
+#else
+    double hot = -1;
+    DIR * dir = opendir("/sys/class/hwmon");
+    if (!dir) {
+        return -1;
+    }
+    while (dirent * e = readdir(dir)) {
+        if (e->d_name[0] == '.') {
+            continue;
+        }
+        const std::string base = std::string("/sys/class/hwmon/") + e->d_name + "/";
+        std::string name;
+        if (FILE * f = fopen((base + "name").c_str(), "r")) {
+            char buf[64] = {};
+            if (fgets(buf, sizeof(buf), f)) { name = buf; }
+            fclose(f);
+        }
+        while (!name.empty() && (name.back() == '\n' || name.back() == ' ')) { name.pop_back(); }
+        if (name != "amdgpu" && name != "nouveau" && name != "k10temp" && name != "zenpower" && name != "coretemp") {
+            continue;
+        }
+        for (int i = 1; i <= 16; ++i) {
+            if (FILE * f = fopen((base + "temp" + std::to_string(i) + "_input").c_str(), "r")) {
+                long v = 0;
+                if (fscanf(f, "%ld", &v) == 1 && v > 0 && v < 150000) {
+                    hot = std::max(hot, v / 1000.0);
+                }
+                fclose(f);
+            }
+        }
+    }
+    closedir(dir);
+    return hot;
+#endif
+}
+
+double guppi_heat_c() {
+    double hot = -1;
+    // a file kept up to date by anything that can read the sensors (Windows on AMD has no sensor here); tests use it
+    for (const char * k : { "LLAMA_GUPPI_TEST_TEMP", "LLAMA_GUPPI_HEAT_FILE" }) {
+        const std::string path = env_str(k);
+        if (!path.empty()) {
+            if (FILE * f = fopen(path.c_str(), "r")) {
+                double v = -1;
+                if (fscanf(f, "%lf", &v) == 1) { hot = std::max(hot, v); }
+                fclose(f);
+            }
+            if (std::string(k) == "LLAMA_GUPPI_TEST_TEMP") {
+                return hot;
+            }
+        }
+    }
+    hot = std::max(hot, guppi_heat_nvml());
+    hot = std::max(hot, guppi_heat_hwmon());
+    bool passive = false;
+    hot = std::max(hot, guppi_heat_pdh(&passive));
+    if (passive) {
+        // the firmware is already holding the chip back: as hot as the guard's first line, at least
+        hot = std::max(hot, env_num("LLAMA_GUPPI_HEAT_C", 88));
+    }
+    return hot;
 }
 
 guppi_live_out guppi_live::tick(const guppi_live_in & in) {
@@ -965,6 +1348,49 @@ guppi_live_out guppi_live::tick(const guppi_live_in & in) {
     if (in.busy) {
         trimmed = false;
     }
+
+    // heat: a hot reading, or writing that got much slower than its best (the Legion Go, Dec 7: 13 -> 4 tok/s, then a
+    // hardware memory error and a reset; with full fans 19.5 tok/s at 74 C, 13.4 at 96 C). Rest between steps first,
+    // more if it stays hot; step down one level after heat_cool_ms once it is cool again. Waits only: same words.
+    if (heat) {
+        if (in.write_steps >= 4) {
+            last_step_ms = in.write_ms / in.write_steps;
+            if (best_step_ms < 0 || last_step_ms < best_step_ms) {
+                best_step_ms = last_step_ms;
+            } else {
+                best_step_ms *= 1.0005; // a longer chat is a little slower; the best ages slowly with it
+            }
+            n_slow = last_step_ms * heat_slow > best_step_ms ? n_slow + 1 : 0;
+        } else {
+            n_slow = 0; // idle: nothing to judge (a cool-down while idle is judged by the temperature alone)
+        }
+        const bool hot  = in.heat_c >= heat_hot_c;
+        const bool burn = in.heat_c >= heat_stop_c;
+        const bool slow = n_slow >= 3;
+        int want = heat_level;
+        std::string why;
+        if (burn) {
+            want = 2; why = "hot: " + std::to_string((int) in.heat_c) + " C";
+        } else if (hot || slow) {
+            // at level 1 the step's own time is measured without the waits, so still slow there means throttling
+            want = std::max(heat_level, heat_level >= 1 && slow && in.now_ms - heat_since >= heat_cool_ms/2 ? 2 : 1);
+            why = hot ? "warm: " + std::to_string((int) in.heat_c) + " C"
+                      : "writing at " + std::to_string((int) (100*best_step_ms/std::max(1e-9, last_step_ms))) + "% of its best speed";
+        } else if (heat_level > 0 && in.now_ms - heat_since >= heat_cool_ms &&
+                   (in.heat_c < 0 || in.heat_c < heat_hot_c - 5)) {
+            want = heat_level - 1; why = "cool again";
+            n_slow = 0;
+        }
+        if (want != heat_level) {
+            heat_level = want;
+            heat_since = in.now_ms;
+            heat_why   = why;
+            if (out.why.empty()) {
+                out.why = "heat level " + std::to_string(want) + ": " + why;
+            }
+        }
+        out.heat_level = heat_level;
+    }
     return out;
 }
 
@@ -976,6 +1402,11 @@ common_json guppi_live::to_json() const {
         {"in_game",      in_game},
         {"base_free_mib", base_free},
         {"released_mib", released_mib},
+        {"heat",         heat},
+        {"heat_level",   heat_level},
+        {"heat_why",     heat_why},
+        {"step_ms",      last_step_ms},
+        {"best_step_ms", best_step_ms},
     };
 }
 
@@ -992,6 +1423,10 @@ bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_d
             if (r.kind != common_memory_breakdown_row::DEVICE) {
                 continue;
             }
+            if (env_str("LLAMA_GUPPI_DEBUG") == "1") {
+                GUP_INF("loaded %s %s: model %lld, ctx %lld, cmp %lld MiB\n", c == ctx_tgt ? "brain" : "guesser", r.name.c_str(),
+                        (long long) (r.model >> 20), (long long) (r.context >> 20), (long long) (r.compute >> 20));
+            }
             auto & k = cards[r.name];
             k.need  += (skip_model ? 0 : (int64_t) r.model) + (int64_t) (r.context + r.compute);
             k.total  = r.total;
@@ -1000,6 +1435,16 @@ bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_d
     add(ctx_tgt, false);
     if (ctx_dft != nullptr) {
         add(ctx_dft, guesser_shares_model);
+    }
+    // the plan's measure against the real buffers: a gap here is chat GUPPI left on the table (or a spill it missed)
+    if (g_plan.is_object() && g_plan.value("plan_need_mib", (int64_t) -1) >= 0) {
+        int64_t held = 0;
+        for (const auto & [name, k] : cards) { held += k.need; }
+        held >>= 20;
+        const int64_t planned = g_plan["plan_need_mib"].get<int64_t>();
+        g_plan["load_need_mib"] = held;
+        GUP_INF("the plan measured %lld MiB for the card(s); the load holds %lld MiB (%+lld)\n",
+                (long long) planned, (long long) held, (long long) (held - planned));
     }
     const double test_kib = env_num("LLAMA_GUPPI_TEST_CARD_KIB", -1);
     // a little over is the spill watch's to fix live (LLAMA_GUPPI_SPILL_MIB); more is refused
@@ -1025,4 +1470,76 @@ bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_d
         return false;
     }
     return true;
+}
+
+// ---- the step tuner ----
+
+void guppi_steps::init(uint32_t max_step, uint32_t start_step) {
+    lo     = (uint32_t) std::max(32.0, env_num("LLAMA_GUPPI_STEP_MIN", 256));
+    max    = std::max(lo, max_step);
+    // the plan's step first, so the first long prompt reads at full speed (5090, Dec 8: starting at 256 read a fresh
+    // server's first 32K prompt at 299 tok/s against 1,637 at the plan's 2048); the tuner climbs from there, and only
+    // strain takes it down to the small failsafe step
+    start  = std::min(max, std::max(lo, start_step));
+    on     = env_str("LLAMA_GUPPI_STEP_TUNE") != "0" && max > start;
+    cur    = start;
+    prev   = -1;
+    settled = false;
+    rate.clear();
+    seen.clear();
+}
+
+uint32_t guppi_steps::step(int64_t now_ms) const {
+    if (!on) {
+        return 0;
+    }
+    return now_ms < strain_until ? lo : cur;
+}
+
+bool guppi_steps::feed(uint32_t s, int32_t n_tokens, double ms) {
+    if (!on || settled || s != cur || ms <= 0 || n_tokens < (int32_t) s) {
+        return false;
+    }
+    // the best of LLAMA_GUPPI_STEP_READS (3) reads at each step: a read is only ever slowed (other work, a first
+    // read warming up), never sped up, so the best is the step's own speed (5090, Dec 7: two averaged reads with an
+    // MTP guesser put step 512 under 256 and settled at 256, reading 687 tok/s where hand-set flags read 915)
+    const double r = n_tokens / ms;
+    rate[s] = seen[s] == 0 ? r : std::max(rate[s], r);
+    if (++seen[s] < (int) std::max(1.0, env_num("LLAMA_GUPPI_STEP_READS", 3))) {
+        return false;
+    }
+    // up while a step isn't clearly slower (3%) than the one before: a level step goes on, since noise alone stopped
+    // the ramp early (5090, Dec 7: with the experts in RAM the tuner read 744 tok/s where step 2048 read 1,190)
+    if (cur*2 <= max && (prev < 0 || rate[cur] >= prev*0.97)) {
+        prev = rate[cur];
+        cur *= 2;
+        return true;
+    }
+    uint32_t best = cur;
+    for (const auto & [k, v] : rate) {
+        if (v > rate[best]) { best = k; }
+    }
+    cur = best;
+    settled = true;
+    return true;
+}
+
+void guppi_steps::strain(int64_t now_ms, int64_t hold_ms) {
+    if (!on) {
+        return;
+    }
+    strain_until = now_ms + hold_ms;
+    cur = start; // held at lo until strain_until, then from the plan's step again
+    prev = -1;
+    settled = false;
+    rate.clear();
+    seen.clear();
+}
+
+common_json guppi_steps::to_json(int64_t now_ms) const {
+    common_json r = common_json::object();
+    for (const auto & [k, v] : rate) {
+        r[std::to_string(k)] = v * 1000.0; // tokens per second
+    }
+    return common_json { {"on", on}, {"step", step(now_ms)}, {"min", lo}, {"start", start}, {"max", max}, {"settled", settled}, {"read_tok_s", r} };
 }

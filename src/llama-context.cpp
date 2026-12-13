@@ -3516,13 +3516,16 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // into full steps and a small rest (BE29's 128K read ended in an 11-token piece). Never bigger than the step, so the
     // working memory measured for the step holds. From Avalon (freriadoc/Avalon, MIT).
     uint32_t n_ub_use = cparams.n_ubatch;
+    if (step_use > 0 && step_use < n_ub_use) {
+        n_ub_use = step_use; // Lamplight 0287: GUPPI's step tuner
+    }
     {
         static const bool equal_parts = [] { const char * v = getenv("LLAMA_EQUAL_PARTS"); return v && atoi(v) > 0; }();
         const uint32_t n_all = balloc->get_n_tokens();
         if (equal_parts && n_all > cparams.n_ubatch && cparams.causal_attn) {
-            const uint32_t k    = (n_all + cparams.n_ubatch - 1)/cparams.n_ubatch;
-            const uint32_t part = std::min(cparams.n_ubatch, ((n_all + k - 1)/k + 255)/256*256);
-            if (part < cparams.n_ubatch) {
+            const uint32_t k    = (n_all + n_ub_use - 1)/n_ub_use;
+            const uint32_t part = std::min(n_ub_use, ((n_all + k - 1)/k + 255)/256*256);
+            if (part < n_ub_use) {
                 n_ub_use = part;
                 LLAMA_LOG_INFO("%s: equal parts: %u tokens in %u parts of up to %u (step %u)\n", __func__, n_all, (n_all + part - 1)/part, part, cparams.n_ubatch);
             }
@@ -7107,6 +7110,10 @@ void llama_live_guard_get(const llama_context * ctx, llama_live_guard_state * ou
 int64_t llama_live_guard_free_mib(llama_context * ctx) {
     llama_live_guard * g = ctx->guard();
     return g ? g->free_mib() : -1;
+}
+
+void llama_set_step_use(llama_context * ctx, uint32_t step) {
+    ctx->step_use = step;
 }
 
 uint32_t llama_live_guard_margin_mib(const llama_context * ctx) {

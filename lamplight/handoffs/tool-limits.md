@@ -29,6 +29,9 @@ owner's desktop only if the owner says so.
   covers GUPPI in the engine); maps and PATCHES.md merged with no repeated headings or entries.
   Checks in the cloud (processor): build passes, `test-chat` passes, `lamplight/tests/guppi.py` all passed,
   `check-no-data-out.sh` passes. CUDA and Vulkan: the GitHub build on push. No card run yet.
+- Dec 13, later: PR 64 carried GUPPI 16 commits behind PR #55's head (be4327d). Merged PR #55's head in too, so this
+  branch has the latest GUPPI (spec-width include dropped again; 0312 check kept). Cloud processor: build, `test-chat`,
+  `tests/guppi.py` (67 pass) and `tests/guppi-mtp.py` all pass. GUPPI's own handoff: `lamplight/handoffs/guppi.md`.
 
 ## What "handles well" means here
 - Tool result of T tokens (agent chat: ask, tool call, tool result, answer), 5 planted facts pairs at 5/30/50/70/95%:
