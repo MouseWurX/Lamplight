@@ -1,0 +1,5 @@
+remaining_usd 6
+# What the cloud tests may still spend from when this file changes (the laptop dispatcher reads it every 10 min,
+# even mid-run), on top of the caps of pods already running (those are held in full). It can only lower the budget.
+# Dec 8 8:02 AM Edmonton: balance $23.25, $10 floor shared by every project, no top-up for a week: $6 for Lamplight.
+# Change the number to set a new limit.

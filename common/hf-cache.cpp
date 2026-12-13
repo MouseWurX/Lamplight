@@ -5,6 +5,7 @@
 #include "file-lock.h"
 #include "log.h"
 #include "http.h"
+#include "download.h" // Lamplight 0298: common_download_user_agent
 #include "json.h"
 
 #include <filesystem>
@@ -186,7 +187,7 @@ static common_json api_get(const std::string & url,
     auto [cli, parts] = common_http_client(url);
 
     httplib::Headers headers = {
-        {"User-Agent", "llama-cpp/" + std::string(llama_build_info())},
+        {"User-Agent", common_download_user_agent()}, // Lamplight 0298: no version or build
         {"Accept", "application/json"}
     };
 

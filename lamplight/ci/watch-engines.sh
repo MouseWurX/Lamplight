@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# For .github/workflows/lamplight-newer.yml: what's new in the other engines we take ideas from (lamplight/watch.json),
+# For .github/workflows/lamplight-newer.yml: what's new in the other engines we take ideas from (lamplight/ci/watch.json),
 # since we last studied each one. Writes Markdown to OUT (default watch.md) and prints "result=new" or "result=none".
 # Read-only: public GitHub API calls through gh (GH_TOKEN). A repo that can't be read is listed, never fatal.
 # Usage: bash lamplight/ci/watch-engines.sh [watch.json] [OUT]
 set -uo pipefail
-cfg=${1:-lamplight/watch.json}; out=${2:-watch.md}
+cfg=${1:-lamplight/ci/watch.json}; out=${2:-watch.md}
 n=$(jq '.repos | length' "$cfg"); found=0
 {
   echo "### What's new in the engines we learn from"
@@ -29,6 +29,6 @@ n=$(jq '.repos | length' "$cfg"); found=0
     fi
   done
   echo
-  echo "After studying one, set its \`studied\` date in lamplight/watch.json so it drops off this list."
+  echo "After studying one, set its \`studied\` date in lamplight/ci/watch.json so it drops off this list."
 } > "$out"
 [ "$found" = 1 ] && echo "result=new" || echo "result=none"

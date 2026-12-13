@@ -746,6 +746,11 @@ llama_context::llama_context(
         }
         llama_ram_register_open(model, backend_ptrs); // Lamplight 0109 (off unless LLAMA_MOE_REGISTER_RAM=1)
         ram_registered_open = true;
+        if (cparams.moe_cache_size > 0 && model.hparams.n_expert_varies()) {
+            // Lamplight 0312: the copy cache (and its drive tier) sizes every layer by one expert count
+            LLAMA_LOG_WARN("%s: !!! MoE copy cache NOT USED: this brain's layers have different expert counts (a cut brain)\n", __func__);
+            cparams.moe_cache_size = 0;
+        }
         if (cparams.moe_cache_size > 0) {
             moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
 
@@ -2678,10 +2683,6 @@ void llama_context::set_nextn_layer_offset(int32_t offset) {
     cparams.nextn_layer_offset = offset;
 }
 
-void llama_context::set_mtp_chain(bool value) {
-    cparams.mtp_chain = value;
-}
-
 void llama_context::set_causal_attn(bool value) {
     LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
 
@@ -2855,6 +2856,10 @@ int32_t llama_context::set_expert_used(const int32_t * used, size_t n) {
 
     if (n_expert == 0 || hparams.router_layer >= 0) {
         LLAMA_LOG_ERROR("%s: the model has no experts, or its layers share one router\n", __func__);
+        return -4;
+    }
+    if (hparams.n_expert_varies()) {
+        LLAMA_LOG_ERROR("%s: this brain's layers have different expert counts (a cut brain); not supported yet\n", __func__);
         return -4;
     }
 
@@ -7272,10 +7277,6 @@ void llama_set_embeddings_layer_inp(llama_context * ctx, uint32_t lid, bool valu
 
 void llama_set_nextn_layer_offset(llama_context * ctx, int32_t offset) {
     ctx->set_nextn_layer_offset(offset);
-}
-
-void llama_set_mtp_chain(llama_context * ctx, bool value) {
-    ctx->set_mtp_chain(value);
 }
 
 llama_memory_t llama_get_memory(const struct llama_context * ctx) {

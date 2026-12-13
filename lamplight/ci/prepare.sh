@@ -19,6 +19,8 @@ if [ -n "${WITHOUT:-}" ]; then
   done
   git -c user.name=ci -c user.email=ci@localhost stash pop -q || true
 fi
+# Lamplight 0321: no build goes out without 0298 (no data out), not even a before/after pair (WITHOUT)
+bash lamplight/ci/check-no-data-out.sh
 if [ "${1:-}" = env ]; then
   echo "TAG=$tag" >> "$GITHUB_ENV"
   echo "BEV=$(tr -d ' \r\n' < lamplight/VERSION)b${tag#b}" >> "$GITHUB_ENV"

@@ -5,7 +5,7 @@
 #   NEW_TAG  default: the newest bNNNN tag on ggml-org/llama.cpp
 #   OUT_DIR  default: ./try-newer; OUT_DIR/patches gets each moved commit as a patch file when all go on
 # Prints "result=..." lines for the workflow; exits 0 when every commit went on, 3 when one needs a hand
-# (OUT_DIR/conflict.txt says which), 4 when there is nothing newer. (By hand, use lamplight/try-newer.sh.)
+# (OUT_DIR/conflict.txt says which), 4 when there is nothing newer. (By hand, use lamplight/tools/try-newer.sh.)
 set -euo pipefail
 url=https://github.com/ggml-org/llama.cpp.git
 out=$(mkdir -p "${2:-try-newer}" && cd "${2:-try-newer}" && pwd)

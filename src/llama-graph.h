@@ -1009,9 +1009,6 @@ struct llm_graph_params {
         if (cparams.nextn_layer_offset != other.cparams.nextn_layer_offset) {
             return false;
         }
-        if (cparams.mtp_chain != other.cparams.mtp_chain) {
-            return false;
-        }
 
         return
             cparams.embeddings              == other.cparams.embeddings              &&

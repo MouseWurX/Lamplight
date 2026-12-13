@@ -103,7 +103,7 @@ jobs:
           [ "$(git -C proof rev-parse HEAD)" = "$sha" ] || { echo "our copy's bundle doesn't clone to $sha"; exit 1; }
           if [ "$tag" = "$(cut -d' ' -f1 lamplight/BASE)" ]; then
             git fetch -q --unshallow origin 2>/dev/null || true
-            bash lamplight/export-patches.sh patches-out > /dev/null
+            bash lamplight/tools/export-patches.sh patches-out > /dev/null
             for p in patches-out/*.patch; do git -C proof apply "../$p"; done
             echo "all $(ls patches-out/*.patch | wc -l) Lamplight patches go on our copy"
           fi

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cstdio>
 #include <functional>
 #include <future>
@@ -391,10 +392,38 @@ bool server_http_context::init_listener(const common_params & params) {
         return false;
     };
 
-    auto middleware_server_state = [this](const httplib::Request & req, httplib::Response & res) {
+    // Lamplight 0303 health-loading: LAMPLIGHT_HEALTH_LOADING=<code> (only 204 or 200..299) makes the health
+    // check answer that code, with no body, while the model is still loading, instead of 503. RunPod's load
+    // balancer reads 204 as "starting" and 503 as "dead". Off (503, as upstream) when unset or invalid.
+    static const int health_loading_status = []() {
+        const char * v = std::getenv("LAMPLIGHT_HEALTH_LOADING");
+        if (v == nullptr || *v == '\0') {
+            return 0;
+        }
+        char * end = nullptr;
+        const long code = std::strtol(v, &end, 10);
+        if (end == v || *end != '\0' || code < 200 || code > 299) {
+            SRV_WRN("LAMPLIGHT_HEALTH_LOADING=%s ignored: give an HTTP code from 200 to 299, e.g. 204\n", v);
+            return 0;
+        }
+        SRV_INF("health check answers %ld while the model loads (LAMPLIGHT_HEALTH_LOADING)\n", code);
+        return (int) code;
+    }();
+    const std::string health_path_extra = gcp_params().path_health; // AIP_HEALTH_ROUTE, if set
+
+    auto middleware_server_state = [this, health_path_extra](const httplib::Request & req, httplib::Response & res) {
         if (!is_ready.load()) {
             if (frontend_paths.count(req.path)) {
                 return true; // frontend asset, allow it to load and show "loading"
+            }
+            if (health_loading_status != 0 && req.method == "GET" &&
+                (req.path == "/health" || req.path == "/v1/health" ||
+                 (!health_path_extra.empty() && req.path == health_path_extra))) {
+                res.status = health_loading_status; // Lamplight 0303: "starting", not "dead"
+                if (health_loading_status != 204) {
+                    res.set_content(safe_json_to_str(json {{"status", "loading"}}), "application/json; charset=utf-8");
+                }
+                return false;
             }
             // no endpoints are allowed to be accessed when the server is not ready
             // this is to prevent any data races or inconsistent states

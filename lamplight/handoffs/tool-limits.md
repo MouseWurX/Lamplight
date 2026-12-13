@@ -1,4 +1,4 @@
-# Handoff: tool-result and reply limits on a 16 GB card (Lamplight 0297), branch claude/project-thread-jjc6gm
+# Handoff: tool-result and reply limits on a 16 GB card (Lamplight 0297), branch claude/project-thread-fiiub0 (was claude/project-thread-jjc6gm, PR #64)
 
 Ask (Models project, between-projects A4): "Tell Models the largest tool result and reply length Lamplight handles well
 with Qwen 4 on a 16 GB card, so lessons stay inside it." A measurement, nothing to build. Brain: Qwen 4 35B-A3B
@@ -21,6 +21,14 @@ owner's desktop only if the owner says so.
 - Third try (9a159b9, 4:00 AM) also came back "no RTX 5090 free" while other threads' pods rented minutes later;
   fourth go pushed 5:20 AM Edmonton; it also came back "no card". PR 75 (dispatcher retries 30 min, every card type,
   RTX PRO 6000 fallback, RunPod's real answer in summary.txt) loads on the laptop's next restart. Fifth go 6:55 AM.
+- Dec 13 (Edmonton morning): merged the latest lamplight-next (1bebb39) on branch claude/project-thread-fiiub0, by the
+  owner's rules (handoffs issue #45): `spec-width.h` include dropped (0318 removed 0224), `server-guppi.h` kept (0287);
+  `n_expert_varies()` kept in `warm_rank` (0312; it now returns the refusal, the merged line did not compile);
+  `pod-bench.sh` taken from lamplight-next with the tool-limits download added as `$d4` (lamplight-next's `$d3` is the
+  Qwen 4 download) and `tl-*` added to `need_27b`'s skip list; README taken from lamplight-next (its rewrite already
+  covers GUPPI in the engine); maps and PATCHES.md merged with no repeated headings or entries.
+  Checks in the cloud (processor): build passes, `test-chat` passes, `lamplight/tests/guppi.py` all passed,
+  `check-no-data-out.sh` passes. CUDA and Vulkan: the GitHub build on push. No card run yet.
 
 ## What "handles well" means here
 - Tool result of T tokens (agent chat: ask, tool call, tool result, answer), 5 planted facts pairs at 5/30/50/70/95%:
@@ -34,7 +42,8 @@ owner's desktop only if the owner says so.
 1. Read `standin-results` `runs/<date>-claude-project-thread-jjc6gm-<commit>-<run>/summary.txt` (tool-limits table)
    and `tl-35b.tl` (full numbers). Turn it into the answer block for Models (largest T and R, speeds, where it fails).
 2. If the pod shows a GUPPI or engine problem (spill, no start, words loop early), open a fix in its own PR.
-3. After PR #55 merges, this PR's diff shrinks to the kit change; merge it then.
+3. This branch carries PR #55 (GUPPI, 0286-0287) and PR #64 into lamplight-next together. Once the GitHub build is
+   green, merge it (PR #64 then closes as replaced). Then queue the `tl-35b` run (one `Standin: go`, within the stand-in cap).
 Optional: the same row with thinking on, and with Turbo on, if Models asks.
 
 ## Results
@@ -42,7 +51,7 @@ Optional: the same row with thinking on, and with Turbo on, if Models asks.
 
 ## Code-map locations
 - `lamplight/bench/standin/tool-limits.py` (the client and table), `pod-bench.sh` "tool-limits" block (download by the
-  HF listing, `LLAMA_GUPPI=1` server, `NEED27` skips the 27B when only tl rows run), `summarize.py` (adds tl-summary.txt).
+  HF listing, `LLAMA_GUPPI=1` server, `need_27b` skips the 27B when only tl rows run, download PID `$d4`), `summarize.py` (adds tl-summary.txt).
 - `lamplight/ENGINE-MAP.md` section 0297-tool-limits; `lamplight/PATCHES.md` 0297; `lamplight/llama-cpp-map.md` files we add.
 - Engine parts it relies on: GUPPI `tools/server/server-guppi.cpp` (0287), `/tokenize`, `/props`, the chat template's tool role.
 

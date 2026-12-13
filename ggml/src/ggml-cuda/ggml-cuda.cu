@@ -5177,11 +5177,11 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
 
 // try and fuse nodes and return the number of nodes to skip
 // Lamplight 0208: the fused op chains of the Inkling 2 graph, from upstream llama.cpp #33060 (Aman Gupta), with #33504
-// (the short conv fusion when past is the state cell). Off unless GGML_CUDA_INKLING_FUSE=1.
+// (the short conv fusion when past is the state cell). On by default since its card test; GGML_CUDA_INKLING_FUSE=0 turns it off.
 static bool ggml_cuda_inkling2_fuse_on() {
     static const bool on = [] {
         const char * e = getenv("GGML_CUDA_INKLING_FUSE");
-        return e != nullptr && atoi(e) != 0;
+        return e == nullptr || atoi(e) != 0;
     }();
     return on;
 }
@@ -5923,6 +5923,23 @@ static int ggml_cuda_try_fuse_flyx_glu_q8(ggml_backend_cuda_context * cuda_ctx, 
     }
     return 1;
 }
+// Proof that a merge fires (coordinator ask, Dec 8): with its key on, the first merged site is logged once, and so is a
+// merge that has met 1000 candidate sites without firing. A card run with no gain then shows whether it ran at all.
+static int ggml_cuda_flyx_fuse_tally(const char * name, int n) {
+    // one tally per merge: [0] candidates, [1] fired, [2] logged fire, [3] logged never
+    static std::map<std::string, std::array<int64_t, 4>> tally;
+    static std::mutex mtx;
+    std::lock_guard<std::mutex> lock(mtx);
+    auto & t = tally[name];
+    t[0]++;
+    if (n) {
+        t[1]++;
+        if (!t[2]) { t[2] = 1; GGML_LOG_WARN("Lamplight %s: merged a site (first of this run, %lld candidates so far)\n", name, (long long) t[0]); }
+    } else if (!t[1] && !t[3] && t[0] >= 1000) {
+        t[3] = 1; GGML_LOG_WARN("!!! Lamplight %s: key on but no site merged in %lld candidates\n", name, (long long) t[0]);
+    }
+    return n;
+}
 #endif // GGML_CUDA_FLYX
 
 static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
@@ -5933,12 +5950,12 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
 
 #ifdef GGML_CUDA_FLYX
     if (cgraph->nodes[i]->op == GGML_OP_GLU && ggml_cuda_flyx_glu_q8_on()) {
-        if (int n = ggml_cuda_try_fuse_flyx_glu_q8(cuda_ctx, cgraph, i)) {
+        if (int n = ggml_cuda_flyx_fuse_tally("0283 flyx-glu-q8", ggml_cuda_try_fuse_flyx_glu_q8(cuda_ctx, cgraph, i))) {
             return n;
         }
     }
     if (cgraph->nodes[i]->op == GGML_OP_ADD && ggml_cuda_flyx_norm_q8_on()) {
-        if (int n = ggml_cuda_try_fuse_flyx_norm_q8(cuda_ctx, cgraph, i)) {
+        if (int n = ggml_cuda_flyx_fuse_tally("0234 flyx-norm-q8", ggml_cuda_try_fuse_flyx_norm_q8(cuda_ctx, cgraph, i))) {
             return n;
         }
     }

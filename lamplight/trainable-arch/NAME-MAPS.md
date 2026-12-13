@@ -711,6 +711,44 @@ Tiny config used: tie_word_embeddings=True
 | `transformer.layer.1.sa_layer_norm.bias` | `blk.{L}.attn_output_norm.bias` | same order |  |
 | `transformer.layer.1.sa_layer_norm.weight` | `blk.{L}.attn_output_norm.weight` | same order |  |
 
+## ErgoForCausalLM (GGUF arch `ergo`): NEAR-EXACT-GATES
+
+bf16: 16 tensors off by at most 2.5e-06
+
+Experts: 8 experts (tiny test); HF: ?; shared expert(s)
+
+Tiny config used: num_hidden_layers=4, hidden_size=64, num_experts=8, num_experts_per_tok=2
+
+| HF tensor | GGUF tensor | layout | transform |
+|---|---|---|---|
+| `layers.{L}.attention.k_norm.weight` | `blk.{L}.attn_k_norm.weight` | same order |  |
+| `layers.{L}.attention.q_norm.weight` | `blk.{L}.attn_q_norm.weight` | same order |  |
+| `layers.{L}.attention.wo.weight` | `blk.{L}.attn_output.weight` | same order |  |
+| `layers.{L}.attention.wqkv.weight` | `blk.{L}.attn_qkv.weight` | same order |  |
+| `layers.{L}.attention_norm.weight` | `blk.{L}.attn_norm.weight` | same order |  |
+| `layers.{L}.feed_forward.down.weight` | `blk.{L}.ffn_down.weight` | same order |  |
+| `layers.{L}.feed_forward.down_proj` | `blk.{L}.ffn_down_exps.weight` | transposed (last two axes) |  |
+| `layers.{L}.feed_forward.expert_output_norm.scale` | `blk.{L}.ffn_post_exp_norm.weight` | same order |  |
+| `layers.{L}.feed_forward.gate_kernel` | `blk.{L}.ffn_gate_inp.weight` | transposed (last two axes) |  |
+| `layers.{L}.feed_forward.router_bias` | `blk.{L}.exp_probs_b.bias` | same order |  |
+| `layers.{L}.feed_forward.shared_down_proj` | `blk.{L}.ffn_down_shexp.weight` | transposed (last two axes) |  |
+| `layers.{L}.feed_forward.shared_expert_output_norm.scale` | `blk.{L}.ffn_post_shexp_norm.weight` | same order |  |
+| `layers.{L}.feed_forward.shared_up_proj` | `blk.{L}.ffn_up_shexp.weight` | transposed (last two axes) |  |
+| `layers.{L}.feed_forward.up.weight` | `blk.{L}.ffn_up.weight` | same order |  |
+| `layers.{L}.feed_forward.up_proj` | `blk.{L}.ffn_up_exps.weight` | transposed (last two axes) |  |
+| `layers.{L}.ffn_norm.weight` | `blk.{L}.ffn_norm.weight` | same order |  |
+| `layers.{L}.post_attention_norm.weight` | `blk.{L}.attn_resid_scale.weight` | same order | ergo-gate: post norm x sigmoid(w),inverse: ergo_gate_inverse(both) |
+| `layers.{L}.post_attention_norm.weight` | `blk.{L}.post_attention_norm.weight` | same order | ergo-gate: post norm x sigmoid(w),inverse: ergo_gate_inverse(both) |
+| `layers.{L}.post_attention_residual.scale` | `blk.{L}.attn_resid_scale.weight` | same order | ergo-gate: sqrt(1+sigmoid(w)) exp(-softplus(w)/2),inverse: ergo_gate_inverse(both) |
+| `layers.{L}.post_attention_residual.scale` | `blk.{L}.post_attention_norm.weight` | same order | ergo-gate: sqrt(1+sigmoid(w)) exp(-softplus(w)/2),inverse: ergo_gate_inverse(both) |
+| `layers.{L}.post_ffn_norm.weight` | `blk.{L}.ffn_resid_scale.weight` | same order | ergo-gate: post norm x sigmoid(w),inverse: ergo_gate_inverse(both) |
+| `layers.{L}.post_ffn_norm.weight` | `blk.{L}.post_ffw_norm.weight` | same order | ergo-gate: post norm x sigmoid(w),inverse: ergo_gate_inverse(both) |
+| `layers.{L}.post_ffn_residual.scale` | `blk.{L}.ffn_resid_scale.weight` | same order | ergo-gate: sqrt(1+sigmoid(w)) exp(-softplus(w)/2),inverse: ergo_gate_inverse(both) |
+| `layers.{L}.post_ffn_residual.scale` | `blk.{L}.post_ffw_norm.weight` | same order | ergo-gate: sqrt(1+sigmoid(w)) exp(-softplus(w)/2),inverse: ergo_gate_inverse(both) |
+| `norm.weight` | `output_norm.weight` | same order |  |
+| `output.weight` | `output.weight` | same order |  |
+| `tok_embeddings.weight` | `token_embd.weight` | same order |  |
+
 ## Ernie4_5ForCausalLM (GGUF arch `ernie4_5`): LOSSLESS
 
 Experts: dense

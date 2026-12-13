@@ -174,6 +174,9 @@ jobs:
           bash llama.cpp/lamplight/ci/prepare.sh env
       - name: Install Ninja
         run: choco install ninja
+      - name: Build our own web UI (Lamplight 0298, no data out; never upstream's prebuilt one)
+        shell: bash
+        run: bash llama.cpp/lamplight/ci/build-ui.sh
       - name: Build (the official windows-cpu settings)
         shell: cmd
         working-directory: llama.cpp
@@ -182,7 +185,7 @@ jobs:
           rem Nov 20: the runner's MSVC STL (14.52) asks for Clang 22 and its LLVM is 20; the STL still works with it.
           set "CFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
           set "CXXFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
-          cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DLLAMA_BUILD_BORINGSSL=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON -DGGML_RPC=ON -DLLAMA_BUILD_EXAMPLES=ON -DLLAMA_BUILD_TESTS=ON
+          cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DLLAMA_BUILD_BORINGSSL=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON -DGGML_RPC=ON -DLLAMA_BUILD_EXAMPLES=ON -DLLAMA_BUILD_TESTS=ON -DLLAMA_USE_PREBUILT_UI=OFF
           cmake --build build --config Release --target llama-server llama-bench llama-gguf-split ggml-rpc-server llama-diffusion-cli test-llama-archs
           rem Nov 18: the engine's card check (0026), against ggml only; it loads every backend beside it.
           rem Delayed expansion: inside ( ) a plain %VAR% is read before the set runs.
@@ -249,7 +252,7 @@ jobs:
           # ggml-vulkan.dll under our ggml). lamplight-vulkan.json tells Bob it's ours and what it can do; on an NVIDIA
           # card Bob leaves both out (the CUDA download has no Vulkan file, and one card must not show up twice).
           cp ggml-vulkan/ggml-vulkan.dll "$out/"
-          if [ -f llama.cpp/lamplight/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/lamplight-vulkan.json "$out/"; fi
+          if [ -f llama.cpp/lamplight/ci/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/ci/lamplight-vulkan.json "$out/"; fi
           if [ -f llama.cpp/build/bin/Release/mask-pos-check.exe ]; then cp llama.cpp/build/bin/Release/mask-pos-check.exe "$out/"; fi
           if [ -f llama.cpp/build/bin/Release/moe-round-check.exe ]; then cp llama.cpp/build/bin/Release/moe-round-check.exe "$out/"; fi
           if [ -f llama.cpp/build/bin/Release/kv-q2-check.exe ]; then cp llama.cpp/build/bin/Release/kv-q2-check.exe "$out/"; fi
@@ -343,6 +346,8 @@ jobs:
           WITHOUT: ${{ inputs.linux_without }}
         run: |
           bash llama.cpp/lamplight/ci/prepare.sh env
+      - name: Build our own web UI (Lamplight 0298, no data out; never upstream's prebuilt one)
+        run: bash llama.cpp/lamplight/ci/build-ui.sh
       - name: Build in Ubuntu 22.04
         run: docker run --rm -v "$PWD:/w" -w /w ubuntu:22.04 bash llama.cpp/lamplight/ci/linux-build.sh cpu
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -367,7 +372,7 @@ jobs:
           if [ -d cuda-out ]; then cp -P cuda-out/libggml-cuda.so* "$out/"; fi # Nov 26: our own CUDA backend, built from the same tree
           # Nov 26: our own Vulkan backend (job linux-vulkan), like Windows; Bob leaves it out on an NVIDIA card
           cp -P vulkan-out/libggml-vulkan.so* "$out/"
-          if [ -f llama.cpp/lamplight/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/lamplight-vulkan.json "$out/"; fi
+          if [ -f llama.cpp/lamplight/ci/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/ci/lamplight-vulkan.json "$out/"; fi
           cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
           cp llama.cpp/README.md "$out/README-Lamplight.md"; cp llama.cpp/lamplight/PATCHES.md "$out/PATCHES-Lamplight.md"
           # Nov 26: nothing in the download may need a glibc newer than Ubuntu 22.04's (2.35)

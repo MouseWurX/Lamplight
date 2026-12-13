@@ -3002,6 +3002,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ));
     add_opt(common_arg(
+        {"--live-control-vector"},
+        "Lamplight 0315 (lab only, off by default): let GET/POST /control-vector set, change and clear a control vector\n"
+        "on the running server without a reload. POST {\"file\": \"dir.gguf\", \"scale\": 1, \"start\": 1, \"end\": n_layer - 1},\n"
+        "or {\"entries\": [{\"layer\": l, \"index\": i, \"value\": v}, ...]}, or {} to clear; only while no slot is busy.\n"
+        "Every set replaces the whole vector and empties the prompt caches. Off: the route answers an error and nothing changes",
+        [](common_params & params) {
+            params.live_cvec = true;
+        }
+    ).set_env("LAMPLIGHT_LIVE_CONTROL_VECTOR").set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
         {"-a", "--alias"}, "STRING",
         "set model name aliases, comma-separated (to be used by API)",
         [](common_params & params, const std::string & value) {
