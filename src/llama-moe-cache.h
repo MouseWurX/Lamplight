@@ -5,6 +5,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
+#include <string>
 #include <vector>
 
 struct llama_model;
@@ -116,6 +118,9 @@ public:
     // Lamplight 0048 (LLAMA_MOE_CACHE_BORROW=1): borrowed reading. The card's working memory and the cache share one
     // region; graphs at a bigger reading step borrow the coldest slots of the cache's first bank (see the impl).
     bool borrow_on() const;
+    // Lamplight 0299 grow-load: the expert weights only this cache reads, one expert at a time, waiting for each to
+    // arrive (empty, with the reason in why, where something else could read them whole)
+    std::set<const struct ggml_tensor *> grow_served(std::string & why) const;
     // Lamplight 0060: the RAM cache's copy of expert e of the expert tensor w, or nullptr when it has none (or is
     // off). A hit counts as a use. The bytes stay valid until the next MoE cache copy call. Main thread only.
     const void * ram_lookup(const struct ggml_tensor * w, int32_t e);

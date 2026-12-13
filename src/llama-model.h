@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llama.h"
+#include "llama-grow.h"
 #include "llama-arch.h"
 #include "llama-graph.h"
 #include "llama-hparams.h"
@@ -820,6 +821,7 @@ struct llama_rope_params {
 
 struct llama_model {
     llm_type type = LLM_TYPE_UNKNOWN;
+    std::vector<llama_grow_deferred> grow_deferred; // Lamplight 0299: mapped expert weights still downloading at load
     llm_arch arch = LLM_ARCH_UNKNOWN;
 
     std::string name = "n/a";
