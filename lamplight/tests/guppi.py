@@ -408,6 +408,25 @@ try:
     stop(p)
     check('steps: strain (heat) drops back to the tiny step and ramps again', st2.get('settled') is False and st2.get('step') == 256 and 'strain (heat)' in text(log), st2)
 
+    # ---- 0325: no room for even 4096 tokens of chat beside the whole brain: a smaller step before layers leave the card ----
+    down = None
+    kib = 400 * 1024
+    rows = []
+    while kib > 2000 and down is None:
+        pl, t = plan_at(kib, {'LLAMA_GUPPI_TEST_STEP': '2048'}, ('-np', '1', '-ot', 'exps=CPU'))
+        notes = pl.get('notes', [])
+        rows.append((int(kib), pl.get('n_ctx'), pl.get('n_ubatch')))
+        if any(n.startswith('reading step 2048 -> 1024') for n in notes) and not any('moves layers off' in n for n in notes):
+            down = (kib, pl)
+        kib *= 0.85
+    print('  step-down scan (card KiB, chat, step):', rows)
+    check('no room beside the whole brain at step 2048: the step goes down and the chat keeps 4096+ without moving layers',
+          down is not None and down[1].get('n_ctx', 0) >= 4096 and down[1].get('n_ubatch', 9999) < 2048, down and down[1])
+    if down:
+        pl, t = plan_at(down[0], {'LLAMA_GUPPI_UBATCH': '2048'}, ('-np', '1', '-ot', 'exps=CPU'))
+        check('the same card with the step held at 2048 (LLAMA_GUPPI_UBATCH) would have moved layers off',
+              any('moves layers off' in n for n in pl.get('notes', [])), pl.get('notes'))
+
     # ---- over the card: always warned; refused with LLAMA_CARD_OVER=refuse (GUPPI off, --fit off, every layer on) ----
     over = ['-np', '1', '-c', str(NATIVE), '--fit', 'off', '-ngl', '99']
     p, log = serve(18340, {'LLAMA_GUPPI': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '2000'}, over)
