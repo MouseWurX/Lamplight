@@ -112,10 +112,14 @@ def plan_at(kib, env=(), extra=('-np', '1')):
 
 try:
     # ---- off ----
-    p, log = serve(18301, {}, ['-c', '4096'])
+    p, log = serve(18301, {'LLAMA_GUPPI': '0'}, ['-c', '4096'])
     stop(p)
     t = text(log)
-    check('off: no guppi lines', 'guppi' not in t)
+    check('off (LLAMA_GUPPI=0): no guppi lines', 'guppi' not in t)
+    # 0324: on by default (the owner, Dec 13)
+    p, log = serve(18302, {'LLAMA_GUPPI_MARGIN_MIB': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000'}, ['-c', '4096'])
+    stop(p)
+    check('on by default: no key set, GUPPI plans', 'guppi: ' in text(log) and 'chat size 4096 ->' in text(log), text(log)[-1500:])
 
     # ---- plans ----
     pl, t = plan_at(4_000_000)
@@ -406,11 +410,11 @@ try:
 
     # ---- over the card: always warned; refused with LLAMA_CARD_OVER=refuse (GUPPI off, --fit off, every layer on) ----
     over = ['-np', '1', '-c', str(NATIVE), '--fit', 'off', '-ngl', '99']
-    p, log = serve(18340, {'LLAMA_GUPPI_TEST_CARD_KIB': '2000'}, over)
+    p, log = serve(18340, {'LLAMA_GUPPI': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '2000'}, over)
     up = p.poll() is None
     stop(p)
     check('over the card: a loud warning, still runs (old behaviour)', up and 'buffers but has only' in text(log), text(log)[-1500:])
-    p, log = serve(18341, {'LLAMA_GUPPI_TEST_CARD_KIB': '2000', 'LLAMA_CARD_OVER': 'refuse'}, over)
+    p, log = serve(18341, {'LLAMA_GUPPI': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '2000', 'LLAMA_CARD_OVER': 'refuse'}, over)
     time.sleep(1)
     gone = p.poll() is not None
     stop(p)

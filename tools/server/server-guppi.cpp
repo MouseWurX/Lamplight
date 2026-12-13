@@ -81,8 +81,11 @@ static void env_unset(const char * k) {
 #endif
 }
 
+// Lamplight 0324: on by default (the owner, Dec 13: "turn him on"; his rule since Dec 6: every dial set by GUPPI).
+// LLAMA_GUPPI=0 (or off/false) turns it off, for hand-set lab runs and the tests of single keys.
 bool guppi_enabled() {
-    return env_on("LLAMA_GUPPI");
+    const std::string v = env_str("LLAMA_GUPPI");
+    return !(v == "0" || v == "off" || v == "false");
 }
 
 common_json guppi_plan_json() {

@@ -227,7 +227,7 @@ run() { # name bindir dev env args...
   live; sleep 1
 }
 G="LLAMA_GUPPI=1"                                   # GUPPI on, Turbo off (no LLAMA_GUPPI_TURBO)
-CAL="-ngl 99 -fa on -c 4096 -np 1"                  # the owner's reference flags
+CAL="-ngl 99 -fa on -c 4096 -np 1"                  # the owner's reference flags (GUPPI off: LLAMA_GUPPI=0, 0324)
 F="GGML_CUDA_FLYX_ROUNDS=1 GGML_CUDA_FLYX_STAGE_ONCE=1"
 CU_MTP="-md $D --spec-type ngram-mod,draft-mtp --spec-draft-n-max 7 --spec-draft-p-min 0.3 --backend-sampling"
 X="GGML_VK_EXACT_ROUNDS=1"
@@ -235,13 +235,13 @@ VK_MTP="-md $D --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.3
 
 CLIENT_ENV="KEYS=abcd" run cu-g-plain  "$CU" CUDA0 "$G $F"
 CLIENT_ENV="KEYS=abcd" run cu-g-mtp    "$CU" CUDA0 "$G $F LLAMA_RS_REPLAY=1" $CU_MTP
-CLIENT_ENV="KEYS=abc"  run cu-cal-plain "$CU" CUDA0 "$F" $CAL
-CLIENT_ENV="KEYS=abc"  run cu-cal-mtp   "$CU" CUDA0 "$F LLAMA_RS_REPLAY=1" $CAL $CU_MTP
+CLIENT_ENV="KEYS=abc"  run cu-cal-plain "$CU" CUDA0 "LLAMA_GUPPI=0 $F" $CAL
+CLIENT_ENV="KEYS=abc"  run cu-cal-mtp   "$CU" CUDA0 "LLAMA_GUPPI=0 $F LLAMA_RS_REPLAY=1" $CAL $CU_MTP
 if [ "$HAVE_VK" = 1 ]; then
   CLIENT_ENV="KEYS=abcd" run vk-g-plain  "$VK" Vulkan0 "$G $X"
   CLIENT_ENV="KEYS=abcd" run vk-g-mtp    "$VK" Vulkan0 "$G $X" $VK_MTP
-  CLIENT_ENV="KEYS=abc"  run vk-cal-plain "$VK" Vulkan0 "$X" $CAL
-  CLIENT_ENV="KEYS=abc"  run vk-cal-mtp   "$VK" Vulkan0 "$X" $CAL $VK_MTP
+  CLIENT_ENV="KEYS=abc"  run vk-cal-plain "$VK" Vulkan0 "LLAMA_GUPPI=0 $X" $CAL
+  CLIENT_ENV="KEYS=abc"  run vk-cal-mtp   "$VK" Vulkan0 "LLAMA_GUPPI=0 $X" $CAL $VK_MTP
 fi
 # extra rows a thread adds without changing this file: EXTRA_ROWS="name|cu or vk|env|args[|model];..." ($D = the 27B's MTP
 # file). model: empty = the 27B, "qwen4" = Qwen 4 35B-A3B (MTP inside the file: --spec-type draft-mtp, no -md).
