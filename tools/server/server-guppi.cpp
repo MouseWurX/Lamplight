@@ -571,6 +571,8 @@ void guppi_plan_load(common_params & p) {
     }
     if (const std::string u = env_str("LLAMA_GUPPI_UBATCH"); !u.empty() && atoi(u.c_str()) >= 32) {
         ub = atoi(u.c_str()); // tests and the lab's A/B runs only
+    } else if (const double ts = env_num("LLAMA_GUPPI_TEST_STEP", 0); ts >= 32) {
+        ub = (int32_t) ts; // tests only: a pretended card's first step, which GUPPI may still take down (0325)
     }
 
     const int64_t native = b.n_ctx_train > 0 ? (int64_t) b.n_ctx_train : 4096;
@@ -713,6 +715,17 @@ void guppi_plan_load(common_params & p) {
     guppi_layout pick;
     int64_t n = 0;
     int64_t want = target; // the chat the search aims for
+    // a whole brain that leaves no room for even 4096 tokens of chat takes a smaller reading step before the fit moves
+    // layers off the card: a layer in RAM costs every word, a smaller step only long reads (desktop 5070 Ti, Dec 13: a 27B with its
+    // MTP guesser kept step 2048, got a 4096 chat and lost 2 layers to RAM, 51 tok/s against 64 plain)
+    bool squeezed = false;
+    const double cache_floor0 = cache_floor;
+    for (;;) {
+    squeezed    = false;
+    n           = 0;
+    want        = target;
+    pick        = guppi_layout();
+    cache_floor = cache_floor0;
     for (int pass = 0; pass < 2; ++pass) {
         if (pass == 1) {
             // the cache's floor squeezed the chat under the chat floor (Inkling-2-Mini, Dec 6: 4K): the chat comes
@@ -805,8 +818,25 @@ void guppi_plan_load(common_params & p) {
             if (!pick.rings.empty()) {
                 pick.rings.clear();
             }
-            notes.push_back("even 4096 tokens of chat don't fit beside the brain; --fit moves layers off the card");
+            squeezed = true;
         }
+    }
+    if (squeezed && on_card && !experts_home && ub > 512 && env_str("LLAMA_GUPPI_UBATCH").empty()) {
+        notes.push_back("reading step " + std::to_string(ub) + " -> " + std::to_string(ub/2) +
+                        ": not even 4096 tokens of chat fit beside the whole brain at " + std::to_string(ub));
+        ub /= 2;
+        lines.clear();
+        measure_line();
+        if (!have_line) {
+            GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain couldn't be measured at a smaller reading step\n");
+            return;
+        }
+        continue;
+    }
+    if (squeezed) {
+        notes.push_back("even 4096 tokens of chat don't fit beside the brain; --fit moves layers off the card");
+    }
+    break;
     }
 
     // YaRN past the native size: only when asked (untested) and only where memory allows
@@ -1021,7 +1051,23 @@ void guppi_plan_load(common_params & p) {
         // card-tested winners for experts in RAM (5090 held to 16 GB, Dec 7, Qwen 4 35B, same words as without):
         // 0109 registers the experts' RAM with the card (writing +15%, reading 43K +62%), 0057 uploads long reads
         // through pinned slots (+10% / +33%). A key the owner set by hand stays as set.
+        // Lamplight 0325: only while free RAM holds every expert with RAM_FREE to spare. Registering locks pages, and
+        // when the experts don't fit RAM the rest come from the drive while locked pages can't make room (desktop 5070 Ti, Dec 13:
+        // a 29 GB brain with 17.5 GB free, 8.6 GB locked, reads at 2-3 tok/s, writing 9-12 tok/s)
+        const double exps_mib = (double) b.exps_bytes / 1048576.0;
+        const double ram_keep = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
+        const bool   ram_fits = ram_avail < 0 || ram_avail - ram_keep >= exps_mib;
+        if (!ram_fits) {
+            GUP_WRN("!!! the experts in RAM (%.0f MiB) don't fit free RAM (%.0f MiB, %.0f kept free): the rest is read from the drive, "
+                    "many times slower; a smaller file of this brain, or closing programs, fixes it\n", exps_mib, ram_avail, ram_keep);
+            if (env_str("LLAMA_MOE_REGISTER_RAM").empty()) {
+                notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: the experts don't fit free RAM, locked pages would push the rest to the drive");
+            }
+        }
         for (const char * k : { "LLAMA_MOE_REGISTER_RAM", "LLAMA_MOE_PINNED_UPLOAD" }) {
+            if (!ram_fits && std::string(k) == "LLAMA_MOE_REGISTER_RAM") {
+                continue;
+            }
             if (on_card && env_str(k).empty()) {
                 env_set(k, "1");
                 notes.push_back(std::string(k) + "=1 (card-tested winner with the experts in RAM)");

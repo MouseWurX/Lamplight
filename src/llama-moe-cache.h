@@ -161,3 +161,6 @@ using llama_moe_cache_ptr = std::unique_ptr<llama_moe_cache>;
 void llama_ram_register_open(const llama_model & model, const std::vector<ggml_backend_t> & backends);
 void llama_ram_register_close(const llama_model & model, const std::vector<ggml_backend_t> & backends);
 bool llama_ram_registered(const void * p, size_t n);
+// bytes of RAM this program has registered with a card (0109). Windows counts them as the card's shared memory, so the
+// spill watch (0175) takes them off (desktop 5070 Ti, Dec 13: 8576 MiB of registered experts read as a spill). Lamplight 0325.
+size_t llama_ram_registered_bytes();

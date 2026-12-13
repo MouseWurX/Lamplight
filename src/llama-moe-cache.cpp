@@ -6710,6 +6710,20 @@ void llama_ram_register_close(const llama_model & model, const std::vector<ggml_
     rr_count--;
 }
 
+size_t llama_ram_registered_bytes() {
+    if (rr_count.load(std::memory_order_relaxed) == 0) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(rr_mutex);
+    size_t sum = 0;
+    for (const auto & [m, br] : rr_brains) {
+        for (const rr_run & r : br.runs) {
+            sum += r.end - r.begin;
+        }
+    }
+    return sum;
+}
+
 bool llama_ram_registered(const void * p, size_t n) {
     if (rr_count.load(std::memory_order_relaxed) == 0) {
         return false;
