@@ -42,18 +42,18 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 | File | Lines | Patches | What it is |
 |---|---:|---:|---|
 | `src/llama-moe-cache.cpp` / `.h` | 916 | 42 / 17 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive |
-| `src/llama-context.cpp` / `.h` | 5,185 | 57 / 15 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace) |
+| `src/llama-context.cpp` / `.h` | 5,185 | 58 / 16 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace, GUPPI's reading step `llama_set_step_use`, 0287) |
 | `src/llama-graph.cpp` / `.h` | 4,639 | 31 / 19 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
-| `tools/server/server-context.cpp` | 7,322 | 31 | Slots, tasks and routes of `llama-server` |
+| `tools/server/server-context.cpp` | 7,322 | 33 | Slots, tasks and routes of `llama-server` (GUPPI's live part, 0287: `guppi_tick`, `guppi_move` carries working slots across a context change) |
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 25 | The CUDA backend's front door: picks a kernel per operation, fusions |
-| `src/llama-model.cpp` / `.h` | 4,190 | 22 / 16 | Loads weights and places them (card, RAM, drive) |
+| `src/llama-model.cpp` / `.h` | 4,190 | 23 / 16 | Loads weights and places them (card, RAM, drive) |
 | `src/llama-kv-cache.cpp` / `.h` | 3,130 | 15 / 10 | The chat memory (KV cache): cells, types, shifting |
 | `common/arg.cpp` | 4,843 | 12 | Every command-line flag |
 | `src/llama-cparams.h` | small | 13 | Context settings |
 | `tools/server/server-task.h` | small | 14 | Server task types |
 | `ggml/src/ggml-rpc/ggml-rpc.cpp` | 3,432 | 13 | Card sharing (protocol version, commands) |
 | `ggml/src/ggml-cuda/fattn*.cu*` | | 8 | 11
-| `include/llama.h` | 1,737 | 14 | Public API (our new calls are added here) |
+| `include/llama.h` | 1,737 | 16 | Public API (our new calls are added here) |
 | `ggml/include/ggml.h`, `ggml/src/ggml.c` | 2,814, 8,115 | 10, 8 | ggml types and operations (`GGML_TYPE_Q3_0`, `GGML_TYPE_Q2_KV`, `GGML_OP_MOE_DOORBELL`) |
 | `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` | 12,400 | 9, 10 | Processor flash attention and the expert product |
 | `ggml/src/ggml-backend.cpp` | 2,991 | 10 | The scheduler |
@@ -65,7 +65,8 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 
 These aren't in llama.cpp at all; they come only from our patches.
 
-- `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive).
+- `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive); since 0286 the warm tier's pins move live (`llama_model_warm_pin`).
+- `tools/server/server-guppi.{h,cpp}`: GUPPI in the engine (0287, `LLAMA_GUPPI=1`): measures the brain and the cards before load and sets chat size, chat memory types, expert cache, reading step; its live part (RAM watch, game mode) is driven from `server-context.cpp` (`guppi_tick`, `guppi_move`).
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
 - `src/models/inkling2.cpp`, `inkling2-loop.cpp`, `raon1.cpp`, `raon1nano.cpp`, `tools/mtmd/models/inkling2v.cpp`: brain families.
 - `common/parsers/inkling.cpp`: Inkling's tool-call parser.
@@ -81,6 +82,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-vulkan/vulkan-shaders/` (4 files): Vulkan shaders.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
+- `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `src/models/ergo.cpp`, `conversion/ergo.py` (0312): Amazon Ergo, and cut Ergo with a different expert count per layer (`llama_hparams::n_expert_arr`, `n_expert_layer()`, `n_expert_varies()` in `src/llama-hparams.{h,cpp}`; the per-layer checks in `llama_model_base::load_hparams`; the refusals in `llama-context.cpp`, `llama-adapter.cpp`, `llama-expert-tiers.cpp`).
 - `tools/server/server-context.cpp`, `server-task.h`, `server-context.h`, `server.cpp`, `common/arg.cpp`, `common/common.h` (0315):

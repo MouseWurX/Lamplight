@@ -1220,6 +1220,8 @@ extern "C" {
     // the lowest free memory over the context's cards (MiB) as the guard reads it, -1 = unknown or the guard is off
     LLAMA_API int64_t llama_live_guard_free_mib(struct llama_context * ctx);
     LLAMA_API uint32_t llama_live_guard_margin_mib(const struct llama_context * ctx);
+    // Lamplight 0287: read prompts at this step from now on (0 = the step the context was made with; never more than it)
+    LLAMA_API void     llama_set_step_use(struct llama_context * ctx, uint32_t step);
 
     // Lamplight 0201: give RAM back while the brain stays loaded and nothing changes. The pages of the brain's weights
     // that are read from the mapped file into RAM (with mmap on) are dropped from this process's working set; they stay
@@ -1237,6 +1239,21 @@ extern "C" {
     LLAMA_API struct llama_ram_trim llama_model_trim_ram(const struct llama_model * model, bool experts_only);
     // this process's resident memory and the system's free RAM, MiB (-1 = unknown here)
     LLAMA_API void llama_host_ram_mib(double * resident_mib, double * avail_mib, double * commit_mib);
+
+    // Lamplight 0286: the warm tier (0020, LLAMA_EXPERT_WARM_MIB) live. mib < 0 gives the coldest pinned experts back
+    // to the system until -mib MiB are unpinned; mib > 0 pins the next ranked experts in RAM, up to mib MiB more and
+    // never into the last LLAMA_EXPERT_WARM_HEADROOM_MIB (3072) of free RAM; 0 only reads. Needs the ranking file
+    // (LLAMA_EXPERT_WARM_RANKING or LLAMA_MOE_CACHE_RANKING). The words never change: only what stays in RAM does.
+    struct llama_warm_pin {
+        bool    ok;
+        int64_t changed_mib;  // pinned (+) or unpinned (-) by this call
+        int64_t pinned_mib;   // pinned now
+        int32_t n_experts;    // experts pinned (+) or unpinned (-) by this call
+        int32_t n_pinned;     // experts pinned now
+        int32_t n_ranked;     // experts in the ranking
+        char    why[96];      // when nothing changed: why
+    };
+    LLAMA_API struct llama_warm_pin llama_model_warm_pin(const struct llama_model * model, int64_t mib);
 
     // Wait until all computations are finished
     // This is automatically done when using one of the functions below to obtain the computation results

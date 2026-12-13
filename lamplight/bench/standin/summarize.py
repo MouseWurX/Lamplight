@@ -98,9 +98,17 @@ except OSError:
     _gpu = ""
 if "vulkan device: 0" in _gpu and _need_vk():
     res["checks"].append("no Vulkan on this pod (only llvmpipe): every Vulkan row and test was skipped")
+# tool-limits (tool-limits.py, row tl-35b): its own table
+tl = text("tl-summary.txt")
+if tl:
+    lines.append("\n" + tl)
+    try: res["tool_limits"] = json.load(open(os.path.join(out, "tl-35b.tl")))
+    except Exception: pass
+for f in fails:
+    if f.startswith("tl-"): lines.append(f"  {f}: did not run (see {f}.err.txt or run.log)"); res["checks"].append(f"{f}: did not run")
 if os.path.exists(os.path.join(out, "CAP_REACHED")): res["checks"].append("cost cap reached: some rows or tests did not run")
 
-res["verdict"] = "PASS" if not res["checks"] and res["rows"] else "CHECK"
+res["verdict"] = "PASS" if not res["checks"] and (res["rows"] or tl) else "CHECK"
 if os.environ.get("PARTIAL"): res["verdict"] = "RUNNING (so far " + ("no problems" if not res["checks"] else "CHECK") + ")"
 lines.insert(0, f"Lamplight stand-in bench: {res['verdict']}" + ("" if not res["checks"] else " - " + "; ".join(res["checks"])))
 lines.append("\nwords = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.")

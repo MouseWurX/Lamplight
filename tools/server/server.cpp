@@ -1,5 +1,6 @@
 #include "server-connect.h"
 #include "server-context.h"
+#include "server-guppi.h" // Lamplight 0287
 #include "server-http.h"
 #include "server-models.h"
 #include "server-cors-proxy.h"
@@ -724,6 +725,8 @@ static int server_run_instance(common_params & params, server_role & role, commo
             SRV_INF("load_progress: %s %d\n", stage.c_str(), (int) (value*100.0f + 0.5f));
         });
     }
+
+    guppi_plan_load(params); // Lamplight 0287 (LLAMA_GUPPI=1): GUPPI sets the dials before the brain loads
 
     if (!ctx_server.load_model(params)) {
         clean_up();
