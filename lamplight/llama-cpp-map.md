@@ -92,6 +92,11 @@ These aren't in llama.cpp at all; they come only from our patches.
   upstream's own `llama_set_adapter_cvec` (`src/llama-adapter.cpp`, `llama_adapter_cvec::apply`), unchanged.
 - `tools/act-dump/` (0315, new tool `llama-act-dump`, listed in `tools/CMakeLists.txt`): the hidden state after every
   layer for a prompt list, read through the scheduler's eval callback (`l_out-<il>` tensors). Lab only.
+- `src/llama-adapter.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`, `src/models/qwen35.cpp`, `qwen35moe.cpp`,
+  `qwen4exp.cpp`, `tools/server/server-context.cpp`, `common/arg.cpp`, `common/common.h`, `tests/CMakeLists.txt` (0329):
+  Bob's live refusal dial (`--refusal-dial`, `POST /context {"refusal"}`, `/props refusal_dial`), off. A gated projection
+  added to upstream's control-vector adapter (`llama_adapter_cvec::gate_set/gate_apply`, `llama_set_adapter_cvec_gate`);
+  Qwen 4's graph now calls `build_cvec`; `--control-vector-scaled` splits at the last `:`.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
 - `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).

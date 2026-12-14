@@ -769,6 +769,19 @@ extern "C" {
                          int32_t   il_start,
                          int32_t   il_end);
 
+    // Lamplight 0329 refusal-dial: a gated projection along one direction per place, without reloading the model.
+    // dirs holds n_place x n_embd floats and scales n_place floats. Place 0 is after the word lookup, place 1 + il
+    // after layer il (il = n_layer is the MTP layer, in an MTP context). At each place with scale s != 0, with r the
+    // unit direction and c = x.r for each row x: if c > 0 (or always, when gated is false) x -= s * c * r.
+    // Every call replaces the whole dial; dirs = NULL turns it off. Only archs whose graph calls build_cvec use it.
+    LLAMA_API int32_t llama_set_adapter_cvec_gate(
+            struct llama_context * ctx,
+                     const float * dirs,
+                     const float * scales,
+                          size_t   n_place,
+                         int32_t   n_embd,
+                            bool   gated);
+
     // Turn MoE experts on or off without reloading the model.
     // keep has n_layer x n_expert values, layer by layer: 0 = off, other = on.
     // Each layer must keep at least n_expert_used experts. keep = NULL turns all experts on.

@@ -83,7 +83,7 @@ if need_27b; then dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; else
 # Qwen 4 (35B-A3B, its MTP head inside the file), only when an extra row asks for it (5th field "qwen4"):
 # every part of one quant (Q4_QUANT, default UD-Q4_K_XL) from Q4_REPO, else the first Qwen4-35B-A3B GGUF repo found (unsloth first)
 Q4M=""; d3=""
-case "${EXTRA_ROWS:-}" in *"|qwen4"*)
+case "${EXTRA_ROWS:-} ${RUNS_LIST:-}" in *"|qwen4"*|*" lt-refusal-"*)  # Lamplight 0329: lt-refusal-* checks Qwen 4 too
   if [ -n "${Q4_FILE:-}" ] && [ -s "$Q4_FILE" ]; then mkdir -p "$W/q4"; printf '%s' "$Q4_FILE" > "$W/q4/first.txt"; else
   "$PY" -I - "${Q4_REPO:-}" "${Q4_QUANT:-UD-Q4_K_XL}" "$W/q4" > "$OUT/q4-download.log" 2>&1 <<'PY' & d3=$!
 import json, os, sys, urllib.request
@@ -147,18 +147,18 @@ else
     echo "build jobs: $J each (cores $(nproc), memory ${MEMK:-?} KiB)"
   fi
   ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
-    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity > "$OUT/build-cu.log" 2>&1 &&
+    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity test-refusal-dial > "$OUT/build-cu.log" 2>&1 &&
     { [ "$NPC" = 1 ] || nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1; } ) & bc=$!
   ( if [ "$NPC" = 1 ]; then VKLIB=""   # npc: its own Vulkan SDK (VULKAN_SDK)
     else mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
       SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; VKLIB="-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so"; fi
     cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON $VKLIB > "$OUT/cmake-vk.log" 2>&1 &&
-    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity > "$OUT/build-vk.log" 2>&1 ) & bv=$!
+    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity test-refusal-dial > "$OUT/build-vk.log" 2>&1 ) & bv=$!
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
   # the Vulkan shader files need a lot of memory per compiler: a build killed for memory gets one retry, 2 at a time
   wait $bv || { echo "Vulkan build failed, retrying with -j2"; tail -5 "$OUT/build-vk.log"
     ( if [ "$NPC" != 1 ]; then SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; fi
-      cmake --build "$W/b-vk" -j2 --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity >> "$OUT/build-vk.log" 2>&1 ) ||
+      cmake --build "$W/b-vk" -j2 --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity test-refusal-dial >> "$OUT/build-vk.log" 2>&1 ) ||
       { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
   mkdir -p "$W/cu" "$W/vk"; [ "$NPC" = 0 ] && { ln -sfn "$W/b-cu/bin" "$W/cu/bin"; ln -sfn "$W/b-vk/bin" "$W/vk/bin"; }
@@ -228,6 +228,23 @@ lt_actx() { # name bindir
 }
 lt_actx lt-actx-cuda "$CU" CUDA0
 [ "$HAVE_VK" = 1 ] && lt_actx lt-actx-vk "$VK" Vulkan0
+# Lamplight 0329: the refusal dial on this card (lamplight/tests/refusal-dial.py): tiny made-up qwen35moe and qwen4exp brains
+# with MTP (the projection against its formula, the routes, MTP), then the 27B (MTP head in its own file) and Qwen 4
+# 35B-A3B (MTP inside). Only when named in Standin-Runs (lt-refusal-cuda, lt-refusal-vk): never by default.
+lt_refusal() { # name bindir dev
+  named "$1" || return 0
+  local RUNS_LIST=""
+  [ -f "$W/src/lamplight/tests/refusal-dial.py" ] || { echo "$1: no test source" | tee "$OUT/$1.txt"; return 0; }
+  python3 -c 'import numpy, yaml' 2>/dev/null || apt-get install -y -qq python3-numpy python3-yaml > /dev/null 2>>"$OUT/apt.log"
+  TO=1200 t "$1-tiny" env LT_BIN="$2" LT_NGL=99 python3 "$W/src/lamplight/tests/refusal-dial.py" "$W/src" "$W/$1-tiny" -dev "$3" -ngl 99
+  [ -s "$M" ] && TO=1800 t "$1-27b" env LT_BIN="$2" LT_MODEL="$M" LT_MTP=1 LT_MD="$D" LT_ARGS="-ngl 99 -ngld 99 -dev $3 -devd $3" \
+    python3 "$W/src/lamplight/tests/refusal-dial.py" "$W/src" "$W/$1-27b"
+  [ -n "${Q4M:-}" ] && [ -s "$Q4M" ] && TO=1800 t "$1-q4" env LT_BIN="$2" LT_MODEL="$Q4M" LT_MTP=1 \
+    LT_ARGS="--fit off -ngl 99 --n-cpu-moe 28 -dev $3" python3 "$W/src/lamplight/tests/refusal-dial.py" "$W/src" "$W/$1-q4"
+  rm -rf "$W/$1-tiny" "$W/$1-27b" "$W/$1-q4"
+}
+lt_refusal lt-refusal-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_refusal lt-refusal-vk "$VK" Vulkan0
 
 PORT=8094
 run() { # name bindir dev env args...

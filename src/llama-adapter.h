@@ -27,8 +27,30 @@ struct llama_adapter_cvec {
             int32_t il_start,
             int32_t il_end);
 
+    // Lamplight 0329 refusal-dial: a gated projection along one direction per place, set without a reload.
+    // Place p = il + 1: p 0 is after the word lookup (il = -1), p 1 + il after layer il (il = n_layer is the MTP layer).
+    // dirs = NULL turns it off. See llama_set_adapter_cvec_gate in llama.h.
+    bool gate_set(
+            const llama_model & model,
+            const float * dirs,
+            const float * scales,
+            size_t n_place,
+            int32_t n_embd,
+            bool gated);
+
 private:
     bool init(const llama_model & model);
+
+    ggml_tensor * gate_apply(ggml_context * ctx, ggml_tensor * cur, int il) const;
+    bool gate_init(const llama_model & model, size_t n_place);
+
+    bool gate_on    = false;
+    bool gate_gated = true;
+    std::vector<float>           gate_scale;   // per place, 0 = nothing there
+    std::vector<ggml_tensor *>   gate_dir;     // per place: the unit direction r
+    std::vector<ggml_tensor *>   gate_dir_s;   // per place: scale * r
+    std::vector<ggml_context_ptr>        gate_ctxs;
+    std::vector<ggml_backend_buffer_ptr> gate_bufs;
 
     int32_t layer_start = -1;
     int32_t layer_end   = -1;

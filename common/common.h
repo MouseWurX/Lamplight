@@ -564,6 +564,7 @@ struct common_params {
     int32_t control_vector_layer_start = -1; // layer range for control vector
     int32_t control_vector_layer_end   = -1; // layer range for control vector
     bool    live_cvec                  = false; // Lamplight 0315: llama-server's POST /control-vector (lab only, off)
+    bool    refusal_dial               = false; // Lamplight 0329: llama-server's POST /context {"refusal": ...} (off)
     bool    offline                    = false;
 
     int32_t ppl_stride      = 0;     // stride for perplexity calculations. If left at 0, the pre-existing approach will be used.
