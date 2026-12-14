@@ -661,7 +661,11 @@ void guppi_plan_load(common_params & p) {
     // all on the card if the brain fits with its native chat at the sharpest memory allowed; else the experts stay home
     if (on_card && b.exps_bytes > 0 && !user_overrides) {
         const auto layouts = guppi_layouts_for(b, target, false, floor_f16, false);
-        const bool fits_all = guppi_fits(guppi_predict(line, layouts.back(), chat_floor, b.n_kv_layers), avail, 0);
+        // Lamplight 0328: the whole brain on the card while it holds LLAMA_GUPPI_WHOLE_CHAT_MIN (32K) of chat, as the
+        // fastest place for every expert (the desktop, Dec 13: Qwen 4 GSQ whole on the card at 32K wrote 127 plain and
+        // 140 with MTP, where the 64K floor had sent its experts to RAM)
+        const int64_t whole_min = std::min<int64_t>(chat_floor, (int64_t) env_num("LLAMA_GUPPI_WHOLE_CHAT_MIN", 32768) * n_seq);
+        const bool fits_all = guppi_fits(guppi_predict(line, layouts.back(), whole_min, b.n_kv_layers), avail, 0);
         if (!fits_all) {
             experts_home = true;
             // the first free entry of the padded list (arg.cpp pads it for the fit), keeping the end marker
@@ -1114,6 +1118,13 @@ void guppi_plan_load(common_params & p) {
         const double exps_mib = (double) b.exps_bytes / 1048576.0;
         const double ram_keep = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
         const bool   ram_fits = ram_avail < 0 || ram_avail - ram_keep >= exps_mib;
+        // Lamplight 0328: 0109 registers half of free RAM at most (and leaves 4096 MiB); only when that holds every
+        // expert, so none is left half registered
+        const bool   reg_fits = ram_avail >= 0 && std::min(ram_avail/2.0, ram_avail - 4096.0) >= exps_mib + 64.0;
+        if (ram_fits && !reg_fits && env_str("LLAMA_MOE_REGISTER_RAM").empty()) {
+            notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: registering every expert (" + std::to_string((int64_t) exps_mib) +
+                            " MiB) needs half of free RAM (" + std::to_string((int64_t) ram_avail) + " MiB free)");
+        }
         if (!ram_fits) {
             GUP_WRN("!!! the experts in RAM (%.0f MiB) don't fit free RAM (%.0f MiB, %.0f kept free): the rest is read from the drive, "
                     "many times slower; a smaller file of this brain, or closing programs, fixes it\n", exps_mib, ram_avail, ram_keep);
@@ -1122,7 +1133,7 @@ void guppi_plan_load(common_params & p) {
             }
         }
         for (const char * k : { "LLAMA_MOE_REGISTER_RAM", "LLAMA_MOE_PINNED_UPLOAD" }) {
-            if (!ram_fits && std::string(k) == "LLAMA_MOE_REGISTER_RAM") {
+            if ((!ram_fits || !reg_fits) && std::string(k) == "LLAMA_MOE_REGISTER_RAM") {
                 continue;
             }
             if (on_card && env_str(k).empty()) {

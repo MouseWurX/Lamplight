@@ -1115,11 +1115,30 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
 
+// Lamplight 0328: a copy from RAM that is only partly page-locked (0109 registers the brain's map up to a RAM budget,
+// and the cut can fall inside an expert) is refused by CUDA with "invalid argument" (the desktop, Dec 13: Qwen 4 GSQ
+// with its experts in RAM died at the first reply, plain and MTP alike). Such a copy goes through a plain bounce copy.
+static void ggml_cuda_h2d_async(void * dst, const void * src, size_t size, cudaStream_t stream) {
+    cudaError_t err = cudaMemcpyAsync(dst, src, size, cudaMemcpyHostToDevice, stream);
+    if (err != cudaErrorInvalidValue) {
+        CUDA_CHECK(err);
+        return;
+    }
+    (void) cudaGetLastError();
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true)) {
+        GGML_LOG_WARN("%s: a copy from partly page-locked RAM was refused; such copies go through a plain bounce copy\n", __func__);
+    }
+    std::vector<uint8_t> tmp((const uint8_t *) src, (const uint8_t *) src + size);
+    CUDA_CHECK(cudaMemcpyAsync(dst, tmp.data(), size, cudaMemcpyHostToDevice, stream));
+    CUDA_CHECK(cudaStreamSynchronize(stream)); // tmp must outlive the copy
+}
+
 static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
-    CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
+    ggml_cuda_h2d_async((char *) tensor->data + offset, data, size, cudaStreamPerThread);
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
 
@@ -3842,7 +3861,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
 
     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
 
-    CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
+    ggml_cuda_h2d_async((char *) tensor->data + offset, data, size, cuda_ctx->stream());
 }
 
 static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
