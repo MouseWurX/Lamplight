@@ -169,6 +169,14 @@ struct llama_context {
                 int32_t   il_start,
                 int32_t   il_end);
 
+    // Lamplight 0329 refusal-dial
+    bool set_adapter_cvec_gate(
+            const float * dirs,
+            const float * scales,
+                 size_t   n_place,
+                int32_t   n_embd,
+                   bool   gated);
+
     bool set_expert_mask(const uint8_t * keep, size_t len);
 
     int32_t set_expert_used(const int32_t * used, size_t n);

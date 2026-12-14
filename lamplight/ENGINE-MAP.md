@@ -1554,6 +1554,31 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **What:** `lamplight/bench/mtp-q4/` (the Qwen 4 draft-mtp crash kit; 0300 fixed the crash, its run ended; last at a3bacc61f) and `lamplight/handoffs/qwen-tool-long-code.md` (0296 merged; its one open item is in 0296's section). The owner's ok, Dec 7.
 - **Words:** no change.
 
+### 0329-refusal-dial: Bob's live refusal dial, a gated projection set without a reload (off)
+- **Why:** Bob's cube menu (handoffs #58, Dec 13) wants a light refusal switch; stock control vectors needed a reload per switch.
+- **How, engine:** `src/llama-adapter.{h,cpp}`: `llama_adapter_cvec::gate_set` keeps per place (p = il + 1: 0 = word
+  lookup, n_layer + 1 = MTP layer) a unit direction and direction * scale (`gate_init` puts each pair on that layer's
+  buffer type), `gate_apply` (called at the end of `apply_to`, so from every `build_cvec`) adds, only where the place's
+  scale is not 0: `mul_mat(r, x)` (F32 accumulate), `relu` when gated, `repeat` + `mul`, `sub`; a wide residual is read as
+  rows of n_embd. `src/llama-context.{h,cpp}` `set_adapter_cvec_gate` (sets `sched_need_reserve`, so reused graphs go),
+  `include/llama.h` `llama_set_adapter_cvec_gate`. Graphs: `src/models/qwen35.cpp`, `qwen35moe.cpp` (`build_cvec(inpL, -1)`
+  after the word lookup, `build_cvec` in `graph_mtp` after its word lookup and after `mtp_post_ffn`); `qwen4exp.cpp`
+  (`build_cvec(res_hc, il)` after each layer, before `l_last`; the word lookup; `graph_mtp`'s word lookup and its residual).
+- **How, server:** `common/arg.cpp` `--refusal-dial` (env `LAMPLIGHT_REFUSAL_DIAL`) sets `common_params::refusal_dial`;
+  `get_res_props` answers `refusal_dial`. `post_context` knows `"refusal"`; `SERVER_TASK_TYPE_CONTEXT` handles it first
+  (501 with the key off, alone only), `set_refusal` reads the file with `common_control_vector_load` (n_layer + 1, so a
+  `direction.n_layer` for MTP loads), maps places and weights, refuses while a slot is busy, keeps `refusal_dirs/scales/gated`,
+  and `refusal_apply` sends it to `ctx_tgt` and to `ctx_dft` when that is an MTP guesser (no draft model, or an MTP head of
+  the same size); prompt caches emptied. `load_model` puts it back after the guesser is made (a remade context or a wake).
+- **Also:** `common/arg.cpp` `--control-vector-scaled` splits each item at its last `:` (Windows paths).
+- **Words:** off / nothing set / strength 0: the graph is the plain one, words are plain decoding's.
+- **Upstream files:** `include/llama.h`, `src/llama-adapter.{h,cpp}`, `src/llama-context.{h,cpp}`, `src/models/qwen35.cpp`,
+  `src/models/qwen35moe.cpp`, `src/models/qwen4exp.cpp`, `common/arg.cpp`, `common/common.h`,
+  `tools/server/server-context.cpp`, `tests/CMakeLists.txt` (target `test-refusal-dial`).
+- **Re-check on rebase:** upstream's `llama_adapter_cvec` (layer 0 has no tensor; tensors for il < n_layer only); every
+  `build_cvec` call; when upstream adds `build_cvec` to `qwen4exp` or a Qwen 4 arch, keep one call per layer.
+- **Tests:** `lamplight/tests/refusal-dial.py` (+ `refusal-dial-step.cpp`); stand-in rows `lt-refusal-cuda`, `lt-refusal-vk`.
+
 ### 0315-live-cvec-act-dump: a control vector set live, and the hidden state after every layer (lab only, off)
 - **Why:** Lightsmith's ask A14 (Dec 7): the model lab's steering sweeps and layer / sparse-autoencoder studies used two
   pod-only patches on the old engine (the Forge's `0014-live-control-vector`, `0015-act-dump`). Written fresh for Lamplight,

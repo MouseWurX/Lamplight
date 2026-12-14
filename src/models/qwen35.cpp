@@ -155,6 +155,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
     ggml_tensor * inpL;
 
     inpL = build_inp_embd(model.tok_embd);
+    inpL = build_cvec(inpL, -1); // Lamplight 0329: the refusal dial's place after the word lookup (off: nothing added)
 
     cb(inpL, "model.input_embed", -1);
 
@@ -558,6 +559,7 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
     } else {
         tok_embd = inp->embd;
     }
+    tok_embd = build_cvec(tok_embd, -1); // Lamplight 0329: refusal dial after the MTP's word lookup
     cb(tok_embd, "mtp_tok_embd", il);
 
     inp->h = build_inp_embd_state(inp.get(), hparams.n_embd);
@@ -649,6 +651,7 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
     cb(cur, "mtp_ffn_out", il);
 
     cur = ggml_add(ctx0, cur, ffn_residual);
+    cur = build_cvec(cur, il); // Lamplight 0329: the refusal dial's MTP place (no plain control vector here)
     cb(cur, "mtp_post_ffn", il);
 
     ggml_tensor * head_norm_w = layer.nextn.shared_head_norm
