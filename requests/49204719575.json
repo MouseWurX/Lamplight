@@ -1,0 +1,12 @@
+{
+ "run": "49204719575",
+ "branch": "claude/project-thread-qg0r57",
+ "ref": "24661809a4587c35e3545a457247aa82e4c5752c",
+ "runs": "lt-lora-cuda lt-lora-vk",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": false,
+ "max_price": 0.0,
+ "where": "auto",
+ "queued": "2026-12-14T03:44:51.065176+00:00"
+}
