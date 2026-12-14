@@ -526,6 +526,7 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
     { LLM_KV_ADAPTER_LORA_TASK_NAME,          "adapter.lora.task_name"     },
     { LLM_KV_ADAPTER_LORA_PROMPT_PREFIX,      "adapter.lora.prompt_prefix" },
     { LLM_KV_ADAPTER_ALORA_INVOCATION_TOKENS, "adapter.alora.invocation_tokens" },
+    { LLM_KV_ADAPTER_LORA_MOE_HEAL,           "adapter.lora.moe_heal"      }, // Lamplight 0326
 
     { LLM_KV_XIELU_ALPHA_N,         "xielu.alpha_n"         },
     { LLM_KV_XIELU_ALPHA_P,         "xielu.alpha_p"         },

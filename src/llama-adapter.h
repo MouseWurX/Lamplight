@@ -146,6 +146,10 @@ struct llama_adapter_lora {
 
     float alpha;
 
+    // Lamplight 0326: adapter.lora.moe_heal = true: a heal adapter, its expert part adds only where an expert stand-in
+    // plays (LLAMA_MOE_STANDIN_HEAL, see llama_moe_lora_is_heal)
+    bool moe_heal = false;
+
     // gguf metadata
     std::unordered_map<std::string, std::string> gguf_kv;
 

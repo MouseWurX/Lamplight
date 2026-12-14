@@ -1,4 +1,5 @@
 #include "llama-adapter.h"
+#include "llama-moe-cache.h"
 
 #include "llama-impl.h"
 #include "llama-mmap.h"
@@ -616,6 +617,25 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
         }
 
         adapter.alpha = get_kv_f32(llm_kv(LLM_KV_ADAPTER_LORA_ALPHA));
+
+        // Lamplight 0326: a heal adapter for expert stand-ins
+        {
+            const int hid = gguf_find_key(gguf_ctx, llm_kv(LLM_KV_ADAPTER_LORA_MOE_HEAL).c_str());
+            if (hid >= 0) {
+                if (gguf_get_kv_type(gguf_ctx, hid) != GGUF_TYPE_BOOL) {
+                    throw std::runtime_error("invalid gguf type for " + llm_kv(LLM_KV_ADAPTER_LORA_MOE_HEAL));
+                }
+                adapter.moe_heal = gguf_get_val_bool(gguf_ctx, hid);
+            }
+            if (adapter.moe_heal) {
+                if (llama_moe_standin_heal_mode() == 0) {
+                    LLAMA_LOG_WARN("%s: !!! heal adapter (adapter.lora.moe_heal): its expert part adds nothing unless LLAMA_MOE_STANDIN_HEAL=1 "
+                                   "and LLAMA_MOE_STANDIN are set (Turbo only)\n", __func__);
+                } else {
+                    LLAMA_LOG_INFO("%s: heal adapter: its expert part adds only where an expert stand-in plays\n", __func__);
+                }
+            }
+        }
 
         // parse alora invocation sequence vector
         const auto & key = llm_kv(LLM_KV_ADAPTER_ALORA_INVOCATION_TOKENS);

@@ -74,10 +74,10 @@ fi
 M="${MODEL_FILE:-$W/model.gguf}"; D="${MTP_FILE:-$W/mtp.gguf}"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
 # the 27B and its MTP head (~13 GB) only when a 27B row will run: a request of only kernel tests (rr-*, tbo-*, op=, perf=,
-# py=, wbprof) and Qwen 4 rows does not need them (money, Dec 8)
+# py=, wbprof), the tiny-brain lt-lora-* / lt-actx-* tests (0326, 0327) and Qwen 4 rows do not need them (money, Dec 8)
 need_27b() { [ -z "${RUNS_LIST:-}" ] && return 0
   printf '%s' "${EXTRA_ROWS:-}" | tr ';' '\n' | grep -v '|qwen4' | grep -q '|' && return 0
-  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*) ;; *) return 0;; esac; done; return 1; }
+  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*|lt-lora-*|lt-actx-*) ;; *) return 0;; esac; done; return 1; }
 d1=""; d2=""
 if need_27b; then dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; else echo "no 27B row asked: the 27B is not downloaded"; fi
 # Qwen 4 (35B-A3B, its MTP head inside the file), only when an extra row asks for it (5th field "qwen4"):
@@ -147,18 +147,18 @@ else
     echo "build jobs: $J each (cores $(nproc), memory ${MEMK:-?} KiB)"
   fi
   ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
-    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump test-refusal-dial > "$OUT/build-cu.log" 2>&1 &&
+    cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity test-refusal-dial > "$OUT/build-cu.log" 2>&1 &&
     { [ "$NPC" = 1 ] || nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1; } ) & bc=$!
   ( if [ "$NPC" = 1 ]; then VKLIB=""   # npc: its own Vulkan SDK (VULKAN_SDK)
     else mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
       SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; VKLIB="-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so"; fi
     cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON $VKLIB > "$OUT/cmake-vk.log" 2>&1 &&
-    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump test-refusal-dial > "$OUT/build-vk.log" 2>&1 ) & bv=$!
+    cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity test-refusal-dial > "$OUT/build-vk.log" 2>&1 ) & bv=$!
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
   # the Vulkan shader files need a lot of memory per compiler: a build killed for memory gets one retry, 2 at a time
   wait $bv || { echo "Vulkan build failed, retrying with -j2"; tail -5 "$OUT/build-vk.log"
     ( if [ "$NPC" != 1 ]; then SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; fi
-      cmake --build "$W/b-vk" -j2 --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump test-refusal-dial >> "$OUT/build-vk.log" 2>&1 ) ||
+      cmake --build "$W/b-vk" -j2 --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity test-refusal-dial >> "$OUT/build-vk.log" 2>&1 ) ||
       { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }; }
   grep -i "coopmat" "$OUT/cmake-vk.log" | head -3
   mkdir -p "$W/cu" "$W/vk"; [ "$NPC" = 0 ] && { ln -sfn "$W/b-cu/bin" "$W/cu/bin"; ln -sfn "$W/b-vk/bin" "$W/vk/bin"; }
@@ -204,6 +204,30 @@ lt_cvec() { # name bindir dev
 lt_cvec lt-cvec-cuda "$CU" CUDA0
 [ "$HAVE_VK" = 1 ] && lt_cvec lt-cvec-vk "$VK" Vulkan0
 
+# Lamplight 0326: LoRAs on expert weights next to the processor share, and heal adapters for stand-ins
+# (lamplight/tests/moe-lora-share.py, tiny made-up brain on this card). Only when named in Standin-Runs (lt-lora-cuda, lt-lora-vk).
+lt_lora() { # name bindir dev
+  named "$1" || return 0
+  local RUNS_LIST="$1"
+  [ -x "$2/llama-completion" ] && [ -x "$2/llama-perplexity" ] && [ -f "$W/src/lamplight/tests/moe-lora-share.py" ] || { echo "$1: no build or no test source" | tee "$OUT/$1.txt"; return 0; }
+  python3 -c 'import numpy, yaml' 2>/dev/null || apt-get install -y -qq python3-numpy python3-yaml > /dev/null 2>>"$OUT/apt.log"
+  TO=1200 t "$1" env LT_BIN="$2" python3 "$W/src/lamplight/tests/moe-lora-share.py" "$W/src" "$W/$1" -dev "$3"
+  rm -rf "$W/$1"
+}
+lt_lora lt-lora-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_lora lt-lora-vk "$VK" Vulkan0
+
+# Lamplight 0327: llama-act-dump --act-tensors (per-expert files) on this card. Only when named (lt-actx-cuda, lt-actx-vk).
+lt_actx() { # name bindir
+  named "$1" || return 0
+  local RUNS_LIST="$1"
+  [ -x "$2/llama-act-dump" ] && [ -f "$W/src/lamplight/tests/act-experts.py" ] || { echo "$1: no build or no test source" | tee "$OUT/$1.txt"; return 0; }
+  python3 -c 'import numpy, yaml' 2>/dev/null || apt-get install -y -qq python3-numpy python3-yaml > /dev/null 2>>"$OUT/apt.log"
+  TO=900 t "$1" env LT_BIN="$2" python3 "$W/src/lamplight/tests/act-experts.py" "$W/src" "$W/$1" -dev "$3"
+  rm -rf "$W/$1"
+}
+lt_actx lt-actx-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_actx lt-actx-vk "$VK" Vulkan0
 # Lamplight 0329: the refusal dial on this card (lamplight/tests/refusal-dial.py): tiny made-up qwen35moe and qwen4exp brains
 # with MTP (the projection against its formula, the routes, MTP), then the 27B (MTP head in its own file) and Qwen 4
 # 35B-A3B (MTP inside). Only when named in Standin-Runs (lt-refusal-cuda, lt-refusal-vk): never by default.
