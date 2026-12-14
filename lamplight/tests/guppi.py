@@ -427,6 +427,14 @@ try:
         check('the same card with the step held at 2048 (LLAMA_GUPPI_UBATCH) would have moved layers off',
               any('moves layers off' in n for n in pl.get('notes', [])), pl.get('notes'))
 
+    # ---- 0328: a load over the card is planned again with a bigger margin, not refused ----
+    p, log = serve(18343, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000', 'LLAMA_GUPPI_TEST_OVER_MIB': '700'}, ['-np', '1'])
+    up = p.poll() is None
+    pl = plan_of(18343).get('plan') or {}
+    stop(p)
+    check('over the card with GUPPI: planned again with the overage added to the margin, and it runs',
+          up and 'planning again with a 1212 MiB margin (was 0)' in text(log) and pl.get('margin_mib') == 1212, (pl.get('margin_mib'), text(log)[-1200:]))
+
     # ---- over the card: always warned; refused with LLAMA_CARD_OVER=refuse (GUPPI off, --fit off, every layer on) ----
     over = ['-np', '1', '-c', str(NATIVE), '--fit', 'off', '-ngl', '99']
     p, log = serve(18340, {'LLAMA_GUPPI': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '2000'}, over)
