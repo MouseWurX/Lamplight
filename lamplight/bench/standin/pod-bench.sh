@@ -74,10 +74,10 @@ fi
 M="${MODEL_FILE:-$W/model.gguf}"; D="${MTP_FILE:-$W/mtp.gguf}"
 dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1"; }; }
 # the 27B and its MTP head (~13 GB) only when a 27B row will run: a request of only kernel tests (rr-*, tbo-*, op=, perf=,
-# py=, wbprof), the tiny-brain lt-lora-* tests (0326) and Qwen 4 rows do not need them (money, Dec 8)
+# py=, wbprof), the tiny-brain lt-lora-* / lt-actx-* tests (0326, 0327) and Qwen 4 rows do not need them (money, Dec 8)
 need_27b() { [ -z "${RUNS_LIST:-}" ] && return 0
   printf '%s' "${EXTRA_ROWS:-}" | tr ';' '\n' | grep -v '|qwen4' | grep -q '|' && return 0
-  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*|lt-lora-*) ;; *) return 0;; esac; done; return 1; }
+  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*|lt-lora-*|lt-actx-*) ;; *) return 0;; esac; done; return 1; }
 d1=""; d2=""
 if need_27b; then dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; else echo "no 27B row asked: the 27B is not downloaded"; fi
 # Qwen 4 (35B-A3B, its MTP head inside the file), only when an extra row asks for it (5th field "qwen4"):
@@ -216,6 +216,18 @@ lt_lora() { # name bindir dev
 }
 lt_lora lt-lora-cuda "$CU" CUDA0
 [ "$HAVE_VK" = 1 ] && lt_lora lt-lora-vk "$VK" Vulkan0
+
+# Lamplight 0327: llama-act-dump --act-tensors (per-expert files) on this card. Only when named (lt-actx-cuda, lt-actx-vk).
+lt_actx() { # name bindir
+  named "$1" || return 0
+  local RUNS_LIST="$1"
+  [ -x "$2/llama-act-dump" ] && [ -f "$W/src/lamplight/tests/act-experts.py" ] || { echo "$1: no build or no test source" | tee "$OUT/$1.txt"; return 0; }
+  python3 -c 'import numpy, yaml' 2>/dev/null || apt-get install -y -qq python3-numpy python3-yaml > /dev/null 2>>"$OUT/apt.log"
+  TO=900 t "$1" env LT_BIN="$2" python3 "$W/src/lamplight/tests/act-experts.py" "$W/src" "$W/$1" -dev "$3"
+  rm -rf "$W/$1"
+}
+lt_actx lt-actx-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_actx lt-actx-vk "$VK" Vulkan0
 
 PORT=8094
 run() { # name bindir dev env args...

@@ -3310,6 +3310,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
 
     cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
+    cb(cur, "ffn_moe_in", il); // Lamplight 0327: what every picked expert reads (llama-act-dump --act-tensors in)
 
     if (weight_before_ffn) {
         // repeat cur to [n_embd, n_expert_used, n_tokens]

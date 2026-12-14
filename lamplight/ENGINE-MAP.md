@@ -1556,6 +1556,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** no change.
 
 ### 0315-live-cvec-act-dump: a control vector set live, and the hidden state after every layer (lab only, off)
+- **0327:** `--act-tensors in,act,out` adds per-expert files for MoE layers: see 0327 below.
 - **Why:** Lightsmith's ask A14 (Dec 7): the model lab's steering sweeps and layer / sparse-autoencoder studies used two
   pod-only patches on the old engine (the Forge's `0014-live-control-vector`, `0015-act-dump`). Written fresh for Lamplight,
   same routes, flags and file layout so the lab's readers (`interp.py`) work unchanged.
@@ -1821,6 +1822,13 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Words:** share: lossless (on the stand-in card exactly the same words as no cache). Heal: changes the words only where stand-ins play (and stand-ins already change them).
 - **Re-check on rebase:** `build_lora_mm_id`'s LoRA loop (upstream's), `build_moe_ffn`'s `build_experts` calls, the copy callback's `sp_apply`, the adapter loader's key reads.
 - **Tests:** `lamplight/tests/moe-lora-share.py`.
+
+### 0327-act-experts: what each expert really sees, per layer and per expert files (lab only, off)
+- **Why:** Bob's ask (handoffs #35 item 1): real expert inputs and outputs for training heal adapters (0326).
+- **Graph:** `build_moe_ffn` names the reshaped expert input `ffn_moe_in` (`cb`), right before `weight_before_ffn`. Nothing else in the engine changes.
+- **Tool:** `tools/act-dump/act-dump.cpp`: `--act-tensors` (stream, in, act, out, experts), `--act-step`. The eval callback (`on_tensor` -> `ex_wanted` / `on_expert_tensor`) reads, per asked layer and step, `ffn_moe_topk`, the last `ffn_moe_weights*` tensor, `ffn_moe_in`, the activation feeding the down projection (`is_moe_act`: swiglu, swiglu_limited, silu, situ, geglu, gelu, swiglu_oai, reglu, relu, relu_sqr) and `ffn_moe_down`; at `ffn_moe_down` (`ex_emit`) every (token, pick) row goes to that expert's buffer, appended to its files by `ex_flush` every 256 MiB and at the end. A second `ffn_moe_down` in one step (a processor share) stops the tool.
+- **Re-check on rebase:** the `cb` names in `build_moe_ffn` (topk, weights*, the activation names, `ffn_moe_down`); a new activation needs its name in `is_moe_act`.
+- **Tests:** `lamplight/tests/act-experts.py`; `lamplight/tests/live-cvec.py` (the stream part).
 
 ## Removed patches
 
