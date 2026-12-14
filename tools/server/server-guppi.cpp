@@ -570,7 +570,21 @@ void guppi_plan_load(common_params & p) {
     // a unified chat memory (-np auto) is one pool all chats share: the native size once; else once per chat.
     // Progressive Memory needs one chat at a time (-np 1).
     const int n_seq      = p.kv_unified ? 1 : std::max(1, p.n_parallel);
-    const bool tiers_ok  = p.n_parallel == 1 && !b.swa && !b.mla && env_str("LLAMA_KV_SPLIT").empty();
+    bool tiers_ok        = p.n_parallel == 1 && !b.swa && !b.mla && env_str("LLAMA_KV_SPLIT").empty();
+    // Lamplight 0328: the shelf (0049). GUPPI loads the biggest chat the card holds with the experts in RAM and lends
+    // the part the chat hasn't reached to the expert cache; as the chat grows it takes that back, the least routed
+    // experts leaving the card first. The chat never spills to RAM. (The owner, Dec 13: "always load with the option
+    // that gives him the most mobility of movement with his dials and then go to the optimal settings for the
+    // available resources"; "load with 1 million chat context and then lend all of it but 32k or 64k to speed".)
+    // One chat at a time, plain (untiered) chat memory, no Turbo; LLAMA_GUPPI_SHELF=0 turns it off.
+    bool shelf = env_str("LLAMA_GUPPI_SHELF") != "0" && !turbo && !b.swa && !b.mla && env_str("LLAMA_KV_SPLIT").empty() &&
+                 env_str("LLAMA_MOE_CACHE_TAIL") != "0" && env_str("LLAMA_MOE_CACHE_LEND").empty() &&
+                 env_str("LLAMA_MOE_CACHE_READ_LAYERS").empty() && env_str("LLAMA_MOE_LOOKAHEAD").empty() &&
+                 env_str("LLAMA_MOE_STANDIN").empty();
+    if (shelf && p.n_parallel != 1) {
+        shelf = false;
+        notes.push_back("the shelf (chat room lent to the expert cache) needs one chat at a time (-np 1); off");
+    }
     if (p.n_parallel != 1 && env_on("LLAMA_GUPPI_TURBO")) {
         notes.push_back("Progressive Memory needs one chat at a time (-np 1); plain types only");
     }
@@ -664,7 +678,8 @@ void guppi_plan_load(common_params & p) {
         // Lamplight 0328: the whole brain on the card while it holds LLAMA_GUPPI_WHOLE_CHAT_MIN (32K) of chat, as the
         // fastest place for every expert (the desktop, Dec 13: Qwen 4 GSQ whole on the card at 32K wrote 127 plain and
         // 140 with MTP, where the 64K floor had sent its experts to RAM)
-        const int64_t whole_min = std::min<int64_t>(chat_floor, (int64_t) env_num("LLAMA_GUPPI_WHOLE_CHAT_MIN", 32768) * n_seq);
+        const int64_t whole_min0 = std::min<int64_t>(chat_floor, (int64_t) env_num("LLAMA_GUPPI_WHOLE_CHAT_MIN", 32768) * n_seq);
+        const int64_t whole_min  = shelf ? target : whole_min0; // with the shelf: the most room to move, the native chat with the experts in RAM lent its unused part
         const bool fits_all = guppi_fits(guppi_predict(line, layouts.back(), whole_min, b.n_kv_layers), avail, 0);
         if (!fits_all) {
             experts_home = true;
@@ -699,7 +714,15 @@ void guppi_plan_load(common_params & p) {
     } else if (user_overrides) {
         notes.push_back("placement overrides were given; GUPPI kept them");
     }
-    double cache_floor = experts_home ? std::min<double>((double) b.exps_bytes, card_total/4.0) : 0.0;
+    if (shelf && !experts_home) {
+        shelf = false; // the whole brain and its native chat fit: nothing to lend
+    }
+    if (shelf) {
+        tiers_ok = false; // the shelf lies in plain chat memory
+    }
+    // with the shelf the cache itself only needs the busy experts of a few words: the shelf holds the rest
+    double cache_floor = experts_home ? std::min<double>((double) b.exps_bytes,
+        shelf ? env_num("LLAMA_GUPPI_SHELF_CACHE_MIB", (double) (card_total >> 20)/8.0)*1048576.0 : card_total/4.0) : 0.0;
 
     // each layout's own measured line (its chat memory and its working memory at two sizes), so nothing about how
     // a backend reads a quantized or ring memory is guessed. Falls back to the f16 line's model when the layout
@@ -766,7 +789,7 @@ void guppi_plan_load(common_params & p) {
     // Lamplight 0328: with the experts in RAM the chat stops at the chat floor (64K) and the card's rest is expert cache:
     // every MiB of cache is speed (the desktop, Dec 13: Qwen 4 35B plans of 168K-362K chat left the cache its 4 GB floor;
     // the owner: speed first, the least used experts go to RAM first). LLAMA_GUPPI_HOME_CHAT=native aims at the native chat
-    want        = experts_home && !turbo && env_str("LLAMA_GUPPI_HOME_CHAT") != "native" ? chat_floor : target; // Turbo is for more chat
+    want        = experts_home && !turbo && !shelf && env_str("LLAMA_GUPPI_HOME_CHAT") != "native" ? chat_floor : target; // Turbo is for more chat
     pick        = guppi_layout();
     cache_floor = cache_floor0;
     for (int pass = 0; pass < 2; ++pass) {
@@ -1080,6 +1103,23 @@ void guppi_plan_load(common_params & p) {
         // the fill (0061) grows it to what the card has left; a start of 256 MiB when the chat took the floor
         p.moe_cache_size = (size_t) std::max(cache_floor, std::min<double>((double) b.exps_bytes, 256.0*1048576.0));
         env_set("LLAMA_MOE_CACHE_FILL", "1");
+        if (shelf && env_str("LLAMA_MOE_CACHE_TAIL").empty()) {
+            const int64_t keep = std::max<int64_t>(4096, (int64_t) env_num("LLAMA_GUPPI_SHELF_KEEP", 65536));
+            if (n > keep) {
+                double lent_mib = 0;
+                const std::vector<double> need = predict(pick, n), at_keep = predict(pick, keep);
+                for (size_t i = 0; i < need.size(); ++i) {
+                    lent_mib += (need[i] - at_keep[i]) / 1048576.0;
+                }
+                env_set("LLAMA_MOE_CACHE_TAIL", "1");
+                env_set("LLAMA_MOE_CACHE_TAIL_KEEP", std::to_string(keep));
+                notes.push_back("the shelf: the chat past " + std::to_string(keep) + " tokens is lent to the expert cache (" +
+                                std::to_string((int64_t) lent_mib) + " MiB) until the chat needs it; "
+                                "it takes it back 8192 tokens at a time, the least routed experts leaving first");
+            } else {
+                shelf = false;
+            }
+        }
         // the guesser is made after the brain, so the fill leaves its room too (Avalon A/B, Dec 7: a 35B's MTP file died
         // on a 1388 MiB cudaMalloc after the fill took the card)
         // and the card scratch a borrowed read needs (0048/0057: (step - own step) x n_embd x experts used x 2 bytes, checked
@@ -1177,6 +1217,8 @@ void guppi_plan_load(common_params & p) {
     plan["step_max"]       = ub_max;
     plan["step_start"]     = ub;
     plan["experts_in_ram"] = experts_home;
+    plan["shelf"]          = shelf;
+    plan["shelf_keep"]     = shelf ? (int64_t) env_num("LLAMA_MOE_CACHE_TAIL_KEEP", 0) : (int64_t) 0;
     plan["moe_cache_floor_mib"] = (int64_t) (cache_floor / 1048576.0);
     plan["moe_cache_fill"] = experts_home;
     plan["card_room_mib"]  = (int64_t) card_free;

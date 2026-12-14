@@ -2,6 +2,8 @@
 
 This file travels with the branch and is updated as the work moves. Delete it when the PR merges.
 
+**Dec 14 (later):** the shelf (owner: load with the most room to move, lend the unused chat to speed, least routed experts leave first). With -np 1 GUPPI keeps the native chat, experts in RAM, 0049's shelf lends the chat past 64K to the cache; take-backs move busy experts deeper. CPU tests pass. Next: desktop rows GSQ shelf on / `LLAMA_GUPPI_SHELF=0` / whole card at 32K, plus a CPU share pair; then live CPU/card balance (owner: "the cpu doesnt wait and the gpu doesnt wait on the cpu"). Target to beat: SGLang Paged Experts, 183 tok/s at 64K on Qwen3-30B-A3B, 16 GB.
+
 **Dec 14 (late):** desktop 0328 run: fit OK (64K, 14.3 GB, no spill) but CUDA invalid argument on an upload at the first reply -> bounce copy for partly page-locked copies, 0109 only when every expert fits its budget, whole brain on the card down to 32K chat. Next desktop run waits on the owner's go.
 
 **Dec 14:** 0328 guppi-mtp-fit (Bob #54/#53: Qwen 4 35B with GUPPI on overfilled 16 GB and crashed, MTP lost with experts in RAM). Chat at 64K with experts in RAM, room for f16 reads of a q8 chat, borrow steps 4096, replan when over, pinned RAM not a spill, CUDA error text kept. Next: desktop run (GSQ IQ3_XXS in-file head n2, Uncensored + sidecar head, 27B) vs Bob's GUPPI-off numbers (Qwen 4 32K plain 122.8 / MTP n2 121.8; whole card 127 / 140; 27B 54.7 / 64.0).
