@@ -113,7 +113,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0029 split-timing | where a word's time goes | `GGML_SCHED_TIMING=N` | off | - | all | tests only (no card noted) | Lamplight | in 50 + next |
 | 0033 sched-overlap-log | does the processor already work while the card does? | `GGML_SCHED_OVERLAP_LOG=N` | off (its key turns it on) | - | all | tests only (no card noted) | upstream | in 50 + next |
 | 0315 live-cvec-act-dump | a control vector set live, and the hidden state after every layer (lab only, off) | `LAMPLIGHT_LIVE_CONTROL_VECTOR=1`, `--control-vector`, `--control-vector-scaled`, `GET /control-vector`, `POST /control-vector` +1 | off (lab only) | - | all | card | Forge | next only |
-| 0329 refusal-dial | Bob's live refusal dial, a gated projection set without a reload (off) | `LAMPLIGHT_REFUSAL_DIAL=1`, `--refusal-dial`, `POST /context`, `GET /props`, `--control-vector-scaled` | off (its key turns it on) | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
+| 0329 refusal-dial | Bob's live refusal dial, a gated projection set without a reload (off) | `LAMPLIGHT_REFUSAL_DIAL=1`, `--refusal-dial`, `POST /context`, `GET /props`, `--control-vector-scaled` | off (its key turns it on) | - | all | card | Lamplight | next only (PR open) |
 
 ## Brain families and file types
 
