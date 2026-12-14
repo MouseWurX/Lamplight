@@ -84,6 +84,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
+- `src/llama-adapter.{h,cpp}` (0326): `llama_adapter_lora::moe_heal`, read from `adapter.lora.moe_heal`; `src/llama-graph.{h,cpp}` `llm_graph_lora_moe` and `build_lora_mm_id`'s new `lm` argument; `src/llama-moe-cache.{h,cpp}` `get_own_mask`, `get_standin_heal`, `llama_moe_lora_share_on`, `llama_moe_standin_heal_mode`, `llama_moe_lora_is_heal`: LoRAs next to the processor share, and heal adapters for expert stand-ins.
 - `src/models/ergo.cpp`, `conversion/ergo.py` (0312): Amazon Ergo, and cut Ergo with a different expert count per layer (`llama_hparams::n_expert_arr`, `n_expert_layer()`, `n_expert_varies()` in `src/llama-hparams.{h,cpp}`; the per-layer checks in `llama_model_base::load_hparams`; the refusals in `llama-context.cpp`, `llama-adapter.cpp`, `llama-expert-tiers.cpp`).
 - `tools/server/server-context.cpp`, `server-task.h`, `server-context.h`, `server.cpp`, `common/arg.cpp`, `common/common.h` (0315):
   the live control vector (`--live-control-vector`, `GET/POST /control-vector`), lab only, off. The engine side is

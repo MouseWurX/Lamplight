@@ -1153,6 +1153,18 @@ struct llm_graph_moe_cache_slots {
     ggml_tensor * cpu_ids; // [n_expert_used, n_tokens] misses computed from the host experts, -1 for the other experts, or nullptr
 };
 
+// Lamplight 0326: which picks a LoRA on expert weights touches in one part of an expert layer (build_lora_mm_id)
+//   ids   the LoRA reads these in place of the picks (the processor's part: its own picks, -1 for the rest), or nullptr
+//   own   F32 [1, n_expert_used, n_tokens]: 1 for the picks this part computes, 0 for the rest (the card's part next to a
+//         processor share), or nullptr for all of them
+//   heal  F32 [1, n_expert_used, n_tokens]: 1 for the picks a stand-in plays this word (0043), 0 for the rest; a heal
+//         adapter (LLAMA_MOE_STANDIN_HEAL) adds only there, and nothing where this is nullptr
+struct llm_graph_lora_moe {
+    ggml_tensor * ids  = nullptr;
+    ggml_tensor * own  = nullptr;
+    ggml_tensor * heal = nullptr;
+};
+
 struct llm_graph_context {
     const llama_model & model;
 
@@ -1284,7 +1296,8 @@ struct llm_graph_context {
               ggml_tensor * ids,
               ggml_tensor * w_s    = nullptr,
               ggml_tensor * slots  = nullptr,
-                     bool   cached = true) const;
+                     bool   cached = true,
+       const llm_graph_lora_moe * lm = nullptr) const;
 
     // rescale `cur` (the src1 of a matmul) by a power of two, computed from its maximum absolute
     // keep both individual values and Q8 activation block sums within F16 range
