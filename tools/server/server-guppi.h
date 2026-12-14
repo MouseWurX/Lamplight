@@ -31,6 +31,11 @@ common_json guppi_plan_json();
 // the main brain's, counted once).
 bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_dft, bool guesser_shares_model);
 
+// Lamplight 0326: how many MiB the last guppi_card_check found over the card (0 if it fit), and the keys GUPPI set put
+// back as they were, so the load can be planned again with a bigger margin instead of refused
+int64_t guppi_card_over_mib();
+void guppi_env_restore();
+
 // the hottest temperature this machine lets us read (NVIDIA cards, Linux sensors, LLAMA_GUPPI_HEAT_FILE), -1 if none
 double guppi_heat_c();
 

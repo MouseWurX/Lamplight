@@ -231,8 +231,15 @@ static int64_t shared_use_mib() {
     // Lamplight 0325: RAM registered with the card (0109, LLAMA_MOE_REGISTER_RAM) is page-locked and Windows counts it
     // as this program's shared memory, but it is RAM the card reads by design, not a spill (desktop 5070 Ti, Dec 13: the half of
     // free RAM 0109 registers, 8576 MiB, read as a spill; the guard held reads at step 256 and GUPPI emptied the cache)
+    // Lamplight 0326: all page-locked RAM CUDA holds for this program (pinned buffers too: a 27B with every layer on the
+    // card showed a spill strain), or 0109's registered RAM where the backend can't say
     if (any) {
-        sum = std::max<int64_t>(0, sum - (int64_t) (llama_ram_registered_bytes() >> 20));
+        static const auto pinned_fn = [] {
+            ggml_backend_reg_t reg = ggml_backend_reg_by_name("CUDA");
+            return reg ? (int64_t (*)()) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_pinned_bytes") : nullptr;
+        }();
+        const int64_t pinned = std::max<int64_t>(pinned_fn ? pinned_fn() : 0, (int64_t) llama_ram_registered_bytes());
+        sum = std::max<int64_t>(0, sum - (pinned >> 20));
     }
     return any ? sum : -1;
 #else

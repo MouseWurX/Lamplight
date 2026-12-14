@@ -2,6 +2,8 @@
 
 This file travels with the branch and is updated as the work moves. Delete it when the PR merges.
 
+**Dec 14:** 0326 guppi-mtp-fit (Bob #54/#53: Qwen 4 35B with GUPPI on overfilled 16 GB and crashed, MTP lost with experts in RAM). Chat at 64K with experts in RAM, room for f16 reads of a q8 chat, borrow steps 4096, replan when over, pinned RAM not a spill, CUDA error text kept. Next: desktop run (GSQ IQ3_XXS in-file head n2, Uncensored + sidecar head, 27B) vs Bob's GUPPI-off numbers (Qwen 4 32K plain 122.8 / MTP n2 121.8; whole card 127 / 140; 27B 54.7 / 64.0).
+
 **Dec 13 (later):** first default-on desktop run (5070 Ti, CUDA + Vulkan, 20 min): 27B + MTP file same words on both passes but 51/42/36 tok/s CUDA (step 2048 left 4096 chat and pushed 2 layers to RAM) -> 0325 smaller step first; Qwen 4 35B IQ4_XS (29 GB, no Unsloth new-head file on the desktop) spilled per the watch, but 8576 MiB of it was RAM registered by 0109 (Windows counts it as shared) -> 0325 subtracts it and keeps 0109 off when the experts don't fit free RAM; the 35B still doesn't fit that desktop's free RAM (17.5 GB) and the run's 3 GB RAM floor stopped it. Next: rerun on the desktop with 0325; 16K/43K reads need a chat of 43K+ (27B had 4096). Open too: 4 slots by default (`-np` auto) turn Progressive Memory off.
 
 **Dec 13:** PR 55 merged; GUPPI on by default since 0324 (`LLAMA_GUPPI=0` off). Open: big reading steps slow with MTP (capped at 4096), `LLAMA_GUPPI_OWN_STEP` default, `LLAMA_KV_IDX_TYPE` pick, live MTP n-max; a default-on card run (CUDA and Vulkan).

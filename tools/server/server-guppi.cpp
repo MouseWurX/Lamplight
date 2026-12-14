@@ -65,7 +65,18 @@ static double env_num(const char * k, double def) {
     return v.empty() ? def : atof(v.c_str());
 }
 
+// Lamplight 0326: every key GUPPI sets is remembered as it was, so a second plan (after a load over the card) starts
+// from the owner's keys, not from the first plan's
+static std::map<std::string, std::pair<bool, std::string>> g_env_orig;
+static void env_remember(const char * k) {
+    if (g_env_orig.find(k) == g_env_orig.end()) {
+        const char * v = getenv(k);
+        g_env_orig[k] = { v != nullptr, v ? std::string(v) : std::string() };
+    }
+}
+
 static void env_set(const char * k, const std::string & v) {
+    env_remember(k);
 #ifdef _WIN32
     _putenv_s(k, v.c_str());
 #else
@@ -74,11 +85,36 @@ static void env_set(const char * k, const std::string & v) {
 }
 
 static void env_unset(const char * k) {
+    env_remember(k);
 #ifdef _WIN32
     _putenv_s(k, "");
 #else
     unsetenv(k);
 #endif
+}
+
+void guppi_env_restore() {
+    for (const auto & [k, v] : g_env_orig) {
+        if (v.first) {
+#ifdef _WIN32
+            _putenv_s(k.c_str(), v.second.c_str());
+#else
+            setenv(k.c_str(), v.second.c_str(), 1);
+#endif
+        } else {
+#ifdef _WIN32
+            _putenv_s(k.c_str(), "");
+#else
+            unsetenv(k.c_str());
+#endif
+        }
+    }
+    g_env_orig.clear();
+}
+
+static int64_t g_card_over_mib = 0;
+int64_t guppi_card_over_mib() {
+    return g_card_over_mib;
 }
 
 // Lamplight 0324: on by default (the owner, Dec 13: "turn him on"; his rule since Dec 6: every dial set by GUPPI).
@@ -723,7 +759,10 @@ void guppi_plan_load(common_params & p) {
     for (;;) {
     squeezed    = false;
     n           = 0;
-    want        = target;
+    // Lamplight 0326: with the experts in RAM the chat stops at the chat floor (64K) and the card's rest is expert cache:
+    // every MiB of cache is speed (the desktop, Dec 13: Qwen 4 35B plans of 168K-362K chat left the cache its 4 GB floor;
+    // the owner: speed first, the least used experts go to RAM first). LLAMA_GUPPI_HOME_CHAT=native aims at the native chat
+    want        = experts_home && !turbo && env_str("LLAMA_GUPPI_HOME_CHAT") != "native" ? chat_floor : target; // Turbo is for more chat
     pick        = guppi_layout();
     cache_floor = cache_floor0;
     for (int pass = 0; pass < 2; ++pass) {
@@ -900,6 +939,13 @@ void guppi_plan_load(common_params & p) {
             step_top = 4096;
             notes.push_back("reading steps stop at 4096 with an MTP guesser (other steps read slowly with it; under study)");
         }
+        // Lamplight 0326: borrowed reads past 4096 overfilled a 16 GB desktop card under Windows (Dec 13: every plan that
+        // borrowed up to 16384 loaded 0.8-1.7 GB over the card or died loading); 4096 loaded and ran. 4096 until the big
+        // borrowed steps are counted right there; LLAMA_GUPPI_STEP_MAX sets another top
+        if (experts_home && env_str("LLAMA_GUPPI_STEP_MAX").empty() && step_top > 4096) {
+            step_top = 4096;
+            notes.push_back("borrowed reading steps stop at 4096 (bigger ones overfilled a 16 GB card; under study)");
+        }
     }
     const int32_t step_cap = (int32_t) std::min<int64_t>(step_top, round_down(n, 256));
     if (on_card && experts_home && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
@@ -1046,7 +1092,18 @@ void guppi_plan_load(common_params & p) {
             borrow_mib = (int64_t) (((double) (ub_max - ub) * (double) b.n_embd * (double) std::max<int64_t>(1, b.n_expert_used) * 2.0) / 1048576.0) + bspare + 64;
             notes.push_back("the cache fill leaves " + std::to_string(borrow_mib) + " MiB for borrowed reads up to step " + std::to_string(ub_max));
         }
-        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib + borrow_mib));
+        // Lamplight 0326: a quantized chat is read as f16 one layer at a time (flash attention's conversion, from the
+        // card's pool at the first long read, outside every measured buffer): the fill leaves it too (the desktop,
+        // Dec 13: 362K and 168K q8_0 chats with the cache filled to the margin died with a CUDA error at the first prompt)
+        int64_t conv_mib = 0;
+        if (pick.main != GGML_TYPE_F16 || !pick.rings.empty()) {
+            for (size_t i = 0; i < line.kv.size(); ++i) {
+                conv_mib = std::max<int64_t>(conv_mib, (int64_t) (line.kv[i]*(double) n/std::max(1, b.n_kv_layers)/1048576.0) + 64);
+            }
+            notes.push_back("the cache fill leaves " + std::to_string(conv_mib) + " MiB for reading the " + ggml_type_name(pick.main) +
+                            " chat as f16 a layer at a time");
+        }
+        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib + borrow_mib + conv_mib));
         env_set("LLAMA_MOE_CACHE_FILL_STEP", std::to_string(ub));
         // card-tested winners for experts in RAM (5090 held to 16 GB, Dec 7, Qwen 4 35B, same words as without):
         // 0109 registers the experts' RAM with the card (writing +15%, reading 43K +62%), 0057 uploads long reads
@@ -1499,6 +1556,7 @@ bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_d
     // a little over is the spill watch's to fix live (LLAMA_GUPPI_SPILL_MIB); more is refused
     const int64_t tol = (int64_t) (env_num("LLAMA_GUPPI_SPILL_MIB", 256) * 1048576.0);
     bool over = false;
+    g_card_over_mib = 0;
     for (auto & [name, k] : cards) {
         const int64_t total = test_kib >= 0 ? (int64_t) (test_kib*1024) : k.total;
         if (total <= 0) {
@@ -1506,6 +1564,7 @@ bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_d
         }
         if (k.need > total + (32ll << 20)) { // rounding of the buffers' sizes aside
             over = over || k.need > total + tol;
+            g_card_over_mib = std::max<int64_t>(g_card_over_mib, (k.need - total) >> 20);
             LOG_WRN("!!! %s holds %lld MiB of buffers but has only %lld MiB: the rest spills into shared RAM (very slow) "
                     "or fails later. Turn the fit on (--fit on, the default), use fewer layers (-ngl), a smaller chat (-c), "
                     "or LLAMA_GUPPI=1\n", name.c_str(), (long long) (k.need >> 20), (long long) (total >> 20));
@@ -1513,6 +1572,12 @@ bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_d
             LOG_WRN("! %s holds %lld MiB of buffers of %lld MiB: less than 512 MiB left for the display and other "
                     "programs, so it may spill\n", name.c_str(), (long long) (k.need >> 20), (long long) (total >> 20));
         }
+    }
+    if (const double t = env_num("LLAMA_GUPPI_TEST_OVER_MIB", 0); t > 0 && guppi_enabled()) {
+        over = true; // tests only: the first load pretends to be this far over the card, once
+        g_card_over_mib = (int64_t) t;
+        env_unset("LLAMA_GUPPI_TEST_OVER_MIB");
+        g_env_orig.erase("LLAMA_GUPPI_TEST_OVER_MIB"); // stays gone after the second plan
     }
     if (over && (guppi_enabled() || env_str("LLAMA_CARD_OVER") == "refuse")) {
         LOG_ERR("%s", "!!! load refused: the buffers are bigger than the card (LLAMA_GUPPI or LLAMA_CARD_OVER=refuse)\n");
