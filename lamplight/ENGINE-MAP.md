@@ -1574,7 +1574,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** off / nothing set / strength 0: the graph is the plain one, words are plain decoding's.
 - **Upstream files:** `include/llama.h`, `src/llama-adapter.{h,cpp}`, `src/llama-context.{h,cpp}`, `src/models/qwen35.cpp`,
   `src/models/qwen35moe.cpp`, `src/models/qwen4exp.cpp`, `common/arg.cpp`, `common/common.h`,
-  `tools/server/server-context.cpp`, `tests/CMakeLists.txt` (target `test-refusal-dial`).
+  `tools/server/server-context.cpp`, `tests/CMakeLists.txt` (target `test-refusal-dial`), `tests/test-llama-archs.cpp` (`<functional>` for MSVC).
 - **Re-check on rebase:** upstream's `llama_adapter_cvec` (layer 0 has no tensor; tensors for il < n_layer only); every
   `build_cvec` call; when upstream adds `build_cvec` to `qwen4exp` or a Qwen 4 arch, keep one call per layer.
 - **Tests:** `lamplight/tests/refusal-dial.py` (+ `refusal-dial-step.cpp`); stand-in rows `lt-refusal-cuda`, `lt-refusal-vk`.

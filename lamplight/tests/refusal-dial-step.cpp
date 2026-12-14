@@ -5,6 +5,7 @@
 // where x.r <= 0 untouched (gated), the place before unchanged; off and strength 0 give the plain scores bit for bit.
 #include "llama.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
