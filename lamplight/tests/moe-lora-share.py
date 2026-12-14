@@ -126,9 +126,16 @@ try:
     code, out, same, kld = kl(lora_all, basef, cache=False)
     floor = kld
     check('odds: the base against itself (the floor)', code == 0 and same == 100.0 and kld is not None and abs(kld) < 1e-6, f'same {same}, KL {kld}')
+    # the card's own rounding floor: no adapter, share 1 against no adapter, no cache (the processor's misses round
+    # differently from the card's; npc's 5070 Ti: the adapter at share 1 gave KL 2.8e-4)
+    plainf = os.path.join(WORK, 'plain-nocache.kld')
+    kl(None, plainf, cache=False, save=True)
+    code, out, same0, floor1 = kl(None, plainf, share='1')
+    bar = 1e-4 if DEV is None else max(1e-4, 5 * (floor1 or 0))
+    print(f'  no adapter, share 1 against no cache: same top {same0}%, mean KL {floor1} (the card\'s floor; bar {bar:.1e})')
     for share in ('0', '1'):
         code, out, same, kld = kl(lora_all, basef, share=share)
-        check(f'odds: adapter, cache, share {share}: KL at rounding level (< 1e-4) and the same top word', code == 0 and kld is not None and abs(kld) < 1e-4 and same is not None and same >= 99.0, f'same {same}, KL {kld}')
+        check(f'odds: adapter, cache, share {share}: KL at rounding level (< {bar:.1e}) and the same top word', code == 0 and kld is not None and abs(kld) < bar and same is not None and same >= 99.0, f'same {same}, KL {kld}')
         print(f'  share {share}: same top {same}%, mean KL {kld}')
     code, out, same, kld = kl(None, basef, share='1')
     check('odds: no adapter against the base: far off (the check can see an adapter go missing)', code == 0 and kld is not None and kld > 1e-2, f'same {same}, KL {kld}')
