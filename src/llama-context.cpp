@@ -2819,6 +2819,22 @@ bool llama_context::set_adapter_cvec(
     return res;
 }
 
+// Lamplight 0329 refusal-dial
+bool llama_context::set_adapter_cvec_gate(
+            const float * dirs,
+            const float * scales,
+                 size_t   n_place,
+                int32_t   n_embd,
+                   bool   gated) {
+    LLAMA_LOG_DEBUG("%s: n_place = %zu, gated = %d\n", __func__, n_place, gated);
+
+    bool res = cvec->gate_set(model, dirs, scales, n_place, n_embd, gated);
+
+    sched_need_reserve = true;
+
+    return res;
+}
+
 bool llama_context::set_expert_mask(const uint8_t * keep, size_t len) {
     const auto & hparams = model.hparams;
     const size_t n_expert = hparams.n_expert;
@@ -7404,6 +7420,18 @@ int32_t llama_set_adapters_lora(
     ctx->set_adapters_lora(adapters, n_adapters, scales);
 
     return 0;
+}
+
+int32_t llama_set_adapter_cvec_gate(
+        llama_context * ctx,
+          const float * dirs,
+          const float * scales,
+               size_t   n_place,
+              int32_t   n_embd,
+                 bool   gated) {
+    bool res = ctx->set_adapter_cvec_gate(dirs, scales, n_place, n_embd, gated);
+
+    return res ? 0 : -1;
 }
 
 int32_t llama_set_adapter_cvec(

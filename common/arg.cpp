@@ -2985,11 +2985,18 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "note: use comma-separated values (format: FNAME:SCALE,...)",
         [](common_params & params, const std::string & value) {
             for (const auto & item : parse_csv_row(value)) {
-                auto parts = string_split<std::string>(item, ':');
-                if (parts.size() != 2) {
+                // Lamplight 0329: split at the last ':' only, so Windows paths (C:\dir\v.gguf:0.8) work
+                const size_t pos = item.rfind(':');
+                if (pos == std::string::npos || pos == 0 || pos + 1 == item.size()) {
                     throw std::invalid_argument("control-vector-scaled format: FNAME:SCALE");
                 }
-                params.control_vectors.push_back({ std::stof(parts[1]), parts[0] });
+                size_t used = 0;
+                const std::string scale_str = item.substr(pos + 1);
+                const float scale = std::stof(scale_str, &used);
+                if (used != scale_str.size()) {
+                    throw std::invalid_argument("control-vector-scaled format: FNAME:SCALE");
+                }
+                params.control_vectors.push_back({ scale, item.substr(0, pos) });
             }
         }
     ));
@@ -3011,6 +3018,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.live_cvec = true;
         }
     ).set_env("LAMPLIGHT_LIVE_CONTROL_VECTOR").set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--refusal-dial"},
+        "Lamplight 0329 (off by default): a live, gated refusal dial. GET /props answers refusal_dial: true and\n"
+        "POST /context {\"refusal\": {\"direction\": \"dir.gguf\", \"weights\": [...], \"strength\": s, \"mode\": \"project\", \"gate\": true}}\n"
+        "or {\"refusal\": {\"off\": true}} turns it on or off without a reload, only while no slot is busy.\n"
+        "Where x.r > 0 it does x -= strength * w * (x.r) * r after the word lookup, each layer and the MTP layer",
+        [](common_params & params) {
+            params.refusal_dial = true;
+        }
+    ).set_env("LAMPLIGHT_REFUSAL_DIAL").set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
         {"-a", "--alias"}, "STRING",
         "set model name aliases, comma-separated (to be used by API)",

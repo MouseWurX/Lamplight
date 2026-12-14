@@ -80,6 +80,7 @@ The workflow file must be on the pushed branch (branches from lamplight-next aft
 | `tbo-cuda`, `tbo-vk` | `test-backend-ops` against the processor |
 | `tl-35b` (only when asked, `Standin-Runs: tl-35b`) | Qwen 4 35B-A3B UD-Q4_K_XL, GUPPI on: largest tool result and reply handled well (`tool-limits.py`, 0297) |
 | `lt-cvec-cuda`, `lt-cvec-vk` | only when named in `Standin-Runs`: `lamplight/tests/live-cvec.py` (0315, live control vector + `llama-act-dump`) on a tiny model and on the bench model (`-tiny`, `-27b`) |
+| `lt-refusal-cuda`, `lt-refusal-vk` | only when named in `Standin-Runs`: `lamplight/tests/refusal-dial.py` (0329, Bob's live refusal dial) on tiny made-up qwen35moe and qwen4exp brains with MTP, then the 27B with its MTP file and Qwen 4 35B-A3B (downloaded for these rows) (`-tiny`, `-27b`, `-q4`) |
 
 Each MTP row's words are compared with plain's (same group, same keys). The summary also gives reading speed
 (tok/s on the long read), first-word time, kept drafts, the GUPPI plan of each row and its card memory.
