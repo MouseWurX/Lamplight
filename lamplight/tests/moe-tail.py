@@ -100,6 +100,8 @@ try:
     check('the chat memory says so too', 'chat memory takes back cells' in err)
     # Lamplight 0328: the busier experts in the cells taken back move deeper into the shelf; only the coldest are forgotten
     moved = [int(m) for m in re.findall(r'back, (\d+) busier experts moved deeper', err)]
+    warm = [int(m) for m in re.findall(r'the shelf: (\d+) experts put on it from RAM at the start', err)]
+    check('0328: the shelf starts full (experts put on it from RAM at the start)', len(warm) > 0 and warm[0] > 0, f'{warm}')
     check('0328: a take-back moves the busier experts deeper instead of forgetting them', sum(moved) > 0, f'{moved}')
     st = re.findall(r'the shelf: (\d+) experts put on it, (\d+) came back from it', err)
     check('experts go onto the shelf and come back from it', len(st) > 0 and int(st[-1][0]) > 0 and int(st[-1][1]) > 0, f'{st}')

@@ -4722,6 +4722,59 @@ struct llama_moe_cache::impl {
             return false;
         }
         tl_on = true;
+        // Lamplight 0328: the shelf starts full. Experts the cache doesn't hold go up from RAM now, a few of every
+        // layer in turn, so the first words find them on the card instead of waiting for evictions to fill it (the
+        // desktop, Dec 14: an empty shelf wrote ~21 tok/s against 49 without it). LLAMA_MOE_CACHE_TAIL_WARM=0 leaves it empty.
+        size_t warmed = 0;
+        if (getenv("LLAMA_MOE_CACHE_TAIL_WARM") == nullptr || atoi(getenv("LLAMA_MOE_CACHE_TAIL_WARM")) != 0) {
+            for (int32_t ex = 0; !tl_free.empty(); ++ex) {
+                bool any = false;
+                for (group & g : groups) {
+                    if (g.id != tl_dev || g.n_slots == 0) {
+                        continue;
+                    }
+                    for (const int32_t il : g.layers) {
+                        const layer & ly = layers[il];
+                        if (ex >= (int32_t) n_expert_all || ly.experts.empty() || tl_free.empty()) {
+                            continue;
+                        }
+                        any = true;
+                        const int32_t key = g.lru.make_key(il, ex);
+                        const int32_t kl = g.lru.key_layer(key);
+                        if (tl_of.count(key) || (g.lru.slot_map[kl] != nullptr && g.lru.slot_map[kl][ex] < g.n_slots)) {
+                            continue;
+                        }
+                        bool host = true;
+                        for (const ggml_tensor * w : ly.experts) {
+                            host = host && w->buffer != nullptr && ggml_backend_buffer_is_host(w->buffer) && w->data != nullptr;
+                        }
+                        if (!host) {
+                            continue;
+                        }
+                        const int32_t e = tl_get_entry();
+                        if (e < 0) {
+                            break;
+                        }
+                        tl_entry & en = tl_entries[e];
+                        size_t at = 0;
+                        for (const ggml_tensor * w : ly.experts) {
+                            const size_t n = w->nb[2];
+                            ggml_backend_tensor_set(en.t, (const uint8_t *) w->data + (size_t) ex*n, en.off + at, n);
+                            at += n;
+                        }
+                        en.key   = key;
+                        en.stamp = ++tl_clock;
+                        tl_of[key] = e;
+                        tl_fifo.emplace_back(e, en.stamp);
+                        warmed++;
+                    }
+                }
+                if (!any) {
+                    break;
+                }
+            }
+        }
+        LLAMA_LOG_INFO("llama_moe_cache: the shelf: %zu experts put on it from RAM at the start\n", warmed);
         LLAMA_LOG_INFO("llama_moe_cache: the shelf: %zu experts of %.2f MiB fit in the chat memory past cell %u of %u (%.2f MiB in %zu tensors); "
             "the chat takes it back as it grows\n", tl_entries.size(), tl_bytes/1024.0/1024.0, keep, size,
             tl_entries.size()*tl_bytes/1024.0/1024.0, ts.size());

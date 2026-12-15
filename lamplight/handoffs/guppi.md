@@ -2,6 +2,8 @@
 
 This file travels with the branch and is updated as the work moves. Delete it when the PR merges.
 
+**Dec 15:** desktop shelf run (3cb3ec3): shelf lost (CUDA GSQ+MTP ~21 vs 49 tok/s short; cache 3.9 GB + shelf 2.3 GB vs 7.7 GB cache at 64K); 19 of 22 rows cut by the test's 3 GB free-RAM floor, no 48K numbers; Vulkan overfilled (borrow can't run there). Fixed: shelf starts full, no borrowed steps on Vulkan. Open: why free RAM falls under 3 GB on the 35B rows; whether the shelf can ever beat a 64K chat with a bigger cache (its chat memory and the MTP guesser's chat are sized for the whole chat).
+
 **Dec 14 (later):** the shelf (owner: load with the most room to move, lend the unused chat to speed, least routed experts leave first). With -np 1 GUPPI keeps the native chat, experts in RAM, 0049's shelf lends the chat past 64K to the cache; take-backs move busy experts deeper. CPU tests pass. Next: desktop rows GSQ shelf on / `LLAMA_GUPPI_SHELF=0` / whole card at 32K, plus a CPU share pair; then live CPU/card balance (owner: "the cpu doesnt wait and the gpu doesnt wait on the cpu"). Target to beat: SGLang Paged Experts, 183 tok/s at 64K on Qwen3-30B-A3B, 16 GB.
 
 **Dec 14 (late):** desktop 0328 run: fit OK (64K, 14.3 GB, no spill) but CUDA invalid argument on an upload at the first reply -> bounce copy for partly page-locked copies, 0109 only when every expert fits its budget, whole brain on the card down to 32K chat. Next desktop run waits on the owner's go.

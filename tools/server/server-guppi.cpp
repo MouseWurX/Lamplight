@@ -975,7 +975,19 @@ void guppi_plan_load(common_params & p) {
         }
     }
     const int32_t step_cap = (int32_t) std::min<int64_t>(step_top, round_down(n, 256));
-    if (on_card && experts_home && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
+    // Lamplight 0328: borrowing (0048) needs a backend that can lend a buffer from a pointer (CUDA; rpc for tests).
+    // Elsewhere a borrowed step's working memory is the step's own (the desktop, Dec 14: Vulkan planned step 4096 to
+    // borrow, couldn't, and its 3.6 GB read buffers didn't fit or spilled), so steps are measured like a whole brain's
+    bool can_lend = !gpus.empty();
+    for (ggml_backend_dev_t d : gpus) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        can_lend = can_lend && reg != nullptr && (ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") != nullptr ||
+                                                 ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_buffer_from_ptr") != nullptr);
+    }
+    if (on_card && experts_home && !can_lend) {
+        notes.push_back("this card's backend can't lend the expert cache to reads (0048 is CUDA only): reading steps are measured instead");
+    }
+    if (on_card && experts_home && can_lend && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
         ub_max = std::max<int32_t>(ub, std::min<int32_t>(16384, step_cap));
         env_set("LLAMA_MOE_CACHE_BORROW", "1");
         env_set("LLAMA_MOE_CACHE_BORROW_UB", std::to_string(ub_max));
