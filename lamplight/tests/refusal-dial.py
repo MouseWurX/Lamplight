@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Lamplight 0329 refusal-dial test (off unless --refusal-dial / LAMPLIGHT_REFUSAL_DIAL=1).
 #   python3 lamplight/tests/refusal-dial.py <llama.cpp checkout, built with LLAMA_BUILD_TESTS=ON> [work folder] [extra server args...]
-# Two tiny made-up brains from tests/test-llama-archs, made 6 layers deep, each with one MTP block: qwen35moe (the
-# Qwen 3.5/3.6/3.8 family's graph, which the 27B shares) and qwen4exp (Qwen 4, a wide residual).
+# Tiny made-up brains from tests/test-llama-archs: qwen35moe (the Qwen 3.5/3.6/3.8 family's graph, which the 27B shares)
+# and qwen4exp (Qwen 4, a wide residual), made 6 layers deep with one MTP block each, and inkling2 (8 layers, no MTP; 0330).
 #   step:   lamplight/tests/refusal-dial-step.cpp, built against the tree, checks the projection inside the engine at
 #           the word lookup and at single layers against x - s*max(0, x.r)*r (and ungated), rows with x.r <= 0
 #           untouched, the place before unchanged, strength 0 and off = plain scores bit for bit
@@ -164,8 +164,8 @@ def real_checks(model):
     rd = gguf.GGUFReader(model)
     arch = bytes(rd.fields['general.architecture'].parts[-1]).decode()
     n = int(rd.fields[f'{arch}.block_count'].parts[-1][0]); E = int(rd.fields[f'{arch}.embedding_length'].parts[-1][0])
-    if f'{arch}.nextn_predict_layers' in rd.fields:
-        n -= int(rd.fields[f'{arch}.nextn_predict_layers'].parts[-1][0])
+    nextn = int(rd.fields[f'{arch}.nextn_predict_layers'].parts[-1][0]) if f'{arch}.nextn_predict_layers' in rd.fields else 0
+    n -= nextn
     del rd
     tag = f'real {arch}'
     print(f'{tag}: {os.path.basename(model)}, {n} layers, n_embd {E}', flush=True)
@@ -183,7 +183,9 @@ def real_checks(model):
         t0 = time.time(); plain = words(port, 64); t_plain = time.time() - t0
         r = call(port, '/context', {'refusal': on})
         pl = r.get('refusal', {}).get('places', [])
-        check(f'{name}: dial on, every place', len(pl) == n + 1 and pl[-1]['at'] == 'mtp', str(r)[:300])
+        want_mtp = mtp or nextn > 0  # an MTP place only where an MTP layer runs (0330)
+        check(f'{name}: dial on, every place', len(pl) == n + (1 if want_mtp else 0) and
+              (pl[-1]['at'] == 'mtp') == want_mtp, str(r)[:300])
         t0 = time.time(); w_on = words(port, 64); t_on = time.time() - t0
         print(f'  {name}: words with a random direction {"differ from" if w_on != plain else "match"} plain; '
               f'{t_plain:.1f} s plain, {t_on:.1f} s dial on (64 words, prompt included)', flush=True)
@@ -208,7 +210,16 @@ try:
         mtp = os.path.join(WORK, f'{arch}-{LAYERS}-mtp.gguf'); plain = os.path.join(WORK, f'{arch}-{LAYERS}.gguf')
         E = deepen_with_mtp(raw, mtp, arch)
         deepen(raw, plain, arch)
-        brains[arch] = (lname, plain, mtp, E)
+        brains[arch] = (lname, plain, mtp, E, LAYERS, True)
+    # Lamplight 0330: Inkling 2 (8 made-up layers as written, no MTP)
+    raw = os.path.join(WORK, 'inkling2-moe.gguf')
+    if not os.path.exists(raw):
+        subprocess.check_call([os.path.join(BIN, 'test-llama-archs'), '-a', '^inkling2$', '-s', '4', '-o', WORK],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    rd = gguf.GGUFReader(raw)
+    brains['inkling2'] = ('l_out', raw, raw, int(rd.fields['inkling2.embedding_length'].contents()),
+                          int(rd.fields['inkling2.block_count'].contents()), False)
+    del rd
 
     # --- step: inside the engine
     exe = os.path.join(BIN, 'test-refusal-dial')  # built by CMake with LLAMA_BUILD_TESTS (static builds too)
@@ -217,7 +228,7 @@ try:
         subprocess.check_call(['c++', '-O2', '-std=c++17', '-I', os.path.join(SRC, 'include'), '-I', os.path.join(SRC, 'ggml', 'include'),
                                os.path.join(HERE, 'refusal-dial-step.cpp'), '-L', BIN, '-lllama', '-lggml', '-lggml-base',
                                f'-Wl,-rpath,{BIN}', '-o', exe])
-    for arch, (lname, plain, mtp, E) in brains.items():
+    for arch, (lname, plain, mtp, E, NL, HAS_MTP) in brains.items():
         out = subprocess.run([exe, plain, lname, NGL], capture_output=True, text=True)
         for line in out.stdout.splitlines():
             if line.startswith('PASS') or line.startswith('FAIL'):
@@ -226,11 +237,11 @@ try:
 
     # --- server
     port = 18329
-    for arch, (lname, plain, mtp, E) in brains.items():
+    for arch, (lname, plain, mtp, E, NL, HAS_MTP) in brains.items():
         tag = arch
-        d1 = os.path.join(WORK, f'{arch}-dir.gguf'); make_dir(d1, E, range(1, LAYERS), 1)          # as the generator writes
-        d2 = os.path.join(WORK, f'{arch}-dir-mtp.gguf'); make_dir(d2, E, range(1, LAYERS + 1), 2)  # with direction.n_layer
-        dbad = os.path.join(WORK, f'{arch}-dir-bad.gguf'); make_dir(dbad, E + 8, range(1, LAYERS), 3)
+        d1 = os.path.join(WORK, f'{arch}-dir.gguf'); make_dir(d1, E, range(1, NL), 1)          # as the generator writes
+        d2 = os.path.join(WORK, f'{arch}-dir-mtp.gguf'); make_dir(d2, E, range(1, NL + 1), 2)  # with direction.n_layer
+        dbad = os.path.join(WORK, f'{arch}-dir-bad.gguf'); make_dir(dbad, E + 8, range(1, NL), 3)
         on = {'direction': d1, 'strength': 4.0, 'mode': 'project', 'gate': True}
 
         p = start(f'{tag}-off', port, mtp, [])
@@ -253,15 +264,16 @@ try:
         ref = r.get('refusal', {})
         where = sorted({x['at'] for x in ref.get('places', [])})
         check(f'{tag}: dial on, echoed', ref.get('direction') == d1 and ref.get('gate') is True and ref.get('mode') == 'project', str(r)[:300])
-        check(f'{tag}: places = word lookup, layers 1..{LAYERS - 1}, MTP', where == ['layer', 'mtp', 'word_lookup'] and
-              len(ref.get('places', [])) == LAYERS + 1, str(ref.get('places'))[:300])
+        check(f'{tag}: places = word lookup, layers 1..{NL - 1}' + (', MTP' if HAS_MTP else ' (no MTP layer)'),
+              where == (['layer', 'mtp', 'word_lookup'] if HAS_MTP else ['layer', 'word_lookup']) and
+              len(ref.get('places', [])) == NL + (1 if HAS_MTP else 0), str(ref.get('places'))[:300])
         w_on = words(port)
         print(f'  {tag}: words with the dial on {"differ from" if w_on != plain else "match"} plain', flush=True)
         check(f'{tag}: dial on, same words twice', words(port) == w_on)
         # bad bodies keep the dial
         for name, body in [('mode add', {**on, 'mode': 'add'}), ('weight 2', {**on, 'weights': [2]}),
                            ('unknown key', {**on, 'nope': 1}), ('no file', {**on, 'direction': os.path.join(WORK, 'none.gguf')}),
-                           ('other model', {**on, 'direction': dbad}), ('too many weights', {**on, 'weights': [1] * (LAYERS + 2)}),
+                           ('other model', {**on, 'direction': dbad}), ('too many weights', {**on, 'weights': [1] * (NL + 2)}),
                            ('with n_ctx', None)]:
             r = call(port, '/context', {'refusal': on, 'n_ctx': 512} if body is None else {'refusal': body})
             check(f'{tag}: bad body ({name}) refused', r.get('_status') == 400, str(r)[:200])
@@ -284,7 +296,7 @@ try:
         # strength 0, weights 0, off
         r = call(port, '/context', {'refusal': {**on, 'strength': 0}})
         check(f'{tag}: strength 0 = plain words', words(port) == plain and r.get('refusal', {}).get('places') == [])
-        call(port, '/context', {'refusal': {**on, 'weights': [0] * LAYERS}})
+        call(port, '/context', {'refusal': {**on, 'weights': [0] * NL}})
         check(f'{tag}: weights all 0 = plain words', words(port) == plain)
         call(port, '/context', {'refusal': {**on, 'weights': [0, 0, 0, 1]}})
         w_l3 = words(port)
@@ -295,13 +307,15 @@ try:
         stop(p)
 
         # the MTP layer: drafting with the dial on
+        if not HAS_MTP:
+            continue
         p = start(f'{tag}-mtp', port, mtp, ['--refusal-dial', '--spec-type', 'draft-mtp', '-b', '256', '-ub', '256'])
         check(f'{tag}: server up with draft-mtp', p is not None)
         if p:
             check(f'{tag} mtp: plain words = without the guesser', words(port) == plain)
             r = call(port, '/context', {'refusal': {**on, 'direction': d2}})
             mp = [x for x in r.get('refusal', {}).get('places', []) if x['at'] == 'mtp']
-            check(f'{tag} mtp: the MTP place uses direction.{LAYERS}', len(mp) == 1 and mp[0]['direction'] == LAYERS, str(mp))
+            check(f'{tag} mtp: the MTP place uses direction.{NL}', len(mp) == 1 and mp[0]['direction'] == NL, str(mp))
             a = words(port); b = words(port)
             check(f'{tag} mtp: dial on, same words twice with the guesser', a == b and a)
             call(port, '/context', {'refusal': on})
@@ -311,9 +325,9 @@ try:
         stop(p)
 
     # --- --control-vector-scaled with a ':' in the path
-    lname, plain, mtp, E = brains['qwen35moe']
+    lname, plain, mtp, E, NL, HAS_MTP = brains['qwen35moe']
     cdir = os.path.join(WORK, 'c:colon'); os.makedirs(cdir, exist_ok=True)
-    make_dir(os.path.join(WORK, 'cv.gguf'), E, range(1, LAYERS), 5, 0.5)
+    make_dir(os.path.join(WORK, 'cv.gguf'), E, range(1, NL), 5, 0.5)
     shutil.copy(os.path.join(WORK, 'cv.gguf'), os.path.join(cdir, 'cv.gguf'))
     p = start('cv-plain', port, plain, ['--control-vector-scaled', os.path.join(WORK, 'cv.gguf') + ':0.7'])
     a = words(port) if p else None

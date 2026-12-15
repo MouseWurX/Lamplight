@@ -1555,6 +1555,19 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **What:** `lamplight/bench/mtp-q4/` (the Qwen 4 draft-mtp crash kit; 0300 fixed the crash, its run ended; last at a3bacc61f) and `lamplight/handoffs/qwen-tool-long-code.md` (0296 merged; its one open item is in 0296's section). The owner's ok, Dec 7.
 - **Words:** no change.
 
+### 0330-refusal-dial-inkling: Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off)
+- **Why:** Bob's follow-up (handoffs #63): Inkling 2 had no `build_cvec`; Bob reads the `refusal` echo as the sign the dial exists.
+- **How:** `src/models/inkling2.cpp`: `build_inputs` calls `build_cvec(cur, -1)` after the embedding norm and names it
+  `model.input_embed`; `build_layer` calls `build_cvec(cur, il)` after the residual add, before `l_out` (the looped
+  `inkling2_loop.cpp` builds every pass through `build_layer`, so its cache slots get it by slot index).
+  `tools/server/server-context.cpp` `set_refusal`: the `mtp` place only when `llama_model_n_layer_nextn(model_tgt) > 0` or an
+  MTP guesser context is loaded.
+- **Kept names (promise to Bob):** request keys `direction`, `weights`, `strength`, `mode`, `gate`, `off`; answer `refusal`
+  with `places` (`at`, `layer`, `direction`, `weight`). Rename only after a handoff to Bob, the old name working for a release.
+- **Upstream files:** `src/models/inkling2.cpp`, `tools/server/server-context.cpp`.
+- **Re-check on rebase:** if upstream adds `build_cvec` to inkling2, keep one call per layer.
+- **Tests:** `lamplight/tests/refusal-dial.py` (inkling2 brain added).
+
 ### 0329-refusal-dial: Bob's live refusal dial, a gated projection set without a reload (off)
 - **Why:** Bob's cube menu (handoffs #58, Dec 13) wants a light refusal switch; stock control vectors needed a reload per switch.
 - **How, engine:** `src/llama-adapter.{h,cpp}`: `llama_adapter_cvec::gate_set` keeps per place (p = il + 1: 0 = word

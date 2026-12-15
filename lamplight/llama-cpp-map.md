@@ -97,6 +97,8 @@ These aren't in llama.cpp at all; they come only from our patches.
   Bob's live refusal dial (`--refusal-dial`, `POST /context {"refusal"}`, `/props refusal_dial`), off. A gated projection
   added to upstream's control-vector adapter (`llama_adapter_cvec::gate_set/gate_apply`, `llama_set_adapter_cvec_gate`);
   Qwen 4's graph now calls `build_cvec`; `--control-vector-scaled` splits at the last `:`.
+- `src/models/inkling2.cpp`, `tools/server/server-context.cpp` (0330): Inkling 2 calls `build_cvec` (layers and word
+  lookup); the refusal dial's `mtp` place only when an MTP layer runs.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
 - `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
