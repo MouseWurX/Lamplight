@@ -2962,6 +2962,7 @@ struct llama_model_qwen4exp : public llama_model_base {
 
         ggml_tensor * build_inp_ple(
   const llama_memory_hybrid_idx_context * mctx_hyb);
+        ggml_tensor * ple2_emb = nullptr; // Lamplight 0331: the second hash head's rows, set by build_inp_ple
 
         ggml_tensor * build_ple(
              llm_graph_input_rs * inp,

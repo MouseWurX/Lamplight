@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+# Lamplight 0331 test: a second hash head (ple2) into rows of a qwen4exp brain's word-pair table (Models handoff, model 1b).
+#  - a gate of zeros gives exactly the words of a copy of the brain whose ple2 rows are zeros and that has no ple2 at all
+#    (head-1 lookups that land on a ple2 row read zeros), memory map and table window
+#  - a nonzero gate changes the words, the same with the table window on
+#  - a token mask of zeros (no n-gram fully covered) gives the gate-0 words even with a loud gate
+#  - ple2.ngram_size left out = 3; a size of 2 hashes other n-grams (other words)
+#  - a slot pointing past the table stops the load
+#   python3 lamplight/tests/ple2.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
+import os, shutil, subprocess, sys, tempfile
+SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: ple2.py <llama.cpp checkout, built> [work folder]')
+WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='ple2-')
+BIN = os.path.join(SRC, 'build', 'bin')
+os.makedirs(WORK, exist_ok=True)
+sys.path.insert(0, os.path.join(SRC, 'gguf-py'))
+import numpy as np
+import gguf
+from gguf import GGUFReader, GGUFWriter
+
+brain = os.path.join(WORK, 'qwen4exp-moe.gguf')
+if not os.path.exists(brain):
+    subprocess.check_call([os.path.join(BIN, 'test-llama-archs'), '-a', 'qwen4exp', '-o', WORK], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    setmeta = os.path.join(SRC, 'gguf-py', 'gguf', 'scripts', 'gguf_set_metadata.py')
+    env = {**os.environ, 'PYTHONPATH': os.path.join(SRC, 'gguf-py')}
+    for k, v in (('qwen4exp.attention.indexer.top_k', '64'), ('qwen4exp.context_length', '8192')):
+        subprocess.check_call([sys.executable, setmeta, '--force', brain, k, v], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+prompt = os.path.join(WORK, 'prompt.txt')
+with open(prompt, 'w') as f:
+    f.write(' '.join(f'word{i}' for i in range(300)))
+
+R = GGUFReader(brain)
+ARCH = 'qwen4exp'
+def kv(name):
+    return R.fields[f'{ARCH}.{name}'].contents()
+TABLE = next(t for t in R.tensors if t.name == 'per_layer_token_embd.weight')
+HEAD_DIM, N = int(TABLE.shape[0]), int(TABLE.shape[1])
+N_EMBD = int(kv('embedding_length'))
+N_VOCAB = int(kv('vocab_size'))
+PLE_LAYER = int(kv('ple.layers')[0])
+print(f'table: {N} rows of {HEAD_DIM}, n_embd {N_EMBD}, vocab {N_VOCAB}, PLE layer {PLE_LAYER}')
+
+SLOTS = [32, 32]
+ROWS = None  # rows the second head owns: the busiest rows of this prompt (below), so hiding them from head 1 shows
+rng = np.random.default_rng(11)
+PROJ = (rng.standard_normal((N_EMBD, HEAD_DIM * len(SLOTS))) * 0.5).astype(np.float32)  # numpy [out, in] = ggml {in, out}
+
+def build(name, gate=0.0, mask=None, ngram=None, rows=None, ple2=True, zero_rows=False, table_scale=40.0):
+    # a copy of the brain (table made 40 times louder, as in table-keep.py, so the table can change words), with or
+    # without the ple2 keys and tensors
+    rows = ROWS if rows is None else rows
+    out = os.path.join(WORK, name)
+    w = GGUFWriter(out, ARCH)
+    for f in R.fields.values():
+        if f.name == gguf.Keys.General.ARCHITECTURE or f.name.startswith('GGUF.'):
+            continue
+        vt = f.types[0]
+        if vt == gguf.GGUFValueType.ARRAY and len(f.data) == 0:
+            continue  # the writer refuses empty arrays (the tiny brain has two, unused)
+        st = f.types[-1] if vt == gguf.GGUFValueType.ARRAY else None
+        w.add_key_value(f.name, f.contents(), vt, sub_type=st)
+    tensors = []
+    for t in R.tensors:
+        d = np.array(t.data)
+        if t.name == 'per_layer_token_embd.weight':
+            d = (d * table_scale).astype(np.float32)
+            if zero_rows:
+                d = d.copy(); d[ROWS] = 0
+        tensors.append((t.name, d, t.tensor_type))
+    if ple2:
+        w.add_uint32(f'{ARCH}.ple2.n_heads', len(SLOTS))
+        m = ngram or 3
+        if ngram is not None:
+            w.add_uint32(f'{ARCH}.ple2.ngram_size', ngram)
+        u64 = gguf.GGUFValueType.UINT64
+        w.add_key_value(f'{ARCH}.ple2.layer_multipliers', list((7, 11, 13)[:m]), gguf.GGUFValueType.ARRAY, sub_type=u64)
+        w.add_key_value(f'{ARCH}.ple2.head_slots', list(SLOTS), gguf.GGUFValueType.ARRAY, sub_type=u64)
+        tensors.append(('ple2_rows.weight', np.asarray(rows, dtype=np.int32), gguf.GGMLQuantizationType.I32))
+        mk = np.ones(N_VOCAB, dtype=np.int8) if mask is None else np.asarray(mask, dtype=np.int8)
+        tensors.append(('ple2_token_mask.weight', mk, gguf.GGMLQuantizationType.I8))
+        tensors.append((f'blk.{PLE_LAYER}.ple2_proj.weight', PROJ, gguf.GGMLQuantizationType.F32))
+        tensors.append((f'blk.{PLE_LAYER}.ple2_gate.weight', np.full(N_EMBD, gate, dtype=np.float32), gguf.GGMLQuantizationType.F32))
+    for n, d, tt in tensors:
+        w.add_tensor_info(n, d.shape, d.dtype, d.nbytes, tt)
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_ti_data_to_file()
+    for n, d, tt in tensors:
+        w.write_tensor_data(d)
+    w.close()
+    return out
+
+fails = 0
+def run(model, env=None):
+    e = {k: v for k, v in os.environ.items() if not k.startswith('LLAMA_TABLE_')}
+    r = subprocess.run([os.path.join(BIN, 'llama-completion'), '-m', model, '-f', prompt, '-n', '32', '-c', '2048', '-fa', 'on',
+                        '-no-cnv', '--temp', '0', '-t', '2', '--lazy-mode', 'on', '-lv', '4'],
+                       capture_output=True, text=True, env={**e, **(env or {})}, timeout=300)
+    return r.returncode, r.stdout, r.stderr
+def check(name, ok, why=''):
+    global fails
+    print(('PASS ' if ok else 'FAIL ') + name + (f' ({why})' if why and not ok else ''))
+    fails += not ok
+WIN = {'LLAMA_TABLE_DIRECT': '1', 'LLAMA_TABLE_DIRECT_MIB': '0.04'}
+
+loud = build('loud.gguf', ple2=False)
+cnt = os.path.join(WORK, 'count.u32')
+c, base, _ = run(loud, {'LLAMA_TABLE_COUNT': cnt})
+check('the loud brain answers', c == 0 and len(base) > 0)
+counts = np.fromfile(cnt, dtype='<u4')
+ROWS = np.array(sorted(np.argsort(-counts.astype(np.int64), kind='stable')[:sum(SLOTS)]), dtype=np.int32)
+c, zout, _ = run(build('zero-rows.gguf', ple2=False, zero_rows=True))
+check('zeroing the ple2 rows changes the words (so the test can tell)', c == 0 and zout != base)
+
+g0 = build('gate0.gguf', gate=0.0)
+for dname, d in (('map', None), ('window', WIN)):
+    c, out, err = run(g0, d)
+    check(f'gate 0 = the copy with those rows zeroed and no ple2 ({dname})', c == 0 and out == zout,
+          f'exit {c}: {err[-300:]}' if c else 'different words')
+check('the load says the second head is on', 'second hash head' in err, err[-400:])
+
+gl = build('gate-loud.gguf', gate=4.0)
+c, lout, _ = run(gl)
+check('a nonzero gate changes the words', c == 0 and lout != zout)
+c, lwout, _ = run(gl, WIN)
+check('a nonzero gate, table window on, same words as the memory map', c == 0 and lwout == lout)
+
+c, out, _ = run(build('mask0.gguf', gate=4.0, mask=np.zeros(N_VOCAB)))
+check('a token mask of zeros adds nothing (gate-0 words)', c == 0 and out == zout)
+# EOS (id 0, what a cut or missing token reads as) left out: the first tokens' windows are never covered, the rest are
+mk = np.ones(N_VOCAB); mk[int(kv('ple.eos_token_id'))] = 0
+c, out, _ = run(build('mask-noeos.gguf', gate=4.0, mask=mk))
+check('a mask without EOS still adds once a window is all real tokens', c == 0 and out != zout)
+
+c3, out3, _ = run(build('ngram3.gguf', gate=4.0, ngram=3))
+check('ple2.ngram_size left out = 3', c3 == 0 and out3 == lout)
+c2, out2, _ = run(build('ngram2.gguf', gate=4.0, ngram=2))
+check('ple2.ngram_size 2 hashes other n-grams', c2 == 0 and out2 != lout)
+
+bad = ROWS.copy(); bad[3] = N
+c, _, err = run(build('bad-row.gguf', rows=bad))
+check('a slot pointing past the table stops the load', c != 0 and 'ple2' in err.lower(), err[-300:])
+
+print('ALL PASS' if fails == 0 else f'{fails} FAILED')
+sys.exit(1 if fails else 0)
