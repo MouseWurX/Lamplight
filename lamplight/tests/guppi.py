@@ -322,16 +322,18 @@ try:
         check('weights first (shelf off): where the whole brain fits beside the chat floor, it stays on the card with a shorter chat',
               not plf.get('experts_in_ram') and 8192 <= plf.get('n_ctx', 0) < NATIVE, plf)
         # 0328: the shelf (the owner, Dec 13: load with the most room to move, lend the chat's unused part to speed)
-        pls, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192'})
-        check('shelf: the experts go to RAM so the chat keeps (nearly) its native size, the part past 64K lent to the cache',
-              pls.get('experts_in_ram') and pls.get('shelf') and pls.get('shelf_keep') == 65536 and pls.get('n_ctx', 0) >= NATIVE * 0.9
-              and not pls.get('kv_tiers') and any('the shelf: the chat past 65536' in n for n in pls.get('notes', [])), pls)
-        pln, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192'}, ('-np', '2'))
+        pld, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192'})
+        check('shelf: off by default (lost on the desktop, Dec 15)', not pld.get('shelf'), pld)
+        pls, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '1', 'LLAMA_GUPPI_SHELF_KEEP': '4096'})
+        check('shelf (LLAMA_GUPPI_SHELF=1): the experts go to RAM and the chat is the biggest the card holds, the part past the kept cells lent to the cache',
+              pls.get('experts_in_ram') and pls.get('shelf') and pls.get('shelf_keep') == 4096 and pls.get('n_ctx', 0) >= pld.get('n_ctx', 0)
+              and not pls.get('kv_tiers') and any('the shelf: the chat past 4096' in n for n in pls.get('notes', [])), pls)
+        pln, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '1'}, ('-np', '2'))
         check('shelf: off with two chats at once, and says why', not pln.get('shelf') and
               any('needs one chat at a time' in n for n in pln.get('notes', [])), pln.get('notes'))
-        plt, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_TURBO': '1'})
+        plt, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_SHELF': '1'})
         check('shelf: off under Turbo (Turbo is for more chat)', not plt.get('shelf'), plt)
-        env_s = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), 'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF_KEEP': '4096'}
+        env_s = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), 'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF_KEEP': '4096', 'LLAMA_GUPPI_SHELF': '1'}
         p, log = serve(18344, env_s, ['-np', '1'])
         w_shelf, _ = ask(18344)
         stop(p)

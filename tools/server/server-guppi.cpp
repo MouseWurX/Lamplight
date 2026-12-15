@@ -576,8 +576,10 @@ void guppi_plan_load(common_params & p) {
     // experts leaving the card first. The chat never spills to RAM. (The owner, Dec 13: "always load with the option
     // that gives him the most mobility of movement with his dials and then go to the optimal settings for the
     // available resources"; "load with 1 million chat context and then lend all of it but 32k or 64k to speed".)
-    // One chat at a time, plain (untiered) chat memory, no Turbo; LLAMA_GUPPI_SHELF=0 turns it off.
-    bool shelf = env_str("LLAMA_GUPPI_SHELF") != "0" && !turbo && !b.swa && !b.mla && env_str("LLAMA_KV_SPLIT").empty() &&
+    // One chat at a time, plain (untiered) chat memory, no Turbo. Off until a card run shows it wins (the desktop,
+    // Dec 14-15, Qwen 4 GSQ with MTP: shelf on 16-33 tok/s on a cold first pass against 44 with the 64K chat and its
+    // bigger cache; on Vulkan the full-size MTP chat didn't fit the card): LLAMA_GUPPI_SHELF=1 turns it on.
+    bool shelf = env_str("LLAMA_GUPPI_SHELF") == "1" && !turbo && !b.swa && !b.mla && env_str("LLAMA_KV_SPLIT").empty() &&
                  env_str("LLAMA_MOE_CACHE_TAIL") != "0" && env_str("LLAMA_MOE_CACHE_LEND").empty() &&
                  env_str("LLAMA_MOE_CACHE_READ_LAYERS").empty() && env_str("LLAMA_MOE_LOOKAHEAD").empty() &&
                  env_str("LLAMA_MOE_STANDIN").empty();
