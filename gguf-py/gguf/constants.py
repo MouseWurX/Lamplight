@@ -448,6 +448,7 @@ class Keys:
         LORA_TASK_NAME          = "adapter.lora.task_name"
         LORA_PROMPT_PREFIX      = "adapter.lora.prompt_prefix"
         ALORA_INVOCATION_TOKENS = "adapter.alora.invocation_tokens"
+        LORA_MOE_HEAL           = "adapter.lora.moe_heal"  # Lamplight 0326
 
     class IMatrix:
         CHUNK_COUNT = "imatrix.chunk_count"

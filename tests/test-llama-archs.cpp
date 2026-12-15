@@ -16,6 +16,7 @@
 #include <cstring>
 #include <cstdint>
 #include <filesystem>
+#include <functional> // Lamplight 0329: std::function (0312's check); MSVC does not pull it in
 #include <memory>
 #include <random>
 #include <regex>

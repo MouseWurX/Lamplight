@@ -1558,6 +1558,13 @@ private:
     int32_t cvec_start = -1;
     int32_t cvec_end   = -1;
     json    cvec_now   = nullptr;
+
+    // Lamplight 0329 refusal-dial: the dial set through POST /context {"refusal": ...} (empty = off), kept so a
+    // context remade by POST /context or a wake from sleep gets it again
+    std::vector<float> refusal_dirs;   // n_place x n_embd
+    std::vector<float> refusal_scales; // n_place
+    bool    refusal_gated = true;
+    json    refusal_now   = json {{"off", true}};
     server_expert_trace etrace;
 
     int32_t podds_in_batch = 0; // Lamplight: places scored for prompt_odds in the batch being filled
@@ -2563,6 +2570,15 @@ private:
         // 16 GB card with --fit off, 2.2 tok/s). Always warned; refused with GUPPI or LLAMA_CARD_OVER=refuse.
         if (!guppi_card_check(ctx_tgt, ctx_dft, !has_draft)) {
             return false;
+        }
+
+        // Lamplight 0329 refusal-dial: a context made again keeps the dial that was set live
+        if (!refusal_dirs.empty() && refusal_apply() != 0) {
+            SRV_WRN("%s", "the refusal dial does not fit the new context, it is turned off\n");
+            refusal_dirs.clear();
+            refusal_scales.clear();
+            refusal_apply();
+            refusal_now = json {{"off", true}};
         }
 
         if (has_mmproj) {
@@ -4963,6 +4979,33 @@ private:
                         queue_results.send(std::move(res));
                         break;
                     }
+                    // Lamplight 0329 refusal-dial: {"refusal": {...}} turns the gated projection on, changes or turns it
+                    // off without a reload; refused (not queued) while a slot is busy. It must come alone.
+                    if (task.context_change.contains("refusal")) {
+                        std::string err;
+                        if (!params_base.refusal_dial) {
+                            send_error(task, "the refusal dial is off: start llama-server with --refusal-dial "
+                                             "(or LAMPLIGHT_REFUSAL_DIAL=1)", ERROR_TYPE_NOT_SUPPORTED);
+                            break;
+                        }
+                        if (task.context_change.size() != 1) {
+                            err = "\"refusal\" goes alone in its own POST /context";
+                        } else {
+                            err = set_refusal(task.context_change.at("refusal"));
+                        }
+                        if (!err.empty()) {
+                            send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
+                        auto res = std::make_unique<server_task_result_expert_mask>();
+                        res->id   = task.id;
+                        res->data = json {
+                            {"n_ctx",   llama_n_ctx(ctx_tgt)},
+                            {"refusal", refusal_now},
+                        };
+                        queue_results.send(std::move(res));
+                        break;
+                    }
                     // Lamplight 0201: {"trim_ram": "experts" | "all" | true} drops the brain's mapped weight pages from
                     // the working set (lossless; they come back from the file on the next touch). Alone it runs at once,
                     // between two decode steps, without waiting for the slots or making the context again.
@@ -5437,6 +5480,217 @@ private:
         }
 
         SRV_INF("dials %s (%zu)\n", dials.empty() ? "cleared" : "set", dials.size());
+
+        return "";
+    }
+
+    // Lamplight 0329 refusal-dial: sends the kept dial to the target context and, with MTP, to its draft context
+    int32_t refusal_apply() {
+        const int32_t n_embd  = llama_model_n_embd(model_tgt);
+        const bool    off     = refusal_dirs.empty();
+        const size_t  n_place = off ? 0 : refusal_scales.size();
+        if (!off && refusal_dirs.size() != n_place * n_embd) {
+            return -1;
+        }
+        int32_t rc = llama_set_adapter_cvec_gate(ctx_tgt, off ? nullptr : refusal_dirs.data(),
+                                                 off ? nullptr : refusal_scales.data(), n_place, n_embd, refusal_gated);
+        // an MTP draft context runs the same model, or an MTP head in its own file (-md) of the same size: its MTP layer
+        // and word lookup get the dial too. Any other draft model is not touched (it only guesses, the target checks
+        // every word).
+        const bool dft_mtp = model_dft == nullptr ||
+            (llama_model_n_layer_nextn(model_dft) > 0 && llama_model_n_embd(model_dft) == n_embd &&
+             llama_model_n_layer(model_dft) == llama_model_n_layer(model_tgt));
+        if (rc == 0 && ctx_dft != nullptr && dft_mtp) {
+            rc = llama_set_adapter_cvec_gate(ctx_dft, off ? nullptr : refusal_dirs.data(),
+                                             off ? nullptr : refusal_scales.data(), n_place, n_embd, refusal_gated);
+        }
+        return rc;
+    }
+
+    // Lamplight 0329 refusal-dial: a gated projection along a refusal direction, set or turned off without a reload.
+    //   {"off": true}
+    //   {"direction": "<llama-cvector-generator .gguf>", "weights": [w_0, ..], "strength": s, "mode": "project", "gate": true}
+    // r_l = direction.l made unit length. Places: after layer l uses direction.l and weights[l]; after the word lookup
+    // uses the file's lowest direction (llama-cvector-generator writes none for layer 0) with weights[0]; the MTP layer (l = n_layer)
+    // uses direction.n_layer if the file has it, else the highest below it, with weights[n_layer] if given, else
+    // weights[n_layer - 1]. No weights = 1 everywhere; places past the end of weights get 0. At each place, with
+    // c = x.r: if c > 0 (or always with "gate": false) x -= strength * w * c * r. Every call replaces the whole
+    // dial and empties the prompt caches. Only while no slot is busy.
+    std::string set_refusal(const json & body) {
+        if (!body.is_object()) {
+            return "\"refusal\" must be an object";
+        }
+        for (const auto & slot : slots) {
+            if (slot.is_processing()) {
+                return "a slot is busy, set the refusal dial when the server is idle";
+            }
+        }
+        const int32_t n_layer = llama_model_n_layer(model_tgt);
+        const int32_t n_embd  = llama_model_n_embd(model_tgt);
+        const size_t  n_place = (size_t) n_layer + 2; // word lookup, layers 0 .. n_layer - 1, MTP layer
+
+        const bool off = body.contains("off");
+        if (off) {
+            if (body.size() != 1 || body.at("off") != true) {
+                return "turn the dial off with {\"off\": true} alone";
+            }
+        } else {
+            static const char * known[] = { "direction", "weights", "strength", "mode", "gate" };
+            for (auto it = body.begin(); it != body.end(); ++it) {
+                bool ok = false;
+                for (const char * k : known) {
+                    ok = ok || it.key() == k;
+                }
+                if (!ok) {
+                    return "unknown key \"" + it.key() + "\" (give direction, weights, strength, mode, gate, or off)";
+                }
+            }
+        }
+
+        std::vector<float> dirs;
+        std::vector<float> scales;
+        bool gated = true;
+        json kept  = json {{"off", true}};
+        if (!off) {
+            if (!body.contains("direction") || !body.at("direction").is_string()) {
+                return "\"direction\" must be the path of a llama-cvector-generator .gguf";
+            }
+            if (body.contains("mode") && body.at("mode") != "project") {
+                return "\"mode\" is \"project\" (the only mode)";
+            }
+            if (body.contains("gate") && !body.at("gate").is_boolean()) {
+                return "\"gate\" is true or false";
+            }
+            gated = body.value("gate", true);
+            float strength = 1.0f;
+            if (body.contains("strength")) {
+                if (!body.at("strength").is_number()) {
+                    return "\"strength\" must be a number";
+                }
+                strength = body.at("strength").get<float>();
+            }
+            if (!std::isfinite(strength) || std::fabs(strength) > 100.0f) {
+                return "\"strength\" must be a number from -100 to 100";
+            }
+            std::vector<float> w;
+            const bool has_w = body.contains("weights");
+            if (has_w) {
+                const json & wj = body.at("weights");
+                if (!wj.is_array() || wj.size() > (size_t) n_layer + 1) {
+                    return "\"weights\" must be a list of at most " + std::to_string(n_layer + 1) +
+                           " numbers (one per layer, then the MTP layer)";
+                }
+                for (const auto & v : wj) {
+                    if (!v.is_number() || !std::isfinite(v.get<float>()) || v.get<float>() < 0.0f || v.get<float>() > 1.0f) {
+                        return "each weight must be a number from 0 to 1";
+                    }
+                    w.push_back(v.get<float>());
+                }
+            }
+            auto weight = [&](int32_t l) -> float {
+                if (!has_w) {
+                    return 1.0f;
+                }
+                return l >= 0 && (size_t) l < w.size() ? w[l] : 0.0f;
+            };
+
+            // direction.1 .. direction.n_layer (the loader keeps layer l at [l - 1])
+            const std::string fname = body.at("direction").get<std::string>();
+            common_control_vector_load_info info;
+            info.strength = 1.0f;
+            info.fname    = fname;
+            const auto cv = common_control_vector_load({ info }, n_layer);
+            if (cv.n_embd == -1) {
+                return "the direction file could not be read (a llama-cvector-generator .gguf with direction.N, "
+                       "N from 1 to " + std::to_string(n_layer) + ")";
+            }
+            if (cv.n_embd != n_embd) {
+                return "the direction was made for another model (n_embd " + std::to_string(cv.n_embd) +
+                       ", this model " + std::to_string(n_embd) + ")";
+            }
+            auto has_dir = [&](int32_t l) -> bool {
+                if (l < 1 || (size_t) n_embd * l > cv.data.size()) {
+                    return false;
+                }
+                const float * d = cv.data.data() + (size_t) n_embd * (l - 1);
+                for (int32_t j = 0; j < n_embd; j++) {
+                    if (d[j] != 0.0f) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            dirs.assign(n_place * n_embd, 0.0f);
+            scales.assign(n_place, 0.0f);
+            json places = json::array();
+            auto put = [&](size_t p, int32_t l, float wl, const char * where) {
+                if (!has_dir(l) || wl == 0.0f || strength == 0.0f) {
+                    return;
+                }
+                std::copy_n(cv.data.begin() + (size_t) n_embd * (l - 1), n_embd, dirs.begin() + (size_t) n_embd * p);
+                scales[p] = strength * wl;
+                places.push_back(json {{"at", where}, {"layer", (int32_t) p - 1}, {"direction", l}, {"weight", wl}});
+            };
+            int32_t lo = 0;
+            int32_t hi = 0;
+            for (int32_t l = 1; l <= n_layer; l++) {
+                if (has_dir(l)) {
+                    lo = lo == 0 ? l : lo;
+                    hi = l;
+                }
+            }
+            if (lo == 0) {
+                return "the direction file has no direction";
+            }
+            put(0, lo, weight(0), "word_lookup");
+            for (int32_t l = 1; l < n_layer; l++) {
+                put((size_t) l + 1, l, weight(l), "layer");
+            }
+            {
+                const int32_t l_mtp = has_dir(n_layer) ? n_layer : hi;
+                const float   w_mtp = has_w && w.size() > (size_t) n_layer ? w[n_layer] : weight(n_layer - 1);
+                put((size_t) n_layer + 1, l_mtp, w_mtp, "mtp");
+            }
+            json wl_used = json::array();
+            for (int32_t l = 0; l <= n_layer; l++) {
+                wl_used.push_back(l < n_layer ? weight(l) : (has_w && w.size() > (size_t) n_layer ? w[n_layer] : weight(n_layer - 1)));
+            }
+            kept = json {
+                {"direction", fname},
+                {"weights",   wl_used},
+                {"strength",  strength},
+                {"mode",      "project"},
+                {"gate",      gated},
+                {"n_layer",   n_layer},
+                {"places",    places},
+            };
+        }
+
+        auto dirs_prev   = std::move(refusal_dirs);
+        auto scales_prev = std::move(refusal_scales);
+        const bool gated_prev = refusal_gated;
+        refusal_dirs   = std::move(dirs);
+        refusal_scales = std::move(scales);
+        refusal_gated  = gated;
+        if (refusal_apply() != 0) {
+            // put the old dial back
+            refusal_dirs   = std::move(dirs_prev);
+            refusal_scales = std::move(scales_prev);
+            refusal_gated  = gated_prev;
+            refusal_apply();
+            return "the engine refused the refusal dial";
+        }
+        refusal_now = std::move(kept);
+
+        // cached prompts were computed without (or with another) dial
+        for (auto & slot : slots) {
+            slot.prompt_clear();
+        }
+        if (prompt_cache) {
+            prompt_cache->clear();
+        }
+
+        SRV_INF("refusal dial %s\n", off ? "off" : "on");
 
         return "";
     }
@@ -8754,6 +9008,7 @@ static json get_res_props(const server_context_meta & meta, const common_params 
         { "build_info",                  meta.build_info },
         { "is_sleeping",                 is_sleeping },
         { "cors_proxy_enabled",          params.ui_mcp_proxy },
+        { "refusal_dial",                params.refusal_dial }, // Lamplight 0329: POST /context {"refusal": ...} works
     };
 
     if (!params.server_connect_code.empty()) {
@@ -9775,14 +10030,15 @@ void server_routes::init_routes() {
                                          "flash_attn", "kv_on_card", "picture_reader", "guesser", // Lamplight 0171
                                          "card_layers", // Lamplight 0171
                                          "trim_ram", // Lamplight 0201
-                                         "guppi", "guppi_game" }; // Lamplight 0287
+                                         "guppi", "guppi_game", // Lamplight 0287
+                                         "refusal" }; // Lamplight 0329
         bool any = false;
         for (const char * k : known) {
             any = any || (body.is_object() && body.contains(k));
         }
         if (!any) {
             res->error(format_error_response("give one or more of n_ctx, moe_cache_mib, n_batch, n_ubatch, cache_type_k, "
-                                             "cache_type_v, moe_cache_cpu_share, engine_keys, flash_attn, kv_on_card, picture_reader, guesser, card_layers, trim_ram, guppi, guppi_game",
+                                             "cache_type_v, moe_cache_cpu_share, engine_keys, flash_attn, kv_on_card, picture_reader, guesser, card_layers, trim_ram, guppi, guppi_game, refusal",
                                              ERROR_TYPE_INVALID_REQUEST));
             return res;
         }

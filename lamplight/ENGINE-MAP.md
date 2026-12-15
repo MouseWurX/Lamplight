@@ -450,6 +450,7 @@ Then run `lamplight/tools/try-newer.sh <tag>`. Every patch must go on, and the L
 - **Tests:** `engine/tests/moe-doorbell.py` (stand-in card over ggml-rpc, the processor's own ring): with learning off, the same words, the same hits and misses and a byte-identical trace of the picks as share 1 without it; it rings and the processor answers; `=0` is the same as unset; on the stand-in without the test ring it says NOT USED and runs the old path; learning on brings experts in a word later; share 0.5 and share 0; a processor that never answers stops after 300 ms with the message; llama-server rings too and keeps the same expert trace as without the cache. 16 of 16 pass, and with a third argument (the bin folder of the build before 0042) off gives that build's words too (17 of 17); by hand, its log is the same but for the times. moe-learn, moe-cpu-read, moe-lookahead, sched-overlap, trace-kept and experts-per-word still pass. All 42 patches apply on b12359. The CUDA files build for sm_120 here (pip nvcc); no card has run them, so the card's ring, the mapped memory, CUDA graphs with the waiting kernel and the speed are unproven in our lab, as we have yet to test. Found on the way: the expert trace gives nothing with the old path and a share above 0 (the copy callback skips the kept picks when there is a CPU part); with the doorbell it works.
 
 ### 0043-moe-standins: an expert already on the card plays a missed one while writing (lossy, Turbo only)
+- **0326:** heal adapters (`LLAMA_MOE_STANDIN_HEAL`) add only where a stand-in plays: see 0326 below.
 - **Off by default, and lossy.** The words change, so only Bob's Turbo mode is meant to set it. `LLAMA_MOE_STANDIN=rank|near|drop` with the hot-experts cache (any `--moe-cache-cpu-share`); `LLAMA_MOE_STANDIN_MAX=K` (default 2, clamped to 1 .. experts-a-word minus 1). Any other value logs `!!! LLAMA_MOE_STANDIN=... NOT USED` and runs as off. On, it logs `!!! MoE stand-ins ON` once, `stand-ins, words A-B: N, X a word, most M in a word, most P in a layer for a word` every 64 words (-lv 4), `stand-ins: word W layer L: n (miss->stand-in ...)` per layer (-lv 5), and `stood in (way, at most K a layer a word): ...` with the cache totals. Stand-ins are not counted as hits there.
 - **The ways.** `rank` is Strata-HotRod's (MIT): the cached expert of the layer the router scored best for this word, not already picked. `near`: the cached expert whose router column (`ffn_gate_inp`) is most like the missed one's by cosine; the 64 closest of each expert are worked out once at load, in a few threads. `drop`: no stand-in, the miss counts for nothing (the slot of the expert `rank` would pick is computed with factor 0, so nothing is copied for it).
 - **Upstream files:** `src/llama-graph.cpp` (`build_moe_ffn`: two small blocks, before and after `build_moe_cache_slots`), `src/llama-moe-cache.cpp/.h` (new functions `sp_*`, `get_standin_scores`, `get_standin_scale`; three small hooks in the copy callback). Nothing else, so it stays clear of 0042.
@@ -1554,7 +1555,33 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **What:** `lamplight/bench/mtp-q4/` (the Qwen 4 draft-mtp crash kit; 0300 fixed the crash, its run ended; last at a3bacc61f) and `lamplight/handoffs/qwen-tool-long-code.md` (0296 merged; its one open item is in 0296's section). The owner's ok, Dec 7.
 - **Words:** no change.
 
+### 0329-refusal-dial: Bob's live refusal dial, a gated projection set without a reload (off)
+- **Why:** Bob's cube menu (handoffs #58, Dec 13) wants a light refusal switch; stock control vectors needed a reload per switch.
+- **How, engine:** `src/llama-adapter.{h,cpp}`: `llama_adapter_cvec::gate_set` keeps per place (p = il + 1: 0 = word
+  lookup, n_layer + 1 = MTP layer) a unit direction and direction * scale (`gate_init` puts each pair on that layer's
+  buffer type), `gate_apply` (called at the end of `apply_to`, so from every `build_cvec`) adds, only where the place's
+  scale is not 0: `mul_mat(r, x)` (F32 accumulate), `relu` when gated, `repeat` + `mul`, `sub`; a wide residual is read as
+  rows of n_embd. `src/llama-context.{h,cpp}` `set_adapter_cvec_gate` (sets `sched_need_reserve`, so reused graphs go),
+  `include/llama.h` `llama_set_adapter_cvec_gate`. Graphs: `src/models/qwen35.cpp`, `qwen35moe.cpp` (`build_cvec(inpL, -1)`
+  after the word lookup, `build_cvec` in `graph_mtp` after its word lookup and after `mtp_post_ffn`); `qwen4exp.cpp`
+  (`build_cvec(res_hc, il)` after each layer, before `l_last`; the word lookup; `graph_mtp`'s word lookup and its residual).
+- **How, server:** `common/arg.cpp` `--refusal-dial` (env `LAMPLIGHT_REFUSAL_DIAL`) sets `common_params::refusal_dial`;
+  `get_res_props` answers `refusal_dial`. `post_context` knows `"refusal"`; `SERVER_TASK_TYPE_CONTEXT` handles it first
+  (501 with the key off, alone only), `set_refusal` reads the file with `common_control_vector_load` (n_layer + 1, so a
+  `direction.n_layer` for MTP loads), maps places and weights, refuses while a slot is busy, keeps `refusal_dirs/scales/gated`,
+  and `refusal_apply` sends it to `ctx_tgt` and to `ctx_dft` when that is an MTP guesser (no draft model, or an MTP head of
+  the same size); prompt caches emptied. `load_model` puts it back after the guesser is made (a remade context or a wake).
+- **Also:** `common/arg.cpp` `--control-vector-scaled` splits each item at its last `:` (Windows paths).
+- **Words:** off / nothing set / strength 0: the graph is the plain one, words are plain decoding's.
+- **Upstream files:** `include/llama.h`, `src/llama-adapter.{h,cpp}`, `src/llama-context.{h,cpp}`, `src/models/qwen35.cpp`,
+  `src/models/qwen35moe.cpp`, `src/models/qwen4exp.cpp`, `common/arg.cpp`, `common/common.h`,
+  `tools/server/server-context.cpp`, `tests/CMakeLists.txt` (target `test-refusal-dial`), `tests/test-llama-archs.cpp` (`<functional>` for MSVC).
+- **Re-check on rebase:** upstream's `llama_adapter_cvec` (layer 0 has no tensor; tensors for il < n_layer only); every
+  `build_cvec` call; when upstream adds `build_cvec` to `qwen4exp` or a Qwen 4 arch, keep one call per layer.
+- **Tests:** `lamplight/tests/refusal-dial.py` (+ `refusal-dial-step.cpp`); stand-in rows `lt-refusal-cuda`, `lt-refusal-vk`.
+
 ### 0315-live-cvec-act-dump: a control vector set live, and the hidden state after every layer (lab only, off)
+- **0327:** `--act-tensors in,act,out` adds per-expert files for MoE layers: see 0327 below.
 - **Why:** Lightsmith's ask A14 (Dec 7): the model lab's steering sweeps and layer / sparse-autoencoder studies used two
   pod-only patches on the old engine (the Forge's `0014-live-control-vector`, `0015-act-dump`). Written fresh for Lamplight,
   same routes, flags and file layout so the lab's readers (`interp.py`) work unchanged.
@@ -1812,6 +1839,22 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **What the check reads:** every `lamplight/...` path in the workflows, `ci/`, `tools/` and bench scripts (outputs listed in `WRITTEN` are skipped); the stand-in kit's `KIT` lists in `dispatch.mjs` and `npc-runner.mjs`; relative links in AGENTS.md, README.md, every CONTEXT.md and `_archive/README.md`.
 - **Frozen paths:** `bench/standin/` (the laptop dispatcher reloads itself from it), `tests/`, `ci/`, `BASE`, `VERSION`, the maps.
 - **On a rebase:** nothing to move. **Tests:** the check passes on this branch and fails when a kit file or `ci/watch.json` is hidden.
+
+### 0326-moe-lora-share: LoRAs on expert weights next to the processor share, and heal adapters for stand-ins
+- **Why:** Bob's ask (handoffs #35, Dec 13): a heal adapter (a LoRA on `ffn_down_exps`) for brains too big for the card, which should act only while an expert stands in for another (0043), and should not cost the processor share.
+- **Share (on; `LLAMA_MOE_CACHE_LORA_SHARE=0` off):** `build_moe_ffn`'s `can_cpu_share` no longer needs `loras->empty()`; the doorbell check (0042) does. After the stand-in factor block, `lora_card` / `lora_cpu` (`llm_graph_lora_moe`, `src/llama-graph.h`) say which picks each part's LoRAs touch: the card's part next to a CPU part gets `own = get_rows(moe_cache->get_own_mask(il), slots)`; the processor's part gets `ids = cache.cpu_ids`. `build_experts` passes them on to `build_lora_mm_id` (new last argument `lm`), which reads the LoRA with `lm->ids` and multiplies its product by the mask.
+- **Heal (Turbo, `LLAMA_MOE_STANDIN_HEAL=1|all`):** `llama_moe_lora_is_heal` (flag `adapter.lora.moe_heal`, read in `llama_adapter_lora_init_impl` into `llama_adapter_lora::moe_heal`; key `LLM_KV_ADAPTER_LORA_MOE_HEAL`; gguf-py `Keys.Adapter.LORA_MOE_HEAL`). A heal adapter needs `lm->heal`, else it is skipped; `heal = get_rows(get_standin_heal(il), slots)` is built only where the stand-in factor is (one-word graphs with the hook). In the cache: `layer::sp_heal` (made with `sp_scale` when `sp_heal_on`), zeroed in `sp_load`, set to 1 at each stand-in's slot in `sp_apply` and cleared there the next word (`sp_heal_dirty`). A stand-in is never one of the word's own picks, so its slot is read by the pick it plays alone.
+- **Own mask:** `layer::own_mask` (made when `n_zero > 0`), filled once in `own_load` after the buffers: 1 for slots below `n_slots`, 0 for the zero slots.
+- **Words:** share: lossless (on the stand-in card exactly the same words as no cache). Heal: changes the words only where stand-ins play (and stand-ins already change them).
+- **Re-check on rebase:** `build_lora_mm_id`'s LoRA loop (upstream's), `build_moe_ffn`'s `build_experts` calls, the copy callback's `sp_apply`, the adapter loader's key reads.
+- **Tests:** `lamplight/tests/moe-lora-share.py`.
+
+### 0327-act-experts: what each expert really sees, per layer and per expert files (lab only, off)
+- **Why:** Bob's ask (handoffs #35 item 1): real expert inputs and outputs for training heal adapters (0326).
+- **Graph:** `build_moe_ffn` names the reshaped expert input `ffn_moe_in` (`cb`), right before `weight_before_ffn`. Nothing else in the engine changes.
+- **Tool:** `tools/act-dump/act-dump.cpp`: `--act-tensors` (stream, in, act, out, experts), `--act-step`. The eval callback (`on_tensor` -> `ex_wanted` / `on_expert_tensor`) reads, per asked layer and step, `ffn_moe_topk`, the last `ffn_moe_weights*` tensor, `ffn_moe_in`, the activation feeding the down projection (`is_moe_act`: swiglu, swiglu_limited, silu, situ, geglu, gelu, swiglu_oai, reglu, relu, relu_sqr) and `ffn_moe_down`; at `ffn_moe_down` (`ex_emit`) every (token, pick) row goes to that expert's buffer, appended to its files by `ex_flush` every 256 MiB and at the end. A second `ffn_moe_down` in one step (a processor share) stops the tool.
+- **Re-check on rebase:** the `cb` names in `build_moe_ffn` (topk, weights*, the activation names, `ffn_moe_down`); a new activation needs its name in `is_moe_act`.
+- **Tests:** `lamplight/tests/act-experts.py`; `lamplight/tests/live-cvec.py` (the stream part).
 
 ## Removed patches
 

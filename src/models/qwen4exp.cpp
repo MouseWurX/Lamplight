@@ -517,6 +517,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     }
 
     ggml_tensor * inpL = build_inp_embd(model.tok_embd);
+    inpL = build_cvec(inpL, -1); // Lamplight 0329: the refusal dial's place after the word lookup (off: nothing added)
     cb(inpL, "model.input_embed", -1);
     ggml_build_forward_expand(gf, inpL);
 
@@ -592,6 +593,9 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
         res_hc = build_hc_combine(res_hc, cur, ffn_mix.inject, il);
 
+        // Lamplight 0329: a control vector and the refusal dial after each layer, on every copy of the wide residual
+        res_hc = build_cvec(res_hc, il);
+
         // "l_last" is the layer output name that build_cvec and imatrix look for
         cb(res_hc, "l_last", il);
     }
@@ -651,6 +655,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
     } else {
         tok_embd = inp->embd;
     }
+    tok_embd = build_cvec(tok_embd, -1); // Lamplight 0329: refusal dial after the MTP's word lookup
     cb(tok_embd, "mtp_tok_embd", il);
 
     ggml_tensor * h = inp->h;
@@ -696,6 +701,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
     cur    = ffn_mix.cur;
     cur    = build_layer_ffn(cur, il);
     res_hc = build_hc_combine(res_hc, cur, ffn_mix.inject, il);
+    res_hc = build_cvec(res_hc, il); // Lamplight 0329: the refusal dial's MTP place
 
     // the next draft step reads this residual as its h
     ggml_tensor * flat     = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, n_tokens);

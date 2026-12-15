@@ -1,9 +1,11 @@
 #include "llama-adapter.h"
+#include "llama-moe-cache.h"
 
 #include "llama-impl.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
 
+#include <algorithm>
 #include <map>
 #include <cassert>
 #include <cmath>
@@ -28,7 +30,136 @@ ggml_tensor * llama_adapter_cvec::apply_to(ggml_context * ctx, ggml_tensor * cur
         cur = ggml_add(ctx, cur, layer_dir);
     }
 
-    return cur;
+    return gate_apply(ctx, cur, il); // Lamplight 0329
+}
+
+// Lamplight 0329 refusal-dial: c = x.r for every row x of cur (each token, and each copy of a wide residual);
+// where c > 0 (or always, ungated) x -= scale * c * r. Nothing is added to the graph where the place is off,
+// so with the dial off the graph and the words are exactly as before.
+ggml_tensor * llama_adapter_cvec::gate_apply(ggml_context * ctx, ggml_tensor * cur, int il) const {
+    const int p = il + 1;
+    if (!gate_on || p < 0 || (size_t) p >= gate_scale.size() || gate_scale[p] == 0.0f || cur->type != GGML_TYPE_F32) {
+        return cur;
+    }
+    const int64_t ne[4] = { cur->ne[0], cur->ne[1], cur->ne[2], cur->ne[3] };
+    if (ne[0] != gate_dir[p]->ne[0]) {
+        return cur;
+    }
+
+    ggml_tensor * x = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx, cur);
+    x = ggml_reshape_2d(ctx, x, ne[0], ggml_nelements(x) / ne[0]);
+
+    ggml_tensor * c = ggml_mul_mat(ctx, gate_dir[p], x); // [1, rows]
+    ggml_prec_set_acc(c, GGML_PREC_F32);
+    if (gate_gated) {
+        c = ggml_relu(ctx, c);
+    }
+    ggml_tensor * d = ggml_mul(ctx, ggml_repeat(ctx, gate_dir_s[p], x), c);
+    x = ggml_sub(ctx, x, d);
+
+    return ggml_reshape_4d(ctx, x, ne[0], ne[1], ne[2], ne[3]);
+}
+
+bool llama_adapter_cvec::gate_init(const llama_model & model, size_t n_place) {
+    const auto & hparams = model.hparams;
+    const int n_layer = (int) hparams.n_layer();
+
+    gate_dir.clear();
+    gate_dir_s.clear();
+    gate_ctxs.clear();
+    gate_bufs.clear();
+
+    std::map<ggml_backend_buffer_type_t, ggml_context *> ctx_map;
+    for (size_t p = 0; p < n_place; p++) {
+        // the word lookup goes with layer 0, the MTP layer with the last main layer
+        const int il = std::max(0, std::min((int) p - 1, n_layer - 1));
+        ggml_backend_buffer_type_t buft = model.select_buft(il);
+        auto it = ctx_map.find(buft);
+        if (it == ctx_map.end()) {
+            ggml_init_params params = {
+                /*.mem_size   =*/ 2*n_place*ggml_tensor_overhead(),
+                /*.mem_buffer =*/ NULL,
+                /*.no_alloc   =*/ true,
+            };
+            ggml_context * ctx = ggml_init(params);
+            if (!ctx) {
+                LLAMA_LOG_ERROR("%s: failed to allocate context for the refusal dial\n", __func__);
+                return false;
+            }
+            it = ctx_map.emplace(buft, ctx).first;
+            gate_ctxs.emplace_back(ctx);
+        }
+        gate_dir  .push_back(ggml_new_tensor_1d(it->second, GGML_TYPE_F32, hparams.n_embd));
+        gate_dir_s.push_back(ggml_new_tensor_1d(it->second, GGML_TYPE_F32, hparams.n_embd));
+    }
+
+    for (auto it : ctx_map) {
+        ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(it.second, it.first);
+        if (!buf) {
+            LLAMA_LOG_ERROR("%s: failed to allocate buffer for the refusal dial\n", __func__);
+            return false;
+        }
+        ggml_backend_buffer_clear(buf, 0);
+        gate_bufs.emplace_back(buf);
+    }
+
+    return true;
+}
+
+bool llama_adapter_cvec::gate_set(
+        const llama_model & model,
+        const float * dirs,
+        const float * scales,
+        size_t n_place,
+        int32_t n_embd,
+        bool gated) {
+    const auto & hparams = model.hparams;
+
+    if (dirs == nullptr) {
+        gate_on = false;
+        gate_scale.clear();
+        return true;
+    }
+    if (n_embd != (int) hparams.n_embd || scales == nullptr || n_place == 0 || n_place > hparams.n_layer() + 2) {
+        LLAMA_LOG_ERROR("%s: refusal dial does not fit the model (n_embd %d, places %zu)\n", __func__, n_embd, n_place);
+        return false;
+    }
+
+    if (gate_dir.size() != n_place) {
+        if (!gate_init(model, n_place)) {
+            gate_on = false;
+            gate_scale.clear();
+            return false;
+        }
+    }
+
+    std::vector<float> scale(n_place, 0.0f);
+    std::vector<float> r(n_embd), rs(n_embd);
+    for (size_t p = 0; p < n_place; p++) {
+        const float * src = dirs + (size_t) n_embd * p;
+        double nn = 0.0;
+        for (int j = 0; j < n_embd; j++) {
+            nn += (double) src[j] * src[j];
+        }
+        const float s = scales[p];
+        if (!(nn > 0.0) || !std::isfinite(nn) || !std::isfinite(s) || s == 0.0f) {
+            continue; // nothing at this place
+        }
+        const double inv = 1.0 / std::sqrt(nn);
+        for (int j = 0; j < n_embd; j++) {
+            r[j]  = (float) (src[j] * inv);
+            rs[j] = r[j] * s;
+        }
+        ggml_backend_tensor_set(gate_dir[p],   r.data(),  0, n_embd * sizeof(float));
+        ggml_backend_tensor_set(gate_dir_s[p], rs.data(), 0, n_embd * sizeof(float));
+        scale[p] = s;
+    }
+
+    gate_scale = std::move(scale);
+    gate_gated = gated;
+    gate_on    = true;
+
+    return true;
 }
 
 bool llama_adapter_cvec::init(const llama_model & model) {
@@ -486,6 +617,25 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
         }
 
         adapter.alpha = get_kv_f32(llm_kv(LLM_KV_ADAPTER_LORA_ALPHA));
+
+        // Lamplight 0326: a heal adapter for expert stand-ins
+        {
+            const int hid = gguf_find_key(gguf_ctx, llm_kv(LLM_KV_ADAPTER_LORA_MOE_HEAL).c_str());
+            if (hid >= 0) {
+                if (gguf_get_kv_type(gguf_ctx, hid) != GGUF_TYPE_BOOL) {
+                    throw std::runtime_error("invalid gguf type for " + llm_kv(LLM_KV_ADAPTER_LORA_MOE_HEAL));
+                }
+                adapter.moe_heal = gguf_get_val_bool(gguf_ctx, hid);
+            }
+            if (adapter.moe_heal) {
+                if (llama_moe_standin_heal_mode() == 0) {
+                    LLAMA_LOG_WARN("%s: !!! heal adapter (adapter.lora.moe_heal): its expert part adds nothing unless LLAMA_MOE_STANDIN_HEAL=1 "
+                                   "and LLAMA_MOE_STANDIN are set (Turbo only)\n", __func__);
+                } else {
+                    LLAMA_LOG_INFO("%s: heal adapter: its expert part adds only where an expert stand-in plays\n", __func__);
+                }
+            }
+        }
 
         // parse alora invocation sequence vector
         const auto & key = llm_kv(LLM_KV_ADAPTER_ALORA_INVOCATION_TOKENS);

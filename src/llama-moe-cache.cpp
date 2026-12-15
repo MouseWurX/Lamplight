@@ -4,6 +4,7 @@
 #include "llama-memory.h"
 #include "llama-model.h"
 #include "llama-mmap.h"
+#include "llama-adapter.h"
 
 #include "ggml-cpp.h"
 #include "ggml-alloc.h"
@@ -615,6 +616,9 @@ struct llama_moe_cache::impl {
         // Lamplight 0043: stand-ins (see sp_choose)
         ggml_tensor * sp_scores = nullptr;  // F32 [n_expert, 1] on the device, the router scores of a one-word batch
         ggml_tensor * sp_scale  = nullptr;  // F32 [1, n_slots + n_zero] on the device, the factor of the pick read from each slot
+        ggml_tensor * sp_heal   = nullptr;  // Lamplight 0326: F32 [1, n_slots + n_zero] on the device, 1 for a slot a stand-in plays now
+        std::vector<int32_t>  sp_heal_dirty; // slots whose sp_heal is 1
+        ggml_tensor * own_mask  = nullptr;  // Lamplight 0326: F32 [1, n_slots + n_zero] on the device, 1 for cached slots, 0 for zero slots
         mutable bool  sp_hooked = false;    // a graph copies the scores and applies the factors for this layer
         mutable bool  sp_sigmoid = false;   // the router's gating is a sigmoid (else a softmax)
         std::vector<float>    sp_scale_host; // what sp_scale holds, 1 but for the slots in sp_dirty
@@ -1004,7 +1008,8 @@ struct llama_moe_cache::impl {
             if (lf_mode) {
                 g.lru.lf_init(lf_protect, lf_window); // Lamplight 0107
             }
-            n_tensors[g.id] += g.ref.size()*(1 + g.layers.size()) + (la_max > 0 ? la_nd*g.layers.size() : 0) + (db_on ? g.layers.size() : 0) + (sp_mode != SP_OFF ? 2*g.layers.size() : 0)
+            n_tensors[g.id] += g.ref.size()*(1 + g.layers.size()) + (la_max > 0 ? la_nd*g.layers.size() : 0) + (db_on ? g.layers.size() : 0) + (sp_mode != SP_OFF ? (sp_heal_on ? 3 : 2)*g.layers.size() : 0)
+                + (n_zero > 0 ? g.layers.size() : 0) // Lamplight 0326: own_mask
                 + (ll_rank > 0 ? (3*la_nd + 1)*g.layers.size() : 0); // Lamplight 0106
             n_tensors_host  += g.layers.size()*(n_zero > 0 ? 3 : 1) + (db_on ? g.layers.size() : 0); // slot maps and CPU map
         }
@@ -1093,6 +1098,14 @@ struct llama_moe_cache::impl {
                     ggml_format_name(l.sp_scores, "moe_cache.standin_scores-%d", il);
                     l.sp_scale = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, g.n_slots + n_zero);
                     ggml_format_name(l.sp_scale, "moe_cache.standin_scale-%d", il);
+                    if (sp_heal_on) {
+                        l.sp_heal = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, g.n_slots + n_zero);
+                        ggml_format_name(l.sp_heal, "moe_cache.standin_heal-%d", il);
+                    }
+                }
+                if (n_zero > 0) {
+                    l.own_mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, g.n_slots + n_zero);
+                    ggml_format_name(l.own_mask, "moe_cache.own_mask-%d", il);
                 }
                 if (g.lru.P(il) != il && layers[g.lru.P(il)].slot_map != nullptr) {
                     // 0091: its own tensor (the scheduler copies it at this layer's lookup), on its physical layer's entries
@@ -1145,6 +1158,7 @@ struct llama_moe_cache::impl {
                 }
             }
             sp_load(model);
+            own_load();
             if (ll_rank > 0) {
                 ll_init(model); // Lamplight 0106
             }
@@ -2167,6 +2181,7 @@ struct llama_moe_cache::impl {
     // the background (sd_warm), so a later word that picks it finds it there. Misses in RAM are copied as before.
     enum sp_way { SP_OFF, SP_DROP, SP_NEAR, SP_RANK, SP_DRIVE };
     int     sp_mode = SP_OFF;
+    bool    sp_heal_on = false; // Lamplight 0326: LLAMA_MOE_STANDIN_HEAL with stand-ins on
     int32_t sp_max  = 2;
     int64_t sp_word = 0;       // one-word batches seen, for the log
     int32_t sp_last = -1;      // the layer of the last one-word lookup
@@ -2182,6 +2197,9 @@ struct llama_moe_cache::impl {
     void sp_init(bool no_alloc) {
         const char * v = getenv("LLAMA_MOE_STANDIN");
         if (no_alloc || v == nullptr || *v == '\0' || strcmp(v, "0") == 0 || strcmp(v, "off") == 0) {
+            if (!no_alloc && llama_moe_standin_heal_mode() > 0) {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_STANDIN_HEAL NOT USED: heal adapters add only where a stand-in plays, and LLAMA_MOE_STANDIN is off\n", __func__);
+            }
             return;
         }
         sp_mode = strcmp(v, "drop") == 0 ? SP_DROP : strcmp(v, "near") == 0 ? SP_NEAR : strcmp(v, "rank") == 0 ? SP_RANK : strcmp(v, "drive") == 0 ? SP_DRIVE : SP_OFF;
@@ -2205,6 +2223,13 @@ struct llama_moe_cache::impl {
         } else
         LLAMA_LOG_WARN("%s: !!! MoE stand-ins ON (LLAMA_MOE_STANDIN=%s): while writing, up to %d missed experts a layer a word "
                        "are played by experts already on the card. The words change: this is an experiment.\n", __func__, sp_name(sp_mode), sp_max);
+        // Lamplight 0326: heal adapters add their expert part where a stand-in plays, at the missed expert's row
+        sp_heal_on = llama_moe_standin_heal_mode() > 0;
+        if (sp_heal_on) {
+            LLAMA_LOG_WARN("%s: !!! MoE stand-in heal ON (LLAMA_MOE_STANDIN_HEAL=%s): %s add their expert part only to the picks a "
+                           "stand-in plays, at the missed expert's row\n", __func__, getenv("LLAMA_MOE_STANDIN_HEAL"),
+                           llama_moe_standin_heal_mode() == 2 ? "all adapters" : "adapters marked adapter.lora.moe_heal");
+        }
         if (db_on) {
             // Lamplight 0042: a word written through the doorbell plans on the card, with no copy callback to stand in
             LLAMA_LOG_WARN("%s: !!! MoE stand-ins are off while the doorbell (LLAMA_MOE_DOORBELL) runs: only the words written "
@@ -2223,6 +2248,10 @@ struct llama_moe_cache::impl {
             }
             l.sp_scale_host.assign(l.sp_scale->ne[1], 1.0f);
             ggml_backend_tensor_set(l.sp_scale, l.sp_scale_host.data(), 0, ggml_nbytes(l.sp_scale));
+            if (l.sp_heal != nullptr) {
+                const std::vector<float> zero(l.sp_heal->ne[1], 0.0f);
+                ggml_backend_tensor_set(l.sp_heal, zero.data(), 0, ggml_nbytes(l.sp_heal));
+            }
             l.sp_score.assign(l.sp_scores->ne[0], 0.0f);
         }
         if (sp_mode != SP_NEAR) {
@@ -2321,6 +2350,29 @@ struct llama_moe_cache::impl {
 
     ggml_tensor * get_standin_scale(int32_t il) const {
         return sp_mode == SP_OFF || il < 0 || il >= (int32_t) layers.size() ? nullptr : layers[il].sp_scale;
+    }
+
+    ggml_tensor * get_standin_heal(int32_t il) const {
+        return sp_mode == SP_OFF || il < 0 || il >= (int32_t) layers.size() ? nullptr : layers[il].sp_heal;
+    }
+
+    ggml_tensor * get_own_mask(int32_t il) const {
+        return il < 0 || il >= (int32_t) layers.size() ? nullptr : layers[il].own_mask;
+    }
+
+    // Lamplight 0326: the own-slot masks never change: 1 for the cached slots, 0 for the zero slots
+    void own_load() {
+        for (const group & g : groups) {
+            for (int32_t il : g.layers) {
+                ggml_tensor * m = layers[il].own_mask;
+                if (m == nullptr) {
+                    continue;
+                }
+                std::vector<float> v(m->ne[1], 0.0f);
+                std::fill(v.begin(), v.begin() + std::min<int64_t>(g.n_slots, m->ne[1]), 1.0f);
+                ggml_backend_tensor_set(m, v.data(), 0, ggml_nbytes(m));
+            }
+        }
     }
 
     // the router weight of an expert, up to a factor shared by the word (enough for ratios)
@@ -2534,6 +2586,14 @@ struct llama_moe_cache::impl {
             ggml_backend_tensor_set_async(backend, l.sp_scale, &l.sp_scale_host[s], (size_t) s*sizeof(float), sizeof(float));
         }
         l.sp_dirty.clear();
+        // Lamplight 0326: and so do last word's heal marks
+        if (l.sp_heal != nullptr) {
+            static const float zero = 0.0f; // a copy may still be under way when this returns
+            for (int32_t s : l.sp_heal_dirty) {
+                ggml_backend_tensor_set_async(backend, l.sp_heal, &zero, (size_t) s*sizeof(float), sizeof(float));
+            }
+            l.sp_heal_dirty.clear();
+        }
         if (sp_pairs.empty()) {
             return nullptr;
         }
@@ -2559,6 +2619,17 @@ struct llama_moe_cache::impl {
         l.sp_map.assign(slots, slots + l.slot_map->ne[1]);
         for (const sp_pair & p : sp_pairs) {
             l.sp_map[p.miss] = slots[p.standin];
+        }
+        // Lamplight 0326: the slots that play a missed expert (a stand-in is never one of the word's own picks, so its slot
+        // is read by that pick alone)
+        if (l.sp_heal != nullptr) {
+            static const float one = 1.0f;
+            for (const sp_pair & p : sp_pairs) {
+                const int32_t s = slots[p.standin];
+                GGML_ASSERT(s >= 0 && s < (int32_t) l.sp_heal->ne[1]);
+                ggml_backend_tensor_set_async(backend, l.sp_heal, &one, (size_t) s*sizeof(float), sizeof(float));
+                l.sp_heal_dirty.push_back(s);
+            }
         }
         for (int32_t k = 0; k < n_used; ++k) {
             const int32_t s = l.sp_map[sp_orig[k]];
@@ -6419,6 +6490,37 @@ ggml_tensor * llama_moe_cache::get_standin_scores(int32_t il, int64_t n_tokens, 
 
 ggml_tensor * llama_moe_cache::get_standin_scale(int32_t il) const {
     return pimpl->get_standin_scale(il);
+}
+
+ggml_tensor * llama_moe_cache::get_standin_heal(int32_t il) const {
+    return pimpl->get_standin_heal(il);
+}
+
+ggml_tensor * llama_moe_cache::get_own_mask(int32_t il) const {
+    return pimpl->get_own_mask(il);
+}
+
+bool llama_moe_lora_share_on() {
+    static const bool on = [] {
+        const char * v = getenv("LLAMA_MOE_CACHE_LORA_SHARE");
+        return v == nullptr || *v == '\0' || strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
+int llama_moe_standin_heal_mode() {
+    static const int mode = [] {
+        const char * v = getenv("LLAMA_MOE_STANDIN_HEAL");
+        if (v == nullptr || *v == '\0' || strcmp(v, "0") == 0 || strcmp(v, "off") == 0) {
+            return 0;
+        }
+        return strcmp(v, "all") == 0 ? 2 : 1;
+    }();
+    return mode;
+}
+
+bool llama_moe_lora_is_heal(const llama_adapter_lora * adapter) {
+    return adapter != nullptr && (adapter->moe_heal || llama_moe_standin_heal_mode() == 2);
 }
 
 ggml_tensor * llama_moe_cache::get_experts(const ggml_tensor * w) const {

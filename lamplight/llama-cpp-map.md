@@ -84,12 +84,19 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
+- `tools/act-dump/act-dump.cpp` (0315; 0327 `--act-tensors` per-expert files, `--act-step`) and the `ffn_moe_in` name in `build_moe_ffn` (0327).
+- `src/llama-adapter.{h,cpp}` (0326): `llama_adapter_lora::moe_heal`, read from `adapter.lora.moe_heal`; `src/llama-graph.{h,cpp}` `llm_graph_lora_moe` and `build_lora_mm_id`'s new `lm` argument; `src/llama-moe-cache.{h,cpp}` `get_own_mask`, `get_standin_heal`, `llama_moe_lora_share_on`, `llama_moe_standin_heal_mode`, `llama_moe_lora_is_heal`: LoRAs next to the processor share, and heal adapters for expert stand-ins.
 - `src/models/ergo.cpp`, `conversion/ergo.py` (0312): Amazon Ergo, and cut Ergo with a different expert count per layer (`llama_hparams::n_expert_arr`, `n_expert_layer()`, `n_expert_varies()` in `src/llama-hparams.{h,cpp}`; the per-layer checks in `llama_model_base::load_hparams`; the refusals in `llama-context.cpp`, `llama-adapter.cpp`, `llama-expert-tiers.cpp`).
 - `tools/server/server-context.cpp`, `server-task.h`, `server-context.h`, `server.cpp`, `common/arg.cpp`, `common/common.h` (0315):
   the live control vector (`--live-control-vector`, `GET/POST /control-vector`), lab only, off. The engine side is
   upstream's own `llama_set_adapter_cvec` (`src/llama-adapter.cpp`, `llama_adapter_cvec::apply`), unchanged.
 - `tools/act-dump/` (0315, new tool `llama-act-dump`, listed in `tools/CMakeLists.txt`): the hidden state after every
   layer for a prompt list, read through the scheduler's eval callback (`l_out-<il>` tensors). Lab only.
+- `src/llama-adapter.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`, `src/models/qwen35.cpp`, `qwen35moe.cpp`,
+  `qwen4exp.cpp`, `tools/server/server-context.cpp`, `common/arg.cpp`, `common/common.h`, `tests/CMakeLists.txt` (0329):
+  Bob's live refusal dial (`--refusal-dial`, `POST /context {"refusal"}`, `/props refusal_dial`), off. A gated projection
+  added to upstream's control-vector adapter (`llama_adapter_cvec::gate_set/gate_apply`, `llama_set_adapter_cvec_gate`);
+  Qwen 4's graph now calls `build_cvec`; `--control-vector-scaled` splits at the last `:`.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
 - `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
