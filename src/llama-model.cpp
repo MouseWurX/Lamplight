@@ -2495,6 +2495,29 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
 
+    // Lamplight 0331 (word-table model 1b): the second hash head's map and mask, on the host; the rows it names are
+    // hidden from the first head
+    if (ple2_rows && ple2_token_mask && per_layer_tok_embd) {
+        ple2_rows_host.resize(ggml_nelements(ple2_rows));
+        ggml_backend_tensor_get(ple2_rows, ple2_rows_host.data(), 0, ggml_nbytes(ple2_rows));
+        ple2_mask_host.resize(ggml_nelements(ple2_token_mask));
+        ggml_backend_tensor_get(ple2_token_mask, ple2_mask_host.data(), 0, ggml_nbytes(ple2_token_mask));
+        const int64_t n_rows = per_layer_tok_embd->ne[1];
+        ple2_hidden.assign((size_t) (n_rows + 63) / 64, 0);
+        for (int32_t r : ple2_rows_host) {
+            if (r < 0 || r >= n_rows) {
+                throw std::runtime_error(format("ple2_rows names row %d, but %s has %lld rows", r, per_layer_tok_embd->name, (long long) n_rows));
+            }
+            ple2_hidden[r >> 6] |= 1ull << (r & 63);
+        }
+        size_t n_cov = 0;
+        for (uint8_t m : ple2_mask_host) {
+            n_cov += m != 0;
+        }
+        LLAMA_LOG_WARN("%s: second hash head (word-table model 1b): %u heads over %u-grams, %zu slots, %zu of %zu tokens covered\n",
+                __func__, hparams.ple2_n_heads, hparams.ple2_ngram_size, ple2_rows_host.size(), n_cov, ple2_mask_host.size());
+    }
+
     if (per_layer_tok_embd_s) {
         ggml_backend_tensor_get(per_layer_tok_embd_s, &per_layer_tok_embd_scale, 0, sizeof(per_layer_tok_embd_scale));
     }

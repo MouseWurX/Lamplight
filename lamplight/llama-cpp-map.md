@@ -69,6 +69,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `tools/server/server-guppi.{h,cpp}`: GUPPI in the engine (0287; on by default since 0324, `LLAMA_GUPPI=0` off; 0325 desktop fixes: smaller step before layers leave the card, registered RAM not a spill, RAM check before 0109): measures the brain and the cards before load and sets chat size, chat memory types, expert cache, reading step; its live part (RAM watch, game mode) is driven from `server-context.cpp` (`guppi_tick`, `guppi_move`).
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
 - `src/llama-table-keep.{h,cpp}` (0305): a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`) and its read counts (`LLAMA_TABLE_COUNT`); hooks in `src/models/qwen4exp.cpp` (`set_input`, `build_inp_ple`).
+- `src/models/qwen4exp.cpp`, `src/models/models.h`, `src/llama-model.{h,cpp}`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/{constants,gguf_writer}.py`, `conversion/qwen4exp.py` (0331): qwen4exp's second hash head `ple2` (keys `qwen4exp.ple2.*`, tensors `ple2_rows`, `ple2_token_mask`, `blk.N.ple2_proj`, `blk.N.ple2_gate`); off unless the file has it.
 - `src/models/inkling2.cpp`, `inkling2-loop.cpp`, `raon1.cpp`, `raon1nano.cpp`, `tools/mtmd/models/inkling2v.cpp`: brain families.
 - `common/parsers/inkling.cpp`: Inkling's tool-call parser.
 - `ggml/src/ggml-cuda/moe-doorbell.{cu,cuh}`: the card and the processor working out experts at the same time.

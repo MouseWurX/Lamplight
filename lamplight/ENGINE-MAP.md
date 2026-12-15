@@ -1589,6 +1589,21 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
   `build_cvec` call; when upstream adds `build_cvec` to `qwen4exp` or a Qwen 4 arch, keep one call per layer.
 - **Tests:** `lamplight/tests/refusal-dial.py` (+ `refusal-dial-step.cpp`); stand-in rows `lt-refusal-cuda`, `lt-refusal-vk`.
 
+### 0331-ple2: a second hash head into freed rows of the word-pair table (Models, word-table model 1b)
+- **Why:** Models trains a second n-gram hash head that reuses table rows freed by their A11 sweep (handoffs #59, Dec 14).
+- **Keys (in the file):** `qwen4exp.ple2.n_heads` (0 = off), `.ngram_size` (default 3, 1 to the PLE n-gram size), `.layer_multipliers`, `.head_slots`.
+  Tensors `ple2_rows` (I32), `ple2_token_mask` (I8), `blk.N.ple2_proj`, `blk.N.ple2_gate` (`src/llama-arch.{h,cpp}`, `gguf-py/gguf/constants.py`,
+  `gguf_writer.py` `add_ple2_*`).
+- **How:** `src/models/qwen4exp.cpp` `load_arch_hparams` (keys, slot offsets), `load_arch_tensors` (the four tensors, type checks);
+  `src/llama-model.cpp` reads rows and mask to the host after load (`ple2_rows_host`, `ple2_mask_host`, bitset `ple2_hidden`; a row past the table
+  stops the load). `llm_graph_input_qwen4exp_ple::set_input` hashes `ctx[0..m-1]` into slots (`idx2`) and sets cover (all masks 1);
+  the keep step (0305) also zeros first-head lookups on hidden rows (`keep` input made when 0305's mask or ple2 is on); one prefetch for both heads.
+  `build_inp_ple` makes `ple2_emb` (`get_rows`, the table's scale, `* cover2`, reshaped to {head_dim * n_heads, T}); `build_ple` adds
+  `ple2_gate * (ple2_proj x ple2_emb)` to every hc stream. `src/models/models.h` graph member `ple2_emb`. Converter `conversion/qwen4exp.py`.
+- **Words:** files without the keys: unchanged. Gate 0: the zeroed-rows copy's words exactly (x + 0 is exact).
+- **Re-check on rebase:** the n-gram `ctx` vector in `set_input` (the head reads the same window as head 1); `build_ple`'s return shape.
+- **Tests:** `lamplight/tests/ple2.py <built checkout> [work]`.
+
 ### 0315-live-cvec-act-dump: a control vector set live, and the hidden state after every layer (lab only, off)
 - **0327:** `--act-tensors in,act,out` adds per-expert files for MoE layers: see 0327 below.
 - **Why:** Lightsmith's ask A14 (Dec 7): the model lab's steering sweeps and layer / sparse-autoencoder studies used two

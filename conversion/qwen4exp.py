@@ -159,6 +159,24 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
         self.gguf_writer.add_ple_head_vocab_sizes(
             self._read_hash_constants("ple_embedding.ngram_heads_vocab_sizes"))
 
+        # Lamplight 0331 (word-table model 1b): an optional second hash head into freed rows of the same table.
+        # HF config: ple2_n_heads, ple2_ngram_size (default 3), ple2_head_slots; the multipliers are an int64
+        # checkpoint constant (ple2_embedding.layer_multipliers), read exactly like the first head's
+        n2 = int(hp.get("ple2_n_heads") or 0)
+        if n2 > 0:
+            self.gguf_writer.add_ple2_n_heads(n2)
+            self.gguf_writer.add_ple2_ngram_size(int(hp.get("ple2_ngram_size", 3)))
+            self.gguf_writer.add_ple2_head_slots([int(x) for x in hp["ple2_head_slots"]])
+            self.gguf_writer.add_ple2_layer_multipliers(
+                self._read_hash_constants("ple2_embedding.layer_multipliers"))
+            if not getattr(self, "ple_only", False):
+                rows = np.asarray(self._read_hash_constants("ple2_embedding.rows"), dtype=np.int64)
+                if rows.size != sum(int(x) for x in hp["ple2_head_slots"]) or rows.min() < 0 or rows.max() > np.iinfo(np.int32).max:
+                    raise ValueError("ple2_embedding.rows must hold one table row per slot, each in int32 range")
+                mask = np.asarray(self._read_hash_constants("ple2_embedding.token_mask"), dtype=np.int64)
+                self.gguf_writer.add_tensor(gguf.TENSOR_NAMES[gguf.MODEL_TENSOR.PLE2_ROWS] + ".weight", rows.astype(np.int32))
+                self.gguf_writer.add_tensor(gguf.TENSOR_NAMES[gguf.MODEL_TENSOR.PLE2_TOKEN_MASK] + ".weight", (mask != 0).astype(np.int8))
+
     def _image_token_id(self) -> int | None:
         img = self.hparams.get("image_token_id")
         return None if img is None else int(img)
@@ -182,6 +200,19 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
             return
         if name.endswith("ple_embedding.ngram_heads_vocab_sizes"):
             self._ple_head_vocab_sizes = [int(x) for x in data_torch.tolist()]
+            return
+
+        # Lamplight 0331: the second head. Its multipliers go to KV (above); its slot -> row map stays exact I32 and its
+        # token mask I8 (both written in set_gguf_parameters); proj and gate are ordinary weights (the gate is 1-D, so it stays F32)
+        if name.endswith("ple2_embedding.layer_multipliers"):
+            return
+        if name.endswith(("ple2_embedding.rows", "ple2_embedding.token_mask")):
+            return  # written whole in set_gguf_parameters: prepare_tensors would round row ids through F32
+        if name.endswith(".ple2.proj.weight"):
+            yield (self.format_tensor_name(gguf.MODEL_TENSOR.PLE2_PROJ, bid, ".weight"), data_torch)
+            return
+        if name.endswith(".ple2.gate"):
+            yield (self.format_tensor_name(gguf.MODEL_TENSOR.PLE2_GATE, bid, ".weight"), data_torch.float())
             return
 
         if ".ngram_embedding.shard_" in name:
