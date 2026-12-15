@@ -1604,6 +1604,17 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the n-gram `ctx` vector in `set_input` (the head reads the same window as head 1); `build_ple`'s return shape.
 - **Tests:** `lamplight/tests/ple2.py <built checkout> [work]`.
 
+### 0332-act-dump-qwen4: act-dump's stream on Qwen 4 (hc mean), and the stream entering a layer (lab only)
+- **Why:** Models' word-table model 1b fits each PLE layer to the teacher-minus-student gap at the stream entering it (handoffs #65).
+- **How:** `tools/act-dump/act-dump.cpp`: `act_state::prefix` (`l_out-`, `l_last-` on qwen4exp, `layer_inp-` with `--act-at in`) and
+  `hc_mean` (an [n_embd, hc, T] tensor is averaged over hc on the host, summed in stream order then scaled like `hc_stream_mean`);
+  `layer_of(name, prefix)`; `--act-at in` calls `llama_set_embeddings_layer_inp` for every asked layer. `info.json` adds `at`, `tensor`.
+- **Engine hooks it reads:** `src/models/qwen4exp.cpp` `cb(res_hc, "l_last", il)` and `res->t_layer_inp[il] = hc_stream_mean(...)` /
+  `cb(..., "layer_inp", il)` (taken before `build_ple`).
+- **Words:** no engine change.
+- **Re-check on rebase:** those two names in qwen4exp; if upstream gives qwen4exp an `l_out`, drop the `l_last` case.
+- **Tests:** `lamplight/tests/act-dump-qwen4.py <built checkout> [work]` (runs `ple2.py` for its files).
+
 ### 0315-live-cvec-act-dump: a control vector set live, and the hidden state after every layer (lab only, off)
 - **0327:** `--act-tensors in,act,out` adds per-expert files for MoE layers: see 0327 below.
 - **Why:** Lightsmith's ask A14 (Dec 7): the model lab's steering sweeps and layer / sparse-autoencoder studies used two
