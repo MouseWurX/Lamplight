@@ -1244,6 +1244,9 @@ class GGUFWriter:
     def add_ple2_head_slots(self, values: Sequence[int]) -> None:
         self._add_u64_array(Keys.PerLayerEmbedding.PLE2_HEAD_SLOTS.format(arch=self.arch), values)
 
+    def add_ple2_layers(self, values: Sequence[int]) -> None:
+        self.add_array(Keys.PerLayerEmbedding.PLE2_LAYERS.format(arch=self.arch), [int(v) for v in values])
+
     def add_attention_scale(self, value: float) -> None:
         self.add_float32(Keys.Attention.SCALE.format(arch=self.arch), value)
 

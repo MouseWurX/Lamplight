@@ -1598,11 +1598,21 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
   `src/llama-model.cpp` reads rows and mask to the host after load (`ple2_rows_host`, `ple2_mask_host`, bitset `ple2_hidden`; a row past the table
   stops the load). `llm_graph_input_qwen4exp_ple::set_input` hashes `ctx[0..m-1]` into slots (`idx2`) and sets cover (all masks 1);
   the keep step (0305) also zeros first-head lookups on hidden rows (`keep` input made when 0305's mask or ple2 is on); one prefetch for both heads.
-  `build_inp_ple` makes `ple2_emb` (`get_rows`, the table's scale, `* cover2`, reshaped to {head_dim * n_heads, T}); `build_ple` adds
+  `build_inp_ple` makes `ple2_emb` (`get_rows`, the table's scale, `* cover2`, reshaped to {head_dim * n_heads, T}); `build_ple` adds (0333 moved this to `build_ple2_add`, run on every listed layer)
   `ple2_gate * (ple2_proj x ple2_emb)` to every hc stream. `src/models/models.h` graph member `ple2_emb`. Converter `conversion/qwen4exp.py`.
 - **Words:** files without the keys: unchanged. Gate 0: the zeroed-rows copy's words exactly (x + 0 is exact).
 - **Re-check on rebase:** the n-gram `ctx` vector in `set_input` (the head reads the same window as head 1); `build_ple`'s return shape.
 - **Tests:** `lamplight/tests/ple2.py <built checkout> [work]`.
+
+### 0333-ple2-layers: the second hash head adds at every listed layer (Models #65)
+- **Key:** `qwen4exp.ple2.layers` (u32 array, 0-based, main layers only; left out = `ple.layers`). `src/llama-arch.{h,cpp}` `LLM_KV_PLE2_LAYERS`,
+  `llama_hparams::ple2_layers` (bitset), read in `qwen4exp.cpp` `load_arch_hparams` after the slots; gguf-py `PLE2_LAYERS`, `add_ple2_layers`.
+- **How:** `load_arch_tensors` creates `ple2_proj` / `ple2_gate` on every listed layer (no longer only inside the PLE block). The layer loop calls
+  `build_ple2_add(res_hc, il)` right after the PLE block, before `build_hc_mix` (so `layer_inp-<il>`, 0332's fit target, is taken before it);
+  `build_ple` no longer adds ple2. `ple2_emb` (0331, `build_inp_ple`) is built once and read by every listed layer.
+- **Words:** files without the key: as 0331. Gates 0: the zeroed-rows copy's words exactly.
+- **Re-check on rebase:** the order PLE block -> ple2 add -> mixer in the layer loop.
+- **Tests:** `lamplight/tests/ple2.py` (needs `llama-act-dump` built).
 
 ### 0332-act-dump-qwen4: act-dump's stream on Qwen 4 (hc mean), and the stream entering a layer (lab only)
 - **Why:** Models' word-table model 1b fits each PLE layer to the teacher-minus-student gap at the stream entering it (handoffs #65).
