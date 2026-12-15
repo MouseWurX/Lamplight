@@ -68,6 +68,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive); since 0286 the warm tier's pins move live (`llama_model_warm_pin`).
 - `tools/server/server-guppi.{h,cpp}`: GUPPI in the engine (0287; on by default since 0324, `LLAMA_GUPPI=0` off; 0325 desktop fixes: smaller step before layers leave the card, registered RAM not a spill, RAM check before 0109): measures the brain and the cards before load and sets chat size, chat memory types, expert cache, reading step; its live part (RAM watch, game mode) is driven from `server-context.cpp` (`guppi_tick`, `guppi_move`).
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
+- `src/llama-table-keep.{h,cpp}` (0305): a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`) and its read counts (`LLAMA_TABLE_COUNT`); hooks in `src/models/qwen4exp.cpp` (`set_input`, `build_inp_ple`).
 - `src/models/inkling2.cpp`, `inkling2-loop.cpp`, `raon1.cpp`, `raon1nano.cpp`, `tools/mtmd/models/inkling2v.cpp`: brain families.
 - `common/parsers/inkling.cpp`: Inkling's tool-call parser.
 - `ggml/src/ggml-cuda/moe-doorbell.{cu,cuh}`: the card and the processor working out experts at the same time.

@@ -39,6 +39,7 @@ set(LLAMA_CORE_SOURCES
     llama-memory-recurrent.cpp
     llama-mmap.cpp
     llama-table-window.cpp
+    llama-table-keep.cpp
     llama-page-warm.cpp
     llama-model-loader.cpp
     llama-model-saver.cpp
