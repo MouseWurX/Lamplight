@@ -167,6 +167,10 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
             self.gguf_writer.add_ple2_n_heads(n2)
             self.gguf_writer.add_ple2_ngram_size(int(hp.get("ple2_ngram_size", 3)))
             self.gguf_writer.add_ple2_head_slots([int(x) for x in hp["ple2_head_slots"]])
+            # Lamplight 0333: the layers the head adds at (0-based here; HF config 1-based like ple_layer_ids);
+            # left out = the PLE layer(s)
+            if hp.get("ple2_layer_ids"):
+                self.gguf_writer.add_ple2_layers([int(i) - 1 for i in hp["ple2_layer_ids"]])
             self.gguf_writer.add_ple2_layer_multipliers(
                 self._read_hash_constants("ple2_embedding.layer_multipliers"))
             if not getattr(self, "ple_only", False):

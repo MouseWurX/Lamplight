@@ -398,6 +398,7 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
     { LLM_KV_PLE2_NGRAM_SIZE,                        "%s.ple2.ngram_size"                        },
     { LLM_KV_PLE2_LAYER_MULTIPLIERS,                 "%s.ple2.layer_multipliers"                 },
     { LLM_KV_PLE2_HEAD_SLOTS,                        "%s.ple2.head_slots"                        },
+    { LLM_KV_PLE2_LAYERS,                            "%s.ple2.layers"                            },
 
     { LLM_KV_HASH_LAYER_COUNT,                       "%s.hash_layer_count"                       },
 

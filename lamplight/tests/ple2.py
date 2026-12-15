@@ -6,6 +6,9 @@
 #  - a token mask of zeros (no n-gram fully covered) gives the gate-0 words even with a loud gate
 #  - ple2.ngram_size left out = 3; a size of 2 hashes other n-grams (other words)
 #  - a slot pointing past the table stops the load
+#  - Lamplight 0333: ple2.layers lists every layer the head adds at (own proj and gate each, rows looked up once): gate 0
+#    everywhere = the zeroed copy; a zero gate on an extra layer changes nothing; a loud gate there does; a layer that
+#    is not the PLE layer works alone; a layer past the last (MTP side) stops the load
 #   python3 lamplight/tests/ple2.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
 import os, shutil, subprocess, sys, tempfile
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: ple2.py <llama.cpp checkout, built> [work folder]')
@@ -44,7 +47,8 @@ ROWS = None  # rows the second head owns: the busiest rows of this prompt (below
 rng = np.random.default_rng(11)
 PROJ = (rng.standard_normal((N_EMBD, HEAD_DIM * len(SLOTS))) * 0.5).astype(np.float32)  # numpy [out, in] = ggml {in, out}
 
-def build(name, gate=0.0, mask=None, ngram=None, rows=None, ple2=True, zero_rows=False, table_scale=40.0):
+def build(name, gate=0.0, mask=None, ngram=None, rows=None, ple2=True, zero_rows=False, table_scale=40.0, layers=None):
+    # layers: {layer: gate} writes qwen4exp.ple2.layers; None leaves the key out (= the PLE layer, with gate)
     # a copy of the brain (table made 40 times louder, as in table-keep.py, so the table can change words), with or
     # without the ple2 keys and tensors
     rows = ROWS if rows is None else rows
@@ -77,8 +81,11 @@ def build(name, gate=0.0, mask=None, ngram=None, rows=None, ple2=True, zero_rows
         tensors.append(('ple2_rows.weight', np.asarray(rows, dtype=np.int32), gguf.GGMLQuantizationType.I32))
         mk = np.ones(N_VOCAB, dtype=np.int8) if mask is None else np.asarray(mask, dtype=np.int8)
         tensors.append(('ple2_token_mask.weight', mk, gguf.GGMLQuantizationType.I8))
-        tensors.append((f'blk.{PLE_LAYER}.ple2_proj.weight', PROJ, gguf.GGMLQuantizationType.F32))
-        tensors.append((f'blk.{PLE_LAYER}.ple2_gate.weight', np.full(N_EMBD, gate, dtype=np.float32), gguf.GGMLQuantizationType.F32))
+        if layers is not None:
+            w.add_key_value(f'{ARCH}.ple2.layers', sorted(layers), gguf.GGUFValueType.ARRAY, sub_type=gguf.GGUFValueType.UINT32)
+        for il, g in sorted((layers if layers is not None else {PLE_LAYER: gate}).items()):
+            tensors.append((f'blk.{il}.ple2_proj.weight', PROJ, gguf.GGMLQuantizationType.F32))
+            tensors.append((f'blk.{il}.ple2_gate.weight', np.full(N_EMBD, g, dtype=np.float32), gguf.GGMLQuantizationType.F32))
     for n, d, tt in tensors:
         w.add_tensor_info(n, d.shape, d.dtype, d.nbytes, tt)
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_ti_data_to_file()
@@ -137,6 +144,34 @@ check('ple2.ngram_size 2 hashes other n-grams', c2 == 0 and out2 != lout)
 bad = ROWS.copy(); bad[3] = N
 c, _, err = run(build('bad-row.gguf', rows=bad))
 check('a slot pointing past the table stops the load', c != 0 and 'ple2' in err.lower(), err[-300:])
+
+# Lamplight 0333: several layers
+N_LAYER = int(kv('block_count')) - int(R.fields[f'{ARCH}.nextn_predict_layers'].contents() if f'{ARCH}.nextn_predict_layers' in R.fields else 0)
+other = 1 if PLE_LAYER == 0 else 0
+c, out, err = run(build('l2-zero.gguf', layers={PLE_LAYER: 0.0, other: 0.0}))
+check('ple2.layers: gate 0 on every listed layer = the zeroed copy', c == 0 and out == zout, err[-300:] if c else 'different words')
+c, out, _ = run(build('l2-extra0.gguf', layers={PLE_LAYER: 4.0, other: 0.0}))
+check('ple2.layers: a zero gate on an extra layer changes nothing', c == 0 and out == lout)
+# the tiny brain's words barely react to a late add, so read the stream (llama-act-dump, f32) after each layer instead
+def stream(model, il):
+    d = model + '.act'
+    os.makedirs(d, exist_ok=True)
+    subprocess.run([os.path.join(BIN, 'llama-act-dump'), '-m', model, '--act-prompts', prompt, '--act-out', d, '--act-dtype', 'f32',
+                    '--act-layers', str(il), '-t', '2'], capture_output=True, timeout=300)
+    p = os.path.join(d, f'layer-{il}.f32')
+    return np.fromfile(p, dtype=np.float32) if os.path.exists(p) else None
+m0, m1 = build('l2-extra0.gguf', layers={PLE_LAYER: 4.0, other: 0.0}), build('l2-extra.gguf', layers={PLE_LAYER: 4.0, other: 4.0})
+lo, hi = sorted((PLE_LAYER, other))
+a0, a1, b0, b1 = stream(m0, lo), stream(m1, lo), stream(m0, hi), stream(m1, hi)
+ok = all(x is not None for x in (a0, a1, b0, b1))
+check('ple2.layers: a loud gate on the extra layer moves its stream, not the one before it',
+      ok and (np.array_equal(a0, a1) if other == hi else True) and not np.array_equal(b0 if other == hi else a0, b1 if other == hi else a1))
+c, out, err = run(build('l2-only.gguf', layers={other: 4.0}))
+check('ple2.layers: a layer that is not the PLE layer works alone', c == 0 and out != zout, err[-300:])
+c, outw, _ = run(build('l2-only.gguf', layers={other: 4.0}), WIN)
+check('ple2.layers: the same with the table window', c == 0 and outw == out)
+c, _, err = run(build('l2-mtp.gguf', layers={PLE_LAYER: 0.0, N_LAYER: 0.0}))
+check('ple2.layers: a layer past the last (MTP side) stops the load', c != 0 and 'ple2 layer' in err, err[-300:])
 
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (25)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (12)
-- [Other](#other) (3)
+- [Other](#other) (4)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -357,6 +357,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0305 table-keep | a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`, Models ask A11) | `LLAMA_TABLE_KEEP=<file>`, `LLAMA_TABLE_KEEP_TILE=N`, `LLAMA_TABLE_KEEP_TOP=P`, `LLAMA_TABLE_COUNT=<out.u32>`, `LLAMA_TABLE_DIRECT=1` +2 | off | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0329 refusal-dial | Bob's live refusal dial, a gated projection set without a reload (off) | `LAMPLIGHT_REFUSAL_DIAL=1`, `--control-vector`, `--control-vector-scaled`, `GET /props`, `POST /context` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0331 ple2 | a second hash head into freed rows of the word-pair table (Models, word-table model 1b) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0333 ple2-layers | the second hash head adds at every listed layer (Models #65) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 

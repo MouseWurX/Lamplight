@@ -292,6 +292,7 @@ class Keys:
         PLE2_NGRAM_SIZE        = "{arch}.ple2.ngram_size"
         PLE2_LAYER_MULTIPLIERS = "{arch}.ple2.layer_multipliers"
         PLE2_HEAD_SLOTS        = "{arch}.ple2.head_slots"
+        PLE2_LAYERS            = "{arch}.ple2.layers"
 
     class Rope:
         DIMENSION_COUNT           = "{arch}.rope.dimension_count"

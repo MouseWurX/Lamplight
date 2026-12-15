@@ -180,6 +180,26 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
                 hparams.ple2_head_slots[h]   = (uint32_t) slots[h];
                 off += slots[h];
             }
+            // Lamplight 0333: the layers it adds at; left out = the PLE layer(s). Never an MTP layer
+            hparams.ple2_layers.reset();
+            uint32_t n_l2 = 0;
+            ml.get_arr_n(LLM_KV_PLE2_LAYERS, n_l2, false);
+            if (n_l2 > 0) {
+                std::vector<uint32_t> l2;
+                ml.get_arr(LLM_KV_PLE2_LAYERS, l2);
+                for (uint32_t il : l2) {
+                    if (il >= hparams.n_layer()) {
+                        throw std::runtime_error(format("ple2 layer %u is out of range (0 to %u, no MTP layer)", il, hparams.n_layer() - 1));
+                    }
+                    hparams.ple2_layers.set(il);
+                }
+            } else {
+                for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+                    if (hparams.is_ple(il)) {
+                        hparams.ple2_layers.set(il);
+                    }
+                }
+            }
         }
     }
 
@@ -364,10 +384,11 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
             layer.ple_norm_query = create_tensor(tn(LLM_TENSOR_PLE_NORM_QUERY, "weight", il), { n_embd, hc }, flags | TENSOR_ALLOW_RESHAPE);
             layer.ple_norm_conv  = create_tensor(tn(LLM_TENSOR_PLE_NORM_CONV,  "weight", il), { n_embd, hc }, flags | TENSOR_ALLOW_RESHAPE);
             layer.ple_conv1d     = create_tensor(tn(LLM_TENSOR_PLE_CONV1D,     "weight", il), { hparams.ple_conv_kernel, 1, hc_dim }, flags | TENSOR_ALLOW_RESHAPE);
-            if (hparams.ple2_n_heads > 0) { // Lamplight 0331
-                layer.ple2_proj = create_tensor(tn(LLM_TENSOR_PLE2_PROJ, "weight", il), { (int64_t) hparams.ple_head_dim * hparams.ple2_n_heads, n_embd }, flags);
-                layer.ple2_gate = create_tensor(tn(LLM_TENSOR_PLE2_GATE, "weight", il), { n_embd }, flags);
-            }
+        }
+        // Lamplight 0331 / 0333: the second head's projection and gate on every layer it adds at
+        if (hparams.ple2_n_heads > 0 && (uint32_t) il < hparams.n_layer() && hparams.ple2_layers[il]) {
+            layer.ple2_proj = create_tensor(tn(LLM_TENSOR_PLE2_PROJ, "weight", il), { (int64_t) hparams.ple_head_dim * hparams.ple2_n_heads, n_embd }, flags);
+            layer.ple2_gate = create_tensor(tn(LLM_TENSOR_PLE2_GATE, "weight", il), { n_embd }, flags);
         }
 
         if (n_expert == 0) {
@@ -589,6 +610,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         if (hparams.is_ple(il)) {
             res_hc = build_ple(inp->get_recr(), ple_emb, res_hc, il);
         }
+        res_hc = build_ple2_add(res_hc, il); // Lamplight 0331 / 0333: after the PLE block, before the layer's mixer
 
         hc_mix attn_mix = build_hc_mix(res_hc,
                 model.layers[il].hc_attn_norm,
@@ -1715,17 +1737,20 @@ ggml_tensor * llama_model_qwen4exp::graph::build_ple(
     conv_out = ggml_reshape_3d(ctx0, conv_out, n_embd, hc, n_tokens);
     cb(conv_out, "ple_conv_out", il);
 
-    ggml_tensor * out = ggml_add(ctx0, hidden, ggml_add(ctx0, gated, conv_out));
+    return ggml_add(ctx0, hidden, ggml_add(ctx0, gated, conv_out));
+}
 
-    // Lamplight 0331 (word-table model 1b): gate * proj(second-head rows), added to every hc stream; a gate of zeros adds
-    // exact zeros, so the words are the first head's alone
-    if (ple2_emb && model.layers[il].ple2_proj && model.layers[il].ple2_gate) {
-        ggml_tensor * p = build_lora_mm(model.layers[il].ple2_proj, ple2_emb);   // [n_embd, T]
-        p = ggml_mul(ctx0, p, model.layers[il].ple2_gate);
-        cb(p, "ple2_add", il);
-        ggml_tensor * o3 = ggml_reshape_3d(ctx0, out, n_embd, hc, n_tokens);
-        o3  = ggml_add(ctx0, o3, ggml_reshape_3d(ctx0, p, n_embd, 1, n_tokens));
-        out = ggml_reshape(ctx0, o3, out);
+// Lamplight 0331 / 0333 (word-table model 1b): gate_il * proj_il(second-head rows), added to every hc stream of layer il's
+// input. The rows are looked up once per token (build_inp_ple) and shared by every listed layer; a gate of zeros adds exact
+// zeros, so the words are the first head's alone
+ggml_tensor * llama_model_qwen4exp::graph::build_ple2_add(ggml_tensor * res_hc, int il) {
+    const auto & layer = model.layers[il];
+    if (!ple2_emb || !layer.ple2_proj || !layer.ple2_gate) {
+        return res_hc;
     }
-    return out;
+    const int64_t n_tokens = res_hc->ne[2];
+    ggml_tensor * p = build_lora_mm(layer.ple2_proj, ple2_emb);   // [n_embd, T]
+    p = ggml_mul(ctx0, p, layer.ple2_gate);
+    cb(p, "ple2_add", il);
+    return ggml_add(ctx0, res_hc, ggml_reshape_3d(ctx0, p, n_embd, 1, n_tokens));
 }

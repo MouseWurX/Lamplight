@@ -2970,6 +2970,9 @@ struct llama_model_qwen4exp : public llama_model_base {
                     ggml_tensor * hidden,
                             int   il);
 
+        // Lamplight 0333: the second head's add at layer il (nothing when il has no ple2_proj)
+        ggml_tensor * build_ple2_add(ggml_tensor * res_hc, int il);
+
         // returns pair of qkv, z
         std::pair<ggml_tensor *, ggml_tensor *> build_qkvz(
                     ggml_tensor * input,
