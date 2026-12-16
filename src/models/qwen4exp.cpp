@@ -303,9 +303,13 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
         // Lamplight 0331: the second hash head's slot -> row map and the tokens it covers (read to the host after load)
         if (hparams.ple2_n_heads > 0) {
             const int64_t n_slots = hparams.ple2_head_offsets[hparams.ple2_n_heads - 1] + hparams.ple2_head_slots[hparams.ple2_n_heads - 1];
-            ple2_rows       = create_tensor(tn(LLM_TENSOR_PLE2_ROWS,       "weight"), { n_slots }, 0);
+            // Lamplight 0334: with its own table the slots index it directly and ple2_rows is not needed (nor read)
+            ple2_table      = create_tensor(tn(LLM_TENSOR_PLE2_TABLE,      "weight"), { (int64_t) hparams.ple_head_dim, n_slots }, TENSOR_NOT_REQUIRED);
+            if (!ple2_table) {
+                ple2_rows   = create_tensor(tn(LLM_TENSOR_PLE2_ROWS,       "weight"), { n_slots }, 0);
+            }
             ple2_token_mask = create_tensor(tn(LLM_TENSOR_PLE2_TOKEN_MASK, "weight"), { n_vocab }, 0);
-            if (ple2_rows->type != GGML_TYPE_I32 || ple2_token_mask->type != GGML_TYPE_I8) {
+            if ((ple2_rows && ple2_rows->type != GGML_TYPE_I32) || ple2_token_mask->type != GGML_TYPE_I8) {
                 throw std::runtime_error("ple2_rows must be I32 and ple2_token_mask I8");
             }
         }
@@ -1505,7 +1509,7 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
             }
             for (int64_t h = 0; h < n2; ++h) {
                 const uint32_t slot = (uint32_t) (mixed % hparams.ple2_head_slots[h]) + hparams.ple2_head_offsets[h];
-                idx2[i * n2 + h]      = model.ple2_rows_host[slot];
+                idx2[i * n2 + h]      = model.ple2_table ? (int32_t) slot : model.ple2_rows_host[slot]; // 0334: own table
                 cover_val[i * n2 + h] = covered ? 1.0f : 0.0f;
             }
         }
@@ -1547,7 +1551,7 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
 
         const bool prefetch = model.can_prefetch.count(ple);
         if (prefetch) {
-            if (rows2) { // one call, so a table window holds both heads' rows at once
+            if (rows2 && !model.ple2_table) { // one call, so a table window holds both heads' rows at once
                 std::vector<int32_t> all(idx);
                 all.insert(all.end(), idx2.begin(), idx2.end());
                 llama_prefetch_rows(ple, all.data(), all.size());
@@ -1616,7 +1620,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(
     ggml_tensor * keep = ple_inp->keep;
     // Lamplight 0331: the second head's rows and cover
     const int64_t n2 = hparams.ple2_n_heads;
-    if (n2 > 0 && !model.ple2_rows_host.empty()) {
+    if (n2 > 0 && !model.ple2_mask_host.empty()) {
         ple_inp->rows2 = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n2 * n_tokens);
         ggml_set_input(ple_inp->rows2);
         ple_inp->cover2 = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n2 * n_tokens);
@@ -1636,8 +1640,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(
     }
     ple2_emb = nullptr;
     if (rows2) {
-        ggml_tensor * e2 = ggml_get_rows(ctx0, model.per_layer_tok_embd, rows2);
-        if (model.per_layer_tok_embd_s) {
+        // Lamplight 0334: the head's own table (any type get_rows reads, e.g. Q8_0) or freed rows of the first head's
+        ggml_tensor * e2 = ggml_get_rows(ctx0, model.ple2_table ? model.ple2_table : model.per_layer_tok_embd, rows2);
+        if (!model.ple2_table && model.per_layer_tok_embd_s) {
             e2 = ggml_scale(ctx0, e2, model.per_layer_tok_embd_scale);
         }
         e2 = ggml_mul(ctx0, e2, cover2);

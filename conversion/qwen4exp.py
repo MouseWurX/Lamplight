@@ -173,12 +173,17 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
                 self.gguf_writer.add_ple2_layers([int(i) - 1 for i in hp["ple2_layer_ids"]])
             self.gguf_writer.add_ple2_layer_multipliers(
                 self._read_hash_constants("ple2_embedding.layer_multipliers"))
-            if not getattr(self, "ple_only", False):
+            # Lamplight 0334: with its own table (ple2_embedding.table, written in modify_tensors) there is no row map
+            has_table = any(n.endswith("ple2_embedding.table") for n in self.model_tensors)
+            if not getattr(self, "ple_only", False) and not has_table:
                 rows = np.asarray(self._read_hash_constants("ple2_embedding.rows"), dtype=np.int64)
                 if rows.size != sum(int(x) for x in hp["ple2_head_slots"]) or rows.min() < 0 or rows.max() > np.iinfo(np.int32).max:
                     raise ValueError("ple2_embedding.rows must hold one table row per slot, each in int32 range")
                 mask = np.asarray(self._read_hash_constants("ple2_embedding.token_mask"), dtype=np.int64)
                 self.gguf_writer.add_tensor(gguf.TENSOR_NAMES[gguf.MODEL_TENSOR.PLE2_ROWS] + ".weight", rows.astype(np.int32))
+                self.gguf_writer.add_tensor(gguf.TENSOR_NAMES[gguf.MODEL_TENSOR.PLE2_TOKEN_MASK] + ".weight", (mask != 0).astype(np.int8))
+            elif not getattr(self, "ple_only", False):
+                mask = np.asarray(self._read_hash_constants("ple2_embedding.token_mask"), dtype=np.int64)
                 self.gguf_writer.add_tensor(gguf.TENSOR_NAMES[gguf.MODEL_TENSOR.PLE2_TOKEN_MASK] + ".weight", (mask != 0).astype(np.int8))
 
     def _image_token_id(self) -> int | None:
@@ -212,6 +217,9 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
             return
         if name.endswith(("ple2_embedding.rows", "ple2_embedding.token_mask")):
             return  # written whole in set_gguf_parameters: prepare_tensors would round row ids through F32
+        if name.endswith("ple2_embedding.table"):  # Lamplight 0334: [total slots, ple_head_dim], one row per slot
+            yield (self.format_tensor_name(gguf.MODEL_TENSOR.PLE2_TABLE, None, ".weight"), data_torch)
+            return
         if name.endswith(".ple2.proj.weight"):
             yield (self.format_tensor_name(gguf.MODEL_TENSOR.PLE2_PROJ, bid, ".weight"), data_torch)
             return
