@@ -1604,6 +1604,15 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the n-gram `ctx` vector in `set_input` (the head reads the same window as head 1); `build_ple`'s return shape.
 - **Tests:** `lamplight/tests/ple2.py <built checkout> [work]`.
 
+### 0334-ple2-table: the second hash head's own table (Models #65, spec section 1c)
+- **Tensor:** `ple2_table.weight` {ple_head_dim, total slots}, optional (`LLM_TENSOR_PLE2_TABLE`, layer input, `GET_ROWS`; gguf-py `PLE2_TABLE`).
+- **How:** `qwen4exp.cpp` `load_arch_tensors` makes `ple2_table` (not required) and `ple2_rows` only without it. `src/llama-model.cpp` reads the
+  mask to the host in either mode; `ple2_hidden` stays empty with a table. `set_input`: `idx2` = the slot itself; no prefetch of it on the first
+  table. `build_inp_ple`: `get_rows(ple2_table, rows2)`, no first-table scale. The inputs are made when `ple2_mask_host` is set (both modes).
+- **Words:** gates 0 = the brain without ple2, exactly.
+- **Re-check on rebase:** the two modes in `set_input` and `build_inp_ple`.
+- **Tests:** `lamplight/tests/ple2.py`.
+
 ### 0333-ple2-layers: the second hash head adds at every listed layer (Models #65)
 - **Key:** `qwen4exp.ple2.layers` (u32 array, 0-based, main layers only; left out = `ple.layers`). `src/llama-arch.{h,cpp}` `LLM_KV_PLE2_LAYERS`,
   `llama_hparams::ple2_layers` (bitset), read in `qwen4exp.cpp` `load_arch_hparams` after the slots; gguf-py `PLE2_LAYERS`, `add_ple2_layers`.

@@ -71,6 +71,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-table-keep.{h,cpp}` (0305): a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`) and its read counts (`LLAMA_TABLE_COUNT`); hooks in `src/models/qwen4exp.cpp` (`set_input`, `build_inp_ple`).
 - `src/models/qwen4exp.cpp`, `src/models/models.h`, `src/llama-model.{h,cpp}`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/{constants,gguf_writer}.py`, `conversion/qwen4exp.py` (0331): qwen4exp's second hash head `ple2` (keys `qwen4exp.ple2.*`, tensors `ple2_rows`, `ple2_token_mask`, `blk.N.ple2_proj`, `blk.N.ple2_gate`); off unless the file has it.
 - `src/models/qwen4exp.cpp` (`build_ple2_add`, the layer loop), `src/models/models.h`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py`, `conversion/qwen4exp.py` (0333): `qwen4exp.ple2.layers`, the second head on many layers.
+- `src/models/qwen4exp.cpp`, `src/llama-model.{h,cpp}`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/constants.py`, `conversion/qwen4exp.py` (0334): optional `ple2_table` (the second head's own table; no hidden rows).
 - `src/models/inkling2.cpp`, `inkling2-loop.cpp`, `raon1.cpp`, `raon1nano.cpp`, `tools/mtmd/models/inkling2v.cpp`: brain families.
 - `common/parsers/inkling.cpp`: Inkling's tool-call parser.
 - `ggml/src/ggml-cuda/moe-doorbell.{cu,cuh}`: the card and the processor working out experts at the same time.

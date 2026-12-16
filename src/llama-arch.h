@@ -834,6 +834,7 @@ enum llm_tensor {
     LLM_TENSOR_PLE_NORM_CONV,  // qwen4exp
     LLM_TENSOR_PLE_CONV1D,     // qwen4exp
     LLM_TENSOR_PLE2_ROWS,      // qwen4exp, Lamplight 0331
+    LLM_TENSOR_PLE2_TABLE,     // qwen4exp, Lamplight 0334
     LLM_TENSOR_PLE2_TOKEN_MASK,
     LLM_TENSOR_PLE2_PROJ,
     LLM_TENSOR_PLE2_GATE,

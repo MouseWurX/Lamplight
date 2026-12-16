@@ -2497,6 +2497,18 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     // Lamplight 0331 (word-table model 1b): the second hash head's map and mask, on the host; the rows it names are
     // hidden from the first head
+    // Lamplight 0334: with its own table (ple2_table) nothing is hidden: the slots index that table, and the first head
+    // reads every row as before
+    if (ple2_table && ple2_token_mask) {
+        ple2_mask_host.resize(ggml_nelements(ple2_token_mask));
+        ggml_backend_tensor_get(ple2_token_mask, ple2_mask_host.data(), 0, ggml_nbytes(ple2_token_mask));
+        size_t n_cov = 0;
+        for (uint8_t m : ple2_mask_host) {
+            n_cov += m != 0;
+        }
+        LLAMA_LOG_WARN("%s: second hash head (word-table model 1b, own table %s): %u heads over %u-grams, %lld slots, %zu of %zu tokens covered\n",
+                __func__, ggml_type_name(ple2_table->type), hparams.ple2_n_heads, hparams.ple2_ngram_size, (long long) ple2_table->ne[1], n_cov, ple2_mask_host.size());
+    }
     if (ple2_rows && ple2_token_mask && per_layer_tok_embd) {
         ple2_rows_host.resize(ggml_nelements(ple2_rows));
         ggml_backend_tensor_get(ple2_rows, ple2_rows_host.data(), 0, ggml_nbytes(ple2_rows));

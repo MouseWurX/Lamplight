@@ -1044,6 +1044,7 @@ class MODEL_TENSOR(IntEnum):
     PLE_NORM_CONV        = auto() # qwen4exp
     PLE_CONV1D           = auto() # qwen4exp
     PLE2_ROWS            = auto() # qwen4exp, Lamplight 0331
+    PLE2_TABLE           = auto() # qwen4exp, Lamplight 0334
     PLE2_TOKEN_MASK      = auto() # qwen4exp, Lamplight 0331
     PLE2_PROJ            = auto() # qwen4exp, Lamplight 0331
     PLE2_GATE            = auto() # qwen4exp, Lamplight 0331
@@ -1987,6 +1988,7 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.PLE_NORM_CONV:             "blk.{bid}.ple_norm_conv",        # qwen4exp
     MODEL_TENSOR.PLE_CONV1D:                "blk.{bid}.ple_conv1d",           # qwen4exp
     MODEL_TENSOR.PLE2_ROWS:                 "ple2_rows",                      # qwen4exp, Lamplight 0331
+    MODEL_TENSOR.PLE2_TABLE:                "ple2_table",                     # qwen4exp, Lamplight 0334
     MODEL_TENSOR.PLE2_TOKEN_MASK:           "ple2_token_mask",                # qwen4exp, Lamplight 0331
     MODEL_TENSOR.PLE2_PROJ:                 "blk.{bid}.ple2_proj",            # qwen4exp, Lamplight 0331
     MODEL_TENSOR.PLE2_GATE:                 "blk.{bid}.ple2_gate",            # qwen4exp, Lamplight 0331
@@ -3745,6 +3747,7 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.PLE_NORM_CONV,
         MODEL_TENSOR.PLE_CONV1D,
         MODEL_TENSOR.PLE2_ROWS,
+        MODEL_TENSOR.PLE2_TABLE,
         MODEL_TENSOR.PLE2_TOKEN_MASK,
         MODEL_TENSOR.PLE2_PROJ,
         MODEL_TENSOR.PLE2_GATE,

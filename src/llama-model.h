@@ -944,6 +944,7 @@ struct llama_model {
     // Lamplight 0331 (word-table model 1b): the second hash head's slot -> table row map and covered tokens, read to the
     // host after load; ple2_hidden marks the rows the first head reads as zeros
     struct ggml_tensor * ple2_rows       = nullptr;
+    struct ggml_tensor * ple2_table      = nullptr; // Lamplight 0334: the head's own table, one row per slot (no ple2_rows then)
     struct ggml_tensor * ple2_token_mask = nullptr;
     std::vector<int32_t>  ple2_rows_host;
     std::vector<uint8_t>  ple2_mask_host;

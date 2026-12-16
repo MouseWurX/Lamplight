@@ -6,6 +6,9 @@
 #  - a token mask of zeros (no n-gram fully covered) gives the gate-0 words even with a loud gate
 #  - ple2.ngram_size left out = 3; a size of 2 hashes other n-grams (other words)
 #  - a slot pointing past the table stops the load
+#  - Lamplight 0334: with its own table (ple2_table, F32 or Q8_0) the slots index it, there is no ple2_rows and the first
+#    head hides nothing: gate 0 = the brain without ple2 exactly (map and window); a loud gate changes the words; a Q8_0
+#    table gives the words of an F32 table holding the same values
 #  - Lamplight 0333: ple2.layers lists every layer the head adds at (own proj and gate each, rows looked up once): gate 0
 #    everywhere = the zeroed copy; a zero gate on an extra layer changes nothing; a loud gate there does; a layer that
 #    is not the PLE layer works alone; a layer past the last (MTP side) stops the load
@@ -47,7 +50,7 @@ ROWS = None  # rows the second head owns: the busiest rows of this prompt (below
 rng = np.random.default_rng(11)
 PROJ = (rng.standard_normal((N_EMBD, HEAD_DIM * len(SLOTS))) * 0.5).astype(np.float32)  # numpy [out, in] = ggml {in, out}
 
-def build(name, gate=0.0, mask=None, ngram=None, rows=None, ple2=True, zero_rows=False, table_scale=40.0, layers=None):
+def build(name, gate=0.0, mask=None, ngram=None, rows=None, ple2=True, zero_rows=False, table_scale=40.0, layers=None, own=None, own_q8=False):
     # layers: {layer: gate} writes qwen4exp.ple2.layers; None leaves the key out (= the PLE layer, with gate)
     # a copy of the brain (table made 40 times louder, as in table-keep.py, so the table can change words), with or
     # without the ple2 keys and tensors
@@ -78,7 +81,13 @@ def build(name, gate=0.0, mask=None, ngram=None, rows=None, ple2=True, zero_rows
         u64 = gguf.GGUFValueType.UINT64
         w.add_key_value(f'{ARCH}.ple2.layer_multipliers', list((7, 11, 13)[:m]), gguf.GGUFValueType.ARRAY, sub_type=u64)
         w.add_key_value(f'{ARCH}.ple2.head_slots', list(SLOTS), gguf.GGUFValueType.ARRAY, sub_type=u64)
-        tensors.append(('ple2_rows.weight', np.asarray(rows, dtype=np.int32), gguf.GGMLQuantizationType.I32))
+        if own is None:
+            tensors.append(('ple2_rows.weight', np.asarray(rows, dtype=np.int32), gguf.GGMLQuantizationType.I32))
+        elif own_q8:
+            q = gguf.quants.quantize(own.astype(np.float32), gguf.GGMLQuantizationType.Q8_0)
+            tensors.append(('ple2_table.weight', q, gguf.GGMLQuantizationType.Q8_0))
+        else:
+            tensors.append(('ple2_table.weight', own.astype(np.float32), gguf.GGMLQuantizationType.F32))
         mk = np.ones(N_VOCAB, dtype=np.int8) if mask is None else np.asarray(mask, dtype=np.int8)
         tensors.append(('ple2_token_mask.weight', mk, gguf.GGMLQuantizationType.I8))
         if layers is not None:
@@ -87,7 +96,7 @@ def build(name, gate=0.0, mask=None, ngram=None, rows=None, ple2=True, zero_rows
             tensors.append((f'blk.{il}.ple2_proj.weight', PROJ, gguf.GGMLQuantizationType.F32))
             tensors.append((f'blk.{il}.ple2_gate.weight', np.full(N_EMBD, g, dtype=np.float32), gguf.GGMLQuantizationType.F32))
     for n, d, tt in tensors:
-        w.add_tensor_info(n, d.shape, d.dtype, d.nbytes, tt)
+        w.add_tensor_info(n, d.shape, d.dtype, d.nbytes, tt)  # a Q8_0 table goes as its bytes; the writer works out the shape
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_ti_data_to_file()
     for n, d, tt in tensors:
         w.write_tensor_data(d)
@@ -145,13 +154,6 @@ bad = ROWS.copy(); bad[3] = N
 c, _, err = run(build('bad-row.gguf', rows=bad))
 check('a slot pointing past the table stops the load', c != 0 and 'ple2' in err.lower(), err[-300:])
 
-# Lamplight 0333: several layers
-N_LAYER = int(kv('block_count')) - int(R.fields[f'{ARCH}.nextn_predict_layers'].contents() if f'{ARCH}.nextn_predict_layers' in R.fields else 0)
-other = 1 if PLE_LAYER == 0 else 0
-c, out, err = run(build('l2-zero.gguf', layers={PLE_LAYER: 0.0, other: 0.0}))
-check('ple2.layers: gate 0 on every listed layer = the zeroed copy', c == 0 and out == zout, err[-300:] if c else 'different words')
-c, out, _ = run(build('l2-extra0.gguf', layers={PLE_LAYER: 4.0, other: 0.0}))
-check('ple2.layers: a zero gate on an extra layer changes nothing', c == 0 and out == lout)
 # the tiny brain's words barely react to a late add, so read the stream (llama-act-dump, f32) after each layer instead
 def stream(model, il):
     d = model + '.act'
@@ -160,6 +162,31 @@ def stream(model, il):
                     '--act-layers', str(il), '-t', '2'], capture_output=True, timeout=300)
     p = os.path.join(d, f'layer-{il}.f32')
     return np.fromfile(p, dtype=np.float32) if os.path.exists(p) else None
+# Lamplight 0334: the head's own table
+OWN = (rng.standard_normal((sum(SLOTS), HEAD_DIM)) * 2.0).astype(np.float32)
+for dname, d in (('map', None), ('window', WIN)):
+    c, out, err = run(build('own-gate0.gguf', own=OWN), d)
+    check(f'own table, gate 0 = the brain without ple2, exactly ({dname})', c == 0 and out == base, err[-300:] if c else 'different words')
+check('own table: the load says so', 'own table' in err, err[-300:])
+c, own_loud, err = run(build('own-loud.gguf', gate=4.0, own=OWN))
+check('own table: a loud gate changes the words', c == 0 and own_loud != base, err[-300:])
+c, out, _ = run(build('own-loud.gguf', gate=4.0, own=OWN), WIN)
+check('own table: loud gate, table window on, same words', c == 0 and out == own_loud)
+sa, sb = stream(build('own-a.gguf', gate=4.0, own=OWN), PLE_LAYER), stream(build('own-b.gguf', gate=4.0, own=-OWN), PLE_LAYER)
+check('own table: the add reads the own table (its values move the stream)', sa is not None and sb is not None and not np.array_equal(sa, sb))
+q8 = gguf.quants.quantize(OWN, gguf.GGMLQuantizationType.Q8_0)
+deq = gguf.quants.dequantize(q8, gguf.GGMLQuantizationType.Q8_0).reshape(OWN.shape).astype(np.float32)
+c1, out_q8, err = run(build('own-q8.gguf', gate=4.0, own=OWN, own_q8=True))
+c2, out_deq, _ = run(build('own-deq.gguf', gate=4.0, own=deq))
+check('own table: Q8_0 = an F32 table of the same values', c1 == 0 and c2 == 0 and out_q8 == out_deq and out_q8 != base, err[-300:] if c1 else '')
+
+# Lamplight 0333: several layers
+N_LAYER = int(kv('block_count')) - int(R.fields[f'{ARCH}.nextn_predict_layers'].contents() if f'{ARCH}.nextn_predict_layers' in R.fields else 0)
+other = 1 if PLE_LAYER == 0 else 0
+c, out, err = run(build('l2-zero.gguf', layers={PLE_LAYER: 0.0, other: 0.0}))
+check('ple2.layers: gate 0 on every listed layer = the zeroed copy', c == 0 and out == zout, err[-300:] if c else 'different words')
+c, out, _ = run(build('l2-extra0.gguf', layers={PLE_LAYER: 4.0, other: 0.0}))
+check('ple2.layers: a zero gate on an extra layer changes nothing', c == 0 and out == lout)
 m0, m1 = build('l2-extra0.gguf', layers={PLE_LAYER: 4.0, other: 0.0}), build('l2-extra.gguf', layers={PLE_LAYER: 4.0, other: 4.0})
 lo, hi = sorted((PLE_LAYER, other))
 a0, a1, b0, b1 = stream(m0, lo), stream(m1, lo), stream(m0, hi), stream(m1, hi)
