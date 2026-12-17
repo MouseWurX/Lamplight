@@ -657,6 +657,8 @@ struct llama_layer {
     struct ggml_tensor * ple_norm_query = nullptr;
     struct ggml_tensor * ple_norm_conv  = nullptr;
     struct ggml_tensor * ple_conv1d     = nullptr;
+    struct ggml_tensor * ple2_proj      = nullptr; // Lamplight 0331
+    struct ggml_tensor * ple2_gate      = nullptr;
 
     // gemma4 layer output scale, reused for talkie embedding skip scale
     struct ggml_tensor * out_scale = nullptr;
@@ -937,6 +939,17 @@ struct llama_model {
     struct ggml_tensor * per_layer_tok_embd   = nullptr;
     struct ggml_tensor * per_layer_tok_embd_s = nullptr; // optional scalar scale of an FP8 table
     float per_layer_tok_embd_scale            = 1.0f;    // value of per_layer_tok_embd_s, read after load
+    // Lamplight 0305 (LLAMA_TABLE_KEEP): the rows of per_layer_tok_embd that are read; the rest read as zeros
+    std::shared_ptr<struct llama_table_keep> per_layer_tok_embd_keep;
+    // Lamplight 0331 (word-table model 1b): the second hash head's slot -> table row map and covered tokens, read to the
+    // host after load; ple2_hidden marks the rows the first head reads as zeros
+    struct ggml_tensor * ple2_rows       = nullptr;
+    struct ggml_tensor * ple2_table      = nullptr; // Lamplight 0334: the head's own table, one row per slot (no ple2_rows then)
+    struct ggml_tensor * ple2_token_mask = nullptr;
+    std::vector<int32_t>  ple2_rows_host;
+    std::vector<uint8_t>  ple2_mask_host;
+    std::vector<uint64_t> ple2_hidden;
+    std::shared_ptr<struct llama_table_count> per_layer_tok_embd_count; // LLAMA_TABLE_COUNT (A11b)
 
     // limite value embeddings
     struct ggml_tensor * value_embd = nullptr;

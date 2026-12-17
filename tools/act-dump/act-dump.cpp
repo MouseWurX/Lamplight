@@ -8,6 +8,9 @@
 // are skipped). Each prompt starts from an empty memory and is cut to --act-max tokens.
 // The state read is the graph's "l_out-<il>" tensor: the stream after layer il, after a control vector if one is set
 // (the place --control-vector and llama-server's POST /control-vector add theirs).
+// Lamplight 0332: qwen4exp (Qwen 4) names that tensor "l_last-<il>" and keeps hc streams [n_embd, hc, T]: its rows are
+// the mean over the hc streams, n_embd wide. --act-at in reads "layer_inp-<il>" instead: the stream entering layer il,
+// before its PLE / ple2 add (layer 0: right after the word lookup), hc-averaged by the graph (the model 1b fit target).
 // Output in DIR, the same layout as the old Forge pod patch 0015, so its readers (interp.py) work unchanged:
 //   layer-<il>.<dtype>  all prompts' tokens one after another, rows of n_embd values (n_tokens x n_embd, row major)
 //   index.jsonl         one line per prompt: {"p": number, "n": tokens, "tokens": [token text, ...], "ids": [token id, ...]}
@@ -71,6 +74,8 @@ struct act_state {
     std::map<int, size_t>  rows;    // layer -> rows written for the prompt being run
     int64_t                n_embd = 0;
     bool                   f16    = true;
+    std::string            prefix = "l_out-"; // Lamplight 0332: "layer_inp-" (--act-at in) or "l_last-" (qwen4exp)
+    bool                   hc_mean = false;   // Lamplight 0332: the tensor is hc-wide [n_embd, hc, T]: write the hc mean
     bool                   bad    = false;
     std::string            why;
     std::vector<float>     f32;
@@ -287,13 +292,14 @@ bool on_expert_tensor(act_state * st, ggml_tensor * t, int il, const std::string
     return true;
 }
 
-int layer_of(const char * name) {
-    if (strncmp(name, "l_out-", 6) != 0) {
+int layer_of(const char * name, const std::string & prefix) {
+    const size_t n = prefix.size();
+    if (strncmp(name, prefix.c_str(), n) != 0) {
         return -1;
     }
     char * end = nullptr;
-    const long il = strtol(name + 6, &end, 10);
-    return (end && *end == '\0' && end != name + 6) ? (int) il : -1;
+    const long il = strtol(name + n, &end, 10);
+    return (end && *end == '\0' && end != name + n) ? (int) il : -1;
 }
 
 // the scheduler asks first (ask = true) whether we want a tensor, then hands it over once computed
@@ -306,22 +312,41 @@ bool on_tensor(struct ggml_tensor * t, bool ask, void * user_data) {
             return ask ? true : on_expert_tensor(st, t, el, base);
         }
     }
-    const int il = layer_of(t->name);
+    const int il = layer_of(t->name, st->prefix);
     if (il < 0 || st->files.count(il) == 0) {
         return ask ? false : true;
     }
     if (ask) {
         return true;
     }
-    if (t->type != GGML_TYPE_F32 || t->ne[0] != st->n_embd || !ggml_is_contiguous(t) || t->ne[2] != 1 || t->ne[3] != 1) {
+    if (t->type != GGML_TYPE_F32 || t->ne[0] != st->n_embd || !ggml_is_contiguous(t) || (!st->hc_mean && t->ne[2] != 1) || t->ne[3] != 1) {
         st->bad = true;
         st->why = std::string("layer ") + std::to_string(il) + " gave an unexpected tensor (" + ggml_type_name(t->type) +
                   ", " + std::to_string(t->ne[0]) + " x " + std::to_string(t->ne[1]) + ")";
         return false;
     }
-    const size_t n = (size_t) ggml_nelements(t);
+    size_t n = (size_t) ggml_nelements(t);
     st->f32.resize(n);
     ggml_backend_tensor_get(t, st->f32.data(), 0, n * sizeof(float));
+    int64_t n_rows = t->ne[1];
+    if (st->hc_mean) {
+        // Lamplight 0332: [n_embd, hc, T] -> the mean over the hc streams, [n_embd, T] (summed in stream order, then
+        // scaled, as the graph's hc_stream_mean does)
+        const int64_t ne0 = t->ne[0], hc = t->ne[1], nt = t->ne[2];
+        for (int64_t k = 0; k < nt; k++) {
+            float * dst = st->f32.data() + k * ne0;
+            const float * src = st->f32.data() + k * ne0 * hc;
+            for (int64_t e = 0; e < ne0; e++) {
+                float acc = src[e];
+                for (int64_t s = 1; s < hc; s++) {
+                    acc += src[s * ne0 + e];
+                }
+                dst[e] = acc * (1.0f / (float) hc);
+            }
+        }
+        n      = (size_t) (ne0 * nt);
+        n_rows = nt;
+    }
     size_t wrote;
     if (st->f16) {
         st->half.resize(n);
@@ -335,7 +360,7 @@ bool on_tensor(struct ggml_tensor * t, bool ask, void * user_data) {
         st->why = "could not write layer " + std::to_string(il) + " (disk full?)";
         return false;
     }
-    st->rows[il] += (size_t) t->ne[1];
+    st->rows[il] += (size_t) n_rows;
     return true;
 }
 
@@ -413,6 +438,9 @@ void print_act_usage(const char * argv0) {
         "  --act-dtype T       f16 (default) or f32\n"
         "  --act-tensors LIST  stream (default: the hidden state after each layer), and for MoE layers in, act, out\n"
         "                      (per expert files under DIR/experts; experts = in,act,out), comma-separated\n"
+        "  --act-at out|in     stream: out (default) = the stream after layer il; in = the stream entering layer il\n"
+        "                      (before its PLE / ple2 add; layer 0: right after the word lookup), via the engine's layer\n"
+        "                      inputs. Hyper-connection brains (qwen4exp) write the mean over the hc streams, n_embd a row\n"
         "  --act-step N        decode each prompt N tokens at a time (default: whole prompt; 1 lets expert stand-ins play)\n\n", argv0);
 }
 
@@ -423,6 +451,7 @@ int main(int argc, char ** argv) {
     int max_tokens = 512;
     int step = 0;                     // Lamplight 0327: tokens a step (0: the whole prompt)
     std::string kinds_s = "stream";   // Lamplight 0327
+    std::string at = "out";           // Lamplight 0332
     std::vector<char *> rest = { argv[0] };
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -434,6 +463,7 @@ int main(int argc, char ** argv) {
         else if (a == "--act-dtype"   && has) { dtype        = argv[++i]; }
         else if (a == "--act-tensors" && has) { kinds_s      = argv[++i]; }
         else if (a == "--act-step"    && has) { step         = atoi(argv[++i]); }
+        else if (a == "--act-at"      && has) { at           = argv[++i]; }
         else {
             if (a == "-h" || a == "--help") {
                 print_act_usage(argv[0]);
@@ -441,7 +471,7 @@ int main(int argc, char ** argv) {
             rest.push_back(argv[i]);
         }
     }
-    if (prompts_file.empty() || out_dir.empty() || max_tokens < 1 || (dtype != "f16" && dtype != "f32")) {
+    if (prompts_file.empty() || out_dir.empty() || max_tokens < 1 || (dtype != "f16" && dtype != "f32") || (at != "out" && at != "in")) {
         print_act_usage(argv[0]);
         return 1;
     }
@@ -492,6 +522,16 @@ int main(int argc, char ** argv) {
     }
     const int n_layer = llama_model_n_layer(model);
     st.n_embd = llama_model_n_embd(model);
+    // Lamplight 0332: which stream tensor to read
+    char arch[64] = {0};
+    llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
+    const bool is_hc = strcmp(arch, "qwen4exp") == 0;
+    if (at == "in") {
+        st.prefix = "layer_inp-"; // the graph builds it hc-averaged already (qwen4exp: hc_stream_mean)
+    } else if (is_hc) {
+        st.prefix  = "l_last-";   // qwen4exp's layer output, hc-wide [n_embd, hc, T]
+        st.hc_mean = true;
+    }
 
     std::vector<int> layers;
     if (layers_s == "all") {
@@ -511,7 +551,12 @@ int main(int argc, char ** argv) {
             }
         }
     }
-    const bool want_last = want_stream && std::find(layers.begin(), layers.end(), n_layer - 1) != layers.end();
+    const bool want_last = want_stream && at == "out" && std::find(layers.begin(), layers.end(), n_layer - 1) != layers.end();
+    if (want_stream && at == "in") {
+        for (int l : layers) {
+            llama_set_embeddings_layer_inp(ctx, (uint32_t) l, true);
+        }
+    }
     if (st.ex_on) {
         st.ex_layers.insert(layers.begin(), layers.end());
         st.ex_dir = out_dir + "/experts";
@@ -673,7 +718,8 @@ int main(int argc, char ** argv) {
     for (size_t i = 0; i < layers.size(); i++) {
         fprintf(info, "%s%d", i ? "," : "", layers[i]);
     }
-    fprintf(info, "],\"prompts\":%d,\"tokens\":%zu,\"dtype\":\"%s\"}\n", p, total, dtype.c_str());
+    fprintf(info, "],\"prompts\":%d,\"tokens\":%zu,\"dtype\":\"%s\",\"at\":\"%s\",\"tensor\":\"%s<il>%s\"}\n", p, total, dtype.c_str(),
+            at.c_str(), st.prefix.c_str(), st.hc_mean || (is_hc && at == "in") ? " (hc mean)" : "");
     fclose(info);
 
     printf("act-dump: %d prompts, %zu tokens, %zu layers -> %s\n", p, total, layers.size(), out_dir.c_str());

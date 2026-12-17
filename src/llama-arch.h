@@ -398,6 +398,11 @@ enum llm_kv {
     LLM_KV_PLE_HEAD_VOCAB_SIZES,
     LLM_KV_PLE_EOS_TOKEN_ID,
     LLM_KV_PLE_IMAGE_TOKEN_ID,
+    LLM_KV_PLE2_N_HEADS,          // Lamplight 0331: the second hash head (word-table model 1b)
+    LLM_KV_PLE2_NGRAM_SIZE,
+    LLM_KV_PLE2_LAYER_MULTIPLIERS,
+    LLM_KV_PLE2_HEAD_SLOTS,
+    LLM_KV_PLE2_LAYERS,          // Lamplight 0333
 
     LLM_KV_HASH_LAYER_COUNT,
 
@@ -828,6 +833,11 @@ enum llm_tensor {
     LLM_TENSOR_PLE_NORM_QUERY, // qwen4exp
     LLM_TENSOR_PLE_NORM_CONV,  // qwen4exp
     LLM_TENSOR_PLE_CONV1D,     // qwen4exp
+    LLM_TENSOR_PLE2_ROWS,      // qwen4exp, Lamplight 0331
+    LLM_TENSOR_PLE2_TABLE,     // qwen4exp, Lamplight 0334
+    LLM_TENSOR_PLE2_TOKEN_MASK,
+    LLM_TENSOR_PLE2_PROJ,
+    LLM_TENSOR_PLE2_GATE,
     LLM_TENSOR_ATTN_COMPRESSOR_WKV,
     LLM_TENSOR_ATTN_COMPRESSOR_WGATE,
     LLM_TENSOR_ATTN_COMPRESSOR_APE,

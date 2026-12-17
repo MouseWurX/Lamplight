@@ -1535,6 +1535,15 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `middleware_server_state` and the public health paths (`get_public_endpoints`).
 - **Tests:** `lamplight/tests/health-loading.py <llama-server> <tiny.gguf>` (tiny brain from `responses-tools-brain.py`), 4 of 4.
 
+### 0305-table-keep: a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`, Models ask A11)
+- **Why:** Models sweeps how much of Qwen 4's word-pair table (`per_layer_token_embd`, ~11.5 GB at IQ4_NL) can go before quality drops, from one file, before building any smaller table (A12 banded widths waits on this sweep).
+- **Environment keys (off unless set):** `LLAMA_TABLE_KEEP=<file>` (flag `--table-keep FILE`, `common/arg.cpp`, printed in `--help`); `LLAMA_TABLE_KEEP_TILE=N` (ids are tiles of N rows, default 1); `LLAMA_TABLE_KEEP_TOP=P` (first P percent of the table's tiles from an ordered list). `LLAMA_TABLE_COUNT=<out.u32>` (A11b: one uint32 read count per row, before the mask, written at exit by `~llama_table_count`).
+- **Files:** new `src/llama-table-keep.{h,cpp}` (`llama_table_list_read`: text / `.u32` / `.bits` lists, also for 0306 (PR 83); `llama_table_keep_from_env`: one bit per tile, `fill_row`, lookup counters; `llama_table_count`); `src/llama-model.{h,cpp}` (`per_layer_tok_embd_keep`, made after the table windows, qwen4exp only, else `NOT USED`); `src/models/qwen4exp.cpp` (`llm_graph_input_qwen4exp_ple::set_input`: the count's `add` first, then dropped ids become `fill_row` and get 0 in the `keep` input before the prefetch; `build_inp_ple`: `ggml_mul(emb, keep)` after the scale); `src/CMakeLists.txt`.
+- **Words:** every row kept gives the same words (x * 1.0 is exact). Dropped rows read as zeros, exactly (checked against a copy of the brain with those rows zeroed in the file).
+- **Safety:** a list that can't be read, a bad id or a bad TILE/TOP stops the load; ids past the table's end are ignored with a warning. With 0030's window, dropped rows are never read from the drive.
+- **Re-check on rebase:** `llm_graph_input_qwen4exp_ple::set_input` (the keep step must stay before `llama_prefetch_rows`) and `build_inp_ple`.
+- **Tests:** `lamplight/tests/table-keep.py <built checkout> [work]` (tiny qwen4exp brain from `test-llama-archs`, table made 40x louder so dropped rows change the words).
+
 ### 0312-ergo: Amazon Ergo, and cut Ergo with a different expert count per layer
 - **Why:** Lightsmith's Forge exports Ergo cuts as GGUF and needs a Lamplight release that knows the `ergo` arch; the Models project's Wicked Ergo plan (Bob PR 474) cuts experts per layer, so each layer keeps its own count.
 - **How:** upstream #33485 (merged Dec 2) as it is, plus open #33735 (per-layer `expert_count`), hand-merged onto b12359's graph helpers (extra scale arguments). `llama_hparams::n_expert_arr` holds each layer's count, `n_expert` is the largest; `src/models/ergo.cpp` sizes each layer's router, bias, experts and expert norms by `n_expert_layer(il)` and passes it to `build_moe_ffn`. `build_moe_ffn` gathers each picked expert's own output norm (`ffn_post_exp_norm [n_embd, n_expert]`) for Ergo. Converter: `conversion/ergo.py` merges the residual gates into the post norms and `*_resid_scale`, repacks MXFP4 experts, and (ours) writes per-layer counts from `num_experts_per_layer` or the stored tensors' shapes.
@@ -1592,6 +1601,51 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `llama_adapter_cvec` (layer 0 has no tensor; tensors for il < n_layer only); every
   `build_cvec` call; when upstream adds `build_cvec` to `qwen4exp` or a Qwen 4 arch, keep one call per layer.
 - **Tests:** `lamplight/tests/refusal-dial.py` (+ `refusal-dial-step.cpp`); stand-in rows `lt-refusal-cuda`, `lt-refusal-vk`.
+
+### 0331-ple2: a second hash head into freed rows of the word-pair table (Models, word-table model 1b)
+- **Why:** Models trains a second n-gram hash head that reuses table rows freed by their A11 sweep (handoffs #59, Dec 14).
+- **Keys (in the file):** `qwen4exp.ple2.n_heads` (0 = off), `.ngram_size` (default 3, 1 to the PLE n-gram size), `.layer_multipliers`, `.head_slots`.
+  Tensors `ple2_rows` (I32), `ple2_token_mask` (I8), `blk.N.ple2_proj`, `blk.N.ple2_gate` (`src/llama-arch.{h,cpp}`, `gguf-py/gguf/constants.py`,
+  `gguf_writer.py` `add_ple2_*`).
+- **How:** `src/models/qwen4exp.cpp` `load_arch_hparams` (keys, slot offsets), `load_arch_tensors` (the four tensors, type checks);
+  `src/llama-model.cpp` reads rows and mask to the host after load (`ple2_rows_host`, `ple2_mask_host`, bitset `ple2_hidden`; a row past the table
+  stops the load). `llm_graph_input_qwen4exp_ple::set_input` hashes `ctx[0..m-1]` into slots (`idx2`) and sets cover (all masks 1);
+  the keep step (0305) also zeros first-head lookups on hidden rows (`keep` input made when 0305's mask or ple2 is on); one prefetch for both heads.
+  `build_inp_ple` makes `ple2_emb` (`get_rows`, the table's scale, `* cover2`, reshaped to {head_dim * n_heads, T}); `build_ple` adds (0333 moved this to `build_ple2_add`, run on every listed layer)
+  `ple2_gate * (ple2_proj x ple2_emb)` to every hc stream. `src/models/models.h` graph member `ple2_emb`. Converter `conversion/qwen4exp.py`.
+- **Words:** files without the keys: unchanged. Gate 0: the zeroed-rows copy's words exactly (x + 0 is exact).
+- **Re-check on rebase:** the n-gram `ctx` vector in `set_input` (the head reads the same window as head 1); `build_ple`'s return shape.
+- **Tests:** `lamplight/tests/ple2.py <built checkout> [work]`.
+
+### 0334-ple2-table: the second hash head's own table (Models #65, spec section 1c)
+- **Tensor:** `ple2_table.weight` {ple_head_dim, total slots}, optional (`LLM_TENSOR_PLE2_TABLE`, layer input, `GET_ROWS`; gguf-py `PLE2_TABLE`).
+- **How:** `qwen4exp.cpp` `load_arch_tensors` makes `ple2_table` (not required) and `ple2_rows` only without it. `src/llama-model.cpp` reads the
+  mask to the host in either mode; `ple2_hidden` stays empty with a table. `set_input`: `idx2` = the slot itself; no prefetch of it on the first
+  table. `build_inp_ple`: `get_rows(ple2_table, rows2)`, no first-table scale. The inputs are made when `ple2_mask_host` is set (both modes).
+- **Words:** gates 0 = the brain without ple2, exactly.
+- **Re-check on rebase:** the two modes in `set_input` and `build_inp_ple`.
+- **Tests:** `lamplight/tests/ple2.py`.
+
+### 0333-ple2-layers: the second hash head adds at every listed layer (Models #65)
+- **Key:** `qwen4exp.ple2.layers` (u32 array, 0-based, main layers only; left out = `ple.layers`). `src/llama-arch.{h,cpp}` `LLM_KV_PLE2_LAYERS`,
+  `llama_hparams::ple2_layers` (bitset), read in `qwen4exp.cpp` `load_arch_hparams` after the slots; gguf-py `PLE2_LAYERS`, `add_ple2_layers`.
+- **How:** `load_arch_tensors` creates `ple2_proj` / `ple2_gate` on every listed layer (no longer only inside the PLE block). The layer loop calls
+  `build_ple2_add(res_hc, il)` right after the PLE block, before `build_hc_mix` (so `layer_inp-<il>`, 0332's fit target, is taken before it);
+  `build_ple` no longer adds ple2. `ple2_emb` (0331, `build_inp_ple`) is built once and read by every listed layer.
+- **Words:** files without the key: as 0331. Gates 0: the zeroed-rows copy's words exactly.
+- **Re-check on rebase:** the order PLE block -> ple2 add -> mixer in the layer loop.
+- **Tests:** `lamplight/tests/ple2.py` (needs `llama-act-dump` built).
+
+### 0332-act-dump-qwen4: act-dump's stream on Qwen 4 (hc mean), and the stream entering a layer (lab only)
+- **Why:** Models' word-table model 1b fits each PLE layer to the teacher-minus-student gap at the stream entering it (handoffs #65).
+- **How:** `tools/act-dump/act-dump.cpp`: `act_state::prefix` (`l_out-`, `l_last-` on qwen4exp, `layer_inp-` with `--act-at in`) and
+  `hc_mean` (an [n_embd, hc, T] tensor is averaged over hc on the host, summed in stream order then scaled like `hc_stream_mean`);
+  `layer_of(name, prefix)`; `--act-at in` calls `llama_set_embeddings_layer_inp` for every asked layer. `info.json` adds `at`, `tensor`.
+- **Engine hooks it reads:** `src/models/qwen4exp.cpp` `cb(res_hc, "l_last", il)` and `res->t_layer_inp[il] = hc_stream_mean(...)` /
+  `cb(..., "layer_inp", il)` (taken before `build_ple`).
+- **Words:** no engine change.
+- **Re-check on rebase:** those two names in qwen4exp; if upstream gives qwen4exp an `l_out`, drop the `l_last` case.
+- **Tests:** `lamplight/tests/act-dump-qwen4.py <built checkout> [work]` (runs `ple2.py` for its files).
 
 ### 0315-live-cvec-act-dump: a control vector set live, and the hidden state after every layer (lab only, off)
 - **0327:** `--act-tensors in,act,out` adds per-expert files for MoE layers: see 0327 below.

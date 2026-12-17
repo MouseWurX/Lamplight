@@ -287,6 +287,12 @@ class Keys:
         HEAD_VOCAB_SIZES   = "{arch}.ple.head_vocab_sizes"
         EOS_TOKEN_ID       = "{arch}.ple.eos_token_id"
         IMAGE_TOKEN_ID     = "{arch}.ple.image_token_id"
+        # Lamplight 0331: the second hash head (word-table model 1b)
+        PLE2_N_HEADS           = "{arch}.ple2.n_heads"
+        PLE2_NGRAM_SIZE        = "{arch}.ple2.ngram_size"
+        PLE2_LAYER_MULTIPLIERS = "{arch}.ple2.layer_multipliers"
+        PLE2_HEAD_SLOTS        = "{arch}.ple2.head_slots"
+        PLE2_LAYERS            = "{arch}.ple2.layers"
 
     class Rope:
         DIMENSION_COUNT           = "{arch}.rope.dimension_count"
@@ -1037,6 +1043,11 @@ class MODEL_TENSOR(IntEnum):
     PLE_NORM_QUERY       = auto() # qwen4exp
     PLE_NORM_CONV        = auto() # qwen4exp
     PLE_CONV1D           = auto() # qwen4exp
+    PLE2_ROWS            = auto() # qwen4exp, Lamplight 0331
+    PLE2_TABLE           = auto() # qwen4exp, Lamplight 0334
+    PLE2_TOKEN_MASK      = auto() # qwen4exp, Lamplight 0331
+    PLE2_PROJ            = auto() # qwen4exp, Lamplight 0331
+    PLE2_GATE            = auto() # qwen4exp, Lamplight 0331
     ATTN_COMPRESSOR_WKV  = auto()
     ATTN_COMPRESSOR_WGATE = auto()
     ATTN_COMPRESSOR_APE  = auto()
@@ -1976,6 +1987,11 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.PLE_NORM_QUERY:            "blk.{bid}.ple_norm_query",       # qwen4exp
     MODEL_TENSOR.PLE_NORM_CONV:             "blk.{bid}.ple_norm_conv",        # qwen4exp
     MODEL_TENSOR.PLE_CONV1D:                "blk.{bid}.ple_conv1d",           # qwen4exp
+    MODEL_TENSOR.PLE2_ROWS:                 "ple2_rows",                      # qwen4exp, Lamplight 0331
+    MODEL_TENSOR.PLE2_TABLE:                "ple2_table",                     # qwen4exp, Lamplight 0334
+    MODEL_TENSOR.PLE2_TOKEN_MASK:           "ple2_token_mask",                # qwen4exp, Lamplight 0331
+    MODEL_TENSOR.PLE2_PROJ:                 "blk.{bid}.ple2_proj",            # qwen4exp, Lamplight 0331
+    MODEL_TENSOR.PLE2_GATE:                 "blk.{bid}.ple2_gate",            # qwen4exp, Lamplight 0331
     MODEL_TENSOR.ATTN_COMPRESSOR_WKV:       "blk.{bid}.attn_compressor_kv",
     MODEL_TENSOR.ATTN_COMPRESSOR_WGATE:     "blk.{bid}.attn_compressor_gate",
     MODEL_TENSOR.ATTN_COMPRESSOR_APE:       "blk.{bid}.attn_compressor_ape",
@@ -3730,6 +3746,11 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.PLE_NORM_QUERY,
         MODEL_TENSOR.PLE_NORM_CONV,
         MODEL_TENSOR.PLE_CONV1D,
+        MODEL_TENSOR.PLE2_ROWS,
+        MODEL_TENSOR.PLE2_TABLE,
+        MODEL_TENSOR.PLE2_TOKEN_MASK,
+        MODEL_TENSOR.PLE2_PROJ,
+        MODEL_TENSOR.PLE2_GATE,
         # MTP block: [fc_embedding | fc_hidden] as eh_proj, its own hyper-connection mixer as the head
         MODEL_TENSOR.NEXTN_EH_PROJ,
         MODEL_TENSOR.NEXTN_ENORM,

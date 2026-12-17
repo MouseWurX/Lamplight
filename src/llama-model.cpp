@@ -1,4 +1,5 @@
 #include "llama-table-window.h" // Lamplight 0030
+#include "llama-table-keep.h"   // Lamplight 0305
 #include "llama-page-warm.h"   // Lamplight 0141
 #include "llama-load-stream.h"  // Lamplight 0200
 #include "llama-expert-tiers.h" // Lamplight 0201
@@ -2476,6 +2477,57 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 pimpl->table_windows.list.push_back(win);
             }
         }
+    }
+
+    // Lamplight 0305: a live row mask for the word-pair table (Models ask A11)
+    if (const char * tc = getenv("LLAMA_TABLE_COUNT"); tc && *tc) {
+        if (arch == LLM_ARCH_QWEN4EXP && per_layer_tok_embd) {
+            per_layer_tok_embd_count = llama_table_count_from_env(ggml_get_name(per_layer_tok_embd), per_layer_tok_embd->ne[1]);
+        } else {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_COUNT NOT USED: only a qwen4exp brain's word-pair table (per_layer_token_embd) is counted\n", __func__);
+        }
+    }
+    if (const char * tk = getenv("LLAMA_TABLE_KEEP"); tk && *tk) {
+        if (arch == LLM_ARCH_QWEN4EXP && per_layer_tok_embd) {
+            per_layer_tok_embd_keep = llama_table_keep_from_env(ggml_get_name(per_layer_tok_embd), per_layer_tok_embd->ne[1]);
+        } else {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_KEEP NOT USED: only a qwen4exp brain's word-pair table (per_layer_token_embd) has a row mask\n", __func__);
+        }
+    }
+
+    // Lamplight 0331 (word-table model 1b): the second hash head's map and mask, on the host; the rows it names are
+    // hidden from the first head
+    // Lamplight 0334: with its own table (ple2_table) nothing is hidden: the slots index that table, and the first head
+    // reads every row as before
+    if (ple2_table && ple2_token_mask) {
+        ple2_mask_host.resize(ggml_nelements(ple2_token_mask));
+        ggml_backend_tensor_get(ple2_token_mask, ple2_mask_host.data(), 0, ggml_nbytes(ple2_token_mask));
+        size_t n_cov = 0;
+        for (uint8_t m : ple2_mask_host) {
+            n_cov += m != 0;
+        }
+        LLAMA_LOG_WARN("%s: second hash head (word-table model 1b, own table %s): %u heads over %u-grams, %lld slots, %zu of %zu tokens covered\n",
+                __func__, ggml_type_name(ple2_table->type), hparams.ple2_n_heads, hparams.ple2_ngram_size, (long long) ple2_table->ne[1], n_cov, ple2_mask_host.size());
+    }
+    if (ple2_rows && ple2_token_mask && per_layer_tok_embd) {
+        ple2_rows_host.resize(ggml_nelements(ple2_rows));
+        ggml_backend_tensor_get(ple2_rows, ple2_rows_host.data(), 0, ggml_nbytes(ple2_rows));
+        ple2_mask_host.resize(ggml_nelements(ple2_token_mask));
+        ggml_backend_tensor_get(ple2_token_mask, ple2_mask_host.data(), 0, ggml_nbytes(ple2_token_mask));
+        const int64_t n_rows = per_layer_tok_embd->ne[1];
+        ple2_hidden.assign((size_t) (n_rows + 63) / 64, 0);
+        for (int32_t r : ple2_rows_host) {
+            if (r < 0 || r >= n_rows) {
+                throw std::runtime_error(format("ple2_rows names row %d, but %s has %lld rows", r, per_layer_tok_embd->name, (long long) n_rows));
+            }
+            ple2_hidden[r >> 6] |= 1ull << (r & 63);
+        }
+        size_t n_cov = 0;
+        for (uint8_t m : ple2_mask_host) {
+            n_cov += m != 0;
+        }
+        LLAMA_LOG_WARN("%s: second hash head (word-table model 1b): %u heads over %u-grams, %zu slots, %zu of %zu tokens covered\n",
+                __func__, hparams.ple2_n_heads, hparams.ple2_ngram_size, ple2_rows_host.size(), n_cov, ple2_mask_host.size());
     }
 
     if (per_layer_tok_embd_s) {

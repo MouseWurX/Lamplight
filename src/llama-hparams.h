@@ -413,6 +413,13 @@ struct llama_hparams {
     std::bitset<LLAMA_MAX_LAYERS> is_ple_impl;
     // the hash multipliers reach ~2e13 and have to stay 64-bit
     std::array<uint64_t, LLAMA_MAX_PLE_NGRAM>  ple_layer_multipliers;
+    // Lamplight 0331: the second hash head (word-table model 1b); 0 heads = none
+    uint32_t ple2_n_heads    = 0;
+    std::bitset<LLAMA_MAX_LAYERS> ple2_layers; // Lamplight 0333: the layers the second head adds at (default: ple.layers)
+    uint32_t ple2_ngram_size = 3;
+    std::array<uint64_t, LLAMA_MAX_PLE_NGRAM>  ple2_layer_multipliers = {};
+    std::array<uint32_t, LLAMA_MAX_PLE_HEADS>  ple2_head_slots = {};
+    std::array<uint32_t, LLAMA_MAX_PLE_HEADS>  ple2_head_offsets = {}; // sum of the slots before each head
     // head offsets and vocab sizes are token-space indices; the gather truncates them to int32 anyway
     std::array<uint32_t, LLAMA_MAX_PLE_HEADS>  ple_head_offsets;
     std::array<uint32_t, LLAMA_MAX_PLE_HEADS>  ple_head_vocab_sizes;
