@@ -1606,7 +1606,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 
 ### 0337-bob-brainengine-json: the build marker Bob reads, in every engine folder (Bob, handoffs #69)
 - **Where:** `lamplight/ci/brainengine-json.sh`; called from the Windows and Linux "Pack" steps of `.github/workflows/lamplight.yml`.
-- **How:** writes `bob-brainengine.json` (engine, name, version, base, llamaBuild, commit) from BEV/TAG/GITHUB_SHA, or from VERSION/BASE/git.
+- **How:** writes `bob-brainengine.json` (version = release tag string, base, at; engine, name, llamaBuild, commit ignored by Bob) from BEV/TAG/GITHUB_SHA, or from VERSION/BASE/git.
 - **Re-check on rebase:** nothing in llama.cpp; only the workflow's pack steps.
 - **Tests:** run the script on an empty folder and read the JSON back.
 

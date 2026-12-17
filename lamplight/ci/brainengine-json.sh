@@ -13,6 +13,9 @@ sha="${4:-$(git -C "$here" rev-parse HEAD 2>/dev/null || echo unknown)}"
 ver="${bev%%b*}"
 case "$ver" in ''|*[!0-9]*) echo "brainengine-json: bad version '$bev'" >&2; exit 1;; esac
 case "${tag#b}" in ''|*[!0-9]*) echo "brainengine-json: bad llama.cpp tag '$tag'" >&2; exit 1;; esac
-printf '{\n  "engine": "lamplight",\n  "name": "lamplight-%s",\n  "version": %s,\n  "base": "%s",\n  "llamaBuild": %s,\n  "commit": "%s"\n}\n' \
-  "$bev" "$ver" "$tag" "${tag#b}" "$sha" > "$dir/bob-brainengine.json"
+at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# Bob (handoffs #69): "version" is the release tag string (a plain number reads as engine 0); "base" the llama.cpp tag.
+# Bob ignores the rest. "print" (the download's sha256) can't sit inside the download, so Bob fills it on install.
+printf '{\n  "version": "lamplight-%s",\n  "base": "%s",\n  "at": "%s",\n  "engine": "lamplight",\n  "name": "lamplight-%s",\n  "llamaBuild": %s,\n  "commit": "%s"\n}\n' \
+  "$bev" "$tag" "$at" "$bev" "${tag#b}" "$sha" > "$dir/bob-brainengine.json"
 cat "$dir/bob-brainengine.json"
