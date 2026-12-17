@@ -565,8 +565,8 @@ void guppi_plan_load(common_params & p) {
 
     const bool turbo     = env_on("LLAMA_GUPPI_TURBO");
     const bool yarn      = env_on("LLAMA_GUPPI_YARN");
-    bool floor_f16       = env_str("LLAMA_GUPPI_KV_FLOOR") == "f16";
-    const int64_t margin = (int64_t) (env_num("LLAMA_GUPPI_MARGIN_MIB", 1024) * 1048576.0);
+    const bool floor_f16 = env_str("LLAMA_GUPPI_KV_FLOOR") == "f16";
+    int64_t margin       = (int64_t) (env_num("LLAMA_GUPPI_MARGIN_MIB", 1024) * 1048576.0);
     // a unified chat memory (-np auto) is one pool all chats share: the native size once; else once per chat.
     // Progressive Memory needs one chat at a time (-np 1).
     const int n_seq      = p.kv_unified ? 1 : std::max(1, p.n_parallel);
@@ -612,19 +612,21 @@ void guppi_plan_load(common_params & p) {
         card_total_max = (int64_t) (test_card_kib*1024);
     }
     const bool on_card = !gpus.empty() && p.n_gpu_layers != 0;
-    // Lamplight 0335: on Vulkan the chat memory stays f16 (the desktop, Dec 17, Qwen 4 GSQ + MTP after a 48K read:
-    // q8_0 wrote 6.6-12.8 tok/s, most of each step in copies, f16 43.8-52.3; reads the same, 161 and 162). Until
-    // Vulkan's q8_0 writing is fixed. LLAMA_GUPPI_KV_FLOOR=q8_0 (or any value but f16) keeps the old choice; Turbo
-    // keeps its own.
-    if (on_card && !turbo && env_str("LLAMA_GUPPI_KV_FLOOR").empty()) {
+    // Lamplight 0335: a bigger margin on Vulkan. The desktop (Dec 17, Qwen 4 GSQ + MTP, two runs, 7 Vulkan rows): every
+    // slow row had spilled into shared RAM at load or in the 48K read (shared 1.5-2.4 GB against a 1.26 GB baseline;
+    // writes 3-13 tok/s), every fast row hadn't (writes 42-55), whatever the chat memory type (q8_0 and f16 were each
+    // fast once and slow once). The plan with a 1024 MiB margin left the card at 0-511 MiB free during the read.
+    // LLAMA_GUPPI_MARGIN_MIB set by hand wins; LLAMA_GUPPI_VK_MARGIN_MIB sets the Vulkan one (default 2048).
+    if (on_card && env_str("LLAMA_GUPPI_MARGIN_MIB").empty()) {
         bool vk = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan";
         for (ggml_backend_dev_t d : gpus) {
             ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
             vk = vk || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan");
         }
-        if (vk && !floor_f16) {
-            floor_f16 = true;
-            notes.push_back("chat memory stays f16 on Vulkan (q8_0 writes 4-8x slower there after a long read; LLAMA_GUPPI_KV_FLOOR=q8_0 keeps q8_0)");
+        const int64_t vk_margin = (int64_t) (env_num("LLAMA_GUPPI_VK_MARGIN_MIB", 2048) * 1048576.0);
+        if (vk && vk_margin > margin) {
+            margin = vk_margin;
+            notes.push_back("Vulkan keeps " + std::to_string(margin >> 20) + " MiB of the card free (it spilled into shared RAM with 1024; LLAMA_GUPPI_VK_MARGIN_MIB)");
         }
     }
     double ram_res = -1, ram_avail = -1, ram_commit = -1;

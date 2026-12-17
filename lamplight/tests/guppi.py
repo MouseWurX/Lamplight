@@ -15,7 +15,7 @@
 #   RAM watch (LLAMA_GUPPI_RAM=1): free RAM under the line unpins everything, plenty pins again;
 #   weights first: the whole brain stays on the card while it holds LLAMA_GUPPI_CHAT_FLOOR (64K) of chat;
 #   the guesser (a draft brain) is measured and counted; over the card: warned, refused with GUPPI (MTP: guppi-mtp.py);
-#   Vulkan (0335): chat memory stays f16 unless LLAMA_GUPPI_KV_FLOOR says otherwise;
+#   Vulkan (0335): a 2048 MiB margin unless LLAMA_GUPPI_MARGIN_MIB is set;
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
 #     goes on; the reply has every word and the same words as a reply that never moved; the card coming back moves it
@@ -154,13 +154,15 @@ try:
     check('Turbo: Progressive Memory (8-bit newest words over a deeper body) where plain q8_0 no longer holds the native chat',
           rings_at is not None and 'q8_0:' in rings_at[1].get('kv_tiers', '') and rings_at[1].get('n_ctx') == NATIVE and rings_at[3].get('n_ctx', NATIVE) <= NATIVE, rings_at and (rings_at[1], rings_at[3]))
     check('Turbo: the engine runs those rings', rings_at is not None and 'Progressive Memory' in rings_at[2])
-    # 0335: on Vulkan the chat memory stays f16 (q8_0 wrote 4-8x slower there after a long read)
+    # 0335: Vulkan keeps a bigger margin (it spilled into shared RAM with 1024 MiB)
     if small_at:
-        plv, tv = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'})
-        plq, _  = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_KV_FLOOR': 'q8_0'})
-        check('Vulkan: chat memory stays f16 where q8_0 would be picked (0335)',
-              plv.get('cache_type') == 'f16' and any('stays f16 on Vulkan' in n for n in plv.get('notes', [])), plv)
-        check('Vulkan: LLAMA_GUPPI_KV_FLOOR=q8_0 keeps q8_0 (0335)', plq.get('cache_type') == 'q8_0', plq)
+        # G sets the margin to 0, so these leave it unset (an empty value is unset)
+        plv, tv = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''})
+        plm, _  = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': '1024'})
+        check('Vulkan: a 2048 MiB margin, and a plan no bigger than with 1024 (0335)',
+              plv.get('margin_mib') == 2048 and any('Vulkan keeps 2048 MiB' in n for n in plv.get('notes', [])) and
+              plv.get('n_ctx', 0) <= small_at[1].get('n_ctx', 0), (plv.get('margin_mib'), plv.get('n_ctx'), small_at[1].get('n_ctx')))
+        check('Vulkan: LLAMA_GUPPI_MARGIN_MIB set by hand wins (0335)', plm.get('margin_mib') == 1024, plm.get('margin_mib'))
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')
