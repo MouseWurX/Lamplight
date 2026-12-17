@@ -1617,6 +1617,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the n-gram `ctx` vector in `set_input` (the head reads the same window as head 1); `build_ple`'s return shape.
 - **Tests:** `lamplight/tests/ple2.py <built checkout> [work]`.
 
+### 0335-guppi-vk-parity: GUPPI on Vulkan as on CUDA (the owner, Dec 17)
+- **Key:** `LLAMA_GUPPI_HEAT_SLOW_C` (default `LLAMA_GUPPI_HEAT_C` - 15). `tools/server/server-guppi.h` `guppi_live::heat_slow_c`.
+- **Key 2:** Vulkan keeps chat memory f16: `guppi_plan_load`, after the card list (`floor_f16` set when a card's reg is named Vulkan and `LLAMA_GUPPI_KV_FLOOR` is unset, not Turbo; tests: `LLAMA_GUPPI_TEST_BACKEND=Vulkan`).
+- **How:** `guppi_live::tick` heat block: `slow` needs `n_slow >= 3` and a reading of at least `heat_slow_c`, or no reading (`heat_c < 0`).
+- **Words:** waits only; same words.
+- **Re-check on rebase:** ours only (server-guppi).
+- **Tests:** `lamplight/tests/guppi.py` (heat block).
+
 ### 0334-ple2-table: the second hash head's own table (Models #65, spec section 1c)
 - **Tensor:** `ple2_table.weight` {ple_head_dim, total slots}, optional (`LLM_TENSOR_PLE2_TABLE`, layer input, `GET_ROWS`; gguf-py `PLE2_TABLE`).
 - **How:** `qwen4exp.cpp` `load_arch_tensors` makes `ple2_table` (not required) and `ple2_rows` only without it. `src/llama-model.cpp` reads the
