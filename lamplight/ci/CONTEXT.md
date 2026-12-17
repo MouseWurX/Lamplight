@@ -7,4 +7,4 @@
 - **Rules:** a file here is named by a workflow; renaming one means changing the workflow in the same commit.
   Checks here are greps or builds only; nothing here rents a card or spends money.
 - **Every engine folder** (download or a desktop build) carries `bob-brainengine.json` beside llama-server, written by
-  `brainengine-json.sh` (0336). Without it Bob reads build 0 and refuses Qwen 4 (handoffs #69).
+  `brainengine-json.sh` (0337). Without it Bob reads build 0 and refuses Qwen 4 (handoffs #69).

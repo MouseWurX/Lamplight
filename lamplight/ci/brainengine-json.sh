@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lamplight 0336: writes bob-brainengine.json beside llama-server, so Bob reads the true build (handoffs #69: a folder
+# Lamplight 0337: writes bob-brainengine.json beside llama-server, so Bob reads the true build (handoffs #69: a folder
 # without it reads as build 0 and Bob refuses Qwen 4). Run by .github/workflows/lamplight.yml for every download, and
 # by hand for every engine folder built on a desktop (bash or Git Bash):
 #   bash lamplight/ci/brainengine-json.sh <folder with llama-server> [<N>b<llama.cpp build>] [<llama.cpp tag>] [<commit>]

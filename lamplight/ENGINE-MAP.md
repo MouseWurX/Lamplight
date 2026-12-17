@@ -1604,7 +1604,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the n-gram `ctx` vector in `set_input` (the head reads the same window as head 1); `build_ple`'s return shape.
 - **Tests:** `lamplight/tests/ple2.py <built checkout> [work]`.
 
-### 0336-bob-brainengine-json: the build marker Bob reads, in every engine folder (Bob, handoffs #69)
+### 0337-bob-brainengine-json: the build marker Bob reads, in every engine folder (Bob, handoffs #69)
 - **Where:** `lamplight/ci/brainengine-json.sh`; called from the Windows and Linux "Pack" steps of `.github/workflows/lamplight.yml`.
 - **How:** writes `bob-brainengine.json` (engine, name, version, base, llamaBuild, commit) from BEV/TAG/GITHUB_SHA, or from VERSION/BASE/git.
 - **Re-check on rebase:** nothing in llama.cpp; only the workflow's pack steps.
