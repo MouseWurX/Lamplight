@@ -8481,6 +8481,15 @@ bool server_context::load_model(common_params & params) {
     return impl->load_model(params);
 }
 
+void server_context::unload_failed() {
+    impl->spec.reset();
+    impl->spec_init.reset();
+    impl->ctx_dft   = nullptr;
+    impl->model_dft = nullptr;
+    impl->destroy();
+    impl->have_params_first = false;
+}
+
 void server_context::start_loop() {
     auto & params = impl->params_base;
     impl->queue_tasks.start_loop(params.sleep_idle_seconds * 1000);

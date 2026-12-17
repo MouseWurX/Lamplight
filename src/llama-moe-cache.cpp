@@ -4680,6 +4680,7 @@ struct llama_moe_cache::impl {
     ggml_context_ptr ctx_tl;
     std::vector<moe_cache_lru::fill> tl_rest;
     std::vector<int32_t> tl_from;
+    size_t tl_moved = 0;
     size_t tl_saved = 0, tl_hits = 0, tl_hit_bytes = 0, tl_read_hits = 0, tl_forgot = 0, tl_takes = 0, tl_ip_hits = 0;
 
     void tl_init(bool no_alloc) {
@@ -4792,6 +4793,59 @@ struct llama_moe_cache::impl {
             return false;
         }
         tl_on = true;
+        // Lamplight 0328: the shelf starts full. Experts the cache doesn't hold go up from RAM now, a few of every
+        // layer in turn, so the first words find them on the card instead of waiting for evictions to fill it (the
+        // desktop, Dec 14: an empty shelf wrote ~21 tok/s against 49 without it). LLAMA_MOE_CACHE_TAIL_WARM=0 leaves it empty.
+        size_t warmed = 0;
+        if (getenv("LLAMA_MOE_CACHE_TAIL_WARM") == nullptr || atoi(getenv("LLAMA_MOE_CACHE_TAIL_WARM")) != 0) {
+            for (int32_t ex = 0; !tl_free.empty(); ++ex) {
+                bool any = false;
+                for (group & g : groups) {
+                    if (g.id != tl_dev || g.n_slots == 0) {
+                        continue;
+                    }
+                    for (const int32_t il : g.layers) {
+                        const layer & ly = layers[il];
+                        if (ex >= (int32_t) n_expert_all || ly.experts.empty() || tl_free.empty()) {
+                            continue;
+                        }
+                        any = true;
+                        const int32_t key = g.lru.make_key(il, ex);
+                        const int32_t kl = g.lru.key_layer(key);
+                        if (tl_of.count(key) || (g.lru.slot_map[kl] != nullptr && g.lru.slot_map[kl][ex] < g.n_slots)) {
+                            continue;
+                        }
+                        bool host = true;
+                        for (const ggml_tensor * w : ly.experts) {
+                            host = host && w->buffer != nullptr && ggml_backend_buffer_is_host(w->buffer) && w->data != nullptr;
+                        }
+                        if (!host) {
+                            continue;
+                        }
+                        const int32_t e = tl_get_entry();
+                        if (e < 0) {
+                            break;
+                        }
+                        tl_entry & en = tl_entries[e];
+                        size_t at = 0;
+                        for (const ggml_tensor * w : ly.experts) {
+                            const size_t n = w->nb[2];
+                            ggml_backend_tensor_set(en.t, (const uint8_t *) w->data + (size_t) ex*n, en.off + at, n);
+                            at += n;
+                        }
+                        en.key   = key;
+                        en.stamp = ++tl_clock;
+                        tl_of[key] = e;
+                        tl_fifo.emplace_back(e, en.stamp);
+                        warmed++;
+                    }
+                }
+                if (!any) {
+                    break;
+                }
+            }
+        }
+        LLAMA_LOG_INFO("llama_moe_cache: the shelf: %zu experts put on it from RAM at the start\n", warmed);
         LLAMA_LOG_INFO("llama_moe_cache: the shelf: %zu experts of %.2f MiB fit in the chat memory past cell %u of %u (%.2f MiB in %zu tensors); "
             "the chat takes it back as it grows\n", tl_entries.size(), tl_bytes/1024.0/1024.0, keep, size,
             tl_entries.size()*tl_bytes/1024.0/1024.0, ts.size());
@@ -4938,6 +4992,74 @@ struct llama_moe_cache::impl {
             return;
         }
         ggml_backend_synchronize(devices[tl_dev].backend); // no copy may still go to or from those cells
+        // Lamplight 0328: the experts in the cells taken back move deeper into the shelf, the most recently shelved
+        // first, into free entries or over the longest shelved ones (the least routed lately); only the coldest are
+        // forgotten (the owner, Dec 13: as the chat grows, the least routed experts leave the card first)
+        size_t moved = 0;
+        if (getenv("LLAMA_MOE_CACHE_TAIL_KEEP_HOT") == nullptr || atoi(getenv("LLAMA_MOE_CACHE_TAIL_KEEP_HOT")) != 0) {
+            auto taken = [&](const tl_entry & en) { return en.off < (size_t) to*en.row; };
+            std::vector<int32_t> hot, room;
+            for (size_t e = 0; e < tl_entries.size(); ++e) {
+                const tl_entry & en = tl_entries[e];
+                if (en.dead) {
+                    continue;
+                }
+                if (taken(en)) {
+                    if (en.key >= 0) {
+                        hot.push_back((int32_t) e);
+                    }
+                } else {
+                    room.push_back((int32_t) e);
+                }
+            }
+            std::sort(hot.begin(), hot.end(), [&](int32_t a, int32_t b) { return tl_entries[a].stamp > tl_entries[b].stamp; });
+            // free entries first, then the longest shelved
+            std::sort(room.begin(), room.end(), [&](int32_t a, int32_t b) {
+                const tl_entry & x = tl_entries[a], & y = tl_entries[b];
+                if ((x.key < 0) != (y.key < 0)) {
+                    return x.key < 0;
+                }
+                return x.stamp < y.stamp;
+            });
+            size_t ri = 0;
+            ggml_backend_t backend = devices[tl_dev].backend;
+            for (const int32_t h : hot) {
+                if (ri >= room.size()) {
+                    break;
+                }
+                tl_entry & src = tl_entries[h];
+                tl_entry & dst = tl_entries[room[ri]];
+                if (dst.key >= 0 && dst.stamp >= src.stamp) {
+                    break; // the rest of the taken ones are colder than anything left
+                }
+                ri++;
+                if (dst.key >= 0) {
+                    tl_of.erase(dst.key);
+                }
+                tl_copy(backend, src.t->buffer, (char *) src.t->data + src.off, dst.t->buffer, (char *) dst.t->data + dst.off, tl_bytes);
+                dst.key   = src.key;
+                dst.stamp = src.stamp;
+                dst.pin   = false;
+                tl_of[dst.key] = room[ri - 1];
+                tl_fifo.emplace_back(room[ri - 1], dst.stamp);
+                src.key = -1;
+                moved++;
+            }
+            if (moved > 0) {
+                ggml_backend_synchronize(backend);
+                // the fifo goes oldest first again
+                std::vector<std::pair<int32_t, uint64_t>> f;
+                for (size_t e = 0; e < tl_entries.size(); ++e) {
+                    if (!tl_entries[e].dead && tl_entries[e].key >= 0 && !taken(tl_entries[e])) {
+                        f.emplace_back((int32_t) e, tl_entries[e].stamp);
+                    }
+                }
+                std::sort(f.begin(), f.end(), [](const auto & a, const auto & b) { return a.second < b.second; });
+                tl_fifo.assign(f.begin(), f.end());
+                tl_free.erase(std::remove_if(tl_free.begin(), tl_free.end(), [&](int32_t e) { return tl_entries[e].key >= 0; }), tl_free.end());
+            }
+        }
+        tl_moved += moved;
         size_t forgot = 0;
         for (size_t e = 0; e < tl_entries.size(); ++e) {
             tl_entry & en = tl_entries[e];
@@ -4955,7 +5077,7 @@ struct llama_moe_cache::impl {
         }
         tl_forgot += forgot;
         tl_takes++;
-        LLAMA_LOG_INFO("llama_moe_cache: the shelf: the chat took cells %u to %u back, %zu experts on the shelf forgotten\n", from, to, forgot);
+        LLAMA_LOG_INFO("llama_moe_cache: the shelf: the chat took cells %u to %u back, %zu busier experts moved deeper, %zu on the shelf forgotten\n", from, to, moved, forgot);
     }
 
     // the chat memory was wiped: the shelf is empty, and all of it past the kept cells is lent again

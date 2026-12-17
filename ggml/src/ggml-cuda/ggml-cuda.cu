@@ -98,6 +98,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -122,6 +123,10 @@ void ggml_cuda_error(const char * stmt, const char * func, const char * file, in
     GGML_LOG_ERROR(GGML_CUDA_NAME " error: %s\n", msg);
     GGML_LOG_ERROR("  current device: %d, in function %s at %s:%d\n", id, func, file, line);
     GGML_LOG_ERROR("  %s\n", stmt);
+    // Lamplight 0328: also straight to stderr: a program whose log is written by another thread (llama-server) aborts
+    // before that thread writes these lines (the desktop, Dec 13: only "ggml-cuda.cu:126: CUDA error" was left)
+    fprintf(stderr, GGML_CUDA_NAME " error: %s (device %d, %s at %s:%d: %s)\n", msg, id, func, file, line, stmt);
+    fflush(stderr);
     // abort with GGML_ABORT to get a stack trace
     GGML_ABORT(GGML_CUDA_NAME " error");
 }
@@ -1110,11 +1115,30 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
 
+// Lamplight 0328: a copy from RAM that is only partly page-locked (0109 registers the brain's map up to a RAM budget,
+// and the cut can fall inside an expert) is refused by CUDA with "invalid argument" (the desktop, Dec 13: Qwen 4 GSQ
+// with its experts in RAM died at the first reply, plain and MTP alike). Such a copy goes through a plain bounce copy.
+static void ggml_cuda_h2d_async(void * dst, const void * src, size_t size, cudaStream_t stream) {
+    cudaError_t err = cudaMemcpyAsync(dst, src, size, cudaMemcpyHostToDevice, stream);
+    if (err != cudaErrorInvalidValue) {
+        CUDA_CHECK(err);
+        return;
+    }
+    (void) cudaGetLastError();
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true)) {
+        GGML_LOG_WARN("%s: a copy from partly page-locked RAM was refused; such copies go through a plain bounce copy\n", __func__);
+    }
+    std::vector<uint8_t> tmp((const uint8_t *) src, (const uint8_t *) src + size);
+    CUDA_CHECK(cudaMemcpyAsync(dst, tmp.data(), size, cudaMemcpyHostToDevice, stream));
+    CUDA_CHECK(cudaStreamSynchronize(stream)); // tmp must outlive the copy
+}
+
 static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
-    CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
+    ggml_cuda_h2d_async((char *) tensor->data + offset, data, size, cudaStreamPerThread);
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
 
@@ -2254,7 +2278,35 @@ static bool ggml_backend_buft_is_cuda_host(ggml_backend_buffer_type_t buft) {
     return buft->iface.get_name == ggml_backend_cuda_host_buffer_type_name;
 }
 
+// Lamplight 0328: page-locked RAM this program holds through CUDA (pinned buffers, registered RAM). Windows counts it as
+// the card's shared memory, so the spill watch (0175) takes it off (ggml_backend_cuda_pinned_bytes)
+static std::mutex g_pin_mutex;
+static std::unordered_map<void *, size_t> g_pin_sizes;
+static std::atomic<int64_t> g_pin_bytes{0};
+static void ggml_cuda_pin_add(void * ptr, size_t size) {
+    if (ptr == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_pin_mutex);
+    auto [it, fresh] = g_pin_sizes.emplace(ptr, size);
+    if (fresh) {
+        g_pin_bytes += (int64_t) size;
+    }
+}
+static void ggml_cuda_pin_del(void * ptr) {
+    std::lock_guard<std::mutex> lock(g_pin_mutex);
+    auto it = g_pin_sizes.find(ptr);
+    if (it != g_pin_sizes.end()) {
+        g_pin_bytes -= (int64_t) it->second;
+        g_pin_sizes.erase(it);
+    }
+}
+static int64_t ggml_backend_cuda_pinned_bytes() {
+    return g_pin_bytes.load();
+}
+
 static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buffer) {
+    ggml_cuda_pin_del(buffer->context);
     CUDA_CHECK(cudaFreeHost(buffer->context));
 }
 
@@ -2273,6 +2325,7 @@ static void * ggml_cuda_host_malloc(size_t size) {
         return nullptr;
     }
 
+    ggml_cuda_pin_add(ptr, size);
     return ptr;
 }
 
@@ -2284,11 +2337,13 @@ static void * ggml_backend_cuda_pinned_alloc(size_t size) {
         (void) cudaGetLastError();
         return nullptr;
     }
+    ggml_cuda_pin_add(ptr, size);
     return ptr;
 }
 
 static void ggml_backend_cuda_pinned_free(void * ptr) {
     if (ptr) {
+        ggml_cuda_pin_del(ptr);
         CUDA_CHECK(cudaFreeHost(ptr));
     }
 }
@@ -2308,6 +2363,7 @@ static int ggml_backend_cuda_host_register(void * ptr, size_t size) {
         GGML_LOG_WARN("%s: the driver refused to register %.2f MiB: %s\n", __func__, size/1048576.0, cudaGetErrorString(err));
         return -1;
     }
+    ggml_cuda_pin_add(ptr, size);
     return 0;
 #else
     GGML_UNUSED(ptr);
@@ -2317,6 +2373,7 @@ static int ggml_backend_cuda_host_register(void * ptr, size_t size) {
 }
 
 static void ggml_backend_cuda_host_unregister(void * ptr) {
+    ggml_cuda_pin_del(ptr);
     if (cudaHostUnregister(ptr) != cudaSuccess) {
         (void) cudaGetLastError();
     }
@@ -3804,7 +3861,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
 
     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
 
-    CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
+    ggml_cuda_h2d_async((char *) tensor->data + offset, data, size, cuda_ctx->stream());
 }
 
 static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
@@ -7708,6 +7765,7 @@ bool ggml_backend_cuda_register_host_buffer(void * buffer, size_t size) {
                            size / 1024.0 / 1024.0, cudaGetErrorString(err));
         return false;
     }
+    ggml_cuda_pin_add(buffer, size);
     return true;
 #else
     GGML_UNUSED(buffer);
@@ -7721,6 +7779,7 @@ void ggml_backend_cuda_unregister_host_buffer(void * buffer) {
         return;
     }
 
+    ggml_cuda_pin_del(buffer);
     cudaError_t err = cudaHostUnregister(buffer);
     if (err != cudaSuccess) {
         // clear the error
@@ -8674,6 +8733,10 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     // Lamplight 0048: a CUDA buffer over memory another CUDA buffer owns (the expert cache's borrowed reading)
     if (strcmp(name, "ggml_backend_cuda_buffer_from_ptr") == 0) {
         return (void *)ggml_backend_cuda_buffer_from_ptr;
+    }
+    // Lamplight 0328: page-locked RAM held through CUDA, for the spill watch
+    if (strcmp(name, "ggml_backend_cuda_pinned_bytes") == 0) {
+        return (void *)ggml_backend_cuda_pinned_bytes;
     }
     // Lamplight 0057: pinned memory for the long reads' upload ring
     if (strcmp(name, "ggml_backend_cuda_pinned_alloc") == 0) {

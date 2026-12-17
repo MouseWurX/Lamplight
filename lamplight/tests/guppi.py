@@ -318,9 +318,32 @@ try:
 
     # ---- weights first (rival bench, Dec 6: gpt-oss-20b kept its native chat at f16 with the experts in RAM on 16 GB) ----
     if home_at:
-        plf, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192'})
-        check('weights first: where the whole brain fits beside the chat floor, it stays on the card with a shorter chat',
+        plf, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '0'})
+        check('weights first (shelf off): where the whole brain fits beside the chat floor, it stays on the card with a shorter chat',
               not plf.get('experts_in_ram') and 8192 <= plf.get('n_ctx', 0) < NATIVE, plf)
+        # 0328: the shelf (the owner, Dec 13: load with the most room to move, lend the chat's unused part to speed)
+        pld, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192'})
+        check('shelf: off by default (lost on the desktop, Dec 15)', not pld.get('shelf'), pld)
+        pls, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '1', 'LLAMA_GUPPI_SHELF_KEEP': '4096'})
+        check('shelf (LLAMA_GUPPI_SHELF=1): the experts go to RAM and the chat is the biggest the card holds, the part past the kept cells lent to the cache',
+              pls.get('experts_in_ram') and pls.get('shelf') and pls.get('shelf_keep') == 4096 and pls.get('n_ctx', 0) >= pld.get('n_ctx', 0)
+              and not pls.get('kv_tiers') and any('the shelf: the chat past 4096' in n for n in pls.get('notes', [])), pls)
+        pln, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '1'}, ('-np', '2'))
+        check('shelf: off with two chats at once, and says why', not pln.get('shelf') and
+              any('needs one chat at a time' in n for n in pln.get('notes', [])), pln.get('notes'))
+        plt, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_SHELF': '1'})
+        check('shelf: off under Turbo (Turbo is for more chat)', not plt.get('shelf'), plt)
+        env_s = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), 'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF_KEEP': '4096', 'LLAMA_GUPPI_SHELF': '1'}
+        p, log = serve(18344, env_s, ['-np', '1'])
+        w_shelf, _ = ask(18344)
+        stop(p)
+        ts = text(log)
+        check('shelf: the load lends the chat past the kept cells to the cache', 'llama_moe_cache: the shelf:' in ts and
+              'past cell 4096' in ts, ts[-2000:])
+        p, log = serve(18345, {**env_s, 'LLAMA_GUPPI_SHELF': '0', 'LLAMA_GUPPI_HOME_CHAT': 'native'}, ['-np', '1'])
+        w_plain, _ = ask(18345)
+        stop(p)
+        check('shelf: same words as the same chat without it', w_shelf[1] == w_plain[1] and w_shelf[0] == 64, (w_shelf[2], w_plain[2]))
         check('weights first: the default floor is 64K, and the experts went home only below it', home_at[1].get('chat_floor') == 65536, home_at[1])
         plg, _ = plan_at(home_at[0] * 0.5, {'LLAMA_GUPPI_CHAT_FLOOR': str(NATIVE)})
         check('chat before the cache floor: when the floor squeezes the chat, the cache only gets what the chat leaves',
@@ -426,6 +449,14 @@ try:
         pl, t = plan_at(down[0], {'LLAMA_GUPPI_UBATCH': '2048'}, ('-np', '1', '-ot', 'exps=CPU'))
         check('the same card with the step held at 2048 (LLAMA_GUPPI_UBATCH) would have moved layers off',
               any('moves layers off' in n for n in pl.get('notes', [])), pl.get('notes'))
+
+    # ---- 0328: a load over the card is planned again with a bigger margin, not refused ----
+    p, log = serve(18343, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000', 'LLAMA_GUPPI_TEST_OVER_MIB': '700'}, ['-np', '1'])
+    up = p.poll() is None
+    pl = plan_of(18343).get('plan') or {}
+    stop(p)
+    check('over the card with GUPPI: planned again with the overage added to the margin, and it runs',
+          up and 'planning again with a 1212 MiB margin (was 0)' in text(log) and pl.get('margin_mib') == 1212, (pl.get('margin_mib'), text(log)[-1200:]))
 
     # ---- over the card: always warned; refused with LLAMA_CARD_OVER=refuse (GUPPI off, --fit off, every layer on) ----
     over = ['-np', '1', '-c', str(NATIVE), '--fit', 'off', '-ngl', '99']

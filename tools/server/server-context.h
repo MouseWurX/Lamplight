@@ -71,6 +71,9 @@ struct server_context {
     // returns true on success
     bool load_model(common_params & params);
 
+    // Lamplight 0328: let go of a load that failed (GUPPI's card check), so it can be loaded again with a new plan
+    void unload_failed();
+
     // this function will block main thread until termination
     void start_loop();
 

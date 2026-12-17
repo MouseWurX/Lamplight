@@ -726,9 +726,31 @@ static int server_run_instance(common_params & params, server_role & role, commo
         });
     }
 
+    const common_params params_asked = params; // Lamplight 0328: what the owner asked for, for a second plan
     guppi_plan_load(params); // Lamplight 0287 (LLAMA_GUPPI=1): GUPPI sets the dials before the brain loads
 
-    if (!ctx_server.load_model(params)) {
+    bool loaded = ctx_server.load_model(params);
+    // Lamplight 0328: a load GUPPI planned that came out over the card is planned again with the overage (and 512 MiB)
+    // added to its margin, twice at most, instead of refused (the desktop, Dec 13: plans of 14013 MiB loaded 17064)
+    for (int tries = 0; !loaded && tries < 2 && guppi_enabled() && guppi_card_over_mib() > 0; ++tries) {
+        const char * mv = getenv("LLAMA_GUPPI_MARGIN_MIB");
+        const int64_t margin_was = mv && *mv ? (int64_t) atof(mv) : 1024;
+        const int64_t margin_now = margin_was + guppi_card_over_mib() + 512;
+        SRV_WRN("guppi: the load came out %lld MiB over the card; planning again with a %lld MiB margin (was %lld)\n",
+                (long long) guppi_card_over_mib(), (long long) margin_now, (long long) margin_was);
+        ctx_server.unload_failed();
+        guppi_env_restore();
+#ifdef _WIN32
+        _putenv_s("LLAMA_GUPPI_MARGIN_MIB", std::to_string(margin_now).c_str());
+#else
+        setenv("LLAMA_GUPPI_MARGIN_MIB", std::to_string(margin_now).c_str(), 1);
+#endif
+        params = params_asked;
+        guppi_plan_load(params);
+        loaded = ctx_server.load_model(params);
+    }
+
+    if (!loaded) {
         clean_up();
         ctx_http.join();
         SRV_ERR("%s", "exiting due to model loading error\n");
