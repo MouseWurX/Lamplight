@@ -380,6 +380,8 @@ ggml_tensor * llama_model_inkling2::graph::build_inputs() {
     if (ubatch.token) {
         cur = build_norm(cur, model.tok_norm, nullptr, LLM_NORM_RMS, -1);
     }
+    cur = build_cvec(cur, -1); // Lamplight 0330: the refusal dial's place after the word lookup (off: nothing added)
+    cb(cur, "model.input_embed", -1);
 
     // log-scaled positions: 1 + alpha*log(max(1, (pos + 1)/floor)), multiplies q and r of the full-attention layers
     // Lamplight 0207 (upstream #33060, #33186): built after the embeddings and added to the graph here, not in the first layer
@@ -568,6 +570,7 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
 
     cur = ggml_add(ctx0, ffn_inp, cur);
     ggml_build_forward_expand(gf, cur); // Lamplight 0207
+    cur = build_cvec(cur, il); // Lamplight 0330: control vectors and the refusal dial (off: nothing added)
     cb(cur, "l_out", il);
 
     return cur;

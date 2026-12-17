@@ -5646,7 +5646,11 @@ private:
             for (int32_t l = 1; l < n_layer; l++) {
                 put((size_t) l + 1, l, weight(l), "layer");
             }
-            {
+            // Lamplight 0330: an MTP place only when there is an MTP layer to run it (in the file or an MTP guesser)
+            const bool dft_mtp_ctx = ctx_dft != nullptr && (model_dft == nullptr ||
+                (llama_model_n_layer_nextn(model_dft) > 0 && llama_model_n_embd(model_dft) == n_embd &&
+                 llama_model_n_layer(model_dft) == n_layer));
+            if (llama_model_n_layer_nextn(model_tgt) > 0 || dft_mtp_ctx) {
                 const int32_t l_mtp = has_dir(n_layer) ? n_layer : hi;
                 const float   w_mtp = has_w && w.size() > (size_t) n_layer ? w[n_layer] : weight(n_layer - 1);
                 put((size_t) n_layer + 1, l_mtp, w_mtp, "mtp");
