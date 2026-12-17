@@ -1619,6 +1619,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 
 ### 0335-guppi-vk-parity: GUPPI on Vulkan as on CUDA (the owner, Dec 17)
 - **Key:** `LLAMA_GUPPI_HEAT_SLOW_C` (default `LLAMA_GUPPI_HEAT_C` - 15). `tools/server/server-guppi.h` `guppi_live::heat_slow_c`.
+- **Key 3:** `LLAMA_GUPPI_VK_LEND=1`. `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_buffer_from_ptr` (after `ggml_backend_vk_buffer_get_base`, which returns the context's `sub_base` for a lent part; `free_buffer` only drops the shared VkBuffer), reg proc address `ggml_backend_vk_buffer_from_ptr`; `ggml-vulkan-types.h` `ggml_backend_vk_buffer_context::sub_base`; `src/llama-moe-cache.cpp` lend lookup (after the rpc one); GUPPI `can_lend`. **Re-check on rebase:** the Vulkan buffer interface and `vk_tensor_offset` (offsets from `vk_ptr_base`).
 - **Key 2:** Vulkan keeps chat memory f16: `guppi_plan_load`, after the card list (`floor_f16` set when a card's reg is named Vulkan and `LLAMA_GUPPI_KV_FLOOR` is unset, not Turbo; tests: `LLAMA_GUPPI_TEST_BACKEND=Vulkan`).
 - **How:** `guppi_live::tick` heat block: `slow` needs `n_slow >= 3` and a reading of at least `heat_slow_c`, or no reading (`heat_c < 0`).
 - **Words:** waits only; same words.

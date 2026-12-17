@@ -5190,8 +5190,11 @@ struct llama_moe_cache::impl {
         if (bw_from_ptr == nullptr && reg) {
             bw_from_ptr = (bw_from_ptr_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_buffer_from_ptr"); // the stand-in card of the tests
         }
+        if (bw_from_ptr == nullptr && reg) {
+            bw_from_ptr = (bw_from_ptr_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr"); // Lamplight 0335
+        }
         if (bw_from_ptr == nullptr) {
-            refuse("this card's backend can't lend memory (CUDA, or card sharing for tests)");
+            refuse("this card's backend can't lend memory (CUDA or Vulkan, or card sharing for tests)");
             return;
         }
         bw_order = { bw_g };

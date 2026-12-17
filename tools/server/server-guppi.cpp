@@ -998,11 +998,14 @@ void guppi_plan_load(common_params & p) {
     bool can_lend = !gpus.empty();
     for (ggml_backend_dev_t d : gpus) {
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        // Lamplight 0335: Vulkan can lend too, but GUPPI uses it only with LLAMA_GUPPI_VK_LEND=1 until a card run shows a gain
+        const bool vk_lend = env_str("LLAMA_GUPPI_VK_LEND") == "1" &&
+                             (reg != nullptr && ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr") != nullptr);
         can_lend = can_lend && reg != nullptr && (ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") != nullptr ||
-                                                 ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_buffer_from_ptr") != nullptr);
+                                                 ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_buffer_from_ptr") != nullptr || vk_lend);
     }
     if (on_card && experts_home && !can_lend) {
-        notes.push_back("this card's backend can't lend the expert cache to reads (0048 is CUDA only): reading steps are measured instead");
+        notes.push_back("this card's backend can't lend the expert cache to reads (0048: CUDA; Vulkan with LLAMA_GUPPI_VK_LEND=1): reading steps are measured instead");
     }
     if (on_card && experts_home && can_lend && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
         ub_max = std::max<int32_t>(ub, std::min<int32_t>(16384, step_cap));
