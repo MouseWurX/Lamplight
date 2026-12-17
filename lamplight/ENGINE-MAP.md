@@ -1564,6 +1564,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **What:** `lamplight/bench/mtp-q4/` (the Qwen 4 draft-mtp crash kit; 0300 fixed the crash, its run ended; last at a3bacc61f) and `lamplight/handoffs/qwen-tool-long-code.md` (0296 merged; its one open item is in 0296's section). The owner's ok, Dec 7.
 - **Words:** no change.
 
+### 0336-cvector-qwen4: llama-cvector-generator reads Qwen 4's wide layer output
+- **Why:** Models (handoffs #70) wants a refusal direction for Qwen 4 35B-A3B; the generator only read `l_out-<il>`.
+- **How:** `tools/cvector-generator/cvector-generator.cpp`: `cb_eval` also asks for `l_last-<il>` (3D, rows = ne[2]);
+  `callback_data::save_tensor_for_layer` keeps a 3D tensor as the mean over ne[1] (the hc streams), [n_embd, n_tokens].
+- **Upstream files:** `tools/cvector-generator/cvector-generator.cpp`.
+- **Re-check on rebase:** if upstream renames qwen4exp's layer output or the generator's callback.
+- **Tests:** `lamplight/tests/cvector-qwen4.py`.
+
 ### 0330-refusal-dial-inkling: Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off)
 - **Why:** Bob's follow-up (handoffs #63): Inkling 2 had no `build_cvec`; Bob reads the `refusal` echo as the sign the dial exists.
 - **How:** `src/models/inkling2.cpp`: `build_inputs` calls `build_cvec(cur, -1)` after the embedding norm and names it
