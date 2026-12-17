@@ -359,6 +359,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0331 ple2 | a second hash head into freed rows of the word-pair table (Models, word-table model 1b) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0333 ple2-layers | the second hash head adds at every listed layer (Models #65) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0334 ple2-table | the second hash head's own table (Models #65, spec section 1c) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0336 bob-brainengine-json | every engine folder carries bob-brainengine.json with the true build (Bob, handoffs #69) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 
 ## Removed patches
 
