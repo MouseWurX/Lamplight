@@ -144,6 +144,8 @@ struct guppi_brain {
     bool        mtp_head = false;  // an MTP head in the brain's own file (blk.N.nextn.*)
     int         mtp_layer = -1;    // its block
     int64_t     n_embd = 0, n_expert_used = 0;
+    std::map<int, uint64_t> exps_layer;                      // 0341: each layer's expert tables
+    std::vector<std::pair<std::string, uint64_t>> tensors; // 0341: every tensor's name and size (hand-set RAM placements)
 };
 
 static int64_t gguf_int(const gguf_context * g, const std::string & key, int64_t def) {
@@ -209,12 +211,17 @@ static guppi_brain guppi_read_brain(const std::vector<std::string> & paths) {
             const std::string name = gguf_get_tensor_name(g, i);
             const uint64_t sz = gguf_get_tensor_size(g, i);
             b.bytes += sz;
-            if (name.find("_exps") != std::string::npos) {
-                b.exps_bytes += sz;
-            }
+            b.tensors.emplace_back(name, sz);
             int il = -1;
             char rest[96] = {0};
-            if (sscanf(name.c_str(), "blk.%d.%95s", &il, rest) == 2) {
+            const bool in_blk = sscanf(name.c_str(), "blk.%d.%95s", &il, rest) == 2;
+            if (name.find("_exps") != std::string::npos) {
+                b.exps_bytes += sz;
+                if (in_blk) {
+                    b.exps_layer[il] += sz;
+                }
+            }
+            if (in_blk) {
                 const std::string r = rest;
                 if (r == "nextn.eh_proj.weight") {
                     b.mtp_head = true;
@@ -662,6 +669,9 @@ void guppi_plan_load(common_params & p) {
     }
     double ram_res = -1, ram_avail = -1, ram_commit = -1;
     llama_host_ram_mib(&ram_res, &ram_avail, &ram_commit);
+    if (const double tr = env_num("LLAMA_GUPPI_TEST_RAM_AVAIL_MIB", -1); tr >= 0) {
+        ram_avail = tr; // tests only: a pretended free RAM for the plan (0341)
+    }
 
     // the reading step: 2048 beat FLYX on the 5070 Ti (16 GB); smaller cards get smaller steps, and the live guard
     // takes a step down live when the card can't hold it at the moment
@@ -687,6 +697,8 @@ void guppi_plan_load(common_params & p) {
 
     llama_model_params mp = common_model_params_to_llama(p);
     bool experts_home = false; // the experts stay in RAM and the expert cache holds the busy ones on the card
+    uint64_t exps_home_bytes = b.exps_bytes; // 0341: the experts that live in RAM (less those kept on the card)
+    double   hand_host_mib = 0;              // 0341: other tensors sent to RAM by hand
     const bool user_overrides = !p.tensor_buft_overrides.empty() && p.tensor_buft_overrides[0].pattern != nullptr;
     // Lamplight 0340: hand-set overrides that place no expert (Lightsmith, Dec 18: -ot per_layer_token_embd=CPU) leave
     // the experts to GUPPI, which sends them home behind the hand-set ones instead of squeezing the chat to 4096 and
@@ -766,10 +778,79 @@ void guppi_plan_load(common_params & p) {
             llama_model_tensor_buft_override ov = llm_ffn_exps_cpu_override();
             bool mtp_guess = false;
             const bool spec_mtp_here = guppi_has_guesser(p, &mtp_guess) && mtp_guess;
+            std::vector<int> exps_on_card; // layers whose experts stay on the card
             if (spec_mtp_here && b.mtp_head && b.mtp_layer >= 0) {
-                g_exps_cpu_regex = "^blk\\.(?!" + std::to_string(b.mtp_layer) + "\\.)[0-9]+" + std::string(LLM_FFN_EXPS_REGEX);
-                ov.pattern = g_exps_cpu_regex.c_str();
+                exps_on_card.push_back(b.mtp_layer);
+                exps_home_bytes -= b.exps_layer.count(b.mtp_layer) ? b.exps_layer.at(b.mtp_layer) : 0;
                 notes.push_back("the MTP head's experts stay on the card");
+            }
+            // Lamplight 0341: experts that RAM can't hold stay on the card, whole layers from the last one down (Lightsmith,
+            // Dec 18, handoffs #77: UD-Q4_K_XL with every expert in RAM ran 0.3 GB short of RAM, read the rest from the
+            // drive and wrote 29.5 tok/s where --n-cpu-moe 22 wrote 55). Tensors sent to RAM by hand count against RAM too.
+            // LLAMA_GUPPI_STATIC_EXPS=0: old; LLAMA_GUPPI_STATIC_EXPS_MIB=N keeps at least N MiB of experts on the card (A/B)
+            {
+                double hand_host = 0;
+                for (const auto & t : b.tensors) {
+                    if (t.first.find("_exps") != std::string::npos) {
+                        continue;
+                    }
+                    for (const auto & o : p.tensor_buft_overrides) {
+                        if (o.pattern == nullptr || o.buft == nullptr) {
+                            break;
+                        }
+                        try {
+                            if (std::regex_search(t.first, std::regex(o.pattern))) {
+                                if (ggml_backend_buft_is_host(o.buft)) {
+                                    hand_host += (double) t.second;
+                                }
+                                break;
+                            }
+                        } catch (const std::exception &) {
+                            break;
+                        }
+                    }
+                }
+                hand_host_mib = hand_host / 1048576.0;
+                const double ram_keep = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
+                double want_mib = 0;
+                if (env_str("LLAMA_GUPPI_STATIC_EXPS") != "0" && ram_avail >= 0) {
+                    want_mib = (double) exps_home_bytes/1048576.0 + hand_host_mib - (ram_avail - ram_keep);
+                }
+                want_mib = std::max(want_mib, env_num("LLAMA_GUPPI_STATIC_EXPS_MIB", 0));
+                // at most half the card: the chat and the cache need the rest
+                const double cap_mib = (double) (card_total >> 20) / 2.0;
+                double kept_mib = 0;
+                int n_kept = 0;
+                for (auto lt = b.exps_layer.rbegin(); want_mib > 0 && lt != b.exps_layer.rend(); ++lt) {
+                    if (std::find(exps_on_card.begin(), exps_on_card.end(), lt->first) != exps_on_card.end()) {
+                        continue;
+                    }
+                    const double lm = (double) lt->second / 1048576.0;
+                    if (kept_mib + lm > cap_mib) {
+                        break;
+                    }
+                    exps_on_card.push_back(lt->first);
+                    exps_home_bytes -= lt->second;
+                    kept_mib += lm;
+                    ++n_kept;
+                    if (kept_mib >= want_mib) {
+                        break;
+                    }
+                }
+                if (n_kept > 0) {
+                    notes.push_back("the experts of " + std::to_string(n_kept) + " layer(s) (" + std::to_string((int64_t) kept_mib) +
+                                    " MiB) stay on the card: free RAM (" + std::to_string((int64_t) ram_avail) + " MiB, " +
+                                    std::to_string((int64_t) ram_keep) + " kept free) can't hold every expert" +
+                                    (hand_host_mib > 0 ? " beside " + std::to_string((int64_t) std::ceil(hand_host_mib)) + " MiB sent to RAM by hand" : ""));
+                }
+            }
+            if (!exps_on_card.empty()) {
+                std::string alt;
+                for (const int il : exps_on_card) {
+                    alt += (alt.empty() ? "" : "|") + std::to_string(il);
+                }
+                g_exps_cpu_regex = "^blk\\.(?!(?:" + alt + ")\\.)[0-9]+" + std::string(LLM_FFN_EXPS_REGEX);
+                ov.pattern = g_exps_cpu_regex.c_str();
             }
             // behind any hand-set overrides (the first pattern that matches a tensor places it), keeping the end marker
             if (it == p.tensor_buft_overrides.end()) {
@@ -1250,7 +1331,7 @@ void guppi_plan_load(common_params & p) {
         // Lamplight 0325: only while free RAM holds every expert with RAM_FREE to spare. Registering locks pages, and
         // when the experts don't fit RAM the rest come from the drive while locked pages can't make room (desktop 5070 Ti, Dec 13:
         // a 29 GB brain with 17.5 GB free, 8.6 GB locked, reads at 2-3 tok/s, writing 9-12 tok/s)
-        const double exps_mib = (double) b.exps_bytes / 1048576.0;
+        const double exps_mib = (double) exps_home_bytes / 1048576.0 + hand_host_mib;
         const double ram_keep = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
         const bool   ram_fits = ram_avail < 0 || ram_avail - ram_keep >= exps_mib;
         // Lamplight 0328: 0109 registers half of free RAM at most (and leaves 4096 MiB); only when that holds every

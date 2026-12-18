@@ -1636,6 +1636,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0341-guppi-static-exps: experts RAM can't hold stay on the card (Lightsmith, handoffs #77 card run)
+- **Where:** `tools/server/server-guppi.cpp`: `guppi_brain::exps_layer`, `guppi_brain::tensors` (filled in the gguf read); `guppi_plan_load` "experts stay home" block: `hand_host_mib` (non-expert tensors a hand-set host override matches), the RAM shortfall, whole layers from the last down into `exps_on_card` (with the MTP layer), `g_exps_cpu_regex` excludes them; `exps_home_bytes` and `hand_host_mib` feed the later RAM checks (`ram_fits`, `reg_fits`). Test key `LLAMA_GUPPI_TEST_RAM_AVAIL_MIB` after `llama_host_ram_mib`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only; expert tensor names (`LLM_FFN_EXPS_REGEX`).
+- **Tests:** `lamplight/tests/guppi.py` (0341 block).
+
 ### 0340-guppi-ot-experts: GUPPI sends experts home beside hand-set -ot (Lightsmith, handoffs #77 follow-up)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, after `user_overrides`: `user_places_experts` (each hand-set pattern `std::regex_search`ed against sample expert names; an unreadable pattern counts as placing experts; `LLAMA_GUPPI_OT_EXPERTS=0` forces it), `experts_by_hand`; the "experts stay home" block runs unless `experts_by_hand` and writes its override into the first free entry after the hand-set ones (end marker kept).
 - **Words:** placement only; same words.

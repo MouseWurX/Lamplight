@@ -367,6 +367,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0337 bob-brainengine-json | every engine folder carries bob-brainengine.json with the true build (Bob, handoffs #69) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 | 0338 fit-overrides | --fit works next to hand-set -ot, which stay first (Lightsmith, handoffs #77) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 | 0340 guppi-ot-experts | GUPPI sends the experts to RAM beside hand-set -ot that place no expert (Lightsmith, handoffs #77) | `LLAMA_GUPPI_OT_EXPERTS=0` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
+| 0341 guppi-static-exps | experts that free RAM can't hold stay on the card, whole layers (Lightsmith, handoffs #77) | `LLAMA_GUPPI_STATIC_EXPS=0`, `LLAMA_GUPPI_STATIC_EXPS_MIB` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 
 ## Removed patches
 
