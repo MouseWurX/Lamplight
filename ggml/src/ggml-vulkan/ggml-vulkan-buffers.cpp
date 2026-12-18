@@ -387,6 +387,10 @@ void ggml_vk_host_get(const vk_device& device, const void * ptr, vk_buffer& buf,
 void ggml_vk_ensure_sync_staging_buffer(vk_device& device, size_t size) {
     if (device->sync_staging == nullptr || device->sync_staging->size < size) {
         VK_LOG_MEMORY("ggml_vk_ensure_sync_staging_buffer(" << size << ")");
+        // Lamplight 0335: host staging shows as shared card memory on Windows; say when it grows big
+        if (size >= ((size_t)128 << 20) || (getenv("LLAMA_VK_SCRATCH_LOG") && atoi(getenv("LLAMA_VK_SCRATCH_LOG")) != 0)) {
+            GGML_LOG_INFO("ggml_vulkan: host staging grows %zu -> %zu KiB\n", (size_t)(device->sync_staging ? device->sync_staging->size : 0) >> 10, size >> 10);
+        }
         ggml_vk_destroy_buffer(device->sync_staging);
         device->sync_staging = ggml_vk_create_buffer_check(device, size,
             vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached,
@@ -397,6 +401,10 @@ void ggml_vk_ensure_sync_staging_buffer(vk_device& device, size_t size) {
 void ggml_vk_ensure_sync_staging_buffer(ggml_backend_vk_context * ctx, size_t size) {
     if (ctx->sync_staging == nullptr || ctx->sync_staging->size < size) {
         VK_LOG_MEMORY("ggml_vk_ensure_sync_staging_buffer(" << size << ")");
+        // Lamplight 0335: host staging shows as shared card memory on Windows; say when it grows big
+        if (size >= ((size_t)128 << 20) || (getenv("LLAMA_VK_SCRATCH_LOG") && atoi(getenv("LLAMA_VK_SCRATCH_LOG")) != 0)) {
+            GGML_LOG_INFO("ggml_vulkan: host staging grows %zu -> %zu KiB\n", (size_t)(ctx->sync_staging ? ctx->sync_staging->size : 0) >> 10, size >> 10);
+        }
         ggml_vk_destroy_buffer(ctx->sync_staging);
         ctx->sync_staging = ggml_vk_create_buffer_check(ctx->device, size,
             vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached,

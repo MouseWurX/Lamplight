@@ -1564,6 +1564,27 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **What:** `lamplight/bench/mtp-q4/` (the Qwen 4 draft-mtp crash kit; 0300 fixed the crash, its run ended; last at a3bacc61f) and `lamplight/handoffs/qwen-tool-long-code.md` (0296 merged; its one open item is in 0296's section). The owner's ok, Dec 7.
 - **Words:** no change.
 
+### 0336-cvector-qwen4: llama-cvector-generator reads Qwen 4's wide layer output
+- **Why:** Models (handoffs #70) wants a refusal direction for Qwen 4 35B-A3B; the generator only read `l_out-<il>`.
+- **How:** `tools/cvector-generator/cvector-generator.cpp`: `cb_eval` also asks for `l_last-<il>` (3D, rows = ne[2]);
+  `callback_data::save_tensor_for_layer` keeps a 3D tensor as the mean over ne[1] (the hc streams), [n_embd, n_tokens].
+- **Upstream files:** `tools/cvector-generator/cvector-generator.cpp`.
+- **Re-check on rebase:** if upstream renames qwen4exp's layer output or the generator's callback.
+- **Tests:** `lamplight/tests/cvector-qwen4.py`.
+
+### 0330-refusal-dial-inkling: Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off)
+- **Why:** Bob's follow-up (handoffs #63): Inkling 2 had no `build_cvec`; Bob reads the `refusal` echo as the sign the dial exists.
+- **How:** `src/models/inkling2.cpp`: `build_inputs` calls `build_cvec(cur, -1)` after the embedding norm and names it
+  `model.input_embed`; `build_layer` calls `build_cvec(cur, il)` after the residual add, before `l_out` (the looped
+  `inkling2_loop.cpp` builds every pass through `build_layer`, so its cache slots get it by slot index).
+  `tools/server/server-context.cpp` `set_refusal`: the `mtp` place only when `llama_model_n_layer_nextn(model_tgt) > 0` or an
+  MTP guesser context is loaded.
+- **Kept names (promise to Bob):** request keys `direction`, `weights`, `strength`, `mode`, `gate`, `off`; answer `refusal`
+  with `places` (`at`, `layer`, `direction`, `weight`). Rename only after a handoff to Bob, the old name working for a release.
+- **Upstream files:** `src/models/inkling2.cpp`, `tools/server/server-context.cpp`.
+- **Re-check on rebase:** if upstream adds `build_cvec` to inkling2, keep one call per layer.
+- **Tests:** `lamplight/tests/refusal-dial.py` (inkling2 brain added).
+
 ### 0329-refusal-dial: Bob's live refusal dial, a gated projection set without a reload (off)
 - **Why:** Bob's cube menu (handoffs #58, Dec 13) wants a light refusal switch; stock control vectors needed a reload per switch.
 - **How, engine:** `src/llama-adapter.{h,cpp}`: `llama_adapter_cvec::gate_set` keeps per place (p = il + 1: 0 = word
@@ -1603,6 +1624,17 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** files without the keys: unchanged. Gate 0: the zeroed-rows copy's words exactly (x + 0 is exact).
 - **Re-check on rebase:** the n-gram `ctx` vector in `set_input` (the head reads the same window as head 1); `build_ple`'s return shape.
 - **Tests:** `lamplight/tests/ple2.py <built checkout> [work]`.
+
+### 0335-guppi-vk-parity: GUPPI on Vulkan as on CUDA (the owner, Dec 17)
+- **Key:** `LLAMA_GUPPI_HEAT_SLOW_C` (default `LLAMA_GUPPI_HEAT_C` - 15). `tools/server/server-guppi.h` `guppi_live::heat_slow_c`.
+- **Key 3:** `LLAMA_GUPPI_VK_LEND=1`. `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_buffer_from_ptr` (after `ggml_backend_vk_buffer_get_base`, which returns the context's `sub_base` for a lent part; `free_buffer` only drops the shared VkBuffer), reg proc address `ggml_backend_vk_buffer_from_ptr`; `ggml-vulkan-types.h` `ggml_backend_vk_buffer_context::sub_base`; `src/llama-moe-cache.cpp` lend lookup (after the rpc one); GUPPI `can_lend`. **Re-check on rebase:** the Vulkan buffer interface and `vk_tensor_offset` (offsets from `vk_ptr_base`).
+- **Key 2:** `LLAMA_GUPPI_VK_WARM` (on with GUPPI on Vulkan) sets `LLAMA_WARMUP_FULL_STEP=1`: `common/common.cpp` `common_init_from_params` warm-up pads its tokens to one whole step (`llama_n_ubatch`). `LLAMA_GUPPI_VK_MARGIN_MIB` (default 1024): `guppi_plan_load`, after the card list, raises `margin` when a card's reg is named Vulkan and `LLAMA_GUPPI_MARGIN_MIB` is unset (tests: `LLAMA_GUPPI_TEST_BACKEND=Vulkan`). `LLAMA_GUPPI_FREE_FIX` (on): `tools/server/server-context.cpp` GUPPI tick spill block also fires when `guppi_free_now_mib` < `llama_live_guard_margin_mib` while idle, and drops a spill while the card has 512 MiB over that (test key `LLAMA_GUPPI_TEST_FREE`); `guppi_settle_at_load` (from `guppi_start`, with `LLAMA_WARMUP_FULL_STEP`) remakes the context with a bigger `LLAMA_MOE_CACHE_FILL_SPARE_MIB` until free >= kept + `LLAMA_GUPPI_SETTLE_HEADROOM_MIB` (512), twice at most. `LLAMA_VK_SCRATCH_LOG=1`: `ggml-vulkan.cpp` `ggml_vk_preallocate_buffers` logs scratch growth with the op (`vk_scratch_op`, set in `ggml_vk_build_graph`), `ggml-vulkan-buffers.cpp` `ggml_vk_ensure_sync_staging_buffer` logs host staging growth; 128 MiB and up always.
+- **Live guard:** `src/llama-live-guard.cpp` `check_edge`: a spill counts only while the card has less than `margin` + 512 MiB free.
+- **Cards:** `guppi_plan_load` "the cards": `p.devices` (-dev) if set, else GPU-type devices, IGPU only when none (mirrors `llama_model_load`'s pick in `src/llama.cpp`; re-check on rebase).
+- **How:** `guppi_live::tick` heat block: `slow` needs `n_slow >= 3` and a reading of at least `heat_slow_c`, or no reading (`heat_c < 0`).
+- **Words:** waits only; same words.
+- **Re-check on rebase:** ours only (server-guppi).
+- **Tests:** `lamplight/tests/guppi.py` (heat block).
 
 ### 0337-bob-brainengine-json: the build marker Bob reads, in every engine folder (Bob, handoffs #69)
 - **Where:** `lamplight/ci/brainengine-json.sh`; called from the Windows and Linux "Pack" steps of `.github/workflows/lamplight.yml`.

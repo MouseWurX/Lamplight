@@ -83,9 +83,28 @@ struct callback_data {
 
         // copy tensor data
         auto n_bytes = ggml_nbytes(t);
-        struct ggml_tensor * t_layer = ggml_new_tensor_2d(ctx_ggml, t->type, t->ne[0], t->ne[1]);
-        t_layer->data = malloc(n_bytes); // TODO @ngxson : get rid of this malloc somehow
-        ggml_backend_tensor_get(t, t_layer->data, 0, n_bytes);
+        // Lamplight 0336: a wide residual (Qwen 4's l_last, [n_embd, hc, n_tokens]) is kept as the mean over its hc
+        // streams, n_embd a row, as llama-act-dump does (0332) and in the space the control vector is added to
+        const int64_t n_rows = ggml_n_dims(t) == 3 ? t->ne[2] : t->ne[1];
+        struct ggml_tensor * t_layer = ggml_new_tensor_2d(ctx_ggml, t->type, t->ne[0], n_rows);
+        t_layer->data = malloc(ggml_nbytes(t_layer)); // TODO @ngxson : get rid of this malloc somehow
+        if (ggml_n_dims(t) == 3) {
+            std::vector<float> wide(ggml_nelements(t));
+            ggml_backend_tensor_get(t, wide.data(), 0, n_bytes);
+            float * dst = (float *) t_layer->data;
+            const int64_t ne0 = t->ne[0], hc = t->ne[1];
+            for (int64_t r = 0; r < n_rows; r++) {
+                for (int64_t i = 0; i < ne0; i++) {
+                    double sum = 0.0;
+                    for (int64_t h = 0; h < hc; h++) {
+                        sum += wide[(r*hc + h)*ne0 + i];
+                    }
+                    dst[r*ne0 + i] = (float) (sum / hc);
+                }
+            }
+        } else {
+            ggml_backend_tensor_get(t, t_layer->data, 0, n_bytes);
+        }
         ggml_set_name(t_layer, ggml_get_name(t));
         //print_debug_tensor(t_layer);
 
@@ -329,13 +348,16 @@ static std::vector<std::string> ctrlvec_load_prompt_file(std::string path, bool 
 static bool cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
     auto * cb_data = (callback_data *) user_data;
     static const char * l_out_name = "l_out";
-    const bool is_l_out = strncmp(t->name, l_out_name, strlen(l_out_name)) == 0;
+    // Lamplight 0336: Qwen 4 (qwen4exp) names its layer output "l_last-<il>", hc-wide [n_embd, hc, n_tokens]
+    static const char * l_last_name = "l_last-";
+    const bool is_wide  = strncmp(t->name, l_last_name, strlen(l_last_name)) == 0 && ggml_n_dims(t) == 3;
+    const bool is_l_out = strncmp(t->name, l_out_name, strlen(l_out_name)) == 0 || is_wide;
 
     if (ask) {
-        return is_l_out;
+        return is_l_out || strncmp(t->name, l_last_name, strlen(l_last_name)) == 0;
     }
 
-    if (!is_l_out || t->ne[1] != cb_data->n_tokens) {
+    if (!is_l_out || (is_wide ? t->ne[2] : t->ne[1]) != cb_data->n_tokens) {
         return true;
     }
 
