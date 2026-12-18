@@ -4661,6 +4661,11 @@ struct llama_pinned_upload {
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
         auto pin_alloc = reg ? (alloc_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_pinned_alloc") : nullptr;
         pin_free       = reg ? (free_t)  ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_pinned_free")  : nullptr;
+        // Lamplight 0339: Vulkan's host memory the card reads straight from (LLAMA_MOE_PINNED_UPLOAD_VK=1, off unless set)
+        if (reg && !(pin_alloc && pin_free) && getenv("LLAMA_MOE_PINNED_UPLOAD_VK") && atoi(getenv("LLAMA_MOE_PINNED_UPLOAD_VK")) != 0) {
+            pin_alloc = (alloc_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_pinned_alloc");
+            pin_free  = (free_t)  ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_pinned_free");
+        }
         for (int i = 0; i < 2; i++) {
             if (pin_alloc && pin_free) {
                 pin[i] = pin_alloc(slot_bytes);
