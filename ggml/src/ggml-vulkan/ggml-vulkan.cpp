@@ -13763,6 +13763,7 @@ void ggml_vk_leaky_relu(ggml_backend_vk_context * ctx, vk_context& subctx, const
     ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_LEAKY_RELU, std::move(p));
 }
 
+static thread_local const ggml_tensor * vk_scratch_op = nullptr;
 void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subctx) {
 #if defined(GGML_VULKAN_RUN_TESTS)
     const std::vector<size_t> vals {
@@ -13864,6 +13865,21 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
         ctx->compute_ctx = subctx;
     }
 
+    // Lamplight 0335: these scratch buffers sit outside the graph's reserve, so a plan that counts only the reserve
+    // misses them; say when one grows big (LLAMA_VK_SCRATCH_LOG=1 says every growth)
+    {
+        static const bool log_all = getenv("LLAMA_VK_SCRATCH_LOG") && atoi(getenv("LLAMA_VK_SCRATCH_LOG")) != 0;
+        auto say = [&](const char * name, const vk_buffer & b, size_t want) {
+            const size_t have = b ? b->size : 0;
+            if (want > have && (log_all || want >= ((size_t)128 << 20))) {
+                GGML_LOG_INFO("ggml_vulkan: %s scratch grows %zu -> %zu KiB (%s %s)\n", name, have >> 10, want >> 10,
+                              vk_scratch_op ? ggml_op_desc(vk_scratch_op) : "?", vk_scratch_op ? vk_scratch_op->name : "");
+            }
+        };
+        say("x", ctx->prealloc_x, ctx->prealloc_size_x);
+        say("y", ctx->prealloc_y, ctx->prealloc_size_y);
+        say("split_k", ctx->prealloc_split_k, ctx->prealloc_size_split_k);
+    }
     if (ctx->prealloc_x == nullptr || (ctx->prealloc_size_x > 0 && ctx->prealloc_x->size < ctx->prealloc_size_x)) {
         VK_LOG_MEMORY("ggml_vk_preallocate_buffers(x_size: " << ctx->prealloc_size_x << ")");
         // Resize buffer
@@ -13912,6 +13928,7 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
 
     VK_LOG_DEBUG("ggml_vk_build_graph(" << node << ", " << ggml_op_name(node->op) << ")");
     ctx->semaphore_idx = 0;
+    vk_scratch_op = node;
 
     ggml_tensor * src0 = node->src[0];
     ggml_tensor * src1 = node->src[1];
