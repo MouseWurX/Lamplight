@@ -116,6 +116,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0315 live-cvec-act-dump | a control vector set live, and the hidden state after every layer (lab only, off) | `LAMPLIGHT_LIVE_CONTROL_VECTOR=1`, `--control-vector`, `--control-vector-scaled`, `GET /control-vector`, `POST /control-vector` +1 | off (lab only) | - | all | card | Forge | next only |
 | 0329 refusal-dial | Bob's live refusal dial, a gated projection set without a reload (off) | `LAMPLIGHT_REFUSAL_DIAL=1`, `--refusal-dial`, `POST /context`, `GET /props`, `--control-vector-scaled` | off (its key turns it on) | - | all | card | Lamplight | next only (PR open) |
 | 0330 refusal-dial-inkling | Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off) | `LAMPLIGHT_REFUSAL_DIAL=1`, `--refusal-dial`, `--control-vector` | off (its key turns it on) | - | all | card | Lamplight | next only (PR open) |
+| 0336 cvector-qwen4 | llama-cvector-generator reads Qwen 4's wide layer output | `llama-cvector-generator` | on (tool) | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 | 0315 live-cvec-act-dump | a control vector set live, and the hidden state after every layer (lab only, off) | `LAMPLIGHT_LIVE_CONTROL_VECTOR=1`, `--control-vector`, `--control-vector-scaled`, `GET /control-vector`, `POST /control-vector` +1 | off (lab only) | - | all | card | Forge | not in a commit (notes only) |
 | 0332 act-dump-qwen4 | act-dump's stream on Qwen 4 (hc mean), and the stream entering a layer (lab only) | `--act-at` | off (lab only) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
@@ -363,6 +364,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0333 ple2-layers | the second hash head adds at every listed layer (Models #65) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0334 ple2-table | the second hash head's own table (Models #65, spec section 1c) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0335 guppi-vk-parity | GUPPI on Vulkan as on CUDA (the owner, Dec 17) | `LLAMA_GUPPI_HEAT_SLOW_C`, `LLAMA_GUPPI_VK_WARM=0`, `LLAMA_GUPPI_FREE_FIX=0`, `LLAMA_GUPPI_SETTLE_HEADROOM_MIB`, `LLAMA_GUPPI_VK_MARGIN_MIB`, `LLAMA_GUPPI_VK_LEND=1`, `LLAMA_VK_SCRATCH_LOG=1` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
+| 0337 bob-brainengine-json | every engine folder carries bob-brainengine.json with the true build (Bob, handoffs #69) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 
 ## Removed patches
 

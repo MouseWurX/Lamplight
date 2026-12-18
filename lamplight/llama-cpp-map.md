@@ -103,10 +103,12 @@ These aren't in llama.cpp at all; they come only from our patches.
   Qwen 4's graph now calls `build_cvec`; `--control-vector-scaled` splits at the last `:`.
 - `src/models/inkling2.cpp`, `tools/server/server-context.cpp` (0330): Inkling 2 calls `build_cvec` (layers and word
   lookup); the refusal dial's `mtp` place only when an MTP layer runs.
+- `tools/cvector-generator/cvector-generator.cpp` (0336): reads Qwen 4's `l_last-<il>` (hc mean), as act-dump (0332).
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
 - `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
 - `lamplight/ci/build-ui.sh`: builds the web UI from our source for releases (0298).
+- `lamplight/ci/brainengine-json.sh` (0337): writes `bob-brainengine.json` beside llama-server in every download and desktop engine folder (Bob reads the build from it). No llama.cpp file changes.
 - `lamplight/AGENTS.md`, `CONTEXT.md` in each `lamplight/` working folder, `lamplight/_archive/`, `lamplight/ci/check-paths.sh` (0323): the routing guide, folder contracts, archive and the named-paths check. Root `CLAUDE.md` is one line pointing at `lamplight/AGENTS.md`; root `AGENTS.md` stays llama.cpp's. No llama.cpp file changes.
 
 ## Where the engine can reach the network
