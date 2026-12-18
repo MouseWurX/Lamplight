@@ -838,7 +838,11 @@ void guppi_plan_load(common_params & p) {
                     }
                 }
                 if (n_kept > 0) {
-                    notes.push_back("the experts of " + std::to_string(n_kept) + " layer(s) (" + std::to_string((int64_t) kept_mib) +
+                    std::string which;
+                    for (size_t k = exps_on_card.size() - n_kept; k < exps_on_card.size(); ++k) {
+                        which += (which.empty() ? "" : ",") + std::to_string(exps_on_card[k]);
+                    }
+                    notes.push_back("the experts of " + std::to_string(n_kept) + " layer(s) (" + which + "; " + std::to_string((int64_t) kept_mib) +
                                     " MiB) stay on the card: free RAM (" + std::to_string((int64_t) ram_avail) + " MiB, " +
                                     std::to_string((int64_t) ram_keep) + " kept free) can't hold every expert" +
                                     (hand_host_mib > 0 ? " beside " + std::to_string((int64_t) std::ceil(hand_host_mib)) + " MiB sent to RAM by hand" : ""));
@@ -1270,6 +1274,31 @@ void guppi_plan_load(common_params & p) {
     // with the experts in RAM a shorter draft may win (Lightsmith, Dec 8, ~13 GB of experts in RAM, likely the old head:
     // n-max 3 at 0.97x plain, n-max 1 at 1.05x; but the new head measured ~2x plain at n-max 3 with experts in RAM).
     // Off until a card run shows it beats n-max 3 on the new head: LLAMA_GUPPI_MTP_RAM_NMAX=1 sets it.
+    // Lamplight 0342: MTP drafting off when most of the experts live in RAM: every drafted word the brain checks reads
+    // its experts from RAM too (Lightsmith, Dec 18, handoffs #77, UD-Q4_K_XL with 3.9 GB of experts on the card and a
+    // ~4 GB cache of ~21 GB: MTP on wrote 39.9 tok/s, off 55.4). The share on the card = experts kept there plus the
+    // cache the card has left. LLAMA_GUPPI_MTP_RAM_SHARE (default 0.5; 0 keeps MTP on, the old way)
+    double mtp_share = -1;
+    if (mtp_by_guppi && experts_home && on_card && b.exps_bytes > 0) {
+        const std::vector<double> need = predict(pick, n);
+        double cache_est = 0;
+        for (size_t i = 0; i < need.size() && i < avail.size(); ++i) {
+            cache_est += (double) avail[i] - need[i];
+        }
+        cache_est = std::max(0.0, cache_est);
+        mtp_share = std::min(1.0, ((double) (b.exps_bytes - exps_home_bytes) + cache_est) / (double) b.exps_bytes);
+        const double share_min = env_num("LLAMA_GUPPI_MTP_RAM_SHARE", 0.5);
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%.0f%%", 100.0*mtp_share);
+        if (share_min > 0 && mtp_share < share_min) {
+            p.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
+            mtp_by_guppi = false;
+            notes.push_back(std::string("MTP drafting off: only ") + buf + " of the experts sit on the card (kept or cached), and "
+                            "each drafted word checked reads the rest from RAM (LLAMA_GUPPI_MTP_RAM_SHARE=0 keeps it on)");
+        } else {
+            notes.push_back(std::string("MTP drafting stays on: ") + buf + " of the experts sit on the card (kept or cached)");
+        }
+    }
     if (const int nm = (int) env_num("LLAMA_GUPPI_MTP_RAM_NMAX", 0); mtp_by_guppi && experts_home && nm > 0 &&
         nm != p.speculative.draft.n_max) {
         said("MTP draft n-max (experts in RAM)", std::to_string(p.speculative.draft.n_max), std::to_string(nm));
@@ -1396,6 +1425,9 @@ void guppi_plan_load(common_params & p) {
     plan["shelf"]          = shelf;
     plan["shelf_keep"]     = shelf ? (int64_t) env_num("LLAMA_MOE_CACHE_TAIL_KEEP", 0) : (int64_t) 0;
     plan["moe_cache_floor_mib"] = (int64_t) (cache_floor / 1048576.0);
+    if (mtp_share >= 0) {
+        plan["mtp_experts_on_card_share"] = mtp_share;
+    }
     plan["moe_cache_fill"] = experts_home;
     plan["card_room_mib"]  = (int64_t) card_free;
     plan["margin_mib"]     = (int64_t) (margin >> 20);

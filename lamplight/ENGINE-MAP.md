@@ -1636,6 +1636,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0342-guppi-mtp-ram-share: MTP off when most experts live in RAM (Lightsmith, handoffs #77 card run)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the `LLAMA_GUPPI_MTP_RAM_NMAX` block: `mtp_share` = (experts kept on the card + sum of `avail` less `predict(pick, n)`) / `exps_bytes`; below `LLAMA_GUPPI_MTP_RAM_SHARE` sets `p.speculative.types = {NONE}` and clears `mtp_by_guppi`. Plan JSON `mtp_experts_on_card_share`. 0341's kept-layer note names the layers.
+- **Words:** MTP off gives plain decoding's words.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/guppi-mtp.py` (0342 rows).
+
 ### 0341-guppi-static-exps: experts RAM can't hold stay on the card (Lightsmith, handoffs #77 card run)
 - **Where:** `tools/server/server-guppi.cpp`: `guppi_brain::exps_layer`, `guppi_brain::tensors` (filled in the gguf read); `guppi_plan_load` "experts stay home" block: `hand_host_mib` (non-expert tensors a hand-set host override matches), the RAM shortfall, whole layers from the last down into `exps_on_card` (with the MTP layer), `g_exps_cpu_regex` excludes them; `exps_home_bytes` and `hand_host_mib` feed the later RAM checks (`ram_fits`, `reg_fits`). Test key `LLAMA_GUPPI_TEST_RAM_AVAIL_MIB` after `llama_host_ram_mib`.
 - **Words:** placement only; same words.

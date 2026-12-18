@@ -216,13 +216,21 @@ try:
     check(f'{name}: the same words on both passes', words[0] is not None and words[0] == words[1], words)
     # experts in RAM: n-max 1 (Lightsmith, Dec 8: n-max 3 at 0.97x plain with ~13 GB of experts in RAM, n-max 1 at 1.05x)
     name = 'Qwen 4 with its MTP head, experts in RAM'
-    plan, t, d, _ = run(name, 18803, [], model=q4, card_kib='20000')
+    keep_mtp = {'LLAMA_GUPPI_MTP_RAM_SHARE': '0'}  # 0342 would turn MTP off on this small card; these rows check MTP with experts in RAM
+    plan, t, d, _ = run(name, 18803, [], model=q4, card_kib='20000', env_more=keep_mtp)
     check(f'{name}: the experts went to RAM, the draft stays 3 long by default', plan.get('experts_in_ram') and
           not any('n-max (experts in RAM)' in n for n in plan.get('notes', [])), plan.get('notes'))
     check(f'{name}: the MTP head\'s own experts stay on the card', any("MTP head's experts stay on the card" in n for n in plan.get('notes', [])), plan.get('notes'))
-    plan, t, d, _ = run(name + ', LLAMA_GUPPI_MTP_RAM_NMAX=1', 18804, [], model=q4, card_kib='20000', env_more={'LLAMA_GUPPI_MTP_RAM_NMAX': '1'})
+    plan, t, d, _ = run(name + ', LLAMA_GUPPI_MTP_RAM_NMAX=1', 18804, [], model=q4, card_kib='20000', env_more={**keep_mtp, 'LLAMA_GUPPI_MTP_RAM_NMAX': '1'})
     check(f'{name}: LLAMA_GUPPI_MTP_RAM_NMAX=1 drafts 1 word a round', plan.get('experts_in_ram') and
           any('n-max (experts in RAM) 3 -> 1' in n for n in plan.get('notes', [])), plan.get('notes'))
+    # 0342: most experts in RAM -> MTP off (Lightsmith, Dec 18: 39.9 tok/s with MTP, 55.4 without)
+    name = 'Qwen 4 with its MTP head, most experts in RAM'
+    plan, t, d, _ = run(name, 18805, [], model=q4, card_kib='20000', want_drafts=False)
+    check(f'{name}: GUPPI turns MTP drafting off and says how much of the experts sit on the card',
+          'MTP drafting off: only' in t and 'of the experts sit on the card' in t, t[-1500:])
+    plan, t, d, _ = run(name + ', roomy card', 18806, [], model=q4, card_kib='4000000', want_drafts=False)
+    check(f'{name}: the whole brain on a roomy card keeps MTP (no share rule)', 'MTP drafting off: only' not in t and 'MTP drafting on' in t, t[-800:])
     name = 'Qwen 4 with its MTP head, LLAMA_GUPPI_MTP=0'
     plan, t, d, _ = run(name, 18802, [], model=q4, env_more={'LLAMA_GUPPI_MTP': '0'}, want_drafts=False)
     # (the tiny test file's MTP block doesn't load without MTP, so only the plan's log is read here)
