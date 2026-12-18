@@ -16,7 +16,8 @@
 #   weights first: the whole brain stays on the card while it holds LLAMA_GUPPI_CHAT_FLOOR (64K) of chat;
 #   the guesser (a draft brain) is measured and counted; over the card: warned, refused with GUPPI (MTP: guppi-mtp.py);
 #   Vulkan (0335): the warm-up reads one whole step (LLAMA_GUPPI_VK_WARM=0 off), LLAMA_GUPPI_VK_MARGIN_MIB raises the
-#     margin; a card short of the free memory it keeps while idle gives the expert cache back (LLAMA_GUPPI_FREE_FIX=0 off);
+#     margin; a card short of the free memory it keeps while idle gives the expert cache back (LLAMA_GUPPI_FREE_FIX=0 off),
+#     settled at load after the warm-up; shared use with a roomy card is no spill;
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
 #     goes on; the reply has every word and the same words as a reply that never moved; the card coming back moves it
@@ -241,8 +242,10 @@ try:
 
     # ---- spill into shared RAM: the expert cache leaves more room and the context is made again ----
     spillf = os.path.join(WORK, 'spill.txt'); open(spillf, 'w').write('0\n')
+    # 0335: a real spill comes with a full card (800 MiB free: over the 512 kept, under the 1024 that rules a spill out)
+    fullf = os.path.join(WORK, 'full.txt'); open(fullf, 'w').write('800\n')
     p, log = serve(18316, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '150',
-                           'LLAMA_GUPPI_TEST_SPILL': spillf}, ['-np', '1'])
+                           'LLAMA_GUPPI_TEST_SPILL': spillf, 'LLAMA_GUPPI_TEST_FREE': fullf}, ['-np', '1'])
     time.sleep(0.6)
     open(spillf, 'w').write('600\n'); time.sleep(1.5)
     st = plan_of(18316).get('live', {}).get('last') or {}
@@ -271,6 +274,23 @@ try:
     time.sleep(2.0)
     stop(p)
     check('LLAMA_GUPPI_FREE_FIX=0: short of free does nothing (0335)', 'MiB short' not in text(log), '')
+
+    # ---- 0335: Vulkan settles at load, after its whole-step warm-up; a card with room didn't spill ----
+    open(freef, 'w').write('200\n')
+    p, log = serve(18319, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '100000',
+                           'LLAMA_GUPPI_TEST_FREE': freef, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}, ['-np', '1'])
+    (n_tok, _, _), _ = ask(18319, 16)
+    stop(p)
+    t = text(log)
+    check('Vulkan: free 200 MiB after the whole-step warm-up, settled at load (twice at most), still answers (0335)',
+          len(re.findall('after the whole-step warm-up the card has 200 MiB free \\(wants 1024\\)', t)) == 2 and n_tok == 16,
+          re.findall('after the whole-step warm-up[^\n]*', t))
+    open(freef, 'w').write('4000\n'); open(spillf, 'w').write('600\n')
+    p, log = serve(18320, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '150',
+                           'LLAMA_GUPPI_TEST_FREE': freef, 'LLAMA_GUPPI_TEST_SPILL': spillf}, ['-np', '1'])
+    time.sleep(1.5)
+    stop(p)
+    check('shared use of 600 MiB with 4000 MiB of the card free is not a spill (0335)', 'spilled 600' not in text(log), '')
 
     # ---- game (LLAMA_GUPPI_GAME=1) ----
     cardf = os.path.join(WORK, 'card.txt'); open(cardf, 'w').write('8000\n')

@@ -1660,6 +1660,47 @@ private:
         return lo;
     }
 
+    // free card memory now: the test file, else a fresh read of the cards
+    int64_t guppi_free_now_mib() const {
+        const double tf = guppi_test_read("LLAMA_GUPPI_TEST_FREE");
+        return tf > -2 ? (int64_t) tf : guppi_card_free_mib();
+    }
+
+    // Lamplight 0335: after a whole-step warm-up (Vulkan) the card's real use shows, so the expert cache is made
+    // smaller right at load until the card keeps the live guard's free memory plus headroom, before any prompt
+    // (npc Dec 17: the live check fixed it when it had time, 49-72 tok/s writes; when the first prompt came first,
+    // the read filled the card and the writes ran at 18-20)
+    void guppi_settle_at_load() {
+        const char * fs = getenv("LLAMA_WARMUP_FULL_STEP");
+        const char * ff = getenv("LLAMA_GUPPI_FREE_FIX");
+        if (fs == nullptr || atoi(fs) == 0 || (ff != nullptr && atoi(ff) == 0) || getenv("LLAMA_MOE_CACHE_FILL") == nullptr) {
+            return;
+        }
+        const char * hr = getenv("LLAMA_GUPPI_SETTLE_HEADROOM_MIB");
+        const int64_t headroom = hr && atoll(hr) >= 0 ? atoll(hr) : 512;
+        for (int i = 0; i < 2; i++) {
+            const int64_t free_now = guppi_free_now_mib();
+            const int64_t want = (int64_t) llama_live_guard_margin_mib(ctx_tgt) + headroom;
+            if (free_now < 0 || free_now >= want) {
+                return;
+            }
+            const char * sp = getenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB");
+            const int64_t spare = (sp ? atoll(sp) : 512) + (want - free_now);
+#ifdef _WIN32
+            _putenv_s("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(spare).c_str());
+#else
+            setenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(spare).c_str(), 1);
+#endif
+            json mv = json::object();
+            const bool ok = guppi_move(params_base, mv);
+            SRV_INF("guppi: after the whole-step warm-up the card has %lld MiB free (wants %lld); the expert cache now leaves %lld MiB free (context made again: %s)\n",
+                    (long long) free_now, (long long) want, (long long) spare, ok ? "yes" : "FAILED");
+            if (!ok) {
+                return;
+            }
+        }
+    }
+
     double guppi_ram_free_mib() const {
         const double t = guppi_test_read("LLAMA_GUPPI_TEST_RAM_FREE");
         if (t > -2) {
@@ -1893,11 +1934,19 @@ private:
             int64_t short_mib = 0;
             const char * ff = getenv("LLAMA_GUPPI_FREE_FIX");
             if (spill <= limit && (ff == nullptr || atoi(ff) != 0)) {
-                double tf = guppi_test_read("LLAMA_GUPPI_TEST_FREE");
-                const int64_t free_now = tf > -2 ? (int64_t) tf : llama_live_guard_free_mib(ctx_tgt);
+                const int64_t free_now = guppi_free_now_mib();
                 const int64_t keep = (int64_t) llama_live_guard_margin_mib(ctx_tgt);
                 if (spill <= limit && free_now >= 0 && keep > 0 && free_now < keep) {
                     short_mib = keep - free_now;
+                }
+            }
+            // a card with room to spare didn't spill: on Vulkan under Windows the host-side buffers count as shared
+            // memory (~450 MiB on the desktop right after load, Dec 17, with 1-2 GB of the card free)
+            if (spill > limit) {
+                const int64_t free_now = guppi_free_now_mib();
+                const int64_t keep = (int64_t) llama_live_guard_margin_mib(ctx_tgt);
+                if (free_now >= 0 && free_now >= keep + 512) {
+                    spill = 0;
                 }
             }
             if (spill > limit || short_mib > 0) {
@@ -1990,6 +2039,7 @@ private:
                 gup.game ? (gup_pause ? " gives the card back to a game (replies pause)" : " gives the card back to a game (replies go on on the processor)") : "");
         if (spill_watch) {
             SRV_INF("%s", "guppi: watches the card for spill into shared RAM\n");
+            guppi_settle_at_load();
         }
         if (gup.heat) {
             const double c = guppi_heat_c();
