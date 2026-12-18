@@ -365,6 +365,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0334 ple2-table | the second hash head's own table (Models #65, spec section 1c) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0335 guppi-vk-parity | GUPPI on Vulkan as on CUDA (the owner, Dec 17) | `LLAMA_GUPPI_HEAT_SLOW_C`, `LLAMA_GUPPI_VK_WARM=0`, `LLAMA_GUPPI_FREE_FIX=0`, `LLAMA_GUPPI_SETTLE_HEADROOM_MIB`, `LLAMA_GUPPI_VK_MARGIN_MIB`, `LLAMA_GUPPI_VK_LEND=1`, `LLAMA_VK_SCRATCH_LOG=1` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 | 0337 bob-brainengine-json | every engine folder carries bob-brainengine.json with the true build (Bob, handoffs #69) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
+| 0338 fit-overrides | --fit works next to hand-set -ot, which stay first (Lightsmith, handoffs #77) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 
 ## Removed patches
 
