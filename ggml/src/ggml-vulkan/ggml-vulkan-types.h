@@ -1423,6 +1423,7 @@ struct ggml_backend_vk_buffer_context {
     vk_device_ref device;
     vk_buffer dev_buffer;
     std::string name;
+    void * sub_base = nullptr; // Lamplight 0335: a lent part of another buffer (ggml_backend_vk_buffer_from_ptr) starts here
 
     ggml_backend_vk_buffer_context(vk_device_ref device, vk_buffer&& dev_buffer, std::string& name) :
         device(device),

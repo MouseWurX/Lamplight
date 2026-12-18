@@ -566,7 +566,7 @@ void guppi_plan_load(common_params & p) {
     const bool turbo     = env_on("LLAMA_GUPPI_TURBO");
     const bool yarn      = env_on("LLAMA_GUPPI_YARN");
     const bool floor_f16 = env_str("LLAMA_GUPPI_KV_FLOOR") == "f16";
-    const int64_t margin = (int64_t) (env_num("LLAMA_GUPPI_MARGIN_MIB", 1024) * 1048576.0);
+    int64_t margin       = (int64_t) (env_num("LLAMA_GUPPI_MARGIN_MIB", 1024) * 1048576.0);
     // a unified chat memory (-np auto) is one pool all chats share: the native size once; else once per chat.
     // Progressive Memory needs one chat at a time (-np 1).
     const int n_seq      = p.kv_unified ? 1 : std::max(1, p.n_parallel);
@@ -594,16 +594,38 @@ void guppi_plan_load(common_params & p) {
     // the cards
     std::vector<ggml_backend_dev_t> gpus;
     int64_t card_total = 0, card_total_max = 0;
+    // Lamplight 0335: only the cards the brain will use: the ones asked with -dev, else the separate cards, and built-in
+    // graphics only when there is none (as llama_model_load picks). The desktop (Dec 17) has a 5070 Ti and the
+    // processor's own graphics, both seen by Vulkan: counting both doubled the expert cache's floor (8045 MiB, CUDA
+    // 4068) on a 16 GB card, and every Vulkan row filled the card past its plan.
+    std::vector<ggml_backend_dev_t> igpus;
+    std::vector<ggml_backend_dev_t> asked;
+    for (ggml_backend_dev_t d : p.devices) {
+        if (d != nullptr) {
+            asked.push_back(d);
+        }
+    }
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         ggml_backend_dev_t d = ggml_backend_dev_get(i);
         const auto t = ggml_backend_dev_type(d);
-        if (t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU) {
-            size_t fr = 0, tot = 0;
-            ggml_backend_dev_memory(d, &fr, &tot);
-            gpus.push_back(d);
-            card_total += (int64_t) tot;
-            card_total_max = std::max<int64_t>(card_total_max, (int64_t) tot);
+        if (t != GGML_BACKEND_DEVICE_TYPE_GPU && t != GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            continue;
         }
+        if (!asked.empty() && std::find(asked.begin(), asked.end(), d) == asked.end()) {
+            continue;
+        }
+        (t == GGML_BACKEND_DEVICE_TYPE_IGPU && asked.empty() ? igpus : gpus).push_back(d);
+    }
+    if (gpus.empty()) {
+        gpus = igpus;
+    } else if (!igpus.empty()) {
+        notes.push_back("built-in graphics left out of the plan (the brain uses the separate card" + std::string(gpus.size() > 1 ? "s" : "") + ")");
+    }
+    for (ggml_backend_dev_t d : gpus) {
+        size_t fr = 0, tot = 0;
+        ggml_backend_dev_memory(d, &fr, &tot);
+        card_total += (int64_t) tot;
+        card_total_max = std::max<int64_t>(card_total_max, (int64_t) tot);
     }
     // tests only: every card has this much free (and in all), KiB
     const double test_card_kib = env_num("LLAMA_GUPPI_TEST_CARD_KIB", -1);
@@ -612,6 +634,31 @@ void guppi_plan_load(common_params & p) {
         card_total_max = (int64_t) (test_card_kib*1024);
     }
     const bool on_card = !gpus.empty() && p.n_gpu_layers != 0;
+    // Lamplight 0335: a bigger margin on Vulkan. The desktop (Dec 17, Qwen 4 GSQ + MTP, two runs, 7 Vulkan rows): every
+    // slow row had spilled into shared RAM at load or in the 48K read (shared 1.5-2.4 GB against a 1.26 GB baseline;
+    // writes 3-13 tok/s), every fast row hadn't (writes 42-55), whatever the chat memory type (q8_0 and f16 were each
+    // fast once and slow once). The plan with a 1024 MiB margin left the card at 0-511 MiB free during the read.
+    // LLAMA_GUPPI_MARGIN_MIB set by hand wins; LLAMA_GUPPI_VK_MARGIN_MIB sets the Vulkan one (default 2048).
+    if (on_card && env_str("LLAMA_GUPPI_MARGIN_MIB").empty()) {
+        bool vk = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan";
+        for (ggml_backend_dev_t d : gpus) {
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+            vk = vk || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan");
+        }
+        const int64_t vk_margin = (int64_t) (env_num("LLAMA_GUPPI_VK_MARGIN_MIB", 1024) * 1048576.0);
+        if (vk && vk_margin > margin) {
+            margin = vk_margin;
+            notes.push_back("Vulkan keeps " + std::to_string(margin >> 20) + " MiB of the card free (LLAMA_GUPPI_VK_MARGIN_MIB)");
+        }
+        // npc Dec 17 (2 GB margin, 3 rows): the margin cost chat (49K, not 64K) and the card still filled at the first
+        // whole step, ~1.7 GB past what it held after load (scratch logging showed <300 MiB of new buffers: the rest
+        // was memory made at load but only counted by Windows once touched). So on Vulkan the warm-up reads one whole
+        // step, and the live check gives the expert cache back when the card is short while nothing works.
+        if (vk && env_str("LLAMA_GUPPI_VK_WARM") != "0" && env_str("LLAMA_WARMUP_FULL_STEP").empty()) {
+            env_set("LLAMA_WARMUP_FULL_STEP", "1");
+            notes.push_back("Vulkan: the warm-up reads one whole step so the card's real use shows before the first prompt (LLAMA_GUPPI_VK_WARM=0 off)");
+        }
+    }
     double ram_res = -1, ram_avail = -1, ram_commit = -1;
     llama_host_ram_mib(&ram_res, &ram_avail, &ram_commit);
 
@@ -983,11 +1030,14 @@ void guppi_plan_load(common_params & p) {
     bool can_lend = !gpus.empty();
     for (ggml_backend_dev_t d : gpus) {
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        // Lamplight 0335: Vulkan can lend too, but GUPPI uses it only with LLAMA_GUPPI_VK_LEND=1 until a card run shows a gain
+        const bool vk_lend = env_str("LLAMA_GUPPI_VK_LEND") == "1" &&
+                             (reg != nullptr && ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr") != nullptr);
         can_lend = can_lend && reg != nullptr && (ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") != nullptr ||
-                                                 ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_buffer_from_ptr") != nullptr);
+                                                 ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_buffer_from_ptr") != nullptr || vk_lend);
     }
     if (on_card && experts_home && !can_lend) {
-        notes.push_back("this card's backend can't lend the expert cache to reads (0048 is CUDA only): reading steps are measured instead");
+        notes.push_back("this card's backend can't lend the expert cache to reads (0048: CUDA; Vulkan with LLAMA_GUPPI_VK_LEND=1): reading steps are measured instead");
     }
     if (on_card && experts_home && can_lend && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
         ub_max = std::max<int32_t>(ub, std::min<int32_t>(16384, step_cap));
@@ -1272,6 +1322,7 @@ void guppi_live::init_from_env() {
     heat_hot_c    = env_num("LLAMA_GUPPI_HEAT_C", 88);
     heat_stop_c   = env_num("LLAMA_GUPPI_HEAT_STOP_C", 94);
     heat_slow     = env_num("LLAMA_GUPPI_HEAT_SLOW", 0.6);
+    heat_slow_c   = env_num("LLAMA_GUPPI_HEAT_SLOW_C", heat_hot_c - 15);
     heat_cool_ms  = (int64_t) env_num("LLAMA_GUPPI_HEAT_COOL_MS", 60000);
 }
 
@@ -1539,7 +1590,9 @@ guppi_live_out guppi_live::tick(const guppi_live_in & in) {
         }
         const bool hot  = in.heat_c >= heat_hot_c;
         const bool burn = in.heat_c >= heat_stop_c;
-        const bool slow = n_slow >= 3;
+        // Lamplight 0335: slow writing is heat only when the chip is warm or can't be read. On the desktop (Dec 15,
+        // Vulkan, 43 C) writing slowed after a 48K read for a memory reason, and the guard added rests on top of it.
+        const bool slow = n_slow >= 3 && (in.heat_c < 0 || in.heat_c >= heat_slow_c);
         int want = heat_level;
         std::string why;
         if (burn) {

@@ -1625,6 +1625,17 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the n-gram `ctx` vector in `set_input` (the head reads the same window as head 1); `build_ple`'s return shape.
 - **Tests:** `lamplight/tests/ple2.py <built checkout> [work]`.
 
+### 0335-guppi-vk-parity: GUPPI on Vulkan as on CUDA (the owner, Dec 17)
+- **Key:** `LLAMA_GUPPI_HEAT_SLOW_C` (default `LLAMA_GUPPI_HEAT_C` - 15). `tools/server/server-guppi.h` `guppi_live::heat_slow_c`.
+- **Key 3:** `LLAMA_GUPPI_VK_LEND=1`. `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_buffer_from_ptr` (after `ggml_backend_vk_buffer_get_base`, which returns the context's `sub_base` for a lent part; `free_buffer` only drops the shared VkBuffer), reg proc address `ggml_backend_vk_buffer_from_ptr`; `ggml-vulkan-types.h` `ggml_backend_vk_buffer_context::sub_base`; `src/llama-moe-cache.cpp` lend lookup (after the rpc one); GUPPI `can_lend`. **Re-check on rebase:** the Vulkan buffer interface and `vk_tensor_offset` (offsets from `vk_ptr_base`).
+- **Key 2:** `LLAMA_GUPPI_VK_WARM` (on with GUPPI on Vulkan) sets `LLAMA_WARMUP_FULL_STEP=1`: `common/common.cpp` `common_init_from_params` warm-up pads its tokens to one whole step (`llama_n_ubatch`). `LLAMA_GUPPI_VK_MARGIN_MIB` (default 1024): `guppi_plan_load`, after the card list, raises `margin` when a card's reg is named Vulkan and `LLAMA_GUPPI_MARGIN_MIB` is unset (tests: `LLAMA_GUPPI_TEST_BACKEND=Vulkan`). `LLAMA_GUPPI_FREE_FIX` (on): `tools/server/server-context.cpp` GUPPI tick spill block also fires when `guppi_free_now_mib` < `llama_live_guard_margin_mib` while idle, and drops a spill while the card has 512 MiB over that (test key `LLAMA_GUPPI_TEST_FREE`); `guppi_settle_at_load` (from `guppi_start`, with `LLAMA_WARMUP_FULL_STEP`) remakes the context with a bigger `LLAMA_MOE_CACHE_FILL_SPARE_MIB` until free >= kept + `LLAMA_GUPPI_SETTLE_HEADROOM_MIB` (512), twice at most. `LLAMA_VK_SCRATCH_LOG=1`: `ggml-vulkan.cpp` `ggml_vk_preallocate_buffers` logs scratch growth with the op (`vk_scratch_op`, set in `ggml_vk_build_graph`), `ggml-vulkan-buffers.cpp` `ggml_vk_ensure_sync_staging_buffer` logs host staging growth; 128 MiB and up always.
+- **Live guard:** `src/llama-live-guard.cpp` `check_edge`: a spill counts only while the card has less than `margin` + 512 MiB free.
+- **Cards:** `guppi_plan_load` "the cards": `p.devices` (-dev) if set, else GPU-type devices, IGPU only when none (mirrors `llama_model_load`'s pick in `src/llama.cpp`; re-check on rebase).
+- **How:** `guppi_live::tick` heat block: `slow` needs `n_slow >= 3` and a reading of at least `heat_slow_c`, or no reading (`heat_c < 0`).
+- **Words:** waits only; same words.
+- **Re-check on rebase:** ours only (server-guppi).
+- **Tests:** `lamplight/tests/guppi.py` (heat block).
+
 ### 0337-bob-brainengine-json: the build marker Bob reads, in every engine folder (Bob, handoffs #69)
 - **Where:** `lamplight/ci/brainengine-json.sh`; called from the Windows and Linux "Pack" steps of `.github/workflows/lamplight.yml`.
 - **How:** writes `bob-brainengine.json` (version = release tag string, base, at; engine, name, llamaBuild, commit ignored by Bob) from BEV/TAG/GITHUB_SHA, or from VERSION/BASE/git.

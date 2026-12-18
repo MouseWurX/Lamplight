@@ -99,6 +99,7 @@ struct guppi_live {
     double  heat_hot_c  = 88;    // LLAMA_GUPPI_HEAT_C: rest at half speed from here
     double  heat_stop_c = 94;    // LLAMA_GUPPI_HEAT_STOP_C: rest at a fifth from here
     double  heat_slow   = 0.6;   // LLAMA_GUPPI_HEAT_SLOW: writing below this share of its best speed = throttling
+    double  heat_slow_c = 73;    // LLAMA_GUPPI_HEAT_SLOW_C: slow writing counts as heat only from here (or with no sensor)
     int64_t heat_cool_ms = 60000; // LLAMA_GUPPI_HEAT_COOL_MS: rest at least this long before trying a level lower
 
     // state

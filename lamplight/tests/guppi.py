@@ -15,6 +15,9 @@
 #   RAM watch (LLAMA_GUPPI_RAM=1): free RAM under the line unpins everything, plenty pins again;
 #   weights first: the whole brain stays on the card while it holds LLAMA_GUPPI_CHAT_FLOOR (64K) of chat;
 #   the guesser (a draft brain) is measured and counted; over the card: warned, refused with GUPPI (MTP: guppi-mtp.py);
+#   Vulkan (0335): the warm-up reads one whole step (LLAMA_GUPPI_VK_WARM=0 off), LLAMA_GUPPI_VK_MARGIN_MIB raises the
+#     margin; a card short of the free memory it keeps while idle gives the expert cache back (LLAMA_GUPPI_FREE_FIX=0 off),
+#     settled at load after the warm-up; shared use with a roomy card is no spill;
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
 #     goes on; the reply has every word and the same words as a reply that never moved; the card coming back moves it
@@ -115,7 +118,7 @@ try:
     p, log = serve(18301, {'LLAMA_GUPPI': '0'}, ['-c', '4096'])
     stop(p)
     t = text(log)
-    check('off (LLAMA_GUPPI=0): no guppi lines', 'guppi' not in t)
+    check('off (LLAMA_GUPPI=0): no guppi lines', 'guppi' not in t.replace(WORK, ''))
     # 0324: on by default (the owner, Dec 13)
     p, log = serve(18302, {'LLAMA_GUPPI_MARGIN_MIB': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000'}, ['-c', '4096'])
     stop(p)
@@ -153,6 +156,20 @@ try:
     check('Turbo: Progressive Memory (8-bit newest words over a deeper body) where plain q8_0 no longer holds the native chat',
           rings_at is not None and 'q8_0:' in rings_at[1].get('kv_tiers', '') and rings_at[1].get('n_ctx') == NATIVE and rings_at[3].get('n_ctx', NATIVE) <= NATIVE, rings_at and (rings_at[1], rings_at[3]))
     check('Turbo: the engine runs those rings', rings_at is not None and 'Progressive Memory' in rings_at[2])
+    # 0335: Vulkan warms with a whole step; its margin is the usual one unless LLAMA_GUPPI_VK_MARGIN_MIB raises it
+    if small_at:
+        # G sets the margin to 0, so these leave it unset (an empty value is unset)
+        plv, tv = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''})
+        plw, _  = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': '', 'LLAMA_GUPPI_VK_MARGIN_MIB': '2048'})
+        plo, _  = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_WARM': '0'})
+        plm, _  = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': '1024', 'LLAMA_GUPPI_VK_MARGIN_MIB': '2048'})
+        check('Vulkan: the usual 1024 MiB margin, a whole-step warm-up (0335)',
+              plv.get('margin_mib') == 1024 and any('whole step' in n for n in plv.get('notes', [])) and
+              'warm-up reads one whole step' in tv, (plv.get('margin_mib'), plv.get('notes')))
+        check('Vulkan: LLAMA_GUPPI_VK_MARGIN_MIB=2048 keeps 2048, a plan no bigger (0335)',
+              plw.get('margin_mib') == 2048 and plw.get('n_ctx', 0) <= plv.get('n_ctx', 0), (plw.get('margin_mib'), plw.get('n_ctx'), plv.get('n_ctx')))
+        check('Vulkan: LLAMA_GUPPI_VK_WARM=0, no whole-step warm-up (0335)', not any('whole step' in n for n in plo.get('notes', [])), plo.get('notes'))
+        check('Vulkan: LLAMA_GUPPI_MARGIN_MIB set by hand wins (0335)', plm.get('margin_mib') == 1024, plm.get('margin_mib'))
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')
@@ -225,8 +242,10 @@ try:
 
     # ---- spill into shared RAM: the expert cache leaves more room and the context is made again ----
     spillf = os.path.join(WORK, 'spill.txt'); open(spillf, 'w').write('0\n')
+    # 0335: a real spill comes with a full card (800 MiB free: over the 512 kept, under the 1024 that rules a spill out)
+    fullf = os.path.join(WORK, 'full.txt'); open(fullf, 'w').write('800\n')
     p, log = serve(18316, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '150',
-                           'LLAMA_GUPPI_TEST_SPILL': spillf}, ['-np', '1'])
+                           'LLAMA_GUPPI_TEST_SPILL': spillf, 'LLAMA_GUPPI_TEST_FREE': fullf}, ['-np', '1'])
     time.sleep(0.6)
     open(spillf, 'w').write('600\n'); time.sleep(1.5)
     st = plan_of(18316).get('live', {}).get('last') or {}
@@ -235,6 +254,43 @@ try:
     check('spill 600 MiB: the cache leaves that much more free, context made again, still answers',
           st.get('spill_mib') == 600 and st.get('remade') is True and st.get('spare_mib', 0) >= 600 and n_tok == 16, st)
     check('spill: fixed at most twice', len(re.findall('spilled 600 MiB', text(log))) == 2, len(re.findall('spilled 600 MiB', text(log))))
+
+    # ---- 0335: the card short of the free memory it keeps (no spill yet): the same fix ----
+    freef = os.path.join(WORK, 'free.txt'); open(freef, 'w').write('4000\n')
+    p, log = serve(18317, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '150',
+                           'LLAMA_GUPPI_TEST_FREE': freef}, ['-np', '1'])
+    time.sleep(0.6)
+    st0 = plan_of(18317).get('live', {}).get('last') or {}
+    open(freef, 'w').write('112\n'); time.sleep(1.5)
+    st = plan_of(18317).get('live', {}).get('last') or {}
+    (n_tok, _, _), _ = ask(18317, 16)
+    stop(p)
+    check('free 4000 MiB: nothing done (0335)', not st0.get('short_mib'), st0)
+    check('free 112 MiB of 512 kept: the cache leaves 400 MiB more, context made again, still answers (0335)',
+          st.get('short_mib') == 400 and st.get('remade') is True and st.get('spare_mib', 0) >= 400 + 512 and n_tok == 16, st)
+    check('short of free: fixed at most twice (0335)', len(re.findall('400 MiB short', text(log))) == 2, len(re.findall('400 MiB short', text(log))))
+    p, log = serve(18318, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '150',
+                           'LLAMA_GUPPI_TEST_FREE': freef, 'LLAMA_GUPPI_FREE_FIX': '0'}, ['-np', '1'])
+    time.sleep(2.0)
+    stop(p)
+    check('LLAMA_GUPPI_FREE_FIX=0: short of free does nothing (0335)', 'MiB short' not in text(log), '')
+
+    # ---- 0335: Vulkan settles at load, after its whole-step warm-up; a card with room didn't spill ----
+    open(freef, 'w').write('200\n')
+    p, log = serve(18319, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '100000',
+                           'LLAMA_GUPPI_TEST_FREE': freef, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}, ['-np', '1'])
+    (n_tok, _, _), _ = ask(18319, 16)
+    stop(p)
+    t = text(log)
+    check('Vulkan: free 200 MiB after the whole-step warm-up, settled at load (twice at most), still answers (0335)',
+          len(re.findall('after the whole-step warm-up the card has 200 MiB free \\(wants 1024\\)', t)) == 2 and n_tok == 16,
+          re.findall('after the whole-step warm-up[^\n]*', t))
+    open(freef, 'w').write('4000\n'); open(spillf, 'w').write('600\n')
+    p, log = serve(18320, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '150',
+                           'LLAMA_GUPPI_TEST_FREE': freef, 'LLAMA_GUPPI_TEST_SPILL': spillf}, ['-np', '1'])
+    time.sleep(1.5)
+    stop(p)
+    check('shared use of 600 MiB with 4000 MiB of the card free is not a spill (0335)', 'spilled 600' not in text(log), '')
 
     # ---- game (LLAMA_GUPPI_GAME=1) ----
     cardf = os.path.join(WORK, 'card.txt'); open(cardf, 'w').write('8000\n')
@@ -386,6 +442,17 @@ try:
     check('heat: 97 C rests 4x (level 2)', l2 == 2 and v2 < v1 * 0.75, (l2, v1, v2))
     check('heat: the words never change', ref == t1 == t2 and ref is not None)
     check('heat: cool again steps down one level at a time', l3 == 1 and l4 == 0, (l3, l4))
+    # 0335: slow writing on a cool chip is not heat (desktop, Dec 15: Vulkan at 43 C slowed for a memory reason)
+    open(tf, 'w').write('43'); open(sf, 'w').write('1')
+    speed(300)
+    open(sf, 'w').write('3')
+    th = threading.Thread(target=lambda: speed(1500)); th.start()
+    cool_seen = 0
+    for _ in range(40):
+        time.sleep(0.25); cool_seen = max(cool_seen, lvl() or 0)
+    th.join()
+    check('heat: slow writing at 43 C adds no rests (0335)', cool_seen == 0, cool_seen)
+    open(sf, 'w').write('1')
     # throttling with no temperature: writing that falls to under 60% of its best speed
     open(tf, 'w').write('-1')
     speed(300)
