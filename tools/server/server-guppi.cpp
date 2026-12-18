@@ -1370,9 +1370,17 @@ void guppi_plan_load(common_params & p) {
             notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: registering every expert (" + std::to_string((int64_t) exps_mib) +
                             " MiB) needs half of free RAM (" + std::to_string((int64_t) ram_avail) + " MiB free)");
         }
-        if (!ram_fits) {
+        // Lamplight 0342: the warning counts the experts alone. Tensors sent to RAM by hand are mostly row tables (Qwen 4's
+        // per_layer_token_embd) read a few rows a word straight from the file, so they rarely all sit in RAM (Lightsmith,
+        // Dec 18: GSQ with ~16 GB of table by hand warned "read from the drive" with 5.2 GB of RAM still free)
+        const double exps_only_mib = (double) exps_home_bytes / 1048576.0;
+        if (!ram_fits && hand_host_mib > 0 && ram_avail - ram_keep >= exps_only_mib) {
+            notes.push_back("the experts in RAM (" + std::to_string((int64_t) exps_only_mib) + " MiB) fit free RAM; with the " +
+                            std::to_string((int64_t) std::ceil(hand_host_mib)) + " MiB sent to RAM by hand they would not, "
+                            "but those are read a few rows a word from the file");
+        } else if (!ram_fits) {
             GUP_WRN("!!! the experts in RAM (%.0f MiB) don't fit free RAM (%.0f MiB, %.0f kept free): the rest is read from the drive, "
-                    "many times slower; a smaller file of this brain, or closing programs, fixes it\n", exps_mib, ram_avail, ram_keep);
+                    "many times slower; a smaller file of this brain, or closing programs, fixes it\n", exps_only_mib, ram_avail, ram_keep);
             if (env_str("LLAMA_MOE_REGISTER_RAM").empty()) {
                 notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: the experts don't fit free RAM, locked pages would push the rest to the drive");
             }

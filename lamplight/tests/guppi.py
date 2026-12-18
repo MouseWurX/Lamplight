@@ -405,6 +405,10 @@ try:
         plh, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '12', 'LLAMA_GUPPI_RAM_FREE_MIB': '0'}, ('-np', '1', '-ot', 'token_embd=CPU'))
         check('a tensor sent to RAM by hand counts against RAM too',
               any('sent to RAM by hand' in n for n in plh.get('notes', [])), plh.get('notes'))
+        plw, tw = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '12', 'LLAMA_GUPPI_RAM_FREE_MIB': '0', 'LLAMA_GUPPI_STATIC_EXPS': '0'},
+                          ('-np', '1', '-ot', 'token_embd=CPU'))
+        check('the experts fit RAM but not with the hand-set tensors: a note, no "read from the drive" warning (0342)',
+              "don't fit free RAM" not in tw and any('read a few rows a word' in n for n in plw.get('notes', [])), plw.get('notes'))
         p, log = serve(18347, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **ram_env}, ['-np', '1'])
         wr, _ = ask(18347)
         stop(p)
