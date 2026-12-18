@@ -372,6 +372,23 @@ try:
     check('guesser: what loads fits the card (no over-the-card warning)', 'buffers but has only' not in t1, t1[-1500:])
     check('guesser: its chat memory follows the pick', 'guesser chat memory' in t1 or pl1.get('cache_type') == 'f16', pl1.get('notes'))
 
+    # ---- 0340: hand-set overrides that place no expert leave the experts to GUPPI (Lightsmith, Dec 18: -ot per_layer_token_embd=CPU
+    # squeezed a 35B to 4,096 x 2 chat on 16 GB and ran at 3.5 tok/s) ----
+    if home_at:
+        plo, _ = plan_at(home_at[0], {}, ('-np', '1', '-ot', 'token_embd=CPU'))
+        check('a hand-set -ot that places no expert: GUPPI still sends the experts home, behind it',
+              plo.get('experts_in_ram') and any('place no expert' in n for n in plo.get('notes', []))
+              and not any('moves layers off' in n for n in plo.get('notes', [])) and plo.get('n_ctx', 0) >= home_at[1].get('n_ctx', 0), plo)
+        plk, _ = plan_at(home_at[0], {'LLAMA_GUPPI_OT_EXPERTS': '0'}, ('-np', '1', '-ot', 'token_embd=CPU'))
+        check('LLAMA_GUPPI_OT_EXPERTS=0: hand-set overrides are kept alone, the old way',
+              not plk.get('experts_in_ram') and any('GUPPI kept them' in n for n in plk.get('notes', [])), plk.get('notes'))
+        ple, _ = plan_at(home_at[0], {}, ('-np', '1', '-ot', r'blk\.[0-3]\.ffn_(up|down|gate)_exps=CPU'))
+        check('a hand-set -ot that places experts (like --n-cpu-moe): GUPPI keeps hands off',
+              not ple.get('experts_in_ram') and any('GUPPI kept them' in n for n in ple.get('notes', [])), ple.get('notes'))
+        p, log = serve(18346, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0]))}, ['-np', '1', '-ot', 'token_embd=CPU'])
+        wo, _ = ask(18346)
+        stop(p)
+        check('the -ot plan loads and writes every word', wo[0] == 64, text(log)[-1500:])
     # ---- weights first (rival bench, Dec 6: gpt-oss-20b kept its native chat at f16 with the experts in RAM on 16 GB) ----
     if home_at:
         plf, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '0'})

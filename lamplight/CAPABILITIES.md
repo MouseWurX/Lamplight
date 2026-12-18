@@ -366,6 +366,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0335 guppi-vk-parity | GUPPI on Vulkan as on CUDA (the owner, Dec 17) | `LLAMA_GUPPI_HEAT_SLOW_C`, `LLAMA_GUPPI_VK_WARM=0`, `LLAMA_GUPPI_FREE_FIX=0`, `LLAMA_GUPPI_SETTLE_HEADROOM_MIB`, `LLAMA_GUPPI_VK_MARGIN_MIB`, `LLAMA_GUPPI_VK_LEND=1`, `LLAMA_VK_SCRATCH_LOG=1` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 | 0337 bob-brainengine-json | every engine folder carries bob-brainengine.json with the true build (Bob, handoffs #69) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 | 0338 fit-overrides | --fit works next to hand-set -ot, which stay first (Lightsmith, handoffs #77) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
+| 0340 guppi-ot-experts | GUPPI sends the experts to RAM beside hand-set -ot that place no expert (Lightsmith, handoffs #77) | `LLAMA_GUPPI_OT_EXPERTS=0` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 
 ## Removed patches
 

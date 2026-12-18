@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <regex>
 #include <set>
 #include <string>
 #include <vector>
@@ -687,6 +688,31 @@ void guppi_plan_load(common_params & p) {
     llama_model_params mp = common_model_params_to_llama(p);
     bool experts_home = false; // the experts stay in RAM and the expert cache holds the busy ones on the card
     const bool user_overrides = !p.tensor_buft_overrides.empty() && p.tensor_buft_overrides[0].pattern != nullptr;
+    // Lamplight 0340: hand-set overrides that place no expert (Lightsmith, Dec 18: -ot per_layer_token_embd=CPU) leave
+    // the experts to GUPPI, which sends them home behind the hand-set ones instead of squeezing the chat to 4096 and
+    // leaving the rest to the fit (UD-Q4_K_XL on 16 GB: 4,096 x 2 chat, 3.5 tok/s). LLAMA_GUPPI_OT_EXPERTS=0: old
+    bool user_places_experts = false;
+    if (user_overrides) {
+        static const char * probe[] = { "blk.0.ffn_up_exps.weight", "blk.1.ffn_down_exps.weight", "blk.2.ffn_gate_exps.weight",
+                                        "blk.3.ffn_gate_up_exps.weight", "blk.39.ffn_up_exps.weight", "blk.0.ffn_up_chexps.weight" };
+        for (const auto & o : p.tensor_buft_overrides) {
+            if (o.pattern == nullptr) {
+                break;
+            }
+            try {
+                const std::regex re(o.pattern);
+                for (const char * t : probe) {
+                    user_places_experts = user_places_experts || std::regex_search(t, re);
+                }
+            } catch (const std::exception &) {
+                user_places_experts = true; // a pattern we can't read: keep the old way, hands off
+            }
+        }
+        if (env_str("LLAMA_GUPPI_OT_EXPERTS") == "0") {
+            user_places_experts = true;
+        }
+    }
+    const bool experts_by_hand = user_overrides && user_places_experts;
 
     guppi_layout sharp;
     guppi_line   line;
@@ -722,7 +748,7 @@ void guppi_plan_load(common_params & p) {
     }
 
     // all on the card if the brain fits with its native chat at the sharpest memory allowed; else the experts stay home
-    if (on_card && b.exps_bytes > 0 && !user_overrides) {
+    if (on_card && b.exps_bytes > 0 && !experts_by_hand) {
         const auto layouts = guppi_layouts_for(b, target, false, floor_f16, false);
         // Lamplight 0328: the whole brain on the card while it holds LLAMA_GUPPI_WHOLE_CHAT_MIN (32K) of chat, as the
         // fastest place for every expert (the desktop, Dec 13: Qwen 4 GSQ whole on the card at 32K wrote 127 plain and
@@ -745,13 +771,18 @@ void guppi_plan_load(common_params & p) {
                 ov.pattern = g_exps_cpu_regex.c_str();
                 notes.push_back("the MTP head's experts stay on the card");
             }
-            if (it == p.tensor_buft_overrides.end() || it + 1 == p.tensor_buft_overrides.end()) {
-                p.tensor_buft_overrides.insert(p.tensor_buft_overrides.begin(), ov);
-                if (p.tensor_buft_overrides.back().pattern != nullptr) {
-                    p.tensor_buft_overrides.push_back({nullptr, nullptr});
-                }
+            // behind any hand-set overrides (the first pattern that matches a tensor places it), keeping the end marker
+            if (it == p.tensor_buft_overrides.end()) {
+                p.tensor_buft_overrides.push_back(ov);
+                p.tensor_buft_overrides.push_back({nullptr, nullptr});
+            } else if (it + 1 == p.tensor_buft_overrides.end()) {
+                *it = ov;
+                p.tensor_buft_overrides.push_back({nullptr, nullptr});
             } else {
                 *it = ov;
+            }
+            if (user_overrides) {
+                notes.push_back("placement overrides were given and place no expert; GUPPI sends the experts home behind them");
             }
             mp = common_model_params_to_llama(p);
             measure_line();
@@ -760,7 +791,7 @@ void guppi_plan_load(common_params & p) {
                 return;
             }
         }
-    } else if (user_overrides) {
+    } else if (experts_by_hand) {
         notes.push_back("placement overrides were given; GUPPI kept them");
     }
     if (shelf && !experts_home) {

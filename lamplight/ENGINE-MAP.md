@@ -1636,6 +1636,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0340-guppi-ot-experts: GUPPI sends experts home beside hand-set -ot (Lightsmith, handoffs #77 follow-up)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, after `user_overrides`: `user_places_experts` (each hand-set pattern `std::regex_search`ed against sample expert names; an unreadable pattern counts as placing experts; `LLAMA_GUPPI_OT_EXPERTS=0` forces it), `experts_by_hand`; the "experts stay home" block runs unless `experts_by_hand` and writes its override into the first free entry after the hand-set ones (end marker kept).
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only (server-guppi); expert tensor names (`LLM_FFN_EXPS_REGEX`).
+- **Tests:** `lamplight/tests/guppi.py` (0340 block).
+
 ### 0338-fit-overrides: --fit next to hand-set -ot (Lightsmith, handoffs #77)
 - **Where:** `common/fit.cpp` `common_params_fit_impl`, where the fit used to refuse hand-set overrides: counts them (`n_user_tbo`), copies them to the front of the fit's buffer (`tbo_base`), and from then on writes its own after them (`tensor_buft_overrides = tbo_base + n_user_tbo`, `ntbo` less them); every `mparams.tensor_buft_overrides =` points at `tbo_base`.
 - **Words:** placement only; same words.
