@@ -1636,6 +1636,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0338-fit-overrides: --fit next to hand-set -ot (Lightsmith, handoffs #77)
+- **Where:** `common/fit.cpp` `common_params_fit_impl`, where the fit used to refuse hand-set overrides: counts them (`n_user_tbo`), copies them to the front of the fit's buffer (`tbo_base`), and from then on writes its own after them (`tensor_buft_overrides = tbo_base + n_user_tbo`, `ntbo` less them); every `mparams.tensor_buft_overrides =` points at `tbo_base`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** every write to `tensor_buft_overrides` in `common_params_fit_impl` (upstream may add more).
+- **Tests:** `lamplight/tests/fit-overrides.py <built checkout> <brain with per_layer_token_embd> [work]`.
+
 ### 0337-bob-brainengine-json: the build marker Bob reads, in every engine folder (Bob, handoffs #69)
 - **Where:** `lamplight/ci/brainengine-json.sh`; called from the Windows and Linux "Pack" steps of `.github/workflows/lamplight.yml`.
 - **How:** writes `bob-brainengine.json` (version = release tag string, base, at; engine, name, llamaBuild, commit ignored by Bob) from BEV/TAG/GITHUB_SHA, or from VERSION/BASE/git.

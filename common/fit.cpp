@@ -568,9 +568,29 @@ static void common_params_fit_impl(
     if (!tensor_buft_overrides) {
         throw common_params_fit_exception("did not provide buffer to set tensor_buft_overrides, abort");
     }
-    if (mparams->tensor_buft_overrides && (mparams->tensor_buft_overrides->pattern || mparams->tensor_buft_overrides->buft)) {
-        throw common_params_fit_exception("model_params::tensor_buft_overrides already set by user, abort");
+    // Lamplight 0338: overrides set by hand (-ot) stay first and the fit adds its own after them, so a tensor sent to
+    // the processor by hand (Qwen 4's word table, -ot per_layer_token_embd=CPU) is measured where it really goes.
+    // Before, the fit refused to run next to any -ot (handoffs #77: a UD-Q4_K_XL load planned ~24 GB for a 16 GB card).
+    llama_model_tensor_buft_override * tbo_base = tensor_buft_overrides;
+    size_t n_user_tbo = 0;
+    if (mparams->tensor_buft_overrides) {
+        const llama_model_tensor_buft_override * u = mparams->tensor_buft_overrides;
+        while (u[n_user_tbo].pattern != nullptr) {
+            n_user_tbo++;
+        }
+        if (n_user_tbo > 0 && u != tbo_base) {
+            for (size_t i = 0; i < n_user_tbo; i++) {
+                tbo_base[i] = u[i];
+            }
+        }
+        if (n_user_tbo + 2 >= llama_max_tensor_buft_overrides()) {
+            throw common_params_fit_exception("too many tensor_buft_overrides set by user to fit around, abort");
+        }
+        if (n_user_tbo > 0) {
+            LOG_INF("%s: fitting around %zu tensor override(s) set by hand\n", __func__, n_user_tbo);
+        }
     }
+    tensor_buft_overrides = tbo_base + n_user_tbo;
 
     // step 3: iteratively fill the back to front with "dense" layers
     //   - for a dense model simply fill full layers, giving each device a contiguous slice of the model
@@ -629,7 +649,7 @@ static void common_params_fit_impl(
         }
     };
 
-    const size_t ntbo = llama_max_tensor_buft_overrides();
+    const size_t ntbo = llama_max_tensor_buft_overrides() - n_user_tbo;
 
     // utility function to set n_gpu_layers and tensor_split
     auto set_ngl_tensor_split_tbo = [&](
@@ -670,7 +690,7 @@ static void common_params_fit_impl(
                     tensor_buft_overrides[itbo].pattern = nullptr;
                     tensor_buft_overrides[itbo].buft    = nullptr;
                     itbo++;
-                    mparams.tensor_buft_overrides = tensor_buft_overrides;
+                    mparams.tensor_buft_overrides = tbo_base;
                     throw common_params_fit_exception("llama_max_tensor_buft_overrides() == "
                         + std::to_string(ntbo) + " is insufficient for model");
                 }
@@ -683,7 +703,7 @@ static void common_params_fit_impl(
         tensor_buft_overrides[itbo].pattern = nullptr;
         tensor_buft_overrides[itbo].buft    = nullptr;
         itbo++;
-        mparams.tensor_buft_overrides = tensor_buft_overrides;
+        mparams.tensor_buft_overrides = tbo_base;
     };
 
     // utility function that returns the memory use per device for given numbers of layers per device
@@ -720,7 +740,7 @@ static void common_params_fit_impl(
         ggml_backend_buffer_type_t cpu_buft = ggml_backend_cpu_buffer_type();
         tensor_buft_overrides[0] = {pattern_moe_all.c_str(), cpu_buft};
         tensor_buft_overrides[1] = {nullptr, nullptr};
-        mparams->tensor_buft_overrides = tensor_buft_overrides;
+        mparams->tensor_buft_overrides = tbo_base;
 
         LOG_TRC("%s: getting device memory data with all MoE tensors moved to system memory:\n", __func__);
         dmds_t dmds_cpu_moe = common_get_device_memory_data_impl(
@@ -742,7 +762,7 @@ static void common_params_fit_impl(
 
         // reset
         tensor_buft_overrides[0] = {nullptr, nullptr};
-        mparams->tensor_buft_overrides = tensor_buft_overrides;
+        mparams->tensor_buft_overrides = tbo_base;
     }
 
     std::vector<int64_t> targets; // maximum acceptable memory use per device
