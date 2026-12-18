@@ -594,16 +594,38 @@ void guppi_plan_load(common_params & p) {
     // the cards
     std::vector<ggml_backend_dev_t> gpus;
     int64_t card_total = 0, card_total_max = 0;
+    // Lamplight 0335: only the cards the brain will use: the ones asked with -dev, else the separate cards, and built-in
+    // graphics only when there is none (as llama_model_load picks). The desktop (Dec 17) has a 5070 Ti and the
+    // processor's own graphics, both seen by Vulkan: counting both doubled the expert cache's floor (8045 MiB, CUDA
+    // 4068) on a 16 GB card, and every Vulkan row filled the card past its plan.
+    std::vector<ggml_backend_dev_t> igpus;
+    std::vector<ggml_backend_dev_t> asked;
+    for (ggml_backend_dev_t d : p.devices) {
+        if (d != nullptr) {
+            asked.push_back(d);
+        }
+    }
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         ggml_backend_dev_t d = ggml_backend_dev_get(i);
         const auto t = ggml_backend_dev_type(d);
-        if (t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU) {
-            size_t fr = 0, tot = 0;
-            ggml_backend_dev_memory(d, &fr, &tot);
-            gpus.push_back(d);
-            card_total += (int64_t) tot;
-            card_total_max = std::max<int64_t>(card_total_max, (int64_t) tot);
+        if (t != GGML_BACKEND_DEVICE_TYPE_GPU && t != GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            continue;
         }
+        if (!asked.empty() && std::find(asked.begin(), asked.end(), d) == asked.end()) {
+            continue;
+        }
+        (t == GGML_BACKEND_DEVICE_TYPE_IGPU && asked.empty() ? igpus : gpus).push_back(d);
+    }
+    if (gpus.empty()) {
+        gpus = igpus;
+    } else if (!igpus.empty()) {
+        notes.push_back("built-in graphics left out of the plan (the brain uses the separate card" + std::string(gpus.size() > 1 ? "s" : "") + ")");
+    }
+    for (ggml_backend_dev_t d : gpus) {
+        size_t fr = 0, tot = 0;
+        ggml_backend_dev_memory(d, &fr, &tot);
+        card_total += (int64_t) tot;
+        card_total_max = std::max<int64_t>(card_total_max, (int64_t) tot);
     }
     // tests only: every card has this much free (and in all), KiB
     const double test_card_kib = env_num("LLAMA_GUPPI_TEST_CARD_KIB", -1);
