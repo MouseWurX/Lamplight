@@ -325,7 +325,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0279 head-out-of-flyx | the output head stays out of CUDA's FLYX buffer type | `GGML_CUDA_FLYX_ROUNDS=1`, `LLAMA_DRAFT_HEAD=full`, `LLAMA_SPEC_WIDTH=auto`, `LLAMA_RS_REPLAY=1`, `--backend-sampling` +1 | off (its key turns it on) | - | CUDA | card | FLYX | not in a commit (notes only) |
 | 0283 flyx-glu-q8 | SWIGLU and the next FLYX round's 8-bit staging in one kernel (`GGML_CUDA_FLYX_GLU_Q8=1`) | `GGML_CUDA_FLYX_GLU_Q8=1` | off | - | CUDA | card: merges fire, no gain (parked) | FLYX | not in a commit (notes only) |
 | 0300 cuda-arange-check | CUDA's support check of ARANGE reads no source (on, a fix) | `LLAMA_RS_REPLAY=1`, `LLAMA_TEST_N_RS_SEQ=N`, `--fit` | on | - | CUDA | card | Lamplight | not in a commit (notes only) |
-| 0339 vk-upload-ring | Vulkan uploads from RAM without a wait per piece (Models, handoffs #76) | `GGML_VK_UPLOAD_RING_MIB=N`, `LLAMA_MOE_PINNED_UPLOAD_VK=1`, `LLAMA_MOE_PINNED_UPLOAD=1`, `LLAMA_GUPPI_VK_PINNED=0`, `GGML_VK_PERF_LOGGER` +2 | off | - | Vulkan | card (partly; note says some is unmeasured) | upstream | not in a commit (notes only) |
+| 0339 vk-upload-ring | Vulkan uploads from RAM without a wait per piece (Models, handoffs #76) | `GGML_VK_UPLOAD_RING_MIB=N`, `LLAMA_MOE_PINNED_UPLOAD_VK=1`, `LLAMA_MOE_PINNED_UPLOAD=1`, `LLAMA_GUPPI_VK_PINNED=0`, `GGML_VK_PERF_LOGGER` +2 | off | - | Vulkan | card | upstream | not in a commit (notes only) |
 
 ## Loading, RAM and power
 
