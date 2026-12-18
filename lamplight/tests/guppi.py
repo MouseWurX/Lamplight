@@ -372,6 +372,51 @@ try:
     check('guesser: what loads fits the card (no over-the-card warning)', 'buffers but has only' not in t1, t1[-1500:])
     check('guesser: its chat memory follows the pick', 'guesser chat memory' in t1 or pl1.get('cache_type') == 'f16', pl1.get('notes'))
 
+    # ---- 0340: hand-set overrides that place no expert leave the experts to GUPPI (Lightsmith, Dec 18: -ot per_layer_token_embd=CPU
+    # squeezed a 35B to 4,096 x 2 chat on 16 GB and ran at 3.5 tok/s) ----
+    if home_at:
+        plo, _ = plan_at(home_at[0], {}, ('-np', '1', '-ot', 'token_embd=CPU'))
+        check('a hand-set -ot that places no expert: GUPPI still sends the experts home, behind it',
+              plo.get('experts_in_ram') and any('place no expert' in n for n in plo.get('notes', []))
+              and not any('moves layers off' in n for n in plo.get('notes', [])) and plo.get('n_ctx', 0) >= home_at[1].get('n_ctx', 0), plo)
+        plk, _ = plan_at(home_at[0], {'LLAMA_GUPPI_OT_EXPERTS': '0'}, ('-np', '1', '-ot', 'token_embd=CPU'))
+        check('LLAMA_GUPPI_OT_EXPERTS=0: hand-set overrides are kept alone, the old way',
+              not plk.get('experts_in_ram') and any('GUPPI kept them' in n for n in plk.get('notes', [])), plk.get('notes'))
+        ple, _ = plan_at(home_at[0], {}, ('-np', '1', '-ot', r'blk\.[0-3]\.ffn_(up|down|gate)_exps=CPU'))
+        check('a hand-set -ot that places experts (like --n-cpu-moe): GUPPI keeps hands off',
+              not ple.get('experts_in_ram') and any('GUPPI kept them' in n for n in ple.get('notes', [])), ple.get('notes'))
+        p, log = serve(18346, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0]))}, ['-np', '1', '-ot', 'token_embd=CPU'])
+        wo, _ = ask(18346)
+        stop(p)
+        check('the -ot plan loads and writes every word', wo[0] == 64, text(log)[-1500:])
+    # ---- 0341: experts that free RAM can't hold stay on the card, whole layers from the last down (Lightsmith, Dec 18) ----
+    if home_at:
+        ram_env = {'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '6', 'LLAMA_GUPPI_RAM_FREE_MIB': '0'}
+        plr, _ = plan_at(home_at[0], ram_env)
+        kept = [n for n in plr.get('notes', []) if 'layer(s)' in n and 'stay on the card' in n]
+        check('RAM short of the experts: whole layers of experts stay on the card until the rest fits RAM',
+              plr.get('experts_in_ram') and kept and not any("don't fit free RAM" in n for n in plr.get('notes', [])), plr.get('notes'))
+        plr0, t0 = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'})
+        check('LLAMA_GUPPI_STATIC_EXPS=0: every expert in RAM, the old way',
+              not any('layer(s)' in n for n in plr0.get('notes', [])) and "don't fit free RAM" in t0, plr0.get('notes'))
+        pla, _ = plan_at(home_at[0], {'LLAMA_GUPPI_STATIC_EXPS_MIB': '3'})
+        check('LLAMA_GUPPI_STATIC_EXPS_MIB=3: at least 3 MiB of experts stay on the card (2 of 8 layers here)',
+              any('experts of 2 layer(s)' in n for n in pla.get('notes', [])), pla.get('notes'))
+        plh, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '12', 'LLAMA_GUPPI_RAM_FREE_MIB': '0'}, ('-np', '1', '-ot', 'token_embd=CPU'))
+        check('a tensor sent to RAM by hand counts against RAM too',
+              any('sent to RAM by hand' in n for n in plh.get('notes', [])), plh.get('notes'))
+        plw, tw = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '12', 'LLAMA_GUPPI_RAM_FREE_MIB': '0', 'LLAMA_GUPPI_STATIC_EXPS': '0'},
+                          ('-np', '1', '-ot', 'token_embd=CPU'))
+        check('the experts fit RAM but not with the hand-set tensors: a note, no "read from the drive" warning (0342)',
+              "don't fit free RAM" not in tw and any('read a few rows a word' in n for n in plw.get('notes', [])), plw.get('notes'))
+        p, log = serve(18347, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **ram_env}, ['-np', '1'])
+        wr, _ = ask(18347)
+        stop(p)
+        p, log2 = serve(18348, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'}, ['-np', '1'])
+        wr0, _ = ask(18348)
+        stop(p)
+        check('layers of experts kept on the card: every word, the same words as all in RAM', wr[0] == 64 and wr[1] == wr0[1],
+              (wr[0], text(log)[-1500:]))
     # ---- weights first (rival bench, Dec 6: gpt-oss-20b kept its native chat at f16 with the experts in RAM on 16 GB) ----
     if home_at:
         plf, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '0'})

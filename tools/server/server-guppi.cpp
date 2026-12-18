@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <regex>
 #include <set>
 #include <string>
 #include <vector>
@@ -143,6 +144,8 @@ struct guppi_brain {
     bool        mtp_head = false;  // an MTP head in the brain's own file (blk.N.nextn.*)
     int         mtp_layer = -1;    // its block
     int64_t     n_embd = 0, n_expert_used = 0;
+    std::map<int, uint64_t> exps_layer;                      // 0341: each layer's expert tables
+    std::vector<std::pair<std::string, uint64_t>> tensors; // 0341: every tensor's name and size (hand-set RAM placements)
 };
 
 static int64_t gguf_int(const gguf_context * g, const std::string & key, int64_t def) {
@@ -208,12 +211,17 @@ static guppi_brain guppi_read_brain(const std::vector<std::string> & paths) {
             const std::string name = gguf_get_tensor_name(g, i);
             const uint64_t sz = gguf_get_tensor_size(g, i);
             b.bytes += sz;
-            if (name.find("_exps") != std::string::npos) {
-                b.exps_bytes += sz;
-            }
+            b.tensors.emplace_back(name, sz);
             int il = -1;
             char rest[96] = {0};
-            if (sscanf(name.c_str(), "blk.%d.%95s", &il, rest) == 2) {
+            const bool in_blk = sscanf(name.c_str(), "blk.%d.%95s", &il, rest) == 2;
+            if (name.find("_exps") != std::string::npos) {
+                b.exps_bytes += sz;
+                if (in_blk) {
+                    b.exps_layer[il] += sz;
+                }
+            }
+            if (in_blk) {
                 const std::string r = rest;
                 if (r == "nextn.eh_proj.weight") {
                     b.mtp_head = true;
@@ -661,6 +669,9 @@ void guppi_plan_load(common_params & p) {
     }
     double ram_res = -1, ram_avail = -1, ram_commit = -1;
     llama_host_ram_mib(&ram_res, &ram_avail, &ram_commit);
+    if (const double tr = env_num("LLAMA_GUPPI_TEST_RAM_AVAIL_MIB", -1); tr >= 0) {
+        ram_avail = tr; // tests only: a pretended free RAM for the plan (0341)
+    }
 
     // the reading step: 2048 beat FLYX on the 5070 Ti (16 GB); smaller cards get smaller steps, and the live guard
     // takes a step down live when the card can't hold it at the moment
@@ -686,7 +697,34 @@ void guppi_plan_load(common_params & p) {
 
     llama_model_params mp = common_model_params_to_llama(p);
     bool experts_home = false; // the experts stay in RAM and the expert cache holds the busy ones on the card
+    uint64_t exps_home_bytes = b.exps_bytes; // 0341: the experts that live in RAM (less those kept on the card)
+    double   hand_host_mib = 0;              // 0341: other tensors sent to RAM by hand
     const bool user_overrides = !p.tensor_buft_overrides.empty() && p.tensor_buft_overrides[0].pattern != nullptr;
+    // Lamplight 0340: hand-set overrides that place no expert (Lightsmith, Dec 18: -ot per_layer_token_embd=CPU) leave
+    // the experts to GUPPI, which sends them home behind the hand-set ones instead of squeezing the chat to 4096 and
+    // leaving the rest to the fit (UD-Q4_K_XL on 16 GB: 4,096 x 2 chat, 3.5 tok/s). LLAMA_GUPPI_OT_EXPERTS=0: old
+    bool user_places_experts = false;
+    if (user_overrides) {
+        static const char * probe[] = { "blk.0.ffn_up_exps.weight", "blk.1.ffn_down_exps.weight", "blk.2.ffn_gate_exps.weight",
+                                        "blk.3.ffn_gate_up_exps.weight", "blk.39.ffn_up_exps.weight", "blk.0.ffn_up_chexps.weight" };
+        for (const auto & o : p.tensor_buft_overrides) {
+            if (o.pattern == nullptr) {
+                break;
+            }
+            try {
+                const std::regex re(o.pattern);
+                for (const char * t : probe) {
+                    user_places_experts = user_places_experts || std::regex_search(t, re);
+                }
+            } catch (const std::exception &) {
+                user_places_experts = true; // a pattern we can't read: keep the old way, hands off
+            }
+        }
+        if (env_str("LLAMA_GUPPI_OT_EXPERTS") == "0") {
+            user_places_experts = true;
+        }
+    }
+    const bool experts_by_hand = user_overrides && user_places_experts;
 
     guppi_layout sharp;
     guppi_line   line;
@@ -722,7 +760,7 @@ void guppi_plan_load(common_params & p) {
     }
 
     // all on the card if the brain fits with its native chat at the sharpest memory allowed; else the experts stay home
-    if (on_card && b.exps_bytes > 0 && !user_overrides) {
+    if (on_card && b.exps_bytes > 0 && !experts_by_hand) {
         const auto layouts = guppi_layouts_for(b, target, false, floor_f16, false);
         // Lamplight 0328: the whole brain on the card while it holds LLAMA_GUPPI_WHOLE_CHAT_MIN (32K) of chat, as the
         // fastest place for every expert (the desktop, Dec 13: Qwen 4 GSQ whole on the card at 32K wrote 127 plain and
@@ -740,18 +778,96 @@ void guppi_plan_load(common_params & p) {
             llama_model_tensor_buft_override ov = llm_ffn_exps_cpu_override();
             bool mtp_guess = false;
             const bool spec_mtp_here = guppi_has_guesser(p, &mtp_guess) && mtp_guess;
+            std::vector<int> exps_on_card; // layers whose experts stay on the card
             if (spec_mtp_here && b.mtp_head && b.mtp_layer >= 0) {
-                g_exps_cpu_regex = "^blk\\.(?!" + std::to_string(b.mtp_layer) + "\\.)[0-9]+" + std::string(LLM_FFN_EXPS_REGEX);
-                ov.pattern = g_exps_cpu_regex.c_str();
+                exps_on_card.push_back(b.mtp_layer);
+                exps_home_bytes -= b.exps_layer.count(b.mtp_layer) ? b.exps_layer.at(b.mtp_layer) : 0;
                 notes.push_back("the MTP head's experts stay on the card");
             }
-            if (it == p.tensor_buft_overrides.end() || it + 1 == p.tensor_buft_overrides.end()) {
-                p.tensor_buft_overrides.insert(p.tensor_buft_overrides.begin(), ov);
-                if (p.tensor_buft_overrides.back().pattern != nullptr) {
-                    p.tensor_buft_overrides.push_back({nullptr, nullptr});
+            // Lamplight 0341: experts that RAM can't hold stay on the card, whole layers from the last one down (Lightsmith,
+            // Dec 18, handoffs #77: UD-Q4_K_XL with every expert in RAM ran 0.3 GB short of RAM, read the rest from the
+            // drive and wrote 29.5 tok/s where --n-cpu-moe 22 wrote 55). Tensors sent to RAM by hand count against RAM too.
+            // LLAMA_GUPPI_STATIC_EXPS=0: old; LLAMA_GUPPI_STATIC_EXPS_MIB=N keeps at least N MiB of experts on the card (A/B)
+            {
+                double hand_host = 0;
+                for (const auto & t : b.tensors) {
+                    if (t.first.find("_exps") != std::string::npos) {
+                        continue;
+                    }
+                    for (const auto & o : p.tensor_buft_overrides) {
+                        if (o.pattern == nullptr || o.buft == nullptr) {
+                            break;
+                        }
+                        try {
+                            if (std::regex_search(t.first, std::regex(o.pattern))) {
+                                if (ggml_backend_buft_is_host(o.buft)) {
+                                    hand_host += (double) t.second;
+                                }
+                                break;
+                            }
+                        } catch (const std::exception &) {
+                            break;
+                        }
+                    }
                 }
+                hand_host_mib = hand_host / 1048576.0;
+                const double ram_keep = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
+                double want_mib = 0;
+                if (env_str("LLAMA_GUPPI_STATIC_EXPS") != "0" && ram_avail >= 0) {
+                    want_mib = (double) exps_home_bytes/1048576.0 + hand_host_mib - (ram_avail - ram_keep);
+                }
+                want_mib = std::max(want_mib, env_num("LLAMA_GUPPI_STATIC_EXPS_MIB", 0));
+                // at most half the card: the chat and the cache need the rest
+                const double cap_mib = (double) (card_total >> 20) / 2.0;
+                double kept_mib = 0;
+                int n_kept = 0;
+                for (auto lt = b.exps_layer.rbegin(); want_mib > 0 && lt != b.exps_layer.rend(); ++lt) {
+                    if (std::find(exps_on_card.begin(), exps_on_card.end(), lt->first) != exps_on_card.end()) {
+                        continue;
+                    }
+                    const double lm = (double) lt->second / 1048576.0;
+                    if (kept_mib + lm > cap_mib) {
+                        break;
+                    }
+                    exps_on_card.push_back(lt->first);
+                    exps_home_bytes -= lt->second;
+                    kept_mib += lm;
+                    ++n_kept;
+                    if (kept_mib >= want_mib) {
+                        break;
+                    }
+                }
+                if (n_kept > 0) {
+                    std::string which;
+                    for (size_t k = exps_on_card.size() - n_kept; k < exps_on_card.size(); ++k) {
+                        which += (which.empty() ? "" : ",") + std::to_string(exps_on_card[k]);
+                    }
+                    notes.push_back("the experts of " + std::to_string(n_kept) + " layer(s) (" + which + "; " + std::to_string((int64_t) kept_mib) +
+                                    " MiB) stay on the card: free RAM (" + std::to_string((int64_t) ram_avail) + " MiB, " +
+                                    std::to_string((int64_t) ram_keep) + " kept free) can't hold every expert" +
+                                    (hand_host_mib > 0 ? " beside " + std::to_string((int64_t) std::ceil(hand_host_mib)) + " MiB sent to RAM by hand" : ""));
+                }
+            }
+            if (!exps_on_card.empty()) {
+                std::string alt;
+                for (const int il : exps_on_card) {
+                    alt += (alt.empty() ? "" : "|") + std::to_string(il);
+                }
+                g_exps_cpu_regex = "^blk\\.(?!(?:" + alt + ")\\.)[0-9]+" + std::string(LLM_FFN_EXPS_REGEX);
+                ov.pattern = g_exps_cpu_regex.c_str();
+            }
+            // behind any hand-set overrides (the first pattern that matches a tensor places it), keeping the end marker
+            if (it == p.tensor_buft_overrides.end()) {
+                p.tensor_buft_overrides.push_back(ov);
+                p.tensor_buft_overrides.push_back({nullptr, nullptr});
+            } else if (it + 1 == p.tensor_buft_overrides.end()) {
+                *it = ov;
+                p.tensor_buft_overrides.push_back({nullptr, nullptr});
             } else {
                 *it = ov;
+            }
+            if (user_overrides) {
+                notes.push_back("placement overrides were given and place no expert; GUPPI sends the experts home behind them");
             }
             mp = common_model_params_to_llama(p);
             measure_line();
@@ -760,7 +876,7 @@ void guppi_plan_load(common_params & p) {
                 return;
             }
         }
-    } else if (user_overrides) {
+    } else if (experts_by_hand) {
         notes.push_back("placement overrides were given; GUPPI kept them");
     }
     if (shelf && !experts_home) {
@@ -1158,6 +1274,31 @@ void guppi_plan_load(common_params & p) {
     // with the experts in RAM a shorter draft may win (Lightsmith, Dec 8, ~13 GB of experts in RAM, likely the old head:
     // n-max 3 at 0.97x plain, n-max 1 at 1.05x; but the new head measured ~2x plain at n-max 3 with experts in RAM).
     // Off until a card run shows it beats n-max 3 on the new head: LLAMA_GUPPI_MTP_RAM_NMAX=1 sets it.
+    // Lamplight 0342: MTP drafting off when most of the experts live in RAM: every drafted word the brain checks reads
+    // its experts from RAM too (Lightsmith, Dec 18, handoffs #77, UD-Q4_K_XL with 3.9 GB of experts on the card and a
+    // ~4 GB cache of ~21 GB: MTP on wrote 39.9 tok/s, off 55.4). The share on the card = experts kept there plus the
+    // cache the card has left. LLAMA_GUPPI_MTP_RAM_SHARE (default 0.5; 0 keeps MTP on, the old way)
+    double mtp_share = -1;
+    if (mtp_by_guppi && experts_home && on_card && b.exps_bytes > 0) {
+        const std::vector<double> need = predict(pick, n);
+        double cache_est = 0;
+        for (size_t i = 0; i < need.size() && i < avail.size(); ++i) {
+            cache_est += (double) avail[i] - need[i];
+        }
+        cache_est = std::max(0.0, cache_est);
+        mtp_share = std::min(1.0, ((double) (b.exps_bytes - exps_home_bytes) + cache_est) / (double) b.exps_bytes);
+        const double share_min = env_num("LLAMA_GUPPI_MTP_RAM_SHARE", 0.5);
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%.0f%%", 100.0*mtp_share);
+        if (share_min > 0 && mtp_share < share_min) {
+            p.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
+            mtp_by_guppi = false;
+            notes.push_back(std::string("MTP drafting off: only ") + buf + " of the experts sit on the card (kept or cached), and "
+                            "each drafted word checked reads the rest from RAM (LLAMA_GUPPI_MTP_RAM_SHARE=0 keeps it on)");
+        } else {
+            notes.push_back(std::string("MTP drafting stays on: ") + buf + " of the experts sit on the card (kept or cached)");
+        }
+    }
     if (const int nm = (int) env_num("LLAMA_GUPPI_MTP_RAM_NMAX", 0); mtp_by_guppi && experts_home && nm > 0 &&
         nm != p.speculative.draft.n_max) {
         said("MTP draft n-max (experts in RAM)", std::to_string(p.speculative.draft.n_max), std::to_string(nm));
@@ -1219,7 +1360,7 @@ void guppi_plan_load(common_params & p) {
         // Lamplight 0325: only while free RAM holds every expert with RAM_FREE to spare. Registering locks pages, and
         // when the experts don't fit RAM the rest come from the drive while locked pages can't make room (desktop 5070 Ti, Dec 13:
         // a 29 GB brain with 17.5 GB free, 8.6 GB locked, reads at 2-3 tok/s, writing 9-12 tok/s)
-        const double exps_mib = (double) b.exps_bytes / 1048576.0;
+        const double exps_mib = (double) exps_home_bytes / 1048576.0 + hand_host_mib;
         const double ram_keep = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
         const bool   ram_fits = ram_avail < 0 || ram_avail - ram_keep >= exps_mib;
         // Lamplight 0328: 0109 registers half of free RAM at most (and leaves 4096 MiB); only when that holds every
@@ -1229,9 +1370,17 @@ void guppi_plan_load(common_params & p) {
             notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: registering every expert (" + std::to_string((int64_t) exps_mib) +
                             " MiB) needs half of free RAM (" + std::to_string((int64_t) ram_avail) + " MiB free)");
         }
-        if (!ram_fits) {
+        // Lamplight 0342: the warning counts the experts alone. Tensors sent to RAM by hand are mostly row tables (Qwen 4's
+        // per_layer_token_embd) read a few rows a word straight from the file, so they rarely all sit in RAM (Lightsmith,
+        // Dec 18: GSQ with ~16 GB of table by hand warned "read from the drive" with 5.2 GB of RAM still free)
+        const double exps_only_mib = (double) exps_home_bytes / 1048576.0;
+        if (!ram_fits && hand_host_mib > 0 && ram_avail - ram_keep >= exps_only_mib) {
+            notes.push_back("the experts in RAM (" + std::to_string((int64_t) exps_only_mib) + " MiB) fit free RAM; with the " +
+                            std::to_string((int64_t) std::ceil(hand_host_mib)) + " MiB sent to RAM by hand they would not, "
+                            "but those are read a few rows a word from the file");
+        } else if (!ram_fits) {
             GUP_WRN("!!! the experts in RAM (%.0f MiB) don't fit free RAM (%.0f MiB, %.0f kept free): the rest is read from the drive, "
-                    "many times slower; a smaller file of this brain, or closing programs, fixes it\n", exps_mib, ram_avail, ram_keep);
+                    "many times slower; a smaller file of this brain, or closing programs, fixes it\n", exps_only_mib, ram_avail, ram_keep);
             if (env_str("LLAMA_MOE_REGISTER_RAM").empty()) {
                 notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: the experts don't fit free RAM, locked pages would push the rest to the drive");
             }
@@ -1284,6 +1433,9 @@ void guppi_plan_load(common_params & p) {
     plan["shelf"]          = shelf;
     plan["shelf_keep"]     = shelf ? (int64_t) env_num("LLAMA_MOE_CACHE_TAIL_KEEP", 0) : (int64_t) 0;
     plan["moe_cache_floor_mib"] = (int64_t) (cache_floor / 1048576.0);
+    if (mtp_share >= 0) {
+        plan["mtp_experts_on_card_share"] = mtp_share;
+    }
     plan["moe_cache_fill"] = experts_home;
     plan["card_room_mib"]  = (int64_t) card_free;
     plan["margin_mib"]     = (int64_t) (margin >> 20);
