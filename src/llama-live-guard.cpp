@@ -386,7 +386,10 @@ void llama_live_guard::check_edge(uint32_t want) {
     spill    = shared0 >= 0 ? shared_use_mib() : -1;
     spill_at = now_ms();
     const bool tight   = min_free >= 0 && min_free < (int64_t) margin;
-    const bool spilled = spill > spill_limit;
+    // Lamplight 0335: a card with room to spare didn't spill: on Vulkan under Windows the host-side buffers count as
+    // this program's shared memory (~530 MiB on the desktop, Dec 18, with 1.8 GB of the card free, capping every read
+    // at step 256)
+    const bool spilled = spill > spill_limit && !(min_free >= 0 && min_free >= (int64_t) margin + 512);
     if (!tight && !spilled) {
         return;
     }
