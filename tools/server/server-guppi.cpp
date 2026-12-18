@@ -623,10 +623,18 @@ void guppi_plan_load(common_params & p) {
             ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
             vk = vk || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan");
         }
-        const int64_t vk_margin = (int64_t) (env_num("LLAMA_GUPPI_VK_MARGIN_MIB", 2048) * 1048576.0);
+        const int64_t vk_margin = (int64_t) (env_num("LLAMA_GUPPI_VK_MARGIN_MIB", 1024) * 1048576.0);
         if (vk && vk_margin > margin) {
             margin = vk_margin;
-            notes.push_back("Vulkan keeps " + std::to_string(margin >> 20) + " MiB of the card free (it spilled into shared RAM with 1024; LLAMA_GUPPI_VK_MARGIN_MIB)");
+            notes.push_back("Vulkan keeps " + std::to_string(margin >> 20) + " MiB of the card free (LLAMA_GUPPI_VK_MARGIN_MIB)");
+        }
+        // npc Dec 17 (2 GB margin, 3 rows): the margin cost chat (49K, not 64K) and the card still filled at the first
+        // whole step, ~1.7 GB past what it held after load (scratch logging showed <300 MiB of new buffers: the rest
+        // was memory made at load but only counted by Windows once touched). So on Vulkan the warm-up reads one whole
+        // step, and the live check gives the expert cache back when the card is short while nothing works.
+        if (vk && env_str("LLAMA_GUPPI_VK_WARM") != "0" && env_str("LLAMA_WARMUP_FULL_STEP").empty()) {
+            env_set("LLAMA_WARMUP_FULL_STEP", "1");
+            notes.push_back("Vulkan: the warm-up reads one whole step so the card's real use shows before the first prompt (LLAMA_GUPPI_VK_WARM=0 off)");
         }
     }
     double ram_res = -1, ram_avail = -1, ram_commit = -1;

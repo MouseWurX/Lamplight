@@ -1888,9 +1888,21 @@ private:
             }
             const char * sl = getenv("LLAMA_GUPPI_SPILL_MIB");
             const int64_t limit = sl && atoll(sl) > 0 ? atoll(sl) : 256;
-            if (spill > limit) {
+            // Lamplight 0335: a card short of its kept free memory while nothing works counts too (Vulkan, npc Dec 17:
+            // the card filled to 0-230 MiB free at the first whole step, with no spill yet); the test key stands in
+            int64_t short_mib = 0;
+            const char * ff = getenv("LLAMA_GUPPI_FREE_FIX");
+            if (spill <= limit && (ff == nullptr || atoi(ff) != 0)) {
+                double tf = guppi_test_read("LLAMA_GUPPI_TEST_FREE");
+                const int64_t free_now = tf > -2 ? (int64_t) tf : llama_live_guard_free_mib(ctx_tgt);
+                const int64_t keep = (int64_t) llama_live_guard_margin_mib(ctx_tgt);
+                if (spill <= limit && free_now >= 0 && keep > 0 && free_now < keep) {
+                    short_mib = keep - free_now;
+                }
+            }
+            if (spill > limit || short_mib > 0) {
                 const char * sp = getenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB");
-                const int64_t spare = (sp ? atoll(sp) : 512) + spill + 256;
+                const int64_t spare = (sp ? atoll(sp) : 512) + (spill > limit ? spill : short_mib) + 256;
 #ifdef _WIN32
                 _putenv_s("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(spare).c_str());
 #else
@@ -1900,11 +1912,17 @@ private:
                 json mv = json::object();
                 const bool ok = guppi_move(params_base, mv);
                 did["spill_mib"]   = spill;
+                did["short_mib"]   = short_mib;
                 did["spare_mib"]   = spare;
                 did["remade"]      = ok;
                 did["moe_cache_mib_now"] = params_base.moe_cache_size >> 20;
-                SRV_INF("guppi: the card spilled %lld MiB into shared RAM; the expert cache now leaves %lld MiB free (context made again: %s)\n",
-                        (long long) spill, (long long) spare, ok ? "yes" : "FAILED");
+                if (spill > limit) {
+                    SRV_INF("guppi: the card spilled %lld MiB into shared RAM; the expert cache now leaves %lld MiB free (context made again: %s)\n",
+                            (long long) spill, (long long) spare, ok ? "yes" : "FAILED");
+                } else {
+                    SRV_INF("guppi: the card was %lld MiB short of the free memory it keeps; the expert cache now leaves %lld MiB free (context made again: %s)\n",
+                            (long long) short_mib, (long long) spare, ok ? "yes" : "FAILED");
+                }
                 gup.rebase();
                 gup_last = did;
                 return did;
