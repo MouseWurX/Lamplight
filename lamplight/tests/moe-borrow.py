@@ -7,6 +7,8 @@
 #   - the words are the same as a plain run that owns that bigger step's working memory (same step, same words),
 #     over two long reads with writing in between
 #   - it stays on next to the CPU share (0058) and refuses (NOT USED) next to the old lend switch, and the words are those of a plain run
+#   - 0339: past a Vulkan shader's span it lends the first bank only, and LLAMA_MOE_CACHE_GROUP_MAX_MIB splits the cache so
+#     it lends every bank again; same words (GUPPI is off and Vulkan cards hidden: the stand-in card is the only card)
 #   python3 lamplight/tests/moe-borrow.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-borrow.py <llama.cpp checkout, built> [work folder]')
@@ -70,7 +72,7 @@ def serve(tag, env, ub, b='2048', share='0', cache='24', port=50242, model=None)
     p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', model or brain, '--rpc', f'127.0.0.1:{RPORT}', '-ngl', '99', '--n-cpu-moe', '4',
                           '--moe-cache-mib', cache, '--moe-cache-cpu-share', share, '-c', '4096', '-np', '1', '-t', '2',
                           '-b', b, '-ub', str(ub), '--port', str(port), '-lv', '4', '--no-warmup'] + (['--no-repack'] if model else []),
-                         stdout=subprocess.DEVNULL, stderr=open(log, 'w'), env={**os.environ, **env})
+                         stdout=subprocess.DEVNULL, stderr=open(log, 'w'), env={**os.environ, 'LLAMA_GUPPI': '0', 'GGML_VK_VISIBLE_DEVICES': '', **env})
     for _ in range(300):
         try:
             urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=1).read(); break
@@ -126,6 +128,20 @@ try:
     # 0066: no step bigger than the own one fits (here: not allowed past 64), so borrowing turns itself off, unstriped
     w5, err5 = serve('borrow-nogrow', {'LLAMA_MOE_CACHE_BORROW': '1', 'LLAMA_MOE_CACHE_BORROW_UB': '64'}, 64)
     check('0066: with no bigger step, borrowing turns itself off and the words are a plain -ub 64 run\'s', 'so borrowing is turned off' in err5 and 'borrowed reading off:' in err5 and 'borrowed reading: region' in err5 and w5 == w4, f'{w5} vs {w4} {err5[-500:]}')
+    # 0339: on Vulkan a striped bank spans its whole group, and a shader reads at most 4 GiB of one tensor. The test key
+    # LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN=N (bytes) puts that limit on the stand-in card. Past it, the first bank alone is
+    # lent; LLAMA_MOE_CACHE_GROUP_MAX_MIB splits the cache into runs of whole layers so every bank can be lent again.
+    w6, err6 = serve('borrow-span', {'LLAMA_MOE_CACHE_BORROW': '1', 'LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN': '1'}, 64)
+    s6 = re.findall(r'borrowed reading: reading step (\d+) \(own (\d+)\)', err6)
+    p6, _ = serve('plain-span', {}, int(s6[-1][0]) if s6 else 64)
+    check('0339: past the Vulkan span it lends the first bank only, same words as a plain run at its step',
+          'lends the first bank only: laid out slot by slot a bank would span' in err6 and len(w6) == 2 and w6 == p6, f'{w6} vs {p6}')
+    w7, err7 = serve('borrow-split', {'LLAMA_MOE_CACHE_BORROW': '1', 'LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN': str(9 << 20), 'LLAMA_MOE_CACHE_GROUP_MAX_MIB': '8'}, 64)
+    s7 = re.findall(r'borrowed reading: reading step (\d+) \(own (\d+)\)', err7)
+    p7, _ = serve('plain-split', {}, int(s7[-1][0]) if s7 else 64)
+    check('0339: LLAMA_MOE_CACHE_GROUP_MAX_MIB splits the cache and every bank of the lent run is lent again',
+          'is split into' in err7 and 'lends the first bank only' not in err7 and 'borrowed reading: region' in err7 and s7 and int(s7[-1][0]) > 64, err7[-600:])
+    check('0339: split, the same words as a plain run at its step', len(w7) == 2 and not any(w.startswith('ERROR') for w in w7) and w7 == p7, f'{w7} vs {p7}')
     print(f'info: reading step {big}; borrowed words same as -ub 64 plain: {w4 == on}')
 finally:
     rpc.kill()
