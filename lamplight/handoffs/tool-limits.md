@@ -41,6 +41,9 @@ owner's desktop only if the owner says so.
   speed by quarter and repeats (share of 8-word runs seen before) by quarter; ok when repeats stay at or under 0.30.
 - Thinking off, greedy, no prompt cache. Thresholds are env keys (TL_OK_*), see the script's header.
 
+- Dec 19: no cloud numbers (all rentals failed Dec 7; the test budget ran out Dec 8). The owner asked for the desktop:
+  `tool-limits-desktop.ps1` added, handed to the desktop runner as one job-queue job.
+
 ## Next steps
 1. Read `standin-results` `runs/<date>-claude-project-thread-jjc6gm-<commit>-<run>/summary.txt` (tool-limits table)
    and `tl-35b.tl` (full numbers). Turn it into the answer block for Models (largest T and R, speeds, where it fails).
