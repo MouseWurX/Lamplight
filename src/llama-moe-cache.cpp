@@ -1278,6 +1278,7 @@ struct llama_moe_cache::impl {
         }
 
         bw_init(no_alloc); // Lamplight 0048
+        touch_init(model, no_alloc); // Lamplight 0343
         tl_init(no_alloc); // Lamplight 0049
         dr_init(model, no_alloc); // Lamplight 0050
         rc_init(no_alloc);        // Lamplight 0060
@@ -2967,6 +2968,10 @@ struct llama_moe_cache::impl {
     }
 
     ~impl() {
+        touch_stop = true; // Lamplight 0343
+        if (touch_thread.joinable()) {
+            touch_thread.join();
+        }
         if (bw_buft) {
             ggml_backend_buft_free_alloc_from(bw_buft); // the context's scheduler, which used it, is gone by now
         }
@@ -5212,6 +5217,67 @@ struct llama_moe_cache::impl {
     size_t bw_zero_sets = 0;
     bool   bw_zero_test_skip = getenv("LLAMA_MOE_CACHE_BORROW_ALL_GROUPS_TEST_NO_ZERO") != nullptr;
     size_t        bw_moved = 0, bw_dropped = 0, bw_clears = 0;
+
+    // Lamplight 0343 (LLAMA_MOE_TOUCH_RAM=1, off unless set): the experts kept in RAM are memory-mapped from the brain
+    // file, so the first long read after a load pulls the pages it has not touched yet in one 4 KiB fault at a time
+    // (desktop, Dec 19: the first Vulkan read after a load at 393-723 tok/s, the card idle half the time, against
+    // 1,100 once warm). Right after the cache is made, a thread asks the system for every cached layer's host experts
+    // in big reads (PrefetchVirtualMemory / MADV_WILLNEED) and then reads one byte of every page, so they are in this
+    // process's memory before the first read. Only reads; words do not change. Once per process.
+    std::thread       touch_thread;
+    std::atomic<bool> touch_stop { false };
+
+    void touch_init(const llama_model & model, bool no_alloc) {
+        const char * on = getenv("LLAMA_MOE_TOUCH_RAM");
+        if (no_alloc || on == nullptr || atoi(on) <= 0) {
+            return;
+        }
+        static std::atomic<bool> touched { false };
+        if (touched.exchange(true)) {
+            return; // an earlier context of this process did it
+        }
+        llama_memory_ranges mr;
+        size_t bytes = 0;
+        for (const group & g : groups) {
+            for (int32_t il : g.layers) {
+                if (phys_of[il] != il) {
+                    continue;
+                }
+                for (const ggml_tensor * t : llama_moe_cache_layer_experts(model.layers[il])) {
+                    if (t->data != nullptr && t->buffer != nullptr && ggml_backend_buffer_is_host(t->buffer)) {
+                        mr.push_back({ t->data, ggml_nbytes(t) });
+                        bytes += ggml_nbytes(t);
+                    }
+                }
+            }
+        }
+        if (mr.empty()) {
+            return;
+        }
+        LLAMA_LOG_INFO("llama_moe_cache: the experts in RAM (%.2f MiB) are read into memory in the background (LLAMA_MOE_TOUCH_RAM, Lamplight 0343)\n",
+            bytes/1048576.0);
+        touch_thread = std::thread([this, mr, bytes]() {
+            const int64_t t0 = ggml_time_us();
+            llama_prefetch(mr);
+            const size_t page = 4096;
+            volatile uint8_t sink = 0;
+            size_t done = 0;
+            for (const llama_memory_range & r : mr) {
+                const uint8_t * p = (const uint8_t *) r.addr;
+                for (size_t off = 0; off < r.size; off += page) {
+                    sink = sink + p[off];
+                    if ((off & (((size_t) 64 << 20) - 1)) == 0 && touch_stop.load(std::memory_order_relaxed)) {
+                        LLAMA_LOG_INFO("llama_moe_cache: touching the experts in RAM stopped after %.2f of %.2f MiB\n", (done + off)/1048576.0, bytes/1048576.0);
+                        return;
+                    }
+                }
+                done += r.size;
+            }
+            (void) sink;
+            LLAMA_LOG_INFO("llama_moe_cache: the experts in RAM (%.2f MiB) are in memory after %.1f s (LLAMA_MOE_TOUCH_RAM)\n",
+                bytes/1048576.0, (ggml_time_us() - t0)/1e6);
+        });
+    }
 
     // called at the end of the constructor; turns borrowing on if it is asked for and can work here
     void bw_init(bool no_alloc) {
