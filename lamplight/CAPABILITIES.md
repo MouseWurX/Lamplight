@@ -73,7 +73,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (15)
 - [Brain families and file types](#brain-families-and-file-types) (29)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (18)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (53)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (54)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (31)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (26)
@@ -231,6 +231,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0286 warm-pin-live | the warm tier pinned and unpinned live (POST /context `trim_ram` `unpin` / `pin`) | `LLAMA_EXPERT_WARM_MIB`, `LLAMA_EXPERT_WARM_HEADROOM_MIB`, `--load-mode` | on request (route, request field or flag) | - | all | card (partly; note says some is unmeasured) | Strata | not in a commit (notes only) |
 | 0326 moe-lora-share | LoRAs on expert weights next to the processor share, and heal adapters for stand-ins | `LLAMA_MOE_CACHE_LORA_SHARE=0`, `LLAMA_MOE_STANDIN_HEAL=1`, `LLAMA_MOE_STANDIN`, `--moe-cache-cpu-share` | on | - | all | card | Lamplight | not in a commit (notes only) |
 | 0327 act-experts | what each expert really sees, per layer and per expert files (lab only, off) | `LLAMA_MOE_STANDIN`, `--act-layers`, `--act-step` | off (lab only) | - | all | card | Lamplight | not in a commit (notes only) |
+| 0343 moe-touch-ram | the experts in RAM are read into memory right after load (LLAMA_MOE_TOUCH_RAM=1, off) | `LLAMA_MOE_TOUCH_RAM=1` | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Chat memory (KV cache) and context
 
