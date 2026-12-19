@@ -5223,18 +5223,24 @@ struct llama_moe_cache::impl {
     // (desktop, Dec 19: the first Vulkan read after a load at 393-723 tok/s, the card idle half the time, against
     // 1,100 once warm). Right after the cache is made, a thread asks the system for every cached layer's host experts
     // in big reads (PrefetchVirtualMemory / MADV_WILLNEED) and then reads one byte of every page, so they are in this
-    // process's memory before the first read. Only reads; words do not change. Once per process.
+    // process's memory before the first read. Only reads; words do not change. Once per process: GUPPI remakes the
+    // context right after load, so a thread stopped by that is started again by the next context, from the start
+    // (pages already in come back fast).
     std::thread       touch_thread;
     std::atomic<bool> touch_stop { false };
+
+    static std::atomic<bool> & touch_done() {
+        static std::atomic<bool> done { false };
+        return done;
+    }
 
     void touch_init(const llama_model & model, bool no_alloc) {
         const char * on = getenv("LLAMA_MOE_TOUCH_RAM");
         if (no_alloc || on == nullptr || atoi(on) <= 0) {
             return;
         }
-        static std::atomic<bool> touched { false };
-        if (touched.exchange(true)) {
-            return; // an earlier context of this process did it
+        if (touch_done().load()) {
+            return; // an earlier context of this process finished it (one that was stopped early leaves it to the next)
         }
         llama_memory_ranges mr;
         size_t bytes = 0;
@@ -5274,6 +5280,7 @@ struct llama_moe_cache::impl {
                 done += r.size;
             }
             (void) sink;
+            touch_done().store(true);
             LLAMA_LOG_INFO("llama_moe_cache: the experts in RAM (%.2f MiB) are in memory after %.1f s (LLAMA_MOE_TOUCH_RAM)\n",
                 bytes/1048576.0, (ggml_time_us() - t0)/1e6);
         });
