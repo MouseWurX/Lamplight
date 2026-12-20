@@ -6571,7 +6571,7 @@ vk_subbuffer ggml_vk_tensor_subbuffer(
     offset = descriptor_offset;
     size += misalign_bytes;
 
-    // Lamplight 0367 vk-range-check: GGML_VK_RANGE_CHECK=1 logs (up to 64 times) every tensor whose descriptor runs past
+    // Lamplight 0368 vk-range-check: GGML_VK_RANGE_CHECK=1 logs (up to 64 times) every tensor whose descriptor runs past
     // its Vulkan buffer or past maxStorageBufferRange (diagnosis for the lending fault; off, costs nothing when unset).
     static const bool range_check = getenv("GGML_VK_RANGE_CHECK") != nullptr;
     if (range_check) {

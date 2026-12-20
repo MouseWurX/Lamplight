@@ -338,7 +338,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0354 vk-perf-ring | Vulkan's op timer runs next to the pinned ring (GGML_VK_PERF_LOGGER, debug only) | `GGML_VK_PERF_LOGGER` | off | - | Vulkan | not on a card yet | upstream | not in a commit (notes only) |
 | 0355 vk-scratch-presize | Vulkan scratch buffers sized up front (GGML_VK_PREALLOC_*_MIB, diagnosis, off) | `GGML_VK_PREALLOC_X_MIB`, `GGML_VK_PREALLOC_Y_MIB`, `GGML_VK_PREALLOC_SPLIT_K_MIB` | off | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0359 linux-cuda-12 | the Linux CUDA backend matches the official Ubuntu CUDA build Bob installs (Bob, handoffs #92) | - | on | - | CUDA | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
-| 0367 vk-range-check | Vulkan descriptors checked against their buffer (GGML_VK_RANGE_CHECK, diagnosis, off) | `GGML_VK_RANGE_CHECK=1`, `LLAMA_GUPPI_VK_LEND=1`, `GGML_VK_SERIALIZE_SUBMISSIONS` | off | - | Vulkan | not on a card yet | upstream | not in a commit (notes only) |
+| 0368 vk-range-check | Vulkan descriptors checked against their buffer (GGML_VK_RANGE_CHECK, diagnosis, off) | `GGML_VK_RANGE_CHECK=1`, `LLAMA_GUPPI_VK_LEND=1`, `GGML_VK_SERIALIZE_SUBMISSIONS` | off | - | Vulkan | not on a card yet | upstream | not in a commit (notes only) |
 
 ## Loading, RAM and power
 
@@ -381,7 +381,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0334 ple2-table | the second hash head's own table (Models #65, spec section 1c) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0337 bob-brainengine-json | the build marker Bob reads, in every engine folder (Bob, handoffs #69) | - | ? | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 | 0338 fit-overrides | --fit next to hand-set -ot (Lightsmith, handoffs #77) | `--fit`, `--n-cpu-moe`, `--fit-target` | on | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
-| 0344 prompt-prefetch | the word-table rows of a whole prompt are read in the background (LLAMA_PROMPT_PREFETCH=1, off) | `LLAMA_PROMPT_PREFETCH=1`, `LLAMA_PROMPT_PREFETCH_THREADS=N`, `LLAMA_GUPPI_PROMPT_PREFETCH=0`, `--mmproj` | off | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0344 prompt-prefetch | the word-table rows of a whole prompt are read in the background (LLAMA_PROMPT_PREFETCH=1, off) | `LLAMA_PROMPT_PREFETCH=1`, `LLAMA_PROMPT_PREFETCH_THREADS=N`, `LLAMA_GUPPI_PROMPT_PREFETCH=0` | off | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 
