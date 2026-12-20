@@ -1636,6 +1636,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0348-vk-lend-groups: on Vulkan every group lends, and groups that can't be laid out slot by slot are left out
+- **Where:** `src/llama-moe-cache.cpp`: member `bw_vk` (next to `group_split_ran`), set where `bw_init` finds `ggml_backend_vk_buffer_from_ptr`; the 0346 condition in borrowed-reading init is now `group_split_ran || bw_vk`. In `bw_all_init`, after the `order.size() < 2` check, groups whose `bw_slot_bytes(ig).first == 0` are dropped from `order` (logged "leaves N of M groups ... out of the lending"); one group left lends alone, striped (`bw_order = {it}`, `bw_g = it`); `LLAMA_MOE_CACHE_BORROW_SKIP_GROUPS=0` gives the old refusal.
+- **Why:** desktop vk-lend4: one group needed 44% padding, so all-groups lending refused; after GUPPI's remake no split ran, so only the first group lent.
+- **Words:** the left-out groups are placed after the lent ones and never lent; same experts, same words (moe-borrow.py).
+- **Re-check on rebase:** `bw_slot_bytes`'s refusals; `bw_setup`'s placement of `bw_order` groups first.
+
 ### 0346-vk-lend-all: after 0339's split every run of the cache lends (Vulkan lending)
 - **Where:** `src/llama-moe-cache.cpp`: member `group_split_ran` (next to `bw_zero_test_skip`), set where 0339 logs "is split into ... runs"; in borrowed-reading init (before the views are made) `bw_all_init()` runs when `LLAMA_MOE_CACHE_BORROW_ALL_GROUPS` is unset and the split ran (=0 off, =1 as before).
 - **Why:** one 0339 run lent 735 MiB, step 4096 borrows 899 MiB on the desktop, so lending turned itself off.

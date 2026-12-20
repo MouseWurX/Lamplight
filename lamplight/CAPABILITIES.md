@@ -73,7 +73,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (15)
 - [Brain families and file types](#brain-families-and-file-types) (29)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (18)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (56)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (57)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (31)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (26)
@@ -234,6 +234,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0343 moe-touch-ram | the experts in RAM are read into memory right after load (LLAMA_MOE_TOUCH_RAM=1, off) | `LLAMA_MOE_TOUCH_RAM=1` | off | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0345 vk-lend-measure | the fused ops are settled before the MoE cache measures the working memory (on; LLAMA_FUSED_EARLY=0 off) | `LLAMA_FUSED_EARLY=0` | on | - | Vulkan | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0346 vk-lend-all | after 0339's split every run of the cache lends (Vulkan lending) | `LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0` | off (its key turns it on) | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0348 vk-lend-groups | on Vulkan every group lends, and groups that can't be laid out slot by slot are left out | `LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0`, `LLAMA_MOE_CACHE_BORROW_SKIP_GROUPS=0`, `LLAMA_GUPPI_VK_LEND=1` | off (its key turns it on) | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Chat memory (KV cache) and context
 

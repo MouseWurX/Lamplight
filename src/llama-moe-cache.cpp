@@ -5218,6 +5218,7 @@ struct llama_moe_cache::impl {
     size_t bw_zero_sets = 0;
     bool   bw_zero_test_skip = getenv("LLAMA_MOE_CACHE_BORROW_ALL_GROUPS_TEST_NO_ZERO") != nullptr;
     bool   group_split_ran = false; // Lamplight 0346: 0339 split a group into runs
+    bool   bw_vk = false;           // Lamplight 0348: the cache lends through Vulkan
     size_t        bw_moved = 0, bw_dropped = 0, bw_clears = 0;
 
     // Lamplight 0343 (LLAMA_MOE_TOUCH_RAM=1, off unless set): the experts kept in RAM are memory-mapped from the brain
@@ -5338,6 +5339,7 @@ struct llama_moe_cache::impl {
         }
         if (bw_from_ptr == nullptr && reg) {
             bw_from_ptr = (bw_from_ptr_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr"); // Lamplight 0335
+            bw_vk = bw_from_ptr != nullptr;
         }
         if (bw_from_ptr == nullptr) {
             refuse("this card's backend can't lend memory (CUDA or Vulkan, or card sharing for tests)");
@@ -5346,8 +5348,10 @@ struct llama_moe_cache::impl {
         bw_order = { bw_g };
         // Lamplight 0346 vk-lend-all: when 0339 split a group into runs (Vulkan, so no bank spans past 4 GiB), one run lends
         // too little for a bigger step (desktop: 735 MiB against the 899 MiB step 4096 borrows), so every run lends, one
-        // after another (0074), unless LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0
-        if (const char * ag = getenv("LLAMA_MOE_CACHE_BORROW_ALL_GROUPS"); ag != nullptr ? atoi(ag) > 0 : group_split_ran) {
+        // after another (0074), unless LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0. Lamplight 0348 vk-lend-groups: on Vulkan every
+        // group lends whether or not a split ran (desktop, Dec 20: a GUPPI remake left a 5.6 GB cache, no split, and its
+        // first group lent 481 MiB of the 899 MiB step 4096 borrows)
+        if (const char * ag = getenv("LLAMA_MOE_CACHE_BORROW_ALL_GROUPS"); ag != nullptr ? atoi(ag) > 0 : (group_split_ran || bw_vk)) {
             bw_all_init();
         }
         size_t n_views = 0;
@@ -5427,12 +5431,44 @@ struct llama_moe_cache::impl {
             LLAMA_LOG_INFO("llama_moe_cache: LLAMA_MOE_CACHE_BORROW_ALL_GROUPS: the cache has one group, it is lent as before\n");
             return;
         }
+        // Lamplight 0348 vk-lend-groups: a group that can't be laid out slot by slot (its block sizes would need too much
+        // padding: desktop, Dec 20, 469,760 bytes on a 1,073,152-byte slot) is left out of the lending and placed after
+        // the lent ones, instead of all of them going back to the first group alone. LLAMA_MOE_CACHE_BORROW_SKIP_GROUPS=0:
+        // the old way (one such group and only the first group lends).
+        const char * sk = getenv("LLAMA_MOE_CACHE_BORROW_SKIP_GROUPS");
+        const bool skip = sk != nullptr ? atoi(sk) > 0 : true;
+        std::vector<int32_t> kept;
+        size_t n_left = 0, left_bytes = 0;
         for (int32_t ig : order) {
             if (bw_slot_bytes(ig).first == 0) {
-                no("a group can't be laid out slot by slot");
-                return;
+                if (!skip) {
+                    no("a group can't be laid out slot by slot");
+                    return;
+                }
+                n_left++;
+                for (const ggml_tensor * bank : groups[ig].banks) {
+                    left_bytes += (size_t) groups[ig].n_slots*bank->nb[2];
+                }
+                continue;
             }
+            kept.push_back(ig);
         }
+        if (n_left > 0) {
+            LLAMA_LOG_INFO("llama_moe_cache: borrowed reading leaves %zu of %zu groups (%.2f MiB) out of the lending: they can't be laid out slot by slot (Lamplight 0348)\n",
+                n_left, order.size(), left_bytes/1048576.0);
+        }
+        if (kept.empty()) {
+            no("no group can be laid out slot by slot");
+            return;
+        }
+        if (kept.size() == 1) {
+            // one group lends, laid out slot by slot, like the plain 0051 layout
+            bw_order = kept;
+            bw_g = kept[0];
+            LLAMA_LOG_INFO("llama_moe_cache: borrowed reading lends one group, laid out slot by slot (the others can't be)\n");
+            return;
+        }
+        order = kept;
         bw_order = order;
         bw_g = order[0];
         bw_all = true;

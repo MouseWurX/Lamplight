@@ -8,6 +8,7 @@
 #     over two long reads with writing in between
 #   - it stays on next to the CPU share (0058) and refuses (NOT USED) next to the old lend switch, and the words are those of a plain run
 #   - 0346: after 0339's split every run lends (all groups), LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0 keeps one
+#   - 0348: groups that can't be laid out slot by slot are left out of the lending and the rest still lend; same words
 #   - 0339: past a Vulkan shader's span it lends the first bank only, and LLAMA_MOE_CACHE_GROUP_MAX_MIB splits the cache so
 #     it lends every bank again; same words (GUPPI is off and Vulkan cards hidden: the stand-in card is the only card)
 #   python3 lamplight/tests/moe-borrow.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
@@ -147,6 +148,30 @@ try:
     w8, err8 = serve('borrow-split-one', {'LLAMA_MOE_CACHE_BORROW': '1', 'LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN': str(12 << 20), 'LLAMA_MOE_CACHE_GROUP_MAX_MIB': '8',
                                           'LLAMA_MOE_CACHE_BORROW_ALL_GROUPS': '0'}, 64)
     check('0346: LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0 keeps one run lending', 'is split into' in err8 and 'borrowed reading lends from all' not in err8, err8[-400:])
+    # 0348: a brain whose layers differ in block types (downs Q8_0 in layers 0-1, Q6_K in layers 2-3, Q4_K gates and ups):
+    # the Q6_K layers' slot can't be laid out slot by slot without too much padding. They are left out of the lending
+    # and the other groups still lend (before: the first group alone), with the same words as a plain run at that step.
+    layers = os.path.join(WORK, 'moe-wide-layers.gguf')
+    if not os.path.exists(layers):
+        subprocess.run([os.path.join(BIN, 'llama-quantize'), '--tensor-type', r'blk\.[01]\.ffn_down_exps=q8_0', '--tensor-type', r'blk\.[23]\.ffn_down_exps=q6_k',
+                        '--tensor-type', 'ffn_gate_exps=q4_k', '--tensor-type', 'ffn_up_exps=q4_k', brain, layers, 'Q4_K_M'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    w9, err9 = serve('borrow-skip', {'LLAMA_MOE_CACHE_BORROW': '1', 'LLAMA_MOE_CACHE_GROUP_MAX_MIB': '4'}, 64, model=layers)
+    s9 = re.findall(r'borrowed reading: reading step (\d+) \(own (\d+)\)', err9)
+    l9 = re.findall(r'up to ([0-9.]+) MiB lent', err9)
+    w10, err10 = serve('borrow-noskip', {'LLAMA_MOE_CACHE_BORROW': '1', 'LLAMA_MOE_CACHE_GROUP_MAX_MIB': '4', 'LLAMA_MOE_CACHE_BORROW_SKIP_GROUPS': '0'}, 64, model=layers)
+    l10 = re.findall(r'up to ([0-9.]+) MiB lent', err10)
+    check('0348: groups that can\'t be laid out slot by slot are left out, the rest lend (all groups)',
+          'out of the lending' in err9 and 'borrowed reading lends from all' in err9 and 'ALL_GROUPS NOT USED' not in err9, err9[-600:])
+    check('0348: it lends more than the first group alone (LLAMA_MOE_CACHE_BORROW_SKIP_GROUPS=0)',
+          bool(l9) and bool(l10) and float(l9[0]) > float(l10[0]) and 'ALL_GROUPS NOT USED' in err10, f'{l9} vs {l10}')
+    p9, _ = serve('plain-skip', {}, int(s9[-1][0]) if s9 else 64, model=layers)
+    check('0348: the same words as a plain run at its step', len(w9) == 2 and not any(w.startswith('ERROR') for w in w9) and w9 == p9 and s9 and int(s9[-1][0]) > 64, f'{w9} vs {p9} {s9}')
+    w11, err11 = serve('borrow-skip-one', {'LLAMA_MOE_CACHE_BORROW': '1', 'LLAMA_MOE_CACHE_BORROW_ALL_GROUPS': '1'}, 64, model=layers)
+    s11 = re.findall(r'borrowed reading: reading step (\d+) \(own (\d+)\)', err11)
+    p11, _ = serve('plain-skip-one', {}, int(s11[-1][0]) if s11 else 64, model=layers)
+    check('0348: one group left that can be laid out slot by slot lends alone, same words as a plain run at its step',
+          'lends one group, laid out slot by slot' in err11 and w11 == p11 and len(w11) == 2 and not any(w.startswith('ERROR') for w in w11), f'{w11} vs {p11}')
     print(f'info: reading step {big}; borrowed words same as -ub 64 plain: {w4 == on}')
 finally:
     rpc.kill()
