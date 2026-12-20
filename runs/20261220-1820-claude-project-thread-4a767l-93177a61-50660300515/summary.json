@@ -1,0 +1,13 @@
+{
+ "rows": {},
+ "tests": {
+  "lt-glimmer-cuda": {
+   "exit": "0",
+   "ok": true,
+   "line": "ALL PASS",
+   "fails": []
+  }
+ },
+ "checks": [],
+ "verdict": "RUNNING (so far no problems)"
+}
