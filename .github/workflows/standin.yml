@@ -16,7 +16,7 @@ on:
     inputs:
       ref:
         description: 'Branch or commit to build and bench'
-        default: 'lamplight-next'
+        default: 'lamplight'
       runs:
         description: 'Only these rows/tests (space separated, empty = all; e.g. "cu-g-plain cu-g-mtp rr-cuda")'
         default: ''
@@ -69,7 +69,7 @@ jobs:
             v=$(line Standin)
             case "$v" in go*) build=true; go=true;; build*) build=true;; esac
             # a "Standin: go" carried into a shared branch by a merge only builds (money, Dec 8)
-            case "$BR" in lamplight-next|master|main) go=false;; esac
+            case "$BR" in lamplight|lamplight-next|master|main) go=false;; esac
             runs=$(line Standin-Runs); rows=$(line Standin-Rows); c=$(line Standin-Cap); [ -n "$c" ] && { cap="$c"; cap_set=true; }
             maxp=$(line Standin-MaxPrice)
             case "$(line Standin-Where | tr "[:upper:]" "[:lower:]")" in npc*) where=npc;; cloud*|rent*) where=cloud;; esac

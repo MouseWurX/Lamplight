@@ -34,7 +34,7 @@ there.
 - Keep llama.cpp's LICENSE unchanged. Credit ideas ported from other projects in the commit and in `PATCHES.md`.
 - Untested claims read "unproven in our lab, as we have yet to test".
 - Builds: `.github/workflows/lamplight.yml`. Releases only by hand, and only with the owner's go.
-- Branches: work goes to `lamplight-next`; `lamplight` is the release branch.
+- Branches: `lamplight` is the one main branch; every other branch is a work branch until it merges. Releases are tags on `lamplight`. `lamplight-next` is only a mirror of `lamplight` (kept for old readers) and takes no merges.
 - Paths that live tools read must not move without fixing every reader in the same commit:
   `bench/standin/` (the test dispatcher reloads itself from it), `tests/`, `ci/`, `BASE`, `VERSION` and the maps.
   `ci/check-paths.sh` (run by the guards workflow) fails when a named path is missing.

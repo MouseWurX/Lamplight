@@ -62,7 +62,7 @@ if (-not $py) {
 }
 if (-not $py) { Say 'FAIL no real Python 3 (only WindowsApps stubs?); set TL_PYTHON'; exit 4 }
 Say "python: $py"
-Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/MouseWurX/Lamplight/lamplight-next/lamplight/bench/standin/tool-limits.py' -OutFile $tl
+Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/MouseWurX/Lamplight/lamplight/lamplight/bench/standin/tool-limits.py' -OutFile $tl
 
 $port = 8097
 $env:LLAMA_GUPPI = '1'
