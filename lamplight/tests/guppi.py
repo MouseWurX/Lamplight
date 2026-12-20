@@ -400,9 +400,10 @@ try:
         check('LLAMA_GUPPI_STATIC_EXPS=0: every expert in RAM, the old way',
               not any('layer(s)' in n for n in plr0.get('notes', [])) and "don't fit free RAM" in t0, plr0.get('notes'))
         # 0350: a brain bigger than RAM plus card turns the drive tier on, only with LLAMA_GUPPI_DRIVE=1
-        pld0, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'})
-        pld1, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_DRIVE': '1'})
-        check('0350: experts short of RAM: drive tier off by default, on with LLAMA_GUPPI_DRIVE=1',
+        # 0363: on by default since npc run 1 (the memory map filled a 32 GB desktop's RAM); LLAMA_GUPPI_DRIVE=0 turns it off
+        pld0, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_DRIVE': '0'})
+        pld1, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'})
+        check('0350/0363: experts short of RAM: drive tier on by default, off with LLAMA_GUPPI_DRIVE=0',
               not any('LLAMA_MOE_DRIVE=1' in n for n in pld0.get('notes', [])) and
               any('LLAMA_MOE_DRIVE=1' in n for n in pld1.get('notes', [])), (pld0.get('notes'), pld1.get('notes')))
         # 0362: experts on the card, none computed on the processor: GUPPI caps the default thread count (LLAMA_GUPPI_THREADS)

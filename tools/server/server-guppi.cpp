@@ -1388,7 +1388,10 @@ void guppi_plan_load(common_params & p) {
             // With LLAMA_GUPPI_DRIVE=1 (off until a card run shows it beats the memory map's own paging) GUPPI turns on the
             // drive tier (0050: misses read unbuffered from the file, several at once) with a RAM cache of its own (0060)
             // as big as free RAM allows above RAM_FREE. A hand-set LLAMA_MOE_DRIVE stays as set.
-            if (env_str("LLAMA_GUPPI_DRIVE") == "1" && on_card && env_str("LLAMA_MOE_DRIVE").empty() && ram_avail >= 0) {
+            // Lamplight 0363: on by default (LLAMA_GUPPI_DRIVE=0 turns it off). Through the memory map, the pages read on a
+            // 32 GB desktop filled RAM to under 700 MB free with Mistral Nano 5 (53 GB) on Vulkan (npc run 1, Dec 20), which
+            // the drive tier's bounded RAM cache never does. Stock llama.cpp makes the same switch (direct I/O over 1.2x RAM).
+            if (env_str("LLAMA_GUPPI_DRIVE") != "0" && on_card && env_str("LLAMA_MOE_DRIVE").empty() && ram_avail >= 0) {
                 const int64_t ram_cache_mib = (int64_t) std::max(0.0, ram_avail - ram_keep - 2048.0);
                 env_set("LLAMA_MOE_DRIVE", "1");
                 if (env_str("LLAMA_MOE_RAM_CACHE_MIB").empty() && ram_cache_mib >= 1024) {
