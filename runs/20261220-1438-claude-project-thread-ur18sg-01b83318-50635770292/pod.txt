@@ -1,0 +1,4 @@
+pod k5iwqe30iemyzy
+price 1.09
+minutes 30.8
+spent_usd_about 0.56
