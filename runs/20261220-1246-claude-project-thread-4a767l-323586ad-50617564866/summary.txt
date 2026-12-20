@@ -1,0 +1,13 @@
+Lamplight stand-in bench: RUNNING (so far CHECK) - lt-glimmer-cuda: exit 1
+NVIDIA L40S, 595.112.07, 46068 MiB
+vulkan device: 1
+total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
+built on the pod: 323586a
+
+Tests
+  lt-glimmer-cuda  FAIL (exit 1)  1 FAILED
+      FAIL server loads the brain and the 1.5 picture reader  [ init: llama threadpool init, n_threads = 64
+      1 FAILED
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.

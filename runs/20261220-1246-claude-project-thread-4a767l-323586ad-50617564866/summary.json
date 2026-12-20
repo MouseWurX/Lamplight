@@ -1,0 +1,18 @@
+{
+ "rows": {},
+ "tests": {
+  "lt-glimmer-cuda": {
+   "exit": "1",
+   "ok": false,
+   "line": "1 FAILED",
+   "fails": [
+    "FAIL server loads the brain and the 1.5 picture reader  [ init: llama threadpool init, n_threads = 64",
+    "1 FAILED"
+   ]
+  }
+ },
+ "checks": [
+  "lt-glimmer-cuda: exit 1"
+ ],
+ "verdict": "RUNNING (so far CHECK)"
+}
