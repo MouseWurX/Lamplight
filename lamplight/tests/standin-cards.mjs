@@ -16,4 +16,6 @@ const one = expandCards({ run: "9", card: "4090|5090" });
 check("one group keeps the run id", one.length === 1 && one[0].run === "9" && one[0].cards.length === 2);
 check("at most 9 groups", expandCards({ run: "1", card: "a,b,c,d,e,f,g,h,i,j,k" }).length === 9);
 check("no-card pods try the CPU flavors", CPU_FLAVORS.length >= 1 && /^cpu\w+:\d+$/.test(CPU_FLAVORS[0]), CPU_FLAVORS.join());
+const capped = expandCards({ run: "8", cap: 1.5, card: "a5000|3090@2.5, 4090@2.5, 5090@3.5, a40|a6000@2, none@0.5, l40s" });
+check("@<USD> sets that pod's own cap, others keep Standin-Cap", capped.map((c) => c.cap).join() === "2.5,2.5,3.5,2,0.5,1.5" && capped[0].cap_set === true && JSON.stringify(capped[0].cards) === '["a5000","3090"]' && JSON.stringify(capped[4].cards) === '["none"]', capped.map((c) => c.cap + JSON.stringify(c.cards)).join());
 console.log(fails ? `${fails} FAILED` : "ALL PASS"); process.exit(fails ? 1 : 0);

@@ -49,9 +49,12 @@ const cardName = (c) => { const k = c.trim().toLowerCase().replace(/^(nvidia\s+)
 function expandCards(req) {
   const spec = String(req.card || "").trim();
   if (!spec) return [req];
-  const groups = spec.split(",").map((g) => g.split("|").map((c) => c.trim()).filter(Boolean)).filter((g) => g.length).slice(0, 9);
-  if (groups.length === 1) return [{ ...req, cards: groups[0] }];
-  return groups.map((g, i) => ({ ...req, run: `${req.run}c${i + 1}`, cards: g }));
+  // a group may end in "@<USD>": that pod's own cost cap instead of Standin-Cap (e.g. "5090@3.5")
+  const groups = spec.split(",").map((g) => { const m = g.match(/@\s*([0-9.]+)\s*$/); return { cap: m ? +m[1] : null, cards: g.replace(/@\s*[0-9.]*\s*$/, "").split("|").map((c) => c.trim()).filter(Boolean) }; })
+    .filter((g) => g.cards.length).slice(0, 9);
+  const one = (g) => (g.cap > 0 ? { cap: g.cap, cap_set: true } : {});
+  if (groups.length === 1) return [{ ...req, cards: groups[0].cards, ...one(groups[0]) }];
+  return groups.map((g, i) => ({ ...req, run: `${req.run}c${i + 1}`, cards: g.cards, ...one(g) }));
 }
 const HOME = path.resolve(E.STANDIN_HOME || "standin-dispatch");
 const REST = E.REST_URL || "https://api.runpod.io/v2";                 // what the laptop's rental script uses (rest.runpod.io does not resolve there)                 // the *_URL overrides are for the offline test
