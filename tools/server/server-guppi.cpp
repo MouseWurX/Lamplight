@@ -1411,6 +1411,31 @@ void guppi_plan_load(common_params & p) {
                 notes.push_back(std::string(k) + "=1 (card-tested winner with the experts in RAM)");
             }
         }
+        // Lamplight 0367: the experts in pinned RAM (-lm none) when free RAM holds them all and 0109 doesn't register them
+        // (Vulkan can't register; on CUDA registering is the card-tested winner where it fits), and then the expert cache
+        // plans and copies its misses inside the graph (0366). Rented L40S held to 16 GB, Mistral Nano 5, Dec 20 (0356 runs
+        // 3-6, same words): Vulkan GUPPI with the memory map 19 tok/s, pinned 37, pinned + in-graph 43.7 (run 6); CUDA
+        // GUPPI mapped 39, pinned 44.8; CUDA by hand pinned 48.4, + in-graph 49.4. A load mode or key set by hand stays.
+        // LLAMA_GUPPI_PINNED=0 keeps the memory map, LLAMA_GUPPI_IN_GRAPH=0 the host's plan.
+        {
+            bool vk_dev = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan";
+            for (ggml_backend_dev_t d : gpus) {
+                ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+                vk_dev = vk_dev || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan");
+            }
+            const bool registered = !vk_dev && env_str("LLAMA_MOE_REGISTER_RAM") == "1";
+            if (on_card && ram_fits && ram_avail >= 0 && !registered && p.load_mode == LLAMA_LOAD_MODE_AUTO &&
+                    env_str("LLAMA_GUPPI_PINNED") != "0") {
+                p.load_mode = LLAMA_LOAD_MODE_NONE;
+                notes.push_back("the experts in pinned RAM (load mode none): free RAM holds them all (LLAMA_GUPPI_PINNED=0 keeps the memory map)");
+            }
+            if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && p.moe_cache_cpu_share <= 0.0f &&
+                    env_str("LLAMA_MOE_CACHE_IN_GRAPH").empty() && env_str("LLAMA_GUPPI_IN_GRAPH") != "0") {
+                env_set("LLAMA_MOE_CACHE_IN_GRAPH", "1");
+                notes.push_back("LLAMA_MOE_CACHE_IN_GRAPH=1: the card plans the expert cache and copies its misses inside the graph "
+                                "(LLAMA_GUPPI_IN_GRAPH=0 off)");
+            }
+        }
         // Lamplight 0362: with every layer on the card and no expert misses computed on the processor, the processor
         // threads only wait on the card, and many of them cost time in every step's sync (rented L40S, 128 cores, Mistral
         // Nano 5 held to 16 GB, Dec 20: 64 threads wrote 34 tok/s and read 294, 8 threads 39 and 551, same words).

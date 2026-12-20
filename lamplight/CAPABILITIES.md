@@ -75,7 +75,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (56)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
-- [Server and API](#server-and-api) (35)
+- [Server and API](#server-and-api) (36)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (25)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (12)
@@ -234,7 +234,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0327 act-experts | what each expert really sees, per layer and per expert files (lab only, off) | `LLAMA_MOE_STANDIN`, `--act-layers`, `--act-step` | off (lab only) | - | all | card | Lamplight | not in a commit (notes only) |
 | 0340 guppi-ot-experts | GUPPI sends experts home beside hand-set -ot (Lightsmith, handoffs #77 follow-up) | `LLAMA_GUPPI_OT_EXPERTS=0`, `--n-cpu-moe`, `--fit` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0351 moe-route-ahead | experts picked before the mixer go up while it runs (off, LLAMA_MOE_ROUTE_AHEAD=1) | `LLAMA_MOE_ROUTE_AHEAD=1`, `LLAMA_GUPPI_ROUTE_AHEAD=1`, `LLAMA_MOE_LOOKAHEAD`, `--moe-cache-cpu-share` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
-| 0366 moe-cache-in-graph | the card plans the expert cache and copies its misses inside the graph (LLAMA_MOE_CACHE_IN_GRAPH=1) | `LLAMA_MOE_CACHE_IN_GRAPH=1`, `GGML_INTERNAL_OP_PARAMS`, `LLAMA_MOE_CACHE_IN_GRAPH` | off | - | all | card (partly; note says some is unmeasured) | upstream | not in a commit (notes only) |
+| 0366 moe-cache-in-graph | the card plans the expert cache and copies its misses inside the graph (LLAMA_MOE_CACHE_IN_GRAPH=1) | `LLAMA_MOE_CACHE_IN_GRAPH=1`, `GGML_INTERNAL_OP_PARAMS`, `LLAMA_MOE_CACHE_IN_GRAPH`, `GGML_CUDA_MOE_FILL_BLOCKS`, `GGML_VK_MOE_FILL_GROUPS` | off | - | all | card (partly; note says some is unmeasured) | upstream | not in a commit (notes only) |
 
 ## Chat memory (KV cache) and context
 
@@ -303,6 +303,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0350 guppi-drive | drive tier for a brain bigger than RAM plus card (off, LLAMA_GUPPI_DRIVE=1) | `LLAMA_GUPPI_DRIVE=1`, `LLAMA_MOE_DRIVE=1`, `LLAMA_MOE_RAM_CACHE_MIB`, `LLAMA_GUPPI_RAM_FREE_MIB` | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0362 guppi-threads | processor threads capped when the experts run on the card (on with GUPPI, LLAMA_GUPPI_THREADS) | `LLAMA_GUPPI_THREADS`, `--moe-cache-cpu-share` | on request (route, request field or flag) | - | all | card | Lamplight | not in a commit (notes only) |
 | 0363 guppi-drive-default | drive tier on by default when the experts don't fit RAM (LLAMA_GUPPI_DRIVE=0 off) | `LLAMA_GUPPI_DRIVE=0` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0367 guppi-in-graph | GUPPI loads the experts pinned and plans the cache inside the graph (LLAMA_GUPPI_PINNED, LLAMA_GUPPI_IN_GRAPH) | `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_MOE_CACHE_IN_GRAPH=1`, `LLAMA_GUPPI_PINNED=0`, `LLAMA_GUPPI_IN_GRAPH=0` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 

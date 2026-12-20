@@ -12,7 +12,7 @@
 
 #define CUDA_MOE_PLAN_BLOCK 128
 #define CUDA_MOE_FILL_BLOCK 256
-#define CUDA_MOE_FILL_BLOCKS 2
+#define CUDA_MOE_FILL_BLOCKS 32 // 0356 run 6, L40S: 2 blocks (upstream's) 43.6 tok/s, 8 49.2, 32 49.4
 #define CUDA_MOE_PLAN_MAX_SMEM (32*1024)
 
 // The plan of one layer, with the choices of ggml_moe_plan_run (the host's plan) but in parallel where the order does not
@@ -285,7 +285,7 @@ static void ggml_cuda_moe_fill(ggml_backend_cuda_context & ctx, ggml_tensor * ds
     const ggml_tensor * rows = dst->src[1];
     const char * host = moe_fill_host(dst);
     GGML_ASSERT(host != nullptr);
-    // GGML_CUDA_MOE_FILL_BLOCKS: how many blocks read the host experts over the bus (default upstream's 2; card test)
+    // GGML_CUDA_MOE_FILL_BLOCKS: how many blocks read the host experts over the bus (default 32)
     static const int n_blocks = getenv("GGML_CUDA_MOE_FILL_BLOCKS") && atoi(getenv("GGML_CUDA_MOE_FILL_BLOCKS")) > 0 ?
         atoi(getenv("GGML_CUDA_MOE_FILL_BLOCKS")) : CUDA_MOE_FILL_BLOCKS;
     moe_fill_kernel<<<n_blocks, CUDA_MOE_FILL_BLOCK, 0, ctx.stream()>>>(

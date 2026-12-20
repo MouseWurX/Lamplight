@@ -12016,7 +12016,7 @@ void ggml_vk_gated_delta_net(ggml_backend_vk_context * ctx, vk_context& subctx, 
 // (see ggml/src/ggml-moe-plan.h)
 #define VK_MOE_PLAN_MAX_EXPERT 8192
 #define VK_MOE_PLAN_MAX_IDS    1024
-#define VK_MOE_FILL_GROUPS     8
+#define VK_MOE_FILL_GROUPS     32 // 0356 run 6, L40S: 8 groups 21.3 tok/s, 32 43.7
 
 static const char * ggml_vk_moe_fill_host(const ggml_tensor * op, size_t * size) {
     int64_t addr[2];
