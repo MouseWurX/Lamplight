@@ -5,6 +5,7 @@ commits: Lamplight 6f2929e, llama.cpp 18e1bd7, chonk.cpp 18c7289
 
 row  engine                               write tok/s a/b/c        read tok/s c   drafts kept   load s  card+RAM after load
 l1   Lamplight CUDA                       39.4/41.3/38.3                    505   -             14      43998 MiB, 46068 MiB MemAvailable:   478757816 kB
+h1   Lamplight CUDA, stock's settings by hand 48.4/50.4/46.7                    347   -             35      43024 MiB, 46068 MiB MemAvailable:   431071876 kB
 g2   Lamplight CUDA, GUPPI, -lm none      44.8/47.3/44.5                    228   -             36      44002 MiB, 46068 MiB MemAvailable:   429788616 kB
 
 words g2 vs l1 prompt a: same
