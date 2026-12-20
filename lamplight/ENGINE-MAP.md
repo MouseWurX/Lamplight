@@ -1585,6 +1585,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `tools/cvector-generator/cvector-generator.cpp`.
 - **Re-check on rebase:** upstream's `callback_data` / `cb_eval` (this replaces `save_tensor_for_layer`).
 - **Tests:** `lamplight/tests/cvector-qwen4.py` (steps of 3 and 1 token rows).
+  Real Qwen 4 35B-A3B on a 16 GB card, CUDA and Vulkan: passes (direction.1 .. direction.39, CUDA vs Vulkan cosine >= 0.9865).
 
 ### 0330-refusal-dial-inkling: Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off)
 - **Why:** Bob's follow-up (handoffs #63): Inkling 2 had no `build_cvec`; Bob reads the `refusal` echo as the sign the dial exists.
