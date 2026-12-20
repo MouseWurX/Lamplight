@@ -5,4 +5,8 @@ commits: Lamplight b8f9cd1, llama.cpp 07fd344, chonk.cpp 18c7289
 
 row  engine                               write tok/s a/b/c        read tok/s c   drafts kept   load s  card+RAM after load
 h1   Lamplight CUDA, stock's settings by hand 48.4/50.7/47.2                    347   -             35      43024 MiB, 46068 MiB MemAvailable:   1276338132 kB
+i1   h1 + 0366 in-graph lookup            43.6/45.8/42.5                    338   -             39      43024 MiB, 46068 MiB MemAvailable:   1278623568 kB
 
+words i1 vs h1 prompt a: same
+words i1 vs h1 prompt b: same
+words i1 vs h1 prompt c: same
