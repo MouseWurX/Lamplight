@@ -1,0 +1,4 @@
+pod e6qkqzrh8devkm
+price 1.09
+minutes 29.9
+spent_usd_about 0.54
