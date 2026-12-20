@@ -1636,6 +1636,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0346-vk-lend-all: after 0339's split every run of the cache lends (Vulkan lending)
+- **Where:** `src/llama-moe-cache.cpp`: member `group_split_ran` (next to `bw_zero_test_skip`), set where 0339 logs "is split into ... runs"; in borrowed-reading init (before the views are made) `bw_all_init()` runs when `LLAMA_MOE_CACHE_BORROW_ALL_GROUPS` is unset and the split ran (=0 off, =1 as before).
+- **Why:** one 0339 run lent 735 MiB, step 4096 borrows 899 MiB on the desktop, so lending turned itself off.
+- **Words:** 0074's lending order; same words (moe-borrow.py).
+- **Re-check on rebase:** `bw_all_init`'s refusals; 0339's split.
+
 ### 0345-vk-lend-measure: the fused ops are settled before the MoE cache measures the working memory (on; LLAMA_FUSED_EARLY=0 off)
 - **Where:** `src/llama-context.cpp` `llama_context::sched_reserve`, right after `const int n_outputs = n_seqs;` and before 0072's cache-fill measure and 0048's borrowed-reading measure: calls `resolve_fused_ops(mctx.get(), n_seqs)` when there is an MoE cache and either measure will run. The later call (before the worst-case reserve) then does nothing (its `auto_*` flags are cleared).
 - **Why:** on Vulkan the fused top-k mask falls back ("not supported, set to disabled"), making the real step bigger than the measured one; the lent region was too small, so the warm-up's lent 4096 step ran past it (device lost) or `bw_before_graph` aborted.

@@ -1029,6 +1029,7 @@ struct llama_moe_cache::impl {
                 }
                 LLAMA_LOG_INFO("llama_moe_cache: a group of %zu layers (%.2f MiB of the cache) is split into %zu runs of whole layers, aiming under %zu MiB each (LLAMA_MOE_CACHE_GROUP_MAX_MIB, Lamplight 0339)\n",
                     g.layers.size(), budget/1048576.0, n, max_mib);
+                group_split_ran = true; // Lamplight 0346
             }
             groups = std::move(split_groups);
         }
@@ -5216,6 +5217,7 @@ struct llama_moe_cache::impl {
     std::vector<ggml_tensor *> bw_zero_view; // per group: a byte view of its zero slots (and the one after)
     size_t bw_zero_sets = 0;
     bool   bw_zero_test_skip = getenv("LLAMA_MOE_CACHE_BORROW_ALL_GROUPS_TEST_NO_ZERO") != nullptr;
+    bool   group_split_ran = false; // Lamplight 0346: 0339 split a group into runs
     size_t        bw_moved = 0, bw_dropped = 0, bw_clears = 0;
 
     // Lamplight 0343 (LLAMA_MOE_TOUCH_RAM=1, off unless set): the experts kept in RAM are memory-mapped from the brain
@@ -5342,7 +5344,10 @@ struct llama_moe_cache::impl {
             return;
         }
         bw_order = { bw_g };
-        if (const char * ag = getenv("LLAMA_MOE_CACHE_BORROW_ALL_GROUPS"); ag != nullptr && atoi(ag) > 0) {
+        // Lamplight 0346 vk-lend-all: when 0339 split a group into runs (Vulkan, so no bank spans past 4 GiB), one run lends
+        // too little for a bigger step (desktop: 735 MiB against the 899 MiB step 4096 borrows), so every run lends, one
+        // after another (0074), unless LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0
+        if (const char * ag = getenv("LLAMA_MOE_CACHE_BORROW_ALL_GROUPS"); ag != nullptr ? atoi(ag) > 0 : group_split_ran) {
             bw_all_init();
         }
         size_t n_views = 0;

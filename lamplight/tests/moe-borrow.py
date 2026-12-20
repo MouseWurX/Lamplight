@@ -7,6 +7,7 @@
 #   - the words are the same as a plain run that owns that bigger step's working memory (same step, same words),
 #     over two long reads with writing in between
 #   - it stays on next to the CPU share (0058) and refuses (NOT USED) next to the old lend switch, and the words are those of a plain run
+#   - 0346: after 0339's split every run lends (all groups), LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0 keeps one
 #   - 0339: past a Vulkan shader's span it lends the first bank only, and LLAMA_MOE_CACHE_GROUP_MAX_MIB splits the cache so
 #     it lends every bank again; same words (GUPPI is off and Vulkan cards hidden: the stand-in card is the only card)
 #   python3 lamplight/tests/moe-borrow.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
@@ -136,12 +137,16 @@ try:
     p6, _ = serve('plain-span', {}, int(s6[-1][0]) if s6 else 64)
     check('0339: past the Vulkan span it lends the first bank only, same words as a plain run at its step',
           'lends the first bank only: laid out slot by slot a bank would span' in err6 and len(w6) == 2 and w6 == p6, f'{w6} vs {p6}')
-    w7, err7 = serve('borrow-split', {'LLAMA_MOE_CACHE_BORROW': '1', 'LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN': str(9 << 20), 'LLAMA_MOE_CACHE_GROUP_MAX_MIB': '8'}, 64)
+    w7, err7 = serve('borrow-split', {'LLAMA_MOE_CACHE_BORROW': '1', 'LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN': str(12 << 20), 'LLAMA_MOE_CACHE_GROUP_MAX_MIB': '8'}, 64)
     s7 = re.findall(r'borrowed reading: reading step (\d+) \(own (\d+)\)', err7)
     p7, _ = serve('plain-split', {}, int(s7[-1][0]) if s7 else 64)
     check('0339: LLAMA_MOE_CACHE_GROUP_MAX_MIB splits the cache and every bank of the lent run is lent again',
           'is split into' in err7 and 'lends the first bank only' not in err7 and 'borrowed reading: region' in err7 and s7 and int(s7[-1][0]) > 64, err7[-600:])
     check('0339: split, the same words as a plain run at its step', len(w7) == 2 and not any(w.startswith('ERROR') for w in w7) and w7 == p7, f'{w7} vs {p7}')
+    check('0346: after the split every run lends (all groups)', 'borrowed reading lends from all' in err7, err7[-600:])
+    w8, err8 = serve('borrow-split-one', {'LLAMA_MOE_CACHE_BORROW': '1', 'LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN': str(12 << 20), 'LLAMA_MOE_CACHE_GROUP_MAX_MIB': '8',
+                                          'LLAMA_MOE_CACHE_BORROW_ALL_GROUPS': '0'}, 64)
+    check('0346: LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0 keeps one run lending', 'is split into' in err8 and 'borrowed reading lends from all' not in err8, err8[-400:])
     print(f'info: reading step {big}; borrowed words same as -ub 64 plain: {w4 == on}')
 finally:
     rpc.kill()
