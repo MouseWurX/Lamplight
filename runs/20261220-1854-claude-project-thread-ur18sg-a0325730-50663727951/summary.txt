@@ -8,6 +8,7 @@ h1   Lamplight CUDA, stock's settings by hand 47.6/49.8/46.4                    
 i1   h1 + 0366 in-graph lookup            42.7/45.0/41.5                    342   -             38      43024 MiB, 46068 MiB MemAvailable:   928875888 kB
 g2   Lamplight CUDA, GUPPI, -lm none      45.6/47.5/44.5                    283   -             39      44002 MiB, 46068 MiB MemAvailable:   927633104 kB
 i2   g2 + 0366 in-graph lookup            39.2/41.2/38.0                    235   -             38      44000 MiB, 46068 MiB MemAvailable:   924855992 kB
+iv   gv + 0366 in-graph lookup            22.3/24.1/22.1                    458   -             50      44324 MiB, 46068 MiB MemAvailable:   938107708 kB
 
 words i1 vs h1 prompt a: same
 words i1 vs h1 prompt b: same
