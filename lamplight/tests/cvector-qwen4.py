@@ -84,6 +84,21 @@ for arch in ('qwen4exp', 'qwen35moe'):
         ref = keep.mean(axis=0); ref /= np.linalg.norm(ref)
         worst = min(worst, float(np.dot(ref, dirs[f'direction.{k}'])))
     check(f'{arch}: every direction = the mean worked out from act-dump (worst cosine {worst:.6f})', worst > 0.9999)
+    # Lamplight 0347: the prompt read in small steps (ubatches of 3 and of 1 token) gives the same directions; the old
+    # tool hit GGML_ASSERT(diff_filtered.size() == n_layers - 1) here, as on the real Qwen 4 35B-A3B (handoffs #85)
+    for ub in ('3', '1'):
+        out_ub = os.path.join(WORK, f'cv-{arch}-ub{ub}.gguf')
+        if os.path.exists(out_ub):
+            os.remove(out_ub)
+        g = subprocess.run([os.path.join(BIN, 'llama-cvector-generator'), '-m', brain, '--positive-file', os.path.join(WORK, 'pos.txt'),
+                            '--negative-file', os.path.join(WORK, 'neg.txt'), '--method', 'mean', '-o', out_ub, *EXTRA,
+                            '-b', '512', '-ub', ub], capture_output=True, text=True)
+        check(f'{arch}: read in steps of {ub} token(s): ran', g.returncode == 0 and os.path.exists(out_ub), g.stderr[-300:])
+        if not os.path.exists(out_ub):
+            continue
+        d_ub = {t.name: np.array(t.data, dtype=np.float32) for t in gguf.GGUFReader(out_ub).tensors}
+        same = sorted(d_ub) == sorted(dirs) and min(float(np.dot(d_ub[k], dirs[k])) for k in dirs) > 0.9999
+        check(f'{arch}: read in steps of {ub} token(s): same directions', same)
 
 print('ALL PASS' if fails == 0 else f'FAILS {fails}', flush=True)
 sys.exit(1 if fails else 0)
