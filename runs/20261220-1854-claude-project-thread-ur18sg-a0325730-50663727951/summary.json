@@ -1,0 +1,177 @@
+{
+ "kit": "nemochonk",
+ "verdict": "PASS",
+ "checks": [],
+ "rows": {
+  "h1": {
+   "a": {
+    "eng_gen_tps": 47.60653265971177,
+    "eng_pp_tps": 63.6791701896578,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 49.75013941722044,
+    "eng_pp_tps": 62.8002040055112,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 46.4142916052805,
+    "eng_pp_tps": 341.1335597449404,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "i1": {
+   "a": {
+    "eng_gen_tps": 42.69447059817293,
+    "eng_pp_tps": 62.27253227792922,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 45.00526147616553,
+    "eng_pp_tps": 60.53957270068869,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 41.4813972980268,
+    "eng_pp_tps": 342.02910667697824,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "g2": {
+   "a": {
+    "eng_gen_tps": 45.638442966370185,
+    "eng_pp_tps": 63.842691607878194,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 47.51537810571344,
+    "eng_pp_tps": 59.833770905556925,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 44.46094110674158,
+    "eng_pp_tps": 283.3187326748347,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "i2": {
+   "a": {
+    "eng_gen_tps": 39.1833604907505,
+    "eng_pp_tps": 60.73888857957047,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 41.23725316961955,
+    "eng_pp_tps": 57.341043676499204,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 38.00783883783781,
+    "eng_pp_tps": 235.40647973150206,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "gv": {
+   "a": {
+    "eng_gen_tps": 36.72119272733544,
+    "eng_pp_tps": 8.129517668942103,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 37.88084332394244,
+    "eng_pp_tps": 57.43135647642964,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 36.57443158072618,
+    "eng_pp_tps": 486.62984500839434,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "iv": {
+   "a": {
+    "eng_gen_tps": 22.34269594314794,
+    "eng_pp_tps": 8.02486101943822,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 24.057259101388397,
+    "eng_pp_tps": 45.02169226991187,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 22.12629542206948,
+    "eng_pp_tps": 458.3204809600577,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  }
+ },
+ "words_md5": {
+  "h1": {
+   "a": "6b54f3596b26801e78d1f3cf5233c309",
+   "b": "aff2e96c8ee9814963fcd574d93ec200",
+   "c": "7da425dfc37ab6479dbe7c7135b2b5c3"
+  },
+  "i1": {
+   "a": "6b54f3596b26801e78d1f3cf5233c309",
+   "b": "aff2e96c8ee9814963fcd574d93ec200",
+   "c": "7da425dfc37ab6479dbe7c7135b2b5c3"
+  },
+  "g2": {
+   "a": "6b54f3596b26801e78d1f3cf5233c309",
+   "b": "aff2e96c8ee9814963fcd574d93ec200",
+   "c": "9a4444b409c6484af5387486aa24c8f0"
+  },
+  "i2": {
+   "a": "6b54f3596b26801e78d1f3cf5233c309",
+   "b": "aff2e96c8ee9814963fcd574d93ec200",
+   "c": "9a4444b409c6484af5387486aa24c8f0"
+  },
+  "gv": {
+   "a": "e2b869b773ddae30e1849feff669b009",
+   "b": "0f4735cb308e4076978544b39c88dce0",
+   "c": "ef488d317b90bf724403acb255b5f13a"
+  },
+  "iv": {
+   "a": "e2b869b773ddae30e1849feff669b009",
+   "b": "0f4735cb308e4076978544b39c88dce0",
+   "c": "ef488d317b90bf724403acb255b5f13a"
+  }
+ }
+}
