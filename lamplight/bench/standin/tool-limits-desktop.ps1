@@ -2,7 +2,7 @@
 # The queue runner owns the GPU lock; this script only runs the test and cleans up its own processes.
 # Qwen 4 35B-A3B UD-Q4_K_XL, GUPPI on (LLAMA_GUPPI=1), Turbo off, nothing hand-set. tool-limits.py: tool results 2K..256K,
 # replies 1K..16K + one forced 16K. Results: <TL_ROOT>\Bob\results\tool-limits\<date>\ (tl-summary.txt first).
-# Env: TL_ROOT (folder searched for the engine and brain; default: the current folder), TL_SERVER (llama-server.exe), TL_BRAIN (.gguf), TL_OUT (results folder), TL_MAX_MIN (75).
+# Env: TL_ROOT (folder searched for the engine and brain; default: the current folder), TL_SERVER (llama-server.exe), TL_PYTHON (python.exe), TL_BRAIN (.gguf), TL_OUT (results folder), TL_MAX_MIN (75).
 $ErrorActionPreference = 'Continue'
 $root = if ($env:TL_ROOT) { $env:TL_ROOT } else { (Get-Location).Path }
 $out = if ($env:TL_OUT) { $env:TL_OUT } else { Join-Path $root ("Bob\results\tool-limits\" + (Get-Date -Format 'yyyy-MM-dd')) }
@@ -48,8 +48,20 @@ Beat
 
 # script
 $tl = Join-Path $out 'tool-limits.py'
-$py = (Get-Command python -ErrorAction SilentlyContinue).Source; if (-not $py) { $py = (Get-Command py -ErrorAction SilentlyContinue).Source }
-if (-not $py) { Say 'FAIL no python'; exit 4 }
+# a real Python: skip the WindowsApps store stubs (they open the Store instead of running), check it runs
+$py = $env:TL_PYTHON
+if (-not $py) {
+  foreach ($n in 'python', 'python3', 'py') {
+    foreach ($c in @(Get-Command $n -All -ErrorAction SilentlyContinue)) {
+      if ($c.Source -match '\\WindowsApps\\') { continue }
+      $v = & $c.Source -c "import sys; print(sys.version_info[0])" 2>$null
+      if ($v -eq '3') { $py = $c.Source; break }
+    }
+    if ($py) { break }
+  }
+}
+if (-not $py) { Say 'FAIL no real Python 3 (only WindowsApps stubs?); set TL_PYTHON'; exit 4 }
+Say "python: $py"
 Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/MouseWurX/Lamplight/lamplight-next/lamplight/bench/standin/tool-limits.py' -OutFile $tl
 
 $port = 8097
@@ -80,3 +92,5 @@ try {
   if (Test-Path (Join-Path $out 'tl-summary.txt')) { Get-Content (Join-Path $out 'tl-summary.txt') | ForEach-Object { Say $_ } } else { Say 'no tl-summary.txt (see client.txt)' }
   Say 'cleanup done'
 }
+if (-not (Test-Path (Join-Path $out 'tl-summary.txt'))) { Say 'FAIL no tl-summary.txt'; exit 6 }
+exit 0
