@@ -2417,7 +2417,8 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
           ggml_tensor * ids,
           ggml_tensor * w_s,
           ggml_tensor * slots,
-                 bool   cached) const {
+                 bool   cached,
+   const llm_graph_lora_moe * lm) const {
     // Lamplight 0139: coded experts run as one coded expert op (the MoE copy cache is off for them, see llama_context)
     if (const llama_trellis_weight * tw = model.trellis_weight(w)) {
         GGML_ASSERT(slots == nullptr && "trellis: coded experts and the MoE copy cache");
@@ -2463,17 +2464,30 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
             continue;
         }
 
+        // Lamplight 0326: a heal adapter adds only to the picks a stand-in plays (lm->heal), nothing elsewhere; the
+        // others add only to the picks this part of the layer computes (lm->ids, lm->own), so the card's part and the
+        // processor's part of a shared layer never both add it
+        const bool heal = llama_moe_lora_is_heal(lora.first);
+        if (heal && (lm == nullptr || lm->heal == nullptr)) {
+            continue;
+        }
+        ggml_tensor * lora_ids = lm != nullptr && lm->ids != nullptr && !heal ? lm->ids : ids;
+        ggml_tensor * mask     = lm == nullptr ? nullptr : heal ? lm->heal : lm->own;
+
         const float alpha = lora.first->alpha;
         const float rank  = (float) lw->b->ne[0];
         const float scale = alpha ? lora.second * alpha / rank : lora.second;
 
         ggml_tensor * ab_cur = ggml_mul_mat_id(
                 ctx0, lw->b,
-                ggml_mul_mat_id(ctx0, lw->a, cur, ids),
-                ids
+                ggml_mul_mat_id(ctx0, lw->a, cur, lora_ids),
+                lora_ids
                 );
 
         ab_cur = ggml_scale(ctx0, ab_cur, scale);
+        if (mask != nullptr) {
+            ab_cur = ggml_mul(ctx0, ab_cur, mask); // [n_out, n_expert_used, n_tokens] * [1, n_expert_used, n_tokens]
+        }
         res = ggml_add(ctx0, res, ab_cur);
     }
 
@@ -3192,16 +3206,18 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     ggml_build_forward_expand(gf, cur);
 
     // the experts of host-resident layers may be read from the MoE cache, and part of the misses computed from the host experts
-    // the CPU part does not support weights before the FFN, LoRAs or rotated experts
+    // the CPU part does not support weights before the FFN or rotated experts
+    // Lamplight 0326: LoRAs are fine, each part adds them only to its own picks (LLAMA_MOE_CACHE_LORA_SHARE=0: no CPU part with a LoRA, as before)
     const std::array<ggml_tensor *, 4> exps = { up_exps, gate_exps, down_exps, gate_up_exps };
-    const bool can_cpu_share = !weight_before_ffn && loras->empty() &&
+    const bool can_cpu_share = !weight_before_ffn && (loras->empty() || llama_moe_lora_share_on()) &&
         std::none_of(exps.begin(), exps.end(), [&](ggml_tensor * w) { return w != nullptr && hdmd != nullptr && hdmd->rot.count(w) > 0; });
 
     // Lamplight 0042 (LLAMA_MOE_DOORBELL): while writing with a full cache and misses on the processor, no slot lookup
     // through the copy callback (which stops the card) and no CPU split: one ring and one join on the card, the misses
     // in the cache's own thread (see llama_moe_cache::doorbell_*). Every weight the processor's part reads must be on the host.
     bool doorbell = false;
-    if (moe_cache != nullptr && can_cpu_share && il >= 0 && probs_in == nullptr && moe_cache->get_cpu_map(il, n_tokens) != nullptr &&
+    // (not with a LoRA: the processor's part runs in the cache's own graph, which has no adapters)
+    if (moe_cache != nullptr && can_cpu_share && loras->empty() && il >= 0 && probs_in == nullptr && moe_cache->get_cpu_map(il, n_tokens) != nullptr &&
             moe_cache->doorbell_on(il, n_tokens, n_expert_used, n_embd)) {
         doorbell = true;
         for (ggml_tensor * w : { up_exps, gate_exps, down_exps, gate_up_exps, up_exps_b, gate_exps_b, gate_up_exps_b, up_exps_s, gate_exps_s, down_exps_s }) {
@@ -3251,6 +3267,28 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(weights, "ffn_moe_weights_standin", il);
     }
 
+    // Lamplight 0326: which picks each part's LoRAs touch. The card's part next to a processor share reads the processor's
+    // picks from zero slots: its LoRAs leave them out (own); the processor's part gives its LoRAs its own picks (cpu_ids).
+    // A heal adapter adds only where a stand-in played this word (heal), which only the card's part has
+    llm_graph_lora_moe lora_card;
+    llm_graph_lora_moe lora_cpu;
+    if (!loras->empty() && cache.slots != nullptr) {
+        ggml_tensor * slots_1d = ggml_reshape_1d(ctx0, cache.slots, ggml_nelements(cache.slots));
+        if (cache.cpu_ids != nullptr) {
+            ggml_tensor * own = moe_cache->get_own_mask(il);
+            GGML_ASSERT(own != nullptr && "Lamplight 0326: a CPU part without the cache's own-slot mask");
+            lora_card.own = ggml_reshape_3d(ctx0, ggml_get_rows(ctx0, own, slots_1d), 1, cache.slots->ne[0], cache.slots->ne[1]);
+            cb(lora_card.own, "ffn_moe_lora_own", il);
+            lora_cpu.ids = cache.cpu_ids;
+        }
+        if (standin_scale != nullptr) {
+            if (ggml_tensor * heal = moe_cache->get_standin_heal(il)) {
+                lora_card.heal = ggml_reshape_3d(ctx0, ggml_get_rows(ctx0, heal, slots_1d), 1, cache.slots->ne[0], cache.slots->ne[1]);
+                cb(lora_card.heal, "ffn_moe_lora_heal", il);
+            }
+        }
+    }
+
     // Lamplight: copy the picks into this layer's kept tensor. The copy comes after the router's last node, so the
     // fused top-k kernel and CUDA graphs stay on, nothing in the graph is marked as an output, and no eval callback
     // is needed: the context reads the kept tensors after each micro-batch
@@ -3272,6 +3310,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
 
     cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
+    cb(cur, "ffn_moe_in", il); // Lamplight 0327: what every picked expert reads (llama-act-dump --act-tensors in)
 
     if (weight_before_ffn) {
         // repeat cur to [n_embd, n_expert_used, n_tokens]
@@ -3282,12 +3321,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     // the experts selected by mm_ids, up to the down projection, from the MoE cache if cached
     // ids are the selected experts, for the biases and scales
-    auto build_experts = [&](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached) {
+    auto build_experts = [&](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached, const llm_graph_lora_moe * lm = nullptr) {
         ggml_tensor * up = nullptr;
 
         if (gate_up_exps) {
             // merged gate_up path: one mul_mat_id, then split into gate and up views
-            ggml_tensor * gate_up = build_lora_mm_id(gate_up_exps, cur, ids, up_exps_s, mm_ids, cached); // [n_ff*2, n_expert_used, n_tokens]
+            ggml_tensor * gate_up = build_lora_mm_id(gate_up_exps, cur, ids, up_exps_s, mm_ids, cached, lm); // [n_ff*2, n_expert_used, n_tokens]
             cb(gate_up, "ffn_moe_gate_up", il);
 
             if (up_exps_s) {
@@ -3306,7 +3345,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             cb(up, "ffn_moe_up", il);
         } else {
             // separate gate and up path
-            up = build_lora_mm_id(up_exps, cur, ids, up_exps_s, mm_ids, cached); // [n_ff, n_expert_used, n_tokens]
+            up = build_lora_mm_id(up_exps, cur, ids, up_exps_s, mm_ids, cached, lm); // [n_ff, n_expert_used, n_tokens]
             cb(up, "ffn_moe_up", il);
 
             if (up_exps_s) {
@@ -3319,7 +3358,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             }
 
             if (gate_exps) {
-                cur = build_lora_mm_id(gate_exps, cur, ids, gate_exps_s, mm_ids, cached); // [n_ff, n_expert_used, n_tokens]
+                cur = build_lora_mm_id(gate_exps, cur, ids, gate_exps_s, mm_ids, cached, lm); // [n_ff, n_expert_used, n_tokens]
                 cb(cur, "ffn_moe_gate", il);
             } else {
                 cur = up;
@@ -3431,7 +3470,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             cur = amax_src1.res;
         }
 
-        ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, down_exps_s, mm_ids, cached); // [n_embd, n_expert_used, n_tokens]
+        ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, down_exps_s, mm_ids, cached, lm); // [n_embd, n_expert_used, n_tokens]
         //ggml_prec_set_src(experts, GGML_PREC_BF16, 1); // (see TODO above)
         cb(experts, "ffn_moe_down", il);
 
@@ -3469,13 +3508,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         ggml_backend_sched_set_tensor_backend(sched, experts, where);
         cb(experts, "ffn_moe_down_merged", il);
     } else {
-        experts = build_experts(cur, selected_experts, cache.slots, true);
+        experts = build_experts(cur, selected_experts, cache.slots, true, &lora_card);
     }
     if (cache.cpu_ids != nullptr) {
         // the cached experts and the misses computed from the host experts, each reads the others as zero
         // the cached experts come first in the graph, so that they are computed while the misses are
         ggml_build_forward_expand(gf, experts);
-        ggml_tensor * cpu_experts = build_experts(cur, selected_experts, cache.cpu_ids, false);
+        ggml_tensor * cpu_experts = build_experts(cur, selected_experts, cache.cpu_ids, false, &lora_cpu);
         // Lamplight 0032: the CPU part's expert products stay on the processor, so a card that offloads big batches
         // from host weights doesn't copy the experts over for them (for small batches it never would)
         // every expert product of the CPU part (gate, up and down), not just the last one: the walk goes on past each
@@ -3538,9 +3577,19 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
 
     // an expert output can be scaled by a norm weight, then normalized, before the router weights apply
-    if (post_exp_norm) {
+    // ergo: each expert has its own norm weight [n_embd, n_expert], applied after the norm
+    if (post_exp_norm && arch != LLM_ARCH_ERGO) {
         experts = ggml_mul(ctx0, experts, post_exp_norm);
         experts = ggml_rms_norm(ctx0, experts, post_exp_norm_eps);
+        cb(experts, "ffn_moe_post_exp_norm", il);
+    } else if (post_exp_norm) {
+        GGML_ASSERT(post_exp_norm->ne[1] == n_expert);
+        ggml_tensor * ids = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(ctx0, selected_experts);
+        ids = ggml_reshape_1d(ctx0, ids, n_expert_used * n_tokens);
+        ggml_tensor * norm_w = ggml_get_rows(ctx0, post_exp_norm, ids); // [n_embd, n_expert_used * n_tokens]
+        norm_w = ggml_reshape_3d(ctx0, norm_w, experts->ne[0], n_expert_used, n_tokens);
+        experts = ggml_rms_norm(ctx0, experts, post_exp_norm_eps);
+        experts = ggml_mul(ctx0, experts, norm_w);
         cb(experts, "ffn_moe_post_exp_norm", il);
     }
 
@@ -5968,12 +6017,20 @@ ggml_tensor * llm_graph_context::build_attn(
 
     // a mask per head, in the dense layout of the input mask, which flash attention takes in F16
     ggml_tensor * kq_mask = attn_mask.raw;
-    if (kq_mask->type != GGML_TYPE_F32) {
-        kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F32);
-    }
-    kq_mask = ggml_add(ctx0, kq_b, kq_mask);
-    if (cparams.flash_attn) {
-        kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F16);
+    if (kq_b->type == GGML_TYPE_F16 && kq_mask->type == GGML_TYPE_F16 && cparams.flash_attn) {
+        // Lamplight 0322 (LLAMA_INKLING_F16_BIAS): the bias is already f16; f16 + f16, broadcast over the heads
+        kq_mask = ggml_add(ctx0, kq_b, kq_mask);
+    } else {
+        if (kq_b->type != GGML_TYPE_F32) {
+            kq_b = ggml_cast(ctx0, kq_b, GGML_TYPE_F32);
+        }
+        if (kq_mask->type != GGML_TYPE_F32) {
+            kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F32);
+        }
+        kq_mask = ggml_add(ctx0, kq_b, kq_mask);
+        if (cparams.flash_attn) {
+            kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F16);
+        }
     }
     cb(kq_mask, "kq_mask_rel_pos", il);
 

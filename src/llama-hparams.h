@@ -120,6 +120,8 @@ struct llama_hparams {
 
     // per-layer expert feed-forward size
     std::array<uint32_t, LLAMA_MAX_LAYERS> n_ff_exp_arr;
+    // per-layer expert count
+    std::array<uint32_t, LLAMA_MAX_LAYERS> n_expert_arr;
     // per-layer top-k expert routing count
     std::array<uint32_t, LLAMA_MAX_LAYERS> n_expert_used_arr;
 
@@ -411,6 +413,13 @@ struct llama_hparams {
     std::bitset<LLAMA_MAX_LAYERS> is_ple_impl;
     // the hash multipliers reach ~2e13 and have to stay 64-bit
     std::array<uint64_t, LLAMA_MAX_PLE_NGRAM>  ple_layer_multipliers;
+    // Lamplight 0331: the second hash head (word-table model 1b); 0 heads = none
+    uint32_t ple2_n_heads    = 0;
+    std::bitset<LLAMA_MAX_LAYERS> ple2_layers; // Lamplight 0333: the layers the second head adds at (default: ple.layers)
+    uint32_t ple2_ngram_size = 3;
+    std::array<uint64_t, LLAMA_MAX_PLE_NGRAM>  ple2_layer_multipliers = {};
+    std::array<uint32_t, LLAMA_MAX_PLE_HEADS>  ple2_head_slots = {};
+    std::array<uint32_t, LLAMA_MAX_PLE_HEADS>  ple2_head_offsets = {}; // sum of the slots before each head
     // head offsets and vocab sizes are token-space indices; the gather truncates them to int32 anyway
     std::array<uint32_t, LLAMA_MAX_PLE_HEADS>  ple_head_offsets;
     std::array<uint32_t, LLAMA_MAX_PLE_HEADS>  ple_head_vocab_sizes;
@@ -502,6 +511,16 @@ struct llama_hparams {
     uint32_t n_ff(uint32_t il = 0) const;
 
     uint32_t n_ff_exp(uint32_t il = 0) const;
+
+    uint32_t n_expert_layer(uint32_t il = 0) const;
+
+    // return the maximum n_expert across all layers
+    uint32_t n_expert_max() const;
+
+    // Lamplight 0312: true when the routed layers do not all have the same number of experts (a cut brain, such as
+    // a cut Ergo). Lamplight's own expert features (copy cache, drive tier, live mask, live counts, warm pin, dials)
+    // assume one count for every layer and are refused for such a brain until each is checked.
+    bool n_expert_varies() const;
 
     uint32_t n_expert_used(uint32_t il = 0) const;
 

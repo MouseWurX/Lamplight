@@ -746,6 +746,11 @@ llama_context::llama_context(
         }
         llama_ram_register_open(model, backend_ptrs); // Lamplight 0109 (off unless LLAMA_MOE_REGISTER_RAM=1)
         ram_registered_open = true;
+        if (cparams.moe_cache_size > 0 && model.hparams.n_expert_varies()) {
+            // Lamplight 0312: the copy cache (and its drive tier) sizes every layer by one expert count
+            LLAMA_LOG_WARN("%s: !!! MoE copy cache NOT USED: this brain's layers have different expert counts (a cut brain)\n", __func__);
+            cparams.moe_cache_size = 0;
+        }
         if (cparams.moe_cache_size > 0) {
             moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
 
@@ -2678,10 +2683,6 @@ void llama_context::set_nextn_layer_offset(int32_t offset) {
     cparams.nextn_layer_offset = offset;
 }
 
-void llama_context::set_mtp_chain(bool value) {
-    cparams.mtp_chain = value;
-}
-
 void llama_context::set_causal_attn(bool value) {
     LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
 
@@ -2818,6 +2819,22 @@ bool llama_context::set_adapter_cvec(
     return res;
 }
 
+// Lamplight 0329 refusal-dial
+bool llama_context::set_adapter_cvec_gate(
+            const float * dirs,
+            const float * scales,
+                 size_t   n_place,
+                int32_t   n_embd,
+                   bool   gated) {
+    LLAMA_LOG_DEBUG("%s: n_place = %zu, gated = %d\n", __func__, n_place, gated);
+
+    bool res = cvec->gate_set(model, dirs, scales, n_place, n_embd, gated);
+
+    sched_need_reserve = true;
+
+    return res;
+}
+
 bool llama_context::set_expert_mask(const uint8_t * keep, size_t len) {
     const auto & hparams = model.hparams;
     const size_t n_expert = hparams.n_expert;
@@ -2855,6 +2872,10 @@ int32_t llama_context::set_expert_used(const int32_t * used, size_t n) {
 
     if (n_expert == 0 || hparams.router_layer >= 0) {
         LLAMA_LOG_ERROR("%s: the model has no experts, or its layers share one router\n", __func__);
+        return -4;
+    }
+    if (hparams.n_expert_varies()) {
+        LLAMA_LOG_ERROR("%s: this brain's layers have different expert counts (a cut brain); not supported yet\n", __func__);
         return -4;
     }
 
@@ -3511,13 +3532,16 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // into full steps and a small rest (BE29's 128K read ended in an 11-token piece). Never bigger than the step, so the
     // working memory measured for the step holds. From Avalon (freriadoc/Avalon, MIT).
     uint32_t n_ub_use = cparams.n_ubatch;
+    if (step_use > 0 && step_use < n_ub_use) {
+        n_ub_use = step_use; // Lamplight 0287: GUPPI's step tuner
+    }
     {
         static const bool equal_parts = [] { const char * v = getenv("LLAMA_EQUAL_PARTS"); return v && atoi(v) > 0; }();
         const uint32_t n_all = balloc->get_n_tokens();
         if (equal_parts && n_all > cparams.n_ubatch && cparams.causal_attn) {
-            const uint32_t k    = (n_all + cparams.n_ubatch - 1)/cparams.n_ubatch;
-            const uint32_t part = std::min(cparams.n_ubatch, ((n_all + k - 1)/k + 255)/256*256);
-            if (part < cparams.n_ubatch) {
+            const uint32_t k    = (n_all + n_ub_use - 1)/n_ub_use;
+            const uint32_t part = std::min(n_ub_use, ((n_all + k - 1)/k + 255)/256*256);
+            if (part < n_ub_use) {
                 n_ub_use = part;
                 LLAMA_LOG_INFO("%s: equal parts: %u tokens in %u parts of up to %u (step %u)\n", __func__, n_all, (n_all + part - 1)/part, part, cparams.n_ubatch);
             }
@@ -7104,6 +7128,10 @@ int64_t llama_live_guard_free_mib(llama_context * ctx) {
     return g ? g->free_mib() : -1;
 }
 
+void llama_set_step_use(llama_context * ctx, uint32_t step) {
+    ctx->step_use = step;
+}
+
 uint32_t llama_live_guard_margin_mib(const llama_context * ctx) {
     const llama_live_guard * g = ctx->guard_if_made();
     return g ? g->margin_mib() : (uint32_t) 512;
@@ -7274,10 +7302,6 @@ void llama_set_nextn_layer_offset(llama_context * ctx, int32_t offset) {
     ctx->set_nextn_layer_offset(offset);
 }
 
-void llama_set_mtp_chain(llama_context * ctx, bool value) {
-    ctx->set_mtp_chain(value);
-}
-
 llama_memory_t llama_get_memory(const struct llama_context * ctx) {
     if (!ctx) {
         return nullptr;
@@ -7396,6 +7420,18 @@ int32_t llama_set_adapters_lora(
     ctx->set_adapters_lora(adapters, n_adapters, scales);
 
     return 0;
+}
+
+int32_t llama_set_adapter_cvec_gate(
+        llama_context * ctx,
+          const float * dirs,
+          const float * scales,
+               size_t   n_place,
+              int32_t   n_embd,
+                 bool   gated) {
+    bool res = ctx->set_adapter_cvec_gate(dirs, scales, n_place, n_embd, gated);
+
+    return res ? 0 : -1;
 }
 
 int32_t llama_set_adapter_cvec(

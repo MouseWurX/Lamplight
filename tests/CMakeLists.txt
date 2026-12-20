@@ -184,7 +184,6 @@ llama_build(${LLAMA_CONTEXT_TEST_SRC})
 if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     # these tests are disabled on Windows because they use internal functions not exported with LLAMA_API (when building with shared libraries)
     llama_build_and_test(test-unicode.cpp  LABEL behavior  LINK llama)
-    llama_build_and_test(test-spec-width.cpp LABEL behavior) # Lamplight 0224
     llama_build_and_test(test-draft-head.cpp LABEL behavior) # Lamplight 0225
     llama_build_and_test(test-sampling.cpp  LABEL behavior  LINK llama)
     llama_build_and_test(test-reasoning-budget.cpp  LABEL behavior)
@@ -379,6 +378,11 @@ llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
 
 # Lamplight 0243: rows of a 1..16-row round against the same rows alone (pass a device and --exact; skips without a GPU)
 llama_build_and_test(test-round-rows.cpp  LABEL "main behavior backend"  LINK ggml)
+
+# Lamplight 0329 refusal-dial: the gated projection against its formula, place by place (lamplight/tests/refusal-dial.py)
+add_executable(test-refusal-dial ${PROJECT_SOURCE_DIR}/lamplight/tests/refusal-dial-step.cpp)
+target_compile_features(test-refusal-dial PRIVATE cxx_std_17)
+target_link_libraries(test-refusal-dial PRIVATE llama ggml)
 
 if (GGML_CPU)
     # trellis fork: the coded ops against the host reference; pass a backend name to test a device and mixed CPU/device graphs

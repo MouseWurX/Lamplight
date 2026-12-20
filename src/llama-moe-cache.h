@@ -8,6 +8,7 @@
 #include <vector>
 
 struct llama_model;
+struct llama_adapter_lora;
 
 // keeps recently and repeatedly used experts of host-resident MoE layers in a device buffer
 // each layer has a slot map in host memory: when the scheduler copies it to the device, the copy callback uploads the missing experts
@@ -51,6 +52,13 @@ public:
     // no stand-ins. A graph that takes it must multiply the picks' weights by get_rows(get_standin_scale(il), slots).
     ggml_tensor * get_standin_scores(int32_t il, int64_t n_tokens, bool sigmoid) const;
     ggml_tensor * get_standin_scale(int32_t il) const;
+    // Lamplight 0326 (LLAMA_MOE_STANDIN_HEAL): F32 [1, n_slots + n_zero] on the device, 1 for the slots a stand-in plays
+    // in this word, 0 for the rest; nullptr without heal adapters or stand-ins. Read like get_standin_scale.
+    ggml_tensor * get_standin_heal(int32_t il) const;
+    // Lamplight 0326: F32 [1, n_slots + n_zero] on the device, 1 for the cached slots, 0 for the zero slots the processor's
+    // misses read; nullptr if layer il has no zero slots. A LoRA of the card's part next to a CPU part is multiplied by
+    // get_rows(get_own_mask(il), slots), so it leaves out the processor's picks.
+    ggml_tensor * get_own_mask(int32_t il) const;
     // the experts of w in the cache, nullptr if w is not cached
     ggml_tensor * get_experts(const ggml_tensor * w) const;
 
@@ -153,6 +161,15 @@ private:
 
 using llama_moe_cache_ptr = std::unique_ptr<llama_moe_cache>;
 
+// Lamplight 0326: LoRAs on expert weights and the MoE cache.
+// The processor share with a LoRA loaded: on unless LLAMA_MOE_CACHE_LORA_SHARE=0 (then a LoRA turns the share off, as before).
+bool llama_moe_lora_share_on();
+// Heal adapters (Turbo only): LLAMA_MOE_STANDIN_HEAL=1 lets adapters whose GGUF says adapter.lora.moe_heal = true add their
+// expert part only where a stand-in (LLAMA_MOE_STANDIN) plays a missed expert, at the missed expert's row; =all treats every
+// adapter so. Without the key a flagged adapter's expert part adds nothing. 0 off, 1 flagged adapters, 2 all.
+int  llama_moe_standin_heal_mode();
+bool llama_moe_lora_is_heal(const struct llama_adapter_lora * adapter);
+
 // Lamplight 0109 (LLAMA_MOE_REGISTER_RAM=1, off unless set): the brain map's expert tensors that stay in RAM are
 // registered with the card (pinned in place), up to a RAM budget, so every upload from them is a real asynchronous copy
 // at the link's speed instead of one staged through the driver's small buffer. Lossless: the same bytes go up.
@@ -161,3 +178,6 @@ using llama_moe_cache_ptr = std::unique_ptr<llama_moe_cache>;
 void llama_ram_register_open(const llama_model & model, const std::vector<ggml_backend_t> & backends);
 void llama_ram_register_close(const llama_model & model, const std::vector<ggml_backend_t> & backends);
 bool llama_ram_registered(const void * p, size_t n);
+// bytes of RAM this program has registered with a card (0109). Windows counts them as the card's shared memory, so the
+// spill watch (0175) takes them off (desktop 5070 Ti, Dec 13: 8576 MiB of registered experts read as a spill). Lamplight 0325.
+size_t llama_ram_registered_bytes();

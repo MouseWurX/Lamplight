@@ -8991,6 +8991,258 @@ static void test_msg_diffs_compute() {
     }
 }
 
+// Lamplight 0296 qwen4-long-code: Qwen 4 tool calls carrying long multi-line code (Models' run_code tool: language,
+// code, optional tests). Backslashes (LaTeX, regexes, Windows paths), every kind of quote, Unicode maths (Lean),
+// a 4-byte emoji, tabs, CRLF and 4,000+ character arguments, in the <function=...> form with string arguments and
+// with JSON-valued arguments. Each case is fed one codepoint at a time (streaming), matched against the grammar,
+// and rendered back through the template (the history a client sends back), which must give the same text.
+static std::string qwen4_long_code(const std::string & block, size_t min_len) {
+    std::string out;
+    for (int i = 0; out.size() < min_len; i++) {
+        out += "# part " + std::to_string(i) + "\n" + block;
+    }
+    return out;
+}
+
+static void test_qwen4_long_code_tool_calls(bool detailed_debug) {
+    LOG_DBG("%s\n", __func__);
+
+    const std::vector<std::string> specials = {
+        "<|im_start|>", "<|im_end|>", "<think>", "</think>",
+        "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>",
+    };
+
+    // Models' science tool contract (run_code), with tests as a list and, in a second tool, as free text
+    common_chat_tool run_code_tool{
+        "run_code", "Run code and its tests",
+        R"({
+            "type": "object",
+            "properties": {
+                "language": {"type": "string", "enum": ["python", "javascript", "lean"]},
+                "code": {"type": "string", "description": "The program"},
+                "tests": {"type": "array", "items": {"type": "string"}, "description": "Test snippets"}
+            },
+            "required": ["language", "code"]
+        })",
+    };
+    common_chat_tool run_code_text_tool{
+        "run_code_text", "Run code, tests as text",
+        R"({
+            "type": "object",
+            "properties": {
+                "code": {"type": "string"},
+                "tests": {"type": ["string", "null"]}
+            },
+            "required": ["code"]
+        })",
+    };
+
+    const std::string py_block = R"PY(def render(x: float) -> str:
+    """Docstring with "double", 'single' and \\ a backslash; \n stays two characters."""
+    latex = r"\frac{\alpha}{\beta} + \sqrt{x^{2}} \le \int_0^\infty e^{-t}\,dt \\ \text{done}"
+    esc = "tab\there \"quoted\" \\path\\to\\file C:\\Users\\x\\n"
+    raw = r'C:\new\table\x00 \u00e9 \N{GREEK SMALL LETTER ALPHA}'
+    tq = '''triple 'single' "double" \''' end'''
+	indented_with_a_tab = {"k": [1, 2, {"n": None}], 'j': "}{"}
+    print(f"{x!r:>10} ≤ ∀ ε > 0, ∃ δ ∈ ℝ: |x − y| < δ ⇒ π ≈ 3.14159 🙂")
+    return latex + esc + raw + tq  # </function> and <parameter=x> are only text here
+)PY";
+
+    const std::string lean_block = R"LEAN(theorem sq_nonneg' : ∀ x : ℝ, 0 ≤ x ^ 2 := by
+  intro x
+  exact sq_nonneg x
+
+example (f : ℕ → ℝ) (h : ∀ n, f n ≤ f (n + 1)) : Monotone f :=
+  monotone_nat_of_le_succ h  -- λ x ↦ ⟨x, rfl⟩, ∑ i ∈ Finset.range n, (i : ℝ), ⊢ ¬(a ∧ b) ↔ ¬a ∨ ¬b
+/-- doc "string" with a \ backslash and `code` -/
+def s : String := "line\nnext \"q\" \\ \u{1D53D}"
+)LEAN";
+
+    const std::string js_block = "const re = /\\\\d+\\s*\"[^\"]*\"|'[^']*'/g; // backslashes in a regex\r\n"
+                                 "const tpl = `${a} \\` back\\\\tick ${\"}\"}`;\r\n"
+                                 "const json = JSON.stringify({ s: \"\\u2200 \\\"x\\\"\", t: '\\\\' });\r\n"
+                                 "if (a <= b && c !== '</tool_call-ish>') { console.log(\"∀x∈ℝ\", '\\n'); }\r\n";
+
+    const std::string py_code   = qwen4_long_code(py_block, 4000);
+    const std::string lean_code = qwen4_long_code(lean_block, 4000);
+    const std::string js_code   = qwen4_long_code(js_block, 4000);
+
+    // Code that starts with a blank line and ends with newlines keeps them
+    const std::string padded_code = "\n\n" + py_block + "\n\n";
+
+    auto args_of = [](const std::vector<std::pair<std::string, json>> & kv) {
+        json obj = json::object();
+        for (const auto & [k, v] : kv) {
+            obj[k] = v;
+        }
+        return obj.dump();
+    };
+    auto xml_call = [](const std::string & name, const std::vector<std::pair<std::string, std::string>> & kv) {
+        std::string s = "<tool_call>\n<function=" + name + ">\n";
+        for (const auto & [k, v] : kv) {
+            s += "<parameter=" + k + ">\n" + v + "\n</parameter>\n";
+        }
+        return s + "</function>\n</tool_call>";
+    };
+
+    auto tst = peg_tester("models/templates/Qwen4-35B-A3B.jinja", detailed_debug);
+    tst.specials(specials);
+
+    struct code_case {
+        std::string language;
+        std::string code;
+    };
+    const std::vector<code_case> cases = {
+        { "python", py_code }, { "lean", lean_code }, { "javascript", js_code }, { "python", padded_code },
+    };
+
+    for (const auto & c : cases) {
+        if (c.code.size() < 4000 && c.code != padded_code) {
+            throw std::runtime_error("qwen4 long code: payload under 4000 characters");
+        }
+        const auto expected_args = args_of({ { "language", json::make(c.language) }, { "code", json::make(c.code) } });
+        // <function=...> form, string arguments, thinking off
+        tst.test(xml_call("run_code", { { "language", c.language }, { "code", c.code } }))
+            .enable_thinking(false)
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .tools({ run_code_tool })
+            .expect_tool_calls({ { "run_code", expected_args, {} } })
+            .expect_reconstruction()
+            .run();
+        // the same after a think block, thinking on
+        tst.test("I'll run it.</think>" + xml_call("run_code", { { "language", c.language }, { "code", c.code } }))
+            .enable_thinking(true)
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .tools({ run_code_tool })
+            .expect_reasoning("I'll run it.")
+            .expect_tool_calls({ { "run_code", expected_args, {} } })
+            .expect_reconstruction()
+            .run();
+    }
+
+    // JSON form: a JSON-valued argument (the tests list) whose strings carry long code, escaped as JSON
+    {
+        json tests_list = json::array({ json::make(py_code), json::make(lean_block), json::make(js_block) });
+        // written as the template's tojson writes it (", " between items), which is what the model sees in its history
+        const std::string tests_text = "[" + json::make(py_code).dump() + ", " + json::make(lean_block).dump() + ", " +
+                                       json::make(js_block).dump() + "]";
+        const auto expected_args = args_of({ { "language", json::make("python") }, { "code", json::make(py_code) }, { "tests", tests_list } });
+        tst.test(xml_call("run_code", { { "language", "python" }, { "code", py_code }, { "tests", tests_text } }))
+            .enable_thinking(false)
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .tools({ run_code_tool })
+            .expect_tool_calls({ { "run_code", expected_args, {} } })
+            .expect_reconstruction()
+            .run();
+
+        // a string-or-null argument whose text looks like JSON stays the text the model wrote
+        const std::string json_looking = "{\"x\": \"\\\\frac{1}{2}\"}\nassert f(\"∀\") == '\\\\'";
+        const auto expected_text_args = args_of({ { "code", json::make(lean_code) }, { "tests", json::make(json_looking) } });
+        tst.test(xml_call("run_code_text", { { "code", lean_code }, { "tests", json_looking } }))
+            .enable_thinking(false)
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .tools({ run_code_text_tool })
+            .expect_tool_calls({ { "run_code_text", expected_text_args, {} } })
+            .expect_reconstruction()
+            .run();
+    }
+
+    // Two long calls in one turn
+    tst.test(xml_call("run_code", { { "language", "lean" }, { "code", lean_code } }) +
+             xml_call("run_code", { { "code", js_code }, { "language", "javascript" } }))
+        .enable_thinking(false)
+        .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+        .parallel_tool_calls(true)
+        .tools({ run_code_tool })
+        .expect_tool_calls({
+            { "run_code", args_of({ { "language", json::make("lean") }, { "code", json::make(lean_code) } }), {} },
+            { "run_code", args_of({ { "code", json::make(js_code) }, { "language", json::make("javascript") } }), {} },
+        })
+        .run();
+
+    // History: a client sends a long-code call back as an OpenAI JSON arguments string; the template must render
+    // every byte of it in the <function=...> form the model wrote
+    {
+        auto tmpls = read_templates("models/templates/Qwen4-35B-A3B.jinja");
+        common_chat_msg call_msg;
+        call_msg.role = "assistant";
+        call_msg.tool_calls.push_back({ "run_code", args_of({ { "language", json::make("lean") }, { "code", json::make(lean_code) } }), "call_1" });
+        common_chat_msg result_msg;
+        result_msg.role         = "tool";
+        result_msg.tool_call_id = "call_1";
+        result_msg.content      = "ok: ∀ x : ℝ \\ done";
+        common_chat_templates_inputs inputs;
+        inputs.messages              = { message_user, call_msg, result_msg };
+        inputs.tools                 = { run_code_tool };
+        inputs.add_generation_prompt = true;
+        const auto prompt = common_chat_templates_apply(tmpls.get(), inputs).prompt.str();
+        const auto want   = "<parameter=code>\n" + lean_code + "\n</parameter>\n";
+        if (prompt.find(want) == std::string::npos) {
+            throw std::runtime_error("qwen4 long code: history did not render the code byte for byte");
+        }
+    }
+
+    // 0296 tool-arg-lookahead: code holding a line "</parameter>" (XML, tests of this very format) is carried whole,
+    // streamed, accepted by the grammar and rendered back the same; before, the argument ended at that line
+    {
+        const std::string xml_code = "doc = '''<call>\n<parameter=x>\n1\n</parameter>\n</call>'''\n" + py_code +
+                                     "assert '\\n</parameter>\\n' in doc\n</parameter>";
+        tst.test(xml_call("run_code", { { "language", "python" }, { "code", xml_code } }))
+            .enable_thinking(false)
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .tools({ run_code_tool })
+            .expect_tool_calls({ { "run_code", args_of({ { "language", json::make("python") }, { "code", json::make(xml_code) } }), {} } })
+            .expect_reconstruction()
+            .run();
+    }
+
+    // 0296 tool-keep-tail: text the tool-call rules cannot read is kept as content at the end of the turn, not dropped.
+    // The grammar never lets the model write these; they show what a client gets when a call is off the format.
+    {
+        auto tmpls = read_templates("models/templates/Qwen4-35B-A3B.jinja");
+        common_peg_tokens toks;
+        llama_token id = FAKE_TEXT_TOKEN + 1;
+        for (const auto & piece : specials) {
+            toks.ids.emplace(piece, id);
+            toks.tokens.emplace(id, common_peg_token{ piece, LLAMA_TOKEN_ATTR_CONTROL });
+            id++;
+        }
+        common_chat_templates_set_specials(tmpls.get(), toks);
+
+        auto parse_final = [&](const std::string & text) {
+            common_chat_templates_inputs in;
+            in.messages         = { message_user };
+            in.tools            = { run_code_tool };
+            in.enable_thinking  = false;
+            in.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+            common_chat_session_params sp;
+            sp.tokenize = [&](const std::string & s) { return fake_input(fake_tokenize(toks, s)); };
+            common_chat_session sess(tmpls.get(), nullptr, in, sp);
+            // streamed one codepoint at a time, as the server feeds it
+            const auto tokens = fake_tokenize(toks, text);
+            for (size_t i = 0; i + 1 < tokens.size(); i++) {
+                sess.feed(fake_input({ tokens[i] }));
+            }
+            return sess.finish(fake_input({ tokens.back() }));
+        };
+
+        // the older JSON form of Qwen 3 inside <tool_call>
+        const std::string hermes = "<tool_call>\n{\"name\": \"run_code\", \"arguments\": {\"language\": \"lean\", \"code\": " +
+                                   json::make(lean_code).dump() + "}}\n</tool_call>";
+        auto msg = parse_final(hermes);
+        if (!msg.tool_calls.empty() || msg.content != hermes) {
+            throw std::runtime_error("qwen4 keep tail: the JSON form was not kept as content");
+        }
+
+        // text after a finished call
+        const std::string call  = xml_call("run_code", { { "language", "python" }, { "code", py_block } });
+        msg = parse_final(call + "\nDone: ∀ x ∈ ℝ.");
+        if (msg.tool_calls.size() != 1 || msg.content != "Done: ∀ x ∈ ℝ.") {
+            throw std::runtime_error("qwen4 keep tail: text after the call was lost");
+        }
+    }
+}
+
 int main(int argc, char ** argv) {
     bool detailed_debug    = false;
     bool only_run_filtered = false;
@@ -9078,6 +9330,7 @@ int main(int argc, char ** argv) {
         test_prompt_parts();
         test_chat_session();
         test_qwen4_chat_session();
+        test_qwen4_long_code_tool_calls(detailed_debug);
         test_chat_json_depth();
         test_reasoning_budget_tokens_per_request();
         test_reasoning_budget_message_per_request();

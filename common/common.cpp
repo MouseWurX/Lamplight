@@ -1634,6 +1634,16 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
             tmp.push_back(decoder_start_token_id);
         }
         if (llama_model_has_decoder(model)) {
+            // Lamplight 0335: LLAMA_WARMUP_FULL_STEP=1 warms with one whole reading step, so the card holds its working
+            // memory for real before the first prompt (Windows counts a buffer only once it is touched; GUPPI sets it
+            // on Vulkan, where the first long read used to fill the card past its plan)
+            if (const char * fs = getenv("LLAMA_WARMUP_FULL_STEP"); fs != nullptr && atoi(fs) != 0 && !tmp.empty()) {
+                const uint32_t n_full = std::min<uint32_t>(llama_n_ubatch(lctx), (uint32_t) params.n_batch);
+                while (tmp.size() < n_full) {
+                    tmp.push_back(tmp.back());
+                }
+                COM_INF("warm-up reads one whole step (%u tokens) so the card holds its working memory\n", n_full);
+            }
             tmp.resize(std::min(tmp.size(), (size_t) params.n_batch));
             common_batch batch = common_batch_get_one(lctx, tmp);
             std::vector<float> zeros;

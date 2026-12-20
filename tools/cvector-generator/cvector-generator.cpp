@@ -67,48 +67,156 @@ struct callback_data {
     std::vector<struct ggml_tensor *> v_neg; // vector of matrices of size [n_embd, n_tokens]
     std::vector<struct ggml_tensor *> v_diff_filtered;   // vector of matrices of size [n_embd, n_nonzero_rows]. NOTE: n_nonzero_rows maybe different for each layer
 
-    // save a tensor into either v_pos or v_neg (decided by is_eval_pos)
-    void save_tensor_for_layer(struct ggml_tensor * t) {
+    // Lamplight 0347: the layer stream is kept by the layer number in the tensor's name, not by the order the outputs
+    // come in. Upstream counted on getting exactly n_layer - 1 outputs with n_tokens rows (the last layer cropped to
+    // its output rows), which breaks as soon as a brain or the engine does anything else: on the real Qwen 4 35B-A3B
+    // the GGML_ASSERT at concat_diff_tmp fired on the first pair. Now: layers 0 .. n_layer - 2 are kept (the last one
+    // is left out as before), each by its number; a layer read twice in one pass keeps the later read; a prompt read
+    // in several steps (ubatches) is put together row by row; anything else (another graph's tensors, cropped rows,
+    // MTP head, layers past n_layer - 1) is left alone. A layer that is still short is named in a clear error.
+    int n_embd = 0;
+    struct layer_rows {
+        std::vector<float> data;
+        int64_t rows = 0;
+    };
+    std::vector<layer_rows> pos_rows, neg_rows;
+    int n_seen = 0, n_dup = 0, n_split = 0;
+
+    // the layer number in "<prefix>-<il>", or -1
+    static int layer_of(const char * name, const char * prefix) {
+        const size_t n = strlen(prefix);
+        if (strncmp(name, prefix, n) != 0 || name[n] != '-') {
+            return -1;
+        }
+        const char * p = name + n + 1;
+        if (*p < '0' || *p > '9') {
+            return -1;
+        }
+        char * end = nullptr;
+        const long il = strtol(p, &end, 10);
+        return *end == '\0' ? (int) il : -1;
+    }
+
+    void begin(int n_layers_, int n_embd_, int n_tokens_) {
+        n_layers = n_layers_;
+        n_embd   = n_embd_;
+        n_tokens = n_tokens_;
+        const int n_keep = std::max(0, n_layers - 1);
+        pos_rows.assign(n_keep, {});
+        neg_rows.assign(n_keep, {});
+    }
+
+    // save the rows of layer il's output into pos_rows or neg_rows (decided by is_eval_pos)
+    // a wide residual (Qwen 4's l_last, [n_embd, hc, rows]) is kept as the mean over its hc streams (0336)
+    // wide: the tensor is hc-wide [n_embd, hc, rows] (named l_last), told by its name and not by ggml_n_dims, which
+    // calls a one-row step [n_embd, hc, 1] two-dimensional (0336 read such a step as hc rows)
+    void save_layer(struct ggml_tensor * t, int il, bool wide) {
         GGML_ASSERT(t->type == GGML_TYPE_F32);
-
-        if (ctx_ggml == nullptr) {
-            // alloc a new ctx_ggml if needed
-            struct ggml_init_params params_ggml = {
-                /*.mem_size   =*/ ggml_tensor_overhead() * n_layers * 3u,
-                /*.mem_buffer =*/ NULL,
-                /*.no_alloc   =*/ true,
-            };
-            ctx_ggml = ggml_init(params_ggml);
+        if (il < 0 || il >= (int) pos_rows.size() || t->ne[0] != n_embd || t->ne[3] != 1) {
+            return;
         }
-
-        // copy tensor data
-        auto n_bytes = ggml_nbytes(t);
-        struct ggml_tensor * t_layer = ggml_new_tensor_2d(ctx_ggml, t->type, t->ne[0], t->ne[1]);
-        t_layer->data = malloc(n_bytes); // TODO @ngxson : get rid of this malloc somehow
-        ggml_backend_tensor_get(t, t_layer->data, 0, n_bytes);
-        ggml_set_name(t_layer, ggml_get_name(t));
-        //print_debug_tensor(t_layer);
-
-        if (is_eval_pos) {
-            v_pos.push_back(t_layer);
+        const int64_t rows = wide ? t->ne[2] : t->ne[1];
+        if (rows <= 0) {
+            return;
+        }
+        layer_rows & L = (is_eval_pos ? pos_rows : neg_rows)[il];
+        n_seen++;
+        if (rows == n_tokens) {
+            // the whole prompt in one step; a second read of the same layer replaces the first
+            if (L.rows > 0) {
+                n_dup++;
+            }
+            L.data.clear();
+            L.rows = 0;
+        } else if (L.rows + rows > n_tokens) {
+            // more rows than the prompt has: a step read again; start over from this step
+            n_dup++;
+            L.data.clear();
+            L.rows = 0;
         } else {
-            v_neg.push_back(t_layer);
+            n_split++;
         }
+        const size_t off = L.data.size();
+        L.data.resize(off + (size_t) rows * n_embd);
+        float * dst = L.data.data() + off;
+        if (wide) {
+            const int64_t hc = t->ne[1];
+            std::vector<float> w(ggml_nelements(t));
+            if (ggml_is_contiguous(t)) {
+                ggml_backend_tensor_get(t, w.data(), 0, ggml_nbytes(t));
+            } else {
+                for (int64_t r = 0; r < rows; r++) {
+                    for (int64_t h = 0; h < hc; h++) {
+                        ggml_backend_tensor_get(t, w.data() + (r*hc + h)*n_embd, h*t->nb[1] + r*t->nb[2], n_embd*sizeof(float));
+                    }
+                }
+            }
+            for (int64_t r = 0; r < rows; r++) {
+                for (int64_t i = 0; i < n_embd; i++) {
+                    double sum = 0.0;
+                    for (int64_t h = 0; h < hc; h++) {
+                        sum += w[(r*hc + h)*n_embd + i];
+                    }
+                    dst[r*n_embd + i] = (float) (sum / hc);
+                }
+            }
+        } else if (ggml_is_contiguous(t) || rows == 1) {
+            ggml_backend_tensor_get(t, dst, 0, ggml_nbytes(t));
+        } else {
+            // a strided view: read it row by row
+            for (int64_t r = 0; r < rows; r++) {
+                ggml_backend_tensor_get(t, dst + r*n_embd, r*t->nb[1], n_embd*sizeof(float));
+            }
+        }
+        L.rows += rows;
+    }
+
+    // true when every kept layer has all n_tokens rows for both prompts; otherwise says which are short
+    bool complete(std::string & why) const {
+        std::string shortl;
+        int n_short = 0;
+        for (size_t il = 0; il < pos_rows.size(); il++) {
+            if (pos_rows[il].rows != n_tokens || neg_rows[il].rows != n_tokens) {
+                if (n_short < 12) {
+                    shortl += string_format("%s%zu (%lld/%lld rows)", n_short ? ", " : "", il,
+                        (long long) pos_rows[il].rows, (long long) neg_rows[il].rows);
+                }
+                n_short++;
+            }
+        }
+        if (n_short == 0) {
+            return true;
+        }
+        why = string_format("%d of %zu layers were not read whole (%d tokens): %s%s", n_short, pos_rows.size(), n_tokens,
+            shortl.c_str(), n_short > 12 ? ", ..." : "");
+        return false;
     }
 
     // calculate diff (v_pos - v_neg) and place the result back to v_pos
     // all zero rows in the diff tensor will also be removed
     // NOTE: final layer is ignored. we only have (n_layers - 1) to process
     std::vector<struct ggml_tensor *> calc_diff() {
-        for (float il = 0; il < v_pos.size(); il++) {
-            float * a = (float *) v_pos[il]->data;
-            float * b = (float *) v_neg[il]->data;
-            size_t n_elem = ggml_nelements(v_pos[il]);
+        if (ctx_ggml == nullptr) {
+            struct ggml_init_params params_ggml = {
+                /*.mem_size   =*/ ggml_tensor_overhead() * (pos_rows.size() + 1) * 3u,
+                /*.mem_buffer =*/ NULL,
+                /*.no_alloc   =*/ true,
+            };
+            ctx_ggml = ggml_init(params_ggml);
+        }
+        for (size_t il = 0; il < pos_rows.size(); il++) {
+            struct ggml_tensor * a = ggml_new_tensor_2d(ctx_ggml, GGML_TYPE_F32, n_embd, n_tokens);
+            ggml_format_name(a, "l_out-%zu", il);
+            a->data = malloc(ggml_nbytes(a));
+            float * d = (float *) a->data;
+            const float * p = pos_rows[il].data.data();
+            const float * n = neg_rows[il].data.data();
+            const size_t n_elem = ggml_nelements(a);
             for (size_t j = 0; j < n_elem; j++) {
-                a[j] -= b[j];
+                d[j] = p[j] - n[j];
             }
-            //print_debug_tensor(v_pos[i]);
-            auto diff_filtered = filter_nonzero_rows(v_pos[il]);
+            v_pos.push_back(a);
+            auto diff_filtered = filter_nonzero_rows(a);
             v_diff_filtered.push_back(diff_filtered);
         }
         return v_diff_filtered; // for convenient, we return the result std::vector
@@ -168,6 +276,8 @@ struct callback_data {
         v_pos.clear();
         v_neg.clear();
         v_diff_filtered.clear();
+        for (auto & L : pos_rows) { L.data.clear(); L.rows = 0; }
+        for (auto & L : neg_rows) { L.data.clear(); L.rows = 0; }
         if (ctx_ggml) {
             ggml_free(ctx_ggml);
         }
@@ -328,19 +438,19 @@ static std::vector<std::string> ctrlvec_load_prompt_file(std::string path, bool 
 
 static bool cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
     auto * cb_data = (callback_data *) user_data;
-    static const char * l_out_name = "l_out";
-    const bool is_l_out = strncmp(t->name, l_out_name, strlen(l_out_name)) == 0;
-
+    // the layer output: "l_out-<il>" [n_embd, rows], or on Qwen 4 (qwen4exp, 0336) "l_last-<il>" hc-wide [n_embd, hc, rows]
+    // Lamplight 0347: kept by the layer number in the name (see callback_data)
+    int il = callback_data::layer_of(t->name, "l_out");
+    const bool wide = il < 0;
+    if (wide) {
+        il = callback_data::layer_of(t->name, "l_last");
+    }
     if (ask) {
-        return is_l_out;
+        return il >= 0 && il < (int) cb_data->pos_rows.size();
     }
-
-    if (!is_l_out || t->ne[1] != cb_data->n_tokens) {
-        return true;
+    if (il >= 0) {
+        cb_data->save_layer(t, il, wide);
     }
-
-    // save the tensor to current context
-    cb_data->save_tensor_for_layer(t);
     return true;
 }
 
@@ -460,8 +570,7 @@ int main(int argc, char ** argv) {
     for(size_t i = 0; i < ctx_train.positive_entries.size(); ++i) {
         bool success = false;
         tokenized_prompt t = tokenized_prompts[i];
-        cb_data.n_layers = n_layers;
-        cb_data.n_tokens = t.max_seq_len;
+        cb_data.begin(n_layers, n_embd, t.max_seq_len);
 
         printf("Evaluating prompt[%d/%d]: \"%s\" - \"%s\" (%d tokens)\n",
             (int) i+1, (int) ctx_train.positive_entries.size(),
@@ -477,6 +586,18 @@ int main(int argc, char ** argv) {
         success = get_hidden_layers(ctx, t.tokens_neg);
         if (!success) break;
 
+        // Lamplight 0347: every kept layer must be read whole, or the pair can't be used
+        if (std::string why; !cb_data.complete(why)) {
+            fprintf(stderr, "%s: prompt pair %zu: %s (%d layer outputs seen, %d read again, %d in pieces)\n",
+                __func__, i + 1, why.c_str(), cb_data.n_seen, cb_data.n_dup, cb_data.n_split);
+            llama_backend_free();
+            return 1;
+        }
+        if (i == 0) {
+            printf("%s: reading layers 0 .. %d (%d layer outputs seen, %d read again, %d in pieces)\n",
+                __func__, n_layers - 2, cb_data.n_seen, cb_data.n_dup, cb_data.n_split);
+        }
+
         // calculate diff and remove all zero rows
         auto v_diff_filtered = cb_data.calc_diff();
 
@@ -485,6 +606,7 @@ int main(int argc, char ** argv) {
 
         // reset for next iteration
         cb_data.reset();
+        cb_data.n_seen = cb_data.n_dup = cb_data.n_split = 0;
     }
 
     // done with the model, we can now free it to make gain some memory

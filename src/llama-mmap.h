@@ -72,6 +72,8 @@ struct llama_mlock {
     void init(void * ptr);
     void grow_to(size_t target_size);
     bool failed() const; // Lamplight 0020: a lock was refused (the warning is already logged)
+    void unlock();       // Lamplight 0286: give the locked pages back to the system (they stay mapped)
+    size_t locked() const; // Lamplight 0286: bytes locked now
 
     static const bool SUPPORTED;
 

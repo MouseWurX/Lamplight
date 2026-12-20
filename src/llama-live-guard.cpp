@@ -29,6 +29,7 @@
 
 #include "llama-live-guard.h"
 #include "llama-impl.h"
+#include "llama-moe-cache.h"
 #include "llama.h"
 
 #include <algorithm>
@@ -227,6 +228,19 @@ static int64_t shared_use_mib() {
         adapter = nullptr;
     }
     factory->Release();
+    // Lamplight 0325: RAM registered with the card (0109, LLAMA_MOE_REGISTER_RAM) is page-locked and Windows counts it
+    // as this program's shared memory, but it is RAM the card reads by design, not a spill (desktop 5070 Ti, Dec 13: the half of
+    // free RAM 0109 registers, 8576 MiB, read as a spill; the guard held reads at step 256 and GUPPI emptied the cache)
+    // Lamplight 0328: all page-locked RAM CUDA holds for this program (pinned buffers too: a 27B with every layer on the
+    // card showed a spill strain), or 0109's registered RAM where the backend can't say
+    if (any) {
+        static const auto pinned_fn = [] {
+            ggml_backend_reg_t reg = ggml_backend_reg_by_name("CUDA");
+            return reg ? (int64_t (*)()) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_pinned_bytes") : nullptr;
+        }();
+        const int64_t pinned = std::max<int64_t>(pinned_fn ? pinned_fn() : 0, (int64_t) llama_ram_registered_bytes());
+        sum = std::max<int64_t>(0, sum - (pinned >> 20));
+    }
     return any ? sum : -1;
 #else
     return -1;
@@ -372,7 +386,10 @@ void llama_live_guard::check_edge(uint32_t want) {
     spill    = shared0 >= 0 ? shared_use_mib() : -1;
     spill_at = now_ms();
     const bool tight   = min_free >= 0 && min_free < (int64_t) margin;
-    const bool spilled = spill > spill_limit;
+    // Lamplight 0335: a card with room to spare didn't spill: on Vulkan under Windows the host-side buffers count as
+    // this program's shared memory (~530 MiB on the desktop, Dec 18, with 1.8 GB of the card free, capping every read
+    // at step 256)
+    const bool spilled = spill > spill_limit && !(min_free >= 0 && min_free >= (int64_t) margin + 512);
     if (!tight && !spilled) {
         return;
     }

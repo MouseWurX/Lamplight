@@ -13763,6 +13763,7 @@ void ggml_vk_leaky_relu(ggml_backend_vk_context * ctx, vk_context& subctx, const
     ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_LEAKY_RELU, std::move(p));
 }
 
+static thread_local const ggml_tensor * vk_scratch_op = nullptr;
 void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subctx) {
 #if defined(GGML_VULKAN_RUN_TESTS)
     const std::vector<size_t> vals {
@@ -13864,6 +13865,21 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
         ctx->compute_ctx = subctx;
     }
 
+    // Lamplight 0335: these scratch buffers sit outside the graph's reserve, so a plan that counts only the reserve
+    // misses them; say when one grows big (LLAMA_VK_SCRATCH_LOG=1 says every growth)
+    {
+        static const bool log_all = getenv("LLAMA_VK_SCRATCH_LOG") && atoi(getenv("LLAMA_VK_SCRATCH_LOG")) != 0;
+        auto say = [&](const char * name, const vk_buffer & b, size_t want) {
+            const size_t have = b ? b->size : 0;
+            if (want > have && (log_all || want >= ((size_t)128 << 20))) {
+                GGML_LOG_INFO("ggml_vulkan: %s scratch grows %zu -> %zu KiB (%s %s)\n", name, have >> 10, want >> 10,
+                              vk_scratch_op ? ggml_op_desc(vk_scratch_op) : "?", vk_scratch_op ? vk_scratch_op->name : "");
+            }
+        };
+        say("x", ctx->prealloc_x, ctx->prealloc_size_x);
+        say("y", ctx->prealloc_y, ctx->prealloc_size_y);
+        say("split_k", ctx->prealloc_split_k, ctx->prealloc_size_split_k);
+    }
     if (ctx->prealloc_x == nullptr || (ctx->prealloc_size_x > 0 && ctx->prealloc_x->size < ctx->prealloc_size_x)) {
         VK_LOG_MEMORY("ggml_vk_preallocate_buffers(x_size: " << ctx->prealloc_size_x << ")");
         // Resize buffer
@@ -13912,6 +13928,7 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
 
     VK_LOG_DEBUG("ggml_vk_build_graph(" << node << ", " << ggml_op_name(node->op) << ")");
     ctx->semaphore_idx = 0;
+    vk_scratch_op = node;
 
     ggml_tensor * src0 = node->src[0];
     ggml_tensor * src1 = node->src[1];
@@ -14639,14 +14656,39 @@ bool ggml_backend_buffer_is_vk(ggml_backend_buffer_t buffer) {
 void ggml_backend_vk_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     VK_LOG_MEMORY("ggml_backend_vk_buffer_free_buffer()");
     ggml_backend_vk_buffer_context * ctx = (ggml_backend_vk_buffer_context *)buffer->context;
-    ggml_vk_destroy_buffer(ctx->dev_buffer);
+    if (ctx->sub_base != nullptr) {
+        ctx->dev_buffer.reset(); // Lamplight 0335: a lent part; the parent keeps owning (and logging) the memory
+    } else {
+        ggml_vk_destroy_buffer(ctx->dev_buffer);
+    }
     delete ctx;
 }
 
 void * ggml_backend_vk_buffer_get_base(ggml_backend_buffer_t buffer) {
-    return vk_ptr_base;
+    const ggml_backend_vk_buffer_context * ctx = (const ggml_backend_vk_buffer_context *)buffer->context;
+    return ctx != nullptr && ctx->sub_base != nullptr ? ctx->sub_base : vk_ptr_base;
+}
 
-    UNUSED(buffer);
+// Lamplight 0335 (0048 on Vulkan): a Vulkan buffer over size bytes at ptr inside the Vulkan buffer parent, which keeps
+// owning the memory (freeing this one leaves it alone); parent must outlive it. Tensor offsets are relative to
+// vk_ptr_base in the same VkBuffer, so a base of ptr places this buffer's tensors at the right spot of the parent's.
+static ggml_backend_buffer_t ggml_backend_vk_buffer_from_ptr(ggml_backend_buffer_t parent, void * ptr, size_t size) {
+    if (parent == nullptr || !ggml_backend_buffer_is_vk(parent) || ptr == nullptr) {
+        return nullptr;
+    }
+    const char * base = (const char *) ggml_backend_buffer_get_base(parent);
+    if ((const char *) ptr < base || (const char *) ptr + size > base + ggml_backend_buffer_get_size(parent)) {
+        return nullptr;
+    }
+    const ggml_backend_vk_buffer_context * pctx = (const ggml_backend_vk_buffer_context *) parent->context;
+    if (pctx->dev_buffer == nullptr) {
+        return nullptr;
+    }
+    vk_buffer shared = pctx->dev_buffer;
+    std::string name = pctx->name + " (lent)";
+    ggml_backend_vk_buffer_context * ctx = new ggml_backend_vk_buffer_context(pctx->device, std::move(shared), name);
+    ctx->sub_base = ptr;
+    return ggml_backend_buffer_init(parent->buft, ggml_backend_vk_buffer_interface, ctx, size);
 }
 
 enum ggml_status ggml_backend_vk_buffer_init_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor) {
@@ -18017,6 +18059,9 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
         return (void *) ggml_backend_vk_comm_allreduce_tensor;
     }
 #endif
+    if (strcmp(name, "ggml_backend_vk_buffer_from_ptr") == 0) { // Lamplight 0335: 0048's lending on Vulkan
+        return (void *) ggml_backend_vk_buffer_from_ptr;
+    }
     if (strcmp(name, "ggml_backend_fusion_get") == 0) {
         return (void *) ggml_backend_vk_fusion_get;
     }

@@ -45,6 +45,8 @@ add_library(${TARGET} STATIC
     server-schema.cpp
     server-schema.h
     server-documents.cpp
+    server-guppi.cpp
+    server-guppi.h
     server-documents.h
 )
 

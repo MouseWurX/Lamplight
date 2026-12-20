@@ -1,5 +1,5 @@
 #include "server-context.h"
-#include "spec-width.h" // Lamplight 0224
+#include "server-guppi.h" // Lamplight 0287
 #include <atomic>
 #include <tuple> // Lamplight 0268
 #include <thread>
@@ -86,7 +86,8 @@ static json live_guard_json(const llama_context * ctx) {
     return j;
 }
 
-static common_speculative_output_limits server_output_limits(const common_params & params) {
+// also used by GUPPI (server-guppi.cpp) so its measures reserve the outputs the server will ask for
+common_speculative_output_limits server_output_limits(const common_params & params) {
     if (!params.mmproj.path.empty()) {
         const auto mcaps = mtmd_get_cap_from_file(params.mmproj.path.c_str());
         if (mcaps.gen_audio) {
@@ -664,56 +665,6 @@ struct server_slot {
     int32_t spec_gate_skip    = 0;     // words left to write without drafts
     int32_t spec_gate_backoff = 8;
     int32_t spec_gate_steps   = 0;     // drafts checked since the last pause
-
-    // Lamplight 0142 (LLAMA_SPEC_GATE_TIME=1): drafting goes on only while it writes faster. The time and the words
-    // of each round are kept apart for rounds that asked the drafter and rounds that didn't (words per millisecond,
-    // averaged). While drafting is behind, the slot writes without drafts (8 words, doubling up to 256), then asks
-    // again; while it is ahead, one round in 32 goes without, so both figures follow the reply. Idea from PolyStrata (MIT).
-    int64_t spt_t_last       = -1;    // when the last round started (us), -1 before the reply's first
-    int32_t spt_n_last       = 0;     // words written when it started
-    bool    spt_last_drafted = false; // whether that round asked the drafter
-    double  spt_rate[2]      = { -1.0, -1.0 }; // words per ms: [0] rounds without drafts, [1] rounds with
-    int32_t spt_n[2]         = { 0, 0 };
-    int32_t spt_rounds       = 0;
-
-    // Lamplight 0142: called once a round, before the drafter is asked; true when it paused drafting
-    bool spec_time_step() {
-        const int64_t now = ggml_time_us();
-        if (spt_t_last >= 0) {
-            const double ms    = (now - spt_t_last)/1000.0;
-            const int    words = stats.n_gen - spt_n_last;
-            if (ms > 0.0 && words > 0) {
-                const int k = spt_last_drafted ? 1 : 0;
-                const double r = words/ms;
-                spt_rate[k] = spt_rate[k] < 0.0 ? r : 0.8*spt_rate[k] + 0.2*r;
-                spt_n[k]++;
-            }
-        }
-        spt_t_last = now;
-        spt_n_last = stats.n_gen;
-        spt_rounds++;
-        if (spec_gate_skip > 0 || spt_n[1] < 2) {
-            return false; // writing without drafts already, or drafting not measured yet
-        }
-        if (spt_n[0] < 2) {
-            spec_gate_skip = 1; // a round without drafts, to have something to compare with
-            return false;
-        }
-        if (spt_rate[1] < spt_rate[0]) {
-            spec_gate_skip    = spec_gate_backoff;
-            spec_gate_backoff = std::min(256, spec_gate_backoff*2);
-            spt_n[1]          = 0; // the next try decides on its own rounds
-            return true;
-        }
-        spec_gate_backoff = 8;
-        if (spt_rounds % 32 == 0) {
-            spec_gate_skip = 1;
-        }
-        return false;
-    }
-    // Lamplight 0224 (LLAMA_SPEC_WIDTH=auto): this slot's acceptance by position and the round being timed
-    spec_width_chooser spec_w;
-
     std::mt19937 spec_synth_rng;
 
     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
@@ -862,12 +813,6 @@ struct server_slot {
         spec_gate_skip    = 0;
         spec_gate_backoff = 8;
         spec_gate_steps   = 0;
-        spt_t_last        = -1; // Lamplight 0142
-        spt_last_drafted  = false;
-        spt_rate[0] = spt_rate[1] = -1.0;
-        spt_n[0]    = spt_n[1]    = 0;
-        spt_rounds        = 0;
-        spec_w.w_max      = 0; // Lamplight 0224: the next round starts the chooser over
 
         last_nl_pos    = 0;
         generated      = {};
@@ -1507,13 +1452,6 @@ public:
     // Lamplight 0034: LLAMA_SPEC_GATE, the share of drafted words that must be kept for drafting to go on (0 = off)
     float  spec_gate_rate   = 0.0f;
     size_t spec_gate_pauses = 0;
-    bool   spec_gate_time   = false; // Lamplight 0142: LLAMA_SPEC_GATE_TIME=1
-    size_t spec_time_pauses = 0;
-    // Lamplight 0224: LLAMA_SPEC_WIDTH=auto, the most guesses a round may take (0 = off), the cost of a round by
-    // width on this machine (shared by the slots), and the acceptance by position the replies so far had
-    int32_t              spec_width_max = 0;
-    spec_width_costs     spec_w_costs;
-    std::vector<double>  spec_w_prior;
     int    spec_tree_width  = 0;     // Lamplight 0262: LLAMA_SPEC_TREE=<guesses a round>, 0 = chains
     bool   spec_tree_logged = false; // the first tree round is logged (every one with tracing)
 
@@ -1601,8 +1539,6 @@ private:
     int trace = 0;        // env: LLAMA_TRACE
     int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
     int slots_n_diff = 0; // env: LLAMA_SERVER_SLOTS_N_DIFF
-    int ckpt_user_min = 0; // env: LLAMA_CKPT_LEAN (Lamplight 0194): no break nor checkpoint at a user message before it
-    bool ckpt_lean = false; // env: LLAMA_CKPT_LEAN=1 (Lamplight 0194)
 
     int n_empty_consecutive = 0;
 
@@ -1614,6 +1550,21 @@ private:
 
     std::vector<uint8_t> expert_keep; // empty = all experts on
     json dials_now = json::array();   // Lamplight dials as they were set, empty = everything at 1
+
+    // Lamplight 0315 live-cvec: the control vector set through POST /control-vector (empty = none set live),
+    // kept so a context remade by POST /context or a wake from sleep gets it again
+    bool    cvec_live  = false; // true once set or cleared live: it then wins over --control-vector on a remade context
+    std::vector<float> cvec_data;
+    int32_t cvec_start = -1;
+    int32_t cvec_end   = -1;
+    json    cvec_now   = nullptr;
+
+    // Lamplight 0329 refusal-dial: the dial set through POST /context {"refusal": ...} (empty = off), kept so a
+    // context remade by POST /context or a wake from sleep gets it again
+    std::vector<float> refusal_dirs;   // n_place x n_embd
+    std::vector<float> refusal_scales; // n_place
+    bool    refusal_gated = true;
+    json    refusal_now   = json {{"off", true}};
     server_expert_trace etrace;
 
     int32_t podds_in_batch = 0; // Lamplight: places scored for prompt_odds in the batch being filled
@@ -1652,6 +1603,472 @@ private:
     bool sleeping = false;
 
     int64_t t_last_load_progress_ms = 0;
+
+    // Lamplight 0287: GUPPI's live part (LLAMA_GUPPI=1 with LLAMA_GUPPI_RAM=1 and/or LLAMA_GUPPI_GAME=1)
+    guppi_live        gup;
+    bool              gup_on = false;
+    std::thread       gup_thread;
+    std::atomic<bool> gup_stop { false };
+    int               gup_manual = -1;   // POST /context {"guppi_game": true|false}; -1: GUPPI decides
+    common_params     gup_card_params;   // what the brain ran with on the card, for coming back after a game
+    json              gup_last = nullptr; // the last thing the live part did
+    int               gup_spill_fixes = 0;
+    guppi_steps       gup_steps;           // Lamplight 0287: the step tuner
+    llama_context *   gup_steps_ctx = nullptr;
+    uint32_t          gup_steps_ub  = 0;
+    int               gup_heat_level  = 0; // Lamplight 0287: the heat guard's rest level (0 none, 1 half speed, 2 a fifth)
+    int64_t           gup_write_steps = 0;
+    int64_t           gup_write_us    = 0;
+    bool              gup_pause = true;  // a game pauses replies (LLAMA_GUPPI_GAME=cpu: they go on on the processor)
+    std::vector<std::pair<server_slot, std::vector<uint8_t>>> gup_parked; // paused replies and their chat memory
+
+    // a test file holding a number (MiB), or -1
+    static double guppi_test_read(const char * key) {
+        const char * path = getenv(key);
+        if (path == nullptr || *path == '\0') {
+            return -2;
+        }
+        FILE * f = fopen(path, "r");
+        if (f == nullptr) {
+            return -2;
+        }
+        double v = -1;
+        if (fscanf(f, "%lf", &v) != 1) {
+            v = -1;
+        }
+        fclose(f);
+        return v;
+    }
+
+    // the lowest free memory over the cards, MiB (-1: no card)
+    int64_t guppi_card_free_mib() const {
+        const double t = guppi_test_read("LLAMA_GUPPI_TEST_CARD_FREE");
+        if (t > -2) {
+            return (int64_t) t;
+        }
+        int64_t lo = -1;
+        for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            const auto ty = ggml_backend_dev_type(dev);
+            if (ty != GGML_BACKEND_DEVICE_TYPE_GPU && ty != GGML_BACKEND_DEVICE_TYPE_IGPU) {
+                continue;
+            }
+            size_t fr = 0, tot = 0;
+            ggml_backend_dev_memory(dev, &fr, &tot);
+            lo = lo < 0 ? (int64_t) (fr >> 20) : std::min(lo, (int64_t) (fr >> 20));
+        }
+        return lo;
+    }
+
+    // free card memory now: the test file, else a fresh read of the cards
+    int64_t guppi_free_now_mib() const {
+        const double tf = guppi_test_read("LLAMA_GUPPI_TEST_FREE");
+        return tf > -2 ? (int64_t) tf : guppi_card_free_mib();
+    }
+
+    // Lamplight 0335: after a whole-step warm-up (Vulkan) the card's real use shows, so the expert cache is made
+    // smaller right at load until the card keeps the live guard's free memory plus headroom, before any prompt
+    // (npc Dec 17: the live check fixed it when it had time, 49-72 tok/s writes; when the first prompt came first,
+    // the read filled the card and the writes ran at 18-20)
+    void guppi_settle_at_load() {
+        const char * fs = getenv("LLAMA_WARMUP_FULL_STEP");
+        const char * ff = getenv("LLAMA_GUPPI_FREE_FIX");
+        if (fs == nullptr || atoi(fs) == 0 || (ff != nullptr && atoi(ff) == 0) || getenv("LLAMA_MOE_CACHE_FILL") == nullptr) {
+            return;
+        }
+        const char * hr = getenv("LLAMA_GUPPI_SETTLE_HEADROOM_MIB");
+        const int64_t headroom = hr && atoll(hr) >= 0 ? atoll(hr) : 512;
+        for (int i = 0; i < 2; i++) {
+            const int64_t free_now = guppi_free_now_mib();
+            const int64_t want = (int64_t) llama_live_guard_margin_mib(ctx_tgt) + headroom;
+            if (free_now < 0 || free_now >= want) {
+                return;
+            }
+            const char * sp = getenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB");
+            const int64_t spare = (sp ? atoll(sp) : 512) + (want - free_now);
+#ifdef _WIN32
+            _putenv_s("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(spare).c_str());
+#else
+            setenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(spare).c_str(), 1);
+#endif
+            json mv = json::object();
+            const bool ok = guppi_move(params_base, mv);
+            SRV_INF("guppi: after the whole-step warm-up the card has %lld MiB free (wants %lld); the expert cache now leaves %lld MiB free (context made again: %s)\n",
+                    (long long) free_now, (long long) want, (long long) spare, ok ? "yes" : "FAILED");
+            if (!ok) {
+                return;
+            }
+        }
+    }
+
+    double guppi_ram_free_mib() const {
+        const double t = guppi_test_read("LLAMA_GUPPI_TEST_RAM_FREE");
+        if (t > -2) {
+            return t;
+        }
+        double res = -1, avail = -1, commit = -1;
+        llama_host_ram_mib(&res, &avail, &commit);
+        return avail;
+    }
+
+    // Lamplight 0287: make the context again with next while slots are working. Each working slot's chat memory is
+    // copied out of the old context and back into the new one, and the slot itself (its request, sampler, words so
+    // far) is kept, so the reply goes on where it was. Drafts start fresh. False (and the old settings back) on failure.
+    bool guppi_move(common_params next, json & info, bool park = false) {
+        struct carried {
+            int                  id;
+            std::vector<uint8_t> state;
+        };
+        std::vector<carried> keep;
+        for (auto & slot : slots) {
+            if (!slot.is_processing()) {
+                continue;
+            }
+            carried c;
+            c.id = slot.id;
+            const size_t n = llama_state_seq_get_size_ext(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_NONE);
+            c.state.resize(n);
+            if (llama_state_seq_get_data_ext(ctx_tgt, c.state.data(), n, slot.id, LLAMA_STATE_SEQ_FLAGS_NONE) != n) {
+                info["why"] = "a working chat's memory couldn't be copied out";
+                return false;
+            }
+            keep.push_back(std::move(c));
+        }
+        std::vector<server_slot> old = std::move(slots);
+        slots.clear();
+        common_params prev = params_base;
+        const int64_t t0 = ggml_time_us();
+        spec.reset();
+        spec_init.reset();
+        ctx_dft   = nullptr;
+        model_dft = nullptr;
+        const bool kept = llama_init->keep_model_for_next();
+        destroy();
+        bool ok = load_model(next);
+        if (!ok) {
+            // as 0171: the failed try may still hold the brain; let it go first so going back is a context change too
+            spec.reset();
+            spec_init.reset();
+            ctx_dft   = nullptr;
+            model_dft = nullptr;
+            if (llama_init) {
+                llama_init->keep_model_for_next();
+            }
+            destroy();
+            if (!load_model(prev)) {
+                GGML_ABORT("failed to load the brain again after GUPPI's move");
+            }
+        }
+        // put the working slots back, in the new context; or park them (a paused reply waits for the card)
+        size_t n_restored = 0, n_lost = 0, n_parked = 0;
+        auto put_back = [&](server_slot && s, std::vector<uint8_t> & state) {
+            const int id = s.id;
+            server_slot & fresh = slots[id];
+            s.ctx_tgt = fresh.ctx_tgt;
+            s.ctx_dft = fresh.ctx_dft;
+            s.mem.init(fresh.ctx_tgt, fresh.ctx_dft);
+            s.spec    = fresh.spec;
+            s.n_ctx   = fresh.n_ctx;
+            s.mctx    = fresh.mctx;
+            s.spec_draft.clear();
+            s.spec_draft_q.clear();
+            s.spec_tree_parents.clear();
+            s.spec_i_batch.clear();
+            s.spec_ckpt = {};
+            s.i_batch = -1;
+            llama_set_sampler(ctx_tgt, id, nullptr); // host sampling for the rest of this reply
+            const size_t got = llama_state_seq_set_data_ext(ctx_tgt, state.data(), state.size(), id, LLAMA_STATE_SEQ_FLAGS_NONE);
+            slots[id] = std::move(s);
+            if (got != state.size()) {
+                n_lost++;
+                send_error(slots[id], "GUPPI moved the brain and this chat's memory couldn't be put back; send it again", ERROR_TYPE_SERVER);
+                slots[id].release();
+            } else {
+                n_restored++;
+            }
+        };
+        for (auto & c : keep) {
+            if (park) {
+                gup_parked.emplace_back(std::move(old[c.id]), std::move(c.state));
+                n_parked++;
+            } else {
+                put_back(std::move(old[c.id]), c.state);
+            }
+        }
+        if (!park && !gup_parked.empty()) {
+            for (auto & pk : gup_parked) {
+                put_back(std::move(pk.first), pk.second);
+            }
+            gup_parked.clear();
+        }
+        info["jobs_paused"] = n_parked;
+        info["ok"]          = ok;
+        info["seconds"]     = (ggml_time_us() - t0)/1e6;
+        info["jobs_kept"]   = n_restored;
+        info["jobs_lost"]   = n_lost;
+        info["brain_kept"]  = kept && llama_init && llama_init->model_was_kept();
+        return ok;
+    }
+
+    // Lamplight 0287: off the card for a game (to_card false) or back (true)
+    void guppi_game_move(bool to_card, const std::string & why) {
+        json info = json::object();
+        const int64_t free_before = guppi_card_free_mib();
+        common_params next;
+        if (!to_card) {
+            gup_card_params = params_base;
+            next = params_base;
+            next.n_gpu_layers    = 0;
+            next.moe_cache_size  = 0;
+            next.no_kv_offload   = true;
+            next.fit_params      = false;
+            next.mmproj_use_gpu  = false;
+            next.speculative.draft.n_gpu_layers = 0;
+            // no card backend at all: with op offload a context still made card working memory and a pool for long
+            // reads (the desktop check: 4.2 GB stayed on the card "off" it)
+            next.devices = { nullptr };
+            const int nt = next.cpuparams.n_threads > 0 ? next.cpuparams.n_threads : (int) std::thread::hardware_concurrency();
+            const char * gt = getenv("LLAMA_GUPPI_GAME_THREADS");
+            next.cpuparams.n_threads = gt && atoi(gt) > 0 ? atoi(gt) : std::max(2, nt/2); // leave the game cores
+            std::vector<std::pair<std::string, std::optional<std::string>>> keys_prev;
+            context_change_more(json {{"guesser", false}}, next, keys_prev);
+        } else {
+            next = gup_card_params;
+        }
+        const bool ok = guppi_move(next, info, !to_card && gup_pause);
+        const int64_t free_after = guppi_card_free_mib();
+        if (ok && to_card) {
+            for (auto & slot : slots) { // requests held during the game go now
+                if (!slot.is_processing()) {
+                    queue_tasks.pop_deferred_task(slot.id);
+                }
+            }
+        }
+        if (ok) {
+            gup.in_game = !to_card;
+            if (!to_card) {
+                gup.released_mib = free_before >= 0 && free_after >= 0 ? std::max<int64_t>(0, free_after - free_before) : 0;
+                // the warm tier's pins go too, so the game gets the RAM it needs; GUPPI pins again after
+                const llama_warm_pin wp = llama_model_warm_pin(model_tgt, -((int64_t) 1 << 40));
+                info["unpinned_mib"] = -wp.changed_mib;
+            } else {
+                gup.room_since = -1;
+            }
+            gup.rebase();
+            gup.n_low = 0;
+        }
+        info["to_card"]        = to_card;
+        info["why"]            = why;
+        info["card_free_before_mib"] = free_before;
+        info["card_free_after_mib"]  = free_after;
+        SRV_INF("guppi: %s (%s): %s, %.2f s, %d working repl%s kept, %d paused, card free %lld -> %lld MiB\n",
+                to_card ? "back on the card" : "off the card for a game", why.c_str(), ok ? "done" : "FAILED, old settings back",
+                info.value("seconds", 0.0), info.value("jobs_kept", 0), info.value("jobs_kept", 0) == 1 ? "y" : "ies",
+                info.value("jobs_paused", 0),
+                (long long) free_before, (long long) free_after);
+        gup_last = info;
+    }
+
+    // Lamplight 0287: one live step (every LLAMA_GUPPI_TICK_MS, 2000)
+    json guppi_tick() {
+        guppi_live_in in;
+        in.now_ms        = ggml_time_us()/1000;
+        in.ram_avail_mib = guppi_ram_free_mib();
+        in.card_free_mib = guppi_card_free_mib();
+        const llama_warm_pin wp = llama_model_warm_pin(model_tgt, 0);
+        in.warm_pinned_mib = wp.pinned_mib;
+        in.warm_more     = wp.n_ranked > wp.n_pinned;
+        in.manual_game   = gup_manual;
+        in.heat_c        = gup.heat ? guppi_heat_c() : -1;
+        in.write_steps   = gup_write_steps;
+        in.write_ms      = gup_write_us / 1000.0;
+        if (const double f = guppi_test_read("LLAMA_GUPPI_TEST_SLOW"); f > 0) {
+            in.write_ms *= f; // tests only: steps look this many times slower (a throttling card)
+        }
+        gup_write_steps  = 0;
+        gup_write_us     = 0;
+        in.on_card       = !gup.in_game;
+        for (auto & slot : slots) {
+            in.busy = in.busy || slot.is_processing();
+        }
+        const guppi_live_out out = gup.tick(in);
+        json did = json::object();
+        {
+            // strain drops the step tuner to the tiny step for a while (heat, the card's edge, a spill)
+            llama_live_guard_state st = {};
+            llama_live_guard_get(ctx_tgt, &st);
+            const char * sl = getenv("LLAMA_GUPPI_SPILL_MIB");
+            const int64_t limit = sl && atoll(sl) > 0 ? atoll(sl) : 256;
+            const bool strain = out.heat_level > 0 || (st.on && (st.hot || st.spill_mib > limit));
+            if (strain && gup_steps.on && (gup_steps.cur != gup_steps.lo || gup_steps.settled)) {
+                gup_steps.strain(in.now_ms, 30000);
+                SRV_INF("guppi: step tuner: strain (%s), reading at step %u for 30 s, then ramping again\n",
+                        out.heat_level > 0 ? "heat" : st.hot ? "the card is slowed" : "spill", gup_steps.lo);
+                did["step_strain"] = true;
+            }
+        }
+        if (out.heat_level != gup_heat_level) {
+            SRV_INF("guppi: heat level %d -> %d (%s; %.0f C, step %.1f ms, best %.1f ms)%s\n", gup_heat_level, out.heat_level,
+                    gup.heat_why.c_str(), in.heat_c, gup.last_step_ms, gup.best_step_ms,
+                    out.heat_level == 0 ? ": full speed" : out.heat_level == 1 ? ": resting between steps, half speed" : ": resting 4x between steps");
+            did["heat_level"] = out.heat_level;
+            did["heat_c"]     = in.heat_c;
+            gup_heat_level    = out.heat_level;
+        }
+        // the card spilled into shared RAM (Windows; the live guard reads it): the expert cache gave the working memory
+        // too little room. Keep that much more free and make the context again, while nothing works (at most twice).
+        if (!gup.in_game && !in.busy && gup_spill_fixes < 2 && getenv("LLAMA_MOE_CACHE_FILL") != nullptr) {
+            int64_t spill = -1;
+            const double ts = guppi_test_read("LLAMA_GUPPI_TEST_SPILL");
+            if (ts > -2) {
+                spill = (int64_t) ts;
+            } else {
+                llama_live_guard_state st = {};
+                llama_live_guard_get(ctx_tgt, &st);
+                spill = st.on ? st.spill_mib : -1;
+            }
+            const char * sl = getenv("LLAMA_GUPPI_SPILL_MIB");
+            const int64_t limit = sl && atoll(sl) > 0 ? atoll(sl) : 256;
+            // Lamplight 0335: a card short of its kept free memory while nothing works counts too (Vulkan, npc Dec 17:
+            // the card filled to 0-230 MiB free at the first whole step, with no spill yet); the test key stands in
+            int64_t short_mib = 0;
+            const char * ff = getenv("LLAMA_GUPPI_FREE_FIX");
+            if (spill <= limit && (ff == nullptr || atoi(ff) != 0)) {
+                const int64_t free_now = guppi_free_now_mib();
+                const int64_t keep = (int64_t) llama_live_guard_margin_mib(ctx_tgt);
+                if (spill <= limit && free_now >= 0 && keep > 0 && free_now < keep) {
+                    short_mib = keep - free_now;
+                }
+            }
+            // a card with room to spare didn't spill: on Vulkan under Windows the host-side buffers count as shared
+            // memory (~450 MiB on the desktop right after load, Dec 17, with 1-2 GB of the card free)
+            if (spill > limit) {
+                const int64_t free_now = guppi_free_now_mib();
+                const int64_t keep = (int64_t) llama_live_guard_margin_mib(ctx_tgt);
+                if (free_now >= 0 && free_now >= keep + 512) {
+                    spill = 0;
+                }
+            }
+            if (spill > limit || short_mib > 0) {
+                const char * sp = getenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB");
+                const int64_t spare = (sp ? atoll(sp) : 512) + (spill > limit ? spill : short_mib) + 256;
+#ifdef _WIN32
+                _putenv_s("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(spare).c_str());
+#else
+                setenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(spare).c_str(), 1);
+#endif
+                gup_spill_fixes++;
+                json mv = json::object();
+                const bool ok = guppi_move(params_base, mv);
+                did["spill_mib"]   = spill;
+                did["short_mib"]   = short_mib;
+                did["spare_mib"]   = spare;
+                did["remade"]      = ok;
+                did["moe_cache_mib_now"] = params_base.moe_cache_size >> 20;
+                if (spill > limit) {
+                    SRV_INF("guppi: the card spilled %lld MiB into shared RAM; the expert cache now leaves %lld MiB free (context made again: %s)\n",
+                            (long long) spill, (long long) spare, ok ? "yes" : "FAILED");
+                } else {
+                    SRV_INF("guppi: the card was %lld MiB short of the free memory it keeps; the expert cache now leaves %lld MiB free (context made again: %s)\n",
+                            (long long) short_mib, (long long) spare, ok ? "yes" : "FAILED");
+                }
+                gup.rebase();
+                gup_last = did;
+                return did;
+            }
+        }
+        if (out.unpin_mib > 0) {
+            const llama_warm_pin r = llama_model_warm_pin(model_tgt, -out.unpin_mib);
+            did["unpinned_mib"] = -r.changed_mib;
+        }
+        if (out.pin_mib > 0) {
+            const llama_warm_pin r = llama_model_warm_pin(model_tgt, out.pin_mib);
+            did["pinned_mib"] = r.changed_mib;
+        }
+        if (out.trim) {
+            const llama_ram_trim tr = llama_model_trim_ram(model_tgt, !gup.in_game);
+            did["trimmed_mib"] = std::max(0.0, tr.resident_mib_before - tr.resident_mib_after);
+        }
+        if (out.game_start || out.game_end) {
+            guppi_game_move(out.game_end, out.why);
+            did["game_move"] = gup_last;
+        }
+        if (!did.empty()) {
+            did["why"] = out.why;
+            SRV_INF("guppi: %s\n", did.dump().c_str());
+            gup_last = did;
+        }
+        return did;
+    }
+
+    json guppi_json() {
+        json j = json::object();
+        j["plan"] = guppi_plan_json();
+        j["live"] = gup.to_json();
+        j["live"]["on"] = gup_on;
+        j["live"]["manual_game"] = gup_manual;
+        j["live"]["card_free_mib"] = guppi_card_free_mib();
+        j["live"]["ram_free_mib_now"] = guppi_ram_free_mib();
+        const llama_warm_pin wp = llama_model_warm_pin(model_tgt, 0);
+        j["live"]["warm_pinned_mib"] = wp.pinned_mib;
+        j["live"]["warm_pinned"] = wp.n_pinned;
+        j["live"]["warm_ranked"] = wp.n_ranked;
+        j["live"]["last"] = gup_last;
+        j["live"]["steps"] = gup_steps.to_json(ggml_time_us()/1000);
+        return j;
+    }
+
+    void guppi_start() {
+        if (!guppi_enabled() || gup_on) {
+            return;
+        }
+        gup.init_from_env();
+        if (const char * gm = getenv("LLAMA_GUPPI_GAME"); gm != nullptr && strcmp(gm, "cpu") == 0) {
+            gup.game  = true;
+            gup_pause = false;
+        }
+        const bool spill_watch = getenv("LLAMA_MOE_CACHE_FILL") != nullptr; // GUPPI filled the card: watch for spill
+        if (!gup.ram && !gup.game && !spill_watch && !gup.heat) {
+            return;
+        }
+        gup_on = true;
+        const char * te = getenv("LLAMA_GUPPI_TICK_MS");
+        const int64_t every = te && atoll(te) > 0 ? atoll(te) : 2000;
+        SRV_INF("guppi: live every %lld ms:%s%s\n", (long long) every,
+                gup.ram  ? (" keeps " + std::to_string((int) gup.ram_free_mib) + " MiB of RAM free (unpins, pins, trims)").c_str() : "",
+                gup.game ? (gup_pause ? " gives the card back to a game (replies pause)" : " gives the card back to a game (replies go on on the processor)") : "");
+        if (spill_watch) {
+            SRV_INF("%s", "guppi: watches the card for spill into shared RAM\n");
+            guppi_settle_at_load();
+        }
+        if (gup.heat) {
+            const double c = guppi_heat_c();
+            SRV_INF("guppi: heat guard on: rests between steps from %.0f C (more from %.0f C) or when writing falls under %.0f%% of its best; %s\n",
+                    gup.heat_hot_c, gup.heat_stop_c, 100*gup.heat_slow,
+                    c >= 0 ? ("reading " + std::to_string((int) c) + " C now").c_str() : "no temperature readable here (speed watch only; LLAMA_GUPPI_HEAT_FILE can feed one)");
+        }
+        gup_thread = std::thread([this, every]() {
+            while (!gup_stop.load()) {
+                for (int64_t waited = 0; waited < every && !gup_stop.load(); waited += 50) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+                if (gup_stop.load() || queue_tasks.is_sleeping()) {
+                    continue;
+                }
+                server_task task(SERVER_TASK_TYPE_CONTEXT);
+                task.id = queue_tasks.get_new_id();
+                task.context_change = json {{"guppi_tick", true}};
+                queue_tasks.post(std::move(task));
+            }
+        });
+    }
+
+    void guppi_stop() {
+        gup_stop = true;
+        if (gup_thread.joinable()) {
+            gup_thread.join();
+        }
+    }
 
     void destroy() {
         spec.reset();
@@ -1723,7 +2140,7 @@ private:
     static constexpr const char * CONTEXT_KEYS[] = {
         "LLAMA_KV_SPLIT", "LLAMA_MOE_CACHE_LEND", "LLAMA_MOE_CACHE_LEND_BEHIND", "LLAMA_MOE_CACHE_READ_LAYERS",
         "LLAMA_MOE_CACHE_CPU_READ", "LLAMA_MOE_CACHE_LEARN", "LLAMA_MOE_CACHE_LEARN_MARGIN",
-        "LLAMA_KQ_MASK_BUILD", "LLAMA_KQ_MASK_POS", "LLAMA_SPEC_GATE", "LLAMA_SPEC_WIDTH", "LLAMA_SPEC_WIDTH_MAX",
+        "LLAMA_KQ_MASK_BUILD", "LLAMA_KQ_MASK_POS", "LLAMA_SPEC_GATE",
     };
 
     static void context_key_put(const std::string & name, const std::optional<std::string> & value) {
@@ -2018,27 +2435,6 @@ private:
             have_params_first = true;
         }
         spec_gate_rate = 0.0f; // Lamplight 0017: a context change may have turned the key off
-        spec_gate_time = false;
-        spec_width_max = 0; // Lamplight 0224
-        if (const char * sw = getenv("LLAMA_SPEC_WIDTH"); sw != nullptr && *sw != '\0') {
-            if (strcmp(sw, "auto") == 0) {
-                int w = params.speculative.draft.n_max;
-                if (const char * wm = getenv("LLAMA_SPEC_WIDTH_MAX"); wm != nullptr && atoi(wm) > 0) {
-                    w = std::min(atoi(wm), params.speculative.draft.n_max);
-                }
-                spec_width_max = std::max(1, std::min(w, 64));
-                spec_w_costs   = {};
-                spec_w_costs.resize(spec_width_max);
-                spec_w_prior.assign(spec_width_max, 0.7);
-                SRV_INF("guesses a round chosen by measured cost, up to %d (LLAMA_SPEC_WIDTH=auto; --spec-draft-n-max sets the most)\n", spec_width_max);
-            } else {
-                SRV_WRN("!!! LLAMA_SPEC_WIDTH=%s NOT USED: it must be auto\n", sw);
-            }
-        }
-        if (const char * gt = getenv("LLAMA_SPEC_GATE_TIME"); gt != nullptr && strcmp(gt, "1") == 0) {
-            spec_gate_time = true; // Lamplight 0142
-            SRV_INF("%s", "drafts go on only while they write faster (LLAMA_SPEC_GATE_TIME=1)\n");
-        }
         if (const char * g = getenv("LLAMA_SPEC_GATE"); g != nullptr && *g != '\0') {
             const float v = (float) atof(g);
             if (v > 0.0f && v < 1.0f) {
@@ -2180,6 +2576,20 @@ private:
 
         vocab = llama_model_get_vocab(model_tgt);
 
+        // Lamplight 0315 live-cvec: a context made again keeps the control vector that was set live
+        if (cvec_live && cvec_data.empty()) {
+            llama_set_adapter_cvec(ctx_tgt, nullptr, 0, llama_model_n_embd(model_tgt), -1, -1);
+        } else if (cvec_live) {
+            const int32_t n_embd_now = llama_model_n_embd(model_tgt);
+            if (cvec_data.size() != (size_t) n_embd_now * (llama_model_n_layer(model_tgt) - 1) ||
+                llama_set_adapter_cvec(ctx_tgt, cvec_data.data(), cvec_data.size(), n_embd_now, cvec_start, cvec_end) != 0) {
+                SRV_WRN("%s", "the live control vector does not fit the new context, it is cleared\n");
+                llama_set_adapter_cvec(ctx_tgt, nullptr, 0, n_embd_now, -1, -1);
+                cvec_data.clear();
+                cvec_now = nullptr;
+            }
+        }
+
         try {
             decision.init(model_tgt);
         } catch (const std::exception & e) {
@@ -2222,6 +2632,21 @@ private:
             }
 
             load_progress_callback(1.0f, &load_progress_spec);
+        }
+
+        // Lamplight 0287: buffers bigger than the card spill into shared RAM without a word (Dec 6: 18.9 GB on a
+        // 16 GB card with --fit off, 2.2 tok/s). Always warned; refused with GUPPI or LLAMA_CARD_OVER=refuse.
+        if (!guppi_card_check(ctx_tgt, ctx_dft, !has_draft)) {
+            return false;
+        }
+
+        // Lamplight 0329 refusal-dial: a context made again keeps the dial that was set live
+        if (!refusal_dirs.empty() && refusal_apply() != 0) {
+            SRV_WRN("%s", "the refusal dial does not fit the new context, it is turned off\n");
+            refusal_dirs.clear();
+            refusal_scales.clear();
+            refusal_apply();
+            refusal_now = json {{"off", true}};
         }
 
         if (has_mmproj) {
@@ -2486,18 +2911,6 @@ private:
             }
         }
 
-        {
-            // Lamplight 0194 (after Avalon 5f1cdc76), LLAMA_CKPT_LEAN=1: less host work around the context checkpoints.
-            // Off unless set
-            const char * LLAMA_CKPT_LEAN = getenv("LLAMA_CKPT_LEAN");
-            ckpt_lean = LLAMA_CKPT_LEAN != nullptr && strcmp(LLAMA_CKPT_LEAN, "1") == 0;
-            if (ckpt_lean) {
-                const char * um = getenv("LLAMA_CKPT_USER_MIN");
-                ckpt_user_min = um != nullptr && *um != '\0' ? std::max(0, atoi(um)) : 512;
-                SRV_INF("LLAMA_CKPT_LEAN = 1 (no checkpoint break before %d tokens, same-state checkpoints kept, freed off the main thread)\n", ckpt_user_min);
-            }
-        }
-
         // the update_slots() logic will always submit a maximum of n_batch or n_parallel tokens
         // note that n_batch can be > n_ctx (e.g. for non-causal attention models such as BERT where the KV cache is not used)
         {
@@ -2581,6 +2994,8 @@ private:
         });
 
         metrics.init();
+
+        guppi_start(); // Lamplight 0287 (LLAMA_GUPPI=1 with LLAMA_GUPPI_RAM=1 or LLAMA_GUPPI_GAME=1)
 
         if (params_base.cache_idle_slots) {
             if (params_base.cache_ram_mib == 0) {
@@ -3874,33 +4289,8 @@ private:
     }
 
     // n_tokens_cur: the number of tokens added to the batch for the current slot
-    // Lamplight 0194 (LLAMA_CKPT_LEAN=1): a checkpoint that goes and is held nowhere else (not by the RAM cache) is freed
-    // by a thread of its own, not between two batches (about 10 ms per 100 MiB state)
-    void ckpt_drop(std::shared_ptr<const common_prompt_checkpoint> & ckpt) const {
-        if (ckpt_lean && ckpt && ckpt.use_count() == 1 && ckpt->size() >= (1u << 20)) {
-            std::thread([gone = std::move(ckpt)]() mutable { gone.reset(); }).detach();
-        }
-    }
-
     void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max) {
         const int id_task = slot.task->id;
-
-        // Lamplight 0194 (LLAMA_CKPT_LEAN=1, after Avalon 5f1cdc76): a checkpoint already made at this n_tokens holds the
-        // same state (the checkpoints kept cover tokens of this prompt only, the others were erased when it came), so it
-        // is kept instead of copied again. The checkpoint a request was restored from, at its last user message, was
-        // made a second time before its first batch. Only one made by a task (not read from a slot file, which may not load)
-        // with its draft part when there is a draft
-        if (ckpt_lean) {
-            const int64_t n_tokens_new = slot.prompt.n_tokens() - n_tokens_cur;
-            for (auto & c : slot.prompt.checkpoints) {
-                if (c->n_tokens == n_tokens_new && c->id_task != -1 && !c->data_tgt.empty() &&
-                        (ctx_dft == nullptr || !c->data_dft.empty())) {
-                    // (it is shared with the RAM cache, so it keeps the id of the task that made it)
-                    SLT_INF(slot, "context checkpoint at n_tokens = %" PRId64 " already made, kept\n", c->n_tokens);
-                    return;
-                }
-            }
-        }
 
         // evict checkpoints within min-step of a previous checkpoint, unless they were
         // created by the current task
@@ -3914,7 +4304,6 @@ private:
                 SLT_TRC(slot, "erasing context checkpoint too close to an earlier one (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                         cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
-                ckpt_drop(*it);
                 it = slot.prompt.checkpoints.erase(it);
                 continue;
             }
@@ -3930,7 +4319,6 @@ private:
             SLT_WRN(slot, "erasing old context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                     cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
-            ckpt_drop(slot.prompt.checkpoints.front());
             slot.prompt.checkpoints.erase(slot.prompt.checkpoints.begin());
         }
 
@@ -3940,7 +4328,6 @@ private:
             for (auto it = slot.prompt.checkpoints.begin(); it != slot.prompt.checkpoints.end(); ) {
                 if ((*it)->n_tokens == n_tokens_new) {
                     SLT_TRC(slot, "superseding context checkpoint at n_tokens = %" PRId64 "\n", (*it)->n_tokens);
-                    ckpt_drop(*it);
                     it = slot.prompt.checkpoints.erase(it);
                 } else {
                     ++it;
@@ -4204,6 +4591,11 @@ private:
             case SERVER_TASK_TYPE_TTS:
             case SERVER_TASK_TYPE_DECISION:
                 {
+                    // Lamplight 0287: a game has the card and replies pause: hold the request until the card is back
+                    if (gup.in_game && gup_pause) {
+                        queue_tasks.defer(std::move(task));
+                        break;
+                    }
                     if (task.need_sampling() && !decision.can_generate()) {
                         send_error(task, "This model is a decision model without text generation, use /v1/systemone", ERROR_TYPE_NOT_SUPPORTED);
                         break;
@@ -4625,6 +5017,63 @@ private:
                 } break;
             case SERVER_TASK_TYPE_CONTEXT:
                 {
+                    // Lamplight 0287: GUPPI. {"guppi_tick": true} is its own timer (no answer); {"guppi": true}
+                    // answers with what it chose and does; {"guppi_game": true|false|"auto"} says a game started or
+                    // ended (sticky until "auto"). All run at once, between two decode steps, even mid-reply.
+                    if (task.context_change.contains("guppi_tick")) {
+                        guppi_tick();
+                        break;
+                    }
+                    if (task.context_change.contains("guppi") || task.context_change.contains("guppi_game")) {
+                        if (task.context_change.contains("guppi_game")) {
+                            const json & g = task.context_change.at("guppi_game");
+                            if (g.is_boolean()) {
+                                gup_manual = g.get<bool>() ? 1 : 0;
+                            } else if (g.is_string() && g.get<std::string>() == "auto") {
+                                gup_manual = -1;
+                            } else {
+                                send_error(task, "guppi_game is true, false or \"auto\"", ERROR_TYPE_INVALID_REQUEST);
+                                break;
+                            }
+                            if (!gup.game) {
+                                send_error(task, "guppi_game needs LLAMA_GUPPI=1 and LLAMA_GUPPI_GAME=1", ERROR_TYPE_INVALID_REQUEST);
+                                break;
+                            }
+                            guppi_tick();
+                        }
+                        auto res = std::make_unique<server_task_result_expert_mask>();
+                        res->id   = task.id;
+                        res->data = guppi_json();
+                        queue_results.send(std::move(res));
+                        break;
+                    }
+                    // Lamplight 0329 refusal-dial: {"refusal": {...}} turns the gated projection on, changes or turns it
+                    // off without a reload; refused (not queued) while a slot is busy. It must come alone.
+                    if (task.context_change.contains("refusal")) {
+                        std::string err;
+                        if (!params_base.refusal_dial) {
+                            send_error(task, "the refusal dial is off: start llama-server with --refusal-dial "
+                                             "(or LAMPLIGHT_REFUSAL_DIAL=1)", ERROR_TYPE_NOT_SUPPORTED);
+                            break;
+                        }
+                        if (task.context_change.size() != 1) {
+                            err = "\"refusal\" goes alone in its own POST /context";
+                        } else {
+                            err = set_refusal(task.context_change.at("refusal"));
+                        }
+                        if (!err.empty()) {
+                            send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
+                        auto res = std::make_unique<server_task_result_expert_mask>();
+                        res->id   = task.id;
+                        res->data = json {
+                            {"n_ctx",   llama_n_ctx(ctx_tgt)},
+                            {"refusal", refusal_now},
+                        };
+                        queue_results.send(std::move(res));
+                        break;
+                    }
                     // Lamplight 0201: {"trim_ram": "experts" | "all" | true} drops the brain's mapped weight pages from
                     // the working set (lossless; they come back from the file on the next touch). Alone it runs at once,
                     // between two decode steps, without waiting for the slots or making the context again.
@@ -4633,12 +5082,37 @@ private:
                         const json & tv = task.context_change.at("trim_ram");
                         bool experts_only = true;
                         bool want = true;
-                        if (tv.is_boolean()) {
+                        if (tv.is_object()) {
+                            // Lamplight 0286: {"unpin": N} gives the coldest N MiB of the warm tier back, {"pin": N}
+                            // pins the next ranked experts (up to N MiB more, above the headroom)
+                            const bool un = tv.contains("unpin");
+                            const json & nv = un ? tv.at("unpin") : (tv.contains("pin") ? tv.at("pin") : json());
+                            if (!nv.is_number() || nv.get<double>() < 0 || tv.size() != 1) {
+                                send_error(task, "trim_ram takes {\"unpin\": MiB} or {\"pin\": MiB}", ERROR_TYPE_INVALID_REQUEST);
+                                break;
+                            }
+                            const int64_t mib = (int64_t) nv.get<double>();
+                            const llama_warm_pin wp = llama_model_warm_pin(model_tgt, un ? -mib : mib);
+                            trim_info = json {
+                                {"ok",          wp.ok},
+                                {"what",        un ? "unpin" : "pin"},
+                                {"asked_mib",   mib},
+                                {"changed_mib", wp.changed_mib},
+                                {"pinned_mib",  wp.pinned_mib},
+                                {"experts",     wp.n_experts},
+                                {"pinned",      wp.n_pinned},
+                                {"ranked",      wp.n_ranked},
+                            };
+                            if (wp.why[0]) {
+                                trim_info["why"] = wp.why;
+                            }
+                            want = false;
+                        } else if (tv.is_boolean()) {
                             want = tv.get<bool>();
                         } else if (tv.is_string() && (tv.get<std::string>() == "experts" || tv.get<std::string>() == "all")) {
                             experts_only = tv.get<std::string>() == "experts";
                         } else {
-                            send_error(task, "trim_ram is \"experts\", \"all\" or true (experts)", ERROR_TYPE_INVALID_REQUEST);
+                            send_error(task, "trim_ram is \"experts\", \"all\", true (experts), {\"unpin\": MiB} or {\"pin\": MiB}", ERROR_TYPE_INVALID_REQUEST);
                             break;
                         }
                         if (want) {
@@ -4976,6 +5450,30 @@ private:
                     };
                     queue_results.send(std::move(res));
                 } break;
+            case SERVER_TASK_TYPE_CVEC: // Lamplight 0315 live-cvec
+                {
+                    if (!params_base.live_cvec) {
+                        send_error(task, "the live control vector is off: start llama-server with --live-control-vector "
+                                         "(or LAMPLIGHT_LIVE_CONTROL_VECTOR=1)", ERROR_TYPE_NOT_SUPPORTED);
+                        break;
+                    }
+                    if (!task.cvec.is_null()) {
+                        std::string err = set_cvec(task.cvec);
+                        if (!err.empty()) {
+                            send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
+                    }
+                    auto res = std::make_unique<server_task_result_expert_mask>();
+                    res->id   = task.id;
+                    res->data = json {
+                        {"n_layer",        llama_model_n_layer(model_tgt)},
+                        {"n_embd",         llama_model_n_embd(model_tgt)},
+                        {"control_vector", cvec_now},
+                        {"at_load",        !params_base.control_vectors.empty() && !cvec_live}, // a --control-vector still in use
+                    };
+                    queue_results.send(std::move(res));
+                } break;
             case SERVER_TASK_TYPE_EXPERT_USED:
                 {
                     if (!task.expert_used.is_null()) {
@@ -5050,6 +5548,344 @@ private:
         }
 
         SRV_INF("dials %s (%zu)\n", dials.empty() ? "cleared" : "set", dials.size());
+
+        return "";
+    }
+
+    // Lamplight 0329 refusal-dial: sends the kept dial to the target context and, with MTP, to its draft context
+    int32_t refusal_apply() {
+        const int32_t n_embd  = llama_model_n_embd(model_tgt);
+        const bool    off     = refusal_dirs.empty();
+        const size_t  n_place = off ? 0 : refusal_scales.size();
+        if (!off && refusal_dirs.size() != n_place * n_embd) {
+            return -1;
+        }
+        int32_t rc = llama_set_adapter_cvec_gate(ctx_tgt, off ? nullptr : refusal_dirs.data(),
+                                                 off ? nullptr : refusal_scales.data(), n_place, n_embd, refusal_gated);
+        // an MTP draft context runs the same model, or an MTP head in its own file (-md) of the same size: its MTP layer
+        // and word lookup get the dial too. Any other draft model is not touched (it only guesses, the target checks
+        // every word).
+        const bool dft_mtp = model_dft == nullptr ||
+            (llama_model_n_layer_nextn(model_dft) > 0 && llama_model_n_embd(model_dft) == n_embd &&
+             llama_model_n_layer(model_dft) == llama_model_n_layer(model_tgt));
+        if (rc == 0 && ctx_dft != nullptr && dft_mtp) {
+            rc = llama_set_adapter_cvec_gate(ctx_dft, off ? nullptr : refusal_dirs.data(),
+                                             off ? nullptr : refusal_scales.data(), n_place, n_embd, refusal_gated);
+        }
+        return rc;
+    }
+
+    // Lamplight 0329 refusal-dial: a gated projection along a refusal direction, set or turned off without a reload.
+    //   {"off": true}
+    //   {"direction": "<llama-cvector-generator .gguf>", "weights": [w_0, ..], "strength": s, "mode": "project", "gate": true}
+    // r_l = direction.l made unit length. Places: after layer l uses direction.l and weights[l]; after the word lookup
+    // uses the file's lowest direction (llama-cvector-generator writes none for layer 0) with weights[0]; the MTP layer (l = n_layer)
+    // uses direction.n_layer if the file has it, else the highest below it, with weights[n_layer] if given, else
+    // weights[n_layer - 1]. No weights = 1 everywhere; places past the end of weights get 0. At each place, with
+    // c = x.r: if c > 0 (or always with "gate": false) x -= strength * w * c * r. Every call replaces the whole
+    // dial and empties the prompt caches. Only while no slot is busy.
+    std::string set_refusal(const json & body) {
+        if (!body.is_object()) {
+            return "\"refusal\" must be an object";
+        }
+        for (const auto & slot : slots) {
+            if (slot.is_processing()) {
+                return "a slot is busy, set the refusal dial when the server is idle";
+            }
+        }
+        const int32_t n_layer = llama_model_n_layer(model_tgt);
+        const int32_t n_embd  = llama_model_n_embd(model_tgt);
+        const size_t  n_place = (size_t) n_layer + 2; // word lookup, layers 0 .. n_layer - 1, MTP layer
+
+        const bool off = body.contains("off");
+        if (off) {
+            if (body.size() != 1 || body.at("off") != true) {
+                return "turn the dial off with {\"off\": true} alone";
+            }
+        } else {
+            static const char * known[] = { "direction", "weights", "strength", "mode", "gate" };
+            for (auto it = body.begin(); it != body.end(); ++it) {
+                bool ok = false;
+                for (const char * k : known) {
+                    ok = ok || it.key() == k;
+                }
+                if (!ok) {
+                    return "unknown key \"" + it.key() + "\" (give direction, weights, strength, mode, gate, or off)";
+                }
+            }
+        }
+
+        std::vector<float> dirs;
+        std::vector<float> scales;
+        bool gated = true;
+        json kept  = json {{"off", true}};
+        if (!off) {
+            if (!body.contains("direction") || !body.at("direction").is_string()) {
+                return "\"direction\" must be the path of a llama-cvector-generator .gguf";
+            }
+            if (body.contains("mode") && body.at("mode") != "project") {
+                return "\"mode\" is \"project\" (the only mode)";
+            }
+            if (body.contains("gate") && !body.at("gate").is_boolean()) {
+                return "\"gate\" is true or false";
+            }
+            gated = body.value("gate", true);
+            float strength = 1.0f;
+            if (body.contains("strength")) {
+                if (!body.at("strength").is_number()) {
+                    return "\"strength\" must be a number";
+                }
+                strength = body.at("strength").get<float>();
+            }
+            if (!std::isfinite(strength) || std::fabs(strength) > 100.0f) {
+                return "\"strength\" must be a number from -100 to 100";
+            }
+            std::vector<float> w;
+            const bool has_w = body.contains("weights");
+            if (has_w) {
+                const json & wj = body.at("weights");
+                if (!wj.is_array() || wj.size() > (size_t) n_layer + 1) {
+                    return "\"weights\" must be a list of at most " + std::to_string(n_layer + 1) +
+                           " numbers (one per layer, then the MTP layer)";
+                }
+                for (const auto & v : wj) {
+                    if (!v.is_number() || !std::isfinite(v.get<float>()) || v.get<float>() < 0.0f || v.get<float>() > 1.0f) {
+                        return "each weight must be a number from 0 to 1";
+                    }
+                    w.push_back(v.get<float>());
+                }
+            }
+            auto weight = [&](int32_t l) -> float {
+                if (!has_w) {
+                    return 1.0f;
+                }
+                return l >= 0 && (size_t) l < w.size() ? w[l] : 0.0f;
+            };
+
+            // direction.1 .. direction.n_layer (the loader keeps layer l at [l - 1])
+            const std::string fname = body.at("direction").get<std::string>();
+            common_control_vector_load_info info;
+            info.strength = 1.0f;
+            info.fname    = fname;
+            const auto cv = common_control_vector_load({ info }, n_layer);
+            if (cv.n_embd == -1) {
+                return "the direction file could not be read (a llama-cvector-generator .gguf with direction.N, "
+                       "N from 1 to " + std::to_string(n_layer) + ")";
+            }
+            if (cv.n_embd != n_embd) {
+                return "the direction was made for another model (n_embd " + std::to_string(cv.n_embd) +
+                       ", this model " + std::to_string(n_embd) + ")";
+            }
+            auto has_dir = [&](int32_t l) -> bool {
+                if (l < 1 || (size_t) n_embd * l > cv.data.size()) {
+                    return false;
+                }
+                const float * d = cv.data.data() + (size_t) n_embd * (l - 1);
+                for (int32_t j = 0; j < n_embd; j++) {
+                    if (d[j] != 0.0f) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            dirs.assign(n_place * n_embd, 0.0f);
+            scales.assign(n_place, 0.0f);
+            json places = json::array();
+            auto put = [&](size_t p, int32_t l, float wl, const char * where) {
+                if (!has_dir(l) || wl == 0.0f || strength == 0.0f) {
+                    return;
+                }
+                std::copy_n(cv.data.begin() + (size_t) n_embd * (l - 1), n_embd, dirs.begin() + (size_t) n_embd * p);
+                scales[p] = strength * wl;
+                places.push_back(json {{"at", where}, {"layer", (int32_t) p - 1}, {"direction", l}, {"weight", wl}});
+            };
+            int32_t lo = 0;
+            int32_t hi = 0;
+            for (int32_t l = 1; l <= n_layer; l++) {
+                if (has_dir(l)) {
+                    lo = lo == 0 ? l : lo;
+                    hi = l;
+                }
+            }
+            if (lo == 0) {
+                return "the direction file has no direction";
+            }
+            put(0, lo, weight(0), "word_lookup");
+            for (int32_t l = 1; l < n_layer; l++) {
+                put((size_t) l + 1, l, weight(l), "layer");
+            }
+            // Lamplight 0330: an MTP place only when there is an MTP layer to run it (in the file or an MTP guesser)
+            const bool dft_mtp_ctx = ctx_dft != nullptr && (model_dft == nullptr ||
+                (llama_model_n_layer_nextn(model_dft) > 0 && llama_model_n_embd(model_dft) == n_embd &&
+                 llama_model_n_layer(model_dft) == n_layer));
+            if (llama_model_n_layer_nextn(model_tgt) > 0 || dft_mtp_ctx) {
+                const int32_t l_mtp = has_dir(n_layer) ? n_layer : hi;
+                const float   w_mtp = has_w && w.size() > (size_t) n_layer ? w[n_layer] : weight(n_layer - 1);
+                put((size_t) n_layer + 1, l_mtp, w_mtp, "mtp");
+            }
+            json wl_used = json::array();
+            for (int32_t l = 0; l <= n_layer; l++) {
+                wl_used.push_back(l < n_layer ? weight(l) : (has_w && w.size() > (size_t) n_layer ? w[n_layer] : weight(n_layer - 1)));
+            }
+            kept = json {
+                {"direction", fname},
+                {"weights",   wl_used},
+                {"strength",  strength},
+                {"mode",      "project"},
+                {"gate",      gated},
+                {"n_layer",   n_layer},
+                {"places",    places},
+            };
+        }
+
+        auto dirs_prev   = std::move(refusal_dirs);
+        auto scales_prev = std::move(refusal_scales);
+        const bool gated_prev = refusal_gated;
+        refusal_dirs   = std::move(dirs);
+        refusal_scales = std::move(scales);
+        refusal_gated  = gated;
+        if (refusal_apply() != 0) {
+            // put the old dial back
+            refusal_dirs   = std::move(dirs_prev);
+            refusal_scales = std::move(scales_prev);
+            refusal_gated  = gated_prev;
+            refusal_apply();
+            return "the engine refused the refusal dial";
+        }
+        refusal_now = std::move(kept);
+
+        // cached prompts were computed without (or with another) dial
+        for (auto & slot : slots) {
+            slot.prompt_clear();
+        }
+        if (prompt_cache) {
+            prompt_cache->clear();
+        }
+
+        SRV_INF("refusal dial %s\n", off ? "off" : "on");
+
+        return "";
+    }
+
+    // Lamplight 0315 live-cvec: a control vector (activation steering) set, changed or cleared without a reload.
+    // It is added to the stream after each layer from "start" to "end" (as --control-vector does at load).
+    //   {} or {"clear": true}                                     = none (a vector given at load is cleared too)
+    //   {"file": "<cvector .gguf>", "scale": s, "start": .., "end": ..}  = a direction file, times s
+    //   {"entries": [{"layer": l, "index": i, "value": v}, ...], "start": .., "end": ..} = single values, the rest 0
+    // Every call replaces the whole vector. Defaults: scale 1, start 1, end n_layer - 1. Only while no slot is busy.
+    std::string set_cvec(const json & body) {
+        if (!body.is_object()) {
+            return "body must be an object";
+        }
+        for (const auto & slot : slots) {
+            if (slot.is_processing()) {
+                return "a slot is busy, set the control vector when the server is idle";
+            }
+        }
+        const int32_t n_layer = llama_model_n_layer(model_tgt);
+        const int32_t n_embd  = llama_model_n_embd(model_tgt);
+        if (n_layer < 2) {
+            return "the model has no layer a control vector can go after";
+        }
+        auto get_int = [&](const char * k, int32_t def, bool & bad) -> int32_t {
+            if (!body.contains(k)) {
+                return def;
+            }
+            if (!body.at(k).is_number_integer()) {
+                bad = true;
+                return def;
+            }
+            return body.at(k).get<int32_t>();
+        };
+        bool bad = false;
+        const bool has_file    = body.contains("file");
+        const bool has_entries = body.contains("entries");
+        const bool clear = (!has_file && !has_entries) &&
+                           (body.empty() || (body.size() == 1 && body.contains("clear") && body.at("clear") == true));
+        if (!clear && !has_file && !has_entries) {
+            return "give \"file\" (with \"scale\") or \"entries\", or {} to clear";
+        }
+        if (has_file && has_entries) {
+            return "give \"file\" or \"entries\", not both";
+        }
+        const int32_t start = get_int("start", 1, bad);
+        const int32_t end   = get_int("end", n_layer - 1, bad);
+        if (bad || (!clear && (start < 1 || end > n_layer - 1 || start > end))) {
+            return "\"start\" and \"end\" must be whole layers from 1 to " + std::to_string(n_layer - 1) + ", start <= end";
+        }
+
+        std::vector<float> data;
+        json kept = nullptr;
+        if (has_file) {
+            if (!body.at("file").is_string()) {
+                return "\"file\" must be a path";
+            }
+            float scale = 1.0f;
+            if (body.contains("scale")) {
+                if (!body.at("scale").is_number()) {
+                    return "\"scale\" must be a number";
+                }
+                scale = body.at("scale").get<float>();
+            }
+            if (!std::isfinite(scale) || std::fabs(scale) > 1000.0f) {
+                return "\"scale\" must be a number from -1000 to 1000";
+            }
+            common_control_vector_load_info info;
+            info.strength = scale;
+            info.fname    = body.at("file").get<std::string>();
+            const auto cv = common_control_vector_load({ info }, n_layer);
+            if (cv.n_embd == -1) {
+                return "the control vector file could not be read";
+            }
+            if (cv.n_embd != n_embd) {
+                return "the control vector was made for another model (n_embd " + std::to_string(cv.n_embd) +
+                       ", this model " + std::to_string(n_embd) + ")";
+            }
+            data.assign((size_t) n_embd * (n_layer - 1), 0.0f);
+            std::copy_n(cv.data.begin(), std::min(cv.data.size(), data.size()), data.begin());
+            kept = json {{"file", info.fname}, {"scale", scale}, {"start", start}, {"end", end}};
+        } else if (has_entries) {
+            if (!body.at("entries").is_array() || body.at("entries").empty()) {
+                return "\"entries\" must be a list of {\"layer\", \"index\", \"value\"}";
+            }
+            data.assign((size_t) n_embd * (n_layer - 1), 0.0f);
+            for (const auto & e : body.at("entries")) {
+                if (!e.is_object() || !e.contains("layer") || !e.at("layer").is_number_integer() ||
+                    !e.contains("index") || !e.at("index").is_number_integer() ||
+                    !e.contains("value") || !e.at("value").is_number()) {
+                    return "each entry needs a whole \"layer\" and \"index\" and a number \"value\"";
+                }
+                const int32_t l = e.at("layer").get<int32_t>();
+                const int32_t i = e.at("index").get<int32_t>();
+                const float   v = e.at("value").get<float>();
+                if (l < 1 || l > n_layer - 1 || i < 0 || i >= n_embd || !std::isfinite(v)) {
+                    return "an entry names a layer (1 to " + std::to_string(n_layer - 1) + ") or index (0 to " +
+                           std::to_string(n_embd - 1) + ") the model does not have, or a value that is not finite";
+                }
+                data[(size_t) n_embd * (l - 1) + i] += v;
+            }
+            kept = json {{"entries", body.at("entries").size()}, {"start", start}, {"end", end}};
+        }
+
+        if (llama_set_adapter_cvec(ctx_tgt, clear ? nullptr : data.data(), data.size(), n_embd,
+                                   clear ? -1 : start, clear ? -1 : end) != 0) {
+            return "the engine refused the control vector";
+        }
+        cvec_live  = true;
+        cvec_data  = std::move(data);
+        cvec_start = clear ? -1 : start;
+        cvec_end   = clear ? -1 : end;
+        cvec_now   = std::move(kept);
+
+        // cached prompts were computed with the old vector
+        for (auto & slot : slots) {
+            slot.prompt_clear();
+        }
+        if (prompt_cache) {
+            prompt_cache->clear();
+        }
+
+        SRV_INF("control vector %s\n", clear ? "cleared" : "set");
 
         return "";
     }
@@ -5468,6 +6304,23 @@ private:
         int32_t n_batch = llama_n_batch(ctx_tgt);
         for (int32_t off = 0; off < batch.size(); off = off_next) {
             const int32_t n_tokens = std::min(n_batch, batch.size() - off);
+            // Lamplight 0287: the step tuner sets this read's step (a context made again starts the ramp again)
+            uint32_t gup_step = 0;
+            if (guppi_enabled() && n_tokens > 16) {
+                const uint32_t ctx_ub = llama_n_ubatch(ctx_tgt);
+                if (gup_steps_ctx != ctx_tgt || gup_steps_ub != ctx_ub) {
+                    gup_steps_ctx = ctx_tgt;
+                    gup_steps_ub  = ctx_ub;
+                    const common_json gp = guppi_plan_json();
+                    gup_steps.init(ctx_ub, gp.is_object() ? gp.value("step_start", (uint32_t) 2048) : 2048u);
+                    if (gup_steps.on) {
+                        SRV_INF("guppi: step tuner: prompts read from step %u (the plan's) up to %u, settling on the fastest; %u is the failsafe under strain\n", gup_steps.start, gup_steps.max, gup_steps.lo);
+                    }
+                }
+                gup_step = gup_steps.step(ggml_time_us()/1000);
+                llama_set_step_use(ctx_tgt, gup_step);
+            }
+            const int64_t t_step0 = gup_on || gup_step > 0 ? ggml_time_us() : 0; // Lamplight 0287: step and heat timing
             try {
                 scoped_timer t(t_decode, n_decode);
                 // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()
@@ -5501,6 +6354,26 @@ private:
                 SRV_ERR("post_decode() failed: %s\n", e.what());
                 abort_all_slots("post_decode() failed: " + std::string(e.what()));
                 break; // stop any further processing
+            }
+            // Lamplight 0287: GUPPI's heat guard. Writing steps (small batches) are timed for the throttle watch; when
+            // hot, the loop rests as long as the step worked (level 1, half speed) or 4x (level 2). Waits only.
+            if (gup_step > 0 && n_tokens >= (int32_t) gup_step && !gup_steps.settled) {
+                llama_synchronize(ctx_tgt); // the read's real time (decode is async)
+                const uint32_t was = gup_steps.cur;
+                if (gup_steps.feed(gup_step, n_tokens, (ggml_time_us() - t_step0)/1000.0)) {
+                    SRV_INF("guppi: step tuner: %u tokens at step %u: %.0f tok/s; %s %u\n", n_tokens, was,
+                            gup_steps.rate[was]*1000.0, gup_steps.settled ? "settled on step" : "trying step", gup_steps.cur);
+                }
+            }
+            if (gup_on) {
+                const int64_t step_us = ggml_time_us() - t_step0;
+                if (n_tokens <= 16) {
+                    gup_write_steps++;
+                    gup_write_us += step_us;
+                }
+                if (gup_heat_level > 0) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(step_us * (gup_heat_level == 1 ? 1 : 4)));
+                }
             }
         }
     }
@@ -5699,28 +6572,7 @@ private:
                 const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
                 const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
 
-                // Lamplight 0142: the last round's time, and a pause while drafting writes slower
-                if (spec_gate_time && !slot.spec_is_replay && slot.spec_draft.empty() && slot.spec_time_step()) {
-                    spec_time_pauses++;
-                    SLT_INF(slot, "drafts paused for %d words: %.3f words/ms with drafts, %.3f without (time pause %zu)\n",
-                            slot.spec_gate_skip, slot.spt_rate[1], slot.spt_rate[0], spec_time_pauses);
-                }
-                int n_draft_max = slot.get_n_draft_max();
-                // Lamplight 0224: this round's width, by expected words per ms (also times the last round)
-                if (spec_width_max > 0 && !slot.spec_is_replay && slot.spec_draft.empty()) {
-                    if (slot.spec_w.w_max != spec_width_max) {
-                        slot.spec_w.reset(spec_width_max, &spec_w_prior);
-                    }
-                    n_draft_max = std::min(n_draft_max, slot.spec_w.step(spec_w_costs, std::max(0, n_draft_max), ggml_time_us()));
-                }
-                if (spec_gate_time && !slot.spec_is_replay && slot.spec_draft.empty()) {
-                    slot.spt_last_drafted = n_draft_max > 0;
-                    // tests only: a drafter that costs this many ms a round, so the gate's choice can be checked
-                    static const int test_ms = getenv("LLAMA_SPEC_GATE_TIME_TEST_DRAFT_MS") ? atoi(getenv("LLAMA_SPEC_GATE_TIME_TEST_DRAFT_MS")) : 0;
-                    if (test_ms > 0 && n_draft_max > 0) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(test_ms));
-                    }
-                }
+                const int n_draft_max = slot.get_n_draft_max();
                 if (slot.spec_gate_skip > 0) {
                     slot.spec_gate_skip--; // Lamplight 0034: one word written without a draft
                 }
@@ -5763,11 +6615,6 @@ private:
                             /* .temp     = */ slot.task->params.sampling.temp,
                             /* .seed     = */ slot.task->params.sampling.seed,
                         };
-
-                        // Lamplight 0226: a chosen width (0224) caps the model drafters; lookups go as far as the text repeats
-                        if (spec_width_max > 0) {
-                            common_speculative_get_draft_params(spec.get(), slot.id).n_max_lookup = slot.get_n_draft_max();
-                        }
 
                         // Lamplight 0262: a tree when this slot is the only one writing (the round is the whole batch)
                         slot.spec_tree_parents.clear();
@@ -5842,11 +6689,6 @@ private:
             }
 
             slot.stats.n_draft_tokens += draft.size();
-            if (spec_width_max > 0) {
-                // Lamplight 0224: the round's time counts for what it guessed; a lookup round (0226) has no drafter cost,
-                // so it isn't timed as a model round of that width
-                slot.spec_w.drafted(common_speculative_last_is_lookup(spec.get(), slot.id) && !draft.empty() ? -1 : (int) draft.size());
-            }
 
             // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
             const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
@@ -6242,7 +7084,6 @@ private:
                                     const auto & cur = **it;
                                     if (cur.pos_max > pos_next || cur.n_tokens > n_prefix) {
                                         SLT_TRC(slot, "erased invalidated context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", n_swa = %d, pos_next = %d, size = %.3f MiB)\n", cur.pos_min, cur.pos_max, cur.n_tokens, n_swa, pos_next, (float) cur.size() / 1024 / 1024);
-                                        ckpt_drop(*it);
                                         it = slot.prompt.checkpoints.erase(it);
                                     } else {
                                         ++it;
@@ -6395,11 +7236,7 @@ private:
                     }
 
                     const auto & spans = slot.task->params.message_spans;
-                    // Lamplight 0194 (LLAMA_CKPT_LEAN=1, after Avalon 5f1cdc76): no break nor checkpoint at a user message that
-                    // starts in the first ckpt_user_min tokens (512): what comes before it (a template header, a short
-                    // system prompt) is read again in a few ms inside a large batch, while the break made a small batch of
-                    // it, whose experts kept in RAM run on the processor. A longer system prompt keeps its checkpoint
-                    const auto last_user_pos = ckpt_lean && spans.last_user_message_pos() < ckpt_user_min ? -1 : spans.last_user_message_pos();
+                    const auto last_user_pos = spans.last_user_message_pos();
 
                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
 
@@ -6450,8 +7287,7 @@ private:
                         slot.prompt.tokens.push_back(cur_tok);
 
                         // break at the last user message, or at user messages at least min step past the last checkpoint
-                        if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens()) &&
-                                (!ckpt_lean || slot.prompt.n_tokens() >= ckpt_user_min)) {
+                        if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens())) {
                             const auto pos = slot.prompt.n_tokens();
                             const auto & checkpoints = slot.prompt.checkpoints;
 
@@ -7448,16 +8284,6 @@ private:
 
                 GGML_ASSERT(accepted.size() >= 1);
 
-                // Lamplight 0224: what this round's guesses gave, for this slot and as the next replies' prior
-                if (spec_width_max > 0 && !slot.spec_is_replay && slot.spec_w.w_max == spec_width_max &&
-                    !common_speculative_last_is_lookup(spec.get(), slot.id)) { // Lamplight 0226: lookups have their own odds
-                    const int n_kept = (int) accepted.size() - 1;
-                    slot.spec_w.acc.add((int) n_draft, n_kept);
-                    for (int i = 0; i < (int) n_draft && i <= n_kept && i < (int) spec_w_prior.size(); ++i) {
-                        spec_w_prior[i] = 0.99*spec_w_prior[i] + 0.01*(i < n_kept ? 1.0 : 0.0);
-                    }
-                }
-
                 // Lamplight 0034: a new draft (not the replay of a kept part) counts toward the gate
                 if (spec_gate_rate > 0.0f && !slot.spec_is_replay) {
                     const float kept = (float) (accepted.size() - 1) / (float) n_draft;
@@ -7591,7 +8417,13 @@ private:
             res = std::min(res, params_base.kv_unified_per_slot);
         }
 
-        return std::min(res, llama_model_n_ctx_train(model_tgt));
+        // Lamplight 0287: GUPPI's YaRN (LLAMA_GUPPI_YARN=1) stretches the brain's own size
+        int train = llama_model_n_ctx_train(model_tgt);
+        if (params_base.rope_scaling_type == LLAMA_ROPE_SCALING_TYPE_YARN && params_base.rope_freq_scale > 0.0f &&
+            params_base.rope_freq_scale < 1.0f && guppi_enabled()) {
+            train = (int) (train / params_base.rope_freq_scale);
+        }
+        return std::min(res, train);
     }
 
     server_response_reader get_response_reader() {
@@ -7721,12 +8553,22 @@ bool server_context::load_model(common_params & params) {
     return impl->load_model(params);
 }
 
+void server_context::unload_failed() {
+    impl->spec.reset();
+    impl->spec_init.reset();
+    impl->ctx_dft   = nullptr;
+    impl->model_dft = nullptr;
+    impl->destroy();
+    impl->have_params_first = false;
+}
+
 void server_context::start_loop() {
     auto & params = impl->params_base;
     impl->queue_tasks.start_loop(params.sleep_idle_seconds * 1000);
 }
 
 void server_context::terminate() {
+    impl->guppi_stop(); // Lamplight 0287
     impl->queue_tasks.terminate();
     impl->queue_results.terminate();
 }
@@ -8238,6 +9080,7 @@ static json get_res_props(const server_context_meta & meta, const common_params 
         { "build_info",                  meta.build_info },
         { "is_sleeping",                 is_sleeping },
         { "cors_proxy_enabled",          params.ui_mcp_proxy },
+        { "refusal_dial",                params.refusal_dial }, // Lamplight 0329: POST /context {"refusal": ...} works
     };
 
     if (!params.server_connect_code.empty()) {
@@ -9258,14 +10101,16 @@ void server_routes::init_routes() {
                                          "moe_cache_cpu_share", "engine_keys", // Lamplight 0017 added all but the first two
                                          "flash_attn", "kv_on_card", "picture_reader", "guesser", // Lamplight 0171
                                          "card_layers", // Lamplight 0171
-                                         "trim_ram" }; // Lamplight 0201
+                                         "trim_ram", // Lamplight 0201
+                                         "guppi", "guppi_game", // Lamplight 0287
+                                         "refusal" }; // Lamplight 0329
         bool any = false;
         for (const char * k : known) {
             any = any || (body.is_object() && body.contains(k));
         }
         if (!any) {
             res->error(format_error_response("give one or more of n_ctx, moe_cache_mib, n_batch, n_ubatch, cache_type_k, "
-                                             "cache_type_v, moe_cache_cpu_share, engine_keys, flash_attn, kv_on_card, picture_reader, guesser, card_layers, trim_ram",
+                                             "cache_type_v, moe_cache_cpu_share, engine_keys, flash_attn, kv_on_card, picture_reader, guesser, card_layers, trim_ram, guppi, guppi_game, refusal",
                                              ERROR_TYPE_INVALID_REQUEST));
             return res;
         }
@@ -9287,6 +10132,45 @@ void server_routes::init_routes() {
         }
         res->ok(result->to_json());
         return res;
+    };
+
+    // Lamplight 0315 live-cvec: GET/POST /control-vector (answers an error unless --live-control-vector)
+    auto cvec_handler = [this](const server_http_req & req, json body) {
+        auto res = create_response();
+
+        auto & rd = res->rd;
+        {
+            server_task task(SERVER_TASK_TYPE_CVEC);
+            task.id = rd.get_new_id();
+            task.cvec = std::move(body);
+            rd.post_task(std::move(task));
+        }
+
+        auto result = rd.next(req.should_stop);
+        if (!result) {
+            GGML_ASSERT(req.should_stop());
+            return res;
+        }
+
+        if (result->is_error()) {
+            res->error(result->to_json());
+            return res;
+        }
+
+        res->ok(result->to_json());
+        return res;
+    };
+
+    this->get_control_vector = [cvec_handler](const server_http_req & req) {
+        return cvec_handler(req, nullptr);
+    };
+
+    this->post_control_vector = [cvec_handler](const server_http_req & req) {
+        json body = json::parse(req.body.empty() ? "{}" : req.body);
+        if (body.is_null()) {
+            body = json::object();
+        }
+        return cvec_handler(req, std::move(body));
     };
 
     this->get_dials = [dials_handler](const server_http_req & req) {

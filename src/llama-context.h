@@ -156,7 +156,6 @@ struct llama_context {
     bool set_ctx_state_src(llama_context * ctx_src);
     bool supports_state_row() const;
     void set_nextn_layer_offset(int32_t offset);
-    void set_mtp_chain(bool value);
     void set_causal_attn(bool value);
 
     void set_adapters_lora(llama_adapter_lora ** adapters, size_t n_adapters, float * scales);
@@ -169,6 +168,14 @@ struct llama_context {
                 int32_t   n_embd,
                 int32_t   il_start,
                 int32_t   il_end);
+
+    // Lamplight 0329 refusal-dial
+    bool set_adapter_cvec_gate(
+            const float * dirs,
+            const float * scales,
+                 size_t   n_place,
+                int32_t   n_embd,
+                   bool   gated);
 
     bool set_expert_mask(const uint8_t * keep, size_t len);
 
@@ -382,6 +389,11 @@ private:
     llama_moe_cache_ptr moe_cache;
     // Lamplight 0175: the live guard (LLAMA_LIVE_GUARD=1), made at the first use
     std::unique_ptr<llama_live_guard> live_guard;
+public:
+    // Lamplight 0287: GUPPI's step tuner reads prompts at this step (0 = the step the context was made with); never
+    // bigger than that step, so the working memory set aside for it holds
+    uint32_t step_use = 0;
+private:
     // Lamplight 0072: set when LLAMA_MOE_CACHE_FILL grew the cache; the first reserve checks the working memory fits
     size_t moe_cache_fill_asked = 0;
     size_t moe_cache_fill_spare = 0;
