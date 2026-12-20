@@ -6,6 +6,7 @@
 #   l1 Lamplight CUDA, GUPPI default, plain        l2 l1 + MTP (sidecar, 2 drafts)     r1/r2 l1/l2 + 0351 route-ahead
 #   c1 chonk.cpp, its own 16 GB command (MTP 2)    c2 c1 without MTP                   u1/u2 stock llama.cpp, chonk's
 #   flags without chonk's keys (plain / MTP)       v1/v2 Lamplight Vulkan plain / MTP  x2 l2 + LLAMA_RS_REPLAY=1
+#   0366 (run 4): i1 h1 + LLAMA_MOE_CACHE_IN_GRAPH=1, i2 g2 + it, gv Vulkan GUPPI -lm none, iv gv + it
 # Greedy, the stand-in client's prompts a b c (512 words out), one warm-up, a fresh server per row.
 # Words: l2, r1, x2 must equal l1's and r2 l2's; the others are compared and reported only.
 set -uo pipefail
@@ -144,6 +145,10 @@ for r in $NC_ROWS; do case $r in
   h2) run h2 "$LC" "LLAMA_GUPPI=0 $DG" $HA ;;
   h3) run h3 "$LC" "LLAMA_GUPPI=0 $DG LLAMA_MOE_ROUTE_AHEAD=1" $HA -lm none -lv 4 ;;
   g2) run g2 "$LC" "$G $DG" -lm none ;;
+  i1) run i1 "$LC" "LLAMA_GUPPI=0 $DG LLAMA_MOE_CACHE_IN_GRAPH=1" $HA -lm none -lv 4 ;;
+  i2) run i2 "$LC" "$G $DG LLAMA_MOE_CACHE_IN_GRAPH=1" -lm none -lv 4 ;;
+  gv) [ "$HAVE_VK" = 1 ] && run gv "$LV" "$G" -lm none ;;
+  iv) [ "$HAVE_VK" = 1 ] && run iv "$LV" "$G LLAMA_MOE_CACHE_IN_GRAPH=1" -lm none -lv 4 ;;
   v1) [ "$HAVE_VK" = 1 ] && run v1 "$LV" "$G" ;;
   v2) [ "$HAVE_VK" = 1 ] && run v2 "$LV" "$GM" $MTP ;;
 esac; done

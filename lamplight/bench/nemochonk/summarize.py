@@ -3,12 +3,13 @@
 # RAM after load, load time) and the words checks. Usage: summarize.py <out dir>. PARTIAL=1: the run is still going.
 import hashlib, json, os, sys
 out = sys.argv[1]
-ORDER = ["l1", "l2", "r1", "r2", "x2", "d1", "t1", "h1", "h2", "h3", "g2", "v1", "v2", "u1", "u2", "c1", "c2"]
+ORDER = ["l1", "l2", "r1", "r2", "x2", "d1", "t1", "h1", "h2", "h3", "i1", "g2", "i2", "v1", "v2", "gv", "iv", "u1", "u2", "c1", "c2"]
 NAME = {"l": "Lamplight CUDA", "r": "Lamplight CUDA + 0351 route-ahead", "x": "Lamplight CUDA + LLAMA_RS_REPLAY=1",
         "v": "Lamplight Vulkan", "d": "Lamplight CUDA, GUPPI, cache log", "t": "Lamplight CUDA, GUPPI, 8 threads", "g": "Lamplight CUDA, GUPPI, -lm none",
-        "h": "Lamplight CUDA, stock's settings by hand", "u": "stock llama.cpp", "c": "chonk.cpp"}
-MUST = {"h3": "h1", "l2": "l1", "r1": "l1", "r2": "l2", "x2": "l1", "v1": "l1", "v2": "l1"}   # same words required (greedy)
-INFO = {"u1": "l1", "u2": "l1", "c1": "l1", "c2": "l1", "d1": "u1", "t1": "u1", "h1": "u1", "h2": "u1", "g2": "l1"}                           # compared, reported only
+        "h": "Lamplight CUDA, stock's settings by hand", "u": "stock llama.cpp", "c": "chonk.cpp",
+        "i1": "h1 + 0366 in-graph lookup", "i2": "g2 + 0366 in-graph lookup", "gv": "Lamplight Vulkan, GUPPI, -lm none", "iv": "gv + 0366 in-graph lookup"}
+MUST = {"h3": "h1", "l2": "l1", "r1": "l1", "r2": "l2", "x2": "l1", "v1": "l1", "v2": "l1", "i1": "h1", "i2": "g2", "iv": "gv"}   # same words required (greedy)
+INFO = {"u1": "l1", "u2": "l1", "c1": "l1", "c2": "l1", "d1": "u1", "t1": "u1", "h1": "u1", "h2": "u1", "g2": "l1", "gv": "v1"}                           # compared, reported only
 def rd(p, default=""):
     try: return open(os.path.join(out, p), encoding="utf-8", errors="replace").read().strip()
     except OSError: return default
@@ -29,13 +30,13 @@ for r in ORDER:
     fail = rd(r + ".fail.txt")
     meta = rd(r + ".meta.txt"); load = next((l.split()[1] for l in meta.splitlines() if l.startswith("load_s")), "-")
     if r not in rows:
-        if fail or meta: lines.append(f"{r:4} {NAME[r[0]]:36} {('NOT RUN: ' + fail) if fail else 'no result'}  (load {load} s)")
+        if fail or meta: lines.append(f"{r:4} {NAME.get(r, NAME[r[0]]):36} {('NOT RUN: ' + fail) if fail else 'no result'}  (load {load} s)")
         continue
     p = rows[r]; g = lambda k, f: (p.get(k) or [{}])[-1].get(f)
     w = "/".join(f"{g(k, 'eng_gen_tps'):.1f}" if g(k, "eng_gen_tps") else "-" for k in "abc")
     pp = g("c", "eng_pp_tps"); dn = sum((g(k, "draft_n") or 0) for k in "abc"); da = sum((g(k, "draft_acc") or 0) for k in "abc")
     mem = rd(r + ".mem.txt").replace("\n", " ")
-    lines.append(f"{r:4} {NAME[r[0]]:36} {w:24} {pp or 0:12.0f}   {f'{da}/{dn}' if dn else '-':12}  {load:6}  {mem}")
+    lines.append(f"{r:4} {NAME.get(r, NAME[r[0]]):36} {w:24} {pp or 0:12.0f}   {f'{da}/{dn}' if dn else '-':12}  {load:6}  {mem}")
 lines.append("")
 def first_diff(a, b):
     aw, bw = a.split(), b.split()
