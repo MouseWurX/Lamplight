@@ -9,6 +9,7 @@ l2   Lamplight CUDA                       21.6/20.7/23.6                    332 
 r1   Lamplight CUDA + 0351 route-ahead    33.7/35.0/32.2                    335   -             22      44002 MiB, 46068 MiB MemAvailable:   1343876720 kB
 r2   Lamplight CUDA + 0351 route-ahead    20.9/20.1/22.8                    313   850/1361      33      44146 MiB, 46068 MiB MemAvailable:   1338642988 kB
 u1   stock llama.cpp                      53.7/55.7/51.2                    480   -             51      43894 MiB, 46068 MiB MemAvailable:   1296382808 kB
+u2   stock llama.cpp                      48.4/48.7/48.4                    454   822/1418      50      43976 MiB, 46068 MiB MemAvailable:   1287816868 kB
 c1   chonk.cpp                            44.8/49.5/50.3                    465   783/1494      57      43906 MiB, 46068 MiB MemAvailable:   1293226340 kB
 c2   chonk.cpp                            63.2/65.9/61.1                    496   -             52      43902 MiB, 46068 MiB MemAvailable:   1288750148 kB
 
@@ -24,6 +25,9 @@ words r2 vs l2 prompt c: same
 words u1 vs l1 prompt a: same
 words u1 vs l1 prompt b: same
 words u1 vs l1 prompt c: different (word 52: 'zero-dependency' vs 'local')
+words u2 vs l1 prompt a: different (word 34: 'datetime,' vs 'datetime.')
+words u2 vs l1 prompt b: different (word 50: 'squeezes' vs 'pumps')
+words u2 vs l1 prompt c: different (word 21: 'bullets,' vs 'bullets')
 words c1 vs l1 prompt a: different (word 41: 'manual' vs 'parse')
 words c1 vs l1 prompt b: different (word 12: '~300' vs 'about')
 words c1 vs l1 prompt c: different (word 52: 'zero-dependency' vs 'local')
