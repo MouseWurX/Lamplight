@@ -37,6 +37,25 @@ const MAX_AGE_H = +(E.MAX_AGE_H || 6), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +
 const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5080,NVIDIA L40S,NVIDIA GeForce RTX 5090,NVIDIA RTX PRO 5000 Blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
 const FREE_MIB = E.STANDIN_FREE_MIB || "15360";
 const IMAGE = E.IMAGE || "nvidia/cuda:12.8.1-devel-ubuntu24.04";
+// Lamplight 0360 card choice: "Standin-Card: a5000|3090, 4090, 5090, a40|a6000, none" asks one pod per comma group (at most
+// 9), each the first free card of its |-alternatives, "none" a pod with no card (a CPU pod). Short names or RunPod's own
+// gpu type ids. Such pods live as long as the cost cap pays at MAX_PRICE (no HARD_MIN), never go to npc, and run side by
+// side (one sub-run per group: <run>c1, <run>c2, ...).
+const CARD_ALIAS = { a5000: "NVIDIA RTX A5000", a6000: "NVIDIA RTX A6000", a40: "NVIDIA A40", a4000: "NVIDIA RTX A4000", l4: "NVIDIA L4",
+  l40s: "NVIDIA L40S", l40: "NVIDIA L40", "3090": "NVIDIA GeForce RTX 3090", "4090": "NVIDIA GeForce RTX 4090", "4080": "NVIDIA GeForce RTX 4080",
+  "5090": "NVIDIA GeForce RTX 5090", "5080": "NVIDIA GeForce RTX 5080", a100: "NVIDIA A100 80GB PCIe", h100: "NVIDIA H100 PCIe" };
+const CPU_FLAVORS = (E.CPU_FLAVORS || "cpu5c:8,cpu3c:8").split(",").map((s) => s.trim()).filter(Boolean);
+const cardName = (c) => { const k = c.trim().toLowerCase().replace(/^(nvidia\s+)?(geforce\s+)?(rtx\s+)?/, ""); return CARD_ALIAS[k] || c.trim(); };
+function expandCards(req) {
+  const spec = String(req.card || "").trim();
+  if (!spec) return [req];
+  // a group may end in "@<USD>": that pod's own cost cap instead of Standin-Cap (e.g. "5090@3.5")
+  const groups = spec.split(",").map((g) => { const m = g.match(/@\s*([0-9.]+)\s*$/); return { cap: m ? +m[1] : null, cards: g.replace(/@\s*[0-9.]*\s*$/, "").split("|").map((c) => c.trim()).filter(Boolean) }; })
+    .filter((g) => g.cards.length).slice(0, 9);
+  const one = (g) => (g.cap > 0 ? { cap: g.cap, cap_set: true } : {});
+  if (groups.length === 1) return [{ ...req, cards: groups[0].cards, ...one(groups[0]) }];
+  return groups.map((g, i) => ({ ...req, run: `${req.run}c${i + 1}`, cards: g.cards, ...one(g) }));
+}
 const HOME = path.resolve(E.STANDIN_HOME || "standin-dispatch");
 const REST = E.REST_URL || "https://api.runpod.io/v2";                 // what the laptop's rental script uses (rest.runpod.io does not resolve there)                 // the *_URL overrides are for the offline test
 const GQL = E.GQL_URL || "https://api.runpod.io/graphql";
@@ -192,6 +211,7 @@ const NPC_WAIT_MIN = +(E.NPC_WAIT_MIN ?? 20);
 // the same rule as npc-runner.mjs
 function fitsNpc(req) {
   const w = String(req.where || "auto").toLowerCase();
+  if (req.cards) return false;   // 0360: the request asked for its own cards
   if (w === "npc") return true;
   if (w === "cloud") return false;
   return !/(^|\s)(kit:|cuda-stack)/.test(String(req.runs || "")) && !(+req.max_price >= 2.7);
@@ -211,7 +231,7 @@ async function job(req) {
   const asked = req.cap_set === true || (req.cap_set === undefined && +req.cap > 0 && +req.cap !== 4);
   const run = String(req.run), cap = Math.min(Math.max(asked ? +req.cap : DEFAULT_CAP, 0.5), 12);
   const maxp = Math.max(MAXP, Math.min(+req.max_price || 0, 3));
-  const capMin = Math.min(Math.floor(cap / maxp * 60), HARD_MIN);
+  const capMin = req.cards ? Math.floor(cap / maxp * 60) : Math.min(Math.floor(cap / maxp * 60), HARD_MIN);   // 0360: no HARD_MIN for chosen cards
   const folder = folderFor(req);
   folders.set(run, folder);
   const b = await balance();
@@ -246,12 +266,17 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
   const kit = await fetch(`${raw}/pod-bench.sh`, { signal: AbortSignal.timeout(30000) }).then((r) => (r.ok ? r.text() : "")).catch(() => "");
   const anyArch = /compute_cap/.test(kit) && /CARCH/.test(kit);
   if (!anyArch) log(`run ${run}: its kit builds for Blackwell only (merge lamplight for the L40S); Blackwell cards only`);
-  const cards = GPUS.filter((g) => (maxp >= 2.7 || !/RTX PRO/.test(g)) && (anyArch || /RTX (50|PRO)/.test(g)));
+  let cards = GPUS.filter((g) => (maxp >= 2.7 || !/RTX PRO/.test(g)) && (anyArch || /RTX (50|PRO)/.test(g)));
+  if (req.cards) {   // 0360: the request's own cards, in its order; "none" = a pod with no card
+    cards = req.cards.flatMap((c) => (/^(none|cpu)$/i.test(c) ? CPU_FLAVORS.map((f) => `cpu:${f}`) : /^cpu:/i.test(c) ? [c] : [cardName(c)]));
+    log(`run ${run}: cards asked: ${cards.join(" / ")}`);
+  }
   const until = Date.now() + RETRY_MIN * 60000;
   rent: for (let attempt = 1; ; attempt++) {
     for (const cloud of ["SECURE", "COMMUNITY"]) {
       for (const gpu of cards) {   // the v2 API takes one card type a call; RTX PRO cards cost $2.69/h
-        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, gpu: { id: gpu, count: 1 }, disk: 90,
+        const cpu = /^cpu:/.test(gpu) ? gpu.split(":") : null;   // 0360: cpu:<flavor>:<vcpus>
+        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, ...(cpu ? { cpu: { id: cpu[1], vcpuCount: +(cpu[2] || 8) } } : { gpu: { id: gpu, count: 1 } }), disk: 90,
           ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
         if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
         last = `${cloud} ${gpu}: HTTP ${r.s} ${JSON.stringify(r.j || r.e || "").slice(0, 300)}`;
@@ -397,7 +422,7 @@ for (;;) {
     const resDir = branchDir("standin-results");
     const have = resDir && fs.existsSync(path.join(resDir, "runs")) ? fs.readdirSync(path.join(resDir, "runs")).join(" ") : "";
     const all = fs.readdirSync(path.join(q, "requests")).filter((f) => f.endsWith(".json")).sort()
-      .map((f) => { try { return JSON.parse(fs.readFileSync(path.join(q, "requests", f), "utf8")); } catch { return null; } }).filter(Boolean);
+      .map((f) => { try { return JSON.parse(fs.readFileSync(path.join(q, "requests", f), "utf8")); } catch { return null; } }).filter(Boolean).flatMap(expandCards);
     for (const req of all) {
       const run = String(req.run);
       if (running.has(run) || (waiting.has(run) && waiting.get(run) > Date.now())) continue;
@@ -446,7 +471,7 @@ for (;;) {
         continue;
       }
       const busy = [...running.keys(), ...waiting.keys()].filter((r) => r !== run && reqs.has(r)).map((r) => reqs.get(r));
-      const twin = busy.find((o) => o.ref === req.ref);
+      const twin = busy.find((o) => o.ref === req.ref && String(o.run).replace(/c\d$/, "") !== String(req.run).replace(/c\d$/, ""));   // 0360: card siblings run side by side
       if (twin && key(twin) === key(req)) {
         done.add(run); saveDone();
         log(`run ${run}: same commit and tests as run ${twin.run}, which is already running or waiting`);

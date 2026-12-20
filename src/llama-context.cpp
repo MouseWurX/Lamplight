@@ -19,6 +19,7 @@
 #include "llama-memory-hybrid.h"
 #include "llama-expert-tiers.h"
 #include "llama-ext.h"
+#include "llama-prompt-prefetch.h" // Lamplight 0344
 #include "llama-sampler.h"
 #include "llama.h"
 
@@ -927,6 +928,10 @@ llama_context::llama_context(
 llama_context::~llama_context() {
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
+    llama_prompt_prefetch_stop(prompt_prefetch); // Lamplight 0344: its threads read the model's mapped table
+    // Lamplight 0339: the upload rings wait on and free through the cards' backends, which are members declared after
+    // them and so would be freed first (a use after free that crashed on Vulkan); free the rings while the backends live
+    free_upload_rings();
     if (ram_registered_open) {
         llama_ram_register_close(model, backend_ptrs); // Lamplight 0109: after the cards finished
     }
@@ -1130,6 +1135,18 @@ void llama_context::sched_reserve() {
 
     // avoid reserving graphs with zero outputs - assume one output per sequence
     const int n_outputs = n_seqs;
+
+    // Lamplight 0345 vk-lend-measure: settle which fused ops the cards run before the working memory is measured for
+    // the MoE cache (0072's fill, 0048's borrowed reading). They were settled after it, at the end, and on Vulkan the
+    // fused top-k mask falls back there: the real step then needed 1830 MiB where 1284 MiB had been measured and lent,
+    // so the first big step ran past the lent region (device lost at the warm-up), or the check aborted.
+    // LLAMA_FUSED_EARLY=0 settles them at the end as before.
+    if (moe_cache && !model.no_alloc() && (moe_cache_fill_check || cparams.moe_cache_borrow)) {
+        static const bool early = [] { const char * v = getenv("LLAMA_FUSED_EARLY"); return !v || atoi(v) != 0; }();
+        if (early) {
+            resolve_fused_ops(mctx.get(), n_seqs);
+        }
+    }
 
     // Lamplight 0072: a filled cache (0061) was sized before the working memory existed, and the 512 MiB spare
     // doesn't cover a big reading step's buffer; on Windows the card then quietly spills into shared memory (Calibrate,
@@ -4661,6 +4678,11 @@ struct llama_pinned_upload {
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
         auto pin_alloc = reg ? (alloc_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_pinned_alloc") : nullptr;
         pin_free       = reg ? (free_t)  ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_pinned_free")  : nullptr;
+        // Lamplight 0339: Vulkan's host memory the card reads straight from (LLAMA_MOE_PINNED_UPLOAD_VK=1, off unless set)
+        if (reg && !(pin_alloc && pin_free) && getenv("LLAMA_MOE_PINNED_UPLOAD_VK") && atoi(getenv("LLAMA_MOE_PINNED_UPLOAD_VK")) != 0) {
+            pin_alloc = (alloc_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_pinned_alloc");
+            pin_free  = (free_t)  ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_pinned_free");
+        }
         for (int i = 0; i < 2; i++) {
             if (pin_alloc && pin_free) {
                 pin[i] = pin_alloc(slot_bytes);
@@ -7132,6 +7154,14 @@ void llama_set_step_use(llama_context * ctx, uint32_t step) {
     ctx->step_use = step;
 }
 
+void llama_context::prefetch_prompt(const llama_token * tokens, int32_t n_tokens, int32_t i0) {
+    llama_prompt_prefetch_start(prompt_prefetch, model, tokens, n_tokens, i0);
+}
+
+void llama_prefetch_prompt(llama_context * ctx, const llama_token * tokens, int32_t n_tokens, int32_t i0) {
+    ctx->prefetch_prompt(tokens, n_tokens, i0);
+}
+
 uint32_t llama_live_guard_margin_mib(const llama_context * ctx) {
     const llama_live_guard * g = ctx->guard_if_made();
     return g ? g->margin_mib() : (uint32_t) 512;
@@ -7790,4 +7820,10 @@ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * c
 
 llama_context * llama_get_ctx_other(struct llama_context * ctx) {
     return ctx->get_cparams().ctx_other;
+}
+
+// Lamplight 0339: see ~llama_context (the rings must go before the backends they use)
+void llama_context::free_upload_rings() {
+    stream_ahead.reset();
+    pinned_upload.reset();
 }

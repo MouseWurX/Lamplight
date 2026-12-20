@@ -73,13 +73,13 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (16)
 - [Brain families and file types](#brain-families-and-file-types) (29)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (54)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (59)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (32)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (26)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (29)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (13)
-- [Other](#other) (7)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
+- [Other](#other) (8)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -234,6 +234,11 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0326 moe-lora-share | LoRAs on expert weights next to the processor share, and heal adapters for stand-ins | `LLAMA_MOE_CACHE_LORA_SHARE=0`, `LLAMA_MOE_STANDIN_HEAL=1`, `LLAMA_MOE_STANDIN`, `--moe-cache-cpu-share` | on | - | all | card | Lamplight | not in a commit (notes only) |
 | 0327 act-experts | what each expert really sees, per layer and per expert files (lab only, off) | `LLAMA_MOE_STANDIN`, `--act-layers`, `--act-step` | off (lab only) | - | all | card | Lamplight | not in a commit (notes only) |
 | 0340 guppi-ot-experts | GUPPI sends experts home beside hand-set -ot (Lightsmith, handoffs #77 follow-up) | `LLAMA_GUPPI_OT_EXPERTS=0`, `--n-cpu-moe`, `--fit` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0343 moe-touch-ram | the experts in RAM are read into memory right after load (LLAMA_MOE_TOUCH_RAM=1, off) | `LLAMA_MOE_TOUCH_RAM=1` | off | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0345 vk-lend-measure | the fused ops are settled before the MoE cache measures the working memory (on; LLAMA_FUSED_EARLY=0 off) | `LLAMA_FUSED_EARLY=0` | on | - | Vulkan | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0346 vk-lend-all | after 0339's split every run of the cache lends (Vulkan lending) | `LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0` | off (its key turns it on) | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0348 vk-lend-groups | on Vulkan every group lends, and groups that can't be laid out slot by slot are left out | `LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0`, `LLAMA_MOE_CACHE_BORROW_SKIP_GROUPS=0`, `LLAMA_GUPPI_VK_LEND=1` | off (its key turns it on) | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0358 pinned-kit | other projects' kits on the stand-in by pinned URL and sha256 (no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Chat memory (KV cache) and context
 
@@ -329,6 +334,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0279 head-out-of-flyx | the output head stays out of CUDA's FLYX buffer type | `GGML_CUDA_FLYX_ROUNDS=1`, `LLAMA_DRAFT_HEAD=full`, `LLAMA_SPEC_WIDTH=auto`, `LLAMA_RS_REPLAY=1`, `--backend-sampling` +1 | off (its key turns it on) | - | CUDA | card | FLYX | not in a commit (notes only) |
 | 0283 flyx-glu-q8 | SWIGLU and the next FLYX round's 8-bit staging in one kernel (`GGML_CUDA_FLYX_GLU_Q8=1`) | `GGML_CUDA_FLYX_GLU_Q8=1` | off | - | CUDA | card: merges fire, no gain (parked) | FLYX | not in a commit (notes only) |
 | 0300 cuda-arange-check | CUDA's support check of ARANGE reads no source (on, a fix) | `LLAMA_RS_REPLAY=1`, `LLAMA_TEST_N_RS_SEQ=N`, `--fit` | on | - | CUDA | card | Lamplight | not in a commit (notes only) |
+| 0339 vk-upload-ring | Vulkan uploads from RAM without a wait per piece (Models, handoffs #76) | `GGML_VK_UPLOAD_RING_MIB=N`, `LLAMA_MOE_PINNED_UPLOAD_VK=1`, `LLAMA_MOE_PINNED_UPLOAD=1`, `LLAMA_GUPPI_VK_PINNED=0`, `GGML_VK_PERF_LOGGER` +2 | off | - | Vulkan | card | upstream | not in a commit (notes only) |
+| 0354 vk-perf-ring | Vulkan's op timer runs next to the pinned ring (GGML_VK_PERF_LOGGER, debug only) | `GGML_VK_PERF_LOGGER` | off | - | Vulkan | not on a card yet | upstream | not in a commit (notes only) |
+| 0355 vk-scratch-presize | Vulkan scratch buffers sized up front (GGML_VK_PREALLOC_*_MIB, diagnosis, off) | `GGML_VK_PREALLOC_X_MIB`, `GGML_VK_PREALLOC_Y_MIB`, `GGML_VK_PREALLOC_SPLIT_K_MIB` | off | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0359 linux-cuda-12 | the Linux CUDA backend matches the official Ubuntu CUDA build Bob installs (Bob, handoffs #92) | - | on | - | CUDA | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Loading, RAM and power
@@ -359,6 +367,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0321 no-data-out-guard | no build or push without 0298 (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0323 icm-cleanup | routing guide, folder contracts, named-paths check (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 | 0357 one-main-branch | `lamplight` is the one main branch (no engine change) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
+| 0360 standin-cards | a stand-in request picks its cards (Standin-Card, no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Other
 
@@ -371,6 +380,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0334 ple2-table | the second hash head's own table (Models #65, spec section 1c) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0337 bob-brainengine-json | the build marker Bob reads, in every engine folder (Bob, handoffs #69) | - | ? | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 | 0338 fit-overrides | --fit next to hand-set -ot (Lightsmith, handoffs #77) | `--fit`, `--n-cpu-moe`, `--fit-target` | on | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0344 prompt-prefetch | the word-table rows of a whole prompt are read in the background (LLAMA_PROMPT_PREFETCH=1, off) | `LLAMA_PROMPT_PREFETCH=1`, `LLAMA_PROMPT_PREFETCH_THREADS=N`, `LLAMA_GUPPI_PROMPT_PREFETCH=0` | off | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 

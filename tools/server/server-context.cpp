@@ -7106,6 +7106,13 @@ private:
 
                         slot.prompt.tokens.keep_first(n_past);
 
+                        // Lamplight 0344 (LLAMA_PROMPT_PREFETCH=1): read the word-table rows of the rest of the prompt
+                        // into memory in the background now, before the reading steps fault them in one at a time
+                        {
+                            const llama_tokens & all = input_tokens.get_tokens();
+                            llama_prefetch_prompt(ctx_tgt, all.data(), (int32_t) all.size(), (int32_t) n_past);
+                        }
+
                         // this is to signal the client that the request has started processing
                         if (slot.task->params.stream) {
                             if (slot.task->params.return_progress) {
