@@ -1136,6 +1136,18 @@ void llama_context::sched_reserve() {
     // avoid reserving graphs with zero outputs - assume one output per sequence
     const int n_outputs = n_seqs;
 
+    // Lamplight 0345 vk-lend-measure: settle which fused ops the cards run before the working memory is measured for
+    // the MoE cache (0072's fill, 0048's borrowed reading). They were settled after it, at the end, and on Vulkan the
+    // fused top-k mask falls back there: the real step then needed 1830 MiB where 1284 MiB had been measured and lent,
+    // so the first big step ran past the lent region (device lost at the warm-up), or the check aborted.
+    // LLAMA_FUSED_EARLY=0 settles them at the end as before.
+    if (moe_cache && !model.no_alloc() && (moe_cache_fill_check || cparams.moe_cache_borrow)) {
+        static const bool early = [] { const char * v = getenv("LLAMA_FUSED_EARLY"); return !v || atoi(v) != 0; }();
+        if (early) {
+            resolve_fused_ops(mctx.get(), n_seqs);
+        }
+    }
+
     // Lamplight 0072: a filled cache (0061) was sized before the working memory existed, and the 512 MiB spare
     // doesn't cover a big reading step's buffer; on Windows the card then quietly spills into shared memory (Calibrate,
     // BE36: 1030 MB spilled, reading 2.3x slower). So the first reserve measures the working memory of the biggest step
