@@ -19,6 +19,7 @@
 #include "llama-memory-hybrid.h"
 #include "llama-expert-tiers.h"
 #include "llama-ext.h"
+#include "llama-prompt-prefetch.h" // Lamplight 0344
 #include "llama-sampler.h"
 #include "llama.h"
 
@@ -927,6 +928,7 @@ llama_context::llama_context(
 llama_context::~llama_context() {
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
+    llama_prompt_prefetch_stop(prompt_prefetch); // Lamplight 0344: its threads read the model's mapped table
     // Lamplight 0339: the upload rings wait on and free through the cards' backends, which are members declared after
     // them and so would be freed first (a use after free that crashed on Vulkan); free the rings while the backends live
     free_upload_rings();
@@ -7138,6 +7140,14 @@ int64_t llama_live_guard_free_mib(llama_context * ctx) {
 
 void llama_set_step_use(llama_context * ctx, uint32_t step) {
     ctx->step_use = step;
+}
+
+void llama_context::prefetch_prompt(const llama_token * tokens, int32_t n_tokens, int32_t i0) {
+    llama_prompt_prefetch_start(prompt_prefetch, model, tokens, n_tokens, i0);
+}
+
+void llama_prefetch_prompt(llama_context * ctx, const llama_token * tokens, int32_t n_tokens, int32_t i0) {
+    ctx->prefetch_prompt(tokens, n_tokens, i0);
 }
 
 uint32_t llama_live_guard_margin_mib(const llama_context * ctx) {

@@ -24,6 +24,7 @@ class llama_moe_cache;
 struct llama_expert_prefetch; // Lamplight 0019
 struct llama_pinned_upload;   // Lamplight 0057
 struct llama_stream_ahead;    // Lamplight 0059
+struct llama_prompt_prefetch; // Lamplight 0344
 
 class llama_io_read_i;
 class llama_io_write_i;
@@ -67,6 +68,7 @@ struct llama_context {
     void synchronize_sampling();
 
     const llama_model   & get_model()   const;
+    void prefetch_prompt(const llama_token * tokens, int32_t n_tokens, int32_t i0); // Lamplight 0344
     const llama_cparams & get_cparams() const;
 
     ggml_backend_sched_t get_sched() const;
@@ -493,6 +495,8 @@ private:
     bool ram_registered_open = false; // Lamplight 0109
     // Lamplight 0059: on a long read, the layer's other expert weights go up on a second stream while this one computes
     std::unique_ptr<llama_stream_ahead> stream_ahead;
+    // Lamplight 0344: the word table's rows for the prompt being read, read in by background threads (LLAMA_PROMPT_PREFETCH=1)
+    std::unique_ptr<llama_prompt_prefetch> prompt_prefetch;
     bool stream_ahead_tried = false;
 
     // graph reallocations during inference where the backend assignments did not change, split by whether the

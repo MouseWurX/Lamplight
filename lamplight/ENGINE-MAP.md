@@ -1636,12 +1636,20 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0344-prompt-prefetch: the word-table rows of a whole prompt are read in the background (LLAMA_PROMPT_PREFETCH=1, off)
+- **Where:** `src/llama-prompt-prefetch.{h,cpp}` (`llama_prompt_prefetch_rows`, `llama_prompt_prefetch_start` / `_stop`, struct `llama_prompt_prefetch`); `src/llama-context.{h,cpp}` member `prompt_prefetch`, `llama_context::prefetch_prompt`, public `llama_prefetch_prompt` (`include/llama.h`, next to `llama_set_step_use`); `~llama_context` stops it right after `synchronize()`. Called from `tools/server/server-context.cpp` right after `slot.prompt.tokens.keep_first(n_past)` (the `SLOT_STATE_STARTED` branch), with the whole prompt and `n_past` as the start.
+- **How:** only for `LLM_ARCH_QWEN4EXP` with `per_layer_tok_embd` read lazily (`model.can_prefetch`) and no table window (0030 reads its own rows). The rows are the first head's: the same n-gram hash as `llm_graph_input_qwen4exp_ple::set_input` (`src/models/qwen4exp.cpp`), predecessors from the prompt itself, an EOS or the prompt start cuts the window; each row once, in prompt order. One `llama_prefetch` for all of them, then `LLAMA_PROMPT_PREFETCH_THREADS` (16) threads read one byte per 4 KiB page, 64 rows per claim; a new prompt or the context's end stops it. The second head (0331 ple2) is not read ahead.
+- **Words:** reads only; same words.
+- **Re-check on rebase:** the hash in `set_input` (any change there must be copied to `llama_prompt_prefetch_rows`); the server's prompt start (`keep_first(n_past)`).
+- **Tests:** `lamplight/tests/prompt-prefetch.py <checkout>` (needs `LLAMA_BUILD_TESTS=ON` for `test-llama-archs`; test key `LLAMA_PROMPT_PREFETCH_DUMP=file` writes each call's rows).
+
 ### 0343-moe-touch-ram: the experts in RAM are read into memory right after load (LLAMA_MOE_TOUCH_RAM=1, off)
 - **Where:** `src/llama-moe-cache.cpp` `impl::touch_init` (called after `bw_init` at the end of the constructor), members `touch_thread` / `touch_stop`; `~impl` stops and joins the thread first.
 - **How:** collects `{data, nbytes}` of every cached physical layer's host expert tensors (`llama_moe_cache_layer_experts`, host buffers only), calls `llama_prefetch` (`src/llama-mmap.cpp`), then reads one byte per 4 KiB page; checks the stop flag every 64 MiB. A static flag makes it once per process (GUPPI remakes contexts).
 - **Words:** reads only; same words.
 - **Re-check on rebase:** `llama_prefetch`'s signature; the MoE cache constructor's end.
 - **Tests:** `lamplight/tests/moe-touch-ram.py <checkout>` (stand-in card, GUPPI off).
+- **Desktop (vk-touch2, Dec 19):** touch done in 3.8 s, cold Vulkan read 656 vs 668 / 666 without: no gain, stays off.
 
 ### 0339-vk-upload-ring: Vulkan uploads from RAM without a wait per piece (Models, handoffs #76)
 - **Keys:** `GGML_VK_UPLOAD_RING_MIB=N` (off unless set), `LLAMA_MOE_PINNED_UPLOAD_VK=1` (needs `LLAMA_MOE_PINNED_UPLOAD=1`; GUPPI sets both on Vulkan with the experts in RAM: `tools/server/server-guppi.cpp` `guppi_plan_load`, after the REGISTER_RAM / PINNED_UPLOAD loop, `on_vk`; `LLAMA_GUPPI_VK_PINNED=0` off). Card run Dec 18: read +74%, writes +6-17%, same words.
