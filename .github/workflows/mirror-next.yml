@@ -1,0 +1,23 @@
+name: Mirror lamplight to lamplight-next
+# Lamplight 0357 one-main-branch: `lamplight` is the one main branch. Old readers (a laptop dispatcher or desktop
+# runner that has not reloaded yet, old work branches' kits, scripts with the old name) still read `lamplight-next`,
+# so every push to `lamplight` moves `lamplight-next` to the same commit (fast-forward only: if anything was merged
+# into `lamplight-next` by mistake, this fails and says so instead of dropping it). Nothing merges into `lamplight-next`.
+# Retire this workflow and the branch once nothing reads the old name (see lamplight/handoffs/one-main-branch.md).
+on:
+  push:
+    branches: [lamplight]
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: lamplight-next = lamplight
+        run: git push origin "${GITHUB_SHA}:refs/heads/lamplight-next"

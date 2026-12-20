@@ -984,6 +984,78 @@ struct llama_moe_cache::impl {
             }
         }
 
+        // Lamplight 0339: LLAMA_MOE_CACHE_GROUP_MAX_MIB=N splits a group whose share of the cache passes N MiB into runs
+        // of whole layers, each under N. Borrowed reading lays a group's banks out slot by slot (0051), so every bank spans
+        // the whole group, and a Vulkan shader reads one tensor through at most 4 GiB (maxStorageBufferRange, 32-bit
+        // indexes): on the desktop an 8.2 GB group faulted the card at the first borrowed step. On a Vulkan card that
+        // borrows (LLAMA_MOE_CACHE_BORROW=1) the default is 4032; unset elsewhere, 0 turns it off. Each run caches the same
+        // fraction of its experts as before; words do not change (the cache only moves experts).
+        {
+            const char * gm = getenv("LLAMA_MOE_CACHE_GROUP_MAX_MIB");
+            const char * bo = getenv("LLAMA_MOE_CACHE_BORROW");
+            const bool borrow = bo != nullptr && atoi(bo) > 0;
+            std::vector<group> split_groups;
+            for (group & g : groups) {
+                const device & d = devices[g.id];
+                size_t max_mib = 0;
+                if (gm != nullptr) {
+                    max_mib = (size_t) std::max(0LL, atoll(gm));
+                } else if (borrow && d.buft != nullptr) {
+                    ggml_backend_dev_t dev = ggml_backend_buft_get_device(d.buft);
+                    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+                    if (reg != nullptr && strcmp(ggml_backend_reg_name(reg), "Vulkan") == 0) {
+                        max_mib = 4032;
+                    }
+                }
+                const double budget = d.host_bytes > 0 && split_sum > 0.0 ? (double) size*d.split/split_sum*(double) g.host_bytes/(double) d.host_bytes : 0.0;
+                const bool looped = std::any_of(g.layers.begin(), g.layers.end(), [&](int32_t il) { return phys_of[il] != il; });
+                const size_t n_parts = max_mib > 0 ? (size_t) std::ceil(budget*1.02/((double) max_mib*1048576.0)) : 1;
+                if (n_parts <= 1 || g.layers.size() < 2) {
+                    split_groups.push_back(std::move(g));
+                    continue;
+                }
+                if (looped) {
+                    LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_CACHE_GROUP_MAX_MIB NOT USED for a group of %.2f MiB: it has looped layers\n", __func__, budget/1048576.0);
+                    split_groups.push_back(std::move(g));
+                    continue;
+                }
+                // each run pays its own zero and spare slots and needs a token's experts: too small a run is not made
+                size_t slot_bytes = 0;
+                for (const ggml_tensor * t : g.ref) {
+                    slot_bytes += t->nb[2];
+                }
+                size_t n = std::min(n_parts, g.layers.size());
+                while (n > 1 && budget/(double) n < (double) slot_bytes*2.0*(n_expert_used + n_zero + 1)) {
+                    n--;
+                }
+                if (n < n_parts) {
+                    LLAMA_LOG_WARN("llama_moe_cache: !!! LLAMA_MOE_CACHE_GROUP_MAX_MIB: a group of %.2f MiB is split into %zu runs, not %zu: smaller runs would hold too few experts\n",
+                        budget/1048576.0, n, n_parts);
+                }
+                if (n <= 1) {
+                    split_groups.push_back(std::move(g));
+                    continue;
+                }
+                for (size_t ip = 0; ip < n; ++ip) {
+                    group p;
+                    p.id  = g.id;
+                    p.ref = g.ref;
+                    for (size_t i = ip*g.layers.size()/n; i < (ip + 1)*g.layers.size()/n; ++i) {
+                        const int32_t il = g.layers[i];
+                        p.layers.push_back(il);
+                        for (const ggml_tensor * t : llama_moe_cache_layer_experts(model.layers[il])) {
+                            p.host_bytes += ggml_nbytes(t);
+                        }
+                    }
+                    split_groups.push_back(std::move(p));
+                }
+                LLAMA_LOG_INFO("llama_moe_cache: a group of %zu layers (%.2f MiB of the cache) is split into %zu runs of whole layers, aiming under %zu MiB each (LLAMA_MOE_CACHE_GROUP_MAX_MIB, Lamplight 0339)\n",
+                    g.layers.size(), budget/1048576.0, n, max_mib);
+                group_split_ran = true; // Lamplight 0346
+            }
+            groups = std::move(split_groups);
+        }
+
         // within a device the budget is split by the size of the experts, so each group caches the same fraction of its experts
         cpu_share_q = (uint32_t) std::lround(cpu_share*65536.0f);
         if (const char * path = getenv("LLAMA_MOE_CACHE_TRACE"); path != nullptr && *path != '\0') {
@@ -1239,6 +1311,7 @@ struct llama_moe_cache::impl {
         }
 
         bw_init(no_alloc); // Lamplight 0048
+        touch_init(model, no_alloc); // Lamplight 0343
         tl_init(no_alloc); // Lamplight 0049
         dr_init(model, no_alloc); // Lamplight 0050
         rc_init(no_alloc);        // Lamplight 0060
@@ -2929,6 +3002,10 @@ struct llama_moe_cache::impl {
     }
 
     ~impl() {
+        touch_stop = true; // Lamplight 0343
+        if (touch_thread.joinable()) {
+            touch_thread.join();
+        }
         if (bw_buft) {
             ggml_backend_buft_free_alloc_from(bw_buft); // the context's scheduler, which used it, is gone by now
         }
@@ -5614,7 +5691,78 @@ struct llama_moe_cache::impl {
     std::vector<ggml_tensor *> bw_zero_view; // per group: a byte view of its zero slots (and the one after)
     size_t bw_zero_sets = 0;
     bool   bw_zero_test_skip = getenv("LLAMA_MOE_CACHE_BORROW_ALL_GROUPS_TEST_NO_ZERO") != nullptr;
+    bool   group_split_ran = false; // Lamplight 0346: 0339 split a group into runs
+    bool   bw_vk = false;           // Lamplight 0348: the cache lends through Vulkan
+    bool   bw_sync_logged = false;  // Lamplight 0370
     size_t        bw_moved = 0, bw_dropped = 0, bw_clears = 0;
+
+    // Lamplight 0343 (LLAMA_MOE_TOUCH_RAM=1, off unless set): the experts kept in RAM are memory-mapped from the brain
+    // file, so the first long read after a load pulls the pages it has not touched yet in one 4 KiB fault at a time
+    // (desktop, Dec 19: the first Vulkan read after a load at 393-723 tok/s, the card idle half the time, against
+    // 1,100 once warm). Right after the cache is made, a thread asks the system for every cached layer's host experts
+    // in big reads (PrefetchVirtualMemory / MADV_WILLNEED) and then reads one byte of every page, so they are in this
+    // process's memory before the first read. Only reads; words do not change. Once per process: GUPPI remakes the
+    // context right after load, so a thread stopped by that is started again by the next context, from the start
+    // (pages already in come back fast).
+    std::thread       touch_thread;
+    std::atomic<bool> touch_stop { false };
+
+    static std::atomic<bool> & touch_done() {
+        static std::atomic<bool> done { false };
+        return done;
+    }
+
+    void touch_init(const llama_model & model, bool no_alloc) {
+        const char * on = getenv("LLAMA_MOE_TOUCH_RAM");
+        if (no_alloc || on == nullptr || atoi(on) <= 0) {
+            return;
+        }
+        if (touch_done().load()) {
+            return; // an earlier context of this process finished it (one that was stopped early leaves it to the next)
+        }
+        llama_memory_ranges mr;
+        size_t bytes = 0;
+        for (const group & g : groups) {
+            for (int32_t il : g.layers) {
+                if (phys_of[il] != il) {
+                    continue;
+                }
+                for (const ggml_tensor * t : llama_moe_cache_layer_experts(model.layers[il])) {
+                    if (t->data != nullptr && t->buffer != nullptr && ggml_backend_buffer_is_host(t->buffer)) {
+                        mr.push_back({ t->data, ggml_nbytes(t) });
+                        bytes += ggml_nbytes(t);
+                    }
+                }
+            }
+        }
+        if (mr.empty()) {
+            return;
+        }
+        LLAMA_LOG_INFO("llama_moe_cache: the experts in RAM (%.2f MiB) are read into memory in the background (LLAMA_MOE_TOUCH_RAM, Lamplight 0343)\n",
+            bytes/1048576.0);
+        touch_thread = std::thread([this, mr, bytes]() {
+            const int64_t t0 = ggml_time_us();
+            llama_prefetch(mr);
+            const size_t page = 4096;
+            volatile uint8_t sink = 0;
+            size_t done = 0;
+            for (const llama_memory_range & r : mr) {
+                const uint8_t * p = (const uint8_t *) r.addr;
+                for (size_t off = 0; off < r.size; off += page) {
+                    sink = sink + p[off];
+                    if ((off & (((size_t) 64 << 20) - 1)) == 0 && touch_stop.load(std::memory_order_relaxed)) {
+                        LLAMA_LOG_INFO("llama_moe_cache: touching the experts in RAM stopped after %.2f of %.2f MiB\n", (done + off)/1048576.0, bytes/1048576.0);
+                        return;
+                    }
+                }
+                done += r.size;
+            }
+            (void) sink;
+            touch_done().store(true);
+            LLAMA_LOG_INFO("llama_moe_cache: the experts in RAM (%.2f MiB) are in memory after %.1f s (LLAMA_MOE_TOUCH_RAM)\n",
+                bytes/1048576.0, (ggml_time_us() - t0)/1e6);
+        });
+    }
 
     // called at the end of the constructor; turns borrowing on if it is asked for and can work here
     void bw_init(bool no_alloc) {
@@ -5666,13 +5814,19 @@ struct llama_moe_cache::impl {
         }
         if (bw_from_ptr == nullptr && reg) {
             bw_from_ptr = (bw_from_ptr_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr"); // Lamplight 0335
+            bw_vk = bw_from_ptr != nullptr;
         }
         if (bw_from_ptr == nullptr) {
             refuse("this card's backend can't lend memory (CUDA or Vulkan, or card sharing for tests)");
             return;
         }
         bw_order = { bw_g };
-        if (const char * ag = getenv("LLAMA_MOE_CACHE_BORROW_ALL_GROUPS"); ag != nullptr && atoi(ag) > 0) {
+        // Lamplight 0346 vk-lend-all: when 0339 split a group into runs (Vulkan, so no bank spans past 4 GiB), one run lends
+        // too little for a bigger step (desktop: 735 MiB against the 899 MiB step 4096 borrows), so every run lends, one
+        // after another (0074), unless LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0. Lamplight 0348 vk-lend-groups: on Vulkan every
+        // group lends whether or not a split ran (desktop, Dec 20: a GUPPI remake left a 5.6 GB cache, no split, and its
+        // first group lent 481 MiB of the 899 MiB step 4096 borrows)
+        if (const char * ag = getenv("LLAMA_MOE_CACHE_BORROW_ALL_GROUPS"); ag != nullptr ? atoi(ag) > 0 : (group_split_ran || bw_vk)) {
             bw_all_init();
         }
         size_t n_views = 0;
@@ -5752,12 +5906,44 @@ struct llama_moe_cache::impl {
             LLAMA_LOG_INFO("llama_moe_cache: LLAMA_MOE_CACHE_BORROW_ALL_GROUPS: the cache has one group, it is lent as before\n");
             return;
         }
+        // Lamplight 0348 vk-lend-groups: a group that can't be laid out slot by slot (its block sizes would need too much
+        // padding: desktop, Dec 20, 469,760 bytes on a 1,073,152-byte slot) is left out of the lending and placed after
+        // the lent ones, instead of all of them going back to the first group alone. LLAMA_MOE_CACHE_BORROW_SKIP_GROUPS=0:
+        // the old way (one such group and only the first group lends).
+        const char * sk = getenv("LLAMA_MOE_CACHE_BORROW_SKIP_GROUPS");
+        const bool skip = sk != nullptr ? atoi(sk) > 0 : true;
+        std::vector<int32_t> kept;
+        size_t n_left = 0, left_bytes = 0;
         for (int32_t ig : order) {
             if (bw_slot_bytes(ig).first == 0) {
-                no("a group can't be laid out slot by slot");
-                return;
+                if (!skip) {
+                    no("a group can't be laid out slot by slot");
+                    return;
+                }
+                n_left++;
+                for (const ggml_tensor * bank : groups[ig].banks) {
+                    left_bytes += (size_t) groups[ig].n_slots*bank->nb[2];
+                }
+                continue;
             }
+            kept.push_back(ig);
         }
+        if (n_left > 0) {
+            LLAMA_LOG_INFO("llama_moe_cache: borrowed reading leaves %zu of %zu groups (%.2f MiB) out of the lending: they can't be laid out slot by slot (Lamplight 0348)\n",
+                n_left, order.size(), left_bytes/1048576.0);
+        }
+        if (kept.empty()) {
+            no("no group can be laid out slot by slot");
+            return;
+        }
+        if (kept.size() == 1) {
+            // one group lends, laid out slot by slot, like the plain 0051 layout
+            bw_order = kept;
+            bw_g = kept[0];
+            LLAMA_LOG_INFO("llama_moe_cache: borrowed reading lends one group, laid out slot by slot (the others can't be)\n");
+            return;
+        }
+        order = kept;
         bw_order = order;
         bw_g = order[0];
         bw_all = true;
@@ -5809,6 +5995,24 @@ struct llama_moe_cache::impl {
             unit = std::lcm(unit, ggml_type_size(bank->type));
         }
         const size_t padded = (slot + unit - 1)/unit*unit; // unit is not a power of two (GGML_PAD needs one)
+        // Lamplight 0339: a Vulkan shader reads a tensor through one descriptor of at most 4 GiB (maxStorageBufferRange)
+        // and indexes it with 32 bits; laid out slot by slot, every bank spans the whole group, and on the desktop
+        // (Dec 18, 8.2 GB group) the card faulted past 8 GB at the first borrowed step. So on Vulkan a group whose
+        // striped span passes 4 GiB lends its first bank only (LLAMA_MOE_CACHE_GROUP_MAX_MIB, which splits groups, keeps it
+        // under on such cards; this catches a run left too big). LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN=N (bytes) checks it on
+        // any card, for tests.
+        if (bw_dev >= 0 && (size_t) bw_dev < devices.size() && devices[bw_dev].buft != nullptr) {
+            ggml_backend_dev_t dev = ggml_backend_buft_get_device(devices[bw_dev].buft);
+            ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+            const bool vk = (reg != nullptr && strcmp(ggml_backend_reg_name(reg), "Vulkan") == 0) ||
+                            (getenv("LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN") != nullptr);
+            const size_t span_max = getenv("LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN") ? (size_t) atoll(getenv("LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN")) : ((size_t) 4 << 30) - 1;
+            if (vk && padded*(size_t) g.n_slots > span_max) {
+                LLAMA_LOG_WARN("llama_moe_cache: borrowed reading lends the first bank only: laid out slot by slot a bank would span %.2f MiB, past what a Vulkan shader reads (%.2f MiB)\n",
+                        padded*(double) g.n_slots/1048576.0, span_max/1048576.0);
+                return { 0, 0 };
+            }
+        }
         if ((padded - slot)*8 > slot) {
             LLAMA_LOG_WARN("llama_moe_cache: borrowed reading lends the first bank only: a slot laid out slot by slot would need %zu bytes of padding on %zu\n", padded - slot, slot);
             return { 0, 0 };
@@ -6102,6 +6306,18 @@ struct llama_moe_cache::impl {
         if (peak > bw_own + bw_lend) {
             GGML_ABORT("MoE cache borrowed reading: a graph needs %zu bytes of working memory, only %zu can be lent", peak, bw_own + bw_lend);
         }
+        // Lamplight 0370 vk-lend-sync: on Vulkan, copies into the cache (0057's pinned ring, the misses of the last step,
+        // read-ahead, the moves below) wait in an open compute context until the next submit, while the graph's inputs
+        // are written at once. A copy still waiting for a slot this graph now borrows would land on top of the inputs
+        // (positions, row ids) after they were set: the desktop runs lost the card in the first index-reading ops
+        // (vk-lend7/8, the indexer's GET_ROWS/SET_ROWS). So the card finishes every queued copy before the inputs are
+        // set. The software test (moe-borrow.py, processor) showed the same race: three same-words checks failed
+        // without it and pass with it, so it is on for every card. LLAMA_MOE_CACHE_BORROW_SYNC=0 turns it off.
+        const char * bsync = getenv("LLAMA_MOE_CACHE_BORROW_SYNC");
+        const bool do_sync = bsync ? atoi(bsync) != 0 : true;
+        if (do_sync && bw_dev >= 0 && (size_t) bw_dev < devices.size() && devices[bw_dev].backend) {
+            ggml_backend_synchronize(devices[bw_dev].backend);
+        }
         for (int32_t ig : bw_order) {
             const int32_t dead = bw_lent_slots(ig, peak);
             if (dead > 0) {
@@ -6114,6 +6330,13 @@ struct llama_moe_cache::impl {
                     // group is the biggest), so say it
                     LLAMA_LOG_WARN("llama_moe_cache: !!! borrowed reading: a short graph of %.2f MiB ran past group %d's slots\n", bw_cur_peak/1048576.0, ig);
                 }
+            }
+        }
+        if (do_sync && bw_dev >= 0 && (size_t) bw_dev < devices.size() && devices[bw_dev].backend) {
+            ggml_backend_synchronize(devices[bw_dev].backend); // 0370: the moves out of the lent slots are done too
+            if (!bw_sync_logged) {
+                bw_sync_logged = true;
+                LLAMA_LOG_INFO("llama_moe_cache: borrowed reading: the card finishes its queued copies before a borrowed step's inputs are set (Lamplight 0370)\n");
             }
         }
     }

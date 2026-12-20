@@ -16,6 +16,10 @@ case "${tag#b}" in ''|*[!0-9]*) echo "brainengine-json: bad llama.cpp tag '$tag'
 at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # Bob (handoffs #69): "version" is the release tag string (a plain number reads as engine 0); "base" the llama.cpp tag.
 # Bob ignores the rest. "print" (the download's sha256) can't sit inside the download, so Bob fills it on install.
-printf '{\n  "version": "lamplight-%s",\n  "base": "%s",\n  "at": "%s",\n  "engine": "lamplight",\n  "name": "lamplight-%s",\n  "llamaBuild": %s,\n  "commit": "%s"\n}\n' \
-  "$bev" "$tag" "$at" "$bev" "${tag#b}" "$sha" > "$dir/bob-brainengine.json"
+# 0359: BE_CUDA (set by the Linux pack step when the download carries our libggml-cuda.so) = the CUDA version it was
+# built with, which is the official Ubuntu CUDA build to put it over (e.g. "12.8").
+cuda=""
+case "${BE_CUDA:-}" in '') ;; *[!0-9.]*) echo "brainengine-json: bad CUDA version '$BE_CUDA'" >&2; exit 1;; *) cuda=$(printf ',\n  "cuda": "%s"' "$BE_CUDA");; esac
+printf '{\n  "version": "lamplight-%s",\n  "base": "%s",\n  "at": "%s",\n  "engine": "lamplight",\n  "name": "lamplight-%s",\n  "llamaBuild": %s,\n  "commit": "%s"%s\n}\n' \
+  "$bev" "$tag" "$at" "$bev" "${tag#b}" "$sha" "$cuda" > "$dir/bob-brainengine.json"
 cat "$dir/bob-brainengine.json"

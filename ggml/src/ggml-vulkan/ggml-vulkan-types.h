@@ -1353,6 +1353,13 @@ struct ggml_backend_vk_context {
     size_t prealloc_size_x, prealloc_size_y, prealloc_size_split_k, prealloc_size_add_rms_partials, prealloc_size_add_rms_partials_offset;
     vk_buffer prealloc_x, prealloc_y, prealloc_split_k, prealloc_add_rms_partials, sync_staging;
     vk::Fence fence, almost_ready_fence;
+    // Lamplight 0339: uploads from plain (unpinned) RAM go through this host ring without waiting for the card
+    // (GGML_VK_UPLOAD_RING_MIB, off unless set); the ring starts over after each synchronize
+    vk_buffer upload_ring;
+    size_t upload_ring_pos {};
+    size_t upload_ring_size {};
+    bool upload_ring_read {};
+    uint64_t upload_ring_n {}, upload_ring_bytes {}, upload_ring_wraps {};
     bool submit_pending {};
     bool almost_ready_fence_pending {};
     // Set before op_add and unset after op_rms_norm to indicate that the add should

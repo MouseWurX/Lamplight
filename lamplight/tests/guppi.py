@@ -17,7 +17,10 @@
 #   the guesser (a draft brain) is measured and counted; over the card: warned, refused with GUPPI (MTP: guppi-mtp.py);
 #   Vulkan (0335): the warm-up reads one whole step (LLAMA_GUPPI_VK_WARM=0 off), LLAMA_GUPPI_VK_MARGIN_MIB raises the
 #     margin; a card short of the free memory it keeps while idle gives the expert cache back (LLAMA_GUPPI_FREE_FIX=0 off),
-#     settled at load after the warm-up; shared use with a roomy card is no spill;
+#     settled at load after the warm-up; shared use with a roomy card is no spill; with the experts in RAM the pinned
+#     ring on Vulkan too (0339, LLAMA_GUPPI_VK_PINNED=0 off);
+#   picture reader (0353): its card memory comes off the room the plan sizes in (LLAMA_GUPPI_MMPROJ=0 off);
+#   (0361) a dense brain that doesn't fit beside it sends the reader to RAM (LLAMA_GUPPI_MMPROJ_RAM=0 off);
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
 #     goes on; the reply has every word and the same words as a reply that never moved; the card coming back moves it
@@ -54,7 +57,29 @@ def make_moe(out, ctx=262144, E=16, L=8, D=64, H=4, HKV=2, HD=32, FF=128):
         w.add_tensor(p+'ffn_down_exps.weight', r(E, D, FF, s=0.3))
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
 
+def make_dense(out, ctx=32768, L=4, D=64, H=4, HKV=2, HD=16, FF=128):
+    toks = ['<unk>', '<s>', '</s>'] + [f'<0x{i:02X}>' for i in range(256)] + [chr(ord('a') + i % 26) * (1 + i // 26) for i in range(64)]
+    w = gguf.GGUFWriter(out, 'llama')
+    w.add_context_length(ctx); w.add_embedding_length(D); w.add_block_count(L)
+    w.add_feed_forward_length(FF); w.add_head_count(H); w.add_head_count_kv(HKV)
+    w.add_rope_dimension_count(HD); w.add_rope_freq_base(10000.0); w.add_layer_norm_rms_eps(1e-6); w.add_file_type(0)
+    w.add_tokenizer_model('llama'); w.add_token_list(toks); w.add_token_scores([0.0] * len(toks))
+    w.add_token_types([2, 3, 3] + [6] * 256 + [1] * 64); w.add_bos_token_id(1); w.add_eos_token_id(2); w.add_unk_token_id(0)
+    rng = np.random.default_rng(2)
+    def r(*shape, s=0.08): return (rng.standard_normal(shape) * s).astype(np.float32)
+    w.add_tensor('token_embd.weight', r(len(toks), D, s=0.5)); w.add_tensor('output_norm.weight', np.ones(D, np.float32))
+    w.add_tensor('output.weight', r(len(toks), D, s=0.5))
+    for i in range(L):
+        p = f'blk.{i}.'
+        w.add_tensor(p+'attn_norm.weight', np.ones(D, np.float32))
+        w.add_tensor(p+'attn_q.weight', r(H*HD, D)); w.add_tensor(p+'attn_k.weight', r(HKV*HD, D)); w.add_tensor(p+'attn_v.weight', r(HKV*HD, D))
+        w.add_tensor(p+'attn_output.weight', r(D, H*HD)); w.add_tensor(p+'ffn_norm.weight', np.ones(D, np.float32))
+        w.add_tensor(p+'ffn_gate.weight', r(FF, D)); w.add_tensor(p+'ffn_up.weight', r(FF, D)); w.add_tensor(p+'ffn_down.weight', r(D, FF))
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+
 os.makedirs(WORK, exist_ok=True)
+dense = os.path.join(WORK, 'dense4.gguf')
+if not os.path.exists(dense): make_dense(dense)
 brain = os.path.join(WORK, 'moe8.gguf')
 if not os.path.exists(brain): make_moe(brain)
 E, L = 16, 8
@@ -78,9 +103,9 @@ RPC = 50171
 rpc_log = open(os.path.join(WORK, 'rpc.log'), 'w')
 rpc = subprocess.Popen([os.path.join(BIN, 'ggml-rpc-server'), '-H', '127.0.0.1', '-p', str(RPC)], stdout=rpc_log, stderr=subprocess.STDOUT)
 procs = []
-def serve(port, env, extra=(), card=True, wait=True):
+def serve(port, env, extra=(), card=True, wait=True, model=None):
     log = os.path.join(WORK, f'srv-{port}.log')
-    args = [os.path.join(BIN, 'llama-server'), '-m', brain, '--port', str(port), '-t', '2', '--no-repack', '-lv', '4', *extra]
+    args = [os.path.join(BIN, 'llama-server'), '-m', model or brain, '--port', str(port), '-t', '2', '--no-repack', '-lv', '4', *extra]
     if card:
         args += ['--rpc', f'127.0.0.1:{RPC}']
     p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=open(log, 'w'), env={**os.environ, **env})
@@ -107,8 +132,8 @@ def ask(port, n=64):
     r = post(port, '/completion', {'prompt': PROMPT, 'n_predict': n, 'temperature': 0, 'cache_prompt': False, 'ignore_eos': True,
                                    'return_tokens': True})
     return (r.get('tokens_predicted', 0), r.get('tokens'), r.get('content')), r
-def plan_at(kib, env=(), extra=('-np', '1')):
-    p, log = serve(18330, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(kib)), **dict(env)}, list(extra))
+def plan_at(kib, env=(), extra=('-np', '1'), model=None):
+    p, log = serve(18330, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(kib)), **dict(env)}, list(extra), model=model)
     pl = plan_of(18330).get('plan') or {}
     stop(p)
     return pl, text(log)
@@ -170,6 +195,14 @@ try:
               plw.get('margin_mib') == 2048 and plw.get('n_ctx', 0) <= plv.get('n_ctx', 0), (plw.get('margin_mib'), plw.get('n_ctx'), plv.get('n_ctx')))
         check('Vulkan: LLAMA_GUPPI_VK_WARM=0, no whole-step warm-up (0335)', not any('whole step' in n for n in plo.get('notes', [])), plo.get('notes'))
         check('Vulkan: LLAMA_GUPPI_MARGIN_MIB set by hand wins (0335)', plm.get('margin_mib') == 1024, plm.get('margin_mib'))
+    # 0339: with the experts in RAM, Vulkan's long reads take the pinned ring too (LLAMA_GUPPI_VK_PINNED=0 off)
+    if home_at:
+        pk = lambda pl: any('LLAMA_MOE_PINNED_UPLOAD_VK=1' in n for n in pl.get('notes', []))
+        plp, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'})
+        plq, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_PINNED': '0'})
+        check('Vulkan, experts in RAM: the pinned ring on Vulkan (0339)', pk(plp), plp.get('notes'))
+        check('Vulkan: LLAMA_GUPPI_VK_PINNED=0 keeps it off (0339)', not pk(plq), plq.get('notes'))
+        check('not Vulkan: no Vulkan pinned ring (0339)', not pk(home_at[1]), home_at[1].get('notes'))
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')
@@ -416,7 +449,7 @@ try:
         thr = lambda pl: any('processor threads' in n for n in pl.get('notes', []))
         check('0362: default threads capped with experts on the card; off with LLAMA_GUPPI_THREADS=0; hand-set -t kept',
               (os.cpu_count() or 1) <= 1 or (thr(plt1) and not thr(plt0) and not thr(plth)), (plt1.get('notes'), plt0.get('notes'), plth.get('notes')))
-        # 0367: experts that fit free RAM go to pinned RAM (load mode none) unless 0109 registers them, and then the
+        # 0371: experts that fit free RAM go to pinned RAM (load mode none) unless 0109 registers them, and then the
         # expert cache plans inside the graph (0366)
         big = {'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '100000', 'LLAMA_GUPPI_RAM_FREE_MIB': '0', 'LLAMA_MOE_REGISTER_RAM': '0'}
         pin = lambda pl: any('pinned RAM' in n for n in pl.get('notes', []))
@@ -426,7 +459,7 @@ try:
         plpm, _ = plan_at(home_at[0], big, ('-np', '1', '-lm', 'mmap'))
         plpg, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_IN_GRAPH': '0'})
         plps, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'})
-        check('0367: experts that fit RAM go pinned with the in-graph lookup; off with LLAMA_GUPPI_PINNED=0, a hand-set -lm, '
+        check('0371: experts that fit RAM go pinned with the in-graph lookup; off with LLAMA_GUPPI_PINNED=0, a hand-set -lm, '
               'LLAMA_GUPPI_IN_GRAPH=0 (pinned only), or experts short of RAM',
               pin(plp1) and igr(plp1) and not pin(plp0) and not igr(plp0) and not pin(plpm) and not igr(plpm) and
               pin(plpg) and not igr(plpg) and not pin(plps),
@@ -437,7 +470,7 @@ try:
         p, log2 = serve(18350, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **big, 'LLAMA_GUPPI_PINNED': '0'}, ['-np', '1'])
         wp0, _ = ask(18350)
         stop(p)
-        check('0367: pinned (+ in-graph, which stands down without a card here): every word, the same words as mapped',
+        check('0371: pinned (+ in-graph, which stands down without a card here): every word, the same words as mapped',
               wp[0] == 64 and wp[1] == wp0[1], (wp[0], text(log)[-1500:]))
         pla, _ = plan_at(home_at[0], {'LLAMA_GUPPI_STATIC_EXPS_MIB': '3'})
         check('LLAMA_GUPPI_STATIC_EXPS_MIB=3: at least 3 MiB of experts stay on the card (2 of 8 layers here)',
@@ -457,6 +490,29 @@ try:
         stop(p)
         check('layers of experts kept on the card: every word, the same words as all in RAM', wr[0] == 64 and wr[1] == wr0[1],
               (wr[0], text(log)[-1500:]))
+    # ---- 0353: the picture reader's card memory is kept out of the plan (Muse Glimmer 1.5's 1.8B tower, Dec 20) ----
+    if small_at:
+        mm = max(2, int((small_at[1].get('card_room_mib') or 64) // 4))
+        pl0, _ = plan_at(small_at[0])
+        plm, tm = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_MMPROJ_MIB': str(mm)})
+        check('0353: the picture reader\'s room comes off the card room the plan sizes in',
+              plm.get('mmproj_mib') == mm and abs((pl0.get('card_room_mib', 0) - plm.get('card_room_mib', 0)) - mm) <= 1
+              and any('picture reader keeps' in n for n in plm.get('notes', [])), (mm, pl0.get('card_room_mib'), plm.get('card_room_mib'), plm.get('notes')))
+        check('0353: so the chat (or its memory) gets no bigger than without it',
+              plm.get('n_ctx', 0) <= pl0.get('n_ctx', 0) and (plm.get('chat_mib', 0) <= pl0.get('chat_mib', 0) or plm.get('experts_in_ram')), (pl0, plm))
+        plo, _ = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_MMPROJ_MIB': str(mm), 'LLAMA_GUPPI_MMPROJ': '0'})
+        check('0353: LLAMA_GUPPI_MMPROJ=0 gives the old plan', plo.get('mmproj_mib') == 0 and plo.get('n_ctx') == pl0.get('n_ctx')
+              and plo.get('card_room_mib') == pl0.get('card_room_mib'), (pl0, plo))
+    # ---- 0361: a dense brain that doesn't fit beside the picture reader sends the reader to RAM (Glimmer 1.5 30B, Dec 20) ----
+    pd0, _ = plan_at(4_000_000, model=dense)
+    pdm, td = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_MMPROJ_MIB': '5000'}, model=dense)
+    check('0361: a dense brain that would not fit beside the reader: the reader reads from RAM and the card room goes back to the brain',
+          pdm.get('mmproj_ram') is True and pdm.get('mmproj_mib') == 0 and pdm.get('n_ctx') == pd0.get('n_ctx')
+          and any('reads on the processor' in n for n in pdm.get('notes', [])), (pd0, pdm))
+    pdo, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_MMPROJ_MIB': '5000', 'LLAMA_GUPPI_MMPROJ_RAM': '0'}, model=dense)
+    check('0361: LLAMA_GUPPI_MMPROJ_RAM=0 keeps the reader on the card', not pdo.get('mmproj_ram') and pdo.get('mmproj_mib') == 5000, pdo)
+    pds, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_MMPROJ_MIB': '8'}, model=dense)
+    check('0361: a reader that fits beside the brain stays on the card', not pds.get('mmproj_ram') and pds.get('mmproj_mib') == 8, pds)
     # ---- weights first (rival bench, Dec 6: gpt-oss-20b kept its native chat at f16 with the experts in RAM on 16 GB) ----
     if home_at:
         plf, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '0'})

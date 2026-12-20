@@ -6283,6 +6283,14 @@ void ggml_vk_init(ggml_backend_vk_context * ctx, size_t idx) {
     ctx->prealloc_size_x = 0;
     ctx->prealloc_size_y = 0;
     ctx->prealloc_size_split_k = 0;
+    // Lamplight 0355 vk-scratch-presize (diagnosis, off unless set): GGML_VK_PREALLOC_X_MIB / _Y_MIB / _SPLIT_K_MIB = N make
+    // the scratch buffers N MiB from the first graph on, so they never grow (and are never remade) in the middle of a graph
+    {
+        auto mib = [](const char * k) -> size_t { const char * v = getenv(k); return v ? (size_t) std::max(0LL, atoll(v)) << 20 : 0; };
+        ctx->prealloc_size_x       = mib("GGML_VK_PREALLOC_X_MIB");
+        ctx->prealloc_size_y       = mib("GGML_VK_PREALLOC_Y_MIB");
+        ctx->prealloc_size_split_k = mib("GGML_VK_PREALLOC_SPLIT_K_MIB");
+    }
     // Fixed size of 1KB, for deterministic behavior
     ctx->prealloc_size_add_rms_partials = 1024;
 
@@ -6565,6 +6573,32 @@ vk_subbuffer ggml_vk_tensor_subbuffer(
     GGML_ASSERT(allow_misalign || misalign_bytes == 0);
     offset = descriptor_offset;
     size += misalign_bytes;
+
+    // Lamplight 0368 vk-range-check: GGML_VK_RANGE_CHECK=1 logs (up to 64 times) every tensor whose descriptor runs past
+    // its Vulkan buffer or past maxStorageBufferRange (diagnosis for the lending fault; off, costs nothing when unset).
+    // Lamplight 0369: also against the tensor's own ggml buffer (a lent part is a window of the cache's Vulkan buffer,
+    // so running past the window stays inside buffer->size and 0368 missed it)
+    if (ggml_vk_range_check_on()) {
+        const size_t range_max = ctx->device->properties.limits.maxStorageBufferRange;
+        const ggml_tensor * owner = tensor->view_src ? tensor->view_src : tensor;
+        bool past_own = false;
+        if (owner->buffer != nullptr && owner->data != nullptr) {
+            const char * b0 = (const char *) ggml_backend_buffer_get_base(owner->buffer);
+            const char * t0 = (const char *) tensor->data;
+            past_own = t0 < b0 || t0 + ggml_nbytes(tensor) > b0 + ggml_backend_buffer_get_size(owner->buffer);
+        }
+        if ((offset + size > buffer->size || size > range_max || past_own) && ggml_vk_range_check_take()) {
+            const auto * buf_ctx = tensor->buffer ? (const ggml_backend_vk_buffer_context *) tensor->buffer->context : nullptr;
+            GGML_LOG_WARN("ggml_vulkan: range check: %s (%s, %s) in %s: offset %zu + size %zu > buffer %zu or range max %zu (view_src %s)\n",
+                    tensor->name, ggml_op_name(tensor->op), ggml_type_name(tensor->type),
+                    buf_ctx ? buf_ctx->name.c_str() : "?", offset, size, (size_t) buffer->size, range_max,
+                    tensor->view_src ? tensor->view_src->name : "-");
+            if (past_own) {
+                GGML_LOG_WARN("ggml_vulkan: range check: %s runs past its own ggml buffer (%s, %zu bytes)\n", tensor->name,
+                        ggml_backend_buffer_name(owner->buffer), ggml_backend_buffer_get_size(owner->buffer));
+            }
+        }
+    }
 
     return vk_subbuffer{buffer, offset, size};
 }
@@ -14742,6 +14776,11 @@ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
     ggml_vk_destroy_buffer(ctx->prealloc_split_k);
     ggml_vk_destroy_buffer(ctx->prealloc_add_rms_partials);
     ggml_vk_destroy_buffer(ctx->sync_staging);
+    if (ctx->upload_ring_n > 0) {
+        GGML_LOG_INFO("ggml_vulkan: upload ring (0339): %.1f MiB in %llu uploads without a wait, %llu wraps\n",
+                ctx->upload_ring_bytes / 1048576.0, (unsigned long long) ctx->upload_ring_n, (unsigned long long) ctx->upload_ring_wraps);
+    }
+    ggml_vk_destroy_buffer(ctx->upload_ring);
 
     ctx->prealloc_y_last_pipeline_used = nullptr;
     ctx->prealloc_y_last_tensor_used = nullptr;
@@ -15127,6 +15166,40 @@ static ggml_backend_buffer_type_t ggml_backend_vk_get_default_buffer_type(ggml_b
     return &ctx->device->buffer_type;
 }
 
+// Lamplight 0339: a place in the upload ring for n bytes, or false (ring off, or the piece is bigger than the ring).
+// When the rest of the ring is too small, everything queued is finished first (the ring starts over after a synchronize).
+static bool ggml_vk_upload_ring_take(ggml_backend_vk_context * ctx, size_t n, size_t & off) {
+    if (!ctx->upload_ring_read) {
+        ctx->upload_ring_read = true;
+        const char * v = getenv("GGML_VK_UPLOAD_RING_MIB");
+        const long mib = v ? atol(v) : 0;
+        if (mib > 0 && mib <= 4096) {
+            try {
+                ctx->upload_ring = ggml_vk_create_buffer_check(ctx->device, (size_t) mib << 20,
+                    vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached,
+                    vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+                ctx->upload_ring_size = (size_t) mib << 20;
+                GGML_LOG_INFO("ggml_vulkan: %s: uploads from plain RAM go through a %ld MiB host ring without waiting (0339)\n", ctx->name.c_str(), mib);
+            } catch (const vk::SystemError & e) {
+                GGML_LOG_WARN("ggml_vulkan: !!! GGML_VK_UPLOAD_RING_MIB NOT USED: no %ld MiB of host memory (%s)\n", mib, e.what());
+                ctx->upload_ring_size = 0;
+            }
+        }
+    }
+    if (ctx->upload_ring_size == 0 || n == 0 || n > ctx->upload_ring_size) {
+        return false;
+    }
+    if (ctx->upload_ring_pos + n > ctx->upload_ring_size) {
+        ggml_vk_synchronize(ctx); // sets the position back to 0
+        ctx->upload_ring_wraps++;
+    }
+    off = ctx->upload_ring_pos;
+    ctx->upload_ring_pos = std::min(ctx->upload_ring_size, off + ((n + 255) & ~(size_t) 255));
+    ctx->upload_ring_n++;
+    ctx->upload_ring_bytes += n;
+    return true;
+}
+
 static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset,
                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
     VK_LOG_DEBUG("ggml_backend_vk_set_tensor_2d_async(" << size << ", " << n_copies << ")");
@@ -15152,6 +15225,37 @@ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_ten
     auto dst_offset = vk_tensor_offset(tensor) + tensor->view_offs + offset;
 
     bool ret = ggml_vk_buffer_write_2d_async(cpy_ctx, buf, dst_offset, data, stride_data, stride_tensor, size, n_copies);
+
+    size_t ring_off = 0;
+    if (!ret && ggml_vk_upload_ring_take(ctx, size * n_copies, ring_off)) {
+        // Lamplight 0339: copied into the ring now, taken by the card in order with the rest of the queue: no wait here.
+        // A wrap above may have finished the queue, so the copy context is fetched again.
+        cpy_ctx = ctx->device->async_use_transfer_queue ? ggml_vk_get_transfer_ctx(ctx) : ggml_vk_get_compute_ctx(ctx);
+        uint8_t * ring = (uint8_t *) ctx->upload_ring->ptr + ring_off;
+        std::vector<vk::BufferCopy> slices(1);
+        if (size == stride_tensor) {
+            slices[0].srcOffset = ring_off;
+            slices[0].dstOffset = dst_offset;
+            slices[0].size = size * n_copies;
+        } else {
+            slices.resize(n_copies);
+            for (size_t i = 0; i < n_copies; i++) {
+                slices[i].srcOffset = ring_off + i * size;
+                slices[i].dstOffset = dst_offset + i * stride_tensor;
+                slices[i].size = size;
+            }
+        }
+        if (size == stride_data) {
+            memcpy(ring, data, size * n_copies);
+        } else {
+            for (size_t i = 0; i < n_copies; i++) {
+                memcpy(ring + i * size, (const uint8_t *) data + i * stride_data, size);
+            }
+        }
+        ggml_vk_sync_buffers(nullptr, cpy_ctx);
+        cpy_ctx->s->buffer->buf.copyBuffer(ctx->upload_ring->buffer, buf->buffer, slices);
+        return;
+    }
 
     if (!ret) {
         const size_t staging_size = size * n_copies;
@@ -15386,6 +15490,9 @@ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
         }
         ctx->compute_ctx.reset();
     }
+
+    // Lamplight 0339: the card has taken every upload queued so far, so the upload ring is free again
+    ctx->upload_ring_pos = 0;
 }
 
 static void ggml_backend_vk_synchronize(ggml_backend_t backend) {
@@ -16223,7 +16330,8 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
         std::fill(ctx->query_nodes.begin(), ctx->query_nodes.end(), nullptr);
         std::fill(ctx->query_node_idx.begin(), ctx->query_node_idx.end(), 0);
 
-        GGML_ASSERT(ctx->compute_ctx.expired());
+        // Lamplight 0354 vk-perf-ring: uploads queued before the graph (0339's pinned ring, 0057) leave the compute
+        // context open; the first timestamp then goes after them, so they are not counted in the first op
         compute_ctx = ggml_vk_get_compute_ctx(ctx);
         ctx->query_idx = 0;
         compute_ctx->s->buffer->buf.writeTimestamp(vk::PipelineStageFlagBits::eAllCommands, ctx->query_pool, ctx->query_idx++);
@@ -18198,6 +18306,15 @@ static ggml_backend_dev_t ggml_backend_vk_reg_get_device(ggml_backend_reg_t reg,
     return devices[device];
 }
 
+// Lamplight 0339: host memory the card reads straight from (0057's pinned ring asks for it by name)
+static void * ggml_backend_vk_pinned_alloc(size_t size) {
+    return ggml_vk_host_malloc(size);
+}
+
+static void ggml_backend_vk_pinned_free(void * ptr) {
+    ggml_vk_host_free(ptr);
+}
+
 static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     UNUSED(reg);
 #if !defined(_WIN32)
@@ -18211,6 +18328,12 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
         return (void *) ggml_backend_vk_comm_allreduce_tensor;
     }
 #endif
+    if (strcmp(name, "ggml_backend_vk_pinned_alloc") == 0) { // Lamplight 0339: 0057's pinned ring on Vulkan
+        return (void *) ggml_backend_vk_pinned_alloc;
+    }
+    if (strcmp(name, "ggml_backend_vk_pinned_free") == 0) {
+        return (void *) ggml_backend_vk_pinned_free;
+    }
     if (strcmp(name, "ggml_backend_vk_buffer_from_ptr") == 0) { // Lamplight 0335: 0048's lending on Vulkan
         return (void *) ggml_backend_vk_buffer_from_ptr;
     }

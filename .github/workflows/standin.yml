@@ -2,7 +2,7 @@
 # for the owner's desktop (RTX 5070 Ti 16 GB). Builds happen HERE (free for this public repo), so a pod never builds.
 # Starts on:
 #   - a push whose newest commit message has a line "Standin: go" (rent and bench) or "Standin: build" (builds only, free);
-#     optional lines "Standin-Runs: <row and test names>", "Standin-Cap: <USD>" (default 1.5), "Standin-MaxPrice: <USD/h>" (default 1.5; 2.7 allows the RTX PRO cards), "Standin-Rows: <name|cu or vk|env|args;...>", "Standin-Where: npc|cloud" (default: npc when it fits the 16 GB card, else a rented card)
+#     optional lines "Standin-Runs: <row and test names>", "Standin-Cap: <USD>" (default 1.5), "Standin-MaxPrice: <USD/h>" (default 1.5; 2.7 allows the RTX PRO cards), "Standin-Rows: <name|cu or vk|env|args;...>", "Standin-Where: npc|cloud" (default: npc when it fits the 16 GB card, else a rented card), "Standin-Card: <cards>" (0360: one pod per comma group, alternatives with |, none = no card)
 #   - Run workflow in the Actions tab (any branch or commit).
 # Every branch rents its own pod, so several threads test at once; a second go on the same branch waits for the first.
 # Renting: GitHub only builds (a free check) and queues a request on branch standin-queue. The owner's laptop runs
@@ -16,12 +16,15 @@ on:
     inputs:
       ref:
         description: 'Branch or commit to build and bench'
-        default: 'lamplight-next'
+        default: 'lamplight'
       runs:
         description: 'Only these rows/tests (space separated, empty = all; e.g. "cu-g-plain cu-g-mtp rr-cuda")'
         default: ''
       rows:
         description: 'Extra rows: name|cu or vk|env|args;...  ($D = the MTP file)'
+        default: ''
+      card:
+        description: 'Cards (0360): one pod per comma group, alternatives with |, none = a pod with no card (e.g. "a5000|3090, 4090, 5090, a40|a6000, none")'
         default: ''
       cap_usd:
         description: 'Cost cap in USD for this pod'
@@ -47,6 +50,7 @@ jobs:
       cap_set: ${{ steps.d.outputs.cap_set }}
       maxp: ${{ steps.d.outputs.maxp }}
       where: ${{ steps.d.outputs.where }}
+      card: ${{ steps.d.outputs.card }}
       name: ${{ steps.d.outputs.name }}
     steps:
       - id: d
@@ -56,22 +60,23 @@ jobs:
           IN_REF: ${{ inputs.ref }}
           IN_RUNS: ${{ inputs.runs }}
           IN_ROWS: ${{ inputs.rows }}
+          IN_CARD: ${{ inputs.card }}
           IN_CAP: ${{ inputs.cap_usd }}
           IN_RENT: ${{ inputs.rent }}
           SHA: ${{ github.sha }}
           BR: ${{ github.ref_name }}
         run: |
-          build=false; go=false; ref="$SHA"; runs=""; rows=""; cap=1.5; cap_set=false; maxp=""; where=auto
+          build=false; go=false; ref="$SHA"; runs=""; rows=""; cap=1.5; cap_set=false; maxp=""; where=auto; card=""
           if [ "$EV" = workflow_dispatch ]; then
-            build=true; [ "$IN_RENT" = true ] && go=true; ref="$IN_REF"; runs="$IN_RUNS"; rows="$IN_ROWS"; cap="$IN_CAP"; cap_set=true
+            build=true; [ "$IN_RENT" = true ] && go=true; ref="$IN_REF"; runs="$IN_RUNS"; rows="$IN_ROWS"; card="$IN_CARD"; cap="$IN_CAP"; cap_set=true
           else
             line() { printf '%s\n' "$MSG" | sed -n "s/^$1:[[:space:]]*//Ip" | head -1 | tr -d '\r'; }
             v=$(line Standin)
             case "$v" in go*) build=true; go=true;; build*) build=true;; esac
             # a "Standin: go" carried into a shared branch by a merge only builds (money, Dec 8)
-            case "$BR" in lamplight-next|master|main) go=false;; esac
+            case "$BR" in lamplight|lamplight-next|master|main) go=false;; esac
             runs=$(line Standin-Runs); rows=$(line Standin-Rows); c=$(line Standin-Cap); [ -n "$c" ] && { cap="$c"; cap_set=true; }
-            maxp=$(line Standin-MaxPrice)
+            maxp=$(line Standin-MaxPrice); card=$(line Standin-Card)
             case "$(line Standin-Where | tr "[:upper:]" "[:lower:]")" in npc*) where=npc;; cloud*|rent*) where=cloud;; esac
             maxp=$(python3 -c "import sys; print(min(max(float(sys.argv[1]),0),3))" "$maxp" 2>/dev/null || echo "")
           fi
@@ -79,7 +84,7 @@ jobs:
           cap=$(python3 -c "import sys; c=float(sys.argv[1]); print(min(max(c,0.5),12))" "$cap" 2>/dev/null || echo 1.5)
           name="lamplight-standin-${GITHUB_RUN_ID}"
           echo "build=$build go=$go ref=$ref cap=$cap runs=[$runs] branch=$BR"
-          { echo "build=$build"; echo "go=$go"; echo "ref=$ref"; echo "runs=$runs"; echo "rows=$rows"; echo "cap=$cap"; echo "cap_set=$cap_set"; echo "maxp=$maxp"; echo "where=$where"; echo "name=$name"; } >> "$GITHUB_OUTPUT"
+          { echo "build=$build"; echo "go=$go"; echo "ref=$ref"; echo "runs=$runs"; echo "rows=$rows"; echo "cap=$cap"; echo "cap_set=$cap_set"; echo "maxp=$maxp"; echo "where=$where"; echo "card=$card"; echo "name=$name"; } >> "$GITHUB_OUTPUT"
 
   build-cuda:
     needs: gate
@@ -174,11 +179,12 @@ jobs:
           CAP_SET: ${{ needs.gate.outputs.cap_set }}
           MAXP: ${{ needs.gate.outputs.maxp }}
           WHERE: ${{ needs.gate.outputs.where }}
+          CARD: ${{ needs.gate.outputs.card }}
         run: |
           git init -q q && cd q && git config user.name "lamplight-standin" && git config user.email "actions@users.noreply.github.com"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
           sha=$(git ls-remote origin "$REF" | head -1 | cut -f1); [ -n "$sha" ] || sha="$REF"
-          python3 -c "import json,os,sys; json.dump({'run': os.environ['GITHUB_RUN_ID'], 'branch': os.environ['BR'], 'ref': sys.argv[1], 'runs': os.environ['RUNS'], 'rows': os.environ['ROWS'], 'cap': float(os.environ['CAP']), 'cap_set': os.environ.get('CAP_SET') == 'true', 'max_price': float(os.environ.get('MAXP') or 0), 'where': os.environ.get('WHERE') or 'auto', 'queued': __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()}, open('../req.json','w'), indent=1)" "$sha"
+          python3 -c "import json,os,sys; json.dump({'run': os.environ['GITHUB_RUN_ID'], 'branch': os.environ['BR'], 'ref': sys.argv[1], 'runs': os.environ['RUNS'], 'rows': os.environ['ROWS'], 'cap': float(os.environ['CAP']), 'cap_set': os.environ.get('CAP_SET') == 'true', 'max_price': float(os.environ.get('MAXP') or 0), 'where': os.environ.get('WHERE') or 'auto', 'card': os.environ.get('CARD') or '', 'queued': __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()}, open('../req.json','w'), indent=1)" "$sha"
           for i in 1 2 3 4 5; do
             if git fetch -q --depth 1 origin standin-queue; then git checkout -q -B standin-queue FETCH_HEAD; else git checkout -q --orphan standin-queue; fi
             mkdir -p requests && cp ../req.json "requests/${GITHUB_RUN_ID}.json" && git add requests && git commit -qm "stand-in request: $BR (run ${GITHUB_RUN_ID})"

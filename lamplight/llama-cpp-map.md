@@ -25,10 +25,10 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 | CUDA backend | `ggml/src/ggml-cuda/` | Every operation on NVIDIA cards (171 files: flash attention `fattn*`, expert products, copies) | 34 |
 | Vulkan backend | `ggml/src/ggml-vulkan/` | AMD, Intel and NVIDIA through Vulkan; shaders in `vulkan-shaders/` | 16 |
 | Card sharing | `ggml/src/ggml-rpc/` | `ggml-rpc-server` and its wire protocol, so one computer can use another's card | 15 |
-| Conversion | `convert_hf_to_gguf.py`, `conversion/`, `gguf-py/` | Hugging Face weights to GGUF; what each architecture's GGUF maps back to: [TRAINABLE-ARCH-MAP.md](TRAINABLE-ARCH-MAP.md) | 15 |
-| Tests | `tests/` | `test-backend-ops`, `test-llama-archs` and others | 42 |
+| Conversion | `convert_hf_to_gguf.py`, `conversion/`, `gguf-py/` | Hugging Face weights to GGUF; what each architecture's GGUF maps back to: [TRAINABLE-ARCH-MAP.md](TRAINABLE-ARCH-MAP.md) | 16 |
+| Tests | `tests/` | `test-backend-ops`, `test-llama-archs` and others | 43 |
 | Other card backends | `ggml/src/ggml-metal/`, `ggml-webgpu/`, `ggml-hexagon/`, `ggml-opencl/`, `ggml-sycl/`, `ggml-hip/` | Apple, WebGPU, Qualcomm, OpenCL, Intel SYCL and AMD HIP | 5 (0100, 0130, 0133, 0136, 0139) |
-| Multimodal, quantize, vendored | `tools/mtmd/`, `tools/quantize/`, `vendor/cpp-httplib/` | Picture reader, `llama-quantize`, the web library | 1, 2, 1 |
+| Multimodal, quantize, vendored | `tools/mtmd/`, `tools/quantize/`, `vendor/cpp-httplib/` | Picture and video reader (0352: Muse Glimmer 1.5 tower and video), `llama-quantize`, the web library | 2, 2, 1 |
 
 Not touched by us: `ggml-cann`, `ggml-musa` and the other backends not in the table (Metal, WebGPU, Hexagon,
 OpenCL, SYCL and HIP get only small changes from 0100, 0130, 0133, 0136 and 0139), `tools/` apart from the server, `mtmd`, `quantize` and `rpc`, `examples/`, `docs/`, `ci/`.
@@ -41,10 +41,10 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 
 | File | Lines | Patches | What it is |
 |---|---:|---:|---|
-| `src/llama-moe-cache.cpp` / `.h` | 916 | 42 / 17 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive (0366: or planned and filled by the card inside the graph) |
-| `src/llama-context.cpp` / `.h` | 5,185 | 58 / 16 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace, GUPPI's reading step `llama_set_step_use`, 0287) |
+| `src/llama-moe-cache.cpp` / `.h` | 916 | 42 / 17 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive (0366: or planned and filled by the card inside the graph; 0370: `bw_before_graph` waits for queued copies before a borrowed step; 0339: `LLAMA_MOE_CACHE_GROUP_MAX_MIB` splits groups so Vulkan can lend under 4 GiB; 0346: after that split every run lends; 0348: on Vulkan every group lends, groups that can't be laid out slot by slot left out; 0343: `LLAMA_MOE_TOUCH_RAM` reads the experts in RAM into memory after load) |
+| `src/llama-context.cpp` / `.h` | 5,185 | 58 / 16 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace, GUPPI's reading step `llama_set_step_use`, 0287; 0344: `llama_prefetch_prompt` reads a prompt's word-table rows ahead; 0345: `sched_reserve` settles fused ops before measuring for the MoE cache) |
 | `src/llama-graph.cpp` / `.h` | 4,639 | 31 / 19 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
-| `tools/server/server-context.cpp` | 7,322 | 34 | Slots, tasks and routes of `llama-server` (GUPPI's live part, 0287: `guppi_tick`, `guppi_move` carries working slots across a context change) |
+| `tools/server/server-context.cpp` | 7,322 | 34 | Slots, tasks and routes of `llama-server` (GUPPI's live part, 0287: `guppi_tick`, `guppi_move` carries working slots across a context change; 0344: calls `llama_prefetch_prompt` when a prompt starts, 0367: not with a picture reader loaded) |
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 25 | The CUDA backend's front door: picks a kernel per operation, fusions |
 | `src/llama-model.cpp` / `.h` | 4,190 | 23 / 16 | Loads weights and places them (card, RAM, drive) |
 | `src/llama-kv-cache.cpp` / `.h` | 3,130 | 15 / 10 | The chat memory (KV cache): cells, types, shifting |
@@ -58,7 +58,7 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 | `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` | 12,400 | 9, 10 | Processor flash attention and the expert product |
 | `ggml/src/ggml-backend.cpp` | 2,991 | 10 | The scheduler |
 | `common/speculative.cpp` | | 8 | Guessing ahead (MTP, draft brains, lookups): rounds, gates, trees |
-| `ggml/src/ggml-vulkan/ggml-vulkan.cpp` | | 17 | The Vulkan backend's front door (0335: `ggml_backend_vk_buffer_from_ptr`, scratch growth log; `ggml-vulkan-buffers.cpp` host staging log) |
+| `ggml/src/ggml-vulkan/ggml-vulkan.cpp` | | 17 | The Vulkan backend's front door (0335: `ggml_backend_vk_buffer_from_ptr`, scratch growth log; `ggml-vulkan-buffers.cpp` host staging log; 0339: the upload ring in `set_tensor_2d_async`, `ggml_backend_vk_pinned_alloc` for 0057's pinned ring; 0354: the op timer takes an open compute context; 0355: `GGML_VK_PREALLOC_*_MIB` scratch sizes at context init; 0368: `GGML_VK_RANGE_CHECK` in `ggml_vk_tensor_subbuffer`; 0369: the same check on every binding in `ggml_vk_dispatch_pipeline` (`ggml-vulkan-common.h`)) |
 | `src/models/qwen4exp.cpp`, `qwen35.cpp` | | 8, 2 | Qwen 4 and Qwen 3.5 / 3.6 graphs (dense prep, QSA, MTP head) |
 
 ## Files our patches add
@@ -66,9 +66,10 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 These aren't in llama.cpp at all; they come only from our patches.
 
 - `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive); since 0286 the warm tier's pins move live (`llama_model_warm_pin`).
-- `tools/server/server-guppi.{h,cpp}`: GUPPI in the engine (0287; on by default since 0324, `LLAMA_GUPPI=0` off; 0325 desktop fixes: smaller step before layers leave the card, registered RAM not a spill, RAM check before 0109; 0328: chat at the floor with experts in RAM, replan when over, page-locked RAM not a spill; the shelf: native chat with its unused part lent to the expert cache; 0335: slow writing is heat only on a warm or unread chip; plans only on the cards the brain uses (no built-in graphics next to a card); on Vulkan a whole-step warm-up (`common/common.cpp`, `LLAMA_WARMUP_FULL_STEP`) and the cache given back when the card is short of free memory while idle (`server-context.cpp`); Vulkan lending opt-in; 0340: hand-set `-ot` that places no expert still lets GUPPI send the experts home; 0341: experts RAM can't hold stay on the card, whole layers; 0342: MTP off when most experts live in RAM; 0367: experts in pinned RAM and the in-graph cache lookup when they fit RAM): measures the brain and the cards before load and sets chat size, chat memory types, expert cache, reading step; its live part (RAM watch, game mode) is driven from `server-context.cpp` (`guppi_tick`, `guppi_move`).
+- `tools/server/server-guppi.{h,cpp}`: GUPPI in the engine (0287; on by default since 0324, `LLAMA_GUPPI=0` off; 0325 desktop fixes: smaller step before layers leave the card, registered RAM not a spill, RAM check before 0109; 0328: chat at the floor with experts in RAM, replan when over, page-locked RAM not a spill; the shelf: native chat with its unused part lent to the expert cache; 0335: slow writing is heat only on a warm or unread chip; plans only on the cards the brain uses (no built-in graphics next to a card); on Vulkan a whole-step warm-up (`common/common.cpp`, `LLAMA_WARMUP_FULL_STEP`) and the cache given back when the card is short of free memory while idle (`server-context.cpp`); Vulkan lending opt-in; 0339: Vulkan's pinned ring on with the experts in RAM; 0340: hand-set `-ot` that places no expert still lets GUPPI send the experts home; 0341: experts RAM can't hold stay on the card, whole layers; 0342: MTP off when most experts live in RAM; 0371: experts in pinned RAM and the in-graph cache lookup when they fit RAM; 0353: the picture reader's card memory kept out of the plan; 0361: a dense brain that can't fit beside it sends the reader to RAM): measures the brain and the cards before load and sets chat size, chat memory types, expert cache, reading step; its live part (RAM watch, game mode) is driven from `server-context.cpp` (`guppi_tick`, `guppi_move`).
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
 - `src/llama-table-keep.{h,cpp}` (0305): a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`) and its read counts (`LLAMA_TABLE_COUNT`); hooks in `src/models/qwen4exp.cpp` (`set_input`, `build_inp_ple`).
+- `src/llama-prompt-prefetch.{h,cpp}` (0344): reads the word-table rows of a whole prompt into memory in the background (`LLAMA_PROMPT_PREFETCH=1`); the same hash as `set_input` in `src/models/qwen4exp.cpp`; started by `llama_prefetch_prompt` from `tools/server/server-context.cpp`.
 - `src/models/qwen4exp.cpp`, `src/models/models.h`, `src/llama-model.{h,cpp}`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/{constants,gguf_writer}.py`, `conversion/qwen4exp.py` (0331): qwen4exp's second hash head `ple2` (keys `qwen4exp.ple2.*`, tensors `ple2_rows`, `ple2_token_mask`, `blk.N.ple2_proj`, `blk.N.ple2_gate`); off unless the file has it.
 - `src/models/qwen4exp.cpp` (`build_ple2_add`, the layer loop), `src/models/models.h`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py`, `conversion/qwen4exp.py` (0333): `qwen4exp.ple2.layers`, the second head on many layers.
 - `src/models/qwen4exp.cpp`, `src/llama-model.{h,cpp}`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/constants.py`, `conversion/qwen4exp.py` (0334): optional `ple2_table` (the second head's own table; no hidden rows).
@@ -105,12 +106,15 @@ These aren't in llama.cpp at all; they come only from our patches.
   Qwen 4's graph now calls `build_cvec`; `--control-vector-scaled` splits at the last `:`.
 - `src/models/inkling2.cpp`, `tools/server/server-context.cpp` (0330): Inkling 2 calls `build_cvec` (layers and word
   lookup); the refusal dial's `mtp` place only when an MTP layer runs.
-- `tools/cvector-generator/cvector-generator.cpp` (0336): reads Qwen 4's `l_last-<il>` (hc mean), as act-dump (0332).
+- `tools/cvector-generator/cvector-generator.cpp` (0336): reads Qwen 4's `l_last-<il>` (hc mean), as act-dump (0332); (0347) keeps each layer by the number in its name, puts a prompt read in several steps
+  together, and names a short layer instead of asserting.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
 - `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
 - `lamplight/ci/build-ui.sh`: builds the web UI from our source for releases (0298).
 - `lamplight/ci/brainengine-json.sh` (0337): writes `bob-brainengine.json` beside llama-server in every download and desktop engine folder (Bob reads the build from it). No llama.cpp file changes.
+- `.github/workflows/lamplight.yml` `detect` / `linux` Pack (0359): Linux CUDA built with the oldest official Ubuntu CUDA build (12.8 at b12359), pack fails on another `libcudart` major; `brainengine-json.sh` adds `"cuda"`. No llama.cpp file changes.
+- `.github/workflows/mirror-next.yml`, `lamplight/handoffs/one-main-branch.md` (0357): `lamplight` is the one main branch; `lamplight-next` mirrors it for old readers. No llama.cpp file changes.
 - `lamplight/AGENTS.md`, `CONTEXT.md` in each `lamplight/` working folder, `lamplight/_archive/`, `lamplight/ci/check-paths.sh` (0323): the routing guide, folder contracts, archive and the named-paths check. Root `CLAUDE.md` is one line pointing at `lamplight/AGENTS.md`; root `AGENTS.md` stays llama.cpp's. No llama.cpp file changes.
 
 ## Where the engine can reach the network

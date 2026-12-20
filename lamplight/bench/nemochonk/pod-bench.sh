@@ -8,7 +8,7 @@
 #   flags without chonk's keys (plain / MTP)       v1/v2 Lamplight Vulkan plain / MTP  x2 l2 + LLAMA_RS_REPLAY=1
 #   0366 (run 4): i1 h1 + LLAMA_MOE_CACHE_IN_GRAPH=1, i2 g2 + it, gv Vulkan GUPPI -lm none, iv gv + it
 #   0366 (run 6): i3/i4 i1 with 8/32 fill blocks, iw iv with 32 fill workgroups (how wide the bus read must be)
-#   0367 (run 7): gp GUPPI default where 0109 does not register (as on a desktop where it doesn't fit); v1 is Vulkan's
+#   0371 (run 7): gp GUPPI default where 0109 does not register (as on a desktop where it doesn't fit); v1 is Vulkan's
 # Greedy, the stand-in client's prompts a b c (512 words out), one warm-up, a fresh server per row.
 # Words: l2, r1, x2 must equal l1's and r2 l2's; the others are compared and reported only.
 set -uo pipefail

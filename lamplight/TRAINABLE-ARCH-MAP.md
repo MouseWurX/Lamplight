@@ -164,6 +164,15 @@ Mistral 3, Llava, Voxtral, Qwen2-Audio, AudioFlamingo 3, Exaone 4.5, LFM3-VL, Qw
 mmproj converter does not know the tower names transformers 5.26 saves (for example
 `vision_tower.embeddings.patch_embedding.bias`). Keep the release's tower files, or map the names, before converting.
 
+Muse Glimmer 1.0 and 1.5 (0352, Dec 20): the tower is now carried too. The converter used to sum the two temporal
+slabs of the patch kernel into one (lossy, so ARCHES.md still says TEXT-NEAR-EXACT for `muse-glimmer`); it now writes
+both, `v.patch_embd.weight` (frame 0) and `v.patch_embd.weight.1` (frame 1), so HF `patch_embedding.weight` is
+`stack([w0, w1], dim=1)` back in its (n_embd, pt, 3, ps, ps) layout. Measured with the variant
+`MuseGlimmerForConditionalGeneration@1.5` (transformers 5.27, its vision config given 1.5's `use_ij_pos_encoding` and
+`video_compression_ratio` = 4): NEAR-EXACT, text and tower, 16 bf16 tensors off by rounding as before. The 1.0 and 1.5
+text models are the same arch and map. Q/K of the tower keep their rope un-permute (`_unpermute_for_rope`, its own
+inverse is the HF permute). The generated tables pick this up at the next `--all` re-run.
+
 ## Flags: what cannot round-trip today, and what it needs
 
 | Architecture | Problem | What's needed |
@@ -192,12 +201,13 @@ python3 lamplight/tests/trainable-roundtrip.py --out /tmp/rt --maps lamplight/tr
 
 - `lamplight/tests/trainable-roundtrip.py`: `PAIRS` / `ergo_pairs()` / `ergo_gate_inverse()` (0312, two-tensor
   inverses), `shrink()` (tiny configs), `ARCH_CFG` / `ARCH_CFG_POST` (per-arch config
-  fixes), `ARCH_EXTRA` (MTP layers transformers does not build), `build_fixture()`, `convert()` (Lamplight's
+  fixes; `_muse_glimmer_15` / `_muse_glimmer_15_post` make the Glimmer 1.5 variant, 0352), `ARCH_EXTRA` (MTP layers transformers does not build), `build_fixture()`, `convert()` (Lamplight's
   converter in a child process, tokenizer stubbed), `analyse()` (bit matching, two passes), `rebuild_check()` (bf16
   rebuild), `check_mxfp4()`, `write_maps()`, `write_arch_table()`.
 - Converter parts the verdicts depend on: `conversion/qwen4exp.py` (`modify_tensors`, `_SHARED_INPUT_MERGES`,
   `_place_ple_shard`, `_read_hash_constants`), `conversion/qwen.py` (`_QwenMtpMixin`, `_LinearAttentionVReorderBase`),
   `conversion/gpt_oss.py` (`transform_nibble_layout`), `conversion/base.py` (`repack_mxfp4_blocks`, `prepare_tensors`),
   `conversion/deepseek.py` (V3 `skip_mtp`, V4 `filter_tensors`), `conversion/deepseek41.py` (Engram, FP8),
+  `conversion/muse_glimmer.py` (`MuseGlimmerVisionModel.modify_tensors`: the two patch slabs, 0352),
   `gguf-py/gguf/constants.py` (`MODEL_TENSORS`), `gguf-py/gguf/tensor_mapping.py`, `src/llama-arch.cpp`
   (`LLM_ARCH_NAMES`, tensor names), `src/models/qwen4exp.cpp` (MTP tensor shapes).

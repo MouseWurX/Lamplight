@@ -12,7 +12,7 @@
 // Settings: npc-runner.json next to this file (see npc-runner.example.json; it holds npc's own paths, so it is never
 // committed). Results are pushed from npc to standin-results only (the owner allowed that exception on Dec 8).
 // Fits npc: "Standin-Where: npc", or no Standin-Where and no other kit (kit:..., cuda-stack) and no Standin-MaxPrice of
-// 2.7 or more (a request for a big card). The kit at the request's commit must know STANDIN_HOST (merged lamplight-next).
+// 2.7 or more (a request for a big card). The kit at the request's commit must know STANDIN_HOST (merged lamplight).
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -76,8 +76,8 @@ async function poll() {
   for (const req of newest.values()) {
     const run = String(req.run);
     if (folderOf(run) || age(req) > MAX_AGE_H || !fitsNpc(req)) continue;
-    if (/^(lamplight-next|master|main)$/.test(String(req.branch)) && !req.cap_set) continue;   // a go carried in by a merge
-    if (!(await kitKnowsNpc(req.ref))) { log(`run ${run}: its kit predates npc runs (merge lamplight-next); left to rented cards`); continue; }
+    if (/^(lamplight|lamplight-next|master|main)$/.test(String(req.branch)) && !req.cap_set) continue;   // a go carried in by a merge
+    if (!(await kitKnowsNpc(req.ref))) { log(`run ${run}: its kit predates npc runs (merge lamplight); left to rented cards`); continue; }
     const job = `${stamp()}-standin-${run}`;
     const folder = `runs/${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-")}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${run}`;
     if (folderOf(run)) continue;
@@ -90,14 +90,14 @@ async function poll() {
   }
   await selfUpdate();
 }
-// Keep this file current from lamplight-next (a copy that fails node --check is not taken). Settings stay as they are.
+// Keep this file current from lamplight (a copy that fails node --check is not taken). Settings stay as they are.
 async function selfUpdate() {
   if (CFG.self_update === false) return;
-  const r = await fetch(`${RAW}/${CFG.self_branch || "lamplight-next"}/lamplight/bench/standin/npc-runner.mjs`, { signal: AbortSignal.timeout(30000) }).catch(() => null);
+  const r = await fetch(`${RAW}/${CFG.self_branch || "lamplight"}/lamplight/bench/standin/npc-runner.mjs`, { signal: AbortSignal.timeout(30000) }).catch(() => null);
   if (!r || !r.ok) return;
   const txt = await r.text(); if (txt === fs.readFileSync(SELF, "utf8")) return;
   const tmp = SELF.replace(/\.mjs$/, ".new.mjs"); fs.writeFileSync(tmp, txt);
-  try { execFileSync(process.execPath, ["--check", tmp], { stdio: "ignore" }); fs.renameSync(tmp, SELF); log("npc-runner.mjs updated from lamplight-next"); }
+  try { execFileSync(process.execPath, ["--check", tmp], { stdio: "ignore" }); fs.renameSync(tmp, SELF); log("npc-runner.mjs updated from lamplight"); }
   catch { fs.rmSync(tmp, { force: true }); }
 }
 

@@ -1235,6 +1235,9 @@ extern "C" {
     LLAMA_API uint32_t llama_live_guard_margin_mib(const struct llama_context * ctx);
     // Lamplight 0287: read prompts at this step from now on (0 = the step the context was made with; never more than it)
     LLAMA_API void     llama_set_step_use(struct llama_context * ctx, uint32_t step);
+    // Lamplight 0344 (LLAMA_PROMPT_PREFETCH=1, else nothing): start reading into memory, in the background, the lazily
+    // read word-table rows (qwen4exp) that tokens[i0, n_tokens) will look up; tokens[0, i0) are already in the chat memory
+    LLAMA_API void     llama_prefetch_prompt(struct llama_context * ctx, const llama_token * tokens, int32_t n_tokens, int32_t i0);
 
     // Lamplight 0201: give RAM back while the brain stays loaded and nothing changes. The pages of the brain's weights
     // that are read from the mapped file into RAM (with mmap on) are dropped from this process's working set; they stay
