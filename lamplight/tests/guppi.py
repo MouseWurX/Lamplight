@@ -432,6 +432,46 @@ try:
         plr0, t0 = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'})
         check('LLAMA_GUPPI_STATIC_EXPS=0: every expert in RAM, the old way',
               not any('layer(s)' in n for n in plr0.get('notes', [])) and "don't fit free RAM" in t0, plr0.get('notes'))
+        # 0350: a brain bigger than RAM plus card turns the drive tier on, only with LLAMA_GUPPI_DRIVE=1
+        # 0363: on by default since npc run 1 (the memory map filled a 32 GB desktop's RAM); LLAMA_GUPPI_DRIVE=0 turns it off
+        pld0, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_DRIVE': '0'})
+        pld1, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'})
+        check('0350/0363: experts short of RAM: drive tier on by default, off with LLAMA_GUPPI_DRIVE=0',
+              not any('LLAMA_MOE_DRIVE=1' in n for n in pld0.get('notes', [])) and
+              any('LLAMA_MOE_DRIVE=1' in n for n in pld1.get('notes', [])), (pld0.get('notes'), pld1.get('notes')))
+        # 0362: experts on the card, none computed on the processor: GUPPI caps the default thread count (LLAMA_GUPPI_THREADS)
+        # (serve() passes -t 2; a -t equal to the default count stands for "not set by hand")
+        import multiprocessing
+        dflt = str(max(2, multiprocessing.cpu_count()))   # common_cpu_get_num_math(): physical cores x SMT (at most 2)
+        plt1, _ = plan_at(home_at[0], {'LLAMA_GUPPI_THREADS': '1'}, ('-np', '1', '-t', dflt))
+        plt0, _ = plan_at(home_at[0], {'LLAMA_GUPPI_THREADS': '0'}, ('-np', '1', '-t', dflt))
+        plth, _ = plan_at(home_at[0], {'LLAMA_GUPPI_THREADS': '1'}, ('-np', '1', '-t', '1000'))
+        thr = lambda pl: any('processor threads' in n for n in pl.get('notes', []))
+        check('0362: default threads capped with experts on the card; off with LLAMA_GUPPI_THREADS=0; hand-set -t kept',
+              (os.cpu_count() or 1) <= 1 or (thr(plt1) and not thr(plt0) and not thr(plth)), (plt1.get('notes'), plt0.get('notes'), plth.get('notes')))
+        # 0371: experts that fit free RAM go to pinned RAM (load mode none) unless 0109 registers them, and then the
+        # expert cache plans inside the graph (0366)
+        big = {'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '100000', 'LLAMA_GUPPI_RAM_FREE_MIB': '0', 'LLAMA_MOE_REGISTER_RAM': '0'}
+        pin = lambda pl: any('pinned RAM' in n for n in pl.get('notes', []))
+        igr = lambda pl: any('LLAMA_MOE_CACHE_IN_GRAPH=1' in n for n in pl.get('notes', []))
+        plp1, _ = plan_at(home_at[0], big)
+        plp0, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '0'})
+        plpm, _ = plan_at(home_at[0], big, ('-np', '1', '-lm', 'mmap'))
+        plpg, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_IN_GRAPH': '0'})
+        plps, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'})
+        check('0371: experts that fit RAM go pinned with the in-graph lookup; off with LLAMA_GUPPI_PINNED=0, a hand-set -lm, '
+              'LLAMA_GUPPI_IN_GRAPH=0 (pinned only), or experts short of RAM',
+              pin(plp1) and igr(plp1) and not pin(plp0) and not igr(plp0) and not pin(plpm) and not igr(plpm) and
+              pin(plpg) and not igr(plpg) and not pin(plps),
+              (plp1.get('notes'), plp0.get('notes'), plpm.get('notes'), plpg.get('notes'), plps.get('notes')))
+        p, log = serve(18349, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **big}, ['-np', '1'])
+        wp, _ = ask(18349)
+        stop(p)
+        p, log2 = serve(18350, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **big, 'LLAMA_GUPPI_PINNED': '0'}, ['-np', '1'])
+        wp0, _ = ask(18350)
+        stop(p)
+        check('0371: pinned (+ in-graph, which stands down without a card here): every word, the same words as mapped',
+              wp[0] == 64 and wp[1] == wp0[1], (wp[0], text(log)[-1500:]))
         pla, _ = plan_at(home_at[0], {'LLAMA_GUPPI_STATIC_EXPS_MIB': '3'})
         check('LLAMA_GUPPI_STATIC_EXPS_MIB=3: at least 3 MiB of experts stay on the card (2 of 8 layers here)',
               any('experts of 2 layer(s)' in n for n in pla.get('notes', [])), pla.get('notes'))

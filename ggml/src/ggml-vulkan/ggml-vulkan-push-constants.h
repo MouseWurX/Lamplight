@@ -794,6 +794,15 @@ struct vk_op_gated_delta_net_push_constants {
     uint32_t spg1, spg2, spg3;
 };
 
+// Lamplight 0366: the MoE cache's plan and fill inside the graph (moe_plan.comp, moe_fill.comp)
+struct vk_op_moe_plan_push_constants {
+    uint32_t il, n_slots, n_expert, n_layer, n_decay, n_tokens, n_ids, ids_off, st_off, dst_off;
+};
+struct vk_op_moe_fill_push_constants {
+    uint32_t n, row_words, plan_off, src_off, dst_off;
+    uint32_t slot_lo, slot_hi;
+};
+
 struct vk_op_ssm_scan_push_constants {
     uint32_t nb02, nb03, nb12, nb13;
     uint32_t nb21, nb22, nb31;

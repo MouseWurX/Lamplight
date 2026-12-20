@@ -7,12 +7,14 @@
 #include "ggml.h"
 #include "unary-ops.h"
 #include "vec.h"
+#include "ggml-moe-plan.h" // Lamplight 0366
 
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <thread>
+#include <vector>
 
 // ggml_compute_forward_dup
 
@@ -12013,7 +12015,82 @@ void ggml_compute_forward_custom(
     struct ggml_custom_op_params p;
     memcpy(&p, dst->op_params, sizeof(p));
 
+    if (p.fun == NULL) {
+        ggml_compute_forward_internal(params, dst); // Lamplight 0366
+        return;
+    }
+
     p.fun(dst, params->ith, params->nth, p.userdata);
+}
+
+// Lamplight 0366: internal ops (see ggml-moe-plan.h)
+
+static bool ggml_cpu_moe_plan_supported(const ggml_tensor * op) {
+    const ggml_tensor * ids = op->src[0];
+    const ggml_tensor * st  = op->src[1];
+    if (ids == nullptr || st == nullptr || ids->type != GGML_TYPE_I32 || st->type != GGML_TYPE_I32 || op->type != GGML_TYPE_I32 ||
+            !ggml_is_contiguous(ids) || !ggml_is_contiguous(st) || !ggml_is_contiguous(op)) {
+        return false;
+    }
+    const int32_t * pp = op->op_params + GGML_INTERNAL_OP_PARAMS;
+    const ggml_moe_plan_layout l = ggml_moe_plan_make_layout(pp[3], pp[2], pp[1], pp[4]);
+    return pp[0] >= 0 && pp[0] < l.n_layer && l.n_slots > 0 && l.n_expert > 0 && ggml_nelements(st) >= l.size &&
+        op->ne[0] == ggml_nelements(ids) && op->ne[1] == 2 && pp[5] > 0;
+}
+
+static bool ggml_cpu_moe_fill_supported(const ggml_tensor * op) {
+    const ggml_tensor * plan = op->src[0];
+    const ggml_tensor * rows = op->src[1];
+    return plan != nullptr && rows != nullptr && plan->type == GGML_TYPE_I32 && ggml_is_contiguous(plan) && plan->ne[1] >= 2 &&
+        ggml_is_contiguous(rows);
+}
+
+bool ggml_cpu_internal_op_supported(const ggml_tensor * op) {
+    const char * id = ggml_internal_op_id(op);
+    if (id == nullptr) {
+        return false;
+    }
+    if (strcmp(id, "lamplight_moe_plan") == 0) {
+        return ggml_cpu_moe_plan_supported(op);
+    }
+    if (strcmp(id, "lamplight_moe_fill") == 0) {
+        return ggml_cpu_moe_fill_supported(op);
+    }
+    return false;
+}
+
+void ggml_compute_forward_internal(const ggml_compute_params * params, ggml_tensor * dst) {
+    const char * id = ggml_internal_op_id(dst);
+    if (params->ith != 0) {
+        return;
+    }
+    if (id != nullptr && strcmp(id, "lamplight_moe_plan") == 0) {
+        const int32_t * pp = dst->op_params + GGML_INTERNAL_OP_PARAMS;
+        const ggml_moe_plan_layout l = ggml_moe_plan_make_layout(pp[3], pp[2], pp[1], pp[4]);
+        const int32_t n_ids = (int32_t) ggml_nelements(dst->src[0]);
+        std::vector<uint32_t> seen((l.n_expert + 31)/32);
+        std::vector<int32_t>  uniq(n_ids), misses(n_ids);
+        ggml_moe_plan_run((int32_t *) dst->src[1]->data, l, pp[0], (const int32_t *) dst->src[0]->data, n_ids, pp[5],
+            (int32_t *) dst->data, seen.data(), uniq.data(), misses.data());
+        return;
+    }
+    if (id != nullptr && strcmp(id, "lamplight_moe_fill") == 0) {
+        int64_t addr;
+        memcpy(&addr, dst->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(addr));
+        const char *    host = (const char *) (intptr_t) addr;
+        const int32_t * plan = (const int32_t *) dst->data;
+        const ggml_tensor * rows = dst->src[1];
+        const int64_t n = dst->ne[0];
+        const size_t  row_size = rows->nb[2];
+        GGML_ASSERT(host != nullptr);
+        for (int64_t k = 0; k < n; ++k) {
+            if (plan[n + k] >= 0) {
+                memcpy((char *) rows->data + (size_t) plan[k]*row_size, host + (size_t) plan[n + k]*row_size, row_size);
+            }
+        }
+        return;
+    }
+    GGML_ABORT("%s: unknown internal op '%s'", __func__, id ? id : "(null)");
 }
 
 // ggml_compute_forward_cross_entropy_loss

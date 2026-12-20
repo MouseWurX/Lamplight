@@ -2356,7 +2356,8 @@ bool rpc_server::supports_op(const std::vector<uint8_t> & input, std::vector<uin
             LOG_ERROR("[%s] node %u (id=%" PRIu64 ") is not in the tensor list\n", __func__, i, id);
             return false;
         }
-        response[i] = ggml_backend_dev_supports_op(dev, created[it->second]);
+        // Lamplight 0371: never look into a custom op from the wire (its pointers are the other process's)
+        response[i] = created[it->second]->op != GGML_OP_CUSTOM && ggml_backend_dev_supports_op(dev, created[it->second]);
     }
     return true;
 }
@@ -3545,6 +3546,11 @@ static bool rpc_supports_op_wanted() {
 static bool rpc_supports_op_local(const ggml_tensor * op) {
     // Lamplight 0042: the doorbell points into this computer's memory
     if (op->op == GGML_OP_MOE_DOORBELL) {
+        return false;
+    }
+    // Lamplight 0371: a custom op carries this process's pointers (its function, or an internal op's id and a host
+    // address, 0366): the other computer can't run it, and asking made the stand-in card's server read a bad pointer
+    if (op->op == GGML_OP_CUSTOM) {
         return false;
     }
     // Lamplight 0014: a step with no wire number can't be sent at all

@@ -4406,6 +4406,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_opt_step_adamw_f32, "opt_step_adamw_f32", opt_step_adamw_f32_len, opt_step_adamw_f32_data, "main", 5, sizeof(vk_op_push_constants), {512, 1, 1}, {}, 1);
 
     ggml_vk_create_pipeline(device, device->pipeline_opt_step_sgd_f32, "opt_step_sgd_f32", opt_step_sgd_f32_len, opt_step_sgd_f32_data, "main", 3, sizeof(vk_op_push_constants), {512, 1, 1}, {}, 1);
+    // Lamplight 0366
+    ggml_vk_create_pipeline(device, device->pipeline_moe_plan, "moe_plan", moe_plan_len, moe_plan_data, "main", 3, sizeof(vk_op_moe_plan_push_constants), {32, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_moe_fill, "moe_fill", moe_fill_len, moe_fill_data, "main", 3, sizeof(vk_op_moe_fill_push_constants), {256, 1, 1}, {}, 1);
 
     // conv2d, conv_transpose_2d, conv3d
     for (uint32_t s = 0; s < CONV_SHAPE_COUNT; ++s) {
@@ -12043,6 +12046,142 @@ void ggml_vk_gated_delta_net(ggml_backend_vk_context * ctx, vk_context& subctx, 
     }
 }
 
+// Lamplight 0366: internal ops (custom ops without a function): the MoE cache's plan and fill inside the graph
+// (see ggml/src/ggml-moe-plan.h)
+#define VK_MOE_PLAN_MAX_EXPERT 8192
+#define VK_MOE_PLAN_MAX_IDS    1024
+#define VK_MOE_FILL_GROUPS     32 // 0356 run 6, L40S: 8 groups 21.3 tok/s, 32 43.7
+
+static const char * ggml_vk_moe_fill_host(const ggml_tensor * op, size_t * size) {
+    int64_t addr[2];
+    memcpy(addr, op->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(addr));
+    if (size) {
+        *size = (size_t) addr[1];
+    }
+    return (const char *) (intptr_t) addr[0];
+}
+
+// a buffer of the card over host memory at ptr (a pinned host buffer), with the aligned offset and the words before ptr
+static bool ggml_vk_moe_host_range(const vk_device & device, const void * ptr, size_t size, vk_subbuffer * out, uint32_t * misalign_words) {
+    vk_buffer buf = nullptr;
+    size_t off = 0;
+    ggml_vk_host_get(device, ptr, buf, off);
+    if (!buf) {
+        return false;
+    }
+    const size_t align = device->properties.limits.minStorageBufferOffsetAlignment;
+    const size_t base  = off & ~(align - 1);
+    const size_t mis   = off - base;
+    if (mis % 4 != 0 || size % 4 != 0 || size + mis > device->properties.limits.maxStorageBufferRange || base + mis + size > buf->size) {
+        return false;
+    }
+    if (out) {
+        *out = vk_subbuffer{ buf, base, size + mis };
+    }
+    if (misalign_words) {
+        *misalign_words = (uint32_t) (mis/4);
+    }
+    return true;
+}
+
+static bool ggml_vk_internal_op_supported(const vk_device & device, const ggml_tensor * op) {
+    const char * id = ggml_internal_op_id(op);
+    if (id == nullptr) {
+        return false;
+    }
+    if (strcmp(id, "lamplight_moe_plan") == 0) {
+        const ggml_tensor * ids = op->src[0];
+        const ggml_tensor * st  = op->src[1];
+        const int32_t * pp = op->op_params + GGML_INTERNAL_OP_PARAMS;
+        if (ids == nullptr || st == nullptr || ids->type != GGML_TYPE_I32 || st->type != GGML_TYPE_I32 || op->type != GGML_TYPE_I32 ||
+                !ggml_is_contiguous(ids) || !ggml_is_contiguous(st) || !ggml_is_contiguous(op)) {
+            return false;
+        }
+        const int64_t n = (int64_t) pp[3]*pp[2];
+        const int64_t size = 3*n + pp[3] + 4*(int64_t) pp[1] + 2*8 + 3 + pp[4];
+        return pp[0] >= 0 && pp[0] < pp[3] && pp[1] > 0 && pp[2] > 0 && pp[2] <= VK_MOE_PLAN_MAX_EXPERT && pp[5] > 0 &&
+            ggml_nelements(ids) <= VK_MOE_PLAN_MAX_IDS && ggml_nelements(st) >= size && op->ne[0] == ggml_nelements(ids) && op->ne[1] == 2;
+    }
+    if (strcmp(id, "lamplight_moe_fill") == 0) {
+        const ggml_tensor * plan = op->src[0];
+        const ggml_tensor * rows = op->src[1];
+        if (plan == nullptr || rows == nullptr || plan->type != GGML_TYPE_I32 || !ggml_is_contiguous(plan) || plan->ne[1] < 2 ||
+                !ggml_is_contiguous(rows) || rows->nb[2] % 4 != 0 || rows->ne[2] > INT32_MAX ||
+                rows->nb[2] + device->properties.limits.minStorageBufferOffsetAlignment > device->properties.limits.maxStorageBufferRange) {
+            // (a bank bigger than one binding is written in parts, ggml_vk_moe_fill)
+            return false;
+        }
+        size_t size = 0;
+        const char * host = ggml_vk_moe_fill_host(op, &size);
+        // a graph that is only measured has no host address
+        return host == nullptr || (size % rows->nb[2] == 0 && ggml_vk_moe_host_range(device, host, size, nullptr, nullptr));
+    }
+    return false;
+}
+
+static void ggml_vk_moe_plan(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    const ggml_tensor * ids = dst->src[0];
+    const ggml_tensor * st  = dst->src[1];
+    const int32_t * pp = dst->op_params + GGML_INTERNAL_OP_PARAMS;
+    vk_pipeline pipeline = ctx->device->pipeline_moe_plan;
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+
+    vk_subbuffer ids_buf = ggml_vk_tensor_subbuffer(ctx, ids, true);
+    vk_subbuffer st_buf  = ggml_vk_tensor_subbuffer(ctx, st, true);
+    vk_subbuffer dst_buf = ggml_vk_tensor_subbuffer(ctx, dst, true);
+    const vk_op_moe_plan_push_constants pc = {
+        (uint32_t) pp[0], (uint32_t) pp[1], (uint32_t) pp[2], (uint32_t) pp[3], (uint32_t) pp[4], (uint32_t) pp[5],
+        (uint32_t) ggml_nelements(ids),
+        get_misalign_bytes(ctx, ids)/4, get_misalign_bytes(ctx, st)/4, get_misalign_bytes(ctx, dst)/4,
+    };
+    // the plan changes the state in place, which the graph does not see: whatever ran before is done first
+    ggml_vk_sync_buffers(ctx, subctx);
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { ids_buf, st_buf, dst_buf }, pc, { 1, 1, 1 });
+    ggml_vk_sync_buffers(ctx, subctx);
+}
+
+static void ggml_vk_moe_fill(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    const ggml_tensor * rows = dst->src[1];
+    size_t size = 0;
+    const char * host = ggml_vk_moe_fill_host(dst, &size);
+    GGML_ASSERT(host != nullptr);
+    vk_subbuffer src_buf;
+    uint32_t src_mis = 0;
+    GGML_ASSERT(ggml_vk_moe_host_range(ctx->device, host, size, &src_buf, &src_mis));
+    vk_pipeline pipeline = ctx->device->pipeline_moe_fill;
+
+    vk_subbuffer plan_buf = ggml_vk_tensor_subbuffer(ctx, dst, true);
+    vk_subbuffer rows_buf = ggml_vk_tensor_subbuffer(ctx, rows, true);
+    const size_t rows_off = rows_buf.offset + get_misalign_bytes(ctx, rows); // the bank's first byte in its buffer
+    const size_t align    = ctx->device->properties.limits.minStorageBufferOffsetAlignment;
+    const size_t row      = rows->nb[2];
+    // the bank in parts that each fit one binding (a 4.8 GB bank of 2,879 slots does not, maxStorageBufferRange)
+    int64_t per = (int64_t) std::max<size_t>(1, (ctx->device->properties.limits.maxStorageBufferRange - align)/row);
+    static const int64_t per_test = getenv("GGML_VK_MOE_FILL_PART_SLOTS") ? atoll(getenv("GGML_VK_MOE_FILL_PART_SLOTS")) : 0; // test only
+    if (per_test > 0) {
+        per = std::min(per, per_test);
+    }
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, (uint32_t) ((rows->ne[2] + per - 1)/per)); // one per part
+    // GGML_VK_MOE_FILL_GROUPS: how many workgroups read the host experts over the bus (card test)
+    static const uint32_t n_groups = getenv("GGML_VK_MOE_FILL_GROUPS") && atoi(getenv("GGML_VK_MOE_FILL_GROUPS")) > 0 ?
+        (uint32_t) atoi(getenv("GGML_VK_MOE_FILL_GROUPS")) : VK_MOE_FILL_GROUPS;
+    // the fill writes the bank, which the graph does not see: the reads of the layers before are done first, and the
+    // matmuls after it wait for it (they take their slots from it)
+    ggml_vk_sync_buffers(ctx, subctx);
+    for (int64_t lo = 0; lo < rows->ne[2]; lo += per) {
+        const int64_t hi    = std::min<int64_t>(rows->ne[2], lo + per);
+        const size_t  first = rows_off + (size_t) lo*row;
+        const size_t  base  = first & ~(align - 1);
+        const vk_subbuffer dst_buf = { rows_buf.buffer, base, (first - base) + (size_t) (hi - lo)*row };
+        const vk_op_moe_fill_push_constants pc = {
+            (uint32_t) dst->ne[0], (uint32_t) (row/4), get_misalign_bytes(ctx, dst)/4, src_mis, (uint32_t) ((first - base)/4),
+            (uint32_t) lo, (uint32_t) hi,
+        };
+        ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { plan_buf, src_buf, dst_buf }, pc, { 256*n_groups, 1, 1 });
+    }
+    ggml_vk_sync_buffers(ctx, subctx);
+}
+
 void ggml_vk_ssm_scan(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst) {
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
@@ -14494,6 +14633,17 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         ggml_vk_opt_step_sgd(ctx, compute_ctx, src0, src1, src2, node);
 
         break;
+    case GGML_OP_CUSTOM: { // Lamplight 0366: internal ops only
+        const char * id = ggml_internal_op_id(node);
+        if (id != nullptr && strcmp(id, "lamplight_moe_plan") == 0) {
+            ggml_vk_moe_plan(ctx, compute_ctx, node);
+        } else if (id != nullptr && strcmp(id, "lamplight_moe_fill") == 0) {
+            ggml_vk_moe_fill(ctx, compute_ctx, node);
+        } else {
+            return false;
+        }
+        break;
+    }
     default:
         return false;
     }
@@ -17689,6 +17839,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
         case GGML_OP_OPT_STEP_ADAMW:
         case GGML_OP_OPT_STEP_SGD:
             return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32;
+        case GGML_OP_CUSTOM: // Lamplight 0366: internal ops only
+            return ggml_vk_internal_op_supported(device, op);
         case GGML_OP_OUT_PROD:
             return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32
                 && ggml_is_contiguous(op->src[1]) && op->src[1]->type == GGML_TYPE_F32

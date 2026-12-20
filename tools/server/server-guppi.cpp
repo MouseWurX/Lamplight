@@ -1456,6 +1456,23 @@ void guppi_plan_load(common_params & p) {
             if (env_str("LLAMA_MOE_REGISTER_RAM").empty()) {
                 notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: the experts don't fit free RAM, locked pages would push the rest to the drive");
             }
+            // Lamplight 0350: a brain bigger than RAM plus card (Mistral Nano 5, 53 GB, on a 16 GB card with 32 GB of RAM).
+            // With LLAMA_GUPPI_DRIVE=1 (off until a card run shows it beats the memory map's own paging) GUPPI turns on the
+            // drive tier (0050: misses read unbuffered from the file, several at once) with a RAM cache of its own (0060)
+            // as big as free RAM allows above RAM_FREE. A hand-set LLAMA_MOE_DRIVE stays as set.
+            // Lamplight 0363: on by default (LLAMA_GUPPI_DRIVE=0 turns it off). Through the memory map, the pages read on a
+            // 32 GB desktop filled RAM to under 700 MB free with Mistral Nano 5 (53 GB) on Vulkan (npc run 1, Dec 20), which
+            // the drive tier's bounded RAM cache never does. Stock llama.cpp makes the same switch (direct I/O over 1.2x RAM).
+            if (env_str("LLAMA_GUPPI_DRIVE") != "0" && on_card && env_str("LLAMA_MOE_DRIVE").empty() && ram_avail >= 0) {
+                const int64_t ram_cache_mib = (int64_t) std::max(0.0, ram_avail - ram_keep - 2048.0);
+                env_set("LLAMA_MOE_DRIVE", "1");
+                if (env_str("LLAMA_MOE_RAM_CACHE_MIB").empty() && ram_cache_mib >= 1024) {
+                    env_set("LLAMA_MOE_RAM_CACHE_MIB", std::to_string(ram_cache_mib));
+                }
+                notes.push_back("LLAMA_MOE_DRIVE=1: the experts in RAM (" + std::to_string((int64_t) exps_only_mib) +
+                                " MiB) don't fit free RAM; misses are read from the drive into a " +
+                                std::to_string(ram_cache_mib) + " MiB RAM cache (LLAMA_GUPPI_DRIVE=0 leaves it to the memory map)");
+            }
         }
         for (const char * k : { "LLAMA_MOE_REGISTER_RAM", "LLAMA_MOE_PINNED_UPLOAD" }) {
             if ((!ram_fits || !reg_fits) && std::string(k) == "LLAMA_MOE_REGISTER_RAM") {
@@ -1465,6 +1482,54 @@ void guppi_plan_load(common_params & p) {
                 env_set(k, "1");
                 notes.push_back(std::string(k) + "=1 (card-tested winner with the experts in RAM)");
             }
+        }
+        // Lamplight 0371: the experts in pinned RAM (-lm none) when free RAM holds them all and 0109 doesn't register them
+        // (Vulkan can't register; on CUDA registering is the card-tested winner where it fits), and then the expert cache
+        // plans and copies its misses inside the graph (0366). Rented L40S held to 16 GB, Mistral Nano 5, Dec 20 (0356 runs
+        // 3-6, same words): Vulkan GUPPI with the memory map 19 tok/s, pinned 37, pinned + in-graph 43.7 (run 6); CUDA
+        // GUPPI mapped 39, pinned 44.8; CUDA by hand pinned 48.4, + in-graph 49.4. A load mode or key set by hand stays.
+        // LLAMA_GUPPI_PINNED=0 keeps the memory map, LLAMA_GUPPI_IN_GRAPH=0 the host's plan.
+        {
+            bool vk_dev = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan";
+            for (ggml_backend_dev_t d : gpus) {
+                ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+                vk_dev = vk_dev || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan");
+            }
+            const bool registered = !vk_dev && env_str("LLAMA_MOE_REGISTER_RAM") == "1";
+            if (on_card && ram_fits && ram_avail >= 0 && !registered && p.load_mode == LLAMA_LOAD_MODE_AUTO &&
+                    env_str("LLAMA_GUPPI_PINNED") != "0") {
+                p.load_mode = LLAMA_LOAD_MODE_NONE;
+                notes.push_back("the experts in pinned RAM (load mode none): free RAM holds them all (LLAMA_GUPPI_PINNED=0 keeps the memory map)");
+            }
+            if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && p.moe_cache_cpu_share <= 0.0f &&
+                    env_str("LLAMA_MOE_CACHE_IN_GRAPH").empty() && env_str("LLAMA_GUPPI_IN_GRAPH") != "0") {
+                env_set("LLAMA_MOE_CACHE_IN_GRAPH", "1");
+                notes.push_back("LLAMA_MOE_CACHE_IN_GRAPH=1: the card plans the expert cache and copies its misses inside the graph "
+                                "(LLAMA_GUPPI_IN_GRAPH=0 off)");
+            }
+        }
+        // Lamplight 0362: with every layer on the card and no expert misses computed on the processor, the processor
+        // threads only wait on the card, and many of them cost time in every step's sync (rented L40S, 128 cores, Mistral
+        // Nano 5 held to 16 GB, Dec 20: 64 threads wrote 34 tok/s and read 294, 8 threads 39 and 551, same words).
+        // Threads the owner set by hand (any count but the default) stay as set. LLAMA_GUPPI_THREADS (default 8; 0 = off).
+        if (on_card && p.moe_cache_cpu_share <= 0.0f) {
+            const int cap  = (int) env_num("LLAMA_GUPPI_THREADS", 8);
+            const int dflt = common_cpu_get_num_math();
+            for (common_cpu_params * cp : { &p.cpuparams, &p.cpuparams_batch, &p.speculative.draft.cpuparams, &p.speculative.draft.cpuparams_batch }) {
+                if (cap > 0 && cp->n_threads == dflt && dflt > cap) {
+                    cp->n_threads = cap;
+                }
+            }
+            if (cap > 0 && dflt > cap && p.cpuparams.n_threads == cap) {
+                notes.push_back("processor threads " + std::to_string(dflt) + " -> " + std::to_string(cap) +
+                                ": the experts run on the card, the threads only wait on it (LLAMA_GUPPI_THREADS=0 keeps them)");
+            }
+        }
+        // Lamplight 0351: a brain that picks its experts before the mixer (Mistral Nano 5's shortcut MoE) uploads the
+        // misses while the mixer runs. Off until a card run shows a gain: LLAMA_GUPPI_ROUTE_AHEAD=1 turns it on here.
+        if (b.arch == "nemochonk" && on_card && env_str("LLAMA_GUPPI_ROUTE_AHEAD") == "1" && env_str("LLAMA_MOE_ROUTE_AHEAD").empty()) {
+            env_set("LLAMA_MOE_ROUTE_AHEAD", "1");
+            notes.push_back("LLAMA_MOE_ROUTE_AHEAD=1: Mistral Nano 5 picks its experts before the mixer; the misses go up while it runs");
         }
         // Lamplight 0339: on Vulkan 0057's ring takes Vulkan's pinned memory. Desktop 5070 Ti, Dec 18 (Qwen 4 35B GSQ-RCO
         // IQ3_XXS + MTP, 64K chat, 48K read, three 256-token writes, two runs): read 651 -> 1127 / 1143 tok/s, writes

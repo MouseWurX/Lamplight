@@ -210,10 +210,11 @@ llama_context::llama_context(
         cparams.n_rs_seq = 0;
     }
 
+    // TODO: consider a dedicated llm_arch_supports_rs_replay helper for the delta-net architecture list
     // delta-net rollback keeps one state and the inputs of the last ubatch; the gdn op replays the kept tokens before the new ones
     cparams.rs_replay = cparams.n_rs_seq > 0 && (
             model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN4EXP ||
-            model.arch == LLM_ARCH_CLOVER_MOE ||
+            model.arch == LLM_ARCH_CLOVER_MOE || model.arch == LLM_ARCH_NEMOCHONK ||
             // KDA
             model.arch == LLM_ARCH_KIMI_K3 || model.arch == LLM_ARCH_KIMI_K31 || model.arch == LLM_ARCH_GLM5_NEXT ||
             model.arch == LLM_ARCH_BAILINGMOE3);
@@ -437,6 +438,13 @@ llama_context::llama_context(
         } else {
             cparams.kq_mask_pos = true; // checked against the devices below
         }
+        // Lamplight 0364: Mistral Nano 5's indexer and its top-k mask read the mask table itself (cells x words), which
+        // 0026 replaces with a list of positions; GUPPI sets the key on CUDA and the processor (npc run 1, Dec 20: an
+        // assert at load, ggml_lightning_indexer mask->ne[0] == k->ne[2])
+        if (cparams.kq_mask_pos && (model.arch == LLM_ARCH_NEMOCHONK || model.arch == LLM_ARCH_KIMI_K31)) { // Kimi K3.1's indexer too
+            LLAMA_LOG_INFO("%s: LLAMA_KQ_MASK_POS not used: this brain's indexer reads the mask table\n", __func__);
+            cparams.kq_mask_pos = false;
+        }
     }
     if (const char * mb = getenv("LLAMA_KQ_MASK_BUILD"); mb != nullptr && atoi(mb) > 0) {
         if (model.hparams.use_alibi) {
@@ -454,7 +462,7 @@ llama_context::llama_context(
 
         const char * LLAMA_KV_ROWS_DISABLE = getenv("LLAMA_KV_ROWS_DISABLE");
         if (!LLAMA_KV_ROWS_DISABLE && getenv("LLAMA_KV_TIERS") == nullptr) { // Lamplight 0039: Progressive Memory needs the plain mask
-            cparams.auto_fkvr = cparams.kv_unified;
+            cparams.auto_fkvr = cparams.kv_unified && model.arch != LLM_ARCH_NEMOCHONK; // NemoChonk: its sparse mask needs the plain mask
         } else {
             LLAMA_LOG_INFO("%s: LLAMA_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
             cparams.auto_fkvr = false;
@@ -928,6 +936,9 @@ llama_context::llama_context(
 llama_context::~llama_context() {
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
+    if (moe_cache) {
+        moe_cache->in_graph_flush(); // Lamplight 0366: the cache's totals and state come back while the cards are there
+    }
     llama_prompt_prefetch_stop(prompt_prefetch); // Lamplight 0344: its threads read the model's mapped table
     // Lamplight 0339: the upload rings wait on and free through the cards' backends, which are members declared after
     // them and so would be freed first (a use after free that crashed on Vulkan); free the rings while the backends live

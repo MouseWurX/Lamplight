@@ -1,0 +1,40 @@
+#version 450
+
+// Lamplight 0366: copy the experts the plan found missing from host memory (a pinned host buffer the card reads) into
+// the cache's bank, in 4-byte words. The plan is [n_ids, 2]: the slot, then the expert to copy there or -1.
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout (push_constant) uniform parameter {
+    uint n;         // n_ids
+    uint row_words; // size of an expert in words
+    uint plan_off;  // in ints
+    uint src_off;   // in words
+    uint dst_off;   // in words
+    uint slot_lo;   // this dispatch writes slots [slot_lo, slot_hi) only: a bank bigger than one binding goes in parts
+    uint slot_hi;
+} p;
+
+layout (binding = 0) readonly buffer P {int data_plan[];};
+layout (binding = 1) readonly buffer S {uint data_s[];};
+layout (binding = 2) writeonly buffer D {uint data_d[];};
+
+void main() {
+    const uint i0 = gl_GlobalInvocationID.x;
+    const uint di = gl_NumWorkGroups.x*gl_WorkGroupSize.x;
+    for (uint k = 0; k < p.n; ++k) {
+        const int src_row = data_plan[p.plan_off + p.n + k];
+        if (src_row < 0) {
+            continue;
+        }
+        const uint s = p.src_off + uint(src_row)*p.row_words;
+        const uint slot = uint(data_plan[p.plan_off + k]);
+        if (slot < p.slot_lo || slot >= p.slot_hi) {
+            continue;
+        }
+        const uint d = p.dst_off + (slot - p.slot_lo)*p.row_words;
+        for (uint i = i0; i < p.row_words; i += di) {
+            data_d[d + i] = data_s[s + i];
+        }
+    }
+}

@@ -1651,6 +1651,66 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0371-guppi-in-graph: GUPPI loads the experts pinned and plans the cache inside the graph (LLAMA_GUPPI_PINNED, LLAMA_GUPPI_IN_GRAPH)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, experts-in-RAM branch right after the REGISTER_RAM / PINNED_UPLOAD loop: `p.load_mode = LLAMA_LOAD_MODE_NONE` (only from AUTO) when `ram_fits` and REGISTER_RAM is not on (always on Vulkan), then `LLAMA_MOE_CACHE_IN_GRAPH=1` with load mode none and no processor share. Fill widths: `CUDA_MOE_FILL_BLOCKS` (`ggml/src/ggml-cuda/moe-plan.cu`), `VK_MOE_FILL_GROUPS` (`ggml-vulkan.cpp`). `ggml/src/ggml-rpc/ggml-rpc.cpp` `rpc_supports_op_local` and `rpc_server::supports_op`: no `GGML_OP_CUSTOM`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** `common_params::load_mode` and `LLAMA_LOAD_MODE_*` (upstream's `-lm`); upstream's RPC may learn to carry internal ops (then keep ours refused: the fill holds a host address).
+- **Tests:** `lamplight/tests/guppi.py` (0371 rows); card rows l1, v1 in `lamplight/bench/nemochonk`.
+
+### 0366-moe-cache-in-graph: the card plans the expert cache and copies its misses inside the graph (LLAMA_MOE_CACHE_IN_GRAPH=1)
+- **Where (ggml):** `ggml/include/ggml.h` `GGML_INTERNAL_OP_PARAMS`; `ggml/src/ggml-impl.h` `ggml_internal_op_id`; `ggml/src/ggml.c` `ggml_op_desc` (the op's id). `ggml/src/ggml-moe-plan.h`: the state layout and the plan (`ggml_moe_plan_run`, host and CUDA). CPU: `ggml/src/ggml-cpu/ops.cpp` `ggml_compute_forward_internal`, `ggml_cpu_internal_op_supported` (from `ggml_compute_forward_custom` and `ggml-cpu.cpp` supports_op). CUDA: `ggml/src/ggml-cuda/moe-plan.cu/.cuh` (`moe_plan_kernel`: parallel CRF, one-thread hit moves, warp victim search, its own copy of `ggml_moe_plan_run`'s choices; `moe_fill_kernel` from upstream's `cache_fill`, `GGML_CUDA_MOE_FILL_BLOCKS`); `ggml-cuda.cu` `GGML_OP_CUSTOM` in `ggml_cuda_compute_forward` and supports_op. Vulkan: `vulkan-shaders/moe_plan.comp` (32 invocations, 8 search the lists), `moe_fill.comp` (`GGML_VK_MOE_FILL_GROUPS`), `vulkan-shaders-gen.cpp`, `ggml-vulkan-types.h` `pipeline_moe_plan/fill`, `ggml-vulkan-push-constants.h`, `ggml-vulkan.cpp` `ggml_vk_internal_op_supported`, `ggml_vk_moe_plan`, `ggml_vk_moe_fill` (full barriers around both: they write state and banks the graph does not see; a bank past `maxStorageBufferRange` is filled in parts, push constants `slot_lo/slot_hi`, `GGML_VK_MOE_FILL_PART_SLOTS` test key), `GGML_OP_CUSTOM` in `ggml_vk_build_graph` and supports_op.
+- **Where (llama):** `src/llama-moe-cache.cpp` impl `ig_*` block before `copy()`: `ig_init` (end of the constructor; the NOT USED reasons), `ig_build_plan`, `ig_build_fill`, `in_graph_wanted`, `in_graph_lookup`, `ig_upload`/`ig_download` (state <-> `moe_cache_lru`), `ig_host` (called by `copy()` after a slot-map hit, `copy_experts`, `lend`, `restore`, `restore_behind`, `begin/end_read_layout`), `in_graph_sync` (ends a long read's zone with `ip_end` first, asserts no 0048 slot is lent, runs 0056's `bw_rewarm` before the upload), `log_stats` line. `moe_cache_lru::class_of` uses `ilogb`. `src/llama-graph.cpp` `llm_graph_input_moe_cache` and the in-graph branch of `build_moe_cache_slots`; `src/llama-graph.h` `moe_in_graph_input`; `src/llama-context.cpp` destructor `in_graph_flush`.
+- **Words:** placement only; same words, and the cache's totals match the host plan's.
+- **Re-check on rebase:** upstream has its own internal ops (`ggml_internal_*`, `internal-ops.cu`) and its own cache with an in-graph lookup: keep `ggml_internal_op_id`/`GGML_INTERNAL_OP_PARAMS` as upstream's, and our op ids (`lamplight_moe_*`) apart from theirs.
+- **Tests:** `lamplight/tests/moe-in-graph.py` (Vulkan); card rows `i1`-`i4`, `iv`, `iw` in `lamplight/bench/nemochonk`.
+
+### 0365-route-ahead-after-long-read: no route-ahead slots while a long read's zone is out
+- **Where:** `src/llama-moe-cache.cpp` `get_route_ahead_map` and `ra_copy`: `ip_active` joins `lent || filling || reading`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only (0071 `ip_begin`/`ip_end`, 0351).
+- **Tests:** `lamplight/tests/moe-route-ahead.py` (0365 row).
+
+### 0364-nemochonk-no-mask-pos: Mistral 5 Nano keeps the mask table (0026 off for it)
+- **Where:** `src/llama-context.cpp` constructor, right after `LLAMA_KQ_MASK_POS` is read: `kq_mask_pos = false` for `LLM_ARCH_NEMOCHONK` and `LLM_ARCH_KIMI_K31` (same indexer read in `src/models/kimi-k31.cpp`). Reader: `src/models/nemochonk.cpp` `build_indexer_mask` (`attn->self_attn_mask.raw` into `ggml_lightning_indexer` and `build_top_k_mask`).
+- **Words:** same words (the table and the positions give the same mask).
+- **Re-check on rebase:** any other arch whose graph reads `self_attn_mask.raw` needs the same.
+- **Tests:** `lamplight/tests/moe-route-ahead.py` (0364 row).
+
+### 0363-guppi-drive-default: drive tier on by default when the experts don't fit RAM (LLAMA_GUPPI_DRIVE=0 off)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, `!ram_fits` branch: the 0350 block's condition is now `LLAMA_GUPPI_DRIVE != "0"`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/guppi.py` (0350/0363 row).
+
+### 0362-guppi-threads: processor threads capped when the experts run on the card (on with GUPPI, LLAMA_GUPPI_THREADS)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, experts-in-RAM branch after the REGISTER_RAM / PINNED_UPLOAD loop: `p.cpuparams`, `cpuparams_batch`, `speculative.draft.cpuparams(_batch)` `n_threads` = cap when equal to `common_cpu_get_num_math()` and above it, only with `on_card` and `moe_cache_cpu_share <= 0`.
+- **Words:** thread count only; same words.
+- **Re-check on rebase:** `postprocess_cpu_params` (`common/arg.cpp`) still fills the default before `guppi_plan_load`.
+- **Tests:** `lamplight/tests/guppi.py` (0362 row).
+
+### 0356-nemochonk-bench: Mistral 5 Nano bench kit (no engine change)
+- **Where:** `lamplight/bench/nemochonk/` (`pod-bench.sh`, `summarize.py`, `CONTEXT.md`, `README.md`), run by the stand-in's `lamplight/bench/standin/pod-bench.sh` `kit:<name>` case. Builds Lamplight, stock llama.cpp and chonk.cpp on the pod; rows l1 c1 l2 u1 r1 r2 c2 u2 v1 v2 x2.
+- **Words:** no engine change. The kit checks that Lamplight's MTP and route-ahead rows give plain's words.
+- **Re-check on rebase:** none (bench only). Re-check chonk.cpp's `scripts/build_linux_cuda.sh` flags and its 16 GB command when it moves.
+- **Tests:** the kit is the test (a rented card).
+
+### 0351-moe-route-ahead: experts picked before the mixer go up while it runs (off, LLAMA_MOE_ROUTE_AHEAD=1)
+- **Where:** `src/llama-moe-cache.cpp`: `layer::ra_map` (host I32 [1, n_expert], SPLIT flag, in `ctx_host`, counted in `n_tensors_host`), `ra_on`/`ra_of`/stats, init next to 0041's (`LLAMA_MOE_ROUTE_AHEAD`, `_INLINE` for tests; NOT USED with cpu share > 0 or `LLAMA_MOE_LOOKAHEAD`), `get_route_ahead_map`, `ra_copy` (reads the early picks, `la_prefetch_all(il, {il})` with `la_k`/`la_max` set to the batch's picks), `copy()` dispatches `ra_of` first; log `routed ahead: N lookups, M experts uploaded behind the mixer`. `src/llama-moe-cache.h` (`get_route_ahead_map`). `src/models/nemochonk.cpp` `build_route_ahead` (router logits on the shortcut input, sigmoid unless the bias is on logits, + bias, `argsort_top_k`, `get_rows` of the map on the cache's backend, expanded before the mixer), called in `build_trunk`. `tools/server/server-guppi.cpp`: `LLAMA_GUPPI_ROUTE_AHEAD=1` sets it for nemochonk with experts in RAM.
+- **Words:** placement only (layer's own lookup waits on the event, `la_wait`); same words.
+- **Re-check on rebase:** ours only; 0041's `la_*` side stream; the nemochonk graph's layer order.
+- **Tests:** `lamplight/tests/moe-route-ahead.py`.
+
+### 0350-guppi-drive: drive tier for a brain bigger than RAM plus card (off, LLAMA_GUPPI_DRIVE=1)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, in the `!ram_fits` branch after the "don't fit free RAM" warning: sets `LLAMA_MOE_DRIVE=1` and `LLAMA_MOE_RAM_CACHE_MIB` (free RAM less RAM_FREE less 2048) unless hand-set.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/guppi.py` (0350 row in the 0341 block).
+
+### 0349-nemochonk: Mistral 5 Nano / Flash (upstream #35028, #35052, #35206)
+- **Where:** `src/models/nemochonk.cpp` (new: hparams, tensors, trunk with 3-stream wide residual, GDP mixer via `build_recurrent_attn` with 3 Householder steps padded to a square state, MQA with the indexer's top-k mask, MoE with latent down/up and shortcut read, MTP graph); `src/models/models.h` (`llama_model_nemochonk`); `src/llama-model.cpp` (`llama_model_mapping`, `create_memory`: `needs_mem_idx` and the qwen4exp filter list include `LLM_ARCH_NEMOCHONK`, `filter_idx = filter_attn`; rope type none); `src/llama-arch.{h,cpp}` (arch, `router_bias_space`, `ssm.decay_min`, `hc_head_read`, `hc_moe_read`; hybrid, rs-rollback, no-save lists); `src/llama-hparams.{h,cpp}` (`ssm_householder_count`, `relu_clamp`, `router_bias_on_logits`, `ssm_decay_min`); `src/llama-graph.{h,cpp}` (`build_relu_clamp` in `build_ffn` / `build_moe_ffn` RELU_SQR, router bias on logits, `build_attn(... , mask)` on the KV overload: `kq_mask = mask ? mask : raw`, Progressive Memory's `tiers_can` needs `mask == nullptr`; `llm_graph_input_rs::n_rep_stride`); `src/llama-context.cpp` (`auto_fkvr` off for nemochonk; `rs_replay` list); `src/llama-memory-recurrent.cpp` (pending k/v/gb rows times the Householder steps); `src/models/delta-net-base.cpp` (`build_recurrent_attn_replay` n_steps); converter `conversion/nemochonk.py`, `conversion/{mistral,pixtral}.py`, `convert_hf_to_gguf.py`, `gguf-py/gguf/{constants,gguf_writer,tensor_mapping}.py`; `models/templates/mistralai-NemoChonk.jinja`; `tools/mtmd/mtmd-{image,impl,model}*` (vision preprocessing); `tests/test-llama-archs.cpp`, `tests/test-mtmd-impl.cpp`.
+- **Words:** a new brain; nothing else changes. The `relu_clamp` and router-bias hooks are 0 / off for every other brain.
+- **Re-check on rebase:** drop the port when the base reaches upstream `67c5ad3dd`; keep Lamplight's `build_attn` mask handling (0039 tiers) and the `create_memory` list.
+- **Tests:** `test-llama-archs -a nemochonk` (CPU, Vulkan on llvmpipe: OK).
 ### 0361-guppi-mmproj-ram: a dense brain that can't fit beside the picture reader sends it to RAM (Dec 20, Glimmer 1.5 card run)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after the first `measure_line()`: dense brain (`b.exps_bytes == 0`), reader on the card (`mm_mib > 0`), and the sharpest-to-smallest layout's last (q8_0) at `na` (4096) not fitting `avail` -> `p.mmproj_use_gpu = false`, `p.mmproj_device = nullptr`, `mm_on_card` cleared, `measure_line()` again; `mm_moved`; plan JSON `mmproj_ram`.
 - **Keys:** `LLAMA_GUPPI_MMPROJ_RAM=0` (never move it).
