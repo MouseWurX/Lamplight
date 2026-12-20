@@ -5219,6 +5219,7 @@ struct llama_moe_cache::impl {
     bool   bw_zero_test_skip = getenv("LLAMA_MOE_CACHE_BORROW_ALL_GROUPS_TEST_NO_ZERO") != nullptr;
     bool   group_split_ran = false; // Lamplight 0346: 0339 split a group into runs
     bool   bw_vk = false;           // Lamplight 0348: the cache lends through Vulkan
+    bool   bw_sync_logged = false;  // Lamplight 0370
     size_t        bw_moved = 0, bw_dropped = 0, bw_clears = 0;
 
     // Lamplight 0343 (LLAMA_MOE_TOUCH_RAM=1, off unless set): the experts kept in RAM are memory-mapped from the brain
@@ -5831,6 +5832,18 @@ struct llama_moe_cache::impl {
         if (peak > bw_own + bw_lend) {
             GGML_ABORT("MoE cache borrowed reading: a graph needs %zu bytes of working memory, only %zu can be lent", peak, bw_own + bw_lend);
         }
+        // Lamplight 0370 vk-lend-sync: on Vulkan, copies into the cache (0057's pinned ring, the misses of the last step,
+        // read-ahead, the moves below) wait in an open compute context until the next submit, while the graph's inputs
+        // are written at once. A copy still waiting for a slot this graph now borrows would land on top of the inputs
+        // (positions, row ids) after they were set: the desktop runs lost the card in the first index-reading ops
+        // (vk-lend7/8, the indexer's GET_ROWS/SET_ROWS). So the card finishes every queued copy before the inputs are
+        // set. The software test (moe-borrow.py, processor) showed the same race: three same-words checks failed
+        // without it and pass with it, so it is on for every card. LLAMA_MOE_CACHE_BORROW_SYNC=0 turns it off.
+        const char * bsync = getenv("LLAMA_MOE_CACHE_BORROW_SYNC");
+        const bool do_sync = bsync ? atoi(bsync) != 0 : true;
+        if (do_sync && bw_dev >= 0 && (size_t) bw_dev < devices.size() && devices[bw_dev].backend) {
+            ggml_backend_synchronize(devices[bw_dev].backend);
+        }
         for (int32_t ig : bw_order) {
             const int32_t dead = bw_lent_slots(ig, peak);
             if (dead > 0) {
@@ -5843,6 +5856,13 @@ struct llama_moe_cache::impl {
                     // group is the biggest), so say it
                     LLAMA_LOG_WARN("llama_moe_cache: !!! borrowed reading: a short graph of %.2f MiB ran past group %d's slots\n", bw_cur_peak/1048576.0, ig);
                 }
+            }
+        }
+        if (do_sync && bw_dev >= 0 && (size_t) bw_dev < devices.size() && devices[bw_dev].backend) {
+            ggml_backend_synchronize(devices[bw_dev].backend); // 0370: the moves out of the lent slots are done too
+            if (!bw_sync_logged) {
+                bw_sync_logged = true;
+                LLAMA_LOG_INFO("llama_moe_cache: borrowed reading: the card finishes its queued copies before a borrowed step's inputs are set (Lamplight 0370)\n");
             }
         }
     }
