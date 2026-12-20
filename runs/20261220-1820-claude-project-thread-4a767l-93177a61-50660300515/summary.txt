@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: CHECK
 NVIDIA L40S, 595.112.13, 46068 MiB
 vulkan device: 1
 total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
@@ -7,6 +7,7 @@ built on the pod: 93177a6
 Tests
   lt-glimmer-cuda  pass  ALL PASS
   lt-glimmer-small-cuda pass  ALL PASS
+  lt-glimmer-small-vk pass  ALL PASS
   lt-glimmer-vk    pass  ALL PASS
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
