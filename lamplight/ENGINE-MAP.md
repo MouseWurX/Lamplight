@@ -1651,6 +1651,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0358-pinned-kit: other projects' kits on the stand-in by pinned URL and sha256 (no engine change)
+- **Where:** `lamplight/bench/pinned/pod-bench.sh`, run by `lamplight/bench/standin/pod-bench.sh`'s `kit:<name>` case; reads `EXTRA_ROWS` (the request's `Standin-Rows`).
+- **Re-check on rebase:** nothing upstream; keep the stand-in's `kit:` case and the `EXTRA_ROWS` name.
+- **Tests:** `lamplight/tests/pinned-kit.sh <checkout>`.
+
 ### 0355-vk-scratch-presize: Vulkan scratch buffers sized up front (GGML_VK_PREALLOC_*_MIB, diagnosis, off)
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` backend context init, right after `ctx->prealloc_size_split_k = 0;`: the three sizes read from the keys; `ggml_vk_preallocate_buffers` then makes them that big at first use.
 - **Words:** same.
