@@ -6573,16 +6573,27 @@ vk_subbuffer ggml_vk_tensor_subbuffer(
 
     // Lamplight 0368 vk-range-check: GGML_VK_RANGE_CHECK=1 logs (up to 64 times) every tensor whose descriptor runs past
     // its Vulkan buffer or past maxStorageBufferRange (diagnosis for the lending fault; off, costs nothing when unset).
-    static const bool range_check = getenv("GGML_VK_RANGE_CHECK") != nullptr;
-    if (range_check) {
-        static int n_logged = 0;
+    // Lamplight 0369: also against the tensor's own ggml buffer (a lent part is a window of the cache's Vulkan buffer,
+    // so running past the window stays inside buffer->size and 0368 missed it)
+    if (ggml_vk_range_check_on()) {
         const size_t range_max = ctx->device->properties.limits.maxStorageBufferRange;
-        if ((offset + size > buffer->size || size > range_max) && n_logged++ < 64) {
+        const ggml_tensor * owner = tensor->view_src ? tensor->view_src : tensor;
+        bool past_own = false;
+        if (owner->buffer != nullptr && owner->data != nullptr) {
+            const char * b0 = (const char *) ggml_backend_buffer_get_base(owner->buffer);
+            const char * t0 = (const char *) tensor->data;
+            past_own = t0 < b0 || t0 + ggml_nbytes(tensor) > b0 + ggml_backend_buffer_get_size(owner->buffer);
+        }
+        if ((offset + size > buffer->size || size > range_max || past_own) && ggml_vk_range_check_take()) {
             const auto * buf_ctx = tensor->buffer ? (const ggml_backend_vk_buffer_context *) tensor->buffer->context : nullptr;
             GGML_LOG_WARN("ggml_vulkan: range check: %s (%s, %s) in %s: offset %zu + size %zu > buffer %zu or range max %zu (view_src %s)\n",
                     tensor->name, ggml_op_name(tensor->op), ggml_type_name(tensor->type),
                     buf_ctx ? buf_ctx->name.c_str() : "?", offset, size, (size_t) buffer->size, range_max,
                     tensor->view_src ? tensor->view_src->name : "-");
+            if (past_own) {
+                GGML_LOG_WARN("ggml_vulkan: range check: %s runs past its own ggml buffer (%s, %zu bytes)\n", tensor->name,
+                        ggml_backend_buffer_name(owner->buffer), ggml_backend_buffer_get_size(owner->buffer));
+            }
         }
     }
 
