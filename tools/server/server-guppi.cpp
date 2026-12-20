@@ -1408,6 +1408,23 @@ void guppi_plan_load(common_params & p) {
                 notes.push_back(std::string(k) + "=1 (card-tested winner with the experts in RAM)");
             }
         }
+        // Lamplight 0362: with every layer on the card and no expert misses computed on the processor, the processor
+        // threads only wait on the card, and many of them cost time in every step's sync (rented L40S, 128 cores, Mistral
+        // Nano 5 held to 16 GB, Dec 20: 64 threads wrote 34 tok/s and read 294, 8 threads 39 and 551, same words).
+        // Threads the owner set by hand (any count but the default) stay as set. LLAMA_GUPPI_THREADS (default 8; 0 = off).
+        if (on_card && p.moe_cache_cpu_share <= 0.0f) {
+            const int cap  = (int) env_num("LLAMA_GUPPI_THREADS", 8);
+            const int dflt = common_cpu_get_num_math();
+            for (common_cpu_params * cp : { &p.cpuparams, &p.cpuparams_batch, &p.speculative.draft.cpuparams, &p.speculative.draft.cpuparams_batch }) {
+                if (cap > 0 && cp->n_threads == dflt && dflt > cap) {
+                    cp->n_threads = cap;
+                }
+            }
+            if (cap > 0 && dflt > cap && p.cpuparams.n_threads == cap) {
+                notes.push_back("processor threads " + std::to_string(dflt) + " -> " + std::to_string(cap) +
+                                ": the experts run on the card, the threads only wait on it (LLAMA_GUPPI_THREADS=0 keeps them)");
+            }
+        }
         // Lamplight 0351: a brain that picks its experts before the mixer (Mistral Nano 5's shortcut MoE) uploads the
         // misses while the mixer runs. Off until a card run shows a gain: LLAMA_GUPPI_ROUTE_AHEAD=1 turns it on here.
         if (b.arch == "nemochonk" && on_card && env_str("LLAMA_GUPPI_ROUTE_AHEAD") == "1" && env_str("LLAMA_MOE_ROUTE_AHEAD").empty()) {

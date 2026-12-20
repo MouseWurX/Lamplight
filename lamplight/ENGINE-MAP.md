@@ -1637,6 +1637,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0362-guppi-threads: processor threads capped when the experts run on the card (on with GUPPI, LLAMA_GUPPI_THREADS)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, experts-in-RAM branch after the REGISTER_RAM / PINNED_UPLOAD loop: `p.cpuparams`, `cpuparams_batch`, `speculative.draft.cpuparams(_batch)` `n_threads` = cap when equal to `common_cpu_get_num_math()` and above it, only with `on_card` and `moe_cache_cpu_share <= 0`.
+- **Words:** thread count only; same words.
+- **Re-check on rebase:** `postprocess_cpu_params` (`common/arg.cpp`) still fills the default before `guppi_plan_load`.
+- **Tests:** `lamplight/tests/guppi.py` (0362 row).
+
 ### 0356-nemochonk-bench: Mistral 5 Nano bench kit (no engine change)
 - **Where:** `lamplight/bench/nemochonk/` (`pod-bench.sh`, `summarize.py`, `CONTEXT.md`, `README.md`), run by the stand-in's `lamplight/bench/standin/pod-bench.sh` `kit:<name>` case. Builds Lamplight, stock llama.cpp and chonk.cpp on the pod; rows l1 c1 l2 u1 r1 r2 c2 u2 v1 v2 x2.
 - **Words:** no engine change. The kit checks that Lamplight's MTP and route-ahead rows give plain's words.

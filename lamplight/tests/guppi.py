@@ -405,6 +405,16 @@ try:
         check('0350: experts short of RAM: drive tier off by default, on with LLAMA_GUPPI_DRIVE=1',
               not any('LLAMA_MOE_DRIVE=1' in n for n in pld0.get('notes', [])) and
               any('LLAMA_MOE_DRIVE=1' in n for n in pld1.get('notes', [])), (pld0.get('notes'), pld1.get('notes')))
+        # 0362: experts on the card, none computed on the processor: GUPPI caps the default thread count (LLAMA_GUPPI_THREADS)
+        # (serve() passes -t 2; a -t equal to the default count stands for "not set by hand")
+        import multiprocessing
+        dflt = str(max(2, multiprocessing.cpu_count()))   # common_cpu_get_num_math(): physical cores x SMT (at most 2)
+        plt1, _ = plan_at(home_at[0], {'LLAMA_GUPPI_THREADS': '1'}, ('-np', '1', '-t', dflt))
+        plt0, _ = plan_at(home_at[0], {'LLAMA_GUPPI_THREADS': '0'}, ('-np', '1', '-t', dflt))
+        plth, _ = plan_at(home_at[0], {'LLAMA_GUPPI_THREADS': '1'}, ('-np', '1', '-t', '1000'))
+        thr = lambda pl: any('processor threads' in n for n in pl.get('notes', []))
+        check('0362: default threads capped with experts on the card; off with LLAMA_GUPPI_THREADS=0; hand-set -t kept',
+              (os.cpu_count() or 1) <= 1 or (thr(plt1) and not thr(plt0) and not thr(plth)), (plt1.get('notes'), plt0.get('notes'), plth.get('notes')))
         pla, _ = plan_at(home_at[0], {'LLAMA_GUPPI_STATIC_EXPS_MIB': '3'})
         check('LLAMA_GUPPI_STATIC_EXPS_MIB=3: at least 3 MiB of experts stay on the card (2 of 8 layers here)',
               any('experts of 2 layer(s)' in n for n in pla.get('notes', [])), pla.get('notes'))
