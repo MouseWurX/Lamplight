@@ -110,6 +110,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
 - `lamplight/ci/build-ui.sh`: builds the web UI from our source for releases (0298).
 - `lamplight/ci/brainengine-json.sh` (0337): writes `bob-brainengine.json` beside llama-server in every download and desktop engine folder (Bob reads the build from it). No llama.cpp file changes.
+- `.github/workflows/lamplight.yml` `detect` / `linux` Pack (0359): Linux CUDA built with the oldest official Ubuntu CUDA build (12.8 at b12359), pack fails on another `libcudart` major; `brainengine-json.sh` adds `"cuda"`. No llama.cpp file changes.
 - `lamplight/AGENTS.md`, `CONTEXT.md` in each `lamplight/` working folder, `lamplight/_archive/`, `lamplight/ci/check-paths.sh` (0323): the routing guide, folder contracts, archive and the named-paths check. Root `CLAUDE.md` is one line pointing at `lamplight/AGENTS.md`; root `AGENTS.md` stays llama.cpp's. No llama.cpp file changes.
 
 ## Where the engine can reach the network

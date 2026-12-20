@@ -66,9 +66,12 @@ jobs:
           # The CUDA version of the official Windows CUDA zip for this tag (the newest, as Bob picks), so our
           # ggml-cuda.dll uses the same CUDA runtime as the cudart and cublas DLLs beside it.
           cudaver=$(gh release view "$tag" -R ggml-org/llama.cpp --json assets --jq '.assets[].name' | sed -n 's/^llama-.*-bin-win-cuda-\([0-9.]*\)-x64\.zip$/\1/p' | sort -V | tail -1)
-          # Nov 26: the same for Linux, from the official Ubuntu CUDA build (Bob puts its cudart beside our libggml-cuda.so);
-          # no official Ubuntu CUDA build = the Windows one's version.
-          cudaverlinux=$(gh release view "$tag" -R ggml-org/llama.cpp --json assets --jq '.assets[].name' | sed -n 's/^llama-.*-bin-ubuntu-cuda-\([0-9.]*\)-x64\.\(zip\|tar\.gz\)$/\1/p' | sort -V | tail -1)
+          # Nov 26: the same for Linux, from the official Ubuntu CUDA build; no official Ubuntu CUDA build = the Windows one's version.
+          # Lamplight 0359 (Dec 20, handoffs #92): the OLDEST official Ubuntu CUDA build, not the newest. b12359 has two
+          # (12.8 and 13.5) and neither carries a CUDA runtime; Bob installs over the 12.8 one, whose machines (and the
+          # rented cards) have the CUDA 12 runtime. Releases 51 and 52 took 13.5, so libggml-cuda.so needed libcudart.so.13
+          # and Bob refused the install. 12.8 also runs on older drivers (570 on; 13.x needs 580) and knows Blackwell (sm_120).
+          cudaverlinux=$(gh release view "$tag" -R ggml-org/llama.cpp --json assets --jq '.assets[].name' | sed -n 's/^llama-.*-bin-ubuntu-cuda-\([0-9.]*\)-x64\.\(zip\|tar\.gz\)$/\1/p' | sort -V | head -1)
           [ -n "$cudaverlinux" ] || cudaverlinux="$cudaver"
           echo "patches touch ggml: $ggml, CUDA: $cuda; official CUDA zip: $cudaver; official Ubuntu CUDA build: $cudaverlinux"
           { echo "ggml=$ggml"; echo "cuda=$cuda"; echo "cudaver=$cudaver"; echo "cudaverlinux=$cudaverlinux"; echo "tag=$tag"; } >> "$GITHUB_OUTPUT"
@@ -253,6 +256,15 @@ jobs:
           # card Bob leaves both out (the CUDA download has no Vulkan file, and one card must not show up twice).
           cp ggml-vulkan/ggml-vulkan.dll "$out/"
           if [ -f llama.cpp/lamplight/ci/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/ci/lamplight-vulkan.json "$out/"; fi
+          # 0359: our libggml-cuda.so must need the CUDA runtime of the official Ubuntu CUDA build Bob puts it over
+          # (libcudart.so.12 for 12.8), never another one (releases 51 and 52 needed .so.13: Bob refused them, handoffs #92)
+          if [ -f "$out/libggml-cuda.so" ]; then
+            want="${{ needs.detect.outputs.cudaverlinux }}"; want="${want%%.*}"
+            need=$(objdump -p "$out/libggml-cuda.so" | awk '/NEEDED/ {print $2}' | sed -n 's/^libcudart\.so\.\([0-9]*\)$/\1/p')
+            echo "libggml-cuda.so needs libcudart.so.$need (official Ubuntu CUDA build: ${{ needs.detect.outputs.cudaverlinux }})"
+            [ "$need" = "$want" ] || { echo "::error::libggml-cuda.so needs libcudart.so.$need, but the official Ubuntu CUDA build is ${{ needs.detect.outputs.cudaverlinux }}"; exit 1; }
+            export BE_CUDA="${{ needs.detect.outputs.cudaverlinux }}"
+          fi
           bash llama.cpp/lamplight/ci/brainengine-json.sh "$out" "$BEV" "$TAG" "$GITHUB_SHA" # 0337: Bob reads the true build (handoffs #69)
           if [ -f llama.cpp/build/bin/Release/mask-pos-check.exe ]; then cp llama.cpp/build/bin/Release/mask-pos-check.exe "$out/"; fi
           if [ -f llama.cpp/build/bin/Release/moe-round-check.exe ]; then cp llama.cpp/build/bin/Release/moe-round-check.exe "$out/"; fi
@@ -374,6 +386,15 @@ jobs:
           # Nov 26: our own Vulkan backend (job linux-vulkan), like Windows; Bob leaves it out on an NVIDIA card
           cp -P vulkan-out/libggml-vulkan.so* "$out/"
           if [ -f llama.cpp/lamplight/ci/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/ci/lamplight-vulkan.json "$out/"; fi
+          # 0359: our libggml-cuda.so must need the CUDA runtime of the official Ubuntu CUDA build Bob puts it over
+          # (libcudart.so.12 for 12.8), never another one (releases 51 and 52 needed .so.13: Bob refused them, handoffs #92)
+          if [ -f "$out/libggml-cuda.so" ]; then
+            want="${{ needs.detect.outputs.cudaverlinux }}"; want="${want%%.*}"
+            need=$(objdump -p "$out/libggml-cuda.so" | awk '/NEEDED/ {print $2}' | sed -n 's/^libcudart\.so\.\([0-9]*\)$/\1/p')
+            echo "libggml-cuda.so needs libcudart.so.$need (official Ubuntu CUDA build: ${{ needs.detect.outputs.cudaverlinux }})"
+            [ "$need" = "$want" ] || { echo "::error::libggml-cuda.so needs libcudart.so.$need, but the official Ubuntu CUDA build is ${{ needs.detect.outputs.cudaverlinux }}"; exit 1; }
+            export BE_CUDA="${{ needs.detect.outputs.cudaverlinux }}"
+          fi
           bash llama.cpp/lamplight/ci/brainengine-json.sh "$out" "$BEV" "$TAG" "$GITHUB_SHA" # 0337: Bob reads the true build (handoffs #69)
           cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
           cp llama.cpp/README.md "$out/README-Lamplight.md"; cp llama.cpp/lamplight/PATCHES.md "$out/PATCHES-Lamplight.md"
