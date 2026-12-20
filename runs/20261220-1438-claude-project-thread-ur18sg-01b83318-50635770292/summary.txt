@@ -8,6 +8,7 @@ t1   Lamplight CUDA, GUPPI, 8 threads     39.2/41.1/38.2                    551 
 h1   Lamplight CUDA, stock's settings by hand 48.1/50.3/46.2                    339   -             38      43024 MiB, 46068 MiB MemAvailable:   1413459012 kB
 h2   Lamplight CUDA, stock's settings by hand 41.7/44.1/40.7                    264   -             10      42932 MiB, 46068 MiB MemAvailable:   1460266636 kB
 u1   stock llama.cpp                      54.4/56.7/52.7                    496   -             32      43894 MiB, 46068 MiB MemAvailable:   1429944256 kB
+c2   chonk.cpp                            63.8/66.5/62.1                    510   -             37      43902 MiB, 46068 MiB MemAvailable:   1413551936 kB
 
 words t1 vs u1 prompt a: same
 words t1 vs u1 prompt b: same
