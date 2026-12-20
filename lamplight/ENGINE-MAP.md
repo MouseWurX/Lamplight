@@ -1637,6 +1637,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0350-guppi-drive: drive tier for a brain bigger than RAM plus card (off, LLAMA_GUPPI_DRIVE=1)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, in the `!ram_fits` branch after the "don't fit free RAM" warning: sets `LLAMA_MOE_DRIVE=1` and `LLAMA_MOE_RAM_CACHE_MIB` (free RAM less RAM_FREE less 2048) unless hand-set.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/guppi.py` (0350 row in the 0341 block).
+
 ### 0349-nemochonk: Mistral 5 Nano / Flash (upstream #35028, #35052, #35206)
 - **Where:** `src/models/nemochonk.cpp` (new: hparams, tensors, trunk with 3-stream wide residual, GDP mixer via `build_recurrent_attn` with 3 Householder steps padded to a square state, MQA with the indexer's top-k mask, MoE with latent down/up and shortcut read, MTP graph); `src/models/models.h` (`llama_model_nemochonk`); `src/llama-model.cpp` (`llama_model_mapping`, `create_memory`: `needs_mem_idx` and the qwen4exp filter list include `LLM_ARCH_NEMOCHONK`, `filter_idx = filter_attn`; rope type none); `src/llama-arch.{h,cpp}` (arch, `router_bias_space`, `ssm.decay_min`, `hc_head_read`, `hc_moe_read`; hybrid, rs-rollback, no-save lists); `src/llama-hparams.{h,cpp}` (`ssm_householder_count`, `relu_clamp`, `router_bias_on_logits`, `ssm_decay_min`); `src/llama-graph.{h,cpp}` (`build_relu_clamp` in `build_ffn` / `build_moe_ffn` RELU_SQR, router bias on logits, `build_attn(... , mask)` on the KV overload: `kq_mask = mask ? mask : raw`, Progressive Memory's `tiers_can` needs `mask == nullptr`; `llm_graph_input_rs::n_rep_stride`); `src/llama-context.cpp` (`auto_fkvr` off for nemochonk; `rs_replay` list); `src/llama-memory-recurrent.cpp` (pending k/v/gb rows times the Householder steps); `src/models/delta-net-base.cpp` (`build_recurrent_attn_replay` n_steps); converter `conversion/nemochonk.py`, `conversion/{mistral,pixtral}.py`, `convert_hf_to_gguf.py`, `gguf-py/gguf/{constants,gguf_writer,tensor_mapping}.py`; `models/templates/mistralai-NemoChonk.jinja`; `tools/mtmd/mtmd-{image,impl,model}*` (vision preprocessing); `tests/test-llama-archs.cpp`, `tests/test-mtmd-impl.cpp`.
 - **Words:** a new brain; nothing else changes. The `relu_clamp` and router-bias hooks are 0 / off for every other brain.

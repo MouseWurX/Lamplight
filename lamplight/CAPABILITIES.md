@@ -70,16 +70,16 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 ## Index by area
 
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
-- [Lab: look inside and steer](#lab-look-inside-and-steer) (14)
-- [Brain families and file types](#brain-families-and-file-types) (28)
-- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (17)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (53)
+- [Lab: look inside and steer](#lab-look-inside-and-steer) (15)
+- [Brain families and file types](#brain-families-and-file-types) (29)
+- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (54)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
-- [Server and API](#server-and-api) (30)
+- [Server and API](#server-and-api) (33)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (25)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (12)
-- [Other](#other) (5)
+- [Other](#other) (8)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -113,12 +113,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0021 expert-trace-kept | the trace read from kept copies, no callback | `GGML_ASSERT` | on request (route, request field or flag) | - | all | card (partly; note says some is unmeasured) | Lamplight | in 50 + next |
 | 0029 split-timing | where a word's time goes | `GGML_SCHED_TIMING=N` | off | - | all | tests only (no card noted) | Lamplight | in 50 + next |
 | 0033 sched-overlap-log | does the processor already work while the card does? | `GGML_SCHED_OVERLAP_LOG=N` | off (its key turns it on) | - | all | tests only (no card noted) | upstream | in 50 + next |
-| 0315 live-cvec-act-dump | a control vector set live, and the hidden state after every layer (lab only, off) | `LAMPLIGHT_LIVE_CONTROL_VECTOR=1`, `--control-vector`, `--control-vector-scaled`, `GET /control-vector`, `POST /control-vector` +1 | off (lab only) | - | all | card | Forge | next only |
-| 0329 refusal-dial | Bob's live refusal dial, a gated projection set without a reload (off) | `LAMPLIGHT_REFUSAL_DIAL=1`, `--refusal-dial`, `POST /context`, `GET /props`, `--control-vector-scaled` | off (its key turns it on) | - | all | card | Lamplight | next only (PR open) |
-| 0330 refusal-dial-inkling | Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off) | `LAMPLIGHT_REFUSAL_DIAL=1`, `--refusal-dial`, `--control-vector` | off (its key turns it on) | - | all | card | Lamplight | next only (PR open) |
-| 0336 cvector-qwen4 | llama-cvector-generator reads Qwen 4's wide layer output | `llama-cvector-generator` | on (tool) | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 | 0315 live-cvec-act-dump | a control vector set live, and the hidden state after every layer (lab only, off) | `LAMPLIGHT_LIVE_CONTROL_VECTOR=1`, `--control-vector`, `--control-vector-scaled`, `GET /control-vector`, `POST /control-vector` +1 | off (lab only) | - | all | card | Forge | not in a commit (notes only) |
 | 0332 act-dump-qwen4 | act-dump's stream on Qwen 4 (hc mean), and the stream entering a layer (lab only) | `--act-at` | off (lab only) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0336 cvector-qwen4 | llama-cvector-generator reads Qwen 4's wide layer output | `--control-vector` | on | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Brain families and file types
 
@@ -152,6 +149,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0284 upstream-qwen4-mtp | Qwen4's MTP head as the reference runs it (upstream #33778, #33702) | - | on for that brain's files | - | all | card (partly; note says some is unmeasured) | upstream #33778, #33702, #33734, Avalon | not in a commit (notes only) |
 | 0312 ergo | Amazon Ergo, and cut Ergo with a different expert count per layer | - | on for that brain's files | - | all | card (partly; note says some is unmeasured) | upstream #33485, #33735, Forge | not in a commit (notes only) |
 | 0322 inkling-f16-bias | on by default since its card test (lossless and faster); LLAMA_INKLING_F16_BIAS=0 turns it off. With flash attention and an f16 mask,... | `LLAMA_INKLING_F16_BIAS=0` | on | - | all | card | Lamplight | not in a commit (notes only) |
+| 0330 refusal-dial-inkling | Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off) | `--control-vector`, `POST /context` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Guessing ahead (MTP, drafts, n-gram, trees)
 
@@ -174,6 +172,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0265 dspine-drafter | Tencent's DSpine drafters as dflash files | `--spec-type` | off | - | all | not on a card yet | FLYX | not in a commit (notes only) |
 | 0266 drafter-rings | a drafter's memory as a sliding ring (off unless LLAMA_DRAFT_WINDOW) | `LLAMA_DRAFT_WINDOW=<positions>` | off | - | all | not on a card yet | FLYX, Strata | not in a commit (notes only) |
 | 0267 drafter-requant | draft weights quantized once into a cached copy (off unless LLAMA_DRAFT_WEIGHTS) | `LLAMA_DRAFT_WEIGHTS=q8_0\|q6_k\|q5_k\|q4_k\|q4_0`, `LLAMA_DRAFT_WEIGHTS_DIR` | off | - | all | not on a card yet | FLYX | not in a commit (notes only) |
+| 0328 guppi-mtp-fit | on with GUPPI. Asked by the owner via Bob (Dec 13, #54: "GUPPI must fit MTP on 16 GB"; the least used experts go to RAM first) and #53.... | `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_HOME_CHAT=native`, `LLAMA_GUPPI_STEP_MAX`, `LLAMA_GUPPI_TEST_OVER_MIB`, `LLAMA_GUPPI_WHOLE_CHAT_MIN` +8 | ? | - | all | card (partly; note says some is unmeasured) | Forge | not in a commit (notes only) |
+| 0342 guppi-mtp-ram-share | MTP off when most experts live in RAM (Lightsmith, handoffs #77 card run) | `LLAMA_GUPPI_MTP_RAM_SHARE=0`, `LLAMA_GUPPI_MTP_RAM_SHARE`, `--n-cpu-moe` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Expert cache and expert memory (MoE)
 
@@ -232,6 +232,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0286 warm-pin-live | the warm tier pinned and unpinned live (POST /context `trim_ram` `unpin` / `pin`) | `LLAMA_EXPERT_WARM_MIB`, `LLAMA_EXPERT_WARM_HEADROOM_MIB`, `--load-mode` | on request (route, request field or flag) | - | all | card (partly; note says some is unmeasured) | Strata | not in a commit (notes only) |
 | 0326 moe-lora-share | LoRAs on expert weights next to the processor share, and heal adapters for stand-ins | `LLAMA_MOE_CACHE_LORA_SHARE=0`, `LLAMA_MOE_STANDIN_HEAL=1`, `LLAMA_MOE_STANDIN`, `--moe-cache-cpu-share` | on | - | all | card | Lamplight | not in a commit (notes only) |
 | 0327 act-experts | what each expert really sees, per layer and per expert files (lab only, off) | `LLAMA_MOE_STANDIN`, `--act-layers`, `--act-step` | off (lab only) | - | all | card | Lamplight | not in a commit (notes only) |
+| 0340 guppi-ot-experts | GUPPI sends experts home beside hand-set -ot (Lightsmith, handoffs #77 follow-up) | `LLAMA_GUPPI_OT_EXPERTS=0`, `--n-cpu-moe`, `--fit` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Chat memory (KV cache) and context
 
@@ -295,6 +296,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0303 health-loading | the health check says "starting" while the model loads (`LAMPLIGHT_HEALTH_LOADING`) | `LAMPLIGHT_HEALTH_LOADING=204`, `GET /health` | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0324 guppi-default-on | GUPPI (0287) is on by default (the owner, Dec 13: "turn him on, and get him fucking working!"; his rule since Dec 6: every dial set by... | `LLAMA_GUPPI=0`, `LLAMA_GUPPI_TURBO`, `LLAMA_GUPPI_YARN`, `LLAMA_GUPPI_RAM`, `LLAMA_GUPPI_GAME` +2 | off (Turbo only) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0325 guppi-desktop-fixes | on with GUPPI (fixes from the first default-on desktop run, Dec 13, 5070 Ti, 31 GB RAM with ~17 GB free). (1) A whole brain with no room... | `LLAMA_MOE_REGISTER_RAM`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_TEST_STEP` | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0335 guppi-vk-parity | GUPPI on Vulkan as on CUDA (the owner, Dec 17) | `LLAMA_GUPPI_HEAT_SLOW_C`, `LLAMA_GUPPI_HEAT_C`, `LLAMA_VK_SCRATCH_LOG=1`, `LLAMA_WARMUP_FULL_STEP=1`, `LLAMA_GUPPI_VK_WARM=0` +7 | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0341 guppi-static-exps | experts RAM can't hold stay on the card (Lightsmith, handoffs #77 card run) | `LLAMA_GUPPI_STATIC_EXPS=0`, `LLAMA_GUPPI_STATIC_EXPS_MIB=N`, `LLAMA_GUPPI_TEST_RAM_AVAIL_MIB`, `--n-cpu-moe` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0350 guppi-drive | drive tier for a brain bigger than RAM plus card (off, LLAMA_GUPPI_DRIVE=1) | `LLAMA_GUPPI_DRIVE=1`, `LLAMA_MOE_DRIVE=1`, `LLAMA_MOE_RAM_CACHE_MIB`, `LLAMA_GUPPI_RAM_FREE_MIB` | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -363,12 +367,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0331 ple2 | a second hash head into freed rows of the word-pair table (Models, word-table model 1b) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0333 ple2-layers | the second hash head adds at every listed layer (Models #65) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0334 ple2-table | the second hash head's own table (Models #65, spec section 1c) | - | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
-| 0335 guppi-vk-parity | GUPPI on Vulkan as on CUDA (the owner, Dec 17) | `LLAMA_GUPPI_HEAT_SLOW_C`, `LLAMA_GUPPI_VK_WARM=0`, `LLAMA_GUPPI_FREE_FIX=0`, `LLAMA_GUPPI_SETTLE_HEADROOM_MIB`, `LLAMA_GUPPI_VK_MARGIN_MIB`, `LLAMA_GUPPI_VK_LEND=1`, `LLAMA_VK_SCRATCH_LOG=1` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
-| 0337 bob-brainengine-json | every engine folder carries bob-brainengine.json with the true build (Bob, handoffs #69) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
-| 0338 fit-overrides | --fit works next to hand-set -ot, which stay first (Lightsmith, handoffs #77) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
-| 0340 guppi-ot-experts | GUPPI sends the experts to RAM beside hand-set -ot that place no expert (Lightsmith, handoffs #77) | `LLAMA_GUPPI_OT_EXPERTS=0` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
-| 0341 guppi-static-exps | experts that free RAM can't hold stay on the card, whole layers (Lightsmith, handoffs #77) | `LLAMA_GUPPI_STATIC_EXPS=0`, `LLAMA_GUPPI_STATIC_EXPS_MIB` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
-| 0342 guppi-mtp-ram-share | MTP drafting off when under half the experts sit on the card (Lightsmith, handoffs #77) | `LLAMA_GUPPI_MTP_RAM_SHARE` (0 = off) | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
+| 0337 bob-brainengine-json | the build marker Bob reads, in every engine folder (Bob, handoffs #69) | - | ? | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
+| 0338 fit-overrides | --fit next to hand-set -ot (Lightsmith, handoffs #77) | `--fit`, `--n-cpu-moe`, `--fit-target` | on | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0349 nemochonk | Mistral 5 Nano / Flash (upstream #35028, #35052, #35206) | `LLAMA_RS_REPLAY=1` | ? | - | all | card (partly; note says some is unmeasured) | upstream #35028, #35052, #35206 | not in a commit (notes only) |
 
 ## Removed patches
 

@@ -1384,6 +1384,20 @@ void guppi_plan_load(common_params & p) {
             if (env_str("LLAMA_MOE_REGISTER_RAM").empty()) {
                 notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: the experts don't fit free RAM, locked pages would push the rest to the drive");
             }
+            // Lamplight 0350: a brain bigger than RAM plus card (Mistral Nano 5, 53 GB, on a 16 GB card with 32 GB of RAM).
+            // With LLAMA_GUPPI_DRIVE=1 (off until a card run shows it beats the memory map's own paging) GUPPI turns on the
+            // drive tier (0050: misses read unbuffered from the file, several at once) with a RAM cache of its own (0060)
+            // as big as free RAM allows above RAM_FREE. A hand-set LLAMA_MOE_DRIVE stays as set.
+            if (env_str("LLAMA_GUPPI_DRIVE") == "1" && on_card && env_str("LLAMA_MOE_DRIVE").empty() && ram_avail >= 0) {
+                const int64_t ram_cache_mib = (int64_t) std::max(0.0, ram_avail - ram_keep - 2048.0);
+                env_set("LLAMA_MOE_DRIVE", "1");
+                if (env_str("LLAMA_MOE_RAM_CACHE_MIB").empty() && ram_cache_mib >= 1024) {
+                    env_set("LLAMA_MOE_RAM_CACHE_MIB", std::to_string(ram_cache_mib));
+                }
+                notes.push_back("LLAMA_MOE_DRIVE=1: the experts in RAM (" + std::to_string((int64_t) exps_only_mib) +
+                                " MiB) don't fit free RAM; misses are read from the drive into a " +
+                                std::to_string(ram_cache_mib) + " MiB RAM cache (LLAMA_GUPPI_DRIVE=0 leaves it to the memory map)");
+            }
         }
         for (const char * k : { "LLAMA_MOE_REGISTER_RAM", "LLAMA_MOE_PINNED_UPLOAD" }) {
             if ((!ram_fits || !reg_fits) && std::string(k) == "LLAMA_MOE_REGISTER_RAM") {

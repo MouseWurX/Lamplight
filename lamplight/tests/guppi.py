@@ -399,6 +399,12 @@ try:
         plr0, t0 = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'})
         check('LLAMA_GUPPI_STATIC_EXPS=0: every expert in RAM, the old way',
               not any('layer(s)' in n for n in plr0.get('notes', [])) and "don't fit free RAM" in t0, plr0.get('notes'))
+        # 0350: a brain bigger than RAM plus card turns the drive tier on, only with LLAMA_GUPPI_DRIVE=1
+        pld0, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'})
+        pld1, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_DRIVE': '1'})
+        check('0350: experts short of RAM: drive tier off by default, on with LLAMA_GUPPI_DRIVE=1',
+              not any('LLAMA_MOE_DRIVE=1' in n for n in pld0.get('notes', [])) and
+              any('LLAMA_MOE_DRIVE=1' in n for n in pld1.get('notes', [])), (pld0.get('notes'), pld1.get('notes')))
         pla, _ = plan_at(home_at[0], {'LLAMA_GUPPI_STATIC_EXPS_MIB': '3'})
         check('LLAMA_GUPPI_STATIC_EXPS_MIB=3: at least 3 MiB of experts stay on the card (2 of 8 layers here)',
               any('experts of 2 layer(s)' in n for n in pla.get('notes', [])), pla.get('notes'))
