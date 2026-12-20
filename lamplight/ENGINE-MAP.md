@@ -2,7 +2,7 @@
 
 This is the guide to what Lamplight changes in llama.cpp, where each change hooks in, and what to re-check when moving to a newer llama.cpp. [PATCHES.md](PATCHES.md) says what each patch is for; [AGENTS.md](AGENTS.md) says where everything else is. This page is the "where and how" for whoever does the rebase.
 
-Lamplight is llama.cpp **b12359** (`BASE`) plus the patches below. Which release has which patch: [CAPABILITIES.md](CAPABILITIES.md) (release column; releases are cut from branch `lamplight`, work lands on `lamplight-next`). The old release history (Lamplight 4 to 43) is in `_archive/engine-map-intro-2026-12-13.md`. Only 0004, 0005, 0006, 0008, 0011 and 0014 touch ggml, and only its card-sharing backend (`ggml/src/ggml-rpc`). Those first fourteen change no CUDA, Vulkan or Metal code. Later patches do, so a llama.cpp update that changes the card backends needs the ones below re-checked. **0026 was the first**: it changes ggml-base (`ggml.c`, `ggml.h`), the processor's flash attention (`ggml-cpu/ops.cpp`) and the CUDA flash attention (`ggml-cuda/fattn*.cu*`), so a Lamplight with it ships its own ggml-base, ggml-cpu and ggml-cuda files, and a llama.cpp update that touches CUDA flash attention needs it re-checked. 0017 also touches ggml-base, in a small way: one tensor flag in `ggml.h` and one condition in the scheduler (`ggml-backend.cpp`). **0038** adds a ggml type (`GGML_TYPE_Q3_0`): ggml-base, the CPU backend and the CUDA backend all change, so like 0026 it ships its own ggml files. **0046** adds another (`GGML_TYPE_Q2_KV`) the same way. **0039** (Progressive Memory) changes the CPU backend's and CUDA's copy op a little (a quantized tensor copied straight to f16), so it ships its own ggml files too. **0040** changes the CPU backend's expert product (`ggml-cpu.c`). **0042** adds a ggml step (`GGML_OP_MOE_DOORBELL`): ggml-base, the CPU backend, the CUDA backend (a new file, `moe-doorbell.cu`) and one line of the card-sharing backend (its wire list) change, so it ships its own ggml files. 0020 was the first patch in the CPU backend (`ggml/src/ggml-cpu`): one call after the expert grouping in each of the two mixture-of-experts products, plus its helper.
+Lamplight is llama.cpp **b12359** (`BASE`) plus the patches below. Which release has which patch: [CAPABILITIES.md](CAPABILITIES.md) (release column; `lamplight` is the one main branch, releases are tags on it). The old release history (Lamplight 4 to 43) is in `_archive/engine-map-intro-2026-12-13.md`. Only 0004, 0005, 0006, 0008, 0011 and 0014 touch ggml, and only its card-sharing backend (`ggml/src/ggml-rpc`). Those first fourteen change no CUDA, Vulkan or Metal code. Later patches do, so a llama.cpp update that changes the card backends needs the ones below re-checked. **0026 was the first**: it changes ggml-base (`ggml.c`, `ggml.h`), the processor's flash attention (`ggml-cpu/ops.cpp`) and the CUDA flash attention (`ggml-cuda/fattn*.cu*`), so a Lamplight with it ships its own ggml-base, ggml-cpu and ggml-cuda files, and a llama.cpp update that touches CUDA flash attention needs it re-checked. 0017 also touches ggml-base, in a small way: one tensor flag in `ggml.h` and one condition in the scheduler (`ggml-backend.cpp`). **0038** adds a ggml type (`GGML_TYPE_Q3_0`): ggml-base, the CPU backend and the CUDA backend all change, so like 0026 it ships its own ggml files. **0046** adds another (`GGML_TYPE_Q2_KV`) the same way. **0039** (Progressive Memory) changes the CPU backend's and CUDA's copy op a little (a quantized tensor copied straight to f16), so it ships its own ggml files too. **0040** changes the CPU backend's expert product (`ggml-cpu.c`). **0042** adds a ggml step (`GGML_OP_MOE_DOORBELL`): ggml-base, the CPU backend, the CUDA backend (a new file, `moe-doorbell.cu`) and one line of the card-sharing backend (its wire list) change, so it ships its own ggml files. 0020 was the first patch in the CPU backend (`ggml/src/ggml-cpu`): one call after the expert grouping in each of the two mixture-of-experts products, plus its helper.
 
 [llama-cpp-map.md](llama-cpp-map.md) maps llama.cpp itself and counts the files each patch changes.
 
@@ -1679,6 +1679,73 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** drop the patch once BASE has #35153, #35170 and #35195; keep only the `probe` fallback if the ffmpeg helper survives.
 - **Tests:** stand-in rows `lt-glimmer-cuda`, `lt-glimmer-vk` (`lamplight/tests/muse-glimmer-15-real.py`, the real 1.5 on a card held to 16 GB, GUPPI on); `lamplight/tests/muse-glimmer-15.py <checkout> [work]` (tiny made-up 1.5 through the converter and `llama-mtmd-cli`; `test-mtmd-impl`); `lamplight/tests/trainable-roundtrip.py MuseGlimmerForConditionalGeneration@1.5`.
 
+### 0360-standin-cards: a stand-in request picks its cards (Standin-Card, no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs`: `CARD_ALIAS`, `CPU_FLAVORS`, `cardName`, `expandCards` (after `IMAGE`); requests are expanded where `standin-queue/requests` is read (`.flatMap(expandCards)`); `fitsNpc` refuses card requests; the twin hold skips card siblings; `job`'s `capMin` skips `HARD_MIN`; `rent` takes `req.cards` (and `cpu:` bodies). `.github/workflows/standin.yml`: `Standin-Card` line, `card` input, `card` in the request JSON.
+- **Re-check on rebase:** nothing upstream; RunPod's v2 pod body (`gpu` or `cpu: {id, vcpuCount}`).
+- **Tests:** `node lamplight/tests/standin-cards.mjs <checkout>`.
+
+### 0358-pinned-kit: other projects' kits on the stand-in by pinned URL and sha256 (no engine change)
+- **Where:** `lamplight/bench/pinned/pod-bench.sh`, run by `lamplight/bench/standin/pod-bench.sh`'s `kit:<name>` case; reads `EXTRA_ROWS` (the request's `Standin-Rows`).
+- **Re-check on rebase:** nothing upstream; keep the stand-in's `kit:` case and the `EXTRA_ROWS` name.
+- **Tests:** `lamplight/tests/pinned-kit.sh <checkout>`.
+
+### 0355-vk-scratch-presize: Vulkan scratch buffers sized up front (GGML_VK_PREALLOC_*_MIB, diagnosis, off)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` backend context init, right after `ctx->prealloc_size_split_k = 0;`: the three sizes read from the keys; `ggml_vk_preallocate_buffers` then makes them that big at first use.
+- **Words:** same.
+- **Re-check on rebase:** upstream's prealloc fields in the context init.
+
+### 0354-vk-perf-ring: Vulkan's op timer runs next to the pinned ring (GGML_VK_PERF_LOGGER, debug only)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_graph_compute`, the `vk_perf_logger_enabled` block that makes the query pool: upstream's `GGML_ASSERT(ctx->compute_ctx.expired())` dropped; `ggml_vk_get_compute_ctx` takes the open context (queued uploads) or makes one.
+- **Words:** timer only; same words.
+- **Re-check on rebase:** upstream's perf-logger block (query pool, first timestamp).
+- **Tests:** `lamplight/tests/vk-upload-ring.py <checkout> <bin>` (llvmpipe).
+
+### 0348-vk-lend-groups: on Vulkan every group lends, and groups that can't be laid out slot by slot are left out
+- **Where:** `src/llama-moe-cache.cpp`: member `bw_vk` (next to `group_split_ran`), set where `bw_init` finds `ggml_backend_vk_buffer_from_ptr`; the 0346 condition in borrowed-reading init is now `group_split_ran || bw_vk`. In `bw_all_init`, after the `order.size() < 2` check, groups whose `bw_slot_bytes(ig).first == 0` are dropped from `order` (logged "leaves N of M groups ... out of the lending"); one group left lends alone, striped (`bw_order = {it}`, `bw_g = it`); `LLAMA_MOE_CACHE_BORROW_SKIP_GROUPS=0` gives the old refusal.
+- **Why:** desktop vk-lend4: one group needed 44% padding, so all-groups lending refused; after GUPPI's remake no split ran, so only the first group lent.
+- **Words:** the left-out groups are placed after the lent ones and never lent; same experts, same words (moe-borrow.py).
+- **Re-check on rebase:** `bw_slot_bytes`'s refusals; `bw_setup`'s placement of `bw_order` groups first.
+
+### 0346-vk-lend-all: after 0339's split every run of the cache lends (Vulkan lending)
+- **Where:** `src/llama-moe-cache.cpp`: member `group_split_ran` (next to `bw_zero_test_skip`), set where 0339 logs "is split into ... runs"; in borrowed-reading init (before the views are made) `bw_all_init()` runs when `LLAMA_MOE_CACHE_BORROW_ALL_GROUPS` is unset and the split ran (=0 off, =1 as before).
+- **Why:** one 0339 run lent 735 MiB, step 4096 borrows 899 MiB on the desktop, so lending turned itself off.
+- **Words:** 0074's lending order; same words (moe-borrow.py).
+- **Re-check on rebase:** `bw_all_init`'s refusals; 0339's split.
+
+### 0345-vk-lend-measure: the fused ops are settled before the MoE cache measures the working memory (on; LLAMA_FUSED_EARLY=0 off)
+- **Where:** `src/llama-context.cpp` `llama_context::sched_reserve`, right after `const int n_outputs = n_seqs;` and before 0072's cache-fill measure and 0048's borrowed-reading measure: calls `resolve_fused_ops(mctx.get(), n_seqs)` when there is an MoE cache and either measure will run. The later call (before the worst-case reserve) then does nothing (its `auto_*` flags are cleared).
+- **Why:** on Vulkan the fused top-k mask falls back ("not supported, set to disabled"), making the real step bigger than the measured one; the lent region was too small, so the warm-up's lent 4096 step ran past it (device lost) or `bw_before_graph` aborted.
+- **Words:** the same graphs as before; only the measure (and so the cache size and reading step) is right.
+- **Re-check on rebase:** new fused-op probes in `resolve_fused_ops`; anything in `sched_reserve` that measures graphs before the end.
+- **Tests:** `lamplight/tests/vk-lend-measure.py <checkout>` (Vulkan build; llvmpipe works).
+
+### 0344-prompt-prefetch: the word-table rows of a whole prompt are read in the background (LLAMA_PROMPT_PREFETCH=1, off)
+- **Where:** `src/llama-prompt-prefetch.{h,cpp}` (`llama_prompt_prefetch_rows`, `llama_prompt_prefetch_start` / `_stop`, struct `llama_prompt_prefetch`); `src/llama-context.{h,cpp}` member `prompt_prefetch`, `llama_context::prefetch_prompt`, public `llama_prefetch_prompt` (`include/llama.h`, next to `llama_set_step_use`); `~llama_context` stops it right after `synchronize()`. Called from `tools/server/server-context.cpp` right after `slot.prompt.tokens.keep_first(n_past)` (the `SLOT_STATE_STARTED` branch), with the whole prompt and `n_past` as the start.
+- **How:** only for `LLM_ARCH_QWEN4EXP` with `per_layer_tok_embd` read lazily (`model.can_prefetch`) and no table window (0030 reads its own rows). The rows are the first head's: the same n-gram hash as `llm_graph_input_qwen4exp_ple::set_input` (`src/models/qwen4exp.cpp`), predecessors from the prompt itself, an EOS or the prompt start cuts the window; each row once, in prompt order. One `llama_prefetch` for all of them, then `LLAMA_PROMPT_PREFETCH_THREADS` (16) threads read one byte per 4 KiB page, 64 rows per claim; a new prompt or the context's end stops it. The second head (0331 ple2) is not read ahead.
+- **GUPPI:** `tools/server/server-guppi.cpp`, before the live-guard turn-on: sets `LLAMA_PROMPT_PREFETCH=1` when `b.arch == "qwen4exp"` and the key is unset (`LLAMA_GUPPI_PROMPT_PREFETCH=0` off). Desktop Dec 19: cold read Vulkan 718 -> 869 / 832, CUDA 1,195 -> 1,402, same words.
+- **Words:** reads only; same words.
+- **Re-check on rebase:** the hash in `set_input` (any change there must be copied to `llama_prompt_prefetch_rows`); the server's prompt start (`keep_first(n_past)`).
+- **Tests:** `lamplight/tests/prompt-prefetch.py <checkout>` (needs `LLAMA_BUILD_TESTS=ON` for `test-llama-archs`; test key `LLAMA_PROMPT_PREFETCH_DUMP=file` writes each call's rows).
+
+### 0343-moe-touch-ram: the experts in RAM are read into memory right after load (LLAMA_MOE_TOUCH_RAM=1, off)
+- **Where:** `src/llama-moe-cache.cpp` `impl::touch_init` (called after `bw_init` at the end of the constructor), members `touch_thread` / `touch_stop`; `~impl` stops and joins the thread first.
+- **How:** collects `{data, nbytes}` of every cached physical layer's host expert tensors (`llama_moe_cache_layer_experts`, host buffers only), calls `llama_prefetch` (`src/llama-mmap.cpp`), then reads one byte per 4 KiB page; checks the stop flag every 64 MiB. A static flag makes it once per process (GUPPI remakes contexts).
+- **Words:** reads only; same words.
+- **Re-check on rebase:** `llama_prefetch`'s signature; the MoE cache constructor's end.
+- **Tests:** `lamplight/tests/moe-touch-ram.py <checkout>` (stand-in card, GUPPI off).
+- **Desktop (vk-touch2, Dec 19):** touch done in 3.8 s, cold Vulkan read 656 vs 668 / 666 without: no gain, stays off.
+
+### 0339-vk-upload-ring: Vulkan uploads from RAM without a wait per piece (Models, handoffs #76)
+- **Keys:** `GGML_VK_UPLOAD_RING_MIB=N` (off unless set), `LLAMA_MOE_PINNED_UPLOAD_VK=1` (needs `LLAMA_MOE_PINNED_UPLOAD=1`; GUPPI sets both on Vulkan with the experts in RAM: `tools/server/server-guppi.cpp` `guppi_plan_load`, after the REGISTER_RAM / PINNED_UPLOAD loop, `on_vk`; `LLAMA_GUPPI_VK_PINNED=0` off). Card run Dec 18: read +74%, writes +6-17%, same words.
+- **Ring:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_upload_ring_take` (before `ggml_backend_vk_set_tensor_2d_async`): reads the key once per backend, makes a host-visible buffer (`ggml_backend_vk_context::upload_ring`, `ggml-vulkan-types.h`), hands out 256-byte aligned places; a piece that doesn't fit the rest calls `ggml_vk_synchronize`. `ggml_backend_vk_set_tensor_2d_async`: when `ggml_vk_buffer_write_2d_async` finds no pinned source, the bytes are copied into the ring and a `copyBuffer` is queued on the copy context (as for pinned memory) instead of the staging buffer plus `ggml_vk_synchronize`. `ggml_vk_synchronize` sets `upload_ring_pos` back to 0 at its end. The totals print at backend cleanup ("upload ring (0339)").
+- **Pinned ring:** `ggml_backend_vk_pinned_alloc` / `ggml_backend_vk_pinned_free` (wrap `ggml_vk_host_malloc` / `ggml_vk_host_free`), reg proc addresses of the same names. `src/llama-context.cpp` `llama_pinned_upload::init` looks them up after CUDA's when the key is set; uploads from them are found by `ggml_vk_host_get` and queued without staging; the slots' events are Vulkan events.
+- **Teardown fix:** `~llama_context` calls `free_upload_rings()` (defined at the end of `src/llama-context.cpp`) right after `synchronize()`, so 0057's ring and 0059's stream-ahead are freed while the backends (members declared after them) still live.
+- **Warm-brain A/B (vk-ab1, Dec 19):** pinned ring off 1,097 vs on 1,143 / 1,091: run 2's gain was the cold first row (0343); the ring stays on, gain within noise.
+- **Lending on Vulkan (0048 under `LLAMA_GUPPI_VK_LEND=1`):** the card faulted (device lost) at the first borrowed step on the desktop: 0051 lays a group's banks out slot by slot, so each bank view spans the whole 8.2 GB group, past what one Vulkan shader reads (4 GiB `maxStorageBufferRange`, 32-bit indexes). `src/llama-moe-cache.cpp`: (1) in the constructor, before "within a device the budget is split", `LLAMA_MOE_CACHE_GROUP_MAX_MIB=N` splits a group whose share of the cache passes N into runs of whole layers (default 4032 on a Vulkan card when `LLAMA_MOE_CACHE_BORROW=1`, unset elsewhere, 0 off; never groups with looped layers or runs too small for two tokens' experts); (2) `bw_slot_bytes`: on Vulkan a group whose striped span still passes 4 GiB lends its first bank only (warning "past what a Vulkan shader reads"); `LLAMA_MOE_CACHE_BORROW_TEST_VK_SPAN=N` (bytes) puts that limit on any card for tests. Card test (vk-lend2, 48cc1a2): the split ran, the card still faulted at the same address (0x200378a20) at the warm-up step, so the cause is elsewhere (suspects: the 8.9 GB region as one Vulkan buffer behind `ggml_backend_vk_buffer_from_ptr`, the scratch growth during the first lent step, striped views through `MUL_MAT_ID`); first-bank lending (`LLAMA_MOE_CACHE_BORROW_FIRST_BANK=1`) runs.
+- **Words:** same bytes to the same place, in queue order; same words. The split only changes which slots hold which experts.
+- **Re-check on rebase:** upstream changes to `ggml_backend_vk_set_tensor_2d_async`, `ggml_vk_synchronize` or the host allocation table (`ggml-vulkan-buffers.cpp`); the Vulkan descriptor range for `MUL_MAT_ID` (if upstream splits big src0 bindings, the split can go).
+- **Tests:** `lamplight/tests/vk-upload-ring.py <checkout> <bin folder>` (llvmpipe: `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json GGML_VK_VISIBLE_DEVICES=0`); `lamplight/tests/moe-borrow.py <checkout>` (three 0339 checks; it now runs with GUPPI off and Vulkan cards hidden, so the stand-in card is the only card).
+
 ### 0342-guppi-mtp-ram-share: MTP off when most experts live in RAM (Lightsmith, handoffs #77 card run)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the `LLAMA_GUPPI_MTP_RAM_NMAX` block: `mtp_share` = (experts kept on the card + sum of `avail` less `predict(pick, n)`) / `exps_bytes`; below `LLAMA_GUPPI_MTP_RAM_SHARE` sets `p.speculative.types = {NONE}` and clears `mtp_by_guppi`. Plan JSON `mtp_experts_on_card_share`. 0341's kept-layer note names the layers.
 - **Words:** MTP off gives plain decoding's words.
@@ -1702,6 +1769,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** placement only; same words.
 - **Re-check on rebase:** every write to `tensor_buft_overrides` in `common_params_fit_impl` (upstream may add more).
 - **Tests:** `lamplight/tests/fit-overrides.py <built checkout> <brain with per_layer_token_embd> [work]`.
+
+### 0359-linux-cuda-12: the Linux CUDA backend matches the official Ubuntu CUDA build Bob installs (Bob, handoffs #92)
+- **Where:** `.github/workflows/lamplight.yml`: job `detect` (`cudaverlinux` = oldest official `ubuntu-cuda-<ver>` build of the tag, `sort -V | head -1`), job `linux-cuda` (builds with it via `lamplight/ci/linux-build.sh cuda`), job `linux` "Pack" (fails when `libggml-cuda.so` needs another `libcudart.so.<major>`; sets `BE_CUDA`). `lamplight/ci/brainengine-json.sh` writes `"cuda"` when `BE_CUDA` is set.
+- **Why:** releases 51-52 took 13.5 (newest of 12.8 and 13.5 at b12359): `libcudart.so.13` missing beside the 12.8 base, Bob refused the install.
+- **Re-check on rebase:** which `ubuntu-cuda-*` builds the new tag ships, and which one Bob installs over; the oldest must still know our newest card (sm_120 needs 12.8 or later).
+- **Tests:** the Pack step's NEEDED check; `objdump -p libggml-cuda.so | grep NEEDED` on the download.
 
 ### 0337-bob-brainengine-json: the build marker Bob reads, in every engine folder (Bob, handoffs #69)
 - **Where:** `lamplight/ci/brainengine-json.sh`; called from the Windows and Linux "Pack" steps of `.github/workflows/lamplight.yml`.
@@ -2014,6 +2087,11 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Tool:** `tools/act-dump/act-dump.cpp`: `--act-tensors` (stream, in, act, out, experts), `--act-step`. The eval callback (`on_tensor` -> `ex_wanted` / `on_expert_tensor`) reads, per asked layer and step, `ffn_moe_topk`, the last `ffn_moe_weights*` tensor, `ffn_moe_in`, the activation feeding the down projection (`is_moe_act`: swiglu, swiglu_limited, silu, situ, geglu, gelu, swiglu_oai, reglu, relu, relu_sqr) and `ffn_moe_down`; at `ffn_moe_down` (`ex_emit`) every (token, pick) row goes to that expert's buffer, appended to its files by `ex_flush` every 256 MiB and at the end. A second `ffn_moe_down` in one step (a processor share) stops the tool.
 - **Re-check on rebase:** the `cb` names in `build_moe_ffn` (topk, weights*, the activation names, `ffn_moe_down`); a new activation needs its name in `is_moe_act`.
 - **Tests:** `lamplight/tests/act-experts.py`; `lamplight/tests/live-cvec.py` (the stream part).
+
+### 0357-one-main-branch: `lamplight` is the one main branch (no engine change)
+- **Why:** the owner, Dec 20: "Lamplight /is/ the main branch"; every other branch is a work branch until it merges.
+- **Files:** `.github/workflows/mirror-next.yml` (new: `lamplight-next` follows `lamplight`, fast-forward only), `standin.yml` and `lamplight-newer.yml` (default ref `lamplight`; a `Standin: go` carried in by a merge into `lamplight` only builds), `lamplight/bench/standin/dispatch.mjs` (`SELF_BRANCH` default `lamplight`), `npc-runner.mjs` (`self_branch` default `lamplight`), `tool-limits-desktop.ps1`, `bench/batching/pod-bench.sh` (`LAMPLIGHT_REF`), `tools/capabilities.py` (wording), `lamplight/AGENTS.md`, `handoffs/one-main-branch.md`.
+- **On a rebase:** nothing. **Tests:** `ci/check-paths.sh`; `node --check` on both kit scripts.
 
 ## Removed patches
 

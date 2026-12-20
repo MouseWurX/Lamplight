@@ -648,12 +648,13 @@ void guppi_plan_load(common_params & p) {
     // writes 3-13 tok/s), every fast row hadn't (writes 42-55), whatever the chat memory type (q8_0 and f16 were each
     // fast once and slow once). The plan with a 1024 MiB margin left the card at 0-511 MiB free during the read.
     // LLAMA_GUPPI_MARGIN_MIB set by hand wins; LLAMA_GUPPI_VK_MARGIN_MIB sets the Vulkan one (default 2048).
+    bool on_vk = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan";
+    for (ggml_backend_dev_t d : gpus) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        on_vk = on_vk || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan");
+    }
     if (on_card && env_str("LLAMA_GUPPI_MARGIN_MIB").empty()) {
-        bool vk = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan";
-        for (ggml_backend_dev_t d : gpus) {
-            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
-            vk = vk || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan");
-        }
+        const bool vk = on_vk;
         const int64_t vk_margin = (int64_t) (env_num("LLAMA_GUPPI_VK_MARGIN_MIB", 1024) * 1048576.0);
         if (vk && vk_margin > margin) {
             margin = vk_margin;
@@ -1465,6 +1466,14 @@ void guppi_plan_load(common_params & p) {
                 notes.push_back(std::string(k) + "=1 (card-tested winner with the experts in RAM)");
             }
         }
+        // Lamplight 0339: on Vulkan 0057's ring takes Vulkan's pinned memory. Desktop 5070 Ti, Dec 18 (Qwen 4 35B GSQ-RCO
+        // IQ3_XXS + MTP, 64K chat, 48K read, three 256-token writes, two runs): read 651 -> 1127 / 1143 tok/s, writes
+        // 47.7 / 65.8 / 75.4 -> 55.6-57.5 / 70.7-71.4 / 79.7-81.1, the same words. LLAMA_GUPPI_VK_PINNED=0 turns it off.
+        if (on_card && on_vk && env_str("LLAMA_MOE_PINNED_UPLOAD") == "1" && env_str("LLAMA_MOE_PINNED_UPLOAD_VK").empty() &&
+            env_str("LLAMA_GUPPI_VK_PINNED") != "0") {
+            env_set("LLAMA_MOE_PINNED_UPLOAD_VK", "1");
+            notes.push_back("Vulkan: long reads upload through pinned memory too (LLAMA_MOE_PINNED_UPLOAD_VK=1, card-tested; LLAMA_GUPPI_VK_PINNED=0 off)");
+        }
         if (env_on("LLAMA_GUPPI_RAM") && env_str("LLAMA_EXPERT_WARM_MIB").empty()) {
             // 0286: pin as much of the busy experts as RAM allows, less the RAM kept free; GUPPI gives it back live
             env_set("LLAMA_EXPERT_WARM_MIB", std::to_string(b.exps_bytes >> 20));
@@ -1473,6 +1482,14 @@ void guppi_plan_load(common_params & p) {
     } else if (p.moe_cache_size > 0 && on_card) {
         notes.push_back("the whole brain fits the card: no expert cache");
         p.moe_cache_size = 0;
+    }
+    // Lamplight 0344: a whole prompt's word-table rows (qwen4exp, read lazily from the map) are read in the background
+    // when the prompt arrives; nothing for other brains. Desktop 5070 Ti, Dec 19 (Qwen 4 35B GSQ-RCO IQ3_XXS + MTP, 64K
+    // chat, 48K read, cold brain): Vulkan 718 -> 869 / 832 tok/s, CUDA 1195 -> 1402, the same words.
+    // LLAMA_GUPPI_PROMPT_PREFETCH=0 turns it off.
+    if (b.arch == "qwen4exp" && env_str("LLAMA_PROMPT_PREFETCH").empty() && env_str("LLAMA_GUPPI_PROMPT_PREFETCH") != "0") {
+        env_set("LLAMA_PROMPT_PREFETCH", "1");
+        notes.push_back("a prompt's word-table rows are read ahead in the background (LLAMA_PROMPT_PREFETCH=1, card-tested; LLAMA_GUPPI_PROMPT_PREFETCH=0 off)");
     }
     if (on_card && env_str("LLAMA_LIVE_GUARD").empty()) {
         env_set("LLAMA_LIVE_GUARD", "1");
