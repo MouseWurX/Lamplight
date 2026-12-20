@@ -1651,6 +1651,34 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0361-guppi-mmproj-ram: a dense brain that can't fit beside the picture reader sends it to RAM (Dec 20, Glimmer 1.5 card run)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after the first `measure_line()`: dense brain (`b.exps_bytes == 0`), reader on the card (`mm_mib > 0`), and the sharpest-to-smallest layout's last (q8_0) at `na` (4096) not fitting `avail` -> `p.mmproj_use_gpu = false`, `p.mmproj_device = nullptr`, `mm_on_card` cleared, `measure_line()` again; `mm_moved`; plan JSON `mmproj_ram`.
+- **Keys:** `LLAMA_GUPPI_MMPROJ_RAM=0` (never move it).
+- **Words:** placement only; same words.
+- **Re-check on rebase:** `server-context.cpp` still loads the reader with `params_base.mmproj_use_gpu` after `guppi_plan_load` (the plan writes the same `common_params`).
+- **Tests:** `lamplight/tests/guppi.py` (0361 block, tiny dense brain `make_dense`); card run rows `lt-glimmer-*` and `lt-glimmer-small-*` in `bench/standin/pod-bench.sh`.
+
+### 0353-guppi-mmproj: GUPPI leaves the picture reader its room (owner, Dec 20, for Muse Glimmer 1.5)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, after the Vulkan margin block: `mm_on_card` (card name -> bytes from `mtmd_get_memory_usage` with the server's own `mtmd_context_params`: `use_gpu`, `mmproj_device`, `flash_attn_type`, image token limits, `mtmd_batch_max_tokens`), `mm_mib`; `measure_line` takes it off each card's `avail` (by `guppi_measure::name`); `LLAMA_MOE_CACHE_FILL_SPARE_MIB` adds `mm_mib`; plan JSON `mmproj_mib`. Links `mtmd` (the server target already does).
+- **Keys:** `LLAMA_GUPPI_MMPROJ=0` (old way), `LLAMA_GUPPI_TEST_MMPROJ_MIB` (tests).
+- **Words:** placement and sizes only; same words.
+- **Re-check on rebase:** `server-context.cpp` `load_model` still adds the reader to `fit_params_target` after GUPPI sets it to the margin (both then say the same room); `mtmd_get_memory_usage`'s signature.
+- **Tests:** `lamplight/tests/guppi.py` (0353 block).
+
+### 0352-muse-glimmer-15: Muse Glimmer 1.5 pictures and video (owner, Dec 20; llama.cpp #35153, #35170, #35195)
+- **Upstream files:** `tools/mtmd/models/muse-glimmer.cpp`, `tools/mtmd/models/models.h`, `tools/mtmd/mtmd-impl.h` (`PROJECTOR_TYPE_MUSE_GLIMMER_1_5`), `mtmd-model.{h,cpp}`, `mtmd-graph.cpp`, `mtmd-subcontext.cpp`, `mtmd-image.{h,cpp}`, `mtmd.{h,cpp}`, `mtmd-helper.cpp`, `conversion/muse_glimmer.py`, `gguf-py/gguf/constants.py`, `tests/test-mtmd-impl.cpp`.
+- **Hooks:**
+  - Graph `mtmd_graph_muse_glimmer::build`: `swap_pos_wh` only for 1.0; `patch_embeddings_1` present -> `build_inp_temporal_merge` (exact two-frame kernel), else a frame pair is averaged into the one folded slab, else `build_inp`; after `inv_perm` a `pf` x `pf` `ggml_pool_2d` average for video (`hparams.video_pool_factor`, 2 on 1.5); `build_mm` override sets `GGML_PREC_BF16` accumulation.
+  - `mtmd_model_loader` hparams: `video_pool_factor` (2), `video_max_frame_tokens` (256), `video_max_frames` (600) for 1.5; 1.0 keeps 1, 144, 96. `n_output_tokens{,_x,_y}` take `is_video` (defaults false; Lamplight callers unchanged).
+  - `mtmd_subcontext::get_dummy_batch`: 1.5 warms up with a frame pair. `encode`: `muse_glimmer_ds_perm` over the pooled grid.
+  - `mtmd_image_preprocessor_muse_glimmer::preprocess_video_frame`, `get_video_max_frames`.
+  - `mtmd.cpp`: `vid_beg`/`vid_end` = `<|vid_start|>`/`<|vid_end|>`; no `<|image_start|>`/`<|image_end|>` around Glimmer video pairs; `mtmd_video_config_init` Glimmer branch (frame count); `mtmd_get_video_config` picks `MTMD_VIDEO_TEMPLATE_MUSE_GLIMMER` (`mtmd.h`).
+  - `mtmd-helper.cpp` `mtmd_helper_video_seq`: `ts_per_n_frames` 2 for Glimmer, float32 linspace frame picks, `Time: X.Xs` / `<|vid_frame_separator|>` stamps; `probe` (our ffmpeg path, hand-placed): n_frames from duration x fps when the container leaves it out.
+  - Converter `MuseGlimmerVisionModel`: `use_ij_pos_encoding` picks the 1.5 type (`video_compression_ratio` must be 4); the pt=2 kernel is written as two slabs.
+- **Words:** new brain support; 1.0 pictures run the same sums (both slabs added for a still picture).
+- **Re-check on rebase:** drop the patch once BASE has #35153, #35170 and #35195; keep only the `probe` fallback if the ffmpeg helper survives.
+- **Tests:** stand-in rows `lt-glimmer-cuda`, `lt-glimmer-vk` (`lamplight/tests/muse-glimmer-15-real.py`, the real 1.5 on a card held to 16 GB, GUPPI on); `lamplight/tests/muse-glimmer-15.py <checkout> [work]` (tiny made-up 1.5 through the converter and `llama-mtmd-cli`; `test-mtmd-impl`); `lamplight/tests/trainable-roundtrip.py MuseGlimmerForConditionalGeneration@1.5`.
+
 ### 0360-standin-cards: a stand-in request picks its cards (Standin-Card, no engine change)
 - **Where:** `lamplight/bench/standin/dispatch.mjs`: `CARD_ALIAS`, `CPU_FLAVORS`, `cardName`, `expandCards` (after `IMAGE`); requests are expanded where `standin-queue/requests` is read (`.flatMap(expandCards)`); `fitsNpc` refuses card requests; the twin hold skips card siblings; `job`'s `capMin` skips `HARD_MIN`; `rent` takes `req.cards` (and `cpu:` bodies). `.github/workflows/standin.yml`: `Standin-Card` line, `card` input, `card` in the request JSON.
 - **Re-check on rebase:** nothing upstream; RunPod's v2 pod body (`gpu` or `cpu: {id, vcpuCount}`).

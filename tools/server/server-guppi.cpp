@@ -26,6 +26,7 @@
 
 #include "common.h"
 #include "fit.h"
+#include "mtmd.h" // Lamplight 0353: the picture reader's card memory
 #include "speculative.h"
 #include "log.h"
 #include "llama.h"
@@ -668,6 +669,51 @@ void guppi_plan_load(common_params & p) {
             notes.push_back("Vulkan: the warm-up reads one whole step so the card's real use shows before the first prompt (LLAMA_GUPPI_VK_WARM=0 off)");
         }
     }
+    // Lamplight 0353 guppi-mmproj: the picture reader (--mmproj) loads on the cards after the brain, so its weights and
+    // its worst-case working memory are kept out of the room GUPPI sizes the chat, the expert cache and the fit in. Before,
+    // only the fit at load counted it (server-context adds it to the fit target), after GUPPI had already given that room
+    // to the chat; with Muse Glimmer 1.5 (a 1.8B vision tower, up to 4096 picture rows) that is gigabytes on a 16 GB
+    // card. Measured with the same no-weights pass the server uses (mtmd_get_memory_usage). LLAMA_GUPPI_MMPROJ=0: the
+    // old way. Tests only: LLAMA_GUPPI_TEST_MMPROJ_MIB pretends the reader needs that much on every card.
+    std::map<std::string, int64_t> mm_on_card; // card name -> bytes
+    int64_t mm_mib = 0;
+    bool mm_moved = false; // 0361
+    if (on_card && env_str("LLAMA_GUPPI_MMPROJ") != "0") {
+        if (!p.mmproj.path.empty() && p.mmproj_use_gpu) {
+            mtmd_context_params mpp = mtmd_context_params_default();
+            mpp.use_gpu          = true;
+            mpp.device           = p.mmproj_device;
+            mpp.print_timings    = false;
+            mpp.n_threads        = p.cpuparams.n_threads;
+            mpp.flash_attn_type  = p.flash_attn_type;
+            mpp.warmup           = p.warmup;
+            mpp.image_min_tokens = p.image_min_tokens;
+            mpp.image_max_tokens = p.image_max_tokens;
+            mpp.batch_max_tokens = p.mtmd_batch_max_tokens;
+            const mtmd_memory_usage u = mtmd_get_memory_usage(p.mmproj.path.c_str(), mpp);
+            for (const auto & [dev, size] : u.backend_mem_usage) {
+                const auto t = ggml_backend_dev_type(dev);
+                if (t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+                    mm_on_card[ggml_backend_dev_name(dev)] += (int64_t) size;
+                }
+            }
+            if (u.backend_mem_usage.empty()) {
+                notes.push_back("the picture reader couldn't be measured; its room is left to the fit at load");
+            }
+        }
+        if (const double tm = env_num("LLAMA_GUPPI_TEST_MMPROJ_MIB", -1); tm >= 0) {
+            for (ggml_backend_dev_t d : gpus) {
+                mm_on_card[ggml_backend_dev_name(d)] = (int64_t) (tm * 1048576.0);
+            }
+        }
+        for (const auto & [name, bytes] : mm_on_card) {
+            mm_mib = std::max<int64_t>(mm_mib, bytes >> 20);
+        }
+        if (mm_mib > 0) {
+            notes.push_back("the picture reader keeps " + std::to_string(mm_mib) + " MiB of the card for itself (LLAMA_GUPPI_MMPROJ=0 off)");
+        }
+    }
+
     double ram_res = -1, ram_avail = -1, ram_commit = -1;
     llama_host_ram_mib(&ram_res, &ram_avail, &ram_commit);
     if (const double tr = env_num("LLAMA_GUPPI_TEST_RAM_AVAIL_MIB", -1); tr >= 0) {
@@ -740,7 +786,8 @@ void guppi_plan_load(common_params & p) {
             have_line = guppi_fit_line(a, na, c, nb, line);
             for (size_t i = 0; have_line && i < a.free.size(); ++i) {
                 const int64_t fr = test_card_kib >= 0 ? (int64_t) (test_card_kib*1024) : a.free[i];
-                avail.push_back(std::max<int64_t>(0, fr - margin));
+                const auto mm = i < a.name.size() ? mm_on_card.find(a.name[i]) : mm_on_card.end();
+                avail.push_back(std::max<int64_t>(0, fr - margin - (mm != mm_on_card.end() ? mm->second : 0))); // 0353
             }
         } else {
             // no card: the chat memory lives in RAM, and LLAMA_GUPPI_RAM_FREE_MIB stays free for the rest of the computer
@@ -758,6 +805,30 @@ void guppi_plan_load(common_params & p) {
     if (!have_line) {
         GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain couldn't be measured\n");
         return;
+    }
+
+    // Lamplight 0361 guppi-mmproj-ram: a dense brain that doesn't fit beside the picture reader even with the smallest
+    // chat (4096) loses layers to RAM, and every written word pays for them (stand-in L40S held at 15 GB, Dec 20: Muse
+    // Glimmer 1.5 30B UD-Q4_K_XL with its 3.9 GB BF16 reader on the card kept 35 of 52 layers there and wrote 1.6 tok/s).
+    // Writing comes first, so the reader moves to RAM and reads pictures on the processor; its room goes back to the
+    // brain. MoE brains keep the reader: their experts go home first. LLAMA_GUPPI_MMPROJ_RAM=0: never move it.
+    if (on_card && mm_mib > 0 && b.exps_bytes == 0 && p.mmproj_use_gpu && env_str("LLAMA_GUPPI_MMPROJ_RAM") != "0") {
+        const auto layouts = guppi_layouts_for(b, target, false, floor_f16, false);
+        if (!layouts.empty() && !guppi_fits(guppi_predict(line, layouts.back(), na, b.n_kv_layers), avail, 0)) {
+            p.mmproj_use_gpu = false;
+            p.mmproj_device  = nullptr;
+            mm_moved         = true;
+            notes.push_back("the brain doesn't fit beside the picture reader (" + std::to_string(mm_mib) +
+                            " MiB), so the reader reads on the processor from RAM and the card keeps the brain "
+                            "(LLAMA_GUPPI_MMPROJ_RAM=0 off)");
+            mm_on_card.clear();
+            mm_mib = 0;
+            measure_line();
+            if (!have_line) {
+                GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain couldn't be measured\n");
+                return;
+            }
+        }
     }
 
     // all on the card if the brain fits with its native chat at the sharpest memory allowed; else the experts stay home
@@ -1353,7 +1424,7 @@ void guppi_plan_load(common_params & p) {
             notes.push_back("the cache fill leaves " + std::to_string(conv_mib) + " MiB for reading the " + ggml_type_name(pick.main) +
                             " chat as f16 a layer at a time");
         }
-        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib + borrow_mib + conv_mib));
+        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib + borrow_mib + conv_mib + mm_mib)); // 0353: + the picture reader
         env_set("LLAMA_MOE_CACHE_FILL_STEP", std::to_string(ub));
         // card-tested winners for experts in RAM (5090 held to 16 GB, Dec 7, Qwen 4 35B, same words as without):
         // 0109 registers the experts' RAM with the card (writing +15%, reading 43K +62%), 0057 uploads long reads
@@ -1456,6 +1527,8 @@ void guppi_plan_load(common_params & p) {
     plan["moe_cache_fill"] = experts_home;
     plan["card_room_mib"]  = (int64_t) card_free;
     plan["margin_mib"]     = (int64_t) (margin >> 20);
+    plan["mmproj_mib"]     = mm_mib; // 0353
+    plan["mmproj_ram"]     = (!p.mmproj.path.empty() && !p.mmproj_use_gpu) || mm_moved; // 0361: the picture reader reads from RAM
     plan["turbo"]          = turbo;
     plan["chat_floor"]     = chat_floor;
     plan["kv_layers"]      = b.n_kv_layers;
