@@ -6,6 +6,7 @@ built on the pod: 93177a6
 
 Tests
   lt-glimmer-cuda  pass  ALL PASS
+  lt-glimmer-vk    pass  ALL PASS
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.
