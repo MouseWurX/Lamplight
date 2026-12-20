@@ -1651,6 +1651,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0361-guppi-mmproj-ram: a dense brain that can't fit beside the picture reader sends it to RAM (Dec 20, Glimmer 1.5 card run)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after the first `measure_line()`: dense brain (`b.exps_bytes == 0`), reader on the card (`mm_mib > 0`), and the sharpest-to-smallest layout's last (q8_0) at `na` (4096) not fitting `avail` -> `p.mmproj_use_gpu = false`, `p.mmproj_device = nullptr`, `mm_on_card` cleared, `measure_line()` again; `mm_moved`; plan JSON `mmproj_ram`.
+- **Keys:** `LLAMA_GUPPI_MMPROJ_RAM=0` (never move it).
+- **Words:** placement only; same words.
+- **Re-check on rebase:** `server-context.cpp` still loads the reader with `params_base.mmproj_use_gpu` after `guppi_plan_load` (the plan writes the same `common_params`).
+- **Tests:** `lamplight/tests/guppi.py` (0361 block, tiny dense brain `make_dense`); card run rows `lt-glimmer-*` and `lt-glimmer-small-*` in `bench/standin/pod-bench.sh`.
+
 ### 0353-guppi-mmproj: GUPPI leaves the picture reader its room (owner, Dec 20, for Muse Glimmer 1.5)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, after the Vulkan margin block: `mm_on_card` (card name -> bytes from `mtmd_get_memory_usage` with the server's own `mtmd_context_params`: `use_gpu`, `mmproj_device`, `flash_attn_type`, image token limits, `mtmd_batch_max_tokens`), `mm_mib`; `measure_line` takes it off each card's `avail` (by `guppi_measure::name`); `LLAMA_MOE_CACHE_FILL_SPARE_MIB` adds `mm_mib`; plan JSON `mmproj_mib`. Links `mtmd` (the server target already does).
 - **Keys:** `LLAMA_GUPPI_MMPROJ=0` (old way), `LLAMA_GUPPI_TEST_MMPROJ_MIB` (tests).
