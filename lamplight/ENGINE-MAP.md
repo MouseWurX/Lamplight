@@ -1637,6 +1637,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0356-nemochonk-bench: Mistral 5 Nano bench kit (no engine change)
+- **Where:** `lamplight/bench/nemochonk/` (`pod-bench.sh`, `summarize.py`, `CONTEXT.md`, `README.md`), run by the stand-in's `lamplight/bench/standin/pod-bench.sh` `kit:<name>` case. Builds Lamplight, stock llama.cpp and chonk.cpp on the pod; rows l1 c1 l2 u1 r1 r2 c2 u2 v1 v2 x2.
+- **Words:** no engine change. The kit checks that Lamplight's MTP and route-ahead rows give plain's words.
+- **Re-check on rebase:** none (bench only). Re-check chonk.cpp's `scripts/build_linux_cuda.sh` flags and its 16 GB command when it moves.
+- **Tests:** the kit is the test (a rented card).
+
 ### 0351-moe-route-ahead: experts picked before the mixer go up while it runs (off, LLAMA_MOE_ROUTE_AHEAD=1)
 - **Where:** `src/llama-moe-cache.cpp`: `layer::ra_map` (host I32 [1, n_expert], SPLIT flag, in `ctx_host`, counted in `n_tensors_host`), `ra_on`/`ra_of`/stats, init next to 0041's (`LLAMA_MOE_ROUTE_AHEAD`, `_INLINE` for tests; NOT USED with cpu share > 0 or `LLAMA_MOE_LOOKAHEAD`), `get_route_ahead_map`, `ra_copy` (reads the early picks, `la_prefetch_all(il, {il})` with `la_k`/`la_max` set to the batch's picks), `copy()` dispatches `ra_of` first; log `routed ahead: N lookups, M experts uploaded behind the mixer`. `src/llama-moe-cache.h` (`get_route_ahead_map`). `src/models/nemochonk.cpp` `build_route_ahead` (router logits on the shortcut input, sigmoid unless the bias is on logits, + bias, `argsort_top_k`, `get_rows` of the map on the cache's backend, expanded before the mixer), called in `build_trunk`. `tools/server/server-guppi.cpp`: `LLAMA_GUPPI_ROUTE_AHEAD=1` sets it for nemochonk with experts in RAM.
 - **Words:** placement only (layer's own lookup waits on the event, `la_wait`); same words.
