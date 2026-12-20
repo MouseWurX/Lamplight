@@ -1637,6 +1637,20 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0352-muse-glimmer-15: Muse Glimmer 1.5 pictures and video (owner, Dec 20; llama.cpp #35153, #35170, #35195)
+- **Upstream files:** `tools/mtmd/models/muse-glimmer.cpp`, `tools/mtmd/models/models.h`, `tools/mtmd/mtmd-impl.h` (`PROJECTOR_TYPE_MUSE_GLIMMER_1_5`), `mtmd-model.{h,cpp}`, `mtmd-graph.cpp`, `mtmd-subcontext.cpp`, `mtmd-image.{h,cpp}`, `mtmd.{h,cpp}`, `mtmd-helper.cpp`, `conversion/muse_glimmer.py`, `gguf-py/gguf/constants.py`, `tests/test-mtmd-impl.cpp`.
+- **Hooks:**
+  - Graph `mtmd_graph_muse_glimmer::build`: `swap_pos_wh` only for 1.0; `patch_embeddings_1` present -> `build_inp_temporal_merge` (exact two-frame kernel), else a frame pair is averaged into the one folded slab, else `build_inp`; after `inv_perm` a `pf` x `pf` `ggml_pool_2d` average for video (`hparams.video_pool_factor`, 2 on 1.5); `build_mm` override sets `GGML_PREC_BF16` accumulation.
+  - `mtmd_model_loader` hparams: `video_pool_factor` (2), `video_max_frame_tokens` (256), `video_max_frames` (600) for 1.5; 1.0 keeps 1, 144, 96. `n_output_tokens{,_x,_y}` take `is_video` (defaults false; Lamplight callers unchanged).
+  - `mtmd_subcontext::get_dummy_batch`: 1.5 warms up with a frame pair. `encode`: `muse_glimmer_ds_perm` over the pooled grid.
+  - `mtmd_image_preprocessor_muse_glimmer::preprocess_video_frame`, `get_video_max_frames`.
+  - `mtmd.cpp`: `vid_beg`/`vid_end` = `<|vid_start|>`/`<|vid_end|>`; no `<|image_start|>`/`<|image_end|>` around Glimmer video pairs; `mtmd_video_config_init` Glimmer branch (frame count); `mtmd_get_video_config` picks `MTMD_VIDEO_TEMPLATE_MUSE_GLIMMER` (`mtmd.h`).
+  - `mtmd-helper.cpp` `mtmd_helper_video_seq`: `ts_per_n_frames` 2 for Glimmer, float32 linspace frame picks, `Time: X.Xs` / `<|vid_frame_separator|>` stamps; `probe` (our ffmpeg path, hand-placed): n_frames from duration x fps when the container leaves it out.
+  - Converter `MuseGlimmerVisionModel`: `use_ij_pos_encoding` picks the 1.5 type (`video_compression_ratio` must be 4); the pt=2 kernel is written as two slabs.
+- **Words:** new brain support; 1.0 pictures run the same sums (both slabs added for a still picture).
+- **Re-check on rebase:** drop the patch once BASE has #35153, #35170 and #35195; keep only the `probe` fallback if the ffmpeg helper survives.
+- **Tests:** `lamplight/tests/muse-glimmer-15.py <checkout> [work]` (tiny made-up 1.5 through the converter and `llama-mtmd-cli`; `test-mtmd-impl`); `lamplight/tests/trainable-roundtrip.py MuseGlimmerForConditionalGeneration@1.5`.
+
 ### 0342-guppi-mtp-ram-share: MTP off when most experts live in RAM (Lightsmith, handoffs #77 card run)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the `LLAMA_GUPPI_MTP_RAM_NMAX` block: `mtp_share` = (experts kept on the card + sum of `avail` less `predict(pick, n)`) / `exps_bytes`; below `LLAMA_GUPPI_MTP_RAM_SHARE` sets `p.speculative.types = {NONE}` and clears `mtp_by_guppi`. Plan JSON `mtp_experts_on_card_share`. 0341's kept-layer note names the layers.
 - **Words:** MTP off gives plain decoding's words.

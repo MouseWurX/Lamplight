@@ -71,7 +71,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (14)
-- [Brain families and file types](#brain-families-and-file-types) (28)
+- [Brain families and file types](#brain-families-and-file-types) (29)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (17)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (53)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
@@ -152,6 +152,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0284 upstream-qwen4-mtp | Qwen4's MTP head as the reference runs it (upstream #33778, #33702) | - | on for that brain's files | - | all | card (partly; note says some is unmeasured) | upstream #33778, #33702, #33734, Avalon | not in a commit (notes only) |
 | 0312 ergo | Amazon Ergo, and cut Ergo with a different expert count per layer | - | on for that brain's files | - | all | card (partly; note says some is unmeasured) | upstream #33485, #33735, Forge | not in a commit (notes only) |
 | 0322 inkling-f16-bias | on by default since its card test (lossless and faster); LLAMA_INKLING_F16_BIAS=0 turns it off. With flash attention and an f16 mask,... | `LLAMA_INKLING_F16_BIAS=0` | on | - | all | card | Lamplight | not in a commit (notes only) |
+| 0352 muse-glimmer-15 | Muse Glimmer 1.5 pictures and video (owner, Dec 20; upstream #35153, #35170, #35195) | - | on for that brain's files | - | all | tests only (no card noted) | upstream #35153, #35170, #35195 | not in a commit (notes only) |
 
 ## Guessing ahead (MTP, drafts, n-gram, trees)
 
