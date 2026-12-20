@@ -6,10 +6,24 @@
    "ok": false,
    "line": "",
    "fails": []
+  },
+  "lt-glimmer-small-cuda": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": []
+  },
+  "lt-glimmer-vk": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": []
   }
  },
  "checks": [
-  "lt-glimmer-cuda: exit 1"
+  "lt-glimmer-cuda: exit 1",
+  "lt-glimmer-small-cuda: exit 1",
+  "lt-glimmer-vk: exit 1"
  ],
  "verdict": "RUNNING (so far CHECK)"
 }
