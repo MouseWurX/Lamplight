@@ -6571,6 +6571,21 @@ vk_subbuffer ggml_vk_tensor_subbuffer(
     offset = descriptor_offset;
     size += misalign_bytes;
 
+    // Lamplight 0368 vk-range-check: GGML_VK_RANGE_CHECK=1 logs (up to 64 times) every tensor whose descriptor runs past
+    // its Vulkan buffer or past maxStorageBufferRange (diagnosis for the lending fault; off, costs nothing when unset).
+    static const bool range_check = getenv("GGML_VK_RANGE_CHECK") != nullptr;
+    if (range_check) {
+        static int n_logged = 0;
+        const size_t range_max = ctx->device->properties.limits.maxStorageBufferRange;
+        if ((offset + size > buffer->size || size > range_max) && n_logged++ < 64) {
+            const auto * buf_ctx = tensor->buffer ? (const ggml_backend_vk_buffer_context *) tensor->buffer->context : nullptr;
+            GGML_LOG_WARN("ggml_vulkan: range check: %s (%s, %s) in %s: offset %zu + size %zu > buffer %zu or range max %zu (view_src %s)\n",
+                    tensor->name, ggml_op_name(tensor->op), ggml_type_name(tensor->type),
+                    buf_ctx ? buf_ctx->name.c_str() : "?", offset, size, (size_t) buffer->size, range_max,
+                    tensor->view_src ? tensor->view_src->name : "-");
+        }
+    }
+
     return vk_subbuffer{buffer, offset, size};
 }
 

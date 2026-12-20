@@ -58,7 +58,7 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 | `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` | 12,400 | 9, 10 | Processor flash attention and the expert product |
 | `ggml/src/ggml-backend.cpp` | 2,991 | 10 | The scheduler |
 | `common/speculative.cpp` | | 8 | Guessing ahead (MTP, draft brains, lookups): rounds, gates, trees |
-| `ggml/src/ggml-vulkan/ggml-vulkan.cpp` | | 17 | The Vulkan backend's front door (0335: `ggml_backend_vk_buffer_from_ptr`, scratch growth log; `ggml-vulkan-buffers.cpp` host staging log; 0339: the upload ring in `set_tensor_2d_async`, `ggml_backend_vk_pinned_alloc` for 0057's pinned ring; 0354: the op timer takes an open compute context; 0355: `GGML_VK_PREALLOC_*_MIB` scratch sizes at context init) |
+| `ggml/src/ggml-vulkan/ggml-vulkan.cpp` | | 17 | The Vulkan backend's front door (0335: `ggml_backend_vk_buffer_from_ptr`, scratch growth log; `ggml-vulkan-buffers.cpp` host staging log; 0339: the upload ring in `set_tensor_2d_async`, `ggml_backend_vk_pinned_alloc` for 0057's pinned ring; 0354: the op timer takes an open compute context; 0355: `GGML_VK_PREALLOC_*_MIB` scratch sizes at context init; 0368: `GGML_VK_RANGE_CHECK` in `ggml_vk_tensor_subbuffer`) |
 | `src/models/qwen4exp.cpp`, `qwen35.cpp` | | 8, 2 | Qwen 4 and Qwen 3.5 / 3.6 graphs (dense prep, QSA, MTP head) |
 
 ## Files our patches add
