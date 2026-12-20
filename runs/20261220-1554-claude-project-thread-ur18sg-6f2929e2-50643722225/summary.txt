@@ -1,4 +1,4 @@
-Lamplight nemochonk bench: RUNNING - h3 words differ from h1 on prompt c
+Lamplight nemochonk bench: CHECK - h3 words differ from h1 on prompt c
 card: NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 | vulkan device: 1 | cores: 128 | MemTotal:       1584988812 kB | MemAvailable:   482217196 kB | overlay          90G  579M   90G   1% / | build jobs: 14 each (cores 128, memory 183593748 KiB, card arch 89)
 hold: total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
 commits: Lamplight 6f2929e, llama.cpp 18e1bd7, chonk.cpp 18c7289
@@ -8,10 +8,17 @@ l1   Lamplight CUDA                       39.4/41.3/38.3                    505 
 h1   Lamplight CUDA, stock's settings by hand 48.4/50.4/46.7                    347   -             35      43024 MiB, 46068 MiB MemAvailable:   431071876 kB
 h3   Lamplight CUDA, stock's settings by hand 51.9/50.6/-                         0   -             31      43024 MiB, 46068 MiB MemAvailable:   430831688 kB
 g2   Lamplight CUDA, GUPPI, -lm none      44.8/47.3/44.5                    228   -             36      44002 MiB, 46068 MiB MemAvailable:   429788616 kB
+u1   stock llama.cpp                      53.9/56.0/52.2                    496   -             37      43894 MiB, 46068 MiB MemAvailable:   425095832 kB
 
 words h3 vs h1 prompt a: same
 words h3 vs h1 prompt b: same
 words h3 vs h1 prompt c: DIFFERENT (length 0 vs 243 words)
+words u1 vs l1 prompt a: same
+words u1 vs l1 prompt b: same
+words u1 vs l1 prompt c: different (word 52: 'zero-dependency' vs 'local')
+words h1 vs u1 prompt a: same
+words h1 vs u1 prompt b: same
+words h1 vs u1 prompt c: same
 words g2 vs l1 prompt a: same
 words g2 vs l1 prompt b: same
 words g2 vs l1 prompt c: same
