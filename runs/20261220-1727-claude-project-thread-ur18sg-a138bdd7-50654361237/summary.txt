@@ -1,7 +1,5 @@
-Lamplight nemochonk bench: RUNNING
-card: NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 | vulkan device: 1 | cores: 128 | MemTotal:       1584988812 kB | MemAvailable:   703287660 kB | overlay          90G  579M   90G   1% / | build jobs: 14 each (cores 128, memory 183593748 KiB, card arch 89)
-hold: ?
-commits: Lamplight a138bdd, llama.cpp 3b72f5d, chonk.cpp 18c7289
-
-row  engine                               write tok/s a/b/c        read tok/s c   drafts kept   load s  card+RAM after load
-
+Traceback (most recent call last):
+  File "/workspace/w/kit-nemochonk/summarize.py", line 33, in <module>
+    if fail or meta: lines.append(f"{r:4} {NAME.get(r, NAME[r[0]]):36} {('NOT RUN: ' + fail) if fail else 'no result'}  (load {load} s)")
+                                                       ~~~~^^^^^^
+KeyError: 'i'
