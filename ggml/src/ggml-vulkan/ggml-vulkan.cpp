@@ -6280,6 +6280,14 @@ void ggml_vk_init(ggml_backend_vk_context * ctx, size_t idx) {
     ctx->prealloc_size_x = 0;
     ctx->prealloc_size_y = 0;
     ctx->prealloc_size_split_k = 0;
+    // Lamplight 0355 vk-scratch-presize (diagnosis, off unless set): GGML_VK_PREALLOC_X_MIB / _Y_MIB / _SPLIT_K_MIB = N make
+    // the scratch buffers N MiB from the first graph on, so they never grow (and are never remade) in the middle of a graph
+    {
+        auto mib = [](const char * k) -> size_t { const char * v = getenv(k); return v ? (size_t) std::max(0LL, atoll(v)) << 20 : 0; };
+        ctx->prealloc_size_x       = mib("GGML_VK_PREALLOC_X_MIB");
+        ctx->prealloc_size_y       = mib("GGML_VK_PREALLOC_Y_MIB");
+        ctx->prealloc_size_split_k = mib("GGML_VK_PREALLOC_SPLIT_K_MIB");
+    }
     // Fixed size of 1KB, for deterministic behavior
     ctx->prealloc_size_add_rms_partials = 1024;
 
