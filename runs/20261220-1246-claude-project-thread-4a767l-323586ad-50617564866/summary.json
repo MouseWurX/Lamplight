@@ -9,10 +9,20 @@
     "FAIL server loads the brain and the 1.5 picture reader  [ init: llama threadpool init, n_threads = 64",
     "1 FAILED"
    ]
+  },
+  "lt-glimmer-vk": {
+   "exit": "1",
+   "ok": false,
+   "line": "1 FAILED",
+   "fails": [
+    "FAIL server loads the brain and the 1.5 picture reader  [guard (0175): on, chat step 256, step 512, 512 MiB kept free on 1 card(s), heat read every 10 s",
+    "1 FAILED"
+   ]
   }
  },
  "checks": [
-  "lt-glimmer-cuda: exit 1"
+  "lt-glimmer-cuda: exit 1",
+  "lt-glimmer-vk: exit 1"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }
