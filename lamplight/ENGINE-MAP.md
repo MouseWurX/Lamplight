@@ -1636,6 +1636,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0359-linux-cuda-12: the Linux CUDA backend matches the official Ubuntu CUDA build Bob installs (Bob, handoffs #92)
+- **Where:** `.github/workflows/lamplight.yml`: job `detect` (`cudaverlinux` = oldest official `ubuntu-cuda-<ver>` build of the tag, `sort -V | head -1`), job `linux-cuda` (builds with it via `lamplight/ci/linux-build.sh cuda`), job `linux` "Pack" (fails when `libggml-cuda.so` needs another `libcudart.so.<major>`; sets `BE_CUDA`). `lamplight/ci/brainengine-json.sh` writes `"cuda"` when `BE_CUDA` is set.
+- **Why:** releases 51-52 took 13.5 (newest of 12.8 and 13.5 at b12359): `libcudart.so.13` missing beside the 12.8 base, Bob refused the install.
+- **Re-check on rebase:** which `ubuntu-cuda-*` builds the new tag ships, and which one Bob installs over; the oldest must still know our newest card (sm_120 needs 12.8 or later).
+- **Tests:** the Pack step's NEEDED check; `objdump -p libggml-cuda.so | grep NEEDED` on the download.
+
 ### 0337-bob-brainengine-json: the build marker Bob reads, in every engine folder (Bob, handoffs #69)
 - **Where:** `lamplight/ci/brainengine-json.sh`; called from the Windows and Linux "Pack" steps of `.github/workflows/lamplight.yml`.
 - **How:** writes `bob-brainengine.json` (version = release tag string, base, at; engine, name, llamaBuild, commit ignored by Bob) from BEV/TAG/GITHUB_SHA, or from VERSION/BASE/git.
