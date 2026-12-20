@@ -284,6 +284,12 @@ size_t ggml_vk_descriptor_offset(size_t tensor_offset, size_t alignment, size_t 
 uint32_t ggml_vk_concat_unit_size(ggml_type type);
 bool ggml_vk_concat_supported(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst);
 
+// Lamplight 0369: GGML_VK_RANGE_CHECK (read once) and a shared cap on its log lines
+inline bool ggml_vk_range_check_on() { static const bool on = getenv("GGML_VK_RANGE_CHECK") != nullptr; return on; }
+inline bool ggml_vk_range_check_take() { static int n = 0; return n++ < 200; }
+// once per shader and kind, so one busy op can't use up the 200 lines
+inline bool ggml_vk_range_check_first(const std::string & key) { static std::set<std::string> seen; return seen.insert(key).second; }
+
 template <typename T>
 inline void ggml_vk_dispatch_pipeline(ggml_backend_vk_context* ctx, vk_context& subctx, vk_pipeline& pipeline, std::initializer_list<vk::DescriptorBufferInfo> const& descriptor_buffer_infos, const T &push_constants, std::array<uint32_t, 3> elements) {
     const uint32_t wg0 = CEIL_DIV(elements[0], pipeline->wg_denoms[0]);
@@ -301,6 +307,25 @@ inline void ggml_vk_dispatch_pipeline(ggml_backend_vk_context* ctx, vk_context& 
     GGML_ASSERT(descriptor_buffer_infos.size() <= MAX_PARAMETER_COUNT);
     GGML_ASSERT(pipeline->parameter_count == descriptor_buffer_infos.size());
     GGML_ASSERT(pipeline->push_constant_size == push_constant_size(push_constants));
+
+    // Lamplight 0369 vk-range-check-dispatch: with GGML_VK_RANGE_CHECK=1 every binding of every dispatch is checked:
+    // a descriptor that starts 4 GiB or more into its buffer, or is longer than maxStorageBufferRange, is logged with
+    // the shader's name (at most 200 lines). 0368 only saw tensors bound through ggml_vk_tensor_subbuffer and found
+    // nothing; the lending fault (Dec 20, vk-lend7) hits the indexer ops of layer 3, which bind their own way.
+    if (ggml_vk_range_check_on()) {
+        uint32_t ib = 0;
+        for (const vk::DescriptorBufferInfo & info : descriptor_buffer_infos) {
+            const bool big_off = info.offset >= ((vk::DeviceSize) 1 << 32);
+            const bool big_rng = info.range != VK_WHOLE_SIZE && info.range > ctx->device->properties.limits.maxStorageBufferRange;
+            const char * kind = big_off ? "off" : big_rng ? "rng" : "whole";
+            if ((big_off || big_rng || info.range == VK_WHOLE_SIZE) && ggml_vk_range_check_first(pipeline->name + "/" + std::to_string(ib) + kind) && ggml_vk_range_check_take()) {
+                GGML_LOG_WARN("ggml_vulkan: range check: %s binding %u: offset %llu range %lld%s%s\n", pipeline->name.c_str(), ib,
+                        (unsigned long long) info.offset, info.range == VK_WHOLE_SIZE ? -1LL : (long long) info.range,
+                        big_off ? " (offset past 4 GiB)" : "", big_rng ? " (range past maxStorageBufferRange)" : "");
+            }
+            ib++;
+        }
+    }
 
     const uint32_t descriptor_set_idx = ctx->descriptor_set_idx++;
     vk::DescriptorSet& descriptor_set = ctx->descriptor_sets[descriptor_set_idx];

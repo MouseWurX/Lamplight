@@ -76,7 +76,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (59)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (32)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (30)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (31)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
 - [Other](#other) (9)
@@ -339,6 +339,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0355 vk-scratch-presize | Vulkan scratch buffers sized up front (GGML_VK_PREALLOC_*_MIB, diagnosis, off) | `GGML_VK_PREALLOC_X_MIB`, `GGML_VK_PREALLOC_Y_MIB`, `GGML_VK_PREALLOC_SPLIT_K_MIB` | off | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0359 linux-cuda-12 | the Linux CUDA backend matches the official Ubuntu CUDA build Bob installs (Bob, handoffs #92) | - | on | - | CUDA | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0368 vk-range-check | Vulkan descriptors checked against their buffer (GGML_VK_RANGE_CHECK, diagnosis, off) | `GGML_VK_RANGE_CHECK=1`, `LLAMA_GUPPI_VK_LEND=1`, `GGML_VK_SERIALIZE_SUBMISSIONS` | off | - | Vulkan | not on a card yet | upstream | not in a commit (notes only) |
+| 0369 vk-range-check-dispatch | every Vulkan dispatch binding checked (GGML_VK_RANGE_CHECK, diagnosis, off) | `GGML_VK_RANGE_CHECK=1`, `LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0` | off | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Loading, RAM and power
 
@@ -382,7 +383,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0337 bob-brainengine-json | the build marker Bob reads, in every engine folder (Bob, handoffs #69) | - | ? | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 | 0338 fit-overrides | --fit next to hand-set -ot (Lightsmith, handoffs #77) | `--fit`, `--n-cpu-moe`, `--fit-target` | on | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0344 prompt-prefetch | the word-table rows of a whole prompt are read in the background (LLAMA_PROMPT_PREFETCH=1, off) | `LLAMA_PROMPT_PREFETCH=1`, `LLAMA_PROMPT_PREFETCH_THREADS=N`, `LLAMA_GUPPI_PROMPT_PREFETCH=0` | off | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
-| 0367 prefetch-mmproj | a server with a picture reader (--mmproj) no longer crashes on every request (fix to 0344) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
+| 0367 prefetch-mmproj | 0344's prefetch is skipped on a server with a picture reader (crash fix, Dec 20) | `--mmproj` | on | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 

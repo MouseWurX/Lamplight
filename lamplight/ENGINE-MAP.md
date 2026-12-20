@@ -1661,6 +1661,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** nothing upstream; keep the stand-in's `kit:` case and the `EXTRA_ROWS` name.
 - **Tests:** `lamplight/tests/pinned-kit.sh <checkout>`.
 
+### 0369-vk-range-check-dispatch: every Vulkan dispatch binding checked (GGML_VK_RANGE_CHECK, diagnosis, off)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-common.h` `ggml_vk_dispatch_pipeline` (after the push-constant assert; helpers `ggml_vk_range_check_on/_take/_first` above it); `ggml-vulkan.cpp` `ggml_vk_tensor_subbuffer` (the tensor against its own ggml buffer).
+- **Words:** same (log only).
+- **Re-check on rebase:** upstream's `ggml_vk_dispatch_pipeline`.
+
 ### 0368-vk-range-check: Vulkan descriptors checked against their buffer (GGML_VK_RANGE_CHECK, diagnosis, off)
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_tensor_subbuffer`, after the misalign step: offset + size against `buffer->size` and `maxStorageBufferRange`, logged.
 - **Words:** same (log only).
