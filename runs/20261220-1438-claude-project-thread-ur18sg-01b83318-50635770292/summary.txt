@@ -1,15 +1,19 @@
-Lamplight nemochonk bench: RUNNING
+Lamplight nemochonk bench: PASS
 card: NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 | vulkan device: 1 | cores: 128 | MemTotal:       1584988788 kB | MemAvailable:   1465412560 kB | overlay          90G  579M   90G   1% / | build jobs: 14 each (cores 128, memory 183593748 KiB, card arch 89)
 hold: total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
 commits: Lamplight 01b8331, llama.cpp 18e1bd7, chonk.cpp 18c7289
 
 row  engine                               write tok/s a/b/c        read tok/s c   drafts kept   load s  card+RAM after load
+d1   Lamplight CUDA, GUPPI, cache log     39.2/41.2/38.2                    532   -             13      43998 MiB, 46068 MiB MemAvailable:   1461603488 kB
 t1   Lamplight CUDA, GUPPI, 8 threads     39.2/41.1/38.2                    551   -             14      43998 MiB, 46068 MiB MemAvailable:   1459751540 kB
 h1   Lamplight CUDA, stock's settings by hand 48.1/50.3/46.2                    339   -             38      43024 MiB, 46068 MiB MemAvailable:   1413459012 kB
 h2   Lamplight CUDA, stock's settings by hand 41.7/44.1/40.7                    264   -             10      42932 MiB, 46068 MiB MemAvailable:   1460266636 kB
 u1   stock llama.cpp                      54.4/56.7/52.7                    496   -             32      43894 MiB, 46068 MiB MemAvailable:   1429944256 kB
 c2   chonk.cpp                            63.8/66.5/62.1                    510   -             37      43902 MiB, 46068 MiB MemAvailable:   1413551936 kB
 
+words d1 vs u1 prompt a: same
+words d1 vs u1 prompt b: same
+words d1 vs u1 prompt c: different (word 52: 'local' vs 'zero-dependency')
 words t1 vs u1 prompt a: same
 words t1 vs u1 prompt b: same
 words t1 vs u1 prompt c: different (word 52: 'local' vs 'zero-dependency')

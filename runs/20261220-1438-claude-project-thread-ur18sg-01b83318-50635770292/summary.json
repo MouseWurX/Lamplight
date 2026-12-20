@@ -1,0 +1,177 @@
+{
+ "kit": "nemochonk",
+ "verdict": "PASS",
+ "checks": [],
+ "rows": {
+  "d1": {
+   "a": {
+    "eng_gen_tps": 39.24964510179023,
+    "eng_pp_tps": 49.21744266167931,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 41.22554925581833,
+    "eng_pp_tps": 47.21171880700279,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 38.18236690474979,
+    "eng_pp_tps": 531.8549454278836,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "t1": {
+   "a": {
+    "eng_gen_tps": 39.203552593713944,
+    "eng_pp_tps": 49.26728597469852,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 41.109363940796726,
+    "eng_pp_tps": 47.48071635451692,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 38.165701134178576,
+    "eng_pp_tps": 551.2879355010617,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "h1": {
+   "a": {
+    "eng_gen_tps": 48.11510715498008,
+    "eng_pp_tps": 64.90380714915435,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 50.31694258108191,
+    "eng_pp_tps": 63.601093938815744,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 46.18538959997216,
+    "eng_pp_tps": 339.4548355341322,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "h2": {
+   "a": {
+    "eng_gen_tps": 41.715174502901654,
+    "eng_pp_tps": 49.970989064681895,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 44.06632300683753,
+    "eng_pp_tps": 48.942762181186104,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 40.735762811038676,
+    "eng_pp_tps": 263.85793386254306,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "u1": {
+   "a": {
+    "eng_gen_tps": 54.436488597206846,
+    "eng_pp_tps": 66.37657644369054,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 56.709682051785144,
+    "eng_pp_tps": 65.53131999936454,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 52.73878387460596,
+    "eng_pp_tps": 496.40422116935497,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "c2": {
+   "a": {
+    "eng_gen_tps": 63.79917468089176,
+    "eng_pp_tps": 69.79341150195421,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 66.54308664860498,
+    "eng_pp_tps": 67.08571521504021,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 62.089982844452685,
+    "eng_pp_tps": 509.607929499383,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  }
+ },
+ "words_md5": {
+  "d1": {
+   "a": "6b54f3596b26801e78d1f3cf5233c309",
+   "b": "aff2e96c8ee9814963fcd574d93ec200",
+   "c": "9a4444b409c6484af5387486aa24c8f0"
+  },
+  "t1": {
+   "a": "6b54f3596b26801e78d1f3cf5233c309",
+   "b": "aff2e96c8ee9814963fcd574d93ec200",
+   "c": "9a4444b409c6484af5387486aa24c8f0"
+  },
+  "h1": {
+   "a": "6b54f3596b26801e78d1f3cf5233c309",
+   "b": "aff2e96c8ee9814963fcd574d93ec200",
+   "c": "7da425dfc37ab6479dbe7c7135b2b5c3"
+  },
+  "h2": {
+   "a": "6b54f3596b26801e78d1f3cf5233c309",
+   "b": "aff2e96c8ee9814963fcd574d93ec200",
+   "c": "7da425dfc37ab6479dbe7c7135b2b5c3"
+  },
+  "u1": {
+   "a": "6b54f3596b26801e78d1f3cf5233c309",
+   "b": "aff2e96c8ee9814963fcd574d93ec200",
+   "c": "7da425dfc37ab6479dbe7c7135b2b5c3"
+  },
+  "c2": {
+   "a": "c0b4dc22d8cddbd2590c6c6554da6273",
+   "b": "293cace00007d4e46688b2c346370802",
+   "c": "10fbf90147c5407e568d757a639ba926"
+  }
+ }
+}
