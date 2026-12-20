@@ -1,0 +1,4 @@
+pod 5rjovhazgdpko8
+price 1.09
+minutes 29.8
+spent_usd_about 0.54
