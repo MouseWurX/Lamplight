@@ -1,0 +1,12 @@
+{
+ "run": "50632175102",
+ "branch": "claude/project-thread-4a767l",
+ "ref": "941e1e8bd45b5afb83b578a5b92e7f2c94b55580",
+ "runs": "lt-glimmer-cuda lt-glimmer-vk lt-glimmer-small-cuda lt-glimmer-small-vk",
+ "rows": "",
+ "cap": 3.0,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "queued": "2026-12-20T14:05:29.273777+00:00"
+}
