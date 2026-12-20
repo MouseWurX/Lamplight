@@ -1637,6 +1637,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0353-guppi-mmproj: GUPPI leaves the picture reader its room (owner, Dec 20, for Muse Glimmer 1.5)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, after the Vulkan margin block: `mm_on_card` (card name -> bytes from `mtmd_get_memory_usage` with the server's own `mtmd_context_params`: `use_gpu`, `mmproj_device`, `flash_attn_type`, image token limits, `mtmd_batch_max_tokens`), `mm_mib`; `measure_line` takes it off each card's `avail` (by `guppi_measure::name`); `LLAMA_MOE_CACHE_FILL_SPARE_MIB` adds `mm_mib`; plan JSON `mmproj_mib`. Links `mtmd` (the server target already does).
+- **Keys:** `LLAMA_GUPPI_MMPROJ=0` (old way), `LLAMA_GUPPI_TEST_MMPROJ_MIB` (tests).
+- **Words:** placement and sizes only; same words.
+- **Re-check on rebase:** `server-context.cpp` `load_model` still adds the reader to `fit_params_target` after GUPPI sets it to the margin (both then say the same room); `mtmd_get_memory_usage`'s signature.
+- **Tests:** `lamplight/tests/guppi.py` (0353 block).
+
 ### 0352-muse-glimmer-15: Muse Glimmer 1.5 pictures and video (owner, Dec 20; llama.cpp #35153, #35170, #35195)
 - **Upstream files:** `tools/mtmd/models/muse-glimmer.cpp`, `tools/mtmd/models/models.h`, `tools/mtmd/mtmd-impl.h` (`PROJECTOR_TYPE_MUSE_GLIMMER_1_5`), `mtmd-model.{h,cpp}`, `mtmd-graph.cpp`, `mtmd-subcontext.cpp`, `mtmd-image.{h,cpp}`, `mtmd.{h,cpp}`, `mtmd-helper.cpp`, `conversion/muse_glimmer.py`, `gguf-py/gguf/constants.py`, `tests/test-mtmd-impl.cpp`.
 - **Hooks:**

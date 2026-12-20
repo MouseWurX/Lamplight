@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (25)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (12)
-- [Other](#other) (5)
+- [Other](#other) (6)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -370,6 +370,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0340 guppi-ot-experts | GUPPI sends the experts to RAM beside hand-set -ot that place no expert (Lightsmith, handoffs #77) | `LLAMA_GUPPI_OT_EXPERTS=0` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 | 0341 guppi-static-exps | experts that free RAM can't hold stay on the card, whole layers (Lightsmith, handoffs #77) | `LLAMA_GUPPI_STATIC_EXPS=0`, `LLAMA_GUPPI_STATIC_EXPS_MIB` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 | 0342 guppi-mtp-ram-share | MTP drafting off when under half the experts sit on the card (Lightsmith, handoffs #77) | `LLAMA_GUPPI_MTP_RAM_SHARE` (0 = off) | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
+| 0353 guppi-mmproj | GUPPI leaves the picture reader (--mmproj) its card memory before sizing the chat (owner, Dec 20, Muse Glimmer 1.5) | `LLAMA_GUPPI_MMPROJ=0` (off), `LLAMA_GUPPI_TEST_MMPROJ_MIB` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 
 ## Removed patches
 

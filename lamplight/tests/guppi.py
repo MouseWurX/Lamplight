@@ -18,6 +18,7 @@
 #   Vulkan (0335): the warm-up reads one whole step (LLAMA_GUPPI_VK_WARM=0 off), LLAMA_GUPPI_VK_MARGIN_MIB raises the
 #     margin; a card short of the free memory it keeps while idle gives the expert cache back (LLAMA_GUPPI_FREE_FIX=0 off),
 #     settled at load after the warm-up; shared use with a roomy card is no spill;
+#   picture reader (0353): its card memory comes off the room the plan sizes in (LLAMA_GUPPI_MMPROJ=0 off);
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
 #     goes on; the reply has every word and the same words as a reply that never moved; the card coming back moves it
@@ -417,6 +418,19 @@ try:
         stop(p)
         check('layers of experts kept on the card: every word, the same words as all in RAM', wr[0] == 64 and wr[1] == wr0[1],
               (wr[0], text(log)[-1500:]))
+    # ---- 0353: the picture reader's card memory is kept out of the plan (Muse Glimmer 1.5's 1.8B tower, Dec 20) ----
+    if small_at:
+        mm = max(2, int((small_at[1].get('card_room_mib') or 64) // 4))
+        pl0, _ = plan_at(small_at[0])
+        plm, tm = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_MMPROJ_MIB': str(mm)})
+        check('0353: the picture reader\'s room comes off the card room the plan sizes in',
+              plm.get('mmproj_mib') == mm and abs((pl0.get('card_room_mib', 0) - plm.get('card_room_mib', 0)) - mm) <= 1
+              and any('picture reader keeps' in n for n in plm.get('notes', [])), (mm, pl0.get('card_room_mib'), plm.get('card_room_mib'), plm.get('notes')))
+        check('0353: so the chat (or its memory) gets no bigger than without it',
+              plm.get('n_ctx', 0) <= pl0.get('n_ctx', 0) and (plm.get('chat_mib', 0) <= pl0.get('chat_mib', 0) or plm.get('experts_in_ram')), (pl0, plm))
+        plo, _ = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_MMPROJ_MIB': str(mm), 'LLAMA_GUPPI_MMPROJ': '0'})
+        check('0353: LLAMA_GUPPI_MMPROJ=0 gives the old plan', plo.get('mmproj_mib') == 0 and plo.get('n_ctx') == pl0.get('n_ctx')
+              and plo.get('card_room_mib') == pl0.get('card_room_mib'), (pl0, plo))
     # ---- weights first (rival bench, Dec 6: gpt-oss-20b kept its native chat at f16 with the experts in RAM on 16 GB) ----
     if home_at:
         plf, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '0'})
