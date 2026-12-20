@@ -76,10 +76,10 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (59)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (32)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (29)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (30)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
-- [Other](#other) (10)
+- [Other](#other) (11)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -339,6 +339,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0354 vk-perf-ring | Vulkan's op timer runs next to the pinned ring (GGML_VK_PERF_LOGGER, debug only) | `GGML_VK_PERF_LOGGER` | off | - | Vulkan | not on a card yet | upstream | not in a commit (notes only) |
 | 0355 vk-scratch-presize | Vulkan scratch buffers sized up front (GGML_VK_PREALLOC_*_MIB, diagnosis, off) | `GGML_VK_PREALLOC_X_MIB`, `GGML_VK_PREALLOC_Y_MIB`, `GGML_VK_PREALLOC_SPLIT_K_MIB` | off | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0359 linux-cuda-12 | the Linux CUDA backend matches the official Ubuntu CUDA build Bob installs (Bob, handoffs #92) | - | on | - | CUDA | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0368 vk-range-check | Vulkan descriptors checked against their buffer (GGML_VK_RANGE_CHECK, diagnosis, off) | `GGML_VK_RANGE_CHECK=1`, `LLAMA_GUPPI_VK_LEND=1`, `GGML_VK_SERIALIZE_SUBMISSIONS` | off | - | Vulkan | not on a card yet | upstream | not in a commit (notes only) |
 
 ## Loading, RAM and power
 
@@ -384,6 +385,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0344 prompt-prefetch | the word-table rows of a whole prompt are read in the background (LLAMA_PROMPT_PREFETCH=1, off) | `LLAMA_PROMPT_PREFETCH=1`, `LLAMA_PROMPT_PREFETCH_THREADS=N`, `LLAMA_GUPPI_PROMPT_PREFETCH=0` | off | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0353 guppi-mmproj | GUPPI leaves the picture reader (--mmproj) its card memory before sizing the chat (owner, Dec 20, Muse Glimmer 1.5) | `LLAMA_GUPPI_MMPROJ=0` (off), `LLAMA_GUPPI_TEST_MMPROJ_MIB` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 | 0361 guppi-mmproj-ram | A dense brain that can't fit beside the picture reader sends the reader to RAM and keeps its layers on the card (Dec 20, Glimmer 1.5 card run) | `LLAMA_GUPPI_MMPROJ_RAM=0` (off) | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
+| 0367 prefetch-mmproj | a server with a picture reader (--mmproj) no longer crashes on every request (fix to 0344) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 
 ## Removed patches
 
