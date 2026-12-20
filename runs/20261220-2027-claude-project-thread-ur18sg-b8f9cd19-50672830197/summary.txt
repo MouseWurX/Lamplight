@@ -1,4 +1,4 @@
-Lamplight nemochonk bench: RUNNING
+Lamplight nemochonk bench: PASS
 card: NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 | vulkan device: 1 | cores: 128 | MemTotal:       1584988796 kB | MemAvailable:   1345018008 kB | overlay          90G  579M   90G   1% / | build jobs: 14 each (cores 128, memory 183593748 KiB, card arch 89)
 hold: total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
 commits: Lamplight b8f9cd1, llama.cpp 07fd344, chonk.cpp 18c7289
@@ -10,6 +10,7 @@ i3   i1, 8 fill blocks                    49.2/51.5/48.0                    347 
 i4   i1, 32 fill blocks                   49.4/51.7/48.1                    345   -             39      43024 MiB, 46068 MiB MemAvailable:   1274877368 kB
 gv   Lamplight Vulkan, GUPPI, -lm none    37.2/38.8/37.4                    489   -             50      44329 MiB, 46068 MiB MemAvailable:   1270774856 kB
 iv   gv + 0366 in-graph lookup            21.3/23.3/21.4                    458   -             47      44324 MiB, 46068 MiB MemAvailable:   1271822584 kB
+iw   iv, 32 fill workgroups               43.7/45.9/43.7                    487   -             49      44324 MiB, 46068 MiB MemAvailable:   1270225920 kB
 
 words i1 vs h1 prompt a: same
 words i1 vs h1 prompt b: same
@@ -23,3 +24,6 @@ words i3 vs h1 prompt c: same
 words i4 vs h1 prompt a: same
 words i4 vs h1 prompt b: same
 words i4 vs h1 prompt c: same
+words iw vs gv prompt a: same
+words iw vs gv prompt b: same
+words iw vs gv prompt c: same
