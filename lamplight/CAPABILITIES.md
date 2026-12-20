@@ -232,7 +232,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0326 moe-lora-share | LoRAs on expert weights next to the processor share, and heal adapters for stand-ins | `LLAMA_MOE_CACHE_LORA_SHARE=0`, `LLAMA_MOE_STANDIN_HEAL=1`, `LLAMA_MOE_STANDIN`, `--moe-cache-cpu-share` | on | - | all | card | Lamplight | not in a commit (notes only) |
 | 0327 act-experts | what each expert really sees, per layer and per expert files (lab only, off) | `LLAMA_MOE_STANDIN`, `--act-layers`, `--act-step` | off (lab only) | - | all | card | Lamplight | not in a commit (notes only) |
 | 0343 moe-touch-ram | the experts in RAM are read into memory right after load (LLAMA_MOE_TOUCH_RAM=1, off) | `LLAMA_MOE_TOUCH_RAM=1` | off | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
-| 0345 vk-lend-measure | the fused ops are settled before the MoE cache measures the working memory (on; LLAMA_FUSED_EARLY=0 off) | `LLAMA_FUSED_EARLY=0` | on | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0345 vk-lend-measure | the fused ops are settled before the MoE cache measures the working memory (on; LLAMA_FUSED_EARLY=0 off) | `LLAMA_FUSED_EARLY=0` | on | - | Vulkan | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Chat memory (KV cache) and context
 
