@@ -1490,6 +1490,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 ### 0297-tool-limits: how big a tool result and how long a reply a brain handles well (no engine change)
 - **Why:** the Models project's ask (Dec 7 2026): the largest tool result and reply that Qwen 4 35B-A3B handles well on a 16 GB card under GUPPI, so its lessons stay inside it.
 - **What:** `lamplight/bench/standin/tool-limits.py`, row `tl-35b` in `pod-bench.sh` (start with `Standin-Runs: tl-35b`). The server starts with `LLAMA_GUPPI=1` only. Tool results of 2K to 256K tokens (agent chat with a tool call; 5 planted fact pairs at set depths; falls back to the user message if the template refuses the tool role), then replies of 1K to 16K and one forced 16K (speed and repeats by quarter). The brain file is found from the Hugging Face listing (`TL_HF`, `TL_QUANT`). `need_27b` (`tl-*` rows need no 27B). `summarize.py` adds `tl-summary.txt`.
+- **Desktop:** `lamplight/bench/standin/tool-limits-desktop.ps1` runs it as one desktop job-queue job (finds the newest CUDA `llama-server.exe` and the UD-Q4_K_XL file under `TL_ROOT`, pre-reads the brain, `LLAMA_GUPPI=1` only, 75-minute limit, heartbeat, cleans up its server).
 - **Engine:** nothing changes. It reads GUPPI's plan (`POST /context {"guppi":true}`), `/props` n_ctx, `/tokenize`.
 - **Re-check on rebase:** the chat template's tool role for Qwen 4, `/props` `default_generation_settings.n_ctx`, the streamed `timings` fields.
 - **Tests:** plumbing against a tiny made-up brain on the processor (cloud, Dec 7). The real numbers come from the pod run; until then unproven in our lab, as we have yet to test.
@@ -1571,6 +1572,20 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `tools/cvector-generator/cvector-generator.cpp`.
 - **Re-check on rebase:** if upstream renames qwen4exp's layer output or the generator's callback.
 - **Tests:** `lamplight/tests/cvector-qwen4.py`.
+
+### 0347-cvector-layer-slots: llama-cvector-generator keeps each layer by its number
+- **Why:** Models (handoffs #85): on the real Qwen 4 35B-A3B the generator asserted `diff_filtered.size() == n_layers - 1`
+  on the first pair. It counted on exactly n_layer - 1 outputs of n_tokens rows, in order; a prompt read in several
+  steps (ubatches) gave none, and 0336 read a one-row wide step ([n_embd, hc, 1], 2D to `ggml_n_dims`) as hc rows.
+- **How:** `tools/cvector-generator/cvector-generator.cpp`: `callback_data::layer_of` reads il from `l_out-<il>` /
+  `l_last-<il>`; `cb_eval` asks only for il < n_layer - 1; `save_layer(t, il, wide)` appends the step's rows to
+  `pos_rows` / `neg_rows[il]` (whole-prompt read replaces, overflow starts over), `l_last` = hc-wide by name, strided
+  reads for views; `complete()` checks every layer has n_tokens rows, else `main` prints which and exits 1;
+  `calc_diff()` builds the diffs from the slots. `train_context` and PCA/mean are unchanged.
+- **Upstream files:** `tools/cvector-generator/cvector-generator.cpp`.
+- **Re-check on rebase:** upstream's `callback_data` / `cb_eval` (this replaces `save_tensor_for_layer`).
+- **Tests:** `lamplight/tests/cvector-qwen4.py` (steps of 3 and 1 token rows).
+  Real Qwen 4 35B-A3B on a 16 GB card, CUDA and Vulkan: passes (direction.1 .. direction.39, CUDA vs Vulkan cosine >= 0.9865).
 
 ### 0330-refusal-dial-inkling: Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off)
 - **Why:** Bob's follow-up (handoffs #63): Inkling 2 had no `build_cvec`; Bob reads the `refusal` echo as the sign the dial exists.
@@ -1692,6 +1707,30 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** same bytes to the same place, in queue order; same words. The split only changes which slots hold which experts.
 - **Re-check on rebase:** upstream changes to `ggml_backend_vk_set_tensor_2d_async`, `ggml_vk_synchronize` or the host allocation table (`ggml-vulkan-buffers.cpp`); the Vulkan descriptor range for `MUL_MAT_ID` (if upstream splits big src0 bindings, the split can go).
 - **Tests:** `lamplight/tests/vk-upload-ring.py <checkout> <bin folder>` (llvmpipe: `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json GGML_VK_VISIBLE_DEVICES=0`); `lamplight/tests/moe-borrow.py <checkout>` (three 0339 checks; it now runs with GUPPI off and Vulkan cards hidden, so the stand-in card is the only card).
+
+### 0342-guppi-mtp-ram-share: MTP off when most experts live in RAM (Lightsmith, handoffs #77 card run)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the `LLAMA_GUPPI_MTP_RAM_NMAX` block: `mtp_share` = (experts kept on the card + sum of `avail` less `predict(pick, n)`) / `exps_bytes`; below `LLAMA_GUPPI_MTP_RAM_SHARE` sets `p.speculative.types = {NONE}` and clears `mtp_by_guppi`. Plan JSON `mtp_experts_on_card_share`. 0341's kept-layer note names the layers.
+- **Words:** MTP off gives plain decoding's words.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/guppi-mtp.py` (0342 rows).
+
+### 0341-guppi-static-exps: experts RAM can't hold stay on the card (Lightsmith, handoffs #77 card run)
+- **Where:** `tools/server/server-guppi.cpp`: `guppi_brain::exps_layer`, `guppi_brain::tensors` (filled in the gguf read); `guppi_plan_load` "experts stay home" block: `hand_host_mib` (non-expert tensors a hand-set host override matches), the RAM shortfall, whole layers from the last down into `exps_on_card` (with the MTP layer), `g_exps_cpu_regex` excludes them; `exps_home_bytes` and `hand_host_mib` feed the later RAM checks (`ram_fits`, `reg_fits`). Test key `LLAMA_GUPPI_TEST_RAM_AVAIL_MIB` after `llama_host_ram_mib`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only; expert tensor names (`LLM_FFN_EXPS_REGEX`).
+- **Tests:** `lamplight/tests/guppi.py` (0341 block).
+
+### 0340-guppi-ot-experts: GUPPI sends experts home beside hand-set -ot (Lightsmith, handoffs #77 follow-up)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, after `user_overrides`: `user_places_experts` (each hand-set pattern `std::regex_search`ed against sample expert names; an unreadable pattern counts as placing experts; `LLAMA_GUPPI_OT_EXPERTS=0` forces it), `experts_by_hand`; the "experts stay home" block runs unless `experts_by_hand` and writes its override into the first free entry after the hand-set ones (end marker kept).
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only (server-guppi); expert tensor names (`LLM_FFN_EXPS_REGEX`).
+- **Tests:** `lamplight/tests/guppi.py` (0340 block).
+
+### 0338-fit-overrides: --fit next to hand-set -ot (Lightsmith, handoffs #77)
+- **Where:** `common/fit.cpp` `common_params_fit_impl`, where the fit used to refuse hand-set overrides: counts them (`n_user_tbo`), copies them to the front of the fit's buffer (`tbo_base`), and from then on writes its own after them (`tensor_buft_overrides = tbo_base + n_user_tbo`, `ntbo` less them); every `mparams.tensor_buft_overrides =` points at `tbo_base`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** every write to `tensor_buft_overrides` in `common_params_fit_impl` (upstream may add more).
+- **Tests:** `lamplight/tests/fit-overrides.py <built checkout> <brain with per_layer_token_embd> [work]`.
 
 ### 0337-bob-brainengine-json: the build marker Bob reads, in every engine folder (Bob, handoffs #69)
 - **Where:** `lamplight/ci/brainengine-json.sh`; called from the Windows and Linux "Pack" steps of `.github/workflows/lamplight.yml`.

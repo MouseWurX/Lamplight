@@ -32,10 +32,13 @@ def ntok(text):
     return len(post("/tokenize", {"content": text})["tokens"])
 
 def card_mib():
+    """llama-server's card memory; on Windows (no per-process numbers) the whole card's used memory."""
+    q = lambda a: subprocess.run(["nvidia-smi"] + a, capture_output=True, text=True, timeout=20).stdout
     try:
-        r = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits"],
-                           capture_output=True, text=True, timeout=20).stdout
-        return sum(int(l.rsplit(",", 1)[1]) for l in r.strip().splitlines() if "llama-server" in l)
+        r = q(["--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits"])
+        v = [int(l.rsplit(",", 1)[1]) for l in r.strip().splitlines() if "llama-server" in l and l.rsplit(",", 1)[1].strip().isdigit()]
+        if v: return sum(v)
+        return int(q(["--query-gpu=memory.used", "--format=csv,noheader,nounits"]).split()[0])
     except Exception:
         return None
 
@@ -92,7 +95,7 @@ def chat(messages, maxtok, tools=None, ignore_eos=False):
             "cache_prompt": False, "ignore_eos": ignore_eos}
     if tools: body["tools"] = tools
     req = urllib.request.Request(BASE + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"content-type": "application/json"})
-    t0 = time.perf_counter(); first = None; content = ""; usage = timings = None; finish = None; stamps = []
+    t0 = time.perf_counter(); first = None; content = ""; usage = timings = None; finish = None; stamps = []; calls = []
     with urllib.request.urlopen(req, timeout=7200) as r:
         for raw in r:
             line = raw.decode("utf-8", "replace").strip()
@@ -105,6 +108,8 @@ def chat(messages, maxtok, tools=None, ignore_eos=False):
             ch = j.get("choices") or []
             if ch and ch[0].get("finish_reason"): finish = ch[0]["finish_reason"]
             delta = ch[0].get("delta", {}) if ch else {}
+            for tc in delta.get("tool_calls") or []:      # the brain called a tool instead of answering
+                fn = tc.get("function") or {}; calls.append((fn.get("name") or "") + (fn.get("arguments") or ""))
             piece = delta.get("content") or delta.get("reasoning_content")
             if piece:
                 now = time.perf_counter(); first = first or now; content += piece; stamps.append(now)
@@ -112,7 +117,8 @@ def chat(messages, maxtok, tools=None, ignore_eos=False):
     return {"prompt_tokens": (usage or {}).get("prompt_tokens") or t.get("prompt_n"),
             "completion_tokens": (usage or {}).get("completion_tokens") or t.get("predicted_n"),
             "ttft_s": (first - t0) if first else None, "read_tps": t.get("prompt_per_second"),
-            "write_tps": t.get("predicted_per_second"), "finish": finish, "content": content, "stamps": stamps}
+            "write_tps": t.get("predicted_per_second"), "finish": finish, "content": content, "stamps": stamps,
+            "tool_call": "".join(calls)[:400] or None}
 
 def ask_tool(body, nd, mode):
     ids = ", ".join(x["ticket"] for x in nd)
@@ -183,7 +189,7 @@ for i, T in enumerate(SIZES):
     x.pop("stamps"); x["size"] = T; x["mode"] = mode; x["facts"] = facts(x["content"], nd); x["card_mib"] = card_mib()
     x["ok"] = bool(x["facts"] >= OK_FACTS and (x["ttft_s"] or 1e9) <= OK_TTFT and (x["write_tps"] or 0) >= OK_TPS)
     res["tool"].append(x); save()
-    print(f"{label} tool {T}: pt={x['prompt_tokens']} facts={x['facts']}/10 read={x['read_tps']} ttft={x['ttft_s']} "
+    print(f"{label} tool {T}: pt={x['prompt_tokens']} facts={x['facts']}/10 {'CALLED THE TOOL AGAIN ' if x['tool_call'] else ''} read={x['read_tps']} ttft={x['ttft_s']} "
           f"write={x['write_tps']} card={x['card_mib']} ok={x['ok']}", flush=True)
 
 LONG = ("Write a complete, working Python module for a small in-memory SQL database: a tokenizer, a parser for CREATE TABLE, "
@@ -224,7 +230,8 @@ for x in res["tool"]:
         L.append(f"  {x['size']:>11}  {x.get('skipped') or 'error: ' + x['error'][:80]}"); continue
     f = lambda v, p=1: f"{v:.{p}f}" if isinstance(v, (int, float)) else "-"
     L.append(f"  {x['size']:>11}  {x['prompt_tokens'] or '-':>6}  {x['facts']:>3}/10  {f(x['read_tps'], 0):>8}  {f(x['ttft_s']):>10}  "
-             f"{f(x['write_tps']):>9}  {x['card_mib'] or '-':>8}  {'yes' if x['ok'] else 'NO'}")
+             f"{f(x['write_tps']):>9}  {x['card_mib'] or '-':>8}  {'yes' if x['ok'] else 'NO'}"
+             + ("  (called the tool again instead of answering)" if x.get("tool_call") else ""))
     if x["ok"] and (best is None or x["size"] > best): best = x["size"]
 L.append(f"  largest tool result handled well: {best if best else 'none'} tokens")
 L.append("  reply max  wrote  stop    write t/s  t/s by quarter          repeats by quarter")

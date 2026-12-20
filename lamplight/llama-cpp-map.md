@@ -15,7 +15,7 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 | Layer | Where | What it does | Our patches there |
 |---|---|---|---|
 | Server | `tools/server/` | `llama-server`: the HTTP API Bob talks to (OpenAI-style chat, completions, slots, tasks) | 40 |
-| Command line and helpers | `common/` | Flags (`arg.cpp`), chat templates and tool-call parsers (`chat*.cpp`, `parsers/`), sampling, speculative drafts, `--fit` | 44 |
+| Command line and helpers | `common/` | Flags (`arg.cpp`), chat templates and tool-call parsers (`chat*.cpp`, `parsers/`), sampling, speculative drafts, `--fit` (0338: fits around hand-set `-ot`) | 45 |
 | Public API | `include/llama.h` | The C API every tool uses | 14 |
 | Model runtime | `src/` | Loading a GGUF, building each step's compute graph, the chat memory (KV cache), the expert cache | 112 |
 | Model families | `src/models/` | One file per architecture (177 files): how its layers are wired | 27 |
@@ -66,7 +66,7 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 These aren't in llama.cpp at all; they come only from our patches.
 
 - `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive); since 0286 the warm tier's pins move live (`llama_model_warm_pin`).
-- `tools/server/server-guppi.{h,cpp}`: GUPPI in the engine (0287; on by default since 0324, `LLAMA_GUPPI=0` off; 0325 desktop fixes: smaller step before layers leave the card, registered RAM not a spill, RAM check before 0109; 0328: chat at the floor with experts in RAM, replan when over, page-locked RAM not a spill; the shelf: native chat with its unused part lent to the expert cache; 0335: slow writing is heat only on a warm or unread chip; plans only on the cards the brain uses (no built-in graphics next to a card); on Vulkan a whole-step warm-up (`common/common.cpp`, `LLAMA_WARMUP_FULL_STEP`) and the cache given back when the card is short of free memory while idle (`server-context.cpp`); Vulkan lending opt-in; 0339: Vulkan's pinned ring on with the experts in RAM): measures the brain and the cards before load and sets chat size, chat memory types, expert cache, reading step; its live part (RAM watch, game mode) is driven from `server-context.cpp` (`guppi_tick`, `guppi_move`).
+- `tools/server/server-guppi.{h,cpp}`: GUPPI in the engine (0287; on by default since 0324, `LLAMA_GUPPI=0` off; 0325 desktop fixes: smaller step before layers leave the card, registered RAM not a spill, RAM check before 0109; 0328: chat at the floor with experts in RAM, replan when over, page-locked RAM not a spill; the shelf: native chat with its unused part lent to the expert cache; 0335: slow writing is heat only on a warm or unread chip; plans only on the cards the brain uses (no built-in graphics next to a card); on Vulkan a whole-step warm-up (`common/common.cpp`, `LLAMA_WARMUP_FULL_STEP`) and the cache given back when the card is short of free memory while idle (`server-context.cpp`); Vulkan lending opt-in; 0339: Vulkan's pinned ring on with the experts in RAM; 0340: hand-set `-ot` that places no expert still lets GUPPI send the experts home; 0341: experts RAM can't hold stay on the card, whole layers; 0342: MTP off when most experts live in RAM): measures the brain and the cards before load and sets chat size, chat memory types, expert cache, reading step; its live part (RAM watch, game mode) is driven from `server-context.cpp` (`guppi_tick`, `guppi_move`).
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
 - `src/llama-table-keep.{h,cpp}` (0305): a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`) and its read counts (`LLAMA_TABLE_COUNT`); hooks in `src/models/qwen4exp.cpp` (`set_input`, `build_inp_ple`).
 - `src/llama-prompt-prefetch.{h,cpp}` (0344): reads the word-table rows of a whole prompt into memory in the background (`LLAMA_PROMPT_PREFETCH=1`); the same hash as `set_input` in `src/models/qwen4exp.cpp`; started by `llama_prefetch_prompt` from `tools/server/server-context.cpp`.
@@ -87,7 +87,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-vulkan/vulkan-shaders/` (4 files): Vulkan shaders.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
-- `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes.
+- `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `tools/act-dump/act-dump.cpp` (0315; 0327 `--act-tensors` per-expert files, `--act-step`; 0332 qwen4exp `l_last` hc mean, `--act-at in` = `layer_inp`) and the `ffn_moe_in` name in `build_moe_ffn` (0327).
 - `src/llama-adapter.{h,cpp}` (0326): `llama_adapter_lora::moe_heal`, read from `adapter.lora.moe_heal`; `src/llama-graph.{h,cpp}` `llm_graph_lora_moe` and `build_lora_mm_id`'s new `lm` argument; `src/llama-moe-cache.{h,cpp}` `get_own_mask`, `get_standin_heal`, `llama_moe_lora_share_on`, `llama_moe_standin_heal_mode`, `llama_moe_lora_is_heal`: LoRAs next to the processor share, and heal adapters for expert stand-ins.
@@ -104,7 +104,8 @@ These aren't in llama.cpp at all; they come only from our patches.
   Qwen 4's graph now calls `build_cvec`; `--control-vector-scaled` splits at the last `:`.
 - `src/models/inkling2.cpp`, `tools/server/server-context.cpp` (0330): Inkling 2 calls `build_cvec` (layers and word
   lookup); the refusal dial's `mtp` place only when an MTP layer runs.
-- `tools/cvector-generator/cvector-generator.cpp` (0336): reads Qwen 4's `l_last-<il>` (hc mean), as act-dump (0332).
+- `tools/cvector-generator/cvector-generator.cpp` (0336): reads Qwen 4's `l_last-<il>` (hc mean), as act-dump (0332); (0347) keeps each layer by the number in its name, puts a prompt read in several steps
+  together, and names a short layer instead of asserting.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
 - `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
