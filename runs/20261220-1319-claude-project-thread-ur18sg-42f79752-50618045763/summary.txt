@@ -1,4 +1,4 @@
-Lamplight nemochonk bench: RUNNING - l2 words differ from l1 on prompt a; l2 words differ from l1 on prompt b; l2 words differ from l1 on prompt c
+Lamplight nemochonk bench: RUNNING - l2 words differ from l1 on prompt a; l2 words differ from l1 on prompt b; l2 words differ from l1 on prompt c; v1 words differ from l1 on prompt a; v1 words differ from l1 on prompt b; v1 words differ from l1 on prompt c
 card: NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 | vulkan device: 1 | cores: 128 | MemTotal:       1584983220 kB | MemAvailable:   1322558232 kB | overlay          90G  579M   90G   1% / | build jobs: 14 each (cores 128, memory 183593748 KiB, card arch 89)
 hold: total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
 commits: Lamplight 42f7975, llama.cpp 18e1bd7, chonk.cpp 18c7289
@@ -8,6 +8,7 @@ l1   Lamplight CUDA                       34.4/36.2/33.3                    294 
 l2   Lamplight CUDA                       21.6/20.7/23.6                    332   850/1361      35      44146 MiB, 46068 MiB MemAvailable:   1358294952 kB
 r1   Lamplight CUDA + 0351 route-ahead    33.7/35.0/32.2                    335   -             22      44002 MiB, 46068 MiB MemAvailable:   1343876720 kB
 r2   Lamplight CUDA + 0351 route-ahead    20.9/20.1/22.8                    313   850/1361      33      44146 MiB, 46068 MiB MemAvailable:   1338642988 kB
+v1   Lamplight Vulkan                     19.0/20.2/18.7                    162   -             68      44327 MiB, 46068 MiB MemAvailable:   1385658568 kB
 u1   stock llama.cpp                      53.7/55.7/51.2                    480   -             51      43894 MiB, 46068 MiB MemAvailable:   1296382808 kB
 u2   stock llama.cpp                      48.4/48.7/48.4                    454   822/1418      50      43976 MiB, 46068 MiB MemAvailable:   1287816868 kB
 c1   chonk.cpp                            44.8/49.5/50.3                    465   783/1494      57      43906 MiB, 46068 MiB MemAvailable:   1293226340 kB
@@ -22,6 +23,9 @@ words r1 vs l1 prompt c: same
 words r2 vs l2 prompt a: same
 words r2 vs l2 prompt b: same
 words r2 vs l2 prompt c: same
+words v1 vs l1 prompt a: DIFFERENT (word 136: 'avoid' vs 'not')
+words v1 vs l1 prompt b: DIFFERENT (word 12: '~300' vs 'about')
+words v1 vs l1 prompt c: DIFFERENT (word 21: 'bullets,' vs 'bullets')
 words u1 vs l1 prompt a: same
 words u1 vs l1 prompt b: same
 words u1 vs l1 prompt c: different (word 52: 'zero-dependency' vs 'local')
