@@ -142,6 +142,8 @@ for r in $NC_ROWS; do case $r in
   t1) run t1 "$LC" "$G $DG" -t 8 -tb 8 ;;
   h1) run h1 "$LC" "LLAMA_GUPPI=0 $DG" $HA -lm none ;;
   h2) run h2 "$LC" "LLAMA_GUPPI=0 $DG" $HA ;;
+  h3) run h3 "$LC" "LLAMA_GUPPI=0 $DG LLAMA_MOE_ROUTE_AHEAD=1" $HA -lm none -lv 4 ;;
+  g2) run g2 "$LC" "$G $DG" -lm none ;;
   v1) [ "$HAVE_VK" = 1 ] && run v1 "$LV" "$G" ;;
   v2) [ "$HAVE_VK" = 1 ] && run v2 "$LV" "$GM" $MTP ;;
 esac; done
