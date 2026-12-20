@@ -800,6 +800,7 @@ struct vk_op_moe_plan_push_constants {
 };
 struct vk_op_moe_fill_push_constants {
     uint32_t n, row_words, plan_off, src_off, dst_off;
+    uint32_t slot_lo, slot_hi;
 };
 
 struct vk_op_ssm_scan_push_constants {

@@ -30,13 +30,13 @@ for r in ORDER:
     fail = rd(r + ".fail.txt")
     meta = rd(r + ".meta.txt"); load = next((l.split()[1] for l in meta.splitlines() if l.startswith("load_s")), "-")
     if r not in rows:
-        if fail or meta: lines.append(f"{r:4} {NAME.get(r, NAME[r[0]]):36} {('NOT RUN: ' + fail) if fail else 'no result'}  (load {load} s)")
+        if fail or meta: lines.append(f"{r:4} {(NAME.get(r) or NAME.get(r[0], r)):36} {('NOT RUN: ' + fail) if fail else 'no result'}  (load {load} s)")
         continue
     p = rows[r]; g = lambda k, f: (p.get(k) or [{}])[-1].get(f)
     w = "/".join(f"{g(k, 'eng_gen_tps'):.1f}" if g(k, "eng_gen_tps") else "-" for k in "abc")
     pp = g("c", "eng_pp_tps"); dn = sum((g(k, "draft_n") or 0) for k in "abc"); da = sum((g(k, "draft_acc") or 0) for k in "abc")
     mem = rd(r + ".mem.txt").replace("\n", " ")
-    lines.append(f"{r:4} {NAME.get(r, NAME[r[0]]):36} {w:24} {pp or 0:12.0f}   {f'{da}/{dn}' if dn else '-':12}  {load:6}  {mem}")
+    lines.append(f"{r:4} {(NAME.get(r) or NAME.get(r[0], r)):36} {w:24} {pp or 0:12.0f}   {f'{da}/{dn}' if dn else '-':12}  {load:6}  {mem}")
 lines.append("")
 def first_diff(a, b):
     aw, bw = a.split(), b.split()

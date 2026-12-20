@@ -69,6 +69,17 @@ code, basel, err, tot0, _ = run({}, ('-b', '256', '-ub', '256'), p=longp, mib='8
 code, out, err, tot, ig = run(ON, ('-b', '256', '-ub', '256'), p=longp, mib='8', n='32')
 check('a long read, then writing: the same words and totals', code == 0 and out == basel and tot == tot0 and ig is not None and ig[0] + ig[1] > 0, (tot, tot0, ig, err[-400:]))
 
+# a bank bigger than one binding is written in parts (a 4.8 GB bank on an L40S, 0366 run 4): parts of 3 slots here
+code, out, err, tot, ig = run({**ON, 'GGML_VK_MOE_FILL_PART_SLOTS': '3'})
+code1, _, _, tot1, _ = run({})
+check('the bank written in parts of 3 slots: the same words and totals', code == 0 and out == base and tot == tot1 and ig is not None, (tot, tot1, err[-400:]))
+
+# borrowed reading (0048, GUPPI turns it on): big reading steps lend slots and take the host path, writing plans on the card
+BW = {'LLAMA_MOE_CACHE_BORROW': '1'}
+code, baseb, err, tot0, _ = run(BW, ('-b', '256', '-ub', '64'), p=longp, mib='8', n='32')
+code, out, err, tot, ig = run({**BW, **ON}, ('-b', '256', '-ub', '64'), p=longp, mib='8', n='32')
+check('borrowed reading, then writing: on, the same words', code == 0 and out == baseb and ig is not None and ig[0] + ig[1] > 0 and 'borrowed reading on' in err, (tot, tot0, ig, err[-600:]))
+
 code, out, err, _, ig = run(ON, share='0.5')
 check('with a processor share it says NOT USED and answers', code == 0 and 'LLAMA_MOE_CACHE_IN_GRAPH NOT USED' in err and ig is None, err[-400:])
 code, out, err, _, ig = run(ON, lm='mmap')

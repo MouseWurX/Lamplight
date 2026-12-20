@@ -12072,8 +12072,9 @@ static bool ggml_vk_internal_op_supported(const vk_device & device, const ggml_t
         const ggml_tensor * plan = op->src[0];
         const ggml_tensor * rows = op->src[1];
         if (plan == nullptr || rows == nullptr || plan->type != GGML_TYPE_I32 || !ggml_is_contiguous(plan) || plan->ne[1] < 2 ||
-                !ggml_is_contiguous(rows) || rows->nb[2] % 4 != 0 || ggml_nbytes(rows) > device->properties.limits.maxStorageBufferRange ||
-                ggml_nbytes(rows)/4 > UINT32_MAX) {
+                !ggml_is_contiguous(rows) || rows->nb[2] % 4 != 0 || rows->ne[2] > INT32_MAX ||
+                rows->nb[2] + device->properties.limits.minStorageBufferOffsetAlignment > device->properties.limits.maxStorageBufferRange) {
+            // (a bank bigger than one binding is written in parts, ggml_vk_moe_fill)
             return false;
         }
         size_t size = 0;
@@ -12114,17 +12115,33 @@ static void ggml_vk_moe_fill(ggml_backend_vk_context * ctx, vk_context & subctx,
     uint32_t src_mis = 0;
     GGML_ASSERT(ggml_vk_moe_host_range(ctx->device, host, size, &src_buf, &src_mis));
     vk_pipeline pipeline = ctx->device->pipeline_moe_fill;
-    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
 
     vk_subbuffer plan_buf = ggml_vk_tensor_subbuffer(ctx, dst, true);
-    vk_subbuffer dst_buf  = ggml_vk_tensor_subbuffer(ctx, rows, true);
-    const vk_op_moe_fill_push_constants pc = {
-        (uint32_t) dst->ne[0], (uint32_t) (rows->nb[2]/4), get_misalign_bytes(ctx, dst)/4, src_mis, get_misalign_bytes(ctx, rows)/4,
-    };
+    vk_subbuffer rows_buf = ggml_vk_tensor_subbuffer(ctx, rows, true);
+    const size_t rows_off = rows_buf.offset + get_misalign_bytes(ctx, rows); // the bank's first byte in its buffer
+    const size_t align    = ctx->device->properties.limits.minStorageBufferOffsetAlignment;
+    const size_t row      = rows->nb[2];
+    // the bank in parts that each fit one binding (a 4.8 GB bank of 2,879 slots does not, maxStorageBufferRange)
+    int64_t per = (int64_t) std::max<size_t>(1, (ctx->device->properties.limits.maxStorageBufferRange - align)/row);
+    static const int64_t per_test = getenv("GGML_VK_MOE_FILL_PART_SLOTS") ? atoll(getenv("GGML_VK_MOE_FILL_PART_SLOTS")) : 0; // test only
+    if (per_test > 0) {
+        per = std::min(per, per_test);
+    }
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, (uint32_t) ((rows->ne[2] + per - 1)/per)); // one per part
     // the fill writes the bank, which the graph does not see: the reads of the layers before are done first, and the
     // matmuls after it wait for it (they take their slots from it)
     ggml_vk_sync_buffers(ctx, subctx);
-    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { plan_buf, src_buf, dst_buf }, pc, { 256*VK_MOE_FILL_GROUPS, 1, 1 });
+    for (int64_t lo = 0; lo < rows->ne[2]; lo += per) {
+        const int64_t hi    = std::min<int64_t>(rows->ne[2], lo + per);
+        const size_t  first = rows_off + (size_t) lo*row;
+        const size_t  base  = first & ~(align - 1);
+        const vk_subbuffer dst_buf = { rows_buf.buffer, base, (first - base) + (size_t) (hi - lo)*row };
+        const vk_op_moe_fill_push_constants pc = {
+            (uint32_t) dst->ne[0], (uint32_t) (row/4), get_misalign_bytes(ctx, dst)/4, src_mis, (uint32_t) ((first - base)/4),
+            (uint32_t) lo, (uint32_t) hi,
+        };
+        ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { plan_buf, src_buf, dst_buf }, pc, { 256*VK_MOE_FILL_GROUPS, 1, 1 });
+    }
     ggml_vk_sync_buffers(ctx, subctx);
 }
 

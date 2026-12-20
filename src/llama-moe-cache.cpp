@@ -3745,8 +3745,8 @@ struct llama_moe_cache::impl {
             why = "not together with LLAMA_MOE_DOORBELL";
         } else if (lf_mode) {
             why = "not together with LLAMA_MOE_CACHE_ORDER=lfru";
-        } else if (tl_on || bw_on) {
-            why = "not together with borrowed reading or the shelf";
+        } else if (tl_on) {
+            why = "not together with the shelf (LLAMA_MOE_CACHE_TAIL)";
         } else if (rc_on || dr_on || rf_on) {
             why = "not together with the RAM cache, the drive tier or page freeing (the card reads the experts from pinned RAM)";
         } else if (trace != nullptr) {
@@ -3814,20 +3814,23 @@ struct llama_moe_cache::impl {
             ggml_tensor * ids = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, n_expert_used, 1);
             for (int32_t il : g.layers) {
                 ggml_tensor * plan = ig_build_plan(ctx.get(), i, il, ids, nullptr);
-                bool ok = ggml_backend_supports_op(devices[g.id].backend, plan);
+                const char * bad = ggml_backend_supports_op(devices[g.id].backend, plan) ? nullptr : "plan";
                 for (const ggml_tensor * w : layers[il].experts) {
-                    ok = ok && ggml_backend_supports_op(devices[g.id].backend, ig_build_fill(ctx.get(), w, bindings.at(w).cached, plan));
+                    if (bad == nullptr && !ggml_backend_supports_op(devices[g.id].backend, ig_build_fill(ctx.get(), w, bindings.at(w).cached, plan))) {
+                        bad = w->name;
+                    }
                 }
-                if (!ok) {
-                    LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_CACHE_IN_GRAPH NOT USED: %s cannot plan or fill layer %d on the card "
+                if (bad != nullptr) {
+                    LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_CACHE_IN_GRAPH NOT USED: %s cannot plan or fill layer %d on the card (%s) "
                                    "(the experts must be in pinned RAM: -lm none, or registered RAM on CUDA)\n",
-                        __func__, ggml_backend_name(devices[g.id].backend), il);
+                        __func__, ggml_backend_name(devices[g.id].backend), il, bad);
                     ig.clear();
                     return;
                 }
                 break; // all layers of a group share the buffers of their experts' kind; one is enough for the ops
             }
             for (int32_t il : g.layers) {
+                ctx.reset(ggml_init(params)); // a few tensors a layer: a context for each (28 layers overflowed one, run 4)
                 for (const ggml_tensor * w : layers[il].experts) {
                     if (ggml_backend_buffer_get_usage(w->buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS ||
                             !ggml_backend_supports_op(devices[g.id].backend, ig_build_fill(ctx.get(), w, bindings.at(w).cached, nullptr))) {
@@ -4023,6 +4026,10 @@ struct llama_moe_cache::impl {
             finish_fill(); // 0023: the banks go back in use first
         }
         GGML_ASSERT(!lent && "a graph planned the MoE cache while it was lent");
+        for (const group & g : groups) {
+            // 0048: a small graph's working memory stays in what the region owns (the card's plan doesn't skip lent slots)
+            GGML_ASSERT(g.lru.lent_below == 0 && "a graph planned the MoE cache on the card while borrowed reading lent slots");
+        }
         if (ip_active) {
             for (const device & d : devices) {
                 ggml_backend_synchronize(d.backend);
@@ -4031,6 +4038,11 @@ struct llama_moe_cache::impl {
             for (ig_group & s : ig) {
                 s.host_newer = true;
             }
+        }
+        // 0056: the first small batch after a long read puts back what it lent (the host path does it in its first
+        // lookup; here before the graph, so the card's plan sees them)
+        if (bw_on && !bw_rewarm_keys.empty() && bw_cur_peak <= bw_own && !devices.empty()) {
+            bw_rewarm(devices[bw_dev >= 0 ? bw_dev : 0].backend);
         }
         for (size_t i = 0; i < ig.size(); ++i) {
             ig_upload(i);
