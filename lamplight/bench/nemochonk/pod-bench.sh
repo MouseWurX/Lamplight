@@ -15,7 +15,9 @@ REPO="${REPO:-MouseWurX/Lamplight}"; FREE_MIB="${STANDIN_FREE_MIB:-15360}"
 HF=https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/main
 MODEL_URL="${MODEL_URL:-$HF/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf}"; MTP_URL="${MTP_URL:-$HF/mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf}"
 UP_REF="${UP_REF:-master}"; CHONK_REF="${CHONK_REF:-main}"
-NC_ROWS="${NC_ROWS:-l1 c1 l2 u1 r1 r2 c2 u2 v1 v2 x2}"
+# row names in Standin-Runs after kit:nemochonk (e.g. "kit:nemochonk u1 h1 t1") pick the rows; NC_ROWS also does
+ASKED=$(printf '%s\n' ${RUNS_LIST:-} | grep -v '^kit:' | tr '\n' ' ')
+NC_ROWS="${NC_ROWS:-${ASKED:-l1 c1 l2 u1 r1 r2 c2 u2 v1 v2 x2}}"
 echo "nemochonk kit start $(date -u +%FT%TZ)"
 PIDS=(); SP=""
 cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
@@ -120,6 +122,10 @@ CHK="LLAMA_CHONK_MOE_PREFETCH=1 LLAMA_NEMOCHONK_MOE_PREFETCH=1 LLAMA_MOE_CACHE_S
 CHA="-ngl all -fit off -fa on -ctk q8_0 -ctv q8_0 -c 8192 -b 1024 -ub 1024 -np 1 -t 8 -tb 8 --cache-ram 0 --no-warmup --temp 0 --seed 35028 -cmoe -lm none --moe-cache-fit -fitt 1638"
 CHM="--spec-type draft-mtp --spec-draft-model $D --spec-draft-n-max 2 --spec-draft-sampling greedy --spec-draft-ngl all --spec-draft-n-ubatch 64"
 G="LLAMA_GUPPI=1"   # GUPPI on (the default), Turbo off, nothing hand-set
+# diagnosis rows (run 2): the cache's running totals and the library's own log lines
+DG="LLAMA_MOE_CACHE_LOG_EVERY=20000"
+# Lamplight by hand with stock's settings (stock's --moe-cache-fit picked a 7519 MiB cache on the held card, run 1)
+HA="-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 8192 -b 1024 -ub 1024 -np 1 -t 8 -tb 8 --cache-ram 0 --no-warmup --temp 0 --seed 35028 -cmoe --moe-cache-mib ${NC_CACHE_MIB:-7519} --moe-cache-cpu-share 0"
 # MTP rows: the flags ask for MTP, and 0342 would turn it off with most experts in RAM; keep it on to measure it
 GM="$G LLAMA_GUPPI_MTP_RAM_SHARE=0"
 for r in $NC_ROWS; do case $r in
@@ -132,6 +138,10 @@ for r in $NC_ROWS; do case $r in
   c2) run c2 "$CC" "$CHK" $CHA ;;
   u1) run u1 "$UC" "LLAMA_NC_STOCK=1" $CHA ;;
   u2) run u2 "$UC" "LLAMA_NC_STOCK=1" $CHA $CHM ;;
+  d1) run d1 "$LC" "$G $DG" -lv 4 ;;
+  t1) run t1 "$LC" "$G $DG" -t 8 -tb 8 ;;
+  h1) run h1 "$LC" "LLAMA_GUPPI=0 $DG" $HA -lm none ;;
+  h2) run h2 "$LC" "LLAMA_GUPPI=0 $DG" $HA ;;
   v1) [ "$HAVE_VK" = 1 ] && run v1 "$LV" "$G" ;;
   v2) [ "$HAVE_VK" = 1 ] && run v2 "$LV" "$GM" $MTP ;;
 esac; done
