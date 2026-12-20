@@ -1408,6 +1408,12 @@ void guppi_plan_load(common_params & p) {
                 notes.push_back(std::string(k) + "=1 (card-tested winner with the experts in RAM)");
             }
         }
+        // Lamplight 0351: a brain that picks its experts before the mixer (Mistral Nano 5's shortcut MoE) uploads the
+        // misses while the mixer runs. Off until a card run shows a gain: LLAMA_GUPPI_ROUTE_AHEAD=1 turns it on here.
+        if (b.arch == "nemochonk" && on_card && env_str("LLAMA_GUPPI_ROUTE_AHEAD") == "1" && env_str("LLAMA_MOE_ROUTE_AHEAD").empty()) {
+            env_set("LLAMA_MOE_ROUTE_AHEAD", "1");
+            notes.push_back("LLAMA_MOE_ROUTE_AHEAD=1: Mistral Nano 5 picks its experts before the mixer; the misses go up while it runs");
+        }
         if (env_on("LLAMA_GUPPI_RAM") && env_str("LLAMA_EXPERT_WARM_MIB").empty()) {
             // 0286: pin as much of the busy experts as RAM allows, less the RAM kept free; GUPPI gives it back live
             env_set("LLAMA_EXPERT_WARM_MIB", std::to_string(b.exps_bytes >> 20));

@@ -1,4 +1,5 @@
 #include "models.h"
+#include "llama-moe-cache.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
 
@@ -231,6 +232,9 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
         auto * cur      = read(l.hc_attn_read, l.attn_norm, il);
         auto * shortcut = l.hc_moe_read ? read(l.hc_moe_read, l.ffn_pre_exp_norm, il) : nullptr;
         cb(cur, "attn_norm", il);
+        if (shortcut) {
+            build_route_ahead(shortcut, il);
+        }
         ggml_build_forward_expand(gf, cur);
         if (hparams.is_recr(il)) {
             cur = build_gdp(inp->get_recr(), cur, il);
@@ -291,6 +295,27 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
     auto * v = ggml_reshape_3d(ctx0, build_lora_mm(l.wv, x), n_embd_head_v, hparams.n_head_kv(il), n_tokens);
     auto * mask = build_indexer_mask(inp, x, il);
     return build_attn(inp->get_attn(), l.wo, nullptr, nullptr, q, k, v, nullptr, nullptr, nullptr, 1.0f/sqrtf(n_embd_head_k), il, mask);
+}
+
+// Lamplight 0351 (LLAMA_MOE_ROUTE_AHEAD=1, with the expert cache): the shortcut MoE routes from the layer's input, so its
+// experts are known before the mixer runs. The picks are made here too and looked up in the cache's route-ahead map;
+// that lookup uploads the misses on a second stream while the mixer and the shared expert compute, and the layer's own
+// lookup in build_moe_ffn waits for them. The picks here only move experts; build_moe_ffn makes the ones that are used,
+// so the words are the same. Idea from chonk.cpp (V3sr/chonk.cpp, MIT: router-ahead expert prefetch for NemoChonk).
+void llama_model_nemochonk::graph::build_route_ahead(ggml_tensor * routed, int il) {
+    const auto & l = model.layers[il];
+    ggml_tensor * map = moe_cache ? moe_cache->get_route_ahead_map(il, n_tokens) : nullptr;
+    if (map == nullptr || !l.ffn_gate_inp || !l.ffn_exp_probs_b) {
+        return;
+    }
+    auto * logits = build_lora_mm(l.ffn_gate_inp, routed);                          // [n_expert, n_tokens]
+    auto * sel = ggml_add(ctx0, hparams.router_bias_on_logits ? logits : ggml_sigmoid(ctx0, logits), l.ffn_exp_probs_b);
+    auto * ids = ggml_argsort_top_k(ctx0, sel, hparams.n_expert_used(il));          // [n_used, n_tokens]
+    ids = ggml_reshape_1d(ctx0, ggml_cont(ctx0, ids), ggml_nelements(ids));
+    auto * ahead = ggml_get_rows(ctx0, map, ids);
+    ggml_backend_sched_set_tensor_backend(sched, ahead, moe_cache->backend(il));
+    cb(ahead, "ffn_moe_route_ahead", il);
+    ggml_build_forward_expand(gf, ahead);
 }
 
 ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * routed, int il) {

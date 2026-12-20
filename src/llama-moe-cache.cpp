@@ -628,6 +628,7 @@ struct llama_moe_cache::impl {
         std::vector<uint16_t> sp_near;       // LLAMA_MOE_STANDIN=near: per expert, the others by router likeness, sp_nn each
         int32_t               sp_nn = 0;
         std::vector<ggml_tensor *> experts; // host expert tensors, in the order of the banks
+        ggml_tensor * ra_map = nullptr;     // Lamplight 0351: I32 [1, n_expert] in host memory, looked up by the route-ahead node
     };
 
     struct binding {
@@ -659,6 +660,11 @@ struct llama_moe_cache::impl {
     int32_t next_layer(int32_t il) const { return il >= 0 && il < (int32_t) next_of.size() ? next_of[il] : -1; }
     std::unordered_map<const ggml_tensor *, binding> bindings; // host experts -> cached experts
     std::unordered_map<const ggml_tensor *, std::pair<int32_t, bool>> layer_of; // slot map -> layer, and if the graph that looks it up has a CPU part
+    // Lamplight 0351 (LLAMA_MOE_ROUTE_AHEAD=1): a brain whose router reads the layer's input before the mixer (Mistral
+    // Nano 5's shortcut MoE) picks its experts early; their misses go up on the second stream while the mixer runs
+    bool ra_on = false;
+    std::unordered_map<const ggml_tensor *, int32_t> ra_of; // route-ahead map -> layer
+    size_t ra_n_calls = 0, ra_n_up = 0, ra_bytes = 0;
 
     std::vector<int32_t> ids;
     std::vector<moe_cache_lru::fill> fills;
@@ -777,6 +783,20 @@ struct llama_moe_cache::impl {
         if (groups.empty()) {
             LLAMA_LOG_WARN("%s: no layer has all of its experts in host memory, MoE cache is disabled\n", __func__);
             return;
+        }
+
+        // Lamplight 0351: route ahead (off unless LLAMA_MOE_ROUTE_AHEAD=1); not beside 0041's guesses (one user of the side stream)
+        if (const char * ra = getenv("LLAMA_MOE_ROUTE_AHEAD"); !no_alloc && ra != nullptr && atoi(ra) > 0) {
+            if (cpu_share > 0.0f) {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_ROUTE_AHEAD NOT USED: with --moe-cache-cpu-share above 0 the misses go to the CPU, not up\n", __func__);
+            } else if (const char * la = getenv("LLAMA_MOE_LOOKAHEAD"); la != nullptr && atoi(la) > 0) {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_ROUTE_AHEAD NOT USED: not together with LLAMA_MOE_LOOKAHEAD\n", __func__);
+            } else {
+                ra_on = true;
+                const char * ri = getenv("LLAMA_MOE_ROUTE_AHEAD_INLINE"); // tests: uploads on the compute stream
+                la_inline = ri != nullptr && atoi(ri) > 0;
+                LLAMA_LOG_INFO("%s: the MoE cache routes ahead: a brain that picks its experts before the mixer uploads them on a second stream while the mixer runs\n", __func__);
+            }
         }
 
         // Lamplight 0041: LLAMA_MOE_LOOKAHEAD=M, while writing, the layer before guesses this layer's experts with this
@@ -1011,7 +1031,7 @@ struct llama_moe_cache::impl {
             n_tensors[g.id] += g.ref.size()*(1 + g.layers.size()) + (la_max > 0 ? la_nd*g.layers.size() : 0) + (db_on ? g.layers.size() : 0) + (sp_mode != SP_OFF ? (sp_heal_on ? 3 : 2)*g.layers.size() : 0)
                 + (n_zero > 0 ? g.layers.size() : 0) // Lamplight 0326: own_mask
                 + (ll_rank > 0 ? (3*la_nd + 1)*g.layers.size() : 0); // Lamplight 0106
-            n_tensors_host  += g.layers.size()*(n_zero > 0 ? 3 : 1) + (db_on ? g.layers.size() : 0); // slot maps and CPU map
+            n_tensors_host  += g.layers.size()*(n_zero > 0 ? 3 : 1) + (db_on ? g.layers.size() : 0) + (ra_on ? g.layers.size() : 0); // slot maps and CPU map, 0351 route-ahead maps
         }
         if (n_tensors_host == 0) {
             throw std::runtime_error("MoE cache is too small to hold the experts of one token");
@@ -1119,6 +1139,16 @@ struct llama_moe_cache::impl {
                 // Lamplight 0038: its lookup starts a split, so the selected experts are always computed in an earlier one
                 l.slot_map->flags |= GGML_TENSOR_FLAG_SPLIT;
                 layer_of[l.slot_map] = { il, false };
+                if (ra_on) { // Lamplight 0351
+                    if (la_tgt.empty()) {
+                        la_tgt.resize(model.layers.size());
+                    }
+                    l.ra_map = ggml_new_tensor_2d(ctx_host.get(), GGML_TYPE_I32, 1, g.ref[0]->ne[2]);
+                    ggml_format_name(l.ra_map, "moe_cache.route_ahead-%d", il);
+                    l.ra_map->flags |= GGML_TENSOR_FLAG_SPLIT;
+                    ra_of[l.ra_map] = il;
+                    buf_host_size += GGML_PAD(ggml_nbytes(l.ra_map), alignment_host);
+                }
                 if (n_zero > 0) {
                     l.slot_map_cpu = ggml_new_tensor_2d(ctx_host.get(), GGML_TYPE_I32, 1, g.ref[0]->ne[2]);
                     ggml_format_name(l.slot_map_cpu, "moe_cache.slot_map_cpu-%d", il);
@@ -3583,7 +3613,71 @@ struct llama_moe_cache::impl {
         return n;
     }
 
+    // Lamplight 0351: the route-ahead map of layer il, for a writing batch while the cache is in its plain state
+    ggml_tensor * get_route_ahead_map(int32_t il, int64_t n_tokens) const {
+        if (!ra_on || il < 0 || il >= (int32_t) layers.size() || layers[il].ig < 0 || layers[il].ra_map == nullptr ||
+                n_tokens <= 0 || n_tokens > max_batch || lent || filling || reading || la_no_stream) {
+            return nullptr;
+        }
+        return layers[il].ra_map;
+    }
+
+    // Lamplight 0351: the route-ahead lookup of layer il. Its picks were made before the mixer; the misses get slots now
+    // (as 0041's guesses do, la_prefetch) and go up on the second stream, and layer il's own lookup waits for them
+    // (la_wait) after the mixer. Everything queued before this split is done (the picks are read back), so no slot
+    // taken here is still read. Only where experts sit changes, never which are used: the words are the same.
+    bool ra_copy(ggml_backend_t backend, int32_t il, ggml_tensor * dst, ggml_cgraph * graph) {
+        layer & l = layers[il];
+        ggml_backend_tensor_set_async(backend, dst, l.ra_map->data, 0, ggml_nbytes(l.ra_map)); // all 0: nothing reads it
+        if (lent || filling || reading || l.ig < 0 || devices[groups[l.ig].id].backend != backend) {
+            return true;
+        }
+        const ggml_tensor * lookup = nullptr;
+        for (int i = 0; i < ggml_graph_n_nodes(graph) && lookup == nullptr; ++i) {
+            const ggml_tensor * node = ggml_graph_node(graph, i);
+            if (node->op == GGML_OP_GET_ROWS && node->src[0] == dst) {
+                lookup = node;
+            }
+        }
+        if (lookup == nullptr || !ggml_is_contiguous(lookup->src[1]) || lookup->src[1]->ne[1] != 1) {
+            return true;
+        }
+        const ggml_tensor * sel = lookup->src[1];
+        const int64_t n_ids = ggml_nelements(sel);
+        if (n_ids <= 0 || n_ids > (int64_t) max_batch*n_expert_used) {
+            return true;
+        }
+        la_wait(-1, backend); // targets left from an earlier word are done or forgotten
+        std::vector<int32_t> & guess = la_guess[0];
+        guess.resize((size_t) n_ids);
+        ggml_backend_tensor_get_async(backend, sel, guess.data(), 0, ggml_nbytes(sel));
+        ggml_backend_synchronize(backend);
+        if (la_tgt[il].pending) {
+            return true;
+        }
+        // la_prefetch reads la_k guesses a token and uploads up to la_max: here every pick of the batch, one row
+        const int32_t k_was = la_k, max_was = la_max;
+        la_k   = (int32_t) n_ids;
+        la_max = (int32_t) n_ids;
+        const size_t up_was = la_n_up, bytes_was = la_bytes;
+        const int32_t next[3] = { il, -1, -1 };
+        la_prefetch_all(il, next, 1);
+        la_k   = k_was;
+        la_max = max_was;
+        ra_n_calls++;
+        ra_n_up  += la_n_up - up_was;
+        ra_bytes += la_bytes - bytes_was;
+        la_n_up  = up_was;
+        la_bytes = bytes_was;
+        return true;
+    }
+
     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
+        if (ra_on) {
+            if (const auto rt = ra_of.find(src); rt != ra_of.end()) {
+                return ra_copy(backend, rt->second, dst, graph);
+            }
+        }
         const auto it = layer_of.find(src);
         if (it == layer_of.end()) {
             return false;
@@ -6031,6 +6125,10 @@ struct llama_moe_cache::impl {
             LLAMA_LOG_INFO("llama_moe_cache: LFRU order: card %zu moved to protected, %zu back to probation; RAM cache %zu protected, %zu back\n",
                 pr, de, rc_lf_promoted, rc_lf_demoted);
         }
+        if (ra_on) { // Lamplight 0351
+            LLAMA_LOG_INFO("llama_moe_cache: routed ahead: %zu lookups, %zu experts uploaded behind the mixer (%.2f MiB)\n",
+                ra_n_calls, ra_n_up, ra_bytes/1024.0/1024.0);
+        }
         if (la_max > 0) {
             LLAMA_LOG_INFO("llama_moe_cache: looked ahead: %zu experts uploaded ahead (%.2f MiB), %zu of them used (%.1f%%)\n",
                 la_n_up, la_bytes/1024.0/1024.0, la_n_used, la_n_up > 0 ? 100.0*la_n_used/la_n_up : 0.0);
@@ -6473,6 +6571,10 @@ int32_t llama_moe_cache::next_layer(int32_t il) const {
 
 int32_t llama_moe_cache::guess_target(int32_t il, int32_t di) const {
     return pimpl->la_layer_at(il, di);
+}
+
+ggml_tensor * llama_moe_cache::get_route_ahead_map(int32_t il, int64_t n_tokens) const {
+    return pimpl->get_route_ahead_map(il, n_tokens);
 }
 
 ggml_tensor * llama_moe_cache::get_guess(ggml_context * ctx, int32_t il, int64_t n_tokens, int32_t * k, int32_t di) const {
