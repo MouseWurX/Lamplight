@@ -3616,7 +3616,7 @@ struct llama_moe_cache::impl {
     // Lamplight 0351: the route-ahead map of layer il, for a writing batch while the cache is in its plain state
     ggml_tensor * get_route_ahead_map(int32_t il, int64_t n_tokens) const {
         if (!ra_on || il < 0 || il >= (int32_t) layers.size() || layers[il].ig < 0 || layers[il].ra_map == nullptr ||
-                n_tokens <= 0 || n_tokens > max_batch || lent || filling || reading || la_no_stream) {
+                n_tokens <= 0 || n_tokens > max_batch || lent || filling || reading || ip_active || la_no_stream) { // ip_active: 0365
             return nullptr;
         }
         return layers[il].ra_map;
@@ -3629,7 +3629,9 @@ struct llama_moe_cache::impl {
     bool ra_copy(ggml_backend_t backend, int32_t il, ggml_tensor * dst, ggml_cgraph * graph) {
         layer & l = layers[il];
         ggml_backend_tensor_set_async(backend, dst, l.ra_map->data, 0, ggml_nbytes(l.ra_map)); // all 0: nothing reads it
-        if (lent || filling || reading || l.ig < 0 || devices[groups[l.ig].id].backend != backend) {
+        // Lamplight 0365: not while a long read's in-place zone holds slots (ip_active): a slot given here could be one
+        // of the zone's, which ip_end hands back empty (rented L40S, Dec 20: GGML_ASSERT(lru.key_of[s] < 0) on a 1,260-word prompt)
+        if (lent || filling || reading || ip_active || l.ig < 0 || devices[groups[l.ig].id].backend != backend) {
             return true;
         }
         const ggml_tensor * lookup = nullptr;

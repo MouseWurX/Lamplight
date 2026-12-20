@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (25)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (12)
-- [Other](#other) (9)
+- [Other](#other) (10)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -374,6 +374,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0338 fit-overrides | --fit next to hand-set -ot (Lightsmith, handoffs #77) | `--fit`, `--n-cpu-moe`, `--fit-target` | on | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0349 nemochonk | Mistral 5 Nano / Flash (upstream #35028, #35052, #35206) | `LLAMA_RS_REPLAY=1` | ? | - | all | card (partly; note says some is unmeasured) | upstream #35028, #35052, #35206 | not in a commit (notes only) |
 | 0364 nemochonk-no-mask-pos | Mistral 5 Nano keeps the mask table (0026 off for it) | `LLAMA_KQ_MASK_POS=1` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0365 route-ahead-after-long-read | no route-ahead slots while a long read's zone is out | `LLAMA_MOE_ROUTE_AHEAD=1` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 

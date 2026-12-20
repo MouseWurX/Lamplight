@@ -1637,6 +1637,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0365-route-ahead-after-long-read: no route-ahead slots while a long read's zone is out
+- **Where:** `src/llama-moe-cache.cpp` `get_route_ahead_map` and `ra_copy`: `ip_active` joins `lent || filling || reading`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only (0071 `ip_begin`/`ip_end`, 0351).
+- **Tests:** `lamplight/tests/moe-route-ahead.py` (0365 row).
+
 ### 0364-nemochonk-no-mask-pos: Mistral 5 Nano keeps the mask table (0026 off for it)
 - **Where:** `src/llama-context.cpp` constructor, right after `LLAMA_KQ_MASK_POS` is read: `kq_mask_pos = false` for `LLM_ARCH_NEMOCHONK` and `LLM_ARCH_KIMI_K31` (same indexer read in `src/models/kimi-k31.cpp`). Reader: `src/models/nemochonk.cpp` `build_indexer_mask` (`attn->self_attn_mask.raw` into `ggml_lightning_indexer` and `build_top_k_mask`).
 - **Words:** same words (the table and the positions give the same mask).

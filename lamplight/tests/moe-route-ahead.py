@@ -125,6 +125,20 @@ try:
     check('with the CPU share above 0 it says NOT USED and answers', code == 0 and 'ROUTE_AHEAD NOT USED' in err, err[-400:])
     code, out, err, _ = run({'LLAMA_MOE_ROUTE_AHEAD': '1', 'LLAMA_MOE_LOOKAHEAD': '4'})
     check('beside LLAMA_MOE_LOOKAHEAD it says NOT USED and answers the same', code == 0 and 'ROUTE_AHEAD NOT USED' in err and out == base, err[-400:])
+    # Lamplight 0365: a long read (in-place zone, 0071) then writing, with routing ahead: no slot of the zone is given away
+    # before the zone is handed back (rented L40S: GGML_ASSERT(lru.key_of[s] < 0) in ip_end on a 1,260-word prompt)
+    longp = os.path.join(WORK, 'long.txt')
+    open(longp, 'w').write(' '.join(f'word {i}' for i in range(400)))
+    def run_long(env):
+        args = [os.path.join(BIN, 'llama-completion'), '-m', brain, '-f', longp, '-n', '32', '-c', '2048', '-b', '256', '-ub', '256',
+                '-no-cnv', '--temp', '0', '-t', '2', '-lv', '4', '--rpc', f'127.0.0.1:{PORT}', '-ngl', '99', '--n-cpu-moe', '4',
+                '--moe-cache-mib', '8', '--moe-cache-cpu-share', '0']
+        r = subprocess.run(args, capture_output=True, text=True, errors='replace', env={**os.environ, 'LLAMA_GUPPI': '0', **env}, timeout=600)
+        return r.returncode, r.stdout, r.stderr
+    c0, o0, e0 = run_long({})
+    c1, o1, e1 = run_long({'LLAMA_MOE_ROUTE_AHEAD': '1'})
+    check('0365: a long read in place, then writing with routing ahead: no assert, the same words',
+          c0 == 0 and c1 == 0 and o0 == o1 and 'in-place long reads: 1 reads' in e1 and 'routed ahead' in e1, (e1[-600:], o0[-120:], o1[-120:]))
 finally:
     rpc.kill()
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
