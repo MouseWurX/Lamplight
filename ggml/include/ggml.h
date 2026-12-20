@@ -2793,6 +2793,15 @@ extern "C" {
 
     typedef void (*ggml_custom_op_t)(struct ggml_tensor * dst , int ith, int nth, void * userdata);
 
+    // Internal ops (Lamplight 0366, after upstream llama.cpp's internal ops)
+    //
+    // With fun == NULL the node is an internal op: userdata must point to a null-terminated string that identifies
+    // an op implemented in the backends (e.g. "lamplight_moe_plan"). The string must outlive the graph.
+    // Backends report the internal ops they implement in supports_op. They are not part of the API.
+
+#define GGML_INTERNAL_OP_PARAMS 8
+    // the params of an internal op are stored in the op_params of the node, starting at this index
+
     GGML_API struct ggml_tensor * ggml_custom_4d(
             struct ggml_context * ctx,
             enum ggml_type        type,

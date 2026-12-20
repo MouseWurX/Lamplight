@@ -935,6 +935,9 @@ llama_context::llama_context(
 llama_context::~llama_context() {
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
+    if (moe_cache) {
+        moe_cache->in_graph_flush(); // Lamplight 0366: the cache's totals and state come back while the cards are there
+    }
     if (ram_registered_open) {
         llama_ram_register_close(model, backend_ptrs); // Lamplight 0109: after the cards finished
     }

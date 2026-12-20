@@ -1216,6 +1216,7 @@ struct llm_graph_context {
     const llama_memory_context_i * mctx;
     const llama_cross            * cross;
     const llama_moe_cache        * moe_cache;
+    mutable bool moe_in_graph_input = false; // Lamplight 0366: the graph has the MoE cache's sync input
 
     const llama_prec_policy * prec_policy;
 

@@ -1,0 +1,202 @@
+#version 450
+
+// Lamplight 0366: the MoE cache's plan of one layer inside the graph (see ggml/src/ggml-moe-plan.h, which this follows
+// line by line). One invocation: the lists are serial, and a layer selects a few experts.
+
+#extension GL_EXT_control_flow_attributes : enable
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout (push_constant) uniform parameter {
+    uint il;
+    uint n_slots;
+    uint n_expert;
+    uint n_layer;
+    uint n_decay;
+    uint n_tokens;
+    uint n_ids;
+    uint ids_off;
+    uint st_off;
+    uint dst_off;
+} p;
+
+layout (binding = 0) readonly buffer I {int data_ids[];};
+layout (binding = 1) buffer S {int st[];};
+layout (binding = 2) writeonly buffer D {int data_d[];};
+
+#define N_CLASS 8
+#define MAX_EXPERT 8192
+#define MAX_IDS 1024
+
+shared uint seen[MAX_EXPERT/32];
+shared int uniq[MAX_IDS];
+shared int misses[MAX_IDS];
+
+uint off_map, off_crf, off_last, off_clock, off_key, off_prev, off_next, off_list, off_head, off_tail, off_filled, off_hits, off_misses, off_decay;
+
+void layout_init() {
+    const uint n = p.n_layer*p.n_expert;
+    off_map    = p.st_off;
+    off_crf    = off_map   + n;
+    off_last   = off_crf   + n;
+    off_clock  = off_last  + n;
+    off_key    = off_clock + p.n_layer;
+    off_prev   = off_key   + p.n_slots;
+    off_next   = off_prev  + p.n_slots;
+    off_list   = off_next  + p.n_slots;
+    off_head   = off_list  + p.n_slots;
+    off_tail   = off_head  + N_CLASS;
+    off_filled = off_tail  + N_CLASS;
+    off_hits   = off_filled + 1;
+    off_misses = off_hits   + 1;
+    off_decay  = off_misses + 1;
+}
+
+int class_of(float crf) {
+    if (!(crf >= 1.0)) {
+        return 0;
+    }
+    const int e = int((uint(floatBitsToInt(crf)) >> 23) & 255u) - 127;
+    return min(e, N_CLASS - 1);
+}
+
+void move_slot(int s, int c) {
+    const int from = st[off_list + s];
+    if (from == c && s == st[off_tail + from]) {
+        return;
+    }
+    const int pv = st[off_prev + s];
+    const int nx = st[off_next + s];
+    if (pv >= 0) { st[off_next + pv] = nx; } else { st[off_head + from] = nx; }
+    if (nx >= 0) { st[off_prev + nx] = pv; } else { st[off_tail + from] = pv; }
+    const int t = st[off_tail + c];
+    st[off_prev + s] = t;
+    st[off_next + s] = -1;
+    if (t >= 0) { st[off_next + t] = s; } else { st[off_head + c] = s; }
+    st[off_tail + c] = s;
+    st[off_list + s] = c;
+}
+
+float decayed(uint key) {
+    const int d = st[off_clock + p.il] - st[off_last + key];
+    const float f = d >= 0 && uint(d) < p.n_decay ? intBitsToFloat(st[off_decay + d]) : 0.0;
+    precise float r = intBitsToFloat(st[off_crf + key]) * f;
+    return r;
+}
+
+bool selected(int key) {
+    if (key < 0 || uint(key) / p.n_expert != p.il) {
+        return false;
+    }
+    const uint e = uint(key) % p.n_expert;
+    return ((seen[e >> 5] >> (e & 31u)) & 1u) != 0u;
+}
+
+int victim() {
+    int res = -1;
+    float res_score = -1.0;
+    [[dont_unroll]] for (int c = 0; c < N_CLASS; ++c) {
+        int s = st[off_head + c];
+        while (s >= 0 && selected(st[off_key + s])) {
+            s = st[off_next + s];
+        }
+        if (s < 0) {
+            continue;
+        }
+        const int key = st[off_key + s];
+        if (key < 0) {
+            return s;
+        }
+        const int age = st[off_clock + uint(key) / p.n_expert] - st[off_last + key];
+        const float score = float(age) * (1.0 / float(1 << c));
+        if (score > res_score) {
+            res = s;
+            res_score = score;
+        }
+    }
+    return res;
+}
+
+void main() {
+    layout_init();
+    const uint n_ids = p.n_ids;
+    for (uint i = 0; i < (p.n_expert + 31)/32; ++i) {
+        seen[i] = 0u;
+    }
+    int n_uniq = 0;
+    for (uint i = 0; i < n_ids; ++i) {
+        const int e = data_ids[p.ids_off + i];
+        data_d[p.dst_off + n_ids + i] = -1;
+        if (e < 0 || uint(e) >= p.n_expert) {
+            continue;
+        }
+        if (((seen[e >> 5] >> (uint(e) & 31u)) & 1u) == 0u) {
+            seen[e >> 5] |= 1u << (uint(e) & 31u);
+            uniq[n_uniq++] = e;
+        }
+    }
+    const uint map = off_map + p.il*p.n_expert;
+    int n_miss = 0;
+    int n_hit = 0;
+    for (int k = 0; k < n_uniq; ++k) {
+        const int e = uniq[k];
+        const uint key = p.il*p.n_expert + uint(e);
+        precise float crf = decayed(key) + 1.0;
+        st[off_crf + key] = floatBitsToInt(crf);
+        st[off_last + key] = st[off_clock + p.il];
+        const int sl = st[map + e];
+        if (sl >= 0) {
+            move_slot(sl, class_of(crf));
+            n_hit++;
+        } else {
+            misses[n_miss++] = e;
+        }
+    }
+    for (int i = 1; i < n_miss; ++i) {
+        const int e = misses[i];
+        int j = i;
+        for (; j > 0 && misses[j - 1] > e; --j) {
+            misses[j] = misses[j - 1];
+        }
+        misses[j] = e;
+    }
+    for (int i = 0; i < n_miss; ++i) {
+        const int e = misses[i];
+        const int s = victim();
+        if (s < 0) {
+            n_miss = i;
+            break;
+        }
+        const int old = st[off_key + s];
+        if (old >= 0) {
+            st[off_map + old] = -1;
+        } else {
+            st[off_filled] += 1;
+        }
+        const uint key = p.il*p.n_expert + uint(e);
+        st[off_key + s] = int(key);
+        st[map + e] = s;
+        move_slot(s, class_of(intBitsToFloat(st[off_crf + key])));
+    }
+    st[off_clock + p.il] += int(p.n_tokens);
+    st[off_hits]   += n_hit;
+    st[off_misses] += n_miss;
+
+    for (uint i = 0; i < n_ids; ++i) {
+        const int e = data_ids[p.ids_off + i];
+        int sl = 0;
+        if (e >= 0 && uint(e) < p.n_expert) {
+            sl = max(st[map + e], 0);
+        }
+        data_d[p.dst_off + i] = sl;
+    }
+    for (int i = 0; i < n_miss; ++i) {
+        const int e = misses[i];
+        for (uint k = 0; k < n_ids; ++k) {
+            if (data_ids[p.ids_off + k] == e) {
+                data_d[p.dst_off + n_ids + k] = e;
+                break;
+            }
+        }
+    }
+}

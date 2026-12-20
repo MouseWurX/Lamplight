@@ -89,6 +89,18 @@ public:
     // ggml_backend_sched copy callback, returns false if src is not a slot map
     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph);
 
+    // Lamplight 0366 (LLAMA_MOE_CACHE_IN_GRAPH=1, off unless set): the card plans the cache and copies its misses inside
+    // the graph for small batches, with no stop at each cached layer.
+    // in_graph_wanted: a graph of n_tokens tokens looks up this way (has_cb: the context has an eval callback)
+    bool in_graph_wanted(int64_t n_tokens, bool has_cb) const;
+    // the slots of the picks ids (I32 [n_used, n_tokens]) of layer il, nullptr if the layer is not cached; nodes gets
+    // the nodes that must run on backend(il), in order. first: the first call of a new graph
+    ggml_tensor * in_graph_lookup(ggml_context * ctx, bool first, int32_t il, ggml_tensor * ids, std::vector<ggml_tensor *> & nodes) const;
+    // before each graph of a context with the cache: the side that looks up in it gets the cache's state
+    void in_graph_sync(bool in_graph);
+    // the host takes the state back (before the backends go)
+    void in_graph_flush();
+
     // for large batches: copy the experts of w that are in the cache, starting at expert e and up to expert last, to the copy dst of w
     // returns the number of experts copied, 0 if expert e is not in the cache
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last);

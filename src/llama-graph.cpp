@@ -3657,6 +3657,24 @@ void llm_graph_context::place_kq_mask(const llm_attn_mask & m) const {
     }
 }
 
+// Lamplight 0366: before each graph, the side that looks up the MoE cache in it (the card or the host) gets the cache's state
+class llm_graph_input_moe_cache : public llm_graph_input_i {
+public:
+    llm_graph_input_moe_cache(llama_moe_cache * mc, bool in_graph) : mc(mc), in_graph(in_graph) {}
+
+    void set_input(const llama_ubatch * ubatch) override {
+        GGML_UNUSED(ubatch);
+        mc->in_graph_sync(in_graph);
+    }
+
+    bool can_reuse(const llm_graph_params & params) override {
+        return mc->in_graph_wanted(params.ubatch.n_tokens, params.cparams.cb_eval != nullptr) == in_graph;
+    }
+
+    llama_moe_cache * mc;
+    bool in_graph;
+};
+
 llm_graph_moe_cache_slots llm_graph_context::build_moe_cache_slots(
          ggml_tensor * selected_experts,
          ggml_tensor * up_exps,
@@ -3667,6 +3685,15 @@ llm_graph_moe_cache_slots llm_graph_context::build_moe_cache_slots(
                  int   il) const {
     if (moe_cache == nullptr) {
         return { nullptr, nullptr };
+    }
+
+    // Lamplight 0366: one input per graph syncs the cache's state for the side that looks up in it
+    const bool in_graph = moe_cache->in_graph_wanted(ubatch.n_tokens, cparams.cb_eval != nullptr);
+    if (!moe_in_graph_input) {
+        moe_in_graph_input = true;
+        res->add_input(std::make_unique<llm_graph_input_moe_cache>(const_cast<llama_moe_cache *>(moe_cache), in_graph));
+        std::vector<ggml_tensor *> none;
+        moe_cache->in_graph_lookup(ctx0, true, -1, nullptr, none); // a new graph: no plan before this one
     }
 
     ggml_tensor * cpu_map  = cpu_part ? moe_cache->get_cpu_map(il, selected_experts->ne[1]) : nullptr;
@@ -3693,6 +3720,20 @@ llm_graph_moe_cache_slots llm_graph_context::build_moe_cache_slots(
     if (!ggml_is_contiguous(ids)) {
         ids = ggml_cont(ctx0, ids);
     }
+
+    // Lamplight 0366: the card plans the slots and copies the misses itself, no split and no stop for the host
+    if (in_graph && cpu_map == nullptr) {
+        std::vector<ggml_tensor *> nodes;
+        if (ggml_tensor * slots = moe_cache->in_graph_lookup(ctx0, false, il, ids, nodes)) {
+            for (ggml_tensor * n : nodes) {
+                ggml_backend_sched_set_tensor_backend(sched, n, moe_cache->backend(il));
+            }
+            cb(nodes.front(), "ffn_moe_plan", il);
+            ggml_build_forward_expand(gf, nodes.back());
+            return { slots, nullptr };
+        }
+    }
+
     ids = ggml_reshape_1d(ctx0, ids, ggml_nelements(ids));
 
     // the slot map is a host weight, so the scheduler starts a new split here and copies it with the copy callback

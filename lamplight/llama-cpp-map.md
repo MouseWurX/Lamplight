@@ -41,7 +41,7 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 
 | File | Lines | Patches | What it is |
 |---|---:|---:|---|
-| `src/llama-moe-cache.cpp` / `.h` | 916 | 42 / 17 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive |
+| `src/llama-moe-cache.cpp` / `.h` | 916 | 42 / 17 | The expert copy cache: which experts sit on the card, what's fetched from RAM or the drive (0366: or planned and filled by the card inside the graph) |
 | `src/llama-context.cpp` / `.h` | 5,185 | 58 / 16 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace, GUPPI's reading step `llama_set_step_use`, 0287) |
 | `src/llama-graph.cpp` / `.h` | 4,639 | 31 / 19 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
 | `tools/server/server-context.cpp` | 7,322 | 34 | Slots, tasks and routes of `llama-server` (GUPPI's live part, 0287: `guppi_tick`, `guppi_move` carries working slots across a context change) |
@@ -76,6 +76,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `common/parsers/inkling.cpp`: Inkling's tool-call parser.
 - `ggml/src/ggml-cuda/moe-doorbell.{cu,cuh}`: the card and the processor working out experts at the same time.
 - `ggml/src/ggml-cuda/wddm-budget.{cu,cuh}`: card memory planned by Windows' own budget.
+- `ggml/src/ggml-moe-plan.h`, `ggml/src/ggml-cuda/moe-plan.{cu,cuh}`, `ggml/src/ggml-vulkan/vulkan-shaders/moe_plan.comp`, `moe_fill.comp` (0366): the expert cache's plan and fill inside the graph, as internal ops (`ggml_internal_op_id`, `GGML_INTERNAL_OP_PARAMS` in `ggml-impl.h` / `ggml.h`, after upstream's; CPU reference in `ggml-cpu/ops.cpp`).
 - `ggml/src/ggml-cuda/template-instances/fattn-vec-instance-*q3_0*`, `*q2_kv*`: flash attention for our chat memory types.
 - `ggml/src/ggml-rpc/scut.{h,cpp}`, `scut-seal.h`: SCUT, the faster card-sharing link.
 - `ggml/src/ggml-cuda/flyx/` (22 files, 0232-0234, 0283): FLYX's 1-16 row round kernels, decoder and tuning tables (enwove/flyx, Apache-2.0; its `LAMPLIGHT.md` says what changed).
