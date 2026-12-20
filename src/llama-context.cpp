@@ -437,6 +437,13 @@ llama_context::llama_context(
         } else {
             cparams.kq_mask_pos = true; // checked against the devices below
         }
+        // Lamplight 0364: Mistral Nano 5's indexer and its top-k mask read the mask table itself (cells x words), which
+        // 0026 replaces with a list of positions; GUPPI sets the key on CUDA and the processor (npc run 1, Dec 20: an
+        // assert at load, ggml_lightning_indexer mask->ne[0] == k->ne[2])
+        if (cparams.kq_mask_pos && (model.arch == LLM_ARCH_NEMOCHONK || model.arch == LLM_ARCH_KIMI_K31)) { // Kimi K3.1's indexer too
+            LLAMA_LOG_INFO("%s: LLAMA_KQ_MASK_POS not used: this brain's indexer reads the mask table\n", __func__);
+            cparams.kq_mask_pos = false;
+        }
     }
     if (const char * mb = getenv("LLAMA_KQ_MASK_BUILD"); mb != nullptr && atoi(mb) > 0) {
         if (model.hparams.use_alibi) {

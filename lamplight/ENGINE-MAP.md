@@ -1637,6 +1637,18 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0364-nemochonk-no-mask-pos: Mistral 5 Nano keeps the mask table (0026 off for it)
+- **Where:** `src/llama-context.cpp` constructor, right after `LLAMA_KQ_MASK_POS` is read: `kq_mask_pos = false` for `LLM_ARCH_NEMOCHONK` and `LLM_ARCH_KIMI_K31` (same indexer read in `src/models/kimi-k31.cpp`). Reader: `src/models/nemochonk.cpp` `build_indexer_mask` (`attn->self_attn_mask.raw` into `ggml_lightning_indexer` and `build_top_k_mask`).
+- **Words:** same words (the table and the positions give the same mask).
+- **Re-check on rebase:** any other arch whose graph reads `self_attn_mask.raw` needs the same.
+- **Tests:** `lamplight/tests/moe-route-ahead.py` (0364 row).
+
+### 0363-guppi-drive-default: drive tier on by default when the experts don't fit RAM (LLAMA_GUPPI_DRIVE=0 off)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, `!ram_fits` branch: the 0350 block's condition is now `LLAMA_GUPPI_DRIVE != "0"`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/guppi.py` (0350/0363 row).
+
 ### 0362-guppi-threads: processor threads capped when the experts run on the card (on with GUPPI, LLAMA_GUPPI_THREADS)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, experts-in-RAM branch after the REGISTER_RAM / PINNED_UPLOAD loop: `p.cpuparams`, `cpuparams_batch`, `speculative.draft.cpuparams(_batch)` `n_threads` = cap when equal to `common_cpu_get_num_math()` and above it, only with `on_card` and `moe_cache_cpu_share <= 0`.
 - **Words:** thread count only; same words.

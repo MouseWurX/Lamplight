@@ -110,6 +110,9 @@ def run(env, share='0', rpc_on=True):
 try:
     code, plain, err, _ = run({}, rpc_on=False)
     check('the made-up brain answers on the processor alone', code == 0 and len(plain) > 0, err[-600:])
+    # Lamplight 0364: GUPPI sets LLAMA_KQ_MASK_POS=1 (0026: positions instead of the mask table), which the indexer can't read
+    code, out, err, _ = run({'LLAMA_KQ_MASK_POS': '1'}, rpc_on=False)
+    check('0364: LLAMA_KQ_MASK_POS=1 stands down for this brain: no assert, the same words', code == 0 and out == plain, err[-600:])
     code, base, err, _ = run({})
     check('the expert cache answers without routing ahead, the same words as the processor alone', code == 0 and base == plain, err[-600:])
     code, out, err, (n1, up1) = run({'LLAMA_MOE_ROUTE_AHEAD': '1', 'LLAMA_MOE_ROUTE_AHEAD_INLINE': '1'})
