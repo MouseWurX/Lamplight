@@ -9,10 +9,14 @@ i1   h1 + 0366 in-graph lookup            43.6/45.8/42.5                    338 
 i3   i1, 8 fill blocks                    49.2/51.5/48.0                    347   -             41      43024 MiB, 46068 MiB MemAvailable:   1273647600 kB
 i4   i1, 32 fill blocks                   49.4/51.7/48.1                    345   -             39      43024 MiB, 46068 MiB MemAvailable:   1274877368 kB
 gv   Lamplight Vulkan, GUPPI, -lm none    37.2/38.8/37.4                    489   -             50      44329 MiB, 46068 MiB MemAvailable:   1270774856 kB
+iv   gv + 0366 in-graph lookup            21.3/23.3/21.4                    458   -             47      44324 MiB, 46068 MiB MemAvailable:   1271822584 kB
 
 words i1 vs h1 prompt a: same
 words i1 vs h1 prompt b: same
 words i1 vs h1 prompt c: same
+words iv vs gv prompt a: same
+words iv vs gv prompt b: same
+words iv vs gv prompt c: same
 words i3 vs h1 prompt a: same
 words i3 vs h1 prompt b: same
 words i3 vs h1 prompt c: same
