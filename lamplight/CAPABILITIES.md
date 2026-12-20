@@ -384,7 +384,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0338 fit-overrides | --fit next to hand-set -ot (Lightsmith, handoffs #77) | `--fit`, `--n-cpu-moe`, `--fit-target` | on | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0344 prompt-prefetch | the word-table rows of a whole prompt are read in the background (LLAMA_PROMPT_PREFETCH=1, off) | `LLAMA_PROMPT_PREFETCH=1`, `LLAMA_PROMPT_PREFETCH_THREADS=N`, `LLAMA_GUPPI_PROMPT_PREFETCH=0` | off | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0353 guppi-mmproj | GUPPI leaves the picture reader (--mmproj) its card memory before sizing the chat (owner, Dec 20, Muse Glimmer 1.5) | `LLAMA_GUPPI_MMPROJ=0` (off), `LLAMA_GUPPI_TEST_MMPROJ_MIB` | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
-| 0361 guppi-mmproj-ram | A dense brain that can't fit beside the picture reader sends the reader to RAM and keeps its layers on the card (Dec 20, Glimmer 1.5 card run) | `LLAMA_GUPPI_MMPROJ_RAM=0` (off) | on with GUPPI | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
+| 0361 guppi-mmproj-ram | A dense brain that can't fit beside the picture reader sends the reader to RAM and keeps its layers on the card (Dec 20, Glimmer 1.5 card run) | `LLAMA_GUPPI_MMPROJ_RAM=0` (off) | on with GUPPI | - | all | card | Lamplight | next only (PR open) |
 | 0367 prefetch-mmproj | a server with a picture reader (--mmproj) no longer crashes on every request (fix to 0344) | - | on | - | all | tests only (no card noted) | Lamplight | next only (PR open) |
 
 ## Removed patches
