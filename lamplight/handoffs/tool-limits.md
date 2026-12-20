@@ -44,7 +44,17 @@ owner's desktop only if the owner says so.
 - Dec 19: no cloud numbers (all rentals failed Dec 7; the test budget ran out Dec 8). The owner asked for the desktop:
   `tool-limits-desktop.ps1` added, handed to the desktop runner as one job-queue job.
 
+- Dec 19 6:32-6:40 PM Edmonton, owner's 16 GB desktop (RTX 5070 Ti), Lamplight 5457d21 CUDA, GUPPI on (Turbo off,
+  nothing hand-set), Qwen 4 35B-A3B GSQ-RCO IQ3_XXS (the main model; the desktop has no UD-Q4_K_XL). GUPPI chat 65,536.
+  Tool results: 16K and 32K 10/10 facts (32K: read 1,266 tok/s, first word 25.7 s, write 145); 2K, 8K, 64K 0/10 with
+  no answer text (ttft none) while writing 140-160 tok/s: most likely the brain called search_logs again instead of
+  answering (the client did not record tool calls then; it does now). 96K+ skipped (over GUPPI's 64K chat).
+  Replies: never stopped on its own before 16K; full length 1K-16K at 143-159 tok/s; forced 16K 170 tok/s, repeats
+  at most 0.056. Files: project files vk-speed/other/tool-limits-2026-12-19/.
+- Dec 20: tool-limits.py records tool calls (shown in the table) and card memory on Windows (whole card).
+
 ## Next steps
+0. Optional rerun on the desktop to see what the 2K/8K/64K answers were (tool call or not).
 1. Read `standin-results` `runs/<date>-claude-project-thread-jjc6gm-<commit>-<run>/summary.txt` (tool-limits table)
    and `tl-35b.tl` (full numbers). Turn it into the answer block for Models (largest T and R, speeds, where it fails).
 2. If the pod shows a GUPPI or engine problem (spill, no start, words loop early), open a fix in its own PR.
