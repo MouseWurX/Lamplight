@@ -6,11 +6,15 @@ commits: Lamplight 42f7975, llama.cpp 18e1bd7, chonk.cpp 18c7289
 row  engine                               write tok/s a/b/c        read tok/s c   drafts kept   load s  card+RAM after load
 l1   Lamplight CUDA                       34.4/36.2/33.3                    294   -             24      43998 MiB, 46068 MiB MemAvailable:   1341345848 kB
 l2   Lamplight CUDA                       21.6/20.7/23.6                    332   850/1361      35      44146 MiB, 46068 MiB MemAvailable:   1358294952 kB
+u1   stock llama.cpp                      53.7/55.7/51.2                    480   -             51      43894 MiB, 46068 MiB MemAvailable:   1296382808 kB
 c1   chonk.cpp                            44.8/49.5/50.3                    465   783/1494      57      43906 MiB, 46068 MiB MemAvailable:   1293226340 kB
 
 words l2 vs l1 prompt a: DIFFERENT (word 36: 'mean' vs 'use')
 words l2 vs l1 prompt b: DIFFERENT (word 7: 'how' vs 'refrigerator')
 words l2 vs l1 prompt c: DIFFERENT (word 10: 'FLYX.' vs 'FLYX,')
+words u1 vs l1 prompt a: same
+words u1 vs l1 prompt b: same
+words u1 vs l1 prompt c: different (word 52: 'zero-dependency' vs 'local')
 words c1 vs l1 prompt a: different (word 41: 'manual' vs 'parse')
 words c1 vs l1 prompt b: different (word 12: '~300' vs 'about')
 words c1 vs l1 prompt c: different (word 52: 'zero-dependency' vs 'local')
