@@ -758,7 +758,7 @@ void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mc
         const int64_t n_rep = mctx->get_rs_rep(s);
         GGML_ASSERT(n_rep <= n_pend);
 
-        reps[s] = n_rep;
+        reps[s] = n_rep*n_rep_stride;
 
         // Lamplight 0260: the pending rows replayed, in order: a tree round's accepted path, else the first n_rep
         const std::vector<int32_t> & path = mctx->get_rs_rep_path(s);
@@ -2674,6 +2674,13 @@ ggml_tensor * llm_graph_context::build_situ(
     return ggml_mul(ctx0, act, up);
 }
 
+static ggml_tensor * build_relu_clamp(ggml_context * ctx, ggml_tensor * x, float limit) {
+    if (limit > 0) {
+        x = ggml_scale(ctx, ggml_tanh(ctx, ggml_scale(ctx, x, 1.0f/limit)), limit);
+    }
+    return ggml_relu(ctx, x);
+}
+
 ggml_tensor * llm_graph_context::build_ffn(
          ggml_tensor * cur,
          ggml_tensor * up,
@@ -2827,7 +2834,7 @@ ggml_tensor * llm_graph_context::build_ffn(
             } break;
         case LLM_FFN_RELU_SQR:
             {
-                cur = ggml_relu(ctx0, cur);
+                cur = build_relu_clamp(ctx0, cur, hparams.relu_clamp);
                 cb(cur, "ffn_relu", il);
 
                 cur = ggml_sqr(ctx0, cur);
@@ -3054,7 +3061,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // leave probs unbiased as it's later used to get expert weights
     ggml_tensor * selection_probs = probs;
     if (exp_probs_b != nullptr) {
-        selection_probs = ggml_add(ctx0, probs, exp_probs_b);
+        selection_probs = ggml_add(ctx0, hparams.router_bias_on_logits ? logits : probs, exp_probs_b);
         cb(selection_probs, "ffn_moe_probs_biased", il);
 
         if (expert_mask) {
@@ -3451,7 +3458,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                     // TODO: add support for gated squared relu
                     GGML_ABORT("fatal error: gated squared relu not implemented");
                 } else {
-                    cur = ggml_relu(ctx0, cur);
+                    cur = build_relu_clamp(ctx0, cur, hparams.relu_clamp);
                     cur = ggml_sqr(ctx0, cur);
                     cb(cur, "ffn_moe_relu_sqr", il);
                 } break;
@@ -4673,7 +4680,8 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * sinks,
         ggml_tensor * v_mla, // TODO: remove
             float     kq_scale,
-            int       il) const {
+            int       il,
+        ggml_tensor * mask) const {
     const llm_arch arch = model.arch;
 
     GGML_ASSERT(v_mla == nullptr);
@@ -4702,7 +4710,7 @@ ggml_tensor * llm_graph_context::build_attn(
     ggml_tensor * k;
     ggml_tensor * v;
 
-    const auto & kq_mask = inp->self_attn_mask.raw;
+    ggml_tensor * kq_mask = mask ? mask : inp->self_attn_mask.raw; // NemoChonk passes its sparse (indexer) mask
     const auto & kv_rows = inp->self_attn_mask.rows;
 
     ggml_tensor * cur = nullptr;
@@ -4712,7 +4720,7 @@ ggml_tensor * llm_graph_context::build_attn(
     // Lamplight 0039 (LLAMA_KV_TIERS): Progressive Memory, sharper copies of the newest words in rings
     const llama_kv_cache * kvt = mctx_cur->get_kv();
     const bool tiered = !cparams.training && inp->tiers_mode > 0 && kvt->has_tiers(il) && inp->tier_idxs.size() == kvt->n_tiers();
-    const bool tiers_can = tiered && cparams.flash_attn && sinks == nullptr && kq_b == nullptr && kv_rows == nullptr &&
+    const bool tiers_can = tiered && cparams.flash_attn && sinks == nullptr && kq_b == nullptr && kv_rows == nullptr && mask == nullptr &&
             kq_mask != nullptr && kq_mask->type == GGML_TYPE_F16 && !hparams.attn_soft_cap && hparams.f_max_alibi_bias == 0.0f && v_mla == nullptr;
 
     if (cparams.training) {
@@ -5705,6 +5713,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
 
         inp->n_conv = std::max(n_conv_r, n_conv_p);
         inp->n_pend = cparams.n_rs_seq + 1;
+        inp->n_rep_stride = hparams.ssm_householder_count > 0 ? hparams.ssm_householder_count : 1;
 
         inp->rep_cols = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->n_conv, n_seqs);
         ggml_set_input(inp->rep_cols);
