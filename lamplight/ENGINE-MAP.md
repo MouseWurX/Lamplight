@@ -1573,6 +1573,20 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** if upstream renames qwen4exp's layer output or the generator's callback.
 - **Tests:** `lamplight/tests/cvector-qwen4.py`.
 
+### 0347-cvector-layer-slots: llama-cvector-generator keeps each layer by its number
+- **Why:** Models (handoffs #85): on the real Qwen 4 35B-A3B the generator asserted `diff_filtered.size() == n_layers - 1`
+  on the first pair. It counted on exactly n_layer - 1 outputs of n_tokens rows, in order; a prompt read in several
+  steps (ubatches) gave none, and 0336 read a one-row wide step ([n_embd, hc, 1], 2D to `ggml_n_dims`) as hc rows.
+- **How:** `tools/cvector-generator/cvector-generator.cpp`: `callback_data::layer_of` reads il from `l_out-<il>` /
+  `l_last-<il>`; `cb_eval` asks only for il < n_layer - 1; `save_layer(t, il, wide)` appends the step's rows to
+  `pos_rows` / `neg_rows[il]` (whole-prompt read replaces, overflow starts over), `l_last` = hc-wide by name, strided
+  reads for views; `complete()` checks every layer has n_tokens rows, else `main` prints which and exits 1;
+  `calc_diff()` builds the diffs from the slots. `train_context` and PCA/mean are unchanged.
+- **Upstream files:** `tools/cvector-generator/cvector-generator.cpp`.
+- **Re-check on rebase:** upstream's `callback_data` / `cb_eval` (this replaces `save_tensor_for_layer`).
+- **Tests:** `lamplight/tests/cvector-qwen4.py` (steps of 3 and 1 token rows).
+  Real Qwen 4 35B-A3B on a 16 GB card, CUDA and Vulkan: passes (direction.1 .. direction.39, CUDA vs Vulkan cosine >= 0.9865).
+
 ### 0330-refusal-dial-inkling: Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off)
 - **Why:** Bob's follow-up (handoffs #63): Inkling 2 had no `build_cvec`; Bob reads the `refusal` echo as the sign the dial exists.
 - **How:** `src/models/inkling2.cpp`: `build_inputs` calls `build_cvec(cur, -1)` after the embedding norm and names it
