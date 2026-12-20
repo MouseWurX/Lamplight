@@ -13,9 +13,9 @@
 // Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (10), MAX_PRICE (1.5; RTX PRO cards only when a request allows $2.7/h), DEFAULT_CAP (1.5), HARD_MIN (90), MAX_AGE_H (12), POLL_S (60), NPC_WAIT_MIN (20: a request that fits npc waits this long for npc-runner.mjs before it is rented; 0 = rent everything),
 //      REQUEUE_MIN (10: no card free keeps the request queued and tries again this often until MAX_AGE_H), RETRY_MIN (0),
 //      GPU_TYPES (see GPUS below), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
-//      SELF_UPDATE (1: it checks lamplight-next every RELOAD_MIN (10) minutes; with a newer dispatch.mjs it starts no new
+//      SELF_UPDATE (1: it checks lamplight every RELOAD_MIN (10) minutes; with a newer dispatch.mjs it starts no new
 //      test, waits for running pods to end, then reloads itself; a new copy that dies within 2 minutes is rolled back),
-//      SELF_BRANCH (lamplight-next).
+//      SELF_BRANCH (lamplight).
 // Ctrl+C or closing it deletes every pod it started. Needs Node 18+ and git (push rights for the results branch).
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -73,7 +73,7 @@ const log = (...a) => { const l = `${new Date().toISOString()} ${a.join(" ")}`; 
 if (!KEY) { log("RUNPOD_API_KEY is not set in this window: nothing to do."); process.exit(2); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SELF = fileURLToPath(import.meta.url);
-const SELF_BRANCH = E.SELF_BRANCH || "lamplight-next", RELOAD_MIN = +(E.RELOAD_MIN || 10);
+const SELF_BRANCH = E.SELF_BRANCH || "lamplight", RELOAD_MIN = +(E.RELOAD_MIN || 10);
 const SELF_URL = E.SELF_URL || `https://raw.githubusercontent.com/${REPO}/${SELF_BRANCH}/lamplight/bench/standin/dispatch.mjs`;
 const RELOAD = 75; // exit code: "I updated my file, start me again"
 const hash = (t) => crypto.createHash("sha256").update(t.replace(/\r\n/g, "\n")).digest("hex").slice(0, 16);
@@ -130,7 +130,7 @@ async function selfUpdate(peek = false) {
   return true;
 }
 let nextSelfCheck = 0, nextLimitCheck = 0, draining = false;
-// lamplight/bench/standin/budget-limit.txt on lamplight-next: "remaining_usd N". When its text changes, what is left to
+// lamplight/bench/standin/budget-limit.txt on lamplight: "remaining_usd N". When its text changes, what is left to
 // spend becomes at most N from that moment (never more than before). Anyone who can push can only make the tests spend less.
 const LIMIT_URL = E.LIMIT_URL || SELF_URL.replace(/dispatch\.mjs$/, "budget-limit.txt");
 async function applyLimit() {
@@ -265,7 +265,7 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
   // row fails with "no kernel image" (Dec 8, run 47986544545). Such a branch gets Blackwell cards only.
   const kit = await fetch(`${raw}/pod-bench.sh`, { signal: AbortSignal.timeout(30000) }).then((r) => (r.ok ? r.text() : "")).catch(() => "");
   const anyArch = /compute_cap/.test(kit) && /CARCH/.test(kit);
-  if (!anyArch) log(`run ${run}: its kit builds for Blackwell only (merge lamplight-next for the L40S); Blackwell cards only`);
+  if (!anyArch) log(`run ${run}: its kit builds for Blackwell only (merge lamplight for the L40S); Blackwell cards only`);
   let cards = GPUS.filter((g) => (maxp >= 2.7 || !/RTX PRO/.test(g)) && (anyArch || /RTX (50|PRO)/.test(g)));
   if (req.cards) {   // 0360: the request's own cards, in its order; "none" = a pod with no card
     cards = req.cards.flatMap((c) => (/^(none|cpu)$/i.test(c) ? CPU_FLAVORS.map((f) => `cpu:${f}`) : /^cpu:/i.test(c) ? [c] : [cardName(c)]));
@@ -458,7 +458,7 @@ for (;;) {
       // Batching (the owner, Dec 7; pruning Dec 8): one test at a time per commit, and one live request per branch: a newer
       // commit on the branch (queued, running or finished) replaces a test not started yet. Requests older than MAX_AGE_H (6) drop.
       const key = (o) => `${o.runs || ""}|${o.rows || ""}`;
-      if (/^(lamplight-next|master|main)$/.test(String(req.branch)) && !req.cap_set) {   // a "Standin: go" carried in by a merge
+      if (/^(lamplight|lamplight-next|master|main)$/.test(String(req.branch)) && !req.cap_set) {   // a "Standin: go" carried in by a merge
         done.add(run); saveDone(); log(`run ${run}: on shared branch ${req.branch} from a merge; not run`);
         pushResults(folderFor(req), { "summary.txt": `not run: a "Standin: go" line carried into ${req.branch} by a merge; push it on a thread branch to test\n` }, `stand-in ${run}: shared branch`);
         continue;
