@@ -1691,6 +1691,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** new fused-op probes in `resolve_fused_ops`; anything in `sched_reserve` that measures graphs before the end.
 - **Tests:** `lamplight/tests/vk-lend-measure.py <checkout>` (Vulkan build; llvmpipe works).
 
+### 0367-prefetch-mmproj: 0344's prefetch is skipped on a server with a picture reader (crash fix, Dec 20)
+- **Where:** `tools/server/server-context.cpp`, the 0344 block after `slot.prompt.tokens.keep_first(n_past)`: `if (!input_tokens.has_mtmd)` around `get_tokens()` and `llama_prefetch_prompt`.
+- **Words:** same.
+- **Re-check on rebase:** with 0344; if `server_tokens` gains a raw token view that works with media, the prefetch can use it instead of skipping.
+- **Tests:** by hand: `llama-server` with a tiny Glimmer 1.5 (`lamplight/tests/muse-glimmer-15.py` work files) and `--mmproj`, a text and a picture request; card rows `lt-glimmer-*` (PR 141).
+
 ### 0344-prompt-prefetch: the word-table rows of a whole prompt are read in the background (LLAMA_PROMPT_PREFETCH=1, off)
 - **Where:** `src/llama-prompt-prefetch.{h,cpp}` (`llama_prompt_prefetch_rows`, `llama_prompt_prefetch_start` / `_stop`, struct `llama_prompt_prefetch`); `src/llama-context.{h,cpp}` member `prompt_prefetch`, `llama_context::prefetch_prompt`, public `llama_prefetch_prompt` (`include/llama.h`, next to `llama_set_step_use`); `~llama_context` stops it right after `synchronize()`. Called from `tools/server/server-context.cpp` right after `slot.prompt.tokens.keep_first(n_past)` (the `SLOT_STATE_STARTED` branch), with the whole prompt and `n_past` as the start.
 - **How:** only for `LLM_ARCH_QWEN4EXP` with `per_layer_tok_embd` read lazily (`model.can_prefetch`) and no table window (0030 reads its own rows). The rows are the first head's: the same n-gram hash as `llm_graph_input_qwen4exp_ple::set_input` (`src/models/qwen4exp.cpp`), predecessors from the prompt itself, an EOS or the prompt start cuts the window; each row once, in prompt order. One `llama_prefetch` for all of them, then `LLAMA_PROMPT_PREFETCH_THREADS` (16) threads read one byte per 4 KiB page, 64 rows per claim; a new prompt or the context's end stops it. The second head (0331 ple2) is not read ahead.
