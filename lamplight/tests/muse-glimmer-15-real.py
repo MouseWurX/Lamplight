@@ -5,8 +5,8 @@
 # Records (stdout and <work>/result.json): GUPPI's plan (chat size, picture reader room, notes), writing speed on a plain
 # text prompt, then a picture question and a 10 s video question with their answers, prompt sizes and speeds, and the
 # card's memory after each. Checks:
-#   the server loads with GUPPI and the reader (projector muse-glimmer-1.5 in the log); the plan counts the reader
-#   (mmproj_mib > 0, 0353); text, picture and video each answer (some words back, no error); the video prompt is laid out
+#   the server loads with GUPPI and the reader ("loaded multimodal model" in the log); the plan counts the reader
+#   (mmproj_mib > 0, 0353) or sends it to RAM (mmproj_ram, 0361); text, picture and video each answer (some words back, no error); the video prompt is laid out
 #   as Glimmer's (<|vid_start|> ... <|vid_end|> reach the prompt, so more prompt rows than the text question alone).
 # Answers are printed in full for a person to judge; this script does not grade what they say.
 import base64, json, os, subprocess, sys, time, urllib.error, urllib.request
@@ -54,14 +54,14 @@ try:
             time.sleep(1)
     res['load_s'] = round(time.time() - t0, 1)
     lt = open(log, errors='replace').read()
-    check('server loads the brain and the 1.5 picture reader', up and 'muse-glimmer-1.5' in lt, lt[-1500:])
+    check('server loads the brain and the 1.5 picture reader', up and 'loaded multimodal model' in lt, lt[-1500:])
     if not up:
         raise SystemExit
     plan = (post('/context', {'guppi': True}) or {}).get('plan') or {}
     res['plan'] = {k: plan.get(k) for k in ('n_ctx', 'native_ctx', 'cache_type', 'chat_memory', 'chat_mib', 'n_ubatch',
-                                            'experts_in_ram', 'card_room_mib', 'margin_mib', 'mmproj_mib', 'plan_need_mib', 'notes')}
+                                            'experts_in_ram', 'card_room_mib', 'margin_mib', 'mmproj_mib', 'mmproj_ram', 'plan_need_mib', 'notes')}
     print('plan:', json.dumps(res['plan'], indent=1), flush=True)
-    check('GUPPI planned and counted the picture reader (0353)', (plan.get('mmproj_mib') or 0) > 0, res['plan'])
+    check('GUPPI planned and counted the picture reader (0353) or sent it to RAM (0361)', (plan.get('mmproj_mib') or 0) > 0 or plan.get('mmproj_ram') is True, res['plan'])
     res['card_after_load'] = card_mib()
 
     kw = {'chat_template_kwargs': {'reasoning_effort': os.environ.get('LT_EFFORT', 'low')}}

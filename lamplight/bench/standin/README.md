@@ -84,6 +84,7 @@ The workflow file must be on the pushed branch (branches from lamplight-next aft
 | `lt-actx-cuda`, `lt-actx-vk` | only when named in `Standin-Runs`: `lamplight/tests/act-experts.py` (0327, `llama-act-dump --act-tensors` per-expert files) on a tiny made-up brain |
 | `lt-refusal-cuda`, `lt-refusal-vk` | only when named in `Standin-Runs`: `lamplight/tests/refusal-dial.py` (0329, Bob's live refusal dial) on tiny made-up qwen35moe and qwen4exp brains with MTP, then the 27B with its MTP file and Qwen 4 35B-A3B (downloaded for these rows) (`-tiny`, `-27b`, `-q4`) |
 | `lt-glimmer-cuda`, `lt-glimmer-vk` | only when named in `Standin-Runs`: `lamplight/tests/muse-glimmer-15-real.py` (0352/0353) on the real Muse Glimmer 1.5 (`GL_REPO`, default unsloth/Muse-Glimmer-1.5-30B-GGUF; `GL_QUANT`, default UD-Q4_K_XL; plus its mmproj, downloaded for these rows only), GUPPI on, no hand-set dials: the plan (picture reader room), a text prompt, a picture and a 10 s video (`tools/mtmd/test-1.jpeg`, `test-3.mp4`); speeds and answers in `<row>.result.json` |
+| `lt-glimmer-small-cuda`, `lt-glimmer-small-vk` | the same test on a Glimmer 1.5 file that fits a 16 GB card whole (`GL_QUANT_SMALL`, default UD-IQ3_XXS), downloaded only when one of these rows is named |
 
 Each MTP row's words are compared with plain's (same group, same keys). The summary also gives reading speed
 (tok/s on the long read), first-word time, kept drafts, the GUPPI plan of each row and its card memory.
