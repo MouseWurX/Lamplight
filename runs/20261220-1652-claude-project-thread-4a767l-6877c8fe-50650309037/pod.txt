@@ -1,0 +1,4 @@
+pod y2luawkzzpvf9d
+price 1.39
+minutes 10.5
+spent_usd_about 0.24
