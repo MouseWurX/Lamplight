@@ -1,11 +1,14 @@
 #version 450
 
 // Lamplight 0366: the MoE cache's plan of one layer inside the graph (see ggml/src/ggml-moe-plan.h, which this follows
-// line by line). One invocation: the lists are serial, and a layer selects a few experts.
+// choice by choice). 32 invocations: the CRF of the selected experts in parallel, the list moves in one invocation, and
+// each miss's victim searched by 8 invocations, invocation c walking list c (card run 5: one invocation running it all
+// cost more than the host stop it saves). Moving a slot this plan selects never changes the first unselected slot of a
+// list, so the victims are the serial plan's.
 
 #extension GL_EXT_control_flow_attributes : enable
 
-layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
 layout (push_constant) uniform parameter {
     uint il;
@@ -29,8 +32,14 @@ layout (binding = 2) writeonly buffer D {int data_d[];};
 #define MAX_IDS 1024
 
 shared uint seen[MAX_EXPERT/32];
+shared uint missed[MAX_EXPERT/32];
 shared int uniq[MAX_IDS];
+shared int s_class[MAX_IDS];
 shared int misses[MAX_IDS];
+shared int cand_s[N_CLASS];
+shared int cand_empty[N_CLASS];
+shared float cand_score[N_CLASS];
+shared int sh_n_uniq, sh_n_miss, sh_n_hit, sh_done, sh_stop;
 
 uint off_map, off_crf, off_last, off_clock, off_key, off_prev, off_next, off_list, off_head, off_tail, off_filled, off_hits, off_misses, off_decay;
 
@@ -92,111 +101,158 @@ bool selected(int key) {
     return ((seen[e >> 5] >> (e & 31u)) & 1u) != 0u;
 }
 
-int victim() {
-    int res = -1;
-    float res_score = -1.0;
-    [[dont_unroll]] for (int c = 0; c < N_CLASS; ++c) {
-        int s = st[off_head + c];
-        while (s >= 0 && selected(st[off_key + s])) {
-            s = st[off_next + s];
-        }
-        if (s < 0) {
-            continue;
-        }
-        const int key = st[off_key + s];
-        if (key < 0) {
-            return s;
-        }
-        const int age = st[off_clock + uint(key) / p.n_expert] - st[off_last + key];
-        const float score = float(age) * (1.0 / float(1 << c));
-        if (score > res_score) {
-            res = s;
-            res_score = score;
-        }
-    }
-    return res;
-}
-
 void main() {
     layout_init();
+    const uint t = gl_LocalInvocationID.x;
     const uint n_ids = p.n_ids;
-    for (uint i = 0; i < (p.n_expert + 31)/32; ++i) {
+    const uint n_words = (p.n_expert + 31)/32;
+    for (uint i = t; i < n_words; i += 32) {
         seen[i] = 0u;
+        missed[i] = 0u;
     }
-    int n_uniq = 0;
-    for (uint i = 0; i < n_ids; ++i) {
-        const int e = data_ids[p.ids_off + i];
-        data_d[p.dst_off + n_ids + i] = -1;
-        if (e < 0 || uint(e) >= p.n_expert) {
-            continue;
+    barrier();
+    if (t == 0) {
+        int n_uniq = 0;
+        for (uint i = 0; i < n_ids; ++i) {
+            const int e = data_ids[p.ids_off + i];
+            if (e < 0 || uint(e) >= p.n_expert) {
+                continue;
+            }
+            if (((seen[e >> 5] >> (uint(e) & 31u)) & 1u) == 0u) {
+                seen[e >> 5] |= 1u << (uint(e) & 31u);
+                uniq[n_uniq++] = e;
+            }
         }
-        if (((seen[e >> 5] >> (uint(e) & 31u)) & 1u) == 0u) {
-            seen[e >> 5] |= 1u << (uint(e) & 31u);
-            uniq[n_uniq++] = e;
-        }
+        sh_n_uniq = n_uniq;
     }
+    barrier();
     const uint map = off_map + p.il*p.n_expert;
-    int n_miss = 0;
-    int n_hit = 0;
-    for (int k = 0; k < n_uniq; ++k) {
-        const int e = uniq[k];
-        const uint key = p.il*p.n_expert + uint(e);
+    const int n_uniq = sh_n_uniq;
+    for (int k = int(t); k < n_uniq; k += 32) {
+        const uint key = p.il*p.n_expert + uint(uniq[k]);
         precise float crf = decayed(key) + 1.0;
         st[off_crf + key] = floatBitsToInt(crf);
         st[off_last + key] = st[off_clock + p.il];
-        const int sl = st[map + e];
-        if (sl >= 0) {
-            move_slot(sl, class_of(crf));
-            n_hit++;
-        } else {
-            misses[n_miss++] = e;
-        }
+        s_class[k] = class_of(crf);
     }
-    for (int i = 1; i < n_miss; ++i) {
-        const int e = misses[i];
-        int j = i;
-        for (; j > 0 && misses[j - 1] > e; --j) {
-            misses[j] = misses[j - 1];
-        }
-        misses[j] = e;
-    }
-    for (int i = 0; i < n_miss; ++i) {
-        const int e = misses[i];
-        const int s = victim();
-        if (s < 0) {
-            n_miss = i;
-            break;
-        }
-        const int old = st[off_key + s];
-        if (old >= 0) {
-            st[off_map + old] = -1;
-        } else {
-            st[off_filled] += 1;
-        }
-        const uint key = p.il*p.n_expert + uint(e);
-        st[off_key + s] = int(key);
-        st[map + e] = s;
-        move_slot(s, class_of(intBitsToFloat(st[off_crf + key])));
-    }
-    st[off_clock + p.il] += int(p.n_tokens);
-    st[off_hits]   += n_hit;
-    st[off_misses] += n_miss;
-
-    for (uint i = 0; i < n_ids; ++i) {
-        const int e = data_ids[p.ids_off + i];
-        int sl = 0;
-        if (e >= 0 && uint(e) < p.n_expert) {
-            sl = max(st[map + e], 0);
-        }
-        data_d[p.dst_off + i] = sl;
-    }
-    for (int i = 0; i < n_miss; ++i) {
-        const int e = misses[i];
-        for (uint k = 0; k < n_ids; ++k) {
-            if (data_ids[p.ids_off + k] == e) {
-                data_d[p.dst_off + n_ids + k] = e;
-                break;
+    memoryBarrierBuffer();
+    barrier();
+    if (t == 0) {
+        int n_miss = 0;
+        int n_hit = 0;
+        for (int k = 0; k < n_uniq; ++k) {
+            const int sl = st[map + uniq[k]];
+            if (sl >= 0) {
+                move_slot(sl, s_class[k]);
+                n_hit++;
+            } else {
+                misses[n_miss++] = k; // as an index in uniq
             }
         }
+        // in expert order, as the host does it
+        for (int i = 1; i < n_miss; ++i) {
+            const int k = misses[i];
+            int j = i;
+            for (; j > 0 && uniq[misses[j - 1]] > uniq[k]; --j) {
+                misses[j] = misses[j - 1];
+            }
+            misses[j] = k;
+        }
+        sh_n_miss = n_miss;
+        sh_n_hit  = n_hit;
+        sh_done   = n_miss;
+        sh_stop   = 0;
+    }
+    memoryBarrierBuffer();
+    barrier();
+    const int n_miss = sh_n_miss;
+    for (int i = 0; i < n_miss; ++i) {
+        if (t < N_CLASS) {
+            int s = st[off_head + t];
+            while (s >= 0 && selected(st[off_key + s])) {
+                s = st[off_next + s];
+            }
+            cand_s[t] = s;
+            cand_empty[t] = 0;
+            cand_score[t] = -1.0;
+            if (s >= 0) {
+                const int key = st[off_key + s];
+                if (key < 0) {
+                    cand_empty[t] = 1;
+                } else {
+                    const int age = st[off_clock + uint(key) / p.n_expert] - st[off_last + key];
+                    precise float score = float(age) * (1.0 / float(1 << t));
+                    cand_score[t] = score;
+                }
+            }
+        }
+        barrier();
+        if (t == 0) {
+            // an empty slot of the lowest class, else the max score, the lower class on ties
+            int v = -1;
+            float best = -1.0;
+            for (int c = 0; c < N_CLASS; ++c) {
+                if (cand_s[c] < 0) {
+                    continue;
+                }
+                if (cand_empty[c] != 0) {
+                    v = cand_s[c];
+                    break;
+                }
+                if (cand_score[c] > best) {
+                    v = cand_s[c];
+                    best = cand_score[c];
+                }
+            }
+            if (v < 0) {
+                sh_done = i; // cannot happen with at most n_slots distinct experts (checked when the graph is built)
+                sh_stop = 1;
+            } else {
+                const int k = misses[i];
+                const int e = uniq[k];
+                const int old = st[off_key + v];
+                if (old >= 0) {
+                    st[off_map + old] = -1;
+                } else {
+                    st[off_filled] += 1;
+                }
+                st[off_key + v] = int(p.il*p.n_expert + uint(e));
+                st[map + e] = v;
+                move_slot(v, s_class[k]);
+                missed[e >> 5] |= 1u << (uint(e) & 31u);
+            }
+        }
+        memoryBarrierBuffer();
+        barrier();
+        if (sh_stop != 0) {
+            break;
+        }
+    }
+    if (t == 0) {
+        st[off_clock + p.il] += int(p.n_tokens);
+        st[off_hits]   += sh_n_hit;
+        st[off_misses] += sh_done;
+    }
+    memoryBarrierBuffer();
+    barrier();
+
+    for (uint i = t; i < n_ids; i += 32) {
+        const int e = data_ids[p.ids_off + i];
+        int sl = 0;
+        int cp = -1;
+        if (e >= 0 && uint(e) < p.n_expert) {
+            sl = max(st[map + e], 0);
+            if (((missed[e >> 5] >> (uint(e) & 31u)) & 1u) != 0u) {
+                cp = e; // copied at its first use
+                for (uint k = 0; k < i; ++k) {
+                    if (data_ids[p.ids_off + k] == e) {
+                        cp = -1;
+                        break;
+                    }
+                }
+            }
+        }
+        data_d[p.dst_off + i] = sl;
+        data_d[p.dst_off + n_ids + i] = cp;
     }
 }

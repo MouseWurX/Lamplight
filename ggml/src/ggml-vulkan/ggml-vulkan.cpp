@@ -4407,7 +4407,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
 
     ggml_vk_create_pipeline(device, device->pipeline_opt_step_sgd_f32, "opt_step_sgd_f32", opt_step_sgd_f32_len, opt_step_sgd_f32_data, "main", 3, sizeof(vk_op_push_constants), {512, 1, 1}, {}, 1);
     // Lamplight 0366
-    ggml_vk_create_pipeline(device, device->pipeline_moe_plan, "moe_plan", moe_plan_len, moe_plan_data, "main", 3, sizeof(vk_op_moe_plan_push_constants), {1, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_moe_plan, "moe_plan", moe_plan_len, moe_plan_data, "main", 3, sizeof(vk_op_moe_plan_push_constants), {32, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_moe_fill, "moe_fill", moe_fill_len, moe_fill_data, "main", 3, sizeof(vk_op_moe_fill_push_constants), {256, 1, 1}, {}, 1);
 
     // conv2d, conv_transpose_2d, conv3d
@@ -12128,6 +12128,9 @@ static void ggml_vk_moe_fill(ggml_backend_vk_context * ctx, vk_context & subctx,
         per = std::min(per, per_test);
     }
     ggml_pipeline_request_descriptor_sets(ctx, pipeline, (uint32_t) ((rows->ne[2] + per - 1)/per)); // one per part
+    // GGML_VK_MOE_FILL_GROUPS: how many workgroups read the host experts over the bus (card test)
+    static const uint32_t n_groups = getenv("GGML_VK_MOE_FILL_GROUPS") && atoi(getenv("GGML_VK_MOE_FILL_GROUPS")) > 0 ?
+        (uint32_t) atoi(getenv("GGML_VK_MOE_FILL_GROUPS")) : VK_MOE_FILL_GROUPS;
     // the fill writes the bank, which the graph does not see: the reads of the layers before are done first, and the
     // matmuls after it wait for it (they take their slots from it)
     ggml_vk_sync_buffers(ctx, subctx);
@@ -12140,7 +12143,7 @@ static void ggml_vk_moe_fill(ggml_backend_vk_context * ctx, vk_context & subctx,
             (uint32_t) dst->ne[0], (uint32_t) (row/4), get_misalign_bytes(ctx, dst)/4, src_mis, (uint32_t) ((first - base)/4),
             (uint32_t) lo, (uint32_t) hi,
         };
-        ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { plan_buf, src_buf, dst_buf }, pc, { 256*VK_MOE_FILL_GROUPS, 1, 1 });
+        ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { plan_buf, src_buf, dst_buf }, pc, { 256*n_groups, 1, 1 });
     }
     ggml_vk_sync_buffers(ctx, subctx);
 }

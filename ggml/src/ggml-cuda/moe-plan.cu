@@ -1,6 +1,7 @@
 #include "moe-plan.cuh"
 #include "../ggml-moe-plan.h"
 
+#include <cstdlib>
 #include <cstring>
 
 // Lamplight 0366: the MoE cache's lookup and fill inside the graph, after upstream llama.cpp's in-graph cache lookup (MIT)
@@ -14,33 +15,168 @@
 #define CUDA_MOE_FILL_BLOCKS 2
 #define CUDA_MOE_PLAN_MAX_SMEM (32*1024)
 
+// The plan of one layer, with the choices of ggml_moe_plan_run (the host's plan) but in parallel where the order does not
+// matter (card run 5: one thread running it all cost more than the host stop it saves):
+// - the CRF of each selected expert (distinct keys) in parallel;
+// - the hits move to the tails of their lists in order (one thread);
+// - each miss's victim is searched by a warp, lane c walking list c, as upstream's cache_victim. Moving a slot this plan
+//   selects never changes the first unselected slot of any list, so the victims are the serial plan's.
 static __global__ void moe_plan_kernel(const int32_t * ids, int32_t * st, int32_t * dst, const ggml_moe_plan_layout l,
         const int il, const int n_ids, const int n_tokens) {
     extern __shared__ int32_t smem[];
-    uint32_t * seen   = (uint32_t *) smem;                // [ceil(n_expert/32)]
-    int32_t  * uniq   = smem + (l.n_expert + 31)/32;      // [n_ids]
-    int32_t  * misses = uniq + n_ids;                     // [n_ids]
-    int32_t  * s_ids  = misses + n_ids;                   // [n_ids]
+    const int n_words = (l.n_expert + 31)/32;
+    uint32_t * seen    = (uint32_t *) smem;               // [n_words] the selected experts
+    int32_t  * first   = smem + n_words;                  // [n_expert] index in ids of the expert's first use
+    int32_t  * uniq    = first + l.n_expert;              // [n_ids] the selected experts in the order of their first use
+    int32_t  * s_class = uniq + n_ids;                    // [n_ids] the class of uniq[k] after its use
+    int32_t  * misses  = s_class + n_ids;                 // [n_ids]
+    int32_t  * s_ids   = misses + n_ids;                  // [n_ids]
+    __shared__ int n_uniq, n_miss, n_hit;
 
-    // the plan reads the map, the CRF and the last use of the selected experts first, and the heads of the lists
+    // the lists and the heads are read by the serial parts: load them into the caches in parallel first
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    for (int64_t i = 32*threadIdx.x; i < 4*(int64_t) l.n_slots + 2*GGML_MOE_PLAN_N_CLASS; i += 32*blockDim.x) {
+        asm volatile("prefetch.global.L1 [%0];" :: "l"(st + l.off_key + i));
+    }
+#endif
+    for (int i = threadIdx.x; i < n_words; i += blockDim.x) {
+        seen[i] = 0;
+    }
     for (int i = threadIdx.x; i < n_ids; i += blockDim.x) {
-        const int32_t e = ids[i];
-        s_ids[i] = e;
-        if (e >= 0 && e < l.n_expert) {
-            const int64_t key = (int64_t) il*l.n_expert + e;
-            volatile int32_t x = st[l.off_map + key] + st[l.off_crf + key] + st[l.off_last + key];
-            (void) x;
-        }
+        s_ids[i] = ids[i];
     }
     __syncthreads();
 
     if (threadIdx.x == 0) {
-        ggml_moe_plan_run(st, l, il, s_ids, n_ids, n_tokens, dst, seen, uniq, misses);
+        int n = 0;
+        for (int i = 0; i < n_ids; ++i) {
+            const int32_t e = s_ids[i];
+            dst[n_ids + i] = -1;
+            if (e < 0 || e >= l.n_expert) {
+                continue;
+            }
+            if (!((seen[e >> 5] >> (e & 31)) & 1)) {
+                seen[e >> 5] |= 1u << (e & 31);
+                first[e]  = i;
+                uniq[n++] = e;
+            }
+        }
+        n_uniq = n;
+    }
+    __syncthreads();
+
+    int32_t * map = st + l.off_map + (int64_t) il*l.n_expert;
+    for (int k = threadIdx.x; k < n_uniq; k += blockDim.x) {
+        const int32_t key = il*l.n_expert + uniq[k];
+        const float   crf = __fadd_rn(ggml_moe_plan_decayed(st, l, il, key), 1.0f);
+        st[l.off_crf  + key] = ggml_moe_plan_i(crf);
+        st[l.off_last + key] = st[l.off_clock + il];
+        s_class[k] = ggml_moe_plan_class(crf);
+    }
+    __syncthreads();
+
+    if (threadIdx.x == 0) {
+        int nm = 0, nh = 0;
+        for (int k = 0; k < n_uniq; ++k) {
+            const int32_t e = uniq[k];
+            if (map[e] >= 0) {
+                ggml_moe_plan_move(st, l, map[e], s_class[k]);
+                nh++;
+            } else {
+                misses[nm++] = k; // as an index in uniq
+            }
+        }
+        // in expert order, as the host does it
+        for (int i = 1; i < nm; ++i) {
+            const int32_t k = misses[i];
+            int j = i;
+            for (; j > 0 && uniq[misses[j - 1]] > uniq[k]; --j) {
+                misses[j] = misses[j - 1];
+            }
+            misses[j] = k;
+        }
+        n_miss = nm;
+        n_hit  = nh;
+    }
+    __syncthreads();
+
+    if (threadIdx.x < WARP_SIZE) {
+        const int lane = threadIdx.x;
+        int done = n_miss;
+        for (int i = 0; i < n_miss; ++i) {
+            const int32_t k = misses[i];
+            const int32_t e = uniq[k];
+            // lane c: the first slot of list c this plan does not select
+            int32_t s     = -1;
+            float   score = -1.0f;
+            bool    empty = false;
+            if (lane < GGML_MOE_PLAN_N_CLASS) {
+                s = st[l.off_head + lane];
+                while (s >= 0 && ggml_moe_plan_selected(l, seen, il, st[l.off_key + s])) {
+                    s = st[l.off_next + s];
+                }
+                if (s >= 0) {
+                    const int32_t key = st[l.off_key + s];
+                    empty = key < 0;
+                    if (!empty) {
+                        const int32_t age = st[l.off_clock + key / l.n_expert] - st[l.off_last + key];
+                        score = __fmul_rn((float) age, 1.0f / (float) (1 << lane));
+                    }
+                }
+            }
+            const unsigned m = __ballot_sync(0xffffffff, empty);
+            int32_t v;
+            if (m != 0) {
+                v = __shfl_sync(0xffffffff, s, __ffs(m) - 1);
+            } else {
+                // the max score, the lower class on ties (the serial plan takes a later class only if strictly better)
+                int src = lane;
+#pragma unroll
+                for (int off = WARP_SIZE/2; off > 0; off >>= 1) {
+                    const float score_o = __shfl_xor_sync(0xffffffff, score, off);
+                    const int   src_o   = __shfl_xor_sync(0xffffffff, src,   off);
+                    if (score_o > score || (score_o == score && src_o < src)) {
+                        score = score_o;
+                        src   = src_o;
+                    }
+                }
+                v = __shfl_sync(0xffffffff, s, src);
+                v = score < 0.0f ? -1 : v;
+            }
+            if (v < 0) {
+                done = i; // cannot happen with at most n_slots distinct experts (checked when the graph is built)
+                break;
+            }
+            if (lane == 0) {
+                const int32_t old = st[l.off_key + v];
+                if (old >= 0) {
+                    st[l.off_map + old] = -1;
+                } else {
+                    st[l.off_filled]++;
+                }
+                st[l.off_key + v] = il*l.n_expert + e;
+                map[e] = v;
+                ggml_moe_plan_move(st, l, v, s_class[k]);
+                dst[n_ids + first[e]] = e; // copied at its first use
+            }
+            __syncwarp();
+        }
+        if (lane == 0) {
+            st[l.off_clock + il] += n_tokens;
+            st[l.off_hits]   += n_hit;
+            st[l.off_misses] += done;
+        }
+    }
+    __syncthreads();
+
+    for (int i = threadIdx.x; i < n_ids; i += blockDim.x) {
+        const int32_t e = s_ids[i];
+        dst[i] = e >= 0 && e < l.n_expert && map[e] >= 0 ? map[e] : 0;
     }
 }
 
 static size_t moe_plan_smem(const ggml_moe_plan_layout & l, int64_t n_ids) {
-    return ((l.n_expert + 31)/32 + 3*n_ids)*sizeof(int32_t);
+    return ((l.n_expert + 31)/32 + l.n_expert + 4*n_ids)*sizeof(int32_t);
 }
 
 static ggml_moe_plan_layout moe_plan_layout(const ggml_tensor * op) {
@@ -149,7 +285,10 @@ static void ggml_cuda_moe_fill(ggml_backend_cuda_context & ctx, ggml_tensor * ds
     const ggml_tensor * rows = dst->src[1];
     const char * host = moe_fill_host(dst);
     GGML_ASSERT(host != nullptr);
-    moe_fill_kernel<<<CUDA_MOE_FILL_BLOCKS, CUDA_MOE_FILL_BLOCK, 0, ctx.stream()>>>(
+    // GGML_CUDA_MOE_FILL_BLOCKS: how many blocks read the host experts over the bus (default upstream's 2; card test)
+    static const int n_blocks = getenv("GGML_CUDA_MOE_FILL_BLOCKS") && atoi(getenv("GGML_CUDA_MOE_FILL_BLOCKS")) > 0 ?
+        atoi(getenv("GGML_CUDA_MOE_FILL_BLOCKS")) : CUDA_MOE_FILL_BLOCKS;
+    moe_fill_kernel<<<n_blocks, CUDA_MOE_FILL_BLOCK, 0, ctx.stream()>>>(
         (const int32_t *) dst->data, host, (char *) rows->data, (int) dst->ne[0], (int64_t) rows->nb[2]);
     CUDA_CHECK(cudaGetLastError());
 }

@@ -7,6 +7,7 @@
 #   c1 chonk.cpp, its own 16 GB command (MTP 2)    c2 c1 without MTP                   u1/u2 stock llama.cpp, chonk's
 #   flags without chonk's keys (plain / MTP)       v1/v2 Lamplight Vulkan plain / MTP  x2 l2 + LLAMA_RS_REPLAY=1
 #   0366 (run 4): i1 h1 + LLAMA_MOE_CACHE_IN_GRAPH=1, i2 g2 + it, gv Vulkan GUPPI -lm none, iv gv + it
+#   0366 (run 6): i3/i4 i1 with 8/32 fill blocks, iw iv with 32 fill workgroups (how wide the bus read must be)
 # Greedy, the stand-in client's prompts a b c (512 words out), one warm-up, a fresh server per row.
 # Words: l2, r1, x2 must equal l1's and r2 l2's; the others are compared and reported only.
 set -uo pipefail
@@ -149,6 +150,9 @@ for r in $NC_ROWS; do case $r in
   i2) run i2 "$LC" "$G $DG LLAMA_MOE_CACHE_IN_GRAPH=1" -lm none -lv 4 ;;
   gv) [ "$HAVE_VK" = 1 ] && run gv "$LV" "$G" -lm none ;;
   iv) [ "$HAVE_VK" = 1 ] && run iv "$LV" "$G LLAMA_MOE_CACHE_IN_GRAPH=1" -lm none -lv 4 ;;
+  i3) run i3 "$LC" "LLAMA_GUPPI=0 $DG LLAMA_MOE_CACHE_IN_GRAPH=1 GGML_CUDA_MOE_FILL_BLOCKS=8" $HA -lm none -lv 4 ;;
+  i4) run i4 "$LC" "LLAMA_GUPPI=0 $DG LLAMA_MOE_CACHE_IN_GRAPH=1 GGML_CUDA_MOE_FILL_BLOCKS=32" $HA -lm none -lv 4 ;;
+  iw) [ "$HAVE_VK" = 1 ] && run iw "$LV" "$G LLAMA_MOE_CACHE_IN_GRAPH=1 GGML_VK_MOE_FILL_GROUPS=32" -lm none -lv 4 ;;
   v1) [ "$HAVE_VK" = 1 ] && run v1 "$LV" "$G" ;;
   v2) [ "$HAVE_VK" = 1 ] && run v2 "$LV" "$GM" $MTP ;;
 esac; done
