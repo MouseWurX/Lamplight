@@ -6,6 +6,7 @@
 #   - a second prompt that shares a start reads only the rows of its new part (its count of tokens matches)
 #   - it says the rows are in memory; the words are the same as without it (two prompts, 24 words each)
 #   - off by default (no line without the key) and the server stops cleanly
+#   - GUPPI turns it on for a qwen4exp brain (note in its plan), LLAMA_GUPPI_PROMPT_PREFETCH=0 keeps it off
 #   python3 lamplight/tests/prompt-prefetch.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work]
 import json, os, signal, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: prompt-prefetch.py <llama.cpp checkout, built> [work folder]')
@@ -104,6 +105,16 @@ for tag, env in (('off', {}), ('on', {'LLAMA_PROMPT_PREFETCH': '1'})):
         check('on: it reads', 'llama_prompt_prefetch:' in log)
     check(f'{tag}: stops cleanly', rc == 0, f'exit {rc}')
 check('same words with and without it', words['off'] == words['on'], f"{words['off']!r} vs {words['on']!r}")
+
+# 3: GUPPI turns it on (qwen4exp), LLAMA_GUPPI_PROMPT_PREFETCH=0 off
+for tag, env, want in (('guppi', {'LLAMA_GUPPI': '1'}, True), ('guppi-off', {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_PROMPT_PREFETCH': '0'}, False)):
+    p = serve(env, tag)
+    ask(S1, 2)
+    time.sleep(0.5)
+    rc, log = stop(p, tag)
+    got = 'llama_prompt_prefetch:' in log and 'LLAMA_PROMPT_PREFETCH=1, card-tested' in log
+    check(f'{tag}: GUPPI ' + ('turns it on' if want else 'leaves it off'), got == want and ('llama_prompt_prefetch' in log) == want)
+    check(f'{tag}: stops cleanly', rc == 0, f'exit {rc}')
 
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

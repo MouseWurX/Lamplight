@@ -1263,6 +1263,14 @@ void guppi_plan_load(common_params & p) {
         notes.push_back("the whole brain fits the card: no expert cache");
         p.moe_cache_size = 0;
     }
+    // Lamplight 0344: a whole prompt's word-table rows (qwen4exp, read lazily from the map) are read in the background
+    // when the prompt arrives; nothing for other brains. Desktop 5070 Ti, Dec 19 (Qwen 4 35B GSQ-RCO IQ3_XXS + MTP, 64K
+    // chat, 48K read, cold brain): Vulkan 718 -> 869 / 832 tok/s, CUDA 1195 -> 1402, the same words.
+    // LLAMA_GUPPI_PROMPT_PREFETCH=0 turns it off.
+    if (b.arch == "qwen4exp" && env_str("LLAMA_PROMPT_PREFETCH").empty() && env_str("LLAMA_GUPPI_PROMPT_PREFETCH") != "0") {
+        env_set("LLAMA_PROMPT_PREFETCH", "1");
+        notes.push_back("a prompt's word-table rows are read ahead in the background (LLAMA_PROMPT_PREFETCH=1, card-tested; LLAMA_GUPPI_PROMPT_PREFETCH=0 off)");
+    }
     if (on_card && env_str("LLAMA_LIVE_GUARD").empty()) {
         env_set("LLAMA_LIVE_GUARD", "1");
     }
