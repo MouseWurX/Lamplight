@@ -7108,9 +7108,7 @@ private:
 
                         // Lamplight 0344 (LLAMA_PROMPT_PREFETCH=1): read the word-table rows of the rest of the prompt
                         // into memory in the background now, before the reading steps fault them in one at a time
-                        // (not with a picture reader loaded: get_tokens() asserts there, which took down every
-                        // request, text ones too, on a server started with --mmproj)
-                        if (!input_tokens.has_mtmd) {
+                        {
                             const llama_tokens & all = input_tokens.get_tokens();
                             llama_prefetch_prompt(ctx_tgt, all.data(), (int32_t) all.size(), (int32_t) n_past);
                         }
