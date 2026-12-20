@@ -1,0 +1,4 @@
+pod vuvcjawirnvo12
+price 1.09
+minutes 29.2
+spent_usd_about 0.53
