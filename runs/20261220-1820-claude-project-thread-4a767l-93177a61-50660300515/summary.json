@@ -7,6 +7,12 @@
    "line": "ALL PASS",
    "fails": []
   },
+  "lt-glimmer-small-cuda": {
+   "exit": "0",
+   "ok": true,
+   "line": "ALL PASS",
+   "fails": []
+  },
   "lt-glimmer-vk": {
    "exit": "0",
    "ok": true,
