@@ -76,7 +76,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (57)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (31)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (26)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (27)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (12)
 - [Other](#other) (7)
@@ -330,6 +330,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0283 flyx-glu-q8 | SWIGLU and the next FLYX round's 8-bit staging in one kernel (`GGML_CUDA_FLYX_GLU_Q8=1`) | `GGML_CUDA_FLYX_GLU_Q8=1` | off | - | CUDA | card: merges fire, no gain (parked) | FLYX | not in a commit (notes only) |
 | 0300 cuda-arange-check | CUDA's support check of ARANGE reads no source (on, a fix) | `LLAMA_RS_REPLAY=1`, `LLAMA_TEST_N_RS_SEQ=N`, `--fit` | on | - | CUDA | card | Lamplight | not in a commit (notes only) |
 | 0339 vk-upload-ring | Vulkan uploads from RAM without a wait per piece (Models, handoffs #76) | `GGML_VK_UPLOAD_RING_MIB=N`, `LLAMA_MOE_PINNED_UPLOAD_VK=1`, `LLAMA_MOE_PINNED_UPLOAD=1`, `LLAMA_GUPPI_VK_PINNED=0`, `GGML_VK_PERF_LOGGER` +2 | off | - | Vulkan | card | upstream | not in a commit (notes only) |
+| 0354 vk-perf-ring | Vulkan's op timer runs next to the pinned ring (GGML_VK_PERF_LOGGER, debug only) | `GGML_VK_PERF_LOGGER` | off | - | Vulkan | not on a card yet | upstream | not in a commit (notes only) |
 
 ## Loading, RAM and power
 

@@ -1636,6 +1636,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0354-vk-perf-ring: Vulkan's op timer runs next to the pinned ring (GGML_VK_PERF_LOGGER, debug only)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_graph_compute`, the `vk_perf_logger_enabled` block that makes the query pool: upstream's `GGML_ASSERT(ctx->compute_ctx.expired())` dropped; `ggml_vk_get_compute_ctx` takes the open context (queued uploads) or makes one.
+- **Words:** timer only; same words.
+- **Re-check on rebase:** upstream's perf-logger block (query pool, first timestamp).
+- **Tests:** `lamplight/tests/vk-upload-ring.py <checkout> <bin>` (llvmpipe).
+
 ### 0348-vk-lend-groups: on Vulkan every group lends, and groups that can't be laid out slot by slot are left out
 - **Where:** `src/llama-moe-cache.cpp`: member `bw_vk` (next to `group_split_ran`), set where `bw_init` finds `ggml_backend_vk_buffer_from_ptr`; the 0346 condition in borrowed-reading init is now `group_split_ran || bw_vk`. In `bw_all_init`, after the `order.size() < 2` check, groups whose `bw_slot_bytes(ig).first == 0` are dropped from `order` (logged "leaves N of M groups ... out of the lending"); one group left lends alone, striped (`bw_order = {it}`, `bw_g = it`); `LLAMA_MOE_CACHE_BORROW_SKIP_GROUPS=0` gives the old refusal.
 - **Why:** desktop vk-lend4: one group needed 44% padding, so all-groups lending refused; after GUPPI's remake no split ran, so only the first group lent.

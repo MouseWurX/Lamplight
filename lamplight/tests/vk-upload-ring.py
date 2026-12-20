@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Lamplight 0339 test: Vulkan uploads from plain RAM through a host ring without a wait per piece
 # (GGML_VK_UPLOAD_RING_MIB), and 0057's pinned ring on Vulkan (LLAMA_MOE_PINNED_UPLOAD=1 with LLAMA_MOE_PINNED_UPLOAD_VK=1).
+# 0354: Vulkan's op timer (GGML_VK_PERF_LOGGER) runs next to the pinned ring.
 # Runs on any Vulkan device (in the cloud: Mesa's llvmpipe, VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json).
 # A wide tiny MoE brain keeps its experts in RAM (--n-cpu-moe) with the MoE cache, so writing uploads misses from RAM
 # and long reads upload whole layers of experts. It checks that:
@@ -112,6 +113,11 @@ pmib, pn = pinring(pe)
 check('the pinned ring turns on with Vulkan pinned memory', 'of pinned memory' in pe and 'llama_pinned_upload: long reads upload from RAM' in pe, pe[-400:])
 check('long reads go through the pinned ring', pn > 0, f'{pmib} MiB, {pn} pieces')
 check('pinned ring: the same words as a plain run', pin == plain, f'{pin} vs {plain}')
+# 0354: Vulkan's op timer (GGML_VK_PERF_LOGGER) with the pinned ring: the ring leaves its uploads queued before a graph,
+# which tripped the timer's assert; now it times the graph after them. Same words (the timer only waits more).
+perf, pfe = serve('pinned-perf', {**PIN, 'GGML_VK_PERF_LOGGER': '1', 'GGML_VK_PERF_LOGGER_FREQUENCY': '4'})
+check('0354: the op timer runs next to the pinned ring (no assert, timings printed)', 'Vulkan Timings:' in pfe and 'GGML_ASSERT' not in pfe and pinring(pfe)[1] > 0, pfe[-400:])
+check('0354: op timer + pinned ring: the same words as a plain run', perf == plain, f'{perf} vs {plain}')
 both, be = serve('both', {**RING, **PIN})
 check('both: the same words as a plain run', both == plain, f'{both} vs {plain}')
 print(f'info: upload ring {mib:.1f} MiB in {n} uploads ({wraps} wraps); 1 MiB ring {tn} uploads ({twraps} wraps); pinned ring {pmib:.1f} MiB in {pn} pieces')
