@@ -3,12 +3,12 @@
 # Measures why 8 slots give only ~1.3x of 1 slot: engine alone (llama-batched-bench) vs the server loop,
 # per-slot KV vs one shared pool (-kvu), q8_0 vs f16 KV, stock llama.cpp vs Lamplight, graph splits, nsys at 1 and 8 slots.
 # Needs: MODEL_URL (a GGUF) or MODEL (a local path). Optional: OUT (/workspace/bb-out),
-#        STOCK_TAG (b12359), LAMPLIGHT_REF (lamplight-next), FULL=1 (also 32K prompts).
+#        STOCK_TAG (b12359), LAMPLIGHT_REF (lamplight), FULL=1 (also 32K prompts).
 set -uo pipefail
 OUT="${OUT:-/workspace/bb-out}"; W=/workspace/bb; mkdir -p "$OUT" "$W"
 # the gather teacher, Inkling 2 Mini Heretic Q4_K_M (17.48 GB, sha256 5df3e717ba0d...)
 MODEL_URL="${MODEL_URL:-https://huggingface.co/mradermacher/Inkling-2-Mini-Heretic-GGUF/resolve/acc19f8fa0e521be7a42c86ec19640df732f424c/Inkling-2-Mini-Heretic.Q4_K_M.gguf}"
-STOCK_TAG="${STOCK_TAG:-b12359}"; LAMPLIGHT_REF="${LAMPLIGHT_REF:-lamplight-next}"
+STOCK_TAG="${STOCK_TAG:-b12359}"; LAMPLIGHT_REF="${LAMPLIGHT_REF:-lamplight}"
 [ -n "${KIT:-}" ] || exec > >(tee -a "$OUT/run.log") 2>&1   # under the stand-in, its pod-bench.sh already logs
 echo "start $(date -u +%FT%TZ)"
 

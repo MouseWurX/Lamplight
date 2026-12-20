@@ -175,7 +175,7 @@ AREAS = [
     ("Tools, maps and test kits", r"bench|map|readme|tidy|audit|msvc|remove|standin|delete"),
 ]
 AREA_FIX = {
-    "0320": "Tools, maps and test kits", "0321": "Tools, maps and test kits", "0323": "Tools, maps and test kits",
+    "0320": "Tools, maps and test kits", "0321": "Tools, maps and test kits", "0323": "Tools, maps and test kits", "0357": "Tools, maps and test kits",
     "0028": "Chat memory (KV cache) and context",
     "0181": "Server and API", "0184": "Server and API", "0220": "Server and API", "0296": "Server and API",
     "0217": "Tools, maps and test kits", "0218": "Tools, maps and test kits",
@@ -213,7 +213,7 @@ for n, e in sorted(entries.items()):
     gs = [k for k in ks if k.split("=")[0] in guppi_keys]
     where = ("in 50" if n in rel else "") + (" + next" if n in nxt and n in rel else ("next only" if n in nxt else ""))
     if n in rel and n not in nxt:
-        where = "in 50, MISSING on lamplight-next"
+        where = "in 50, MISSING on lamplight"
     if n not in rel and n not in nxt:
         where = "not in a commit (notes only)"
     rows.append({
@@ -252,8 +252,8 @@ w("<!-- GUIDE -->")
 w("")
 w("## How to read the tables")
 w("")
-w("- **Where**: `in 50` = in the published release lamplight-50b12359. `+ next` = also on lamplight-next (the next")
-w("  release). `next only` = merged on lamplight-next, not released yet. Open pull requests are listed separately below;")
+w("- **Where**: `in 50` = in the published release lamplight-50b12359. `+ next` = also on lamplight, the main branch (the next")
+w("  release). `next only` = merged on lamplight, not released yet. Open pull requests are listed separately below;")
 w("  they are in no build.")
 w("- **Turn on**: the environment key, flag or route the patch note names (first five; `+N` = more in PATCHES.md).")
 w("  An environment key that a build doesn't know is ignored, so a stale key does nothing (it does not fail).")
@@ -297,12 +297,12 @@ w("| Patch | Keys that no longer do anything | Why |")
 w("|---|---|---|")
 for n, (name, keys, why, _) in sorted(REMOVED.items()):
     w(f"| {n} {name} | {keys} | {why} |")
-w("| 0231 cuda-graph-shape-key | - | reverted on lamplight-next |")
+w("| 0231 cuda-graph-shape-key | - | reverted on lamplight |")
 w("| 0273 cache-disk | - | dropped, 0253 prompt-cache-disk covers it |")
 w("")
 w("## In open pull requests, in no build")
 w("")
-w("Built and tested on their branches, but not merged: no release and not lamplight-next. Don't rely on them yet.")
+w("Built and tested on their branches, but not merged: no release and not on lamplight. Don't rely on them yet.")
 w("")
 if open_prs:
     w("| PR | Title | Draft |")

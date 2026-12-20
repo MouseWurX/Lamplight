@@ -51,8 +51,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 
 ## How to read the tables
 
-- **Where**: `in 50` = in the published release lamplight-50b12359. `+ next` = also on lamplight-next (the next
-  release). `next only` = merged on lamplight-next, not released yet. Open pull requests are listed separately below;
+- **Where**: `in 50` = in the published release lamplight-50b12359. `+ next` = also on lamplight, the main branch (the next
+  release). `next only` = merged on lamplight, not released yet. Open pull requests are listed separately below;
   they are in no build.
 - **Turn on**: the environment key, flag or route the patch note names (first five; `+N` = more in PATCHES.md).
   An environment key that a build doesn't know is ignored, so a stale key does nothing (it does not fail).
@@ -78,7 +78,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Server and API](#server-and-api) (32)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (26)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (12)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (13)
 - [Other](#other) (7)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
@@ -358,6 +358,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0320 capabilities | every patch's capability in one list (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0321 no-data-out-guard | no build or push without 0298 (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0323 icm-cleanup | routing guide, folder contracts, named-paths check (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
+| 0357 one-main-branch | `lamplight` is the one main branch (no engine change) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Other
 
@@ -385,11 +386,11 @@ Taken out because a card test showed they lose. Their keys do nothing now; stop 
 | 0277 mtp-chain-on-card | LLAMA_MTP_CHAIN=1 | slower, and explain's words changed (test PC, Dec 3) |
 | 0280 mtp-chain-lean | LLAMA_MTP_CHAIN=lean | exact but 3-4% slower than step by step (test PC, Dec 4) |
 | 0282 mtp-chain-lean-head-once | (with 0280) | went with 0280 |
-| 0231 cuda-graph-shape-key | - | reverted on lamplight-next |
+| 0231 cuda-graph-shape-key | - | reverted on lamplight |
 | 0273 cache-disk | - | dropped, 0253 prompt-cache-disk covers it |
 
 ## In open pull requests, in no build
 
-Built and tested on their branches, but not merged: no release and not lamplight-next. Don't rely on them yet.
+Built and tested on their branches, but not merged: no release and not on lamplight. Don't rely on them yet.
 
 
