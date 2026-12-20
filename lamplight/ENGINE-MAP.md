@@ -1670,7 +1670,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
   - Converter `MuseGlimmerVisionModel`: `use_ij_pos_encoding` picks the 1.5 type (`video_compression_ratio` must be 4); the pt=2 kernel is written as two slabs.
 - **Words:** new brain support; 1.0 pictures run the same sums (both slabs added for a still picture).
 - **Re-check on rebase:** drop the patch once BASE has #35153, #35170 and #35195; keep only the `probe` fallback if the ffmpeg helper survives.
-- **Tests:** `lamplight/tests/muse-glimmer-15.py <checkout> [work]` (tiny made-up 1.5 through the converter and `llama-mtmd-cli`; `test-mtmd-impl`); `lamplight/tests/trainable-roundtrip.py MuseGlimmerForConditionalGeneration@1.5`.
+- **Tests:** stand-in rows `lt-glimmer-cuda`, `lt-glimmer-vk` (`lamplight/tests/muse-glimmer-15-real.py`, the real 1.5 on a card held to 16 GB, GUPPI on); `lamplight/tests/muse-glimmer-15.py <checkout> [work]` (tiny made-up 1.5 through the converter and `llama-mtmd-cli`; `test-mtmd-impl`); `lamplight/tests/trainable-roundtrip.py MuseGlimmerForConditionalGeneration@1.5`.
 
 ### 0342-guppi-mtp-ram-share: MTP off when most experts live in RAM (Lightsmith, handoffs #77 card run)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the `LLAMA_GUPPI_MTP_RAM_NMAX` block: `mtp_share` = (experts kept on the card + sum of `avail` less `predict(pick, n)`) / `exps_bytes`; below `LLAMA_GUPPI_MTP_RAM_SHARE` sets `p.speculative.types = {NONE}` and clears `mtp_by_guppi`. Plan JSON `mtp_experts_on_card_share`. 0341's kept-layer note names the layers.

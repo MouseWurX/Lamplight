@@ -77,7 +77,7 @@ dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "
 # py=, wbprof), the tiny-brain lt-lora-* / lt-actx-* tests (0326, 0327) and Qwen 4 rows do not need them (money, Dec 8)
 need_27b() { [ -z "${RUNS_LIST:-}" ] && return 0
   printf '%s' "${EXTRA_ROWS:-}" | tr ';' '\n' | grep -v '|qwen4' | grep -q '|' && return 0
-  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*|lt-lora-*|lt-actx-*) ;; *) return 0;; esac; done; return 1; }
+  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*|lt-lora-*|lt-actx-*|lt-glimmer-*) ;; *) return 0;; esac; done; return 1; }
 d1=""; d2=""
 if need_27b; then dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; else echo "no 27B row asked: the 27B is not downloaded"; fi
 # Qwen 4 (35B-A3B, its MTP head inside the file), only when an extra row asks for it (5th field "qwen4"):
@@ -106,6 +106,28 @@ for f in parts:
 open(os.path.join(dest, "first.txt"), "w").write(os.path.join(dest, os.path.basename(parts[0])))
 PY
   fi
+;; esac
+# Lamplight 0352/0353: the real Muse Glimmer 1.5 (30B dense) and its 1.5 picture reader, only for lt-glimmer-* rows:
+# one quant (GL_QUANT, default UD-Q4_K_XL) and the mmproj (an F16/BF16 one first) from GL_REPO
+GLM=""; GLP=""; d5=""
+case " ${RUNS_LIST:-} " in *" lt-glimmer-"*)
+  "$PY" -I - "${GL_REPO:-unsloth/Muse-Glimmer-1.5-30B-GGUF}" "${GL_QUANT:-UD-Q4_K_XL}" "$W/gl" > "$OUT/gl-download.log" 2>&1 <<'PY' & d5=$!
+import json, os, subprocess, sys, urllib.request
+repo, quant, dest = sys.argv[1], sys.argv[2], sys.argv[3]; os.makedirs(dest, exist_ok=True)
+files = [x["rfilename"] for x in json.load(urllib.request.urlopen(f"https://huggingface.co/api/models/{repo}", timeout=60)).get("siblings", [])]
+print("files", files, flush=True)
+parts = sorted(f for f in files if f.endswith(".gguf") and quant.lower() in f.lower() and "mmproj" not in f.lower() and "dflash" not in f.lower())
+mm = sorted((f for f in files if f.endswith(".gguf") and "mmproj" in f.lower()), key=lambda f: (not any(k in f.upper() for k in ("F16", "BF16")), f))
+if not parts or not mm: sys.exit(f"no {quant} or mmproj file in {repo}")
+print("model", parts, "mmproj", mm[0], flush=True)
+for f in parts + [mm[0]]:
+    out = os.path.join(dest, os.path.basename(f))
+    if not os.path.exists(out):
+        if subprocess.run(["curl", "-fL", "--retry", "4", "-s", "-o", out + ".part", f"https://huggingface.co/{repo}/resolve/main/{f}"]).returncode: sys.exit(f"download failed: {f}")
+        os.replace(out + ".part", out)
+open(os.path.join(dest, "model.txt"), "w").write(os.path.join(dest, os.path.basename(parts[0])))
+open(os.path.join(dest, "mmproj.txt"), "w").write(os.path.join(dest, os.path.basename(mm[0])))
+PY
 ;; esac
 d4=""
 # tool-limits (tool-limits.py): Qwen 4 35B-A3B UD-Q4_K_XL, asked for with Standin-Runs: tl-35b
@@ -178,6 +200,7 @@ SMI=$!
 [ -n "$d1" ] && { wait $d1 $d2; ls -l "$M" "$D"; }
 if [ -n "$d3" ]; then wait $d3; Q4M=$(cat "$W/q4/first.txt" 2>/dev/null); echo "qwen4 model: ${Q4M:-download failed, see q4-download.log}"; fi
 [ -n "$d4" ] && { wait $d4; ls -l "$T35" 2>/dev/null || echo "tool-limits: no brain file"; }
+if [ -n "$d5" ]; then wait $d5; GLM=$(cat "$W/gl/model.txt" 2>/dev/null); GLP=$(cat "$W/gl/mmproj.txt" 2>/dev/null); echo "glimmer 1.5: ${GLM:-download failed, see gl-download.log} ${GLP}"; fi
 phase ready
 
 # quick kernel checks first (a minute), so a broken build shows before the long rows
@@ -245,6 +268,23 @@ lt_refusal() { # name bindir dev
 }
 lt_refusal lt-refusal-cuda "$CU" CUDA0
 [ "$HAVE_VK" = 1 ] && lt_refusal lt-refusal-vk "$VK" Vulkan0
+# Lamplight 0352/0353: the real Muse Glimmer 1.5 with its 1.5 picture reader (lamplight/tests/muse-glimmer-15-real.py): GUPPI
+# on, no hand-set dials; text, a picture and a 10 s video; plan, speeds, answers. Only when named (lt-glimmer-cuda, lt-glimmer-vk).
+lt_glimmer() { # name bindir dev
+  named "$1" || return 0
+  local RUNS_LIST="$1"
+  [ -f "$W/src/lamplight/tests/muse-glimmer-15-real.py" ] || { mkdir -p "$W/src" && git -C "$W/src" init -q &&  # GitHub's builds: no source yet
+    git -C "$W/src" fetch -q --depth 1 "https://github.com/$REPO" "$LAMPLIGHT_REF" && git -C "$W/src" checkout -q FETCH_HEAD; }
+  [ -x "$2/llama-server" ] && [ -f "$W/src/lamplight/tests/muse-glimmer-15-real.py" ] || { echo "$1: no build or no test source" | tee "$OUT/$1.txt"; return 0; }
+  [ -s "$GLM" ] && [ -s "$GLP" ] || { echo "$1: no Glimmer 1.5 files (see gl-download.log)" | tee "$OUT/$1.txt"; return 0; }
+  command -v ffmpeg > /dev/null || apt-get install -y -qq ffmpeg > /dev/null 2>>"$OUT/apt.log"  # video frames (mtmd's ffmpeg helper)
+  TO=2400 t "$1" python3 "$W/src/lamplight/tests/muse-glimmer-15-real.py" "$2" "$GLM" "$GLP" \
+    "$W/src/tools/mtmd/test-1.jpeg" "$W/src/tools/mtmd/test-3.mp4" "$W/$1" -dev "$3"
+  cp "$W/$1/result.json" "$OUT/$1.result.json" 2>/dev/null; cp "$W/$1/server.log" "$OUT/$1.server.log" 2>/dev/null
+  rm -rf "$W/$1"
+}
+lt_glimmer lt-glimmer-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_glimmer lt-glimmer-vk "$VK" Vulkan0
 
 PORT=8094
 run() { # name bindir dev env args...
