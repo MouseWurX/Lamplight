@@ -23,14 +23,14 @@ static bool env_on(const char * name) {
     return v != nullptr && atoi(v) != 0;
 }
 
+// Lamplight 0374: read at every call, not once: GUPPI sets LLAMA_LOAD_STREAM (0372) after its own measuring load has
+// asked, and a value kept from that first call left the stream off for the real load
 bool llama_load_stream_on() {
-    static const bool on = env_on("LLAMA_LOAD_STREAM");
-    return on;
+    return env_on("LLAMA_LOAD_STREAM");
 }
 
 bool llama_load_mem_report_on() {
-    static const bool on = env_on("LLAMA_LOAD_MEM_REPORT") || llama_load_stream_on();
-    return on;
+    return env_on("LLAMA_LOAD_MEM_REPORT") || llama_load_stream_on();
 }
 
 #ifdef _WIN32
