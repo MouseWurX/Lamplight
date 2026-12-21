@@ -1657,6 +1657,24 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0406-moe-backward: the expert routing backward pass (GGML_OP_MUL_MAT_ID_BACK, batched GET_ROWS_BACK)
+- **Where:** `ggml/include/ggml.h` (`GGML_OP_MUL_MAT_ID_BACK` after `GGML_OP_FLASH_ATTN_EXT_BACK`, `ggml_mul_mat_id_back`); `ggml/src/ggml.c`: `GGML_OP_NAME` / `GGML_OP_SYMBOL` (count 104), `ggml_mul_mat_id_back` (after `ggml_mul_mat_id`), `ggml_get_rows_back` (batched asserts, 4-D result), `ggml_compute_backward` cases `DIV` (repeat_back for a broadcast divisor), `MUL_MAT_ID`, `ADD_ID`, and `ggml_build_backward_expand`'s `ignore_src[2]` for both; `ggml/src/ggml-cpu/ops.cpp` `ggml_compute_forward_mul_mat_id_back` (before `get_rows_back`) and the batched `get_rows_back_f32` / `_f32_f16` loops, `ops.h`; `ggml-cpu.c` (forward switch, `n_tasks = n_threads`, work size: one row of K floats per thread); `ggml-cpu.cpp` `supports_op`; `ggml/src/ggml-rpc/ggml-rpc.cpp` `bob_wire_ops` (wire 106), `ggml/include/ggml-rpc.h` (count 104).
+- **Words:** no change to any forward pass; only backward graphs use it.
+- **Re-check on rebase:** upstream's `ggml_compute_backward` / `ggml_build_backward_expand` (if upstream adds its own MUL_MAT_ID backward, take theirs and keep the test), `ggml_get_rows_back`, the CPU `get_rows_back` kernels, the op enum tail (keep wire 106).
+- **Tests:** `tests/test-backend-ops.cpp` (`test_mul_mat_id_back`, `ggml_set_param(b)` in small F32 `test_mul_mat_id`, batched `test_get_rows` grad); `lamplight/tests/moe-backward.py` + `moe-backward-step.cpp`; card rows `lt-moeb-cuda` / `lt-moeb-vk` (`lt_moeb` in `lamplight/bench/standin/pod-bench.sh`: the op checks, grad mode, the PyTorch check).
+
+### 0407-moe-backward-cuda: MUL_MAT_ID_BACK and batched GET_ROWS_BACK on CUDA
+- **Where:** `ggml/src/ggml-cuda/mmid-back.{cu,cuh}` (`ggml_cuda_op_mul_mat_id_back`, `ggml_cuda_mul_mat_id_back_supported`, kernel `k_mul_mat_id_back`); `ggml/src/ggml-cuda/getrows.cu` `k_get_rows_back_float` (batch loop over grid z) and `ggml_cuda_op_get_rows_back`; `ggml-cuda.cu`: include, `ggml_cuda_compute_forward` case, `supports_op` cases.
+- **Words:** no forward change.
+- **Re-check on rebase:** `convert.cuh` `ggml_get_to_fp32_cuda`, upstream's `getrows.cu` back kernel.
+- **Tests:** `test-backend-ops -o MUL_MAT_ID_BACK`, `-o GET_ROWS_BACK`, `moe-backward.py . CUDA0` (card run pending).
+
+### 0408-moe-backward-vulkan: MUL_MAT_ID_BACK and batched GET_ROWS_BACK on Vulkan
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_id_back.comp` (new), `get_rows_back.comp` (batch loop over z), `vulkan-shaders-gen.cpp` (`mul_mat_id_back_<type>` in the `type_names` loop, after `get_rows_`); `ggml-vulkan-push-constants.h` `vk_op_mul_mat_id_back_push_constants`; `ggml-vulkan-types.h` `pipeline_mul_mat_id_back[GGML_TYPE_COUNT]`; `ggml-vulkan.cpp`: pipelines after `get_rows_back_f32` (`LT_MMID_BACK`), `ggml_vk_mul_mat_id_back_supported` / `ggml_vk_mul_mat_id_back` (before `ggml_vk_acc`), the `GET_ROWS_BACK` elements (z = batches), the graph node switch and `supports_op` cases.
+- **Words:** no forward change.
+- **Re-check on rebase:** `dequant_funcs.glsl` (`dequantize`, `get_dm`), `type_names`, upstream's `get_rows_back.comp`.
+- **Tests:** as 0406 with a Vulkan build (`GGML_VK_VISIBLE_DEVICES=0` for llvmpipe).
+
 ### 0403-flash-attn-back: backward pass of flash attention, sparse top-k masks included (GGML_OP_FLASH_ATTN_EXT_BACK)
 - **Where:** `ggml/include/ggml.h` (`GGML_OP_FLASH_ATTN_EXT_BACK` at the end of `enum ggml_op`, `ggml_flash_attn_ext_back`, `ggml_flash_attn_ext_back_offs`); `ggml/src/ggml.c` (op name and symbol tables, count 103; `ggml_flash_attn_ext_back` after `ggml_flash_attn_ext_get_lse`; `ggml_compute_backward` case `GGML_OP_FLASH_ATTN_EXT`, views of the packed result into q/k/v grads); `ggml/src/ggml-rpc/ggml-rpc.cpp` `bob_wire_ops` (105); `ggml/src/ggml-cpu/ops.cpp` `ggml_compute_forward_flash_attn_ext_back` (`ggml_fa_back_ctx`, before `ggml_compute_forward_moe_doorbell`), `ops.h`; `ggml/src/ggml-cpu/ggml-cpu.c` (forward switch, n_tasks, work size); `tests/test-backend-ops.cpp` `test_flash_attn_ext_back` (before `test_lightning_indexer`) and its cases in `make_test_cases_eval` (before lightning_indexer).
 - **Words:** inference unchanged (runs only in backward graphs).

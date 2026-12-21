@@ -32,6 +32,7 @@
 #include "ggml-cuda/fwht.cuh"
 #include "ggml-cuda/trellis.cuh"
 #include "ggml-cuda/getrows.cuh"
+#include "ggml-cuda/mmid-back.cuh"
 #include "ggml-cuda/im2col.cuh"
 #include "ggml-cuda/mmf.cuh"
 #include "ggml-cuda/mmq.cuh"
@@ -3472,6 +3473,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_GET_ROWS_BACK:
             ggml_cuda_op_get_rows_back(ctx, dst);
+            break;
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+            ggml_cuda_op_mul_mat_id_back(ctx, dst);
             break;
         case GGML_OP_SET_ROWS:
             ggml_cuda_op_set_rows(ctx, dst);
@@ -8198,8 +8202,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                         return false;
                 }
             }
-        case GGML_OP_GET_ROWS_BACK:
-            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && op->ne[2] == 1 && op->ne[3] == 1;
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+            return ggml_cuda_mul_mat_id_back_supported(op);
+        case GGML_OP_GET_ROWS_BACK: // Lamplight 0406: batched (contiguous)
+            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 &&
+                ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]);
         case GGML_OP_SET_ROWS:
             {
                 return (

@@ -2543,7 +2543,7 @@ struct test_get_rows : public test_case {
             ggml_set_name(rows, "view_of_rows");
         }
 
-        const bool grad_supported = !vs0 && ggml_is_matrix(in) && ggml_is_vector(rows);
+        const bool grad_supported = !vs0; // Lamplight 0406: GET_ROWS_BACK is batched like GET_ROWS
         if (grad_supported) {
             ggml_set_param(in);
             // rows is a constant input -> no gradients
@@ -6650,6 +6650,12 @@ struct test_mul_mat_id : public test_case {
 
         ggml_tensor * b = ggml_new_tensor_3d(ctx, type_b, k, this->b ? 1 : n_used, n);
         ggml_set_name(b, "b");
+        // Lamplight 0406: the input of the picked experts has a gradient. Small F32 cases only: other experts round b
+        // to their dot type, and card forwards round long rows of b to f16, which the finite differences read as noise
+        // (MUL_MAT_ID_BACK itself is checked against the CPU on every type by test_mul_mat_id_back)
+        if (type_a == GGML_TYPE_F32 && type_b == GGML_TYPE_F32 && k*m <= 64) {
+            ggml_set_param(b);
+        }
 
         ggml_tensor * out = ggml_mul_mat_id(ctx, as, b, ids);
         ggml_set_name(out, "out");
@@ -6663,6 +6669,58 @@ struct test_mul_mat_id : public test_case {
 
     void reinit_perf_iter(ggml_context * ctx) override {
         init_mul_mat_id_ids(ctx, n_mats, skip);
+    }
+};
+
+// Lamplight 0406: GGML_OP_MUL_MAT_ID_BACK, the gradient of ggml_mul_mat_id for its input b, with quantized experts
+struct test_mul_mat_id_back : public test_case {
+    const ggml_type type_a;
+    const int n_mats;
+    const int n_used;
+    const bool b; // broadcast b matrix
+    const int64_t m;
+    const int64_t n;
+    const int64_t k;
+    const bool skip; // set some ids to a negative value
+
+    std::string vars() override {
+        return VARS_TO_STR8(type_a, n_mats, n_used, b, m, n, k, skip);
+    }
+
+    double max_nmse_err() override {
+        return 5e-6;
+    }
+
+    test_mul_mat_id_back(ggml_type type_a = GGML_TYPE_F32, int n_mats = 8, int n_used = 2, bool b = false,
+            int64_t m = 32, int64_t n = 32, int64_t k = 32, bool skip = false)
+        : type_a(type_a), n_mats(n_mats), n_used(n_used), b(b), m(m), n(n), k(k), skip(skip) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * as = ggml_new_tensor_3d(ctx, type_a, k, m, n_mats);
+        ggml_set_name(as, "as");
+
+        ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_mats, n);
+        ggml_set_name(ids, "ids");
+        if (n_used != n_mats) {
+            ids = ggml_view_2d(ctx, ids, n_used, n, ids->nb[1], 0);
+            ggml_set_name(ids, "view_of_ids");
+        }
+
+        ggml_tensor * g = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, m, n_used, n);
+        ggml_set_name(g, "g");
+
+        // only its shape is read
+        ggml_tensor * b = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, this->b ? 1 : n_used, n);
+        ggml_set_name(b, "b");
+
+        ggml_tensor * out = ggml_mul_mat_id_back(ctx, as, g, ids, b);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        init_mul_mat_id_tensors(ctx, n_mats, skip);
     }
 };
 
@@ -11731,6 +11789,21 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
 
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32, 1, 8, 2, 1, 1, false));
+
+    // Lamplight 0406: expert routing backward (picked weights carry their gradient back; the experts' input gets W_e^T g)
+    test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32, 1, 8, 2, 5, 1, false));  // [1, n_expert, n_tokens] picks
+    test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32, 3, 6, 4, 3, 2, true));
+    for (ggml_type ta : { GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_Q4_K,
+                          GGML_TYPE_Q6_K, GGML_TYPE_MXFP4 }) {
+        for (bool bc : { false, true }) {
+            test_cases.emplace_back(new test_mul_mat_id_back(ta, 8, 2, bc, 64, 5, 256, false));
+            test_cases.emplace_back(new test_mul_mat_id_back(ta, 16, 4, bc, 32, 33, 256, true));
+        }
+    }
+    test_cases.emplace_back(new test_mul_mat_id_back(GGML_TYPE_Q4_K, 128, 8, true, 160, 17, 512, false)); // wide expert set
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F32, GGML_TYPE_F32, 4, 2, false, 8, 3, 6));     // grad mode
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F32, GGML_TYPE_F32, 4, 2, true,  8, 3, 6));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F32, GGML_TYPE_F32, 6, 3, true,  5, 4, 7, 0, false, true));
     for (ggml_type type : {GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K,
                           GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S}) {
         test_cases.emplace_back(new test_get_rows_after_mul_mat(type));

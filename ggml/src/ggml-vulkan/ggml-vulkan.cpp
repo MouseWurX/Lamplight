@@ -3655,6 +3655,38 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_Q2_KV], "get_rows_q2_kv_f32", get_rows_q2_kv_f32_len, get_rows_q2_kv_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_NVFP4],   "get_rows_nvfp4_f32",   get_rows_nvfp4_f32_len,   get_rows_nvfp4_f32_data,   "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_back_f32, "get_rows_back_f32", get_rows_back_f32_len, get_rows_back_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1, true);
+    // Lamplight 0406: the gradient of MUL_MAT_ID for its input, one pipeline per expert type
+#define LT_MMID_BACK(T, t) ggml_vk_create_pipeline(device, device->pipeline_mul_mat_id_back[GGML_TYPE_##T], "mul_mat_id_back_" #t, mul_mat_id_back_##t##_len, mul_mat_id_back_##t##_data, "main", 4, sizeof(vk_op_mul_mat_id_back_push_constants), {128, 1, 1}, {}, 1)
+    LT_MMID_BACK(F32, f32);
+    LT_MMID_BACK(F16, f16);
+    LT_MMID_BACK(BF16, bf16);
+    LT_MMID_BACK(Q1_0, q1_0);
+    LT_MMID_BACK(PTQ1_0, ptq1_0);
+    LT_MMID_BACK(Q2_0, q2_0);
+    LT_MMID_BACK(Q4_0, q4_0);
+    LT_MMID_BACK(Q4_1, q4_1);
+    LT_MMID_BACK(Q5_0, q5_0);
+    LT_MMID_BACK(Q5_1, q5_1);
+    LT_MMID_BACK(Q8_0, q8_0);
+    LT_MMID_BACK(Q2_K, q2_k);
+    LT_MMID_BACK(Q3_K, q3_k);
+    LT_MMID_BACK(Q4_K, q4_k);
+    LT_MMID_BACK(Q5_K, q5_k);
+    LT_MMID_BACK(Q6_K, q6_k);
+    LT_MMID_BACK(IQ1_S, iq1_s);
+    LT_MMID_BACK(IQ1_M, iq1_m);
+    LT_MMID_BACK(IQ2_XXS, iq2_xxs);
+    LT_MMID_BACK(IQ2_XS, iq2_xs);
+    LT_MMID_BACK(IQ2_S, iq2_s);
+    LT_MMID_BACK(IQ3_XXS, iq3_xxs);
+    LT_MMID_BACK(IQ3_S, iq3_s);
+    LT_MMID_BACK(IQ4_XS, iq4_xs);
+    LT_MMID_BACK(IQ4_NL, iq4_nl);
+    LT_MMID_BACK(MXFP4, mxfp4);
+    LT_MMID_BACK(NVFP4, nvfp4);
+    LT_MMID_BACK(TQ1_0, tq1_0);
+    LT_MMID_BACK(TQ2_0, tq2_0);
+#undef LT_MMID_BACK
 
     ggml_vk_create_pipeline(device, device->pipeline_matmul_split_k_reduce, "split_k_reduce", split_k_reduce_len, split_k_reduce_data, "main", 2, 2 * sizeof(uint32_t), {256 * 4, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_flash_attn_split_k_reduce, "fa_split_k_reduce", fa_split_k_reduce_len, fa_split_k_reduce_data, "main", 3, sizeof(vk_op_flash_attn_split_k_reduce_push_constants), {1, device->subgroup_size, 1}, {device->subgroup_size}, 1, true);
@@ -11183,8 +11215,10 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
         elements[2] = std::min(elements[2], ctx->device->properties.limits.maxComputeWorkGroupCount[2]);
         break;
     case GGML_OP_GET_ROWS_BACK:
-        elements = { (uint32_t)dst->ne[0], (uint32_t)dst->ne[1], 1 };
+        // Lamplight 0406: batched like get_rows, the shader loops over batches past the workgroups in z
+        elements = { (uint32_t)dst->ne[0], (uint32_t)dst->ne[1], (uint32_t)(ne11*ne12) };
         elements[1] = std::min(elements[1], ctx->device->properties.limits.maxComputeWorkGroupCount[1]);
+        elements[2] = std::min(elements[2], ctx->device->properties.limits.maxComputeWorkGroupCount[2]);
         break;
     case GGML_OP_ARGSORT:
         GGML_ASSERT(0);
@@ -11492,6 +11526,55 @@ void ggml_vk_get_rows_back(ggml_backend_vk_context * ctx, vk_context& subctx, co
         0,
         0.0f, 0.0f, 0,
     });
+}
+
+// Lamplight 0406: the gradient of MUL_MAT_ID for its input b (quantized experts read with their own dequantize)
+static bool ggml_vk_mul_mat_id_back_supported(const vk_device & device, const ggml_tensor * op) {
+    const ggml_tensor * as  = op->src[0];
+    const ggml_tensor * g   = op->src[1];
+    const ggml_tensor * ids = op->src[2];
+    if (op->type != GGML_TYPE_F32 || g->type != GGML_TYPE_F32 || ids->type != GGML_TYPE_I32 ||
+            device->pipeline_mul_mat_id_back[as->type] == nullptr) {
+        return false;
+    }
+    const size_t ts = ggml_type_size(as->type);
+    return as->nb[0] == ts && as->nb[1] % ts == 0 && as->nb[2] % ts == 0 &&
+        g->nb[0] == sizeof(float) && op->nb[0] == sizeof(float) && ids->nb[0] % sizeof(int32_t) == 0;
+}
+
+static void ggml_vk_mul_mat_id_back(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst) {
+    const ggml_tensor * as  = dst->src[0];
+    const ggml_tensor * g   = dst->src[1];
+    const ggml_tensor * ids = dst->src[2];
+
+    vk_pipeline pipeline = ctx->device->pipeline_mul_mat_id_back[as->type];
+    GGML_ASSERT(pipeline != nullptr);
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+
+    const vk_subbuffer a_buf = ggml_vk_tensor_subbuffer(ctx, as,  true);
+    const vk_subbuffer g_buf = ggml_vk_tensor_subbuffer(ctx, g,   true);
+    const vk_subbuffer i_buf = ggml_vk_tensor_subbuffer(ctx, ids, true);
+    const vk_subbuffer d_buf = ggml_vk_tensor_subbuffer(ctx, dst, true);
+
+    const uint32_t ts = ggml_type_size(as->type);
+    const uint32_t T  = (uint32_t) dst->ne[2];
+
+    vk_op_mul_mat_id_back_push_constants pc = {
+        (uint32_t) as->ne[0], (uint32_t) as->ne[1], (uint32_t) ids->ne[0], (uint32_t) dst->ne[1], T, (uint32_t) as->ne[2],
+        (uint32_t) (as->nb[1]/ts), (uint32_t) (as->nb[2]/ts),
+        (uint32_t) (g->nb[1]/sizeof(float)), (uint32_t) (g->nb[2]/sizeof(float)),
+        (uint32_t) (ids->nb[0]/sizeof(int32_t)), (uint32_t) (ids->nb[1]/sizeof(int32_t)),
+        (uint32_t) (dst->nb[1]/sizeof(float)), (uint32_t) (dst->nb[2]/sizeof(float)),
+        (uint32_t) ((a_buf.size - ggml_nbytes(as))/ts), (uint32_t) ((g_buf.size - ggml_nbytes(g))/sizeof(float)),
+        (uint32_t) ((i_buf.size - ggml_nbytes(ids))/sizeof(int32_t)), (uint32_t) ((d_buf.size - ggml_nbytes(dst))/sizeof(float)),
+    };
+
+    // x: two elements of a row per invocation, y: the input rows b has per token, z: the tokens (looped past the limit)
+    const std::array<uint32_t, 3> elements = {
+        (uint32_t) CEIL_DIV(as->ne[0], 2), (uint32_t) dst->ne[1],
+        std::min(T, ctx->device->properties.limits.maxComputeWorkGroupCount[2]),
+    };
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { a_buf, g_buf, i_buf, d_buf }, pc, elements);
 }
 
 void ggml_vk_acc(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
@@ -14347,6 +14430,10 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         break;
     case GGML_OP_GET_ROWS_BACK:
         ggml_vk_get_rows_back(ctx, compute_ctx, src0, src1, node);
+
+        break;
+    case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+        ggml_vk_mul_mat_id_back(ctx, compute_ctx, node);
 
         break;
     case GGML_OP_ADD:
@@ -17872,6 +17959,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
             }
         case GGML_OP_GET_ROWS_BACK:
             return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32;
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+            return ggml_vk_mul_mat_id_back_supported(device, op);
         case GGML_OP_SET_ROWS:
             {
                 if ((op->src[0]->type != GGML_TYPE_F32 && op->src[0]->type != GGML_TYPE_F16) ||

@@ -45,7 +45,7 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 | `src/llama-context.cpp` / `.h` | 5,185 | 58 / 16 | One running context: decode, the chat memory, setters for live controls (mask, dials, trace, GUPPI's reading step `llama_set_step_use`, 0287; 0344: `llama_prefetch_prompt` reads a prompt's word-table rows ahead; 0345: `sched_reserve` settles fused ops before measuring for the MoE cache) | (0379: a RAM report line after a step that moved free RAM, `LLAMA_LOAD_MEM_REPORT=1`; 0382: `sched_copy_experts` reads experts not in RAM through the drive tier; 0393: the MoE cache drains the second stream before a mid-step RAM give-back)
 | `src/llama-graph.cpp` / `.h` | 4,639 | 31 / 19 | Builds each step's graph: `build_moe_ffn` (expert pick and sum), `build_ffn`, `build_attn_mha` |
 | `tools/server/server-context.cpp` | 7,322 | 34 | Slots, tasks and routes of `llama-server` (GUPPI's live part, 0287: `guppi_tick`, `guppi_move` carries working slots across a context change; 0344: calls `llama_prefetch_prompt` when a prompt starts, 0367: not with a picture reader loaded) |
-| `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 25 | The CUDA backend's front door: picks a kernel per operation, fusions |
+| `ggml/src/ggml-cuda/ggml-cuda.cu` | 6,964 | 25 | The CUDA backend's front door: picks a kernel per operation, fusions (0407: `MUL_MAT_ID_BACK`) |
 | `src/llama-model.cpp` / `.h` | 4,190 | 23 / 16 | Loads weights and places them (card, RAM, drive) |
 | `src/llama-kv-cache.cpp` / `.h` | 3,130 | 15 / 10 | The chat memory (KV cache): cells, types, shifting |
 | `common/arg.cpp` | 4,843 | 12 | Every command-line flag |
@@ -54,11 +54,11 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 | `ggml/src/ggml-rpc/ggml-rpc.cpp` | 3,432 | 13 | Card sharing (protocol version, commands) |
 | `ggml/src/ggml-cuda/fattn*.cu*` | | 8 | 11
 | `include/llama.h` | 1,737 | 16 | Public API (our new calls are added here) |
-| `ggml/include/ggml.h`, `ggml/src/ggml.c` | 2,814, 8,115 | 11, 9 | ggml types and operations (`GGML_TYPE_Q3_0`, `GGML_TYPE_Q2_KV`, `GGML_OP_MOE_DOORBELL`, 0403: `GGML_OP_FLASH_ATTN_EXT_BACK` and its `ggml_compute_backward` case) |
-| `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` | 12,400 | 10, 11 | Processor flash attention (0403: and its backward pass) and the expert product |
+| `ggml/include/ggml.h`, `ggml/src/ggml.c` | 2,814, 8,115 | 12, 10 | ggml types and operations (`GGML_TYPE_Q3_0`, `GGML_TYPE_Q2_KV`, `GGML_OP_MOE_DOORBELL`, 0403: `GGML_OP_FLASH_ATTN_EXT_BACK` and its `ggml_compute_backward` case; 0406: `GGML_OP_MUL_MAT_ID_BACK` and the MoE cases of `ggml_compute_backward`, batched `ggml_get_rows_back`) |
+| `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` | 12,400 | 11, 12 | Processor flash attention (0403: and its backward pass) and the expert product (0406: its backward, `mul_mat_id_back`, and batched `get_rows_back`) |
 | `ggml/src/ggml-backend.cpp` | 2,991 | 10 | The scheduler |
 | `common/speculative.cpp` | | 8 | Guessing ahead (MTP, draft brains, lookups): rounds, gates, trees |
-| `ggml/src/ggml-vulkan/ggml-vulkan.cpp` | | 17 | The Vulkan backend's front door (0335: `ggml_backend_vk_buffer_from_ptr`, scratch growth log; `ggml-vulkan-buffers.cpp` host staging log; 0339: the upload ring in `set_tensor_2d_async`, `ggml_backend_vk_pinned_alloc` for 0057's pinned ring; 0354: the op timer takes an open compute context; 0355: `GGML_VK_PREALLOC_*_MIB` scratch sizes at context init; 0368: `GGML_VK_RANGE_CHECK` in `ggml_vk_tensor_subbuffer`; 0369: the same check on every binding in `ggml_vk_dispatch_pipeline` (`ggml-vulkan-common.h`); 0373: `ggml_backend_vk_host_bytes`, the upload rings' host memory for the spill watch; 0380: the pinned host memory too; 0385: `GGML_VK_MEM_TRACE` card memory outside its buffers; 0392: `ggml_backend_vk_driver_mib` reports that gap to GUPPI) |
+| `ggml/src/ggml-vulkan/ggml-vulkan.cpp` | | 17 | The Vulkan backend's front door (0335: `ggml_backend_vk_buffer_from_ptr`, scratch growth log; `ggml-vulkan-buffers.cpp` host staging log; 0339: the upload ring in `set_tensor_2d_async`, `ggml_backend_vk_pinned_alloc` for 0057's pinned ring; 0354: the op timer takes an open compute context; 0355: `GGML_VK_PREALLOC_*_MIB` scratch sizes at context init; 0368: `GGML_VK_RANGE_CHECK` in `ggml_vk_tensor_subbuffer`; 0369: the same check on every binding in `ggml_vk_dispatch_pipeline` (`ggml-vulkan-common.h`); 0373: `ggml_backend_vk_host_bytes`, the upload rings' host memory for the spill watch; 0380: the pinned host memory too; 0385: `GGML_VK_MEM_TRACE` card memory outside its buffers; 0392: `ggml_backend_vk_driver_mib` reports that gap to GUPPI; 0408: `ggml_vk_mul_mat_id_back`, batched `GET_ROWS_BACK`) |
 | `src/models/qwen4exp.cpp`, `qwen35.cpp` | | 8, 2 | Qwen 4 and Qwen 3.5 / 3.6 graphs (dense prep, QSA, MTP head) |
 
 ## Files our patches add
@@ -78,6 +78,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-cuda/moe-doorbell.{cu,cuh}`: the card and the processor working out experts at the same time.
 - `ggml/src/ggml-cuda/fattn-back.{cu,cuh}`, `ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_back.comp` (0404): the flash attention backward pass on the cards (0403's `GGML_OP_FLASH_ATTN_EXT_BACK`).
 - `ggml/src/ggml-cuda/wddm-budget.{cu,cuh}`: card memory planned by Windows' own budget.
+- `ggml/src/ggml-cuda/mmid-back.{cu,cuh}`, `ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_id_back.comp` (0406-0408): the expert product's backward for its input (`GGML_OP_MUL_MAT_ID_BACK`), for calibration's activation gradients.
 - `ggml/src/ggml-moe-plan.h`, `ggml/src/ggml-cuda/moe-plan.{cu,cuh}`, `ggml/src/ggml-vulkan/vulkan-shaders/moe_plan.comp`, `moe_fill.comp` (0366; 0375: the fill copies by the host's and the bank's strides): the expert cache's plan and fill inside the graph, as internal ops (`ggml_internal_op_id`, `GGML_INTERNAL_OP_PARAMS` in `ggml-impl.h` / `ggml.h`, after upstream's; CPU reference in `ggml-cpu/ops.cpp`).
 - `ggml/src/ggml-cuda/template-instances/fattn-vec-instance-*q3_0*`, `*q2_kv*`: flash attention for our chat memory types.
 - `ggml/src/ggml-rpc/scut.{h,cpp}`, `scut-seal.h`: SCUT, the faster card-sharing link.

@@ -1150,9 +1150,10 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "TRELLIS_GET_ROWS",
 
     "FLASH_ATTN_EXT_BACK",
+    "MUL_MAT_ID_BACK",
 };
 
-static_assert(GGML_OP_COUNT == 103, "GGML_OP_COUNT != 103");
+static_assert(GGML_OP_COUNT == 104, "GGML_OP_COUNT != 104");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1270,9 +1271,10 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "trellis_get_rows(w,ids)",
 
     "flash_attn_ext_back(x)",
+    "mul_mat_id_back(as,g,ids)",
 };
 
-static_assert(GGML_OP_COUNT == 103, "GGML_OP_COUNT != 103");
+static_assert(GGML_OP_COUNT == 104, "GGML_OP_COUNT != 104");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -3476,6 +3478,32 @@ struct ggml_tensor * ggml_mul_mat_id(
     return result;
 }
 
+// ggml_mul_mat_id_back (Lamplight 0406)
+
+struct ggml_tensor * ggml_mul_mat_id_back(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * as,
+        struct ggml_tensor  * g,
+        struct ggml_tensor  * ids,
+        struct ggml_tensor  * b) {
+    GGML_ASSERT(!ggml_is_transposed(as));
+    GGML_ASSERT(ids->type == GGML_TYPE_I32 && g->type == GGML_TYPE_F32);
+    GGML_ASSERT(as->ne[3] == 1 && b->ne[3] == 1 && g->ne[3] == 1);
+    GGML_ASSERT(ids->ne[2] == 1 && ids->ne[3] == 1);
+    GGML_ASSERT(as->ne[0] == b->ne[0]);
+    GGML_ASSERT(g->ne[0] == as->ne[1] && g->ne[1] == ids->ne[0] && g->ne[2] == b->ne[2] && ids->ne[1] == b->ne[2]);
+    GGML_ASSERT(ids->ne[0] % b->ne[1] == 0);
+
+    struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, b->ne);
+
+    result->op     = GGML_OP_MUL_MAT_ID_BACK;
+    result->src[0] = as;
+    result->src[1] = g;
+    result->src[2] = ids;
+
+    return result;
+}
+
 // ggml_out_prod
 
 static inline bool ggml_can_out_prod(const struct ggml_tensor * t0, const struct ggml_tensor * t1) {
@@ -4188,12 +4216,16 @@ struct ggml_tensor * ggml_get_rows_back(
         struct ggml_tensor  * a,
         struct ggml_tensor  * b,
         struct ggml_tensor  * c) {
-    GGML_ASSERT(ggml_is_matrix(a) && ggml_is_vector(b) && b->type == GGML_TYPE_I32);
-    GGML_ASSERT(ggml_is_matrix(c) && (a->ne[0] == c->ne[0]));
+    // Lamplight 0406: batched like ggml_get_rows (a [n, n_rows, ne2, ne3], b [n_rows, ne2, ne3], c [n, ne1, ne2, ne3]),
+    // so the picked expert weights (rows of [1, n_expert, n_tokens]) carry their gradient back to the router
+    GGML_ASSERT(b->type == GGML_TYPE_I32 && b->ne[3] == 1);
+    GGML_ASSERT(a->ne[0] == c->ne[0] && a->ne[1] >= b->ne[0]); // grad rows past the picks are not read
+    GGML_ASSERT(a->ne[2] == b->ne[1] && a->ne[3] == b->ne[2]);
+    GGML_ASSERT(c->ne[2] == b->ne[1] && c->ne[3] == b->ne[2]);
 
     // TODO: implement non F32 return
     //struct ggml_tensor * result = ggml_new_tensor_2d(ctx, a->type, a->ne[0], b->ne[0]);
-    struct ggml_tensor * result = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, c->ne[0], c->ne[1]);
+    struct ggml_tensor * result = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, c->ne[0], c->ne[1], c->ne[2], c->ne[3]);
 
     result->op     = GGML_OP_GET_ROWS_BACK;
     result->src[0] = a;
@@ -7237,8 +7269,28 @@ static void ggml_compute_backward(
                 ggml_add_or_set(ctx, cgraph, isrc0, ggml_div(ctx, grad, src1));
             }
             if (src1_needs_grads) {
-                ggml_sub_or_set(ctx, cgraph, isrc1, ggml_mul(ctx, grad, ggml_div(ctx, tensor, src1)));
+                // Lamplight 0406: a broadcast divisor (the expert weights over their sum) sums its gradient back
+                struct ggml_tensor * tmp = ggml_mul(ctx, grad, ggml_div(ctx, tensor, src1));
+                if (!ggml_are_same_shape(tmp, src1)) {
+                    tmp = ggml_repeat_back(ctx, tmp, src1);
+                }
+                ggml_sub_or_set(ctx, cgraph, isrc1, tmp);
             }
+        } break;
+        case GGML_OP_MUL_MAT_ID: {
+            // Lamplight 0406: the input of the picked experts gets W_e^T g over each token's picks; the experts
+            // themselves (often quantized) are read only, the picks (src2, I32) carry no gradient
+            GGML_ASSERT(!src0_needs_grads && "Lamplight 0406: no gradient for the experts of ggml_mul_mat_id");
+            if (src1_needs_grads) {
+                ggml_add_or_set(ctx, cgraph, isrc1, ggml_mul_mat_id_back(ctx, src0, ggml_is_contiguous(grad) ? grad : ggml_cont(ctx, grad), src2, src1));
+            }
+        } break;
+        case GGML_OP_ADD_ID: {
+            // Lamplight 0406: an expert bias added by pick passes the gradient straight to its input
+            if (src0_needs_grads) {
+                ggml_add_or_set(ctx, cgraph, isrc0, grad);
+            }
+            GGML_ASSERT(!src1_needs_grads && "Lamplight 0406: no gradient for the expert biases of ggml_add_id");
         } break;
         case GGML_OP_SQR: {
             if (src0_needs_grads) {
@@ -7817,6 +7869,10 @@ void ggml_build_backward_expand(
             case GGML_OP_GET_ROWS_BACK: // same as for GET_ROWS
             case GGML_OP_ROPE:          // positions not differentiable
                 ignore_src[1] = true;
+                break;
+            case GGML_OP_MUL_MAT_ID:    // Lamplight 0406: the picks are not differentiable
+            case GGML_OP_ADD_ID:
+                ignore_src[2] = true;
                 break;
 
             default:
