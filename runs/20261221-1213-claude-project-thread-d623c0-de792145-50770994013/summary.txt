@@ -6,8 +6,10 @@ Stock race (Lamplight 0391): Qwen 4 35B-A3B GSQ-RCO IQ3_XXS (abliterated, MTP he
 |---|---|---|---|---|---|---|---|---|---|---|
 | Lc | Lamplight main, GUPPI default (nothing hand-set) | CUDA | 179.0 | 4372 | 122.2 | 113.8 | 106.9 | 170/253 160/282 159/282 | 31251 | ref/ref/ref/ref |
 | Sc | stock llama.cpp: -c 65536 -np 1, MTP n-max 3, its own fit | CUDA | 18.7 | 1586 | 13.8 | 15.1 | 14.1 | 160/282 163/275 165/270 | 31315 | DIFF/DIFF/DIFF/DIFF |
+| Lv | Lamplight main, GUPPI default (nothing hand-set) | Vulkan | 42.4 | 1858 | 21.3 | 87.1 | 93.3 | 176/233 173/244 178/228 | 31199 | ref/ref/ref/ref |
 
 Lc: env: LLAMA_GUPPI=1; args: ; load_s 17
 Sc: env: LLAMA_SR_STOCK=1; args: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3; load_s 10
+Lv: env: LLAMA_GUPPI=1; args: ; load_s 99
 
 Per row: <row>.json (steps, words), <row>.err.txt (server log), <row>.notes.txt, <row>.meta.txt. Pod RAM is bigger than the desktop's 32 GB (gpu.txt).
