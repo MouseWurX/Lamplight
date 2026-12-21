@@ -1,0 +1,7 @@
+Lamplight nemochonk bench: RUNNING
+card: NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 | vulkan device: 1 | cores: 128 | MemTotal:       1585029740 kB | MemAvailable:   1350718620 kB | overlay          90G  579M   90G   1% / | build jobs: 14 each (cores 128, memory 183593748 KiB, card arch 89)
+hold: ?
+commits: Lamplight 697fec3, llama.cpp 7eac9b5, chonk.cpp 8ee4521
+
+row  engine                               write tok/s a/b/c        read tok/s c   drafts kept   load s  card+RAM after load
+
