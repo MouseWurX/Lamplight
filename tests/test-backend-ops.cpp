@@ -10516,6 +10516,99 @@ struct test_diag : public test_case {
     }
 };
 
+// GGML_OP_FLASH_ATTN_EXT_BACK (Lamplight 0403)
+// back = false: the forward op with q, k and v as params, for the grad mode (finite differences);
+// back = true:  the backward op itself on a random output gradient, so each backend is checked against the CPU.
+// sparse: the mask opens only top_k random keys per query (as the NemoChonk / DSA top-k mask does), else causal.
+struct test_flash_attn_ext_back : public test_case {
+    const int64_t hsk, hsv, nh, nr, kv, nb, ns;
+    const int64_t top_k;
+    const bool sinks;
+    const float max_bias, logit_softcap;
+    const ggml_type type_KV;
+    const bool back;
+
+    std::string vars() override {
+        return VARS_TO_STR12(hsk, hsv, nh, nr, kv, nb, ns, top_k, sinks, max_bias, logit_softcap, type_KV) + ",back=" + (back ? "1" : "0");
+    }
+
+    double max_nmse_err() override { return 2e-5; } // the forward op with softcap on Vulkan is 1.1e-5 from the CPU
+    double max_maa_err() override { return 5e-3; } // finite differences of the forward op; fa-back-check.cpp checks tighter
+    float grad_eps() override { return 1e-1f; }
+    bool grad_precise() override { return true; }
+
+    test_flash_attn_ext_back(int64_t hsk = 16, int64_t hsv = 16, int64_t nh = 2, int64_t nr = 2, int64_t kv = 12, int64_t nb = 5, int64_t ns = 1,
+            int64_t top_k = 0, bool sinks = false, float max_bias = 0.0f, float logit_softcap = 0.0f,
+            ggml_type type_KV = GGML_TYPE_F32, bool back = false)
+        : hsk(hsk), hsv(hsv), nh(nh), nr(nr), kv(kv), nb(nb), ns(ns), top_k(top_k), sinks(sinks), max_bias(max_bias),
+          logit_softcap(logit_softcap), type_KV(type_KV), back(back) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, hsk, nb, nh*nr, ns);
+        ggml_tensor * k = ggml_new_tensor_4d(ctx, type_KV,       hsk, kv, nh,    ns);
+        ggml_tensor * v = ggml_new_tensor_4d(ctx, type_KV,       hsv, kv, nh,    ns);
+        ggml_set_name(q, "q");
+        ggml_set_name(k, "k");
+        ggml_set_name(v, "v");
+        if (!back) {
+            ggml_set_param(q);
+            ggml_set_param(k);
+            ggml_set_param(v);
+        }
+        ggml_tensor * m = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, kv, nb, 1, ns);
+        ggml_set_name(m, "m");
+
+        ggml_tensor * out = ggml_flash_attn_ext(ctx, q, k, v, m, 1.0f/sqrtf(hsk), max_bias, logit_softcap);
+        { int32_t prec = GGML_PREC_F32; memcpy((char *) out->op_params + 3*sizeof(int32_t), &prec, sizeof(prec)); } // the finite differences need a forward in f32
+        if (sinks) {
+            ggml_tensor * s = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, nh*nr);
+            ggml_set_name(s, "sinks");
+            ggml_flash_attn_ext_add_sinks(out, s);
+        }
+        if (back) {
+            ggml_tensor * go = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, out->ne);
+            ggml_set_name(go, "go");
+            out = ggml_flash_attn_ext_back(ctx, out, go);
+        }
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        std::mt19937 gen(1234);
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (strcmp(t->name, "m") != 0) {
+                init_tensor_uniform(t);
+                continue;
+            }
+            // causal (the last nb keys line up with the queries) or top_k random open keys per query;
+            // query 0 of stream 0 has no open key at all when top_k is set (a fully masked row)
+            std::vector<ggml_fp16_t> data(ggml_nelements(t));
+            for (int64_t s = 0; s < t->ne[3]; ++s) {
+                for (int64_t i = 0; i < t->ne[1]; ++i) {
+                    ggml_fp16_t * row = data.data() + (s*t->ne[1] + i)*t->ne[0];
+                    const int64_t n_open = kv - nb + i + 1;
+                    std::vector<int64_t> open;
+                    for (int64_t j = 0; j < t->ne[0]; ++j) {
+                        row[j] = ggml_fp32_to_fp16(-INFINITY);
+                        if (j < n_open) {
+                            open.push_back(j);
+                        }
+                    }
+                    if (top_k > 0) {
+                        std::shuffle(open.begin(), open.end(), gen);
+                        open.resize(s == 0 && i == 0 ? 0 : std::min<size_t>(open.size(), top_k));
+                    }
+                    for (int64_t j : open) {
+                        row[j] = ggml_fp32_to_fp16(max_bias > 0.0f ? -float(n_open - 1 - j) : 0.0f);
+                    }
+                }
+            }
+            ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+        }
+    }
+};
+
 // GGML_OP_LIGHTNING_INDEXER
 struct test_lightning_indexer : public test_case {
     const int64_t hsk; // indexer K head size
@@ -14569,6 +14662,19 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_falcon(1));
     test_cases.emplace_back(new test_falcon(2));
 #endif
+
+    // flash_attn_ext_back (Lamplight 0403): grad mode on the forward op, and the backward op itself against the CPU
+    for (bool back : { false, true }) {
+        test_cases.emplace_back(new test_flash_attn_ext_back(16, 16, 2, 2, 12, 5, 1, 0, false, 0.0f, 0.0f, GGML_TYPE_F32, back));
+        test_cases.emplace_back(new test_flash_attn_ext_back(16, 16, 2, 2, 12, 5, 2, 3, false, 0.0f, 0.0f, GGML_TYPE_F32, back)); // top-k sparse
+        test_cases.emplace_back(new test_flash_attn_ext_back(16,  8, 1, 4, 12, 5, 1, 4, true,  0.0f, 0.0f, GGML_TYPE_F32, back)); // sinks, hsv != hsk
+        test_cases.emplace_back(new test_flash_attn_ext_back(16, 16, 4, 1, 12, 5, 1, 0, false, 8.0f, 0.0f, GGML_TYPE_F32, back)); // alibi
+        test_cases.emplace_back(new test_flash_attn_ext_back(16, 16, 2, 2, 12, 5, 1, 3, false, 0.0f, 30.0f, GGML_TYPE_F32, back)); // softcap
+    }
+    for (ggml_type t : { GGML_TYPE_F32, GGML_TYPE_F16 }) {
+        test_cases.emplace_back(new test_flash_attn_ext_back(128, 128, 1, 8, 300, 64, 1, 32, false, 0.0f, 0.0f, t, true)); // MQA top-k, NemoChonk-like
+        test_cases.emplace_back(new test_flash_attn_ext_back(64,   64, 4, 2, 200, 33, 2, 0,  false, 0.0f, 0.0f, t, true));
+    }
 
     // lightning_indexer
     for (int kv : { 256 }) {

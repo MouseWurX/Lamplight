@@ -1148,9 +1148,11 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
 
     "TRELLIS",
     "TRELLIS_GET_ROWS",
+
+    "FLASH_ATTN_EXT_BACK",
 };
 
-static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+static_assert(GGML_OP_COUNT == 103, "GGML_OP_COUNT != 103");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1266,9 +1268,11 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
 
     "trellis(w,x)",
     "trellis_get_rows(w,ids)",
+
+    "flash_attn_ext_back(x)",
 };
 
-static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+static_assert(GGML_OP_COUNT == 103, "GGML_OP_COUNT != 103");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -5780,6 +5784,66 @@ struct ggml_tensor * ggml_flash_attn_ext_get_lse(
     return ggml_view_3d(ctx, a, n_head, n_batch, a->ne[3] - 1, n_head*sizeof(float), n_head*n_batch*sizeof(float), a->nb[3]*(a->ne[3] - 1));
 }
 
+// Lamplight 0403: ggml_flash_attn_ext_back
+
+// q, k and v gradients, then a scratch part (2 floats per query row: log-sum-exp and dO.O) for the card kernels
+static size_t ggml_flash_attn_ext_back_offs_ne(int64_t nq, int64_t nk, int64_t nv, int which) {
+    const size_t offs_k = GGML_PAD(nq*sizeof(float), GGML_MEM_ALIGN);
+    const size_t offs_v = offs_k + GGML_PAD(nk*sizeof(float), GGML_MEM_ALIGN);
+    const size_t offs_s = offs_v + GGML_PAD(nv*sizeof(float), GGML_MEM_ALIGN);
+    return which == 0 ? 0 : which == 1 ? offs_k : which == 2 ? offs_v : offs_s;
+}
+
+size_t ggml_flash_attn_ext_back_offs(const struct ggml_tensor * back, int which) {
+    GGML_ASSERT(back->op == GGML_OP_FLASH_ATTN_EXT_BACK && which >= 0 && which <= 3);
+    return ggml_flash_attn_ext_back_offs_ne(ggml_nelements(back->src[0]), ggml_nelements(back->src[1]), ggml_nelements(back->src[2]), which);
+}
+
+struct ggml_tensor * ggml_flash_attn_ext_back(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        struct ggml_tensor  * grad) {
+    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
+    GGML_ASSERT(!ggml_flash_attn_ext_has_lse(a) && "flash_attn_ext_back: with_lse results are not supported");
+    GGML_ASSERT(a->src[5] == NULL && "flash_attn_ext_back: kv_rows are not supported");
+    GGML_ASSERT(ggml_are_same_shape(a, grad));
+    GGML_ASSERT(grad->type == GGML_TYPE_F32);
+
+    struct ggml_tensor * q    = a->src[0];
+    struct ggml_tensor * k    = a->src[1];
+    struct ggml_tensor * v    = a->src[2];
+    struct ggml_tensor * mask = a->src[3];
+
+    GGML_ASSERT(q->type == GGML_TYPE_F32);
+    GGML_ASSERT(k->type == GGML_TYPE_F32 || k->type == GGML_TYPE_F16);
+    GGML_ASSERT(v->type == GGML_TYPE_F32 || v->type == GGML_TYPE_F16);
+    GGML_ASSERT(!mask || mask->type == GGML_TYPE_F16); // not the position mask (0026)
+    GGML_ASSERT(q->ne[2] % k->ne[2] == 0 && q->ne[2] % v->ne[2] == 0);
+    GGML_ASSERT(k->ne[1] == v->ne[1]);
+
+    if (!ggml_is_contiguous(grad)) {
+        grad = ggml_cont(ctx, grad);
+    }
+
+    const int64_t n_rows = q->ne[1]*q->ne[2]*q->ne[3];
+    const size_t end = ggml_flash_attn_ext_back_offs_ne(ggml_nelements(q), ggml_nelements(k), ggml_nelements(v), 3) +
+        2*n_rows*sizeof(float);
+    struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, end/sizeof(float));
+
+    ggml_set_op_params(result, a->op_params, 3*sizeof(float)); // scale, max_bias, logit_softcap
+
+    result->op     = GGML_OP_FLASH_ATTN_EXT_BACK;
+    result->src[0] = q;
+    result->src[1] = k;
+    result->src[2] = v;
+    result->src[3] = mask;
+    result->src[4] = a->src[4]; // sinks
+    result->src[5] = a;
+    result->src[6] = grad;
+
+    return result;
+}
+
 // ggml_flash_attn_back
 
 struct ggml_tensor * ggml_flash_attn_back(
@@ -7419,6 +7483,34 @@ static void ggml_compute_backward(
                 ggml_add_or_set(ctx, cgraph, isrc0, ggml_soft_max_ext_back(ctx, grad, tensor, scale, max_bias));
             }
             GGML_ASSERT((!src1 || !src1_needs_grads) && "backward pass for softmax mask not implemented");
+        } break;
+        case GGML_OP_FLASH_ATTN_EXT: {
+            // Lamplight 0403: q, k and v get gradients; the mask (any sparse pattern) and the sinks are constants
+            for (int j = 3; j <= 4; ++j) {
+                const struct ggml_tensor * c = tensor->src[j];
+                const size_t ic = c ? ggml_hash_find(hash_set, c) : GGML_HASHSET_FULL;
+                GGML_ASSERT((ic == GGML_HASHSET_FULL || !ggml_bitset_get(hash_set->used, ic) || !grads_needed[ic]) &&
+                    "backward pass for flash attention mask and sinks not implemented");
+            }
+            if (src0_needs_grads || src1_needs_grads || src2_needs_grads) {
+                struct ggml_tensor * back = ggml_flash_attn_ext_back(ctx, tensor, grad);
+                const size_t nb1 = sizeof(float);
+                if (src0_needs_grads) {
+                    ggml_add_or_set(ctx, cgraph, isrc0, ggml_view_4d(ctx, back, src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3],
+                        nb1*src0->ne[0], nb1*src0->ne[0]*src0->ne[1], nb1*src0->ne[0]*src0->ne[1]*src0->ne[2],
+                        ggml_flash_attn_ext_back_offs(back, 0)));
+                }
+                if (src1_needs_grads) {
+                    ggml_add_or_set(ctx, cgraph, isrc1, ggml_view_4d(ctx, back, src1->ne[0], src1->ne[1], src1->ne[2], src1->ne[3],
+                        nb1*src1->ne[0], nb1*src1->ne[0]*src1->ne[1], nb1*src1->ne[0]*src1->ne[1]*src1->ne[2],
+                        ggml_flash_attn_ext_back_offs(back, 1)));
+                }
+                if (src2_needs_grads) {
+                    ggml_add_or_set(ctx, cgraph, isrc2, ggml_view_4d(ctx, back, src2->ne[0], src2->ne[1], src2->ne[2], src2->ne[3],
+                        nb1*src2->ne[0], nb1*src2->ne[0]*src2->ne[1], nb1*src2->ne[0]*src2->ne[1]*src2->ne[2],
+                        ggml_flash_attn_ext_back_offs(back, 2)));
+                }
+            }
         } break;
         case GGML_OP_ROPE: {
             if (src0_needs_grads) {
