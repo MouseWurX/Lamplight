@@ -12,7 +12,11 @@ layout (push_constant) uniform parameter
     float param1; float param2; int param3;
 } p;
 
-layout (binding = 0) readonly buffer A {float data_a[];};
+#ifndef A_TYPE
+#define A_TYPE float
+#endif
+// Lamplight 0399: A_TYPE float16_t for weights dequantized to F16 (the backward pass of a quantized matrix product)
+layout (binding = 0) readonly buffer A {A_TYPE data_a[];};
 layout (binding = 1) readonly buffer B {float data_b[];};
 layout (binding = 2) writeonly buffer D {float data_d[];};
 
@@ -51,7 +55,7 @@ void main() {
     for (uint k = 0; k < K; k++) {
         uint aoff = get_aoffset() + a_i3*p.nb03 + a_i2*p.nb02 + k*p.nb01 + a_i0*p.nb00;
         uint boff = get_boffset() + b_i3*p.nb13 + b_i2*p.nb12 + k*p.nb11 + b_i0*p.nb10;
-        sum += data_a[aoff] * data_b[boff];
+        sum += float(data_a[aoff]) * data_b[boff];
     }
 
     uint doff = get_doffset() + i3*p.nb23 + i2*p.nb22 + i1*p.nb21 + i0*p.nb20;

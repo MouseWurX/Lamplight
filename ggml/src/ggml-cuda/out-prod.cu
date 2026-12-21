@@ -1,4 +1,5 @@
 #include "out-prod.cuh"
+#include "convert.cuh"
 
 #include <cstdint>
 
@@ -24,15 +25,78 @@ static __global__ void k_compute_out_prod_ptrs(
     ptrs_c[idx] = dst_d  +  i3      *s3  +  i2      *s2;
 }
 
+// Lamplight 0399 grad-outprod-q: src0 in any type with a CUDA dequantize (quantized, F16, BF16, F8 ...). The backward pass
+// of a matrix product sends the gradient to its input as out_prod(W, g^T), with W the frozen (often quantized) weight.
+// Each W slice is dequantized to F32 in chunks of its rows (at most ~64 MiB), and the chunks' products are summed in
+// cuBLAS (beta = 1 after the first), so the sums are F32 as for an F32 weight.
+static void ggml_cuda_out_prod_q(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    const ggml_tensor * src0 = dst->src[0];
+    const ggml_tensor * src1 = dst->src[1];
+
+    GGML_TENSOR_BINARY_OP_LOCALS
+
+    GGML_ASSERT(ne01 == ne11);
+    GGML_ASSERT(ne0 == ne00);
+    GGML_ASSERT(ne1 == ne10);
+    GGML_ASSERT(ne2 % ne02 == 0);
+    GGML_ASSERT(ne3 % ne03 == 0);
+    GGML_ASSERT(ne2 == ne12);
+    GGML_ASSERT(ne3 == ne13);
+    GGML_ASSERT(nb00 == ggml_type_size(src0->type) && nb01 == ggml_row_size(src0->type, ne00)); // whole rows
+
+    const to_fp32_cuda_t to_fp32 = ggml_get_to_fp32_cuda(src0->type);
+    GGML_ASSERT(to_fp32 != nullptr);
+
+    cudaStream_t   stream = ctx.stream();
+    cublasHandle_t handle = ctx.cublas_handle();
+    CUBLAS_CHECK(cublasSetStream(handle, stream));
+
+    const bool src1_T = ggml_is_transposed(src1);
+    const cublasOperation_t src1_cublas_op = src1_T ? CUBLAS_OP_N : CUBLAS_OP_T;
+    const int64_t ldb = (src1_T ? nb10 : nb11) / sizeof(float);
+    GGML_ASSERT((src1_T ? nb11 : nb10) == sizeof(float));
+    const int64_t sk  = nb11 / sizeof(float); // step of src1 along k (its ne11)
+    const int64_t ldc = nb1 / sizeof(float);
+
+    const int64_t rows_max = std::max<int64_t>(1, (64ll << 20) / (int64_t) (ne00*sizeof(float)));
+    const int64_t rows     = std::min<int64_t>(ne01, rows_max);
+    ggml_cuda_pool_alloc<float> w(ctx.pool(), rows*ne00);
+
+    const int64_t dps2 = ne2 / ne02;
+    const int64_t dps3 = ne3 / ne03;
+
+    for (int64_t i3 = 0; i3 < ne3; ++i3) {
+        for (int64_t i2 = 0; i2 < ne2; ++i2) {
+            const char  * a = (const char *) src0->data + (i3/dps3)*nb03 + (i2/dps2)*nb02;
+            const float * b = (const float *) ((const char *) src1->data + i3*nb13 + i2*nb12);
+            float       * c = (float *) ((char *) dst->data + i3*nb3 + i2*nb2);
+            for (int64_t j0 = 0; j0 < ne01; j0 += rows) {
+                const int64_t nj = std::min(rows, ne01 - j0);
+                to_fp32(a + j0*nb01, w.get(), nj*ne00, stream);
+                const float alpha = 1.0f;
+                const float beta  = j0 == 0 ? 0.0f : 1.0f;
+                CUBLAS_CHECK(cublasSgemm(handle, CUBLAS_OP_N, src1_cublas_op,
+                        ne0, ne1, nj,
+                        &alpha, w.get(), ne00,
+                                b + j0*sk, ldb,
+                        &beta,  c, ldc));
+            }
+        }
+    }
+}
+
 void ggml_cuda_out_prod(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
 
     GGML_TENSOR_BINARY_OP_LOCALS
 
-    GGML_ASSERT(src0->type == GGML_TYPE_F32);
     GGML_ASSERT(src1->type == GGML_TYPE_F32);
     GGML_ASSERT(dst->type  == GGML_TYPE_F32);
+    if (src0->type != GGML_TYPE_F32) {
+        ggml_cuda_out_prod_q(ctx, dst);
+        return;
+    }
 
     GGML_ASSERT(ne01 == ne11);
     GGML_ASSERT(ne0 == ne00);

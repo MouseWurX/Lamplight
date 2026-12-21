@@ -13713,6 +13713,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // Lamplight 0399: the backward pass's shape, out_prod(W, g^T) with a frozen F16 or quantized weight and a transposed
+    // gradient; K past one 64 MiB F32 chunk of rows on CUDA for the big case
+    for (ggml_type type_a : {GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_K, GGML_TYPE_Q6_K,
+                             GGML_TYPE_IQ4_XS, GGML_TYPE_MXFP4}) {
+        for (auto bs : std::vector<std::array<int64_t, 2>>{{1, 1}, {3, 2}}) {
+            test_cases.emplace_back(new test_out_prod(type_a, GGML_TYPE_F32, 256, 16, 64, bs, {1, 1}, true));
+            test_cases.emplace_back(new test_out_prod(type_a, GGML_TYPE_F32, 256, 16, 64, bs, {2, 1}, true));
+        }
+    }
+    test_cases.emplace_back(new test_out_prod(GGML_TYPE_Q8_0, GGML_TYPE_F32, 4096, 8, 4352, {1, 1}, {1, 1}, true));
+
     // ne2 sweep to cover the cublasSgemmStridedBatched path (dps2 == 1, ne2 > 1)
     for (int64_t ne2 : {1, 8, 16, 32}) {
         test_cases.emplace_back(new test_out_prod(GGML_TYPE_F32, GGML_TYPE_F32,

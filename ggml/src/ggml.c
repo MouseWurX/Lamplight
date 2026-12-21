@@ -7485,7 +7485,8 @@ static void ggml_compute_backward(
             if (src0_needs_grads) {
                 float eps;
                 memcpy(&eps, tensor->op_params, sizeof(float));
-                ggml_add_or_set(ctx, cgraph, isrc0, ggml_rms_norm_back(ctx, grad, src0, eps));
+                // Lamplight 0397: the card kernels read x packed; a strided view (q and k cut out of one row) gets a copy
+                ggml_add_or_set(ctx, cgraph, isrc0, ggml_rms_norm_back(ctx, grad, ggml_is_contiguous(src0) ? src0 : ggml_cont(ctx, src0), eps));
             }
         } break;
         case GGML_OP_MUL_MAT: {
@@ -7514,14 +7515,24 @@ static void ggml_compute_backward(
                 if (!ggml_are_same_shape(tmp, src0)) {
                     GGML_ASSERT(tmp->ne[0] == src0->ne[0]);
                     GGML_ASSERT(tmp->ne[1] == src0->ne[1]);
-                    GGML_ASSERT(tmp->ne[3] == 1);
-
+                    // Lamplight 0397: src0 broadcast in dim 2 and/or dim 3 (the forward reads src0 slice i/nr for
+                    // slice i of src1), summed one dim at a time over each group of nr consecutive slices
+                    const int64_t nm  = tmp->ne[0]*tmp->ne[1];
                     const int64_t nr2 = tmp->ne[2] / src0->ne[2];
-                    const size_t nb2 = tmp->nb[2] * nr2;
-                    const size_t nb3 = tmp->nb[2];
-
-                    tmp = ggml_view_4d(ctx, tmp, src0->ne[0], src0->ne[1], src0->ne[2], nr2, tmp->nb[1], nb2, nb3, 0);
-                    tmp = ggml_repeat_back(ctx, tmp, src0);
+                    const int64_t nr3 = tmp->ne[3] / src0->ne[3];
+                    GGML_ASSERT(ggml_is_contiguous(tmp));
+                    if (nr2 > 1) {
+                        const size_t s2 = tmp->nb[2];
+                        tmp = ggml_view_4d(ctx, tmp, nm, nr2, src0->ne[2], tmp->ne[3], s2, s2*nr2, tmp->nb[3], 0);
+                        tmp = ggml_repeat_back(ctx, tmp, ggml_new_tensor_4d(ctx, GGML_TYPE_F32, nm, 1, src0->ne[2], tmp->ne[3]));
+                    }
+                    if (nr3 > 1) {
+                        const int64_t n3 = nm*src0->ne[2];
+                        const size_t  s3 = n3*sizeof(float);
+                        tmp = ggml_view_3d(ctx, tmp, n3, nr3, src0->ne[3], s3, s3*nr3, 0);
+                        tmp = ggml_repeat_back(ctx, tmp, ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n3, 1, src0->ne[3]));
+                    }
+                    tmp = ggml_reshape_4d(ctx, tmp, src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3]);
                 }
                 ggml_add_or_set(ctx, cgraph, isrc0, tmp);
             }
@@ -7783,7 +7794,7 @@ static void ggml_compute_backward(
                 } break;
                 case GGML_UNARY_OP_SILU: {
                     if (src0_needs_grads) {
-                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_silu_back(ctx, grad, src0));
+                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_silu_back(ctx, grad, ggml_is_contiguous(src0) ? src0 : ggml_cont(ctx, src0))); // Lamplight 0397
                     }
                 } break;
                 case GGML_UNARY_OP_EXP: {
@@ -7799,6 +7810,17 @@ static void ggml_compute_backward(
                 case GGML_UNARY_OP_SOFTPLUS: {
                     if (src0_needs_grads) {
                         ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, grad, ggml_sigmoid(ctx, src0)));
+                    }
+                } break;
+                // Lamplight 0397 grad-ops: sigmoid and tanh, from their outputs (y - y^2 and 1 - y^2)
+                case GGML_UNARY_OP_SIGMOID: {
+                    if (src0_needs_grads) {
+                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, grad, ggml_sub(ctx, tensor, ggml_sqr(ctx, tensor))));
+                    }
+                } break;
+                case GGML_UNARY_OP_TANH: {
+                    if (src0_needs_grads) {
+                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_sub(ctx, grad, ggml_mul(ctx, grad, ggml_sqr(ctx, tensor))));
                     }
                 } break;
                 default: {
@@ -7819,7 +7841,7 @@ static void ggml_compute_backward(
                 case GGML_GLU_OP_SWIGLU: {
                     if (src0_needs_grads) {
                         GGML_ASSERT(src1 && "backward pass only implemented for split swiglu");
-                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_silu_back(ctx, ggml_mul(ctx, grad, src1), src0));
+                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_silu_back(ctx, ggml_mul(ctx, grad, src1), ggml_is_contiguous(src0) ? src0 : ggml_cont(ctx, src0))); // Lamplight 0397
                     }
                     if (src1_needs_grads) {
                         ggml_add_or_set(ctx, cgraph, isrc1, ggml_mul(ctx, ggml_silu(ctx, src0), grad));
@@ -7828,6 +7850,41 @@ static void ggml_compute_backward(
                 default: {
                     GGML_ABORT("unsupported glu op for backward pass: %s", ggml_glu_op_name(ggml_get_glu_op(tensor)));
                 } //break;
+            }
+        } break;
+        // Lamplight 0397 grad-ops: concat, pad and clamp send the gradient back through views of it
+        case GGML_OP_CONCAT: {
+            const int dim = ggml_get_op_params_i32(tensor, 0);
+            if (src0_needs_grads) {
+                ggml_add_or_set(ctx, cgraph, isrc0, ggml_cont(ctx, ggml_view_4d(ctx, grad,
+                    src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3], grad->nb[1], grad->nb[2], grad->nb[3], 0)));
+            }
+            if (src1_needs_grads) {
+                ggml_add_or_set(ctx, cgraph, isrc1, ggml_cont(ctx, ggml_view_4d(ctx, grad,
+                    src1->ne[0], src1->ne[1], src1->ne[2], src1->ne[3], grad->nb[1], grad->nb[2], grad->nb[3],
+                    src0->ne[dim]*grad->nb[dim])));
+            }
+        } break;
+        case GGML_OP_PAD: {
+            if (src0_needs_grads) {
+                GGML_ASSERT(ggml_get_op_params_i32(tensor, 8) == 0 && "backward pass for circular pad not implemented");
+                size_t offset = 0;
+                for (int d = 0; d < GGML_MAX_DIMS; ++d) {
+                    offset += (size_t) ggml_get_op_params_i32(tensor, 2*d)*grad->nb[d];
+                }
+                ggml_add_or_set(ctx, cgraph, isrc0, ggml_cont(ctx, ggml_view_4d(ctx, grad,
+                    src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3], grad->nb[1], grad->nb[2], grad->nb[3], offset)));
+            }
+        } break;
+        case GGML_OP_CLAMP: {
+            if (src0_needs_grads) {
+                const float lo = ggml_get_op_params_f32(tensor, 0);
+                const float hi = ggml_get_op_params_f32(tensor, 1);
+                // pass where lo < x < hi; step(x) is 1 only for x > 0
+                struct ggml_tensor * pass = ggml_mul(ctx,
+                    ggml_step(ctx, ggml_scale_bias(ctx, src0,  1.0f, -lo)),
+                    ggml_step(ctx, ggml_scale_bias(ctx, src0, -1.0f,  hi)));
+                ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, grad, pass));
             }
         } break;
         case GGML_OP_SSM_CONV: { // Lamplight 0400

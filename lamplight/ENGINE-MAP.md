@@ -1758,6 +1758,25 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `ggml_vk_tensor_subbuffer` (misaligned views: q, k, v, x, B, C pass their element offset), `get_misalign_bytes`.
 - **Tests:** `test-backend-ops -b Vulkan0` as for CUDA (passes on llvmpipe); stand-in rows `lt-linattn-vk`.
 
+### 0397-grad-ops: backward cases for sigmoid, tanh, clamp, concat, pad
+- **Where:** `ggml/src/ggml.c` `ggml_compute_backward`: `GGML_UNARY_OP_SIGMOID` / `GGML_UNARY_OP_TANH` after SOFTPLUS in the unary switch; `GGML_OP_CONCAT`, `GGML_OP_PAD`, `GGML_OP_CLAMP` before `GGML_OP_NONE`. `GGML_OP_MUL_MAT`'s src0 branch: the broadcast sum-back over dims 2 and 3 (views + `ggml_repeat_back`) replaces upstream's `tmp->ne[3] == 1` assert. `GGML_OP_RMS_NORM` and `GGML_UNARY_OP_SILU` / `GGML_GLU_OP_SWIGLU`: a strided x goes through `ggml_cont`. `ggml-cuda.cu` and `ggml-vulkan.cpp` `supports_op` RMS_NORM_BACK / SILU_BACK: src1 must be contiguous.
+- **Words:** forward unchanged.
+- **Re-check on rebase:** upstream may add its own cases for these ops (then drop ours); upstream's MUL_MAT src0 branch.
+- **Tests:** `test-backend-ops grad -o CONCAT` (and PAD, CLAMP, SIGMOID, TANH).
+
+### 0398-grad-stats: llama-grad-stats, calibration gradients (output-side Fisher numbers)
+- **Where:** `src/llama-context-grad.cpp` (new: `llama_context::grad_init` sets `cparams.training`, flash attention off, re-reserves; `grad_stats` builds the graph, cross-entropy loss, flags `res->t_inp_embd` as the parameter, `ggml_build_backward_expand`, a sum of squared gradients per MUL_MAT / MUL_MAT_ID with a weight as src0, runs it through the scheduler); `src/llama-context.h` (declarations after `opt_init`); `include/llama.h` (`llama_grad_stats_callback`, `llama_grad_init`, `llama_grad_stats`, before the closing `extern "C"`); `tools/grad-stats/` (the tool, GGUF writer, `--grad-sample` / `--grad-span` taken out of argv before the common parser, `tokenize_spans`); `tools/CMakeLists.txt`, `src/CMakeLists.txt`. In `grad_stats`: the zeroed start states (`grad_start_state`, swapped in for GATED_DELTA_NET_BACK src5 and SSM_SCAN_BACK src0 when they read the recurrent memory), unused input leafs expanded into the graph before allocation, expert ids copied when strided; in the tool, `LLAMA_GRAD_DUMP` (`dump_cb`, set after `llama_grad_init`); the `grad_row_mask` input (0/1 per row, multiplied into the logits before the loss), the sampling pass (all-zero labels and mask, logits read, labels drawn, inputs set again).
+- **Hooks into llama.cpp:** the training path of `build_attn` (`cparams.training`: K and V used directly, `get_n_kv() == n_tokens`), `graph_params`, `output_reserve`, `balloc`, `memory->init_batch`, as `opt_epoch_iter`.
+- **Words:** decode unchanged (only the tool calls it).
+- **Re-check on rebase:** `opt_epoch_iter` and `opt_init` (we mirror them), `build_inp_embd`'s `t_inp_embd`.
+- **Tests:** `lamplight/tests/grad-stats.py`.
+
+### 0399-grad-outprod-q: OUT_PROD with quantized or F16 weights on CUDA and Vulkan
+- **Where:** `ggml/src/ggml-cuda/out-prod.cu` (`ggml_cuda_out_prod_q`, called from `ggml_cuda_out_prod` when src0 is not F32); `ggml/src/ggml-cuda/ggml-cuda.cu` `supports_op` OUT_PROD (any src0 type with a to-F32 converter, whole rows). `ggml/src/ggml-vulkan/vulkan-shaders/out_prod_q.comp` (new: quantized A read in place, get_rows' pairing), `out_prod.comp` (`A_TYPE`), `vulkan-shaders-gen.cpp` (`out_prod_f16`; `out_prod_<type>` in the type loop after get_rows), `ggml-vulkan-types.h` (`pipeline_out_prod_f16`, `pipeline_out_prod_q[]`), `ggml-vulkan.cpp` (pipelines after `out_prod_f32`; `ggml_vk_out_prod_type_ok`, `ggml_vk_out_prod_q` before `ggml_vk_out_prod`, which routes there when src0 is not F32 or src1 not contiguous; `supports_op` OUT_PROD). `tests/test-backend-ops.cpp` (0399 OUT_PROD rows).
+- **Words:** forward unchanged (OUT_PROD is only used by backward passes).
+- **Re-check on rebase:** upstream's OUT_PROD on both backends (it may add quantized support), the push-constant layout `vk_op_binary_push_constants`, `dequant_funcs.glsl`.
+- **Tests:** `test-backend-ops -o OUT_PROD` (`-b Vulkan0`, `GGML_VK_VISIBLE_DEVICES=0` for llvmpipe).
+
 ### 0390-ram-cache-keep-4g: the RAM cache keeps 4 GB free after the load again (LLAMA_MOE_RAM_CACHE_KEEP_MIB)
 - **Where:** `src/llama-moe-cache.cpp` `rc_init`, 0376's keep block: default `keep` 4096 (0384 had 8192).
 - **Words:** more experts in RAM; same bytes, same words.
