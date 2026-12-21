@@ -1,4 +1,4 @@
-RUNNING (so far) PASS
+PASS
 Stock race (Lamplight 0391): Qwen 4 35B-A3B GSQ-RCO IQ3_XXS (abliterated, MTP head inside), card held to 15360 MiB free,
 512-token code write, ~48K read, 3 x 256-token writes in the same chat, greedy. Lamplight de79214 Lamplight 0391 stockrace-bench: race Lamplight against stock llama.cpp on Qwen 4 GSQ-RCO; stock llama.cpp b13565 223a76a; 
 
@@ -11,6 +11,7 @@ Stock race (Lamplight 0391): Qwen 4 35B-A3B GSQ-RCO IQ3_XXS (abliterated, MTP he
 | Tc | stock + -ub 2048 -b 2048 (read tuned) | CUDA | 16.8 | 3403 | 13.6 | 16.0 | 17.5 | 164/271 178/231 182/218 | 31498 | DIFF/DIFF/DIFF/DIFF |
 | Tv | stock + -ub 2048 -b 2048 (read tuned) | Vulkan | 11.6 | 617 | 13.8 | 5.8 | 13.0 | 168/259 162/273 162/278 | 32030 | DIFF/DIFF/DIFF/DIFF |
 | Hc | Lamplight with stock's flags (LLAMA_GUPPI=0) | CUDA | 16.7 | 1307 | 14.8 | 13.8 | 13.5 | 173/242 167/262 167/260 | 31488 | DIFF/DIFF/DIFF/DIFF |
+| Hv | Lamplight with stock's flags (LLAMA_GUPPI=0) | Vulkan | 11.8 | 499 | 8.8 | 14.4 | 14.7 | 169/257 177/234 177/232 | 31960 | DIFF/DIFF/DIFF/DIFF |
 
 Lc: env: LLAMA_GUPPI=1; args: ; load_s 17
 Sc: env: LLAMA_SR_STOCK=1; args: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3; load_s 10
@@ -19,5 +20,6 @@ Sv: env: LLAMA_SR_STOCK=1; args: -c 65536 --spec-type draft-mtp --spec-draft-n-m
 Tc: env: LLAMA_SR_STOCK=1; args: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3 -ub 2048 -b 2048; load_s 10
 Tv: env: LLAMA_SR_STOCK=1; args: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3 -ub 2048 -b 2048; load_s 39
 Hc: env: LLAMA_GUPPI=0; args: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3; load_s 15
+Hv: env: LLAMA_GUPPI=0; args: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3; load_s 30
 
 Per row: <row>.json (steps, words), <row>.err.txt (server log), <row>.notes.txt, <row>.meta.txt. Pod RAM is bigger than the desktop's 32 GB (gpu.txt).

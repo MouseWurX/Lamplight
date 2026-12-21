@@ -1,0 +1,591 @@
+{
+ "kit": "stockrace",
+ "pass": true,
+ "rows": {
+  "Lc": {
+   "what": "Lamplight main, GUPPI default (nothing hand-set)",
+   "backend": "CUDA",
+   "meta": "env: LLAMA_GUPPI=1\nargs: \nload_s 17",
+   "errors": [],
+   "steps": {
+    "code": {
+     "read_n": 45,
+     "read_tps": 34.474516437449445,
+     "wrote_n": 512,
+     "write_tps": 179.0249969345035,
+     "draft_n": 503,
+     "draft_kept": 343,
+     "card": {
+      "used_mb": 30883.0,
+      "busy_pct": 70.0
+     },
+     "md5": "dc9e9bfc"
+    },
+    "read48k": {
+     "read_n": 48558,
+     "read_tps": 4372.187134435525,
+     "wrote_n": 1,
+     "write_tps": 0.0,
+     "draft_n": null,
+     "draft_kept": null,
+     "card": {
+      "used_mb": 31251.0,
+      "busy_pct": 92.0
+     },
+     "md5": "77631ca4"
+    },
+    "write1": {
+     "read_n": 1,
+     "read_tps": 12.305269116235571,
+     "wrote_n": 256,
+     "write_tps": 122.22671185699764,
+     "draft_n": 253,
+     "draft_kept": 170,
+     "card": {
+      "used_mb": 31251.0,
+      "busy_pct": 50.0
+     },
+     "md5": "64472f42"
+    },
+    "write2": {
+     "read_n": 1,
+     "read_tps": 12.669293433505214,
+     "wrote_n": 256,
+     "write_tps": 113.78290222255936,
+     "draft_n": 282,
+     "draft_kept": 160,
+     "card": {
+      "used_mb": 31251.0,
+      "busy_pct": 54.0
+     },
+     "md5": "431c0073"
+    },
+    "write3": {
+     "read_n": 1,
+     "read_tps": 12.73560876209883,
+     "wrote_n": 256,
+     "write_tps": 106.9396717665008,
+     "draft_n": 282,
+     "draft_kept": 159,
+     "card": {
+      "used_mb": 31251.0,
+      "busy_pct": 50.0
+     },
+     "md5": "86accbef"
+    }
+   }
+  },
+  "Sc": {
+   "what": "stock llama.cpp: -c 65536 -np 1, MTP n-max 3, its own fit",
+   "backend": "CUDA",
+   "meta": "env: LLAMA_SR_STOCK=1\nargs: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3\nload_s 10",
+   "errors": [],
+   "steps": {
+    "code": {
+     "read_n": 45,
+     "read_tps": 56.601210511222135,
+     "wrote_n": 512,
+     "write_tps": 18.707887574894702,
+     "draft_n": 492,
+     "draft_kept": 347,
+     "card": {
+      "used_mb": 31273.0,
+      "busy_pct": 7.0
+     },
+     "md5": "42f118c0"
+    },
+    "read48k": {
+     "read_n": 48558,
+     "read_tps": 1585.7889690379584,
+     "wrote_n": 1,
+     "write_tps": 0.0,
+     "draft_n": null,
+     "draft_kept": null,
+     "card": {
+      "used_mb": 31315.0,
+      "busy_pct": 21.0
+     },
+     "md5": "77631ca4"
+    },
+    "write1": {
+     "read_n": 1,
+     "read_tps": 9.912472864605533,
+     "wrote_n": 256,
+     "write_tps": 13.775936712374323,
+     "draft_n": 282,
+     "draft_kept": 160,
+     "card": {
+      "used_mb": 31317.0,
+      "busy_pct": 7.0
+     },
+     "md5": "6a1fc1f7"
+    },
+    "write2": {
+     "read_n": 1,
+     "read_tps": 12.339585389930898,
+     "wrote_n": 256,
+     "write_tps": 15.094470966317843,
+     "draft_n": 275,
+     "draft_kept": 163,
+     "card": {
+      "used_mb": 31317.0,
+      "busy_pct": 2.0
+     },
+     "md5": "edef0e74"
+    },
+    "write3": {
+     "read_n": 1,
+     "read_tps": 11.004853140234843,
+     "wrote_n": 256,
+     "write_tps": 14.074840064280622,
+     "draft_n": 270,
+     "draft_kept": 165,
+     "card": {
+      "used_mb": 31317.0,
+      "busy_pct": 2.0
+     },
+     "md5": "38ae56d9"
+    }
+   }
+  },
+  "Lv": {
+   "what": "Lamplight main, GUPPI default (nothing hand-set)",
+   "backend": "Vulkan",
+   "meta": "env: LLAMA_GUPPI=1\nargs: \nload_s 99",
+   "errors": [],
+   "steps": {
+    "code": {
+     "read_n": 45,
+     "read_tps": 1.5573565056906846,
+     "wrote_n": 512,
+     "write_tps": 42.37771313771305,
+     "draft_n": 460,
+     "draft_kept": 357,
+     "card": {
+      "used_mb": 30715.0,
+      "busy_pct": 0.0
+     },
+     "md5": "b041b9c7"
+    },
+    "read48k": {
+     "read_n": 48558,
+     "read_tps": 1858.268010634507,
+     "wrote_n": 1,
+     "write_tps": 0.0,
+     "draft_n": null,
+     "draft_kept": null,
+     "card": {
+      "used_mb": 31199.0,
+      "busy_pct": 17.0
+     },
+     "md5": "01abfc75"
+    },
+    "write1": {
+     "read_n": 1,
+     "read_tps": 0.9940871695157205,
+     "wrote_n": 256,
+     "write_tps": 21.2796194569825,
+     "draft_n": 233,
+     "draft_kept": 176,
+     "card": {
+      "used_mb": 31199.0,
+      "busy_pct": 53.0
+     },
+     "md5": "fb270aaf"
+    },
+    "write2": {
+     "read_n": 1,
+     "read_tps": 14.253542005188288,
+     "wrote_n": 256,
+     "write_tps": 87.1243233344221,
+     "draft_n": 244,
+     "draft_kept": 173,
+     "card": {
+      "used_mb": 31199.0,
+      "busy_pct": 47.0
+     },
+     "md5": "1bb640e0"
+    },
+    "write3": {
+     "read_n": 1,
+     "read_tps": 10.446046171524078,
+     "wrote_n": 256,
+     "write_tps": 93.26846724795476,
+     "draft_n": 228,
+     "draft_kept": 178,
+     "card": {
+      "used_mb": 31199.0,
+      "busy_pct": 49.0
+     },
+     "md5": "df0f4f79"
+    }
+   }
+  },
+  "Sv": {
+   "what": "stock llama.cpp: -c 65536 -np 1, MTP n-max 3, its own fit",
+   "backend": "Vulkan",
+   "meta": "env: LLAMA_SR_STOCK=1\nargs: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3\nload_s 38",
+   "errors": [],
+   "steps": {
+    "code": {
+     "read_n": 45,
+     "read_tps": 0.9290736503935495,
+     "wrote_n": 512,
+     "write_tps": 12.563420379642961,
+     "draft_n": 457,
+     "draft_kept": 358,
+     "card": {
+      "used_mb": 31637.0,
+      "busy_pct": 0.0
+     },
+     "md5": "f32f8d96"
+    },
+    "read48k": {
+     "read_n": 48558,
+     "read_tps": 463.56687338788475,
+     "wrote_n": 1,
+     "write_tps": 0.0,
+     "draft_n": null,
+     "draft_kept": null,
+     "card": {
+      "used_mb": 31787.0,
+      "busy_pct": 31.0
+     },
+     "md5": "01abfc75"
+    },
+    "write1": {
+     "read_n": 1,
+     "read_tps": 0.39866844738573165,
+     "wrote_n": 256,
+     "write_tps": 5.939022034517037,
+     "draft_n": 272,
+     "draft_kept": 164,
+     "card": {
+      "used_mb": 31787.0,
+      "busy_pct": 0.0
+     },
+     "md5": "72a1d63f"
+    },
+    "write2": {
+     "read_n": 1,
+     "read_tps": 4.037744838752659,
+     "wrote_n": 256,
+     "write_tps": 13.939342323243402,
+     "draft_n": 234,
+     "draft_kept": 177,
+     "card": {
+      "used_mb": 31787.0,
+      "busy_pct": 4.0
+     },
+     "md5": "a0c9c84b"
+    },
+    "write3": {
+     "read_n": 1,
+     "read_tps": 5.058373631709933,
+     "wrote_n": 256,
+     "write_tps": 14.013633121765944,
+     "draft_n": 238,
+     "draft_kept": 175,
+     "card": {
+      "used_mb": 31787.0,
+      "busy_pct": 9.0
+     },
+     "md5": "0f799e93"
+    }
+   }
+  },
+  "Tc": {
+   "what": "stock + -ub 2048 -b 2048 (read tuned)",
+   "backend": "CUDA",
+   "meta": "env: LLAMA_SR_STOCK=1\nargs: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3 -ub 2048 -b 2048\nload_s 10",
+   "errors": [],
+   "steps": {
+    "code": {
+     "read_n": 45,
+     "read_tps": 45.70922432462082,
+     "wrote_n": 512,
+     "write_tps": 16.756389316178637,
+     "draft_n": 489,
+     "draft_kept": 348,
+     "card": {
+      "used_mb": 31322.0,
+      "busy_pct": 1.0
+     },
+     "md5": "42f118c0"
+    },
+    "read48k": {
+     "read_n": 48558,
+     "read_tps": 3402.9688201352483,
+     "wrote_n": 1,
+     "write_tps": 0.0,
+     "draft_n": null,
+     "draft_kept": null,
+     "card": {
+      "used_mb": 31498.0,
+      "busy_pct": 45.0
+     },
+     "md5": "01abfc75"
+    },
+    "write1": {
+     "read_n": 1,
+     "read_tps": 11.659088259298123,
+     "wrote_n": 256,
+     "write_tps": 13.615926640163844,
+     "draft_n": 271,
+     "draft_kept": 164,
+     "card": {
+      "used_mb": 31498.0,
+      "busy_pct": 6.0
+     },
+     "md5": "518867b0"
+    },
+    "write2": {
+     "read_n": 1,
+     "read_tps": 12.453300124533001,
+     "wrote_n": 256,
+     "write_tps": 15.966738091208397,
+     "draft_n": 231,
+     "draft_kept": 178,
+     "card": {
+      "used_mb": 31498.0,
+      "busy_pct": 7.0
+     },
+     "md5": "c4a97193"
+    },
+    "write3": {
+     "read_n": 1,
+     "read_tps": 12.408487405385284,
+     "wrote_n": 256,
+     "write_tps": 17.51847202650387,
+     "draft_n": 218,
+     "draft_kept": 182,
+     "card": {
+      "used_mb": 31500.0,
+      "busy_pct": 2.0
+     },
+     "md5": "dff9a65b"
+    }
+   }
+  },
+  "Tv": {
+   "what": "stock + -ub 2048 -b 2048 (read tuned)",
+   "backend": "Vulkan",
+   "meta": "env: LLAMA_SR_STOCK=1\nargs: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3 -ub 2048 -b 2048\nload_s 39",
+   "errors": [],
+   "steps": {
+    "code": {
+     "read_n": 45,
+     "read_tps": 0.9209927966697392,
+     "wrote_n": 512,
+     "write_tps": 11.575640900875726,
+     "draft_n": 457,
+     "draft_kept": 358,
+     "card": {
+      "used_mb": 31600.0,
+      "busy_pct": 0.0
+     },
+     "md5": "f32f8d96"
+    },
+    "read48k": {
+     "read_n": 48558,
+     "read_tps": 616.5792076864487,
+     "wrote_n": 1,
+     "write_tps": 0.0,
+     "draft_n": null,
+     "draft_kept": null,
+     "card": {
+      "used_mb": 32030.0,
+      "busy_pct": 99.0
+     },
+     "md5": "77631ca4"
+    },
+    "write1": {
+     "read_n": 1,
+     "read_tps": 0.3866325656743742,
+     "wrote_n": 256,
+     "write_tps": 13.78752952018208,
+     "draft_n": 259,
+     "draft_kept": 168,
+     "card": {
+      "used_mb": 32034.0,
+      "busy_pct": 3.0
+     },
+     "md5": "7d374425"
+    },
+    "write2": {
+     "read_n": 1,
+     "read_tps": 10.379150362751306,
+     "wrote_n": 256,
+     "write_tps": 5.807102008328158,
+     "draft_n": 273,
+     "draft_kept": 162,
+     "card": {
+      "used_mb": 32034.0,
+      "busy_pct": 0.0
+     },
+     "md5": "c492a4ac"
+    },
+    "write3": {
+     "read_n": 1,
+     "read_tps": 10.279288262080733,
+     "wrote_n": 256,
+     "write_tps": 13.008307258053902,
+     "draft_n": 278,
+     "draft_kept": 162,
+     "card": {
+      "used_mb": 32034.0,
+      "busy_pct": 3.0
+     },
+     "md5": "3833062b"
+    }
+   }
+  },
+  "Hc": {
+   "what": "Lamplight with stock's flags (LLAMA_GUPPI=0)",
+   "backend": "CUDA",
+   "meta": "env: LLAMA_GUPPI=0\nargs: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3\nload_s 15",
+   "errors": [],
+   "steps": {
+    "code": {
+     "read_n": 45,
+     "read_tps": 60.086203673536964,
+     "wrote_n": 512,
+     "write_tps": 16.699820658305622,
+     "draft_n": 458,
+     "draft_kept": 358,
+     "card": {
+      "used_mb": 31418.0,
+      "busy_pct": 7.0
+     },
+     "md5": "24c253ae"
+    },
+    "read48k": {
+     "read_n": 48558,
+     "read_tps": 1307.2528871260708,
+     "wrote_n": 1,
+     "write_tps": 0.0,
+     "draft_n": null,
+     "draft_kept": null,
+     "card": {
+      "used_mb": 31488.0,
+      "busy_pct": 28.0
+     },
+     "md5": "01abfc75"
+    },
+    "write1": {
+     "read_n": 1,
+     "read_tps": 9.693209906460524,
+     "wrote_n": 256,
+     "write_tps": 14.816036250134436,
+     "draft_n": 242,
+     "draft_kept": 173,
+     "card": {
+      "used_mb": 31492.0,
+      "busy_pct": 8.0
+     },
+     "md5": "ad384766"
+    },
+    "write2": {
+     "read_n": 1,
+     "read_tps": 10.387128270647015,
+     "wrote_n": 256,
+     "write_tps": 13.76119533952026,
+     "draft_n": 262,
+     "draft_kept": 167,
+     "card": {
+      "used_mb": 31492.0,
+      "busy_pct": 8.0
+     },
+     "md5": "3fde90b5"
+    },
+    "write3": {
+     "read_n": 1,
+     "read_tps": 11.807908937406276,
+     "wrote_n": 256,
+     "write_tps": 13.544720923773339,
+     "draft_n": 260,
+     "draft_kept": 167,
+     "card": {
+      "used_mb": 31492.0,
+      "busy_pct": 2.0
+     },
+     "md5": "87f973c7"
+    }
+   }
+  },
+  "Hv": {
+   "what": "Lamplight with stock's flags (LLAMA_GUPPI=0)",
+   "backend": "Vulkan",
+   "meta": "env: LLAMA_GUPPI=0\nargs: -c 65536 --spec-type draft-mtp --spec-draft-n-max 3\nload_s 30",
+   "errors": [],
+   "steps": {
+    "code": {
+     "read_n": 45,
+     "read_tps": 1.7098249276060127,
+     "wrote_n": 512,
+     "write_tps": 11.82865441764363,
+     "draft_n": 445,
+     "draft_kept": 362,
+     "card": {
+      "used_mb": 31640.0,
+      "busy_pct": 0.0
+     },
+     "md5": "1b12cdef"
+    },
+    "read48k": {
+     "read_n": 48558,
+     "read_tps": 499.1317104436192,
+     "wrote_n": 1,
+     "write_tps": 0.0,
+     "draft_n": null,
+     "draft_kept": null,
+     "card": {
+      "used_mb": 31960.0,
+      "busy_pct": 10.0
+     },
+     "md5": "01abfc75"
+    },
+    "write1": {
+     "read_n": 1,
+     "read_tps": 0.9096044221328587,
+     "wrote_n": 256,
+     "write_tps": 8.849070462406617,
+     "draft_n": 257,
+     "draft_kept": 169,
+     "card": {
+      "used_mb": 31960.0,
+      "busy_pct": 10.0
+     },
+     "md5": "93680685"
+    },
+    "write2": {
+     "read_n": 1,
+     "read_tps": 3.5294408306891936,
+     "wrote_n": 256,
+     "write_tps": 14.397796087006503,
+     "draft_n": 234,
+     "draft_kept": 177,
+     "card": {
+      "used_mb": 31960.0,
+      "busy_pct": 3.0
+     },
+     "md5": "4db516ca"
+    },
+    "write3": {
+     "read_n": 1,
+     "read_tps": 10.974057328475485,
+     "wrote_n": 256,
+     "write_tps": 14.69799680137006,
+     "draft_n": 232,
+     "draft_kept": 177,
+     "card": {
+      "used_mb": 31960.0,
+      "busy_pct": 3.0
+     },
+     "md5": "c71f1079"
+    }
+   }
+  }
+ },
+ "problems": []
+}
