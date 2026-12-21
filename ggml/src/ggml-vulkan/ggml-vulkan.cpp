@@ -264,8 +264,16 @@ void * const vk_ptr_base = (void *)(uintptr_t) 0x1000;  // NOLINT
 // (ggml_backend_vk_host_bytes), as they do CUDA's pinned memory (0328)
 static std::atomic<int64_t> g_vk_ring_host_bytes{0};
 
+// Lamplight 0380: and the pinned host memory (ggml_vk_host_malloc: -lm none's expert buffers, 0057's pinned ring),
+// which Windows counts as shared too: a pinned load showed 12.7 GB of "spill" from the start, so the spill watch could
+// not see a real one (npc vk-ra6 s3: the card overfilled ~1.4 GB, ran at a third of the speed, then lost the device).
 static int64_t ggml_backend_vk_host_bytes() {
-    return g_vk_ring_host_bytes.load();
+    int64_t n = g_vk_ring_host_bytes.load();
+    std::shared_lock<std::shared_mutex> guard(vk_instance.host_allocations_mutex);
+    for (const auto & a : vk_instance.host_allocations) {
+        n += (int64_t) a.size;
+    }
+    return n;
 }
 
 

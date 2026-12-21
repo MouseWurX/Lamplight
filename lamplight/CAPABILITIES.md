@@ -73,7 +73,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (16)
 - [Brain families and file types](#brain-families-and-file-types) (29)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (65)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (66)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (40)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (31)
@@ -245,6 +245,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0375 moe-in-graph-striped | the in-graph fill copies by both strides; the host takes the card's state before lending | `LLAMA_GUPPI_PINNED=1`, `LLAMA_MOE_CACHE_IN_GRAPH=1` | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0377 guppi-pinned-stream | a pinned load reads the experts past the file cache (LLAMA_GUPPI_PINNED_STREAM) | `LLAMA_GUPPI_PINNED=1`, `LLAMA_LOAD_STREAM=1`, `LLAMA_GUPPI_PINNED_STREAM=0`, `LLAMA_LOAD_STREAM` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0378 guppi-pinned-cuda | pinned load on by default again, not on Vulkan (LLAMA_GUPPI_PINNED) | `LLAMA_GUPPI_PINNED=0` | ? | - | CUDA | card | Lamplight | not in a commit (notes only) |
+| 0380 vk-pinned-not-spill | Vulkan's pinned host memory isn't counted as a spill | - | ? | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Chat memory (KV cache) and context
 

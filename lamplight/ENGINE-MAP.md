@@ -1657,6 +1657,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0380-vk-pinned-not-spill: Vulkan's pinned host memory isn't counted as a spill
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_host_bytes` (0373's proc): adds every `vk_instance.host_allocations` entry (made by `ggml_vk_host_malloc` in `ggml-vulkan-buffers.cpp`) to the upload ring bytes. Read by `src/llama-live-guard.cpp` `shared_use_mib`.
+- **Words:** no change to what is computed; same words.
+- **Re-check on rebase:** upstream's `vk_instance.host_allocations` (multi-device host imports landed there).
+- **Tests:** `lamplight/tests/vk-upload-ring.py` (software Vulkan; the Windows count needs a card).
+
 ### 0378-guppi-pinned-cuda: pinned load on by default again, not on Vulkan (LLAMA_GUPPI_PINNED)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, the 0371/0374 block: `pin_want` = `LLAMA_GUPPI_PINNED=1`, or the key unset and no Vulkan device (`vk_dev`); then load mode none, the in-graph lookup (0366) and 0377's stream follow as before.
 - **Words:** same words as the memory map (npc vk-ra6, md5).
