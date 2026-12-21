@@ -1,0 +1,10 @@
+Lamplight cascade3 bench: RUNNING
+card: NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 | vulkan device: 1 | cores: 128 | MemTotal:       1056495116 kB | MemAvailable:   969389556 kB | overlay          90G  579M   90G   1% / | build jobs: 14 each (cores 128, memory 122070312 KiB, card arch 89)
+hold: total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
+commit: Lamplight be0d96c
+files: /workspace/w/n4.gguf 18898092640 | /workspace/w/q2.gguf 10636427872 | /workspace/w/q8.gguf 33585503712
+
+row  engine                          write tok/s a/b/c        read tok/s c   load s  card+RAM after load
+q2c  CUDA, experts Q2_0 (fits)       199.1/199.4/199.4                3844   6       44162 MiB, 46068 MiB MemAvailable:   934406976 kB
+
+
