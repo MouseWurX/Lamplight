@@ -1,10 +1,11 @@
-Lamplight nemochonk bench: RUNNING - v1 words differ from l1 on prompt a; v1 words differ from l1 on prompt b; v1 words differ from l1 on prompt c
+Lamplight nemochonk bench: CHECK - v1 words differ from l1 on prompt a; v1 words differ from l1 on prompt b; v1 words differ from l1 on prompt c
 card: NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 | vulkan device: 1 | cores: 128 | MemTotal:       1585029740 kB | MemAvailable:   1350718620 kB | overlay          90G  579M   90G   1% / | build jobs: 14 each (cores 128, memory 183593748 KiB, card arch 89)
 hold: total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
 commits: Lamplight 697fec3, llama.cpp 7eac9b5, chonk.cpp 8ee4521
 
 row  engine                               write tok/s a/b/c        read tok/s c   drafts kept   load s  card+RAM after load
 l1   Lamplight CUDA                       34.7/36.6/33.6                    353   -             22      44014 MiB, 46068 MiB MemAvailable:   1338573224 kB
+h1   Lamplight CUDA, stock's settings by hand 47.6/49.1/46.0                    331   -             50      43026 MiB, 46068 MiB MemAvailable:   1291606756 kB
 v1   Lamplight Vulkan                     34.7/36.9/35.4                    538   -             60      41563 MiB, 46068 MiB MemAvailable:   1282459364 kB
 u1   stock llama.cpp                      53.1/55.4/52.2                    469   -             42      43880 MiB, 46068 MiB MemAvailable:   1293788552 kB
 
@@ -14,3 +15,6 @@ words v1 vs l1 prompt c: DIFFERENT (word 21: 'bullets,' vs 'bullets')
 words u1 vs l1 prompt a: different (word 41: 'manual' vs 'parse')
 words u1 vs l1 prompt b: different (word 7: 'how' vs 'refrigerator')
 words u1 vs l1 prompt c: different (word 31: 'thoroughly' vs 'carefully')
+words h1 vs u1 prompt a: different (word 41: 'parse' vs 'manual')
+words h1 vs u1 prompt b: different (word 7: 'refrigerator' vs 'how')
+words h1 vs u1 prompt c: different (word 31: 'carefully' vs 'thoroughly')
