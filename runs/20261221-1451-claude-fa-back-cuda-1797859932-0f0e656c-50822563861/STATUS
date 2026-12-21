@@ -5,3 +5,9 @@ fb-building 14:52:00
 fb-built 15:01:50
 run-tbo-cu 15:01:50
 run-tbo-vk 15:01:52
+run-grad-cu 15:01:57
+run-check 15:01:58
+run-perf-cu 15:02:06
+fb-done 15:02:07
+bench exited 15:02:07
+DONE 15:02:07
