@@ -19,14 +19,14 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 | Public API | `include/llama.h` | The C API every tool uses | 14 |
 | Model runtime | `src/` | Loading a GGUF, building each step's compute graph, the chat memory (KV cache), the expert cache | 112 |
 | Model families | `src/models/` | One file per architecture (177 files): how its layers are wired | 27 |
-| Tensor library | `ggml/include/ggml.h`, `ggml/src/ggml.c` | ggml: tensor types, the list of operations (`GGML_OP_*`), graph building | 10 |
+| Tensor library | `ggml/include/ggml.h`, `ggml/src/ggml.c` | ggml: tensor types, the list of operations (`GGML_OP_*`), graph building, the backward pass (`ggml_compute_backward`) | 11 |
 | Scheduler | `ggml/src/ggml-backend*.cpp` | Splits a graph between the card and the processor, moves tensors | 11 |
-| Processor backend | `ggml/src/ggml-cpu/` | Every operation on the processor (`ops.cpp`, `ggml-cpu.c`) | 14 |
-| CUDA backend | `ggml/src/ggml-cuda/` | Every operation on NVIDIA cards (171 files: flash attention `fattn*`, expert products, copies) | 34 |
-| Vulkan backend | `ggml/src/ggml-vulkan/` | AMD, Intel and NVIDIA through Vulkan; shaders in `vulkan-shaders/` | 16 |
-| Card sharing | `ggml/src/ggml-rpc/` | `ggml-rpc-server` and its wire protocol, so one computer can use another's card | 15 |
+| Processor backend | `ggml/src/ggml-cpu/` | Every operation on the processor (`ops.cpp`, `ggml-cpu.c`) | 15 |
+| CUDA backend | `ggml/src/ggml-cuda/` | Every operation on NVIDIA cards (171 files: flash attention `fattn*`, its backward `fattn-back.cu` (0404), expert products, copies) | 35 |
+| Vulkan backend | `ggml/src/ggml-vulkan/` | AMD, Intel and NVIDIA through Vulkan; shaders in `vulkan-shaders/` | 17 |
+| Card sharing | `ggml/src/ggml-rpc/` | `ggml-rpc-server` and its wire protocol, so one computer can use another's card | 16 |
 | Conversion | `convert_hf_to_gguf.py`, `conversion/`, `gguf-py/` | Hugging Face weights to GGUF; what each architecture's GGUF maps back to: [TRAINABLE-ARCH-MAP.md](TRAINABLE-ARCH-MAP.md) | 16 |
-| Tests | `tests/` | `test-backend-ops`, `test-llama-archs` and others | 43 |
+| Tests | `tests/` | `test-backend-ops`, `test-llama-archs` and others | 44 |
 | Other card backends | `ggml/src/ggml-metal/`, `ggml-webgpu/`, `ggml-hexagon/`, `ggml-opencl/`, `ggml-sycl/`, `ggml-hip/` | Apple, WebGPU, Qualcomm, OpenCL, Intel SYCL and AMD HIP | 5 (0100, 0130, 0133, 0136, 0139) |
 | Multimodal, quantize, vendored | `tools/mtmd/`, `tools/quantize/`, `vendor/cpp-httplib/` | Picture and video reader (0352: Muse Glimmer 1.5 tower and video), `llama-quantize`, the web library | 2, 2, 1 |
 
@@ -54,8 +54,8 @@ Lines are at b12359. "Patches" is how many of ours change the file.
 | `ggml/src/ggml-rpc/ggml-rpc.cpp` | 3,432 | 13 | Card sharing (protocol version, commands) |
 | `ggml/src/ggml-cuda/fattn*.cu*` | | 8 | 11
 | `include/llama.h` | 1,737 | 16 | Public API (our new calls are added here) |
-| `ggml/include/ggml.h`, `ggml/src/ggml.c` | 2,814, 8,115 | 10, 8 | ggml types and operations (`GGML_TYPE_Q3_0`, `GGML_TYPE_Q2_KV`, `GGML_OP_MOE_DOORBELL`) |
-| `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` | 12,400 | 9, 10 | Processor flash attention and the expert product |
+| `ggml/include/ggml.h`, `ggml/src/ggml.c` | 2,814, 8,115 | 11, 9 | ggml types and operations (`GGML_TYPE_Q3_0`, `GGML_TYPE_Q2_KV`, `GGML_OP_MOE_DOORBELL`, 0403: `GGML_OP_FLASH_ATTN_EXT_BACK` and its `ggml_compute_backward` case) |
+| `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` | 12,400 | 10, 11 | Processor flash attention (0403: and its backward pass) and the expert product |
 | `ggml/src/ggml-backend.cpp` | 2,991 | 10 | The scheduler |
 | `common/speculative.cpp` | | 8 | Guessing ahead (MTP, draft brains, lookups): rounds, gates, trees |
 | `ggml/src/ggml-vulkan/ggml-vulkan.cpp` | | 17 | The Vulkan backend's front door (0335: `ggml_backend_vk_buffer_from_ptr`, scratch growth log; `ggml-vulkan-buffers.cpp` host staging log; 0339: the upload ring in `set_tensor_2d_async`, `ggml_backend_vk_pinned_alloc` for 0057's pinned ring; 0354: the op timer takes an open compute context; 0355: `GGML_VK_PREALLOC_*_MIB` scratch sizes at context init; 0368: `GGML_VK_RANGE_CHECK` in `ggml_vk_tensor_subbuffer`; 0369: the same check on every binding in `ggml_vk_dispatch_pipeline` (`ggml-vulkan-common.h`); 0373: `ggml_backend_vk_host_bytes`, the upload rings' host memory for the spill watch; 0380: the pinned host memory too; 0385: `GGML_VK_MEM_TRACE` card memory outside its buffers) |
@@ -76,6 +76,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/models/inkling2.cpp`, `inkling2-loop.cpp`, `raon1.cpp`, `raon1nano.cpp`, `tools/mtmd/models/inkling2v.cpp`: brain families.
 - `common/parsers/inkling.cpp`: Inkling's tool-call parser.
 - `ggml/src/ggml-cuda/moe-doorbell.{cu,cuh}`: the card and the processor working out experts at the same time.
+- `ggml/src/ggml-cuda/fattn-back.{cu,cuh}`, `ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_back.comp` (0404): the flash attention backward pass on the cards (0403's `GGML_OP_FLASH_ATTN_EXT_BACK`).
 - `ggml/src/ggml-cuda/wddm-budget.{cu,cuh}`: card memory planned by Windows' own budget.
 - `ggml/src/ggml-moe-plan.h`, `ggml/src/ggml-cuda/moe-plan.{cu,cuh}`, `ggml/src/ggml-vulkan/vulkan-shaders/moe_plan.comp`, `moe_fill.comp` (0366; 0375: the fill copies by the host's and the bank's strides): the expert cache's plan and fill inside the graph, as internal ops (`ggml_internal_op_id`, `GGML_INTERNAL_OP_PARAMS` in `ggml-impl.h` / `ggml.h`, after upstream's; CPU reference in `ggml-cpu/ops.cpp`).
 - `ggml/src/ggml-cuda/template-instances/fattn-vec-instance-*q3_0*`, `*q2_kv*`: flash attention for our chat memory types.

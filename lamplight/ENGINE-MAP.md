@@ -1657,6 +1657,22 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0403-flash-attn-back: backward pass of flash attention, sparse top-k masks included (GGML_OP_FLASH_ATTN_EXT_BACK)
+- **Where:** `ggml/include/ggml.h` (`GGML_OP_FLASH_ATTN_EXT_BACK` at the end of `enum ggml_op`, `ggml_flash_attn_ext_back`, `ggml_flash_attn_ext_back_offs`); `ggml/src/ggml.c` (op name and symbol tables, count 103; `ggml_flash_attn_ext_back` after `ggml_flash_attn_ext_get_lse`; `ggml_compute_backward` case `GGML_OP_FLASH_ATTN_EXT`, views of the packed result into q/k/v grads); `ggml/src/ggml-rpc/ggml-rpc.cpp` `bob_wire_ops` (105); `ggml/src/ggml-cpu/ops.cpp` `ggml_compute_forward_flash_attn_ext_back` (`ggml_fa_back_ctx`, before `ggml_compute_forward_moe_doorbell`), `ops.h`; `ggml/src/ggml-cpu/ggml-cpu.c` (forward switch, n_tasks, work size); `tests/test-backend-ops.cpp` `test_flash_attn_ext_back` (before `test_lightning_indexer`) and its cases in `make_test_cases_eval` (before lightning_indexer).
+- **Words:** inference unchanged (runs only in backward graphs).
+- **Re-check on rebase:** upstream's `ggml_compute_backward` / `ggml_build_backward_expand`, `ggml_flash_attn_ext_impl` (op params: scale, max_bias, softcap; src[3] mask, src[4] sinks, src[5] kv_rows), the CPU flash attention's ALiBi slope and softcap; a new upstream op shifts `GGML_OP_COUNT` and the rpc wire list.
+- **Tests:** `test-backend-ops grad -o FLASH_ATTN_EXT` (CPU), `test-backend-ops -o FLASH_ATTN_EXT_BACK`, `lamplight/tests/fa-back.py`.
+
+### 0404-flash-attn-back-cards: 0403 on CUDA and Vulkan
+- **Where:** `ggml/src/ggml-cuda/fattn-back.{cu,cuh}` (new; `fab_rows`, `fab_keys`), `ggml-cuda.cu` (include, compute switch, `supports_op`); `ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_back.comp` (new; spec constants PASS and KV_F16), `vulkan-shaders-gen.cpp` (`flash_attn_back_f32`), `ggml-vulkan-push-constants.h` (`vk_op_flash_attn_back_push_constants`, 128 bytes), `ggml-vulkan-types.h` (`pipeline_flash_attn_back[2][2]`), `ggml-vulkan-common.h`, `ggml-vulkan.cpp` (pipelines before the lightning indexer's, `ggml_vk_flash_attn_back` before `ggml_vk_lightning_indexer`, build-graph switch, `supports_op`).
+- **Words:** inference unchanged.
+- **Re-check on rebase:** ours only (the files are new); `ggml_vk_dispatch_pipeline` / `ggml_vk_sync_buffers` signatures.
+- **Tests:** as 0403 (on CUDA0 / Vulkan0; software Vulkan needs `GGML_VK_VISIBLE_DEVICES=0`).
+
+### 0405-fa-back-check: flash attention gradients against the non-flash path and PyTorch
+- **Where:** `lamplight/tests/fa-back-check.cpp`, `lamplight/tests/fa-back.py`, `lamplight/bench/fa-back/` (stand-in kit: `pod-bench.sh`, `summarize.py`, `CONTEXT.md`) (no engine change).
+- **Tests:** itself: `python3 lamplight/tests/fa-back.py` (needs torch for the PyTorch half; `FA_BACK_BACKENDS=CPU,Vulkan0,CUDA0` picks backends; `--bins <folder>` checks .bin files written on another PC, e.g. a card PC without torch).
+
 ### 0385-vk-mem-trace: card memory outside the Vulkan backend's buffers, per graph (GGML_VK_MEM_TRACE=1)
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `ggml_vk_mem_trace_on` / `ggml_vk_mem_trace_usage` / `ggml_vk_mem_trace_graph` before `ggml_backend_vk_graph_compute`, called at its end. `ggml-vulkan-types.h`: `vk_device_struct::dev_local_bytes`, `vk_buffer_struct::counted_dev_local` (taken off in `~vk_buffer_struct`). `ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer`: counts card-local, non-imported memory.
 - **Words:** no change to what is computed (the trace waits for each graph, so it is slower when on).
