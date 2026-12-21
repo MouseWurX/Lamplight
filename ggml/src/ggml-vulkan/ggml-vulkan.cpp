@@ -4248,6 +4248,33 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_col2im_1d_bf16, "col2im_1d_bf16", col2im_1d_bf16_len, col2im_1d_bf16_data, "main", 2, sizeof(vk_op_col2im_1d_push_constants), {256, 1, 1}, {}, 1, true);
 
     ggml_vk_create_pipeline(device, device->pipeline_out_prod_f32, "out_prod_f32", out_prod_f32_len, out_prod_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_f16, "out_prod_f16", out_prod_f16_len, out_prod_f16_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q1_0], "out_prod_q1_0", out_prod_q1_0_len, out_prod_q1_0_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_PTQ1_0], "out_prod_ptq1_0", out_prod_ptq1_0_len, out_prod_ptq1_0_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q2_0], "out_prod_q2_0", out_prod_q2_0_len, out_prod_q2_0_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q4_0], "out_prod_q4_0", out_prod_q4_0_len, out_prod_q4_0_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q4_1], "out_prod_q4_1", out_prod_q4_1_len, out_prod_q4_1_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q5_0], "out_prod_q5_0", out_prod_q5_0_len, out_prod_q5_0_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q5_1], "out_prod_q5_1", out_prod_q5_1_len, out_prod_q5_1_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q8_0], "out_prod_q8_0", out_prod_q8_0_len, out_prod_q8_0_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q2_K], "out_prod_q2_k", out_prod_q2_k_len, out_prod_q2_k_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q3_K], "out_prod_q3_k", out_prod_q3_k_len, out_prod_q3_k_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q4_K], "out_prod_q4_k", out_prod_q4_k_len, out_prod_q4_k_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q5_K], "out_prod_q5_k", out_prod_q5_k_len, out_prod_q5_k_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_Q6_K], "out_prod_q6_k", out_prod_q6_k_len, out_prod_q6_k_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_IQ1_S], "out_prod_iq1_s", out_prod_iq1_s_len, out_prod_iq1_s_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_IQ1_M], "out_prod_iq1_m", out_prod_iq1_m_len, out_prod_iq1_m_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_IQ2_XXS], "out_prod_iq2_xxs", out_prod_iq2_xxs_len, out_prod_iq2_xxs_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_IQ2_XS], "out_prod_iq2_xs", out_prod_iq2_xs_len, out_prod_iq2_xs_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_IQ2_S], "out_prod_iq2_s", out_prod_iq2_s_len, out_prod_iq2_s_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_IQ3_XXS], "out_prod_iq3_xxs", out_prod_iq3_xxs_len, out_prod_iq3_xxs_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_IQ3_S], "out_prod_iq3_s", out_prod_iq3_s_len, out_prod_iq3_s_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_IQ4_XS], "out_prod_iq4_xs", out_prod_iq4_xs_len, out_prod_iq4_xs_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_IQ4_NL], "out_prod_iq4_nl", out_prod_iq4_nl_len, out_prod_iq4_nl_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_MXFP4], "out_prod_mxfp4", out_prod_mxfp4_len, out_prod_mxfp4_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_NVFP4], "out_prod_nvfp4", out_prod_nvfp4_len, out_prod_nvfp4_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_TQ1_0], "out_prod_tq1_0", out_prod_tq1_0_len, out_prod_tq1_0_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_q[GGML_TYPE_TQ2_0], "out_prod_tq2_0", out_prod_tq2_0_len, out_prod_tq2_0_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
 
     ggml_vk_create_pipeline(device, device->pipeline_snake_f32,  "snake_f32",  snake_f32_len,  snake_f32_data,  "main", 4, sizeof(vk_op_snake_push_constants), {256, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_snake_f16,  "snake_f16",  snake_f16_len,  snake_f16_data,  "main", 4, sizeof(vk_op_snake_push_constants), {256, 1, 1}, {}, 1);
@@ -11628,7 +11655,65 @@ void ggml_vk_add(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_t
     });
 }
 
+// Lamplight 0399 grad-outprod-q: OUT_PROD with src0 in F16 or a quantized type, and src1 strided (the backward pass sends a
+// matrix product's gradient to its input as out_prod(W, g^T): W the frozen, often quantized weight, g^T a transposed view).
+// A quantized W is read in place by out_prod_<type> (each weight decoded as get_rows does), so no dequantized copy is made
+// and the sums are F32, as CUDA's (which dequantizes chunks of rows to F32 for cuBLAS).
+static bool ggml_vk_out_prod_type_ok(ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_F32: case GGML_TYPE_F16:
+        case GGML_TYPE_Q1_0: case GGML_TYPE_PTQ1_0: case GGML_TYPE_Q2_0: case GGML_TYPE_Q4_0: case GGML_TYPE_Q4_1: case GGML_TYPE_Q5_0: case GGML_TYPE_Q5_1: case GGML_TYPE_Q8_0: case GGML_TYPE_Q2_K: case GGML_TYPE_Q3_K: case GGML_TYPE_Q4_K: case GGML_TYPE_Q5_K: case GGML_TYPE_Q6_K: case GGML_TYPE_IQ1_S: case GGML_TYPE_IQ1_M: case GGML_TYPE_IQ2_XXS: case GGML_TYPE_IQ2_XS: case GGML_TYPE_IQ2_S: case GGML_TYPE_IQ3_XXS: case GGML_TYPE_IQ3_S: case GGML_TYPE_IQ4_XS: case GGML_TYPE_IQ4_NL: case GGML_TYPE_MXFP4: case GGML_TYPE_NVFP4: case GGML_TYPE_TQ1_0: case GGML_TYPE_TQ2_0:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void ggml_vk_out_prod_q(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+    vk_pipeline pipeline = src0->type == GGML_TYPE_F32 ? ctx->device->pipeline_out_prod_f32 :
+                           src0->type == GGML_TYPE_F16 ? ctx->device->pipeline_out_prod_f16 : ctx->device->pipeline_out_prod_q[src0->type];
+    GGML_ASSERT(pipeline != nullptr);
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+
+    vk_subbuffer d_A = ggml_vk_tensor_subbuffer(ctx, src0, true);
+    vk_subbuffer d_B = ggml_vk_tensor_subbuffer(ctx, src1, true);
+    vk_subbuffer d_D = ggml_vk_tensor_subbuffer(ctx, dst, true);
+
+    const uint32_t ne = ggml_nelements(dst);
+    std::array<uint32_t, 3> elements;
+    if (ne > 262144) {
+        elements = { 512, 512, CEIL_DIV(ne, 262144) };
+    } else if (ne > 512) {
+        elements = { 512, CEIL_DIV(ne, 512), 1 };
+    } else {
+        elements = { ne, 1, 1 };
+    }
+    // offsets and strides in src0 elements (blocks for a quantized type), src1 and dst floats
+    const uint32_t ts0 = ggml_type_size(src0->type);
+    const uint32_t a_misalign = get_misalign_bytes(ctx, src0) / ts0;
+    const uint32_t b_misalign = get_misalign_bytes(ctx, src1) / sizeof(float);
+    const uint32_t d_misalign = get_misalign_bytes(ctx, dst) / sizeof(float);
+    GGML_ASSERT(a_misalign < 65536 && b_misalign < 256 && d_misalign < 256);
+    const uint32_t s1 = sizeof(float);
+    const vk_op_binary_push_constants pc = {
+        ne,
+        (uint32_t)src0->ne[0], (uint32_t)src0->ne[1], (uint32_t)src0->ne[2], (uint32_t)src0->ne[3],
+        (uint32_t)(src0->nb[0]/ts0), (uint32_t)(src0->nb[1]/ts0), (uint32_t)(src0->nb[2]/ts0), (uint32_t)(src0->nb[3]/ts0),
+        (uint32_t)src1->ne[0], (uint32_t)src1->ne[1], (uint32_t)src1->ne[2], (uint32_t)src1->ne[3],
+        (uint32_t)(src1->nb[0]/s1), (uint32_t)(src1->nb[1]/s1), (uint32_t)(src1->nb[2]/s1), (uint32_t)(src1->nb[3]/s1),
+        (uint32_t)dst->ne[0], (uint32_t)dst->ne[1], (uint32_t)dst->ne[2], (uint32_t)dst->ne[3],
+        (uint32_t)(dst->nb[0]/s1), (uint32_t)(dst->nb[1]/s1), (uint32_t)(dst->nb[2]/s1), (uint32_t)(dst->nb[3]/s1),
+        (a_misalign << 16) | (b_misalign << 8) | d_misalign,
+        0.0f, 0.0f, 0,
+    };
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { d_A, d_B, d_D }, pc, elements);
+}
+
 void ggml_vk_out_prod(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+    if (src0->type != GGML_TYPE_F32 || !ggml_is_contiguous(src1)) {
+        ggml_vk_out_prod_q(ctx, subctx, src0, src1, dst);
+        return;
+    }
     const uint32_t src0_type_size = ggml_type_size(src0->type);
     const uint32_t src1_type_size = ggml_type_size(src1->type);
     const uint32_t dst_type_size = ggml_type_size(dst->type);
@@ -17942,9 +18027,10 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
         case GGML_OP_CUSTOM: // Lamplight 0366: internal ops only
             return ggml_vk_internal_op_supported(device, op);
         case GGML_OP_OUT_PROD:
-            return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32
-                && ggml_is_contiguous(op->src[1]) && op->src[1]->type == GGML_TYPE_F32
-                && op->type == GGML_TYPE_F32;
+            // Lamplight 0399: src0 in F16 or a dequantizable type too, and src1 may be strided (a transposed gradient)
+            return ggml_is_contiguous(op->src[0]) && ggml_vk_out_prod_type_ok(op->src[0]->type)
+                && op->src[1]->type == GGML_TYPE_F32 && op->src[1]->nb[0] > 0 && op->src[1]->nb[1] > 0
+                && op->type == GGML_TYPE_F32 && ggml_is_contiguous(op);
         case GGML_OP_LOG:
         case GGML_OP_TRI:
         case GGML_OP_DIAG:

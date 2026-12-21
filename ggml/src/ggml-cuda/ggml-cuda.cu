@@ -8152,7 +8152,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 }
             }
         case GGML_OP_OUT_PROD:
-            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32;
+            // Lamplight 0399: src0 in any type with a CUDA dequantize, whole rows (frozen weights in the backward pass)
+            return op->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
+                (op->src[0]->type == GGML_TYPE_F32 || (ggml_get_to_fp32_cuda(op->src[0]->type) != nullptr &&
+                    op->src[0]->nb[0] == ggml_type_size(op->src[0]->type) &&
+                    op->src[0]->nb[1] == ggml_row_size(op->src[0]->type, op->src[0]->ne[0])));
         case GGML_OP_GET_ROWS:
             {
                 switch (op->src[0]->type) {

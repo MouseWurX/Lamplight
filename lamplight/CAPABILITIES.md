@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (31)
 - [Loading, RAM and power](#loading-ram-and-power) (9)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
-- [Other](#other) (18)
+- [Other](#other) (19)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -415,8 +415,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0370 borrow-sync | queued cache copies finish before a borrowed step's inputs are set (on) | `LLAMA_MOE_CACHE_BORROW_SYNC=0` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0379 mem-watch | RAM report lines while answering (LLAMA_LOAD_MEM_REPORT=1) | `LLAMA_LOAD_MEM_REPORT=1`, `LLAMA_LOAD_MEM_WATCH_MIB` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
 | 0389 lookahead-drive-skip | guesses on the drive alone are left to the drive tier (LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP) | `LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP=0`, `LLAMA_MOE_ROUTE_AHEAD=1` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
-| 0397 grad-ops | backward cases for sigmoid, tanh, clamp, concat, pad | - | ? | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
-| 0398 grad-stats | llama-grad-stats, calibration gradients (output-side Fisher numbers) | `LLAMA_GRAD_OPS=1` | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0397 grad-ops | backward cases for sigmoid, tanh, clamp, concat, pad | - | ? | - | all | tests only (no card noted) | upstream | not in a commit (notes only) |
+| 0398 grad-stats | llama-grad-stats, calibration gradients (output-side Fisher numbers) | `LLAMA_GRAD_OPS=1`, `--grad-sample`, `--grad-span` | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0399 grad-outprod-q | OUT_PROD with quantized or F16 weights on CUDA and Vulkan | - | ? | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 

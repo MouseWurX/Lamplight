@@ -1,0 +1,58 @@
+#version 450
+
+// Lamplight 0399 grad-outprod-q: OUT_PROD with a quantized src0, read in place (no dequantized copy): d[i0,i1] = sum_k
+// a[i0,k]*b[i1,k], each a[i0,k] decoded with the same dequantize()/get_dm() pairing as get_rows_quant, summed in F32.
+// The backward pass sends a matrix product's gradient to its input as out_prod(W, g^T), W a frozen quantized weight.
+
+#extension GL_EXT_control_flow_attributes : enable
+
+#include "types.glsl"
+#include "generic_binary_head.glsl"
+#include "dequant_funcs.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+void main() {
+#ifdef NEEDS_INIT_IQ_SHMEM
+    init_iq_shmem(gl_WorkGroupSize);
+#endif
+
+    const uint idx = get_idx();
+    if (idx >= p.ne) {
+        return;
+    }
+
+    uint tmp = idx;
+    const uint i0 = tmp % p.ne20; tmp /= p.ne20;
+    const uint i1 = tmp % p.ne21; tmp /= p.ne21;
+    const uint i2 = tmp % p.ne22; tmp /= p.ne22;
+    const uint i3 = tmp;
+
+    const uint a_i2 = i2 / (p.ne22 / p.ne02);
+    const uint a_i3 = i3 / (p.ne23 / p.ne03);
+
+    // where element i0 sits in get_rows_quant's pairs: (iqs, iqs + y_offset)
+    const uint blk = i0 / QUANT_K;
+    const uint pos = i0 % QUANT_K;
+#if QUANT_R == 1
+    const uint iqs = pos & ~1u;
+    const bool hi  = (pos & 1u) != 0;
+#else
+    const uint iqs = pos % (QUANT_K/2);
+    const bool hi  = pos >= QUANT_K/2;
+#endif
+
+    const uint a_base = get_aoffset() + a_i3*p.nb03 + a_i2*p.nb02 + blk;
+    const uint b_base = get_boffset() + i3*p.nb13 + i2*p.nb12 + i1*p.nb10;
+
+    float sum = 0.0f;
+    for (uint k = 0; k < p.ne01; k++) {
+        const uint ib = a_base + k*p.nb01;
+        const vec2 v  = vec2(dequantize(ib, iqs, 0));
+        const vec2 dm = vec2(get_dm(ib, 0));
+        const float a = (hi ? v.y : v.x)*dm.x + dm.y;
+        sum += a * float(data_b[b_base + k*p.nb11]);
+    }
+
+    data_d[get_doffset() + i3*p.nb23 + i2*p.nb22 + i1*p.nb21 + i0*p.nb20] = D_TYPE(sum);
+}
