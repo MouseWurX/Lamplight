@@ -1923,6 +1923,35 @@ extern "C" {
             ggml_opt_epoch_callback   callback_train,
             ggml_opt_epoch_callback   callback_eval);
 
+    //
+    // Lamplight 0398 grad-stats: calibration gradients (no training, the weights stay frozen)
+    //
+
+    // one weight's numbers for one chunk: sum2[e*n_rows + r] = sum over tokens of (dLoss/dy_r)^2 for output row r of
+    // the weight's matrix product (expert e for expert weights, n_expert = 1 otherwise); counts[e] = token rows seen
+    typedef void (*llama_grad_stats_callback)(
+            const char    * name,
+            const float   * sum2,
+            int64_t         n_rows,
+            int64_t         n_expert,
+            const int64_t * counts,
+            void          * user_data);
+
+    // switch the context to calibration: flash attention off, K and V read directly (needs n_ubatch == n_ctx)
+    LLAMA_API int32_t llama_grad_init(struct llama_context * ctx);
+
+    // run one chunk of n_tokens (== n_ctx) forward and backward; the loss is the cross entropy of each token's next token
+    // (labels[i] for token i, < 0 = no label; labels == NULL: tokens[i + 1]). Writes the mean loss, then calls cb once a
+    // weight. Returns 0 on success.
+    LLAMA_API int32_t llama_grad_stats(
+            struct llama_context      * ctx,
+            const llama_token         * tokens,
+            const llama_token         * labels,
+            int32_t                     n_tokens,
+            float                     * loss,
+            llama_grad_stats_callback   cb,
+            void                      * user_data);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1669,6 +1669,19 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0397-grad-ops: backward cases for sigmoid, tanh, clamp, concat, pad
+- **Where:** `ggml/src/ggml.c` `ggml_compute_backward`: `GGML_UNARY_OP_SIGMOID` / `GGML_UNARY_OP_TANH` after SOFTPLUS in the unary switch; `GGML_OP_CONCAT`, `GGML_OP_PAD`, `GGML_OP_CLAMP` before `GGML_OP_NONE`.
+- **Words:** forward unchanged.
+- **Re-check on rebase:** upstream may add its own cases for these ops (then drop ours).
+- **Tests:** `test-backend-ops grad -o CONCAT` (and PAD, CLAMP, SIGMOID, TANH).
+
+### 0398-grad-stats: llama-grad-stats, calibration gradients (output-side Fisher numbers)
+- **Where:** `src/llama-context-grad.cpp` (new: `llama_context::grad_init` sets `cparams.training`, flash attention off, re-reserves; `grad_stats` builds the graph, cross-entropy loss, flags `res->t_inp_embd` as the parameter, `ggml_build_backward_expand`, a sum of squared gradients per MUL_MAT / MUL_MAT_ID with a weight as src0, runs it through the scheduler); `src/llama-context.h` (declarations after `opt_init`); `include/llama.h` (`llama_grad_stats_callback`, `llama_grad_init`, `llama_grad_stats`, before the closing `extern "C"`); `tools/grad-stats/` (the tool, GGUF writer); `tools/CMakeLists.txt`, `src/CMakeLists.txt`.
+- **Hooks into llama.cpp:** the training path of `build_attn` (`cparams.training`: K and V used directly, `get_n_kv() == n_tokens`), `graph_params`, `output_reserve`, `balloc`, `memory->init_batch`, as `opt_epoch_iter`.
+- **Words:** decode unchanged (only the tool calls it).
+- **Re-check on rebase:** `opt_epoch_iter` and `opt_init` (we mirror them), `build_inp_embd`'s `t_inp_embd`.
+- **Tests:** `lamplight/tests/grad-stats.py`.
+
 ### 0390-ram-cache-keep-4g: the RAM cache keeps 4 GB free after the load again (LLAMA_MOE_RAM_CACHE_KEEP_MIB)
 - **Where:** `src/llama-moe-cache.cpp` `rc_init`, 0376's keep block: default `keep` 4096 (0384 had 8192).
 - **Words:** more experts in RAM; same bytes, same words.
