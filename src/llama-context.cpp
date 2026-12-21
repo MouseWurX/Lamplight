@@ -763,6 +763,9 @@ llama_context::llama_context(
         if (cparams.moe_cache_size > 0) {
             moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
 
+            // Lamplight 0393: the RAM cache waits for the second stream before it gives RAM back mid-step
+            moe_cache->set_ram_drain([](void * ud) { static_cast<llama_context *>(ud)->stream_ahead_drain(); }, this);
+
             // Lamplight 0022: LLAMA_MOE_CACHE_LEND=<tokens> lends the cache to prompt reading. Up to that many tokens a
             // decode reads with the cache in place, in working memory laid out for that step; a bigger decode frees the
             // cache, reads in steps of -ub, and the cache comes back (the same experts, uploaded again) when writing starts.
@@ -1234,6 +1237,7 @@ void llama_context::sched_reserve() {
                     moe_cache.reset();
                     moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft,
                             cparams.moe_cache_size, cparams.moe_cache_cpu_share);
+                    moe_cache->set_ram_drain([](void * ud) { static_cast<llama_context *>(ud)->stream_ahead_drain(); }, this); // 0393
                     if (cparams.moe_cache_borrow) {
                         for (size_t i = 0; i < backend_ptrs.size(); ++i) {
                             if (backend_ptrs[i] == moe_cache->borrow_backend()) {

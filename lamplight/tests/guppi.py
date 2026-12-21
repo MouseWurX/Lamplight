@@ -14,6 +14,7 @@
 #   pins: trim_ram {"pin": N} pins ranked experts, {"unpin": N} gives the coldest back, pin again resumes;
 #   RAM watch (LLAMA_GUPPI_RAM=1): free RAM under the line unpins everything, plenty pins again;
 #   (0386) the drive tier's RAM cache gives RAM back under the free line and takes it again after a while, same words;
+#   (0393) and by itself mid-step (the engine), under the same line;
 #   (0387) any brain read through the map drops its mapped expert pages under the free line, mid-reply too, same words;
 #   weights first: the whole brain stays on the card while it holds LLAMA_GUPPI_CHAT_FLOOR (64K) of chat;
 #   the guesser (a draft brain) is measured and counted; over the card: warned, refused with GUPPI (MTP: guppi-mtp.py);
@@ -21,6 +22,7 @@
 #     margin; a card short of the free memory it keeps while idle gives the expert cache back (LLAMA_GUPPI_FREE_FIX=0 off),
 #     settled at load after the warm-up; shared use with a roomy card is no spill; with the experts in RAM the pinned
 #     ring on Vulkan too (0339, LLAMA_GUPPI_VK_PINNED=0 off);
+#   Vulkan driver share (0392): once in, the spare held for it goes back to the expert cache (LLAMA_GUPPI_VK_DRIVER_GIVE=0 off);
 #   picture reader (0353): its card memory comes off the room the plan sizes in (LLAMA_GUPPI_MMPROJ=0 off);
 #   (0361) a dense brain that doesn't fit beside it sends the reader to RAM (LLAMA_GUPPI_MMPROJ_RAM=0 off);
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
@@ -286,7 +288,8 @@ try:
     env = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '200',
            'LLAMA_GUPPI_TEST_RAM_FREE': rcf, 'LLAMA_GUPPI_PINNED': '0', 'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_DRIVE_ALL': '1',
            'LLAMA_MOE_RAM_CACHE_MIB': '64', 'LLAMA_MOE_RAM_CACHE_CHUNK_MIB': '8', 'LLAMA_MOE_RAM_CACHE_KEEP_MIB': '0',
-           'LLAMA_GUPPI_RAM_CACHE_HOLD_MS': '600', 'LLAMA_GUPPI_RAM_CACHE_STEP_MIB': '16'}
+           'LLAMA_GUPPI_RAM_CACHE_HOLD_MS': '600', 'LLAMA_GUPPI_RAM_CACHE_STEP_MIB': '16',
+           'LLAMA_MOE_RAM_CACHE_FREE_MIB': '0'}  # 0393's engine-side give-back reads real free RAM: off here, its own rows below
     p, log = serve(18396, env, ['-np', '1'])
     time.sleep(1.0)
     w0, _ = ask(18396, 24)
@@ -311,6 +314,22 @@ try:
     r3 = plan_of(18396).get('live', {})
     stop(p)
     check('0386: LLAMA_GUPPI_RAM_CACHE_LIVE=0 leaves it as made', r3.get('ram_cache_live') is False and r3.get('ram_cache_mib') == r0.get('ram_cache_mib'), r3)
+    # ---- 0393: GUPPI has the RAM cache give RAM back by itself mid-step too, under the same free line ----
+    e93 = {k: v for k, v in env.items() if k != 'LLAMA_MOE_RAM_CACHE_FREE_MIB'}
+    p, log = serve(18393, {**e93, 'LLAMA_MOE_RAM_CACHE_FREE_TEST_AVAIL_MIB': '1000', 'LLAMA_GUPPI_RAM_CACHE_HOLD_MS': '600000'}, ['-np', '1'])
+    time.sleep(0.5)
+    w3, _ = ask(18393, 24)
+    r4 = plan_of(18393).get('live', {})
+    stop(p)
+    t = text(log)
+    check('0393: GUPPI sets LLAMA_MOE_RAM_CACHE_FREE_MIB to its free line', 'LLAMA_MOE_RAM_CACHE_FREE_MIB=3072' in t and
+          'gives RAM back mid-step when free RAM falls under 2816 MiB' in t, t[-600:])
+    check('0393: under the line the engine gives RAM back mid-step, GUPPI holds off taking it again, same words (%s MiB)' % r4.get('ram_cache_mib'),
+          'gave RAM back to the system mid-step' in t and r4.get('ram_cache_mib', -1) == 0 and w3[1] == w0[1], (r4, w3[0]))
+    p, log = serve(18393, {**e93, 'LLAMA_GUPPI_RAM_CACHE_LIVE': '0'}, ['-np', '1'])
+    time.sleep(0.3)
+    stop(p)
+    check('0393: LLAMA_GUPPI_RAM_CACHE_LIVE=0 leaves the engine side off too', 'LLAMA_MOE_RAM_CACHE_FREE_MIB=' not in text(log), '')
 
     # ---- 0387: any brain read through the map: under the free line its mapped expert pages go back, mid-reply too ----
     trf = os.path.join(WORK, 'ram-trim.txt'); open(trf, 'w').write('100000\n')
@@ -386,6 +405,34 @@ try:
     time.sleep(1.5)
     stop(p)
     check('shared use of 600 MiB with 4000 MiB of the card free is not a spill (0335)', 'spilled 600' not in text(log), '')
+
+    # ---- 0392: once the Vulkan driver's share of the card is in, the spare held for it goes back to the expert cache ----
+    drvf = os.path.join(WORK, 'driver.txt'); open(drvf, 'w').write('0\n')
+    open(freef, 'w').write('6000\n')
+    denv = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '150',
+            'LLAMA_GUPPI_MARGIN_MIB': '3000', 'LLAMA_GUPPI_TEST_FREE': freef, 'LLAMA_GUPPI_TEST_DRIVER': drvf}
+    p, log = serve(18321, denv, ['-np', '1'])
+    time.sleep(0.8)
+    st0 = plan_of(18321).get('live', {}).get('last') or {}
+    open(drvf, 'w').write('2400\n'); time.sleep(1.5)
+    st = plan_of(18321).get('live', {}).get('last') or {}
+    (n_tok, _, _), _ = ask(18321, 16)
+    stop(p)
+    t = text(log)
+    check('0392: no driver share yet, nothing given back', not st0.get('driver_mib'), st0)
+    check('0392: driver share 2400 MiB in, the card roomy: the spare goes back to the expert cache, context made again, still answers',
+          st.get('driver_mib') == 2400 and st.get('driver_give_mib', 0) >= 512 and st.get('remade') is True and n_tok == 16 and
+          len(re.findall('the driver holds 2400 MiB of the card', t)) == 1, st)
+    open(drvf, 'w').write('2400\n')
+    p, log = serve(18322, {**denv, 'LLAMA_GUPPI_VK_DRIVER_GIVE': '0'}, ['-np', '1'])
+    time.sleep(1.5)
+    stop(p)
+    check('0392: LLAMA_GUPPI_VK_DRIVER_GIVE=0 gives nothing back', 'the driver holds' not in text(log), '')
+    open(freef, 'w').write('2000\n')
+    p, log = serve(18323, denv, ['-np', '1'])
+    time.sleep(1.5)
+    stop(p)
+    check('0392: a card without room past what it keeps gives nothing back', 'the driver holds' not in text(log), '')
 
     # ---- game (LLAMA_GUPPI_GAME=1) ----
     cardf = os.path.join(WORK, 'card.txt'); open(cardf, 'w').write('8000\n')
