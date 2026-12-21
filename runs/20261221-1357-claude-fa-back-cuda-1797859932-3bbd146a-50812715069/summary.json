@@ -1,0 +1,11 @@
+{
+ "kit": "fa-back",
+ "verdict": "CHECK",
+ "steps": {
+  "tbo-cu": "PASS (exit 0)",
+  "tbo-vk": "PASS (exit 0)",
+  "grad-cu": "PASS (exit 0)",
+  "check": "FAIL (exit 1)",
+  "perf-cu": "exit 0"
+ }
+}

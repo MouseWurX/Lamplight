@@ -1,0 +1,42 @@
+CHECK
+Lamplight fa-back kit (flash attention backward, 0403-0405), commit 3bbd146
+card: NVIDIA GeForce RTX 5090, 595.112.13, 32607 MiB, 12.0 | vulkan device: 1, cores: 256
+tbo-cu   backward op vs processor, CUDA0                PASS (exit 0)
+tbo-vk   backward op vs processor, Vulkan0              PASS (exit 0)
+grad-cu  finite differences, CUDA0                      PASS (exit 0)
+check    fa-back.py: flash vs non-flash and PyTorch     FAIL (exit 1)
+perf-cu  speed, CUDA0 (information)                     exit 0
+
+nemochonk-topk   CPU      flash vs non-flash grads: PASS (worst rel err 3.54e-07)
+nemochonk-topk2  CPU      flash vs non-flash grads: PASS (worst rel err 3.24e-07)
+dense-gqa        CPU      flash vs non-flash grads: PASS (worst rel err 2.70e-07)
+dense-prefix     CPU      flash vs non-flash grads: PASS (worst rel err 2.49e-07)
+alibi-softcap    CPU      flash vs non-flash grads: skip (worst rel err 0.00e+00)
+sinks-topk       CPU      flash vs non-flash grads: skip (worst rel err 0.00e+00)
+topk-f16kv       CPU      flash vs non-flash grads: skip (worst rel err 0.00e+00)
+alibi-softcap-CPU            torch: PASS  dq 1.6e-07 dk 1.6e-07 dv 1.2e-07  (out 1.0e-07)
+dense-gqa-CPU                torch: PASS  dq 1.8e-07 dk 2.0e-07 dv 1.8e-07  (out 9.6e-08)
+dense-prefix-CPU             torch: PASS  dq 2.3e-07 dk 2.1e-07 dv 1.8e-07  (out 1.6e-07)
+nemochonk-topk-CPU           torch: PASS  dq 1.8e-07 dk 3.0e-07 dv 2.7e-07  (out 1.1e-07)
+nemochonk-topk2-CPU          torch: PASS  dq 1.8e-07 dk 2.1e-07 dv 1.7e-07  (out 1.0e-07)
+sinks-topk-CPU               torch: PASS  dq 1.4e-07 dk 1.8e-07 dv 1.5e-07  (out 8.8e-08)
+topk-f16kv-CPU               torch: PASS  dq 1.7e-07 dk 1.9e-07 dv 1.7e-07  (out 9.6e-08)  f16 K/V
+nemochonk-topk   CUDA0    flash vs non-flash grads: PASS (worst rel err 3.41e-07)
+nemochonk-topk2  CUDA0    flash vs non-flash grads: PASS (worst rel err 2.91e-07)
+dense-gqa        CUDA0    flash vs non-flash grads: PASS (worst rel err 2.78e-07)
+dense-prefix     CUDA0    flash vs non-flash grads: PASS (worst rel err 3.12e-07)
+nemochonk-topk   Vulkan0  flash vs non-flash grads: PASS (worst rel err 3.46e-07)
+nemochonk-topk2  Vulkan0  flash vs non-flash grads: PASS (worst rel err 2.90e-07)
+dense-gqa        Vulkan0  flash vs non-flash grads: PASS (worst rel err 2.81e-07)
+dense-prefix     Vulkan0  flash vs non-flash grads: PASS (worst rel err 3.14e-07)
+alibi-softcap    Vulkan0  flash vs non-flash grads: skip (worst rel err 0.00e+00)
+sinks-topk       Vulkan0  flash vs non-flash grads: skip (worst rel err 0.00e+00)
+topk-f16kv       Vulkan0  flash vs non-flash grads: skip (worst rel err 0.00e+00)
+alibi-softcap-Vulkan0        torch: PASS  dq 2.2e-07 dk 2.2e-07 dv 1.5e-07  (out 8.1e-04)
+dense-gqa-Vulkan0            torch: PASS  dq 2.6e-07 dk 2.9e-07 dv 2.3e-07  (out 7.7e-04)
+dense-prefix-Vulkan0         torch: PASS  dq 2.8e-07 dk 2.7e-07 dv 3.2e-07  (out 1.1e-03)
+nemochonk-topk-Vulkan0       torch: PASS  dq 2.7e-07 dk 3.5e-07 dv 3.2e-07  (out 8.3e-04)
+nemochonk-topk2-Vulkan0      torch: PASS  dq 3.0e-07 dk 3.2e-07 dv 2.5e-07  (out 8.2e-04)
+sinks-topk-Vulkan0           torch: PASS  dq 2.4e-07 dk 2.6e-07 dv 1.8e-07  (out 7.6e-04)
+topk-f16kv-Vulkan0           torch: PASS  dq 2.3e-07 dk 2.6e-07 dv 2.3e-07  (out 7.5e-04)  f16 K/V
+1 FAILED
