@@ -80,6 +80,44 @@ code, baseb, err, tot0, _ = run(BW, ('-b', '256', '-ub', '64'), p=longp, mib='8'
 code, out, err, tot, ig = run({**BW, **ON}, ('-b', '256', '-ub', '64'), p=longp, mib='8', n='32')
 check('borrowed reading, then writing: on, the same words', code == 0 and out == baseb and ig is not None and ig[0] + ig[1] > 0 and 'borrowed reading on' in err, (tot, tot0, ig, err[-600:]))
 
+# Lamplight 0375: several requests to one server with borrowed reading. Lending lays the banks out slot by slot (0051),
+# so a slot lies further apart than a host expert: the fill must copy by both strides (the desktop's Qwen 4 wrote only
+# "!!!" on CUDA). And a long read after writing on the card must lend from the card's newer state, not a stale host copy.
+def serve(env, port):
+    import json, time, urllib.request
+    logf = open(os.path.join(WORK, f'srv-{port}.log'), 'w')
+    p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, '-c', '2048', '-t', '2', '-ngl', '99', '--n-cpu-moe', '4',
+        '--moe-cache-mib', '8', '--moe-cache-cpu-share', '0', '-lm', 'none', '-lv', '4', '-b', '256', '-ub', '64', '--port', str(port), '-np', '1'],
+        env={**os.environ, 'LLAMA_GUPPI': '0', 'GGML_VK_VISIBLE_DEVICES': os.environ.get('GGML_VK_VISIBLE_DEVICES', '0'), **env},
+        stdout=logf, stderr=subprocess.STDOUT)
+    def post(prompt, n):
+        req = urllib.request.Request(f'http://127.0.0.1:{port}/completion', headers={'Content-Type': 'application/json'},
+            data=json.dumps({'prompt': prompt, 'n_predict': n, 'temperature': 0, 'cache_prompt': False}).encode())
+        return json.load(urllib.request.urlopen(req, timeout=600))['content']
+    outs = None
+    try:
+        for _ in range(300):
+            try:
+                urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=2)
+                break
+            except Exception:
+                time.sleep(1)
+        outs = [post(' '.join(f'word{i}' for i in range(20)), 16), post(' '.join(f'word {i}' for i in range(400)), 32),
+                post(' '.join(f'thing {i}' for i in range(300)), 32)]
+    except Exception as e:
+        outs = [repr(e)]
+    finally:
+        p.terminate()
+        p.wait()
+    return outs, open(os.path.join(WORK, f'srv-{port}.log')).read()
+if os.path.exists(os.path.join(BIN, 'llama-server')):
+    sb, _ = serve(BW, 18375)
+    so, slog = serve({**BW, **ON}, 18376)
+    check('one server, write, long read, write, long read (borrowed reading): the same words for every request',
+          len(sb) == 3 and so == sb and 'planned inside the graph' in slog and 'lent' in slog, (so, sb, slog[-600:]))
+else:
+    print('SKIP the server check: no llama-server in', BIN)
+
 code, out, err, _, ig = run(ON, share='0.5')
 check('with a processor share it says NOT USED and answers', code == 0 and 'LLAMA_MOE_CACHE_IN_GRAPH NOT USED' in err and ig is None, err[-400:])
 code, out, err, _, ig = run(ON, lm='mmap')

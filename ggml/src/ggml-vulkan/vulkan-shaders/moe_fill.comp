@@ -13,6 +13,7 @@ layout (push_constant) uniform parameter {
     uint dst_off;   // in words
     uint slot_lo;   // this dispatch writes slots [slot_lo, slot_hi) only: a bank bigger than one binding goes in parts
     uint slot_hi;
+    uint slot_words; // Lamplight 0375: the bank's stride in words (bigger than an expert when striped, 0051)
 } p;
 
 layout (binding = 0) readonly buffer P {int data_plan[];};
@@ -32,7 +33,7 @@ void main() {
         if (slot < p.slot_lo || slot >= p.slot_hi) {
             continue;
         }
-        const uint d = p.dst_off + (slot - p.slot_lo)*p.row_words;
+        const uint d = p.dst_off + (slot - p.slot_lo)*p.slot_words;
         for (uint i = i0; i < p.row_words; i += di) {
             data_d[d + i] = data_s[s + i];
         }

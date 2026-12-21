@@ -1657,6 +1657,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0375-moe-in-graph-striped: the in-graph fill copies by both strides; the host takes the card's state before lending
+- **Where:** `src/llama-moe-cache.cpp` `ig_build_fill` (third int64 param: `w->nb[2]`); `bw_clear_group`, `bw_rewarm` and `upload_slots` start with `ig_host()`. `ggml/src/ggml-cuda/moe-plan.cu` `moe_fill_kernel` (`row_size` host, `slot_size` bank), `moe_fill_host`, `ggml_cuda_moe_fill_supported` (no contiguous bank needed; expert = `nb[1]*ne[1]`). `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_moe_fill_host`, the fill's supports check and `ggml_vk_moe_fill` (binding ends at the last slot's expert); `vulkan-shaders/moe_fill.comp` and `ggml-vulkan-push-constants.h` (`slot_words`). `ggml/src/ggml-cpu/ops.cpp` `ggml_cpu_moe_fill_supported`, the fill in `ggml_compute_forward_internal`. Layout note in `ggml/src/ggml-moe-plan.h`.
+- **Words:** the plan's experts land in their slots; same words as the host plan.
+- **Re-check on rebase:** ours only (0051 `bw_stripe` sets the bank and view strides).
+- **Tests:** `lamplight/tests/moe-in-graph.py` (server row: write, long read, write with `LLAMA_MOE_CACHE_BORROW=1`).
+
 ### 0374-guppi-pinned-off: 0371's pinned load opt-in; 0200's keys read live
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0371 block: `LLAMA_GUPPI_PINNED == "1"`. `src/llama-load-stream.cpp` `llama_load_stream_on`, `llama_load_mem_report_on` (no static).
 - **Words:** unchanged.

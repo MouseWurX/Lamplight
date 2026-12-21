@@ -3947,7 +3947,8 @@ struct llama_moe_cache::impl {
             plan = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_expert_used, 2);
         }
         ggml_tensor * res = ggml_custom_inplace(ctx, plan, &cached, 1, nullptr, 1, const_cast<char *>("lamplight_moe_fill"));
-        const int64_t addr[2] = { (int64_t) (intptr_t) w->data, (int64_t) ggml_nbytes(w) };
+        // Lamplight 0375: the size of one host expert too; a striped bank's stride (0051) is bigger than an expert
+        const int64_t addr[3] = { (int64_t) (intptr_t) w->data, (int64_t) ggml_nbytes(w), (int64_t) w->nb[2] };
         memcpy(res->op_params + GGML_INTERNAL_OP_PARAMS, addr, sizeof(addr));
         return res;
     }
@@ -6218,6 +6219,7 @@ struct llama_moe_cache::impl {
         if (!bw_rewarm_on || !bw_on || bw_g < 0) {
             return;
         }
+        ig_host(); // Lamplight 0375: rewarm fills the slots the card's plan (0366) sees as free, so start from its state
         for (int32_t ig : bw_order) {
             std::vector<int32_t> keys;
             for (const auto & [kg, key] : all) {
@@ -6400,6 +6402,7 @@ struct llama_moe_cache::impl {
 
     // empty the first dead slots of group ig: their hot experts move card to card into colder slots further on
     void bw_clear_group(int32_t ig, int32_t dead, size_t peak) {
+        ig_host(); // Lamplight 0375: the card's plan (0366) may hold a newer state; clear that one, not a stale copy
         group & g = groups[ig];
         moe_cache_lru & lru = g.lru;
         std::vector<int32_t> src;
@@ -6522,6 +6525,7 @@ struct llama_moe_cache::impl {
     // backend_of(device index) gives the backend whose stream does the uploads; returns the bytes and experts uploaded
     template <typename F>
     std::pair<size_t, size_t> upload_slots(F backend_of) {
+        ig_host(); // Lamplight 0375: the slots as the card's plan (0366) left them
         size_t bytes = 0;
         size_t n = 0;
         for (group & g : groups) {
