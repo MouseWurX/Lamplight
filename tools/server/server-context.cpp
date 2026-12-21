@@ -1879,6 +1879,11 @@ private:
         in.warm_pinned_mib = wp.pinned_mib;
         in.warm_more     = wp.n_ranked > wp.n_pinned;
         in.manual_game   = gup_manual;
+        if (gup.rc_live) { // Lamplight 0386
+            const llama_ram_cache_live rc = llama_moe_ram_cache_resize(ctx_tgt, 0);
+            in.rc_now_mib = rc.on ? rc.now_mib : -1;
+            in.rc_max_mib = rc.on ? rc.max_mib : -1;
+        }
         in.heat_c        = gup.heat ? guppi_heat_c() : -1;
         in.write_steps   = gup_write_steps;
         in.write_ms      = gup_write_us / 1000.0;
@@ -1977,6 +1982,11 @@ private:
                 return did;
             }
         }
+        if (out.rc_mib != 0) { // Lamplight 0386
+            const llama_ram_cache_live rc = llama_moe_ram_cache_resize(ctx_tgt, out.rc_mib);
+            did["ram_cache_changed_mib"] = rc.changed_mib;
+            did["ram_cache_mib"]         = rc.now_mib;
+        }
         if (out.unpin_mib > 0) {
             const llama_warm_pin r = llama_model_warm_pin(model_tgt, -out.unpin_mib);
             did["unpinned_mib"] = -r.changed_mib;
@@ -2013,6 +2023,11 @@ private:
         j["live"]["warm_pinned_mib"] = wp.pinned_mib;
         j["live"]["warm_pinned"] = wp.n_pinned;
         j["live"]["warm_ranked"] = wp.n_ranked;
+        {
+            const llama_ram_cache_live rc = llama_moe_ram_cache_resize(ctx_tgt, 0); // Lamplight 0386
+            j["live"]["ram_cache_mib"]     = rc.on ? rc.now_mib : -1;
+            j["live"]["ram_cache_max_mib"] = rc.on ? rc.max_mib : -1;
+        }
         j["live"]["last"] = gup_last;
         j["live"]["steps"] = gup_steps.to_json(ggml_time_us()/1000);
         return j;
@@ -2028,14 +2043,15 @@ private:
             gup_pause = false;
         }
         const bool spill_watch = getenv("LLAMA_MOE_CACHE_FILL") != nullptr; // GUPPI filled the card: watch for spill
-        if (!gup.ram && !gup.game && !spill_watch && !gup.heat) {
+        if (!gup.ram && !gup.game && !spill_watch && !gup.heat && !gup.rc_live) {
             return;
         }
         gup_on = true;
         const char * te = getenv("LLAMA_GUPPI_TICK_MS");
         const int64_t every = te && atoll(te) > 0 ? atoll(te) : 2000;
         SRV_INF("guppi: live every %lld ms:%s%s\n", (long long) every,
-                gup.ram  ? (" keeps " + std::to_string((int) gup.ram_free_mib) + " MiB of RAM free (unpins, pins, trims)").c_str() : "",
+                gup.ram  ? (" keeps " + std::to_string((int) gup.ram_free_mib) + " MiB of RAM free (unpins, pins, trims)").c_str() :
+                gup.rc_live ? (" keeps " + std::to_string((int) gup.ram_free_mib) + " MiB of RAM free (the RAM cache gives RAM back and takes it again)").c_str() : "",
                 gup.game ? (gup_pause ? " gives the card back to a game (replies pause)" : " gives the card back to a game (replies go on on the processor)") : "");
         if (spill_watch) {
             SRV_INF("%s", "guppi: watches the card for spill into shared RAM\n");

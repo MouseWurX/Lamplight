@@ -7177,6 +7177,29 @@ int64_t llama_live_guard_free_mib(llama_context * ctx) {
     return g ? g->free_mib() : -1;
 }
 
+llama_moe_cache * llama_context::moe_cache_get() const {
+    return moe_cache.get();
+}
+
+void llama_context::stream_ahead_drain() {
+    if (stream_ahead) {
+        stream_ahead->drain();
+    }
+}
+
+llama_ram_cache_live llama_moe_ram_cache_resize(llama_context * ctx, int64_t mib) {
+    llama_ram_cache_live r = {};
+    llama_moe_cache * mc = ctx ? ctx->moe_cache_get() : nullptr;
+    if (mc == nullptr) {
+        return r;
+    }
+    if (mib < 0) {
+        ctx->stream_ahead_drain(); // 0067: what it copies from the RAM cache is done
+    }
+    r.on = mc->ram_cache_resize(mib, &r.changed_mib, &r.now_mib, &r.max_mib);
+    return r;
+}
+
 void llama_set_step_use(llama_context * ctx, uint32_t step) {
     ctx->step_use = step;
 }

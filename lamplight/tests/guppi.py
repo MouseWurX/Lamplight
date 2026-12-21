@@ -13,6 +13,7 @@
 #     (n_ctx_slot, cache type, reading step);
 #   pins: trim_ram {"pin": N} pins ranked experts, {"unpin": N} gives the coldest back, pin again resumes;
 #   RAM watch (LLAMA_GUPPI_RAM=1): free RAM under the line unpins everything, plenty pins again;
+#   (0386) the drive tier's RAM cache gives RAM back under the free line and takes it again after a while, same words;
 #   weights first: the whole brain stays on the card while it holds LLAMA_GUPPI_CHAT_FLOOR (64K) of chat;
 #   the guesser (a draft brain) is measured and counted; over the card: warned, refused with GUPPI (MTP: guppi-mtp.py);
 #   Vulkan (0335): the warm-up reads one whole step (LLAMA_GUPPI_VK_WARM=0 off), LLAMA_GUPPI_VK_MARGIN_MIB raises the
@@ -278,6 +279,37 @@ try:
     check('RAM watch: pins the busy experts at load (%s)' % s0.get('warm_pinned'), s0.get('warm_pinned', 0) > 0, s0)
     check('RAM watch: under the free line, every pin given back', s1.get('warm_pinned') == 0, s1)
     check('RAM watch: plenty free again, pins again', s2.get('warm_pinned', 0) > 0, s2)
+
+    # ---- 0386: the drive tier's RAM cache gives RAM back under the free line and takes it again later ----
+    rcf = os.path.join(WORK, 'ram-rc.txt'); open(rcf, 'w').write('100000\n')
+    env = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '200',
+           'LLAMA_GUPPI_TEST_RAM_FREE': rcf, 'LLAMA_GUPPI_PINNED': '0', 'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_DRIVE_ALL': '1',
+           'LLAMA_MOE_RAM_CACHE_MIB': '64', 'LLAMA_MOE_RAM_CACHE_CHUNK_MIB': '8', 'LLAMA_MOE_RAM_CACHE_KEEP_MIB': '0',
+           'LLAMA_GUPPI_RAM_CACHE_HOLD_MS': '600', 'LLAMA_GUPPI_RAM_CACHE_STEP_MIB': '16'}
+    p, log = serve(18396, env, ['-np', '1'])
+    time.sleep(1.0)
+    w0, _ = ask(18396, 24)
+    r0 = plan_of(18396).get('live', {})
+    open(rcf, 'w').write('1000\n'); time.sleep(1.5)
+    r1 = plan_of(18396).get('live', {})
+    w1, _ = ask(18396, 24)
+    open(rcf, 'w').write('100000\n'); time.sleep(4.0)
+    r2 = plan_of(18396).get('live', {})
+    w2, _ = ask(18396, 24)
+    stop(p)
+    t = text(log)
+    check('0386: the RAM cache follows free RAM (on by default with it)', r0.get('ram_cache_live') is True and r0.get('ram_cache_mib', 0) > 0, r0)
+    check('0386: under the free line it gives RAM back (%s -> %s MiB)' % (r0.get('ram_cache_mib'), r1.get('ram_cache_mib')),
+          0 <= r1.get('ram_cache_mib', -1) < r0.get('ram_cache_mib', 0) and 'gave RAM back to the system' in t, r1)
+    check('0386: room again for a while: it takes RAM again, up to the size it was made with (%s MiB)' % r2.get('ram_cache_mib'),
+          r2.get('ram_cache_mib', 0) > r1.get('ram_cache_mib', 0) and r2.get('ram_cache_mib', 0) <= r0.get('ram_cache_max_mib', 0) and 'took RAM again' in t, r2)
+    check('0386: same words before, while small and after', w0[1] == w1[1] == w2[1] and w0[0] == 24, (w0[0], w1[0], w2[0]))
+    p, log = serve(18396, {**env, 'LLAMA_GUPPI_RAM_CACHE_LIVE': '0'}, ['-np', '1'])
+    time.sleep(0.5)
+    open(rcf, 'w').write('1000\n'); time.sleep(1.2)
+    r3 = plan_of(18396).get('live', {})
+    stop(p)
+    check('0386: LLAMA_GUPPI_RAM_CACHE_LIVE=0 leaves it as made', r3.get('ram_cache_live') is False and r3.get('ram_cache_mib') == r0.get('ram_cache_mib'), r3)
 
     # ---- spill into shared RAM: the expert cache leaves more room and the context is made again ----
     spillf = os.path.join(WORK, 'spill.txt'); open(spillf, 'w').write('0\n')

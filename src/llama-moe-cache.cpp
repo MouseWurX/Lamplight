@@ -4841,10 +4841,21 @@ struct llama_moe_cache::impl {
     };
     bool rc_on = false, rc_pinned = false;
     std::vector<rc_class> rc_classes;
+    // Lamplight 0386: the block's pieces, so it can give pieces back and take them again while running
+    struct rc_chunk {
+        int32_t cls = 0, first = 0, n = 0;
+        size_t  bytes = 0;
+        ggml_backend_buffer_ptr buf;           // pinned
+        std::unique_ptr<uint8_t[]> mem;        // or plain
+        bool    live = true;
+    };
+    std::vector<rc_chunk> rc_chunks;
+    std::vector<size_t> rc_class_target;       // each size's share of the block as made
+    ggml_backend_buffer_type_t rc_host = nullptr;
+    bool   rc_pin_ok = false;
+    size_t rc_chunk_bytes = 256*1048576ull, rc_max_bytes = 0, rc_gave = 0, rc_took = 0;
     std::unordered_map<const ggml_tensor *, std::pair<int32_t, int32_t>> rc_tensor; // -> (class, tensor id)
     std::vector<const ggml_tensor *> rc_tensors;
-    std::vector<ggml_backend_buffer_ptr> rc_bufs;
-    std::vector<std::unique_ptr<uint8_t[]>> rc_plain;
     std::mutex rc_mutex;
     uint64_t rc_gen = 0;
     std::thread rc_filler;
@@ -4889,6 +4900,7 @@ struct llama_moe_cache::impl {
         if (const char * c = getenv("LLAMA_MOE_RAM_CACHE_CHUNK_MIB"); c != nullptr && atof(c) > 0) {
             chunk = (size_t) (atof(c)*1048576.0);
         }
+        rc_chunk_bytes = chunk;
         // the classes: one per expert size, with the brain's bytes of that size
         std::map<size_t, size_t> class_bytes;
         for (const layer & l : layers) {
@@ -4918,52 +4930,31 @@ struct llama_moe_cache::impl {
             host = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
             break;
         }
-        bool pinned_ok = host != nullptr && !(getenv("LLAMA_MOE_RAM_CACHE_PLAIN") && atoi(getenv("LLAMA_MOE_RAM_CACHE_PLAIN")) > 0);
+        rc_host   = host;
+        rc_pin_ok = host != nullptr && !(getenv("LLAMA_MOE_RAM_CACHE_PLAIN") && atoi(getenv("LLAMA_MOE_RAM_CACHE_PLAIN")) > 0);
         size_t n_pinned = 0, n_plain = 0;
         std::map<size_t, int32_t> class_id;
         for (auto & [sz, b] : class_bytes) {
             rc_class c;
             c.size   = sz;
             c.stride = GGML_PAD(sz, 4096);
-            const size_t share = std::min(b + c.stride, (size_t) ((double) want*b/all));
-            const size_t per_chunk = std::max<size_t>(1, chunk/c.stride);
-            size_t n_slots = share/c.stride;
+            const int32_t ci = (int32_t) rc_classes.size();
+            class_id[sz] = ci;
+            rc_classes.push_back(std::move(c));
+            const size_t stride = rc_classes[ci].stride;
+            const size_t share = std::min(b + stride, (size_t) ((double) want*b/all));
+            rc_class_target.push_back((share/stride)*stride);
+            const size_t per_chunk = std::max<size_t>(1, chunk/stride);
+            size_t n_slots = share/stride;
             while (n_slots > 0) {
                 const size_t k = std::min(n_slots, per_chunk);
-                uint8_t * base = nullptr;
-                if (pinned_ok) {
-                    ggml_backend_buffer_ptr buf(ggml_backend_buft_alloc_buffer(host, k*c.stride));
-                    if (buf) {
-                        base = (uint8_t *) ggml_backend_buffer_get_base(buf.get());
-                        rc_bufs.push_back(std::move(buf));
-                        n_pinned += k*c.stride;
-                    } else {
-                        pinned_ok = false; // the system said no: the rest in plain memory
-                    }
+                bool pinned = false;
+                if (!rc_add_chunk(ci, k, &pinned)) {
+                    break;
                 }
-                if (base == nullptr) {
-                    std::unique_ptr<uint8_t[]> mem(new (std::nothrow) uint8_t[k*c.stride]);
-                    if (!mem) {
-                        break;
-                    }
-                    base = mem.get();
-                    rc_plain.push_back(std::move(mem));
-                    n_plain += k*c.stride;
-                }
-                for (size_t i = 0; i < k; ++i) {
-                    c.at.push_back(base + i*c.stride);
-                }
+                (pinned ? n_pinned : n_plain) += k*stride;
                 n_slots -= k;
             }
-            const size_t n = c.at.size();
-            c.key_of.assign(n, -1);
-            c.gen_of.assign(n, 0);
-            c.pos.resize(n);
-            for (size_t i = 0; i < n; ++i) {
-                c.pos[i] = c.lru.insert(c.lru.end(), (int32_t) i);
-            }
-            class_id[sz] = (int32_t) rc_classes.size();
-            rc_classes.push_back(std::move(c));
         }
         for (const layer & l : layers) {
             if (l.ig < 0) {
@@ -4976,8 +4967,9 @@ struct llama_moe_cache::impl {
                 }
             }
         }
-        rc_bytes  = n_pinned + n_plain;
-        rc_pinned = n_plain == 0;
+        rc_bytes     = n_pinned + n_plain;
+        rc_max_bytes = rc_bytes;
+        rc_pinned    = n_plain == 0;
         if (rc_bytes == 0) {
             LLAMA_LOG_WARN("llama_moe_cache: !!! LLAMA_MOE_RAM_CACHE_MIB NOT USED: no memory could be had for it\n");
             return;
@@ -4995,6 +4987,150 @@ struct llama_moe_cache::impl {
             std::string path = rank;
             rc_filler = std::thread([this, path] { rc_prefill(path); });
         }
+    }
+
+    // one more piece of k entries for size class ci (pinned while the system allows, else plain); false: no memory
+    bool rc_add_chunk(int32_t ci, size_t k, bool * pinned) {
+        rc_class & c = rc_classes[ci];
+        rc_chunk ch;
+        ch.cls   = ci;
+        ch.first = (int32_t) c.at.size();
+        ch.n     = (int32_t) k;
+        ch.bytes = k*c.stride;
+        uint8_t * base = nullptr;
+        *pinned = false;
+        if (rc_pin_ok) {
+            ch.buf.reset(ggml_backend_buft_alloc_buffer(rc_host, ch.bytes));
+            if (ch.buf) {
+                base = (uint8_t *) ggml_backend_buffer_get_base(ch.buf.get());
+                *pinned = true;
+            } else {
+                rc_pin_ok = false; // the system said no: the rest in plain memory
+            }
+        }
+        if (base == nullptr) {
+            ch.mem.reset(new (std::nothrow) uint8_t[ch.bytes]);
+            if (!ch.mem) {
+                return false;
+            }
+            base = ch.mem.get();
+        }
+        const bool counted = !c.uses.empty() && c.uses.size() == c.key_of.size(); // 0107's counts are sized already
+        for (size_t i = 0; i < k; ++i) {
+            const int32_t s = (int32_t) c.at.size();
+            c.at.push_back(base + i*c.stride);
+            c.key_of.push_back(-1);
+            c.gen_of.push_back(0);
+            c.pos.push_back(c.lru.insert(c.lru.end(), s));
+            if (counted) {
+                c.uses.push_back(0);
+                c.prot.push_back(0);
+            }
+        }
+        rc_chunks.push_back(std::move(ch));
+        return true;
+    }
+
+    // Lamplight 0386: give back pieces of the block, the least used first, until `bytes` are freed (or none is left);
+    // returns the bytes freed. Every upload from it must be done (the caller synchronizes), and the start fill stops.
+    size_t rc_shrink(size_t bytes) {
+        rc_stop = true;
+        if (rc_filler.joinable()) {
+            rc_filler.join();
+        }
+        std::lock_guard<std::mutex> lock(rc_mutex);
+        // each entry's place from the most recent (0) back, per class; a piece's mean place says how cold it is
+        std::vector<std::vector<int32_t>> rank(rc_classes.size());
+        for (size_t ci = 0; ci < rc_classes.size(); ++ci) {
+            rc_class & c = rc_classes[ci];
+            rank[ci].assign(c.at.size(), 0);
+            int32_t r = 0;
+            for (const int32_t s : c.lru) {
+                rank[ci][s] = c.key_of[s] < 0 ? (int32_t) c.at.size() + r : r; // empty entries count as coldest
+                r++;
+            }
+        }
+        std::vector<std::pair<double, size_t>> order;
+        for (size_t i = 0; i < rc_chunks.size(); ++i) {
+            const rc_chunk & ch = rc_chunks[i];
+            if (!ch.live) {
+                continue;
+            }
+            double sum = 0;
+            for (int32_t s = ch.first; s < ch.first + ch.n; ++s) {
+                sum += rank[ch.cls][s];
+            }
+            order.emplace_back(sum/ch.n/std::max<size_t>(1, rc_classes[ch.cls].at.size()), i);
+        }
+        std::sort(order.begin(), order.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
+        size_t freed = 0;
+        for (const auto & [score, i] : order) {
+            if (freed >= bytes) {
+                break;
+            }
+            rc_chunk & ch = rc_chunks[i];
+            rc_class & c = rc_classes[ch.cls];
+            for (int32_t s = ch.first; s < ch.first + ch.n; ++s) {
+                if (c.key_of[s] >= 0) {
+                    c.slot_of.erase(c.key_of[s]);
+                }
+                c.key_of[s] = -1;
+                c.gen_of[s] = UINT64_MAX - 1; // gone: out of the LRU, never chosen again
+                c.lru.erase(c.pos[s]);
+                if (s < (int32_t) c.prot.size() && c.prot[s]) {
+                    c.prot[s] = 0;
+                    c.n_prot--;
+                }
+                c.at[s] = nullptr;
+            }
+            ch.buf.reset();
+            ch.mem.reset();
+            ch.live = false;
+            freed    += ch.bytes;
+            rc_bytes -= ch.bytes;
+        }
+        rc_gave += freed;
+        return freed;
+    }
+
+    // Lamplight 0386: take pieces again, up to `bytes` more and never past the size it was made with; returns the bytes
+    size_t rc_grow(size_t bytes) {
+        std::lock_guard<std::mutex> lock(rc_mutex);
+        size_t took = 0;
+        while (took < bytes && rc_bytes < rc_max_bytes) {
+            // the size class furthest under its share
+            std::vector<size_t> live(rc_classes.size(), 0);
+            for (const rc_chunk & ch : rc_chunks) {
+                if (ch.live) {
+                    live[ch.cls] += ch.bytes;
+                }
+            }
+            int32_t ci = -1;
+            size_t  gap = 0;
+            for (size_t i = 0; i < rc_classes.size(); ++i) {
+                const size_t g = rc_class_target[i] > live[i] ? rc_class_target[i] - live[i] : 0;
+                if (g > gap) {
+                    gap = g;
+                    ci  = (int32_t) i;
+                }
+            }
+            if (ci < 0) {
+                break;
+            }
+            const size_t stride = rc_classes[ci].stride;
+            const size_t k = std::min(std::max<size_t>(1, rc_chunk_bytes/stride), std::max<size_t>(1, gap/stride));
+            bool pinned = false;
+            if (gap < stride || !rc_add_chunk(ci, k, &pinned)) {
+                break;
+            }
+            if (!pinned) {
+                rc_pinned = false; // plain memory: uploads from it are waited for
+            }
+            took     += k*stride;
+            rc_bytes += k*stride;
+        }
+        rc_took += took;
+        return took;
     }
 
     static int64_t rc_key(int32_t tid, int32_t e) {
@@ -7340,6 +7476,41 @@ bool llama_moe_cache::drive_copy(ggml_backend_t backend, const ggml_tensor * w, 
 
 void llama_moe_cache::drive_copy_flush(ggml_backend_t backend) {
     pimpl->dr_copy_flush(backend);
+}
+
+bool llama_moe_cache::ram_cache_resize(int64_t mib, int64_t * changed_mib, int64_t * now_mib, int64_t * max_mib) {
+    auto & p = *pimpl;
+    *changed_mib = 0;
+    *now_mib = *max_mib = 0;
+    if (!p.rc_on) {
+        return false;
+    }
+    if (mib < 0) {
+        for (const auto & d : p.devices) {
+            if (d.backend) {
+                ggml_backend_synchronize(d.backend); // nothing still reads the pieces given back
+            }
+        }
+        p.ia_wait();
+        const size_t was = p.rc_bytes;
+        const size_t freed = p.rc_shrink((size_t) (-mib)*1048576ull);
+        *changed_mib = -(int64_t) (freed >> 20);
+        if (freed > 0) {
+            LLAMA_LOG_WARN("llama_moe_cache: RAM cache %.0f -> %.0f MiB: gave RAM back to the system (asked %lld MiB)\n",
+                was/1048576.0, p.rc_bytes/1048576.0, (long long) -mib);
+        }
+    } else if (mib > 0) {
+        const size_t was = p.rc_bytes;
+        const size_t took = p.rc_grow((size_t) mib*1048576ull);
+        *changed_mib = (int64_t) (took >> 20);
+        if (took > 0) {
+            LLAMA_LOG_WARN("llama_moe_cache: RAM cache %.0f -> %.0f MiB: took RAM again (made with %.0f MiB)\n",
+                was/1048576.0, p.rc_bytes/1048576.0, p.rc_max_bytes/1048576.0);
+        }
+    }
+    *now_mib = (int64_t) (p.rc_bytes >> 20);
+    *max_mib = (int64_t) (p.rc_max_bytes >> 20);
+    return true;
 }
 
 const void * llama_moe_cache::ram_lookup(const ggml_tensor * w, int32_t e) {

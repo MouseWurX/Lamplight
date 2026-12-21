@@ -1271,6 +1271,17 @@ extern "C" {
     };
     LLAMA_API struct llama_warm_pin llama_model_warm_pin(const struct llama_model * model, int64_t mib);
 
+    // Lamplight 0386: the drive tier's RAM cache (LLAMA_MOE_RAM_CACHE_MIB, 0060) resized while running, between decodes.
+    // mib < 0 gives back up to -mib MiB to the system, the least used pieces first; mib > 0 takes up to mib MiB again,
+    // never past the size it was made with; 0 only reads. The words never change: fewer experts wait in RAM.
+    struct llama_ram_cache_live {
+        bool    on;           // there is a RAM cache
+        int64_t changed_mib;  // given back (-) or taken (+) by this call
+        int64_t now_mib;
+        int64_t max_mib;      // the size it was made with
+    };
+    LLAMA_API struct llama_ram_cache_live llama_moe_ram_cache_resize(struct llama_context * ctx, int64_t mib);
+
     // Wait until all computations are finished
     // This is automatically done when using one of the functions below to obtain the computation results
     // and is not necessary to call it explicitly in most cases
