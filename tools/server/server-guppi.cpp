@@ -1702,6 +1702,8 @@ void guppi_live::init_from_env() {
     game          = env_on("LLAMA_GUPPI_GAME");
     rc_live       = env_str("LLAMA_GUPPI_RAM_CACHE_LIVE") != "0" && env_num("LLAMA_MOE_RAM_CACHE_MIB", 0) > 0;
     rc_grow_gap_mib = env_num("LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB", 4096);
+    trim_live     = env_str("LLAMA_GUPPI_RAM_TRIM") != "0";
+    trim_live_ms  = (int64_t) env_num("LLAMA_GUPPI_RAM_TRIM_EVERY_MS", 10000);
     rc_hold_ms    = (int64_t) env_num("LLAMA_GUPPI_RAM_CACHE_HOLD_MS", 60000);
     rc_step_mib   = (int64_t) env_num("LLAMA_GUPPI_RAM_CACHE_STEP_MIB", 1024);
     ram_free_mib  = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
@@ -1924,6 +1926,13 @@ guppi_live_out guppi_live::tick(const guppi_live_in & in) {
             rc_room_since = -1;
         }
     }
+    // Lamplight 0387: the brain's mapped expert pages go back to the system under the free line, mid-reply too
+    if (trim_live && !ram && !rc_acted && in.ram_avail_mib >= 0 && in.ram_avail_mib < ram_free_mib - 256 &&
+        (trim_at < 0 || in.now_ms - trim_at >= trim_live_ms)) {
+        out.trim = true;
+        trim_at  = in.now_ms;
+        out.why  = "RAM under the free line: the brain's mapped pages go back to the system";
+    }
     if (ram && !rc_acted && in.ram_avail_mib >= 0) {
         if (in.ram_avail_mib < ram_free_mib - 256) {
             const double short_by = ram_free_mib - in.ram_avail_mib;
@@ -2039,6 +2048,7 @@ common_json guppi_live::to_json() const {
         {"ram",          ram},
         {"game",         game},
         {"ram_cache_live", rc_live},
+        {"ram_trim_live", trim_live},
         {"ram_free_mib", ram_free_mib},
         {"in_game",      in_game},
         {"base_free_mib", base_free},

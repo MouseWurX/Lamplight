@@ -1998,6 +1998,10 @@ private:
         if (out.trim) {
             const llama_ram_trim tr = llama_model_trim_ram(model_tgt, !gup.in_game);
             did["trimmed_mib"] = std::max(0.0, tr.resident_mib_before - tr.resident_mib_after);
+            if (tr.asked_mib == 0 && !gup.ram) {
+                gup.trim_live = false; // 0387: nothing of this brain is read through the map (pinned, or all on the card)
+                did["trim_why"] = tr.why;
+            }
         }
         if (out.game_start || out.game_end) {
             guppi_game_move(out.game_end, out.why);
@@ -2043,7 +2047,7 @@ private:
             gup_pause = false;
         }
         const bool spill_watch = getenv("LLAMA_MOE_CACHE_FILL") != nullptr; // GUPPI filled the card: watch for spill
-        if (!gup.ram && !gup.game && !spill_watch && !gup.heat && !gup.rc_live) {
+        if (!gup.ram && !gup.game && !spill_watch && !gup.heat && !gup.rc_live && !gup.trim_live) {
             return;
         }
         gup_on = true;
@@ -2051,7 +2055,8 @@ private:
         const int64_t every = te && atoll(te) > 0 ? atoll(te) : 2000;
         SRV_INF("guppi: live every %lld ms:%s%s\n", (long long) every,
                 gup.ram  ? (" keeps " + std::to_string((int) gup.ram_free_mib) + " MiB of RAM free (unpins, pins, trims)").c_str() :
-                gup.rc_live ? (" keeps " + std::to_string((int) gup.ram_free_mib) + " MiB of RAM free (the RAM cache gives RAM back and takes it again)").c_str() : "",
+                gup.rc_live ? (" keeps " + std::to_string((int) gup.ram_free_mib) + " MiB of RAM free (the RAM cache gives RAM back and takes it again)").c_str() :
+                gup.trim_live ? (" keeps " + std::to_string((int) gup.ram_free_mib) + " MiB of RAM free (mapped expert pages go back)").c_str() : "",
                 gup.game ? (gup_pause ? " gives the card back to a game (replies pause)" : " gives the card back to a game (replies go on on the processor)") : "");
         if (spill_watch) {
             SRV_INF("%s", "guppi: watches the card for spill into shared RAM\n");

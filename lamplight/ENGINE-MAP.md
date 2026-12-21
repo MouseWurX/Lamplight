@@ -1669,6 +1669,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0387-guppi-ram-trim-live: mapped expert pages go back under the free line, any brain (LLAMA_GUPPI_RAM_TRIM)
+- **Where:** `tools/server/server-guppi.{h,cpp}` `guppi_live::trim_live` / `trim_live_ms` (`init_from_env`), the RAM part of `guppi_live::tick` (after 0386's RAM cache, before `LLAMA_GUPPI_RAM`'s pins); `tools/server/server-context.cpp` `guppi_tick` (`out.trim` -> `llama_model_trim_ram`; nothing asked turns it off), `guppi_start`.
+- **Words:** pages come back from the file; same words.
+- **Re-check on rebase:** ours only (0287, 0386).
+- **Tests:** `lamplight/tests/guppi.py` (0387 rows).
+
 ### 0386-guppi-ram-cache-live: the RAM cache gives RAM back and takes it again while running (LLAMA_GUPPI_RAM_CACHE_LIVE)
 - **Where:** `src/llama-moe-cache.cpp` RAM cache block (0060): `rc_chunk` / `rc_chunks` (each piece owns its pinned buffer or plain memory), `rc_add_chunk` (used by `rc_init` and `rc_grow`), `rc_shrink` (coldest pieces by mean LRU place; their entries leave the LRU and `slot_of`), `rc_grow` (the size class furthest under its share); `llama_moe_cache::ram_cache_resize` (synchronizes every card, `ia_wait`). `src/llama-context.cpp` `llama_moe_ram_cache_resize` (drains 0067's stream ahead first), `include/llama.h` `llama_ram_cache_live`. `tools/server/server-guppi.{h,cpp}` `guppi_live::rc_*`, the RAM part of `guppi_live::tick` (before 0287's pins); `tools/server/server-context.cpp` `guppi_tick` (reads and applies `rc_mib`), `guppi_start`, `guppi_json` live `ram_cache_mib` / `ram_cache_max_mib`.
 - **Words:** fewer or more experts in RAM; the same bytes go up; same words.
