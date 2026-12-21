@@ -79,6 +79,10 @@ int main(int argc, char ** argv) {
     ggml_tensor * u   = ggml_mul_mat_id(ctx, up, cur, ids);                   // [n_ff, n_used, T]
     ggml_tensor * a   = ggml_sqr(ctx, ggml_relu(ctx, u));
     ggml_tensor * dn  = ggml_mul_mat_id(ctx, down, a, ids);                   // [n_embd, n_used, T]
+    // Blackwell CUDA rounds the input of MXFP4/NVFP4 experts to 4 bits by default (W4A4, mmq.cu); ask for 8-bit input so
+    // the forward is checked at the same rounding as every other card (the backward reads the experts exactly either way)
+    ggml_prec_set_src(u,  GGML_PREC_Q8, 1);
+    ggml_prec_set_src(dn, GGML_PREC_Q8, 1);
     ggml_tensor * ew  = ggml_mul(ctx, dn, w);
     ggml_tensor * out = ggml_view_2d(ctx, ew, n_embd, T, ew->nb[2], 0);
     for (int i = 1; i < n_used; ++i) {
