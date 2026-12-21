@@ -1,0 +1,4 @@
+pod nry4xsem2ncmj3
+price 1.39
+minutes 15.3
+spent_usd_about 0.35
