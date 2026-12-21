@@ -27,6 +27,9 @@ bool           llama_load_stream_on();
 bool           llama_load_mem_report_on();
 llama_host_mem llama_host_mem_now();
 void           llama_load_mem_report(const char * stage);
+// Lamplight 0379: after each step, a report line when free RAM or this process's working set moved by
+// LLAMA_LOAD_MEM_WATCH_MIB (default 512) since the last line; on with LLAMA_LOAD_MEM_REPORT=1 (not with the stream alone)
+void           llama_load_mem_watch(int n_tokens);
 
 // drop the pages of [addr, addr + n) from this process's working set (mapped file pages: they stay in the file cache
 // and come back on the next touch; nothing is changed). Returns false where the system has no way to do it.

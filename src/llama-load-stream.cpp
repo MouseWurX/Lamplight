@@ -2,6 +2,7 @@
 #include "llama-load-stream.h"
 #include "llama-impl.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -162,4 +163,29 @@ bool llama_trim_pages(void * addr, size_t n) {
     (void) addr; (void) n;
     return false;
 #endif
+}
+
+// Lamplight 0379: npc run 1h lost 6 GB of free RAM within 15 s of the first answer, after every load stage was reported
+void llama_load_mem_watch(int n_tokens) {
+    static const bool on = env_on("LLAMA_LOAD_MEM_REPORT");
+    if (!on) {
+        return;
+    }
+    static const double step = [] {
+        const char * e = getenv("LLAMA_LOAD_MEM_WATCH_MIB");
+        return e != nullptr && atof(e) > 0 ? atof(e) : 512.0;
+    }();
+    static double last_avail = -1.0, last_ws = -1.0;
+    static long long n_steps = 0, n_tok = 0;
+    n_steps++;
+    n_tok += n_tokens;
+    const llama_host_mem m = llama_host_mem_now();
+    if (last_avail >= 0.0 && fabs(m.avail_mib - last_avail) < step && fabs(m.ws_mib - last_ws) < step) {
+        return;
+    }
+    last_avail = m.avail_mib;
+    last_ws    = m.ws_mib;
+    char stage[64];
+    snprintf(stage, sizeof(stage), "step %lld (%lld tok)", n_steps, n_tok);
+    llama_load_mem_report(stage);
 }
