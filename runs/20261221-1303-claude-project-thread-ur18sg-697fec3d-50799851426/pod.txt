@@ -1,0 +1,4 @@
+pod g8s338y0tn2rt1
+price 1.09
+minutes 33.4
+spent_usd_about 0.61
