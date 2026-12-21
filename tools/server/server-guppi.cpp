@@ -1499,6 +1499,10 @@ void guppi_plan_load(common_params & p) {
         // 3-6, same words): Vulkan GUPPI with the memory map 19 tok/s, pinned 37, pinned + in-graph 43.7 (run 6); CUDA
         // GUPPI mapped 39, pinned 44.8; CUDA by hand pinned 48.4, + in-graph 49.4. A load mode or key set by hand stays.
         // LLAMA_GUPPI_PINNED=0 keeps the memory map, LLAMA_GUPPI_IN_GRAPH=0 the host's plan.
+        // Lamplight 0374: pinned is off again unless LLAMA_GUPPI_PINNED=1. The desktop (Dec 20, 5070 Ti, Qwen 4 35B GSQ,
+        // main at 7c52e0f against 437c5d8): CUDA reads 2547 -> 1562 tok/s and writes 86-88 -> 46 with the card 0-31% busy,
+        // Vulkan reads 1582 (PINNED=0) -> 1092 pinned. Which default costs it (pinned, in-graph, 0362's threads) is being
+        // measured; until then the old load stays. With -lm none set by hand the in-graph lookup still comes on.
         {
             bool vk_dev = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan";
             for (ggml_backend_dev_t d : gpus) {
@@ -1507,12 +1511,12 @@ void guppi_plan_load(common_params & p) {
             }
             const bool registered = !vk_dev && env_str("LLAMA_MOE_REGISTER_RAM") == "1";
             if (on_card && ram_fits && ram_avail >= 0 && !registered && p.load_mode == LLAMA_LOAD_MODE_AUTO &&
-                    env_str("LLAMA_GUPPI_PINNED") != "0") {
+                    env_str("LLAMA_GUPPI_PINNED") == "1") {
                 p.load_mode = LLAMA_LOAD_MODE_NONE;
-                notes.push_back("the experts in pinned RAM (load mode none): free RAM holds them all (LLAMA_GUPPI_PINNED=0 keeps the memory map)");
+                notes.push_back("the experts in pinned RAM (load mode none, LLAMA_GUPPI_PINNED=1): free RAM holds them all");
             }
             if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && p.moe_cache_cpu_share <= 0.0f &&
-                    env_str("LLAMA_MOE_CACHE_IN_GRAPH").empty() && env_str("LLAMA_GUPPI_IN_GRAPH") != "0") {
+                    env_str("LLAMA_MOE_CACHE_IN_GRAPH").empty() && env_str("LLAMA_GUPPI_IN_GRAPH") != "0") { // with PINNED=1 or -lm none
                 env_set("LLAMA_MOE_CACHE_IN_GRAPH", "1");
                 notes.push_back("LLAMA_MOE_CACHE_IN_GRAPH=1: the card plans the expert cache and copies its misses inside the graph "
                                 "(LLAMA_GUPPI_IN_GRAPH=0 off)");

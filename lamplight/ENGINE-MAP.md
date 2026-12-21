@@ -1657,6 +1657,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0374-guppi-pinned-off: 0371's pinned load opt-in; 0200's keys read live
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0371 block: `LLAMA_GUPPI_PINNED == "1"`. `src/llama-load-stream.cpp` `llama_load_stream_on`, `llama_load_mem_report_on` (no static).
+- **Words:** unchanged.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/guppi.py` (0371/0374 rows), `lamplight/tests/load-stream.py`.
+
 ### 0372-guppi-load-stream: the drive tier brings the load stream with it (LLAMA_GUPPI_LOAD_STREAM)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, `!ram_fits` branch, right after 0363 sets `LLAMA_MOE_DRIVE=1`: `LLAMA_LOAD_STREAM=1` (read by `src/llama-load-stream.cpp` `llama_load_stream_on`, used in `src/llama-model-loader.cpp` `load_all_data`).
 - **Words:** same bytes into the same buffers; same words.
