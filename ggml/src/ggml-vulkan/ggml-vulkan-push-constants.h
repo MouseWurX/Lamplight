@@ -776,6 +776,21 @@ struct vk_op_lightning_indexer_push_constants {
 
 static_assert(sizeof(vk_op_lightning_indexer_push_constants) <= 128);
 
+// Lamplight 0403: flash_attn_back.comp
+struct vk_op_flash_attn_back_push_constants {
+    uint32_t NQ, NKV, H, HK, HV, S, D, DV;
+    uint32_t q_nb1, q_nb2, q_nb3;
+    uint32_t k_nb1, k_nb2, k_nb3;
+    uint32_t v_nb1, v_nb2, v_nb3;
+    uint32_t m_nb1, m_nb2, m_nb3, m_ne2, m_ne3;
+    uint32_t o_nb1, o_nb2, o_nb3;
+    uint32_t flags; // 1: mask, 2: sinks
+    uint32_t dk_off, dv_off, scr_off;
+    float scale, max_bias, softcap;
+};
+
+static_assert(sizeof(vk_op_flash_attn_back_push_constants) <= 128);
+
 struct vk_op_gated_delta_net_push_constants {
     uint32_t H;
     uint32_t n_tokens;

@@ -4265,6 +4265,14 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
 
     ggml_vk_create_pipeline(device, device->pipeline_gated_linear_attn_f32, "gated_linear_attn_f32", gated_linear_attn_f32_len, gated_linear_attn_f32_data, "main", 6, sizeof(vk_op_gated_linear_attn_push_constants), {1, 1, 1}, {}, 1);
 
+    // Lamplight 0403: flash attention backward, [pass][kv f16]
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        for (uint32_t f16 = 0; f16 < 2; ++f16) {
+            const std::string name = std::string("flash_attn_back_p") + std::to_string(pass) + (f16 ? "_f16" : "_f32");
+            ggml_vk_create_pipeline(device, device->pipeline_flash_attn_back[pass][f16], name.c_str(), flash_attn_back_f32_len, flash_attn_back_f32_data, "main", 8, sizeof(vk_op_flash_attn_back_push_constants), {1, 1, 1}, {pass, f16}, 1);
+        }
+    }
+
     for (ggml_type k_type : lightning_indexer_k_types) {
         const std::string name = "lightning_indexer_" + std::string(ggml_type_name(k_type)) + "_k_f32";
         ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_f32[k_type], name.c_str(), lightning_indexer_f32_len, lightning_indexer_f32_data, "main", 5, sizeof(vk_op_lightning_indexer_push_constants), {1, 1, 1}, {(uint32_t)k_type, fa_block_bytes(k_type)}, 1, true);
@@ -11864,6 +11872,64 @@ void ggml_vk_gated_linear_attn(ggml_backend_vk_context * ctx, vk_context& subctx
         pc, { (uint32_t)(n_seqs * n_heads), 1, 1 });
 }
 
+// Lamplight 0403: flash attention backward, two passes (query rows, then keys), see flash_attn_back.comp
+void ggml_vk_flash_attn_back(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst) {
+    const ggml_tensor * q     = dst->src[0];
+    const ggml_tensor * k     = dst->src[1];
+    const ggml_tensor * v     = dst->src[2];
+    const ggml_tensor * m     = dst->src[3];
+    const ggml_tensor * sinks = dst->src[4];
+    const ggml_tensor * o     = dst->src[5];
+    const ggml_tensor * go    = dst->src[6];
+
+    const uint32_t f16 = k->type == GGML_TYPE_F16 ? 1 : 0;
+    vk_pipeline p0 = ctx->device->pipeline_flash_attn_back[0][f16];
+    vk_pipeline p1 = ctx->device->pipeline_flash_attn_back[1][f16];
+    ggml_pipeline_request_descriptor_sets(ctx, p0, 1);
+    ggml_pipeline_request_descriptor_sets(ctx, p1, 1);
+
+    const size_t kts = ggml_type_size(k->type);
+    const size_t vts = ggml_type_size(v->type);
+    const size_t fs  = sizeof(float);
+    const size_t hs  = sizeof(ggml_fp16_t);
+
+    vk_op_flash_attn_back_push_constants pc = {};
+    pc.NQ = q->ne[1]; pc.NKV = k->ne[1]; pc.H = q->ne[2]; pc.HK = k->ne[2]; pc.HV = v->ne[2]; pc.S = q->ne[3];
+    pc.D = q->ne[0]; pc.DV = v->ne[0];
+    pc.q_nb1 = q->nb[1]/fs;  pc.q_nb2 = q->nb[2]/fs;  pc.q_nb3 = q->nb[3]/fs;
+    pc.k_nb1 = k->nb[1]/kts; pc.k_nb2 = k->nb[2]/kts; pc.k_nb3 = k->nb[3]/kts;
+    pc.v_nb1 = v->nb[1]/vts; pc.v_nb2 = v->nb[2]/vts; pc.v_nb3 = v->nb[3]/vts;
+    if (m) {
+        pc.m_nb1 = m->nb[1]/hs; pc.m_nb2 = m->nb[2]/hs; pc.m_nb3 = m->nb[3]/hs; pc.m_ne2 = m->ne[2]; pc.m_ne3 = m->ne[3];
+    } else {
+        pc.m_ne2 = 1; pc.m_ne3 = 1;
+    }
+    pc.o_nb1 = o->nb[1]/fs; pc.o_nb2 = o->nb[2]/fs; pc.o_nb3 = o->nb[3]/fs;
+    pc.flags = (m ? 1u : 0u) | (sinks ? 2u : 0u);
+    pc.dk_off  = ggml_flash_attn_ext_back_offs(dst, 1)/fs;
+    pc.dv_off  = ggml_flash_attn_ext_back_offs(dst, 2)/fs;
+    pc.scr_off = ggml_flash_attn_ext_back_offs(dst, 3)/fs;
+    memcpy(&pc.scale,    (const float *) dst->op_params + 0, sizeof(float));
+    memcpy(&pc.max_bias, (const float *) dst->op_params + 1, sizeof(float));
+    memcpy(&pc.softcap,  (const float *) dst->op_params + 2, sizeof(float));
+
+    // missing optional sources are bound to q (never read)
+    const vk_subbuffer b_q = ggml_vk_tensor_subbuffer(ctx, q);
+    const vk_subbuffer b_m = m     ? ggml_vk_tensor_subbuffer(ctx, m)     : b_q;
+    const vk_subbuffer b_s = sinks ? ggml_vk_tensor_subbuffer(ctx, sinks) : b_q;
+    const std::initializer_list<vk::DescriptorBufferInfo> bufs = {
+        b_q, ggml_vk_tensor_subbuffer(ctx, k), ggml_vk_tensor_subbuffer(ctx, v), b_m, b_s,
+        ggml_vk_tensor_subbuffer(ctx, o), ggml_vk_tensor_subbuffer(ctx, go), ggml_vk_tensor_subbuffer(ctx, dst) };
+
+    auto groups = [](uint64_t n) -> std::array<uint32_t, 3> {
+        const uint64_t x = std::min<uint64_t>(n, 65535);
+        return { (uint32_t) x, (uint32_t) ((n + x - 1)/x), 1 };
+    };
+    ggml_vk_dispatch_pipeline(ctx, subctx, p0, bufs, pc, groups((uint64_t) pc.NQ*pc.H*pc.S));
+    ggml_vk_sync_buffers(ctx, subctx);
+    ggml_vk_dispatch_pipeline(ctx, subctx, p1, bufs, pc, groups((uint64_t) pc.NKV*pc.HK*pc.S));
+}
+
 void ggml_vk_lightning_indexer(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst) {
     const ggml_tensor * q = dst->src[0];
     const ggml_tensor * k = dst->src[1];
@@ -14631,6 +14697,11 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
 
     case GGML_OP_LIGHTNING_INDEXER:
         ggml_vk_lightning_indexer(ctx, compute_ctx, node);
+
+        break;
+
+    case GGML_OP_FLASH_ATTN_EXT_BACK:
+        ggml_vk_flash_attn_back(ctx, compute_ctx, node);
 
         break;
 
@@ -18104,6 +18175,33 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
         case GGML_OP_GATED_LINEAR_ATTN:
             // the shader block size is hardcoded to head_size 64
             return op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 && op->src[0]->ne[0] == 64;
+        case GGML_OP_FLASH_ATTN_EXT_BACK:
+            {
+                // Lamplight 0403: f32 or f16 k and v of the same type, same k and v heads, head sizes up to 256
+                const ggml_tensor * k = op->src[1];
+                const ggml_tensor * v = op->src[2];
+                if ((k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_F16) || v->type != k->type ||
+                        k->ne[2] != v->ne[2] || op->src[0]->ne[0] > 256 || v->ne[0] > 256) {
+                    return false;
+                }
+                // the shader indexes by element stride, the f16 ones in words
+                for (int i = 0; i < 7; ++i) {
+                    const ggml_tensor * t = op->src[i];
+                    if (!t) {
+                        continue;
+                    }
+                    if (t->nb[0] != ggml_type_size(t->type) ||
+                        (vk_tensor_offset(t) + t->view_offs) % device->properties.limits.minStorageBufferOffsetAlignment != 0) {
+                        return false;
+                    }
+                    for (int d = 1; d < GGML_MAX_DIMS; ++d) {
+                        if (t->nb[d] % ggml_type_size(t->type) != 0) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
         case GGML_OP_LIGHTNING_INDEXER:
             {
                 const ggml_tensor * q = op->src[0];
