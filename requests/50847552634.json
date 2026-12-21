@@ -1,0 +1,13 @@
+{
+ "run": "50847552634",
+ "branch": "claude/moeb-torch-nccl-1797870844",
+ "ref": "956839075fae96f73c5078e54bcfafc1822b21b2",
+ "runs": "lt-moeb-cuda lt-moeb-vk",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "5080|5090@1.5",
+ "queued": "2026-12-21T16:58:12.225794+00:00"
+}
