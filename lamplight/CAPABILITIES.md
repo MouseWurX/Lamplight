@@ -73,7 +73,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (16)
 - [Brain families and file types](#brain-families-and-file-types) (29)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (63)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (64)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (40)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (31)
@@ -243,6 +243,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0366 moe-cache-in-graph | the card plans the expert cache and copies its misses inside the graph (LLAMA_MOE_CACHE_IN_GRAPH=1) | `LLAMA_MOE_CACHE_IN_GRAPH=1`, `GGML_INTERNAL_OP_PARAMS`, `LLAMA_MOE_CACHE_IN_GRAPH`, `GGML_CUDA_MOE_FILL_BLOCKS`, `GGML_VK_MOE_FILL_GROUPS` | off | - | all | card (partly; note says some is unmeasured) | upstream | not in a commit (notes only) |
 | 0374 guppi-pinned-off | 0371's pinned load opt-in; 0200's keys read live | `LLAMA_GUPPI_PINNED=1`, `LLAMA_GUPPI_IN_GRAPH=0`, `LLAMA_GUPPI_PINNED=0`, `LLAMA_LOAD_STREAM`, `LLAMA_LOAD_MEM_REPORT` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
 | 0375 moe-in-graph-striped | the in-graph fill copies by both strides; the host takes the card's state before lending | `LLAMA_GUPPI_PINNED=1`, `LLAMA_MOE_CACHE_IN_GRAPH=1` | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0377 guppi-pinned-stream | a pinned load reads the experts past the file cache (LLAMA_GUPPI_PINNED_STREAM) | `LLAMA_GUPPI_PINNED=1`, `LLAMA_LOAD_STREAM=1`, `LLAMA_GUPPI_PINNED_STREAM=0`, `LLAMA_LOAD_STREAM` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Chat memory (KV cache) and context
 
