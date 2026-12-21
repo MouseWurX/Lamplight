@@ -1,0 +1,13 @@
+{
+ "run": "50822563861",
+ "branch": "claude/fa-back-cuda-1797859932",
+ "ref": "0f0e656c9d185780937492a5264c4a041b53e160",
+ "runs": "kit:fa-back",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": false,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "5080|5090@1.5",
+ "queued": "2026-12-21T14:50:54.616607+00:00"
+}
