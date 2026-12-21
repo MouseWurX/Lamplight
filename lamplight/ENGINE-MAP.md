@@ -1669,6 +1669,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0396-nemotron-cut-experts: cut Nemotron-H MoE brains (WickTrim) with a different expert count per layer
+- **Where:** `conversion/nemotron.py` `NemotronHModel._layer_expert_counts` (config `num_experts_per_layer` or router rows), used by `modify_tensors`' expert merge and `set_gguf_parameters` (count and top-k arrays when they differ); `src/models/nemotron-h.cpp` `load_arch_tensors`, the MoE branch: router rows must equal `n_expert_layer(i)` when `n_expert_varies()`.
+- **Words:** uncut files unchanged; a cut file gives its own (exact) odds.
+- **Re-check on rebase:** upstream's per-layer router sizing in `nemotron-h.cpp` (Puzzle); 0312's `n_expert_varies` refusals in `llama-context.cpp`, `llama-expert-tiers.cpp`, `llama-adapter.cpp`.
+- **Tests:** `lamplight/tests/nemotron-cut-hf-match.py`.
+
 ### 0395-nemotron-cascade-3: Nemotron-Labs Cascade 3's chat template and test (no engine change)
 - **Where:** `models/templates/nvidia-Nemotron-Labs-Cascade-3-30B-A3B.jinja` (new, the release's template); `tests/test-chat.cpp`, the block after NVIDIA Nemotron-3 Nano. The brain runs on `nemotron_h_moe` as it is (`src/models/nemotron-h.cpp`, `conversion/nemotron.py` `NemotronHModel`); its template is picked up by `common/chat.cpp`'s Qwen3-Coder check.
 - **Words:** no engine change; same words.

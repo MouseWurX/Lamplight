@@ -410,6 +410,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0349 nemochonk | Mistral 5 Nano / Flash (upstream #35028, #35052, #35206) | `LLAMA_RS_REPLAY=1` | ? | - | all | card (partly; note says some is unmeasured) | upstream #35028, #35052, #35206 | next only |
 | 0352 muse-glimmer-15 | Muse Glimmer 1.5 pictures and video (owner, Dec 20; llama.cpp #35153, #35170, #35195) | - | ? | - | all | not on a card yet | upstream #35153, #35170, #35195 | next only |
 | 0395 nemotron-cascade-3 | Nemotron-Labs Cascade 3: its chat template (the brain runs on nemotron_h_moe unchanged) | - | no engine change | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0396 nemotron-cut-experts | cut Nemotron-H MoE brains (WickTrim) with a different expert count per layer | - | on for that brain's files | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0364 nemochonk-no-mask-pos | Mistral 5 Nano keeps the mask table (0026 off for it) | `LLAMA_KQ_MASK_POS=1` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0365 route-ahead-after-long-read | no route-ahead slots while a long read's zone is out | `LLAMA_MOE_ROUTE_AHEAD=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0367 prefetch-mmproj | 0344's prefetch is skipped on a server with a picture reader (crash fix, Dec 20) | `--mmproj` | on | - | all | ? (note says nothing) | Lamplight | next only |
