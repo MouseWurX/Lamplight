@@ -75,7 +75,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (68)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
-- [Server and API](#server-and-api) (41)
+- [Server and API](#server-and-api) (42)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (31)
 - [Loading, RAM and power](#loading-ram-and-power) (8)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
@@ -323,6 +323,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0372 guppi-load-stream | the drive tier brings the load stream with it (LLAMA_GUPPI_LOAD_STREAM) | `LLAMA_LOAD_STREAM=1`, `LLAMA_GUPPI_LOAD_STREAM=0`, `LLAMA_LOAD_STREAM` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0373 guppi-vk-ring | GUPPI sends Vulkan's uploads from RAM through the host ring, read-ahead on its own thread (LLAMA_GUPPI_VK_RING) | `LLAMA_GUPPI_VK_RING=0`, `GGML_VK_UPLOAD_RING_MIB`, `LLAMA_MOE_CACHE_READ_AHEAD_THREAD`, `GGML_VK_UPLOAD_RING_MIB=256`, `LLAMA_MOE_CACHE_READ_AHEAD_THREAD=1` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0381 guppi-static-exps-far | no expert layers kept on the card when RAM is far short (LLAMA_GUPPI_STATIC_EXPS_DRIVE) | `LLAMA_GUPPI_STATIC_EXPS_DRIVE=1`, `LLAMA_GUPPI_STATIC_EXPS_MIB` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0386 guppi-ram-cache-live | the RAM cache gives RAM back and takes it again while running (LLAMA_GUPPI_RAM_CACHE_LIVE) | `LLAMA_GUPPI_RAM_CACHE_LIVE=0`, `LLAMA_MOE_RAM_CACHE_CHUNK_MIB`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_CACHE_STEP_MIB`, `LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB` +1 | on | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 

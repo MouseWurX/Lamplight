@@ -147,6 +147,10 @@ public:
     // queued to be read from the drive, past the map, by drive_copy_flush. False (nothing done): the caller uploads.
     bool drive_copy(ggml_backend_t backend, const struct ggml_tensor * w, struct ggml_tensor * dst, size_t offset, size_t size);
     void drive_copy_flush(ggml_backend_t backend);
+    // Lamplight 0386: the RAM cache (0060) resized while running. mib < 0 gives back up to -mib MiB (the least used
+    // pieces first; waits for the cards first), mib > 0 takes up to mib MiB again (never past the size it was made
+    // with), 0 only reads. False when there is no RAM cache. Main thread, between decodes.
+    bool ram_cache_resize(int64_t mib, int64_t * changed_mib, int64_t * now_mib, int64_t * max_mib);
     // Lamplight 0067: true if copy() acts on this weight (a slot map's; it may then replace RAM cache entries)
     bool copies(const struct ggml_tensor * src) const;
     // the card whose working memory borrows (nullptr if off)
