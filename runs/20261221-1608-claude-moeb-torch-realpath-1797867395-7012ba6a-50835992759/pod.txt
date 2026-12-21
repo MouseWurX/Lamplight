@@ -1,0 +1,4 @@
+pod 68w46lvqwqselc
+price 1.39
+minutes 14.3
+spent_usd_about 0.33
