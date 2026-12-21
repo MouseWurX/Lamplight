@@ -142,6 +142,11 @@ public:
     // Lamplight 0060: the RAM cache's copy of expert e of the expert tensor w, or nullptr when it has none (or is
     // off). A hit counts as a use. The bytes stay valid until the next MoE cache copy call. Main thread only.
     const void * ram_lookup(const struct ggml_tensor * w, int32_t e);
+    // Lamplight 0382: with the drive tier on, bytes [offset, offset + size) of the expert tensor w (whole experts) go to
+    // the same place in dst (the scheduler's layer copy): runs whose pages are in RAM from the map at once, the rest are
+    // queued to be read from the drive, past the map, by drive_copy_flush. False (nothing done): the caller uploads.
+    bool drive_copy(ggml_backend_t backend, const struct ggml_tensor * w, struct ggml_tensor * dst, size_t offset, size_t size);
+    void drive_copy_flush(ggml_backend_t backend);
     // Lamplight 0067: true if copy() acts on this weight (a slot map's; it may then replace RAM cache entries)
     bool copies(const struct ggml_tensor * src) const;
     // the card whose working memory borrows (nullptr if off)
