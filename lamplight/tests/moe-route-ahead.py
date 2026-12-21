@@ -121,6 +121,14 @@ try:
     check('the same words routing ahead (inline)', code == 0 and out == base, (out[-200:], base[-200:]))
     code, out, err, (n2, up2) = run({'LLAMA_MOE_ROUTE_AHEAD': '1'})
     check('on a second stream: the same words (or no lookups where the stand-in card has none)', code == 0 and out == base, err[-600:])
+    # Lamplight 0389: with the drive tier, guesses on the drive alone are left to it (every miss: LLAMA_MOE_DRIVE_ALL)
+    DR = {'LLAMA_MOE_ROUTE_AHEAD': '1', 'LLAMA_MOE_ROUTE_AHEAD_INLINE': '1', 'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_DRIVE_ALL': '1'}
+    code, out, err, (n3, up3) = run(DR)
+    sk = re.findall(r'guessed ahead: (\d+) experts on the drive alone left to the drive tier', err)
+    check('0389: with the drive tier, guesses on the drive alone are left to it (none uploaded ahead), the same words',
+          code == 0 and out == base and n3 > 0 and up3 == 0 and sk and int(sk[-1]) > 0, (n3, up3, sk, err[-400:]))
+    code, out, err, (n4, up4) = run({**DR, 'LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP': '0'})
+    check('0389: LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP=0 uploads them from the map as before, the same words', code == 0 and out == base and up4 > 0, (n4, up4))
     code, out, err, _ = run({'LLAMA_MOE_ROUTE_AHEAD': '1'}, share='1')
     check('with the CPU share above 0 it says NOT USED and answers', code == 0 and 'ROUTE_AHEAD NOT USED' in err, err[-400:])
     code, out, err, _ = run({'LLAMA_MOE_ROUTE_AHEAD': '1', 'LLAMA_MOE_LOOKAHEAD': '4'})

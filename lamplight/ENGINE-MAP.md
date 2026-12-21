@@ -1669,6 +1669,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0389-lookahead-drive-skip: guesses on the drive alone are left to the drive tier (LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP)
+- **Where:** `src/llama-moe-cache.cpp` `la_prefetch` (the guess loop, before a victim slot is taken): `dr_on && la_on_drive(ln, e)` skips; `la_on_drive` (before `la_prefetch_all`) checks `dr_of` + `dr_resident` per matrix; `log_stats` "guessed ahead: N experts on the drive alone".
+- **Words:** where experts sit only; same words.
+- **Re-check on rebase:** ours only (0041, 0050, 0351).
+- **Tests:** `lamplight/tests/moe-route-ahead.py` (0389 rows).
+
 ### 0387-guppi-ram-trim-live: mapped expert pages go back under the free line, any brain (LLAMA_GUPPI_RAM_TRIM)
 - **Where:** `tools/server/server-guppi.{h,cpp}` `guppi_live::trim_live` / `trim_live_ms` (`init_from_env`), the RAM part of `guppi_live::tick` (after 0386's RAM cache, before `LLAMA_GUPPI_RAM`'s pins); `tools/server/server-context.cpp` `guppi_tick` (`out.trim` -> `llama_model_trim_ram`; nothing asked turns it off), `guppi_start`.
 - **Words:** pages come back from the file; same words.
