@@ -4901,15 +4901,18 @@ struct llama_moe_cache::impl {
         }
         size_t want = (size_t) (atof(m)*1048576.0);
         // Lamplight 0376: the size was planned before the load (GUPPI, 0350/0363); what the load and the card left free
-        // decides now. The block is pinned and resident at once, so it keeps LLAMA_MOE_RAM_CACHE_KEEP_MIB (default 8192 since 0384; was 4096:
+        // decides now. The block is pinned and resident at once, so it keeps LLAMA_MOE_RAM_CACHE_KEEP_MIB (default 4096; 0384 tried 8192, 0390 went back:
         // GUPPI's 3072 kept free and room for the working memory) free. npc run 1g (Mistral 5 Nano, 21.5 GB free before
         // the load, a 16.4 GB block): free RAM fell under 700 MB in the first answer.
         // Lamplight 0384: default 8192. After the load the process still grows by 4-5 GB of file pages and working
         // memory over the first answers (npc run 1k, Mistral 5 Nano: 6.2 GB free after the block, 2.0 GB left in the
         // plain row, under the 700 MB guard with route-ahead or with MTP's sidecar).
+        // Lamplight 0390: back to 4096. The 8 GB kept cost a quarter of the block (16.5 -> 12.2 GB on npc) and the plain
+        // row wrote 5.3 tok/s instead of 9.9 (run 1l); GUPPI now gives RAM back live when free RAM runs short (0386), and
+        // route-ahead's RAM use was the map (0389).
         {
             const char * kv = getenv("LLAMA_MOE_RAM_CACHE_KEEP_MIB");
-            const double keep  = kv != nullptr ? atof(kv) : 8192.0;
+            const double keep  = kv != nullptr ? atof(kv) : 4096.0;
             const char * tv = getenv("LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB"); // test only: the free RAM to plan with
             const double avail = tv != nullptr ? atof(tv) : rf_avail_mib();
             if (keep >= 0.0 && avail >= 0.0 && (double) want/1048576.0 > avail - keep) {
