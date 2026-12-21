@@ -351,6 +351,123 @@
      "us": 369.59
     }
    ]
+  },
+  "pv": {
+   "what": "Vulkan",
+   "rows": [
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=1,rows=[1,64,1],cols=[1,128,1])",
+     "us": 32.82
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=1,rows=[1,128,1],cols=[1,64,1])",
+     "us": 28.25
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=1,rows=[1,64,1],cols=[1,128,1])",
+     "us": 18.1
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=1,rows=[1,128,1],cols=[1,64,1])",
+     "us": 16.97
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=4,rows=[1,64,1],cols=[1,128,1])",
+     "us": 87.55
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=4,rows=[1,128,1],cols=[1,64,1])",
+     "us": 84.54
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=4,rows=[1,64,1],cols=[1,128,1])",
+     "us": 45.14
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=4,rows=[1,128,1],cols=[1,64,1])",
+     "us": 43.43
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=16,rows=[1,64,1],cols=[1,128,1])",
+     "us": 201.74
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=16,rows=[1,128,1],cols=[1,64,1])",
+     "us": 189.63
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=16,rows=[1,64,1],cols=[1,128,1])",
+     "us": 207.69
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=16,rows=[1,128,1],cols=[1,64,1])",
+     "us": 191.9
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=32,rows=[1,64,1],cols=[1,128,1])",
+     "us": 335.23
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=32,rows=[1,128,1],cols=[1,64,1])",
+     "us": 320.3
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=32,rows=[1,64,1],cols=[1,128,1])",
+     "us": 315.88
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=32,rows=[1,128,1],cols=[1,64,1])",
+     "us": 305.55
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=64,rows=[1,64,1],cols=[1,128,1])",
+     "us": 536.7
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=64,rows=[1,128,1],cols=[1,64,1])",
+     "us": 497.63
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=64,rows=[1,64,1],cols=[1,128,1])",
+     "us": 509.87
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=64,rows=[1,128,1],cols=[1,64,1])",
+     "us": 481.75
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=128,rows=[1,64,1],cols=[1,128,1])",
+     "us": 1071.78
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=128,rows=[1,128,1],cols=[1,64,1])",
+     "us": 1044.59
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=128,rows=[1,64,1],cols=[1,128,1])",
+     "us": 1053.05
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=128,rows=[1,128,1],cols=[1,64,1])",
+     "us": 971.43
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=512,rows=[1,64,1],cols=[1,128,1])",
+     "us": 3826.2
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=512,rows=[1,128,1],cols=[1,64,1])",
+     "us": 3712.51
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=512,rows=[1,64,1],cols=[1,128,1])",
+     "us": 3805.88
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=512,rows=[1,128,1],cols=[1,64,1])",
+     "us": 3523.82
+    }
+   ]
   }
  }
 }
