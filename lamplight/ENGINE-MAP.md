@@ -1657,6 +1657,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0376-ram-cache-fit: the drive tier's RAM cache fits the RAM free after the load; the memory report shows in the server log
+- **Where:** `src/llama-moe-cache.cpp` `rc_init` (after `want`: `rf_avail_mib()` against `LLAMA_MOE_RAM_CACHE_KEEP_MIB`; test key `LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB`; `llama_load_mem_report("RAM cache made")` once on). `src/llama-load-stream.cpp` `llama_load_mem_report` (warnings when `LLAMA_LOAD_MEM_REPORT` is set by name).
+- **Words:** a smaller RAM cache only moves where misses are read from; same words.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (shrink and none-free rows), `lamplight/tests/load-stream.py`.
+
 ### 0375-moe-in-graph-striped: the in-graph fill copies by both strides; the host takes the card's state before lending
 - **Where:** `src/llama-moe-cache.cpp` `ig_build_fill` (third int64 param: `w->nb[2]`); `bw_clear_group`, `bw_rewarm` and `upload_slots` start with `ig_host()`. `ggml/src/ggml-cuda/moe-plan.cu` `moe_fill_kernel` (`row_size` host, `slot_size` bank), `moe_fill_host`, `ggml_cuda_moe_fill_supported` (no contiguous bank needed; expert = `nb[1]*ne[1]`). `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_moe_fill_host`, the fill's supports check and `ggml_vk_moe_fill` (binding ends at the last slot's expert); `vulkan-shaders/moe_fill.comp` and `ggml-vulkan-push-constants.h` (`slot_words`). `ggml/src/ggml-cpu/ops.cpp` `ggml_cpu_moe_fill_supported`, the fill in `ggml_compute_forward_internal`. Layout note in `ggml/src/ggml-moe-plan.h`.
 - **Words:** the plan's experts land in their slots; same words as the host plan.

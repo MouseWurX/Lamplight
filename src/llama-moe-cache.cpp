@@ -1,4 +1,5 @@
 #include "llama-moe-cache.h"
+#include "llama-load-stream.h"
 
 #include "llama-impl.h"
 #include "llama-memory.h"
@@ -4811,7 +4812,27 @@ struct llama_moe_cache::impl {
             LLAMA_LOG_WARN("llama_moe_cache: !!! LLAMA_MOE_RAM_CACHE_MIB NOT USED: it needs the drive tier (LLAMA_MOE_DRIVE=1)\n");
             return;
         }
-        const size_t want = (size_t) (atof(m)*1048576.0);
+        size_t want = (size_t) (atof(m)*1048576.0);
+        // Lamplight 0376: the size was planned before the load (GUPPI, 0350/0363); what the load and the card left free
+        // decides now. The block is pinned and resident at once, so it keeps LLAMA_MOE_RAM_CACHE_KEEP_MIB (default 4096:
+        // GUPPI's 3072 kept free and room for the working memory) free. npc run 1g (Mistral 5 Nano, 21.5 GB free before
+        // the load, a 16.4 GB block): free RAM fell under 700 MB in the first answer.
+        {
+            const char * kv = getenv("LLAMA_MOE_RAM_CACHE_KEEP_MIB");
+            const double keep  = kv != nullptr ? atof(kv) : 4096.0;
+            const char * tv = getenv("LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB"); // test only: the free RAM to plan with
+            const double avail = tv != nullptr ? atof(tv) : rf_avail_mib();
+            if (keep >= 0.0 && avail >= 0.0 && (double) want/1048576.0 > avail - keep) {
+                const size_t fit = avail > keep ? (size_t) ((avail - keep)*1048576.0) : 0;
+                LLAMA_LOG_WARN("llama_moe_cache: RAM cache %.0f -> %.0f MiB: %.0f MiB of RAM is free after the load, %.0f MiB stays free (LLAMA_MOE_RAM_CACHE_KEEP_MIB)\n",
+                    want/1048576.0, fit/1048576.0, avail, keep);
+                want = fit;
+                if (want == 0) {
+                    LLAMA_LOG_WARN("llama_moe_cache: !!! LLAMA_MOE_RAM_CACHE_MIB NOT USED: no RAM to spare after the load\n");
+                    return;
+                }
+            }
+        }
         size_t chunk = 256*1048576ull;
         if (const char * c = getenv("LLAMA_MOE_RAM_CACHE_CHUNK_MIB"); c != nullptr && atof(c) > 0) {
             chunk = (size_t) (atof(c)*1048576.0);
@@ -4910,6 +4931,7 @@ struct llama_moe_cache::impl {
             return;
         }
         rc_on = true;
+        llama_load_mem_report("RAM cache made"); // 0376
         size_t n_entries = 0;
         for (const rc_class & c : rc_classes) {
             n_entries += c.at.size();
