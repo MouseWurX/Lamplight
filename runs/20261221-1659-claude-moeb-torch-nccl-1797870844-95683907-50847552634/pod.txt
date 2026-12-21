@@ -1,0 +1,4 @@
+pod xjitworgnws255
+price 1.39
+minutes 10.6
+spent_usd_about 0.25
