@@ -1523,13 +1523,30 @@ void guppi_plan_load(common_params & p) {
             // 101/99/90, the same words (md5). Vulkan stays opt-in: its best row read 1876 and wrote 85/107/120, but one of
             // two pinned rows lost the device mid-read (address fault at 0x0), under study. LLAMA_GUPPI_PINNED=0 keeps the
             // memory map, =1 turns pinned on for Vulkan too.
+            // Lamplight 0383: and on Vulkan too, with more of the card left free. The desktop (Dec 20-21, vk-ra7/vk-ra8):
+            // pinned + in-graph on Vulkan holds 1.2-3.5 GB more of the card during a long read than after load, and the
+            // warm-up shows it only some of the time; with the default fill (2139 MiB spare) three of three rows lost the
+            // device mid-read, with a 3675 MiB spare one row reached 0 MiB free (steps capped at 256, read 664), and the row
+            // that kept 4582 MiB free read 1628 tok/s and wrote 79/100/109 against the memory map's 1538-1550 and
+            // 65/81/83-88, the same words (md5). So GUPPI's fill leaves LLAMA_GUPPI_VK_PINNED_SPARE_MIB (default 2560) more
+            // with pinned experts on Vulkan. LLAMA_GUPPI_PINNED=0 keeps the memory map; a hand-set LLAMA_GUPPI_MARGIN_MIB
+            // leaves the spare as set.
             const std::string pin_key = env_str("LLAMA_GUPPI_PINNED");
-            const bool pin_want = pin_key == "1" || (pin_key.empty() && !vk_dev);
+            const bool pin_want = pin_key == "1" || (pin_key.empty() && (!vk_dev || env_str("LLAMA_GUPPI_VK_PINNED_DEFAULT") != "0"));
             if (on_card && ram_fits && ram_avail >= 0 && !registered && p.load_mode == LLAMA_LOAD_MODE_AUTO && pin_want) {
                 p.load_mode = LLAMA_LOAD_MODE_NONE;
                 notes.push_back(pin_key == "1" ? "the experts in pinned RAM (load mode none, LLAMA_GUPPI_PINNED=1): free RAM holds them all"
                                                : "the experts in pinned RAM (load mode none): free RAM holds them all (card-tested on CUDA; "
                                                  "LLAMA_GUPPI_PINNED=0 keeps the memory map)");
+            }
+            if (vk_dev && on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && env_str("LLAMA_GUPPI_MARGIN_MIB").empty()) {
+                const int64_t extra = (int64_t) env_num("LLAMA_GUPPI_VK_PINNED_SPARE_MIB", 2560);
+                const int64_t spare = (int64_t) env_num("LLAMA_MOE_CACHE_FILL_SPARE_MIB", -1);
+                if (extra > 0 && spare >= 0) {
+                    env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(spare + extra));
+                    notes.push_back("Vulkan with pinned experts: the cache fill leaves " + std::to_string(extra) +
+                                    " MiB more of the card free for the pinned reads (LLAMA_GUPPI_VK_PINNED_SPARE_MIB)");
+                }
             }
             if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && p.moe_cache_cpu_share <= 0.0f &&
                     env_str("LLAMA_MOE_CACHE_IN_GRAPH").empty() && env_str("LLAMA_GUPPI_IN_GRAPH") != "0") { // with PINNED=1 or -lm none

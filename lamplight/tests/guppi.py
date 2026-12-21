@@ -486,11 +486,15 @@ try:
         plp1, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1'})
         plp0, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '0'})
         plpd, _ = plan_at(home_at[0], big)
-        plpv, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'})
+        plpv, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''})
         plpv1, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_PINNED': '1'})
-        check('0378: pinned by default off Vulkan; Vulkan only with LLAMA_GUPPI_PINNED=1',
-              pin(plpd) and igr(plpd) and not pin(plpv) and pin(plpv1),
-              (plpd.get('notes'), plpv.get('notes'), plpv1.get('notes')))
+        plpv0, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_PINNED_DEFAULT': '0', 'LLAMA_GUPPI_MARGIN_MIB': ''})
+        spare = lambda pl: any('MiB more of the card free for the pinned reads' in n for n in pl.get('notes', []))
+        plpvm, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'})   # margin set by hand (0 here): no extra spare
+        check('0378/0383: pinned by default on CUDA and on Vulkan (Vulkan leaves more of the card free, not with a hand-set margin); '
+              'LLAMA_GUPPI_VK_PINNED_DEFAULT=0 keeps Vulkan mapped unless LLAMA_GUPPI_PINNED=1',
+              pin(plpd) and igr(plpd) and not spare(plpd) and pin(plpv) and spare(plpv) and pin(plpvm) and not spare(plpvm) and not pin(plpv0) and pin(plpv1),
+              (plpd.get('notes'), plpv.get('notes'), plpv0.get('notes'), plpv1.get('notes')))
         plpm, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1'}, ('-np', '1', '-lm', 'mmap'))
         plpg, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1', 'LLAMA_GUPPI_IN_GRAPH': '0'})
         plps, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_PINNED': '1'})
