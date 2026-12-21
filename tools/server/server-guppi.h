@@ -123,6 +123,7 @@ struct guppi_live {
     int64_t trim_at     = -1;
     int64_t rc_cut_at   = -1;    // 0386: when the RAM cache last gave RAM back
     int64_t rc_room_since = -1;  // 0386: since when there has been room to take it again
+    int64_t rc_seen_mib = -1;    // 0393: the RAM cache's size at the last tick (the engine gives back mid-step too)
     int     n_low       = 0;     // ticks in a row under the game line
     bool    in_game     = false;
     bool    trimmed     = false; // trimmed since the last job
