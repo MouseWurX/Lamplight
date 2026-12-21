@@ -1,0 +1,13 @@
+{
+ "run": "50770680356",
+ "branch": "claude/project-thread-hwwkt6",
+ "ref": "847c1d3c1217da449050aea01d5a57350f9c1c61",
+ "runs": "lt-linattn-cuda lt-linattn-vk",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "5080|5090@1.5",
+ "queued": "2026-12-21T12:32:37.671909+00:00"
+}
