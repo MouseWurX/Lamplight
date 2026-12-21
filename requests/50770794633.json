@@ -1,0 +1,13 @@
+{
+ "run": "50770794633",
+ "branch": "claude/project-thread-2hijpf",
+ "ref": "6068561e33948727a282ca86f4d7b8f93b7c462b",
+ "runs": "kit:fa-back",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": false,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "5080|5090@1.5",
+ "queued": "2026-12-21T12:41:03.844505+00:00"
+}
