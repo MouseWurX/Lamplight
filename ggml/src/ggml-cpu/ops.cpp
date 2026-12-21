@@ -12689,6 +12689,231 @@ void ggml_compute_forward_lightning_indexer(
     }
 }
 
+// ggml_compute_forward_flash_attn_ext_back (Lamplight 0403)
+// Gradients of flash attention, flash-attention style: no n_kv x n_q matrix is kept. Pass 1 (one thread per query row)
+// finds each row's log-sum-exp and dO.O and the q gradient; pass 2 (one thread per key) the k and v gradients. Masked
+// keys (-INFINITY, e.g. a top-k sparse mask) are skipped in both passes. dO.O is worked out from the probabilities.
+
+struct ggml_fa_back_ctx {
+    const ggml_tensor * q, * k, * v, * mask, * sinks, * o, * go;
+    int64_t D, DV, NQ, NKV, H, HK, HV, S;
+    float scale, scale_s, softcap, m0, m1;
+    uint32_t n_head_log2;
+    ggml_to_float_t k_to_float, v_to_float;
+
+    float slope(int64_t h) const {
+        return m0 == 1.0f && m1 == 1.0f ? 1.0f : h < (int64_t) n_head_log2 ? powf(m0, h + 1) : powf(m1, 2*(h - n_head_log2) + 1);
+    }
+    const ggml_fp16_t * mask_row(int64_t i, int64_t h, int64_t s) const {
+        return mask ? (const ggml_fp16_t *) ((const char *) mask->data + i*mask->nb[1] + (h%mask->ne[2])*mask->nb[2] + (s%mask->ne[3])*mask->nb[3]) : nullptr;
+    }
+    const float * q_row(int64_t i, int64_t h, int64_t s) const {
+        return (const float *) ((const char *) q->data + i*q->nb[1] + h*q->nb[2] + s*q->nb[3]);
+    }
+    const float * o_row(const ggml_tensor * t, int64_t i, int64_t h, int64_t s) const {
+        return (const float *) ((const char *) t->data + h*t->nb[1] + i*t->nb[2] + s*t->nb[3]);
+    }
+    const float * row_f32(const ggml_tensor * t, ggml_to_float_t cvt, int64_t j, int64_t hh, int64_t s, int64_t n, float * tmp) const {
+        const char * p = (const char *) t->data + j*t->nb[1] + hh*t->nb[2] + s*t->nb[3];
+        if (t->type == GGML_TYPE_F32) {
+            return (const float *) p;
+        }
+        cvt(p, tmp, n);
+        return tmp;
+    }
+    // the score of one key, after softcap, scale and mask; *dt = d score / d (q.k) (without the mask)
+    float score(float qk, float mv, float * dt) const {
+        float s = qk*scale_s;
+        if (softcap != 0.0f) {
+            const float t = tanhf(s);
+            s = softcap*t;
+            *dt = scale*(1.0f - t*t);
+        } else {
+            *dt = scale;
+        }
+        return s + mv;
+    }
+};
+
+void ggml_compute_forward_flash_attn_ext_back(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    ggml_fa_back_ctx c;
+    c.q = dst->src[0]; c.k = dst->src[1]; c.v = dst->src[2]; c.mask = dst->src[3]; c.sinks = dst->src[4];
+    c.o = dst->src[5]; c.go = dst->src[6];
+    c.D = c.q->ne[0]; c.NQ = c.q->ne[1]; c.H = c.q->ne[2]; c.S = c.q->ne[3];
+    c.NKV = c.k->ne[1]; c.HK = c.k->ne[2]; c.HV = c.v->ne[2]; c.DV = c.v->ne[0];
+
+    float max_bias = 0.0f;
+    memcpy(&c.scale,   (const float *) dst->op_params + 0, sizeof(float));
+    memcpy(&max_bias,  (const float *) dst->op_params + 1, sizeof(float));
+    memcpy(&c.softcap, (const float *) dst->op_params + 2, sizeof(float));
+    c.scale_s = c.softcap != 0.0f ? c.scale/c.softcap : c.scale;
+    c.n_head_log2 = 1u << (uint32_t) floor(log2((double) c.H));
+    c.m0 = max_bias > 0.0f ? powf(2.0f, -(max_bias       ) / c.n_head_log2) : 1.0f;
+    c.m1 = max_bias > 0.0f ? powf(2.0f, -(max_bias / 2.0f) / c.n_head_log2) : 1.0f;
+    c.k_to_float = ggml_get_type_traits(c.k->type)->to_float;
+    c.v_to_float = ggml_get_type_traits(c.v->type)->to_float;
+
+    GGML_ASSERT(c.q->type == GGML_TYPE_F32 && c.o->type == GGML_TYPE_F32 && c.go->type == GGML_TYPE_F32);
+    GGML_ASSERT(c.k->type == GGML_TYPE_F32 || c.k_to_float);
+    GGML_ASSERT(c.v->type == GGML_TYPE_F32 || c.v_to_float);
+    GGML_ASSERT(ggml_is_contiguous(c.go) && c.o->nb[0] == sizeof(float));
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    float * dq = (float *) ((char *) dst->data + ggml_flash_attn_ext_back_offs(dst, 0));
+    float * dk = (float *) ((char *) dst->data + ggml_flash_attn_ext_back_offs(dst, 1));
+    float * dv = (float *) ((char *) dst->data + ggml_flash_attn_ext_back_offs(dst, 2));
+
+    // the scratch part of dst holds lse and dO.O per query row, as the card kernels keep it;
+    // per thread: k row, v row, q-or-k accumulator, v accumulator
+    const int64_t n_rows = c.NQ*c.H*c.S;
+    float * scr     = (float *) ((char *) dst->data + ggml_flash_attn_ext_back_offs(dst, 3));
+    float * tmp     = (float *) params->wdata + ith*(2*c.D + 2*c.DV + 2*CACHE_LINE_SIZE_F32);
+    float * k_tmp   = tmp;
+    float * v_tmp   = k_tmp + c.D + CACHE_LINE_SIZE_F32;
+    float * acc     = v_tmp + c.DV + CACHE_LINE_SIZE_F32;
+    float * acc_v   = acc + c.D;
+
+    const int64_t rk2 = c.H/c.HK;
+    const int64_t rv2 = c.H/c.HV;
+
+    // pass 1: per query row
+    {
+        const int64_t dr  = (n_rows + nth - 1)/nth;
+        const int64_t ir0 = dr*ith;
+        const int64_t ir1 = MIN(ir0 + dr, n_rows);
+        for (int64_t ir = ir0; ir < ir1; ++ir) {
+            const int64_t s = ir/(c.H*c.NQ);
+            const int64_t h = (ir - s*c.H*c.NQ)/c.NQ;
+            const int64_t i = ir - s*c.H*c.NQ - h*c.NQ;
+            const float slope = c.slope(h);
+            const ggml_fp16_t * mp = c.mask_row(i, h, s);
+            const float * pq = c.q_row(i, h, s);
+            const float * pg = c.o_row(c.go, i, h, s);
+
+            float M = -INFINITY, SUM = 0.0f;
+            for (int64_t j = 0; j < c.NKV; ++j) {
+                const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[j]) : 0.0f;
+                if (mv == -INFINITY) {
+                    continue;
+                }
+                const float * pk = c.row_f32(c.k, c.k_to_float, j, h/rk2, s, c.D, k_tmp);
+                float qk = 0.0f, dt;
+                ggml_vec_dot_f32(c.D, &qk, 0, pq, 0, pk, 0, 1);
+                const float sc = c.score(qk, mv, &dt);
+                if (sc > M) {
+                    SUM = SUM*expf(M - sc) + 1.0f;
+                    M = sc;
+                } else {
+                    SUM += expf(sc - M);
+                }
+            }
+            if (c.sinks) {
+                const float sk = ((const float *) c.sinks->data)[h];
+                if (sk > M) {
+                    SUM = SUM*expf(M - sk) + 1.0f;
+                    M = sk;
+                } else {
+                    SUM += expf(sk - M);
+                }
+            }
+            const float lse = SUM > 0.0f ? M + logf(SUM) : -INFINITY;
+            // dO.O from the probabilities (sum of p * dO.v), not from the forward result, so the gradient does not
+            // carry the forward kernel's rounding (f16 V sums)
+            float dd = 0.0f;
+            for (int64_t j = 0; lse != -INFINITY && j < c.NKV; ++j) {
+                const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[j]) : 0.0f;
+                if (mv == -INFINITY) {
+                    continue;
+                }
+                const float * pk = c.row_f32(c.k, c.k_to_float, j, h/rk2, s, c.D, k_tmp);
+                const float * pv = c.row_f32(c.v, c.v_to_float, j, h/rv2, s, c.DV, v_tmp);
+                float qk = 0.0f, gv = 0.0f, dt;
+                ggml_vec_dot_f32(c.D,  &qk, 0, pq, 0, pk, 0, 1);
+                ggml_vec_dot_f32(c.DV, &gv, 0, pg, 0, pv, 0, 1);
+                dd += expf(c.score(qk, mv, &dt) - lse)*gv;
+            }
+            scr[2*ir + 0] = lse;
+            scr[2*ir + 1] = dd;
+
+            memset(acc, 0, c.D*sizeof(float));
+            if (lse != -INFINITY) {
+                for (int64_t j = 0; j < c.NKV; ++j) {
+                    const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[j]) : 0.0f;
+                    if (mv == -INFINITY) {
+                        continue;
+                    }
+                    const float * pk = c.row_f32(c.k, c.k_to_float, j, h/rk2, s, c.D, k_tmp);
+                    const float * pv = c.row_f32(c.v, c.v_to_float, j, h/rv2, s, c.DV, v_tmp);
+                    float qk = 0.0f, gv = 0.0f, dt;
+                    ggml_vec_dot_f32(c.D,  &qk, 0, pq, 0, pk, 0, 1);
+                    ggml_vec_dot_f32(c.DV, &gv, 0, pg, 0, pv, 0, 1);
+                    const float p = expf(c.score(qk, mv, &dt) - lse);
+                    ggml_vec_mad_f32(c.D, acc, pk, p*(gv - dd)*dt);
+                }
+            }
+            memcpy(dq + ((s*c.H + h)*c.NQ + i)*c.D, acc, c.D*sizeof(float));
+        }
+    }
+
+    ggml_barrier(params->threadpool);
+
+    // pass 2: per key, for the k head and the v head of that key (one loop when they are the same heads)
+    const bool joint = c.HK == c.HV;
+    for (int pass = 0; pass < (joint ? 1 : 2); ++pass) {
+        const bool do_k = joint || pass == 0;
+        const bool do_v = joint || pass == 1;
+        const int64_t HH = do_k ? c.HK : c.HV;
+        const int64_t rr = do_k ? rk2 : rv2;
+        const int64_t n_keys = c.NKV*HH*c.S;
+        const int64_t dr  = (n_keys + nth - 1)/nth;
+        const int64_t ir0 = dr*ith;
+        const int64_t ir1 = MIN(ir0 + dr, n_keys);
+        for (int64_t ir = ir0; ir < ir1; ++ir) {
+            const int64_t s  = ir/(HH*c.NKV);
+            const int64_t hh = (ir - s*HH*c.NKV)/c.NKV;
+            const int64_t j  = ir - s*HH*c.NKV - hh*c.NKV;
+            memset(acc,   0, c.D*sizeof(float));
+            memset(acc_v, 0, c.DV*sizeof(float));
+            for (int64_t h = hh*rr; h < (hh + 1)*rr; ++h) {
+                const float slope = c.slope(h);
+                const float * pk = c.row_f32(c.k, c.k_to_float, j, h/rk2, s, c.D,  k_tmp);
+                const float * pv = c.row_f32(c.v, c.v_to_float, j, h/rv2, s, c.DV, v_tmp);
+                for (int64_t i = 0; i < c.NQ; ++i) {
+                    const ggml_fp16_t * mp = c.mask_row(i, h, s);
+                    const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[j]) : 0.0f;
+                    const int64_t row = (s*c.H + h)*c.NQ + i;
+                    if (mv == -INFINITY || scr[2*row + 0] == -INFINITY) {
+                        continue;
+                    }
+                    const float * pq = c.q_row(i, h, s);
+                    const float * pg = c.o_row(c.go, i, h, s);
+                    float qk = 0.0f, dt;
+                    ggml_vec_dot_f32(c.D, &qk, 0, pq, 0, pk, 0, 1);
+                    const float p = expf(c.score(qk, mv, &dt) - scr[2*row + 0]);
+                    if (do_v) {
+                        ggml_vec_mad_f32(c.DV, acc_v, pg, p);
+                    }
+                    if (do_k) {
+                        float gv = 0.0f;
+                        ggml_vec_dot_f32(c.DV, &gv, 0, pg, 0, pv, 0, 1);
+                        ggml_vec_mad_f32(c.D, acc, pq, p*(gv - scr[2*row + 1])*dt);
+                    }
+                }
+            }
+            if (do_k) {
+                memcpy(dk + ((s*c.HK + hh)*c.NKV + j)*c.D, acc, c.D*sizeof(float));
+            }
+            if (do_v) {
+                memcpy(dv + ((s*c.HV + hh)*c.NKV + j)*c.DV, acc_v, c.DV*sizeof(float));
+            }
+        }
+    }
+}
+
 // ggml_compute_forward_moe_doorbell (Lamplight 0042)
 // The processor's own version of the doorbell, for cards that can't ring it themselves: the same steps as the card's
 // kernels, in plain memory. One thread does it all, the sizes are small (at most 8 tokens).

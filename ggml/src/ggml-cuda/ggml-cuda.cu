@@ -81,6 +81,7 @@
 #include "ggml-cuda/cumsum.cuh"
 #include "ggml-cuda/fill.cuh"
 #include "ggml-cuda/lightning-indexer.cuh"
+#include "ggml-cuda/fattn-back.cuh"
 #include "ggml-cuda/moe-plan.cuh" // Lamplight 0366
 #include "ggml-cuda/top-k-mask.cuh"
 #include "ggml-cuda/moe-doorbell.cuh"
@@ -3815,6 +3816,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_LIGHTNING_INDEXER:
             ggml_cuda_lightning_indexer(ctx, dst);
+            break;
+        case GGML_OP_FLASH_ATTN_EXT_BACK: // Lamplight 0403
+            ggml_cuda_flash_attn_ext_back(ctx, dst);
             break;
         case GGML_OP_TOP_K_MASK:
             ggml_cuda_op_top_k_mask(ctx, dst);
@@ -8522,6 +8526,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             return true;
         case GGML_OP_LIGHTNING_INDEXER:
             return ggml_cuda_lightning_indexer_supported(dev_ctx->device, op);
+        case GGML_OP_FLASH_ATTN_EXT_BACK: // Lamplight 0403
+            return ggml_cuda_flash_attn_ext_back_supported(op);
         case GGML_OP_TOP_K_MASK:
             return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
         case GGML_OP_MOE_DOORBELL:

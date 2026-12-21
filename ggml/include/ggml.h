@@ -447,6 +447,7 @@ extern "C" {
         GGML_OP_TRELLIS,          // trellis fork: a coded linear (ggml_trellis_mul_mat)
         GGML_OP_TRELLIS_GET_ROWS, // trellis fork: rows of a coded embedding (ggml_trellis_get_rows)
 
+        GGML_OP_FLASH_ATTN_EXT_BACK, // Lamplight 0403: gradients of ggml_flash_attn_ext (ggml_flash_attn_ext_back)
         GGML_OP_MUL_MAT_ID_BACK,  // Lamplight 0406: gradient of ggml_mul_mat_id for its input b (ggml_mul_mat_id_back)
 
         GGML_OP_COUNT,
@@ -2604,6 +2605,24 @@ extern "C" {
             struct ggml_tensor  * state,
             int64_t               K),
         "use ggml_gated_delta_net_ext instead");
+
+    // Lamplight 0403: backward pass of ggml_flash_attn_ext
+    //
+    // a:    the ggml_flash_attn_ext result (its sources q, k, v, mask and sinks are read from it)
+    // grad: gradient of the loss with respect to a, same shape as a
+    // res:  F32, the gradients of q, k and v, each contiguous in the shape of its source,
+    //       one after the other at the offsets of ggml_flash_attn_ext_back_offs (q, k, v), then a scratch part
+    //       (offset 3) that the card kernels use for each query row's log-sum-exp and dO.O
+    //
+    // The mask (any -INFINITY pattern, e.g. a top-k sparse mask) and the sinks get no gradient. Masked keys are skipped,
+    // so a sparse mask costs only its open keys. Not for the Lamplight position mask (0026), kv_rows or with_lse results.
+    GGML_API struct ggml_tensor * ggml_flash_attn_ext_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a,
+            struct ggml_tensor  * grad);
+
+    // byte offsets of the gradients of q (0), k (1), v (2) and the scratch part (3) in a ggml_flash_attn_ext_back result
+    GGML_API size_t ggml_flash_attn_ext_back_offs(const struct ggml_tensor * back, int which);
 
     // DSA lightning indexer
     //

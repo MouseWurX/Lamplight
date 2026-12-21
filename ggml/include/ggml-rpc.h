@@ -13,8 +13,9 @@ extern "C" {
 #ifdef  __cplusplus
 // Lamplight 0042 added GGML_OP_MOE_DOORBELL, which is never sent (steps go by their wire number, see bob_wire_ops)
 // Lamplight 0139 added GGML_OP_TRELLIS and GGML_OP_TRELLIS_GET_ROWS (wire numbers 103 and 104)
-// Lamplight 0406 added GGML_OP_MUL_MAT_ID_BACK (wire number 105)
-static_assert(GGML_OP_COUNT == 103, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
+// Lamplight 0403 added GGML_OP_FLASH_ATTN_EXT_BACK (wire number 105)
+// Lamplight 0406 added GGML_OP_MUL_MAT_ID_BACK (wire number 106)
+static_assert(GGML_OP_COUNT == 104, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
 #endif
 
 #define GGML_RPC_MAX_SERVERS       16
