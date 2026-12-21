@@ -75,7 +75,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (61)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
-- [Server and API](#server-and-api) (38)
+- [Server and API](#server-and-api) (39)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (31)
 - [Loading, RAM and power](#loading-ram-and-power) (6)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
@@ -312,6 +312,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0362 guppi-threads | processor threads capped when the experts run on the card (on with GUPPI, LLAMA_GUPPI_THREADS) | `LLAMA_GUPPI_THREADS`, `--moe-cache-cpu-share` | on request (route, request field or flag) | - | all | card | Lamplight | not in a commit (notes only) |
 | 0363 guppi-drive-default | drive tier on by default when the experts don't fit RAM (LLAMA_GUPPI_DRIVE=0 off) | `LLAMA_GUPPI_DRIVE=0` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0371 guppi-in-graph | GUPPI loads the experts pinned and plans the cache inside the graph (LLAMA_GUPPI_PINNED, LLAMA_GUPPI_IN_GRAPH) | `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_MOE_CACHE_IN_GRAPH=1`, `LLAMA_GUPPI_PINNED=0`, `LLAMA_GUPPI_IN_GRAPH=0` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
+| 0372 guppi-load-stream | the drive tier brings the load stream with it (LLAMA_GUPPI_LOAD_STREAM) | `LLAMA_LOAD_STREAM=1`, `LLAMA_GUPPI_LOAD_STREAM=0`, `LLAMA_LOAD_STREAM` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 

@@ -439,6 +439,20 @@ try:
         check('0350/0363: experts short of RAM: drive tier on by default, off with LLAMA_GUPPI_DRIVE=0',
               not any('LLAMA_MOE_DRIVE=1' in n for n in pld0.get('notes', [])) and
               any('LLAMA_MOE_DRIVE=1' in n for n in pld1.get('notes', [])), (pld0.get('notes'), pld1.get('notes')))
+        # 0372: with the drive tier the card's weights are read past the mapped view (0200), LLAMA_GUPPI_LOAD_STREAM=0 off
+        plds, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_LOAD_STREAM': '0'})
+        lst = lambda pl: any('LLAMA_LOAD_STREAM=1' in n for n in pl.get('notes', []))
+        check('0372: drive tier on: load stream on too; off with LLAMA_GUPPI_LOAD_STREAM=0 or without the drive tier',
+              lst(pld1) and not lst(plds) and not lst(pld0), (pld1.get('notes'), plds.get('notes'), pld0.get('notes')))
+        p, log = serve(18353, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'}, ['-np', '1'])
+        wl, _ = ask(18353)
+        stop(p)
+        p, log2 = serve(18354, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0',
+                                'LLAMA_GUPPI_LOAD_STREAM': '0'}, ['-np', '1'])
+        wl0, _ = ask(18354)
+        stop(p)
+        check('0372: drive tier + load stream: every word, the same words as without the stream',
+              wl[0] == 64 and wl[1] == wl0[1] and 'LLAMA_LOAD_STREAM=1' in text(log), (wl, wl0, text(log)[-800:]))
         # 0362: experts on the card, none computed on the processor: GUPPI caps the default thread count (LLAMA_GUPPI_THREADS)
         # (serve() passes -t 2; a -t equal to the default count stands for "not set by hand")
         import multiprocessing

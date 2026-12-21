@@ -1472,6 +1472,16 @@ void guppi_plan_load(common_params & p) {
                 notes.push_back("LLAMA_MOE_DRIVE=1: the experts in RAM (" + std::to_string((int64_t) exps_only_mib) +
                                 " MiB) don't fit free RAM; misses are read from the drive into a " +
                                 std::to_string(ram_cache_mib) + " MiB RAM cache (LLAMA_GUPPI_DRIVE=0 leaves it to the memory map)");
+                // Lamplight 0372: and the card's weights are read past the mapped view (0200). On Windows a view can't let
+                // go of part of itself, so every card weight read through it stayed in the process (npc run 1e, Dec 20,
+                // 5070 Ti 16 GB, 32 GB RAM, Mistral Nano 5 53 GB: every Lamplight row loaded for 70-100 s, reading the
+                // whole file, and then free RAM fell under 700 MB; stock llama.cpp, which reads past the file cache
+                // there, loaded in 16 s with 2.8 GB free). LLAMA_GUPPI_LOAD_STREAM=0 keeps the old way.
+                if (env_str("LLAMA_LOAD_STREAM").empty() && env_str("LLAMA_GUPPI_LOAD_STREAM") != "0") {
+                    env_set("LLAMA_LOAD_STREAM", "1");
+                    notes.push_back("LLAMA_LOAD_STREAM=1: the card's weights are read past the mapped view, so they don't stay in RAM "
+                                    "(LLAMA_GUPPI_LOAD_STREAM=0 off)");
+                }
             }
         }
         for (const char * k : { "LLAMA_MOE_REGISTER_RAM", "LLAMA_MOE_PINNED_UPLOAD" }) {
