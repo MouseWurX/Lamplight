@@ -1,0 +1,13 @@
+{
+ "run": "50835992759",
+ "branch": "claude/moeb-torch-realpath-1797867395",
+ "ref": "7012ba6a13dd7253a7d77e0993ea7cdf82eaf219",
+ "runs": "lt-moeb-cuda lt-moeb-vk",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "5080|5090@1.5",
+ "queued": "2026-12-21T16:08:08.848607+00:00"
+}
