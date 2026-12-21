@@ -865,6 +865,9 @@ void process_shaders() {
             string_to_spv("get_rows_" + tname, shader, merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float16_t"}}));
         }
         string_to_spv("get_rows_" + tname + "_f32", shader, merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float"}}));
+
+        // Lamplight 0406: the gradient of MUL_MAT_ID for its input, read through the type's own dequantize
+        string_to_spv("mul_mat_id_back_" + tname, "mul_mat_id_back.comp", merge_maps(base_dict, {{data_a_key, "1"}}));
     }
 
     // Lamplight 0135: the chat memory types q3_0 and q2_kv (0038, 0046) for get_rows; they aren't brain-file types, so
@@ -1220,6 +1223,8 @@ void process_shaders() {
     std::map<std::string, std::string> li_dict = {{"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV4", "vec4"}, {"DATA_A_IQ4_NL", "1"}};
     string_to_spv("lightning_indexer_f32", "lightning_indexer.comp", li_dict);
 
+    string_to_spv("flash_attn_back_f32", "flash_attn_back.comp", {}); // Lamplight 0403
+
     string_to_spv("rwkv_wkv7_f32", "wkv7.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
 
     string_to_spv("gated_delta_net_f32", "gated_delta_net.comp", merge_maps(base_dict, {{"FLOAT_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}, {"USE_SUBGROUP_CLUSTERED", "1"}}));
@@ -1329,6 +1334,10 @@ void process_shaders() {
     string_to_spv("ssm_scan_subgroup_f32", "ssm_scan.comp", {{"A_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}});
 
     string_to_spv("ssm_conv_f32", "ssm_conv.comp", {{"A_TYPE", "float"}});
+    // Lamplight 0402: linear-attention backward
+    string_to_spv("ssm_conv_back_f32", "ssm_conv_back.comp", {});
+    string_to_spv("ssm_scan_back_f32", "ssm_scan_back.comp", {});
+    string_to_spv("gated_delta_net_back_f32", "gated_delta_net_back.comp", {});
 
     string_to_spv("topk_moe_f32", "topk_moe.comp", {});
 
