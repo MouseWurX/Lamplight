@@ -34,7 +34,8 @@ static const fa_case cases[] = {
     // head sizes the CUDA forward flash attention has kernels for (64, 128; K and V the same size)
     { "dense-gqa",       64,  64, 24,  24, 4, 2, 1, 0,  0.0f,  0.0f, false, false },
     { "dense-prefix",    64,  64, 12,  30, 2, 2, 1, 0,  0.0f,  0.0f, false, false },
-    { "alibi-softcap",   64,  64, 20,  20, 4, 4, 1, 6,  8.0f, 30.0f, false, false },
+    // the CUDA forward has logit softcap kernels for head sizes 128 and 256 only (64 aborts with no device code)
+    { "alibi-softcap",   128, 128, 20, 20, 4, 4, 1, 6,  8.0f, 30.0f, false, false },
     { "sinks-topk",      64,  64, 20,  20, 4, 1, 1, 5,  0.0f,  0.0f, true,  false },
     { "topk-f16kv",      64,  64, 32,  32, 4, 1, 1, 8,  0.0f,  0.0f, false, true  },
 };
