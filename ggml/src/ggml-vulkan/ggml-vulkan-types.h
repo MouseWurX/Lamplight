@@ -1070,6 +1070,10 @@ struct vk_device_struct {
     vk_pipeline pipeline_ssm_conv_f32;
     vk_pipeline pipeline_ssm_conv_silu_f32;
     vk_pipeline pipeline_ssm_conv_bias_silu_f32;
+    // Lamplight 0402: linear-attention backward
+    vk_pipeline pipeline_ssm_conv_back_f32;
+    vk_pipeline pipeline_ssm_scan_back_f32;
+    vk_pipeline pipeline_gated_delta_net_back_f32[2]; // [kda]
     vk_pipeline pipeline_opt_step_adamw_f32;
     vk_pipeline pipeline_opt_step_sgd_f32;
     vk_pipeline pipeline_moe_plan, pipeline_moe_fill; // Lamplight 0366

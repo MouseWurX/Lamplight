@@ -449,6 +449,9 @@ extern "C" {
 
         GGML_OP_FLASH_ATTN_EXT_BACK, // Lamplight 0403: gradients of ggml_flash_attn_ext (ggml_flash_attn_ext_back)
         GGML_OP_MUL_MAT_ID_BACK,  // Lamplight 0406: gradient of ggml_mul_mat_id for its input b (ggml_mul_mat_id_back)
+        GGML_OP_SSM_CONV_BACK,        // Lamplight 0400-0402: grads of GGML_OP_SSM_CONV
+        GGML_OP_SSM_SCAN_BACK,        // Lamplight 0400-0402: grads of GGML_OP_SSM_SCAN (Mamba-2)
+        GGML_OP_GATED_DELTA_NET_BACK, // Lamplight 0400-0402: grads of GGML_OP_GATED_DELTA_NET
 
         GGML_OP_COUNT,
     };
@@ -2623,6 +2626,37 @@ extern "C" {
 
     // byte offsets of the gradients of q (0), k (1), v (2) and the scratch part (3) in a ggml_flash_attn_ext_back result
     GGML_API size_t ggml_flash_attn_ext_back_offs(const struct ggml_tensor * back, int which);
+    // Lamplight 0400-0402: backward of the linear-attention ops, for gradients through recurrent layers
+    // (calibration and Fisher). Each returns one flat F32 tensor that packs the gradients, contiguous, in the
+    // shapes of the forward sources, followed by scratch the kernels use to recompute the states
+    // (sqrt(T) checkpoints, see ggml_linattn_back_chunk, a chunk buffer and work areas). ggml_compute_backward slices
+    // it with views. CPU 0400, CUDA 0401, Vulkan 0402.
+    //
+    // ssm_conv_back: [d sx (shape of sx) | d c (shape of c)]
+    GGML_API struct ggml_tensor * ggml_ssm_conv_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * sx,
+            struct ggml_tensor  * c,
+            struct ggml_tensor  * dy);    // [d_inner, n_t, n_s], grad of ggml_ssm_conv's result
+
+    // ssm_scan_back (Mamba-2 only, A is [1, n_head]): [d x | d dt | d A | d B | d C | scratch]
+    // fwd is the GGML_OP_SSM_SCAN node, dout the grad of its packed result (y and the K state slots).
+    // d dt is the grad of the raw dt (the scan applies softplus itself). The start state gets no grad.
+    GGML_API struct ggml_tensor * ggml_ssm_scan_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * fwd,
+            struct ggml_tensor  * dout);
+
+    // gated_delta_net_back (no replay): [d q | d k | d v | d g | d beta | scratch]
+    // fwd is the GGML_OP_GATED_DELTA_NET node, dout the grad of its packed result (scores and the K state slots).
+    // The start state gets no grad.
+    GGML_API struct ggml_tensor * ggml_gated_delta_net_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * fwd,
+            struct ggml_tensor  * dout);
+
+    // tokens per checkpoint chunk the _back ops use for n_tokens tokens: ceil(sqrt(n_tokens))
+    GGML_API int64_t ggml_linattn_back_chunk(int64_t n_tokens);
 
     // DSA lightning indexer
     //

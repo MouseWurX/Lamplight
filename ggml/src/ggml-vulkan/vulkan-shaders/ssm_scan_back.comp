@@ -1,0 +1,187 @@
+#version 450
+
+// Lamplight 0402: backward of ssm_scan, Mamba-2 (see ggml/src/ggml-cpu/linattn-back.cpp for the math).
+// One workgroup per group g (it loops the sequences): an invocation runs whole rows (rows of the group's heads) in
+// phase A, then invocations over d_state sum d B, d C over the rows in phase B. No float atomics, deterministic.
+// Scratch slots (each n_state floats): checkpoints [0, n_ck), chunk buffer [n_ck, n_ck + chunk), then work areas
+// WH (state after the token), WDH (grad of it), WSC (per row: u, dy, d softplus, d A), DH (running grad).
+
+#include "types.glsl"
+
+#define WG 128
+
+layout(local_size_x = WG, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer S0 { float s0[]; };
+layout(binding = 1) readonly buffer X  { float x[]; };
+layout(binding = 2) readonly buffer DT { float dt[]; };
+layout(binding = 3) readonly buffer AA { float A[]; };
+layout(binding = 4) readonly buffer BB { float B[]; };
+layout(binding = 5) readonly buffer CC { float C[]; };
+layout(binding = 6) readonly buffer ID { int ids[]; };
+layout(binding = 7) readonly buffer GO { float go[]; };
+layout(binding = 8) buffer D { float d[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint x_off; uint b_off; uint c_off;
+    uint nc; uint nr; uint nh; uint nt; uint ns; uint ng; uint K; uint chunk;
+    uint s2; uint s3; uint x2; uint x3; uint b2; uint b3; uint c2; uint c3;
+};
+
+shared float dA_acc[WG];
+
+float softplus(float v) {
+    return v > 20.0 ? v : log(1.0 + exp(v));
+}
+float softplus_grad(float v) {
+    return v > 20.0 ? 1.0 : 1.0/(1.0 + exp(-v));
+}
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint g   = gl_WorkGroupID.x;
+    const uint hg  = nh/ng;
+    const uint R   = hg*nr;
+
+    const uint off_dt  = nr*nh*nt*ns;
+    const uint off_A   = off_dt + nh*nt*ns;
+    const uint off_B   = off_A + nh;
+    const uint off_C   = off_B + nc*ng*nt*ns;
+    const uint off_scr = off_C + nc*ng*nt*ns;
+    const uint n_state = nc*nr*nh*ns;
+    const uint n_ck    = (nt + chunk - 1)/chunk;
+    const uint WH  = off_scr + (n_ck + chunk + 0)*n_state;
+    const uint WDH = off_scr + (n_ck + chunk + 1)*n_state;
+    const uint WSC = off_scr + (n_ck + chunk + 2)*n_state;
+    const uint DH  = off_scr + (n_ck + chunk + 3)*n_state;
+
+    for (uint hh = tid; hh < hg; hh += WG) {
+        dA_acc[hh] = 0.0;
+    }
+
+    for (uint s = 0; s < ns; ++s) {
+        // forward: checkpoints (the running state lives in WH)
+        for (uint rr = tid; rr < R; rr += WG) {
+            const uint h = g*hg + rr/nr;
+            const uint i = rr % nr;
+            const uint base = ((s*nh + h)*nr + i)*nc;
+            const uint sbase = uint(ids[s])*s3 + h*s2 + i*nc;
+            for (uint n = 0; n < nc; ++n) {
+                d[WH + base + n] = s0[sbase + n];
+                d[DH + base + n] = 0.0;
+            }
+            for (uint t = 0; t < nt; ++t) {
+                if (t % chunk == 0) {
+                    const uint ck = off_scr + (t/chunk)*n_state + base;
+                    for (uint n = 0; n < nc; ++n) {
+                        d[ck + n] = d[WH + base + n];
+                    }
+                }
+                const float sp = softplus(dt[(s*nt + t)*nh + h]);
+                const float a  = exp(sp*A[h]);
+                const float u  = sp*x[x_off + i + h*nr + t*x2 + s*x3];
+                for (uint n = 0; n < nc; ++n) {
+                    d[WH + base + n] = a*d[WH + base + n] + u*B[b_off + g*nc + t*b2 + s*b3 + n];
+                }
+            }
+        }
+
+        for (int c = int(n_ck) - 1; c >= 0; --c) {
+            const uint t0 = uint(c)*chunk;
+            const uint t1 = min(nt, t0 + chunk);
+            // recompute the chunk: buffer slot t - t0 = state before token t
+            for (uint rr = tid; rr < R; rr += WG) {
+                const uint h = g*hg + rr/nr;
+                const uint i = rr % nr;
+                const uint base = ((s*nh + h)*nr + i)*nc;
+                const uint ck = off_scr + uint(c)*n_state + base;
+                for (uint n = 0; n < nc; ++n) {
+                    d[WH + base + n] = d[ck + n];
+                }
+                for (uint t = t0; t < t1; ++t) {
+                    const uint bf = off_scr + (n_ck + t - t0)*n_state + base;
+                    const float sp = softplus(dt[(s*nt + t)*nh + h]);
+                    const float a  = exp(sp*A[h]);
+                    const float u  = sp*x[x_off + i + h*nr + t*x2 + s*x3];
+                    for (uint n = 0; n < nc; ++n) {
+                        const float cur = d[WH + base + n];
+                        d[bf + n] = cur;
+                        d[WH + base + n] = a*cur + u*B[b_off + g*nc + t*b2 + s*b3 + n];
+                    }
+                }
+            }
+            for (int ti = int(t1) - 1; ti >= int(t0); --ti) {
+                const uint t = uint(ti);
+                // phase A: rows
+                for (uint rr = tid; rr < R; rr += WG) {
+                    const uint h = g*hg + rr/nr;
+                    const uint i = rr % nr;
+                    const uint base = ((s*nh + h)*nr + i)*nc;
+                    const uint bf = off_scr + (n_ck + t - t0)*n_state + base;
+                    const float dtr = dt[(s*nt + t)*nh + h];
+                    const float sp  = softplus(dtr);
+                    const float a   = exp(sp*A[h]);
+                    const float xv  = x[x_off + i + h*nr + t*x2 + s*x3];
+                    const float u   = sp*xv;
+                    const float dy  = go[((s*nt + t)*nh + h)*nr + i];
+                    const uint slot = nt - 1 - t;
+                    const uint gsl  = nr*nh*nt*ns + ((slot*ns + s)*nh*nr + h*nr + i)*nc;
+                    float du = 0.0;
+                    float da = 0.0;
+                    for (uint n = 0; n < nc; ++n) {
+                        const float prev = d[bf + n];
+                        const float bn = B[b_off + g*nc + t*b2 + s*b3 + n];
+                        float dh = d[DH + base + n];
+                        if (slot < K) {
+                            dh += go[gsl + n];
+                        }
+                        dh += dy*C[c_off + g*nc + t*c2 + s*c3 + n];
+                        d[WH  + base + n] = a*prev + u*bn;
+                        d[WDH + base + n] = dh;
+                        du += dh*bn;
+                        da += dh*prev;
+                        d[DH + base + n] = a*dh;
+                    }
+                    d[((s*nt + t)*nh + h)*nr + i] = du*sp;
+                    d[WSC + base + 0] = u;
+                    d[WSC + base + 1] = dy;
+                    d[WSC + base + 2] = du*xv + da*a*A[h];
+                    d[WSC + base + 3] = da*a*sp;
+                }
+                memoryBarrierBuffer();
+                barrier();
+                // phase B: d B, d C over the group's rows; d dt and d A per head
+                for (uint n = tid; n < nc; n += WG) {
+                    float sb = 0.0;
+                    float sc = 0.0;
+                    for (uint rr = 0; rr < R; ++rr) {
+                        const uint h = g*hg + rr/nr;
+                        const uint i = rr % nr;
+                        const uint base = ((s*nh + h)*nr + i)*nc;
+                        sb += d[WDH + base + n]*d[WSC + base + 0];
+                        sc += d[WSC + base + 1]*d[WH + base + n];
+                    }
+                    d[off_B + ((s*nt + t)*ng + g)*nc + n] = sb;
+                    d[off_C + ((s*nt + t)*ng + g)*nc + n] = sc;
+                }
+                for (uint hh = tid; hh < hg; hh += WG) {
+                    const uint h = g*hg + hh;
+                    float dsp = 0.0;
+                    float da  = 0.0;
+                    for (uint i = 0; i < nr; ++i) {
+                        const uint base = ((s*nh + h)*nr + i)*nc;
+                        dsp += d[WSC + base + 2];
+                        da  += d[WSC + base + 3];
+                    }
+                    d[off_dt + (s*nt + t)*nh + h] = dsp*softplus_grad(dt[(s*nt + t)*nh + h]);
+                    dA_acc[hh] += da;
+                }
+                memoryBarrierBuffer();
+                barrier();
+            }
+        }
+    }
+    for (uint hh = tid; hh < hg; hh += WG) {
+        d[off_A + g*hg + hh] = dA_acc[hh];
+    }
+}

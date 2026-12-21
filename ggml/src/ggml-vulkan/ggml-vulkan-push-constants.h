@@ -845,6 +845,24 @@ struct vk_op_ssm_conv_push_constants {
     uint32_t nc, ncs, nr, n_t, n_s;
 };
 
+// Lamplight 0402: linear-attention backward (ssm_conv_back.comp, ssm_scan_back.comp, gated_delta_net_back.comp)
+struct vk_op_linattn_conv_back_push_constants {
+    uint32_t sx_off, w_off, dy_off;
+    uint32_t sx1, sx2, w1, dy0, dy1, dy2;
+    uint32_t nk, nc, nt, ns, nx;
+};
+struct vk_op_linattn_scan_back_push_constants {
+    uint32_t x_off, b_off, c_off;
+    uint32_t nc, nr, nh, nt, ns, ng, K, chunk;
+    uint32_t s2, s3, x2, x3, b2, b3, c2, c3;
+};
+struct vk_op_linattn_gdn_back_push_constants {
+    uint32_t q_off, k_off, v_off;
+    uint32_t H, T, NS, Hk, rk3, K, chunk, g0, S;
+    uint32_t q1, q2, q3, k1, k2, k3, v1, v2, v3, s2, s3;
+    float scale;
+};
+
 struct vk_op_conv2d_push_constants {
     uint32_t Cout;
     uint32_t Cin;

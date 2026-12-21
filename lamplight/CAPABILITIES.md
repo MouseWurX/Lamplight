@@ -76,7 +76,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (68)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (44)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (32)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (35)
 - [Loading, RAM and power](#loading-ram-and-power) (10)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
 - [Other](#other) (18)
@@ -363,6 +363,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0368 vk-range-check | Vulkan descriptors checked against their buffer (GGML_VK_RANGE_CHECK, diagnosis, off) | `GGML_VK_RANGE_CHECK=1`, `LLAMA_GUPPI_VK_LEND=1`, `GGML_VK_SERIALIZE_SUBMISSIONS` | off | - | Vulkan | not on a card yet | upstream | not in a commit (notes only) |
 | 0369 vk-range-check-dispatch | every Vulkan dispatch binding checked (GGML_VK_RANGE_CHECK, diagnosis, off) | `GGML_VK_RANGE_CHECK=1`, `LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0` | off | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0405 fa-back-check | flash attention gradients against the non-flash path and PyTorch | - | ? | - | all | card | Lamplight | not in a commit (notes only) |
+| 0400 linattn-back | gradients through linear attention (SSM conv, Mamba-2 scan, gated delta net), processor | - (only graphs that ask for gradients) | on request (backward graphs) | - | CPU | tests only (no card noted) | Lamplight | next only |
+| 0401 linattn-back-cuda | the same on CUDA | - (only graphs that ask for gradients) | on request (backward graphs) | - | CUDA | not on a card yet | Lamplight | next only |
+| 0402 linattn-back-vulkan | the same on Vulkan | - (only graphs that ask for gradients) | on request (backward graphs) | - | Vulkan | not on a card yet | Lamplight | next only |
 
 ## Loading, RAM and power
 

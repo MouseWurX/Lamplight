@@ -11,6 +11,7 @@
 #include "unary-ops.h"
 #include "binary-ops.h"
 #include "trellis.h"
+#include "linattn-back.h" // Lamplight 0400
 #include "vec.h"
 #include "ops.h"
 #include "ggml.h"
@@ -2722,6 +2723,18 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_gated_delta_net(params, tensor);
             } break;
+        case GGML_OP_SSM_CONV_BACK: // Lamplight 0400
+            {
+                ggml_compute_forward_ssm_conv_back(params, tensor);
+            } break;
+        case GGML_OP_SSM_SCAN_BACK:
+            {
+                ggml_compute_forward_ssm_scan_back(params, tensor);
+            } break;
+        case GGML_OP_GATED_DELTA_NET_BACK:
+            {
+                ggml_compute_forward_gated_delta_net_back(params, tensor);
+            } break;
         case GGML_OP_LIGHTNING_INDEXER:
             {
                 ggml_compute_forward_lightning_indexer(params, tensor);
@@ -3005,6 +3018,9 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
         case GGML_OP_SET_ROWS:
         case GGML_OP_TRELLIS_GET_ROWS:
         case GGML_OP_TRELLIS:
+        case GGML_OP_SSM_CONV_BACK:        // Lamplight 0400
+        case GGML_OP_SSM_SCAN_BACK:
+        case GGML_OP_GATED_DELTA_NET_BACK:
             {
                 n_tasks = n_threads;
             } break;

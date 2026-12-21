@@ -77,7 +77,7 @@ dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "
 # py=, wbprof), the tiny-brain lt-lora-* / lt-actx-* tests (0326, 0327) and Qwen 4 rows do not need them (money, Dec 8)
 need_27b() { [ -z "${RUNS_LIST:-}" ] && return 0
   printf '%s' "${EXTRA_ROWS:-}" | tr ';' '\n' | grep -v '|qwen4' | grep -q '|' && return 0
-  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*|lt-lora-*|lt-actx-*|lt-glimmer-*|lt-moeb-*) ;; *) return 0;; esac; done; return 1; }
+  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*|lt-lora-*|lt-actx-*|lt-glimmer-*|lt-moeb-*|lt-linattn-*) ;; *) return 0;; esac; done; return 1; }
 d1=""; d2=""
 if need_27b; then dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; else echo "no 27B row asked: the 27B is not downloaded"; fi
 # Qwen 4 (35B-A3B, its MTP head inside the file), only when an extra row asks for it (5th field "qwen4"):
@@ -242,6 +242,19 @@ lt_lora() { # name bindir dev
 }
 lt_lora lt-lora-cuda "$CU" CUDA0
 [ "$HAVE_VK" = 1 ] && lt_lora lt-lora-vk "$VK" Vulkan0
+
+# Lamplight 0400-0402: the linear-attention backward ops on this card (test-backend-ops: _BACK against the processor,
+# _GRAD against finite differences, perf at real sizes). Only when named (lt-linattn-cuda, lt-linattn-vk).
+lt_linattn() { # name bindir dev
+  named "$1" || return 0
+  local RUNS_LIST="$1"
+  exe "$2/test-backend-ops" || { echo "$1: no build" | tee "$OUT/$1.txt"; return 0; }
+  TO=1800 t "$1" sh -c 'for o in SSM_CONV_BACK SSM_SCAN_BACK GATED_DELTA_NET_BACK SSM_CONV SSM_SCAN GATED_DELTA_NET; do "$0/test-backend-ops" test -b "$1" -o $o || exit 1; done;
+    for o in SSM_CONV_GRAD SSM_SCAN_GRAD GATED_DELTA_NET_GRAD; do "$0/test-backend-ops" grad -b "$1" -o $o || exit 1; done;
+    for o in SSM_CONV_BACK SSM_SCAN_BACK GATED_DELTA_NET_BACK; do "$0/test-backend-ops" perf -b "$1" -o $o; done' "$2" "$3"
+}
+lt_linattn lt-linattn-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_linattn lt-linattn-vk "$VK" Vulkan0
 
 # Lamplight 0327: llama-act-dump --act-tensors (per-expert files) on this card. Only when named (lt-actx-cuda, lt-actx-vk).
 lt_actx() { # name bindir

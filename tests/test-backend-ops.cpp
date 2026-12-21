@@ -5926,6 +5926,174 @@ struct test_gated_delta_net : public test_case {
 
 // Lamplight 0135: GGML_OP_GATED_DELTA_NET with replay (ggml_gated_delta_net_ext, 0130): the pending tokens of the
 // last ubatch run first, n_rep[s] of them for sequence s, and the state out is after the replay when keep is set
+// Lamplight 0400-0402: gradients of the linear-attention ops (ssm_conv, ssm_scan Mamba-2, gated delta net).
+// which: 0 = ssm_conv, 1 = ssm_scan, 2 = gated delta net, 3 = gated delta net KDA.
+// Grad mode checks the backward against finite differences on each backend (the loss weights the packed output
+// with a fixed random tensor, so every output and the K state slots get distinct grads). Eval mode runs the _back op
+// itself with a random upstream grad and compares the backend with the CPU (only the grads, not the scratch).
+static void linattn_init(ggml_context * ctx, int which, std::default_random_engine & rng) {
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+        if (ggml_is_view_op(t->op)) {
+            continue;
+        }
+        const std::string name = t->name;
+        if (t->type == GGML_TYPE_I32) {
+            std::vector<int32_t> data(t->ne[0]);
+            for (int i = 0; i < t->ne[0]; i++) {
+                data[i] = i;
+            }
+            std::shuffle(data.begin(), data.end(), rng);
+            ggml_backend_tensor_set(t, data.data(), 0, t->ne[0] * sizeof(int32_t));
+        } else if (name == "A") {
+            init_tensor_uniform(t, -1.0f, -0.5f);
+        } else if (name == "g") {
+            init_tensor_uniform(t, which == 3 ? -0.5f : -1.0f, -0.05f);
+        } else if (name == "beta") {
+            init_tensor_uniform(t, 0.1f, 0.9f);
+        } else if (name == "q" || name == "k") {
+            init_tensor_uniform(t, -0.5f, 0.5f);
+        } else if (name == "state" || name == "s") {
+            init_tensor_uniform(t, -0.2f, 0.2f);
+        } else {
+            init_tensor_uniform(t);
+        }
+    }
+}
+
+static ggml_tensor * linattn_build_fwd(ggml_context * ctx, int which, int64_t a, int64_t b, int64_t c, int64_t n_t, int64_t n_s,
+        int64_t K, int rep, bool params, std::vector<ggml_tensor *> & diff) {
+    auto in = [&](ggml_tensor * t, const char * name, bool d) {
+        ggml_set_name(t, name);
+        if (d) {
+            if (params) {
+                ggml_set_param(t);
+            }
+            diff.push_back(t);
+        }
+        return t;
+    };
+    if (which == 0) {
+        // a = d_conv, b = d_inner
+        ggml_tensor * sx = in(ggml_new_tensor_3d(ctx, GGML_TYPE_F32, a - 1 + n_t, b, n_s), "sx", true);
+        ggml_tensor * w  = in(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, a, b), "w", true);
+        return ggml_ssm_conv(ctx, sx, w);
+    }
+    if (which == 1) {
+        // a = d_state, b = head_dim, c = n_head, rep = heads per group
+        ggml_tensor * s  = in(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, a, b, c, n_s), "s", false);
+        ggml_tensor * x  = in(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, b, c, n_t, n_s), "x", true);
+        ggml_tensor * dt = in(ggml_new_tensor_3d(ctx, GGML_TYPE_F32, c, n_t, n_s), "dt", true);
+        ggml_tensor * A  = in(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, c), "A", true);
+        ggml_tensor * B  = in(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, a, c/rep, n_t, n_s), "B", true);
+        ggml_tensor * C  = in(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, a, c/rep, n_t, n_s), "C", true);
+        ggml_tensor * ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_s);
+        ggml_set_name(ids, "ids");
+        return ggml_ssm_scan(ctx, s, x, dt, A, B, C, ids, K);
+    }
+    // a = S, b = n_head_k, rep = v heads per k head
+    const int64_t H = b*rep;
+    ggml_tensor * q    = in(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, a, b, n_t, n_s), "q", true);
+    ggml_tensor * k    = in(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, a, b, n_t, n_s), "k", true);
+    ggml_tensor * v    = in(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, a, H, n_t, n_s), "v", true);
+    ggml_tensor * g    = in(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, which == 3 ? a : 1, H, n_t, n_s), "g", true);
+    ggml_tensor * beta = in(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, H, n_t, n_s), "beta", true);
+    ggml_tensor * st   = in(ggml_new_tensor_4d(ctx, GGML_TYPE_F32, a, a, H, n_s), "state", false);
+    GGML_UNUSED(c);
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    return ggml_gated_delta_net(ctx, q, k, v, g, beta, st, K);
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+}
+
+struct test_linattn_grad : public test_case {
+    const int which;
+    const int64_t a, b, c, n_t, n_s, K;
+    const int rep;
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return which == 0 ? "SSM_CONV_GRAD" : which == 1 ? "SSM_SCAN_GRAD" : "GATED_DELTA_NET_GRAD";
+    }
+    std::string vars() override {
+        return VARS_TO_STR8(which, a, b, c, n_t, n_s, K, rep);
+    }
+
+    test_linattn_grad(int which, int64_t a, int64_t b, int64_t c, int64_t n_t, int64_t n_s, int64_t K = 1, int rep = 1)
+        : which(which), a(a), b(b), c(c), n_t(n_t), n_s(n_s), K(K), rep(rep) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        std::vector<ggml_tensor *> diff;
+        ggml_tensor * out = linattn_build_fwd(ctx, which, a, b, c, n_t, n_s, K, rep, true, diff);
+        ggml_tensor * w = ggml_new_tensor(ctx, GGML_TYPE_F32, GGML_MAX_DIMS, out->ne);
+        ggml_set_name(w, "loss_w");
+        out = ggml_mul(ctx, out, w);
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        std::default_random_engine rng(1234);
+        linattn_init(ctx, which, rng);
+    }
+
+    float grad_eps() override { return 1e-2f; }
+    bool grad_precise() override { return true; }
+    double max_maa_err() override { return 1e-2; }
+};
+
+struct test_linattn_back : public test_case {
+    const int which;
+    const int64_t a, b, c, n_t, n_s, K;
+    const int rep;
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return which == 0 ? "SSM_CONV_BACK" : which == 1 ? "SSM_SCAN_BACK" : "GATED_DELTA_NET_BACK";
+    }
+    std::string vars() override {
+        return VARS_TO_STR8(which, a, b, c, n_t, n_s, K, rep);
+    }
+
+    test_linattn_back(int which, int64_t a, int64_t b, int64_t c, int64_t n_t, int64_t n_s, int64_t K = 1, int rep = 1)
+        : which(which), a(a), b(b), c(c), n_t(n_t), n_s(n_s), K(K), rep(rep) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        std::vector<ggml_tensor *> diff;
+        ggml_tensor * fwd = linattn_build_fwd(ctx, which, a, b, c, n_t, n_s, K, rep, false, diff);
+        ggml_tensor * back;
+        if (which == 0) {
+            ggml_tensor * dy = ggml_new_tensor(ctx, GGML_TYPE_F32, GGML_MAX_DIMS, fwd->ne);
+            ggml_set_name(dy, "dy");
+            back = ggml_ssm_conv_back(ctx, fwd->src[0], fwd->src[1], dy);
+        } else {
+            ggml_tensor * dout = ggml_new_tensor(ctx, GGML_TYPE_F32, GGML_MAX_DIMS, fwd->ne);
+            ggml_set_name(dout, "dout");
+            back = which == 1 ? ggml_ssm_scan_back(ctx, fwd, dout) : ggml_gated_delta_net_back(ctx, fwd, dout);
+        }
+        int64_t n = 0;
+        for (ggml_tensor * t : diff) {
+            n += ggml_nelements(t);
+        }
+        // compare only the grads: the scratch tail is backend-private
+        ggml_tensor * out = ggml_cont(ctx, ggml_view_1d(ctx, back, n, 0));
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        std::default_random_engine rng(4321);
+        linattn_init(ctx, which, rng);
+    }
+
+    double max_nmse_err() override { return 1e-6; }
+};
+
 struct test_gated_delta_net_replay : public test_case {
     const int64_t head_count;
     const int64_t head_size;
@@ -14621,6 +14789,29 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_moe_reduce(63,   12, 33, true,  true, true));
     test_cases.emplace_back(new test_moe_reduce(2048, 15, 40, false, true));
     test_cases.emplace_back(new test_moe_reduce(2048, 16, 32, false, true));
+
+    // Lamplight 0400-0402: linear-attention backward (grad mode: finite differences; eval mode: backend vs CPU)
+    for (int64_t K : { 1, 3 }) {
+        test_cases.emplace_back(new test_linattn_grad(1, 4, 3, 4, 5, 2, K, 2));      // Mamba-2 scan, 2 groups
+        test_cases.emplace_back(new test_linattn_grad(2, 4, 2, 0, 5, 2, K, 2));      // delta net, 2 v heads per k head
+        test_cases.emplace_back(new test_linattn_grad(3, 4, 2, 0, 5, 1, K, 1));      // delta net KDA
+    }
+    test_cases.emplace_back(new test_linattn_grad(0, 4, 6, 0, 7, 2));                // conv1d
+    // shapes the GPU forward kernels take too
+    test_cases.emplace_back(new test_linattn_grad(0, 4, 128, 0, 3, 1));
+    test_cases.emplace_back(new test_linattn_grad(1, 128, 16, 2, 3, 1, 1, 2));
+    test_cases.emplace_back(new test_linattn_grad(2, 32, 1, 0, 3, 1, 1, 2));
+    test_cases.emplace_back(new test_linattn_grad(3, 32, 1, 0, 3, 1, 2, 1));
+    test_cases.emplace_back(new test_linattn_back(0, 4, 300, 0, 37, 3));
+    test_cases.emplace_back(new test_linattn_back(0, 4, 4096, 0, 512, 1));
+    for (int64_t T : { 1, 2, 9, 40, 130 }) {
+        test_cases.emplace_back(new test_linattn_back(1, 128, 64, 8, T, 2, 1, 4));   // Nemotron-H like
+        test_cases.emplace_back(new test_linattn_back(1, 16, 16, 6, T, 1, T > 2 ? 3 : 1, 2));
+        test_cases.emplace_back(new test_linattn_back(2, 128, 2, 0, T, 2, 1, 2));    // NemoChonk like (S 128)
+        test_cases.emplace_back(new test_linattn_back(2, 64, 3, 0, T, 1, T > 2 ? 3 : 1, 1));
+        test_cases.emplace_back(new test_linattn_back(3, 64, 2, 0, T, 2, 1, 2));
+        test_cases.emplace_back(new test_linattn_back(2, 32, 2, 0, T, 4, 1, 1));
+    }
 
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 128, 1, 1));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 16, 1, 1));
