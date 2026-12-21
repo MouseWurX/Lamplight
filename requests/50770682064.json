@@ -1,0 +1,13 @@
+{
+ "run": "50770682064",
+ "branch": "claude/project-thread-8yoyry",
+ "ref": "000f758d9ca9dea3e48ee74adc50fff647379a08",
+ "runs": "lt-moeb-cuda lt-moeb-vk",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "5080|5090@1.5",
+ "queued": "2026-12-21T12:34:26.788002+00:00"
+}
