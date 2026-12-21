@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (31)
 - [Loading, RAM and power](#loading-ram-and-power) (8)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
-- [Other](#other) (15)
+- [Other](#other) (16)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -324,7 +324,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0373 guppi-vk-ring | GUPPI sends Vulkan's uploads from RAM through the host ring, read-ahead on its own thread (LLAMA_GUPPI_VK_RING) | `LLAMA_GUPPI_VK_RING=0`, `GGML_VK_UPLOAD_RING_MIB`, `LLAMA_MOE_CACHE_READ_AHEAD_THREAD`, `GGML_VK_UPLOAD_RING_MIB=256`, `LLAMA_MOE_CACHE_READ_AHEAD_THREAD=1` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0381 guppi-static-exps-far | no expert layers kept on the card when RAM is far short (LLAMA_GUPPI_STATIC_EXPS_DRIVE) | `LLAMA_GUPPI_STATIC_EXPS_DRIVE=1`, `LLAMA_GUPPI_STATIC_EXPS_MIB` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0386 guppi-ram-cache-live | the RAM cache gives RAM back and takes it again while running (LLAMA_GUPPI_RAM_CACHE_LIVE) | `LLAMA_GUPPI_RAM_CACHE_LIVE=0`, `LLAMA_MOE_RAM_CACHE_CHUNK_MIB`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_CACHE_STEP_MIB`, `LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB` +1 | on | - | all | not on a card yet | Lamplight | next only |
-| 0387 guppi-ram-trim-live | mapped expert pages go back under the free line, any brain (LLAMA_GUPPI_RAM_TRIM) | `LLAMA_GUPPI_RAM_TRIM=0`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_TRIM_EVERY_MS`, `LLAMA_GUPPI_RAM=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0387 guppi-ram-trim-live | mapped expert pages go back under the free line, any brain (LLAMA_GUPPI_RAM_TRIM) | `LLAMA_GUPPI_RAM_TRIM=0`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_TRIM_EVERY_MS`, `LLAMA_GUPPI_RAM=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -413,6 +413,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0367 prefetch-mmproj | 0344's prefetch is skipped on a server with a picture reader (crash fix, Dec 20) | `--mmproj` | on | - | all | ? (note says nothing) | Lamplight | next only |
 | 0370 borrow-sync | queued cache copies finish before a borrowed step's inputs are set (on) | `LLAMA_MOE_CACHE_BORROW_SYNC=0` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0379 mem-watch | RAM report lines while answering (LLAMA_LOAD_MEM_REPORT=1) | `LLAMA_LOAD_MEM_REPORT=1`, `LLAMA_LOAD_MEM_WATCH_MIB` | off (its key turns it on) | - | all | card | Lamplight | next only |
+| 0389 lookahead-drive-skip | guesses on the drive alone are left to the drive tier (LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP) | `LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP=0`, `LLAMA_MOE_ROUTE_AHEAD=1` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 

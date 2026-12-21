@@ -1658,6 +1658,13 @@ struct llama_moe_cache::impl {
                 if (e < 0 || e >= gn.lru.n_expert || slots[e] < gn.n_slots) {
                     continue;
                 }
+                // Lamplight 0389: with the drive tier on, a guess whose pages are not in RAM is left to the drive tier
+                // (a miss then reads it past the map); uploading it from here paged it in through the map, and those
+                // pages stayed (npc run 1l, Mistral 5 Nano with route-ahead: free RAM 8 GB -> under 700 MB in 33 s)
+                if (dr_on && la_on_drive(ln, e)) {
+                    la_n_drive_skipped++;
+                    continue;
+                }
                 if (gn.lru.n_busy >= busy_cap) {
                     la_n_skipped_busy++;
                     r = r_end;
@@ -1713,6 +1720,26 @@ struct llama_moe_cache::impl {
                 tg.slots.push_back(f.slot);
             }
         }
+    }
+
+    // Lamplight 0389: is any matrix of expert e of layer ln read through the drive tier and not in RAM?
+    int la_drive_skip = -1;
+    size_t la_n_drive_skipped = 0;
+    bool la_on_drive(const layer & ln, int32_t e) {
+        if (la_drive_skip < 0) {
+            const char * v = getenv("LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP");
+            la_drive_skip = (v == nullptr || atoi(v) != 0) ? 1 : 0;
+        }
+        if (la_drive_skip == 0) {
+            return false;
+        }
+        for (const ggml_tensor * w : ln.experts) {
+            const size_t es = w->nb[2];
+            if (dr_of.count(w) && (dr_all || !dr_resident((const uint8_t *) w->data + (size_t) e*es, es))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // every depth's guessed misses of layer il, as one batch on the second stream with one event
@@ -6954,6 +6981,9 @@ struct llama_moe_cache::impl {
         if (ra_on) { // Lamplight 0351
             LLAMA_LOG_INFO("llama_moe_cache: routed ahead: %zu lookups, %zu experts uploaded behind the mixer (%.2f MiB)\n",
                 ra_n_calls, ra_n_up, ra_bytes/1024.0/1024.0);
+        }
+        if (la_n_drive_skipped > 0) { // Lamplight 0389
+            LLAMA_LOG_INFO("llama_moe_cache: guessed ahead: %zu experts on the drive alone left to the drive tier\n", la_n_drive_skipped);
         }
         if (la_max > 0) {
             LLAMA_LOG_INFO("llama_moe_cache: looked ahead: %zu experts uploaded ahead (%.2f MiB), %zu of them used (%.1f%%)\n",
