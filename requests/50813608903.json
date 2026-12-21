@@ -1,0 +1,13 @@
+{
+ "run": "50813608903",
+ "branch": "claude/moeb-card-fix-1797860371",
+ "ref": "ed9ff3e6f596e133fc14713f4af201719b2ef055",
+ "runs": "lt-moeb-cuda lt-moeb-vk",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "5080|5090@1.5",
+ "queued": "2026-12-21T14:10:59.120077+00:00"
+}
