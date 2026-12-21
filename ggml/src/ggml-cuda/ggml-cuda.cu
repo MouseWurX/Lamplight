@@ -8214,9 +8214,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             }
         case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
             return ggml_cuda_mul_mat_id_back_supported(op);
-        case GGML_OP_GET_ROWS_BACK: // Lamplight 0406: batched (contiguous)
+        case GGML_OP_GET_ROWS_BACK: // Lamplight 0406: batched, strided gradient and row ids (packed gradient rows)
             return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 &&
-                ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]);
+                op->src[0]->nb[0] == sizeof(float) && op->src[1]->nb[0] % sizeof(int32_t) == 0;
         case GGML_OP_SET_ROWS:
             {
                 return (

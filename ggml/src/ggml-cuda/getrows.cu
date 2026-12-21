@@ -132,7 +132,8 @@ static __global__ void k_get_rows_float_vec(
 template<typename grad_t, typename dst_t>
 static __global__ void k_get_rows_back_float(
         const grad_t * __restrict__ grad, const int32_t * __restrict__ rows, dst_t * __restrict__ dst,
-        const int64_t ncols, const int64_t nrows_grad, const int64_t nrows_grad_stride, const int64_t nrows_dst, const int64_t nbatch) {
+        const int64_t ncols, const int64_t nrows_grad, const int64_t nrows_dst, const int64_t ne11, const int64_t nbatch,
+        const int64_t sg1, const int64_t sg2, const int64_t sg3, const int64_t sr0, const int64_t sr1, const int64_t sr2) {
     const int col = blockIdx.x*blockDim.x + threadIdx.x;
 
     if (col >= ncols) {
@@ -141,10 +142,13 @@ static __global__ void k_get_rows_back_float(
 
     ggml_cuda_pdl_sync();
 
-    // Lamplight 0406: batched like get_rows (grid.z strides over the batches: the picks of each token)
+    // Lamplight 0406: batched like get_rows (grid.z strides over the batches: the picks of each token); the gradient
+    // and the row ids may be strided views (strides in elements), e.g. the picks are a view of argsort's output
     for (int64_t b = blockIdx.z; b < nbatch; b += gridDim.z) {
-        const grad_t  * grad_b = grad + b*nrows_grad_stride*ncols;
-        const int32_t * rows_b = rows + b*nrows_grad;
+        const int64_t i11 = b % ne11;
+        const int64_t i12 = b / ne11;
+        const grad_t  * grad_b = grad + i11*sg2 + i12*sg3;
+        const int32_t * rows_b = rows + i11*sr1 + i12*sr2;
         dst_t         * dst_b  = dst  + b*nrows_dst*ncols;
 
         // grid.y is clamped to the CUDA grid limit, so stride over the destination rows
@@ -152,10 +156,10 @@ static __global__ void k_get_rows_back_float(
             float sum = 0.0f;
 
             for (int64_t i = 0; i < nrows_grad; ++i) {
-                if (rows_b[i] != dst_row) {
+                if (rows_b[i*sr0] != dst_row) {
                     continue;
                 }
-                sum += grad_b[i*ncols + col];
+                sum += grad_b[i*sg1 + col];
             }
 
             dst_b[dst_row*ncols + col] = sum;
@@ -495,8 +499,7 @@ void ggml_cuda_op_get_rows_back(ggml_backend_cuda_context & ctx, ggml_tensor * d
     GGML_ASSERT(src1->type == GGML_TYPE_I32);
     GGML_ASSERT(dst->type  == GGML_TYPE_F32);
 
-    GGML_ASSERT(ggml_is_contiguous(src0));
-    GGML_ASSERT(ggml_is_contiguous(src1));
+    GGML_ASSERT(nb00 == sizeof(float) && nb10 % sizeof(int32_t) == 0); // rows of the gradient packed; any other strides
     GGML_ASSERT(ggml_is_contiguous(dst));
 
     // Lamplight 0406: batched like get_rows, one batch per src1 row (ne11*ne12)
@@ -508,5 +511,7 @@ void ggml_cuda_op_get_rows_back(ggml_backend_cuda_context & ctx, ggml_tensor * d
     const int block_num_x = (ne00 + CUDA_GET_ROWS_BACK_BLOCK_SIZE - 1) / CUDA_GET_ROWS_BACK_BLOCK_SIZE;
     const dim3 block_nums(block_num_x, MIN(ne1, (int64_t)UINT16_MAX), MIN(nbatch, (int64_t)UINT16_MAX));
 
-    k_get_rows_back_float<<<block_nums, block_dims, 0, stream>>>(src0_d, src1_d, dst_d, ne00, ne10, ne01, ne1, nbatch);
+    k_get_rows_back_float<<<block_nums, block_dims, 0, stream>>>(src0_d, src1_d, dst_d, ne00, ne10, ne1, ne11, nbatch,
+        nb01/sizeof(float), nb02/sizeof(float), nb03/sizeof(float),
+        nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
 }
