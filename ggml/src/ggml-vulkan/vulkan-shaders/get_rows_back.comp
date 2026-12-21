@@ -5,6 +5,8 @@
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
+// Lamplight 0406: batched like get_rows (one batch per row of src1 over ne11*ne12), so the picked expert weights
+// ([1, n_expert, n_tokens] rows) carry their gradient back
 void main() {
     const uint col = gl_GlobalInvocationID.x;
 
@@ -12,14 +14,19 @@ void main() {
         return;
     }
 
-    for (uint row = gl_GlobalInvocationID.y; row < p.ne21; row += gl_WorkGroupSize.y * gl_NumWorkGroups.y) {
-        float sum = 0.0f;
-        for (uint i = 0; i < p.ne10; ++i) {
-            if (data_b[get_boffset() + i*p.nb10] == int(row)) {
-                sum += data_a[get_aoffset() + i*p.nb01 + col*p.nb00];
-            }
-        }
+    for (uint bz = gl_GlobalInvocationID.z; bz < p.ne11*p.ne12; bz += gl_WorkGroupSize.z * gl_NumWorkGroups.z) {
+        const uint i11 = bz % p.ne11;
+        const uint i12 = bz / p.ne11;
 
-        data_d[get_doffset() + row*p.nb21 + col*p.nb20] = sum;
+        for (uint row = gl_GlobalInvocationID.y; row < p.ne21; row += gl_WorkGroupSize.y * gl_NumWorkGroups.y) {
+            float sum = 0.0f;
+            for (uint i = 0; i < p.ne10; ++i) {
+                if (data_b[get_boffset() + i*p.nb10 + i11*p.nb11 + i12*p.nb12] == int(row)) {
+                    sum += data_a[get_aoffset() + i*p.nb01 + i11*p.nb02 + i12*p.nb03 + col*p.nb00];
+                }
+            }
+
+            data_d[get_doffset() + row*p.nb21 + i11*p.nb22 + i12*p.nb23 + col*p.nb20] = sum;
+        }
     }
 }

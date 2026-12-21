@@ -865,6 +865,9 @@ void process_shaders() {
             string_to_spv("get_rows_" + tname, shader, merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float16_t"}}));
         }
         string_to_spv("get_rows_" + tname + "_f32", shader, merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float"}}));
+
+        // Lamplight 0406: the gradient of MUL_MAT_ID for its input, read through the type's own dequantize
+        string_to_spv("mul_mat_id_back_" + tname, "mul_mat_id_back.comp", merge_maps(base_dict, {{data_a_key, "1"}}));
     }
 
     // Lamplight 0135: the chat memory types q3_0 and q2_kv (0038, 0046) for get_rows; they aren't brain-file types, so

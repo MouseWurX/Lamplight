@@ -77,7 +77,7 @@ dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "
 # py=, wbprof), the tiny-brain lt-lora-* / lt-actx-* tests (0326, 0327) and Qwen 4 rows do not need them (money, Dec 8)
 need_27b() { [ -z "${RUNS_LIST:-}" ] && return 0
   printf '%s' "${EXTRA_ROWS:-}" | tr ';' '\n' | grep -v '|qwen4' | grep -q '|' && return 0
-  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*|lt-lora-*|lt-actx-*|lt-glimmer-*) ;; *) return 0;; esac; done; return 1; }
+  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*|lt-lora-*|lt-actx-*|lt-glimmer-*|lt-moeb-*) ;; *) return 0;; esac; done; return 1; }
 d1=""; d2=""
 if need_27b; then dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; else echo "no 27B row asked: the 27B is not downloaded"; fi
 # Qwen 4 (35B-A3B, its MTP head inside the file), only when an extra row asks for it (5th field "qwen4"):
@@ -254,6 +254,21 @@ lt_actx() { # name bindir
 }
 lt_actx lt-actx-cuda "$CU" CUDA0
 [ "$HAVE_VK" = 1 ] && lt_actx lt-actx-vk "$VK" Vulkan0
+# Lamplight 0406-0408: the expert routing backward pass on this card: MUL_MAT_ID_BACK and the batched GET_ROWS_BACK against
+# the processor, the grad checks of MUL_MAT_ID and GET_ROWS, and lamplight/tests/moe-backward.py (a tiny MoE layer against
+# PyTorch, CPU torch). Only when named in Standin-Runs (lt-moeb-cuda, lt-moeb-vk): never by default.
+lt_moeb() { # name bindir dev
+  named "$1" || return 0
+  local RUNS_LIST=""  # this row was asked for: run all three parts
+  [ -x "$2/test-backend-ops" ] && [ -f "$W/src/lamplight/tests/moe-backward.py" ] || { echo "$1: no build or no test source" | tee "$OUT/$1.txt"; return 0; }
+  TO=900  t "$1-ops"  "$2/test-backend-ops" test -b "$3" -o MUL_MAT_ID_BACK,GET_ROWS_BACK
+  TO=1500 t "$1-grad" "$2/test-backend-ops" grad -b "$3" -o MUL_MAT_ID,GET_ROWS
+  python3 -c 'import torch, numpy' 2>/dev/null || python3 -m pip install -q --break-system-packages --index-url https://download.pytorch.org/whl/cpu torch numpy > /dev/null 2>>"$OUT/pip.log" ||
+    python3 -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch numpy > /dev/null 2>>"$OUT/pip.log"
+  TO=1200 t "$1-torch" env LT_BIN="$2" python3 "$W/src/lamplight/tests/moe-backward.py" "$W/src" "$3"
+}
+lt_moeb lt-moeb-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_moeb lt-moeb-vk "$VK" Vulkan0
 # Lamplight 0329: the refusal dial on this card (lamplight/tests/refusal-dial.py): tiny made-up qwen35moe and qwen4exp brains
 # with MTP (the projection against its formula, the routes, MTP), then the 27B (MTP head in its own file) and Qwen 4
 # 35B-A3B (MTP inside). Only when named in Standin-Runs (lt-refusal-cuda, lt-refusal-vk): never by default.

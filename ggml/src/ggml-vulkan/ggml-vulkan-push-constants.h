@@ -525,6 +525,16 @@ struct vk_op_topk_moe_push_constants {
     float output_bias;
 };
 
+// Lamplight 0406: GGML_OP_MUL_MAT_ID_BACK (mul_mat_id_back.comp)
+struct vk_op_mul_mat_id_back_push_constants {
+    uint32_t K; uint32_t N; uint32_t n_used; uint32_t ne1; uint32_t T; uint32_t n_as;
+    uint32_t nb01; uint32_t nb02; // as: a row and an expert, in blocks
+    uint32_t nbg1; uint32_t nbg2; // g, in floats
+    uint32_t nbi0; uint32_t nbi1; // ids, in ints
+    uint32_t nbd1; uint32_t nbd2; // dst, in floats
+    uint32_t a_offset; uint32_t g_offset; uint32_t i_offset; uint32_t d_offset; // misaligned starts, in their units
+};
+
 struct vk_op_add_id_push_constants {
     uint32_t ne0;
     uint32_t ne1;
