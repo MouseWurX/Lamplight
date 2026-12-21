@@ -5562,6 +5562,74 @@ void ggml_compute_forward_set_rows(
     }
 }
 
+// ggml_compute_forward_mul_mat_id_back (Lamplight 0406)
+// dst[k, i1, t] = sum over the picks i of token t with i % ne1 == i1 of sum_j as[k, j, ids[i, t]] * g[j, i, t]
+// each thread makes whole rows of dst, so no two threads write the same place; quantized experts are read a row at a time
+
+void ggml_compute_forward_mul_mat_id_back(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    const ggml_tensor * as  = dst->src[0];
+    const ggml_tensor * g   = dst->src[1];
+    const ggml_tensor * ids = dst->src[2];
+
+    GGML_ASSERT(dst->type == GGML_TYPE_F32 && g->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32);
+    GGML_ASSERT(dst->nb[0] == sizeof(float) && g->nb[0] == sizeof(float));
+
+    const int64_t K      = as->ne[0];
+    const int64_t N      = as->ne[1];
+    const int64_t n_as   = as->ne[2];
+    const int64_t n_used = ids->ne[0];
+    const int64_t ne1    = dst->ne[1];
+    const int64_t nr     = ne1*dst->ne[2];
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    ggml_to_float_t const to_float = as->type == GGML_TYPE_F32 ? nullptr : ggml_get_type_traits(as->type)->to_float;
+    GGML_ASSERT(as->type == GGML_TYPE_F32 || to_float != nullptr);
+
+    float * w = (float *) params->wdata + (K + CACHE_LINE_SIZE_F32) * ith;
+
+    const int64_t dr  = (nr + nth - 1)/nth;
+    const int64_t ir0 = dr*ith;
+    const int64_t ir1 = MIN(ir0 + dr, nr);
+
+    for (int64_t ir = ir0; ir < ir1; ++ir) {
+        const int64_t i1 = ir % ne1;
+        const int64_t t  = ir / ne1;
+
+        float * y = (float *) ((char *) dst->data + i1*dst->nb[1] + t*dst->nb[2]);
+        memset(y, 0, K*sizeof(float));
+
+        for (int64_t i = i1; i < n_used; i += ne1) {
+            const int32_t e = *(const int32_t *) ((const char *) ids->data + i*ids->nb[0] + t*ids->nb[1]);
+            if (e < 0) {
+                continue; // a pick left out (the expert cache's other part)
+            }
+            GGML_ASSERT(e < n_as);
+
+            const float * gp = (const float *) ((const char *) g->data + i*g->nb[1] + t*g->nb[2]);
+            const char  * ae = (const char *) as->data + e*as->nb[2];
+
+            for (int64_t j = 0; j < N; ++j) {
+                const float gj = gp[j];
+                if (gj == 0.0f) {
+                    continue;
+                }
+                const float * row;
+                if (to_float == nullptr) {
+                    row = (const float *) (ae + j*as->nb[1]);
+                } else {
+                    to_float(ae + j*as->nb[1], w, K);
+                    row = w;
+                }
+                ggml_vec_mad_f32(K, y, row, gj);
+            }
+        }
+    }
+}
+
 // ggml_compute_forward_get_rows_back
 
 static void ggml_compute_forward_get_rows_back_f32_f16(
@@ -5582,20 +5650,25 @@ static void ggml_compute_forward_get_rows_back_f32_f16(
     memset(dst->data, 0, ggml_nbytes(dst));
 
     const int nc = src0->ne[0];
-    const int nr = ggml_nelements(src1);
 
     GGML_ASSERT( dst->ne[0] == nc);
     GGML_ASSERT(src0->nb[0] == sizeof(ggml_fp16_t));
 
-    for (int i = 0; i < nr; ++i) {
-        const int r = ((int32_t *) src1->data)[i];
+    // Lamplight 0406: batched over src1's ne[1] and ne[2] like ggml_get_rows
+    for (int64_t i12 = 0; i12 < src1->ne[2]; ++i12) {
+    for (int64_t i11 = 0; i11 < src1->ne[1]; ++i11) {
+    for (int64_t i10 = 0; i10 < src1->ne[0]; ++i10) {
+        const int r = *(const int32_t *) ((const char *) src1->data + i10*src1->nb[0] + i11*src1->nb[1] + i12*src1->nb[2]);
 
         GGML_ASSERT(r >= 0 && r < dst->ne[1]);
 
+        const ggml_fp16_t * x = (const ggml_fp16_t *) ((const char *) src0->data + i10*src0->nb[1] + i11*src0->nb[2] + i12*src0->nb[3]);
+        float * y = (float *) ((char *) dst->data + r*dst->nb[1] + i11*dst->nb[2] + i12*dst->nb[3]);
         for (int j = 0; j < nc; ++j) {
-            ggml_fp16_t v = ((ggml_fp16_t *) ((char *) src0->data + i*src0->nb[1]))[j];
-            ((float *) ((char *) dst->data + r*dst->nb[1]))[j] += GGML_CPU_FP16_TO_FP32(v);
+            y[j] += GGML_CPU_FP16_TO_FP32(x[j]);
         }
+    }
+    }
     }
 }
 
@@ -5617,20 +5690,23 @@ static void ggml_compute_forward_get_rows_back_f32(
     memset(dst->data, 0, ggml_nbytes(dst));
 
     const int nc = src0->ne[0];
-    const int nr = ggml_nelements(src1);
 
     GGML_ASSERT( dst->ne[0] == nc);
     GGML_ASSERT(src0->nb[0] == sizeof(float));
 
-    for (int i = 0; i < nr; ++i) {
-        const int r = ((int32_t *) src1->data)[i];
+    // Lamplight 0406: batched over src1's ne[1] and ne[2] like ggml_get_rows
+    for (int64_t i12 = 0; i12 < src1->ne[2]; ++i12) {
+    for (int64_t i11 = 0; i11 < src1->ne[1]; ++i11) {
+    for (int64_t i10 = 0; i10 < src1->ne[0]; ++i10) {
+        const int r = *(const int32_t *) ((const char *) src1->data + i10*src1->nb[0] + i11*src1->nb[1] + i12*src1->nb[2]);
 
         GGML_ASSERT(r >= 0 && r < dst->ne[1]);
 
-        ggml_vec_add_f32(nc,
-                (float *) ((char *)  dst->data + r*dst->nb[1]),
-                (float *) ((char *)  dst->data + r*dst->nb[1]),
-                (float *) ((char *) src0->data + i*src0->nb[1]));
+        float * y = (float *) ((char *) dst->data + r*dst->nb[1] + i11*dst->nb[2] + i12*dst->nb[3]);
+        ggml_vec_add_f32(nc, y, y,
+                (float *) ((char *) src0->data + i10*src0->nb[1] + i11*src0->nb[2] + i12*src0->nb[3]));
+    }
+    }
     }
 }
 

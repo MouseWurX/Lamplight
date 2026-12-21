@@ -2523,6 +2523,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_get_rows_back(params, tensor);
             } break;
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+            {
+                ggml_compute_forward_mul_mat_id_back(params, tensor);
+            } break;
         case GGML_OP_SET_ROWS:
             {
                 ggml_compute_forward_set_rows(params, tensor);
@@ -2992,6 +2996,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
         case GGML_OP_CONCAT:
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
         case GGML_OP_OUT_PROD:
         case GGML_OP_SET_ROWS:
         case GGML_OP_TRELLIS_GET_ROWS:
@@ -3542,6 +3547,10 @@ struct ggml_cplan ggml_graph_plan(
                         // Workspace for tiled (see tiled.h)
                         cur = GGML_PAD(cur, 64);
                         cur += ggml_tiled_wdata_size(n_tasks, node);
+                    } break;
+                case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406: one dequantized expert row per thread
+                    {
+                        cur = ggml_type_size(GGML_TYPE_F32) * (node->src[0]->ne[0] + CACHE_LINE_SIZE_F32) * n_tasks;
                     } break;
                 case GGML_OP_OUT_PROD:
                     {

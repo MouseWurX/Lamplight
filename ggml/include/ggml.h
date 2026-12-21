@@ -447,6 +447,8 @@ extern "C" {
         GGML_OP_TRELLIS,          // trellis fork: a coded linear (ggml_trellis_mul_mat)
         GGML_OP_TRELLIS_GET_ROWS, // trellis fork: rows of a coded embedding (ggml_trellis_get_rows)
 
+        GGML_OP_MUL_MAT_ID_BACK,  // Lamplight 0406: gradient of ggml_mul_mat_id for its input b (ggml_mul_mat_id_back)
+
         GGML_OP_COUNT,
     };
 
@@ -1338,6 +1340,16 @@ extern "C" {
             struct ggml_tensor  * as,
             struct ggml_tensor  * b,
             struct ggml_tensor  * ids);
+
+    // Lamplight 0406: gradient of ggml_mul_mat_id(as, b, ids) for b, given the gradient g of its result
+    // result[k, i1, t] = sum over the picks i of token t with i % b->ne[1] == i1 of sum_j as[k, j, ids[i, t]] * g[j, i, t]
+    // as can be quantized (it is read, never changed); picks below 0 are skipped; b is only used for its shape
+    GGML_API struct ggml_tensor * ggml_mul_mat_id_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * as,
+            struct ggml_tensor  * g,
+            struct ggml_tensor  * ids,
+            struct ggml_tensor  * b);
 
     // A: m columns, n rows,
     // B: p columns, n rows,
