@@ -474,13 +474,19 @@ try:
         big = {'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '100000', 'LLAMA_GUPPI_RAM_FREE_MIB': '0', 'LLAMA_MOE_REGISTER_RAM': '0'}
         pin = lambda pl: any('pinned RAM' in n for n in pl.get('notes', []))
         igr = lambda pl: any('LLAMA_MOE_CACHE_IN_GRAPH=1' in n for n in pl.get('notes', []))
-        # 0374: pinned only with LLAMA_GUPPI_PINNED=1 (a desktop regression is being traced)
+        # 0374/0378: pinned by default except on Vulkan (LLAMA_GUPPI_PINNED=1 turns it on there, =0 off everywhere)
         plp1, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1'})
-        plp0, _ = plan_at(home_at[0], big)
+        plp0, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '0'})
+        plpd, _ = plan_at(home_at[0], big)
+        plpv, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'})
+        plpv1, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_PINNED': '1'})
+        check('0378: pinned by default off Vulkan; Vulkan only with LLAMA_GUPPI_PINNED=1',
+              pin(plpd) and igr(plpd) and not pin(plpv) and pin(plpv1),
+              (plpd.get('notes'), plpv.get('notes'), plpv1.get('notes')))
         plpm, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1'}, ('-np', '1', '-lm', 'mmap'))
         plpg, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1', 'LLAMA_GUPPI_IN_GRAPH': '0'})
         plps, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_PINNED': '1'})
-        check('0371/0374: with LLAMA_GUPPI_PINNED=1 experts that fit RAM go pinned with the in-graph lookup; off by default, a hand-set -lm, '
+        check('0371/0374: with LLAMA_GUPPI_PINNED=1 experts that fit RAM go pinned with the in-graph lookup; off with =0, a hand-set -lm, '
               'LLAMA_GUPPI_IN_GRAPH=0 (pinned only), or experts short of RAM',
               pin(plp1) and igr(plp1) and not pin(plp0) and not igr(plp0) and not pin(plpm) and not igr(plpm) and
               pin(plpg) and not igr(plpg) and not pin(plps),
@@ -494,7 +500,7 @@ try:
         p, log = serve(18349, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **big, 'LLAMA_GUPPI_PINNED': '1'}, ['-np', '1'])
         wp, _ = ask(18349)
         stop(p)
-        p, log2 = serve(18350, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **big}, ['-np', '1'])
+        p, log2 = serve(18350, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **big, 'LLAMA_GUPPI_PINNED': '0'}, ['-np', '1'])
         wp0, _ = ask(18350)
         stop(p)
         check('0371: pinned (+ in-graph, which stands down without a card here): every word, the same words as mapped',

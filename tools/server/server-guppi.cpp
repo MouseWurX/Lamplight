@@ -1510,10 +1510,18 @@ void guppi_plan_load(common_params & p) {
                 vk_dev = vk_dev || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan");
             }
             const bool registered = !vk_dev && env_str("LLAMA_MOE_REGISTER_RAM") == "1";
-            if (on_card && ram_fits && ram_avail >= 0 && !registered && p.load_mode == LLAMA_LOAD_MODE_AUTO &&
-                    env_str("LLAMA_GUPPI_PINNED") == "1") {
+            // Lamplight 0378: with 0377's streamed load, pinned is on again for CUDA. Desktop (Dec 20, 5070 Ti, Qwen 4 35B
+            // GSQ, vk-ra6): CUDA mapped read 2584, writes 85/89/88; pinned + in-graph 2599 / 2583, writes 119/125/121 and
+            // 101/99/90, the same words (md5). Vulkan stays opt-in: its best row read 1876 and wrote 85/107/120, but one of
+            // two pinned rows lost the device mid-read (address fault at 0x0), under study. LLAMA_GUPPI_PINNED=0 keeps the
+            // memory map, =1 turns pinned on for Vulkan too.
+            const std::string pin_key = env_str("LLAMA_GUPPI_PINNED");
+            const bool pin_want = pin_key == "1" || (pin_key.empty() && !vk_dev);
+            if (on_card && ram_fits && ram_avail >= 0 && !registered && p.load_mode == LLAMA_LOAD_MODE_AUTO && pin_want) {
                 p.load_mode = LLAMA_LOAD_MODE_NONE;
-                notes.push_back("the experts in pinned RAM (load mode none, LLAMA_GUPPI_PINNED=1): free RAM holds them all");
+                notes.push_back(pin_key == "1" ? "the experts in pinned RAM (load mode none, LLAMA_GUPPI_PINNED=1): free RAM holds them all"
+                                               : "the experts in pinned RAM (load mode none): free RAM holds them all (card-tested on CUDA; "
+                                                 "LLAMA_GUPPI_PINNED=0 keeps the memory map)");
             }
             if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && p.moe_cache_cpu_share <= 0.0f &&
                     env_str("LLAMA_MOE_CACHE_IN_GRAPH").empty() && env_str("LLAMA_GUPPI_IN_GRAPH") != "0") { // with PINNED=1 or -lm none
