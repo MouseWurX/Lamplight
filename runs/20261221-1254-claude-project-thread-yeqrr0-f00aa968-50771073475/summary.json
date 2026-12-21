@@ -34,6 +34,26 @@
     "2/2 backends passed",
     "\u001b[1;32mOK\u001b[0m"
    ]
+  },
+  "tv": {
+   "what": "test-trellis Vulkan",
+   "pass": true,
+   "exit": "0",
+   "tail": [
+    "  hybrid Vulkan0 bands=0 tokens=35 nmse 4.37e-08",
+    "  hybrid Vulkan0 bands=1 tokens=35 nmse 4.3e-08",
+    "TRL1-6: CPU embeddings/bands/experts and backend products/transforms/permutations/batches passed"
+   ]
+  },
+  "ev": {
+   "what": "test-backend-ops TRELLIS Vulkan",
+   "pass": true,
+   "exit": "0",
+   "tail": [
+    "  Skipping",
+    "2/2 backends passed",
+    "\u001b[1;32mOK\u001b[0m"
+   ]
   }
  },
  "perf": {
