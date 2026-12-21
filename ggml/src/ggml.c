@@ -7259,14 +7259,24 @@ static void ggml_compute_backward(
                 if (!ggml_are_same_shape(tmp, src0)) {
                     GGML_ASSERT(tmp->ne[0] == src0->ne[0]);
                     GGML_ASSERT(tmp->ne[1] == src0->ne[1]);
-                    GGML_ASSERT(tmp->ne[3] == 1);
-
+                    // Lamplight 0397: src0 broadcast in dim 2 and/or dim 3 (the forward reads src0 slice i/nr for
+                    // slice i of src1), summed one dim at a time over each group of nr consecutive slices
+                    const int64_t nm  = tmp->ne[0]*tmp->ne[1];
                     const int64_t nr2 = tmp->ne[2] / src0->ne[2];
-                    const size_t nb2 = tmp->nb[2] * nr2;
-                    const size_t nb3 = tmp->nb[2];
-
-                    tmp = ggml_view_4d(ctx, tmp, src0->ne[0], src0->ne[1], src0->ne[2], nr2, tmp->nb[1], nb2, nb3, 0);
-                    tmp = ggml_repeat_back(ctx, tmp, src0);
+                    const int64_t nr3 = tmp->ne[3] / src0->ne[3];
+                    GGML_ASSERT(ggml_is_contiguous(tmp));
+                    if (nr2 > 1) {
+                        const size_t s2 = tmp->nb[2];
+                        tmp = ggml_view_4d(ctx, tmp, nm, nr2, src0->ne[2], tmp->ne[3], s2, s2*nr2, tmp->nb[3], 0);
+                        tmp = ggml_repeat_back(ctx, tmp, ggml_new_tensor_4d(ctx, GGML_TYPE_F32, nm, 1, src0->ne[2], tmp->ne[3]));
+                    }
+                    if (nr3 > 1) {
+                        const int64_t n3 = nm*src0->ne[2];
+                        const size_t  s3 = n3*sizeof(float);
+                        tmp = ggml_view_3d(ctx, tmp, n3, nr3, src0->ne[3], s3, s3*nr3, 0);
+                        tmp = ggml_repeat_back(ctx, tmp, ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n3, 1, src0->ne[3]));
+                    }
+                    tmp = ggml_reshape_4d(ctx, tmp, src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3]);
                 }
                 ggml_add_or_set(ctx, cgraph, isrc0, tmp);
             }
