@@ -1657,6 +1657,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0377-guppi-pinned-stream: a pinned load reads the experts past the file cache (LLAMA_GUPPI_PINNED_STREAM)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after 0371/0374's in-graph block: with `p.load_mode == LLAMA_LOAD_MODE_NONE` on the card, sets `LLAMA_LOAD_STREAM=1` (read live since 0374 by `src/llama-load-stream.cpp` `llama_load_stream_on`; used in `src/llama-model-loader.cpp` `load_all_data` `stream_read`, unbuffered reads of RAM tensors of 8 MiB or more when mmap is off).
+- **Words:** same bytes into the same buffers; same words.
+- **Re-check on rebase:** ours only (0200, 0371, 0374).
+- **Tests:** `lamplight/tests/guppi.py` (0377 row; the 0371 pinned serve row now loads with the stream and still matches the mapped words).
+
 ### 0376-ram-cache-fit: the drive tier's RAM cache fits the RAM free after the load; the memory report shows in the server log
 - **Where:** `src/llama-moe-cache.cpp` `rc_init` (after `want`: `rf_avail_mib()` against `LLAMA_MOE_RAM_CACHE_KEEP_MIB`; test key `LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB`; `llama_load_mem_report("RAM cache made")` once on). `src/llama-load-stream.cpp` `llama_load_mem_report` (warnings when `LLAMA_LOAD_MEM_REPORT` is set by name).
 - **Words:** a smaller RAM cache only moves where misses are read from; same words.

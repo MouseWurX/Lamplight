@@ -485,6 +485,12 @@ try:
               pin(plp1) and igr(plp1) and not pin(plp0) and not igr(plp0) and not pin(plpm) and not igr(plpm) and
               pin(plpg) and not igr(plpg) and not pin(plps),
               (plp1.get('notes'), plp0.get('notes'), plpm.get('notes'), plpg.get('notes'), plps.get('notes')))
+        # 0377: a pinned load reads past the file cache (LLAMA_LOAD_STREAM=1); LLAMA_GUPPI_PINNED_STREAM=0 off
+        pst = lambda pl: any('pinned experts are read past the file cache' in n for n in pl.get('notes', []))
+        plpx, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1', 'LLAMA_GUPPI_PINNED_STREAM': '0'})
+        check('0377: a pinned load streams past the file cache; not mapped, not with LLAMA_GUPPI_PINNED_STREAM=0',
+              pst(plp1) and not pst(plp0) and not pst(plpm) and not pst(plpx),
+              (plp1.get('notes'), plp0.get('notes'), plpx.get('notes')))
         p, log = serve(18349, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **big, 'LLAMA_GUPPI_PINNED': '1'}, ['-np', '1'])
         wp, _ = ask(18349)
         stop(p)

@@ -1521,6 +1521,18 @@ void guppi_plan_load(common_params & p) {
                 notes.push_back("LLAMA_MOE_CACHE_IN_GRAPH=1: the card plans the expert cache and copies its misses inside the graph "
                                 "(LLAMA_GUPPI_IN_GRAPH=0 off)");
             }
+            // Lamplight 0377: a pinned load (load mode none) read the experts through the file cache, so on a 32 GB desktop
+            // that second copy pushed the word table's pages (Qwen 4's 20 GB per-layer table, read lazily) out of RAM, and
+            // a 48K read then waited 24-29 s for its 177328 rows from the drive (vk-ra4/vk-ra5: 0.1 s with the memory map).
+            // That was the whole "pinned halves the read" cost on CUDA and Vulkan. 0200's load stream reads RAM tensors of
+            // 8 MiB or more with unbuffered I/O when mmap is off, so the experts no longer fill the file cache. Same bytes in
+            // the same buffers. LLAMA_GUPPI_PINNED_STREAM=0 off; a hand-set LLAMA_LOAD_STREAM wins.
+            if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && env_str("LLAMA_LOAD_STREAM").empty() &&
+                    env_str("LLAMA_GUPPI_PINNED_STREAM") != "0") {
+                env_set("LLAMA_LOAD_STREAM", "1");
+                notes.push_back("LLAMA_LOAD_STREAM=1: the pinned experts are read past the file cache, so the word table's pages stay in RAM "
+                                "(LLAMA_GUPPI_PINNED_STREAM=0 off)");
+            }
         }
         // Lamplight 0362: with every layer on the card and no expert misses computed on the processor, the processor
         // threads only wait on the card, and many of them cost time in every step's sync (rented L40S, 128 cores, Mistral
