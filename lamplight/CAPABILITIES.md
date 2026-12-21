@@ -77,7 +77,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (40)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (31)
-- [Loading, RAM and power](#loading-ram-and-power) (6)
+- [Loading, RAM and power](#loading-ram-and-power) (7)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
 - [Other](#other) (14)
 - [Removed patches](#removed-patches) (8)
@@ -363,6 +363,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0193 reserve-at-load | graph reservations made at server start (`LLAMA_RESERVE_AT_LOAD=1`) | `LLAMA_RESERVE_AT_LOAD=1` | off | - | all | card (partly; note says some is unmeasured) | Avalon | not in a commit (notes only) |
 | 0200 load-stream | card weights read past the mapping (`LLAMA_LOAD_STREAM=1`) | `LLAMA_LOAD_STREAM=1`, `LLAMA_LOAD_MEM_REPORT=1`, `--load-mode`, `--check-tensors` | off | - | all | card (partly; note says some is unmeasured) | ik_llama | not in a commit (notes only) |
 | 0201 ram-trim | mapped weight pages given back live (POST /context `trim_ram`) | `LLAMA_EXPERT_WARM_MIB`, `LLAMA_EXPERT_WARM_HEADROOM_MIB`, `--mlock` | on request (route, request field or flag) | - | all | card (partly; note says some is unmeasured) | Strata | not in a commit (notes only) |
+| 0376 ram-cache-fit | the drive tier's RAM cache fits the RAM free after the load; the memory report shows in the server log | `LLAMA_MOE_RAM_CACHE_MIB`, `LLAMA_MOE_RAM_CACHE_KEEP_MIB`, `LLAMA_LOAD_MEM_REPORT=1`, `LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Tools, maps and test kits
 

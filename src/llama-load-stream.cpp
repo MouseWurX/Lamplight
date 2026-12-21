@@ -110,17 +110,22 @@ void llama_load_mem_report(const char * stage) {
         return;
     }
     const llama_host_mem m = llama_host_mem_now();
+    // Lamplight 0376: asked for by name, the lines are warnings, so llama-server's log shows them (it leaves out the
+    // engine's info lines: npc run 1g set the key and saw none)
+    const bool asked = env_on("LLAMA_LOAD_MEM_REPORT");
+#define LOAD_MEM_LOG(...) do { if (asked) { LLAMA_LOG_WARN(__VA_ARGS__); } else { LLAMA_LOG_INFO(__VA_ARGS__); } } while (0)
     if (!m.known) {
-        LLAMA_LOG_INFO("load memory: %-24s (this system gives no per-process figures)\n", stage);
+        LOAD_MEM_LOG("load memory: %-24s (this system gives no per-process figures)\n", stage);
         return;
     }
 #ifdef _WIN32
-    LLAMA_LOG_INFO("load memory: %-24s commit %8.0f MiB, working set %8.0f MiB (peak %8.0f), system available %8.0f MiB, system commit %8.0f / %8.0f MiB\n",
+    LOAD_MEM_LOG("load memory: %-24s commit %8.0f MiB, working set %8.0f MiB (peak %8.0f), system available %8.0f MiB, system commit %8.0f / %8.0f MiB\n",
             stage, m.commit_mib, m.ws_mib, m.peak_ws_mib, m.avail_mib, m.sys_commit_mib, m.sys_commit_limit_mib);
 #else
-    LLAMA_LOG_INFO("load memory: %-24s anon+swap %8.0f MiB, resident %8.0f MiB (file %8.0f, peak %8.0f), system available %8.0f MiB, system commit %8.0f / %8.0f MiB\n",
+    LOAD_MEM_LOG("load memory: %-24s anon+swap %8.0f MiB, resident %8.0f MiB (file %8.0f, peak %8.0f), system available %8.0f MiB, system commit %8.0f / %8.0f MiB\n",
             stage, m.commit_mib, m.ws_mib, m.ws_file_mib, m.peak_ws_mib, m.avail_mib, m.sys_commit_mib, m.sys_commit_limit_mib);
 #endif
+#undef LOAD_MEM_LOG
 }
 
 bool llama_trim_pages(void * addr, size_t n) {
