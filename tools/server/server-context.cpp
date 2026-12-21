@@ -1613,6 +1613,7 @@ private:
     common_params     gup_card_params;   // what the brain ran with on the card, for coming back after a game
     json              gup_last = nullptr; // the last thing the live part did
     int               gup_spill_fixes = 0;
+    int               gup_driver_gives = 0; // Lamplight 0392
     guppi_steps       gup_steps;           // Lamplight 0287: the step tuner
     llama_context *   gup_steps_ctx = nullptr;
     uint32_t          gup_steps_ub  = 0;
@@ -1658,6 +1659,28 @@ private:
             lo = lo < 0 ? (int64_t) (fr >> 20) : std::min(lo, (int64_t) (fr >> 20));
         }
         return lo;
+    }
+
+    // Lamplight 0392: the most card memory the Vulkan driver holds for this process outside our buffers, MiB, over the
+    // cards (-1: not Vulkan, or the card can't tell); the test file stands in
+    int64_t guppi_driver_mib() const {
+        const double t = guppi_test_read("LLAMA_GUPPI_TEST_DRIVER");
+        if (t > -2) {
+            return (int64_t) t;
+        }
+        static const auto fn = [] {
+            ggml_backend_reg_t reg = ggml_backend_reg_by_name("Vulkan");
+            return reg ? (int64_t (*)(int)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_driver_mib") : nullptr;
+        }();
+        if (fn == nullptr) {
+            return -1;
+        }
+        ggml_backend_reg_t reg = ggml_backend_reg_by_name("Vulkan");
+        int64_t hi = -1;
+        for (size_t i = 0; reg != nullptr && i < ggml_backend_reg_dev_count(reg); i++) {
+            hi = std::max(hi, fn((int) i));
+        }
+        return hi;
     }
 
     // free card memory now: the test file, else a fresh read of the cards
@@ -1980,6 +2003,67 @@ private:
                 gup.rebase();
                 gup_last = did;
                 return did;
+            }
+        }
+        // Lamplight 0392 guppi-vk-driver-share: on Vulkan the driver takes 1-3.5 GB of the card outside every buffer of ours,
+        // once, early in the first long read (npc Dec 21, 0385 trace; Windows NVIDIA), so the fill leaves 0383's spare free
+        // for it. Once that share is in (LLAMA_GUPPI_VK_DRIVER_SEEN_MIB, 1536) and the card has more free than it keeps
+        // plus headroom plus what the share may still grow by (up to LLAMA_GUPPI_VK_DRIVER_MAX_MIB, 3584), the rest goes
+        // back to the expert cache while nothing works (context made again). If the share was gone after that, the old
+        // spare comes back at once. Once a load. LLAMA_GUPPI_VK_DRIVER_GIVE=0 off. Tests: LLAMA_GUPPI_TEST_DRIVER (a file).
+        if (!gup.in_game && !in.busy && gup_driver_gives == 0 && getenv("LLAMA_MOE_CACHE_FILL") != nullptr &&
+            getenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB") != nullptr) {
+            const char * dg = getenv("LLAMA_GUPPI_VK_DRIVER_GIVE");
+            const int64_t share = (dg && atoi(dg) == 0) ? -1 : guppi_driver_mib();
+            const char * ss = getenv("LLAMA_GUPPI_VK_DRIVER_SEEN_MIB");
+            const char * sm = getenv("LLAMA_GUPPI_VK_DRIVER_MAX_MIB");
+            const int64_t seen = ss && atoll(ss) > 0 ? atoll(ss) : 1536;
+            const int64_t most = sm && atoll(sm) > 0 ? atoll(sm) : 3584;
+            if (share >= seen) {
+                const int64_t free_now = guppi_free_now_mib();
+                const int64_t keep     = (int64_t) llama_live_guard_margin_mib(ctx_tgt);
+                const char * hr = getenv("LLAMA_GUPPI_SETTLE_HEADROOM_MIB");
+                const int64_t headroom = hr && atoll(hr) >= 0 ? atoll(hr) : 512;
+                const int64_t give = free_now - keep - headroom - std::max<int64_t>(0, most - share);
+                const int64_t spare = atoll(getenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB"));
+                const int64_t spare_new = std::max<int64_t>(512, spare - give);
+                gup_driver_gives = 1;
+                if (free_now >= 0 && give >= 512 && spare - spare_new >= 512) {
+                    auto set_spare = [](int64_t v) {
+#ifdef _WIN32
+                        _putenv_s("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(v).c_str());
+#else
+                        setenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(v).c_str(), 1);
+#endif
+                    };
+                    set_spare(spare_new);
+                    json mv = json::object();
+                    bool ok = guppi_move(params_base, mv);
+                    const int64_t share_after = guppi_driver_mib();
+                    SRV_INF("guppi: the driver holds %lld MiB of the card outside our buffers and the card has %lld MiB free; the expert cache "
+                            "now leaves %lld MiB free, not %lld (context made again: %s; the driver holds %lld MiB after)\n",
+                            (long long) share, (long long) free_now, (long long) spare_new, (long long) spare, ok ? "yes" : "FAILED",
+                            (long long) share_after);
+                    did["driver_mib"]       = share;
+                    did["driver_after_mib"] = share_after;
+                    did["driver_give_mib"]  = spare - spare_new;
+                    did["spare_mib"]        = spare_new;
+                    did["remade"]           = ok;
+                    if (ok && share_after >= 0 && share_after < seen) {
+                        // the share went with the old context: it would come again with less room, so the old spare is back
+                        set_spare(spare);
+                        json mv2 = json::object();
+                        ok = guppi_move(params_base, mv2);
+                        SRV_INF("guppi: the driver's share went with the old context; the expert cache leaves %lld MiB free again (context made again: %s)\n",
+                                (long long) spare, ok ? "yes" : "FAILED");
+                        did["spare_mib"] = spare;
+                        did["driver_undone"] = true;
+                    }
+                    did["moe_cache_mib_now"] = params_base.moe_cache_size >> 20;
+                    gup.rebase();
+                    gup_last = did;
+                    return did;
+                }
             }
         }
         if (out.rc_mib != 0) { // Lamplight 0386
