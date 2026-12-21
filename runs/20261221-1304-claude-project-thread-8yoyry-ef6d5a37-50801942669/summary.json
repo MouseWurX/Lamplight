@@ -1,0 +1,47 @@
+{
+ "rows": {},
+ "tests": {
+  "lt-moeb-cuda-grad": {
+   "exit": "134",
+   "ok": false,
+   "line": "",
+   "fails": []
+  },
+  "lt-moeb-cuda-ops": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
+  },
+  "lt-moeb-cuda-torch": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": []
+  },
+  "lt-moeb-vk-grad": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
+  },
+  "lt-moeb-vk-ops": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
+  },
+  "lt-moeb-vk-torch": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": []
+  }
+ },
+ "checks": [
+  "lt-moeb-cuda-grad: exit 134",
+  "lt-moeb-cuda-torch: exit 1",
+  "lt-moeb-vk-torch: exit 1"
+ ],
+ "verdict": "CHECK"
+}
