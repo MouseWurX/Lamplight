@@ -12,8 +12,34 @@
    "ok": true,
    "line": "2/2 backends passed",
    "fails": []
+  },
+  "lt-moeb-cuda-torch": {
+   "exit": "1",
+   "ok": false,
+   "line": "17 FAILED",
+   "fails": [
+    "FAIL CUDA0 softmax+norm f32: the backward pass used MUL_MAT_ID_BACK, on CUDA0  (ok CUDA0 mul_mat_id_back nodes: 2, routing backward off the backend: 1, other ops off the backend: 1 ggml_cuda_init: found 1 CUDA devices (Total VRAM: 32110 MiB):",
+    "FAIL CUDA0 softmax+norm f16: the backward pass used MUL_MAT_ID_BACK, on CUDA0  (ok CUDA0 mul_mat_id_back nodes: 2, routing backward off the backend: 1, other ops off the backend: 1 ggml_cuda_init: found 1 CUDA devices (Total VRAM: 32110 MiB):",
+    "FAIL CUDA0 softmax+norm bf16: the backward pass used MUL_MAT_ID_BACK, on CUDA0  (ok CUDA0 mul_mat_id_back nodes: 2, routing backward off the backend: 1, other ops off the backend: 1 ggml_cuda_init: found 1 CUDA devices (Total VRAM: 32110 MiB):",
+    "FAIL CUDA0 softmax+norm q8_0: the backward pass used MUL_MAT_ID_BACK, on CUDA0  (ok CUDA0 mul_mat_id_back nodes: 2, routing backward off the backend: 1, other ops off the backend: 1 ggml_cuda_init: found 1 CUDA devices (Total VRAM: 32110 MiB):",
+    "FAIL CUDA0 softmax+norm q4_0: the backward pass used MUL_MAT_ID_BACK, on CUDA0  (ok CUDA0 mul_mat_id_back nodes: 2, routing backward off the backend: 1, other ops off the backend: 1 ggml_cuda_init: found 1 CUDA devices (Total VRAM: 32110 MiB):"
+   ]
+  },
+  "lt-moeb-vk-grad": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
+  },
+  "lt-moeb-vk-ops": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
   }
  },
- "checks": [],
- "verdict": "RUNNING (so far no problems)"
+ "checks": [
+  "lt-moeb-cuda-torch: exit 1"
+ ],
+ "verdict": "RUNNING (so far CHECK)"
 }
