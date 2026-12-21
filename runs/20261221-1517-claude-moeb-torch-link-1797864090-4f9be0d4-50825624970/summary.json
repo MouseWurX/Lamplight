@@ -19,15 +19,28 @@
    "line": "",
    "fails": []
   },
+  "lt-moeb-vk-grad": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
+  },
   "lt-moeb-vk-ops": {
    "exit": "0",
    "ok": true,
    "line": "2/2 backends passed",
    "fails": []
+  },
+  "lt-moeb-vk-torch": {
+   "exit": "1",
+   "ok": false,
+   "line": "",
+   "fails": []
   }
  },
  "checks": [
-  "lt-moeb-cuda-torch: exit 1"
+  "lt-moeb-cuda-torch: exit 1",
+  "lt-moeb-vk-torch: exit 1"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }
