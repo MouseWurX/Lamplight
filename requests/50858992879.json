@@ -1,0 +1,13 @@
+{
+ "run": "50858992879",
+ "branch": "claude/moeb-cuda-getrows-1797874246",
+ "ref": "6efc754f558f4d6176da2f3cea8a1ed2a04e1e6f",
+ "runs": "lt-moeb-cuda lt-moeb-vk",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "5080|5090@1.5",
+ "queued": "2026-12-21T18:04:07.445426+00:00"
+}
