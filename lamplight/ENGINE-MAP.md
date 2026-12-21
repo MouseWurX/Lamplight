@@ -1669,6 +1669,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0390-ram-cache-keep-4g: the RAM cache keeps 4 GB free after the load again (LLAMA_MOE_RAM_CACHE_KEEP_MIB)
+- **Where:** `src/llama-moe-cache.cpp` `rc_init`, 0376's keep block: default `keep` 4096 (0384 had 8192).
+- **Words:** more experts in RAM; same bytes, same words.
+- **Re-check on rebase:** ours only (0060, 0376, 0384, 0386).
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (0376 rows).
+
 ### 0389-lookahead-drive-skip: guesses on the drive alone are left to the drive tier (LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP)
 - **Where:** `src/llama-moe-cache.cpp` `la_prefetch` (the guess loop, before a victim slot is taken): `dr_on && la_on_drive(ln, e)` skips; `la_on_drive` (before `la_prefetch_all`) checks `dr_of` + `dr_resident` per matrix; `log_stats` "guessed ahead: N experts on the drive alone".
 - **Words:** where experts sit only; same words.

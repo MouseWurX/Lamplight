@@ -124,10 +124,10 @@ try:
     fill = re.findall(r'RAM cache start fill: (\d+) expert matrices', ferr)
     check('a start fill from the saved hot set, same words', len(fill) > 0 and int(fill[0]) > 0 and pf == plain, f'{fill} {pf == plain}')
     # 0376: the block is sized to the RAM free after the load, keeping LLAMA_MOE_RAM_CACHE_KEEP_MIB free
-    sh, serr = serve('ram-shrink', {**D, 'LLAMA_MOE_RAM_CACHE_MIB': '256', 'LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB': '8240'})
-    check('256 MiB asked with 8240 MiB free: shrunk to 48 MiB (8192 kept, 0384), same words',
+    sh, serr = serve('ram-shrink', {**D, 'LLAMA_MOE_RAM_CACHE_MIB': '256', 'LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB': '4144'})
+    check('256 MiB asked with 4144 MiB free: shrunk to 48 MiB (4096 kept, 0390), same words',
           'RAM cache 256 -> 48 MiB' in serr and re.search(r'RAM cache on: 4\d MiB', serr) is not None and sh == plain, serr[-600:])
-    _, zerr = serve('ram-nofree', {**D, 'LLAMA_MOE_RAM_CACHE_MIB': '256', 'LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB': '7000'})
+    _, zerr = serve('ram-nofree', {**D, 'LLAMA_MOE_RAM_CACHE_MIB': '256', 'LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB': '3000'})
     check('less free than kept: NOT USED, and it answers', 'no RAM to spare after the load' in zerr and 'RAM cache on:' not in zerr, zerr[-600:])
     _, nerr = serve('ram-nodrive', {'LLAMA_MOE_RAM_CACHE_MIB': '256'})
     check('without the drive tier it says NOT USED', 'LLAMA_MOE_RAM_CACHE_MIB NOT USED' in nerr)

@@ -77,7 +77,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (43)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (31)
-- [Loading, RAM and power](#loading-ram-and-power) (8)
+- [Loading, RAM and power](#loading-ram-and-power) (9)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
 - [Other](#other) (16)
 - [Removed patches](#removed-patches) (8)
@@ -374,6 +374,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0201 ram-trim | mapped weight pages given back live (POST /context `trim_ram`) | `LLAMA_EXPERT_WARM_MIB`, `LLAMA_EXPERT_WARM_HEADROOM_MIB`, `--mlock` | on request (route, request field or flag) | - | all | card (partly; note says some is unmeasured) | Strata | not in a commit (notes only) |
 | 0376 ram-cache-fit | the drive tier's RAM cache fits the RAM free after the load; the memory report shows in the server log | `LLAMA_MOE_RAM_CACHE_MIB`, `LLAMA_MOE_RAM_CACHE_KEEP_MIB`, `LLAMA_LOAD_MEM_REPORT=1`, `LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0384 ram-cache-keep-8g | the RAM cache keeps 8 GB free after the load (LLAMA_MOE_RAM_CACHE_KEEP_MIB) | `LLAMA_MOE_RAM_CACHE_KEEP_MIB` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0390 ram-cache-keep-4g | the RAM cache keeps 4 GB free after the load again (LLAMA_MOE_RAM_CACHE_KEEP_MIB) | `LLAMA_MOE_RAM_CACHE_KEEP_MIB` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Tools, maps and test kits
 
@@ -413,7 +414,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0367 prefetch-mmproj | 0344's prefetch is skipped on a server with a picture reader (crash fix, Dec 20) | `--mmproj` | on | - | all | ? (note says nothing) | Lamplight | next only |
 | 0370 borrow-sync | queued cache copies finish before a borrowed step's inputs are set (on) | `LLAMA_MOE_CACHE_BORROW_SYNC=0` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0379 mem-watch | RAM report lines while answering (LLAMA_LOAD_MEM_REPORT=1) | `LLAMA_LOAD_MEM_REPORT=1`, `LLAMA_LOAD_MEM_WATCH_MIB` | off (its key turns it on) | - | all | card | Lamplight | next only |
-| 0389 lookahead-drive-skip | guesses on the drive alone are left to the drive tier (LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP) | `LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP=0`, `LLAMA_MOE_ROUTE_AHEAD=1` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0389 lookahead-drive-skip | guesses on the drive alone are left to the drive tier (LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP) | `LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP=0`, `LLAMA_MOE_ROUTE_AHEAD=1` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 
 ## Removed patches
 
