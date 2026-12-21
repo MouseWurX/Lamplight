@@ -81,6 +81,7 @@ typedef struct VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT {
 #include <unordered_map>
 #include <shared_mutex>
 #include <mutex>
+#include <atomic>
 #include <future>
 #include <condition_variable>
 #include <thread>

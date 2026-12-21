@@ -238,7 +238,13 @@ static int64_t shared_use_mib() {
             ggml_backend_reg_t reg = ggml_backend_reg_by_name("CUDA");
             return reg ? (int64_t (*)()) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_pinned_bytes") : nullptr;
         }();
-        const int64_t pinned = std::max<int64_t>(pinned_fn ? pinned_fn() : 0, (int64_t) llama_ram_registered_bytes());
+        // Lamplight 0373: Vulkan's upload rings (0339) are host memory the card reads by design, counted the same way
+        static const auto vk_host_fn = [] {
+            ggml_backend_reg_t reg = ggml_backend_reg_by_name("Vulkan");
+            return reg ? (int64_t (*)()) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_host_bytes") : nullptr;
+        }();
+        const int64_t pinned = std::max<int64_t>(pinned_fn ? pinned_fn() : 0, (int64_t) llama_ram_registered_bytes())
+                             + (vk_host_fn ? vk_host_fn() : 0);
         sum = std::max<int64_t>(0, sum - (pinned >> 20));
     }
     return any ? sum : -1;

@@ -1549,6 +1549,26 @@ void guppi_plan_load(common_params & p) {
             env_set("LLAMA_MOE_PINNED_UPLOAD_VK", "1");
             notes.push_back("Vulkan: long reads upload through pinned memory too (LLAMA_MOE_PINNED_UPLOAD_VK=1, card-tested; LLAMA_GUPPI_VK_PINNED=0 off)");
         }
+        // Lamplight 0373: on Vulkan a long read's misses and the next layer's read-ahead went up from the memory map one
+        // piece at a time, each waiting for the card (staging + synchronize): 39.5% of a warm read was spent there and
+        // 17.8% with the card waiting on the host (vk-lend4). Now they go through 0339's host ring without waiting, and
+        // the read-ahead (0071) runs on its own thread as on CUDA. Desktop 5070 Ti, Dec 20 (Qwen 4 35B GSQ-RCO IQ3_XXS +
+        // MTP, 64K chat, 48K read, three 256-token writes): read 1141 -> 1498 tok/s, writes 47.6 / 65.7 / 75.6 ->
+        // 64.8 / 82.0 / 87.5, the same words. LLAMA_GUPPI_VK_RING=0 turns it off; a hand-set key wins.
+        if (on_card && on_vk && env_str("LLAMA_GUPPI_VK_RING") != "0") {
+            const bool ring = env_str("GGML_VK_UPLOAD_RING_MIB").empty();
+            const bool th   = env_str("LLAMA_MOE_CACHE_READ_AHEAD_THREAD").empty();
+            if (ring) {
+                env_set("GGML_VK_UPLOAD_RING_MIB", "256");
+            }
+            if (th) {
+                env_set("LLAMA_MOE_CACHE_READ_AHEAD_THREAD", "1");
+            }
+            if (ring || th) {
+                notes.push_back("Vulkan: uploads from RAM go through a 256 MiB host ring without waiting, and the read-ahead runs on its own thread "
+                                "(GGML_VK_UPLOAD_RING_MIB=256, LLAMA_MOE_CACHE_READ_AHEAD_THREAD=1, card-tested; LLAMA_GUPPI_VK_RING=0 off)");
+            }
+        }
         if (env_on("LLAMA_GUPPI_RAM") && env_str("LLAMA_EXPERT_WARM_MIB").empty()) {
             // 0286: pin as much of the busy experts as RAM allows, less the RAM kept free; GUPPI gives it back live
             env_set("LLAMA_EXPERT_WARM_MIB", std::to_string(b.exps_bytes >> 20));
