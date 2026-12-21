@@ -4,3 +4,9 @@ building 14:12:11
 ready 14:24:41
 lt-moeb-cuda-ops 14:24:41
 lt-moeb-cuda-grad 14:24:44
+lt-moeb-cuda-torch 14:26:00
+lt-moeb-vk-ops 14:26:02
+lt-moeb-vk-grad 14:26:06
+lt-moeb-vk-torch 14:26:18
+bench exited 14:26:21
+DONE 14:26:21
