@@ -1,0 +1,13 @@
+{
+ "run": "50770994013",
+ "branch": "claude/project-thread-d623c0",
+ "ref": "de7921459453a8ea014116898ef8f70d936bb563",
+ "runs": "kit:stockrace",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": false,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "5080|5090@4",
+ "queued": "2026-12-21T12:13:09.153211+00:00"
+}
