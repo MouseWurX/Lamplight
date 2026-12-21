@@ -1,0 +1,4 @@
+pod od5veuck7wveh1
+price 1.39
+minutes 6.6
+spent_usd_about 0.15
