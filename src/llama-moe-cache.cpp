@@ -1316,6 +1316,7 @@ struct llama_moe_cache::impl {
         tl_init(no_alloc); // Lamplight 0049
         dr_init(model, no_alloc); // Lamplight 0050
         rc_init(no_alloc);        // Lamplight 0060
+        rp_init();                // Lamplight 0393
         rf_init(no_alloc);        // Lamplight 0054
         ia_init(no_alloc);        // Lamplight 0071 (after the drive tier, which it steps aside for)
 
@@ -3532,6 +3533,7 @@ struct llama_moe_cache::impl {
         if (rf_on) {
             rf_tick();
         }
+        rp_tick(); // Lamplight 0393
         rc_gen++;
         if (ids_sink != nullptr) {
             ids_sink(ids_sink_ud, il, ids.data(), ids.size(), l.n_used);
@@ -4257,6 +4259,7 @@ struct llama_moe_cache::impl {
         if (rf_on) {
             rf_tick(); // Lamplight 0054: the uploads of the last call are done, so their pages may go
         }
+        rp_tick(); // Lamplight 0393: and the RAM cache gives RAM back when free RAM runs short
         rc_gen++; // Lamplight 0060: the RAM cache's entries uploaded by the last call are free to be replaced
         // Lamplight 0063: not inside a graph whose working memory runs over the lent slots. A read's last step works
         // out only its last token in the last layer (1 row, a "small batch" here), and rewarm then wrote experts into the
@@ -4809,6 +4812,7 @@ struct llama_moe_cache::impl {
     }
     // reads the queued layer-copy runs from the drive, all at once, and sends them up
     void dr_copy_flush(ggml_backend_t backend) {
+        rp_tick(); // Lamplight 0393: a long step's layer copies run for minutes without a copy call
         if (dr_lc_jobs.empty()) {
             return;
         }
@@ -4889,6 +4893,15 @@ struct llama_moe_cache::impl {
     std::atomic<bool> rc_stop{false};
     size_t rc_hits = 0, rc_from_map = 0, rc_from_drive = 0, rc_full = 0, rc_prefilled = 0, rc_hit_bytes = 0;
     size_t rc_bytes = 0;
+    // Lamplight 0393: the RAM cache gives RAM back on its own, mid-step, when free RAM falls under a line
+    // (LLAMA_MOE_RAM_CACHE_FREE_MIB; GUPPI sets it to its free line). 0386 does it from GUPPI's tick, which only runs
+    // between decode steps; one long prompt step can take 100 s on a 16 GB card with the experts on the drive.
+    int64_t rp_line_mib = 0;
+    double  rp_test_mib = -1.0;
+    int64_t rp_last_us = 0;
+    size_t  rp_times = 0, rp_freed = 0;
+    void (*rp_drain)(void *) = nullptr; // the context's second stream (0067), which may still copy from the block
+    void *  rp_drain_ud = nullptr;
 
     void rc_init(bool no_alloc) {
         const char * m = getenv("LLAMA_MOE_RAM_CACHE_MIB");
@@ -5059,6 +5072,62 @@ struct llama_moe_cache::impl {
         }
         rc_chunks.push_back(std::move(ch));
         return true;
+    }
+
+    void rp_init() {
+        if (!rc_on) {
+            return;
+        }
+        const char * m = getenv("LLAMA_MOE_RAM_CACHE_FREE_MIB");
+        if (m == nullptr || atof(m) <= 0) {
+            return;
+        }
+        rp_line_mib = (int64_t) atof(m);
+        if (const char * t = getenv("LLAMA_MOE_RAM_CACHE_FREE_TEST_AVAIL_MIB"); t != nullptr && *t != '\0') {
+            rp_test_mib = atof(t); // test only: free RAM pretended
+        }
+        if (rp_test_mib < 0 && rf_avail_mib() < 0) {
+            LLAMA_LOG_WARN("llama_moe_cache: !!! LLAMA_MOE_RAM_CACHE_FREE_MIB NOT USED: free RAM can't be read on this system\n");
+            rp_line_mib = 0;
+            return;
+        }
+        LLAMA_LOG_WARN("llama_moe_cache: RAM cache gives RAM back mid-step when free RAM falls under %lld MiB%s\n",
+            (long long) rp_line_mib - 256, rp_test_mib >= 0 ? " (test: free RAM pretended)" : "");
+    }
+
+    // Lamplight 0393: at most every 250 ms, at a point where the main card has nothing queued from the cache (the
+    // copy calls, the layer copies). Under the line (less 256 MiB, as GUPPI's tick) it waits for every card, the second
+    // stream and the read-ahead, then gives back what reaches the line and 512 MiB more, the least used pieces first.
+    void rp_tick() {
+        if (rp_line_mib <= 0 || rc_bytes == 0) {
+            return;
+        }
+        const int64_t now = ggml_time_us();
+        if (now - rp_last_us < 250000) {
+            return;
+        }
+        rp_last_us = now;
+        const double avail = rp_test_mib >= 0 ? rp_test_mib : rf_avail_mib();
+        if (avail < 0 || avail >= (double) (rp_line_mib - 256)) {
+            return;
+        }
+        for (const auto & d : devices) {
+            if (d.backend) {
+                ggml_backend_synchronize(d.backend);
+            }
+        }
+        if (rp_drain != nullptr) {
+            rp_drain(rp_drain_ud);
+        }
+        ia_wait();
+        const size_t was   = rc_bytes;
+        const size_t freed = rc_shrink((size_t) ((double) rp_line_mib - avail + 512.0)*1048576ull);
+        if (freed > 0) {
+            rp_times++;
+            rp_freed += freed;
+            LLAMA_LOG_WARN("llama_moe_cache: RAM cache %.0f -> %.0f MiB: gave RAM back to the system mid-step (%.0f MiB free, under %lld MiB)\n",
+                was/1048576.0, rc_bytes/1048576.0, avail, (long long) rp_line_mib - 256);
+        }
     }
 
     // Lamplight 0386: give back pieces of the block, the least used first, until `bytes` are freed (or none is left);
@@ -7036,6 +7105,10 @@ struct llama_moe_cache::impl {
             LLAMA_LOG_INFO("llama_moe_cache: RAM cache: %zu misses came from it (%.2f MiB not read from the drive), %zu read from the drive into it, "
                 "%zu copied in from the map, %zu passed by (full), %zu from the start fill\n", rc_hits, rc_hit_bytes/1048576.0, rc_from_drive,
                 rc_from_map, rc_full, rc_prefilled);
+            if (rp_times > 0) {
+                LLAMA_LOG_WARN("llama_moe_cache: RAM cache gave %.0f MiB back mid-step in %zu turns (free RAM under %lld MiB)\n",
+                    rp_freed/1048576.0, rp_times, (long long) rp_line_mib - 256);
+            }
         }
         if (tl_on) {
             LLAMA_LOG_INFO("llama_moe_cache: the shelf: %zu experts put on it, %zu came back from it on the card (%.2f MiB not uploaded), "
@@ -7630,6 +7703,11 @@ void llama_moe_cache::end_read_layout() {
 
 bool llama_moe_cache::is_reading() const {
     return pimpl->reading;
+}
+
+void llama_moe_cache::set_ram_drain(void (*fn)(void *), void * user_data) {
+    pimpl->rp_drain    = fn;
+    pimpl->rp_drain_ud = user_data;
 }
 
 void llama_moe_cache::set_ids_sink(ids_sink_t sink, void * user_data) {
