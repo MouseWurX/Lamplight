@@ -31,10 +31,12 @@ struct fa_case {
 static const fa_case cases[] = {
     { "nemochonk-topk",  64,  64, 48,  48, 8, 1, 1, 16, 0.0f,  0.0f, false, false },
     { "nemochonk-topk2", 128, 128, 40, 40, 4, 1, 2, 8,  0.0f,  0.0f, false, false },
-    { "dense-gqa",       32,  32, 24,  24, 4, 2, 1, 0,  0.0f,  0.0f, false, false },
-    { "dense-prefix",    32,  16, 12,  30, 2, 2, 1, 0,  0.0f,  0.0f, false, false },
-    { "alibi-softcap",   32,  32, 20,  20, 4, 4, 1, 6,  8.0f, 30.0f, false, false },
-    { "sinks-topk",      32,  32, 20,  20, 4, 1, 1, 5,  0.0f,  0.0f, true,  false },
+    // head sizes the CUDA forward flash attention has kernels for (64, 128; K and V the same size)
+    { "dense-gqa",       64,  64, 24,  24, 4, 2, 1, 0,  0.0f,  0.0f, false, false },
+    { "dense-prefix",    64,  64, 12,  30, 2, 2, 1, 0,  0.0f,  0.0f, false, false },
+    // the CUDA forward has logit softcap kernels for head sizes 128 and 256 only (64 aborts with no device code)
+    { "alibi-softcap",   128, 128, 20, 20, 4, 4, 1, 6,  8.0f, 30.0f, false, false },
+    { "sinks-topk",      64,  64, 20,  20, 4, 1, 1, 5,  0.0f,  0.0f, true,  false },
     { "topk-f16kv",      64,  64, 32,  32, 4, 1, 1, 8,  0.0f,  0.0f, false, true  },
 };
 
@@ -65,6 +67,9 @@ static void set_f32(ggml_tensor * t, const std::vector<float> & v) {
         ggml_backend_tensor_set(t, h.data(), 0, ggml_nbytes(t));
     }
 }
+
+// set when a run stopped because the backend lacks one of the graph's ops (a skip, not a failure)
+static bool unsupported = false;
 
 // one run: flash (true) or non-flash (false); returns the gradients of q, k and v
 static bool run(ggml_backend_t backend, const fa_case & c, bool flash,
@@ -129,6 +134,7 @@ static bool run(ggml_backend_t backend, const fa_case & c, bool flash,
         if (!ggml_backend_supports_op(backend, ggml_graph_node(gb, i))) {
             fprintf(stderr, "%s: %s not supported on %s\n", c.name, ggml_op_desc(ggml_graph_node(gb, i)), ggml_backend_name(backend));
             ggml_free(ctx);
+            unsupported = true;
             return false;
         }
     }
@@ -193,7 +199,15 @@ int main(int argc, char ** argv) {
             }
         }
         std::vector<float> gf[3], gn[3], of, on;
-        if (!run(backend, c, true, qd, kd, vd, md, gd, sd, gf, of)) { fails++; continue; }
+        unsupported = false;
+        if (!run(backend, c, true, qd, kd, vd, md, gd, sd, gf, of)) {
+            if (unsupported) {
+                printf("%-16s %-8s skip: not supported on this backend\n", c.name, argv[1]);
+            } else {
+                fails++;
+            }
+            continue;
+        }
         const bool nonflash = !c.sinks && !c.f16_kv && c.softcap == 0.0f; // ggml has no tanh backward yet
         if (nonflash && !run(cpu, c, false, qd, kd, vd, md, gd, sd, gn, on)) { fails++; continue; }
 
