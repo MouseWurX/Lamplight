@@ -4743,6 +4743,55 @@ struct llama_moe_cache::impl {
     }
     std::vector<dr_job> dr_work; // the batch the workers read, set under dr_mutex
 
+    // Lamplight 0382: the scheduler's layer copies (long reads the cache doesn't serve: the warm-up, borrowed reading's
+    // big steps) read their experts from the drive too. Through the map, every expert of every layer a big step uses is
+    // paged in and stays in the working set: npc run 1j (Mistral 5 Nano 95B, 32 GB RAM) grew it 250 MB/s in the first
+    // long read until the RAM guard stopped the server. LLAMA_MOE_DRIVE_LAYER_COPY=0 gives the map, the old way.
+    int dr_lc = -1;
+    size_t dr_lc_n = 0, dr_lc_bytes = 0, dr_lc_map = 0;
+    std::vector<dr_job> dr_lc_jobs;
+    bool dr_copy(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size) {
+        if (dr_lc < 0) {
+            const char * v = getenv("LLAMA_MOE_DRIVE_LAYER_COPY");
+            dr_lc = (v == nullptr || atoi(v) != 0) ? 1 : 0;
+        }
+        const size_t es = w->nb[2];
+        if (!dr_on || dr_lc == 0 || es == 0 || es > dr_size || offset % es != 0 || size % es != 0 || dr_of.find(w) == dr_of.end()) {
+            return false;
+        }
+        for (size_t at = offset; at < offset + size;) {
+            const bool drive = dr_want(w, (const uint8_t *) w->data + at, es);
+            size_t n = es;
+            while (at + n < offset + size && n + es <= dr_size &&
+                   dr_want(w, (const uint8_t *) w->data + at + n, es) == drive) {
+                n += es;
+            }
+            if (drive) {
+                dr_lc_jobs.push_back({ w, dst, at, at, n, nullptr });
+                dr_lc_bytes += n;
+            } else {
+                ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) w->data + at, at, n); // in RAM already
+                if (rf_on) {
+                    rf_note(w, (const uint8_t *) w->data + at, n);
+                }
+                dr_lc_map += n;
+            }
+            at += n;
+        }
+        return true;
+    }
+    // reads the queued layer-copy runs from the drive, all at once, and sends them up
+    void dr_copy_flush(ggml_backend_t backend) {
+        if (dr_lc_jobs.empty()) {
+            return;
+        }
+        dr_lc_n += dr_lc_jobs.size();
+        dr_jobs.swap(dr_lc_jobs);
+        dr_upload(backend);
+        dr_jobs.clear();
+        dr_lc_jobs.clear();
+    }
+
     // the workers read a batch of jobs into their places; returns when every read is done
     void dr_read(const std::vector<dr_job> & batch) {
         if (batch.empty()) {
@@ -6806,6 +6855,10 @@ struct llama_moe_cache::impl {
         if (dr_on) {
             LLAMA_LOG_INFO("llama_moe_cache: drive tier: %zu runs read from the drive (%.2f MiB, %.0f MiB/s while reading), %zu misses were in RAM, %zu ring waits\n",
                 dr_n, dr_bytes/1048576.0, dr_us > 0 ? dr_bytes/1048576.0/(dr_us/1e6) : 0.0, dr_ram, dr_waits);
+            if (dr_lc_n > 0 || dr_lc_map > 0) {
+                LLAMA_LOG_INFO("llama_moe_cache: drive tier: layer copies read %zu runs from the drive (%.2f MiB), %.2f MiB were in RAM\n",
+                    dr_lc_n, dr_lc_bytes/1048576.0, dr_lc_map/1048576.0);
+            }
         }
         if (rc_on) {
             LLAMA_LOG_INFO("llama_moe_cache: RAM cache: %zu misses came from it (%.2f MiB not read from the drive), %zu read from the drive into it, "
@@ -7276,6 +7329,14 @@ ggml_tensor * llama_moe_cache::get_cpu_map(int32_t il, int64_t n_tokens) const {
 
 bool llama_moe_cache::copies(const ggml_tensor * src) const {
     return pimpl->layer_of.count(src) > 0;
+}
+
+bool llama_moe_cache::drive_copy(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size) {
+    return pimpl->dr_copy(backend, w, dst, offset, size);
+}
+
+void llama_moe_cache::drive_copy_flush(ggml_backend_t backend) {
+    pimpl->dr_copy_flush(backend);
 }
 
 const void * llama_moe_cache::ram_lookup(const ggml_tensor * w, int32_t e) {

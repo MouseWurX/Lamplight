@@ -1657,6 +1657,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0382-moe-drive-layer-copy: long reads' layer copies read from the drive tier, not the map (LLAMA_MOE_DRIVE_LAYER_COPY)
+- **Where:** `src/llama-context.cpp` `sched_copy_experts`: the `upload` lambda's map runs go through `from_map` (whole experts to `llama_moe_cache::drive_copy`, the rest from the map), and `drive_copy_flush` after the layer's runs. `src/llama-moe-cache.cpp` impl `dr_copy` / `dr_copy_flush` (after `dr_work`, the drive tier block): `dr_want` per expert, map runs sent at once, drive runs queued in `dr_lc_jobs` and sent by `dr_upload`; stats line "layer copies read" after the drive tier line in `log_stats`. `src/llama-moe-cache.h`: `drive_copy`, `drive_copy_flush`.
+- **Words:** same bytes in the same places; same words.
+- **Re-check on rebase:** upstream's `sched_copy_experts` (the expert copy callback; #32807/#32809 per-pass copies).
+- **Tests:** `lamplight/tests/moe-drive.py` (0382 rows, `GGML_RPC_TEST_OFFLOAD=1`).
+
 ### 0381-guppi-static-exps-far: no expert layers kept on the card when RAM is far short (LLAMA_GUPPI_STATIC_EXPS_DRIVE)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0341's "experts stay home" block: after `cap_mib` (half the card), `want_mib > cap_mib` sets `want_mib = 0` with a note, before `LLAMA_GUPPI_STATIC_EXPS_MIB` is applied. The drive tier (0350/0363, `LLAMA_MOE_DRIVE` further down) then turns on as before.
 - **Words:** placement only; same words.

@@ -5570,6 +5570,17 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
             upload_from((const uint8_t *) src->data + offset, offset, size);
             return;
         }
+        // Lamplight 0382: whole experts not in the RAM cache come from the drive tier when it is on (past the map)
+        auto from_map = [&](size_t a, size_t n) {
+            const size_t whole = n - n % es;
+            if (whole > 0 && mc->drive_copy(backend, src, dst, a, whole)) {
+                a += whole;
+                n -= whole;
+            }
+            if (n > 0) {
+                upload_from((const uint8_t *) src->data + a, a, n);
+            }
+        };
         size_t at = offset, run = offset; // [run, at): from the map, not sent yet
         for (; at + es <= offset + size; at += es) {
             const void * p = mc->ram_lookup(src, (int32_t) (at/es));
@@ -5577,7 +5588,7 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
                 continue;
             }
             if (run < at) {
-                upload_from((const uint8_t *) src->data + run, run, at - run);
+                from_map(run, at - run);
             }
             upload_from((const uint8_t *) p, at, es);
             if (lctx->stream_ahead) {
@@ -5587,7 +5598,7 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
             run = at + es;
         }
         if (run < offset + size) {
-            upload_from((const uint8_t *) src->data + run, run, offset + size - run);
+            from_map(run, offset + size - run);
         }
     };
 
@@ -5726,6 +5737,9 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
         first = last + 1;
     }
 
+    if (lctx->moe_cache) {
+        lctx->moe_cache->drive_copy_flush(backend); // 0382: the drive reads queued for this layer copy
+    }
     if (lctx->expert_prefetch) {
         lctx->expert_prefetch->ahead(backend, src, std::count(st.used.begin(), st.used.end(), true));
     }
