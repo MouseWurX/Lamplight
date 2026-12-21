@@ -1,0 +1,4 @@
+pod hcrlzb2rs7q8xq
+price 0.39
+minutes 16.9
+spent_usd_about 0.11
