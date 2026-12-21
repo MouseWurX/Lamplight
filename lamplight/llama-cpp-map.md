@@ -89,7 +89,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `models/templates/nvidia-Nemotron-Labs-Cascade-3-30B-A3B.jinja` (0395): Nemotron-Labs Cascade 3's chat template (the brain runs on `nemotron_h_moe` unchanged); checked in `tests/test-chat.cpp`.
 - `conversion/nemotron.py`, `src/models/nemotron-h.cpp` (0396): cut Nemotron-H MoE brains (per-layer expert counts from config or router rows; the loader checks router rows against the count array).
-- `ggml/src/ggml-cuda/libtrellis/` `gemm_i8.cu`, `common.cuh`, `libtrellis.h`, `ggml/src/ggml-cuda/trellis.cu`, `ggml/src/ggml-vulkan/vulkan-shaders/trellis_q8_runs.comp` (new) and `ggml-vulkan.cpp` (0410): coded experts with 64-point Hadamard sides and K % 128 == 64 on CUDA's card path; Vulkan's input side fused into the int8 input.
+- `ggml/src/ggml-cuda/libtrellis/` `gemm_i8.cu`, `common.cuh`, `libtrellis.h`, `ggml/src/ggml-cuda/trellis.cu`, `ggml/src/ggml-vulkan/vulkan-shaders/trellis_q8_runs.comp` (new) and `ggml-vulkan.cpp` (0410): coded experts with 64-point Hadamard sides and K % 128 == 64 on CUDA's card path; Vulkan's input side fused into the int8 input. `tests/test-backend-ops.cpp` trellis expert cases; `lamplight/bench/trl64/` card kit.
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
