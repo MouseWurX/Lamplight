@@ -1715,6 +1715,24 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0050, 0054, 0060, 0067, 0382, 0386).
 - **Tests:** `lamplight/tests/moe-ram-cache.py` (0393 rows), `lamplight/tests/guppi.py` (0393 rows; 0386 rows set the key to 0).
 
+### 0400-linattn-back: gradients through linear attention (SSM conv, Mamba-2 scan, gated delta net), processor
+- **Where:** `ggml/include/ggml.h`: `GGML_OP_SSM_CONV_BACK`, `GGML_OP_SSM_SCAN_BACK`, `GGML_OP_GATED_DELTA_NET_BACK` (after `GGML_OP_TRELLIS_GET_ROWS`), `ggml_ssm_conv_back`, `ggml_ssm_scan_back`, `ggml_gated_delta_net_back`, `ggml_linattn_back_chunk` (before the lightning indexer). `ggml/src/ggml.c`: op names and symbols (count 105), the constructors before `ggml_win_part` (packed size: grads, then (n_ck + chunk + work areas) states), `ggml_linattn_src_needs_grad` / `ggml_linattn_back_part` before `ggml_compute_backward`, its cases `GGML_OP_SSM_CONV`, `GGML_OP_SSM_SCAN` and `GGML_OP_GATED_DELTA_NET` (before `GGML_OP_NONE`). `ggml/src/ggml-cpu/linattn-back.{h,cpp}` (in `ggml-cpu/CMakeLists.txt`), dispatch and `n_tasks` in `ggml-cpu.c`. `ggml/src/ggml-rpc/ggml-rpc.cpp`: wire ops 105-107. `tests/test-backend-ops.cpp`: `test_linattn_grad`, `test_linattn_back` (before `test_gated_delta_net_replay`), cases before the gated delta net cases.
+- **Words:** inference never builds these ops; same words.
+- **Re-check on rebase:** upstream's `GGML_OP_*` list and count asserts, `ggml_compute_backward`'s switch, the forward ops' layouts (`ggml_ssm_scan` packed y + K state slots, `ggml_gated_delta_net_impl` scores + K slots, its 1/sqrt(S_v) scale and the q/k head and sequence broadcast).
+- **Tests:** `test-backend-ops grad -o SSM_CONV_GRAD|SSM_SCAN_GRAD|GATED_DELTA_NET_GRAD`, `lamplight/tests/linattn-back.py <build/bin>` (PyTorch).
+
+### 0401-linattn-back-cuda: the same on CUDA
+- **Where:** `ggml/src/ggml-cuda/linattn-back.{cu,cuh}`; `ggml-cuda.cu`: include, `ggml_cuda_compute_forward` cases after `GGML_OP_GATED_DELTA_NET`, `supports_op` cases after `GGML_OP_GATED_DELTA_NET` (`ggml_cuda_linattn_back_supported`).
+- **Words:** inference never builds these ops.
+- **Re-check on rebase:** `warp_reduce_sum`, `WARP_SIZE` in `common.cuh`.
+- **Tests:** `test-backend-ops -b CUDA0 -o SSM_CONV_BACK|SSM_SCAN_BACK|GATED_DELTA_NET_BACK` against the processor, grad mode; stand-in rows `lt-linattn-cuda`.
+
+### 0402-linattn-back-vulkan: the same on Vulkan
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/{ssm_conv_back,ssm_scan_back,gated_delta_net_back}.comp` (in `vulkan-shaders-gen.cpp` after `ssm_conv_f32`); `ggml-vulkan-push-constants.h`: `vk_op_linattn_*_push_constants` after `vk_op_ssm_conv_push_constants`; `ggml-vulkan-types.h`: `pipeline_ssm_conv_back_f32`, `pipeline_ssm_scan_back_f32`, `pipeline_gated_delta_net_back_f32[2]`; `ggml-vulkan.cpp`: pipelines after `pipeline_ssm_conv_f32`, `ggml_vk_linattn_back_supported` / `ggml_vk_linattn_back` before `ggml_vk_ssm_scan`, the graph-node case after `GGML_OP_SSM_SCAN`, `supports_op` after `GGML_OP_SSM_CONV`.
+- **Words:** inference never builds these ops.
+- **Re-check on rebase:** `ggml_vk_tensor_subbuffer` (misaligned views: q, k, v, x, B, C pass their element offset), `get_misalign_bytes`.
+- **Tests:** `test-backend-ops -b Vulkan0` as for CUDA (passes on llvmpipe); stand-in rows `lt-linattn-vk`.
+
 ### 0390-ram-cache-keep-4g: the RAM cache keeps 4 GB free after the load again (LLAMA_MOE_RAM_CACHE_KEEP_MIB)
 - **Where:** `src/llama-moe-cache.cpp` `rc_init`, 0376's keep block: default `keep` 4096 (0384 had 8192).
 - **Words:** more experts in RAM; same bytes, same words.

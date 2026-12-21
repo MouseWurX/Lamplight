@@ -175,6 +175,9 @@ static constexpr int bob_wire_ops[] = {
     GGML_OP_TRELLIS_GET_ROWS,       // 104, Lamplight 0139: rows of a NariQ coded embedding
     GGML_OP_FLASH_ATTN_EXT_BACK,    // 105, Lamplight 0403: gradients of flash attention
     GGML_OP_MUL_MAT_ID_BACK,        // 106, Lamplight 0406: the gradient of MUL_MAT_ID for its input
+    GGML_OP_SSM_CONV_BACK,          // 107, Lamplight 0400: linear-attention backward
+    GGML_OP_SSM_SCAN_BACK,          // 108
+    GGML_OP_GATED_DELTA_NET_BACK,   // 109
 };
 static constexpr uint32_t BOB_WIRE_OP_COUNT = sizeof(bob_wire_ops) / sizeof(bob_wire_ops[0]);
 static constexpr bool bob_wire_covers_every_op() {

@@ -1151,9 +1151,12 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
 
     "FLASH_ATTN_EXT_BACK",
     "MUL_MAT_ID_BACK",
+    "SSM_CONV_BACK",
+    "SSM_SCAN_BACK",
+    "GATED_DELTA_NET_BACK",
 };
 
-static_assert(GGML_OP_COUNT == 104, "GGML_OP_COUNT != 104");
+static_assert(GGML_OP_COUNT == 107, "GGML_OP_COUNT != 107");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1272,9 +1275,12 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
 
     "flash_attn_ext_back(x)",
     "mul_mat_id_back(as,g,ids)",
+    "ssm_conv_back(sx, c, dy)",
+    "ssm_scan_back(s, x, dt, A, B, C, dout)",
+    "gated_delta_net_back(q, k, v, g, beta, s, dout)",
 };
 
-static_assert(GGML_OP_COUNT == 104, "GGML_OP_COUNT != 104");
+static_assert(GGML_OP_COUNT == 107, "GGML_OP_COUNT != 107");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -6046,6 +6052,114 @@ struct ggml_tensor * ggml_ssm_scan(
     return result;
 }
 
+// Lamplight 0400: backward of the linear-attention ops (ggml_ssm_conv_back, ggml_ssm_scan_back,
+// ggml_gated_delta_net_back). See ggml.h for the packed layouts.
+
+int64_t ggml_linattn_back_chunk(int64_t n_tokens) {
+    int64_t c = 1;
+    while (c*c < n_tokens) {
+        c++;
+    }
+    return c;
+}
+
+struct ggml_tensor * ggml_ssm_conv_back(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * sx,
+        struct ggml_tensor  * c,
+        struct ggml_tensor  * dy) {
+    GGML_ASSERT(ggml_is_3d(sx));
+    GGML_ASSERT(ggml_is_matrix(c));
+    GGML_ASSERT(sx->type == GGML_TYPE_F32 && c->type == GGML_TYPE_F32 && dy->type == GGML_TYPE_F32);
+    GGML_ASSERT(dy->ne[0] == c->ne[1] && dy->ne[1] == sx->ne[0] - c->ne[0] + 1 && dy->ne[2] == sx->ne[2]);
+
+    struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ggml_nelements(sx) + ggml_nelements(c));
+
+    result->op     = GGML_OP_SSM_CONV_BACK;
+    result->src[0] = sx;
+    result->src[1] = c;
+    result->src[2] = dy;
+
+    return result;
+}
+
+struct ggml_tensor * ggml_ssm_scan_back(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * fwd,
+        struct ggml_tensor  * dout) {
+    GGML_ASSERT(fwd->op == GGML_OP_SSM_SCAN);
+    GGML_ASSERT(dout->type == GGML_TYPE_F32 && ggml_is_contiguous(dout) && ggml_nelements(dout) == ggml_nelements(fwd));
+
+    struct ggml_tensor * x = fwd->src[1];
+    struct ggml_tensor * A = fwd->src[3];
+    GGML_ASSERT(A->ne[0] == 1 && "ssm_scan_back: only Mamba-2 (scalar decay per head)");
+
+    const int64_t d_state = fwd->src[0]->ne[0];
+    const int64_t n_t     = x->ne[2];
+    const int64_t chunk   = ggml_linattn_back_chunk(n_t);
+    const int64_t n_ck    = (n_t + chunk - 1)/chunk;
+    const int64_t n_state = d_state*x->ne[0]*x->ne[1]*x->ne[3];
+
+    int64_t n = 0;
+    for (int i = 1; i <= 5; ++i) {
+        n += ggml_nelements(fwd->src[i]);
+    }
+    n += (n_ck + chunk + 4)*n_state; // checkpoints, chunk buffer, 4 work areas (Vulkan)
+
+    struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
+
+    ggml_set_op_params_i32(result, 0, ggml_get_op_params_i32(fwd, 0)); // K
+    ggml_set_op_params_i32(result, 1, (int32_t) chunk);
+
+    result->op = GGML_OP_SSM_SCAN_BACK;
+    for (int i = 0; i <= 6; ++i) {
+        result->src[i] = fwd->src[i];
+    }
+    result->src[7] = dout;
+
+    return result;
+}
+
+struct ggml_tensor * ggml_gated_delta_net_back(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * fwd,
+        struct ggml_tensor  * dout) {
+    GGML_ASSERT(fwd->op == GGML_OP_GATED_DELTA_NET);
+    GGML_ASSERT(fwd->src[6] == NULL && "gated_delta_net_back: replay (pending tokens) has no backward");
+    GGML_ASSERT(dout->type == GGML_TYPE_F32 && ggml_is_contiguous(dout) && ggml_nelements(dout) == ggml_nelements(fwd));
+
+    struct ggml_tensor * q = fwd->src[0];
+    struct ggml_tensor * k = fwd->src[1];
+    struct ggml_tensor * v = fwd->src[2];
+    GGML_ASSERT(ggml_are_same_shape(q, k));
+    GGML_ASSERT(q->ne[0] == v->ne[0] && v->ne[1] % q->ne[1] == 0 && v->ne[3] % q->ne[3] == 0);
+
+    const int64_t S_v   = v->ne[0];
+    const int64_t n_t   = v->ne[2];
+    const int64_t chunk = ggml_linattn_back_chunk(n_t);
+    const int64_t n_ck  = (n_t + chunk - 1)/chunk;
+    const int64_t n_state = S_v*S_v*v->ne[1]*v->ne[3];
+
+    int64_t n = 0;
+    for (int i = 0; i <= 4; ++i) {
+        n += ggml_nelements(fwd->src[i]);
+    }
+    n += (n_ck + chunk + 3)*n_state; // checkpoints, chunk buffer, 3 work areas (Vulkan)
+
+    struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
+
+    ggml_set_op_params_i32(result, 0, ggml_get_op_params_i32(fwd, 0)); // K
+    ggml_set_op_params_i32(result, 1, (int32_t) chunk);
+
+    result->op = GGML_OP_GATED_DELTA_NET_BACK;
+    for (int i = 0; i <= 5; ++i) {
+        result->src[i] = fwd->src[i];
+    }
+    result->src[6] = dout;
+
+    return result;
+}
+
 // ggml_win_part
 
 struct ggml_tensor * ggml_win_part(
@@ -7189,6 +7303,31 @@ static void ggml_sub_or_set(
     ggml_build_forward_expand(cgraph, cgraph->grads[isrc]);
 }
 
+// Lamplight 0400: helpers for the linear-attention backward cases
+static bool ggml_linattn_src_needs_grad(
+        struct ggml_cgraph * cgraph, struct ggml_tensor * src, const bool * grads_needed, size_t * isrc_out) {
+    if (!src) {
+        return false;
+    }
+    struct ggml_hash_set * hash_set = &cgraph->visited_hash_set;
+    const size_t isrc = ggml_hash_find(hash_set, src);
+    if (isrc == GGML_HASHSET_FULL || !ggml_bitset_get(hash_set->used, isrc) || !grads_needed[isrc]) {
+        return false;
+    }
+    if (isrc_out) {
+        *isrc_out = isrc;
+    }
+    return true;
+}
+
+// the grad of src, packed contiguous at element offset off of a _back op's result
+static struct ggml_tensor * ggml_linattn_back_part(
+        struct ggml_context * ctx, struct ggml_tensor * back, struct ggml_tensor * src, int64_t off) {
+    const size_t es = sizeof(float);
+    return ggml_view_4d(ctx, back, src->ne[0], src->ne[1], src->ne[2], src->ne[3],
+            es*src->ne[0], es*src->ne[0]*src->ne[1], es*src->ne[0]*src->ne[1]*src->ne[2], es*off);
+}
+
 static void ggml_compute_backward(
         struct ggml_context * ctx, struct ggml_cgraph * cgraph, int i, const bool * grads_needed) {
     struct ggml_tensor * tensor = cgraph->nodes[i];
@@ -7689,6 +7828,44 @@ static void ggml_compute_backward(
                 default: {
                     GGML_ABORT("unsupported glu op for backward pass: %s", ggml_glu_op_name(ggml_get_glu_op(tensor)));
                 } //break;
+            }
+        } break;
+        case GGML_OP_SSM_CONV: { // Lamplight 0400
+            if (src0_needs_grads || src1_needs_grads) {
+                struct ggml_tensor * back = ggml_ssm_conv_back(ctx, src0, src1, ggml_is_contiguous(grad) ? grad : ggml_cont(ctx, grad));
+                if (src0_needs_grads) {
+                    ggml_add_or_set(ctx, cgraph, isrc0, ggml_linattn_back_part(ctx, back, src0, 0));
+                }
+                if (src1_needs_grads) {
+                    ggml_add_or_set(ctx, cgraph, isrc1, ggml_linattn_back_part(ctx, back, src1, ggml_nelements(src0)));
+                }
+            }
+        } break;
+        case GGML_OP_SSM_SCAN:              // Lamplight 0400
+        case GGML_OP_GATED_DELTA_NET: {     // Lamplight 0400
+            const bool scan = tensor->op == GGML_OP_SSM_SCAN;
+            // scan: s x dt A B C ids, packed grads for x..C; gdn: q k v g beta s, packed grads for q..beta
+            const int first = scan ? 1 : 0;
+            const int last  = scan ? 5 : 4;
+            const int state = scan ? 0 : 5;
+            GGML_ASSERT(!ggml_linattn_src_needs_grad(cgraph, tensor->src[state], grads_needed, NULL) &&
+                "linear attention backward: the start state gets no grad");
+            bool any = false;
+            for (int j = first; j <= last; ++j) {
+                any = any || ggml_linattn_src_needs_grad(cgraph, tensor->src[j], grads_needed, NULL);
+            }
+            if (any) {
+                struct ggml_tensor * dout = ggml_is_contiguous(grad) ? grad : ggml_cont(ctx, grad);
+                struct ggml_tensor * back = scan ? ggml_ssm_scan_back(ctx, tensor, dout) : ggml_gated_delta_net_back(ctx, tensor, dout);
+                int64_t off = 0;
+                for (int j = first; j <= last; ++j) {
+                    struct ggml_tensor * sj = tensor->src[j];
+                    size_t isj = 0;
+                    if (ggml_linattn_src_needs_grad(cgraph, sj, grads_needed, &isj)) {
+                        ggml_add_or_set(ctx, cgraph, isj, ggml_linattn_back_part(ctx, back, sj, off));
+                    }
+                    off += ggml_nelements(sj);
+                }
             }
         } break;
         case GGML_OP_NONE: {
