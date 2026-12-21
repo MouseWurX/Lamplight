@@ -113,6 +113,19 @@ int32_t llama_context::grad_stats(const llama_token * tokens, const llama_token 
         return 1;
     }
 
+    // CUDA on Blackwell rounds the input of an MXFP4 / NVFP4 product to 4 bits by default (W4A4), which put outputs and
+    // gradients ~20% off an exact reference in the expert-routing card runs: calibration keeps the usual 8-bit input
+    // rounding unless LLAMA_GRAD_W4A4=1 asks for the deployed 4-bit behaviour
+    if (!(getenv("LLAMA_GRAD_W4A4") && atoi(getenv("LLAMA_GRAD_W4A4")) != 0)) {
+        for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+            ggml_tensor * node = ggml_graph_node(gf, i);
+            if ((node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) &&
+                    (node->src[0]->type == GGML_TYPE_MXFP4 || node->src[0]->type == GGML_TYPE_NVFP4)) {
+                ggml_prec_set_src(node, GGML_PREC_Q8, 1);
+            }
+        }
+    }
+
     const size_t n_graph = ggml_graph_size(gf);
     ggml_init_params ip = {
         /*.mem_size   =*/ 4*n_graph*ggml_tensor_overhead() + 2*ggml_graph_overhead_custom(4*n_graph, true),
