@@ -1669,6 +1669,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0409-cascade3-bench: Nemotron-Labs Cascade 3 on one rented card (stand-in kit, no engine change)
+- **Where:** `lamplight/bench/cascade3/` (`pod-bench.sh`, `summarize.py`, `tool.py`, `CONTEXT.md`), run by `lamplight/bench/standin/pod-bench.sh`'s `kit:` hook.
+- **Words:** no engine change.
+- **Re-check on rebase:** nothing in llama.cpp; the Q8_0 file's URL.
+- **Tests:** the kit itself (`bash -n`, `summarize.py` on an empty folder).
+
 ### 0396-nemotron-cut-experts: cut Nemotron-H MoE brains (WickTrim) with a different expert count per layer
 - **Where:** `conversion/nemotron.py` `NemotronHModel._layer_expert_counts` (config `num_experts_per_layer` or router rows), used by `modify_tensors`' expert merge and `set_gguf_parameters` (count and top-k arrays when they differ); `src/models/nemotron-h.cpp` `load_arch_tensors`, the MoE branch: router rows must equal `n_expert_layer(i)` when `n_expert_varies()`.
 - **Words:** uncut files unchanged; a cut file gives its own (exact) odds.
