@@ -1,6 +1,12 @@
 {
  "rows": {},
  "tests": {
+  "lt-moeb-cuda-grad": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
+  },
   "lt-moeb-cuda-ops": {
    "exit": "0",
    "ok": true,

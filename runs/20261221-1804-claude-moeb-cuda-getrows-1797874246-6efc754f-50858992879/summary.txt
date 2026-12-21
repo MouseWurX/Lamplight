@@ -5,6 +5,7 @@ total 15841 MiB, held 0 MiB, free now 15013 MiB (target 15360)
 built on the pod: 6efc754
 
 Tests
+  lt-moeb-cuda-grad pass  2/2 backends passed
   lt-moeb-cuda-ops pass  2/2 backends passed
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
