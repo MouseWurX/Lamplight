@@ -1657,6 +1657,46 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0406-moe-backward: the expert routing backward pass (GGML_OP_MUL_MAT_ID_BACK, batched GET_ROWS_BACK)
+- **Where:** `ggml/include/ggml.h` (`GGML_OP_MUL_MAT_ID_BACK` after `GGML_OP_FLASH_ATTN_EXT_BACK`, `ggml_mul_mat_id_back`); `ggml/src/ggml.c`: `GGML_OP_NAME` / `GGML_OP_SYMBOL` (count 104), `ggml_mul_mat_id_back` (after `ggml_mul_mat_id`), `ggml_get_rows_back` (batched asserts, 4-D result), `ggml_compute_backward` cases `DIV` (repeat_back for a broadcast divisor), `MUL_MAT_ID`, `ADD_ID`, and `ggml_build_backward_expand`'s `ignore_src[2]` for both; `ggml/src/ggml-cpu/ops.cpp` `ggml_compute_forward_mul_mat_id_back` (before `get_rows_back`) and the batched `get_rows_back_f32` / `_f32_f16` loops, `ops.h`; `ggml-cpu.c` (forward switch, `n_tasks = n_threads`, work size: one row of K floats per thread); `ggml-cpu.cpp` `supports_op`; `ggml/src/ggml-rpc/ggml-rpc.cpp` `bob_wire_ops` (wire 106), `ggml/include/ggml-rpc.h` (count 104).
+- **Words:** no change to any forward pass; only backward graphs use it.
+- **Re-check on rebase:** upstream's `ggml_compute_backward` / `ggml_build_backward_expand` (if upstream adds its own MUL_MAT_ID backward, take theirs and keep the test), `ggml_get_rows_back`, the CPU `get_rows_back` kernels, the op enum tail (keep wire 106).
+- **Tests:** `tests/test-backend-ops.cpp` (`test_mul_mat_id_back`, `ggml_set_param(b)` in small F32 `test_mul_mat_id`, batched `test_get_rows` grad); `lamplight/tests/moe-backward.py` + `moe-backward-step.cpp`; card rows `lt-moeb-cuda` / `lt-moeb-vk` (`lt_moeb` in `lamplight/bench/standin/pod-bench.sh`: the op checks, grad mode, the PyTorch check).
+
+### 0407-moe-backward-cuda: MUL_MAT_ID_BACK and batched GET_ROWS_BACK on CUDA
+- **Where:** `ggml/src/ggml-cuda/mmid-back.{cu,cuh}` (`ggml_cuda_op_mul_mat_id_back`, `ggml_cuda_mul_mat_id_back_supported`, kernel `k_mul_mat_id_back`); `ggml/src/ggml-cuda/getrows.cu` `k_get_rows_back_float` (batch loop over grid z) and `ggml_cuda_op_get_rows_back`; `ggml-cuda.cu`: include, `ggml_cuda_compute_forward` case, `supports_op` cases.
+- **Words:** no forward change.
+- **Re-check on rebase:** `convert.cuh` `ggml_get_to_fp32_cuda`, upstream's `getrows.cu` back kernel.
+- **Tests:** `test-backend-ops -o MUL_MAT_ID_BACK`, `-o GET_ROWS_BACK`, `moe-backward.py . CUDA0` (card run pending).
+
+### 0408-moe-backward-vulkan: MUL_MAT_ID_BACK and batched GET_ROWS_BACK on Vulkan
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_id_back.comp` (new), `get_rows_back.comp` (batch loop over z), `vulkan-shaders-gen.cpp` (`mul_mat_id_back_<type>` in the `type_names` loop, after `get_rows_`); `ggml-vulkan-push-constants.h` `vk_op_mul_mat_id_back_push_constants`; `ggml-vulkan-types.h` `pipeline_mul_mat_id_back[GGML_TYPE_COUNT]`; `ggml-vulkan.cpp`: pipelines after `get_rows_back_f32` (`LT_MMID_BACK`), `ggml_vk_mul_mat_id_back_supported` / `ggml_vk_mul_mat_id_back` (before `ggml_vk_acc`), the `GET_ROWS_BACK` elements (z = batches), the graph node switch and `supports_op` cases.
+- **Words:** no forward change.
+- **Re-check on rebase:** `dequant_funcs.glsl` (`dequantize`, `get_dm`), `type_names`, upstream's `get_rows_back.comp`.
+- **Tests:** as 0406 with a Vulkan build (`GGML_VK_VISIBLE_DEVICES=0` for llvmpipe).
+
+### 0403-flash-attn-back: backward pass of flash attention, sparse top-k masks included (GGML_OP_FLASH_ATTN_EXT_BACK)
+- **Where:** `ggml/include/ggml.h` (`GGML_OP_FLASH_ATTN_EXT_BACK` at the end of `enum ggml_op`, `ggml_flash_attn_ext_back`, `ggml_flash_attn_ext_back_offs`); `ggml/src/ggml.c` (op name and symbol tables, count 103; `ggml_flash_attn_ext_back` after `ggml_flash_attn_ext_get_lse`; `ggml_compute_backward` case `GGML_OP_FLASH_ATTN_EXT`, views of the packed result into q/k/v grads); `ggml/src/ggml-rpc/ggml-rpc.cpp` `bob_wire_ops` (105); `ggml/src/ggml-cpu/ops.cpp` `ggml_compute_forward_flash_attn_ext_back` (`ggml_fa_back_ctx`, before `ggml_compute_forward_moe_doorbell`), `ops.h`; `ggml/src/ggml-cpu/ggml-cpu.c` (forward switch, n_tasks, work size); `tests/test-backend-ops.cpp` `test_flash_attn_ext_back` (before `test_lightning_indexer`) and its cases in `make_test_cases_eval` (before lightning_indexer).
+- **Words:** inference unchanged (runs only in backward graphs).
+- **Re-check on rebase:** upstream's `ggml_compute_backward` / `ggml_build_backward_expand`, `ggml_flash_attn_ext_impl` (op params: scale, max_bias, softcap; src[3] mask, src[4] sinks, src[5] kv_rows), the CPU flash attention's ALiBi slope and softcap; a new upstream op shifts `GGML_OP_COUNT` and the rpc wire list.
+- **Tests:** `test-backend-ops grad -o FLASH_ATTN_EXT` (CPU), `test-backend-ops -o FLASH_ATTN_EXT_BACK`, `lamplight/tests/fa-back.py`.
+
+### 0404-flash-attn-back-cards: 0403 on CUDA and Vulkan
+- **Where:** `ggml/src/ggml-cuda/fattn-back.{cu,cuh}` (new; `fab_rows`, `fab_keys`), `ggml-cuda.cu` (include, compute switch, `supports_op`); `ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_back.comp` (new; spec constants PASS and KV_F16), `vulkan-shaders-gen.cpp` (`flash_attn_back_f32`), `ggml-vulkan-push-constants.h` (`vk_op_flash_attn_back_push_constants`, 128 bytes), `ggml-vulkan-types.h` (`pipeline_flash_attn_back[2][2]`), `ggml-vulkan-common.h`, `ggml-vulkan.cpp` (pipelines before the lightning indexer's, `ggml_vk_flash_attn_back` before `ggml_vk_lightning_indexer`, build-graph switch, `supports_op`).
+- **Words:** inference unchanged.
+- **Re-check on rebase:** ours only (the files are new); `ggml_vk_dispatch_pipeline` / `ggml_vk_sync_buffers` signatures.
+- **Tests:** as 0403 (on CUDA0 / Vulkan0; software Vulkan needs `GGML_VK_VISIBLE_DEVICES=0`).
+
+### 0405-fa-back-check: flash attention gradients against the non-flash path and PyTorch
+- **Where:** `lamplight/tests/fa-back-check.cpp`, `lamplight/tests/fa-back.py`, `lamplight/bench/fa-back/` (stand-in kit: `pod-bench.sh`, `summarize.py`, `CONTEXT.md`) (no engine change).
+- **Tests:** itself: `python3 lamplight/tests/fa-back.py` (needs torch for the PyTorch half; `FA_BACK_BACKENDS=CPU,Vulkan0,CUDA0` picks backends; `--bins <folder>` checks .bin files written on another PC, e.g. a card PC without torch).
+
+### 0392-guppi-vk-driver-share: the spare held for the Vulkan driver goes back to the expert cache once its share is in
+- **Where:** `tools/server/server-guppi.cpp` 0383 block: `LLAMA_GUPPI_VK_PINNED_SPARE_MIB` default 3072 (was 2560). `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `ggml_backend_vk_driver_mib(int device)` before `ggml_backend_vk_graph_compute` (uses 0385's `ggml_vk_mem_trace_usage` and `dev_local_bytes`), proc address `ggml_backend_vk_driver_mib`. `tools/server/server-context.cpp`: `guppi_driver_mib` (before `guppi_free_now_mib`; test file `LLAMA_GUPPI_TEST_DRIVER`) and a block in `guppi_tick` after the spill / short-of-free fix: lowers `LLAMA_MOE_CACHE_FILL_SPARE_MIB` and calls `guppi_move`, undone at once if the share is gone after.
+- **Words:** same words (the cache only gets bigger; the hits are the same experts).
+- **Re-check on rebase:** ours only (0335, 0383, 0385).
+- **Tests:** `lamplight/tests/guppi.py` (0392 rows: nothing before the share, given back once it is in, off with the key, nothing on a card without room).
+
 ### 0385-vk-mem-trace: card memory outside the Vulkan backend's buffers, per graph (GGML_VK_MEM_TRACE=1)
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `ggml_vk_mem_trace_on` / `ggml_vk_mem_trace_usage` / `ggml_vk_mem_trace_graph` before `ggml_backend_vk_graph_compute`, called at its end. `ggml-vulkan-types.h`: `vk_device_struct::dev_local_bytes`, `vk_buffer_struct::counted_dev_local` (taken off in `~vk_buffer_struct`). `ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer`: counts card-local, non-imported memory.
 - **Words:** no change to what is computed (the trace waits for each graph, so it is slower when on).
@@ -1693,6 +1733,30 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** no engine change; same words.
 - **Re-check on rebase:** drop it if upstream adds the same template; keep the test block.
 - **Tests:** `test-chat` (Cascade 3 block).
+
+### 0393-ram-cache-pressure: the RAM cache gives RAM back by itself mid-step (LLAMA_MOE_RAM_CACHE_FREE_MIB)
+- **Where:** `src/llama-moe-cache.cpp` `rp_*` members (after `rc_bytes`), `rp_init` (called after `rc_init`), `rp_tick` (before `rc_shrink`), called after `rf_tick` in `copy()` and `ip_copy()`, and at the start of `dr_copy_flush`; report line after the RAM cache's in `log_stats`. `llama_moe_cache::set_ram_drain` (`src/llama-moe-cache.h`), set right after both `make_unique<llama_moe_cache>` in `src/llama-context.cpp` to `stream_ahead_drain`. `tools/server/server-guppi.cpp` `guppi_plan_load` (after the 0350/0363 drive block: sets the key to `ram_keep`), `guppi_live::tick` (`rc_seen_mib`, `server-guppi.h`: an engine cut starts the hold).
+- **Words:** fewer experts in RAM; the same bytes go up; same words.
+- **Re-check on rebase:** ours only (0050, 0054, 0060, 0067, 0382, 0386).
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (0393 rows), `lamplight/tests/guppi.py` (0393 rows; 0386 rows set the key to 0).
+
+### 0400-linattn-back: gradients through linear attention (SSM conv, Mamba-2 scan, gated delta net), processor
+- **Where:** `ggml/include/ggml.h`: `GGML_OP_SSM_CONV_BACK`, `GGML_OP_SSM_SCAN_BACK`, `GGML_OP_GATED_DELTA_NET_BACK` (after `GGML_OP_TRELLIS_GET_ROWS`), `ggml_ssm_conv_back`, `ggml_ssm_scan_back`, `ggml_gated_delta_net_back`, `ggml_linattn_back_chunk` (before the lightning indexer). `ggml/src/ggml.c`: op names and symbols (count 105), the constructors before `ggml_win_part` (packed size: grads, then (n_ck + chunk + work areas) states), `ggml_linattn_src_needs_grad` / `ggml_linattn_back_part` before `ggml_compute_backward`, its cases `GGML_OP_SSM_CONV`, `GGML_OP_SSM_SCAN` and `GGML_OP_GATED_DELTA_NET` (before `GGML_OP_NONE`). `ggml/src/ggml-cpu/linattn-back.{h,cpp}` (in `ggml-cpu/CMakeLists.txt`), dispatch and `n_tasks` in `ggml-cpu.c`. `ggml/src/ggml-rpc/ggml-rpc.cpp`: wire ops 105-107. `tests/test-backend-ops.cpp`: `test_linattn_grad`, `test_linattn_back` (before `test_gated_delta_net_replay`), cases before the gated delta net cases.
+- **Words:** inference never builds these ops; same words.
+- **Re-check on rebase:** upstream's `GGML_OP_*` list and count asserts, `ggml_compute_backward`'s switch, the forward ops' layouts (`ggml_ssm_scan` packed y + K state slots, `ggml_gated_delta_net_impl` scores + K slots, its 1/sqrt(S_v) scale and the q/k head and sequence broadcast).
+- **Tests:** `test-backend-ops grad -o SSM_CONV_GRAD|SSM_SCAN_GRAD|GATED_DELTA_NET_GRAD`, `lamplight/tests/linattn-back.py <build/bin>` (PyTorch).
+
+### 0401-linattn-back-cuda: the same on CUDA
+- **Where:** `ggml/src/ggml-cuda/linattn-back.{cu,cuh}`; `ggml-cuda.cu`: include, `ggml_cuda_compute_forward` cases after `GGML_OP_GATED_DELTA_NET`, `supports_op` cases after `GGML_OP_GATED_DELTA_NET` (`ggml_cuda_linattn_back_supported`).
+- **Words:** inference never builds these ops.
+- **Re-check on rebase:** `warp_reduce_sum`, `WARP_SIZE` in `common.cuh`.
+- **Tests:** `test-backend-ops -b CUDA0 -o SSM_CONV_BACK|SSM_SCAN_BACK|GATED_DELTA_NET_BACK` against the processor, grad mode; stand-in rows `lt-linattn-cuda`.
+
+### 0402-linattn-back-vulkan: the same on Vulkan
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/{ssm_conv_back,ssm_scan_back,gated_delta_net_back}.comp` (in `vulkan-shaders-gen.cpp` after `ssm_conv_f32`); `ggml-vulkan-push-constants.h`: `vk_op_linattn_*_push_constants` after `vk_op_ssm_conv_push_constants`; `ggml-vulkan-types.h`: `pipeline_ssm_conv_back_f32`, `pipeline_ssm_scan_back_f32`, `pipeline_gated_delta_net_back_f32[2]`; `ggml-vulkan.cpp`: pipelines after `pipeline_ssm_conv_f32`, `ggml_vk_linattn_back_supported` / `ggml_vk_linattn_back` before `ggml_vk_ssm_scan`, the graph-node case after `GGML_OP_SSM_SCAN`, `supports_op` after `GGML_OP_SSM_CONV`.
+- **Words:** inference never builds these ops.
+- **Re-check on rebase:** `ggml_vk_tensor_subbuffer` (misaligned views: q, k, v, x, B, C pass their element offset), `get_misalign_bytes`.
+- **Tests:** `test-backend-ops -b Vulkan0` as for CUDA (passes on llvmpipe); stand-in rows `lt-linattn-vk`.
 
 ### 0390-ram-cache-keep-4g: the RAM cache keeps 4 GB free after the load again (LLAMA_MOE_RAM_CACHE_KEEP_MIB)
 - **Where:** `src/llama-moe-cache.cpp` `rc_init`, 0376's keep block: default `keep` 4096 (0384 had 8192).

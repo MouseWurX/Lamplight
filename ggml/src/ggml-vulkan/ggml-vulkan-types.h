@@ -876,6 +876,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_get_rows[GGML_TYPE_COUNT];
     vk_pipeline pipeline_get_rows_f32[GGML_TYPE_COUNT];
     vk_pipeline pipeline_get_rows_back_f32;
+    vk_pipeline pipeline_mul_mat_id_back[GGML_TYPE_COUNT]; // Lamplight 0406
     vk_pipeline pipeline_acc_f32;
     vk_pipeline pipeline_set_f32;
 
@@ -1059,6 +1060,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_rwkv_wkv7_f32;
     vk_pipeline pipeline_gated_linear_attn_f32;
     vk_pipeline pipeline_lightning_indexer_f32[GGML_TYPE_COUNT];
+    vk_pipeline pipeline_flash_attn_back[2][2]; // Lamplight 0403: [pass][kv f16]
     // [size_idx][kda][replay] where size_idx: 0=d16, 1=d32, 2=d64, 3=d128
     vk_pipeline pipeline_gated_delta_net[4][2][2];
     vk_pipeline pipeline_gated_delta_net_cm[2];
@@ -1069,6 +1071,10 @@ struct vk_device_struct {
     vk_pipeline pipeline_ssm_conv_f32;
     vk_pipeline pipeline_ssm_conv_silu_f32;
     vk_pipeline pipeline_ssm_conv_bias_silu_f32;
+    // Lamplight 0402: linear-attention backward
+    vk_pipeline pipeline_ssm_conv_back_f32;
+    vk_pipeline pipeline_ssm_scan_back_f32;
+    vk_pipeline pipeline_gated_delta_net_back_f32[2]; // [kda]
     vk_pipeline pipeline_opt_step_adamw_f32;
     vk_pipeline pipeline_opt_step_sgd_f32;
     vk_pipeline pipeline_moe_plan, pipeline_moe_fill; // Lamplight 0366

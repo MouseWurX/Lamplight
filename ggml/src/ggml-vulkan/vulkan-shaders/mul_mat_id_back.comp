@@ -1,0 +1,105 @@
+#version 450
+
+// Lamplight 0406: GGML_OP_MUL_MAT_ID_BACK, the gradient of ggml_mul_mat_id for its input b.
+// dst[k, i1, t] = sum over the picks i of token t with i % ne1 == i1 of sum_j as[k, j, ids[i, t]] * g[j, i, t]
+// The experts are read with the type's own dequantize (as get_rows_quant does), two elements of a row per invocation.
+// Each invocation makes whole elements of dst (no atomics), so the result is the same every run.
+
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : enable
+
+#include "types.glsl"
+
+layout (push_constant) uniform parameter
+{
+    uint K; uint N; uint n_used; uint ne1; uint T; uint n_as;
+    uint nb01; uint nb02; // as: a row and an expert, in blocks (elements for float types)
+    uint nbg1; uint nbg2; // g, in floats
+    uint nbi0; uint nbi1; // ids, in ints
+    uint nbd1; uint nbd2; // dst, in floats
+    uint a_offset; uint g_offset; uint i_offset; uint d_offset; // misaligned starts, in their units
+} p;
+
+layout (binding = 0) readonly buffer A {A_TYPE data_a[];};
+#if defined(A_TYPE_PACKED16)
+layout (binding = 0) readonly buffer A_PACKED16 {A_TYPE_PACKED16 data_a_packed16[];};
+#endif
+#if defined(A_TYPE_PACKED32)
+layout (binding = 0) readonly buffer A_PACKED32 {A_TYPE_PACKED32 data_a_packed32[];};
+#endif
+#if defined(A_TYPE_PACKED64)
+layout (binding = 0) readonly buffer A_PACKED64 {A_TYPE_PACKED64 data_a_packed64[];};
+#endif
+layout (binding = 1) readonly buffer G {float data_g[];};
+layout (binding = 2) readonly buffer I {int data_ids[];};
+layout (binding = 3) writeonly buffer D {float data_d[];};
+
+#include "dequant_funcs.glsl"
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+#if defined(DATA_A_F32) || defined(DATA_A_F16) || defined(DATA_A_BF16)
+#define MMID_BACK_FLOAT 1
+#endif
+
+void main() {
+    const uint i00 = gl_GlobalInvocationID.x*2;
+
+#ifdef NEEDS_INIT_IQ_SHMEM
+    init_iq_shmem(gl_WorkGroupSize);
+#endif
+
+    if (i00 >= p.K) {
+        return;
+    }
+
+    const uint i1 = gl_WorkGroupID.y;
+
+#if MMID_BACK_FLOAT
+    const uint ka = i00;
+    const uint kb = i00 + 1;
+#else
+    const uint iqs  = (i00%QUANT_K)/QUANT_R; // quant index
+    const uint iybs = i00 - i00%QUANT_K;     // block start
+    const uint ka   = iybs + iqs;
+    const uint kb   = ka + (QUANT_R == 1 ? 1 : QUANT_K/2);
+#endif
+
+    for (uint t = gl_WorkGroupID.z; t < p.T; t += gl_NumWorkGroups.z) {
+        float acc_a = 0.0f;
+        float acc_b = 0.0f;
+
+        for (uint i = i1; i < p.n_used; i += p.ne1) {
+            const int e = data_ids[p.i_offset + i*p.nbi0 + t*p.nbi1];
+            if (e < 0 || uint(e) >= p.n_as) {
+                continue; // a pick left out
+            }
+            const uint gbase = p.g_offset + i*p.nbg1 + t*p.nbg2;
+            const uint abase = uint(e)*p.nb02;
+
+            for (uint j = 0; j < p.N; ++j) {
+                const float gj = data_g[gbase + j];
+#if MMID_BACK_FLOAT
+                const uint ib = abase + j*p.nb01 + i00;
+                acc_a += float(dequantize1(ib, 0, p.a_offset))*gj;
+                if (kb < p.K) {
+                    acc_b += float(dequantize1(ib + 1, 0, p.a_offset))*gj;
+                }
+#else
+                const uint ib = abase + j*p.nb01 + i00/QUANT_K;
+                vec2 v = dequantize(ib, iqs, p.a_offset);
+                const vec2 dm = get_dm(ib, p.a_offset);
+                v = v*dm.x + dm.y;
+                acc_a += v.x*gj;
+                acc_b += v.y*gj;
+#endif
+            }
+        }
+
+        const uint dbase = p.d_offset + i1*p.nbd1 + t*p.nbd2;
+        data_d[dbase + ka] = acc_a;
+        if (kb < p.K) {
+            data_d[dbase + kb] = acc_b;
+        }
+    }
+}

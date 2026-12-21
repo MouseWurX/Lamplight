@@ -1,0 +1,215 @@
+#version 450
+
+// Lamplight 0402: backward of gated_delta_net (see ggml/src/ggml-cpu/linattn-back.cpp for the math).
+// One workgroup per k head and k sequence (it owns d q, d k of them and loops its v heads). Phase A: invocation j runs
+// state column j (columns are independent in the recurrence). Phase B: invocation i sums over the columns for row i.
+// No float atomics, deterministic. Scratch slots (each n_state floats): checkpoints [0, n_ck), chunk buffer
+// [n_ck, n_ck + chunk), then work areas W1 (S' of the token), W2 (grad of the state after the token), DS (running grad).
+
+#include "types.glsl"
+
+#define WG 128
+
+layout(constant_id = 0) const bool KDA = false;
+
+layout(local_size_x = WG, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer Q  { float q[]; };
+layout(binding = 1) readonly buffer KK { float k[]; };
+layout(binding = 2) readonly buffer V  { float v[]; };
+layout(binding = 3) readonly buffer G  { float gt[]; };
+layout(binding = 4) readonly buffer BT { float bt[]; };
+layout(binding = 5) readonly buffer S0 { float s0[]; };
+layout(binding = 6) readonly buffer GO { float go[]; };
+layout(binding = 7) buffer D { float d[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint q_off; uint k_off; uint v_off;
+    uint H; uint T; uint NS; uint Hk; uint rk3; uint K; uint chunk; uint g0; uint S;
+    uint q1; uint q2; uint q3; uint k1; uint k2; uint k3; uint v1; uint v2; uint v3; uint s2; uint s3;
+    float scale;
+};
+
+shared float sh_dO[WG];
+shared float sh_dl[WG];
+shared float sh_dp[WG];
+shared float sh_tb[WG];
+shared float sh_red[WG];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint ik1 = gl_WorkGroupID.x;
+    const uint ik3 = gl_WorkGroupID.y;
+    const uint SS  = S*S;
+    const uint NSk = NS/rk3;
+
+    const uint off_k   = S*Hk*T*NSk;
+    const uint off_v   = 2*off_k;
+    const uint off_g   = off_v + S*H*T*NS;
+    const uint off_b   = off_g + g0*H*T*NS;
+    const uint off_scr = off_b + H*T*NS;
+    const uint n_state = SS*H*NS;
+    const uint n_ck    = (T + chunk - 1)/chunk;
+    const uint W1 = off_scr + (n_ck + chunk + 0)*n_state;
+    const uint W2 = off_scr + (n_ck + chunk + 1)*n_state;
+    const uint DS = off_scr + (n_ck + chunk + 2)*n_state;
+    const uint gs = S*H*T*NS; // state slot grads in go
+
+    if (tid < S) {
+        for (uint t = 0; t < T; ++t) {
+            d[((ik3*T + t)*Hk + ik1)*S + tid] = 0.0;
+            d[off_k + ((ik3*T + t)*Hk + ik1)*S + tid] = 0.0;
+        }
+    }
+
+    for (uint iv3 = ik3*rk3; iv3 < (ik3 + 1)*rk3; ++iv3) {
+        for (uint iv1 = ik1; iv1 < H; iv1 += Hk) {
+            const uint base = (iv3*H + iv1)*SS;
+            const uint j = tid;
+
+            // forward: checkpoints (column j runs in W1)
+            if (j < S) {
+                for (uint i = 0; i < S; ++i) {
+                    d[W1 + base + j*S + i] = s0[iv1*s2 + iv3*s3 + j*S + i];
+                    d[DS + base + j*S + i] = 0.0;
+                }
+                for (uint t = 0; t < T; ++t) {
+                    if (t % chunk == 0) {
+                        for (uint i = 0; i < S; ++i) {
+                            d[off_scr + (t/chunk)*n_state + base + j*S + i] = d[W1 + base + j*S + i];
+                        }
+                    }
+                    const uint gb = ((iv3*T + t)*H + iv1)*g0;
+                    const uint kb = k_off + ik1*k1 + t*k2 + ik3*k3;
+                    float pr = 0.0;
+                    for (uint i = 0; i < S; ++i) {
+                        const float sp = exp(gt[gb + (KDA ? i : 0)])*d[W1 + base + j*S + i];
+                        d[W1 + base + j*S + i] = sp;
+                        pr += sp*k[kb + i];
+                    }
+                    const float delta = bt[(iv3*T + t)*H + iv1]*(v[v_off + iv1*v1 + t*v2 + iv3*v3 + j] - pr);
+                    for (uint i = 0; i < S; ++i) {
+                        d[W1 + base + j*S + i] += k[kb + i]*delta;
+                    }
+                }
+            }
+
+            for (int c = int(n_ck) - 1; c >= 0; --c) {
+                const uint t0 = uint(c)*chunk;
+                const uint t1 = min(T, t0 + chunk);
+                if (j < S) {
+                    for (uint i = 0; i < S; ++i) {
+                        d[W1 + base + j*S + i] = d[off_scr + uint(c)*n_state + base + j*S + i];
+                    }
+                    for (uint t = t0; t < t1; ++t) {
+                        const uint bf = off_scr + (n_ck + t - t0)*n_state + base;
+                        const uint gb = ((iv3*T + t)*H + iv1)*g0;
+                        const uint kb = k_off + ik1*k1 + t*k2 + ik3*k3;
+                        float pr = 0.0;
+                        for (uint i = 0; i < S; ++i) {
+                            const float cur = d[W1 + base + j*S + i];
+                            d[bf + j*S + i] = cur;
+                            const float sp = exp(gt[gb + (KDA ? i : 0)])*cur;
+                            d[W1 + base + j*S + i] = sp;
+                            pr += sp*k[kb + i];
+                        }
+                        const float delta = bt[(iv3*T + t)*H + iv1]*(v[v_off + iv1*v1 + t*v2 + iv3*v3 + j] - pr);
+                        for (uint i = 0; i < S; ++i) {
+                            d[W1 + base + j*S + i] += k[kb + i]*delta;
+                        }
+                    }
+                }
+                for (int ti = int(t1) - 1; ti >= int(t0); --ti) {
+                    const uint t  = uint(ti);
+                    const uint gb = ((iv3*T + t)*H + iv1)*g0;
+                    const uint kb = k_off + ik1*k1 + t*k2 + ik3*k3;
+                    const uint qb = q_off + ik1*q1 + t*q2 + ik3*q3;
+                    const float beta = bt[(iv3*T + t)*H + iv1];
+                    const uint slot = T - 1 - t;
+                    // phase A: column j
+                    if (j < S) {
+                        const uint bf = off_scr + (n_ck + t - t0)*n_state + base;
+                        float pr = 0.0;
+                        for (uint i = 0; i < S; ++i) {
+                            const float sp = exp(gt[gb + (KDA ? i : 0)])*d[bf + j*S + i];
+                            d[W1 + base + j*S + i] = sp;
+                            pr += sp*k[kb + i];
+                        }
+                        const float vj = v[v_off + iv1*v1 + t*v2 + iv3*v3 + j];
+                        const float delta = beta*(vj - pr);
+                        const float dO = go[((iv3*T + t)*H + iv1)*S + j]*scale;
+                        float dd = 0.0;
+                        for (uint i = 0; i < S; ++i) {
+                            float ds = d[DS + base + j*S + i];
+                            if (slot < K) {
+                                ds += go[gs + (slot*NS*H + iv3*H + iv1)*SS + j*S + i];
+                            }
+                            ds += q[qb + i]*dO;
+                            d[W2 + base + j*S + i] = ds;
+                            dd += ds*k[kb + i];
+                        }
+                        d[off_v + ((iv3*T + t)*H + iv1)*S + j] = beta*dd;
+                        const float dpred = -beta*dd;
+                        for (uint i = 0; i < S; ++i) {
+                            const float dsp = d[W2 + base + j*S + i] + k[kb + i]*dpred;
+                            d[DS + base + j*S + i] = exp(gt[gb + (KDA ? i : 0)])*dsp;
+                        }
+                        sh_dO[j] = dO;
+                        sh_dl[j] = delta;
+                        sh_dp[j] = dpred;
+                        sh_tb[j] = dd*(vj - pr);
+                    }
+                    memoryBarrierBuffer();
+                    memoryBarrierShared();
+                    barrier();
+                    // phase B: row i
+                    const uint i = tid;
+                    if (i < S) {
+                        float ddo = 0.0;
+                        float dq = 0.0;
+                        float dk = 0.0;
+                        float dg = 0.0;
+                        const float ki = k[kb + i];
+                        for (uint jj = 0; jj < S; ++jj) {
+                            const float w1 = d[W1 + base + jj*S + i];
+                            const float w2 = d[W2 + base + jj*S + i];
+                            ddo += sh_dl[jj]*sh_dO[jj];
+                            dq  += w1*sh_dO[jj];
+                            dk  += w2*sh_dl[jj] + w1*sh_dp[jj];
+                            dg  += (w2 + ki*sh_dp[jj])*w1;
+                        }
+                        dq += ki*ddo;
+                        d[((ik3*T + t)*Hk + ik1)*S + i] += dq;
+                        d[off_k + ((ik3*T + t)*Hk + ik1)*S + i] += dk;
+                        if (KDA) {
+                            d[off_g + gb + i] = dg;
+                        } else {
+                            sh_red[i] = dg;
+                        }
+                        if (i == 0) {
+                            float db = 0.0;
+                            for (uint jj = 0; jj < S; ++jj) {
+                                db += sh_tb[jj];
+                            }
+                            d[off_b + (iv3*T + t)*H + iv1] = db;
+                        }
+                    }
+                    memoryBarrierShared();
+                    barrier();
+                    if (!KDA && tid == 0) {
+                        float dg = 0.0;
+                        for (uint ii = 0; ii < S; ++ii) {
+                            dg += sh_red[ii];
+                        }
+                        d[off_g + gb] = dg;
+                    }
+                    memoryBarrierShared();
+                    memoryBarrierBuffer();
+                    barrier();
+                }
+            }
+            memoryBarrierBuffer();
+            barrier();
+        }
+    }
+}
