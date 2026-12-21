@@ -16367,6 +16367,23 @@ static void ggml_vk_mem_trace_graph(ggml_backend_vk_context * ctx, const ggml_cg
     }
 }
 
+// Lamplight 0392 guppi-vk-driver-share: the card memory the driver holds for this process outside every buffer of this
+// backend, MiB (the same gap 0385 traces), for GUPPI's live plan; -1 when the card can't tell (no memory budget, or the
+// device not made yet). npc Dec 21: 1-3.5 GB on Windows NVIDIA, once, early in the first long read.
+static int64_t ggml_backend_vk_driver_mib(int device) {
+    if (device < 0 || device >= (int) vk_instance.device_indices.size() || device >= (int) vk_instance.device_supports_membudget.size() ||
+        !vk_instance.device_supports_membudget[device]) {
+        return -1;
+    }
+    const size_t idx = vk_instance.device_indices[device];
+    if (idx >= GGML_VK_MAX_DEVICES || vk_instance.devices[idx] == nullptr) {
+        return -1;
+    }
+    const vk_device & dev = vk_instance.devices[idx];
+    const int64_t gap = ggml_vk_mem_trace_usage(dev) - dev->dev_local_bytes.load();
+    return std::max<int64_t>(0, gap >> 20);
+}
+
 static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
     VK_LOG_DEBUG("ggml_backend_vk_graph_compute(" << cgraph->n_nodes << " nodes)");
     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
@@ -18433,6 +18450,9 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
     }
     if (strcmp(name, "ggml_backend_vk_pinned_free") == 0) {
         return (void *) ggml_backend_vk_pinned_free;
+    }
+    if (strcmp(name, "ggml_backend_vk_driver_mib") == 0) { // Lamplight 0392: the driver's share of the card (GUPPI)
+        return (void *) ggml_backend_vk_driver_mib;
     }
     if (strcmp(name, "ggml_backend_vk_host_bytes") == 0) { // Lamplight 0373: the upload rings' host memory (spill watch)
         return (void *) ggml_backend_vk_host_bytes;
