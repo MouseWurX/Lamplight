@@ -1492,6 +1492,16 @@ void guppi_plan_load(common_params & p) {
                 }
             }
         }
+        // Lamplight 0393: the RAM cache (0060, planned above or set by hand) gives RAM back by itself mid-step under
+        // GUPPI's free line. The live tick (0386) runs only between decode steps, and one long prompt step can last
+        // 100 s: npc run 1m (Dec 21, 5070 Ti 16 GB, 32 GB RAM, Mistral Nano 5) let a 6 GB program in mid-read and free
+        // RAM fell under 700 MB 29 s later with no tick in between. LLAMA_GUPPI_RAM_CACHE_LIVE=0 leaves it off too.
+        if (env_num("LLAMA_MOE_RAM_CACHE_MIB", 0) > 0 && env_str("LLAMA_GUPPI_RAM_CACHE_LIVE") != "0" &&
+            env_str("LLAMA_MOE_RAM_CACHE_FREE_MIB").empty()) {
+            env_set("LLAMA_MOE_RAM_CACHE_FREE_MIB", std::to_string((int64_t) ram_keep));
+            notes.push_back("LLAMA_MOE_RAM_CACHE_FREE_MIB=" + std::to_string((int64_t) ram_keep) +
+                            ": the RAM cache gives RAM back mid-step too when free RAM runs short (LLAMA_GUPPI_RAM_CACHE_LIVE=0 off)");
+        }
         for (const char * k : { "LLAMA_MOE_REGISTER_RAM", "LLAMA_MOE_PINNED_UPLOAD" }) {
             if ((!ram_fits || !reg_fits) && std::string(k) == "LLAMA_MOE_REGISTER_RAM") {
                 continue;
@@ -1910,6 +1920,12 @@ guppi_live_out guppi_live::tick(const guppi_live_in & in) {
     // Lamplight 0386: the RAM cache gives RAM back first (another program needs it: a game, a browser), and takes it
     // again once there has been room for a while. Nothing else is touched while it acts.
     bool rc_acted = false;
+    // Lamplight 0393: a cut the engine made by itself mid-step counts as a cut: the hold before taking RAM again starts
+    if (rc_live && rc_seen_mib >= 0 && in.rc_now_mib < rc_seen_mib) {
+        rc_cut_at = in.now_ms;
+        rc_room_since = -1;
+    }
+    rc_seen_mib = in.rc_now_mib;
     if (rc_live && in.rc_max_mib > 0 && in.ram_avail_mib >= 0) {
         if (in.ram_avail_mib < ram_free_mib - 256 && in.rc_now_mib > 0) {
             out.rc_mib = -std::min<int64_t>(in.rc_now_mib, (int64_t) (ram_free_mib - in.ram_avail_mib) + 512);

@@ -32,6 +32,7 @@
 #include "ggml-cuda/fwht.cuh"
 #include "ggml-cuda/trellis.cuh"
 #include "ggml-cuda/getrows.cuh"
+#include "ggml-cuda/mmid-back.cuh"
 #include "ggml-cuda/im2col.cuh"
 #include "ggml-cuda/mmf.cuh"
 #include "ggml-cuda/mmq.cuh"
@@ -71,6 +72,7 @@
 #include "ggml-cuda/wkv.cuh"
 #include "ggml-cuda/gla.cuh"
 #include "ggml-cuda/gated_delta_net.cuh"
+#include "ggml-cuda/linattn-back.cuh" // Lamplight 0401
 #include "ggml-cuda/dsv4-hc.cuh"
 #include "ggml-cuda/set.cuh"
 #include "ggml-cuda/set-rows.cuh"
@@ -80,6 +82,7 @@
 #include "ggml-cuda/cumsum.cuh"
 #include "ggml-cuda/fill.cuh"
 #include "ggml-cuda/lightning-indexer.cuh"
+#include "ggml-cuda/fattn-back.cuh"
 #include "ggml-cuda/moe-plan.cuh" // Lamplight 0366
 #include "ggml-cuda/top-k-mask.cuh"
 #include "ggml-cuda/moe-doorbell.cuh"
@@ -3472,6 +3475,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
         case GGML_OP_GET_ROWS_BACK:
             ggml_cuda_op_get_rows_back(ctx, dst);
             break;
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+            ggml_cuda_op_mul_mat_id_back(ctx, dst);
+            break;
         case GGML_OP_SET_ROWS:
             ggml_cuda_op_set_rows(ctx, dst);
             break;
@@ -3780,6 +3786,11 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
         case GGML_OP_GATED_DELTA_NET:
             ggml_cuda_op_gated_delta_net(ctx, dst);
             break;
+        case GGML_OP_SSM_CONV_BACK:        // Lamplight 0401
+        case GGML_OP_SSM_SCAN_BACK:
+        case GGML_OP_GATED_DELTA_NET_BACK:
+            ggml_cuda_op_linattn_back(ctx, dst);
+            break;
         case GGML_OP_DSV4_HC_COMB:
             ggml_cuda_op_dsv4_hc_comb(ctx, dst);
             break;
@@ -3811,6 +3822,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_LIGHTNING_INDEXER:
             ggml_cuda_lightning_indexer(ctx, dst);
+            break;
+        case GGML_OP_FLASH_ATTN_EXT_BACK: // Lamplight 0403
+            ggml_cuda_flash_attn_ext_back(ctx, dst);
             break;
         case GGML_OP_TOP_K_MASK:
             ggml_cuda_op_top_k_mask(ctx, dst);
@@ -8198,8 +8212,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                         return false;
                 }
             }
-        case GGML_OP_GET_ROWS_BACK:
-            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && op->ne[2] == 1 && op->ne[3] == 1;
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+            return ggml_cuda_mul_mat_id_back_supported(op);
+        case GGML_OP_GET_ROWS_BACK: // Lamplight 0406: batched (contiguous)
+            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 &&
+                ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]);
         case GGML_OP_SET_ROWS:
             {
                 return (
@@ -8358,14 +8375,14 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     ggml_is_contiguous(op->src[0]) &&
                     ggml_is_contiguous(op);
             }
-        case GGML_OP_SILU_BACK:
-            return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32;
+        case GGML_OP_SILU_BACK: // Lamplight 0397: the kernel reads both packed
+            return ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) && op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_NORM:
         case GGML_OP_RMS_NORM:
         case GGML_OP_L2_NORM:
             return ggml_is_contiguous_rows(op->src[0]);
-        case GGML_OP_RMS_NORM_BACK:
-            return ggml_is_contiguous(op->src[0]);
+        case GGML_OP_RMS_NORM_BACK: // Lamplight 0397: the kernel reads both packed
+            return ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]);
         case GGML_OP_NONE:
         case GGML_OP_RESHAPE:
         case GGML_OP_VIEW:
@@ -8493,6 +8510,10 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             return true;
         case GGML_OP_GATED_DELTA_NET:
             return ggml_are_same_stride(op->src[0], op->src[1]);
+        case GGML_OP_SSM_CONV_BACK:        // Lamplight 0401
+        case GGML_OP_SSM_SCAN_BACK:
+        case GGML_OP_GATED_DELTA_NET_BACK:
+            return ggml_cuda_linattn_back_supported(op);
         case GGML_OP_DSV4_HC_COMB:
             return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
                 op->src[2]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
@@ -8519,6 +8540,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             return true;
         case GGML_OP_LIGHTNING_INDEXER:
             return ggml_cuda_lightning_indexer_supported(dev_ctx->device, op);
+        case GGML_OP_FLASH_ATTN_EXT_BACK: // Lamplight 0403
+            return ggml_cuda_flash_attn_ext_back_supported(op);
         case GGML_OP_TOP_K_MASK:
             return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
         case GGML_OP_MOE_DOORBELL:

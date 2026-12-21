@@ -129,6 +129,17 @@ try:
           'RAM cache 256 -> 48 MiB' in serr and re.search(r'RAM cache on: 4\d MiB', serr) is not None and sh == plain, serr[-600:])
     _, zerr = serve('ram-nofree', {**D, 'LLAMA_MOE_RAM_CACHE_MIB': '256', 'LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB': '3000'})
     check('less free than kept: NOT USED, and it answers', 'no RAM to spare after the load' in zerr and 'RAM cache on:' not in zerr, zerr[-600:])
+    # 0393: under LLAMA_MOE_RAM_CACHE_FREE_MIB (less 256) the RAM cache gives RAM back by itself, mid-step
+    check('without LLAMA_MOE_RAM_CACHE_FREE_MIB nothing is given back mid-step', 'gave RAM back to the system mid-step' not in err)
+    gv, gerr = serve('ram-give', {**D, 'LLAMA_MOE_RAM_CACHE_MIB': '48', 'LLAMA_MOE_RAM_CACHE_CHUNK_MIB': '1',
+                                  'LLAMA_MOE_RAM_CACHE_FREE_MIB': '3072', 'LLAMA_MOE_RAM_CACHE_FREE_TEST_AVAIL_MIB': '2700'})
+    check('free RAM under the line: the RAM cache gives RAM back mid-step, same words',
+          re.search(r'RAM cache 4\d -> 0 MiB: gave RAM back to the system mid-step \(2700 MiB free, under 2816 MiB\)', gerr) is not None and gv == plain,
+          f'{gv == plain} ' + '\n'.join(l for l in gerr.splitlines() if 'RAM cache' in l)[-800:])
+    check('the report counts it', re.search(r'RAM cache gave 4\d MiB back mid-step in 1 turns', gerr) is not None, gerr[-600:])
+    ok, oerr = serve('ram-give-room', {**D, 'LLAMA_MOE_RAM_CACHE_MIB': '48', 'LLAMA_MOE_RAM_CACHE_FREE_MIB': '3072',
+                                       'LLAMA_MOE_RAM_CACHE_FREE_TEST_AVAIL_MIB': '2900'})
+    check('free RAM over the line less 256: nothing given back, same words', 'gave RAM back to the system mid-step' not in oerr and ok == plain, oerr[-600:])
     _, nerr = serve('ram-nodrive', {'LLAMA_MOE_RAM_CACHE_MIB': '256'})
     check('without the drive tier it says NOT USED', 'LLAMA_MOE_RAM_CACHE_MIB NOT USED' in nerr)
     print(f'info: on {r[-1:]}, tiny {rt[-1:]}, plain {rp[-1:]}, map {rm[-1:]}, fill {fill}')

@@ -525,6 +525,16 @@ struct vk_op_topk_moe_push_constants {
     float output_bias;
 };
 
+// Lamplight 0406: GGML_OP_MUL_MAT_ID_BACK (mul_mat_id_back.comp)
+struct vk_op_mul_mat_id_back_push_constants {
+    uint32_t K; uint32_t N; uint32_t n_used; uint32_t ne1; uint32_t T; uint32_t n_as;
+    uint32_t nb01; uint32_t nb02; // as: a row and an expert, in blocks
+    uint32_t nbg1; uint32_t nbg2; // g, in floats
+    uint32_t nbi0; uint32_t nbi1; // ids, in ints
+    uint32_t nbd1; uint32_t nbd2; // dst, in floats
+    uint32_t a_offset; uint32_t g_offset; uint32_t i_offset; uint32_t d_offset; // misaligned starts, in their units
+};
+
 struct vk_op_add_id_push_constants {
     uint32_t ne0;
     uint32_t ne1;
@@ -776,6 +786,21 @@ struct vk_op_lightning_indexer_push_constants {
 
 static_assert(sizeof(vk_op_lightning_indexer_push_constants) <= 128);
 
+// Lamplight 0403: flash_attn_back.comp
+struct vk_op_flash_attn_back_push_constants {
+    uint32_t NQ, NKV, H, HK, HV, S, D, DV;
+    uint32_t q_nb1, q_nb2, q_nb3;
+    uint32_t k_nb1, k_nb2, k_nb3;
+    uint32_t v_nb1, v_nb2, v_nb3;
+    uint32_t m_nb1, m_nb2, m_nb3, m_ne2, m_ne3;
+    uint32_t o_nb1, o_nb2, o_nb3;
+    uint32_t flags; // 1: mask, 2: sinks
+    uint32_t dk_off, dv_off, scr_off;
+    float scale, max_bias, softcap;
+};
+
+static_assert(sizeof(vk_op_flash_attn_back_push_constants) <= 128);
+
 struct vk_op_gated_delta_net_push_constants {
     uint32_t H;
     uint32_t n_tokens;
@@ -818,6 +843,24 @@ struct vk_op_ssm_conv_push_constants {
     uint32_t nb11;
     uint32_t dst_nb0, dst_nb1, dst_nb2;
     uint32_t nc, ncs, nr, n_t, n_s;
+};
+
+// Lamplight 0402: linear-attention backward (ssm_conv_back.comp, ssm_scan_back.comp, gated_delta_net_back.comp)
+struct vk_op_linattn_conv_back_push_constants {
+    uint32_t sx_off, w_off, dy_off;
+    uint32_t sx1, sx2, w1, dy0, dy1, dy2;
+    uint32_t nk, nc, nt, ns, nx;
+};
+struct vk_op_linattn_scan_back_push_constants {
+    uint32_t x_off, b_off, c_off;
+    uint32_t nc, nr, nh, nt, ns, ng, K, chunk;
+    uint32_t s2, s3, x2, x3, b2, b3, c2, c3;
+};
+struct vk_op_linattn_gdn_back_push_constants {
+    uint32_t q_off, k_off, v_off;
+    uint32_t H, T, NS, Hk, rk3, K, chunk, g0, S;
+    uint32_t q1, q2, q3, k1, k2, k3, v1, v2, v3, s2, s3;
+    float scale;
 };
 
 struct vk_op_conv2d_push_constants {

@@ -160,6 +160,32 @@ int32_t llama_context::grad_stats(const llama_token * tokens, const llama_token 
     GGML_ASSERT(l_grad);
     ggml_set_input(l_grad);
 
+    // the linear-attention backward ops recompute from the layer's start state, but by then the forward has stored its
+    // end state over it (the state is read straight from the recurrent memory): the memory was cleared for this chunk,
+    // so hand them a zeroed copy instead
+    std::vector<ggml_tensor *> zeros;
+    for (int i = 0; i < ggml_graph_n_nodes(gb); ++i) {
+        ggml_tensor * node = ggml_graph_node(gb, i);
+        const int si = node->op == GGML_OP_GATED_DELTA_NET_BACK ? 5 : node->op == GGML_OP_SSM_SCAN_BACK ? 0 : -1;
+        if (si < 0) {
+            continue;
+        }
+        ggml_tensor * st = node->src[si];
+        const ggml_tensor * base = st;
+        while (base->view_src) {
+            base = base->view_src;
+        }
+        if (base->op != GGML_OP_NONE || (base->flags & GGML_TENSOR_FLAG_INPUT)) {
+            continue; // computed in the graph: still there
+        }
+        ggml_tensor * z = ggml_new_tensor(ctx, st->type, GGML_MAX_DIMS, st->ne);
+        ggml_set_name(z, "grad_start_state");
+        ggml_set_input(z);
+        ggml_build_forward_expand(gb, z);
+        node->src[si] = z;
+        zeros.push_back(z);
+    }
+
     std::vector<grad_stat> stats;
     for (int i = 0; i < n_fwd; ++i) {
         ggml_tensor * node = ggml_graph_node(gb, i);
@@ -184,12 +210,24 @@ int32_t llama_context::grad_stats(const llama_token * tokens, const llama_token 
         } else {
             st.n_expert = w->ne[2];
             st.ids = node->src[2];
+            if (!ggml_is_contiguous(st.ids)) {
+                st.ids = ggml_cont(ctx, st.ids); // often a view of the top-k picks
+                ggml_build_forward_expand(gb, st.ids);
+            }
             ggml_set_output(st.ids);
         }
         ggml_set_output(sq);
         ggml_build_forward_expand(gb, sq);
         st.sq = sq;
         stats.push_back(st);
+    }
+
+    // inputs the calibration graph leaves unused (e.g. the V cache's row ids when K and V are read directly) still get
+    // set by set_inputs, so give them room as graph leafs
+    for (ggml_tensor * t = ggml_get_first_tensor(res->get_ctx()); t; t = ggml_get_next_tensor(res->get_ctx(), t)) {
+        if ((t->flags & GGML_TENSOR_FLAG_INPUT) && t->op == GGML_OP_NONE && t->view_src == nullptr && t->data == nullptr && t->buffer == nullptr) {
+            ggml_build_forward_expand(gb, t);
+        }
     }
 
     ggml_backend_sched_reset(sched.get());
@@ -202,6 +240,9 @@ int32_t llama_context::grad_stats(const llama_token * tokens, const llama_token 
         std::vector<float> one_hot((size_t) n_vocab*n_tokens, 0.0f);
         const float one = 1.0f;
         ggml_backend_tensor_set(l_grad, &one, 0, sizeof(float));
+        for (ggml_tensor * z : zeros) {
+            ggml_backend_tensor_memset(z, 0, 0, ggml_nbytes(z));
+        }
 
         // true Fisher (sample_seed != 0): each position's label is drawn from the model's own next-word distribution,
         // so a first run with no labels (zero gradients) gives the logits to draw from
@@ -255,6 +296,9 @@ int32_t llama_context::grad_stats(const llama_token * tokens, const llama_token 
             // the sampling pass may have reused the input buffers: set them again
             res->set_inputs(&ubatch);
             ggml_backend_tensor_set(l_grad, &one, 0, sizeof(float));
+        for (ggml_tensor * z : zeros) {
+            ggml_backend_tensor_memset(z, 0, 0, ggml_nbytes(z));
+        }
         }
 
         if (ret != 0) {

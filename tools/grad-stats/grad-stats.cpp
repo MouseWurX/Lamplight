@@ -114,6 +114,24 @@ static void tokenize_spans(llama_context * ctx, const std::string & text, const 
     }
 }
 
+// LLAMA_GRAD_DUMP=file: one line per computed F32 node of the forward and backward graph (op, name, elements, sum of
+// |x|, sum), to find where two backends part ways (diff two dumps by op, name and count)
+static FILE * g_dump = nullptr;
+static bool dump_cb(struct ggml_tensor * t, bool ask, void *) {
+    if (ask || t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t)) {
+        return true;
+    }
+    std::vector<float> v(ggml_nelements(t));
+    ggml_backend_tensor_get(t, v.data(), 0, ggml_nbytes(t));
+    double a = 0.0, s = 0.0;
+    for (float x : v) {
+        a += std::fabs(x);
+        s += x;
+    }
+    fprintf(g_dump, "%s\t%s\t%lld\t%.9g\t%.9g\n", ggml_op_desc(t), t->name, (long long) v.size(), a, s);
+    return true;
+}
+
 int main(int argc, char ** argv) {
     std::setlocale(LC_NUMERIC, "C");
 
@@ -171,6 +189,12 @@ int main(int argc, char ** argv) {
     }
     if (llama_grad_init(ctx) != 0) {
         return 1;
+    }
+    if (const char * dump = getenv("LLAMA_GRAD_DUMP")) {
+        g_dump = fopen(dump, "w");
+        if (g_dump) {
+            llama_set_eval_callback(ctx, dump_cb, nullptr); // after grad_init, which remakes the scheduler
+        }
     }
 
     const int32_t n_ctx = llama_n_ctx(ctx);
@@ -232,5 +256,8 @@ int main(int argc, char ** argv) {
     LOG_INF("%s: %zu weights written to %s\n", __func__, g_stats.size(), params.out_file.c_str());
 
     llama_backend_free();
+    if (g_dump) {
+        fclose(g_dump);
+    }
     return 0;
 }

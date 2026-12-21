@@ -1,0 +1,53 @@
+#version 450
+
+// Lamplight 0402: backward of ssm_conv (see ggml/src/ggml-cpu/linattn-back.cpp). One invocation per channel: it owns
+// d sx of the channel's rows in every sequence and d w of the channel.
+
+#include "types.glsl"
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer SX { float sx[]; };
+layout(binding = 1) readonly buffer W  { float w[]; };
+layout(binding = 2) readonly buffer DY { float dy[]; };
+layout(binding = 3) writeonly buffer D { float d[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint sx_off; uint w_off; uint dy_off;
+    uint sx1; uint sx2; uint w1; uint dy0; uint dy1; uint dy2;
+    uint nk; uint nc; uint nt; uint ns; uint nx;
+};
+
+void main() {
+    const uint c = gl_GlobalInvocationID.x;
+    if (c >= nc) {
+        return;
+    }
+    const uint dw_off = nx*nc*ns;
+    float wc[8];
+    float dwc[8];
+    for (uint k = 0; k < nk; ++k) {
+        wc[k]  = w[w_off + c*w1 + k];
+        dwc[k] = 0.0;
+    }
+    for (uint s = 0; s < ns; ++s) {
+        for (uint i = 0; i < nx; ++i) {
+            float acc = 0.0;
+            for (uint k = 0; k < nk; ++k) {
+                if (i >= k && i - k < nt) {
+                    acc += dy[dy_off + c*dy0 + (i - k)*dy1 + s*dy2]*wc[k];
+                }
+            }
+            d[(s*nc + c)*nx + i] = acc;
+        }
+        for (uint t = 0; t < nt; ++t) {
+            const float g = dy[dy_off + c*dy0 + t*dy1 + s*dy2];
+            for (uint k = 0; k < nk; ++k) {
+                dwc[k] += g*sx[sx_off + c*sx1 + s*sx2 + t + k];
+            }
+        }
+    }
+    for (uint k = 0; k < nk; ++k) {
+        d[dw_off + c*nk + k] = dwc[k];
+    }
+}

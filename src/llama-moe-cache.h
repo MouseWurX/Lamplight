@@ -150,6 +150,9 @@ public:
     // Lamplight 0386: the RAM cache (0060) resized while running. mib < 0 gives back up to -mib MiB (the least used
     // pieces first; waits for the cards first), mib > 0 takes up to mib MiB again (never past the size it was made
     // with), 0 only reads. False when there is no RAM cache. Main thread, between decodes.
+    // Lamplight 0393: called (main thread) before the RAM cache gives RAM back mid-step, to wait for whatever else may
+    // still copy from it (the context's second stream, 0067)
+    void set_ram_drain(void (*fn)(void * user_data), void * user_data);
     bool ram_cache_resize(int64_t mib, int64_t * changed_mib, int64_t * now_mib, int64_t * max_mib);
     // Lamplight 0067: true if copy() acts on this weight (a slot map's; it may then replace RAM cache entries)
     bool copies(const struct ggml_tensor * src) const;

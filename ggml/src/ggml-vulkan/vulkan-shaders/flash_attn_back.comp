@@ -1,0 +1,340 @@
+#version 450
+
+// Lamplight 0403: backward pass of flash attention (ggml_flash_attn_ext_back).
+// PASS 0: one workgroup per query row: its log-sum-exp and dO.O (kept in the scratch part of dst) and its q gradient;
+// dO.O comes from the probabilities, not the forward result.
+// PASS 1: one workgroup per key: its k and v gradients, from the rows' log-sum-exp and dO.O.
+// Masked keys (-inf, e.g. a top-k sparse mask) are skipped. K and V are f32 or f16 (KV_F16), read as words, as is the
+// f16 mask, so no 16-bit storage feature is needed. Head sizes up to 256; k and v have the same head count.
+
+#extension GL_EXT_control_flow_attributes : require
+
+#define WG 64
+#define MAX_D 256
+#define NR (MAX_D / WG)
+
+layout(local_size_x = WG, local_size_y = 1, local_size_z = 1) in;
+
+layout(constant_id = 0) const uint PASS = 0;
+layout(constant_id = 1) const uint KV_F16 = 0;
+
+layout(binding = 0) readonly buffer QB  { float q[]; };
+layout(binding = 1) readonly buffer KB  { float k32[]; };
+layout(binding = 1) readonly buffer KBh { uint  k16[]; };
+layout(binding = 2) readonly buffer VB  { float v32[]; };
+layout(binding = 2) readonly buffer VBh { uint  v16[]; };
+layout(binding = 3) readonly buffer MB  { uint  m16[]; };
+layout(binding = 4) readonly buffer SB  { float sinks[]; };
+layout(binding = 5) readonly buffer OB  { float o[]; };
+layout(binding = 6) readonly buffer GB  { float go[]; };
+layout(binding = 7)          buffer DB  { float dst[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint NQ; uint NKV; uint H; uint HK; uint HV; uint S; uint D; uint DV;
+    uint q_nb1; uint q_nb2; uint q_nb3;
+    uint k_nb1; uint k_nb2; uint k_nb3;
+    uint v_nb1; uint v_nb2; uint v_nb3;
+    uint m_nb1; uint m_nb2; uint m_nb3; uint m_ne2; uint m_ne3;
+    uint o_nb1; uint o_nb2; uint o_nb3;
+    uint flags; // 1: mask, 2: sinks
+    uint dk_off; uint dv_off; uint scr_off;
+    float scale; float max_bias; float softcap;
+};
+
+float kval(uint idx) {
+    if (KV_F16 != 0) {
+        return unpackHalf2x16(k16[idx >> 1])[idx & 1];
+    }
+    return k32[idx];
+}
+
+float vval(uint idx) {
+    if (KV_F16 != 0) {
+        return unpackHalf2x16(v16[idx >> 1])[idx & 1];
+    }
+    return v32[idx];
+}
+
+float mval(uint idx) {
+    return unpackHalf2x16(m16[idx >> 1])[idx & 1];
+}
+
+float slope_of(uint h) {
+    if (max_bias <= 0.0) {
+        return 1.0;
+    }
+    const uint n_head_log2 = 1u << uint(findMSB(H));
+    const float m0 = exp2(-max_bias / float(n_head_log2));
+    const float m1 = exp2(-(max_bias / 2.0) / float(n_head_log2));
+    return h < n_head_log2 ? pow(m0, float(h + 1)) : pow(m1, float(2*(h - n_head_log2) + 1));
+}
+
+// the score of one key after softcap and mask; dt = d score / d (q.k)
+float score(float qk, float mv, out float dt) {
+    if (softcap != 0.0) {
+        const float t = tanh(qk * (scale / softcap));
+        dt = scale * (1.0 - t*t);
+        return softcap * t + mv;
+    }
+    dt = scale;
+    return qk * scale + mv;
+}
+
+float mask_at(uint i, uint h, uint s, uint j, float slope) {
+    if ((flags & 1u) == 0u) {
+        return 0.0;
+    }
+    const float m = mval(i*m_nb1 + (h % m_ne2)*m_nb2 + (s % m_ne3)*m_nb3 + j);
+    return m == -1.0/0.0 ? m : slope * m;
+}
+
+shared float sa[MAX_D];   // PASS 0: q row;  PASS 1: k row
+shared float sb[MAX_D];   // PASS 0: dO row; PASS 1: v row
+shared float red0[WG];
+shared float red1[WG];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint id  = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const float NEG_INF = -1.0/0.0;
+
+    if (PASS == 0) {
+        if (id >= NQ*H*S) {
+            return;
+        }
+        const uint i = id % NQ;
+        const uint h = (id / NQ) % H;
+        const uint s = id / (NQ*H);
+        const uint hk = h / (H / HK);
+        const uint hv = h / (H / HV);
+        const uint qb = i*q_nb1 + h*q_nb2 + s*q_nb3;
+        const uint ob = h*o_nb1 + i*o_nb2 + s*o_nb3;
+        const float slope = slope_of(h);
+
+        for (uint d = tid; d < D; d += WG) {
+            sa[d] = q[qb + d];
+        }
+        for (uint d = tid; d < DV; d += WG) {
+            sb[d] = go[ob + d];
+        }
+        barrier();
+
+        float M = NEG_INF, SUM = 0.0;
+        for (uint j = tid; j < NKV; j += WG) {
+            const float mv = mask_at(i, h, s, j, slope);
+            if (mv == NEG_INF) {
+                continue;
+            }
+            const uint kb = j*k_nb1 + hk*k_nb2 + s*k_nb3;
+            float qk = 0.0;
+            for (uint d = 0; d < D; ++d) {
+                qk += sa[d] * kval(kb + d);
+            }
+            float dt;
+            const float sc = score(qk, mv, dt);
+            if (sc > M) {
+                SUM = SUM * exp(M - sc) + 1.0;
+                M = sc;
+            } else {
+                SUM += exp(sc - M);
+            }
+        }
+        red0[tid] = M;
+        red1[tid] = SUM;
+        barrier();
+        [[unroll]] for (uint w = WG/2; w > 0; w >>= 1) {
+            if (tid < w) {
+                const float m1 = red0[tid], m2 = red0[tid + w];
+                const float mm = max(m1, m2);
+                if (mm != NEG_INF) {
+                    red1[tid] = red1[tid] * exp(m1 - mm) + red1[tid + w] * exp(m2 - mm);
+                }
+                red0[tid] = mm;
+            }
+            barrier();
+        }
+        M = red0[0];
+        SUM = red1[0];
+        if ((flags & 2u) != 0u) {
+            const float sk = sinks[h];
+            if (sk > M) {
+                SUM = SUM * exp(M - sk) + 1.0;
+                M = sk;
+            } else {
+                SUM += exp(sk - M);
+            }
+        }
+        const float lse = SUM > 0.0 ? M + log(SUM) : NEG_INF;
+        barrier();
+
+        // dO.O worked out again from the probabilities (sum of p * dO.v) rather than read from the forward result,
+        // so the gradient does not carry the forward kernel's rounding (it may run in f16)
+        float part = 0.0;
+        if (lse != NEG_INF) {
+            for (uint j = tid; j < NKV; j += WG) {
+                const float mv = mask_at(i, h, s, j, slope);
+                if (mv == NEG_INF) {
+                    continue;
+                }
+                const uint kb = j*k_nb1 + hk*k_nb2 + s*k_nb3;
+                const uint vb = j*v_nb1 + hv*v_nb2 + s*v_nb3;
+                float qk = 0.0, gv = 0.0;
+                for (uint d = 0; d < D; ++d) {
+                    qk += sa[d] * kval(kb + d);
+                }
+                for (uint d = 0; d < DV; ++d) {
+                    gv += sb[d] * vval(vb + d);
+                }
+                float dt;
+                part += exp(score(qk, mv, dt) - lse) * gv;
+            }
+        }
+        red0[tid] = part;
+        barrier();
+        [[unroll]] for (uint w = WG/2; w > 0; w >>= 1) {
+            if (tid < w) {
+                red0[tid] += red0[tid + w];
+            }
+            barrier();
+        }
+        const float dd = red0[0];
+        if (tid == 0) {
+            dst[scr_off + 2*id + 0] = lse;
+            dst[scr_off + 2*id + 1] = dd;
+        }
+        barrier();
+
+        float acc[NR];
+        [[unroll]] for (uint r = 0; r < NR; ++r) {
+            acc[r] = 0.0;
+        }
+        if (lse != NEG_INF) {
+            for (uint j0 = 0; j0 < NKV; j0 += WG) {
+                const uint j = j0 + tid;
+                float g = 0.0;
+                if (j < NKV) {
+                    const float mv = mask_at(i, h, s, j, slope);
+                    if (mv != NEG_INF) {
+                        const uint kb = j*k_nb1 + hk*k_nb2 + s*k_nb3;
+                        const uint vb = j*v_nb1 + hv*v_nb2 + s*v_nb3;
+                        float qk = 0.0, gv = 0.0;
+                        for (uint d = 0; d < D; ++d) {
+                            qk += sa[d] * kval(kb + d);
+                        }
+                        for (uint d = 0; d < DV; ++d) {
+                            gv += sb[d] * vval(vb + d);
+                        }
+                        float dt;
+                        const float p = exp(score(qk, mv, dt) - lse);
+                        g = p * (gv - dd) * dt;
+                    }
+                }
+                red0[tid] = g;
+                barrier();
+                const uint nt = min(uint(WG), NKV - j0);
+                for (uint t = 0; t < nt; ++t) {
+                    const float gt = red0[t];
+                    if (gt != 0.0) {
+                        const uint kb = (j0 + t)*k_nb1 + hk*k_nb2 + s*k_nb3;
+                        [[unroll]] for (uint r = 0; r < NR; ++r) {
+                            const uint d = tid + r*WG;
+                            if (d < D) {
+                                acc[r] += gt * kval(kb + d);
+                            }
+                        }
+                    }
+                }
+                barrier();
+            }
+        }
+        [[unroll]] for (uint r = 0; r < NR; ++r) {
+            const uint d = tid + r*WG;
+            if (d < D) {
+                dst[((s*H + h)*NQ + i)*D + d] = acc[r];
+            }
+        }
+    } else {
+        if (id >= NKV*HK*S) {
+            return;
+        }
+        const uint j  = id % NKV;
+        const uint hh = (id / NKV) % HK;
+        const uint s  = id / (NKV*HK);
+        const uint rr = H / HK;
+        const uint R  = rr * NQ;
+        const uint kb = j*k_nb1 + hh*k_nb2 + s*k_nb3;
+        const uint vb = j*v_nb1 + hh*v_nb2 + s*v_nb3;
+        for (uint d = tid; d < D; d += WG) {
+            sa[d] = kval(kb + d);
+        }
+        for (uint d = tid; d < DV; d += WG) {
+            sb[d] = vval(vb + d);
+        }
+        barrier();
+
+        float acc_k[NR], acc_v[NR];
+        [[unroll]] for (uint r = 0; r < NR; ++r) {
+            acc_k[r] = 0.0;
+            acc_v[r] = 0.0;
+        }
+        for (uint r0 = 0; r0 < R; r0 += WG) {
+            const uint r = r0 + tid;
+            float p = 0.0, g = 0.0;
+            if (r < R) {
+                const uint h = hh*rr + r / NQ;
+                const uint i = r % NQ;
+                const uint row = (s*H + h)*NQ + i;
+                const float lse = dst[scr_off + 2*row + 0];
+                const float dd  = dst[scr_off + 2*row + 1];
+                const float mv = mask_at(i, h, s, j, slope_of(h));
+                if (mv != NEG_INF && lse != NEG_INF) {
+                    const uint qb = i*q_nb1 + h*q_nb2 + s*q_nb3;
+                    const uint ob = h*o_nb1 + i*o_nb2 + s*o_nb3;
+                    float qk = 0.0, gv = 0.0;
+                    for (uint d = 0; d < D; ++d) {
+                        qk += q[qb + d] * sa[d];
+                    }
+                    for (uint d = 0; d < DV; ++d) {
+                        gv += go[ob + d] * sb[d];
+                    }
+                    float dt;
+                    p = exp(score(qk, mv, dt) - lse);
+                    g = p * (gv - dd) * dt;
+                }
+            }
+            red0[tid] = p;
+            red1[tid] = g;
+            barrier();
+            const uint nt = min(uint(WG), R - r0);
+            for (uint t = 0; t < nt; ++t) {
+                const float pt = red0[t];
+                const float gt = red1[t];
+                if (pt != 0.0 || gt != 0.0) {
+                    const uint h = hh*rr + (r0 + t) / NQ;
+                    const uint i = (r0 + t) % NQ;
+                    const uint qb = i*q_nb1 + h*q_nb2 + s*q_nb3;
+                    const uint ob = h*o_nb1 + i*o_nb2 + s*o_nb3;
+                    [[unroll]] for (uint rr2 = 0; rr2 < NR; ++rr2) {
+                        const uint d = tid + rr2*WG;
+                        if (d < D) {
+                            acc_k[rr2] += gt * q[qb + d];
+                        }
+                        if (d < DV) {
+                            acc_v[rr2] += pt * go[ob + d];
+                        }
+                    }
+                }
+            }
+            barrier();
+        }
+        [[unroll]] for (uint r = 0; r < NR; ++r) {
+            const uint d = tid + r*WG;
+            if (d < D) {
+                dst[dk_off + ((s*HK + hh)*NKV + j)*D + d] = acc_k[r];
+            }
+            if (d < DV) {
+                dst[dv_off + ((s*HK + hh)*NKV + j)*DV + d] = acc_v[r];
+            }
+        }
+    }
+}

@@ -182,5 +182,59 @@ grads, tloss = run_torch(model, tokens, [1.0]*N_CTX)
 # differs from its own Q8_0 run by 0.2-1.6% per weight), so this row allows 3%
 compare(f'Q8_0 brain ({"/".join(qtypes)})', eng, grads, 3e-2); check_loss('loss, Q8_0', eloss, tloss)
 
+# 5. a tiny random Mistral 5 Nano (NemoChonk) shape: delta-net layers, sparse attention, experts, hyper-connections.
+# No PyTorch class here, so: the run finishes, every number is finite and above 0, every expert weight counts
+# n_tokens * experts used; with a Vulkan build next to the processor's, both agree (indexer cut off, weights x0.35
+# so the random brain is not saturated, 32-bit Vulkan math).
+src = open(os.path.join(SRC, 'lamplight', 'tests', 'moe-route-ahead.py')).read()
+ns = {'os': os, 'np': np, 'SRC': SRC, 'GGUFReader': GGUFReader, 'GGUFWriter': GGUFWriter, 'GGUFValueType': GGUFValueType}
+lines = src[src.index('def make_nemochonk'):].split('\n')
+end = next(i for i in range(1, len(lines)) if lines[i] and not lines[i][0].isspace())
+exec('\n'.join(lines[:end]), ns)
+nano = os.path.join(WORK, 'nemochonk-tiny.gguf')
+ns['make_nemochonk'](nano)
+nr = GGUFReader(nano, 'r+')
+for t in nr.tensors:
+    if t.tensor_type.name == 'F32' and len(t.shape) >= 2 and 'norm' not in t.name and 'token_embd' not in t.name:
+        np.asarray(t.data)[...] *= 0.35
+del nr
+ntext = os.path.join(WORK, 'nano-calib.txt')
+open(ntext, 'w').write(' '.join(f'the {i} quick brown fox jumps over lazy dogs and runs away' for i in range(400)))
+def nano_run(bin_dir, gguf, out, extra_env={}):
+    r = subprocess.run([os.path.join(bin_dir, 'llama-grad-stats'), '-m', gguf, '-f', ntext, '-c', str(N_CTX), '--chunks', '2',
+                        '-o', out, '-t', '4', '-ngl', '99'], capture_output=True, text=True, env=dict(env, **extra_env))
+    if r.returncode != 0:
+        print(r.stderr[-3000:]); return None
+    return {t.name: np.array(t.data, dtype=np.float64).reshape(-1) for t in GGUFReader(out).tensors}
+nano_out = nano_run(BIN, nano, os.path.join(WORK, 'nano.gguf'))
+ok = nano_out is not None
+if ok:
+    sums = [k for k in nano_out if k.endswith('.out_sum2')]
+    fin = all(np.isfinite(nano_out[k]).all() and nano_out[k].max() > 0 for k in sums)
+    exps = [k for k in sums if '_exps' in k]
+    cnt = all(nano_out[k.replace('out_sum2', 'counts')].sum() == 2*N_CTX*4 for k in exps)
+    ok = fin and cnt and len(exps) > 0
+    print(f'{"OK  " if ok else "FAIL"} {"Nano shape, processor":34s} {len(sums)} weights, finite {fin}, expert counts {cnt} ({len(exps)} expert weights)')
+else:
+    print('FAIL Nano shape, processor: llama-grad-stats failed')
+fails += not ok
+VK = os.path.join(SRC, 'build-vk', 'bin')
+if nano_out is not None and os.path.exists(os.path.join(VK, 'llama-grad-stats')):
+    dense = os.path.join(WORK, 'nemochonk-tiny-nocut.gguf')
+    import shutil; shutil.copy(nano, dense)
+    subprocess.run([sys.executable, os.path.join(SRC, 'gguf-py', 'gguf', 'scripts', 'gguf_set_metadata.py'), dense,
+                    'nemochonk.attention.indexer.top_k', '256', '--force'], capture_output=True)
+    a = nano_run(BIN, dense, os.path.join(WORK, 'nano-cpu.gguf'))
+    b = nano_run(VK, dense, os.path.join(WORK, 'nano-vk.gguf'), {'GGML_VK_DISABLE_F16': '1', 'GGML_VK_VISIBLE_DEVICES': os.environ.get('GGML_VK_VISIBLE_DEVICES', '0')})
+    if a is None or b is None:
+        print('FAIL Nano shape, Vulkan vs processor: a run failed'); fails += 1
+    else:
+        worst = max(np.abs(a[k] - b[k]).max() / np.abs(a[k]).max() for k in a if k.endswith('.out_sum2'))
+        ok = worst < 1e-3
+        fails += not ok
+        print(f'{"OK  " if ok else "FAIL"} {"Nano shape, Vulkan vs processor":34s} max rel err {worst:.2e}')
+else:
+    print('     (no build-vk: Vulkan row skipped)')
+
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)
