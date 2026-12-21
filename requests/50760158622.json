@@ -1,0 +1,13 @@
+{
+ "run": "50760158622",
+ "branch": "claude/project-thread-yeqrr0",
+ "ref": "be0d96c98c0626a2eaa452e2755250216b52dc58",
+ "runs": "kit:cascade3",
+ "rows": "",
+ "cap": 2.5,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "auto",
+ "card": "",
+ "queued": "2026-12-21T10:16:22.083290+00:00"
+}
