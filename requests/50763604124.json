@@ -1,0 +1,13 @@
+{
+ "run": "50763604124",
+ "branch": "claude/project-thread-8yoyry",
+ "ref": "f1ed9ff70d31a6bd059e0eddc80c4f8ad2f056b9",
+ "runs": "lt-moeb-cuda lt-moeb-vk",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "auto",
+ "card": "",
+ "queued": "2026-12-21T12:22:48.745277+00:00"
+}
