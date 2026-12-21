@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (31)
 - [Loading, RAM and power](#loading-ram-and-power) (7)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
-- [Other](#other) (14)
+- [Other](#other) (15)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -404,6 +404,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0365 route-ahead-after-long-read | no route-ahead slots while a long read's zone is out | `LLAMA_MOE_ROUTE_AHEAD=1` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
 | 0367 prefetch-mmproj | 0344's prefetch is skipped on a server with a picture reader (crash fix, Dec 20) | `--mmproj` | on | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 | 0370 borrow-sync | queued cache copies finish before a borrowed step's inputs are set (on) | `LLAMA_MOE_CACHE_BORROW_SYNC=0` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0379 mem-watch | RAM report lines while answering (LLAMA_LOAD_MEM_REPORT=1) | `LLAMA_LOAD_MEM_REPORT=1`, `LLAMA_LOAD_MEM_WATCH_MIB` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 

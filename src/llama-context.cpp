@@ -3695,6 +3695,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
 
+        llama_load_mem_watch(ubatch.n_tokens); // Lamplight 0379: where RAM goes while answering (LLAMA_LOAD_MEM_REPORT=1)
+
         if (res && cparams.keep_expert_ids && !res->ids_kept.empty()) {
             ids_keep_read(res);
         }

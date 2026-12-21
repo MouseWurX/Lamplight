@@ -1669,6 +1669,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0200, 0371, 0374).
 - **Tests:** `lamplight/tests/guppi.py` (0377 row; the 0371 pinned serve row now loads with the stream and still matches the mapped words).
 
+### 0379-mem-watch: RAM report lines while answering (LLAMA_LOAD_MEM_REPORT=1)
+- **Where:** `src/llama-load-stream.cpp` `llama_load_mem_watch` (declared in `llama-load-stream.h`); called from `src/llama-context.cpp` `llama_context::decode` right after `process_ubatch`.
+- **Words:** reads counters only; same words.
+- **Re-check on rebase:** the decode loop around `process_ubatch`.
+- **Tests:** `lamplight/tests/load-stream.py` (RAM watch rows).
+
 ### 0376-ram-cache-fit: the drive tier's RAM cache fits the RAM free after the load; the memory report shows in the server log
 - **Where:** `src/llama-moe-cache.cpp` `rc_init` (after `want`: `rf_avail_mib()` against `LLAMA_MOE_RAM_CACHE_KEEP_MIB`; test key `LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB`; `llama_load_mem_report("RAM cache made")` once on). `src/llama-load-stream.cpp` `llama_load_mem_report` (warnings when `LLAMA_LOAD_MEM_REPORT` is set by name).
 - **Words:** a smaller RAM cache only moves where misses are read from; same words.
