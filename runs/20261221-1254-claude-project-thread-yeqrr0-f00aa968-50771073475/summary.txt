@@ -1,0 +1,4 @@
+RUNNING trl64 f00aa96 NVIDIA GeForce RTX 5090, 595.112.13, 32607 MiB, 12.0
+tc pass test-trellis CUDA (card path) (exit 0)
+th pass test-trellis CUDA (old host path) (exit 0)
+ec pass test-backend-ops TRELLIS CUDA (exit 0)

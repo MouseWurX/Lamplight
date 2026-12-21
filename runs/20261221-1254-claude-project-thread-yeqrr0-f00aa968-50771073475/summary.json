@@ -1,0 +1,40 @@
+{
+ "kit": "trl64",
+ "commit": "f00aa96",
+ "gpu": [
+  "NVIDIA GeForce RTX 5090, 595.112.13, 32607 MiB, 12.0"
+ ],
+ "checks": {
+  "tc": {
+   "what": "test-trellis CUDA (card path)",
+   "pass": true,
+   "exit": "0",
+   "tail": [
+    "  hybrid CUDA0 bands=1 tokens=7 nmse 4.34e-08",
+    "  hybrid CUDA0 bands=1 tokens=35 nmse 4.2e-08",
+    "TRL1-6: CPU embeddings/bands/experts and backend products/transforms/permutations/batches passed"
+   ]
+  },
+  "th": {
+   "what": "test-trellis CUDA (old host path)",
+   "pass": true,
+   "exit": "0",
+   "tail": [
+    "  hybrid CUDA0 bands=1 tokens=7 nmse 4.34e-08",
+    "  hybrid CUDA0 bands=1 tokens=35 nmse 4.2e-08",
+    "TRL1-6: CPU embeddings/bands/experts and backend products/transforms/permutations/batches passed"
+   ]
+  },
+  "ec": {
+   "what": "test-backend-ops TRELLIS CUDA",
+   "pass": true,
+   "exit": "0",
+   "tail": [
+    "  Skipping",
+    "2/2 backends passed",
+    "\u001b[1;32mOK\u001b[0m"
+   ]
+  }
+ },
+ "perf": {}
+}
