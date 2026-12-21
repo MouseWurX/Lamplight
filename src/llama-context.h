@@ -69,6 +69,8 @@ struct llama_context {
 
     const llama_model   & get_model()   const;
     void prefetch_prompt(const llama_token * tokens, int32_t n_tokens, int32_t i0); // Lamplight 0344
+    llama_moe_cache * moe_cache_get() const; // Lamplight 0386
+    void stream_ahead_drain();              // Lamplight 0386
     const llama_cparams & get_cparams() const;
 
     ggml_backend_sched_t get_sched() const;

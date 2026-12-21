@@ -1700,6 +1700,10 @@ void guppi_plan_load(common_params & p) {
 void guppi_live::init_from_env() {
     ram           = env_on("LLAMA_GUPPI_RAM");
     game          = env_on("LLAMA_GUPPI_GAME");
+    rc_live       = env_str("LLAMA_GUPPI_RAM_CACHE_LIVE") != "0" && env_num("LLAMA_MOE_RAM_CACHE_MIB", 0) > 0;
+    rc_grow_gap_mib = env_num("LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB", 4096);
+    rc_hold_ms    = (int64_t) env_num("LLAMA_GUPPI_RAM_CACHE_HOLD_MS", 60000);
+    rc_step_mib   = (int64_t) env_num("LLAMA_GUPPI_RAM_CACHE_STEP_MIB", 1024);
     ram_free_mib  = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
     game_mib      = (int64_t) env_num("LLAMA_GUPPI_GAME_MIB", 1024);
     game_clear_ms = (int64_t) env_num("LLAMA_GUPPI_GAME_CLEAR_MS", 30000);
@@ -1896,7 +1900,31 @@ guppi_live_out guppi_live::tick(const guppi_live_in & in) {
 
     // RAM: keep ram_free_mib free. Give back the coldest pinned experts first; with nothing pinned, drop the brain's
     // mapped pages while no job runs (they come back from the file). Pin more when there is plenty free again.
-    if (ram && in.ram_avail_mib >= 0) {
+    // Lamplight 0386: the RAM cache gives RAM back first (another program needs it: a game, a browser), and takes it
+    // again once there has been room for a while. Nothing else is touched while it acts.
+    bool rc_acted = false;
+    if (rc_live && in.rc_max_mib > 0 && in.ram_avail_mib >= 0) {
+        if (in.ram_avail_mib < ram_free_mib - 256 && in.rc_now_mib > 0) {
+            out.rc_mib = -std::min<int64_t>(in.rc_now_mib, (int64_t) (ram_free_mib - in.ram_avail_mib) + 512);
+            out.why = "RAM under the free line: the RAM cache gives RAM back";
+            rc_cut_at = in.now_ms;
+            rc_room_since = -1;
+            rc_acted = true;
+        } else if (in.ram_avail_mib > ram_free_mib + rc_grow_gap_mib && in.rc_now_mib < in.rc_max_mib) {
+            if (rc_room_since < 0) {
+                rc_room_since = in.now_ms;
+            }
+            if (in.now_ms - rc_room_since >= rc_hold_ms && (rc_cut_at < 0 || in.now_ms - rc_cut_at >= rc_hold_ms)) {
+                out.rc_mib = std::min<int64_t>({ rc_step_mib, in.rc_max_mib - in.rc_now_mib,
+                                                 (int64_t) (in.ram_avail_mib - ram_free_mib - rc_grow_gap_mib) + rc_step_mib });
+                out.why = "RAM to spare for a while: the RAM cache takes RAM again";
+                rc_acted = out.rc_mib > 0;
+            }
+        } else {
+            rc_room_since = -1;
+        }
+    }
+    if (ram && !rc_acted && in.ram_avail_mib >= 0) {
         if (in.ram_avail_mib < ram_free_mib - 256) {
             const double short_by = ram_free_mib - in.ram_avail_mib;
             if (in.warm_pinned_mib > 0) {
@@ -2010,6 +2038,7 @@ common_json guppi_live::to_json() const {
     return common_json {
         {"ram",          ram},
         {"game",         game},
+        {"ram_cache_live", rc_live},
         {"ram_free_mib", ram_free_mib},
         {"in_game",      in_game},
         {"base_free_mib", base_free},
