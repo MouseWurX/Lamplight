@@ -1709,6 +1709,31 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0410-trellis-had64: coded experts with 64-point sides and K % 128 == 64 on the card path (CUDA), fused input side on Vulkan
+- **Where (CUDA):** `ggml/src/ggml-cuda/libtrellis/include/libtrellis.h` `TQ_HAD64_OUT` / `TQ_HAD64_IN` (Lamplight additions block); `src/common.cuh` `tq::hadamard64`, `tq::hadamard_side`; `src/gemm_i8.cu` `prologue_i8` (`had` 0/1/2, `nb` rounded up, entries past K zero and never stored), `row_scales8` / `finish8` (64-point epilogue), `Tiling::T64X4` + `launch_k`, `layout` (K % 128 -> 4 k-tile chunks; xq blocks rounded up), `check_sides`, the entry points (K % 64). `ggml/src/ggml-cuda/trellis.cu` `trellis_op::i8_in_fused` / `i8_out_fused` / `i8_flags`, `ggml_cuda_trellis_id_card` (K % 64, 64- or 128-point sides), `ggml_cuda_op_trellis_id_card`.
+- **Where (Vulkan):** `vulkan-shaders/trellis_q8_runs.comp` (new; specialization L = 64 / 128), `vulkan-shaders-gen.cpp`; `ggml-vulkan-types.h` `pipeline_trellis_q8_runs[2]`; `ggml-vulkan-push-constants.h` `vk_op_trellis_q8_runs_push_constants`; `ggml-vulkan.cpp` pipeline creation (after `trellis_q8`) and `ggml_vk_trellis` (`q8_runs`: input side skipped, dispatched in the `mvq` branch). Key `LAMPLIGHT_TRELLIS_VK_Q8_RUNS=0`.
+- **Words:** CUDA: shapes that ran the host path now run the int8 card path (the same rounding the card path already has for 128-point sides). Vulkan: same bits fused or not (test).
+- **Re-check on rebase:** ours only (0139's libtrellis additions and trellis shaders).
+- **Tests:** `tests/test-trellis` (expert modes 2 and 3: 384 -> 320 with a 128-point input and 64-point output side, 320 -> 384 the other way round), `lamplight/tests/nemotron-cut-trellis.py` (a cut tiny Nemotron-H with TRL2-4 experts in that shape: loads, CPU KLD 2e-6 against the decoded file, Vulkan fused = unfused). `tests/test-backend-ops` (eval: the same two shapes as experts; perf: Cascade's real expert shapes, TRL3/TRL4 against Q2_0). CUDA: compiled only (sm_120); card kit `lamplight/bench/trl64/` (`Standin-Runs: kit:trl64`: test-trellis and test-backend-ops on CUDA's card path, the old host path and Vulkan, perf of Cascade's experts).
+
+### 0409-cascade3-bench: Nemotron-Labs Cascade 3 on one rented card (stand-in kit, no engine change)
+- **Where:** `lamplight/bench/cascade3/` (`pod-bench.sh`, `summarize.py`, `tool.py`, `CONTEXT.md`), run by `lamplight/bench/standin/pod-bench.sh`'s `kit:` hook.
+- **Words:** no engine change.
+- **Re-check on rebase:** nothing in llama.cpp; the Q8_0 file's URL.
+- **Tests:** the kit itself (`bash -n`, `summarize.py` on an empty folder).
+
+### 0396-nemotron-cut-experts: cut Nemotron-H MoE brains (WickTrim) with a different expert count per layer
+- **Where:** `conversion/nemotron.py` `NemotronHModel._layer_expert_counts` (config `num_experts_per_layer` or router rows), used by `modify_tensors`' expert merge and `set_gguf_parameters` (count and top-k arrays when they differ); `src/models/nemotron-h.cpp` `load_arch_tensors`, the MoE branch: router rows must equal `n_expert_layer(i)` when `n_expert_varies()`.
+- **Words:** uncut files unchanged; a cut file gives its own (exact) odds.
+- **Re-check on rebase:** upstream's per-layer router sizing in `nemotron-h.cpp` (Puzzle); 0312's `n_expert_varies` refusals in `llama-context.cpp`, `llama-expert-tiers.cpp`, `llama-adapter.cpp`.
+- **Tests:** `lamplight/tests/nemotron-cut-hf-match.py`.
+
+### 0395-nemotron-cascade-3: Nemotron-Labs Cascade 3's chat template and test (no engine change)
+- **Where:** `models/templates/nvidia-Nemotron-Labs-Cascade-3-30B-A3B.jinja` (new, the release's template); `tests/test-chat.cpp`, the block after NVIDIA Nemotron-3 Nano. The brain runs on `nemotron_h_moe` as it is (`src/models/nemotron-h.cpp`, `conversion/nemotron.py` `NemotronHModel`); its template is picked up by `common/chat.cpp`'s Qwen3-Coder check.
+- **Words:** no engine change; same words.
+- **Re-check on rebase:** drop it if upstream adds the same template; keep the test block.
+- **Tests:** `test-chat` (Cascade 3 block).
+
 ### 0393-ram-cache-pressure: the RAM cache gives RAM back by itself mid-step (LLAMA_MOE_RAM_CACHE_FREE_MIB)
 - **Where:** `src/llama-moe-cache.cpp` `rp_*` members (after `rc_bytes`), `rp_init` (called after `rc_init`), `rp_tick` (before `rc_shrink`), called after `rf_tick` in `copy()` and `ip_copy()`, and at the start of `dr_copy_flush`; report line after the RAM cache's in `log_stats`. `llama_moe_cache::set_ram_drain` (`src/llama-moe-cache.h`), set right after both `make_unique<llama_moe_cache>` in `src/llama-context.cpp` to `stream_ahead_drain`. `tools/server/server-guppi.cpp` `guppi_plan_load` (after the 0350/0363 drive block: sets the key to `ram_keep`), `guppi_live::tick` (`rc_seen_mib`, `server-guppi.h`: an engine cut starts the hold).
 - **Words:** fewer experts in RAM; the same bytes go up; same words.
@@ -1859,6 +1884,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** thread count only; same words.
 - **Re-check on rebase:** `postprocess_cpu_params` (`common/arg.cpp`) still fills the default before `guppi_plan_load`.
 - **Tests:** `lamplight/tests/guppi.py` (0362 row).
+
+### 0391-stockrace-bench: Lamplight against stock llama.cpp on the main brain (no engine change)
+- **Where:** `lamplight/bench/stockrace/` (`pod-bench.sh`, `load.py`, `summarize.py`, `CONTEXT.md`, `README.md`), run by the stand-in's `lamplight/bench/standin/pod-bench.sh` `kit:<name>` case. Builds Lamplight and stock llama.cpp (CUDA, Vulkan) on the pod; rows Lc Sc Lv Sv Tc Tv Hc Hv.
+- **Words:** no engine change. The kit compares each row's words with the Lamplight row of its backend (reported only: stock's sampling and step sizes may differ).
+- **Re-check on rebase:** none (bench only). Move `UP_REF` to the newest stock tag when racing again; check stock's `--spec-type draft-mtp` and `--spec-draft-n-max` names.
+- **Tests:** the kit is the test (a rented card).
 
 ### 0356-nemochonk-bench: Mistral 5 Nano bench kit (no engine change)
 - **Where:** `lamplight/bench/nemochonk/` (`pod-bench.sh`, `summarize.py`, `CONTEXT.md`, `README.md`), run by the stand-in's `lamplight/bench/standin/pod-bench.sh` `kit:<name>` case. Builds Lamplight, stock llama.cpp and chonk.cpp on the pod; rows l1 c1 l2 u1 r1 r2 c2 u2 v1 v2 x2.

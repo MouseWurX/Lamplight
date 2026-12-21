@@ -1,0 +1,92 @@
+#version 450
+
+// Lamplight 0410: trellis_runs' input side (one run of L = 64 or 128 entries: x times pre, the normalised Sylvester
+// butterflies) and trellis_q8's int8 input of that run's L / 16 tiles in one workgroup, as libtrellis' tq_gemm_i8 fuses
+// the 64- and 128-point input sides into its prologue on CUDA. One workgroup per (run, row); no scratch row between.
+// Rows are tokens (dense, no gather) or picks r = first + t of coded experts (x row of the pick's token and slot, pre
+// and s16 of its expert). The stored words and scales are trellis_q8's, from the same floats in the same order as
+// trellis_runs followed by trellis_q8.
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(constant_id = 0) const uint L = 128;
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter {
+    uint K;
+    uint s_offset;  // halves
+    uint v_offset;  // pre: floats
+    uint experts;   // 1: rows are picks, pre and s16 per expert (K and K / 16 apart)
+    uint first;
+    uint e_used;
+    uint e_nb1;
+    uint i_offset;  // ids: ints
+    uint x_offset;  // x: floats, strides in floats, ne1 / ne2 for the row of row c (trellis_side.glsl's trellis_x_row)
+    uint x_nb1;
+    uint x_nb2;
+    uint x_nb3;
+    uint x_ne1;
+    uint x_ne2;
+    float scale;    // fp32(L^-0.5)
+} p;
+
+layout(binding = 0, std430) readonly buffer S { float16_t data_s[]; };
+layout(binding = 1, std430) readonly buffer X { float data_x[]; };
+layout(binding = 2, std430) readonly buffer V { float data_v[]; };
+layout(binding = 3, std430) writeonly buffer XQ { uint data_xq[]; };
+layout(binding = 4, std430) writeonly buffer XS { float data_xs[]; };
+layout(binding = 5, std430) readonly buffer I { int data_i[]; };
+
+shared float sh[L];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint base = gl_WorkGroupID.x * L;
+    const uint t = gl_WorkGroupID.y;
+    const uint kt = p.K / 16u;
+    const uint c = p.first + t;
+    const uint xrow = p.x_offset + (c % p.x_ne1) * p.x_nb1 + (c / p.x_ne1 % p.x_ne2) * p.x_nb2 + (c / (p.x_ne1 * p.x_ne2)) * p.x_nb3;
+    uint v0 = p.v_offset, s0 = p.s_offset;
+    if (p.experts != 0u) {
+        const uint e = uint(data_i[p.i_offset + (c / p.e_used) * p.e_nb1 + c % p.e_used]);
+        v0 += e * p.K;
+        s0 += e * kt;
+    }
+    for (uint e = tid; e < L; e += 64u) {
+        sh[e] = data_x[xrow + base + e] * data_v[v0 + base + e];
+    }
+    barrier();
+    [[unroll]] for (uint h = 1u; h < L; h *= 2u) {
+        for (uint j = tid; j < L / 2u; j += 64u) {
+            const uint i = (j / h) * (2u * h) + j % h;
+            const float a = sh[i], b = sh[i + h];
+            sh[i] = a + b;
+            sh[i + h] = a - b;
+        }
+        barrier();
+    }
+    // one tile of 16 entries per invocation, as trellis_q8
+    if (tid < L / 16u) {
+        const uint i = base / 16u + tid;
+        const float s = float(data_s[s0 + i]);
+        float u[16];
+        float mx = 0.0;
+        [[unroll]] for (uint k = 0; k < 16u; ++k) {
+            u[k] = (sh[16u * tid + k] * p.scale) * s;
+            mx = max(mx, abs(u[k]));
+        }
+        const float inv = mx > 0.0 ? 127.0 / mx : 0.0;
+        [[unroll]] for (uint c4 = 0; c4 < 4u; ++c4) {
+            const uint cc = 2u * c4;
+            const int b0 = clamp(int(round(u[cc] * inv)), -127, 127);
+            const int b1 = clamp(int(round(u[cc + 1u] * inv)), -127, 127);
+            const int b2 = clamp(int(round(u[cc + 8u] * inv)), -127, 127);
+            const int b3 = clamp(int(round(u[cc + 9u] * inv)), -127, 127);
+            data_xq[(t * kt + i) * 4u + c4] = (uint(b0) & 255u) | ((uint(b1) & 255u) << 8) | ((uint(b2) & 255u) << 16) |
+                                              ((uint(b3) & 255u) << 24);
+        }
+        data_xs[t * kt + i] = mx / 127.0;
+    }
+}

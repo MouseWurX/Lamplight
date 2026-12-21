@@ -359,8 +359,13 @@ static std::vector<float> run_hybrid(ggml_backend_t device, ggml_backend_t cpu, 
 // Lamplight 0139: coded experts (ggml_trellis_mul_mat_id) against each expert dequantized on its own
 // (ggml_trellis_dequantize_expert, the 2D decode on expert e's slice); n_x 1 is one input shared by the used experts.
 // Device results through backend allocations and transfers; the CPU also value by value with fp32 inputs
+// mode 0: no sides; 1: 128-point sides both ways; Lamplight 0410, Cascade 3's expert shapes in small: 2 (up) inputs
+// with a 128-point side, 320 outputs with a 64-point one; 3 (down) 320 inputs (not a multiple of 128) with a 64-point
+// side, outputs with a 128-point one
 static void run_experts(ggml_backend_t backend, int bits, int mode, int n_x, int tokens) {
-    const int K = mode ? 640 : 256, N = mode ? 256 : 128, E = 5, n_used = 2;
+    const int K = mode == 1 ? 640 : mode == 2 ? 384 : mode == 3 ? 320 : 256;
+    const int N = mode == 1 ? 256 : mode == 2 ? 320 : mode == 3 ? 384 : 128;
+    const int E = 5, n_used = 2;
     auto * ctx = ggml_init({64 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
     check(ctx != nullptr, "context allocation failed");
     auto type = static_cast<ggml_type>(GGML_TYPE_TRL1 + bits - 1);
@@ -370,7 +375,8 @@ static void run_experts(ggml_backend_t backend, int bits, int mode, int n_x, int
     auto * s = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, K / 16, E);
     auto * pre = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, E);
     auto * post = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, E);
-    const int32_t desc[] = {mode ? 1 : 0, mode ? 128 : 0, 1, mode ? 1 : 0, mode ? 128 : 0, 1, 1, N};
+    const int rows_block = mode == 2 ? 64 : 128, cols_block = mode == 3 ? 64 : 128;
+    const int32_t desc[] = {mode ? 1 : 0, mode ? rows_block : 0, 1, mode ? 1 : 0, mode ? cols_block : 0, 1, 1, N};
     auto * y = ggml_trellis_mul_mat_id(ctx, w, x, ids, s, pre, post, desc, 8);
     check(y->ne[0] == N && y->ne[1] == n_used && y->ne[2] == tokens, "expert op shape");
     const std::string name = ggml_backend_name(backend);
@@ -506,7 +512,7 @@ int main(int argc, char ** argv) {
         }
     }
     for (int bits = 1; bits <= 6; ++bits) {
-        for (int mode = 0; mode < 2; ++mode) {
+        for (int mode = 0; mode < 4; ++mode) {  // Lamplight 0410: modes 2 and 3
             for (int n_x : {1, 2}) {
                 for (int tokens : {1, 7, 35, 100}) {  // 100: some experts past the int8 products' thresholds
                     run_experts(cpu, bits, mode, n_x, tokens);
