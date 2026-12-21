@@ -8,6 +8,8 @@ row  engine                          write tok/s a/b/c        read tok/s c   loa
 q2c  CUDA, experts Q2_0 (fits)       199.1/199.4/199.4                3844   6       44162 MiB, 46068 MiB MemAvailable:   934406976 kB
 q2v  Vulkan, experts Q2_0 (fits)     184.2/181.5/181.5                5330   18      44501 MiB, 46068 MiB MemAvailable:   928838892 kB
 
+KLD vs Q8_0 (q2): mean 1.533053, same top 45.203%, PPL 48.214191 (a gauge only)
+KLD vs Q8_0 (n4): mean 0.049485, same top 89.621%, PPL 12.367906 (a gauge only)
 
 words q2v vs q2c prompt a: different (word 1: 'Write' vs 'This')
 words q2v vs q2c prompt b: different (word 1: 'I' vs 'A')
