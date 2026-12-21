@@ -95,6 +95,11 @@ struct guppi_live {
     // Lamplight 0386: the drive tier's RAM cache follows free RAM: under the free line it gives pieces back, and with
     // rc_grow_gap_mib more than the line free for rc_hold_ms it takes them again (LLAMA_GUPPI_RAM_CACHE_LIVE=0 off)
     bool    rc_live     = false;
+    // Lamplight 0387: any brain whose weights are read through the memory map: under the free line its mapped expert
+    // pages are dropped from RAM (they come back from the file as they are used), even mid-reply, at most every
+    // trim_live_ms (LLAMA_GUPPI_RAM_TRIM=0 off; LLAMA_GUPPI_RAM=1's own trim waits for an idle moment)
+    bool    trim_live   = false;
+    int64_t trim_live_ms = 10000;    // LLAMA_GUPPI_RAM_TRIM_EVERY_MS
     double  rc_grow_gap_mib = 4096;  // LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB
     int64_t rc_hold_ms  = 60000;     // LLAMA_GUPPI_RAM_CACHE_HOLD_MS
     int64_t rc_step_mib = 1024;      // LLAMA_GUPPI_RAM_CACHE_STEP_MIB: the most taken again a tick

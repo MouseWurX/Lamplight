@@ -14,6 +14,7 @@
 #   pins: trim_ram {"pin": N} pins ranked experts, {"unpin": N} gives the coldest back, pin again resumes;
 #   RAM watch (LLAMA_GUPPI_RAM=1): free RAM under the line unpins everything, plenty pins again;
 #   (0386) the drive tier's RAM cache gives RAM back under the free line and takes it again after a while, same words;
+#   (0387) any brain read through the map drops its mapped expert pages under the free line, mid-reply too, same words;
 #   weights first: the whole brain stays on the card while it holds LLAMA_GUPPI_CHAT_FLOOR (64K) of chat;
 #   the guesser (a draft brain) is measured and counted; over the card: warned, refused with GUPPI (MTP: guppi-mtp.py);
 #   Vulkan (0335): the warm-up reads one whole step (LLAMA_GUPPI_VK_WARM=0 off), LLAMA_GUPPI_VK_MARGIN_MIB raises the
@@ -310,6 +311,29 @@ try:
     r3 = plan_of(18396).get('live', {})
     stop(p)
     check('0386: LLAMA_GUPPI_RAM_CACHE_LIVE=0 leaves it as made', r3.get('ram_cache_live') is False and r3.get('ram_cache_mib') == r0.get('ram_cache_mib'), r3)
+
+    # ---- 0387: any brain read through the map: under the free line its mapped expert pages go back, mid-reply too ----
+    trf = os.path.join(WORK, 'ram-trim.txt'); open(trf, 'w').write('100000\n')
+    env = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '200',
+           'LLAMA_GUPPI_TEST_RAM_FREE': trf, 'LLAMA_GUPPI_PINNED': '0', 'LLAMA_GUPPI_RAM_TRIM_EVERY_MS': '500'}
+    p, log = serve(18397, env, ['-np', '1'])
+    time.sleep(0.8)
+    w0, _ = ask(18397, 24)
+    t0 = plan_of(18397).get('live', {})
+    open(trf, 'w').write('1000\n'); time.sleep(1.5)
+    w1, _ = ask(18397, 24)
+    t1 = plan_of(18397).get('live', {})
+    stop(p)
+    t = text(log)
+    check('0387: on by default; under the free line the mapped expert pages go back, same words',
+          t0.get('ram_trim_live') is True and 'dropped' in t and 'mapped expert tables' in t and w0[1] == w1[1] and w1[0] == 24, (t0.get('ram_trim_live'), t1.get('last')))
+    open(trf, 'w').write('100000\n')
+    p, log = serve(18397, {**env, 'LLAMA_GUPPI_RAM_TRIM': '0'}, ['-np', '1'])
+    time.sleep(0.5)
+    open(trf, 'w').write('1000\n'); time.sleep(1.2)
+    t2 = plan_of(18397).get('live', {})
+    stop(p)
+    check('0387: LLAMA_GUPPI_RAM_TRIM=0 drops nothing', t2.get('ram_trim_live') is False and 'mapped expert tables from the working set' not in text(log), t2)
 
     # ---- spill into shared RAM: the expert cache leaves more room and the context is made again ----
     spillf = os.path.join(WORK, 'spill.txt'); open(spillf, 'w').write('0\n')
