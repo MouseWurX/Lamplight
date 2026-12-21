@@ -16,7 +16,7 @@
 # Ops the backend lacks run on the processor behind it (the scheduler); the routing backward (MUL_MAT_ID_BACK,
 # GET_ROWS_BACK) must run on the backend asked for, and the line from the step says how many other ops did not.
 # Needs: pip install torch numpy. Prints PASS/FAIL lines, then ALL PASS or N FAILED.
-import os, struct, subprocess, sys, tempfile
+import glob, os, struct, subprocess, sys, tempfile
 
 import numpy as np
 import torch
@@ -37,10 +37,29 @@ def check(name, ok, detail=''):
     print(('PASS ' if ok else 'FAIL ') + name + ('' if ok or not detail else f'  ({detail})'), flush=True)
     fails += not ok
 
+def ggml_link_args(bindir):
+    # a shared build (BUILD_SHARED_LIBS=ON) keeps libggml*.so next to the programs; a static one (the stand-in pod's)
+    # keeps libggml*.a under <build>/ggml/src, and then every backend's own libraries must be linked too
+    if glob.glob(os.path.join(bindir, 'libggml.so*')) or glob.glob(os.path.join(bindir, 'ggml.dll')):
+        return ['-L', bindir, '-lggml', '-lggml-base', '-lggml-cpu', f'-Wl,-rpath,{bindir}']
+    libs = {}
+    for a in glob.glob(os.path.join(bindir, '..', 'ggml', 'src', '**', 'libggml*.a'), recursive=True):
+        libs.setdefault(os.path.basename(a)[3:-2], os.path.abspath(a))
+    if 'ggml' not in libs:
+        sys.exit(f'no libggml.so in {bindir} and no libggml.a under {bindir}/../ggml/src')
+    order = ['ggml'] + sorted(k for k in libs if k not in ('ggml', 'ggml-cpu', 'ggml-base')) + ['ggml-cpu', 'ggml-base']
+    args = ['-Wl,--start-group'] + [libs[k] for k in order if k in libs] + ['-Wl,--end-group']
+    if 'ggml-cuda' in libs:
+        cuda = os.environ.get('CUDA_PATH') or '/usr/local/cuda'
+        args += ['-L', os.path.join(cuda, 'lib64'), '-L', os.path.join(cuda, 'lib64', 'stubs'),
+                 '-lcudart', '-lcublas', '-lcublasLt', '-lcuda', '-lrt', f'-Wl,-rpath,{os.path.join(cuda, "lib64")}']
+    if 'ggml-vulkan' in libs:
+        args += ['-lvulkan']
+    return args + ['-fopenmp', '-lpthread', '-ldl', '-lm']
+
 exe = os.path.join(WORK, 'moe-backward-step')
 subprocess.check_call(['c++', '-std=c++17', '-O2', os.path.join(HERE, 'moe-backward-step.cpp'), '-o', exe,
-                       '-I', os.path.join(SRC, 'ggml', 'include'), '-L', BIN, '-lggml', '-lggml-base', '-lggml-cpu',
-                       f'-Wl,-rpath,{BIN}'])
+                       '-I', os.path.join(SRC, 'ggml', 'include')] + ggml_link_args(BIN))
 
 def case(backend, name, *, n_embd=256, n_ff=256, E=16, n_used=4, T=9, gating=0, norm_w=0, wtype='f32', bias=0,
          w_scale=1.0, norm_eps=1e-20, seed=0):

@@ -218,6 +218,35 @@ __device__ __forceinline__ void hadamard128(float (&v)[4], int lane) {
     v[0] = a + c, v[1] = b + d, v[2] = a - c, v[3] = b - d;                          // h = 64
 }
 
+// Lamplight 0410: the unnormalised 64-point Hadamard of each half of a warp's 128 entries (entry lane + 32 i: v[0], v[1]
+// are the first 64, v[2], v[3] the second), hadamard128's stages h < 64; the halves never mix
+__device__ __forceinline__ void hadamard64(float (&v)[4], int lane) {
+#pragma unroll
+    for (int h = 1; h < 32; h *= 2) {
+        const bool hi = lane & h;
+#pragma unroll
+        for (int m = 0; m < 4; ++m) {
+            const float o = __shfl_xor_sync(0xffffffffu, v[m], h);
+            v[m] = hi ? o - v[m] : v[m] + o;
+        }
+    }
+    const float a = v[0] + v[1], b = v[0] - v[1], c = v[2] + v[3], d = v[2] - v[3];  // h = 32
+    v[0] = a, v[1] = b, v[2] = c, v[3] = d;
+}
+
+// Lamplight 0410: a fused blockwise side of 128 (had 1) or 64 (had 2) points over a warp's 128 entries, normalised
+__device__ __forceinline__ void hadamard_side(float (&v)[4], int lane, int had) {
+    if (had == 1) {
+        hadamard128(v, lane);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) v[i] *= 0.08838834764831845f;
+    } else if (had == 2) {
+        hadamard64(v, lane);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) v[i] *= 0.125f;
+    }
+}
+
 // The butterflies of one row's block of B entries (256-4096) by a CTA of THREADS threads, each holding B / THREADS
 // entries: stages h < 32 by shuffles, the next ones up to h = 512 by shuffles again after a transpose in shared memory
 // (rows padded against bank conflicts), the rest in registers; each thread rewrites only the cells it read, so the

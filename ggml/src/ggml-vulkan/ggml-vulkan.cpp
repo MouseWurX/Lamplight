@@ -4202,6 +4202,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         }
         ggml_vk_create_pipeline(device, device->pipeline_trellis_q8, "trellis_q8", trellis_q8_len, trellis_q8_data, "main", 5,
                                 sizeof(vk_op_trellis_q8_push_constants), {64, 1, 1}, {}, 1);
+        // Lamplight 0410: the input side fused into the int8 input, runs of 64 and 128
+        ggml_vk_create_pipeline(device, device->pipeline_trellis_q8_runs[0], "trellis_q8_runs_64", trellis_q8_runs_len, trellis_q8_runs_data, "main", 6,
+                                sizeof(vk_op_trellis_q8_runs_push_constants), {1, 1, 1}, { 64u }, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_trellis_q8_runs[1], "trellis_q8_runs_128", trellis_q8_runs_len, trellis_q8_runs_data, "main", 6,
+                                sizeof(vk_op_trellis_q8_runs_push_constants), {1, 1, 1}, { 128u }, 1);
         ggml_vk_create_pipeline(device, device->pipeline_trellis_sort, "trellis_sort", trellis_sort_len, trellis_sort_data, "main", 2,
                                 sizeof(vk_op_trellis_sort_push_constants), {1, 1, 1}, {}, 1);
         {
@@ -8522,13 +8527,22 @@ static void ggml_vk_trellis(ggml_backend_vk_context * ctx, vk_context & subctx, 
         ggml_vk_dispatch_pipeline(ctx, subctx, device->pipeline_trellis_io, { src, v, g, out }, pc, { pc.n, tc, 1 });
     };
 
+    // Lamplight 0410: with the int8 GEMV, a 64- or 128-point input side (no gather) runs inside the int8 input's
+    // dispatch (trellis_q8_runs), as tq_gemm_i8 fuses it on CUDA; LAMPLIGHT_TRELLIS_VK_Q8_RUNS=0 keeps them apart
+    static const bool q8_runs_on = [] {
+        const char * e = getenv("LAMPLIGHT_TRELLIS_VK_Q8_RUNS");
+        return e == nullptr || atoi(e) != 0;
+    }();
+    const bool q8_runs = mvq && q8_runs_on && !pin && cols.kind == 1 && cols.m == 1 && (cols.run == 64 || cols.run == 128) &&
+                         device->pipeline_trellis_q8_runs[cols.run == 128 ? 1 : 0] != nullptr;
+
     for (uint32_t first = 0; first < T; first += Tc) {
         const uint32_t tc = std::min(Tc, T - first);
         base.first = first;
 
         // input side: A = T_cols(pre * gather_pin(x))
         vk_subbuffer in = A;
-        {
+        if (!q8_runs) {
             vk_op_trellis_side_push_constants pc = side_pc(K, cols, nullptr, 0);
             pc.v_offset = pre_off;
             pc.g_offset = ids ? ids_off : pin_off;
@@ -8587,7 +8601,14 @@ static void ggml_vk_trellis(ggml_backend_vk_context * ctx, vk_context & subctx, 
                 ggml_vk_sync_buffers(ctx, subctx);
             }
         } else if (mvq) {
-            {
+            if (q8_runs) {
+                vk_pipeline & qp = device->pipeline_trellis_q8_runs[cols.run == 128 ? 1 : 0];
+                const vk_op_trellis_q8_runs_push_constants qpc = { K, s_off, pre_off, ids ? 1u : 0u, first, base.e_used, base.e_nb1, ids_off,
+                                                                   base.x_offset, base.x_nb1, base.x_nb2, base.x_nb3, base.x_ne1, base.x_ne2,
+                                                                   (float) std::pow((double) cols.run, -0.5) };
+                ggml_pipeline_request_descriptor_sets(ctx, qp, 1);
+                ggml_vk_dispatch_pipeline(ctx, subctx, qp, { sb, xb, preb, XQ, XS, idsb }, qpc, { K / cols.run, tc, 1 });
+            } else {
                 const vk_op_trellis_q8_push_constants qpc = { K, s_off, ids ? 1u : 0u, first, base.e_used, base.e_nb1, ids_off };
                 ggml_pipeline_request_descriptor_sets(ctx, device->pipeline_trellis_q8, 1);
                 ggml_vk_dispatch_pipeline(ctx, subctx, device->pipeline_trellis_q8, { sb, in, XQ, XS, idsb }, qpc, { K / 16, tc, 1 });

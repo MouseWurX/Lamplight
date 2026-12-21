@@ -71,15 +71,15 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
-- [Brain families and file types](#brain-families-and-file-types) (29)
+- [Brain families and file types](#brain-families-and-file-types) (30)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (71)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (72)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (44)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (34)
 - [Loading, RAM and power](#loading-ram-and-power) (10)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
-- [Other](#other) (22)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (15)
+- [Other](#other) (23)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -152,6 +152,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0312 ergo | Amazon Ergo, and cut Ergo with a different expert count per layer | - | on for that brain's files | - | all | card (partly; note says some is unmeasured) | upstream #33485, #33735, Forge | not in a commit (notes only) |
 | 0322 inkling-f16-bias | on by default since its card test (lossless and faster); LLAMA_INKLING_F16_BIAS=0 turns it off. With flash attention and an f16 mask,... | `LLAMA_INKLING_F16_BIAS=0` | on | - | all | card | Lamplight | not in a commit (notes only) |
 | 0330 refusal-dial-inkling | Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off) | `--control-vector`, `POST /context` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0410 trellis-had64 | coded experts with 64-point sides and K % 128 == 64 on the card path (CUDA), fused input side on Vulkan | `LAMPLIGHT_TRELLIS_VK_Q8_RUNS=0` | on for that brain's files | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Guessing ahead (MTP, drafts, n-gram, trees)
 
@@ -249,7 +250,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0380 vk-pinned-not-spill | Vulkan's pinned host memory isn't counted as a spill | - | ? | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0382 moe-drive-layer-copy | long reads' layer copies read from the drive tier, not the map (LLAMA_MOE_DRIVE_LAYER_COPY) | `LLAMA_MOE_DRIVE_LAYER_COPY=0`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0383 guppi-vk-pinned | pinned load on by default on Vulkan too, with a bigger cache-fill spare (LLAMA_GUPPI_VK_PINNED_SPARE_MIB) | `LLAMA_GUPPI_VK_PINNED_SPARE_MIB`, `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`, `LLAMA_GUPPI_PINNED=0`, `LLAMA_GUPPI_MARGIN_MIB` | on | - | Vulkan | card | Lamplight | not in a commit (notes only) |
-| 0406 moe-backward | the expert routing backward pass (GGML_OP_MUL_MAT_ID_BACK, batched GET_ROWS_BACK) | - | ? | - | all | card | Lamplight | not in a commit (notes only) |
+| 0396 nemotron-cut-experts | cut Nemotron-H MoE brains (WickTrim) with a different expert count per layer | - | ? | - | all | card (partly; note says some is unmeasured) | upstream, Forge | not in a commit (notes only) |
+| 0406 moe-backward | the expert routing backward pass (GGML_OP_MUL_MAT_ID_BACK, batched GET_ROWS_BACK) | - | ? | - | all | card | upstream | not in a commit (notes only) |
 | 0407 moe-backward-cuda | MUL_MAT_ID_BACK and batched GET_ROWS_BACK on CUDA | - | ? | - | CUDA | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0408 moe-backward-vulkan | MUL_MAT_ID_BACK and batched GET_ROWS_BACK on Vulkan | - | ? | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
@@ -402,6 +404,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0323 icm-cleanup | routing guide, folder contracts, named-paths check (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 | 0357 one-main-branch | `lamplight` is the one main branch (no engine change) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
 | 0360 standin-cards | a stand-in request picks its cards (Standin-Card, no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0409 cascade3-bench | Nemotron-Labs Cascade 3 on one rented card (stand-in kit, no engine change) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Other
 
@@ -423,6 +426,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0370 borrow-sync | queued cache copies finish before a borrowed step's inputs are set (on) | `LLAMA_MOE_CACHE_BORROW_SYNC=0` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0379 mem-watch | RAM report lines while answering (LLAMA_LOAD_MEM_REPORT=1) | `LLAMA_LOAD_MEM_REPORT=1`, `LLAMA_LOAD_MEM_WATCH_MIB` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
 | 0389 lookahead-drive-skip | guesses on the drive alone are left to the drive tier (LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP) | `LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP=0`, `LLAMA_MOE_ROUTE_AHEAD=1` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0395 nemotron-cascade-3 | Nemotron-Labs Cascade 3's chat template and test (no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0397 grad-ops | backward cases for sigmoid, tanh, clamp, concat, pad | - | ? | - | all | tests only (no card noted) | upstream | not in a commit (notes only) |
 | 0398 grad-stats | llama-grad-stats, calibration gradients (output-side Fisher numbers) | `LLAMA_GRAD_OPS=1`, `LLAMA_GRAD_DUMP=file`, `--grad-sample`, `--grad-span` | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0399 grad-outprod-q | OUT_PROD with quantized or F16 weights on CUDA and Vulkan | - | ? | - | all | not on a card yet | Lamplight | not in a commit (notes only) |

@@ -592,6 +592,19 @@ class NemotronHModel(GraniteHybridModel):
             if (n_experts_used := self.hparams.get("num_experts_per_tok")) is not None:
                 self.gguf_writer.add_expert_used_count(n_experts_used)
 
+            # Lamplight 0396: a cut brain (WickTrim, Forge: experts taken out of some MoE layers) has a different
+            # expert count per layer. Write the counts per layer (0 for Mamba and attention layers), and the top-k
+            # per layer to match, so the loader checks each layer's tensors against its own count.
+            counts = self._layer_expert_counts()
+            moe = [counts[il] for il in self._mlp_layers]
+            if moe and len(set(moe + [self.hparams["n_routed_experts"]])) > 1:
+                n_used = self.hparams["num_experts_per_tok"]
+                if min(moe) < n_used:
+                    raise ValueError(f"NemotronH: a layer keeps {min(moe)} experts, fewer than the {n_used} it picks for each word")
+                self.gguf_writer.add_expert_count([counts[il] if il in self._mlp_layers else 0 for il in range(self.block_count)])
+                self.gguf_writer.add_expert_used_count([n_used if il in self._mlp_layers else 0 for il in range(self.block_count)])
+                logger.info(f"NemotronH: experts per layer differ (a cut brain): {min(moe)} to {max(moe)}")
+
             if (latent_size := self.hparams.get("moe_latent_size")) is not None:
                 self.gguf_writer.add_moe_latent_size(latent_size)
 
@@ -722,8 +735,8 @@ class NemotronHModel(GraniteHybridModel):
                 return
 
             if name.find("mixer.experts") != -1:
-                n_experts = self.hparams["n_routed_experts"]
                 assert bid is not None
+                n_experts = self._layer_expert_counts()[bid]  # Lamplight 0396: a cut layer keeps fewer
 
                 if self._experts is None:
                     self._experts = [{} for _ in range(self.block_count)]
@@ -749,6 +762,45 @@ class NemotronHModel(GraniteHybridModel):
                     return
 
         yield from super().modify_tensors(data_torch, name, bid)
+
+    def _layer_expert_counts(self) -> list[int]:
+        """Lamplight 0396: routed experts stored for each block. From config.json's "num_experts_per_layer" (one per
+        layer, 0 for layers with no experts; the folded MTP block, if any, may be left off) or, with none, from the
+        stored tensors: the router's rows, else the expert indices present. A cut checkpoint stores only the kept
+        experts, numbered 0..n-1 in kept order, with the router's rows and correction bias cut to match."""
+        if (cached := getattr(self, "_expert_counts", None)) is not None:
+            return cached
+        n_all = int(self.hparams.get("n_routed_experts") or 0)
+        if getattr(self, "_mlp_layers", None) is None:  # Puzzle: one count for every block
+            return [n_all] * self.block_count
+        counts = [n_all if il in self._mlp_layers else 0 for il in range(self.block_count)]
+        if (per_layer := self.hparams.get("num_experts_per_layer")) is not None:
+            per_layer = [int(c) for c in per_layer]
+            if len(per_layer) not in (self.block_count, self.block_count - (self._mtp_bid is not None)):
+                raise ValueError(f"NemotronH: num_experts_per_layer has {len(per_layer)} entries, the model has {self.block_count} layers")
+            for il, c in enumerate(per_layer):
+                if il in self._mlp_layers:
+                    counts[il] = c
+                elif c != 0:
+                    raise ValueError(f"NemotronH: num_experts_per_layer gives {c} experts to layer {il}, which has none")
+        else:
+            seen: dict[int, set[int]] = {}
+            rows: dict[int, int] = {}
+            for key, fn in self.model_tensors.items():
+                if (mt := re.match(r"(?:backbone|model)\.layers\.(\d+)\.mixer\.experts\.(\d+)\.up_proj\.weight$", key)):
+                    seen.setdefault(int(mt.group(1)), set()).add(int(mt.group(2)))
+                elif (mt := re.match(r"(?:backbone|model)\.layers\.(\d+)\.mixer\.gate\.weight$", key)):
+                    rows[int(mt.group(1))] = int(fn().shape[0])
+            for il in self._mlp_layers:
+                if il in rows:
+                    counts[il] = rows[il]
+                elif il in seen:
+                    counts[il] = len(seen[il])
+        for il in self._mlp_layers:
+            if counts[il] > n_all:
+                raise ValueError(f"NemotronH: layer {il} has {counts[il]} experts, more than n_routed_experts ({n_all})")
+        self._expert_counts = counts
+        return counts
 
     def prepare_tensors(self):
         super().prepare_tensors()

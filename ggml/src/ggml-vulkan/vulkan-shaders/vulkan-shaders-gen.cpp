@@ -1177,6 +1177,7 @@ void process_shaders() {
     string_to_spv("trellis_scale", "trellis_scale.comp", {});
     string_to_spv("trellis_scale_f16", "trellis_scale_f16.comp", {});
     string_to_spv("trellis_q8", "trellis_q8.comp", {});
+    string_to_spv("trellis_q8_runs", "trellis_q8_runs.comp", {});  // Lamplight 0410
     string_to_spv("trellis_sort", "trellis_sort.comp", {});
     string_to_spv("trellis_mvq", "trellis_mvq.comp", {});
 #if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)

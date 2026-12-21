@@ -1020,6 +1020,7 @@ struct vk_device_struct {
     // Lamplight 0139: the integer-dot GEMV (dense and experts, 1/2/4/8 rows a workgroup), its int8 input, the expert sort
     vk_pipeline pipeline_trellis_mvq[6][4][2];
     vk_pipeline pipeline_trellis_q8;
+    vk_pipeline pipeline_trellis_q8_runs[2]; // Lamplight 0410: input side of 64 / 128 points fused into trellis_q8
     vk_pipeline pipeline_trellis_mv2[6][4]; // Lamplight 0139: the staged GEMV (LAMPLIGHT_TRELLIS_VK_MV=2)
     vk_pipeline pipeline_trellis_mv3[6][4]; // Lamplight 0139: the prefetching GEMV (LAMPLIGHT_TRELLIS_VK_MV=3)
     vk_pipeline pipeline_trellis_sort;

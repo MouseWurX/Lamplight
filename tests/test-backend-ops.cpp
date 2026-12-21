@@ -1968,6 +1968,14 @@ struct test_case {
         }
 
         initialize_tensors(ctx.get()); // Randomizes all tensors (including gradients).
+
+        // Lamplight 0406: the same rule as eval mode (TAG_MUL_MAT_ID_SKIP): CUDA's forward MUL_MAT_ID does not take -1 ids
+        if (backend_lacks_skipped_ids(backend, gf)) {
+            output_printer->print_operation(test_operation_info(op_desc(out), vars(), ggml_backend_name(backend),
+                                                                test_status_t::NOT_SUPPORTED, "skipped ids"));
+            return true;
+        }
+
         ggml_graph_reset(gb);    // Sets gradients to 1 if loss, 0 otherwise.
 
         ggml_status status = ggml_backend_graph_compute(backend, gf);
@@ -12036,6 +12044,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             for (bool b : {true, false}) {
                 test_cases.emplace_back(new test_trellis_id(type, 256, 128, 6, 2, b, t, {0, 0, 1}, {0, 0, 1}));
                 test_cases.emplace_back(new test_trellis_id(type, 640, 256, 6, 3, b, t, {1, 128, 1}, {1, 128, 1}));
+                // Lamplight 0410: Cascade 3's WickTrim sides in small: 64-point sides, and inputs a multiple of 64
+                // but not of 128 (up 384 -> 320, down 320 -> 384)
+                test_cases.emplace_back(new test_trellis_id(type, 384, 320, 6, 3, b, t, {1, 64, 1}, {1, 128, 1}));
+                test_cases.emplace_back(new test_trellis_id(type, 320, 384, 6, 3, b, t, {1, 128, 1}, {1, 64, 1}));
             }
         }
         for (const trellis_side & cols : std::vector<trellis_side>{ {0, 0, 1}, {1, 128, 1}, {2, 0, 1} }) {
@@ -14993,6 +15005,15 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
             test_cases.emplace_back(new test_trellis_id(type, 2560, 640, 64, 8, true, t, {1, 128, 1}, {1, 128, 1}));
             test_cases.emplace_back(new test_trellis_id(type, 640, 2560, 64, 8, false, t, {1, 128, 1}, {1, 128, 1}));
         }
+        // Lamplight 0410: Nemotron-Labs Cascade 3's experts as Models' WickTrim codes them: 128 of them with 6 used,
+        // up 2688 -> 1856 (128-point input side, 64-point output side), down 1856 -> 2688 (64-point input side);
+        // against Q2_0 experts (the stock type whose block fits both rows)
+        for (ggml_type type : {GGML_TYPE_TRL3, GGML_TYPE_TRL4}) {
+            test_cases.emplace_back(new test_trellis_id(type, 2688, 1856, 128, 6, true, t, {1, 64, 1}, {1, 128, 1}));
+            test_cases.emplace_back(new test_trellis_id(type, 1856, 2688, 128, 6, false, t, {1, 128, 1}, {1, 64, 1}));
+        }
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q2_0, GGML_TYPE_F32, 128, 6, true, 1856, t, 2688));
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q2_0, GGML_TYPE_F32, 128, 6, false, 2688, t, 1856));
         for (ggml_type type : {GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K}) {
             test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 64, 8, true, 640, t, 2560));
         }

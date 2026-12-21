@@ -132,6 +132,13 @@ Measured Dec 8 with transformers 5.27's ErgoForCausalLM (`trainable-roundtrip.py
   load a cut checkpoint (one `num_experts` for every layer), so training a cut brain needs either Forge's own loader
   or padding each layer back to the largest count with never-picked experts (router bias -1e4 reproduces the cut
   brain's odds exactly, checked in `ergo-hf-match.py`).
+- **Cut Nemotron-H MoE (WickTrim on Nemotron-Labs Cascade 3 / Nemotron 3 Nano, 0396).** The same idea: store only the
+  kept experts of each layer as `backbone.layers.N.mixer.experts.K.{up,down}_proj.weight`, K = 0..n-1 in kept order,
+  with `mixer.gate.weight` rows and `mixer.gate.e_score_correction_bias` cut to match, and either set
+  `num_experts_per_layer` in config.json (one per layer, 0 for Mamba and attention layers) or leave it out (the
+  converter reads the router rows). Stock transformers loads one `n_routed_experts` for every layer, so to train a
+  cut brain pad each layer back with never-picked experts (correction bias -1e4 gives the cut brain's odds exactly:
+  the bias only chooses, the weights come from the unbiased sigmoid; checked in `nemotron-cut-hf-match.py`).
 
 ## Rules for Forge: load, train, convert back
 
