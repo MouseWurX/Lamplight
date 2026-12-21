@@ -30,10 +30,21 @@
    "ok": true,
    "line": "2/2 backends passed",
    "fails": []
+  },
+  "lt-moeb-vk-torch": {
+   "exit": "1",
+   "ok": false,
+   "line": "2 FAILED",
+   "fails": [
+    "FAIL Vulkan0 softmax over the picks, 33 tokens: layer output matches PyTorch (rel 2.42e-03 <= 0.002)",
+    "FAIL Vulkan0 softmax over the picks, 33 tokens: input gradient matches PyTorch (rel 5.35e-03 <= 0.002)",
+    "2 FAILED"
+   ]
   }
  },
  "checks": [
-  "lt-moeb-cuda-torch: exit 1"
+  "lt-moeb-cuda-torch: exit 1",
+  "lt-moeb-vk-torch: exit 1"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }
