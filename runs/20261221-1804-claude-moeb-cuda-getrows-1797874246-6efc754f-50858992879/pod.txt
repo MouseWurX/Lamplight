@@ -1,0 +1,4 @@
+pod ow59s16b9cqed5
+price 0.39
+minutes 24.4
+spent_usd_about 0.16
