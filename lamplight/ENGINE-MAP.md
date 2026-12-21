@@ -1657,6 +1657,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0378-guppi-pinned-cuda: pinned load on by default again, not on Vulkan (LLAMA_GUPPI_PINNED)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, the 0371/0374 block: `pin_want` = `LLAMA_GUPPI_PINNED=1`, or the key unset and no Vulkan device (`vk_dev`); then load mode none, the in-graph lookup (0366) and 0377's stream follow as before.
+- **Words:** same words as the memory map (npc vk-ra6, md5).
+- **Re-check on rebase:** ours only (0371, 0374, 0377).
+- **Tests:** `lamplight/tests/guppi.py` (0378 row; 0371/0374 rows use `LLAMA_GUPPI_PINNED=0` for the mapped side).
+
 ### 0377-guppi-pinned-stream: a pinned load reads the experts past the file cache (LLAMA_GUPPI_PINNED_STREAM)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after 0371/0374's in-graph block: with `p.load_mode == LLAMA_LOAD_MODE_NONE` on the card, sets `LLAMA_LOAD_STREAM=1` (read live since 0374 by `src/llama-load-stream.cpp` `llama_load_stream_on`; used in `src/llama-model-loader.cpp` `load_all_data` `stream_read`, unbuffered reads of RAM tensors of 8 MiB or more when mmap is off).
 - **Words:** same bytes into the same buffers; same words.
