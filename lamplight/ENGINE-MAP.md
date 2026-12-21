@@ -1669,6 +1669,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0410-trellis-had64: coded experts with 64-point sides and K % 128 == 64 on the card path (CUDA), fused input side on Vulkan
+- **Where (CUDA):** `ggml/src/ggml-cuda/libtrellis/include/libtrellis.h` `TQ_HAD64_OUT` / `TQ_HAD64_IN` (Lamplight additions block); `src/common.cuh` `tq::hadamard64`, `tq::hadamard_side`; `src/gemm_i8.cu` `prologue_i8` (`had` 0/1/2, `nb` rounded up, entries past K zero and never stored), `row_scales8` / `finish8` (64-point epilogue), `Tiling::T64X4` + `launch_k`, `layout` (K % 128 -> 4 k-tile chunks; xq blocks rounded up), `check_sides`, the entry points (K % 64). `ggml/src/ggml-cuda/trellis.cu` `trellis_op::i8_in_fused` / `i8_out_fused` / `i8_flags`, `ggml_cuda_trellis_id_card` (K % 64, 64- or 128-point sides), `ggml_cuda_op_trellis_id_card`.
+- **Where (Vulkan):** `vulkan-shaders/trellis_q8_runs.comp` (new; specialization L = 64 / 128), `vulkan-shaders-gen.cpp`; `ggml-vulkan-types.h` `pipeline_trellis_q8_runs[2]`; `ggml-vulkan-push-constants.h` `vk_op_trellis_q8_runs_push_constants`; `ggml-vulkan.cpp` pipeline creation (after `trellis_q8`) and `ggml_vk_trellis` (`q8_runs`: input side skipped, dispatched in the `mvq` branch). Key `LAMPLIGHT_TRELLIS_VK_Q8_RUNS=0`.
+- **Words:** CUDA: shapes that ran the host path now run the int8 card path (the same rounding the card path already has for 128-point sides). Vulkan: same bits fused or not (test).
+- **Re-check on rebase:** ours only (0139's libtrellis additions and trellis shaders).
+- **Tests:** `tests/test-trellis` (expert modes 2 and 3: 384 -> 320 with a 128-point input and 64-point output side, 320 -> 384 the other way round), `lamplight/tests/nemotron-cut-trellis.py` (a cut tiny Nemotron-H with TRL2-4 experts in that shape: loads, CPU KLD 2e-6 against the decoded file, Vulkan fused = unfused). CUDA: compiled only (sm_120); a card run of `test-trellis CUDA0` and the model test is still to do.
+
 ### 0409-cascade3-bench: Nemotron-Labs Cascade 3 on one rented card (stand-in kit, no engine change)
 - **Where:** `lamplight/bench/cascade3/` (`pod-bench.sh`, `summarize.py`, `tool.py`, `CONTEXT.md`), run by `lamplight/bench/standin/pod-bench.sh`'s `kit:` hook.
 - **Words:** no engine change.

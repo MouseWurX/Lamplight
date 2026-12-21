@@ -135,6 +135,11 @@ int tq_gemm(const tq_matrix* m, const void* x, tq_dtype x_type, int64_t x_stride
 // tq_gemm's product (fp32 x and out only) with the codes' bytes v + 126 and the input rounded to int8 with one scale
 // per row (max |x_rot| / 127), multiplied by mma m16n8k32 u8 x s8 into exact int32 sums; GeForce cards run that at 4x
 // their fp16-with-fp32-sum rate. ws: tq_gemm_i8_workspace_bytes(K, N, rows, 0). Needs sm_80+. No host sync.
+// Lamplight 0410: tq_gemm_i8 and tq_gemm_i8_experts also take K a multiple of 64 (not only 128) and fuse 64-point
+// sides: TQ_HAD64_IN (the normalised 64-point Hadamard over each 64 inputs, K % 64 == 0) and TQ_HAD64_OUT (over each 64
+// outputs, N % 64 == 0), in place of the 128-point flags on that side (the GEMVs and tq_gemm take neither).
+#define TQ_HAD64_OUT 4
+#define TQ_HAD64_IN 8
 size_t tq_gemm_i8_workspace_bytes(int K, int N, int rows, int n_expert);
 int tq_gemm_i8(const tq_matrix* m, const float* x, int64_t x_stride, int rows, float* out, int64_t out_stride,
                const float* pre, const float* post, int flags, void* ws, size_t ws_bytes, void* stream);

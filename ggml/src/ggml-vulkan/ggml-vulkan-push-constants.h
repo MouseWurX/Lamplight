@@ -187,6 +187,12 @@ struct vk_op_trellis_mv_id_push_constants {
 struct vk_op_trellis_q8_push_constants {
     uint32_t K, s_offset, experts, first, e_used, e_nb1, i_offset;
 };
+// Lamplight 0410: trellis_q8_runs (a 64- or 128-point input side and the int8 input in one dispatch)
+struct vk_op_trellis_q8_runs_push_constants {
+    uint32_t K, s_offset, v_offset, experts, first, e_used, e_nb1, i_offset;
+    uint32_t x_offset, x_nb1, x_nb2, x_nb3, x_ne1, x_ne2;
+    float scale;
+};
 struct vk_op_trellis_sort_push_constants {
     uint32_t T, E, first, e_used, e_nb1, i_offset, max_runs, nt;
 };

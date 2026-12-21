@@ -51,11 +51,14 @@ if len(sys.argv) > 3 and sys.argv[2] == '--make':  # child: the brains and their
     from safetensors.torch import load_file, save_file
     from transformers import NemotronHConfig, NemotronHForCausalLM
     out = sys.argv[3]
+    # 'wide' (Lamplight 0410, nemotron-cut-trellis.py): expert rows shaped as Cascade's 2688 / 1856 in small: 384, a
+    # multiple of 128, and 320, a multiple of 64 but not of 128
+    wide = len(sys.argv) > 4 and sys.argv[4] == 'wide'
     torch.manual_seed(0)
-    cfg = NemotronHConfig(vocab_size=VOCAB, hidden_size=128, layers_block_type=BLOCKS, num_attention_heads=4,
+    cfg = NemotronHConfig(vocab_size=VOCAB, hidden_size=384 if wide else 128, layers_block_type=BLOCKS, num_attention_heads=4,
                           num_key_value_heads=2, head_dim=32, mamba_num_heads=8, mamba_head_dim=16, n_groups=2,
                           ssm_state_size=16, conv_kernel=4, chunk_size=64, n_routed_experts=8, n_shared_experts=1,
-                          moe_intermediate_size=64, moe_shared_expert_intermediate_size=96, num_experts_per_tok=2,
+                          moe_intermediate_size=320 if wide else 64, moe_shared_expert_intermediate_size=96, num_experts_per_tok=2,
                           routed_scaling_factor=2.5, n_group=1, topk_group=1, norm_topk_prob=True,
                           max_position_embeddings=4096, tie_word_embeddings=False)
     m = NemotronHForCausalLM(cfg).float().eval()
