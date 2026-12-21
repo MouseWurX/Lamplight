@@ -1,3 +1,12 @@
 booting 12:47:11
 setup 12:47:11
 building 12:47:24
+ready 13:03:25
+lt-moeb-cuda-ops 13:03:25
+lt-moeb-cuda-grad 13:03:27
+lt-moeb-cuda-torch 13:03:28
+lt-moeb-vk-ops 13:03:28
+lt-moeb-vk-grad 13:03:30
+lt-moeb-vk-torch 13:03:35
+bench exited 13:03:42
+DONE 13:03:42

@@ -1,0 +1,16 @@
+Lamplight stand-in bench: CHECK - lt-moeb-cuda-grad: exit 134; lt-moeb-cuda-torch: exit 1; lt-moeb-vk-torch: exit 1
+NVIDIA GeForce RTX 5080, 580.65.06, 16303 MiB
+vulkan device: 1
+total 15840 MiB, held 208 MiB, free now 15362 MiB (target 15360)
+built on the pod: 09f2d95
+
+Tests
+  lt-moeb-cuda-grad FAIL (exit 134)  
+  lt-moeb-cuda-ops pass  2/2 backends passed
+  lt-moeb-cuda-torch FAIL (exit 1)  
+  lt-moeb-vk-grad  pass  2/2 backends passed
+  lt-moeb-vk-ops   pass  2/2 backends passed
+  lt-moeb-vk-torch FAIL (exit 1)  
+
+words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
+Pod numbers are a stand-in: the desktop confirms only when the owner says so.
