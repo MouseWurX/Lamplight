@@ -1,4 +1,4 @@
-Lamplight cascade3 bench: RUNNING
+Lamplight cascade3 bench: CHECK - tool call row gave no result
 card: NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 | vulkan device: 1 | cores: 128 | MemTotal:       1056495116 kB | MemAvailable:   969389556 kB | overlay          90G  579M   90G   1% / | build jobs: 14 each (cores 128, memory 122070312 KiB, card arch 89)
 hold: total 45459 MiB, held 29664 MiB, free now 15361 MiB (target 15360)
 commit: Lamplight be0d96c
@@ -7,6 +7,7 @@ files: /workspace/w/n4.gguf 18898092640 | /workspace/w/q2.gguf 10636427872 | /wo
 row  engine                          write tok/s a/b/c        read tok/s c   load s  card+RAM after load
 q2c  CUDA, experts Q2_0 (fits)       199.1/199.4/199.4                3844   6       44162 MiB, 46068 MiB MemAvailable:   934406976 kB
 q2v  Vulkan, experts Q2_0 (fits)     184.2/181.5/181.5                5330   18      44501 MiB, 46068 MiB MemAvailable:   928838892 kB
+n4c  CUDA, experts IQ4_NL (spills)   107.8/117.4/108.6                1915   7       43985 MiB, 46068 MiB MemAvailable:   930214556 kB
 
 KLD vs Q8_0 (q2): mean 1.533053, same top 45.203%, PPL 48.214191 (a gauge only)
 KLD vs Q8_0 (n4): mean 0.049485, same top 89.621%, PPL 12.367906 (a gauge only)

@@ -1,0 +1,78 @@
+{
+ "kit": "cascade3",
+ "verdict": "CHECK",
+ "checks": [
+  "tool call row gave no result"
+ ],
+ "tool": null,
+ "rows": {
+  "q2c": {
+   "a": {
+    "eng_gen_tps": 199.08576388740082,
+    "eng_pp_tps": 252.711914735,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 199.40965376864736,
+    "eng_pp_tps": 513.9965206389372,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 199.35574154288858,
+    "eng_pp_tps": 3843.6899423446507,
+    "completion_tokens": 512
+   }
+  },
+  "q2v": {
+   "a": {
+    "eng_gen_tps": 184.18031649459084,
+    "eng_pp_tps": 46.052177116673185,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 181.54404095008286,
+    "eng_pp_tps": 370.3703703703704,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 181.51302293777584,
+    "eng_pp_tps": 5329.609588642578,
+    "completion_tokens": 512
+   }
+  },
+  "n4c": {
+   "a": {
+    "eng_gen_tps": 107.7959917610954,
+    "eng_pp_tps": 116.80366763516375,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 117.40398662675258,
+    "eng_pp_tps": 148.24275321002577,
+    "completion_tokens": 240
+   },
+   "c": {
+    "eng_gen_tps": 108.60195492019987,
+    "eng_pp_tps": 1915.4737939764343,
+    "completion_tokens": 512
+   }
+  }
+ },
+ "words_md5": {
+  "q2c": {
+   "a": "be3caffd76a0f0648a86ad0d38db18ab",
+   "b": "eb799361dc4d2a43f5478c0447033b6c",
+   "c": "fd4cc7c49a7ec4a416987a8c4419fc7b"
+  },
+  "q2v": {
+   "a": "3463a57989311054f336a0383c473a45",
+   "b": "6d96a9750918e2a9e1bd4f85ad30fc5a",
+   "c": "8ffa24e1b69f7f618feaf7b1c228f5df"
+  },
+  "n4c": {
+   "a": "c9f219af86c2098d197170e39f94a658",
+   "b": "9db713a33202d0c7b04aa750faf39043",
+   "c": "3ef3b739c81e3260f9bdc81b579b97ec"
+  }
+ }
+}
