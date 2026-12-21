@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far CHECK) - lt-moeb-cuda-torch: exit 1
+Lamplight stand-in bench: CHECK - lt-moeb-cuda-torch: exit 1
 NVIDIA GeForce RTX 5090, 595.112.13, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -15,6 +15,7 @@ Tests
       FAIL CUDA0 softmax+norm q4_0: the backward pass used MUL_MAT_ID_BACK, on CUDA0  (ok CUDA0 mul_mat_id_back nodes: 2, routing backward off the backend: 1, other o
   lt-moeb-vk-grad  pass  2/2 backends passed
   lt-moeb-vk-ops   pass  2/2 backends passed
+  lt-moeb-vk-torch pass  ALL PASS
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.

@@ -36,10 +36,16 @@
    "ok": true,
    "line": "2/2 backends passed",
    "fails": []
+  },
+  "lt-moeb-vk-torch": {
+   "exit": "0",
+   "ok": true,
+   "line": "ALL PASS",
+   "fails": []
   }
  },
  "checks": [
   "lt-moeb-cuda-torch: exit 1"
  ],
- "verdict": "RUNNING (so far CHECK)"
+ "verdict": "CHECK"
 }
