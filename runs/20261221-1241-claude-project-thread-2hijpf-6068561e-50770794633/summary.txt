@@ -1,0 +1,8 @@
+RUNNING
+Lamplight fa-back kit (flash attention backward, 0403-0405), commit 6068561
+card: NVIDIA GeForce RTX 5090, 595.112.13, 32607 MiB, 12.0 | vulkan device: 1, cores: 256
+tbo-cu   backward op vs processor, CUDA0                FAIL (exit 1)
+tbo-vk   backward op vs processor, Vulkan0              not run yet
+grad-cu  finite differences, CUDA0                      not run yet
+check    fa-back.py: flash vs non-flash and PyTorch     not run yet
+perf-cu  speed, CUDA0 (information)                     not run yet
