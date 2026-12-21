@@ -153,6 +153,123 @@
      "us": 276.58
     }
    ]
+  },
+  "ph": {
+   "what": "CUDA old host path",
+   "rows": [
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=1,rows=[1,64,1],cols=[1,128,1])",
+     "us": 68.41
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=1,rows=[1,128,1],cols=[1,64,1])",
+     "us": 97.04
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=1,rows=[1,64,1],cols=[1,128,1])",
+     "us": 65.45
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=1,rows=[1,128,1],cols=[1,64,1])",
+     "us": 87.12
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=4,rows=[1,64,1],cols=[1,128,1])",
+     "us": 191.64
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=4,rows=[1,128,1],cols=[1,64,1])",
+     "us": 309.28
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=4,rows=[1,64,1],cols=[1,128,1])",
+     "us": 206.2
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=4,rows=[1,128,1],cols=[1,64,1])",
+     "us": 257.35
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=16,rows=[1,64,1],cols=[1,128,1])",
+     "us": 618.69
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=16,rows=[1,128,1],cols=[1,64,1])",
+     "us": 1092.25
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=16,rows=[1,64,1],cols=[1,128,1])",
+     "us": 640.47
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=16,rows=[1,128,1],cols=[1,64,1])",
+     "us": 1034.64
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=32,rows=[1,64,1],cols=[1,128,1])",
+     "us": 945.96
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=32,rows=[1,128,1],cols=[1,64,1])",
+     "us": 1664.41
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=32,rows=[1,64,1],cols=[1,128,1])",
+     "us": 911.92
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=32,rows=[1,128,1],cols=[1,64,1])",
+     "us": 1565.86
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=64,rows=[1,64,1],cols=[1,128,1])",
+     "us": 1134.49
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=64,rows=[1,128,1],cols=[1,64,1])",
+     "us": 2318.41
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=64,rows=[1,64,1],cols=[1,128,1])",
+     "us": 1182.86
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=64,rows=[1,128,1],cols=[1,64,1])",
+     "us": 2185.85
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=128,rows=[1,64,1],cols=[1,128,1])",
+     "us": 1354.18
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=128,rows=[1,128,1],cols=[1,64,1])",
+     "us": 3298.25
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=128,rows=[1,64,1],cols=[1,128,1])",
+     "us": 1402.34
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=128,rows=[1,128,1],cols=[1,64,1])",
+     "us": 3132.61
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=512,rows=[1,64,1],cols=[1,128,1])",
+     "us": 2242.87
+    },
+    {
+     "case": "TRELLIS(type=trl3,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=512,rows=[1,128,1],cols=[1,64,1])",
+     "us": 3732.48
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=2688,n=1856,n_expert=128,n_used=6,b=1,t=512,rows=[1,64,1],cols=[1,128,1])",
+     "us": 2295.76
+    },
+    {
+     "case": "TRELLIS(type=trl4,k=1856,n=2688,n_expert=128,n_used=6,b=0,t=512,rows=[1,128,1],cols=[1,64,1])",
+     "us": 3636.37
+    }
+   ]
   }
  }
 }
