@@ -1657,6 +1657,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0383-guppi-vk-pinned: pinned load on by default on Vulkan too, with a bigger cache-fill spare (LLAMA_GUPPI_VK_PINNED_SPARE_MIB)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, the 0371/0374/0378 block: `pin_want` now also on Vulkan unless `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`; after load mode none is chosen, on Vulkan (and no hand-set `LLAMA_GUPPI_MARGIN_MIB`) `LLAMA_MOE_CACHE_FILL_SPARE_MIB` (set earlier in the experts-home block, 0353) gets `LLAMA_GUPPI_VK_PINNED_SPARE_MIB` added, read by the expert cache's fill in `src/llama-context.cpp`.
+- **Words:** same words as the memory map (npc vk-ra8, md5); a row that overfills reads at step 256 and its words differ.
+- **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
+- **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
+
 ### 0382-moe-drive-layer-copy: long reads' layer copies read from the drive tier, not the map (LLAMA_MOE_DRIVE_LAYER_COPY)
 - **Where:** `src/llama-context.cpp` `sched_copy_experts`: the `upload` lambda's map runs go through `from_map` (whole experts to `llama_moe_cache::drive_copy`, the rest from the map), and `drive_copy_flush` after the layer's runs. `src/llama-moe-cache.cpp` impl `dr_copy` / `dr_copy_flush` (after `dr_work`, the drive tier block): `dr_want` per expert, map runs sent at once, drive runs queued in `dr_lc_jobs` and sent by `dr_upload`; stats line "layer copies read" after the drive tier line in `log_stats`. `src/llama-moe-cache.h`: `drive_copy`, `drive_copy_flush`.
 - **Words:** same bytes in the same places; same words.

@@ -73,7 +73,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (16)
 - [Brain families and file types](#brain-families-and-file-types) (29)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (67)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (68)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (41)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (31)
@@ -247,6 +247,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0378 guppi-pinned-cuda | pinned load on by default again, not on Vulkan (LLAMA_GUPPI_PINNED) | `LLAMA_GUPPI_PINNED=0` | ? | - | CUDA | card | Lamplight | not in a commit (notes only) |
 | 0380 vk-pinned-not-spill | Vulkan's pinned host memory isn't counted as a spill | - | ? | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0382 moe-drive-layer-copy | long reads' layer copies read from the drive tier, not the map (LLAMA_MOE_DRIVE_LAYER_COPY) | `LLAMA_MOE_DRIVE_LAYER_COPY=0`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0383 guppi-vk-pinned | pinned load on by default on Vulkan too, with a bigger cache-fill spare (LLAMA_GUPPI_VK_PINNED_SPARE_MIB) | `LLAMA_GUPPI_VK_PINNED_SPARE_MIB`, `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`, `LLAMA_GUPPI_PINNED=0`, `LLAMA_GUPPI_MARGIN_MIB` | on | - | Vulkan | card | Lamplight | not in a commit (notes only) |
 
 ## Chat memory (KV cache) and context
 
