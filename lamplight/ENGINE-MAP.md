@@ -1673,6 +1673,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `lamplight/tests/fa-back-check.cpp`, `lamplight/tests/fa-back.py`, `lamplight/bench/fa-back/` (stand-in kit: `pod-bench.sh`, `summarize.py`, `CONTEXT.md`) (no engine change).
 - **Tests:** itself: `python3 lamplight/tests/fa-back.py` (needs torch for the PyTorch half; `FA_BACK_BACKENDS=CPU,Vulkan0,CUDA0` picks backends; `--bins <folder>` checks .bin files written on another PC, e.g. a card PC without torch).
 
+### 0392-guppi-vk-driver-share: the spare held for the Vulkan driver goes back to the expert cache once its share is in
+- **Where:** `tools/server/server-guppi.cpp` 0383 block: `LLAMA_GUPPI_VK_PINNED_SPARE_MIB` default 3072 (was 2560). `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `ggml_backend_vk_driver_mib(int device)` before `ggml_backend_vk_graph_compute` (uses 0385's `ggml_vk_mem_trace_usage` and `dev_local_bytes`), proc address `ggml_backend_vk_driver_mib`. `tools/server/server-context.cpp`: `guppi_driver_mib` (before `guppi_free_now_mib`; test file `LLAMA_GUPPI_TEST_DRIVER`) and a block in `guppi_tick` after the spill / short-of-free fix: lowers `LLAMA_MOE_CACHE_FILL_SPARE_MIB` and calls `guppi_move`, undone at once if the share is gone after.
+- **Words:** same words (the cache only gets bigger; the hits are the same experts).
+- **Re-check on rebase:** ours only (0335, 0383, 0385).
+- **Tests:** `lamplight/tests/guppi.py` (0392 rows: nothing before the share, given back once it is in, off with the key, nothing on a card without room).
+
 ### 0385-vk-mem-trace: card memory outside the Vulkan backend's buffers, per graph (GGML_VK_MEM_TRACE=1)
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `ggml_vk_mem_trace_on` / `ggml_vk_mem_trace_usage` / `ggml_vk_mem_trace_graph` before `ggml_backend_vk_graph_compute`, called at its end. `ggml-vulkan-types.h`: `vk_device_struct::dev_local_bytes`, `vk_buffer_struct::counted_dev_local` (taken off in `~vk_buffer_struct`). `ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer`: counts card-local, non-imported memory.
 - **Words:** no change to what is computed (the trace waits for each graph, so it is slower when on).

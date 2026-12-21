@@ -1539,8 +1539,13 @@ void guppi_plan_load(common_params & p) {
                                                : "the experts in pinned RAM (load mode none): free RAM holds them all (card-tested on CUDA; "
                                                  "LLAMA_GUPPI_PINNED=0 keeps the memory map)");
             }
+            // Lamplight 0392: 3072, not 2560. That spare is the Vulkan driver's share of the card (1-3.5 GB outside our
+            // buffers, early in the first long read; npc vk-ra11 to vk-ra14, 0385 trace), mostly 2.4 GB; with 2560 the card
+            // dipped to 229-510 MiB free, under the live guard's 512, which then read the rest at step 256, and those rows
+            // gave other words than the rows that kept step 2048 (u1, u2, h2, z1, g3). 0392's live give-back returns what
+            // the driver didn't take.
             if (vk_dev && on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && env_str("LLAMA_GUPPI_MARGIN_MIB").empty()) {
-                const int64_t extra = (int64_t) env_num("LLAMA_GUPPI_VK_PINNED_SPARE_MIB", 2560);
+                const int64_t extra = (int64_t) env_num("LLAMA_GUPPI_VK_PINNED_SPARE_MIB", 3072);
                 const int64_t spare = (int64_t) env_num("LLAMA_MOE_CACHE_FILL_SPARE_MIB", -1);
                 if (extra > 0 && spare >= 0) {
                     env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(spare + extra));

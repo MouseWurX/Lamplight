@@ -21,6 +21,7 @@
 #     margin; a card short of the free memory it keeps while idle gives the expert cache back (LLAMA_GUPPI_FREE_FIX=0 off),
 #     settled at load after the warm-up; shared use with a roomy card is no spill; with the experts in RAM the pinned
 #     ring on Vulkan too (0339, LLAMA_GUPPI_VK_PINNED=0 off);
+#   Vulkan driver share (0392): once in, the spare held for it goes back to the expert cache (LLAMA_GUPPI_VK_DRIVER_GIVE=0 off);
 #   picture reader (0353): its card memory comes off the room the plan sizes in (LLAMA_GUPPI_MMPROJ=0 off);
 #   (0361) a dense brain that doesn't fit beside it sends the reader to RAM (LLAMA_GUPPI_MMPROJ_RAM=0 off);
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
@@ -386,6 +387,34 @@ try:
     time.sleep(1.5)
     stop(p)
     check('shared use of 600 MiB with 4000 MiB of the card free is not a spill (0335)', 'spilled 600' not in text(log), '')
+
+    # ---- 0392: once the Vulkan driver's share of the card is in, the spare held for it goes back to the expert cache ----
+    drvf = os.path.join(WORK, 'driver.txt'); open(drvf, 'w').write('0\n')
+    open(freef, 'w').write('6000\n')
+    denv = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '150',
+            'LLAMA_GUPPI_MARGIN_MIB': '3000', 'LLAMA_GUPPI_TEST_FREE': freef, 'LLAMA_GUPPI_TEST_DRIVER': drvf}
+    p, log = serve(18321, denv, ['-np', '1'])
+    time.sleep(0.8)
+    st0 = plan_of(18321).get('live', {}).get('last') or {}
+    open(drvf, 'w').write('2400\n'); time.sleep(1.5)
+    st = plan_of(18321).get('live', {}).get('last') or {}
+    (n_tok, _, _), _ = ask(18321, 16)
+    stop(p)
+    t = text(log)
+    check('0392: no driver share yet, nothing given back', not st0.get('driver_mib'), st0)
+    check('0392: driver share 2400 MiB in, the card roomy: the spare goes back to the expert cache, context made again, still answers',
+          st.get('driver_mib') == 2400 and st.get('driver_give_mib', 0) >= 512 and st.get('remade') is True and n_tok == 16 and
+          len(re.findall('the driver holds 2400 MiB of the card', t)) == 1, st)
+    open(drvf, 'w').write('2400\n')
+    p, log = serve(18322, {**denv, 'LLAMA_GUPPI_VK_DRIVER_GIVE': '0'}, ['-np', '1'])
+    time.sleep(1.5)
+    stop(p)
+    check('0392: LLAMA_GUPPI_VK_DRIVER_GIVE=0 gives nothing back', 'the driver holds' not in text(log), '')
+    open(freef, 'w').write('2000\n')
+    p, log = serve(18323, denv, ['-np', '1'])
+    time.sleep(1.5)
+    stop(p)
+    check('0392: a card without room past what it keeps gives nothing back', 'the driver holds' not in text(log), '')
 
     # ---- game (LLAMA_GUPPI_GAME=1) ----
     cardf = os.path.join(WORK, 'card.txt'); open(cardf, 'w').write('8000\n')

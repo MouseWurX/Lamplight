@@ -75,7 +75,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (68)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
-- [Server and API](#server-and-api) (43)
+- [Server and API](#server-and-api) (44)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (32)
 - [Loading, RAM and power](#loading-ram-and-power) (9)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (14)
@@ -325,6 +325,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0381 guppi-static-exps-far | no expert layers kept on the card when RAM is far short (LLAMA_GUPPI_STATIC_EXPS_DRIVE) | `LLAMA_GUPPI_STATIC_EXPS_DRIVE=1`, `LLAMA_GUPPI_STATIC_EXPS_MIB` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0386 guppi-ram-cache-live | the RAM cache gives RAM back and takes it again while running (LLAMA_GUPPI_RAM_CACHE_LIVE) | `LLAMA_GUPPI_RAM_CACHE_LIVE=0`, `LLAMA_MOE_RAM_CACHE_CHUNK_MIB`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_CACHE_STEP_MIB`, `LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB` +1 | on | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0387 guppi-ram-trim-live | mapped expert pages go back under the free line, any brain (LLAMA_GUPPI_RAM_TRIM) | `LLAMA_GUPPI_RAM_TRIM=0`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_TRIM_EVERY_MS`, `LLAMA_GUPPI_RAM=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0392 guppi-vk-driver-share | the spare held for the Vulkan driver goes back to the expert cache once its share is in | `LLAMA_GUPPI_VK_DRIVER_GIVE=0`, `LLAMA_GUPPI_VK_PINNED_SPARE_MIB`, `LLAMA_GUPPI_VK_DRIVER_SEEN_MIB`, `LLAMA_GUPPI_VK_DRIVER_MAX_MIB` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -361,7 +362,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0359 linux-cuda-12 | the Linux CUDA backend matches the official Ubuntu CUDA build Bob installs (Bob, handoffs #92) | - | on | - | CUDA | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0368 vk-range-check | Vulkan descriptors checked against their buffer (GGML_VK_RANGE_CHECK, diagnosis, off) | `GGML_VK_RANGE_CHECK=1`, `LLAMA_GUPPI_VK_LEND=1`, `GGML_VK_SERIALIZE_SUBMISSIONS` | off | - | Vulkan | not on a card yet | upstream | not in a commit (notes only) |
 | 0369 vk-range-check-dispatch | every Vulkan dispatch binding checked (GGML_VK_RANGE_CHECK, diagnosis, off) | `GGML_VK_RANGE_CHECK=1`, `LLAMA_MOE_CACHE_BORROW_ALL_GROUPS=0` | off | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
-| 0405 fa-back-check | flash attention gradients against the non-flash path and PyTorch | - | ? | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0405 fa-back-check | flash attention gradients against the non-flash path and PyTorch | - | ? | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Loading, RAM and power
 
