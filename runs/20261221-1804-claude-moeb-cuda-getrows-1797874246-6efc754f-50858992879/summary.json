@@ -19,6 +19,12 @@
    "line": "ALL PASS",
    "fails": []
   },
+  "lt-moeb-vk-grad": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
+  },
   "lt-moeb-vk-ops": {
    "exit": "0",
    "ok": true,
