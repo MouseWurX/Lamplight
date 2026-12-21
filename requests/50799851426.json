@@ -1,0 +1,13 @@
+{
+ "run": "50799851426",
+ "branch": "claude/project-thread-ur18sg",
+ "ref": "697fec3dd036bfd62327f37a3ea42b22030bea98",
+ "runs": "kit:nemochonk l1 v1 u1 h1",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "auto",
+ "card": "",
+ "queued": "2026-12-21T12:53:58.411527+00:00"
+}
