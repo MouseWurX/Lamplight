@@ -2642,6 +2642,9 @@ extern "C" {
     // ssm_scan_back (Mamba-2 only, A is [1, n_head]): [d x | d dt | d A | d B | d C | scratch]
     // fwd is the GGML_OP_SSM_SCAN node, dout the grad of its packed result (y and the K state slots).
     // d dt is the grad of the raw dt (the scan applies softplus itself). The start state gets no grad.
+    // The backward reads the start state from fwd's state source (s) when it runs. In a model graph that source is
+    // the recurrent memory, which the forward has already overwritten with the end state by then, so callers must
+    // build the forward on a saved copy of the start state (or a zeroed one), never on the live recurrent memory.
     GGML_API struct ggml_tensor * ggml_ssm_scan_back(
             struct ggml_context * ctx,
             struct ggml_tensor  * fwd,
@@ -2650,6 +2653,9 @@ extern "C" {
     // gated_delta_net_back (no replay): [d q | d k | d v | d g | d beta | scratch]
     // fwd is the GGML_OP_GATED_DELTA_NET node, dout the grad of its packed result (scores and the K state slots).
     // The start state gets no grad.
+    // The backward reads the start state from fwd's state source (s) when it runs. In a model graph that source is
+    // the recurrent memory, which the forward has already overwritten with the end state by then, so callers must
+    // build the forward on a saved copy of the start state (or a zeroed one), never on the live recurrent memory.
     GGML_API struct ggml_tensor * ggml_gated_delta_net_back(
             struct ggml_context * ctx,
             struct ggml_tensor  * fwd,
