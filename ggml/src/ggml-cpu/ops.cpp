@@ -12041,8 +12041,12 @@ static bool ggml_cpu_moe_plan_supported(const ggml_tensor * op) {
 static bool ggml_cpu_moe_fill_supported(const ggml_tensor * op) {
     const ggml_tensor * plan = op->src[0];
     const ggml_tensor * rows = op->src[1];
-    return plan != nullptr && rows != nullptr && plan->type == GGML_TYPE_I32 && ggml_is_contiguous(plan) && plan->ne[1] >= 2 &&
-        ggml_is_contiguous(rows);
+    if (plan == nullptr || rows == nullptr || plan->type != GGML_TYPE_I32 || !ggml_is_contiguous(plan) || plan->ne[1] < 2) {
+        return false;
+    }
+    int64_t addr[3];
+    memcpy(addr, op->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(addr));
+    return addr[2] > 0 && (size_t) addr[2] <= rows->nb[2] && (size_t) addr[2] == rows->nb[1]*rows->ne[1]; // 0375: striped banks too
 }
 
 bool ggml_cpu_internal_op_supported(const ggml_tensor * op) {
@@ -12075,17 +12079,19 @@ void ggml_compute_forward_internal(const ggml_compute_params * params, ggml_tens
         return;
     }
     if (id != nullptr && strcmp(id, "lamplight_moe_fill") == 0) {
-        int64_t addr;
-        memcpy(&addr, dst->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(addr));
-        const char *    host = (const char *) (intptr_t) addr;
+        int64_t addr[3];
+        memcpy(addr, dst->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(addr));
+        const char *    host = (const char *) (intptr_t) addr[0];
         const int32_t * plan = (const int32_t *) dst->data;
         const ggml_tensor * rows = dst->src[1];
         const int64_t n = dst->ne[0];
-        const size_t  row_size = rows->nb[2];
-        GGML_ASSERT(host != nullptr);
+        // Lamplight 0375: the host's experts lie expert_size apart, the bank's slots nb[2] (bigger when striped, 0051)
+        const size_t  expert_size = (size_t) addr[2];
+        const size_t  slot_size   = rows->nb[2];
+        GGML_ASSERT(host != nullptr && expert_size <= slot_size);
         for (int64_t k = 0; k < n; ++k) {
             if (plan[n + k] >= 0) {
-                memcpy((char *) rows->data + (size_t) plan[k]*row_size, host + (size_t) plan[n + k]*row_size, row_size);
+                memcpy((char *) rows->data + (size_t) plan[k]*slot_size, host + (size_t) plan[n + k]*expert_size, expert_size);
             }
         }
         return;

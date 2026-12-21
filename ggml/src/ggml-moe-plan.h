@@ -15,7 +15,8 @@
 //
 // "lamplight_moe_fill": copy the experts that the plan found missing from host memory into the cache, in place on the plan
 //   src[0] the plan (or the fill before it), src[1] the cached experts (the bank, experts are the slices of dim 2)
-//   params: address of the host experts (int64), their size in bytes (int64)
+//   params: address of the host experts (int64), their size in bytes (int64), the size of one host expert (int64; the
+//   bank's own stride, nb[2], is bigger when borrowed reading lays the banks out slot by slot, 0051: Lamplight 0375)
 //   dst   the plan, in place: a matmul that takes its slots from it follows the copy
 //
 // The state is one I32 tensor (n = n_layer*n_expert, the CRF and the decay table are floats stored as their bits):

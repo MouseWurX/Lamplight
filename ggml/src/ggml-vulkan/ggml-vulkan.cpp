@@ -12062,11 +12062,14 @@ void ggml_vk_gated_delta_net(ggml_backend_vk_context * ctx, vk_context& subctx, 
 #define VK_MOE_PLAN_MAX_IDS    1024
 #define VK_MOE_FILL_GROUPS     32 // 0356 run 6, L40S: 8 groups 21.3 tok/s, 32 43.7
 
-static const char * ggml_vk_moe_fill_host(const ggml_tensor * op, size_t * size) {
-    int64_t addr[2];
+static const char * ggml_vk_moe_fill_host(const ggml_tensor * op, size_t * size, size_t * expert_size = nullptr) {
+    int64_t addr[3];
     memcpy(addr, op->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(addr));
     if (size) {
         *size = (size_t) addr[1];
+    }
+    if (expert_size) {
+        *expert_size = (size_t) addr[2]; // 0375: a striped bank's slots (0051) lie further apart than the host's experts
     }
     return (const char *) (intptr_t) addr[0];
 }
@@ -12115,16 +12118,18 @@ static bool ggml_vk_internal_op_supported(const vk_device & device, const ggml_t
     if (strcmp(id, "lamplight_moe_fill") == 0) {
         const ggml_tensor * plan = op->src[0];
         const ggml_tensor * rows = op->src[1];
+        size_t size = 0, expert = 0;
+        const char * host = ggml_vk_moe_fill_host(op, &size, &expert);
         if (plan == nullptr || rows == nullptr || plan->type != GGML_TYPE_I32 || !ggml_is_contiguous(plan) || plan->ne[1] < 2 ||
-                !ggml_is_contiguous(rows) || rows->nb[2] % 4 != 0 || rows->ne[2] > INT32_MAX ||
+                expert == 0 || expert % 4 != 0 || expert != rows->nb[1]*rows->ne[1] || expert > rows->nb[2] ||
+                rows->nb[2] % 4 != 0 || rows->ne[2] > INT32_MAX ||
                 rows->nb[2] + device->properties.limits.minStorageBufferOffsetAlignment > device->properties.limits.maxStorageBufferRange) {
-            // (a bank bigger than one binding is written in parts, ggml_vk_moe_fill)
+            // (a bank bigger than one binding is written in parts, ggml_vk_moe_fill; a striped bank, 0051, is not
+            // contiguous but its experts are: 0375)
             return false;
         }
-        size_t size = 0;
-        const char * host = ggml_vk_moe_fill_host(op, &size);
         // a graph that is only measured has no host address
-        return host == nullptr || (size % rows->nb[2] == 0 && ggml_vk_moe_host_range(device, host, size, nullptr, nullptr));
+        return host == nullptr || (size % expert == 0 && ggml_vk_moe_host_range(device, host, size, nullptr, nullptr));
     }
     return false;
 }
@@ -12152,8 +12157,8 @@ static void ggml_vk_moe_plan(ggml_backend_vk_context * ctx, vk_context & subctx,
 
 static void ggml_vk_moe_fill(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
     const ggml_tensor * rows = dst->src[1];
-    size_t size = 0;
-    const char * host = ggml_vk_moe_fill_host(dst, &size);
+    size_t size = 0, expert = 0;
+    const char * host = ggml_vk_moe_fill_host(dst, &size, &expert);
     GGML_ASSERT(host != nullptr);
     vk_subbuffer src_buf;
     uint32_t src_mis = 0;
@@ -12182,10 +12187,11 @@ static void ggml_vk_moe_fill(ggml_backend_vk_context * ctx, vk_context & subctx,
         const int64_t hi    = std::min<int64_t>(rows->ne[2], lo + per);
         const size_t  first = rows_off + (size_t) lo*row;
         const size_t  base  = first & ~(align - 1);
-        const vk_subbuffer dst_buf = { rows_buf.buffer, base, (first - base) + (size_t) (hi - lo)*row };
+        // 0375: the last slot needs only its expert (a striped bank's last slot of its last bank ends at the buffer's end)
+        const vk_subbuffer dst_buf = { rows_buf.buffer, base, (first - base) + (size_t) (hi - lo - 1)*row + expert };
         const vk_op_moe_fill_push_constants pc = {
-            (uint32_t) dst->ne[0], (uint32_t) (row/4), get_misalign_bytes(ctx, dst)/4, src_mis, (uint32_t) ((first - base)/4),
-            (uint32_t) lo, (uint32_t) hi,
+            (uint32_t) dst->ne[0], (uint32_t) (expert/4), get_misalign_bytes(ctx, dst)/4, src_mis, (uint32_t) ((first - base)/4),
+            (uint32_t) lo, (uint32_t) hi, (uint32_t) (row/4),
         };
         ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { plan_buf, src_buf, dst_buf }, pc, { 256*n_groups, 1, 1 });
     }

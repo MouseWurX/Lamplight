@@ -801,6 +801,7 @@ struct vk_op_moe_plan_push_constants {
 struct vk_op_moe_fill_push_constants {
     uint32_t n, row_words, plan_off, src_off, dst_off;
     uint32_t slot_lo, slot_hi;
+    uint32_t slot_words; // Lamplight 0375: the bank's stride (bigger than an expert when striped, 0051)
 };
 
 struct vk_op_ssm_scan_push_constants {

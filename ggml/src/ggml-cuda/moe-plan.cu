@@ -209,7 +209,9 @@ static void ggml_cuda_moe_plan(ggml_backend_cuda_context & ctx, ggml_tensor * ds
 }
 
 // few blocks: the source is read over the bus, more loads in flight do not make it faster (upstream's cache_fill)
-static __global__ void moe_fill_kernel(const int32_t * plan, const char * host, char * dst, const int n, const int64_t row_size) {
+// Lamplight 0375: the host's experts lie row_size apart, the bank's slots slot_size apart (bigger when striped, 0051)
+static __global__ void moe_fill_kernel(const int32_t * plan, const char * host, char * dst, const int n, const int64_t row_size,
+        const int64_t slot_size) {
     const int64_t i0 = (int64_t) blockIdx.x*blockDim.x + threadIdx.x;
     const int64_t di = (int64_t) gridDim.x*blockDim.x;
 
@@ -219,7 +221,7 @@ static __global__ void moe_fill_kernel(const int32_t * plan, const char * host, 
             continue;
         }
         const char * s = host + src_row*row_size;
-        char       * d = dst  + plan[k]*row_size;
+        char       * d = dst  + plan[k]*slot_size;
 
         int64_t n_vec = 0;
         if ((((uintptr_t) s | (uintptr_t) d) & 15) == 0) {
@@ -248,10 +250,13 @@ static __global__ void moe_fill_kernel(const int32_t * plan, const char * host, 
     }
 }
 
-static const char * moe_fill_host(const ggml_tensor * op) {
-    int64_t addr;
-    memcpy(&addr, op->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(addr));
-    return (const char *) (intptr_t) addr;
+static const char * moe_fill_host(const ggml_tensor * op, int64_t * expert_size = nullptr) {
+    int64_t addr[3];
+    memcpy(addr, op->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(addr));
+    if (expert_size) {
+        *expert_size = addr[2];
+    }
+    return (const char *) (intptr_t) addr[0];
 }
 
 // true if the card reads the host memory at its host address
@@ -272,24 +277,29 @@ static bool moe_host_mapped(const void * ptr) {
 static bool ggml_cuda_moe_fill_supported(const ggml_tensor * op) {
     const ggml_tensor * plan = op->src[0];
     const ggml_tensor * rows = op->src[1];
-    if (plan == nullptr || rows == nullptr || plan->type != GGML_TYPE_I32 || !ggml_is_contiguous(plan) || plan->ne[1] < 2 ||
-            !ggml_is_contiguous(rows)) {
+    if (plan == nullptr || rows == nullptr || plan->type != GGML_TYPE_I32 || !ggml_is_contiguous(plan) || plan->ne[1] < 2) {
+        return false;
+    }
+    // 0375: a bank laid out slot by slot (0051) is not contiguous; its experts are
+    int64_t expert_size = 0;
+    const char * host = moe_fill_host(op, &expert_size);
+    if (expert_size <= 0 || (size_t) expert_size > rows->nb[2] || (size_t) expert_size != rows->nb[1]*rows->ne[1]) {
         return false;
     }
     // a graph that is only measured has no host address
-    const char * host = moe_fill_host(op);
     return host == nullptr || moe_host_mapped(host);
 }
 
 static void ggml_cuda_moe_fill(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * rows = dst->src[1];
-    const char * host = moe_fill_host(dst);
+    int64_t expert_size = 0;
+    const char * host = moe_fill_host(dst, &expert_size);
     GGML_ASSERT(host != nullptr);
     // GGML_CUDA_MOE_FILL_BLOCKS: how many blocks read the host experts over the bus (default 32)
     static const int n_blocks = getenv("GGML_CUDA_MOE_FILL_BLOCKS") && atoi(getenv("GGML_CUDA_MOE_FILL_BLOCKS")) > 0 ?
         atoi(getenv("GGML_CUDA_MOE_FILL_BLOCKS")) : CUDA_MOE_FILL_BLOCKS;
     moe_fill_kernel<<<n_blocks, CUDA_MOE_FILL_BLOCK, 0, ctx.stream()>>>(
-        (const int32_t *) dst->data, host, (char *) rows->data, (int) dst->ne[0], (int64_t) rows->nb[2]);
+        (const int32_t *) dst->data, host, (char *) rows->data, (int) dst->ne[0], expert_size, (int64_t) rows->nb[2]);
     CUDA_CHECK(cudaGetLastError());
 }
 
