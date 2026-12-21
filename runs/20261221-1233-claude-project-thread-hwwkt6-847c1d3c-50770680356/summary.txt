@@ -1,4 +1,4 @@
-Lamplight stand-in bench: RUNNING (so far no problems)
+Lamplight stand-in bench: CHECK
 NVIDIA GeForce RTX 5090, 595.112.13, 32607 MiB
 vulkan device: 1
 total 32110 MiB, held 16240 MiB, free now 15363 MiB (target 15360)
@@ -6,6 +6,7 @@ built on the pod: 847c1d3
 
 Tests
   lt-linattn-cuda  pass  2/2 backends passed
+  lt-linattn-vk    pass  2/2 backends passed
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.
