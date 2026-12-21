@@ -888,9 +888,17 @@ void guppi_plan_load(common_params & p) {
                 if (env_str("LLAMA_GUPPI_STATIC_EXPS") != "0" && ram_avail >= 0) {
                     want_mib = (double) exps_home_bytes/1048576.0 + hand_host_mib - (ram_avail - ram_keep);
                 }
-                want_mib = std::max(want_mib, env_num("LLAMA_GUPPI_STATIC_EXPS_MIB", 0));
                 // at most half the card: the chat and the cache need the rest
                 const double cap_mib = (double) (card_total >> 20) / 2.0;
+                // Lamplight 0381: RAM short by more than the card could take: the drive tier (0350/0363) reads the rest
+                // anyway, and layers kept here only starve the expert cache of every other layer (npc run 1i, Mistral 5
+                // Nano: 4 layers, 6.5 GB, kept; the cache got 79 slots, 0.3 tokens' worth, so reads went by the map)
+                if (want_mib > cap_mib && env_str("LLAMA_GUPPI_STATIC_EXPS_DRIVE") != "1") {
+                    notes.push_back("no expert layers kept on the card: RAM is " + std::to_string((int64_t) want_mib) +
+                                    " MiB short, more than half the card; the drive tier reads the rest and the card goes to the expert cache");
+                    want_mib = 0;
+                }
+                want_mib = std::max(want_mib, env_num("LLAMA_GUPPI_STATIC_EXPS_MIB", 0));
                 double kept_mib = 0;
                 int n_kept = 0;
                 for (auto lt = b.exps_layer.rbegin(); want_mib > 0 && lt != b.exps_layer.rend(); ++lt) {

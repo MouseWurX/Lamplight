@@ -1657,6 +1657,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0381-guppi-static-exps-far: no expert layers kept on the card when RAM is far short (LLAMA_GUPPI_STATIC_EXPS_DRIVE)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0341's "experts stay home" block: after `cap_mib` (half the card), `want_mib > cap_mib` sets `want_mib = 0` with a note, before `LLAMA_GUPPI_STATIC_EXPS_MIB` is applied. The drive tier (0350/0363, `LLAMA_MOE_DRIVE` further down) then turns on as before.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only (0341, 0350, 0363).
+- **Tests:** `lamplight/tests/guppi.py` (0381 row in the 0341 block).
+
 ### 0380-vk-pinned-not-spill: Vulkan's pinned host memory isn't counted as a spill
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_host_bytes` (0373's proc): adds every `vk_instance.host_allocations` entry (made by `ggml_vk_host_malloc` in `ggml-vulkan-buffers.cpp`) to the upload ring bytes. Read by `src/llama-live-guard.cpp` `shared_use_mib`.
 - **Words:** no change to what is computed; same words.
