@@ -1885,6 +1885,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `postprocess_cpu_params` (`common/arg.cpp`) still fills the default before `guppi_plan_load`.
 - **Tests:** `lamplight/tests/guppi.py` (0362 row).
 
+### 0391-stockrace-bench: Lamplight against stock llama.cpp on the main brain (no engine change)
+- **Where:** `lamplight/bench/stockrace/` (`pod-bench.sh`, `load.py`, `summarize.py`, `CONTEXT.md`, `README.md`), run by the stand-in's `lamplight/bench/standin/pod-bench.sh` `kit:<name>` case. Builds Lamplight and stock llama.cpp (CUDA, Vulkan) on the pod; rows Lc Sc Lv Sv Tc Tv Hc Hv.
+- **Words:** no engine change. The kit compares each row's words with the Lamplight row of its backend (reported only: stock's sampling and step sizes may differ).
+- **Re-check on rebase:** none (bench only). Move `UP_REF` to the newest stock tag when racing again; check stock's `--spec-type draft-mtp` and `--spec-draft-n-max` names.
+- **Tests:** the kit is the test (a rented card).
+
 ### 0356-nemochonk-bench: Mistral 5 Nano bench kit (no engine change)
 - **Where:** `lamplight/bench/nemochonk/` (`pod-bench.sh`, `summarize.py`, `CONTEXT.md`, `README.md`), run by the stand-in's `lamplight/bench/standin/pod-bench.sh` `kit:<name>` case. Builds Lamplight, stock llama.cpp and chonk.cpp on the pod; rows l1 c1 l2 u1 r1 r2 c2 u2 v1 v2 x2.
 - **Words:** no engine change. The kit checks that Lamplight's MTP and route-ahead rows give plain's words.
