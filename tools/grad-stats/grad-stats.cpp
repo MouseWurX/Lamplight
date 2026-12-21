@@ -5,6 +5,9 @@
 // expert weights). imatrix's in_sum2 times this out_sum2 is the Kronecker-factored diagonal of the empirical Fisher.
 //
 //   llama-grad-stats -m model.gguf -f calib.txt -c 512 --chunks 64 -o grads.gguf [-ngl 99]
+//       [--grad-sample SEED]   true Fisher: score a word drawn from the model's own prediction at each position
+//       [--grad-span OPEN CLOSE] only words between the two markers in the text count (e.g. a job's answer part);
+//                              the markers are cut out before tokenizing; text with no markers counts everywhere
 //
 // Output GGUF: <weight>.out_sum2 [n_rows, n_expert] and <weight>.counts [1, n_expert] (token rows seen), the same layout
 // as imatrix's in_sum2/counts, plus general.type = "grad-stats" and the chunk count and size.
@@ -15,6 +18,7 @@
 #include "llama.h"
 #include "gguf.h"
 
+#include <algorithm>
 #include <clocale>
 #include <cmath>
 #include <map>
@@ -30,6 +34,7 @@ struct entry {
 };
 
 std::map<std::string, entry> g_stats;
+std::string g_labels = "data"; // data (empirical Fisher) or sampled (true Fisher), plus "+spans"
 
 void collect(const char * name, const float * sum2, int64_t n_rows, int64_t n_expert, const int64_t * counts, void *) {
     auto & e = g_stats[name];
@@ -53,6 +58,7 @@ bool save(const std::string & fname, int32_t n_chunk, int32_t n_ctx) {
     gguf_set_val_str(gg, "general.type", "grad-stats");
     gguf_set_val_u32(gg, "grad_stats.chunk_count", n_chunk);
     gguf_set_val_u32(gg, "grad_stats.chunk_size", n_ctx);
+    gguf_set_val_str(gg, "grad_stats.labels", g_labels.c_str());
 
     size_t meta = 0;
     for (const auto & kv : g_stats) {
@@ -84,11 +90,53 @@ bool save(const std::string & fname, int32_t n_chunk, int32_t n_ctx) {
 
 static void print_usage(int, char ** argv) {
     LOG("\nexample usage:\n");
-    LOG("\n    %s -m model.gguf -f calib.txt -c 512 --chunks 64 -o grads.gguf [-ngl 99]\n\n", argv[0]);
+    LOG("\n    %s -m model.gguf -f calib.txt -c 512 --chunks 64 -o grads.gguf [-ngl 99] [--grad-sample SEED] [--grad-span OPEN CLOSE]\n\n", argv[0]);
+}
+
+// the text cut at the span markers: each piece tokenized on its own, its words weighted 1 inside a span and 0 outside
+static void tokenize_spans(llama_context * ctx, const std::string & text, const std::string & open, const std::string & close,
+        std::vector<llama_token> & tokens, std::vector<float> & weight) {
+    size_t pos = 0;
+    bool inside = false, first = true;
+    while (pos <= text.size()) {
+        const std::string & mark = inside ? close : open;
+        size_t next = text.find(mark, pos);
+        const size_t end = next == std::string::npos ? text.size() : next;
+        std::vector<llama_token> part = common_tokenize(ctx, text.substr(pos, end - pos), first, false);
+        tokens.insert(tokens.end(), part.begin(), part.end());
+        weight.insert(weight.end(), part.size(), inside ? 1.0f : 0.0f);
+        first = false;
+        if (next == std::string::npos) {
+            break;
+        }
+        pos = next + mark.size();
+        inside = !inside;
+    }
 }
 
 int main(int argc, char ** argv) {
     std::setlocale(LC_NUMERIC, "C");
+
+    // our own options, taken out before the common parser sees them
+    uint64_t sample_seed = 0;
+    std::string span_open, span_close;
+    std::vector<char *> args;
+    for (int i = 0; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--grad-sample" && i + 1 < argc) {
+            sample_seed = std::stoull(argv[++i]);
+            if (sample_seed == 0) {
+                sample_seed = 1;
+            }
+        } else if (a == "--grad-span" && i + 2 < argc) {
+            span_open  = argv[++i];
+            span_close = argv[++i];
+        } else {
+            args.push_back(argv[i]);
+        }
+    }
+    argc = (int) args.size();
+    argv = args.data();
 
     common_params params;
     params.out_file = "grad-stats.gguf";
@@ -109,6 +157,7 @@ int main(int argc, char ** argv) {
     params.n_parallel = 1;
     params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     params.warmup     = false;
+    params.no_extra_bufts = true; // repacked CPU weights only run plain matrix products, not the backward's OUT_PROD
 
     llama_backend_init();
     llama_numa_init(params.numa);
@@ -125,7 +174,20 @@ int main(int argc, char ** argv) {
     }
 
     const int32_t n_ctx = llama_n_ctx(ctx);
-    std::vector<llama_token> tokens = common_tokenize(ctx, params.prompt, true);
+    std::vector<llama_token> tokens;
+    std::vector<float> weight; // per word: does predicting it count (a span's words); empty = all count
+    const bool spans = !span_open.empty() && params.prompt.find(span_open) != std::string::npos;
+    if (spans) {
+        tokenize_spans(ctx, params.prompt, span_open, span_close, tokens, weight);
+        LOG_INF("%s: spans between '%s' and '%s': %.0f of %zu words count\n", __func__, span_open.c_str(), span_close.c_str(),
+                (double) std::count(weight.begin(), weight.end(), 1.0f), weight.size());
+    } else {
+        tokens = common_tokenize(ctx, params.prompt, true);
+    }
+    g_labels = std::string(sample_seed ? "sampled" : "data") + (spans ? "+spans" : "");
+    if (sample_seed) {
+        LOG_INF("%s: true Fisher: each position scores a word drawn from the model (seed %llu)\n", __func__, (unsigned long long) sample_seed);
+    }
     int32_t n_chunk = (int32_t) tokens.size() / n_ctx;
     if (params.n_chunks > 0) {
         n_chunk = std::min(n_chunk, params.n_chunks);
@@ -144,9 +206,18 @@ int main(int argc, char ** argv) {
         if (add_bos && bos != LLAMA_TOKEN_NULL) {
             chunk[0] = bos;
         }
+        // position i predicts word i + 1, so it counts when word i + 1 does
+        std::vector<float> w;
+        if (spans) {
+            w.assign(n_ctx, 0.0f);
+            for (int32_t i = 0; i + 1 < n_ctx; ++i) {
+                w[i] = weight[c*n_ctx + i + 1];
+            }
+        }
         const int64_t t0 = ggml_time_us();
         float loss = 0.0f;
-        if (llama_grad_stats(ctx, chunk.data(), nullptr, n_ctx, &loss, collect, nullptr) != 0) {
+        if (llama_grad_stats(ctx, chunk.data(), nullptr, spans ? w.data() : nullptr, n_ctx,
+                sample_seed ? sample_seed + (uint64_t) c : 0, &loss, collect, nullptr) != 0) {
             LOG_ERR("%s: chunk %d failed\n", __func__, c);
             return 1;
         }

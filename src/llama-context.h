@@ -259,8 +259,8 @@ struct llama_context {
 
     // Lamplight 0398 grad-stats (llama-context-grad.cpp)
     int32_t grad_init();
-    int32_t grad_stats(const llama_token * tokens, const llama_token * labels, int32_t n_tokens, float * loss,
-            llama_grad_stats_callback cb, void * user_data);
+    int32_t grad_stats(const llama_token * tokens, const llama_token * labels, const float * weights, int32_t n_tokens,
+            uint64_t sample_seed, float * loss, llama_grad_stats_callback cb, void * user_data);
 
     // TODO: more flexible combinations of logical/physical batch size and context size
     void opt_epoch(

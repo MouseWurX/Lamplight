@@ -16,7 +16,10 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <cmath>
 #include <map>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -46,7 +49,8 @@ struct grad_stat {
 };
 }
 
-int32_t llama_context::grad_stats(const llama_token * tokens, const llama_token * labels, int32_t n_tokens, float * loss,
+int32_t llama_context::grad_stats(const llama_token * tokens, const llama_token * labels, const float * weights, int32_t n_tokens,
+        uint64_t sample_seed, float * loss,
         llama_grad_stats_callback cb, void * user_data) {
     if (!cparams.training) {
         LLAMA_LOG_ERROR("%s: call llama_grad_init first\n", __func__);
@@ -121,7 +125,14 @@ int32_t llama_context::grad_stats(const llama_token * tokens, const llama_token 
     ggml_set_name(lab, "grad_labels");
     ggml_set_input(lab);
     ggml_tensor * lg = logits->type == GGML_TYPE_F32 ? logits : ggml_cast(ctx, logits, GGML_TYPE_F32);
-    ggml_tensor * l = ggml_cross_entropy_loss(ctx, lg, lab);
+    ggml_set_output(lg);
+    // ggml's cross-entropy backward gives every row softmax - labels, so a row with no label would still send back its
+    // softmax: rows that don't count (no next word, weight 0) get their logits zeroed through a 0/1 row mask instead,
+    // which sends them no gradient (and adds 0 to the loss)
+    ggml_tensor * msk = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, n_tokens);
+    ggml_set_name(msk, "grad_row_mask");
+    ggml_set_input(msk);
+    ggml_tensor * l = ggml_cross_entropy_loss(ctx, ggml_mul(ctx, lg, msk), lab);
     ggml_set_name(l, "grad_loss");
     ggml_set_output(l);
     ggml_set_loss(l);
@@ -189,27 +200,74 @@ int32_t llama_context::grad_stats(const llama_token * tokens, const llama_token 
     } else {
         res->set_inputs(&ubatch);
         std::vector<float> one_hot((size_t) n_vocab*n_tokens, 0.0f);
-        int64_t n_lab = 0;
-        for (int32_t i = 0; i < n_tokens; ++i) {
-            const llama_token t = labels ? labels[i] : (i + 1 < n_tokens ? tokens[i + 1] : -1);
-            if (t >= 0 && t < n_vocab) {
-                one_hot[(size_t) i*n_vocab + t] = 1.0f;
-                n_lab++;
-            }
-        }
-        ggml_backend_tensor_set(lab, one_hot.data(), 0, ggml_nbytes(lab));
         const float one = 1.0f;
         ggml_backend_tensor_set(l_grad, &one, 0, sizeof(float));
 
-        if (graph_compute(gb, true) != GGML_STATUS_SUCCESS) {
+        // true Fisher (sample_seed != 0): each position's label is drawn from the model's own next-word distribution,
+        // so a first run with no labels (zero gradients) gives the logits to draw from
+        std::vector<llama_token> drawn;
+        if (sample_seed != 0) {
+            ggml_backend_tensor_set(lab, one_hot.data(), 0, ggml_nbytes(lab));
+            const std::vector<float> zeros(n_tokens, 0.0f);
+            ggml_backend_tensor_set(msk, zeros.data(), 0, ggml_nbytes(msk));
+            if (graph_compute(gb, true) != GGML_STATUS_SUCCESS) {
+                LLAMA_LOG_ERROR("%s: the sampling pass failed\n", __func__);
+                ret = 1;
+            } else {
+                std::vector<float> lv((size_t) n_vocab*n_tokens);
+                ggml_backend_tensor_get(lg, lv.data(), 0, lv.size()*sizeof(float));
+                std::mt19937_64 rng(sample_seed);
+                drawn.resize(n_tokens);
+                for (int32_t i = 0; i < n_tokens; ++i) {
+                    const float * row = lv.data() + (size_t) i*n_vocab;
+                    float mx = row[0];
+                    for (int64_t v = 1; v < n_vocab; ++v) mx = std::max(mx, row[v]);
+                    double sum = 0.0;
+                    for (int64_t v = 0; v < n_vocab; ++v) sum += std::exp((double) row[v] - mx);
+                    double r = std::uniform_real_distribution<double>(0.0, sum)(rng);
+                    llama_token pick = (llama_token) (n_vocab - 1);
+                    for (int64_t v = 0; v < n_vocab; ++v) {
+                        r -= std::exp((double) row[v] - mx);
+                        if (r <= 0.0) { pick = (llama_token) v; break; }
+                    }
+                    drawn[i] = pick;
+                }
+            }
+        }
+
+        double w_sum = 0.0; // rows that count
+        std::vector<float> row_mask(n_tokens, 0.0f);
+        for (int32_t i = 0; i < n_tokens; ++i) {
+            llama_token t = labels ? labels[i] : (i + 1 < n_tokens ? tokens[i + 1] : -1);
+            const float w = weights ? weights[i] : 1.0f;
+            if (!drawn.empty() && t >= 0) {
+                t = drawn[i]; // the position keeps its weight (and its "no label" mark), the word is the model's
+            }
+            if (t >= 0 && t < n_vocab && w != 0.0f) {
+                one_hot[(size_t) i*n_vocab + t] = 1.0f;
+                row_mask[i] = 1.0f;
+                w_sum += 1.0;
+            }
+        }
+        ggml_backend_tensor_set(lab, one_hot.data(), 0, ggml_nbytes(lab));
+        ggml_backend_tensor_set(msk, row_mask.data(), 0, ggml_nbytes(msk));
+        if (sample_seed != 0) {
+            // the sampling pass may have reused the input buffers: set them again
+            res->set_inputs(&ubatch);
+            ggml_backend_tensor_set(l_grad, &one, 0, sizeof(float));
+        }
+
+        if (ret != 0) {
+            // the sampling pass failed
+        } else if (graph_compute(gb, true) != GGML_STATUS_SUCCESS) {
             LLAMA_LOG_ERROR("%s: the backward graph failed\n", __func__);
             ret = 1;
         } else {
             float lv = 0.0f;
             ggml_backend_tensor_get(l, &lv, 0, sizeof(float));
-            // ggml's loss is the mean over all rows; rows with no label count as 0
+            // ggml's loss is the mean over all rows; rows with no label (or weight 0) count as 0
             if (loss) {
-                *loss = n_lab > 0 ? lv*n_tokens/n_lab : 0.0f;
+                *loss = w_sum > 0.0 ? (float) (lv*n_tokens/w_sum) : 0.0f;
             }
             std::vector<float>   host, sum2;
             std::vector<int32_t> ids;
@@ -261,7 +319,7 @@ int32_t llama_grad_init(llama_context * ctx) {
     return ctx->grad_init();
 }
 
-int32_t llama_grad_stats(llama_context * ctx, const llama_token * tokens, const llama_token * labels, int32_t n_tokens,
-        float * loss, llama_grad_stats_callback cb, void * user_data) {
-    return ctx->grad_stats(tokens, labels, n_tokens, loss, cb, user_data);
+int32_t llama_grad_stats(llama_context * ctx, const llama_token * tokens, const llama_token * labels, const float * weights,
+        int32_t n_tokens, uint64_t sample_seed, float * loss, llama_grad_stats_callback cb, void * user_data) {
+    return ctx->grad_stats(tokens, labels, weights, n_tokens, sample_seed, loss, cb, user_data);
 }

@@ -1937,17 +1937,23 @@ extern "C" {
             const int64_t * counts,
             void          * user_data);
 
-    // switch the context to calibration: flash attention off, K and V read directly (needs n_ubatch == n_ctx)
+    // switch the context to calibration: flash attention off, K and V read directly (needs n_ubatch == n_ctx); load the
+    // brain with no_extra_bufts (no CPU weight repacking) when it has quantized weights on the CPU
     LLAMA_API int32_t llama_grad_init(struct llama_context * ctx);
 
-    // run one chunk of n_tokens (== n_ctx) forward and backward; the loss is the cross entropy of each token's next token
-    // (labels[i] for token i, < 0 = no label; labels == NULL: tokens[i + 1]). Writes the mean loss, then calls cb once a
-    // weight. Returns 0 on success.
+    // run one chunk of n_tokens (== n_ctx) forward and backward; the loss is the cross entropy of each position's next
+    // word (labels[i] for position i, < 0 = no label; labels == NULL: tokens[i + 1]), over the positions that count:
+    // weights[i] == 0 leaves position i out (e.g. outside a job's answer), any other value counts it in full (NULL: all
+    // count). sample_seed != 0: true Fisher, the
+    // word at each labelled position is drawn from the model's own prediction (seeded; costs one more forward pass).
+    // Writes the weighted mean loss, then calls cb once a weight. Returns 0 on success.
     LLAMA_API int32_t llama_grad_stats(
             struct llama_context      * ctx,
             const llama_token         * tokens,
             const llama_token         * labels,
+            const float               * weights,
             int32_t                     n_tokens,
+            uint64_t                    sample_seed,
             float                     * loss,
             llama_grad_stats_callback   cb,
             void                      * user_data);
