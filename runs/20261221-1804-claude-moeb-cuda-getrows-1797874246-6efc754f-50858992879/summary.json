@@ -1,0 +1,13 @@
+{
+ "rows": {},
+ "tests": {
+  "lt-moeb-cuda-ops": {
+   "exit": "0",
+   "ok": true,
+   "line": "2/2 backends passed",
+   "fails": []
+  }
+ },
+ "checks": [],
+ "verdict": "RUNNING (so far no problems)"
+}
