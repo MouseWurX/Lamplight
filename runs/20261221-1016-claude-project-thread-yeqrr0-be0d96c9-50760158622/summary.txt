@@ -6,5 +6,9 @@ files: /workspace/w/n4.gguf 18898092640 | /workspace/w/q2.gguf 10636427872 | /wo
 
 row  engine                          write tok/s a/b/c        read tok/s c   load s  card+RAM after load
 q2c  CUDA, experts Q2_0 (fits)       199.1/199.4/199.4                3844   6       44162 MiB, 46068 MiB MemAvailable:   934406976 kB
+q2v  Vulkan, experts Q2_0 (fits)     184.2/181.5/181.5                5330   18      44501 MiB, 46068 MiB MemAvailable:   928838892 kB
 
 
+words q2v vs q2c prompt a: different (word 1: 'Write' vs 'This')
+words q2v vs q2c prompt b: different (word 1: 'I' vs 'A')
+words q2v vs q2c prompt c: different (word 2: 'assistant’s' vs 'user')
