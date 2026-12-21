@@ -1651,6 +1651,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0373-guppi-vk-ring: GUPPI sends Vulkan's uploads from RAM through the host ring, read-ahead on its own thread (LLAMA_GUPPI_VK_RING)
+- **Where:** `tools/server/server-guppi.cpp` experts-in-RAM branch, right after 0339's `LLAMA_MOE_PINNED_UPLOAD_VK` block: sets `GGML_VK_UPLOAD_RING_MIB=256` and `LLAMA_MOE_CACHE_READ_AHEAD_THREAD=1` on Vulkan. `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `g_vk_ring_host_bytes` / `ggml_backend_vk_host_bytes` (after `vk_ptr_base`), counted in `ggml_vk_upload_ring_take` and `ggml_vk_cleanup`, proc address `ggml_backend_vk_host_bytes`. `src/llama-live-guard.cpp` `shared_use_mib`: takes it off with CUDA's pinned bytes.
+- **Words:** same bytes in the same slots; same words (desktop rows r1, r3, t1-t3).
+- **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
+- **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
+
 ### 0372-guppi-load-stream: the drive tier brings the load stream with it (LLAMA_GUPPI_LOAD_STREAM)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, `!ram_fits` branch, right after 0363 sets `LLAMA_MOE_DRIVE=1`: `LLAMA_LOAD_STREAM=1` (read by `src/llama-load-stream.cpp` `llama_load_stream_on`, used in `src/llama-model-loader.cpp` `load_all_data`).
 - **Words:** same bytes into the same buffers; same words.

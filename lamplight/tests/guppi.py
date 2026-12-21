@@ -203,6 +203,12 @@ try:
         check('Vulkan, experts in RAM: the pinned ring on Vulkan (0339)', pk(plp), plp.get('notes'))
         check('Vulkan: LLAMA_GUPPI_VK_PINNED=0 keeps it off (0339)', not pk(plq), plq.get('notes'))
         check('not Vulkan: no Vulkan pinned ring (0339)', not pk(home_at[1]), home_at[1].get('notes'))
+        # 0373: Vulkan with the experts in RAM: the host upload ring and the threaded read-ahead (LLAMA_GUPPI_VK_RING=0 off)
+        rk = lambda pl: any('GGML_VK_UPLOAD_RING_MIB=256' in n for n in pl.get('notes', []))
+        plr, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_RING': '0'})
+        check('Vulkan, experts in RAM: host ring + threaded read-ahead (0373)', rk(plp), plp.get('notes'))
+        check('Vulkan: LLAMA_GUPPI_VK_RING=0 keeps it off (0373)', not rk(plr), plr.get('notes'))
+        check('not Vulkan: no Vulkan host ring (0373)', not rk(home_at[1]), home_at[1].get('notes'))
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')

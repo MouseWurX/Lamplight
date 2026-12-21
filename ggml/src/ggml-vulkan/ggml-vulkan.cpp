@@ -259,6 +259,16 @@ void ggml_vk_print_device_lost_info(const vk_device& device) {
 }
 void * const vk_ptr_base = (void *)(uintptr_t) 0x1000;  // NOLINT
 
+// Lamplight 0373: host memory this program's upload rings hold. Windows counts it as the card's shared memory, but it
+// is RAM the card reads by design, not a spill: the spill watch (0175) and GUPPI's spill check take it off
+// (ggml_backend_vk_host_bytes), as they do CUDA's pinned memory (0328)
+static std::atomic<int64_t> g_vk_ring_host_bytes{0};
+
+static int64_t ggml_backend_vk_host_bytes() {
+    return g_vk_ring_host_bytes.load();
+}
+
+
 uint64_t vk_tensor_offset(const ggml_tensor * tensor) {
     if (tensor->view_src) {
         return (uint8_t *) tensor->view_src->data - (uint8_t *) vk_ptr_base;
@@ -14780,6 +14790,10 @@ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
         GGML_LOG_INFO("ggml_vulkan: upload ring (0339): %.1f MiB in %llu uploads without a wait, %llu wraps\n",
                 ctx->upload_ring_bytes / 1048576.0, (unsigned long long) ctx->upload_ring_n, (unsigned long long) ctx->upload_ring_wraps);
     }
+    if (ctx->upload_ring) {
+        g_vk_ring_host_bytes -= (int64_t) ctx->upload_ring_size; // 0373
+        ctx->upload_ring_size = 0;
+    }
     ggml_vk_destroy_buffer(ctx->upload_ring);
 
     ctx->prealloc_y_last_pipeline_used = nullptr;
@@ -15179,6 +15193,7 @@ static bool ggml_vk_upload_ring_take(ggml_backend_vk_context * ctx, size_t n, si
                     vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached,
                     vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
                 ctx->upload_ring_size = (size_t) mib << 20;
+                g_vk_ring_host_bytes += (int64_t) ctx->upload_ring_size; // 0373
                 GGML_LOG_INFO("ggml_vulkan: %s: uploads from plain RAM go through a %ld MiB host ring without waiting (0339)\n", ctx->name.c_str(), mib);
             } catch (const vk::SystemError & e) {
                 GGML_LOG_WARN("ggml_vulkan: !!! GGML_VK_UPLOAD_RING_MIB NOT USED: no %ld MiB of host memory (%s)\n", mib, e.what());
@@ -18333,6 +18348,9 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
     }
     if (strcmp(name, "ggml_backend_vk_pinned_free") == 0) {
         return (void *) ggml_backend_vk_pinned_free;
+    }
+    if (strcmp(name, "ggml_backend_vk_host_bytes") == 0) { // Lamplight 0373: the upload rings' host memory (spill watch)
+        return (void *) ggml_backend_vk_host_bytes;
     }
     if (strcmp(name, "ggml_backend_vk_buffer_from_ptr") == 0) { // Lamplight 0335: 0048's lending on Vulkan
         return (void *) ggml_backend_vk_buffer_from_ptr;
