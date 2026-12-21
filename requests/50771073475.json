@@ -1,0 +1,13 @@
+{
+ "run": "50771073475",
+ "branch": "claude/project-thread-yeqrr0",
+ "ref": "f00aa968d4e37366adf7076d3a88ffebe37f1889",
+ "runs": "kit:trl64",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "5080|5090@1.5",
+ "queued": "2026-12-21T12:53:43.465573+00:00"
+}
