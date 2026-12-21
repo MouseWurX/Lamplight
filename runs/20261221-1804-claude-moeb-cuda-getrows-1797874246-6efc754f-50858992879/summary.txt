@@ -7,6 +7,8 @@ built on the pod: 6efc754
 Tests
   lt-moeb-cuda-grad pass  2/2 backends passed
   lt-moeb-cuda-ops pass  2/2 backends passed
+  lt-moeb-cuda-torch pass  ALL PASS
+  lt-moeb-vk-ops   pass  2/2 backends passed
 
 words = plain: a,b,c,d (d = the ~16K-token read). desktop est. = tok/s x desktop reference / this pod's cal row.
 Pod numbers are a stand-in: the desktop confirms only when the owner says so.
