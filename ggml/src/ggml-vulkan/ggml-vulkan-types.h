@@ -1109,6 +1109,8 @@ struct vk_device_struct {
     std::map<std::string, uint64_t> fusion_counts;
     bool disable_descriptor_reuse;
     std::atomic<uint64_t> buffer_destroy_count {};
+    // Lamplight 0385: card-local bytes this backend allocated itself (GGML_VK_MEM_TRACE compares the driver's use with it)
+    std::atomic<int64_t> dev_local_bytes {0};
     bool disable_host_visible_vidmem;
     bool allow_sysmem_fallback;
     bool disable_graph_optimize;
@@ -1145,6 +1147,7 @@ struct vk_buffer_struct {
     void * ptr;
     size_t size = 0;
     vk::DeviceAddress bda_addr {};
+    bool counted_dev_local = false; // Lamplight 0385
 
     vk_device device;
 
@@ -1156,6 +1159,9 @@ struct vk_buffer_struct {
 
         // bump before destroying, so a thread that sees the buffer gone also sees the new count
         device->buffer_destroy_count.fetch_add(1, std::memory_order_release);
+        if (counted_dev_local) {
+            device->dev_local_bytes.fetch_sub((int64_t) size);
+        }
         device->device.freeMemory(device_memory);
         device->device.destroyBuffer(buffer);
     }

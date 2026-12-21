@@ -1657,6 +1657,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
 - **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
 
+### 0385-vk-mem-trace: card memory outside the Vulkan backend's buffers, per graph (GGML_VK_MEM_TRACE=1)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `ggml_vk_mem_trace_on` / `ggml_vk_mem_trace_usage` / `ggml_vk_mem_trace_graph` before `ggml_backend_vk_graph_compute`, called at its end. `ggml-vulkan-types.h`: `vk_device_struct::dev_local_bytes`, `vk_buffer_struct::counted_dev_local` (taken off in `~vk_buffer_struct`). `ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer`: counts card-local, non-imported memory.
+- **Words:** no change to what is computed (the trace waits for each graph, so it is slower when on).
+- **Re-check on rebase:** upstream's `ggml_vk_create_buffer`, `~vk_buffer_struct` and the end of `ggml_backend_vk_graph_compute`.
+- **Tests:** none of its own; checked on software Vulkan (lines print, gap rises at the first steps). The card run is npc vk-ra11.
+
 ### 0383-guppi-vk-pinned: pinned load on by default on Vulkan too, with a bigger cache-fill spare (LLAMA_GUPPI_VK_PINNED_SPARE_MIB)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, the 0371/0374/0378 block: `pin_want` now also on Vulkan unless `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`; after load mode none is chosen, on Vulkan (and no hand-set `LLAMA_GUPPI_MARGIN_MIB`) `LLAMA_MOE_CACHE_FILL_SPARE_MIB` (set earlier in the experts-home block, 0353) gets `LLAMA_GUPPI_VK_PINNED_SPARE_MIB` added, read by the expert cache's fill in `src/llama-context.cpp`.
 - **Words:** same words as the memory map (npc vk-ra8, md5); a row that overfills reads at step 256 and its words differ.
