@@ -435,6 +435,14 @@ try:
         kept = [n for n in plr.get('notes', []) if 'layer(s)' in n and 'stay on the card' in n]
         check('RAM short of the experts: whole layers of experts stay on the card until the rest fits RAM',
               plr.get('experts_in_ram') and kept and not any("don't fit free RAM" in n for n in plr.get('notes', [])), plr.get('notes'))
+        # 0381: short by more than half the card: no layers kept (the drive tier reads the rest), the old way with LLAMA_GUPPI_STATIC_EXPS_DRIVE=1
+        far = {**ram_env, 'LLAMA_GUPPI_RAM_FREE_MIB': '100000'}
+        plf, _ = plan_at(home_at[0], far)
+        plf1, _ = plan_at(home_at[0], {**far, 'LLAMA_GUPPI_STATIC_EXPS_DRIVE': '1'})
+        kept_any = lambda pl: any('layer(s)' in n and 'stay on the card' in n for n in pl.get('notes', []))
+        check('0381: RAM short by more than half the card: no expert layers kept, the drive tier on; kept with LLAMA_GUPPI_STATIC_EXPS_DRIVE=1',
+              not kept_any(plf) and any('no expert layers kept on the card' in n for n in plf.get('notes', [])) and
+              any('LLAMA_MOE_DRIVE=1' in n for n in plf.get('notes', [])) and kept_any(plf1), (plf.get('notes'), plf1.get('notes')))
         plr0, t0 = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'})
         check('LLAMA_GUPPI_STATIC_EXPS=0: every expert in RAM, the old way',
               not any('layer(s)' in n for n in plr0.get('notes', [])) and "don't fit free RAM" in t0, plr0.get('notes'))
