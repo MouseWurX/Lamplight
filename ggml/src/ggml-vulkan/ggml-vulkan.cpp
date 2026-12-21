@@ -1,4 +1,5 @@
 #include "ggml-vulkan-common.h"
+#include <set>
 
 static vk_device_architecture get_device_architecture(const vk::PhysicalDevice& device) {
     vk::PhysicalDeviceProperties props = device.getProperties();
@@ -16300,6 +16301,72 @@ static int32_t find_first_set(uint32_t x) {
     return ret;
 }
 
+
+// Lamplight 0385 vk-mem-trace (diagnosis, off unless GGML_VK_MEM_TRACE=1): the card memory this process uses (the driver's
+// VK_EXT_memory_budget heap usage) against what this backend allocated itself. On the desktop (5070 Ti, Windows, npc
+// vk-ra10, Dec 21) the backend's own buffers stayed at 11.5-12 GB through a 48K read while the card filled to 15.3 GB:
+// 0.5-2.2 GB that no ggml buffer holds appeared in the read's first steps. After each graph (waited for) this logs every
+// rise of that gap of 64 MiB or more, with the graph's step size and the (op, weight type) pairs it ran for the first time.
+static bool ggml_vk_mem_trace_on() {
+    static const bool on = [] { const char * v = getenv("GGML_VK_MEM_TRACE"); return v && v[0] == '1'; }();
+    return on;
+}
+
+static int64_t ggml_vk_mem_trace_usage(const vk_device & device) {
+    vk::PhysicalDeviceMemoryBudgetPropertiesEXT budgetprops;
+    vk::PhysicalDeviceMemoryProperties2 memprops = {};
+    memprops.pNext = &budgetprops;
+    device->physical_device.getMemoryProperties2(&memprops);
+    int64_t used = 0;
+    for (uint32_t i = 0; i < memprops.memoryProperties.memoryHeapCount; ++i) {
+        if (memprops.memoryProperties.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+            used += (int64_t) budgetprops.heapUsage[i];
+        }
+    }
+    return used;
+}
+
+static void ggml_vk_mem_trace_graph(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph) {
+    static std::mutex mu;
+    static std::set<std::string> seen;
+    static int64_t gap_max = -1;
+    static int64_t n_graphs = 0;
+    std::lock_guard<std::mutex> lock(mu);
+    std::string fresh;
+    int64_t n_tok = 0;
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        const ggml_tensor * t = cgraph->nodes[i];
+        if (ggml_op_is_empty(t->op)) {
+            continue;
+        }
+        if (t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_MUL_MAT_ID) {
+            n_tok = std::max<int64_t>(n_tok, t->ne[t->op == GGML_OP_MUL_MAT_ID ? 2 : 1]);
+        }
+        std::string key = ggml_op_desc(t);
+        if (t->src[0]) {
+            key += std::string("/") + ggml_type_name(t->src[0]->type);
+        }
+        if (t->op == GGML_OP_FLASH_ATTN_EXT && t->src[1]) {
+            key += "/kv" + std::to_string(t->src[1]->ne[1] >= 32768 ? 32768 : t->src[1]->ne[1] >= 8192 ? 8192 : t->src[1]->ne[1] >= 2048 ? 2048 : 0) + "+";
+        }
+        if (seen.insert(key).second) {
+            fresh += (fresh.empty() ? "" : ", ") + key;
+        }
+    }
+    ggml_vk_synchronize(ctx);
+    n_graphs++;
+    const int64_t used = ggml_vk_mem_trace_usage(ctx->device);
+    const int64_t own  = ctx->device->dev_local_bytes.load();
+    const int64_t gap  = used - own;
+    if (gap_max < 0 || gap >= gap_max + ((int64_t) 64 << 20)) {
+        GGML_LOG_WARN("ggml_vulkan: mem trace (0385): graph %lld (%d nodes, step %lld): the card holds %lld MiB for this process, "
+                      "%lld MiB of it in this backend's buffers, %lld MiB outside them (%+lld MiB); first used here: %s\n",
+                      (long long) n_graphs, cgraph->n_nodes, (long long) n_tok, (long long) (used >> 20), (long long) (own >> 20),
+                      (long long) (gap >> 20), (long long) (gap_max < 0 ? 0 : (gap - gap_max) >> 20), fresh.empty() ? "nothing new" : fresh.c_str());
+        gap_max = std::max(gap_max, gap);
+    }
+}
+
 static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
     VK_LOG_DEBUG("ggml_backend_vk_graph_compute(" << cgraph->n_nodes << " nodes)");
     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
@@ -16810,6 +16877,10 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
 
     if (!ctx->device->support_async) {
         ggml_vk_synchronize(ctx);
+    }
+
+    if (ggml_vk_mem_trace_on()) {
+        ggml_vk_mem_trace_graph(ctx, cgraph);
     }
 
     return GGML_STATUS_SUCCESS;

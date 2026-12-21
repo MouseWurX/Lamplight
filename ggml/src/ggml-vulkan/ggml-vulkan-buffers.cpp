@@ -196,6 +196,10 @@ static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std
 
     buf->device = device;
     buf->size = size;
+    if (!import_ptr && (buf->memory_property_flags & vk::MemoryPropertyFlagBits::eDeviceLocal)) {
+        buf->counted_dev_local = true; // Lamplight 0385
+        device->dev_local_bytes.fetch_add((int64_t) size);
+    }
 
     if (device->buffer_device_address) {
         const vk::BufferDeviceAddressInfo addressInfo(buf->buffer);
