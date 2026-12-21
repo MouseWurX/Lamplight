@@ -43,8 +43,9 @@ def ggml_link_args(bindir):
     if glob.glob(os.path.join(bindir, 'libggml.so*')) or glob.glob(os.path.join(bindir, 'ggml.dll')):
         return ['-L', bindir, '-lggml', '-lggml-base', '-lggml-cpu', f'-Wl,-rpath,{bindir}']
     libs = {}
-    for a in glob.glob(os.path.join(bindir, '..', 'ggml', 'src', '**', 'libggml*.a'), recursive=True):
-        libs.setdefault(os.path.basename(a)[3:-2], os.path.abspath(a))
+    build = os.path.dirname(os.path.realpath(bindir))  # the pod's bin folder is a link into the build folder
+    for a in glob.glob(os.path.join(build, 'ggml', 'src', '**', 'libggml*.a'), recursive=True):
+        libs.setdefault(os.path.basename(a)[3:-2], a)
     if 'ggml' not in libs:
         sys.exit(f'no libggml.so in {bindir} and no libggml.a under {bindir}/../ggml/src')
     order = ['ggml'] + sorted(k for k in libs if k not in ('ggml', 'ggml-cpu', 'ggml-base')) + ['ggml-cpu', 'ggml-base']
