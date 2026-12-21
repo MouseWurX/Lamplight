@@ -1968,6 +1968,14 @@ struct test_case {
         }
 
         initialize_tensors(ctx.get()); // Randomizes all tensors (including gradients).
+
+        // Lamplight 0406: the same rule as eval mode (TAG_MUL_MAT_ID_SKIP): CUDA's forward MUL_MAT_ID does not take -1 ids
+        if (backend_lacks_skipped_ids(backend, gf)) {
+            output_printer->print_operation(test_operation_info(op_desc(out), vars(), ggml_backend_name(backend),
+                                                                test_status_t::NOT_SUPPORTED, "skipped ids"));
+            return true;
+        }
+
         ggml_graph_reset(gb);    // Sets gradients to 1 if loss, 0 otherwise.
 
         ggml_status status = ggml_backend_graph_compute(backend, gf);

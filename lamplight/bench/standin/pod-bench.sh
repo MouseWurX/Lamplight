@@ -276,8 +276,10 @@ lt_moeb() { # name bindir dev
   [ -x "$2/test-backend-ops" ] && [ -f "$W/src/lamplight/tests/moe-backward.py" ] || { echo "$1: no build or no test source" | tee "$OUT/$1.txt"; return 0; }
   TO=900  t "$1-ops"  "$2/test-backend-ops" test -b "$3" -o MUL_MAT_ID_BACK,GET_ROWS_BACK
   TO=1500 t "$1-grad" "$2/test-backend-ops" grad -b "$3" -o MUL_MAT_ID,GET_ROWS
+  # the pod image has no pip: get pip and numpy from apt first
+  python3 -m pip --version > /dev/null 2>&1 || apt-get install -y -qq python3-pip python3-numpy > /dev/null 2>>"$OUT/pip.log"
   python3 -c 'import torch, numpy' 2>/dev/null || python3 -m pip install -q --break-system-packages --index-url https://download.pytorch.org/whl/cpu torch numpy > /dev/null 2>>"$OUT/pip.log" ||
-    python3 -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch numpy > /dev/null 2>>"$OUT/pip.log"
+    python3 -m pip install -q --break-system-packages torch numpy > /dev/null 2>>"$OUT/pip.log"
   TO=1200 t "$1-torch" env LT_BIN="$2" python3 "$W/src/lamplight/tests/moe-backward.py" "$W/src" "$3"
 }
 lt_moeb lt-moeb-cuda "$CU" CUDA0
