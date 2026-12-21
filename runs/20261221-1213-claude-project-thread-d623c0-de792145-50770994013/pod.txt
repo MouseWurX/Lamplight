@@ -1,0 +1,4 @@
+pod pffamr13aig7fb
+price 1.39
+minutes 49.4
+spent_usd_about 1.14
