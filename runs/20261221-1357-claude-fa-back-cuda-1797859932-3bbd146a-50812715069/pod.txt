@@ -1,0 +1,4 @@
+pod sbckmg49ybnanw
+price 1.39
+minutes 12.0
+spent_usd_about 0.28
