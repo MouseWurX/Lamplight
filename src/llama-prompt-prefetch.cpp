@@ -13,6 +13,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
+#include <string>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -110,23 +112,121 @@ void llama_prompt_prefetch_start(std::unique_ptr<llama_prompt_prefetch> & pp, co
     const char * base      = (const char *) t->data;
     const int    n_threads = prompt_prefetch_threads();
 
+    // Lamplight 0426 (LLAMA_PROMPT_PREFETCH_READ=1): read the rows' pages with plain buffered file reads, one file
+    // handle per thread, instead of asking the memory map for them. On a big table the map's page faults came in at
+    // about 8K pages a second (177K pages in 21-24 s on a 48K prompt, with 16 or 64 threads); a file read fills the
+    // same system file cache the map reads from, so the touch afterwards only finds pages already in RAM.
+    std::string file_path;
+    size_t      file_offset = 0;
+    if (const char * rd = getenv("LLAMA_PROMPT_PREFETCH_READ"); rd && atoi(rd) > 0) {
+        auto it = model.can_prefetch_file.find(t);
+        if (it == model.can_prefetch_file.end()) {
+            LLAMA_LOG_WARN("llama_prompt_prefetch: !!! LLAMA_PROMPT_PREFETCH_READ NOT USED: the table's file is not known\n");
+        } else {
+            file_path   = it->second.first;
+            file_offset = it->second.second;
+        }
+    }
+
     LLAMA_LOG_WARN("llama_prompt_prefetch: %zu word-table rows (%.1f MiB) for %d prompt tokens are read in the background "
-                   "by %d threads (LLAMA_PROMPT_PREFETCH, Lamplight 0344)\n",
-                   rows.size(), rows.size() * row_bytes / 1048576.0, n - i0, n_threads);
+                   "by %d threads%s (LLAMA_PROMPT_PREFETCH, Lamplight 0344)\n",
+                   rows.size(), rows.size() * row_bytes / 1048576.0, n - i0, n_threads,
+                   file_path.empty() ? "" : " with file reads (LLAMA_PROMPT_PREFETCH_READ, Lamplight 0426)");
 
     pp = std::make_unique<llama_prompt_prefetch>();
     llama_prompt_prefetch * self = pp.get();
-    self->thread = std::thread([self, rows = std::move(rows), base, row_bytes, row_step, n_threads]() {
+    self->thread = std::thread([self, rows = std::move(rows), base, row_bytes, row_step, n_threads, file_path, file_offset]() {
         const int64_t t0 = ggml_time_us();
-        // one OS hint for all of it first (PrefetchVirtualMemory / madvise), then threads fault the pages in prompt
-        // order, many at a time, so the drive sees a deep queue instead of one page per get_rows fault
-        {
+        int64_t t_read = 0;
+        uint64_t n_read_pages = 0, n_read_calls = 0;
+        bool read_failed = false;
+        if (file_path.empty()) {
+            // one OS hint for all of it first (PrefetchVirtualMemory / madvise), then threads fault the pages in prompt
+            // order, many at a time, so the drive sees a deep queue instead of one page per get_rows fault
             std::vector<llama_memory_range> mr;
             mr.reserve(rows.size());
             for (int32_t r : rows) {
                 mr.push_back({ base + (size_t) r * row_step, row_bytes });
             }
             llama_prefetch(std::move(mr));
+        } else {
+            // 0426: each thread claims rows in prompt order, sorts the pages of its claim, reads runs of neighbouring
+            // pages in one call through its own buffered handle and throws the bytes away
+            constexpr size_t PG = 4096;
+            const size_t rchunk = 64;
+            std::atomic<size_t>   rnext{0};
+            std::atomic<uint64_t> pages_done{0}, calls_done{0};
+            std::atomic<bool>     failed{false};
+            auto rwork = [&]() {
+                std::unique_ptr<llama_file> f;
+                try {
+                    f = std::make_unique<llama_file>(file_path.c_str(), "rb", /*use_direct_io =*/ false);
+                } catch (const std::exception & e) {
+                    LLAMA_LOG_WARN("llama_prompt_prefetch: !!! could not open the table's file: %s\n", e.what());
+                    failed = true;
+                    return;
+                }
+                std::vector<size_t> pages;
+                std::vector<char>   buf;
+                uint64_t np_done = 0, nc_done = 0;
+                for (;;) {
+                    if (self->stop.load(std::memory_order_relaxed) || failed.load(std::memory_order_relaxed)) {
+                        break;
+                    }
+                    const size_t c0 = rnext.fetch_add(rchunk);
+                    if (c0 >= rows.size()) {
+                        break;
+                    }
+                    const size_t c1 = std::min(rows.size(), c0 + rchunk);
+                    pages.clear();
+                    for (size_t k = c0; k < c1; ++k) {
+                        const size_t b = file_offset + (size_t) rows[k] * row_step, e = b + row_bytes;
+                        for (size_t pg = b / PG; pg <= (e - 1) / PG; ++pg) {
+                            pages.push_back(pg);
+                        }
+                    }
+                    std::sort(pages.begin(), pages.end());
+                    pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+                    for (size_t k = 0; k < pages.size(); ) {
+                        size_t k1 = k + 1;
+                        while (k1 < pages.size() && pages[k1] == pages[k1 - 1] + 1) {
+                            k1++;
+                        }
+                        const size_t off = pages[k] * PG;
+                        const size_t len = std::min((k1 - k) * PG, f->size() > off ? f->size() - off : 0);
+                        if (len > 0) {
+                            if (buf.size() < len) {
+                                buf.resize(len);
+                            }
+                            try {
+                                f->seek(off, SEEK_SET);
+                                f->read_raw(buf.data(), len);
+                            } catch (const std::exception & e) {
+                                LLAMA_LOG_WARN("llama_prompt_prefetch: !!! file read failed: %s\n", e.what());
+                                failed = true;
+                                break;
+                            }
+                            np_done += k1 - k;
+                            nc_done++;
+                        }
+                        k = k1;
+                    }
+                }
+                pages_done += np_done;
+                calls_done += nc_done;
+            };
+            std::vector<std::thread> rpool;
+            for (int i = 1; i < n_threads; ++i) {
+                rpool.emplace_back(rwork);
+            }
+            rwork();
+            for (auto & th : rpool) {
+                th.join();
+            }
+            t_read       = ggml_time_us() - t0;
+            n_read_pages = pages_done.load();
+            n_read_calls = calls_done.load();
+            read_failed  = failed.load();
         }
         const size_t chunk = 64; // rows per claim, in prompt order
         std::atomic<size_t> next{0};
@@ -166,6 +266,12 @@ void llama_prompt_prefetch_start(std::unique_ptr<llama_prompt_prefetch> & pp, co
         } else {
             LLAMA_LOG_WARN("llama_prompt_prefetch: %zu rows in memory after %.2f s (%llu)\n", rows.size(), s,
                            (unsigned long long) (sink.load() & 1));
+        }
+        if (!file_path.empty()) {
+            LLAMA_LOG_WARN("llama_prompt_prefetch: file reads %s: %llu pages in %llu reads, %.2f s; touch %.2f s\n",
+                           read_failed ? "FAILED (the touch read the rest)" : "done",
+                           (unsigned long long) n_read_pages, (unsigned long long) n_read_calls, t_read / 1e6,
+                           s - t_read / 1e6);
         }
     });
 }
