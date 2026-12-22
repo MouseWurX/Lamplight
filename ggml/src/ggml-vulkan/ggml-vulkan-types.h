@@ -1075,6 +1075,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_ssm_conv_bias_silu_f32;
     // Lamplight 0402: linear-attention backward
     vk_pipeline pipeline_ssm_conv_back_f32;
+    vk_pipeline pipeline_ssm_conv_state_f32[2][2]; // Lamplight 0418: [in place][window columns given]
+    vk_pipeline pipeline_gdn_inputs_f32;
     vk_pipeline pipeline_ssm_scan_back_f32;
     vk_pipeline pipeline_gated_delta_net_back_f32[2]; // [kda]
     vk_pipeline pipeline_opt_step_adamw_f32;
@@ -1430,6 +1432,7 @@ struct ggml_backend_vk_context {
     // QSA indexer gather+add+top_k fused into one radix-select
     bool fused_topk_qsa {};
     bool fused_hc_post_gate {};
+    bool fused_gdn {}; // Lamplight 0418: a run of ggml-gdn-fuse.h
     rms_norm_mode fused_rms_norm_mode {RMS_NORM_COUNT};
 
     // for GGML_VK_PERF_LOGGER

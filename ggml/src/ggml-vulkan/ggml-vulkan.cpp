@@ -1,5 +1,6 @@
 #include "ggml-vulkan-common.h"
 #include <set>
+#include "ggml-gdn-fuse.h" // Lamplight 0418
 
 static vk_device_architecture get_device_architecture(const vk::PhysicalDevice& device) {
     vk::PhysicalDeviceProperties props = device.getProperties();
@@ -3792,6 +3793,10 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_mul_rope_f32_f16[i], "rms_norm_mul_rope_f32_f16" + suffix, RMS_SHADER(rms_norm_mul_rope_f32_f16), "main", 7, sizeof(vk_op_rms_norm_mul_rope_push_constants), {1, 1, 1}, {0, 1, 0, block_size}, 1, true, rms_subgroups);
         }
     }
+    // Lamplight 0418: norms rows as rms_norm_f32_128 does, so it picks the same variant
+    if (device->pipeline_rms_norm_f32[0]) {
+        ggml_vk_create_pipeline(device, device->pipeline_gdn_inputs_f32, "gdn_inputs_f32", RMS_SHADER(gdn_inputs_f32), "main", 10, sizeof(vk_op_gdn_inputs_push_constants), {1, 1, 1}, {}, 1, true, rms_subgroups);
+    }
 #undef RMS_SHADER
 
     ggml_vk_create_pipeline(device, device->pipeline_rms_norm_back_f32, "rms_norm_back_f32", rms_norm_back_f32_len, rms_norm_back_f32_data, "main", 3, sizeof(vk_op_push_constants), {1, 1, 1}, {}, 1);
@@ -4491,6 +4496,12 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     }
 
     ggml_vk_create_pipeline(device, device->pipeline_ssm_conv_f32,           "ssm_conv_f32",           ssm_conv_f32_len, ssm_conv_f32_data, "main", 4, sizeof(vk_op_ssm_conv_push_constants), {32, 16, 1}, {32, 16, 0, 0}, 1);
+    // Lamplight 0418 vk-gdn-fuse
+    for (uint32_t in_place : {0u, 1u}) {
+        for (uint32_t cols : {0u, 1u}) {
+            ggml_vk_create_pipeline(device, device->pipeline_ssm_conv_state_f32[in_place][cols], "ssm_conv_state_f32", ssm_conv_state_f32_len, ssm_conv_state_f32_data, "main", 6, sizeof(vk_op_ssm_conv_state_push_constants), {1, 1, 1}, {in_place, cols}, 1);
+        }
+    }
     // Lamplight 0402: linear-attention backward
     ggml_vk_create_pipeline(device, device->pipeline_ssm_conv_back_f32, "ssm_conv_back_f32", ssm_conv_back_f32_len, ssm_conv_back_f32_data, "main", 4, sizeof(vk_op_linattn_conv_back_push_constants), {1, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_ssm_scan_back_f32, "ssm_scan_back_f32", ssm_scan_back_f32_len, ssm_scan_back_f32_data, "main", 9, sizeof(vk_op_linattn_scan_back_push_constants), {1, 1, 1}, {}, 1);
@@ -12655,6 +12666,156 @@ void ggml_vk_ssm_conv(ggml_backend_vk_context * ctx, vk_context& subctx, const s
     });
 }
 
+// Lamplight 0418 vk-gdn-fuse: the runs of ggml-gdn-fuse.h (the conv of a delta-net layer with the store of its state, and the
+// layer's inputs) in one dispatch each. Off unless GGML_VK_GDN_FUSE=1.
+static bool ggml_vk_gdn_fuse_on() {
+    static const bool on = [] {
+        const char * e = getenv("GGML_VK_GDN_FUSE");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    return on;
+}
+
+// one line the first time each form runs, so that a run shows whether its key did anything
+static void ggml_vk_gdn_fuse_note(const char * form, int64_t n_tokens) {
+    static std::mutex mtx;
+    static std::set<std::string> seen;
+    std::lock_guard<std::mutex> lock(mtx);
+    if (seen.insert(form).second) {
+        GGML_LOG_INFO("Lamplight 0418 vk-gdn-fuse: %s fused (first at %d tokens)\n", form, (int) n_tokens);
+    }
+}
+
+static bool ggml_vk_gdn_overlap(const ggml_tensor * a, const ggml_tensor * b) {
+    return ggml_vk_tensors_overlap(a, b, false);
+}
+
+// the inputs run at node i with what gdn_inputs.comp needs: rows of 128, no more k heads than v heads, results apart
+// from what is read and from each other
+static int ggml_vk_match_gdn_inputs(const ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph, int i, ggml_gdn_inputs & m) {
+    const int n = ggml_gdn_match_inputs(cgraph, i, m);
+    if (n == 0 || !ctx->device->pipeline_gdn_inputs_f32 || m.q->ne[0] != 128 ||
+        m.q->ne[1] > m.alpha->ne[0] || m.q->ne[2] != m.alpha->ne[1] || m.q->ne[3] != m.alpha->ne[2] ||
+        !ggml_gdn_can_fuse(cgraph, i, { 0, 1, 2, 3, 4, 5, 6, 7, 8 }, { 1, 3, 6, 7, 8 })) {
+        return 0;
+    }
+    for (const uint32_t d : { 0, 1, 2 }) {
+        if (m.alpha->ne[d] > ctx->device->properties.limits.maxComputeWorkGroupCount[d]) {
+            return 0;
+        }
+    }
+    const ggml_tensor * outs[] = { m.q_out, m.k_out, m.gate_out, m.beta_out };
+    for (int a = 0; a < 4; ++a) {
+        for (const ggml_tensor * src : { m.q, m.k, m.alpha, m.dt, m.a, m.beta }) {
+            if (ggml_vk_gdn_overlap(outs[a], src)) {
+                return 0;
+            }
+        }
+        for (int b = 0; b < a; ++b) {
+            if (ggml_vk_gdn_overlap(outs[a], outs[b])) {
+                return 0;
+            }
+        }
+    }
+    return n;
+}
+
+static void ggml_vk_ssm_conv_state(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_cgraph * cgraph, int node_idx) {
+    ggml_gdn_conv m;
+    const int n = ggml_gdn_match_conv(cgraph, node_idx, ggml_vk_gdn_overlap, m);
+    GGML_ASSERT(n == ctx->num_additional_fused_ops + 1);
+
+    auto off = [&](const ggml_tensor * t) { return get_misalign_bytes(ctx, t)/(uint32_t) ggml_type_size(t->type); };
+    auto el  = [](const ggml_tensor * t, int d) { return (uint32_t) (t->nb[d]/ggml_type_size(t->type)); };
+
+    const vk_op_ssm_conv_state_push_constants pc = {
+        off(m.state), off(m.x), off(m.w), off(m.silu), off(m.store), m.cols ? off(m.cols) : 0u,
+        (uint32_t) m.state_sc, (uint32_t) m.state_sj, (uint32_t) m.state_ss,
+        m.cols ? el(m.cols, 1) : 0u,
+        el(m.x, 1), el(m.x, 2),
+        el(m.w, 1),
+        el(m.silu, 1), el(m.silu, 2),
+        (uint32_t) m.store_sc, (uint32_t) m.store_sj, (uint32_t) m.store_ss,
+        (uint32_t) m.n_t, (uint32_t) m.n_dst, (uint32_t) m.n_slots, (uint32_t) m.slot_s,
+    };
+
+    // in place the state is read through the store, whose descriptor may be the shorter one: bind the state's range there too
+    vk_subbuffer state = ggml_vk_tensor_subbuffer(ctx, m.state, true);
+    vk_subbuffer store = ggml_vk_tensor_subbuffer(ctx, m.store, true);
+    if (m.in_place) {
+        GGML_ASSERT(state.offset == store.offset);
+        store.size = std::max(store.size, state.size);
+    }
+    vk_pipeline pipeline = ctx->device->pipeline_ssm_conv_state_f32[m.in_place ? 1 : 0][m.cols ? 1 : 0];
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
+        { state, ggml_vk_tensor_subbuffer(ctx, m.x, true), ggml_vk_tensor_subbuffer(ctx, m.w, true), ggml_vk_tensor_subbuffer(ctx, m.silu, true),
+          store, m.cols ? ggml_vk_tensor_subbuffer(ctx, m.cols, true) : state },
+        pc, { (uint32_t) (m.channels/128), (uint32_t) CEIL_DIV(m.n_t, 64), (uint32_t) m.n_seqs });
+    ggml_vk_gdn_fuse_note(ggml_gdn_conv_form_name(m.form), m.n_t);
+}
+
+static void ggml_vk_gdn_inputs(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_cgraph * cgraph, int node_idx) {
+    ggml_gdn_inputs m;
+    const int n = ggml_gdn_match_inputs(cgraph, node_idx, m);
+    GGML_ASSERT(n == ctx->num_additional_fused_ops + 1);
+
+    auto off = [&](const ggml_tensor * t) { return get_misalign_bytes(ctx, t)/(uint32_t) sizeof(float); };
+    auto el  = [](const ggml_tensor * t, int d) { return (uint32_t) (t->nb[d]/sizeof(float)); };
+    auto buf = [&](const ggml_tensor * t) { return ggml_vk_tensor_subbuffer(ctx, t, true); };
+
+    const vk_op_gdn_inputs_push_constants pc = {
+        off(m.q), off(m.k), off(m.alpha), off(m.dt), off(m.a), off(m.beta),
+        off(m.q_out), off(m.k_out), off(m.gate_out), off(m.beta_out),
+        el(m.q, 1), el(m.q, 2), el(m.q, 3),
+        el(m.k, 1), el(m.k, 2), el(m.k, 3),
+        el(m.alpha, 1), el(m.alpha, 2),
+        el(m.beta, 1), el(m.beta, 2), el(m.beta, 3),
+        el(m.dt, 0), el(m.a, 0),
+        (uint32_t) m.q->ne[1],
+        m.eps, m.qk_scale,
+    };
+    vk_pipeline pipeline = ctx->device->pipeline_gdn_inputs_f32;
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
+        { buf(m.q), buf(m.k), buf(m.alpha), buf(m.dt), buf(m.a), buf(m.beta), buf(m.q_out), buf(m.k_out), buf(m.gate_out), buf(m.beta_out) },
+        pc, { (uint32_t) m.alpha->ne[0], (uint32_t) m.alpha->ne[1], (uint32_t) m.alpha->ne[2] });
+    ggml_vk_gdn_fuse_note("delta-net inputs", m.alpha->ne[1]);
+}
+
+// what of ggml-gdn-fuse.h starts at node i: sets the fusion state, true if there is a run
+static bool ggml_vk_fuse_gdn(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph, int i, const char * & fusion_string) {
+    const ggml_op op = cgraph->nodes[i]->op;
+    if (op == GGML_OP_GET_ROWS || op == GGML_OP_CONCAT) {
+        ggml_gdn_conv m;
+        const int n = ggml_gdn_match_conv(cgraph, i, ggml_vk_gdn_overlap, m);
+        if (n == 0) {
+            return false;
+        }
+        const auto & max_groups = ctx->device->properties.limits.maxComputeWorkGroupCount;
+        if (m.channels/128 > max_groups[0] || CEIL_DIV(m.n_t, 64) > max_groups[1] || m.n_seqs > max_groups[2]) {
+            return false;
+        }
+        ctx->num_additional_fused_ops = n - 1;
+        // the store writes besides the SILU
+        ctx->fused_ops_write_mask |= 1 << (m.form == GGML_GDN_CONV_HIST ? 5 : m.form == GGML_GDN_CONV_SLOTS ? 7 : 3);
+        fusion_string = "SSM_CONV_STATE";
+    } else if (op == GGML_OP_RMS_NORM) {
+        ggml_gdn_inputs m;
+        const int n = ggml_vk_match_gdn_inputs(ctx, cgraph, i, m);
+        if (n == 0) {
+            return false;
+        }
+        ctx->num_additional_fused_ops = n - 1;
+        ctx->fused_ops_write_mask |= (1 << 1) | (1 << 3) | (1 << 6);
+        fusion_string = "GDN_INPUTS";
+    } else {
+        return false;
+    }
+    ctx->fused_gdn = true;
+    return true;
+}
+
 static void ggml_vk_op_f32_opt_step_adamw(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst, const vk_op_push_constants&& pc) {
     const ggml_tensor * x = dst->src[0];
     const ggml_tensor * g = dst->src[1];
@@ -14630,7 +14791,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
 
         break;
     case GGML_OP_GET_ROWS:
-        if (ctx->fused_topk_qsa) {
+        if (ctx->fused_gdn) {
+            ggml_vk_ssm_conv_state(ctx, compute_ctx, cgraph, node_idx);
+        } else if (ctx->fused_topk_qsa) {
             ggml_vk_topk_qsa(ctx, compute_ctx, cgraph, node_idx);
         } else {
             ggml_vk_get_rows(ctx, compute_ctx, src0, src1, node);
@@ -14676,7 +14839,11 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
 
         break;
     case GGML_OP_CONCAT:
-        ggml_vk_concat(ctx, compute_ctx, src0, src1, node);
+        if (ctx->fused_gdn) {
+            ggml_vk_ssm_conv_state(ctx, compute_ctx, cgraph, node_idx);
+        } else {
+            ggml_vk_concat(ctx, compute_ctx, src0, src1, node);
+        }
 
         break;
     case GGML_OP_UPSCALE:
@@ -14767,7 +14934,11 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
 
         break;
     case GGML_OP_RMS_NORM:
-        ggml_vk_rms_norm(ctx, compute_ctx, cgraph, node_idx, (float *)node->op_params);
+        if (ctx->fused_gdn) {
+            ggml_vk_gdn_inputs(ctx, compute_ctx, cgraph, node_idx);
+        } else {
+            ggml_vk_rms_norm(ctx, compute_ctx, cgraph, node_idx, (float *)node->op_params);
+        }
         break;
     case GGML_OP_RMS_NORM_BACK:
         ggml_vk_rms_norm_back(ctx, compute_ctx, src0, src1, node);
@@ -16922,11 +17093,14 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
         ctx->fused_topk_moe_scale = false;
         ctx->fused_topk_qsa = false;
         ctx->fused_hc_post_gate = false;
+        ctx->fused_gdn = false;
         ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
         const char *fusion_string {};
         if (!ctx->device->disable_fusion) {
             uint32_t num_adds = ggml_vk_fuse_multi_add(ctx, cgraph, i);
-            if (num_adds) {
+            if (ggml_vk_gdn_fuse_on() && ggml_vk_fuse_gdn(ctx, cgraph, i, fusion_string)) {
+                // Lamplight 0418: checked its own memory, op_srcs_fused_elementwise is not used
+            } else if (num_adds) {
                 ctx->num_additional_fused_ops = num_adds - 1;
                 fusion_string = "MULTI_ADD";
                 std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, true);
@@ -17115,7 +17289,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
 
         // Check whether fusion would overwrite src operands while they're still in use.
         // If so, disable fusion.
-        if (ctx->num_additional_fused_ops) {
+        if (ctx->num_additional_fused_ops && !ctx->fused_gdn) {
             // There are up to two output nodes - topk_moe has two.
             uint32_t bits = ctx->fused_ops_write_mask & ~(1 << ctx->num_additional_fused_ops);
             ggml_tensor *output_nodes[2] {};
@@ -17323,6 +17497,28 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
     std::vector<bool> used(graph->n_nodes, false);
     std::set<ggml_tensor *> used_node_set;
 
+    // Lamplight 0418: the runs of ggml-gdn-fuse.h stay whole: gdn_run[i] is the length of the run that starts at node i, and
+    // in_gdn_run marks its nodes, which no other set may take
+    std::vector<int>  gdn_run(graph->n_nodes, 0);
+    std::vector<bool> in_gdn_run(graph->n_nodes, false);
+    if (ggml_vk_gdn_fuse_on() && !ctx->device->disable_fusion) {
+        std::vector<std::pair<const ggml_tensor *, int>> runs; // a later gather may move a run, but not split it
+        for (int i = 0; i < graph->n_nodes; ++i) {
+            ggml_gdn_run run = ggml_gdn_gather_conv(graph, i, params);
+            if (run.count == 0) {
+                run = ggml_gdn_gather_inputs(graph, i, params, /*until_gdn =*/ false);
+            }
+            if (run.count) {
+                runs.emplace_back(graph->nodes[run.start], run.count);
+            }
+        }
+        for (const auto & run : runs) {
+            const int start = ggml_gdn_node_idx(graph, run.first, 0, graph->n_nodes);
+            gdn_run[start] = run.second;
+            std::fill_n(in_gdn_run.begin() + start, run.second, true);
+        }
+    }
+
     int first_unused = 0;
 
     // scheduled or zero-compute nodes in [lo, hi)
@@ -17337,12 +17533,24 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
     while (first_unused < graph->n_nodes) {
         std::vector<int> current_set;
 
+        if (const int n_run = gdn_run[first_unused]) {
+            for (int j = first_unused; j < first_unused + n_run; ++j) {
+                new_order.push_back(graph->nodes[j]);
+                used_node_set.insert(graph->nodes[j]);
+                used[j] = true;
+            }
+            while (first_unused < graph->n_nodes && used[first_unused]) {
+                first_unused++;
+            }
+            continue;
+        }
+
         // Check for fusion patterns and avoid reordering them
         auto const &match_pattern = [&](const std::initializer_list<ggml_op> &pattern, int start) -> bool {
             if (start + (int)pattern.size() <= graph->n_nodes) {
                 bool is_pattern = true;
                 for (size_t j = 0; j < pattern.size(); ++j) {
-                    if (graph->nodes[start + j]->op != pattern.begin()[j] || used[start + j]) {
+                    if (graph->nodes[start + j]->op != pattern.begin()[j] || used[start + j] || in_gdn_run[start + j]) {
                         is_pattern = false;
                     }
                 }
@@ -17451,7 +17659,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
         // The goal is to not interleave real and view nodes in a way that breaks fusion.
         const int NUM_TO_CHECK = 20;
         for (int j = first_unused+1; j < std::min(first_unused + NUM_TO_CHECK, graph->n_nodes); ++j) {
-            if (used[j]) {
+            if (used[j] || in_gdn_run[j]) {
                 continue;
             }
             if (is_empty(graph->nodes[j])) {
@@ -17577,7 +17785,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
                     graph->nodes[j]->op == GGML_OP_ADD &&
                     graph->nodes[j-1]->op == GGML_OP_MUL_MAT) {
                     for (int k = j + 1; k < std::min(j + 15, graph->n_nodes); ++k) {
-                        if (graph->nodes[k]->op == GGML_OP_ADD &&
+                        if (graph->nodes[k]->op == GGML_OP_ADD && !in_gdn_run[k] &&
                             graph->nodes[k]->src[0] == graph->nodes[j] &&
                             // src1 must either be weights or already processed
                             (graph->nodes[k]->src[1]->op == GGML_OP_NONE || used_node_set.find(graph->nodes[k]->src[1]) != used_node_set.end())) {
@@ -17627,7 +17835,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
         // Skip this if it would break a fusion optimization (don't split up add->rms_norm or add->add).
         if (graph->nodes[current_set.back()]->op != GGML_OP_ADD) {
             for (int j = first_unused+1; j < std::min(first_unused + NUM_TO_CHECK, graph->n_nodes); ++j) {
-                if (used[j]) {
+                if (used[j] || in_gdn_run[j]) {
                     continue;
                 }
                 if (!is_empty(graph->nodes[j])) {
