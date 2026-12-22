@@ -1719,7 +1719,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `vulkan-shaders/ssm_conv_state.comp`, `vulkan-shaders/gdn_inputs.comp` (new; in `vulkan-shaders-gen.cpp` after `ssm_conv_f32`); `ggml-vulkan-push-constants.h` `vk_op_ssm_conv_state_push_constants`, `vk_op_gdn_inputs_push_constants`; `ggml-vulkan-types.h` `pipeline_ssm_conv_state_f32[2][2]`, `pipeline_gdn_inputs_f32`, `fused_gdn`; `ggml-vulkan.cpp`: pipelines beside `rms_norm_*` and `ssm_conv_f32`, `ggml_vk_gdn_fuse_on` ... `ggml_vk_fuse_gdn` before `ggml_vk_op_f32_opt_step_adamw`, dispatch in the CONCAT, GET_ROWS and RMS_NORM cases of `ggml_vk_build_graph`, first in the fusion chain of `ggml_backend_vk_graph_compute` (it checks its own memory, the generic overlap check takes two outputs at most), `gdn_run` / `in_gdn_run` in `ggml_vk_graph_optimize`.
 - **Words:** same bytes on software Vulkan; the reduction and functions are those of `rms_norm.comp` (block 128, same subgroup variant), `unary.comp` and `ssm_conv.comp`.
 - **Re-check on rebase:** those three shaders' arithmetic; `ggml_vk_graph_optimize`'s two passes (a run's nodes must not be pulled out of it); `fused_ops_write_mask`; `RMS_SHADER`'s choice of variant.
-- **GUPPI:** the smaller buffers changed its reading step on a 16 GB card, so `LLAMA_GUPPI_STEP_SHARE` went from 0.125 to 0.13 (`tools/server/server-guppi.cpp`).
+- **GUPPI:** the smaller buffers changed its reading step on a 16 GB card, so on Vulkan `LLAMA_GUPPI_STEP_SHARE` went from 0.125 to 0.13 (`tools/server/server-guppi.cpp`).
 - **Tests:** as 0417, on `Vulkan0`.
 
 ### 0419-vk-gdn-slots-cm: long steps with rollback slots on the chunked delta-net kernel (GGML_VK_GDN_SLOTS_CM=1)
@@ -1727,6 +1727,19 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Relies on:** `llama_memory_recurrent` setting `rs_max = 0` for a ubatch longer than `n_rs_seq + 1` tokens; the slots after the newest stay unwritten, as with CUDA's `ggml_cuda_gdn_mma_launch`.
 - **Words:** the chunked kernel's rounding, the same as without rollback slots.
 - **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
+
+### 0426-prefetch-file-read: a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off)
+- **Where:** `src/llama-prompt-prefetch.cpp` `llama_prompt_prefetch_start`: with the key, the background thread skips `llama_prefetch` and first has `LLAMA_PROMPT_PREFETCH_THREADS` threads, each with its own buffered `llama_file`, read the rows' 4 KiB pages (64 rows per claim in prompt order, pages sorted, neighbours in one read) and throw them away, then the usual touch runs; it logs `file reads done: N pages in M reads, X s; touch Y s`. The table's file and offset: `llama_model::can_prefetch_file` (`src/llama-model.h`, next to `can_prefetch`), filled in `src/llama-model.cpp` where `per_layer_tok_embd` joins `can_prefetch` (`ml.get_weight(...)->idx/offs`, `ml.file_paths`).
+- **Words:** reads only; same words.
+- **Re-check on rebase:** with 0344; the loader's `get_weight` / `file_paths`.
+- **Tests:** `lamplight/tests/prompt-prefetch.py` (rows `read: ...`).
+
+### 0425-guppi-cuda-own-step: Qwen 4 on CUDA reads with its own step, no borrowed reading
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, just before the 0048 borrowed-reading block (after `can_lend`): `cuda_card` (every planned card's registry has `ggml_backend_cuda_buffer_from_ptr`, or `LLAMA_GUPPI_TEST_BACKEND=CUDA` in tests), qwen4exp, experts in RAM -> `env_set("LLAMA_MOE_CACHE_BORROW", "0")` and a plan note; the borrow block then takes its else branch (measured steps).
+- **Key:** `LLAMA_GUPPI_CUDA_BORROW=1` borrows again; a hand-set `LLAMA_MOE_CACHE_BORROW` wins.
+- **Words:** follow the step size (2048 vs 4096), repeat run to run (npc md5).
+- **Re-check on rebase:** ours only (0048, 0328).
+- **Tests:** `lamplight/tests/guppi-mtp.py` (0425 rows).
 
 ### 0424-guppi-idx-slot-pools: GUPPI turns 0420 on with several slots
 - **Where:** `tools/server/server-guppi.cpp`, next to 0344's prompt prefetch: qwen4exp and `n_parallel != 1` -> `env_set("LLAMA_IDX_SLOT_POOLS", "1")` plus a plan note.
