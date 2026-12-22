@@ -1,0 +1,87 @@
+#version 450
+
+// Lamplight 0418 vk-gdn-fuse: ssm_conv + silu on [window | x] without building it: the 3 window columns are read from the
+// recurrent state, x in place, and the new window (or one per rollback slot) is stored. One workgroup does 128 channels of 64
+// tokens of a seq, one invocation per channel; only the first workgroup of a seq reads the window, and it reads all of it
+// before it stores, so the store may be the state itself. Same arithmetic as ssm_conv.comp with nc == 4 and APPLY_SILU.
+
+#extension GL_EXT_control_flow_attributes : require
+
+layout(constant_id = 0) const bool IN_PLACE = false; // the state is the store: read it through that binding
+layout(constant_id = 1) const bool HAS_COLS = false;
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+const uint SEG = 64; // see ggml_vk_ssm_conv_state
+
+layout(binding = 0) readonly  buffer State { float state[]; };
+layout(binding = 1) readonly  buffer X     { float x[]; };
+layout(binding = 2) readonly  buffer W     { float w[]; };
+layout(binding = 3) writeonly buffer Dst   { float dst[]; };
+layout(binding = 4)           buffer Store { float store[]; };
+layout(binding = 5) readonly  buffer Cols  { int cols[]; };
+
+// offsets and strides in elements
+layout(push_constant) uniform PushConstants {
+    uint state_off; uint x_off; uint w_off; uint dst_off; uint store_off; uint cols_off;
+    uint state_sc; uint state_sj; uint state_ss;
+    uint cols_ss;
+    uint x_st; uint x_ss;
+    uint w_sc;
+    uint dst_st; uint dst_ss;
+    uint store_sc; uint store_sj; uint store_ss;
+    uint n_t; uint n_dst; uint n_slots; uint slot_s;
+};
+
+vec3 win;
+
+// column k of [window | x]
+float col(uint k, uint x_base) {
+    return k < 3 ? win[k] : x[x_base + (k - 3) * x_st];
+}
+
+void main() {
+    const uint c       = gl_GlobalInvocationID.x;
+    const uint t_begin = gl_WorkGroupID.y * SEG;
+    const uint t_end   = min(n_t, t_begin + SEG);
+    const uint s       = gl_WorkGroupID.z;
+
+    const uint x_base = x_off + s * x_ss + c;
+    const uint d_base = dst_off + s * dst_ss + c;
+    const uint w_base = w_off + c * w_sc;
+
+    const vec4 taps = vec4(w[w_base], w[w_base + 1], w[w_base + 2], w[w_base + 3]);
+
+    if (t_begin == 0) {
+        const uint s_base = s * state_ss + c * state_sc;
+        [[unroll]] for (uint j = 0; j < 3; ++j) {
+            const uint jc = HAS_COLS ? uint(cols[cols_off + s * cols_ss + j]) : j;
+            if (IN_PLACE) {
+                win[j] = store[store_off + s_base + jc * state_sj];
+            } else {
+                win[j] = state[state_off + s_base + jc * state_sj];
+            }
+        }
+    }
+
+    vec4 cur;
+    cur.y = col(t_begin,     x_base);
+    cur.z = col(t_begin + 1, x_base);
+    cur.w = col(t_begin + 2, x_base);
+    for (uint t = t_begin; t < t_end; ++t) {
+        cur = vec4(cur.yzw, x[x_base + t * x_st]);
+        float sum = dot(cur, taps);
+        sum = sum / (1.0f + exp(-sum));
+        dst[d_base + t * dst_st] = sum;
+    }
+
+    if (t_begin == 0) {
+        const uint o_base = store_off + s * store_ss + c * store_sc;
+        const uint first  = 3 + n_t - n_dst;
+        for (uint r = 0; r < n_slots; ++r) {
+            for (uint k = 0; k < n_dst; ++k) {
+                store[o_base + r * slot_s + k * store_sj] = col(first - r + k, x_base);
+            }
+        }
+    }
+}

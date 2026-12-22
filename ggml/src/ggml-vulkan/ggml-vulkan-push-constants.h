@@ -851,6 +851,32 @@ struct vk_op_ssm_conv_push_constants {
     uint32_t nc, ncs, nr, n_t, n_s;
 };
 
+// Lamplight 0418 vk-gdn-fuse (ssm_conv_state.comp, gdn_inputs.comp): offsets and strides in elements
+struct vk_op_ssm_conv_state_push_constants {
+    uint32_t state_off, x_off, w_off, dst_off, store_off, cols_off;
+    uint32_t state_sc, state_sj, state_ss;
+    uint32_t cols_ss;
+    uint32_t x_st, x_ss;
+    uint32_t w_sc;
+    uint32_t dst_st, dst_ss;
+    uint32_t store_sc, store_sj, store_ss;
+    uint32_t n_t, n_dst, n_slots, slot_s;
+};
+static_assert(sizeof(vk_op_ssm_conv_state_push_constants) <= 128, "sizeof(vk_op_ssm_conv_state_push_constants) must be <= 128");
+struct vk_op_gdn_inputs_push_constants {
+    uint32_t q_off, k_off, alpha_off, dt_off, a_off, beta_off;
+    uint32_t q_out, k_out, g_out, b_out;
+    uint32_t sq1, sq2, sq3;
+    uint32_t sk1, sk2, sk3;
+    uint32_t sa1, sa2;
+    uint32_t sb1, sb2, sb3;
+    uint32_t sdt, sa;
+    uint32_t n_hk;
+    float eps;
+    float qk_scale;
+};
+static_assert(sizeof(vk_op_gdn_inputs_push_constants) <= 128, "sizeof(vk_op_gdn_inputs_push_constants) must be <= 128");
+
 // Lamplight 0402: linear-attention backward (ssm_conv_back.comp, ssm_scan_back.comp, gated_delta_net_back.comp)
 struct vk_op_linattn_conv_back_push_constants {
     uint32_t sx_off, w_off, dy_off;
