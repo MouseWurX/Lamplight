@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (37)
 - [Loading, RAM and power](#loading-ram-and-power) (11)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (15)
-- [Other](#other) (26)
+- [Other](#other) (27)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -447,7 +447,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0411 idx-one-slot-steps | a big prompt step holds one slot with one KV stream (qwen4exp indexer memory) | `LLAMA_IDX_MULTI_SEQ_MAX=N` | off | - | all | card (partly; note says some is unmeasured) | Avalon | not in a commit (notes only) |
 | 0416 graph-slots | the last N small graphs stay ready, so batches of changing sizes don't rebuild them (off) | `LLAMA_GRAPH_SLOTS=N`, `LLAMA_GRAPH_SLOTS_TOKENS`, `LLAMA_GRAPH_TIMES=N` | off | - | all | not on a card yet | Lamplight | next only |
 | 0420 idx-slot-pools | one indexer pool table per slot of a step (qwen4exp) | `LLAMA_IDX_SLOT_POOLS=1` | off | - | all | card | Lamplight | not in a commit (notes only) |
-| 0426 prefetch-file-read | a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off) | `LLAMA_PROMPT_PREFETCH_READ=1`, `LLAMA_PROMPT_PREFETCH=1` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0426 prefetch-file-read | a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off) | `LLAMA_PROMPT_PREFETCH_READ=1`, `LLAMA_PROMPT_PREFETCH=1` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 
 ## Removed patches
 
