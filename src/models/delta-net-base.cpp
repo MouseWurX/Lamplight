@@ -137,16 +137,18 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state_replay(
     ggml_tensor * cols = ggml_concat(ctx0, ggml_get_rows(ctx0, hist, win_cols), x, 1);
 
     ggml_tensor * conv_input = nullptr;
-    if (inp->tree && n_conv == inp->n_conv_r) {
+    // Lamplight 0412: the PLE n-gram conv has a wider window and its own rows
+    ggml_tensor * tree_conv = !inp->tree ? nullptr : n_conv == inp->n_conv_r ? inp->tree_conv : n_conv == inp->n_conv_p ? inp->tree_conv_p : nullptr;
+    if (tree_conv) {
         // Lamplight 0260: a tree round; each row's window is the window and its ancestors, so every row is a conv of
         // its own: [n_conv + 1, channels, n_tokens], which ssm_conv turns into [channels, 1, n_tokens], the same bytes
         // as [channels, n_seq_tokens, n_seqs]
         ggml_tensor * flat = ggml_reshape_2d(ctx0, ggml_cont(ctx0, cols), channels, (n_conv + n_seq_tokens)*n_seqs);
-        ggml_tensor * rows = ggml_get_rows(ctx0, flat, inp->tree_conv);
+        ggml_tensor * rows = ggml_get_rows(ctx0, flat, tree_conv);
         rows = ggml_reshape_3d(ctx0, rows, channels, n_conv + 1, n_seq_tokens*n_seqs);
         conv_input = ggml_cont(ctx0, ggml_transpose(ctx0, rows));
     } else {
-        GGML_ASSERT(!inp->tree && "tree rounds: only the delta-net conv window");
+        GGML_ASSERT(!inp->tree && "tree rounds: only the delta-net and PLE conv windows");
         conv_input = ggml_cont(ctx0, ggml_transpose(ctx0, cols));
     }
     cb(conv_input, "conv_input", il);

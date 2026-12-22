@@ -3426,6 +3426,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             LLAMA_LOG_ERROR("%s: this context can't verify tree rounds: %s\n", __func__, why);
             return -1;
         }
+        if (balloc->has_tree_growth() && !memory->tree_can_grow()) {
+            LLAMA_LOG_ERROR("%s: this context can't add rows to an open tree round\n", __func__);
+            return -1;
+        }
     }
     const uint32_t n_outputs_all = balloc->get_n_outputs();
 
@@ -7398,6 +7402,11 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
 bool llama_tree_commit(llama_context * ctx, llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) {
     llama_memory_t mem = llama_get_memory(ctx);
     return mem && mem->tree_commit(seq_id, keep, n_keep);
+}
+
+bool llama_tree_can_grow(const llama_context * ctx) {
+    auto * mem = ctx->get_memory();
+    return mem && mem->tree_can_grow();
 }
 
 const char * llama_tree_unsupported(const llama_context * ctx) {
