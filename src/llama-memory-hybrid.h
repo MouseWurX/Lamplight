@@ -74,6 +74,7 @@ public:
 
     // Lamplight 0260: tree rounds go to both parts
     const char * tree_unsupported() const override;
+    bool tree_can_grow() const override { return tree_unsupported() == nullptr && mem_recr->tree_can_grow(); } // Lamplight 0412
     bool tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) override;
 
     // state write/load

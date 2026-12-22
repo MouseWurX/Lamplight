@@ -738,13 +738,16 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
             // Lamplight 0260: a tree round's accepted path is replayed by its rows
             cell.rs_rep_path = cell.rs_rep > 0 ? cell.rs_path : std::vector<int32_t>();
             cell.rs_path.clear();
+        }
+        const bool grows = ubatch.tree_up && ubatch.tree_up[i] <= -2; // Lamplight 0412: the round of an earlier ubatch goes on
+        if (!grows) {
             cell.tree_root = -1;
             cell.tree_pos0 = ubatch.pos[i];
-            if (ubatch.tree_up) {
-                for (uint32_t t = 0; t < n_seq_tokens; ++t) {
-                    if (ubatch.tree_up[i + t] == -1) {
-                        cell.tree_root = (int32_t) t;
-                    }
+        }
+        if (ubatch.tree_up && !grows) {
+            for (uint32_t t = 0; t < n_seq_tokens; ++t) {
+                if (ubatch.tree_up[i + t] == -1) {
+                    cell.tree_root = (int32_t) t;
                 }
             }
         }
@@ -1559,7 +1562,7 @@ const std::vector<int32_t> & llama_memory_recurrent_context::get_rs_rep_path(int
 // Lamplight 0260: tree rounds on delta-net layers. The round's rows stay pending (rs_replay keeps their gdn inputs and
 // conv columns), so committing a path only says which of them the next ubatch replays, in order.
 bool llama_tree_gdn_on(llm_arch arch, bool rs_replay) {
-    if (!rs_replay || (arch != LLM_ARCH_QWEN35 && arch != LLM_ARCH_QWEN35MOE)) {
+    if (!rs_replay || (arch != LLM_ARCH_QWEN35 && arch != LLM_ARCH_QWEN35MOE && arch != LLM_ARCH_QWEN4EXP)) {
         return false;
     }
     const char * e = getenv("LLAMA_TREE_GDN");
@@ -1567,17 +1570,20 @@ bool llama_tree_gdn_on(llm_arch arch, bool rs_replay) {
 }
 
 const char * llama_memory_recurrent::tree_unsupported() const {
+    if (is_empty()) {
+        return nullptr; // Lamplight 0412: no recurrent layer (an MTP draft context), only positions
+    }
     if (!rs_replay) {
         return "delta-net layers without LLAMA_RS_REPLAY=1";
     }
     if (!tree_gdn) {
-        return "delta-net layers: set LLAMA_TREE_GDN=1 (Qwen 3.5 / 3.6 / 3.8 only)";
+        return "delta-net layers: set LLAMA_TREE_GDN=1 (Qwen 3.5 / 3.6 / 3.8 / 4 only)";
     }
     return nullptr;
 }
 
 bool llama_memory_recurrent::tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) {
-    if (!tree_gdn || seq_id < 0 || (uint32_t) seq_id >= size) {
+    if ((!tree_gdn && !is_empty()) || seq_id < 0 || (uint32_t) seq_id >= size) {
         return false;
     }
     const int32_t tail_id = cells[seq_id].tail;
@@ -1585,6 +1591,14 @@ bool llama_memory_recurrent::tree_commit(llama_seq_id seq_id, const int32_t * ke
         return false;
     }
     auto & cell = cells[tail_id];
+    if (is_empty()) {
+        if (n_keep < 1 || cell.tree_root < 0) {
+            return false;
+        }
+        cell.pos       = cell.tree_pos0 - 1 + cell.tree_root + n_keep;
+        cell.tree_root = -1;
+        return true;
+    }
     if (cell.tree_root < 0 || n_keep < 1 || keep[0] != 0 || cell.seq_id.size() > 1) {
         LLAMA_LOG_ERROR("%s: seq %d has no tree round to commit\n", __func__, seq_id);
         return false;

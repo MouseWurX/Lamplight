@@ -1142,6 +1142,9 @@ llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_
     // remember the old state of the cells so we can restore it in the end
     std::vector<state_t> states;
 
+    // Lamplight 0412: apply_ubatch below also opens and grows tree rounds
+    const auto tree_rounds_saved = tree_rounds;
+
     // Lamplight 0039: apply_ubatch below also moves the tiers' tags; they come back with the cells
     std::vector<std::vector<llama_pos>> tags_saved;
     for (const auto & t : tiers) {
@@ -1199,6 +1202,7 @@ llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_
     for (size_t t = 0; t < tiers.size(); ++t) {
         tiers[t].tag = std::move(tags_saved[t]);
     }
+    tree_rounds = tree_rounds_saved;
 
     if (!success) {
         return {};
@@ -1292,6 +1296,13 @@ bool llama_kv_cache::update(llama_context * lctx, bool do_shift, const stream_co
 }
 
 llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch, bool cont) const {
+    // the last position a sequence is sure to keep. Lamplight 0412: while a tree round is open that is its root, as later
+    // rows may still branch off it and need the whole window before it
+    const auto last_pos = [&](const llama_kv_cells & cells, llama_seq_id seq_id) {
+        const auto * round = tree_round_get(seq_id);
+        return round ? cells.pos_get(round->cells[0]) : cells.seq_pos_max(seq_id);
+    };
+
 
     if (debug > 0) {
         for (uint32_t s = 0; s < ubatch.n_seqs_unq; ++s) {
@@ -1461,7 +1472,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
                         const llama_seq_id seq_id_cell = cells.seq_get(idx);
 
                         // SWA mask
-                        if (llama_hparams::is_masked_swa(n_swa, swa_type, pos_cell, cells.seq_pos_max(seq_id_cell) + 1)) {
+                        if (llama_hparams::is_masked_swa(n_swa, swa_type, pos_cell, last_pos(cells, seq_id_cell) + 1)) {
                             can_use = true;
                         }
                     }
@@ -1474,7 +1485,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
 
                     for (uint32_t seq_id_cell = 0; seq_id_cell < LLAMA_MAX_SEQ; ++seq_id_cell) {
                         if (seq_set.test(seq_id_cell) &&
-                            !llama_hparams::is_masked_swa(n_swa, swa_type, pos_cell, cells.seq_pos_max(seq_id_cell) + 1)) {
+                            !llama_hparams::is_masked_swa(n_swa, swa_type, pos_cell, last_pos(cells, seq_id_cell) + 1)) {
                             can_use = false;
                             break;
                         }
@@ -1522,23 +1533,29 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
     }
 
     // Lamplight 0260: remember where each tree round's rows go, for llama_tree_commit
-    if (ubatch.tree_up) {
+    if (ubatch.tree_up || !tree_rounds.empty()) {
         for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
             for (uint32_t ii = 0; ii < sinfo.size(); ++ii) {
-                const uint32_t i = s*sinfo.size() + ii;
-                if (ubatch.tree_up[i] == -1) {
-                    auto & tc = tree_cells[ubatch.seq_id[i][0]];
-                    tc.first = sinfo.strm[s];
-                    tc.second.clear();
+                const uint32_t i   = s*sinfo.size() + ii;
+                const int32_t  up  = ubatch.tree_up ? ubatch.tree_up[i] : 0;
+                const auto     seq = ubatch.seq_id[i][0];
+                if (up == 0) {
+                    for (int32_t k = 0; k < ubatch.n_seq_id[i]; ++k) {
+                        tree_rounds.erase(ubatch.seq_id[i][k]);
+                    }
+                    continue;
                 }
-                if (ubatch.tree_up[i] != 0) {
-                    tree_cells[ubatch.seq_id[i][0]].second.push_back(sinfo.idxs[s][ii]);
+                auto & round = tree_rounds[seq];
+                if (up == -1) {
+                    round = { (uint32_t) sinfo.strm[s], {}, {} };
                 }
+                // Lamplight 0412: up <= -2 continues row -2 - up of the open round
+                const int32_t k      = (int32_t) round.cells.size();
+                const int32_t parent = up == -1 ? -1 : up > 0 ? k - up : -2 - up;
+                GGML_ASSERT((up == -1 || (parent >= 0 && parent < k)) && "tree row without its parent (a round cut across ubatches, or none open)");
+                round.cells .push_back(sinfo.idxs[s][ii]);
+                round.parent.push_back(parent);
             }
-        }
-    } else if (!tree_cells.empty()) {
-        for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
-            tree_cells.erase(ubatch.seq_id[i][0]);
         }
     }
 
@@ -3125,16 +3142,28 @@ void llama_kv_cache::set_input_tree_mask(const llm_attn_mask & attn_mask, const 
 
     const int64_t n_kv = dst->ne[0];
     const int32_t * rows_all = attn_mask.rows && attn_mask.rows->buffer ? (const int32_t *) attn_mask.rows->data : nullptr;
-    const uint32_t n_tps = sinfo.size();
+    // the mask's groups of queries, each with its own columns: one a stream, or (compact rows) one a sequence
+    const uint32_t n_group = attn_mask.rows ? attn_mask.rows->ne[1] : sinfo.n_stream();
+    const uint32_t n_tpg   = ubatch->n_tokens/n_group;
 
-    for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
-        const int32_t * rows = rows_all ? rows_all + s*n_kv : nullptr;
+    const auto cell_of = [&](uint32_t i) { return sinfo.idxs[i/sinfo.size()][i%sinfo.size()]; };
 
-        // the mask column of each cell of a tree row, -1 if none
+    for (uint32_t g = 0; g < n_group; ++g) {
+        const int32_t * rows = rows_all ? rows_all + g*n_kv : nullptr;
+
+        // the mask column of each cell of an open tree round, -1 if none (Lamplight 0412: rows of earlier batches too)
         std::unordered_map<uint32_t, int64_t> col_of;
-        for (uint32_t ii = 0; ii < n_tps; ++ii) {
-            if (ubatch->tree_up[s*n_tps + ii] != 0) {
-                col_of[sinfo.idxs[s][ii]] = -1;
+        std::map<llama_seq_id, const tree_round *> open;
+        for (uint32_t i = g*n_tpg; i < (g + 1)*n_tpg; ++i) {
+            if (ubatch->tree_up[i] == 0) {
+                continue;
+            }
+            const auto * round = tree_round_get(ubatch->seq_id[i][0]);
+            GGML_ASSERT(round);
+            if (open.emplace(ubatch->seq_id[i][0], round).second) {
+                for (const uint32_t c : round->cells) {
+                    col_of[c] = -1;
+                }
             }
         }
         if (col_of.empty()) {
@@ -3148,45 +3177,33 @@ void llama_kv_cache::set_input_tree_mask(const llm_attn_mask & attn_mask, const 
                 }
             }
         } else {
-            for (auto & it : col_of) {
-                it.second = it.first < (uint32_t) n_kv ? (int64_t) it.first : -1;
+            for (auto & [idx, c] : col_of) {
+                c = idx < n_kv ? (int64_t) idx : -1;
             }
         }
 
-        for (uint32_t r = 0; r < n_tps; ++r) {
-            if (ubatch->tree_up[s*n_tps + r] != -1) {
-                continue;
+        std::vector<uint8_t> anc;
+        for (uint32_t i = g*n_tpg; i < (g + 1)*n_tpg; ++i) {
+            if (ubatch->tree_up[i] == 0 || ubatch->tree_up[i] == -1) {
+                continue; // the root reads what any row at its position reads
             }
-            uint32_t e = r + 1;
-            while (e < n_tps && ubatch->tree_up[s*n_tps + e] > 0) {
-                ++e;
+            const tree_round & round = *open[ubatch->seq_id[i][0]];
+            anc.assign(round.cells.size(), 0);
+            const int32_t self = round.find(cell_of(i));
+            GGML_ASSERT(self > 0);
+            for (int32_t a = self; a >= 0; a = round.parent[a]) {
+                anc[a] = 1;
             }
-            // ancestor lists, row-relative
-            const uint32_t n = e - r;
-            std::vector<std::vector<uint8_t>> anc(n, std::vector<uint8_t>(n, 0));
-            for (uint32_t k = 0; k < n; ++k) {
-                if (k > 0) {
-                    const int32_t up = ubatch->tree_up[s*n_tps + r + k];
-                    GGML_ASSERT(up > 0 && (uint32_t) up <= k && "tree round cut across ubatches");
-                    anc[k] = anc[k - up];
+            const uint64_t idst = (uint64_t) n_kv*i;
+            for (size_t m = 1; m < round.cells.size(); ++m) {
+                const int64_t c = anc[m] ? -1 : col_of[round.cells[m]];
+                if (c < 0) {
+                    continue;
                 }
-                anc[k][k] = 1;
-            }
-            for (uint32_t k = 1; k < n; ++k) {
-                const uint64_t idst = (uint64_t) n_kv*(s*n_tps + r + k);
-                for (uint32_t m = 1; m < n; ++m) {
-                    if (anc[k][m]) {
-                        continue;
-                    }
-                    const int64_t c = col_of[sinfo.idxs[s][r + m]];
-                    if (c < 0) {
-                        continue;
-                    }
-                    if (dst->type == GGML_TYPE_F16) {
-                        ((ggml_fp16_t *) dst->data)[idst + c] = ggml_fp32_to_fp16(-INFINITY);
-                    } else {
-                        ((float *) dst->data)[idst + c] = -INFINITY;
-                    }
+                if (dst->type == GGML_TYPE_F16) {
+                    ((ggml_fp16_t *) dst->data)[idst + c] = ggml_fp32_to_fp16(-INFINITY);
+                } else {
+                    ((float *) dst->data)[idst + c] = -INFINITY;
                 }
             }
         }
@@ -3200,9 +3217,6 @@ const char * llama_kv_cache::tree_unsupported() const {
     if (!tiers.empty()) {
         return "chat memory tiers (LLAMA_KV_TIERS)";
     }
-    if (hparams.ple_n_heads > 0) {
-        return "n-gram inputs that read the tokens before each row";
-    }
     if (hparams.use_alibi) {
         return "ALiBi";
     }
@@ -3213,11 +3227,11 @@ const char * llama_kv_cache::tree_unsupported() const {
 }
 
 bool llama_kv_cache::tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) {
-    auto it = tree_cells.find(seq_id);
-    if (it == tree_cells.end()) {
+    auto it = tree_rounds.find(seq_id);
+    if (it == tree_rounds.end()) {
         return other != nullptr; // a sharing cache follows its owner
     }
-    const auto & tc = it->second.second;
+    const auto & tc = it->second.cells;
     std::vector<uint8_t> kept(tc.size(), 0);
     for (int32_t k = 0; k < n_keep; ++k) {
         if (keep[k] < 0 || (size_t) keep[k] >= tc.size() || (k > 0 && keep[k] <= keep[k - 1])) {
@@ -3229,7 +3243,7 @@ bool llama_kv_cache::tree_commit(llama_seq_id seq_id, const int32_t * keep, int3
     // the dropped rows' cells are freed, but the head stays after the round: words written next go after the kept
     // path, so the cells keep the positions' order (an attention sum adds its cells in cell order), until the cache
     // wraps around and fills the holes
-    auto & cells = v_cells[it->second.first];
+    auto & cells = v_cells[it->second.strm];
     for (size_t k = 0; k < tc.size(); ++k) {
         const uint32_t idx = tc[k];
         if (kept[k] || cells.is_empty(idx) || !cells.seq_has(idx, seq_id)) {
@@ -3237,8 +3251,13 @@ bool llama_kv_cache::tree_commit(llama_seq_id seq_id, const int32_t * keep, int3
         }
         cells.seq_rm(idx, seq_id);
     }
-    tree_cells.erase(it);
+    tree_rounds.erase(it);
     return true;
+}
+
+const llama_kv_cache::tree_round * llama_kv_cache::tree_round_get(llama_seq_id seq_id) const {
+    auto it = tree_rounds.find(seq_id);
+    return it == tree_rounds.end() ? nullptr : &it->second;
 }
 
 void llama_kv_cache::set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const {
@@ -3321,6 +3340,35 @@ void llama_kv_cache::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, st
         // TODO: a token that belongs to more than one sequence has an ambiguous history.
         //       the n-gram architectures have to reject such batches
         const llama_seq_id seq_id = ubatch.seq_id[i][0];
+
+        // Lamplight 0412: a guess of a tree round reads its ancestors, then the words before the round's root. Its
+        // siblings share its position, so the cells cannot tell them apart
+        if (ubatch.tree_up && ubatch.tree_up[i] != 0 && ubatch.tree_up[i] != -1) {
+            const auto * round = tree_round_get(seq_id);
+            GGML_ASSERT(round && "a tree row without its round");
+            const auto & cells = v_cells[round->strm];
+            // this ubatch's rows are the round's last ones: count back from the sequence's last row
+            uint32_t later = 0;
+            for (uint32_t j = i + 1; j < n_tokens && ubatch.seq_id[j][0] == seq_id; ++j) {
+                ++later;
+            }
+            int32_t a = (int32_t) round->cells.size() - 1 - (int32_t) later;
+            GGML_ASSERT(a > 0);
+            for (uint32_t back = 1; back <= n; ++back) {
+                llama_token & dst = res[i*n + (n - back)];
+                if (a > 0) {
+                    a   = round->parent[a];
+                    dst = cells.ext_get(round->cells[a]).tok;
+                    continue;
+                }
+                // a is the root: every cell before it is on every branch
+                const llama_pos p = ubatch.pos[i] - (llama_pos) back;
+                if (p >= 0) {
+                    dst = cells.seq_pos_tok_le(seq_id, p);
+                }
+            }
+            continue;
+        }
 
         for (uint32_t j = 0; j < n; ++j) {
             const llama_pos d = (llama_pos) (n - j);

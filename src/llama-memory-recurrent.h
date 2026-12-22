@@ -59,6 +59,7 @@ public:
     // Lamplight 0260: tree rounds on delta-net layers (LLAMA_TREE_GDN=1 with LLAMA_RS_REPLAY=1, Qwen 3.5 / 3.6 / 3.8)
     bool tree_gdn = false;
     const char * tree_unsupported() const override;
+    bool tree_can_grow() const override { return is_empty(); } // Lamplight 0412: a delta net runs a round's rows together
     bool tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) override;
 
     bool prepare(const std::vector<llama_ubatch> & ubatches);
