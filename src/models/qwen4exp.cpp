@@ -1730,10 +1730,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_ple(
         w = ggml_cast(ctx0, w, GGML_TYPE_F32);
     }
 
-    ggml_tensor * padded2 = ggml_reshape_3d(ctx0, padded, padded->ne[0], 1, hc_dim * n_seqs);
+    // Lamplight 0412: in a tree round every row is a conv of its own over its ancestors: [hist + 1, hc_dim, n_tokens]
+    const int64_t n_out = padded->ne[0] - hist;
+    const int64_t n_run = padded->ne[2];
+    GGML_ASSERT(n_out*n_run == n_seq_tokens*n_seqs);
+
+    ggml_tensor * padded2 = ggml_reshape_3d(ctx0, padded, padded->ne[0], 1, hc_dim * n_run);
     ggml_tensor * kshape = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, kern, 1);
     ggml_tensor * im = ggml_im2col(ctx0, kshape, padded2, 1, 0, 0, 0, dil, 0, false, GGML_TYPE_F32);
-    ggml_tensor * x = ggml_reshape_4d(ctx0, im, kern, n_seq_tokens, hc_dim, n_seqs);
+    ggml_tensor * x = ggml_reshape_4d(ctx0, im, kern, n_out, hc_dim, n_run);
     ggml_tensor * y = ggml_mul_mat(ctx0, w, x);
     y = ggml_cont(ctx0, ggml_permute(ctx0, y, 2, 1, 0, 3));
     ggml_tensor * conv_out = ggml_reshape_3d(ctx0, y, hc_dim, n_seq_tokens, n_seqs);

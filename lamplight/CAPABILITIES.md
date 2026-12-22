@@ -71,8 +71,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
-- [Brain families and file types](#brain-families-and-file-types) (30)
-- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
+- [Brain families and file types](#brain-families-and-file-types) (31)
+- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (21)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (73)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (44)
@@ -153,6 +153,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0322 inkling-f16-bias | on by default since its card test (lossless and faster); LLAMA_INKLING_F16_BIAS=0 turns it off. With flash attention and an f16 mask,... | `LLAMA_INKLING_F16_BIAS=0` | on | - | all | card | Lamplight | not in a commit (notes only) |
 | 0330 refusal-dial-inkling | Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off) | `--control-vector`, `POST /context` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0410 trellis-had64 | coded experts with 64-point sides and K % 128 == 64 on the card path (CUDA), fused input side on Vulkan | `LAMPLIGHT_TRELLIS_VK_Q8_RUNS=0` | on for that brain's files | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0412 qwen4-tree-rounds | Qwen 4 checks guess trees in one pass, several chats at once; open rounds can grow (no key; callers ask) | `LLAMA_RS_REPLAY=1`, `LLAMA_TREE_GDN=1` | off | - | all | not on a card yet | FLYX | not in a commit (notes only) |
 
 ## Guessing ahead (MTP, drafts, n-gram, trees)
 
@@ -177,6 +178,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0267 drafter-requant | draft weights quantized once into a cached copy (off unless LLAMA_DRAFT_WEIGHTS) | `LLAMA_DRAFT_WEIGHTS=q8_0\|q6_k\|q5_k\|q4_k\|q4_0`, `LLAMA_DRAFT_WEIGHTS_DIR` | off | - | all | not on a card yet | FLYX | in 50 + next |
 | 0328 guppi-mtp-fit | on with GUPPI. Asked by the owner via Bob (Dec 13, #54: "GUPPI must fit MTP on 16 GB"; the least used experts go to RAM first) and #53.... | `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_HOME_CHAT=native`, `LLAMA_GUPPI_STEP_MAX`, `LLAMA_GUPPI_TEST_OVER_MIB`, `LLAMA_GUPPI_WHOLE_CHAT_MIN` +8 | ? | - | all | card (partly; note says some is unmeasured) | Forge | next only |
 | 0342 guppi-mtp-ram-share | MTP off when most experts live in RAM (Lightsmith, handoffs #77 card run) | `LLAMA_GUPPI_MTP_RAM_SHARE=0`, `LLAMA_GUPPI_MTP_RAM_SHARE`, `--n-cpu-moe` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
+| 0413 mtp-trees | trees of guesses from an MTP head, likeliest branches first, learned as it goes (off unless LLAMA_SPEC_TREE) | `LLAMA_SPEC_TREE=<guesses>`, `LLAMA_RS_REPLAY=1`, `LLAMA_TREE_GDN=1`, `LLAMA_MTP_TREE=BEAM`, `LLAMA_SPEC_TREE` +4 | off | - | all | not on a card yet | FLYX | not in a commit (notes only) |
+| 0414 server-tree-slots | every writing chat gets a guess tree, checked in one batch beside prompts (off unless LLAMA_SPEC_TREE) | `LLAMA_SPEC_TREE` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Expert cache and expert memory (MoE)
 
@@ -254,7 +257,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0406 moe-backward | the expert routing backward pass (GGML_OP_MUL_MAT_ID_BACK, batched GET_ROWS_BACK) | - | ? | - | all | card | upstream | next only |
 | 0407 moe-backward-cuda | MUL_MAT_ID_BACK and batched GET_ROWS_BACK on CUDA | - | ? | - | CUDA | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0408 moe-backward-vulkan | MUL_MAT_ID_BACK and batched GET_ROWS_BACK on Vulkan | - | ? | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
-| 0421 guppi-register-probe | no 0109 where the driver refuses to register the map (LLAMA_GUPPI_REGISTER_PROBE) | `LLAMA_GUPPI_REGISTER_PROBE=0`, `LLAMA_MOE_REGISTER_RAM=1`, `LLAMA_GUPPI_TEST_REGISTER_REFUSED=1` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0421 guppi-register-probe | no 0109 where the driver refuses to register the map (LLAMA_GUPPI_REGISTER_PROBE) | `LLAMA_GUPPI_REGISTER_PROBE=0`, `LLAMA_MOE_REGISTER_RAM=1`, `LLAMA_GUPPI_TEST_REGISTER_REFUSED=1` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 

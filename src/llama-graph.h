@@ -341,6 +341,12 @@ public:
     ggml_tensor * tree_seq   = nullptr;
     ggml_tensor * tree_out   = nullptr;
     ggml_tensor * tree_conv  = nullptr;
+    // Lamplight 0412: a second, wider conv window (qwen4exp's PLE n-gram conv): its own window columns after a replayed
+    // path (rep_cols holds the widest window's, rep_cols2 the other's) and its own rows of a tree round
+    // tree_conv_p: I32 [(n_conv_p + 1)*n_tokens]
+    int64_t       n_conv_p    = 0;
+    ggml_tensor * rep_cols2   = nullptr;
+    ggml_tensor * tree_conv_p = nullptr;
 
     const llama_memory_recurrent_context * mctx;
 
