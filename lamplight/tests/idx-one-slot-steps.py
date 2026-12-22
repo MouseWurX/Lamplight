@@ -89,5 +89,13 @@ check('0420 says it is on', 'LLAMA_IDX_SLOT_POOLS' in log_sp1 and 'LLAMA_IDX_SLO
 for i in range(len(PROMPTS)):
     check(f'0420 slot {i}: words (a stream per slot) = the prompt alone', sp_split[i] == ref[i], f'{sp_split[i]!r} vs {ref[i]!r}')
     check(f'0420 slot {i}: words (-kvu) = the prompt alone', sp_kvu[i] == ref[i], f'{sp_kvu[i]!r} vs {ref[i]!r}')
+# Lamplight 0424: GUPPI turns 0420 on for qwen4exp with several slots, LLAMA_GUPPI_IDX_SLOT_POOLS=0 keeps it off
+g_on, log_g1 = run_all({'LLAMA_GUPPI': '1'}, 'guppi-on', ())
+g_off, log_g0 = run_all({'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_IDX_SLOT_POOLS': '0'}, 'guppi-off', ())
+check('0424: GUPPI turns 0420 on with several slots', 'LLAMA_IDX_SLOT_POOLS=1, card-tested' in log_g1 and 'scores each slot against its own pools' in log_g1)
+check('0424: LLAMA_GUPPI_IDX_SLOT_POOLS=0 keeps it off', 'scores each slot against its own pools' not in log_g0)
+check('0424: every slot answered under GUPPI', all(o and not o.startswith('ERROR') for o in g_on + g_off), str(g_on))
+for i in range(len(PROMPTS)):
+    check(f'0424 slot {i}: GUPPI words with 0420 = without', g_on[i] == g_off[i], f'{g_on[i]!r} vs {g_off[i]!r}')
 print('ALL PASS' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

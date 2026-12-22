@@ -75,7 +75,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (19)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (72)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
-- [Server and API](#server-and-api) (44)
+- [Server and API](#server-and-api) (45)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (34)
 - [Loading, RAM and power](#loading-ram-and-power) (10)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (15)
@@ -331,6 +331,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0386 guppi-ram-cache-live | the RAM cache gives RAM back and takes it again while running (LLAMA_GUPPI_RAM_CACHE_LIVE) | `LLAMA_GUPPI_RAM_CACHE_LIVE=0`, `LLAMA_MOE_RAM_CACHE_CHUNK_MIB`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_CACHE_STEP_MIB`, `LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB` +1 | on | - | all | not on a card yet | Lamplight | next only |
 | 0387 guppi-ram-trim-live | mapped expert pages go back under the free line, any brain (LLAMA_GUPPI_RAM_TRIM) | `LLAMA_GUPPI_RAM_TRIM=0`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_TRIM_EVERY_MS`, `LLAMA_GUPPI_RAM=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
 | 0392 guppi-vk-driver-share | the spare held for the Vulkan driver goes back to the expert cache once its share is in | `LLAMA_GUPPI_VK_DRIVER_GIVE=0`, `LLAMA_GUPPI_VK_PINNED_SPARE_MIB`, `LLAMA_GUPPI_VK_DRIVER_SEEN_MIB`, `LLAMA_GUPPI_VK_DRIVER_MAX_MIB` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0424 guppi-idx-slot-pools | GUPPI turns 0420 on with several slots | `LLAMA_GUPPI_IDX_SLOT_POOLS=0`, `LLAMA_IDX_SLOT_POOLS=1` | on | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -434,7 +435,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0403 flash-attn-back | backward pass of flash attention, sparse top-k masks included (GGML_OP_FLASH_ATTN_EXT_BACK) | - | ? | - | all | tests only (no card noted) | Lamplight | next only |
 | 0404 flash-attn-back-cards | 0403 on CUDA and Vulkan | - | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0411 idx-one-slot-steps | a big prompt step holds one slot with one KV stream (qwen4exp indexer memory) | `LLAMA_IDX_MULTI_SEQ_MAX=N` | off | - | all | card (partly; note says some is unmeasured) | Avalon | next only |
-| 0420 idx-slot-pools | one indexer pool table per slot of a step (qwen4exp) | `LLAMA_IDX_SLOT_POOLS=1` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0420 idx-slot-pools | one indexer pool table per slot of a step (qwen4exp) | `LLAMA_IDX_SLOT_POOLS=1` | off | - | all | card | Lamplight | next only |
 
 ## Removed patches
 

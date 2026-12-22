@@ -1650,6 +1650,15 @@ void guppi_plan_load(common_params & p) {
         env_set("LLAMA_PROMPT_PREFETCH", "1");
         notes.push_back("a prompt's word-table rows are read ahead in the background (LLAMA_PROMPT_PREFETCH=1, card-tested; LLAMA_GUPPI_PROMPT_PREFETCH=0 off)");
     }
+    // Lamplight 0424: with several slots, qwen4exp's indexer scores each slot's tokens against its own pools (0420)
+    // instead of every slot's. Desktop 5070 Ti, Dec 22 (Qwen 4 35B GSQ-RCO IQ3_XXS, 8 slots, ~6K-token reads each):
+    // reads CUDA 2398 -> 2777, Vulkan 3574 -> 4163 tok/s; card op checks pass (TOP_K_MASK, LIGHTNING_INDEXER); the words
+    // equal each prompt alone (test). One slot builds the old graph. LLAMA_GUPPI_IDX_SLOT_POOLS=0 turns it off.
+    if (b.arch == "qwen4exp" && p.n_parallel != 1 && env_str("LLAMA_IDX_SLOT_POOLS").empty() &&
+        env_str("LLAMA_GUPPI_IDX_SLOT_POOLS") != "0") {
+        env_set("LLAMA_IDX_SLOT_POOLS", "1");
+        notes.push_back("several slots: each slot's tokens are scored against its own indexer pools (LLAMA_IDX_SLOT_POOLS=1, card-tested; LLAMA_GUPPI_IDX_SLOT_POOLS=0 off)");
+    }
     if (on_card && env_str("LLAMA_LIVE_GUARD").empty()) {
         env_set("LLAMA_LIVE_GUARD", "1");
     }

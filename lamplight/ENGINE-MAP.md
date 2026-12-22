@@ -1709,6 +1709,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0424-guppi-idx-slot-pools: GUPPI turns 0420 on with several slots
+- **Where:** `tools/server/server-guppi.cpp`, next to 0344's prompt prefetch: qwen4exp and `n_parallel != 1` -> `env_set("LLAMA_IDX_SLOT_POOLS", "1")` plus a plan note.
+- **Key:** `LLAMA_GUPPI_IDX_SLOT_POOLS=0` off; a hand-set `LLAMA_IDX_SLOT_POOLS` wins.
+- **Words:** the same (0420's test rows and the 0424 rows).
+- **Tests:** `lamplight/tests/idx-one-slot-steps.py` (0424 rows).
+
 ### 0420-idx-slot-pools: one indexer pool table per slot of a step (qwen4exp)
 - **Where:** `src/llama-memory-hybrid-idx.h` / `.cpp`: `slot_pools` (read in the constructor from `LLAMA_IDX_SLOT_POOLS`, qwen4exp with k-pools only), `kpool_state::slot_seq` / `n_pool_slot` (filled at the end of `kpool_build_state`: slot-major runs check, P = padded largest pool count), `get_n_kpool` / `get_n_kpool_slots` / `get_n_kpool_slot`, `set_input_kpool` (slot tables after the global new-pool loop, `all_reps` for the padding of new pools, the mask row width P). `src/models/qwen4exp.cpp` `llm_graph_input_kpool` (pool_idxs [kpool, P, S], pool_mask [P, n_tokens], `can_reuse` checks S) and the indexer block of `build_qsa_sel` (q / weights / mask reshaped to S batches, `ggml_top_k_mask` with the per-slot table, `get_rows` batched by slot in the unfused path). `ggml/src/ggml.c` `ggml_top_k_mask` (blocks may have ne[2] = top_k's ne[3]), `ggml/src/ggml-cpu/ops.cpp` and `ggml/src/ggml-cuda/top-k-mask.cu` (block row + (i3 % ne2)*nb2).
 - **Key:** `LLAMA_IDX_SLOT_POOLS=1` (off unless set).
