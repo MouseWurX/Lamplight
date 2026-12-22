@@ -1728,6 +1728,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** the chunked kernel's rounding, the same as without rollback slots.
 - **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
 
+### 0427-guppi-slot-chat-floor: several chats share one chat memory (-kvu) with the one-chat floor
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`: right before `n_seq` is set, `slot_unified` (`n_parallel > 1`, not already `-kvu`, `b.exps_bytes > 0`, no `LLAMA_GUPPI_SLOT_UNIFIED=0`, no hand-set `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_SLOT_CHAT_FLOOR` > 0) sets `p.kv_unified = true`, so `n_seq` is 1 and the plan is the one-chat plan; where `chat_floor` is set, `slot_floor` (a memory per slot) shares one floor of `max(65536, per-slot x n_seq)`; both notes are pushed next to `plan["chat_floor"]`.
+- **Keys:** `LLAMA_GUPPI_SLOT_UNIFIED=0` a memory per slot (shared floor); `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0` the old 64K a slot; a hand-set `LLAMA_GUPPI_CHAT_FLOOR` keeps the old plan.
+- **Words:** the chat's size and layout only.
+- **Re-check on rebase:** ours only (0328 chat floor); upstream's unified-only idle-slot clearing in `server-context.cpp` (`try_clear_idle_slots`).
+- **Card:** npc vkgap2 (Dec 22): 8 slots, `-kvu` writes 126 (Vulkan) / 196 (CUDA) summed tok/s against 91 / 119 with a memory per slot; one 48K chat on `-np 8` reads whole.
+- **Tests:** `lamplight/tests/guppi-mtp.py` (0427 rows: 4 slots on a long-context tiny qwen4exp), `lamplight/tests/guppi.py`, `lamplight/tests/idx-one-slot-steps.py`.
+
 ### 0426-prefetch-file-read: a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off)
 - **Where:** `src/llama-prompt-prefetch.cpp` `llama_prompt_prefetch_start`: with the key, the background thread skips `llama_prefetch` and first has `LLAMA_PROMPT_PREFETCH_THREADS` threads, each with its own buffered `llama_file`, read the rows' 4 KiB pages (64 rows per claim in prompt order, pages sorted, neighbours in one read) and throw them away, then the usual touch runs; it logs `file reads done: N pages in M reads, X s; touch Y s`. The table's file and offset: `llama_model::can_prefetch_file` (`src/llama-model.h`, next to `can_prefetch`), filled in `src/llama-model.cpp` where `per_layer_tok_embd` joins `can_prefetch` (`ml.get_weight(...)->idx/offs`, `ml.file_paths`).
 - **Words:** reads only; same words.
