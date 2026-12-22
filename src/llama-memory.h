@@ -153,6 +153,8 @@ struct llama_memory_i {
     // Lamplight 0260: tree rounds (llama_batch_ext_set_tree_up). nullptr when this memory can verify one, else why
     // not; tree_commit keeps the rows `keep` of seq_id's round in the last decode (0 = its root) and drops the rest
     virtual const char * tree_unsupported() const { return "this kind of chat memory"; }
+    // Lamplight 0412: whether later batches may add rows to an open round (llama_batch_ext_set_tree_up, up <= -2)
+    virtual bool tree_can_grow() const { return tree_unsupported() == nullptr; }
     virtual bool tree_commit(llama_seq_id /*seq_id*/, const int32_t * /*keep*/, int32_t /*n_keep*/) { return false; }
 
     //

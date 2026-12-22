@@ -68,6 +68,10 @@ public:
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
 
+    // Lamplight 0412: tree rounds, on brains whose pools are cut in sequence order (qwen4exp)
+    const char * tree_unsupported() const override;
+    bool tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) override;
+
     // state write/load
 
     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
@@ -230,6 +234,14 @@ private:
     struct kpool_state;
     kpool_state kpool_build_sizes() const;
     void kpool_build_state(const llama_ubatch & ubatch);
+
+    // Lamplight 0412: where each token of an order-mode ubatch stands in its sequence. A guess of a tree round stands one
+    // place after its parent; the guesses are left out of the layout, whose cells end at the round's root.
+    struct kpool_rows {
+        std::vector<int64_t> rank;
+        std::vector<int32_t> node; // a tree guess's row in its round (llama_kv_cache::tree_round), -1 for every other token
+    };
+    kpool_rows kpool_rows_get(const llama_ubatch & ubatch) const;
     const kpool_state & kpool_cur() const;
 
     // unique_ptr because kpool_state is incomplete here.

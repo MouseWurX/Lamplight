@@ -18,3 +18,7 @@ After 0371-0393 (pinned load with the in-graph lookup on CUDA and Vulkan, the dr
 (GUPPI's defaults, CUDA), `v1` (GUPPI's defaults, Vulkan), `u1` (stock llama.cpp) and `h1` (Lamplight by hand with
 stock's settings) show how far GUPPI's own plan is from the best hand settings and from stock (run 4: stock 54.5, by
 hand 48.2, GUPPI 44.8 tok/s). Cap $1.50.
+
+Result (Dec 21, run at 697fec3, L40S held to 16 GB): write tok/s on the three prompts, GUPPI CUDA 34.7/36.6/33.6, by hand
+47.6/49.1/46.0, GUPPI Vulkan 34.7/36.9/35.4, stock 53.1/55.4/52.2. The pod's driver refused to register the brain's map,
+so GUPPI's CUDA plan fell back to the plain map; 0421 checks first and goes pinned. Recheck: rows l1 and h1 after 0421.

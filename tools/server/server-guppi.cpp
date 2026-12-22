@@ -45,6 +45,18 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #define GUP_INF(fmt, ...) LOG_INF("guppi: " fmt, __VA_ARGS__)
 #define GUP_WRN(fmt, ...) LOG_WRN("guppi: " fmt, __VA_ARGS__)
 
@@ -93,6 +105,69 @@ static void env_unset(const char * k) {
 #else
     unsetenv(k);
 #endif
+}
+
+// Lamplight 0421: does this card's driver register the brain's memory map (0109)? Maps the first 4 MiB of the file
+// read-only, as the load will, and asks the card to register it. 0: yes, -1: refused, 1: can't tell (no such card
+// call, or the file can't be mapped). Rented containers refuse it ("operation not supported"; RunPod L40S, Dec 21),
+// and with 0109 refused GUPPI's CUDA plan fell back to the plain map: Mistral 5 Nano wrote 34.7 tok/s there against
+// 47.6 with the experts pinned by hand. LLAMA_GUPPI_TEST_REGISTER_REFUSED=1 (tests) pretends a refusal.
+static int guppi_probe_register(const std::string & path, ggml_backend_dev_t dev) {
+    if (env_str("LLAMA_GUPPI_TEST_REGISTER_REFUSED") == "1") {
+        return -1;
+    }
+    ggml_backend_reg_t breg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    using reg_t   = int  (*)(void *, size_t);
+    using unreg_t = void (*)(void *);
+    reg_t   reg   = breg ? (reg_t)   ggml_backend_reg_get_proc_address(breg, "ggml_backend_cuda_host_register")   : nullptr;
+    unreg_t unreg = breg ? (unreg_t) ggml_backend_reg_get_proc_address(breg, "ggml_backend_cuda_host_unregister") : nullptr;
+    if (reg == nullptr || unreg == nullptr || path.empty()) {
+        return 1;
+    }
+    int r = 1;
+#ifdef _WIN32
+    HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        return 1;
+    }
+    LARGE_INTEGER sz = {};
+    GetFileSizeEx(f, &sz);
+    const size_t n = (size_t) std::min<long long>(sz.QuadPart, 4ll << 20);
+    HANDLE m = n > 0 ? CreateFileMappingA(f, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
+    if (m != nullptr) {
+        void * p = MapViewOfFile(m, FILE_MAP_READ, 0, 0, n);
+        if (p != nullptr) {
+            r = reg(p, n);
+            if (r == 0) {
+                unreg(p);
+            }
+            UnmapViewOfFile(p);
+        }
+        CloseHandle(m);
+    }
+    CloseHandle(f);
+#else
+    const int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        return 1;
+    }
+    struct stat st = {};
+    const size_t page = (size_t) sysconf(_SC_PAGESIZE);
+    size_t n = fstat(fd, &st) == 0 ? (size_t) std::min<long long>((long long) st.st_size, 4ll << 20) : 0;
+    n = n / page * page;
+    if (n > 0) {
+        void * p = mmap(nullptr, n, PROT_READ, MAP_SHARED, fd, 0);
+        if (p != MAP_FAILED) {
+            r = reg(p, n);
+            if (r == 0) {
+                unreg(p);
+            }
+            munmap(p, n);
+        }
+    }
+    close(fd);
+#endif
+    return r < 0 ? -1 : (r == 0 ? 0 : 1);
 }
 
 void guppi_env_restore() {
@@ -1504,6 +1579,13 @@ void guppi_plan_load(common_params & p) {
         }
         for (const char * k : { "LLAMA_MOE_REGISTER_RAM", "LLAMA_MOE_PINNED_UPLOAD" }) {
             if ((!ram_fits || !reg_fits) && std::string(k) == "LLAMA_MOE_REGISTER_RAM") {
+                continue;
+            }
+            // Lamplight 0421: only when the driver registers the map; refused, the experts go to pinned RAM (0371)
+            if (on_card && env_str(k).empty() && std::string(k) == "LLAMA_MOE_REGISTER_RAM" && env_str("LLAMA_GUPPI_REGISTER_PROBE") != "0" &&
+                guppi_probe_register(p.model.get_paths().empty() ? std::string() : p.model.get_paths()[0], gpus.empty() ? nullptr : gpus[0]) < 0) {
+                notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: the card's driver refuses to register the brain's memory map here "
+                                "(LLAMA_GUPPI_REGISTER_PROBE=0 skips the check)");
                 continue;
             }
             if (on_card && env_str(k).empty()) {

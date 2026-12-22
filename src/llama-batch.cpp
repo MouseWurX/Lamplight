@@ -386,6 +386,14 @@ bool llama_batch_allocr::init(
     // consistency checks
     //
 
+    // Lamplight 0412: rows that grow an open tree round start at any depth of it, not after the memory's last position
+    std::vector<uint8_t> seq_grows(n_seq_max, 0);
+    for (int32_t i = 0; i < (int32_t) tree_up.size(); ++i) {
+        if (tree_up[i] <= -2) {
+            seq_grows[batch.seq_id[i][0]] = 1;
+        }
+    }
+
     if (n_pos_per_embd > 1) {
         // in a mixed batch, the first entry of each seq picks the rule
         std::vector<int8_t> seq_first_embd(n_seq_max, batch.token ? 0 : 1);
@@ -404,7 +412,7 @@ bool llama_batch_allocr::init(
 
         // M-RoPE case: allow position to "jump" forward only (non-continuous positions are allowed)
         for (uint32_t s = 0; s < n_seq_max; ++s) {
-            if (seq_pos[s].empty()) {
+            if (seq_pos[s].empty() || seq_grows[s]) {
                 continue;
             }
 
@@ -437,7 +445,7 @@ bool llama_batch_allocr::init(
         }
     } else {
         for (uint32_t s = 0; s < n_seq_max; ++s) {
-            if (seq_pos[s].empty()) {
+            if (seq_pos[s].empty() || seq_grows[s]) {
                 continue;
             }
 
@@ -489,12 +497,35 @@ bool llama_batch_allocr::init(
     if (!tree_up.empty()) {
         tree_tail.assign(LLAMA_MAX_SEQ, 0);
         std::vector<int32_t> seq_last(LLAMA_MAX_SEQ, -1);
+        std::vector<int32_t> seq_first(LLAMA_MAX_SEQ, -1);
         for (int32_t i = 0; i < batch.n_tokens; ++i) {
             for (int32_t s = 0; s < batch.n_seq_id[i]; ++s) {
                 seq_last[batch.seq_id[i][s]] = i;
+                if (seq_first[batch.seq_id[i][s]] < 0) {
+                    seq_first[batch.seq_id[i][s]] = i;
+                }
             }
         }
         for (int32_t i = 0; i < batch.n_tokens; ++i) {
+            // Lamplight 0412: rows that grow a round opened by an earlier batch: all of the sequence's rows here
+            if (tree_up[i] <= -2) {
+                const llama_seq_id s = batch.seq_id[i][0];
+                int32_t end = i;
+                while (end < batch.n_tokens && tree_up[end] <= -2 && batch.seq_id[end][0] == s) {
+                    if (batch.n_seq_id[end] != 1 || !batch.token) {
+                        LLAMA_LOG_ERROR("%s: a tree round is made of tokens of one sequence (row %d)\n", __func__, end);
+                        return false;
+                    }
+                    ++end;
+                }
+                if (tree_tail[s] != 0 || seq_last[s] != end - 1 || end - i > 255 || seq_first[s] != i) {
+                    LLAMA_LOG_ERROR("%s: rows that grow the tree round of sequence %d must be its only tokens in the batch, at most 255\n", __func__, s);
+                    return false;
+                }
+                tree_tail[s] = (uint8_t) (end - i);
+                i = end - 1;
+                continue;
+            }
             if (tree_up[i] != -1) {
                 if (tree_up[i] > 0) {
                     LLAMA_LOG_ERROR("%s: tree row %d has no root before it\n", __func__, i);
@@ -576,7 +607,7 @@ bool llama_batch_allocr::init(
                 }
 
                 // Lamplight 0260: a tree round's branches go back up to a shallower depth
-                const bool in_tree = !tree_up.empty() && tree_up[i] > 0;
+                const bool in_tree = !tree_up.empty() && (tree_up[i] > 0 || tree_up[i] <= -2);
 
                 if (pos < cur_seq_pos[seq_id] && !in_tree) {
                     LLAMA_LOG_ERROR("%s: sequence %d positions are decreasing (not allowed)\n", __func__, seq_id);
@@ -727,11 +758,14 @@ llama_ubatch llama_batch_allocr::split_simple(uint32_t n_ubatch) {
 }
 
 uint32_t llama_batch_allocr::tree_cut(uint32_t beg, uint32_t end) const {
-    if (tree_up.empty() || end >= (uint32_t) batch.n_tokens || tree_up[end] <= 0) {
+    const auto inside = [&](uint32_t i) { // row i has the row before it in its round
+        return tree_up[i] > 0 || (tree_up[i] <= -2 && i > 0 && tree_up[i - 1] <= -2 && batch.seq_id[i - 1][0] == batch.seq_id[i][0]);
+    };
+    if (tree_up.empty() || end >= (uint32_t) batch.n_tokens || !inside(end)) {
         return end;
     }
     uint32_t root = end;
-    while (root > 0 && tree_up[root] > 0) {
+    while (root > 0 && inside(root)) {
         --root;
     }
     // a round longer than the ubatch is split anyway; the graph's tree check refuses it
@@ -1122,6 +1156,10 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
         if (udata->output[i]) {
             out_ids.push_back(idxs[i]);
         }
+    }
+    // Lamplight 0412: an ubatch none of whose rows are a tree's (another sequence's prompt) is an ordinary one
+    if (std::all_of(udata->tree_up.begin(), udata->tree_up.end(), [](int32_t up) { return up == 0; })) {
+        udata->tree_up.clear();
     }
 
     llama_seq_id * seq_id_ptr = udata->seq_id_data.data();
@@ -1554,7 +1592,7 @@ bool llama_batch_ext::set_output(int32_t idx, bool output_last) {
 }
 
 bool llama_batch_ext::set_tree_up(int32_t idx, int32_t up) {
-    if (idx < 0 || idx >= (int32_t) tokens.size() || up < -1 || up > idx) {
+    if (idx < 0 || idx >= (int32_t) tokens.size() || up > idx) {
         return false;
     }
     tokens[idx].tree_up = up;
