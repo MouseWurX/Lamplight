@@ -1709,6 +1709,26 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0424-guppi-idx-slot-pools: GUPPI turns 0420 on with several slots
+- **Where:** `tools/server/server-guppi.cpp`, next to 0344's prompt prefetch: qwen4exp and `n_parallel != 1` -> `env_set("LLAMA_IDX_SLOT_POOLS", "1")` plus a plan note.
+- **Key:** `LLAMA_GUPPI_IDX_SLOT_POOLS=0` off; a hand-set `LLAMA_IDX_SLOT_POOLS` wins.
+- **Words:** the same (0420's test rows and the 0424 rows).
+- **Tests:** `lamplight/tests/idx-one-slot-steps.py` (0424 rows).
+
+### 0420-idx-slot-pools: one indexer pool table per slot of a step (qwen4exp)
+- **Where:** `src/llama-memory-hybrid-idx.h` / `.cpp`: `slot_pools` (read in the constructor from `LLAMA_IDX_SLOT_POOLS`, qwen4exp with k-pools only), `kpool_state::slot_seq` / `n_pool_slot` (filled at the end of `kpool_build_state`: slot-major runs check, P = padded largest pool count), `get_n_kpool` / `get_n_kpool_slots` / `get_n_kpool_slot`, `set_input_kpool` (slot tables after the global new-pool loop, `all_reps` for the padding of new pools, the mask row width P). `src/models/qwen4exp.cpp` `llm_graph_input_kpool` (pool_idxs [kpool, P, S], pool_mask [P, n_tokens], `can_reuse` checks S) and the indexer block of `build_qsa_sel` (q / weights / mask reshaped to S batches, `ggml_top_k_mask` with the per-slot table, `get_rows` batched by slot in the unfused path). `ggml/src/ggml.c` `ggml_top_k_mask` (blocks may have ne[2] = top_k's ne[3]), `ggml/src/ggml-cpu/ops.cpp` and `ggml/src/ggml-cuda/top-k-mask.cu` (block row + (i3 % ne2)*nb2).
+- **Key:** `LLAMA_IDX_SLOT_POOLS=1` (off unless set).
+- **Words:** the same (test). S = 1 without the key builds the old graph exactly.
+- **Re-check on rebase:** ours (qwen4exp QSA and the hybrid-idx memory are ours or upstream's newer code). A step with 0412 tree pools keeps the one global table (`kpool_build_state` skips slot mode when `tree_pools` is not empty); tree pools inside slot tables are a follow-up.
+- **Tests:** `lamplight/tests/idx-one-slot-steps.py` (0420 rows), `test-backend-ops -o TOP_K_MASK` (bblk cases); card rows M4c/M5c/M4v in `lamplight/bench/stockrace/`.
+
+### 0411-idx-one-slot-steps: a big prompt step holds one slot with one KV stream (qwen4exp indexer memory)
+- **Where:** `src/llama-batch.cpp` / `.h` `llama_batch_allocr::split_equal` (new last argument `n_multi_max`, default 0: after the sequence sets and their start indices are found, a step of more than `n_multi_max` tokens keeps the first set only); `src/llama-memory-hybrid-idx.cpp` `llama_memory_hybrid_idx::init_batch` (reads `LLAMA_IDX_MULTI_SEQ_MAX` once, passes it only when the attention cache has one stream).
+- **Key:** `LLAMA_IDX_MULTI_SEQ_MAX=N` (off unless set; Avalon uses 256).
+- **Words:** the same (test: four slots against each prompt alone).
+- **Re-check on rebase:** `split_equal`'s signature and its sequence-set block (upstream changes it now and then); the `split_equal` call in hybrid-idx's `init_batch` (n_keep_tail for rollback stays the third argument).
+- **Tests:** `lamplight/tests/idx-one-slot-steps.py`; card rows M1c/M2c/M3c/M1v/M3v in `lamplight/bench/stockrace/` (client `slots.py`).
+
 ### 0414-server-tree-slots: every writing chat gets a guess tree, checked in one batch beside prompts (off unless LLAMA_SPEC_TREE)
 - **Why:** 0262 gave a tree only to a lone chat and made prompts wait for it, so several chats fell back to chains.
 - **How:** `tools/server/server-context.cpp`: the draft params ask for a tree for every slot (`tree_width` = the room left in the chat, `n_max` = the words left); `handle_last_sampled_token` adds each round anywhere in the batch; prompts are added as usual. `decode()` calls `tree_rounds_settle(off)` before `common_speculative_process`: per slot the walk (`spec_tree_words`, `spec_tree_depth`), `llama_tree_commit`, `common_speculative_tree_kept`; then one `llama_tree_compact`, `batch.view` without the dropped rows (`tree_up` 0) and every slot's `i_batch` / `spec_i_batch` moved to the new rows. The verify step takes `spec_tree_words` as the accepted words. A sub-batch that would cut a round (only after a halving for want of room) fails the decode with a message.
@@ -1952,7 +1972,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Tests:** `lamplight/tests/guppi.py` (0362 row).
 
 ### 0391-stockrace-bench: Lamplight against stock llama.cpp on the main brain (no engine change)
-- **Where:** `lamplight/bench/stockrace/` (`pod-bench.sh`, `load.py`, `summarize.py`, `CONTEXT.md`, `README.md`), run by the stand-in's `lamplight/bench/standin/pod-bench.sh` `kit:<name>` case. Builds Lamplight and stock llama.cpp (CUDA, Vulkan) on the pod; rows Lc Sc Lv Sv Tc Tv Hc Hv.
+- **Where:** `lamplight/bench/stockrace/` (`pod-bench.sh`, `load.py`, `summarize.py`, `CONTEXT.md`, `README.md`), run by the stand-in's `lamplight/bench/standin/pod-bench.sh` `kit:<name>` case. Builds Lamplight and stock llama.cpp (CUDA, Vulkan) on the pod; rows Lc Sc Lv Sv Tc Tv Hc Hv by default, N4c N5c N5v (MTP draft length 4 / 5 through `LLAMA_GUPPI_MTP_RAM_NMAX`) and M1c M2c M3c M1v M3v (8 slots, `slots.py`, 0411) by name only.
 - **Words:** no engine change. The kit compares each row's words with the Lamplight row of its backend (reported only: stock's sampling and step sizes may differ).
 - **Re-check on rebase:** none (bench only). Move `UP_REF` to the newest stock tag when racing again; check stock's `--spec-type draft-mtp` and `--spec-draft-n-max` names.
 - **Tests:** the kit is the test (a rented card).

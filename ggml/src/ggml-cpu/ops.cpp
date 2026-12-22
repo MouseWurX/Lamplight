@@ -11807,7 +11807,7 @@ void ggml_compute_forward_top_k_mask(
                 continue;
             }
             for (int64_t k = 0; k < n_blk; ++k) {
-                keep(*(const int32_t *) ((const char *) blocks->data + k*blocks->nb[0] + p*blocks->nb[1]));
+                keep(*(const int32_t *) ((const char *) blocks->data + k*blocks->nb[0] + p*blocks->nb[1] + (i3 % blocks->ne[2])*blocks->nb[2]));
             }
         }
 

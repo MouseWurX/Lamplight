@@ -7095,7 +7095,8 @@ struct ggml_tensor * ggml_top_k_mask(
 
     if (blocks) {
         GGML_ASSERT(blocks->type == GGML_TYPE_I32);
-        GGML_ASSERT(blocks->ne[2] == 1 && blocks->ne[3] == 1);
+        // Lamplight 0420: blocks may hold one table per i3 of top_k (a slot's pools each), [n_blk, n_pick, ne3 of top_k]
+        GGML_ASSERT((blocks->ne[2] == 1 || blocks->ne[2] == top_k->ne[3]) && blocks->ne[3] == 1);
         GGML_ASSERT(!score || blocks->ne[1] == score->ne[0]);
     }
 

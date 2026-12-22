@@ -772,7 +772,7 @@ uint32_t llama_batch_allocr::tree_cut(uint32_t beg, uint32_t end) const {
     return root > beg ? root : end;
 }
 
-llama_ubatch llama_batch_allocr::split_equal(uint32_t n_ubatch, bool sequential, uint32_t n_keep_tail) {
+llama_ubatch llama_batch_allocr::split_equal(uint32_t n_ubatch, bool sequential, uint32_t n_keep_tail, uint32_t n_multi_max) {
     if (sequential && has_cpl) {
         LLAMA_LOG_ERROR("%s: sequential split is not supported when there are coupled sequences in the input batch (you may need to use the -kvu flag)\n", __func__);
 
@@ -828,6 +828,20 @@ llama_ubatch llama_batch_allocr::split_equal(uint32_t n_ubatch, bool sequential,
     for (uint32_t s = 0; s < n_seqs; ++s) {
         while (used[seq_set_map[cur_seq_set[s]][cur_idx[s]]]) {
             ++cur_idx[s];
+        }
+    }
+
+    // Lamplight 0411 (from Avalon f063baa, MIT): when the sequences would fill a ubatch of more than n_multi_max tokens,
+    // the ubatch takes the first sequence set alone (its prompt reads in big steps; the others follow in theirs)
+    if (n_multi_max > 0 && n_seqs > 1) {
+        uint32_t n_min = n_ubatch / n_seqs;
+        for (uint32_t s = 0; s < n_seqs; ++s) {
+            n_min = std::min(n_min, (uint32_t) (seq_set_map[cur_seq_set[s]].size() - cur_idx[s]));
+        }
+        if (n_min*n_seqs > n_multi_max) {
+            cur_seq_set.resize(1);
+            cur_idx.resize(1);
+            n_seqs = 1;
         }
     }
 
