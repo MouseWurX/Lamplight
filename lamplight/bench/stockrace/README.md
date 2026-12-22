@@ -15,4 +15,6 @@ Rows: `Lc`/`Lv` Lamplight with GUPPI's defaults; `Sc`/`Sv` stock with what a use
 stock's own fit); `Tc`/`Tv` stock with `-ub 2048 -b 2048`; `Hc`/`Hv` Lamplight with stock's flags and GUPPI off (where a
 gap comes from: the engine or the plan). Asked by name only: `N4c`/`N5c`/`N5v`, Lamplight with GUPPI's defaults but
 MTP drafts of up to 4 or 5 words (`LLAMA_GUPPI_MTP_RAM_NMAX`; Strata drafts 5 by default on Qwen 4), e.g.
-`Standin-Runs: kit:stockrace Lc N4c N5c Lv N5v`. Results: branch `standin-results`, `runs/<date>-<branch>-<sha>-<run>/summary.txt`.
+`Standin-Runs: kit:stockrace Lc N4c N5c Lv N5v`. Also by name only: `M1c`/`M2c`/`M3c`/`M1v`/`M3v`, 8 slots at once (`slots.py`:
+~6K-token reads, then 128 words each, speeds summed): M1 a KV stream per slot, M2 `-kvu`, M3 `-kvu` with 0411's
+`LLAMA_IDX_MULTI_SEQ_MAX=256`. Results: branch `standin-results`, `runs/<date>-<branch>-<sha>-<run>/summary.txt`.

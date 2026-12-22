@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (34)
 - [Loading, RAM and power](#loading-ram-and-power) (10)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (15)
-- [Other](#other) (23)
+- [Other](#other) (24)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -433,6 +433,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0400 linattn-back | gradients through linear attention (SSM conv, Mamba-2 scan, gated delta net), processor | - | ? | - | all | tests only (no card noted) | Lamplight | next only |
 | 0403 flash-attn-back | backward pass of flash attention, sparse top-k masks included (GGML_OP_FLASH_ATTN_EXT_BACK) | - | ? | - | all | tests only (no card noted) | Lamplight | next only |
 | 0404 flash-attn-back-cards | 0403 on CUDA and Vulkan | - | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0411 idx-one-slot-steps | a big prompt step holds one slot with one KV stream (qwen4exp indexer memory) | `LLAMA_IDX_MULTI_SEQ_MAX=N` | off | - | all | card (partly; note says some is unmeasured) | Avalon | not in a commit (notes only) |
 
 ## Removed patches
 

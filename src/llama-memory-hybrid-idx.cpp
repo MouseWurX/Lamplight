@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdlib>
 #include <iterator>
 #include <stdexcept>
 #include <type_traits>
@@ -94,7 +95,20 @@ llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr 
                 //   so that the rollback snapshots remain valid
                 const uint32_t n_rs_seq = get_mem_recr()->n_rs_seq;
 
-                ubatch = balloc.split_equal(n_ubatch, !unified, n_rs_seq > 0 ? n_rs_seq + 1 : 0);
+                // Lamplight 0411 (LLAMA_IDX_MULTI_SEQ_MAX=N, off unless set; from Avalon f063baa, MIT): with one KV stream
+                // for all slots, a ubatch of more than N tokens holds one slot, so the indexer's pool mask and the
+                // selection mask of a long prompt cover one slot's pools and cells, not every slot's
+                static const uint32_t n_multi_env = [] {
+                    const char * e = getenv("LLAMA_IDX_MULTI_SEQ_MAX");
+                    const long v = e ? atol(e) : 0;
+                    if (v > 0) {
+                        LLAMA_LOG_INFO("%s: LLAMA_IDX_MULTI_SEQ_MAX = %ld: ubatches over %ld tokens hold one slot\n", __func__, v, v);
+                    }
+                    return v > 0 ? (uint32_t) v : 0u;
+                }();
+                const uint32_t n_multi_max = unified ? n_multi_env : 0;
+
+                ubatch = balloc.split_equal(n_ubatch, !unified, n_rs_seq > 0 ? n_rs_seq + 1 : 0, n_multi_max);
             }
 
             if (ubatch.n_tokens == 0) {

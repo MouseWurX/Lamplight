@@ -9,6 +9,9 @@
 #   Hc/Hv Lamplight with S's flags and GUPPI off (engine against plan: where a gap comes from)
 #   N4c/N5c/N5v Lamplight, GUPPI default but MTP drafts up to 4 / 5 words (LLAMA_GUPPI_MTP_RAM_NMAX; Strata 642d27b
 #     drafts 5 by default on Qwen 4), asked by name only: the default run keeps the eight rows above
+#   M1c/M2c/M3c (and M1v/M3v) 8 slots at once (slots.py: each slot reads ~6K tokens, then writes 128), Lamplight GUPPI default
+#     with -np 8 -c 65536: M1 one KV stream per slot (the server's default), M2 one stream for all (-kvu), M3 = M2 +
+#     LLAMA_IDX_MULTI_SEQ_MAX=256 (0411, from Avalon f063baa: a prompt step over 256 tokens holds one slot); by name only
 # Each row: a fresh server, load.py's 512-token code write, ~48K read, 3 x 256-token writes (the desktop's vk-speed steps).
 set -uo pipefail
 OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; KIT="${KIT:-/workspace/kit}"; HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -108,19 +111,25 @@ run() { # name bindir dev env args...
   [ -s "$M" ] && [ -s "$M2" ] || { echo "$name: no brain" | tee "$OUT/$name.fail.txt"; return 0; }
   phase "run-$name"; printf 'env: %s\nargs: %s\n' "$envs" "$*" > "$OUT/$name.meta.txt"
   local t0; t0=$(date +%s)
-  env $envs "$bin/llama-server" -m "$M" --host 127.0.0.1 --port $PORT --no-webui -dev "$dev" -np 1 "$@" > "$OUT/$name.out.txt" 2> "$OUT/$name.err.txt" < /dev/null &
+  env $envs "$bin/llama-server" -m "$M" --host 127.0.0.1 --port $PORT --no-webui -dev "$dev" -np "${NP:-1}" "$@" > "$OUT/$name.out.txt" 2> "$OUT/$name.err.txt" < /dev/null &
   SP=$!
   local ok=0; for i in $(seq 1 400); do curl -fs localhost:$PORT/health > /dev/null && { ok=1; break; }; kill -0 $SP 2>/dev/null || break; sleep 1.5; done
   echo "load_s $(( $(date +%s) - t0 ))" >> "$OUT/$name.meta.txt"
   if [ $ok = 1 ]; then
     curl -fs -X POST localhost:$PORT/context -H 'content-type: application/json' -d '{"guppi":true}' > "$OUT/$name.guppi.json" 2>/dev/null
-    timeout 1500 python3 -I "$HERE/load.py" "$name" $PORT "$OUT/$name.json" "$LONG" > "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
+    if [ "${NP:-1}" -gt 1 ]; then
+      timeout 1500 python3 -I "$HERE/slots.py" "$name" $PORT "$OUT/$name.json" "$LONG" "$NP" > "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
+    else
+      timeout 1500 python3 -I "$HERE/load.py" "$name" $PORT "$OUT/$name.json" "$LONG" > "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
+    fi
     { nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader; grep MemAvailable /proc/meminfo; } > "$OUT/$name.mem.txt" 2>&1
   else echo "$name server did not start"; tail -8 "$OUT/$name.err.txt"; echo "no-start" > "$OUT/$name.fail.txt"; fi
   kill $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; sleep 3
   grep -iE "guppi|fit|n_ctx|n_ubatch|offload|CPU_Mapped|model buffer|KV buffer|compute buffer|draft|spec|error|fail" "$OUT/$name.err.txt" | grep -v "log_server_r" | head -150 > "$OUT/$name.notes.txt"
   live
 }
+# the 8-slot client (0411) is not in the stand-in's kit file list: fetch it beside the kit when missing
+[ -s "$HERE/slots.py" ] || curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/${LAMPLIGHT_REF:?}/lamplight/bench/stockrace/slots.py" -o "$HERE/slots.py" || echo "fetch slots.py failed"
 LC="$W/l-cu/bin"; LV="$W/l-vk/bin"; SC="$W/s-cu/bin"; SV="$W/s-vk/bin"
 SA="-c 65536 --spec-type draft-mtp --spec-draft-n-max 3"
 TA="$SA -ub 2048 -b 2048"
@@ -136,6 +145,11 @@ for r in $SR_ROWS; do case $r in
   N4c) run N4c "$LC" CUDA0 "LLAMA_GUPPI=1 LLAMA_GUPPI_MTP_RAM_NMAX=4" ;;
   N5c) run N5c "$LC" CUDA0 "LLAMA_GUPPI=1 LLAMA_GUPPI_MTP_RAM_NMAX=5" ;;
   N5v) [ "$HAVE_VK" = 1 ] && run N5v "$LV" Vulkan0 "LLAMA_GUPPI=1 LLAMA_GUPPI_MTP_RAM_NMAX=5" ;;
+  M1c) NP=8 run M1c "$LC" CUDA0 "LLAMA_GUPPI=1" -c 65536 ;;
+  M2c) NP=8 run M2c "$LC" CUDA0 "LLAMA_GUPPI=1" -c 65536 -kvu ;;
+  M3c) NP=8 run M3c "$LC" CUDA0 "LLAMA_GUPPI=1 LLAMA_IDX_MULTI_SEQ_MAX=256" -c 65536 -kvu ;;
+  M1v) [ "$HAVE_VK" = 1 ] && NP=8 run M1v "$LV" Vulkan0 "LLAMA_GUPPI=1" -c 65536 ;;
+  M3v) [ "$HAVE_VK" = 1 ] && NP=8 run M3v "$LV" Vulkan0 "LLAMA_GUPPI=1 LLAMA_IDX_MULTI_SEQ_MAX=256" -c 65536 -kvu ;;
 esac; done
 phase sr-done
 echo "done $(date -u +%FT%TZ)"
