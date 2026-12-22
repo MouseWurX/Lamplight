@@ -11965,6 +11965,19 @@ void ggml_vk_add_id(ggml_backend_vk_context * ctx, vk_context& subctx, const ggm
     });
 }
 
+// Lamplight 0419: off unless GGML_VK_GDN_SLOTS_CM=1
+static bool ggml_vk_gdn_slots_cm_on() {
+    static const bool on = [] {
+        const char * e = getenv("GGML_VK_GDN_SLOTS_CM");
+        const bool   v = e != nullptr && atoi(e) != 0;
+        if (v) {
+            GGML_LOG_INFO("Lamplight 0419 vk-gdn-slots-cm: on, long steps with rollback slots may use the chunked delta-net kernel\n");
+        }
+        return v;
+    }();
+    return on;
+}
+
 static void ggml_vk_op_f32_wkv(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst, const vk_op_rwkv_wkv6_push_constants&& pc, int version) {
     GGML_ASSERT(version == 6 || version == 7);
     int num_srcs = version == 6 ? 6 : 7;
@@ -12211,8 +12224,11 @@ void ggml_vk_gated_delta_net(ggml_backend_vk_context * ctx, vk_context& subctx, 
     const bool rdna3 = ctx->device->architecture == AMD_RDNA3;
     // RDNA3: the scan is faster below ~4k tokens
     const uint32_t cm_min_tokens = rdna3 ? 4096u : 64u;
+    // Lamplight 0419 vk-gdn-slots-cm: the chunked kernels write the newest state only. That is all the engine reads after a
+    // ubatch longer than K tokens (llama_memory_recurrent: rs_max = 0, no rollback into it), and CUDA does the same
+    const bool newest_only = K > 1 && n_tokens > K && ggml_vk_gdn_slots_cm_on();
     const bool use_cm = (cm || cm_v32 || cm_v128) &&
-        src_g->ne[0] == 1 && S_v == 128 && dst->src[0]->ne[0] == 128 && K == 1 && n_tokens >= cm_min_tokens && !keep;
+        src_g->ne[0] == 1 && S_v == 128 && dst->src[0]->ne[0] == 128 && (K == 1 || newest_only) && n_tokens >= cm_min_tokens && !keep;
 
     const bool use_cm2 = use_cm && ctx->device->coopmat2;
     const bool have_v64 = cm != nullptr;

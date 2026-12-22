@@ -6419,7 +6419,9 @@ struct test_gdn_prologue : public test_case {
             verify.push_back(st);
         };
 
-        const int64_t n_written = std::min(T, K);
+        // a ubatch longer than K tokens can't be rolled back (llama_memory_recurrent: rs_max = 0), so the engine never reads
+        // its older snapshots and the chunked kernels write the newest only
+        const int64_t n_written = T <= K ? T : 1;
         add_store(ggml_view_3d(ctx, out, S*S*H, n_seqs, n_written, ggml_row_size(out->type, S*S*H), ggml_row_size(out->type, S*S*H*n_seqs),
                                ggml_row_size(out->type, S*H*T*n_seqs)),
                   ggml_view_3d(ctx, cs, S*S*H, n_seqs, n_written, cs->nb[1], (n_seqs + 1)*cs->nb[1], cs->nb[1]));
@@ -15189,6 +15191,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_gdn_prologue(4,  3,  3, 2, false, false, true,  K));
         test_cases.emplace_back(new test_gdn_prologue(16, 1,  4, 4, false, false, true,  K));
         test_cases.emplace_back(new test_gdn_prologue(16, 3, 65, 1, false, false, false, K));
+        test_cases.emplace_back(new test_gdn_prologue(4,  3, 257, 2, false, false, true, K));
     }
 
     // KDA (vector gate)
