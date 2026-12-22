@@ -653,6 +653,19 @@ void guppi_plan_load(common_params & p) {
     int64_t margin       = (int64_t) (env_num("LLAMA_GUPPI_MARGIN_MIB", 1024) * 1048576.0);
     // a unified chat memory (-np auto) is one pool all chats share: the native size once; else once per chat.
     // Progressive Memory needs one chat at a time (-np 1).
+    // Lamplight 0427: several chats of a brain with experts (which go to RAM on a small card) share one chat memory
+    // (-kvu): any chat may grow into the room the others don't use, instead of each slot owning a fixed 1/n of it, and
+    // the plan sizes one shared chat floor (64K) rather than 64K a slot (npc vkgap1, Dec 22: 64K x 8 slots took 393K of
+    // chat and left Vulkan's expert cache 220 MiB; a 64K total floor gave 8 chats 56 -> 92 tok/s on Vulkan, 103 -> 125 on
+    // CUDA). With --cache-ram an idle chat is also saved to RAM and its cells freed for the busy ones (upstream, unified
+    // only). LLAMA_GUPPI_SLOT_UNIFIED=0 keeps a memory per slot (then the shared floor below, 8K a slot at least);
+    // a hand-set LLAMA_GUPPI_CHAT_FLOOR keeps the old plan
+    bool slot_unified = false;
+    if (p.n_parallel > 1 && !p.kv_unified && b.exps_bytes > 0 && env_str("LLAMA_GUPPI_SLOT_UNIFIED") != "0" &&
+        env_str("LLAMA_GUPPI_CHAT_FLOOR").empty() && env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192) > 0) {
+        p.kv_unified = true;
+        slot_unified = true;
+    }
     const int n_seq      = p.kv_unified ? 1 : std::max(1, p.n_parallel);
     bool tiers_ok        = p.n_parallel == 1 && !b.swa && !b.mla && env_str("LLAMA_KV_SPLIT").empty();
     // Lamplight 0328: the shelf (0049). GUPPI loads the biggest chat the card holds with the experts in RAM and lends
@@ -1815,6 +1828,11 @@ void guppi_plan_load(common_params & p) {
     plan["mmproj_mib"]     = mm_mib; // 0353
     plan["mmproj_ram"]     = (!p.mmproj.path.empty() && !p.mmproj_use_gpu) || mm_moved; // 0361: the picture reader reads from RAM
     plan["turbo"]          = turbo;
+    if (slot_unified) {
+        notes.push_back("the " + std::to_string(p.n_parallel) + " chats share one chat memory of " + std::to_string(p.n_ctx) +
+                        " tokens (-kvu): a chat grows into what the others don't use; the expert cache keeps the rest (0427; "
+                        "LLAMA_GUPPI_SLOT_UNIFIED=0 gives each chat its own part)");
+    }
     if (slot_floor && experts_home) {
         notes.push_back("several slots share one chat floor of " + std::to_string(chat_floor) + " tokens (at least " +
                         std::to_string((int64_t) env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192)) +

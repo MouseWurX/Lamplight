@@ -246,15 +246,21 @@ try:
                                'qwen4exp.context_length', '262144'], env={**os.environ, 'PYTHONPATH': os.path.join(SRC, 'gguf-py')},
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     name = 'Qwen 4, experts in RAM, 4 slots'
-    plan_s, t, d, _ = run(name, 18810, ['-np', '4'], model=q4l, card_kib=CARD_SLOTS, env_more=keep_mtp, want_drafts=False)
+    plan_u, t_u, d, w_u = run(name, 18813, ['-np', '4'], model=q4l, card_kib=CARD_SLOTS, env_more=keep_mtp, want_drafts=False)
+    check(f'{name}: the chats share one chat memory (-kvu) with a 64K floor, the note names the key',
+          plan_u.get('chat_floor') == 65536 and any('share one chat memory of' in n and '(-kvu)' in n for n in plan_u.get('notes', [])) and
+          "kv_unified = 'true'" in t_u,
+          (plan_u.get('notes'), t_u[-800:]))
+    check(f'{name}: shared memory answers, words repeat', w_u and w_u[0] is not None and w_u[0] == w_u[1], w_u)
+    plan_s, t, d, _ = run(name + ', LLAMA_GUPPI_SLOT_UNIFIED=0', 18810, ['-np', '4'], model=q4l, card_kib=CARD_SLOTS,
+                          env_more={**keep_mtp, 'LLAMA_GUPPI_SLOT_UNIFIED': '0'}, want_drafts=False)
+    check(f'{name}: a memory per slot shares one chat floor of 64K, the note names the key', plan_s.get('chat_floor') == 65536 and
+          any('share one chat floor of 65536 tokens' in n for n in plan_s.get('notes', [])) and "kv_unified = 'false'" in t,
+          (plan_s.get('chat_floor'), plan_s.get('notes'), t[-800:]))
     plan_o, t_o, d, _ = run(name + ', LLAMA_GUPPI_SLOT_CHAT_FLOOR=0', 18811, ['-np', '4'], model=q4l, card_kib=CARD_SLOTS,
                             env_more={**keep_mtp, 'LLAMA_GUPPI_SLOT_CHAT_FLOOR': '0'}, want_drafts=False)
-    check(f'{name}: one shared chat floor of 64K, the note names the key', plan_s.get('chat_floor') == 65536 and
-          any('share one chat floor of 65536 tokens' in n for n in plan_s.get('notes', [])), (plan_s.get('chat_floor'), plan_s.get('notes'), t[-800:]))
     check(f'{name}: LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 keeps 64K a slot', plan_o.get('chat_floor', 0) > 65536 and
-          not any('(0427' in n for n in plan_o.get('notes', [])), (plan_o.get('chat_floor'), t_o[-800:]))
-    check(f'{name}: the chat is no bigger with the shared floor', 0 < plan_s.get('n_ctx', 0) <= plan_o.get('n_ctx', 0) or plan_s.get('n_ctx') is None,
-          (plan_s.get('n_ctx'), plan_o.get('n_ctx')))
+          not any('(0427' in n for n in plan_o.get('notes', [])) and "kv_unified = 'false'" in t_o, (plan_o.get('chat_floor'), t_o[-800:]))
     plan_1, t1, d, _ = run('Qwen 4, experts in RAM, 1 slot (0427 off)', 18812, [], model=q4l, card_kib=CARD_SLOTS, env_more=keep_mtp, want_drafts=False)
     check('Qwen 4, one slot: no shared floor note', not any('(0427' in n for n in plan_1.get('notes', [])), plan_1.get('notes'))
     # 0342: most experts in RAM -> MTP off (Lightsmith, Dec 18: 39.9 tok/s with MTP, 55.4 without)
