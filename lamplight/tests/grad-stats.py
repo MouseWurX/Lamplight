@@ -236,5 +236,43 @@ if nano_out is not None and os.path.exists(os.path.join(VK, 'llama-grad-stats'))
 else:
     print('     (no build-vk: Vulkan row skipped)')
 
+# 6. saving many weights (0429): a 48-layer tiny random Qwen2-style brain (337 weights); every weight's
+# out_sum2 and counts must be in the file (the old size math ran out of room in save())
+deep = os.path.join(WORK, 'qwen2-deep.gguf')
+NL = 48
+rng = np.random.default_rng(3)
+rw = lambda *sh: (rng.standard_normal(sh)*0.08).astype(np.float32)
+w = GGUFWriter(deep, 'qwen2')
+w.add_context_length(512); w.add_embedding_length(64); w.add_block_count(NL); w.add_feed_forward_length(96)
+w.add_head_count(4); w.add_head_count_kv(2); w.add_rope_freq_base(10000.0); w.add_layer_norm_rms_eps(1e-6); w.add_file_type(0)
+for f in vocab.fields.values():
+    if f.name.startswith('tokenizer.'):
+        t = f.types[0]
+        if t == GGUFValueType.ARRAY: w.add_array(f.name, f.contents())
+        else: w.add_key_value(f.name, f.contents(), t)
+w.add_tensor('token_embd.weight', rw(n_vocab, 64)); w.add_tensor('output_norm.weight', np.ones(64, np.float32))
+w.add_tensor('output.weight', rw(n_vocab, 64))
+for i in range(NL):
+    p = f'blk.{i}.'
+    w.add_tensor(p+'attn_norm.weight', np.ones(64, np.float32)); w.add_tensor(p+'ffn_norm.weight', np.ones(64, np.float32))
+    w.add_tensor(p+'attn_q.weight', rw(64, 64)); w.add_tensor(p+'attn_q.bias', rw(64))
+    w.add_tensor(p+'attn_k.weight', rw(32, 64)); w.add_tensor(p+'attn_k.bias', rw(32))
+    w.add_tensor(p+'attn_v.weight', rw(32, 64)); w.add_tensor(p+'attn_v.bias', rw(32))
+    w.add_tensor(p+'attn_output.weight', rw(64, 64))
+    w.add_tensor(p+'ffn_gate.weight', rw(96, 64)); w.add_tensor(p+'ffn_up.weight', rw(96, 64)); w.add_tensor(p+'ffn_down.weight', rw(64, 96))
+w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+want = 1 + 7*NL
+r = subprocess.run([os.path.join(BIN, 'llama-grad-stats'), '-m', deep, '-f', text, '-c', str(N_CTX), '--chunks', '1',
+                    '-o', os.path.join(WORK, 'deep.gguf'), '-t', '4'], capture_output=True, text=True, env=env)
+got = 0
+if r.returncode == 0:
+    names = [t.name for t in GGUFReader(os.path.join(WORK, 'deep.gguf')).tensors]
+    got = sum(n.endswith('.out_sum2') for n in names)
+    ok = got == want and sum(n.endswith('.counts') for n in names) == want
+else:
+    print(r.stderr[-1500:]); ok = False
+fails += not ok
+print(f'{"OK  " if ok else "FAIL"} {"save, many weights":34s} {got} of {want} weights in the file')
+
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

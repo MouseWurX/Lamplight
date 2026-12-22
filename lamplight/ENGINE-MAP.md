@@ -1878,6 +1878,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `opt_epoch_iter` and `opt_init` (we mirror them), `build_inp_embd`'s `t_inp_embd`.
 - **Tests:** `lamplight/tests/grad-stats.py`.
 
+### 0429-grad-stats-save: save() sizes its pool with each tensor's padding
+- **Where:** `tools/grad-stats/grad-stats.cpp` `save()`, the `meta` sum (`GGML_PAD(..., GGML_MEM_ALIGN)` per tensor).
+- **Words:** tool only.
+- **Re-check on rebase:** ours only (0398).
+- **Tests:** `lamplight/tests/grad-stats.py` ("save, many weights").
+
 ### 0399-grad-outprod-q: OUT_PROD with quantized or F16 weights on CUDA and Vulkan
 - **Where:** `ggml/src/ggml-cuda/out-prod.cu` (`ggml_cuda_out_prod_q`, called from `ggml_cuda_out_prod` when src0 is not F32); `ggml/src/ggml-cuda/ggml-cuda.cu` `supports_op` OUT_PROD (any src0 type with a to-F32 converter, whole rows). `ggml/src/ggml-vulkan/vulkan-shaders/out_prod_q.comp` (new: quantized A read in place, get_rows' pairing), `out_prod.comp` (`A_TYPE`), `vulkan-shaders-gen.cpp` (`out_prod_f16`; `out_prod_<type>` in the type loop after get_rows), `ggml-vulkan-types.h` (`pipeline_out_prod_f16`, `pipeline_out_prod_q[]`), `ggml-vulkan.cpp` (pipelines after `out_prod_f32`; `ggml_vk_out_prod_type_ok`, `ggml_vk_out_prod_q` before `ggml_vk_out_prod`, which routes there when src0 is not F32 or src1 not contiguous; `supports_op` OUT_PROD). `tests/test-backend-ops.cpp` (0399 OUT_PROD rows).
 - **Words:** forward unchanged (OUT_PROD is only used by backward passes).
