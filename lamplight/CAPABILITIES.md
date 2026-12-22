@@ -76,7 +76,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (72)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (23)
 - [Server and API](#server-and-api) (44)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (34)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (36)
 - [Loading, RAM and power](#loading-ram-and-power) (10)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (15)
 - [Other](#other) (23)
@@ -370,6 +370,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0401 linattn-back-cuda | the same on CUDA | - | ? | - | CUDA | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0402 linattn-back-vulkan | the same on Vulkan | - | ? | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0405 fa-back-check | flash attention gradients against the non-flash path and PyTorch | - | ? | - | all | card | Lamplight | not in a commit (notes only) |
+| 0417 gdn-fuse | a delta-net layer's conv state and inputs in the kernels that read them, CUDA (GGML_CUDA_GDN_FUSE=1) | `GGML_CUDA_GDN_FUSE=1` | off | - | all | not on a card yet | upstream #33868, #34076, #34386 | not in a commit (notes only) |
+| 0418 vk-gdn-fuse | the same on Vulkan (GGML_VK_GDN_FUSE=1) | `GGML_VK_GDN_FUSE=1` | off | - | Vulkan | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Loading, RAM and power
 
