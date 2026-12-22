@@ -15,6 +15,7 @@
 #   RAM watch (LLAMA_GUPPI_RAM=1): free RAM under the line unpins everything, plenty pins again;
 #   (0386) the drive tier's RAM cache gives RAM back under the free line and takes it again after a while, same words;
 #   (0393) and by itself mid-step (the engine), under the same line;
+#   (0421) no 0109 when the driver refuses to register the map: pinned RAM instead;
 #   (0387) any brain read through the map drops its mapped expert pages under the free line, mid-reply too, same words;
 #   weights first: the whole brain stays on the card while it holds LLAMA_GUPPI_CHAT_FLOOR (64K) of chat;
 #   the guesser (a draft brain) is measured and counted; over the card: warned, refused with GUPPI (MTP: guppi-mtp.py);
@@ -606,6 +607,17 @@ try:
               pin(plp1) and igr(plp1) and not pin(plp0) and not igr(plp0) and not pin(plpm) and not igr(plpm) and
               pin(plpg) and not igr(plpg) and not pin(plps),
               (plp1.get('notes'), plp0.get('notes'), plpm.get('notes'), plpg.get('notes'), plps.get('notes')))
+        # 0421: GUPPI asks the driver whether it registers the map; refused (a rented container), no 0109 and pinned RAM instead
+        nob = {k: v for k, v in big.items() if k != 'LLAMA_MOE_REGISTER_RAM'}
+        plr1, _ = plan_at(home_at[0], {**nob, 'LLAMA_GUPPI_TEST_REGISTER_REFUSED': '1'})
+        plr0, _ = plan_at(home_at[0], nob)
+        plr2, _ = plan_at(home_at[0], {**nob, 'LLAMA_GUPPI_TEST_REGISTER_REFUSED': '1', 'LLAMA_GUPPI_REGISTER_PROBE': '0'})
+        reg = lambda pl: any('LLAMA_MOE_REGISTER_RAM=1' in n for n in pl.get('notes', []))
+        refd = lambda pl: any('refuses to register' in n for n in pl.get('notes', []))
+        check('0421: the driver refuses to register the map: no 0109, experts pinned with the in-graph lookup; '
+              'without a refusal 0109 as before; LLAMA_GUPPI_REGISTER_PROBE=0 skips the check',
+              not reg(plr1) and refd(plr1) and pin(plr1) and igr(plr1) and reg(plr0) and not refd(plr0) and not pin(plr0) and reg(plr2),
+              (plr1.get('notes'), plr0.get('notes'), plr2.get('notes')))
         # 0377: a pinned load reads past the file cache (LLAMA_LOAD_STREAM=1); LLAMA_GUPPI_PINNED_STREAM=0 off
         pst = lambda pl: any('pinned experts are read past the file cache' in n for n in pl.get('notes', []))
         plpx, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1', 'LLAMA_GUPPI_PINNED_STREAM': '0'})

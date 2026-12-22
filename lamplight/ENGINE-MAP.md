@@ -1734,6 +1734,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** drop it if upstream adds the same template; keep the test block.
 - **Tests:** `test-chat` (Cascade 3 block).
 
+### 0421-guppi-register-probe: no 0109 where the driver refuses to register the map (LLAMA_GUPPI_REGISTER_PROBE)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_probe_register` (after `env_unset`; maps the file's first 4 MiB, POSIX `mmap` / Windows `MapViewOfFile`, calls the CUDA backend's `ggml_backend_cuda_host_register` / `_unregister` by proc address), called in `guppi_plan_load`'s `LLAMA_MOE_REGISTER_RAM` / `LLAMA_MOE_PINNED_UPLOAD` loop; a refusal leaves `registered` false for the 0371/0378 pinned block.
+- **Words:** pinned instead of mapped; same words (vk-ra5/vk-ra6 md5).
+- **Re-check on rebase:** `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_backend_cuda_host_register` (0109) and its proc-address names.
+- **Tests:** `lamplight/tests/guppi.py` (0421 row).
+
 ### 0394-ram-cache-pressure-log: 0393's report line once per give-back
 - **Where:** `src/llama-moe-cache.cpp` `log_stats(bool last)` (the RAM cache part; `rp_logged`), called with `true` from the destructor.
 - **Words:** log only.
