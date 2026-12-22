@@ -10919,9 +10919,10 @@ struct test_top_k_mask : public test_case {
     const int64_t ns;      // streams
     const bool    real;    // blocks of consecutive cells, live picks, as in a real cache
     const bool    bcast;   // one mask row for all rows and streams
+    const bool    bblk;    // Lamplight 0420: one block table per stream (blocks [n_blk, n_pick, ns])
 
     std::string vars() override {
-        return VARS_TO_STR12(type, n_kv, n_blk, n_pick, n_top, n_extra, score, nb, nh, ns, real, bcast);
+        return VARS_TO_STR12(type, n_kv, n_blk, n_pick, n_top, n_extra, score, nb, nh, ns, real, bcast) + ",bblk=" + std::to_string(bblk);
     }
 
     // the result is a copy of the mask or -inf, the harness checks the -inf pattern, the finite values must match exactly
@@ -10947,9 +10948,9 @@ struct test_top_k_mask : public test_case {
 
     test_top_k_mask(ggml_type type = GGML_TYPE_F16, int64_t n_kv = 256, int64_t n_blk = 4, int64_t n_pick = 64,
             int64_t n_top = 16, int64_t n_extra = 3, bool score = true, int64_t nb = 32, int64_t nh = 1, int64_t ns = 1, bool real = false,
-            bool bcast = false)
+            bool bcast = false, bool bblk = false)
         : type(type), n_kv(n_kv), n_blk(n_blk), n_pick(n_blk ? n_pick : n_kv), n_top(n_top), n_extra(n_extra), score(score),
-          nb(nb), nh(nh), ns(ns), real(real), bcast(bcast) {}
+          nb(nb), nh(nh), ns(ns), real(real), bcast(bcast), bblk(bblk) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         ggml_tensor * m = bcast ? ggml_new_tensor_1d(ctx, type, n_kv) : ggml_new_tensor_4d(ctx, type, n_kv, nb, 1, ns);
@@ -10966,7 +10967,7 @@ struct test_top_k_mask : public test_case {
 
         ggml_tensor * blocks = nullptr;
         if (n_blk > 0) {
-            blocks = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_blk, n_pick);
+            blocks = bblk ? ggml_new_tensor_3d(ctx, GGML_TYPE_I32, n_blk, n_pick, ns) : ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_blk, n_pick);
             ggml_set_name(blocks, "blocks");
         }
 
@@ -11901,6 +11902,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_top_k_mask(type, 512, 8, 16, 32, 7, true, 5, 1, 4));
         test_cases.emplace_back(new test_top_k_mask(type, 4096, 4, 1024, 512, 3, true, 1));
         test_cases.emplace_back(new test_top_k_mask(type, 4096, 4, 1024, 512, 3, true, 64, 1, 2));
+        // Lamplight 0420: one block table per slot (qwen4exp's indexer with several slots in a step)
+        test_cases.emplace_back(new test_top_k_mask(type, 1024, 4, 64, 16, 3, true, 32, 1, 4, false, true, true));
+        test_cases.emplace_back(new test_top_k_mask(type, 4096, 4, 256, 128, 3, true, 64, 1, 8, true,  true, true));
         // cells without scores (DSA)
         test_cases.emplace_back(new test_top_k_mask(type, 256, 0, 0, 16, 0, false, 32));
         test_cases.emplace_back(new test_top_k_mask(type, 1001, 0, 0, 64, 0, false, 7, 1, 3));

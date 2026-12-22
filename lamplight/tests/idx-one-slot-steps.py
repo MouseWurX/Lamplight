@@ -74,6 +74,8 @@ p.terminate(); p.wait(30)
 split, log_split = run_all({}, 'split', ())   # one KV stream per slot (the server's default)
 off, log_off = run_all({}, 'off')
 on, log_on = run_all({'LLAMA_IDX_MULTI_SEQ_MAX': '64'}, 'on')
+sp_split, log_sp1 = run_all({'LLAMA_IDX_SLOT_POOLS': '1'}, 'sp-split', ())
+sp_kvu, log_sp2 = run_all({'LLAMA_IDX_SLOT_POOLS': '1'}, 'sp-kvu')
 
 check('off by default: no 0411 line', 'LLAMA_IDX_MULTI_SEQ_MAX' not in log_off)
 check('the runs use one KV stream (-kvu)', "kv_unified = 'true'" in log_off and "kv_unified = 'true'" in log_on)
@@ -83,5 +85,9 @@ for i in range(len(PROMPTS)):
     check(f'slot {i}: words with the key = without it', on[i] == off[i], f'{on[i]!r} vs {off[i]!r}')
     check(f'slot {i}: words with one stream per slot = the prompt alone', split[i] == ref[i], f'{split[i]!r} vs {ref[i]!r}')
     check(f'slot {i}: words with the key = the prompt alone', on[i] == ref[i], f'{on[i]!r} vs {ref[i]!r}')
+check('0420 says it is on', 'LLAMA_IDX_SLOT_POOLS' in log_sp1 and 'LLAMA_IDX_SLOT_POOLS' not in log_off)
+for i in range(len(PROMPTS)):
+    check(f'0420 slot {i}: words (a stream per slot) = the prompt alone', sp_split[i] == ref[i], f'{sp_split[i]!r} vs {ref[i]!r}')
+    check(f'0420 slot {i}: words (-kvu) = the prompt alone', sp_kvu[i] == ref[i], f'{sp_kvu[i]!r} vs {ref[i]!r}')
 print('ALL PASS' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

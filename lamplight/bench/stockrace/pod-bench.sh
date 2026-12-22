@@ -12,6 +12,7 @@
 #   M1c/M2c/M3c (and M1v/M3v) 8 slots at once (slots.py: each slot reads ~6K tokens, then writes 128), Lamplight GUPPI default
 #     with -np 8 -c 65536: M1 one KV stream per slot (the server's default), M2 one stream for all (-kvu), M3 = M2 +
 #     LLAMA_IDX_MULTI_SEQ_MAX=256 (0411, from Avalon f063baa: a prompt step over 256 tokens holds one slot); by name only
+#   M4c/M4v/M5c 8 slots with 0420 (LLAMA_IDX_SLOT_POOLS=1: each slot's tokens score only that slot's pools); M5 with -kvu
 # Each row: a fresh server, load.py's 512-token code write, ~48K read, 3 x 256-token writes (the desktop's vk-speed steps).
 set -uo pipefail
 OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; KIT="${KIT:-/workspace/kit}"; HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -150,6 +151,9 @@ for r in $SR_ROWS; do case $r in
   M3c) NP=8 run M3c "$LC" CUDA0 "LLAMA_GUPPI=1 LLAMA_IDX_MULTI_SEQ_MAX=256" -c 65536 -kvu ;;
   M1v) [ "$HAVE_VK" = 1 ] && NP=8 run M1v "$LV" Vulkan0 "LLAMA_GUPPI=1" -c 65536 ;;
   M3v) [ "$HAVE_VK" = 1 ] && NP=8 run M3v "$LV" Vulkan0 "LLAMA_GUPPI=1 LLAMA_IDX_MULTI_SEQ_MAX=256" -c 65536 -kvu ;;
+  M4c) NP=8 run M4c "$LC" CUDA0 "LLAMA_GUPPI=1 LLAMA_IDX_SLOT_POOLS=1" -c 65536 ;;
+  M5c) NP=8 run M5c "$LC" CUDA0 "LLAMA_GUPPI=1 LLAMA_IDX_SLOT_POOLS=1" -c 65536 -kvu ;;
+  M4v) [ "$HAVE_VK" = 1 ] && NP=8 run M4v "$LV" Vulkan0 "LLAMA_GUPPI=1 LLAMA_IDX_SLOT_POOLS=1" -c 65536 ;;
 esac; done
 phase sr-done
 echo "done $(date -u +%FT%TZ)"

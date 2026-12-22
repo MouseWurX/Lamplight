@@ -3,11 +3,11 @@
 # python3 -I summarize.py <out dir>   (PARTIAL=1: a summary so far, first line RUNNING)
 import json, os, sys, hashlib
 out = sys.argv[1]
-ROWS = ["Lc", "Sc", "Lv", "Sv", "Tc", "Tv", "Hc", "Hv", "N4c", "N5c", "N5v", "M1c", "M2c", "M3c", "M1v", "M3v"]
+ROWS = ["Lc", "Sc", "Lv", "Sv", "Tc", "Tv", "Hc", "Hv", "N4c", "N5c", "N5v", "M1c", "M2c", "M3c", "M1v", "M3v", "M4c", "M5c", "M4v"]
 WHAT = {"L": "Lamplight main, GUPPI default (nothing hand-set)", "S": "stock llama.cpp: -c 65536 -np 1, MTP n-max 3, its own fit",
         "T": "stock + -ub 2048 -b 2048 (read tuned)", "H": "Lamplight with stock's flags (LLAMA_GUPPI=0)",
         "N": "Lamplight, GUPPI default, MTP drafts up to N words (LLAMA_GUPPI_MTP_RAM_NMAX)",
-        "M": "Lamplight, 8 slots (M1 a KV stream per slot, M2 -kvu, M3 -kvu + LLAMA_IDX_MULTI_SEQ_MAX=256); read = 8 x ~6K summed, write 1 = 8 x 128 summed"}
+        "M": "Lamplight, 8 slots (M1 a KV stream per slot, M2 -kvu, M3 -kvu + LLAMA_IDX_MULTI_SEQ_MAX=256, M4 LLAMA_IDX_SLOT_POOLS=1, M5 M4 + -kvu); read = 8 x ~6K summed, write 1 = 8 x 128 summed"}
 def rd(p, j=False):
     try:
         with open(os.path.join(out, p), encoding="utf-8", errors="replace") as f: return json.load(f) if j else f.read()

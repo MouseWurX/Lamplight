@@ -85,6 +85,10 @@ public:
     // Whether pools are kpool consecutive cells in sequence order (qwen4exp) instead of kpool consecutive positions.
     bool get_kpool_by_order() const { return hparams_idx.indexer_kpool_by_order; }
 
+    // Lamplight 0420 (LLAMA_IDX_SLOT_POOLS=1, qwen4exp only): a step of several slots scores each slot's tokens
+    // against that slot's own pools (one table per slot, batched), not against every slot's pools
+    bool get_slot_pools() const { return slot_pools; }
+
     // Which cells of a sequence make up which pool of kpool consecutive positions (or cells, in order mode).
     // It is kept here because it outlives the batch: pools are fixed by the positions relative to the
     // sequence's first one, so a ubatch only ever appends to it. Sequence edits drop it, see mem_idx_stale.
@@ -121,6 +125,8 @@ private:
 
     // unique_ptr because kpool_layout is incomplete here
     std::unique_ptr<kpool_layout> kpool_lay;
+
+    bool slot_pools = false; // Lamplight 0420
 
     // seq_id < 0 stales every sequence, p0 < 0 stales the sequence from its first position
     void mem_idx_stale_set(llama_seq_id seq_id, llama_pos p0);
@@ -192,6 +198,10 @@ public:
     // glm5-next and qwen4exp, complete pools of kpool cells per sequence, scored as whole pools.
     uint32_t get_n_kpool    () const; // Padded pool count, where the last pool is always unused.
     uint32_t get_n_kpool_new() const; // Pools to re-pool this ubatch, padded to a stable bound, never below 1.
+    // Lamplight 0420: slots of this step's scoring tables (1 = one table for every sequence, the old way); with more,
+    // pool_cells / pool_idxs hold get_n_kpool_slot() pools per slot, slot-major, and the step's tokens are slot-major
+    uint32_t get_n_kpool_slots() const;
+    uint32_t get_n_kpool_slot () const; // padded pools per slot table (get_n_kpool() / get_n_kpool_slots())
     kpool_access get_kpool_access(ggml_context * ctx, int32_t il, int64_t n_embd) const;
     // sel_mask (F32 [n_sel, 1, 1, n_tokens], can be null): 0 for the live selection slots, -inf for the dead ones
     // new_pool_pos (I32 [4*n_new]): M-RoPE position of each new pool's first member, for pooled keys rotated at pooling time
