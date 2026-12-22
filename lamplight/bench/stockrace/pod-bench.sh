@@ -7,6 +7,8 @@
 #   Sc/Sv stock llama.cpp (UP_REF, default b13565), what a user types: -c 65536 -np 1 + MTP n-max 3, stock's own fit
 #   Tc/Tv S + -ub 2048 -b 2048 (stock tuned for reading)
 #   Hc/Hv Lamplight with S's flags and GUPPI off (engine against plan: where a gap comes from)
+#   N4c/N5c/N5v Lamplight, GUPPI default but MTP drafts up to 4 / 5 words (LLAMA_GUPPI_MTP_RAM_NMAX; Strata 642d27b
+#     drafts 5 by default on Qwen 4), asked by name only: the default run keeps the eight rows above
 # Each row: a fresh server, load.py's 512-token code write, ~48K read, 3 x 256-token writes (the desktop's vk-speed steps).
 set -uo pipefail
 OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; KIT="${KIT:-/workspace/kit}"; HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -131,6 +133,9 @@ for r in $SR_ROWS; do case $r in
   Sv) [ "$HAVE_VK" = 1 ] && run Sv "$SV" Vulkan0 "LLAMA_SR_STOCK=1" $SA ;;
   Tv) [ "$HAVE_VK" = 1 ] && run Tv "$SV" Vulkan0 "LLAMA_SR_STOCK=1" $TA ;;
   Hv) [ "$HAVE_VK" = 1 ] && run Hv "$LV" Vulkan0 "LLAMA_GUPPI=0" $SA ;;
+  N4c) run N4c "$LC" CUDA0 "LLAMA_GUPPI=1 LLAMA_GUPPI_MTP_RAM_NMAX=4" ;;
+  N5c) run N5c "$LC" CUDA0 "LLAMA_GUPPI=1 LLAMA_GUPPI_MTP_RAM_NMAX=5" ;;
+  N5v) [ "$HAVE_VK" = 1 ] && run N5v "$LV" Vulkan0 "LLAMA_GUPPI=1 LLAMA_GUPPI_MTP_RAM_NMAX=5" ;;
 esac; done
 phase sr-done
 echo "done $(date -u +%FT%TZ)"

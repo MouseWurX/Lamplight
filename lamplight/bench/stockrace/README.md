@@ -13,4 +13,6 @@ Standin-Card: 5080|5090@4
 
 Rows: `Lc`/`Lv` Lamplight with GUPPI's defaults; `Sc`/`Sv` stock with what a user types (`-c 65536 -np 1`, MTP n-max 3,
 stock's own fit); `Tc`/`Tv` stock with `-ub 2048 -b 2048`; `Hc`/`Hv` Lamplight with stock's flags and GUPPI off (where a
-gap comes from: the engine or the plan). Results: branch `standin-results`, `runs/<date>-<branch>-<sha>-<run>/summary.txt`.
+gap comes from: the engine or the plan). Asked by name only: `N4c`/`N5c`/`N5v`, Lamplight with GUPPI's defaults but
+MTP drafts of up to 4 or 5 words (`LLAMA_GUPPI_MTP_RAM_NMAX`; Strata drafts 5 by default on Qwen 4), e.g.
+`Standin-Runs: kit:stockrace Lc N4c N5c Lv N5v`. Results: branch `standin-results`, `runs/<date>-<branch>-<sha>-<run>/summary.txt`.
