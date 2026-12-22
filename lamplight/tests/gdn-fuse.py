@@ -13,10 +13,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(os.path.dirname(HERE))
 os.makedirs(WORK, exist_ok=True)
 
-exe = os.path.join(WORK, 'gdn-fuse-step')
-subprocess.run(['c++', '-O2', '-std=c++17', '-I', os.path.join(SRC, 'include'), '-I', os.path.join(SRC, 'ggml', 'include'),
-                os.path.join(HERE, 'gdn-fuse-step.cpp'), '-L', BIN, '-lllama', '-lggml', '-lggml-base', '-Wl,-rpath,' + BIN,
-                '-o', exe], check=True)
+# GDN_FUSE_STEP: a driver built by hand (Windows)
+exe = os.environ.get('GDN_FUSE_STEP') or os.path.join(WORK, 'gdn-fuse-step')
+if 'GDN_FUSE_STEP' not in os.environ:
+    subprocess.run(['c++', '-O2', '-std=c++17', '-I', os.path.join(SRC, 'include'), '-I', os.path.join(SRC, 'ggml', 'include'),
+                    os.path.join(HERE, 'gdn-fuse-step.cpp'), '-L', BIN, '-lllama', '-lggml', '-lggml-base', '-Wl,-rpath,' + BIN,
+                    '-o', exe], check=True)
 
 for arch in ('qwen35', 'qwen35moe', 'qwen4exp'):
     subprocess.run([os.path.join(BIN, 'test-llama-archs'), '-a', f'^{arch}$', '-d', '0.5', '-o', WORK + os.sep],
