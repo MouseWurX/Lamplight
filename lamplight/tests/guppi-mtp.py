@@ -224,6 +224,18 @@ try:
     plan, t, d, _ = run(name + ', LLAMA_GUPPI_MTP_RAM_NMAX=1', 18804, [], model=q4, card_kib='20000', env_more={**keep_mtp, 'LLAMA_GUPPI_MTP_RAM_NMAX': '1'})
     check(f'{name}: LLAMA_GUPPI_MTP_RAM_NMAX=1 drafts 1 word a round', plan.get('experts_in_ram') and
           any('n-max (experts in RAM) 3 -> 1' in n for n in plan.get('notes', [])), plan.get('notes'))
+    # 0425: on CUDA (rpc stands in with LLAMA_GUPPI_TEST_BACKEND=CUDA), Qwen 4 with its experts in RAM reads with its own
+    # step instead of borrowing (npc, Dec 22: faster reads and writes); LLAMA_GUPPI_CUDA_BORROW=1 borrows again
+    name = 'Qwen 4, experts in RAM, CUDA'
+    plan, t, d, words_c = run(name, 18807, [], model=q4, card_kib='20000', env_more={**keep_mtp, 'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'})
+    check(f'{name}: no borrowing, the note names the key', any('no borrowing from the expert cache (0425' in n for n in plan.get('notes', [])) and
+          not any('borrow from the expert cache (0048)' in n for n in plan.get('notes', [])), plan.get('notes'))
+    check(f'{name}: words repeat', words_c[0] is not None and words_c[0] == words_c[1], words_c)
+    plan, t, d, _ = run(name + ', LLAMA_GUPPI_CUDA_BORROW=1', 18808, [], model=q4, card_kib='20000',
+                        env_more={**keep_mtp, 'LLAMA_GUPPI_TEST_BACKEND': 'CUDA', 'LLAMA_GUPPI_CUDA_BORROW': '1'})
+    check(f'{name}: LLAMA_GUPPI_CUDA_BORROW=1 borrows again', not any('(0425' in n for n in plan.get('notes', [])), plan.get('notes'))
+    plan, t, d, _ = run(name + ' not asked (rpc)', 18809, [], model=q4, card_kib='20000', env_more=keep_mtp)
+    check(f'{name}: other backends keep their plan', not any('(0425' in n for n in plan.get('notes', [])), plan.get('notes'))
     # 0342: most experts in RAM -> MTP off (Lightsmith, Dec 18: 39.9 tok/s with MTP, 55.4 without)
     name = 'Qwen 4 with its MTP head, most experts in RAM'
     plan, t, d, _ = run(name, 18805, [], model=q4, card_kib='20000', want_drafts=False)
