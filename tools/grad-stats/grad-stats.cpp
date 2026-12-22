@@ -62,7 +62,10 @@ bool save(const std::string & fname, int32_t n_chunk, int32_t n_ctx) {
 
     size_t meta = 0;
     for (const auto & kv : g_stats) {
-        meta += 2*ggml_tensor_overhead() + (kv.second.sum2.size() + kv.second.counts.size())*sizeof(float);
+        // each tensor's data is padded to GGML_MEM_ALIGN inside the context (a 1-expert counts tensor takes 16 bytes,
+        // not 4), so a brain with many weights overran the pool (Lamplight 0429)
+        meta += 2*ggml_tensor_overhead() + GGML_PAD(kv.second.sum2.size()*sizeof(float), GGML_MEM_ALIGN) +
+                GGML_PAD(kv.second.counts.size()*sizeof(float), GGML_MEM_ALIGN);
     }
     ggml_init_params ip = { meta + 1024, nullptr, false };
     ggml_context * ctx = ggml_init(ip);
