@@ -1310,6 +1310,21 @@ void guppi_plan_load(common_params & p) {
     if (on_card && experts_home && !can_lend) {
         notes.push_back("this card's backend can't lend the expert cache to reads (0048: CUDA; Vulkan with LLAMA_GUPPI_VK_LEND=1): reading steps are measured instead");
     }
+    // Lamplight 0425: on CUDA, Qwen 4 (qwen4exp) reads and writes faster with its own step than with borrowed steps up to
+    // 4096 (npc 5070 Ti 16 GB, Qwen 4 35B GSQ-RCO + MTP, 64K chat, 3 runs Dec 22: reads +3-30%, writes +5-30%; the
+    // borrowed big steps drop 300-550 cached experts a step and rewarm them before writing). The words follow the step
+    // size (2048 instead of 4096), and repeat run to run. LLAMA_GUPPI_CUDA_BORROW=1 borrows again
+    bool cuda_card = !gpus.empty();
+    for (ggml_backend_dev_t d : gpus) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        cuda_card = cuda_card && reg != nullptr && (ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") != nullptr ||
+                                                   env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA"); // tests: rpc stands in
+    }
+    if (on_card && experts_home && can_lend && cuda_card && b.arch == "qwen4exp" && env_str("LLAMA_MOE_CACHE_BORROW").empty() &&
+        env_str("LLAMA_GUPPI_CUDA_BORROW") != "1") {
+        env_set("LLAMA_MOE_CACHE_BORROW", "0");
+        notes.push_back("reading steps use their own memory, no borrowing from the expert cache (0425: faster reads and writes on CUDA, card-tested; LLAMA_GUPPI_CUDA_BORROW=1 borrows)");
+    }
     if (on_card && experts_home && can_lend && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
         ub_max = std::max<int32_t>(ub, std::min<int32_t>(16384, step_cap));
         env_set("LLAMA_MOE_CACHE_BORROW", "1");
