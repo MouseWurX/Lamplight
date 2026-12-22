@@ -2231,6 +2231,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
 
         can_prefetch.insert(per_layer_tok_embd);
+        if (const auto * w = ml.get_weight(ggml_get_name(per_layer_tok_embd)); w != nullptr && w->idx < ml.file_paths.size()) {
+            can_prefetch_file[per_layer_tok_embd] = { ml.file_paths[w->idx], w->offs }; // Lamplight 0426
+        }
     }
 
     if (output && tok_embd &&

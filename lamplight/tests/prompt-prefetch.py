@@ -7,6 +7,7 @@
 #   - it says the rows are in memory; the words are the same as without it (two prompts, 24 words each)
 #   - off by default (no line without the key) and the server stops cleanly
 #   - GUPPI turns it on for a qwen4exp brain (note in its plan), LLAMA_GUPPI_PROMPT_PREFETCH=0 keeps it off
+#   - 0426 LLAMA_PROMPT_PREFETCH_READ=1: the same rows, read with file reads (it says how many pages), same words
 #   python3 lamplight/tests/prompt-prefetch.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work]
 import json, os, signal, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: prompt-prefetch.py <llama.cpp checkout, built> [work folder]')
@@ -105,6 +106,24 @@ for tag, env in (('off', {}), ('on', {'LLAMA_PROMPT_PREFETCH': '1'})):
         check('on: it reads', 'llama_prompt_prefetch:' in log)
     check(f'{tag}: stops cleanly', rc == 0, f'exit {rc}')
 check('same words with and without it', words['off'] == words['on'], f"{words['off']!r} vs {words['on']!r}")
+
+# 2b (0426): file reads give the same rows and the same words
+dump2 = os.path.join(WORK, 'rows-read.txt')
+if os.path.exists(dump2): os.remove(dump2)
+p = serve({'LLAMA_PROMPT_PREFETCH': '1', 'LLAMA_PROMPT_PREFETCH_READ': '1', 'LLAMA_PROMPT_PREFETCH_DUMP': dump2}, 'read-rows')
+ask(S1, 1); time.sleep(0.5); ask(S2, 1); time.sleep(0.5)
+rc, log = stop(p, 'read-rows')
+check('read: same row lists', os.path.exists(dump2) and open(dump2).read() == open(dump).read())
+import re as _re
+pg = [int(x) for x in _re.findall(r'file reads done: (\d+) pages in (?:\d+) reads', log)]
+check('read: file reads done for both prompts', len(pg) == 2 and all(x > 0 for x in pg), f'{pg}')
+check('read: says so', 'with file reads (LLAMA_PROMPT_PREFETCH_READ' in log and log.count('rows in memory after') == 2)
+check('read: stops cleanly', rc == 0, f'exit {rc}')
+p = serve({'LLAMA_PROMPT_PREFETCH': '1', 'LLAMA_PROMPT_PREFETCH_READ': '1', 'LLAMA_PROMPT_PREFETCH_THREADS': '4'}, 'read')
+wr = [ask(P1, 24)[0], ask('A short question about ' + P2[:300], 24)[0]]
+rc, log = stop(p, 'read')
+check('read: same words as off', wr == words['off'], f'{wr!r} vs {words["off"]!r}')
+check('read: stops cleanly (words)', rc == 0 and 'file reads done' in log, f'exit {rc}')
 
 # 3: GUPPI turns it on (qwen4exp), LLAMA_GUPPI_PROMPT_PREFETCH=0 off
 for tag, env, want in (('guppi', {'LLAMA_GUPPI': '1'}, True), ('guppi-off', {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_PROMPT_PREFETCH': '0'}, False)):

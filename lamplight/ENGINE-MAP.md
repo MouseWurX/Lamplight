@@ -1709,6 +1709,31 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0417-gdn-fuse: a delta-net layer's conv state and inputs in the kernels that read them, CUDA (GGML_CUDA_GDN_FUSE=0 off)
+- **Where:** `ggml/src/ggml-gdn-fuse.h` (new, shared with 0418): `ggml_gdn_gather_conv` / `ggml_gdn_gather_inputs` (graph_optimize: put a run's nodes together, keep what it reads allocated) and `ggml_gdn_match_conv` / `ggml_gdn_match_inputs` (graph_compute: check everything a kernel relies on). `ggml/src/ggml-cuda/ggml-cuda.cu`: `ggml_cuda_gdn_fuse_on` / `_note`, `ggml_cuda_try_fuse_gdn_conv`, `ggml_cuda_try_fuse_gdn_inputs` before `ggml_cuda_try_fuse_inkling2`; the hook in `ggml_cuda_try_fuse` before the inkling2 one; the gathers at the top of `ggml_backend_cuda_graph_optimize`. `ssm-conv.{cu,cuh}`: `ggml_cuda_ssm_conv_state` (`n_slots`, `slot_s` are ours), `ssm_conv_state_f32`. `gated_delta_net.{cu,cuh}`: the `prologue` template flag, `ggml_cuda_gated_delta_net_prologue`, `_prologue_supported`.
+- **Words:** same; each step rounds as the op it stands for (`gdn_rms_norm_scale` copies `rms_norm_f32`'s order of sums).
+- **Re-check on rebase:** the node order of `build_conv_state`, `build_conv_state_store`, `build_conv_state_replay` and the qkv/gate code of the Qwen graphs (the finder follows it node by node: a changed graph is not fused, it does not break); `rms_norm_f32`, `ssm_conv_f32`, `ggml_cuda_op_silu_single` (the arithmetic is copied); upstream's own version of these fusions once `BASE` has #33868 / #34076 / #34386: keep the slots form and K > 1, take the rest from upstream.
+- **Tests:** `test-backend-ops -o SSM_CONV_STATE` and `-o GDN_PROLOGUE` (structs after `test_gated_delta_net_replay`), `lamplight/tests/gdn-fuse.py` with `gdn-fuse-step.cpp`, each with the key off and on.
+
+### 0418-vk-gdn-fuse: the same on Vulkan (GGML_VK_GDN_FUSE=0 off)
+- **Where:** `vulkan-shaders/ssm_conv_state.comp`, `vulkan-shaders/gdn_inputs.comp` (new; in `vulkan-shaders-gen.cpp` after `ssm_conv_f32`); `ggml-vulkan-push-constants.h` `vk_op_ssm_conv_state_push_constants`, `vk_op_gdn_inputs_push_constants`; `ggml-vulkan-types.h` `pipeline_ssm_conv_state_f32[2][2]`, `pipeline_gdn_inputs_f32`, `fused_gdn`; `ggml-vulkan.cpp`: pipelines beside `rms_norm_*` and `ssm_conv_f32`, `ggml_vk_gdn_fuse_on` ... `ggml_vk_fuse_gdn` before `ggml_vk_op_f32_opt_step_adamw`, dispatch in the CONCAT, GET_ROWS and RMS_NORM cases of `ggml_vk_build_graph`, first in the fusion chain of `ggml_backend_vk_graph_compute` (it checks its own memory, the generic overlap check takes two outputs at most), `gdn_run` / `in_gdn_run` in `ggml_vk_graph_optimize`.
+- **Words:** same bytes on software Vulkan; the reduction and functions are those of `rms_norm.comp` (block 128, same subgroup variant), `unary.comp` and `ssm_conv.comp`.
+- **Re-check on rebase:** those three shaders' arithmetic; `ggml_vk_graph_optimize`'s two passes (a run's nodes must not be pulled out of it); `fused_ops_write_mask`; `RMS_SHADER`'s choice of variant.
+- **GUPPI:** the smaller buffers changed its reading step on a 16 GB card, so on Vulkan `LLAMA_GUPPI_STEP_SHARE` went from 0.125 to 0.13 (`tools/server/server-guppi.cpp`).
+- **Tests:** as 0417, on `Vulkan0`.
+
+### 0419-vk-gdn-slots-cm: long steps with rollback slots on the chunked delta-net kernel (GGML_VK_GDN_SLOTS_CM=1)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_gdn_slots_cm_on` and `newest_only` in `ggml_vk_gated_delta_net` (upstream: `K == 1` only).
+- **Relies on:** `llama_memory_recurrent` setting `rs_max = 0` for a ubatch longer than `n_rs_seq + 1` tokens; the slots after the newest stay unwritten, as with CUDA's `ggml_cuda_gdn_mma_launch`.
+- **Words:** the chunked kernel's rounding, the same as without rollback slots.
+- **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
+
+### 0426-prefetch-file-read: a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off)
+- **Where:** `src/llama-prompt-prefetch.cpp` `llama_prompt_prefetch_start`: with the key, the background thread skips `llama_prefetch` and first has `LLAMA_PROMPT_PREFETCH_THREADS` threads, each with its own buffered `llama_file`, read the rows' 4 KiB pages (64 rows per claim in prompt order, pages sorted, neighbours in one read) and throw them away, then the usual touch runs; it logs `file reads done: N pages in M reads, X s; touch Y s`. The table's file and offset: `llama_model::can_prefetch_file` (`src/llama-model.h`, next to `can_prefetch`), filled in `src/llama-model.cpp` where `per_layer_tok_embd` joins `can_prefetch` (`ml.get_weight(...)->idx/offs`, `ml.file_paths`).
+- **Words:** reads only; same words.
+- **Re-check on rebase:** with 0344; the loader's `get_weight` / `file_paths`.
+- **Tests:** `lamplight/tests/prompt-prefetch.py` (rows `read: ...`).
+
 ### 0425-guppi-cuda-own-step: Qwen 4 on CUDA reads with its own step, no borrowed reading
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, just before the 0048 borrowed-reading block (after `can_lend`): `cuda_card` (every planned card's registry has `ggml_backend_cuda_buffer_from_ptr`, or `LLAMA_GUPPI_TEST_BACKEND=CUDA` in tests), qwen4exp, experts in RAM -> `env_set("LLAMA_MOE_CACHE_BORROW", "0")` and a plan note; the borrow block then takes its else branch (measured steps).
 - **Key:** `LLAMA_GUPPI_CUDA_BORROW=1` borrows again; a hand-set `LLAMA_MOE_CACHE_BORROW` wins.

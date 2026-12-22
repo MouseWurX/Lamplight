@@ -1274,7 +1274,8 @@ void guppi_plan_load(common_params & p) {
     // context is made at it, and the step tuner (guppi_steps) reads prompts from 256 up to it, settling on the fastest.
     // With the experts in RAM, bigger steps borrow the expert cache's coldest slots for a read (0048, 0064) instead of
     // owning the memory, so the cache keeps its size for writing. Otherwise a step is taken only while its extra working
-    // memory fits beside the chat and stays under LLAMA_GUPPI_STEP_SHARE (0.125) of the card. On with GUPPI
+    // memory fits beside the chat and stays under LLAMA_GUPPI_STEP_SHARE (0.125; Vulkan 0.13,
+    // because 0418's 32 MiB smaller step-2048 buffers alone tipped a 16 GB card from 4096 to 2048) of the card. On with GUPPI
     // (the owner, Dec 7: dance, settle, then keep the step); LLAMA_GUPPI_STEP_TUNE=0 turns it off.
     int32_t ub_max = ub;
     int64_t step_top = (int64_t) env_num("LLAMA_GUPPI_STEP_MAX", 32768);
@@ -1341,7 +1342,12 @@ void guppi_plan_load(common_params & p) {
             ub = own;
         }
     } else if (on_card && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
-        const double share = env_num("LLAMA_GUPPI_STEP_SHARE", 0.125) * (double) card_total;
+        bool vk_card = !gpus.empty();
+        for (ggml_backend_dev_t d : gpus) {
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+            vk_card = vk_card && reg != nullptr && ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr") != nullptr;
+        }
+        const double share = env_num("LLAMA_GUPPI_STEP_SHARE", vk_card ? 0.13 : 0.125) * (double) card_total;
         const guppi_measure m0 = guppi_measure_at(p, mp, n, pick, ub);
         double need0 = 0;
         for (const int64_t v : m0.need) { need0 += (double) v; }

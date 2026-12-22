@@ -1,0 +1,110 @@
+#version 450
+
+// Lamplight 0418 vk-gdn-fuse: the inputs of a gated delta net in one pass: q and k rms-normed and scaled, the gate
+// softplus(alpha + dt)*a and beta = sigmoid(beta). One workgroup does one head of one token.
+// Same words: the reduction is that of rms_norm.comp with a block of 128 (one value per invocation), the functions are those
+// of unary.comp, and every step rounds as the op it stands for (precise keeps the steps apart).
+
+#extension GL_EXT_control_flow_attributes : enable
+#if USE_SUBGROUP_ADD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
+
+const uint S = 128;
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) readonly  buffer Q     { float data_q[]; };
+layout(binding = 1) readonly  buffer K     { float data_k[]; };
+layout(binding = 2) readonly  buffer Alpha { float data_alpha[]; };
+layout(binding = 3) readonly  buffer Dt    { float data_dt[]; };
+layout(binding = 4) readonly  buffer A     { float data_a[]; };
+layout(binding = 5) readonly  buffer Beta  { float data_beta[]; };
+layout(binding = 6) writeonly buffer QO    { float out_q[]; };
+layout(binding = 7) writeonly buffer KO    { float out_k[]; };
+layout(binding = 8) writeonly buffer GO    { float out_g[]; };
+layout(binding = 9) writeonly buffer BO    { float out_b[]; };
+
+// offsets and strides in elements; the results are contiguous
+layout(push_constant) uniform PushConstants {
+    uint q_off; uint k_off; uint alpha_off; uint dt_off; uint a_off; uint beta_off;
+    uint q_out; uint k_out; uint g_out; uint b_out;
+    uint sq1; uint sq2; uint sq3;
+    uint sk1; uint sk2; uint sk3;
+    uint sa1; uint sa2;
+    uint sb1; uint sb2; uint sb3;
+    uint sdt; uint sa;
+    uint n_hk; // q and k may have fewer heads than the gate and beta
+    float eps;
+    float qk_scale;
+};
+
+shared vec2 sumsh[S];
+
+float op_sigmoid(float x) {
+    return 1.0f / (1.0f + exp(-x));
+}
+
+float op_softplus(float x) {
+    return (x > 20.0f) ? x : log(1.0f + exp(x));
+}
+
+void main() {
+    const uint h   = gl_WorkGroupID.x;
+    const uint t   = gl_WorkGroupID.y;
+    const uint s   = gl_WorkGroupID.z;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint row = (s * gl_NumWorkGroups.y + t) * gl_NumWorkGroups.x + h;
+
+    if (h < n_hk) {
+        const uint row_k = (s * gl_NumWorkGroups.y + t) * n_hk + h;
+        const vec2 v = vec2(data_q[q_off + s * sq3 + t * sq2 + h * sq1 + tid],
+                            data_k[k_off + s * sk3 + t * sk2 + h * sk1 + tid]);
+
+        vec2 sum = v * v;
+#if USE_SUBGROUP_ADD
+        sum = subgroupAdd(sum);
+        if (subgroupElect()) {
+            sumsh[gl_SubgroupID] = sum;
+        }
+        barrier();
+        sum = vec2(0.0f);
+        if (gl_NumSubgroups <= 4) {
+            [[unroll]] for (uint i = 0; i < gl_NumSubgroups; ++i) {
+                sum += sumsh[i];
+            }
+        } else {
+            for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize) {
+                sum += sumsh[i];
+            }
+            sum = subgroupAdd(sum);
+        }
+#else
+        sumsh[tid] = sum;
+        barrier();
+        [[unroll]] for (uint d = S / 2; d > 0; d >>= 1) {
+            if (tid < d) {
+                sum += sumsh[tid + d];
+                sumsh[tid] = sum;
+            }
+            barrier();
+        }
+        sum = sumsh[0];
+#endif
+
+        precise const vec2 mean  = sum / float(S);
+        precise const vec2 scale = inversesqrt(mean + eps);
+        precise const vec2 n     = scale * v;
+        precise const vec2 r     = n * qk_scale;
+        out_q[q_out + row_k * S + tid] = r.x;
+        out_k[k_out + row_k * S + tid] = r.y;
+    }
+
+    if (tid == 0) {
+        precise const float al = data_alpha[alpha_off + s * sa2 + t * sa1 + h] + data_dt[dt_off + h * sdt];
+        precise const float sp = op_softplus(al);
+        precise const float g  = sp * data_a[a_off + h * sa];
+        out_g[g_out + row] = g;
+        out_b[b_out + row] = op_sigmoid(data_beta[beta_off + s * sb3 + t * sb2 + h * sb1]);
+    }
+}

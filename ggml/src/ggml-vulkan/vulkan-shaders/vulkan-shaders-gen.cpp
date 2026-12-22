@@ -1341,6 +1341,10 @@ void process_shaders() {
     string_to_spv("ssm_scan_subgroup_f32", "ssm_scan.comp", {{"A_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}});
 
     string_to_spv("ssm_conv_f32", "ssm_conv.comp", {{"A_TYPE", "float"}});
+    // Lamplight 0418 vk-gdn-fuse
+    string_to_spv("ssm_conv_state_f32", "ssm_conv_state.comp", {});
+    string_to_spv("gdn_inputs_f32", "gdn_inputs.comp", {{"USE_SUBGROUP_ADD", "0"}});
+    string_to_spv("gdn_inputs_f32_subgroup", "gdn_inputs.comp", {{"USE_SUBGROUP_ADD", "1"}});
     // Lamplight 0402: linear-attention backward
     string_to_spv("ssm_conv_back_f32", "ssm_conv_back.comp", {});
     string_to_spv("ssm_scan_back_f32", "ssm_scan_back.comp", {});
