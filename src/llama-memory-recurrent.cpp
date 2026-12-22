@@ -1559,6 +1559,14 @@ const std::vector<int32_t> & llama_memory_recurrent_context::get_rs_rep_path(int
     return is_full ? none : mem->cells[i + mem->head].rs_rep_path;
 }
 
+void llama_memory_recurrent_context::tree_shape_fit(int64_t & n_paths, int64_t & depth, int64_t n_seqs) const {
+    mem->tree_paths_seq = std::max(mem->tree_paths_seq, (n_paths + n_seqs - 1)/n_seqs);
+    mem->tree_depth     = std::max(mem->tree_depth, depth);
+
+    n_paths = mem->tree_paths_seq*n_seqs;
+    depth   = mem->tree_depth;
+}
+
 // Lamplight 0260: tree rounds on delta-net layers. The round's rows stay pending (rs_replay keeps their gdn inputs and
 // conv columns), so committing a path only says which of them the next ubatch replays, in order.
 bool llama_tree_gdn_on(llm_arch arch, bool rs_replay) {

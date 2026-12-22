@@ -757,6 +757,7 @@ void llama_kv_cache::init_rotation(const char * name_tag) {
 
 void llama_kv_cache::clear(bool data) {
     tiers_forget(0, -1); // Lamplight 0039
+    tree_rounds.clear(); // Lamplight 0412
     for (uint32_t s = 0; s < n_stream; ++s) {
         v_cells[s].reset();
         v_heads[s] = 0;
@@ -791,6 +792,13 @@ bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
 
     if (p1 < 0) {
         p1 = std::numeric_limits<llama_pos>::max();
+    }
+
+    // Lamplight 0412: a tree round that loses its root or its guesses is over (a drafter dropping its own tree)
+    for (auto it = tree_rounds.begin(); it != tree_rounds.end(); ) {
+        const auto & round = it->second;
+        const bool   gone  = (seq_id < 0 || it->first == seq_id) && p1 > v_cells[round.strm].pos_get(round.cells[0]);
+        it = gone ? tree_rounds.erase(it) : std::next(it);
     }
 
     if (seq_id >= 0) {
@@ -932,6 +940,11 @@ void llama_kv_cache::seq_keep(llama_seq_id seq_id) {
     }
 
     GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
+
+    // Lamplight 0412: the other sequences' tree rounds go with their cells
+    for (auto it = tree_rounds.begin(); it != tree_rounds.end(); ) {
+        it = it->first != seq_id ? tree_rounds.erase(it) : std::next(it);
+    }
 
     auto & cells = v_cells[seq_to_stream[seq_id]];
     auto & head  = v_heads[seq_to_stream[seq_id]];
@@ -3131,7 +3144,7 @@ void llama_kv_cache::set_input_tree_mask(const llm_attn_mask & attn_mask, const 
         return;
     }
     if (attn_mask.kv_pos || (attn_mask.raw && attn_mask.raw->type == GGML_TYPE_I32)) {
-        GGML_ABORT("tree round with a position-made mask (LLAMA_KQ_MASK_BUILD / LLAMA_KQ_MASK_POS): see llama_tree_unsupported");
+        GGML_ABORT("tree round with a position-made mask, see kq_mask_can_build in llama-graph.cpp");
     }
     if (!attn_mask.raw || !attn_mask.raw->buffer) {
         return;
@@ -3219,9 +3232,6 @@ const char * llama_kv_cache::tree_unsupported() const {
     }
     if (hparams.use_alibi) {
         return "ALiBi";
-    }
-    if (getenv("LLAMA_KQ_MASK_BUILD") || getenv("LLAMA_KQ_MASK_POS")) {
-        return "the mask made from positions (LLAMA_KQ_MASK_BUILD / LLAMA_KQ_MASK_POS)";
     }
     return nullptr;
 }

@@ -1709,6 +1709,26 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
 - **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
 
+### 0414-server-tree-slots: every writing chat gets a guess tree, checked in one batch beside prompts (off unless LLAMA_SPEC_TREE)
+- **Why:** 0262 gave a tree only to a lone chat and made prompts wait for it, so several chats fell back to chains.
+- **How:** `tools/server/server-context.cpp`: the draft params ask for a tree for every slot (`tree_width` = the room left in the chat, `n_max` = the words left); `handle_last_sampled_token` adds each round anywhere in the batch; prompts are added as usual. `decode()` calls `tree_rounds_settle(off)` before `common_speculative_process`: per slot the walk (`spec_tree_words`, `spec_tree_depth`), `llama_tree_commit`, `common_speculative_tree_kept`; then one `llama_tree_compact`, `batch.view` without the dropped rows (`tree_up` 0) and every slot's `i_batch` / `spec_i_batch` moved to the new rows. The verify step takes `spec_tree_words` as the accepted words. A sub-batch that would cut a round (only after a halving for want of room) fails the decode with a message.
+- **Words:** the same as plain decoding (tests below).
+- **Upstream files:** `tools/server/server-context.cpp`.
+- **Re-check on rebase:** anything new that reads `batch.view` or a batch index between `decode()` and `post_decode()`; the call of `common_speculative_process` in `decode()`.
+- **Tests:** `lamplight/tests/mtp-trees.py` (four chats, one or separate memories), `spec-tree.py`, `eagle4.py` (cloud CPU, Dec 22: all passed).
+
+### 0413-mtp-trees: trees of guesses from an MTP head, likeliest branches first, learned as it goes (off unless LLAMA_SPEC_TREE)
+- **Why:** FLYX PR 557 (enwove/flyx, Apache-2.0): trees whose edges are calibrated from what the checks kept. Our MTP drafter only guessed chains.
+- **How:**
+  - `common/spec-tree.h`: `spec_tree_calibration` (FLYX's Platt fit per depth; `edge`, `observe`) and `spec_tree_grower` (`add` a row's candidates, `next` the best that have not run, `finish` the tree with its best chain in front).
+  - `common/speculative.cpp`, `common_speculative_impl_draft_mtp`: `trees[seq]`, `tree_step` inside the chain's step loop, rows with `tree_up` -1 / `-2 - parent row` (0412), hidden rows kept on the host by round row, `seq_rm` of the round after the last step; `tree_kept` teaches the calibration (new virtual, `common_speculative_tree_kept`); `begin` resets it unless `LLAMA_SPEC_TREE_LEARN=always`. `common_speculative_draft` no longer trims trees to `n_max`; `common_speculative_get_output_limits`' `step_tree` room of 16 rows a sequence covers MTP.
+  - `src/llama-graph.cpp` `rs_tree_set_input`, `rs_tree_can_reuse`, `llama_memory_recurrent_context::tree_shape_fit`: a tree graph has room for the most paths and depth seen, smaller trees run padded, so the graph is reused. `kq_mask_can_build`: false for a tree ubatch (the refusal in `llama_kv_cache::tree_unsupported` is gone).
+  - `src/llama-kv-cache.cpp`: `seq_rm`, `seq_keep` and `clear` end the open rounds they cut.
+- **Words:** the same as plain decoding (tests below); on cards the usual rule for Qwen 4 MTP holds (checks of several rows round differently from one, the same request gives the same words).
+- **Upstream files:** `common/speculative.{h,cpp}`, `src/llama-graph.cpp`, `src/llama-kv-cache.cpp`, `src/llama-memory-recurrent.{h,cpp}`.
+- **Re-check on rebase:** the MTP drafter's `draft()` loop and `process()` / `accept()`; the replay graph's tree part in `delta-net-base.cpp` (0260).
+- **Tests:** `lamplight/tests/mtp-trees.py` (rule against a Python copy of FLYX's; server on Qwen 4 with a tight and an open indexer and Qwen 3.5 MoE; cloud CPU, Dec 22: all passed), `tree-verify.py` (position mask rows).
+
 ### 0412-qwen4-tree-rounds: Qwen 4 checks guess trees in one pass, several chats at once; open rounds can grow (no key; callers ask)
 - **Why:** 0260 refused qwen4exp (indexer pools, n-gram inputs, the n-gram convolution's wider window), so its MTP guesses could only be a chain. FLYX PR 557 (enwove/flyx, Apache-2.0) checks trees on Qwen 4.
 - **How:**
@@ -1721,7 +1741,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** the same as plain decoding (tests below).
 - **Upstream files:** `src/llama-batch.{h,cpp}`, `src/llama-kv-cache.{h,cpp}`, `src/llama-memory.h`, `src/llama-memory-hybrid.h`, `src/llama-memory-hybrid-idx.{h,cpp}`, `src/llama-memory-recurrent.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.cpp`, `src/llama-ext.h`, `src/models/delta-net-base.cpp`, `src/models/qwen4exp.cpp`.
 - **Re-check on rebase:** 0260's list; upstream's `kpool` layout and `set_input_kpool`; `get_prev_tokens`; the PLE convolution's history in `build_ple`; the mask's column groups (`get_n_kv_slices`).
-- **Tests:** `lamplight/tests/tree-verify.py` (cloud CPU, Dec 22: 62 of 62; hiding the tree pools or reading a sibling's n-gram makes it fail).
+- **Tests:** `lamplight/tests/tree-verify.py` (cloud CPU, Dec 22: 71 of 71; hiding the tree pools or reading a sibling's n-gram makes it fail).
 
 ### 0410-trellis-had64: coded experts with 64-point sides and K % 128 == 64 on the card path (CUDA), fused input side on Vulkan
 - **Where (CUDA):** `ggml/src/ggml-cuda/libtrellis/include/libtrellis.h` `TQ_HAD64_OUT` / `TQ_HAD64_IN` (Lamplight additions block); `src/common.cuh` `tq::hadamard64`, `tq::hadamard_side`; `src/gemm_i8.cu` `prologue_i8` (`had` 0/1/2, `nb` rounded up, entries past K zero and never stored), `row_scales8` / `finish8` (64-point epilogue), `Tiling::T64X4` + `launch_k`, `layout` (K % 128 -> 4 k-tile chunks; xq blocks rounded up), `check_sides`, the entry points (K % 64). `ggml/src/ggml-cuda/trellis.cu` `trellis_op::i8_in_fused` / `i8_out_fused` / `i8_flags`, `ggml_cuda_trellis_id_card` (K % 64, 64- or 128-point sides), `ggml_cuda_op_trellis_id_card`.

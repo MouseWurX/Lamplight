@@ -60,6 +60,10 @@ static bool kq_mask_can_build(
     if (!(cparams.kq_mask_build || (cparams.kq_mask_pos && cparams.flash_attn)) || !cparams.causal_attn) {
         return false;
     }
+    // Lamplight 0412: a tree round's guesses share positions, so its few rows take the table the processor fills
+    if (ubatch.tree_up) {
+        return false;
+    }
     // Lamplight 0028: M-RoPE brains (Qwen 3.5 / 3.6) always have 2-D positions, even for plain text. The stock
     // table has one extra rule for them: a cell at the SAME position as a word is hidden when its picture place
     // (y, x) is further along than the word's. Plain text gets the place [p, p], so when every word of this batch
@@ -798,10 +802,17 @@ static void rs_tree_set_input(llm_graph_input_rs * inp, const llama_ubatch * uba
     if (!inp->tree || !inp->tree_rows || !inp->tree_rows->buffer) {
         return;
     }
-    const rs_tree_plan plan = rs_tree_plan_make(*ubatch);
-    GGML_ASSERT(plan.n_paths == inp->tree_paths && plan.depth == inp->tree_depth);
+    rs_tree_plan plan = rs_tree_plan_make(*ubatch);
+    GGML_ASSERT(plan.n_paths <= inp->tree_paths && plan.depth <= inp->tree_depth);
 
-    const int64_t nst = ubatch->n_seq_tokens, D = plan.depth;
+    // Lamplight 0413: a graph with room for more paths runs the first one again, nothing reads those rows
+    while (plan.n_paths < inp->tree_paths) {
+        plan.paths.push_back(plan.paths[0]);
+        plan.path_seq.push_back(plan.path_seq[0]);
+        plan.n_paths++;
+    }
+
+    const int64_t nst = ubatch->n_seq_tokens, D = inp->tree_depth;
     int32_t * rows = (int32_t *) inp->tree_rows->data;
     int32_t * seqs = (int32_t *) inp->tree_seq->data;
     int32_t * outs = (int32_t *) inp->tree_out->data;
@@ -839,7 +850,7 @@ static void rs_tree_set_input(llm_graph_input_rs * inp, const llama_ubatch * uba
     }
 }
 
-// Lamplight 0260: a tree ubatch's graph is shaped by its tree
+// Lamplight 0260: a tree ubatch's graph has a row per step of each root-to-leaf path
 static bool rs_tree_can_reuse(const llm_graph_input_rs * inp, const llm_graph_params & params) {
     const bool t = inp->has_rep && params.cparams.tree_gdn && params.ubatch.tree_up != nullptr;
     if (t != inp->tree) {
@@ -847,7 +858,9 @@ static bool rs_tree_can_reuse(const llm_graph_input_rs * inp, const llm_graph_pa
     }
     if (t) {
         const rs_tree_plan plan = rs_tree_plan_make(params.ubatch);
-        return plan.n_paths == inp->tree_paths && plan.depth == inp->tree_depth;
+        // Lamplight 0413: the graph of a wider or deeper tree serves this one too (padded), so after a few rounds every
+        // tree of a chat runs the same graph, rather than one graph per shape
+        return plan.n_paths <= inp->tree_paths && plan.depth <= inp->tree_depth;
     }
     return true;
 }
@@ -5804,7 +5817,8 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
             ggml_set_name(inp->rep_rows_gb, "rs_rep_rows_gb");
 
             if (ubatch.tree_up) {
-                const rs_tree_plan plan = rs_tree_plan_make(ubatch);
+                rs_tree_plan plan = rs_tree_plan_make(ubatch);
+                mctx_cur->tree_shape_fit(plan.n_paths, plan.depth, n_seqs); // Lamplight 0413
                 GGML_ASSERT(ubatch.n_seq_tokens <= inp->n_pend && "a tree round must fit the pending rows (n_rs_seq)");
                 inp->tree       = true;
                 inp->tree_paths = plan.n_paths;

@@ -71,6 +71,8 @@ for arch, name in brains:
         jobs.append((arch, name, fa, 'one tree', one))
         jobs.append((arch, name, fa, 'three trees', three))
         jobs.append((arch, name, fa, 'three trees, one memory', {**three, 'TREE_UNIFIED': '1'}))
+        if fa: # the mask made on the card from positions (GUPPI's choice): tree rounds take the table
+            jobs.append((arch, name, fa, 'three trees, position mask', {**three, 'TREE_UNIFIED': '1', 'LLAMA_KQ_MASK_POS': '1'}))
         if arch in ('llama', 'qwen3', 'gemma2'):
             jobs.append((arch, name, fa, 'grown', {**three, 'TREE_GROW': '2', 'TREE_UNIFIED': '1'}))
 

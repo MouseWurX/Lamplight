@@ -219,6 +219,9 @@ struct common_speculative_impl {
 
     virtual void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) = 0;
 
+    // Lamplight 0413 (optional): the guesses of the last tree draft that the check kept, see common_speculative_tree_kept()
+    virtual void tree_kept(llama_seq_id /*seq_id*/, const std::vector<int32_t> & /*path*/, bool /*end_tested*/) {}
+
     // (optional) serialize/restore per-seq internal state (e.g. eagle3's deferred boundary).
     virtual bool get_state(llama_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) const { return false; }
     virtual void set_state(llama_seq_id /*seq_id*/, const std::vector<uint8_t> & /*data*/) {}
@@ -2122,6 +2125,28 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     // raon1nano: the MTP block was trained on (h_i, x_{i+1}) pairs only, so position 0 (no h) is not decoded
     bool skip_pos0 = false;
 
+    // Lamplight 0413 mtp-trees: a sequence that asks for a tree (LLAMA_SPEC_TREE) grows it here, in the same batches as
+    // every other sequence's tree or chain. Step 0 runs the anchor; each later step runs the tree_beam likeliest guesses
+    // that have not run (common/spec-tree.h), as rows that grow one open round (0412), so nothing runs twice and
+    // the steps keep one shape. As many steps as a chain takes: a tree costs the drafter rows, not steps.
+    struct tree_state {
+        bool active = false;
+        spec_tree_grower grower;
+        std::vector<int32_t> ran;       // the guesses in this step's batch
+        std::vector<int32_t> i_row;     // and their batch rows
+        std::vector<float>   h;         // hidden rows of the round, by the grower's row
+        // the last draft, for the calibration
+        std::vector<int32_t> parents;
+        std::vector<float>   q;
+        spec_tree_calibration cal;
+    };
+    std::vector<tree_state> trees;
+    bool    tree_can   = false;
+    bool    tree_learn = true;
+    bool    tree_keep  = false; // what was learned outlives the reply
+    int32_t tree_beam  = 4;
+    int32_t tree_steps = 0;     // 0: n_max
+
     common_speculative_impl_draft_mtp(const common_params_speculative & params, uint32_t n_seq)
         : common_speculative_impl(COMMON_SPECULATIVE_TYPE_DRAFT_MTP, n_seq, params.draft.n_max)
         , params(params.draft)
@@ -2214,6 +2239,35 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             }
         }
         SPC_TRC("- target h rows on the device: %s\n", dev_rows ? "yes" : "no");
+
+        trees.resize(n_seq);
+        if (const char * t = getenv("LLAMA_SPEC_TREE"); t && atoi(t) > 0) {
+            const char * why = is_mem_shared ? "it shares the main brain's memory" :
+                               chain_heads   ? "it has a head per step" : llama_tree_unsupported(ctx_dft);
+            if (!why && !llama_tree_can_grow(ctx_dft)) {
+                why = "its memory can't grow a round";
+            }
+            tree_can = why == nullptr;
+            if (const char * e = getenv("LLAMA_MTP_TREE")) {
+                int b = 0, n = 0;
+                const int got = sscanf(e, "%dx%d", &b, &n);
+                if (got >= 1 && b >= 1 && b <= 16 && (got == 1 || (n >= 1 && n <= 32))) {
+                    tree_beam  = b;
+                    tree_steps = got == 2 ? n : 0;
+                } else {
+                    SPC_WRN("LLAMA_MTP_TREE=%s not used: BEAM (1-16) or BEAMxSTEPS (1-32)\n", e);
+                }
+            }
+            if (const char * e = getenv("LLAMA_SPEC_TREE_LEARN")) {
+                tree_learn = std::string(e) != "0";
+                tree_keep  = std::string(e) == "always";
+            }
+            if (tree_can) {
+                SPC_INF("draft-mtp grows trees of guesses, the %d likeliest branches a step%s\n", tree_beam, tree_learn ? ", learning from each round" : "");
+            } else {
+                SPC_WRN("draft-mtp drafts chains, not trees: %s\n", why);
+            }
+        }
     }
 
     ~common_speculative_impl_draft_mtp() override {
@@ -2237,6 +2291,9 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
         // reset here rather than per round, or two identical requests differ
         common_sampler_reset(smpls[seq_id].get());
+        if (!tree_keep) {
+            trees[seq_id].cal = {}; // Lamplight 0413: for the same reason
+        }
 
         const int32_t N = (int32_t) prompt.size();
         if (N <= 0) {
@@ -2406,6 +2463,57 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         return true;
     }
 
+    int tree_n_steps(const common_speculative_draft_params & dp) const {
+        const int n = tree_steps > 0 ? tree_steps : params.n_max;
+        return std::max(1, dp.n_max > 0 ? std::min(n, dp.n_max) : n);
+    }
+
+    void tree_kept(llama_seq_id seq_id, const std::vector<int32_t> & path, bool end_tested) override {
+        auto & t = trees[seq_id];
+        if (t.active && tree_learn) {
+            t.cal.observe(t.parents, t.q, path.data(), (int32_t) path.size(), end_tested);
+            for (int d = 0; d < 4; ++d) {
+                SPC_DBG(" - seq_id %d, tree calibration, depth %d: slope %.3f, bias %+.3f (%lld guesses seen)\n",
+                        (int) seq_id, d, t.cal.depth[d].slope, t.cal.depth[d].bias, (long long) t.cal.n_samples);
+            }
+        }
+    }
+
+    // Lamplight 0413: read this step's rows of a tree and put the next step's into the batch; false when the tree is done
+    bool tree_step(llama_seq_id seq_id, const common_speculative_draft_params & dp, int step, int n_steps) {
+        auto & t = trees[seq_id];
+        auto * ctx_dft = params.ctx_dft;
+        auto * smpl    = smpls[seq_id].get();
+
+        for (size_t r = 0; r < t.i_row.size(); ++r) {
+            common_sampler_sample(smpl, ctx_dft, t.i_row[r], true);
+            const auto * cur_p = common_sampler_get_candidates(smpl, true);
+            for (size_t k = 0; k < cur_p->size; ++k) {
+                t.grower.add(t.cal, t.ran[r], cur_p->data[k].id, cur_p->data[k].p);
+            }
+            if (step + 1 < n_steps) {
+                const float * h = llama_get_embeddings_nextn_ith(ctx_dft, t.i_row[r]);
+                t.h.insert(t.h.end(), h, h + n_embd);
+            }
+        }
+        t.ran.clear();
+        t.i_row.clear();
+        if (step + 1 >= n_steps) {
+            return false;
+        }
+
+        t.ran = t.grower.next(tree_beam, dp.tree_width);
+        for (const int32_t n : t.ran) {
+            const auto &  nd    = t.grower.nodes[n];
+            const int32_t p_row = nd.parent < 0 ? 0 : t.grower.nodes[nd.parent].row;
+            const int32_t idx   = batch.add(nd.token, dp.pos0 + nd.depth + 1, seq_id, true);
+            batch.set_embd_state(idx, { t.h.data() + (size_t) p_row * n_embd, 1, (size_t) n_embd });
+            batch.tokens[idx].tree_up = -2 - p_row;
+            t.i_row.push_back(idx);
+        }
+        return !t.ran.empty();
+    }
+
     void draft(common_speculative_draft_params_vec & dparams) override {
         auto & ctx_dft = params.ctx_dft;
 
@@ -2417,6 +2525,8 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
             auto & dp = dparams[seq_id];
+
+            trees[seq_id].active = false;
 
             if (!dp.drafting) {
                 continue;
@@ -2443,6 +2553,17 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             batch.set_embd_state(idx, { pending_h[seq_id].data(), 1, (size_t) n_embd });
 
             i_last[seq_id] = idx;
+
+            if (tree_can && dp.tree_width > 0 && dp.result_parents && !dp.result_q) {
+                auto & t = trees[seq_id];
+                t.active = true;
+                t.grower = {};
+                t.ran    = { -1 };
+                t.i_row  = { idx };
+                t.h.clear();
+                t.h.reserve((size_t) (1 + tree_beam * tree_n_steps(dp)) * n_embd); // the batch keeps pointers into it
+                batch.tokens[idx].tree_up = -1;
+            }
 
             if (chain_heads) {
                 chain_h[seq_id].assign(pending_h[seq_id].begin(), pending_h[seq_id].end());
@@ -2481,6 +2602,14 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
             for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
                 if (!drafting[seq_id]) {
+                    continue;
+                }
+
+                if (trees[seq_id].active) {
+                    if (!tree_step(seq_id, dparams[seq_id], i, tree_n_steps(dparams[seq_id]))) {
+                        drafting[seq_id] = false;
+                        n_drafting--;
+                    }
                     continue;
                 }
 
@@ -2566,8 +2695,18 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 continue;
             }
 
+            if (auto & t = trees[seq_id]; t.active) {
+                // the round's rows go; the kept words come back through process(), as after a chain
+                llama_memory_seq_rm(llama_get_memory(ctx_dft), seq_id, dp.pos0, -1);
+                t.grower.finish(dp.tree_width, *dp.result, t.parents, t.q);
+                *dp.result_parents = t.parents;
+            }
+
             if (dp.result->size() < (size_t) params.n_min) {
                 dp.result->clear();
+                if (dp.result_parents) {
+                    dp.result_parents->clear();
+                }
             }
         }
     }
@@ -3372,11 +3511,11 @@ common_params common_base_params_to_speculative(const common_params & params) {
         [](common_speculative_type t) {
             return t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH || t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK;
         });
-    // Lamplight 0264: an EAGLE tree step outputs its frontier (up to 16 rows of one sequence)
-    const bool eagle_tree = getenv("LLAMA_SPEC_TREE") && atoi(getenv("LLAMA_SPEC_TREE")) > 0 && std::any_of(
+    // Lamplight 0264, 0413: an EAGLE or MTP tree step outputs its frontier (up to 16 rows of one sequence)
+    const bool step_tree = getenv("LLAMA_SPEC_TREE") && atoi(getenv("LLAMA_SPEC_TREE")) > 0 && std::any_of(
         params.speculative.types.begin(), params.speculative.types.end(),
-        [](common_speculative_type t) { return t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3; });
-    if (eagle_tree && !has_block_draft) {
+        [](common_speculative_type t) { return t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3 || t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP; });
+    if (step_tree && !has_block_draft) {
         result.n_outputs_max = params.n_parallel * 16;
         if (params_spec.backend_sampling) {
             result.n_outputs_max_per_seq = 16;
@@ -3876,7 +4015,10 @@ void common_speculative_draft(common_speculative * spec) {
             if (dp.drafting && !result.empty()) {
                 dp.drafting = false;
 
-                if (dp.n_max > 0) {
+                // Lamplight 0413: a tree is as wide as tree_width allows, n_max bounds its depth (the drafter's part)
+                const bool is_tree = dp.result_parents && !dp.result_parents->empty();
+
+                if (dp.n_max > 0 && !is_tree) {
                     if (!result.empty() && (int) result.size() > dp.n_max) {
                         SPC_DBG("truncating draft to %d tokens\n", dp.n_max);
                         result.resize(dp.n_max);
@@ -3884,9 +4026,6 @@ void common_speculative_draft(common_speculative * spec) {
                         // trim the candidates only if the drafter produced them (n-gram drafters do not)
                         if (dp.result_q && !dp.result_q->empty()) {
                             dp.result_q->resize(dp.n_max);
-                        }
-                        if (dp.result_parents && !dp.result_parents->empty()) {
-                            dp.result_parents->resize(dp.n_max); // parents come before their children
                         }
                     }
                 }
@@ -3921,6 +4060,12 @@ void common_speculative_draft(common_speculative * spec) {
         if (dp.drafting) {
             dp.drafting = false;
         }
+    }
+}
+
+void common_speculative_tree_kept(common_speculative * spec, llama_seq_id seq_id, const std::vector<int32_t> & path, bool end_tested) {
+    if (auto * impl = spec->impl_last[seq_id]) {
+        impl->tree_kept(seq_id, path, end_tested);
     }
 }
 
