@@ -22,6 +22,7 @@
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"
+#include "spec-tree.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
 #include "base64.hpp"
@@ -517,7 +518,7 @@ struct server_batch {
     // track if given slot can be batched with slots already in the batch
     server_slot * slot_batched = nullptr;
 
-    // Lamplight 0262: a tree round is in the batch (then it holds that round alone)
+    // Lamplight 0262: a tree round is in the batch, 0414: one of every slot that drew a tree, beside chains and prompts
     bool has_tree = false;
 
     // embedding entries, they can be mixed with tokens if the context supports it
@@ -653,6 +654,10 @@ struct server_slot {
     std::vector<std::vector<llama_token_data>> spec_draft_q;
     // Lamplight 0262: the parent of each guess in spec_draft when the drafter drew a tree (-1: the anchor); empty for a chain
     std::vector<int32_t> spec_tree_parents;
+    // Lamplight 0414: the words the walk of this slot's tree sampled (server_context::tree_rounds_settle), until post_decode()
+    // sends them; spec_i_batch then lists the kept rows only
+    llama_tokens spec_tree_words;
+    int32_t      spec_tree_depth = 0; // the longest path of guesses the tree offered
     llama_tokens spec_prompt;
     std::vector<int32_t> spec_i_batch;
     common_prompt_checkpoint spec_ckpt;
@@ -825,6 +830,7 @@ struct server_slot {
         if (can_speculate()) {
             spec_draft.clear();
             spec_tree_parents.clear();
+            spec_tree_words.clear();
             spec_i_batch.clear();
             spec_ckpt.clear();
         }
@@ -1039,8 +1045,8 @@ struct server_slot {
             auto pos0 = prompt.tokens.pos_next();
 
             if (!spec_tree_parents.empty()) {
-                // Lamplight 0262: a tree round: row 0 the anchor, row k guess k - 1 one deeper than its parent's row
-                GGML_ASSERT(spec_tree_parents.size() == spec_draft.size() && batch.size() == 0);
+                // Lamplight 0262: a tree round: its row 0 the anchor, row k guess k - 1 one deeper than its parent's row
+                GGML_ASSERT(spec_tree_parents.size() == spec_draft.size());
                 std::vector<llama_pos> depth(spec_draft.size() + 1, 0);
                 add_ok &= batch.add(id, sampled, pos0, true, false);
                 batch.tokens.back().tree_up = -1;
@@ -1796,6 +1802,7 @@ private:
             s.spec_draft.clear();
             s.spec_draft_q.clear();
             s.spec_tree_parents.clear();
+            s.spec_tree_words.clear();
             s.spec_i_batch.clear();
             s.spec_ckpt = {};
             s.i_batch = -1;
@@ -2896,7 +2903,7 @@ private:
         }
 
         // Lamplight 0262: tree rounds (FLYX's tree verification, enwove/flyx, Apache-2.0): a drafter that can
-        // (DFlash2) guesses a tree of LLAMA_SPEC_TREE words, checked in one pass. Off by default.
+        // (DFlash2, EAGLE, MTP) guesses a tree of LLAMA_SPEC_TREE words, checked in one pass. Off by default.
         spec_tree_width = 0;
         if (const char * t = getenv("LLAMA_SPEC_TREE"); t != nullptr && atoi(t) > 0) {
             int w = std::min(atoi(t), 254);
@@ -6430,6 +6437,11 @@ private:
                 scoped_timer t(t_decode, n_decode);
                 // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()
 
+                // Lamplight 0414: only a batch halved for want of room can end inside a tree
+                if (off + n_tokens < batch.size() && batch.tokens[off + n_tokens].tree_up > 0) {
+                    throw std::runtime_error("no room in the chat memory for a whole tree of guesses");
+                }
+
                 batch.render(off, n_tokens);
                 bool ok = decode(n_batch, off);
 #ifdef DEBUG_TIMINGS
@@ -6721,19 +6733,15 @@ private:
                             /* .seed     = */ slot.task->params.sampling.seed,
                         };
 
-                        // Lamplight 0262: a tree when this slot is the only one writing (the round is the whole batch)
+                        // Lamplight 0262: a tree of guesses. Lamplight 0414: from every slot that writes, checked in one
+                        // batch. n_max bounds its depth (words left to write), the room left in the chat its width
                         slot.spec_tree_parents.clear();
-                        if (spec_tree_width > 0 && !spec_reject && slot.inp_embd.empty() && !slot.audio_stream &&
+                        const int n_tree_room = slot.n_ctx - slot.prompt.n_tokens() - 2;
+                        if (spec_tree_width > 0 && !spec_reject && slot.inp_embd.empty() && !slot.audio_stream && n_tree_room > 0 &&
                                 common_speculative_get_synth_probs(spec.get()).empty()) {
-                            int n_gen = 0;
-                            for (const auto & other : slots) {
-                                n_gen += other.state == SLOT_STATE_GENERATING;
-                            }
-                            if (n_gen == 1) {
-                                auto & dp = common_speculative_get_draft_params(spec.get(), slot.id);
-                                dp.tree_width     = std::min(spec_tree_width, n_draft_max);
-                                dp.result_parents = &slot.spec_tree_parents;
-                            }
+                            auto & dp = common_speculative_get_draft_params(spec.get(), slot.id);
+                            dp.tree_width     = std::min(spec_tree_width, n_tree_room);
+                            dp.result_parents = &slot.spec_tree_parents;
                         }
 
                         drafting.push_back(&slot);
@@ -6849,8 +6857,7 @@ private:
         auto & alora_disabled_id = batch.alora_disabled_id;
 
         // next, batch any pending prompts without exceeding n_batch
-        // Lamplight 0262: a tree round goes alone (its rows must be the whole batch), prompts wait a round
-        if ((params_base.cont_batching || batch.size() == 0) && !batch.has_tree) {
+        if (params_base.cont_batching || batch.size() == 0) {
             bool add_ok = true; // false means the batch is full, skip remaining slots
 
             iterate(slots, [&](server_slot & slot) {
@@ -8121,8 +8128,11 @@ private:
         // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
         //       for now, always re-evaluate for simplicity
         //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
-        // Lamplight 0262: a tree round's drafter catch-up runs after its walk, on the kept rows only
-        if (spec && !batch.has_tree) {
+        // Lamplight 0262, 0414: the trees are walked first, so the drafter catches up on the kept rows only, all slots in one go
+        if (batch.has_tree) {
+            tree_rounds_settle(off);
+        }
+        if (spec) {
             bool ok = true;
             queue_tasks.yield_to_queue([&]() {
                 ok = common_speculative_process(spec.get(), batch.view);
@@ -8162,6 +8172,119 @@ private:
         }
 
         return true;
+    }
+
+    // Lamplight 0414 server-tree-slots: right after a decode, walk every slot's tree (0262's rule: sample the row, go on to
+    // the child that guessed that word), keep its path in the memory, then drop all rejected rows from the batch's
+    // outputs and from batch.view in one go. What reads the batch after this sees chains that were kept whole.
+    void tree_rounds_settle(int32_t off) {
+        const int32_t n_view = batch.view.size();
+        std::vector<uint8_t> gone(n_view, 0);
+        bool any = false;
+
+        const llama_vocab * vocab = llama_model_get_vocab(model_tgt);
+        for (auto & slot : slots) {
+            if (slot.spec_tree_parents.empty() || slot.spec_i_batch.empty() ||
+                    slot.spec_i_batch[0] < off || slot.spec_i_batch[0] >= off + n_view) {
+                continue;
+            }
+            const auto &  parents = slot.spec_tree_parents;
+            const int32_t row0    = slot.spec_i_batch[0] - off;
+            const int32_t n_draft = (int32_t) slot.spec_draft.size();
+            GGML_ASSERT((int32_t) parents.size() == n_draft && !slot.spec_is_replay && slot.spec_tree_words.empty());
+
+            std::vector<int32_t> path = { 0 }; // rows of the round
+            std::vector<int32_t> kept;         // the guesses among them
+            bool eog = false;
+            try {
+                scoped_timer timer(t_sampl, n_sampl);
+                while (true) {
+                    const llama_token tok = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, row0 + path.back());
+                    common_sampler_accept(slot.smpl.get(), tok, true);
+                    slot.spec_tree_words.push_back(tok);
+                    eog = llama_vocab_is_eog(vocab, tok);
+                    int32_t next = -1;
+                    for (int32_t k = 0; k < n_draft && !eog; ++k) {
+                        if (parents[k] + 1 == path.back() && slot.spec_draft[k] == tok) {
+                            next = k;
+                            break;
+                        }
+                    }
+                    if (next < 0) {
+                        break;
+                    }
+                    kept.push_back(next);
+                    path.push_back(next + 1);
+                }
+            } catch (const std::exception & e) {
+                // as in iterate(): this slot alone fails; its rows leave the batch below
+                SLT_ERR(slot, "got exception: %s\n", e.what());
+                send_error(slot, std::string("got exception: ") + e.what(), ERROR_TYPE_SERVER);
+                path.resize(1); // the anchor stays: what the memory holds and what the slot thinks it holds agree
+                llama_tree_commit(slot.ctx_tgt, slot.id, path.data(), 1);
+                slot.prompt.tokens.keep_first(slot.prompt.n_tokens() - n_draft);
+                slot.release();
+                std::fill(gone.begin() + row0, gone.begin() + row0 + n_draft + 1, 1);
+                any = true;
+                continue;
+            }
+
+            if (!llama_tree_commit(slot.ctx_tgt, slot.id, path.data(), (int32_t) path.size())) {
+                throw std::runtime_error("failed to commit a tree round");
+            }
+            common_speculative_tree_kept(spec.get(), slot.id, kept, !eog);
+
+            std::fill(gone.begin() + row0, gone.begin() + row0 + n_draft + 1, 1);
+            slot.spec_i_batch.clear();
+            for (const int32_t r : path) {
+                gone[row0 + r] = 0;
+                slot.spec_i_batch.push_back(off + row0 + r);
+            }
+            any = true;
+
+            slot.spec_tree_depth = spec_round_shape{ parents }.depth();
+            if (!spec_tree_logged || trace > 0) {
+                spec_tree_logged = true;
+                const int n_kids0 = (int) std::count(parents.begin(), parents.end(), -1);
+                SLT_INF(slot, "tree round: %d guesses, %d after the anchor, %zu kept, up to %d deep\n", n_draft, n_kids0, kept.size(), slot.spec_tree_depth);
+            }
+            slot.spec_tree_parents.clear();
+        }
+        if (!any) {
+            return;
+        }
+
+        std::vector<int32_t> drop;
+        std::vector<int32_t> new_row(n_view, -1);
+        int32_t n_new = 0;
+        for (int32_t r = 0; r < n_view; ++r) {
+            if (gone[r]) {
+                drop.push_back(r);
+                continue;
+            }
+            if (n_new != r) {
+                batch.view.tokens[n_new] = std::move(batch.view.tokens[r]);
+            }
+            batch.view.tokens[n_new].tree_up = 0;
+            new_row[r] = n_new++;
+        }
+        if (!llama_tree_compact(ctx_tgt, drop.data(), (int32_t) drop.size())) {
+            throw std::runtime_error("failed to drop the rejected rows of a tree round");
+        }
+        batch.view.tokens.resize(n_new);
+
+        const auto move = [&](int32_t & i) {
+            if (i >= off && i < off + n_view) {
+                GGML_ASSERT(new_row[i - off] >= 0);
+                i = off + new_row[i - off];
+            }
+        };
+        for (auto & slot : slots) {
+            move(slot.i_batch);
+            for (auto & i : slot.spec_i_batch) {
+                move(i);
+            }
+        }
     }
 
     void post_decode(int32_t n_batch_tokens, int32_t off) {
@@ -8308,7 +8431,7 @@ private:
             {
                 common_sampler_ptr smpl_save(common_sampler_clone(slot.smpl.get()));
 
-                GGML_ASSERT(spec_i_batch.size() == n_draft + 1);
+                GGML_ASSERT(spec_i_batch.size() == (slot.spec_tree_words.empty() ? n_draft + 1 : slot.spec_tree_words.size()));
                 GGML_ASSERT(slot.spec_draft_q.empty() || (slot.spec_draft_q.size() == slot.spec_draft.size()));
                 const auto & synth_probs = common_speculative_get_synth_probs(spec.get());
 
@@ -8316,67 +8439,10 @@ private:
                 const bool use_rejection = slot.use_spec_rejection() && !slot.spec_draft_q.empty();
 
                 std::vector<llama_token> accepted;
-                const bool is_tree = !slot.spec_tree_parents.empty();
+                const bool is_tree = !slot.spec_tree_words.empty();
                 if (is_tree) {
-                    // Lamplight 0262: walk the tree from its root: sample the row, go on to the child guessing that word
-                    GGML_ASSERT(slot.spec_tree_parents.size() == n_draft && !slot.spec_is_replay && batch.has_tree);
-                    const llama_vocab * vocab = llama_model_get_vocab(model_tgt);
-                    std::vector<int32_t> path = { 0 };
-                    int32_t cur = 0;
-                    while (true) {
-                        const llama_token tok = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, spec_i_batch[cur]);
-                        common_sampler_accept(slot.smpl.get(), tok, true);
-                        accepted.push_back(tok);
-                        int32_t next = -1;
-                        if (!llama_vocab_is_eog(vocab, tok)) {
-                            for (size_t k = 0; k < n_draft; ++k) {
-                                if (slot.spec_tree_parents[k] + 1 == cur && slot.spec_draft[k] == tok) {
-                                    next = (int32_t) k + 1;
-                                    break;
-                                }
-                            }
-                        }
-                        if (next < 0) {
-                            break;
-                        }
-                        path.push_back(next);
-                        cur = next;
-                    }
-                    std::vector<int32_t> drop;
-                    for (int32_t r = 0; r <= (int32_t) n_draft; ++r) {
-                        if (std::find(path.begin(), path.end(), r) == path.end()) {
-                            drop.push_back(r);
-                        }
-                    }
-                    if (!llama_tree_commit(slot.ctx_tgt, slot.id, path.data(), (int32_t) path.size()) ||
-                        !llama_tree_compact(slot.ctx_tgt, drop.data(), (int32_t) drop.size())) {
-                        throw std::runtime_error("failed to commit a tree round");
-                    }
-                    // the kept rows are now rows 0 .. path.size() - 1; the drafter catches up on them
-                    {
-                        common_batch kept(slot.ctx_tgt);
-                        const llama_pos pos0 = llama_memory_seq_pos_max(llama_get_memory(slot.ctx_tgt), slot.id) + 1 - (llama_pos) path.size();
-                        for (size_t i = 0; i < path.size(); ++i) {
-                            const llama_token t = i == 0 ? slot.sampled : slot.spec_draft[path[i] - 1];
-                            kept.add(t, pos0 + (llama_pos) i, slot.id, true);
-                        }
-                        bool ok = true;
-                        queue_tasks.yield_to_queue([&]() {
-                            ok = common_speculative_process(spec.get(), kept);
-                        });
-                        if (!ok) {
-                            throw std::runtime_error("failed to process speculative batch");
-                        }
-                    }
-                    for (size_t i = 0; i < spec_i_batch.size(); ++i) {
-                        spec_i_batch[i] = (int32_t) i; // populate_token_probs reads the compacted rows
-                    }
-                    if (!spec_tree_logged || trace > 0) {
-                        spec_tree_logged = true;
-                        const int n_kids0 = (int) std::count(slot.spec_tree_parents.begin(), slot.spec_tree_parents.end(), -1);
-                        SLT_INF(slot, "tree round: %zu guesses, %d after the anchor, %zu kept\n", n_draft, n_kids0, path.size() - 1);
-                    }
-                    slot.spec_tree_parents.clear();
+                    accepted = std::move(slot.spec_tree_words); // Lamplight 0414: walked in tree_rounds_settle()
+                    slot.spec_tree_words.clear();
                 } else if (!synth_probs.empty()) {
                     // synthetic acceptance replaces verification entirely, so it comes first
                     accepted = server_sample_and_accept_synth(
@@ -8400,7 +8466,8 @@ private:
 
                 // Lamplight 0034: a new draft (not the replay of a kept part) counts toward the gate
                 if (spec_gate_rate > 0.0f && !slot.spec_is_replay) {
-                    const float kept = (float) (accepted.size() - 1) / (float) n_draft;
+                    // of a tree, only one path can be kept: its share is of the longest one
+                    const float kept = (float) (accepted.size() - 1) / (float) (is_tree ? slot.spec_tree_depth : n_draft);
                     slot.spec_gate_avg = slot.spec_gate_avg < 0.0f ? kept : 0.75f*slot.spec_gate_avg + 0.25f*kept;
                     slot.spec_gate_steps++;
                     // the first draft after a pause decides alone, otherwise wait for 4 drafts
