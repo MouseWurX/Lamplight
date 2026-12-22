@@ -1728,6 +1728,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** the chunked kernel's rounding, the same as without rollback slots.
 - **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
 
+### 0427-guppi-slot-chat-floor: several slots share one chat floor instead of 64K each
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, where `chat_floor` is set (after `target`): with `n_seq > 1`, no hand-set `LLAMA_GUPPI_CHAT_FLOOR` and `LLAMA_GUPPI_SLOT_CHAT_FLOOR` (8192) > 0, the floor becomes `max(65536, per-slot x n_seq)` when that is smaller (`slot_floor`); a note is pushed next to `plan["chat_floor"]` when the experts are in RAM.
+- **Key:** `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0` gives each slot 65536 again; a hand-set `LLAMA_GUPPI_CHAT_FLOOR` keeps its per-slot meaning.
+- **Words:** only the chat's size changes; each slot still holds 8K or more.
+- **Re-check on rebase:** ours only (0328 chat floor).
+- **Tests:** `lamplight/tests/guppi-mtp.py` (0427 rows: 4 slots on a long-context tiny qwen4exp), `lamplight/tests/guppi.py`.
+
 ### 0426-prefetch-file-read: a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off)
 - **Where:** `src/llama-prompt-prefetch.cpp` `llama_prompt_prefetch_start`: with the key, the background thread skips `llama_prefetch` and first has `LLAMA_PROMPT_PREFETCH_THREADS` threads, each with its own buffered `llama_file`, read the rows' 4 KiB pages (64 rows per claim in prompt order, pages sorted, neighbours in one read) and throw them away, then the usual touch runs; it logs `file reads done: N pages in M reads, X s; touch Y s`. The table's file and offset: `llama_model::can_prefetch_file` (`src/llama-model.h`, next to `can_prefetch`), filled in `src/llama-model.cpp` where `per_layer_tok_embd` joins `can_prefetch` (`ml.get_weight(...)->idx/offs`, `ml.file_paths`).
 - **Words:** reads only; same words.

@@ -815,7 +815,21 @@ void guppi_plan_load(common_params & p) {
     // the chat the brain's weights are kept on the card for: below it the experts go to RAM (rival bench, Dec 6: a 16 GB
     // card kept gpt-oss-20b's native 131K at f16 with the experts in RAM, 35 tok/s, where the whole brain fits the card
     // with a shorter chat). The weights come first, then the chat shrinks or its memory goes to 8 bits.
-    const int64_t chat_floor = std::min<int64_t>(target, (int64_t) env_num("LLAMA_GUPPI_CHAT_FLOOR", 65536) * n_seq);
+    int64_t chat_floor = std::min<int64_t>(target, (int64_t) env_num("LLAMA_GUPPI_CHAT_FLOOR", 65536) * n_seq);
+    // Lamplight 0427: with several slots the floor is the one-chat floor (64K) shared by the slots, at least
+    // LLAMA_GUPPI_SLOT_CHAT_FLOOR (8192) each, instead of 64K for every slot. 64K x 8 slots asked for 524K of chat: the
+    // card held 393K (5.6 GB) and the expert cache fell to 220 MiB on Vulkan (npc vkgap1, Dec 22, Qwen 4 35B, 8 slots of
+    // ~7K: summed writes 56 -> 92 tok/s and reads 1054 -> 1719 with 8K a slot; CUDA 103 -> 125, 1824 -> 2068).
+    // LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 keeps 64K a slot; a hand-set LLAMA_GUPPI_CHAT_FLOOR keeps its old meaning (per slot)
+    bool slot_floor = false;
+    if (n_seq > 1 && env_str("LLAMA_GUPPI_CHAT_FLOOR").empty() && env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192) > 0) {
+        const int64_t per = (int64_t) env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192);
+        const int64_t shared = round_down(std::max<int64_t>(65536, per * n_seq), 256);
+        if (shared < chat_floor) {
+            chat_floor = std::min<int64_t>(target, shared);
+            slot_floor = true;
+        }
+    }
 
     llama_model_params mp = common_model_params_to_llama(p);
     bool experts_home = false; // the experts stay in RAM and the expert cache holds the busy ones on the card
@@ -1801,6 +1815,11 @@ void guppi_plan_load(common_params & p) {
     plan["mmproj_mib"]     = mm_mib; // 0353
     plan["mmproj_ram"]     = (!p.mmproj.path.empty() && !p.mmproj_use_gpu) || mm_moved; // 0361: the picture reader reads from RAM
     plan["turbo"]          = turbo;
+    if (slot_floor && experts_home) {
+        notes.push_back("several slots share one chat floor of " + std::to_string(chat_floor) + " tokens (at least " +
+                        std::to_string((int64_t) env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192)) +
+                        " a slot), the expert cache keeps the rest (0427; LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 gives each slot 65536)");
+    }
     plan["chat_floor"]     = chat_floor;
     plan["kv_layers"]      = b.n_kv_layers;
     plan["guesser"]        = guppi_has_guesser(p);

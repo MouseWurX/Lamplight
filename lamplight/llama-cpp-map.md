@@ -101,6 +101,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-memory-hybrid-idx.cpp` / `.h` `kpool_build_state`, `set_input_kpool`, `get_n_kpool*`; `src/models/qwen4exp.cpp` `build_inp_kpool`, `build_qsa_sel`; `ggml/src/ggml.c`, `ggml-cpu/ops.cpp`, `ggml-cuda/top-k-mask.cu` `top_k_mask`; `tests/test-backend-ops.cpp` `test_top_k_mask` (0420): one indexer pool table per slot of a step.
 - `tools/server/server-guppi.cpp` GUPPI plan, after the prompt prefetch (0424): turns 0420 on for qwen4exp with several slots.
 - `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`).
+- `tools/server/server-guppi.cpp` GUPPI plan, `chat_floor` (0427): several slots share one chat floor (64K, at least `LLAMA_GUPPI_SLOT_CHAT_FLOOR` 8192 a slot); note next to `plan["chat_floor"]`.
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
