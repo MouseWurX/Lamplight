@@ -1733,6 +1733,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Keys:** `LLAMA_GUPPI_SLOT_UNIFIED=0` a memory per slot (shared floor); `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0` the old 64K a slot; a hand-set `LLAMA_GUPPI_CHAT_FLOOR` keeps the old plan.
 - **Words:** the chat's size and layout only.
 - **Re-check on rebase:** ours only (0328 chat floor); upstream's unified-only idle-slot clearing in `server-context.cpp` (`try_clear_idle_slots`).
+- **Card:** npc vkgap2 (Dec 22): 8 slots, `-kvu` writes 126 (Vulkan) / 196 (CUDA) summed tok/s against 91 / 119 with a memory per slot; one 48K chat on `-np 8` reads whole.
 - **Tests:** `lamplight/tests/guppi-mtp.py` (0427 rows: 4 slots on a long-context tiny qwen4exp), `lamplight/tests/guppi.py`, `lamplight/tests/idx-one-slot-steps.py`.
 
 ### 0426-prefetch-file-read: a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off)
