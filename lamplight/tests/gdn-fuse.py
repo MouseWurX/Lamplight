@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Lamplight 0417/0418 test: the conv state and the inputs of a delta-net layer in one kernel each (GGML_CUDA_GDN_FUSE=1,
-# GGML_VK_GDN_FUSE=1). Tiny made-up brains from test-llama-archs (Qwen 3.5 dense and MoE, Qwen 4) run gdn-fuse-step.cpp with
+# Lamplight 0417/0418 test: the conv state and the inputs of a delta-net layer in one kernel each (GGML_CUDA_GDN_FUSE=0 off,
+# GGML_VK_GDN_FUSE=0 off). Tiny made-up brains from test-llama-archs (Qwen 3.5 dense and MoE, Qwen 4) run gdn-fuse-step.cpp with
 # the key off and on: without rollback, with rollback slots (the default with guess-ahead) and with LLAMA_RS_REPLAY=1, on one
 # and on three sequences. The odds of every row must be the same bytes, and the engine must say that the fusions ran.
 # In the cloud it runs on software Vulkan (Mesa lavapipe). On a card: give its device name (CUDA0, Vulkan0).

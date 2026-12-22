@@ -5855,11 +5855,11 @@ static int ggml_cuda_try_fuse_short_conv(ggml_backend_cuda_context * cuda_ctx, g
 
 // Lamplight 0417 gdn-fuse: the conv state and the inputs of a delta-net layer in the kernels that read them, from upstream
 // llama.cpp #33868 (Aman Gupta), #34076 (uvos) and #34386 (Destin M), plus the rollback-slot forms that upstream dropped and
-// Lamplight still runs with guess-ahead. Off unless GGML_CUDA_GDN_FUSE=1. Same words: every step rounds as the op it stands for.
+// Lamplight still runs with guess-ahead. GGML_CUDA_GDN_FUSE=0 turns it off. Same words: every step rounds as the op it stands for.
 static bool ggml_cuda_gdn_fuse_on() {
     static const bool on = [] {
         const char * e = getenv("GGML_CUDA_GDN_FUSE");
-        return e != nullptr && atoi(e) != 0;
+        return e == nullptr || atoi(e) != 0;
     }();
     return on;
 }

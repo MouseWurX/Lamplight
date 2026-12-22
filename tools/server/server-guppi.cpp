@@ -1274,7 +1274,8 @@ void guppi_plan_load(common_params & p) {
     // context is made at it, and the step tuner (guppi_steps) reads prompts from 256 up to it, settling on the fastest.
     // With the experts in RAM, bigger steps borrow the expert cache's coldest slots for a read (0048, 0064) instead of
     // owning the memory, so the cache keeps its size for writing. Otherwise a step is taken only while its extra working
-    // memory fits beside the chat and stays under LLAMA_GUPPI_STEP_SHARE (0.125) of the card. On with GUPPI
+    // memory fits beside the chat and stays under LLAMA_GUPPI_STEP_SHARE (0.13) of the card
+    // (0.125 until 0418: its 32 MiB smaller step-2048 buffers alone tipped a 16 GB card from 4096 to 2048). On with GUPPI
     // (the owner, Dec 7: dance, settle, then keep the step); LLAMA_GUPPI_STEP_TUNE=0 turns it off.
     int32_t ub_max = ub;
     int64_t step_top = (int64_t) env_num("LLAMA_GUPPI_STEP_MAX", 32768);
@@ -1326,7 +1327,7 @@ void guppi_plan_load(common_params & p) {
             ub = own;
         }
     } else if (on_card && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
-        const double share = env_num("LLAMA_GUPPI_STEP_SHARE", 0.125) * (double) card_total;
+        const double share = env_num("LLAMA_GUPPI_STEP_SHARE", 0.13) * (double) card_total;
         const guppi_measure m0 = guppi_measure_at(p, mp, n, pick, ub);
         double need0 = 0;
         for (const int64_t v : m0.need) { need0 += (double) v; }
@@ -1731,6 +1732,15 @@ void guppi_plan_load(common_params & p) {
     if (b.arch == "qwen4exp" && env_str("LLAMA_PROMPT_PREFETCH").empty() && env_str("LLAMA_GUPPI_PROMPT_PREFETCH") != "0") {
         env_set("LLAMA_PROMPT_PREFETCH", "1");
         notes.push_back("a prompt's word-table rows are read ahead in the background (LLAMA_PROMPT_PREFETCH=1, card-tested; LLAMA_GUPPI_PROMPT_PREFETCH=0 off)");
+    }
+    // Lamplight 0424: with several slots, qwen4exp's indexer scores each slot's tokens against its own pools (0420)
+    // instead of every slot's. Desktop 5070 Ti, Dec 22 (Qwen 4 35B GSQ-RCO IQ3_XXS, 8 slots, ~6K-token reads each):
+    // reads CUDA 2398 -> 2777, Vulkan 3574 -> 4163 tok/s; card op checks pass (TOP_K_MASK, LIGHTNING_INDEXER); the words
+    // equal each prompt alone (test). One slot builds the old graph. LLAMA_GUPPI_IDX_SLOT_POOLS=0 turns it off.
+    if (b.arch == "qwen4exp" && p.n_parallel != 1 && env_str("LLAMA_IDX_SLOT_POOLS").empty() &&
+        env_str("LLAMA_GUPPI_IDX_SLOT_POOLS") != "0") {
+        env_set("LLAMA_IDX_SLOT_POOLS", "1");
+        notes.push_back("several slots: each slot's tokens are scored against its own indexer pools (LLAMA_IDX_SLOT_POOLS=1, card-tested; LLAMA_GUPPI_IDX_SLOT_POOLS=0 off)");
     }
     if (on_card && env_str("LLAMA_LIVE_GUARD").empty()) {
         env_set("LLAMA_LIVE_GUARD", "1");

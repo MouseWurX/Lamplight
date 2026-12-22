@@ -12683,11 +12683,11 @@ void ggml_vk_ssm_conv(ggml_backend_vk_context * ctx, vk_context& subctx, const s
 }
 
 // Lamplight 0418 vk-gdn-fuse: the runs of ggml-gdn-fuse.h (the conv of a delta-net layer with the store of its state, and the
-// layer's inputs) in one dispatch each. Off unless GGML_VK_GDN_FUSE=1.
+// layer's inputs) in one dispatch each. GGML_VK_GDN_FUSE=0 turns it off.
 static bool ggml_vk_gdn_fuse_on() {
     static const bool on = [] {
         const char * e = getenv("GGML_VK_GDN_FUSE");
-        return e != nullptr && atoi(e) != 0;
+        return e == nullptr || atoi(e) != 0;
     }();
     return on;
 }
