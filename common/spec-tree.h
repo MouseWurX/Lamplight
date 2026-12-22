@@ -216,12 +216,15 @@ struct spec_tree_grower {
     };
     std::vector<node> nodes;
     int32_t n_rows = 1;
+    double  floor  = -INFINITY; // Lamplight 0415: log of the least chance worth a row; what follows such a guess is worth less still
 
     // a row's candidates become guesses: parent -1 (the anchor's row) or the guess that ran
     void add(const spec_tree_calibration & cal, int32_t parent, int32_t token, float q) {
         const int32_t d = parent < 0 ? 0 : nodes[parent].depth + 1;
-        const double  v = parent < 0 ? 0.0 : nodes[parent].value;
-        nodes.push_back({ token, parent, d, q, v + cal.edge(d, q), -1 });
+        const double  v = (parent < 0 ? 0.0 : nodes[parent].value) + cal.edge(d, q);
+        if (v >= floor) {
+            nodes.push_back({ token, parent, d, q, v, -1 });
+        }
     }
 
     // guesses best first; a parent is always worth more than its children, and comes before them on a tie

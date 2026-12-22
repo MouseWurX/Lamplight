@@ -1736,6 +1736,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `split_equal`'s signature and its sequence-set block (upstream changes it now and then); the `split_equal` call in hybrid-idx's `init_batch` (n_keep_tail for rollback stays the third argument).
 - **Tests:** `lamplight/tests/idx-one-slot-steps.py`; card rows M1c/M2c/M3c/M1v/M3v in `lamplight/bench/stockrace/` (client `slots.py`).
 
+### 0415-tree-min-worth: guesses worth less than LLAMA_SPEC_TREE_MIN stay out of an MTP tree (off)
+- **Why:** a checked guess costs card time (more with experts in RAM); weak ones cost more than they bring. Numbers in `PATCHES.md`.
+- **How:** `common/spec-tree.h` `spec_tree_grower::floor`: `add` drops a guess whose path chance is under it (its children would be worth less still), so `next` stops early and `finish` gives a smaller tree or none. `common/speculative.cpp` reads the key.
+- **Words:** the same as plain decoding (test below).
+- **Upstream files:** `common/speculative.cpp`.
+- **Re-check on rebase:** nothing beyond 0413.
+- **Tests:** `lamplight/tests/mtp-trees.py` (100 random trees with a floor; server rows "weak guesses left out"; cloud CPU, Dec 22: all passed).
+
 ### 0414-server-tree-slots: every writing chat gets a guess tree, checked in one batch beside prompts (off unless LLAMA_SPEC_TREE)
 - **Why:** 0262 gave a tree only to a lone chat and made prompts wait for it, so several chats fell back to chains.
 - **How:** `tools/server/server-context.cpp`: the draft params ask for a tree for every slot (`tree_width` = the room left in the chat, `n_max` = the words left); `handle_last_sampled_token` adds each round anywhere in the batch; prompts are added as usual. `decode()` calls `tree_rounds_settle(off)` before `common_speculative_process`: per slot the walk (`spec_tree_words`, `spec_tree_depth`), `llama_tree_commit`, `common_speculative_tree_kept`; then one `llama_tree_compact`, `batch.view` without the dropped rows (`tree_up` 0) and every slot's `i_batch` / `spec_i_batch` moved to the new rows. The verify step takes `spec_tree_words` as the accepted words. A sub-batch that would cut a round (only after a halving for want of room) fails the decode with a message.
