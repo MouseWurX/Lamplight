@@ -653,6 +653,19 @@ void guppi_plan_load(common_params & p) {
     int64_t margin       = (int64_t) (env_num("LLAMA_GUPPI_MARGIN_MIB", 1024) * 1048576.0);
     // a unified chat memory (-np auto) is one pool all chats share: the native size once; else once per chat.
     // Progressive Memory needs one chat at a time (-np 1).
+    // Lamplight 0427: several chats of a brain with experts (which go to RAM on a small card) share one chat memory
+    // (-kvu): any chat may grow into the room the others don't use, instead of each slot owning a fixed 1/n of it, and
+    // the plan sizes one shared chat floor (64K) rather than 64K a slot (npc vkgap1, Dec 22: 64K x 8 slots took 393K of
+    // chat and left Vulkan's expert cache 220 MiB; a 64K total floor gave 8 chats 56 -> 92 tok/s on Vulkan, 103 -> 125 on
+    // CUDA). With --cache-ram an idle chat is also saved to RAM and its cells freed for the busy ones (upstream, unified
+    // only). LLAMA_GUPPI_SLOT_UNIFIED=0 keeps a memory per slot (then the shared floor below, 8K a slot at least);
+    // a hand-set LLAMA_GUPPI_CHAT_FLOOR keeps the old plan
+    bool slot_unified = false;
+    if (p.n_parallel > 1 && !p.kv_unified && b.exps_bytes > 0 && env_str("LLAMA_GUPPI_SLOT_UNIFIED") != "0" &&
+        env_str("LLAMA_GUPPI_CHAT_FLOOR").empty() && env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192) > 0) {
+        p.kv_unified = true;
+        slot_unified = true;
+    }
     const int n_seq      = p.kv_unified ? 1 : std::max(1, p.n_parallel);
     bool tiers_ok        = p.n_parallel == 1 && !b.swa && !b.mla && env_str("LLAMA_KV_SPLIT").empty();
     // Lamplight 0328: the shelf (0049). GUPPI loads the biggest chat the card holds with the experts in RAM and lends
@@ -815,7 +828,21 @@ void guppi_plan_load(common_params & p) {
     // the chat the brain's weights are kept on the card for: below it the experts go to RAM (rival bench, Dec 6: a 16 GB
     // card kept gpt-oss-20b's native 131K at f16 with the experts in RAM, 35 tok/s, where the whole brain fits the card
     // with a shorter chat). The weights come first, then the chat shrinks or its memory goes to 8 bits.
-    const int64_t chat_floor = std::min<int64_t>(target, (int64_t) env_num("LLAMA_GUPPI_CHAT_FLOOR", 65536) * n_seq);
+    int64_t chat_floor = std::min<int64_t>(target, (int64_t) env_num("LLAMA_GUPPI_CHAT_FLOOR", 65536) * n_seq);
+    // Lamplight 0427: with several slots the floor is the one-chat floor (64K) shared by the slots, at least
+    // LLAMA_GUPPI_SLOT_CHAT_FLOOR (8192) each, instead of 64K for every slot. 64K x 8 slots asked for 524K of chat: the
+    // card held 393K (5.6 GB) and the expert cache fell to 220 MiB on Vulkan (npc vkgap1, Dec 22, Qwen 4 35B, 8 slots of
+    // ~7K: summed writes 56 -> 92 tok/s and reads 1054 -> 1719 with 8K a slot; CUDA 103 -> 125, 1824 -> 2068).
+    // LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 keeps 64K a slot; a hand-set LLAMA_GUPPI_CHAT_FLOOR keeps its old meaning (per slot)
+    bool slot_floor = false;
+    if (n_seq > 1 && env_str("LLAMA_GUPPI_CHAT_FLOOR").empty() && env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192) > 0) {
+        const int64_t per = (int64_t) env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192);
+        const int64_t shared = round_down(std::max<int64_t>(65536, per * n_seq), 256);
+        if (shared < chat_floor) {
+            chat_floor = std::min<int64_t>(target, shared);
+            slot_floor = true;
+        }
+    }
 
     llama_model_params mp = common_model_params_to_llama(p);
     bool experts_home = false; // the experts stay in RAM and the expert cache holds the busy ones on the card
@@ -1753,6 +1780,14 @@ void guppi_plan_load(common_params & p) {
         env_set("LLAMA_PROMPT_PREFETCH", "1");
         notes.push_back("a prompt's word-table rows are read ahead in the background (LLAMA_PROMPT_PREFETCH=1, card-tested; LLAMA_GUPPI_PROMPT_PREFETCH=0 off)");
     }
+    // Lamplight 0416: small graphs of the last sizes stay ready. Card runs (16 GB card, Qwen 4 GSQ-RCO, MTP chain of 3, 4 runs
+    // each way in a balanced order), write tok/s: CUDA one chat 153.2 -> 158.1 and four chats together 112 -> 130, Vulkan one
+    // chat 100.3 -> 102.3, the same words. LLAMA_GUPPI_GRAPH_SLOTS=0 turns it off; a hand-set key wins.
+    if (b.arch == "qwen4exp" && env_str("LLAMA_GRAPH_SLOTS").empty() && env_str("LLAMA_GUPPI_GRAPH_SLOTS") != "0") {
+        const char * n = p.n_parallel == 1 ? "8" : "16";
+        env_set("LLAMA_GRAPH_SLOTS", n);
+        notes.push_back(std::string("small compute graphs stay ready when round sizes change (LLAMA_GRAPH_SLOTS=") + n + ", card-tested; LLAMA_GUPPI_GRAPH_SLOTS=0 off)");
+    }
     // Lamplight 0424: with several slots, qwen4exp's indexer scores each slot's tokens against its own pools (0420)
     // instead of every slot's. Desktop 5070 Ti, Dec 22 (Qwen 4 35B GSQ-RCO IQ3_XXS, 8 slots, ~6K-token reads each):
     // reads CUDA 2398 -> 2777, Vulkan 3574 -> 4163 tok/s; card op checks pass (TOP_K_MASK, LIGHTNING_INDEXER); the words
@@ -1801,6 +1836,16 @@ void guppi_plan_load(common_params & p) {
     plan["mmproj_mib"]     = mm_mib; // 0353
     plan["mmproj_ram"]     = (!p.mmproj.path.empty() && !p.mmproj_use_gpu) || mm_moved; // 0361: the picture reader reads from RAM
     plan["turbo"]          = turbo;
+    if (slot_unified) {
+        notes.push_back("the " + std::to_string(p.n_parallel) + " chats share one chat memory of " + std::to_string(p.n_ctx) +
+                        " tokens (-kvu): a chat grows into what the others don't use; the expert cache keeps the rest (0427; "
+                        "LLAMA_GUPPI_SLOT_UNIFIED=0 gives each chat its own part)");
+    }
+    if (slot_floor && experts_home) {
+        notes.push_back("several slots share one chat floor of " + std::to_string(chat_floor) + " tokens (at least " +
+                        std::to_string((int64_t) env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192)) +
+                        " a slot), the expert cache keeps the rest (0427; LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 gives each slot 65536)");
+    }
     plan["chat_floor"]     = chat_floor;
     plan["kv_layers"]      = b.n_kv_layers;
     plan["guesser"]        = guppi_has_guesser(p);

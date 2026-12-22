@@ -1728,6 +1728,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** the chunked kernel's rounding, the same as without rollback slots.
 - **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
 
+### 0427-guppi-slot-chat-floor: several chats share one chat memory (-kvu) with the one-chat floor
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`: right before `n_seq` is set, `slot_unified` (`n_parallel > 1`, not already `-kvu`, `b.exps_bytes > 0`, no `LLAMA_GUPPI_SLOT_UNIFIED=0`, no hand-set `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_SLOT_CHAT_FLOOR` > 0) sets `p.kv_unified = true`, so `n_seq` is 1 and the plan is the one-chat plan; where `chat_floor` is set, `slot_floor` (a memory per slot) shares one floor of `max(65536, per-slot x n_seq)`; both notes are pushed next to `plan["chat_floor"]`.
+- **Keys:** `LLAMA_GUPPI_SLOT_UNIFIED=0` a memory per slot (shared floor); `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0` the old 64K a slot; a hand-set `LLAMA_GUPPI_CHAT_FLOOR` keeps the old plan.
+- **Words:** the chat's size and layout only.
+- **Re-check on rebase:** ours only (0328 chat floor); upstream's unified-only idle-slot clearing in `server-context.cpp` (`try_clear_idle_slots`).
+- **Card:** npc vkgap2 (Dec 22): 8 slots, `-kvu` writes 126 (Vulkan) / 196 (CUDA) summed tok/s against 91 / 119 with a memory per slot; one 48K chat on `-np 8` reads whole.
+- **Tests:** `lamplight/tests/guppi-mtp.py` (0427 rows: 4 slots on a long-context tiny qwen4exp), `lamplight/tests/guppi.py`, `lamplight/tests/idx-one-slot-steps.py`.
+
 ### 0426-prefetch-file-read: a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off)
 - **Where:** `src/llama-prompt-prefetch.cpp` `llama_prompt_prefetch_start`: with the key, the background thread skips `llama_prefetch` and first has `LLAMA_PROMPT_PREFETCH_THREADS` threads, each with its own buffered `llama_file`, read the rows' 4 KiB pages (64 rows per claim in prompt order, pages sorted, neighbours in one read) and throw them away, then the usual touch runs; it logs `file reads done: N pages in M reads, X s; touch Y s`. The table's file and offset: `llama_model::can_prefetch_file` (`src/llama-model.h`, next to `can_prefetch`), filled in `src/llama-model.cpp` where `per_layer_tok_embd` joins `can_prefetch` (`ml.get_weight(...)->idx/offs`, `ml.file_paths`).
 - **Words:** reads only; same words.
@@ -1761,10 +1769,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `split_equal`'s signature and its sequence-set block (upstream changes it now and then); the `split_equal` call in hybrid-idx's `init_batch` (n_keep_tail for rollback stays the third argument).
 - **Tests:** `lamplight/tests/idx-one-slot-steps.py`; card rows M1c/M2c/M3c/M1v/M3v in `lamplight/bench/stockrace/` (client `slots.py`).
 
-### 0416-graph-slots: the last N small graphs stay ready, so batches of changing sizes don't rebuild them (off)
+### 0416-graph-slots: the last N small graphs stay ready, so batches of changing sizes don't rebuild them (GUPPI: on for Qwen 4)
 - **Why:** `llama_context` keeps one graph (`gf_res_prev_active`); any other batch shape builds, splits and allocates again, and CUDA's captured graph (keyed by the first node) is lost. Numbers in `PATCHES.md`.
 - **How:** `src/llama-context.h` / `.cpp`: `graph_slots` (each an `llm_graph_result` and a scheduler), `graph_slot_get` (finds or makes, called at the top of `process_ubatch`), `graph_slots_usable` (when not), `graph_slots_drop` (next to every `gf_res_prev_active = nullptr` and before the scheduler is made again), `sched_last()` (the scheduler of the last graph: every reader of results uses it instead of `sched.get()`). `ggml/src/ggml-backend.cpp` `ggml_backend_sched_new_shared` (a scheduler without memory of its own), `ggml/src/ggml-alloc.c` `ggml_gallocr_set_owner` (graphs lie in the owner's buffers; fails if they don't fit, then the big scheduler takes the batch) and `ggml_gallocr_get_buffers_gen` (the owner's buffers moved: slots start anew). `src/llama-kv-cache.cpp` `llama_kv_cache_copies_gen` (a layer's second copy, 0036 / 0039 / 0252, went on or off). `src/llama-sampler.cpp` `llama_sampler_backend_has_inputs`.
-- **Keys:** `LLAMA_GRAPH_SLOTS=N` (off unless set), `LLAMA_GRAPH_SLOTS_TOKENS` (16), `LLAMA_GRAPH_TIMES=N` (log only).
+- **GUPPI:** `tools/server/server-guppi.cpp`, before 0424's block: qwen4exp -> `env_set("LLAMA_GRAPH_SLOTS", 8 or 16)` plus a plan note; `LLAMA_GUPPI_GRAPH_SLOTS=0` off, a hand-set key wins.
+- **Keys:** `LLAMA_GRAPH_SLOTS=N` (off unless set or GUPPI sets it), `LLAMA_GRAPH_SLOTS_TOKENS` (16), `LLAMA_GRAPH_TIMES=N` (log only).
 - **Words:** the same (test below).
 - **Upstream files:** `ggml-alloc.{h,c}`, `ggml-backend.{h,cpp}`, `llama-context.{h,cpp}`, `llama-sampler.{h,cpp}`.
 - **Re-check on rebase:** new `sched.get()` uses after a compute must be `sched_last()`; new places that drop `gf_res_prev_active` or reset `sched` need `graph_slots_drop()`; anything new that a graph shares with the last one built goes into `graph_slots_usable`; a back end buffer that gets a `reset` function can't be shared (the allocator refuses it).
@@ -1886,6 +1895,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** decode unchanged (only the tool calls it).
 - **Re-check on rebase:** `opt_epoch_iter` and `opt_init` (we mirror them), `build_inp_embd`'s `t_inp_embd`.
 - **Tests:** `lamplight/tests/grad-stats.py`.
+
+### 0429-grad-stats-save: save() sizes its pool with each tensor's padding
+- **Where:** `tools/grad-stats/grad-stats.cpp` `save()`, the `meta` sum (`GGML_PAD(..., GGML_MEM_ALIGN)` per tensor).
+- **Words:** tool only.
+- **Re-check on rebase:** ours only (0398).
+- **Tests:** `lamplight/tests/grad-stats.py` ("save, many weights").
 
 ### 0399-grad-outprod-q: OUT_PROD with quantized or F16 weights on CUDA and Vulkan
 - **Where:** `ggml/src/ggml-cuda/out-prod.cu` (`ggml_cuda_out_prod_q`, called from `ggml_cuda_out_prod` when src0 is not F32); `ggml/src/ggml-cuda/ggml-cuda.cu` `supports_op` OUT_PROD (any src0 type with a to-F32 converter, whole rows). `ggml/src/ggml-vulkan/vulkan-shaders/out_prod_q.comp` (new: quantized A read in place, get_rows' pairing), `out_prod.comp` (`A_TYPE`), `vulkan-shaders-gen.cpp` (`out_prod_f16`; `out_prod_<type>` in the type loop after get_rows), `ggml-vulkan-types.h` (`pipeline_out_prod_f16`, `pipeline_out_prod_q[]`), `ggml-vulkan.cpp` (pipelines after `out_prod_f32`; `ggml_vk_out_prod_type_ok`, `ggml_vk_out_prod_q` before `ggml_vk_out_prod`, which routes there when src0 is not F32 or src1 not contiguous; `supports_op` OUT_PROD). `tests/test-backend-ops.cpp` (0399 OUT_PROD rows).
