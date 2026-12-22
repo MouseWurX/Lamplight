@@ -578,6 +578,35 @@ private:
 
     llm_graph_result * gf_res_prev_active = nullptr;
 
+    // Lamplight 0416 graph-slots (LLAMA_GRAPH_SLOTS=N): the last N small graphs stay ready, each with a scheduler of its
+    // own in the compute buffers of `sched`, so guess-ahead rounds and chats of changing sizes don't rebuild them
+    struct graph_slot {
+        ggml_backend_sched_ptr sched;
+        llm_graph_result_ptr   res;
+        size_t   max_nodes = 0;
+        bool     ready     = false;
+        uint64_t gen       = 0; // the compute buffers it was allocated in
+        uint64_t gen_kv    = 0; // llama_kv_cache_copies_gen when it was made
+        uint32_t n_tokens  = 0;
+        int32_t  n_outputs = 0;
+        uint64_t used      = 0;
+    };
+    std::vector<graph_slot> graph_slots;
+    graph_slot * graph_slot_active = nullptr; // the slot of the last graph, none: `sched`
+    bool     graph_slots_blocked   = false;   // the doorbell (0042) rings for one live graph only
+    uint32_t graph_slots_tokens    = 16;      // the biggest batch that takes one
+    uint64_t graph_slots_clock     = 0;
+    size_t   graph_nodes_reserved  = 0;
+    int64_t  graph_times_every     = 0;       // LLAMA_GRAPH_TIMES=N
+    struct graph_time { int64_t n = 0, n_built = 0, us_build = 0, us_run = 0; };
+    std::map<uint32_t, graph_time> graph_times; // by tokens a batch
+
+    bool graph_slots_usable(const llama_ubatch & ubatch) const;
+    llm_graph_result * graph_slot_get(const llama_ubatch & ubatch, llm_graph_type gtype, const llama_memory_context_i * mctx);
+    void graph_slots_drop();
+    // the scheduler of the last graph
+    ggml_backend_sched_t sched_last() const { return graph_slot_active ? graph_slot_active->sched.get() : sched.get(); }
+
     // host buffer for the model output (logits and embeddings)
     ggml_backend_buffer_ptr buf_output;
 

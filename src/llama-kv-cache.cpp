@@ -1941,10 +1941,18 @@ bool llama_kv_cache::has_split(int32_t il) const {
     return split_hot > 0 && it != map_layer_ids.end() && layers[it->second].k_hot != nullptr && !layers[it->second].hot_stale;
 }
 
+// Lamplight 0416
+static std::atomic<uint64_t> kv_copies_gen { 0 };
+
+uint64_t llama_kv_cache_copies_gen() {
+    return kv_copies_gen.load();
+}
+
 // the card's copy is only kept right by the split-aware attention; a layer stored some other way reads RAM from then on
 static void split_mark_write(const bool split_writing, const llama_kv_cache * kv, bool & stale, bool has_hot, int32_t il) {
     if (has_hot && !split_writing && !stale) {
         stale = true;
+        kv_copies_gen++;
         LLAMA_LOG_WARN("%s: layer %d is stored outside the split-aware attention; it reads its whole K and V %s now\n", __func__, il,
             kv->n_tiers() > 0 ? "from the main cache (no Progressive Memory)" : "from RAM");
     }
@@ -2016,6 +2024,7 @@ void llama_kv_cache::strata_mark_stale() const {
     for (const auto & l : layers) {
         if (l.k_strata != nullptr && !l.strata_stale) {
             l.strata_stale = true;
+            kv_copies_gen++;
             LLAMA_LOG_WARN("%s: layer %d: StrataFlux's copy no longer matches the cache; the layer reads as LLAMA_KV_SPLIT does "
                 "until the chat is loaded again\n", __func__, l.il);
         }
@@ -2106,6 +2115,7 @@ void llama_kv_cache::strata_refresh() {
             }
         }
         l.strata_stale = false;
+        kv_copies_gen++;
     }
     LLAMA_LOG_INFO("%s: StrataFlux: the copy made again from RAM in %.1f ms\n", __func__, (ggml_time_us() - t0) / 1000.0);
 }

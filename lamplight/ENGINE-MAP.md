@@ -1736,6 +1736,15 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `split_equal`'s signature and its sequence-set block (upstream changes it now and then); the `split_equal` call in hybrid-idx's `init_batch` (n_keep_tail for rollback stays the third argument).
 - **Tests:** `lamplight/tests/idx-one-slot-steps.py`; card rows M1c/M2c/M3c/M1v/M3v in `lamplight/bench/stockrace/` (client `slots.py`).
 
+### 0416-graph-slots: the last N small graphs stay ready, so batches of changing sizes don't rebuild them (off)
+- **Why:** `llama_context` keeps one graph (`gf_res_prev_active`); any other batch shape builds, splits and allocates again, and CUDA's captured graph (keyed by the first node) is lost. Numbers in `PATCHES.md`.
+- **How:** `src/llama-context.h` / `.cpp`: `graph_slots` (each an `llm_graph_result` and a scheduler), `graph_slot_get` (finds or makes, called at the top of `process_ubatch`), `graph_slots_usable` (when not), `graph_slots_drop` (next to every `gf_res_prev_active = nullptr` and before the scheduler is made again), `sched_last()` (the scheduler of the last graph: every reader of results uses it instead of `sched.get()`). `ggml/src/ggml-backend.cpp` `ggml_backend_sched_new_shared` (a scheduler without memory of its own), `ggml/src/ggml-alloc.c` `ggml_gallocr_set_owner` (graphs lie in the owner's buffers; fails if they don't fit, then the big scheduler takes the batch) and `ggml_gallocr_get_buffers_gen` (the owner's buffers moved: slots start anew). `src/llama-kv-cache.cpp` `llama_kv_cache_copies_gen` (a layer's second copy, 0036 / 0039 / 0252, went on or off). `src/llama-sampler.cpp` `llama_sampler_backend_has_inputs`.
+- **Keys:** `LLAMA_GRAPH_SLOTS=N` (off unless set), `LLAMA_GRAPH_SLOTS_TOKENS` (16), `LLAMA_GRAPH_TIMES=N` (log only).
+- **Words:** the same (test below).
+- **Upstream files:** `ggml-alloc.{h,c}`, `ggml-backend.{h,cpp}`, `llama-context.{h,cpp}`, `llama-sampler.{h,cpp}`.
+- **Re-check on rebase:** new `sched.get()` uses after a compute must be `sched_last()`; new places that drop `gf_res_prev_active` or reset `sched` need `graph_slots_drop()`; anything new that a graph shares with the last one built goes into `graph_slots_usable`; a back end buffer that gets a `reset` function can't be shared (the allocator refuses it).
+- **Tests:** `lamplight/tests/graph-slots.py` (counts graphs made, same words); any other test with `LLAMA_GRAPH_SLOTS=8` in the shell: `tree-verify.py`, `spec-tree.py`, `eagle4.py`, `moe-borrow.py`, `moe-learn.py`, `moe-cache-lfru.py`, `test-llama-archs` passed so (cloud CPU, Dec 22).
+
 ### 0415-tree-min-worth: guesses worth less than LLAMA_SPEC_TREE_MIN stay out of an MTP tree (off)
 - **Why:** a checked guess costs card time (more with experts in RAM); weak ones cost more than they bring. Numbers in `PATCHES.md`.
 - **How:** `common/spec-tree.h` `spec_tree_grower::floor`: `add` drops a guess whose path chance is under it (its children would be worth less still), so `next` stops early and `finish` gives a smaller tree or none. `common/speculative.cpp` reads the key.

@@ -15,6 +15,10 @@ struct llama_hparams;
 struct llama_model;
 struct llama_context;
 
+// Lamplight 0416: goes up when a layer starts or stops using its second copy (split, tiers, strata): graphs made before
+// then read or write the wrong one
+uint64_t llama_kv_cache_copies_gen();
+
 //
 // llama_kv_cache
 //
