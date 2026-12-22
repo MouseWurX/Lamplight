@@ -47,11 +47,11 @@ int main() {
                 cal.observe(par, q, path.data(), np, end != 0);
             }
             for (int d = 0; d < 4; ++d) printf("%.6f %.6f ", cal.depth[d].slope, cal.depth[d].bias);
-        } else { // grow: width beam steps k, then k shares for every possible guess in breadth-first order
-            int width, beam, steps, k; if (scanf("%d %d %d %d", &width, &beam, &steps, &k) != 4) return 1;
+        } else { // grow: width beam steps k least, then k shares for every possible guess in breadth-first order
+            int width, beam, steps, k; float least; if (scanf("%d %d %d %d %f", &width, &beam, &steps, &k, &least) != 5) return 1;
             size_t n = 0, lvl = 1; for (int d = 0; d < steps; ++d) { lvl *= k; n += lvl; }
             std::vector<float> share(n); for (auto & v : share) if (scanf("%f", &v) != 1) return 1;
-            spec_tree_calibration cal; spec_tree_grower g;
+            spec_tree_calibration cal; spec_tree_grower g; if (least > 0) g.floor = std::log(least);
             // token = the guess's place in the breadth-first order
             auto expand = [&](int32_t node) {
                 const long first = node < 0 ? 0 : (long) (g.nodes[node].token + 1)*k;
@@ -113,18 +113,20 @@ for _ in range(rounds):
         if (par[i] >= 0 and par[i] not in path) or (par[i] == at and not end) or q[i] <= 0: continue
         plat[depth[i]].observe(logit(q[i]), float(i in path))
 cases, want = [f'0 {rounds} ' + ' '.join(line)], []
-for _ in range(200):
+for case in range(300): # the last 100: guesses worth less than `least` left out (0415)
     width, steps, k = rng.randint(1, 15), rng.randint(1, 4), rng.choice([2, 3, 4])
+    least = 0 if case < 200 else round(rng.uniform(0.02, 0.6), 4)
     total = sum(k ** (d + 1) for d in range(steps))
     share = []
     for _ in range(total // k):
         v = [rng.random() ** 3 + 1e-3 for _ in range(k)]; share += [round(x / sum(v), 6) for x in v]
-    cases.append(f'1 {width} 99 {steps} {k} ' + ' '.join(map(str, share)))
+    cases.append(f'1 {width} 99 {steps} {k} {least} ' + ' '.join(map(str, share)))
     val, par = [], []
     for i in range(total):
         p = i // k - 1
         par.append(p); val.append((val[p] if p >= 0 else 0.0) - math.log1p(math.exp(-logit(share[i]))))
     best = sorted(range(total), key=lambda i: -val[i])[:width]
+    best = [i for i in best if least == 0 or val[i] >= math.log(least)]
     want.append((set(best), par, val))
 got = subprocess.run([exe], input='\n'.join(cases) + '\n', capture_output=True, text=True, check=True).stdout.strip().split('\n')
 fit = list(map(float, got[0].split()))
@@ -142,7 +144,7 @@ for (best, par, val), l in zip(want, got[1:]):
         if not kids: break
         at = max(kids, key=lambda t: val[t]); chain.append(at)
     ok_order += good and toks[:len(chain)] == chain
-check('a grown tree holds the best guesses of all (200 random trees)', ok_set == len(want), f'{ok_set}/{len(want)}')
+check('a grown tree holds the best guesses of all (300 random trees)', ok_set == len(want), f'{ok_set}/{len(want)}')
 check('parents first, the best chain in front', ok_order == len(want), f'{ok_order}/{len(want)}')
 
 # ---- 2. the server ----------------------------------------------------------------------------------------------
@@ -252,10 +254,11 @@ def brain_checks(job):
     if ref is None: return res, ''
     truth = os.path.join(WORK, name + '-truth.txt')
     open(truth, 'w').write('\n'.join(' '.join(map(str, ids)) for _, _, _, ids in ref) + '\n')
-    note = f'  {name}: guesses kept:'
+    note, n_tree = f'  {name}: guesses kept:', 0
     for i, (what, slots, args, env) in enumerate((
             ('chains', 1, MTP, {}),
             ('trees', 1, MTP, {'LLAMA_SPEC_TREE': '7'}),
+            ('trees, weak guesses left out', 1, MTP, {'LLAMA_SPEC_TREE': '7', 'LLAMA_SPEC_TREE_MIN': '0.12'}),
             ('trees, GUPPI on', 1, MTP, {'LLAMA_SPEC_TREE': '15', 'LLAMA_SPEC_TREE_TEST_TRUTH': truth, 'LLAMA_GUPPI': '1'}),
             ('trees, on-card sampling', 1, MTP + ['--backend-sampling'], {'LLAMA_SPEC_TREE': '7', 'LLAMA_MTP_TREE': '6x4'}),
             ('planted trees', 1, MTP, {'LLAMA_SPEC_TREE': '15', 'LLAMA_SPEC_TREE_TEST_TRUTH': truth}),
@@ -267,7 +270,12 @@ def brain_checks(job):
         note += f' {what} {kept(got)} ({len(rounds)} trees);'
         bad = [j for j, (x, y) in enumerate(zip(words(ref), words(got) or [None] * len(ref))) if x != y]
         add(f'{what}: the same greedy words', not bad, f'prompts {bad}; {log[-500:] if got is None else ""}')
-        if 'LLAMA_SPEC_TREE' in env:
+        if 'LLAMA_SPEC_TREE_MIN' in env:
+            drafted = sum(d for _, d, _, _ in got) if got else 0
+            add(f'{what}: fewer guesses drafted', got is not None and 0 < drafted < n_tree, f'{drafted} against {n_tree}')
+            note += f' drafted {drafted} against {n_tree};'
+        elif 'LLAMA_SPEC_TREE' in env:
+            if what == 'trees' and got: n_tree = sum(d for _, d, _, _ in got)
             add(f'{what}: trees were checked', len(rounds) > 20 and 'draft-mtp grows trees' in log, log[-600:])
             if 'planted' in what:
                 add(f'{what}: rounds that keep 2 or more guesses', max(rounds, default=0) >= 2)

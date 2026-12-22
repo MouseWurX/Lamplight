@@ -378,6 +378,13 @@ extern "C" {
     // Lamplight 0048: the bytes of the backend's compute buffer the current graph uses, counted from its start
     GGML_API size_t                     ggml_backend_sched_get_plan_size(ggml_backend_sched_t sched, ggml_backend_t backend);
 
+    // Lamplight 0416: a second scheduler for small graphs of the same backends, which keeps its last graph ready to run
+    // again. It has no memory of its own: its graphs lie in the owner's compute buffers (ggml_gallocr_set_owner), so the
+    // two never compute at the same time. ggml_backend_sched_alloc_graph fails if a graph doesn't fit in them
+    GGML_API ggml_backend_sched_t ggml_backend_sched_new_shared(ggml_backend_sched_t owner, size_t graph_size);
+    GGML_API uint64_t             ggml_backend_sched_get_buffers_gen(ggml_backend_sched_t sched);
+    GGML_API size_t               ggml_backend_sched_get_graph_size (ggml_backend_sched_t sched); // the graph size it was made for
+
     GGML_API void                 ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node, ggml_backend_t backend);
     GGML_API ggml_backend_t       ggml_backend_sched_get_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node);
 

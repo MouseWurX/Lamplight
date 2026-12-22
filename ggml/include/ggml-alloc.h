@@ -74,6 +74,11 @@ GGML_API bool ggml_gallocr_alloc_graph(ggml_gallocr_t galloc, struct ggml_cgraph
 GGML_API size_t ggml_gallocr_get_buffer_size(ggml_gallocr_t galloc, int buffer_id);
 // Lamplight 0048: the bytes of the buffer the last planned graph uses, counted from its start
 GGML_API size_t ggml_gallocr_get_plan_size(ggml_gallocr_t galloc, int buffer_id);
+// Lamplight 0416: galloc (new, same buffer types) keeps no memory: its graphs lie in owner's buffers, so only one of them
+// can run at a time. A reservation that doesn't fit in them fails. The owner's generation changes when it allocates a
+// buffer again: graphs allocated by galloc before that are gone
+GGML_API void     ggml_gallocr_set_owner(ggml_gallocr_t galloc, ggml_gallocr_t owner);
+GGML_API uint64_t ggml_gallocr_get_buffers_gen(ggml_gallocr_t galloc);
 
 // Utils
 // Create a buffer and allocate all the tensors in a ggml_context

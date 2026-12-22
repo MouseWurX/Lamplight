@@ -1780,6 +1780,14 @@ void guppi_plan_load(common_params & p) {
         env_set("LLAMA_PROMPT_PREFETCH", "1");
         notes.push_back("a prompt's word-table rows are read ahead in the background (LLAMA_PROMPT_PREFETCH=1, card-tested; LLAMA_GUPPI_PROMPT_PREFETCH=0 off)");
     }
+    // Lamplight 0416: small graphs of the last sizes stay ready. Card runs (16 GB card, Qwen 4 GSQ-RCO, MTP chain of 3, 4 runs
+    // each way in a balanced order), write tok/s: CUDA one chat 153.2 -> 158.1 and four chats together 112 -> 130, Vulkan one
+    // chat 100.3 -> 102.3, the same words. LLAMA_GUPPI_GRAPH_SLOTS=0 turns it off; a hand-set key wins.
+    if (b.arch == "qwen4exp" && env_str("LLAMA_GRAPH_SLOTS").empty() && env_str("LLAMA_GUPPI_GRAPH_SLOTS") != "0") {
+        const char * n = p.n_parallel == 1 ? "8" : "16";
+        env_set("LLAMA_GRAPH_SLOTS", n);
+        notes.push_back(std::string("small compute graphs stay ready when round sizes change (LLAMA_GRAPH_SLOTS=") + n + ", card-tested; LLAMA_GUPPI_GRAPH_SLOTS=0 off)");
+    }
     // Lamplight 0424: with several slots, qwen4exp's indexer scores each slot's tokens against its own pools (0420)
     // instead of every slot's. Desktop 5070 Ti, Dec 22 (Qwen 4 35B GSQ-RCO IQ3_XXS, 8 slots, ~6K-token reads each):
     // reads CUDA 2398 -> 2777, Vulkan 3574 -> 4163 tok/s; card op checks pass (TOP_K_MASK, LIGHTNING_INDEXER); the words

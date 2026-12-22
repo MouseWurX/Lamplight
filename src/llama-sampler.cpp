@@ -883,6 +883,17 @@ struct llama_sampler * llama_sampler_chain_init(struct llama_sampler_chain_param
     );
 }
 
+bool llama_sampler_backend_has_inputs(const llama_sampler * sampler) {
+    GGML_ASSERT(sampler != nullptr);
+    if (sampler->iface != &llama_sampler_chain_i) {
+        return sampler->iface->backend_set_input != nullptr;
+    }
+    const auto * chain = (const llama_sampler_chain *) sampler->ctx;
+    return std::any_of(chain->samplers.begin(), chain->samplers.end(), [](const auto & s) {
+        return llama_sampler_backend_has_inputs(s.ptr);
+    });
+}
+
 uint32_t llama_sampler_backend_n_nodes(const llama_sampler * sampler) {
     GGML_ASSERT(sampler != nullptr);
     GGML_ASSERT(sampler->iface == &llama_sampler_chain_i);

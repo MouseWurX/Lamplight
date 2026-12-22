@@ -35,6 +35,9 @@ struct llama_sampler_chain {
     mutable int32_t n_sample;
 };
 
+// Lamplight 0416: the sampler remembers the input tensors of the last graph it was put in (so only that graph can run)
+bool llama_sampler_backend_has_inputs(const llama_sampler * sampler);
+
 uint32_t llama_sampler_backend_n_nodes(const llama_sampler * sampler);
 void llama_sampler_backend_begin(llama_sampler * sampler);
 

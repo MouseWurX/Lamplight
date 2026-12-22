@@ -2146,6 +2146,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     bool    tree_keep  = false; // what was learned outlives the reply
     int32_t tree_beam  = 4;
     int32_t tree_steps = 0;     // 0: n_max
+    double  tree_floor = -INFINITY; // Lamplight 0415: log of LLAMA_SPEC_TREE_MIN
 
     common_speculative_impl_draft_mtp(const common_params_speculative & params, uint32_t n_seq)
         : common_speculative_impl(COMMON_SPECULATIVE_TYPE_DRAFT_MTP, n_seq, params.draft.n_max)
@@ -2258,12 +2259,21 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                     SPC_WRN("LLAMA_MTP_TREE=%s not used: BEAM (1-16) or BEAMxSTEPS (1-32)\n", e);
                 }
             }
+            if (const char * e = getenv("LLAMA_SPEC_TREE_MIN")) {
+                const double m = atof(e);
+                if (m >= 0.0 && m < 1.0) {
+                    tree_floor = m > 0.0 ? std::log(m) : -INFINITY;
+                } else {
+                    SPC_WRN("LLAMA_SPEC_TREE_MIN=%s not used: a chance from 0 to below 1\n", e);
+                }
+            }
             if (const char * e = getenv("LLAMA_SPEC_TREE_LEARN")) {
                 tree_learn = std::string(e) != "0";
                 tree_keep  = std::string(e) == "always";
             }
             if (tree_can) {
-                SPC_INF("draft-mtp grows trees of guesses, the %d likeliest branches a step%s\n", tree_beam, tree_learn ? ", learning from each round" : "");
+                SPC_INF("draft-mtp grows trees of guesses, the %d likeliest branches a step%s; guesses worth less than %.2f are left out\n",
+                        tree_beam, tree_learn ? ", learning from each round" : "", tree_floor > -INFINITY ? std::exp(tree_floor) : 0.0);
             } else {
                 SPC_WRN("draft-mtp drafts chains, not trees: %s\n", why);
             }
@@ -2558,6 +2568,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 auto & t = trees[seq_id];
                 t.active = true;
                 t.grower = {};
+                t.grower.floor = tree_floor;
                 t.ran    = { -1 };
                 t.i_row  = { idx };
                 t.h.clear();
