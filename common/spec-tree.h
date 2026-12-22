@@ -21,6 +21,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -109,3 +110,171 @@ void spec_best_first_tree(int width, int depths, int k, Cand cand, Score score, 
         drafts[n] = cand(depth[r] - 1, cidx[r]);
     }
 }
+
+// Lamplight 0413 mtp-trees: trees grown a step at a time by a drafter that has to run a guess
+// before it can say what follows it (an MTP head), likeliest branches first.
+//
+// Ported from FLYX PR 557 (enwove/flyx, Apache-2.0, Copyright 2026 The flyx Authors; ops/draft/ref.h tree_edge,
+// core/speculation/tree_calibration.*, core/speculation/confidence.* PlattScaler). FLYX's rule, kept as is:
+//
+//   * an edge (a guess after its parent) is worth log sigmoid(a_d*logit(q) + b_d): the chance that the check keeps the
+//     guess once it has kept its parent. q is the guess's share of its parent's candidates, d the parent's depth;
+//   * a guess is worth the sum of its path's edges, and the tree is the `width` best-valued guesses, no forced chain;
+//   * (a_d, b_d) start at the identity (log q) and are fitted online, depth by depth, from every guess the check put
+//     to the test: the children of the anchor and of every kept guess, kept (1) or not (0).
+//
+// Ours: the calibration is a reply's own and starts anew with it, so that the same request drafts the same trees.
+struct spec_tree_calibration {
+    static constexpr int   n_depths    = 32;
+    static constexpr float logit_clamp = 12.0f;
+
+    struct platt {
+        float slope = 1.0f, bias = 0.0f;
+        float h00 = 2.0f, h01 = 0.0f, h11 = 2.0f;
+
+        void observe(float x, float y) {
+            const float z    = std::clamp(bias + slope*x, -20.0f, 20.0f);
+            const float pk   = 1.0f/(1.0f + std::exp(-z));
+            const float err  = y - pk;
+            const float var  = std::max(pk*(1.0f - pk), 0.05f);
+            const float keep = 0.985f; // how fast old rounds fade
+            const float reg  = 2.0f;
+            const float pull = 0.01f;  // toward the identity
+            h00 = keep*h00 + var;
+            h01 = keep*h01 + var*x;
+            h11 = keep*h11 + var*x*x;
+            const float a00 = h00 + reg, a01 = h01, a11 = h11 + reg;
+            const float g0  = err - pull*bias;
+            const float g1  = err*x - pull*(slope - 1.0f);
+            const float det = a00*a11 - a01*a01;
+            if (!(det > 1e-6f)) {
+                return;
+            }
+            float db = (a11*g0 - a01*g1)/det;
+            const float next = slope + (a00*g1 - a01*g0)/det;
+            const float lim  = std::clamp(next, slope_min, slope_max);
+            if (lim != next) {
+                db = (g0 - a01*(lim - slope))/a00;
+            }
+            slope = lim;
+            bias  = std::clamp(bias + db, -4.0f, 4.0f);
+        }
+    };
+
+    static constexpr float slope_min = 0.05f;
+    static constexpr float slope_max = 4.0f;
+
+    std::array<platt, n_depths> depth;
+    int64_t n_samples = 0;
+
+    static float logit(float q) {
+        if (!(q > 0.0f)) return -logit_clamp;
+        if (!(q < 1.0f)) return  logit_clamp;
+        return std::clamp(std::log(q) - std::log1p(-q), -logit_clamp, logit_clamp);
+    }
+
+    // log of the chance that a guess of share q is kept once its parent, at depth d (0: the anchor), is
+    double edge(int d, float q) const {
+        const auto & f = depth[std::min(d, n_depths - 1)];
+        return -std::log1p(std::exp(-((double) f.slope*logit(q) + f.bias)));
+    }
+
+    // a checked round: guess i continues guess parents[i] (-1: the anchor) with share q[i]; path: the kept guesses,
+    // from the anchor down; end_tested: the children of the last kept guess were put to the test too (false when the
+    // reply ended there)
+    void observe(const std::vector<int32_t> & parents, const std::vector<float> & q, const int32_t * path, int32_t n_path, bool end_tested) {
+        const int32_t n = (int32_t) std::min(parents.size(), q.size());
+        std::vector<int32_t> d(n, 0);
+        std::vector<uint8_t> kept(n, 0);
+        for (int32_t i = 0; i < n_path; ++i) {
+            if (path[i] >= 0 && path[i] < n) {
+                kept[path[i]] = 1;
+            }
+        }
+        const int32_t last = n_path > 0 ? path[n_path - 1] : -1;
+        for (int32_t i = 0; i < n; ++i) {
+            const int32_t p = parents[i];
+            d[i] = p < 0 ? 0 : d[p] + 1;
+            if ((p >= 0 && !kept[p]) || (p == last && !end_tested) || !(q[i] > 0.0f)) {
+                continue;
+            }
+            depth[std::min(d[i], n_depths - 1)].observe(logit(q[i]), kept[i] ? 1.0f : 0.0f);
+            ++n_samples;
+        }
+    }
+};
+
+// The tree of one sequence while its drafter runs. Rows are the drafter's own: row 0 the anchor, then the guesses it ran.
+struct spec_tree_grower {
+    struct node {
+        int32_t token;
+        int32_t parent; // the guess before it (-1: the anchor)
+        int32_t depth;  // its parent's depth: 0 after the anchor
+        float   q;      // its share of its parent's candidates
+        double  value;  // log of the chance that the check gets to it and keeps it
+        int32_t row;    // the drafter's row that ran it, -1 if none yet
+    };
+    std::vector<node> nodes;
+    int32_t n_rows = 1;
+
+    // a row's candidates become guesses: parent -1 (the anchor's row) or the guess that ran
+    void add(const spec_tree_calibration & cal, int32_t parent, int32_t token, float q) {
+        const int32_t d = parent < 0 ? 0 : nodes[parent].depth + 1;
+        const double  v = parent < 0 ? 0.0 : nodes[parent].value;
+        nodes.push_back({ token, parent, d, q, v + cal.edge(d, q), -1 });
+    }
+
+    // guesses best first; a parent is always worth more than its children, and comes before them on a tie
+    std::vector<int32_t> ranked() const {
+        std::vector<int32_t> order(nodes.size());
+        for (size_t i = 0; i < order.size(); ++i) {
+            order[i] = (int32_t) i;
+        }
+        std::stable_sort(order.begin(), order.end(), [&](int32_t a, int32_t b) { return nodes[a].value > nodes[b].value; });
+        return order;
+    }
+
+    // the guesses to run next: the `beam` best that have not run, or none once every guess of the best `width` has
+    // (nothing that follows the others can enter the tree). Gives them their rows.
+    std::vector<int32_t> next(int32_t beam, int32_t width) {
+        std::vector<int32_t> res;
+        const auto order = ranked();
+        for (size_t i = 0; i < order.size() && (int32_t) res.size() < beam; ++i) {
+            if (res.empty() && (int32_t) i >= width) {
+                break;
+            }
+            if (nodes[order[i]].row < 0) {
+                res.push_back(order[i]);
+            }
+        }
+        for (const int32_t n : res) {
+            nodes[n].row = n_rows++;
+        }
+        return res;
+    }
+
+    // the tree: the `width` best guesses, first the chain of best children from the anchor, then the others best first
+    void finish(int32_t width, std::vector<int32_t> & tokens, std::vector<int32_t> & parents, std::vector<float> & q) const {
+        auto order = ranked();
+        order.resize(std::min<size_t>(order.size(), (size_t) std::max(0, width)));
+        std::vector<int32_t> chain, rest;
+        for (const int32_t n : order) { // best first: the first child met is the best one
+            if (nodes[n].parent == (chain.empty() ? -1 : chain.back())) {
+                chain.push_back(n);
+            } else {
+                rest.push_back(n);
+            }
+        }
+        chain.insert(chain.end(), rest.begin(), rest.end());
+        std::vector<int32_t> at(nodes.size(), -1);
+        tokens.clear();
+        parents.clear();
+        q.clear();
+        for (const int32_t n : chain) {
+            at[n] = (int32_t) tokens.size();
+            tokens.push_back(nodes[n].token);
+            parents.push_back(nodes[n].parent < 0 ? -1 : at[nodes[n].parent]);
+            q.push_back(nodes[n].q);
+        }
+    }
+};

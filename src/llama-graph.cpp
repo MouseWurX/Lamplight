@@ -60,6 +60,10 @@ static bool kq_mask_can_build(
     if (!(cparams.kq_mask_build || (cparams.kq_mask_pos && cparams.flash_attn)) || !cparams.causal_attn) {
         return false;
     }
+    // Lamplight 0412: a tree round's guesses share positions, so its few rows take the table the processor fills
+    if (ubatch.tree_up) {
+        return false;
+    }
     // Lamplight 0028: M-RoPE brains (Qwen 3.5 / 3.6) always have 2-D positions, even for plain text. The stock
     // table has one extra rule for them: a cell at the SAME position as a word is hidden when its picture place
     // (y, x) is further along than the word's. Plain text gets the place [p, p], so when every word of this batch
@@ -774,14 +778,21 @@ void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mc
         }
 
         // the conv history is [window | pending]: the window after the kept tokens
-        for (int64_t c = 0; c < n_conv; ++c) {
-            if (path.empty()) {
-                cols[s*n_conv + c] = n_rep + c;
-            } else {
-                // [window columns 0..n_conv-1, then n_conv + path[j]]: the last n_conv of them
-                const int64_t j = n_rep + c; // index into that list
-                cols[s*n_conv + c] = j < n_conv ? (int32_t) j : (int32_t) (n_conv + path[j - n_conv]);
+        const auto fill_cols = [&](int32_t * dst, int64_t nc) {
+            for (int64_t c = 0; c < nc; ++c) {
+                if (path.empty()) {
+                    dst[s*nc + c] = n_rep + c;
+                } else {
+                    // [window columns 0..nc-1, then nc + path[j]]: the last nc of them
+                    const int64_t j = n_rep + c; // index into that list
+                    dst[s*nc + c] = j < nc ? (int32_t) j : (int32_t) (nc + path[j - nc]);
+                }
             }
+        };
+        fill_cols(cols, n_conv);
+        if (rep_cols2 && rep_cols2->buffer) {
+            GGML_ASSERT(ggml_backend_buffer_is_host(rep_cols2->buffer));
+            fill_cols((int32_t *) rep_cols2->data, rep_cols2->ne[0]);
         }
     }
 }
@@ -791,14 +802,20 @@ static void rs_tree_set_input(llm_graph_input_rs * inp, const llama_ubatch * uba
     if (!inp->tree || !inp->tree_rows || !inp->tree_rows->buffer) {
         return;
     }
-    const rs_tree_plan plan = rs_tree_plan_make(*ubatch);
-    GGML_ASSERT(plan.n_paths == inp->tree_paths && plan.depth == inp->tree_depth);
+    rs_tree_plan plan = rs_tree_plan_make(*ubatch);
+    GGML_ASSERT(plan.n_paths <= inp->tree_paths && plan.depth <= inp->tree_depth);
 
-    const int64_t nst = ubatch->n_seq_tokens, D = plan.depth, nc = inp->n_conv_r;
+    // Lamplight 0413: a graph with room for more paths runs the first one again, nothing reads those rows
+    while (plan.n_paths < inp->tree_paths) {
+        plan.paths.push_back(plan.paths[0]);
+        plan.path_seq.push_back(plan.path_seq[0]);
+        plan.n_paths++;
+    }
+
+    const int64_t nst = ubatch->n_seq_tokens, D = inp->tree_depth;
     int32_t * rows = (int32_t *) inp->tree_rows->data;
     int32_t * seqs = (int32_t *) inp->tree_seq->data;
     int32_t * outs = (int32_t *) inp->tree_out->data;
-    int32_t * conv = (int32_t *) inp->tree_conv->data;
     std::fill(outs, outs + ubatch->n_tokens, -1);
     for (int64_t p = 0; p < plan.n_paths; ++p) {
         const auto & path = plan.paths[p];
@@ -809,23 +826,31 @@ static void rs_tree_set_input(llm_graph_input_rs * inp, const llama_ubatch * uba
             if (d < (int64_t) path.size() && outs[r] < 0) {
                 outs[r] = (int32_t) (p*D + d);
                 // the row's conv window: [window | its ancestors], the last nc + 1 columns, per seq
-                const int64_t s = r / nst;
-                std::vector<int32_t> c;
-                for (int64_t w = 0; w < nc; ++w) {
-                    c.push_back((int32_t) w);
-                }
-                for (int64_t a = 0; a <= d; ++a) {
-                    c.push_back((int32_t) (nc + path[a] - s*nst));
-                }
-                for (int64_t k = 0; k <= nc; ++k) {
-                    conv[r*(nc + 1) + k] = (int32_t) (s*(nc + nst)) + c[c.size() - (nc + 1) + k];
-                }
+                const auto fill_conv = [&](ggml_tensor * t, int64_t nc) {
+                    if (!t || !t->buffer) {
+                        return;
+                    }
+                    int32_t * conv = (int32_t *) t->data;
+                    const int64_t s = r / nst;
+                    std::vector<int32_t> c;
+                    for (int64_t w = 0; w < nc; ++w) {
+                        c.push_back((int32_t) w);
+                    }
+                    for (int64_t a = 0; a <= d; ++a) {
+                        c.push_back((int32_t) (nc + path[a] - s*nst));
+                    }
+                    for (int64_t k = 0; k <= nc; ++k) {
+                        conv[r*(nc + 1) + k] = (int32_t) (s*(nc + nst)) + c[c.size() - (nc + 1) + k];
+                    }
+                };
+                fill_conv(inp->tree_conv,   inp->n_conv_r);
+                fill_conv(inp->tree_conv_p, inp->n_conv_p); // Lamplight 0412
             }
         }
     }
 }
 
-// Lamplight 0260: a tree ubatch's graph is shaped by its tree
+// Lamplight 0260: a tree ubatch's graph has a row per step of each root-to-leaf path
 static bool rs_tree_can_reuse(const llm_graph_input_rs * inp, const llm_graph_params & params) {
     const bool t = inp->has_rep && params.cparams.tree_gdn && params.ubatch.tree_up != nullptr;
     if (t != inp->tree) {
@@ -833,7 +858,9 @@ static bool rs_tree_can_reuse(const llm_graph_input_rs * inp, const llm_graph_pa
     }
     if (t) {
         const rs_tree_plan plan = rs_tree_plan_make(params.ubatch);
-        return plan.n_paths == inp->tree_paths && plan.depth == inp->tree_depth;
+        // Lamplight 0413: the graph of a wider or deeper tree serves this one too (padded), so after a few rounds every
+        // tree of a chat runs the same graph, rather than one graph per shape
+        return plan.n_paths <= inp->tree_paths && plan.depth <= inp->tree_depth;
     }
     return true;
 }
@@ -5767,6 +5794,15 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
         inp->rep_cols_r = win(n_conv_r);
         inp->rep_cols_p = n_conv_p > 0 ? win(n_conv_p) : nullptr;
 
+        // Lamplight 0412: a replayed tree path is not a run of columns, so the narrower window needs its own list (a run
+        // of columns reads the head of the wider one's)
+        if (cparams.tree_gdn && n_conv_p > 0 && n_conv_p != n_conv_r) {
+            inp->rep_cols2 = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, std::min(n_conv_r, n_conv_p), n_seqs);
+            ggml_set_input(inp->rep_cols2);
+            ggml_set_name(inp->rep_cols2, "rs_rep_cols2");
+            (n_conv_r < n_conv_p ? inp->rep_cols_r : inp->rep_cols_p) = inp->rep_cols2;
+        }
+
         inp->rep_n = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_seqs);
         ggml_set_input(inp->rep_n);
         ggml_set_name(inp->rep_n, "rs_rep_n");
@@ -5781,7 +5817,8 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
             ggml_set_name(inp->rep_rows_gb, "rs_rep_rows_gb");
 
             if (ubatch.tree_up) {
-                const rs_tree_plan plan = rs_tree_plan_make(ubatch);
+                rs_tree_plan plan = rs_tree_plan_make(ubatch);
+                mctx_cur->tree_shape_fit(plan.n_paths, plan.depth, n_seqs); // Lamplight 0413
                 GGML_ASSERT(ubatch.n_seq_tokens <= inp->n_pend && "a tree round must fit the pending rows (n_rs_seq)");
                 inp->tree       = true;
                 inp->tree_paths = plan.n_paths;
@@ -5798,6 +5835,12 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
                 ggml_set_name(inp->tree_seq,  "rs_tree_seq");
                 ggml_set_name(inp->tree_out,  "rs_tree_out");
                 ggml_set_name(inp->tree_conv, "rs_tree_conv");
+                if (n_conv_p > 0 && n_conv_p != n_conv_r) { // Lamplight 0412
+                    inp->n_conv_p    = n_conv_p;
+                    inp->tree_conv_p = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, (n_conv_p + 1)*ubatch.n_tokens);
+                    ggml_set_input(inp->tree_conv_p);
+                    ggml_set_name(inp->tree_conv_p, "rs_tree_conv_p");
+                }
             }
         }
     }

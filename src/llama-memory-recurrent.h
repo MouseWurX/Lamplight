@@ -58,7 +58,12 @@ public:
 
     // Lamplight 0260: tree rounds on delta-net layers (LLAMA_TREE_GDN=1 with LLAMA_RS_REPLAY=1, Qwen 3.5 / 3.6 / 3.8)
     bool tree_gdn = false;
+
+    // Lamplight 0413: the most root-to-leaf paths a sequence and the deepest tree seen so far, see tree_shape_fit()
+    int64_t tree_paths_seq = 0;
+    int64_t tree_depth     = 0;
     const char * tree_unsupported() const override;
+    bool tree_can_grow() const override { return is_empty(); } // Lamplight 0412: a delta net runs a round's rows together
     bool tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) override;
 
     bool prepare(const std::vector<llama_ubatch> & ubatches);
@@ -222,6 +227,10 @@ public:
     bool     get_rs_from_cache() const; // Lamplight 0186: the readers read the states from the cache (no snapshots, not turned off)
     uint32_t get_rs_rep(int i) const; // pending tokens replayed by ubatch seq i
     const std::vector<int32_t> & get_rs_rep_path(int i) const; // Lamplight 0260: which pending rows, empty = the first ones
+
+    // Lamplight 0413: grow a tree graph's paths and depth to the most this memory's tree rounds have needed, so that they
+    // settle on one graph after a few rounds
+    void tree_shape_fit(int64_t & n_paths, int64_t & depth, int64_t n_seqs) const;
 
 private:
     const llama_memory_status status;
