@@ -137,6 +137,9 @@ try:
           re.search(r'RAM cache 4\d -> 0 MiB: gave RAM back to the system mid-step \(2700 MiB free, under 2816 MiB\)', gerr) is not None and gv == plain,
           f'{gv == plain} ' + '\n'.join(l for l in gerr.splitlines() if 'RAM cache' in l)[-800:])
     check('the report counts it', re.search(r'RAM cache gave 4\d MiB back mid-step in 1 turns', gerr) is not None, gerr[-600:])
+    check('0394: the report line comes once a turn and at the end, not at every running report',
+          1 <= len(re.findall(r'back mid-step in 1 turns', gerr)) <= 2 and len(re.findall(r'RAM cache: \d+ misses', gerr)) > 2,
+          f"{len(re.findall(r'back mid-step in 1 turns', gerr))} lines, {len(re.findall(r'RAM cache: \d+ misses', gerr))} reports")
     ok, oerr = serve('ram-give-room', {**D, 'LLAMA_MOE_RAM_CACHE_MIB': '48', 'LLAMA_MOE_RAM_CACHE_FREE_MIB': '3072',
                                        'LLAMA_MOE_RAM_CACHE_FREE_TEST_AVAIL_MIB': '2900'})
     check('free RAM over the line less 256: nothing given back, same words', 'gave RAM back to the system mid-step' not in oerr and ok == plain, oerr[-600:])

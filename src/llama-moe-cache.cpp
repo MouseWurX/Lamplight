@@ -3068,7 +3068,7 @@ struct llama_moe_cache::impl {
         for (ggml_backend_t f : fill_backends) {
             ggml_backend_free(f);
         }
-        log_stats();
+        log_stats(true);
         ll_shutdown();
         if (trace != nullptr) {
             fclose(trace);
@@ -4900,6 +4900,7 @@ struct llama_moe_cache::impl {
     double  rp_test_mib = -1.0;
     int64_t rp_last_us = 0;
     size_t  rp_times = 0, rp_freed = 0;
+    mutable size_t rp_logged = 0; // 0394: rp_times at the last report line
     void (*rp_drain)(void *) = nullptr; // the context's second stream (0067), which may still copy from the block
     void *  rp_drain_ud = nullptr;
 
@@ -7027,7 +7028,7 @@ struct llama_moe_cache::impl {
             n, bytes/1024.0/1024.0, (ggml_time_us() - t0)/1000.0);
     }
 
-    void log_stats() const {
+    void log_stats(bool last = false) const {
         auto log = [](const char * name, const stats & st) {
             const size_t n = st.hits + st.misses;
             if (n == 0) {
@@ -7105,7 +7106,10 @@ struct llama_moe_cache::impl {
             LLAMA_LOG_INFO("llama_moe_cache: RAM cache: %zu misses came from it (%.2f MiB not read from the drive), %zu read from the drive into it, "
                 "%zu copied in from the map, %zu passed by (full), %zu from the start fill\n", rc_hits, rc_hit_bytes/1048576.0, rc_from_drive,
                 rc_from_map, rc_full, rc_prefilled);
-            if (rp_times > 0) {
+            // Lamplight 0394: only when it gave back again since the last report, and at the end (npc run 1o printed it
+            // 287 times, once per running report)
+            if (rp_times > 0 && (rp_times != rp_logged || last)) {
+                rp_logged = rp_times;
                 LLAMA_LOG_WARN("llama_moe_cache: RAM cache gave %.0f MiB back mid-step in %zu turns (free RAM under %lld MiB)\n",
                     rp_freed/1048576.0, rp_times, (long long) rp_line_mib - 256);
             }

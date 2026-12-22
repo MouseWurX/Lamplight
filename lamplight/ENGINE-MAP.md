@@ -1768,6 +1768,18 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** drop it if upstream adds the same template; keep the test block.
 - **Tests:** `test-chat` (Cascade 3 block).
 
+### 0421-guppi-register-probe: no 0109 where the driver refuses to register the map (LLAMA_GUPPI_REGISTER_PROBE)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_probe_register` (after `env_unset`; maps the file's first 4 MiB, POSIX `mmap` / Windows `MapViewOfFile`, calls the CUDA backend's `ggml_backend_cuda_host_register` / `_unregister` by proc address), called in `guppi_plan_load`'s `LLAMA_MOE_REGISTER_RAM` / `LLAMA_MOE_PINNED_UPLOAD` loop; a refusal leaves `registered` false for the 0371/0378 pinned block.
+- **Words:** pinned instead of mapped; same words (vk-ra5/vk-ra6 md5).
+- **Re-check on rebase:** `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_backend_cuda_host_register` (0109) and its proc-address names.
+- **Tests:** `lamplight/tests/guppi.py` (0421 row).
+
+### 0394-ram-cache-pressure-log: 0393's report line once per give-back
+- **Where:** `src/llama-moe-cache.cpp` `log_stats(bool last)` (the RAM cache part; `rp_logged`), called with `true` from the destructor.
+- **Words:** log only.
+- **Re-check on rebase:** ours only (0016, 0393).
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (0394 row).
+
 ### 0393-ram-cache-pressure: the RAM cache gives RAM back by itself mid-step (LLAMA_MOE_RAM_CACHE_FREE_MIB)
 - **Where:** `src/llama-moe-cache.cpp` `rp_*` members (after `rc_bytes`), `rp_init` (called after `rc_init`), `rp_tick` (before `rc_shrink`), called after `rf_tick` in `copy()` and `ip_copy()`, and at the start of `dr_copy_flush`; report line after the RAM cache's in `log_stats`. `llama_moe_cache::set_ram_drain` (`src/llama-moe-cache.h`), set right after both `make_unique<llama_moe_cache>` in `src/llama-context.cpp` to `stream_ahead_drain`. `tools/server/server-guppi.cpp` `guppi_plan_load` (after the 0350/0363 drive block: sets the key to `ram_keep`), `guppi_live::tick` (`rc_seen_mib`, `server-guppi.h`: an engine cut starts the hold).
 - **Words:** fewer experts in RAM; the same bytes go up; same words.
