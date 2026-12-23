@@ -2903,6 +2903,200 @@ bool llama_context::set_adapter_cvec_gate(
     return res;
 }
 
+// Lamplight 0440 refusal-gate-threshold
+bool llama_context::set_adapter_cvec_gate_thresholds(const float * thr, size_t n_place, bool whole) {
+    const bool res = cvec->gate_set_thresholds(thr, n_place, whole);
+
+    sched_need_reserve = true;
+
+    return res;
+}
+
+void llama_context::gate_count(const llm_graph_result * res, const llama_ubatch & ubatch) {
+    const size_t n_place = cvec->gate_n_place();
+    const uint32_t n_tokens = ubatch.n_tokens;
+    if (n_place == 0 || n_tokens == 0) {
+        return;
+    }
+
+    // the output tokens, in the order the graph keeps them
+    std::vector<uint32_t> outs;
+    for (uint32_t i = 0; i < n_tokens; i++) {
+        if (ubatch.output && ubatch.output[i]) {
+            outs.push_back(i);
+        }
+    }
+
+    size_t n_floats = 0;
+    for (const auto & g : res->t_gate_c) {
+        n_floats += ggml_nelements(g.c);
+    }
+    gate_buf.resize(n_floats);
+    size_t off = 0;
+    for (const auto & g : res->t_gate_c) {
+        ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(sched_last(), g.c);
+        GGML_ASSERT(backend != nullptr);
+        ggml_backend_tensor_get_async(backend, g.c, gate_buf.data() + off, 0, ggml_nbytes(g.c));
+        off += ggml_nelements(g.c);
+    }
+    ggml_backend_sched_synchronize(sched_last());
+
+    const size_t n_words = (n_place + 63) / 64;
+    std::vector<uint64_t> tok_bits(n_tokens * n_words, 0);
+    std::vector<uint8_t>  place_open(n_tokens);
+    std::vector<float>    place_max(n_tokens);
+    auto stats_for = [&](llama_seq_id s) -> gate_seq_stats & {
+        auto & st = gate_stats[s];
+        if (st.n_words != n_words || st.c_max.size() != n_place) {
+            st = gate_seq_stats();
+            st.n_words = n_words;
+            st.c_max.assign(n_place, -INFINITY);
+        }
+        return st;
+    };
+
+    off = 0;
+    for (const auto & g : res->t_gate_c) {
+        const float * c = gate_buf.data() + off;
+        const int64_t rows = ggml_nelements(g.c);
+        off += rows;
+        if (g.place < 0 || (size_t) g.place >= n_place) {
+            continue;
+        }
+        const float t = cvec->gate_threshold(g.place);
+        std::fill(place_open.begin(), place_open.end(), 0);
+        std::fill(place_max.begin(), place_max.end(), -INFINITY);
+        for (int64_t r = 0; r < rows; r++) {
+            const int64_t k = r / g.per;
+            if (g.outs ? k >= (int64_t) outs.size() : k >= (int64_t) n_tokens) {
+                break;
+            }
+            const uint32_t i = g.outs ? outs[k] : (uint32_t) k;
+            place_max[i] = std::max(place_max[i], c[r]);
+            if (c[r] > t) {
+                place_open[i] = 1;
+            }
+        }
+        for (uint32_t i = 0; i < n_tokens; i++) {
+            if (place_max[i] == -INFINITY) {
+                continue; // this token has no row here
+            }
+            if (place_open[i]) {
+                tok_bits[i * n_words + g.place / 64] |= 1ull << (g.place % 64);
+            }
+            for (int32_t j = 0; j < ubatch.n_seq_id[i]; j++) {
+                auto & st = stats_for(ubatch.seq_id[i][j]);
+                st.c_max[g.place] = std::max(st.c_max[g.place], place_max[i]);
+            }
+        }
+    }
+    for (uint32_t i = 0; i < n_tokens; i++) {
+        const llama_pos pos = ubatch.pos[i];
+        if (pos < 0) {
+            continue;
+        }
+        for (int32_t j = 0; j < ubatch.n_seq_id[i]; j++) {
+            auto & st = stats_for(ubatch.seq_id[i][j]);
+            if ((size_t) pos >= st.seen.size()) {
+                st.seen.resize((size_t) pos + 1, 0);
+                st.open.resize(((size_t) pos + 1) * n_words, 0);
+            }
+            st.seen[pos] = 1;
+            std::copy_n(tok_bits.begin() + (size_t) i * n_words, n_words, st.open.begin() + (size_t) pos * n_words);
+        }
+    }
+}
+
+int32_t llama_context::get_adapter_cvec_gate_stats(llama_seq_id seq, int64_t * n_tok, int64_t * n_open,
+                                                   int64_t * open_place, float * c_max, size_t n_place) const {
+    const size_t n = cvec->gate_n_place();
+    auto it = gate_stats.find(seq);
+    const gate_seq_stats * st = it == gate_stats.end() ? nullptr : &it->second;
+    int64_t tok = 0, opened = 0;
+    std::vector<int64_t> per(n_place, 0);
+    if (st) {
+        // positions past the end of the sequence were guesses thrown away
+        llama_pos end = (llama_pos) st->seen.size() - 1;
+        if (memory) {
+            end = std::min(end, memory->seq_pos_max(seq));
+        }
+        for (llama_pos pos = 0; pos <= end; pos++) {
+            if (!st->seen[pos]) {
+                continue;
+            }
+            tok++;
+            const uint64_t * b = st->open.data() + (size_t) pos * st->n_words;
+            bool any = false;
+            for (size_t w = 0; w < st->n_words; w++) {
+                any = any || b[w] != 0;
+            }
+            opened += any;
+            for (size_t p = 0; p < n_place && p < st->n_words * 64; p++) {
+                per[p] += (b[p / 64] >> (p % 64)) & 1;
+            }
+        }
+    }
+    if (n_tok)  { *n_tok  = tok; }
+    if (n_open) { *n_open = opened; }
+    for (size_t p = 0; p < n_place; p++) {
+        if (open_place) { open_place[p] = per[p]; }
+        if (c_max)      { c_max[p] = st && p < st->c_max.size() ? st->c_max[p] : -INFINITY; }
+    }
+    return (int32_t) n;
+}
+
+// Lamplight 0449 refusal-gate-latch
+void llama_context::set_adapter_cvec_gate_latch(bool on) {
+    cvec->gate_set_latch(on);
+    sched_need_reserve = true; // the graph gets (or loses) the mask
+}
+
+void llama_context::set_adapter_cvec_gate_seq_latched(llama_seq_id seq, bool latched) {
+    cvec->gate_set_seq_latched(seq, latched); // only the mask's values change: graphs stay
+}
+
+llama_pos llama_context::get_adapter_cvec_gate_first_open(llama_seq_id seq, llama_pos from, int32_t * place) const {
+    if (place) {
+        *place = -1;
+    }
+    auto it = gate_stats.find(seq);
+    if (it == gate_stats.end()) {
+        return -1;
+    }
+    const gate_seq_stats & st = it->second;
+    llama_pos end = (llama_pos) st.seen.size() - 1;
+    if (memory) {
+        end = std::min(end, memory->seq_pos_max(seq));
+    }
+    for (llama_pos pos = std::max<llama_pos>(0, from); pos <= end; pos++) {
+        if (!st.seen[pos]) {
+            continue;
+        }
+        const uint64_t * b = st.open.data() + (size_t) pos * st.n_words;
+        for (size_t w = 0; w < st.n_words; w++) {
+            if (b[w] != 0) {
+                if (place) {
+                    int32_t bit = 0;
+                    while (((b[w] >> bit) & 1) == 0) {
+                        bit++; // no __builtin_ctzll: MSVC builds this too
+                    }
+                    *place = (int32_t) (w * 64 + bit);
+                }
+                return pos;
+            }
+        }
+    }
+    return -1;
+}
+
+void llama_context::reset_adapter_cvec_gate_stats(llama_seq_id seq) {
+    if (seq < 0) {
+        gate_stats.clear();
+    } else {
+        gate_stats.erase(seq);
+    }
+}
+
 bool llama_context::set_expert_mask(const uint8_t * keep, size_t len) {
     const auto & hparams = model.hparams;
     const size_t n_expert = hparams.n_expert;
@@ -3978,6 +4172,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         // [TAG_EXTRACT_TARGET_EMBEDDINGS]
         bool extract_all_idxs = extract_layer_inputs(res, n_tokens_prev, ubatch.n_tokens);
+
+        // Lamplight 0440 refusal-gate-threshold: count where the refusal gate opened, per sequence
+        if (!res->t_gate_c.empty()) {
+            gate_count(res, ubatch);
+        }
 
         // extract nextn embeddings before
         // only meaningful in LLAMA_POOLING_TYPE_NONE (per-token); other pooling modes are ignored.
@@ -7676,6 +7875,54 @@ int32_t llama_set_adapter_cvec_gate(
     bool res = ctx->set_adapter_cvec_gate(dirs, scales, n_place, n_embd, gated);
 
     return res ? 0 : -1;
+}
+
+// Lamplight 0440 refusal-gate-threshold
+int32_t llama_set_adapter_cvec_gate_thresholds(
+        llama_context * ctx,
+          const float * thr,
+               size_t   n_place,
+                 bool   whole) {
+    return ctx->set_adapter_cvec_gate_thresholds(thr, n_place, whole) ? 0 : -1;
+}
+
+int32_t llama_get_adapter_cvec_gate_stats(
+        llama_context * ctx,
+         llama_seq_id   seq_id,
+              int64_t * n_tok,
+              int64_t * n_open,
+              int64_t * open_place,
+                float * c_max,
+               size_t   n_place) {
+    return ctx->get_adapter_cvec_gate_stats(seq_id, n_tok, n_open, open_place, c_max, n_place);
+}
+
+void llama_reset_adapter_cvec_gate_stats(
+        llama_context * ctx,
+         llama_seq_id   seq_id) {
+    ctx->reset_adapter_cvec_gate_stats(seq_id);
+}
+
+llama_pos llama_get_adapter_cvec_gate_first_open(
+        llama_context * ctx,
+         llama_seq_id   seq_id,
+            llama_pos   from,
+              int32_t * place) {
+    return ctx->get_adapter_cvec_gate_first_open(seq_id, from, place);
+}
+
+// Lamplight 0449 refusal-gate-latch
+void llama_set_adapter_cvec_gate_latch(
+        llama_context * ctx,
+                 bool   on) {
+    ctx->set_adapter_cvec_gate_latch(on);
+}
+
+void llama_set_adapter_cvec_gate_seq_latched(
+        llama_context * ctx,
+         llama_seq_id   seq_id,
+                 bool   latched) {
+    ctx->set_adapter_cvec_gate_seq_latched(seq_id, latched);
 }
 
 int32_t llama_set_adapter_cvec(
