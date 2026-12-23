@@ -784,10 +784,11 @@ void guppi_plan_load(common_params & p) {
     // Lamplight 0444: on CUDA, Qwen 4's attention reads lists of the picked cells instead of a mask over the whole chat. Desktop
     // 5070 Ti, Dec 23 (Qwen 4 35B GSQ-RCO IQ3_XXS, MTP n-max 3, the server's default slots, one chat, 20 replies a run at a 45K chat, 3 runs each way): 103-105
     // -> 108-118 tok/s, reads 2645-2797 -> 2875-2921. The words change with it (another summing order) and repeat, so it goes
-    // on only with an MTP guesser, only on CUDA (Vulkan was slower) and only where nobody asked for several chats (one slot, or no -np), as those are untested. Set before the measures, as the
+    // on only with an MTP guesser and only on CUDA (Vulkan was slower). The lists need one chat memory: one slot, or several that
+    // share it (four chats writing at once, 6 runs each way: 82-87 -> 89-104 tok/s together). Set before the measures, as the
     // context's working memory is smaller with it. LLAMA_GUPPI_QSA_ROWS=0 off; a hand-set key wins.
     bool qsa_rows_by_guppi = false;
-    if (b.arch == "qwen4exp" && on_card && !on_vk && (p.n_parallel == 1 || p.n_parallel_auto) && env_str("LLAMA_GUPPI_QSA_ROWS") != "0" &&
+    if (b.arch == "qwen4exp" && on_card && !on_vk && (p.n_parallel == 1 || p.kv_unified) && env_str("LLAMA_GUPPI_QSA_ROWS") != "0" &&
         env_str("LLAMA_QSA_ROWS").empty() && env_str("LLAMA_KV_TIERS").empty()) {
         bool on_cuda = env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA";
         for (ggml_backend_dev_t d : gpus) {
