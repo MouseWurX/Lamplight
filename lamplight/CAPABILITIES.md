@@ -71,15 +71,15 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
-- [Brain families and file types](#brain-families-and-file-types) (34)
-- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (23)
+- [Brain families and file types](#brain-families-and-file-types) (33)
+- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (24)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (76)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (24)
-- [Server and API](#server-and-api) (48)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (45)
-- [Loading, RAM and power](#loading-ram-and-power) (11)
+- [Server and API](#server-and-api) (49)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (48)
+- [Loading, RAM and power](#loading-ram-and-power) (12)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (20)
-- [Other](#other) (41)
+- [Other](#other) (44)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -154,8 +154,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0330 refusal-dial-inkling | Inkling 2 gets control vectors and the refusal dial; the dial's names are kept (off) | `--control-vector`, `POST /context` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0410 trellis-had64 | coded experts with 64-point sides and K % 128 == 64 on the card path (CUDA), fused input side on Vulkan | `LAMPLIGHT_TRELLIS_VK_Q8_RUNS=0` | on for that brain's files | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0412 qwen4-tree-rounds | Qwen 4 checks guess trees in one pass, several chats at once; open rounds can grow (no key; callers ask) | `LLAMA_RS_REPLAY=1`, `LLAMA_TREE_GDN=1` | off | - | all | not on a card yet | FLYX | next only |
-| 0478 guesser-room | GUPPI's plan counts the MTP guesser's hidden rows and draft head, so the card keeps its free room | - | on | - | all | tests only (no card noted) | Lamplight | next only |
-| 0477 rollback-slots | chats that share a step can always take their guesses back (crash fix) | - | on | - | all | tests only (no card noted) | Lamplight | next only |
+| 0459 upstream-qwen4-fixes | Qwen 4 and Inkling 2 fixes from newer llama.cpp | - | on | - | all | card | upstream #34916, #34461, #33853 | not in a commit (notes only) |
 | 0469 gemma4-prune-mask-pos | Gemma 4 keeps every row when the attention mask is positions (on) | `LLAMA_KQ_MASK_POS=1`, `GGML_ASSERT` | off (its key turns it on) | - | all | not on a card yet | upstream | next only |
 
 ## Guessing ahead (MTP, drafts, n-gram, trees)
@@ -185,6 +184,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0413 mtp-trees | trees of guesses from an MTP head, likeliest branches first, learned as it goes (off unless LLAMA_SPEC_TREE) | `LLAMA_SPEC_TREE=<guesses>`, `LLAMA_RS_REPLAY=1`, `LLAMA_TREE_GDN=1`, `LLAMA_MTP_TREE=BEAM`, `LLAMA_SPEC_TREE` +4 | off | - | all | card | FLYX | next only |
 | 0414 server-tree-slots | every writing chat gets a guess tree, checked in one batch beside prompts (off unless LLAMA_SPEC_TREE) | `LLAMA_SPEC_TREE` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0415 tree-min-worth | guesses worth less than LLAMA_SPEC_TREE_MIN stay out of an MTP tree (off) | `LLAMA_SPEC_TREE_MIN=0..1`, `LLAMA_SPEC_TREE`, `--spec-draft-p-min` | off | - | all | card | Lamplight | next only |
+| 0465 dflash-attn-tap | DFlash drafts that read the attention's input (qwen4exp) | - | ? | - | all | not on a card yet | upstream #33695, #34791, #29286 | not in a commit (notes only) |
 
 ## Expert cache and expert memory (MoE)
 
@@ -263,9 +263,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0407 moe-backward-cuda | MUL_MAT_ID_BACK and batched GET_ROWS_BACK on CUDA | - | ? | - | CUDA | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0408 moe-backward-vulkan | MUL_MAT_ID_BACK and batched GET_ROWS_BACK on Vulkan | - | ? | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0421 guppi-register-probe | no 0109 where the driver refuses to register the map (LLAMA_GUPPI_REGISTER_PROBE) | `LLAMA_GUPPI_REGISTER_PROBE=0`, `LLAMA_MOE_REGISTER_RAM=1`, `LLAMA_GUPPI_TEST_REGISTER_REFUSED=1` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
-| 0433 vk-moe-fuse | an expert layer in two kernels (GGML_VK_MOE_FUSE=1; GUPPI on for Qwen 4 with MTP on Vulkan) | `LLAMA_GUPPI_VK_MOE_FUSE=0`, `GGML_VK_MOE_FUSE=1`, `GGML_VK_MOE_GATE_UP_TOKENS=1..8` | off | - | Vulkan | card (partly; note says some is unmeasured) | upstream #33745 | not in a commit (notes only) |
-| 0436 moe-down-sum | off unless GGML_CUDA_MOE_DOWN_SUM=1. On CUDA an expert layer ended with two kernels: the down products of the picked experts, written to... | `GGML_CUDA_MOE_DOWN_SUM=1` | off | - | all | card | upstream #33745, FLYX, Avalon | not in a commit (notes only) |
-| 0438 expert-tiles | off unless GGML_CUDA_EXPERT_TILES=1. While reading a prompt on CUDA, the work on an expert's words is cut into tiles; the leftover tile of... | `GGML_CUDA_EXPERT_TILES=1` | off | - | all | card | upstream #34805 | not in a commit (notes only) |
+| 0433 vk-moe-fuse | an expert layer in two kernels (GGML_VK_MOE_FUSE=1; GUPPI on for Qwen 4 with MTP on Vulkan) | `LLAMA_GUPPI_VK_MOE_FUSE=0`, `GGML_VK_MOE_FUSE=1`, `GGML_VK_MOE_GATE_UP_TOKENS=1..8` | off | - | Vulkan | card (partly; note says some is unmeasured) | upstream #33745 | next only |
+| 0436 moe-down-sum | off unless GGML_CUDA_MOE_DOWN_SUM=1. On CUDA an expert layer ended with two kernels: the down products of the picked experts, written to... | `GGML_CUDA_MOE_DOWN_SUM=1` | off | - | all | card | upstream #33745, FLYX, Avalon | next only |
+| 0438 expert-tiles | off unless GGML_CUDA_EXPERT_TILES=1. While reading a prompt on CUDA, the work on an expert's words is cut into tiles; the leftover tile of... | `GGML_CUDA_EXPERT_TILES=1` | off | - | all | card | upstream #34805 | next only |
 
 ## Chat memory (KV cache) and context
 
@@ -294,7 +294,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0254 kv-split-vulkan-quant | the split runs on Vulkan with a quantized cache (on, a fix) | `GGML_ASSERT` | on | - | Vulkan | not on a card yet | Lamplight | in 50 + next |
 | 0255 cuda-q2_kv-mmvq | a CUDA vector kernel for the 2-bit copy (on, speed only) | - | on | - | CUDA | not on a card yet | Lamplight | in 50 + next |
 | 0256 vulkan-q2_kv-dmmv | Vulkan vector products for q2_kv and q3_0 (on) | - | on | - | Vulkan | tests only (no card noted) | Strata | in 50 + next |
-| 0447 sparse-quant-kv | sparse attention over a quantized chat memory (GGML_CUDA_SPARSE_QUANT_KV=1; Vulkan with 0445) | `GGML_CUDA_SPARSE_QUANT_KV=1` | off | - | all | card (partly; note says some is unmeasured) | upstream #33682, #34421 | not in a commit (notes only) |
+| 0447 sparse-quant-kv | sparse attention over a quantized chat memory (GGML_CUDA_SPARSE_QUANT_KV=1; Vulkan with 0445) | `GGML_CUDA_SPARSE_QUANT_KV=1` | off | - | all | card (partly; note says some is unmeasured) | upstream #33682, #34421 | next only |
 
 ## Server and API
 
@@ -348,6 +348,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0424 guppi-idx-slot-pools | GUPPI turns 0420 on with several slots | `LLAMA_GUPPI_IDX_SLOT_POOLS=0`, `LLAMA_IDX_SLOT_POOLS=1` | on | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0425 guppi-cuda-own-step | Qwen 4 on CUDA reads with its own step, no borrowed reading | `LLAMA_GUPPI_CUDA_BORROW=1`, `LLAMA_MOE_CACHE_BORROW=0`, `LLAMA_MOE_CACHE_BORROW`, `LLAMA_GUPPI_TEST_BACKEND=CUDA` | on | - | CUDA | card | Lamplight | next only |
 | 0427 guppi-slot-chat-floor | several chats share one chat memory (-kvu) with the one-chat floor | `LLAMA_GUPPI_SLOT_UNIFIED=0`, `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0`, `LLAMA_GUPPI_SLOT_CHAT_FLOOR`, `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_SHELF=1` +1 | on | - | all | card | upstream | next only |
+| 0463 upstream-server-fixes | server and chat fixes from newer llama.cpp | - | on | - | all | tests only (no card noted) | upstream #33777, #30367, #30997 | not in a commit (notes only) |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -390,14 +391,17 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0417 gdn-fuse | a delta-net layer's conv state and inputs in the kernels that read them, CUDA (GGML_CUDA_GDN_FUSE=0 off) | `GGML_CUDA_GDN_FUSE=0` | on | - | all | card | upstream #33868, #34076, #34386 | next only |
 | 0418 vk-gdn-fuse | the same on Vulkan (GGML_VK_GDN_FUSE=0 off) | `GGML_VK_GDN_FUSE=0`, `LLAMA_GUPPI_STEP_SHARE` | on | - | Vulkan | card | Lamplight | next only |
 | 0419 vk-gdn-slots-cm | long steps with rollback slots on the chunked delta-net kernel (GGML_VK_GDN_SLOTS_CM=1) | `GGML_VK_GDN_SLOTS_CM=1` | off | - | Vulkan | card | Lamplight | next only |
-| 0430 hc-gate-fuse | sigmoid and scale inside the hyper-connection kernel when the input scale is shared (off unless GGML_CUDA_HC_GATE_FUSE=1, GGML_VK_HC_GATE_FUSE=1) | `GGML_CUDA_HC_GATE_FUSE=1`, `GGML_VK_HC_GATE_FUSE=1` | off | - | all | card | upstream #33707, #33710 | not in a commit (notes only) |
-| 0431 vk-top-k-mask | Qwen 4's selection mask in one Vulkan kernel (GGML_VK_TOP_K_MASK=0 off) | `GGML_VK_TOP_K_MASK=0` | on | - | Vulkan | card | Lamplight | not in a commit (notes only) |
-| 0432 vk-graph-replay | a graph that repeats submits its recorded commands again (GGML_VK_GRAPH_REPLAY=1) | `GGML_VK_GRAPH_REPLAY=1`, `GGML_VK_PERF_LOGGER` | off | - | Vulkan | card | upstream #34011 | not in a commit (notes only) |
-| 0441 vk-short-rows | off unless GGML_VK_SHORT_ROWS=1. A row lookup on Vulkan ran 512 threads along one row, so short rows (the sparse attention's 128-wide... | `GGML_VK_SHORT_ROWS=1` | off | - | Vulkan | card | upstream #34419 | not in a commit (notes only) |
-| 0442 vk-topk-regs | off unless GGML_VK_TOPK_REGS=1. The Vulkan kernel that picks a word's experts looped up to a count that the driver only knew at run time... | `GGML_VK_TOPK_REGS=1` | off | - | Vulkan | card | upstream #33170 | not in a commit (notes only) |
-| 0445 vk-fa-rows | Vulkan flash attention over row lists (GGML_VK_FA_ROWS=1) | `GGML_VK_FA_ROWS=1` | off | - | Vulkan | card | upstream #33172 | not in a commit (notes only) |
-| 0446 vk-top-k-rows | the lists made on the card, and faster tiles over them | `LLAMA_QSA_ROWS=1`, `GGML_VK_FA_ROWS=1`, `GGML_VK_FA_QTOK_FOLD_DISABLE=1` | off (its key turns it on) | - | Vulkan | card | upstream #34421 | not in a commit (notes only) |
+| 0430 hc-gate-fuse | sigmoid and scale inside the hyper-connection kernel when the input scale is shared (off unless GGML_CUDA_HC_GATE_FUSE=1, GGML_VK_HC_GATE_FUSE=1) | `GGML_CUDA_HC_GATE_FUSE=1`, `GGML_VK_HC_GATE_FUSE=1` | off | - | all | card | upstream #33707, #33710 | next only |
+| 0431 vk-top-k-mask | Qwen 4's selection mask in one Vulkan kernel (GGML_VK_TOP_K_MASK=0 off) | `GGML_VK_TOP_K_MASK=0` | on | - | Vulkan | card | Lamplight | next only |
+| 0432 vk-graph-replay | a graph that repeats submits its recorded commands again (GGML_VK_GRAPH_REPLAY=1) | `GGML_VK_GRAPH_REPLAY=1`, `GGML_VK_PERF_LOGGER` | off | - | Vulkan | card | upstream #34011 | next only |
+| 0441 vk-short-rows | off unless GGML_VK_SHORT_ROWS=1. A row lookup on Vulkan ran 512 threads along one row, so short rows (the sparse attention's 128-wide... | `GGML_VK_SHORT_ROWS=1` | off | - | Vulkan | card | upstream #34419 | next only |
+| 0442 vk-topk-regs | off unless GGML_VK_TOPK_REGS=1. The Vulkan kernel that picks a word's experts looped up to a count that the driver only knew at run time... | `GGML_VK_TOPK_REGS=1` | off | - | Vulkan | card | upstream #33170 | next only |
+| 0445 vk-fa-rows | Vulkan flash attention over row lists (GGML_VK_FA_ROWS=1) | `GGML_VK_FA_ROWS=1` | off | - | Vulkan | card | upstream #33172 | next only |
+| 0446 vk-top-k-rows | the lists made on the card, and faster tiles over them | `LLAMA_QSA_ROWS=1`, `GGML_VK_FA_ROWS=1`, `GGML_VK_FA_QTOK_FOLD_DISABLE=1` | off (its key turns it on) | - | Vulkan | card | upstream #34421 | next only |
 | 0450 vk-topk-ballot | top-k search counts its ranges with subgroup ballots (GGML_VK_TOPK_BALLOT=1, off) | `GGML_VK_TOPK_BALLOT=1` | off | - | Vulkan | card | Lamplight | next only |
+| 0461 upstream-cuda-fixes | CUDA fixes from newer llama.cpp | - | on | - | CUDA | tests only (no card noted) | upstream #34163, #35567, #35572 | not in a commit (notes only) |
+| 0462 upstream-vulkan-fixes | Vulkan fixes from newer llama.cpp | - | on | - | Vulkan | tests only (no card noted) | upstream #32725, #32727, #34489 | not in a commit (notes only) |
+| 0464 upstream-host-fixes | planner and scheduler fixes from newer llama.cpp | - | on | - | all | card | upstream #30523, #34898, #33716 | not in a commit (notes only) |
 
 ## Loading, RAM and power
 
@@ -414,6 +418,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0390 ram-cache-keep-4g | the RAM cache keeps 4 GB free after the load again (LLAMA_MOE_RAM_CACHE_KEEP_MIB) | `LLAMA_MOE_RAM_CACHE_KEEP_MIB` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0393 ram-cache-pressure | the RAM cache gives RAM back by itself mid-step (LLAMA_MOE_RAM_CACHE_FREE_MIB) | `LLAMA_GUPPI_RAM_CACHE_LIVE=0`, `LLAMA_MOE_RAM_CACHE_FREE_MIB`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_CACHE_HOLD_MS`, `LLAMA_MOE_RAM_CACHE_FREE_TEST_AVAIL_MIB` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0394 ram-cache-pressure-log | 0393's report line once per give-back | - | ? | - | all | card | Lamplight | next only |
+| 0479 table-window-maps | the word-table window stays one mapping (on with 0030) | `LLAMA_TABLE_DIRECT=1` | off (its key turns it on) | - | all | tests only (no card noted) | Lamplight | next only |
 
 ## Tools, maps and test kits
 
@@ -473,18 +478,21 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0426 prefetch-file-read | a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off) | `LLAMA_PROMPT_PREFETCH_READ=1`, `LLAMA_PROMPT_PREFETCH=1` | off | - | all | card | Lamplight | next only |
 | 0428 export-graph-ops-nextn | test-export-graph-ops takes --nextn (lab tool) | `--nextn` | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
 | 0429 grad-stats-save | save() sizes its pool with each tensor's padding | `GGML_MEM_ALIGN` | ? | - | all | tests only (no card noted) | Lamplight | next only |
-| 0434 mv-group | off unless GGML_CUDA_MV_GROUP=1. On CUDA, while writing (rounds of 1 to 4 tokens), matrix products that read the same input (query, key... | `GGML_CUDA_MV_GROUP=1`, `GGML_CUDA_GRAPH_OPT=1` | off | - | all | card | upstream #34307, FLYX | not in a commit (notes only) |
-| 0435 cache-gate-up | off unless GGML_CUDA_CACHE_GATE_UP=1. Lamplight's own. CUDA has one kernel for an expert's gate and up products with the activation, but... | `GGML_CUDA_CACHE_GATE_UP=1` | off | - | all | card | Lamplight | not in a commit (notes only) |
-| 0437 gate-split | off unless GGML_CUDA_GATE_SPLIT=1. On CUDA, a fused gate + up product of short rows read both weight matrices in one loop; with the key it... | `GGML_CUDA_GATE_SPLIT=1` | off | - | all | card | upstream #33019 | not in a commit (notes only) |
-| 0439 f32-few-rows | off unless GGML_CUDA_F32_FEW_ROWS=1. Float (F32) matrices of few rows and at least 1024 columns, multiplied by up to 8 columns, run on... | `GGML_CUDA_F32_FEW_ROWS=1` | off | - | all | card | upstream #34348 | not in a commit (notes only) |
-| 0440 refusal-gate-threshold | the refusal dial opens only above a threshold per place, and says when it opened (off) | `--refusal-dial`, `--reasoning-effort`, `--chat-template-kwargs` | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
-| 0443 concat-one-launch | off unless GGML_CUDA_CONCAT_BATCH=1. Joining two tensors on CUDA took one launch per slice of the outer dimension; with the key all slices... | `GGML_CUDA_CONCAT_BATCH=1` | off | - | all | card | upstream #33463 | not in a commit (notes only) |
-| 0444 qsa-rows | Qwen 4 attends over lists of picked cells (LLAMA_QSA_ROWS=1; GUPPI on for Qwen 4 with MTP on CUDA) | `LLAMA_GUPPI_QSA_ROWS=0`, `LLAMA_QSA_ROWS=1`, `LLAMA_KV_TIERS` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | upstream #33007 | not in a commit (notes only) |
+| 0434 mv-group | off unless GGML_CUDA_MV_GROUP=1. On CUDA, while writing (rounds of 1 to 4 tokens), matrix products that read the same input (query, key... | `GGML_CUDA_MV_GROUP=1`, `GGML_CUDA_GRAPH_OPT=1` | off | - | all | card | upstream #34307, FLYX | next only |
+| 0435 cache-gate-up | off unless GGML_CUDA_CACHE_GATE_UP=1. Lamplight's own. CUDA has one kernel for an expert's gate and up products with the activation, but... | `GGML_CUDA_CACHE_GATE_UP=1` | off | - | all | card | Lamplight | next only |
+| 0437 gate-split | off unless GGML_CUDA_GATE_SPLIT=1. On CUDA, a fused gate + up product of short rows read both weight matrices in one loop; with the key it... | `GGML_CUDA_GATE_SPLIT=1` | off | - | all | card | upstream #33019 | next only |
+| 0439 f32-few-rows | off unless GGML_CUDA_F32_FEW_ROWS=1. Float (F32) matrices of few rows and at least 1024 columns, multiplied by up to 8 columns, run on... | `GGML_CUDA_F32_FEW_ROWS=1` | off | - | all | card | upstream #34348 | next only |
+| 0440 refusal-gate-threshold | the refusal dial opens only above a threshold per place, and says when it opened (off) | `--refusal-dial`, `--reasoning-effort`, `--chat-template-kwargs` | off | - | all | not on a card yet | Lamplight | next only |
+| 0443 concat-one-launch | off unless GGML_CUDA_CONCAT_BATCH=1. Joining two tensors on CUDA took one launch per slice of the outer dimension; with the key all slices... | `GGML_CUDA_CONCAT_BATCH=1` | off | - | all | card | upstream #33463 | next only |
+| 0444 qsa-rows | Qwen 4 attends over lists of picked cells (LLAMA_QSA_ROWS=1; GUPPI on for Qwen 4 with MTP on CUDA) | `LLAMA_GUPPI_QSA_ROWS=0`, `LLAMA_QSA_ROWS=1`, `LLAMA_KV_TIERS` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | upstream #33007 | next only |
 | 0448 lamplight-logo | our own logo in the README and the web UI (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
 | 0449 refusal-gate-latch | the refusal dial decides once from the prompt, then the whole reply has the gate or none (off) | `--refusal-dial`, `--n-predict`, `--min-gap`, `--best`, `--harmful` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0452 root-cleanup | llama.cpp's files in `llama.cpp/`, a clean top folder (no engine change) | - | ? | - | all | ? (note says nothing) | upstream | next only |
 | 0454 replay-first-parent | moving to a newer llama.cpp goes one merged pull request at a time (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
 | 0457 table-read-probe | test-table-read times scattered table reads (lab tool) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
+| 0460 kpool-keep | an edit at the end of the chat keeps the indexer's earlier pools (qwen4exp) | `LLAMA_KPOOL_KEEP=0` | off (its key turns it on) | - | all | tests only (no card noted) | upstream #32137 | not in a commit (notes only) |
+| 0477 rollback-slots | chats that share a step can always take their guesses back (on) | - | on | - | all | card | upstream | next only |
+| 0478 guesser-room | the plan counts the guesser's hidden rows and draft head (on) | `LLAMA_DRAFT_HEAD=full` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 
@@ -507,4 +515,25 @@ Taken out because a card test showed they lose. Their keys do nothing now; stop 
 
 Built and tested on their branches, but not merged: no release and not on lamplight. Don't rely on them yet.
 
+| PR | Title | Draft |
+|---|---|---|
+| [215](https://github.com/MouseWurX/Lamplight/pull/215) | Lamplight 0479 table-window-maps: the word-table window stays one mapping | true |
+| [211](https://github.com/MouseWurX/Lamplight/pull/211) | Lamplight 0476 guppi-vk-whole-spare | true |
+| [84](https://github.com/MouseWurX/Lamplight/pull/84) | Lamplight 0307-0311 quality dials: expert groups, expert skip, row tiers, WickBook experts (all off) | true |
+| [83](https://github.com/MouseWurX/Lamplight/pull/83) | Lamplight 0305-0306: word-table row mask + read counts (A11, A11b) and hot rows in RAM (A13), off | true |
+| [79](https://github.com/MouseWurX/Lamplight/pull/79) | Lamplight 0304 wickbook: run the Models project's WickBook code-book weights | true |
+| [72](https://github.com/MouseWurX/Lamplight/pull/72) | Lamplight 0302 ab-suites: Avalon vs Lamplight A/B and card test of every off-by-default key | true |
+| [69](https://github.com/MouseWurX/Lamplight/pull/69) | Lamplight 0299 grow-load: answer while the brain still downloads (off) | true |
+| [60](https://github.com/MouseWurX/Lamplight/pull/60) | Lamplight 0293 kv-tiers-qsa: Progressive Memory on Qwen 4 (QSA + MTP) | true |
+| [58](https://github.com/MouseWurX/Lamplight/pull/58) | Lamplight 0295 + 0301: faster, word-exact MTP checks on Vulkan (WIP) | true |
+| [57](https://github.com/MouseWurX/Lamplight/pull/57) | Lamplight 0288 cuda-exact-rounds, 0289 mtp-fuse-state-row, 0290 draft-head-top1, 0292 cuda-exact-products + CUDA bench kit | true |
+| [56](https://github.com/MouseWurX/Lamplight/pull/56) | AMD bench kit (ROCm + Vulkan) | true |
+| [52](https://github.com/MouseWurX/Lamplight/pull/52) | Lamplight 0284 lossless-defaults: six lossless speed keys on by default | true |
+| [47](https://github.com/MouseWurX/Lamplight/pull/47) | Lamplight 0176-0179: looped cores (Qwen3.5 dense, qwen4exp) and LoopCD hidden + logits (all off) | true |
+| [46](https://github.com/MouseWurX/Lamplight/pull/46) | Lamplight 0172 expert-split: busy and rare experts get their own types | true |
+| [45](https://github.com/MouseWurX/Lamplight/pull/45) | Lamplight 0278 cache-ram-live: RAM cache of chats sized live | true |
+| [14](https://github.com/MouseWurX/Lamplight/pull/14) | Lamplight 0170: SCUT repair packets only where they help (from Bob #272) | true |
+| [9](https://github.com/MouseWurX/Lamplight/pull/9) | Lamplight 0168 dense-node-room + 0169 glm-turn-ends | true |
+| [8](https://github.com/MouseWurX/Lamplight/pull/8) | Lamplight 0166 expert-tie: tied experts (size half of a looped brain) | true |
+| [2](https://github.com/MouseWurX/Lamplight/pull/2) | Lamplight 0152-0153: faster processor experts, suffix guesses (both off) | true |
 
