@@ -1,0 +1,4 @@
+pod s0ui3ifrrdlq1h
+price 1.39
+minutes 1.3
+spent_usd_about 0.03

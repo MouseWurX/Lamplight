@@ -1,1 +1,6 @@
-waiting: no card free on RunPod yet; trying again every 10 min until the request is 6 h old (last answer: COMMUNITY NVIDIA GeForce RTX 5090: HTTP 400 {"detail":"There are no longer any instances available with the requested specifications. Please refresh and try again.","status":400,"title":"Bad Request"})
+CHECK - card size test: pod C stopped (exit 1): TIER SWEEP FAILED vulkan: the card is not a Vulkan device (vulkaninfo.log; the pod needs NVIDIA_DRIVER_CAPABILITIES=all)
+result path: first live delta written (05060285f327); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: NVIDIA GeForce RTX 5090, 32607 MiB, 595.112.13, 12.0
+pod: 256 vCPU, 503 GB RAM, disk free 90G, rate $?/h, cap $3.5
+vulkan: no NVIDIA Vulkan driver in the image; installing libnvidia-gl-595 for driver 595.112.13
+TIER SWEEP FAILED vulkan: the card is not a Vulkan device (vulkaninfo.log; the pod needs NVIDIA_DRIVER_CAPABILITIES=all)
