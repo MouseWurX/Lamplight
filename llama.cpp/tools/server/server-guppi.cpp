@@ -412,6 +412,7 @@ struct guppi_measure {
     std::vector<int64_t> need, ctx, cmp, free, total; // per card, bytes
     std::vector<std::string> name;
     int64_t host_need = 0;
+    int64_t shared_mib = 0; // Lamplight 0466: the guesser's working memory that lies inside the main brain's
     int64_t extra_mib = 0; // what the guesser (a draft brain or an MTP head's context) adds on the cards
 };
 
@@ -455,7 +456,24 @@ static void guppi_add_guesser(const common_params & p, int64_t n_ctx, ggml_type 
         cpd.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
     }
     try {
-        const auto rows = common_fit_measure(pd.model.get_paths(), &mpd, &cpd, nullptr, nullptr, GGML_LOG_LEVEL_ERROR);
+        auto rows = common_fit_measure(pd.model.get_paths(), &mpd, &cpd, nullptr, nullptr, GGML_LOG_LEVEL_ERROR);
+        // Lamplight 0466: the guesser runs in the main brain's working memory when that holds it on every card (the same
+        // rule as llama_context::sched_new_child, which keeps it inside what the own step needs)
+        if (env_num("LLAMA_SHARE_COMPUTE_BUFFERS", 0) != 0 && env_num("LLAMA_MOE_CACHE_BORROW_WRITE", 0) == 0) {
+            bool fits = true;
+            for (const auto & r : rows) {
+                if (r.kind == common_memory_breakdown_row::DEVICE) {
+                    const auto it = std::find(m.name.begin(), m.name.end(), r.name);
+                    fits = fits && it != m.name.end() && (int64_t) r.compute <= m.cmp[it - m.name.begin()];
+                }
+            }
+            for (auto & r : rows) {
+                if (fits && r.kind == common_memory_breakdown_row::DEVICE) {
+                    m.shared_mib += (int64_t) r.compute >> 20;
+                    r.compute = 0;
+                }
+            }
+        }
         for (const auto & r : rows) {
             const int64_t model = mtp ? 0 : (int64_t) r.model;
             if (r.kind == common_memory_breakdown_row::DEVICE) {
@@ -645,6 +663,12 @@ void guppi_plan_load(common_params & p) {
         mtp_by_guppi = true;
         notes.push_back("MTP drafting on (the brain carries Qwen 4's MTP head; draft n-max " +
                         std::to_string(p.speculative.draft.n_max) + "; LLAMA_GUPPI_MTP=0 turns it off)");
+    }
+    // Lamplight 0466: the guesser runs in the main brain's working memory (llama-context.cpp share-work), and the plan
+    // counts it so. Off until it wins on a card: LLAMA_GUPPI_SHARE_WORK=1. A hand-set key stays.
+    if (env_num("LLAMA_GUPPI_SHARE_WORK", 0) != 0 && guppi_has_guesser(p) && env_str("LLAMA_SHARE_COMPUTE_BUFFERS").empty()) {
+        env_set("LLAMA_SHARE_COMPUTE_BUFFERS", "1");
+        notes.push_back("the guesser runs in the main brain's working memory (LLAMA_SHARE_COMPUTE_BUFFERS=1, 0466)");
     }
 
     const bool turbo     = env_on("LLAMA_GUPPI_TURBO");
@@ -1289,9 +1313,11 @@ void guppi_plan_load(common_params & p) {
 
     // check the pick with the real measure (rings and their working memory included); smaller if it doesn't fit
     int64_t guesser_mib = 0;
+    int64_t guesser_shared_mib = 0;
     for (int tries = 0; tries < 3; ++tries) {
         const guppi_measure m = guppi_measure_at(p, mp, n, pick, ub);
         guesser_mib = m.extra_mib;
+        guesser_shared_mib = m.shared_mib;
         if (!m.ok || (on_card && m.need.size() != avail.size())) {
             break;
         }
@@ -1435,7 +1461,8 @@ void guppi_plan_load(common_params & p) {
 
     if (guppi_has_guesser(p)) {
         notes.push_back("the guesser (" + std::string(p.speculative.has_dft() ? "draft brain" : "MTP head") +
-                        ") counted: " + std::to_string(guesser_mib) + " MiB on the card(s)");
+                        ") counted: " + std::to_string(guesser_mib) + " MiB on the card(s)" + (guesser_shared_mib > 0 ?
+                        ", its other " + std::to_string(guesser_shared_mib) + " MiB inside the main brain's working memory (0466)" : ""));
     }
 
     // ---- apply ----

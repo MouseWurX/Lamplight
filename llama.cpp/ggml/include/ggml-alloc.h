@@ -79,6 +79,8 @@ GGML_API size_t ggml_gallocr_get_plan_size(ggml_gallocr_t galloc, int buffer_id)
 // buffer again: graphs allocated by galloc before that are gone
 GGML_API void     ggml_gallocr_set_owner(ggml_gallocr_t galloc, ggml_gallocr_t owner);
 GGML_API uint64_t ggml_gallocr_get_buffers_gen(ggml_gallocr_t galloc);
+// Lamplight 0466: galloc's graphs may use at most max_sizes[i] bytes of the owner's buffer i (SIZE_MAX: all of it)
+GGML_API void     ggml_gallocr_set_owner_limits(ggml_gallocr_t galloc, const size_t * max_sizes);
 
 // Utils
 // Create a buffer and allocate all the tensors in a ggml_context

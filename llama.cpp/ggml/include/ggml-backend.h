@@ -383,6 +383,10 @@ extern "C" {
     // two never compute at the same time. ggml_backend_sched_alloc_graph fails if a graph doesn't fit in them
     GGML_API ggml_backend_sched_t ggml_backend_sched_new_shared(ggml_backend_sched_t owner, size_t graph_size);
     GGML_API uint64_t             ggml_backend_sched_get_buffers_gen(ggml_backend_sched_t sched);
+    // Lamplight 0466: a scheduler with backends of its own (the same devices as parent's, in the same order) whose graphs
+    // lie in parent's compute buffers, at most max_sizes[i] bytes of buffer i. The caller synchronizes one before the other
+    // uses the buffers. Reserving or allocating a graph that doesn't fit fails. It must be freed or left alone once parent is freed
+    GGML_API ggml_backend_sched_t ggml_backend_sched_new_child(ggml_backend_sched_t parent, ggml_backend_t * backends, size_t graph_size, bool op_offload, const size_t * max_sizes);
     GGML_API size_t               ggml_backend_sched_get_graph_size (ggml_backend_sched_t sched); // the graph size it was made for
 
     GGML_API void                 ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node, ggml_backend_t backend);

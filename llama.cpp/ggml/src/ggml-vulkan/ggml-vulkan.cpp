@@ -4600,11 +4600,18 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         const uint32_t gdn_shmem = device->properties.limits.maxComputeSharedMemorySize;
 #if defined(VK_NV_cooperative_matrix2) && defined(GGML_VULKAN_COOPMAT2_GLSLC_SUPPORT) && defined(GGML_VULKAN_BFLOAT16_GLSLC_SUPPORT)
         if (gdn_chunked && device->coopmat2 && device->coopmat2_gdn_support) {
+            // Lamplight 0467: GGML_VK_GDN_CM2_V2=1 for upstream's newer shader (#32860)
+            const char * v2_env = getenv("GGML_VK_GDN_CM2_V2");
+            const bool   v2     = v2_env != nullptr && atoi(v2_env) != 0;
             ggml_vk_create_pipeline(device, device->pipeline_gated_delta_net_cm[0],
-                "gated_delta_net_f32_cm2", gated_delta_net_f32_cm2_len, gated_delta_net_f32_cm2_data,
+                v2 ? "gated_delta_net_f32_v2_cm2"     : "gated_delta_net_f32_cm2",
+                v2 ? gated_delta_net_f32_v2_cm2_len   : gated_delta_net_f32_cm2_len,
+                v2 ? (const void *) gated_delta_net_f32_v2_cm2_data : (const void *) gated_delta_net_f32_cm2_data,
                 "main", 7, sizeof(vk_op_gated_delta_net_push_constants), {1, 1, 1}, {}, 1, true, true, 32);
             ggml_vk_create_pipeline(device, device->pipeline_gated_delta_net_cm[1],
-                "gated_delta_net_f32_cm2_rep", gated_delta_net_f32_cm2_rep_len, gated_delta_net_f32_cm2_rep_data,
+                v2 ? "gated_delta_net_f32_v2_cm2_rep"   : "gated_delta_net_f32_cm2_rep",
+                v2 ? gated_delta_net_f32_v2_cm2_rep_len : gated_delta_net_f32_cm2_rep_len,
+                v2 ? (const void *) gated_delta_net_f32_v2_cm2_rep_data : (const void *) gated_delta_net_f32_cm2_rep_data,
                 "main", 11, sizeof(vk_op_gated_delta_net_push_constants), {1, 1, 1}, {}, 1, true, true, 32);
         }
 #endif
