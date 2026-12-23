@@ -241,9 +241,12 @@ async function kitKnowsNpc(ref) {
   return npcKit.get(ref);
 }
 const held_ = new Set(); // runs held behind a test of the same commit (logged once)
+// a request from a workflow without cap_set and with cap 4 took the old default: it gets the new one
+const capAsked = (req) => req.cap_set === true || (req.cap_set === undefined && +req.cap > 0 && +req.cap !== 4);
+// 0456: chosen cards with a cap of their own get one pod only: its cap is the whole spend, so no second pod on a retry
+const onePod = (req) => !!req.cards && capAsked(req);
 async function job(req) {
-  // a request from a workflow without cap_set and with cap 4 took the old default: it gets the new one
-  const asked = req.cap_set === true || (req.cap_set === undefined && +req.cap > 0 && +req.cap !== 4);
+  const asked = capAsked(req);
   const run = String(req.run), cap = Math.min(Math.max(asked ? +req.cap : DEFAULT_CAP, 0.5), MAX_CAP);
   const maxp = Math.max(MAXP, Math.min(+req.max_price || 0, 3));
   const capMin = req.cards ? Math.floor(cap / maxp * 60) : Math.min(Math.floor(cap / maxp * 60), HARD_MIN);   // 0360: no HARD_MIN for chosen cards
@@ -379,13 +382,13 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP, byPrice = false)
       "Lamplight stand-in bench: CHECK - stopped before the end (cost cap or the pod stopped answering); results so far below");
     if (String(files["summary.txt"]).startsWith("retry-pod:")) {   // a bad pod: one more try on another
       const n = (badpod.get(run) || 0) + 1; badpod.set(run, n);
-      if (n <= 1) { again = true; waiting.set(run, Date.now()); log(`run ${run}: ${String(files["summary.txt"]).slice(10).trim()}; renting another (try 2 of 2)`); }
-      files["summary.txt"] = n <= 1 ? `waiting: ${String(files["summary.txt"]).slice(10).trim()}; trying once more on another pod\n` : `Lamplight stand-in bench: CHECK - ${String(files["summary.txt"]).slice(10).trim()}, twice; nothing was run\n`;
+      if (n <= 1 && !onePod(req)) { again = true; waiting.set(run, Date.now()); log(`run ${run}: ${String(files["summary.txt"]).slice(10).trim()}; renting another (try 2 of 2)`); }
+      files["summary.txt"] = n <= 1 && !onePod(req) ? `waiting: ${String(files["summary.txt"]).slice(10).trim()}; trying once more on another pod\n` : `Lamplight stand-in bench: CHECK - ${String(files["summary.txt"]).slice(10).trim()}${onePod(req) ? " (own cap: one pod only, 0456)" : ", twice"}; nothing was run\n`;
     }
     if (String(files["summary.txt"]).startsWith("retry:")) {
       const n = (novk.get(run) || 0) + 1; novk.set(run, n);
-      if (n <= 2) { again = true; waiting.set(run, Date.now()); log(`run ${run}: no NVIDIA Vulkan on that pod; renting another (try ${n + 1} of 3)`); }
-      else files["summary.txt"] = "Lamplight stand-in bench: CHECK - no NVIDIA Vulkan on 3 pods in a row; nothing was run\n";
+      if (n <= 2 && !onePod(req)) { again = true; waiting.set(run, Date.now()); log(`run ${run}: no NVIDIA Vulkan on that pod; renting another (try ${n + 1} of 3)`); }
+      else files["summary.txt"] = `Lamplight stand-in bench: CHECK - no NVIDIA Vulkan on ${onePod(req) ? "the pod (own cap: one pod only, 0456)" : "3 pods in a row"}; nothing was run\n`;
     }
     pushResults(folder, files, `stand-in results: ${req.branch} ${String(req.ref).slice(0, 8)} (run ${run})`);
     log(`run ${run}: done, about ${mins.toFixed(0)} min, $${(mins / 60 * price).toFixed(2)}; results in ${folder}`);
@@ -469,9 +472,9 @@ for (;;) {
           const claimed = podOf(path.join(resDir, "runs", mine, "CLAIMED"));
           await sweep(run, claimed);
           const again = fs.existsSync(path.join(resDir, "runs", mine, "cut-off.txt"));   // one rerun at most
-          if (again || (req.queued && (Date.now() - Date.parse(req.queued)) / 3600e3 >= MAX_AGE_H)) {
+          if (again || onePod(req) || (req.queued && (Date.now() - Date.parse(req.queued)) / 3600e3 >= MAX_AGE_H)) {
             done.add(run); saveDone();
-            pushResults(`runs/${mine}`, { "summary.txt": `CHECK - cut off mid-run when the dispatcher stopped${again ? " twice" : `, and the request is over ${MAX_AGE_H} h old`}; push Standin: go again to rerun\n` }, `stand-in ${run}: cut off, not run again`);
+            pushResults(`runs/${mine}`, { "summary.txt": `CHECK - cut off mid-run when the dispatcher stopped${again ? " twice" : onePod(req) ? " (own cap: one pod only, 0456)" : `, and the request is over ${MAX_AGE_H} h old`}; push Standin: go again to rerun\n` }, `stand-in ${run}: cut off, not run again`);
             continue;
           }
           folders.set(run, `runs/${mine}`); waiting.set(run, 0); done.delete(run);

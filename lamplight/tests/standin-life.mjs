@@ -1,11 +1,12 @@
-// Lamplight 0453 test: how long the stand-in dispatcher lets a pod live, run offline against a pretend RunPod.
+// Lamplight 0453/0455/0456 test: how long the stand-in dispatcher lets a pod live, run offline against a pretend RunPod.
 // The real dispatch.mjs runs once (ONCE=1) on a local git origin with one queued request, with its RunPod calls sent to
 // a local server. One "minute" is MIN_MS (200 ms) so the caps end in seconds. The pretend pods never say DONE, so every
 // pod must be deleted by the dispatcher's own cost cap.
 //   node lamplight/tests/standin-life.mjs <checkout>
 // Checks: a pod with its own cap on its own cards lives cap / (listed price + disk) and is told so (CAP_MIN); a card
 // listed over $1.50/h is skipped before renting; no listed price (a CPU pod, or the lookup fails) = the old cap / $1.50;
-// a card request without its own cap keeps the old life; a request's own cards go card first, then cloud (0455); a cap over $4 is cut to $4; every pod is deleted at its cap.
+// a card request without its own cap keeps the old life; a request's own cards go card first, then cloud (0455); a cap over $4 is cut to $4; every pod is deleted at its cap;
+// an own-cap pod that restarts mid-run gets no second pod (0456).
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs"; import http from "node:http"; import os from "node:os"; import path from "node:path";
 const root = path.resolve(process.argv[2] || ".");
@@ -28,6 +29,7 @@ fs.writeFileSync(path.join(work, "requests", "77.json"), JSON.stringify(req)); g
 const listed = { "NVIDIA GeForce RTX 3090": 2.0, "NVIDIA RTX A5000": 1.0, "NVIDIA GeForce RTX 4090": 0.7, "NVIDIA L4": 1.4, "NVIDIA RTX A6000": 0.49 };   // A40: lookup fails
 const real = { "NVIDIA RTX A5000": 1.0, "NVIDIA A40": 0.44, "NVIDIA GeForce RTX 4090": 0.7, "NVIDIA L4": 1.4, cpu: 0.2 };
 const pods = new Map(); let n = 0; const asked = [];
+const cpuPods = () => [...pods.values()].filter((p) => p.card === "cpu").length;
 const srv = http.createServer((q, r) => {
   let body = ""; q.on("data", (d) => (body += d)); q.on("end", () => {
     const send = (code, o) => { r.writeHead(code, { "content-type": "application/json" }); r.end(typeof o === "string" ? o : JSON.stringify(o)); };
@@ -47,7 +49,10 @@ const srv = http.createServer((q, r) => {
     const m = q.url.match(/^\/v2\/pods\/(\w+)$/);
     if (m) { const p = pods.get(m[1]); if (q.method === "DELETE") { if (p && !p.deleted) p.deleted = Date.now(); return send(200, {}); }
       return send(200, { desiredStatus: p && p.deleted ? "TERMINATED" : "RUNNING" }); }
-    if (/^\/pod\/\w+\/STATUS$/.test(q.url)) return send(200, "booting 00:00\nrunning 00:01\n");
+    const st = q.url.match(/^\/pod\/(\w+)\/STATUS$/);
+    if (st) { const p = pods.get(st[1]); p.polls = (p.polls || 0) + 1;   // 0456: the first CPU pod restarts mid-run
+      if (p.card === "cpu" && p.polls > 4 && cpuPods() === 1) return send(200, "booting 00:00\n");
+      return send(200, "booting 00:00\nrunning 00:01\n"); }
     if (/\/pod-bench\.sh$/.test(q.url)) return send(200, "compute_cap CARCH");
     return send(404, "no");
   });
@@ -73,7 +78,11 @@ check("3090 listed over $1.50/h: skipped before renting, A5000 rented", !asked.s
 const want1 = Math.floor(0.5 / (1.0 + 0.015) * 60);   // 29, the old life was 0.5 / 1.5 * 60 = 20
 check(`own cap by listed price: pod told CAP_MIN ${want1}`, c1 && c1.cap_min === want1, c1 && c1.cap_min);
 check("own cap by price: deleted at its cap, not before, not long after", lived(c1) > want1 && lived(c1) < want1 + 6, lived(c1).toFixed(1));
-check("CPU pod (no listed price): old life 20, deleted near 22", c2 && c2.cap_min === 20 && lived(c2) > 20 && lived(c2) < 26, c2 && `${c2.cap_min} ${lived(c2).toFixed(1)}`);
+check("CPU pod (no listed price): told the old life 20", c2 && c2.cap_min === 20, c2 && c2.cap_min);
+// ONCE=1 makes one pass, so a second pod would come on the next pass: the pushed summary says which it would be
+const sums = git(origin, "log", "-p", "standin-results", "--", "*77c2*summary.txt");
+check("0456: own cap, the pod restarted mid-run: deleted, no second pod", c2 && c2.deleted && lived(c2) < 20 && cpuPods() === 1
+  && /CHECK - the pod restarted mid-run.*one pod only/.test(sums) && !/trying once more/.test(sums), `${cpuPods()} CPU pods; ${sums.slice(-300)}`);
 check("0455: the first card on both clouds before the second (A40 community, not A6000 secure)", c3 && c3.card === "NVIDIA A40" && c3.cloud === "COMMUNITY" && !asked.includes("SECURE NVIDIA RTX A6000"), asked.join());
 check("price lookup fails: old life", c3 && c3.cap_min === 20 && lived(c3) > 20 && lived(c3) < 26, c3 && `${c3.cap_min} ${lived(c3).toFixed(1)}`);
 check("card request without its own cap: old life (default $1.50 / $1.50 = 60)", c4 && c4.cap_min === 60 && lived(c4) > 60 && lived(c4) < 66, c4 && `${c4.cap_min} ${lived(c4).toFixed(1)}`);

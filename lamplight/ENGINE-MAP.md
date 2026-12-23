@@ -2108,6 +2108,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check:** RunPod's GraphQL `gpuTypes { securePrice communityPrice }` and the v2 pod answer's `cost.perHour`.
 - **Tests:** `node lamplight/tests/standin-life.mjs <checkout>`; `node lamplight/tests/standin-cards.mjs <checkout>`.
 
+### 0456-standin-one-pod: a chosen-card pod with its own cap gets no second pod (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs`: `capAsked`, `onePod` (before `job`); `rent`'s end: `retry-pod:` (pod restarted, no status) and `retry:` (no Vulkan) end in CHECK for `onePod`; the loader's cut-off rerun ends in CHECK for `onePod` (after the sweep).
+- **Re-check:** nothing upstream.
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>` (the restarting CPU pod gets no second pod).
+
 ### 0455-standin-card-order: a request's own cards are tried card first, each on both clouds (no engine change)
 - **Where:** `lamplight/bench/standin/dispatch.mjs` `rent`: the `tries` list (card x cloud pairs) the loop walks; `req.cards` = card first (each card secure, then community), the stock list keeps cloud first.
 - **Re-check:** nothing upstream.
