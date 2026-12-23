@@ -1,0 +1,7 @@
+Lamplight nemochonk bench: RUNNING
+card: NVIDIA GeForce RTX 5090, 595.112.13, 32607 MiB, 12.0 | vulkan device: 1 | cores: 120 | MemTotal:       990744660 kB | MemAvailable:   919485576 kB | overlay          90G  579M   90G   1% / | build jobs: 9 each (cores 120, memory 114257812 KiB, card arch 120)
+hold: ?
+commits: Lamplight 7105b95, llama.cpp d7d2761, chonk.cpp 272ae1b
+
+row  engine                               write tok/s a/b/c        read tok/s c   drafts kept   load s  card+RAM after load
+
