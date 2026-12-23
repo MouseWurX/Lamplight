@@ -250,12 +250,23 @@ try:
     check(f'{name}: LLAMA_GUPPI_VK_MOE_FUSE=0 keeps the separate kernels', not fused(plan), plan.get('notes'))
     plan, t, d, _ = run(name + ', not asked', 18815, [], model=q4, env_more=vk)
     check(f'{name}: the expert layers are fused by default', fused(plan), plan.get('notes'))
+    # 0475: the guesser works in the main brain's working memory on Vulkan with one chat, on by default, off elsewhere
+    shares = lambda pl: any("runs in the main brain's working memory" in n for n in pl.get('notes', []))
+    forced = os.environ.get('LLAMA_GUPPI_SHARE_WORK') # a whole run with the key set checks the rest of the plan with it
+    if forced is None:
+        check(f'{name}: the guesser shares the working memory by default', shares(plan), plan.get('notes'))
+        plan2, t, d, w = run(name + ', LLAMA_GUPPI_SHARE_WORK=0', 18824, [], model=q4, env_more={**vk, 'LLAMA_GUPPI_SHARE_WORK': '0'})
+        check(f'{name}: LLAMA_GUPPI_SHARE_WORK=0 keeps its own', not shares(plan2), plan2.get('notes'))
+        plan2, t, d, w = run(name + ', two chats', 18825, ['-np', '2'], model=q4, env_more=vk)
+        check(f'{name}: two chats keep its own', not shares(plan2), plan2.get('notes'))
     # 0444: attention over lists of the picked cells on CUDA with one slot or the server's own slots, on by default with the guesser, off elsewhere
     name = 'Qwen 4 with its MTP head, CUDA'
     cu = {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}
     lists = lambda pl: any('LLAMA_QSA_ROWS=1' in n for n in pl.get('notes', []))
     check('Qwen 4 with its MTP head, Vulkan: the attention keeps its mask', not lists(plan), plan.get('notes'))
     plan, t, d, w = run(name + ', one slot', 18816, [], model=q4, env_more=cu)
+    if forced is None:
+        check(f'{name}: the guesser keeps its own working memory', not shares(plan), plan.get('notes'))
     check(f'{name}: the attention reads lists by default, words repeat', lists(plan) and w and w[0] is not None and w[0] == w[1], (plan.get('notes'), w))
     # (the stand-in card can't run the lists' op, so the engine tries them and falls back; qsa-rows.py runs them)
     check(f'{name}: the key reaches the brain', 'attention over the picked cells' in t, t[-800:])

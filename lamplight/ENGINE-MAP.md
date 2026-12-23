@@ -2791,6 +2791,11 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has its own version (#34202, #34863), where the child grows the parent's buffers: keep ours, theirs breaks 0048.
 - **Tests:** `lamplight/tests/share-work.py` (`LLAMA_SHARE_TEST_MAX_KIB` is for it only).
 
+### 0475-share-work-vulkan: GUPPI turns 0466 on for Qwen 4 with MTP on Vulkan
+- **Hooks:** `tools/server/server-guppi.cpp` `guppi_plan_load`, after `on_vk` is known and before the first measure.
+- **Must hold:** the key is set before any measure, so the plan and the load count the same.
+- **Tests:** `lamplight/tests/guppi-mtp.py`.
+
 ### 0467-vk-gdn-cm2-v2: llama.cpp's newer delta-net shader for RTX cards
 - **Hooks:** `vulkan-shaders/gated_delta_net_cm2_v2.comp` (upstream's `gated_delta_net_cm2.comp` at #32860), `vulkan-shaders-gen.cpp`, `ggml-vulkan.cpp` where `pipeline_gated_delta_net_cm` is made for coopmat2; `tests/test-backend-ops.cpp` `test_gated_delta_net_replay` gates.
 - **Re-check on rebase:** upstream has only the newer one: once a card shows it wins, or after the rebase, drop the older file and the key.
