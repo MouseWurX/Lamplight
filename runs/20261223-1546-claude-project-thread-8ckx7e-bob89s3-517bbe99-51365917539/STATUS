@@ -11,3 +11,6 @@ vulkan: NVIDIA GeForce RTX 4090, driver 595.112.13, 2 Vulkan device(s)
 vulkan: NOTE more than one Vulkan device; the engine uses the first, which must be the card (checked in each row)
 engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob 87aac41758793d9e2caef441224a3dab964711d7 pins lamplight-51b12359)
 Bob 1.5.256 at 87aac41758793d9e2caef441224a3dab964711d7, engine pin MouseWurX/Lamplight lamplight-54b12359
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+throttle reasons field: clocks_event_reasons.active
+extra brain: 34 GB to fetch, 88 GB free
