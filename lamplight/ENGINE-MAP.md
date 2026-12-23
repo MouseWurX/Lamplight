@@ -2043,6 +2043,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0071 `ip_begin`/`ip_end`, 0351).
 - **Tests:** `lamplight/tests/moe-route-ahead.py` (0365 row).
 
+### 0469-gemma4-prune-mask-pos: Gemma 4 keeps every row when the attention mask is positions (on)
+- **Where:** `src/models/gemma4.cpp` graph, right after `prune_shared` is worked out: `prune_shared = false` when `inp_attn_full.self_attn_mask(_swa).raw` is the 0026 positions list (I32), with one log line. The pruning is upstream's (rows before the first KV-shared layer, one chat only); it calls `ggml_get_rows` on the mask tables.
+- **Words:** same words (the pruned rows were never read for outputs).
+- **Re-check on rebase:** upstream's TODO there (an `out` mask built in `set_input`) would remove the get_rows on the mask; any other arch that takes rows of `self_attn_mask.raw` needs the same.
+- **Tests:** `lamplight/tests/gemma4-prune-mask-pos.sh <bin> <gemma-4 gguf>`.
+
 ### 0364-nemochonk-no-mask-pos: Mistral 5 Nano keeps the mask table (0026 off for it)
 - **Where:** `src/llama-context.cpp` constructor, right after `LLAMA_KQ_MASK_POS` is read: `kq_mask_pos = false` for `LLM_ARCH_NEMOCHONK` and `LLM_ARCH_KIMI_K31` (same indexer read in `src/models/kimi-k31.cpp`). Reader: `src/models/nemochonk.cpp` `build_indexer_mask` (`attn->self_attn_mask.raw` into `ggml_lightning_indexer` and `build_top_k_mask`).
 - **Words:** same words (the table and the positions give the same mask).
