@@ -1,0 +1,4 @@
+pod q5p7flthzz2n92
+price 0.24
+minutes 1.9
+spent_usd_about 0.01
