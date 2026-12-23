@@ -9,3 +9,10 @@ pod: 8 vCPU, 1133 GB RAM, disk free 80G, rate $?/h, cap $1.5
 engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob 42cd873511b5f63b2198533dcac80c1bd6c4087a pins lamplight-51b12359)
 Bob 1.5.256 at 42cd873511b5f63b2198533dcac80c1bd6c4087a, engine pin MouseWurX/Lamplight lamplight-54b12359
 tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+tcpu-cpu engine parts: note no engine output saved
+tcpu-cpu (No graphics card (processor only)): FAIL at load: Bob's engine is not running after the warm-up (no load-failed file)
+TIER SWEEP FAILED tcpu cpu: FAIL at load: Bob's engine is not running after the warm-up (no load-failed file)
+CHECK pod E stopped (exit 1): TIER SWEEP FAILED tcpu cpu: FAIL at load: Bob's engine is not running after the warm-up (no load-failed file)
+pin-done 11:36:12
+bench exited 11:36:14
+DONE 11:36:14
