@@ -1,0 +1,1 @@
+waiting: no card free on RunPod yet; trying again every 10 min until the request is 6 h old (last answer: COMMUNITY cpu:cpu3c:8: HTTP 400 {"detail":"Container Disk must be less than or equal to 80","status":400,"title":"Bad Request"})
