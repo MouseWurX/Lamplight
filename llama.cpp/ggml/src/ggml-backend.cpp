@@ -2612,13 +2612,25 @@ ggml_backend_sched_t ggml_backend_sched_new(
 }
 
 ggml_backend_sched_t ggml_backend_sched_new_shared(ggml_backend_sched_t owner, size_t graph_size) {
-    GGML_ASSERT(owner && !owner->shared && owner->n_copies == 1);
+    GGML_ASSERT(owner && owner->n_copies == 1);
     // max_splits only sizes the memory for the copied inputs, 2*GGML_SCHED_MAX_SPLIT_INPUTS a split. A split has one or two,
     // so a 32nd still leaves almost two copies for every node
     ggml_backend_sched_t sched = ggml_backend_sched_new_impl(owner->backends, owner->bufts, owner->n_backends, graph_size,
             std::max<size_t>(256, graph_size/32), /*parallel =*/ false, owner->op_offload);
     sched->shared = true;
     ggml_gallocr_set_owner(sched->galloc, owner->galloc);
+    return sched;
+}
+
+ggml_backend_sched_t ggml_backend_sched_new_child(ggml_backend_sched_t parent, ggml_backend_t * backends, size_t graph_size, bool op_offload, const size_t * max_sizes) {
+    GGML_ASSERT(parent && !parent->shared && parent->n_copies == 1);
+    for (int i = 0; i < parent->n_backends; i++) {
+        GGML_ASSERT(ggml_backend_get_device(backends[i]) == ggml_backend_get_device(parent->backends[i]));
+    }
+    ggml_backend_sched_t sched = ggml_backend_sched_new(backends, parent->bufts, parent->n_backends, graph_size, /*parallel =*/ false, op_offload);
+    sched->shared = true;
+    ggml_gallocr_set_owner(sched->galloc, parent->galloc);
+    ggml_gallocr_set_owner_limits(sched->galloc, max_sizes);
     return sched;
 }
 

@@ -2771,6 +2771,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has it.
 - **Tests:** `lamplight/tests/upstream-qwen4-fixes.py` (0465 rows).
 
+### 0466-share-work: the guesser's graphs in the main brain's compute buffers
+- **Hooks:** `ggml-alloc.c` `ggml_gallocr_set_owner_limits` (on 0416's owner), `ggml-backend.cpp` `ggml_backend_sched_new_child`; `src/llama-context.cpp` `sched_new_child()`, `sched_unshare()`, `sched_children_drop()`, `share_sync()`, called from the constructor's end, destructor, `sched_new`, `sched_reserve`, `memory_update`, `process_ubatch`, `graph_reserve`; `memory_breakdown` counts shared buffers once; `tools/server/server-guppi.cpp` `guppi_add_guesser` and the plan note.
+- **Must hold:** the parent is `llama_context_params::ctx_other`; the limit on the borrowing card is `borrow_own()` (0048); every use of the buffers goes through `share_sync()` first; when the parent makes its buffers again, the children's schedulers are dropped first; a kept graph is reused only while `buffers_gen` is the same.
+- **Re-check on rebase:** upstream has its own version (#34202, #34863), where the child grows the parent's buffers: keep ours, theirs breaks 0048.
+- **Tests:** `lamplight/tests/share-work.py` (`LLAMA_SHARE_TEST_MAX_KIB` is for it only).
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.

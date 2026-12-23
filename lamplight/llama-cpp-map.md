@@ -120,6 +120,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-context.cpp` `decode`, `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp` (0464): fixes from newer llama.cpp.
 - `src/llama-context.cpp` `set_embeddings_layer_inp_attn`, `src/models/qwen4exp.cpp` layer loop, `common/speculative.cpp`, `conversion/qwen.py` (0465): DFlash drafts that read the attention input.
 - `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`); since 0422 Mistral 5 Nano too (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`).
+- `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp`, `src/llama-context.cpp` a guesser in the main brain's compute buffers, `tools/server/server-guppi.cpp` its count (0466).
 - `tools/server/server-guppi.cpp` GUPPI plan, before `n_seq` and at `chat_floor` (0427): several chats of a brain with experts share one chat memory (`p.kv_unified`) with the one-chat floor; with `LLAMA_GUPPI_SLOT_UNIFIED=0` one 64K floor shared by the slots (at least 8192 each).
 - `ggml/src/ggml-cuda/{ggml-cuda.cu,dsv4-hc.*}`, `ggml/src/ggml-vulkan/ggml-vulkan.cpp` / `ggml-vulkan-types.h` (0430): sigmoid and scale fused into `DSV4_HC_POST` when the input scale is shared; `tests/test-backend-ops.cpp` `test_dsv4_hc_post`.
 - `ggml/src/ggml-vulkan/vulkan-shaders/top_k_mask.comp` (new), `ggml-vulkan.cpp` `ggml_vk_top_k_mask` (0431): the kernel behind `build_qsa_sel` on Vulkan.

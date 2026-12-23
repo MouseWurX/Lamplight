@@ -520,6 +520,7 @@ struct ggml_gallocr {
 
     // Lamplight 0416: an allocator without memory of its own, its graphs lie in the buffers of `owner`
     struct ggml_gallocr * owner;
+    size_t * owner_max;   // Lamplight 0466: the most bytes of each of its buffers these graphs may use, NULL: all
     uint64_t owner_gen;   // the owner's buffers_gen these allocations were made for
     uint64_t buffers_gen; // goes up each time a buffer is allocated again
 
@@ -589,6 +590,7 @@ void ggml_gallocr_free(ggml_gallocr_t galloc) {
     if (galloc == NULL) {
         return;
     }
+    free(galloc->owner_max);
     free(galloc->plan_blocks);
     free(galloc->plan_buffer);
     free(galloc->plan_defer);
@@ -1202,12 +1204,20 @@ static bool ggml_gallocr_reserve_n_impl(
 
     // Lamplight 0416: the owner's buffers must hold it all, nothing is allocated here
     if (galloc->owner != NULL) {
-        GGML_ASSERT(!no_alloc && galloc->owner->n_buffers == galloc->n_buffers);
+        GGML_ASSERT(galloc->owner->n_buffers == galloc->n_buffers);
+        if (no_alloc) {
+            galloc->n_nodes = 0; // only measured
+            galloc->n_leafs = 0;
+            return true;
+        }
         for (int i = 0; i < galloc->n_buffers; i++) {
             struct vbuffer * buf = galloc->owner->buffers[i];
             bool ok = buf != NULL;
             for (int c = 0; ok && c < galloc->buf_tallocs[i]->n_chunks; c++) {
                 ok = ggml_dyn_tallocr_max_size(galloc->buf_tallocs[i], c) <= ggml_vbuffer_chunk_size(buf, c);
+            }
+            if (ok && galloc->owner_max != NULL && galloc->owner_max[i] != SIZE_MAX) {
+                ok = galloc->buf_tallocs[i]->n_chunks <= 1 && ggml_dyn_tallocr_max_size(galloc->buf_tallocs[i], 0) <= galloc->owner_max[i];
             }
             for (int c = 0; ok && c < GGML_VBUFFER_MAX_CHUNKS && buf->chunks[c]; c++) {
                 ok = buf->chunks[c]->iface.reset == NULL; // a buffer that keeps something per tensor can't be shared
@@ -1426,7 +1436,11 @@ bool ggml_gallocr_alloc_graph(ggml_gallocr_t galloc, struct ggml_cgraph * graph)
 
 // Lamplight 0416
 void ggml_gallocr_set_owner(ggml_gallocr_t galloc, ggml_gallocr_t owner) {
-    GGML_ASSERT(owner != NULL && owner->owner == NULL && owner->n_buffers == galloc->n_buffers);
+    GGML_ASSERT(owner != NULL && owner->n_buffers == galloc->n_buffers);
+    if (owner->owner != NULL) { // Lamplight 0466: an owner without memory of its own passes its owner's on
+        ggml_gallocr_set_owner_limits(galloc, owner->owner_max);
+        owner = owner->owner;
+    }
     for (int i = 0; i < galloc->n_buffers; i++) {
         GGML_ASSERT(galloc->buffers[i] == NULL && galloc->bufts[i] == owner->bufts[i]);
     }
@@ -1434,7 +1448,18 @@ void ggml_gallocr_set_owner(ggml_gallocr_t galloc, ggml_gallocr_t owner) {
 }
 
 uint64_t ggml_gallocr_get_buffers_gen(ggml_gallocr_t galloc) {
-    return galloc->buffers_gen;
+    return galloc->owner != NULL ? galloc->owner->buffers_gen : galloc->buffers_gen;
+}
+
+// Lamplight 0466
+void ggml_gallocr_set_owner_limits(ggml_gallocr_t galloc, const size_t * max_sizes) {
+    free(galloc->owner_max);
+    galloc->owner_max = NULL;
+    if (max_sizes != NULL) {
+        galloc->owner_max = malloc(galloc->n_buffers*sizeof(size_t));
+        GGML_ASSERT(galloc->owner_max != NULL);
+        memcpy(galloc->owner_max, max_sizes, galloc->n_buffers*sizeof(size_t));
+    }
 }
 
 // Lamplight 0048: how many bytes of buffer buffer_id the graph planned last uses (0 if none), from offset 0 up
