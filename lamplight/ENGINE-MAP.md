@@ -2601,6 +2601,11 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has all of them; the `float(...)` cast in `flash_attn_cm1.comp` is ours.
 - **Tests:** `test-backend-tensor` (uneven fills), `test-backend-ops -o TOP_K`, `-o ROUND`, `-o MUL_MAT` (3 uneven cases), `-o MUL_MAT_ID`.
 
+### 0463-upstream-server-fixes: server and chat fixes from newer llama.cpp
+- **Hooks:** `tools/server/server-context.cpp` `abort_all_slots`, the global LoRA task, `cache_idle_slots(id_slot_keep)` and the retry when a saved prompt doesn't load; `tools/server/server-chat.cpp` Anthropic conversion; `common/parsers/qwen3-coder.cpp` arguments and tool choice (keeps our 0296 lookahead and tool lock); `src/llama-grammar.cpp` early exit.
+- **Re-check on rebase:** upstream has all of them; `qwen3-coder.cpp` needs a hand merge with 0296.
+- **Tests:** `test-chat`, `test-llama-grammar`, `test-grammar-integration`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
