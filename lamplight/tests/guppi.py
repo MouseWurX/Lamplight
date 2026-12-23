@@ -215,6 +215,15 @@ try:
         check('Vulkan, experts in RAM: host ring + threaded read-ahead (0373)', rk(plp), plp.get('notes'))
         check('Vulkan: LLAMA_GUPPI_VK_RING=0 keeps it off (0373)', not rk(plr), plr.get('notes'))
         check('not Vulkan: no Vulkan host ring (0373)', not rk(home_at[1]), home_at[1].get('notes'))
+        # 0422: on CUDA (rpc stands in with LLAMA_GUPPI_TEST_BACKEND=CUDA) every brain with its experts in RAM reads
+        # with its own step, not only Qwen 4 (0425); LLAMA_GUPPI_CUDA_BORROW=1 borrows again
+        nb = lambda pl: any('no borrowing from the expert cache (0425, 0422' in n for n in pl.get('notes', []))
+        bw = lambda pl: any('borrow from the expert cache (0048)' in n for n in pl.get('notes', []))
+        plc, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'})
+        plb, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA', 'LLAMA_GUPPI_CUDA_BORROW': '1'})
+        check('CUDA, experts in RAM, not Qwen 4: no borrowed reading steps (0422)', nb(plc) and not bw(plc), plc.get('notes'))
+        check('CUDA: LLAMA_GUPPI_CUDA_BORROW=1 borrows again (0422)', not nb(plb), plb.get('notes'))
+        check('not CUDA: the plan keeps borrowing (0422)', not nb(home_at[1]), home_at[1].get('notes'))
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')

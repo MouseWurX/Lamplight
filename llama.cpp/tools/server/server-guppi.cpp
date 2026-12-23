@@ -1348,10 +1348,14 @@ void guppi_plan_load(common_params & p) {
         cuda_card = cuda_card && reg != nullptr && (ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") != nullptr ||
                                                    env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA"); // tests: rpc stands in
     }
-    if (on_card && experts_home && can_lend && cuda_card && b.arch == "qwen4exp" && env_str("LLAMA_MOE_CACHE_BORROW").empty() &&
+    // Lamplight 0422: every brain on CUDA, not only Qwen 4. Borrowing turns off 0069's in-place long reads, so a reading
+    // step's working memory holds copies of a layer's experts again (Mistral 5 Nano 95B, rented 5090 held to 16 GB,
+    // Dec 23: 1984 MiB at step 2048 against 1168 in place); the fill check took that from the cache (7548 -> 6292 MiB,
+    // hits 76.1% -> 72.4%) and writing ran 55.7/60.2/54.9 tok/s against 60.3/65.8/59.1 without borrowing, same words
+    if (on_card && experts_home && can_lend && cuda_card && env_str("LLAMA_MOE_CACHE_BORROW").empty() &&
         env_str("LLAMA_GUPPI_CUDA_BORROW") != "1") {
         env_set("LLAMA_MOE_CACHE_BORROW", "0");
-        notes.push_back("reading steps use their own memory, no borrowing from the expert cache (0425: faster reads and writes on CUDA, card-tested; LLAMA_GUPPI_CUDA_BORROW=1 borrows)");
+        notes.push_back("reading steps use their own memory, no borrowing from the expert cache (0425, 0422: faster writing on CUDA, card-tested; LLAMA_GUPPI_CUDA_BORROW=1 borrows)");
     }
     if (on_card && experts_home && can_lend && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
         ub_max = std::max<int32_t>(ub, std::min<int32_t>(16384, step_cap));

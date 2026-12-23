@@ -1768,6 +1768,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** with 0344; the loader's `get_weight` / `file_paths`.
 - **Tests:** `lamplight/tests/prompt-prefetch.py` (rows `read: ...`).
 
+### 0422-guppi-cuda-own-step-all: every brain on CUDA reads with its own step, no borrowed reading
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0425's check before the 0048 borrowed-reading block: the `b.arch == "qwen4exp"` test is gone, so `cuda_card` + experts in RAM -> `LLAMA_MOE_CACHE_BORROW=0` for every brain (note names 0425, 0422).
+- **Key:** `LLAMA_GUPPI_CUDA_BORROW=1` borrows again; a hand-set `LLAMA_MOE_CACHE_BORROW` wins.
+- **Why:** `src/llama-moe-cache.cpp` `get_slot_map`: in-place long reads (0069) need `!bw_on`, so borrowing brings back the layer copy and its working memory; `src/llama-context.cpp` 0072 fill check shrinks the cache by it.
+- **Words:** follow the step size; same words on the Nano rows (prompts under 2048 tokens).
+- **Re-check on rebase:** ours only (0048, 0069, 0425).
+- **Tests:** `lamplight/tests/guppi.py` (0422 rows), `guppi-mtp.py` (0425 rows).
+
 ### 0425-guppi-cuda-own-step: Qwen 4 on CUDA reads with its own step, no borrowed reading
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, just before the 0048 borrowed-reading block (after `can_lend`): `cuda_card` (every planned card's registry has `ggml_backend_cuda_buffer_from_ptr`, or `LLAMA_GUPPI_TEST_BACKEND=CUDA` in tests), qwen4exp, experts in RAM -> `env_set("LLAMA_MOE_CACHE_BORROW", "0")` and a plan note; the borrow block then takes its else branch (measured steps).
 - **Key:** `LLAMA_GUPPI_CUDA_BORROW=1` borrows again; a hand-set `LLAMA_MOE_CACHE_BORROW` wins.
