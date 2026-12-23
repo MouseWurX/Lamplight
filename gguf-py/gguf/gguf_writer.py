@@ -917,6 +917,9 @@ class GGUFWriter:
     def add_expert_gating_func(self, value: ExpertGatingFuncType) -> None:
         self.add_uint32(Keys.LLM.EXPERT_GATING_FUNC.format(arch=self.arch), value.value)
 
+    def add_router_bias_space(self, value: str) -> None:
+        self.add_string(Keys.LLM.ROUTER_BIAS_SPACE.format(arch=self.arch), value)
+
     def add_swiglu_clamp_exp(self, values: Sequence[float]) -> None:
         self.add_array(Keys.LLM.SWIGLU_CLAMP_EXP.format(arch=self.arch), values)
 
@@ -1231,6 +1234,22 @@ class GGUFWriter:
     def add_ple_image_token_id(self, value: int) -> None:
         self.add_uint32(Keys.PerLayerEmbedding.IMAGE_TOKEN_ID.format(arch=self.arch), value)
 
+    # Lamplight 0331: the second hash head (word-table model 1b)
+    def add_ple2_n_heads(self, value: int) -> None:
+        self.add_uint32(Keys.PerLayerEmbedding.PLE2_N_HEADS.format(arch=self.arch), value)
+
+    def add_ple2_ngram_size(self, value: int) -> None:
+        self.add_uint32(Keys.PerLayerEmbedding.PLE2_NGRAM_SIZE.format(arch=self.arch), value)
+
+    def add_ple2_layer_multipliers(self, values: Sequence[int]) -> None:
+        self._add_u64_array(Keys.PerLayerEmbedding.PLE2_LAYER_MULTIPLIERS.format(arch=self.arch), values)
+
+    def add_ple2_head_slots(self, values: Sequence[int]) -> None:
+        self._add_u64_array(Keys.PerLayerEmbedding.PLE2_HEAD_SLOTS.format(arch=self.arch), values)
+
+    def add_ple2_layers(self, values: Sequence[int]) -> None:
+        self.add_array(Keys.PerLayerEmbedding.PLE2_LAYERS.format(arch=self.arch), [int(v) for v in values])
+
     def add_attention_scale(self, value: float) -> None:
         self.add_float32(Keys.Attention.SCALE.format(arch=self.arch), value)
 
@@ -1328,6 +1347,9 @@ class GGUFWriter:
 
     def add_ssm_conv_kernel(self, value: int) -> None:
         self.add_uint32(Keys.SSM.CONV_KERNEL.format(arch=self.arch), value)
+
+    def add_ssm_decay_min(self, value: float) -> None:
+        self.add_float32(Keys.SSM.DECAY_MIN.format(arch=self.arch), value)
 
     def add_ssm_inner_size(self, value: int) -> None:
         self.add_uint32(Keys.SSM.INNER_SIZE.format(arch=self.arch), value)

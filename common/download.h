@@ -136,6 +136,15 @@ struct common_download_hf_plan {
 };
 common_download_hf_plan common_download_get_hf_plan(const common_params_model & model, const common_download_opts & opts);
 
+// Lamplight 0298 (no data out): the User-Agent every download and Hub call sends: "Lamplight", with no
+// version, build or system in it (upstream sends "llama-cpp/<build info>").
+std::string common_download_user_agent();
+
+// Lamplight 0298: true when LAMPLIGHT_NET_REFRESH=1. Without it a model whose files are already on disk
+// starts with no network call at all (no Hub file list, no HEAD check); with it, upstream's checks for a
+// newer copy come back.
+bool common_download_net_refresh();
+
 // a sidecar kind a download can pull next to its model: mmproj, and the draft heads
 // of --spec-type draft-<name>
 struct common_download_sidecar {

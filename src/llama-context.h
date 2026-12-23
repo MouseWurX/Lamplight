@@ -24,6 +24,7 @@ class llama_moe_cache;
 struct llama_expert_prefetch; // Lamplight 0019
 struct llama_pinned_upload;   // Lamplight 0057
 struct llama_stream_ahead;    // Lamplight 0059
+struct llama_prompt_prefetch; // Lamplight 0344
 
 class llama_io_read_i;
 class llama_io_write_i;
@@ -67,6 +68,9 @@ struct llama_context {
     void synchronize_sampling();
 
     const llama_model   & get_model()   const;
+    void prefetch_prompt(const llama_token * tokens, int32_t n_tokens, int32_t i0); // Lamplight 0344
+    llama_moe_cache * moe_cache_get() const; // Lamplight 0386
+    void stream_ahead_drain();              // Lamplight 0386
     const llama_cparams & get_cparams() const;
 
     ggml_backend_sched_t get_sched() const;
@@ -169,6 +173,14 @@ struct llama_context {
                 int32_t   il_start,
                 int32_t   il_end);
 
+    // Lamplight 0329 refusal-dial
+    bool set_adapter_cvec_gate(
+            const float * dirs,
+            const float * scales,
+                 size_t   n_place,
+                int32_t   n_embd,
+                   bool   gated);
+
     bool set_expert_mask(const uint8_t * keep, size_t len);
 
     int32_t set_expert_used(const int32_t * used, size_t n);
@@ -244,6 +256,11 @@ struct llama_context {
     //
 
     void opt_init(struct llama_model * model, struct llama_opt_params lopt_params);
+
+    // Lamplight 0398 grad-stats (llama-context-grad.cpp)
+    int32_t grad_init();
+    int32_t grad_stats(const llama_token * tokens, const llama_token * labels, const float * weights, int32_t n_tokens,
+            uint64_t sample_seed, float * loss, llama_grad_stats_callback cb, void * user_data);
 
     // TODO: more flexible combinations of logical/physical batch size and context size
     void opt_epoch(
@@ -381,6 +398,11 @@ private:
     llama_moe_cache_ptr moe_cache;
     // Lamplight 0175: the live guard (LLAMA_LIVE_GUARD=1), made at the first use
     std::unique_ptr<llama_live_guard> live_guard;
+public:
+    // Lamplight 0287: GUPPI's step tuner reads prompts at this step (0 = the step the context was made with); never
+    // bigger than that step, so the working memory set aside for it holds
+    uint32_t step_use = 0;
+private:
     // Lamplight 0072: set when LLAMA_MOE_CACHE_FILL grew the cache; the first reserve checks the working memory fits
     size_t moe_cache_fill_asked = 0;
     size_t moe_cache_fill_spare = 0;
@@ -475,10 +497,13 @@ private:
 
     // Lamplight 0057: long reads' uploads from RAM through a pinned ring, copied by threads (LLAMA_MOE_PINNED_UPLOAD=1)
     std::unique_ptr<llama_pinned_upload> pinned_upload;
+    void free_upload_rings(); // Lamplight 0339: ~llama_context frees the rings before the backends
     bool pinned_upload_tried = false;
     bool ram_registered_open = false; // Lamplight 0109
     // Lamplight 0059: on a long read, the layer's other expert weights go up on a second stream while this one computes
     std::unique_ptr<llama_stream_ahead> stream_ahead;
+    // Lamplight 0344: the word table's rows for the prompt being read, read in by background threads (LLAMA_PROMPT_PREFETCH=1)
+    std::unique_ptr<llama_prompt_prefetch> prompt_prefetch;
     bool stream_ahead_tried = false;
 
     // graph reallocations during inference where the backend assignments did not change, split by whether the
@@ -552,6 +577,35 @@ private:
     llm_graph_result_ptr gf_res_reserve;
 
     llm_graph_result * gf_res_prev_active = nullptr;
+
+    // Lamplight 0416 graph-slots (LLAMA_GRAPH_SLOTS=N): the last N small graphs stay ready, each with a scheduler of its
+    // own in the compute buffers of `sched`, so guess-ahead rounds and chats of changing sizes don't rebuild them
+    struct graph_slot {
+        ggml_backend_sched_ptr sched;
+        llm_graph_result_ptr   res;
+        size_t   max_nodes = 0;
+        bool     ready     = false;
+        uint64_t gen       = 0; // the compute buffers it was allocated in
+        uint64_t gen_kv    = 0; // llama_kv_cache_copies_gen when it was made
+        uint32_t n_tokens  = 0;
+        int32_t  n_outputs = 0;
+        uint64_t used      = 0;
+    };
+    std::vector<graph_slot> graph_slots;
+    graph_slot * graph_slot_active = nullptr; // the slot of the last graph, none: `sched`
+    bool     graph_slots_blocked   = false;   // the doorbell (0042) rings for one live graph only
+    uint32_t graph_slots_tokens    = 16;      // the biggest batch that takes one
+    uint64_t graph_slots_clock     = 0;
+    size_t   graph_nodes_reserved  = 0;
+    int64_t  graph_times_every     = 0;       // LLAMA_GRAPH_TIMES=N
+    struct graph_time { int64_t n = 0, n_built = 0, us_build = 0, us_run = 0; };
+    std::map<uint32_t, graph_time> graph_times; // by tokens a batch
+
+    bool graph_slots_usable(const llama_ubatch & ubatch) const;
+    llm_graph_result * graph_slot_get(const llama_ubatch & ubatch, llm_graph_type gtype, const llama_memory_context_i * mctx);
+    void graph_slots_drop();
+    // the scheduler of the last graph
+    ggml_backend_sched_t sched_last() const { return graph_slot_active ? graph_slot_active->sched.get() : sched.get(); }
 
     // host buffer for the model output (logits and embeddings)
     ggml_backend_buffer_ptr buf_output;

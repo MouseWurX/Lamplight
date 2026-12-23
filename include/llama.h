@@ -769,6 +769,19 @@ extern "C" {
                          int32_t   il_start,
                          int32_t   il_end);
 
+    // Lamplight 0329 refusal-dial: a gated projection along one direction per place, without reloading the model.
+    // dirs holds n_place x n_embd floats and scales n_place floats. Place 0 is after the word lookup, place 1 + il
+    // after layer il (il = n_layer is the MTP layer, in an MTP context). At each place with scale s != 0, with r the
+    // unit direction and c = x.r for each row x: if c > 0 (or always, when gated is false) x -= s * c * r.
+    // Every call replaces the whole dial; dirs = NULL turns it off. Only archs whose graph calls build_cvec use it.
+    LLAMA_API int32_t llama_set_adapter_cvec_gate(
+            struct llama_context * ctx,
+                     const float * dirs,
+                     const float * scales,
+                          size_t   n_place,
+                         int32_t   n_embd,
+                            bool   gated);
+
     // Turn MoE experts on or off without reloading the model.
     // keep has n_layer x n_expert values, layer by layer: 0 = off, other = on.
     // Each layer must keep at least n_expert_used experts. keep = NULL turns all experts on.
@@ -1220,6 +1233,11 @@ extern "C" {
     // the lowest free memory over the context's cards (MiB) as the guard reads it, -1 = unknown or the guard is off
     LLAMA_API int64_t llama_live_guard_free_mib(struct llama_context * ctx);
     LLAMA_API uint32_t llama_live_guard_margin_mib(const struct llama_context * ctx);
+    // Lamplight 0287: read prompts at this step from now on (0 = the step the context was made with; never more than it)
+    LLAMA_API void     llama_set_step_use(struct llama_context * ctx, uint32_t step);
+    // Lamplight 0344 (LLAMA_PROMPT_PREFETCH=1, else nothing): start reading into memory, in the background, the lazily
+    // read word-table rows (qwen4exp) that tokens[i0, n_tokens) will look up; tokens[0, i0) are already in the chat memory
+    LLAMA_API void     llama_prefetch_prompt(struct llama_context * ctx, const llama_token * tokens, int32_t n_tokens, int32_t i0);
 
     // Lamplight 0201: give RAM back while the brain stays loaded and nothing changes. The pages of the brain's weights
     // that are read from the mapped file into RAM (with mmap on) are dropped from this process's working set; they stay
@@ -1237,6 +1255,32 @@ extern "C" {
     LLAMA_API struct llama_ram_trim llama_model_trim_ram(const struct llama_model * model, bool experts_only);
     // this process's resident memory and the system's free RAM, MiB (-1 = unknown here)
     LLAMA_API void llama_host_ram_mib(double * resident_mib, double * avail_mib, double * commit_mib);
+
+    // Lamplight 0286: the warm tier (0020, LLAMA_EXPERT_WARM_MIB) live. mib < 0 gives the coldest pinned experts back
+    // to the system until -mib MiB are unpinned; mib > 0 pins the next ranked experts in RAM, up to mib MiB more and
+    // never into the last LLAMA_EXPERT_WARM_HEADROOM_MIB (3072) of free RAM; 0 only reads. Needs the ranking file
+    // (LLAMA_EXPERT_WARM_RANKING or LLAMA_MOE_CACHE_RANKING). The words never change: only what stays in RAM does.
+    struct llama_warm_pin {
+        bool    ok;
+        int64_t changed_mib;  // pinned (+) or unpinned (-) by this call
+        int64_t pinned_mib;   // pinned now
+        int32_t n_experts;    // experts pinned (+) or unpinned (-) by this call
+        int32_t n_pinned;     // experts pinned now
+        int32_t n_ranked;     // experts in the ranking
+        char    why[96];      // when nothing changed: why
+    };
+    LLAMA_API struct llama_warm_pin llama_model_warm_pin(const struct llama_model * model, int64_t mib);
+
+    // Lamplight 0386: the drive tier's RAM cache (LLAMA_MOE_RAM_CACHE_MIB, 0060) resized while running, between decodes.
+    // mib < 0 gives back up to -mib MiB to the system, the least used pieces first; mib > 0 takes up to mib MiB again,
+    // never past the size it was made with; 0 only reads. The words never change: fewer experts wait in RAM.
+    struct llama_ram_cache_live {
+        bool    on;           // there is a RAM cache
+        int64_t changed_mib;  // given back (-) or taken (+) by this call
+        int64_t now_mib;
+        int64_t max_mib;      // the size it was made with
+    };
+    LLAMA_API struct llama_ram_cache_live llama_moe_ram_cache_resize(struct llama_context * ctx, int64_t mib);
 
     // Wait until all computations are finished
     // This is automatically done when using one of the functions below to obtain the computation results
@@ -1878,6 +1922,41 @@ extern "C" {
             int64_t                   idata_split,
             ggml_opt_epoch_callback   callback_train,
             ggml_opt_epoch_callback   callback_eval);
+
+    //
+    // Lamplight 0398 grad-stats: calibration gradients (no training, the weights stay frozen)
+    //
+
+    // one weight's numbers for one chunk: sum2[e*n_rows + r] = sum over tokens of (dLoss/dy_r)^2 for output row r of
+    // the weight's matrix product (expert e for expert weights, n_expert = 1 otherwise); counts[e] = token rows seen
+    typedef void (*llama_grad_stats_callback)(
+            const char    * name,
+            const float   * sum2,
+            int64_t         n_rows,
+            int64_t         n_expert,
+            const int64_t * counts,
+            void          * user_data);
+
+    // switch the context to calibration: flash attention off, K and V read directly (needs n_ubatch == n_ctx); load the
+    // brain with no_extra_bufts (no CPU weight repacking) when it has quantized weights on the CPU
+    LLAMA_API int32_t llama_grad_init(struct llama_context * ctx);
+
+    // run one chunk of n_tokens (== n_ctx) forward and backward; the loss is the cross entropy of each position's next
+    // word (labels[i] for position i, < 0 = no label; labels == NULL: tokens[i + 1]), over the positions that count:
+    // weights[i] == 0 leaves position i out (e.g. outside a job's answer), any other value counts it in full (NULL: all
+    // count). sample_seed != 0: true Fisher, the
+    // word at each labelled position is drawn from the model's own prediction (seeded; costs one more forward pass).
+    // Writes the weighted mean loss, then calls cb once a weight. Returns 0 on success.
+    LLAMA_API int32_t llama_grad_stats(
+            struct llama_context      * ctx,
+            const llama_token         * tokens,
+            const llama_token         * labels,
+            const float               * weights,
+            int32_t                     n_tokens,
+            uint64_t                    sample_seed,
+            float                     * loss,
+            llama_grad_stats_callback   cb,
+            void                      * user_data);
 
 #ifdef __cplusplus
 }

@@ -447,6 +447,12 @@ extern "C" {
         GGML_OP_TRELLIS,          // trellis fork: a coded linear (ggml_trellis_mul_mat)
         GGML_OP_TRELLIS_GET_ROWS, // trellis fork: rows of a coded embedding (ggml_trellis_get_rows)
 
+        GGML_OP_FLASH_ATTN_EXT_BACK, // Lamplight 0403: gradients of ggml_flash_attn_ext (ggml_flash_attn_ext_back)
+        GGML_OP_MUL_MAT_ID_BACK,  // Lamplight 0406: gradient of ggml_mul_mat_id for its input b (ggml_mul_mat_id_back)
+        GGML_OP_SSM_CONV_BACK,        // Lamplight 0400-0402: grads of GGML_OP_SSM_CONV
+        GGML_OP_SSM_SCAN_BACK,        // Lamplight 0400-0402: grads of GGML_OP_SSM_SCAN (Mamba-2)
+        GGML_OP_GATED_DELTA_NET_BACK, // Lamplight 0400-0402: grads of GGML_OP_GATED_DELTA_NET
+
         GGML_OP_COUNT,
     };
 
@@ -1338,6 +1344,16 @@ extern "C" {
             struct ggml_tensor  * as,
             struct ggml_tensor  * b,
             struct ggml_tensor  * ids);
+
+    // Lamplight 0406: gradient of ggml_mul_mat_id(as, b, ids) for b, given the gradient g of its result
+    // result[k, i1, t] = sum over the picks i of token t with i % b->ne[1] == i1 of sum_j as[k, j, ids[i, t]] * g[j, i, t]
+    // as can be quantized (it is read, never changed); picks below 0 are skipped; b is only used for its shape
+    GGML_API struct ggml_tensor * ggml_mul_mat_id_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * as,
+            struct ggml_tensor  * g,
+            struct ggml_tensor  * ids,
+            struct ggml_tensor  * b);
 
     // A: m columns, n rows,
     // B: p columns, n rows,
@@ -2593,6 +2609,61 @@ extern "C" {
             int64_t               K),
         "use ggml_gated_delta_net_ext instead");
 
+    // Lamplight 0403: backward pass of ggml_flash_attn_ext
+    //
+    // a:    the ggml_flash_attn_ext result (its sources q, k, v, mask and sinks are read from it)
+    // grad: gradient of the loss with respect to a, same shape as a
+    // res:  F32, the gradients of q, k and v, each contiguous in the shape of its source,
+    //       one after the other at the offsets of ggml_flash_attn_ext_back_offs (q, k, v), then a scratch part
+    //       (offset 3) that the card kernels use for each query row's log-sum-exp and dO.O
+    //
+    // The mask (any -INFINITY pattern, e.g. a top-k sparse mask) and the sinks get no gradient. Masked keys are skipped,
+    // so a sparse mask costs only its open keys. Not for the Lamplight position mask (0026), kv_rows or with_lse results.
+    GGML_API struct ggml_tensor * ggml_flash_attn_ext_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a,
+            struct ggml_tensor  * grad);
+
+    // byte offsets of the gradients of q (0), k (1), v (2) and the scratch part (3) in a ggml_flash_attn_ext_back result
+    GGML_API size_t ggml_flash_attn_ext_back_offs(const struct ggml_tensor * back, int which);
+    // Lamplight 0400-0402: backward of the linear-attention ops, for gradients through recurrent layers
+    // (calibration and Fisher). Each returns one flat F32 tensor that packs the gradients, contiguous, in the
+    // shapes of the forward sources, followed by scratch the kernels use to recompute the states
+    // (sqrt(T) checkpoints, see ggml_linattn_back_chunk, a chunk buffer and work areas). ggml_compute_backward slices
+    // it with views. CPU 0400, CUDA 0401, Vulkan 0402.
+    //
+    // ssm_conv_back: [d sx (shape of sx) | d c (shape of c)]
+    GGML_API struct ggml_tensor * ggml_ssm_conv_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * sx,
+            struct ggml_tensor  * c,
+            struct ggml_tensor  * dy);    // [d_inner, n_t, n_s], grad of ggml_ssm_conv's result
+
+    // ssm_scan_back (Mamba-2 only, A is [1, n_head]): [d x | d dt | d A | d B | d C | scratch]
+    // fwd is the GGML_OP_SSM_SCAN node, dout the grad of its packed result (y and the K state slots).
+    // d dt is the grad of the raw dt (the scan applies softplus itself). The start state gets no grad.
+    // The backward reads the start state from fwd's state source (s) when it runs. In a model graph that source is
+    // the recurrent memory, which the forward has already overwritten with the end state by then, so callers must
+    // build the forward on a saved copy of the start state (or a zeroed one), never on the live recurrent memory.
+    GGML_API struct ggml_tensor * ggml_ssm_scan_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * fwd,
+            struct ggml_tensor  * dout);
+
+    // gated_delta_net_back (no replay): [d q | d k | d v | d g | d beta | scratch]
+    // fwd is the GGML_OP_GATED_DELTA_NET node, dout the grad of its packed result (scores and the K state slots).
+    // The start state gets no grad.
+    // The backward reads the start state from fwd's state source (s) when it runs. In a model graph that source is
+    // the recurrent memory, which the forward has already overwritten with the end state by then, so callers must
+    // build the forward on a saved copy of the start state (or a zeroed one), never on the live recurrent memory.
+    GGML_API struct ggml_tensor * ggml_gated_delta_net_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * fwd,
+            struct ggml_tensor  * dout);
+
+    // tokens per checkpoint chunk the _back ops use for n_tokens tokens: ceil(sqrt(n_tokens))
+    GGML_API int64_t ggml_linattn_back_chunk(int64_t n_tokens);
+
     // DSA lightning indexer
     //
     // q:       [n_embd_idx, n_head_idx, n_batch, ne3 ]
@@ -2792,6 +2863,15 @@ extern "C" {
             void                  * userdata);
 
     typedef void (*ggml_custom_op_t)(struct ggml_tensor * dst , int ith, int nth, void * userdata);
+
+    // Internal ops (Lamplight 0366, after upstream llama.cpp's internal ops)
+    //
+    // With fun == NULL the node is an internal op: userdata must point to a null-terminated string that identifies
+    // an op implemented in the backends (e.g. "lamplight_moe_plan"). The string must outlive the graph.
+    // Backends report the internal ops they implement in supports_op. They are not part of the API.
+
+#define GGML_INTERNAL_OP_PARAMS 8
+    // the params of an internal op are stored in the op_params of the node, starting at this index
 
     GGML_API struct ggml_tensor * ggml_custom_4d(
             struct ggml_context * ctx,

@@ -15,6 +15,7 @@ set(LLAMA_CORE_SOURCES
     llama-batch.cpp
     llama-chat.cpp
     llama-context.cpp
+    llama-context-grad.cpp
     llama-cparams.cpp
     llama-grammar.cpp
     llama-graph.cpp
@@ -39,6 +40,8 @@ set(LLAMA_CORE_SOURCES
     llama-memory-recurrent.cpp
     llama-mmap.cpp
     llama-table-window.cpp
+    llama-prompt-prefetch.cpp
+    llama-table-keep.cpp
     llama-page-warm.cpp
     llama-model-loader.cpp
     llama-model-saver.cpp

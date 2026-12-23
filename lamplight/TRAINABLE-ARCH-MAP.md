@@ -70,6 +70,7 @@ converted (DeepSeek V3's MTP layer, experts included, is the one dropped block; 
 | `deepseek4`, `deepseek41` | DeepSeek V4 / V4.1 | UNPROVEN (see flags) | MXFP4, repacked bit for bit | Hash routing (`tid2eid`), hyper-connections, sparse-attention indexer, Engram n-gram tables (V4.1), sinks |
 | `inkling2`, `inkling2_loop` | Inkling 2, Inkling 2 Mini | NO CONVERTER | (transformers config: 384 or 128 routed experts, 8 used) | Short convolutions, relative-position bias, looped layers (Mini) |
 | `ergo` | Amazon Ergo and cut Ergo (0312, Dec 8) | NEAR-EXACT-GATES | HF stacks experts `feed_forward.{up,down}_proj [E, in, out]`, stored transposed in `ffn_{up,down}_exps`; per-expert output norms `ffn_post_exp_norm [n_embd, E]`; router `gate_kernel` transposed into `ffn_gate_inp`, `router_bias` into `exp_probs_b`; shared expert `*_shexp` + `ffn_post_shexp_norm`. A cut Ergo stores only its kept experts, E per layer (`ergo.expert_count` array) | Residual gates (merged), per-expert output norm, global no-RoPE layers |
+| `nemochonk` | Mistral 5 Nano / Flash (0349, Dec 20) | UNPROVEN (Mistral's native files only, no transformers class) | `layers.N.experts` MXFP4 stacked into `ffn_{up,down}_exps` (no gate); latent `routed_expert_{down,up}_proj`; shared `shared_experts.w1/w2`; router `router_biases` | Gated DeltaProduct (3 Householder steps), sparse-attention indexer, 3-stream wide residual (`hc_*`), shortcut MoE, MTP sidecar, Pixtral vision |
 | `raon1`, `raon1nano` | KRAFTON Raon-1 mini, nano | UNPROVEN (no transformers class) | | Linear attention, hyper-connections, MTP (nano) |
 
 ### Qwen 4 / Qwen4-Exp in detail (`qwen4exp`)
@@ -131,6 +132,13 @@ Measured Dec 8 with transformers 5.27's ErgoForCausalLM (`trainable-roundtrip.py
   load a cut checkpoint (one `num_experts` for every layer), so training a cut brain needs either Forge's own loader
   or padding each layer back to the largest count with never-picked experts (router bias -1e4 reproduces the cut
   brain's odds exactly, checked in `ergo-hf-match.py`).
+- **Cut Nemotron-H MoE (WickTrim on Nemotron-Labs Cascade 3 / Nemotron 3 Nano, 0396).** The same idea: store only the
+  kept experts of each layer as `backbone.layers.N.mixer.experts.K.{up,down}_proj.weight`, K = 0..n-1 in kept order,
+  with `mixer.gate.weight` rows and `mixer.gate.e_score_correction_bias` cut to match, and either set
+  `num_experts_per_layer` in config.json (one per layer, 0 for Mamba and attention layers) or leave it out (the
+  converter reads the router rows). Stock transformers loads one `n_routed_experts` for every layer, so to train a
+  cut brain pad each layer back with never-picked experts (correction bias -1e4 gives the cut brain's odds exactly:
+  the bias only chooses, the weights come from the unbiased sigmoid; checked in `nemotron-cut-hf-match.py`).
 
 ## Rules for Forge: load, train, convert back
 
@@ -163,6 +171,15 @@ Mistral 3, Llava, Voxtral, Qwen2-Audio, AudioFlamingo 3, Exaone 4.5, LFM3-VL, Qw
 mmproj converter does not know the tower names transformers 5.26 saves (for example
 `vision_tower.embeddings.patch_embedding.bias`). Keep the release's tower files, or map the names, before converting.
 
+Muse Glimmer 1.0 and 1.5 (0352, Dec 20): the tower is now carried too. The converter used to sum the two temporal
+slabs of the patch kernel into one (lossy, so ARCHES.md still says TEXT-NEAR-EXACT for `muse-glimmer`); it now writes
+both, `v.patch_embd.weight` (frame 0) and `v.patch_embd.weight.1` (frame 1), so HF `patch_embedding.weight` is
+`stack([w0, w1], dim=1)` back in its (n_embd, pt, 3, ps, ps) layout. Measured with the variant
+`MuseGlimmerForConditionalGeneration@1.5` (transformers 5.27, its vision config given 1.5's `use_ij_pos_encoding` and
+`video_compression_ratio` = 4): NEAR-EXACT, text and tower, 16 bf16 tensors off by rounding as before. The 1.0 and 1.5
+text models are the same arch and map. Q/K of the tower keep their rope un-permute (`_unpermute_for_rope`, its own
+inverse is the HF permute). The generated tables pick this up at the next `--all` re-run.
+
 ## Flags: what cannot round-trip today, and what it needs
 
 | Architecture | Problem | What's needed |
@@ -191,12 +208,13 @@ python3 lamplight/tests/trainable-roundtrip.py --out /tmp/rt --maps lamplight/tr
 
 - `lamplight/tests/trainable-roundtrip.py`: `PAIRS` / `ergo_pairs()` / `ergo_gate_inverse()` (0312, two-tensor
   inverses), `shrink()` (tiny configs), `ARCH_CFG` / `ARCH_CFG_POST` (per-arch config
-  fixes), `ARCH_EXTRA` (MTP layers transformers does not build), `build_fixture()`, `convert()` (Lamplight's
+  fixes; `_muse_glimmer_15` / `_muse_glimmer_15_post` make the Glimmer 1.5 variant, 0352), `ARCH_EXTRA` (MTP layers transformers does not build), `build_fixture()`, `convert()` (Lamplight's
   converter in a child process, tokenizer stubbed), `analyse()` (bit matching, two passes), `rebuild_check()` (bf16
   rebuild), `check_mxfp4()`, `write_maps()`, `write_arch_table()`.
 - Converter parts the verdicts depend on: `conversion/qwen4exp.py` (`modify_tensors`, `_SHARED_INPUT_MERGES`,
   `_place_ple_shard`, `_read_hash_constants`), `conversion/qwen.py` (`_QwenMtpMixin`, `_LinearAttentionVReorderBase`),
   `conversion/gpt_oss.py` (`transform_nibble_layout`), `conversion/base.py` (`repack_mxfp4_blocks`, `prepare_tensors`),
   `conversion/deepseek.py` (V3 `skip_mtp`, V4 `filter_tensors`), `conversion/deepseek41.py` (Engram, FP8),
+  `conversion/muse_glimmer.py` (`MuseGlimmerVisionModel.modify_tensors`: the two patch slabs, 0352),
   `gguf-py/gguf/constants.py` (`MODEL_TENSORS`), `gguf-py/gguf/tensor_mapping.py`, `src/llama-arch.cpp`
   (`LLM_ARCH_NAMES`, tensor names), `src/models/qwen4exp.cpp` (MTP tensor shapes).

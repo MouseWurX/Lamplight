@@ -127,6 +127,7 @@ class Keys:
         EXPERT_WEIGHTS_SCALE              = "{arch}.expert_weights_scale"
         EXPERT_WEIGHTS_NORM               = "{arch}.expert_weights_norm"
         EXPERT_GATING_FUNC                = "{arch}.expert_gating_func"
+        ROUTER_BIAS_SPACE                 = "{arch}.router_bias_space"
         EXPERT_GROUP_SCALE                = "{arch}.expert_group_scale"
         EXPERT_LATENT_LENGTH              = "{arch}.expert_latent_length"
         EXPERTS_PER_GROUP                 = "{arch}.experts_per_group"
@@ -287,6 +288,12 @@ class Keys:
         HEAD_VOCAB_SIZES   = "{arch}.ple.head_vocab_sizes"
         EOS_TOKEN_ID       = "{arch}.ple.eos_token_id"
         IMAGE_TOKEN_ID     = "{arch}.ple.image_token_id"
+        # Lamplight 0331: the second hash head (word-table model 1b)
+        PLE2_N_HEADS           = "{arch}.ple2.n_heads"
+        PLE2_NGRAM_SIZE        = "{arch}.ple2.ngram_size"
+        PLE2_LAYER_MULTIPLIERS = "{arch}.ple2.layer_multipliers"
+        PLE2_HEAD_SLOTS        = "{arch}.ple2.head_slots"
+        PLE2_LAYERS            = "{arch}.ple2.layers"
 
     class Rope:
         DIMENSION_COUNT           = "{arch}.rope.dimension_count"
@@ -342,6 +349,7 @@ class Keys:
 
     class SSM:
         CONV_KERNEL    = "{arch}.ssm.conv_kernel"
+        DECAY_MIN      = "{arch}.ssm.decay_min"
         INNER_SIZE     = "{arch}.ssm.inner_size"
         STATE_SIZE     = "{arch}.ssm.state_size"
         TIME_STEP_RANK = "{arch}.ssm.time_step_rank"
@@ -448,6 +456,7 @@ class Keys:
         LORA_TASK_NAME          = "adapter.lora.task_name"
         LORA_PROMPT_PREFIX      = "adapter.lora.prompt_prefix"
         ALORA_INVOCATION_TOKENS = "adapter.alora.invocation_tokens"
+        LORA_MOE_HEAL           = "adapter.lora.moe_heal"  # Lamplight 0326
 
     class IMatrix:
         CHUNK_COUNT = "imatrix.chunk_count"
@@ -761,6 +770,7 @@ class MODEL_ARCH(IntEnum):
     DFLASH           = auto()
     MISTRAL4         = auto()
     MISTRAL_LARGE4   = auto()
+    NEMOCHONK        = auto()
     PADDLEOCR        = auto()
     MIMO2            = auto()
     STEP35           = auto()
@@ -890,6 +900,8 @@ class MODEL_TENSOR(IntEnum):
     CONT_HIDDEN_ROUTE    = auto()
     CONT_HIDDEN          = auto()
     CONT_OUTPUT          = auto()
+    HC_HEAD_READ         = auto()
+    HC_MOE_READ          = auto()
     HC_ATTN_MIX          = auto()
     HC_ATTN_READ         = auto()
     HC_ATTN_WRITE        = auto()
@@ -1036,6 +1048,11 @@ class MODEL_TENSOR(IntEnum):
     PLE_NORM_QUERY       = auto() # qwen4exp
     PLE_NORM_CONV        = auto() # qwen4exp
     PLE_CONV1D           = auto() # qwen4exp
+    PLE2_ROWS            = auto() # qwen4exp, Lamplight 0331
+    PLE2_TABLE           = auto() # qwen4exp, Lamplight 0334
+    PLE2_TOKEN_MASK      = auto() # qwen4exp, Lamplight 0331
+    PLE2_PROJ            = auto() # qwen4exp, Lamplight 0331
+    PLE2_GATE            = auto() # qwen4exp, Lamplight 0331
     ATTN_COMPRESSOR_WKV  = auto()
     ATTN_COMPRESSOR_WGATE = auto()
     ATTN_COMPRESSOR_APE  = auto()
@@ -1702,6 +1719,7 @@ MODEL_ARCH_NAMES: dict[MODEL_ARCH, str] = {
     MODEL_ARCH.DFLASH:           "dflash",
     MODEL_ARCH.MISTRAL4:         "mistral4",
     MODEL_ARCH.MISTRAL_LARGE4:   "mistral-large4",
+    MODEL_ARCH.NEMOCHONK:        "nemochonk",
     MODEL_ARCH.PADDLEOCR:        "paddleocr",
     MODEL_ARCH.MIMO2:            "mimo2",
     MODEL_ARCH.STEP35:           "step35",
@@ -1831,6 +1849,8 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.CONT_HIDDEN_ROUTE:         "cont_hidden_route",
     MODEL_TENSOR.CONT_HIDDEN:               "cont_hidden",
     MODEL_TENSOR.CONT_OUTPUT:               "cont_output",
+    MODEL_TENSOR.HC_HEAD_READ:              "hc_head_read",
+    MODEL_TENSOR.HC_MOE_READ:               "blk.{bid}.hc_moe_read",
     MODEL_TENSOR.HC_ATTN_MIX:               "blk.{bid}.hc_attn_mix",
     MODEL_TENSOR.HC_ATTN_READ:              "blk.{bid}.hc_attn_read",
     MODEL_TENSOR.HC_ATTN_WRITE:             "blk.{bid}.hc_attn_write",
@@ -1975,6 +1995,11 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.PLE_NORM_QUERY:            "blk.{bid}.ple_norm_query",       # qwen4exp
     MODEL_TENSOR.PLE_NORM_CONV:             "blk.{bid}.ple_norm_conv",        # qwen4exp
     MODEL_TENSOR.PLE_CONV1D:                "blk.{bid}.ple_conv1d",           # qwen4exp
+    MODEL_TENSOR.PLE2_ROWS:                 "ple2_rows",                      # qwen4exp, Lamplight 0331
+    MODEL_TENSOR.PLE2_TABLE:                "ple2_table",                     # qwen4exp, Lamplight 0334
+    MODEL_TENSOR.PLE2_TOKEN_MASK:           "ple2_token_mask",                # qwen4exp, Lamplight 0331
+    MODEL_TENSOR.PLE2_PROJ:                 "blk.{bid}.ple2_proj",            # qwen4exp, Lamplight 0331
+    MODEL_TENSOR.PLE2_GATE:                 "blk.{bid}.ple2_gate",            # qwen4exp, Lamplight 0331
     MODEL_TENSOR.ATTN_COMPRESSOR_WKV:       "blk.{bid}.attn_compressor_kv",
     MODEL_TENSOR.ATTN_COMPRESSOR_WGATE:     "blk.{bid}.attn_compressor_gate",
     MODEL_TENSOR.ATTN_COMPRESSOR_APE:       "blk.{bid}.attn_compressor_ape",
@@ -3729,6 +3754,11 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.PLE_NORM_QUERY,
         MODEL_TENSOR.PLE_NORM_CONV,
         MODEL_TENSOR.PLE_CONV1D,
+        MODEL_TENSOR.PLE2_ROWS,
+        MODEL_TENSOR.PLE2_TABLE,
+        MODEL_TENSOR.PLE2_TOKEN_MASK,
+        MODEL_TENSOR.PLE2_PROJ,
+        MODEL_TENSOR.PLE2_GATE,
         # MTP block: [fc_embedding | fc_hidden] as eh_proj, its own hyper-connection mixer as the head
         MODEL_TENSOR.NEXTN_EH_PROJ,
         MODEL_TENSOR.NEXTN_ENORM,
@@ -6388,6 +6418,53 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.FFN_UP_SHEXP,
         MODEL_TENSOR.FFN_EXP_PROBS_B,
     ],
+    MODEL_ARCH.NEMOCHONK: [
+        MODEL_TENSOR.NEXTN_EH_PROJ,
+        MODEL_TENSOR.NEXTN_ENORM,
+        MODEL_TENSOR.NEXTN_HNORM,
+        MODEL_TENSOR.NEXTN_SHARED_HEAD_NORM,
+        MODEL_TENSOR.TOKEN_EMBD,
+        MODEL_TENSOR.OUTPUT_NORM,
+        MODEL_TENSOR.OUTPUT,
+        MODEL_TENSOR.HC_HEAD_READ,
+        MODEL_TENSOR.HC_ATTN_READ,
+        MODEL_TENSOR.HC_ATTN_WRITE,
+        MODEL_TENSOR.HC_ATTN_MIX,
+        MODEL_TENSOR.HC_FFN_READ,
+        MODEL_TENSOR.HC_FFN_WRITE,
+        MODEL_TENSOR.HC_FFN_MIX,
+        MODEL_TENSOR.HC_MOE_READ,
+        MODEL_TENSOR.ATTN_NORM,
+        MODEL_TENSOR.ATTN_Q,
+        MODEL_TENSOR.ATTN_K,
+        MODEL_TENSOR.ATTN_V,
+        MODEL_TENSOR.ATTN_OUT,
+        MODEL_TENSOR.ATTN_GATE,
+        MODEL_TENSOR.SSM_CONV1D,
+        MODEL_TENSOR.SSM_ALPHA,
+        MODEL_TENSOR.SSM_BETA,
+        MODEL_TENSOR.SSM_A,
+        MODEL_TENSOR.SSM_DT,
+        MODEL_TENSOR.SSM_NORM,
+        MODEL_TENSOR.INDEXER_K_NORM,
+        MODEL_TENSOR.INDEXER_Q_NORM,
+        MODEL_TENSOR.INDEXER_PROJ,
+        MODEL_TENSOR.INDEXER_ATTN_K,
+        MODEL_TENSOR.INDEXER_ATTN_Q_B,
+        MODEL_TENSOR.FFN_NORM,
+        MODEL_TENSOR.FFN_UP,
+        MODEL_TENSOR.FFN_DOWN,
+        MODEL_TENSOR.FFN_GATE_INP,
+        MODEL_TENSOR.FFN_EXP_PROBS_B,
+        MODEL_TENSOR.FFN_UP_EXP,
+        MODEL_TENSOR.FFN_DOWN_EXP,
+        MODEL_TENSOR.FFN_UP_SHEXP,
+        MODEL_TENSOR.FFN_DOWN_SHEXP,
+        MODEL_TENSOR.MOE_LATENT_DOWN,
+        MODEL_TENSOR.MOE_LATENT_UP,
+        MODEL_TENSOR.FFN_ROUTED_NORM,
+        MODEL_TENSOR.FFN_PRE_EXP_NORM,
+    ],
     MODEL_ARCH.MISTRAL_LARGE4: [
         MODEL_TENSOR.TOKEN_EMBD,
         MODEL_TENSOR.OUTPUT_NORM,
@@ -7299,6 +7376,7 @@ class VisionProjectorType:
     MIMO_AUDIO     = "mimo_audio"
     GRANITE4_VISION = "granite4_vision"
     MUSE_GLIMMER   = "muse-glimmer"
+    MUSE_GLIMMER_1_5 = "muse-glimmer-1.5"
     COHERE2V       = "cohere2v"
     D1OMNI_V       = "d1omni_v"  # lfm2 vision, without separator tokens
     D1OMNI_A       = "d1omni_a"  # lfm2a audio, with a residual block after the projector

@@ -7,6 +7,7 @@
 // math flag; attachment-bearing pipelines are cached by the attachments
 // array identity, which changes whenever extras are updated.
 
+import { rehypeBlockRemoteMedia } from './plugins/rehype/block-remote-media';
 import { rehypeEnhanceCodeBlocks } from './plugins/rehype/enhance-code-blocks';
 import { rehypeEnhanceLinks } from './plugins/rehype/enhance-links';
 import { rehypeEnhanceMermaidBlocks } from './plugins/rehype/enhance-mermaid-blocks';
@@ -89,6 +90,7 @@ function buildPipeline({
 		.use(rehypeEnhanceMermaidBlocks) // Wrap mermaid blocks with header and actions
 		.use(rehypeEnhanceSvgBlocks) // Wrap svg blocks with header and actions
 		.use(rehypeResolveAttachmentImages, { attachments })
+		.use(rehypeBlockRemoteMedia) // Lamplight 0298: no picture is fetched from the web by itself
 		.use(rehypeRtlSupport) // Add bidirectional text support
 		.use(rehypeStringify, { allowDangerousHtml: true }); // Convert to HTML string
 

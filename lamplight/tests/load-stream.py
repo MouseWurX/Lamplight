@@ -58,6 +58,10 @@ try:
     check('on: the same words as with it off', out == base and len(base) > 0)
     mb, ms = mem(err_b, 'context made'), mem(err_s, 'context made')
     check('memory report printed at each stage', all(mem(err_s, s) for s in ('before mapping', 'buffers made', 'before weights', 'weights loaded', 'context made')))
+    # 0379: while answering, a line each time RAM moves by LLAMA_LOAD_MEM_WATCH_MIB (a tiny step here: every step), asked for by name only
+    code, outw, err_w = run({**REPORT, 'LLAMA_LOAD_MEM_WATCH_MIB': '0.001'}, CARD + ('--load-mode', 'mmap'))
+    check('the RAM watch logs the answering steps, same words', code == 0 and re.search(r'load memory: step \d+ \(\d+ tok\)', err_w) is not None and outw == base, err_w[-400:])
+    check('the stream alone does not start the RAM watch', re.search(r'load memory: step \d+', err_s) is None)
     # file pages left in this process: off keeps the card weights' pages mapped (between the RAM tensors), on doesn't
     check('on: fewer file pages resident after the load (off %s MiB, on %s MiB)' % (mb and mb[1], ms and ms[1]),
           mb is not None and ms is not None and ms[1] + 50 < mb[1])

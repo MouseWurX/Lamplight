@@ -16,7 +16,7 @@ on:
         type: string
         default: ''
       branch:
-        description: 'Lamplight branch to move (empty = lamplight-next)'
+        description: 'Lamplight branch to move (empty = lamplight)'
         type: string
         default: ''
 
@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.branch || 'lamplight-next' }}
+          ref: ${{ inputs.branch || 'lamplight' }}
           fetch-depth: 0
           path: llama.cpp
       - name: Try Lamplight's commits on the newest llama.cpp
@@ -127,7 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.branch || 'lamplight-next' }}
+          ref: ${{ inputs.branch || 'lamplight' }}
       - name: What's new in the engines we learn from
         id: watch
         continue-on-error: true

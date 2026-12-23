@@ -19,6 +19,45 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
 	);
 });
 
+// Lamplight 0298 (no data out): raw HTML may not make the browser fetch anything from the web by itself:
+// web-address src/srcset/poster values are dropped (a link to the picture is left in their place), and so is
+// any CSS url() in a style attribute
+const REMOTE_URL = /^\s*(?:[a-z][a-z0-9+.-]*:)?\/\//i;
+const CSS_URL = /url\s*\(/i;
+
+DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+	const el = node as Element;
+
+	if (typeof el.getAttribute !== 'function') return;
+
+	let blocked: string | null = null;
+
+	for (const attr of ['src', 'srcset', 'poster']) {
+		const v = el.getAttribute(attr);
+
+		if (v && REMOTE_URL.test(v) && !/^\s*(?:data|blob):/i.test(v)) {
+			blocked ??= v.trim().split(/\s+/)[0];
+			el.removeAttribute(attr);
+		}
+	}
+
+	const style = el.getAttribute('style');
+
+	if (style && CSS_URL.test(style)) {
+		el.setAttribute('style', style.replace(/[^;]*url\s*\([^)]*\)[^;]*;?/gi, ''));
+	}
+
+	if (blocked && el.ownerDocument && el.parentNode) {
+		const link = el.ownerDocument.createElement('a');
+
+		link.setAttribute('href', blocked);
+		link.setAttribute('target', '_blank');
+		link.setAttribute('rel', 'noopener noreferrer');
+		link.textContent = `(picture at ${blocked}, not loaded)`;
+		el.parentNode.insertBefore(link, el.nextSibling);
+	}
+});
+
 /**
  * Explicit DOMPurify allow list: the tags and attributes model cards may use
  * plus the KaTeX output (spans with inline styles and MathML). Everything

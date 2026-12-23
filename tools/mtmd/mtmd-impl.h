@@ -573,6 +573,7 @@ enum projector_type {
     PROJECTOR_TYPE_LFM3A_GEN,
     PROJECTOR_TYPE_DRAMA3_GEN,
     PROJECTOR_TYPE_MUSE_GLIMMER,
+    PROJECTOR_TYPE_MUSE_GLIMMER_1_5,
     PROJECTOR_TYPE_SENSENOVA_U1,
     PROJECTOR_TYPE_COHERE2V,
     PROJECTOR_TYPE_MUSE_SPARK_AUDIO,
@@ -661,6 +662,7 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
     { PROJECTOR_TYPE_LFM3A_GEN,         "lfm3a_gen"},
     { PROJECTOR_TYPE_DRAMA3_GEN,        "drama3_gen"},
     { PROJECTOR_TYPE_MUSE_GLIMMER,      "muse-glimmer"},
+    { PROJECTOR_TYPE_MUSE_GLIMMER_1_5,  "muse-glimmer-1.5"},
     { PROJECTOR_TYPE_SENSENOVA_U1,      "sensenova_u1"},
     { PROJECTOR_TYPE_COHERE2V,          "cohere2v"},
     { PROJECTOR_TYPE_MUSE_SPARK_AUDIO,  "muse-spark-audio"},
@@ -852,6 +854,8 @@ struct mtmd_image_f32 {
     void cpy_buf(const std::vector<float> & new_buf) {
         buf = new_buf;
     }
+
+    void resize_bicubic_opencv(const mtmd_image_u8 & img, mtmd_image_size size);
 
     void from_u8(const mtmd_image_u8 & img) {
         auto size = img.get_size();

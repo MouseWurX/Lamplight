@@ -90,7 +90,10 @@ export async function processFilesToChatUploaded(
 					try {
 						preview = await heicFileToJpegDataURL(file);
 					} catch (err) {
-						console.error('Failed to convert HEIC to PNG:', err);
+						console.error('Failed to convert HEIC to JPEG:', err);
+						toast.error(
+							`${file.name}: ${err instanceof Error ? err.message : 'cannot read this HEIC picture'}`
+						);
 
 						continue;
 					}

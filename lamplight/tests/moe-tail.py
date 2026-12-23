@@ -3,7 +3,8 @@
 # the MoE cache evicted; misses it holds come back card to card; the chat takes the cells back as it grows. The cache
 # needs a card, so a stand-in card runs on this machine (ggml-rpc-server; build with GGML_RPC=ON). It checks that:
 #   - it turns on and says how many experts fit; experts go onto the shelf and come back from it
-#   - the chat takes cells back as it grows (while reading and while writing) and the shelf forgets what was there
+#   - the chat takes cells back as it grows (while reading and while writing); the busier experts there move deeper (0328),
+#     the coldest are forgotten
 #   - the words are the same as a plain run, over a short read, a longer read and long writing; also with borrowing
 #   - it refuses (NOT USED) with two chats at once (-np 2); next to the CPU share and the doorbell it works (0058)
 #   python3 lamplight/tests/moe-tail.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
@@ -70,7 +71,7 @@ def serve(tag, env, ub=64, share='0', np_='1', port=50252):
                           '--moe-cache-mib', '24', '--moe-cache-cpu-share', share, '-c', '32768', '-np', np_, '-t', '2', '-fa', 'on',
                           '-b', '2048', '-ub', str(ub), '--port', str(port), '-lv', '4', '--no-warmup'],
                          stdout=subprocess.DEVNULL, stderr=open(log, 'w'),
-                         env={**os.environ, 'LLAMA_MOE_CACHE_LOG_EVERY': '400', **env})
+                         env={**os.environ, 'LLAMA_GUPPI': '0', 'LLAMA_MOE_CACHE_LOG_EVERY': '400', **env})
     for _ in range(300):
         try:
             urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=1).read(); break
@@ -97,6 +98,11 @@ try:
     took = re.findall(r'the chat took cells (\d+) to (\d+) back', err)
     check('the chat takes cells back as it grows', len(took) >= 2, f'{took}')
     check('the chat memory says so too', 'chat memory takes back cells' in err)
+    # Lamplight 0328: the busier experts in the cells taken back move deeper into the shelf; only the coldest are forgotten
+    moved = [int(m) for m in re.findall(r'back, (\d+) busier experts moved deeper', err)]
+    warm = [int(m) for m in re.findall(r'the shelf: (\d+) experts put on it from RAM at the start', err)]
+    check('0328: the shelf starts full (experts put on it from RAM at the start)', len(warm) > 0 and warm[0] > 0, f'{warm}')
+    check('0328: a take-back moves the busier experts deeper instead of forgetting them', sum(moved) > 0, f'{moved}')
     st = re.findall(r'the shelf: (\d+) experts put on it, (\d+) came back from it', err)
     check('experts go onto the shelf and come back from it', len(st) > 0 and int(st[-1][0]) > 0 and int(st[-1][1]) > 0, f'{st}')
     check('both answers came back', len(on) == 2 and not any(w.startswith('ERROR') for w in on), f'{on}')

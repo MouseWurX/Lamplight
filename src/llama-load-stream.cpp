@@ -2,6 +2,7 @@
 #include "llama-load-stream.h"
 #include "llama-impl.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -23,14 +24,14 @@ static bool env_on(const char * name) {
     return v != nullptr && atoi(v) != 0;
 }
 
+// Lamplight 0374: read at every call, not once: GUPPI sets LLAMA_LOAD_STREAM (0372) after its own measuring load has
+// asked, and a value kept from that first call left the stream off for the real load
 bool llama_load_stream_on() {
-    static const bool on = env_on("LLAMA_LOAD_STREAM");
-    return on;
+    return env_on("LLAMA_LOAD_STREAM");
 }
 
 bool llama_load_mem_report_on() {
-    static const bool on = env_on("LLAMA_LOAD_MEM_REPORT") || llama_load_stream_on();
-    return on;
+    return env_on("LLAMA_LOAD_MEM_REPORT") || llama_load_stream_on();
 }
 
 #ifdef _WIN32
@@ -110,17 +111,22 @@ void llama_load_mem_report(const char * stage) {
         return;
     }
     const llama_host_mem m = llama_host_mem_now();
+    // Lamplight 0376: asked for by name, the lines are warnings, so llama-server's log shows them (it leaves out the
+    // engine's info lines: npc run 1g set the key and saw none)
+    const bool asked = env_on("LLAMA_LOAD_MEM_REPORT");
+#define LOAD_MEM_LOG(...) do { if (asked) { LLAMA_LOG_WARN(__VA_ARGS__); } else { LLAMA_LOG_INFO(__VA_ARGS__); } } while (0)
     if (!m.known) {
-        LLAMA_LOG_INFO("load memory: %-24s (this system gives no per-process figures)\n", stage);
+        LOAD_MEM_LOG("load memory: %-24s (this system gives no per-process figures)\n", stage);
         return;
     }
 #ifdef _WIN32
-    LLAMA_LOG_INFO("load memory: %-24s commit %8.0f MiB, working set %8.0f MiB (peak %8.0f), system available %8.0f MiB, system commit %8.0f / %8.0f MiB\n",
+    LOAD_MEM_LOG("load memory: %-24s commit %8.0f MiB, working set %8.0f MiB (peak %8.0f), system available %8.0f MiB, system commit %8.0f / %8.0f MiB\n",
             stage, m.commit_mib, m.ws_mib, m.peak_ws_mib, m.avail_mib, m.sys_commit_mib, m.sys_commit_limit_mib);
 #else
-    LLAMA_LOG_INFO("load memory: %-24s anon+swap %8.0f MiB, resident %8.0f MiB (file %8.0f, peak %8.0f), system available %8.0f MiB, system commit %8.0f / %8.0f MiB\n",
+    LOAD_MEM_LOG("load memory: %-24s anon+swap %8.0f MiB, resident %8.0f MiB (file %8.0f, peak %8.0f), system available %8.0f MiB, system commit %8.0f / %8.0f MiB\n",
             stage, m.commit_mib, m.ws_mib, m.ws_file_mib, m.peak_ws_mib, m.avail_mib, m.sys_commit_mib, m.sys_commit_limit_mib);
 #endif
+#undef LOAD_MEM_LOG
 }
 
 bool llama_trim_pages(void * addr, size_t n) {
@@ -157,4 +163,29 @@ bool llama_trim_pages(void * addr, size_t n) {
     (void) addr; (void) n;
     return false;
 #endif
+}
+
+// Lamplight 0379: npc run 1h lost 6 GB of free RAM within 15 s of the first answer, after every load stage was reported
+void llama_load_mem_watch(int n_tokens) {
+    static const bool on = env_on("LLAMA_LOAD_MEM_REPORT");
+    if (!on) {
+        return;
+    }
+    static const double step = [] {
+        const char * e = getenv("LLAMA_LOAD_MEM_WATCH_MIB");
+        return e != nullptr && atof(e) > 0 ? atof(e) : 512.0;
+    }();
+    static double last_avail = -1.0, last_ws = -1.0;
+    static long long n_steps = 0, n_tok = 0;
+    n_steps++;
+    n_tok += n_tokens;
+    const llama_host_mem m = llama_host_mem_now();
+    if (last_avail >= 0.0 && fabs(m.avail_mib - last_avail) < step && fabs(m.ws_mib - last_ws) < step) {
+        return;
+    }
+    last_avail = m.avail_mib;
+    last_ws    = m.ws_mib;
+    char stage[64];
+    snprintf(stage, sizeof(stage), "step %lld (%lld tok)", n_steps, n_tok);
+    llama_load_mem_report(stage);
 }

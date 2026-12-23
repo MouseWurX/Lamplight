@@ -1,5 +1,6 @@
 #include "server-connect.h"
 #include "server-context.h"
+#include "server-guppi.h" // Lamplight 0287
 #include "server-http.h"
 #include "server-models.h"
 #include "server-cors-proxy.h"
@@ -219,6 +220,8 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
     ctx_http.post("/expert-mask",              ex_wrapper(routes.post_expert_mask));
     ctx_http.get ("/dials",                    ex_wrapper(routes.get_dials));
     ctx_http.post("/dials",                    ex_wrapper(routes.post_dials));
+    ctx_http.get ("/control-vector",           ex_wrapper(routes.get_control_vector));  // Lamplight 0315
+    ctx_http.post("/control-vector",           ex_wrapper(routes.post_control_vector)); // Lamplight 0315
     ctx_http.post("/context",                  ex_wrapper(routes.post_context));
     ctx_http.get ("/experts-per-word",         ex_wrapper(routes.get_experts_per_word));
     ctx_http.post("/experts-per-word",         ex_wrapper(routes.post_experts_per_word));
@@ -557,6 +560,8 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
     routes.post_expert_mask            = models_routes->proxy_post;
     routes.get_dials                   = models_routes->proxy_get;
     routes.post_dials                  = models_routes->proxy_post;
+    routes.get_control_vector          = models_routes->proxy_get;  // Lamplight 0315
+    routes.post_control_vector         = models_routes->proxy_post; // Lamplight 0315
     routes.post_context                = models_routes->proxy_post;
     routes.get_experts_per_word        = models_routes->proxy_get;
     routes.post_experts_per_word       = models_routes->proxy_post;
@@ -721,7 +726,31 @@ static int server_run_instance(common_params & params, server_role & role, commo
         });
     }
 
-    if (!ctx_server.load_model(params)) {
+    const common_params params_asked = params; // Lamplight 0328: what the owner asked for, for a second plan
+    guppi_plan_load(params); // Lamplight 0287 (LLAMA_GUPPI=1): GUPPI sets the dials before the brain loads
+
+    bool loaded = ctx_server.load_model(params);
+    // Lamplight 0328: a load GUPPI planned that came out over the card is planned again with the overage (and 512 MiB)
+    // added to its margin, twice at most, instead of refused (the desktop, Dec 13: plans of 14013 MiB loaded 17064)
+    for (int tries = 0; !loaded && tries < 2 && guppi_enabled() && guppi_card_over_mib() > 0; ++tries) {
+        const char * mv = getenv("LLAMA_GUPPI_MARGIN_MIB");
+        const int64_t margin_was = mv && *mv ? (int64_t) atof(mv) : 1024;
+        const int64_t margin_now = margin_was + guppi_card_over_mib() + 512;
+        SRV_WRN("guppi: the load came out %lld MiB over the card; planning again with a %lld MiB margin (was %lld)\n",
+                (long long) guppi_card_over_mib(), (long long) margin_now, (long long) margin_was);
+        ctx_server.unload_failed();
+        guppi_env_restore();
+#ifdef _WIN32
+        _putenv_s("LLAMA_GUPPI_MARGIN_MIB", std::to_string(margin_now).c_str());
+#else
+        setenv("LLAMA_GUPPI_MARGIN_MIB", std::to_string(margin_now).c_str(), 1);
+#endif
+        params = params_asked;
+        guppi_plan_load(params);
+        loaded = ctx_server.load_model(params);
+    }
+
+    if (!loaded) {
         clean_up();
         ctx_http.join();
         SRV_ERR("%s", "exiting due to model loading error\n");

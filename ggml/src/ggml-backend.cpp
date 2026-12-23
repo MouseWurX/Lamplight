@@ -1248,6 +1248,7 @@ struct ggml_backend_sched {
     size_t context_buffer_size;
 
     bool op_offload;
+    bool shared; // Lamplight 0416: see ggml_backend_sched_new_shared
     // Lamplight 0151 (GGML_SCHED_WEIGHT_COPY_PER_SPLIT): a weight in RAM that a later split reads again gets a new copy
     // for that split, so a copy lives only as long as its split (a looped brain's passes share their weights)
     bool copy_per_split;
@@ -2134,7 +2135,9 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
         }
 
         if (!ggml_gallocr_reserve_n(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids)) {
-            GGML_LOG_ERROR("%s: failed to reserve graph buffers\n", __func__);
+            if (!sched->shared) {
+                GGML_LOG_ERROR("%s: failed to reserve graph buffers\n", __func__);
+            }
             return false;
         }
         if (!ggml_gallocr_alloc_graph(sched->galloc, &sched->graph)) {
@@ -2476,11 +2479,12 @@ void ggml_backend_sched_set_timing_kind(ggml_backend_sched_t sched, int n_tokens
     sched->timing_kind = n_tokens <= 1 ? 0 : n_tokens <= 32 ? 1 : 2;
 }
 
-ggml_backend_sched_t ggml_backend_sched_new(
+static ggml_backend_sched_t ggml_backend_sched_new_impl(
         ggml_backend_t * backends,
         ggml_backend_buffer_type_t * bufts,
         int n_backends,
         size_t graph_size,
+        size_t ggml_sched_max_splits,
         bool parallel,
         bool op_offload) {
     GGML_ASSERT(n_backends > 0);
@@ -2537,7 +2541,6 @@ ggml_backend_sched_t ggml_backend_sched_new(
         }
     }
 
-    const size_t ggml_sched_max_splits = graph_size; // at most there is one split for each node in the graph
     const size_t nodes_size = graph_size + ggml_sched_max_splits*GGML_SCHED_MAX_SPLIT_INPUTS*2;
     sched->node_backend_ids = (int *) calloc(nodes_size, sizeof(sched->node_backend_ids[0]));
     sched->leaf_backend_ids = (int *) calloc(nodes_size, sizeof(sched->leaf_backend_ids[0]));
@@ -2579,6 +2582,38 @@ ggml_backend_sched_t ggml_backend_sched_new(
     ggml_backend_sched_reset(sched);
 
     return sched;
+}
+
+ggml_backend_sched_t ggml_backend_sched_new(
+        ggml_backend_t * backends,
+        ggml_backend_buffer_type_t * bufts,
+        int n_backends,
+        size_t graph_size,
+        bool parallel,
+        bool op_offload) {
+    // at most there is one split for each node in the graph
+    return ggml_backend_sched_new_impl(backends, bufts, n_backends, graph_size, graph_size, parallel, op_offload);
+}
+
+ggml_backend_sched_t ggml_backend_sched_new_shared(ggml_backend_sched_t owner, size_t graph_size) {
+    GGML_ASSERT(owner && !owner->shared && owner->n_copies == 1);
+    // max_splits only sizes the memory for the copied inputs, 2*GGML_SCHED_MAX_SPLIT_INPUTS a split. A split has one or two,
+    // so a 32nd still leaves almost two copies for every node
+    ggml_backend_sched_t sched = ggml_backend_sched_new_impl(owner->backends, owner->bufts, owner->n_backends, graph_size,
+            std::max<size_t>(256, graph_size/32), /*parallel =*/ false, owner->op_offload);
+    sched->shared = true;
+    ggml_gallocr_set_owner(sched->galloc, owner->galloc);
+    return sched;
+}
+
+uint64_t ggml_backend_sched_get_buffers_gen(ggml_backend_sched_t sched) {
+    GGML_ASSERT(sched);
+    return ggml_gallocr_get_buffers_gen(sched->galloc);
+}
+
+size_t ggml_backend_sched_get_graph_size(ggml_backend_sched_t sched) {
+    GGML_ASSERT(sched);
+    return sched->hash_set.size;
 }
 
 void ggml_backend_sched_free(ggml_backend_sched_t sched) {

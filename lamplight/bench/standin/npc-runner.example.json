@@ -1,0 +1,12 @@
+{
+ "_note": "Copy to npc-runner.json next to npc-runner.mjs on npc and fill in npc's own paths (never commit the filled copy).",
+ "home": "<a folder without spaces for clones, runs and logs>",
+ "work": "<optional: where builds and models are kept between runs; default home\\w>",
+ "queue": "<npc's job queue folder (the one holding jobs\\)>",
+ "bash": "<Git Bash: ...\\Git\\bin\\bash.exe>",
+ "vcvars": "<Visual Studio's ...\\VC\\Auxiliary\\Build\\vcvars64.bat>",
+ "python": "python",
+ "go": { "by": "<copied from the owner's standing go stamp>", "at": "<...>", "note": "stand-in tests on npc (owner's card, Dec 8)" },
+ "env": { "MODEL_FILE": "<optional: the 27B IQ3_XXS already on npc>", "MTP_FILE": "<optional: its MTP head>", "Q4_FILE": "<optional: Qwen 4 35B-A3B first part>", "VULKAN_SDK": "<if not set system-wide>" },
+ "ram_gb": 24, "disk_gb": 30, "est_minutes": 60, "max_minutes": 120
+}

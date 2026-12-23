@@ -16,10 +16,25 @@ Push a commit whose message has the line
     Standin: go
 
 Optional lines: `Standin-Cap: 3` (USD, default 4, at most 12), `Standin-Runs: cu-g-plain cu-g-mtp rr-cuda` (only these),
-`Standin-Rows: myrow|cu|LLAMA_X=1|-md $D --spec-type draft-mtp;...` (extra rows). An extra row may end in `|qwen4` to run on Qwen 4 35B-A3B instead of the 27B (`Q4_QUANT`, default UD-Q4_K_XL, every part of it from the first Qwen4-35B-A3B GGUF repo found, unsloth first; its MTP head is inside the file, so `--spec-type draft-mtp` with no `-md`). The pod downloads it only when a row asks. Name a row pair `q4-plain` / `q4-mtp...` so the words compare. A Qwen 4 row's args may name `$Q4OLD` or `$Q4NEW` (`-md $Q4NEW --spec-type draft-mtp`): Qwen's old or new MTP head (the newest "Update MTP weights" upload and the upload before the first one) from their own HF repo, converted on the pod by `q4-heads.sh` to an MTP-only file with the shipped head's tensor types; `q4heads-check.txt` says whether anything but the head changed. Put `KEYS=abc` in a row's env to skip the 16K read, and `HOLD=off` to give that row and the rest after it the whole card. `Standin: build` only builds (free).
+`Standin-Rows: myrow|cu|LLAMA_X=1|-md $D --spec-type draft-mtp;...` (extra rows). An extra row may end in `|qwen4` to run on Qwen 4 35B-A3B instead of the 27B (`Q4_QUANT`, default UD-Q4_K_XL, every part of it from the first Qwen4-35B-A3B GGUF repo found, unsloth first; its MTP head is inside the file, so `--spec-type draft-mtp` with no `-md`). The pod downloads it only when a row asks. Name a row pair `q4-plain` / `q4-mtp...` so the words compare. `Standin: build` only builds (free). Cards: `Standin-Card: a5000|3090, 4090, 5090, a40|a6000, none` (one pod per comma group, first free of its `|` alternatives, `none` = no card; `@<USD>` after a group = that pod's own cap, else `Standin-Cap` per pod; no 90-minute limit, the cap sets the life; 0360). Another project's kit: `Standin-Runs: kit:pinned` with `Standin-Rows: pin|<https URL>|<sha256>` (see `../pinned/README.md`). A Qwen 4 row's args may name `$Q4OLD` or `$Q4NEW` (`-md $Q4NEW --spec-type draft-mtp`): Qwen's old or new MTP head (the newest "Update MTP weights" upload and the upload before the first one) from their own HF repo, converted on the pod by `q4-heads.sh` to an MTP-only file with the shipped head's tensor types; `q4heads-check.txt` says whether anything but the head changed. Put `KEYS=abc` in a row's env to skip the 16K read, and `HOLD=off` to give that row and the rest after it the whole card.
 Or: Actions tab, "Stand-in bench", Run workflow, pick a branch or commit.
 GitHub then queues the request on branch `standin-queue` (`requests/<run>.json`); the laptop dispatcher picks it up
 within a minute while it runs. A `CLAIMED` file appears in the results folder when its pod starts.
+
+## npc first (the owner's desktop, Dec 8)
+
+A request that fits the 16 GB card runs on npc, through npc's own job queue, and costs nothing. `npc-runner.mjs poll`
+(a scheduled task on npc) claims it on `standin-results` (summary `queued on npc: ...`) and writes one job file into the
+queue; the queue runs `npc-runner.mjs run RUN` when the card is free, which builds the commit and runs `pod-bench.sh` with
+`STANDIN_HOST=npc` (Git Bash in a Visual Studio x64 prompt; no card hold, builds and models kept between runs, only the
+bench's own processes stopped) and pushes the status and summary so far at every step, then the results (`pod.txt` says
+`pod npc`, $0). Settings: `npc-runner.json` on npc (see `npc-runner.example.json`; npc's paths never go in the repo).
+
+What goes where: `Standin-Where: npc` (npc only, never rented), `Standin-Where: cloud` (rented), or no line: npc, unless the
+request runs another kit (`kit:...`, `cuda-stack`) or asks for a big card (`Standin-MaxPrice: 2.7`). The laptop leaves a
+fitting request to npc for `NPC_WAIT_MIN` (20) minutes and rents it only if npc has not claimed it by then (the runner is
+off). A branch whose kit predates this (no `STANDIN_HOST` in its pod-bench.sh: merge lamplight) is rented as before.
+How well npc's numbers line up with the rented cards' desktop estimate: unproven in our lab, as we have yet to test.
 
 ## The laptop dispatcher (owner's laptop, started once)
 PowerShell, in a folder for its working files, with the laptop's own RunPod key in `RUNPOD_API_KEY`:
@@ -37,7 +52,7 @@ swapped for another when the request has Vulkan work (3 tries, then CHECK); a ru
 Batching (the owner, Dec 7): put all of a commit's tests into one `Standin: go` push. The dispatcher runs one test at a time
 per commit: the same commit with the same tests is skipped (`not run: the same commit and tests as run N`), other tests
 of that commit wait until it ends, and a newer commit on the branch replaces a test not started yet (queued or waiting for a card).
-It updates itself: it checks `lamplight-next` every `RELOAD_MIN` (10) minutes, and when `dispatch.mjs` there is newer it
+It updates itself: it checks `lamplight` every `RELOAD_MIN` (10) minutes, and when `dispatch.mjs` there is newer it
 starts no new test, waits for the running pods to end (at most one pod's life, `HARD_MIN`), then saves it (the old copy as `dispatch.mjs.bak`) and starts it again in the same window. A new
 copy that fails within 2 minutes is rolled back and not loaded again. `SELF_UPDATE=0` turns this off. It never reloads
 during a run; tests not started yet stay queued and are picked up after the reload. When it starts, a run that an earlier
@@ -46,13 +61,13 @@ again once (`cut-off.txt` marks the rerun; a second cut-off ends as CHECK).
 Money (the owner, Dec 8: about $31 for a week): a request without `Standin-Cap:` gets $1.50; pods cost at most `MAX_PRICE`
 ($1.50/h) unless the commit has `Standin-MaxPrice: 2.7` (the RTX PRO cards); no pod lives over `HARD_MIN` (90) minutes; a
 request with only kernel tests or Qwen 4 rows does not download the 27B. Requests drop at 6 h; one live request per branch;
-a Standin: go merged into lamplight-next only builds. `budget-limit.txt` ("remaining_usd N") lowers what is left to spend.
+a Standin: go merged into lamplight only builds. `budget-limit.txt` ("remaining_usd N") lowers what is left to spend.
 Settings: `GPU_TYPES` (cheapest first: RTX 5080, L40S, RTX 5090, then RTX PRO 5000 / 6000 Blackwell; the pod builds CUDA for the
-card it gets; a branch whose kit predates that, i.e. has not merged lamplight-next since PR 87, gets Blackwell cards only, and the desktop estimate uses that pod's own calibration rows), `REQUEUE_MIN` (10: when no card is free the request stays queued, its summary says `waiting:` with the
+card it gets; a branch whose kit predates that, i.e. has not merged lamplight since PR 87, gets Blackwell cards only, and the desktop estimate uses that pod's own calibration rows), `REQUEUE_MIN` (10: when no card is free the request stays queued, its summary says `waiting:` with the
 real RunPod answer, and it is tried again this often until `MAX_AGE_H`; a restarted dispatcher picks waiting requests up
 again), `RETRY_MIN` (0: extra minutes of 3-minute retries inside one try), `MAX_PODS` (3), `FLOOR_USD` (10), `MAX_PRICE` (1.5), `DEFAULT_CAP` (1.5), `HARD_MIN` (90),
 `MAX_AGE_H` (12: older requests are skipped; a waiting one then ends `not run: no card free on RunPod for 12 h`), `STANDIN_FREE_MIB` (15360). Its log: `standin-dispatch/dispatch.log`; full pod logs: `standin-dispatch/logs/`.
-The workflow file must be on the pushed branch (branches from lamplight-next after this PR merged have it).
+The workflow file must be on the pushed branch (branches from lamplight have it).
 
 ## What it runs (27B UD-IQ3_XXS + MTP Q4_0, unsloth/Qwen3.8-27B-GGUF; prompts code / explain / summary, 512 words, greedy)
 | Row | What |
@@ -63,6 +78,14 @@ The workflow file must be on the pushed branch (branches from lamplight-next aft
 | `rr-cuda(-exact)`, `rr-vk(-exact)` | `test-round-rows` |
 | `tla-cuda`, `tla-vk` | `test-llama-archs` on the card against the processor, architectures `TLA_ARCHS` (a regex, default `^ergo$`, 0312) |
 | `tbo-cuda`, `tbo-vk` | `test-backend-ops` against the processor |
+| `tl-35b` (only when asked, `Standin-Runs: tl-35b`) | Qwen 4 35B-A3B UD-Q4_K_XL, GUPPI on: largest tool result and reply handled well (`tool-limits.py`, 0297) |
+| `lt-cvec-cuda`, `lt-cvec-vk` | only when named in `Standin-Runs`: `lamplight/tests/live-cvec.py` (0315, live control vector + `llama-act-dump`) on a tiny model and on the bench model (`-tiny`, `-27b`) |
+| `lt-lora-cuda`, `lt-lora-vk` | only when named in `Standin-Runs`: `lamplight/tests/moe-lora-share.py` (0326, LoRAs next to the processor share, heal adapters for stand-ins) on a tiny made-up brain |
+| `lt-linattn-cuda`, `lt-linattn-vk` | only when named in `Standin-Runs`: `test-backend-ops` for the linear-attention backward (0400-0402): `*_BACK` against the processor, `*_GRAD` against finite differences, the forward ops, and perf of the `*_BACK` ops |
+| `lt-actx-cuda`, `lt-actx-vk` | only when named in `Standin-Runs`: `lamplight/tests/act-experts.py` (0327, `llama-act-dump --act-tensors` per-expert files) on a tiny made-up brain |
+| `lt-refusal-cuda`, `lt-refusal-vk` | only when named in `Standin-Runs`: `lamplight/tests/refusal-dial.py` (0329, Bob's live refusal dial) on tiny made-up qwen35moe and qwen4exp brains with MTP, then the 27B with its MTP file and Qwen 4 35B-A3B (downloaded for these rows) (`-tiny`, `-27b`, `-q4`) |
+| `lt-glimmer-cuda`, `lt-glimmer-vk` | only when named in `Standin-Runs`: `lamplight/tests/muse-glimmer-15-real.py` (0352/0353) on the real Muse Glimmer 1.5 (`GL_REPO`, default unsloth/Muse-Glimmer-1.5-30B-GGUF; `GL_QUANT`, default UD-Q4_K_XL; plus its mmproj, downloaded for these rows only), GUPPI on, no hand-set dials: the plan (picture reader room), a text prompt, a picture and a 10 s video (`tools/mtmd/test-1.jpeg`, `test-3.mp4`); speeds and answers in `<row>.result.json` |
+| `lt-glimmer-small-cuda`, `lt-glimmer-small-vk` | the same test on a Glimmer 1.5 file that fits a 16 GB card whole (`GL_QUANT_SMALL`, default UD-IQ3_XXS), downloaded only when one of these rows is named |
 
 Each MTP row's words are compared with plain's (same group, same keys). The summary also gives reading speed
 (tok/s on the long read), first-word time, kept drafts, the GUPPI plan of each row and its card memory.

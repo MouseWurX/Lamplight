@@ -11,6 +11,7 @@
 #include "unary-ops.h"
 #include "binary-ops.h"
 #include "trellis.h"
+#include "linattn-back.h" // Lamplight 0400
 #include "vec.h"
 #include "ops.h"
 #include "ggml.h"
@@ -2523,6 +2524,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_get_rows_back(params, tensor);
             } break;
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+            {
+                ggml_compute_forward_mul_mat_id_back(params, tensor);
+            } break;
         case GGML_OP_SET_ROWS:
             {
                 ggml_compute_forward_set_rows(params, tensor);
@@ -2647,6 +2652,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_flash_attn_ext(params, tensor);
             } break;
+        case GGML_OP_FLASH_ATTN_EXT_BACK:
+            {
+                ggml_compute_forward_flash_attn_ext_back(params, tensor);
+            } break;
         case GGML_OP_FLASH_ATTN_BACK:
             {
                 int32_t t = ggml_get_op_params_i32(tensor, 0);
@@ -2713,6 +2722,18 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
         case GGML_OP_GATED_DELTA_NET:
             {
                 ggml_compute_forward_gated_delta_net(params, tensor);
+            } break;
+        case GGML_OP_SSM_CONV_BACK: // Lamplight 0400
+            {
+                ggml_compute_forward_ssm_conv_back(params, tensor);
+            } break;
+        case GGML_OP_SSM_SCAN_BACK:
+            {
+                ggml_compute_forward_ssm_scan_back(params, tensor);
+            } break;
+        case GGML_OP_GATED_DELTA_NET_BACK:
+            {
+                ggml_compute_forward_gated_delta_net_back(params, tensor);
             } break;
         case GGML_OP_LIGHTNING_INDEXER:
             {
@@ -2992,10 +3013,14 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
         case GGML_OP_CONCAT:
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
         case GGML_OP_OUT_PROD:
         case GGML_OP_SET_ROWS:
         case GGML_OP_TRELLIS_GET_ROWS:
         case GGML_OP_TRELLIS:
+        case GGML_OP_SSM_CONV_BACK:        // Lamplight 0400
+        case GGML_OP_SSM_SCAN_BACK:
+        case GGML_OP_GATED_DELTA_NET_BACK:
             {
                 n_tasks = n_threads;
             } break;
@@ -3058,6 +3083,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
         case GGML_OP_TOP_K:
         case GGML_OP_FLASH_ATTN_EXT:
         case GGML_OP_FLASH_ATTN_BACK:
+        case GGML_OP_FLASH_ATTN_EXT_BACK:
         case GGML_OP_SSM_CONV:
         case GGML_OP_SSM_SCAN:
         case GGML_OP_LIGHTNING_INDEXER:
@@ -3543,6 +3569,10 @@ struct ggml_cplan ggml_graph_plan(
                         cur = GGML_PAD(cur, 64);
                         cur += ggml_tiled_wdata_size(n_tasks, node);
                     } break;
+                case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406: one dequantized expert row per thread
+                    {
+                        cur = ggml_type_size(GGML_TYPE_F32) * (node->src[0]->ne[0] + CACHE_LINE_SIZE_F32) * n_tasks;
+                    } break;
                 case GGML_OP_OUT_PROD:
                     {
                         if (ggml_is_quantized(node->src[0]->type) || node->src[0]->type == GGML_TYPE_F8_E4M3 ||
@@ -3631,6 +3661,13 @@ struct ggml_cplan ggml_graph_plan(
                         size_t decode   = sizeof(float)*(neq2*n_chunks*(2+DV) + n_tasks*(DK + 2*DV));
 
                         cur += MAX(prefill, decode);
+                    } break;
+                case GGML_OP_FLASH_ATTN_EXT_BACK:
+                    {
+                        // Lamplight 0403: k/v rows and two accumulators per thread
+                        const int64_t D  = node->src[0]->ne[0];
+                        const int64_t DV = node->src[2]->ne[0];
+                        cur = sizeof(float)*n_tasks*(2*D + 2*DV + 2*CACHE_LINE_SIZE_F32);
                     } break;
                 case GGML_OP_FLASH_ATTN_BACK:
                     {

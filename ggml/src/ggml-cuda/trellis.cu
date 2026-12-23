@@ -123,6 +123,13 @@ struct trellis_op {
     tq_matrix matrix() const { return tq_matrix_rows(w->data, bits, K, N, s16->data); }
     bool in_fused() const { return cols_kind == 1 && cols_block == 128; }   // TQ_HAD128_IN
     bool out_fused() const { return rows_kind == 1 && rows_block == 128; }  // TQ_HAD128_OUT
+    // Lamplight 0410: the sides tq_gemm_i8(_experts) fuses: blockwise ones of 128 or 64 points (64: TQ_HAD64_*)
+    bool i8_in_fused() const { return cols_kind == 1 && (cols_block == 128 || cols_block == 64); }
+    bool i8_out_fused() const { return rows_kind == 1 && (rows_block == 128 || rows_block == 64); }
+    int i8_flags() const {
+        return (cols_kind == 1 && cols_block == 128 ? TQ_HAD128_IN : 0) | (cols_kind == 1 && cols_block == 64 ? TQ_HAD64_IN : 0) |
+               (rows_kind == 1 && rows_block == 128 ? TQ_HAD128_OUT : 0) | (rows_kind == 1 && rows_block == 64 ? TQ_HAD64_OUT : 0);
+    }
     // the GEMV's post: the side's when it fuses (128-point) or there is none; else applied by the output side
     const float * gemv_post() const { return out_fused() || rows_kind == 0 ? (const float *) post->data : nullptr; }
 };
@@ -571,7 +578,8 @@ int ggml_cuda_trellis_mlp_chain(const ggml_cgraph * cgraph, int i) {
 
 // Lamplight 0139: coded experts on the card: the picks sorted by expert there and every expert's rows in one int8
 // GEMM launch (tq_gemm_i8_experts), with no host read-back, so the node may sit in a CUDA graph. Sides: none or the
-// 128-point ones the GEMM fuses; no gathers.
+// 128- or 64-point ones the GEMM fuses (64: Lamplight 0410, with K a multiple of 64, as Cascade's 1856-wide down
+// experts); no gathers.
 bool ggml_cuda_trellis_id_card(int cc, const ggml_tensor * op) {
     if (!trellis_experts_card() || !GGML_CUDA_CC_IS_NVIDIA(cc) || cc < GGML_CUDA_CC_AMPERE) {
         return false;
@@ -583,8 +591,8 @@ bool ggml_cuda_trellis_id_card(int cc, const ggml_tensor * op) {
         return false;
     }
     const trellis_op o(op);
-    if (w->ne[0] % 128 != 0 || w->ne[0] > 49152 || w->ne[1] % 16 != 0 || w->ne[2] > 4096 || ids->ne[0] * ids->ne[1] > (1 << 30) ||
-        (o.cols_kind != 0 && !o.in_fused()) || (o.rows_kind != 0 && !o.out_fused())) {
+    if (w->ne[0] % 64 != 0 || w->ne[0] > 49152 || w->ne[1] % 16 != 0 || w->ne[2] > 4096 || ids->ne[0] * ids->ne[1] > (1 << 30) ||
+        (o.cols_kind != 0 && !o.i8_in_fused()) || (o.rows_kind != 0 && !o.i8_out_fused())) {
         return false;
     }
     return x->ne[1] == 1 || x->ne[1] == ids->ne[0];
@@ -608,7 +616,7 @@ void ggml_cuda_op_trellis_id_card(ggml_backend_cuda_context & ctx, ggml_tensor *
     ex.s16_stride = o.s16->nb[1] / sizeof(half);
     ex.pre_stride = o.pre->nb[1] / sizeof(float);
     ex.post_stride = o.post->nb[1] / sizeof(float);
-    const int flags = (o.in_fused() ? TQ_HAD128_IN : 0) | (o.out_fused() ? TQ_HAD128_OUT : 0);
+    const int flags = o.i8_flags();
     const size_t wsb = tq_gemm_i8_workspace_bytes(o.K, o.N, ex.n_used * ex.T, ex.n_expert);
     ggml_cuda_pool_alloc<char> wbuf(ctx.pool(), wsb + 256);
     char * ws = trellis_align256(wbuf.ptr);

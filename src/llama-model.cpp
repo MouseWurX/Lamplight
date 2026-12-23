@@ -1,4 +1,5 @@
 #include "llama-table-window.h" // Lamplight 0030
+#include "llama-table-keep.h"   // Lamplight 0305
 #include "llama-page-warm.h"   // Lamplight 0141
 #include "llama-load-stream.h"  // Lamplight 0200
 #include "llama-expert-tiers.h" // Lamplight 0201
@@ -228,6 +229,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_mistral4(params);
         case LLM_ARCH_MISTRAL_LARGE4:
             return new llama_model_mistral_large4(params);
+        case LLM_ARCH_NEMOCHONK:
+            return new llama_model_nemochonk(params);
         case LLM_ARCH_CHATGLM:
             return new llama_model_chatglm(params);
         case LLM_ARCH_GLM4:
@@ -1547,6 +1550,7 @@ llama_model::~llama_model() {
     for (auto * lora : loras) {
         delete lora;
     }
+    llama_expert_tiers_forget(*this); // Lamplight 0286: the warm tier's locks go before the mapping does
 }
 
 void llama_model_base::load_stats(llama_model_loader & ml) {
@@ -2227,6 +2231,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
 
         can_prefetch.insert(per_layer_tok_embd);
+        if (const auto * w = ml.get_weight(ggml_get_name(per_layer_tok_embd)); w != nullptr && w->idx < ml.file_paths.size()) {
+            can_prefetch_file[per_layer_tok_embd] = { ml.file_paths[w->idx], w->offs }; // Lamplight 0426
+        }
     }
 
     if (output && tok_embd &&
@@ -2475,6 +2482,57 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 pimpl->table_windows.list.push_back(win);
             }
         }
+    }
+
+    // Lamplight 0305: a live row mask for the word-pair table (Models ask A11)
+    if (const char * tc = getenv("LLAMA_TABLE_COUNT"); tc && *tc) {
+        if (arch == LLM_ARCH_QWEN4EXP && per_layer_tok_embd) {
+            per_layer_tok_embd_count = llama_table_count_from_env(ggml_get_name(per_layer_tok_embd), per_layer_tok_embd->ne[1]);
+        } else {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_COUNT NOT USED: only a qwen4exp brain's word-pair table (per_layer_token_embd) is counted\n", __func__);
+        }
+    }
+    if (const char * tk = getenv("LLAMA_TABLE_KEEP"); tk && *tk) {
+        if (arch == LLM_ARCH_QWEN4EXP && per_layer_tok_embd) {
+            per_layer_tok_embd_keep = llama_table_keep_from_env(ggml_get_name(per_layer_tok_embd), per_layer_tok_embd->ne[1]);
+        } else {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_KEEP NOT USED: only a qwen4exp brain's word-pair table (per_layer_token_embd) has a row mask\n", __func__);
+        }
+    }
+
+    // Lamplight 0331 (word-table model 1b): the second hash head's map and mask, on the host; the rows it names are
+    // hidden from the first head
+    // Lamplight 0334: with its own table (ple2_table) nothing is hidden: the slots index that table, and the first head
+    // reads every row as before
+    if (ple2_table && ple2_token_mask) {
+        ple2_mask_host.resize(ggml_nelements(ple2_token_mask));
+        ggml_backend_tensor_get(ple2_token_mask, ple2_mask_host.data(), 0, ggml_nbytes(ple2_token_mask));
+        size_t n_cov = 0;
+        for (uint8_t m : ple2_mask_host) {
+            n_cov += m != 0;
+        }
+        LLAMA_LOG_WARN("%s: second hash head (word-table model 1b, own table %s): %u heads over %u-grams, %lld slots, %zu of %zu tokens covered\n",
+                __func__, ggml_type_name(ple2_table->type), hparams.ple2_n_heads, hparams.ple2_ngram_size, (long long) ple2_table->ne[1], n_cov, ple2_mask_host.size());
+    }
+    if (ple2_rows && ple2_token_mask && per_layer_tok_embd) {
+        ple2_rows_host.resize(ggml_nelements(ple2_rows));
+        ggml_backend_tensor_get(ple2_rows, ple2_rows_host.data(), 0, ggml_nbytes(ple2_rows));
+        ple2_mask_host.resize(ggml_nelements(ple2_token_mask));
+        ggml_backend_tensor_get(ple2_token_mask, ple2_mask_host.data(), 0, ggml_nbytes(ple2_token_mask));
+        const int64_t n_rows = per_layer_tok_embd->ne[1];
+        ple2_hidden.assign((size_t) (n_rows + 63) / 64, 0);
+        for (int32_t r : ple2_rows_host) {
+            if (r < 0 || r >= n_rows) {
+                throw std::runtime_error(format("ple2_rows names row %d, but %s has %lld rows", r, per_layer_tok_embd->name, (long long) n_rows));
+            }
+            ple2_hidden[r >> 6] |= 1ull << (r & 63);
+        }
+        size_t n_cov = 0;
+        for (uint8_t m : ple2_mask_host) {
+            n_cov += m != 0;
+        }
+        LLAMA_LOG_WARN("%s: second hash head (word-table model 1b): %u heads over %u-grams, %zu slots, %zu of %zu tokens covered\n",
+                __func__, hparams.ple2_n_heads, hparams.ple2_ngram_size, ple2_rows_host.size(), n_cov, ple2_mask_host.size());
     }
 
     if (per_layer_tok_embd_s) {
@@ -3926,7 +3984,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                     // only the sparse-attention architectures use llama_memory_hybrid_idx
                     // a null filter_idx means the GGUF has no indexer tensors
                     llama_memory_hybrid::layer_filter_cb filter_idx  = nullptr;
-                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_KIMI_K31);
+                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_KIMI_K31 || arch == LLM_ARCH_NEMOCHONK);
                     if (arch == LLM_ARCH_KIMI_K31) {
                         // DSA layers keep a K-only MLA cache plus a per-token indexer key cache,
                         // the KDA layers stay recurrent
@@ -3950,7 +4008,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                             return hparams.is_recr(il) && hparams.n_ff(il) == 0;
                         };
                     } else if (arch == LLM_ARCH_QWEN3NEXT || arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_QWEN35MOE || arch == LLM_ARCH_CLOVER_MOE || arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_MINIMAX_01 ||
-                               arch == LLM_ARCH_RAON1_NANO) {
+                               arch == LLM_ARCH_RAON1_NANO || arch == LLM_ARCH_NEMOCHONK) {
                         filter_attn = [&](uint32_t il) {
                             return il < hparams.n_layer() && !hparams.is_recr(il);
                         };
@@ -3958,15 +4016,12 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                             return il < hparams.n_layer() && hparams.is_recr(il);
                         };
 
-                        if (arch == LLM_ARCH_QWEN4EXP && hparams.indexer_head_size > 0) {
-                            // QSA runs on the dense-attention layers only
-                            filter_idx = [&](uint32_t il) {
-                                return il < hparams.n_layer() && !hparams.is_recr(il);
-                            };
+                        if (needs_mem_idx && hparams.indexer_head_size > 0) {
+                            filter_idx = filter_attn;
                         }
 
                         // the MTP draft context holds the MTP block alone: its attention and indexer, no recurrent layer
-                        if (arch == LLM_ARCH_QWEN4EXP && params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+                        if (needs_mem_idx && params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
                             filter_attn = [&](uint32_t il) { return il >= hparams.n_layer(); };
                             filter_recr = [&](uint32_t)    { return false; };
                             if (filter_idx) {
@@ -4353,6 +4408,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_RWKV7:
         case LLM_ARCH_ARWKV7:
         case LLM_ARCH_WAVTOKENIZER_DEC:
+        case LLM_ARCH_NEMOCHONK:
         case LLM_ARCH_NEMOTRON_H:
         case LLM_ARCH_NEMOTRON_H_MOE:
         case LLM_ARCH_METIS16:

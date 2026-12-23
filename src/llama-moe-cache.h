@@ -8,6 +8,7 @@
 #include <vector>
 
 struct llama_model;
+struct llama_adapter_lora;
 
 // keeps recently and repeatedly used experts of host-resident MoE layers in a device buffer
 // each layer has a slot map in host memory: when the scheduler copies it to the device, the copy callback uploads the missing experts
@@ -29,6 +30,9 @@ public:
     // I32 [k, n_tokens] (top k of layer il + 1's router on layer il's expert input), nullptr if there is no look-ahead
     // Lamplight 0106 (LLAMA_MOE_LOOKAHEAD_DEPTH): di picks the depth, layer il guesses layer il + get_guess_depth(di)
     ggml_tensor * get_guess(ggml_context * ctx, int32_t il, int64_t n_tokens, int32_t * k, int32_t di = 0) const;
+    // Lamplight 0351 (LLAMA_MOE_ROUTE_AHEAD=1): host I32 [1, n_expert] for layer il, or nullptr; a get_rows of it with
+    // the layer's early picks (made before the mixer) uploads their misses on a second stream while the mixer runs
+    ggml_tensor * get_route_ahead_map(int32_t il, int64_t n_tokens) const;
     // the di-th depth of the look-ahead (ascending, 1 for 0041's), 0 past the last
     int32_t get_guess_depth(int32_t di) const;
     // the layer that layer il guesses at depth di: 0091's next layer in run order for depth 1, -1 if none
@@ -51,6 +55,13 @@ public:
     // no stand-ins. A graph that takes it must multiply the picks' weights by get_rows(get_standin_scale(il), slots).
     ggml_tensor * get_standin_scores(int32_t il, int64_t n_tokens, bool sigmoid) const;
     ggml_tensor * get_standin_scale(int32_t il) const;
+    // Lamplight 0326 (LLAMA_MOE_STANDIN_HEAL): F32 [1, n_slots + n_zero] on the device, 1 for the slots a stand-in plays
+    // in this word, 0 for the rest; nullptr without heal adapters or stand-ins. Read like get_standin_scale.
+    ggml_tensor * get_standin_heal(int32_t il) const;
+    // Lamplight 0326: F32 [1, n_slots + n_zero] on the device, 1 for the cached slots, 0 for the zero slots the processor's
+    // misses read; nullptr if layer il has no zero slots. A LoRA of the card's part next to a CPU part is multiplied by
+    // get_rows(get_own_mask(il), slots), so it leaves out the processor's picks.
+    ggml_tensor * get_own_mask(int32_t il) const;
     // the experts of w in the cache, nullptr if w is not cached
     ggml_tensor * get_experts(const ggml_tensor * w) const;
 
@@ -77,6 +88,18 @@ public:
 
     // ggml_backend_sched copy callback, returns false if src is not a slot map
     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph);
+
+    // Lamplight 0366 (LLAMA_MOE_CACHE_IN_GRAPH=1, off unless set): the card plans the cache and copies its misses inside
+    // the graph for small batches, with no stop at each cached layer.
+    // in_graph_wanted: a graph of n_tokens tokens looks up this way (has_cb: the context has an eval callback)
+    bool in_graph_wanted(int64_t n_tokens, bool has_cb) const;
+    // the slots of the picks ids (I32 [n_used, n_tokens]) of layer il, nullptr if the layer is not cached; nodes gets
+    // the nodes that must run on backend(il), in order. first: the first call of a new graph
+    ggml_tensor * in_graph_lookup(ggml_context * ctx, bool first, int32_t il, ggml_tensor * ids, std::vector<ggml_tensor *> & nodes) const;
+    // before each graph of a context with the cache: the side that looks up in it gets the cache's state
+    void in_graph_sync(bool in_graph);
+    // the host takes the state back (before the backends go)
+    void in_graph_flush();
 
     // for large batches: copy the experts of w that are in the cache, starting at expert e and up to expert last, to the copy dst of w
     // returns the number of experts copied, 0 if expert e is not in the cache
@@ -119,6 +142,18 @@ public:
     // Lamplight 0060: the RAM cache's copy of expert e of the expert tensor w, or nullptr when it has none (or is
     // off). A hit counts as a use. The bytes stay valid until the next MoE cache copy call. Main thread only.
     const void * ram_lookup(const struct ggml_tensor * w, int32_t e);
+    // Lamplight 0382: with the drive tier on, bytes [offset, offset + size) of the expert tensor w (whole experts) go to
+    // the same place in dst (the scheduler's layer copy): runs whose pages are in RAM from the map at once, the rest are
+    // queued to be read from the drive, past the map, by drive_copy_flush. False (nothing done): the caller uploads.
+    bool drive_copy(ggml_backend_t backend, const struct ggml_tensor * w, struct ggml_tensor * dst, size_t offset, size_t size);
+    void drive_copy_flush(ggml_backend_t backend);
+    // Lamplight 0386: the RAM cache (0060) resized while running. mib < 0 gives back up to -mib MiB (the least used
+    // pieces first; waits for the cards first), mib > 0 takes up to mib MiB again (never past the size it was made
+    // with), 0 only reads. False when there is no RAM cache. Main thread, between decodes.
+    // Lamplight 0393: called (main thread) before the RAM cache gives RAM back mid-step, to wait for whatever else may
+    // still copy from it (the context's second stream, 0067)
+    void set_ram_drain(void (*fn)(void * user_data), void * user_data);
+    bool ram_cache_resize(int64_t mib, int64_t * changed_mib, int64_t * now_mib, int64_t * max_mib);
     // Lamplight 0067: true if copy() acts on this weight (a slot map's; it may then replace RAM cache entries)
     bool copies(const struct ggml_tensor * src) const;
     // the card whose working memory borrows (nullptr if off)
@@ -153,6 +188,15 @@ private:
 
 using llama_moe_cache_ptr = std::unique_ptr<llama_moe_cache>;
 
+// Lamplight 0326: LoRAs on expert weights and the MoE cache.
+// The processor share with a LoRA loaded: on unless LLAMA_MOE_CACHE_LORA_SHARE=0 (then a LoRA turns the share off, as before).
+bool llama_moe_lora_share_on();
+// Heal adapters (Turbo only): LLAMA_MOE_STANDIN_HEAL=1 lets adapters whose GGUF says adapter.lora.moe_heal = true add their
+// expert part only where a stand-in (LLAMA_MOE_STANDIN) plays a missed expert, at the missed expert's row; =all treats every
+// adapter so. Without the key a flagged adapter's expert part adds nothing. 0 off, 1 flagged adapters, 2 all.
+int  llama_moe_standin_heal_mode();
+bool llama_moe_lora_is_heal(const struct llama_adapter_lora * adapter);
+
 // Lamplight 0109 (LLAMA_MOE_REGISTER_RAM=1, off unless set): the brain map's expert tensors that stay in RAM are
 // registered with the card (pinned in place), up to a RAM budget, so every upload from them is a real asynchronous copy
 // at the link's speed instead of one staged through the driver's small buffer. Lossless: the same bytes go up.
@@ -161,3 +205,6 @@ using llama_moe_cache_ptr = std::unique_ptr<llama_moe_cache>;
 void llama_ram_register_open(const llama_model & model, const std::vector<ggml_backend_t> & backends);
 void llama_ram_register_close(const llama_model & model, const std::vector<ggml_backend_t> & backends);
 bool llama_ram_registered(const void * p, size_t n);
+// bytes of RAM this program has registered with a card (0109). Windows counts them as the card's shared memory, so the
+// spill watch (0175) takes them off (desktop 5070 Ti, Dec 13: 8576 MiB of registered experts read as a spill). Lamplight 0325.
+size_t llama_ram_registered_bytes();

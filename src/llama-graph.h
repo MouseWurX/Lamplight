@@ -314,6 +314,7 @@ public:
     bool          has_rep  = false;
     int64_t       n_conv   = 0;       // conv window columns, the widest conv of the model
     int64_t       n_pend   = 0;       // pending slots per seq
+    int64_t       n_rep_stride = 1;
     ggml_tensor * rep_n    = nullptr; // I32 [n_seqs], kept pending tokens
     ggml_tensor * rep_cols = nullptr; // I32 [n_conv, n_seqs], conv history columns of the window after the kept tokens
 
@@ -340,6 +341,12 @@ public:
     ggml_tensor * tree_seq   = nullptr;
     ggml_tensor * tree_out   = nullptr;
     ggml_tensor * tree_conv  = nullptr;
+    // Lamplight 0412: a second, wider conv window (qwen4exp's PLE n-gram conv): its own window columns after a replayed
+    // path (rep_cols holds the widest window's, rep_cols2 the other's) and its own rows of a tree round
+    // tree_conv_p: I32 [(n_conv_p + 1)*n_tokens]
+    int64_t       n_conv_p    = 0;
+    ggml_tensor * rep_cols2   = nullptr;
+    ggml_tensor * tree_conv_p = nullptr;
 
     const llama_memory_recurrent_context * mctx;
 
@@ -1153,6 +1160,18 @@ struct llm_graph_moe_cache_slots {
     ggml_tensor * cpu_ids; // [n_expert_used, n_tokens] misses computed from the host experts, -1 for the other experts, or nullptr
 };
 
+// Lamplight 0326: which picks a LoRA on expert weights touches in one part of an expert layer (build_lora_mm_id)
+//   ids   the LoRA reads these in place of the picks (the processor's part: its own picks, -1 for the rest), or nullptr
+//   own   F32 [1, n_expert_used, n_tokens]: 1 for the picks this part computes, 0 for the rest (the card's part next to a
+//         processor share), or nullptr for all of them
+//   heal  F32 [1, n_expert_used, n_tokens]: 1 for the picks a stand-in plays this word (0043), 0 for the rest; a heal
+//         adapter (LLAMA_MOE_STANDIN_HEAL) adds only there, and nothing where this is nullptr
+struct llm_graph_lora_moe {
+    ggml_tensor * ids  = nullptr;
+    ggml_tensor * own  = nullptr;
+    ggml_tensor * heal = nullptr;
+};
+
 struct llm_graph_context {
     const llama_model & model;
 
@@ -1203,6 +1222,7 @@ struct llm_graph_context {
     const llama_memory_context_i * mctx;
     const llama_cross            * cross;
     const llama_moe_cache        * moe_cache;
+    mutable bool moe_in_graph_input = false; // Lamplight 0366: the graph has the MoE cache's sync input
 
     const llama_prec_policy * prec_policy;
 
@@ -1284,7 +1304,8 @@ struct llm_graph_context {
               ggml_tensor * ids,
               ggml_tensor * w_s    = nullptr,
               ggml_tensor * slots  = nullptr,
-                     bool   cached = true) const;
+                     bool   cached = true,
+       const llm_graph_lora_moe * lm = nullptr) const;
 
     // rescale `cur` (the src1 of a matmul) by a power of two, computed from its maximum absolute
     // keep both individual values and Q8 activation block sums within F16 range
@@ -1498,7 +1519,8 @@ struct llm_graph_context {
             ggml_tensor * sinks, // [n_head_q]
             ggml_tensor * v_mla, // [n_embd_head_v_mla, n_embd_head_v, n_head_v] // TODO: remove
                   float   kq_scale,
-                    int   il) const;
+                    int   il,
+            ggml_tensor * mask = nullptr) const;
 
     llm_graph_input_attn_k  * build_attn_inp_k() const;
 

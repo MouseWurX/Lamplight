@@ -1054,6 +1054,13 @@ llama_mlock::~llama_mlock() = default;
 void llama_mlock::init(void * ptr) { pimpl->init(ptr); }
 void llama_mlock::grow_to(size_t target_size) { pimpl->grow_to(target_size); }
 bool llama_mlock::failed() const { return pimpl->failed_already; }
+void llama_mlock::unlock() {
+    if (pimpl->addr != NULL && pimpl->size > 0) {
+        impl::raw_unlock(pimpl->addr, pimpl->size);
+        pimpl->size = 0;
+    }
+}
+size_t llama_mlock::locked() const { return pimpl->size; }
 
 #if defined(_POSIX_MEMLOCK_RANGE) || defined(_WIN32)
 const bool llama_mlock::SUPPORTED = true;

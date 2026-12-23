@@ -1,5 +1,6 @@
 #include "models.h"
 #include "llama-impl.h"
+#include "llama-table-keep.h" // Lamplight 0305
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
 
@@ -154,6 +155,52 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
             hparams.ple_head_offsets[h]     = (uint32_t) head_offsets[h];
             hparams.ple_head_vocab_sizes[h] = (uint32_t) head_vocab_sizes[h];
         }
+
+        // Lamplight 0331 (word-table model 1b): an optional second hash head into freed rows of the same table
+        ml.get_key(LLM_KV_PLE2_N_HEADS, hparams.ple2_n_heads, false);
+        if (hparams.ple2_n_heads > 0) {
+            ml.get_key(LLM_KV_PLE2_NGRAM_SIZE, hparams.ple2_ngram_size, false); // default 3, as Models asked
+            if (hparams.ple2_ngram_size < 1 || hparams.ple2_ngram_size > hparams.ple_ngram_size) {
+                throw std::runtime_error(format("PLE2 n-gram size %u is out of range (1 to the PLE n-gram size, %u)", hparams.ple2_ngram_size, hparams.ple_ngram_size));
+            }
+            if (hparams.ple2_n_heads > LLAMA_MAX_PLE_HEADS) {
+                throw std::runtime_error(format("PLE2 head count %u is out of range", hparams.ple2_n_heads));
+            }
+            qwen4exp_require_arr_len(ml, LLM_KV_PLE2_LAYER_MULTIPLIERS, hparams.ple2_ngram_size);
+            qwen4exp_require_arr_len(ml, LLM_KV_PLE2_HEAD_SLOTS,        hparams.ple2_n_heads);
+            ml.get_arr(LLM_KV_PLE2_LAYER_MULTIPLIERS, hparams.ple2_layer_multipliers);
+            std::array<uint64_t, LLAMA_MAX_PLE_HEADS> slots = {};
+            ml.get_arr(LLM_KV_PLE2_HEAD_SLOTS, slots);
+            uint64_t off = 0;
+            for (uint32_t h = 0; h < hparams.ple2_n_heads; ++h) {
+                if (slots[h] == 0 || off + slots[h] > INT32_MAX) {
+                    throw std::runtime_error(format("PLE2 head %u has a bad slot count", h));
+                }
+                hparams.ple2_head_offsets[h] = (uint32_t) off;
+                hparams.ple2_head_slots[h]   = (uint32_t) slots[h];
+                off += slots[h];
+            }
+            // Lamplight 0333: the layers it adds at; left out = the PLE layer(s). Never an MTP layer
+            hparams.ple2_layers.reset();
+            uint32_t n_l2 = 0;
+            ml.get_arr_n(LLM_KV_PLE2_LAYERS, n_l2, false);
+            if (n_l2 > 0) {
+                std::vector<uint32_t> l2;
+                ml.get_arr(LLM_KV_PLE2_LAYERS, l2);
+                for (uint32_t il : l2) {
+                    if (il >= hparams.n_layer()) {
+                        throw std::runtime_error(format("ple2 layer %u is out of range (0 to %u, no MTP layer)", il, hparams.n_layer() - 1));
+                    }
+                    hparams.ple2_layers.set(il);
+                }
+            } else {
+                for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+                    if (hparams.is_ple(il)) {
+                        hparams.ple2_layers.set(il);
+                    }
+                }
+            }
+        }
     }
 
     // linear attention everywhere except every full_attention_interval-th layer
@@ -253,6 +300,19 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
         if (per_layer_tok_embd_s && per_layer_tok_embd_s->type != GGML_TYPE_F32) {
             throw std::runtime_error(format("%s must be F32", per_layer_tok_embd_s->name));
         }
+        // Lamplight 0331: the second hash head's slot -> row map and the tokens it covers (read to the host after load)
+        if (hparams.ple2_n_heads > 0) {
+            const int64_t n_slots = hparams.ple2_head_offsets[hparams.ple2_n_heads - 1] + hparams.ple2_head_slots[hparams.ple2_n_heads - 1];
+            // Lamplight 0334: with its own table the slots index it directly and ple2_rows is not needed (nor read)
+            ple2_table      = create_tensor(tn(LLM_TENSOR_PLE2_TABLE,      "weight"), { (int64_t) hparams.ple_head_dim, n_slots }, TENSOR_NOT_REQUIRED);
+            if (!ple2_table) {
+                ple2_rows   = create_tensor(tn(LLM_TENSOR_PLE2_ROWS,       "weight"), { n_slots }, 0);
+            }
+            ple2_token_mask = create_tensor(tn(LLM_TENSOR_PLE2_TOKEN_MASK, "weight"), { n_vocab }, 0);
+            if ((ple2_rows && ple2_rows->type != GGML_TYPE_I32) || ple2_token_mask->type != GGML_TYPE_I8) {
+                throw std::runtime_error("ple2_rows must be I32 and ple2_token_mask I8");
+            }
+        }
     }
 
     auto load_block = [&](int il, int flags) {
@@ -328,6 +388,11 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
             layer.ple_norm_query = create_tensor(tn(LLM_TENSOR_PLE_NORM_QUERY, "weight", il), { n_embd, hc }, flags | TENSOR_ALLOW_RESHAPE);
             layer.ple_norm_conv  = create_tensor(tn(LLM_TENSOR_PLE_NORM_CONV,  "weight", il), { n_embd, hc }, flags | TENSOR_ALLOW_RESHAPE);
             layer.ple_conv1d     = create_tensor(tn(LLM_TENSOR_PLE_CONV1D,     "weight", il), { hparams.ple_conv_kernel, 1, hc_dim }, flags | TENSOR_ALLOW_RESHAPE);
+        }
+        // Lamplight 0331 / 0333: the second head's projection and gate on every layer it adds at
+        if (hparams.ple2_n_heads > 0 && (uint32_t) il < hparams.n_layer() && hparams.ple2_layers[il]) {
+            layer.ple2_proj = create_tensor(tn(LLM_TENSOR_PLE2_PROJ, "weight", il), { (int64_t) hparams.ple_head_dim * hparams.ple2_n_heads, n_embd }, flags);
+            layer.ple2_gate = create_tensor(tn(LLM_TENSOR_PLE2_GATE, "weight", il), { n_embd }, flags);
         }
 
         if (n_expert == 0) {
@@ -517,6 +582,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     }
 
     ggml_tensor * inpL = build_inp_embd(model.tok_embd);
+    inpL = build_cvec(inpL, -1); // Lamplight 0329: the refusal dial's place after the word lookup (off: nothing added)
     cb(inpL, "model.input_embed", -1);
     ggml_build_forward_expand(gf, inpL);
 
@@ -548,6 +614,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         if (hparams.is_ple(il)) {
             res_hc = build_ple(inp->get_recr(), ple_emb, res_hc, il);
         }
+        res_hc = build_ple2_add(res_hc, il); // Lamplight 0331 / 0333: after the PLE block, before the layer's mixer
 
         hc_mix attn_mix = build_hc_mix(res_hc,
                 model.layers[il].hc_attn_norm,
@@ -591,6 +658,9 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         cb(cur, "ffn_out", il);
 
         res_hc = build_hc_combine(res_hc, cur, ffn_mix.inject, il);
+
+        // Lamplight 0329: a control vector and the refusal dial after each layer, on every copy of the wide residual
+        res_hc = build_cvec(res_hc, il);
 
         // "l_last" is the layer output name that build_cvec and imatrix look for
         cb(res_hc, "l_last", il);
@@ -651,6 +721,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
     } else {
         tok_embd = inp->embd;
     }
+    tok_embd = build_cvec(tok_embd, -1); // Lamplight 0329: refusal dial after the MTP's word lookup
     cb(tok_embd, "mtp_tok_embd", il);
 
     ggml_tensor * h = inp->h;
@@ -696,6 +767,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
     cur    = ffn_mix.cur;
     cur    = build_layer_ffn(cur, il);
     res_hc = build_hc_combine(res_hc, cur, ffn_mix.inject, il);
+    res_hc = build_cvec(res_hc, il); // Lamplight 0329: the refusal dial's MTP place
 
     // the next draft step reads this residual as its h
     ggml_tensor * flat     = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, n_tokens);
@@ -785,6 +857,7 @@ public:
 
         res &= k_idxs->ne[0]     == params.ubatch.n_tokens;
         res &= pool_cells->ne[0] == mctx->get_n_kpool();
+        res &= pool_idxs->ne[2]  == mctx->get_n_kpool_slots(); // Lamplight 0420
         res &= pool_mask->ne[1]  == params.ubatch.n_tokens;
         res &= tail_idxs->ne[1]  == params.ubatch.n_tokens;
         // the scatter mask shape follows n_kv
@@ -796,8 +869,8 @@ public:
 
     ggml_tensor * k_idxs        = nullptr; // I64 [n_tokens]
     ggml_tensor * pool_cells    = nullptr; // I32 [n_pool]         cell caching each block's pooled key
-    ggml_tensor * pool_idxs     = nullptr; // I32 [kpool, n_pool]  member cells per block, n_kv sentinel for the padded blocks
-    ggml_tensor * pool_mask     = nullptr; // F16 [n_pool, n_tokens]
+    ggml_tensor * pool_idxs     = nullptr; // I32 [kpool, P, S]    member cells per block, n_kv sentinel for the padded blocks
+    ggml_tensor * pool_mask     = nullptr; // F16 [P, n_tokens]    (0420: S slot tables of P pools; S = 1, P = n_pool without it)
     ggml_tensor * tail_idxs     = nullptr; // I32 [kpool - 1, n_tokens]
     ggml_tensor * new_pool_idxs = nullptr; // I32 [kpool, n_new]   members of the blocks to re-pool this ubatch
     ggml_tensor * new_pool_flat = nullptr; // I32 [kpool*n_new]    view of new_pool_idxs, shared by the QSA layers
@@ -817,13 +890,16 @@ llama_model_qwen4exp::llm_graph_input_kpool * llama_model_qwen4exp::graph::build
 
     const uint32_t kpool  = hparams.indexer_kpool;
     const uint32_t n_pool = mctx_hyb->get_n_kpool();
+    // Lamplight 0420: S slot tables of P pools each (S = 1, P = n_pool: one table for every sequence)
+    const uint32_t n_slot = mctx_hyb->get_n_kpool_slots();
+    const uint32_t P      = n_pool / n_slot;
 
     auto inp = std::make_unique<llm_graph_input_kpool>(mctx_hyb, kpool);
 
     inp->k_idxs     = mctx_idx->build_input_k_idxs(ctx0, ubatch);
     inp->pool_cells = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_pool);
-    inp->pool_idxs  = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool, n_pool);
-    inp->pool_mask  = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_pool, n_tokens);
+    inp->pool_idxs  = ggml_new_tensor_3d(ctx0, GGML_TYPE_I32, kpool, P, n_slot);
+    inp->pool_mask  = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, P, n_tokens);
     inp->tail_idxs  = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool - 1, n_tokens);
     ggml_set_input(inp->pool_cells);
     ggml_set_input(inp->pool_idxs);
@@ -839,7 +915,7 @@ llama_model_qwen4exp::llm_graph_input_kpool * llama_model_qwen4exp::graph::build
     inp->n_kv  = mctx_idx->get_n_kv();
     inp->n_new = mctx_hyb->get_n_kpool_new();
     // the top blocks plus the tail
-    inp->n_sel = kpool*std::min<uint32_t>(n_pool, hparams.indexer_top_k / kpool) + kpool - 1;
+    inp->n_sel = kpool*std::min<uint32_t>(P, hparams.indexer_top_k / kpool) + kpool - 1;
 
     inp->new_pool_idxs = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool, inp->n_new);
     ggml_set_input(inp->new_pool_idxs);
@@ -868,6 +944,11 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     const int64_t n_idx_h = hparams.indexer_n_head;
     const int64_t kpool   = inp_kpool->kpool;
     const int64_t n_pool  = inp_kpool->pool_cells->ne[0];
+    // Lamplight 0420: S slot tables of P pools; the step's tokens are S slot-major runs of n_tps (S = 1: one table)
+    const int64_t n_slot  = inp_kpool->pool_idxs->ne[2];
+    const int64_t P       = inp_kpool->pool_idxs->ne[1];
+    const int64_t n_tps   = n_tokens / n_slot;
+    GGML_ASSERT(P*n_slot == n_pool && n_tps*n_slot == n_tokens);
     const int64_t n_new   = inp_kpool->n_new;
 
     GGML_ASSERT(hparams.dsv4_compress_ratios[il] == kpool);
@@ -905,7 +986,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     // the older pools come from the rows earlier ubatches wrote
     ggml_build_forward_expand(gf, kpool_cache.scatter_pooled(pooled_new, inp_kpool->new_pool_rep));
     ggml_tensor * pooled = kpool_cache.gather_pooled(inp_kpool->pool_cells);
-    pooled = ggml_reshape_3d(ctx0, pooled, idx_dim, 1, n_pool);
+    pooled = ggml_reshape_4d(ctx0, pooled, idx_dim, 1, P, n_slot);
     cb(pooled, "indexer_k", il);
 
     ggml_tensor * q = build_lora_mm(model.layers[il].index_q_proj, cur);
@@ -917,11 +998,18 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     // the reference sums the rectified head scores unweighted, scaled by 1/sqrt(head_dim),
     // which is the lightning indexer with every head weight set to that scale
     ggml_tensor * weights = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_idx_h, n_tokens), 1.0f/sqrtf((float) idx_dim));
-    ggml_tensor * score = ggml_lightning_indexer(ctx0, q, pooled, weights, inp_kpool->pool_mask); // [n_pool, n_tokens]
+    // each slot's tokens against its own table: the op batches over dim 3 (S = 1: every token against every pool)
+    ggml_tensor * score = n_slot == 1 ?
+        ggml_lightning_indexer(ctx0, q, ggml_reshape_3d(ctx0, pooled, idx_dim, 1, P), weights, inp_kpool->pool_mask) :
+        ggml_lightning_indexer(ctx0, ggml_reshape_4d(ctx0, q, idx_dim, n_idx_h, n_tps, n_slot), pooled,
+            ggml_reshape_4d(ctx0, weights, n_idx_h, n_tps, 1, n_slot),
+            ggml_reshape_4d(ctx0, inp_kpool->pool_mask, P, n_tps, 1, n_slot)); // [P, n_tps, 1, S]
+    ggml_tensor * score4 = score;
+    score = ggml_reshape_2d(ctx0, score, P, n_tokens); // [P, n_tokens]
     res->add_fused_node({LLM_FUSED_OP_LIGHTNING_INDEXER, score, il});
     cb(score, "indexer_score", il);
 
-    const int64_t n_top_pool = std::min<int64_t>(n_pool, hparams.indexer_top_k / kpool);
+    const int64_t n_top_pool = std::min<int64_t>(P, hparams.indexer_top_k / kpool);
     ggml_tensor * top_k = ggml_top_k(ctx0, score, n_top_pool); // [n_top_pool, n_tokens], unordered
     cb(top_k, "indexer_top_k", il);
 
@@ -934,16 +1022,22 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
         GGML_ASSERT(kpool*n_top_pool + inp_kpool->tail_idxs->ne[0] == inp_kpool->n_sel);
 
         ggml_tensor * keep = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, type_mask, inp_kpool->n_kv), 0.0f);
-        ggml_tensor * sel  = ggml_top_k_mask(ctx0, keep, top_k, score, inp_kpool->pool_idxs, inp_kpool->tail_idxs); // [n_kv, n_tokens]
+        // a token's picks index its slot's table (0420: pool_idxs has one table per slot, by dim 3 of top_k)
+        ggml_tensor * sel = n_slot == 1 ?
+            ggml_top_k_mask(ctx0, keep, top_k, score, ggml_reshape_2d(ctx0, inp_kpool->pool_idxs, kpool, P), inp_kpool->tail_idxs) :
+            ggml_top_k_mask(ctx0, keep, ggml_reshape_4d(ctx0, ggml_cont(ctx0, top_k), n_top_pool, n_tps, 1, n_slot), score4,
+                inp_kpool->pool_idxs, ggml_reshape_4d(ctx0, inp_kpool->tail_idxs, kpool - 1, n_tps, 1, n_slot));
         res->add_fused_node({LLM_FUSED_OP_TOP_K_MASK, sel, il});
+        sel = ggml_reshape_2d(ctx0, sel, inp_kpool->n_kv, n_tokens); // [n_kv, n_tokens]
         cb(sel, "indexer_sel", il);
 
         return sel;
     }
 
     // the top blocks, then the incomplete tail with n_kv for missing cells
+    // a slot's picks index its own table (0420), batched by slot: [kpool, n_top_pool*n_tps, S]
     ggml_tensor * sel_idx = ggml_get_rows(ctx0, inp_kpool->pool_idxs,
-            ggml_reshape_1d(ctx0, top_k, n_top_pool*n_tokens)); // [kpool, n_top_pool*n_tokens]
+            ggml_reshape_2d(ctx0, top_k, n_top_pool*n_tps, n_slot)); // [kpool, n_top_pool*n_tokens]
     sel_idx = ggml_reshape_2d(ctx0, sel_idx, kpool*n_top_pool, n_tokens);
     sel_idx = ggml_concat(ctx0, sel_idx, inp_kpool->tail_idxs, 0);
     const int64_t n_sel = sel_idx->ne[0];
@@ -971,7 +1065,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     // top_k fills a short selection with invisible pools that can overlap the tail, so the scatter would write
     // some cells from several threads: map every dead slot to its own dump row, idx = dump + live*(idx - dump)
     // a picked pool is live when visible: a visible score is a rectified sum >= 0, an invisible one is -inf
-    ggml_tensor * top_score = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, score, 1, n_pool, n_tokens), top_k); // [1, n_top_pool, n_tokens]
+    ggml_tensor * top_score = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, score, 1, P, n_tokens), top_k); // [1, n_top_pool, n_tokens]
     ggml_tensor * live_pool = ggml_clamp(ctx0, ggml_scale_bias(ctx0, top_score, 1.0f, 1.0f), 0.0f, 1.0f);
     live_pool = ggml_reshape_2d(ctx0, ggml_repeat_4d(ctx0, live_pool, kpool, n_top_pool, n_tokens, 1), kpool*n_top_pool, n_tokens);
     // a tail cell is live unless it is the n_kv sentinel
@@ -1342,6 +1436,9 @@ public:
     }
 
     ggml_tensor * rows = nullptr;   // I32 [ple_n_heads * n_tokens]
+    ggml_tensor * keep = nullptr;   // Lamplight 0305: F32 [1, ple_n_heads * n_tokens], 1 or 0 per lookup (LLAMA_TABLE_KEEP)
+    ggml_tensor * rows2  = nullptr; // Lamplight 0331: I32 [ple2_n_heads * n_tokens], the second head's table rows
+    ggml_tensor * cover2 = nullptr; // Lamplight 0331: F32 [1, ple2_n_heads * n_tokens], 1 when its whole n-gram is covered
 
     const llama_model & model;
 
@@ -1350,6 +1447,9 @@ public:
 
     // scratch, reused across set_input() calls
     std::vector<llama_token> prev;
+    std::vector<float> keep_val;
+    std::vector<int32_t> idx2;
+    std::vector<float>   cover_val;
 };
 
 void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
@@ -1374,6 +1474,10 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
     const int64_t n_prev   = n_gram - 1;
 
     std::vector<int32_t> idx(n_heads * n_tokens);
+    if (rows2) {
+        idx2.assign(hparams.ple2_n_heads * n_tokens, 0);
+        cover_val.assign(hparams.ple2_n_heads * n_tokens, 0.0f);
+    }
 
     GGML_ASSERT(mctx != nullptr);
 
@@ -1411,6 +1515,57 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
                     (int32_t) (mixed % hparams.ple_head_vocab_sizes[h_i] + hparams.ple_head_offsets[h_i]);
             }
         }
+
+        // Lamplight 0331: the second head hashes the last ple2_ngram_size tokens into its own slots; it adds anything only
+        // when every one of those tokens is covered (a cut or a missing token reads as EOS, normally not covered)
+        if (rows2) {
+            const int64_t m  = hparams.ple2_ngram_size;
+            const int64_t n2 = hparams.ple2_n_heads;
+            const auto & mask = model.ple2_mask_host;
+            bool covered = true;
+            uint64_t mixed = 0;
+            for (int64_t j = 0; j < m; ++j) {
+                const int64_t t = ctx[j];
+                covered = covered && t >= 0 && (size_t) t < mask.size() && mask[t] != 0;
+                mixed = j == 0 ? (uint64_t) t * hparams.ple2_layer_multipliers[0] : mixed ^ ((uint64_t) t * hparams.ple2_layer_multipliers[j]);
+            }
+            for (int64_t h = 0; h < n2; ++h) {
+                const uint32_t slot = (uint32_t) (mixed % hparams.ple2_head_slots[h]) + hparams.ple2_head_offsets[h];
+                idx2[i * n2 + h]      = model.ple2_table ? (int32_t) slot : model.ple2_rows_host[slot]; // 0334: own table
+                cover_val[i * n2 + h] = covered ? 1.0f : 0.0f;
+            }
+        }
+    }
+
+    // Lamplight 0305 (A11b): count the rows the hash picked, before any mask
+    if (model.per_layer_tok_embd_count) {
+        model.per_layer_tok_embd_count->add(idx.data(), idx.size());
+    }
+
+    // Lamplight 0305: a dropped row reads the fill row (a kept one, so a table window never reads it for nothing) and is
+    // then multiplied by 0; a kept one by 1, which leaves it exactly as it was
+    // Lamplight 0331: a first-head lookup that lands on a row the second head owns reads zeros too (kept id, times 0), so
+    // other n-grams never read the trained rows
+    if (keep) {
+        const llama_table_keep * tk = model.per_layer_tok_embd_keep.get();
+        const auto & hidden = model.ple2_hidden;
+        keep_val.resize(idx.size());
+        uint64_t dropped = 0;
+        for (size_t j = 0; j < idx.size(); ++j) {
+            const int32_t r = idx[j];
+            const bool hid = !hidden.empty() && ((hidden[r >> 6] >> (r & 63)) & 1);
+            const bool k   = !tk || tk->kept(r);
+            keep_val[j] = (k && !hid) ? 1.0f : 0.0f;
+            if (!k) {
+                idx[j] = tk->fill_row;
+                ++dropped;
+            }
+        }
+        if (tk) {
+            tk->n_looked  += idx.size();
+            tk->n_dropped += dropped;
+        }
+        ggml_backend_tensor_set(keep, keep_val.data(), 0, keep_val.size()*sizeof(float));
     }
 
     {
@@ -1418,8 +1573,18 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
 
         const bool prefetch = model.can_prefetch.count(ple);
         if (prefetch) {
-            llama_prefetch_rows(ple, idx.data(), idx.size());
+            if (rows2 && !model.ple2_table) { // one call, so a table window holds both heads' rows at once
+                std::vector<int32_t> all(idx);
+                all.insert(all.end(), idx2.begin(), idx2.end());
+                llama_prefetch_rows(ple, all.data(), all.size());
+            } else {
+                llama_prefetch_rows(ple, idx.data(), idx.size());
+            }
         }
+    }
+    if (rows2) {
+        ggml_backend_tensor_set(rows2,  idx2.data(),      0, idx2.size()*sizeof(int32_t));
+        ggml_backend_tensor_set(cover2, cover_val.data(), 0, cover_val.size()*sizeof(float));
     }
 
     ggml_backend_tensor_set(rows, idx.data(), 0, idx.size()*ggml_element_size(rows));
@@ -1470,12 +1635,41 @@ ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(
     ple_inp->rows = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_heads * n_tokens);
     ggml_set_input(ple_inp->rows);
     ggml_tensor * rows = ple_inp->rows;
+    if (model.per_layer_tok_embd_keep || !model.ple2_hidden.empty()) {
+        ple_inp->keep = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_heads * n_tokens);
+        ggml_set_input(ple_inp->keep);
+    }
+    ggml_tensor * keep = ple_inp->keep;
+    // Lamplight 0331: the second head's rows and cover
+    const int64_t n2 = hparams.ple2_n_heads;
+    if (n2 > 0 && !model.ple2_mask_host.empty()) {
+        ple_inp->rows2 = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n2 * n_tokens);
+        ggml_set_input(ple_inp->rows2);
+        ple_inp->cover2 = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n2 * n_tokens);
+        ggml_set_input(ple_inp->cover2);
+    }
+    ggml_tensor * rows2  = ple_inp->rows2;
+    ggml_tensor * cover2 = ple_inp->cover2;
     res->add_input(std::move(ple_inp));
 
     // gather then flatten the heads: get_rows lays the head dimension out slowest, as the reference does
     ggml_tensor * emb = ggml_get_rows(ctx0, model.per_layer_tok_embd, rows);
     if (model.per_layer_tok_embd_s) {
         emb = ggml_scale(ctx0, emb, model.per_layer_tok_embd_scale);
+    }
+    if (keep) {
+        emb = ggml_mul(ctx0, emb, keep); // Lamplight 0305: dropped rows read as zeros
+    }
+    ple2_emb = nullptr;
+    if (rows2) {
+        // Lamplight 0334: the head's own table (any type get_rows reads, e.g. Q8_0) or freed rows of the first head's
+        ggml_tensor * e2 = ggml_get_rows(ctx0, model.ple2_table ? model.ple2_table : model.per_layer_tok_embd, rows2);
+        if (!model.ple2_table && model.per_layer_tok_embd_s) {
+            e2 = ggml_scale(ctx0, e2, model.per_layer_tok_embd_scale);
+        }
+        e2 = ggml_mul(ctx0, e2, cover2);
+        ple2_emb = ggml_reshape_2d(ctx0, e2, hparams.ple_head_dim * n2, n_tokens);
+        cb(ple2_emb, "ple2_embd", -1);
     }
     emb = ggml_reshape_2d(ctx0, emb, hparams.ple_head_dim * n_heads, n_tokens);
     cb(emb, "ple_embd", -1);
@@ -1558,10 +1752,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_ple(
         w = ggml_cast(ctx0, w, GGML_TYPE_F32);
     }
 
-    ggml_tensor * padded2 = ggml_reshape_3d(ctx0, padded, padded->ne[0], 1, hc_dim * n_seqs);
+    // Lamplight 0412: in a tree round every row is a conv of its own over its ancestors: [hist + 1, hc_dim, n_tokens]
+    const int64_t n_out = padded->ne[0] - hist;
+    const int64_t n_run = padded->ne[2];
+    GGML_ASSERT(n_out*n_run == n_seq_tokens*n_seqs);
+
+    ggml_tensor * padded2 = ggml_reshape_3d(ctx0, padded, padded->ne[0], 1, hc_dim * n_run);
     ggml_tensor * kshape = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, kern, 1);
     ggml_tensor * im = ggml_im2col(ctx0, kshape, padded2, 1, 0, 0, 0, dil, 0, false, GGML_TYPE_F32);
-    ggml_tensor * x = ggml_reshape_4d(ctx0, im, kern, n_seq_tokens, hc_dim, n_seqs);
+    ggml_tensor * x = ggml_reshape_4d(ctx0, im, kern, n_out, hc_dim, n_run);
     ggml_tensor * y = ggml_mul_mat(ctx0, w, x);
     y = ggml_cont(ctx0, ggml_permute(ctx0, y, 2, 1, 0, 3));
     ggml_tensor * conv_out = ggml_reshape_3d(ctx0, y, hc_dim, n_seq_tokens, n_seqs);
@@ -1571,4 +1770,19 @@ ggml_tensor * llama_model_qwen4exp::graph::build_ple(
     cb(conv_out, "ple_conv_out", il);
 
     return ggml_add(ctx0, hidden, ggml_add(ctx0, gated, conv_out));
+}
+
+// Lamplight 0331 / 0333 (word-table model 1b): gate_il * proj_il(second-head rows), added to every hc stream of layer il's
+// input. The rows are looked up once per token (build_inp_ple) and shared by every listed layer; a gate of zeros adds exact
+// zeros, so the words are the first head's alone
+ggml_tensor * llama_model_qwen4exp::graph::build_ple2_add(ggml_tensor * res_hc, int il) {
+    const auto & layer = model.layers[il];
+    if (!ple2_emb || !layer.ple2_proj || !layer.ple2_gate) {
+        return res_hc;
+    }
+    const int64_t n_tokens = res_hc->ne[2];
+    ggml_tensor * p = build_lora_mm(layer.ple2_proj, ple2_emb);   // [n_embd, T]
+    p = ggml_mul(ctx0, p, layer.ple2_gate);
+    cb(p, "ple2_add", il);
+    return ggml_add(ctx0, res_hc, ggml_reshape_3d(ctx0, p, n_embd, 1, n_tokens));
 }

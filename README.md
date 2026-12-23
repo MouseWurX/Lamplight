@@ -120,12 +120,12 @@ What works in any client, with nothing but `llama-server`:
 GUPPI picks the chat size, chat memory type, reading step, expert cache size, RAM pinning and card split for your
 hardware, and keeps adjusting them while you chat: it shrinks the expert cache as the chat grows, ramps the reading
 step up and settles on the fastest, and gives the card back when a game starts. Today GUPPI lives in Bob and drives the
-engine through `POST /context` and the keys above. **GUPPI inside the engine** (patches 0286 and 0287, PR 55) is in
-testing and off by default:
+engine through `POST /context` and the keys above. **GUPPI inside the engine** (patches 0286, 0287 and 0324) is on by
+default (the owner, Dec 13); `LLAMA_GUPPI=0` turns it off for hand-set runs:
 
 | Key | What it does |
 |---|---|
-| `LLAMA_GUPPI=1` | GUPPI sets every dial itself |
+| `LLAMA_GUPPI=0` | GUPPI off: the hand-set flags apply (on by default) |
 | `LLAMA_GUPPI_STEP_TUNE=0` | turn the reading-step ramp off |
 | `LLAMA_GUPPI_RAM=1` | pin busy experts in RAM, keep 3 GB free |
 | `LLAMA_GUPPI_GAME=1` | leave the card when a game needs it, finish with the same words after |
@@ -139,7 +139,7 @@ Turbo holds the lossy tricks: 4-bit and smaller chat memory, expert stand-ins (0
 mode-biased accept (0120). Their keys are off unless set. Bob sets them only when you pick Turbo and its quality check
 passed. Benchmarks above are all with Turbo off.
 
-Every key and what it does is in [lamplight/PATCHES.md](lamplight/PATCHES.md).
+Every key and what it does is in [lamplight/PATCHES.md](lamplight/PATCHES.md); one row per patch, with defaults and release, in [lamplight/CAPABILITIES.md](lamplight/CAPABILITIES.md).
 
 ## Where things are
 
@@ -148,6 +148,7 @@ Every key and what it does is in [lamplight/PATCHES.md](lamplight/PATCHES.md).
 | Untouched llama.cpp b12359 | branch `upstream-b12359` |
 | The last release | branch `lamplight` |
 | The next release | branch `lamplight-next` |
+| Every capability in one list (keys, defaults, release, tested) | [lamplight/CAPABILITIES.md](lamplight/CAPABILITIES.md) |
 | What each patch is for, and its keys | [lamplight/PATCHES.md](lamplight/PATCHES.md) |
 | Where each patch hooks into llama.cpp, and the rebase checklist | [lamplight/ENGINE-MAP.md](lamplight/ENGINE-MAP.md) |
 | Map of llama.cpp itself, and which parts we touch | [lamplight/llama-cpp-map.md](lamplight/llama-cpp-map.md) |

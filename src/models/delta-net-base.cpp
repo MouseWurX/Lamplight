@@ -137,16 +137,18 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state_replay(
     ggml_tensor * cols = ggml_concat(ctx0, ggml_get_rows(ctx0, hist, win_cols), x, 1);
 
     ggml_tensor * conv_input = nullptr;
-    if (inp->tree && n_conv == inp->n_conv_r) {
+    // Lamplight 0412: the PLE n-gram conv has a wider window and its own rows
+    ggml_tensor * tree_conv = !inp->tree ? nullptr : n_conv == inp->n_conv_r ? inp->tree_conv : n_conv == inp->n_conv_p ? inp->tree_conv_p : nullptr;
+    if (tree_conv) {
         // Lamplight 0260: a tree round; each row's window is the window and its ancestors, so every row is a conv of
         // its own: [n_conv + 1, channels, n_tokens], which ssm_conv turns into [channels, 1, n_tokens], the same bytes
         // as [channels, n_seq_tokens, n_seqs]
         ggml_tensor * flat = ggml_reshape_2d(ctx0, ggml_cont(ctx0, cols), channels, (n_conv + n_seq_tokens)*n_seqs);
-        ggml_tensor * rows = ggml_get_rows(ctx0, flat, inp->tree_conv);
+        ggml_tensor * rows = ggml_get_rows(ctx0, flat, tree_conv);
         rows = ggml_reshape_3d(ctx0, rows, channels, n_conv + 1, n_seq_tokens*n_seqs);
         conv_input = ggml_cont(ctx0, ggml_transpose(ctx0, rows));
     } else {
-        GGML_ASSERT(!inp->tree && "tree rounds: only the delta-net conv window");
+        GGML_ASSERT(!inp->tree && "tree rounds: only the delta-net and PLE conv windows");
         conv_input = ggml_cont(ctx0, ggml_transpose(ctx0, cols));
     }
     cb(conv_input, "conv_input", il);
@@ -179,7 +181,6 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
 
     const auto kv_head = mctx_cur->get_head();
 
-    const int64_t n_pend       = cparams.n_rs_seq + 1;
     const int64_t n_seqs       = ubatch.n_seqs;
     const int64_t n_seq_tokens = ubatch.n_seq_tokens;
 
@@ -190,6 +191,12 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
     const int64_t g0  = g->ne[0];
 
     const size_t row_size = ggml_row_size(ssm_states_all->type, hparams.n_embd_s());
+
+    const int64_t n_steps  = hparams.ssm_householder_count > 0 ? hparams.ssm_householder_count : 1;
+    const int64_t n_tokens = v->ne[2];
+    const int64_t n_pend   = (cparams.n_rs_seq + 1)*n_steps;
+
+    GGML_ASSERT(n_tokens == n_seq_tokens*n_steps);
 
     // the pending inputs of the cells: k [S_k, H_k, n_pend], v [S_v, H_v, n_pend], gb [g0, H_v, 2*n_pend] (the gates,
     // then the betas). The views of the ubatch cells keep the strides of these 4D views, so that -sm tensor can split
@@ -228,7 +235,7 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
 
     // store the inputs of the new tokens as pending; only used when keep, a longer ubatch stores its first n_pend tokens
     const auto store_inputs = [&]() {
-        const int64_t n_st = std::min(n_seq_tokens, n_pend);
+        const int64_t n_st = std::min(n_seq_tokens*n_steps, n_pend);
 
         const auto store = [&](ggml_tensor * x, ggml_tensor * c, int64_t t0) {
             ggml_tensor * x_st = ggml_view_4d(ctx0, x, x->ne[0], x->ne[1], n_st, n_seqs, x->nb[1], x->nb[2], x->nb[3], 0);
@@ -285,16 +292,16 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
     // the gdn op replays the kept pending tokens, then runs the new tokens
     ggml_tensor * result = ggml_gated_delta_net_ext(ctx0, q, k, v, g, b, s, pk, pv, pgb, inp->rep_n, keep);
 
-    ggml_tensor * output = ggml_view_4d(ctx0, result, S_v, H_v, n_seq_tokens, n_seqs,
+    ggml_tensor * output = ggml_view_4d(ctx0, result, S_v, H_v, n_tokens, n_seqs,
             ggml_row_size(result->type, S_v),
             ggml_row_size(result->type, S_v*H_v),
-            ggml_row_size(result->type, S_v*H_v*n_seq_tokens), 0);
+            ggml_row_size(result->type, S_v*H_v*n_tokens), 0);
     cb(output, "attn_output", il);
 
     // keep: the state after the replay, else the final state
     ggml_tensor * new_state = ggml_view_2d(ctx0, result, hparams.n_embd_s(), n_seqs,
             ggml_row_size(result->type, hparams.n_embd_s()),
-            ggml_row_size(result->type, S_v*H_v*n_seq_tokens*n_seqs));
+            ggml_row_size(result->type, S_v*H_v*n_tokens*n_seqs));
     ggml_build_forward_expand(gf, ggml_cpy(ctx0, new_state, state_dst));
 
     store_inputs();

@@ -3,7 +3,7 @@
 
 void llama_model_inkling2::load_arch_hparams(llama_model_loader & ml) {
     if (llama_inkling_cuda_shapes()) {
-        LLAMA_LOG_INFO("%s: inkling2: upstream graph shapes for the CUDA fused chains (GGML_CUDA_INKLING_FUSE=1, Lamplight 0208)\n", __func__);
+        LLAMA_LOG_INFO("%s: inkling2: upstream graph shapes for the CUDA fused chains (Lamplight 0208; GGML_CUDA_INKLING_FUSE=0 turns it off)\n", __func__);
     }
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
     ml.get_key(LLM_KV_ATTENTION_QK_CLIP,           hparams.f_qk_clip);
@@ -182,10 +182,13 @@ ggml_tensor * llama_model_inkling2::graph::clip(ggml_tensor * cur, ggml_tensor *
     return ggml_mul(ctx0, cur, ggml_clamp(ctx0, factor, 0.0f, 1.0f));
 }
 
+// Lamplight 0208: on by default where the CUDA backend is loaded (card test Dec 8, Squeak's go Dec 9); GGML_CUDA_INKLING_FUSE=0
+// keeps 0090's graph (and 0111's fused controllers), =1 forces upstream's shapes on any backend.
 bool llama_inkling_cuda_shapes() {
     static const bool on = [] {
         const char * e = getenv("GGML_CUDA_INKLING_FUSE");
-        return e != nullptr && atoi(e) != 0;
+        if (e != nullptr) return atoi(e) != 0;
+        return ggml_backend_reg_by_name("CUDA") != nullptr;
     }();
     return on;
 }
@@ -377,6 +380,8 @@ ggml_tensor * llama_model_inkling2::graph::build_inputs() {
     if (ubatch.token) {
         cur = build_norm(cur, model.tok_norm, nullptr, LLM_NORM_RMS, -1);
     }
+    cur = build_cvec(cur, -1); // Lamplight 0330: the refusal dial's place after the word lookup (off: nothing added)
+    cb(cur, "model.input_embed", -1);
 
     // log-scaled positions: 1 + alpha*log(max(1, (pos + 1)/floor)), multiplies q and r of the full-attention layers
     // Lamplight 0207 (upstream #33060, #33186): built after the embeddings and added to the graph here, not in the first layer
@@ -500,7 +505,17 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
 
         ggml_tensor * kq_b = ggml_get_rows(ctx0, table, rel_pos);
         kq_b = ggml_reshape_4d(ctx0, kq_b, n_head, n_kv, n_tokens/n_stream, n_stream);
-        kq_b = ggml_cont(ctx0, ggml_permute(ctx0, kq_b, 2, 0, 1, 3));
+        // Lamplight 0322: on by default (LLAMA_INKLING_F16_BIAS=0 turns it off); with flash attention, the bias is put in its place and rounded to
+        // f16 in one copy, and build_attn adds the f16 mask to it as it is: the same bits as the f32 add and f16 cast
+        // (the mask only holds 0 and -inf), with half the memory traffic and two fewer copies per layer
+        static const bool f16_bias = [] { const char * e = getenv("LLAMA_INKLING_F16_BIAS"); return e == nullptr || atoi(e) > 0; }();
+        const ggml_tensor * mask_raw = (is_swa ? attn->self_attn_mask_swa : attn->self_attn_mask).raw;
+        if (f16_bias && cparams.flash_attn && mask_raw->type == GGML_TYPE_F16) {
+            kq_b = ggml_cpy(ctx0, ggml_permute(ctx0, kq_b, 2, 0, 1, 3),
+                    ggml_new_tensor_4d(ctx0, GGML_TYPE_F16, n_kv, n_tokens/n_stream, n_head, n_stream));
+        } else {
+            kq_b = ggml_cont(ctx0, ggml_permute(ctx0, kq_b, 2, 0, 1, 3));
+        }
         cb(kq_b, "kq_b", il);
 
         sinks = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, n_head), 0.0f);
@@ -555,6 +570,7 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
 
     cur = ggml_add(ctx0, ffn_inp, cur);
     ggml_build_forward_expand(gf, cur); // Lamplight 0207
+    cur = build_cvec(cur, il); // Lamplight 0330: control vectors and the refusal dial (off: nothing added)
     cb(cur, "l_out", il);
 
     return cur;

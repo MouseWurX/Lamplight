@@ -71,6 +71,9 @@ struct server_context {
     // returns true on success
     bool load_model(common_params & params);
 
+    // Lamplight 0328: let go of a load that failed (GUPPI's card check), so it can be loaded again with a new plan
+    void unload_failed();
+
     // this function will block main thread until termination
     void start_loop();
 
@@ -142,6 +145,8 @@ struct server_routes {
     server_http_context::handler_t post_expert_mask;
     server_http_context::handler_t get_dials;
     server_http_context::handler_t post_dials;
+    server_http_context::handler_t get_control_vector;  // Lamplight 0315
+    server_http_context::handler_t post_control_vector; // Lamplight 0315
     server_http_context::handler_t post_context; // Lamplight 0035
     server_http_context::handler_t get_experts_per_word;
     server_http_context::handler_t post_experts_per_word;

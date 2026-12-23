@@ -5,6 +5,7 @@
 #include "llama-arch.h"
 #include "llama-cparams.h"
 
+#include <algorithm>
 #include <array>
 #include <vector>
 #include <set>
@@ -176,6 +177,9 @@ public:
 
     uint32_t get_n_tokens()  const;
     bool     has_tree()      const { return !tree_up.empty(); } // Lamplight 0260
+    bool     has_tree_growth() const { // Lamplight 0412: some rows grow a round of an earlier batch
+        return std::any_of(tree_up.begin(), tree_up.end(), [](int32_t up) { return up <= -2; });
+    }
     uint32_t get_n_outputs() const;
     uint32_t get_n_used()    const;
 
@@ -195,7 +199,8 @@ public:
     // make ubatches of equal-length sequences sets
     // if sequential == true, the tokens in the ubatch will have increasing sequential sequence ids
     // n_keep_tail = minimum trailing tokens of a seq that must land in the same ubatch
-    llama_ubatch split_equal(uint32_t n_ubatch, bool sequential, uint32_t n_keep_tail);
+    // Lamplight 0411: n_multi_max > 0: a ubatch of more than n_multi_max tokens holds a single sequence set
+    llama_ubatch split_equal(uint32_t n_ubatch, bool sequential, uint32_t n_keep_tail, uint32_t n_multi_max = 0);
 
     // sequence-set-wise split - each ubatch contains a single sequence-set
     // TODO: extend to support multiple _full_ sequences in the ubatch
@@ -247,6 +252,7 @@ private:
     std::vector<int8_t>         output;
     std::vector<int32_t>        decision_order; // empty if no entry has one
     std::vector<int32_t>        tree_up;        // Lamplight 0260: empty if no tree round in the batch
+
     std::vector<uint8_t>        tree_tail;      // per seq: the tree round's rows at the end of its tokens (0: none)
 
     // Lamplight 0260: the batch index where a cut at `end` must move so that no tree round is split, or `end`

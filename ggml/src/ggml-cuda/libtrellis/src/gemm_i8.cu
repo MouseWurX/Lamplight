@@ -26,6 +26,7 @@
 #include <cuda_bf16.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <atomic>
 #include <type_traits>
@@ -71,9 +72,9 @@ struct Pro {
     int64_t x_stride;      // dense: floats between rows
     int K;
     const float* pre;      // [K] (experts: [K] per expert at pre_stride)
-    int had;
+    int had;               // fused input side: 0 none, 1 128-point, 2 64-point (Lamplight 0410)
     const __half* s16;     // [K / 16] (experts: per expert at s16_stride)
-    uint32_t* xq;          // [K / 128][groups][4][32][2] words
+    uint32_t* xq;          // [ceil(K / 128)][groups][4][32][2] words (K % 128 == 64: the last block's first 2 pairs)
     float* xs;             // [rows_p] scales
     int* xsum;             // [rows_p] sums of q
     int groups;
@@ -104,7 +105,7 @@ __global__ void __launch_bounds__(256) prologue_i8(const Pro a) {
     extern __shared__ __align__(16) unsigned char psm[];
     __shared__ float wmax[8];
     __shared__ int wsum[8];
-    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, K = a.K, nb = K / 128;
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, K = a.K, nb = (K + 127) / 128;
     const float* xr;
     const float* pre = a.pre;
     const __half* s16 = a.s16;
@@ -144,17 +145,14 @@ __global__ void __launch_bounds__(256) prologue_i8(const Pro a) {
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
             const int k = k0 + lane + 32 * i;
-            v[i] = xr[k];
-            if (pre != nullptr) v[i] *= __ldg(pre + k);
+            v[i] = k < K ? xr[k] : 0.f;  // K % 128 == 64: the last block's second half is none of the row
+            if (pre != nullptr && k < K) v[i] *= __ldg(pre + k);
         }
-        if (a.had) {
-            tq::hadamard128(v, lane);
-#pragma unroll
-            for (int i = 0; i < 4; ++i) v[i] *= 0.08838834764831845f;
-        }
+        tq::hadamard_side(v, lane, a.had);  // 64-point: the halves stay apart, so the empty one changes nothing
         if (s16 != nullptr)
 #pragma unroll
-            for (int i = 0; i < 4; ++i) v[i] *= __half2float(s16[(k0 + lane + 32 * i) / 16]);
+            for (int i = 0; i < 4; ++i)
+                if (k0 + lane + 32 * i < K) v[i] *= __half2float(s16[(k0 + lane + 32 * i) / 16]);
     };
     float mx = 0.f;
     for (int blk = warp; blk < nb; blk += 8) {
@@ -163,7 +161,7 @@ __global__ void __launch_bounds__(256) prologue_i8(const Pro a) {
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
             mx = fmaxf(mx, fabsf(v[i]));
-            if (a.buf) rowbuf[128 * blk + lane + 32 * i] = v[i];
+            if (a.buf && 128 * blk + lane + 32 * i < K) rowbuf[128 * blk + lane + 32 * i] = v[i];
         }
     }
     mx = tq::warp_max(mx);
@@ -179,12 +177,13 @@ __global__ void __launch_bounds__(256) prologue_i8(const Pro a) {
         float v[4];
         if (a.buf) {
 #pragma unroll
-            for (int i = 0; i < 4; ++i) v[i] = rowbuf[128 * blk + lane + 32 * i];
+            for (int i = 0; i < 4; ++i) v[i] = 128 * blk + lane + 32 * i < K ? rowbuf[128 * blk + lane + 32 * i] : 0.f;
         } else {
             build(blk, v);
         }
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
+            if (128 * blk + lane + 32 * i >= K) continue;
             const int q = max(-127, min(127, __float2int_rn(v[i] * inv)));
             sum += q;
             sq[128 * blk + lane + 32 * i] = (signed char)q;
@@ -306,7 +305,7 @@ struct P8 {
     float* part;
     uint32_t mult;
     const float* post;
-    int had;
+    int had;  // fused output side: 0 none, 1 128-point, 2 64-point (Lamplight 0410)
     float* out;
     int64_t out_stride;
     // experts
@@ -331,7 +330,8 @@ __device__ __forceinline__ void row_scales8(const float* post, int had, int o0, 
 #pragma unroll
     for (int m = 0; m < 4; ++m) {
         const int o = lane + 32 * m;
-        scale[m] = (had ? 0.08838834764831845f : 1.f) * (post != nullptr && o < nv ? __ldg(post + o0 + o) : 1.f);
+        scale[m] = (had == 1 ? 0.08838834764831845f : had == 2 ? 0.125f : 1.f) *
+                   (post != nullptr && o < nv ? __ldg(post + o0 + o) : 1.f);
     }
 }
 
@@ -339,7 +339,8 @@ __device__ __forceinline__ void row_scales8(const float* post, int had, int o0, 
 __device__ __forceinline__ void finish8(const P8& a, float (&v)[4], const float (&scale)[4], int t, int64_t orow, int o0,
                                         int nv) {
     const int lane = threadIdx.x % 32;
-    if (a.had) tq::hadamard128(v, lane);
+    if (a.had == 1) tq::hadamard128(v, lane);
+    else if (a.had == 2) tq::hadamard64(v, lane);  // N % 128 == 64: the last block's second half is never stored
     const float sc = __ldg(a.xs + t);
 #pragma unroll
     for (int m = 0; m < 4; ++m)
@@ -582,7 +583,8 @@ __global__ void __launch_bounds__(32 * W5, CPS) gemm8_k(const P8 a) {
     }
 }
 
-enum Tiling { T64X8 = 0, T128X8 = 1, T128X4 = 2 };
+// T64X4 (Lamplight 0410): 64 rows, 4 k-tiles a chunk, for K % 128 == 64 (chunks of 8 k-tiles would end past K)
+enum Tiling { T64X8 = 0, T128X8 = 1, T128X4 = 2, T64X4 = 3 };
 
 template <int K, int TT, int CK, int CPS>
 cudaError_t launch_t(const P8& a, int tiles, cudaStream_t s) {
@@ -607,12 +609,13 @@ cudaError_t launch_t(const P8& a, int tiles, cudaStream_t s) {
     return cudaGetLastError();
 }
 
-int tile_rows(int tiling) { return tiling == T64X8 ? 64 : 128; }
+int tile_rows(int tiling) { return tiling == T64X8 || tiling == T64X4 ? 64 : 128; }
 
 template <int K>
 cudaError_t launch_k(const P8& a, int tiling, int tiles, cudaStream_t s) {
     if (tiling == T128X4) return launch_t<K, 128, 4, 2>(a, tiles, s);
     if (tiling == T128X8) return launch_t<K, 128, 8, 1>(a, tiles, s);
+    if (tiling == T64X4) return launch_t<K, 64, 4, 2>(a, tiles, s);
     return launch_t<K, 64, 8, 2>(a, tiles, s);
 }
 
@@ -687,7 +690,7 @@ Layout layout(int K, int N, int R, int E) {
     if (l.direct) {
         // every pick its own tile of one row: no sort launch (run 9: 1-4 tokens were launch-bound)
         l.rows_p = 8 * R;
-        l.tiling = 0;  // T64X8
+        l.tiling = T64X8;
         l.max_tiles = R;
     } else if (E == 0) {
         l.rows_p = (R + 7) / 8 * 8;
@@ -698,6 +701,7 @@ Layout layout(int K, int N, int R, int E) {
         l.tiling = pick_tiling(R, N / 16, l.splits, extra);
         l.max_tiles = (R + tile_rows(l.tiling) - 1) / tile_rows(l.tiling) + used;
     }
+    if (K % 128) l.tiling = tile_rows(l.tiling) == 64 ? T64X4 : T128X4;  // Lamplight 0410: chunks of 4 k-tiles
     l.groups = l.rows_p / 8;
     size_t o = 0;
     auto take = [&](size_t bytes) {
@@ -705,7 +709,7 @@ Layout layout(int K, int N, int R, int E) {
         o += align256(bytes);
         return at;
     };
-    l.xq = take((size_t)(K / 128) * l.groups * 1024);
+    l.xq = take((size_t)((K + 127) / 128) * l.groups * 1024);
     l.xs = take((size_t)l.rows_p * 4);
     l.xsum = take((size_t)l.rows_p * 4);
     l.rmap = E ? take((size_t)l.rows_p * 4) : 0;
@@ -747,7 +751,7 @@ int run(const tq_matrix* m, const float* x, int64_t x_stride, int R, float* out,
         if (cudaError_t e = cudaGetLastError()) return tq::check(e, "tq_gemm_i8 sort launch");
     }
     Pro p;
-    p.x = x, p.x_stride = x_stride, p.K = K, p.pre = pre, p.had = (flags & TQ_HAD128_IN) ? 1 : 0;
+    p.x = x, p.x_stride = x_stride, p.K = K, p.pre = pre, p.had = (flags & TQ_HAD128_IN) ? 1 : (flags & TQ_HAD64_IN) ? 2 : 0;
     p.s16 = static_cast<const __half*>(m->block_scale);
     p.xq = reinterpret_cast<uint32_t*>(w + l.xq);
     p.xs = reinterpret_cast<float*>(w + l.xs);
@@ -777,7 +781,7 @@ int run(const tq_matrix* m, const float* x, int64_t x_stride, int R, float* out,
     a.xq = p.xq, a.xs = p.xs, a.xsum = p.xsum;
     a.rows = E ? l.rows_p : R, a.groups = l.groups;
     a.kb = l.kb, a.splits = l.splits, a.part = reinterpret_cast<float*>(w + l.part);
-    a.mult = m->mult, a.post = post, a.had = (flags & TQ_HAD128_OUT) ? 1 : 0;
+    a.mult = m->mult, a.post = post, a.had = (flags & TQ_HAD128_OUT) ? 1 : (flags & TQ_HAD64_OUT) ? 2 : 0;
     a.out = out, a.out_stride = out_stride;
     a.tile_e = E ? reinterpret_cast<const int*>(w + l.tile_e) : nullptr;
     a.tile_g0 = E ? reinterpret_cast<const int*>(w + l.tile_g0) : nullptr;
@@ -797,32 +801,45 @@ int run(const tq_matrix* m, const float* x, int64_t x_stride, int R, float* out,
     return tq::check(e, "tq_gemm_i8 launch");
 }
 
+// Lamplight 0410: one fused side each way, each dividing its dimension
+int check_sides(const tq_matrix* m, int flags, const char* fn) {
+    char msg[160];
+    const char* bad = nullptr;
+    if ((flags & TQ_HAD128_IN) && (flags & TQ_HAD64_IN)) bad = "one input side (TQ_HAD128_IN or TQ_HAD64_IN)";
+    else if ((flags & TQ_HAD128_OUT) && (flags & TQ_HAD64_OUT)) bad = "one output side (TQ_HAD128_OUT or TQ_HAD64_OUT)";
+    else if ((flags & TQ_HAD128_IN) && m->K % 128) bad = "TQ_HAD128_IN needs K % 128 == 0";
+    else if ((flags & TQ_HAD128_OUT) && m->N % 128) bad = "TQ_HAD128_OUT needs N % 128 == 0";
+    else if ((flags & TQ_HAD64_OUT) && m->N % 64) bad = "TQ_HAD64_OUT needs N % 64 == 0";
+    if (bad == nullptr) return 0;
+    snprintf(msg, sizeof msg, "%s: %s", fn, bad);
+    return tq::fail(TQ_E_ARG, msg);
+}
+
 }  // namespace
 
 extern "C" {
 size_t tq_gemm_i8_workspace_bytes(int K, int N, int rows, int n_expert) {
-    if (K <= 0 || N <= 0 || K % 128 || N % 16 || rows < 1 || n_expert < 0) return 0;
+    if (K <= 0 || N <= 0 || K % 64 || N % 16 || rows < 1 || n_expert < 0) return 0;
     return layout(K, N, rows, n_expert).total;
 }
 
 int tq_gemm_i8(const tq_matrix* m, const float* x, int64_t x_stride, int rows, float* out, int64_t out_stride,
                const float* pre, const float* post, int flags, void* ws, size_t ws_bytes, void* stream) {
-    if (int e = tq::check_matrix(m, 128, "tq_gemm_i8")) return e;
+    if (int e = tq::check_matrix(m, 64, "tq_gemm_i8")) return e;
+    if (int e = check_sides(m, flags, "tq_gemm_i8")) return e;
     if (rows < 1 || x == nullptr || out == nullptr || x_stride < m->K || out_stride < m->N)
         return tq::fail(TQ_E_ARG, "tq_gemm_i8: rows >= 1, x and out with strides >= K and N");
-    if ((flags & TQ_HAD128_OUT) && m->N % 128) return tq::fail(TQ_E_ARG, "tq_gemm_i8: TQ_HAD128_OUT needs N % 128 == 0");
     return run(m, x, x_stride, rows, out, out_stride, pre, post, flags, nullptr, ws, ws_bytes,
                static_cast<cudaStream_t>(stream));
 }
 
 int tq_gemm_i8_experts(const tq_matrix* m, const float* x, const tq_experts* ex, float* out, const float* pre,
                        const float* post, int flags, void* ws, size_t ws_bytes, void* stream) {
-    if (int e = tq::check_matrix(m, 128, "tq_gemm_i8_experts")) return e;
+    if (int e = tq::check_matrix(m, 64, "tq_gemm_i8_experts")) return e;
+    if (int e = check_sides(m, flags, "tq_gemm_i8_experts")) return e;
     if (ex == nullptr || ex->ids == nullptr || ex->n_used < 1 || ex->T < 1 || ex->n_expert < 1 || x == nullptr ||
         out == nullptr || (int64_t)ex->n_used * ex->T > (1 << 30))
         return tq::fail(TQ_E_ARG, "tq_gemm_i8_experts: picks, x and out");
-    if ((flags & TQ_HAD128_OUT) && m->N % 128)
-        return tq::fail(TQ_E_ARG, "tq_gemm_i8_experts: TQ_HAD128_OUT needs N % 128 == 0");
     return run(m, x, 0, ex->n_used * ex->T, out, m->N, pre, post, flags, ex, ws, ws_bytes,
                static_cast<cudaStream_t>(stream));
 }

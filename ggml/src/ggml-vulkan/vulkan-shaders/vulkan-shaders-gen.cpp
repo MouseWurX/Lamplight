@@ -865,6 +865,14 @@ void process_shaders() {
             string_to_spv("get_rows_" + tname, shader, merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float16_t"}}));
         }
         string_to_spv("get_rows_" + tname + "_f32", shader, merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float"}}));
+
+        // Lamplight 0406: the gradient of MUL_MAT_ID for its input, read through the type's own dequantize
+        string_to_spv("mul_mat_id_back_" + tname, "mul_mat_id_back.comp", merge_maps(base_dict, {{data_a_key, "1"}}));
+
+        // Lamplight 0399: OUT_PROD with a quantized src0 read in place (the backward pass of a quantized matrix product)
+        if (tname != "f32" && tname != "f16" && tname != "bf16") {
+            string_to_spv("out_prod_" + tname, "out_prod_q.comp", merge_maps(base_dict, {{data_a_key, "1"}, {"B_TYPE", "float"}, {"D_TYPE", "float"}}));
+        }
     }
 
     // Lamplight 0135: the chat memory types q3_0 and q2_kv (0038, 0046) for get_rows; they aren't brain-file types, so
@@ -1169,6 +1177,7 @@ void process_shaders() {
     string_to_spv("trellis_scale", "trellis_scale.comp", {});
     string_to_spv("trellis_scale_f16", "trellis_scale_f16.comp", {});
     string_to_spv("trellis_q8", "trellis_q8.comp", {});
+    string_to_spv("trellis_q8_runs", "trellis_q8_runs.comp", {});  // Lamplight 0410
     string_to_spv("trellis_sort", "trellis_sort.comp", {});
     string_to_spv("trellis_mvq", "trellis_mvq.comp", {});
 #if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
@@ -1195,6 +1204,7 @@ void process_shaders() {
     }
 
     string_to_spv("out_prod_f32", "out_prod.comp", {});
+    string_to_spv("out_prod_f16", "out_prod.comp", {{"A_TYPE", "float16_t"}}); // Lamplight 0399
 
     string_to_spv("timestep_embedding_f32", "timestep_embedding.comp", merge_maps(base_dict, {{"A_TYPE", "float"}, {"D_TYPE", "float"}}));
 
@@ -1219,6 +1229,8 @@ void process_shaders() {
     // K quant type is selected at runtime via the FaTypeK spec constant.
     std::map<std::string, std::string> li_dict = {{"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV4", "vec4"}, {"DATA_A_IQ4_NL", "1"}};
     string_to_spv("lightning_indexer_f32", "lightning_indexer.comp", li_dict);
+
+    string_to_spv("flash_attn_back_f32", "flash_attn_back.comp", {}); // Lamplight 0403
 
     string_to_spv("rwkv_wkv7_f32", "wkv7.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
 
@@ -1252,6 +1264,10 @@ void process_shaders() {
 
     string_to_spv("opt_step_adamw_f32", "opt_step_adamw.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
     string_to_spv("opt_step_sgd_f32", "opt_step_sgd.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
+
+    // Lamplight 0366: the MoE cache's plan and fill inside the graph
+    string_to_spv("moe_plan", "moe_plan.comp", {});
+    string_to_spv("moe_fill", "moe_fill.comp", {});
 
     string_to_spv("solve_tri_f32", "solve_tri.comp", merge_maps(base_dict, {{"A_TYPE", "float"}, {"B_TYPE", "float"}, {"D_TYPE", "float"}}));
 
@@ -1325,6 +1341,14 @@ void process_shaders() {
     string_to_spv("ssm_scan_subgroup_f32", "ssm_scan.comp", {{"A_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}});
 
     string_to_spv("ssm_conv_f32", "ssm_conv.comp", {{"A_TYPE", "float"}});
+    // Lamplight 0418 vk-gdn-fuse
+    string_to_spv("ssm_conv_state_f32", "ssm_conv_state.comp", {});
+    string_to_spv("gdn_inputs_f32", "gdn_inputs.comp", {{"USE_SUBGROUP_ADD", "0"}});
+    string_to_spv("gdn_inputs_f32_subgroup", "gdn_inputs.comp", {{"USE_SUBGROUP_ADD", "1"}});
+    // Lamplight 0402: linear-attention backward
+    string_to_spv("ssm_conv_back_f32", "ssm_conv_back.comp", {});
+    string_to_spv("ssm_scan_back_f32", "ssm_scan_back.comp", {});
+    string_to_spv("gated_delta_net_back_f32", "gated_delta_net_back.comp", {});
 
     string_to_spv("topk_moe_f32", "topk_moe.comp", {});
 

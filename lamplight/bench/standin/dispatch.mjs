@@ -10,12 +10,12 @@
 // dispatcher then never commits more than that in total (each test's cap is held until it ends, then its real
 // cost is kept in standin-dispatch/spent.json). Only right while nothing else spends on the account. A new balance:
 // write it into standin-dispatch/balance.txt; the running dispatcher takes it (budget = balance - floor, spent reset).
-// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (10), MAX_PRICE (1.5; RTX PRO cards only when a request allows $2.7/h), DEFAULT_CAP (1.5), HARD_MIN (90), MAX_AGE_H (12), POLL_S (60),
+// Env: RUNPOD_API_KEY (required), MAX_PODS (3), FLOOR_USD (10), MAX_PRICE (1.5; RTX PRO cards only when a request allows $2.7/h), DEFAULT_CAP (1.5), HARD_MIN (90), MAX_AGE_H (12), POLL_S (60), NPC_WAIT_MIN (20: a request that fits npc waits this long for npc-runner.mjs before it is rented; 0 = rent everything),
 //      REQUEUE_MIN (10: no card free keeps the request queued and tries again this often until MAX_AGE_H), RETRY_MIN (0),
 //      GPU_TYPES (see GPUS below), STANDIN_FREE_MIB (15360), REPO (MouseWurX/Lamplight), ONCE=1 (one pass).
-//      SELF_UPDATE (1: it checks lamplight-next every RELOAD_MIN (10) minutes; with a newer dispatch.mjs it starts no new
+//      SELF_UPDATE (1: it checks lamplight every RELOAD_MIN (10) minutes; with a newer dispatch.mjs it starts no new
 //      test, waits for running pods to end, then reloads itself; a new copy that dies within 2 minutes is rolled back),
-//      SELF_BRANCH (lamplight-next).
+//      SELF_BRANCH (lamplight).
 // Ctrl+C or closing it deletes every pod it started. Needs Node 18+ and git (push rights for the results branch).
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -37,6 +37,25 @@ const MAX_AGE_H = +(E.MAX_AGE_H || 6), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +
 const GPUS = (E.GPU_TYPES || "NVIDIA GeForce RTX 5080,NVIDIA L40S,NVIDIA GeForce RTX 5090,NVIDIA RTX PRO 5000 Blackwell,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA RTX PRO 6000 Blackwell Workstation Edition").split(",").map((s) => s.trim()).filter(Boolean);
 const FREE_MIB = E.STANDIN_FREE_MIB || "15360";
 const IMAGE = E.IMAGE || "nvidia/cuda:12.8.1-devel-ubuntu24.04";
+// Lamplight 0360 card choice: "Standin-Card: a5000|3090, 4090, 5090, a40|a6000, none" asks one pod per comma group (at most
+// 9), each the first free card of its |-alternatives, "none" a pod with no card (a CPU pod). Short names or RunPod's own
+// gpu type ids. Such pods live as long as the cost cap pays at MAX_PRICE (no HARD_MIN), never go to npc, and run side by
+// side (one sub-run per group: <run>c1, <run>c2, ...).
+const CARD_ALIAS = { a5000: "NVIDIA RTX A5000", a6000: "NVIDIA RTX A6000", a40: "NVIDIA A40", a4000: "NVIDIA RTX A4000", l4: "NVIDIA L4",
+  l40s: "NVIDIA L40S", l40: "NVIDIA L40", "3090": "NVIDIA GeForce RTX 3090", "4090": "NVIDIA GeForce RTX 4090", "4080": "NVIDIA GeForce RTX 4080",
+  "5090": "NVIDIA GeForce RTX 5090", "5080": "NVIDIA GeForce RTX 5080", a100: "NVIDIA A100 80GB PCIe", h100: "NVIDIA H100 PCIe" };
+const CPU_FLAVORS = (E.CPU_FLAVORS || "cpu5c:8,cpu3c:8").split(",").map((s) => s.trim()).filter(Boolean);
+const cardName = (c) => { const k = c.trim().toLowerCase().replace(/^(nvidia\s+)?(geforce\s+)?(rtx\s+)?/, ""); return CARD_ALIAS[k] || c.trim(); };
+function expandCards(req) {
+  const spec = String(req.card || "").trim();
+  if (!spec) return [req];
+  // a group may end in "@<USD>": that pod's own cost cap instead of Standin-Cap (e.g. "5090@3.5")
+  const groups = spec.split(",").map((g) => { const m = g.match(/@\s*([0-9.]+)\s*$/); return { cap: m ? +m[1] : null, cards: g.replace(/@\s*[0-9.]*\s*$/, "").split("|").map((c) => c.trim()).filter(Boolean) }; })
+    .filter((g) => g.cards.length).slice(0, 9);
+  const one = (g) => (g.cap > 0 ? { cap: g.cap, cap_set: true } : {});
+  if (groups.length === 1) return [{ ...req, cards: groups[0].cards, ...one(groups[0]) }];
+  return groups.map((g, i) => ({ ...req, run: `${req.run}c${i + 1}`, cards: g.cards, ...one(g) }));
+}
 const HOME = path.resolve(E.STANDIN_HOME || "standin-dispatch");
 const REST = E.REST_URL || "https://api.runpod.io/v2";                 // what the laptop's rental script uses (rest.runpod.io does not resolve there)                 // the *_URL overrides are for the offline test
 const GQL = E.GQL_URL || "https://api.runpod.io/graphql";
@@ -54,7 +73,7 @@ const log = (...a) => { const l = `${new Date().toISOString()} ${a.join(" ")}`; 
 if (!KEY) { log("RUNPOD_API_KEY is not set in this window: nothing to do."); process.exit(2); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SELF = fileURLToPath(import.meta.url);
-const SELF_BRANCH = E.SELF_BRANCH || "lamplight-next", RELOAD_MIN = +(E.RELOAD_MIN || 10);
+const SELF_BRANCH = E.SELF_BRANCH || "lamplight", RELOAD_MIN = +(E.RELOAD_MIN || 10);
 const SELF_URL = E.SELF_URL || `https://raw.githubusercontent.com/${REPO}/${SELF_BRANCH}/lamplight/bench/standin/dispatch.mjs`;
 const RELOAD = 75; // exit code: "I updated my file, start me again"
 const hash = (t) => crypto.createHash("sha256").update(t.replace(/\r\n/g, "\n")).digest("hex").slice(0, 16);
@@ -111,7 +130,7 @@ async function selfUpdate(peek = false) {
   return true;
 }
 let nextSelfCheck = 0, nextLimitCheck = 0, draining = false;
-// lamplight/bench/standin/budget-limit.txt on lamplight-next: "remaining_usd N". When its text changes, what is left to
+// lamplight/bench/standin/budget-limit.txt on lamplight: "remaining_usd N". When its text changes, what is left to
 // spend becomes at most N from that moment (never more than before). Anyone who can push can only make the tests spend less.
 const LIMIT_URL = E.LIMIT_URL || SELF_URL.replace(/dispatch\.mjs$/, "budget-limit.txt");
 async function applyLimit() {
@@ -185,14 +204,34 @@ const folders = new Map(); // run -> its results folder, kept across tries
 
 const folderFor = (req) => folders.get(String(req.run)) || `runs/${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-")}-${String(req.branch).replace(/\//g, "-")}-${String(req.ref).slice(0, 8)}-${req.run}`;
 const reqs = new Map(); // run -> request, for the runs running or waiting
+const badpod = new Map(); // run -> pods that restarted or never started the bench
 const novk = new Map(); // run -> pods that had no NVIDIA Vulkan
+const npcLeft = new Set(), npcLate = new Set();   // runs logged as left to npc / rented after waiting for npc
+const NPC_WAIT_MIN = +(E.NPC_WAIT_MIN ?? 20);
+// the same rule as npc-runner.mjs
+function fitsNpc(req) {
+  const w = String(req.where || "auto").toLowerCase();
+  if (req.cards) return false;   // 0360: the request asked for its own cards
+  if (w === "npc") return true;
+  if (w === "cloud") return false;
+  return !/(^|\s)(kit:|cuda-stack)/.test(String(req.runs || "")) && !(+req.max_price >= 2.7);
+}
+const npcKit = new Map();   // ref -> its pod-bench.sh knows STANDIN_HOST
+async function kitKnowsNpc(ref) {
+  if (!npcKit.has(ref)) {
+    const r = await fetch(`${E.KIT_URL || `https://raw.githubusercontent.com/${REPO}`}/${ref}/lamplight/bench/standin/pod-bench.sh`, { signal: AbortSignal.timeout(30000) }).catch(() => null);
+    if (!r || !r.ok) return false;   // not cached: asked again next pass
+    npcKit.set(ref, /STANDIN_HOST/.test(await r.text()));
+  }
+  return npcKit.get(ref);
+}
 const held_ = new Set(); // runs held behind a test of the same commit (logged once)
 async function job(req) {
   // a request from a workflow without cap_set and with cap 4 took the old default: it gets the new one
   const asked = req.cap_set === true || (req.cap_set === undefined && +req.cap > 0 && +req.cap !== 4);
   const run = String(req.run), cap = Math.min(Math.max(asked ? +req.cap : DEFAULT_CAP, 0.5), 12);
   const maxp = Math.max(MAXP, Math.min(+req.max_price || 0, 3));
-  const capMin = Math.min(Math.floor(cap / maxp * 60), HARD_MIN);
+  const capMin = req.cards ? Math.floor(cap / maxp * 60) : Math.min(Math.floor(cap / maxp * 60), HARD_MIN);   // 0360: no HARD_MIN for chosen cards
   const folder = folderFor(req);
   folders.set(run, folder);
   const b = await balance();
@@ -226,13 +265,18 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
   // row fails with "no kernel image" (Dec 8, run 47986544545). Such a branch gets Blackwell cards only.
   const kit = await fetch(`${raw}/pod-bench.sh`, { signal: AbortSignal.timeout(30000) }).then((r) => (r.ok ? r.text() : "")).catch(() => "");
   const anyArch = /compute_cap/.test(kit) && /CARCH/.test(kit);
-  if (!anyArch) log(`run ${run}: its kit builds for Blackwell only (merge lamplight-next for the L40S); Blackwell cards only`);
-  const cards = GPUS.filter((g) => (maxp >= 2.7 || !/RTX PRO/.test(g)) && (anyArch || /RTX (50|PRO)/.test(g)));
+  if (!anyArch) log(`run ${run}: its kit builds for Blackwell only (merge lamplight for the L40S); Blackwell cards only`);
+  let cards = GPUS.filter((g) => (maxp >= 2.7 || !/RTX PRO/.test(g)) && (anyArch || /RTX (50|PRO)/.test(g)));
+  if (req.cards) {   // 0360: the request's own cards, in its order; "none" = a pod with no card
+    cards = req.cards.flatMap((c) => (/^(none|cpu)$/i.test(c) ? CPU_FLAVORS.map((f) => `cpu:${f}`) : /^cpu:/i.test(c) ? [c] : [cardName(c)]));
+    log(`run ${run}: cards asked: ${cards.join(" / ")}`);
+  }
   const until = Date.now() + RETRY_MIN * 60000;
   rent: for (let attempt = 1; ; attempt++) {
     for (const cloud of ["SECURE", "COMMUNITY"]) {
       for (const gpu of cards) {   // the v2 API takes one card type a call; RTX PRO cards cost $2.69/h
-        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, gpu: { id: gpu, count: 1 }, disk: 90,
+        const cpu = /^cpu:/.test(gpu) ? gpu.split(":") : null;   // 0360: cpu:<flavor>:<vcpus>
+        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, ...(cpu ? { cpu: { id: cpu[1], vcpuCount: +(cpu[2] || 8) } } : { gpu: { id: gpu, count: 1 } }), disk: 90,
           ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
         if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
         last = `${cloud} ${gpu}: HTTP ${r.s} ${JSON.stringify(r.j || r.e || "").slice(0, 300)}`;
@@ -267,6 +311,9 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
       const s = await fetch(base + "/STATUS", { signal: AbortSignal.timeout(20000) }).catch(() => null);
       if (s && s.ok) {
         lastStatus = Date.now(); const t = await s.text();
+        // STATUS that starts again from "booting" means the pod's container restarted (e.g. out of memory): its work so far
+        // is gone and it would only start over. Stop and rent another (Dec 8, run 48132382664 burned 62 min this way).
+        if (seen && !t.startsWith(seen) && /^booting/.test(t)) { log(`run ${run}: the pod restarted mid-run; renting another`); files["summary.txt"] = "retry-pod: the pod restarted mid-run (likely out of memory)\n"; break; }
         if (t !== seen) {
           const nw = t.startsWith(seen) ? t.slice(seen.length) : t; for (const l of nw.split("\n").filter(Boolean)) log(`run ${run} [${el.toFixed(1)} min] ${l}`); seen = t;
           // live results (owner's rule): push the status and the summary so far at every new step
@@ -279,10 +326,11 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
         }
         const dn = await fetch(base + "/DONE", { signal: AbortSignal.timeout(20000) }).catch(() => null);
         if (dn && dn.ok) break;
-      } else if (Date.now() - lastStatus > 25 * 60000) { log(`run ${run}: no status for 25 min`); files["summary.txt"] = "not run: the pod never started the bench (no status for 25 minutes)\n"; break; }
+      } else if (Date.now() - lastStatus > 25 * 60000) { log(`run ${run}: no status for 25 min`); files["summary.txt"] = "retry-pod: the pod never started the bench (no status for 25 minutes)\n"; break; }
       await sleep(+(E.STEP_MS || 30000));
     }
     for (const f of ["summary.txt", "summary.json", "STATUS", "out.tgz"]) {
+      if (f === "summary.txt" && files[f]) continue;   // already says why it stopped
       const r = await fetch(`${base}/${f}`, { signal: AbortSignal.timeout(300000) }).catch(() => null);
       if (r && r.ok) {
         const buf = Buffer.from(await r.arrayBuffer());
@@ -300,6 +348,11 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
     // a pod stopped by the cost cap or lost before its end still has a "RUNNING (so far ...)" summary: say what happened
     files["summary.txt"] = String(files["summary.txt"]).replace(/^Lamplight stand-in bench: RUNNING \(so far [^)]*\)/,
       "Lamplight stand-in bench: CHECK - stopped before the end (cost cap or the pod stopped answering); results so far below");
+    if (String(files["summary.txt"]).startsWith("retry-pod:")) {   // a bad pod: one more try on another
+      const n = (badpod.get(run) || 0) + 1; badpod.set(run, n);
+      if (n <= 1) { again = true; waiting.set(run, Date.now()); log(`run ${run}: ${String(files["summary.txt"]).slice(10).trim()}; renting another (try 2 of 2)`); }
+      files["summary.txt"] = n <= 1 ? `waiting: ${String(files["summary.txt"]).slice(10).trim()}; trying once more on another pod\n` : `Lamplight stand-in bench: CHECK - ${String(files["summary.txt"]).slice(10).trim()}, twice; nothing was run\n`;
+    }
     if (String(files["summary.txt"]).startsWith("retry:")) {
       const n = (novk.get(run) || 0) + 1; novk.set(run, n);
       if (n <= 2) { again = true; waiting.set(run, Date.now()); log(`run ${run}: no NVIDIA Vulkan on that pod; renting another (try ${n + 1} of 3)`); }
@@ -369,7 +422,7 @@ for (;;) {
     const resDir = branchDir("standin-results");
     const have = resDir && fs.existsSync(path.join(resDir, "runs")) ? fs.readdirSync(path.join(resDir, "runs")).join(" ") : "";
     const all = fs.readdirSync(path.join(q, "requests")).filter((f) => f.endsWith(".json")).sort()
-      .map((f) => { try { return JSON.parse(fs.readFileSync(path.join(q, "requests", f), "utf8")); } catch { return null; } }).filter(Boolean);
+      .map((f) => { try { return JSON.parse(fs.readFileSync(path.join(q, "requests", f), "utf8")); } catch { return null; } }).filter(Boolean).flatMap(expandCards);
     for (const req of all) {
       const run = String(req.run);
       if (running.has(run) || (waiting.has(run) && waiting.get(run) > Date.now())) continue;
@@ -405,7 +458,7 @@ for (;;) {
       // Batching (the owner, Dec 7; pruning Dec 8): one test at a time per commit, and one live request per branch: a newer
       // commit on the branch (queued, running or finished) replaces a test not started yet. Requests older than MAX_AGE_H (6) drop.
       const key = (o) => `${o.runs || ""}|${o.rows || ""}`;
-      if (/^(lamplight-next|master|main)$/.test(String(req.branch)) && !req.cap_set) {   // a "Standin: go" carried in by a merge
+      if (/^(lamplight|lamplight-next|master|main)$/.test(String(req.branch)) && !req.cap_set) {   // a "Standin: go" carried in by a merge
         done.add(run); saveDone(); log(`run ${run}: on shared branch ${req.branch} from a merge; not run`);
         pushResults(folderFor(req), { "summary.txt": `not run: a "Standin: go" line carried into ${req.branch} by a merge; push it on a thread branch to test\n` }, `stand-in ${run}: shared branch`);
         continue;
@@ -418,7 +471,7 @@ for (;;) {
         continue;
       }
       const busy = [...running.keys(), ...waiting.keys()].filter((r) => r !== run && reqs.has(r)).map((r) => reqs.get(r));
-      const twin = busy.find((o) => o.ref === req.ref);
+      const twin = busy.find((o) => o.ref === req.ref && String(o.run).replace(/c\d$/, "") !== String(req.run).replace(/c\d$/, ""));   // 0360: card siblings run side by side
       if (twin && key(twin) === key(req)) {
         done.add(run); saveDone();
         log(`run ${run}: same commit and tests as run ${twin.run}, which is already running or waiting`);
@@ -426,6 +479,14 @@ for (;;) {
         continue;
       }
       if (twin) { if (!held_.has(run)) { held_.add(run); log(`run ${run}: held until run ${twin.run} (same commit) ends`); } continue; }
+      // npc first (the owner, Dec 8): a request that fits the 16 GB desktop is left to npc-runner.mjs, which claims it
+      // within minutes. Rented only when npc has not taken it after NPC_WAIT_MIN (the runner is off), never for
+      // "Standin-Where: npc". Kits from before npc runs (no STANDIN_HOST) rent at once.
+      if (NPC_WAIT_MIN > 0 && fitsNpc(req) && await kitKnowsNpc(req.ref)) {
+        const mins = req.queued ? (Date.now() - Date.parse(req.queued)) / 60000 : 0;
+        if (String(req.where) === "npc" || mins < NPC_WAIT_MIN) { if (!npcLeft.has(run)) { npcLeft.add(run); log(`run ${run}: fits npc; left to npc's job queue${String(req.where) === "npc" ? "" : ` (rented if npc has not taken it in ${NPC_WAIT_MIN} min)`}`); } continue; }
+        if (!npcLate.has(run)) { npcLate.add(run); log(`run ${run}: npc did not take it in ${NPC_WAIT_MIN} min; renting`); }
+      }
       if (draining || running.size >= MAX_PODS) break;
       reqs.set(run, req); done.add(run); saveDone(); running.set(run, null);   // counts as busy from now, the pod id comes later
       job(req).then((r) => { if (r === "nocard") { done.delete(run); saveDone(); } }).catch((e) => log(`run ${run}: error ${e}`)).finally(() => running.delete(run));
