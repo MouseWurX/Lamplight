@@ -6,7 +6,11 @@ commits: Lamplight 025c428, llama.cpp 532f04b, chonk.cpp 272ae1b
 row  engine                               write tok/s a/b/c        read tok/s c   drafts kept   load s  card+RAM after load
 p1   GUPPI, pinned (register refused)     49.9/52.3/47.9                    646   -             56      44440 MiB, 46068 MiB MemAvailable:   793347324 kB
 p2   p1 + borrowed steps                  46.5/48.7/44.7                    126   -             51      44000 MiB, 46068 MiB MemAvailable:   792633580 kB
+p3   p1, no in-graph lookup               46.9/50.4/47.1                    641   -             55      44442 MiB, 46068 MiB MemAvailable:   825722340 kB
 
 words p2 vs p1 prompt a: same
 words p2 vs p1 prompt b: same
 words p2 vs p1 prompt c: same
+words p3 vs p1 prompt a: same
+words p3 vs p1 prompt b: same
+words p3 vs p1 prompt c: same
