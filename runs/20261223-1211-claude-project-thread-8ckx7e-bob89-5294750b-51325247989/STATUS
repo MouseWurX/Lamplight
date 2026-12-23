@@ -42,3 +42,4 @@ t16-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamp
 t16-sim-vulkan-qwen4 engine parts: 0339 on, no long read went through it; 0344 on, no prompt read ahead
 t16-sim-vulkan-qwen4 (16 GB card (simulated, the owner's size)): PASS
 t24-ampere: Bob got ready (Qwen3.6 35B-A3B, set big)
+t24-ampere: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
