@@ -237,14 +237,14 @@ try:
     check(f'{name}: LLAMA_GUPPI_CUDA_BORROW=1 borrows again', not any('(0425' in n for n in plan.get('notes', [])), plan.get('notes'))
     plan, t, d, _ = run(name + ' not asked (rpc)', 18809, [], model=q4, card_kib='20000', env_more=keep_mtp)
     check(f'{name}: other backends keep their plan', not any('(0425' in n for n in plan.get('notes', [])), plan.get('notes'))
-    # 0433: the fused expert kernels on Vulkan (rpc stands in with LLAMA_GUPPI_TEST_BACKEND=Vulkan), only when asked for
+    # 0433: the fused expert kernels on Vulkan (rpc stands in with LLAMA_GUPPI_TEST_BACKEND=Vulkan), on by default
     name = 'Qwen 4 with its MTP head, Vulkan'
     vk = {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'}
     fused = lambda pl: any('GGML_VK_MOE_FUSE=1' in n for n in pl.get('notes', []))
-    plan, t, d, _ = run(name + ', LLAMA_GUPPI_VK_MOE_FUSE=1', 18814, [], model=q4, env_more={**vk, 'LLAMA_GUPPI_VK_MOE_FUSE': '1'})
-    check(f'{name}: LLAMA_GUPPI_VK_MOE_FUSE=1 fuses the expert layers', fused(plan), plan.get('notes'))
+    plan, t, d, _ = run(name + ', LLAMA_GUPPI_VK_MOE_FUSE=0', 18814, [], model=q4, env_more={**vk, 'LLAMA_GUPPI_VK_MOE_FUSE': '0'})
+    check(f'{name}: LLAMA_GUPPI_VK_MOE_FUSE=0 keeps the separate kernels', not fused(plan), plan.get('notes'))
     plan, t, d, _ = run(name + ', not asked', 18815, [], model=q4, env_more=vk)
-    check(f'{name}: not asked, not fused', not fused(plan), plan.get('notes'))
+    check(f'{name}: the expert layers are fused by default', fused(plan), plan.get('notes'))
     # 0427: several slots share one chat floor (64K, at least 8K a slot) instead of 64K each (npc vkgap1, Dec 22: 8 slots
     # wrote 56 -> 92 tok/s on Vulkan); LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 gives each slot 64K again
     q4l = os.path.join(WORK, 'q4-mtp-long.gguf')  # a long native chat, so 64K a slot is more than the card holds

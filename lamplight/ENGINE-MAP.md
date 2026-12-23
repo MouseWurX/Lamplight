@@ -1783,7 +1783,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** drop it for upstream's once `BASE` has #33682 and #34421.
 - **Tests:** `test_flash_attn_ext_kv_rows` with 16 lists over a short quantized cache.
 
-### 0433-vk-moe-fuse: an expert layer in two kernels (GGML_VK_MOE_FUSE=1)
+### 0433-vk-moe-fuse: an expert layer in two kernels (GGML_VK_MOE_FUSE=1; GUPPI on for Qwen 4 with MTP on Vulkan)
 - **Where:** new shaders `vulkan-shaders/mul_mat_vec_moe.comp` and `mul_mat_vec_moe_dot.glsl`, `dequantize4` for q2_K, q3_K, q5_K and q6_K in `dequant_funcs.glsl`, variants in `vulkan-shaders-gen.cpp`; `ggml-vulkan-push-constants.h` `vk_op_moe_vec_push_constants`; `ggml-vulkan-types.h` `vk_moe_vec_key`, `vk_moe_fusion`, the patterns, `pipeline_moe_vec`, `fused_moe`; `ggml-vulkan.cpp` `ggml_vk_moe_vec_shader` before `ggml_vk_load_shaders`, `ggml_vk_moe_*` before `ggml_vk_mul_mat_vec_id_q_f16`, the match in `ggml_backend_vk_graph_compute`, the dispatch in the MUL_MAT and MUL_MAT_ID cases, `moe_chain` and the weight views put first in `ggml_vk_graph_optimize`.
 - **Relies on:** the node order of `build_moe_ffn`: gate and up products, GLU; down product, MUL by the weights, one VIEW per expert, ADDs. A MUL by a weight scale, a LoRA or the processor's share of the experts ends the chain and the separate kernels run.
 - **Ours:** the key, the merged gate+up pattern, striped banks (`ggml_vk_moe_weights_ok`, `ggml_vk_moe_expert_stride`), the views of the cache's banks put first, `GGML_VK_MOE_GATE_UP_TOKENS`; `ggml_vk_moe_read_keys` reads the keys into the context in `ggml_backend_vk_init`; `tools/server/server-guppi.cpp` `guppi_plan_load`, after 0416's block, `LLAMA_GUPPI_VK_MOE_FUSE`.
