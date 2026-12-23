@@ -1366,6 +1366,7 @@ void process_shaders() {
     string_to_spv("gated_delta_net_back_f32", "gated_delta_net_back.comp", {});
 
     string_to_spv("topk_moe_f32", "topk_moe.comp", {});
+    string_to_spv("topk_moe_f32_regs", "topk_moe.comp", {{"FIXED_BOUNDS", "1"}});
 
     for (auto &c : compiles) {
         c.wait();
