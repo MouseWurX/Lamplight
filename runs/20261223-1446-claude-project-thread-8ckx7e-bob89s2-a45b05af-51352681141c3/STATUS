@@ -24,3 +24,10 @@ t48-cuda (48 GB card): PASS
 t48-cuda-qwen4 engine parts: 0344 on, no prompt read ahead; 0359 used
 t48-cuda-qwen4 (48 GB card): FAIL
 t48: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t48-vulkan-qwen4 engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 on, no prompt read ahead
+t48-vulkan-qwen4 (48 GB card): FAIL at load: Bob's engine is not running after the warm-up (no load-failed file) Bob said: ⚠ terminated
+TIER SWEEP FAILED t48 vulkan: FAIL at load: Bob's engine is not running after the warm-up (no load-failed file) Bob said: ⚠ terminated
+CHECK pod D stopped (exit 1): TIER SWEEP FAILED t48 vulkan: FAIL at load: Bob's engine is not running after the warm-up (no load-failed file) Bob said: ⚠ terminated
+pin-done 15:11:01
+bench exited 15:11:05
+DONE 15:11:05
