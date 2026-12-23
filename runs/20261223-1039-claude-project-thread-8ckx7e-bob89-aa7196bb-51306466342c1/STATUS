@@ -13,3 +13,8 @@ engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob b9acc262c1cf07dfe
 Bob 1.5.256 at b9acc262c1cf07dfe208380c10e747c01f91581d, engine pin MouseWurX/Lamplight lamplight-54b12359
 tool job: repo-h-find-photo (first of 12 held-out repo jobs)
 throttle reasons field: clocks_event_reasons.active
+TIER SWEEP FAILED extra brain: Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf is not on ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF (main)
+CHECK pod A stopped (exit 1): TIER SWEEP FAILED extra brain: Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf is not on ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF (main)
+pin-done 10:59:39
+bench exited 10:59:42
+DONE 10:59:42
