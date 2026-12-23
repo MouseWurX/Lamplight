@@ -2595,6 +2595,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has all four (#34163, #35567, #35572, #33576).
 - **Tests:** `test-backend-ops -o CUMSUM`, `-o OUT_PROD`, `-o MUL_MAT`, `-o RMS_NORM_MUL_ROPE` on a card.
 
+### 0462-upstream-vulkan-fixes: Vulkan fixes from newer llama.cpp
+- **Hooks:** `ggml-vulkan/ggml-vulkan-buffers.cpp` memset, clear and copies; `ggml-vulkan.cpp` MUL_MAT_ID push constants, copy waits, radix top-k pipelines (need subgroup arithmetic and ballot); shaders `mul_mat_vec_base.glsl`, `mul_mm_cm2.comp`, `rms_norm.comp`, `unary.comp`, `topk_radix_select.comp`, `flash_attn_cm1.comp`.
+- **Left out:** the WebGPU half of #32727.
+- **Re-check on rebase:** upstream has all of them; the `float(...)` cast in `flash_attn_cm1.comp` is ours.
+- **Tests:** `test-backend-tensor` (uneven fills), `test-backend-ops -o TOP_K`, `-o ROUND`, `-o MUL_MAT` (3 uneven cases), `-o MUL_MAT_ID`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
