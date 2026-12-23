@@ -2270,6 +2270,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check:** RunPod's GraphQL `gpuTypes { securePrice communityPrice }` and the v2 pod answer's `cost.perHour`.
 - **Tests:** `node lamplight/tests/standin-life.mjs <checkout>`; `node lamplight/tests/standin-cards.mjs <checkout>`.
 
+### 0481-old-paths: test tools and the stockrace kit find the code root after 0452 (no engine change)
+- **Where:** `lamplight/tests/{act-experts,moe-lora-share,replay-long}.py` (SRC to `llama.cpp/` when it holds CMakeLists.txt), `lamplight/tests/qwen4-prep.py` (gguf-py from `llama.cpp/` or the old place), `lamplight/bench/stockrace/pod-bench.sh` (`LONG` through `code_dir`).
+- **Re-check:** any new reader of llama.cpp's files uses `[ -f llama.cpp/CMakeLists.txt ]` (AGENTS.md rule).
+- **Tests:** py_compile on each; act-experts.py given the repo root now gets past the gguf import (fails later only for want of a built llama-act-dump here).
+
 ### 0480-standin-host-log: each stand-in pod logs its host (no engine change)
 - **Where:** `lamplight/bench/standin/start.sh` `host_log()` and the `host-pcie.csv` sampler, before `pod-bench.sh` starts.
 - **Out:** `host.txt` and `host-pcie.csv` in the pod's output (so in `out.tgz` on standin-results), one `host:` line in STATUS.

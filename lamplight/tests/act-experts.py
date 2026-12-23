@@ -17,6 +17,7 @@ DEV = None
 if '-dev' in ARGS:
     i = ARGS.index('-dev'); DEV = ARGS[i + 1]; del ARGS[i:i + 2]
 SRC = os.path.abspath(ARGS[0]) if ARGS else sys.exit('usage: act-experts.py <llama.cpp checkout, built> [work folder] [-dev CUDA0]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(ARGS[1]) if len(ARGS) > 1 else tempfile.mkdtemp(prefix='actexp-')
 # a row matches when its relative error (norm of the gap / norm of the reference) is under REL. A card multiplies F32
 # weights with its own rounding (half-precision steps; the npc 5070 Ti: about 1% on CUDA), so it gets a wider bar; a
