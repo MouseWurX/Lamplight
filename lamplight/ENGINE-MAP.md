@@ -2103,6 +2103,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** nothing upstream; RunPod's v2 pod body (`gpu` or `cpu: {id, vcpuCount}`).
 - **Tests:** `node lamplight/tests/standin-cards.mjs <checkout>`.
 
+### 0453-standin-life: a chosen-card pod with its own cap lives by its real price (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs`: `MAX_CAP`, `DISK_H`, `MIN_MS`, `lifeFor` (after `DEFAULT_CAP`); `priceOf` (GraphQL `gpuTypes`, before `branchDir`); `job`: `byPrice` (= `req.cards` and an own cap), cap cut to `MAX_CAP`, floor check; `rent`: listed price per card and cloud before each POST (skip over `maxp`, `env.CAP_MIN`), `life` after the rental (real price, capped by what the pod was told), the 1.25x price guard, the loop's cost-cap stop.
+- **Re-check:** RunPod's GraphQL `gpuTypes { securePrice communityPrice }` and the v2 pod answer's `cost.perHour`.
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>`; `node lamplight/tests/standin-cards.mjs <checkout>`.
+
 ### 0358-pinned-kit: other projects' kits on the stand-in by pinned URL and sha256 (no engine change)
 - **Where:** `lamplight/bench/pinned/pod-bench.sh`, run by `lamplight/bench/standin/pod-bench.sh`'s `kit:<name>` case; reads `EXTRA_ROWS` (the request's `Standin-Rows`).
 - **Re-check on rebase:** nothing upstream; keep the stand-in's `kit:` case and the `EXTRA_ROWS` name.
