@@ -6186,6 +6186,164 @@ static int ggml_cuda_flyx_fuse_tally(const char * name, int n) {
 }
 #endif // GGML_CUDA_FLYX
 
+// Lamplight 0434 mv-group, from upstream llama.cpp #34307: off unless GGML_CUDA_MV_GROUP=1
+static bool ggml_cuda_mv_group_on() {
+    static const bool on = ggml_cuda_env_flag("GGML_CUDA_MV_GROUP");
+    return on;
+}
+
+// NVIDIA Volta+ only and not cc 12.1, as device or device code (no decode gain there); the group kernel is a stub for the excluded device code and HIP/MUSA don't build it
+static bool ggml_cuda_mul_mat_vec_q_group_supported(const int cc) {
+    return GGML_CUDA_CC_IS_NVIDIA(cc) && cc != GGML_CUDA_CC_GB10 && ggml_cuda_highest_compiled_arch(cc) != GGML_CUDA_CC_GB10 &&
+        ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_VOLTA;
+}
+
+// a MUL_MAT that an MMVQ group may take, by checks that do not depend on the batch size or GGML_TENSOR_FLAG_COMPUTE
+static bool ggml_cuda_mul_mat_vec_q_group_candidate(const ggml_tensor * node) {
+    if (node->op != GGML_OP_MUL_MAT || node->type != GGML_TYPE_F32 || node->src[1]->type != GGML_TYPE_F32) {
+        return false;
+    }
+    // Lamplight: FLYX weights are not in ggml's layout (0232), and a hinted product has a kernel of its own
+    if (ggml_cuda_is_flyx(node->src[0]) || ggml_get_op_params_i32(node, 1) != GGML_HINT_NONE) {
+        return false;
+    }
+    for (int s = 2; s < GGML_MAX_SRC; ++s) {
+        if (node->src[s]) {
+            return false;
+        }
+    }
+    const ggml_tensor * src0 = node->src[0];
+    // a view gets its buffer at allocation, so take the buffer of the tensor it views
+    const ggml_backend_buffer_t buf = (src0->view_src ? src0->view_src : src0)->buffer;
+    return ggml_cuda_mul_mat_vec_q_group_supports_type(src0->type) && ggml_is_matrix(src0) && buf &&
+        ggml_backend_buffer_get_usage(buf) != GGML_BACKEND_BUFFER_USAGE_COMPUTE;
+}
+
+// whether an ADD or GLU in the next two nodes reads node i, a superset of the bias and gate/up fusions of ggml_cuda_try_fuse
+static bool ggml_cuda_mul_mat_fused_with_next(const ggml_cgraph * cgraph, int i) {
+    for (int k = i + 1; k < std::min(i + 3, cgraph->n_nodes); ++k) {
+        const ggml_tensor * next = cgraph->nodes[k];
+        if (next->op != GGML_OP_ADD && next->op != GGML_OP_GLU) {
+            continue;
+        }
+        for (int s = 0; s < GGML_MAX_SRC; ++s) {
+            if (next->src[s] == cgraph->nodes[i]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// whether node j can run before nodes [first, j): it reads none of them and none of them may write memory that it reads
+static bool ggml_cuda_can_move_before(const ggml_cgraph * cgraph, int first, int j) {
+    const ggml_tensor * node = cgraph->nodes[j];
+    for (int k = first; k < j; ++k) {
+        const ggml_tensor * t = cgraph->nodes[k];
+        // these ops can write srcs that their result does not view (e.g. ggml_internal_cache_fill writes src[1], OPT_STEP_ADAMW writes m and v)
+        if (t->op == GGML_OP_CUSTOM || t->op == GGML_OP_OPT_STEP_ADAMW) {
+            return false;
+        }
+        for (int s = 0; s < GGML_MAX_SRC; ++s) {
+            const ggml_tensor * src = node->src[s];
+            if (src && (t == src || (!ggml_op_is_empty(t->op) && t->view_src && t->view_src == (src->view_src ? src->view_src : src)))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// whether node is a MUL_MAT on src1 that ggml_cuda_mul_mat runs with MMVQ, in the form the group takes (the caller checks that src1 is contiguous and 2D)
+static bool ggml_cuda_mul_mat_vec_q_groupable(const ggml_tensor * node, const ggml_tensor * src1, const int cc) {
+    if (node->src[1] != src1 || (node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 || ggml_is_empty(node) ||
+            !ggml_cuda_mul_mat_vec_q_group_candidate(node)) {
+        return false;
+    }
+    const ggml_tensor * src0 = node->src[0];
+    // the shape checks matter for graphs not built by ggml_mul_mat (ggml-rpc); the row bound keeps a launch's summed row blocks and the kernel's int row indices within INT32_MAX
+    if (!ggml_is_contiguous(node) || src0->nb[0] != ggml_type_size(src0->type) || src0->ne[0] != src1->ne[0] ||
+            node->ne[0] != src0->ne[1] || node->ne[1] != src1->ne[1] || node->ne[0] > INT32_MAX / MMVQ_MAX_GROUP_SIZE) {
+        return false;
+    }
+    // the order of ggml_cuda_mul_mat for a quantized weight: few-row MMQ, then MMVQ
+    return ggml_cuda_should_use_mmvq(src0->type, cc, src1->ne[1]) && !ggml_cuda_should_use_mmq_few(src0, src1, nullptr, node, cc);
+}
+
+// consecutive MUL_MATs on one src1 in the MMVQ path: src1 is quantized once, the MUL_MATs of each weight type run in one launch
+static int ggml_cuda_try_fuse_mul_mat_vec_q_group(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
+
+    ggml_tensor * const * nodes = cgraph->nodes + i;
+    const ggml_tensor *   src1  = nodes[0]->src[1];
+    // no group with concurrent events: their nodes run on other streams
+    if (!ggml_cuda_mul_mat_vec_q_group_supported(cc) || !cuda_ctx->stream_context().concurrent_events.empty() ||
+            !ggml_is_contiguous(src1) || src1->ne[1] > MMVQ_MAX_GROUP_BATCH_SIZE || src1->ne[2] != 1 || src1->ne[3] != 1) {
+        return 0;
+    }
+
+    int n = 0;
+    while (n < MMVQ_MAX_GROUP_SIZE && i + n < cgraph->n_nodes && ggml_cuda_mul_mat_vec_q_groupable(nodes[n], src1, cc)) {
+        ++n;
+    }
+    // the last members stay out when a bias or gate/up + GLU fusion after the group reads them
+    while (n > 0 && ggml_cuda_mul_mat_fused_with_next(cgraph, i + n - 1)) {
+        --n;
+    }
+    if (n < 2) {
+        return 0;
+    }
+
+    int out_nodes[MMVQ_MAX_GROUP_SIZE];
+    for (int k = 0; k < n; ++k) {
+        out_nodes[k] = i + k;
+    }
+    if (!ggml_cuda_check_fusion_memory_ranges(cgraph, i, n, out_nodes, n)) {
+        return 0;
+    }
+
+    static std::once_flag noted;
+    std::call_once(noted, [&] { GGML_LOG_INFO("Lamplight 0434 mv-group: %d products of one input in one go (%s, %s, ...)\n", n, nodes[0]->name, nodes[1]->name); });
+    ggml_cuda_mul_mat_vec_q_group(*cuda_ctx, nodes, n);
+    return n - 1;
+}
+
+// the reorder looks for group members in the MMVQ_GROUP_LOOKAHEAD - 1 nodes after the head (like NUM_TO_CHECK in the Vulkan reorder); the farthest member seen so far is 65 nodes away
+static constexpr int MMVQ_GROUP_LOOKAHEAD = 80;
+
+// Lamplight 0434: moves MUL_MATs on one src1 together for MMVQ groups, returns whether groups exist (called from graph_optimize)
+static bool ggml_cuda_fusion_reorder_mul_mat_vec_q(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph) {
+    if (!ggml_cuda_mul_mat_vec_q_group_supported(ggml_cuda_info().devices[cuda_ctx->device].cc)) {
+        return false;
+    }
+
+    bool grouped = false;
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        const ggml_tensor * node = cgraph->nodes[i];
+        if (!ggml_cuda_mul_mat_vec_q_group_candidate(node) || ggml_cuda_mul_mat_fused_with_next(cgraph, i)) {
+            continue;
+        }
+        int n = 1;
+        for (int j = i + 1; j < std::min(i + MMVQ_GROUP_LOOKAHEAD, cgraph->n_nodes) && n < MMVQ_MAX_GROUP_SIZE; ++j) {
+            const ggml_tensor * cand = cgraph->nodes[j];
+            // stop at a SOFT_MAX or MUL_MAT_ID, as moved outputs would stay allocated across their large intermediates
+            if (cand->op == GGML_OP_SOFT_MAX || cand->op == GGML_OP_MUL_MAT_ID) {
+                break;
+            }
+            if (cand->src[1] != node->src[1] || !ggml_cuda_mul_mat_vec_q_group_candidate(cand) ||
+                    ggml_cuda_mul_mat_fused_with_next(cgraph, j) || !ggml_cuda_can_move_before(cgraph, i + n, j)) {
+                continue;
+            }
+            std::rotate(cgraph->nodes + i + n, cgraph->nodes + j, cgraph->nodes + j + 1);
+            ++n;
+        }
+        grouped = grouped || n > 1;
+        i += n - 1;
+    }
+
+    return grouped;
+}
+
 static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
 
     if (ggml_cuda_fusion_disabled()) {
@@ -7008,6 +7166,12 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
         return fused_node_count - 1;
     }
 
+    if (node->op == GGML_OP_MUL_MAT && ggml_cuda_mv_group_on()) { // Lamplight 0434
+        if (int n = ggml_cuda_try_fuse_mul_mat_vec_q_group(cuda_ctx, cgraph, i)) {
+            return n;
+        }
+    }
+
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ROPE, GGML_OP_VIEW, GGML_OP_SET_ROWS }, {})) {
         ggml_cuda_op_rms_norm_mul_rope_fused(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2], cgraph->nodes[i + 4]);
         return 4;
@@ -7457,6 +7621,10 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
         // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
         // TODO: consolidate fusion paths in graph_optimize and graph_compute
         ggml_cuda_set_device(cuda_ctx->device);
+        // Lamplight 0434: before the other gathers, so that they see the final order; not with GGML_CUDA_GRAPH_OPT's streams
+        if (ggml_cuda_mv_group_on() && !ggml_cuda_env_flag("GGML_CUDA_GRAPH_OPT")) {
+            ggml_cuda_fusion_reorder_mul_mat_vec_q(cuda_ctx, cgraph);
+        }
         if (ggml_cuda_gdn_fuse_on()) { // Lamplight 0417
             for (int i = 0; i < cgraph->n_nodes; ++i) {
                 ggml_gdn_gather_conv(cgraph, i, params);
