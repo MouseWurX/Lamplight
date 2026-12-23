@@ -3,3 +3,11 @@ kit-pinned 14:43:45
 pin-fetch 14:43:46
 pin-run 14:43:46
 card size test: pod C, card NVIDIA GeForce RTX 5090, tiers t32, cap $3.75, kit and Bob 74fd83a46b2e11a78ae44d2aa47f8751fbab32e1, engine lamplight-54b12359
+result path: first live delta written (e61c6800a6af); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: NVIDIA GeForce RTX 5090, 32607 MiB, 595.112.13, 12.0
+pod: 128 vCPU, 251 GB RAM, disk free 90G, rate $?/h, cap $3.75
+vulkan: no NVIDIA ICD file in the image; wrote one for the mounted driver /lib/x86_64-linux-gnu/libGLX_nvidia.so.0
+vulkan: NVIDIA GeForce RTX 5090, driver 595.112.13, 2 Vulkan device(s)
+vulkan: NOTE more than one Vulkan device; the engine uses the first, which must be the card (checked in each row)
+engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob 74fd83a46b2e11a78ae44d2aa47f8751fbab32e1 pins lamplight-51b12359)
+Bob 1.5.256 at 74fd83a46b2e11a78ae44d2aa47f8751fbab32e1, engine pin MouseWurX/Lamplight lamplight-54b12359
