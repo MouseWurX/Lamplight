@@ -2557,6 +2557,16 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** those five files; upstream's `llama-brand` package stays in `package.json`, unused, to keep the lock file the same.
 - **Tests:** `tools/ui/tests/unit/brand-favicons.test.ts`.
 
+### 0452-root-cleanup: llama.cpp's files in `llama.cpp/`, a clean top folder (no engine change)
+- **Why:** the owner, Dec 23: the GitHub front page should look like the WickTrim, Lightsmith and Bob repos, with a clean top folder.
+- **Layout:** the top folder holds `.github/` (our workflows only), `.gitattributes`, `.gitignore` (ours), `CLAUDE.md`, `LICENSE`, `README.md`, `lamplight/` and `llama.cpp/`. Every other upstream file moved into `llama.cpp/` unchanged (pure renames): `README-llama.cpp.md` -> `llama.cpp/README.md`, upstream's `AGENTS.md`, `.gitignore` and `.github/` (all but `workflows/`) into `llama.cpp/`, and `LICENSE` copied to `llama.cpp/LICENSE` (CMake's `license_add_file` reads it; the top one stays). All code paths in these maps are inside `llama.cpp/`.
+- **Engine files changed:** `common/CMakeLists.txt` looks for `.git` one folder up when `llama.cpp/` has none (build info keeps the commit); `tests/CMakeLists.txt` finds `lamplight/tests/refusal-dial-step.cpp` at `../lamplight` (falls back to the old place).
+- **Readers fixed:** workflows check out at the top again (the code is then at `./llama.cpp`, so `llama.cpp/build/bin` and `working-directory: llama.cpp` lines still hold); `lamplight.yml`'s detect step skips pure renames (R100) and strips `llama.cpp/`; `standin.yml` builds `-S llama.cpp`; `ci/prepare.sh`, `ci/check-no-data-out.sh`, `tools/capabilities.py`, the Python, shell and node tests and the bench kits find the code root themselves (`llama.cpp/` when `llama.cpp/CMakeLists.txt` exists, else the top), so old work branches and pinned commits still work.
+- **Newer llama.cpp:** `tools/try-newer.sh` and `ci/try-newer-ci.sh` replay as before (git follows the move), then run `tools/llama-subfolder.sh`, which `git mv`s any new upstream top-level file into `llama.cpp/`. `tools/export-patches.sh` splits at this commit: patches after it are made relative to `llama.cpp/`, so every patch still applies to an untouched llama.cpp.
+- **Work branches made before the move:** `tools/merge-lamplight.sh` merges with `merge.directoryRenames=true` (a new file under `ggml/`, `src/` etc. lands under `llama.cpp/`), three-way merges a file whose rename git lost into its `llama.cpp/` copy, and sweeps the top folder.
+- **Re-check on rebase:** run `tools/llama-subfolder.sh`; a new upstream workflow under `.github/workflows/` would land at the top and should go to `llama.cpp/.github/workflows/`.
+- **Tests:** `ci/check-paths.sh` (fails on any other top-level entry and on a broken front README link), `ci/check-no-data-out.sh`, a CPU build from `llama.cpp/`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.

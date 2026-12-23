@@ -13,6 +13,7 @@
 #   test-mtmd-impl: Glimmer's frame picks match torch.linspace(...).long().
 import os, re, shutil, subprocess, sys, tempfile
 SRC = os.path.abspath(sys.argv[1])
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='glimmer15-')
 os.makedirs(WORK, exist_ok=True)
 BIN = os.path.join(SRC, 'build', 'bin')
@@ -66,7 +67,7 @@ def copy_gguf(src, dst, kv=None, tensors=None, vocab=False):
 
 # 1. tiny Glimmer 1.5 through the converter
 rt = os.path.join(WORK, 'rt')
-r = subprocess.run([sys.executable, os.path.join(SRC, 'lamplight/tests/trainable-roundtrip.py'),
+r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'trainable-roundtrip.py'),
                     'MuseGlimmerForConditionalGeneration@1.5', '--out', rt, '--keep'], capture_output=True, text=True)
 fx = os.path.join(rt, 'work', 'MuseGlimmerForConditionalGeneration@1.5')
 summ = open(os.path.join(rt, 'summary.tsv')).read() if os.path.exists(os.path.join(rt, 'summary.tsv')) else ''

@@ -12,6 +12,7 @@ import json, os, subprocess, sys, tempfile, time, urllib.request
 if len(sys.argv) < 3:
     sys.exit('usage: inkling-upstream-ports.py <checkout with the patches, built> <checkout without them, built> [work folder]')
 SRC = os.path.abspath(sys.argv[1])
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 REF = os.path.abspath(sys.argv[2])
 WORK = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else tempfile.mkdtemp(prefix='ink-ports-')
 os.makedirs(WORK, exist_ok=True)

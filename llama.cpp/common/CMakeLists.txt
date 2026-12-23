@@ -8,8 +8,13 @@ llama_add_compile_flags()
 
 # Build info header
 
-if(EXISTS "${PROJECT_SOURCE_DIR}/.git")
-    set(GIT_DIR "${PROJECT_SOURCE_DIR}/.git")
+# Lamplight 0452: in Lamplight, llama.cpp's files live in llama.cpp/ and the git folder is one up
+set(LLAMA_GIT_TOP "${PROJECT_SOURCE_DIR}")
+if(NOT EXISTS "${LLAMA_GIT_TOP}/.git" AND EXISTS "${PROJECT_SOURCE_DIR}/../.git")
+    get_filename_component(LLAMA_GIT_TOP "${PROJECT_SOURCE_DIR}/.." ABSOLUTE)
+endif()
+if(EXISTS "${LLAMA_GIT_TOP}/.git")
+    set(GIT_DIR "${LLAMA_GIT_TOP}/.git")
 
     # Is git submodule
     if(NOT IS_DIRECTORY "${GIT_DIR}")
@@ -19,7 +24,7 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/.git")
         if (SLASH_POS EQUAL 0)
             set(GIT_DIR "${REAL_GIT_DIR}")
         else()
-            set(GIT_DIR "${PROJECT_SOURCE_DIR}/${REAL_GIT_DIR}")
+            set(GIT_DIR "${LLAMA_GIT_TOP}/${REAL_GIT_DIR}")
         endif()
     endif()
 

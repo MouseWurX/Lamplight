@@ -11,6 +11,7 @@ import os, re, runpy, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TREE = os.path.normpath(os.path.join(HERE, '..', '..'))
+if os.path.isfile(os.path.join(TREE, 'llama.cpp', 'CMakeLists.txt')): TREE = os.path.join(TREE, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 BIN = sys.argv[1]
 
 if len(sys.argv) > 3 and sys.argv[2] == '--make':  # child: make one brain and its transformers KL base

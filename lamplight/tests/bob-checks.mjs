@@ -9,7 +9,10 @@ import { execFileSync } from 'node:child_process';
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', maxBuffer: 1 << 28 });
 const root = git('rev-parse', '--show-toplevel').trim();
-const read = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
+// Lamplight 0452: llama.cpp's files live in llama.cpp/ (the top folder on branches from before the move)
+const code = fs.existsSync(path.join(root, 'llama.cpp', 'CMakeLists.txt')) ? path.join(root, 'llama.cpp') : root;
+const at = (p) => (/^(lamplight|\.github)\//.test(p) || !fs.existsSync(path.join(code, p))) ? path.join(root, p) : path.join(code, p);
+const read = (p) => fs.readFileSync(at(p), 'utf8').replace(/\r\n/g, '\n');
 const subjects = git('-C', root, 'log', '--format=%H %s', 'HEAD').split('\n').filter(Boolean);
 // The patch as Bob's file had it: the commit "Lamplight NNNN name" (its message, then its diff).
 const patch = (n) => {
@@ -18,7 +21,7 @@ const patch = (n) => {
   return git('-C', root, 'show', '--format=Subject: %s%n%n%b', row.split(' ')[0]).replace(/\r\n/g, '\n');
 };
 const README = read('lamplight/PATCHES.md'), MAP = read('lamplight/ENGINE-MAP.md');
-const has = (p) => fs.existsSync(path.join(root, p));
+const has = (p) => fs.existsSync(at(p));
 
 let pass = 0, fail = 0;
 const check = (name, ok, extra = '') => { ok ? pass++ : fail++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${extra && !ok ? ' ' + extra : ''}`); };
