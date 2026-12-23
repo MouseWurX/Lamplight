@@ -782,6 +782,33 @@ extern "C" {
                          int32_t   n_embd,
                             bool   gated);
 
+    // Lamplight 0440 refusal-gate-threshold: a threshold t per place for the gate set by llama_set_adapter_cvec_gate
+    // (gated only): if c > t, x -= s * (c - t) * r, or with whole x -= s * c * r (the whole lean once the gate opens),
+    // so a row with c <= t is left exactly as it was. thr holds n_place floats (the same places as the gate);
+    // thr = NULL sets every t to 0, the 0329 gate. Each gate set resets t to 0 and whole to false.
+    LLAMA_API int32_t llama_set_adapter_cvec_gate_thresholds(
+            struct llama_context * ctx,
+                     const float * thr,
+                          size_t   n_place,
+                            bool   whole);
+
+    // Lamplight 0440: what the gate did for one sequence since its last reset: tokens through the gate (n_tok), tokens
+    // where it opened at one place or more (n_open, c > t), and per place the tokens it opened for and the highest
+    // lean c seen (-inf where nothing went through). Any pointer may be NULL. Returns the gate's place count.
+    LLAMA_API int32_t llama_get_adapter_cvec_gate_stats(
+            struct llama_context * ctx,
+                    llama_seq_id   seq_id,
+                         int64_t * n_tok,
+                         int64_t * n_open,
+                         int64_t * open_place,
+                           float * c_max,
+                          size_t   n_place);
+
+    // seq_id < 0 resets every sequence
+    LLAMA_API void llama_reset_adapter_cvec_gate_stats(
+            struct llama_context * ctx,
+                    llama_seq_id   seq_id);
+
     // Turn MoE experts on or off without reloading the model.
     // keep has n_layer x n_expert values, layer by layer: 0 = off, other = on.
     // Each layer must keep at least n_expert_used experts. keep = NULL turns all experts on.

@@ -1103,6 +1103,16 @@ public:
 
     std::vector<ggml_tensor *> t_layer_inp;
 
+    // Lamplight 0440 refusal-gate-threshold: the gate's lean c at each place, read back for the per-answer counts.
+    // per = rows for each token; outs = the rows are the output tokens only (the last layer cut to its outputs)
+    struct gate_lean {
+        int32_t       place;
+        ggml_tensor * c;
+        int32_t       per;
+        bool          outs;
+    };
+    std::vector<gate_lean> t_gate_c;
+
     std::vector<ggml_tensor *> t_sampled;
     std::vector<ggml_tensor *> t_sampled_probs;
     std::vector<ggml_tensor *> t_sampled_logits;

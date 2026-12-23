@@ -18,6 +18,7 @@
 #include "common.h"
 #include "fit.h"
 #include "llama.h"
+#include "gguf.h" // Lamplight 0440
 #include "../../src/llama-ext.h" // Lamplight 0193: llama_reserve_pending
 #include "log.h"
 #include "sampling.h"
@@ -614,6 +615,10 @@ struct server_batch {
 
 struct server_slot {
     int id;
+
+    // Lamplight 0440 refusal-gate-threshold: the gate's counts when this reply's prompt was done (-1: not yet)
+    int64_t refusal_prompt_tok  = -1;
+    int64_t refusal_prompt_open = 0;
 
     llama_context * ctx_tgt = nullptr;
     llama_context * ctx_dft = nullptr;
@@ -1570,6 +1575,8 @@ private:
     std::vector<float> refusal_dirs;   // n_place x n_embd
     std::vector<float> refusal_scales; // n_place
     bool    refusal_gated = true;
+    std::vector<float> refusal_thr;    // n_place, Lamplight 0440 (empty = every threshold 0)
+    bool    refusal_whole = false;     // Lamplight 0440: "cut": "whole"
     json    refusal_now   = json {{"off", true}};
     server_expert_trace etrace;
 
@@ -2757,6 +2764,7 @@ private:
             SRV_WRN("%s", "the refusal dial does not fit the new context, it is turned off\n");
             refusal_dirs.clear();
             refusal_scales.clear();
+            refusal_thr.clear();
             refusal_apply();
             refusal_now = json {{"off", true}};
         }
@@ -3939,6 +3947,7 @@ private:
         }
         res->stats           = slot.stats;
         res->stats.live_guard = live_guard_json(ctx_tgt); // Lamplight 0175
+        res->stats.refusal_gate = refusal_gate_end(slot);  // Lamplight 0440
         res->prompt          = slot.task->tokens.detokenize(ctx_tgt, true);
         res->response_fields = std::move(slot.task->params.response_fields);
         res->expert_trace    = expert_trace_end(slot);
@@ -5674,6 +5683,11 @@ private:
         }
         int32_t rc = llama_set_adapter_cvec_gate(ctx_tgt, off ? nullptr : refusal_dirs.data(),
                                                  off ? nullptr : refusal_scales.data(), n_place, n_embd, refusal_gated);
+        // Lamplight 0440 refusal-gate-threshold
+        if (rc == 0 && !off) {
+            rc = llama_set_adapter_cvec_gate_thresholds(ctx_tgt, refusal_thr.empty() ? nullptr : refusal_thr.data(),
+                                                        refusal_thr.empty() ? 0 : n_place, refusal_whole);
+        }
         // an MTP draft context runs the same model, or an MTP head in its own file (-md) of the same size: its MTP layer
         // and word lookup get the dial too. Any other draft model is not touched (it only guesses, the target checks
         // every word).
@@ -5683,8 +5697,75 @@ private:
         if (rc == 0 && ctx_dft != nullptr && dft_mtp) {
             rc = llama_set_adapter_cvec_gate(ctx_dft, off ? nullptr : refusal_dirs.data(),
                                              off ? nullptr : refusal_scales.data(), n_place, n_embd, refusal_gated);
+            if (rc == 0 && !off) {
+                rc = llama_set_adapter_cvec_gate_thresholds(ctx_dft, refusal_thr.empty() ? nullptr : refusal_thr.data(),
+                                                            refusal_thr.empty() ? 0 : n_place, refusal_whole);
+            }
         }
         return rc;
+    }
+
+    // Lamplight 0440 refusal-gate-threshold: per reply, how many prompt and answer tokens opened the gate. Each slot
+    // has its own sequence, so the counts of replies running side by side stay apart. Cached prompt tokens are not
+    // run again, so they are not counted.
+    void refusal_gate_begin(server_slot & slot) {
+        slot.refusal_prompt_tok  = -1;
+        slot.refusal_prompt_open = 0;
+        if (!refusal_dirs.empty()) {
+            llama_reset_adapter_cvec_gate_stats(ctx_tgt, slot.id);
+        }
+    }
+
+    void refusal_gate_prompt_done(server_slot & slot) {
+        if (refusal_dirs.empty() || slot.refusal_prompt_tok >= 0) {
+            return;
+        }
+        llama_get_adapter_cvec_gate_stats(ctx_tgt, slot.id, &slot.refusal_prompt_tok, &slot.refusal_prompt_open,
+                                          nullptr, nullptr, 0);
+    }
+
+    json refusal_gate_end(server_slot & slot) {
+        if (refusal_dirs.empty()) {
+            return nullptr;
+        }
+        const size_t n_place = refusal_scales.size();
+        std::vector<int64_t> open(n_place, 0);
+        std::vector<float>   c_max(n_place, -INFINITY);
+        int64_t n_tok  = 0;
+        int64_t n_open = 0;
+        llama_get_adapter_cvec_gate_stats(ctx_tgt, slot.id, &n_tok, &n_open, open.data(), c_max.data(), n_place);
+        const int64_t p_tok  = slot.refusal_prompt_tok >= 0 ? slot.refusal_prompt_tok  : n_tok;
+        const int64_t p_open = slot.refusal_prompt_tok >= 0 ? slot.refusal_prompt_open : n_open;
+
+        json places = json::array();
+        if (refusal_now.contains("places")) {
+            for (const auto & pl : refusal_now.at("places")) {
+                const int32_t p = pl.value("layer", -1) + 1;
+                if (p < 0 || (size_t) p >= n_place) {
+                    continue;
+                }
+                json e = {
+                    {"at",        pl.value("at", "")},
+                    {"layer",     p - 1},
+                    {"opened",    open[p]},
+                    {"threshold", pl.value("threshold", 0.0f)},
+                };
+                // the MTP place runs in the guesser's context: its lean is not read back here
+                e["lean_max"] = std::isfinite(c_max[p]) ? json(c_max[p]) : json(nullptr);
+                places.push_back(std::move(e));
+            }
+        }
+        json out = {
+            {"prompt_tokens", p_tok},
+            {"prompt_opened", p_open},
+            {"answer_tokens", n_tok  - p_tok},
+            {"answer_opened", n_open - p_open},
+            {"opened",        n_open > 0},
+            {"places",        places},
+        };
+        SLT_INF(slot, "refusal gate: opened for %lld of %lld prompt tokens and %lld of %lld answer tokens\n",
+                (long long) p_open, (long long) p_tok, (long long) (n_open - p_open), (long long) (n_tok - p_tok));
+        return out;
     }
 
     // Lamplight 0329 refusal-dial: a gated projection along a refusal direction, set or turned off without a reload.
@@ -5696,6 +5777,26 @@ private:
     // weights[n_layer - 1]. No weights = 1 everywhere; places past the end of weights get 0. At each place, with
     // c = x.r: if c > 0 (or always with "gate": false) x -= strength * w * c * r. Every call replaces the whole
     // dial and empties the prompt caches. Only while no slot is busy.
+    // Lamplight 0440: the thresholds a calibrated direction file carries (null when it has none)
+    static json refusal_file_thresholds(const std::string & fname) {
+        gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+        gguf_context * g = gguf_init_from_file(fname.c_str(), gp);
+        if (!g) {
+            return nullptr;
+        }
+        json out = nullptr;
+        const int64_t k = gguf_find_key(g, "lamplight.refusal.thresholds");
+        if (k >= 0 && gguf_get_kv_type(g, k) == GGUF_TYPE_ARRAY && gguf_get_arr_type(g, k) == GGUF_TYPE_FLOAT32) {
+            const float * v = (const float *) gguf_get_arr_data(g, k);
+            out = json::array();
+            for (size_t i = 0; i < gguf_get_arr_n(g, k); i++) {
+                out.push_back(v[i]);
+            }
+        }
+        gguf_free(g);
+        return out;
+    }
+
     std::string set_refusal(const json & body) {
         if (!body.is_object()) {
             return "\"refusal\" must be an object";
@@ -5715,20 +5816,22 @@ private:
                 return "turn the dial off with {\"off\": true} alone";
             }
         } else {
-            static const char * known[] = { "direction", "weights", "strength", "mode", "gate" };
+            static const char * known[] = { "direction", "weights", "strength", "mode", "gate", "thresholds", "cut" };
             for (auto it = body.begin(); it != body.end(); ++it) {
                 bool ok = false;
                 for (const char * k : known) {
                     ok = ok || it.key() == k;
                 }
                 if (!ok) {
-                    return "unknown key \"" + it.key() + "\" (give direction, weights, strength, mode, gate, or off)";
+                    return "unknown key \"" + it.key() + "\" (give direction, weights, strength, mode, gate, thresholds, cut, or off)";
                 }
             }
         }
 
         std::vector<float> dirs;
         std::vector<float> scales;
+        std::vector<float> thr;
+        bool whole = false;
         bool gated = true;
         json kept  = json {{"off", true}};
         if (!off) {
@@ -5800,8 +5903,71 @@ private:
                 }
                 return false;
             };
+            // Lamplight 0440 refusal-gate-threshold: one threshold per weight slot (word lookup, layers, MTP). Without
+            // "thresholds" the file's own (lamplight.refusal.thresholds, from llama-refusal-calibrate) are used, else 0.
+            std::vector<float> t_list;
+            std::string t_from = "none";
+            {
+                json tj = nullptr;
+                if (body.contains("thresholds")) {
+                    tj = body.at("thresholds");
+                    t_from = "request";
+                } else {
+                    tj = refusal_file_thresholds(fname);
+                    t_from = tj.is_null() ? "none" : "file";
+                }
+                if (tj.is_number()) {
+                    t_list.assign((size_t) n_layer + 1, tj.get<float>());
+                } else if (tj.is_array()) {
+                    if (tj.size() != (size_t) n_layer && tj.size() != (size_t) n_layer + 1) {
+                        return "\"thresholds\" must be one number or a list of " + std::to_string(n_layer) + " or " +
+                               std::to_string(n_layer + 1) + " numbers (word lookup, layers 1 to " +
+                               std::to_string(n_layer - 1) + ", then the MTP layer)";
+                    }
+                    for (const auto & v : tj) {
+                        if (!v.is_number()) {
+                            return "each threshold must be a number";
+                        }
+                        t_list.push_back(v.get<float>());
+                    }
+                    if (t_list.size() == (size_t) n_layer) {
+                        t_list.push_back(t_list.back()); // the MTP layer takes the last layer's
+                    }
+                } else if (!tj.is_null()) {
+                    return "\"thresholds\" must be one number or a list of numbers";
+                }
+                for (float v : t_list) {
+                    if (!std::isfinite(v) || std::fabs(v) > 1e30f) {
+                        return "each threshold must be a number from -1e30 to 1e30";
+                    }
+                }
+                if (!gated && !t_list.empty()) {
+                    bool any = false;
+                    for (float v : t_list) {
+                        any = any || v != 0.0f;
+                    }
+                    if (any) {
+                        return "thresholds need \"gate\": true";
+                    }
+                }
+            }
+            // Lamplight 0440: "cut": "above" (default: the lean above t) or "whole" (the whole lean once c > t)
+            if (body.contains("cut")) {
+                if (body.at("cut") != "above" && body.at("cut") != "whole") {
+                    return "\"cut\" is \"above\" (the lean above the threshold) or \"whole\" (the whole lean)";
+                }
+                if (!gated) {
+                    return "\"cut\" needs \"gate\": true";
+                }
+                whole = body.at("cut") == "whole";
+            }
+            auto threshold = [&](size_t i) -> float {
+                return i < t_list.size() ? t_list[i] : 0.0f;
+            };
+
             dirs.assign(n_place * n_embd, 0.0f);
             scales.assign(n_place, 0.0f);
+            thr.assign(n_place, 0.0f);
             json places = json::array();
             auto put = [&](size_t p, int32_t l, float wl, const char * where) {
                 if (!has_dir(l) || wl == 0.0f || strength == 0.0f) {
@@ -5809,7 +5975,9 @@ private:
                 }
                 std::copy_n(cv.data.begin() + (size_t) n_embd * (l - 1), n_embd, dirs.begin() + (size_t) n_embd * p);
                 scales[p] = strength * wl;
-                places.push_back(json {{"at", where}, {"layer", (int32_t) p - 1}, {"direction", l}, {"weight", wl}});
+                thr[p]    = threshold(p == 0 ? 0 : p - 1);
+                places.push_back(json {{"at", where}, {"layer", (int32_t) p - 1}, {"direction", l}, {"weight", wl},
+                                       {"threshold", thr[p]}});
             };
             int32_t lo = 0;
             int32_t hi = 0;
@@ -5845,6 +6013,9 @@ private:
                 {"strength",  strength},
                 {"mode",      "project"},
                 {"gate",      gated},
+                {"thresholds", t_list.empty() ? json(0.0f) : json(t_list)},
+                {"thresholds_from", t_from},
+                {"cut",       whole ? "whole" : "above"},
                 {"n_layer",   n_layer},
                 {"places",    places},
             };
@@ -5852,14 +6023,20 @@ private:
 
         auto dirs_prev   = std::move(refusal_dirs);
         auto scales_prev = std::move(refusal_scales);
+        auto thr_prev    = std::move(refusal_thr);
         const bool gated_prev = refusal_gated;
+        const bool whole_prev = refusal_whole;
         refusal_dirs   = std::move(dirs);
         refusal_scales = std::move(scales);
+        refusal_thr    = std::move(thr);
+        refusal_whole  = whole;
         refusal_gated  = gated;
         if (refusal_apply() != 0) {
             // put the old dial back
             refusal_dirs   = std::move(dirs_prev);
             refusal_scales = std::move(scales_prev);
+            refusal_thr    = std::move(thr_prev);
+            refusal_whole  = whole_prev;
             refusal_gated  = gated_prev;
             refusal_apply();
             return "the engine refused the refusal dial";
@@ -6896,6 +7073,7 @@ private:
                     // TODO: maybe move branch to outside of this loop in the future
                     if (slot.state == SLOT_STATE_STARTED) {
                         slot.stats.update_prompt_start();
+                        refusal_gate_begin(slot); // Lamplight 0440
 
                         slot.state = SLOT_STATE_PROCESSING_PROMPT;
 
@@ -8385,6 +8563,7 @@ private:
 
             if (slot.stats.n_gen == 1) {
                 slot.stats.update_prompt_last();
+                refusal_gate_prompt_done(slot); // Lamplight 0440
                 slot.t_print_last = t_now;
                 slot.n_gen_last = 0;
             }

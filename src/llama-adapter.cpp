@@ -24,19 +24,25 @@ ggml_tensor * llama_adapter_cvec::tensor_for(int il) const {
     return tensors[il];
 }
 
-ggml_tensor * llama_adapter_cvec::apply_to(ggml_context * ctx, ggml_tensor * cur, int  il) const {
+ggml_tensor * llama_adapter_cvec::apply_to(ggml_context * ctx, ggml_tensor * cur, int  il, ggml_tensor ** c_out) const {
     ggml_tensor * layer_dir = tensor_for(il);
     if (layer_dir != nullptr) {
         cur = ggml_add(ctx, cur, layer_dir);
     }
 
-    return gate_apply(ctx, cur, il); // Lamplight 0329
+    return gate_apply(ctx, cur, il, c_out); // Lamplight 0329
 }
 
 // Lamplight 0329 refusal-dial: c = x.r for every row x of cur (each token, and each copy of a wide residual);
 // where c > 0 (or always, ungated) x -= scale * c * r. Nothing is added to the graph where the place is off,
 // so with the dial off the graph and the words are exactly as before.
-ggml_tensor * llama_adapter_cvec::gate_apply(ggml_context * ctx, ggml_tensor * cur, int il) const {
+// Lamplight 0440 refusal-gate-threshold: with a threshold t at the place, x -= scale * (c - t) * r where c > t, or
+// with whole, x -= scale * c * r where c > t. A row whose c stays at or below t gets x - 0 = x, so it is exactly what it
+// was without the gate.
+ggml_tensor * llama_adapter_cvec::gate_apply(ggml_context * ctx, ggml_tensor * cur, int il, ggml_tensor ** c_out) const {
+    if (c_out) {
+        *c_out = nullptr;
+    }
     const int p = il + 1;
     if (!gate_on || p < 0 || (size_t) p >= gate_scale.size() || gate_scale[p] == 0.0f || cur->type != GGML_TYPE_F32) {
         return cur;
@@ -51,13 +57,48 @@ ggml_tensor * llama_adapter_cvec::gate_apply(ggml_context * ctx, ggml_tensor * c
 
     ggml_tensor * c = ggml_mul_mat(ctx, gate_dir[p], x); // [1, rows]
     ggml_prec_set_acc(c, GGML_PREC_F32);
-    if (gate_gated) {
-        c = ggml_relu(ctx, c);
+    if (c_out) {
+        *c_out = c;
     }
-    ggml_tensor * d = ggml_mul(ctx, ggml_repeat(ctx, gate_dir_s[p], x), c);
+    ggml_tensor * m = c;
+    if (gate_gated) {
+        const float t = gate_threshold((size_t) p);
+        if (gate_whole && t != 0.0f) {
+            m = ggml_mul(ctx, c, ggml_step(ctx, ggml_scale_bias(ctx, c, 1.0f, -t))); // c where c > t, else 0
+        } else {
+            if (t != 0.0f) {
+                m = ggml_scale_bias(ctx, m, 1.0f, -t); // c - t
+            }
+            m = ggml_relu(ctx, m); // (t = 0: whole and above are the same)
+        }
+    }
+    ggml_tensor * d = ggml_mul(ctx, ggml_repeat(ctx, gate_dir_s[p], x), m);
     x = ggml_sub(ctx, x, d);
 
     return ggml_reshape_4d(ctx, x, ne[0], ne[1], ne[2], ne[3]);
+}
+
+bool llama_adapter_cvec::gate_set_thresholds(const float * thr, size_t n_place, bool whole) {
+    if (!gate_on) {
+        return thr == nullptr;
+    }
+    std::vector<float> t(gate_scale.size(), 0.0f);
+    if (thr != nullptr) {
+        if (n_place != gate_scale.size()) {
+            LLAMA_LOG_ERROR("%s: %zu thresholds for %zu places\n", __func__, n_place, gate_scale.size());
+            return false;
+        }
+        for (size_t p = 0; p < n_place; p++) {
+            if (!std::isfinite(thr[p])) {
+                LLAMA_LOG_ERROR("%s: threshold %zu is not a number\n", __func__, p);
+                return false;
+            }
+            t[p] = thr[p];
+        }
+    }
+    gate_thr   = std::move(t);
+    gate_whole = whole;
+    return true;
 }
 
 bool llama_adapter_cvec::gate_init(const llama_model & model, size_t n_place) {
@@ -156,6 +197,8 @@ bool llama_adapter_cvec::gate_set(
     }
 
     gate_scale = std::move(scale);
+    gate_thr.assign(gate_scale.size(), 0.0f); // Lamplight 0440
+    gate_whole = false;
     gate_gated = gated;
     gate_on    = true;
 

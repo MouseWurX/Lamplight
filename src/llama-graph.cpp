@@ -2006,6 +2006,8 @@ void llm_graph_result::reset() {
     t_layer_inp.resize(LLAMA_MAX_LAYERS + 1);
     std::fill(t_layer_inp.begin(), t_layer_inp.end(), nullptr);
 
+    t_gate_c.clear(); // Lamplight 0440
+
     t_sampled.clear();
     t_sampled_probs.clear();
     t_sampled_logits.clear();
@@ -2196,7 +2198,31 @@ void llm_graph_context::cb(ggml_tensor * cur, const char * name, int il) const {
 ggml_tensor * llm_graph_context::build_cvec(
          ggml_tensor * cur,
                  int   il) const {
-    return cvec->apply_to(ctx0, cur, il);
+    ggml_tensor * c = nullptr;
+    ggml_tensor * out = cvec->apply_to(ctx0, cur, il, &c);
+    // Lamplight 0440 refusal-gate-threshold: keep the gate's lean so the context can count where it opened
+    if (c != nullptr && n_tokens > 0) {
+        const int64_t rows = c->ne[1];
+        int32_t per  = res->t_gate_c.empty() ? 1 : res->t_gate_c.back().per;
+        bool    outs = false;
+        if (rows == (int64_t) per * n_tokens) {
+            // every token, as at the place before
+        } else if (n_outputs > 0 && n_outputs != n_tokens && rows == (int64_t) per * n_outputs) {
+            outs = true;
+        } else if (rows % n_tokens == 0) {
+            per = (int32_t) (rows / n_tokens);
+        } else if (n_outputs > 0 && rows % n_outputs == 0) {
+            per  = (int32_t) (rows / n_outputs);
+            outs = true;
+        } else {
+            per = 0; // rows that do not map to tokens: not counted
+        }
+        if (per > 0) {
+            ggml_set_output(c);
+            res->t_gate_c.push_back({ il + 1, c, per, outs });
+        }
+    }
+    return out;
 }
 
 ggml_tensor * llm_graph_context::build_hadamard_input(

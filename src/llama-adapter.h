@@ -17,7 +17,8 @@
 struct llama_adapter_cvec {
     ggml_tensor * tensor_for(int il) const;
 
-    ggml_tensor * apply_to(ggml_context * ctx, ggml_tensor * cur, int  il) const;
+    // c_out (may be NULL): set to the gate's lean c = x.r for every row at this place, or NULL when the place is off
+    ggml_tensor * apply_to(ggml_context * ctx, ggml_tensor * cur, int  il, ggml_tensor ** c_out = nullptr) const;
 
     bool apply(
             const llama_model & model,
@@ -38,15 +39,26 @@ struct llama_adapter_cvec {
             int32_t n_embd,
             bool gated);
 
+    // Lamplight 0440 refusal-gate-threshold: per place, only the lean above t is taken out:
+    // if c > t, x -= s * (c - t) * r (whole: x -= s * c * r). thr = NULL (or every t 0) is the 0329 gate.
+    // gate_set sets every t back to 0 and whole to false.
+    bool gate_set_thresholds(const float * thr, size_t n_place, bool whole);
+
+    bool  gate_is_on() const { return gate_on; }
+    float gate_threshold(size_t p) const { return p < gate_thr.size() ? gate_thr[p] : 0.0f; }
+    size_t gate_n_place() const { return gate_scale.size(); }
+
 private:
     bool init(const llama_model & model);
 
-    ggml_tensor * gate_apply(ggml_context * ctx, ggml_tensor * cur, int il) const;
+    ggml_tensor * gate_apply(ggml_context * ctx, ggml_tensor * cur, int il, ggml_tensor ** c_out) const;
     bool gate_init(const llama_model & model, size_t n_place);
 
     bool gate_on    = false;
     bool gate_gated = true;
     std::vector<float>           gate_scale;   // per place, 0 = nothing there
+    std::vector<float>           gate_thr;     // per place, Lamplight 0440: the lean the gate lets through
+    bool                         gate_whole = false; // Lamplight 0440: once open, take out the whole lean
     std::vector<ggml_tensor *>   gate_dir;     // per place: the unit direction r
     std::vector<ggml_tensor *>   gate_dir_s;   // per place: scale * r
     std::vector<ggml_context_ptr>        gate_ctxs;
