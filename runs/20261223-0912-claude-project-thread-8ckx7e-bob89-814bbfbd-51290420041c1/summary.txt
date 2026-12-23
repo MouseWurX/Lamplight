@@ -1,0 +1,6 @@
+CHECK - card size test: pod A stopped (exit 1): TIER SWEEP FAILED vulkan: the card is not a Vulkan device (vulkaninfo.log; the pod needs NVIDIA_DRIVER_CAPABILITIES=all)
+result path: first live delta written (b1ed19dd03ab); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: NVIDIA GeForce RTX 3090, 24576 MiB, 580.65.06, 8.6
+pod: 64 vCPU, 251 GB RAM, disk free 90G, rate $?/h, cap $3.0
+vulkan: no NVIDIA Vulkan driver in the image; installing libnvidia-gl-580 for driver 580.65.06
+TIER SWEEP FAILED vulkan: the card is not a Vulkan device (vulkaninfo.log; the pod needs NVIDIA_DRIVER_CAPABILITIES=all)
