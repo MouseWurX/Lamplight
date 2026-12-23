@@ -12,6 +12,7 @@
 import json, math, os, random, re, subprocess, sys, tempfile, threading, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: mtp-trees.py <llama.cpp checkout, built> [work folder]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='mtptree-')
 os.makedirs(WORK, exist_ok=True)
 BIN = os.path.join(SRC, 'build', 'bin')

@@ -17,6 +17,7 @@ import ctypes, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TREE = os.path.normpath(os.path.join(HERE, '..', '..'))
+if os.path.isfile(os.path.join(TREE, 'llama.cpp', 'CMakeLists.txt')): TREE = os.path.join(TREE, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 sys.path.insert(0, os.path.join(TREE, 'gguf-py'))
 if len(sys.argv) < 2:
     sys.exit(__doc__)

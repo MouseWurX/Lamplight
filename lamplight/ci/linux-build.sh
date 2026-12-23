@@ -23,7 +23,7 @@ deps() {
 
 case "$mode" in
   fetch)
-    bash llama.cpp/lamplight/ci/prepare.sh
+    bash lamplight/ci/prepare.sh
     ;;
   cpu)
     deps

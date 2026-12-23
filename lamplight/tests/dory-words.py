@@ -11,6 +11,7 @@
 # both gave PR #30306 head 8481bd0's words on 24 of 24 (6 brains x 2 prompts x 2 batch sizes).
 import os, subprocess, sys, tempfile, hashlib
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: dory-words.py <checkout, built> [reference, built] [work folder]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 REF = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else ''
 WORK = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else tempfile.mkdtemp(prefix='dory-')
 os.makedirs(WORK, exist_ok=True)

@@ -103,7 +103,8 @@ jobs:
       - name: Build (CUDA, Blackwell sm_120 like the 5070 Ti and 5090)
         run: |
           git config --global --add safe.directory "$PWD"
-          cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_CUDA=ON \
+          S=.; [ -f llama.cpp/CMakeLists.txt ] && S=llama.cpp  # Lamplight 0452: llama.cpp's files live in llama.cpp/
+          cmake -S "$S" -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_CUDA=ON \
             -DCMAKE_CUDA_ARCHITECTURES=120 -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
             -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF
           cmake --build b -j"$(nproc)" --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump
@@ -141,7 +142,8 @@ jobs:
         run: |
           git config --global --add safe.directory "$PWD"
           glslc --version | head -2
-          cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_VULKAN=ON \
+          S=.; [ -f llama.cpp/CMakeLists.txt ] && S=llama.cpp  # Lamplight 0452: llama.cpp's files live in llama.cpp/
+          cmake -S "$S" -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_VULKAN=ON \
             -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF \
             -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF 2>&1 | tee cmake.log
           grep -i "coopmat\|cooperative" cmake.log || true

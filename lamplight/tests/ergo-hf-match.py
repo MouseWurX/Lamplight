@@ -21,6 +21,7 @@ import json, os, re, runpy, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TREE = os.path.normpath(os.path.join(HERE, '..', '..'))
+if os.path.isfile(os.path.join(TREE, 'llama.cpp', 'CMakeLists.txt')): TREE = os.path.join(TREE, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 BIN = sys.argv[1] if len(sys.argv) > 1 else sys.exit(__doc__)
 N_CTX, N_CHUNK, VOCAB = 256, 2, 32000
 # experts kept in each layer of the cut brain (layer 0 is dense); 8 experts, 2 picked for each word
