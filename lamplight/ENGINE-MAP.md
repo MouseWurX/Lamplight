@@ -1747,6 +1747,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's own shader once `BASE` has it: keep the block tables per slot (`n_tab`, 0420) and the 16-byte fill.
 - **Tests:** `test-backend-ops -o TOP_K_MASK`, `lamplight/tests/hc-gate-mask.py`.
 
+### 0432-vk-graph-replay: a graph that repeats submits its recorded commands again (GGML_VK_GRAPH_REPLAY=1)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-types.h` `vk_graph_node_properties`, `vk_graph_resources`, `vk_cached_graph`, `vk_graphs` / `active_capture_graph` in the context; `ggml-vulkan-common.h` `ggml_vk_dispatch_pipeline_impl` (a capture's own descriptor sets); `ggml-vulkan.cpp` `ggml_vk_graph_reuse_enabled` ... `ggml_vk_graph_replay` before `ggml_backend_vk_graph_compute`, the capture's start and end inside it, the list of submissions in `ggml_vk_compute_forward`, `ggml_vk_graph_retire`, clean-up in `ggml_vk_graph_cleanup` / `ggml_vk_cleanup`.
+- **Relies on:** everything a graph does being in its commands. An op that copies on the host while it is recorded, or that reads state from outside its tensors and parameters, must mark the capture `disabled` (host copies already do). 0366's fill has its host address in its parameters, so it is compared.
+- **Ours:** the key; the in-place check behind an unchanged `uid` in `ggml_vk_graph_update_required`; the barrier at the start of a graph only with the key.
+- **Re-check on rebase:** take upstream's version once `BASE` has #34011 and keep the in-place check.
+- **Tests:** `lamplight/tests/vk-graph-replay.py`, `tests/test-backend-tensor.cpp`.
+
 ### 0427-guppi-slot-chat-floor: several chats share one chat memory (-kvu) with the one-chat floor
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`: right before `n_seq` is set, `slot_unified` (`n_parallel > 1`, not already `-kvu`, `b.exps_bytes > 0`, no `LLAMA_GUPPI_SLOT_UNIFIED=0`, no hand-set `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_SLOT_CHAT_FLOOR` > 0) sets `p.kv_unified = true`, so `n_seq` is 1 and the plan is the one-chat plan; where `chat_floor` is set, `slot_floor` (a memory per slot) shares one floor of `max(65536, per-slot x n_seq)`; both notes are pushed next to `plan["chat_floor"]`.
 - **Keys:** `LLAMA_GUPPI_SLOT_UNIFIED=0` a memory per slot (shared floor); `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0` the old 64K a slot; a hand-set `LLAMA_GUPPI_CHAT_FLOOR` keeps the old plan.

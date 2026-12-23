@@ -450,6 +450,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0411 idx-one-slot-steps | a big prompt step holds one slot with one KV stream (qwen4exp indexer memory) | `LLAMA_IDX_MULTI_SEQ_MAX=N` | off | - | all | card (partly; note says some is unmeasured) | Avalon | not in a commit (notes only) |
 | 0416 graph-slots | the last N small graphs stay ready, so batches of changing sizes don't rebuild them (GUPPI: on for Qwen 4) | `LLAMA_GUPPI_GRAPH_SLOTS=0`, `LLAMA_GRAPH_SLOTS=N`, `LLAMA_GRAPH_SLOTS_TOKENS`, `LLAMA_GRAPH_TIMES=N`, `--spec-draft-p-min` | on | - | all | card | Lamplight | next only |
 | 0420 idx-slot-pools | one indexer pool table per slot of a step (qwen4exp) | `LLAMA_IDX_SLOT_POOLS=1` | off | - | all | card | Lamplight | not in a commit (notes only) |
+| 0432 vk-graph-replay | a graph that repeats submits its recorded commands again (Vulkan) | `GGML_VK_GRAPH_REPLAY=1` | off | - | Vulkan | tests only (no card noted) | upstream #34011, Lamplight | next only |
 | 0426 prefetch-file-read | a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off) | `LLAMA_PROMPT_PREFETCH_READ=1`, `LLAMA_PROMPT_PREFETCH=1` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0429 grad-stats-save | save() sizes its pool with each tensor's padding | `GGML_MEM_ALIGN` | ? | - | all | tests only (no card noted) | Lamplight | next only |
 

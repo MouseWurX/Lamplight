@@ -12,7 +12,7 @@
 #include <vector>
 
 static void log_cb(ggml_log_level level, const char * text, void *) {
-    if (level >= GGML_LOG_LEVEL_WARN || strstr(text, "gdn-fuse") || strstr(text, "hc-gate-fuse") || strstr(text, "top-k-mask")) {
+    if (level >= GGML_LOG_LEVEL_WARN || strstr(text, "gdn-fuse") || strstr(text, "hc-gate-fuse") || strstr(text, "top-k-mask") || strstr(text, "vk-graph-replay")) {
         fputs(text, stderr);
     }
 }
