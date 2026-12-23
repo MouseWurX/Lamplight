@@ -8918,6 +8918,41 @@ struct test_top_k_inf : public test_top_k {
     }
 };
 
+// Lamplight 0450 vk-topk-ballot: top_k over rows shaped like the qwen4exp indexer's block scores in a long
+// read: many exact ties (a weighted sum of ReLUs is often exactly 0) and a masked tail past the row's own
+// position (-FLT_MAX stands in for -inf so the tie check in err() stays finite). The random rows of
+// test_top_k never pile values into one bucket, so they miss the slow case.
+struct test_top_k_relu : public test_top_k {
+    test_top_k_relu(std::array<int64_t, 4> ne, int k)
+        : test_top_k(GGML_TYPE_F32, ne, k, true) {}
+
+    std::string vars() override {
+        return test_top_k::vars() + ",relu=1";
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        std::random_device rd;
+        std::default_random_engine rng(rd());
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            const int64_t n = t->ne[0];
+            const int64_t nr = ggml_nrows(t);
+            for (int64_t r = 0; r < nr; r++) {
+                // causal: row r of a step at the end of the chat sees all but the last (nr - 1 - r) / 4 blocks
+                const int64_t n_live = std::max<int64_t>(k, n - (nr - 1 - r) / 4);
+                std::vector<float> data(n);
+                for (int64_t i = 0; i < n_live; i++) {
+                    data[i] = (i % 10 < 7) ? 0.0f : 1e-3f * (float) i;
+                }
+                std::shuffle(data.begin(), data.begin() + n_live, rng);
+                for (int64_t i = n_live; i < n; i++) {
+                    data[i] = -FLT_MAX;
+                }
+                ggml_backend_tensor_set(t, data.data(), r * t->nb[1], n * sizeof(float));
+            }
+        }
+    }
+};
+
 // qwen4exp QSA indexer top-k fusion: expand per-block scores to cells, add the f16 mask, top-k.
 struct test_topk_qsa : public test_case {
     const int64_t n_blocks;
@@ -14348,6 +14383,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
     // a selection of the indexer of sparse attention, with more ties at the threshold than slots
     test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {1088, 2048, 1, 1}, 512, true));
+    test_cases.emplace_back(new test_top_k_relu({1088, 64, 1, 1}, 512)); // Lamplight 0450
+    test_cases.emplace_back(new test_top_k_relu({6208, 16, 1, 1}, 512));
 
     for (int i = 0; i < 20; ++i) {
         for (int k : {1, 2, 3, 7, 15, 100, 500, 1023, 9999}) {
@@ -15903,6 +15940,13 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
         for (auto nrows : {1, 2, 4, 8, 16, 32}) {
             test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {cols, nrows, 1, 1}, 2048));
         }
+    }
+    // Lamplight 0450: the qwen4exp indexer's own top-k in a 2048-token read step (k = 512 of n_kv / 4 block
+    // scores), random rows and rows shaped like the real scores (ties + masked tail)
+    for (auto cols : {2112, 6208, 11328, 16448}) {
+        test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {cols, 2048, 1, 1}, 512));
+        test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {cols, 2048, 1, 1}, 512, true));
+        test_cases.emplace_back(new test_top_k_relu({cols, 2048, 1, 1}, 512));
     }
     // bitonic vs radix crossover
     for (auto cols : {520, 1000, 2048, 3000, 4096}) {

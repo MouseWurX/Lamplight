@@ -1734,6 +1734,26 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** the chunked kernel's rounding, the same as without rollback slots.
 - **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
 
+### 0457-table-read-probe: test-table-read times scattered table reads (lab tool)
+- **Where:** `tests/test-table-read.cpp` (new), built by `tests/CMakeLists.txt` (`llama_build(test-table-read.cpp LINK ggml)`, after test-export-graph-ops). Reads the GGUF header with `gguf_init_from_file` to find the tensor's offset, row size and row count.
+- **Relies on:** gguf's tensor offsets (`gguf_get_data_offset` + `gguf_get_tensor_offset`) and the table being a plain matrix (`nb[1]` row step).
+- **Words:** no engine change.
+- **Re-check on rebase:** the gguf API names; nothing in the engine.
+- **Tests:** run it on any GGUF with `--tensor token_embd.weight` in each mode; the npc probe job reads an unrelated big file before each run so every run starts cold.
+
+### 0450-vk-topk-ballot: top-k search counts its ranges with subgroup ballots (GGML_VK_TOPK_BALLOT=1, off)
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/topk_nary_search.comp`, spec constant 3 `BALLOT_COUNT`, the "Count how many values are in each bucket" step of the N-ary search; `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `device->topk_ballot` read from the key just before `ggml_vk_load_shaders(device)` (so the spec constant is set when `pipeline_topk_f32[i]` is made), and passed as the 4th spec constant of the `topk_nary_search` pipelines; `ggml-vulkan-types.h` `vk_device_struct::topk_ballot`.
+- **Relies on:** the nary pipeline's buckets being `SUBGROUP_SIZE` (= 2^`SUBGROUP_SIZE_LOG2`) and its full-subgroup requirement (lane j owns bucket j). The argsort fallback (`topk_argsort.comp`) and the radix path (`topk_radix_select.comp`, incl. the QSA fusion) are untouched.
+- **Words:** the counts are the same, so the picks are the same; same words.
+- **Re-check on rebase:** upstream's `topk_nary_search.comp` counting loop and the nary pipeline's spec constants.
+- **Tests:** `test-backend-ops -o TOP_K` (`test_top_k_relu` rows) with and without the key; `test-backend-ops perf -o TOP_K` for the indexer shapes (2048 rows, k 512).
+
+### 0428-export-graph-ops-nextn: test-export-graph-ops takes --nextn (lab tool)
+- **Where:** `common/arg.cpp`, the `--nextn` flag: `LLAMA_EXAMPLE_EXPORT_GRAPH_OPS` added to its examples (sets `params.load_mtp`).
+- **Words:** none (a lab tool).
+- **Re-check on rebase:** upstream's `--nextn` flag and `tests/test-export-graph-ops.cpp`.
+- **Tests:** by hand: `test-export-graph-ops -m <qwen4exp with MTP in the file> --nextn -o ops.txt`, then `test-backend-ops perf -b <dev> --test-file ops.txt`.
+
 ### 0427-guppi-slot-chat-floor: several chats share one chat memory (-kvu) with the one-chat floor
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`: right before `n_seq` is set, `slot_unified` (`n_parallel > 1`, not already `-kvu`, `b.exps_bytes > 0`, no `LLAMA_GUPPI_SLOT_UNIFIED=0`, no hand-set `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_SLOT_CHAT_FLOOR` > 0) sets `p.kv_unified = true`, so `n_seq` is 1 and the plan is the one-chat plan; where `chat_floor` is set, `slot_floor` (a memory per slot) shares one floor of `max(65536, per-slot x n_seq)`; both notes are pushed next to `plan["chat_floor"]`.
 - **Keys:** `LLAMA_GUPPI_SLOT_UNIFIED=0` a memory per slot (shared floor); `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0` the old 64K a slot; a hand-set `LLAMA_GUPPI_CHAT_FLOOR` keeps the old plan.
@@ -2065,6 +2085,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** placement only; same words.
 - **Re-check on rebase:** ours only (0071 `ip_begin`/`ip_end`, 0351).
 - **Tests:** `lamplight/tests/moe-route-ahead.py` (0365 row).
+
+### 0469-gemma4-prune-mask-pos: Gemma 4 keeps every row when the attention mask is positions (on)
+- **Where:** `src/models/gemma4.cpp` graph, right after `prune_shared` is worked out: `prune_shared = false` when `inp_attn_full.self_attn_mask(_swa).raw` is the 0026 positions list (I32), with one log line. The pruning is upstream's (rows before the first KV-shared layer, one chat only); it calls `ggml_get_rows` on the mask tables.
+- **Words:** same words (the pruned rows were never read for outputs).
+- **Re-check on rebase:** upstream's TODO there (an `out` mask built in `set_input`) would remove the get_rows on the mask; any other arch that takes rows of `self_attn_mask.raw` needs the same.
+- **Tests:** `lamplight/tests/gemma4-prune-mask-pos.sh <bin> <gemma-4 gguf>`.
 
 ### 0364-nemochonk-no-mask-pos: Mistral 5 Nano keeps the mask table (0026 off for it)
 - **Where:** `src/llama-context.cpp` constructor, right after `LLAMA_KQ_MASK_POS` is read: `kq_mask_pos = false` for `LLM_ARCH_NEMOCHONK` and `LLM_ARCH_KIMI_K31` (same indexer read in `src/models/kimi-k31.cpp`). Reader: `src/models/nemochonk.cpp` `build_indexer_mask` (`attn->self_attn_mask.raw` into `ggml_lightning_indexer` and `build_top_k_mask`).

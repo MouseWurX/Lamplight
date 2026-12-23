@@ -77,6 +77,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
 - `src/llama-table-keep.{h,cpp}` (0305): a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`) and its read counts (`LLAMA_TABLE_COUNT`); hooks in `src/models/qwen4exp.cpp` (`set_input`, `build_inp_ple`).
 - `src/llama-prompt-prefetch.{h,cpp}` (0344): reads the word-table rows of a whole prompt into memory in the background (`LLAMA_PROMPT_PREFETCH=1`); the same hash as `set_input` in `src/models/qwen4exp.cpp`; started by `llama_prefetch_prompt` from `tools/server/server-context.cpp`. 0426: `LLAMA_PROMPT_PREFETCH_READ=1` reads the rows' pages with plain file reads first (file and offset in `llama_model::can_prefetch_file`).
+- `src/models/gemma4.cpp` (0469): no row pruning before the KV-shared layers when the mask is positions (0026); test `lamplight/tests/gemma4-prune-mask-pos.sh`.
 - `src/models/qwen4exp.cpp`, `src/models/models.h`, `src/llama-model.{h,cpp}`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/{constants,gguf_writer}.py`, `conversion/qwen4exp.py` (0331): qwen4exp's second hash head `ple2` (keys `qwen4exp.ple2.*`, tensors `ple2_rows`, `ple2_token_mask`, `blk.N.ple2_proj`, `blk.N.ple2_gate`); off unless the file has it.
 - `src/models/qwen4exp.cpp` (`build_ple2_add`, the layer loop), `src/models/models.h`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py`, `conversion/qwen4exp.py` (0333): `qwen4exp.ple2.layers`, the second head on many layers.
 - `src/models/qwen4exp.cpp`, `src/llama-model.{h,cpp}`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/constants.py`, `conversion/qwen4exp.py` (0334): optional `ple2_table` (the second head's own table; no hidden rows).
@@ -111,6 +112,9 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `tools/server/server-guppi.cpp` GUPPI plan, after the prompt prefetch (0424): turns 0420 on for qwen4exp with several slots.
 - `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`).
 - `tools/server/server-guppi.cpp` GUPPI plan, before `n_seq` and at `chat_floor` (0427): several chats of a brain with experts share one chat memory (`p.kv_unified`) with the one-chat floor; with `LLAMA_GUPPI_SLOT_UNIFIED=0` one 64K floor shared by the slots (at least 8192 each).
+- `tests/test-table-read.cpp`, `tests/CMakeLists.txt` (0457): lab probe timing scattered reads of a GGUF table (map, map + prefetch hint, buffered, unbuffered); no engine change.
+- `ggml/src/ggml-vulkan/vulkan-shaders/topk_nary_search.comp`, `ggml-vulkan.cpp` (nary top-k pipelines, device open), `ggml-vulkan-types.h`; `tests/test-backend-ops.cpp` `test_top_k_relu` (0450): Vulkan top-k counts its search ranges with subgroup ballots, off by default.
+- `common/arg.cpp` `--nextn` (0428): also for `test-export-graph-ops`, so MTP-in-file brains export their graph ops.
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
