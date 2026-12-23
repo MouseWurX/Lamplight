@@ -15,3 +15,8 @@ tool job: repo-h-find-photo (first of 12 held-out repo jobs)
 throttle reasons field: clocks_event_reasons.active
 extra brain: 34 GB to fetch, 88 GB free
 extra brain: Qwen 4 35B-A3B GSQ-RCO IQ3_XXS, ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF 5b8788d17dd22efd7ba0b78c05ac2d02ce35a121, 35G (Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf,ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf=Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf)
+TIER SWEEP FAILED t24-ada get ready: 14:45:00 row: fail (download) -> /workspace/out/tier-sweep/t24-ada-vulkan/get-ready/row.json
+CHECK pod B stopped (exit 1): TIER SWEEP FAILED t24-ada get ready: 14:45:00 row: fail (download) -> /workspace/out/tier-sweep/t24-ada-vulkan/get-ready/row.json
+pin-done 14:45:12
+bench exited 14:45:13
+DONE 14:45:13
