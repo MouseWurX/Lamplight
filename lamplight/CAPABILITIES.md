@@ -455,12 +455,12 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0434 mv-group | products that read the same input: converted once, one launch per weight type | `GGML_CUDA_MV_GROUP=1` | off | - | CUDA | card | upstream #34307, Lamplight | next only |
 | 0435 cache-gate-up | the fused gate + up expert kernels also run with a host-planned expert cache | `GGML_CUDA_CACHE_GATE_UP=1` | off | - | CUDA | card | Lamplight | next only |
 | 0436 moe-down-sum | an expert layer's down products and weighted sum in one kernel, rounds of 2 tokens or more | `GGML_CUDA_MOE_DOWN_SUM=1` | off | - | CUDA | card | Avalon babb156 (idea), Lamplight | next only |
-| 0437 gate-split | short rows: gate weights read in a loop of their own, CUDA | `GGML_CUDA_GATE_SPLIT=1` | off | - | CUDA | tests only (no card noted) | upstream #33019 | next only |
-| 0438 expert-tiles | an expert's tiles next to each other while reading, CUDA | `GGML_CUDA_EXPERT_TILES=1` | off | - | CUDA | tests only (no card noted) | upstream #34805 | next only |
-| 0439 f32-few-rows | F32 matrices of few rows on the vector kernel up to 8 columns, CUDA | `GGML_CUDA_F32_FEW_ROWS=1` | off | - | CUDA | tests only (no card noted) | upstream #34348 | next only |
-| 0441 vk-short-rows | row lookups of short rows 16 at a time, F32/F16 four values per thread; I32 rows over 512 fixed (always on) | `GGML_VK_SHORT_ROWS=1` | off | - | Vulkan | tests only (no card noted) | upstream #34419 | next only |
-| 0442 vk-topk-regs | expert picking keeps its arrays in registers, Vulkan | `GGML_VK_TOPK_REGS=1` | off | - | Vulkan | tests only (no card noted) | upstream #33170 | next only |
-| 0443 concat-one-launch | joining tensors with an outer dimension in one launch, CUDA | `GGML_CUDA_CONCAT_BATCH=1` | off | - | CUDA | tests only (no card noted) | upstream #33463 | next only |
+| 0437 gate-split | short rows: gate weights read in a loop of their own, CUDA | `GGML_CUDA_GATE_SPLIT=1` | off | - | CUDA | card | upstream #33019 | next only |
+| 0438 expert-tiles | an expert's tiles next to each other while reading, CUDA | `GGML_CUDA_EXPERT_TILES=1` | off | - | CUDA | card | upstream #34805 | next only |
+| 0439 f32-few-rows | F32 matrices of few rows on the vector kernel up to 8 columns, CUDA | `GGML_CUDA_F32_FEW_ROWS=1` | off | - | CUDA | card | upstream #34348 | next only |
+| 0441 vk-short-rows | row lookups of short rows 16 at a time, F32/F16 four values per thread; I32 rows over 512 fixed (always on) | `GGML_VK_SHORT_ROWS=1` | off | - | Vulkan | card | upstream #34419 | next only |
+| 0442 vk-topk-regs | expert picking keeps its arrays in registers, Vulkan | `GGML_VK_TOPK_REGS=1` | off | - | Vulkan | card | upstream #33170 | next only |
+| 0443 concat-one-launch | joining tensors with an outer dimension in one launch, CUDA | `GGML_CUDA_CONCAT_BATCH=1` | off | - | CUDA | card | upstream #33463 | next only |
 | 0444 qsa-rows | Qwen 4's sparse attention reads lists of picked cells instead of a mask over the whole chat | `LLAMA_QSA_ROWS=1` | off | - | CPU, CUDA (Vulkan with 0445, 0446) | card | upstream #33007, Lamplight | next only |
 | 0445 vk-fa-rows | flash attention over lists of chat rows, Vulkan | `GGML_VK_FA_ROWS=1` | off | - | Vulkan | card | upstream #33172 | next only |
 | 0446 vk-top-k-rows | lists of picked cells made in one kernel, padding skipped, taller tiles, Vulkan | `LLAMA_QSA_ROWS=1`, `GGML_VK_FA_ROWS=1` | off | - | Vulkan | card | upstream #34421 | next only |
