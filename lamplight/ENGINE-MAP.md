@@ -2584,6 +2584,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has all five (#34916, #34461, #33853, #34647, #35177): take upstream's side.
 - **Tests:** `lamplight/tests/upstream-qwen4-fixes.py` (0459 rows).
 
+### 0460-kpool-keep: an edit at the end of the chat keeps the indexer's earlier pools (qwen4exp)
+- **Hooks:** `src/llama-memory-hybrid-idx.cpp` `kpool_layout_update` (cut at `mem_idx_stale[s]`, drop pools that reach past it, append the cells after it; a new sequence, an edit at or before `pos_min` or a cell count that doesn't add up still groups everything).
+- **Keys:** `LLAMA_KPOOL_KEEP` (default 1).
+- **Re-check on rebase:** upstream #32137 is the same idea without 0412's guess cells: keep our `is_guess` filter and the `cells + guesses == cells in memory` check.
+- **Tests:** `lamplight/tests/upstream-qwen4-fixes.py` (0460 rows), `mtp-trees.py`, `idx-one-slot-steps.py`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
