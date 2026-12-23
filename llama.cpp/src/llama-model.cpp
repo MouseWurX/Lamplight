@@ -121,6 +121,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_sensenova_u1(params);
         case LLM_ARCH_QWEN3:
             return new llama_model_qwen3(params);
+        case LLM_ARCH_AION:
+            return new llama_model_aion(params);
         case LLM_ARCH_FLINT:
             return new llama_model_flint(params);
         case LLM_ARCH_QWEN3MOE:
@@ -301,6 +303,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_arcee(params);
         case LLM_ARCH_AFMOE:
             return new llama_model_afmoe(params);
+        case LLM_ARCH_MINICPM5_MOE:
+            return new llama_model_minicpm5_moe(params);
         case LLM_ARCH_LAGUNA:
             return new llama_model_laguna(params);
         case LLM_ARCH_RICURSIVE:
@@ -337,6 +341,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_lfm2moe(params);
         case LLM_ARCH_LFM3:
             return new llama_model_lfm3(params);
+        case LLM_ARCH_QUARK:
+            return new llama_model_quark(params);
         case LLM_ARCH_SMALLTHINKER:
             return new llama_model_smallthinker(params);
         case LLM_ARCH_GROVEMOE:
@@ -403,6 +409,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_k2_horizon(params);
         case LLM_ARCH_KOLIBRI1:
             return new llama_model_kolibri1(params);
+        case LLM_ARCH_DOMYN_EDGE:
+            return new llama_model_domyn_edge(params);
         default:
             throw std::runtime_error(std::string("unsupported model architecture: '") + llm_arch_name(arch) + "'");
     }
@@ -2634,6 +2642,7 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
             case LLM_ARCH_QWEN35:
             case LLM_ARCH_QWEN35MOE:
             case LLM_ARCH_QWEN3NEXT:
+            case LLM_ARCH_QWEN4EXP: // Lamplight 0459 (upstream #34647)
                 break;
             default:
                 throw std::runtime_error(format(
@@ -2645,7 +2654,7 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
         // H*H = I and D*D = I, so W*x = W_f*(H*(D*x)): the graph applies D, then H, to the matmul input
         const auto is_foldable_weight = [](const std::string & name) {
             static const char * kinds[] = {
-                "attn_q", "attn_k", "attn_v", "attn_qkv", "attn_gate", "attn_output",
+                "attn_q", "attn_k", "attn_v", "attn_qkv", "attn_gate", "attn_qkv_gate", "attn_output",
                 "ffn_gate", "ffn_up", "ffn_down",
                 "ffn_gate_exps", "ffn_up_exps", "ffn_down_exps", "ffn_gate_up_exps",
                 "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp",
@@ -3644,9 +3653,9 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
             } break;
         case LLM_ARCH_MINIMAX_M3:
             {
-                // sparse (MSA) layers carry an indexer key cache, but leading dense layers do not
+                // only sparse (MSA) layers carry an indexer key cache
                 llama_kv_cache::layer_filter_cb filter_idx =
-                    [&](int32_t il) { return (uint32_t) il >= hparams.n_layer_dense_lead; };
+                    [&](int32_t il) { return (uint32_t) il < hparams.n_layer() && hparams.is_indexer_full(il); };
 
                 res = new llama_kv_cache_msa(
                         *this,
@@ -4000,6 +4009,10 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                     } else if (arch == LLM_ARCH_FALCON_H1 || arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP) {
                         filter_attn = [&](uint32_t) { return true; };
                         filter_recr = [&](uint32_t) { return true; };
+                    } else if (arch == LLM_ARCH_QUARK) {
+                        // the local layers keep a SWA KV cache and a conv state, the global layers a full KV cache
+                        filter_attn = [&](uint32_t)    { return true; };
+                        filter_recr = [&](uint32_t il) { return hparams.is_recr(il); };
                     } else if (arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE) {
                         filter_attn = [&](uint32_t il) {
                             return !hparams.is_recr(il) && hparams.n_ff(il) == 0;
@@ -4499,6 +4512,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_DREAM:
         case LLM_ARCH_QWEN2MOE:
         case LLM_ARCH_QWEN3:
+        case LLM_ARCH_AION:
         case LLM_ARCH_VLLM_DECISION2:
         case LLM_ARCH_FLINT:
         case LLM_ARCH_QWEN3MOE:
@@ -4542,6 +4556,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_LFM2:
         case LLM_ARCH_LFM2MOE:
         case LLM_ARCH_LFM3:
+        case LLM_ARCH_QUARK:
         case LLM_ARCH_SMALLTHINKER:
         case LLM_ARCH_SEED_OSS:
         case LLM_ARCH_GROVEMOE:
@@ -4552,6 +4567,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_COGVLM:
         case LLM_ARCH_PANGU_EMBED:
         case LLM_ARCH_AFMOE:
+        case LLM_ARCH_MINICPM5_MOE:
         case LLM_ARCH_LAGUNA:
         case LLM_ARCH_QWEN3NEXT:
         case LLM_ARCH_CLOVER_MOE:
@@ -4565,6 +4581,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_HRM_TEXT:
         case LLM_ARCH_BEAM:
         case LLM_ARCH_KOLIBRI1:
+        case LLM_ARCH_DOMYN_EDGE:
             return LLAMA_ROPE_TYPE_NEOX;
 
         case LLM_ARCH_DFLASH:
@@ -5003,15 +5020,13 @@ uint32_t llama_model_get_tok_embd_rows(const struct llama_model * model, const l
 // Lamplight 0225: the 1-bit copy of the head that drafts score every token with (FLYX's two-stage draft head,
 // github.com/enwove/flyx draft_head.cu, Apache-2.0: signs with one scale of mean |w| a group). Made once, in row
 // chunks (the head as float32 would be several GB), in the head's own buffer type.
-bool llama_model::make_output_sign() const {
-    if (output_sign) {
-        return true;
-    }
-    ggml_tensor * w = output;
-    if (w == nullptr || w->buffer == nullptr || w->data == nullptr || !output_bands.empty() || output_s != nullptr || ggml_n_dims(w) != 2) {
+// Lamplight 0478: split from make_output_sign, so a measuring load (no_alloc) can count the copy
+bool llama_model::can_output_sign() const {
+    const ggml_tensor * w = output;
+    if (w == nullptr || w->buffer == nullptr || !output_bands.empty() || output_s != nullptr || ggml_n_dims(w) != 2) {
         return false;
     }
-    const int64_t K = w->ne[0], N = w->ne[1];
+    const int64_t K = w->ne[0];
     const auto * tt = ggml_get_type_traits(w->type);
     if (K % ggml_blck_size(GGML_TYPE_Q1_0) != 0 || (w->type != GGML_TYPE_F32 && tt->to_float == nullptr) || !ggml_is_contiguous(w)) {
         return false;
@@ -5022,6 +5037,28 @@ bool llama_model::make_output_sign() const {
         bname.find("FLYX") != std::string::npos) {
         return false; // repacked weights can't be read back (FLYX packs its own layout)
     }
+    return true;
+}
+
+size_t llama_model::output_sign_size() const {
+    if (output_sign) {
+        return ggml_nbytes(output_sign);
+    }
+    return can_output_sign() ? ggml_row_size(GGML_TYPE_Q1_0, output->ne[0])*output->ne[1] : 0;
+}
+
+bool llama_model::make_output_sign() const {
+    if (output_sign) {
+        return true;
+    }
+    if (!can_output_sign() || output->data == nullptr) {
+        return false;
+    }
+    ggml_tensor * w = output;
+    const int64_t K = w->ne[0], N = w->ne[1];
+    const auto * tt = ggml_get_type_traits(w->type);
+    ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(w->buffer);
+    const std::string bname = ggml_backend_buft_name(buft);
     ggml_init_params ip = { ggml_tensor_overhead() * 2, nullptr, true };
     ggml_context * ctx = ggml_init(ip);
     if (!ctx) {

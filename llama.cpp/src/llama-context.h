@@ -143,6 +143,7 @@ struct llama_context {
     void set_embeddings_nextn(bool value, bool masked);
     void set_embeddings_layer_inp(uint32_t lid, bool enable);
     void set_embeddings_layer_inp_dev(bool value);
+    bool set_embeddings_layer_inp_attn(bool value);
 
     // whether decode accepts entries whose embd is a row of ctx_other's layer input device buffer
     bool supports_embd_row() const;
@@ -493,6 +494,20 @@ private:
 
     sched_params sched_params_cur;
 
+    // Lamplight 0466 share-work (LLAMA_SHARE_COMPUTE_BUFFERS=1): a guesser's context (its parent is the main brain's) runs its
+    // graphs in the parent's compute buffers: the two never compute at the same time
+    llama_context *              ctx_parent   = nullptr; // llama_context_params::ctx_other
+    std::vector<llama_context *> ctx_children;           // the contexts with this one as their parent
+    llama_context *              share_last   = nullptr; // on the parent: who used the buffers last
+    bool                         sched_child  = false;   // `sched` lies in the parent's compute buffers
+    bool                         ctx_listed   = false;   // in the parent's ctx_children (from the end of the constructor on)
+    bool                         share_failed = false;   // a graph didn't fit in them: this context has its own from then on
+
+    bool sched_new_child(const sched_params & params); // false: this context needs its own buffers
+    void sched_unshare();                              // from the parent's buffers to its own
+    void sched_children_drop();                        // the compute buffers go: the children make their graphs again
+    void share_sync();                                 // before this context uses the buffers: the one that used them last is done
+
     bool sched_need_reserve = true;
 
     // whether the reserve graph has a logits tensor, set in sched_reserve()
@@ -600,6 +615,7 @@ private:
     llm_graph_result_ptr gf_res_reserve;
 
     llm_graph_result * gf_res_prev_active = nullptr;
+    uint64_t gf_res_prev_gen = 0; // Lamplight 0466: the compute buffers it was allocated in
 
     // Lamplight 0416 graph-slots (LLAMA_GRAPH_SLOTS=N): the last N small graphs stay ready, each with a scheduler of its
     // own in the compute buffers of `sched`, so guess-ahead rounds and chats of changing sizes don't rebuild them

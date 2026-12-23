@@ -5,6 +5,7 @@
 #include "ggml-backend.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -46,7 +47,10 @@ static char * reserve(size_t n) {
 #ifdef _WIN32
     return (char *) VirtualAlloc(nullptr, n, MEM_RESERVE, PAGE_NOACCESS);
 #else
-    void * p = mmap(nullptr, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    // Lamplight 0479: readable and writable from the start, so committing and giving back pages never splits the
+    // mapping (one mprotect per scattered page made two kernel maps each, and past vm.max_map_count, 65530 by
+    // default, mprotect failed with ENOMEM: "could not take 4 KiB of memory for the window" after ~32K pages)
+    void * p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     return p == MAP_FAILED ? nullptr : (char *) p;
 #endif
 }
@@ -61,16 +65,17 @@ static bool commit(char * p, size_t n) {
 #ifdef _WIN32
     return VirtualAlloc(p, n, MEM_COMMIT, PAGE_READWRITE) != nullptr;
 #else
-    return mprotect(p, n, PROT_READ | PROT_WRITE) == 0;
+    (void) p; (void) n; // Lamplight 0479: the window is mapped readable and writable once; a page is taken when read in
+    return true;
 #endif
 }
-// gives the memory back and makes the page fault if it is read again before it is read in (never silently zero)
+// gives the memory back (Lamplight 0479: on Linux the page is no longer made to fault; last_use says it is gone, and
+// every gather reads its pages in first, so a page given back is never read)
 static void decommit(char * p, size_t n) {
 #ifdef _WIN32
     VirtualFree(p, n, MEM_DECOMMIT);
 #else
     madvise(p, n, MADV_DONTNEED);
-    mprotect(p, n, PROT_NONE);
 #endif
 }
 
@@ -204,7 +209,8 @@ bool llama_table_window_ensure(llama_table_window * w, const int32_t * rows, siz
         const size_t p0 = pages[k], np = k1 - k;
         const size_t off = p0*PAGE, len = std::min(np*PAGE, w->n_bytes - off);
         if (!commit(w->base + off, np*PAGE)) {
-            LLAMA_LOG_ERROR("%s: table %s: could not take %zu KiB of memory for the window\n", __func__, w->tensor->name, np*PAGE/1024);
+            LLAMA_LOG_ERROR("%s: table %s: could not take %zu KiB of memory for the window: %s\n", __func__, w->tensor->name, np*PAGE/1024,
+                    strerror(errno));
             return false;
         }
         try {

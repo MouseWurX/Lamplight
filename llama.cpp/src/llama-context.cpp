@@ -257,9 +257,10 @@ llama_context::llama_context(
 
     // +1: id n_layer() taps the output of the last layer ("input" of the head)
     cparams.embeddings_layer_inp.resize(hparams.n_layer() + 1, false);
-    cparams.embeddings_layer_inp_dev = false;
-    cparams.embeddings_nextn_dev     = false;
-    cparams.ctx_state_src            = nullptr;
+    cparams.embeddings_layer_inp_dev  = false;
+    cparams.embeddings_layer_inp_attn = false;
+    cparams.embeddings_nextn_dev      = false;
+    cparams.ctx_state_src             = nullptr;
     embd_layer_inp.resize(hparams.n_layer() + 1);
 
     cparams.ctx_type          = params.ctx_type;
@@ -278,6 +279,7 @@ llama_context::llama_context(
     cparams.cb_eval_user_data = params.cb_eval_user_data;
 
     cparams.ctx_other = nullptr;
+    ctx_parent        = params.ctx_other; // Lamplight 0466: kept for every architecture
 
     // TODO: more generic
     if (model.arch == LLM_ARCH_GEMMA4_ASSISTANT) {
@@ -308,6 +310,24 @@ llama_context::llama_context(
         } else if (model.arch == LLM_ARCH_DFLASH) {
             // used to read the target's layer input device buffer
             cparams.ctx_other = params.ctx_other;
+        }
+
+        // Lamplight 0465 (upstream #29286): the draft reads the concatenated target layer features
+        if (model.arch == LLM_ARCH_DFLASH && params.ctx_other) {
+            const auto & hparams_tgt = llama_get_model(params.ctx_other)->hparams;
+
+            for (const auto id : model.target_layer_ids) {
+                if (id < 0 || (uint32_t) id > hparams_tgt.n_layer()) {
+                    throw std::runtime_error(format("%s target layer id %d is out of range [0, %u]",
+                                                    model.arch_name().c_str(), id, hparams_tgt.n_layer()));
+                }
+            }
+
+            const uint64_t n_embd_inp_enc = (uint64_t) model.target_layer_ids.size() * hparams_tgt.n_embd_layer_inp();
+            if (n_embd_inp_enc != hparams.n_embd_inp_enc()) {
+                throw std::runtime_error(model.arch_name() + " encoder width mismatch: draft " +
+                                         std::to_string(hparams.n_embd_inp_enc()) + " != target " + std::to_string(n_embd_inp_enc));
+            }
         }
     }
 
@@ -960,6 +980,12 @@ llama_context::llama_context(
             sampling.token_ids_full_vocab[i] = i;
         }
     }
+
+    // Lamplight 0466: last, so a constructor that throws leaves nothing behind in the parent
+    if (ctx_parent) {
+        ctx_parent->ctx_children.push_back(this);
+        ctx_listed = true;
+    }
 }
 
 llama_context::~llama_context() {
@@ -969,6 +995,19 @@ llama_context::~llama_context() {
         moe_cache->in_graph_flush(); // Lamplight 0366: the cache's totals and state come back while the cards are there
     }
     llama_prompt_prefetch_stop(prompt_prefetch); // Lamplight 0344: its threads read the model's mapped table
+    // Lamplight 0466: the guesser's graphs lie in this context's compute buffers
+    sched_children_drop();
+    for (llama_context * c : ctx_children) {
+        c->ctx_parent = nullptr;
+        c->ctx_listed = false;
+    }
+    if (ctx_listed) {
+        auto & cc = ctx_parent->ctx_children;
+        cc.erase(std::remove(cc.begin(), cc.end(), this), cc.end());
+        if (ctx_parent->share_last == this) {
+            ctx_parent->share_last = nullptr;
+        }
+    }
     // Lamplight 0339: the upload rings wait on and free through the cards' backends, which are members declared after
     // them and so would be freed first (a use after free that crashed on Vulkan); free the rings while the backends live
     free_upload_rings();
@@ -977,7 +1016,7 @@ llama_context::~llama_context() {
     }
 
     // when training, ggml_opt allocates extra buffers through the scheduler, so the sizes no longer match the expectation
-    if (!model.no_alloc() && !opt_ctx) {
+    if (!model.no_alloc() && !opt_ctx && sched && !sched_child) {
         for (size_t i = 0; i < backend_ptrs.size(); ++i) {
             ggml_backend_t             backend = backend_ptrs[i];
             ggml_backend_buffer_type_t buft    = backend_buft[i];
@@ -1126,13 +1165,112 @@ void llama_context::sched_new(const sched_params & params) {
     }
 
     graph_slots_drop(); // 0416: they lie in its buffers
-    sched.reset(ggml_backend_sched_new(
-            backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), params.max_nodes, params.parallel, params.op_offload));
+    sched_children_drop(); // 0466: and so do the guesser's graphs
+    if (!sched_new_child(params)) {
+        sched.reset(ggml_backend_sched_new(
+                backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), params.max_nodes, params.parallel, params.op_offload));
+    }
 
     ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
     ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
 
     sched_params_cur = params;
+}
+
+// Lamplight 0466 share-work: from llama.cpp #34202 (ggml-org/llama.cpp, MIT), made for the graph slots (0416) and the
+// expert cache's borrowed buffers (0048): the guesser stays inside the part the working memory owns, so it never runs over
+// a lent slot of the cache, and nothing grows: a guesser that needs more keeps its own buffers
+bool llama_context::sched_new_child(const sched_params & params) {
+    llama_context * p = ctx_parent;
+    sched_child = false;
+    const char * env = getenv("LLAMA_SHARE_COMPUTE_BUFFERS");
+    if (p == nullptr || env == nullptr || atoi(env) == 0) {
+        return false;
+    }
+
+    const char * why = nullptr;
+    if (share_failed) {
+        why = "its graphs don't fit in them";
+    } else if (!p->sched || p->sched_child || p->model.no_alloc() || model.no_alloc()) {
+        why = "they aren't there";
+    } else if (params.parallel || p->cparams.pipeline_parallel) {
+        why = "the brain runs over several cards in turn";
+    } else if (model.split_mode() == LLAMA_SPLIT_MODE_TENSOR || p->model.split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
+        why = "of split mode tensor"; // upstream #34863: each graph would make the other's again
+    } else if (cparams.training || p->cparams.training) {
+        why = "of training";
+    } else if (cparams.moe_cache_borrow) {
+        why = "it borrows from an expert cache of its own";
+    } else if (backend_ptrs.size() != p->backend_ptrs.size()) {
+        why = "it runs on other devices";
+    }
+
+    std::vector<size_t> max_sizes(backend_ptrs.size(), SIZE_MAX);
+    for (size_t i = 0; !why && i < backend_ptrs.size(); ++i) {
+        const bool borrows = p->cparams.moe_cache_borrow && p->moe_cache && p->moe_cache->borrow_backend() == p->backend_ptrs[i];
+        const auto buft_p  = borrows ? p->cparams.moe_cache_borrow_real_buft : p->backend_buft[i];
+        if (ggml_backend_get_device(backend_ptrs[i]) != ggml_backend_get_device(p->backend_ptrs[i]) || buft_p != backend_buft[i]) {
+            why = "it runs on other devices";
+        }
+        if (borrows) {
+            max_sizes[i] = p->moe_cache->borrow_own();
+        }
+        if (const char * v = getenv("LLAMA_SHARE_TEST_MAX_KIB")) { // tests only: as if the brain's buffers were this small
+            max_sizes[i] = std::min<size_t>(max_sizes[i], (size_t) atoll(v)*1024);
+        }
+    }
+    if (why) {
+        LLAMA_LOG_WARN("%s: !!! the main brain's working memory NOT SHARED with this context, because %s\n", __func__, why);
+        return false;
+    }
+
+    sched.reset(ggml_backend_sched_new_child(p->sched.get(), backend_ptrs.data(), params.max_nodes, params.op_offload, max_sizes.data()));
+    sched_child = true;
+    LLAMA_LOG_INFO("%s: this context runs in the main brain's working memory (LLAMA_SHARE_COMPUTE_BUFFERS=1)\n", __func__);
+    share_sync();
+    return true;
+}
+
+void llama_context::sched_unshare() {
+    GGML_ASSERT(sched_child);
+    synchronize();
+    share_failed = true;
+    if (ctx_parent->share_last == this) {
+        ctx_parent->share_last = nullptr;
+    }
+    sched_child = false;
+
+    const auto params = sched_params_cur;
+    graph_slots_drop();
+    gf_res_prev_active = nullptr;
+    sched.reset();
+    sched_new(params);
+}
+
+void llama_context::sched_children_drop() {
+    for (llama_context * c : ctx_children) {
+        if (!c->sched_child) {
+            continue;
+        }
+        c->synchronize();
+        c->graph_slots_drop();
+        c->gf_res_prev_active = nullptr;
+        c->sched.reset();
+        c->sched_child        = false;
+        c->sched_need_reserve = true;
+    }
+    share_last = nullptr;
+}
+
+void llama_context::share_sync() {
+    llama_context * root = sched_child ? ctx_parent : this;
+    if (root == this && ctx_children.empty()) {
+        return;
+    }
+    if (root->share_last != nullptr && root->share_last != this) {
+        ggml_backend_sched_synchronize(root->share_last->sched.get());
+    }
+    root->share_last = root == this || ctx_listed ? this : nullptr; // a constructor may still throw, and reserves only
 }
 
 void llama_context::sched_reserve() {
@@ -1145,6 +1283,8 @@ void llama_context::sched_reserve() {
     LLAMA_LOG_INFO("%s: reserving ...\n", __func__);
 
     synchronize();
+
+    share_sync(); // Lamplight 0466
 
     const int64_t t_start_us = ggml_time_us();
 
@@ -1576,7 +1716,11 @@ void llama_context::sched_reserve() {
     for (size_t i = 0; i < backend_ptrs.size(); ++i) {
         ggml_backend_t             backend = backend_ptrs[i];
         ggml_backend_buffer_type_t buft    = backend_buft[i];
-        if (!model.no_alloc()) {
+        if (sched_child) { // Lamplight 0466
+            backend_buf_exp_size[i] = 0;
+            LLAMA_LOG_INFO("%s: %10s compute buffer: the main brain's (%.2f MiB used of it)\n", __func__, ggml_backend_buft_name(buft),
+                    ggml_backend_sched_get_plan_size(sched.get(), backend)/1024.0/1024.0);
+        } else if (!model.no_alloc()) {
             backend_buf_exp_size[i] = ggml_backend_sched_get_buffer_size(sched.get(), backend);
         }
         if (backend_buf_exp_size[i] > 1) {
@@ -1690,6 +1834,11 @@ llama_memory_t llama_context::get_memory() const {
 bool llama_context::memory_update(bool optimize) {
     if (!memory) {
         return false;
+    }
+
+    if (sched_child || !ctx_children.empty()) {
+        sched_reserve(); // Lamplight 0466: a child whose buffers went makes its scheduler again
+        share_sync();
     }
 
     {
@@ -2057,7 +2206,9 @@ void llama_context::set_eval_callback(ggml_backend_sched_eval_callback cb_eval, 
     cparams.cb_eval_user_data = cb_eval_user_data;
 
     // a reused graph keeps the scheduler's callback, so set it there too
-    ggml_backend_sched_set_eval_callback(sched.get(), cb_eval, cb_eval_user_data);
+    if (sched) { // Lamplight 0466: gone while the main brain's buffers are made again
+        ggml_backend_sched_set_eval_callback(sched.get(), cb_eval, cb_eval_user_data);
+    }
 }
 
 void llama_context::set_keep_expert_ids(bool keep) {
@@ -2423,6 +2574,23 @@ void llama_context::set_embeddings_layer_inp(uint32_t lid, bool enable) {
     if (cparams.embeddings_layer_inp_dev) {
         layer_inp_dev_alloc();
     }
+}
+
+bool llama_context::set_embeddings_layer_inp_attn(bool value) {
+    LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
+
+    // only the hyper-connection graphs have an attention input that differs from the layer input
+    if (value && model.arch != LLM_ARCH_QWEN4EXP) {
+        return false;
+    }
+
+    if (cparams.embeddings_layer_inp_attn != value) {
+        sched_need_reserve = true;
+    }
+
+    cparams.embeddings_layer_inp_attn = value;
+
+    return true;
 }
 
 void llama_context::set_embeddings_layer_inp_dev(bool value) {
@@ -3305,6 +3473,8 @@ llm_graph_result * llama_context::graph_slot_get(const llama_ubatch & ubatch, ll
 }
 
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
+    share_sync(); // Lamplight 0466: whoever ran in these compute buffers last is done
+
     // Lamplight 0123 (LLAMA_KV_BODY): before a batch, the whole groups of words before it are sealed from a ring, on
     // the processor, once the back ends are done writing them (before apply, so no slot they sit in is reused yet)
     if (mctx && memory) {
@@ -3352,7 +3522,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 
     if (res_slot) {
         // built or found above
-    } else if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {
+    } else if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams) &&
+            (!sched_child || gf_res_prev_gen == ggml_backend_sched_get_buffers_gen(sched.get()))) {
         //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
 
         n_reused++;
@@ -3375,13 +3546,23 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             return nullptr;
         }
 
-        if (!ggml_backend_sched_alloc_graph(sched.get(), gf)) {
+        bool allocated = ggml_backend_sched_alloc_graph(sched.get(), gf);
+        if (!allocated && sched_child) { // Lamplight 0466
+            sched_unshare();
+            res->reset();
+            ggml_backend_sched_reset(sched.get());
+            ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
+            gf = model.build_graph(graph_params(res, ubatch, mctx, gtype));
+            allocated = gf != nullptr && ggml_backend_sched_alloc_graph(sched.get(), gf);
+        }
+        if (!allocated) {
             LLAMA_LOG_ERROR("%s: failed to allocate graph\n", __func__);
             ret = GGML_STATUS_ALLOC_FAILED;
             return nullptr;
         }
 
         gf_res_prev_active = res;
+        gf_res_prev_gen    = ggml_backend_sched_get_buffers_gen(sched.get());
         built = true;
     }
     const int64_t t_built_us = graph_times_every > 0 ? ggml_time_us() : 0;
@@ -3801,9 +3982,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
     }
 
-    GGML_ASSERT(n_tokens_all <= cparams.n_batch);
+    // Lamplight 0464 (upstream #30523): an error, not a crash
+    if (n_tokens_all > cparams.n_batch) {
+        LLAMA_LOG_ERROR("%s: n_tokens = %u exceeds n_batch = %u\n",
+                __func__, n_tokens_all, cparams.n_batch);
+        return -1;
+    }
 
-    GGML_ASSERT((cparams.causal_attn || cparams.n_ubatch >= n_tokens_all) && "non-causal attention requires n_ubatch >= n_tokens");
+    if (!cparams.causal_attn && n_tokens_all > cparams.n_ubatch) {
+        LLAMA_LOG_ERROR("%s: non-causal attention requires n_ubatch >= n_tokens (n_ubatch = %u, n_tokens = %u)\n",
+                __func__, cparams.n_ubatch, n_tokens_all);
+        return -1;
+    }
 
     // TODO: this clear of the buffer can easily be forgotten - need something better
     // sync first so any in-flight async copies into embd_seq complete before it is freed
@@ -4839,6 +5029,10 @@ ggml_cgraph * llama_context::graph_reserve(
         }
     } else if (!ggml_backend_sched_reserve(sched.get(), gf)) {
         GGML_ASSERT(!sizes);
+        if (sched_child) { // Lamplight 0466: more than the main brain's buffers hold: buffers of its own
+            sched_unshare();
+            return graph_reserve(n_tokens, n_seqs, n_outputs, mctx, split_only, sizes);
+        }
         LLAMA_LOG_ERROR("%s: failed to allocate compute buffers\n", __func__);
         return nullptr;
     }
@@ -7027,13 +7221,34 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
             ret[buft].context += size;
         }
     }
+    // Lamplight 0478: what an MTP guesser puts on the card beside its chat and working memory: the brain's hidden rows
+    // (h_nextn, held by the brain's context) and the 1-bit draft head (0225). A measuring load makes neither, so its MTP
+    // context counts both. Before, GUPPI's plan missed them (196 MiB for Qwen 4 35B at step 2048)
+    if (buf_h_nextn_dev) {
+        ret[ggml_backend_buffer_get_type(buf_h_nextn_dev.get())].context += ggml_backend_buffer_get_size(buf_h_nextn_dev.get());
+    }
+    if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+        const ggml_tensor * w = model.output;
+        const char * dh = getenv("LLAMA_DRAFT_HEAD");
+        if (w && w->buffer && (model.output_sign != nullptr || (model.no_alloc() && !(dh && strcmp(dh, "full") == 0))) &&
+                !ggml_backend_buft_is_host(ggml_backend_buffer_get_type(w->buffer))) {
+            ret[ggml_backend_buffer_get_type(w->buffer)].context += model.output_sign_size();
+        }
+        ggml_backend_dev_t dev = model.dev_output();
+        // one trained head with its own chat memory reads the rows on the card (common_speculative, dev_rows)
+        if (model.no_alloc() && dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU &&
+                model.hparams.n_layer_nextn == 1 && model.arch != LLM_ARCH_GEMMA4_ASSISTANT) {
+            ret[ggml_backend_dev_buffer_type(dev)].context +=
+                (size_t) model.hparams.n_embd_out()*sizeof(float)*(cparams.n_batch + cparams.n_seq_max);
+        }
+    }
     if (model.no_alloc()) {
         for (size_t i = 0; i < backends.size(); ++i) {
             ggml_backend_t             backend = backends[i].get();
             ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched.get(), backend);
             ret[buft].compute += backend_buf_exp_size[i];
         }
-    } else {
+    } else if (sched && !sched_child) { // Lamplight 0466: buffers shared with the main brain are counted there
         for (const auto & backend_ptr : backends) {
             ggml_backend_t             backend = backend_ptr.get();
             ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched.get(), backend);
@@ -7722,6 +7937,10 @@ bool llama_set_embeddings_nextn_rows(llama_context * ctx, int64_t row0, int64_t 
 
 bool llama_set_ctx_state_src(llama_context * ctx, llama_context * ctx_src) {
     return ctx->set_ctx_state_src(ctx_src);
+}
+
+bool llama_set_embeddings_layer_inp_attn(llama_context * ctx, bool value) {
+    return ctx->set_embeddings_layer_inp_attn(value);
 }
 
 void llama_set_embeddings_layer_inp_dev(llama_context * ctx, bool value) {

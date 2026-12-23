@@ -17,8 +17,12 @@ void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
     hparams.llm_ffn_op = LLM_FFN_SILU;
     std::string hidden_act;
     if (ml.get_key(LLM_KV_HIDDEN_ACT, hidden_act, false)) {
-        if (hidden_act == "gelu" || hidden_act == "gelu_pytorch_tanh") {
+        if (hidden_act == "gelu") {
+            hparams.llm_ffn_op = LLM_FFN_GELU_ERF; // upstream #34431
+        } else if (hidden_act == "gelu_pytorch_tanh") {
             hparams.llm_ffn_op = LLM_FFN_GELU;
+        } else if (hidden_act == "swigluoai") {
+            hparams.llm_ffn_op = LLM_FFN_SWIGLU_OAI_MOE;
         } else if (hidden_act != "silu") {
             throw std::runtime_error("unsupported DFlash hidden activation: " + hidden_act);
         }
@@ -56,6 +60,15 @@ void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
     if (!ml.get_arr(LLM_KV_TARGET_LAYERS, target_layer_ids, false)) {
         throw std::runtime_error("DFlash model requires 'target_layers' in GGUF metadata");
     }
+    // Lamplight 0465 (upstream #29286): a bad list is an error, not a crash later
+    if (target_layer_ids.empty()) {
+        throw std::runtime_error("DFlash 'target_layers' is empty");
+    }
+    for (const auto & id : target_layer_ids) {
+        if (id < 0) {
+            throw std::runtime_error(format("DFlash 'target_layers' has a negative entry %d", id));
+        }
+    }
 
     // Lamplight 0092: Inkling 2 DSpark (upstream #32773), a draft with dspark_hidden_out; other drafts never set it
     if (ml.get_tensor_meta("dspark_hidden_out.weight")) {
@@ -79,7 +92,11 @@ void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
         throw std::runtime_error("DFlash 'target_hidden_size' must be positive");
     }
 
-    hparams.n_embd_inp_enc_impl = (uint32_t) target_layer_ids.size() * n_embd_tgt;
+    const uint64_t n_embd_inp_enc = (uint64_t) target_layer_ids.size() * n_embd_tgt;
+    if (n_embd_inp_enc > UINT32_MAX) {
+        throw std::runtime_error("DFlash encoder input width is out of range");
+    }
+    hparams.n_embd_inp_enc_impl = (uint32_t) n_embd_inp_enc;
 
     std::string layers;
     const char * sep = "";
@@ -223,6 +240,10 @@ void llama_model_dflash::load_arch_tensors(llama_model_loader &) {
         dspark_joint_proj   = create_tensor(tn(LLM_TENSOR_DSPARK_JOINT_PROJ, "weight"), { n_embd + 2*dspark_markov_rank, 3*dspark_markov_rank }, TENSOR_NOT_REQUIRED);
         dspark_joint_proj_b = create_tensor(tn(LLM_TENSOR_DSPARK_JOINT_PROJ, "bias"),   { 3*dspark_markov_rank }, dspark_joint_proj ? 0 : TENSOR_NOT_REQUIRED);
 
+        if (hparams.n_lora_kv == 0) { // the DeepSeek V4 backbone loads its own below
+            dspark_mask_embd = create_tensor(tn(LLM_TENSOR_DSPARK_MASK_EMBD, "weight"), { n_embd, hparams.dflash_block_size - 1 }, TENSOR_NOT_REQUIRED);
+        }
+
         LLAMA_LOG_INFO("%s: DFlash with DSpark markov head (rank = %lld)\n", __func__, (long long) dspark_markov_rank);
     }
 
@@ -316,6 +337,7 @@ void llama_model_dflash::load_arch_tensors(llama_model_loader &) {
     fc              = create_tensor(tn(LLM_TENSOR_FC,              "weight"), { n_embd_inp, n_embd }, 0);
     fc_s            = create_tensor(tn(LLM_TENSOR_FC,              "scale"),  { 1 }, TENSOR_NOT_REQUIRED);
     fc_in_s         = create_tensor(tn(LLM_TENSOR_FC,              "input_scale"), { 1 }, TENSOR_NOT_REQUIRED);
+    fc_norm         = create_tensor(tn(LLM_TENSOR_FC_NORM,         "weight"), { n_embd, (int64_t) target_layer_ids.size() }, TENSOR_NOT_REQUIRED); // Spark 2.5 DSpark: a norm for each target layer, before fc
     output_norm_enc = create_tensor(tn(LLM_TENSOR_ENC_OUTPUT_NORM, "weight"), { n_embd }, 0); // encoder hidden_norm (after fc)
     output_norm     = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM,    "weight"), { n_embd }, 0); // decoder final norm
 
@@ -416,8 +438,11 @@ void llama_model_dflash::load_arch_tensors(llama_model_loader &) {
         layer.wv = create_tensor(tn(LLM_TENSOR_ATTN_V,   "weight", i), { n_embd, n_embd_v_gqa }, TENSOR_NOT_REQUIRED);
         layer.wo = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "weight", i), { n_embd_head_k * n_head, n_embd }, 0);
 
-        layer.attn_q_norm = create_tensor(tn(LLM_TENSOR_ATTN_Q_NORM, "weight", i), { n_embd_head_k }, 0);
-        layer.attn_k_norm = create_tensor(tn(LLM_TENSOR_ATTN_K_NORM, "weight", i), { n_embd_head_k }, 0);
+        layer.attn_q_norm = create_tensor(tn(LLM_TENSOR_ATTN_Q_NORM, "weight", i), { n_embd_head_k }, TENSOR_NOT_REQUIRED);
+        layer.attn_k_norm = create_tensor(tn(LLM_TENSOR_ATTN_K_NORM, "weight", i), { n_embd_head_k }, TENSOR_NOT_REQUIRED);
+
+        // optional head-wise sigmoid gate on the attention output (Spark 2.5 DSpark, upstream #34316)
+        layer.wqkv_gate = create_tensor(tn(LLM_TENSOR_ATTN_GATE, "weight", i), { n_embd, n_head }, TENSOR_NOT_REQUIRED);
 
         layer.attn_post_norm = create_tensor(tn(LLM_TENSOR_ATTN_POST_NORM, "weight", i), { n_embd }, TENSOR_NOT_REQUIRED);
         layer.ffn_post_norm  = create_tensor(tn(LLM_TENSOR_FFN_POST_NORM,  "weight", i), { n_embd }, TENSOR_NOT_REQUIRED);
@@ -495,6 +520,13 @@ static void dflash_fc_prec_f32(ggml_tensor * t, int & n_set) {
 }
 
 static ggml_tensor * build_dflash_fc(const llm_graph_context & g, const llama_model & model, ggml_tensor * inp) {
+    if (model.fc_norm) {
+        const int64_t n_inp = inp->ne[0];
+        const int64_t n_tok = inp->ne[1];
+        inp = ggml_reshape_3d(g.ctx0, inp, g.n_embd, model.target_layer_ids.size(), n_tok);
+        inp = g.build_norm(inp, model.fc_norm, nullptr, LLM_NORM_RMS, -1);
+        inp = ggml_reshape_2d(g.ctx0, inp, n_inp, n_tok);
+    }
     ggml_tensor * cur = g.build_lora_mm(model.fc, inp, model.fc_s);
     // only when the fused target features are wider than taps x draft n_embd; n_embd-wide taps keep the default precision
     if (g.hparams.n_embd_inp_enc() > model.target_layer_ids.size() * g.hparams.n_embd) {
@@ -1102,6 +1134,33 @@ static std::pair<ggml_tensor *, ggml_tensor *> inkling2_lm_head(const llm_graph_
     return { other->output, other->output_s };
 }
 
+// block [anchor, mask_1, ..., mask_k] per sequence: slot k > 0 uses mask row k - 1
+static ggml_tensor * build_dspark_block_embd(const llm_graph_context & g, const llama_model & model, ggml_tensor * tok_embd, ggml_tensor * inp_tokens) {
+    ggml_context * ctx0 = g.ctx0;
+
+    const int64_t n_embd       = g.n_embd;
+    const int64_t n_tokens     = g.n_tokens;
+    const int64_t n_blocks     = g.ubatch.n_seqs_unq;
+    const int64_t block_drafts = n_blocks > 0 ? n_tokens / n_blocks : 0;
+
+    if (block_drafts == 0 || n_tokens % n_blocks != 0 || block_drafts > (int64_t) g.hparams.dflash_block_size) {
+        // not a draft block (e.g. graph reserve)
+        return ggml_get_rows(ctx0, tok_embd, inp_tokens);
+    }
+
+    ggml_tensor * anchors = ggml_view_2d(ctx0, inp_tokens, 1, n_blocks, (size_t) block_drafts * inp_tokens->nb[0], 0);
+    anchors = ggml_get_rows(ctx0, tok_embd, ggml_cont_1d(ctx0, anchors, n_blocks));
+
+    ggml_tensor * cur = ggml_reshape_3d(ctx0, anchors, n_embd, 1, n_blocks);
+    if (block_drafts > 1) {
+        ggml_tensor * masks = ggml_view_3d(ctx0, model.dspark_mask_embd, n_embd, block_drafts - 1, 1,
+                model.dspark_mask_embd->nb[1], model.dspark_mask_embd->nb[2], 0);
+        masks = ggml_repeat_4d(ctx0, ggml_cast(ctx0, masks, GGML_TYPE_F32), n_embd, block_drafts - 1, n_blocks, 1);
+        cur = ggml_concat(ctx0, cur, masks, 1);
+    }
+    return ggml_reshape_2d(ctx0, cur, n_embd, n_tokens);
+}
+
 // block [anchor, mask, ..., mask] per sequence: the anchor is the target's normed token embedding
 static ggml_tensor * inkling2_block_embd(llm_graph_context & g, const llama_model & model, ggml_tensor * inp_tokens,
         llm_graph_input_attn_kv_iswa * inp_attn_iswa) {
@@ -1511,7 +1570,9 @@ llama_model_dflash::graph<false>::graph(const llm_graph_params & params) : llm_g
             Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
             Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
 
-            Kcur = build_norm(Kcur, k_norm, NULL, LLM_NORM_RMS, il);
+            if (k_norm) {
+                Kcur = build_norm(Kcur, k_norm, NULL, LLM_NORM_RMS, il);
+            }
             if (shared_kv) {
                 Vcur = ggml_rms_norm(ctx0, Vcur, hparams.f_norm_rms_eps);
             }
@@ -1596,7 +1657,13 @@ llama_model_dflash::graph<false>::graph(const llm_graph_params & params) : llm_g
 
     ggml_tensor * inpL = model.dspark_fuse
         ? inkling2_block_embd(*this, model, inp_tokens, inp_attn_iswa)
+        : model.dspark_mask_embd
+        ? build_dspark_block_embd(*this, model, tok_embd, inp_tokens)
         : ggml_get_rows(ctx0, tok_embd, inp_tokens);
+    if (model.dspark_mask_embd && !model.dspark_fuse && use_iswa) {
+        // the whole block shares the mask row of its first query (the anchor)
+        inp_attn_iswa->self_attn_mask_swa.block_uniform = true;
+    }
     if (model.tok_norm && !model.dspark_fuse) {
         inpL = build_norm(inpL, model.tok_norm, nullptr, LLM_NORM_RMS, -1); // Lamplight 0209
     }
@@ -1632,8 +1699,12 @@ llama_model_dflash::graph<false>::graph(const llm_graph_params & params) : llm_g
         Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
         Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
 
-        Qcur = build_norm(Qcur, layer.attn_q_norm, NULL, LLM_NORM_RMS, il);
-        Kcur = build_norm(Kcur, layer.attn_k_norm, NULL, LLM_NORM_RMS, il);
+        if (layer.attn_q_norm) {
+            Qcur = build_norm(Qcur, layer.attn_q_norm, NULL, LLM_NORM_RMS, il);
+        }
+        if (layer.attn_k_norm) {
+            Kcur = build_norm(Kcur, layer.attn_k_norm, NULL, LLM_NORM_RMS, il);
+        }
         if (shared_kv) {
             Vcur = ggml_rms_norm(ctx0, Vcur, hparams.f_norm_rms_eps);
         }
@@ -1645,9 +1716,20 @@ llama_model_dflash::graph<false>::graph(const llm_graph_params & params) : llm_g
         cb(Vcur, "Vcur", il);
 
         // cache-aware, non-causal attention
+        ggml_tensor * wo   = layer.wqkv_gate ? nullptr : layer.wo;
+        ggml_tensor * wo_s = layer.wqkv_gate ? nullptr : layer.wo_s;
         ggml_tensor * cur = use_iswa
-            ? build_attn(inp_attn_iswa, layer.wo, NULL, layer.wo_s, Qcur, Kcur, Vcur, nullptr, layer.attn_sinks, nullptr, kq_scale, il)
-            : build_attn(inp_attn,      layer.wo, NULL, layer.wo_s, Qcur, Kcur, Vcur, nullptr, layer.attn_sinks, nullptr, kq_scale, il);
+            ? build_attn(inp_attn_iswa, wo, NULL, wo_s, Qcur, Kcur, Vcur, nullptr, layer.attn_sinks, nullptr, kq_scale, il)
+            : build_attn(inp_attn,      wo, NULL, wo_s, Qcur, Kcur, Vcur, nullptr, layer.attn_sinks, nullptr, kq_scale, il);
+
+        if (layer.wqkv_gate) {
+            ggml_tensor * gate = ggml_sigmoid(ctx0, build_lora_mm(layer.wqkv_gate, noise_norm, layer.wqkv_gate_s));
+            cur  = ggml_reshape_3d(ctx0, cur, n_embd_head, n_head, n_tokens);
+            gate = ggml_reshape_3d(ctx0, gate, 1, n_head, n_tokens);
+            cur  = ggml_mul(ctx0, cur, gate);
+            cur  = ggml_reshape_2d(ctx0, cur, n_embd_head * n_head, n_tokens);
+            cur  = build_lora_mm(layer.wo, cur, layer.wo_s);
+        }
 
         if (hparams.f_attn_value_scale != 0.0f) {
             cur = ggml_scale(ctx0, cur, hparams.f_attn_value_scale);
@@ -2270,26 +2352,7 @@ llama_model_dflash::graph_mistral_large4::graph_mistral_large4(const llm_graph_p
 
     res->add_input(std::move(inp));
 
-    const int64_t n_blocks     = ubatch.n_seqs_unq;
-    const int64_t block_drafts = n_blocks > 0 ? n_tokens / n_blocks : 0;
-
-    ggml_tensor * inpL;
-    if (block_drafts > 0 && n_tokens % n_blocks == 0 && block_drafts <= (int64_t) hparams.dflash_block_size) {
-        // slot k > 0 uses mask row k - 1
-        ggml_tensor * anchors = ggml_view_2d(ctx0, inp_tokens, 1, n_blocks, (size_t) block_drafts * inp_tokens->nb[0], 0);
-        anchors = ggml_get_rows(ctx0, tok_embd, ggml_cont_1d(ctx0, anchors, n_blocks));
-        inpL = ggml_reshape_3d(ctx0, anchors, n_embd, 1, n_blocks);
-        if (block_drafts > 1) {
-            ggml_tensor * masks = ggml_view_3d(ctx0, model.dspark_mask_embd, n_embd, block_drafts - 1, 1,
-                    model.dspark_mask_embd->nb[1], model.dspark_mask_embd->nb[2], 0);
-            masks = ggml_repeat_4d(ctx0, ggml_cast(ctx0, masks, GGML_TYPE_F32), n_embd, block_drafts - 1, n_blocks, 1);
-            inpL = ggml_concat(ctx0, inpL, masks, 1);
-        }
-        inpL = ggml_reshape_2d(ctx0, inpL, n_embd, n_tokens);
-    } else {
-        // not a draft block (e.g. graph reserve)
-        inpL = ggml_get_rows(ctx0, tok_embd, inp_tokens);
-    }
+    ggml_tensor * inpL = build_dspark_block_embd(*this, model, tok_embd, inp_tokens);
     cb(inpL, "inp_noise_embd", -1);
 
     // the whole block shares the mask row of its first query (the anchor)

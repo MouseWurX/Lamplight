@@ -133,7 +133,7 @@ static bool server_prepare_params(common_params & params, server_role_type role_
 
             params.n_parallel = 4;
             params.kv_unified = true;
-            params.n_parallel_auto = true; // Lamplight 0444: nobody asked for several chats
+            params.n_parallel_auto = true; // Lamplight 0475: nobody asked for several chats
         }
     }
 

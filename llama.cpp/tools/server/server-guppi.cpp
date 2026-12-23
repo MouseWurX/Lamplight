@@ -412,6 +412,7 @@ struct guppi_measure {
     std::vector<int64_t> need, ctx, cmp, free, total; // per card, bytes
     std::vector<std::string> name;
     int64_t host_need = 0;
+    int64_t shared_mib = 0; // Lamplight 0466: the guesser's working memory that lies inside the main brain's
     int64_t extra_mib = 0; // what the guesser (a draft brain or an MTP head's context) adds on the cards
 };
 
@@ -455,7 +456,24 @@ static void guppi_add_guesser(const common_params & p, int64_t n_ctx, ggml_type 
         cpd.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
     }
     try {
-        const auto rows = common_fit_measure(pd.model.get_paths(), &mpd, &cpd, nullptr, nullptr, GGML_LOG_LEVEL_ERROR);
+        auto rows = common_fit_measure(pd.model.get_paths(), &mpd, &cpd, nullptr, nullptr, GGML_LOG_LEVEL_ERROR);
+        // Lamplight 0466: the guesser runs in the main brain's working memory when that holds it on every card (the same
+        // rule as llama_context::sched_new_child, which keeps it inside what the own step needs)
+        if (env_num("LLAMA_SHARE_COMPUTE_BUFFERS", 0) != 0 && env_num("LLAMA_MOE_CACHE_BORROW_WRITE", 0) == 0) {
+            bool fits = true;
+            for (const auto & r : rows) {
+                if (r.kind == common_memory_breakdown_row::DEVICE) {
+                    const auto it = std::find(m.name.begin(), m.name.end(), r.name);
+                    fits = fits && it != m.name.end() && (int64_t) r.compute <= m.cmp[it - m.name.begin()];
+                }
+            }
+            for (auto & r : rows) {
+                if (fits && r.kind == common_memory_breakdown_row::DEVICE) {
+                    m.shared_mib += (int64_t) r.compute >> 20;
+                    r.compute = 0;
+                }
+            }
+        }
         for (const auto & r : rows) {
             const int64_t model = mtp ? 0 : (int64_t) r.model;
             if (r.kind == common_memory_breakdown_row::DEVICE) {
@@ -757,13 +775,28 @@ void guppi_plan_load(common_params & p) {
             notes.push_back("Vulkan: the warm-up reads one whole step so the card's real use shows before the first prompt (LLAMA_GUPPI_VK_WARM=0 off)");
         }
     }
+    // Lamplight 0466, 0475: the guesser runs in the main brain's working memory (llama-context.cpp share-work), and the plan
+    // counts it so; the room goes to the expert cache. On by default for Qwen 4 with MTP and one chat on Vulkan. Desktop
+    // 5070 Ti, Dec 23 (Qwen 4 35B GSQ-RCO IQ3_XXS, 48K read, 2 runs each way): 638 MiB more expert cache, reads 1871-1880
+    // -> 1921 tok/s, writes 96-97 -> 100 and 127, the same words. CUDA got 467 MiB more and the same speed, so it stays off
+    // there. LLAMA_GUPPI_SHARE_WORK=0 off, =1 on everywhere; a hand-set LLAMA_SHARE_COMPUTE_BUFFERS wins.
+    if (env_str("LLAMA_SHARE_COMPUTE_BUFFERS").empty()) {
+        bool mtp = false;
+        const bool guesser = guppi_has_guesser(p, &mtp);
+        const bool tested  = b.arch == "qwen4exp" && mtp && on_card && on_vk && (p.n_parallel == 1 || p.n_parallel_auto);
+        if (guesser && env_num("LLAMA_GUPPI_SHARE_WORK", tested ? 1 : 0) != 0) {
+            env_set("LLAMA_SHARE_COMPUTE_BUFFERS", "1");
+            notes.push_back("the guesser runs in the main brain's working memory (LLAMA_SHARE_COMPUTE_BUFFERS=1, 0466; LLAMA_GUPPI_SHARE_WORK=0 off)");
+        }
+    }
     // Lamplight 0444: on CUDA, Qwen 4's attention reads lists of the picked cells instead of a mask over the whole chat. Desktop
     // 5070 Ti, Dec 23 (Qwen 4 35B GSQ-RCO IQ3_XXS, MTP n-max 3, the server's default slots, one chat, 20 replies a run at a 45K chat, 3 runs each way): 103-105
     // -> 108-118 tok/s, reads 2645-2797 -> 2875-2921. The words change with it (another summing order) and repeat, so it goes
-    // on only with an MTP guesser, only on CUDA (Vulkan was slower) and only where nobody asked for several chats (one slot, or no -np), as those are untested. Set before the measures, as the
+    // on only with an MTP guesser and only on CUDA (Vulkan was slower). The lists need one chat memory: one slot, or several that
+    // share it (four chats writing at once, 6 runs each way: 82-87 -> 89-104 tok/s together). Set before the measures, as the
     // context's working memory is smaller with it. LLAMA_GUPPI_QSA_ROWS=0 off; a hand-set key wins.
     bool qsa_rows_by_guppi = false;
-    if (b.arch == "qwen4exp" && on_card && !on_vk && (p.n_parallel == 1 || p.n_parallel_auto) && env_str("LLAMA_GUPPI_QSA_ROWS") != "0" &&
+    if (b.arch == "qwen4exp" && on_card && !on_vk && (p.n_parallel == 1 || p.kv_unified) && env_str("LLAMA_GUPPI_QSA_ROWS") != "0" &&
         env_str("LLAMA_QSA_ROWS").empty() && env_str("LLAMA_KV_TIERS").empty()) {
         bool on_cuda = env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA";
         for (ggml_backend_dev_t d : gpus) {
@@ -1311,9 +1344,11 @@ void guppi_plan_load(common_params & p) {
 
     // check the pick with the real measure (rings and their working memory included); smaller if it doesn't fit
     int64_t guesser_mib = 0;
+    int64_t guesser_shared_mib = 0;
     for (int tries = 0; tries < 3; ++tries) {
         const guppi_measure m = guppi_measure_at(p, mp, n, pick, ub);
         guesser_mib = m.extra_mib;
+        guesser_shared_mib = m.shared_mib;
         if (!m.ok || (on_card && m.need.size() != avail.size())) {
             break;
         }
@@ -1389,10 +1424,18 @@ void guppi_plan_load(common_params & p) {
         cuda_card = cuda_card && reg != nullptr && (ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") != nullptr ||
                                                    env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA"); // tests: rpc stands in
     }
-    if (on_card && experts_home && can_lend && cuda_card && b.arch == "qwen4exp" && env_str("LLAMA_MOE_CACHE_BORROW").empty() &&
+    // Lamplight 0422: Mistral 5 Nano (nemochonk) too. Borrowing turns off 0069's in-place long reads, so a reading
+    // step's working memory holds copies of a layer's experts again (Mistral 5 Nano 95B, rented 5090 held to 16 GB,
+    // Dec 23: 1984 MiB at step 2048 against 1168 in place); the fill check took that from the cache (7548 -> 6292 MiB,
+    // hits 76.1% -> 72.4%) and writing ran 55.7/60.2/54.9 tok/s against 60.3/65.8/59.1 without borrowing, same words.
+    // Only the brains card-tested so far; LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS (comma list, "all" for every brain) widens it
+    const std::string own_archs = env_str("LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS").empty() ? std::string("qwen4exp,nemochonk")
+                                                                                   : env_str("LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS");
+    const bool own_arch = own_archs == "all" || ("," + own_archs + ",").find("," + b.arch + ",") != std::string::npos;
+    if (on_card && experts_home && can_lend && cuda_card && own_arch && env_str("LLAMA_MOE_CACHE_BORROW").empty() &&
         env_str("LLAMA_GUPPI_CUDA_BORROW") != "1") {
         env_set("LLAMA_MOE_CACHE_BORROW", "0");
-        notes.push_back("reading steps use their own memory, no borrowing from the expert cache (0425: faster reads and writes on CUDA, card-tested; LLAMA_GUPPI_CUDA_BORROW=1 borrows)");
+        notes.push_back("reading steps use their own memory, no borrowing from the expert cache (0425, 0422: faster writing on CUDA, card-tested; LLAMA_GUPPI_CUDA_BORROW=1 borrows)");
     }
     if (on_card && experts_home && can_lend && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
         ub_max = std::max<int32_t>(ub, std::min<int32_t>(16384, step_cap));
@@ -1449,7 +1492,8 @@ void guppi_plan_load(common_params & p) {
 
     if (guppi_has_guesser(p)) {
         notes.push_back("the guesser (" + std::string(p.speculative.has_dft() ? "draft brain" : "MTP head") +
-                        ") counted: " + std::to_string(guesser_mib) + " MiB on the card(s)");
+                        ") counted: " + std::to_string(guesser_mib) + " MiB on the card(s)" + (guesser_shared_mib > 0 ?
+                        ", its other " + std::to_string(guesser_shared_mib) + " MiB inside the main brain's working memory (0466)" : ""));
     }
 
     // ---- apply ----

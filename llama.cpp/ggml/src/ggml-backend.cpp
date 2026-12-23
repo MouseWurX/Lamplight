@@ -72,7 +72,7 @@ static ggml_backend_buft_alloc_buffer_n_plan_t ggml_backend_buft_alloc_buffer_n_
         }
 
         // flush the current buffer if adding this tensor would exceed max_size
-        if (cur_buf_size > 0 && (cur_buf_size + this_size) > max_size) {
+        if (this_size > 0 && cur_buf_size > 0 && (cur_buf_size + this_size) > max_size) {
             plan.push_back({ cur_buf_size, first, i });
             cur_buf_size = this_size;
             first        = i;
@@ -475,6 +475,11 @@ void ggml_backend_tensor_set_async(ggml_backend_t backend, struct ggml_tensor * 
 void ggml_backend_tensor_get_async(ggml_backend_t backend, const struct ggml_tensor * tensor, void * data, size_t offset, size_t size) {
     GGML_ASSERT(backend);
     GGML_ASSERT(tensor);
+
+    if (size == 0) {
+        return;
+    }
+
     GGML_ASSERT(tensor->data != NULL && "tensor not allocated");
     GGML_ASSERT(offset + size <= ggml_nbytes(tensor) && "tensor read out of bounds");
 
@@ -1729,9 +1734,20 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     for (int i = 0; i < graph->n_nodes; i++) {
         struct ggml_tensor * node = graph->nodes[i];
         int * cur_backend_id = &tensor_backend_id(node);
-        if (node->view_src != NULL && *cur_backend_id == -1) {
-            *cur_backend_id = tensor_backend_id(node->view_src);
-            SET_CAUSE(node, "4.vsrc");
+        if (node->view_src != NULL) {
+            const int view_backend_id = tensor_backend_id(node->view_src);
+            if (view_backend_id != -1 && (*cur_backend_id == -1 || !ggml_backend_sched_buffer_supported(sched, node->view_src, *cur_backend_id))) {
+                // An in-place result must be written to the original buffer even if the scheduler copies its inputs.
+                *cur_backend_id = -1;
+                ggml_backend_sched_set_if_supported(sched, node, view_backend_id, cur_backend_id);
+                for (int b = 0; b < sched->n_backends && *cur_backend_id == -1; b++) {
+                    if (ggml_backend_sched_buffer_supported(sched, node->view_src, b)) {
+                        ggml_backend_sched_set_if_supported(sched, node, b, cur_backend_id);
+                    }
+                }
+                GGML_ASSERT(*cur_backend_id != -1);
+                SET_CAUSE(node, "4.vsrc");
+            }
         }
         for (int j = 0; j < GGML_MAX_SRC; j++) {
             struct ggml_tensor * src = node->src[j];
@@ -2596,13 +2612,25 @@ ggml_backend_sched_t ggml_backend_sched_new(
 }
 
 ggml_backend_sched_t ggml_backend_sched_new_shared(ggml_backend_sched_t owner, size_t graph_size) {
-    GGML_ASSERT(owner && !owner->shared && owner->n_copies == 1);
+    GGML_ASSERT(owner && owner->n_copies == 1);
     // max_splits only sizes the memory for the copied inputs, 2*GGML_SCHED_MAX_SPLIT_INPUTS a split. A split has one or two,
     // so a 32nd still leaves almost two copies for every node
     ggml_backend_sched_t sched = ggml_backend_sched_new_impl(owner->backends, owner->bufts, owner->n_backends, graph_size,
             std::max<size_t>(256, graph_size/32), /*parallel =*/ false, owner->op_offload);
     sched->shared = true;
     ggml_gallocr_set_owner(sched->galloc, owner->galloc);
+    return sched;
+}
+
+ggml_backend_sched_t ggml_backend_sched_new_child(ggml_backend_sched_t parent, ggml_backend_t * backends, size_t graph_size, bool op_offload, const size_t * max_sizes) {
+    GGML_ASSERT(parent && !parent->shared && parent->n_copies == 1);
+    for (int i = 0; i < parent->n_backends; i++) {
+        GGML_ASSERT(ggml_backend_get_device(backends[i]) == ggml_backend_get_device(parent->backends[i]));
+    }
+    ggml_backend_sched_t sched = ggml_backend_sched_new(backends, parent->bufts, parent->n_backends, graph_size, /*parallel =*/ false, op_offload);
+    sched->shared = true;
+    ggml_gallocr_set_owner(sched->galloc, parent->galloc);
+    ggml_gallocr_set_owner_limits(sched->galloc, max_sizes);
     return sched;
 }
 

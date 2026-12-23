@@ -556,6 +556,11 @@ struct llama_layer {
     // openai-moe
     struct ggml_tensor * attn_sinks = nullptr;
 
+    // quark
+    struct ggml_tensor * attn_value_res_z      = nullptr;
+    struct ggml_tensor * attn_value_res_lambda = nullptr;
+    struct ggml_tensor * local_mix             = nullptr;
+
     // DeepSeek-V4
     struct ggml_tensor * attn_kv_norm = nullptr;
     struct ggml_tensor * hc_attn_fn   = nullptr;
@@ -873,6 +878,8 @@ struct llama_model {
     mutable struct ggml_tensor * output_sign = nullptr;
     mutable std::vector<std::shared_ptr<void>> output_sign_owned; // its ggml context and buffer
     bool make_output_sign() const;
+    bool can_output_sign() const; // Lamplight 0478: whether make_output_sign can copy this head
+    size_t output_sign_size() const; // Lamplight 0478: bytes of that copy, made or (in a measuring load) still to come
 
     // NVFP4 per-tensor scale2, input_scale for LM head
     struct ggml_tensor * output_s    = nullptr;
@@ -971,6 +978,7 @@ struct llama_model {
     struct ggml_tensor * cand_up   = nullptr; // [rank, n_vocab]
 
     // dspark
+    struct ggml_tensor * fc_norm = nullptr;
     struct ggml_tensor * dspark_markov_w1   = nullptr;
     struct ggml_tensor * dspark_markov_w2   = nullptr;
     struct ggml_tensor * dspark_markov_w2_s = nullptr;
