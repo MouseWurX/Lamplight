@@ -24,4 +24,5 @@ Standin-Cap: 1.5
   With your own cap and `Standin-Card`, a pod lives cap / (the card's real price + $0.015 disk) hours (0453); a CPU pod,
   or a card whose price can't be read, lives cap / $1.50 hours.
   Your cards go in your order, each on secure then community, before the next card (0455).
+  With your own cap you get one pod per card group: a pod that fails is not replaced (0456), so your caps are the whole spend.
 - Test: `lamplight/tests/pinned-kit.sh`.
