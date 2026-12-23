@@ -1,1 +1,10 @@
-waiting: no card free on RunPod yet; trying again every 10 min until the request is 6 h old (last answer: COMMUNITY cpu:cpu3c:8: HTTP 400 {"detail":"Container Disk must be less than or equal to 80","status":400,"title":"Bad Request"})
+CHECK - card size test: pod E stopped (exit 1): TIER SWEEP FAILED tcpu cpu: FAIL at load: Bob's engine is not running after the warm-up
+result path: first live delta written (40db7964490b); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: none
+pod: 8 vCPU, 377 GB RAM, disk free 90G, rate $?/h, cap $0.5
+engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob 150be0c55b2f2d8c51cd4618a16a03702dd5c0d8 pins lamplight-51b12359)
+Bob 1.5.256 at 150be0c55b2f2d8c51cd4618a16a03702dd5c0d8, engine pin MouseWurX/Lamplight lamplight-54b12359
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+tcpu-cpu engine parts: note no engine output saved
+tcpu-cpu (No graphics card (processor only)): FAIL at load: Bob's engine is not running after the warm-up
+TIER SWEEP FAILED tcpu cpu: FAIL at load: Bob's engine is not running after the warm-up
