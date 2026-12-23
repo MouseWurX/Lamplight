@@ -11,6 +11,9 @@
 layout(constant_id = 0) const int BLOCK_SIZE = 1024;
 layout(constant_id = 1) const int SUBGROUP_SIZE = 32;
 layout(constant_id = 2) const int SUBGROUP_SIZE_LOG2 = 5;
+// Lamplight 0450 vk-topk-ballot: 1 counts each search step's buckets with subgroup ballots, one shared add
+// per bucket per subgroup, instead of one shared atomic per value (GGML_VK_TOPK_BALLOT=1)
+layout(constant_id = 3) const int BALLOT_COUNT = 0;
 
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
 
@@ -120,7 +123,29 @@ void topk(const uint row) {
             }
             barrier();
             // Count how many values are in each bucket.
-            if (tid < p.ncols_input) {
+            if (BALLOT_COUNT != 0) {
+                // Lamplight 0450: tied values all land in one bucket, and one shared atomic per value
+                // then queues up on that one counter. Count each bucket across the subgroup with a
+                // ballot instead (lane j keeps bucket j's count) and add once per bucket per subgroup.
+                // The counts are the same numbers, so the picks are the same.
+                uint bucket = SUBGROUP_SIZE;
+                if (tid < p.ncols_input) {
+                    const uint fy = f2ui(intBitsToFloat(dst_row[tid].y));
+                    if (fy >= range_min && fy < range_max) {
+                        bucket = (fy & mask) >> shift;
+                    }
+                }
+                uint mine = 0;
+                [[unroll]] for (uint j = 0; j < SUBGROUP_SIZE; ++j) {
+                    const uint c = subgroupBallotBitCount(subgroupBallot(bucket == j));
+                    if (gl_SubgroupInvocationID == j) {
+                        mine = c;
+                    }
+                }
+                if (mine != 0) {
+                    atomicAdd(counts[gl_SubgroupInvocationID], int(mine));
+                }
+            } else if (tid < p.ncols_input) {
                 float y = intBitsToFloat(dst_row[tid].y);
                 uint fy = f2ui(y);
                 if (fy >= range_min && fy < range_max) {

@@ -1734,6 +1734,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** the chunked kernel's rounding, the same as without rollback slots.
 - **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
 
+### 0450-vk-topk-ballot: top-k search counts its ranges with subgroup ballots (GGML_VK_TOPK_BALLOT=1, off)
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/topk_nary_search.comp`, spec constant 3 `BALLOT_COUNT`, the "Count how many values are in each bucket" step of the N-ary search; `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `device->topk_ballot` read from the key just before `ggml_vk_load_shaders(device)` (so the spec constant is set when `pipeline_topk_f32[i]` is made), and passed as the 4th spec constant of the `topk_nary_search` pipelines; `ggml-vulkan-types.h` `vk_device_struct::topk_ballot`.
+- **Relies on:** the nary pipeline's buckets being `SUBGROUP_SIZE` (= 2^`SUBGROUP_SIZE_LOG2`) and its full-subgroup requirement (lane j owns bucket j). The argsort fallback (`topk_argsort.comp`) and the radix path (`topk_radix_select.comp`, incl. the QSA fusion) are untouched.
+- **Words:** the counts are the same, so the picks are the same; same words.
+- **Re-check on rebase:** upstream's `topk_nary_search.comp` counting loop and the nary pipeline's spec constants.
+- **Tests:** `test-backend-ops -o TOP_K` (`test_top_k_relu` rows) with and without the key; `test-backend-ops perf -o TOP_K` for the indexer shapes (2048 rows, k 512).
+
 ### 0428-export-graph-ops-nextn: test-export-graph-ops takes --nextn (lab tool)
 - **Where:** `common/arg.cpp`, the `--nextn` flag: `LLAMA_EXAMPLE_EXPORT_GRAPH_OPS` added to its examples (sets `params.load_mtp`).
 - **Words:** none (a lab tool).
