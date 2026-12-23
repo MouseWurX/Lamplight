@@ -2157,6 +2157,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0071 `ip_begin`/`ip_end`, 0351).
 - **Tests:** `lamplight/tests/moe-route-ahead.py` (0365 row).
 
+### 0478-guesser-room: the plan counts the guesser's hidden rows and draft head (on)
+- **Where:** `src/llama-context.cpp` `memory_breakdown` (`buf_h_nextn_dev`, and for an MTP context the draft head and, in a measuring load, the rows to come); `src/llama-model.{h,cpp}` `can_output_sign` (split from `make_output_sign`), `output_sign_size`. Readers: `guppi_add_guesser` and `guppi_card_check` in `tools/server/server-guppi.cpp`, the fit in `common/fit.cpp`.
+- **Relies on:** `h_nextn_dev_alloc`'s size (`n_embd_out` x (`n_batch` + `n_seq_max`), F32) and `common_speculative`'s rule for rows on the card: one trained head with its own chat memory (not Gemma 4's assistant, not several heads).
+- **Words:** same; only the expert cache or the chat gets smaller.
+- **Re-check on rebase:** any new buffer an MTP guesser makes on the card must be counted here.
+- **Tests:** `lamplight/tests/guppi-mtp.py` (the wide-vocabulary rows).
+
 ### 0477-rollback-slots: chats that share a step can always take their guesses back (on)
 - **Where:** `src/llama-memory-recurrent.{h,cpp}` `prepare`'s `rs_lost` (compares each sequence's `rs_max` after its own ubatch with later ones); the two passes (`alone`) of `init_batch` in `llama-memory-recurrent.cpp`, `llama-memory-hybrid.cpp`, `llama-memory-hybrid-iswa.cpp` and `llama-memory-hybrid-idx.cpp`, the second with `split_equal`'s `n_multi_max = 1` (0411).
 - **Relies on:** `find_slot` moving a cell only when a ubatch holds several sequence sets, and setting `rs_max = 0` on the cell it moves out. With `LLAMA_RS_REPLAY=1` a brain that keeps its last tokens pending (0130) loses nothing and is not split again.

@@ -6,7 +6,7 @@
 # (ggml-rpc-server) each way must load, count the guesser in the plan, and draft:
 #   MTP head in the brain's file; MTP head in its own file (-md); a draft brain (-md the whole file, no MTP).
 #   python3 lamplight/tests/guppi-mtp.py <llama.cpp checkout, built with GGML_RPC=ON and LLAMA_BUILD_TESTS=ON> [work folder]
-import shutil, json, os, subprocess, sys, tempfile, time, urllib.request
+import shutil, json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: guppi-mtp.py <llama.cpp checkout, built> [work folder]')
 if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='gmtp-')
@@ -206,9 +206,13 @@ try:
     # a 1 GB stand-in card, a 256K native chat and a 64K vocabulary, MTP head in its own file: the plan's measure must
     # match the loaded buffers and the chat must use the card (before the fix: 232K of 256K, the step's score rows counted)
     name = 'wide vocabulary, MTP file'
-    plan, t, _, _ = run(name, 18800, ['-md', wide_mtp, '--spec-type', 'draft-mtp'], model=wide, card_kib='1000000')
+    plan, t, _, _ = run(name, 18800, ['-md', wide_mtp, '--spec-type', 'draft-mtp', '-lv', '4'], model=wide, card_kib='1000000')
     pn, ln = plan.get('plan_need_mib', -1), plan.get('load_need_mib', -1)
     check(f'{name}: the plan measured what the load holds', pn > 0 and ln > 0 and abs(pn - ln) <= 16, (pn, ln))
+    # 0478: the plan counts the 1-bit draft head (in the load's sum too) and the brain's hidden rows (made after that sum)
+    rows, head = re.search(r'h_nextn buffer size = +([0-9.]+) MiB', t), re.search(r'draft head copy made, ([0-9.]+) MiB', t)
+    check(f'{name}: the plan holds the hidden rows and the draft head', rows and head and float(head[1]) > 1 and
+          abs(pn - ln - float(rows[1])) <= 1, (pn, ln, rows and rows[0], head and head[0]))
     check(f'{name}: the whole native chat fits', plan.get('n_ctx') == 262144, plan.get('n_ctx'))
     check(f'{name}: the log says plan vs load', 'the plan measured' in t, t[-800:])
     # Qwen 4's MTP head drafts by default (the owner, Dec 8: words repeat with it on, so it goes on)
