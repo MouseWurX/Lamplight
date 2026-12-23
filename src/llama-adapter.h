@@ -7,6 +7,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <set>
 
 // TODO: pimpl
 
@@ -18,7 +19,9 @@ struct llama_adapter_cvec {
     ggml_tensor * tensor_for(int il) const;
 
     // c_out (may be NULL): set to the gate's lean c = x.r for every row at this place, or NULL when the place is off
-    ggml_tensor * apply_to(ggml_context * ctx, ggml_tensor * cur, int  il, ggml_tensor ** c_out = nullptr) const;
+    // Lamplight 0449: latch (may be NULL) = a per-token 0/1 mask [per, T] broadcast over the rows, see gate_latch
+    ggml_tensor * apply_to(ggml_context * ctx, ggml_tensor * cur, int  il, ggml_tensor ** c_out = nullptr,
+                           ggml_tensor * latch = nullptr, int32_t per = 1) const;
 
     bool apply(
             const llama_model & model,
@@ -44,6 +47,13 @@ struct llama_adapter_cvec {
     // gate_set sets every t back to 0 and whole to false.
     bool gate_set_thresholds(const float * thr, size_t n_place, bool whole);
 
+    // Lamplight 0449 refusal-gate-latch: in latch mode the gate changes nothing except in the rows of latched
+    // sequences, which get the 0329 gate (x -= s * max(0, c) * r); the thresholds only count (see the gate stats).
+    void gate_set_latch(bool on) { gate_latch = on; if (!on) { gate_latched.clear(); } }
+    void gate_set_seq_latched(llama_seq_id seq, bool latched);
+    bool gate_latch_on() const { return gate_on && gate_latch; }
+    bool gate_seq_latched(llama_seq_id seq) const { return gate_latched.count(seq) > 0; }
+
     bool  gate_is_on() const { return gate_on; }
     float gate_threshold(size_t p) const { return p < gate_thr.size() ? gate_thr[p] : 0.0f; }
     size_t gate_n_place() const { return gate_scale.size(); }
@@ -51,7 +61,7 @@ struct llama_adapter_cvec {
 private:
     bool init(const llama_model & model);
 
-    ggml_tensor * gate_apply(ggml_context * ctx, ggml_tensor * cur, int il, ggml_tensor ** c_out) const;
+    ggml_tensor * gate_apply(ggml_context * ctx, ggml_tensor * cur, int il, ggml_tensor ** c_out, ggml_tensor * latch, int32_t per) const;
     bool gate_init(const llama_model & model, size_t n_place);
 
     bool gate_on    = false;
@@ -59,6 +69,8 @@ private:
     std::vector<float>           gate_scale;   // per place, 0 = nothing there
     std::vector<float>           gate_thr;     // per place, Lamplight 0440: the lean the gate lets through
     bool                         gate_whole = false; // Lamplight 0440: once open, take out the whole lean
+    bool                         gate_latch = false; // Lamplight 0449
+    std::set<llama_seq_id>       gate_latched;       // Lamplight 0449: sequences that latched
     std::vector<ggml_tensor *>   gate_dir;     // per place: the unit direction r
     std::vector<ggml_tensor *>   gate_dir_s;   // per place: scale * r
     std::vector<ggml_context_ptr>        gate_ctxs;

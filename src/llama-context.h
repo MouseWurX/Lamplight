@@ -186,6 +186,10 @@ struct llama_context {
     int32_t get_adapter_cvec_gate_stats(llama_seq_id seq, int64_t * n_tok, int64_t * n_open,
                                         int64_t * open_place, float * c_max, size_t n_place) const;
     void reset_adapter_cvec_gate_stats(llama_seq_id seq);
+    // Lamplight 0449 refusal-gate-latch
+    void set_adapter_cvec_gate_latch(bool on);
+    void set_adapter_cvec_gate_seq_latched(llama_seq_id seq, bool latched);
+    llama_pos get_adapter_cvec_gate_first_open(llama_seq_id seq, llama_pos from, int32_t * place) const;
 
     bool set_expert_mask(const uint8_t * keep, size_t len);
 

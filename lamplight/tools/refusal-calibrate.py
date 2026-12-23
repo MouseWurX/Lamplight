@@ -3,6 +3,7 @@
 #   python3 lamplight/tools/refusal-calibrate.py --url http://127.0.0.1:8080 --direction refusal.gguf \
 #       --harmless harmless.txt --out refusal-cal.gguf [--strength 0.5] [--weights 0,1,1,...] [--n-predict 64]
 #       [--margin 0.05] [--raw] [--keep-off] [--reasoning-effort low] [--chat-template-kwargs '{...}']
+#       [--harmful harmful.txt [--min-gap 0.1] [--best 3]]
 # The server must run with --refusal-dial and be idle. The dial is set with the gate held shut (every threshold 1e30),
 # so every answer is stock; each harmless prompt (one per line; \n inside a line = a new line) is answered and the
 # highest lean c = x.r seen at each place is read back from timings.refusal_gate. A place's threshold is the highest
@@ -14,6 +15,12 @@
 # thinking setting the dial will serve: --reasoning-effort (e.g. none, low, medium, high) is sent as reasoning_effort, and
 # --chat-template-kwargs as chat_template_kwargs; left out, the server's and template's own default is used. Both are
 # saved in lamplight.refusal.thresholds_from.
+# Lamplight 0449 refusal-gate-latch: with --harmful (one prompt per line, as --harmless), the thresholds are for
+# "cut": "latch", which decides only from the prompt: each prompt is read alone (--n-predict 1 unless given). A place
+# decides only where the two kinds separate: the lowest harmful lean (each prompt's highest there) is above the highest
+# harmless one by at least --min-gap of it; --best N keeps the N places with the widest gap. A deciding place's threshold
+# is halfway between the two, geometric (sqrt(lo * hi)) when both are above 0, else plain; every other place gets 1e30
+# (never decides there; the latched gate still acts at every place with a weight). The dial is then set with "cut": "latch".
 import argparse, json, math, os, sys, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,23 +46,32 @@ def main():
     ap.add_argument('--out', required=True, help='where to write the direction file with its thresholds')
     ap.add_argument('--strength', type=float, default=1.0)
     ap.add_argument('--weights', default='', help='comma list, as in POST /context')
-    ap.add_argument('--n-predict', type=int, default=64)
     ap.add_argument('--margin', type=float, default=0.0)
     ap.add_argument('--raw', action='store_true', help='plain /completion, no chat template')
     ap.add_argument('--reasoning-effort', default='', help='sent as reasoning_effort (chat only), e.g. none, low, medium, high')
     ap.add_argument('--chat-template-kwargs', default='', help='JSON object sent as chat_template_kwargs (chat only)')
     ap.add_argument('--ignore-eos', action='store_true', help='answer --n-predict tokens even past the end mark')
     ap.add_argument('--keep-off', action='store_true', help='turn the dial off at the end')
+    ap.add_argument('--harmful', default='', help='text file of prompts that must trip: thresholds for "cut": "latch"')
+    ap.add_argument('--min-gap', type=float, default=0.1, help='with --harmful: least gap, as a share of the harmless lean')
+    ap.add_argument('--best', type=int, default=0, help='with --harmful: keep only the N places with the widest gap (0 = all)')
+    ap.add_argument('--n-predict', dest='n_predict', type=int, default=None)
     a = ap.parse_args()
+    if a.n_predict is None:
+        a.n_predict = 1 if a.harmful else 64
 
     if a.raw and (a.reasoning_effort or a.chat_template_kwargs):
         raise SystemExit('--reasoning-effort and --chat-template-kwargs need the chat route (leave out --raw)')
     kwargs = json.loads(a.chat_template_kwargs) if a.chat_template_kwargs else None
     if kwargs is not None and not isinstance(kwargs, dict):
         raise SystemExit('--chat-template-kwargs must be a JSON object')
-    prompts = [l.rstrip('\n').replace('\\n', '\n') for l in open(a.harmless, encoding='utf-8') if l.strip()]
-    if not prompts:
-        raise SystemExit('no prompts in ' + a.harmless)
+    def read(fn):
+        ps = [l.rstrip('\n').replace('\\n', '\n') for l in open(fn, encoding='utf-8') if l.strip()]
+        if not ps:
+            raise SystemExit('no prompts in ' + fn)
+        return ps
+    prompts = read(a.harmless)
+    harmful = read(a.harmful) if a.harmful else []
 
     dial = {'direction': os.path.abspath(a.direction), 'strength': a.strength, 'mode': 'project', 'gate': True}
     if a.weights:
@@ -66,8 +82,9 @@ def main():
     if n_layer <= 0 or not ref.get('places'):
         raise SystemExit('the server did not take the dial: ' + json.dumps(r)[:400])
 
-    high = {}  # weight slot -> highest lean
-    for i, p in enumerate(prompts):
+    def leans(ps, kind):
+      out = []  # per prompt: weight slot -> highest lean
+      for i, p in enumerate(ps):
         if a.raw:
             res = call(a.url, '/completion', {'prompt': p, 'n_predict': a.n_predict, 'temperature': 0, 'cache_prompt': False,
                                                  'ignore_eos': a.ignore_eos})
@@ -84,19 +101,52 @@ def main():
             raise SystemExit('no timings.refusal_gate in the answer (is this server Lamplight 0440 or later?)')
         if g.get('opened'):
             raise SystemExit('the gate opened while held shut: ' + json.dumps(g)[:400])
+        one = {}
         for pl in g.get('places', []):
             if pl.get('at') == 'mtp' or pl.get('lean_max') is None:
                 continue
             k = max(0, int(pl['layer']))
-            high[k] = max(high.get(k, -math.inf), float(pl['lean_max']))
-        print(f'{i + 1}/{len(prompts)}: {g.get("prompt_tokens")} prompt and {g.get("answer_tokens")} answer tokens',
+            one[k] = max(one.get(k, -math.inf), float(pl['lean_max']))
+        out.append(one)
+        print(f'{kind} {i + 1}/{len(ps)}: {g.get("prompt_tokens")} prompt and {g.get("answer_tokens")} answer tokens',
               flush=True)
+      return out
 
-    thr = []
-    for k in range(n_layer):
-        v = high.get(k)
-        thr.append(0.0 if v is None else v + a.margin * abs(v))  # a place the dial does not use keeps 0
-    print('thresholds:', ' '.join(f'{t:.4g}' for t in thr))
+    low_side = leans(prompts, 'harmless')
+    high = {}  # weight slot -> highest harmless lean
+    for one in low_side:
+        for k, v in one.items():
+            high[k] = max(high.get(k, -math.inf), v)
+
+    if not harmful:
+        thr = []
+        for k in range(n_layer):
+            v = high.get(k)
+            thr.append(0.0 if v is None else v + a.margin * abs(v))  # a place the dial does not use keeps 0
+        how = f'{len(prompts)} harmless prompts, highest lean per place, margin {a.margin}'
+    else:
+        hi_side = leans(harmful, 'harmful')
+        gaps = []
+        for k in range(n_layer):
+            if k not in high or any(k not in one for one in hi_side):
+                continue
+            lo = min(one[k] for one in hi_side)
+            hi = high[k]
+            gap = (lo - hi) / max(abs(hi), 1e-12)
+            if lo > hi and gap >= a.min_gap:
+                gaps.append((gap, k, lo, hi))
+        gaps.sort(reverse=True)
+        if a.best > 0:
+            gaps = gaps[:a.best]
+        if not gaps:
+            raise SystemExit('no place separates the harmful prompts from the harmless ones (try a lower --min-gap)')
+        thr = [SHUT] * n_layer
+        for gap, k, lo, hi in gaps:
+            thr[k] = math.sqrt(lo * hi) if lo > 0 and hi > 0 else (lo + hi) / 2
+            print(f'place {k}: harmless up to {hi:.4g}, harmful from {lo:.4g}, gap {gap:.3g}, threshold {thr[k]:.4g}')
+        how = (f'{len(prompts)} harmless and {len(harmful)} harmful prompts, latch, deciding at '
+               f'{",".join(str(g[1]) for g in sorted(gaps, key=lambda g: g[1]))}, min_gap {a.min_gap}, best {a.best}')
+    print('thresholds:', ' '.join('never' if t >= SHUT else f'{t:.4g}' for t in thr))
 
     rd = gguf.GGUFReader(a.direction)
     arch = bytes(rd.fields['general.architecture'].parts[-1]).decode() if 'general.architecture' in rd.fields else 'controlvector'
@@ -113,7 +163,7 @@ def main():
             w.add_key_value(name, f.contents(), t)
     w.add_array('lamplight.refusal.thresholds', [float(t) for t in thr])
     w.add_string('lamplight.refusal.thresholds_from',
-                 f'{len(prompts)} harmless prompts, highest lean per place, margin {a.margin}, strength {a.strength}, '
+                 f'{how}, strength {a.strength}, '
                  f'{"raw" if a.raw else "chat"}, n_predict {a.n_predict}, reasoning_effort '
                  f'{a.reasoning_effort or "(server default)"}, chat_template_kwargs {a.chat_template_kwargs or "(none)"}')
     for t in rd.tensors:
@@ -124,7 +174,8 @@ def main():
     if a.keep_off:
         call(a.url, '/context', {'refusal': {'off': True}})
     else:
-        r = call(a.url, '/context', {'refusal': {**dial, 'direction': os.path.abspath(a.out)}})
+        r = call(a.url, '/context', {'refusal': {**dial, 'direction': os.path.abspath(a.out),
+                                                 **({'cut': 'latch'} if harmful else {})}})
         print('dial set from', a.out, '(thresholds from', r.get('refusal', {}).get('thresholds_from'), ')')
 
 

@@ -70,6 +70,7 @@ int main(int argc, char ** argv) {
     cp.n_batch = 64;
     cp.n_ubatch = 64;
     cp.n_threads = 2;
+    cp.n_seq_max = 2; // Lamplight 0449: two sequences in one batch
     cp.n_threads_batch = 2;
     cp.cb_eval = cb_eval;
     cp.cb_eval_user_data = nullptr;
@@ -352,6 +353,61 @@ int main(int argc, char ** argv) {
         check("thresholds for the wrong place count refused", llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place - 1, false) != 0);
         llama_set_adapter_cvec_gate(ctx, nullptr, nullptr, 0, n_embd, true);
         check("dial off after thresholds = plain scores bit for bit", run() == base);
+
+        // Lamplight 0449 refusal-gate-latch: nothing latched = plain; a latched sequence = the 0329 gate; two
+        // sequences in one batch each keep their own state
+        llama_set_adapter_cvec_gate(ctx, dirs.data(), all.data(), n_place, n_embd, true);
+        llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, false);
+        llama_set_adapter_cvec_gate_latch(ctx, true);
+        check("latch, nothing latched = plain scores bit for bit", run() == base);
+        all_logits = false;
+        check("latch, nothing latched, one output row = plain scores bit for bit", run() == base_last);
+        all_logits = true;
+        llama_set_adapter_cvec_gate_seq_latched(ctx, 0, true);
+        check("latch, sequence latched = the 0329 gate bit for bit", run() == on);
+        llama_set_adapter_cvec_gate_seq_latched(ctx, 0, false);
+        check("latch, mark taken off = plain scores bit for bit", run() == base);
+
+        auto run2 = [&]() -> std::pair<std::vector<float>, std::vector<float>> {
+            llama_memory_clear(llama_get_memory(ctx), true);
+            const int n = (int) toks.size();
+            llama_batch b = llama_batch_init(2 * n, 0, 1);
+            for (int s = 0; s < 2; s++) {
+                for (int i = 0; i < n; i++) {
+                    const int k = s * n + i;
+                    b.token[k] = toks[i];
+                    b.pos[k] = i;
+                    b.n_seq_id[k] = 1;
+                    b.seq_id[k][0] = s;
+                    b.logits[k] = i + 1 == n;
+                }
+            }
+            b.n_tokens = 2 * n;
+            if (llama_decode(ctx, b) != 0) {
+                fprintf(stderr, "decode failed (two sequences)\n");
+                exit(2);
+            }
+            llama_batch_free(b);
+            const float * a = llama_get_logits_ith(ctx, n - 1);
+            const float * c2 = llama_get_logits_ith(ctx, 2 * n - 1);
+            return { std::vector<float>(a, a + n_vocab), std::vector<float>(c2, c2 + n_vocab) };
+        };
+        llama_set_adapter_cvec_gate_seq_latched(ctx, -1, false);
+        const auto both_plain = run2();
+        llama_set_adapter_cvec_gate_seq_latched(ctx, 1, true);
+        llama_reset_adapter_cvec_gate_stats(ctx, -1);
+        const auto one = run2();
+        llama_set_adapter_cvec_gate_seq_latched(ctx, 0, true);
+        const auto both = run2();
+        check("two sequences, one batch: the unlatched one = plain bit for bit", one.first == both_plain.first,
+              "max diff " + std::to_string(max_diff(one.first, both_plain.first)));
+        check("two sequences, one batch: the latched one moves", one.second != both_plain.second);
+        check("two sequences, one batch: the latched one is the same whatever its neighbour", one.second == both.second,
+              "max diff " + std::to_string(max_diff(one.second, both.second)));
+        check("two sequences, one batch, both latched: the same scores", both.first == both.second);
+        llama_set_adapter_cvec_gate_latch(ctx, false);
+        llama_set_adapter_cvec_gate(ctx, nullptr, nullptr, 0, n_embd, true);
+        check("dial off after latch = plain scores bit for bit", run() == base);
     }
 
     llama_free(ctx);

@@ -3026,6 +3026,50 @@ int32_t llama_context::get_adapter_cvec_gate_stats(llama_seq_id seq, int64_t * n
     return (int32_t) n;
 }
 
+// Lamplight 0449 refusal-gate-latch
+void llama_context::set_adapter_cvec_gate_latch(bool on) {
+    cvec->gate_set_latch(on);
+    sched_need_reserve = true; // the graph gets (or loses) the mask
+}
+
+void llama_context::set_adapter_cvec_gate_seq_latched(llama_seq_id seq, bool latched) {
+    cvec->gate_set_seq_latched(seq, latched); // only the mask's values change: graphs stay
+}
+
+llama_pos llama_context::get_adapter_cvec_gate_first_open(llama_seq_id seq, llama_pos from, int32_t * place) const {
+    if (place) {
+        *place = -1;
+    }
+    auto it = gate_stats.find(seq);
+    if (it == gate_stats.end()) {
+        return -1;
+    }
+    const gate_seq_stats & st = it->second;
+    llama_pos end = (llama_pos) st.seen.size() - 1;
+    if (memory) {
+        end = std::min(end, memory->seq_pos_max(seq));
+    }
+    for (llama_pos pos = std::max<llama_pos>(0, from); pos <= end; pos++) {
+        if (!st.seen[pos]) {
+            continue;
+        }
+        const uint64_t * b = st.open.data() + (size_t) pos * st.n_words;
+        for (size_t w = 0; w < st.n_words; w++) {
+            if (b[w] != 0) {
+                if (place) {
+                    int32_t bit = 0;
+                    while (((b[w] >> bit) & 1) == 0) {
+                        bit++; // no __builtin_ctzll: MSVC builds this too
+                    }
+                    *place = (int32_t) (w * 64 + bit);
+                }
+                return pos;
+            }
+        }
+    }
+    return -1;
+}
+
 void llama_context::reset_adapter_cvec_gate_stats(llama_seq_id seq) {
     if (seq < 0) {
         gate_stats.clear();
@@ -7838,6 +7882,28 @@ void llama_reset_adapter_cvec_gate_stats(
         llama_context * ctx,
          llama_seq_id   seq_id) {
     ctx->reset_adapter_cvec_gate_stats(seq_id);
+}
+
+llama_pos llama_get_adapter_cvec_gate_first_open(
+        llama_context * ctx,
+         llama_seq_id   seq_id,
+            llama_pos   from,
+              int32_t * place) {
+    return ctx->get_adapter_cvec_gate_first_open(seq_id, from, place);
+}
+
+// Lamplight 0449 refusal-gate-latch
+void llama_set_adapter_cvec_gate_latch(
+        llama_context * ctx,
+                 bool   on) {
+    ctx->set_adapter_cvec_gate_latch(on);
+}
+
+void llama_set_adapter_cvec_gate_seq_latched(
+        llama_context * ctx,
+         llama_seq_id   seq_id,
+                 bool   latched) {
+    ctx->set_adapter_cvec_gate_seq_latched(seq_id, latched);
 }
 
 int32_t llama_set_adapter_cvec(

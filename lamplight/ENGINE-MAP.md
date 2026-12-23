@@ -1908,6 +1908,28 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0398).
 - **Tests:** `lamplight/tests/grad-stats.py` ("save, many weights").
 
+### 0449-refusal-gate-latch: the refusal dial decides once from the prompt, then the whole reply has the gate or none (off)
+- **Why:** Models (handoffs #104): 0440's cuts did not stop refusals, but its thresholds told harmful from harmless prompts.
+- **How, engine:** `src/llama-adapter.{h,cpp}`: `gate_latch`, `gate_latched` (seq ids), `gate_set_latch`,
+  `gate_set_seq_latched`; `gate_apply` in latch mode: relu(c) times a per-token mask (thresholds only count). `gate_set`
+  clears it. `src/llama-graph.{h,cpp}`: `llm_graph_input_gate_latch` (`gate_latch`, `gate_latch_out` for output-only rows,
+  filled from the marked seqs; skips a tensor with no buffer), made once in `build_cvec`. `src/llama-context.{h,cpp}`:
+  `set_adapter_cvec_gate_latch` (reserve), `set_adapter_cvec_gate_seq_latched` (input values only),
+  `get_adapter_cvec_gate_first_open` (first open position from `from`, up to `seq_pos_max`). `include/llama.h`: the three.
+- **How, server:** `tools/server/server-context.cpp`: `server_slot` `refusal_kv_mode/_trip/_place` (how the memory was
+  read), `refusal_latched`, `refusal_trip_*`, `refusal_reread`, `refusal_answer_scan`; `prompt_save` refuses latched memory,
+  `prompt_load` and `prompt_clear` reset the mode. `refusal_latch_begin` (after the cache/checkpoint n_past, before
+  `pos_next`) caps reuse; `refusal_latch_check_prompts` (in `update_slots` after each decode, before the `n_cmpl` copy)
+  drops and re-reads a tripped prompt; `refusal_latch_check_answer` (writing slots, before their batch); `refusal_mark`
+  (target and MTP guesser). `set_refusal`: `cut` latch, `latch_in_answer`. Slot save/restore: `<file>.refusal`.
+  `refusal_gate_end`: `latched`, `trip`. `server-task.{h,cpp}` `server_prompt_cache::replaced`.
+- **Tool:** `lamplight/tools/refusal-calibrate.py --harmful` (places that separate, halfway thresholds, 1e30 elsewhere).
+- **Upstream files:** `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`,
+  `tools/server/server-context.cpp`, `tools/server/server-task.{h,cpp}`.
+- **Re-check on rebase:** the `n_past` block in `update_slots` (cache reuse, checkpoints) still ends before `pos_next`; the
+  `n_cmpl` child copy still follows decode; `server_prompt_cache::load` still moves the found prompt in one place.
+- **Tests:** `lamplight/tests/refusal-dial.py`, `lamplight/tests/refusal-dial-step.cpp`.
+
 ### 0440-refusal-gate-threshold: the refusal dial opens only above a threshold per place, and says when it opened (off)
 - **Why:** Models (handoffs #104): 0329's gate moved every row with x.r > 0, so ordinary answers moved; a closed gate must be stock.
 - **How, engine:** `src/llama-adapter.{h,cpp}`: `gate_thr` (per place) and `gate_whole`; `gate_apply` makes

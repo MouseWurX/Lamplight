@@ -809,6 +809,28 @@ extern "C" {
             struct llama_context * ctx,
                     llama_seq_id   seq_id);
 
+    // Lamplight 0449 refusal-gate-latch: with latch on, the gate set by llama_set_adapter_cvec_gate changes nothing
+    // (every row x - 0 = x; the thresholds only count, see llama_get_adapter_cvec_gate_stats) except in the tokens of
+    // sequences marked latched, which get the 0329 gate: x -= s * max(0, c) * r. Several sequences in one batch each
+    // keep their own state. Each gate set turns latch off and clears the marks.
+    LLAMA_API void llama_set_adapter_cvec_gate_latch(
+            struct llama_context * ctx,
+                            bool   on);
+
+    // seq_id < 0 clears every mark
+    LLAMA_API void llama_set_adapter_cvec_gate_seq_latched(
+            struct llama_context * ctx,
+                    llama_seq_id   seq_id,
+                            bool   latched);
+
+    // the first position >= from (up to the sequence's last) where the gate opened since the last stats reset, and the
+    // first place it opened at there (place may be NULL); -1 when none
+    LLAMA_API llama_pos llama_get_adapter_cvec_gate_first_open(
+            struct llama_context * ctx,
+                    llama_seq_id   seq_id,
+                       llama_pos   from,
+                         int32_t * place);
+
     // Turn MoE experts on or off without reloading the model.
     // keep has n_layer x n_expert values, layer by layer: 0 = off, other = on.
     // Each layer must keep at least n_expert_used experts. keep = NULL turns all experts on.

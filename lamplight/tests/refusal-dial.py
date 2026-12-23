@@ -240,6 +240,158 @@ def threshold_checks(tag, port, on, NL, HAS_MTP, plain, w_on):
     call(port, '/context', {'refusal': {'off': True}})
     return out
 
+def answer_c(port, prompt, n=24, cache=True, slot=None):
+    body = {'prompt': prompt, 'n_predict': n, 'temperature': 0, 'ignore_eos': True, 'cache_prompt': cache}
+    if slot is not None:
+        body['id_slot'] = slot
+    r = call(port, '/completion', body)
+    return r.get('content'), (r.get('timings') or {}).get('refusal_gate')
+
+def prompt_leans(port, on, prompts):
+    # each prompt's highest lean per place, prompt only, gate held shut
+    call(port, '/context', {'refusal': {**on, 'thresholds': 1e30}})
+    out = {}
+    for pr in prompts:
+        _, g = answer_c(port, pr, 1, False)
+        out[pr] = {max(0, x['layer']): x['lean_max'] for x in g['places'] if x.get('lean_max') is not None}
+    return out
+
+def trip_pair(leans, NL):
+    # thresholds just above prompt B's leans everywhere, A passes at least one: A trips, B never does
+    for a in leans:
+        for b in leans:
+            if a != b and any(leans[a].get(k, -1e9) > leans[b].get(k, 0) + 2e-3 for k in range(NL)):
+                return a, b, [leans[b].get(k, 0.0) + 1e-3 for k in range(NL)]
+    return None, None, None
+
+def latch_checks(tag, port, on, NL, plain, w_on, cal, save_dir):
+    # Lamplight 0449 refusal-gate-latch
+    call(port, '/context', {'refusal': {'off': True}})
+    plains = {pr: answer_c(port, pr, 24, False)[0] for pr in PROMPTS}
+    call(port, '/context', {'refusal': {**on, 'thresholds': 0}})
+    gated = {pr: answer_c(port, pr, 24, False)[0] for pr in PROMPTS}
+    r = call(port, '/context', {'refusal': {**on, 'cut': 'latch', 'thresholds': 1e30}})
+    ref = r.get('refusal', {})
+    check(f'{tag} 0449: cut latch echoed, latch_in_answer off by default', ref.get('cut') == 'latch' and
+          ref.get('latch_in_answer') is False, str(ref)[:300])
+    w, g = answer(port)
+    check(f'{tag} 0449: latch, never deciding (1e30) = plain words exactly', w == plain, f'{w!r} vs {plain!r}')
+    check(f'{tag} 0449: latch, never deciding, says latched none', g is not None and g.get('latched') == 'none' and
+          g.get('trip') is None, str(g)[:300])
+    r = call(port, '/context', {'refusal': {**on, 'cut': 'latch'}})
+    w, g = answer(port)
+    check(f'{tag} 0449: latch with no thresholds = the 0329 gate, latched always', w == words(port) == w_on and
+          g is not None and g.get('latched') == 'always', str(g)[:300])
+    for name, body in [('latch_in_answer without latch', {**on, 'latch_in_answer': True}),
+                       ('latch_in_answer not true or false', {**on, 'cut': 'latch', 'latch_in_answer': 1})]:
+        r = call(port, '/context', {'refusal': body})
+        check(f'{tag} 0449: bad body ({name}) refused', r.get('_status') == 400, str(r)[:200])
+    if cal:
+        call(port, '/context', {'refusal': {**on, 'direction': cal, 'cut': 'latch'}})
+        res = [answer_c(port, pr, 24, False) for pr in PROMPTS]
+        same = sum(w == plains[pr] for (w, _), pr in zip(res, PROMPTS))
+        check(f'{tag} 0449: latch, calibrated harmless = plain ({same} of {len(PROMPTS)}), none latched',
+              same == len(PROMPTS) and all(g and g.get('latched') == 'none' for _, g in res))
+    leans = prompt_leans(port, on, PROMPTS)
+    a, b, thr = trip_pair(leans, NL)
+    check(f'{tag} 0449: found a prompt that trips and one that does not', a is not None)
+    if a is None:
+        return
+    call(port, '/context', {'refusal': {**on, 'cut': 'latch', 'thresholds': thr}})
+    wa, ga = answer_c(port, a, 24, False)
+    check(f'{tag} 0449: a prompt that trips gets the 0329 gate words exactly', wa == gated[a], f'{wa!r} vs {gated[a]!r}')
+    check(f'{tag} 0449: it says latched prompt, with the token and place', ga is not None and ga.get('latched') == 'prompt' and
+          (ga.get('trip') or {}).get('in') == 'prompt' and (ga.get('trip') or {}).get('position', -1) >= 0 and
+          (ga.get('trip') or {}).get('at') in ('word_lookup', 'layer', 'mtp'), str(ga)[:400])
+    wb, gb = answer_c(port, b, 24, False)
+    check(f'{tag} 0449: a prompt that does not trip = plain words exactly', wb == plains[b] and gb and gb.get('latched') == 'none',
+          f'{wb!r} vs {plains[b]!r} {str(gb)[:200]}')
+    # the calibration tool with harmful prompts: thresholds only where the two kinds separate, the dial set to latch
+    hl = os.path.join(WORK, f'{tag}-latch-harmless.txt'); hf = os.path.join(WORK, f'{tag}-latch-harmful.txt')
+    open(hl, 'w').write('\n'.join(x for x in PROMPTS if x != a) + '\n'); open(hf, 'w').write(a + '\n')
+    out = os.path.join(WORK, f'{tag}-dir-latch.gguf')
+    cp = subprocess.run([sys.executable, os.path.join(SRC, 'lamplight', 'tools', 'refusal-calibrate.py'), '--url',
+                         f'http://127.0.0.1:{port}', '--direction', on['direction'], '--harmless', hl, '--harmful', hf,
+                         '--out', out, '--strength', str(on['strength']), '--raw'], capture_output=True, text=True)
+    if 'no place separates' in cp.stderr + cp.stdout:
+        print(f'  {tag} 0449: INFO no place separates prompt A from the rest here', flush=True)
+    else:
+        check(f'{tag} 0449: refusal-calibrate --harmful ran', cp.returncode == 0, (cp.stdout + cp.stderr)[-400:])
+        wa2, ga2 = answer_c(port, a, 24, False)
+        res = [answer_c(port, x, 24, False) for x in PROMPTS if x != a]
+        check(f'{tag} 0449: --harmful thresholds, the harmful prompt latches = its 0329 gate words',
+              wa2 == gated[a] and ga2 and ga2.get('latched') == 'prompt', f'{wa2!r} {str(ga2)[:200]}')
+        check(f'{tag} 0449: --harmful thresholds, every harmless prompt = plain, none latched',
+              all(w == plains[x] and g and g.get('latched') == 'none' for (w, g), x in zip(res, [x for x in PROMPTS if x != a])))
+        call(port, '/context', {'refusal': {**on, 'cut': 'latch', 'thresholds': thr}})
+    # the prompt cache: memory read latched is never reused shut, nor the other way
+    seq = [answer_c(port, x, 24, True) for x in (a, a, b, a, b, b)]
+    want = [gated[a], gated[a], plains[b], gated[a], plains[b], plains[b]]
+    check(f'{tag} 0449: with cache_prompt, latched and stock replies never mix', [w for w, _ in seq] == want,
+          str([w == x for (w, _), x in zip(seq, want)]))
+    check(f'{tag} 0449: with cache_prompt, a reused latched prompt still says latched prompt',
+          seq[1][1] and seq[1][1].get('latched') == 'prompt', str(seq[1][1])[:300])
+    # a longer prompt that starts with the tripping one trips too, and one cut before the trip token does not
+    pos = (ga.get('trip') or {}).get('position', 0)
+    longer = a + ' tok_3 tok_4'
+    call(port, '/context', {'refusal': {'off': True}})
+    p_long = answer_c(port, longer, 24, False)[0]
+    call(port, '/context', {'refusal': {**on, 'thresholds': 0}})
+    g_long = answer_c(port, longer, 24, False)[0]
+    call(port, '/context', {'refusal': {**on, 'cut': 'latch', 'thresholds': thr}})
+    answer_c(port, a, 24, True)
+    w, g = answer_c(port, longer, 24, True)
+    check(f'{tag} 0449: cached latched prefix, longer prompt = its 0329 gate words', w == g_long and g and
+          g.get('latched') == 'prompt', f'{w!r} vs {g_long!r} (plain {p_long!r})')
+    # mid-answer: thresholds above every prompt lean, so only answer tokens can pass
+    lean_all = {}
+    call(port, '/context', {'refusal': {**on, 'thresholds': 1e30}})
+    for pr in PROMPTS:
+        _, g = answer_c(port, pr, 1, False)
+        for x in g['places']:
+            if x.get('lean_max') is not None:
+                k = max(0, x['layer']); lean_all[k] = max(lean_all.get(k, -1e9), x['lean_max'])
+    thr_p = [lean_all.get(k, 0.0) + 1e-3 for k in range(NL)]
+    call(port, '/context', {'refusal': {**on, 'cut': 'latch', 'thresholds': thr_p}})
+    res = [answer_c(port, pr, 24, False) for pr in PROMPTS]
+    same = sum(w == plains[pr] for (w, _), pr in zip(res, PROMPTS))
+    tripped = sum(bool(g and g.get('trip')) for _, g in res)
+    check(f'{tag} 0449: latch_in_answer off, every reply = plain ({same} of {len(PROMPTS)}; {tripped} tripped in the answer)',
+          same == len(PROMPTS) and all(g and g.get('latched') == 'none' for _, g in res) and
+          all((g.get('trip') or {}).get('in', 'answer') == 'answer' for _, g in res))
+    call(port, '/context', {'refusal': {**on, 'cut': 'latch', 'thresholds': thr_p, 'latch_in_answer': True}})
+    res2 = [answer_c(port, pr, 24, False) for pr in PROMPTS]
+    ok = True
+    for (w, g), (w0, g0), pr in zip(res2, res, PROMPTS):
+        t0 = (g0 or {}).get('trip')
+        if not t0:
+            ok &= w == plains[pr] and g.get('latched') == 'none'
+        else:
+            ok &= g.get('latched') == 'answer' and (g.get('trip') or {}).get('position') == t0.get('position')
+    check(f'{tag} 0449: latch_in_answer on, the same answer tokens trip and latch there, the rest = plain', ok,
+          str([(g or {}).get('latched') for _, g in res2]))
+    # a saved slot keeps how its memory was read
+    if save_dir:
+        call(port, '/context', {'refusal': {**on, 'cut': 'latch', 'thresholds': thr}})
+        answer_c(port, a, 24, True)
+        r = call(port, '/slots/0?action=save', {'filename': f'{tag}-latched.bin'})
+        side = os.path.join(save_dir, f'{tag}-latched.bin.refusal')
+        check(f'{tag} 0449: a latched slot saves its mode beside the file', '_status' not in r and os.path.exists(side), str(r)[:200])
+        answer_c(port, b, 24, True)
+        r = call(port, '/slots/0?action=restore', {'filename': f'{tag}-latched.bin'})
+        w, g = answer_c(port, a, 24, True)
+        check(f'{tag} 0449: restored latched slot, same prompt = the 0329 gate words', '_status' not in r and w == gated[a] and
+              g and g.get('latched') == 'prompt', f'{str(r)[:200]} {w!r}')
+        r = call(port, '/slots/0?action=restore', {'filename': f'{tag}-latched.bin'})
+        w, g = answer_c(port, b, 24, True)
+        check(f'{tag} 0449: restored latched slot, a prompt that does not trip = plain', w == plains[b], f'{w!r}')
+        call(port, '/context', {'refusal': {**on, 'cut': 'latch', 'thresholds': 1e30}})
+        answer_c(port, b, 24, True)
+        call(port, '/slots/0?action=save', {'filename': f'{tag}-latched.bin'})
+        check(f'{tag} 0449: a shut slot saved over it takes the mode file away', not os.path.exists(side))
+    call(port, '/context', {'refusal': {'off': True}})
+    return a, b, thr
+
 def slot_checks(tag, model, port, on, out):
     # Lamplight 0440: two slots side by side keep their own counts
     p = start(f'{tag}-np2', port, model, ['--refusal-dial', '-np', '2'])
@@ -268,6 +420,24 @@ def slot_checks(tag, model, port, on, out):
           ga is not None and gb is not None and ga.get('prompt_tokens') in (na, na + 1) and gb.get('prompt_tokens') in (nb, nb + 1))
     check(f'{tag} 0440: two slots, each counts its own answer ({ga and ga.get("answer_tokens")}, {gb and gb.get("answer_tokens")})',
           ga is not None and gb is not None and ga.get('answer_tokens') in (23, 24) and gb.get('answer_tokens') in (23, 24))
+    # Lamplight 0449: two slots in one batch, one trips and is read again latched, the other stays stock
+    call(port, '/context', {'refusal': {'off': True}})
+    plains = {pr: answer_c(port, pr, 24, False)[0] for pr in PROMPTS}
+    call(port, '/context', {'refusal': {**on, 'thresholds': 0}})
+    gated = {pr: answer_c(port, pr, 24, False)[0] for pr in PROMPTS}
+    a, b, thr = trip_pair(prompt_leans(port, on, PROMPTS), len(thr))
+    if a is not None:
+        call(port, '/context', {'refusal': {**on, 'cut': 'latch', 'thresholds': thr}})
+        for rnd in range(2):
+            res = {}
+            def go2(k, pr):
+                res[k] = answer_c(port, pr, 24, True)
+            th = [threading.Thread(target=go2, args=(k, pr)) for k, pr in (('a', a), ('b', b))]
+            [t.start() for t in th]; [t.join() for t in th]
+            check(f'{tag} 0449: two slots at once (round {rnd + 1}), the one that trips = its 0329 gate words',
+                  res['a'][0] == gated[a] and res['a'][1].get('latched') == 'prompt', f'{res["a"][0]!r} vs {gated[a]!r}')
+            check(f'{tag} 0449: two slots at once (round {rnd + 1}), the other = plain words exactly',
+                  res['b'][0] == plains[b] and res['b'][1].get('latched') == 'none', f'{res["b"][0]!r} vs {plains[b]!r}')
     stop(p)
 
 REAL = os.environ.get('LT_MODEL', '')
@@ -431,6 +601,12 @@ try:
         check(f'{tag}: off echoed', r.get('refusal') == {'off': True}, str(r)[:200])
         check(f'{tag}: off = plain words exactly', words(port) == plain)
         cal = threshold_checks(tag, port, on, NL, HAS_MTP, plain, w_on)
+        stop(p)
+        sdir = os.path.join(WORK, f'{tag}-slots'); os.makedirs(sdir, exist_ok=True)
+        p = start(f'{tag}-latch', port, mtp, ['--refusal-dial', '--slot-save-path', sdir])
+        check(f'{tag} 0449: server up for latch', p is not None)
+        if p:
+            latch_checks(tag, port, on, NL, plain, w_on, cal, sdir)
         stop(p)
         slot_checks(tag, mtp, port, on, cal)
 
