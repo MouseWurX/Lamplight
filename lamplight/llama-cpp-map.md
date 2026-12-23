@@ -32,7 +32,7 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 
 Not touched by us: `ggml-cann`, `ggml-musa` and the other backends not in the table (Metal, WebGPU, Hexagon,
 OpenCL, SYCL and HIP get only small changes from 0100, 0130, 0133, 0136 and 0139), `tools/` apart from the server, `mtmd`, `quantize` and `rpc`, `examples/`, `docs/`, `ci/`.
-The web UI (`tools/ui`) only by 0298 (no data out), and since 0298 the release builds it from our source instead of upstream's
+The web UI (`tools/ui`) only by 0298 (no data out) and 0448 (our logo), and since 0298 the release builds it from our source instead of upstream's
 prebuilt copy (see "Where the engine can reach the network").
 
 ## The files that matter most
@@ -131,6 +131,7 @@ These aren't in llama.cpp at all; they come only from our patches.
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
 - `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
 - `lamplight/ci/build-ui.sh`: builds the web UI from our source for releases (0298).
+- `tools/ui/src/lib/assets/brand/`, `tools/ui/scripts/brand-favicons.ts`, `tools/ui/pwa-assets*.config.ts`, `tools/ui/src/lib/components/app/misc/Logo.svelte` (0448): the Lamplight logo in the web UI; `media/lamplight-name-*.svg` is the README's.
 - `lamplight/ci/brainengine-json.sh` (0337): writes `bob-brainengine.json` beside llama-server in every download and desktop engine folder (Bob reads the build from it). No llama.cpp file changes.
 - `.github/workflows/lamplight.yml` `detect` / `linux` Pack (0359): Linux CUDA built with the oldest official Ubuntu CUDA build (12.8 at b12359), pack fails on another `libcudart` major; `brainengine-json.sh` adds `"cuda"`. No llama.cpp file changes.
 - `.github/workflows/mirror-next.yml`, `lamplight/handoffs/one-main-branch.md` (0357): `lamplight` is the one main branch; `lamplight-next` mirrors it for old readers. No llama.cpp file changes.

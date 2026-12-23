@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="media/lamplight-name-dark.svg">
+    <img alt="Lamplight" src="media/lamplight-name-light.svg" width="420">
+  </picture>
+</p>
+
 # Lamplight
 
 Lamplight is a speed-focused build of [llama.cpp](https://github.com/ggml-org/llama.cpp): llama.cpp **b12359**

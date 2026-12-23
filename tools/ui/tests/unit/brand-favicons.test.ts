@@ -1,11 +1,10 @@
-import { BRAND_FAVICONS, writeBrandFavicons } from '../../scripts/brand-favicons';
+import { APP_ICON_SOURCE, BRAND_FAVICONS, writeBrandFavicons } from '../../scripts/brand-favicons';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-const require = createRequire(import.meta.url);
+const BRAND_DIR = resolve(process.cwd(), 'src/lib/assets/brand');
 
 describe('writeBrandFavicons', () => {
 	let tmpDir: string;
@@ -18,20 +17,19 @@ describe('writeBrandFavicons', () => {
 		rmSync(tmpDir, { force: true, recursive: true });
 	});
 
-	it("writes llama-brand's light and dark favicons unchanged", () => {
+	it('writes the Lamplight logo files unchanged', () => {
 		writeBrandFavicons(tmpDir);
 
-		for (const [fileName, specifier] of Object.entries(BRAND_FAVICONS)) {
+		for (const [fileName, source] of Object.entries(BRAND_FAVICONS)) {
 			expect(readFileSync(join(tmpDir, fileName), 'utf-8')).toBe(
-				readFileSync(require.resolve(specifier), 'utf-8')
+				readFileSync(join(BRAND_DIR, source), 'utf-8')
 			);
 		}
 	});
 
-	it('draws the light favicon in ink and the dark one in light', () => {
-		writeBrandFavicons(tmpDir);
-
-		expect(readFileSync(join(tmpDir, 'favicon.svg'), 'utf-8')).toContain('fill="#111111"');
-		expect(readFileSync(join(tmpDir, 'favicon-dark.svg'), 'utf-8')).toContain('fill="#FAFAFA"');
+	it('gives tabs the small logo and the install icons the one with the light burst', () => {
+		expect(BRAND_FAVICONS['favicon.svg']).toBe('lamplight-small.svg');
+		expect(BRAND_FAVICONS['favicon-dark.svg']).toBe('lamplight-small.svg');
+		expect(BRAND_FAVICONS[APP_ICON_SOURCE]).toBe('lamplight.svg');
 	});
 });

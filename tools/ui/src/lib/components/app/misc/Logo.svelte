@@ -1,8 +1,5 @@
 <script>
-	import icon from 'llama-brand/logo/svg/icon/icon-light.svg?raw';
-
-	// llama-brand draws the icon in its ink; currentColor lets it follow the text colour.
-	const logoMark = icon.replace(/fill="#[0-9a-f]{3,8}"/gi, 'fill="currentColor"');
+	import logoMark from '$lib/assets/brand/lamplight-small.svg?raw';
 
 	let { class: className = '', style = '' } = $props();
 </script>

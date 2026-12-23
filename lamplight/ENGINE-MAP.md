@@ -2535,6 +2535,13 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Files:** `.github/workflows/mirror-next.yml` (new: `lamplight-next` follows `lamplight`, fast-forward only), `standin.yml` and `lamplight-newer.yml` (default ref `lamplight`; a `Standin: go` carried in by a merge into `lamplight` only builds), `lamplight/bench/standin/dispatch.mjs` (`SELF_BRANCH` default `lamplight`), `npc-runner.mjs` (`self_branch` default `lamplight`), `tool-limits-desktop.ps1`, `bench/batching/pod-bench.sh` (`LAMPLIGHT_REF`), `tools/capabilities.py` (wording), `lamplight/AGENTS.md`, `handoffs/one-main-branch.md`.
 - **On a rebase:** nothing. **Tests:** `ci/check-paths.sh`; `node --check` on both kit scripts.
 
+### 0448-lamplight-logo: our own logo in the README and the web UI (no engine change)
+- **Why:** the owner, Dec 23: Lamplight needs its own logo, a lamp and its light.
+- **Files:** `tools/ui/src/lib/assets/brand/lamplight.svg` (full logo) and `lamplight-small.svg` (no light burst, for 48 px and below); `media/lamplight-name-dark.svg` and `-light.svg` (logo and name, for the README).
+- **How:** `tools/ui/scripts/brand-favicons.ts` copies them into `static/` (upstream copied llama-brand's). `pwa-assets.config.ts` makes the install icons and splash screens from the full logo (`static/favicon-app.svg`, removed again by `make-icons-circular.js`, so no new page file and no new public address); `pwa-assets-dark.config.ts` makes both `.ico` files from the small one. `Logo.svelte` shows the small one in its own colours (upstream's followed the text colour).
+- **Re-check on rebase:** those five files; upstream's `llama-brand` package stays in `package.json`, unused, to keep the lock file the same.
+- **Tests:** `tools/ui/tests/unit/brand-favicons.test.ts`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
