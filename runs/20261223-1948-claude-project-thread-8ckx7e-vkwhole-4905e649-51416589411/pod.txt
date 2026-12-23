@@ -1,0 +1,4 @@
+pod rhgzypu7jogef1
+price 0.89
+minutes 31.9
+spent_usd_about 0.47
