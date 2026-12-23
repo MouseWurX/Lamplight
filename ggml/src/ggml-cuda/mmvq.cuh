@@ -19,6 +19,15 @@ void ggml_cuda_mul_mat_vec_q_group(ggml_backend_cuda_context & ctx, ggml_tensor 
 // whether ggml_cuda_mul_mat_vec_q_group has a kernel for this weight type
 bool ggml_cuda_mul_mat_vec_q_group_supports_type(ggml_type type);
 
+#define MMVQ_MAX_MOE_SUM_EXPERTS 16 // Lamplight 0436: max. experts per token of the kernel below, one warp each.
+
+// Lamplight 0436: mm is the down projection of an expert layer (MUL_MAT_ID in the MMVQ path, 2 or more tokens); writes the sum over its
+// experts times their routing weights to dst, bit for bit what the two separate kernels write.
+void ggml_cuda_mul_mat_vec_q_moe_sum(ggml_backend_cuda_context & ctx, const ggml_tensor * mm, const ggml_tensor * weights, ggml_tensor * dst);
+
+// whether ggml_cuda_mul_mat_vec_q_moe_sum has a kernel for this weight type
+bool ggml_cuda_mul_mat_vec_q_moe_sum_supports_type(ggml_type type);
+
 void ggml_cuda_op_mul_mat_vec_q(
     ggml_backend_cuda_context & ctx,
     const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst, const char * src0_dd_i, const float * src1_ddf_i,

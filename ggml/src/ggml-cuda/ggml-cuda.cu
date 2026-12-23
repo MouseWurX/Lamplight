@@ -6368,6 +6368,52 @@ static void ggml_cuda_put_expert_views_first(ggml_cgraph * cgraph) {
     }
 }
 
+// Lamplight 0436 moe-down-sum: off unless GGML_CUDA_MOE_DOWN_SUM=1. The down products of an expert layer and the weighted sum
+// over the experts in one kernel, for the rounds of 2 or more tokens that mul_mat_vec_q_moe runs: there the sums of each
+// expert come out the same bit for bit. A round of one token runs a kernel that adds up in another order, so it stays apart.
+static bool ggml_cuda_moe_down_sum_on() {
+    static const bool on = ggml_cuda_env_flag("GGML_CUDA_MOE_DOWN_SUM");
+    return on;
+}
+
+// by checks that do not depend on the batch size, for graph_optimize too
+static bool ggml_cuda_match_moe_down_sum(const ggml_cgraph * cgraph, int i, ggml_cuda_moe_weighted_reduction_match & match) {
+    const ggml_tensor * mm = cgraph->nodes[i];
+    if (!ggml_cuda_moe_down_sum_on() || mm->op != GGML_OP_MUL_MAT_ID || i + 1 >= cgraph->n_nodes || cgraph->nodes[i + 1]->op != GGML_OP_MUL ||
+            !ggml_cuda_match_moe_weighted_reduction(cgraph, i + 1, match) || match.experts != mm || match.expert_scale != nullptr) {
+        return false;
+    }
+    return ggml_node_has_n_uses(cgraph, i, 1) && ggml_cuda_mul_mat_vec_q_moe_sum_supports_type(mm->src[0]->type) &&
+        !ggml_cuda_is_flyx(mm->src[0]) && mm->src[2]->ne[0] <= MMVQ_MAX_MOE_SUM_EXPERTS;
+}
+
+static int ggml_cuda_try_fuse_moe_down_sum(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    ggml_cuda_moe_weighted_reduction_match match;
+    if (!ggml_cuda_match_moe_down_sum(cgraph, i, match)) {
+        return 0;
+    }
+    const ggml_tensor * mm   = cgraph->nodes[i];
+    const ggml_tensor * src0 = mm->src[0];
+    const ggml_tensor * ids  = mm->src[2];
+    if (ids->ne[1] < 2 || ids->nb[0] != sizeof(int32_t) || src0->ne[3] != 1 || mm->src[1]->ne[3] != 1 || !cuda_ctx->stream_context().concurrent_events.empty() ||
+            ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE || !ggml_cuda_should_fuse_mul_mat_vec_q(mm)) {
+        return 0;
+    }
+    // the kernel reads the ids and the weights while it writes; the input was quantized to a buffer of its own before
+    const auto overlap = [](const ggml_tensor * a, const ggml_tensor * b) {
+        const char * a0 = (const char *) a->data;
+        const char * b0 = (const char *) b->data;
+        return a0 < b0 + ggml_nbytes(b) && b0 < a0 + ggml_nbytes(a);
+    };
+    if (overlap(match.dst, ids) || overlap(match.dst, match.weights)) {
+        return 0;
+    }
+    static std::once_flag noted;
+    std::call_once(noted, [&] { GGML_LOG_INFO("Lamplight 0436 moe-down-sum: down and sum in one kernel (%s, %s)\n", mm->name, ggml_type_name(src0->type)); });
+    ggml_cuda_mul_mat_vec_q_moe_sum(*cuda_ctx, mm, match.weights, match.dst);
+    return match.node_count;
+}
+
 static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
 
     if (ggml_cuda_fusion_disabled()) {
@@ -6403,6 +6449,10 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
     }
 
     ggml_tensor * node = cgraph->nodes[i];
+
+    if (int n = ggml_cuda_try_fuse_moe_down_sum(cuda_ctx, cgraph, i)) { // Lamplight 0436
+        return n;
+    }
 
     // trellis fork: an MLP's up/gate, swiglu and down as one chain; consecutive coded linears of one x as an input group
     if (node->op == GGML_OP_TRELLIS && node->src[7] == nullptr && cuda_ctx->stream_context().concurrent_events.empty() &&
@@ -7718,6 +7768,10 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
             }
 
             ggml_cuda_moe_weighted_reduction_match match;
+            if (ggml_cuda_match_moe_down_sum(cgraph, i, match)) { // Lamplight 0436: the fused kernel reads the ids until the sum is written
+                params->add_alloc_dep(params->user_data, cgraph->nodes[i]->src[2], match.dst);
+            }
+            match = {};
             if (ggml_cuda_match_moe_weighted_reduction(cgraph, i, match)) {
                 params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(match.experts), match.dst);
                 params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(match.weights), match.dst);

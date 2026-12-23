@@ -1747,6 +1747,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's own shader once `BASE` has it: keep the block tables per slot (`n_tab`, 0420) and the 16-byte fill.
 - **Tests:** `test-backend-ops -o TOP_K_MASK`, `lamplight/tests/hc-gate-mask.py`.
 
+### 0434-mv-group, 0435-cache-gate-up, 0436-moe-down-sum: fewer launches per layer on CUDA (all off by default)
+- **Where:** `ggml/src/ggml-cuda/mmvq.cu`: `mul_mat_vec_q`'s `group_t` pack, `mmvq_should_use_small_k`, `mul_mat_vec_q_group_*`, `ggml_cuda_mul_mat_vec_q_group` (0434); `mul_mat_vec_q_moe_sum`, `ggml_cuda_mul_mat_vec_q_moe_sum` (0436). `ggml-cuda.cu` before `ggml_cuda_try_fuse`: `ggml_cuda_try_fuse_mul_mat_vec_q_group`, `ggml_cuda_fusion_reorder_mul_mat_vec_q` (0434), `ggml_cuda_put_expert_views_first` (0435), `ggml_cuda_match_moe_down_sum`, `ggml_cuda_try_fuse_moe_down_sum` (0436); the calls at the start of `ggml_backend_cuda_graph_optimize` and in `ggml_cuda_try_fuse`.
+- **Relies on:** 0434: an op that writes memory its result doesn't view is a `GGML_OP_CUSTOM` (0366's fills) or AdamW, which stop the reorder. 0436: `mul_mat_vec_q_moe` and `moe_weighted_reduction_f32` keep their loop and order; change one and the fused kernel must follow, or the words differ.
+- **Re-check on rebase:** drop 0434 for upstream's once `BASE` has #34307, and keep the FLYX and hint checks.
+- **Tests:** `test_mul_mat_group`, `test_moe_down_sum`, `test_moe_gate_up` in `tests/test-backend-ops.cpp`.
+
 ### 0433-vk-moe-fuse: an expert layer in two kernels (GGML_VK_MOE_FUSE=1)
 - **Where:** new shaders `vulkan-shaders/mul_mat_vec_moe.comp` and `mul_mat_vec_moe_dot.glsl`, `dequantize4` for q2_K, q3_K, q5_K and q6_K in `dequant_funcs.glsl`, variants in `vulkan-shaders-gen.cpp`; `ggml-vulkan-push-constants.h` `vk_op_moe_vec_push_constants`; `ggml-vulkan-types.h` `vk_moe_vec_key`, `vk_moe_fusion`, the patterns, `pipeline_moe_vec`, `fused_moe`; `ggml-vulkan.cpp` `ggml_vk_moe_vec_shader` before `ggml_vk_load_shaders`, `ggml_vk_moe_*` before `ggml_vk_mul_mat_vec_id_q_f16`, the match in `ggml_backend_vk_graph_compute`, the dispatch in the MUL_MAT and MUL_MAT_ID cases, `moe_chain` and the weight views put first in `ggml_vk_graph_optimize`.
 - **Relies on:** the node order of `build_moe_ffn`: gate and up products, GLU; down product, MUL by the weights, one VIEW per expert, ADDs. A MUL by a weight scale, a LoRA or the processor's share of the experts ends the chain and the separate kernels run.
