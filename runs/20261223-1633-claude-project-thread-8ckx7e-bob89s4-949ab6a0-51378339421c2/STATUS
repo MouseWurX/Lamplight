@@ -3,3 +3,11 @@ kit-pinned 16:33:49
 pin-fetch 16:33:50
 pin-run 16:33:50
 card size test: pod D, card NVIDIA A40, tiers t48, cap $1.75, kit and Bob c3a43a04d506b5f24aa25dda148e8fadeb74262b, engine lamplight-54b12359
+result path: first live delta written (164d8c5d1527); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: NVIDIA A40, 46068 MiB, 595.112.13, 8.6
+pod: 96 vCPU, 503 GB RAM, disk free 90G, rate $?/h, cap $1.75
+vulkan: no NVIDIA ICD file in the image; wrote one for the mounted driver /lib/x86_64-linux-gnu/libGLX_nvidia.so.0
+vulkan: NVIDIA A40, driver 595.112.13, 2 Vulkan device(s)
+vulkan: NOTE more than one Vulkan device; the engine uses the first, which must be the card (checked in each row)
+engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob c3a43a04d506b5f24aa25dda148e8fadeb74262b pins lamplight-51b12359)
+Bob 1.5.256 at c3a43a04d506b5f24aa25dda148e8fadeb74262b, engine pin MouseWurX/Lamplight lamplight-54b12359
