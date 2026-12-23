@@ -2160,7 +2160,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 ### 0478-guesser-room: the plan counts the guesser's hidden rows and draft head (on)
 - **Where:** `src/llama-context.cpp` `memory_breakdown` (`buf_h_nextn_dev`, and for an MTP context the draft head and, in a measuring load, the rows to come); `src/llama-model.{h,cpp}` `can_output_sign` (split from `make_output_sign`), `output_sign_size`. Readers: `guppi_add_guesser` and `guppi_card_check` in `tools/server/server-guppi.cpp`, the fit in `common/fit.cpp`.
 - **Relies on:** `h_nextn_dev_alloc`'s size (`n_embd_out` x (`n_batch` + `n_seq_max`), F32) and `common_speculative`'s rule for rows on the card: one trained head with its own chat memory (not Gemma 4's assistant, not several heads).
-- **Words:** same; only the expert cache or the chat gets smaller.
+- **Words:** on CUDA they differ from before the change (another cache size) and repeat; the same on Vulkan (card run, Dec 23). Only the expert cache or the chat gets smaller.
 - **Re-check on rebase:** any new buffer an MTP guesser makes on the card must be counted here.
 - **Tests:** `lamplight/tests/guppi-mtp.py` (the wide-vocabulary rows).
 
