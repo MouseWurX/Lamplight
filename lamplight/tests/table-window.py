@@ -7,6 +7,7 @@
 # made by llama.cpp's own tests/test-llama-archs, with sparse attention forced on (top_k 64) and a longer context.
 import os, subprocess, sys, tempfile
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: table-window.py <llama.cpp checkout, built> [work folder]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='tw-')
 BIN = os.path.join(SRC, 'build', 'bin')
 os.makedirs(WORK, exist_ok=True)

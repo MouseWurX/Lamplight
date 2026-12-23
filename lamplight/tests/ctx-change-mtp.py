@@ -14,6 +14,7 @@
 #   python3 lamplight/tests/ctx-change-mtp.py <llama.cpp checkout with the patches, built with GGML_RPC=ON and LLAMA_BUILD_TESTS=ON> [work folder] [build folder, default build]
 import json, os, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: ctx-change-mtp.py <llama.cpp checkout, built> [work folder] [build folder]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='ctxmtp-')
 BUILD = sys.argv[3] if len(sys.argv) > 3 else 'build'
 # CTX_FIT=1: no -ngl, so the fit places the brain (Bob's default); 0087 then keeps that placement on a switch

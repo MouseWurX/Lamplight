@@ -232,7 +232,8 @@ the numbers came out too high. The tables above use a fresh server per answer. P
 | Map of llama.cpp itself, and which parts we touch | [lamplight/llama-cpp-map.md](lamplight/llama-cpp-map.md) |
 | Tested hardware, models and speeds | [lamplight/TESTED.md](lamplight/TESTED.md) |
 | Everything else Lamplight adds (checks, bench kits, CI, tools) | [lamplight/README.md](lamplight/README.md) |
-| llama.cpp's own README | [README-llama.cpp.md](README-llama.cpp.md) |
+| llama.cpp's files, with our patches in them (build from here) | [llama.cpp/](llama.cpp/) |
+| llama.cpp's own README | [llama.cpp/README.md](llama.cpp/README.md) |
 
 Release names are `lamplight-<N>b<llama.cpp build>`, so 54 on b12359 is `lamplight-54b12359`. Releases are made by hand
 only: `.github/workflows/lamplight.yml` builds Windows x64 and Linux x64 (CPU, CUDA and Vulkan) when it is started.
@@ -248,6 +249,6 @@ writes every commit as a plain `.patch` file.
 
 MIT, like llama.cpp. llama.cpp is Copyright (c) 2023-2026 The ggml authors, and its licence is [LICENSE](LICENSE),
 unchanged. Lamplight's changes are by MouseWurX under the same licence. Some code comes from other projects under
-their own licences, kept next to it: FLYX's kernels (Apache-2.0, `ggml/src/ggml-cuda/flyx/`), libtrellis (Apache-2.0,
-`ggml/src/ggml-cuda/libtrellis/`) and exllamav3 (MIT, `licenses/LICENSE-exllamav3`). [PATCHES.md](lamplight/PATCHES.md) credits each idea we
+their own licences, kept next to it: FLYX's kernels (Apache-2.0, `llama.cpp/ggml/src/ggml-cuda/flyx/`), libtrellis (Apache-2.0,
+`llama.cpp/ggml/src/ggml-cuda/libtrellis/`) and exllamav3 (MIT, `llama.cpp/licenses/LICENSE-exllamav3`). [PATCHES.md](lamplight/PATCHES.md) credits each idea we
 ported.

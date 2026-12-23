@@ -92,6 +92,7 @@ const RUNS = [
   ['gpt-oss', null, 'gpt-oss', 'gptoss'],
 ];
 function build(tree, name) {
+  if (fs.existsSync(path.join(tree, 'llama.cpp', 'CMakeLists.txt'))) tree = path.join(tree, 'llama.cpp'); // Lamplight 0452
   const out = path.join(work, name);
   const inc = ['common', 'include', 'ggml/include', 'vendor'].flatMap((d) => ['-I', path.join(tree, d)]);
   const lib = path.join(tree, 'build', 'bin');
@@ -99,6 +100,7 @@ function build(tree, name) {
   return out;
 }
 function runAll(tree, bin, tag) {
+  if (fs.existsSync(path.join(tree, 'llama.cpp', 'CMakeLists.txt'))) tree = path.join(tree, 'llama.cpp'); // Lamplight 0452
   const res = {};
   for (const [tpl, vocab, tools, cases] of RUNS) {
     const o = path.join(work, `${tag}-${tpl}.json`);

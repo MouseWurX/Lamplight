@@ -3,7 +3,9 @@
 # that every IQ2_XXS / IQ2_XS / IQ2_S case gives the same bytes; prints both times.
 #   lamplight/tests/iq2-quantize-cache.sh <checkout with 0218, built> <checkout without, built> [rows] [cols]
 set -euo pipefail
-NEW=$(cd "$1" && pwd); OLD=$(cd "$2" && pwd); ROWS=${3:-512}; COLS=${4:-4096}
+NEW=$(cd "$1" && pwd); OLD=$(cd "$2" && pwd)
+# Lamplight 0452: a Lamplight checkout keeps llama.cpp's files (and the build) in llama.cpp/
+[ -f "$NEW/llama.cpp/CMakeLists.txt" ] && NEW="$NEW/llama.cpp"; [ -f "$OLD/llama.cpp/CMakeLists.txt" ] && OLD="$OLD/llama.cpp"; ROWS=${3:-512}; COLS=${4:-4096}
 HERE=$(cd "$(dirname "$0")" && pwd); WORK=$(mktemp -d)
 for side in NEW OLD; do
   d=${!side}

@@ -8,6 +8,7 @@
 # Every MTP row's words are compared with plain's in the same group (summarize.py). Then test-round-rows and
 # test-backend-ops on both backends. RUNS_LIST (optional): space-separated row/test names to do, default all.
 set -uo pipefail
+code_dir() { if [ -f "$1/llama.cpp/CMakeLists.txt" ]; then echo "$1/llama.cpp"; else echo "$1"; fi; }  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; KIT="${KIT:-/workspace/kit}"; mkdir -p "$OUT" "$W"
 # STANDIN_HOST=npc: the owner's own desktop (Windows, Git Bash inside a Visual Studio x64 prompt, started by npc-runner.mjs
 # through npc's job queue). No apt, no card hold (it IS the 16 GB card), builds and models kept in W between runs,
@@ -179,13 +180,13 @@ else
     if [ -n "$MEMK" ]; then JM=$(( MEMK / 1024 / 1024 / 6 )); [ "$JM" -lt 2 ] && JM=2; [ "$JM" -lt "$J" ] && J=$JM; fi
     echo "build jobs: $J each (cores $(nproc), memory ${MEMK:-?} KiB)"
   fi
-  ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
+  ( cmake -S "$(code_dir "$W/src")" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
     cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity test-refusal-dial > "$OUT/build-cu.log" 2>&1 &&
     { [ "$NPC" = 1 ] || nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1; } ) & bc=$!
   ( if [ "$NPC" = 1 ]; then VKLIB=""   # npc: its own Vulkan SDK (VULKAN_SDK)
     else mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
       SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; VKLIB="-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so"; fi
-    cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON $VKLIB > "$OUT/cmake-vk.log" 2>&1 &&
+    cmake -S "$(code_dir "$W/src")" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON $VKLIB > "$OUT/cmake-vk.log" 2>&1 &&
     cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity test-refusal-dial > "$OUT/build-vk.log" 2>&1 ) & bv=$!
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
   # the Vulkan shader files need a lot of memory per compiler: a build killed for memory gets one retry, 2 at a time
@@ -321,7 +322,7 @@ lt_glimmer() { # name bindir dev [model]
   [ -s "$GLM" ] && [ -s "$GLP" ] || { echo "$1: no Glimmer 1.5 files (see gl-download.log)" | tee "$OUT/$1.txt"; return 0; }
   command -v ffmpeg > /dev/null || apt-get install -y -qq ffmpeg > /dev/null 2>>"$OUT/apt.log"  # video frames (mtmd's ffmpeg helper)
   TO=2400 t "$1" python3 "$W/src/lamplight/tests/muse-glimmer-15-real.py" "$2" "$GLM" "$GLP" \
-    "$W/src/tools/mtmd/test-1.jpeg" "$W/src/tools/mtmd/test-3.mp4" "$W/$1" -dev "$3"
+    "$(code_dir "$W/src")/tools/mtmd/test-1.jpeg" "$(code_dir "$W/src")/tools/mtmd/test-3.mp4" "$W/$1" -dev "$3"
   cp "$W/$1/result.json" "$OUT/$1.result.json" 2>/dev/null; cp "$W/$1/server.log" "$OUT/$1.server.log" 2>/dev/null
   rm -rf "$W/$1"
 }

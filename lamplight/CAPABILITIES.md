@@ -78,8 +78,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Server and API](#server-and-api) (47)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (38)
 - [Loading, RAM and power](#loading-ram-and-power) (11)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (16)
-- [Other](#other) (31)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (20)
+- [Other](#other) (33)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -420,6 +420,10 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0360 standin-cards | a stand-in request picks its cards (Standin-Card, no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0409 cascade3-bench | Nemotron-Labs Cascade 3 on one rented card (stand-in kit, no engine change) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
 | 0451 readme-look | no engine change. The front README rewritten to match the WickTrim model cards (the owner, Dec 23): logo, badge row, headings a visitor... | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
+| 0453 standin-life | a chosen-card pod with its own cap lives by its real price (no engine change) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
+| 0455 standin-card-order | a request's own cards are tried card first, each on both clouds (no engine change) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
+| 0456 standin-one-pod | a chosen-card pod with its own cap gets no second pod (no engine change) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
+| 0458 standin-cpu-disk | a CPU pod asks for 80 GB of container disk (no engine change) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Other
 
@@ -455,6 +459,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0428 export-graph-ops-nextn | test-export-graph-ops takes --nextn (lab tool) | `--nextn` | no engine change | - | all | card | Lamplight | next only |
 | 0429 grad-stats-save | save() sizes its pool with each tensor's padding | `GGML_MEM_ALIGN` | ? | - | all | tests only (no card noted) | Lamplight | next only |
 | 0448 lamplight-logo | our own logo in the README and the web UI (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
+| 0452 root-cleanup | llama.cpp's files in `llama.cpp/`, a clean top folder (no engine change) | - | ? | - | all | ? (note says nothing) | upstream | not in a commit (notes only) |
+| 0454 replay-first-parent | moving to a newer llama.cpp goes one merged pull request at a time (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 | 0457 table-read-probe | test-table-read times scattered table reads (lab tool) | - | no engine change | - | all | card | Lamplight | next only |
 
 ## Removed patches

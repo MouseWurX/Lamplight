@@ -7,6 +7,7 @@
 # Needs torch + transformers (CPU is enough).
 import os, subprocess, sys, tempfile
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: grad-stats.py <checkout, built> [work folder]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='grad-stats-')
 os.makedirs(WORK, exist_ok=True)
 BIN = next(p for p in (os.path.join(SRC, 'build-cpu', 'bin'), os.path.join(SRC, 'build', 'bin')) if os.path.isdir(p))
@@ -186,7 +187,7 @@ compare(f'Q8_0 brain ({"/".join(qtypes)})', eng, grads, 3e-2); check_loss('loss,
 # No PyTorch class here, so: the run finishes, every number is finite and above 0, every expert weight counts
 # n_tokens * experts used; with a Vulkan build next to the processor's, both agree (indexer cut off, weights x0.35
 # so the random brain is not saturated, 32-bit Vulkan math).
-src = open(os.path.join(SRC, 'lamplight', 'tests', 'moe-route-ahead.py')).read()
+src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'moe-route-ahead.py')).read()
 ns = {'os': os, 'np': np, 'SRC': SRC, 'GGUFReader': GGUFReader, 'GGUFWriter': GGUFWriter, 'GGUFValueType': GGUFValueType}
 lines = src[src.index('def make_nemochonk'):].split('\n')
 end = next(i for i in range(1, len(lines)) if lines[i] and not lines[i][0].isspace())

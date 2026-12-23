@@ -21,6 +21,7 @@
 # Every server is stopped on any outcome.
 import json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: refusal-dial.py <checkout, built> [work] [server args]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='refusal-')
 EXTRA = sys.argv[3:]
 BIN = os.environ.get('LT_BIN') or os.path.join(SRC, 'build', 'bin')

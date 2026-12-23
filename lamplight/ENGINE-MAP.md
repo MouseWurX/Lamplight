@@ -2123,6 +2123,26 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** nothing upstream; RunPod's v2 pod body (`gpu` or `cpu: {id, vcpuCount}`).
 - **Tests:** `node lamplight/tests/standin-cards.mjs <checkout>`.
 
+### 0453-standin-life: a chosen-card pod with its own cap lives by its real price (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs`: `MAX_CAP`, `DISK_H`, `MIN_MS`, `lifeFor` (after `DEFAULT_CAP`); `priceOf` (GraphQL `gpuTypes`, before `branchDir`); `job`: `byPrice` (= `req.cards` and an own cap), cap cut to `MAX_CAP` (floor check unchanged); `rent`: listed price per card and cloud before each POST (skip over `maxp`, `env.CAP_MIN`), `life` after the rental (real price, capped by what the pod was told), the 1.25x price guard, the loop's cost-cap stop.
+- **Re-check:** RunPod's GraphQL `gpuTypes { securePrice communityPrice }` and the v2 pod answer's `cost.perHour`.
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>`; `node lamplight/tests/standin-cards.mjs <checkout>`.
+
+### 0458-standin-cpu-disk: a CPU pod asks for 80 GB of container disk (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs` `rent`: the POST's `disk` (80 for `cpu:` cards, 90 for cards).
+- **Re-check:** RunPod's CPU pod disk limit (HTTP 400 "Container Disk must be less than or equal to 80", Dec 23).
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>`.
+
+### 0456-standin-one-pod: a chosen-card pod with its own cap gets no second pod (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs`: `capAsked`, `onePod` (before `job`); `rent`'s end: `retry-pod:` (pod restarted, no status) and `retry:` (no Vulkan) end in CHECK for `onePod`; the loader's cut-off rerun ends in CHECK for `onePod` (after the sweep).
+- **Re-check:** nothing upstream.
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>` (the restarting CPU pod gets no second pod).
+
+### 0455-standin-card-order: a request's own cards are tried card first, each on both clouds (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs` `rent`: the `tries` list (card x cloud pairs) the loop walks; `req.cards` = card first (each card secure, then community), the stock list keeps cloud first.
+- **Re-check:** nothing upstream.
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>` (the A40 is rented on community before the A6000 on secure).
+
 ### 0358-pinned-kit: other projects' kits on the stand-in by pinned URL and sha256 (no engine change)
 - **Where:** `lamplight/bench/pinned/pod-bench.sh`, run by `lamplight/bench/standin/pod-bench.sh`'s `kit:<name>` case; reads `EXTRA_ROWS` (the request's `Standin-Rows`).
 - **Re-check on rebase:** nothing upstream; keep the stand-in's `kit:` case and the `EXTRA_ROWS` name.
@@ -2561,6 +2581,22 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **How:** `tools/ui/scripts/brand-favicons.ts` copies them into `static/` (upstream copied llama-brand's). `pwa-assets.config.ts` makes the install icons and splash screens from the full logo (`static/favicon-app.svg`, removed again by `make-icons-circular.js`, so no new page file and no new public address); `pwa-assets-dark.config.ts` makes both `.ico` files from the small one. `Logo.svelte` shows the small one in its own colours (upstream's followed the text colour).
 - **Re-check on rebase:** those five files; upstream's `llama-brand` package stays in `package.json`, unused, to keep the lock file the same.
 - **Tests:** `tools/ui/tests/unit/brand-favicons.test.ts`.
+
+### 0452-root-cleanup: llama.cpp's files in `llama.cpp/`, a clean top folder (no engine change)
+- **Why:** the owner, Dec 23: the GitHub front page should look like the WickTrim, Lightsmith and Bob repos, with a clean top folder.
+- **Layout:** the top folder holds `.github/` (our workflows only), `.gitattributes`, `.gitignore` (ours), `CLAUDE.md`, `LICENSE`, `README.md`, `lamplight/` and `llama.cpp/`. Every other upstream file moved into `llama.cpp/` unchanged (pure renames): `README-llama.cpp.md` -> `llama.cpp/README.md`, upstream's `AGENTS.md`, `.gitignore` and `.github/` (all but `workflows/`) into `llama.cpp/`, and `LICENSE` copied to `llama.cpp/LICENSE` (CMake's `license_add_file` reads it; the top one stays). All code paths in these maps are inside `llama.cpp/`.
+- **Engine files changed:** `common/CMakeLists.txt` looks for `.git` one folder up when `llama.cpp/` has none (build info keeps the commit); `tests/CMakeLists.txt` finds `lamplight/tests/refusal-dial-step.cpp` at `../lamplight` (falls back to the old place).
+- **Readers fixed:** workflows check out at the top again (the code is then at `./llama.cpp`, so `llama.cpp/build/bin` and `working-directory: llama.cpp` lines still hold); `lamplight.yml`'s detect step skips pure renames (R100) and strips `llama.cpp/`; `standin.yml` builds `-S llama.cpp`; `ci/prepare.sh`, `ci/check-no-data-out.sh`, `tools/capabilities.py`, the Python, shell and node tests and the bench kits find the code root themselves (`llama.cpp/` when `llama.cpp/CMakeLists.txt` exists, else the top), so old work branches and pinned commits still work.
+- **Newer llama.cpp:** `tools/try-newer.sh` and `ci/try-newer-ci.sh` replay as before (git follows the move), then run `tools/llama-subfolder.sh`, which `git mv`s any new upstream top-level file into `llama.cpp/`. `tools/export-patches.sh` splits at this commit: patches after it are made relative to `llama.cpp/`, so every patch still applies to an untouched llama.cpp.
+- **Work branches made before the move:** `tools/merge-lamplight.sh` merges with `merge.directoryRenames=true` (a new file under `ggml/`, `src/` etc. lands under `llama.cpp/`), three-way merges a file whose rename git lost into its `llama.cpp/` copy, and sweeps the top folder.
+- **Re-check on rebase:** run `tools/llama-subfolder.sh`; a new upstream workflow under `.github/workflows/` would land at the top and should go to `llama.cpp/.github/workflows/`.
+- **Tests:** `ci/check-paths.sh` (fails on any other top-level entry and on a broken front README link), `ci/check-no-data-out.sh`, a CPU build from `llama.cpp/`.
+
+### 0454-replay-first-parent: moving to a newer llama.cpp goes one merged pull request at a time (no engine change)
+- **Why:** a plain `git rebase` (and plain `format-patch`) flattens the 54 merges in Lamplight's history and replays side-branch commits alone, before the fixes their merges carried. So the weekly check stopped on commits that need no hand, and plain patch 0152 (0203 vulkan-upstream-fixes) didn't apply in order on b12359.
+- **Files:** `tools/replay.sh` (new): one cherry-pick per main-line commit (`git log --first-parent`), merges with `-m 1`, `merge.directoryRenames=true` for 0452; a stop leaves the files and a to-do list in the git folder, `--continue` goes on. `tools/try-newer.sh` and `ci/try-newer-ci.sh` call it instead of `git rebase`. `tools/export-patches.sh` writes one patch per main-line commit (a merge is its diff against its first parent), so the series always applies in order.
+- **Checked:** the 161 plain patches apply in order on b12359 and give Lamplight's llama.cpp files exactly (paths left out on purpose: `.github/`, `CLAUDE.md`); replay onto b12359 plus a test change: all 181 steps go on with nothing to fix. Onto b13645 (Dec 23) the first real conflict is 0001 itself (`include/llama.h`, `src/llama-model.cpp`, `tools/server/server-task.h`): upstream changed those lines, a real port.
+- **On a rebase:** nothing. **Tests:** run `tools/replay.sh` onto `lamplight/BASE`'s own commit: every step must go on.
 
 ## Removed patches
 

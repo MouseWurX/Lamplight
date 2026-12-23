@@ -37,5 +37,16 @@ for f in lamplight/AGENTS.md lamplight/README.md $(find lamplight -name CONTEXT.
   done
 done
 
+# 4. Lamplight 0452 root-cleanup: the top folder holds only these, and the front README's relative links and pictures
+#    resolve. llama.cpp's files go in llama.cpp/ (lamplight/tools/llama-subfolder.sh puts new upstream ones there).
+TOP=" .gitattributes .github .gitignore CLAUDE.md LICENSE README.md lamplight llama.cpp "
+for e in $(git ls-tree --name-only HEAD 2>/dev/null); do
+  case "$TOP" in *" $e "*) ;; *) echo "check-paths: '$e' is in the top folder; llama.cpp's files go in llama.cpp/ (run lamplight/tools/llama-subfolder.sh)"; fail=1;; esac
+done
+for l in $(grep -oE '(\]\(|src=")[^)"#]+' README.md | sed -E 's/^(\]\(|src=")//'); do
+  case "$l" in http*|mailto:*) continue;; esac
+  [ -e "$l" ] || miss README.md "$l"
+done
+
 [ "$fail" = 0 ] && echo "check-paths: every named path is there"
 exit "$fail"
