@@ -6348,9 +6348,13 @@ static bool ggml_cuda_fusion_reorder_mul_mat_vec_q(ggml_backend_cuda_context * c
 // Lamplight 0435 cache-gate-up: off unless GGML_CUDA_CACHE_GATE_UP=1. The expert cache reads a bank through a view (0051), so
 // when the host plans the cache the view of up's weights stands between the gate and up products, and the fused gate + up kernels
 // never run. Such a view reads a leaf and computes nothing: it goes first. (0366's fills already read the views earlier.)
-static void ggml_cuda_put_expert_views_first(ggml_cgraph * cgraph) {
+static bool ggml_cuda_cache_gate_up_on() {
     static const bool on = ggml_cuda_env_flag("GGML_CUDA_CACHE_GATE_UP");
-    if (!on) {
+    return on;
+}
+
+static void ggml_cuda_put_expert_views_first(ggml_cgraph * cgraph) {
+    if (!ggml_cuda_cache_gate_up_on()) {
         return;
     }
     std::unordered_set<const ggml_tensor *> weights;
@@ -6359,12 +6363,22 @@ static void ggml_cuda_put_expert_views_first(ggml_cgraph * cgraph) {
             weights.insert(cgraph->nodes[i]->src[0]);
         }
     }
-    ggml_tensor ** rest = std::stable_partition(cgraph->nodes, cgraph->nodes + cgraph->n_nodes, [&](const ggml_tensor * t) {
+    std::stable_partition(cgraph->nodes, cgraph->nodes + cgraph->n_nodes, [&](const ggml_tensor * t) {
         return t->op == GGML_OP_VIEW && t->src[0]->op == GGML_OP_NONE && weights.count(t) > 0;
     });
-    if (rest != cgraph->nodes) {
-        static std::once_flag noted;
-        std::call_once(noted, [&] { GGML_LOG_INFO("Lamplight 0435 cache-gate-up: %d expert weight views first\n", (int) (rest - cgraph->nodes)); });
+}
+
+// counted where the fused kernel runs, not where the graph is ordered: GUPPI's measuring orders graphs too, with the log off
+static void ggml_cuda_note_cache_gate_up(const ggml_cgraph * cgraph, int i, int n_skip) {
+    const ggml_tensor * mm = cgraph->nodes[i];
+    if (!ggml_cuda_cache_gate_up_on() || mm->op != GGML_OP_MUL_MAT_ID || mm->src[0]->op != GGML_OP_VIEW || cgraph->nodes[i + n_skip]->op != GGML_OP_GLU) {
+        return;
+    }
+    static std::atomic<int64_t> count{0};
+    const int64_t n = ++count;
+    if (n == 1 || n == 1000 || n % 100000 == 0) {
+        GGML_LOG_INFO("Lamplight 0435 cache-gate-up: gate and up from the expert cache in one kernel, %lld times (%s, %s, %d tokens)\n",
+                (long long) n, mm->name, ggml_type_name(mm->src[0]->type), (int) mm->src[2]->ne[1]);
     }
 }
 
@@ -7482,6 +7496,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 int nodes_to_skip = ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
 
                 if (nodes_to_skip != 0) {
+                    ggml_cuda_note_cache_gate_up(cgraph, i, nodes_to_skip); // Lamplight 0435
 #ifdef GGML_CUDA_DEBUG
                     const int last_fused = i + nodes_to_skip;
                     GGML_LOG_INFO("nodes_fused: %d, first: %s (%s), last: %s (%s)\n",
