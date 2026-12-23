@@ -15112,6 +15112,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     // later queries need K/V blocks that the first ones mask out
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(40, 2, 2, 8192, 4608, 8, 4, GGML_TYPE_F16, false, true));
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(256, 2, 8, 8192, 4608, 8, 4, GGML_TYPE_F16, false, true));
+    // many lists over a short quantized cache (Lamplight 0447: one f16 copy of the whole cache)
+    for (ggml_type type_KV : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
+        for (int64_t nb : {1, 8}) {
+            test_cases.emplace_back(new test_flash_attn_ext_kv_rows(256, 2, 8, 3000, 2304, nb, 16, type_KV));
+        }
+    }
     // Lamplight 0187 (upstream #32520): decode, one token per slice; with GGML_CUDA_FA_VEC_ROWS=1 non-f16 K/V take the vec kernel
     for (ggml_type type_KV : {GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
         for (int64_t n_slices : {1, 3, 8}) {

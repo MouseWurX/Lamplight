@@ -1777,6 +1777,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** drop it for upstream's once `BASE` has #34421; keep `n_tab` (0420).
 - **Tests:** `test_top_k_rows` and the long-list cases of `test_flash_attn_ext_kv_rows`, `lamplight/tests/qsa-rows.py`.
 
+### 0447-sparse-quant-kv: sparse attention over a quantized chat memory (GGML_CUDA_SPARSE_QUANT_KV=1; Vulkan with 0445)
+- **Where:** `ggml/src/ggml-cuda/fattn-common.cuh` `ggml_cuda_fattn_sparse_quant`, the row lists (`rows`, `n_rows`) before the f16 conversion in `launch_fattn`; `fattn.cu` `sparse_decode` in `ggml_cuda_get_best_fattn_kernel_any`. `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_flash_attn`: `dequant_cache`, `kv_scratch_rows`.
+- **Relies on:** `ggml_get_to_fp16_rows_cuda` has a converter for the type, and K and V hold one stream.
+- **Re-check on rebase:** drop it for upstream's once `BASE` has #33682 and #34421.
+- **Tests:** `test_flash_attn_ext_kv_rows` with 16 lists over a short quantized cache.
+
 ### 0433-vk-moe-fuse: an expert layer in two kernels (GGML_VK_MOE_FUSE=1)
 - **Where:** new shaders `vulkan-shaders/mul_mat_vec_moe.comp` and `mul_mat_vec_moe_dot.glsl`, `dequantize4` for q2_K, q3_K, q5_K and q6_K in `dequant_funcs.glsl`, variants in `vulkan-shaders-gen.cpp`; `ggml-vulkan-push-constants.h` `vk_op_moe_vec_push_constants`; `ggml-vulkan-types.h` `vk_moe_vec_key`, `vk_moe_fusion`, the patterns, `pipeline_moe_vec`, `fused_moe`; `ggml-vulkan.cpp` `ggml_vk_moe_vec_shader` before `ggml_vk_load_shaders`, `ggml_vk_moe_*` before `ggml_vk_mul_mat_vec_id_q_f16`, the match in `ggml_backend_vk_graph_compute`, the dispatch in the MUL_MAT and MUL_MAT_ID cases, `moe_chain` and the weight views put first in `ggml_vk_graph_optimize`.
 - **Relies on:** the node order of `build_moe_ffn`: gate and up products, GLU; down product, MUL by the weights, one VIEW per expert, ADDs. A MUL by a weight scale, a LoRA or the processor's share of the experts ends the chain and the separate kernels run.

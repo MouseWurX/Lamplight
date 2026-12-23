@@ -464,6 +464,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0444 qsa-rows | Qwen 4's sparse attention reads lists of picked cells instead of a mask over the whole chat | `LLAMA_QSA_ROWS=1` | off | - | CPU, CUDA (Vulkan with 0445, 0446) | tests only (no card noted) | upstream #33007, Lamplight | next only |
 | 0445 vk-fa-rows | flash attention over lists of chat rows, Vulkan | `GGML_VK_FA_ROWS=1` | off | - | Vulkan | tests only (no card noted) | upstream #33172 | next only |
 | 0446 vk-top-k-rows | lists of picked cells made in one kernel, padding skipped, taller tiles, Vulkan | `LLAMA_QSA_ROWS=1`, `GGML_VK_FA_ROWS=1` | off | - | Vulkan | tests only (no card noted) | upstream #34421 | next only |
+| 0447 sparse-quant-kv | sparse attention over an 8-bit or 4-bit chat memory converts only what it reads | `GGML_CUDA_SPARSE_QUANT_KV=1` | off | - | CUDA; Vulkan with 0445 | tests only (no card noted) | upstream #33682, #34421 | next only |
 | 0426 prefetch-file-read | a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off) | `LLAMA_PROMPT_PREFETCH_READ=1`, `LLAMA_PROMPT_PREFETCH=1` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0429 grad-stats-save | save() sizes its pool with each tensor's padding | `GGML_MEM_ALIGN` | ? | - | all | tests only (no card noted) | Lamplight | next only |
 

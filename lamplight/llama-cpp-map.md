@@ -114,6 +114,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/models/qwen4exp.cpp` `qsa_top_k_rows`, `build_attn_qsa`; `ggml/src/ggml-cpu/ops.cpp` and `ggml/src/ggml-cuda/top-k-mask.cu` `top_k_rows` (0444): Qwen 4's attention over lists of picked cells, off by default.
 - `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_flash_attn` and `vulkan-shaders/flash_attn*` (0445): keys and values read through a list of rows, off by default.
 - `ggml/src/ggml-vulkan/vulkan-shaders/top_k_rows.comp` (new), `ggml-vulkan.cpp` `ggml_vk_top_k_rows` (0446): the lists of picked cells made on the card.
+- `ggml/src/ggml-cuda/fattn-common.cuh` `launch_fattn`, `fattn.cu`; `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `dequant_cache` (0447): sparse attention over a quantized chat memory, off by default.
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
