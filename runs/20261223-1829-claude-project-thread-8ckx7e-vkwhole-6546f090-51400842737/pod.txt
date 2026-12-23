@@ -1,0 +1,4 @@
+pod 8oty90uf127k5t
+price 0.22
+minutes 20.7
+spent_usd_about 0.08
