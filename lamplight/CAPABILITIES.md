@@ -156,6 +156,11 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0412 qwen4-tree-rounds | Qwen 4 checks guess trees in one pass, several chats at once; open rounds can grow (no key; callers ask) | `LLAMA_RS_REPLAY=1`, `LLAMA_TREE_GDN=1` | off | - | all | not on a card yet | FLYX | next only |
 | 0459 upstream-qwen4-fixes | Qwen 4 and Inkling 2 fixes from newer llama.cpp | - | on | - | all | card | upstream #34916, #34461, #33853 | next only |
 | 0469 gemma4-prune-mask-pos | Gemma 4 keeps every row when the attention mask is positions (on) | `LLAMA_KQ_MASK_POS=1`, `GGML_ASSERT` | off (its key turns it on) | - | all | not on a card yet | upstream | next only |
+| 0468 aion | Aion Instruct | - | on for that brain's files | - | all | not on a card yet | upstream #34205 | next only |
+| 0470 minimax-m3-1 | MiniMax M3.1 | - | on for that brain's files | - | all | not on a card yet | upstream #32301 | next only |
+| 0472 minicpm5-moe | MiniCPM5 MoE | - | on for that brain's files | - | all | not on a card yet | upstream #32644, #35397, #35450 | next only |
+| 0473 domyn-edge | Domyn Edge 4B | - | on for that brain's files | - | all | not on a card yet | upstream #32559 | next only |
+| 0474 quark | Quark (150M) | - | on for that brain's files | - | all | not on a card yet | upstream #34041 | next only |
 
 ## Guessing ahead (MTP, drafts, n-gram, trees)
 
@@ -185,6 +190,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0414 server-tree-slots | every writing chat gets a guess tree, checked in one batch beside prompts (off unless LLAMA_SPEC_TREE) | `LLAMA_SPEC_TREE` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0415 tree-min-worth | guesses worth less than LLAMA_SPEC_TREE_MIN stay out of an MTP tree (off) | `LLAMA_SPEC_TREE_MIN=0..1`, `LLAMA_SPEC_TREE`, `--spec-draft-p-min` | off | - | all | card | Lamplight | next only |
 | 0465 dflash-attn-tap | DFlash drafts that read the attention's input (qwen4exp) | - | ? | - | all | not on a card yet | upstream #33695, #34791, #29286 | next only |
+| 0466 share-work | a guesser works in the main brain's working memory; GUPPI on for Qwen 4 with MTP on Vulkan (0475) | `LLAMA_GUPPI_SHARE_WORK=0`, `LLAMA_GUPPI_SHARE_WORK=1`, `LLAMA_SHARE_COMPUTE_BUFFERS=1` | off (its key turns it on) | - | all | card | upstream #34202, #34863 | next only |
+| 0471 spark-dspark | DSpark drafts for Spark 2.5, exact gelu | `--spec-type draft-dspark` | on for that brain's files | - | all | not on a card yet | upstream #34316, #34431 | next only |
 
 ## Expert cache and expert memory (MoE)
 
@@ -401,6 +408,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0450 vk-topk-ballot | top-k search counts its ranges with subgroup ballots (GGML_VK_TOPK_BALLOT=1, off) | `GGML_VK_TOPK_BALLOT=1` | off | - | Vulkan | card | Lamplight | next only |
 | 0461 upstream-cuda-fixes | CUDA fixes from newer llama.cpp | - | on | - | CUDA | tests only (no card noted) | upstream #34163, #35567, #35572 | next only |
 | 0462 upstream-vulkan-fixes | Vulkan fixes from newer llama.cpp | - | on | - | Vulkan | tests only (no card noted) | upstream #32725, #32727, #34489 | next only |
+| 0467 vk-gdn-cm2-v2 | llama.cpp's newer delta-net shader on RTX cards under Vulkan (no gain on a card) | `GGML_VK_GDN_CM2_V2=1` | off | - | Vulkan | card | upstream #32860 | next only |
 | 0464 upstream-host-fixes | planner and scheduler fixes from newer llama.cpp | - | on | - | all | card | upstream #30523, #34898, #33716 | next only |
 
 ## Loading, RAM and power

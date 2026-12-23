@@ -664,12 +664,6 @@ void guppi_plan_load(common_params & p) {
         notes.push_back("MTP drafting on (the brain carries Qwen 4's MTP head; draft n-max " +
                         std::to_string(p.speculative.draft.n_max) + "; LLAMA_GUPPI_MTP=0 turns it off)");
     }
-    // Lamplight 0466: the guesser runs in the main brain's working memory (llama-context.cpp share-work), and the plan
-    // counts it so. Off until it wins on a card: LLAMA_GUPPI_SHARE_WORK=1. A hand-set key stays.
-    if (env_num("LLAMA_GUPPI_SHARE_WORK", 0) != 0 && guppi_has_guesser(p) && env_str("LLAMA_SHARE_COMPUTE_BUFFERS").empty()) {
-        env_set("LLAMA_SHARE_COMPUTE_BUFFERS", "1");
-        notes.push_back("the guesser runs in the main brain's working memory (LLAMA_SHARE_COMPUTE_BUFFERS=1, 0466)");
-    }
 
     const bool turbo     = env_on("LLAMA_GUPPI_TURBO");
     const bool yarn      = env_on("LLAMA_GUPPI_YARN");
@@ -779,6 +773,20 @@ void guppi_plan_load(common_params & p) {
         if (vk && env_str("LLAMA_GUPPI_VK_WARM") != "0" && env_str("LLAMA_WARMUP_FULL_STEP").empty()) {
             env_set("LLAMA_WARMUP_FULL_STEP", "1");
             notes.push_back("Vulkan: the warm-up reads one whole step so the card's real use shows before the first prompt (LLAMA_GUPPI_VK_WARM=0 off)");
+        }
+    }
+    // Lamplight 0466, 0475: the guesser runs in the main brain's working memory (llama-context.cpp share-work), and the plan
+    // counts it so; the room goes to the expert cache. On by default for Qwen 4 with MTP and one chat on Vulkan. Desktop
+    // 5070 Ti, Dec 23 (Qwen 4 35B GSQ-RCO IQ3_XXS, 48K read, 2 runs each way): 638 MiB more expert cache, reads 1871-1880
+    // -> 1921 tok/s, writes 96-97 -> 100 and 127, the same words. CUDA got 467 MiB more and the same speed, so it stays off
+    // there. LLAMA_GUPPI_SHARE_WORK=0 off, =1 on everywhere; a hand-set LLAMA_SHARE_COMPUTE_BUFFERS wins.
+    if (env_str("LLAMA_SHARE_COMPUTE_BUFFERS").empty()) {
+        bool mtp = false;
+        const bool guesser = guppi_has_guesser(p, &mtp);
+        const bool tested  = b.arch == "qwen4exp" && mtp && on_card && on_vk && (p.n_parallel == 1 || p.n_parallel_auto);
+        if (guesser && env_num("LLAMA_GUPPI_SHARE_WORK", tested ? 1 : 0) != 0) {
+            env_set("LLAMA_SHARE_COMPUTE_BUFFERS", "1");
+            notes.push_back("the guesser runs in the main brain's working memory (LLAMA_SHARE_COMPUTE_BUFFERS=1, 0466; LLAMA_GUPPI_SHARE_WORK=0 off)");
         }
     }
     // Lamplight 0444: on CUDA, Qwen 4's attention reads lists of the picked cells instead of a mask over the whole chat. Desktop
