@@ -1928,6 +1928,49 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0398).
 - **Tests:** `lamplight/tests/grad-stats.py` ("save, many weights").
 
+### 0449-refusal-gate-latch: the refusal dial decides once from the prompt, then the whole reply has the gate or none (off)
+- **Why:** Models (handoffs #104): 0440's cuts did not stop refusals, but its thresholds told harmful from harmless prompts.
+- **How, engine:** `src/llama-adapter.{h,cpp}`: `gate_latch`, `gate_latched` (seq ids), `gate_set_latch`,
+  `gate_set_seq_latched`; `gate_apply` in latch mode: relu(c) times a per-token mask (thresholds only count). `gate_set`
+  clears it. `src/llama-graph.{h,cpp}`: `llm_graph_input_gate_latch` (`gate_latch`, `gate_latch_out` for output-only rows,
+  filled from the marked seqs; skips a tensor with no buffer), made once in `build_cvec`. `src/llama-context.{h,cpp}`:
+  `set_adapter_cvec_gate_latch` (reserve), `set_adapter_cvec_gate_seq_latched` (input values only),
+  `get_adapter_cvec_gate_first_open` (first open position from `from`, up to `seq_pos_max`). `include/llama.h`: the three.
+- **How, server:** `tools/server/server-context.cpp`: `server_slot` `refusal_kv_mode/_trip/_place` (how the memory was
+  read), `refusal_latched`, `refusal_trip_*`, `refusal_reread`, `refusal_answer_scan`; `prompt_save` refuses latched memory,
+  `prompt_load` and `prompt_clear` reset the mode. `refusal_latch_begin` (after the cache/checkpoint n_past, before
+  `pos_next`) caps reuse; `refusal_latch_check_prompts` (in `update_slots` after each decode, before the `n_cmpl` copy)
+  drops and re-reads a tripped prompt; `refusal_latch_check_answer` (writing slots, before their batch); `refusal_mark`
+  (target and MTP guesser). `set_refusal`: `cut` latch, `latch_in_answer`. Slot save/restore: `<file>.refusal`.
+  `refusal_gate_end`: `latched`, `trip`. `server-task.{h,cpp}` `server_prompt_cache::replaced`.
+- **Tool:** `lamplight/tools/refusal-calibrate.py --harmful` (places that separate, halfway thresholds, 1e30 elsewhere).
+- **Upstream files:** `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`,
+  `tools/server/server-context.cpp`, `tools/server/server-task.{h,cpp}`.
+- **Re-check on rebase:** the `n_past` block in `update_slots` (cache reuse, checkpoints) still ends before `pos_next`; the
+  `n_cmpl` child copy still follows decode; `server_prompt_cache::load` still moves the found prompt in one place.
+- **Tests:** `lamplight/tests/refusal-dial.py`, `lamplight/tests/refusal-dial-step.cpp`.
+
+### 0440-refusal-gate-threshold: the refusal dial opens only above a threshold per place, and says when it opened (off)
+- **Why:** Models (handoffs #104): 0329's gate moved every row with x.r > 0, so ordinary answers moved; a closed gate must be stock.
+- **How, engine:** `src/llama-adapter.{h,cpp}`: `gate_thr` (per place) and `gate_whole`; `gate_apply` makes
+  `relu(scale_bias(c, 1, -t))` (above) or `c * step(c - t)` (whole), nothing new when t = 0; `apply_to`/`gate_apply` hand
+  the lean `c` back. `gate_set_thresholds`; `gate_set` resets t to 0. `src/llama-graph.{h,cpp}`: `build_cvec` marks `c` as
+  an output and keeps it in `llm_graph_result::t_gate_c` (place, rows per token, output rows only).
+  `src/llama-context.{h,cpp}`: after each ubatch's compute, `gate_count` reads every `c` back (async gets, one sync) and
+  keeps per sequence and position which places opened, and per place the highest lean; `get_adapter_cvec_gate_stats`
+  reads up to the sequence's last position (`seq_pos_max`), `reset_adapter_cvec_gate_stats`. `include/llama.h`:
+  `llama_set_adapter_cvec_gate_thresholds`, `llama_get_adapter_cvec_gate_stats`, `llama_reset_adapter_cvec_gate_stats`.
+- **How, server:** `tools/server/server-context.cpp` `set_refusal`: keys `thresholds` and `cut`, the file's
+  `lamplight.refusal.thresholds` (`refusal_file_thresholds`, gguf); `refusal_apply` sends them to the target and MTP guesser
+  contexts; `refusal_gate_begin` (prompt start), `refusal_gate_prompt_done` (first word), `refusal_gate_end`
+  (`send_final_response`) fill `timings.refusal_gate` (`server-common.{h,cpp}` `server_slot_stats::refusal_gate`).
+- **Tool:** `lamplight/tools/refusal-calibrate.py` (thresholds from harmless prompts, written into a copy of the file).
+- **Upstream files:** `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`,
+  `tools/server/server-context.cpp`, `tools/server/server-common.{h,cpp}`.
+- **Re-check on rebase:** `decode` still runs `extract_layer_inputs` after compute (the count goes right after it); the
+  graph-reuse check still drops graphs on `sched_need_reserve`; `ggml_step` and `ggml_scale_bias` on CUDA and Vulkan.
+- **Tests:** `lamplight/tests/refusal-dial.py`, `lamplight/tests/refusal-dial-step.cpp`.
+
 ### 0399-grad-outprod-q: OUT_PROD with quantized or F16 weights on CUDA and Vulkan
 - **Where:** `ggml/src/ggml-cuda/out-prod.cu` (`ggml_cuda_out_prod_q`, called from `ggml_cuda_out_prod` when src0 is not F32); `ggml/src/ggml-cuda/ggml-cuda.cu` `supports_op` OUT_PROD (any src0 type with a to-F32 converter, whole rows). `ggml/src/ggml-vulkan/vulkan-shaders/out_prod_q.comp` (new: quantized A read in place, get_rows' pairing), `out_prod.comp` (`A_TYPE`), `vulkan-shaders-gen.cpp` (`out_prod_f16`; `out_prod_<type>` in the type loop after get_rows), `ggml-vulkan-types.h` (`pipeline_out_prod_f16`, `pipeline_out_prod_q[]`), `ggml-vulkan.cpp` (pipelines after `out_prod_f32`; `ggml_vk_out_prod_type_ok`, `ggml_vk_out_prod_q` before `ggml_vk_out_prod`, which routes there when src0 is not F32 or src1 not contiguous; `supports_op` OUT_PROD). `tests/test-backend-ops.cpp` (0399 OUT_PROD rows).
 - **Words:** forward unchanged (OUT_PROD is only used by backward passes).

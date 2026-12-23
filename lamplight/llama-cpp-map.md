@@ -139,6 +139,14 @@ These aren't in llama.cpp at all; they come only from our patches.
   Qwen 4's graph now calls `build_cvec`; `--control-vector-scaled` splits at the last `:`.
 - `src/models/inkling2.cpp`, `tools/server/server-context.cpp` (0330): Inkling 2 calls `build_cvec` (layers and word
   lookup); the refusal dial's `mtp` place only when an MTP layer runs.
+- `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`,
+  `tools/server/server-context.cpp`, `tools/server/server-common.{h,cpp}` (0440): the refusal gate's threshold per place and
+  whole cut, its lean kept as a graph output and counted per sequence and position after each ubatch, `thresholds`/`cut`
+  keys and `timings.refusal_gate`.
+- `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`,
+  `tools/server/server-context.cpp`, `tools/server/server-task.{h,cpp}` (0449): the refusal gate's latch cut, a per-token
+  mask from the latched sequences; the server re-reads a prompt that trips, keeps cache, checkpoints and saved slots in one
+  mode, and logs `latched`/`trip`.
 - `tools/cvector-generator/cvector-generator.cpp` (0336): reads Qwen 4's `l_last-<il>` (hc mean), as act-dump (0332); (0347) keeps each layer by the number in its name, puts a prompt read in several steps
   together, and names a short layer instead of asserting.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every

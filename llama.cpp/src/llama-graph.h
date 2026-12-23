@@ -269,6 +269,26 @@ public:
     const uint32_t n_outputs;
 };
 
+// Lamplight 0449 refusal-gate-latch: 1 for each token of a latched sequence, else 0 ([1, n_tokens]), and the same
+// for the output tokens ([1, n_outputs])
+class llm_graph_input_gate_latch : public llm_graph_input_i {
+public:
+    llm_graph_input_gate_latch(const llama_adapter_cvec * cvec, uint32_t n_tokens, uint32_t n_outputs) :
+        cvec(cvec), n_tokens(n_tokens), n_outputs(n_outputs) {}
+    virtual ~llm_graph_input_gate_latch() = default;
+
+    void set_input(const llama_ubatch * ubatch) override;
+
+    bool can_reuse(const llm_graph_params & params) override;
+
+    ggml_tensor * all  = nullptr; // F32 [1, n_tokens]
+    ggml_tensor * outs = nullptr; // F32 [1, n_outputs]
+
+    const llama_adapter_cvec * cvec;
+    const uint32_t n_tokens;
+    const uint32_t n_outputs;
+};
+
 class llm_graph_input_mean : public llm_graph_input_i {
 public:
     llm_graph_input_mean(const llama_cparams & cparams) : cparams(cparams) {}
@@ -1102,6 +1122,17 @@ public:
     ggml_tensor * t_h_nextn     = nullptr; // [n_embd, n_outputs] hidden state before final output norm
 
     std::vector<ggml_tensor *> t_layer_inp;
+
+    // Lamplight 0440 refusal-gate-threshold: the gate's lean c at each place, read back for the per-answer counts.
+    // per = rows for each token; outs = the rows are the output tokens only (the last layer cut to its outputs)
+    struct gate_lean {
+        int32_t       place;
+        ggml_tensor * c;
+        int32_t       per;
+        bool          outs;
+    };
+    std::vector<gate_lean> t_gate_c;
+    llm_graph_input_gate_latch * gate_latch_inp = nullptr; // Lamplight 0449
 
     std::vector<ggml_tensor *> t_sampled;
     std::vector<ggml_tensor *> t_sampled_probs;
