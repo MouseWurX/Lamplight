@@ -2790,6 +2790,11 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has only the newer one: once a card shows it wins, or after the rebase, drop the older file and the key.
 - **Tests:** `lamplight/tests/vk-gdn-cm2-v2.sh` on an RTX card (elsewhere it runs the other kernels only).
 
+### 0468-aion: Aion Instruct
+- **Hooks:** `src/models/aion.cpp` on `src/models/qwen3.cpp`, whose graph now takes a sliding-window cache; `conversion/aion.py`; special words in `src/llama-vocab.cpp`.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.

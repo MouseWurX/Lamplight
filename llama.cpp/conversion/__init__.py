@@ -20,6 +20,7 @@ TEXT_MODEL_MAP: dict[str, str] = {
     "DoryForCausalLM": "dory",
     "NEOChatModel": "sensenova_u1",
     "AfmoeForCausalLM": "afmoe",
+    "AionInstructForCausalLM": "aion",
     "LagunaForCausalLM": "laguna",
     "RicursiveForCausalLM": "ricursive",
     "FlintForCausalLM": "flint",
