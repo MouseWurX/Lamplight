@@ -5660,6 +5660,8 @@ static struct ggml_tensor * ggml_flash_attn_ext_impl(
 
     if (kv_rows) {
         // k and v are shared by all q slices, kv_rows picks the rows of each slice
+        GGML_ASSERT(ggml_is_contiguous_rows(q));
+        GGML_ASSERT(q->nb[1] % 16 == 0 && q->nb[2] % 16 == 0 && q->nb[3] % 16 == 0);
         GGML_ASSERT(mask && (mask->type == GGML_TYPE_I32 ? ggml_get_op_params_i32(mask, 0) : mask->ne[0]) == kv_rows->ne[0]); // Lamplight 0026: a position mask keeps n_kv in its op params
         GGML_ASSERT(kv_rows->type == GGML_TYPE_I32 && ggml_is_contiguous(kv_rows));
         GGML_ASSERT(kv_rows->ne[1] == q->ne[3] && kv_rows->ne[2] == 1 && kv_rows->ne[3] == 1);

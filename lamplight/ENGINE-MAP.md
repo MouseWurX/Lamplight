@@ -1765,6 +1765,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** drop it for upstream's once `BASE` has #33007; keep the tables per slot, the cap in `n_sel_rows` and the key.
 - **Tests:** `lamplight/tests/qsa-rows.py` with `qsa-rows-step.cpp`; `test_top_k_rows` and the QSA cases of `test_flash_attn_ext_kv_rows` in `tests/test-backend-ops.cpp`.
 
+### 0445-vk-fa-rows: Vulkan flash attention over row lists (GGML_VK_FA_ROWS=1)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_flash_attn` (`kv_rows`, `use_kv_rows`, `compact_kv`), `get_fa_tuning_params*`, `get_fa_pipeline_state` (flag 512), the FLASH_ATTN_EXT case of `ggml_backend_vk_device_supports_op`; `ggml-vulkan-common.h`, `-types.h`, `-push-constants.h` (`n_kv_cache`); shaders `flash_attn_base.glsl` (`USE_KV_ROWS`, `GATHER_KV`), `flash_attn.comp`, `_cm1`, `_cm1_flip`, `_cm2` (own `_rows` builds), `_decode_phase_1/2`, `flash_attn_kv_rows_copy.comp` (new), `dequant_q8_0.comp`; `ggml.c` the checks on q inside `if (kv_rows)`.
+- **Relies on:** 0135 and 0243 share these files: `lse_base` in `flash_attn.comp` uses `p.ne3 - 1`.
+- **Re-check on rebase:** drop it for upstream's once `BASE` has #33172, and put the key's check back only if a card needs it off.
+- **Tests:** `test_flash_attn_ext_kv_rows` in `tests/test-backend-ops.cpp`, `lamplight/tests/qsa-rows.py <build>/bin Vulkan0`.
+
 ### 0433-vk-moe-fuse: an expert layer in two kernels (GGML_VK_MOE_FUSE=1)
 - **Where:** new shaders `vulkan-shaders/mul_mat_vec_moe.comp` and `mul_mat_vec_moe_dot.glsl`, `dequantize4` for q2_K, q3_K, q5_K and q6_K in `dequant_funcs.glsl`, variants in `vulkan-shaders-gen.cpp`; `ggml-vulkan-push-constants.h` `vk_op_moe_vec_push_constants`; `ggml-vulkan-types.h` `vk_moe_vec_key`, `vk_moe_fusion`, the patterns, `pipeline_moe_vec`, `fused_moe`; `ggml-vulkan.cpp` `ggml_vk_moe_vec_shader` before `ggml_vk_load_shaders`, `ggml_vk_moe_*` before `ggml_vk_mul_mat_vec_id_q_f16`, the match in `ggml_backend_vk_graph_compute`, the dispatch in the MUL_MAT and MUL_MAT_ID cases, `moe_chain` and the weight views put first in `ggml_vk_graph_optimize`.
 - **Relies on:** the node order of `build_moe_ffn`: gate and up products, GLU; down product, MUL by the weights, one VIEW per expert, ADDs. A MUL by a weight scale, a LoRA or the processor's share of the experts ends the chain and the separate kernels run.

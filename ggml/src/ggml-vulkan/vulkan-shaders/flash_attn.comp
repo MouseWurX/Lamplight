@@ -22,6 +22,7 @@
 
 #include "types.glsl"
 #include "dot_product_funcs.glsl"
+#define FA_KV_ROWS_SHMEM
 #include "flash_attn_base.glsl"
 #include "flash_attn_dequant.glsl"
 
@@ -213,11 +214,10 @@ void main() {
                     uint32_t c = (idx + tid) % Bc;
                     uint32_t r = (idx + tid) / Bc;
                     if (idx + tid < Bc * Br) {
-                        uint32_t kcol;
-                        bool kv_active = fa_kv_index(j * Bc + c, kcol);
-                        if (kv_active && (!nem1_bounds_check || i * Br + r < p.nem1)) {
+                        uint32_t mcol;
+                        if (fa_mask_index(j * Bc + c, mcol) && (!nem1_bounds_check || i * Br + r < p.nem1)) {
                             const uint32_t m_row = GQA_TOK > 1 ? min(row_tok(r), p.nem1 - 1) * KV : (i * Br + r) * m_stride;
-                            FLOAT_TYPE m = FLOAT_TYPE(data_m[m_offset + m_row + kcol]);
+                            FLOAT_TYPE m = FLOAT_TYPE(data_m[m_offset + m_row + mcol]);
                             masksh[c * masksh_stride + r] = m;
                             max_mask = max(max_mask, float(m));
                         } else {
@@ -244,6 +244,8 @@ void main() {
                 }
             }
         }
+
+        fa_kv_rows_load(j);
 
         ACC_TYPE Sf[rows_per_thread][cols_per_thread];
         [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
@@ -311,7 +313,7 @@ void main() {
                 [[unroll]] for (uint32_t c = 0; c < cols_per_thread; ++c) {
                     uint32_t kcol;
                     bool kv_active = fa_kv_index(j * Bc + c * cols_per_iter + col_tid, kcol);
-                    if (!kv_active) {
+                    if (!USE_KV_ROWS && !kv_active) {
                         continue;
                     }
 
@@ -326,6 +328,7 @@ void main() {
                     } else {
                         K_Tf = FLOAT_TYPEV4(data_kv4[k_offset / 4 + kcol * k_stride / 4 + d * D_split + d_tid]);
                     }
+                    K_Tf = kv_active ? K_Tf : FLOAT_TYPEV4(0);
                     [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
                         Sf[r][c] = dot_product(Q_cache[r], K_Tf, Sf[r][c]);
                     }
@@ -335,7 +338,7 @@ void main() {
             [[unroll]] for (uint32_t c = 0; c < cols_per_thread; ++c) {
                 uint32_t kcol;
                 bool kv_active = fa_kv_index(j * Bc + c * cols_per_iter + col_tid, kcol);
-                if (!kv_active) {
+                if (!USE_KV_ROWS && !kv_active) {
                     continue;
                 }
 
@@ -351,6 +354,7 @@ void main() {
                     } else {
                         K_Tf = FLOAT_TYPEV4(data_kv4[k_offset / 4 + kcol * k_stride / 4 + d * D_split + d_tid]);
                     }
+                    K_Tf = kv_active ? K_Tf : FLOAT_TYPEV4(0);
                     [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
                         Sf[r][c] = dot_product(Qf[tile_row(r) * qf_stride + d * D_split + d_tid], K_Tf, Sf[r][c]);
                     }
@@ -365,7 +369,8 @@ void main() {
 
         [[unroll]] for (uint32_t c = 0; c < cols_per_thread; ++c) {
             uint32_t kcol;
-            if (!fa_kv_index(j * Bc + c * cols_per_iter + col_tid, kcol)) {
+            const bool kv_active = fa_kv_index(j * Bc + c * cols_per_iter + col_tid, kcol);
+            if (!USE_KV_ROWS && !kv_active) {
                 continue;
             }
 
@@ -419,6 +424,8 @@ void main() {
                         }
                     }
                 }
+
+                k_dm = kv_active ? k_dm : ACC_TYPEV2(0);
 
                 [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
                     const uint qib = tile_row(r) * qf_stride + (d_tid * (HSK_per_thread / 4) + d_block) / 8;
@@ -520,13 +527,13 @@ void main() {
         [[unroll]] for (uint32_t c = 0; c < cols_per_thread; ++c) {
             uint32_t vcol;
             bool kv_active = fa_kv_index(j * Bc + c * cols_per_iter + col_tid, vcol);
-            if (!kv_active) {
+            if (!USE_KV_ROWS && !kv_active) {
                 continue;
             }
 
             FLOAT_TYPE Pf[rows_per_thread];
             [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
-                Pf[r] = FLOAT_TYPE(exp(float(Sf[r][c]) - Mf[r]));
+                Pf[r] = kv_active ? FLOAT_TYPE(exp(float(Sf[r][c]) - Mf[r])) : FLOAT_TYPE(0);
                 Lf[r] += Pf[r];
             }
 
@@ -542,6 +549,7 @@ void main() {
                 } else {
                     Vf = FLOAT_TYPEV4(data_vv4[v_offset / 4 + vcol * v_stride / 4 + d * D_split + d_tid]);
                 }
+                Vf = kv_active ? Vf : FLOAT_TYPEV4(0);
                 [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
                     Of[r][d] += FLOAT_TYPEV4(Pf[r] * Vf);
                 }
@@ -740,7 +748,7 @@ void main() {
     // Lamplight 0135 (0045 on Vulkan): each row's log-sum-exp, ln of the softmax's sum (sink included) in the units of
     // scale*KQ + mask, into dst's last slice of dim 3: head h, batch row b at h + ne1*(b + ne2*iq3)
     if ((p.mask_n_head_log2 & LSE_ENABLE_BIT) != 0 && d_tid == 0 && col_tid == 0) {
-        const uint32_t lse_base = HSV * p.ne1 * p.ne2 * p.neq3;
+        const uint32_t lse_base = HSV * p.ne1 * p.ne2 * (p.ne3 - 1); // ne3 counts the slice that holds the log-sum-exp
         [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
             float mfin = Mf[r];
             if ((p.mask_n_head_log2 & SINK_ENABLE_BIT) != 0) {
