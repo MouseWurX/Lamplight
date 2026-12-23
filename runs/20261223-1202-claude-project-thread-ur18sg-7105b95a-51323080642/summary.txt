@@ -5,4 +5,8 @@ commits: Lamplight 7105b95, llama.cpp d7d2761, chonk.cpp 272ae1b
 
 row  engine                               write tok/s a/b/c        read tok/s c   drafts kept   load s  card+RAM after load
 d1   Lamplight CUDA, GUPPI, cache log     55.7/60.2/54.9                    759   -             27      30683 MiB, 32607 MiB MemAvailable:   916416624 kB
+gi   GUPPI default, no in-graph lookup    55.6/60.0/54.6                    760   -             27      30683 MiB, 32607 MiB MemAvailable:   916604836 kB
 
+words gi vs d1 prompt a: same
+words gi vs d1 prompt b: same
+words gi vs d1 prompt c: same
