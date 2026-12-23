@@ -1771,6 +1771,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** drop it for upstream's once `BASE` has #33172, and put the key's check back only if a card needs it off.
 - **Tests:** `test_flash_attn_ext_kv_rows` in `tests/test-backend-ops.cpp`, `lamplight/tests/qsa-rows.py <build>/bin Vulkan0`.
 
+### 0446-vk-top-k-rows: the lists made on the card, and faster tiles over them
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/top_k_rows.comp` (new; three builds in `vulkan-shaders-gen.cpp`); `ggml-vulkan-push-constants.h` `vk_op_top_k_rows_push_constants` (124 of 128 bytes); `ggml-vulkan-types.h` `pipeline_top_k_rows`, `vk_top_k_rows_*`; `ggml-vulkan.cpp` `ggml_vk_top_k_rows`, `ggml_vk_internal_op_supported`, the CUSTOM case of `ggml_vk_build_graph`; in `ggml_vk_flash_attn` the fold for row lists, `use_mask_opt` and flag 1024 (`KV_INTERLEAVE` in `flash_attn_base.glsl`, `j_step` in `flash_attn_cm2.comp`).
+- **Relies on:** 0205's token fold; 0444's op and its `n_group`; subgroup ballots with full subgroups and workgroups of 256, else the op is refused and the mask stays.
+- **Re-check on rebase:** drop it for upstream's once `BASE` has #34421; keep `n_tab` (0420).
+- **Tests:** `test_top_k_rows` and the long-list cases of `test_flash_attn_ext_kv_rows`, `lamplight/tests/qsa-rows.py`.
+
 ### 0433-vk-moe-fuse: an expert layer in two kernels (GGML_VK_MOE_FUSE=1)
 - **Where:** new shaders `vulkan-shaders/mul_mat_vec_moe.comp` and `mul_mat_vec_moe_dot.glsl`, `dequantize4` for q2_K, q3_K, q5_K and q6_K in `dequant_funcs.glsl`, variants in `vulkan-shaders-gen.cpp`; `ggml-vulkan-push-constants.h` `vk_op_moe_vec_push_constants`; `ggml-vulkan-types.h` `vk_moe_vec_key`, `vk_moe_fusion`, the patterns, `pipeline_moe_vec`, `fused_moe`; `ggml-vulkan.cpp` `ggml_vk_moe_vec_shader` before `ggml_vk_load_shaders`, `ggml_vk_moe_*` before `ggml_vk_mul_mat_vec_id_q_f16`, the match in `ggml_backend_vk_graph_compute`, the dispatch in the MUL_MAT and MUL_MAT_ID cases, `moe_chain` and the weight views put first in `ggml_vk_graph_optimize`.
 - **Relies on:** the node order of `build_moe_ffn`: gate and up products, GLU; down product, MUL by the weights, one VIEW per expert, ADDs. A MUL by a weight scale, a LoRA or the processor's share of the experts ends the chain and the separate kernels run.

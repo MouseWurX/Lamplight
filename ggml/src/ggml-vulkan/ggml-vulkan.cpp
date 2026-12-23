@@ -4413,6 +4413,14 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_top_k_mask_f16, "top_k_mask_f16", top_k_mask_f16_len, top_k_mask_f16_data, "main", 6, sizeof(vk_op_top_k_mask_push_constants), {1, 1, 1}, {top_k_mask_wg}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_top_k_mask_f32, "top_k_mask_f32", top_k_mask_f32_len, top_k_mask_f32_data, "main", 6, sizeof(vk_op_top_k_mask_push_constants), {1, 1, 1}, {top_k_mask_wg}, 1);
 
+    // Lamplight 0446. The grouped path compacts the picks with subgroup ballots over full subgroups. supports_op keeps every access
+    // in bounds, so robustness is not needed.
+    if (device->subgroup_basic && device->subgroup_ballot && device->subgroup_require_full_support && top_k_mask_wg == vk_top_k_rows_wg) {
+        ggml_vk_create_pipeline(device, device->pipeline_top_k_rows[0], "top_k_rows_i32", top_k_rows_i32_len, top_k_rows_i32_data, "main", 6, sizeof(vk_op_top_k_rows_push_constants), {1, 1, 1}, {vk_top_k_rows_wg, vk_top_k_rows_max_top}, 1, true, true);
+        ggml_vk_create_pipeline(device, device->pipeline_top_k_rows[1], "top_k_rows_f16", top_k_rows_f16_len, top_k_rows_f16_data, "main", 6, sizeof(vk_op_top_k_rows_push_constants), {1, 1, 1}, {vk_top_k_rows_wg, vk_top_k_rows_max_top}, 1, true, true);
+        ggml_vk_create_pipeline(device, device->pipeline_top_k_rows[2], "top_k_rows_f32", top_k_rows_f32_len, top_k_rows_f32_data, "main", 6, sizeof(vk_op_top_k_rows_push_constants), {1, 1, 1}, {vk_top_k_rows_wg, vk_top_k_rows_max_top}, 1, true, true);
+    }
+
     for (auto &s : device->pipeline_solve_tri_f32) {
         const vk_solve_tri_pipeline_state &state = s.first;
 
@@ -10521,7 +10529,8 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
         const char * on = getenv("GGML_VK_FA_QTOK_FOLD");
         return getenv("GGML_VK_FA_QTOK_FOLD_DISABLE") != nullptr || on == nullptr || atoi(on) == 0;
     }();
-    if (!disable_qtok_fold && !exact_round && gqa_ratio > 1 && neq1 > 1 && !use_sparse && !with_lse) { // Lamplight: LSE rows stay one token a tile
+    // Lamplight 0446: row lists always fold, a prompt shares one list per 8 tokens
+    if ((!disable_qtok_fold || (use_kv_rows && getenv("GGML_VK_FA_QTOK_FOLD_DISABLE") == nullptr)) && !exact_round && gqa_ratio > 1 && neq1 > 1 && !use_sparse && !with_lse) { // Lamplight: LSE rows stay one token a tile
         vk_fa_tuning_params fold_params = tuning_params;
         bool fold_pays = true;
         if (tuning_params.path == FA_SCALAR) {
@@ -10535,6 +10544,13 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
             fold_pays = neq1 > tuning_params.block_rows ||
                         (CEIL_DIV(neq1, fold_tok) * fold_params.block_rows <= neq1 * tuning_params.block_rows && split_blocks >= 16);
             fold_pays = fold_pays && ggml_vk_flash_attn_scalar_shmem_support(ctx->device, fold_params, HSK, HSV, f32acc, k_type_eff, v_type_eff);
+        } else if (tuning_params.path == FA_COOPMAT2 && use_kv_rows) {
+            // Lamplight 0446 (upstream #34421): a taller tile holds more tokens, so fewer workgroups read each K/V block.
+            // Only take it if it keeps the K/V block width, because wider blocks are slower with few rows.
+            const vk_fa_tuning_params tall_params = get_fa_tuning_params(ctx->device, HSK, HSV, gqa_ratio * neq1, KV, k_type_eff, v_type_eff, f32acc, qk_ratio, use_kv_rows, true, with_lse);
+            if (tall_params.block_cols == tuning_params.block_cols) {
+                fold_params = tall_params;
+            }
         }
         // the mask opt bits are read for row block 0, so it has to hold every token
         if (fold_pays && fold_params.path == tuning_params.path && fold_params.block_rows >= 2 * gqa_ratio && fold_params.block_rows >= neq1) {
@@ -10604,11 +10620,18 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
     }
 
     // Only use mask opt when the mask is fairly large. This hasn't been tuned extensively.
-    bool use_mask_opt = mask && !use_sparse && nem1 >= 32 && nem0 * nem1 > 32768 && nem0 >= tuning_params.block_cols * 16
+    // Lamplight 0446 (upstream #34421): K/V row lists often end in padding that the mask hides, so use it for them even with few rows
+    // per list. With GQA every tile reads the mask opt bits of row block 0, so that block has to hold all query rows.
+    bool use_mask_opt = mask && !use_sparse && (nem1 >= 32 || use_kv_rows) && (gqa_ratio == 1 || neq1 <= tuning_params.block_rows)
+                        && nem0 * nem1 > 32768 && nem0 >= tuning_params.block_cols * 16
                         && (ctx->device->architecture != vk_device_architecture::AMD_GCN || HSK > 256 || HSV > 256);
     vk_fa_pipeline_state fa_pipeline_state = get_fa_pipeline_state(ctx->device, tuning_params, HSK, HSV, aligned, f32acc,
                                                                    mask != nullptr, use_mask_opt, logit_softcap != 0, use_sparse, use_kv_rows, k_type_eff, v_type_eff,
                                                                    gqa_tok);
+    // Lamplight 0446: K/V row lists end in masked padding, which gives contiguous split-K ranges uneven work
+    if (use_kv_rows && use_mask_opt && tuning_params.path == FA_COOPMAT2) {
+        fa_pipeline_state.flags |= 1024; // KV_INTERLEAVE
+    }
 
     vk_pipeline pipeline = nullptr;
 
@@ -13201,6 +13224,34 @@ static bool ggml_vk_internal_op_supported(const vk_device & device, const ggml_t
         // a graph that is only measured has no host address
         return host == nullptr || (size % expert == 0 && ggml_vk_moe_host_range(device, host, size, nullptr, nullptr));
     }
+    if (strcmp(id, "ggml_internal_top_k_rows") == 0) { // Lamplight 0446
+        if (device->pipeline_top_k_rows[0] == nullptr) {
+            return false;
+        }
+        const ggml_tensor * top_k = op->src[0];
+        // contiguous rows everywhere, and contiguous blocks
+        if (!ggml_is_contiguous_rows(op) || !ggml_is_contiguous_rows(top_k) ||
+            (op->src[1] && !ggml_is_contiguous_rows(op->src[1])) ||
+            (op->src[2] && !ggml_is_contiguous(op->src[2])) ||
+            (op->src[3] && !ggml_is_contiguous_rows(op->src[3]))) {
+            return false;
+        }
+        const int32_t n_group = ggml_get_op_params_i32(op, GGML_INTERNAL_OP_PARAMS + 1);
+        const auto & max_wg = device->properties.limits.maxComputeWorkGroupCount;
+        if (n_group > 1) {
+            const int64_t n_groups = (top_k->ne[1] + n_group - 1) / n_group * top_k->ne[2] * top_k->ne[3];
+            return n_groups <= max_wg[0];
+        }
+        const int64_t n_pick  = op->src[2] ? op->src[2]->ne[1] : op->src[1] ? op->src[1]->ne[0] :
+                                ggml_get_op_params_i32(op, GGML_INTERNAL_OP_PARAMS + 0);
+        const int64_t n_blk   = op->src[2] ? op->src[2]->ne[0] : 1;
+        const int64_t n_extra = op->src[3] ? op->src[3]->ne[0] : 0;
+        // The row's picks are ranked in shared memory, by a 32-bit key of the pick and its index. Each pick
+        // goes to its rank, so the list must hold all of them. The op only guarantees that when n_top <= n_pick.
+        return top_k->ne[0] <= vk_top_k_rows_max_top && (n_pick + 2) * vk_top_k_rows_max_top <= UINT32_MAX &&
+               op->ne[0] >= top_k->ne[0] * n_blk + n_extra &&
+               ggml_nrows(op) <= max_wg[0] && CEIL_DIV(op->ne[0], (int64_t)vk_top_k_rows_wg) <= max_wg[1];
+    }
     return false;
 }
 
@@ -13512,6 +13563,80 @@ static void ggml_vk_top_k_mask(ggml_backend_vk_context * ctx, vk_context& subctx
 
     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { m_buf, k_buf, s_buf, b_buf, e_buf, d_buf }, pc,
         { (uint32_t)dst->ne[1], (uint32_t)dst->ne[2], (uint32_t)dst->ne[3] });
+}
+
+// Lamplight 0446 vk-top-k-rows (upstream #34421): the picked cells of each token group as a list, and the mask over it. Only the
+// row-list attention asks for it (LLAMA_QSA_ROWS=1, 0444, with GGML_VK_FA_ROWS=1, 0445).
+static void ggml_vk_top_k_rows(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst) {
+    static std::once_flag noted;
+    std::call_once(noted, [] { GGML_LOG_INFO("Lamplight 0446 vk-top-k-rows: lists of picked cells on the card\n"); });
+
+    const ggml_tensor * top_k  = dst->src[0];
+    const ggml_tensor * score  = dst->src[1];
+    const ggml_tensor * blocks = dst->src[2];
+    const ggml_tensor * extra  = dst->src[3];
+    VK_LOG_DEBUG("ggml_vk_top_k_rows(" << top_k << ", " << score << ", " << blocks << ", " << extra << ", " << dst << ")");
+
+    const uint32_t type_idx = dst->type == GGML_TYPE_I32 ? 0 : dst->type == GGML_TYPE_F16 ? 1 : 2;
+    vk_pipeline pipeline = ctx->device->pipeline_top_k_rows[type_idx];
+    GGML_ASSERT(pipeline != nullptr);
+
+    const uint32_t n_kv    = ggml_get_op_params_i32(dst, GGML_INTERNAL_OP_PARAMS + 0);
+    const uint32_t n_group = ggml_get_op_params_i32(dst, GGML_INTERNAL_OP_PARAMS + 1);
+    const uint32_t n_pick  = blocks ? blocks->ne[1] : score ? score->ne[0] : n_kv;
+    const uint32_t n_grp1  = (top_k->ne[1] + n_group - 1) / n_group;
+    const uint32_t n_groups = n_grp1 * top_k->ne[2] * top_k->ne[3];
+
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+
+    const vk_subbuffer k_buf = ggml_vk_tensor_subbuffer(ctx, top_k, true);
+    const vk_subbuffer s_buf = score  ? ggml_vk_tensor_subbuffer(ctx, score,  true) : k_buf;
+    const vk_subbuffer b_buf = blocks ? ggml_vk_tensor_subbuffer(ctx, blocks, true) : k_buf;
+    const vk_subbuffer e_buf = extra  ? ggml_vk_tensor_subbuffer(ctx, extra,  true) : k_buf;
+    const vk_subbuffer d_buf = ggml_vk_tensor_subbuffer(ctx, dst, true);
+
+    // the grouped path marks the rows of each pick in a scratch word per pick and group
+    vk_subbuffer r_buf = d_buf;
+    if (n_group > 1) {
+        const size_t scratch_size = sizeof(uint32_t) * n_pick * n_groups;
+        if (ctx->prealloc_size_x < scratch_size) {
+            // The scratch grows with the KV cache, and growing it during a graph waits for the GPU.
+            // A power-of-two size keeps a long prompt from growing it on every ubatch.
+            ctx->prealloc_size_x = size_t(1) << (uint32_t) ceil(log2(double(scratch_size)));
+            ggml_vk_preallocate_buffers(ctx, subctx);
+        }
+        if (ctx->prealloc_x_need_sync) {
+            ggml_vk_sync_buffers(ctx, subctx);
+        }
+        r_buf = { ctx->prealloc_x, 0, scratch_size };
+    }
+
+    vk_op_top_k_rows_push_constants pc = {
+        (uint32_t)dst->ne[0], n_kv, n_group,
+        (uint32_t)top_k->ne[0], n_pick,
+        blocks ? (uint32_t)blocks->ne[0] : 1u, blocks ? 1u : 0u,
+        extra  ? (uint32_t)extra->ne[0]  : 0u,
+        score  ? 1u : 0u,
+        dst->type == GGML_TYPE_F16 ? 0xFC00u : 0xFF800000u,
+        (uint32_t)top_k->ne[1], (uint32_t)top_k->ne[2], n_grp1,
+        ggml_vk_nb_elem(top_k, 1), ggml_vk_nb_elem(top_k, 2), ggml_vk_nb_elem(top_k, 3),
+        score ? ggml_vk_nb_elem(score, 1) : 0u, score ? ggml_vk_nb_elem(score, 2) : 0u, score ? ggml_vk_nb_elem(score, 3) : 0u,
+        extra ? ggml_vk_nb_elem(extra, 1) : 0u, extra ? ggml_vk_nb_elem(extra, 2) : 0u, extra ? ggml_vk_nb_elem(extra, 3) : 0u,
+        ggml_vk_nb_elem(dst, 1), ggml_vk_nb_elem(dst, 2), ggml_vk_nb_elem(dst, 3),
+        0, 0, 0, 0, 0,
+        blocks ? (uint32_t)blocks->ne[2] : 1u,
+    };
+    init_pushconst_tensor_offsets(ctx, pc, top_k, score, blocks, extra, dst);
+
+    // grouped: one workgroup per group; otherwise one per row and chunk of vk_top_k_rows_wg entries
+    const std::array<uint32_t, 3> elements = n_group > 1 ?
+        std::array<uint32_t, 3>{ n_groups, 1, 1 } :
+        std::array<uint32_t, 3>{ (uint32_t)ggml_nrows(dst), CEIL_DIV((uint32_t)dst->ne[0], vk_top_k_rows_wg), 1 };
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { k_buf, s_buf, b_buf, e_buf, d_buf, r_buf }, pc, elements);
+
+    if (n_group > 1) {
+        ctx->prealloc_x_need_sync = true;
+    }
 }
 
 // Lamplight 0418 vk-gdn-fuse: the runs of ggml-gdn-fuse.h (the conv of a delta-net layer with the store of its state, and the
@@ -16082,6 +16207,8 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
             ggml_vk_moe_plan(ctx, compute_ctx, node);
         } else if (id != nullptr && strcmp(id, "lamplight_moe_fill") == 0) {
             ggml_vk_moe_fill(ctx, compute_ctx, node);
+        } else if (id != nullptr && strcmp(id, "ggml_internal_top_k_rows") == 0) {
+            ggml_vk_top_k_rows(ctx, compute_ctx, node);
         } else {
             return false;
         }

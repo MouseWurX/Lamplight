@@ -1366,6 +1366,9 @@ void process_shaders() {
     string_to_spv("ssm_conv_state_f32", "ssm_conv_state.comp", {});
     string_to_spv("top_k_mask_f16", "top_k_mask.comp", {{"MASK_TYPE", "uint16_t"}, {"MASK_SIZE", "2"}}); // Lamplight 0431
     string_to_spv("top_k_mask_f32", "top_k_mask.comp", {{"MASK_TYPE", "uint"}, {"MASK_SIZE", "4"}});
+    string_to_spv("top_k_rows_i32", "top_k_rows.comp", {{"OUT_TYPE", "int"}, {"IS_LIST", "1"}}); // Lamplight 0446
+    string_to_spv("top_k_rows_f16", "top_k_rows.comp", {{"OUT_TYPE", "uint16_t"}, {"IS_LIST", "0"}});
+    string_to_spv("top_k_rows_f32", "top_k_rows.comp", {{"OUT_TYPE", "uint"}, {"IS_LIST", "0"}});
     string_to_spv("gdn_inputs_f32", "gdn_inputs.comp", {{"USE_SUBGROUP_ADD", "0"}});
     string_to_spv("gdn_inputs_f32_subgroup", "gdn_inputs.comp", {{"USE_SUBGROUP_ADD", "1"}});
     // Lamplight 0402: linear-attention backward

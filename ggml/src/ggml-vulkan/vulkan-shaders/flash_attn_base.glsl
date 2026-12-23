@@ -33,6 +33,7 @@ const bool Q_IN_REGS       = (Flags & 32) != 0;
 const bool FLIP            = (Flags & 64) != 0;
 const bool FLIP_DIRECT     = (Flags & 128) != 0;
 const bool USE_KV_ROWS     = (Flags & 512) != 0; // Lamplight 0445: K/V rows come from a list
+const bool KV_INTERLEAVE   = (Flags & 1024) != 0; // Lamplight 0446: split-K takes every k_num-th K/V block
 const bool GATHER_KV       = USE_SPARSE || USE_KV_ROWS;
 
 // Round up head sizes to a multiple of 16, for coopmat1/coopmat2 paths
