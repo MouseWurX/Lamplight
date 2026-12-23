@@ -148,6 +148,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `lamplight/bench/standin/dispatch.mjs` (0453): a chosen-card pod with its own cap lives cap / (real price + disk); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `lamplight/bench/standin/dispatch.mjs` (0455): a request's own cards go card first, each on both clouds (`tries` in `rent`); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `lamplight/bench/standin/dispatch.mjs` (0456): own-cap card requests get one pod only, no retry pod (`onePod`); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
+- `lamplight/bench/standin/start.sh` (0480): each pod logs its host (CPU, cores, RAM limits, PCIe link, copy speed) into host.txt and host-pcie.csv. No llama.cpp file changes.
 - `lamplight/bench/standin/dispatch.mjs` (0458): CPU pods ask for 80 GB disk (RunPod's limit); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `tools/act-dump/act-dump.cpp` (0315; 0327 `--act-tensors` per-expert files, `--act-step`; 0332 qwen4exp `l_last` hc mean, `--act-at in` = `layer_inp`) and the `ffn_moe_in` name in `build_moe_ffn` (0327).
