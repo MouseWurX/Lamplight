@@ -3,3 +3,7 @@ kit-pinned 09:23:15
 pin-fetch 09:23:15
 pin-run 09:23:16
 card size test: pod C, card NVIDIA GeForce RTX 5090, tiers t32, cap $3.5, kit and Bob 150be0c55b2f2d8c51cd4618a16a03702dd5c0d8, engine lamplight-54b12359
+result path: first live delta written (05060285f327); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: NVIDIA GeForce RTX 5090, 32607 MiB, 595.112.13, 12.0
+pod: 256 vCPU, 503 GB RAM, disk free 90G, rate $?/h, cap $3.5
+vulkan: no NVIDIA Vulkan driver in the image; installing libnvidia-gl-595 for driver 595.112.13
