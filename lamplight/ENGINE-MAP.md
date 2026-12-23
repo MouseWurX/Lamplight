@@ -2811,6 +2811,11 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has it.
 - **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
 
+### 0473-domyn-edge: Domyn Edge 4B
+- **Hooks:** `src/models/domyn-edge.cpp`, `conversion/domynedge.py`, its word splitting in `src/llama-vocab.cpp`.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
