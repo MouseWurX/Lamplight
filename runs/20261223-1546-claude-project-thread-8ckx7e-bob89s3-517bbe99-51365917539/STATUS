@@ -24,3 +24,11 @@ t24-ada-cuda (24 GB card, newer (RTX 4090)): PASS
 t24-ada-cuda-qwen4 engine parts: 0344 on, no prompt read ahead; 0359 used
 t24-ada-cuda-qwen4 (24 GB card, newer (RTX 4090)): PASS
 t24-ada: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t24-ada-vulkan-qwen4 engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 on, no prompt read ahead
+t24-ada-vulkan-qwen4 (24 GB card, newer (RTX 4090)): FAIL
+table: tier-sweep.md
+TIER SWEEP DONE
+PASS pod B
+pin-done 16:44:01
+bench exited 16:44:08
+DONE 16:44:08

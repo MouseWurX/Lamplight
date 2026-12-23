@@ -1,0 +1,26 @@
+PASS - card size test, pod B (NVIDIA GeForce RTX 4090): every row ran (rows marked FAIL are results, see tier-sweep.md)
+result path: first live delta written (9cb104d1a722); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: NVIDIA GeForce RTX 4090, 24564 MiB, 595.112.13, 8.9
+pod: 128 vCPU, 251 GB RAM, disk free 90G, rate $?/h, cap $2.25
+vulkan: no NVIDIA ICD file in the image; wrote one for the mounted driver /lib/x86_64-linux-gnu/libGLX_nvidia.so.0
+vulkan: NVIDIA GeForce RTX 4090, driver 595.112.13, 2 Vulkan device(s)
+vulkan: NOTE more than one Vulkan device; the engine uses the first, which must be the card (checked in each row)
+engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob 87aac41758793d9e2caef441224a3dab964711d7 pins lamplight-51b12359)
+Bob 1.5.256 at 87aac41758793d9e2caef441224a3dab964711d7, engine pin MouseWurX/Lamplight lamplight-54b12359
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+throttle reasons field: clocks_event_reasons.active
+extra brain: 34 GB to fetch, 88 GB free
+extra brain: Qwen 4 35B-A3B GSQ-RCO IQ3_XXS, ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF 5b8788d17dd22efd7ba0b78c05ac2d02ce35a121, 35G (Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf,ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf=Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf)
+t24-ada: Bob got ready (Qwen3.6 35B-A3B, set big)
+t24-ada: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t24-ada-vulkan engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
+t24-ada-vulkan (24 GB card, newer (RTX 4090)): PASS
+t24-ada-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
+t24-ada-cuda (24 GB card, newer (RTX 4090)): PASS
+t24-ada-cuda-qwen4 engine parts: 0344 on, no prompt read ahead; 0359 used
+t24-ada-cuda-qwen4 (24 GB card, newer (RTX 4090)): PASS
+t24-ada: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t24-ada-vulkan-qwen4 engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 on, no prompt read ahead
+t24-ada-vulkan-qwen4 (24 GB card, newer (RTX 4090)): FAIL
+table: tier-sweep.md
+TIER SWEEP DONE
