@@ -11,3 +11,6 @@ vulkan: NVIDIA GeForce RTX 5090, driver 595.112.13, 2 Vulkan device(s)
 vulkan: NOTE more than one Vulkan device; the engine uses the first, which must be the card (checked in each row)
 engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob 74fd83a46b2e11a78ae44d2aa47f8751fbab32e1 pins lamplight-51b12359)
 Bob 1.5.256 at 74fd83a46b2e11a78ae44d2aa47f8751fbab32e1, engine pin MouseWurX/Lamplight lamplight-54b12359
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+throttle reasons field: clocks_event_reasons.active
+extra brain: 34 GB to fetch, 88 GB free
