@@ -1,1 +1,52 @@
-waiting: no card free on RunPod yet; trying again every 10 min until the request is 6 h old (last answer: COMMUNITY NVIDIA GeForce RTX 3090: HTTP 400 {"detail":"There are no longer any instances available with the requested specifications. Please refresh and try again.","status":400,"title":"Bad Request"})
+PASS - card size test, pod A (NVIDIA RTX A5000): every row ran (rows marked FAIL are results, see tier-sweep.md)
+result path: first live delta written (75e5bcf79c17); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: NVIDIA RTX A5000, 24564 MiB, 595.112.07, 8.6
+pod: 96 vCPU, 503 GB RAM, disk free 90G, rate $?/h, cap $1.75
+vulkan: no NVIDIA ICD file in the image; wrote one for the mounted driver /lib/x86_64-linux-gnu/libGLX_nvidia.so.0
+vulkan: NVIDIA RTX A5000, driver 595.112.07, 2 Vulkan device(s)
+vulkan: NOTE more than one Vulkan device; the engine uses the first, which must be the card (checked in each row)
+engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob 1f8bd3f47e1ea4a6766952c38399b5e42258f962 pins lamplight-51b12359)
+Bob 1.5.256 at 1f8bd3f47e1ea4a6766952c38399b5e42258f962, engine pin MouseWurX/Lamplight lamplight-54b12359
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+throttle reasons field: clocks_event_reasons.active
+extra brain: 34 GB to fetch, 88 GB free
+extra brain: Qwen 4 35B-A3B GSQ-RCO IQ3_XXS, ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF 5b8788d17dd22efd7ba0b78c05ac2d02ce35a121, 35G (Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf,ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf=Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf)
+t08-sim: simulated 8 GB: {"pid": 3026, "held_mib": 15924, "free_mib": 8189, "total_mib": 24114, "sim_mib": 8192.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA RTX A5000, 8192, 1
+t08-sim: Bob got ready (Gemma 4 E4B, set mid)
+t08-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t08-sim-vulkan engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
+t08-sim-vulkan (8 GB card (simulated)): FAIL
+t08-sim-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
+t08-sim-cuda (8 GB card (simulated)): FAIL
+t12-sim: simulated 12 GB: {"pid": 15063, "held_mib": 11828, "free_mib": 12285, "total_mib": 24114, "sim_mib": 12288.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA RTX A5000, 12288, 1
+t12-sim: Bob got ready (Qwen3.6 35B-A3B, set big)
+t12-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t12-sim-vulkan engine parts: 0339 on, no long read went through it; 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
+t12-sim-vulkan (12 GB card (simulated)): PASS
+t12-sim-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
+t12-sim-cuda (12 GB card (simulated)): PASS
+t16-sim: simulated 16 GB: {"pid": 24604, "held_mib": 7732, "free_mib": 16381, "total_mib": 24114, "sim_mib": 16384.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA RTX A5000, 16384, 1
+t16-sim: Bob got ready (Qwen3.6 35B-A3B, set big)
+t16-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t16-sim-vulkan engine parts: 0339 on, no long read went through it; 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
+t16-sim-vulkan (16 GB card (simulated, the owner's size)): PASS
+t16-sim-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
+t16-sim-cuda (16 GB card (simulated, the owner's size)): PASS
+t16-sim-cuda-qwen4 engine parts: 0344 on, no prompt read ahead; 0359 used
+t16-sim-cuda-qwen4 (16 GB card (simulated, the owner's size)): PASS
+t16-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t16-sim-vulkan-qwen4 engine parts: 0339 on, no long read went through it; 0344 on, no prompt read ahead
+t16-sim-vulkan-qwen4 (16 GB card (simulated, the owner's size)): PASS
+t24-ampere: Bob got ready (Qwen3.6 35B-A3B, set big)
+t24-ampere: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t24-ampere-vulkan engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
+t24-ampere-vulkan (24 GB card, older (RTX A5000)): PASS
+t24-ampere-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
+t24-ampere-cuda (24 GB card, older (RTX A5000)): PASS
+t24-ampere-cuda-qwen4 engine parts: 0344 on, no prompt read ahead; 0359 used
+t24-ampere-cuda-qwen4 (24 GB card, older (RTX A5000)): PASS
+t24-ampere: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t24-ampere-vulkan-qwen4 engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 on, no prompt read ahead
+t24-ampere-vulkan-qwen4 (24 GB card, older (RTX A5000)): FAIL
+table: tier-sweep.md
+TIER SWEEP DONE

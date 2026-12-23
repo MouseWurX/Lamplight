@@ -50,3 +50,11 @@ t24-ampere-cuda (24 GB card, older (RTX A5000)): PASS
 t24-ampere-cuda-qwen4 engine parts: 0344 on, no prompt read ahead; 0359 used
 t24-ampere-cuda-qwen4 (24 GB card, older (RTX A5000)): PASS
 t24-ampere: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t24-ampere-vulkan-qwen4 engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 on, no prompt read ahead
+t24-ampere-vulkan-qwen4 (24 GB card, older (RTX A5000)): FAIL
+table: tier-sweep.md
+TIER SWEEP DONE
+PASS pod A
+pin-done 13:31:22
+bench exited 13:31:26
+DONE 13:31:27
