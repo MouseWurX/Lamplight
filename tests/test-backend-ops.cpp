@@ -9307,6 +9307,133 @@ struct test_moe_reduce : public test_case {
     }
 };
 
+// Lamplight 0433 vk-moe-fuse: the experts' weights of a MoE layer, whose matrices are pad rows further apart than they need (a
+// striped bank of the expert cache) for pad > 0
+static ggml_tensor * moe_fuse_weights(ggml_context * ctx, ggml_type type, int64_t k, int64_t m, int64_t n_mats, int64_t pad) {
+    ggml_tensor * w = ggml_new_tensor_3d(ctx, type, k, m + pad, n_mats);
+    ggml_set_name(w, "weights");
+    return pad > 0 ? ggml_view_3d(ctx, w, k, m, n_mats, w->nb[1], w->nb[2], 0) : w;
+}
+
+static void moe_fuse_init(ggml_context * ctx, int n_mats) {
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+        if (t->type != GGML_TYPE_I32 && t->op == GGML_OP_NONE && t->view_src == nullptr) {
+            init_tensor_uniform(t);
+        }
+    }
+    init_mul_mat_id_ids(ctx, n_mats, false);
+}
+
+// The gate and up projections of an expert layer and their GLU, as llama-graph builds them
+struct test_moe_gate_up : public test_case {
+    enum kind { SEPARATE, MERGED, DENSE, BIAS, GATE_READ, MERGED_READ };
+
+    const ggml_type type;
+    const ggml_glu_op glu;
+    const int what;     // MERGED: one [gate | up] matrix per expert; *_READ: gate has a second reader, so nothing may be fused
+    const int64_t n;    // tokens
+    const int64_t m, k;
+    const int64_t pad;
+
+    std::string vars() override { return VARS_TO_STR7(type, glu, what, n, m, k, pad); }
+    std::string op_desc(ggml_tensor *) override { return "MOE_GATE_UP"; }
+    bool run_whole_graph() override { return true; }
+    double max_nmse_err() override { return 5e-4; }
+
+    test_moe_gate_up(ggml_type type, ggml_glu_op glu, int what, int64_t n, int64_t m, int64_t k, int64_t pad = 0)
+        : type(type), glu(glu), what(what), n(n), m(m), k(k), pad(pad) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int n_mats = 16;
+        const int n_used = 4;
+        ggml_tensor * gate;
+        ggml_tensor * up;
+        if (what == DENSE) {
+            ggml_tensor * cur = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
+            gate = ggml_mul_mat(ctx, ggml_new_tensor_2d(ctx, type, k, m), cur);
+            up   = ggml_mul_mat(ctx, ggml_new_tensor_2d(ctx, type, k, m), cur);
+        } else {
+            ggml_tensor * cur = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, 1, n);
+            ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_mats, n);
+            ids = ggml_view_2d(ctx, ids, n_used, n, ids->nb[1], 0);
+            if (what == MERGED || what == MERGED_READ) {
+                ggml_tensor * gu = ggml_mul_mat_id(ctx, moe_fuse_weights(ctx, type, k, 2*m, n_mats, pad), cur, ids);
+                gate = ggml_view_3d(ctx, gu, m, n_used, n, gu->nb[1], gu->nb[2], 0);
+                up   = ggml_view_3d(ctx, gu, m, n_used, n, gu->nb[1], gu->nb[2], m*gu->nb[0]);
+            } else {
+                ggml_tensor * wg = moe_fuse_weights(ctx, type, k, m, n_mats, pad);
+                ggml_tensor * wu = moe_fuse_weights(ctx, type, k, m, n_mats, pad);
+                if (mode == MODE_TEST) { // the scheduler's graph_optimize puts the views first
+                    ggml_build_forward_expand(gf, wg);
+                    ggml_build_forward_expand(gf, wu);
+                }
+                gate = ggml_mul_mat_id(ctx, wg, cur, ids);
+                up   = ggml_mul_mat_id(ctx, wu, cur, ids);
+                if (what == BIAS) {
+                    gate = ggml_add_id(ctx, gate, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, m, n_mats), ids);
+                    up   = ggml_add_id(ctx, up,   ggml_new_tensor_2d(ctx, GGML_TYPE_F32, m, n_mats), ids);
+                }
+            }
+        }
+        ggml_tensor * out = glu == GGML_GLU_OP_SWIGLU_OAI   ? ggml_swiglu_oai(ctx, gate, up, 1.702f, 7.0f) :
+                            glu == GGML_GLU_OP_SWIGLU_CLAMP ? ggml_swiglu_clamp(ctx, gate, up, 7.0f) :
+                                                              ggml_glu_split(ctx, gate, up, glu);
+        if (what == GATE_READ || what == MERGED_READ) {
+            out = ggml_add(ctx, out, ggml_scale(ctx, gate, 0.5f));
+        }
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override { moe_fuse_init(ctx, 16); }
+};
+
+// The down projection of an expert layer, the routing weights and the sum over the experts, as llama-graph builds them
+struct test_moe_down_sum : public test_case {
+    const ggml_type type;
+    const int n_used;
+    const int64_t m, k;
+    const bool bias;
+    const int64_t n;    // tokens
+    const int64_t pad;
+
+    std::string vars() override { return VARS_TO_STR7(type, n_used, m, k, bias, n, pad); }
+    std::string op_desc(ggml_tensor *) override { return "MOE_DOWN_SUM"; }
+    bool run_whole_graph() override { return true; }
+    double max_nmse_err() override { return 5e-4; }
+
+    test_moe_down_sum(ggml_type type, int n_used, int64_t m, int64_t k, bool bias = false, int64_t n = 1, int64_t pad = 0)
+        : type(type), n_used(n_used), m(m), k(k), bias(bias), n(n), pad(pad) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int n_mats = 16;
+        ggml_tensor * act = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, n_used, n);
+        ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_mats, n);
+        ids = ggml_view_2d(ctx, ids, n_used, n, ids->nb[1], 0);
+        ggml_tensor * mm = ggml_mul_mat_id(ctx, moe_fuse_weights(ctx, type, k, m, n_mats, pad), act, ids);
+        if (bias) {
+            mm = ggml_add_id(ctx, mm, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, m, n_mats), ids);
+        }
+        ggml_tensor * experts = ggml_mul(ctx, mm, ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, n_used, n));
+        std::vector<ggml_tensor *> views(n_used);
+        for (int e = 0; e < n_used; ++e) {
+            views[e] = ggml_view_2d(ctx, experts, m, n, experts->nb[2], e*experts->nb[1]);
+            if (mode == MODE_TEST) {
+                ggml_build_forward_expand(gf, views[e]);
+            }
+        }
+        ggml_tensor * out = views[0];
+        for (int e = 1; e < n_used; ++e) {
+            out = ggml_add(ctx, out, views[e]);
+            if (mode == MODE_TEST) {
+                ggml_build_forward_expand(gf, out);
+            }
+        }
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override { moe_fuse_init(ctx, 16); }
+};
+
 // mul_mat with src1 in [0, 1]: a zero-mean src1 hides errors in the zero point or the min of a quantized src0
 struct test_mul_mat_pos : public test_mul_mat {
     using test_mul_mat::test_mul_mat;
@@ -15125,6 +15252,36 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_moe_reduce(63,   12, 33, true,  true, true));
     test_cases.emplace_back(new test_moe_reduce(2048, 15, 40, false, true));
     test_cases.emplace_back(new test_moe_reduce(2048, 16, 32, false, true));
+
+    // Lamplight 0433 vk-moe-fuse (Vulkan needs GGML_VK_MOE_FUSE=1 for the fused kernels)
+    for (ggml_type type : all_types) {
+        using t = test_moe_gate_up;
+        // three K-quant blocks: the odd block at the end
+        test_cases.emplace_back(new test_moe_gate_up(type, GGML_GLU_OP_SWIGLU, t::SEPARATE, 1, 64, 768));
+        test_cases.emplace_back(new test_moe_gate_up(type, GGML_GLU_OP_SWIGLU, t::SEPARATE, 2, 64, 512, 5));
+        test_cases.emplace_back(new test_moe_gate_up(type, GGML_GLU_OP_SWIGLU, t::MERGED,   1, 64, 768));
+        test_cases.emplace_back(new test_moe_gate_up(type, GGML_GLU_OP_SWIGLU, t::MERGED,   4, 64, 512, 3));
+        test_cases.emplace_back(new test_moe_gate_up(type, GGML_GLU_OP_SWIGLU, t::DENSE,    1, 64, 768));
+        test_cases.emplace_back(new test_moe_gate_up(type, GGML_GLU_OP_SWIGLU_OAI, t::BIAS, 2, 64, 512));
+        test_cases.emplace_back(new test_moe_down_sum(type, 8, 64, 512));
+        test_cases.emplace_back(new test_moe_down_sum(type, 6, 64, 768, true, 2));
+        test_cases.emplace_back(new test_moe_down_sum(type, 6, 64, 512, false, 4, 7));
+        if (ggml_blck_size(type) <= 64) {
+            test_cases.emplace_back(new test_moe_gate_up(type, GGML_GLU_OP_SWIGLU, t::SEPARATE, 1, 64, 448));
+            test_cases.emplace_back(new test_moe_down_sum(type, 6, 64, 1856));
+        }
+    }
+    for (ggml_glu_op glu : { GGML_GLU_OP_REGLU, GGML_GLU_OP_GEGLU, GGML_GLU_OP_GEGLU_ERF, GGML_GLU_OP_GEGLU_QUICK, GGML_GLU_OP_SWIGLU_CLAMP }) {
+        test_cases.emplace_back(new test_moe_gate_up(GGML_TYPE_Q4_0, glu, test_moe_gate_up::SEPARATE, 1, 64, 512));
+        test_cases.emplace_back(new test_moe_gate_up(GGML_TYPE_Q4_0, glu, test_moe_gate_up::MERGED,   1, 64, 512));
+    }
+    for (int what : { test_moe_gate_up::GATE_READ, test_moe_gate_up::MERGED_READ }) {
+        test_cases.emplace_back(new test_moe_gate_up(GGML_TYPE_Q4_0, GGML_GLU_OP_SWIGLU, what, 1, 64, 512));
+    }
+    for (int64_t n : { 5, 8, 9 }) {
+        test_cases.emplace_back(new test_moe_gate_up(GGML_TYPE_Q4_0, GGML_GLU_OP_SWIGLU, test_moe_gate_up::SEPARATE, n, 64, 512));
+        test_cases.emplace_back(new test_moe_down_sum(GGML_TYPE_Q4_0, 6, 64, 512, false, n));
+    }
 
     // Lamplight 0400-0402: linear-attention backward (grad mode: finite differences; eval mode: backend vs CPU)
     for (int64_t K : { 1, 3 }) {

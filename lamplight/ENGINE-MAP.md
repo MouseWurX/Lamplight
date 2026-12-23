@@ -1747,6 +1747,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's own shader once `BASE` has it: keep the block tables per slot (`n_tab`, 0420) and the 16-byte fill.
 - **Tests:** `test-backend-ops -o TOP_K_MASK`, `lamplight/tests/hc-gate-mask.py`.
 
+### 0433-vk-moe-fuse: an expert layer in two kernels (GGML_VK_MOE_FUSE=1)
+- **Where:** new shaders `vulkan-shaders/mul_mat_vec_moe.comp` and `mul_mat_vec_moe_dot.glsl`, `dequantize4` for q2_K, q3_K, q5_K and q6_K in `dequant_funcs.glsl`, variants in `vulkan-shaders-gen.cpp`; `ggml-vulkan-push-constants.h` `vk_op_moe_vec_push_constants`; `ggml-vulkan-types.h` `vk_moe_vec_key`, `vk_moe_fusion`, the patterns, `pipeline_moe_vec`, `fused_moe`; `ggml-vulkan.cpp` `ggml_vk_moe_vec_shader` before `ggml_vk_load_shaders`, `ggml_vk_moe_*` before `ggml_vk_mul_mat_vec_id_q_f16`, the match in `ggml_backend_vk_graph_compute`, the dispatch in the MUL_MAT and MUL_MAT_ID cases, `moe_chain` and the weight views put first in `ggml_vk_graph_optimize`.
+- **Relies on:** the node order of `build_moe_ffn`: gate and up products, GLU; down product, MUL by the weights, one VIEW per expert, ADDs. A MUL by a weight scale, a LoRA or the processor's share of the experts ends the chain and the separate kernels run.
+- **Ours:** the key, the merged gate+up pattern, striped banks (`ggml_vk_moe_weights_ok`, `ggml_vk_moe_expert_stride`), the views of the cache's banks put first, `GGML_VK_MOE_GATE_UP_TOKENS`.
+- **Re-check on rebase:** upstream keeps weight scales in the op (`ggml_mul_mat_ext`); once `BASE` has it, `ggml_vk_moe_src_scale` returns `ggml_get_src_scale(t, 0)`.
+- **Tests:** `lamplight/tests/vk-moe-fuse.py`, `test_moe_gate_up` and `test_moe_down_sum` in `tests/test-backend-ops.cpp`.
+
 ### 0432-vk-graph-replay: a graph that repeats submits its recorded commands again (GGML_VK_GRAPH_REPLAY=1)
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-types.h` `vk_graph_node_properties`, `vk_graph_resources`, `vk_cached_graph`, `vk_graphs` / `active_capture_graph` in the context; `ggml-vulkan-common.h` `ggml_vk_dispatch_pipeline_impl` (a capture's own descriptor sets); `ggml-vulkan.cpp` `ggml_vk_graph_reuse_enabled` ... `ggml_vk_graph_replay` before `ggml_backend_vk_graph_compute`, the capture's start and end inside it, the list of submissions in `ggml_vk_compute_forward`, `ggml_vk_graph_retire`, clean-up in `ggml_vk_graph_cleanup` / `ggml_vk_cleanup`.
 - **Relies on:** everything a graph does being in its commands. An op that copies on the host while it is recorded, or that reads state from outside its tensors and parameters, must mark the capture `disabled` (host copies already do). 0366's fill has its host address in its parameters, so it is compared.

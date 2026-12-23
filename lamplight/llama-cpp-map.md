@@ -108,6 +108,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-cuda/{ggml-cuda.cu,dsv4-hc.*}`, `ggml/src/ggml-vulkan/ggml-vulkan.cpp` / `ggml-vulkan-types.h` (0430): sigmoid and scale fused into `DSV4_HC_POST` when the input scale is shared; `tests/test-backend-ops.cpp` `test_dsv4_hc_post`.
 - `ggml/src/ggml-vulkan/vulkan-shaders/top_k_mask.comp` (new), `ggml-vulkan.cpp` `ggml_vk_top_k_mask` (0431): the kernel behind `build_qsa_sel` on Vulkan.
 - `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-common.h,ggml-vulkan-types.h}` `vk_cached_graph`, `ggml_vk_graph_*` (0432): recorded commands kept and submitted again for a graph that repeats; `tests/test-backend-tensor.cpp`.
+- `ggml/src/ggml-vulkan/vulkan-shaders/{mul_mat_vec_moe.comp,mul_mat_vec_moe_dot.glsl}` (new), `ggml-vulkan.cpp` `ggml_vk_moe_*` (0433): the fused expert kernels, off by default.
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
