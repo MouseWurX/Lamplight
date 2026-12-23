@@ -5,10 +5,17 @@
 #include "vecdotq.cuh"
 
 #include <cstdint>
+#include <mutex>
 
 #define FATTN_KQ_STRIDE       256
 #define HALF_MAX_HALF         __float2half(65504.0f/2) // Use neg. of this instead of -INFINITY to initialize KQ max vals to avoid NaN upon subtraction.
 #define SOFTMAX_FTZ_THRESHOLD -20.0f                   // Softmax exp. of values smaller than this are flushed to zero to avoid NaNs.
+
+// a query that sees no cell gives 0, as on the CPU and Vulkan, and not 0/0 (Lamplight 0445: the lists of ggml_flash_attn_ext_rows
+// can be empty, and so can the rows that pad a group)
+static __device__ __forceinline__ float ggml_cuda_fattn_div_rowsum(const float val, const float rowsum) {
+    return rowsum == 0.0f ? 0.0f : val/rowsum;
+}
 
 // log(2) = 0.6931, by adding this to the KQ maximum used for the softmax the numerical range representable
 //     by the VKQ accumulators is effectively being shifted up by a factor of 2.
@@ -1101,7 +1108,7 @@ static __global__ void flash_attn_stream_k_fixup_uniform(
     }
 
     // Write back final result:
-    *dst = dst_val / rowsum;
+    *dst = ggml_cuda_fattn_div_rowsum(dst_val, rowsum);
 }
 
 // General fixup kernel for the case where the number of blocks per tile is not uniform across tiles
@@ -1212,7 +1219,7 @@ static __global__ void flash_attn_stream_k_fixup_general(
     }
 
     // Write back final result:
-    *dst = dst_val / rowsum;
+    *dst = ggml_cuda_fattn_div_rowsum(dst_val, rowsum);
 }
 
 template<int D> // D == head size
@@ -1270,7 +1277,7 @@ static __global__ void flash_attn_combine_results(
         VKQ_denominator += KQ_max_scale * meta[l].y;
     }
 
-    dst[tid] = VKQ_numerator / VKQ_denominator;
+    dst[tid] = ggml_cuda_fattn_div_rowsum(VKQ_numerator, VKQ_denominator);
 }
 
 // Lamplight 0045: each row's log-sum-exp from the blocks' [max, sum] pairs, for ggml_flash_attn_ext_with_lse
@@ -1400,6 +1407,10 @@ void launch_fattn(
             const to_fp16_rows_cuda_t to_fp16_rows = rows && (kv_rows || K->ne[3] == 1) && nb12*bs == K->ne[0]*ts && nb11 == K->ne[2]*nb12 ?
                 ggml_get_to_fp16_rows_cuda(K->type) : nullptr;
             if (to_fp16_rows) {
+                if (!kv_rows) {
+                    static std::once_flag noted;
+                    std::call_once(noted, [&] { GGML_LOG_INFO("Lamplight 0447 sparse-quant-kv: only the %s rows that attention reads are converted\n", ggml_type_name(K->type)); });
+                }
                 to_fp16_rows(K_data, K_f16, K->ne[0]*K->ne[2], K->ne[1], rows, n_rows, main_stream);
             } else {
                 to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(K->type);
