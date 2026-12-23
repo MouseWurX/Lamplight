@@ -24,3 +24,11 @@ t32-cuda (32 GB card (RTX 5090)): PASS
 t32-cuda-qwen4 engine parts: 0344 on, no prompt read ahead; 0359 used
 t32-cuda-qwen4 (32 GB card (RTX 5090)): PASS
 t32: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t32-vulkan-qwen4 engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 on, no prompt read ahead
+t32-vulkan-qwen4 (32 GB card (RTX 5090)): PASS
+table: tier-sweep.md
+TIER SWEEP DONE
+PASS pod C
+pin-done 15:16:25
+bench exited 15:16:26
+DONE 15:16:26
