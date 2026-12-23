@@ -123,6 +123,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp`, `src/llama-context.cpp` a guesser in the main brain's compute buffers, `tools/server/server-guppi.cpp` its count (0466).
 - `ggml/src/ggml-vulkan/vulkan-shaders/gated_delta_net_cm2_v2.comp` newer delta-net shader for RTX cards, `GGML_VK_GDN_CM2_V2` (0467).
 - `src/models/aion.cpp`, `src/models/qwen3.cpp` Aion Instruct (0468).
+- `src/models/quark.cpp` Quark, its memory in `src/llama-model.cpp` (0474).
 - `src/models/domyn-edge.cpp` Domyn Edge 4B (0473).
 - `src/models/minicpm5-moe.cpp` MiniCPM5 MoE (0472).
 - `src/models/dflash.cpp`, `src/models/spark2-5.cpp` DSpark drafts for Spark 2.5, exact gelu (0471).
