@@ -1,0 +1,4 @@
+pod pbeyfwecxit0v2
+price 1.09
+minutes 23.8
+spent_usd_about 0.43
