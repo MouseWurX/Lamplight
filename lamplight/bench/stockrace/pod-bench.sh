@@ -106,7 +106,7 @@ cat "$OUT/hold.txt"
 phase sr-ready
 
 PORT=8095
-LONG="$W/lamp/src/llama-model.cpp"   # the long read's text (the same file for both engines)
+LONG="$(code_dir "$W/lamp")/src/llama-model.cpp"   # the long read's text (the same file for both engines)
 run() { # name bindir dev env args...
   local name=$1 bin=$2 dev=$3 envs=$4; shift 4
   [ -x "$bin/llama-server" ] || { echo "$name: no server build" | tee "$OUT/$name.fail.txt"; return 0; }

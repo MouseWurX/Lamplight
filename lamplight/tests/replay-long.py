@@ -11,6 +11,7 @@ import json, os, random, subprocess, sys, tempfile, time, urllib.request
 args = [a for a in sys.argv[1:] if not a.startswith('--')]
 flags = sys.argv[1:]
 SRC = os.path.abspath(args[0]) if args else sys.exit('usage: replay-long.py <llama.cpp checkout, built> [work folder] [--cpu-only] [--turns N]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(args[1]) if len(args) > 1 else tempfile.mkdtemp(prefix='replaylong-')
 TURNS = int(flags[flags.index('--turns') + 1]) if '--turns' in flags else 12
 HERE = os.path.dirname(os.path.abspath(__file__))
