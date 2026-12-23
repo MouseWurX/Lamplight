@@ -26,7 +26,8 @@ nvidia-smi --query-gpu=name,memory.total,temperature.gpu,clocks.sm,clocks.mem --
 if [ ! -x be/build/bin/llama-server ]; then
   log "Lamplight (${LAMPLIGHT_REF:-lamplight}) on llama.cpp $TAG"
   git clone -q --depth 1 --branch "${LAMPLIGHT_REF:-lamplight}" https://github.com/MouseWurX/Lamplight.git be
-  cmake -S be -B be/build -DGGML_CUDA=ON -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release > be-build.log 2>&1
+  B=be; [ -f be/llama.cpp/CMakeLists.txt ] && B=be/llama.cpp  # Lamplight 0452
+  cmake -S $B -B be/build -DGGML_CUDA=ON -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release > be-build.log 2>&1
   cmake --build be/build -j"$(nproc)" --target llama-server llama-perplexity >> be-build.log 2>&1
 fi
 if [ ! -x up/build/bin/llama-server ]; then

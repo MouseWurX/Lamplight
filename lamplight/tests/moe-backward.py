@@ -22,6 +22,7 @@ import numpy as np
 import torch
 
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-backward.py <checkout> [backend ...]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 BACKENDS = sys.argv[2:] or ['CPU']
 BIN = os.environ.get('LT_BIN', os.path.join(SRC, 'build', 'bin'))
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -6,7 +6,7 @@
 // Checks: a pod with its own cap on its own cards lives cap / (listed price + disk) and is told so (CAP_MIN); a card
 // listed over $1.50/h is skipped before renting; no listed price (a CPU pod, or the lookup fails) = the old cap / $1.50;
 // a card request without its own cap keeps the old life; a request's own cards go card first, then cloud (0455); a cap over $4 is cut to $4; every pod is deleted at its cap;
-// an own-cap pod that restarts mid-run gets no second pod (0456).
+// an own-cap pod that restarts mid-run gets no second pod (0456); a CPU pod asks for at most 80 GB disk (0458).
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs"; import http from "node:http"; import os from "node:os"; import path from "node:path";
 const root = path.resolve(process.argv[2] || ".");
@@ -42,6 +42,7 @@ const srv = http.createServer((q, r) => {
     }
     if (q.method === "POST" && q.url === "/v2/pods") {
       const b = JSON.parse(body), card = b.gpu ? b.gpu.id : "cpu"; asked.push(`${b.cloud} ${card}`);
+      if (card === "cpu" && b.disk > 80) return send(400, { detail: "Container Disk must be less than or equal to 80" });   // 0458: as RunPod
       if (card === "NVIDIA A40" && b.cloud === "SECURE") return send(500, { error: "no stock" });   // 0455: only on community
       const id = `pod${++n}`; pods.set(id, { card, cloud: b.cloud, cap_min: +b.env.CAP_MIN, name: b.name, t0: Date.now(), deleted: null });
       return send(201, { id, cost: { perHour: real[card] ?? 0.5 } });

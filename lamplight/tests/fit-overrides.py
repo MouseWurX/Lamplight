@@ -8,6 +8,7 @@
 #   it keeps no fewer layers on the card than without the -ot; both answer.
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = sys.argv[1]; BRAIN = sys.argv[2]
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = sys.argv[3] if len(sys.argv) > 3 else tempfile.mkdtemp(prefix='fitot-')
 BIN = os.path.join(SRC, 'build', 'bin'); RPC = 50181
 fails = 0

@@ -305,7 +305,7 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP, byPrice = false)
         if (listed && listed > maxp) { last = `${cloud} ${gpu}: listed at $${listed}/h, over $${maxp}`; log(`run ${run}: try ${attempt}: ${last}; skipped`); continue; }
         podLife = listed ? lifeFor(cap, listed) : capMin; podListed = listed;
         env.CAP_MIN = String(podLife);
-        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, ...(cpu ? { cpu: { id: cpu[1], vcpuCount: +(cpu[2] || 8) } } : { gpu: { id: gpu, count: 1 } }), disk: 90,
+        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, ...(cpu ? { cpu: { id: cpu[1], vcpuCount: +(cpu[2] || 8) } } : { gpu: { id: gpu, count: 1 } }), disk: cpu ? 80 : 90,   // 0458: RunPod caps a CPU pod's container disk at 80 GB
           ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
         if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
         last = `${cloud} ${gpu}: HTTP ${r.s} ${JSON.stringify(r.j || r.e || "").slice(0, 300)}`;

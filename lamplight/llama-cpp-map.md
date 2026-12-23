@@ -10,6 +10,12 @@ Counts are from lamplight-next on Dec 7 2026: 193 patches that change llama.cpp 
 recounted with git (each patch's commits since `lamplight/BASE`).
 A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and CUDA files.
 
+In Lamplight every llama.cpp path on this page is inside the `llama.cpp/` folder (0452): `src/` here is
+`llama.cpp/src/` in the repo. The top folder holds only that, `lamplight/`, our workflows and the front README.
+0454 changes no llama.cpp file (moving to a newer llama.cpp replays one merged PR at a time, `lamplight/tools/replay.sh`).
+0452 also touches `common/CMakeLists.txt` (build info finds `.git` one folder up) and `tests/CMakeLists.txt`
+(`lamplight/` is one folder up).
+
 ## The layers, top to bottom
 
 | Layer | Where | What it does | Our patches there |
@@ -111,6 +117,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `lamplight/bench/standin/dispatch.mjs` (0453): a chosen-card pod with its own cap lives cap / (real price + disk); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `lamplight/bench/standin/dispatch.mjs` (0455): a request's own cards go card first, each on both clouds (`tries` in `rent`); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `lamplight/bench/standin/dispatch.mjs` (0456): own-cap card requests get one pod only, no retry pod (`onePod`); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
+- `lamplight/bench/standin/dispatch.mjs` (0458): CPU pods ask for 80 GB disk (RunPod's limit); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `tools/act-dump/act-dump.cpp` (0315; 0327 `--act-tensors` per-expert files, `--act-step`; 0332 qwen4exp `l_last` hc mean, `--act-at in` = `layer_inp`) and the `ffn_moe_in` name in `build_moe_ffn` (0327).
 - `src/llama-adapter.{h,cpp}` (0326): `llama_adapter_lora::moe_heal`, read from `adapter.lora.moe_heal`; `src/llama-graph.{h,cpp}` `llm_graph_lora_moe` and `build_lora_mm_id`'s new `lm` argument; `src/llama-moe-cache.{h,cpp}` `get_own_mask`, `get_standin_heal`, `llama_moe_lora_share_on`, `llama_moe_standin_heal_mode`, `llama_moe_lora_is_heal`: LoRAs next to the processor share, and heal adapters for expert stand-ins.

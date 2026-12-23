@@ -1,8 +1,10 @@
 # Lamplight: start here
 
-Lamplight is llama.cpp (tag in `BASE`) plus our patch commits. Every top-level folder of the repo keeps llama.cpp's
-layout so moving to a newer llama.cpp is a clean replay. Everything that is ours and is not engine code lives here,
-in `lamplight/`. The root `AGENTS.md` is llama.cpp's own (for ggml-org/llama.cpp); never open pull requests there.
+Lamplight is llama.cpp (tag in `BASE`) plus our patch commits. Since 0452 the top folder holds only `.github/` (our
+workflows), `CLAUDE.md`, `LICENSE`, `README.md`, `lamplight/` (everything of ours that is not engine code) and
+`llama.cpp/` (llama.cpp's own files with our patches in them, laid out as upstream lays them out). Code paths in the
+maps (`src/...`, `ggml/...`, `tools/...`) are inside `llama.cpp/`. `llama.cpp/AGENTS.md` is llama.cpp's own (for
+ggml-org/llama.cpp); never open pull requests there. Build from `llama.cpp/` (`cmake -S llama.cpp -B llama.cpp/build`).
 
 ## Where things are
 
@@ -20,6 +22,7 @@ in `lamplight/`. The root `AGENTS.md` is llama.cpp's own (for ggml-org/llama.cpp
 | Rented-card and desktop benches | `bench/`; `bench/standin/` is the default test path |
 | Work still in progress | `handoffs/`, and the `## Handoff` section of each open PR |
 | Finished or dead files | `_archive/` (one line each in its README) |
+| Logo and pictures | `brand/` |
 
 Each working folder has a `CONTEXT.md`: what goes in, what comes out, what must not change. Read it before you edit
 there.
@@ -38,6 +41,9 @@ there.
 - Paths that live tools read must not move without fixing every reader in the same commit:
   `bench/standin/` (the test dispatcher reloads itself from it), `tests/`, `ci/`, `BASE`, `VERSION` and the maps.
   `ci/check-paths.sh` (run by the guards workflow) fails when a named path is missing.
+- Nothing new goes in the top folder (0452). llama.cpp's files live in `llama.cpp/`; after a move to a newer llama.cpp
+  run `tools/llama-subfolder.sh`. New readers find the code root with `[ -f llama.cpp/CMakeLists.txt ]` so pinned
+  pre-move commits keep working. `ci/check-paths.sh` fails on any other top-level entry.
 
 ## Status
 

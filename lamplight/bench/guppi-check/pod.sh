@@ -12,6 +12,7 @@
 # Writes /workspace/out/summary.txt (first line PASS or CHECK) and logs. Cleans up its processes. Note: a held 5090
 # still reports 32 GB in all, so over-the-card refusal (total) and Windows' spill can't happen here; plans use free.
 set -uo pipefail
+code_dir() { if [ -f "$1/llama.cpp/CMakeLists.txt" ]; then echo "$1/llama.cpp"; else echo "$1"; fi; }  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 OUT=/workspace/out; W=/workspace/w; mkdir -p "$OUT" "$W"; FREE_MIB="${FREE_MIB:-15360}"
 exec > >(tee -a "$OUT/run.log") 2>&1
 KIT="$(cd "$(dirname "$0")" && pwd)"
@@ -34,7 +35,7 @@ if [ -n "${CUDA_TGZ:-}" ] && [ -s "$CUDA_TGZ" ]; then
 else
   git clone -q --filter=blob:none https://github.com/MouseWurX/Lamplight "$W/src" && git -C "$W/src" checkout -q "$COMMIT"
   git -C "$W/src" rev-parse HEAD > "$OUT/commit.txt"
-  cmake -S "$W/src" -B "$W/b" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DGGML_NATIVE=OFF >"$OUT/cmake.log" 2>&1
+  cmake -S "$(code_dir "$W/src")" -B "$W/b" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DGGML_NATIVE=OFF >"$OUT/cmake.log" 2>&1
   cmake --build "$W/b" --target llama-server -j"$(nproc)" >"$OUT/build.log" 2>&1 || { echo "CHECK - build failed" > "$OUT/summary.txt"; tail -30 "$OUT/build.log"; exit 1; }
   nvcc -O2 -o "$W/b/bin/vram-hold" "$W/src/lamplight/bench/standin/vram-hold.cu" || { echo "CHECK - vram-hold build failed" > "$OUT/summary.txt"; exit 1; }
 fi
