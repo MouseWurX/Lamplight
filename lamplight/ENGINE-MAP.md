@@ -2790,6 +2790,37 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has only the newer one: once a card shows it wins, or after the rebase, drop the older file and the key.
 - **Tests:** `lamplight/tests/vk-gdn-cm2-v2.sh` on an RTX card (elsewhere it runs the other kernels only).
 
+### 0468-aion: Aion Instruct
+- **Hooks:** `src/models/aion.cpp` on `src/models/qwen3.cpp`, whose graph now takes a sliding-window cache; `conversion/aion.py`; special words in `src/llama-vocab.cpp`.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
+### 0470-minimax-m3-1: MiniMax M3.1
+- **Hooks:** `src/models/minimax-m3.cpp` `is_indexer_full` in place of `n_layer_dense_lead`, `extract_last`; `src/llama-model.cpp` the indexer cache's layer filter; `conversion/minimax.py`, `conversion/base.py` (MXFP8, `w1`/`w2`/`w3` experts).
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
+### 0471-spark-dspark: DSpark drafts for Spark 2.5
+- **Hooks:** `src/models/dflash.cpp` `build_dflash_fc` (`fc_norm`), `build_dspark_block_embd` (shared with the DeepSeek V4 drafts), `wqkv_gate` in the decoder, `hidden_act`; `src/models/spark2-5.cpp`; `conversion/spark2_5.py`.
+- **Ours:** upstream split `dflash.cpp` into several files, so this is written into ours by hand.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
+### 0472-minicpm5-moe: MiniCPM5 MoE
+- **Hooks:** `src/models/minicpm5-moe.cpp`, `conversion/minicpm.py`.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
+### 0473-domyn-edge: Domyn Edge 4B
+- **Hooks:** `src/models/domyn-edge.cpp`, `conversion/domynedge.py`, its word splitting in `src/llama-vocab.cpp`.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
+### 0474-quark: Quark
+- **Hooks:** `src/models/quark.cpp`, `conversion/quark.py`; `src/llama-model.cpp` which layers keep a conv state (upstream has `get_memory_layers()` for that).
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
