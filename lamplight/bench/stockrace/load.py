@@ -2,7 +2,7 @@
 # Lamplight 0391 stockrace: one row's client. python3 -I load.py <name> <port> <out.json> <long text file>
 # A 512-token code write, a ~48K-token read (1 token out), then three 256-token writes that only continue the chat
 # (token prompts, nothing read again). Greedy. Same steps as the owner's desktop test (guppi-vk-diag test.js).
-import json, sys, time, urllib.request, subprocess
+import json, os, sys, time, urllib.request, subprocess
 name, port, out, longf = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 U = f"http://127.0.0.1:{port}"
 R = {"name": name, "steps": [], "errors": []}
@@ -40,12 +40,19 @@ try:
     step("code", tokens("Write a Python function that parses an ISO 8601 date string without using datetime, with tests."), 512, False)
     src = open(longf, encoding="utf-8", errors="replace").read()
     head = "Here is part of a C++ source file. Explain in detail, part by part, what it does.\n\n"
-    chars = 48000 * 4
-    for _ in range(4):
+    # Lamplight 0476: READ_FRAC=0.9 reads 90% of the chat the server holds (n_ctx from /props) instead of 48K
+    want = 48000
+    frac = float(os.environ.get("READ_FRAC") or 0)
+    if frac > 0:
+        p = call("/props"); nctx = (p.get("default_generation_settings") or {}).get("n_ctx") or p.get("n_ctx") or 0
+        want = int(nctx * frac) - 512 - 3 * 256 if nctx else want
+        R["n_ctx"] = nctx
+    chars = want * 4
+    for _ in range(5):
         text = (src * (chars // max(1, len(src)) + 1))[:chars]
         chat = tokens(head + text)
-        if abs(len(chat) - 48000) < 1000: break
-        chars = round(chars * 48000 / len(chat))
+        if abs(len(chat) - want) < max(1000, want // 50): break
+        chars = round(chars * want / len(chat))
     R["read_tokens"] = len(chat)
     r = step("read48k", chat, 1, True); chat = chat + r.get("tokens", [])
     for i in (1, 2, 3):
@@ -56,5 +63,5 @@ for n in ("code", "read48k", "write1", "write2", "write3"):
     s = next((x for x in R["steps"] if x["name"] == n), None)
     if not s: R["errors"].append(f"{n} missing")
     elif n.startswith("write") and s["wrote_n"] != 256: R["errors"].append(f"{n} wrote {s['wrote_n']} of 256")
-    elif n == "read48k" and not (s["read_n"] or 0) > 45000: R["errors"].append(f"read48k read only {s['read_n']}")
+    elif n == "read48k" and not (s["read_n"] or 0) > R.get("read_tokens", 48000) * 0.9: R["errors"].append(f"read48k read only {s['read_n']}")
 save(); sys.exit(1 if R["errors"] else 0)

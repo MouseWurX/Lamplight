@@ -23,6 +23,7 @@
 #     margin; a card short of the free memory it keeps while idle gives the expert cache back (LLAMA_GUPPI_FREE_FIX=0 off),
 #     settled at load after the warm-up; shared use with a roomy card is no spill; with the experts in RAM the pinned
 #     ring on Vulkan too (0339, LLAMA_GUPPI_VK_PINNED=0 off);
+#   (0476) with the whole brain on the card, Vulkan keeps LLAMA_GUPPI_VK_WHOLE_SPARE_MIB (512) more free (0 off);
 #   Vulkan driver share (0392): once in, the spare held for it goes back to the expert cache (LLAMA_GUPPI_VK_DRIVER_GIVE=0 off);
 #   picture reader (0353): its card memory comes off the room the plan sizes in (LLAMA_GUPPI_MMPROJ=0 off);
 #   (0361) a dense brain that doesn't fit beside it sends the reader to RAM (LLAMA_GUPPI_MMPROJ_RAM=0 off);
@@ -187,6 +188,15 @@ try:
     check('Turbo: Progressive Memory (8-bit newest words over a deeper body) where plain q8_0 no longer holds the native chat',
           rings_at is not None and 'q8_0:' in rings_at[1].get('kv_tiers', '') and rings_at[1].get('n_ctx') == NATIVE and rings_at[3].get('n_ctx', NATIVE) <= NATIVE, rings_at and (rings_at[1], rings_at[3]))
     check('Turbo: the engine runs those rings', rings_at is not None and 'Progressive Memory' in rings_at[2])
+    # 0476: a roomy card holds the whole brain: on Vulkan 512 MiB more of it stays free for the driver's share
+    plW, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''})
+    plX, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': '', 'LLAMA_GUPPI_VK_WHOLE_SPARE_MIB': '0'})
+    plC, _ = plan_at(4_000_000, {'LLAMA_GUPPI_MARGIN_MIB': ''})
+    wk0 = lambda pl: any("driver's share (LLAMA_GUPPI_VK_WHOLE_SPARE_MIB" in n for n in pl.get('notes', []))
+    check('Vulkan, roomy card, whole brain on it: margin 1024 + 512 and the note (0476)',
+          not plW.get('experts_in_ram') and plW.get('margin_mib') == 1536 and wk0(plW), (plW.get('experts_in_ram'), plW.get('margin_mib'), plW.get('notes')))
+    check('Vulkan, roomy card: LLAMA_GUPPI_VK_WHOLE_SPARE_MIB=0 keeps 1024 (0476)', plX.get('margin_mib') == 1024 and not wk0(plX), (plX.get('margin_mib'), plX.get('notes')))
+    check('not Vulkan, roomy card: margin 1024, no note (0476)', plC.get('margin_mib') == 1024 and not wk0(plC), (plC.get('margin_mib'), plC.get('notes')))
     # 0335: Vulkan warms with a whole step; its margin is the usual one unless LLAMA_GUPPI_VK_MARGIN_MIB raises it
     if small_at:
         # G sets the margin to 0, so these leave it unset (an empty value is unset)
@@ -194,11 +204,21 @@ try:
         plw, _  = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': '', 'LLAMA_GUPPI_VK_MARGIN_MIB': '2048'})
         plo, _  = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_WARM': '0'})
         plm, _  = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': '1024', 'LLAMA_GUPPI_VK_MARGIN_MIB': '2048'})
-        check('Vulkan: the usual 1024 MiB margin, a whole-step warm-up (0335)',
-              plv.get('margin_mib') == 1024 and any('whole step' in n for n in plv.get('notes', [])) and
+        # 0476: with the whole brain on the card, 512 MiB more for the driver's share
+        whole = not plv.get('experts_in_ram')
+        vk_want = 1024 + (512 if whole else 0)
+        plz, _  = plan_at(small_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': '', 'LLAMA_GUPPI_VK_WHOLE_SPARE_MIB': '0'})
+        wk = lambda pl: any('driver\'s share (LLAMA_GUPPI_VK_WHOLE_SPARE_MIB' in n for n in pl.get('notes', []))
+        check('Vulkan, whole brain on the card: 512 MiB more kept free for the driver, a chat no bigger (0476)',
+              (not whole) or (plv.get('margin_mib') == 1536 and wk(plv) and plv.get('n_ctx', 0) <= plz.get('n_ctx', 0)),
+              (whole, plv.get('margin_mib'), plv.get('n_ctx'), plz.get('n_ctx'), plv.get('notes')))
+        check('Vulkan: LLAMA_GUPPI_VK_WHOLE_SPARE_MIB=0 keeps the old 1024 (0476)', plz.get('margin_mib') == 1024 and not wk(plz), (plz.get('margin_mib'), plz.get('notes')))
+        check('not Vulkan: no driver spare (0476)', not wk(small_at[1]), small_at[1].get('notes'))
+        check('Vulkan: the usual 1024 MiB margin (+0476), a whole-step warm-up (0335)',
+              plv.get('margin_mib') == vk_want and any('whole step' in n for n in plv.get('notes', [])) and
               'warm-up reads one whole step' in tv, (plv.get('margin_mib'), plv.get('notes')))
         check('Vulkan: LLAMA_GUPPI_VK_MARGIN_MIB=2048 keeps 2048, a plan no bigger (0335)',
-              plw.get('margin_mib') == 2048 and plw.get('n_ctx', 0) <= plv.get('n_ctx', 0), (plw.get('margin_mib'), plw.get('n_ctx'), plv.get('n_ctx')))
+              plw.get('margin_mib') == 2048 + (512 if whole else 0) and plw.get('n_ctx', 0) <= plv.get('n_ctx', 0), (plw.get('margin_mib'), plw.get('n_ctx'), plv.get('n_ctx')))
         check('Vulkan: LLAMA_GUPPI_VK_WARM=0, no whole-step warm-up (0335)', not any('whole step' in n for n in plo.get('notes', [])), plo.get('notes'))
         check('Vulkan: LLAMA_GUPPI_MARGIN_MIB set by hand wins (0335)', plm.get('margin_mib') == 1024, plm.get('margin_mib'))
     # 0339: with the experts in RAM, Vulkan's long reads take the pinned ring too (LLAMA_GUPPI_VK_PINNED=0 off)
@@ -208,6 +228,8 @@ try:
         plq, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_PINNED': '0'})
         check('Vulkan, experts in RAM: the pinned ring on Vulkan (0339)', pk(plp), plp.get('notes'))
         check('Vulkan: LLAMA_GUPPI_VK_PINNED=0 keeps it off (0339)', not pk(plq), plq.get('notes'))
+        check('Vulkan, experts in RAM: no whole-card driver spare (the fill spare holds it) (0476)',
+              not any('LLAMA_GUPPI_VK_WHOLE_SPARE_MIB' in n for n in plp.get('notes', [])), plp.get('notes'))
         check('not Vulkan: no Vulkan pinned ring (0339)', not pk(home_at[1]), home_at[1].get('notes'))
         # 0373: Vulkan with the experts in RAM: the host upload ring and the threaded read-ahead (LLAMA_GUPPI_VK_RING=0 off)
         rk = lambda pl: any('GGML_VK_UPLOAD_RING_MIB=256' in n for n in pl.get('notes', []))
