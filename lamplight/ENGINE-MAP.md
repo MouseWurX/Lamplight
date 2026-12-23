@@ -1753,6 +1753,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** drop 0434 for upstream's once `BASE` has #34307, and keep the FLYX and hint checks.
 - **Tests:** `test_mul_mat_group`, `test_moe_down_sum`, `test_moe_gate_up` in `tests/test-backend-ops.cpp`.
 
+### 0437 to 0443 (without 0440): small kernel ports from upstream (all off by default)
+- **Where:** CUDA: `mmvq.cu` `mmvq_gate_split_on`, `mmvq_should_use_small_k` and the split loop in `mul_mat_vec_q` (0437, plus `split_gate` in `common.cuh`); `mmid.cu` `mm_ids_helper`'s `by_expert` (0438); `mmvf.cu` `ggml_cuda_should_use_mmvf`'s F32 case (0439); `concat.cu` `concat_cont`, `concat_cont_cuda` (0443). Vulkan: `ggml-vulkan.cpp` `ggml_vk_get_rows_fast` and the `get_rows_shaders` table, `vulkan-shaders/get_rows.comp`, `get_rows_quant.comp`, `vulkan-shaders-gen.cpp` (0441); `vulkan-shaders/topk_moe.comp` `fixed_bounds` (0442).
+- **Relies on:** 0441: every type with a `pipeline_get_rows` line needs a row in `get_rows_shaders`, else it keeps the wide shape. 0438: the count of tiles stays rows / width + experts.
+- **Re-check on rebase:** drop each for upstream's once `BASE` has its pull request: #33019, #34805, #34348, #34419, #33170, #33463.
+- **Tests:** `test-backend-ops -o MUL_MAT_FUSION`, `MUL_MAT_ID`, `MUL_MAT`, `GET_ROWS`, `TOPK_MOE`, `CONCAT` with the keys on.
+
 ### 0433-vk-moe-fuse: an expert layer in two kernels (GGML_VK_MOE_FUSE=1)
 - **Where:** new shaders `vulkan-shaders/mul_mat_vec_moe.comp` and `mul_mat_vec_moe_dot.glsl`, `dequantize4` for q2_K, q3_K, q5_K and q6_K in `dequant_funcs.glsl`, variants in `vulkan-shaders-gen.cpp`; `ggml-vulkan-push-constants.h` `vk_op_moe_vec_push_constants`; `ggml-vulkan-types.h` `vk_moe_vec_key`, `vk_moe_fusion`, the patterns, `pipeline_moe_vec`, `fused_moe`; `ggml-vulkan.cpp` `ggml_vk_moe_vec_shader` before `ggml_vk_load_shaders`, `ggml_vk_moe_*` before `ggml_vk_mul_mat_vec_id_q_f16`, the match in `ggml_backend_vk_graph_compute`, the dispatch in the MUL_MAT and MUL_MAT_ID cases, `moe_chain` and the weight views put first in `ggml_vk_graph_optimize`.
 - **Relies on:** the node order of `build_moe_ffn`: gate and up products, GLU; down product, MUL by the weights, one VIEW per expert, ADDs. A MUL by a weight scale, a LoRA or the processor's share of the experts ends the chain and the separate kernels run.

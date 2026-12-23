@@ -110,6 +110,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-common.h,ggml-vulkan-types.h}` `vk_cached_graph`, `ggml_vk_graph_*` (0432): recorded commands kept and submitted again for a graph that repeats; `tests/test-backend-tensor.cpp`.
 - `ggml/src/ggml-vulkan/vulkan-shaders/{mul_mat_vec_moe.comp,mul_mat_vec_moe_dot.glsl}` (new), `ggml-vulkan.cpp` `ggml_vk_moe_*` (0433): the fused expert kernels, off by default.
 - `ggml/src/ggml-cuda/mmvq.{cu,cuh}` `mul_mat_vec_q_group_*` (0434), `mul_mat_vec_q_moe_sum` (0436); `ggml-cuda.cu` `ggml_cuda_fusion_reorder_mul_mat_vec_q`, `ggml_cuda_put_expert_views_first` (0435), `ggml_cuda_try_fuse_moe_down_sum`: fewer launches per layer, off by default.
+- `ggml/src/ggml-cuda/{mmvq,mmid,mmvf,concat}.cu` (0437, 0438, 0439, 0443) and `ggml/src/ggml-vulkan/vulkan-shaders/{get_rows,get_rows_quant,topk_moe}.comp` (0441, 0442): small upstream kernel ports, each behind its own key.
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
