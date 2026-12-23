@@ -6163,7 +6163,9 @@ struct test_gated_delta_net_replay : public test_case {
             } else if (strcmp(t->name, "pend_gb") == 0) {
                 // the gates of the n_pend tokens (negative), then their betas (0..1), for each sequence
                 std::vector<float> data(ggml_nelements(t));
-                std::uniform_real_distribution<float> gd(-20.0f, -1e-4f), bd(0.0f, 1.0f);
+                // Lamplight 0467: gates down to -20 leave almost nothing of the state for the replayed updates to depend
+                // on, so long prompts get mild ones, like g
+                std::uniform_real_distribution<float> gd(n_seq_tokens >= 64 ? -0.125f : -20.0f, -1e-4f), bd(0.0f, 1.0f);
                 std::mt19937 rng(1234);
                 const int64_t per = t->ne[0] * t->ne[1];
                 for (int64_t s = 0; s < t->ne[3]; ++s) {

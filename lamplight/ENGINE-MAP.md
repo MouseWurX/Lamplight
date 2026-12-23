@@ -2777,6 +2777,11 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has its own version (#34202, #34863), where the child grows the parent's buffers: keep ours, theirs breaks 0048.
 - **Tests:** `lamplight/tests/share-work.py` (`LLAMA_SHARE_TEST_MAX_KIB` is for it only).
 
+### 0467-vk-gdn-cm2-v2: llama.cpp's newer delta-net shader for RTX cards
+- **Hooks:** `vulkan-shaders/gated_delta_net_cm2_v2.comp` (upstream's `gated_delta_net_cm2.comp` at #32860), `vulkan-shaders-gen.cpp`, `ggml-vulkan.cpp` where `pipeline_gated_delta_net_cm` is made for coopmat2; `tests/test-backend-ops.cpp` `test_gated_delta_net_replay` gates.
+- **Re-check on rebase:** upstream has only the newer one: once a card shows it wins, or after the rebase, drop the older file and the key.
+- **Tests:** `lamplight/tests/vk-gdn-cm2-v2.sh` on an RTX card (elsewhere it runs the other kernels only).
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
