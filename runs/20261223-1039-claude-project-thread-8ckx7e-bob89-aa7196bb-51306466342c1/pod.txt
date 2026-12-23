@@ -1,0 +1,4 @@
+pod oknw3xdbcddlnt
+price 0.22
+minutes 5.6
+spent_usd_about 0.02
