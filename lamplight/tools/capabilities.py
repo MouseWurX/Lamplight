@@ -59,7 +59,7 @@ for m in re.finditer(r"^###+ (\d{4})-([a-z0-9_.-]+): (.+)$", emap, re.M):
 
 guppi_keys = set()
 if a.guppi_ref:
-    diff = git("diff", f"HEAD...{a.guppi_ref}", "--", "tools/server/", "src/", "common/")
+    diff = git("diff", f"HEAD...{a.guppi_ref}", "--", "tools/server/", "src/", "common/", "llama.cpp/tools/server/", "llama.cpp/src/", "llama.cpp/common/")  # 0452: both layouts
     for l in diff.splitlines():
         if l.startswith("+"):
             guppi_keys.update(re.findall(r"\b((?:LLAMA|GGML|LAMPLIGHT)_[A-Z0-9_]+)\b", l))

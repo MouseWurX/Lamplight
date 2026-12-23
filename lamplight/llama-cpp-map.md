@@ -10,6 +10,11 @@ Counts are from lamplight-next on Dec 7 2026: 193 patches that change llama.cpp 
 recounted with git (each patch's commits since `lamplight/BASE`).
 A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and CUDA files.
 
+In Lamplight every llama.cpp path on this page is inside the `llama.cpp/` folder (0452): `src/` here is
+`llama.cpp/src/` in the repo. The top folder holds only that, `lamplight/`, our workflows and the front README.
+0452 also touches `common/CMakeLists.txt` (build info finds `.git` one folder up) and `tests/CMakeLists.txt`
+(`lamplight/` is one folder up).
+
 ## The layers, top to bottom
 
 | Layer | Where | What it does | Our patches there |

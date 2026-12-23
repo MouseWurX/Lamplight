@@ -7,6 +7,7 @@
 # With the third argument, the run without look-ahead must give that build's words too. Speed: only on a real card.
 import os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-lookahead-deep.py <llama.cpp checkout, built> [work folder] [old bin]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='lookahead-deep-')
 OLD = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else None
 BIN = os.path.join(SRC, 'build', 'bin')

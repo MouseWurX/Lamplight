@@ -15,6 +15,7 @@
 #   M4c/M4v/M5c 8 slots with 0420 (LLAMA_IDX_SLOT_POOLS=1: each slot's tokens score only that slot's pools); M5 with -kvu
 # Each row: a fresh server, load.py's 512-token code write, ~48K read, 3 x 256-token writes (the desktop's vk-speed steps).
 set -uo pipefail
+code_dir() { if [ -f "$1/llama.cpp/CMakeLists.txt" ]; then echo "$1/llama.cpp"; else echo "$1"; fi; }  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; KIT="${KIT:-/workspace/kit}"; HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$OUT" "$W"
 REPO="${REPO:-MouseWurX/Lamplight}"; FREE_MIB="${STANDIN_FREE_MIB:-15360}"; UP_REF="${UP_REF:-b13565}"
@@ -73,7 +74,7 @@ fetch "$REPO" "${LAMPLIGHT_REF:?}" "$W/lamp" || echo "Lamplight checkout failed"
 fetch ggml-org/llama.cpp "refs/tags/$UP_REF" "$W/up" || fetch ggml-org/llama.cpp "$UP_REF" "$W/up" || echo "stock checkout failed"
 { echo "Lamplight $(git -C "$W/lamp" log -1 --format='%h %s' 2>/dev/null)"; echo "stock llama.cpp $UP_REF $(git -C "$W/up" rev-parse --short HEAD 2>/dev/null)"; } > "$OUT/versions.txt"
 cat "$OUT/versions.txt"
-( cmake -S "$W/lamp" -B "$W/l-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-l-cu.log" 2>&1 &&
+( cmake -S "$(code_dir "$W/lamp")" -B "$W/l-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-l-cu.log" 2>&1 &&
   cmake --build "$W/l-cu" -j$J --target llama-server > "$OUT/build-l-cu.log" 2>&1 &&
   nvcc -O2 -o "$W/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-l-cu.log" 2>&1 ) & b1=$!
 ( cmake -S "$W/up" -B "$W/s-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-s-cu.log" 2>&1 &&
@@ -83,7 +84,7 @@ if [ "$HAVE_VK" = 1 ]; then
   mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
   SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1)
   vkb() { ( export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
-    cmake -S "$1" -B "$2" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-$3.log" 2>&1 &&
+    cmake -S "$(code_dir "$1")" -B "$2" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-$3.log" 2>&1 &&
     cmake --build "$2" -j$J --target llama-server > "$OUT/build-$3.log" 2>&1 ) ||
     ( export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; echo "retry -j2" >> "$OUT/build-$3.log"; cmake --build "$2" -j2 --target llama-server >> "$OUT/build-$3.log" 2>&1 ); }
   vkb "$W/lamp" "$W/l-vk" l-vk & b3=$!

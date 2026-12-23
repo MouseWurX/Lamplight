@@ -4,7 +4,7 @@
 # Builds grammar-any-order.cpp against that tree and checks which calls the tool grammar lets through, key off and on.
 # The schema is Bob's office_edit "changes" list (required "op" first, then 12 optional fields).
 set -euo pipefail
-here="$(cd "$(dirname "$0")" && pwd)"; top="$here/../.."; b="$(cd "${1:?build folder}" && pwd)"
+here="$(cd "$(dirname "$0")" && pwd)"; top="$here/../.."; [ -f "$top/llama.cpp/CMakeLists.txt" ] && top="$top/llama.cpp"; b="$(cd "${1:?build folder}" && pwd)"
 exe="$b/bin/grammar-any-order"
 g++ -std=c++17 -O1 -I"$top/common" -I"$top/include" -I"$top/ggml/include" -I"$top/src" -I"$top/vendor" \
   "$here/grammar-any-order.cpp" -o "$exe" -L"$b/bin" -lllama-common -lllama -lggml -lggml-base -Wl,-rpath,"$b/bin"
