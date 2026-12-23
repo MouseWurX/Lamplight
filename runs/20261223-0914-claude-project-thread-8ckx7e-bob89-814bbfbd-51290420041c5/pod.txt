@@ -1,0 +1,4 @@
+pod 4nixjmkbbinzib
+price 0.28
+minutes 1.9
+spent_usd_about 0.01
