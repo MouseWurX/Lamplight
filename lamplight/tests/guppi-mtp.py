@@ -246,7 +246,7 @@ try:
     check(f'{name}: LLAMA_GUPPI_VK_MOE_FUSE=0 keeps the separate kernels', not fused(plan), plan.get('notes'))
     plan, t, d, _ = run(name + ', not asked', 18815, [], model=q4, env_more=vk)
     check(f'{name}: the expert layers are fused by default', fused(plan), plan.get('notes'))
-    # 0444: attention over lists of the picked cells on CUDA with one chat memory, on by default with the guesser, off elsewhere
+    # 0444: attention over lists of the picked cells on CUDA with one slot or the server's own slots, on by default with the guesser, off elsewhere
     name = 'Qwen 4 with its MTP head, CUDA'
     cu = {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}
     lists = lambda pl: any('LLAMA_QSA_ROWS=1' in n for n in pl.get('notes', []))
@@ -255,10 +255,10 @@ try:
     check(f'{name}: the attention reads lists by default, words repeat', lists(plan) and w and w[0] is not None and w[0] == w[1], (plan.get('notes'), w))
     # (the stand-in card can't run the lists' op, so the engine tries them and falls back; qsa-rows.py runs them)
     check(f'{name}: the key reaches the brain', 'attention over the picked cells' in t, t[-800:])
-    plan, t, d, w = run(name + ', slots with one memory', 18819, ['-np', '4', '-kvu'], model=q4, env_more=cu)
-    check(f'{name}: slots with one memory read lists too, words repeat', lists(plan) and w and w[0] is not None and w[0] == w[1], (plan.get('notes'), w))
-    plan, t, d, _ = run(name + ', a memory per slot', 18820, ['-np', '4'], model=q4, env_more={**cu, 'LLAMA_GUPPI_SLOT_UNIFIED': '0'})
-    check(f'{name}: a memory per slot keeps the mask', not lists(plan), plan.get('notes'))
+    plan, t, d, w = run(name + ', automatic slots', 18819, ['-np', '-1'], model=q4, env_more=cu)
+    check(f'{name}: automatic slots read lists too, words repeat', lists(plan) and w and w[0] is not None and w[0] == w[1], (plan.get('notes'), w))
+    plan, t, d, _ = run(name + ', several chats asked', 18820, ['-np', '4', '-kvu'], model=q4, env_more=cu)
+    check(f'{name}: several chats asked for (-np 4 -kvu) keep the mask', not lists(plan), plan.get('notes'))
     plan, t, d, _ = run(name + ', LLAMA_GUPPI_QSA_ROWS=0', 18817, [], model=q4, env_more={**cu, 'LLAMA_GUPPI_QSA_ROWS': '0'})
     check(f'{name}: LLAMA_GUPPI_QSA_ROWS=0 keeps the mask', not lists(plan), plan.get('notes'))
     plan, t, d, _ = run(name + ', most experts in RAM', 18818, [], model=q4, card_kib='20000', env_more=cu, want_drafts=False)
