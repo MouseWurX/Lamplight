@@ -53,7 +53,7 @@ PRIORITY = [
 ]
 
 # config variants a default config does not build ("Class@variant", see ARCH_CFG)
-VARIANTS = ["Gemma4ForCausalLM@moe"]
+VARIANTS = ["Gemma4ForCausalLM@moe", "MuseGlimmerForConditionalGeneration@1.5"]
 
 # ---------------------------------------------------------------- tiny configs
 
@@ -217,6 +217,12 @@ def _gemma4_moe(d):
     return d
 
 
+def _muse_glimmer_15(d):
+    # fc1 reads the pixel-shuffled rows (vision width x merge^2); keep the tiny tower runnable end to end
+    v = d["vision_config"]
+    return {**d, "out_hidden_size": v["hidden_size"] * v["merge_size"] ** 2, "projector_hidden_size": 128}
+
+
 ARCH_CFG = {
     "Gemma4ForCausalLM": _gemma4,
     "Gemma4ForCausalLM@moe": _gemma4_moe,
@@ -229,6 +235,7 @@ ARCH_CFG = {
     "DeepseekV3ForCausalLM": _mla,
     "DeepseekV2ForCausalLM": _mla,
     "DeepseekV4ForCausalLM": _dsv4,
+    "MuseGlimmerForConditionalGeneration@1.5": _muse_glimmer_15,
 }
 
 
@@ -250,12 +257,19 @@ def _minimax_post(c):
     c.setdefault("rotary_dim", c.get("head_dim", 16))
 
 
+def _muse_glimmer_15_post(c):
+    # Muse Glimmer 1.5's vision_config keys (transformers 5.27 does not write them yet): row-major ij
+    # position encoding and 4x video compression pick the muse-glimmer-1.5 projector (0352)
+    c["vision_config"].update(use_ij_pos_encoding=True, video_compression_ratio=4)
+
+
 ARCH_CFG_POST = {
     "DeepseekV4ForCausalLM": _dsv4_post,
     "Gemma4ForCausalLM": _gemma4_post,
     "Gemma4ForCausalLM@moe": _gemma4_post,
     "Gemma4ForConditionalGeneration": lambda c: _gemma4_post(c["text_config"]),
     "MiniMaxM2ForCausalLM": _minimax_post,
+    "MuseGlimmerForConditionalGeneration@1.5": _muse_glimmer_15_post,
 }
 
 # extra checkpoint-only tensors that transformers' model does not build (MTP heads) ---

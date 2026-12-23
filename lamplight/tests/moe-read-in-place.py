@@ -71,7 +71,7 @@ def serve(tag, env, ub='512', b='2048', cache='40', port=50322):
     args = [os.path.join(BIN, 'llama-server'), '-m', brain, '--rpc', f'127.0.0.1:{RPORT}', '-ngl', '99', '--n-cpu-moe', '4',
             '-c', '4096', '-np', '1', '-t', '2', '-b', b, '-ub', ub, '--port', str(port), '-lv', '4', '--no-warmup']
     if cache: args += ['--moe-cache-mib', cache, '--moe-cache-cpu-share', '0']
-    p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=open(log, 'w'), env={**os.environ, 'GGML_RPC_TEST_OFFLOAD': '1', **env})
+    p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=open(log, 'w'), env={**os.environ, 'GGML_RPC_TEST_OFFLOAD': '1', 'LLAMA_GUPPI': '0', **env})
     for _ in range(300):
         try:
             urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=1).read(); break

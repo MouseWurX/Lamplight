@@ -114,6 +114,11 @@ void llama_model_nemotron_h::load_arch_tensors(llama_model_loader & ml) {
                 if (n_expert_layer < hparams.n_expert_used(i) || n_expert_layer > n_expert) {
                     throw std::runtime_error("Invalid per-layer Nemotron expert count");
                 }
+                // Lamplight 0396: a cut brain (WickTrim) lists each layer's expert count; the router must match it
+                if (hparams.n_expert_varies() && n_expert_layer != (int64_t) hparams.n_expert_layer(i)) {
+                    throw std::runtime_error(format("nemotron_h: layer %d's router has %lld experts, the file's expert count says %u",
+                            i, (long long) n_expert_layer, hparams.n_expert_layer(i)));
+                }
                 // Use per-layer n_ff_exp; fall back to n_ff/n_expert_used if absent (existing GGUFs).
                 const int64_t n_ff_exp_i = hparams.n_ff_exp(i)
                     ? (int64_t)hparams.n_ff_exp(i)

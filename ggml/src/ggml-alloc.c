@@ -512,6 +512,11 @@ struct ggml_gallocr {
     struct leaf_alloc * leaf_allocs; // [n_leafs]
     int n_leafs;
 
+    // Lamplight 0416: an allocator without memory of its own, its graphs lie in the buffers of `owner`
+    struct ggml_gallocr * owner;
+    uint64_t owner_gen;   // the owner's buffers_gen these allocations were made for
+    uint64_t buffers_gen; // goes up each time a buffer is allocated again
+
     // Lamplight 0197 (GGML_ALLOC_PLAN=1): the blocks of a reservation's walk, placed again offline (ggml_gallocr_plan)
     bool plan_rec;
     int64_t plan_tick;
@@ -596,7 +601,7 @@ void ggml_gallocr_free(ggml_gallocr_t galloc) {
                     break;
                 }
             }
-            if (!freed) {
+            if (!freed && galloc->owner == NULL) {
                 ggml_vbuffer_free(galloc->buffers[i]);
             }
         }
@@ -1189,6 +1194,29 @@ static bool ggml_gallocr_reserve_n_impl(
         }
     }
 
+    // Lamplight 0416: the owner's buffers must hold it all, nothing is allocated here
+    if (galloc->owner != NULL) {
+        GGML_ASSERT(!no_alloc && galloc->owner->n_buffers == galloc->n_buffers);
+        for (int i = 0; i < galloc->n_buffers; i++) {
+            struct vbuffer * buf = galloc->owner->buffers[i];
+            bool ok = buf != NULL;
+            for (int c = 0; ok && c < galloc->buf_tallocs[i]->n_chunks; c++) {
+                ok = ggml_dyn_tallocr_max_size(galloc->buf_tallocs[i], c) <= ggml_vbuffer_chunk_size(buf, c);
+            }
+            for (int c = 0; ok && c < GGML_VBUFFER_MAX_CHUNKS && buf->chunks[c]; c++) {
+                ok = buf->chunks[c]->iface.reset == NULL; // a buffer that keeps something per tensor can't be shared
+            }
+            if (!ok) {
+                galloc->n_nodes = 0; // these allocations are never used
+                galloc->n_leafs = 0;
+                return false;
+            }
+            galloc->buffers[i] = buf;
+        }
+        galloc->owner_gen = galloc->owner->buffers_gen;
+        return true;
+    }
+
     // reallocate buffers if needed
     for (int i = 0; i < galloc->n_buffers; i++) {
         // if the buffer type is used multiple times, we reuse the same buffer
@@ -1221,6 +1249,7 @@ static bool ggml_gallocr_reserve_n_impl(
             }
 #endif
             ggml_vbuffer_free(galloc->buffers[i]);
+            galloc->buffers_gen++;
             if (no_alloc) {
                 galloc->buffers[i] = NULL;
             } else {
@@ -1295,6 +1324,10 @@ static bool ggml_gallocr_node_needs_realloc(ggml_gallocr_t galloc, struct ggml_t
 }
 
 static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph * graph) {
+    if (galloc->owner != NULL && galloc->owner_gen != galloc->owner->buffers_gen) {
+        return true;
+    }
+
     if (galloc->n_nodes != graph->n_nodes) {
 #ifndef NDEBUG
         GGML_LOG_DEBUG("%s: graph has different number of nodes\n", __func__);
@@ -1339,7 +1372,7 @@ static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph
 
 bool ggml_gallocr_alloc_graph(ggml_gallocr_t galloc, struct ggml_cgraph * graph) {
     if (ggml_gallocr_needs_realloc(galloc, graph)) {
-        if (galloc->n_buffers == 1) {
+        if (galloc->n_buffers == 1 && galloc->owner == NULL) {
 #ifndef NDEBUG
             GGML_LOG_DEBUG("%s: reallocating buffers automatically\n", __func__);
 #endif
@@ -1383,6 +1416,19 @@ bool ggml_gallocr_alloc_graph(ggml_gallocr_t galloc, struct ggml_cgraph * graph)
     }
 
     return true;
+}
+
+// Lamplight 0416
+void ggml_gallocr_set_owner(ggml_gallocr_t galloc, ggml_gallocr_t owner) {
+    GGML_ASSERT(owner != NULL && owner->owner == NULL && owner->n_buffers == galloc->n_buffers);
+    for (int i = 0; i < galloc->n_buffers; i++) {
+        GGML_ASSERT(galloc->buffers[i] == NULL && galloc->bufts[i] == owner->bufts[i]);
+    }
+    galloc->owner = owner;
+}
+
+uint64_t ggml_gallocr_get_buffers_gen(ggml_gallocr_t galloc) {
+    return galloc->buffers_gen;
 }
 
 // Lamplight 0048: how many bytes of buffer buffer_id the graph planned last uses (0 if none), from offset 0 up

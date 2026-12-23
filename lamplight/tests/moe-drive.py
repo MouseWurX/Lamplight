@@ -6,6 +6,7 @@
 #   - it turns on and reads misses from the drive, with the words of a plain run (two reads and writing)
 #   - a tiny ring (LLAMA_MOE_DRIVE_MIB=1) waits for the card and still gives the same words
 #   - without _ALL the misses found in RAM go up from the map (and the words are the same)
+#   - long reads the cache does not serve in place (layer copies) read from the drive too (0382; _LAYER_COPY=0 off)
 #   - without the memory map (--load-mode none) it says NOT USED
 #   - the saved hot set (LLAMA_MOE_CACHE_SAVE): a ranking file stamped with the brain is written while it runs, and a
 #     start with it as LLAMA_MOE_CACHE_RANKING fills the cache from it and gives the same words
@@ -73,7 +74,7 @@ def serve(tag, env, extra=(), port=50262):
                           '--moe-cache-mib', '24', '--moe-cache-cpu-share', '0', '-c', '4096', '-np', '1', '-t', '2',
                           '-b', '2048', '-ub', '64', '--port', str(port), '-lv', '4', '--no-warmup', *extra],
                          stdout=subprocess.DEVNULL, stderr=open(log, 'w'),
-                         env={**os.environ, 'LLAMA_MOE_CACHE_LOG_EVERY': '200', **env})
+                         env={**os.environ, 'LLAMA_MOE_CACHE_LOG_EVERY': '200', 'LLAMA_GUPPI': '0', **env})
     for _ in range(300):
         try:
             urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=1).read(); break
@@ -106,6 +107,15 @@ try:
     tiny, terr = serve('drive-tiny', {'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_DRIVE_ALL': '1', 'LLAMA_MOE_DRIVE_MIB': '1', 'LLAMA_MOE_DRIVE_THREADS': '3'})
     rt = runs(terr)
     check('a tiny ring waits for the card and gives the same words', len(rt) > 0 and rt[-1][3] > 0 and tiny == plain, f'{rt} {tiny == plain}')
+    # 0382: the scheduler's layer copies (long reads the cache doesn't serve in place) read from the drive too
+    # the stand-in card takes big expert products from RAM, as a real card does (GGML_RPC_TEST_OFFLOAD=1)
+    LC = {'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_DRIVE_ALL': '1', 'LLAMA_MOE_CACHE_READ_IN_PLACE': '0', 'GGML_RPC_TEST_OFFLOAD': '1'}
+    plain2, _ = serve('plain-offload', {'GGML_RPC_TEST_OFFLOAD': '1'})
+    lc, lerr = serve('drive-layer-copy', LC)
+    lcr = re.findall(r'layer copies read (\d+) runs from the drive \(([\d.]+) MiB\)', lerr)
+    check('0382: long reads\' layer copies read their experts from the drive, same words', len(lcr) > 0 and int(lcr[-1][0]) > 0 and lc == plain2, f'{lcr[-1:]} {lc == plain2}')
+    lc0, l0err = serve('drive-layer-copy-off', {**LC, 'LLAMA_MOE_DRIVE_LAYER_COPY': '0'})
+    check('0382: LLAMA_MOE_DRIVE_LAYER_COPY=0 leaves them to the map, same words', 'layer copies read' not in l0err and lc0 == plain2, f'{lc0 == plain2}')
     ram, rerr = serve('drive-ram', {'LLAMA_MOE_DRIVE': '1'})
     rr = runs(rerr)
     check('without _ALL, misses in RAM go up from the map, same words', len(rr) > 0 and rr[-1][2] > 0 and ram == plain, f'{rr} {ram == plain}')

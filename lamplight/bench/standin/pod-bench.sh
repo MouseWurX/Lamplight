@@ -77,7 +77,7 @@ dl() { [ -s "$2" ] || curl -fL --retry 4 -s -o "$2" "$1" || { rm -f "$2"; echo "
 # py=, wbprof), the tiny-brain lt-lora-* / lt-actx-* tests (0326, 0327) and Qwen 4 rows do not need them (money, Dec 8)
 need_27b() { [ -z "${RUNS_LIST:-}" ] && return 0
   printf '%s' "${EXTRA_ROWS:-}" | tr ';' '\n' | grep -v '|qwen4' | grep -q '|' && return 0
-  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*|lt-lora-*|lt-actx-*) ;; *) return 0;; esac; done; return 1; }
+  for x in $RUNS_LIST; do case "$x" in rr-*|tbo-*|op=*|perf=*|py=*|wbprof*|q4-*|tl-*|lt-lora-*|lt-actx-*|lt-glimmer-*|lt-moeb-*|lt-linattn-*) ;; *) return 0;; esac; done; return 1; }
 d1=""; d2=""
 if need_27b; then dl "$MODEL_URL" "$M" & d1=$!; dl "$MTP_URL" "$D" & d2=$!; else echo "no 27B row asked: the 27B is not downloaded"; fi
 # Qwen 4 (35B-A3B, its MTP head inside the file), only when an extra row asks for it (5th field "qwen4"):
@@ -106,6 +106,31 @@ for f in parts:
 open(os.path.join(dest, "first.txt"), "w").write(os.path.join(dest, os.path.basename(parts[0])))
 PY
   fi
+;; esac
+# Lamplight 0352/0353: the real Muse Glimmer 1.5 (30B dense) and its 1.5 picture reader, only for lt-glimmer-* rows:
+# one quant (GL_QUANT, default UD-Q4_K_XL) and the mmproj (an F16/BF16 one first) from GL_REPO
+GLM=""; GLP=""; d5=""
+case " ${RUNS_LIST:-} " in *" lt-glimmer-"*)
+  GL_Q2=""; case " $RUNS_LIST " in *" lt-glimmer-small-"*) GL_Q2="${GL_QUANT_SMALL:-UD-IQ3_XXS}";; esac  # a file that fits 16 GB whole
+  "$PY" -I - "${GL_REPO:-unsloth/Muse-Glimmer-1.5-30B-GGUF}" "${GL_QUANT:-UD-Q4_K_XL}" "$W/gl" "$GL_Q2" > "$OUT/gl-download.log" 2>&1 <<'PY' & d5=$!
+import json, os, subprocess, sys, urllib.request
+repo, quant, dest, quant2 = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]; os.makedirs(dest, exist_ok=True)
+files = [x["rfilename"] for x in json.load(urllib.request.urlopen(f"https://huggingface.co/api/models/{repo}", timeout=60)).get("siblings", [])]
+print("files", files, flush=True)
+parts = sorted(f for f in files if f.endswith(".gguf") and quant.lower() in f.lower() and "mmproj" not in f.lower() and "dflash" not in f.lower())
+mm = sorted((f for f in files if f.endswith(".gguf") and "mmproj" in f.lower()), key=lambda f: (not any(k in f.upper() for k in ("F16", "BF16")), f))
+if not parts or not mm: sys.exit(f"no {quant} or mmproj file in {repo}")
+small = sorted(f for f in files if f.endswith(".gguf") and quant2 and quant2.lower() in f.lower() and "mmproj" not in f.lower() and "dflash" not in f.lower())[:1]
+print("model", parts, "mmproj", mm[0], "small", small, flush=True)
+for f in parts + [mm[0]] + small:
+    out = os.path.join(dest, os.path.basename(f))
+    if not os.path.exists(out):
+        if subprocess.run(["curl", "-fL", "--retry", "4", "-s", "-o", out + ".part", f"https://huggingface.co/{repo}/resolve/main/{f}"]).returncode: sys.exit(f"download failed: {f}")
+        os.replace(out + ".part", out)
+open(os.path.join(dest, "model.txt"), "w").write(os.path.join(dest, os.path.basename(parts[0])))
+open(os.path.join(dest, "mmproj.txt"), "w").write(os.path.join(dest, os.path.basename(mm[0])))
+if small: open(os.path.join(dest, "model-small.txt"), "w").write(os.path.join(dest, os.path.basename(small[0])))
+PY
 ;; esac
 d4=""
 # tool-limits (tool-limits.py): Qwen 4 35B-A3B UD-Q4_K_XL, asked for with Standin-Runs: tl-35b
@@ -178,6 +203,7 @@ SMI=$!
 [ -n "$d1" ] && { wait $d1 $d2; ls -l "$M" "$D"; }
 if [ -n "$d3" ]; then wait $d3; Q4M=$(cat "$W/q4/first.txt" 2>/dev/null); echo "qwen4 model: ${Q4M:-download failed, see q4-download.log}"; fi
 [ -n "$d4" ] && { wait $d4; ls -l "$T35" 2>/dev/null || echo "tool-limits: no brain file"; }
+if [ -n "$d5" ]; then wait $d5; GLM=$(cat "$W/gl/model.txt" 2>/dev/null); GLP=$(cat "$W/gl/mmproj.txt" 2>/dev/null); GLS=$(cat "$W/gl/model-small.txt" 2>/dev/null); echo "glimmer 1.5: ${GLM:-download failed, see gl-download.log} ${GLP}"; fi
 phase ready
 
 # quick kernel checks first (a minute), so a broken build shows before the long rows
@@ -217,6 +243,19 @@ lt_lora() { # name bindir dev
 lt_lora lt-lora-cuda "$CU" CUDA0
 [ "$HAVE_VK" = 1 ] && lt_lora lt-lora-vk "$VK" Vulkan0
 
+# Lamplight 0400-0402: the linear-attention backward ops on this card (test-backend-ops: _BACK against the processor,
+# _GRAD against finite differences, perf at real sizes). Only when named (lt-linattn-cuda, lt-linattn-vk).
+lt_linattn() { # name bindir dev
+  named "$1" || return 0
+  local RUNS_LIST="$1"
+  exe "$2/test-backend-ops" || { echo "$1: no build" | tee "$OUT/$1.txt"; return 0; }
+  TO=1800 t "$1" sh -c 'for o in SSM_CONV_BACK SSM_SCAN_BACK GATED_DELTA_NET_BACK SSM_CONV SSM_SCAN GATED_DELTA_NET; do "$0/test-backend-ops" test -b "$1" -o $o || exit 1; done;
+    for o in SSM_CONV_GRAD SSM_SCAN_GRAD GATED_DELTA_NET_GRAD; do "$0/test-backend-ops" grad -b "$1" -o $o || exit 1; done;
+    for o in SSM_CONV_BACK SSM_SCAN_BACK GATED_DELTA_NET_BACK; do "$0/test-backend-ops" perf -b "$1" -o $o; done' "$2" "$3"
+}
+lt_linattn lt-linattn-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_linattn lt-linattn-vk "$VK" Vulkan0
+
 # Lamplight 0327: llama-act-dump --act-tensors (per-expert files) on this card. Only when named (lt-actx-cuda, lt-actx-vk).
 lt_actx() { # name bindir
   named "$1" || return 0
@@ -228,6 +267,23 @@ lt_actx() { # name bindir
 }
 lt_actx lt-actx-cuda "$CU" CUDA0
 [ "$HAVE_VK" = 1 ] && lt_actx lt-actx-vk "$VK" Vulkan0
+# Lamplight 0406-0408: the expert routing backward pass on this card: MUL_MAT_ID_BACK and the batched GET_ROWS_BACK against
+# the processor, the grad checks of MUL_MAT_ID and GET_ROWS, and lamplight/tests/moe-backward.py (a tiny MoE layer against
+# PyTorch, CPU torch). Only when named in Standin-Runs (lt-moeb-cuda, lt-moeb-vk): never by default.
+lt_moeb() { # name bindir dev
+  named "$1" || return 0
+  local RUNS_LIST=""  # this row was asked for: run all three parts
+  [ -x "$2/test-backend-ops" ] && [ -f "$W/src/lamplight/tests/moe-backward.py" ] || { echo "$1: no build or no test source" | tee "$OUT/$1.txt"; return 0; }
+  TO=900  t "$1-ops"  "$2/test-backend-ops" test -b "$3" -o MUL_MAT_ID_BACK,GET_ROWS_BACK
+  TO=1500 t "$1-grad" "$2/test-backend-ops" grad -b "$3" -o MUL_MAT_ID,GET_ROWS
+  # the pod image has no pip: get pip and numpy from apt first
+  python3 -m pip --version > /dev/null 2>&1 || apt-get install -y -qq python3-pip python3-numpy > /dev/null 2>>"$OUT/pip.log"
+  python3 -c 'import torch, numpy' 2>/dev/null || python3 -m pip install -q --break-system-packages --index-url https://download.pytorch.org/whl/cpu torch numpy > /dev/null 2>>"$OUT/pip.log" ||
+    python3 -m pip install -q --break-system-packages torch numpy > /dev/null 2>>"$OUT/pip.log"
+  TO=1200 t "$1-torch" env LT_BIN="$2" python3 "$W/src/lamplight/tests/moe-backward.py" "$W/src" "$3"
+}
+lt_moeb lt-moeb-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_moeb lt-moeb-vk "$VK" Vulkan0
 # Lamplight 0329: the refusal dial on this card (lamplight/tests/refusal-dial.py): tiny made-up qwen35moe and qwen4exp brains
 # with MTP (the projection against its formula, the routes, MTP), then the 27B (MTP head in its own file) and Qwen 4
 # 35B-A3B (MTP inside). Only when named in Standin-Runs (lt-refusal-cuda, lt-refusal-vk): never by default.
@@ -245,6 +301,26 @@ lt_refusal() { # name bindir dev
 }
 lt_refusal lt-refusal-cuda "$CU" CUDA0
 [ "$HAVE_VK" = 1 ] && lt_refusal lt-refusal-vk "$VK" Vulkan0
+# Lamplight 0352/0353: the real Muse Glimmer 1.5 with its 1.5 picture reader (lamplight/tests/muse-glimmer-15-real.py): GUPPI
+# on, no hand-set dials; text, a picture and a 10 s video; plan, speeds, answers. Only when named (lt-glimmer-cuda, lt-glimmer-vk).
+lt_glimmer() { # name bindir dev [model]
+  named "$1" || return 0
+  local GLM="${4:-$GLM}"
+  local RUNS_LIST="$1"
+  [ -f "$W/src/lamplight/tests/muse-glimmer-15-real.py" ] || { mkdir -p "$W/src" && git -C "$W/src" init -q &&  # GitHub's builds: no source yet
+    git -C "$W/src" fetch -q --depth 1 "https://github.com/$REPO" "$LAMPLIGHT_REF" && git -C "$W/src" checkout -q FETCH_HEAD; }
+  [ -x "$2/llama-server" ] && [ -f "$W/src/lamplight/tests/muse-glimmer-15-real.py" ] || { echo "$1: no build or no test source" | tee "$OUT/$1.txt"; return 0; }
+  [ -s "$GLM" ] && [ -s "$GLP" ] || { echo "$1: no Glimmer 1.5 files (see gl-download.log)" | tee "$OUT/$1.txt"; return 0; }
+  command -v ffmpeg > /dev/null || apt-get install -y -qq ffmpeg > /dev/null 2>>"$OUT/apt.log"  # video frames (mtmd's ffmpeg helper)
+  TO=2400 t "$1" python3 "$W/src/lamplight/tests/muse-glimmer-15-real.py" "$2" "$GLM" "$GLP" \
+    "$W/src/tools/mtmd/test-1.jpeg" "$W/src/tools/mtmd/test-3.mp4" "$W/$1" -dev "$3"
+  cp "$W/$1/result.json" "$OUT/$1.result.json" 2>/dev/null; cp "$W/$1/server.log" "$OUT/$1.server.log" 2>/dev/null
+  rm -rf "$W/$1"
+}
+lt_glimmer lt-glimmer-cuda "$CU" CUDA0
+[ "$HAVE_VK" = 1 ] && lt_glimmer lt-glimmer-vk "$VK" Vulkan0
+[ -n "${GLS:-}" ] && lt_glimmer lt-glimmer-small-cuda "$CU" CUDA0 "$GLS"   # GL_QUANT_SMALL (UD-IQ3_XXS), whole on 16 GB
+[ -n "${GLS:-}" ] && [ "$HAVE_VK" = 1 ] && lt_glimmer lt-glimmer-small-vk "$VK" Vulkan0 "$GLS"
 
 PORT=8094
 run() { # name bindir dev env args...

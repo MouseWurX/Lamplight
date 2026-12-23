@@ -173,6 +173,11 @@ static constexpr int bob_wire_ops[] = {
     GGML_OP_MOE_DOORBELL,           // 102, Lamplight 0042: never sent (it holds this computer's memory addresses)
     GGML_OP_TRELLIS,                // 103, Lamplight 0139: a NariQ coded linear
     GGML_OP_TRELLIS_GET_ROWS,       // 104, Lamplight 0139: rows of a NariQ coded embedding
+    GGML_OP_FLASH_ATTN_EXT_BACK,    // 105, Lamplight 0403: gradients of flash attention
+    GGML_OP_MUL_MAT_ID_BACK,        // 106, Lamplight 0406: the gradient of MUL_MAT_ID for its input
+    GGML_OP_SSM_CONV_BACK,          // 107, Lamplight 0400: linear-attention backward
+    GGML_OP_SSM_SCAN_BACK,          // 108
+    GGML_OP_GATED_DELTA_NET_BACK,   // 109
 };
 static constexpr uint32_t BOB_WIRE_OP_COUNT = sizeof(bob_wire_ops) / sizeof(bob_wire_ops[0]);
 static constexpr bool bob_wire_covers_every_op() {
@@ -2356,7 +2361,8 @@ bool rpc_server::supports_op(const std::vector<uint8_t> & input, std::vector<uin
             LOG_ERROR("[%s] node %u (id=%" PRIu64 ") is not in the tensor list\n", __func__, i, id);
             return false;
         }
-        response[i] = ggml_backend_dev_supports_op(dev, created[it->second]);
+        // Lamplight 0371: never look into a custom op from the wire (its pointers are the other process's)
+        response[i] = created[it->second]->op != GGML_OP_CUSTOM && ggml_backend_dev_supports_op(dev, created[it->second]);
     }
     return true;
 }
@@ -3545,6 +3551,11 @@ static bool rpc_supports_op_wanted() {
 static bool rpc_supports_op_local(const ggml_tensor * op) {
     // Lamplight 0042: the doorbell points into this computer's memory
     if (op->op == GGML_OP_MOE_DOORBELL) {
+        return false;
+    }
+    // Lamplight 0371: a custom op carries this process's pointers (its function, or an internal op's id and a host
+    // address, 0366): the other computer can't run it, and asking made the stand-in card's server read a bad pointer
+    if (op->op == GGML_OP_CUSTOM) {
         return false;
     }
     // Lamplight 0014: a step with no wire number can't be sent at all

@@ -1651,6 +1651,447 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (server-guppi).
 - **Tests:** `lamplight/tests/guppi.py` (heat block).
 
+### 0373-guppi-vk-ring: GUPPI sends Vulkan's uploads from RAM through the host ring, read-ahead on its own thread (LLAMA_GUPPI_VK_RING)
+- **Where:** `tools/server/server-guppi.cpp` experts-in-RAM branch, right after 0339's `LLAMA_MOE_PINNED_UPLOAD_VK` block: sets `GGML_VK_UPLOAD_RING_MIB=256` and `LLAMA_MOE_CACHE_READ_AHEAD_THREAD=1` on Vulkan. `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `g_vk_ring_host_bytes` / `ggml_backend_vk_host_bytes` (after `vk_ptr_base`), counted in `ggml_vk_upload_ring_take` and `ggml_vk_cleanup`, proc address `ggml_backend_vk_host_bytes`. `src/llama-live-guard.cpp` `shared_use_mib`: takes it off with CUDA's pinned bytes.
+- **Words:** same bytes in the same slots; same words (desktop rows r1, r3, t1-t3).
+- **Re-check on rebase:** upstream's `set_tensor_async` staging path in ggml-vulkan (0339's ring sits in front of it); `ia_threaded` in `llama-moe-cache.cpp` `ia_init`.
+- **Tests:** `lamplight/tests/moe-read-ahead.py` (thread rows), `lamplight/tests/vk-upload-ring.py`, `lamplight/tests/guppi.py`.
+
+### 0406-moe-backward: the expert routing backward pass (GGML_OP_MUL_MAT_ID_BACK, batched GET_ROWS_BACK)
+- **Where:** `ggml/include/ggml.h` (`GGML_OP_MUL_MAT_ID_BACK` after `GGML_OP_FLASH_ATTN_EXT_BACK`, `ggml_mul_mat_id_back`); `ggml/src/ggml.c`: `GGML_OP_NAME` / `GGML_OP_SYMBOL` (count 104), `ggml_mul_mat_id_back` (after `ggml_mul_mat_id`), `ggml_get_rows_back` (batched asserts, 4-D result), `ggml_compute_backward` cases `DIV` (repeat_back for a broadcast divisor), `MUL_MAT_ID`, `ADD_ID`, and `ggml_build_backward_expand`'s `ignore_src[2]` for both; `ggml/src/ggml-cpu/ops.cpp` `ggml_compute_forward_mul_mat_id_back` (before `get_rows_back`) and the batched `get_rows_back_f32` / `_f32_f16` loops, `ops.h`; `ggml-cpu.c` (forward switch, `n_tasks = n_threads`, work size: one row of K floats per thread); `ggml-cpu.cpp` `supports_op`; `ggml/src/ggml-rpc/ggml-rpc.cpp` `bob_wire_ops` (wire 106), `ggml/include/ggml-rpc.h` (count 104).
+- **Words:** no change to any forward pass; only backward graphs use it.
+- **Re-check on rebase:** upstream's `ggml_compute_backward` / `ggml_build_backward_expand` (if upstream adds its own MUL_MAT_ID backward, take theirs and keep the test), `ggml_get_rows_back`, the CPU `get_rows_back` kernels, the op enum tail (keep wire 106).
+- **Tests:** `tests/test-backend-ops.cpp` (`test_mul_mat_id_back`, grad mode marks CUDA graphs with -1 ids "not supported" as eval mode does, `ggml_set_param(b)` in small F32 `test_mul_mat_id`, batched `test_get_rows` grad); `lamplight/tests/moe-backward.py` + `moe-backward-step.cpp` (links a shared build, or a static one's `ggml/src/**/libggml*.a` as on the stand-in pod); card rows `lt-moeb-cuda` / `lt-moeb-vk` (`lt_moeb` in `lamplight/bench/standin/pod-bench.sh`: the op checks, grad mode, the PyTorch check).
+
+### 0407-moe-backward-cuda: MUL_MAT_ID_BACK and batched GET_ROWS_BACK on CUDA
+- **Where:** `ggml/src/ggml-cuda/mmid-back.{cu,cuh}` (`ggml_cuda_op_mul_mat_id_back`, `ggml_cuda_mul_mat_id_back_supported`, kernel `k_mul_mat_id_back`); `ggml/src/ggml-cuda/getrows.cu` `k_get_rows_back_float` (batch loop over grid z; strided gradient and row ids, as the picks are a view of argsort's output) and `ggml_cuda_op_get_rows_back`; `ggml-cuda.cu`: include, `ggml_cuda_compute_forward` case, `supports_op` cases.
+- **Words:** no forward change.
+- **Re-check on rebase:** `convert.cuh` `ggml_get_to_fp32_cuda`, upstream's `getrows.cu` back kernel.
+- **Tests:** `test-backend-ops -o MUL_MAT_ID_BACK`, `-o GET_ROWS_BACK`, `moe-backward.py . CUDA0` (card run pending).
+
+### 0408-moe-backward-vulkan: MUL_MAT_ID_BACK and batched GET_ROWS_BACK on Vulkan
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_id_back.comp` (new), `get_rows_back.comp` (batch loop over z), `vulkan-shaders-gen.cpp` (`mul_mat_id_back_<type>` in the `type_names` loop, after `get_rows_`); `ggml-vulkan-push-constants.h` `vk_op_mul_mat_id_back_push_constants`; `ggml-vulkan-types.h` `pipeline_mul_mat_id_back[GGML_TYPE_COUNT]`; `ggml-vulkan.cpp`: pipelines after `get_rows_back_f32` (`LT_MMID_BACK`), `ggml_vk_mul_mat_id_back_supported` / `ggml_vk_mul_mat_id_back` (before `ggml_vk_acc`), the `GET_ROWS_BACK` elements (z = batches), the graph node switch and `supports_op` cases.
+- **Words:** no forward change.
+- **Re-check on rebase:** `dequant_funcs.glsl` (`dequantize`, `get_dm`), `type_names`, upstream's `get_rows_back.comp`.
+- **Tests:** as 0406 with a Vulkan build (`GGML_VK_VISIBLE_DEVICES=0` for llvmpipe).
+
+### 0403-flash-attn-back: backward pass of flash attention, sparse top-k masks included (GGML_OP_FLASH_ATTN_EXT_BACK)
+- **Where:** `ggml/include/ggml.h` (`GGML_OP_FLASH_ATTN_EXT_BACK` at the end of `enum ggml_op`, `ggml_flash_attn_ext_back`, `ggml_flash_attn_ext_back_offs`); `ggml/src/ggml.c` (op name and symbol tables, count 103; `ggml_flash_attn_ext_back` after `ggml_flash_attn_ext_get_lse`; `ggml_compute_backward` case `GGML_OP_FLASH_ATTN_EXT`, views of the packed result into q/k/v grads); `ggml/src/ggml-rpc/ggml-rpc.cpp` `bob_wire_ops` (105); `ggml/src/ggml-cpu/ops.cpp` `ggml_compute_forward_flash_attn_ext_back` (`ggml_fa_back_ctx`, before `ggml_compute_forward_moe_doorbell`), `ops.h`; `ggml/src/ggml-cpu/ggml-cpu.c` (forward switch, n_tasks, work size); `tests/test-backend-ops.cpp` `test_flash_attn_ext_back` (before `test_lightning_indexer`) and its cases in `make_test_cases_eval` (before lightning_indexer).
+- **Words:** inference unchanged (runs only in backward graphs).
+- **Re-check on rebase:** upstream's `ggml_compute_backward` / `ggml_build_backward_expand`, `ggml_flash_attn_ext_impl` (op params: scale, max_bias, softcap; src[3] mask, src[4] sinks, src[5] kv_rows), the CPU flash attention's ALiBi slope and softcap; a new upstream op shifts `GGML_OP_COUNT` and the rpc wire list.
+- **Tests:** `test-backend-ops grad -o FLASH_ATTN_EXT` (CPU), `test-backend-ops -o FLASH_ATTN_EXT_BACK`, `lamplight/tests/fa-back.py`.
+
+### 0404-flash-attn-back-cards: 0403 on CUDA and Vulkan
+- **Where:** `ggml/src/ggml-cuda/fattn-back.{cu,cuh}` (new; `fab_rows`, `fab_keys`), `ggml-cuda.cu` (include, compute switch, `supports_op`); `ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_back.comp` (new; spec constants PASS and KV_F16), `vulkan-shaders-gen.cpp` (`flash_attn_back_f32`), `ggml-vulkan-push-constants.h` (`vk_op_flash_attn_back_push_constants`, 128 bytes), `ggml-vulkan-types.h` (`pipeline_flash_attn_back[2][2]`), `ggml-vulkan-common.h`, `ggml-vulkan.cpp` (pipelines before the lightning indexer's, `ggml_vk_flash_attn_back` before `ggml_vk_lightning_indexer`, build-graph switch, `supports_op`).
+- **Words:** inference unchanged.
+- **Re-check on rebase:** ours only (the files are new); `ggml_vk_dispatch_pipeline` / `ggml_vk_sync_buffers` signatures.
+- **Tests:** as 0403 (on CUDA0 / Vulkan0; software Vulkan needs `GGML_VK_VISIBLE_DEVICES=0`).
+
+### 0405-fa-back-check: flash attention gradients against the non-flash path and PyTorch
+- **Where:** `lamplight/tests/fa-back-check.cpp`, `lamplight/tests/fa-back.py`, `lamplight/bench/fa-back/` (stand-in kit: `pod-bench.sh`, `summarize.py`, `CONTEXT.md`) (no engine change).
+- **Tests:** itself: `python3 lamplight/tests/fa-back.py` (needs torch for the PyTorch half; `FA_BACK_BACKENDS=CPU,Vulkan0,CUDA0` picks backends; `--bins <folder>` checks .bin files written on another PC, e.g. a card PC without torch).
+
+### 0392-guppi-vk-driver-share: the spare held for the Vulkan driver goes back to the expert cache once its share is in
+- **Where:** `tools/server/server-guppi.cpp` 0383 block: `LLAMA_GUPPI_VK_PINNED_SPARE_MIB` default 3072 (was 2560). `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `ggml_backend_vk_driver_mib(int device)` before `ggml_backend_vk_graph_compute` (uses 0385's `ggml_vk_mem_trace_usage` and `dev_local_bytes`), proc address `ggml_backend_vk_driver_mib`. `tools/server/server-context.cpp`: `guppi_driver_mib` (before `guppi_free_now_mib`; test file `LLAMA_GUPPI_TEST_DRIVER`) and a block in `guppi_tick` after the spill / short-of-free fix: lowers `LLAMA_MOE_CACHE_FILL_SPARE_MIB` and calls `guppi_move`, undone at once if the share is gone after.
+- **Words:** same words (the cache only gets bigger; the hits are the same experts).
+- **Re-check on rebase:** ours only (0335, 0383, 0385).
+- **Tests:** `lamplight/tests/guppi.py` (0392 rows: nothing before the share, given back once it is in, off with the key, nothing on a card without room).
+
+### 0385-vk-mem-trace: card memory outside the Vulkan backend's buffers, per graph (GGML_VK_MEM_TRACE=1)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `ggml_vk_mem_trace_on` / `ggml_vk_mem_trace_usage` / `ggml_vk_mem_trace_graph` before `ggml_backend_vk_graph_compute`, called at its end. `ggml-vulkan-types.h`: `vk_device_struct::dev_local_bytes`, `vk_buffer_struct::counted_dev_local` (taken off in `~vk_buffer_struct`). `ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer`: counts card-local, non-imported memory.
+- **Words:** no change to what is computed (the trace waits for each graph, so it is slower when on).
+- **Re-check on rebase:** upstream's `ggml_vk_create_buffer`, `~vk_buffer_struct` and the end of `ggml_backend_vk_graph_compute`.
+- **Tests:** none of its own; checked on software Vulkan (lines print, gap rises at the first steps). The card run is npc vk-ra11.
+
+### 0383-guppi-vk-pinned: pinned load on by default on Vulkan too, with a bigger cache-fill spare (LLAMA_GUPPI_VK_PINNED_SPARE_MIB)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, the 0371/0374/0378 block: `pin_want` now also on Vulkan unless `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`; after load mode none is chosen, on Vulkan (and no hand-set `LLAMA_GUPPI_MARGIN_MIB`) `LLAMA_MOE_CACHE_FILL_SPARE_MIB` (set earlier in the experts-home block, 0353) gets `LLAMA_GUPPI_VK_PINNED_SPARE_MIB` added, read by the expert cache's fill in `src/llama-context.cpp`.
+- **Words:** same words as the memory map (npc vk-ra8, md5); a row that overfills reads at step 256 and its words differ.
+- **Re-check on rebase:** ours only (0353, 0371, 0374, 0377, 0378).
+- **Tests:** `lamplight/tests/guppi.py` (0378/0383 row: pinned on Vulkan by default with the spare note, none with a hand-set margin, off with `LLAMA_GUPPI_VK_PINNED_DEFAULT=0`).
+
+### 0417-gdn-fuse: a delta-net layer's conv state and inputs in the kernels that read them, CUDA (GGML_CUDA_GDN_FUSE=0 off)
+- **Where:** `ggml/src/ggml-gdn-fuse.h` (new, shared with 0418): `ggml_gdn_gather_conv` / `ggml_gdn_gather_inputs` (graph_optimize: put a run's nodes together, keep what it reads allocated) and `ggml_gdn_match_conv` / `ggml_gdn_match_inputs` (graph_compute: check everything a kernel relies on). `ggml/src/ggml-cuda/ggml-cuda.cu`: `ggml_cuda_gdn_fuse_on` / `_note`, `ggml_cuda_try_fuse_gdn_conv`, `ggml_cuda_try_fuse_gdn_inputs` before `ggml_cuda_try_fuse_inkling2`; the hook in `ggml_cuda_try_fuse` before the inkling2 one; the gathers at the top of `ggml_backend_cuda_graph_optimize`. `ssm-conv.{cu,cuh}`: `ggml_cuda_ssm_conv_state` (`n_slots`, `slot_s` are ours), `ssm_conv_state_f32`. `gated_delta_net.{cu,cuh}`: the `prologue` template flag, `ggml_cuda_gated_delta_net_prologue`, `_prologue_supported`.
+- **Words:** same; each step rounds as the op it stands for (`gdn_rms_norm_scale` copies `rms_norm_f32`'s order of sums).
+- **Re-check on rebase:** the node order of `build_conv_state`, `build_conv_state_store`, `build_conv_state_replay` and the qkv/gate code of the Qwen graphs (the finder follows it node by node: a changed graph is not fused, it does not break); `rms_norm_f32`, `ssm_conv_f32`, `ggml_cuda_op_silu_single` (the arithmetic is copied); upstream's own version of these fusions once `BASE` has #33868 / #34076 / #34386: keep the slots form and K > 1, take the rest from upstream.
+- **Tests:** `test-backend-ops -o SSM_CONV_STATE` and `-o GDN_PROLOGUE` (structs after `test_gated_delta_net_replay`), `lamplight/tests/gdn-fuse.py` with `gdn-fuse-step.cpp`, each with the key off and on.
+
+### 0418-vk-gdn-fuse: the same on Vulkan (GGML_VK_GDN_FUSE=0 off)
+- **Where:** `vulkan-shaders/ssm_conv_state.comp`, `vulkan-shaders/gdn_inputs.comp` (new; in `vulkan-shaders-gen.cpp` after `ssm_conv_f32`); `ggml-vulkan-push-constants.h` `vk_op_ssm_conv_state_push_constants`, `vk_op_gdn_inputs_push_constants`; `ggml-vulkan-types.h` `pipeline_ssm_conv_state_f32[2][2]`, `pipeline_gdn_inputs_f32`, `fused_gdn`; `ggml-vulkan.cpp`: pipelines beside `rms_norm_*` and `ssm_conv_f32`, `ggml_vk_gdn_fuse_on` ... `ggml_vk_fuse_gdn` before `ggml_vk_op_f32_opt_step_adamw`, dispatch in the CONCAT, GET_ROWS and RMS_NORM cases of `ggml_vk_build_graph`, first in the fusion chain of `ggml_backend_vk_graph_compute` (it checks its own memory, the generic overlap check takes two outputs at most), `gdn_run` / `in_gdn_run` in `ggml_vk_graph_optimize`.
+- **Words:** same bytes on software Vulkan; the reduction and functions are those of `rms_norm.comp` (block 128, same subgroup variant), `unary.comp` and `ssm_conv.comp`.
+- **Re-check on rebase:** those three shaders' arithmetic; `ggml_vk_graph_optimize`'s two passes (a run's nodes must not be pulled out of it); `fused_ops_write_mask`; `RMS_SHADER`'s choice of variant.
+- **GUPPI:** the smaller buffers changed its reading step on a 16 GB card, so on Vulkan `LLAMA_GUPPI_STEP_SHARE` went from 0.125 to 0.13 (`tools/server/server-guppi.cpp`).
+- **Tests:** as 0417, on `Vulkan0`.
+
+### 0419-vk-gdn-slots-cm: long steps with rollback slots on the chunked delta-net kernel (GGML_VK_GDN_SLOTS_CM=1)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_gdn_slots_cm_on` and `newest_only` in `ggml_vk_gated_delta_net` (upstream: `K == 1` only).
+- **Relies on:** `llama_memory_recurrent` setting `rs_max = 0` for a ubatch longer than `n_rs_seq + 1` tokens; the slots after the newest stay unwritten, as with CUDA's `ggml_cuda_gdn_mma_launch`.
+- **Words:** the chunked kernel's rounding, the same as without rollback slots.
+- **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
+
+### 0427-guppi-slot-chat-floor: several chats share one chat memory (-kvu) with the one-chat floor
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`: right before `n_seq` is set, `slot_unified` (`n_parallel > 1`, not already `-kvu`, `b.exps_bytes > 0`, no `LLAMA_GUPPI_SLOT_UNIFIED=0`, no hand-set `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_SLOT_CHAT_FLOOR` > 0) sets `p.kv_unified = true`, so `n_seq` is 1 and the plan is the one-chat plan; where `chat_floor` is set, `slot_floor` (a memory per slot) shares one floor of `max(65536, per-slot x n_seq)`; both notes are pushed next to `plan["chat_floor"]`.
+- **Keys:** `LLAMA_GUPPI_SLOT_UNIFIED=0` a memory per slot (shared floor); `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0` the old 64K a slot; a hand-set `LLAMA_GUPPI_CHAT_FLOOR` keeps the old plan.
+- **Words:** the chat's size and layout only.
+- **Re-check on rebase:** ours only (0328 chat floor); upstream's unified-only idle-slot clearing in `server-context.cpp` (`try_clear_idle_slots`).
+- **Card:** npc vkgap2 (Dec 22): 8 slots, `-kvu` writes 126 (Vulkan) / 196 (CUDA) summed tok/s against 91 / 119 with a memory per slot; one 48K chat on `-np 8` reads whole.
+- **Tests:** `lamplight/tests/guppi-mtp.py` (0427 rows: 4 slots on a long-context tiny qwen4exp), `lamplight/tests/guppi.py`, `lamplight/tests/idx-one-slot-steps.py`.
+
+### 0426-prefetch-file-read: a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off)
+- **Where:** `src/llama-prompt-prefetch.cpp` `llama_prompt_prefetch_start`: with the key, the background thread skips `llama_prefetch` and first has `LLAMA_PROMPT_PREFETCH_THREADS` threads, each with its own buffered `llama_file`, read the rows' 4 KiB pages (64 rows per claim in prompt order, pages sorted, neighbours in one read) and throw them away, then the usual touch runs; it logs `file reads done: N pages in M reads, X s; touch Y s`. The table's file and offset: `llama_model::can_prefetch_file` (`src/llama-model.h`, next to `can_prefetch`), filled in `src/llama-model.cpp` where `per_layer_tok_embd` joins `can_prefetch` (`ml.get_weight(...)->idx/offs`, `ml.file_paths`).
+- **Words:** reads only; same words.
+- **Re-check on rebase:** with 0344; the loader's `get_weight` / `file_paths`.
+- **Tests:** `lamplight/tests/prompt-prefetch.py` (rows `read: ...`).
+
+### 0425-guppi-cuda-own-step: Qwen 4 on CUDA reads with its own step, no borrowed reading
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, just before the 0048 borrowed-reading block (after `can_lend`): `cuda_card` (every planned card's registry has `ggml_backend_cuda_buffer_from_ptr`, or `LLAMA_GUPPI_TEST_BACKEND=CUDA` in tests), qwen4exp, experts in RAM -> `env_set("LLAMA_MOE_CACHE_BORROW", "0")` and a plan note; the borrow block then takes its else branch (measured steps).
+- **Key:** `LLAMA_GUPPI_CUDA_BORROW=1` borrows again; a hand-set `LLAMA_MOE_CACHE_BORROW` wins.
+- **Words:** follow the step size (2048 vs 4096), repeat run to run (npc md5).
+- **Re-check on rebase:** ours only (0048, 0328).
+- **Tests:** `lamplight/tests/guppi-mtp.py` (0425 rows).
+
+### 0424-guppi-idx-slot-pools: GUPPI turns 0420 on with several slots
+- **Where:** `tools/server/server-guppi.cpp`, next to 0344's prompt prefetch: qwen4exp and `n_parallel != 1` -> `env_set("LLAMA_IDX_SLOT_POOLS", "1")` plus a plan note.
+- **Key:** `LLAMA_GUPPI_IDX_SLOT_POOLS=0` off; a hand-set `LLAMA_IDX_SLOT_POOLS` wins.
+- **Words:** the same (0420's test rows and the 0424 rows).
+- **Tests:** `lamplight/tests/idx-one-slot-steps.py` (0424 rows).
+
+### 0420-idx-slot-pools: one indexer pool table per slot of a step (qwen4exp)
+- **Where:** `src/llama-memory-hybrid-idx.h` / `.cpp`: `slot_pools` (read in the constructor from `LLAMA_IDX_SLOT_POOLS`, qwen4exp with k-pools only), `kpool_state::slot_seq` / `n_pool_slot` (filled at the end of `kpool_build_state`: slot-major runs check, P = padded largest pool count), `get_n_kpool` / `get_n_kpool_slots` / `get_n_kpool_slot`, `set_input_kpool` (slot tables after the global new-pool loop, `all_reps` for the padding of new pools, the mask row width P). `src/models/qwen4exp.cpp` `llm_graph_input_kpool` (pool_idxs [kpool, P, S], pool_mask [P, n_tokens], `can_reuse` checks S) and the indexer block of `build_qsa_sel` (q / weights / mask reshaped to S batches, `ggml_top_k_mask` with the per-slot table, `get_rows` batched by slot in the unfused path). `ggml/src/ggml.c` `ggml_top_k_mask` (blocks may have ne[2] = top_k's ne[3]), `ggml/src/ggml-cpu/ops.cpp` and `ggml/src/ggml-cuda/top-k-mask.cu` (block row + (i3 % ne2)*nb2).
+- **Key:** `LLAMA_IDX_SLOT_POOLS=1` (off unless set).
+- **Words:** the same (test). S = 1 without the key builds the old graph exactly.
+- **Re-check on rebase:** ours (qwen4exp QSA and the hybrid-idx memory are ours or upstream's newer code). A step with 0412 tree pools keeps the one global table (`kpool_build_state` skips slot mode when `tree_pools` is not empty); tree pools inside slot tables are a follow-up.
+- **Tests:** `lamplight/tests/idx-one-slot-steps.py` (0420 rows), `test-backend-ops -o TOP_K_MASK` (bblk cases); card rows M4c/M5c/M4v in `lamplight/bench/stockrace/`.
+
+### 0411-idx-one-slot-steps: a big prompt step holds one slot with one KV stream (qwen4exp indexer memory)
+- **Where:** `src/llama-batch.cpp` / `.h` `llama_batch_allocr::split_equal` (new last argument `n_multi_max`, default 0: after the sequence sets and their start indices are found, a step of more than `n_multi_max` tokens keeps the first set only); `src/llama-memory-hybrid-idx.cpp` `llama_memory_hybrid_idx::init_batch` (reads `LLAMA_IDX_MULTI_SEQ_MAX` once, passes it only when the attention cache has one stream).
+- **Key:** `LLAMA_IDX_MULTI_SEQ_MAX=N` (off unless set; Avalon uses 256).
+- **Words:** the same (test: four slots against each prompt alone).
+- **Re-check on rebase:** `split_equal`'s signature and its sequence-set block (upstream changes it now and then); the `split_equal` call in hybrid-idx's `init_batch` (n_keep_tail for rollback stays the third argument).
+- **Tests:** `lamplight/tests/idx-one-slot-steps.py`; card rows M1c/M2c/M3c/M1v/M3v in `lamplight/bench/stockrace/` (client `slots.py`).
+
+### 0416-graph-slots: the last N small graphs stay ready, so batches of changing sizes don't rebuild them (GUPPI: on for Qwen 4)
+- **Why:** `llama_context` keeps one graph (`gf_res_prev_active`); any other batch shape builds, splits and allocates again, and CUDA's captured graph (keyed by the first node) is lost. Numbers in `PATCHES.md`.
+- **How:** `src/llama-context.h` / `.cpp`: `graph_slots` (each an `llm_graph_result` and a scheduler), `graph_slot_get` (finds or makes, called at the top of `process_ubatch`), `graph_slots_usable` (when not), `graph_slots_drop` (next to every `gf_res_prev_active = nullptr` and before the scheduler is made again), `sched_last()` (the scheduler of the last graph: every reader of results uses it instead of `sched.get()`). `ggml/src/ggml-backend.cpp` `ggml_backend_sched_new_shared` (a scheduler without memory of its own), `ggml/src/ggml-alloc.c` `ggml_gallocr_set_owner` (graphs lie in the owner's buffers; fails if they don't fit, then the big scheduler takes the batch) and `ggml_gallocr_get_buffers_gen` (the owner's buffers moved: slots start anew). `src/llama-kv-cache.cpp` `llama_kv_cache_copies_gen` (a layer's second copy, 0036 / 0039 / 0252, went on or off). `src/llama-sampler.cpp` `llama_sampler_backend_has_inputs`.
+- **GUPPI:** `tools/server/server-guppi.cpp`, before 0424's block: qwen4exp -> `env_set("LLAMA_GRAPH_SLOTS", 8 or 16)` plus a plan note; `LLAMA_GUPPI_GRAPH_SLOTS=0` off, a hand-set key wins.
+- **Keys:** `LLAMA_GRAPH_SLOTS=N` (off unless set or GUPPI sets it), `LLAMA_GRAPH_SLOTS_TOKENS` (16), `LLAMA_GRAPH_TIMES=N` (log only).
+- **Words:** the same (test below).
+- **Upstream files:** `ggml-alloc.{h,c}`, `ggml-backend.{h,cpp}`, `llama-context.{h,cpp}`, `llama-sampler.{h,cpp}`.
+- **Re-check on rebase:** new `sched.get()` uses after a compute must be `sched_last()`; new places that drop `gf_res_prev_active` or reset `sched` need `graph_slots_drop()`; anything new that a graph shares with the last one built goes into `graph_slots_usable`; a back end buffer that gets a `reset` function can't be shared (the allocator refuses it).
+- **Tests:** `lamplight/tests/graph-slots.py` (counts graphs made, same words); any other test with `LLAMA_GRAPH_SLOTS=8` in the shell: `tree-verify.py`, `spec-tree.py`, `eagle4.py`, `moe-borrow.py`, `moe-learn.py`, `moe-cache-lfru.py`, `test-llama-archs` passed so (cloud CPU, Dec 22).
+
+### 0415-tree-min-worth: guesses worth less than LLAMA_SPEC_TREE_MIN stay out of an MTP tree (off)
+- **Why:** a checked guess costs card time (more with experts in RAM); weak ones cost more than they bring. Numbers in `PATCHES.md`.
+- **How:** `common/spec-tree.h` `spec_tree_grower::floor`: `add` drops a guess whose path chance is under it (its children would be worth less still), so `next` stops early and `finish` gives a smaller tree or none. `common/speculative.cpp` reads the key.
+- **Words:** the same as plain decoding (test below).
+- **Upstream files:** `common/speculative.cpp`.
+- **Re-check on rebase:** nothing beyond 0413.
+- **Tests:** `lamplight/tests/mtp-trees.py` (100 random trees with a floor; server rows "weak guesses left out"; cloud CPU, Dec 22: all passed).
+
+### 0414-server-tree-slots: every writing chat gets a guess tree, checked in one batch beside prompts (off unless LLAMA_SPEC_TREE)
+- **Why:** 0262 gave a tree only to a lone chat and made prompts wait for it, so several chats fell back to chains.
+- **How:** `tools/server/server-context.cpp`: the draft params ask for a tree for every slot (`tree_width` = the room left in the chat, `n_max` = the words left); `handle_last_sampled_token` adds each round anywhere in the batch; prompts are added as usual. `decode()` calls `tree_rounds_settle(off)` before `common_speculative_process`: per slot the walk (`spec_tree_words`, `spec_tree_depth`), `llama_tree_commit`, `common_speculative_tree_kept`; then one `llama_tree_compact`, `batch.view` without the dropped rows (`tree_up` 0) and every slot's `i_batch` / `spec_i_batch` moved to the new rows. The verify step takes `spec_tree_words` as the accepted words. A sub-batch that would cut a round (only after a halving for want of room) fails the decode with a message.
+- **Words:** the same as plain decoding (tests below).
+- **Upstream files:** `tools/server/server-context.cpp`.
+- **Re-check on rebase:** anything new that reads `batch.view` or a batch index between `decode()` and `post_decode()`; the call of `common_speculative_process` in `decode()`.
+- **Tests:** `lamplight/tests/mtp-trees.py` (four chats, one or separate memories), `spec-tree.py`, `eagle4.py` (cloud CPU, Dec 22: all passed).
+
+### 0413-mtp-trees: trees of guesses from an MTP head, likeliest branches first, learned as it goes (off unless LLAMA_SPEC_TREE)
+- **Why:** FLYX PR 557 (enwove/flyx, Apache-2.0): trees whose edges are calibrated from what the checks kept. Our MTP drafter only guessed chains.
+- **How:**
+  - `common/spec-tree.h`: `spec_tree_calibration` (FLYX's Platt fit per depth; `edge`, `observe`) and `spec_tree_grower` (`add` a row's candidates, `next` the best that have not run, `finish` the tree with its best chain in front).
+  - `common/speculative.cpp`, `common_speculative_impl_draft_mtp`: `trees[seq]`, `tree_step` inside the chain's step loop, rows with `tree_up` -1 / `-2 - parent row` (0412), hidden rows kept on the host by round row, `seq_rm` of the round after the last step; `tree_kept` teaches the calibration (new virtual, `common_speculative_tree_kept`); `begin` resets it unless `LLAMA_SPEC_TREE_LEARN=always`. `common_speculative_draft` no longer trims trees to `n_max`; `common_speculative_get_output_limits`' `step_tree` room of 16 rows a sequence covers MTP.
+  - `src/llama-graph.cpp` `rs_tree_set_input`, `rs_tree_can_reuse`, `llama_memory_recurrent_context::tree_shape_fit`: a tree graph has room for the most paths and depth seen, smaller trees run padded, so the graph is reused. `kq_mask_can_build`: false for a tree ubatch (the refusal in `llama_kv_cache::tree_unsupported` is gone).
+  - `src/llama-kv-cache.cpp`: `seq_rm`, `seq_keep` and `clear` end the open rounds they cut.
+- **Words:** the same as plain decoding (tests below); on cards the usual rule for Qwen 4 MTP holds (checks of several rows round differently from one, the same request gives the same words).
+- **Upstream files:** `common/speculative.{h,cpp}`, `src/llama-graph.cpp`, `src/llama-kv-cache.cpp`, `src/llama-memory-recurrent.{h,cpp}`.
+- **Re-check on rebase:** the MTP drafter's `draft()` loop and `process()` / `accept()`; the replay graph's tree part in `delta-net-base.cpp` (0260).
+- **Tests:** `lamplight/tests/mtp-trees.py` (rule against a Python copy of FLYX's; server on Qwen 4 with a tight and an open indexer and Qwen 3.5 MoE; cloud CPU, Dec 22: all passed), `tree-verify.py` (position mask rows).
+
+### 0412-qwen4-tree-rounds: Qwen 4 checks guess trees in one pass, several chats at once; open rounds can grow (no key; callers ask)
+- **Why:** 0260 refused qwen4exp (indexer pools, n-gram inputs, the n-gram convolution's wider window), so its MTP guesses could only be a chain. FLYX PR 557 (enwove/flyx, Apache-2.0) checks trees on Qwen 4.
+- **How:**
+  - Open rounds: `llama_kv_cache::tree_rounds` (`tree_round`: stream, cells, parents, in decode order; was `tree_cells`) is opened by a root row, added to by `up > 0` and `up <= -2` rows in `apply_ubatch`, closed by `tree_commit` or any ordinary row of the sequence; `prepare()` puts it back after its dry run. `set_input_tree_mask` reads the round, not the ubatch, and walks the mask by its own column groups (`kv_rows`: one a sequence). `find_slot` keeps the sliding window before an open round's root.
+  - Growth: `llama_batch_allocr::init` (`seq_grows`: no "Y = X + 1" check; a growing run is its sequence's only rows), `tree_cut`, `ubatch_add` (an ubatch without tree rows has no `tree_up`); `llama_memory_i::tree_can_grow`, `llama_tree_can_grow`, refused in `llama_context::decode` when a recurrent layer is there.
+  - Indexer: `src/llama-memory-hybrid-idx.cpp`: `kpool_rows` (`rank`, round `node` of each row), `kpool_cell_back`, `kpool_state::tree_pools` (one per guess whose rank ends a block: members = its ancestors' cells, key in its own cell), appended after the ordinary pools at the end of each sequence's list; `set_input_kpool` shows a tree pool to its own row and its descendants only and leaves the open tail to each branch. The ordinary layout ends at the round's root until `tree_commit`.
+  - N-grams: `llama_kv_cache::get_prev_tokens` walks the round's parents, then the cells before the root.
+  - N-gram convolution: `llm_graph_input_rs` `n_conv_p`, `rep_cols2`, `tree_conv_p` (a second window beside the delta net's); `build_conv_state_replay` picks by width; `src/models/qwen4exp.cpp` `build_ple`.
+  - `llama_tree_gdn_on` now includes `LLM_ARCH_QWEN4EXP`; a recurrent memory with no layers (an MTP context) only moves positions on commit.
+- **Words:** the same as plain decoding (tests below).
+- **Upstream files:** `src/llama-batch.{h,cpp}`, `src/llama-kv-cache.{h,cpp}`, `src/llama-memory.h`, `src/llama-memory-hybrid.h`, `src/llama-memory-hybrid-idx.{h,cpp}`, `src/llama-memory-recurrent.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.cpp`, `src/llama-ext.h`, `src/models/delta-net-base.cpp`, `src/models/qwen4exp.cpp`.
+- **Re-check on rebase:** 0260's list; upstream's `kpool` layout and `set_input_kpool`; `get_prev_tokens`; the PLE convolution's history in `build_ple`; the mask's column groups (`get_n_kv_slices`).
+- **Tests:** `lamplight/tests/tree-verify.py` (cloud CPU, Dec 22: 71 of 71; hiding the tree pools or reading a sibling's n-gram makes it fail).
+
+### 0410-trellis-had64: coded experts with 64-point sides and K % 128 == 64 on the card path (CUDA), fused input side on Vulkan
+- **Where (CUDA):** `ggml/src/ggml-cuda/libtrellis/include/libtrellis.h` `TQ_HAD64_OUT` / `TQ_HAD64_IN` (Lamplight additions block); `src/common.cuh` `tq::hadamard64`, `tq::hadamard_side`; `src/gemm_i8.cu` `prologue_i8` (`had` 0/1/2, `nb` rounded up, entries past K zero and never stored), `row_scales8` / `finish8` (64-point epilogue), `Tiling::T64X4` + `launch_k`, `layout` (K % 128 -> 4 k-tile chunks; xq blocks rounded up), `check_sides`, the entry points (K % 64). `ggml/src/ggml-cuda/trellis.cu` `trellis_op::i8_in_fused` / `i8_out_fused` / `i8_flags`, `ggml_cuda_trellis_id_card` (K % 64, 64- or 128-point sides), `ggml_cuda_op_trellis_id_card`.
+- **Where (Vulkan):** `vulkan-shaders/trellis_q8_runs.comp` (new; specialization L = 64 / 128), `vulkan-shaders-gen.cpp`; `ggml-vulkan-types.h` `pipeline_trellis_q8_runs[2]`; `ggml-vulkan-push-constants.h` `vk_op_trellis_q8_runs_push_constants`; `ggml-vulkan.cpp` pipeline creation (after `trellis_q8`) and `ggml_vk_trellis` (`q8_runs`: input side skipped, dispatched in the `mvq` branch). Key `LAMPLIGHT_TRELLIS_VK_Q8_RUNS=0`.
+- **Words:** CUDA: shapes that ran the host path now run the int8 card path (the same rounding the card path already has for 128-point sides). Vulkan: same bits fused or not (test).
+- **Re-check on rebase:** ours only (0139's libtrellis additions and trellis shaders).
+- **Tests:** `tests/test-trellis` (expert modes 2 and 3: 384 -> 320 with a 128-point input and 64-point output side, 320 -> 384 the other way round), `lamplight/tests/nemotron-cut-trellis.py` (a cut tiny Nemotron-H with TRL2-4 experts in that shape: loads, CPU KLD 2e-6 against the decoded file, Vulkan fused = unfused). `tests/test-backend-ops` (eval: the same two shapes as experts; perf: Cascade's real expert shapes, TRL3/TRL4 against Q2_0). CUDA: compiled only (sm_120); card kit `lamplight/bench/trl64/` (`Standin-Runs: kit:trl64`: test-trellis and test-backend-ops on CUDA's card path, the old host path and Vulkan, perf of Cascade's experts).
+
+### 0409-cascade3-bench: Nemotron-Labs Cascade 3 on one rented card (stand-in kit, no engine change)
+- **Where:** `lamplight/bench/cascade3/` (`pod-bench.sh`, `summarize.py`, `tool.py`, `CONTEXT.md`), run by `lamplight/bench/standin/pod-bench.sh`'s `kit:` hook.
+- **Words:** no engine change.
+- **Re-check on rebase:** nothing in llama.cpp; the Q8_0 file's URL.
+- **Tests:** the kit itself (`bash -n`, `summarize.py` on an empty folder).
+
+### 0396-nemotron-cut-experts: cut Nemotron-H MoE brains (WickTrim) with a different expert count per layer
+- **Where:** `conversion/nemotron.py` `NemotronHModel._layer_expert_counts` (config `num_experts_per_layer` or router rows), used by `modify_tensors`' expert merge and `set_gguf_parameters` (count and top-k arrays when they differ); `src/models/nemotron-h.cpp` `load_arch_tensors`, the MoE branch: router rows must equal `n_expert_layer(i)` when `n_expert_varies()`.
+- **Words:** uncut files unchanged; a cut file gives its own (exact) odds.
+- **Re-check on rebase:** upstream's per-layer router sizing in `nemotron-h.cpp` (Puzzle); 0312's `n_expert_varies` refusals in `llama-context.cpp`, `llama-expert-tiers.cpp`, `llama-adapter.cpp`.
+- **Tests:** `lamplight/tests/nemotron-cut-hf-match.py`.
+
+### 0395-nemotron-cascade-3: Nemotron-Labs Cascade 3's chat template and test (no engine change)
+- **Where:** `models/templates/nvidia-Nemotron-Labs-Cascade-3-30B-A3B.jinja` (new, the release's template); `tests/test-chat.cpp`, the block after NVIDIA Nemotron-3 Nano. The brain runs on `nemotron_h_moe` as it is (`src/models/nemotron-h.cpp`, `conversion/nemotron.py` `NemotronHModel`); its template is picked up by `common/chat.cpp`'s Qwen3-Coder check.
+- **Words:** no engine change; same words.
+- **Re-check on rebase:** drop it if upstream adds the same template; keep the test block.
+- **Tests:** `test-chat` (Cascade 3 block).
+
+### 0421-guppi-register-probe: no 0109 where the driver refuses to register the map (LLAMA_GUPPI_REGISTER_PROBE)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_probe_register` (after `env_unset`; maps the file's first 4 MiB, POSIX `mmap` / Windows `MapViewOfFile`, calls the CUDA backend's `ggml_backend_cuda_host_register` / `_unregister` by proc address), called in `guppi_plan_load`'s `LLAMA_MOE_REGISTER_RAM` / `LLAMA_MOE_PINNED_UPLOAD` loop; a refusal leaves `registered` false for the 0371/0378 pinned block.
+- **Words:** pinned instead of mapped; same words (vk-ra5/vk-ra6 md5).
+- **Re-check on rebase:** `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_backend_cuda_host_register` (0109) and its proc-address names.
+- **Tests:** `lamplight/tests/guppi.py` (0421 row).
+
+### 0394-ram-cache-pressure-log: 0393's report line once per give-back
+- **Where:** `src/llama-moe-cache.cpp` `log_stats(bool last)` (the RAM cache part; `rp_logged`), called with `true` from the destructor.
+- **Words:** log only.
+- **Re-check on rebase:** ours only (0016, 0393).
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (0394 row).
+
+### 0393-ram-cache-pressure: the RAM cache gives RAM back by itself mid-step (LLAMA_MOE_RAM_CACHE_FREE_MIB)
+- **Where:** `src/llama-moe-cache.cpp` `rp_*` members (after `rc_bytes`), `rp_init` (called after `rc_init`), `rp_tick` (before `rc_shrink`), called after `rf_tick` in `copy()` and `ip_copy()`, and at the start of `dr_copy_flush`; report line after the RAM cache's in `log_stats`. `llama_moe_cache::set_ram_drain` (`src/llama-moe-cache.h`), set right after both `make_unique<llama_moe_cache>` in `src/llama-context.cpp` to `stream_ahead_drain`. `tools/server/server-guppi.cpp` `guppi_plan_load` (after the 0350/0363 drive block: sets the key to `ram_keep`), `guppi_live::tick` (`rc_seen_mib`, `server-guppi.h`: an engine cut starts the hold).
+- **Words:** fewer experts in RAM; the same bytes go up; same words.
+- **Re-check on rebase:** ours only (0050, 0054, 0060, 0067, 0382, 0386).
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (0393 rows), `lamplight/tests/guppi.py` (0393 rows; 0386 rows set the key to 0).
+
+### 0400-linattn-back: gradients through linear attention (SSM conv, Mamba-2 scan, gated delta net), processor
+- **Where:** `ggml/include/ggml.h`: `GGML_OP_SSM_CONV_BACK`, `GGML_OP_SSM_SCAN_BACK`, `GGML_OP_GATED_DELTA_NET_BACK` (after `GGML_OP_TRELLIS_GET_ROWS`), `ggml_ssm_conv_back`, `ggml_ssm_scan_back`, `ggml_gated_delta_net_back`, `ggml_linattn_back_chunk` (before the lightning indexer). `ggml/src/ggml.c`: op names and symbols (count 105), the constructors before `ggml_win_part` (packed size: grads, then (n_ck + chunk + work areas) states), `ggml_linattn_src_needs_grad` / `ggml_linattn_back_part` before `ggml_compute_backward`, its cases `GGML_OP_SSM_CONV`, `GGML_OP_SSM_SCAN` and `GGML_OP_GATED_DELTA_NET` (before `GGML_OP_NONE`). `ggml/src/ggml-cpu/linattn-back.{h,cpp}` (in `ggml-cpu/CMakeLists.txt`), dispatch and `n_tasks` in `ggml-cpu.c`. `ggml/src/ggml-rpc/ggml-rpc.cpp`: wire ops 105-107. `tests/test-backend-ops.cpp`: `test_linattn_grad`, `test_linattn_back` (before `test_gated_delta_net_replay`), cases before the gated delta net cases.
+- **Words:** inference never builds these ops; same words.
+- **Re-check on rebase:** upstream's `GGML_OP_*` list and count asserts, `ggml_compute_backward`'s switch, the forward ops' layouts (`ggml_ssm_scan` packed y + K state slots, `ggml_gated_delta_net_impl` scores + K slots, its 1/sqrt(S_v) scale and the q/k head and sequence broadcast).
+- **Caller rule:** `ggml_ssm_scan_back` and `ggml_gated_delta_net_back` read the start state from the forward's state source when the backward runs; in a model graph that is recurrent memory the forward has already overwritten (gradients off by up to 7%). Build the forward on a saved (or zeroed) start-state copy, as `llama-grad-stats` does (0397-0399, PR 167).
+- **Tests:** `test-backend-ops grad -o SSM_CONV_GRAD|SSM_SCAN_GRAD|GATED_DELTA_NET_GRAD`, `lamplight/tests/linattn-back.py <build/bin>` (PyTorch).
+
+### 0401-linattn-back-cuda: the same on CUDA
+- **Where:** `ggml/src/ggml-cuda/linattn-back.{cu,cuh}`; `ggml-cuda.cu`: include, `ggml_cuda_compute_forward` cases after `GGML_OP_GATED_DELTA_NET`, `supports_op` cases after `GGML_OP_GATED_DELTA_NET` (`ggml_cuda_linattn_back_supported`).
+- **Words:** inference never builds these ops.
+- **Re-check on rebase:** `warp_reduce_sum`, `WARP_SIZE` in `common.cuh`.
+- **Tests:** `test-backend-ops -b CUDA0 -o SSM_CONV_BACK|SSM_SCAN_BACK|GATED_DELTA_NET_BACK` against the processor, grad mode; stand-in rows `lt-linattn-cuda`.
+
+### 0402-linattn-back-vulkan: the same on Vulkan
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/{ssm_conv_back,ssm_scan_back,gated_delta_net_back}.comp` (in `vulkan-shaders-gen.cpp` after `ssm_conv_f32`); `ggml-vulkan-push-constants.h`: `vk_op_linattn_*_push_constants` after `vk_op_ssm_conv_push_constants`; `ggml-vulkan-types.h`: `pipeline_ssm_conv_back_f32`, `pipeline_ssm_scan_back_f32`, `pipeline_gated_delta_net_back_f32[2]`; `ggml-vulkan.cpp`: pipelines after `pipeline_ssm_conv_f32`, `ggml_vk_linattn_back_supported` / `ggml_vk_linattn_back` before `ggml_vk_ssm_scan`, the graph-node case after `GGML_OP_SSM_SCAN`, `supports_op` after `GGML_OP_SSM_CONV`.
+- **Words:** inference never builds these ops.
+- **Re-check on rebase:** `ggml_vk_tensor_subbuffer` (misaligned views: q, k, v, x, B, C pass their element offset), `get_misalign_bytes`.
+- **Tests:** `test-backend-ops -b Vulkan0` as for CUDA (passes on llvmpipe); stand-in rows `lt-linattn-vk`.
+
+### 0397-grad-ops: backward cases for sigmoid, tanh, clamp, concat, pad
+- **Where:** `ggml/src/ggml.c` `ggml_compute_backward`: `GGML_UNARY_OP_SIGMOID` / `GGML_UNARY_OP_TANH` after SOFTPLUS in the unary switch; `GGML_OP_CONCAT`, `GGML_OP_PAD`, `GGML_OP_CLAMP` before `GGML_OP_NONE`. `GGML_OP_MUL_MAT`'s src0 branch: the broadcast sum-back over dims 2 and 3 (views + `ggml_repeat_back`) replaces upstream's `tmp->ne[3] == 1` assert. `GGML_OP_RMS_NORM` and `GGML_UNARY_OP_SILU` / `GGML_GLU_OP_SWIGLU`: a strided x goes through `ggml_cont`. `ggml-cuda.cu` and `ggml-vulkan.cpp` `supports_op` RMS_NORM_BACK / SILU_BACK: src1 must be contiguous.
+- **Words:** forward unchanged.
+- **Re-check on rebase:** upstream may add its own cases for these ops (then drop ours); upstream's MUL_MAT src0 branch.
+- **Tests:** `test-backend-ops grad -o CONCAT` (and PAD, CLAMP, SIGMOID, TANH).
+
+### 0398-grad-stats: llama-grad-stats, calibration gradients (output-side Fisher numbers)
+- **Where:** `src/llama-context-grad.cpp` (new: `llama_context::grad_init` sets `cparams.training`, flash attention off, re-reserves; `grad_stats` builds the graph, cross-entropy loss, flags `res->t_inp_embd` as the parameter, `ggml_build_backward_expand`, a sum of squared gradients per MUL_MAT / MUL_MAT_ID with a weight as src0, runs it through the scheduler); `src/llama-context.h` (declarations after `opt_init`); `include/llama.h` (`llama_grad_stats_callback`, `llama_grad_init`, `llama_grad_stats`, before the closing `extern "C"`); `tools/grad-stats/` (the tool, GGUF writer, `--grad-sample` / `--grad-span` taken out of argv before the common parser, `tokenize_spans`); `tools/CMakeLists.txt`, `src/CMakeLists.txt`. In `grad_stats`: MXFP4/NVFP4 MUL_MAT(_ID) nodes of the forward get `ggml_prec_set_src(GGML_PREC_Q8, 1)` before the copy into the backward graph (`LLAMA_GRAD_W4A4`); the zeroed start states (`grad_start_state`, swapped in for GATED_DELTA_NET_BACK src5 and SSM_SCAN_BACK src0 when they read the recurrent memory), unused input leafs expanded into the graph before allocation, expert ids copied when strided; in the tool, `LLAMA_GRAD_DUMP` (`dump_cb`, set after `llama_grad_init`); the `grad_row_mask` input (0/1 per row, multiplied into the logits before the loss), the sampling pass (all-zero labels and mask, logits read, labels drawn, inputs set again).
+- **Hooks into llama.cpp:** the training path of `build_attn` (`cparams.training`: K and V used directly, `get_n_kv() == n_tokens`), `graph_params`, `output_reserve`, `balloc`, `memory->init_batch`, as `opt_epoch_iter`.
+- **Words:** decode unchanged (only the tool calls it).
+- **Re-check on rebase:** `opt_epoch_iter` and `opt_init` (we mirror them), `build_inp_embd`'s `t_inp_embd`.
+- **Tests:** `lamplight/tests/grad-stats.py`.
+
+### 0429-grad-stats-save: save() sizes its pool with each tensor's padding
+- **Where:** `tools/grad-stats/grad-stats.cpp` `save()`, the `meta` sum (`GGML_PAD(..., GGML_MEM_ALIGN)` per tensor).
+- **Words:** tool only.
+- **Re-check on rebase:** ours only (0398).
+- **Tests:** `lamplight/tests/grad-stats.py` ("save, many weights").
+
+### 0399-grad-outprod-q: OUT_PROD with quantized or F16 weights on CUDA and Vulkan
+- **Where:** `ggml/src/ggml-cuda/out-prod.cu` (`ggml_cuda_out_prod_q`, called from `ggml_cuda_out_prod` when src0 is not F32); `ggml/src/ggml-cuda/ggml-cuda.cu` `supports_op` OUT_PROD (any src0 type with a to-F32 converter, whole rows). `ggml/src/ggml-vulkan/vulkan-shaders/out_prod_q.comp` (new: quantized A read in place, get_rows' pairing), `out_prod.comp` (`A_TYPE`), `vulkan-shaders-gen.cpp` (`out_prod_f16`; `out_prod_<type>` in the type loop after get_rows), `ggml-vulkan-types.h` (`pipeline_out_prod_f16`, `pipeline_out_prod_q[]`), `ggml-vulkan.cpp` (pipelines after `out_prod_f32`; `ggml_vk_out_prod_type_ok`, `ggml_vk_out_prod_q` before `ggml_vk_out_prod`, which routes there when src0 is not F32 or src1 not contiguous; `supports_op` OUT_PROD). `tests/test-backend-ops.cpp` (0399 OUT_PROD rows).
+- **Words:** forward unchanged (OUT_PROD is only used by backward passes).
+- **Re-check on rebase:** upstream's OUT_PROD on both backends (it may add quantized support), the push-constant layout `vk_op_binary_push_constants`, `dequant_funcs.glsl`.
+- **Tests:** `test-backend-ops -o OUT_PROD` (`-b Vulkan0`, `GGML_VK_VISIBLE_DEVICES=0` for llvmpipe).
+
+### 0390-ram-cache-keep-4g: the RAM cache keeps 4 GB free after the load again (LLAMA_MOE_RAM_CACHE_KEEP_MIB)
+- **Where:** `src/llama-moe-cache.cpp` `rc_init`, 0376's keep block: default `keep` 4096 (0384 had 8192).
+- **Words:** more experts in RAM; same bytes, same words.
+- **Re-check on rebase:** ours only (0060, 0376, 0384, 0386).
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (0376 rows).
+
+### 0389-lookahead-drive-skip: guesses on the drive alone are left to the drive tier (LLAMA_MOE_LOOKAHEAD_DRIVE_SKIP)
+- **Where:** `src/llama-moe-cache.cpp` `la_prefetch` (the guess loop, before a victim slot is taken): `dr_on && la_on_drive(ln, e)` skips; `la_on_drive` (before `la_prefetch_all`) checks `dr_of` + `dr_resident` per matrix; `log_stats` "guessed ahead: N experts on the drive alone".
+- **Words:** where experts sit only; same words.
+- **Re-check on rebase:** ours only (0041, 0050, 0351).
+- **Tests:** `lamplight/tests/moe-route-ahead.py` (0389 rows).
+
+### 0387-guppi-ram-trim-live: mapped expert pages go back under the free line, any brain (LLAMA_GUPPI_RAM_TRIM)
+- **Where:** `tools/server/server-guppi.{h,cpp}` `guppi_live::trim_live` / `trim_live_ms` (`init_from_env`), the RAM part of `guppi_live::tick` (after 0386's RAM cache, before `LLAMA_GUPPI_RAM`'s pins); `tools/server/server-context.cpp` `guppi_tick` (`out.trim` -> `llama_model_trim_ram`; nothing asked turns it off), `guppi_start`.
+- **Words:** pages come back from the file; same words.
+- **Re-check on rebase:** ours only (0287, 0386).
+- **Tests:** `lamplight/tests/guppi.py` (0387 rows).
+
+### 0386-guppi-ram-cache-live: the RAM cache gives RAM back and takes it again while running (LLAMA_GUPPI_RAM_CACHE_LIVE)
+- **Where:** `src/llama-moe-cache.cpp` RAM cache block (0060): `rc_chunk` / `rc_chunks` (each piece owns its pinned buffer or plain memory), `rc_add_chunk` (used by `rc_init` and `rc_grow`), `rc_shrink` (coldest pieces by mean LRU place; their entries leave the LRU and `slot_of`), `rc_grow` (the size class furthest under its share); `llama_moe_cache::ram_cache_resize` (synchronizes every card, `ia_wait`). `src/llama-context.cpp` `llama_moe_ram_cache_resize` (drains 0067's stream ahead first), `include/llama.h` `llama_ram_cache_live`. `tools/server/server-guppi.{h,cpp}` `guppi_live::rc_*`, the RAM part of `guppi_live::tick` (before 0287's pins); `tools/server/server-context.cpp` `guppi_tick` (reads and applies `rc_mib`), `guppi_start`, `guppi_json` live `ram_cache_mib` / `ram_cache_max_mib`.
+- **Words:** fewer or more experts in RAM; the same bytes go up; same words.
+- **Re-check on rebase:** ours only (0060, 0287, 0376, 0384).
+- **Tests:** `lamplight/tests/guppi.py` (0386 rows), `moe-ram-cache.py`, `moe-drive.py`, `moe-cache-lfru.py`.
+
+### 0384-ram-cache-keep-8g: the RAM cache keeps 8 GB free after the load (LLAMA_MOE_RAM_CACHE_KEEP_MIB)
+- **Where:** `src/llama-moe-cache.cpp` `rc_init`, 0376's keep block: default `keep` 8192.
+- **Words:** fewer experts in the RAM cache, more read from the drive; same bytes, same words.
+- **Re-check on rebase:** ours only (0060, 0376).
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (0376 rows).
+
+### 0382-moe-drive-layer-copy: long reads' layer copies read from the drive tier, not the map (LLAMA_MOE_DRIVE_LAYER_COPY)
+- **Where:** `src/llama-context.cpp` `sched_copy_experts`: the `upload` lambda's map runs go through `from_map` (whole experts to `llama_moe_cache::drive_copy`, the rest from the map), and `drive_copy_flush` after the layer's runs. `src/llama-moe-cache.cpp` impl `dr_copy` / `dr_copy_flush` (after `dr_work`, the drive tier block): `dr_want` per expert, map runs sent at once, drive runs queued in `dr_lc_jobs` and sent by `dr_upload`; stats line "layer copies read" after the drive tier line in `log_stats`. `src/llama-moe-cache.h`: `drive_copy`, `drive_copy_flush`.
+- **Words:** same bytes in the same places; same words.
+- **Re-check on rebase:** upstream's `sched_copy_experts` (the expert copy callback; #32807/#32809 per-pass copies).
+- **Tests:** `lamplight/tests/moe-drive.py` (0382 rows, `GGML_RPC_TEST_OFFLOAD=1`).
+
+### 0381-guppi-static-exps-far: no expert layers kept on the card when RAM is far short (LLAMA_GUPPI_STATIC_EXPS_DRIVE)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0341's "experts stay home" block: after `cap_mib` (half the card), `want_mib > cap_mib` sets `want_mib = 0` with a note, before `LLAMA_GUPPI_STATIC_EXPS_MIB` is applied. The drive tier (0350/0363, `LLAMA_MOE_DRIVE` further down) then turns on as before.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only (0341, 0350, 0363).
+- **Tests:** `lamplight/tests/guppi.py` (0381 row in the 0341 block).
+
+### 0380-vk-pinned-not-spill: Vulkan's pinned host memory isn't counted as a spill
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_host_bytes` (0373's proc): adds every `vk_instance.host_allocations` entry (made by `ggml_vk_host_malloc` in `ggml-vulkan-buffers.cpp`) to the upload ring bytes. Read by `src/llama-live-guard.cpp` `shared_use_mib`.
+- **Words:** no change to what is computed; same words.
+- **Re-check on rebase:** upstream's `vk_instance.host_allocations` (multi-device host imports landed there).
+- **Tests:** `lamplight/tests/vk-upload-ring.py` (software Vulkan; the Windows count needs a card).
+
+### 0378-guppi-pinned-cuda: pinned load on by default again, not on Vulkan (LLAMA_GUPPI_PINNED)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, the 0371/0374 block: `pin_want` = `LLAMA_GUPPI_PINNED=1`, or the key unset and no Vulkan device (`vk_dev`); then load mode none, the in-graph lookup (0366) and 0377's stream follow as before.
+- **Words:** same words as the memory map (npc vk-ra6, md5).
+- **Re-check on rebase:** ours only (0371, 0374, 0377).
+- **Tests:** `lamplight/tests/guppi.py` (0378 row; 0371/0374 rows use `LLAMA_GUPPI_PINNED=0` for the mapped side).
+
+### 0377-guppi-pinned-stream: a pinned load reads the experts past the file cache (LLAMA_GUPPI_PINNED_STREAM)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after 0371/0374's in-graph block: with `p.load_mode == LLAMA_LOAD_MODE_NONE` on the card, sets `LLAMA_LOAD_STREAM=1` (read live since 0374 by `src/llama-load-stream.cpp` `llama_load_stream_on`; used in `src/llama-model-loader.cpp` `load_all_data` `stream_read`, unbuffered reads of RAM tensors of 8 MiB or more when mmap is off).
+- **Words:** same bytes into the same buffers; same words.
+- **Re-check on rebase:** ours only (0200, 0371, 0374).
+- **Tests:** `lamplight/tests/guppi.py` (0377 row; the 0371 pinned serve row now loads with the stream and still matches the mapped words).
+
+### 0379-mem-watch: RAM report lines while answering (LLAMA_LOAD_MEM_REPORT=1)
+- **Where:** `src/llama-load-stream.cpp` `llama_load_mem_watch` (declared in `llama-load-stream.h`); called from `src/llama-context.cpp` `llama_context::decode` right after `process_ubatch`.
+- **Words:** reads counters only; same words.
+- **Re-check on rebase:** the decode loop around `process_ubatch`.
+- **Tests:** `lamplight/tests/load-stream.py` (RAM watch rows).
+
+### 0376-ram-cache-fit: the drive tier's RAM cache fits the RAM free after the load; the memory report shows in the server log
+- **Where:** `src/llama-moe-cache.cpp` `rc_init` (after `want`: `rf_avail_mib()` against `LLAMA_MOE_RAM_CACHE_KEEP_MIB`; test key `LLAMA_MOE_RAM_CACHE_TEST_AVAIL_MIB`; `llama_load_mem_report("RAM cache made")` once on). `src/llama-load-stream.cpp` `llama_load_mem_report` (warnings when `LLAMA_LOAD_MEM_REPORT` is set by name).
+- **Words:** a smaller RAM cache only moves where misses are read from; same words.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (shrink and none-free rows), `lamplight/tests/load-stream.py`.
+
+### 0375-moe-in-graph-striped: the in-graph fill copies by both strides; the host takes the card's state before lending
+- **Where:** `src/llama-moe-cache.cpp` `ig_build_fill` (third int64 param: `w->nb[2]`); `bw_clear_group`, `bw_rewarm` and `upload_slots` start with `ig_host()`. `ggml/src/ggml-cuda/moe-plan.cu` `moe_fill_kernel` (`row_size` host, `slot_size` bank), `moe_fill_host`, `ggml_cuda_moe_fill_supported` (no contiguous bank needed; expert = `nb[1]*ne[1]`). `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_moe_fill_host`, the fill's supports check and `ggml_vk_moe_fill` (binding ends at the last slot's expert); `vulkan-shaders/moe_fill.comp` and `ggml-vulkan-push-constants.h` (`slot_words`). `ggml/src/ggml-cpu/ops.cpp` `ggml_cpu_moe_fill_supported`, the fill in `ggml_compute_forward_internal`. Layout note in `ggml/src/ggml-moe-plan.h`.
+- **Words:** the plan's experts land in their slots; same words as the host plan.
+- **Re-check on rebase:** ours only (0051 `bw_stripe` sets the bank and view strides).
+- **Tests:** `lamplight/tests/moe-in-graph.py` (server row: write, long read, write with `LLAMA_MOE_CACHE_BORROW=1`).
+
+### 0374-guppi-pinned-off: 0371's pinned load opt-in; 0200's keys read live
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0371 block: `LLAMA_GUPPI_PINNED == "1"`. `src/llama-load-stream.cpp` `llama_load_stream_on`, `llama_load_mem_report_on` (no static).
+- **Words:** unchanged.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/guppi.py` (0371/0374 rows), `lamplight/tests/load-stream.py`.
+
+### 0372-guppi-load-stream: the drive tier brings the load stream with it (LLAMA_GUPPI_LOAD_STREAM)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, `!ram_fits` branch, right after 0363 sets `LLAMA_MOE_DRIVE=1`: `LLAMA_LOAD_STREAM=1` (read by `src/llama-load-stream.cpp` `llama_load_stream_on`, used in `src/llama-model-loader.cpp` `load_all_data`).
+- **Words:** same bytes into the same buffers; same words.
+- **Re-check on rebase:** ours only (0200, 0350, 0363).
+- **Tests:** `lamplight/tests/guppi.py` (0372 rows).
+
+### 0371-guppi-in-graph: GUPPI loads the experts pinned and plans the cache inside the graph (LLAMA_GUPPI_PINNED, LLAMA_GUPPI_IN_GRAPH)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, experts-in-RAM branch right after the REGISTER_RAM / PINNED_UPLOAD loop: `p.load_mode = LLAMA_LOAD_MODE_NONE` (only from AUTO) when `ram_fits` and REGISTER_RAM is not on (always on Vulkan), then `LLAMA_MOE_CACHE_IN_GRAPH=1` with load mode none and no processor share. Fill widths: `CUDA_MOE_FILL_BLOCKS` (`ggml/src/ggml-cuda/moe-plan.cu`), `VK_MOE_FILL_GROUPS` (`ggml-vulkan.cpp`). `ggml/src/ggml-rpc/ggml-rpc.cpp` `rpc_supports_op_local` and `rpc_server::supports_op`: no `GGML_OP_CUSTOM`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** `common_params::load_mode` and `LLAMA_LOAD_MODE_*` (upstream's `-lm`); upstream's RPC may learn to carry internal ops (then keep ours refused: the fill holds a host address).
+- **Tests:** `lamplight/tests/guppi.py` (0371 rows); card rows l1, v1 in `lamplight/bench/nemochonk`.
+
+### 0366-moe-cache-in-graph: the card plans the expert cache and copies its misses inside the graph (LLAMA_MOE_CACHE_IN_GRAPH=1)
+- **Where (ggml):** `ggml/include/ggml.h` `GGML_INTERNAL_OP_PARAMS`; `ggml/src/ggml-impl.h` `ggml_internal_op_id`; `ggml/src/ggml.c` `ggml_op_desc` (the op's id). `ggml/src/ggml-moe-plan.h`: the state layout and the plan (`ggml_moe_plan_run`, host and CUDA). CPU: `ggml/src/ggml-cpu/ops.cpp` `ggml_compute_forward_internal`, `ggml_cpu_internal_op_supported` (from `ggml_compute_forward_custom` and `ggml-cpu.cpp` supports_op). CUDA: `ggml/src/ggml-cuda/moe-plan.cu/.cuh` (`moe_plan_kernel`: parallel CRF, one-thread hit moves, warp victim search, its own copy of `ggml_moe_plan_run`'s choices; `moe_fill_kernel` from upstream's `cache_fill`, `GGML_CUDA_MOE_FILL_BLOCKS`); `ggml-cuda.cu` `GGML_OP_CUSTOM` in `ggml_cuda_compute_forward` and supports_op. Vulkan: `vulkan-shaders/moe_plan.comp` (32 invocations, 8 search the lists), `moe_fill.comp` (`GGML_VK_MOE_FILL_GROUPS`), `vulkan-shaders-gen.cpp`, `ggml-vulkan-types.h` `pipeline_moe_plan/fill`, `ggml-vulkan-push-constants.h`, `ggml-vulkan.cpp` `ggml_vk_internal_op_supported`, `ggml_vk_moe_plan`, `ggml_vk_moe_fill` (full barriers around both: they write state and banks the graph does not see; a bank past `maxStorageBufferRange` is filled in parts, push constants `slot_lo/slot_hi`, `GGML_VK_MOE_FILL_PART_SLOTS` test key), `GGML_OP_CUSTOM` in `ggml_vk_build_graph` and supports_op.
+- **Where (llama):** `src/llama-moe-cache.cpp` impl `ig_*` block before `copy()`: `ig_init` (end of the constructor; the NOT USED reasons), `ig_build_plan`, `ig_build_fill`, `in_graph_wanted`, `in_graph_lookup`, `ig_upload`/`ig_download` (state <-> `moe_cache_lru`), `ig_host` (called by `copy()` after a slot-map hit, `copy_experts`, `lend`, `restore`, `restore_behind`, `begin/end_read_layout`), `in_graph_sync` (ends a long read's zone with `ip_end` first, asserts no 0048 slot is lent, runs 0056's `bw_rewarm` before the upload), `log_stats` line. `moe_cache_lru::class_of` uses `ilogb`. `src/llama-graph.cpp` `llm_graph_input_moe_cache` and the in-graph branch of `build_moe_cache_slots`; `src/llama-graph.h` `moe_in_graph_input`; `src/llama-context.cpp` destructor `in_graph_flush`.
+- **Words:** placement only; same words, and the cache's totals match the host plan's.
+- **Re-check on rebase:** upstream has its own internal ops (`ggml_internal_*`, `internal-ops.cu`) and its own cache with an in-graph lookup: keep `ggml_internal_op_id`/`GGML_INTERNAL_OP_PARAMS` as upstream's, and our op ids (`lamplight_moe_*`) apart from theirs.
+- **Tests:** `lamplight/tests/moe-in-graph.py` (Vulkan); card rows `i1`-`i4`, `iv`, `iw` in `lamplight/bench/nemochonk`.
+
+### 0365-route-ahead-after-long-read: no route-ahead slots while a long read's zone is out
+- **Where:** `src/llama-moe-cache.cpp` `get_route_ahead_map` and `ra_copy`: `ip_active` joins `lent || filling || reading`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only (0071 `ip_begin`/`ip_end`, 0351).
+- **Tests:** `lamplight/tests/moe-route-ahead.py` (0365 row).
+
+### 0364-nemochonk-no-mask-pos: Mistral 5 Nano keeps the mask table (0026 off for it)
+- **Where:** `src/llama-context.cpp` constructor, right after `LLAMA_KQ_MASK_POS` is read: `kq_mask_pos = false` for `LLM_ARCH_NEMOCHONK` and `LLM_ARCH_KIMI_K31` (same indexer read in `src/models/kimi-k31.cpp`). Reader: `src/models/nemochonk.cpp` `build_indexer_mask` (`attn->self_attn_mask.raw` into `ggml_lightning_indexer` and `build_top_k_mask`).
+- **Words:** same words (the table and the positions give the same mask).
+- **Re-check on rebase:** any other arch whose graph reads `self_attn_mask.raw` needs the same.
+- **Tests:** `lamplight/tests/moe-route-ahead.py` (0364 row).
+
+### 0363-guppi-drive-default: drive tier on by default when the experts don't fit RAM (LLAMA_GUPPI_DRIVE=0 off)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, `!ram_fits` branch: the 0350 block's condition is now `LLAMA_GUPPI_DRIVE != "0"`.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/guppi.py` (0350/0363 row).
+
+### 0362-guppi-threads: processor threads capped when the experts run on the card (on with GUPPI, LLAMA_GUPPI_THREADS)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, experts-in-RAM branch after the REGISTER_RAM / PINNED_UPLOAD loop: `p.cpuparams`, `cpuparams_batch`, `speculative.draft.cpuparams(_batch)` `n_threads` = cap when equal to `common_cpu_get_num_math()` and above it, only with `on_card` and `moe_cache_cpu_share <= 0`.
+- **Words:** thread count only; same words.
+- **Re-check on rebase:** `postprocess_cpu_params` (`common/arg.cpp`) still fills the default before `guppi_plan_load`.
+- **Tests:** `lamplight/tests/guppi.py` (0362 row).
+
+### 0391-stockrace-bench: Lamplight against stock llama.cpp on the main brain (no engine change)
+- **Where:** `lamplight/bench/stockrace/` (`pod-bench.sh`, `load.py`, `summarize.py`, `CONTEXT.md`, `README.md`), run by the stand-in's `lamplight/bench/standin/pod-bench.sh` `kit:<name>` case. Builds Lamplight and stock llama.cpp (CUDA, Vulkan) on the pod; rows Lc Sc Lv Sv Tc Tv Hc Hv by default, N4c N5c N5v (MTP draft length 4 / 5 through `LLAMA_GUPPI_MTP_RAM_NMAX`) and M1c M2c M3c M1v M3v (8 slots, `slots.py`, 0411) by name only.
+- **Words:** no engine change. The kit compares each row's words with the Lamplight row of its backend (reported only: stock's sampling and step sizes may differ).
+- **Re-check on rebase:** none (bench only). Move `UP_REF` to the newest stock tag when racing again; check stock's `--spec-type draft-mtp` and `--spec-draft-n-max` names.
+- **Tests:** the kit is the test (a rented card).
+
+### 0356-nemochonk-bench: Mistral 5 Nano bench kit (no engine change)
+- **Where:** `lamplight/bench/nemochonk/` (`pod-bench.sh`, `summarize.py`, `CONTEXT.md`, `README.md`), run by the stand-in's `lamplight/bench/standin/pod-bench.sh` `kit:<name>` case. Builds Lamplight, stock llama.cpp and chonk.cpp on the pod; rows l1 c1 l2 u1 r1 r2 c2 u2 v1 v2 x2.
+- **Words:** no engine change. The kit checks that Lamplight's MTP and route-ahead rows give plain's words.
+- **Re-check on rebase:** none (bench only). Re-check chonk.cpp's `scripts/build_linux_cuda.sh` flags and its 16 GB command when it moves.
+- **Tests:** the kit is the test (a rented card).
+
+### 0351-moe-route-ahead: experts picked before the mixer go up while it runs (off, LLAMA_MOE_ROUTE_AHEAD=1)
+- **Where:** `src/llama-moe-cache.cpp`: `layer::ra_map` (host I32 [1, n_expert], SPLIT flag, in `ctx_host`, counted in `n_tensors_host`), `ra_on`/`ra_of`/stats, init next to 0041's (`LLAMA_MOE_ROUTE_AHEAD`, `_INLINE` for tests; NOT USED with cpu share > 0 or `LLAMA_MOE_LOOKAHEAD`), `get_route_ahead_map`, `ra_copy` (reads the early picks, `la_prefetch_all(il, {il})` with `la_k`/`la_max` set to the batch's picks), `copy()` dispatches `ra_of` first; log `routed ahead: N lookups, M experts uploaded behind the mixer`. `src/llama-moe-cache.h` (`get_route_ahead_map`). `src/models/nemochonk.cpp` `build_route_ahead` (router logits on the shortcut input, sigmoid unless the bias is on logits, + bias, `argsort_top_k`, `get_rows` of the map on the cache's backend, expanded before the mixer), called in `build_trunk`. `tools/server/server-guppi.cpp`: `LLAMA_GUPPI_ROUTE_AHEAD=1` sets it for nemochonk with experts in RAM.
+- **Words:** placement only (layer's own lookup waits on the event, `la_wait`); same words.
+- **Re-check on rebase:** ours only; 0041's `la_*` side stream; the nemochonk graph's layer order.
+- **Tests:** `lamplight/tests/moe-route-ahead.py`.
+
+### 0350-guppi-drive: drive tier for a brain bigger than RAM plus card (off, LLAMA_GUPPI_DRIVE=1)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, in the `!ram_fits` branch after the "don't fit free RAM" warning: sets `LLAMA_MOE_DRIVE=1` and `LLAMA_MOE_RAM_CACHE_MIB` (free RAM less RAM_FREE less 2048) unless hand-set.
+- **Words:** placement only; same words.
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/guppi.py` (0350 row in the 0341 block).
+
+### 0349-nemochonk: Mistral 5 Nano / Flash (upstream #35028, #35052, #35206)
+- **Where:** `src/models/nemochonk.cpp` (new: hparams, tensors, trunk with 3-stream wide residual, GDP mixer via `build_recurrent_attn` with 3 Householder steps padded to a square state, MQA with the indexer's top-k mask, MoE with latent down/up and shortcut read, MTP graph); `src/models/models.h` (`llama_model_nemochonk`); `src/llama-model.cpp` (`llama_model_mapping`, `create_memory`: `needs_mem_idx` and the qwen4exp filter list include `LLM_ARCH_NEMOCHONK`, `filter_idx = filter_attn`; rope type none); `src/llama-arch.{h,cpp}` (arch, `router_bias_space`, `ssm.decay_min`, `hc_head_read`, `hc_moe_read`; hybrid, rs-rollback, no-save lists); `src/llama-hparams.{h,cpp}` (`ssm_householder_count`, `relu_clamp`, `router_bias_on_logits`, `ssm_decay_min`); `src/llama-graph.{h,cpp}` (`build_relu_clamp` in `build_ffn` / `build_moe_ffn` RELU_SQR, router bias on logits, `build_attn(... , mask)` on the KV overload: `kq_mask = mask ? mask : raw`, Progressive Memory's `tiers_can` needs `mask == nullptr`; `llm_graph_input_rs::n_rep_stride`); `src/llama-context.cpp` (`auto_fkvr` off for nemochonk; `rs_replay` list); `src/llama-memory-recurrent.cpp` (pending k/v/gb rows times the Householder steps); `src/models/delta-net-base.cpp` (`build_recurrent_attn_replay` n_steps); converter `conversion/nemochonk.py`, `conversion/{mistral,pixtral}.py`, `convert_hf_to_gguf.py`, `gguf-py/gguf/{constants,gguf_writer,tensor_mapping}.py`; `models/templates/mistralai-NemoChonk.jinja`; `tools/mtmd/mtmd-{image,impl,model}*` (vision preprocessing); `tests/test-llama-archs.cpp`, `tests/test-mtmd-impl.cpp`.
+- **Words:** a new brain; nothing else changes. The `relu_clamp` and router-bias hooks are 0 / off for every other brain.
+- **Re-check on rebase:** drop the port when the base reaches upstream `67c5ad3dd`; keep Lamplight's `build_attn` mask handling (0039 tiers) and the `create_memory` list.
+- **Tests:** `test-llama-archs -a nemochonk` (CPU, Vulkan on llvmpipe: OK).
+### 0361-guppi-mmproj-ram: a dense brain that can't fit beside the picture reader sends it to RAM (Dec 20, Glimmer 1.5 card run)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after the first `measure_line()`: dense brain (`b.exps_bytes == 0`), reader on the card (`mm_mib > 0`), and the sharpest-to-smallest layout's last (q8_0) at `na` (4096) not fitting `avail` -> `p.mmproj_use_gpu = false`, `p.mmproj_device = nullptr`, `mm_on_card` cleared, `measure_line()` again; `mm_moved`; plan JSON `mmproj_ram`.
+- **Keys:** `LLAMA_GUPPI_MMPROJ_RAM=0` (never move it).
+- **Words:** placement only; same words.
+- **Re-check on rebase:** `server-context.cpp` still loads the reader with `params_base.mmproj_use_gpu` after `guppi_plan_load` (the plan writes the same `common_params`).
+- **Tests:** `lamplight/tests/guppi.py` (0361 block, tiny dense brain `make_dense`); card run rows `lt-glimmer-*` and `lt-glimmer-small-*` in `bench/standin/pod-bench.sh`.
+
+### 0353-guppi-mmproj: GUPPI leaves the picture reader its room (owner, Dec 20, for Muse Glimmer 1.5)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, after the Vulkan margin block: `mm_on_card` (card name -> bytes from `mtmd_get_memory_usage` with the server's own `mtmd_context_params`: `use_gpu`, `mmproj_device`, `flash_attn_type`, image token limits, `mtmd_batch_max_tokens`), `mm_mib`; `measure_line` takes it off each card's `avail` (by `guppi_measure::name`); `LLAMA_MOE_CACHE_FILL_SPARE_MIB` adds `mm_mib`; plan JSON `mmproj_mib`. Links `mtmd` (the server target already does).
+- **Keys:** `LLAMA_GUPPI_MMPROJ=0` (old way), `LLAMA_GUPPI_TEST_MMPROJ_MIB` (tests).
+- **Words:** placement and sizes only; same words.
+- **Re-check on rebase:** `server-context.cpp` `load_model` still adds the reader to `fit_params_target` after GUPPI sets it to the margin (both then say the same room); `mtmd_get_memory_usage`'s signature.
+- **Tests:** `lamplight/tests/guppi.py` (0353 block).
+
+### 0352-muse-glimmer-15: Muse Glimmer 1.5 pictures and video (owner, Dec 20; llama.cpp #35153, #35170, #35195)
+- **Upstream files:** `tools/mtmd/models/muse-glimmer.cpp`, `tools/mtmd/models/models.h`, `tools/mtmd/mtmd-impl.h` (`PROJECTOR_TYPE_MUSE_GLIMMER_1_5`), `mtmd-model.{h,cpp}`, `mtmd-graph.cpp`, `mtmd-subcontext.cpp`, `mtmd-image.{h,cpp}`, `mtmd.{h,cpp}`, `mtmd-helper.cpp`, `conversion/muse_glimmer.py`, `gguf-py/gguf/constants.py`, `tests/test-mtmd-impl.cpp`.
+- **Hooks:**
+  - Graph `mtmd_graph_muse_glimmer::build`: `swap_pos_wh` only for 1.0; `patch_embeddings_1` present -> `build_inp_temporal_merge` (exact two-frame kernel), else a frame pair is averaged into the one folded slab, else `build_inp`; after `inv_perm` a `pf` x `pf` `ggml_pool_2d` average for video (`hparams.video_pool_factor`, 2 on 1.5); `build_mm` override sets `GGML_PREC_BF16` accumulation.
+  - `mtmd_model_loader` hparams: `video_pool_factor` (2), `video_max_frame_tokens` (256), `video_max_frames` (600) for 1.5; 1.0 keeps 1, 144, 96. `n_output_tokens{,_x,_y}` take `is_video` (defaults false; Lamplight callers unchanged).
+  - `mtmd_subcontext::get_dummy_batch`: 1.5 warms up with a frame pair. `encode`: `muse_glimmer_ds_perm` over the pooled grid.
+  - `mtmd_image_preprocessor_muse_glimmer::preprocess_video_frame`, `get_video_max_frames`.
+  - `mtmd.cpp`: `vid_beg`/`vid_end` = `<|vid_start|>`/`<|vid_end|>`; no `<|image_start|>`/`<|image_end|>` around Glimmer video pairs; `mtmd_video_config_init` Glimmer branch (frame count); `mtmd_get_video_config` picks `MTMD_VIDEO_TEMPLATE_MUSE_GLIMMER` (`mtmd.h`).
+  - `mtmd-helper.cpp` `mtmd_helper_video_seq`: `ts_per_n_frames` 2 for Glimmer, float32 linspace frame picks, `Time: X.Xs` / `<|vid_frame_separator|>` stamps; `probe` (our ffmpeg path, hand-placed): n_frames from duration x fps when the container leaves it out.
+  - Converter `MuseGlimmerVisionModel`: `use_ij_pos_encoding` picks the 1.5 type (`video_compression_ratio` must be 4); the pt=2 kernel is written as two slabs.
+- **Words:** new brain support; 1.0 pictures run the same sums (both slabs added for a still picture).
+- **Re-check on rebase:** drop the patch once BASE has #35153, #35170 and #35195; keep only the `probe` fallback if the ffmpeg helper survives.
+- **Tests:** stand-in rows `lt-glimmer-cuda`, `lt-glimmer-vk` (`lamplight/tests/muse-glimmer-15-real.py`, the real 1.5 on a card held to 16 GB, GUPPI on); `lamplight/tests/muse-glimmer-15.py <checkout> [work]` (tiny made-up 1.5 through the converter and `llama-mtmd-cli`; `test-mtmd-impl`); `lamplight/tests/trainable-roundtrip.py MuseGlimmerForConditionalGeneration@1.5`.
+
 ### 0360-standin-cards: a stand-in request picks its cards (Standin-Card, no engine change)
 - **Where:** `lamplight/bench/standin/dispatch.mjs`: `CARD_ALIAS`, `CPU_FLAVORS`, `cardName`, `expandCards` (after `IMAGE`); requests are expanded where `standin-queue/requests` is read (`.flatMap(expandCards)`); `fitsNpc` refuses card requests; the twin hold skips card siblings; `job`'s `capMin` skips `HARD_MIN`; `rent` takes `req.cards` (and `cpu:` bodies). `.github/workflows/standin.yml`: `Standin-Card` line, `card` input, `card` in the request JSON.
 - **Re-check on rebase:** nothing upstream; RunPod's v2 pod body (`gpu` or `cpu: {id, vcpuCount}`).
@@ -1660,6 +2101,23 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `lamplight/bench/pinned/pod-bench.sh`, run by `lamplight/bench/standin/pod-bench.sh`'s `kit:<name>` case; reads `EXTRA_ROWS` (the request's `Standin-Rows`).
 - **Re-check on rebase:** nothing upstream; keep the stand-in's `kit:` case and the `EXTRA_ROWS` name.
 - **Tests:** `lamplight/tests/pinned-kit.sh <checkout>`.
+
+### 0370-borrow-sync: queued cache copies finish before a borrowed step's inputs are set (on)
+- **Where:** `src/llama-moe-cache.cpp` `bw_before_graph` (called from `llama_context::process_ubatch` right before `res->set_inputs`): `ggml_backend_synchronize` on the lending card before and after the `bw_clear_group` moves, only for steps past the own step; key `LLAMA_MOE_CACHE_BORROW_SYNC`; member `bw_sync_logged`.
+- **Words:** as a plain run at that step.
+- **Re-check on rebase:** the order of `borrow_before_graph` and `set_inputs` in `process_ubatch`.
+- **Tests:** `lamplight/tests/moe-borrow.py` (three same-words checks depend on it).
+- **Status:** does not fix the desktop Vulkan lending fault (vk-lend9); Vulkan lending stays off (`LLAMA_GUPPI_VK_LEND` unset).
+
+### 0369-vk-range-check-dispatch: every Vulkan dispatch binding checked (GGML_VK_RANGE_CHECK, diagnosis, off)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-common.h` `ggml_vk_dispatch_pipeline` (after the push-constant assert; helpers `ggml_vk_range_check_on/_take/_first` above it); `ggml-vulkan.cpp` `ggml_vk_tensor_subbuffer` (the tensor against its own ggml buffer).
+- **Words:** same (log only).
+- **Re-check on rebase:** upstream's `ggml_vk_dispatch_pipeline`.
+
+### 0368-vk-range-check: Vulkan descriptors checked against their buffer (GGML_VK_RANGE_CHECK, diagnosis, off)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_tensor_subbuffer`, after the misalign step: offset + size against `buffer->size` and `maxStorageBufferRange`, logged.
+- **Words:** same (log only).
+- **Re-check on rebase:** upstream's `ggml_vk_tensor_subbuffer`.
 
 ### 0355-vk-scratch-presize: Vulkan scratch buffers sized up front (GGML_VK_PREALLOC_*_MIB, diagnosis, off)
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` backend context init, right after `ctx->prealloc_size_split_k = 0;`: the three sizes read from the keys; `ggml_vk_preallocate_buffers` then makes them that big at first use.

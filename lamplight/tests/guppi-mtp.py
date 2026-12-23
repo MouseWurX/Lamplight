@@ -6,7 +6,7 @@
 # (ggml-rpc-server) each way must load, count the guesser in the plan, and draft:
 #   MTP head in the brain's file; MTP head in its own file (-md); a draft brain (-md the whole file, no MTP).
 #   python3 lamplight/tests/guppi-mtp.py <llama.cpp checkout, built with GGML_RPC=ON and LLAMA_BUILD_TESTS=ON> [work folder]
-import json, os, subprocess, sys, tempfile, time, urllib.request
+import shutil, json, os, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: guppi-mtp.py <llama.cpp checkout, built> [work folder]')
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='gmtp-')
 BIN = os.path.join(SRC, 'build', 'bin')
@@ -163,6 +163,7 @@ def post(port, path, body, timeout=120):
     return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
 
 RPC = 50297
+CARD_SLOTS = os.environ.get('GMTP_CARD_SLOTS', '60000')
 rpc = subprocess.Popen([os.path.join(BIN, 'ggml-rpc-server'), '-H', '127.0.0.1', '-p', str(RPC)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1)
 procs = []
@@ -224,6 +225,44 @@ try:
     plan, t, d, _ = run(name + ', LLAMA_GUPPI_MTP_RAM_NMAX=1', 18804, [], model=q4, card_kib='20000', env_more={**keep_mtp, 'LLAMA_GUPPI_MTP_RAM_NMAX': '1'})
     check(f'{name}: LLAMA_GUPPI_MTP_RAM_NMAX=1 drafts 1 word a round', plan.get('experts_in_ram') and
           any('n-max (experts in RAM) 3 -> 1' in n for n in plan.get('notes', [])), plan.get('notes'))
+    # 0425: on CUDA (rpc stands in with LLAMA_GUPPI_TEST_BACKEND=CUDA), Qwen 4 with its experts in RAM reads with its own
+    # step instead of borrowing (npc, Dec 22: faster reads and writes); LLAMA_GUPPI_CUDA_BORROW=1 borrows again
+    name = 'Qwen 4, experts in RAM, CUDA'
+    plan, t, d, words_c = run(name, 18807, [], model=q4, card_kib='20000', env_more={**keep_mtp, 'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'})
+    check(f'{name}: no borrowing, the note names the key', any('no borrowing from the expert cache (0425' in n for n in plan.get('notes', [])) and
+          not any('borrow from the expert cache (0048)' in n for n in plan.get('notes', [])), plan.get('notes'))
+    check(f'{name}: words repeat', words_c[0] is not None and words_c[0] == words_c[1], words_c)
+    plan, t, d, _ = run(name + ', LLAMA_GUPPI_CUDA_BORROW=1', 18808, [], model=q4, card_kib='20000',
+                        env_more={**keep_mtp, 'LLAMA_GUPPI_TEST_BACKEND': 'CUDA', 'LLAMA_GUPPI_CUDA_BORROW': '1'})
+    check(f'{name}: LLAMA_GUPPI_CUDA_BORROW=1 borrows again', not any('(0425' in n for n in plan.get('notes', [])), plan.get('notes'))
+    plan, t, d, _ = run(name + ' not asked (rpc)', 18809, [], model=q4, card_kib='20000', env_more=keep_mtp)
+    check(f'{name}: other backends keep their plan', not any('(0425' in n for n in plan.get('notes', [])), plan.get('notes'))
+    # 0427: several slots share one chat floor (64K, at least 8K a slot) instead of 64K each (npc vkgap1, Dec 22: 8 slots
+    # wrote 56 -> 92 tok/s on Vulkan); LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 gives each slot 64K again
+    q4l = os.path.join(WORK, 'q4-mtp-long.gguf')  # a long native chat, so 64K a slot is more than the card holds
+    if not os.path.exists(q4l):
+        shutil.copy(q4, q4l)
+        subprocess.check_call([sys.executable, os.path.join(SRC, 'gguf-py', 'gguf', 'scripts', 'gguf_set_metadata.py'), '--force', q4l,
+                               'qwen4exp.context_length', '262144'], env={**os.environ, 'PYTHONPATH': os.path.join(SRC, 'gguf-py')},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    name = 'Qwen 4, experts in RAM, 4 slots'
+    plan_u, t_u, d, w_u = run(name, 18813, ['-np', '4'], model=q4l, card_kib=CARD_SLOTS, env_more=keep_mtp, want_drafts=False)
+    check(f'{name}: the chats share one chat memory (-kvu) with a 64K floor, the note names the key',
+          plan_u.get('chat_floor') == 65536 and any('share one chat memory of' in n and '(-kvu)' in n for n in plan_u.get('notes', [])) and
+          "kv_unified = 'true'" in t_u,
+          (plan_u.get('notes'), t_u[-800:]))
+    check(f'{name}: shared memory answers, words repeat', w_u and w_u[0] is not None and w_u[0] == w_u[1], w_u)
+    plan_s, t, d, _ = run(name + ', LLAMA_GUPPI_SLOT_UNIFIED=0', 18810, ['-np', '4'], model=q4l, card_kib=CARD_SLOTS,
+                          env_more={**keep_mtp, 'LLAMA_GUPPI_SLOT_UNIFIED': '0'}, want_drafts=False)
+    check(f'{name}: a memory per slot shares one chat floor of 64K, the note names the key', plan_s.get('chat_floor') == 65536 and
+          any('share one chat floor of 65536 tokens' in n for n in plan_s.get('notes', [])) and "kv_unified = 'false'" in t,
+          (plan_s.get('chat_floor'), plan_s.get('notes'), t[-800:]))
+    plan_o, t_o, d, _ = run(name + ', LLAMA_GUPPI_SLOT_CHAT_FLOOR=0', 18811, ['-np', '4'], model=q4l, card_kib=CARD_SLOTS,
+                            env_more={**keep_mtp, 'LLAMA_GUPPI_SLOT_CHAT_FLOOR': '0'}, want_drafts=False)
+    check(f'{name}: LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 keeps 64K a slot', plan_o.get('chat_floor', 0) > 65536 and
+          not any('(0427' in n for n in plan_o.get('notes', [])) and "kv_unified = 'false'" in t_o, (plan_o.get('chat_floor'), t_o[-800:]))
+    plan_1, t1, d, _ = run('Qwen 4, experts in RAM, 1 slot (0427 off)', 18812, [], model=q4l, card_kib=CARD_SLOTS, env_more=keep_mtp, want_drafts=False)
+    check('Qwen 4, one slot: no shared floor note', not any('(0427' in n for n in plan_1.get('notes', [])), plan_1.get('notes'))
     # 0342: most experts in RAM -> MTP off (Lightsmith, Dec 18: 39.9 tok/s with MTP, 55.4 without)
     name = 'Qwen 4 with its MTP head, most experts in RAM'
     plan, t, d, _ = run(name, 18805, [], model=q4, card_kib='20000', want_drafts=False)

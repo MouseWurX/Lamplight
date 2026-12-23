@@ -81,6 +81,7 @@ typedef struct VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT {
 #include <unordered_map>
 #include <shared_mutex>
 #include <mutex>
+#include <atomic>
 #include <future>
 #include <condition_variable>
 #include <thread>
@@ -875,6 +876,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_get_rows[GGML_TYPE_COUNT];
     vk_pipeline pipeline_get_rows_f32[GGML_TYPE_COUNT];
     vk_pipeline pipeline_get_rows_back_f32;
+    vk_pipeline pipeline_mul_mat_id_back[GGML_TYPE_COUNT]; // Lamplight 0406
     vk_pipeline pipeline_acc_f32;
     vk_pipeline pipeline_set_f32;
 
@@ -1018,6 +1020,7 @@ struct vk_device_struct {
     // Lamplight 0139: the integer-dot GEMV (dense and experts, 1/2/4/8 rows a workgroup), its int8 input, the expert sort
     vk_pipeline pipeline_trellis_mvq[6][4][2];
     vk_pipeline pipeline_trellis_q8;
+    vk_pipeline pipeline_trellis_q8_runs[2]; // Lamplight 0410: input side of 64 / 128 points fused into trellis_q8
     vk_pipeline pipeline_trellis_mv2[6][4]; // Lamplight 0139: the staged GEMV (LAMPLIGHT_TRELLIS_VK_MV=2)
     vk_pipeline pipeline_trellis_mv3[6][4]; // Lamplight 0139: the prefetching GEMV (LAMPLIGHT_TRELLIS_VK_MV=3)
     vk_pipeline pipeline_trellis_sort;
@@ -1047,6 +1050,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_col2im_1d_f16;
     vk_pipeline pipeline_col2im_1d_bf16;
     vk_pipeline pipeline_out_prod_f32;
+    vk_pipeline pipeline_out_prod_f16; // Lamplight 0399
+    vk_pipeline pipeline_out_prod_q[GGML_TYPE_COUNT]; // Lamplight 0399
     vk_pipeline pipeline_snake_f32;
     vk_pipeline pipeline_snake_f16;
     vk_pipeline pipeline_snake_bf16;
@@ -1057,6 +1062,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_rwkv_wkv7_f32;
     vk_pipeline pipeline_gated_linear_attn_f32;
     vk_pipeline pipeline_lightning_indexer_f32[GGML_TYPE_COUNT];
+    vk_pipeline pipeline_flash_attn_back[2][2]; // Lamplight 0403: [pass][kv f16]
     // [size_idx][kda][replay] where size_idx: 0=d16, 1=d32, 2=d64, 3=d128
     vk_pipeline pipeline_gated_delta_net[4][2][2];
     vk_pipeline pipeline_gated_delta_net_cm[2];
@@ -1067,8 +1073,15 @@ struct vk_device_struct {
     vk_pipeline pipeline_ssm_conv_f32;
     vk_pipeline pipeline_ssm_conv_silu_f32;
     vk_pipeline pipeline_ssm_conv_bias_silu_f32;
+    // Lamplight 0402: linear-attention backward
+    vk_pipeline pipeline_ssm_conv_back_f32;
+    vk_pipeline pipeline_ssm_conv_state_f32[2][2]; // Lamplight 0418: [in place][window columns given]
+    vk_pipeline pipeline_gdn_inputs_f32;
+    vk_pipeline pipeline_ssm_scan_back_f32;
+    vk_pipeline pipeline_gated_delta_net_back_f32[2]; // [kda]
     vk_pipeline pipeline_opt_step_adamw_f32;
     vk_pipeline pipeline_opt_step_sgd_f32;
+    vk_pipeline pipeline_moe_plan, pipeline_moe_fill; // Lamplight 0366
     std::map<vk_conv2d_pipeline_state, vk_pipeline> pipeline_conv2d_f32[CONV_SHAPE_COUNT];
     std::map<vk_conv2d_pipeline_state, vk_pipeline> pipeline_conv2d_f16_f32[CONV_SHAPE_COUNT];
     std::map<vk_conv2d_pipeline_state, vk_pipeline> pipeline_conv_transpose_2d_f32[CONV_SHAPE_COUNT];
@@ -1107,6 +1120,8 @@ struct vk_device_struct {
     std::map<std::string, uint64_t> fusion_counts;
     bool disable_descriptor_reuse;
     std::atomic<uint64_t> buffer_destroy_count {};
+    // Lamplight 0385: card-local bytes this backend allocated itself (GGML_VK_MEM_TRACE compares the driver's use with it)
+    std::atomic<int64_t> dev_local_bytes {0};
     bool disable_host_visible_vidmem;
     bool allow_sysmem_fallback;
     bool disable_graph_optimize;
@@ -1143,6 +1158,7 @@ struct vk_buffer_struct {
     void * ptr;
     size_t size = 0;
     vk::DeviceAddress bda_addr {};
+    bool counted_dev_local = false; // Lamplight 0385
 
     vk_device device;
 
@@ -1154,6 +1170,9 @@ struct vk_buffer_struct {
 
         // bump before destroying, so a thread that sees the buffer gone also sees the new count
         device->buffer_destroy_count.fetch_add(1, std::memory_order_release);
+        if (counted_dev_local) {
+            device->dev_local_bytes.fetch_sub((int64_t) size);
+        }
         device->device.freeMemory(device_memory);
         device->device.destroyBuffer(buffer);
     }
@@ -1413,6 +1432,7 @@ struct ggml_backend_vk_context {
     // QSA indexer gather+add+top_k fused into one radix-select
     bool fused_topk_qsa {};
     bool fused_hc_post_gate {};
+    bool fused_gdn {}; // Lamplight 0418: a run of ggml-gdn-fuse.h
     rms_norm_mode fused_rms_norm_mode {RMS_NORM_COUNT};
 
     // for GGML_VK_PERF_LOGGER

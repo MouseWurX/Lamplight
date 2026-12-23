@@ -4,5 +4,7 @@
 - `standin/`: the default test path for every change (cloud pods or the owner's desktop queue).
 - `pinned/`: another project's kit fetched by pinned URL and sha256 (`Standin-Runs: kit:pinned`, 0358).
 - `batching/`: why 8 slots gave only ~1.3x of one slot (0279); runs on the stand-in.
+- `stockrace/`: Lamplight against stock llama.cpp on Qwen 4 GSQ-RCO, CUDA and Vulkan, one card held to 16 GB (0391); runs on the stand-in.
+- `nemochonk/`: Mistral 5 Nano, Lamplight against stock llama.cpp and chonk.cpp on one card held to 16 GB (0356); runs on the stand-in.
 - **Rules:** money caps live in the kit (`standin/budget-limit.txt` can only lower what is left). Results stream back
   live to branch `standin-results`, never only at the end. Every kit stops the processes it starts.

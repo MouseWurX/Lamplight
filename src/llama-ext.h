@@ -147,6 +147,10 @@ LLAMA_API bool llama_batch_ext_set_decision_order(struct llama_batch_ext * batch
 // draft whose parent is the row `up` entries earlier; such a row sits one position below its parent and attends to
 // the committed context, its ancestors and itself only (never a sibling). A round is the last entries of its
 // sequence in the batch, of one sequence, parents before children. 0 (default): an ordinary row.
+// Lamplight 0412: up <= -2 grows the round of an earlier batch: the row's parent is row -2 - up of the round, its rows
+// counted in the order they were decoded (0: the root), one position up. Such rows are the only ones of their sequence in
+// the batch, and nothing else of the sequence may be decoded in between; earlier rows are not run again. Only memories
+// without recurrent or delta-net layers can (a drafter that grows its tree a depth at a time).
 LLAMA_API bool llama_batch_ext_set_tree_up(struct llama_batch_ext * batch, int32_t idx, int32_t up);
 
 // Lamplight 0260: after a decode with a tree round for seq_id, keep the rows `keep` (batch-relative indices into
@@ -158,6 +162,9 @@ LLAMA_API bool llama_tree_commit(struct llama_context * ctx, llama_seq_id seq_id
 // Lamplight 0260: 0 when this context can verify tree rounds, else a short reason (recurrent or delta-net layers,
 // chat-memory tiers, ...); callers fall back to chains
 LLAMA_API const char * llama_tree_unsupported(const struct llama_context * ctx);
+
+// Lamplight 0412: whether later batches may grow an open tree round (up <= -2, see llama_batch_ext_set_tree_up)
+LLAMA_API bool llama_tree_can_grow(const struct llama_context * ctx);
 
 // Lamplight 0260: drop rows (batch indices of the last decode, e.g. a tree round's rejected rows) from the context's
 // per-row outputs (logits, embeddings, layer inputs, the device copies drafters read); the remaining rows keep their

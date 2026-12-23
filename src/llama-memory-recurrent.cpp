@@ -108,9 +108,11 @@ llama_memory_recurrent::llama_memory_recurrent(
 
         // rs_replay: r is the conv history [channels, d_conv - 1 + n_pend], the window then the pending columns,
         // and spk, spv, spgb hold the gdn k, v, gate and beta of up to n_pend pending tokens
-        const int64_t n_pend   = n_rs_seq + 1;
-        const int64_t n_ch     = hparams.n_embd_r() / std::max<int64_t>(1, hparams.ssm_d_conv - 1);
-        const int64_t n_embd_r = this->rs_replay ? n_ch*(hparams.ssm_d_conv - 1 + n_pend) : hparams.n_embd_r();
+        const int64_t n_pend     = n_rs_seq + 1;
+        const int64_t n_steps    = hparams.ssm_householder_count > 0 ? hparams.ssm_householder_count : 1;
+        const int64_t n_pend_gdn = n_pend*n_steps;
+        const int64_t n_ch       = hparams.n_embd_r() / std::max<int64_t>(1, hparams.ssm_d_conv - 1);
+        const int64_t n_embd_r   = this->rs_replay ? n_ch*(hparams.ssm_d_conv - 1 + n_pend) : hparams.n_embd_r();
 
         const uint32_t n_rows = mem_size * (this->rs_replay ? 1 : 1 + n_rs_seq);
         ggml_tensor * r = ggml_new_tensor_2d(ctx, type_r, n_embd_r, n_rows);
@@ -125,11 +127,14 @@ llama_memory_recurrent::llama_memory_recurrent(
             // is one axis of each (-sm tensor). The gate is a scalar per head (g0 = 1), or per key dim for KDA (g0 = S_v)
             const bool    kda  = hparams.n_embd_head_kda != 0;
             const int64_t n_k  = kda ? (int64_t) hparams.n_embd_head_kda*hparams.n_head() : (int64_t) hparams.ssm_d_state*hparams.ssm_n_group;
-            const int64_t n_v  = kda ? n_k : (int64_t) hparams.ssm_d_inner;
+            int64_t       n_v  = kda ? n_k : (int64_t) hparams.ssm_d_inner;
+            if (!kda && n_steps > 1) {
+                n_v = (int64_t) hparams.ssm_d_state*hparams.ssm_n_group;
+            }
             const int64_t n_gb = kda ? n_k : (int64_t) hparams.ssm_dt_rank;
-            ggml_tensor * spk  = ggml_new_tensor_2d(ctx, type_s, n_k*n_pend, mem_size);
-            ggml_tensor * spv  = ggml_new_tensor_2d(ctx, type_s, n_v*n_pend, mem_size);
-            ggml_tensor * spgb = ggml_new_tensor_2d(ctx, type_s, n_gb*2*n_pend, mem_size);
+            ggml_tensor * spk  = ggml_new_tensor_2d(ctx, type_s, n_k*n_pend_gdn, mem_size);
+            ggml_tensor * spv  = ggml_new_tensor_2d(ctx, type_s, n_v*n_pend_gdn, mem_size);
+            ggml_tensor * spgb = ggml_new_tensor_2d(ctx, type_s, n_gb*2*n_pend_gdn, mem_size);
             ggml_format_name(spk,  "cache_spk_l%d",  i);
             ggml_format_name(spv,  "cache_spv_l%d",  i);
             ggml_format_name(spgb, "cache_spgb_l%d", i);
@@ -733,13 +738,16 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
             // Lamplight 0260: a tree round's accepted path is replayed by its rows
             cell.rs_rep_path = cell.rs_rep > 0 ? cell.rs_path : std::vector<int32_t>();
             cell.rs_path.clear();
+        }
+        const bool grows = ubatch.tree_up && ubatch.tree_up[i] <= -2; // Lamplight 0412: the round of an earlier ubatch goes on
+        if (!grows) {
             cell.tree_root = -1;
             cell.tree_pos0 = ubatch.pos[i];
-            if (ubatch.tree_up) {
-                for (uint32_t t = 0; t < n_seq_tokens; ++t) {
-                    if (ubatch.tree_up[i + t] == -1) {
-                        cell.tree_root = (int32_t) t;
-                    }
+        }
+        if (ubatch.tree_up && !grows) {
+            for (uint32_t t = 0; t < n_seq_tokens; ++t) {
+                if (ubatch.tree_up[i + t] == -1) {
+                    cell.tree_root = (int32_t) t;
                 }
             }
         }
@@ -1551,10 +1559,18 @@ const std::vector<int32_t> & llama_memory_recurrent_context::get_rs_rep_path(int
     return is_full ? none : mem->cells[i + mem->head].rs_rep_path;
 }
 
+void llama_memory_recurrent_context::tree_shape_fit(int64_t & n_paths, int64_t & depth, int64_t n_seqs) const {
+    mem->tree_paths_seq = std::max(mem->tree_paths_seq, (n_paths + n_seqs - 1)/n_seqs);
+    mem->tree_depth     = std::max(mem->tree_depth, depth);
+
+    n_paths = mem->tree_paths_seq*n_seqs;
+    depth   = mem->tree_depth;
+}
+
 // Lamplight 0260: tree rounds on delta-net layers. The round's rows stay pending (rs_replay keeps their gdn inputs and
 // conv columns), so committing a path only says which of them the next ubatch replays, in order.
 bool llama_tree_gdn_on(llm_arch arch, bool rs_replay) {
-    if (!rs_replay || (arch != LLM_ARCH_QWEN35 && arch != LLM_ARCH_QWEN35MOE)) {
+    if (!rs_replay || (arch != LLM_ARCH_QWEN35 && arch != LLM_ARCH_QWEN35MOE && arch != LLM_ARCH_QWEN4EXP)) {
         return false;
     }
     const char * e = getenv("LLAMA_TREE_GDN");
@@ -1562,17 +1578,20 @@ bool llama_tree_gdn_on(llm_arch arch, bool rs_replay) {
 }
 
 const char * llama_memory_recurrent::tree_unsupported() const {
+    if (is_empty()) {
+        return nullptr; // Lamplight 0412: no recurrent layer (an MTP draft context), only positions
+    }
     if (!rs_replay) {
         return "delta-net layers without LLAMA_RS_REPLAY=1";
     }
     if (!tree_gdn) {
-        return "delta-net layers: set LLAMA_TREE_GDN=1 (Qwen 3.5 / 3.6 / 3.8 only)";
+        return "delta-net layers: set LLAMA_TREE_GDN=1 (Qwen 3.5 / 3.6 / 3.8 / 4 only)";
     }
     return nullptr;
 }
 
 bool llama_memory_recurrent::tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) {
-    if (!tree_gdn || seq_id < 0 || (uint32_t) seq_id >= size) {
+    if ((!tree_gdn && !is_empty()) || seq_id < 0 || (uint32_t) seq_id >= size) {
         return false;
     }
     const int32_t tail_id = cells[seq_id].tail;
@@ -1580,6 +1599,14 @@ bool llama_memory_recurrent::tree_commit(llama_seq_id seq_id, const int32_t * ke
         return false;
     }
     auto & cell = cells[tail_id];
+    if (is_empty()) {
+        if (n_keep < 1 || cell.tree_root < 0) {
+            return false;
+        }
+        cell.pos       = cell.tree_pos0 - 1 + cell.tree_root + n_keep;
+        cell.tree_root = -1;
+        return true;
+    }
     if (cell.tree_root < 0 || n_keep < 1 || keep[0] != 0 || cell.seq_id.size() > 1) {
         LLAMA_LOG_ERROR("%s: seq %d has no tree round to commit\n", __func__, seq_id);
         return false;

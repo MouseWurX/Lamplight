@@ -4,6 +4,8 @@
 #include "repack.h"
 #include "traits.h"
 #include "ggml-impl.h"
+
+extern "C" bool ggml_cpu_internal_op_supported(const struct ggml_tensor * op); // Lamplight 0366, ops.cpp
 #include "amx/amx.h"
 
 #include <cctype>
@@ -511,6 +513,9 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
             return src0->type == GGML_TYPE_F32 && (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16);
         case GGML_OP_GET_ROWS_BACK:
             return src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16;
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+            return src1->type == GGML_TYPE_F32 && op->src[2]->type == GGML_TYPE_I32 && op->type == GGML_TYPE_F32 &&
+                (src0->type == GGML_TYPE_F32 || ggml_get_type_traits(src0->type)->to_float != NULL);
         case GGML_OP_OUT_PROD:
             return (src0->type == GGML_TYPE_F32 ||
                     ((src0->type == GGML_TYPE_F16 || ggml_is_quantized(src0->type)) && src0->ne[2] == src1->ne[2] && src0->ne[3] == src1->ne[3])) &&
@@ -519,6 +524,11 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
             return ggml_is_contiguous(op->src[0]);
         case GGML_OP_SSM_SCAN:
             return ggml_get_op_params_i32(op, 0) == 1 || op->src[3]->ne[0] == 1;
+        case GGML_OP_CUSTOM: {
+            // Lamplight 0366: the internal ops the CPU implements
+            const char * id = ggml_internal_op_id(op);
+            return id == NULL || ggml_cpu_internal_op_supported(op);
+        }
         default:
             return true;
     }

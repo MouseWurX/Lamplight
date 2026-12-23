@@ -187,6 +187,12 @@ struct vk_op_trellis_mv_id_push_constants {
 struct vk_op_trellis_q8_push_constants {
     uint32_t K, s_offset, experts, first, e_used, e_nb1, i_offset;
 };
+// Lamplight 0410: trellis_q8_runs (a 64- or 128-point input side and the int8 input in one dispatch)
+struct vk_op_trellis_q8_runs_push_constants {
+    uint32_t K, s_offset, v_offset, experts, first, e_used, e_nb1, i_offset;
+    uint32_t x_offset, x_nb1, x_nb2, x_nb3, x_ne1, x_ne2;
+    float scale;
+};
 struct vk_op_trellis_sort_push_constants {
     uint32_t T, E, first, e_used, e_nb1, i_offset, max_runs, nt;
 };
@@ -525,6 +531,16 @@ struct vk_op_topk_moe_push_constants {
     float output_bias;
 };
 
+// Lamplight 0406: GGML_OP_MUL_MAT_ID_BACK (mul_mat_id_back.comp)
+struct vk_op_mul_mat_id_back_push_constants {
+    uint32_t K; uint32_t N; uint32_t n_used; uint32_t ne1; uint32_t T; uint32_t n_as;
+    uint32_t nb01; uint32_t nb02; // as: a row and an expert, in blocks
+    uint32_t nbg1; uint32_t nbg2; // g, in floats
+    uint32_t nbi0; uint32_t nbi1; // ids, in ints
+    uint32_t nbd1; uint32_t nbd2; // dst, in floats
+    uint32_t a_offset; uint32_t g_offset; uint32_t i_offset; uint32_t d_offset; // misaligned starts, in their units
+};
+
 struct vk_op_add_id_push_constants {
     uint32_t ne0;
     uint32_t ne1;
@@ -776,6 +792,21 @@ struct vk_op_lightning_indexer_push_constants {
 
 static_assert(sizeof(vk_op_lightning_indexer_push_constants) <= 128);
 
+// Lamplight 0403: flash_attn_back.comp
+struct vk_op_flash_attn_back_push_constants {
+    uint32_t NQ, NKV, H, HK, HV, S, D, DV;
+    uint32_t q_nb1, q_nb2, q_nb3;
+    uint32_t k_nb1, k_nb2, k_nb3;
+    uint32_t v_nb1, v_nb2, v_nb3;
+    uint32_t m_nb1, m_nb2, m_nb3, m_ne2, m_ne3;
+    uint32_t o_nb1, o_nb2, o_nb3;
+    uint32_t flags; // 1: mask, 2: sinks
+    uint32_t dk_off, dv_off, scr_off;
+    float scale, max_bias, softcap;
+};
+
+static_assert(sizeof(vk_op_flash_attn_back_push_constants) <= 128);
+
 struct vk_op_gated_delta_net_push_constants {
     uint32_t H;
     uint32_t n_tokens;
@@ -794,6 +825,16 @@ struct vk_op_gated_delta_net_push_constants {
     uint32_t spg1, spg2, spg3;
 };
 
+// Lamplight 0366: the MoE cache's plan and fill inside the graph (moe_plan.comp, moe_fill.comp)
+struct vk_op_moe_plan_push_constants {
+    uint32_t il, n_slots, n_expert, n_layer, n_decay, n_tokens, n_ids, ids_off, st_off, dst_off;
+};
+struct vk_op_moe_fill_push_constants {
+    uint32_t n, row_words, plan_off, src_off, dst_off;
+    uint32_t slot_lo, slot_hi;
+    uint32_t slot_words; // Lamplight 0375: the bank's stride (bigger than an expert when striped, 0051)
+};
+
 struct vk_op_ssm_scan_push_constants {
     uint32_t nb02, nb03, nb12, nb13;
     uint32_t nb21, nb22, nb31;
@@ -808,6 +849,50 @@ struct vk_op_ssm_conv_push_constants {
     uint32_t nb11;
     uint32_t dst_nb0, dst_nb1, dst_nb2;
     uint32_t nc, ncs, nr, n_t, n_s;
+};
+
+// Lamplight 0418 vk-gdn-fuse (ssm_conv_state.comp, gdn_inputs.comp): offsets and strides in elements
+struct vk_op_ssm_conv_state_push_constants {
+    uint32_t state_off, x_off, w_off, dst_off, store_off, cols_off;
+    uint32_t state_sc, state_sj, state_ss;
+    uint32_t cols_ss;
+    uint32_t x_st, x_ss;
+    uint32_t w_sc;
+    uint32_t dst_st, dst_ss;
+    uint32_t store_sc, store_sj, store_ss;
+    uint32_t n_t, n_dst, n_slots, slot_s;
+};
+static_assert(sizeof(vk_op_ssm_conv_state_push_constants) <= 128, "sizeof(vk_op_ssm_conv_state_push_constants) must be <= 128");
+struct vk_op_gdn_inputs_push_constants {
+    uint32_t q_off, k_off, alpha_off, dt_off, a_off, beta_off;
+    uint32_t q_out, k_out, g_out, b_out;
+    uint32_t sq1, sq2, sq3;
+    uint32_t sk1, sk2, sk3;
+    uint32_t sa1, sa2;
+    uint32_t sb1, sb2, sb3;
+    uint32_t sdt, sa;
+    uint32_t n_hk;
+    float eps;
+    float qk_scale;
+};
+static_assert(sizeof(vk_op_gdn_inputs_push_constants) <= 128, "sizeof(vk_op_gdn_inputs_push_constants) must be <= 128");
+
+// Lamplight 0402: linear-attention backward (ssm_conv_back.comp, ssm_scan_back.comp, gated_delta_net_back.comp)
+struct vk_op_linattn_conv_back_push_constants {
+    uint32_t sx_off, w_off, dy_off;
+    uint32_t sx1, sx2, w1, dy0, dy1, dy2;
+    uint32_t nk, nc, nt, ns, nx;
+};
+struct vk_op_linattn_scan_back_push_constants {
+    uint32_t x_off, b_off, c_off;
+    uint32_t nc, nr, nh, nt, ns, ng, K, chunk;
+    uint32_t s2, s3, x2, x3, b2, b3, c2, c3;
+};
+struct vk_op_linattn_gdn_back_push_constants {
+    uint32_t q_off, k_off, v_off;
+    uint32_t H, T, NS, Hk, rk3, K, chunk, g0, S;
+    uint32_t q1, q2, q3, k1, k2, k3, v1, v2, v3, s2, s3;
+    float scale;
 };
 
 struct vk_op_conv2d_push_constants {

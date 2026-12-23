@@ -1271,6 +1271,17 @@ extern "C" {
     };
     LLAMA_API struct llama_warm_pin llama_model_warm_pin(const struct llama_model * model, int64_t mib);
 
+    // Lamplight 0386: the drive tier's RAM cache (LLAMA_MOE_RAM_CACHE_MIB, 0060) resized while running, between decodes.
+    // mib < 0 gives back up to -mib MiB to the system, the least used pieces first; mib > 0 takes up to mib MiB again,
+    // never past the size it was made with; 0 only reads. The words never change: fewer experts wait in RAM.
+    struct llama_ram_cache_live {
+        bool    on;           // there is a RAM cache
+        int64_t changed_mib;  // given back (-) or taken (+) by this call
+        int64_t now_mib;
+        int64_t max_mib;      // the size it was made with
+    };
+    LLAMA_API struct llama_ram_cache_live llama_moe_ram_cache_resize(struct llama_context * ctx, int64_t mib);
+
     // Wait until all computations are finished
     // This is automatically done when using one of the functions below to obtain the computation results
     // and is not necessary to call it explicitly in most cases
@@ -1911,6 +1922,41 @@ extern "C" {
             int64_t                   idata_split,
             ggml_opt_epoch_callback   callback_train,
             ggml_opt_epoch_callback   callback_eval);
+
+    //
+    // Lamplight 0398 grad-stats: calibration gradients (no training, the weights stay frozen)
+    //
+
+    // one weight's numbers for one chunk: sum2[e*n_rows + r] = sum over tokens of (dLoss/dy_r)^2 for output row r of
+    // the weight's matrix product (expert e for expert weights, n_expert = 1 otherwise); counts[e] = token rows seen
+    typedef void (*llama_grad_stats_callback)(
+            const char    * name,
+            const float   * sum2,
+            int64_t         n_rows,
+            int64_t         n_expert,
+            const int64_t * counts,
+            void          * user_data);
+
+    // switch the context to calibration: flash attention off, K and V read directly (needs n_ubatch == n_ctx); load the
+    // brain with no_extra_bufts (no CPU weight repacking) when it has quantized weights on the CPU
+    LLAMA_API int32_t llama_grad_init(struct llama_context * ctx);
+
+    // run one chunk of n_tokens (== n_ctx) forward and backward; the loss is the cross entropy of each position's next
+    // word (labels[i] for position i, < 0 = no label; labels == NULL: tokens[i + 1]), over the positions that count:
+    // weights[i] == 0 leaves position i out (e.g. outside a job's answer), any other value counts it in full (NULL: all
+    // count). sample_seed != 0: true Fisher, the
+    // word at each labelled position is drawn from the model's own prediction (seeded; costs one more forward pass).
+    // Writes the weighted mean loss, then calls cb once a weight. Returns 0 on success.
+    LLAMA_API int32_t llama_grad_stats(
+            struct llama_context      * ctx,
+            const llama_token         * tokens,
+            const llama_token         * labels,
+            const float               * weights,
+            int32_t                     n_tokens,
+            uint64_t                    sample_seed,
+            float                     * loss,
+            llama_grad_stats_callback   cb,
+            void                      * user_data);
 
 #ifdef __cplusplus
 }

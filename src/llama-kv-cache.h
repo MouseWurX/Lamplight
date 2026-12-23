@@ -15,6 +15,10 @@ struct llama_hparams;
 struct llama_model;
 struct llama_context;
 
+// Lamplight 0416: goes up when a layer starts or stops using its second copy (split, tiers, strata): graphs made before
+// then read or write the wrong one
+uint64_t llama_kv_cache_copies_gen();
+
 //
 // llama_kv_cache
 //
@@ -161,6 +165,20 @@ public:
     // Lamplight 0260: tree rounds
     const char * tree_unsupported() const override;
     bool tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) override;
+    // Lamplight 0260 / 0412: a tree round that is not committed yet, its rows in the order they were decoded (0: the
+    // root). Later batches may add rows to it (llama_batch_ext_set_tree_up, up <= -2).
+    struct tree_round {
+        uint32_t              strm = 0;
+        std::vector<uint32_t> cells;
+        std::vector<int32_t>  parent; // the row each row continues, -1 for the root
+
+        // the row that sits in this cell, -1 if none
+        int32_t find(uint32_t cell) const {
+            const auto it = std::find(cells.begin(), cells.end(), cell);
+            return it == cells.end() ? -1 : (int32_t) (it - cells.begin());
+        }
+    };
+    const tree_round * tree_round_get(llama_seq_id seq_id) const;
 
     // state write/load
 
@@ -290,8 +308,8 @@ private:
     const llama_model & model;
     const llama_hparams & hparams;
 
-    // Lamplight 0260: per sequence, the stream and cells of the tree round written by the last ubatch (in row order)
-    std::map<llama_seq_id, std::pair<uint32_t, std::vector<uint32_t>>> tree_cells;
+    // Lamplight 0260: per sequence, its open tree round
+    std::map<llama_seq_id, tree_round> tree_rounds;
 
     struct kv_layer {
         // layer index in the model

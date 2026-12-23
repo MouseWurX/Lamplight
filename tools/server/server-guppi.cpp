@@ -26,6 +26,7 @@
 
 #include "common.h"
 #include "fit.h"
+#include "mtmd.h" // Lamplight 0353: the picture reader's card memory
 #include "speculative.h"
 #include "log.h"
 #include "llama.h"
@@ -43,6 +44,18 @@
 #include <set>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #define GUP_INF(fmt, ...) LOG_INF("guppi: " fmt, __VA_ARGS__)
 #define GUP_WRN(fmt, ...) LOG_WRN("guppi: " fmt, __VA_ARGS__)
@@ -92,6 +105,69 @@ static void env_unset(const char * k) {
 #else
     unsetenv(k);
 #endif
+}
+
+// Lamplight 0421: does this card's driver register the brain's memory map (0109)? Maps the first 4 MiB of the file
+// read-only, as the load will, and asks the card to register it. 0: yes, -1: refused, 1: can't tell (no such card
+// call, or the file can't be mapped). Rented containers refuse it ("operation not supported"; RunPod L40S, Dec 21),
+// and with 0109 refused GUPPI's CUDA plan fell back to the plain map: Mistral 5 Nano wrote 34.7 tok/s there against
+// 47.6 with the experts pinned by hand. LLAMA_GUPPI_TEST_REGISTER_REFUSED=1 (tests) pretends a refusal.
+static int guppi_probe_register(const std::string & path, ggml_backend_dev_t dev) {
+    if (env_str("LLAMA_GUPPI_TEST_REGISTER_REFUSED") == "1") {
+        return -1;
+    }
+    ggml_backend_reg_t breg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    using reg_t   = int  (*)(void *, size_t);
+    using unreg_t = void (*)(void *);
+    reg_t   reg   = breg ? (reg_t)   ggml_backend_reg_get_proc_address(breg, "ggml_backend_cuda_host_register")   : nullptr;
+    unreg_t unreg = breg ? (unreg_t) ggml_backend_reg_get_proc_address(breg, "ggml_backend_cuda_host_unregister") : nullptr;
+    if (reg == nullptr || unreg == nullptr || path.empty()) {
+        return 1;
+    }
+    int r = 1;
+#ifdef _WIN32
+    HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        return 1;
+    }
+    LARGE_INTEGER sz = {};
+    GetFileSizeEx(f, &sz);
+    const size_t n = (size_t) std::min<long long>(sz.QuadPart, 4ll << 20);
+    HANDLE m = n > 0 ? CreateFileMappingA(f, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
+    if (m != nullptr) {
+        void * p = MapViewOfFile(m, FILE_MAP_READ, 0, 0, n);
+        if (p != nullptr) {
+            r = reg(p, n);
+            if (r == 0) {
+                unreg(p);
+            }
+            UnmapViewOfFile(p);
+        }
+        CloseHandle(m);
+    }
+    CloseHandle(f);
+#else
+    const int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        return 1;
+    }
+    struct stat st = {};
+    const size_t page = (size_t) sysconf(_SC_PAGESIZE);
+    size_t n = fstat(fd, &st) == 0 ? (size_t) std::min<long long>((long long) st.st_size, 4ll << 20) : 0;
+    n = n / page * page;
+    if (n > 0) {
+        void * p = mmap(nullptr, n, PROT_READ, MAP_SHARED, fd, 0);
+        if (p != MAP_FAILED) {
+            r = reg(p, n);
+            if (r == 0) {
+                unreg(p);
+            }
+            munmap(p, n);
+        }
+    }
+    close(fd);
+#endif
+    return r < 0 ? -1 : (r == 0 ? 0 : 1);
 }
 
 void guppi_env_restore() {
@@ -577,6 +653,19 @@ void guppi_plan_load(common_params & p) {
     int64_t margin       = (int64_t) (env_num("LLAMA_GUPPI_MARGIN_MIB", 1024) * 1048576.0);
     // a unified chat memory (-np auto) is one pool all chats share: the native size once; else once per chat.
     // Progressive Memory needs one chat at a time (-np 1).
+    // Lamplight 0427: several chats of a brain with experts (which go to RAM on a small card) share one chat memory
+    // (-kvu): any chat may grow into the room the others don't use, instead of each slot owning a fixed 1/n of it, and
+    // the plan sizes one shared chat floor (64K) rather than 64K a slot (npc vkgap1, Dec 22: 64K x 8 slots took 393K of
+    // chat and left Vulkan's expert cache 220 MiB; a 64K total floor gave 8 chats 56 -> 92 tok/s on Vulkan, 103 -> 125 on
+    // CUDA). With --cache-ram an idle chat is also saved to RAM and its cells freed for the busy ones (upstream, unified
+    // only). LLAMA_GUPPI_SLOT_UNIFIED=0 keeps a memory per slot (then the shared floor below, 8K a slot at least);
+    // a hand-set LLAMA_GUPPI_CHAT_FLOOR keeps the old plan
+    bool slot_unified = false;
+    if (p.n_parallel > 1 && !p.kv_unified && b.exps_bytes > 0 && env_str("LLAMA_GUPPI_SLOT_UNIFIED") != "0" &&
+        env_str("LLAMA_GUPPI_CHAT_FLOOR").empty() && env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192) > 0) {
+        p.kv_unified = true;
+        slot_unified = true;
+    }
     const int n_seq      = p.kv_unified ? 1 : std::max(1, p.n_parallel);
     bool tiers_ok        = p.n_parallel == 1 && !b.swa && !b.mla && env_str("LLAMA_KV_SPLIT").empty();
     // Lamplight 0328: the shelf (0049). GUPPI loads the biggest chat the card holds with the experts in RAM and lends
@@ -668,6 +757,51 @@ void guppi_plan_load(common_params & p) {
             notes.push_back("Vulkan: the warm-up reads one whole step so the card's real use shows before the first prompt (LLAMA_GUPPI_VK_WARM=0 off)");
         }
     }
+    // Lamplight 0353 guppi-mmproj: the picture reader (--mmproj) loads on the cards after the brain, so its weights and
+    // its worst-case working memory are kept out of the room GUPPI sizes the chat, the expert cache and the fit in. Before,
+    // only the fit at load counted it (server-context adds it to the fit target), after GUPPI had already given that room
+    // to the chat; with Muse Glimmer 1.5 (a 1.8B vision tower, up to 4096 picture rows) that is gigabytes on a 16 GB
+    // card. Measured with the same no-weights pass the server uses (mtmd_get_memory_usage). LLAMA_GUPPI_MMPROJ=0: the
+    // old way. Tests only: LLAMA_GUPPI_TEST_MMPROJ_MIB pretends the reader needs that much on every card.
+    std::map<std::string, int64_t> mm_on_card; // card name -> bytes
+    int64_t mm_mib = 0;
+    bool mm_moved = false; // 0361
+    if (on_card && env_str("LLAMA_GUPPI_MMPROJ") != "0") {
+        if (!p.mmproj.path.empty() && p.mmproj_use_gpu) {
+            mtmd_context_params mpp = mtmd_context_params_default();
+            mpp.use_gpu          = true;
+            mpp.device           = p.mmproj_device;
+            mpp.print_timings    = false;
+            mpp.n_threads        = p.cpuparams.n_threads;
+            mpp.flash_attn_type  = p.flash_attn_type;
+            mpp.warmup           = p.warmup;
+            mpp.image_min_tokens = p.image_min_tokens;
+            mpp.image_max_tokens = p.image_max_tokens;
+            mpp.batch_max_tokens = p.mtmd_batch_max_tokens;
+            const mtmd_memory_usage u = mtmd_get_memory_usage(p.mmproj.path.c_str(), mpp);
+            for (const auto & [dev, size] : u.backend_mem_usage) {
+                const auto t = ggml_backend_dev_type(dev);
+                if (t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+                    mm_on_card[ggml_backend_dev_name(dev)] += (int64_t) size;
+                }
+            }
+            if (u.backend_mem_usage.empty()) {
+                notes.push_back("the picture reader couldn't be measured; its room is left to the fit at load");
+            }
+        }
+        if (const double tm = env_num("LLAMA_GUPPI_TEST_MMPROJ_MIB", -1); tm >= 0) {
+            for (ggml_backend_dev_t d : gpus) {
+                mm_on_card[ggml_backend_dev_name(d)] = (int64_t) (tm * 1048576.0);
+            }
+        }
+        for (const auto & [name, bytes] : mm_on_card) {
+            mm_mib = std::max<int64_t>(mm_mib, bytes >> 20);
+        }
+        if (mm_mib > 0) {
+            notes.push_back("the picture reader keeps " + std::to_string(mm_mib) + " MiB of the card for itself (LLAMA_GUPPI_MMPROJ=0 off)");
+        }
+    }
+
     double ram_res = -1, ram_avail = -1, ram_commit = -1;
     llama_host_ram_mib(&ram_res, &ram_avail, &ram_commit);
     if (const double tr = env_num("LLAMA_GUPPI_TEST_RAM_AVAIL_MIB", -1); tr >= 0) {
@@ -694,7 +828,21 @@ void guppi_plan_load(common_params & p) {
     // the chat the brain's weights are kept on the card for: below it the experts go to RAM (rival bench, Dec 6: a 16 GB
     // card kept gpt-oss-20b's native 131K at f16 with the experts in RAM, 35 tok/s, where the whole brain fits the card
     // with a shorter chat). The weights come first, then the chat shrinks or its memory goes to 8 bits.
-    const int64_t chat_floor = std::min<int64_t>(target, (int64_t) env_num("LLAMA_GUPPI_CHAT_FLOOR", 65536) * n_seq);
+    int64_t chat_floor = std::min<int64_t>(target, (int64_t) env_num("LLAMA_GUPPI_CHAT_FLOOR", 65536) * n_seq);
+    // Lamplight 0427: with several slots the floor is the one-chat floor (64K) shared by the slots, at least
+    // LLAMA_GUPPI_SLOT_CHAT_FLOOR (8192) each, instead of 64K for every slot. 64K x 8 slots asked for 524K of chat: the
+    // card held 393K (5.6 GB) and the expert cache fell to 220 MiB on Vulkan (npc vkgap1, Dec 22, Qwen 4 35B, 8 slots of
+    // ~7K: summed writes 56 -> 92 tok/s and reads 1054 -> 1719 with 8K a slot; CUDA 103 -> 125, 1824 -> 2068).
+    // LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 keeps 64K a slot; a hand-set LLAMA_GUPPI_CHAT_FLOOR keeps its old meaning (per slot)
+    bool slot_floor = false;
+    if (n_seq > 1 && env_str("LLAMA_GUPPI_CHAT_FLOOR").empty() && env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192) > 0) {
+        const int64_t per = (int64_t) env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192);
+        const int64_t shared = round_down(std::max<int64_t>(65536, per * n_seq), 256);
+        if (shared < chat_floor) {
+            chat_floor = std::min<int64_t>(target, shared);
+            slot_floor = true;
+        }
+    }
 
     llama_model_params mp = common_model_params_to_llama(p);
     bool experts_home = false; // the experts stay in RAM and the expert cache holds the busy ones on the card
@@ -740,7 +888,8 @@ void guppi_plan_load(common_params & p) {
             have_line = guppi_fit_line(a, na, c, nb, line);
             for (size_t i = 0; have_line && i < a.free.size(); ++i) {
                 const int64_t fr = test_card_kib >= 0 ? (int64_t) (test_card_kib*1024) : a.free[i];
-                avail.push_back(std::max<int64_t>(0, fr - margin));
+                const auto mm = i < a.name.size() ? mm_on_card.find(a.name[i]) : mm_on_card.end();
+                avail.push_back(std::max<int64_t>(0, fr - margin - (mm != mm_on_card.end() ? mm->second : 0))); // 0353
             }
         } else {
             // no card: the chat memory lives in RAM, and LLAMA_GUPPI_RAM_FREE_MIB stays free for the rest of the computer
@@ -758,6 +907,30 @@ void guppi_plan_load(common_params & p) {
     if (!have_line) {
         GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain couldn't be measured\n");
         return;
+    }
+
+    // Lamplight 0361 guppi-mmproj-ram: a dense brain that doesn't fit beside the picture reader even with the smallest
+    // chat (4096) loses layers to RAM, and every written word pays for them (stand-in L40S held at 15 GB, Dec 20: Muse
+    // Glimmer 1.5 30B UD-Q4_K_XL with its 3.9 GB BF16 reader on the card kept 35 of 52 layers there and wrote 1.6 tok/s).
+    // Writing comes first, so the reader moves to RAM and reads pictures on the processor; its room goes back to the
+    // brain. MoE brains keep the reader: their experts go home first. LLAMA_GUPPI_MMPROJ_RAM=0: never move it.
+    if (on_card && mm_mib > 0 && b.exps_bytes == 0 && p.mmproj_use_gpu && env_str("LLAMA_GUPPI_MMPROJ_RAM") != "0") {
+        const auto layouts = guppi_layouts_for(b, target, false, floor_f16, false);
+        if (!layouts.empty() && !guppi_fits(guppi_predict(line, layouts.back(), na, b.n_kv_layers), avail, 0)) {
+            p.mmproj_use_gpu = false;
+            p.mmproj_device  = nullptr;
+            mm_moved         = true;
+            notes.push_back("the brain doesn't fit beside the picture reader (" + std::to_string(mm_mib) +
+                            " MiB), so the reader reads on the processor from RAM and the card keeps the brain "
+                            "(LLAMA_GUPPI_MMPROJ_RAM=0 off)");
+            mm_on_card.clear();
+            mm_mib = 0;
+            measure_line();
+            if (!have_line) {
+                GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain couldn't be measured\n");
+                return;
+            }
+        }
     }
 
     // all on the card if the brain fits with its native chat at the sharpest memory allowed; else the experts stay home
@@ -817,9 +990,17 @@ void guppi_plan_load(common_params & p) {
                 if (env_str("LLAMA_GUPPI_STATIC_EXPS") != "0" && ram_avail >= 0) {
                     want_mib = (double) exps_home_bytes/1048576.0 + hand_host_mib - (ram_avail - ram_keep);
                 }
-                want_mib = std::max(want_mib, env_num("LLAMA_GUPPI_STATIC_EXPS_MIB", 0));
                 // at most half the card: the chat and the cache need the rest
                 const double cap_mib = (double) (card_total >> 20) / 2.0;
+                // Lamplight 0381: RAM short by more than the card could take: the drive tier (0350/0363) reads the rest
+                // anyway, and layers kept here only starve the expert cache of every other layer (npc run 1i, Mistral 5
+                // Nano: 4 layers, 6.5 GB, kept; the cache got 79 slots, 0.3 tokens' worth, so reads went by the map)
+                if (want_mib > cap_mib && env_str("LLAMA_GUPPI_STATIC_EXPS_DRIVE") != "1") {
+                    notes.push_back("no expert layers kept on the card: RAM is " + std::to_string((int64_t) want_mib) +
+                                    " MiB short, more than half the card; the drive tier reads the rest and the card goes to the expert cache");
+                    want_mib = 0;
+                }
+                want_mib = std::max(want_mib, env_num("LLAMA_GUPPI_STATIC_EXPS_MIB", 0));
                 double kept_mib = 0;
                 int n_kept = 0;
                 for (auto lt = b.exps_layer.rbegin(); want_mib > 0 && lt != b.exps_layer.rend(); ++lt) {
@@ -1120,7 +1301,8 @@ void guppi_plan_load(common_params & p) {
     // context is made at it, and the step tuner (guppi_steps) reads prompts from 256 up to it, settling on the fastest.
     // With the experts in RAM, bigger steps borrow the expert cache's coldest slots for a read (0048, 0064) instead of
     // owning the memory, so the cache keeps its size for writing. Otherwise a step is taken only while its extra working
-    // memory fits beside the chat and stays under LLAMA_GUPPI_STEP_SHARE (0.125) of the card. On with GUPPI
+    // memory fits beside the chat and stays under LLAMA_GUPPI_STEP_SHARE (0.125; Vulkan 0.13,
+    // because 0418's 32 MiB smaller step-2048 buffers alone tipped a 16 GB card from 4096 to 2048) of the card. On with GUPPI
     // (the owner, Dec 7: dance, settle, then keep the step); LLAMA_GUPPI_STEP_TUNE=0 turns it off.
     int32_t ub_max = ub;
     int64_t step_top = (int64_t) env_num("LLAMA_GUPPI_STEP_MAX", 32768);
@@ -1156,6 +1338,21 @@ void guppi_plan_load(common_params & p) {
     if (on_card && experts_home && !can_lend) {
         notes.push_back("this card's backend can't lend the expert cache to reads (0048: CUDA; Vulkan with LLAMA_GUPPI_VK_LEND=1): reading steps are measured instead");
     }
+    // Lamplight 0425: on CUDA, Qwen 4 (qwen4exp) reads and writes faster with its own step than with borrowed steps up to
+    // 4096 (npc 5070 Ti 16 GB, Qwen 4 35B GSQ-RCO + MTP, 64K chat, 3 runs Dec 22: reads +3-30%, writes +5-30%; the
+    // borrowed big steps drop 300-550 cached experts a step and rewarm them before writing). The words follow the step
+    // size (2048 instead of 4096), and repeat run to run. LLAMA_GUPPI_CUDA_BORROW=1 borrows again
+    bool cuda_card = !gpus.empty();
+    for (ggml_backend_dev_t d : gpus) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        cuda_card = cuda_card && reg != nullptr && (ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") != nullptr ||
+                                                   env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA"); // tests: rpc stands in
+    }
+    if (on_card && experts_home && can_lend && cuda_card && b.arch == "qwen4exp" && env_str("LLAMA_MOE_CACHE_BORROW").empty() &&
+        env_str("LLAMA_GUPPI_CUDA_BORROW") != "1") {
+        env_set("LLAMA_MOE_CACHE_BORROW", "0");
+        notes.push_back("reading steps use their own memory, no borrowing from the expert cache (0425: faster reads and writes on CUDA, card-tested; LLAMA_GUPPI_CUDA_BORROW=1 borrows)");
+    }
     if (on_card && experts_home && can_lend && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
         ub_max = std::max<int32_t>(ub, std::min<int32_t>(16384, step_cap));
         env_set("LLAMA_MOE_CACHE_BORROW", "1");
@@ -1172,7 +1369,12 @@ void guppi_plan_load(common_params & p) {
             ub = own;
         }
     } else if (on_card && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
-        const double share = env_num("LLAMA_GUPPI_STEP_SHARE", 0.125) * (double) card_total;
+        bool vk_card = !gpus.empty();
+        for (ggml_backend_dev_t d : gpus) {
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+            vk_card = vk_card && reg != nullptr && ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr") != nullptr;
+        }
+        const double share = env_num("LLAMA_GUPPI_STEP_SHARE", vk_card ? 0.13 : 0.125) * (double) card_total;
         const guppi_measure m0 = guppi_measure_at(p, mp, n, pick, ub);
         double need0 = 0;
         for (const int64_t v : m0.need) { need0 += (double) v; }
@@ -1353,7 +1555,7 @@ void guppi_plan_load(common_params & p) {
             notes.push_back("the cache fill leaves " + std::to_string(conv_mib) + " MiB for reading the " + ggml_type_name(pick.main) +
                             " chat as f16 a layer at a time");
         }
-        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib + borrow_mib + conv_mib));
+        env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string((margin >> 20) + guesser_mib + borrow_mib + conv_mib + mm_mib)); // 0353: + the picture reader
         env_set("LLAMA_MOE_CACHE_FILL_STEP", std::to_string(ub));
         // card-tested winners for experts in RAM (5090 held to 16 GB, Dec 7, Qwen 4 35B, same words as without):
         // 0109 registers the experts' RAM with the card (writing +15%, reading 43K +62%), 0057 uploads long reads
@@ -1385,15 +1587,153 @@ void guppi_plan_load(common_params & p) {
             if (env_str("LLAMA_MOE_REGISTER_RAM").empty()) {
                 notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: the experts don't fit free RAM, locked pages would push the rest to the drive");
             }
+            // Lamplight 0350: a brain bigger than RAM plus card (Mistral Nano 5, 53 GB, on a 16 GB card with 32 GB of RAM).
+            // With LLAMA_GUPPI_DRIVE=1 (off until a card run shows it beats the memory map's own paging) GUPPI turns on the
+            // drive tier (0050: misses read unbuffered from the file, several at once) with a RAM cache of its own (0060)
+            // as big as free RAM allows above RAM_FREE. A hand-set LLAMA_MOE_DRIVE stays as set.
+            // Lamplight 0363: on by default (LLAMA_GUPPI_DRIVE=0 turns it off). Through the memory map, the pages read on a
+            // 32 GB desktop filled RAM to under 700 MB free with Mistral Nano 5 (53 GB) on Vulkan (npc run 1, Dec 20), which
+            // the drive tier's bounded RAM cache never does. Stock llama.cpp makes the same switch (direct I/O over 1.2x RAM).
+            if (env_str("LLAMA_GUPPI_DRIVE") != "0" && on_card && env_str("LLAMA_MOE_DRIVE").empty() && ram_avail >= 0) {
+                const int64_t ram_cache_mib = (int64_t) std::max(0.0, ram_avail - ram_keep - 2048.0);
+                env_set("LLAMA_MOE_DRIVE", "1");
+                if (env_str("LLAMA_MOE_RAM_CACHE_MIB").empty() && ram_cache_mib >= 1024) {
+                    env_set("LLAMA_MOE_RAM_CACHE_MIB", std::to_string(ram_cache_mib));
+                }
+                notes.push_back("LLAMA_MOE_DRIVE=1: the experts in RAM (" + std::to_string((int64_t) exps_only_mib) +
+                                " MiB) don't fit free RAM; misses are read from the drive into a " +
+                                std::to_string(ram_cache_mib) + " MiB RAM cache (LLAMA_GUPPI_DRIVE=0 leaves it to the memory map)");
+                // Lamplight 0372: and the card's weights are read past the mapped view (0200). On Windows a view can't let
+                // go of part of itself, so every card weight read through it stayed in the process (npc run 1e, Dec 20,
+                // 5070 Ti 16 GB, 32 GB RAM, Mistral Nano 5 53 GB: every Lamplight row loaded for 70-100 s, reading the
+                // whole file, and then free RAM fell under 700 MB; stock llama.cpp, which reads past the file cache
+                // there, loaded in 16 s with 2.8 GB free). LLAMA_GUPPI_LOAD_STREAM=0 keeps the old way.
+                if (env_str("LLAMA_LOAD_STREAM").empty() && env_str("LLAMA_GUPPI_LOAD_STREAM") != "0") {
+                    env_set("LLAMA_LOAD_STREAM", "1");
+                    notes.push_back("LLAMA_LOAD_STREAM=1: the card's weights are read past the mapped view, so they don't stay in RAM "
+                                    "(LLAMA_GUPPI_LOAD_STREAM=0 off)");
+                }
+            }
+        }
+        // Lamplight 0393: the RAM cache (0060, planned above or set by hand) gives RAM back by itself mid-step under
+        // GUPPI's free line. The live tick (0386) runs only between decode steps, and one long prompt step can last
+        // 100 s: npc run 1m (Dec 21, 5070 Ti 16 GB, 32 GB RAM, Mistral Nano 5) let a 6 GB program in mid-read and free
+        // RAM fell under 700 MB 29 s later with no tick in between. LLAMA_GUPPI_RAM_CACHE_LIVE=0 leaves it off too.
+        if (env_num("LLAMA_MOE_RAM_CACHE_MIB", 0) > 0 && env_str("LLAMA_GUPPI_RAM_CACHE_LIVE") != "0" &&
+            env_str("LLAMA_MOE_RAM_CACHE_FREE_MIB").empty()) {
+            env_set("LLAMA_MOE_RAM_CACHE_FREE_MIB", std::to_string((int64_t) ram_keep));
+            notes.push_back("LLAMA_MOE_RAM_CACHE_FREE_MIB=" + std::to_string((int64_t) ram_keep) +
+                            ": the RAM cache gives RAM back mid-step too when free RAM runs short (LLAMA_GUPPI_RAM_CACHE_LIVE=0 off)");
         }
         for (const char * k : { "LLAMA_MOE_REGISTER_RAM", "LLAMA_MOE_PINNED_UPLOAD" }) {
             if ((!ram_fits || !reg_fits) && std::string(k) == "LLAMA_MOE_REGISTER_RAM") {
+                continue;
+            }
+            // Lamplight 0421: only when the driver registers the map; refused, the experts go to pinned RAM (0371)
+            if (on_card && env_str(k).empty() && std::string(k) == "LLAMA_MOE_REGISTER_RAM" && env_str("LLAMA_GUPPI_REGISTER_PROBE") != "0" &&
+                guppi_probe_register(p.model.get_paths().empty() ? std::string() : p.model.get_paths()[0], gpus.empty() ? nullptr : gpus[0]) < 0) {
+                notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: the card's driver refuses to register the brain's memory map here "
+                                "(LLAMA_GUPPI_REGISTER_PROBE=0 skips the check)");
                 continue;
             }
             if (on_card && env_str(k).empty()) {
                 env_set(k, "1");
                 notes.push_back(std::string(k) + "=1 (card-tested winner with the experts in RAM)");
             }
+        }
+        // Lamplight 0371: the experts in pinned RAM (-lm none) when free RAM holds them all and 0109 doesn't register them
+        // (Vulkan can't register; on CUDA registering is the card-tested winner where it fits), and then the expert cache
+        // plans and copies its misses inside the graph (0366). Rented L40S held to 16 GB, Mistral Nano 5, Dec 20 (0356 runs
+        // 3-6, same words): Vulkan GUPPI with the memory map 19 tok/s, pinned 37, pinned + in-graph 43.7 (run 6); CUDA
+        // GUPPI mapped 39, pinned 44.8; CUDA by hand pinned 48.4, + in-graph 49.4. A load mode or key set by hand stays.
+        // LLAMA_GUPPI_PINNED=0 keeps the memory map, LLAMA_GUPPI_IN_GRAPH=0 the host's plan.
+        // Lamplight 0374: pinned is off again unless LLAMA_GUPPI_PINNED=1. The desktop (Dec 20, 5070 Ti, Qwen 4 35B GSQ,
+        // main at 7c52e0f against 437c5d8): CUDA reads 2547 -> 1562 tok/s and writes 86-88 -> 46 with the card 0-31% busy,
+        // Vulkan reads 1582 (PINNED=0) -> 1092 pinned. Which default costs it (pinned, in-graph, 0362's threads) is being
+        // measured; until then the old load stays. With -lm none set by hand the in-graph lookup still comes on.
+        {
+            bool vk_dev = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan";
+            for (ggml_backend_dev_t d : gpus) {
+                ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+                vk_dev = vk_dev || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan");
+            }
+            const bool registered = !vk_dev && env_str("LLAMA_MOE_REGISTER_RAM") == "1";
+            // Lamplight 0378: with 0377's streamed load, pinned is on again for CUDA. Desktop (Dec 20, 5070 Ti, Qwen 4 35B
+            // GSQ, vk-ra6): CUDA mapped read 2584, writes 85/89/88; pinned + in-graph 2599 / 2583, writes 119/125/121 and
+            // 101/99/90, the same words (md5). Vulkan stays opt-in: its best row read 1876 and wrote 85/107/120, but one of
+            // two pinned rows lost the device mid-read (address fault at 0x0), under study. LLAMA_GUPPI_PINNED=0 keeps the
+            // memory map, =1 turns pinned on for Vulkan too.
+            // Lamplight 0383: and on Vulkan too, with more of the card left free. The desktop (Dec 20-21, vk-ra7/vk-ra8):
+            // pinned + in-graph on Vulkan holds 1.2-3.5 GB more of the card during a long read than after load, and the
+            // warm-up shows it only some of the time; with the default fill (2139 MiB spare) three of three rows lost the
+            // device mid-read, with a 3675 MiB spare one row reached 0 MiB free (steps capped at 256, read 664), and the row
+            // that kept 4582 MiB free read 1628 tok/s and wrote 79/100/109 against the memory map's 1538-1550 and
+            // 65/81/83-88, the same words (md5). So GUPPI's fill leaves LLAMA_GUPPI_VK_PINNED_SPARE_MIB (default 2560) more
+            // with pinned experts on Vulkan. LLAMA_GUPPI_PINNED=0 keeps the memory map; a hand-set LLAMA_GUPPI_MARGIN_MIB
+            // leaves the spare as set.
+            const std::string pin_key = env_str("LLAMA_GUPPI_PINNED");
+            const bool pin_want = pin_key == "1" || (pin_key.empty() && (!vk_dev || env_str("LLAMA_GUPPI_VK_PINNED_DEFAULT") != "0"));
+            if (on_card && ram_fits && ram_avail >= 0 && !registered && p.load_mode == LLAMA_LOAD_MODE_AUTO && pin_want) {
+                p.load_mode = LLAMA_LOAD_MODE_NONE;
+                notes.push_back(pin_key == "1" ? "the experts in pinned RAM (load mode none, LLAMA_GUPPI_PINNED=1): free RAM holds them all"
+                                               : "the experts in pinned RAM (load mode none): free RAM holds them all (card-tested on CUDA; "
+                                                 "LLAMA_GUPPI_PINNED=0 keeps the memory map)");
+            }
+            // Lamplight 0392: 3072, not 2560. That spare is the Vulkan driver's share of the card (1-3.5 GB outside our
+            // buffers, early in the first long read; npc vk-ra11 to vk-ra14, 0385 trace), mostly 2.4 GB; with 2560 the card
+            // dipped to 229-510 MiB free, under the live guard's 512, which then read the rest at step 256, and those rows
+            // gave other words than the rows that kept step 2048 (u1, u2, h2, z1, g3). 0392's live give-back returns what
+            // the driver didn't take.
+            if (vk_dev && on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && env_str("LLAMA_GUPPI_MARGIN_MIB").empty()) {
+                const int64_t extra = (int64_t) env_num("LLAMA_GUPPI_VK_PINNED_SPARE_MIB", 3072);
+                const int64_t spare = (int64_t) env_num("LLAMA_MOE_CACHE_FILL_SPARE_MIB", -1);
+                if (extra > 0 && spare >= 0) {
+                    env_set("LLAMA_MOE_CACHE_FILL_SPARE_MIB", std::to_string(spare + extra));
+                    notes.push_back("Vulkan with pinned experts: the cache fill leaves " + std::to_string(extra) +
+                                    " MiB more of the card free for the pinned reads (LLAMA_GUPPI_VK_PINNED_SPARE_MIB)");
+                }
+            }
+            if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && p.moe_cache_cpu_share <= 0.0f &&
+                    env_str("LLAMA_MOE_CACHE_IN_GRAPH").empty() && env_str("LLAMA_GUPPI_IN_GRAPH") != "0") { // with PINNED=1 or -lm none
+                env_set("LLAMA_MOE_CACHE_IN_GRAPH", "1");
+                notes.push_back("LLAMA_MOE_CACHE_IN_GRAPH=1: the card plans the expert cache and copies its misses inside the graph "
+                                "(LLAMA_GUPPI_IN_GRAPH=0 off)");
+            }
+            // Lamplight 0377: a pinned load (load mode none) read the experts through the file cache, so on a 32 GB desktop
+            // that second copy pushed the word table's pages (Qwen 4's 20 GB per-layer table, read lazily) out of RAM, and
+            // a 48K read then waited 24-29 s for its 177328 rows from the drive (vk-ra4/vk-ra5: 0.1 s with the memory map).
+            // That was the whole "pinned halves the read" cost on CUDA and Vulkan. 0200's load stream reads RAM tensors of
+            // 8 MiB or more with unbuffered I/O when mmap is off, so the experts no longer fill the file cache. Same bytes in
+            // the same buffers. LLAMA_GUPPI_PINNED_STREAM=0 off; a hand-set LLAMA_LOAD_STREAM wins.
+            if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && env_str("LLAMA_LOAD_STREAM").empty() &&
+                    env_str("LLAMA_GUPPI_PINNED_STREAM") != "0") {
+                env_set("LLAMA_LOAD_STREAM", "1");
+                notes.push_back("LLAMA_LOAD_STREAM=1: the pinned experts are read past the file cache, so the word table's pages stay in RAM "
+                                "(LLAMA_GUPPI_PINNED_STREAM=0 off)");
+            }
+        }
+        // Lamplight 0362: with every layer on the card and no expert misses computed on the processor, the processor
+        // threads only wait on the card, and many of them cost time in every step's sync (rented L40S, 128 cores, Mistral
+        // Nano 5 held to 16 GB, Dec 20: 64 threads wrote 34 tok/s and read 294, 8 threads 39 and 551, same words).
+        // Threads the owner set by hand (any count but the default) stay as set. LLAMA_GUPPI_THREADS (default 8; 0 = off).
+        if (on_card && p.moe_cache_cpu_share <= 0.0f) {
+            const int cap  = (int) env_num("LLAMA_GUPPI_THREADS", 8);
+            const int dflt = common_cpu_get_num_math();
+            for (common_cpu_params * cp : { &p.cpuparams, &p.cpuparams_batch, &p.speculative.draft.cpuparams, &p.speculative.draft.cpuparams_batch }) {
+                if (cap > 0 && cp->n_threads == dflt && dflt > cap) {
+                    cp->n_threads = cap;
+                }
+            }
+            if (cap > 0 && dflt > cap && p.cpuparams.n_threads == cap) {
+                notes.push_back("processor threads " + std::to_string(dflt) + " -> " + std::to_string(cap) +
+                                ": the experts run on the card, the threads only wait on it (LLAMA_GUPPI_THREADS=0 keeps them)");
+            }
+        }
+        // Lamplight 0351: a brain that picks its experts before the mixer (Mistral Nano 5's shortcut MoE) uploads the
+        // misses while the mixer runs. Off until a card run shows a gain: LLAMA_GUPPI_ROUTE_AHEAD=1 turns it on here.
+        if (b.arch == "nemochonk" && on_card && env_str("LLAMA_GUPPI_ROUTE_AHEAD") == "1" && env_str("LLAMA_MOE_ROUTE_AHEAD").empty()) {
+            env_set("LLAMA_MOE_ROUTE_AHEAD", "1");
+            notes.push_back("LLAMA_MOE_ROUTE_AHEAD=1: Mistral Nano 5 picks its experts before the mixer; the misses go up while it runs");
         }
         // Lamplight 0339: on Vulkan 0057's ring takes Vulkan's pinned memory. Desktop 5070 Ti, Dec 18 (Qwen 4 35B GSQ-RCO
         // IQ3_XXS + MTP, 64K chat, 48K read, three 256-token writes, two runs): read 651 -> 1127 / 1143 tok/s, writes
@@ -1402,6 +1742,26 @@ void guppi_plan_load(common_params & p) {
             env_str("LLAMA_GUPPI_VK_PINNED") != "0") {
             env_set("LLAMA_MOE_PINNED_UPLOAD_VK", "1");
             notes.push_back("Vulkan: long reads upload through pinned memory too (LLAMA_MOE_PINNED_UPLOAD_VK=1, card-tested; LLAMA_GUPPI_VK_PINNED=0 off)");
+        }
+        // Lamplight 0373: on Vulkan a long read's misses and the next layer's read-ahead went up from the memory map one
+        // piece at a time, each waiting for the card (staging + synchronize): 39.5% of a warm read was spent there and
+        // 17.8% with the card waiting on the host (vk-lend4). Now they go through 0339's host ring without waiting, and
+        // the read-ahead (0071) runs on its own thread as on CUDA. Desktop 5070 Ti, Dec 20 (Qwen 4 35B GSQ-RCO IQ3_XXS +
+        // MTP, 64K chat, 48K read, three 256-token writes): read 1141 -> 1498 tok/s, writes 47.6 / 65.7 / 75.6 ->
+        // 64.8 / 82.0 / 87.5, the same words. LLAMA_GUPPI_VK_RING=0 turns it off; a hand-set key wins.
+        if (on_card && on_vk && env_str("LLAMA_GUPPI_VK_RING") != "0") {
+            const bool ring = env_str("GGML_VK_UPLOAD_RING_MIB").empty();
+            const bool th   = env_str("LLAMA_MOE_CACHE_READ_AHEAD_THREAD").empty();
+            if (ring) {
+                env_set("GGML_VK_UPLOAD_RING_MIB", "256");
+            }
+            if (th) {
+                env_set("LLAMA_MOE_CACHE_READ_AHEAD_THREAD", "1");
+            }
+            if (ring || th) {
+                notes.push_back("Vulkan: uploads from RAM go through a 256 MiB host ring without waiting, and the read-ahead runs on its own thread "
+                                "(GGML_VK_UPLOAD_RING_MIB=256, LLAMA_MOE_CACHE_READ_AHEAD_THREAD=1, card-tested; LLAMA_GUPPI_VK_RING=0 off)");
+            }
         }
         if (env_on("LLAMA_GUPPI_RAM") && env_str("LLAMA_EXPERT_WARM_MIB").empty()) {
             // 0286: pin as much of the busy experts as RAM allows, less the RAM kept free; GUPPI gives it back live
@@ -1419,6 +1779,23 @@ void guppi_plan_load(common_params & p) {
     if (b.arch == "qwen4exp" && env_str("LLAMA_PROMPT_PREFETCH").empty() && env_str("LLAMA_GUPPI_PROMPT_PREFETCH") != "0") {
         env_set("LLAMA_PROMPT_PREFETCH", "1");
         notes.push_back("a prompt's word-table rows are read ahead in the background (LLAMA_PROMPT_PREFETCH=1, card-tested; LLAMA_GUPPI_PROMPT_PREFETCH=0 off)");
+    }
+    // Lamplight 0416: small graphs of the last sizes stay ready. Card runs (16 GB card, Qwen 4 GSQ-RCO, MTP chain of 3, 4 runs
+    // each way in a balanced order), write tok/s: CUDA one chat 153.2 -> 158.1 and four chats together 112 -> 130, Vulkan one
+    // chat 100.3 -> 102.3, the same words. LLAMA_GUPPI_GRAPH_SLOTS=0 turns it off; a hand-set key wins.
+    if (b.arch == "qwen4exp" && env_str("LLAMA_GRAPH_SLOTS").empty() && env_str("LLAMA_GUPPI_GRAPH_SLOTS") != "0") {
+        const char * n = p.n_parallel == 1 ? "8" : "16";
+        env_set("LLAMA_GRAPH_SLOTS", n);
+        notes.push_back(std::string("small compute graphs stay ready when round sizes change (LLAMA_GRAPH_SLOTS=") + n + ", card-tested; LLAMA_GUPPI_GRAPH_SLOTS=0 off)");
+    }
+    // Lamplight 0424: with several slots, qwen4exp's indexer scores each slot's tokens against its own pools (0420)
+    // instead of every slot's. Desktop 5070 Ti, Dec 22 (Qwen 4 35B GSQ-RCO IQ3_XXS, 8 slots, ~6K-token reads each):
+    // reads CUDA 2398 -> 2777, Vulkan 3574 -> 4163 tok/s; card op checks pass (TOP_K_MASK, LIGHTNING_INDEXER); the words
+    // equal each prompt alone (test). One slot builds the old graph. LLAMA_GUPPI_IDX_SLOT_POOLS=0 turns it off.
+    if (b.arch == "qwen4exp" && p.n_parallel != 1 && env_str("LLAMA_IDX_SLOT_POOLS").empty() &&
+        env_str("LLAMA_GUPPI_IDX_SLOT_POOLS") != "0") {
+        env_set("LLAMA_IDX_SLOT_POOLS", "1");
+        notes.push_back("several slots: each slot's tokens are scored against its own indexer pools (LLAMA_IDX_SLOT_POOLS=1, card-tested; LLAMA_GUPPI_IDX_SLOT_POOLS=0 off)");
     }
     if (on_card && env_str("LLAMA_LIVE_GUARD").empty()) {
         env_set("LLAMA_LIVE_GUARD", "1");
@@ -1456,7 +1833,19 @@ void guppi_plan_load(common_params & p) {
     plan["moe_cache_fill"] = experts_home;
     plan["card_room_mib"]  = (int64_t) card_free;
     plan["margin_mib"]     = (int64_t) (margin >> 20);
+    plan["mmproj_mib"]     = mm_mib; // 0353
+    plan["mmproj_ram"]     = (!p.mmproj.path.empty() && !p.mmproj_use_gpu) || mm_moved; // 0361: the picture reader reads from RAM
     plan["turbo"]          = turbo;
+    if (slot_unified) {
+        notes.push_back("the " + std::to_string(p.n_parallel) + " chats share one chat memory of " + std::to_string(p.n_ctx) +
+                        " tokens (-kvu): a chat grows into what the others don't use; the expert cache keeps the rest (0427; "
+                        "LLAMA_GUPPI_SLOT_UNIFIED=0 gives each chat its own part)");
+    }
+    if (slot_floor && experts_home) {
+        notes.push_back("several slots share one chat floor of " + std::to_string(chat_floor) + " tokens (at least " +
+                        std::to_string((int64_t) env_num("LLAMA_GUPPI_SLOT_CHAT_FLOOR", 8192)) +
+                        " a slot), the expert cache keeps the rest (0427; LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 gives each slot 65536)");
+    }
     plan["chat_floor"]     = chat_floor;
     plan["kv_layers"]      = b.n_kv_layers;
     plan["guesser"]        = guppi_has_guesser(p);
@@ -1483,6 +1872,12 @@ void guppi_plan_load(common_params & p) {
 void guppi_live::init_from_env() {
     ram           = env_on("LLAMA_GUPPI_RAM");
     game          = env_on("LLAMA_GUPPI_GAME");
+    rc_live       = env_str("LLAMA_GUPPI_RAM_CACHE_LIVE") != "0" && env_num("LLAMA_MOE_RAM_CACHE_MIB", 0) > 0;
+    rc_grow_gap_mib = env_num("LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB", 4096);
+    trim_live     = env_str("LLAMA_GUPPI_RAM_TRIM") != "0";
+    trim_live_ms  = (int64_t) env_num("LLAMA_GUPPI_RAM_TRIM_EVERY_MS", 10000);
+    rc_hold_ms    = (int64_t) env_num("LLAMA_GUPPI_RAM_CACHE_HOLD_MS", 60000);
+    rc_step_mib   = (int64_t) env_num("LLAMA_GUPPI_RAM_CACHE_STEP_MIB", 1024);
     ram_free_mib  = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
     game_mib      = (int64_t) env_num("LLAMA_GUPPI_GAME_MIB", 1024);
     game_clear_ms = (int64_t) env_num("LLAMA_GUPPI_GAME_CLEAR_MS", 30000);
@@ -1679,7 +2074,44 @@ guppi_live_out guppi_live::tick(const guppi_live_in & in) {
 
     // RAM: keep ram_free_mib free. Give back the coldest pinned experts first; with nothing pinned, drop the brain's
     // mapped pages while no job runs (they come back from the file). Pin more when there is plenty free again.
-    if (ram && in.ram_avail_mib >= 0) {
+    // Lamplight 0386: the RAM cache gives RAM back first (another program needs it: a game, a browser), and takes it
+    // again once there has been room for a while. Nothing else is touched while it acts.
+    bool rc_acted = false;
+    // Lamplight 0393: a cut the engine made by itself mid-step counts as a cut: the hold before taking RAM again starts
+    if (rc_live && rc_seen_mib >= 0 && in.rc_now_mib < rc_seen_mib) {
+        rc_cut_at = in.now_ms;
+        rc_room_since = -1;
+    }
+    rc_seen_mib = in.rc_now_mib;
+    if (rc_live && in.rc_max_mib > 0 && in.ram_avail_mib >= 0) {
+        if (in.ram_avail_mib < ram_free_mib - 256 && in.rc_now_mib > 0) {
+            out.rc_mib = -std::min<int64_t>(in.rc_now_mib, (int64_t) (ram_free_mib - in.ram_avail_mib) + 512);
+            out.why = "RAM under the free line: the RAM cache gives RAM back";
+            rc_cut_at = in.now_ms;
+            rc_room_since = -1;
+            rc_acted = true;
+        } else if (in.ram_avail_mib > ram_free_mib + rc_grow_gap_mib && in.rc_now_mib < in.rc_max_mib) {
+            if (rc_room_since < 0) {
+                rc_room_since = in.now_ms;
+            }
+            if (in.now_ms - rc_room_since >= rc_hold_ms && (rc_cut_at < 0 || in.now_ms - rc_cut_at >= rc_hold_ms)) {
+                out.rc_mib = std::min<int64_t>({ rc_step_mib, in.rc_max_mib - in.rc_now_mib,
+                                                 (int64_t) (in.ram_avail_mib - ram_free_mib - rc_grow_gap_mib) + rc_step_mib });
+                out.why = "RAM to spare for a while: the RAM cache takes RAM again";
+                rc_acted = out.rc_mib > 0;
+            }
+        } else {
+            rc_room_since = -1;
+        }
+    }
+    // Lamplight 0387: the brain's mapped expert pages go back to the system under the free line, mid-reply too
+    if (trim_live && !ram && !rc_acted && in.ram_avail_mib >= 0 && in.ram_avail_mib < ram_free_mib - 256 &&
+        (trim_at < 0 || in.now_ms - trim_at >= trim_live_ms)) {
+        out.trim = true;
+        trim_at  = in.now_ms;
+        out.why  = "RAM under the free line: the brain's mapped pages go back to the system";
+    }
+    if (ram && !rc_acted && in.ram_avail_mib >= 0) {
         if (in.ram_avail_mib < ram_free_mib - 256) {
             const double short_by = ram_free_mib - in.ram_avail_mib;
             if (in.warm_pinned_mib > 0) {
@@ -1793,6 +2225,8 @@ common_json guppi_live::to_json() const {
     return common_json {
         {"ram",          ram},
         {"game",         game},
+        {"ram_cache_live", rc_live},
+        {"ram_trim_live", trim_live},
         {"ram_free_mib", ram_free_mib},
         {"in_game",      in_game},
         {"base_free_mib", base_free},

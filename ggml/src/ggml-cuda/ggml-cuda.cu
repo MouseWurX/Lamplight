@@ -1,6 +1,7 @@
 #include "ggml-cuda.h"
 #include "ggml-impl.h"
 #include "ggml-backend-impl.h"
+#include "ggml-gdn-fuse.h" // Lamplight 0417
 
 #include "ggml-cuda/allreduce.cuh"
 #include "ggml-cuda/wddm-budget.cuh"
@@ -32,6 +33,7 @@
 #include "ggml-cuda/fwht.cuh"
 #include "ggml-cuda/trellis.cuh"
 #include "ggml-cuda/getrows.cuh"
+#include "ggml-cuda/mmid-back.cuh"
 #include "ggml-cuda/im2col.cuh"
 #include "ggml-cuda/mmf.cuh"
 #include "ggml-cuda/mmq.cuh"
@@ -71,6 +73,7 @@
 #include "ggml-cuda/wkv.cuh"
 #include "ggml-cuda/gla.cuh"
 #include "ggml-cuda/gated_delta_net.cuh"
+#include "ggml-cuda/linattn-back.cuh" // Lamplight 0401
 #include "ggml-cuda/dsv4-hc.cuh"
 #include "ggml-cuda/set.cuh"
 #include "ggml-cuda/set-rows.cuh"
@@ -80,6 +83,8 @@
 #include "ggml-cuda/cumsum.cuh"
 #include "ggml-cuda/fill.cuh"
 #include "ggml-cuda/lightning-indexer.cuh"
+#include "ggml-cuda/fattn-back.cuh"
+#include "ggml-cuda/moe-plan.cuh" // Lamplight 0366
 #include "ggml-cuda/top-k-mask.cuh"
 #include "ggml-cuda/moe-doorbell.cuh"
 #include "ggml.h"
@@ -98,6 +103,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 #include <cstdarg>
 #include <cstdio>
@@ -3471,6 +3477,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
         case GGML_OP_GET_ROWS_BACK:
             ggml_cuda_op_get_rows_back(ctx, dst);
             break;
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+            ggml_cuda_op_mul_mat_id_back(ctx, dst);
+            break;
         case GGML_OP_SET_ROWS:
             ggml_cuda_op_set_rows(ctx, dst);
             break;
@@ -3779,6 +3788,11 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
         case GGML_OP_GATED_DELTA_NET:
             ggml_cuda_op_gated_delta_net(ctx, dst);
             break;
+        case GGML_OP_SSM_CONV_BACK:        // Lamplight 0401
+        case GGML_OP_SSM_SCAN_BACK:
+        case GGML_OP_GATED_DELTA_NET_BACK:
+            ggml_cuda_op_linattn_back(ctx, dst);
+            break;
         case GGML_OP_DSV4_HC_COMB:
             ggml_cuda_op_dsv4_hc_comb(ctx, dst);
             break;
@@ -3800,6 +3814,8 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
         case GGML_OP_OPT_STEP_SGD:
             ggml_cuda_opt_step_sgd(ctx, dst);
             break;
+        case GGML_OP_CUSTOM: // Lamplight 0366: internal ops only
+            return ggml_cuda_op_internal(ctx, dst);
         case GGML_OP_SOLVE_TRI:
             ggml_cuda_op_solve_tri(ctx, dst);
             break;
@@ -3808,6 +3824,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_LIGHTNING_INDEXER:
             ggml_cuda_lightning_indexer(ctx, dst);
+            break;
+        case GGML_OP_FLASH_ATTN_EXT_BACK: // Lamplight 0403
+            ggml_cuda_flash_attn_ext_back(ctx, dst);
             break;
         case GGML_OP_TOP_K_MASK:
             ggml_cuda_op_top_k_mask(ctx, dst);
@@ -5834,6 +5853,151 @@ static int ggml_cuda_try_fuse_short_conv(ggml_backend_cuda_context * cuda_ctx, g
     return n - 1;
 }
 
+// Lamplight 0417 gdn-fuse: the conv state and the inputs of a delta-net layer in the kernels that read them, from upstream
+// llama.cpp #33868 (Aman Gupta), #34076 (uvos) and #34386 (Destin M), plus the rollback-slot forms that upstream dropped and
+// Lamplight still runs with guess-ahead. GGML_CUDA_GDN_FUSE=0 turns it off. Same words: every step rounds as the op it stands for.
+static bool ggml_cuda_gdn_fuse_on() {
+    static const bool on = [] {
+        const char * e = getenv("GGML_CUDA_GDN_FUSE");
+        return e == nullptr || atoi(e) != 0;
+    }();
+    return on;
+}
+
+// one line the first time each form runs, so that a run shows whether its key did anything
+static void ggml_cuda_gdn_fuse_note(const char * form, int n_tokens) {
+    static std::mutex mtx;
+    static std::set<std::string> seen;
+    std::lock_guard<std::mutex> lock(mtx);
+    if (seen.insert(form).second) {
+        GGML_LOG_INFO("Lamplight 0417 gdn-fuse: %s fused (first at %d tokens)\n", form, n_tokens);
+    }
+}
+
+// the conv of a delta-net layer with the store of its state (see ggml-gdn-fuse.h)
+static int ggml_cuda_try_fuse_gdn_conv(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    ggml_gdn_conv m;
+    const int n = ggml_gdn_match_conv(cgraph, i, ggml_cuda_tensors_overlap, m);
+    if (n == 0) {
+        return 0;
+    }
+
+    ggml_cuda_ssm_conv_state args = {};
+    args.state    = (const float *) m.state->data;
+    args.state_sc = m.state_sc;
+    args.state_sj = m.state_sj;
+    args.state_ss = m.state_ss;
+    args.cols     = m.cols ? (const int32_t *) m.cols->data : nullptr;
+    args.cols_ss  = m.cols ? m.cols->nb[1]/sizeof(int32_t) : 0;
+    args.x        = (const float *) m.x->data;
+    args.x_st     = m.x->nb[1]/sizeof(float);
+    args.x_ss     = m.x->nb[2]/sizeof(float);
+    args.store    = (float *) m.store->data;
+    args.store_sc = m.store_sc;
+    args.store_sj = m.store_sj;
+    args.store_ss = m.store_ss;
+    args.n_dst    = m.n_dst;
+    args.n_slots  = m.n_slots;
+    args.slot_s   = m.slot_s;
+
+    ggml_cuda_gdn_fuse_note(ggml_gdn_conv_form_name(m.form), (int) m.n_t);
+    ggml_cuda_op_ssm_conv_state(*cuda_ctx, args, m.w, m.silu);
+    return n - 1;
+}
+
+// the inputs of a gated delta net (see ggml-gdn-fuse.h) in its kernel, together with the stores of
+// ggml_cuda_try_gdn_cache_fusion. The chunked kernel for long prompts reads them many times, it keeps the separate ops
+static int ggml_cuda_try_fuse_gdn_inputs(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    ggml_gdn_inputs m;
+    const int n_in = ggml_gdn_match_inputs(cgraph, i, m);
+    if (n_in == 0 || i + n_in >= cgraph->n_nodes) {
+        return 0;
+    }
+    ggml_tensor ** nd  = cgraph->nodes + i;
+    ggml_tensor *  gdn = nd[n_in];
+    if (gdn->op != GGML_OP_GATED_DELTA_NET || gdn->type != GGML_TYPE_F32 ||
+        gdn->src[0] != m.q_out || gdn->src[1] != m.k_out || gdn->src[3] != nd[7] || gdn->src[4] != m.beta_out) {
+        return 0;
+    }
+
+    // the kernel norms a row of 128 values per warp, as the rms_norm kernel does for aligned rows, and reads alpha with the
+    // strides of beta
+    if (m.q->ne[0] != 128 || gdn->src[2]->ne[0] != 128 || gdn->src[2]->ne[1] != m.alpha->ne[0] || !ggml_are_same_stride(m.q, m.k) ||
+        !ggml_cuda_is_aligned(m.q, 16) || !ggml_cuda_is_aligned(m.k, 16) ||
+        (uintptr_t) m.q_out->data % 16 != 0 || (uintptr_t) m.k_out->data % 16 != 0 ||
+        m.alpha->nb[0] != m.beta->nb[1] || m.alpha->nb[1] != m.beta->nb[2] || m.alpha->nb[2] != m.beta->nb[3] ||
+        !ggml_is_contiguous(m.dt) || !ggml_is_contiguous(m.a)) {
+        return 0;
+    }
+
+    // only together with the stores (rollback slots included), and only where the kernel that takes the inputs runs
+    ggml_cuda_gated_delta_net_fused_cache cache;
+    const int i_gdn = i + n_in;
+    const int skip  = ggml_cuda_try_gdn_cache_fusion(cgraph, i_gdn, cache);
+    if (skip == 0 || !ggml_cuda_gated_delta_net_prologue_supported(cuda_ctx->device, gdn, cache)) {
+        return 0;
+    }
+
+    // the group: the nodes above, the delta net, the stores and their views of its output, k, the gate and beta
+    int     idxs[31];
+    ggml_op ops[31];
+    int     outs[8];
+    int     n_sub = 0;
+    int     n_out = 0;
+    outs[n_out++] = i_gdn;
+    for (int j = i; j <= i_gdn + skip; ++j) {
+        const ggml_tensor * t = cgraph->nodes[j];
+        if (j > i_gdn) {
+            const bool is_store = t->op == GGML_OP_CPY;
+            const bool is_view  = t->op == GGML_OP_VIEW &&
+                (t->view_src == gdn || t->view_src == m.k_out || t->view_src == m.gate_out || t->view_src == m.beta_out);
+            if (!is_store && !is_view) {
+                continue;
+            }
+            if (is_store) {
+                if (n_out == 8) {
+                    return 0;
+                }
+                outs[n_out++] = j;
+            }
+        }
+        if (n_sub == 31) {
+            return 0;
+        }
+        idxs[n_sub]  = j;
+        ops[n_sub++] = t->op;
+    }
+    if (!ggml_can_fuse_subgraph_ext(cgraph, idxs, n_sub, ops, outs, n_out)) {
+        return 0;
+    }
+
+    for (const ggml_tensor * src : { m.q, m.k, m.alpha, m.dt, m.a, m.beta }) {
+        if (ggml_cuda_tensors_overlap(gdn, src)) {
+            return 0;
+        }
+    }
+
+    ggml_cuda_gated_delta_net_prologue pro = {};
+    pro.q        = (const float *) m.q->data;
+    pro.k        = (const float *) m.k->data;
+    pro.sq1      = m.q->nb[1]/sizeof(float);
+    pro.sq2      = m.q->nb[2]/sizeof(float);
+    pro.sq3      = m.q->nb[3]/sizeof(float);
+    pro.eps      = m.eps;
+    pro.qk_scale = m.qk_scale;
+    pro.beta     = (const float *) m.beta->data;
+    pro.sb1      = m.beta->nb[1]/sizeof(float);
+    pro.sb2      = m.beta->nb[2]/sizeof(float);
+    pro.sb3      = m.beta->nb[3]/sizeof(float);
+    pro.alpha    = (const float *) m.alpha->data;
+    pro.dt       = (const float *) m.dt->data;
+    pro.a        = (const float *) m.a->data;
+
+    ggml_cuda_gdn_fuse_note("delta-net inputs", (int) m.alpha->ne[1]);
+    ggml_cuda_op_gated_delta_net_prologue(*cuda_ctx, gdn, cache, pro);
+    return n_in + skip;
+}
+
 static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
     switch (cgraph->nodes[i]->op) {
         case GGML_OP_CONCAT:
@@ -6017,6 +6181,15 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
         }
     }
 #endif
+
+    if (ggml_cuda_gdn_fuse_on()) { // Lamplight 0417
+        const ggml_op op = cgraph->nodes[i]->op;
+        const int n = op == GGML_OP_GET_ROWS || op == GGML_OP_CONCAT ? ggml_cuda_try_fuse_gdn_conv  (cuda_ctx, cgraph, i) :
+                      op == GGML_OP_RMS_NORM                         ? ggml_cuda_try_fuse_gdn_inputs(cuda_ctx, cgraph, i) : 0;
+        if (n) {
+            return n;
+        }
+    }
 
     if (ggml_cuda_inkling2_fuse_on()) {
         if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
@@ -7254,6 +7427,12 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
         // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
         // TODO: consolidate fusion paths in graph_optimize and graph_compute
         ggml_cuda_set_device(cuda_ctx->device);
+        if (ggml_cuda_gdn_fuse_on()) { // Lamplight 0417
+            for (int i = 0; i < cgraph->n_nodes; ++i) {
+                ggml_gdn_gather_conv(cgraph, i, params);
+                ggml_gdn_gather_inputs(cgraph, i, params, /*until_gdn =*/ true);
+            }
+        }
         for (int i = 0; i + 5 < cgraph->n_nodes; ++i) {
             if (cgraph->nodes[i]->op != GGML_OP_MUL_MAT_ID) {
                 continue;
@@ -8149,7 +8328,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 }
             }
         case GGML_OP_OUT_PROD:
-            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32;
+            // Lamplight 0399: src0 in any type with a CUDA dequantize, whole rows (frozen weights in the backward pass)
+            return op->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
+                (op->src[0]->type == GGML_TYPE_F32 || (ggml_get_to_fp32_cuda(op->src[0]->type) != nullptr &&
+                    op->src[0]->nb[0] == ggml_type_size(op->src[0]->type) &&
+                    op->src[0]->nb[1] == ggml_row_size(op->src[0]->type, op->src[0]->ne[0])));
         case GGML_OP_GET_ROWS:
             {
                 switch (op->src[0]->type) {
@@ -8191,8 +8374,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                         return false;
                 }
             }
-        case GGML_OP_GET_ROWS_BACK:
-            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && op->ne[2] == 1 && op->ne[3] == 1;
+        case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+            return ggml_cuda_mul_mat_id_back_supported(op);
+        case GGML_OP_GET_ROWS_BACK: // Lamplight 0406: batched, strided gradient and row ids (packed gradient rows)
+            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 &&
+                op->src[0]->nb[0] == sizeof(float) && op->src[1]->nb[0] % sizeof(int32_t) == 0;
         case GGML_OP_SET_ROWS:
             {
                 return (
@@ -8351,14 +8537,14 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     ggml_is_contiguous(op->src[0]) &&
                     ggml_is_contiguous(op);
             }
-        case GGML_OP_SILU_BACK:
-            return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32;
+        case GGML_OP_SILU_BACK: // Lamplight 0397: the kernel reads both packed
+            return ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) && op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_NORM:
         case GGML_OP_RMS_NORM:
         case GGML_OP_L2_NORM:
             return ggml_is_contiguous_rows(op->src[0]);
-        case GGML_OP_RMS_NORM_BACK:
-            return ggml_is_contiguous(op->src[0]);
+        case GGML_OP_RMS_NORM_BACK: // Lamplight 0397: the kernel reads both packed
+            return ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]);
         case GGML_OP_NONE:
         case GGML_OP_RESHAPE:
         case GGML_OP_VIEW:
@@ -8486,6 +8672,10 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             return true;
         case GGML_OP_GATED_DELTA_NET:
             return ggml_are_same_stride(op->src[0], op->src[1]);
+        case GGML_OP_SSM_CONV_BACK:        // Lamplight 0401
+        case GGML_OP_SSM_SCAN_BACK:
+        case GGML_OP_GATED_DELTA_NET_BACK:
+            return ggml_cuda_linattn_back_supported(op);
         case GGML_OP_DSV4_HC_COMB:
             return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
                 op->src[2]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
@@ -8501,6 +8691,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_CROSS_ENTROPY_LOSS:
         case GGML_OP_CROSS_ENTROPY_LOSS_BACK:
         case GGML_OP_OPT_STEP_ADAMW:
+        case GGML_OP_CUSTOM: // Lamplight 0366: internal ops only
+            return ggml_cuda_internal_op_supported(op);
         case GGML_OP_OPT_STEP_SGD:
         case GGML_OP_FILL:
         case GGML_OP_CUMSUM:
@@ -8510,6 +8702,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             return true;
         case GGML_OP_LIGHTNING_INDEXER:
             return ggml_cuda_lightning_indexer_supported(dev_ctx->device, op);
+        case GGML_OP_FLASH_ATTN_EXT_BACK: // Lamplight 0403
+            return ggml_cuda_flash_attn_ext_back_supported(op);
         case GGML_OP_TOP_K_MASK:
             return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
         case GGML_OP_MOE_DOORBELL:
