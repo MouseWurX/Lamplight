@@ -39,6 +39,18 @@ uint n_experts = nexperts_use_push ? n_experts_push : n_experts_spec;
 
 const uint experts_per_thread = CEIL_DIV(n_experts_spec, WARP_SIZE);
 
+// whether slot i of this lane holds an expert
+#if defined(FIXED_BOUNDS)
+// Lamplight 0442: loop bounds known at compile time, so a thread's arrays stay in registers; the slots past the last expert hold -INFINITY
+#define SCAN_END (experts_per_thread * WARP_SIZE)
+#define IS_EXPERT(i, expert) ((i) + WARP_SIZE <= n_experts || (expert) < n_experts)
+#define NO_EXPERT -INFINITY
+#else
+#define SCAN_END n_experts
+#define IS_EXPERT(i, expert) (n_experts % WARP_SIZE == 0 || (expert) < n_experts)
+#define NO_EXPERT 0.f
+#endif
+
 layout (binding = 0, std430) readonly buffer Logits {float logits[];};
 layout (binding = 1, std430) readonly buffer BiasProbs {float bias[];};
 layout (binding = 2, std430) writeonly buffer Weights {float weights[];};
@@ -72,7 +84,7 @@ void softmax_warp_inplace(inout float vals[experts_per_thread], const uint limit
             vals[i]         = val;
             sum += val;
         } else {
-            vals[i] = 0.f;
+            vals[i] = NO_EXPERT;
         }
     }
 
@@ -109,34 +121,34 @@ void main() {
     }
 
     [[unroll]]
-    for (uint i = 0; i < n_experts; i += WARP_SIZE) {
+    for (uint i = 0; i < SCAN_END; i += WARP_SIZE) {
         const uint expert = i + lane;
-        probs[i / WARP_SIZE] = (n_experts % WARP_SIZE == 0 || expert < n_experts) ? logits[logits_offset + expert] : -INFINITY;
+        probs[i / WARP_SIZE] = IS_EXPERT(i, expert) ? logits[logits_offset + expert] : -INFINITY;
     }
 
     if (gating_func == GATING_FUNC_SOFTMAX) {
         softmax_warp_inplace(probs, n_experts, lane, nexperts_use_push);
     } else if (gating_func == GATING_FUNC_SIGMOID) {
         [[unroll]]
-        for (uint i = 0; i < n_experts; i += WARP_SIZE) {
+        for (uint i = 0; i < SCAN_END; i += WARP_SIZE) {
             const uint expert = i + lane;
-            probs[i / WARP_SIZE] = (n_experts % WARP_SIZE == 0 || expert < n_experts) ? 1.f / (1.f + exp(-probs[i / WARP_SIZE])) : -INFINITY;
+            probs[i / WARP_SIZE] = IS_EXPERT(i, expert) ? 1.f / (1.f + exp(-probs[i / WARP_SIZE])) : -INFINITY;
         }
     } else if (gating_func == GATING_FUNC_SQRT_SOFTPLUS) {
         [[unroll]]
-        for (uint i = 0; i < n_experts; i += WARP_SIZE) {
+        for (uint i = 0; i < SCAN_END; i += WARP_SIZE) {
             const uint expert = i + lane;
             const float val = probs[i / WARP_SIZE];
-            probs[i / WARP_SIZE] = (n_experts % WARP_SIZE == 0 || expert < n_experts) ? sqrt(val > 20.0f ? val : log(1.0f + exp(val))) : -INFINITY;
+            probs[i / WARP_SIZE] = IS_EXPERT(i, expert) ? sqrt(val > 20.0f ? val : log(1.0f + exp(val))) : -INFINITY;
         }
     }
 
     float selection_probs[experts_per_thread];
     if (has_bias != 0) {
         [[unroll]]
-        for (uint i = 0; i < n_experts; i += WARP_SIZE) {
+        for (uint i = 0; i < SCAN_END; i += WARP_SIZE) {
             const uint expert = i + lane;
-            selection_probs[i / WARP_SIZE] = (n_experts % WARP_SIZE == 0 || expert < n_experts) ? probs[i / WARP_SIZE] + bias[bias_offset + expert] : -INFINITY;
+            selection_probs[i / WARP_SIZE] = IS_EXPERT(i, expert) ? probs[i / WARP_SIZE] + bias[bias_offset + expert] : -INFINITY;
         }
     } else {
         [[unroll]]
@@ -164,9 +176,13 @@ void main() {
         uint   max_expert = lane;
 
         [[unroll]]
-        for (uint i = WARP_SIZE; i < n_experts; i += WARP_SIZE) {
+        for (uint i = WARP_SIZE; i < SCAN_END; i += WARP_SIZE) {
             const uint expert = i + lane;
-            if ((n_experts % WARP_SIZE == 0 || expert < n_experts) && selection_probs[i / WARP_SIZE] > max_val_s) {
+#if defined(FIXED_BOUNDS)
+            if (selection_probs[i / WARP_SIZE] > max_val_s) {
+#else
+            if (IS_EXPERT(i, expert) && selection_probs[i / WARP_SIZE] > max_val_s) {
+#endif
                 max_val    = probs[i / WARP_SIZE];
                 max_val_s  = selection_probs[i / WARP_SIZE];
                 max_expert = expert;

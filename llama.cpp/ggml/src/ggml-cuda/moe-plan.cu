@@ -1,4 +1,5 @@
 #include "moe-plan.cuh"
+#include "top-k-mask.cuh"
 #include "../ggml-moe-plan.h"
 
 #include <cstdlib>
@@ -303,6 +304,12 @@ static void ggml_cuda_moe_fill(ggml_backend_cuda_context & ctx, ggml_tensor * ds
     CUDA_CHECK(cudaGetLastError());
 }
 
+// Lamplight 0444, see ggml_compute_forward_top_k_rows: top_k, score, blocks, extra -> cell lists (I32) or their masks (F16, F32)
+static bool ggml_cuda_top_k_rows_supported(const ggml_tensor * op) {
+    return op->src[0] != nullptr && op->src[0]->type == GGML_TYPE_I32 &&
+        (op->type == GGML_TYPE_I32 || op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32);
+}
+
 struct ggml_cuda_internal_op {
     const char * id;
     bool (*supported)(const ggml_tensor * op);
@@ -312,6 +319,7 @@ struct ggml_cuda_internal_op {
 static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
     { "lamplight_moe_plan", ggml_cuda_moe_plan_supported, ggml_cuda_moe_plan },
     { "lamplight_moe_fill", ggml_cuda_moe_fill_supported, ggml_cuda_moe_fill },
+    { "ggml_internal_top_k_rows", ggml_cuda_top_k_rows_supported, ggml_cuda_op_top_k_rows },
 };
 
 static const ggml_cuda_internal_op * ggml_cuda_internal_op_find(const ggml_tensor * op) {

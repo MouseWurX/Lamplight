@@ -2190,6 +2190,7 @@ bool server_prompt_cache::has_better(const server_prompt & prompt, const server_
 
 bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot) {
     int lcp_best = 0;
+    replaced = false;
 
     const auto it_best = find_better(prompt, tokens_new, lcp_best);
 
@@ -2238,6 +2239,7 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
         }
 
         prompt = std::move(it_best->prompt);
+        replaced = true;
 
         states.erase(it_best);
     }

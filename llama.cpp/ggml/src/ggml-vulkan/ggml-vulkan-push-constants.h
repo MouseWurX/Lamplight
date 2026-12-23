@@ -90,7 +90,7 @@ struct vk_flash_attn_push_constants {
     uint32_t ne3;
 
     uint32_t neq2;
-    uint32_t neq3;
+    uint32_t n_kv_cache;
     uint32_t nek2;
     uint32_t nek3;
     uint32_t nev2;
@@ -835,6 +835,28 @@ struct vk_op_moe_fill_push_constants {
     uint32_t slot_words; // Lamplight 0375: the bank's stride (bigger than an expert when striped, 0051)
 };
 
+// mul_mat_vec_moe.comp. Offsets and strides are in elements (blocks for the weights).
+struct vk_op_moe_vec_push_constants {
+    uint32_t a_offset0;
+    uint32_t a_offset1;
+    uint32_t bias_offset0;  // the bias and scale offsets are UINT32_MAX if the tensor is absent
+    uint32_t bias_offset1;
+    uint32_t scale_offset0;
+    uint32_t scale_offset1;
+    uint32_t nb02;          // 0 for a dense MUL_MAT
+    uint32_t M;
+    uint32_t nei0;
+    uint32_t nb11;          // 0 if the expert slots share one input row
+    uint32_t nb12;
+    uint32_t nbi1;
+    uint32_t bias_stride;
+    uint32_t scale_stride;  // 0 if the experts share one weight scale
+    uint32_t scale_row;     // 1 if each row has its own weight scale
+    float alpha;
+    float limit;
+};
+static_assert(sizeof(vk_op_moe_vec_push_constants) <= 128, "sizeof(vk_op_moe_vec_push_constants) must be <= 128");
+
 struct vk_op_ssm_scan_push_constants {
     uint32_t nb02, nb03, nb12, nb13;
     uint32_t nb21, nb22, nb31;
@@ -850,6 +872,64 @@ struct vk_op_ssm_conv_push_constants {
     uint32_t dst_nb0, dst_nb1, dst_nb2;
     uint32_t nc, ncs, nr, n_t, n_s;
 };
+
+// Lamplight 0431 vk-top-k-mask (top_k_mask.comp): strides and offsets in elements
+struct vk_op_top_k_mask_push_constants {
+    uint32_t n_kv;
+    uint32_t n_top;
+    uint32_t n_pick;
+    uint32_t n_blk;
+    uint32_t n_extra;
+    uint32_t has_score;
+    uint32_t ninf;
+
+    uint32_t ne1; uint32_t ne2;
+
+    uint32_t m1; uint32_t m2; uint32_t m3;
+    uint32_t nbm1; uint32_t nbm2; uint32_t nbm3;
+    uint32_t nbd1; uint32_t nbd2; uint32_t nbd3;
+
+    uint32_t m_offset;
+    uint32_t k_offset;
+    uint32_t s_offset;
+    uint32_t b_offset;
+    uint32_t e_offset;
+    uint32_t d_offset;
+
+    uint32_t n_tab;
+    uint32_t vec;
+};
+static_assert(sizeof(vk_op_top_k_mask_push_constants) <= 128, "sizeof(vk_op_top_k_mask_push_constants) must be <= 128");
+
+// Lamplight 0446 vk-top-k-rows (top_k_rows.comp, upstream #34421): strides and offsets in elements
+struct vk_op_top_k_rows_push_constants {
+    uint32_t n_res;
+    uint32_t n_kv;
+    uint32_t n_group;
+    uint32_t n_top;
+    uint32_t n_pick;
+    uint32_t n_blk;
+    uint32_t has_blocks;
+    uint32_t n_extra;
+    uint32_t has_score;
+    uint32_t ninf;
+
+    uint32_t ne1; uint32_t ne2; uint32_t n_grp1;
+
+    uint32_t nbk1; uint32_t nbk2; uint32_t nbk3;
+    uint32_t nbs1; uint32_t nbs2; uint32_t nbs3;
+    uint32_t nbe1; uint32_t nbe2; uint32_t nbe3;
+    uint32_t nbd1; uint32_t nbd2; uint32_t nbd3;
+
+    uint32_t k_offset;
+    uint32_t s_offset;
+    uint32_t b_offset;
+    uint32_t e_offset;
+    uint32_t d_offset;
+
+    uint32_t n_tab; // ours: tables of blocks, one per i3 (0420)
+};
+static_assert(sizeof(vk_op_top_k_rows_push_constants) <= 128, "sizeof(vk_op_top_k_rows_push_constants) must be <= 128");
 
 // Lamplight 0418 vk-gdn-fuse (ssm_conv_state.comp, gdn_inputs.comp): offsets and strides in elements
 struct vk_op_ssm_conv_state_push_constants {
@@ -1146,6 +1226,26 @@ template <typename T> size_t push_constant_size(const T &t) {
     static_assert(std::is_class<T>::value, "T must be a struct/class");
     GGML_UNUSED(t);
     return sizeof(T);
+}
+
+// the fifth source, extra, comes from dst
+template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * ctx, vk_op_top_k_rows_push_constants &p, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * src3, ggml_tensor * dst) {
+    p.k_offset = get_misalign_bytes(ctx, src0) / ggml_type_size(src0->type);
+    p.s_offset = src1 ? get_misalign_bytes(ctx, src1) / ggml_type_size(src1->type) : 0;
+    p.b_offset = src2 ? get_misalign_bytes(ctx, src2) / ggml_type_size(src2->type) : 0;
+    p.e_offset = src3 ? get_misalign_bytes(ctx, src3) / ggml_type_size(src3->type) : 0;
+    p.d_offset = get_misalign_bytes(ctx, dst) / ggml_type_size(dst->type);
+}
+
+template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * ctx, vk_op_top_k_mask_push_constants &p, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * src3, ggml_tensor * dst) {
+    const ggml_tensor * extra = dst->src[4];
+
+    p.m_offset = get_misalign_bytes(ctx, src0) / ggml_type_size(src0->type);
+    p.k_offset = get_misalign_bytes(ctx, src1) / ggml_type_size(src1->type);
+    p.s_offset = src2  ? get_misalign_bytes(ctx, src2)  / ggml_type_size(src2->type)  : 0;
+    p.b_offset = src3  ? get_misalign_bytes(ctx, src3)  / ggml_type_size(src3->type)  : 0;
+    p.e_offset = extra ? get_misalign_bytes(ctx, extra) / ggml_type_size(extra->type) : 0;
+    p.d_offset = get_misalign_bytes(ctx, dst) / ggml_type_size(dst->type);
 }
 
 template <typename T> size_t push_constant_size(const std::vector<T> &t) {

@@ -579,6 +579,37 @@ void llm_graph_input_out_ids::set_input(const llama_ubatch * ubatch) {
     }
 }
 
+// Lamplight 0449 refusal-gate-latch
+void llm_graph_input_gate_latch::set_input(const llama_ubatch * ubatch) {
+    // a mask no place reads is not given a buffer
+    const bool use_a = all  && all->buffer;
+    const bool use_o = outs && outs->buffer;
+    GGML_ASSERT(!use_a || ggml_backend_buffer_is_host(all->buffer));
+    GGML_ASSERT(!use_o || ggml_backend_buffer_is_host(outs->buffer));
+    std::vector<float> a_buf(n_tokens, 0.0f), o_buf(std::max<uint32_t>(1, n_outputs), 0.0f);
+    float * a = use_a ? (float *) all->data  : a_buf.data();
+    float * o = use_o ? (float *) outs->data : o_buf.data();
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < ubatch->n_tokens && i < n_tokens; ++i) {
+        bool on = false;
+        for (int32_t j = 0; j < ubatch->n_seq_id[i]; ++j) {
+            on = on || cvec->gate_seq_latched(ubatch->seq_id[i][j]);
+        }
+        a[i] = on ? 1.0f : 0.0f;
+        const bool is_out = n_outputs == n_tokens || (ubatch->output && ubatch->output[i]);
+        if (is_out && k < n_outputs) {
+            o[k++] = a[i];
+        }
+    }
+    for (; k < std::max<uint32_t>(1, n_outputs); ++k) {
+        o[k] = 0.0f;
+    }
+}
+
+bool llm_graph_input_gate_latch::can_reuse(const llm_graph_params & params) {
+    return n_tokens == params.ubatch.n_tokens && n_outputs == params.n_outputs;
+}
+
 bool llm_graph_input_out_ids::can_reuse(const llm_graph_params & params) {
     bool res = true;
 
@@ -2006,6 +2037,9 @@ void llm_graph_result::reset() {
     t_layer_inp.resize(LLAMA_MAX_LAYERS + 1);
     std::fill(t_layer_inp.begin(), t_layer_inp.end(), nullptr);
 
+    t_gate_c.clear(); // Lamplight 0440
+    gate_latch_inp = nullptr; // Lamplight 0449
+
     t_sampled.clear();
     t_sampled_probs.clear();
     t_sampled_logits.clear();
@@ -2196,7 +2230,50 @@ void llm_graph_context::cb(ggml_tensor * cur, const char * name, int il) const {
 ggml_tensor * llm_graph_context::build_cvec(
          ggml_tensor * cur,
                  int   il) const {
-    return cvec->apply_to(ctx0, cur, il);
+    // Lamplight 0440 refusal-gate-threshold: which tokens the rows at this place belong to (per = rows for each
+    // token; outs = the output tokens only), so the gate's lean can be counted and, with 0449, masked per token
+    const int64_t rows = cur->ne[0] > 0 ? ggml_nelements(cur) / cur->ne[0] : 0;
+    int32_t per  = res->t_gate_c.empty() ? 1 : res->t_gate_c.back().per;
+    bool    outs = false;
+    if (n_tokens <= 0) {
+        per = 0;
+    } else if (rows == (int64_t) per * n_tokens) {
+        // every token, as at the place before
+    } else if (n_outputs > 0 && n_outputs != n_tokens && rows == (int64_t) per * n_outputs) {
+        outs = true;
+    } else if (rows % n_tokens == 0) {
+        per = (int32_t) (rows / n_tokens);
+    } else if (n_outputs > 0 && rows % n_outputs == 0) {
+        per  = (int32_t) (rows / n_outputs);
+        outs = true;
+    } else {
+        per = 0; // rows that do not map to tokens: not counted
+    }
+
+    // Lamplight 0449 refusal-gate-latch: the per-token mask, made once for the graph
+    ggml_tensor * latch = nullptr;
+    if (per > 0 && cvec->gate_latch_on()) {
+        if (res->gate_latch_inp == nullptr) {
+            auto inp = std::make_unique<llm_graph_input_gate_latch>(cvec, (uint32_t) n_tokens, (uint32_t) n_outputs);
+            inp->all  = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_tokens);
+            inp->outs = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, std::max<int64_t>(1, n_outputs));
+            ggml_set_input(inp->all);
+            ggml_set_input(inp->outs);
+            ggml_set_name(inp->all,  "gate_latch");
+            ggml_set_name(inp->outs, "gate_latch_out");
+            res->gate_latch_inp = inp.get();
+            res->add_input(std::move(inp));
+        }
+        latch = outs ? res->gate_latch_inp->outs : res->gate_latch_inp->all;
+    }
+
+    ggml_tensor * c = nullptr;
+    ggml_tensor * out = cvec->apply_to(ctx0, cur, il, &c, latch, per);
+    if (c != nullptr && per > 0) {
+        ggml_set_output(c);
+        res->t_gate_c.push_back({ il + 1, c, per, outs });
+    }
+    return out;
 }
 
 ggml_tensor * llm_graph_context::build_hadamard_input(
@@ -4157,7 +4234,8 @@ ggml_tensor * llm_graph_context::build_attn_mha(
              int64_t   n_kv_max,
                float   kq_scale,
                  int   il,
-         ggml_tensor ** lse) const {
+         ggml_tensor ** lse,
+        llm_fused_op   rows_op) const {
     const bool v_trans = v->nb[1] > v->nb[2];
 
     // split the batch into streams if needed
@@ -4206,7 +4284,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
             cur = ggml_flash_attn_ext(ctx0, q, k, v, kq_mask, kq_scale, hparams.f_max_alibi_bias,
                                       hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f);
         }
-        res->add_fused_node({kv_rows ? LLM_FUSED_OP_FLASH_ATTN_KV_ROWS : LLM_FUSED_OP_FLASH_ATTN, cur, il});
+        res->add_fused_node({kv_rows ? rows_op : LLM_FUSED_OP_FLASH_ATTN, cur, il});
         if (fa_backend != nullptr) {
             ggml_backend_sched_set_tensor_backend(sched, cur, fa_backend); // Lamplight 0036
         }
