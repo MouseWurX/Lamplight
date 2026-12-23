@@ -128,6 +128,9 @@ async function main() {
 		await makeCircle(icon);
 	}
 
+	// the full logo was only the generator's input (brand-favicons.ts); don't ship it as a page file
+	fs.rmSync(path.join(STATIC_DIR, 'favicon-app.svg'), { force: true });
+
 	console.log('\nUnchanged:');
 	for (const icon of untouchedIcons) {
 		const fp = path.join(STATIC_DIR, icon);

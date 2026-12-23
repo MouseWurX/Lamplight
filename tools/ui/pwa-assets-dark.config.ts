@@ -17,7 +17,10 @@ export default defineConfig({
 			sizes: []
 		},
 		transparent: {
-			favicons: [[48, 'favicon-dark.ico']],
+			favicons: [
+				[48, 'favicon-dark.ico'],
+				[48, 'favicon.ico']
+			],
 			padding: PWA_ASSET_GENERATOR.FAVICON_PADDING,
 			sizes: []
 		}
