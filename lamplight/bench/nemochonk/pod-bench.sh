@@ -9,9 +9,11 @@
 #   0366 (run 4): i1 h1 + LLAMA_MOE_CACHE_IN_GRAPH=1, i2 g2 + it, gv Vulkan GUPPI -lm none, iv gv + it
 #   0366 (run 6): i3/i4 i1 with 8/32 fill blocks, iw iv with 32 fill workgroups (how wide the bus read must be)
 #   0371 (run 7): gp GUPPI default where 0109 does not register (as on a desktop where it doesn't fit); v1 is Vulkan's
+#   0421 (Dec 23, slow prompt reads pinned): d1 GUPPI default -lv 4, gi d1 without the in-graph lookup, gb d1 without borrowed steps
 # Greedy, the stand-in client's prompts a b c (512 words out), one warm-up, a fresh server per row.
 # Words: l2, r1, x2 must equal l1's and r2 l2's; the others are compared and reported only.
 set -uo pipefail
+code_dir() { if [ -f "$1/llama.cpp/CMakeLists.txt" ]; then echo "$1/llama.cpp"; else echo "$1"; fi; }  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; KIT="${KIT:-/workspace/kit}"; HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$OUT" "$W"
 REPO="${REPO:-MouseWurX/Lamplight}"; FREE_MIB="${STANDIN_FREE_MIB:-15360}"
@@ -66,7 +68,7 @@ fetch() { # repo ref dir
 COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF"
 FAQ="q8_0-q8_0;f16-f16"   # the flash-attention kernels the rows use (chonk's q8_0 cache, f16 default): a shorter build
 ( fetch "$REPO" "${LAMPLIGHT_REF:?}" "$W/lamp" && git -C "$W/lamp" rev-parse --short HEAD > "$OUT/lamplight-commit.txt" &&
-  cmake -S "$W/lamp" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
+  cmake -S "$(code_dir "$W/lamp")" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
   cmake --build "$W/b-cu" -j$J --target llama-server > "$OUT/build-cu.log" 2>&1 &&
   nvcc -O2 -o "$W/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1 ) & bl=$!
 ( fetch ggml-org/llama.cpp "$UP_REF" "$W/up" && git -C "$W/up" rev-parse --short HEAD > "$OUT/upstream-commit.txt" &&
@@ -77,10 +79,10 @@ FAQ="q8_0-q8_0;f16-f16"   # the flash-attention kernels the rows use (chonk's q8
   CUDA_FA_QUANTS="$FAQ" bash "$W/chonk/scripts/build_linux_cuda.sh" --v2 --src "$W/chonk-src" --build-dir "$W/b-ch" -j "$J" > "$OUT/build-chonk.log" 2>&1 ) & bc=$!
 bv=""
 if [ "$HAVE_VK" = 1 ]; then
-  ( for i in $(seq 1 120); do [ -f "$W/lamp/CMakeLists.txt" ] && break; sleep 5; done; sleep 5
+  ( for i in $(seq 1 120); do [ -f "$(code_dir "$W/lamp")/CMakeLists.txt" ] && break; sleep 5; done; sleep 5
     mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
     SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
-    cmake -S "$W/lamp" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-vk.log" 2>&1 &&
+    cmake -S "$(code_dir "$W/lamp")" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so > "$OUT/cmake-vk.log" 2>&1 &&
     cmake --build "$W/b-vk" -j$J --target llama-server > "$OUT/build-vk.log" 2>&1 ) & bv=$!
 fi
 wait $bl || { echo "Lamplight CUDA build failed"; tail -20 "$OUT/build-cu.log" "$OUT/cmake-cu.log"; }
@@ -148,6 +150,8 @@ for r in $NC_ROWS; do case $r in
   h3) run h3 "$LC" "LLAMA_GUPPI=0 $DG LLAMA_MOE_ROUTE_AHEAD=1" $HA -lm none -lv 4 ;;
   g2) run g2 "$LC" "$G $DG" -lm none ;;
   gp) run gp "$LC" "$G $DG LLAMA_MOE_REGISTER_RAM=0" -lv 4 ;;
+  gi) run gi "$LC" "$G $DG LLAMA_GUPPI_IN_GRAPH=0" -lv 4 ;;
+  gb) run gb "$LC" "$G $DG LLAMA_MOE_CACHE_BORROW=0" -lv 4 ;;
   i1) run i1 "$LC" "LLAMA_GUPPI=0 $DG LLAMA_MOE_CACHE_IN_GRAPH=1" $HA -lm none -lv 4 ;;
   i2) run i2 "$LC" "$G $DG LLAMA_MOE_CACHE_IN_GRAPH=1" -lm none -lv 4 ;;
   gv) [ "$HAVE_VK" = 1 ] && run gv "$LV" "$G" -lm none ;;

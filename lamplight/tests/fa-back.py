@@ -17,6 +17,7 @@ except ImportError:  # the non-flash comparison still runs
 
 HERE  = os.path.dirname(os.path.abspath(__file__))
 SRC   = os.path.abspath(os.path.join(HERE, '..', '..'))
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 BUILD = os.environ.get('LT_BUILD', os.path.join(SRC, 'build'))
 BIN   = os.path.join(BUILD, 'bin')
 

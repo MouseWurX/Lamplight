@@ -8,6 +8,7 @@
 #   perf-cu          test-backend-ops perf -o FLASH_ATTN_EXT_BACK on CUDA0 (time per case, information only)
 # No model download.
 set -uo pipefail
+code_dir() { if [ -f "$1/llama.cpp/CMakeLists.txt" ]; then echo "$1/llama.cpp"; else echo "$1"; fi; }  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$OUT" "$W"
 REPO="${REPO:-MouseWurX/Lamplight}"
@@ -47,7 +48,7 @@ if [ "$HAVE_VK" = 1 ]; then
   SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"
   VKF="-DGGML_VULKAN=ON -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so"
 fi
-cmake -S "$W/lamp" -B "$W/b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON -DLLAMA_BUILD_TESTS=ON \
+cmake -S "$(code_dir "$W/lamp")" -B "$W/b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON -DLLAMA_BUILD_TESTS=ON \
   -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_SERVER=OFF \
   -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH $VKF > "$OUT/cmake.log" 2>&1 &&
   cmake --build "$W/b" -j"$(nproc)" --target test-backend-ops > "$OUT/build.log" 2>&1 || { echo "build failed"; tail -30 "$OUT/build.log" "$OUT/cmake.log"; }

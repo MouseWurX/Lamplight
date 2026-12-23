@@ -380,7 +380,12 @@ llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
 llama_build_and_test(test-round-rows.cpp  LABEL "main behavior backend"  LINK ggml)
 
 # Lamplight 0329 refusal-dial: the gated projection against its formula, place by place (lamplight/tests/refusal-dial.py)
-add_executable(test-refusal-dial ${PROJECT_SOURCE_DIR}/lamplight/tests/refusal-dial-step.cpp)
+# Lamplight 0452: lamplight/ sits next to llama.cpp/ (one up from llama.cpp's files)
+set(LAMPLIGHT_DIR "${PROJECT_SOURCE_DIR}/../lamplight")
+if(NOT EXISTS "${LAMPLIGHT_DIR}")
+    set(LAMPLIGHT_DIR "${PROJECT_SOURCE_DIR}/lamplight")
+endif()
+add_executable(test-refusal-dial ${LAMPLIGHT_DIR}/tests/refusal-dial-step.cpp)
 target_compile_features(test-refusal-dial PRIVATE cxx_std_17)
 target_link_libraries(test-refusal-dial PRIVATE llama ggml)
 

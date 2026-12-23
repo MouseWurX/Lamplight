@@ -10,6 +10,12 @@ Counts are from lamplight-next on Dec 7 2026: 193 patches that change llama.cpp 
 recounted with git (each patch's commits since `lamplight/BASE`).
 A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and CUDA files.
 
+In Lamplight every llama.cpp path on this page is inside the `llama.cpp/` folder (0452): `src/` here is
+`llama.cpp/src/` in the repo. The top folder holds only that, `lamplight/`, our workflows and the front README.
+0454 changes no llama.cpp file (moving to a newer llama.cpp replays one merged PR at a time, `lamplight/tools/replay.sh`).
+0452 also touches `common/CMakeLists.txt` (build info finds `.git` one folder up) and `tests/CMakeLists.txt`
+(`lamplight/` is one folder up).
+
 ## The layers, top to bottom
 
 | Layer | Where | What it does | Our patches there |
@@ -32,7 +38,7 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 
 Not touched by us: `ggml-cann`, `ggml-musa` and the other backends not in the table (Metal, WebGPU, Hexagon,
 OpenCL, SYCL and HIP get only small changes from 0100, 0130, 0133, 0136 and 0139), `tools/` apart from the server, `mtmd`, `quantize` and `rpc`, `examples/`, `docs/`, `ci/`.
-The web UI (`tools/ui`) only by 0298 (no data out), and since 0298 the release builds it from our source instead of upstream's
+The web UI (`tools/ui`) only by 0298 (no data out) and 0448 (our logo), and since 0298 the release builds it from our source instead of upstream's
 prebuilt copy (see "Where the engine can reach the network").
 
 ## The files that matter most
@@ -108,6 +114,10 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
+- `lamplight/bench/standin/dispatch.mjs` (0453): a chosen-card pod with its own cap lives cap / (real price + disk); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
+- `lamplight/bench/standin/dispatch.mjs` (0455): a request's own cards go card first, each on both clouds (`tries` in `rent`); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
+- `lamplight/bench/standin/dispatch.mjs` (0456): own-cap card requests get one pod only, no retry pod (`onePod`); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
+- `lamplight/bench/standin/dispatch.mjs` (0458): CPU pods ask for 80 GB disk (RunPod's limit); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `tools/act-dump/act-dump.cpp` (0315; 0327 `--act-tensors` per-expert files, `--act-step`; 0332 qwen4exp `l_last` hc mean, `--act-at in` = `layer_inp`) and the `ffn_moe_in` name in `build_moe_ffn` (0327).
 - `src/llama-adapter.{h,cpp}` (0326): `llama_adapter_lora::moe_heal`, read from `adapter.lora.moe_heal`; `src/llama-graph.{h,cpp}` `llm_graph_lora_moe` and `build_lora_mm_id`'s new `lm` argument; `src/llama-moe-cache.{h,cpp}` `get_own_mask`, `get_standin_heal`, `llama_moe_lora_share_on`, `llama_moe_standin_heal_mode`, `llama_moe_lora_is_heal`: LoRAs next to the processor share, and heal adapters for expert stand-ins.
@@ -139,6 +149,7 @@ These aren't in llama.cpp at all; they come only from our patches.
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
 - `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
 - `lamplight/ci/build-ui.sh`: builds the web UI from our source for releases (0298).
+- `tools/ui/src/lib/assets/brand/`, `tools/ui/scripts/brand-favicons.ts`, `tools/ui/pwa-assets*.config.ts`, `tools/ui/src/lib/components/app/misc/Logo.svelte` (0448): the Lamplight logo in the web UI; the README's pictures are in `lamplight/brand/` (0451).
 - `lamplight/ci/brainengine-json.sh` (0337): writes `bob-brainengine.json` beside llama-server in every download and desktop engine folder (Bob reads the build from it). No llama.cpp file changes.
 - `.github/workflows/lamplight.yml` `detect` / `linux` Pack (0359): Linux CUDA built with the oldest official Ubuntu CUDA build (12.8 at b12359), pack fails on another `libcudart` major; `brainengine-json.sh` adds `"cuda"`. No llama.cpp file changes.
 - `.github/workflows/mirror-next.yml`, `lamplight/handoffs/one-main-branch.md` (0357): `lamplight` is the one main branch; `lamplight-next` mirrors it for old readers. No llama.cpp file changes.

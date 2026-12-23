@@ -9,11 +9,12 @@ import os, re, subprocess, sys, tempfile
 if len(sys.argv) < 2:
     sys.exit('usage: moe-in-graph.py <llama.cpp checkout, built with Vulkan> [work folder]')
 SRC = os.path.abspath(sys.argv[1])
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='in-graph-')
 BIN = os.environ.get('LAMPLIGHT_BIN') or os.path.join(SRC, 'build', 'bin')
 
 # the brain writer of moe-route-ahead.py (its code up to where that test starts)
-ra_path = os.path.join(SRC, 'lamplight', 'tests', 'moe-route-ahead.py')
+ra_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'moe-route-ahead.py')
 ra_src = open(ra_path).read()
 ra_src = ra_src[:ra_src.index('os.makedirs(WORK')]
 ns = {'__file__': ra_path}

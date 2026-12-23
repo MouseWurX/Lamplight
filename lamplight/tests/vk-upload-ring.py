@@ -12,6 +12,7 @@
 #   python3 lamplight/tests/vk-upload-ring.py <checkout> <folder with llama-server built with GGML_VULKAN=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 2 else sys.exit('usage: vk-upload-ring.py <checkout> <bin folder> [work folder]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 BIN = os.path.abspath(sys.argv[2])
 WORK = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else tempfile.mkdtemp(prefix='vkring-')
 sys.path.insert(0, os.path.join(SRC, 'gguf-py'))

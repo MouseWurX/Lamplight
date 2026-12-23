@@ -8,6 +8,7 @@
 #   python3 lamplight/tests/act-dump-qwen4.py <llama.cpp checkout with the patches, built with LLAMA_BUILD_TESTS=ON> [work folder]
 import json, os, subprocess, sys, tempfile
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: act-dump-qwen4.py <llama.cpp checkout, built> [work folder]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='adq4-')
 BIN = os.path.join(SRC, 'build', 'bin')
 os.makedirs(WORK, exist_ok=True)
@@ -65,7 +66,7 @@ check('in layer 0 = the word lookup of each token', np.allclose(rows(din, 0), EM
 
 # ple2.py makes a loud-table copy without ple2 and one with a loud ple2 gate on the PLE layer (layer 0)
 p2 = os.path.join(WORK, 'ple2')
-subprocess.run([sys.executable, os.path.join(SRC, 'lamplight', 'tests', 'ple2.py'), SRC, p2], capture_output=True, timeout=600)
+subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ple2.py'), SRC, p2], capture_output=True, timeout=600)
 if os.path.exists(os.path.join(p2, 'gate-loud.gguf')):
     r1, d1, _ = dump('ple2-off', '--act-dtype', 'f32', '--act-at', 'in', model=os.path.join(p2, 'gate0.gguf'))
     r2, d2, _ = dump('ple2-on',  '--act-dtype', 'f32', '--act-at', 'in', model=os.path.join(p2, 'gate-loud.gguf'))
