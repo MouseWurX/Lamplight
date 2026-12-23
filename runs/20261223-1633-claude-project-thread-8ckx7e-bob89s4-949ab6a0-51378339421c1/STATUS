@@ -26,3 +26,11 @@ t32-cuda-qwen4 engine parts: 0344 used; 0359 used
 t32-cuda-qwen4 (32 GB card (RTX 5090)): PASS
 t32: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
 t32 vulkan: STAND-IN for this row only (not a Bob default): the engine starts without LLAMA_TABLE_DIRECT LLAMA_TABLE_DIRECT_MIB (Lamplight 54 Linux table window bug, fixed in PR 215)
+t32-vulkan-qwen4 engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 used
+t32-vulkan-qwen4 (32 GB card (RTX 5090)): PASS
+table: tier-sweep.md
+TIER SWEEP DONE
+PASS pod C
+pin-done 17:02:47
+bench exited 17:02:53
+DONE 17:02:53
