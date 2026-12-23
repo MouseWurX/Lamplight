@@ -2082,9 +2082,6 @@ static bool ggml_vk_moe_vec_shader(const vk_device & device, ggml_type type, siz
         case GGML_TYPE_F32:     len = mul_mat_vec_moe_f32_f32_len;      data = mul_mat_vec_moe_f32_f32_data;      return true;
         case GGML_TYPE_F16:     len = mul_mat_vec_moe_f16_f32_len;      data = mul_mat_vec_moe_f16_f32_data;      return true;
         case GGML_TYPE_BF16:    len = mul_mat_vec_moe_bf16_f32_len;     data = mul_mat_vec_moe_bf16_f32_data;     return true;
-#if defined(GGML_VULKAN_FLOAT_E4M3_GLSLC_SUPPORT)
-        case GGML_TYPE_F8_E4M3: len = mul_mat_vec_moe_f8_e4m3_f32_len;  data = mul_mat_vec_moe_f8_e4m3_f32_data;  return true;
-#endif
         case GGML_TYPE_Q1_0:    len = mul_mat_vec_moe_q1_0_f32_len;     data = mul_mat_vec_moe_q1_0_f32_data;     return true;
         case GGML_TYPE_Q2_0:    len = mul_mat_vec_moe_q2_0_f32_len;     data = mul_mat_vec_moe_q2_0_f32_data;     return true;
         case GGML_TYPE_Q4_0:    len = mul_mat_vec_moe_q4_0_f32_len;     data = mul_mat_vec_moe_q4_0_f32_data;     return true;
