@@ -1,0 +1,4 @@
+pod ymemexuyuk9sp1
+price 0.89
+minutes 4.4
+spent_usd_about 0.06
