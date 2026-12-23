@@ -17,3 +17,5 @@ extra brain: 34 GB to fetch, 88 GB free
 extra brain: Qwen 4 35B-A3B GSQ-RCO IQ3_XXS, ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF 5b8788d17dd22efd7ba0b78c05ac2d02ce35a121, 35G (Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf,ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf=Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf)
 t24-ada: Bob got ready (Qwen3.6 35B-A3B, set big)
 t24-ada: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t24-ada-vulkan engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
+t24-ada-vulkan (24 GB card, newer (RTX 4090)): PASS
