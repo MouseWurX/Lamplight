@@ -10,3 +10,5 @@ vulkan: no NVIDIA Vulkan driver in the image; installing libnvidia-gl-580 for dr
 TIER SWEEP FAILED vulkan: the card is not a Vulkan device (vulkaninfo.log; the pod needs NVIDIA_DRIVER_CAPABILITIES=all)
 CHECK pod B stopped (exit 1): TIER SWEEP FAILED vulkan: the card is not a Vulkan device (vulkaninfo.log; the pod needs NVIDIA_DRIVER_CAPABILITIES=all)
 pin-done 09:13:59
+bench exited 09:14:06
+DONE 09:14:06
