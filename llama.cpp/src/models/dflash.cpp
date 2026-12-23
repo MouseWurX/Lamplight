@@ -56,6 +56,15 @@ void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
     if (!ml.get_arr(LLM_KV_TARGET_LAYERS, target_layer_ids, false)) {
         throw std::runtime_error("DFlash model requires 'target_layers' in GGUF metadata");
     }
+    // Lamplight 0465 (upstream #29286): a bad list is an error, not a crash later
+    if (target_layer_ids.empty()) {
+        throw std::runtime_error("DFlash 'target_layers' is empty");
+    }
+    for (const auto & id : target_layer_ids) {
+        if (id < 0) {
+            throw std::runtime_error(format("DFlash 'target_layers' has a negative entry %d", id));
+        }
+    }
 
     // Lamplight 0092: Inkling 2 DSpark (upstream #32773), a draft with dspark_hidden_out; other drafts never set it
     if (ml.get_tensor_meta("dspark_hidden_out.weight")) {
@@ -79,7 +88,11 @@ void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
         throw std::runtime_error("DFlash 'target_hidden_size' must be positive");
     }
 
-    hparams.n_embd_inp_enc_impl = (uint32_t) target_layer_ids.size() * n_embd_tgt;
+    const uint64_t n_embd_inp_enc = (uint64_t) target_layer_ids.size() * n_embd_tgt;
+    if (n_embd_inp_enc > UINT32_MAX) {
+        throw std::runtime_error("DFlash encoder input width is out of range");
+    }
+    hparams.n_embd_inp_enc_impl = (uint32_t) n_embd_inp_enc;
 
     std::string layers;
     const char * sep = "";

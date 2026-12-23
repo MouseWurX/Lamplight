@@ -315,6 +315,12 @@ static struct buffer_address ggml_dyn_tallocr_alloc(struct ggml_dyn_tallocr * al
 // this is a very naive implementation, but for our case the number of free blocks should be very small
 static void ggml_dyn_tallocr_free_bytes(struct ggml_dyn_tallocr * alloc, struct buffer_address addr, size_t size) {
     size = aligned_offset(NULL, size, alloc->alignment);
+
+    // Lamplight 0464 (upstream #34898): a zero-size alloc takes no space; an empty block inserted inside a free block would
+    // stop it from merging with its neighbours
+    if (size == 0) {
+        return;
+    }
     alloc->live -= MIN(alloc->live, size);
 
     struct tallocr_chunk * chunk = alloc->chunks[addr.chunk];

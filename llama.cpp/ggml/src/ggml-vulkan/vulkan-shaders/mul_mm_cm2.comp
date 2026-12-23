@@ -407,8 +407,10 @@ void main() {
     // Detect a fast path where all loads are entirely in bounds and no clamping is required
     if ((ir + 1) * BM <= p.M && (ic + 1) * BN <= p.padded_N && (start_k % START_ALIGN_K) == 0 && (end_k % BK) == 0 &&
 #if !defined(MULMAT_QUANT) && QUANT_K == 1
-        (stride_a % 8) == 0 &&
+        (stride_a % 8) == 0 && (pos_a % 8) == 0 &&
 #endif
+        // Lamplight 0462 (upstream #34424): the start of the batch must be aligned too, not only the stride
+        (pos_b % 8) == 0 &&
         (stride_b % 8) == 0) {
         // Hint to the compiler that values are aligned (want 16B alignment)
         start_k &= ~(START_ALIGN_K-1);
