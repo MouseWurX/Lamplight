@@ -2,3 +2,5 @@ booting 12:22:24
 kit-pinned 12:22:24
 pin-fetch 12:22:25
 pin-run 12:22:25
+card size test: pod A, card NVIDIA RTX A5000, tiers t08-sim,t12-sim,t16-sim,t24-ampere, cap $1.75, kit and Bob 1f8bd3f47e1ea4a6766952c38399b5e42258f962, engine lamplight-54b12359
+result path: first live delta written (75e5bcf79c17); the launcher pulls /workspace/out/tier-sweep.live/
