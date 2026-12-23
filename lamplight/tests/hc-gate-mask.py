@@ -12,6 +12,7 @@ DEV = sys.argv[2] if len(sys.argv) > 2 else 'Vulkan0'
 WORK = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else tempfile.mkdtemp(prefix='hcgate-')
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(os.path.dirname(HERE))
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 VK = DEV.startswith('Vulkan')
 os.makedirs(WORK, exist_ok=True)
 

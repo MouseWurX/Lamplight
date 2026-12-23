@@ -13,6 +13,7 @@ BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: vk
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='replay-')
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(os.path.dirname(HERE))
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 SAYS = 'vk-graph-replay: replays'
 os.makedirs(WORK, exist_ok=True)
 os.environ.setdefault('GGML_VK_VISIBLE_DEVICES', '0')

@@ -468,7 +468,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0441 vk-short-rows | row lookups of short rows 16 at a time, F32/F16 four values per thread; I32 rows over 512 fixed (always on) | `GGML_VK_SHORT_ROWS=1` | off | - | Vulkan | card | upstream #34419 | next only |
 | 0442 vk-topk-regs | expert picking keeps its arrays in registers, Vulkan | `GGML_VK_TOPK_REGS=1` | off | - | Vulkan | card | upstream #33170 | next only |
 | 0443 concat-one-launch | joining tensors with an outer dimension in one launch, CUDA | `GGML_CUDA_CONCAT_BATCH=1` | off | - | CUDA | card | upstream #33463 | next only |
-| 0444 qsa-rows | Qwen 4's sparse attention reads lists of picked cells instead of a mask over the whole chat | `LLAMA_QSA_ROWS=1` | off | - | CPU, CUDA (Vulkan with 0445, 0446) | card | upstream #33007, Lamplight | next only |
+| 0444 qsa-rows | Qwen 4's sparse attention reads lists of picked cells instead of a mask over the whole chat (GUPPI: on for Qwen 4 with MTP on CUDA) | `LLAMA_GUPPI_QSA_ROWS=0`, `LLAMA_QSA_ROWS=1` | on (GUPPI, Qwen 4 with guess-ahead, CUDA) | - | CPU, CUDA (Vulkan with 0445, 0446) | card | upstream #33007, Lamplight | next only |
 | 0445 vk-fa-rows | flash attention over lists of chat rows, Vulkan | `GGML_VK_FA_ROWS=1` | off | - | Vulkan | card | upstream #33172 | next only |
 | 0446 vk-top-k-rows | lists of picked cells made in one kernel, padding skipped, taller tiles, Vulkan | `LLAMA_QSA_ROWS=1`, `GGML_VK_FA_ROWS=1` | off | - | Vulkan | card | upstream #34421 | next only |
 | 0447 sparse-quant-kv | sparse attention over an 8-bit or 4-bit chat memory converts only what it reads | `GGML_CUDA_SPARSE_QUANT_KV=1` | off | - | CUDA; Vulkan with 0445 | card | upstream #33682, #34421 | next only |

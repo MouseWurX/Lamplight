@@ -246,6 +246,24 @@ try:
     check(f'{name}: LLAMA_GUPPI_VK_MOE_FUSE=0 keeps the separate kernels', not fused(plan), plan.get('notes'))
     plan, t, d, _ = run(name + ', not asked', 18815, [], model=q4, env_more=vk)
     check(f'{name}: the expert layers are fused by default', fused(plan), plan.get('notes'))
+    # 0444: attention over lists of the picked cells on CUDA with one chat memory, on by default with the guesser, off elsewhere
+    name = 'Qwen 4 with its MTP head, CUDA'
+    cu = {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}
+    lists = lambda pl: any('LLAMA_QSA_ROWS=1' in n for n in pl.get('notes', []))
+    check('Qwen 4 with its MTP head, Vulkan: the attention keeps its mask', not lists(plan), plan.get('notes'))
+    plan, t, d, w = run(name + ', one slot', 18816, [], model=q4, env_more=cu)
+    check(f'{name}: the attention reads lists by default, words repeat', lists(plan) and w and w[0] is not None and w[0] == w[1], (plan.get('notes'), w))
+    # (the stand-in card can't run the lists' op, so the engine tries them and falls back; qsa-rows.py runs them)
+    check(f'{name}: the key reaches the brain', 'attention over the picked cells' in t, t[-800:])
+    plan, t, d, w = run(name + ', slots with one memory', 18819, ['-np', '4', '-kvu'], model=q4, env_more=cu)
+    check(f'{name}: slots with one memory read lists too, words repeat', lists(plan) and w and w[0] is not None and w[0] == w[1], (plan.get('notes'), w))
+    plan, t, d, _ = run(name + ', a memory per slot', 18820, ['-np', '4'], model=q4, env_more={**cu, 'LLAMA_GUPPI_SLOT_UNIFIED': '0'})
+    check(f'{name}: a memory per slot keeps the mask', not lists(plan), plan.get('notes'))
+    plan, t, d, _ = run(name + ', LLAMA_GUPPI_QSA_ROWS=0', 18817, [], model=q4, env_more={**cu, 'LLAMA_GUPPI_QSA_ROWS': '0'})
+    check(f'{name}: LLAMA_GUPPI_QSA_ROWS=0 keeps the mask', not lists(plan), plan.get('notes'))
+    plan, t, d, _ = run(name + ', most experts in RAM', 18818, [], model=q4, card_kib='20000', env_more=cu, want_drafts=False)
+    check(f'{name}: no lists once GUPPI turns the guesser off', 'MTP drafting off: only' in t and not lists(plan) and
+          'attention over the picked cells' not in t.split('MTP drafting off: only')[-1], (plan.get('notes'), t[-1500:]))
     # 0427: several slots share one chat floor (64K, at least 8K a slot) instead of 64K each (npc vkgap1, Dec 22: 8 slots
     # wrote 56 -> 92 tok/s on Vulkan); LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 gives each slot 64K again
     q4l = os.path.join(WORK, 'q4-mtp-long.gguf')  # a long native chat, so 64K a slot is more than the card holds

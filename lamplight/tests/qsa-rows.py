@@ -13,6 +13,7 @@ DEV = sys.argv[2] if len(sys.argv) > 2 else 'CPU'
 WORK = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else tempfile.mkdtemp(prefix='qsarows-')
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(os.path.dirname(HERE))
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 SAYS = 'attention over the picked cells enabled'
 os.makedirs(WORK, exist_ok=True)
 base = {k: v for k, v in os.environ.items() if k not in ('LLAMA_QSA_ROWS', 'GGML_VK_FA_ROWS', 'LLAMA_IDX_SLOT_POOLS')}
