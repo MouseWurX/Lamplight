@@ -873,6 +873,8 @@ struct llama_model {
     mutable struct ggml_tensor * output_sign = nullptr;
     mutable std::vector<std::shared_ptr<void>> output_sign_owned; // its ggml context and buffer
     bool make_output_sign() const;
+    bool can_output_sign() const; // Lamplight 0478: whether make_output_sign can copy this head
+    size_t output_sign_size() const; // Lamplight 0478: bytes of that copy, made or (in a measuring load) still to come
 
     // NVFP4 per-tensor scale2, input_scale for LM head
     struct ggml_tensor * output_s    = nullptr;

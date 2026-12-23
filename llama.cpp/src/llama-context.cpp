@@ -7027,6 +7027,27 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
             ret[buft].context += size;
         }
     }
+    // Lamplight 0478: what an MTP guesser puts on the card beside its chat and working memory: the brain's hidden rows
+    // (h_nextn, held by the brain's context) and the 1-bit draft head (0225). A measuring load makes neither, so its MTP
+    // context counts both. Before, GUPPI's plan missed them (196 MiB for Qwen 4 35B at step 2048)
+    if (buf_h_nextn_dev) {
+        ret[ggml_backend_buffer_get_type(buf_h_nextn_dev.get())].context += ggml_backend_buffer_get_size(buf_h_nextn_dev.get());
+    }
+    if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+        const ggml_tensor * w = model.output;
+        const char * dh = getenv("LLAMA_DRAFT_HEAD");
+        if (w && w->buffer && (model.output_sign != nullptr || (model.no_alloc() && !(dh && strcmp(dh, "full") == 0))) &&
+                !ggml_backend_buft_is_host(ggml_backend_buffer_get_type(w->buffer))) {
+            ret[ggml_backend_buffer_get_type(w->buffer)].context += model.output_sign_size();
+        }
+        ggml_backend_dev_t dev = model.dev_output();
+        // one trained head with its own chat memory reads the rows on the card (common_speculative, dev_rows)
+        if (model.no_alloc() && dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU &&
+                model.hparams.n_layer_nextn == 1 && model.arch != LLM_ARCH_GEMMA4_ASSISTANT) {
+            ret[ggml_backend_dev_buffer_type(dev)].context +=
+                (size_t) model.hparams.n_embd_out()*sizeof(float)*(cparams.n_batch + cparams.n_seq_max);
+        }
+    }
     if (model.no_alloc()) {
         for (size_t i = 0; i < backends.size(); ++i) {
             ggml_backend_t             backend = backends[i].get();
