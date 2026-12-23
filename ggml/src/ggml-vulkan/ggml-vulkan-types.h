@@ -1086,6 +1086,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_ssm_conv_back_f32;
     vk_pipeline pipeline_ssm_conv_state_f32[2][2]; // Lamplight 0418: [in place][window columns given]
     vk_pipeline pipeline_gdn_inputs_f32;
+    vk_pipeline pipeline_top_k_mask_f16; // Lamplight 0431
+    vk_pipeline pipeline_top_k_mask_f32;
     vk_pipeline pipeline_ssm_scan_back_f32;
     vk_pipeline pipeline_gated_delta_net_back_f32[2]; // [kda]
     vk_pipeline pipeline_opt_step_adamw_f32;

@@ -1740,6 +1740,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** drop it once `BASE` has #33707 and #33710 (keep the off keys if a card needs them).
 - **Tests:** `test-backend-ops -o DSV4_HC_POST` (`gate_prescaled` cases), `lamplight/tests/hc-gate-mask.py`.
 
+### 0431-vk-top-k-mask: Qwen 4's selection mask in one Vulkan kernel (GGML_VK_TOP_K_MASK=0 off)
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/top_k_mask.comp` (new; `top_k_mask_f16` / `_f32` in `vulkan-shaders-gen.cpp`); `ggml-vulkan-push-constants.h` `vk_op_top_k_mask_push_constants` (128 bytes at most) and its `init_pushconst_tensor_offsets`; `ggml-vulkan-types.h` `pipeline_top_k_mask_f16` / `_f32`; `ggml-vulkan.cpp` `ggml_vk_top_k_mask_on`, `ggml_vk_top_k_mask`, the TOP_K_MASK cases of `ggml_vk_build_graph` and `ggml_backend_vk_device_supports_op`.
+- **Relies on:** `build_qsa_sel` in `src/models/qwen4exp.cpp` uses the op only where the device says it supports it, and the small ops elsewhere.
+- **Words:** same bytes on software Vulkan as the small ops.
+- **Re-check on rebase:** upstream's own shader once `BASE` has it: keep the block tables per slot (`n_tab`, 0420) and the 16-byte fill.
+- **Tests:** `test-backend-ops -o TOP_K_MASK`, `lamplight/tests/hc-gate-mask.py`.
+
 ### 0427-guppi-slot-chat-floor: several chats share one chat memory (-kvu) with the one-chat floor
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`: right before `n_seq` is set, `slot_unified` (`n_parallel > 1`, not already `-kvu`, `b.exps_bytes > 0`, no `LLAMA_GUPPI_SLOT_UNIFIED=0`, no hand-set `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_SLOT_CHAT_FLOOR` > 0) sets `p.kv_unified = true`, so `n_seq` is 1 and the plan is the one-chat plan; where `chat_floor` is set, `slot_floor` (a memory per slot) shares one floor of `max(65536, per-slot x n_seq)`; both notes are pushed next to `plan["chat_floor"]`.
 - **Keys:** `LLAMA_GUPPI_SLOT_UNIFIED=0` a memory per slot (shared floor); `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0` the old 64K a slot; a hand-set `LLAMA_GUPPI_CHAT_FLOOR` keeps the old plan.

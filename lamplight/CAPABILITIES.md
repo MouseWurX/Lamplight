@@ -381,6 +381,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0417 gdn-fuse | a delta-net layer's conv state and inputs in the kernels that read them, CUDA (GGML_CUDA_GDN_FUSE=0 off) | `GGML_CUDA_GDN_FUSE=0` | on | - | all | card | upstream #33868, #34076, #34386 | next only |
 | 0418 vk-gdn-fuse | the same on Vulkan (GGML_VK_GDN_FUSE=0 off) | `GGML_VK_GDN_FUSE=0`, `LLAMA_GUPPI_STEP_SHARE` | on | - | Vulkan | card | Lamplight | next only |
 | 0430 hc-gate-fuse | sigmoid and scale inside the hyper-connection kernel when the input scale is shared (Qwen 4) | `GGML_CUDA_HC_GATE_FUSE=0`, `GGML_VK_HC_GATE_FUSE=0` | on | - | all | tests only (no card noted) | upstream #33707, #33710 | next only |
+| 0431 vk-top-k-mask | Qwen 4's selection mask in one Vulkan kernel | `GGML_VK_TOP_K_MASK=0` | on | - | Vulkan | tests only (no card noted) | upstream llama.cpp, Lamplight | next only |
 | 0419 vk-gdn-slots-cm | long steps with rollback slots on the chunked delta-net kernel (GGML_VK_GDN_SLOTS_CM=1) | `GGML_VK_GDN_SLOTS_CM=1` | off | - | Vulkan | card | Lamplight | next only |
 
 ## Loading, RAM and power
