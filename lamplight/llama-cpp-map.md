@@ -123,6 +123,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp`, `src/llama-context.cpp` a guesser in the main brain's compute buffers, `tools/server/server-guppi.cpp` its count (0466).
 - `ggml/src/ggml-vulkan/vulkan-shaders/gated_delta_net_cm2_v2.comp` newer delta-net shader for RTX cards, `GGML_VK_GDN_CM2_V2` (0467).
 - `src/models/aion.cpp`, `src/models/qwen3.cpp` Aion Instruct (0468).
+- `src/models/minicpm5-moe.cpp` MiniCPM5 MoE (0472).
 - `src/models/dflash.cpp`, `src/models/spark2-5.cpp` DSpark drafts for Spark 2.5, exact gelu (0471).
 - `src/models/minimax-m3.cpp` MiniMax M3.1, sparse layers listed in the file (0470).
 - `tools/server/server-guppi.cpp` GUPPI plan, before `n_seq` and at `chat_floor` (0427): several chats of a brain with experts share one chat memory (`p.kv_unified`) with the one-chat floor; with `LLAMA_GUPPI_SLOT_UNIFIED=0` one 64K floor shared by the slots (at least 8192 each).
