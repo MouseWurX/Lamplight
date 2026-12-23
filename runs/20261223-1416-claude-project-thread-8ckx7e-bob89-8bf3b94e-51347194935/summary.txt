@@ -1,0 +1,12 @@
+PASS - card size test, pod E (no card): every row ran (rows marked FAIL are results, see tier-sweep.md)
+result path: first live delta written (e59ec18f40cf); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: none
+pod: 8 vCPU, 754 GB RAM, disk free 80G, rate $?/h, cap $1.2
+engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob 413f09889ce86c889a1213285b76b86ca226b2cb pins lamplight-51b12359)
+Bob 1.5.256 at 413f09889ce86c889a1213285b76b86ca226b2cb, engine pin MouseWurX/Lamplight lamplight-54b12359
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+tcpu: STAND-IN for this row only (not a Bob default): LLAMA_KQ_MASK_POS=0 (Lamplight 54 -np 1 crash, fixed in PR 208)
+tcpu-cpu engine parts: note no engine output saved
+tcpu-cpu (No graphics card (processor only)): PASS
+table: tier-sweep.md
+TIER SWEEP DONE

@@ -10,3 +10,11 @@ engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob 413f09889ce86c889
 Bob 1.5.256 at 413f09889ce86c889a1213285b76b86ca226b2cb, engine pin MouseWurX/Lamplight lamplight-54b12359
 tool job: repo-h-find-photo (first of 12 held-out repo jobs)
 tcpu: STAND-IN for this row only (not a Bob default): LLAMA_KQ_MASK_POS=0 (Lamplight 54 -np 1 crash, fixed in PR 208)
+tcpu-cpu engine parts: note no engine output saved
+tcpu-cpu (No graphics card (processor only)): PASS
+table: tier-sweep.md
+TIER SWEEP DONE
+PASS pod E
+pin-done 14:41:35
+bench exited 14:41:40
+DONE 14:41:40
