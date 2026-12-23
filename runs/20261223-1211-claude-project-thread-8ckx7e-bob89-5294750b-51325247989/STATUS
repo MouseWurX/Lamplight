@@ -27,3 +27,6 @@ t12-sim: Bob got ready (Qwen3.6 35B-A3B, set big)
 t12-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
 t12-sim-vulkan engine parts: 0339 on, no long read went through it; 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
 t12-sim-vulkan (12 GB card (simulated)): PASS
+t12-sim-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
+t12-sim-cuda (12 GB card (simulated)): PASS
+t16-sim: simulated 16 GB: {"pid": 24604, "held_mib": 7732, "free_mib": 16381, "total_mib": 24114, "sim_mib": 16384.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA RTX A5000, 16384, 1
