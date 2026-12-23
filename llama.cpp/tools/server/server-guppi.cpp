@@ -985,6 +985,22 @@ void guppi_plan_load(common_params & p) {
         }
     }
 
+    // Lamplight 0476: on Vulkan a brain held whole on the card still needs room for the driver's own share of the card
+    // (memory outside our buffers, made the first time long-chat attention runs; vk-driver-mem notes, 0392). With the
+    // experts in RAM 0383/0392's fill spare holds it; with the whole brain on the card only the margin did. Bob's card-size
+    // test (handoffs #89, Dec 23, RTX A5000 24 GB, Qwen 4 GSQ-RCO IQ3_XXS + MTP, 228K q8_0 chat): the plan held 23147 MiB,
+    // the card peaked 926 MiB past it at 24073 MiB, 491 MiB free, under the live guard's 512, which capped the reading
+    // step at 256. So on Vulkan a whole-card plan keeps LLAMA_GUPPI_VK_WHOLE_SPARE_MIB (512) more free, taken from the chat
+    // (no expert cache to give up). A hand-set LLAMA_GUPPI_MARGIN_MIB wins; 0 turns it off.
+    const int64_t vk_whole_spare = on_vk && on_card && env_str("LLAMA_GUPPI_MARGIN_MIB").empty() ?
+        (int64_t) (std::max(0.0, env_num("LLAMA_GUPPI_VK_WHOLE_SPARE_MIB", 512)) * 1048576.0) : 0;
+    auto minus_spare = [&](const std::vector<int64_t> & v) {
+        std::vector<int64_t> o(v);
+        for (auto & x : o) {
+            x = std::max<int64_t>(0, x - vk_whole_spare);
+        }
+        return o;
+    };
     // all on the card if the brain fits with its native chat at the sharpest memory allowed; else the experts stay home
     if (on_card && b.exps_bytes > 0 && !experts_by_hand) {
         const auto layouts = guppi_layouts_for(b, target, false, floor_f16, false);
@@ -993,7 +1009,7 @@ void guppi_plan_load(common_params & p) {
         // 140 with MTP, where the 64K floor had sent its experts to RAM)
         const int64_t whole_min0 = std::min<int64_t>(chat_floor, (int64_t) env_num("LLAMA_GUPPI_WHOLE_CHAT_MIN", 32768) * n_seq);
         const int64_t whole_min  = shelf ? target : whole_min0; // with the shelf: the most room to move, the native chat with the experts in RAM lent its unused part
-        const bool fits_all = guppi_fits(guppi_predict(line, layouts.back(), whole_min, b.n_kv_layers), avail, 0);
+        const bool fits_all = guppi_fits(guppi_predict(line, layouts.back(), whole_min, b.n_kv_layers), minus_spare(avail), 0); // 0476
         if (!fits_all) {
             experts_home = true;
             // the first free entry of the padded list (arg.cpp pads it for the fit), keeping the end marker
@@ -1112,6 +1128,12 @@ void guppi_plan_load(common_params & p) {
         }
     } else if (experts_by_hand) {
         notes.push_back("placement overrides were given; GUPPI kept them");
+    }
+    if (vk_whole_spare > 0 && !experts_home) { // 0476: the whole brain stays on the card
+        margin += vk_whole_spare;
+        avail   = minus_spare(avail);
+        notes.push_back("Vulkan with the whole brain on the card: " + std::to_string(vk_whole_spare >> 20) +
+                        " MiB more of the card free for the driver's share (LLAMA_GUPPI_VK_WHOLE_SPARE_MIB; 0 off)");
     }
     if (shelf && !experts_home) {
         shelf = false; // the whole brain and its native chat fit: nothing to lend
