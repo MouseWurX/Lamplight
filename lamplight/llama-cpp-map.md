@@ -91,6 +91,8 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-cuda/template-instances/` (37 new files) and `ggml/src/ggml-vulkan/vulkan-shaders/` (25 new files) in all: kernel instances and shaders for our types and rounds.
 - `ggml/src/ggml-vulkan/vulkan-shaders/` (4 files): Vulkan shaders.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
+- `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes (Dec 8: `q4-heads.sh`/`q4-heads.py` make old/new Qwen 4 MTP-only files on the pod with `convert_hf_to_gguf.py --mtp` and `llama-quantize`, both unchanged).
+- `lamplight/tools/mtp-head-id.py`, `.github/workflows/mtp-head-id.yml` (0319): which MTP head a GGUF carries; no llama.cpp file changes.
 - `models/templates/nvidia-Nemotron-Labs-Cascade-3-30B-A3B.jinja` (0395): Nemotron-Labs Cascade 3's chat template (the brain runs on `nemotron_h_moe` unchanged); checked in `tests/test-chat.cpp`.
 - `conversion/nemotron.py`, `src/models/nemotron-h.cpp` (0396): cut Nemotron-H MoE brains (per-layer expert counts from config or router rows; the loader checks router rows against the count array).
 - `src/llama-kv-cache.cpp` (`tree_rounds`), `src/llama-memory-hybrid-idx.cpp` (`tree_pools`), `src/llama-batch.cpp`, `src/llama-graph.cpp`, `src/models/qwen4exp.cpp` (0412): guess trees on Qwen 4 (indexer pools per branch, n-grams of ancestors, the n-gram convolution's own window) and rounds that grow over several decodes.
@@ -104,7 +106,6 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`).
 - `tools/server/server-guppi.cpp` GUPPI plan, before `n_seq` and at `chat_floor` (0427): several chats of a brain with experts share one chat memory (`p.kv_unified`) with the one-chat floor; with `LLAMA_GUPPI_SLOT_UNIFIED=0` one 64K floor shared by the slots (at least 8192 each).
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
-- `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
