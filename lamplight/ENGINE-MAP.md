@@ -2270,6 +2270,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check:** RunPod's GraphQL `gpuTypes { securePrice communityPrice }` and the v2 pod answer's `cost.perHour`.
 - **Tests:** `node lamplight/tests/standin-life.mjs <checkout>`; `node lamplight/tests/standin-cards.mjs <checkout>`.
 
+### 0480-standin-host-log: each stand-in pod logs its host (no engine change)
+- **Where:** `lamplight/bench/standin/start.sh` `host_log()` and the `host-pcie.csv` sampler, before `pod-bench.sh` starts.
+- **Out:** `host.txt` and `host-pcie.csv` in the pod's output (so in `out.tgz` on standin-results), one `host:` line in STATUS.
+- **Safety:** read-only checks; `bandwidthTest` only if the image has it, 60 s at most. Nothing leaves the pod but the results.
+- **Tests:** the function was run in this container (CPU and RAM lines); the PCIe lines show on the next card pod (unproven in our lab, as we have yet to test).
+
 ### 0458-standin-cpu-disk: a CPU pod asks for 80 GB of container disk (no engine change)
 - **Where:** `lamplight/bench/standin/dispatch.mjs` `rent`: the POST's `disk` (80 for `cpu:` cards, 90 for cards).
 - **Re-check:** RunPod's CPU pod disk limit (HTTP 400 "Container Disk must be less than or equal to 80", Dec 23).
