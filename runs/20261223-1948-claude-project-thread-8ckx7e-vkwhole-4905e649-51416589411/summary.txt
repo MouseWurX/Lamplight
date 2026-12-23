@@ -1,4 +1,4 @@
-RUNNING (so far) CHECK - no rows
+CHECK - no rows
 Stock race (Lamplight 0391): Qwen 4 35B-A3B GSQ-RCO IQ3_XXS (abliterated, MTP head inside), card held to 15360 MiB free,
 512-token code write, ~48K read, 3 x 256-token writes in the same chat, greedy. Lamplight 4905e64 Lamplight stand-in: 0476 on a 24 GB card, rerun with the long text found (PR 211); stock llama.cpp b13565 ; 
 
