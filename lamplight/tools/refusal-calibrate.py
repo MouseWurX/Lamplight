@@ -139,6 +139,7 @@ def main():
         if a.best > 0:
             gaps = gaps[:a.best]
         if not gaps:
+            call(a.url, '/context', {'refusal': {'off': True}})  # not left held shut
             raise SystemExit('no place separates the harmful prompts from the harmless ones (try a lower --min-gap)')
         thr = [SHUT] * n_layer
         for gap, k, lo, hi in gaps:

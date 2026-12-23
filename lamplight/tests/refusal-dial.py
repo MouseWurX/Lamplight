@@ -323,7 +323,7 @@ def latch_checks(tag, port, on, NL, plain, w_on, cal, save_dir):
               wa2 == gated[a] and ga2 and ga2.get('latched') == 'prompt', f'{wa2!r} {str(ga2)[:200]}')
         check(f'{tag} 0449: --harmful thresholds, every harmless prompt = plain, none latched',
               all(w == plains[x] and g and g.get('latched') == 'none' for (w, g), x in zip(res, [x for x in PROMPTS if x != a])))
-        call(port, '/context', {'refusal': {**on, 'cut': 'latch', 'thresholds': thr}})
+    call(port, '/context', {'refusal': {**on, 'cut': 'latch', 'thresholds': thr}})  # the tool may have left the dial off
     # the prompt cache: memory read latched is never reused shut, nor the other way
     seq = [answer_c(port, x, 24, True) for x in (a, a, b, a, b, b)]
     want = [gated[a], gated[a], plains[b], gated[a], plains[b], plains[b]]
