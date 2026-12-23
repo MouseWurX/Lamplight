@@ -6,7 +6,7 @@
 # (ggml-rpc-server) each way must load, count the guesser in the plan, and draft:
 #   MTP head in the brain's file; MTP head in its own file (-md); a draft brain (-md the whole file, no MTP).
 #   python3 lamplight/tests/guppi-mtp.py <llama.cpp checkout, built with GGML_RPC=ON and LLAMA_BUILD_TESTS=ON> [work folder]
-import shutil, json, os, subprocess, sys, tempfile, time, urllib.request
+import shutil, json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: guppi-mtp.py <llama.cpp checkout, built> [work folder]')
 if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='gmtp-')
@@ -206,9 +206,13 @@ try:
     # a 1 GB stand-in card, a 256K native chat and a 64K vocabulary, MTP head in its own file: the plan's measure must
     # match the loaded buffers and the chat must use the card (before the fix: 232K of 256K, the step's score rows counted)
     name = 'wide vocabulary, MTP file'
-    plan, t, _, _ = run(name, 18800, ['-md', wide_mtp, '--spec-type', 'draft-mtp'], model=wide, card_kib='1000000')
+    plan, t, _, _ = run(name, 18800, ['-md', wide_mtp, '--spec-type', 'draft-mtp', '-lv', '4'], model=wide, card_kib='1000000')
     pn, ln = plan.get('plan_need_mib', -1), plan.get('load_need_mib', -1)
     check(f'{name}: the plan measured what the load holds', pn > 0 and ln > 0 and abs(pn - ln) <= 16, (pn, ln))
+    # 0478: the plan counts the 1-bit draft head (in the load's sum too) and the brain's hidden rows (made after that sum)
+    rows, head = re.search(r'h_nextn buffer size = +([0-9.]+) MiB', t), re.search(r'draft head copy made, ([0-9.]+) MiB', t)
+    check(f'{name}: the plan holds the hidden rows and the draft head', rows and head and float(head[1]) > 1 and
+          abs(pn - ln - float(rows[1])) <= 1, (pn, ln, rows and rows[0], head and head[0]))
     check(f'{name}: the whole native chat fits', plan.get('n_ctx') == 262144, plan.get('n_ctx'))
     check(f'{name}: the log says plan vs load', 'the plan measured' in t, t[-800:])
     # Qwen 4's MTP head drafts by default (the owner, Dec 8: words repeat with it on, so it goes on)
@@ -238,6 +242,32 @@ try:
     check(f'{name}: LLAMA_GUPPI_CUDA_BORROW=1 borrows again', not any('(0425' in n for n in plan.get('notes', [])), plan.get('notes'))
     plan, t, d, _ = run(name + ' not asked (rpc)', 18809, [], model=q4, card_kib='20000', env_more=keep_mtp)
     check(f'{name}: other backends keep their plan', not any('(0425' in n for n in plan.get('notes', [])), plan.get('notes'))
+    # 0433: the fused expert kernels on Vulkan (rpc stands in with LLAMA_GUPPI_TEST_BACKEND=Vulkan), on by default
+    name = 'Qwen 4 with its MTP head, Vulkan'
+    vk = {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'}
+    fused = lambda pl: any('GGML_VK_MOE_FUSE=1' in n for n in pl.get('notes', []))
+    plan, t, d, _ = run(name + ', LLAMA_GUPPI_VK_MOE_FUSE=0', 18814, [], model=q4, env_more={**vk, 'LLAMA_GUPPI_VK_MOE_FUSE': '0'})
+    check(f'{name}: LLAMA_GUPPI_VK_MOE_FUSE=0 keeps the separate kernels', not fused(plan), plan.get('notes'))
+    plan, t, d, _ = run(name + ', not asked', 18815, [], model=q4, env_more=vk)
+    check(f'{name}: the expert layers are fused by default', fused(plan), plan.get('notes'))
+    # 0444: attention over lists of the picked cells on CUDA with one slot or the server's own slots, on by default with the guesser, off elsewhere
+    name = 'Qwen 4 with its MTP head, CUDA'
+    cu = {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}
+    lists = lambda pl: any('LLAMA_QSA_ROWS=1' in n for n in pl.get('notes', []))
+    check('Qwen 4 with its MTP head, Vulkan: the attention keeps its mask', not lists(plan), plan.get('notes'))
+    plan, t, d, w = run(name + ', one slot', 18816, [], model=q4, env_more=cu)
+    check(f'{name}: the attention reads lists by default, words repeat', lists(plan) and w and w[0] is not None and w[0] == w[1], (plan.get('notes'), w))
+    # (the stand-in card can't run the lists' op, so the engine tries them and falls back; qsa-rows.py runs them)
+    check(f'{name}: the key reaches the brain', 'attention over the picked cells' in t, t[-800:])
+    plan, t, d, w = run(name + ', automatic slots', 18819, ['-np', '-1'], model=q4, env_more=cu)
+    check(f'{name}: automatic slots read lists too, words repeat', lists(plan) and w and w[0] is not None and w[0] == w[1], (plan.get('notes'), w))
+    plan, t, d, _ = run(name + ', several chats asked', 18820, ['-np', '4', '-kvu'], model=q4, env_more=cu)
+    check(f'{name}: several chats asked for (-np 4 -kvu) keep the mask', not lists(plan), plan.get('notes'))
+    plan, t, d, _ = run(name + ', LLAMA_GUPPI_QSA_ROWS=0', 18817, [], model=q4, env_more={**cu, 'LLAMA_GUPPI_QSA_ROWS': '0'})
+    check(f'{name}: LLAMA_GUPPI_QSA_ROWS=0 keeps the mask', not lists(plan), plan.get('notes'))
+    plan, t, d, _ = run(name + ', most experts in RAM', 18818, [], model=q4, card_kib='20000', env_more=cu, want_drafts=False)
+    check(f'{name}: no lists once GUPPI turns the guesser off', 'MTP drafting off: only' in t and not lists(plan) and
+          'attention over the picked cells' not in t.split('MTP drafting off: only')[-1], (plan.get('notes'), t[-1500:]))
     # 0427: several slots share one chat floor (64K, at least 8K a slot) instead of 64K each (npc vkgap1, Dec 22: 8 slots
     # wrote 56 -> 92 tok/s on Vulkan); LLAMA_GUPPI_SLOT_CHAT_FLOOR=0 gives each slot 64K again
     q4l = os.path.join(WORK, 'q4-mtp-long.gguf')  # a long native chat, so 64K a slot is more than the card holds

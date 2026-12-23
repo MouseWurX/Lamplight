@@ -9,6 +9,7 @@
 #   0366 (run 4): i1 h1 + LLAMA_MOE_CACHE_IN_GRAPH=1, i2 g2 + it, gv Vulkan GUPPI -lm none, iv gv + it
 #   0366 (run 6): i3/i4 i1 with 8/32 fill blocks, iw iv with 32 fill workgroups (how wide the bus read must be)
 #   0371 (run 7): gp GUPPI default where 0109 does not register (as on a desktop where it doesn't fit); v1 is Vulkan's
+#   0421 (Dec 23, slow prompt reads pinned): d1 GUPPI default -lv 4, gi d1 without the in-graph lookup, gb d1 without borrowed steps
 # Greedy, the stand-in client's prompts a b c (512 words out), one warm-up, a fresh server per row.
 # Words: l2, r1, x2 must equal l1's and r2 l2's; the others are compared and reported only.
 set -uo pipefail
@@ -46,6 +47,20 @@ vulkaninfo --summary > "$OUT/vulkaninfo.txt" 2>&1
 HAVE_VK=0; grep -q 'PHYSICAL_DEVICE_TYPE_DISCRETE_GPU' "$OUT/vulkaninfo.txt" && HAVE_VK=1
 { echo "vulkan device: $HAVE_VK"; echo "cores: $(nproc)"; grep -E 'MemTotal|MemAvailable' /proc/meminfo; df -h /workspace | tail -1; } >> "$OUT/gpu.txt"
 cat "$OUT/gpu.txt"
+
+# the container's own memory limit, before anything costs time (Dec 23: a pod restarted out of memory after its build,
+# $0.97 and no results): every Lamplight row with the experts in RAM locks the 53 GB file's experts (pinned or
+# registered), stock and chonk pin them too, so a container under NC_NEED_GIB (64) stops here with a clear message
+RAMK=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+CGL=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null)
+case "$CGL" in ""|max|*[!0-9]*) ;; *) [ $((CGL / 1024)) -lt "$RAMK" ] && RAMK=$((CGL / 1024));; esac
+RAMG=$(( RAMK / 1024 / 1024 )); NEEDG=${NC_NEED_GIB:-64}
+echo "container memory: $RAMG GiB (limit ${CGL:-none}), the rows need $NEEDG GiB" | tee -a "$OUT/gpu.txt"
+phase "nc-ram-${RAMG}g"
+if [ "$RAMG" -lt "$NEEDG" ]; then
+  echo "the container has $RAMG GiB of memory, the rows need $NEEDG GiB (the experts are locked in RAM): stopped before the build" > "$OUT/too-small.txt"
+  phase nc-too-small; cat "$OUT/too-small.txt"; exit 0
+fi
 
 # the model first (the longest wait), alongside the builds
 M="$W/model.gguf"; D="$W/mtp.gguf"
@@ -149,6 +164,13 @@ for r in $NC_ROWS; do case $r in
   h3) run h3 "$LC" "LLAMA_GUPPI=0 $DG LLAMA_MOE_ROUTE_AHEAD=1" $HA -lm none -lv 4 ;;
   g2) run g2 "$LC" "$G $DG" -lm none ;;
   gp) run gp "$LC" "$G $DG LLAMA_MOE_REGISTER_RAM=0" -lv 4 ;;
+  gi) run gi "$LC" "$G $DG LLAMA_GUPPI_IN_GRAPH=0" -lv 4 ;;
+  gb) run gb "$LC" "$G $DG LLAMA_MOE_CACHE_BORROW=0" -lv 4 ;;
+  # pinned experts as on a host whose driver refuses registration (0421 test key): GUPPI default (0422: own step),
+  # the old borrowed steps, and no in-graph lookup, against h1 (pinned by hand), to find the slow pinned read
+  p1) run p1 "$LC" "$G $DG LLAMA_GUPPI_TEST_REGISTER_REFUSED=1" -lv 4 ;;
+  p2) run p2 "$LC" "$G $DG LLAMA_GUPPI_TEST_REGISTER_REFUSED=1 LLAMA_GUPPI_CUDA_BORROW=1" -lv 4 ;;
+  p3) run p3 "$LC" "$G $DG LLAMA_GUPPI_TEST_REGISTER_REFUSED=1 LLAMA_GUPPI_IN_GRAPH=0" -lv 4 ;;
   i1) run i1 "$LC" "LLAMA_GUPPI=0 $DG LLAMA_MOE_CACHE_IN_GRAPH=1" $HA -lm none -lv 4 ;;
   i2) run i2 "$LC" "$G $DG LLAMA_MOE_CACHE_IN_GRAPH=1" -lm none -lv 4 ;;
   gv) [ "$HAVE_VK" = 1 ] && run gv "$LV" "$G" -lm none ;;

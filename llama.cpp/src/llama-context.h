@@ -182,6 +182,16 @@ struct llama_context {
                 int32_t   n_embd,
                    bool   gated);
 
+    // Lamplight 0440 refusal-gate-threshold
+    bool set_adapter_cvec_gate_thresholds(const float * thr, size_t n_place, bool whole);
+    int32_t get_adapter_cvec_gate_stats(llama_seq_id seq, int64_t * n_tok, int64_t * n_open,
+                                        int64_t * open_place, float * c_max, size_t n_place) const;
+    void reset_adapter_cvec_gate_stats(llama_seq_id seq);
+    // Lamplight 0449 refusal-gate-latch
+    void set_adapter_cvec_gate_latch(bool on);
+    void set_adapter_cvec_gate_seq_latched(llama_seq_id seq, bool latched);
+    llama_pos get_adapter_cvec_gate_first_open(llama_seq_id seq, llama_pos from, int32_t * place) const;
+
     bool set_expert_mask(const uint8_t * keep, size_t len);
 
     int32_t set_expert_used(const int32_t * used, size_t n);
@@ -301,6 +311,19 @@ private:
     // async-copy enabled layer-input tensors (per cparams.output_layer_inp)
     // from backend into host-side embd_layer_inp buffers
     bool extract_layer_inputs(const llm_graph_result * res, size_t token_offset, size_t n_tokens);
+
+    // Lamplight 0440 refusal-gate-threshold: per sequence, what the refusal gate did since the last reset
+    // Kept by position, so a position run again (a guessed word checked again, a word thrown away and replaced)
+    // counts once, as its last run; positions past the sequence's end (thrown-away guesses) are left out when read.
+    struct gate_seq_stats {
+        std::vector<uint8_t>  seen;      // per position: went through the gate
+        std::vector<uint64_t> open;      // per position: one bit per place where the gate opened (n_words each)
+        std::vector<float>    c_max;     // per place: the highest lean seen (thrown-away guesses included)
+        size_t n_words = 0;
+    };
+    std::map<llama_seq_id, gate_seq_stats> gate_stats;
+    std::vector<float> gate_buf;
+    void gate_count(const llm_graph_result * res, const llama_ubatch & ubatch);
 
     // (re)allocate the device buffer for cparams.embeddings_layer_inp_dev
     void layer_inp_dev_alloc();

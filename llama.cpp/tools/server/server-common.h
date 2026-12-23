@@ -452,6 +452,9 @@ struct server_slot_stats {
     // Lamplight 0175: the live guard's state at the end of the reply (null when LLAMA_LIVE_GUARD is not set)
     json live_guard;
 
+    // Lamplight 0440: what the refusal gate did in this reply (null when the dial is off)
+    json refusal_gate;
+
     // these are absolute timestamps (in us)
     // note: must be signed - they are subtracted before the later ones are set
     int64_t t_start       = 0;

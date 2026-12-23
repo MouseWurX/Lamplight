@@ -5004,15 +5004,13 @@ uint32_t llama_model_get_tok_embd_rows(const struct llama_model * model, const l
 // Lamplight 0225: the 1-bit copy of the head that drafts score every token with (FLYX's two-stage draft head,
 // github.com/enwove/flyx draft_head.cu, Apache-2.0: signs with one scale of mean |w| a group). Made once, in row
 // chunks (the head as float32 would be several GB), in the head's own buffer type.
-bool llama_model::make_output_sign() const {
-    if (output_sign) {
-        return true;
-    }
-    ggml_tensor * w = output;
-    if (w == nullptr || w->buffer == nullptr || w->data == nullptr || !output_bands.empty() || output_s != nullptr || ggml_n_dims(w) != 2) {
+// Lamplight 0478: split from make_output_sign, so a measuring load (no_alloc) can count the copy
+bool llama_model::can_output_sign() const {
+    const ggml_tensor * w = output;
+    if (w == nullptr || w->buffer == nullptr || !output_bands.empty() || output_s != nullptr || ggml_n_dims(w) != 2) {
         return false;
     }
-    const int64_t K = w->ne[0], N = w->ne[1];
+    const int64_t K = w->ne[0];
     const auto * tt = ggml_get_type_traits(w->type);
     if (K % ggml_blck_size(GGML_TYPE_Q1_0) != 0 || (w->type != GGML_TYPE_F32 && tt->to_float == nullptr) || !ggml_is_contiguous(w)) {
         return false;
@@ -5023,6 +5021,28 @@ bool llama_model::make_output_sign() const {
         bname.find("FLYX") != std::string::npos) {
         return false; // repacked weights can't be read back (FLYX packs its own layout)
     }
+    return true;
+}
+
+size_t llama_model::output_sign_size() const {
+    if (output_sign) {
+        return ggml_nbytes(output_sign);
+    }
+    return can_output_sign() ? ggml_row_size(GGML_TYPE_Q1_0, output->ne[0])*output->ne[1] : 0;
+}
+
+bool llama_model::make_output_sign() const {
+    if (output_sign) {
+        return true;
+    }
+    if (!can_output_sign() || output->data == nullptr) {
+        return false;
+    }
+    ggml_tensor * w = output;
+    const int64_t K = w->ne[0], N = w->ne[1];
+    const auto * tt = ggml_get_type_traits(w->type);
+    ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(w->buffer);
+    const std::string bname = ggml_backend_buft_name(buft);
     ggml_init_params ip = { ggml_tensor_overhead() * 2, nullptr, true };
     ggml_context * ctx = ggml_init(ip);
     if (!ctx) {

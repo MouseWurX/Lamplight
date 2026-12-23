@@ -178,6 +178,9 @@ json server_slot_stats::to_json() const {
     if (!live_guard.is_null()) {
         base["live_guard"] = live_guard; // Lamplight 0175
     }
+    if (!refusal_gate.is_null()) {
+        base["refusal_gate"] = refusal_gate; // Lamplight 0440
+    }
 
     return base;
 }

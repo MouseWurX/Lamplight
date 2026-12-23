@@ -52,6 +52,8 @@ struct llama_cparams {
     bool auto_ftkm;
     bool fused_kv_rows;      // unified cache: attend to the cells of each sequence only (ggml_flash_attn_ext_rows)
     bool auto_fkvr;
+    bool qsa_rows;           // Lamplight 0444: Qwen 4 attends to the picked cells through row lists, not an n_kv-wide mask
+    bool auto_fqr;
     bool no_perf;
     bool keep_expert_ids = false; // Lamplight: keep every layer's expert picks until the step ends
     // Lamplight: with keep_expert_ids, per layer a tensor that each step copies its picks into ([k, n_ubatch] i32,
