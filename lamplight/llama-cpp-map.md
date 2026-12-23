@@ -113,6 +113,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
+- `lamplight/bench/standin/dispatch.mjs` (0453): a chosen-card pod with its own cap lives cap / (real price + disk); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `tools/act-dump/act-dump.cpp` (0315; 0327 `--act-tensors` per-expert files, `--act-step`; 0332 qwen4exp `l_last` hc mean, `--act-at in` = `layer_inp`) and the `ffn_moe_in` name in `build_moe_ffn` (0327).
 - `src/llama-adapter.{h,cpp}` (0326): `llama_adapter_lora::moe_heal`, read from `adapter.lora.moe_heal`; `src/llama-graph.{h,cpp}` `llm_graph_lora_moe` and `build_lora_mm_id`'s new `lm` argument; `src/llama-moe-cache.{h,cpp}` `get_own_mask`, `get_standin_heal`, `llama_moe_lora_share_on`, `llama_moe_standin_heal_mode`, `llama_moe_lora_is_heal`: LoRAs next to the processor share, and heal adapters for expert stand-ins.

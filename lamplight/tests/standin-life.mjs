@@ -1,0 +1,83 @@
+// Lamplight 0453 test: how long the stand-in dispatcher lets a pod live, run offline against a pretend RunPod.
+// The real dispatch.mjs runs once (ONCE=1) on a local git origin with one queued request, with its RunPod calls sent to
+// a local server. One "minute" is MIN_MS (200 ms) so the caps end in seconds. The pretend pods never say DONE, so every
+// pod must be deleted by the dispatcher's own cost cap.
+//   node lamplight/tests/standin-life.mjs <checkout>
+// Checks: a pod with its own cap on its own cards lives cap / (listed price + disk) and is told so (CAP_MIN); a card
+// listed over $1.50/h is skipped before renting; no listed price (a CPU pod, or the lookup fails) = the old cap / $1.50;
+// a card request without its own cap keeps the old life; a cap over $4 is cut to $4; every pod is deleted at its cap.
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs"; import http from "node:http"; import os from "node:os"; import path from "node:path";
+const root = path.resolve(process.argv[2] || ".");
+const disp = path.join(root, "lamplight/bench/standin/dispatch.mjs");
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "standin-life-"));
+const git = (d, ...a) => execFileSync("git", ["-C", d, "-c", "user.name=t", "-c", "user.email=t@localhost", ...a], { encoding: "utf8" });
+let fails = 0; const check = (n, ok, why = "") => { console.log((ok ? "PASS " : "FAIL ") + n + (ok ? "" : ` (${why})`)); fails += !ok; };
+
+// the origin: standin-queue with one request (four card groups), standin-results empty
+const origin = path.join(tmp, "origin.git"); execFileSync("git", ["init", "-q", "--bare", origin]);
+const work = path.join(tmp, "work"); fs.mkdirSync(work); git(work, "init", "-q"); git(work, "remote", "add", "origin", origin);
+git(work, "checkout", "-q", "--orphan", "standin-results"); fs.writeFileSync(path.join(work, "README"), "results\n");
+git(work, "add", "-A"); git(work, "commit", "-qm", "results"); git(work, "push", "-q", "origin", "standin-results");
+git(work, "checkout", "-q", "--orphan", "standin-queue"); git(work, "rm", "-q", "-rf", "."); fs.mkdirSync(path.join(work, "requests"));
+const req = { run: "77", branch: "claude/life-test", ref: "abc12345", runs: "kit:pinned", queued: new Date().toISOString(),
+  card: "3090|a5000@0.5, none@0.5, a40@0.5, 4090, l4@9" };
+fs.writeFileSync(path.join(work, "requests", "77.json"), JSON.stringify(req)); git(work, "add", "-A"); git(work, "commit", "-qm", "q"); git(work, "push", "-q", "origin", "standin-queue");
+
+// the pretend RunPod: listed prices, real prices, pods that never finish
+const listed = { "NVIDIA GeForce RTX 3090": 2.0, "NVIDIA RTX A5000": 1.0, "NVIDIA GeForce RTX 4090": 0.7, "NVIDIA L4": 1.4 };   // A40: lookup fails
+const real = { "NVIDIA RTX A5000": 1.0, "NVIDIA A40": 0.44, "NVIDIA GeForce RTX 4090": 0.7, "NVIDIA L4": 1.4, cpu: 0.2 };
+const pods = new Map(); let n = 0; const asked = [];
+const srv = http.createServer((q, r) => {
+  let body = ""; q.on("data", (d) => (body += d)); q.on("end", () => {
+    const send = (code, o) => { r.writeHead(code, { "content-type": "application/json" }); r.end(typeof o === "string" ? o : JSON.stringify(o)); };
+    if (q.url === "/graphql") {
+      const s = JSON.parse(body).query;
+      if (/clientBalance/.test(s)) return send(200, { data: { myself: { clientBalance: 470, currentSpendPerHr: 0 } } });
+      const id = (s.match(/id: "([^"]+)"/) || [])[1];
+      if (id === "NVIDIA A40") return send(200, { errors: [{ message: "nope" }] });
+      return send(200, { data: { gpuTypes: listed[id] ? [{ id, securePrice: listed[id], communityPrice: listed[id] }] : [] } });
+    }
+    if (q.method === "POST" && q.url === "/v2/pods") {
+      const b = JSON.parse(body), card = b.gpu ? b.gpu.id : "cpu"; asked.push(card);
+      const id = `pod${++n}`; pods.set(id, { card, cap_min: +b.env.CAP_MIN, name: b.name, t0: Date.now(), deleted: null });
+      return send(201, { id, cost: { perHour: real[card] ?? 0.5 } });
+    }
+    const m = q.url.match(/^\/v2\/pods\/(\w+)$/);
+    if (m) { const p = pods.get(m[1]); if (q.method === "DELETE") { if (p && !p.deleted) p.deleted = Date.now(); return send(200, {}); }
+      return send(200, { desiredStatus: p && p.deleted ? "TERMINATED" : "RUNNING" }); }
+    if (/^\/pod\/\w+\/STATUS$/.test(q.url)) return send(200, "booting 00:00\nrunning 00:01\n");
+    if (/\/pod-bench\.sh$/.test(q.url)) return send(200, "compute_cap CARCH");
+    return send(404, "no");
+  });
+});
+await new Promise((ok) => srv.listen(0, "127.0.0.1", ok));
+const base = `http://127.0.0.1:${srv.address().port}`;
+const MIN_MS = 200;
+const env = { ...process.env, RUNPOD_API_KEY: "test", REST_URL: `${base}/v2`, GQL_URL: `${base}/graphql`, POD_URL: `${base}/pod/{id}`,
+  KIT_URL: `${base}/kit`, LIMIT_URL: `${base}/limit`, GIT_URL: origin, STANDIN_HOME: path.join(tmp, "home"), SELF_UPDATE: "0", ONCE: "1",
+  POLL_S: "1", STEP_MS: "100", MIN_MS: String(MIN_MS), NPC_WAIT_MIN: "0", MAX_PODS: "5", CPU_FLAVORS: "cpu5c:8" };
+const t0 = Date.now();
+const kid = spawn(process.execPath, [disp], { env, stdio: ["ignore", "pipe", "pipe"] });
+let out = ""; kid.stdout.on("data", (d) => (out += d)); kid.stderr.on("data", (d) => (out += d));
+const killer = setTimeout(() => kid.kill("SIGKILL"), 120000);
+const code = await new Promise((ok) => kid.on("exit", ok)); clearTimeout(killer); srv.close();
+fs.writeFileSync(path.join(tmp, "dispatch.out"), out);
+
+const byRun = (r) => [...pods.values()].find((p) => p.name === `lamplight-standin-77${r}`);
+const lived = (p) => (p && p.deleted ? (p.deleted - p.t0) / MIN_MS : NaN);   // in test minutes
+const c1 = byRun("c1"), c2 = byRun("c2"), c3 = byRun("c3"), c4 = byRun("c4"), c5 = byRun("c5");
+check("dispatcher ran once and exited", code === 0, `exit ${code}, log in ${tmp}/dispatch.out`);
+check("3090 listed over $1.50/h: skipped before renting, A5000 rented", !asked.includes("NVIDIA GeForce RTX 3090") && c1 && c1.card === "NVIDIA RTX A5000", asked.join());
+const want1 = Math.floor(0.5 / (1.0 + 0.015) * 60);   // 29, the old life was 0.5 / 1.5 * 60 = 20
+check(`own cap by listed price: pod told CAP_MIN ${want1}`, c1 && c1.cap_min === want1, c1 && c1.cap_min);
+check("own cap by price: deleted at its cap, not before, not long after", lived(c1) > want1 && lived(c1) < want1 + 6, lived(c1).toFixed(1));
+check("CPU pod (no listed price): old life 20, deleted near 22", c2 && c2.cap_min === 20 && lived(c2) > 20 && lived(c2) < 26, c2 && `${c2.cap_min} ${lived(c2).toFixed(1)}`);
+check("price lookup fails: old life", c3 && c3.cap_min === 20 && lived(c3) > 20 && lived(c3) < 26, c3 && `${c3.cap_min} ${lived(c3).toFixed(1)}`);
+check("card request without its own cap: old life (default $1.50 / $1.50 = 60)", c4 && c4.cap_min === 60 && lived(c4) > 60 && lived(c4) < 66, c4 && `${c4.cap_min} ${lived(c4).toFixed(1)}`);
+const want5 = Math.floor(4 / (1.4 + 0.015) * 60);
+check(`a $9 cap is cut to $4 (L4 told ${want5})`, c5 && c5.cap_min === want5, c5 && c5.cap_min);
+check("every pod deleted", [...pods.values()].every((p) => p.deleted), [...pods.values()].map((p) => `${p.name}:${!!p.deleted}`).join());
+check("the log names the price-based life", /life at most 29 min \(cap \$0\.5 \/ \(\$1 \+ \$0\.015 disk\) per hour\)/.test(out));
+console.log(`(${((Date.now() - t0) / 1000).toFixed(0)} s; files in ${tmp})`);
+console.log(fails ? `${fails} FAILED` : "ALL PASS"); process.exit(fails ? 1 : 0);
