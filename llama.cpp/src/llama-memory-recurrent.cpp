@@ -485,7 +485,8 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_memory_recurrent::memory_brea
 }
 
 llama_memory_context_ptr llama_memory_recurrent::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
-    do {
+    // Lamplight 0477: a second pass, one sequence set per ubatch, when the first one would lose rollback snapshots (see prepare)
+    for (const bool alone : { false, true }) {
         balloc.split_reset();
 
         std::vector<llama_ubatch> ubatches;
@@ -501,7 +502,7 @@ llama_memory_context_ptr llama_memory_recurrent::init_batch(llama_batch_allocr &
                 // [TAG_RECURRENT_ROLLBACK_SPLITS]
                 // the trailing (1 + n_rs_seq) tokens of each seq must stay in the same ubatch
                 //   so that the rollback snapshots remain valid
-                ubatch = balloc.split_equal(n_ubatch, true, n_rs_seq > 0 ? n_rs_seq + 1 : 0);
+                ubatch = balloc.split_equal(n_ubatch, true, n_rs_seq > 0 ? n_rs_seq + 1 : 0, alone ? 1 : 0);
             }
 
             if (ubatch.n_tokens == 0) {
@@ -516,12 +517,16 @@ llama_memory_context_ptr llama_memory_recurrent::init_batch(llama_batch_allocr &
             break;
         }
 
-        if (!prepare(ubatches)) {
+        bool rs_lost = false;
+        if (!prepare(ubatches, &rs_lost)) {
             break;
+        }
+        if (rs_lost && !alone) {
+            continue;
         }
 
         return std::make_unique<llama_memory_recurrent_context>(this, std::move(ubatches));
-    } while (false);
+    }
 
     return std::make_unique<llama_memory_recurrent_context>(LLAMA_MEMORY_STATUS_FAILED_PREPARE);
 }
@@ -537,7 +542,7 @@ llama_memory_context_ptr llama_memory_recurrent::init_update(llama_context * lct
     return std::make_unique<llama_memory_recurrent_context>(LLAMA_MEMORY_STATUS_NO_UPDATE);
 }
 
-bool llama_memory_recurrent::prepare(const std::vector<llama_ubatch> & ubatches) {
+bool llama_memory_recurrent::prepare(const std::vector<llama_ubatch> & ubatches, bool * rs_lost) {
     // simply remember the full state because it is very small for this type of cache
     // TODO: optimize
     auto org_cells = cells;
@@ -546,10 +551,27 @@ bool llama_memory_recurrent::prepare(const std::vector<llama_ubatch> & ubatches)
 
     bool success = true;
 
+    std::vector<uint32_t> rs_made(size, 0); // Lamplight 0477: per sequence, the tokens it can take back after its last ubatch
+
     for (const auto & ubatch : ubatches) {
         if (!find_slot(ubatch)) {
             success = false;
             break;
+        }
+        if (rs_lost == nullptr) {
+            continue;
+        }
+        for (uint32_t s = 0; s < ubatch.n_seqs; ++s) {
+            const uint32_t i = s*ubatch.n_seq_tokens;
+            for (int32_t j = 0; j < ubatch.n_seq_id[i]; ++j) {
+                const llama_seq_id seq_id = ubatch.seq_id[i][j];
+                rs_made[seq_id] = cells[cells[seq_id].tail].rs_max;
+            }
+        }
+        for (uint32_t q = 0; q < size; ++q) {
+            if (rs_made[q] > 0 && (cells[q].tail < 0 || cells[cells[q].tail].rs_max < rs_made[q])) {
+                *rs_lost = true;
+            }
         }
     }
 

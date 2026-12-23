@@ -2157,6 +2157,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0071 `ip_begin`/`ip_end`, 0351).
 - **Tests:** `lamplight/tests/moe-route-ahead.py` (0365 row).
 
+### 0477-rollback-slots: chats that share a step can always take their guesses back (on)
+- **Where:** `src/llama-memory-recurrent.{h,cpp}` `prepare`'s `rs_lost` (compares each sequence's `rs_max` after its own ubatch with later ones); the two passes (`alone`) of `init_batch` in `llama-memory-recurrent.cpp`, `llama-memory-hybrid.cpp`, `llama-memory-hybrid-iswa.cpp` and `llama-memory-hybrid-idx.cpp`, the second with `split_equal`'s `n_multi_max = 1` (0411).
+- **Relies on:** `find_slot` moving a cell only when a ubatch holds several sequence sets, and setting `rs_max = 0` on the cell it moves out. With `LLAMA_RS_REPLAY=1` a brain that keeps its last tokens pending (0130) loses nothing and is not split again.
+- **Words:** same odds as each chat run alone, up to rounding.
+- **Re-check on rebase:** drop it if upstream copies the snapshots with the cell or splits around it; any new hybrid memory with its own `init_batch` needs the second pass.
+- **Tests:** `lamplight/tests/rollback-slots.py` with `rollback-slots-step.cpp`.
+
 ### 0469-gemma4-prune-mask-pos: Gemma 4 keeps every row when the attention mask is positions (on)
 - **Where:** `src/models/gemma4.cpp` graph, right after `prune_shared` is worked out: `prune_shared = false` when `inp_attn_full.self_attn_mask(_swa).raw` is the 0026 positions list (I32), with one log line. The pruning is upstream's (rows before the first KV-shared layer, one chat only); it calls `ggml_get_rows` on the mask tables.
 - **Words:** same words (the pruned rows were never read for outputs).
