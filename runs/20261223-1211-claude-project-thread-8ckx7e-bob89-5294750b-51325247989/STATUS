@@ -4,3 +4,13 @@ pin-fetch 12:22:25
 pin-run 12:22:25
 card size test: pod A, card NVIDIA RTX A5000, tiers t08-sim,t12-sim,t16-sim,t24-ampere, cap $1.75, kit and Bob 1f8bd3f47e1ea4a6766952c38399b5e42258f962, engine lamplight-54b12359
 result path: first live delta written (75e5bcf79c17); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: NVIDIA RTX A5000, 24564 MiB, 595.112.07, 8.6
+pod: 96 vCPU, 503 GB RAM, disk free 90G, rate $?/h, cap $1.75
+vulkan: no NVIDIA ICD file in the image; wrote one for the mounted driver /lib/x86_64-linux-gnu/libGLX_nvidia.so.0
+vulkan: NVIDIA RTX A5000, driver 595.112.07, 2 Vulkan device(s)
+vulkan: NOTE more than one Vulkan device; the engine uses the first, which must be the card (checked in each row)
+engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob 1f8bd3f47e1ea4a6766952c38399b5e42258f962 pins lamplight-51b12359)
+Bob 1.5.256 at 1f8bd3f47e1ea4a6766952c38399b5e42258f962, engine pin MouseWurX/Lamplight lamplight-54b12359
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+throttle reasons field: clocks_event_reasons.active
+extra brain: 34 GB to fetch, 88 GB free
