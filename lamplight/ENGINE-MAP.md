@@ -1484,6 +1484,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Start:** a commit line `Standin: go` (or `Standin: build` for builds only), or Run workflow. Up to 3 pods at once (`MAX_PODS`).
 - **Memory like the desktop:** `vram-hold.cu` keeps `STANDIN_FREE_MIB` (repo variable, default 15360) free, for CUDA and Vulkan alike, so GUPPI (0287) plans for a 16 GB card.
 - **Rows:** `{cu,vk}-g-{plain,mtp}` (GUPPI on, Turbo off, prompts a b c + d ~16K tokens), `{cu,vk}-cal-{plain,mtp}` (the desktop reference flags; `calibration.json`), `rr-*`, `tbo-*`; extra rows from `Standin-Rows:`.
+- **Qwen 4 MTP heads (Dec 8):** an extra row's args may name `$Q4OLD` / `$Q4NEW`. `pod-bench.sh` then starts `q4-heads.sh` beside the builds (fetching `q4-heads.*` from the commit when the dispatcher's kit list lacks them): `q4-heads.py` finds the newest "Update MTP weights" commit of `Qwen/Qwen4-35B-A3B` and the upload before the first such commit (Qwen pushed the update twice, Dec 7 and Dec 8, same bytes), streams only the shards that hold `mtp.*`, `embed_tokens`, `lm_head` or changed, hashes every tensor (main unchanged check, `q4heads-check.txt`) and writes one small HF folder per upload; `convert_hf_to_gguf.py --mtp` (0276 qwen4exp, `mtp_only`) makes MTP-only GGUFs, which qwen4exp loads as a draft (`nextn_flags`: no trunk layer = MTP-only), and a CPU `llama-quantize --tensor-type-file` gives them the shipped head's types (Q8_0 from the converter if that fails). The first row that needs a head waits for it. `KEYS=` in a row's env picks the prompts; `HOLD=off` stops the vram-hold from that row on (whole card).
 - **Re-check on rebase:** the flags in `pod-bench.sh` (`--spec-type`, `-dev`, `--no-webui`), the keys `GGML_CUDA_FLYX_ROUNDS`, `GGML_CUDA_FLYX_STAGE_ONCE`, `GGML_VK_EXACT_ROUNDS`, `LLAMA_RS_REPLAY`, `LLAMA_GUPPI`, GUPPI's `POST /context {"guppi":true}`, and `test-round-rows`' `--exact`.
 - **Tests:** `summarize.py` on made-up results; `dispatch.mjs` end to end against a local stand-in for RunPod and git (rent, status, results pushed, pod deleted, old request skipped) (cloud). The first real run, and how well the desktop estimate tracks the desktop: unproven in our lab, as we have yet to test.
 
@@ -1565,6 +1566,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **What:** `lamplight/bench/mtp-q4/` (the Qwen 4 draft-mtp crash kit; 0300 fixed the crash, its run ended; last at a3bacc61f) and `lamplight/handoffs/qwen-tool-long-code.md` (0296 merged; its one open item is in 0296's section). The owner's ok, Dec 7.
 - **Words:** no change.
 
+### 0319-mtp-head-id: which MTP head a GGUF carries (no engine change)
+- **What:** `lamplight/tools/mtp-head-id.py` parses the GGUF header itself (no gguf-py needed, split files by their first part), hashes names and bytes of the F32 tensors `blk.N.nextn.enorm.weight`, `nextn.hnorm.weight`, `attn_q_norm.weight`, `attn_k_norm.weight` for every NextN block, and looks the first 16 hex digits up in `KNOWN`. Exit 0 known, 1 unknown, 2 no MTP head. `--hf repo@rev:part1,part2` reads the same from Hugging Face with range requests.
+- **Why norms:** the quantized tensors differ per quant; norms stay F32 in every quant and converter (bf16 -> f32 is exact). All 31 MTP tensors changed in Qwen's update (stand-in run, PR #100), norms included.
+- **Table:** `.github/workflows/mtp-head-id.yml` (push to the tool or the workflow, or Run workflow) prints the fingerprints of Unsloth's UD-Q4_K_XL and Q8_0 before and after Dec 7 and of their `MTP/` files as notices.
+- **Re-check on rebase:** the NextN tensor names in `src/llama-arch.cpp` (`LLM_TENSOR_NEXTN_ENORM`, `_HNORM`).
 ### 0336-cvector-qwen4: llama-cvector-generator reads Qwen 4's wide layer output
 - **Why:** Models (handoffs #70) wants a refusal direction for Qwen 4 35B-A3B; the generator only read `l_out-<il>`.
 - **How:** `tools/cvector-generator/cvector-generator.cpp`: `cb_eval` also asks for `l_last-<il>` (3D, rows = ne[2]);
@@ -2534,6 +2540,13 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Why:** the owner, Dec 20: "Lamplight /is/ the main branch"; every other branch is a work branch until it merges.
 - **Files:** `.github/workflows/mirror-next.yml` (new: `lamplight-next` follows `lamplight`, fast-forward only), `standin.yml` and `lamplight-newer.yml` (default ref `lamplight`; a `Standin: go` carried in by a merge into `lamplight` only builds), `lamplight/bench/standin/dispatch.mjs` (`SELF_BRANCH` default `lamplight`), `npc-runner.mjs` (`self_branch` default `lamplight`), `tool-limits-desktop.ps1`, `bench/batching/pod-bench.sh` (`LAMPLIGHT_REF`), `tools/capabilities.py` (wording), `lamplight/AGENTS.md`, `handoffs/one-main-branch.md`.
 - **On a rebase:** nothing. **Tests:** `ci/check-paths.sh`; `node --check` on both kit scripts.
+
+### 0448-lamplight-logo: our own logo in the README and the web UI (no engine change)
+- **Why:** the owner, Dec 23: Lamplight needs its own logo, a lamp and its light.
+- **Files:** `tools/ui/src/lib/assets/brand/lamplight.svg` (full logo) and `lamplight-small.svg` (no light burst, for 48 px and below); `media/lamplight-name-dark.svg` and `-light.svg` (logo and name, for the README).
+- **How:** `tools/ui/scripts/brand-favicons.ts` copies them into `static/` (upstream copied llama-brand's). `pwa-assets.config.ts` makes the install icons and splash screens from the full logo (`static/favicon-app.svg`, removed again by `make-icons-circular.js`, so no new page file and no new public address); `pwa-assets-dark.config.ts` makes both `.ico` files from the small one. `Logo.svelte` shows the small one in its own colours (upstream's followed the text colour).
+- **Re-check on rebase:** those five files; upstream's `llama-brand` package stays in `package.json`, unused, to keep the lock file the same.
+- **Tests:** `tools/ui/tests/unit/brand-favicons.test.ts`.
 
 ## Removed patches
 

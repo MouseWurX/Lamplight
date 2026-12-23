@@ -1,4 +1,4 @@
-import { writeBrandFavicons } from './scripts/brand-favicons';
+import { APP_ICON_SOURCE, writeBrandFavicons } from './scripts/brand-favicons';
 import {
 	PWA_ASSET_GENERATOR,
 	PWA_GENERATOR_DEVICES,
@@ -19,20 +19,22 @@ export default defineConfig({
 	headLinkOptions: {
 		preset: PWA_ASSET_GENERATOR.LINK_PRESET
 	},
-	images: ['static/favicon.svg'],
+	// the install icons and splash screens show the full logo; tabs get the small one (pwa-assets-dark.config.ts)
+	images: [`static/${APP_ICON_SOURCE}`],
 	preset: combinePresetAndAppleSplashScreens(
 		{
 			...minimal2023Preset,
-			// llama-brand's favicons carry their own margin
+			// the logo carries its own margin; favicon.ico is made from the small logo
 			transparent: {
 				...minimal2023Preset.transparent,
+				favicons: [],
 				padding: PWA_ASSET_GENERATOR.FAVICON_PADDING
 			}
 		},
 		{
 			darkImageResolver: async (imageName: string) => {
-				if (imageName.endsWith('favicon.svg')) {
-					return readFileSync(resolve('static/favicon-dark.svg'));
+				if (imageName.endsWith(APP_ICON_SOURCE)) {
+					return readFileSync(resolve('static', APP_ICON_SOURCE));
 				}
 			},
 			darkResizeOptions: {

@@ -32,7 +32,7 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 
 Not touched by us: `ggml-cann`, `ggml-musa` and the other backends not in the table (Metal, WebGPU, Hexagon,
 OpenCL, SYCL and HIP get only small changes from 0100, 0130, 0133, 0136 and 0139), `tools/` apart from the server, `mtmd`, `quantize` and `rpc`, `examples/`, `docs/`, `ci/`.
-The web UI (`tools/ui`) only by 0298 (no data out), and since 0298 the release builds it from our source instead of upstream's
+The web UI (`tools/ui`) only by 0298 (no data out) and 0448 (our logo), and since 0298 the release builds it from our source instead of upstream's
 prebuilt copy (see "Where the engine can reach the network").
 
 ## The files that matter most
@@ -91,6 +91,8 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-cuda/template-instances/` (37 new files) and `ggml/src/ggml-vulkan/vulkan-shaders/` (25 new files) in all: kernel instances and shaders for our types and rounds.
 - `ggml/src/ggml-vulkan/vulkan-shaders/` (4 files): Vulkan shaders.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
+- `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes (Dec 8: `q4-heads.sh`/`q4-heads.py` make old/new Qwen 4 MTP-only files on the pod with `convert_hf_to_gguf.py --mtp` and `llama-quantize`, both unchanged).
+- `lamplight/tools/mtp-head-id.py`, `.github/workflows/mtp-head-id.yml` (0319): which MTP head a GGUF carries; no llama.cpp file changes.
 - `models/templates/nvidia-Nemotron-Labs-Cascade-3-30B-A3B.jinja` (0395): Nemotron-Labs Cascade 3's chat template (the brain runs on `nemotron_h_moe` unchanged); checked in `tests/test-chat.cpp`.
 - `conversion/nemotron.py`, `src/models/nemotron-h.cpp` (0396): cut Nemotron-H MoE brains (per-layer expert counts from config or router rows; the loader checks router rows against the count array).
 - `src/llama-kv-cache.cpp` (`tree_rounds`), `src/llama-memory-hybrid-idx.cpp` (`tree_pools`), `src/llama-batch.cpp`, `src/llama-graph.cpp`, `src/models/qwen4exp.cpp` (0412): guess trees on Qwen 4 (indexer pools per branch, n-grams of ancestors, the n-gram convolution's own window) and rounds that grow over several decodes.
@@ -105,7 +107,6 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `tools/server/server-guppi.cpp` GUPPI plan, before `n_seq` and at `chat_floor` (0427): several chats of a brain with experts share one chat memory (`p.kv_unified`) with the one-chat floor; with `LLAMA_GUPPI_SLOT_UNIFIED=0` one 64K floor shared by the slots (at least 8192 each).
 - `common/arg.cpp` `--nextn` (0428): also for `test-export-graph-ops`, so MTP-in-file brains export their graph ops.
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
-- `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
@@ -131,6 +132,7 @@ These aren't in llama.cpp at all; they come only from our patches.
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
 - `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
 - `lamplight/ci/build-ui.sh`: builds the web UI from our source for releases (0298).
+- `tools/ui/src/lib/assets/brand/`, `tools/ui/scripts/brand-favicons.ts`, `tools/ui/pwa-assets*.config.ts`, `tools/ui/src/lib/components/app/misc/Logo.svelte` (0448): the Lamplight logo in the web UI; `media/lamplight-name-*.svg` is the README's.
 - `lamplight/ci/brainengine-json.sh` (0337): writes `bob-brainengine.json` beside llama-server in every download and desktop engine folder (Bob reads the build from it). No llama.cpp file changes.
 - `.github/workflows/lamplight.yml` `detect` / `linux` Pack (0359): Linux CUDA built with the oldest official Ubuntu CUDA build (12.8 at b12359), pack fails on another `libcudart` major; `brainengine-json.sh` adds `"cuda"`. No llama.cpp file changes.
 - `.github/workflows/mirror-next.yml`, `lamplight/handoffs/one-main-branch.md` (0357): `lamplight` is the one main branch; `lamplight-next` mirrors it for old readers. No llama.cpp file changes.
