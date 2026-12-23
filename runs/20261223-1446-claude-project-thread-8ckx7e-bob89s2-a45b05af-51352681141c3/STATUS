@@ -15,3 +15,4 @@ tool job: repo-h-find-photo (first of 12 held-out repo jobs)
 throttle reasons field: clocks_event_reasons.active
 extra brain: 34 GB to fetch, 88 GB free
 extra brain: Qwen 4 35B-A3B GSQ-RCO IQ3_XXS, ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF 5b8788d17dd22efd7ba0b78c05ac2d02ce35a121, 35G (Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf,ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf=Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf)
+t48: Bob got ready (Qwen3.6 35B-A3B, set big)
