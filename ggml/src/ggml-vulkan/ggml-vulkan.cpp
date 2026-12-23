@@ -17181,11 +17181,11 @@ static bool ggml_vk_can_fuse_hc_post_gate(const struct ggml_cgraph * cgraph, int
            ggml_are_same_shape(scale_in->src[0], scale_out);
 }
 
-// Lamplight 0430 hc-gate-fuse; GGML_VK_HC_GATE_FUSE=0 turns it off
+// Lamplight 0430 hc-gate-fuse; off unless GGML_VK_HC_GATE_FUSE=1 (no gain on an RTX 5070 Ti)
 static bool ggml_vk_can_fuse_hc_post_sigmoid_gate(const struct ggml_cgraph * cgraph, int node_idx) {
     static const bool on = [] {
         const char * env = getenv("GGML_VK_HC_GATE_FUSE");
-        return env == nullptr || atoi(env) != 0;
+        return env != nullptr && atoi(env) != 0;
     }();
     if (!on) {
         return false;

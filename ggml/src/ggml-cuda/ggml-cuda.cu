@@ -5047,13 +5047,13 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
     }
 
     // Lamplight 0430 hc-gate-fuse: scale_out*sigmoid(post) as the hc_post weights (a qwen4exp file with merged down and inject
-    // weights, where the input scale is shared), from upstream llama.cpp #33707. GGML_CUDA_HC_GATE_FUSE=0 turns it off.
+    // weights, where the input scale is shared), from upstream llama.cpp #33707. Off unless GGML_CUDA_HC_GATE_FUSE=1: no gain on an RTX 5070 Ti.
     std::initializer_list<enum ggml_op> hc_post_sigmoid_gate_ops = { GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST };
 
     if (is_equal(hc_post_sigmoid_gate_ops, ops) && ggml_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 2 })) {
         static const bool on = [] {
             const char * env = getenv("GGML_CUDA_HC_GATE_FUSE");
-            return env == nullptr || atoi(env) != 0;
+            return env != nullptr && atoi(env) != 0;
         }();
         const ggml_tensor * sigmoid   = cgraph->nodes[node_idx];
         const ggml_tensor * scale_out = cgraph->nodes[node_idx + 1];

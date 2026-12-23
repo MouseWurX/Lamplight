@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Lamplight 0430/0431 test: Qwen 4's hyper-connection gate folded into the hc_post kernel (GGML_CUDA_HC_GATE_FUSE=0 off,
-# GGML_VK_HC_GATE_FUSE=0 off) and, on Vulkan, its selection mask in one kernel (GGML_VK_TOP_K_MASK=0 off). A tiny made-up
+# Lamplight 0430/0431 test: Qwen 4's hyper-connection gate folded into the hc_post kernel (GGML_CUDA_HC_GATE_FUSE=1,
+# GGML_VK_HC_GATE_FUSE=1) and, on Vulkan, its selection mask in one kernel (GGML_VK_TOP_K_MASK=0 off). A tiny made-up
 # qwen4exp brain from test-llama-archs runs gdn-fuse-step.cpp with the keys off, each alone and both on: with and without
 # rollback slots, on one and on three sequences, with one pool table and with a table per slot (0420). The odds of every row
 # must be the same bytes, and the engine must say which of the two ran.
