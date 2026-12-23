@@ -102,6 +102,7 @@ struct llama_cparams {
     bool kq_mask_pos = false;
 
     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
+    bool embeddings_layer_inp_attn; // Lamplight 0465: extract the input of the layer's attention instead of the layer input
     bool embeddings_layer_inp_dev; // write enabled layer inputs to a device buffer instead of host
     bool embeddings_nextn_dev;     // write the unmasked h_nextn rows to a device buffer instead of host, see llama_set_embeddings_nextn_dev()
 
