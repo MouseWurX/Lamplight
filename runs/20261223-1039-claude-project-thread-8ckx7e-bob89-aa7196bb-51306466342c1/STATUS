@@ -1,0 +1,5 @@
+booting 10:54:52
+kit-pinned 10:54:52
+pin-fetch 10:54:52
+pin-run 10:54:52
+card size test: pod A, card NVIDIA GeForce RTX 3090, tiers t08-sim,t12-sim,t16-sim,t24-ampere, cap $1.75, kit and Bob b9acc262c1cf07dfe208380c10e747c01f91581d, engine lamplight-54b12359
