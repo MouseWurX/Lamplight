@@ -864,12 +864,20 @@ void process_shaders() {
 
         shader = (tname == "f32" || tname == "f16" || tname == "bf16") ? "get_rows.comp" : "get_rows_quant.comp";
 
-        if (tname == "f16") {
-            string_to_spv("get_rows_" + tname, shader, merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float16_t"}, {"OPTIMIZATION_ERROR_WORKAROUND", "1"}}));
-        } else {
-            string_to_spv("get_rows_" + tname, shader, merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float16_t"}}));
+        // Lamplight 0441: f32 and f16 rows can also be copied four values at a time
+        std::map<std::string, std::string> vec4_f16_dst, vec4_f32_dst;
+        if (tname == "f32" || tname == "f16") {
+            const std::string a_vec4 = tname == "f32" ? "vec4" : "f16vec4";
+            vec4_f16_dst = {{"A_TYPE_VEC4", a_vec4}, {"D_TYPE_VEC4", "f16vec4"}};
+            vec4_f32_dst = {{"A_TYPE_VEC4", a_vec4}, {"D_TYPE_VEC4", "vec4"}};
+            (tname == "f32" ? vec4_f32_dst : vec4_f16_dst)["SAME_TYPE_VEC4"] = "1";
         }
-        string_to_spv("get_rows_" + tname + "_f32", shader, merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float"}}));
+        if (tname == "f16") {
+            string_to_spv("get_rows_" + tname, shader, merge_maps(merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float16_t"}, {"OPTIMIZATION_ERROR_WORKAROUND", "1"}}), vec4_f16_dst));
+        } else {
+            string_to_spv("get_rows_" + tname, shader, merge_maps(merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float16_t"}}), vec4_f16_dst));
+        }
+        string_to_spv("get_rows_" + tname + "_f32", shader, merge_maps(merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {data_a_key, "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float"}}), vec4_f32_dst));
 
         // Lamplight 0406: the gradient of MUL_MAT_ID for its input, read through the type's own dequantize
         string_to_spv("mul_mat_id_back_" + tname, "mul_mat_id_back.comp", merge_maps(base_dict, {{data_a_key, "1"}}));

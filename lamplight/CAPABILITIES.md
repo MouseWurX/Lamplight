@@ -458,6 +458,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0437 gate-split | short rows: gate weights read in a loop of their own, CUDA | `GGML_CUDA_GATE_SPLIT=1` | off | - | CUDA | tests only (no card noted) | upstream #33019 | next only |
 | 0438 expert-tiles | an expert's tiles next to each other while reading, CUDA | `GGML_CUDA_EXPERT_TILES=1` | off | - | CUDA | tests only (no card noted) | upstream #34805 | next only |
 | 0439 f32-few-rows | F32 matrices of few rows on the vector kernel up to 8 columns, CUDA | `GGML_CUDA_F32_FEW_ROWS=1` | off | - | CUDA | tests only (no card noted) | upstream #34348 | next only |
+| 0441 vk-short-rows | row lookups of short rows 16 at a time, F32/F16 four values per thread; I32 rows over 512 fixed (always on) | `GGML_VK_SHORT_ROWS=1` | off | - | Vulkan | tests only (no card noted) | upstream #34419 | next only |
 | 0426 prefetch-file-read | a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off) | `LLAMA_PROMPT_PREFETCH_READ=1`, `LLAMA_PROMPT_PREFETCH=1` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0429 grad-stats-save | save() sizes its pool with each tensor's padding | `GGML_MEM_ALIGN` | ? | - | all | tests only (no card noted) | Lamplight | next only |
 

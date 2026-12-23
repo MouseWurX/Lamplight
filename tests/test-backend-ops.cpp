@@ -12477,6 +12477,19 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     // Lamplight 0406: expert routing backward (picked weights carry their gradient back; the experts' input gets W_e^T g)
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32, 1, 8, 2, 5, 1, false));  // [1, n_expert, n_tokens] picks
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32, 3, 6, 4, 3, 2, true));
+    // Lamplight 0441: i32 rows longer than one 512-wide workgroup, quantized rows shorter than one, rows of 128 as the sparse attention reads
+    for (int n : {600, 1500}) {
+        test_cases.emplace_back(new test_get_rows(GGML_TYPE_I32, n, 5, 4, 1, 1, false, false));
+        test_cases.emplace_back(new test_get_rows(GGML_TYPE_I32, n, 5, 4, 2, 1, true, true, 3));
+    }
+    test_cases.emplace_back(new test_get_rows(GGML_TYPE_Q8_0, 96, 70, 50, 1, 1, true));
+    test_cases.emplace_back(new test_get_rows(GGML_TYPE_Q4_K, 512, 70, 50, 2, 1, false));
+    test_cases.emplace_back(new test_get_rows(GGML_TYPE_IQ2_XXS, 256, 70, 50, 1, 1, false));
+    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16}) {
+        test_cases.emplace_back(new test_get_rows(type,  128, 300, 200, 1, 1, false, true, 128));
+        test_cases.emplace_back(new test_get_rows(type,  128, 300, 200, 1, 1, false, true, 3));
+        test_cases.emplace_back(new test_get_rows(type, 2560, 300, 200, 2, 1, true));
+    }
     for (ggml_type ta : { GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_Q4_K,
                           GGML_TYPE_Q6_K, GGML_TYPE_MXFP4 }) {
         for (bool bc : { false, true }) {
