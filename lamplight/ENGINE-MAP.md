@@ -1734,6 +1734,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** the chunked kernel's rounding, the same as without rollback slots.
 - **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
 
+### 0430-hc-gate-fuse: sigmoid and scale inside the hyper-connection kernel when the input scale is shared (GGML_CUDA_HC_GATE_FUSE=0, GGML_VK_HC_GATE_FUSE=0 off)
+- **Where:** `ggml/src/ggml-cuda/ggml-cuda.cu`: the UNARY, SCALE, DSV4_HC_POST pattern in `ggml_cuda_can_fuse` and `ggml_cuda_try_fuse`; `dsv4-hc.{cu,cuh}` `ggml_cuda_op_dsv4_hc_post`: `gate_scale_in` may be null while `gate_scale_out` is set. `ggml/src/ggml-vulkan/ggml-vulkan-types.h` `hc_post_sigmoid_gate_pattern` / `_edges`; `ggml-vulkan.cpp` `ggml_vk_can_fuse_hc_post_sigmoid_gate`, its match in `ggml_backend_vk_graph_compute`, `keep_pattern` in `ggml_vk_graph_optimize`, the UNARY case of `ggml_vk_build_graph`, `scale_in` in `ggml_vk_dsv4_hc_post`.
+- **Words:** same bytes on software Vulkan; the kernel's gated path is the one the older fusion uses, with an input scale of 1.
+- **Re-check on rebase:** drop it once `BASE` has #33707 and #33710 (keep the off keys if a card needs them).
+- **Tests:** `test-backend-ops -o DSV4_HC_POST` (`gate_prescaled` cases), `lamplight/tests/hc-gate-mask.py`.
+
 ### 0427-guppi-slot-chat-floor: several chats share one chat memory (-kvu) with the one-chat floor
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`: right before `n_seq` is set, `slot_unified` (`n_parallel > 1`, not already `-kvu`, `b.exps_bytes > 0`, no `LLAMA_GUPPI_SLOT_UNIFIED=0`, no hand-set `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_SLOT_CHAT_FLOOR` > 0) sets `p.kv_unified = true`, so `n_seq` is 1 and the plan is the one-chat plan; where `chat_floor` is set, `slot_floor` (a memory per slot) shares one floor of `max(65536, per-slot x n_seq)`; both notes are pushed next to `plan["chat_floor"]`.
 - **Keys:** `LLAMA_GUPPI_SLOT_UNIFIED=0` a memory per slot (shared floor); `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0` the old 64K a slot; a hand-set `LLAMA_GUPPI_CHAT_FLOOR` keeps the old plan.

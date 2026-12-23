@@ -1,4 +1,4 @@
-// Lamplight 0417/0418 test driver (built and run by gdn-fuse.py): reads a prompt in two parts and then runs short rounds of
+// Lamplight 0417/0418 test driver (built and run by gdn-fuse.py and hc-gate-mask.py): reads a prompt in two parts and then runs short rounds of
 // 1 to 5 tokens on every sequence, with a rollback after a round as a missed guess gives one, and writes every row's odds to
 // a file, so that two runs can be compared byte for byte.
 //   gdn-fuse-step <brain.gguf> <device> <rollback slots> <sequences> <out file>
@@ -12,7 +12,7 @@
 #include <vector>
 
 static void log_cb(ggml_log_level level, const char * text, void *) {
-    if (level >= GGML_LOG_LEVEL_WARN || strstr(text, "gdn-fuse")) {
+    if (level >= GGML_LOG_LEVEL_WARN || strstr(text, "gdn-fuse") || strstr(text, "hc-gate-fuse") || strstr(text, "top-k-mask")) {
         fputs(text, stderr);
     }
 }
