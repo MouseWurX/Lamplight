@@ -1,0 +1,4 @@
+pod dvq7ctp5wcyw4o
+price 0.89
+minutes 58.1
+spent_usd_about 0.86
