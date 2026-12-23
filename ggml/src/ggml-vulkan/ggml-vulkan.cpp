@@ -9461,24 +9461,18 @@ static constexpr int64_t VK_MOE_SUM_MAX_TOKENS = 8;
 static constexpr int64_t VK_MOE_GATE_UP_MAX_TOKENS = 2;
 
 // Lamplight 0433 vk-moe-fuse, from upstream llama.cpp #33745: off unless GGML_VK_MOE_FUSE=1 (it rounds differently from the
-// separate kernels)
-static bool ggml_vk_moe_fuse_on() {
-    static const bool on = [] {
-        const char * env = getenv("GGML_VK_MOE_FUSE");
-        return env != nullptr && atoi(env) != 0;
-    }();
-    return on;
-}
-
-// GGML_VK_MOE_GATE_UP_TOKENS=1..8: the most tokens for gate+up (a guess-ahead round has 4). With exact rounds (0243) every round
-// that the down projection fuses fuses gate+up too, so that they all round alike.
-static int64_t ggml_vk_moe_gate_up_max_tokens() {
-    static const int64_t n = [] {
-        const char * env = getenv("GGML_VK_MOE_GATE_UP_TOKENS");
-        const int64_t v = env != nullptr ? atoi(env) : 0;
-        return v > 0 ? std::min(v, VK_MOE_SUM_MAX_TOKENS) : VK_MOE_GATE_UP_MAX_TOKENS;
-    }();
-    return ggml_vk_exact_rounds() ? VK_MOE_SUM_MAX_TOKENS : n;
+// separate kernels). GGML_VK_MOE_GATE_UP_TOKENS=1..8: the most tokens for gate+up (a guess-ahead round has 4). With exact rounds
+// (0243) every round that the down projection fuses fuses gate+up too, so that they all round alike. Read once per context and
+// not once per process: GUPPI measures with contexts of its own before it sets keys.
+static void ggml_vk_moe_read_keys(ggml_backend_vk_context * ctx) {
+    const auto num = [](const char * key) -> int64_t {
+        const char * env = getenv(key);
+        return env != nullptr ? atoi(env) : 0;
+    };
+    const int64_t n = num("GGML_VK_MOE_GATE_UP_TOKENS");
+    ctx->moe_fuse = num("GGML_VK_MOE_FUSE") != 0;
+    ctx->moe_gate_up_max_tokens = ggml_vk_exact_rounds() ? VK_MOE_SUM_MAX_TOKENS :
+                                  n > 0                  ? std::min(n, VK_MOE_SUM_MAX_TOKENS) : VK_MOE_GATE_UP_MAX_TOKENS;
 }
 
 // Lamplight 0433: the experts' matrices are whole, at any even distance from each other (a striped bank of the expert cache, 0051)
@@ -9694,9 +9688,9 @@ static int ggml_vk_moe_gate_up_nodes(const ggml_cgraph * cgraph, int node_idx) {
 // graph_optimize gets the same result for every batch. Returns the number of nodes after node_idx that it covers, 0 if
 // there is none, and sets fusion to its kind, and ds for MOE_DOWN_SUM. graph_compute fuses it if ggml_vk_moe_tensors_ok
 // also accepts it.
-static int ggml_vk_moe_pattern(const ggml_cgraph * cgraph, int node_idx, vk_moe_fusion & fusion, vk_moe_down_sum & ds) {
+static int ggml_vk_moe_pattern(const ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph, int node_idx, vk_moe_fusion & fusion, vk_moe_down_sum & ds) {
     fusion = VK_MOE_NONE;
-    if (!ggml_vk_moe_fuse_on()) {
+    if (!ctx->moe_fuse) {
         return 0;
     }
     const ggml_op op = cgraph->nodes[node_idx]->op;
@@ -9742,7 +9736,7 @@ static bool ggml_vk_moe_tensors_ok(const ggml_backend_vk_context * ctx, const gg
         };
         return mm->ne[0] % 2 == 0 && half(vg, 0) && half(vu, M*sizeof(float)) &&
                (!scale || ggml_nelements(scale) == a->ne[2]) &&
-               mm->src[2]->ne[1] <= ggml_vk_moe_gate_up_max_tokens() &&
+               mm->src[2]->ne[1] <= ctx->moe_gate_up_max_tokens &&
                !(ctx->device->integer_dot_signed && ggml_vk_src1_prec_allows_q8(mm) &&
                  ggml_vk_should_use_mmvq(ctx->device, (uint32_t)a->ne[1], 1, (uint32_t)a->ne[0], a->type)) &&
                ggml_vk_moe_dispatch_fits(ctx->device, 0, M, mm->src[2]->ne[0], ggml_vk_moe_gate_up_ksplit(false));
@@ -9761,7 +9755,7 @@ static bool ggml_vk_moe_tensors_ok(const ggml_backend_vk_context * ctx, const gg
         }
         // Fused gate+up was slower for dense FFNs with n_ff > n_embd.
         // Both projections use the same shader and must match in weight type, shape and scale layout.
-        return (mm->op == GGML_OP_MUL_MAT_ID ? mm->src[2]->ne[1] <= ggml_vk_moe_gate_up_max_tokens() : mm->src[0]->ne[1] <= mm->src[0]->ne[0]) &&
+        return (mm->op == GGML_OP_MUL_MAT_ID ? mm->src[2]->ne[1] <= ctx->moe_gate_up_max_tokens : mm->src[0]->ne[1] <= mm->src[0]->ne[0]) &&
                ggml_vk_moe_vec_supported(ctx, up) &&
                up->src[0]->type == mm->src[0]->type &&
                ggml_are_same_shape(up->src[0], mm->src[0]) &&
@@ -18391,7 +18385,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
             // Lamplight 0433: the fused expert kernels
             vk_moe_fusion moe = VK_MOE_NONE;
             vk_moe_down_sum moe_ds;
-            const int moe_n = ggml_vk_moe_pattern(cgraph, i, moe, moe_ds);
+            const int moe_n = ggml_vk_moe_pattern(ctx, cgraph, i, moe, moe_ds);
             const bool moe_ok = moe_n > 0 && ggml_vk_moe_tensors_ok(ctx, cgraph, i, moe_n, moe, moe_ds);
 
             uint32_t num_adds = ggml_vk_fuse_multi_add(ctx, cgraph, i);
@@ -18836,7 +18830,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
 
     // Lamplight 0433: the expert cache reads a bank through a view (0051), so the view of up's weights stands between the gate
     // and up products and hides the gate+up chain. Such a view reads a leaf and computes nothing: it goes first.
-    if (ggml_vk_moe_fuse_on() && !ctx->device->disable_fusion) {
+    if (ctx->moe_fuse && !ctx->device->disable_fusion) {
         std::set<const ggml_tensor *> weights;
         for (int i = 0; i < graph->n_nodes; ++i) {
             if (graph->nodes[i]->op == GGML_OP_MUL_MAT_ID) {
@@ -18879,7 +18873,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
     for (int i = 0; i < graph->n_nodes; ++i) {
         vk_moe_fusion fusion;
         vk_moe_down_sum ds;
-        const int n = ggml_vk_moe_pattern(graph, i, fusion, ds);
+        const int n = ggml_vk_moe_pattern(ctx, graph, i, fusion, ds);
         if (n > 0) {
             moe_chain[i] = n;
             std::fill(in_moe_chain.begin() + i, in_moe_chain.begin() + i + n + 1, true);
@@ -19346,6 +19340,7 @@ ggml_backend_t ggml_backend_vk_init(size_t dev_num) {
 
     ggml_backend_vk_context * ctx = new ggml_backend_vk_context;
     ggml_vk_init(ctx, dev_num);
+    ggml_vk_moe_read_keys(ctx); // Lamplight 0433
 
     ggml_backend_t vk_backend = new ggml_backend {
         /* .guid    = */ ggml_backend_vk_guid(),

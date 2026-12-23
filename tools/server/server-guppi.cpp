@@ -1788,6 +1788,19 @@ void guppi_plan_load(common_params & p) {
         env_set("LLAMA_GRAPH_SLOTS", n);
         notes.push_back(std::string("small compute graphs stay ready when round sizes change (LLAMA_GRAPH_SLOTS=") + n + ", card-tested; LLAMA_GUPPI_GRAPH_SLOTS=0 off)");
     }
+    // Lamplight 0433: on Vulkan, an expert layer in two kernels for guess-ahead rounds of up to 4 tokens. Desktop 5070 Ti, Dec 22
+    // (Qwen 4 35B GSQ-RCO IQ3_XXS, MTP n-max 3): four replies 96-98 -> 104-113 tok/s, but the words change (they repeat), and with
+    // them how many guesses pass. Off until a run over many replies confirms the gain: LLAMA_GUPPI_VK_MOE_FUSE=1 turns it on.
+    if (b.arch == "qwen4exp" && on_card && on_vk && env_on("LLAMA_GUPPI_VK_MOE_FUSE") && env_str("GGML_VK_MOE_FUSE").empty()) {
+        bool mtp = false;
+        if (guppi_has_guesser(p, &mtp) && mtp && p.speculative.draft.n_max <= 3) {
+            env_set("GGML_VK_MOE_FUSE", "1");
+            if (env_str("GGML_VK_MOE_GATE_UP_TOKENS").empty()) {
+                env_set("GGML_VK_MOE_GATE_UP_TOKENS", "4");
+            }
+            notes.push_back("Vulkan: an expert layer runs in two kernels in guess-ahead rounds (GGML_VK_MOE_FUSE=1, GGML_VK_MOE_GATE_UP_TOKENS=4, 0433)");
+        }
+    }
     // Lamplight 0424: with several slots, qwen4exp's indexer scores each slot's tokens against its own pools (0420)
     // instead of every slot's. Desktop 5070 Ti, Dec 22 (Qwen 4 35B GSQ-RCO IQ3_XXS, 8 slots, ~6K-token reads each):
     // reads CUDA 2398 -> 2777, Vulkan 3574 -> 4163 tok/s; card op checks pass (TOP_K_MASK, LIGHTNING_INDEXER); the words
