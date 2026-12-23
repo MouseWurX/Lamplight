@@ -2550,7 +2550,7 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 
 ### 0448-lamplight-logo: our own logo in the README and the web UI (no engine change)
 - **Why:** the owner, Dec 23: Lamplight needs its own logo, a lamp and its light.
-- **Files:** `tools/ui/src/lib/assets/brand/lamplight.svg` (full logo) and `lamplight-small.svg` (no light burst, for 48 px and below); `media/lamplight-name-dark.svg` and `-light.svg` (logo and name, for the README).
+- **Files:** `tools/ui/src/lib/assets/brand/lamplight.svg` (full logo) and `lamplight-small.svg` (no light burst, for 48 px and below); `lamplight/brand/` (0451) holds the README's pictures: logo and name for dark and light, and the four project tiles.
 - **How:** `tools/ui/scripts/brand-favicons.ts` copies them into `static/` (upstream copied llama-brand's). `pwa-assets.config.ts` makes the install icons and splash screens from the full logo (`static/favicon-app.svg`, removed again by `make-icons-circular.js`, so no new page file and no new public address); `pwa-assets-dark.config.ts` makes both `.ico` files from the small one. `Logo.svelte` shows the small one in its own colours (upstream's followed the text colour).
 - **Re-check on rebase:** those five files; upstream's `llama-brand` package stays in `package.json`, unused, to keep the lock file the same.
 - **Tests:** `tools/ui/tests/unit/brand-favicons.test.ts`.
