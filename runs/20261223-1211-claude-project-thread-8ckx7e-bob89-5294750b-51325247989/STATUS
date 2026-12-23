@@ -45,3 +45,5 @@ t24-ampere: Bob got ready (Qwen3.6 35B-A3B, set big)
 t24-ampere: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
 t24-ampere-vulkan engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
 t24-ampere-vulkan (24 GB card, older (RTX A5000)): PASS
+t24-ampere-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
+t24-ampere-cuda (24 GB card, older (RTX A5000)): PASS
