@@ -1728,6 +1728,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** the chunked kernel's rounding, the same as without rollback slots.
 - **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
 
+### 0428-export-graph-ops-nextn: test-export-graph-ops takes --nextn (lab tool)
+- **Where:** `common/arg.cpp`, the `--nextn` flag: `LLAMA_EXAMPLE_EXPORT_GRAPH_OPS` added to its examples (sets `params.load_mtp`).
+- **Words:** none (a lab tool).
+- **Re-check on rebase:** upstream's `--nextn` flag and `tests/test-export-graph-ops.cpp`.
+- **Tests:** by hand: `test-export-graph-ops -m <qwen4exp with MTP in the file> --nextn -o ops.txt`, then `test-backend-ops perf -b <dev> --test-file ops.txt`.
+
 ### 0427-guppi-slot-chat-floor: several chats share one chat memory (-kvu) with the one-chat floor
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`: right before `n_seq` is set, `slot_unified` (`n_parallel > 1`, not already `-kvu`, `b.exps_bytes > 0`, no `LLAMA_GUPPI_SLOT_UNIFIED=0`, no hand-set `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_SLOT_CHAT_FLOOR` > 0) sets `p.kv_unified = true`, so `n_seq` is 1 and the plan is the one-chat plan; where `chat_floor` is set, `slot_floor` (a memory per slot) shares one floor of `max(65536, per-slot x n_seq)`; both notes are pushed next to `plan["chat_floor"]`.
 - **Keys:** `LLAMA_GUPPI_SLOT_UNIFIED=0` a memory per slot (shared floor); `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0` the old 64K a slot; a hand-set `LLAMA_GUPPI_CHAT_FLOOR` keeps the old plan.
