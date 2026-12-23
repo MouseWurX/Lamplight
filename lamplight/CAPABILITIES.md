@@ -455,6 +455,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0434 mv-group | products that read the same input: converted once, one launch per weight type | `GGML_CUDA_MV_GROUP=1` | off | - | CUDA | tests only (no card noted) | upstream #34307, Lamplight | next only |
 | 0435 cache-gate-up | the fused gate + up expert kernels also run with a host-planned expert cache | `GGML_CUDA_CACHE_GATE_UP=1` | off | - | CUDA | tests only (no card noted) | Lamplight | next only |
 | 0436 moe-down-sum | an expert layer's down products and weighted sum in one kernel, rounds of 2 tokens or more | `GGML_CUDA_MOE_DOWN_SUM=1` | off | - | CUDA | tests only (no card noted) | Avalon babb156 (idea), Lamplight | next only |
+| 0437 gate-split | short rows: gate weights read in a loop of their own, CUDA | `GGML_CUDA_GATE_SPLIT=1` | off | - | CUDA | tests only (no card noted) | upstream #33019 | next only |
 | 0426 prefetch-file-read | a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off) | `LLAMA_PROMPT_PREFETCH_READ=1`, `LLAMA_PROMPT_PREFETCH=1` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0429 grad-stats-save | save() sizes its pool with each tensor's padding | `GGML_MEM_ALIGN` | ? | - | all | tests only (no card noted) | Lamplight | next only |
 

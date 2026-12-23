@@ -807,7 +807,31 @@ static __global__ void mul_mat_vec_q(
     const block_q8_1 * y = ((const block_q8_1 *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
     const int kbx_offset = sample_x*stride_sample_x + channel_x*stride_channel_x + row0*stride_row_x;
 
-    for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
+    // Lamplight 0437, from upstream llama.cpp #33019: with several rows per block (small_k) it is faster to read the gate weights
+    // in a loop of their own; the sums are the same
+    bool split_gate = false;
+    if constexpr (has_fusion && small_k) {
+        split_gate = use_gate && fusion.split_gate;
+        if (split_gate) {
+            const auto dots = [&](const void * w, float (&sums)[ncols_dst][rows_per_cuda_block]) {
+                for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
+                    const int kby = kbx * (qk/QK8_1);
+                    const int kqs = vdr * (tid % (qi/vdr));
+#pragma unroll
+                    for (int j = 0; j < ncols_dst; ++j) {
+#pragma unroll
+                        for (int i = 0; i < rows_per_cuda_block; ++i) {
+                            sums[j][i] += vec_dot_q_cuda(w, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                        }
+                    }
+                }
+            };
+            dots(vx, tmp);
+            dots(vgate, tmp_gate);
+        }
+    }
+
+    for (int kbx = split_gate ? blocks_per_row_x : tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
         const int kby = kbx * (qk/QK8_1); // y block index that aligns with kbx
 
         // x block quant index when casting the quants to int
@@ -1273,6 +1297,12 @@ static void mul_mat_vec_q_moe_launch(
     }
 }
 
+// Lamplight 0437 gate-split: off unless GGML_CUDA_GATE_SPLIT=1
+static bool mmvq_gate_split_on() {
+    static const bool on = [] { const char * e = getenv("GGML_CUDA_GATE_SPLIT"); return e && atoi(e) != 0; }();
+    return on;
+}
+
 // Whether the kernel for c_ncols_dst columns of ncols_dst takes more rows per block, shared with the groups (0434) so that their outputs match.
 template <ggml_type type>
 static bool mmvq_should_use_small_k(const int cc, const mmvq_parameter_table_id table_id, const int warp_size, const int ncols_x,
@@ -1286,7 +1316,8 @@ static bool mmvq_should_use_small_k(const int cc, const mmvq_parameter_table_id 
     // When K is small, increase rows_per_block to match nwarps so each warp has more work to do
     // Trigger when the full thread block covers all K blocks in a single loop iteration and few threads remain idle.
     const int  nwarps = calc_nwarps(type, c_ncols_dst, table_id);
-    bool       use    = nwarps > 1 && blocks_per_row_x < nwarps * blocks_per_iter_1warp;
+    const int  k_max  = nwarps * blocks_per_iter_1warp;
+    bool       use    = nwarps > 1 && (blocks_per_row_x < k_max || (mmvq_gate_split_on() && blocks_per_row_x == k_max)); // Lamplight 0437
 
     constexpr std::array<ggml_type, 2> iq_slow_turing = {
         GGML_TYPE_IQ3_XXS,
@@ -1896,6 +1927,7 @@ void ggml_cuda_mul_mat_vec_q(
     ggml_cuda_mm_fusion_args_device fusion_local{};
 
     if (fusion) {
+        fusion_local.split_gate = mmvq_gate_split_on(); // Lamplight 0437
         const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
         GGML_ASSERT( !ids || dst->ne[2] <= get_mmvq_mmid_max_batch(src0->type, cc));
         GGML_ASSERT(  ids || dst->ne[1] == 1);
