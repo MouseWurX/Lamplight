@@ -2800,6 +2800,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has it.
 - **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
 
+### 0471-spark-dspark: DSpark drafts for Spark 2.5
+- **Hooks:** `src/models/dflash.cpp` `build_dflash_fc` (`fc_norm`), `build_dspark_block_embd` (shared with the DeepSeek V4 drafts), `wqkv_gate` in the decoder, `hidden_act`; `src/models/spark2-5.cpp`; `conversion/spark2_5.py`.
+- **Ours:** upstream split `dflash.cpp` into several files, so this is written into ours by hand.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
