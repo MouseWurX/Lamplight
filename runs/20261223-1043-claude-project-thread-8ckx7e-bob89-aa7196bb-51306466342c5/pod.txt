@@ -1,0 +1,4 @@
+pod 7jh08ru9btkse3
+price 0.24
+minutes 2.5
+spent_usd_about 0.01
