@@ -18,4 +18,4 @@ MTP drafts of up to 4 or 5 words (`LLAMA_GUPPI_MTP_RAM_NMAX`; Strata drafts 5 by
 `Standin-Runs: kit:stockrace Lc N4c N5c Lv N5v`. Also by name only: `M1c`/`M2c`/`M3c`/`M1v`/`M3v`, 8 slots at once (`slots.py`:
 ~6K-token reads, then 128 words each, speeds summed): M1 a KV stream per slot, M2 `-kvu`, M3 `-kvu` with 0411's
 `LLAMA_IDX_MULTI_SEQ_MAX=256`; `M4c`/`M4v` 0420's `LLAMA_IDX_SLOT_POOLS=1` (each slot's tokens score only that slot's
-pools), `M5c` the same with `-kvu`. Results: branch `standin-results`, `runs/<date>-<branch>-<sha>-<run>/summary.txt`.
+pools), `M5c` the same with `-kvu`. Also by name only (0476): `W1v`/`W2v` and `W0v`/`W3v`, Vulkan on the WHOLE card (the hold stops from the first W row), GUPPI's defaults, a read of 90% of the chat GUPPI picks (`READ_FRAC=0.9` in `load.py`), then 3 x 256 writes; W0v/W3v with `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB=0`. Stock is fetched and built only when an S/T row is asked. Results: branch `standin-results`, `runs/<date>-<branch>-<sha>-<run>/summary.txt`.

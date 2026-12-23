@@ -27,7 +27,9 @@ P2_SHA=537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e
 ASKED=$(printf '%s\n' ${RUNS_LIST:-} | grep -v '^kit:' | tr '\n' ' ')
 SR_ROWS="${SR_ROWS:-${ASKED:-Lc Sc Lv Sv Tc Tv Hc Hv}}"
 echo "stockrace kit start $(date -u +%FT%TZ), rows: $SR_ROWS"
-PIDS=(); SP=""
+PIDS=(); SP=""; HOLD_PID=""
+# Lamplight 0476: stock llama.cpp is fetched and built only when a stock row (S*/T*) is asked
+NEED_STOCK=0; for r in $SR_ROWS; do case $r in S*|T*) NEED_STOCK=1;; esac; done
 cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
   pkill -f llama-server 2>/dev/null; echo "cleanup done $(date -u +%FT%TZ)"; }
 trap 'cleanup; python3 -I "$HERE/summarize.py" "$OUT" > "$OUT/summary.txt" 2>&1; [ -s "$OUT/summary.json" ] || echo "{\"kit\": \"stockrace\"}" > "$OUT/summary.json"' EXIT
@@ -71,13 +73,13 @@ fetch() { # repo ref dir
   mkdir -p "$3" && git -C "$3" init -q && git -C "$3" fetch -q --depth 1 "https://github.com/$1" "$2" && git -C "$3" checkout -q FETCH_HEAD; }
 COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF"
 fetch "$REPO" "${LAMPLIGHT_REF:?}" "$W/lamp" || echo "Lamplight checkout failed"
-fetch ggml-org/llama.cpp "refs/tags/$UP_REF" "$W/up" || fetch ggml-org/llama.cpp "$UP_REF" "$W/up" || echo "stock checkout failed"
+[ "$NEED_STOCK" = 1 ] && { fetch ggml-org/llama.cpp "refs/tags/$UP_REF" "$W/up" || fetch ggml-org/llama.cpp "$UP_REF" "$W/up" || echo "stock checkout failed"; }
 { echo "Lamplight $(git -C "$W/lamp" log -1 --format='%h %s' 2>/dev/null)"; echo "stock llama.cpp $UP_REF $(git -C "$W/up" rev-parse --short HEAD 2>/dev/null)"; } > "$OUT/versions.txt"
 cat "$OUT/versions.txt"
 ( cmake -S "$(code_dir "$W/lamp")" -B "$W/l-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-l-cu.log" 2>&1 &&
   cmake --build "$W/l-cu" -j$J --target llama-server > "$OUT/build-l-cu.log" 2>&1 &&
   nvcc -O2 -o "$W/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-l-cu.log" 2>&1 ) & b1=$!
-( cmake -S "$W/up" -B "$W/s-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-s-cu.log" 2>&1 &&
+b2=""; [ "$NEED_STOCK" = 1 ] && ( cmake -S "$W/up" -B "$W/s-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-s-cu.log" 2>&1 &&
   cmake --build "$W/s-cu" -j$J --target llama-server > "$OUT/build-s-cu.log" 2>&1 ) & b2=$!
 b3=""; b4=""
 if [ "$HAVE_VK" = 1 ]; then
@@ -88,17 +90,17 @@ if [ "$HAVE_VK" = 1 ]; then
     cmake --build "$2" -j$J --target llama-server > "$OUT/build-$3.log" 2>&1 ) ||
     ( export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; echo "retry -j2" >> "$OUT/build-$3.log"; cmake --build "$2" -j2 --target llama-server >> "$OUT/build-$3.log" 2>&1 ); }
   vkb "$W/lamp" "$W/l-vk" l-vk & b3=$!
-  vkb "$W/up" "$W/s-vk" s-vk & b4=$!
+  [ "$NEED_STOCK" = 1 ] && { vkb "$W/up" "$W/s-vk" s-vk & b4=$!; }
 fi
 wait $b1 || { echo "Lamplight CUDA build failed"; tail -20 "$OUT/build-l-cu.log" "$OUT/cmake-l-cu.log"; }
-wait $b2 || { echo "stock CUDA build failed"; tail -20 "$OUT/build-s-cu.log" "$OUT/cmake-s-cu.log"; }
+[ "$NEED_STOCK" = 1 ] && { wait $b2 || { echo "stock CUDA build failed"; tail -20 "$OUT/build-s-cu.log" "$OUT/cmake-s-cu.log"; }; }
 [ -n "$b3" ] && { wait $b3 || { echo "Lamplight Vulkan build failed"; tail -20 "$OUT/build-l-vk.log"; }; }
 [ -n "$b4" ] && { wait $b4 || { echo "stock Vulkan build failed"; tail -20 "$OUT/build-s-vk.log"; }; }
 phase sr-built
 wait $d1 $d2; cat "$OUT/download.log" "$OUT/download2.log"; ls -l "$W"/*.gguf
 cat "$M" "$M2" > /dev/null 2>&1   # into the file cache, so the first row is not a cold read
 live
-if [ -x "$W/vram-hold" ]; then "$W/vram-hold" "$FREE_MIB" > "$OUT/hold.txt" 2>&1 & PIDS+=($!)
+if [ -x "$W/vram-hold" ]; then "$W/vram-hold" "$FREE_MIB" > "$OUT/hold.txt" 2>&1 & HOLD_PID=$!; PIDS+=($HOLD_PID)
   for i in $(seq 1 60); do [ -s "$OUT/hold.txt" ] && break; sleep 1; done
 else echo "no vram-hold: card NOT held to 16 GB" > "$OUT/hold.txt"; fi
 cat "$OUT/hold.txt"
@@ -122,7 +124,7 @@ run() { # name bindir dev env args...
     if [ "${NP:-1}" -gt 1 ]; then
       timeout 1500 python3 -I "$HERE/slots.py" "$name" $PORT "$OUT/$name.json" "$LONG" "$NP" > "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
     else
-      timeout 1500 python3 -I "$HERE/load.py" "$name" $PORT "$OUT/$name.json" "$LONG" > "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
+      READ_FRAC="${READ_FRAC:-}" timeout "${CLIENT_S:-1500}" python3 -I "$HERE/load.py" "$name" $PORT "$OUT/$name.json" "$LONG" > "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
     fi
     { nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader; grep MemAvailable /proc/meminfo; } > "$OUT/$name.mem.txt" 2>&1
   else echo "$name server did not start"; tail -8 "$OUT/$name.err.txt"; echo "no-start" > "$OUT/$name.fail.txt"; fi
@@ -155,6 +157,11 @@ for r in $SR_ROWS; do case $r in
   M4c) NP=8 run M4c "$LC" CUDA0 "LLAMA_GUPPI=1 LLAMA_IDX_SLOT_POOLS=1" -c 65536 ;;
   M5c) NP=8 run M5c "$LC" CUDA0 "LLAMA_GUPPI=1 LLAMA_IDX_SLOT_POOLS=1" -c 65536 -kvu ;;
   M4v) [ "$HAVE_VK" = 1 ] && NP=8 run M4v "$LV" Vulkan0 "LLAMA_GUPPI=1 LLAMA_IDX_SLOT_POOLS=1" -c 65536 ;;
+  # Lamplight 0476 (asked by name only): the WHOLE card (the hold stops for good from the first W row), GUPPI's defaults,
+  # a read of 90% of the chat GUPPI picks, then 3 x 256 writes. W1v/W2v 0476 on, W0v/W3v LLAMA_GUPPI_VK_WHOLE_SPARE_MIB=0.
+  W0v|W1v|W2v|W3v) [ -n "$HOLD_PID" ] && { kill "$HOLD_PID" 2>/dev/null; wait "$HOLD_PID" 2>/dev/null; HOLD_PID=""; echo "hold stopped: whole card from $r on" | tee -a "$OUT/hold.txt"; sleep 3; }
+    case $r in W0v|W3v) wenv="LLAMA_GUPPI=1 LLAMA_GUPPI_VK_WHOLE_SPARE_MIB=0";; *) wenv="LLAMA_GUPPI=1";; esac
+    [ "$HAVE_VK" = 1 ] && READ_FRAC=0.9 CLIENT_S=3600 run "$r" "$LV" Vulkan0 "$wenv" ;;
 esac; done
 phase sr-done
 echo "done $(date -u +%FT%TZ)"
