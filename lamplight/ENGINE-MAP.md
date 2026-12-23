@@ -2108,6 +2108,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check:** RunPod's GraphQL `gpuTypes { securePrice communityPrice }` and the v2 pod answer's `cost.perHour`.
 - **Tests:** `node lamplight/tests/standin-life.mjs <checkout>`; `node lamplight/tests/standin-cards.mjs <checkout>`.
 
+### 0457-standin-cpu-disk: a CPU pod asks for 80 GB of container disk (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs` `rent`: the POST's `disk` (80 for `cpu:` cards, 90 for cards).
+- **Re-check:** RunPod's CPU pod disk limit (HTTP 400 "Container Disk must be less than or equal to 80", Dec 23).
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>`.
+
 ### 0456-standin-one-pod: a chosen-card pod with its own cap gets no second pod (no engine change)
 - **Where:** `lamplight/bench/standin/dispatch.mjs`: `capAsked`, `onePod` (before `job`); `rent`'s end: `retry-pod:` (pod restarted, no status) and `retry:` (no Vulkan) end in CHECK for `onePod`; the loader's cut-off rerun ends in CHECK for `onePod` (after the sweep).
 - **Re-check:** nothing upstream.
