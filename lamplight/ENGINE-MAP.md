@@ -2578,6 +2578,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Checked:** the 161 plain patches apply in order on b12359 and give Lamplight's llama.cpp files exactly (paths left out on purpose: `.github/`, `CLAUDE.md`); replay onto b12359 plus a test change: all 181 steps go on with nothing to fix. Onto b13645 (Dec 23) the first real conflict is 0001 itself (`include/llama.h`, `src/llama-model.cpp`, `tools/server/server-task.h`): upstream changed those lines, a real port.
 - **On a rebase:** nothing. **Tests:** run `tools/replay.sh` onto `lamplight/BASE`'s own commit: every step must go on.
 
+### 0459-upstream-qwen4-fixes: Qwen 4 and Inkling 2 fixes from newer llama.cpp
+- **Hooks:** `src/models/qwen4exp.cpp` `load_arch_hparams` (heads that overlap), `build_hc_mix` (the `norm` name keeps the first op on the layer's card), `build_layer_attn` (Q, K, V through `build_qkv(..., reshape = false)`); `src/llama-model.cpp` the Hadamard and `attn_qkv_gate` arch lists; `src/models/inkling2.cpp` the one-row depth mix.
+- **Watch:** `build_qkv` also adds Q, K, V biases when a file has them; real Qwen 4 files have none, `test-llama-archs`' stand-in brain does, so its words differ from older builds.
+- **Re-check on rebase:** upstream has all five (#34916, #34461, #33853, #34647, #35177): take upstream's side.
+- **Tests:** `lamplight/tests/upstream-qwen4-fixes.py` (0459 rows).
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.

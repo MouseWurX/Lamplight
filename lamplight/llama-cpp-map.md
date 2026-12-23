@@ -109,6 +109,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-batch.cpp` / `.h` `split_equal`, `src/llama-memory-hybrid-idx.cpp` `init_batch` (0411): with one KV stream, a prompt step of more than `LLAMA_IDX_MULTI_SEQ_MAX` tokens holds one slot (qwen4exp's indexer memory).
 - `src/llama-memory-hybrid-idx.cpp` / `.h` `kpool_build_state`, `set_input_kpool`, `get_n_kpool*`; `src/models/qwen4exp.cpp` `build_inp_kpool`, `build_qsa_sel`; `ggml/src/ggml.c`, `ggml-cpu/ops.cpp`, `ggml-cuda/top-k-mask.cu` `top_k_mask`; `tests/test-backend-ops.cpp` `test_top_k_mask` (0420): one indexer pool table per slot of a step.
 - `tools/server/server-guppi.cpp` GUPPI plan, after the prompt prefetch (0424): turns 0420 on for qwen4exp with several slots.
+- `src/models/qwen4exp.cpp` `load_arch_hparams`, `build_hc_mix`, `build_layer_attn`; `src/llama-model.cpp` arch lists; `src/models/inkling2.cpp` depth mix (0459): fixes from newer llama.cpp.
 - `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`).
 - `tools/server/server-guppi.cpp` GUPPI plan, before `n_seq` and at `chat_floor` (0427): several chats of a brain with experts share one chat memory (`p.kv_unified`) with the one-chat floor; with `LLAMA_GUPPI_SLOT_UNIFIED=0` one 64K floor shared by the slots (at least 8192 each).
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
