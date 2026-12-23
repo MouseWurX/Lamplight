@@ -253,8 +253,7 @@ async function job(req) {
   folders.set(run, folder);
   const b = await balance();
   if (b) {
-    // 0453: a pod living by its price may outlive cap / MAX_PRICE: the other pods' spend is counted over up to 24 h
-    const after = b.bal - cap - b.spend * (byPrice ? Math.min(1440, Math.floor(cap / 0.2 * 60)) : capMin) / 60;
+    const after = b.bal - cap - b.spend * capMin / 60;   // 0453: as before (other pods' spend over cap / MAX_PRICE)
     log(`run ${run} (${req.branch} ${String(req.ref).slice(0, 8)}): balance $${b.bal.toFixed(2)}, running $${b.spend.toFixed(2)}/h, cap $${cap} -> worst case $${after.toFixed(2)}`);
     if (after < FLOOR) { pushResults(folder, { "summary.txt": `not run: renting could take the balance under $${FLOOR}\n` }, `stand-in ${run}: not run (floor)`); return; }
   } else if (BUDGET !== null) {
