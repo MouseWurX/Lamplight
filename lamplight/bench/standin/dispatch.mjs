@@ -290,8 +290,11 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP, byPrice = false)
   }
   const until = Date.now() + RETRY_MIN * 60000;
   rent: for (let attempt = 1; ; attempt++) {
-    for (const cloud of ["SECURE", "COMMUNITY"]) {
-      for (const gpu of cards) {   // the v2 API takes one card type a call; RTX PRO cards cost $2.69/h
+    // 0455: a request's own cards are tried card first, each on both clouds (secure, then community), so its first card
+    // wins over the second on either cloud; the stock card list keeps cloud first (every secure card, then community)
+    const tries = req.cards ? cards.flatMap((g) => ["SECURE", "COMMUNITY"].map((c) => [c, g])) : ["SECURE", "COMMUNITY"].flatMap((c) => cards.map((g) => [c, g]));
+    for (const [cloud, gpu] of tries) {
+      {   // the v2 API takes one card type a call; RTX PRO cards cost $2.69/h
         const cpu = /^cpu:/.test(gpu) ? gpu.split(":") : null;   // 0360: cpu:<flavor>:<vcpus>
         // 0453: the pod is told its life from the card's listed price (it stops itself at CAP_MIN + 5 if this dispatcher
         // is gone); no listed price (a CPU pod, or the lookup failed) = the old life, cap / MAX_PRICE

@@ -2108,6 +2108,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check:** RunPod's GraphQL `gpuTypes { securePrice communityPrice }` and the v2 pod answer's `cost.perHour`.
 - **Tests:** `node lamplight/tests/standin-life.mjs <checkout>`; `node lamplight/tests/standin-cards.mjs <checkout>`.
 
+### 0455-standin-card-order: a request's own cards are tried card first, each on both clouds (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs` `rent`: the `tries` list (card x cloud pairs) the loop walks; `req.cards` = card first (each card secure, then community), the stock list keeps cloud first.
+- **Re-check:** nothing upstream.
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>` (the A40 is rented on community before the A6000 on secure).
+
 ### 0358-pinned-kit: other projects' kits on the stand-in by pinned URL and sha256 (no engine change)
 - **Where:** `lamplight/bench/pinned/pod-bench.sh`, run by `lamplight/bench/standin/pod-bench.sh`'s `kit:<name>` case; reads `EXTRA_ROWS` (the request's `Standin-Rows`).
 - **Re-check on rebase:** nothing upstream; keep the stand-in's `kit:` case and the `EXTRA_ROWS` name.
