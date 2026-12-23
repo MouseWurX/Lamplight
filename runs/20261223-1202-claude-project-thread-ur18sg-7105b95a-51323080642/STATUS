@@ -7,3 +7,6 @@ nc-ready 12:23:20
 run-d1 12:23:20
 run-gi 12:24:25
 run-gb 12:25:30
+nc-done 12:26:34
+bench exited 12:26:36
+DONE 12:26:36

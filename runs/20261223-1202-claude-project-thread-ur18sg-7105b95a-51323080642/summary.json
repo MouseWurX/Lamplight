@@ -1,0 +1,93 @@
+{
+ "kit": "nemochonk",
+ "verdict": "PASS",
+ "checks": [],
+ "rows": {
+  "d1": {
+   "a": {
+    "eng_gen_tps": 55.65506060792535,
+    "eng_pp_tps": 67.47018661129114,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 60.1747493562715,
+    "eng_pp_tps": 61.14915947700791,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 54.852856942890334,
+    "eng_pp_tps": 759.1838652942712,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "gi": {
+   "a": {
+    "eng_gen_tps": 55.591190003942515,
+    "eng_pp_tps": 67.40689422734846,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 60.019349486564415,
+    "eng_pp_tps": 61.27166556810902,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 54.56797487780137,
+    "eng_pp_tps": 759.6118021970867,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  },
+  "gb": {
+   "a": {
+    "eng_gen_tps": 60.3021361235167,
+    "eng_pp_tps": 66.76855052895529,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "b": {
+    "eng_gen_tps": 65.84158103288304,
+    "eng_pp_tps": 65.01438196934474,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   },
+   "c": {
+    "eng_gen_tps": 59.12688223949951,
+    "eng_pp_tps": 646.1177298294608,
+    "draft_n": null,
+    "draft_acc": null,
+    "completion_tokens": 512
+   }
+  }
+ },
+ "words_md5": {
+  "d1": {
+   "a": "095b5242c1c224b0387c642cc05fdced",
+   "b": "d6680e37233d4bf78b030238b29e2ed6",
+   "c": "79a15181dd0f2bff7dc1e20b084102a9"
+  },
+  "gi": {
+   "a": "095b5242c1c224b0387c642cc05fdced",
+   "b": "d6680e37233d4bf78b030238b29e2ed6",
+   "c": "79a15181dd0f2bff7dc1e20b084102a9"
+  },
+  "gb": {
+   "a": "095b5242c1c224b0387c642cc05fdced",
+   "b": "d6680e37233d4bf78b030238b29e2ed6",
+   "c": "79a15181dd0f2bff7dc1e20b084102a9"
+  }
+ }
+}
