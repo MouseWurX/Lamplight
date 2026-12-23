@@ -311,10 +311,41 @@ int main(int argc, char ** argv) {
             llama_set_adapter_cvec_gate(ctx, nullptr, nullptr, 0, n_embd, true);
             return run();
         }();
+        auto max_diff = [&](const std::vector<float> & x, const std::vector<float> & y) {
+            double d = 0;
+            for (size_t i = 0; i < x.size() && i < y.size(); i++) {
+                d = std::max(d, (double) std::fabs(x[i] - y[i]));
+            }
+            return d;
+        };
+        {
+            // a control: the same run twice with the dial off (a backend that is not the same run to run fails here too)
+            const auto again = run();
+            check("one output row, dial off twice = the same scores bit for bit", again == base_last,
+                  "max diff " + std::to_string(max_diff(again, base_last)));
+        }
         llama_set_adapter_cvec_gate(ctx, dirs.data(), all.data(), n_place, n_embd, true);
         llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, false);
         llama_reset_adapter_cvec_gate_stats(ctx, -1);
-        check("held shut, one output row = plain scores bit for bit", run() == base_last);
+        const auto shut_last = run();
+        check("held shut, one output row = plain scores bit for bit", shut_last == base_last,
+              "max diff " + std::to_string(max_diff(shut_last, base_last)));
+        if (shut_last != base_last) {
+            // find the place: held shut at one place only
+            for (size_t p = 0; p < n_place; p++) {
+                std::vector<float> one(n_place, 0.0f);
+                one[p] = 1.0f;
+                llama_set_adapter_cvec_gate(ctx, dirs.data(), one.data(), n_place, n_embd, true);
+                llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, false);
+                const auto r1 = run();
+                printf("INFO held shut at place %zu only, one output row: %s (max diff %g)\n", p,
+                       r1 == base_last ? "same" : "differs", max_diff(r1, base_last));
+            }
+            llama_set_adapter_cvec_gate(ctx, dirs.data(), all.data(), n_place, n_embd, true);
+            llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, false);
+            llama_reset_adapter_cvec_gate_stats(ctx, -1);
+            run();
+        }
         llama_get_adapter_cvec_gate_stats(ctx, 0, &n_tok, &n_open, nullptr, nullptr, 0);
         check("held shut, one output row: tokens counted, none opened", n_tok == (int64_t) toks.size() && n_open == 0);
         all_logits = true;

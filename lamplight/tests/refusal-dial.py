@@ -357,6 +357,8 @@ try:
         for line in out.stdout.splitlines():
             if line.startswith('PASS') or line.startswith('FAIL'):
                 check(f'{arch} step: ' + line[5:], line.startswith('PASS'))
+            elif line.startswith('INFO'):
+                print(f'  {arch} step: ' + line[5:], flush=True)
         check(f'{arch} step program ran to the end', 'STEP ' in out.stdout, out.stderr[-400:])
 
     # --- server
