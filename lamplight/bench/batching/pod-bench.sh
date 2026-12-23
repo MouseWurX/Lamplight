@@ -5,6 +5,7 @@
 # Needs: MODEL_URL (a GGUF) or MODEL (a local path). Optional: OUT (/workspace/bb-out),
 #        STOCK_TAG (b12359), LAMPLIGHT_REF (lamplight), FULL=1 (also 32K prompts).
 set -uo pipefail
+code_dir() { if [ -f "$1/llama.cpp/CMakeLists.txt" ]; then echo "$1/llama.cpp"; else echo "$1"; fi; }  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 OUT="${OUT:-/workspace/bb-out}"; W=/workspace/bb; mkdir -p "$OUT" "$W"
 # the gather teacher, Inkling 2 Mini Heretic Q4_K_M (17.48 GB, sha256 5df3e717ba0d...)
 MODEL_URL="${MODEL_URL:-https://huggingface.co/mradermacher/Inkling-2-Mini-Heretic-GGUF/resolve/acc19f8fa0e521be7a42c86ec19640df732f424c/Inkling-2-Mini-Heretic.Q4_K_M.gguf}"
@@ -43,7 +44,7 @@ if [ -n "$MEM" ] && [ "$MEM" -lt 24000 ]; then
   echo '{"kit": "batching"}' > "$OUT/summary.json"; exit 1
 fi
 build() { # dir
-  cmake -S "$1" -B "$1/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH \
+  cmake -S "$(code_dir "$1")" -B "$1/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH \
     -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF > "$OUT/cmake-$(basename "$1").log" 2>&1 &&
   cmake --build "$1/build" -j"$(nproc)" --target llama-batched-bench llama-server test-backend-ops > "$OUT/build-$(basename "$1").log" 2>&1
 }

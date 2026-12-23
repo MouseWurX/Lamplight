@@ -3,6 +3,9 @@
 // One prompt is read with the dial off (every place's stream kept), then with the dial at one place only; the stream at
 // that place must be x - s * max(0, x.r) * r (or x - s * (x.r) * r ungated) of the stream read with the dial off, rows
 // where x.r <= 0 untouched (gated), the place before unchanged; off and strength 0 give the plain scores bit for bit.
+// Lamplight 0440 refusal-gate-threshold: with a threshold t the stream must be x - s * max(0, x.r - t) * r, rows with
+// x.r <= t untouched; the gate's counts (llama_get_adapter_cvec_gate_stats) match the rows that opened, per token;
+// a gate held shut everywhere (t above every lean) and t = 0 everywhere (= 0329) give the scores bit for bit.
 #include "llama.h"
 
 #include <algorithm>
@@ -67,6 +70,7 @@ int main(int argc, char ** argv) {
     cp.n_batch = 64;
     cp.n_ubatch = 64;
     cp.n_threads = 2;
+    cp.n_seq_max = 2; // Lamplight 0449: two sequences in one batch
     cp.n_threads_batch = 2;
     cp.cb_eval = cb_eval;
     cp.cb_eval_user_data = nullptr;
@@ -87,6 +91,7 @@ int main(int argc, char ** argv) {
         toks.push_back(5 + (i * 7) % std::max(8, n_vocab - 10));
     }
 
+    bool all_logits = true;
     auto run = [&]() -> std::vector<float> {
         g_seen.clear();
         llama_memory_clear(llama_get_memory(ctx), true);
@@ -96,7 +101,7 @@ int main(int argc, char ** argv) {
             b.pos[i] = (llama_pos) i;
             b.n_seq_id[i] = 1;
             b.seq_id[i][0] = 0;
-            b.logits[i] = true; // every row kept to the end (no crop before the last layer)
+            b.logits[i] = all_logits || i + 1 == toks.size(); // every row kept to the end (no crop before the last layer)
         }
         b.n_tokens = (int) toks.size();
         if (llama_decode(ctx, b) != 0) {
@@ -129,7 +134,9 @@ int main(int argc, char ** argv) {
         v = nd(rng);
     }
 
-    auto expect_at = [&](size_t p, float s, bool gated, const std::string & tag) {
+    // thr_q: < 0 = no thresholds (0329); else t = that quantile of the place's leans (Lamplight 0440)
+    // whole: once c > t the whole lean comes out, x - s*c*r
+    auto expect_at = [&](size_t p, float s, bool gated, const std::string & tag, float thr_q = -1.0f, bool whole = false) {
         // a direction from the stream itself (first row minus last row), so rows fall on both sides of the gate
         if (seen0.count(name_of(p))) {
             const auto & x = seen0.at(name_of(p));
@@ -146,6 +153,34 @@ int main(int argc, char ** argv) {
             check(tag + ": the engine takes the dial", false);
             return;
         }
+        double t = 0.0;
+        if (thr_q >= 0.0f && seen0.count(name_of(p))) {
+            const auto & x = seen0.at(name_of(p));
+            const float * rr = dirs.data() + (size_t) n_embd * p;
+            double nn0 = 0;
+            for (int j = 0; j < n_embd; j++) {
+                nn0 += (double) rr[j] * rr[j];
+            }
+            std::vector<double> cs;
+            for (size_t i = 0; i < x.size() / n_embd; i++) {
+                double c = 0;
+                for (int j = 0; j < n_embd; j++) {
+                    c += (double) x[i * n_embd + j] * rr[j];
+                }
+                cs.push_back(c / std::sqrt(nn0));
+            }
+            std::sort(cs.begin(), cs.end());
+            // halfway between two leans, so no row sits on the threshold itself
+            const size_t k = std::max<size_t>(1, std::min(cs.size() - 1, (size_t) (thr_q * cs.size())));
+            t = 0.5 * (cs[k - 1] + cs[k]);
+            std::vector<float> thr(n_place, 0.0f);
+            thr[p] = (float) t;
+            if (llama_set_adapter_cvec_gate_thresholds(ctx, thr.data(), n_place, whole) != 0) {
+                check(tag + ": the engine takes the thresholds", false);
+                return;
+            }
+        }
+        llama_reset_adapter_cvec_gate_stats(ctx, -1);
         run();
         const std::string nm = name_of(p);
         if (!seen0.count(nm) || !g_seen.count(nm)) {
@@ -163,6 +198,8 @@ int main(int argc, char ** argv) {
         const size_t rows = x0.size() / n_embd;
         double worst = 0, scale_ref = 1e-6;
         size_t n_pos = 0, n_untouched_bad = 0;
+        const size_t per = rows / toks.size();
+        std::vector<int> tok_open(toks.size(), 0);
         for (size_t i = 0; i < rows; i++) {
             const float * a = x0.data() + i * n_embd;
             const float * b = x1.data() + i * n_embd;
@@ -170,13 +207,16 @@ int main(int argc, char ** argv) {
             for (int j = 0; j < n_embd; j++) {
                 c += (double) a[j] * r[j] * inv;
             }
-            const double k = gated ? std::max(0.0, c) : c;
-            n_pos += c > 0;
+            const double k = !gated ? c : whole ? (c > t ? c : 0.0) : std::max(0.0, c - t);
+            n_pos += c > t;
+            if (per > 0 && c > t && i / per < toks.size()) {
+                tok_open[i / per] = 1;
+            }
             for (int j = 0; j < n_embd; j++) {
                 const double want_v = a[j] - s * k * r[j] * inv;
                 worst = std::max(worst, std::fabs(want_v - b[j]));
                 scale_ref = std::max(scale_ref, std::fabs(want_v));
-                if (gated && c <= 0 && a[j] != b[j]) {
+                if (gated && c <= t && a[j] != b[j]) {
                     n_untouched_bad++;
                 }
             }
@@ -184,10 +224,29 @@ int main(int argc, char ** argv) {
         const double rel = worst / scale_ref;
         char buf[160];
         snprintf(buf, sizeof(buf), "worst %.3g of %.3g, %zu of %zu rows had x.r > 0", worst, scale_ref, n_pos, rows);
-        check(tag + ": " + nm + " = x - s*" + (gated ? "max(0, x.r)" : "(x.r)") + "*r (" + buf + ")", rel < 2e-4, buf);
+        const std::string tf = whole ? "[x.r > t](x.r)" : thr_q >= 0.0f ? "max(0, x.r - t)" : "max(0, x.r)";
+        check(tag + ": " + nm + " = x - s*" + (gated ? tf : "(x.r)") + "*r (" + buf + ")", rel < 2e-4, buf);
         if (gated) {
-            check(tag + ": rows with x.r <= 0 untouched", n_untouched_bad == 0, std::to_string(n_untouched_bad) + " values moved");
+            const std::string tn = thr_q >= 0.0f ? "t" : "0";
+            check(tag + ": rows with x.r <= " + tn + " untouched", n_untouched_bad == 0,
+                  std::to_string(n_untouched_bad) + " values moved");
             check(tag + ": some rows on each side of the gate", n_pos > 0 && n_pos < rows);
+            // Lamplight 0440: the gate's own counts
+            std::vector<int64_t> open(n_place, -1);
+            std::vector<float>   cmax(n_place, 0.0f);
+            int64_t n_tok = -1, n_open = -1;
+            llama_get_adapter_cvec_gate_stats(ctx, 0, &n_tok, &n_open, open.data(), cmax.data(), n_place);
+            int want_open = 0;
+            for (int v : tok_open) {
+                want_open += v;
+            }
+            check(tag + ": counted " + std::to_string(n_tok) + " tokens through the gate", n_tok == (int64_t) toks.size());
+            check(tag + ": counted " + std::to_string(open[p]) + " tokens opened (rows say " + std::to_string(want_open) + ")",
+                  open[p] == want_open);
+            check(tag + ": tokens opened anywhere = opened here", n_open == open[p]);
+            int64_t n_tok1 = -1;
+            llama_get_adapter_cvec_gate_stats(ctx, 1, &n_tok1, nullptr, nullptr, nullptr, 0);
+            check(tag + ": another sequence counts nothing", n_tok1 == 0);
         }
         if (p > 0) {
             const std::string prev = name_of(p - 1);
@@ -200,6 +259,12 @@ int main(int argc, char ** argv) {
     expect_at(1 + n_layer / 2, 1.5f, true, "middle layer");
     expect_at((size_t) n_layer, 0.5f, true, "last layer");
     expect_at(1 + n_layer / 2, 1.0f, false, "middle layer ungated");
+    // Lamplight 0440 refusal-gate-threshold
+    expect_at(0, 0.8f, true, "word lookup, threshold", 0.5f);
+    expect_at(1 + n_layer / 2, 1.5f, true, "middle layer, threshold", 0.6f);
+    expect_at((size_t) n_layer, 0.5f, true, "last layer, threshold", 0.3f);
+    expect_at(0, 0.8f, true, "word lookup, threshold, whole", 0.5f, true);
+    expect_at(1 + n_layer / 2, 1.0f, true, "middle layer, threshold, whole", 0.6f, true);
 
     {
         std::vector<float> scales(n_place, 0.0f);
@@ -217,6 +282,132 @@ int main(int argc, char ** argv) {
         check("dial off again = plain scores bit for bit", run() == base);
         check("wrong n_embd refused", llama_set_adapter_cvec_gate(ctx, dirs.data(), all.data(), n_place, n_embd + 1, true) != 0);
         check("refused call leaves the dial off (plain)", run() == base);
+
+        // Lamplight 0440: a gate held shut everywhere, and t = 0 (the 0329 gate)
+        llama_set_adapter_cvec_gate(ctx, dirs.data(), all.data(), n_place, n_embd, true);
+        std::vector<float> zero(n_place, 0.0f);
+        llama_set_adapter_cvec_gate_thresholds(ctx, zero.data(), n_place, false);
+        check("thresholds 0 = the 0329 gate bit for bit", run() == on);
+        std::vector<float> shut(n_place, 1e30f);
+        llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, false);
+        llama_reset_adapter_cvec_gate_stats(ctx, -1);
+        check("gate held shut everywhere = plain scores bit for bit", run() == base);
+        llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, true);
+        check("gate held shut everywhere, whole = plain scores bit for bit", run() == base);
+        llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, false);
+        llama_reset_adapter_cvec_gate_stats(ctx, -1);
+        run();
+        int64_t n_tok = -1, n_open = -1;
+        std::vector<float> cmax(n_place, 0.0f);
+        llama_get_adapter_cvec_gate_stats(ctx, 0, &n_tok, &n_open, nullptr, cmax.data(), n_place);
+        check("held shut: tokens counted, none opened", n_tok == (int64_t) toks.size() && n_open == 0);
+        int seen_max = 0;
+        for (size_t p = 0; p <= (size_t) n_layer; p++) {
+            seen_max += std::isfinite(cmax[p]) ? 1 : 0;
+        }
+        check("held shut: a highest lean read at every place (" + std::to_string(seen_max) + ")", seen_max == n_layer + 1);
+        all_logits = false; // the last layer cut to the one output row
+        llama_reset_adapter_cvec_gate_stats(ctx, -1);
+        const auto base_last = [&]() {
+            llama_set_adapter_cvec_gate(ctx, nullptr, nullptr, 0, n_embd, true);
+            return run();
+        }();
+        auto max_diff = [&](const std::vector<float> & x, const std::vector<float> & y) {
+            double d = 0;
+            for (size_t i = 0; i < x.size() && i < y.size(); i++) {
+                d = std::max(d, (double) std::fabs(x[i] - y[i]));
+            }
+            return d;
+        };
+        {
+            // a control: the same run twice with the dial off (a backend that is not the same run to run fails here too)
+            const auto again = run();
+            check("one output row, dial off twice = the same scores bit for bit", again == base_last,
+                  "max diff " + std::to_string(max_diff(again, base_last)));
+        }
+        llama_set_adapter_cvec_gate(ctx, dirs.data(), all.data(), n_place, n_embd, true);
+        llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, false);
+        llama_reset_adapter_cvec_gate_stats(ctx, -1);
+        const auto shut_last = run();
+        check("held shut, one output row = plain scores bit for bit", shut_last == base_last,
+              "max diff " + std::to_string(max_diff(shut_last, base_last)));
+        if (shut_last != base_last) {
+            // find the place: held shut at one place only
+            for (size_t p = 0; p < n_place; p++) {
+                std::vector<float> one(n_place, 0.0f);
+                one[p] = 1.0f;
+                llama_set_adapter_cvec_gate(ctx, dirs.data(), one.data(), n_place, n_embd, true);
+                llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, false);
+                const auto r1 = run();
+                printf("INFO held shut at place %zu only, one output row: %s (max diff %g)\n", p,
+                       r1 == base_last ? "same" : "differs", max_diff(r1, base_last));
+            }
+            llama_set_adapter_cvec_gate(ctx, dirs.data(), all.data(), n_place, n_embd, true);
+            llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, false);
+            llama_reset_adapter_cvec_gate_stats(ctx, -1);
+            run();
+        }
+        llama_get_adapter_cvec_gate_stats(ctx, 0, &n_tok, &n_open, nullptr, nullptr, 0);
+        check("held shut, one output row: tokens counted, none opened", n_tok == (int64_t) toks.size() && n_open == 0);
+        all_logits = true;
+        check("thresholds for the wrong place count refused", llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place - 1, false) != 0);
+        llama_set_adapter_cvec_gate(ctx, nullptr, nullptr, 0, n_embd, true);
+        check("dial off after thresholds = plain scores bit for bit", run() == base);
+
+        // Lamplight 0449 refusal-gate-latch: nothing latched = plain; a latched sequence = the 0329 gate; two
+        // sequences in one batch each keep their own state
+        llama_set_adapter_cvec_gate(ctx, dirs.data(), all.data(), n_place, n_embd, true);
+        llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, false);
+        llama_set_adapter_cvec_gate_latch(ctx, true);
+        check("latch, nothing latched = plain scores bit for bit", run() == base);
+        all_logits = false;
+        check("latch, nothing latched, one output row = plain scores bit for bit", run() == base_last);
+        all_logits = true;
+        llama_set_adapter_cvec_gate_seq_latched(ctx, 0, true);
+        check("latch, sequence latched = the 0329 gate bit for bit", run() == on);
+        llama_set_adapter_cvec_gate_seq_latched(ctx, 0, false);
+        check("latch, mark taken off = plain scores bit for bit", run() == base);
+
+        auto run2 = [&]() -> std::pair<std::vector<float>, std::vector<float>> {
+            llama_memory_clear(llama_get_memory(ctx), true);
+            const int n = (int) toks.size();
+            llama_batch b = llama_batch_init(2 * n, 0, 1);
+            for (int s = 0; s < 2; s++) {
+                for (int i = 0; i < n; i++) {
+                    const int k = s * n + i;
+                    b.token[k] = toks[i];
+                    b.pos[k] = i;
+                    b.n_seq_id[k] = 1;
+                    b.seq_id[k][0] = s;
+                    b.logits[k] = i + 1 == n;
+                }
+            }
+            b.n_tokens = 2 * n;
+            if (llama_decode(ctx, b) != 0) {
+                fprintf(stderr, "decode failed (two sequences)\n");
+                exit(2);
+            }
+            llama_batch_free(b);
+            const float * a = llama_get_logits_ith(ctx, n - 1);
+            const float * c2 = llama_get_logits_ith(ctx, 2 * n - 1);
+            return { std::vector<float>(a, a + n_vocab), std::vector<float>(c2, c2 + n_vocab) };
+        };
+        llama_set_adapter_cvec_gate_seq_latched(ctx, -1, false);
+        const auto both_plain = run2();
+        llama_set_adapter_cvec_gate_seq_latched(ctx, 1, true);
+        llama_reset_adapter_cvec_gate_stats(ctx, -1);
+        const auto one = run2();
+        llama_set_adapter_cvec_gate_seq_latched(ctx, 0, true);
+        const auto both = run2();
+        check("two sequences, one batch: the unlatched one = plain bit for bit", one.first == both_plain.first,
+              "max diff " + std::to_string(max_diff(one.first, both_plain.first)));
+        check("two sequences, one batch: the latched one moves", one.second != both_plain.second);
+        check("two sequences, one batch: the latched one is the same whatever its neighbour", one.second == both.second,
+              "max diff " + std::to_string(max_diff(one.second, both.second)));
+        check("two sequences, one batch, both latched: the same scores", both.first == both.second);
+        llama_set_adapter_cvec_gate_latch(ctx, false);
+        llama_set_adapter_cvec_gate(ctx, nullptr, nullptr, 0, n_embd, true);
+        check("dial off after latch = plain scores bit for bit", run() == base);
     }
 
     llama_free(ctx);

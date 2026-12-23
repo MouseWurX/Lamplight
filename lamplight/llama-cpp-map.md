@@ -10,6 +10,12 @@ Counts are from lamplight-next on Dec 7 2026: 193 patches that change llama.cpp 
 recounted with git (each patch's commits since `lamplight/BASE`).
 A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and CUDA files.
 
+In Lamplight every llama.cpp path on this page is inside the `llama.cpp/` folder (0452): `src/` here is
+`llama.cpp/src/` in the repo. The top folder holds only that, `lamplight/`, our workflows and the front README.
+0454 changes no llama.cpp file (moving to a newer llama.cpp replays one merged PR at a time, `lamplight/tools/replay.sh`).
+0452 also touches `common/CMakeLists.txt` (build info finds `.git` one folder up) and `tests/CMakeLists.txt`
+(`lamplight/` is one folder up).
+
 ## The layers, top to bottom
 
 | Layer | Where | What it does | Our patches there |
@@ -32,7 +38,7 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 
 Not touched by us: `ggml-cann`, `ggml-musa` and the other backends not in the table (Metal, WebGPU, Hexagon,
 OpenCL, SYCL and HIP get only small changes from 0100, 0130, 0133, 0136 and 0139), `tools/` apart from the server, `mtmd`, `quantize` and `rpc`, `examples/`, `docs/`, `ci/`.
-The web UI (`tools/ui`) only by 0298 (no data out), and since 0298 the release builds it from our source instead of upstream's
+The web UI (`tools/ui`) only by 0298 (no data out) and 0448 (our logo), and since 0298 the release builds it from our source instead of upstream's
 prebuilt copy (see "Where the engine can reach the network").
 
 ## The files that matter most
@@ -68,9 +74,12 @@ These aren't in llama.cpp at all; they come only from our patches.
 
 - `src/llama-expert-tiers.{h,cpp}`: expert tiers (card, RAM, drive); since 0286 the warm tier's pins move live (`llama_model_warm_pin`).
 - `tools/server/server-guppi.{h,cpp}`: GUPPI in the engine (0287; on by default since 0324, `LLAMA_GUPPI=0` off; 0325 desktop fixes: smaller step before layers leave the card, registered RAM not a spill, RAM check before 0109; 0328: chat at the floor with experts in RAM, replan when over, page-locked RAM not a spill; the shelf: native chat with its unused part lent to the expert cache; 0335: slow writing is heat only on a warm or unread chip; plans only on the cards the brain uses (no built-in graphics next to a card); on Vulkan a whole-step warm-up (`common/common.cpp`, `LLAMA_WARMUP_FULL_STEP`) and the cache given back when the card is short of free memory while idle (`server-context.cpp`); Vulkan lending opt-in; 0339: Vulkan's pinned ring on with the experts in RAM; 0340: hand-set `-ot` that places no expert still lets GUPPI send the experts home; 0341: experts RAM can't hold stay on the card, whole layers (0381: none when RAM is short by more than half the card); 0342: MTP off when most experts live in RAM; 0371: experts in pinned RAM and the in-graph cache lookup when they fit RAM, opt-in since 0374; 0372: the load stream with the drive tier; 0353: the picture reader's card memory kept out of the plan; 0361: a dense brain that can't fit beside it sends the reader to RAM; 0373: on Vulkan the upload ring and the read-ahead thread; 0377: a pinned load streams past the file cache; 0378: pinned load on by default except on Vulkan; 0383: on Vulkan too, with a bigger cache-fill spare; 0392: that spare goes back to the expert cache once the Vulkan driver's share of the card is in (`ggml_backend_vk_driver_mib`, `guppi_tick`); 0386: the drive tier's RAM cache gives RAM back under the free line and takes it again; 0387: mapped expert pages go back under the free line, any brain; 0393: the RAM cache's own mid-step give-back set to the free line; 0421: 0109 only where the driver registers the map, else pinned): measures the brain and the cards before load and sets chat size, chat memory types, expert cache, reading step; its live part (RAM watch, game mode) is driven from `server-context.cpp` (`guppi_tick`, `guppi_move`).
-- `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
+- `src/llama-table-window.{h,cpp}`: reading a big word table through a window (0479: one readable mapping on Linux, no mprotect per page).
 - `src/llama-table-keep.{h,cpp}` (0305): a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`) and its read counts (`LLAMA_TABLE_COUNT`); hooks in `src/models/qwen4exp.cpp` (`set_input`, `build_inp_ple`).
 - `src/llama-prompt-prefetch.{h,cpp}` (0344): reads the word-table rows of a whole prompt into memory in the background (`LLAMA_PROMPT_PREFETCH=1`); the same hash as `set_input` in `src/models/qwen4exp.cpp`; started by `llama_prefetch_prompt` from `tools/server/server-context.cpp`. 0426: `LLAMA_PROMPT_PREFETCH_READ=1` reads the rows' pages with plain file reads first (file and offset in `llama_model::can_prefetch_file`).
+- `src/llama-context.cpp` `memory_breakdown`, `src/llama-model.{h,cpp}` `can_output_sign`, `output_sign_size` (0478): a measuring load counts the MTP guesser's hidden rows and 1-bit head.
+- `src/llama-memory-recurrent.{h,cpp}` `prepare`, `src/llama-memory-hybrid{,-iswa,-idx}.cpp` `init_batch` (0477): a step is cut again with one chat per part when a chat would lose its rollback snapshots.
+- `src/models/gemma4.cpp` (0469): no row pruning before the KV-shared layers when the mask is positions (0026); test `lamplight/tests/gemma4-prune-mask-pos.sh`.
 - `src/models/qwen4exp.cpp`, `src/models/models.h`, `src/llama-model.{h,cpp}`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/{constants,gguf_writer}.py`, `conversion/qwen4exp.py` (0331): qwen4exp's second hash head `ple2` (keys `qwen4exp.ple2.*`, tensors `ple2_rows`, `ple2_token_mask`, `blk.N.ple2_proj`, `blk.N.ple2_gate`); off unless the file has it.
 - `src/models/qwen4exp.cpp` (`build_ple2_add`, the layer loop), `src/models/models.h`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py`, `conversion/qwen4exp.py` (0333): `qwen4exp.ple2.layers`, the second head on many layers.
 - `src/models/qwen4exp.cpp`, `src/llama-model.{h,cpp}`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/constants.py`, `conversion/qwen4exp.py` (0334): optional `ple2_table` (the second head's own table; no hidden rows).
@@ -91,6 +100,8 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-cuda/template-instances/` (37 new files) and `ggml/src/ggml-vulkan/vulkan-shaders/` (25 new files) in all: kernel instances and shaders for our types and rounds.
 - `ggml/src/ggml-vulkan/vulkan-shaders/` (4 files): Vulkan shaders.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
+- `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes (Dec 8: `q4-heads.sh`/`q4-heads.py` make old/new Qwen 4 MTP-only files on the pod with `convert_hf_to_gguf.py --mtp` and `llama-quantize`, both unchanged).
+- `lamplight/tools/mtp-head-id.py`, `.github/workflows/mtp-head-id.yml` (0319): which MTP head a GGUF carries; no llama.cpp file changes.
 - `models/templates/nvidia-Nemotron-Labs-Cascade-3-30B-A3B.jinja` (0395): Nemotron-Labs Cascade 3's chat template (the brain runs on `nemotron_h_moe` unchanged); checked in `tests/test-chat.cpp`.
 - `conversion/nemotron.py`, `src/models/nemotron-h.cpp` (0396): cut Nemotron-H MoE brains (per-layer expert counts from config or router rows; the loader checks router rows against the count array).
 - `src/llama-kv-cache.cpp` (`tree_rounds`), `src/llama-memory-hybrid-idx.cpp` (`tree_pools`), `src/llama-batch.cpp`, `src/llama-graph.cpp`, `src/models/qwen4exp.cpp` (0412): guess trees on Qwen 4 (indexer pools per branch, n-grams of ancestors, the n-gram convolution's own window) and rounds that grow over several decodes.
@@ -101,12 +112,45 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-batch.cpp` / `.h` `split_equal`, `src/llama-memory-hybrid-idx.cpp` `init_batch` (0411): with one KV stream, a prompt step of more than `LLAMA_IDX_MULTI_SEQ_MAX` tokens holds one slot (qwen4exp's indexer memory).
 - `src/llama-memory-hybrid-idx.cpp` / `.h` `kpool_build_state`, `set_input_kpool`, `get_n_kpool*`; `src/models/qwen4exp.cpp` `build_inp_kpool`, `build_qsa_sel`; `ggml/src/ggml.c`, `ggml-cpu/ops.cpp`, `ggml-cuda/top-k-mask.cu` `top_k_mask`; `tests/test-backend-ops.cpp` `test_top_k_mask` (0420): one indexer pool table per slot of a step.
 - `tools/server/server-guppi.cpp` GUPPI plan, after the prompt prefetch (0424): turns 0420 on for qwen4exp with several slots.
-- `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`).
+- `src/models/qwen4exp.cpp` `load_arch_hparams`, `build_hc_mix`, `build_layer_attn`; `src/llama-model.cpp` arch lists; `src/models/inkling2.cpp` depth mix (0459): fixes from newer llama.cpp.
+- `src/llama-memory-hybrid-idx.cpp` `kpool_layout_update` (0460): an edit at the end keeps the earlier pools.
+- `ggml/src/ggml-cuda/ggml-cuda.cu` norm-scale-rotate fusion, batched products, `cumsum.cu`, `out-prod.cu` (0461): fixes from newer llama.cpp.
+- `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp`, `ggml-vulkan.cpp`, shaders `topk_radix_select.comp`, `mul_mm_cm2.comp`, `mul_mat_vec_base.glsl`, `rms_norm.comp`, `unary.comp` (0462): fixes from newer llama.cpp.
+- `tools/server/server-context.cpp` `abort_all_slots`, `cache_idle_slots`; `tools/server/server-chat.cpp`; `common/parsers/qwen3-coder.cpp`; `src/llama-grammar.cpp` (0463): fixes from newer llama.cpp.
+- `src/llama-context.cpp` `decode`, `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp` (0464): fixes from newer llama.cpp.
+- `src/llama-context.cpp` `set_embeddings_layer_inp_attn`, `src/models/qwen4exp.cpp` layer loop, `common/speculative.cpp`, `conversion/qwen.py` (0465): DFlash drafts that read the attention input.
+- `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`); since 0422 Mistral 5 Nano too (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`).
+- `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp`, `src/llama-context.cpp` a guesser in the main brain's compute buffers, `tools/server/server-guppi.cpp` its count (0466) and where it is on (0475).
+- `ggml/src/ggml-vulkan/vulkan-shaders/gated_delta_net_cm2_v2.comp` newer delta-net shader for RTX cards, `GGML_VK_GDN_CM2_V2` (0467).
+- `src/models/aion.cpp`, `src/models/qwen3.cpp` Aion Instruct (0468).
+- `src/models/quark.cpp` Quark, its memory in `src/llama-model.cpp` (0474).
+- `src/models/domyn-edge.cpp` Domyn Edge 4B (0473).
+- `src/models/minicpm5-moe.cpp` MiniCPM5 MoE (0472).
+- `src/models/dflash.cpp`, `src/models/spark2-5.cpp` DSpark drafts for Spark 2.5, exact gelu (0471).
+- `src/models/minimax-m3.cpp` MiniMax M3.1, sparse layers listed in the file (0470).
 - `tools/server/server-guppi.cpp` GUPPI plan, before `n_seq` and at `chat_floor` (0427): several chats of a brain with experts share one chat memory (`p.kv_unified`) with the one-chat floor; with `LLAMA_GUPPI_SLOT_UNIFIED=0` one 64K floor shared by the slots (at least 8192 each).
+- `ggml/src/ggml-cuda/{ggml-cuda.cu,dsv4-hc.*}`, `ggml/src/ggml-vulkan/ggml-vulkan.cpp` / `ggml-vulkan-types.h` (0430): sigmoid and scale fused into `DSV4_HC_POST` when the input scale is shared; `tests/test-backend-ops.cpp` `test_dsv4_hc_post`.
+- `ggml/src/ggml-vulkan/vulkan-shaders/top_k_mask.comp` (new), `ggml-vulkan.cpp` `ggml_vk_top_k_mask` (0431): the kernel behind `build_qsa_sel` on Vulkan.
+- `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-common.h,ggml-vulkan-types.h}` `vk_cached_graph`, `ggml_vk_graph_*` (0432): recorded commands kept and submitted again for a graph that repeats; `tests/test-backend-tensor.cpp`.
+- `ggml/src/ggml-vulkan/vulkan-shaders/{mul_mat_vec_moe.comp,mul_mat_vec_moe_dot.glsl}` (new), `ggml-vulkan.cpp` `ggml_vk_moe_*` (0433): the fused expert kernels; GUPPI turns them on for Qwen 4 with MTP on Vulkan in `tools/server/server-guppi.cpp`.
+- `ggml/src/ggml-cuda/mmvq.{cu,cuh}` `mul_mat_vec_q_group_*` (0434), `mul_mat_vec_q_moe_sum` (0436); `ggml-cuda.cu` `ggml_cuda_fusion_reorder_mul_mat_vec_q`, `ggml_cuda_put_expert_views_first` (0435), `ggml_cuda_try_fuse_moe_down_sum`: fewer launches per layer, off by default.
+- `ggml/src/ggml-cuda/{mmvq,mmid,mmvf,concat}.cu` (0437, 0438, 0439, 0443) and `ggml/src/ggml-vulkan/vulkan-shaders/{get_rows,get_rows_quant,topk_moe}.comp` (0441, 0442): small upstream kernel ports, each behind its own key.
+- `src/models/qwen4exp.cpp` `qsa_top_k_rows`, `build_attn_qsa`; `ggml/src/ggml-cpu/ops.cpp` and `ggml/src/ggml-cuda/top-k-mask.cu` `top_k_rows` (0444): Qwen 4's attention over lists of picked cells; GUPPI turns it on for Qwen 4 with MTP on CUDA in `tools/server/server-guppi.cpp`.
+- `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_flash_attn` and `vulkan-shaders/flash_attn*` (0445): keys and values read through a list of rows, off by default.
+- `ggml/src/ggml-vulkan/vulkan-shaders/top_k_rows.comp` (new), `ggml-vulkan.cpp` `ggml_vk_top_k_rows` (0446): the lists of picked cells made on the card.
+- `ggml/src/ggml-cuda/fattn-common.cuh` `launch_fattn`, `fattn.cu`; `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `dequant_cache` (0447): sparse attention over a quantized chat memory, off by default.
+- `tests/test-table-read.cpp`, `tests/CMakeLists.txt` (0457): lab probe timing scattered reads of a GGUF table (map, map + prefetch hint, buffered, unbuffered); no engine change.
+- `ggml/src/ggml-vulkan/vulkan-shaders/topk_nary_search.comp`, `ggml-vulkan.cpp` (nary top-k pipelines, device open), `ggml-vulkan-types.h`; `tests/test-backend-ops.cpp` `test_top_k_relu` (0450): Vulkan top-k counts its search ranges with subgroup ballots, off by default.
+- `common/arg.cpp` `--nextn` (0428): also for `test-export-graph-ops`, so MTP-in-file brains export their graph ops.
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
-- `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
+- `lamplight/bench/standin/dispatch.mjs` (0453): a chosen-card pod with its own cap lives cap / (real price + disk); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
+- `lamplight/bench/standin/dispatch.mjs` (0455): a request's own cards go card first, each on both clouds (`tries` in `rent`); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
+- `lamplight/bench/standin/dispatch.mjs` (0456): own-cap card requests get one pod only, no retry pod (`onePod`); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
+- `lamplight/tests/{act-experts,moe-lora-share,replay-long,qwen4-prep}.py`, `lamplight/bench/stockrace/pod-bench.sh` (0481): find llama.cpp's files in `llama.cpp/` after 0452. No llama.cpp file changes.
+- `lamplight/bench/standin/start.sh` (0480): each pod logs its host (CPU, cores, RAM limits, PCIe link, copy speed) into host.txt and host-pcie.csv. No llama.cpp file changes.
+- `lamplight/bench/standin/dispatch.mjs` (0458): CPU pods ask for 80 GB disk (RunPod's limit); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `tools/act-dump/act-dump.cpp` (0315; 0327 `--act-tensors` per-expert files, `--act-step`; 0332 qwen4exp `l_last` hc mean, `--act-at in` = `layer_inp`) and the `ffn_moe_in` name in `build_moe_ffn` (0327).
 - `src/llama-adapter.{h,cpp}` (0326): `llama_adapter_lora::moe_heal`, read from `adapter.lora.moe_heal`; `src/llama-graph.{h,cpp}` `llm_graph_lora_moe` and `build_lora_mm_id`'s new `lm` argument; `src/llama-moe-cache.{h,cpp}` `get_own_mask`, `get_standin_heal`, `llama_moe_lora_share_on`, `llama_moe_standin_heal_mode`, `llama_moe_lora_is_heal`: LoRAs next to the processor share, and heal adapters for expert stand-ins.
@@ -124,12 +168,21 @@ These aren't in llama.cpp at all; they come only from our patches.
   Qwen 4's graph now calls `build_cvec`; `--control-vector-scaled` splits at the last `:`.
 - `src/models/inkling2.cpp`, `tools/server/server-context.cpp` (0330): Inkling 2 calls `build_cvec` (layers and word
   lookup); the refusal dial's `mtp` place only when an MTP layer runs.
+- `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`,
+  `tools/server/server-context.cpp`, `tools/server/server-common.{h,cpp}` (0440): the refusal gate's threshold per place and
+  whole cut, its lean kept as a graph output and counted per sequence and position after each ubatch, `thresholds`/`cut`
+  keys and `timings.refusal_gate`.
+- `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`,
+  `tools/server/server-context.cpp`, `tools/server/server-task.{h,cpp}` (0449): the refusal gate's latch cut, a per-token
+  mask from the latched sequences; the server re-reads a prompt that trips, keeps cache, checkpoints and saved slots in one
+  mode, and logs `latched`/`trip`.
 - `tools/cvector-generator/cvector-generator.cpp` (0336): reads Qwen 4's `l_last-<il>` (hc mean), as act-dump (0332); (0347) keeps each layer by the number in its name, puts a prompt read in several steps
   together, and names a short layer instead of asserting.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every
   architecture's GGUF maps back to trainable HF weights, measured on tiny models (0294; its commit's subject says 0293). No llama.cpp file changes.
 - `tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts`: web pictures become links (0298).
 - `lamplight/ci/build-ui.sh`: builds the web UI from our source for releases (0298).
+- `tools/ui/src/lib/assets/brand/`, `tools/ui/scripts/brand-favicons.ts`, `tools/ui/pwa-assets*.config.ts`, `tools/ui/src/lib/components/app/misc/Logo.svelte` (0448): the Lamplight logo in the web UI; the README's pictures are in `lamplight/brand/` (0451).
 - `lamplight/ci/brainengine-json.sh` (0337): writes `bob-brainengine.json` beside llama-server in every download and desktop engine folder (Bob reads the build from it). No llama.cpp file changes.
 - `.github/workflows/lamplight.yml` `detect` / `linux` Pack (0359): Linux CUDA built with the oldest official Ubuntu CUDA build (12.8 at b12359), pack fails on another `libcudart` major; `brainengine-json.sh` adds `"cuda"`. No llama.cpp file changes.
 - `.github/workflows/mirror-next.yml`, `lamplight/handoffs/one-main-branch.md` (0357): `lamplight` is the one main branch; `lamplight-next` mirrors it for old readers. No llama.cpp file changes.

@@ -32,6 +32,7 @@
 #     back; asked by POST /context {"guppi_game": true/false} too.
 import json, os, re, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: guppi.py <llama.cpp checkout, built> [work folder]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='guppi-')
 BIN = os.path.join(SRC, 'build', 'bin')
 sys.path.insert(0, os.path.join(SRC, 'gguf-py'))
@@ -214,6 +215,20 @@ try:
         check('Vulkan, experts in RAM: host ring + threaded read-ahead (0373)', rk(plp), plp.get('notes'))
         check('Vulkan: LLAMA_GUPPI_VK_RING=0 keeps it off (0373)', not rk(plr), plr.get('notes'))
         check('not Vulkan: no Vulkan host ring (0373)', not rk(home_at[1]), home_at[1].get('notes'))
+        # 0422: on CUDA (rpc stands in with LLAMA_GUPPI_TEST_BACKEND=CUDA) the card-tested brains (qwen4exp, nemochonk)
+        # read with their own step; LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS widens the list; LLAMA_GUPPI_CUDA_BORROW=1 borrows again
+        nb = lambda pl: any('no borrowing from the expert cache (0425, 0422' in n for n in pl.get('notes', []))
+        bw = lambda pl: any('borrow from the expert cache (0048)' in n for n in pl.get('notes', []))
+        cu = {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}
+        pld, _ = plan_at(home_at[0], cu)
+        plc, _ = plan_at(home_at[0], {**cu, 'LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS': 'qwen3moe'})
+        pla, _ = plan_at(home_at[0], {**cu, 'LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS': 'all'})
+        plb, _ = plan_at(home_at[0], {**cu, 'LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS': 'all', 'LLAMA_GUPPI_CUDA_BORROW': '1'})
+        check('CUDA, experts in RAM, a brain not card-tested (qwen3moe): keeps borrowing (0422)', not nb(pld), pld.get('notes'))
+        check('CUDA: LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS=qwen3moe: no borrowed reading steps (0422)', nb(plc) and not bw(plc), plc.get('notes'))
+        check('CUDA: LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS=all: no borrowed reading steps (0422)', nb(pla) and not bw(pla), pla.get('notes'))
+        check('CUDA: LLAMA_GUPPI_CUDA_BORROW=1 borrows again (0422)', not nb(plb), plb.get('notes'))
+        check('not CUDA: the plan keeps borrowing (0422)', not nb(home_at[1]), home_at[1].get('notes'))
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')

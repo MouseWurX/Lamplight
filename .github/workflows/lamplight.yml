@@ -50,19 +50,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: llama.cpp
           fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
       - id: d
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # ggml-rpc is ours already (0004 and later); anything else under ggml/ means our own ggml set.
-          base=$(cut -d' ' -f2 llama.cpp/lamplight/BASE)
-          files=$(git -C llama.cpp diff --name-only "$base" HEAD -- ggml src common tools include)
+          base=$(cut -d' ' -f2 lamplight/BASE)
+          # Lamplight 0452: llama.cpp's files live in llama.cpp/; a file only moved there (R100) is not a change.
+          files=$(git -c diff.renameLimit=20000 diff --name-status -M "$base" HEAD | awk '$1 != "R100" {print $NF}' | sed 's#^llama\.cpp/##' | grep -E '^(ggml|src|common|tools|include)/' || true)
           ggml=false; cuda=false
           echo "$files" | grep '^ggml/' | grep -qv '^ggml/src/ggml-rpc/' && ggml=true
           echo "$files" | grep -q '^ggml/src/ggml-cuda/' && cuda=true
-          tag=$(cut -d' ' -f1 llama.cpp/lamplight/BASE)
+          tag=$(cut -d' ' -f1 lamplight/BASE)
           # The CUDA version of the official Windows CUDA zip for this tag (the newest, as Bob picks), so our
           # ggml-cuda.dll uses the same CUDA runtime as the cudart and cublas DLLs beside it.
           cudaver=$(gh release view "$tag" -R ggml-org/llama.cpp --json assets --jq '.assets[].name' | sed -n 's/^llama-.*-bin-win-cuda-\([0-9.]*\)-x64\.zip$/\1/p' | sort -V | tail -1)
@@ -87,12 +87,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: llama.cpp
           fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
       - name: Fetch llama.cpp at the tested tag and apply the patches
         shell: bash
         run: |
-          bash llama.cpp/lamplight/ci/prepare.sh
+          bash lamplight/ci/prepare.sh
       - name: Install CUDA ${{ needs.detect.outputs.cudaver }} (NVIDIA's redistributable parts, compiler and headers only)
         shell: pwsh
         run: |
@@ -169,17 +168,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: llama.cpp
           fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
       - name: Fetch llama.cpp at the tested tag and apply the patches
         shell: bash
         run: |
-          bash llama.cpp/lamplight/ci/prepare.sh env
+          bash lamplight/ci/prepare.sh env
       - name: Install Ninja
         run: choco install ninja
       - name: Build our own web UI (Lamplight 0298, no data out; never upstream's prebuilt one)
         shell: bash
-        run: bash llama.cpp/lamplight/ci/build-ui.sh
+        run: bash lamplight/ci/build-ui.sh
       - name: Build (the official windows-cpu settings)
         shell: cmd
         working-directory: llama.cpp
@@ -243,7 +241,7 @@ jobs:
           cd ../../../..
           cp llama.cpp/build-cv/bin/llama-cvector-generator.exe llama.cpp/build-cv/bin/llama-export-lora.exe "$out/"
           cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
-          cp llama.cpp/README.md "$out/README-Lamplight.md"; cp llama.cpp/lamplight/PATCHES.md "$out/PATCHES-Lamplight.md"
+          cp README.md "$out/README-Lamplight.md"; cp lamplight/PATCHES.md "$out/PATCHES-Lamplight.md"
           # Nov 18 (0026): a patch changes ggml, so our own ggml.dll, ggml-base.dll and every ggml-cpu variant go in too
           # (and ggml-cuda.dll from the CUDA job): never a mix with the official ones.
           if [ "${{ needs.detect.outputs.ggml }}" = "true" ]; then
@@ -255,8 +253,8 @@ jobs:
           # ggml-vulkan.dll under our ggml). lamplight-vulkan.json tells Bob it's ours and what it can do; on an NVIDIA
           # card Bob leaves both out (the CUDA download has no Vulkan file, and one card must not show up twice).
           cp ggml-vulkan/ggml-vulkan.dll "$out/"
-          if [ -f llama.cpp/lamplight/ci/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/ci/lamplight-vulkan.json "$out/"; fi
-          bash llama.cpp/lamplight/ci/brainengine-json.sh "$out" "$BEV" "$TAG" "$GITHUB_SHA" # 0337: Bob reads the true build (handoffs #69)
+          if [ -f lamplight/ci/lamplight-vulkan.json ]; then cp lamplight/ci/lamplight-vulkan.json "$out/"; fi
+          bash lamplight/ci/brainengine-json.sh "$out" "$BEV" "$TAG" "$GITHUB_SHA" # 0337: Bob reads the true build (handoffs #69)
           if [ -f llama.cpp/build/bin/Release/mask-pos-check.exe ]; then cp llama.cpp/build/bin/Release/mask-pos-check.exe "$out/"; fi
           if [ -f llama.cpp/build/bin/Release/moe-round-check.exe ]; then cp llama.cpp/build/bin/Release/moe-round-check.exe "$out/"; fi
           if [ -f llama.cpp/build/bin/Release/kv-q2-check.exe ]; then cp llama.cpp/build/bin/Release/kv-q2-check.exe "$out/"; fi
@@ -282,7 +280,7 @@ jobs:
           timestamp-digest: SHA256
       - name: List unsigned files (Smart App Control; fails only once REQUIRE_SIGNED is "true")
         shell: bash
-        run: node llama.cpp/lamplight/ci/check-signed.mjs "lamplight-$BEV-win-x64" --summary "$GITHUB_STEP_SUMMARY" ${{ vars.REQUIRE_SIGNED == 'true' && '--require' || '' }}
+        run: node lamplight/ci/check-signed.mjs "lamplight-$BEV-win-x64" --summary "$GITHUB_STEP_SUMMARY" ${{ vars.REQUIRE_SIGNED == 'true' && '--require' || '' }}
       - name: Zip
         shell: bash
         run: 7z a "lamplight-$BEV-win-x64.zip" "./lamplight-$BEV-win-x64/*"
@@ -296,7 +294,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BE_GGML: ${{ needs.detect.outputs.ggml }}
-        run: bash llama.cpp/lamplight/ci/publish.sh "$BEV" "$TAG" lamplight-*-win-x64.zip
+        run: bash lamplight/ci/publish.sh "$BEV" "$TAG" lamplight-*-win-x64.zip
 
   # Nov 26: Linux is built inside Ubuntu 22.04 (glibc 2.35), as upstream builds its Ubuntu downloads. On the runner's own
   # newer Ubuntu the files needed glibc 2.43 and llama-server wouldn't start on Ubuntu 22.04 or 24.04. And when a patch
@@ -310,17 +308,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: llama.cpp
           fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
       - name: Fetch llama.cpp at the tested tag and apply the patches
         env:
           TAG: ${{ needs.detect.outputs.tag }}
           WITHOUT: ${{ inputs.linux_without }}
-        run: bash llama.cpp/lamplight/ci/prepare.sh
+        run: bash lamplight/ci/prepare.sh
       - name: Build libggml-cuda.so in Ubuntu 22.04 with CUDA ${{ needs.detect.outputs.cudaverlinux }}
         env:
           CUDAVER: ${{ needs.detect.outputs.cudaverlinux }}
-        run: docker run --rm -e CUDAVER -v "$PWD:/w" -w /w ubuntu:22.04 bash llama.cpp/lamplight/ci/linux-build.sh cuda
+        run: docker run --rm -e CUDAVER -v "$PWD:/w" -w /w ubuntu:22.04 bash lamplight/ci/linux-build.sh cuda
       - name: Keep libggml-cuda.so
         run: |
           mkdir out
@@ -342,18 +339,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: llama.cpp
           fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
       - name: Fetch llama.cpp at the tested tag and apply the patches
         env:
           TAG: ${{ needs.detect.outputs.tag }}
           WITHOUT: ${{ inputs.linux_without }}
         run: |
-          bash llama.cpp/lamplight/ci/prepare.sh env
+          bash lamplight/ci/prepare.sh env
       - name: Build our own web UI (Lamplight 0298, no data out; never upstream's prebuilt one)
-        run: bash llama.cpp/lamplight/ci/build-ui.sh
+        run: bash lamplight/ci/build-ui.sh
       - name: Build in Ubuntu 22.04
-        run: docker run --rm -v "$PWD:/w" -w /w ubuntu:22.04 bash llama.cpp/lamplight/ci/linux-build.sh cpu
+        run: docker run --rm -v "$PWD:/w" -w /w ubuntu:22.04 bash lamplight/ci/linux-build.sh cpu
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: ${{ needs.linux-cuda.result == 'success' }}
         with:
@@ -376,7 +372,7 @@ jobs:
           if [ -d cuda-out ]; then cp -P cuda-out/libggml-cuda.so* "$out/"; fi # Nov 26: our own CUDA backend, built from the same tree
           # Nov 26: our own Vulkan backend (job linux-vulkan), like Windows; Bob leaves it out on an NVIDIA card
           cp -P vulkan-out/libggml-vulkan.so* "$out/"
-          if [ -f llama.cpp/lamplight/ci/lamplight-vulkan.json ]; then cp llama.cpp/lamplight/ci/lamplight-vulkan.json "$out/"; fi
+          if [ -f lamplight/ci/lamplight-vulkan.json ]; then cp lamplight/ci/lamplight-vulkan.json "$out/"; fi
           # 0359: our libggml-cuda.so must need the CUDA runtime of the official Ubuntu CUDA build Bob puts it over
           # (libcudart.so.12 for 12.8), never another one (releases 51 and 52 needed .so.13: Bob refused them, handoffs #92)
           if [ -f "$out/libggml-cuda.so" ]; then
@@ -386,9 +382,9 @@ jobs:
             [ "$need" = "$want" ] || { echo "::error::libggml-cuda.so needs libcudart.so.$need, but the official Ubuntu CUDA build is ${{ needs.detect.outputs.cudaverlinux }}"; exit 1; }
             export BE_CUDA="${{ needs.detect.outputs.cudaverlinux }}"
           fi
-          bash llama.cpp/lamplight/ci/brainengine-json.sh "$out" "$BEV" "$TAG" "$GITHUB_SHA" # 0337: Bob reads the true build (handoffs #69)
+          bash lamplight/ci/brainengine-json.sh "$out" "$BEV" "$TAG" "$GITHUB_SHA" # 0337: Bob reads the true build (handoffs #69)
           cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
-          cp llama.cpp/README.md "$out/README-Lamplight.md"; cp llama.cpp/lamplight/PATCHES.md "$out/PATCHES-Lamplight.md"
+          cp README.md "$out/README-Lamplight.md"; cp lamplight/PATCHES.md "$out/PATCHES-Lamplight.md"
           # Nov 26: nothing in the download may need a glibc newer than Ubuntu 22.04's (2.35)
           bad=0
           for f in "$out"/*; do
@@ -416,7 +412,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BE_GGML: ${{ needs.detect.outputs.ggml }}
-        run: bash llama.cpp/lamplight/ci/publish.sh "$BEV" "$TAG" "$OUT.tar.gz"
+        run: bash lamplight/ci/publish.sh "$BEV" "$TAG" "$OUT.tar.gz"
       - name: Replace the Linux file on the named test pre-release (linux_release)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.linux_release != '' }}
         env:
@@ -438,15 +434,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: llama.cpp
           fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
       - name: Fetch llama.cpp at the tested tag and apply the patches
         env:
           TAG: ${{ needs.detect.outputs.tag }}
           WITHOUT: ${{ inputs.linux_without }}
-        run: bash llama.cpp/lamplight/ci/prepare.sh
+        run: bash lamplight/ci/prepare.sh
       - name: Build libggml-vulkan.so in Ubuntu 22.04
-        run: docker run --rm -v "$PWD:/w" -w /w ubuntu:22.04 bash llama.cpp/lamplight/ci/linux-build.sh vulkan
+        run: docker run --rm -v "$PWD:/w" -w /w ubuntu:22.04 bash lamplight/ci/linux-build.sh vulkan
       - name: Keep libggml-vulkan.so
         run: |
           mkdir out
@@ -472,14 +467,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: llama.cpp
           fetch-depth: 400 # every Lamplight commit and the llama.cpp commit under them
       - name: Fetch llama.cpp at the tested tag and apply the patches
         shell: bash
         env:
           VULKAN_WITHOUT: ${{ inputs.vulkan_without }}
         run: |
-          WITHOUT="$VULKAN_WITHOUT" bash llama.cpp/lamplight/ci/prepare.sh env
+          WITHOUT="$VULKAN_WITHOUT" bash lamplight/ci/prepare.sh env
       - name: Install the Vulkan SDK
         shell: pwsh
         run: |

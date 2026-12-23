@@ -15,6 +15,7 @@
 # perplexity differs by 1e-5 (relative) on both types, so the gap is outside PTQ1_0.
 import glob, math, os, re, subprocess, sys, tempfile
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: ptq1-words.py <checkout, built> [fork, built] [work folder]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 FORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else ''
 WORK = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else tempfile.mkdtemp(prefix='ptq1-')
 BIN = os.path.join(SRC, 'build', 'bin')

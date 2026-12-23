@@ -27,7 +27,7 @@ def text(name):
 
 res = {"rows": {}, "tests": {}, "checks": []}
 lines = []
-for f in ("gpu.txt", "hold.txt", "lamplight-commit.txt"):
+for f in ("gpu.txt", "hold.txt", "lamplight-commit.txt", "q4heads-check.txt"):
     t = text(f)
     if t: lines.append(t)
 

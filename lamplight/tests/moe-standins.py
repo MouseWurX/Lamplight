@@ -14,6 +14,7 @@
 #   python3 lamplight/tests/moe-standins.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder] [bin folder before 0043]
 import os, re, subprocess, sys, tempfile, time
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-standins.py <llama.cpp checkout, built> [work folder] [bin folder before 0043]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='standins-')
 OLD = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else None
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -19,6 +19,7 @@ DEV = None
 if '-dev' in ARGS:
     i = ARGS.index('-dev'); DEV = ARGS[i + 1]; del ARGS[i:i + 2]
 SRC = os.path.abspath(ARGS[0]) if ARGS else sys.exit('usage: moe-lora-share.py <llama.cpp checkout, built> [work folder] [-dev CUDA0]')
+if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(ARGS[1]) if len(ARGS) > 1 else tempfile.mkdtemp(prefix='lorashare-')
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.environ.get('LT_BIN') or os.path.join(SRC, 'build', 'bin')

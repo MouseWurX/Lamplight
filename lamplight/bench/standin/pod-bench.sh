@@ -8,6 +8,7 @@
 # Every MTP row's words are compared with plain's in the same group (summarize.py). Then test-round-rows and
 # test-backend-ops on both backends. RUNS_LIST (optional): space-separated row/test names to do, default all.
 set -uo pipefail
+code_dir() { if [ -f "$1/llama.cpp/CMakeLists.txt" ]; then echo "$1/llama.cpp"; else echo "$1"; fi; }  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; KIT="${KIT:-/workspace/kit}"; mkdir -p "$OUT" "$W"
 # STANDIN_HOST=npc: the owner's own desktop (Windows, Git Bash inside a Visual Studio x64 prompt, started by npc-runner.mjs
 # through npc's job queue). No apt, no card hold (it IS the 16 GB card), builds and models kept in W between runs,
@@ -107,6 +108,14 @@ open(os.path.join(dest, "first.txt"), "w").write(os.path.join(dest, os.path.base
 PY
   fi
 ;; esac
+# The old and new Qwen 4 MTP heads from Qwen's own repo (q4-heads.sh), only when a row names $Q4OLD or $Q4NEW (d6)
+d6=""
+case "${EXTRA_ROWS:-}" in *'$Q4OLD'*|*'$Q4NEW'*)
+  apt-get install -y -qq python3-venv python3-pip git cmake ninja-build > /dev/null 2>>"$OUT/apt.log"   # before the builds' apt
+  for f in q4-heads.sh q4-heads.py; do   # older dispatchers fetch only their own kit list
+    [ -s "$KIT/$f" ] || curl -fsSL --retry 4 "https://raw.githubusercontent.com/$REPO/${LAMPLIGHT_REF:-}/lamplight/bench/standin/$f" -o "$KIT/$f"; done
+  REPO="$REPO" LAMPLIGHT_REF="${LAMPLIGHT_REF:-}" bash "$KIT/q4-heads.sh" "$W" "$OUT" "$KIT" "$W/q4" & d6=$!
+;; esac
 # Lamplight 0352/0353: the real Muse Glimmer 1.5 (30B dense) and its 1.5 picture reader, only for lt-glimmer-* rows:
 # one quant (GL_QUANT, default UD-Q4_K_XL) and the mmproj (an F16/BF16 one first) from GL_REPO
 GLM=""; GLP=""; d5=""
@@ -171,13 +180,13 @@ else
     if [ -n "$MEMK" ]; then JM=$(( MEMK / 1024 / 1024 / 6 )); [ "$JM" -lt 2 ] && JM=2; [ "$JM" -lt "$J" ] && J=$JM; fi
     echo "build jobs: $J each (cores $(nproc), memory ${MEMK:-?} KiB)"
   fi
-  ( cmake -S "$W/src" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
+  ( cmake -S "$(code_dir "$W/src")" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH > "$OUT/cmake-cu.log" 2>&1 &&
     cmake --build "$W/b-cu" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity test-refusal-dial > "$OUT/build-cu.log" 2>&1 &&
     { [ "$NPC" = 1 ] || nvcc -O2 -o "$W/b-cu/bin/vram-hold" "$KIT/vram-hold.cu" >> "$OUT/build-cu.log" 2>&1; } ) & bc=$!
   ( if [ "$NPC" = 1 ]; then VKLIB=""   # npc: its own Vulkan SDK (VULKAN_SDK)
     else mkdir -p "$W/vksdk" && curl -fsSL --retry 4 https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz | tar -xJ -C "$W/vksdk"
       SDK=$(ls -d "$W"/vksdk/*/x86_64 | head -1); export VULKAN_SDK="$SDK" PATH="$SDK/bin:$PATH"; VKLIB="-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so"; fi
-    cmake -S "$W/src" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON $VKLIB > "$OUT/cmake-vk.log" 2>&1 &&
+    cmake -S "$(code_dir "$W/src")" -B "$W/b-vk" $COMMON -DGGML_VULKAN=ON $VKLIB > "$OUT/cmake-vk.log" 2>&1 &&
     cmake --build "$W/b-vk" -j$J --target llama-server test-round-rows test-backend-ops test-llama-archs llama-act-dump llama-completion llama-perplexity test-refusal-dial > "$OUT/build-vk.log" 2>&1 ) & bv=$!
   wait $bc || { echo "CUDA build failed"; tail -20 "$OUT/build-cu.log"; }
   # the Vulkan shader files need a lot of memory per compiler: a build killed for memory gets one retry, 2 at a time
@@ -313,7 +322,7 @@ lt_glimmer() { # name bindir dev [model]
   [ -s "$GLM" ] && [ -s "$GLP" ] || { echo "$1: no Glimmer 1.5 files (see gl-download.log)" | tee "$OUT/$1.txt"; return 0; }
   command -v ffmpeg > /dev/null || apt-get install -y -qq ffmpeg > /dev/null 2>>"$OUT/apt.log"  # video frames (mtmd's ffmpeg helper)
   TO=2400 t "$1" python3 "$W/src/lamplight/tests/muse-glimmer-15-real.py" "$2" "$GLM" "$GLP" \
-    "$W/src/tools/mtmd/test-1.jpeg" "$W/src/tools/mtmd/test-3.mp4" "$W/$1" -dev "$3"
+    "$(code_dir "$W/src")/tools/mtmd/test-1.jpeg" "$(code_dir "$W/src")/tools/mtmd/test-3.mp4" "$W/$1" -dev "$3"
   cp "$W/$1/result.json" "$OUT/$1.result.json" 2>/dev/null; cp "$W/$1/server.log" "$OUT/$1.server.log" 2>/dev/null
   rm -rf "$W/$1"
 }
@@ -363,13 +372,25 @@ if [ "$HAVE_VK" = 1 ]; then
 fi
 # extra rows a thread adds without changing this file: EXTRA_ROWS="name|cu or vk|env|args[|model];..." ($D = the 27B's MTP
 # file). model: empty = the 27B, "qwen4" = Qwen 4 35B-A3B (MTP inside the file: --spec-type draft-mtp, no -md).
+# $Q4OLD / $Q4NEW in args = Qwen's old / new Qwen 4 MTP head as an MTP-only file (-md $Q4NEW), made by q4-heads.sh in the
+# shipped head's tensor types. KEYS=abc in env = only those prompts (default abcd). HOLD=off in env = the whole card
+# from that row on (vram-hold stopped).
 if [ -n "${EXTRA_ROWS:-}" ]; then
   IFS=';' read -ra rows <<< "$EXTRA_ROWS"
   for r in "${rows[@]}"; do IFS='|' read -r n be e a mo <<< "$r"; [ -z "$n" ] && continue; a=${a//\$D/$D}; RM=""
+    # $Q4OLD / $Q4NEW: the MTP-only files q4-heads.sh makes (waits for it the first time a row needs one)
+    case "$a" in *'$Q4OLD'*|*'$Q4NEW'*)
+      if [ -n "$d6" ]; then phase q4heads-wait; wait $d6; d6=""; cat "$OUT/q4heads-check.txt" 2>/dev/null; fi
+      a=${a//\$Q4OLD/$W/q4heads/old.gguf}; a=${a//\$Q4NEW/$W/q4heads/new.gguf}
+      for f in $a; do case "$f" in "$W"/q4heads/*.gguf) [ -s "$f" ] || { echo "$n: $f missing (see q4heads-check.txt)"; continue 2; };; esac; done;;
+    esac
+    # KEYS=... in the env field picks the prompts for this row (client side, not passed to the server)
+    # HOLD=off in the env field gives the whole card from this row on (the vram-hold stops)
+    ck="abcd"; e2=""; for kv in $e; do case "$kv" in KEYS=*) ck=${kv#KEYS=};; HOLD=off) [ -n "$HOLD" ] && { kill $HOLD 2>/dev/null; wait $HOLD 2>/dev/null; HOLD=""; echo "vram-hold stopped: whole card from $n on" | tee -a "$OUT/hold.txt"; sleep 2; };; *) e2="$e2 $kv";; esac; done; e=$e2
     if [ "$mo" = qwen4 ]; then
       [ -n "$Q4M" ] && [ -s "$Q4M" ] || { echo "$n: no Qwen 4 model (download failed)"; continue; }; RM="$Q4M"
     fi
-    if [ "$be" = vk ]; then CLIENT_ENV="KEYS=abcd" run "vk-$n" "$VK" Vulkan0 "$e" $a; else CLIENT_ENV="KEYS=abcd" run "cu-$n" "$CU" CUDA0 "$e" $a; fi
+    if [ "$be" = vk ]; then CLIENT_ENV="KEYS=$ck" run "vk-$n" "$VK" Vulkan0 "$e" $a; else CLIENT_ENV="KEYS=$ck" run "cu-$n" "$CU" CUDA0 "$e" $a; fi
     RM=""
   done
 fi

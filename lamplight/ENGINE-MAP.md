@@ -322,7 +322,7 @@ Then run `lamplight/tools/try-newer.sh <tag>`. Every patch must go on, and the L
 - **Upstream files:** `src/llama-model.cpp` (after the tensors are loaded), `src/llama-impl.cpp` (`llama_prefetch_rows`), `src/llama-model-loader.{h,cpp}` (the path of each file), `src/CMakeLists.txt`; new `src/llama-table-window.{h,cpp}`.
 - **Hook:** for every tensor upstream reads on demand and prefetches (`can_prefetch`: Qwen3.8-Flash-Next's n-gram table, DeepSeek V4.1's Engram, Gemma 4's per-layer embeddings), the tensor's data is pointed at a reserved, empty stretch of memory as big as the table. Before every gather, the brain's own code already calls `llama_prefetch_rows` with the rows it needs. With a window, that call reads just those 4 KiB pages through `llama_file` with unbuffered I/O (`O_DIRECT` on Linux and Android, `FILE_FLAG_NO_BUFFERING` on Windows; Mac falls back to buffered reads and says so). When the window is full, the pages used least recently are given back.
 - **Why:** these tables are 28 to 54 GB. Read through the memory map, their pages fill the system's file cache and push the brain's experts out of RAM. Unbuffered, they take at most the window. The idea is Strata's (`--ple-io direct`, github Jackwwg83/Strata-DS, MIT); the code is ours.
-- **Safety:** a page that is given back is made unreadable, so a gather that reads a row nobody asked for stops the engine instead of reading zeros. Every brain that has such a table asks for its rows first. Any failure to set up (no file path, no address space, no buffer) logs `!!! table window NOT USED` and keeps the memory map. A failed read stops the engine with the error.
+- **Safety:** (0479: on Linux a page given back is no longer made unreadable; see 0479) a page that is given back is made unreadable, so a gather that reads a row nobody asked for stops the engine instead of reading zeros. Every brain that has such a table asks for its rows first. Any failure to set up (no file path, no address space, no buffer) logs `!!! table window NOT USED` and keeps the memory map. A failed read stops the engine with the error.
 - **Re-check on rebase:** `can_prefetch`, `llama_prefetch_rows` and its callers in `qwen4exp.cpp`, `deepseek41.cpp` and `gemma4.cpp` (every gather must be preceded by a prefetch of the same rows); `llama_file`'s direct I/O.
 - **Tests:** `engine/tests/table-window.py`, with a tiny Flash-Next shaped brain from llama.cpp's own `test-llama-archs`. The same words as the memory map with a big window, a tiny one that keeps giving pages back, the brain read whole (`--load-mode none`) and a small step; off when the key is 0. Windows: compiled by the engine build, unproven in our lab, as we have yet to test.
 
@@ -1484,6 +1484,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Start:** a commit line `Standin: go` (or `Standin: build` for builds only), or Run workflow. Up to 3 pods at once (`MAX_PODS`).
 - **Memory like the desktop:** `vram-hold.cu` keeps `STANDIN_FREE_MIB` (repo variable, default 15360) free, for CUDA and Vulkan alike, so GUPPI (0287) plans for a 16 GB card.
 - **Rows:** `{cu,vk}-g-{plain,mtp}` (GUPPI on, Turbo off, prompts a b c + d ~16K tokens), `{cu,vk}-cal-{plain,mtp}` (the desktop reference flags; `calibration.json`), `rr-*`, `tbo-*`; extra rows from `Standin-Rows:`.
+- **Qwen 4 MTP heads (Dec 8):** an extra row's args may name `$Q4OLD` / `$Q4NEW`. `pod-bench.sh` then starts `q4-heads.sh` beside the builds (fetching `q4-heads.*` from the commit when the dispatcher's kit list lacks them): `q4-heads.py` finds the newest "Update MTP weights" commit of `Qwen/Qwen4-35B-A3B` and the upload before the first such commit (Qwen pushed the update twice, Dec 7 and Dec 8, same bytes), streams only the shards that hold `mtp.*`, `embed_tokens`, `lm_head` or changed, hashes every tensor (main unchanged check, `q4heads-check.txt`) and writes one small HF folder per upload; `convert_hf_to_gguf.py --mtp` (0276 qwen4exp, `mtp_only`) makes MTP-only GGUFs, which qwen4exp loads as a draft (`nextn_flags`: no trunk layer = MTP-only), and a CPU `llama-quantize --tensor-type-file` gives them the shipped head's types (Q8_0 from the converter if that fails). The first row that needs a head waits for it. `KEYS=` in a row's env picks the prompts; `HOLD=off` stops the vram-hold from that row on (whole card).
 - **Re-check on rebase:** the flags in `pod-bench.sh` (`--spec-type`, `-dev`, `--no-webui`), the keys `GGML_CUDA_FLYX_ROUNDS`, `GGML_CUDA_FLYX_STAGE_ONCE`, `GGML_VK_EXACT_ROUNDS`, `LLAMA_RS_REPLAY`, `LLAMA_GUPPI`, GUPPI's `POST /context {"guppi":true}`, and `test-round-rows`' `--exact`.
 - **Tests:** `summarize.py` on made-up results; `dispatch.mjs` end to end against a local stand-in for RunPod and git (rent, status, results pushed, pod deleted, old request skipped) (cloud). The first real run, and how well the desktop estimate tracks the desktop: unproven in our lab, as we have yet to test.
 
@@ -1565,6 +1566,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **What:** `lamplight/bench/mtp-q4/` (the Qwen 4 draft-mtp crash kit; 0300 fixed the crash, its run ended; last at a3bacc61f) and `lamplight/handoffs/qwen-tool-long-code.md` (0296 merged; its one open item is in 0296's section). The owner's ok, Dec 7.
 - **Words:** no change.
 
+### 0319-mtp-head-id: which MTP head a GGUF carries (no engine change)
+- **What:** `lamplight/tools/mtp-head-id.py` parses the GGUF header itself (no gguf-py needed, split files by their first part), hashes names and bytes of the F32 tensors `blk.N.nextn.enorm.weight`, `nextn.hnorm.weight`, `attn_q_norm.weight`, `attn_k_norm.weight` for every NextN block, and looks the first 16 hex digits up in `KNOWN`. Exit 0 known, 1 unknown, 2 no MTP head. `--hf repo@rev:part1,part2` reads the same from Hugging Face with range requests.
+- **Why norms:** the quantized tensors differ per quant; norms stay F32 in every quant and converter (bf16 -> f32 is exact). All 31 MTP tensors changed in Qwen's update (stand-in run, PR #100), norms included.
+- **Table:** `.github/workflows/mtp-head-id.yml` (push to the tool or the workflow, or Run workflow) prints the fingerprints of Unsloth's UD-Q4_K_XL and Q8_0 before and after Dec 7 and of their `MTP/` files as notices.
+- **Re-check on rebase:** the NextN tensor names in `src/llama-arch.cpp` (`LLM_TENSOR_NEXTN_ENORM`, `_HNORM`).
 ### 0336-cvector-qwen4: llama-cvector-generator reads Qwen 4's wide layer output
 - **Why:** Models (handoffs #70) wants a refusal direction for Qwen 4 35B-A3B; the generator only read `l_out-<il>`.
 - **How:** `tools/cvector-generator/cvector-generator.cpp`: `cb_eval` also asks for `l_last-<il>` (3D, rows = ne[2]);
@@ -1728,6 +1734,89 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** the chunked kernel's rounding, the same as without rollback slots.
 - **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
 
+### 0430-hc-gate-fuse: sigmoid and scale inside the hyper-connection kernel when the input scale is shared (off unless GGML_CUDA_HC_GATE_FUSE=1, GGML_VK_HC_GATE_FUSE=1)
+- **Where:** `ggml/src/ggml-cuda/ggml-cuda.cu`: the UNARY, SCALE, DSV4_HC_POST pattern in `ggml_cuda_can_fuse` and `ggml_cuda_try_fuse`; `dsv4-hc.{cu,cuh}` `ggml_cuda_op_dsv4_hc_post`: `gate_scale_in` may be null while `gate_scale_out` is set. `ggml/src/ggml-vulkan/ggml-vulkan-types.h` `hc_post_sigmoid_gate_pattern` / `_edges`; `ggml-vulkan.cpp` `ggml_vk_can_fuse_hc_post_sigmoid_gate`, its match in `ggml_backend_vk_graph_compute`, `keep_pattern` in `ggml_vk_graph_optimize`, the UNARY case of `ggml_vk_build_graph`, `scale_in` in `ggml_vk_dsv4_hc_post`.
+- **Words:** same bytes on software Vulkan; the kernel's gated path is the one the older fusion uses, with an input scale of 1.
+- **Re-check on rebase:** drop it once `BASE` has #33707 and #33710 (keep the keys if a card needs it off).
+- **Tests:** `test-backend-ops -o DSV4_HC_POST` (`gate_prescaled` cases), `lamplight/tests/hc-gate-mask.py`.
+
+### 0431-vk-top-k-mask: Qwen 4's selection mask in one Vulkan kernel (GGML_VK_TOP_K_MASK=0 off)
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/top_k_mask.comp` (new; `top_k_mask_f16` / `_f32` in `vulkan-shaders-gen.cpp`); `ggml-vulkan-push-constants.h` `vk_op_top_k_mask_push_constants` (128 bytes at most) and its `init_pushconst_tensor_offsets`; `ggml-vulkan-types.h` `pipeline_top_k_mask_f16` / `_f32`; `ggml-vulkan.cpp` `ggml_vk_top_k_mask_on`, `ggml_vk_top_k_mask`, the TOP_K_MASK cases of `ggml_vk_build_graph` and `ggml_backend_vk_device_supports_op`.
+- **Relies on:** `build_qsa_sel` in `src/models/qwen4exp.cpp` uses the op only where the device says it supports it, and the small ops elsewhere.
+- **Words:** same bytes on software Vulkan as the small ops.
+- **Re-check on rebase:** upstream's own shader once `BASE` has it: keep the block tables per slot (`n_tab`, 0420) and the 16-byte fill.
+- **Tests:** `test-backend-ops -o TOP_K_MASK`, `lamplight/tests/hc-gate-mask.py`.
+
+### 0434-mv-group, 0435-cache-gate-up, 0436-moe-down-sum: fewer launches per layer on CUDA (all off by default)
+- **Where:** `ggml/src/ggml-cuda/mmvq.cu`: `mul_mat_vec_q`'s `group_t` pack, `mmvq_should_use_small_k`, `mul_mat_vec_q_group_*`, `ggml_cuda_mul_mat_vec_q_group` (0434); `mul_mat_vec_q_moe_sum`, `ggml_cuda_mul_mat_vec_q_moe_sum` (0436). `ggml-cuda.cu` before `ggml_cuda_try_fuse`: `ggml_cuda_try_fuse_mul_mat_vec_q_group`, `ggml_cuda_fusion_reorder_mul_mat_vec_q` (0434), `ggml_cuda_note_cache_gate_up` (0435's count, called after `ggml_cuda_try_fuse`), `ggml_cuda_put_expert_views_first` (0435), `ggml_cuda_match_moe_down_sum`, `ggml_cuda_try_fuse_moe_down_sum` (0436); the calls at the start of `ggml_backend_cuda_graph_optimize` and in `ggml_cuda_try_fuse`.
+- **Relies on:** 0434: an op that writes memory its result doesn't view is a `GGML_OP_CUSTOM` (0366's fills) or AdamW, which stop the reorder. 0436: `mul_mat_vec_q_moe` and `moe_weighted_reduction_f32` keep their loop and order; change one and the fused kernel must follow, or the words differ.
+- **Re-check on rebase:** drop 0434 for upstream's once `BASE` has #34307, and keep the FLYX and hint checks.
+- **Tests:** `test_mul_mat_group`, `test_moe_down_sum`, `test_moe_gate_up` in `tests/test-backend-ops.cpp`.
+
+### 0437 to 0443 (without 0440): small kernel ports from upstream (all off by default)
+- **Where:** CUDA: `mmvq.cu` `mmvq_gate_split_on`, `mmvq_should_use_small_k` and the split loop in `mul_mat_vec_q` (0437, plus `split_gate` in `common.cuh`); `mmid.cu` `mm_ids_helper`'s `by_expert` (0438); `mmvf.cu` `ggml_cuda_should_use_mmvf`'s F32 case (0439); `concat.cu` `concat_cont`, `concat_cont_cuda` (0443). Vulkan: `ggml-vulkan.cpp` `ggml_vk_get_rows_fast` and the `get_rows_shaders` table, `vulkan-shaders/get_rows.comp`, `get_rows_quant.comp`, `vulkan-shaders-gen.cpp` (0441); `vulkan-shaders/topk_moe.comp` `fixed_bounds` (0442).
+- **Relies on:** 0441: every type with a `pipeline_get_rows` line needs a row in `get_rows_shaders`, else it keeps the wide shape. 0438: the count of tiles stays rows / width + experts.
+- **Re-check on rebase:** drop each for upstream's once `BASE` has its pull request: #33019, #34805, #34348, #34419, #33170, #33463.
+- **Tests:** `test-backend-ops -o MUL_MAT_FUSION`, `MUL_MAT_ID`, `MUL_MAT`, `GET_ROWS`, `TOPK_MOE`, `CONCAT` with the keys on.
+
+### 0444-qsa-rows: Qwen 4 attends over lists of picked cells (LLAMA_QSA_ROWS=1; GUPPI on for Qwen 4 with MTP on CUDA)
+- **Where:** `src/models/qwen4exp.cpp` `qsa_top_k_rows`, `sel_group`, `n_sel_rows`, `build_qsa_sel`, `build_attn_qsa`; `src/llama-graph.{h,cpp}` `LLM_FUSED_OP_QSA_ROWS` and `build_attn_mha`'s last parameter `rows_op`; `src/llama-context.cpp` the probe "attention over the picked cells" (before the kv_rows one); `src/llama-cparams.h` `qsa_rows`, `auto_fqr`. The internal op `ggml_internal_top_k_rows`: `ggml/src/ggml-cpu/ops.cpp` `ggml_compute_forward_top_k_rows`, `ggml/src/ggml-cuda/top-k-mask.cu` `ggml_cuda_op_top_k_rows`, registered in `moe-plan.cu`; `ggml-backend-meta.cpp`. GUPPI: `tools/server/server-guppi.cpp` `qsa_rows_by_guppi`, set before the plan's measures (the context needs about 230 MiB less with it) and unset when 0342 turns the guesser off; it asks for one chat memory (one slot or `kv_unified`).
+- **Relies on:** flash attention's row lists (`src[5]`); `pool_idxs` holds one table per slot in dim 2 (0420).
+- **Re-check on rebase:** drop it for upstream's once `BASE` has #33007; keep the tables per slot, the cap in `n_sel_rows` and the key.
+- **Tests:** `lamplight/tests/qsa-rows.py` with `qsa-rows-step.cpp`; `test_top_k_rows` and the QSA cases of `test_flash_attn_ext_kv_rows` in `tests/test-backend-ops.cpp`; GUPPI's choice in `lamplight/tests/guppi-mtp.py`.
+
+### 0445-vk-fa-rows: Vulkan flash attention over row lists (GGML_VK_FA_ROWS=1)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_flash_attn` (`kv_rows`, `use_kv_rows`, `compact_kv`), `get_fa_tuning_params*`, `get_fa_pipeline_state` (flag 512), the FLASH_ATTN_EXT case of `ggml_backend_vk_device_supports_op`; `ggml-vulkan-common.h`, `-types.h`, `-push-constants.h` (`n_kv_cache`); shaders `flash_attn_base.glsl` (`USE_KV_ROWS`, `GATHER_KV`), `flash_attn.comp`, `_cm1`, `_cm1_flip`, `_cm2` (own `_rows` builds), `_decode_phase_1/2`, `flash_attn_kv_rows_copy.comp` (new), `dequant_q8_0.comp`; `ggml.c` the checks on q inside `if (kv_rows)`. CUDA: `ggml_cuda_fattn_div_rowsum` in `fattn-common.cuh`, used where the MMA and vec kernels and the combine kernels divide by the row sum.
+- **Relies on:** 0135 and 0243 share these files: `lse_base` in `flash_attn.comp` uses `p.ne3 - 1`.
+- **Re-check on rebase:** drop it for upstream's once `BASE` has #33172, and put the key's check back only if a card needs it off.
+- **Tests:** `test_flash_attn_ext_kv_rows` in `tests/test-backend-ops.cpp`, `lamplight/tests/qsa-rows.py <build>/bin Vulkan0`.
+
+### 0446-vk-top-k-rows: the lists made on the card, and faster tiles over them
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/top_k_rows.comp` (new; three builds in `vulkan-shaders-gen.cpp`); `ggml-vulkan-push-constants.h` `vk_op_top_k_rows_push_constants` (124 of 128 bytes); `ggml-vulkan-types.h` `pipeline_top_k_rows`, `vk_top_k_rows_*`; `ggml-vulkan.cpp` `ggml_vk_top_k_rows`, `ggml_vk_internal_op_supported`, the CUSTOM case of `ggml_vk_build_graph`; in `ggml_vk_flash_attn` the fold for row lists, `use_mask_opt` and flag 1024 (`KV_INTERLEAVE` in `flash_attn_base.glsl`, `j_step` in `flash_attn_cm2.comp`).
+- **Relies on:** 0205's token fold; 0444's op and its `n_group`; subgroup ballots with full subgroups and workgroups of 256, else the op is refused and the mask stays.
+- **Re-check on rebase:** drop it for upstream's once `BASE` has #34421; keep `n_tab` (0420).
+- **Tests:** `test_top_k_rows` and the long-list cases of `test_flash_attn_ext_kv_rows`, `lamplight/tests/qsa-rows.py`.
+
+### 0447-sparse-quant-kv: sparse attention over a quantized chat memory (GGML_CUDA_SPARSE_QUANT_KV=1; Vulkan with 0445)
+- **Where:** `ggml/src/ggml-cuda/fattn-common.cuh` `ggml_cuda_fattn_sparse_quant`, the row lists (`rows`, `n_rows`) before the f16 conversion in `launch_fattn`; `fattn.cu` `sparse_decode` in `ggml_cuda_get_best_fattn_kernel_any`. `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_flash_attn`: `dequant_cache`, `kv_scratch_rows`.
+- **Relies on:** `ggml_get_to_fp16_rows_cuda` has a converter for the type, and K and V hold one stream.
+- **Re-check on rebase:** drop it for upstream's once `BASE` has #33682 and #34421.
+- **Tests:** `test_flash_attn_ext_kv_rows` with 16 lists over a short quantized cache.
+
+### 0433-vk-moe-fuse: an expert layer in two kernels (GGML_VK_MOE_FUSE=1; GUPPI on for Qwen 4 with MTP on Vulkan)
+- **Where:** new shaders `vulkan-shaders/mul_mat_vec_moe.comp` and `mul_mat_vec_moe_dot.glsl`, `dequantize4` for q2_K, q3_K, q5_K and q6_K in `dequant_funcs.glsl`, variants in `vulkan-shaders-gen.cpp`; `ggml-vulkan-push-constants.h` `vk_op_moe_vec_push_constants`; `ggml-vulkan-types.h` `vk_moe_vec_key`, `vk_moe_fusion`, the patterns, `pipeline_moe_vec`, `fused_moe`; `ggml-vulkan.cpp` `ggml_vk_moe_vec_shader` before `ggml_vk_load_shaders`, `ggml_vk_moe_*` before `ggml_vk_mul_mat_vec_id_q_f16`, the match in `ggml_backend_vk_graph_compute`, the dispatch in the MUL_MAT and MUL_MAT_ID cases, `moe_chain` and the weight views put first in `ggml_vk_graph_optimize`.
+- **Relies on:** the node order of `build_moe_ffn`: gate and up products, GLU; down product, MUL by the weights, one VIEW per expert, ADDs. A MUL by a weight scale, a LoRA or the processor's share of the experts ends the chain and the separate kernels run.
+- **Ours:** the key, the merged gate+up pattern, striped banks (`ggml_vk_moe_weights_ok`, `ggml_vk_moe_expert_stride`), the views of the cache's banks put first, `GGML_VK_MOE_GATE_UP_TOKENS`; `ggml_vk_moe_read_keys` reads the keys into the context in `ggml_backend_vk_init`; `tools/server/server-guppi.cpp` `guppi_plan_load`, after 0416's block, `LLAMA_GUPPI_VK_MOE_FUSE`.
+- **Re-check on rebase:** upstream keeps weight scales in the op (`ggml_mul_mat_ext`); once `BASE` has it, `ggml_vk_moe_src_scale` returns `ggml_get_src_scale(t, 0)`.
+- **Tests:** `lamplight/tests/vk-moe-fuse.py`, `test_moe_gate_up` and `test_moe_down_sum` in `tests/test-backend-ops.cpp`.
+
+### 0432-vk-graph-replay: a graph that repeats submits its recorded commands again (GGML_VK_GRAPH_REPLAY=1)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-types.h` `vk_graph_node_properties`, `vk_graph_resources`, `vk_cached_graph`, `vk_graphs` / `active_capture_graph` in the context; `ggml-vulkan-common.h` `ggml_vk_dispatch_pipeline_impl` (a capture's own descriptor sets); `ggml-vulkan.cpp` `ggml_vk_graph_reuse_enabled` ... `ggml_vk_graph_replay` before `ggml_backend_vk_graph_compute`, the capture's start and end inside it, the list of submissions in `ggml_vk_compute_forward`, `ggml_vk_graph_retire`, clean-up in `ggml_vk_graph_cleanup` / `ggml_vk_cleanup`.
+- **Relies on:** everything a graph does being in its commands. An op that copies on the host while it is recorded, or that reads state from outside its tensors and parameters, must mark the capture `disabled` (host copies already do). 0366's fill has its host address in its parameters, so it is compared.
+- **Ours:** the key; the in-place check behind an unchanged `uid` in `ggml_vk_graph_update_required`; the barrier at the start of a graph only with the key.
+- **Re-check on rebase:** take upstream's version once `BASE` has #34011 and keep the in-place check.
+- **Tests:** `lamplight/tests/vk-graph-replay.py`, `tests/test-backend-tensor.cpp`.
+
+### 0457-table-read-probe: test-table-read times scattered table reads (lab tool)
+- **Where:** `tests/test-table-read.cpp` (new), built by `tests/CMakeLists.txt` (`llama_build(test-table-read.cpp LINK ggml)`, after test-export-graph-ops). Reads the GGUF header with `gguf_init_from_file` to find the tensor's offset, row size and row count.
+- **Relies on:** gguf's tensor offsets (`gguf_get_data_offset` + `gguf_get_tensor_offset`) and the table being a plain matrix (`nb[1]` row step).
+- **Words:** no engine change.
+- **Re-check on rebase:** the gguf API names; nothing in the engine.
+- **Tests:** run it on any GGUF with `--tensor token_embd.weight` in each mode; the npc probe job reads an unrelated big file before each run so every run starts cold.
+
+### 0450-vk-topk-ballot: top-k search counts its ranges with subgroup ballots (GGML_VK_TOPK_BALLOT=1, off)
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/topk_nary_search.comp`, spec constant 3 `BALLOT_COUNT`, the "Count how many values are in each bucket" step of the N-ary search; `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `device->topk_ballot` read from the key just before `ggml_vk_load_shaders(device)` (so the spec constant is set when `pipeline_topk_f32[i]` is made), and passed as the 4th spec constant of the `topk_nary_search` pipelines; `ggml-vulkan-types.h` `vk_device_struct::topk_ballot`.
+- **Relies on:** the nary pipeline's buckets being `SUBGROUP_SIZE` (= 2^`SUBGROUP_SIZE_LOG2`) and its full-subgroup requirement (lane j owns bucket j). The argsort fallback (`topk_argsort.comp`) and the radix path (`topk_radix_select.comp`, incl. the QSA fusion) are untouched.
+- **Words:** the counts are the same, so the picks are the same; same words.
+- **Re-check on rebase:** upstream's `topk_nary_search.comp` counting loop and the nary pipeline's spec constants.
+- **Tests:** `test-backend-ops -o TOP_K` (`test_top_k_relu` rows) with and without the key; `test-backend-ops perf -o TOP_K` for the indexer shapes (2048 rows, k 512).
+
+### 0428-export-graph-ops-nextn: test-export-graph-ops takes --nextn (lab tool)
+- **Where:** `common/arg.cpp`, the `--nextn` flag: `LLAMA_EXAMPLE_EXPORT_GRAPH_OPS` added to its examples (sets `params.load_mtp`).
+- **Words:** none (a lab tool).
+- **Re-check on rebase:** upstream's `--nextn` flag and `tests/test-export-graph-ops.cpp`.
+- **Tests:** by hand: `test-export-graph-ops -m <qwen4exp with MTP in the file> --nextn -o ops.txt`, then `test-backend-ops perf -b <dev> --test-file ops.txt`.
+
 ### 0427-guppi-slot-chat-floor: several chats share one chat memory (-kvu) with the one-chat floor
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`: right before `n_seq` is set, `slot_unified` (`n_parallel > 1`, not already `-kvu`, `b.exps_bytes > 0`, no `LLAMA_GUPPI_SLOT_UNIFIED=0`, no hand-set `LLAMA_GUPPI_CHAT_FLOOR`, `LLAMA_GUPPI_SLOT_CHAT_FLOOR` > 0) sets `p.kv_unified = true`, so `n_seq` is 1 and the plan is the one-chat plan; where `chat_floor` is set, `slot_floor` (a memory per slot) shares one floor of `max(65536, per-slot x n_seq)`; both notes are pushed next to `plan["chat_floor"]`.
 - **Keys:** `LLAMA_GUPPI_SLOT_UNIFIED=0` a memory per slot (shared floor); `LLAMA_GUPPI_SLOT_CHAT_FLOOR=0` the old 64K a slot; a hand-set `LLAMA_GUPPI_CHAT_FLOOR` keeps the old plan.
@@ -1741,6 +1830,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** reads only; same words.
 - **Re-check on rebase:** with 0344; the loader's `get_weight` / `file_paths`.
 - **Tests:** `lamplight/tests/prompt-prefetch.py` (rows `read: ...`).
+
+### 0422-guppi-cuda-own-step-all: Mistral 5 Nano on CUDA reads too with its own step, no borrowed reading
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0425's check before the 0048 borrowed-reading block: the `b.arch == "qwen4exp"` test is now `own_arch` (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`, default `qwen4exp,nemochonk`, `all` = every brain), so `cuda_card` + experts in RAM -> `LLAMA_MOE_CACHE_BORROW=0` (note names 0425, 0422).
+- **Key:** `LLAMA_GUPPI_CUDA_BORROW=1` borrows again; a hand-set `LLAMA_MOE_CACHE_BORROW` wins.
+- **Why:** `src/llama-moe-cache.cpp` `get_slot_map`: in-place long reads (0069) need `!bw_on`, so borrowing brings back the layer copy and its working memory; `src/llama-context.cpp` 0072 fill check shrinks the cache by it.
+- **Words:** follow the step size; same words on the Nano rows (prompts under 2048 tokens).
+- **Re-check on rebase:** ours only (0048, 0069, 0425).
+- **Tests:** `lamplight/tests/guppi.py` (0422 rows), `guppi-mtp.py` (0425 rows).
 
 ### 0425-guppi-cuda-own-step: Qwen 4 on CUDA reads with its own step, no borrowed reading
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, just before the 0048 borrowed-reading block (after `can_lend`): `cuda_card` (every planned card's registry has `ggml_backend_cuda_buffer_from_ptr`, or `LLAMA_GUPPI_TEST_BACKEND=CUDA` in tests), qwen4exp, experts in RAM -> `env_set("LLAMA_MOE_CACHE_BORROW", "0")` and a plan note; the borrow block then takes its else branch (measured steps).
@@ -1902,6 +1999,49 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0398).
 - **Tests:** `lamplight/tests/grad-stats.py` ("save, many weights").
 
+### 0449-refusal-gate-latch: the refusal dial decides once from the prompt, then the whole reply has the gate or none (off)
+- **Why:** Models (handoffs #104): 0440's cuts did not stop refusals, but its thresholds told harmful from harmless prompts.
+- **How, engine:** `src/llama-adapter.{h,cpp}`: `gate_latch`, `gate_latched` (seq ids), `gate_set_latch`,
+  `gate_set_seq_latched`; `gate_apply` in latch mode: relu(c) times a per-token mask (thresholds only count). `gate_set`
+  clears it. `src/llama-graph.{h,cpp}`: `llm_graph_input_gate_latch` (`gate_latch`, `gate_latch_out` for output-only rows,
+  filled from the marked seqs; skips a tensor with no buffer), made once in `build_cvec`. `src/llama-context.{h,cpp}`:
+  `set_adapter_cvec_gate_latch` (reserve), `set_adapter_cvec_gate_seq_latched` (input values only),
+  `get_adapter_cvec_gate_first_open` (first open position from `from`, up to `seq_pos_max`). `include/llama.h`: the three.
+- **How, server:** `tools/server/server-context.cpp`: `server_slot` `refusal_kv_mode/_trip/_place` (how the memory was
+  read), `refusal_latched`, `refusal_trip_*`, `refusal_reread`, `refusal_answer_scan`; `prompt_save` refuses latched memory,
+  `prompt_load` and `prompt_clear` reset the mode. `refusal_latch_begin` (after the cache/checkpoint n_past, before
+  `pos_next`) caps reuse; `refusal_latch_check_prompts` (in `update_slots` after each decode, before the `n_cmpl` copy)
+  drops and re-reads a tripped prompt; `refusal_latch_check_answer` (writing slots, before their batch); `refusal_mark`
+  (target and MTP guesser). `set_refusal`: `cut` latch, `latch_in_answer`. Slot save/restore: `<file>.refusal`.
+  `refusal_gate_end`: `latched`, `trip`. `server-task.{h,cpp}` `server_prompt_cache::replaced`.
+- **Tool:** `lamplight/tools/refusal-calibrate.py --harmful` (places that separate, halfway thresholds, 1e30 elsewhere).
+- **Upstream files:** `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`,
+  `tools/server/server-context.cpp`, `tools/server/server-task.{h,cpp}`.
+- **Re-check on rebase:** the `n_past` block in `update_slots` (cache reuse, checkpoints) still ends before `pos_next`; the
+  `n_cmpl` child copy still follows decode; `server_prompt_cache::load` still moves the found prompt in one place.
+- **Tests:** `lamplight/tests/refusal-dial.py`, `lamplight/tests/refusal-dial-step.cpp`.
+
+### 0440-refusal-gate-threshold: the refusal dial opens only above a threshold per place, and says when it opened (off)
+- **Why:** Models (handoffs #104): 0329's gate moved every row with x.r > 0, so ordinary answers moved; a closed gate must be stock.
+- **How, engine:** `src/llama-adapter.{h,cpp}`: `gate_thr` (per place) and `gate_whole`; `gate_apply` makes
+  `relu(scale_bias(c, 1, -t))` (above) or `c * step(c - t)` (whole), nothing new when t = 0; `apply_to`/`gate_apply` hand
+  the lean `c` back. `gate_set_thresholds`; `gate_set` resets t to 0. `src/llama-graph.{h,cpp}`: `build_cvec` marks `c` as
+  an output and keeps it in `llm_graph_result::t_gate_c` (place, rows per token, output rows only).
+  `src/llama-context.{h,cpp}`: after each ubatch's compute, `gate_count` reads every `c` back (async gets, one sync) and
+  keeps per sequence and position which places opened, and per place the highest lean; `get_adapter_cvec_gate_stats`
+  reads up to the sequence's last position (`seq_pos_max`), `reset_adapter_cvec_gate_stats`. `include/llama.h`:
+  `llama_set_adapter_cvec_gate_thresholds`, `llama_get_adapter_cvec_gate_stats`, `llama_reset_adapter_cvec_gate_stats`.
+- **How, server:** `tools/server/server-context.cpp` `set_refusal`: keys `thresholds` and `cut`, the file's
+  `lamplight.refusal.thresholds` (`refusal_file_thresholds`, gguf); `refusal_apply` sends them to the target and MTP guesser
+  contexts; `refusal_gate_begin` (prompt start), `refusal_gate_prompt_done` (first word), `refusal_gate_end`
+  (`send_final_response`) fill `timings.refusal_gate` (`server-common.{h,cpp}` `server_slot_stats::refusal_gate`).
+- **Tool:** `lamplight/tools/refusal-calibrate.py` (thresholds from harmless prompts, written into a copy of the file).
+- **Upstream files:** `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`,
+  `tools/server/server-context.cpp`, `tools/server/server-common.{h,cpp}`.
+- **Re-check on rebase:** `decode` still runs `extract_layer_inputs` after compute (the count goes right after it); the
+  graph-reuse check still drops graphs on `sched_need_reserve`; `ggml_step` and `ggml_scale_bias` on CUDA and Vulkan.
+- **Tests:** `lamplight/tests/refusal-dial.py`, `lamplight/tests/refusal-dial-step.cpp`.
+
 ### 0399-grad-outprod-q: OUT_PROD with quantized or F16 weights on CUDA and Vulkan
 - **Where:** `ggml/src/ggml-cuda/out-prod.cu` (`ggml_cuda_out_prod_q`, called from `ggml_cuda_out_prod` when src0 is not F32); `ggml/src/ggml-cuda/ggml-cuda.cu` `supports_op` OUT_PROD (any src0 type with a to-F32 converter, whole rows). `ggml/src/ggml-vulkan/vulkan-shaders/out_prod_q.comp` (new: quantized A read in place, get_rows' pairing), `out_prod.comp` (`A_TYPE`), `vulkan-shaders-gen.cpp` (`out_prod_f16`; `out_prod_<type>` in the type loop after get_rows), `ggml-vulkan-types.h` (`pipeline_out_prod_f16`, `pipeline_out_prod_q[]`), `ggml-vulkan.cpp` (pipelines after `out_prod_f32`; `ggml_vk_out_prod_type_ok`, `ggml_vk_out_prod_q` before `ggml_vk_out_prod`, which routes there when src0 is not F32 or src1 not contiguous; `supports_op` OUT_PROD). `tests/test-backend-ops.cpp` (0399 OUT_PROD rows).
 - **Words:** forward unchanged (OUT_PROD is only used by backward passes).
@@ -2017,6 +2157,34 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0071 `ip_begin`/`ip_end`, 0351).
 - **Tests:** `lamplight/tests/moe-route-ahead.py` (0365 row).
 
+### 0478-guesser-room: the plan counts the guesser's hidden rows and draft head (on)
+- **Where:** `src/llama-context.cpp` `memory_breakdown` (`buf_h_nextn_dev`, and for an MTP context the draft head and, in a measuring load, the rows to come); `src/llama-model.{h,cpp}` `can_output_sign` (split from `make_output_sign`), `output_sign_size`. Readers: `guppi_add_guesser` and `guppi_card_check` in `tools/server/server-guppi.cpp`, the fit in `common/fit.cpp`.
+- **Relies on:** `h_nextn_dev_alloc`'s size (`n_embd_out` x (`n_batch` + `n_seq_max`), F32) and `common_speculative`'s rule for rows on the card: one trained head with its own chat memory (not Gemma 4's assistant, not several heads).
+- **Words:** on CUDA they differ from before the change (another cache size) and repeat; the same on Vulkan (card run, Dec 23). Only the expert cache or the chat gets smaller.
+- **Re-check on rebase:** any new buffer an MTP guesser makes on the card must be counted here.
+- **Tests:** `lamplight/tests/guppi-mtp.py` (the wide-vocabulary rows).
+
+### 0477-rollback-slots: chats that share a step can always take their guesses back (on)
+- **Where:** `src/llama-memory-recurrent.{h,cpp}` `prepare`'s `rs_lost` (compares each sequence's `rs_max` after its own ubatch with later ones); the two passes (`alone`) of `init_batch` in `llama-memory-recurrent.cpp`, `llama-memory-hybrid.cpp`, `llama-memory-hybrid-iswa.cpp` and `llama-memory-hybrid-idx.cpp`, the second with `split_equal`'s `n_multi_max = 1` (0411).
+- **Relies on:** `find_slot` moving a cell only when a ubatch holds several sequence sets, and setting `rs_max = 0` on the cell it moves out. With `LLAMA_RS_REPLAY=1` a brain that keeps its last tokens pending (0130) loses nothing and is not split again.
+- **Words:** same odds as each chat run alone, up to rounding.
+- **Re-check on rebase:** drop it if upstream copies the snapshots with the cell or splits around it; any new hybrid memory with its own `init_batch` needs the second pass.
+- **Tests:** `lamplight/tests/rollback-slots.py` with `rollback-slots-step.cpp`.
+
+### 0469-gemma4-prune-mask-pos: Gemma 4 keeps every row when the attention mask is positions (on)
+- **Where:** `src/models/gemma4.cpp` graph, right after `prune_shared` is worked out: `prune_shared = false` when `inp_attn_full.self_attn_mask(_swa).raw` is the 0026 positions list (I32), with one log line. The pruning is upstream's (rows before the first KV-shared layer, one chat only); it calls `ggml_get_rows` on the mask tables.
+- **Words:** same words (the pruned rows were never read for outputs).
+- **Re-check on rebase:** upstream's TODO there (an `out` mask built in `set_input`) would remove the get_rows on the mask; any other arch that takes rows of `self_attn_mask.raw` needs the same.
+- **Tests:** `lamplight/tests/gemma4-prune-mask-pos.sh <bin> <gemma-4 gguf>`.
+
+### 0479-table-window-maps: the word-table window stays one mapping (on with 0030)
+- **Where:** `src/llama-table-window.cpp` `reserve()` (mmap `PROT_READ|PROT_WRITE`, `MAP_NORESERVE`), `commit()` (nothing to do on Linux), `decommit()` (`MADV_DONTNEED` only), and the commit error in `llama_table_window_ensure` (prints `strerror(errno)`).
+- **Why:** one `mprotect` per scattered page made two kernel maps each; past `vm.max_map_count` the window could not take a page (ENOMEM) and `llama_prefetch_rows` aborted (Bob #89, A40, Qwen 4 GSQ, Dec 23).
+- **Safety:** a page given back now reads zeros instead of faulting; `last_use` still marks it gone and every gather reads its pages first (0030's rule). Windows keeps VirtualAlloc commit/decommit.
+- **Words:** same words.
+- **Re-check on rebase:** none upstream (our own file).
+- **Tests:** `lamplight/tests/table-window-maps.sh <checkout, built with tests> [work]` (strace: a tiny window that keeps giving pages back makes no mprotect calls of its own, and the same words; the old code made 207 more on the tiny brain); `lamplight/tests/table-window.py` for the words. Shown by hand (not in the test, the limit is machine-wide): one mprotect per scattered page fails with ENOMEM after max_map_count/2 pages.
+
 ### 0364-nemochonk-no-mask-pos: Mistral 5 Nano keeps the mask table (0026 off for it)
 - **Where:** `src/llama-context.cpp` constructor, right after `LLAMA_KQ_MASK_POS` is read: `kq_mask_pos = false` for `LLM_ARCH_NEMOCHONK` and `LLM_ARCH_KIMI_K31` (same indexer read in `src/models/kimi-k31.cpp`). Reader: `src/models/nemochonk.cpp` `build_indexer_mask` (`attn->self_attn_mask.raw` into `ggml_lightning_indexer` and `build_top_k_mask`).
 - **Words:** same words (the table and the positions give the same mask).
@@ -2096,6 +2264,37 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `lamplight/bench/standin/dispatch.mjs`: `CARD_ALIAS`, `CPU_FLAVORS`, `cardName`, `expandCards` (after `IMAGE`); requests are expanded where `standin-queue/requests` is read (`.flatMap(expandCards)`); `fitsNpc` refuses card requests; the twin hold skips card siblings; `job`'s `capMin` skips `HARD_MIN`; `rent` takes `req.cards` (and `cpu:` bodies). `.github/workflows/standin.yml`: `Standin-Card` line, `card` input, `card` in the request JSON.
 - **Re-check on rebase:** nothing upstream; RunPod's v2 pod body (`gpu` or `cpu: {id, vcpuCount}`).
 - **Tests:** `node lamplight/tests/standin-cards.mjs <checkout>`.
+
+### 0453-standin-life: a chosen-card pod with its own cap lives by its real price (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs`: `MAX_CAP`, `DISK_H`, `MIN_MS`, `lifeFor` (after `DEFAULT_CAP`); `priceOf` (GraphQL `gpuTypes`, before `branchDir`); `job`: `byPrice` (= `req.cards` and an own cap), cap cut to `MAX_CAP` (floor check unchanged); `rent`: listed price per card and cloud before each POST (skip over `maxp`, `env.CAP_MIN`), `life` after the rental (real price, capped by what the pod was told), the 1.25x price guard, the loop's cost-cap stop.
+- **Re-check:** RunPod's GraphQL `gpuTypes { securePrice communityPrice }` and the v2 pod answer's `cost.perHour`.
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>`; `node lamplight/tests/standin-cards.mjs <checkout>`.
+
+### 0481-old-paths: test tools and the stockrace kit find the code root after 0452 (no engine change)
+- **Where:** `lamplight/tests/{act-experts,moe-lora-share,replay-long}.py` (SRC to `llama.cpp/` when it holds CMakeLists.txt), `lamplight/tests/qwen4-prep.py` (gguf-py from `llama.cpp/` or the old place), `lamplight/bench/stockrace/pod-bench.sh` (`LONG` through `code_dir`).
+- **Re-check:** any new reader of llama.cpp's files uses `[ -f llama.cpp/CMakeLists.txt ]` (AGENTS.md rule).
+- **Tests:** py_compile on each; act-experts.py given the repo root now gets past the gguf import (fails later only for want of a built llama-act-dump here).
+
+### 0480-standin-host-log: each stand-in pod logs its host (no engine change)
+- **Where:** `lamplight/bench/standin/start.sh` `host_log()` and the `host-pcie.csv` sampler, before `pod-bench.sh` starts.
+- **Out:** `host.txt` and `host-pcie.csv` in the pod's output (so in `out.tgz` on standin-results), one `host:` line in STATUS.
+- **Safety:** read-only checks; `bandwidthTest` only if the image has it, 60 s at most. Nothing leaves the pod but the results.
+- **Tests:** the function was run in this container (CPU and RAM lines); the PCIe lines show on the next card pod (unproven in our lab, as we have yet to test).
+
+### 0458-standin-cpu-disk: a CPU pod asks for 80 GB of container disk (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs` `rent`: the POST's `disk` (80 for `cpu:` cards, 90 for cards).
+- **Re-check:** RunPod's CPU pod disk limit (HTTP 400 "Container Disk must be less than or equal to 80", Dec 23).
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>`.
+
+### 0456-standin-one-pod: a chosen-card pod with its own cap gets no second pod (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs`: `capAsked`, `onePod` (before `job`); `rent`'s end: `retry-pod:` (pod restarted, no status) and `retry:` (no Vulkan) end in CHECK for `onePod`; the loader's cut-off rerun ends in CHECK for `onePod` (after the sweep).
+- **Re-check:** nothing upstream.
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>` (the restarting CPU pod gets no second pod).
+
+### 0455-standin-card-order: a request's own cards are tried card first, each on both clouds (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs` `rent`: the `tries` list (card x cloud pairs) the loop walks; `req.cards` = card first (each card secure, then community), the stock list keeps cloud first.
+- **Re-check:** nothing upstream.
+- **Tests:** `node lamplight/tests/standin-life.mjs <checkout>` (the A40 is rented on community before the A6000 on secure).
 
 ### 0358-pinned-kit: other projects' kits on the stand-in by pinned URL and sha256 (no engine change)
 - **Where:** `lamplight/bench/pinned/pod-bench.sh`, run by `lamplight/bench/standin/pod-bench.sh`'s `kit:<name>` case; reads `EXTRA_ROWS` (the request's `Standin-Rows`).
@@ -2528,6 +2727,115 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Why:** the owner, Dec 20: "Lamplight /is/ the main branch"; every other branch is a work branch until it merges.
 - **Files:** `.github/workflows/mirror-next.yml` (new: `lamplight-next` follows `lamplight`, fast-forward only), `standin.yml` and `lamplight-newer.yml` (default ref `lamplight`; a `Standin: go` carried in by a merge into `lamplight` only builds), `lamplight/bench/standin/dispatch.mjs` (`SELF_BRANCH` default `lamplight`), `npc-runner.mjs` (`self_branch` default `lamplight`), `tool-limits-desktop.ps1`, `bench/batching/pod-bench.sh` (`LAMPLIGHT_REF`), `tools/capabilities.py` (wording), `lamplight/AGENTS.md`, `handoffs/one-main-branch.md`.
 - **On a rebase:** nothing. **Tests:** `ci/check-paths.sh`; `node --check` on both kit scripts.
+
+### 0448-lamplight-logo: our own logo in the README and the web UI (no engine change)
+- **Why:** the owner, Dec 23: Lamplight needs its own logo, a lamp and its light.
+- **Files:** `tools/ui/src/lib/assets/brand/lamplight.svg` (full logo) and `lamplight-small.svg` (no light burst, for 48 px and below); `lamplight/brand/` (0451) holds the README's pictures: logo and name for dark and light, and the four project tiles.
+- **How:** `tools/ui/scripts/brand-favicons.ts` copies them into `static/` (upstream copied llama-brand's). `pwa-assets.config.ts` makes the install icons and splash screens from the full logo (`static/favicon-app.svg`, removed again by `make-icons-circular.js`, so no new page file and no new public address); `pwa-assets-dark.config.ts` makes both `.ico` files from the small one. `Logo.svelte` shows the small one in its own colours (upstream's followed the text colour).
+- **Re-check on rebase:** those five files; upstream's `llama-brand` package stays in `package.json`, unused, to keep the lock file the same.
+- **Tests:** `tools/ui/tests/unit/brand-favicons.test.ts`.
+
+### 0452-root-cleanup: llama.cpp's files in `llama.cpp/`, a clean top folder (no engine change)
+- **Why:** the owner, Dec 23: the GitHub front page should look like the WickTrim, Lightsmith and Bob repos, with a clean top folder.
+- **Layout:** the top folder holds `.github/` (our workflows only), `.gitattributes`, `.gitignore` (ours), `CLAUDE.md`, `LICENSE`, `README.md`, `lamplight/` and `llama.cpp/`. Every other upstream file moved into `llama.cpp/` unchanged (pure renames): `README-llama.cpp.md` -> `llama.cpp/README.md`, upstream's `AGENTS.md`, `.gitignore` and `.github/` (all but `workflows/`) into `llama.cpp/`, and `LICENSE` copied to `llama.cpp/LICENSE` (CMake's `license_add_file` reads it; the top one stays). All code paths in these maps are inside `llama.cpp/`.
+- **Engine files changed:** `common/CMakeLists.txt` looks for `.git` one folder up when `llama.cpp/` has none (build info keeps the commit); `tests/CMakeLists.txt` finds `lamplight/tests/refusal-dial-step.cpp` at `../lamplight` (falls back to the old place).
+- **Readers fixed:** workflows check out at the top again (the code is then at `./llama.cpp`, so `llama.cpp/build/bin` and `working-directory: llama.cpp` lines still hold); `lamplight.yml`'s detect step skips pure renames (R100) and strips `llama.cpp/`; `standin.yml` builds `-S llama.cpp`; `ci/prepare.sh`, `ci/check-no-data-out.sh`, `tools/capabilities.py`, the Python, shell and node tests and the bench kits find the code root themselves (`llama.cpp/` when `llama.cpp/CMakeLists.txt` exists, else the top), so old work branches and pinned commits still work.
+- **Newer llama.cpp:** `tools/try-newer.sh` and `ci/try-newer-ci.sh` replay as before (git follows the move), then run `tools/llama-subfolder.sh`, which `git mv`s any new upstream top-level file into `llama.cpp/`. `tools/export-patches.sh` splits at this commit: patches after it are made relative to `llama.cpp/`, so every patch still applies to an untouched llama.cpp.
+- **Work branches made before the move:** `tools/merge-lamplight.sh` merges with `merge.directoryRenames=true` (a new file under `ggml/`, `src/` etc. lands under `llama.cpp/`), three-way merges a file whose rename git lost into its `llama.cpp/` copy, and sweeps the top folder.
+- **Re-check on rebase:** run `tools/llama-subfolder.sh`; a new upstream workflow under `.github/workflows/` would land at the top and should go to `llama.cpp/.github/workflows/`.
+- **Tests:** `ci/check-paths.sh` (fails on any other top-level entry and on a broken front README link), `ci/check-no-data-out.sh`, a CPU build from `llama.cpp/`.
+
+### 0454-replay-first-parent: moving to a newer llama.cpp goes one merged pull request at a time (no engine change)
+- **Why:** a plain `git rebase` (and plain `format-patch`) flattens the 54 merges in Lamplight's history and replays side-branch commits alone, before the fixes their merges carried. So the weekly check stopped on commits that need no hand, and plain patch 0152 (0203 vulkan-upstream-fixes) didn't apply in order on b12359.
+- **Files:** `tools/replay.sh` (new): one cherry-pick per main-line commit (`git log --first-parent`), merges with `-m 1`, `merge.directoryRenames=true` for 0452; a stop leaves the files and a to-do list in the git folder, `--continue` goes on. `tools/try-newer.sh` and `ci/try-newer-ci.sh` call it instead of `git rebase`. `tools/export-patches.sh` writes one patch per main-line commit (a merge is its diff against its first parent), so the series always applies in order.
+- **Checked:** the 161 plain patches apply in order on b12359 and give Lamplight's llama.cpp files exactly (paths left out on purpose: `.github/`, `CLAUDE.md`); replay onto b12359 plus a test change: all 181 steps go on with nothing to fix. Onto b13645 (Dec 23) the first real conflict is 0001 itself (`include/llama.h`, `src/llama-model.cpp`, `tools/server/server-task.h`): upstream changed those lines, a real port.
+- **On a rebase:** nothing. **Tests:** run `tools/replay.sh` onto `lamplight/BASE`'s own commit: every step must go on.
+
+### 0459-upstream-qwen4-fixes: Qwen 4 and Inkling 2 fixes from newer llama.cpp
+- **Hooks:** `src/models/qwen4exp.cpp` `load_arch_hparams` (heads that overlap), `build_hc_mix` (the `norm` name keeps the first op on the layer's card), `build_layer_attn` (Q, K, V through `build_qkv(..., reshape = false)`); `src/llama-model.cpp` the Hadamard and `attn_qkv_gate` arch lists; `src/models/inkling2.cpp` the one-row depth mix.
+- **Watch:** `build_qkv` also adds Q, K, V biases when a file has them; real Qwen 4 files have none, `test-llama-archs`' stand-in brain does, so its words differ from older builds.
+- **Re-check on rebase:** upstream has all five (#34916, #34461, #33853, #34647, #35177): take upstream's side.
+- **Tests:** `lamplight/tests/upstream-qwen4-fixes.py` (0459 rows).
+
+### 0460-kpool-keep: an edit at the end of the chat keeps the indexer's earlier pools (qwen4exp)
+- **Hooks:** `src/llama-memory-hybrid-idx.cpp` `kpool_layout_update` (cut at `mem_idx_stale[s]`, drop pools that reach past it, append the cells after it; a new sequence, an edit at or before `pos_min` or a cell count that doesn't add up still groups everything).
+- **Keys:** `LLAMA_KPOOL_KEEP` (default 1).
+- **Re-check on rebase:** upstream #32137 is the same idea without 0412's guess cells: keep our `is_guess` filter and the `cells + guesses == cells in memory` check.
+- **Tests:** `lamplight/tests/upstream-qwen4-fixes.py` (0460 rows), `mtp-trees.py`, `idx-one-slot-steps.py`.
+
+### 0461-upstream-cuda-fixes: CUDA fixes from newer llama.cpp
+- **Hooks:** `ggml-cuda/ggml-cuda.cu` the RMS_NORM + MUL + ROPE fusion check, `cublasGemmBatchedEx` caller, CUMSUM in `supports_op`; `ggml-cuda/cumsum.cu`; `ggml-cuda/out-prod.cu`.
+- **Re-check on rebase:** upstream has all four (#34163, #35567, #35572, #33576).
+- **Tests:** `test-backend-ops -o CUMSUM`, `-o OUT_PROD`, `-o MUL_MAT`, `-o RMS_NORM_MUL_ROPE` on a card.
+
+### 0462-upstream-vulkan-fixes: Vulkan fixes from newer llama.cpp
+- **Hooks:** `ggml-vulkan/ggml-vulkan-buffers.cpp` memset, clear and copies; `ggml-vulkan.cpp` MUL_MAT_ID push constants, copy waits, radix top-k pipelines (need subgroup arithmetic and ballot); shaders `mul_mat_vec_base.glsl`, `mul_mm_cm2.comp`, `rms_norm.comp`, `unary.comp`, `topk_radix_select.comp`, `flash_attn_cm1.comp`.
+- **Left out:** the WebGPU half of #32727.
+- **Re-check on rebase:** upstream has all of them; the `float(...)` cast in `flash_attn_cm1.comp` is ours.
+- **Tests:** `test-backend-tensor` (uneven fills), `test-backend-ops -o TOP_K`, `-o ROUND`, `-o MUL_MAT` (3 uneven cases), `-o MUL_MAT_ID`.
+
+### 0463-upstream-server-fixes: server and chat fixes from newer llama.cpp
+- **Hooks:** `tools/server/server-context.cpp` `abort_all_slots`, the global LoRA task, `cache_idle_slots(id_slot_keep)` and the retry when a saved prompt doesn't load; `tools/server/server-chat.cpp` Anthropic conversion; `common/parsers/qwen3-coder.cpp` arguments and tool choice (keeps our 0296 lookahead and tool lock); `src/llama-grammar.cpp` early exit.
+- **Re-check on rebase:** upstream has all of them; `qwen3-coder.cpp` needs a hand merge with 0296.
+- **Tests:** `test-chat`, `test-llama-grammar`, `test-grammar-integration`.
+
+### 0464-upstream-host-fixes: planner and scheduler fixes from newer llama.cpp
+- **Hooks:** `src/llama-context.cpp` `decode` (batch limits); `ggml/src/ggml-alloc.c` free of zero-size nodes; `ggml/src/ggml-backend.cpp` backend choice for in-place ops, async reads, and splits by the buffer type's largest block.
+- **Re-check on rebase:** upstream has all of them.
+- **Tests:** `test-alloc`.
+
+### 0465-dflash-attn-tap: DFlash drafts that read the attention's input (qwen4exp)
+- **Hooks:** `src/llama-cparams.h` `embeddings_layer_inp_attn`, `src/llama-context.cpp` `set_embeddings_layer_inp_attn` and the draft check in the constructor, `src/llama-ext.h`; `src/models/qwen4exp.cpp` the main graph's layer loop; `src/models/dflash.cpp` layer list checks; `common/speculative.cpp` reads the draft's key; `conversion/qwen.py` `DFlashModel`, `conversion/qwen4exp.py`, `conversion/base.py`; `gguf-py` `TARGET_FEATURE_TAP`.
+- **Ours:** the width check uses `n_embd_layer_inp()` (targets whose taps are wider, as DeepSeek V4), not upstream's `n_embd`.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-qwen4-fixes.py` (0465 rows).
+
+### 0466-share-work: the guesser's graphs in the main brain's compute buffers
+- **Hooks:** `ggml-alloc.c` `ggml_gallocr_set_owner_limits` (on 0416's owner), `ggml-backend.cpp` `ggml_backend_sched_new_child`; `src/llama-context.cpp` `sched_new_child()`, `sched_unshare()`, `sched_children_drop()`, `share_sync()`, called from the constructor's end, destructor, `sched_new`, `sched_reserve`, `memory_update`, `process_ubatch`, `graph_reserve`; `memory_breakdown` counts shared buffers once; `tools/server/server-guppi.cpp` `guppi_add_guesser` and the plan note.
+- **Must hold:** the parent is `llama_context_params::ctx_other`; the limit on the borrowing card is `borrow_own()` (0048); every use of the buffers goes through `share_sync()` first; when the parent makes its buffers again, the children's schedulers are dropped first; a kept graph is reused only while `buffers_gen` is the same.
+- **Re-check on rebase:** upstream has its own version (#34202, #34863), where the child grows the parent's buffers: keep ours, theirs breaks 0048.
+- **Tests:** `lamplight/tests/share-work.py` (`LLAMA_SHARE_TEST_MAX_KIB` is for it only).
+
+### 0475-share-work-vulkan: GUPPI turns 0466 on for Qwen 4 with MTP on Vulkan
+- **Hooks:** `tools/server/server-guppi.cpp` `guppi_plan_load`, after `on_vk` is known and before the first measure; `common_params::n_parallel_auto` (`common/common.h`, set in `server_prepare_params`, `server.cpp`) tells it that nobody asked for several chats.
+- **Must hold:** the key is set before any measure, so the plan and the load count the same.
+- **Tests:** `lamplight/tests/guppi-mtp.py`.
+
+### 0467-vk-gdn-cm2-v2: llama.cpp's newer delta-net shader for RTX cards
+- **Hooks:** `vulkan-shaders/gated_delta_net_cm2_v2.comp` (upstream's `gated_delta_net_cm2.comp` at #32860), `vulkan-shaders-gen.cpp`, `ggml-vulkan.cpp` where `pipeline_gated_delta_net_cm` is made for coopmat2; `tests/test-backend-ops.cpp` `test_gated_delta_net_replay` gates.
+- **Re-check on rebase:** upstream has only the newer one: once a card shows it wins, or after the rebase, drop the older file and the key.
+- **Tests:** `lamplight/tests/vk-gdn-cm2-v2.sh` on an RTX card (elsewhere it runs the other kernels only).
+
+### 0468-aion: Aion Instruct
+- **Hooks:** `src/models/aion.cpp` on `src/models/qwen3.cpp`, whose graph now takes a sliding-window cache; `conversion/aion.py`; special words in `src/llama-vocab.cpp`.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
+### 0470-minimax-m3-1: MiniMax M3.1
+- **Hooks:** `src/models/minimax-m3.cpp` `is_indexer_full` in place of `n_layer_dense_lead`, `extract_last`; `src/llama-model.cpp` the indexer cache's layer filter; `conversion/minimax.py`, `conversion/base.py` (MXFP8, `w1`/`w2`/`w3` experts).
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
+### 0471-spark-dspark: DSpark drafts for Spark 2.5
+- **Hooks:** `src/models/dflash.cpp` `build_dflash_fc` (`fc_norm`), `build_dspark_block_embd` (shared with the DeepSeek V4 drafts), `wqkv_gate` in the decoder, `hidden_act`; `src/models/spark2-5.cpp`; `conversion/spark2_5.py`.
+- **Ours:** upstream split `dflash.cpp` into several files, so this is written into ours by hand.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
+### 0472-minicpm5-moe: MiniCPM5 MoE
+- **Hooks:** `src/models/minicpm5-moe.cpp`, `conversion/minicpm.py`.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
+### 0473-domyn-edge: Domyn Edge 4B
+- **Hooks:** `src/models/domyn-edge.cpp`, `conversion/domynedge.py`, its word splitting in `src/llama-vocab.cpp`.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
+### 0474-quark: Quark
+- **Hooks:** `src/models/quark.cpp`, `conversion/quark.py`; `src/llama-model.cpp` which layers keep a conv state (upstream has `get_memory_layers()` for that).
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
 
 ## Removed patches
 

@@ -38,13 +38,12 @@ jobs:
         with:
           ref: ${{ inputs.branch || 'lamplight' }}
           fetch-depth: 0
-          path: llama.cpp
       - name: Try Lamplight's commits on the newest llama.cpp
         id: try
         shell: bash
         run: |
           set +e
-          bash llama.cpp/lamplight/ci/try-newer-ci.sh "${{ inputs.tag }}" try-newer | tee try.log
+          bash lamplight/ci/try-newer-ci.sh "${{ inputs.tag }}" try-newer | tee try.log
           code=${PIPESTATUS[0]}
           set -e
           grep '^result' try.log | sed 's/^result\.\{0,1\}\([a-z]*\)=/\1=/; s/^=/result=/' >> "$GITHUB_OUTPUT"
