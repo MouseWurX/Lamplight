@@ -105,6 +105,7 @@
 #include <mutex>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -6344,6 +6345,29 @@ static bool ggml_cuda_fusion_reorder_mul_mat_vec_q(ggml_backend_cuda_context * c
     return grouped;
 }
 
+// Lamplight 0435 cache-gate-up: off unless GGML_CUDA_CACHE_GATE_UP=1. The expert cache reads a bank through a view (0051), so
+// when the host plans the cache the view of up's weights stands between the gate and up products, and the fused gate + up kernels
+// never run. Such a view reads a leaf and computes nothing: it goes first. (0366's fills already read the views earlier.)
+static void ggml_cuda_put_expert_views_first(ggml_cgraph * cgraph) {
+    static const bool on = ggml_cuda_env_flag("GGML_CUDA_CACHE_GATE_UP");
+    if (!on) {
+        return;
+    }
+    std::unordered_set<const ggml_tensor *> weights;
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        if (cgraph->nodes[i]->op == GGML_OP_MUL_MAT_ID) {
+            weights.insert(cgraph->nodes[i]->src[0]);
+        }
+    }
+    ggml_tensor ** rest = std::stable_partition(cgraph->nodes, cgraph->nodes + cgraph->n_nodes, [&](const ggml_tensor * t) {
+        return t->op == GGML_OP_VIEW && t->src[0]->op == GGML_OP_NONE && weights.count(t) > 0;
+    });
+    if (rest != cgraph->nodes) {
+        static std::once_flag noted;
+        std::call_once(noted, [&] { GGML_LOG_INFO("Lamplight 0435 cache-gate-up: %d expert weight views first\n", (int) (rest - cgraph->nodes)); });
+    }
+}
+
 static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
 
     if (ggml_cuda_fusion_disabled()) {
@@ -7621,6 +7645,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
         // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
         // TODO: consolidate fusion paths in graph_optimize and graph_compute
         ggml_cuda_set_device(cuda_ctx->device);
+        ggml_cuda_put_expert_views_first(cgraph); // Lamplight 0435
         // Lamplight 0434: before the other gathers, so that they see the final order; not with GGML_CUDA_GRAPH_OPT's streams
         if (ggml_cuda_mv_group_on() && !ggml_cuda_env_flag("GGML_CUDA_GRAPH_OPT")) {
             ggml_cuda_fusion_reorder_mul_mat_vec_q(cuda_ctx, cgraph);

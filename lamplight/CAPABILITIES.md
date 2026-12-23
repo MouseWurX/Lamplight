@@ -453,6 +453,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0432 vk-graph-replay | a graph that repeats submits its recorded commands again (Vulkan) | `GGML_VK_GRAPH_REPLAY=1` | off | - | Vulkan | tests only (no card noted) | upstream #34011, Lamplight | next only |
 | 0433 vk-moe-fuse | an expert layer in two kernels: gate + up + activation, down + weights + sum (Vulkan) | `GGML_VK_MOE_FUSE=1`, `GGML_VK_MOE_GATE_UP_TOKENS` | off | - | Vulkan | tests only (no card noted) | upstream #33745, Lamplight | next only |
 | 0434 mv-group | products that read the same input: converted once, one launch per weight type | `GGML_CUDA_MV_GROUP=1` | off | - | CUDA | tests only (no card noted) | upstream #34307, Lamplight | next only |
+| 0435 cache-gate-up | the fused gate + up expert kernels also run with a host-planned expert cache | `GGML_CUDA_CACHE_GATE_UP=1` | off | - | CUDA | tests only (no card noted) | Lamplight | next only |
 | 0426 prefetch-file-read | a prompt's word-table rows are read with plain file reads (LLAMA_PROMPT_PREFETCH_READ=1, off) | `LLAMA_PROMPT_PREFETCH_READ=1`, `LLAMA_PROMPT_PREFETCH=1` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0429 grad-stats-save | save() sizes its pool with each tensor's padding | `GGML_MEM_ALIGN` | ? | - | all | tests only (no card noted) | Lamplight | next only |
 
