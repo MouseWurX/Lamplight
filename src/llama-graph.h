@@ -50,6 +50,7 @@ enum llm_graph_type {
 enum llm_fused_op {
     LLM_FUSED_OP_FLASH_ATTN,
     LLM_FUSED_OP_FLASH_ATTN_KV_ROWS,
+    LLM_FUSED_OP_QSA_ROWS, // Lamplight 0444
     LLM_FUSED_OP_LIGHTNING_INDEXER,
     LLM_FUSED_OP_DSV4_HC_PRE,
     LLM_FUSED_OP_DSV4_HC_COMB,
@@ -1475,7 +1476,8 @@ struct llm_graph_context {
                 int64_t   n_kv_max,
                   float   kq_scale,
                     int   il,
-            ggml_tensor ** lse = nullptr) const; // Lamplight 0045: set, flash attention also hands back each row's log-sum-exp [n_head, n_tokens]
+            ggml_tensor ** lse = nullptr, // Lamplight 0045: set, flash attention also hands back each row's log-sum-exp [n_head, n_tokens]
+           llm_fused_op   rows_op = LLM_FUSED_OP_FLASH_ATTN_KV_ROWS) const; // Lamplight 0444: the probe that vouches for the attention over kv_rows
 
     // Lamplight 0252: whether the card runs StrataFlux's ops on the copy's type (asked once per cache)
     bool strata_card_ok(llm_graph_input_attn_kv * inp, ggml_tensor * q, ggml_backend_t be_card, int il) const;
