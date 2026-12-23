@@ -7,3 +7,8 @@ result path: first live delta written (d13753619bb2); the launcher pulls /worksp
 node v22.23.5, python 3.12.3, card: NVIDIA A40, 46068 MiB, 595.112.13, 8.6
 pod: 96 vCPU, 503 GB RAM, disk free 90G, rate $?/h, cap $1.75
 vulkan: no NVIDIA Vulkan driver in the image; installing libnvidia-gl-595 for driver 595.112.13
+TIER SWEEP FAILED vulkan: the card is not a Vulkan device (vulkaninfo.log; the pod needs NVIDIA_DRIVER_CAPABILITIES=all)
+CHECK pod D stopped (exit 1): TIER SWEEP FAILED vulkan: the card is not a Vulkan device (vulkaninfo.log; the pod needs NVIDIA_DRIVER_CAPABILITIES=all)
+pin-done 09:15:06
+bench exited 09:15:07
+DONE 09:15:07
