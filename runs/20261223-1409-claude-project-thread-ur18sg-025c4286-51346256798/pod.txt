@@ -1,4 +1,4 @@
-pod kjjv4odt2vyuk1
+pod 551ccjfd1y7vky
 price 1.09
-minutes 53.5
-spent_usd_about 0.97
+minutes 46.1
+spent_usd_about 0.84
