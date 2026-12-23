@@ -2590,6 +2590,11 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream #32137 is the same idea without 0412's guess cells: keep our `is_guess` filter and the `cells + guesses == cells in memory` check.
 - **Tests:** `lamplight/tests/upstream-qwen4-fixes.py` (0460 rows), `mtp-trees.py`, `idx-one-slot-steps.py`.
 
+### 0461-upstream-cuda-fixes: CUDA fixes from newer llama.cpp
+- **Hooks:** `ggml-cuda/ggml-cuda.cu` the RMS_NORM + MUL + ROPE fusion check, `cublasGemmBatchedEx` caller, CUMSUM in `supports_op`; `ggml-cuda/cumsum.cu`; `ggml-cuda/out-prod.cu`.
+- **Re-check on rebase:** upstream has all four (#34163, #35567, #35572, #33576).
+- **Tests:** `test-backend-ops -o CUMSUM`, `-o OUT_PROD`, `-o MUL_MAT`, `-o RMS_NORM_MUL_ROPE` on a card.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
