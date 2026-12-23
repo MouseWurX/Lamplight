@@ -34,3 +34,5 @@ t16-sim: Bob got ready (Qwen3.6 35B-A3B, set big)
 t16-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
 t16-sim-vulkan engine parts: 0339 on, no long read went through it; 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
 t16-sim-vulkan (16 GB card (simulated, the owner's size)): PASS
+t16-sim-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
+t16-sim-cuda (16 GB card (simulated, the owner's size)): PASS
