@@ -19,3 +19,5 @@ t32: Bob got ready (Qwen3.6 35B-A3B, set big)
 t32: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
 t32-vulkan engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
 t32-vulkan (32 GB card (RTX 5090)): PASS
+t32-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
+t32-cuda (32 GB card (RTX 5090)): PASS
