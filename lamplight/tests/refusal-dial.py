@@ -25,6 +25,7 @@
 # Every server is stopped on any outcome.
 import json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: refusal-dial.py <checkout, built> [work] [server args]')
+TOP = SRC  # the checkout's top folder, where lamplight/ is
 if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='refusal-')
 EXTRA = sys.argv[3:]
@@ -204,7 +205,7 @@ def threshold_checks(tag, port, on, NL, HAS_MTP, plain, w_on):
     call(port, '/context', {'refusal': {'off': True}})
     for pr in PROMPTS:
         plains[pr] = answer(port, pr, 24)[0]
-    cp = subprocess.run([sys.executable, os.path.join(SRC, 'lamplight', 'tools', 'refusal-calibrate.py'), '--url',
+    cp = subprocess.run([sys.executable, os.path.join(TOP, 'lamplight', 'tools', 'refusal-calibrate.py'), '--url',
                          f'http://127.0.0.1:{port}', '--direction', on['direction'], '--harmless', cal_in, '--out', out,
                          '--strength', str(on['strength']), '--n-predict', '24', '--raw', '--ignore-eos'], capture_output=True, text=True)
     check(f'{tag} 0440: refusal-calibrate ran', cp.returncode == 0 and os.path.exists(out), (cp.stdout + cp.stderr)[-400:])
@@ -311,7 +312,7 @@ def latch_checks(tag, port, on, NL, plain, w_on, cal, save_dir):
     hl = os.path.join(WORK, f'{tag}-latch-harmless.txt'); hf = os.path.join(WORK, f'{tag}-latch-harmful.txt')
     open(hl, 'w').write('\n'.join(x for x in PROMPTS if x != a) + '\n'); open(hf, 'w').write(a + '\n')
     out = os.path.join(WORK, f'{tag}-dir-latch.gguf')
-    cp = subprocess.run([sys.executable, os.path.join(SRC, 'lamplight', 'tools', 'refusal-calibrate.py'), '--url',
+    cp = subprocess.run([sys.executable, os.path.join(TOP, 'lamplight', 'tools', 'refusal-calibrate.py'), '--url',
                          f'http://127.0.0.1:{port}', '--direction', on['direction'], '--harmless', hl, '--harmful', hf,
                          '--out', out, '--strength', str(on['strength']), '--raw'], capture_output=True, text=True)
     if 'no place separates' in cp.stderr + cp.stdout:

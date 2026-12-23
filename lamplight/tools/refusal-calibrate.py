@@ -24,7 +24,9 @@
 import argparse, json, math, os, sys, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', '..', 'gguf-py'))
+for _g in (os.path.join(HERE, '..', '..', 'gguf-py'), os.path.join(HERE, '..', '..', 'llama.cpp', 'gguf-py')):  # 0452: llama.cpp/
+    if os.path.isdir(_g):
+        sys.path.insert(0, _g)
 import gguf  # noqa: E402
 
 SHUT = 1e30
