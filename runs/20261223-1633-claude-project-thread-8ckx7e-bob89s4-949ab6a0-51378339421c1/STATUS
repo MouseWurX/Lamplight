@@ -22,3 +22,7 @@ t32-vulkan (32 GB card (RTX 5090)): PASS
 t32-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
 t32-cuda (32 GB card (RTX 5090)): PASS
 t32 cuda: STAND-IN for this row only (not a Bob default): the engine starts without LLAMA_TABLE_DIRECT LLAMA_TABLE_DIRECT_MIB (Lamplight 54 Linux table window bug, fixed in PR 215)
+t32-cuda-qwen4 engine parts: 0344 used; 0359 used
+t32-cuda-qwen4 (32 GB card (RTX 5090)): PASS
+t32: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
+t32 vulkan: STAND-IN for this row only (not a Bob default): the engine starts without LLAMA_TABLE_DIRECT LLAMA_TABLE_DIRECT_MIB (Lamplight 54 Linux table window bug, fixed in PR 215)
