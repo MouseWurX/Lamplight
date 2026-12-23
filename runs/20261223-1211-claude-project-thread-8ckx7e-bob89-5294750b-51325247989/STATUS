@@ -23,3 +23,5 @@ t08-sim-vulkan (8 GB card (simulated)): FAIL
 t08-sim-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
 t08-sim-cuda (8 GB card (simulated)): FAIL
 t12-sim: simulated 12 GB: {"pid": 15063, "held_mib": 11828, "free_mib": 12285, "total_mib": 24114, "sim_mib": 12288.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA RTX A5000, 12288, 1
+t12-sim: Bob got ready (Qwen3.6 35B-A3B, set big)
+t12-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-54b12359","base":"b12359"}
