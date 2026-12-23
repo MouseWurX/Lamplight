@@ -16,6 +16,8 @@
 //      SELF_UPDATE (1: it checks lamplight every RELOAD_MIN (10) minutes; with a newer dispatch.mjs it starts no new
 //      test, waits for running pods to end, then reloads itself; a new copy that dies within 2 minutes is rolled back),
 //      SELF_BRANCH (lamplight).
+//      Lamplight 0453: MAX_CAP (4: no pod's cost cap above the standing approval), DISK_USD_H (0.015: the 90 GB disk's
+//      share of a pod's hourly cost), MIN_MS (60000: one minute; only the offline test shortens it).
 // Ctrl+C or closing it deletes every pod it started. Needs Node 18+ and git (push rights for the results branch).
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -30,6 +32,9 @@ const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 10), MAXP = +(E.MA
 // A week of tests on ~$31 (the owner, Dec 8): a default cap of $1.50, at most HARD_MIN (90) minutes a pod, cards at
 // most MAX_PRICE ($1.50/h). A request may ask for more with "Standin-Cap:" and "Standin-MaxPrice:" (the RTX PRO cards).
 const DEFAULT_CAP = +(E.DEFAULT_CAP || 1.5), HARD_MIN = +(E.HARD_MIN || 90);
+// Lamplight 0453: a pod with its own cap on its own cards lives cap / (its real price + disk), not cap / MAX_PRICE.
+const MAX_CAP = +(E.MAX_CAP || 4), DISK_H = +(E.DISK_USD_H ?? 0.015), MIN_MS = +(E.MIN_MS || 60000);
+const lifeFor = (cap, price) => (price > 0 ? Math.floor(cap / (price + DISK_H) * 60) : 0);   // minutes, 0 = price unknown
 const MAX_AGE_H = +(E.MAX_AGE_H || 6), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 0), REQUEUE_MIN = +(E.REQUEUE_MIN || 10);
 // RTX 5090 and RTX 5080 (Blackwell like the desktop), then L40S (Ada, often free), then RTX PRO 5000 / 6000 Blackwell.
 // The pod builds for the card it gets; the memory hold keeps 16 GB free on any of them; the desktop estimate uses that
@@ -162,6 +167,16 @@ async function balance() {
   } catch { return null; }
 }
 
+// 0453: a card's hourly price on a cloud before renting it (RunPod's GraphQL gpuTypes), null when it can't be read
+async function priceOf(gpu, cloud) {
+  try {
+    const r = await fetch(GQL, { method: "POST", headers: { Authorization: `Bearer ${KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ query: `query { gpuTypes(input: {id: ${JSON.stringify(gpu)}}) { id securePrice communityPrice } }` }), signal: AbortSignal.timeout(30000) });
+    const g = ((await r.json()).data.gpuTypes || [])[0]; const p = g ? +(cloud === "SECURE" ? g.securePrice : g.communityPrice) : NaN;
+    return p > 0 ? p : null;
+  } catch { return null; }
+}
+
 // the two branches, each in its own small local repo (depth 1)
 function branchDir(name) {
   const d = path.join(HOME, name);
@@ -229,14 +244,17 @@ const held_ = new Set(); // runs held behind a test of the same commit (logged o
 async function job(req) {
   // a request from a workflow without cap_set and with cap 4 took the old default: it gets the new one
   const asked = req.cap_set === true || (req.cap_set === undefined && +req.cap > 0 && +req.cap !== 4);
-  const run = String(req.run), cap = Math.min(Math.max(asked ? +req.cap : DEFAULT_CAP, 0.5), 12);
+  const run = String(req.run), cap = Math.min(Math.max(asked ? +req.cap : DEFAULT_CAP, 0.5), MAX_CAP);
   const maxp = Math.max(MAXP, Math.min(+req.max_price || 0, 3));
   const capMin = req.cards ? Math.floor(cap / maxp * 60) : Math.min(Math.floor(cap / maxp * 60), HARD_MIN);   // 0360: no HARD_MIN for chosen cards
+  // 0453: chosen cards with a cap of their own (Standin-Card "@<USD>" or Standin-Cap) live by the card's real price
+  const byPrice = !!req.cards && asked;
   const folder = folderFor(req);
   folders.set(run, folder);
   const b = await balance();
   if (b) {
-    const after = b.bal - cap - b.spend * capMin / 60;
+    // 0453: a pod living by its price may outlive cap / MAX_PRICE: the other pods' spend is counted over up to 24 h
+    const after = b.bal - cap - b.spend * (byPrice ? Math.min(1440, Math.floor(cap / 0.2 * 60)) : capMin) / 60;
     log(`run ${run} (${req.branch} ${String(req.ref).slice(0, 8)}): balance $${b.bal.toFixed(2)}, running $${b.spend.toFixed(2)}/h, cap $${cap} -> worst case $${after.toFixed(2)}`);
     if (after < FLOOR) { pushResults(folder, { "summary.txt": `not run: renting could take the balance under $${FLOOR}\n` }, `stand-in ${run}: not run (floor)`); return; }
   } else if (BUDGET !== null) {
@@ -247,10 +265,10 @@ async function job(req) {
     pushResults(folder, { "summary.txt": "not run: the RunPod balance could not be read and no budget is set\n" }, `stand-in ${run}: not run`); return;
   }
   held += cap;
-  try { return await rent(req, run, cap, capMin, folder, maxp); }
+  try { return await rent(req, run, cap, capMin, folder, maxp, byPrice); }
   finally { held -= cap; }
 }
-async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
+async function rent(req, run, cap, capMin, folder, maxp = MAXP, byPrice = false) {
   const raw = `${E.KIT_URL || `https://raw.githubusercontent.com/${REPO}`}/${req.ref}/lamplight/bench/standin`;
   const start = "apt-get update -qq && apt-get install -y -qq curl unzip python3 >/dev/null 2>&1; mkdir -p /workspace/kit && cd /workspace/kit && " +
     KIT.map((f) => `curl -fsSL --retry 4 ${raw}/${f} -o ${f}`).join(" && ") + " && bash start.sh; sleep infinity";
@@ -260,7 +278,7 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
   // Try every card type on both clouds (every 3 minutes for RETRY_MIN minutes, 0 = one round). When none is free the
   // request stays queued: the main loop tries it again every REQUEUE_MIN minutes until it is MAX_AGE_H old.
   // The real RunPod answer goes into the summary, so a thread can see why it got no card.
-  let pod = null, why = "", last = "", nocard = false;
+  let pod = null, why = "", last = "", nocard = false, podLife = capMin, podListed = null;
   // A branch whose kit predates the L40S fallback (PR 87) builds CUDA for sm_120 only, so on an L40S (sm_89) every CUDA
   // row fails with "no kernel image" (Dec 8, run 47986544545). Such a branch gets Blackwell cards only.
   const kit = await fetch(`${raw}/pod-bench.sh`, { signal: AbortSignal.timeout(30000) }).then((r) => (r.ok ? r.text() : "")).catch(() => "");
@@ -276,6 +294,12 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
     for (const cloud of ["SECURE", "COMMUNITY"]) {
       for (const gpu of cards) {   // the v2 API takes one card type a call; RTX PRO cards cost $2.69/h
         const cpu = /^cpu:/.test(gpu) ? gpu.split(":") : null;   // 0360: cpu:<flavor>:<vcpus>
+        // 0453: the pod is told its life from the card's listed price (it stops itself at CAP_MIN + 5 if this dispatcher
+        // is gone); no listed price (a CPU pod, or the lookup failed) = the old life, cap / MAX_PRICE
+        const listed = byPrice && !cpu ? await priceOf(gpu, cloud) : null;
+        if (listed && listed > maxp) { last = `${cloud} ${gpu}: listed at $${listed}/h, over $${maxp}`; log(`run ${run}: try ${attempt}: ${last}; skipped`); continue; }
+        podLife = listed ? lifeFor(cap, listed) : capMin; podListed = listed;
+        env.CAP_MIN = String(podLife);
         const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, ...(cpu ? { cpu: { id: cpu[1], vcpuCount: +(cpu[2] || 8) } } : { gpu: { id: gpu, count: 1 } }), disk: 90,
           ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
         if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
@@ -298,16 +322,19 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP) {
   if (!pod) { pushResults(folder, { "summary.txt": `not run: ${why}\n` }, `stand-in ${run}: not run`); return; }
   const id = pod.id, price = +((pod.cost && pod.cost.perHour) ?? (typeof pod.cost === "number" ? pod.cost : null) ?? pod.costPerHr ?? pod.adjustedCostPerHr ?? 0), t0 = Date.now();
   running.set(run, id);
-  log(`run ${run}: pod ${id} at $${price}/h, life at most ${capMin} min`);
+  // 0453: the dispatcher's own stop: the real price when RunPod says it, never past what the pod was told; unknown = old life
+  const life = byPrice && price > 0 ? Math.min(lifeFor(cap, price), podLife) : capMin;
+  log(`run ${run}: pod ${id} at $${price}/h, life at most ${life} min${byPrice ? ` (cap $${cap} / ($${price || "?"} + $${DISK_H} disk) per hour)` : ""}`);
   pushResults(folder, { "CLAIMED": `pod ${id} at $${price}/h, started ${new Date().toISOString()}\n` }, `stand-in ${run}: started`);
   const files = {}; let again = false;
   try {
+    if (byPrice && podListed && price > podListed * 1.25 + 0.01) { log(`run ${run}: real price $${price}/h is over the listed $${podListed}/h, deleting`); files["summary.txt"] = `not run: the pod cost $${price}/h, more than the $${podListed}/h listed when it was asked for\n`; return; }
     if (price > maxp) { log(`run ${run}: price over $${maxp}/h, deleting`); files["summary.txt"] = `not run: the pod cost $${price}/h, over the $${maxp} limit (a request may raise it with Standin-MaxPrice)\n`; return; }
     const base = POD_URL.replace("{id}", id);
     let seen = "", lastStatus = Date.now();
     for (;;) {
-      const el = (Date.now() - t0) / 60000;
-      if (el > capMin + 2) { log(`run ${run}: cost cap reached`); break; }
+      const el = (Date.now() - t0) / MIN_MS;
+      if (el > life + 2) { log(`run ${run}: cost cap reached`); break; }
       const s = await fetch(base + "/STATUS", { signal: AbortSignal.timeout(20000) }).catch(() => null);
       if (s && s.ok) {
         lastStatus = Date.now(); const t = await s.text();

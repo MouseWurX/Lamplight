@@ -20,5 +20,7 @@ Standin-Cap: 1.5
   line added to `$OUT/STATUS` is pushed live to `standin-results`), `LAMPLIGHT_REF`, `REPO`, `CAP_MIN`,
   `STANDIN_FREE_MIB`, `PIN_ROWS` (the other `Standin-Rows` entries), `PIN_SHA256`.
 - Refusals (no pin row, not https, bad hash, download failed, no entry) end the run with `CHECK - pinned kit not run: ...`.
-- Money: the stand-in's caps (default $1.50, `Standin-Cap` raises up to the standing $4 approval).
+- Money: the stand-in's caps (default $1.50, `Standin-Cap` or `Standin-Card` `@<USD>` raises up to the standing $4 approval).
+  With your own cap and `Standin-Card`, a pod lives cap / (the card's real price + $0.015 disk) hours (0453); a CPU pod,
+  or a card whose price can't be read, lives cap / $1.50 hours.
 - Test: `lamplight/tests/pinned-kit.sh`.
