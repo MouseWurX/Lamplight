@@ -196,6 +196,56 @@ static constexpr vk::DeviceQueueCreateFlagBits eInternallySynchronizedKHR = vk::
 
 static bool is_pow2(uint32_t x) { return x > 1 && (x & (x-1)) == 0; }
 
+// Lamplight 0433 vk-moe-fuse (upstream llama.cpp #33745): mul_mat_vec_moe.comp
+struct vk_moe_vec_key {
+    ggml_type type;
+    uint32_t K;
+    uint32_t sum_slots; // > 0 for MOE_DOWN_SUM
+    int32_t glu;        // >= 0 for MOE_GATE_UP
+    bool bias;
+    uint32_t ksplit;    // subgroups that split K for the same rows (MOE_GATE_UP)
+
+    bool operator<(const vk_moe_vec_key & o) const {
+        return std::tie(type, K, sum_slots, glu, bias, ksplit) < std::tie(o.type, o.K, o.sum_slots, o.glu, o.bias, o.ksplit);
+    }
+};
+
+// The fused MoE kernels (mul_mat_vec_moe.comp), see ggml_vk_moe_pattern.
+enum vk_moe_fusion {
+    VK_MOE_NONE,
+    VK_MOE_GATE_UP,
+    VK_MOE_DOWN_SUM,
+};
+
+// The node sequences of the fused MoE kernels, as llama-graph builds them. The down projection and expert sum has a
+// variable number of nodes, see vk_moe_down_sum.
+static constexpr std::initializer_list<ggml_op> moe_gate_up_pattern      { GGML_OP_MUL_MAT_ID, GGML_OP_MUL_MAT_ID, GGML_OP_GLU };
+static constexpr std::initializer_list<ggml_op> dense_gate_up_pattern    { GGML_OP_MUL_MAT,    GGML_OP_MUL_MAT,    GGML_OP_GLU };
+static constexpr std::initializer_list<std::array<int, 3>> moe_gate_up_edges {
+    { 2, 0, 0 }, // glu->src[0] == gate
+    { 2, 1, 1 }, // glu->src[1] == up
+};
+
+// Lamplight 0433: with gate and up merged in one weight (Qwen 4), the halves of its product
+static constexpr std::initializer_list<ggml_op> moe_gate_up_merged_pattern { GGML_OP_MUL_MAT_ID, GGML_OP_VIEW, GGML_OP_VIEW, GGML_OP_GLU };
+static constexpr std::initializer_list<std::array<int, 3>> moe_gate_up_merged_edges {
+    { 1, 0, 0 }, // the gate half
+    { 2, 0, 0 }, // the up half
+    { 3, 0, 1 },
+    { 3, 1, 2 },
+};
+
+// with the experts' biases (gpt-oss)
+static constexpr std::initializer_list<ggml_op> moe_gate_up_bias_pattern { GGML_OP_MUL_MAT_ID, GGML_OP_ADD_ID,
+                                                                           GGML_OP_MUL_MAT_ID, GGML_OP_ADD_ID,
+                                                                           GGML_OP_GLU };
+static constexpr std::initializer_list<std::array<int, 3>> moe_gate_up_bias_edges {
+    { 1, 0, 0 }, // gate's add_id->src[0] == gate
+    { 3, 0, 2 }, // up's add_id->src[0]   == up
+    { 4, 0, 1 }, // glu->src[0]           == gate's add_id
+    { 4, 1, 3 }, // glu->src[1]           == up's add_id
+};
+
 #define VK_VENDOR_ID_AMD 0x1002
 
 #define VK_VENDOR_ID_APPLE 0x106b
@@ -470,10 +520,11 @@ struct vk_xe_fa_pipeline_state {
     bool unaligned_q;
     bool partial_row_mask;
     bool multi_head_mask;
+    bool kv_rows;
 
     bool operator<(const vk_xe_fa_pipeline_state &b) const {
-        return std::tie(HSK, HSV, qk_ratio, pv_ratio, decode_n, unaligned_seq_len, unaligned_q, partial_row_mask, multi_head_mask) <
-               std::tie(b.HSK, b.HSV, b.qk_ratio, b.pv_ratio, b.decode_n, b.unaligned_seq_len, b.unaligned_q, b.partial_row_mask, b.multi_head_mask);
+        return std::tie(HSK, HSV, qk_ratio, pv_ratio, decode_n, unaligned_seq_len, unaligned_q, partial_row_mask, multi_head_mask, kv_rows) <
+               std::tie(b.HSK, b.HSV, b.qk_ratio, b.pv_ratio, b.decode_n, b.unaligned_seq_len, b.unaligned_q, b.partial_row_mask, b.multi_head_mask, b.kv_rows);
     }
 };
 
@@ -527,6 +578,10 @@ enum shader_reduction_mode {
 static constexpr uint32_t num_argsort_pipelines = 11;
 
 static constexpr uint32_t num_topk_moe_pipelines = 10;
+
+// Lamplight 0446 top_k_rows: the workgroup size, and the most picks per row that the ungrouped path ranks in shared memory
+static constexpr uint32_t vk_top_k_rows_wg      = 256;
+static constexpr uint32_t vk_top_k_rows_max_top = 2048;
 
 static constexpr uint32_t num_topk_pipelines = 11;
 
@@ -601,6 +656,15 @@ static constexpr std::initializer_list<std::array<int, 3>> hc_post_gate_edges {
     { 1, 0, 0 }, // sigmoid->src[0] == scale
     { 2, 0, 1 }, // scale->src[0]   == sigmoid
     { 3, 2, 2 }, // hc_post->src[2] == scale (post)
+};
+
+// Lamplight 0430 hc-gate-fuse: scale_out*sigmoid(x) as the hc_post weights (a qwen4exp file with merged down and inject weights,
+// where the input scale is shared), from upstream llama.cpp #33710
+static constexpr std::initializer_list<ggml_op> hc_post_sigmoid_gate_pattern { GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST };
+
+static constexpr std::initializer_list<std::array<int, 3>> hc_post_sigmoid_gate_edges {
+    { 1, 0, 0 }, // scale->src[0]   == sigmoid
+    { 2, 2, 1 }, // hc_post->src[2] == scale (post)
 };
 
 static constexpr std::initializer_list<std::array<int, 3>> topk_moe_early_softmax_norm_edges {
@@ -864,6 +928,7 @@ struct vk_device_struct {
 
     vk_pipeline pipeline_dequant[GGML_TYPE_COUNT];
     vk_pipeline pipeline_dequant_transpose[GGML_TYPE_COUNT]; // fused dequant+transpose for FA quant-KV
+    vk_pipeline pipeline_fa_kv_rows_copy;
     vk_pipeline pipeline_dequant_mul_mat_vec_f32_f32[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT][mul_mat_vec_max_cols];
     vk_pipeline pipeline_dequant_mul_mat_vec_f16_f32[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT][mul_mat_vec_max_cols];
     vk_pipeline pipeline_dequant_mul_mat_vec_id_f32[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT];
@@ -875,6 +940,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_mul_mat_vec_nc_f16_f32;
     vk_pipeline pipeline_get_rows[GGML_TYPE_COUNT];
     vk_pipeline pipeline_get_rows_f32[GGML_TYPE_COUNT];
+    // Lamplight 0441: [f32 destination][shape: short rows, four values, both][type]
+    vk_pipeline pipeline_get_rows_fast[2][3][GGML_TYPE_COUNT];
     vk_pipeline pipeline_get_rows_back_f32;
     vk_pipeline pipeline_mul_mat_id_back[GGML_TYPE_COUNT]; // Lamplight 0406
     vk_pipeline pipeline_acc_f32;
@@ -1077,8 +1144,12 @@ struct vk_device_struct {
     vk_pipeline pipeline_ssm_conv_back_f32;
     vk_pipeline pipeline_ssm_conv_state_f32[2][2]; // Lamplight 0418: [in place][window columns given]
     vk_pipeline pipeline_gdn_inputs_f32;
+    vk_pipeline pipeline_top_k_mask_f16; // Lamplight 0431
+    vk_pipeline pipeline_top_k_mask_f32;
+    vk_pipeline pipeline_top_k_rows[3]; // Lamplight 0446: I32 list, F16 mask, F32 mask
     vk_pipeline pipeline_ssm_scan_back_f32;
     vk_pipeline pipeline_gated_delta_net_back_f32[2]; // [kda]
+    std::map<vk_moe_vec_key, vk_pipeline> pipeline_moe_vec;
     vk_pipeline pipeline_opt_step_adamw_f32;
     vk_pipeline pipeline_opt_step_sgd_f32;
     vk_pipeline pipeline_moe_plan, pipeline_moe_fill; // Lamplight 0366
@@ -1115,6 +1186,7 @@ struct vk_device_struct {
     ggml_backend_buffer_type buffer_type;
 
     bool disable_fusion;
+    bool topk_ballot; // Lamplight 0450 vk-topk-ballot (GGML_VK_TOPK_BALLOT=1)
     std::atomic<bool> fusion_stats_enabled {false};
     std::mutex fusion_mutex;
     std::map<std::string, uint64_t> fusion_counts;
@@ -1361,6 +1433,68 @@ class vk_perf_logger {
     uint32_t print_count {};
 };
 
+// Command buffer reuse: a repeated graph replays the command buffers captured on its second run.
+struct vk_graph_node_properties {
+    ggml_tensor node;
+    void * src_data_ptrs[GGML_MAX_SRC];
+    // data pointers are offsets from a fake base shared by all buffers, so they don't identify the buffer
+    ggml_backend_buffer_t src_buffers[GGML_MAX_SRC];
+    int64_t src_ne[GGML_MAX_SRC][GGML_MAX_DIMS];
+    size_t src_nb[GGML_MAX_SRC][GGML_MAX_DIMS];
+    ggml_type src_types[GGML_MAX_SRC];
+    // fusion checks whether a source is a leaf, which the node itself doesn't record
+    ggml_op src_ops[GGML_MAX_SRC];
+    // fusion checks use counts, and a scheduler split takes them from the whole graph
+    int32_t use_count;
+};
+
+// everything one capture owns; the descriptor sets and command buffers are freed with their pools
+struct vk_graph_resources {
+    vk_command_pool cmd_pool;
+    std::vector<vk::DescriptorPool> descriptor_pools;
+    std::vector<vk::DescriptorSet> descriptor_sets;
+    // in submission order
+    std::vector<vk::CommandBuffer> cmd_buffers;
+    // the almost-ready fence is signaled after this many command buffers (0 for none)
+    size_t almost_ready_count = 0;
+
+    void destroy(vk::Device & dev) {
+        if (cmd_pool.pool) {
+            cmd_pool.destroy(dev);
+        }
+        for (auto & pool : descriptor_pools) {
+            dev.destroyDescriptorPool(pool);
+        }
+        descriptor_pools.clear();
+        descriptor_sets.clear();
+        cmd_buffers.clear();
+        almost_ready_count = 0;
+    }
+};
+
+struct vk_cached_graph {
+    uint64_t uid = 0;
+    // a capture was started for the current graph
+    bool warmup_complete = false;
+    // submitted and not waited on yet; without SIMULTANEOUS_USE the command buffers can't be resubmitted until then
+    bool in_flight = false;
+    // the graph does something a replay can't repeat, so don't capture it until the graph changes
+    bool disabled = false;
+    // the capture missed part of the graph; try again on the next computation
+    bool capture_aborted = false;
+    // the device's fusion setting when the nodes were last compared, since a capture contains the fusion decisions
+    bool disable_fusion = false;
+    // the context's lookup count at this graph's last lookup, to find the least recently used graph
+    uint64_t last_use = 0;
+
+    std::vector<vk_graph_node_properties> node_props;
+
+    vk_graph_resources resources;
+
+    // buffer_destroy_count when the capture started; any destroy since then may have freed a buffer the capture uses
+    uint64_t destroy_count_at_capture = 0;
+};
+
 struct ggml_backend_vk_context {
     std::string name;
 
@@ -1420,6 +1554,13 @@ struct ggml_backend_vk_context {
     vk_command_pool compute_cmd_pool;
     vk_command_pool transfer_cmd_pool;
 
+    // captured graphs, keyed by the graph's first node
+    std::unordered_map<const void *, std::unique_ptr<vk_cached_graph>> vk_graphs;
+    uint64_t vk_graph_lookup_count = 0;
+    vk_cached_graph * active_capture_graph = nullptr;
+    // pools of dropped captures, freed after the next synchronize
+    std::vector<vk_graph_resources> vk_graphs_retired;
+
     // number of additional consecutive nodes that are being fused with the
     // node currently being processed
     int num_additional_fused_ops {};
@@ -1435,6 +1576,10 @@ struct ggml_backend_vk_context {
     bool fused_gdn {}; // Lamplight 0418: a run of ggml-gdn-fuse.h
     rms_norm_mode fused_rms_norm_mode {RMS_NORM_COUNT};
 
+    vk_moe_fusion fused_moe {VK_MOE_NONE};
+    // Lamplight 0433: GGML_VK_MOE_FUSE and GGML_VK_MOE_GATE_UP_TOKENS as they were when this context was made
+    bool moe_fuse {};
+    int64_t moe_gate_up_max_tokens {};
     // for GGML_VK_PERF_LOGGER
     std::unique_ptr<vk_perf_logger> perf_logger;
     vk::QueryPool query_pool;
@@ -1515,13 +1660,14 @@ struct vk_fa_tuning_params {
     bool q_in_regs;
     bool flip;
     bool flip_direct;
+    bool kv_rows;
     uint32_t limit_occupancy_shmem;
 
     void print() const {
         std::cerr << "path=" << path << " workgroup_size=" << workgroup_size << " subgroup_size=" << subgroup_size <<
                      " block_rows=" << block_rows << " block_cols=" << block_cols << " d_split=" << d_split <<
                      " row_split=" << row_split << " shmem_staging=" << shmem_staging << " disable_subgroups=" << disable_subgroups <<
-                     " q_in_regs=" << q_in_regs << " flip=" << flip << " flip_direct=" << flip_direct << " limit_occupancy_shmem=" << limit_occupancy_shmem << std::endl;
+                     " q_in_regs=" << q_in_regs << " flip=" << flip << " flip_direct=" << flip_direct << " kv_rows=" << kv_rows << " limit_occupancy_shmem=" << limit_occupancy_shmem << std::endl;
     }
 };
 

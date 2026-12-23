@@ -77,6 +77,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-table-window.{h,cpp}`: reading a big word table through a window.
 - `src/llama-table-keep.{h,cpp}` (0305): a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`) and its read counts (`LLAMA_TABLE_COUNT`); hooks in `src/models/qwen4exp.cpp` (`set_input`, `build_inp_ple`).
 - `src/llama-prompt-prefetch.{h,cpp}` (0344): reads the word-table rows of a whole prompt into memory in the background (`LLAMA_PROMPT_PREFETCH=1`); the same hash as `set_input` in `src/models/qwen4exp.cpp`; started by `llama_prefetch_prompt` from `tools/server/server-context.cpp`. 0426: `LLAMA_PROMPT_PREFETCH_READ=1` reads the rows' pages with plain file reads first (file and offset in `llama_model::can_prefetch_file`).
+- `src/models/gemma4.cpp` (0469): no row pruning before the KV-shared layers when the mask is positions (0026); test `lamplight/tests/gemma4-prune-mask-pos.sh`.
 - `src/models/qwen4exp.cpp`, `src/models/models.h`, `src/llama-model.{h,cpp}`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/{constants,gguf_writer}.py`, `conversion/qwen4exp.py` (0331): qwen4exp's second hash head `ple2` (keys `qwen4exp.ple2.*`, tensors `ple2_rows`, `ple2_token_mask`, `blk.N.ple2_proj`, `blk.N.ple2_gate`); off unless the file has it.
 - `src/models/qwen4exp.cpp` (`build_ple2_add`, the layer loop), `src/models/models.h`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py`, `conversion/qwen4exp.py` (0333): `qwen4exp.ple2.layers`, the second head on many layers.
 - `src/models/qwen4exp.cpp`, `src/llama-model.{h,cpp}`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/constants.py`, `conversion/qwen4exp.py` (0334): optional `ple2_table` (the second head's own table; no hidden rows).
@@ -109,8 +110,21 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-batch.cpp` / `.h` `split_equal`, `src/llama-memory-hybrid-idx.cpp` `init_batch` (0411): with one KV stream, a prompt step of more than `LLAMA_IDX_MULTI_SEQ_MAX` tokens holds one slot (qwen4exp's indexer memory).
 - `src/llama-memory-hybrid-idx.cpp` / `.h` `kpool_build_state`, `set_input_kpool`, `get_n_kpool*`; `src/models/qwen4exp.cpp` `build_inp_kpool`, `build_qsa_sel`; `ggml/src/ggml.c`, `ggml-cpu/ops.cpp`, `ggml-cuda/top-k-mask.cu` `top_k_mask`; `tests/test-backend-ops.cpp` `test_top_k_mask` (0420): one indexer pool table per slot of a step.
 - `tools/server/server-guppi.cpp` GUPPI plan, after the prompt prefetch (0424): turns 0420 on for qwen4exp with several slots.
-- `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`).
+- `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`); since 0422 Mistral 5 Nano too (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`).
 - `tools/server/server-guppi.cpp` GUPPI plan, before `n_seq` and at `chat_floor` (0427): several chats of a brain with experts share one chat memory (`p.kv_unified`) with the one-chat floor; with `LLAMA_GUPPI_SLOT_UNIFIED=0` one 64K floor shared by the slots (at least 8192 each).
+- `ggml/src/ggml-cuda/{ggml-cuda.cu,dsv4-hc.*}`, `ggml/src/ggml-vulkan/ggml-vulkan.cpp` / `ggml-vulkan-types.h` (0430): sigmoid and scale fused into `DSV4_HC_POST` when the input scale is shared; `tests/test-backend-ops.cpp` `test_dsv4_hc_post`.
+- `ggml/src/ggml-vulkan/vulkan-shaders/top_k_mask.comp` (new), `ggml-vulkan.cpp` `ggml_vk_top_k_mask` (0431): the kernel behind `build_qsa_sel` on Vulkan.
+- `ggml/src/ggml-vulkan/{ggml-vulkan.cpp,ggml-vulkan-common.h,ggml-vulkan-types.h}` `vk_cached_graph`, `ggml_vk_graph_*` (0432): recorded commands kept and submitted again for a graph that repeats; `tests/test-backend-tensor.cpp`.
+- `ggml/src/ggml-vulkan/vulkan-shaders/{mul_mat_vec_moe.comp,mul_mat_vec_moe_dot.glsl}` (new), `ggml-vulkan.cpp` `ggml_vk_moe_*` (0433): the fused expert kernels; GUPPI turns them on for Qwen 4 with MTP on Vulkan in `tools/server/server-guppi.cpp`.
+- `ggml/src/ggml-cuda/mmvq.{cu,cuh}` `mul_mat_vec_q_group_*` (0434), `mul_mat_vec_q_moe_sum` (0436); `ggml-cuda.cu` `ggml_cuda_fusion_reorder_mul_mat_vec_q`, `ggml_cuda_put_expert_views_first` (0435), `ggml_cuda_try_fuse_moe_down_sum`: fewer launches per layer, off by default.
+- `ggml/src/ggml-cuda/{mmvq,mmid,mmvf,concat}.cu` (0437, 0438, 0439, 0443) and `ggml/src/ggml-vulkan/vulkan-shaders/{get_rows,get_rows_quant,topk_moe}.comp` (0441, 0442): small upstream kernel ports, each behind its own key.
+- `src/models/qwen4exp.cpp` `qsa_top_k_rows`, `build_attn_qsa`; `ggml/src/ggml-cpu/ops.cpp` and `ggml/src/ggml-cuda/top-k-mask.cu` `top_k_rows` (0444): Qwen 4's attention over lists of picked cells; GUPPI turns it on for Qwen 4 with MTP on CUDA in `tools/server/server-guppi.cpp` (`n_parallel_auto` in `common/common.h`).
+- `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_flash_attn` and `vulkan-shaders/flash_attn*` (0445): keys and values read through a list of rows, off by default.
+- `ggml/src/ggml-vulkan/vulkan-shaders/top_k_rows.comp` (new), `ggml-vulkan.cpp` `ggml_vk_top_k_rows` (0446): the lists of picked cells made on the card.
+- `ggml/src/ggml-cuda/fattn-common.cuh` `launch_fattn`, `fattn.cu`; `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `dequant_cache` (0447): sparse attention over a quantized chat memory, off by default.
+- `tests/test-table-read.cpp`, `tests/CMakeLists.txt` (0457): lab probe timing scattered reads of a GGUF table (map, map + prefetch hint, buffered, unbuffered); no engine change.
+- `ggml/src/ggml-vulkan/vulkan-shaders/topk_nary_search.comp`, `ggml-vulkan.cpp` (nary top-k pipelines, device open), `ggml-vulkan-types.h`; `tests/test-backend-ops.cpp` `test_top_k_relu` (0450): Vulkan top-k counts its search ranges with subgroup ballots, off by default.
+- `common/arg.cpp` `--nextn` (0428): also for `test-export-graph-ops`, so MTP-in-file brains export their graph ops.
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
@@ -135,6 +149,14 @@ These aren't in llama.cpp at all; they come only from our patches.
   Qwen 4's graph now calls `build_cvec`; `--control-vector-scaled` splits at the last `:`.
 - `src/models/inkling2.cpp`, `tools/server/server-context.cpp` (0330): Inkling 2 calls `build_cvec` (layers and word
   lookup); the refusal dial's `mtp` place only when an MTP layer runs.
+- `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`,
+  `tools/server/server-context.cpp`, `tools/server/server-common.{h,cpp}` (0440): the refusal gate's threshold per place and
+  whole cut, its lean kept as a graph output and counted per sequence and position after each ubatch, `thresholds`/`cut`
+  keys and `timings.refusal_gate`.
+- `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`, `src/llama-context.{h,cpp}`, `include/llama.h`,
+  `tools/server/server-context.cpp`, `tools/server/server-task.{h,cpp}` (0449): the refusal gate's latch cut, a per-token
+  mask from the latched sequences; the server re-reads a prompt that trips, keeps cache, checkpoints and saved slots in one
+  mode, and logs `latched`/`trip`.
 - `tools/cvector-generator/cvector-generator.cpp` (0336): reads Qwen 4's `l_last-<il>` (hc mean), as act-dump (0332); (0347) keeps each layer by the number in its name, puts a prompt read in several steps
   together, and names a short layer instead of asserting.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every

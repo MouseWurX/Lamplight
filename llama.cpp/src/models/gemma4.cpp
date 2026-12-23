@@ -201,6 +201,19 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     bool prune_shared = crop_before_nextn(inp_out_ids) &&
                         hparams.n_layer_kv_from_start > 0 && hparams.n_layer_kv_from_start < n_layer &&
                         !cparams.embeddings && cparams.n_seq_max == 1;
+    // Lamplight 0469: with the mask as positions (0026, LLAMA_KQ_MASK_POS, which GUPPI sets on CUDA and the processor)
+    // there is no mask table whose rows could be pruned: the positions list (I32, query rows then cells) is not
+    // [cells x words], so get_rows on it reads out of range (CPU abort at warm-up with -np 1, Bob #89, Dec 23). Keep
+    // every row then: the same words, as before the pruning.
+    const auto is_pos = [](const ggml_tensor * m) { return m != nullptr && m->type == GGML_TYPE_I32; };
+    if (prune_shared && (is_pos(inp_attn_full.self_attn_mask.raw) || is_pos(inp_attn_full.self_attn_mask_swa.raw))) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LLAMA_LOG_INFO("%s: gemma4: rows before the KV-shared layers not pruned: the attention mask is positions (LLAMA_KQ_MASK_POS)\n", __func__);
+        }
+        prune_shared = false;
+    }
     for (int il = (int) hparams.n_layer_kv_from_start; prune_shared && il <= n_layer; ++il) {
         prune_shared = !cparams.embeddings_layer_inp[il];
     }

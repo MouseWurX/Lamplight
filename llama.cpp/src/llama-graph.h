@@ -50,6 +50,7 @@ enum llm_graph_type {
 enum llm_fused_op {
     LLM_FUSED_OP_FLASH_ATTN,
     LLM_FUSED_OP_FLASH_ATTN_KV_ROWS,
+    LLM_FUSED_OP_QSA_ROWS, // Lamplight 0444
     LLM_FUSED_OP_LIGHTNING_INDEXER,
     LLM_FUSED_OP_DSV4_HC_PRE,
     LLM_FUSED_OP_DSV4_HC_COMB,
@@ -266,6 +267,26 @@ public:
     const llama_hparams hparams;
     const llama_cparams cparams;
 
+    const uint32_t n_outputs;
+};
+
+// Lamplight 0449 refusal-gate-latch: 1 for each token of a latched sequence, else 0 ([1, n_tokens]), and the same
+// for the output tokens ([1, n_outputs])
+class llm_graph_input_gate_latch : public llm_graph_input_i {
+public:
+    llm_graph_input_gate_latch(const llama_adapter_cvec * cvec, uint32_t n_tokens, uint32_t n_outputs) :
+        cvec(cvec), n_tokens(n_tokens), n_outputs(n_outputs) {}
+    virtual ~llm_graph_input_gate_latch() = default;
+
+    void set_input(const llama_ubatch * ubatch) override;
+
+    bool can_reuse(const llm_graph_params & params) override;
+
+    ggml_tensor * all  = nullptr; // F32 [1, n_tokens]
+    ggml_tensor * outs = nullptr; // F32 [1, n_outputs]
+
+    const llama_adapter_cvec * cvec;
+    const uint32_t n_tokens;
     const uint32_t n_outputs;
 };
 
@@ -1103,6 +1124,17 @@ public:
 
     std::vector<ggml_tensor *> t_layer_inp;
 
+    // Lamplight 0440 refusal-gate-threshold: the gate's lean c at each place, read back for the per-answer counts.
+    // per = rows for each token; outs = the rows are the output tokens only (the last layer cut to its outputs)
+    struct gate_lean {
+        int32_t       place;
+        ggml_tensor * c;
+        int32_t       per;
+        bool          outs;
+    };
+    std::vector<gate_lean> t_gate_c;
+    llm_graph_input_gate_latch * gate_latch_inp = nullptr; // Lamplight 0449
+
     std::vector<ggml_tensor *> t_sampled;
     std::vector<ggml_tensor *> t_sampled_probs;
     std::vector<ggml_tensor *> t_sampled_logits;
@@ -1475,7 +1507,8 @@ struct llm_graph_context {
                 int64_t   n_kv_max,
                   float   kq_scale,
                     int   il,
-            ggml_tensor ** lse = nullptr) const; // Lamplight 0045: set, flash attention also hands back each row's log-sum-exp [n_head, n_tokens]
+            ggml_tensor ** lse = nullptr, // Lamplight 0045: set, flash attention also hands back each row's log-sum-exp [n_head, n_tokens]
+           llm_fused_op   rows_op = LLM_FUSED_OP_FLASH_ATTN_KV_ROWS) const; // Lamplight 0444: the probe that vouches for the attention over kv_rows
 
     // Lamplight 0252: whether the card runs StrataFlux's ops on the copy's type (asked once per cache)
     bool strata_card_ok(llm_graph_input_attn_kv * inp, ggml_tensor * q, ggml_backend_t be_card, int il) const;
