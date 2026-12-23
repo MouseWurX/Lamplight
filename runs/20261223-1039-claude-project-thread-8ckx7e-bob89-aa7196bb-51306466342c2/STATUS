@@ -1,0 +1,5 @@
+booting 10:39:21
+kit-pinned 10:39:21
+pin-fetch 10:39:22
+pin-run 10:39:22
+card size test: pod B, card NVIDIA GeForce RTX 4090, tiers t24-ada, cap $1.0, kit and Bob b9acc262c1cf07dfe208380c10e747c01f91581d, engine lamplight-54b12359
