@@ -2606,6 +2606,11 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has all of them; `qwen3-coder.cpp` needs a hand merge with 0296.
 - **Tests:** `test-chat`, `test-llama-grammar`, `test-grammar-integration`.
 
+### 0464-upstream-host-fixes: planner and scheduler fixes from newer llama.cpp
+- **Hooks:** `src/llama-context.cpp` `decode` (batch limits); `ggml/src/ggml-alloc.c` free of zero-size nodes; `ggml/src/ggml-backend.cpp` backend choice for in-place ops, async reads, and splits by the buffer type's largest block.
+- **Re-check on rebase:** upstream has all of them.
+- **Tests:** `test-alloc`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.

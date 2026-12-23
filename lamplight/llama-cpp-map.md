@@ -114,6 +114,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-cuda/ggml-cuda.cu` norm-scale-rotate fusion, batched products, `cumsum.cu`, `out-prod.cu` (0461): fixes from newer llama.cpp.
 - `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp`, `ggml-vulkan.cpp`, shaders `topk_radix_select.comp`, `mul_mm_cm2.comp`, `mul_mat_vec_base.glsl`, `rms_norm.comp`, `unary.comp` (0462): fixes from newer llama.cpp.
 - `tools/server/server-context.cpp` `abort_all_slots`, `cache_idle_slots`; `tools/server/server-chat.cpp`; `common/parsers/qwen3-coder.cpp`; `src/llama-grammar.cpp` (0463): fixes from newer llama.cpp.
+- `src/llama-context.cpp` `decode`, `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp` (0464): fixes from newer llama.cpp.
 - `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`).
 - `tools/server/server-guppi.cpp` GUPPI plan, before `n_seq` and at `chat_floor` (0427): several chats of a brain with experts share one chat memory (`p.kv_unified`) with the one-chat floor; with `LLAMA_GUPPI_SLOT_UNIFIED=0` one 64K floor shared by the slots (at least 8192 each).
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
