@@ -66,7 +66,9 @@ public:
     bool tree_can_grow() const override { return is_empty(); } // Lamplight 0412: a delta net runs a round's rows together
     bool tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) override;
 
-    bool prepare(const std::vector<llama_ubatch> & ubatches);
+    // Lamplight 0477: rs_lost is set when a later ubatch would move the cell of a sequence of an earlier one, which loses the
+    // rollback snapshots that the earlier ubatch made; the caller then splits again with one sequence set per ubatch
+    bool prepare(const std::vector<llama_ubatch> & ubatches, bool * rs_lost = nullptr);
 
     // find a contiguous slot of memory cells and emplace the ubatch there
     bool find_slot(const llama_ubatch & ubatch);

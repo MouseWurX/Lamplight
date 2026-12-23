@@ -67,7 +67,8 @@ llama_memory_hybrid_iswa::llama_memory_hybrid_iswa(
     )) {}
 
 llama_memory_context_ptr llama_memory_hybrid_iswa::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
-    do {
+    // Lamplight 0477: a second pass, one sequence set per ubatch, when the first one would lose rollback snapshots (see prepare)
+    for (const bool alone : { false, true }) {
         balloc.split_reset();
 
         // follow the recurrent pattern for creating the ubatch splits
@@ -88,7 +89,7 @@ llama_memory_context_ptr llama_memory_hybrid_iswa::init_batch(llama_batch_allocr
                 //   so that the rollback snapshots remain valid
                 const uint32_t n_rs_seq = mem_recr->n_rs_seq;
 
-                ubatch = balloc.split_equal(n_ubatch, !unified, n_rs_seq > 0 ? n_rs_seq + 1 : 0);
+                ubatch = balloc.split_equal(n_ubatch, !unified, n_rs_seq > 0 ? n_rs_seq + 1 : 0, alone ? 1 : 0);
             }
 
             if (ubatch.n_tokens == 0) {
@@ -104,10 +105,14 @@ llama_memory_context_ptr llama_memory_hybrid_iswa::init_batch(llama_batch_allocr
         }
 
         // prepare the recurrent batches first
-        if (!mem_recr->prepare(ubatches)) {
+        bool rs_lost = false;
+        if (!mem_recr->prepare(ubatches, &rs_lost)) {
             // TODO: will the recurrent cache be in an undefined context at this point?
             LLAMA_LOG_ERROR("%s: failed to prepare recurrent ubatches\n", __func__);
             return std::make_unique<llama_memory_hybrid_iswa_context>(LLAMA_MEMORY_STATUS_FAILED_PREPARE);
+        }
+        if (rs_lost && !alone) {
+            continue;
         }
 
         // prepare the attention cache (iswa version returns both base and swa slot infos)
@@ -125,7 +130,7 @@ llama_memory_context_ptr llama_memory_hybrid_iswa::init_batch(llama_batch_allocr
 
         return std::make_unique<llama_memory_hybrid_iswa_context>(
                 this, std::move(sinfos_base), std::move(sinfos_swa), std::move(ubatches));
-    } while(false);
+    }
 
     return std::make_unique<llama_memory_hybrid_iswa_context>(LLAMA_MEMORY_STATUS_FAILED_PREPARE);
 }
