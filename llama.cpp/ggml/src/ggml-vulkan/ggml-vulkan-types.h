@@ -1115,6 +1115,7 @@ struct vk_device_struct {
     ggml_backend_buffer_type buffer_type;
 
     bool disable_fusion;
+    bool topk_ballot; // Lamplight 0450 vk-topk-ballot (GGML_VK_TOPK_BALLOT=1)
     std::atomic<bool> fusion_stats_enabled {false};
     std::mutex fusion_mutex;
     std::map<std::string, uint64_t> fusion_counts;
