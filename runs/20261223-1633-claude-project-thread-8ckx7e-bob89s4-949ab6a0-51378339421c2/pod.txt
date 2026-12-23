@@ -1,0 +1,4 @@
+pod cg76uu31ij9cta
+price 0.59
+minutes 31.3
+spent_usd_about 0.31
