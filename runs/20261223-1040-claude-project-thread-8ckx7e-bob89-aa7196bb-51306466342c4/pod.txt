@@ -1,0 +1,4 @@
+pod nw64qtci87vexj
+price 0.59
+minutes 2.9
+spent_usd_about 0.03
