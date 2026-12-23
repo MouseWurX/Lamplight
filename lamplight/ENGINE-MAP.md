@@ -2157,6 +2157,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0071 `ip_begin`/`ip_end`, 0351).
 - **Tests:** `lamplight/tests/moe-route-ahead.py` (0365 row).
 
+### 0478-guesser-room: the plan counts the guesser's hidden rows and draft head (on)
+- **Where:** `src/llama-context.cpp` `memory_breakdown` (`buf_h_nextn_dev`, and for an MTP context the draft head and, in a measuring load, the rows to come); `src/llama-model.{h,cpp}` `can_output_sign` (split from `make_output_sign`), `output_sign_size`. Readers: `guppi_add_guesser` and `guppi_card_check` in `tools/server/server-guppi.cpp`, the fit in `common/fit.cpp`.
+- **Relies on:** `h_nextn_dev_alloc`'s size (`n_embd_out` x (`n_batch` + `n_seq_max`), F32) and `common_speculative`'s rule for rows on the card: one trained head with its own chat memory (not Gemma 4's assistant, not several heads).
+- **Words:** same; only the expert cache or the chat gets smaller.
+- **Re-check on rebase:** any new buffer an MTP guesser makes on the card must be counted here.
+- **Tests:** `lamplight/tests/guppi-mtp.py` (the wide-vocabulary rows).
+
 ### 0477-rollback-slots: chats that share a step can always take their guesses back (on)
 - **Where:** `src/llama-memory-recurrent.{h,cpp}` `prepare`'s `rs_lost` (compares each sequence's `rs_max` after its own ubatch with later ones); the two passes (`alone`) of `init_batch` in `llama-memory-recurrent.cpp`, `llama-memory-hybrid.cpp`, `llama-memory-hybrid-iswa.cpp` and `llama-memory-hybrid-idx.cpp`, the second with `split_equal`'s `n_multi_max = 1` (0411).
 - **Relies on:** `find_slot` moving a cell only when a ubatch holds several sequence sets, and setting `rs_max = 0` on the cell it moves out. With `LLAMA_RS_REPLAY=1` a brain that keeps its last tokens pending (0130) loses nothing and is not split again.
@@ -2732,6 +2739,45 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Files:** `tools/replay.sh` (new): one cherry-pick per main-line commit (`git log --first-parent`), merges with `-m 1`, `merge.directoryRenames=true` for 0452; a stop leaves the files and a to-do list in the git folder, `--continue` goes on. `tools/try-newer.sh` and `ci/try-newer-ci.sh` call it instead of `git rebase`. `tools/export-patches.sh` writes one patch per main-line commit (a merge is its diff against its first parent), so the series always applies in order.
 - **Checked:** the 161 plain patches apply in order on b12359 and give Lamplight's llama.cpp files exactly (paths left out on purpose: `.github/`, `CLAUDE.md`); replay onto b12359 plus a test change: all 181 steps go on with nothing to fix. Onto b13645 (Dec 23) the first real conflict is 0001 itself (`include/llama.h`, `src/llama-model.cpp`, `tools/server/server-task.h`): upstream changed those lines, a real port.
 - **On a rebase:** nothing. **Tests:** run `tools/replay.sh` onto `lamplight/BASE`'s own commit: every step must go on.
+
+### 0459-upstream-qwen4-fixes: Qwen 4 and Inkling 2 fixes from newer llama.cpp
+- **Hooks:** `src/models/qwen4exp.cpp` `load_arch_hparams` (heads that overlap), `build_hc_mix` (the `norm` name keeps the first op on the layer's card), `build_layer_attn` (Q, K, V through `build_qkv(..., reshape = false)`); `src/llama-model.cpp` the Hadamard and `attn_qkv_gate` arch lists; `src/models/inkling2.cpp` the one-row depth mix.
+- **Watch:** `build_qkv` also adds Q, K, V biases when a file has them; real Qwen 4 files have none, `test-llama-archs`' stand-in brain does, so its words differ from older builds.
+- **Re-check on rebase:** upstream has all five (#34916, #34461, #33853, #34647, #35177): take upstream's side.
+- **Tests:** `lamplight/tests/upstream-qwen4-fixes.py` (0459 rows).
+
+### 0460-kpool-keep: an edit at the end of the chat keeps the indexer's earlier pools (qwen4exp)
+- **Hooks:** `src/llama-memory-hybrid-idx.cpp` `kpool_layout_update` (cut at `mem_idx_stale[s]`, drop pools that reach past it, append the cells after it; a new sequence, an edit at or before `pos_min` or a cell count that doesn't add up still groups everything).
+- **Keys:** `LLAMA_KPOOL_KEEP` (default 1).
+- **Re-check on rebase:** upstream #32137 is the same idea without 0412's guess cells: keep our `is_guess` filter and the `cells + guesses == cells in memory` check.
+- **Tests:** `lamplight/tests/upstream-qwen4-fixes.py` (0460 rows), `mtp-trees.py`, `idx-one-slot-steps.py`.
+
+### 0461-upstream-cuda-fixes: CUDA fixes from newer llama.cpp
+- **Hooks:** `ggml-cuda/ggml-cuda.cu` the RMS_NORM + MUL + ROPE fusion check, `cublasGemmBatchedEx` caller, CUMSUM in `supports_op`; `ggml-cuda/cumsum.cu`; `ggml-cuda/out-prod.cu`.
+- **Re-check on rebase:** upstream has all four (#34163, #35567, #35572, #33576).
+- **Tests:** `test-backend-ops -o CUMSUM`, `-o OUT_PROD`, `-o MUL_MAT`, `-o RMS_NORM_MUL_ROPE` on a card.
+
+### 0462-upstream-vulkan-fixes: Vulkan fixes from newer llama.cpp
+- **Hooks:** `ggml-vulkan/ggml-vulkan-buffers.cpp` memset, clear and copies; `ggml-vulkan.cpp` MUL_MAT_ID push constants, copy waits, radix top-k pipelines (need subgroup arithmetic and ballot); shaders `mul_mat_vec_base.glsl`, `mul_mm_cm2.comp`, `rms_norm.comp`, `unary.comp`, `topk_radix_select.comp`, `flash_attn_cm1.comp`.
+- **Left out:** the WebGPU half of #32727.
+- **Re-check on rebase:** upstream has all of them; the `float(...)` cast in `flash_attn_cm1.comp` is ours.
+- **Tests:** `test-backend-tensor` (uneven fills), `test-backend-ops -o TOP_K`, `-o ROUND`, `-o MUL_MAT` (3 uneven cases), `-o MUL_MAT_ID`.
+
+### 0463-upstream-server-fixes: server and chat fixes from newer llama.cpp
+- **Hooks:** `tools/server/server-context.cpp` `abort_all_slots`, the global LoRA task, `cache_idle_slots(id_slot_keep)` and the retry when a saved prompt doesn't load; `tools/server/server-chat.cpp` Anthropic conversion; `common/parsers/qwen3-coder.cpp` arguments and tool choice (keeps our 0296 lookahead and tool lock); `src/llama-grammar.cpp` early exit.
+- **Re-check on rebase:** upstream has all of them; `qwen3-coder.cpp` needs a hand merge with 0296.
+- **Tests:** `test-chat`, `test-llama-grammar`, `test-grammar-integration`.
+
+### 0464-upstream-host-fixes: planner and scheduler fixes from newer llama.cpp
+- **Hooks:** `src/llama-context.cpp` `decode` (batch limits); `ggml/src/ggml-alloc.c` free of zero-size nodes; `ggml/src/ggml-backend.cpp` backend choice for in-place ops, async reads, and splits by the buffer type's largest block.
+- **Re-check on rebase:** upstream has all of them.
+- **Tests:** `test-alloc`.
+
+### 0465-dflash-attn-tap: DFlash drafts that read the attention's input (qwen4exp)
+- **Hooks:** `src/llama-cparams.h` `embeddings_layer_inp_attn`, `src/llama-context.cpp` `set_embeddings_layer_inp_attn` and the draft check in the constructor, `src/llama-ext.h`; `src/models/qwen4exp.cpp` the main graph's layer loop; `src/models/dflash.cpp` layer list checks; `common/speculative.cpp` reads the draft's key; `conversion/qwen.py` `DFlashModel`, `conversion/qwen4exp.py`, `conversion/base.py`; `gguf-py` `TARGET_FEATURE_TAP`.
+- **Ours:** the width check uses `n_embd_layer_inp()` (targets whose taps are wider, as DeepSeek V4), not upstream's `n_embd`.
+- **Re-check on rebase:** upstream has it.
+- **Tests:** `lamplight/tests/upstream-qwen4-fixes.py` (0465 rows).
 
 ## Removed patches
 

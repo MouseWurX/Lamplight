@@ -24,6 +24,7 @@ lines.append(f"Lamplight nemochonk bench: {'RUNNING' if part else 'VERDICT'}")
 lines.append("card: " + rd("gpu.txt").replace("\n", " | "))
 lines.append("hold: " + rd("hold.txt", "?").splitlines()[0] if rd("hold.txt") else "hold: ?")
 lines.append(f"commits: Lamplight {rd('lamplight-commit.txt', '?')}, llama.cpp {rd('upstream-commit.txt', '?')}, chonk.cpp {rd('chonk-commit.txt', '?')}")
+if rd("too-small.txt"): lines.append("NOT RUN: " + rd("too-small.txt"))
 lines.append("")
 lines.append("row  engine                               write tok/s a/b/c        read tok/s c   drafts kept   load s  card+RAM after load")
 for r in ORDER:
@@ -57,7 +58,13 @@ for r in ORDER:
     n = rd(r + ".notes.txt")
     ra = [l for l in n.splitlines() if "routed ahead" in l]
     if ra: lines.append(f"{r}: {ra[-1].strip()}")
+    # each row's key engine lines (with -lv 4), in the live summary too, so a later crash can't take them
+    for key in ("MoE cache size", "MoE cache fill:", "in-place long reads", "large batches:", "borrowed reading: reading step",
+                "experts in RAM", "LLAMA_MOE_REGISTER_RAM", "ubatch <= 8"):
+        hit = [l for l in n.splitlines() if key in l]
+        if hit: lines.append(f"{r}: {hit[-1].strip()[-220:]}")
 if "l1" not in rows and os.path.exists(os.path.join(out, "l1.meta.txt")): checks.append("l1 (Lamplight plain) gave no result")
+if rd("too-small.txt"): checks.append("the pod was too small")
 verdict = "RUNNING" if part else ("PASS" if not checks else "CHECK")
 lines[0] = f"Lamplight nemochonk bench: {verdict}" + ("" if not checks else " - " + "; ".join(checks))
 print("\n".join(lines))

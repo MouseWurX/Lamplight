@@ -508,18 +508,33 @@ const llama_memory_hybrid_idx::kpool_layout & llama_memory_hybrid_idx::kpool_lay
             return !guesses.empty() && std::binary_search(guesses.begin(), guesses.end(), c);
         };
 
-        if (mem_idx_stale[s] == POS_CLEAN && !sq.cells.empty() && !sp.empty() &&
-                sq.pos_min == sp.begin()->first) {
-            for (auto it = sp.upper_bound(sq.cells.back()); it != sp.end(); ++it) {
+        // Lamplight 0460 (upstream #32137): an append (POS_CLEAN) or an edit after pos_min keeps every cell and pool
+        // before the stale position. A rejected guess edits the end of the sequence each round, and grouping the whole
+        // sequence again there costs O(n_ctx) a round. LLAMA_KPOOL_KEEP=0 brings the full rebuild back
+        static const bool keep_on = [] { const char * v = getenv("LLAMA_KPOOL_KEEP"); return !v || atoi(v) != 0; }();
+        const llama_pos stale = mem_idx_stale[s];
+        bool keep = !sq.cells.empty() && !sp.empty() && sq.pos_min == sp.begin()->first && stale > sq.pos_min &&
+                (keep_on || stale == POS_CLEAN);
+        if (keep) {
+            if (stale != POS_CLEAN) {
+                const auto cut = std::lower_bound(sq.cells.begin(), sq.cells.end(), std::make_pair(stale, uint32_t(0)));
+                sq.cells.erase(cut, sq.cells.end());
+                while (!sq.pools.empty() && sq.pools.back() + kpool > sq.cells.size()) {
+                    sq.pools.pop_back();
+                }
+                sq.j_next = sq.pools.empty() ? 0 : sq.pools.back() + kpool;
+            }
+            auto it = stale == POS_CLEAN ? sp.upper_bound(sq.cells.back()) : sp.lower_bound(std::make_pair(stale, uint32_t(0)));
+            for (; it != sp.end(); ++it) {
                 if (!is_guess(*it)) {
                     sq.cells.push_back(*it);
                 }
             }
+            keep = sq.cells.size() + guesses.size() == sp.size();
         }
 
-        // the appended tail accounts for every cell only if nothing before it was dropped, but an edit can
-        // regroup a sequence without changing its cell count, so a stale sequence must rebuild regardless
-        if (sq.cells.size() + guesses.size() != sp.size() || mem_idx_stale[s] != POS_CLEAN) {
+        // a new sequence, an edit at or before pos_min, or cells that do not match: group the whole sequence again
+        if (!keep) {
             sq.cells.clear();
             std::copy_if(sp.begin(), sp.end(), std::back_inserter(sq.cells),
                     [&](const std::pair<llama_pos, uint32_t> & c) { return !is_guess(c); });

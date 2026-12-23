@@ -422,8 +422,13 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
     bool fused_normed = false; // Lamplight 0111
     if (layer.attn_res_query) {
         ggml_tensor * mixed = mix_out = mix(blocks, cur, layer.attn_res_query);
-        for (int j = 0; j < 3; ++j) {
-            inputs[j] = mixed_row(mixed, is_swa ? 0 : j);
+        if (is_swa && ggml_nelements(mixed) == n_embd*n_tokens && ggml_is_contiguous(mixed)) {
+            // Lamplight 0459 (upstream #35177): one row, already in place: no copy, let alone three
+            inputs[0] = inputs[1] = inputs[2] = ggml_reshape_2d(ctx0, mixed, n_embd, n_tokens);
+        } else {
+            for (int j = 0; j < 3; ++j) {
+                inputs[j] = mixed_row(mixed, is_swa ? 0 : j);
+            }
         }
     }
 
