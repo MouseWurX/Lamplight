@@ -3,3 +3,9 @@ kit-pinned 10:44:28
 pin-fetch 10:44:29
 pin-run 10:44:29
 card size test: pod E, card none, tiers tcpu, cap $1.5, kit and Bob b9acc262c1cf07dfe208380c10e747c01f91581d, engine lamplight-54b12359
+result path: first live delta written (941cb5a746cd); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: none
+pod: 8 vCPU, 755 GB RAM, disk free 80G, rate $?/h, cap $1.5
+engine: the kit pins lamplight-54b12359 in this pod's Bob (Bob b9acc262c1cf07dfe208380c10e747c01f91581d pins lamplight-51b12359)
+Bob 1.5.256 at b9acc262c1cf07dfe208380c10e747c01f91581d, engine pin MouseWurX/Lamplight lamplight-54b12359
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
