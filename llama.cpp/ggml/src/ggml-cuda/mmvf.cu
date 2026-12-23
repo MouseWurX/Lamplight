@@ -866,7 +866,7 @@ void ggml_cuda_op_mul_mat_vec_f(
     GGML_UNUSED_VARS(ctx, src1, dst, src1_ddq_i, src1_ncols, src1_padded_row_size);
 }
 
-bool ggml_cuda_should_use_mmvf(const ggml_tensor * src0, int cc, int warp_size, int64_t ne11) {
+bool ggml_cuda_should_use_mmvf(const ggml_tensor * src0, int cc, int warp_size, int64_t ne11, int64_t nchannels_y) {
     const ggml_type type = src0->type;
     const int64_t * src0_ne = src0->ne;
     const size_t * src0_nb = src0->nb;
@@ -887,6 +887,17 @@ bool ggml_cuda_should_use_mmvf(const ggml_tensor * src0, int cc, int warp_size, 
     switch (type) {
         case GGML_TYPE_F32:
             if (GGML_CUDA_CC_IS_NVIDIA(cc)) {
+                // Lamplight 0439 f32-few-rows, from upstream llama.cpp #34348: off unless GGML_CUDA_F32_FEW_ROWS=1. As for BF16 below, a
+                // matrix of few rows and a long K leaves most SMs idle in MMF. Only 2D, because the budget does not count channels.
+                static const bool few_rows = [] { const char * e = getenv("GGML_CUDA_F32_FEW_ROWS"); return e && atoi(e) != 0; }();
+                if (few_rows && src0_ne[0] >= 1024 && src0_ne[2]*src0_ne[3] == 1 && nchannels_y == 1 && ne11 <= MMVF_MAX_BATCH_SIZE &&
+                        ggml_cuda_should_use_mmf(type, cc, warp_size, src0_ne, src0_nb, ne11, /*mul_mat_id =*/ false)) {
+                    const int     nsm   = ggml_cuda_info().devices[ggml_cuda_get_device()].nsm;
+                    const int64_t max_k = cc >= GGML_CUDA_CC_BLACKWELL ? 6144 : 4096;
+                    if (src0_ne[1]*ne11*256 <= nsm*std::min(src0_ne[0], max_k)) {
+                        return true;
+                    }
+                }
                 if (ampere_mma_available(cc)) {
                     return ne11 <= 3;
                 }

@@ -757,6 +757,25 @@ void guppi_plan_load(common_params & p) {
             notes.push_back("Vulkan: the warm-up reads one whole step so the card's real use shows before the first prompt (LLAMA_GUPPI_VK_WARM=0 off)");
         }
     }
+    // Lamplight 0444: on CUDA, Qwen 4's attention reads lists of the picked cells instead of a mask over the whole chat. Desktop
+    // 5070 Ti, Dec 23 (Qwen 4 35B GSQ-RCO IQ3_XXS, MTP n-max 3, the server's default slots, one chat, 20 replies a run at a 45K chat, 3 runs each way): 103-105
+    // -> 108-118 tok/s, reads 2645-2797 -> 2875-2921. The words change with it (another summing order) and repeat, so it goes
+    // on only with an MTP guesser, only on CUDA (Vulkan was slower) and only where nobody asked for several chats (one slot, or no -np), as those are untested. Set before the measures, as the
+    // context's working memory is smaller with it. LLAMA_GUPPI_QSA_ROWS=0 off; a hand-set key wins.
+    bool qsa_rows_by_guppi = false;
+    if (b.arch == "qwen4exp" && on_card && !on_vk && (p.n_parallel == 1 || p.n_parallel_auto) && env_str("LLAMA_GUPPI_QSA_ROWS") != "0" &&
+        env_str("LLAMA_QSA_ROWS").empty() && env_str("LLAMA_KV_TIERS").empty()) {
+        bool on_cuda = env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA";
+        for (ggml_backend_dev_t d : gpus) {
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+            on_cuda = on_cuda || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "CUDA");
+        }
+        bool mtp = false;
+        if (on_cuda && guppi_has_guesser(p, &mtp) && mtp) {
+            env_set("LLAMA_QSA_ROWS", "1");
+            qsa_rows_by_guppi = true;
+        }
+    }
     // Lamplight 0353 guppi-mmproj: the picture reader (--mmproj) loads on the cards after the brain, so its weights and
     // its worst-case working memory are kept out of the room GUPPI sizes the chat, the expert cache and the fit in. Before,
     // only the fit at load counted it (server-context adds it to the fit target), after GUPPI had already given that room
@@ -1502,6 +1521,13 @@ void guppi_plan_load(common_params & p) {
             notes.push_back(std::string("MTP drafting stays on: ") + buf + " of the experts sit on the card (kept or cached)");
         }
     }
+    if (qsa_rows_by_guppi) { // Lamplight 0444: without the guesser the words stay those of plain decoding; rings (0039) need the mask
+        if (guppi_has_guesser(p) && pick.rings.empty()) {
+            notes.push_back("Qwen 4's attention reads lists of the picked cells (LLAMA_QSA_ROWS=1, card-tested; LLAMA_GUPPI_QSA_ROWS=0 off)");
+        } else {
+            env_unset("LLAMA_QSA_ROWS");
+        }
+    }
     if (const int nm = (int) env_num("LLAMA_GUPPI_MTP_RAM_NMAX", 0); mtp_by_guppi && experts_home && nm > 0 &&
         nm != p.speculative.draft.n_max) {
         said("MTP draft n-max (experts in RAM)", std::to_string(p.speculative.draft.n_max), std::to_string(nm));
@@ -1787,6 +1813,20 @@ void guppi_plan_load(common_params & p) {
         const char * n = p.n_parallel == 1 ? "8" : "16";
         env_set("LLAMA_GRAPH_SLOTS", n);
         notes.push_back(std::string("small compute graphs stay ready when round sizes change (LLAMA_GRAPH_SLOTS=") + n + ", card-tested; LLAMA_GUPPI_GRAPH_SLOTS=0 off)");
+    }
+    // Lamplight 0433: on Vulkan, an expert layer in two kernels for guess-ahead rounds of up to 4 tokens. Desktop 5070 Ti, Dec 23
+    // (Qwen 4 35B GSQ-RCO IQ3_XXS, MTP n-max 3), 30 replies a run, 4 runs each way: 79-85 -> 85-95 tok/s together, a round 32.2 ->
+    // 29.9 ms. The words change with it (another rounding order) and repeat. LLAMA_GUPPI_VK_MOE_FUSE=0 off; a hand-set key wins.
+    if (b.arch == "qwen4exp" && on_card && on_vk && env_str("LLAMA_GUPPI_VK_MOE_FUSE") != "0" && env_str("GGML_VK_MOE_FUSE").empty()) {
+        bool mtp = false;
+        if (guppi_has_guesser(p, &mtp) && mtp && p.speculative.draft.n_max <= 3) {
+            env_set("GGML_VK_MOE_FUSE", "1");
+            if (env_str("GGML_VK_MOE_GATE_UP_TOKENS").empty()) {
+                env_set("GGML_VK_MOE_GATE_UP_TOKENS", "4");
+            }
+            notes.push_back("Vulkan: an expert layer runs in two kernels in guess-ahead rounds (GGML_VK_MOE_FUSE=1, GGML_VK_MOE_GATE_UP_TOKENS=4, "
+                            "card-tested; LLAMA_GUPPI_VK_MOE_FUSE=0 off)");
+        }
     }
     // Lamplight 0424: with several slots, qwen4exp's indexer scores each slot's tokens against its own pools (0420)
     // instead of every slot's. Desktop 5070 Ti, Dec 22 (Qwen 4 35B GSQ-RCO IQ3_XXS, 8 slots, ~6K-token reads each):

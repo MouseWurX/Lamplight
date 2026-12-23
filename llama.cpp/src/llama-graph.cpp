@@ -4234,7 +4234,8 @@ ggml_tensor * llm_graph_context::build_attn_mha(
              int64_t   n_kv_max,
                float   kq_scale,
                  int   il,
-         ggml_tensor ** lse) const {
+         ggml_tensor ** lse,
+        llm_fused_op   rows_op) const {
     const bool v_trans = v->nb[1] > v->nb[2];
 
     // split the batch into streams if needed
@@ -4283,7 +4284,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
             cur = ggml_flash_attn_ext(ctx0, q, k, v, kq_mask, kq_scale, hparams.f_max_alibi_bias,
                                       hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f);
         }
-        res->add_fused_node({kv_rows ? LLM_FUSED_OP_FLASH_ATTN_KV_ROWS : LLM_FUSED_OP_FLASH_ATTN, cur, il});
+        res->add_fused_node({kv_rows ? rows_op : LLM_FUSED_OP_FLASH_ATTN, cur, il});
         if (fa_backend != nullptr) {
             ggml_backend_sched_set_tensor_backend(sched, cur, fa_backend); // Lamplight 0036
         }

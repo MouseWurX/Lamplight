@@ -74,13 +74,15 @@ constexpr int n_unroll = 4; // Manually unroll this many loop iterations for bet
 // The first (n_tokens*n_expert_used + J - 1) / tile_width elements of tile_spec contain the specication for
 //   matrix multiplication tiles at token positions which are exactly divided by tile_width.
 // Additionally the following n_expert elements of tile_spec may contain additional tiles that fall between these seams.
+// Lamplight 0438 expert-tiles (from upstream llama.cpp #34805): with by_expert the same tiles are in column order instead, so the
+//   tiles of each expert are next to each other.
 template <int n_expert_used_template>
 __launch_bounds__(ggml_cuda_get_physical_warp_size(), 1)
 static __global__ void mm_ids_helper(
         const int32_t * __restrict__ ids,
         int32_t * __restrict__ ids_src1, int32_t * __restrict__ ids_dst, ggml_cuda_mm_id_tile_spec * __restrict__ tile_spec,
         const int n_tokens, const int n_expert_used_var, const int nchannels_y, const uint3 tile_width,
-        const int si1, const int sis1, const bool write_inverse, const int ne_store) {
+        const int si1, const int sis1, const bool write_inverse, const int ne_store, const bool by_expert) {
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
     const int n_expert_used = n_expert_used_template == 0 ? n_expert_used_var : n_expert_used_template;
 
@@ -224,7 +226,7 @@ static __global__ void mm_ids_helper(
 
     // The while loop covers all tiles at the seams containing the column with % tile_width == 0.
     while (col_high > fastdiv(col_low + tile_width.z - 1, tile_width) * tile_width.z) {
-        tile_spec[fastdiv(col_low + tile_width.z - 1, tile_width)]
+        tile_spec[fastdiv(col_low + tile_width.z - 1, tile_width) + (by_expert ? expert : 0)]
             = {expert, col_low, col_high, /*padding =*/ 0};
 
         col_low  = col_high;
@@ -232,7 +234,7 @@ static __global__ void mm_ids_helper(
     }
 
     // Finally, at most one extra tile_spec between the seams per expert.
-    tile_spec[fastdiv(n_tokens*n_expert_used + tile_width.z - 1, tile_width) + expert]
+    tile_spec[fastdiv((by_expert ? nex_prev + n_dumped : n_tokens*n_expert_used) + tile_width.z - 1, tile_width) + expert]
         = {expert, col_low, col_high, /*padding =*/ 0};
 }
 
@@ -252,6 +254,8 @@ static void launch_mm_ids_helper(
 
     const uint3 tile_width_fd = init_fastdiv_values(tile_width);
 
+    static const bool by_expert = [] { const char * e = getenv("GGML_CUDA_EXPERT_TILES"); return e && atoi(e) != 0; }(); // Lamplight 0438
+
     const dim3 num_blocks(n_experts, 1, 1);
     const dim3 block_size(warp_size, 1, 1);
     const size_t ne_shared_pad = n_expert_used_template == 0 ? std::max(n_expert_used_var, warp_size) : n_unroll*warp_size;
@@ -259,7 +263,7 @@ static void launch_mm_ids_helper(
     const size_t nbytes_shared = nbytes_store_core + ne_shared_pad * sizeof(mm_ids_helper_store);
     const size_t ne_store = nbytes_shared / sizeof(mm_ids_helper_store);
     mm_ids_helper<n_expert_used_template><<<num_blocks, block_size, nbytes_shared, stream>>>
-        (ids, ids_src1, ids_dst, tile_spec, n_tokens, n_expert_used_var, nchannels_y, tile_width_fd, si1, sis1, write_inverse, ne_store);
+        (ids, ids_src1, ids_dst, tile_spec, n_tokens, n_expert_used_var, nchannels_y, tile_width_fd, si1, sis1, write_inverse, ne_store, by_expert);
 }
 
 void ggml_cuda_launch_mm_ids_helper(

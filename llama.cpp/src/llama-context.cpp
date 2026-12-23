@@ -148,6 +148,12 @@ static const llm_fused_op_probe llm_fused_op_flash_attn_kv_rows_probe = {
     /*.n_tokens_per_seq =*/ 1,
 };
 
+static const llm_fused_op_probe llm_fused_op_qsa_rows_probe = { // Lamplight 0444
+    /*.op               =*/ LLM_FUSED_OP_QSA_ROWS,
+    /*.name             =*/ "attention over the picked cells",
+    /*.n_tokens_per_seq =*/ 1,
+};
+
 static const llm_fused_op_probe llm_fused_op_lid_probe = {
     /*.op               =*/ LLM_FUSED_OP_LIGHTNING_INDEXER,
     /*.name             =*/ "Lightning Indexer",
@@ -467,6 +473,12 @@ llama_context::llama_context(
             LLAMA_LOG_INFO("%s: LLAMA_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
             cparams.auto_fkvr = false;
         }
+
+        // Lamplight 0444: the lists index one K/V stream, so a chat memory split per slot keeps the mask
+        const char * LLAMA_QSA_ROWS = getenv("LLAMA_QSA_ROWS");
+        cparams.qsa_rows = false;
+        cparams.auto_fqr = LLAMA_QSA_ROWS && atoi(LLAMA_QSA_ROWS) != 0 && model.arch == LLM_ARCH_QWEN4EXP &&
+            hparams.indexer_kpool > 0 && getenv("LLAMA_KV_TIERS") == nullptr && (cparams.kv_unified || cparams.n_seq_max == 1);
     }
 
     // initialized later
@@ -1037,6 +1049,13 @@ void llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint3
     if (cparams.auto_fa) {
         resolve(llm_fused_op_flash_attn_probe, cparams.flash_attn);
         cparams.auto_fa = false;
+    }
+
+    // Lamplight 0444: before the row lists of the other layers, which the same attention op would otherwise vouch for
+    if (cparams.auto_fqr) {
+        cparams.qsa_rows = cparams.flash_attn;
+        resolve(llm_fused_op_qsa_rows_probe, cparams.qsa_rows);
+        cparams.auto_fqr = false;
     }
 
     // the fallback attends to the whole unified cache with a dense mask

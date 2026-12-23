@@ -105,6 +105,7 @@
 #include <mutex>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -3190,7 +3191,7 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     const int cc        = ggml_cuda_info().devices[ctx.device].cc;
     const int warp_size = ggml_cuda_info().devices[ctx.device].warp_size;
 
-    if (ggml_cuda_should_use_mmvf(src0, cc, warp_size, ne11)) {
+    if (ggml_cuda_should_use_mmvf(src0, cc, warp_size, ne11, ne12*ne13)) {
         // The custom vector kernel can be used over batched cuBLAS GEMM.
         // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
         ggml_cuda_mul_mat_vec_f(ctx, src0, src1, nullptr, dst);
@@ -5045,6 +5046,29 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
         return false;
     }
 
+    // Lamplight 0430 hc-gate-fuse: scale_out*sigmoid(post) as the hc_post weights (a qwen4exp file with merged down and inject
+    // weights, where the input scale is shared), from upstream llama.cpp #33707. Off unless GGML_CUDA_HC_GATE_FUSE=1: no gain on an RTX 5070 Ti.
+    std::initializer_list<enum ggml_op> hc_post_sigmoid_gate_ops = { GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST };
+
+    if (is_equal(hc_post_sigmoid_gate_ops, ops) && ggml_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 2 })) {
+        static const bool on = [] {
+            const char * env = getenv("GGML_CUDA_HC_GATE_FUSE");
+            return env != nullptr && atoi(env) != 0;
+        }();
+        const ggml_tensor * sigmoid   = cgraph->nodes[node_idx];
+        const ggml_tensor * scale_out = cgraph->nodes[node_idx + 1];
+
+        if (on && ggml_check_edges(cgraph, node_idx, {{1, 0, 0}, {2, 2, 1}}) &&
+            ggml_get_unary_op(sigmoid) == GGML_UNARY_OP_SIGMOID &&
+            ggml_get_op_params_f32(scale_out, 1) == 0.0f &&
+            sigmoid->src[0]->type == GGML_TYPE_F32 && scale_out->type == GGML_TYPE_F32 &&
+            ggml_are_same_shape(sigmoid->src[0], scale_out)) {
+            int out_nodes[] = { node_idx + 2 };
+            return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
+        }
+        return false;
+    }
+
     if (!ggml_can_fuse(cgraph, node_idx, ops)) {
         return false;
     }
@@ -6163,6 +6187,247 @@ static int ggml_cuda_flyx_fuse_tally(const char * name, int n) {
 }
 #endif // GGML_CUDA_FLYX
 
+// Lamplight 0434 mv-group, from upstream llama.cpp #34307: off unless GGML_CUDA_MV_GROUP=1
+static bool ggml_cuda_mv_group_on() {
+    static const bool on = ggml_cuda_env_flag("GGML_CUDA_MV_GROUP");
+    return on;
+}
+
+// NVIDIA Volta+ only and not cc 12.1, as device or device code (no decode gain there); the group kernel is a stub for the excluded device code and HIP/MUSA don't build it
+static bool ggml_cuda_mul_mat_vec_q_group_supported(const int cc) {
+    return GGML_CUDA_CC_IS_NVIDIA(cc) && cc != GGML_CUDA_CC_GB10 && ggml_cuda_highest_compiled_arch(cc) != GGML_CUDA_CC_GB10 &&
+        ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_VOLTA;
+}
+
+// a MUL_MAT that an MMVQ group may take, by checks that do not depend on the batch size or GGML_TENSOR_FLAG_COMPUTE
+static bool ggml_cuda_mul_mat_vec_q_group_candidate(const ggml_tensor * node) {
+    if (node->op != GGML_OP_MUL_MAT || node->type != GGML_TYPE_F32 || node->src[1]->type != GGML_TYPE_F32) {
+        return false;
+    }
+    // Lamplight: FLYX weights are not in ggml's layout (0232), and a hinted product has a kernel of its own
+    if (ggml_cuda_is_flyx(node->src[0]) || ggml_get_op_params_i32(node, 1) != GGML_HINT_NONE) {
+        return false;
+    }
+    for (int s = 2; s < GGML_MAX_SRC; ++s) {
+        if (node->src[s]) {
+            return false;
+        }
+    }
+    const ggml_tensor * src0 = node->src[0];
+    // a view gets its buffer at allocation, so take the buffer of the tensor it views
+    const ggml_backend_buffer_t buf = (src0->view_src ? src0->view_src : src0)->buffer;
+    return ggml_cuda_mul_mat_vec_q_group_supports_type(src0->type) && ggml_is_matrix(src0) && buf &&
+        ggml_backend_buffer_get_usage(buf) != GGML_BACKEND_BUFFER_USAGE_COMPUTE;
+}
+
+// whether an ADD or GLU in the next two nodes reads node i, a superset of the bias and gate/up fusions of ggml_cuda_try_fuse
+static bool ggml_cuda_mul_mat_fused_with_next(const ggml_cgraph * cgraph, int i) {
+    for (int k = i + 1; k < std::min(i + 3, cgraph->n_nodes); ++k) {
+        const ggml_tensor * next = cgraph->nodes[k];
+        if (next->op != GGML_OP_ADD && next->op != GGML_OP_GLU) {
+            continue;
+        }
+        for (int s = 0; s < GGML_MAX_SRC; ++s) {
+            if (next->src[s] == cgraph->nodes[i]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// whether node j can run before nodes [first, j): it reads none of them and none of them may write memory that it reads
+static bool ggml_cuda_can_move_before(const ggml_cgraph * cgraph, int first, int j) {
+    const ggml_tensor * node = cgraph->nodes[j];
+    for (int k = first; k < j; ++k) {
+        const ggml_tensor * t = cgraph->nodes[k];
+        // these ops can write srcs that their result does not view (e.g. ggml_internal_cache_fill writes src[1], OPT_STEP_ADAMW writes m and v)
+        if (t->op == GGML_OP_CUSTOM || t->op == GGML_OP_OPT_STEP_ADAMW) {
+            return false;
+        }
+        for (int s = 0; s < GGML_MAX_SRC; ++s) {
+            const ggml_tensor * src = node->src[s];
+            if (src && (t == src || (!ggml_op_is_empty(t->op) && t->view_src && t->view_src == (src->view_src ? src->view_src : src)))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// whether node is a MUL_MAT on src1 that ggml_cuda_mul_mat runs with MMVQ, in the form the group takes (the caller checks that src1 is contiguous and 2D)
+static bool ggml_cuda_mul_mat_vec_q_groupable(const ggml_tensor * node, const ggml_tensor * src1, const int cc) {
+    if (node->src[1] != src1 || (node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 || ggml_is_empty(node) ||
+            !ggml_cuda_mul_mat_vec_q_group_candidate(node)) {
+        return false;
+    }
+    const ggml_tensor * src0 = node->src[0];
+    // the shape checks matter for graphs not built by ggml_mul_mat (ggml-rpc); the row bound keeps a launch's summed row blocks and the kernel's int row indices within INT32_MAX
+    if (!ggml_is_contiguous(node) || src0->nb[0] != ggml_type_size(src0->type) || src0->ne[0] != src1->ne[0] ||
+            node->ne[0] != src0->ne[1] || node->ne[1] != src1->ne[1] || node->ne[0] > INT32_MAX / MMVQ_MAX_GROUP_SIZE) {
+        return false;
+    }
+    // the order of ggml_cuda_mul_mat for a quantized weight: few-row MMQ, then MMVQ
+    return ggml_cuda_should_use_mmvq(src0->type, cc, src1->ne[1]) && !ggml_cuda_should_use_mmq_few(src0, src1, nullptr, node, cc);
+}
+
+// consecutive MUL_MATs on one src1 in the MMVQ path: src1 is quantized once, the MUL_MATs of each weight type run in one launch
+static int ggml_cuda_try_fuse_mul_mat_vec_q_group(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
+
+    ggml_tensor * const * nodes = cgraph->nodes + i;
+    const ggml_tensor *   src1  = nodes[0]->src[1];
+    // no group with concurrent events: their nodes run on other streams
+    if (!ggml_cuda_mul_mat_vec_q_group_supported(cc) || !cuda_ctx->stream_context().concurrent_events.empty() ||
+            !ggml_is_contiguous(src1) || src1->ne[1] > MMVQ_MAX_GROUP_BATCH_SIZE || src1->ne[2] != 1 || src1->ne[3] != 1) {
+        return 0;
+    }
+
+    int n = 0;
+    while (n < MMVQ_MAX_GROUP_SIZE && i + n < cgraph->n_nodes && ggml_cuda_mul_mat_vec_q_groupable(nodes[n], src1, cc)) {
+        ++n;
+    }
+    // the last members stay out when a bias or gate/up + GLU fusion after the group reads them
+    while (n > 0 && ggml_cuda_mul_mat_fused_with_next(cgraph, i + n - 1)) {
+        --n;
+    }
+    if (n < 2) {
+        return 0;
+    }
+
+    int out_nodes[MMVQ_MAX_GROUP_SIZE];
+    for (int k = 0; k < n; ++k) {
+        out_nodes[k] = i + k;
+    }
+    if (!ggml_cuda_check_fusion_memory_ranges(cgraph, i, n, out_nodes, n)) {
+        return 0;
+    }
+
+    static std::once_flag noted;
+    std::call_once(noted, [&] { GGML_LOG_INFO("Lamplight 0434 mv-group: %d products of one input in one go (%s, %s, ...)\n", n, nodes[0]->name, nodes[1]->name); });
+    ggml_cuda_mul_mat_vec_q_group(*cuda_ctx, nodes, n);
+    return n - 1;
+}
+
+// the reorder looks for group members in the MMVQ_GROUP_LOOKAHEAD - 1 nodes after the head (like NUM_TO_CHECK in the Vulkan reorder); the farthest member seen so far is 65 nodes away
+static constexpr int MMVQ_GROUP_LOOKAHEAD = 80;
+
+// Lamplight 0434: moves MUL_MATs on one src1 together for MMVQ groups, returns whether groups exist (called from graph_optimize)
+static bool ggml_cuda_fusion_reorder_mul_mat_vec_q(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph) {
+    if (!ggml_cuda_mul_mat_vec_q_group_supported(ggml_cuda_info().devices[cuda_ctx->device].cc)) {
+        return false;
+    }
+
+    bool grouped = false;
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        const ggml_tensor * node = cgraph->nodes[i];
+        if (!ggml_cuda_mul_mat_vec_q_group_candidate(node) || ggml_cuda_mul_mat_fused_with_next(cgraph, i)) {
+            continue;
+        }
+        int n = 1;
+        for (int j = i + 1; j < std::min(i + MMVQ_GROUP_LOOKAHEAD, cgraph->n_nodes) && n < MMVQ_MAX_GROUP_SIZE; ++j) {
+            const ggml_tensor * cand = cgraph->nodes[j];
+            // stop at a SOFT_MAX or MUL_MAT_ID, as moved outputs would stay allocated across their large intermediates
+            if (cand->op == GGML_OP_SOFT_MAX || cand->op == GGML_OP_MUL_MAT_ID) {
+                break;
+            }
+            if (cand->src[1] != node->src[1] || !ggml_cuda_mul_mat_vec_q_group_candidate(cand) ||
+                    ggml_cuda_mul_mat_fused_with_next(cgraph, j) || !ggml_cuda_can_move_before(cgraph, i + n, j)) {
+                continue;
+            }
+            std::rotate(cgraph->nodes + i + n, cgraph->nodes + j, cgraph->nodes + j + 1);
+            ++n;
+        }
+        grouped = grouped || n > 1;
+        i += n - 1;
+    }
+
+    return grouped;
+}
+
+// Lamplight 0435 cache-gate-up: off unless GGML_CUDA_CACHE_GATE_UP=1. The expert cache reads a bank through a view (0051), so
+// when the host plans the cache the view of up's weights stands between the gate and up products, and the fused gate + up kernels
+// never run. Such a view reads a leaf and computes nothing: it goes first. (0366's fills already read the views earlier.)
+static bool ggml_cuda_cache_gate_up_on() {
+    static const bool on = ggml_cuda_env_flag("GGML_CUDA_CACHE_GATE_UP");
+    return on;
+}
+
+static void ggml_cuda_put_expert_views_first(ggml_cgraph * cgraph) {
+    if (!ggml_cuda_cache_gate_up_on()) {
+        return;
+    }
+    std::unordered_set<const ggml_tensor *> weights;
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        if (cgraph->nodes[i]->op == GGML_OP_MUL_MAT_ID) {
+            weights.insert(cgraph->nodes[i]->src[0]);
+        }
+    }
+    std::stable_partition(cgraph->nodes, cgraph->nodes + cgraph->n_nodes, [&](const ggml_tensor * t) {
+        return t->op == GGML_OP_VIEW && t->src[0]->op == GGML_OP_NONE && weights.count(t) > 0;
+    });
+}
+
+// counted where the fused kernel runs, not where the graph is ordered: GUPPI's measuring orders graphs too, with the log off
+static void ggml_cuda_note_cache_gate_up(const ggml_cgraph * cgraph, int i, int n_skip) {
+    const ggml_tensor * mm = cgraph->nodes[i];
+    if (!ggml_cuda_cache_gate_up_on() || mm->op != GGML_OP_MUL_MAT_ID || mm->src[0]->op != GGML_OP_VIEW || cgraph->nodes[i + n_skip]->op != GGML_OP_GLU) {
+        return;
+    }
+    static std::atomic<int64_t> count{0};
+    const int64_t n = ++count;
+    if (n == 1 || n == 1000 || n % 100000 == 0) {
+        GGML_LOG_INFO("Lamplight 0435 cache-gate-up: gate and up from the expert cache in one kernel, %lld times (%s, %s, %d tokens)\n",
+                (long long) n, mm->name, ggml_type_name(mm->src[0]->type), (int) mm->src[2]->ne[1]);
+    }
+}
+
+// Lamplight 0436 moe-down-sum: off unless GGML_CUDA_MOE_DOWN_SUM=1. The down products of an expert layer and the weighted sum
+// over the experts in one kernel, for the rounds of 2 or more tokens that mul_mat_vec_q_moe runs: there the sums of each
+// expert come out the same bit for bit. A round of one token runs a kernel that adds up in another order, so it stays apart.
+static bool ggml_cuda_moe_down_sum_on() {
+    static const bool on = ggml_cuda_env_flag("GGML_CUDA_MOE_DOWN_SUM");
+    return on;
+}
+
+// by checks that do not depend on the batch size, for graph_optimize too
+static bool ggml_cuda_match_moe_down_sum(const ggml_cgraph * cgraph, int i, ggml_cuda_moe_weighted_reduction_match & match) {
+    const ggml_tensor * mm = cgraph->nodes[i];
+    if (!ggml_cuda_moe_down_sum_on() || mm->op != GGML_OP_MUL_MAT_ID || i + 1 >= cgraph->n_nodes || cgraph->nodes[i + 1]->op != GGML_OP_MUL ||
+            !ggml_cuda_match_moe_weighted_reduction(cgraph, i + 1, match) || match.experts != mm || match.expert_scale != nullptr) {
+        return false;
+    }
+    return ggml_node_has_n_uses(cgraph, i, 1) && ggml_cuda_mul_mat_vec_q_moe_sum_supports_type(mm->src[0]->type) &&
+        !ggml_cuda_is_flyx(mm->src[0]) && mm->src[2]->ne[0] <= MMVQ_MAX_MOE_SUM_EXPERTS;
+}
+
+static int ggml_cuda_try_fuse_moe_down_sum(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    ggml_cuda_moe_weighted_reduction_match match;
+    if (!ggml_cuda_match_moe_down_sum(cgraph, i, match)) {
+        return 0;
+    }
+    const ggml_tensor * mm   = cgraph->nodes[i];
+    const ggml_tensor * src0 = mm->src[0];
+    const ggml_tensor * ids  = mm->src[2];
+    if (ids->ne[1] < 2 || ids->nb[0] != sizeof(int32_t) || src0->ne[3] != 1 || mm->src[1]->ne[3] != 1 || !cuda_ctx->stream_context().concurrent_events.empty() ||
+            ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE || !ggml_cuda_should_fuse_mul_mat_vec_q(mm)) {
+        return 0;
+    }
+    // the kernel reads the ids and the weights while it writes; the input was quantized to a buffer of its own before
+    const auto overlap = [](const ggml_tensor * a, const ggml_tensor * b) {
+        const char * a0 = (const char *) a->data;
+        const char * b0 = (const char *) b->data;
+        return a0 < b0 + ggml_nbytes(b) && b0 < a0 + ggml_nbytes(a);
+    };
+    if (overlap(match.dst, ids) || overlap(match.dst, match.weights)) {
+        return 0;
+    }
+    static std::once_flag noted;
+    std::call_once(noted, [&] { GGML_LOG_INFO("Lamplight 0436 moe-down-sum: down and sum in one kernel (%s, %s)\n", mm->name, ggml_type_name(src0->type)); });
+    ggml_cuda_mul_mat_vec_q_moe_sum(*cuda_ctx, mm, match.weights, match.dst);
+    return match.node_count;
+}
+
 static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
 
     if (ggml_cuda_fusion_disabled()) {
@@ -6198,6 +6463,10 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
     }
 
     ggml_tensor * node = cgraph->nodes[i];
+
+    if (int n = ggml_cuda_try_fuse_moe_down_sum(cuda_ctx, cgraph, i)) { // Lamplight 0436
+        return n;
+    }
 
     // trellis fork: an MLP's up/gate, swiglu and down as one chain; consecutive coded linears of one x as an input group
     if (node->op == GGML_OP_TRELLIS && node->src[7] == nullptr && cuda_ctx->stream_context().concurrent_events.empty() &&
@@ -6985,6 +7254,12 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
         return fused_node_count - 1;
     }
 
+    if (node->op == GGML_OP_MUL_MAT && ggml_cuda_mv_group_on()) { // Lamplight 0434
+        if (int n = ggml_cuda_try_fuse_mul_mat_vec_q_group(cuda_ctx, cgraph, i)) {
+            return n;
+        }
+    }
+
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ROPE, GGML_OP_VIEW, GGML_OP_SET_ROWS }, {})) {
         ggml_cuda_op_rms_norm_mul_rope_fused(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2], cgraph->nodes[i + 4]);
         return 4;
@@ -7045,6 +7320,13 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST }, { GGML_UNARY_OP_SIGMOID })) {
         ggml_cuda_op_dsv4_hc_post(*cuda_ctx, cgraph->nodes[i + 3], node, cgraph->nodes[i + 2]);
         return 3;
+    }
+
+    if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST }, { GGML_UNARY_OP_SIGMOID })) { // Lamplight 0430
+        static std::once_flag noted;
+        std::call_once(noted, [] { GGML_LOG_INFO("Lamplight 0430 hc-gate-fuse: sigmoid gate fused\n"); });
+        ggml_cuda_op_dsv4_hc_post(*cuda_ctx, cgraph->nodes[i + 2], nullptr, cgraph->nodes[i + 1]);
+        return 2;
     }
 
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE }, { GGML_UNARY_OP_TANH })) {
@@ -7214,6 +7496,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 int nodes_to_skip = ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
 
                 if (nodes_to_skip != 0) {
+                    ggml_cuda_note_cache_gate_up(cgraph, i, nodes_to_skip); // Lamplight 0435
 #ifdef GGML_CUDA_DEBUG
                     const int last_fused = i + nodes_to_skip;
                     GGML_LOG_INFO("nodes_fused: %d, first: %s (%s), last: %s (%s)\n",
@@ -7427,6 +7710,11 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
         // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
         // TODO: consolidate fusion paths in graph_optimize and graph_compute
         ggml_cuda_set_device(cuda_ctx->device);
+        ggml_cuda_put_expert_views_first(cgraph); // Lamplight 0435
+        // Lamplight 0434: before the other gathers, so that they see the final order; not with GGML_CUDA_GRAPH_OPT's streams
+        if (ggml_cuda_mv_group_on() && !ggml_cuda_env_flag("GGML_CUDA_GRAPH_OPT")) {
+            ggml_cuda_fusion_reorder_mul_mat_vec_q(cuda_ctx, cgraph);
+        }
         if (ggml_cuda_gdn_fuse_on()) { // Lamplight 0417
             for (int i = 0; i < cgraph->n_nodes; ++i) {
                 ggml_gdn_gather_conv(cgraph, i, params);
@@ -7495,6 +7783,10 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
             }
 
             ggml_cuda_moe_weighted_reduction_match match;
+            if (ggml_cuda_match_moe_down_sum(cgraph, i, match)) { // Lamplight 0436: the fused kernel reads the ids until the sum is written
+                params->add_alloc_dep(params->user_data, cgraph->nodes[i]->src[2], match.dst);
+            }
+            match = {};
             if (ggml_cuda_match_moe_weighted_reduction(cgraph, i, match)) {
                 params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(match.experts), match.dst);
                 params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(match.weights), match.dst);

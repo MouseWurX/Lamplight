@@ -1734,6 +1734,69 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** the chunked kernel's rounding, the same as without rollback slots.
 - **Tests:** `test-backend-ops -o GDN_PROLOGUE` (the 65- and 257-token cases with K 4), on a card with cooperative matrices.
 
+### 0430-hc-gate-fuse: sigmoid and scale inside the hyper-connection kernel when the input scale is shared (off unless GGML_CUDA_HC_GATE_FUSE=1, GGML_VK_HC_GATE_FUSE=1)
+- **Where:** `ggml/src/ggml-cuda/ggml-cuda.cu`: the UNARY, SCALE, DSV4_HC_POST pattern in `ggml_cuda_can_fuse` and `ggml_cuda_try_fuse`; `dsv4-hc.{cu,cuh}` `ggml_cuda_op_dsv4_hc_post`: `gate_scale_in` may be null while `gate_scale_out` is set. `ggml/src/ggml-vulkan/ggml-vulkan-types.h` `hc_post_sigmoid_gate_pattern` / `_edges`; `ggml-vulkan.cpp` `ggml_vk_can_fuse_hc_post_sigmoid_gate`, its match in `ggml_backend_vk_graph_compute`, `keep_pattern` in `ggml_vk_graph_optimize`, the UNARY case of `ggml_vk_build_graph`, `scale_in` in `ggml_vk_dsv4_hc_post`.
+- **Words:** same bytes on software Vulkan; the kernel's gated path is the one the older fusion uses, with an input scale of 1.
+- **Re-check on rebase:** drop it once `BASE` has #33707 and #33710 (keep the keys if a card needs it off).
+- **Tests:** `test-backend-ops -o DSV4_HC_POST` (`gate_prescaled` cases), `lamplight/tests/hc-gate-mask.py`.
+
+### 0431-vk-top-k-mask: Qwen 4's selection mask in one Vulkan kernel (GGML_VK_TOP_K_MASK=0 off)
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/top_k_mask.comp` (new; `top_k_mask_f16` / `_f32` in `vulkan-shaders-gen.cpp`); `ggml-vulkan-push-constants.h` `vk_op_top_k_mask_push_constants` (128 bytes at most) and its `init_pushconst_tensor_offsets`; `ggml-vulkan-types.h` `pipeline_top_k_mask_f16` / `_f32`; `ggml-vulkan.cpp` `ggml_vk_top_k_mask_on`, `ggml_vk_top_k_mask`, the TOP_K_MASK cases of `ggml_vk_build_graph` and `ggml_backend_vk_device_supports_op`.
+- **Relies on:** `build_qsa_sel` in `src/models/qwen4exp.cpp` uses the op only where the device says it supports it, and the small ops elsewhere.
+- **Words:** same bytes on software Vulkan as the small ops.
+- **Re-check on rebase:** upstream's own shader once `BASE` has it: keep the block tables per slot (`n_tab`, 0420) and the 16-byte fill.
+- **Tests:** `test-backend-ops -o TOP_K_MASK`, `lamplight/tests/hc-gate-mask.py`.
+
+### 0434-mv-group, 0435-cache-gate-up, 0436-moe-down-sum: fewer launches per layer on CUDA (all off by default)
+- **Where:** `ggml/src/ggml-cuda/mmvq.cu`: `mul_mat_vec_q`'s `group_t` pack, `mmvq_should_use_small_k`, `mul_mat_vec_q_group_*`, `ggml_cuda_mul_mat_vec_q_group` (0434); `mul_mat_vec_q_moe_sum`, `ggml_cuda_mul_mat_vec_q_moe_sum` (0436). `ggml-cuda.cu` before `ggml_cuda_try_fuse`: `ggml_cuda_try_fuse_mul_mat_vec_q_group`, `ggml_cuda_fusion_reorder_mul_mat_vec_q` (0434), `ggml_cuda_note_cache_gate_up` (0435's count, called after `ggml_cuda_try_fuse`), `ggml_cuda_put_expert_views_first` (0435), `ggml_cuda_match_moe_down_sum`, `ggml_cuda_try_fuse_moe_down_sum` (0436); the calls at the start of `ggml_backend_cuda_graph_optimize` and in `ggml_cuda_try_fuse`.
+- **Relies on:** 0434: an op that writes memory its result doesn't view is a `GGML_OP_CUSTOM` (0366's fills) or AdamW, which stop the reorder. 0436: `mul_mat_vec_q_moe` and `moe_weighted_reduction_f32` keep their loop and order; change one and the fused kernel must follow, or the words differ.
+- **Re-check on rebase:** drop 0434 for upstream's once `BASE` has #34307, and keep the FLYX and hint checks.
+- **Tests:** `test_mul_mat_group`, `test_moe_down_sum`, `test_moe_gate_up` in `tests/test-backend-ops.cpp`.
+
+### 0437 to 0443 (without 0440): small kernel ports from upstream (all off by default)
+- **Where:** CUDA: `mmvq.cu` `mmvq_gate_split_on`, `mmvq_should_use_small_k` and the split loop in `mul_mat_vec_q` (0437, plus `split_gate` in `common.cuh`); `mmid.cu` `mm_ids_helper`'s `by_expert` (0438); `mmvf.cu` `ggml_cuda_should_use_mmvf`'s F32 case (0439); `concat.cu` `concat_cont`, `concat_cont_cuda` (0443). Vulkan: `ggml-vulkan.cpp` `ggml_vk_get_rows_fast` and the `get_rows_shaders` table, `vulkan-shaders/get_rows.comp`, `get_rows_quant.comp`, `vulkan-shaders-gen.cpp` (0441); `vulkan-shaders/topk_moe.comp` `fixed_bounds` (0442).
+- **Relies on:** 0441: every type with a `pipeline_get_rows` line needs a row in `get_rows_shaders`, else it keeps the wide shape. 0438: the count of tiles stays rows / width + experts.
+- **Re-check on rebase:** drop each for upstream's once `BASE` has its pull request: #33019, #34805, #34348, #34419, #33170, #33463.
+- **Tests:** `test-backend-ops -o MUL_MAT_FUSION`, `MUL_MAT_ID`, `MUL_MAT`, `GET_ROWS`, `TOPK_MOE`, `CONCAT` with the keys on.
+
+### 0444-qsa-rows: Qwen 4 attends over lists of picked cells (LLAMA_QSA_ROWS=1; GUPPI on for Qwen 4 with MTP on CUDA)
+- **Where:** `src/models/qwen4exp.cpp` `qsa_top_k_rows`, `sel_group`, `n_sel_rows`, `build_qsa_sel`, `build_attn_qsa`; `src/llama-graph.{h,cpp}` `LLM_FUSED_OP_QSA_ROWS` and `build_attn_mha`'s last parameter `rows_op`; `src/llama-context.cpp` the probe "attention over the picked cells" (before the kv_rows one); `src/llama-cparams.h` `qsa_rows`, `auto_fqr`. The internal op `ggml_internal_top_k_rows`: `ggml/src/ggml-cpu/ops.cpp` `ggml_compute_forward_top_k_rows`, `ggml/src/ggml-cuda/top-k-mask.cu` `ggml_cuda_op_top_k_rows`, registered in `moe-plan.cu`; `ggml-backend-meta.cpp`. GUPPI: `tools/server/server-guppi.cpp` `qsa_rows_by_guppi`, set before the plan's measures (the context needs about 230 MiB less with it) and unset when 0342 turns the guesser off; `common_params::n_parallel_auto` (`common/common.h`, set in `server_prepare_params`, `server.cpp`) tells it that nobody asked for several chats.
+- **Relies on:** flash attention's row lists (`src[5]`); `pool_idxs` holds one table per slot in dim 2 (0420).
+- **Re-check on rebase:** drop it for upstream's once `BASE` has #33007; keep the tables per slot, the cap in `n_sel_rows` and the key.
+- **Tests:** `lamplight/tests/qsa-rows.py` with `qsa-rows-step.cpp`; `test_top_k_rows` and the QSA cases of `test_flash_attn_ext_kv_rows` in `tests/test-backend-ops.cpp`; GUPPI's choice in `lamplight/tests/guppi-mtp.py`.
+
+### 0445-vk-fa-rows: Vulkan flash attention over row lists (GGML_VK_FA_ROWS=1)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_flash_attn` (`kv_rows`, `use_kv_rows`, `compact_kv`), `get_fa_tuning_params*`, `get_fa_pipeline_state` (flag 512), the FLASH_ATTN_EXT case of `ggml_backend_vk_device_supports_op`; `ggml-vulkan-common.h`, `-types.h`, `-push-constants.h` (`n_kv_cache`); shaders `flash_attn_base.glsl` (`USE_KV_ROWS`, `GATHER_KV`), `flash_attn.comp`, `_cm1`, `_cm1_flip`, `_cm2` (own `_rows` builds), `_decode_phase_1/2`, `flash_attn_kv_rows_copy.comp` (new), `dequant_q8_0.comp`; `ggml.c` the checks on q inside `if (kv_rows)`. CUDA: `ggml_cuda_fattn_div_rowsum` in `fattn-common.cuh`, used where the MMA and vec kernels and the combine kernels divide by the row sum.
+- **Relies on:** 0135 and 0243 share these files: `lse_base` in `flash_attn.comp` uses `p.ne3 - 1`.
+- **Re-check on rebase:** drop it for upstream's once `BASE` has #33172, and put the key's check back only if a card needs it off.
+- **Tests:** `test_flash_attn_ext_kv_rows` in `tests/test-backend-ops.cpp`, `lamplight/tests/qsa-rows.py <build>/bin Vulkan0`.
+
+### 0446-vk-top-k-rows: the lists made on the card, and faster tiles over them
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/top_k_rows.comp` (new; three builds in `vulkan-shaders-gen.cpp`); `ggml-vulkan-push-constants.h` `vk_op_top_k_rows_push_constants` (124 of 128 bytes); `ggml-vulkan-types.h` `pipeline_top_k_rows`, `vk_top_k_rows_*`; `ggml-vulkan.cpp` `ggml_vk_top_k_rows`, `ggml_vk_internal_op_supported`, the CUSTOM case of `ggml_vk_build_graph`; in `ggml_vk_flash_attn` the fold for row lists, `use_mask_opt` and flag 1024 (`KV_INTERLEAVE` in `flash_attn_base.glsl`, `j_step` in `flash_attn_cm2.comp`).
+- **Relies on:** 0205's token fold; 0444's op and its `n_group`; subgroup ballots with full subgroups and workgroups of 256, else the op is refused and the mask stays.
+- **Re-check on rebase:** drop it for upstream's once `BASE` has #34421; keep `n_tab` (0420).
+- **Tests:** `test_top_k_rows` and the long-list cases of `test_flash_attn_ext_kv_rows`, `lamplight/tests/qsa-rows.py`.
+
+### 0447-sparse-quant-kv: sparse attention over a quantized chat memory (GGML_CUDA_SPARSE_QUANT_KV=1; Vulkan with 0445)
+- **Where:** `ggml/src/ggml-cuda/fattn-common.cuh` `ggml_cuda_fattn_sparse_quant`, the row lists (`rows`, `n_rows`) before the f16 conversion in `launch_fattn`; `fattn.cu` `sparse_decode` in `ggml_cuda_get_best_fattn_kernel_any`. `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_flash_attn`: `dequant_cache`, `kv_scratch_rows`.
+- **Relies on:** `ggml_get_to_fp16_rows_cuda` has a converter for the type, and K and V hold one stream.
+- **Re-check on rebase:** drop it for upstream's once `BASE` has #33682 and #34421.
+- **Tests:** `test_flash_attn_ext_kv_rows` with 16 lists over a short quantized cache.
+
+### 0433-vk-moe-fuse: an expert layer in two kernels (GGML_VK_MOE_FUSE=1; GUPPI on for Qwen 4 with MTP on Vulkan)
+- **Where:** new shaders `vulkan-shaders/mul_mat_vec_moe.comp` and `mul_mat_vec_moe_dot.glsl`, `dequantize4` for q2_K, q3_K, q5_K and q6_K in `dequant_funcs.glsl`, variants in `vulkan-shaders-gen.cpp`; `ggml-vulkan-push-constants.h` `vk_op_moe_vec_push_constants`; `ggml-vulkan-types.h` `vk_moe_vec_key`, `vk_moe_fusion`, the patterns, `pipeline_moe_vec`, `fused_moe`; `ggml-vulkan.cpp` `ggml_vk_moe_vec_shader` before `ggml_vk_load_shaders`, `ggml_vk_moe_*` before `ggml_vk_mul_mat_vec_id_q_f16`, the match in `ggml_backend_vk_graph_compute`, the dispatch in the MUL_MAT and MUL_MAT_ID cases, `moe_chain` and the weight views put first in `ggml_vk_graph_optimize`.
+- **Relies on:** the node order of `build_moe_ffn`: gate and up products, GLU; down product, MUL by the weights, one VIEW per expert, ADDs. A MUL by a weight scale, a LoRA or the processor's share of the experts ends the chain and the separate kernels run.
+- **Ours:** the key, the merged gate+up pattern, striped banks (`ggml_vk_moe_weights_ok`, `ggml_vk_moe_expert_stride`), the views of the cache's banks put first, `GGML_VK_MOE_GATE_UP_TOKENS`; `ggml_vk_moe_read_keys` reads the keys into the context in `ggml_backend_vk_init`; `tools/server/server-guppi.cpp` `guppi_plan_load`, after 0416's block, `LLAMA_GUPPI_VK_MOE_FUSE`.
+- **Re-check on rebase:** upstream keeps weight scales in the op (`ggml_mul_mat_ext`); once `BASE` has it, `ggml_vk_moe_src_scale` returns `ggml_get_src_scale(t, 0)`.
+- **Tests:** `lamplight/tests/vk-moe-fuse.py`, `test_moe_gate_up` and `test_moe_down_sum` in `tests/test-backend-ops.cpp`.
+
+### 0432-vk-graph-replay: a graph that repeats submits its recorded commands again (GGML_VK_GRAPH_REPLAY=1)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-types.h` `vk_graph_node_properties`, `vk_graph_resources`, `vk_cached_graph`, `vk_graphs` / `active_capture_graph` in the context; `ggml-vulkan-common.h` `ggml_vk_dispatch_pipeline_impl` (a capture's own descriptor sets); `ggml-vulkan.cpp` `ggml_vk_graph_reuse_enabled` ... `ggml_vk_graph_replay` before `ggml_backend_vk_graph_compute`, the capture's start and end inside it, the list of submissions in `ggml_vk_compute_forward`, `ggml_vk_graph_retire`, clean-up in `ggml_vk_graph_cleanup` / `ggml_vk_cleanup`.
+- **Relies on:** everything a graph does being in its commands. An op that copies on the host while it is recorded, or that reads state from outside its tensors and parameters, must mark the capture `disabled` (host copies already do). 0366's fill has its host address in its parameters, so it is compared.
+- **Ours:** the key; the in-place check behind an unchanged `uid` in `ggml_vk_graph_update_required`; the barrier at the start of a graph only with the key.
+- **Re-check on rebase:** take upstream's version once `BASE` has #34011 and keep the in-place check.
+- **Tests:** `lamplight/tests/vk-graph-replay.py`, `tests/test-backend-tensor.cpp`.
+
 ### 0457-table-read-probe: test-table-read times scattered table reads (lab tool)
 - **Where:** `tests/test-table-read.cpp` (new), built by `tests/CMakeLists.txt` (`llama_build(test-table-read.cpp LINK ggml)`, after test-export-graph-ops). Reads the GGUF header with `gguf_init_from_file` to find the tensor's offset, row size and row count.
 - **Relies on:** gguf's tensor offsets (`gguf_get_data_offset` + `gguf_get_tensor_offset`) and the table being a plain matrix (`nb[1]` row step).
