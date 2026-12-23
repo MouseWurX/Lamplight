@@ -20,10 +20,15 @@ g fetch -q "$url" "refs/tags/$new:refs/tags/$new"
 g cat-file -e "$old_sha^{commit}"
 rm -rf "$out/patches"; mkdir -p "$out/patches"
 g switch -q -c "try-$new"
-if ! g -c merge.directoryRenames=true -c merge.renameLimit=30000 rebase -q --onto "$new" "$old_sha" > "$out/rebase.log" 2>&1; then
-  name=$(g log -1 --format=%s REBASE_HEAD 2>/dev/null || echo unknown)
-  { echo "$name does not go onto llama.cpp $new on its own. These files need a hand:"; g diff --name-only --diff-filter=U; } > "$out/conflict.txt"
-  g rebase --abort || true
+# Lamplight 0454: one step per main-line commit (tools/replay.sh); a plain rebase flattened the merges and stopped on
+# side-branch commits that need no hand.
+export GIT_AUTHOR_NAME="Lamplight check" GIT_AUTHOR_EMAIL=lamplight@localhost GIT_COMMITTER_NAME="Lamplight check" GIT_COMMITTER_EMAIL=lamplight@localhost
+rc=0; bash lamplight/tools/replay.sh "$new" > "$out/rebase.log" 2>&1 || rc=$?
+if [ "$rc" != 0 ]; then
+  name=$(g log -1 --format=%s CHERRY_PICK_HEAD 2>/dev/null || echo unknown)
+  left=$(sed -n 's/.*(\([0-9]*\) of \([0-9]*\) steps left).*/\1 of \2/p' "$out/rebase.log")
+  { echo "$name does not go onto llama.cpp $new on its own ($left steps left). These files need a hand:"; g diff --name-only --diff-filter=U; } > "$out/conflict.txt"
+  g cherry-pick --abort 2>/dev/null || true; rm -f "$(git rev-parse --git-dir)/lamplight-replay-todo"
   cat "$out/conflict.txt"
   echo "result=needs-a-hand"
   echo "result.patch=$name"

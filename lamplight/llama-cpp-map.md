@@ -12,6 +12,7 @@ A patch is counted once per area it changes. b12359 has about 2,100 C, C++ and C
 
 In Lamplight every llama.cpp path on this page is inside the `llama.cpp/` folder (0452): `src/` here is
 `llama.cpp/src/` in the repo. The top folder holds only that, `lamplight/`, our workflows and the front README.
+0454 changes no llama.cpp file (moving to a newer llama.cpp replays one merged PR at a time, `lamplight/tools/replay.sh`).
 0452 also touches `common/CMakeLists.txt` (build info finds `.git` one folder up) and `tests/CMakeLists.txt`
 (`lamplight/` is one folder up).
 

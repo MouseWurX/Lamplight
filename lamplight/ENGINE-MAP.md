@@ -2567,6 +2567,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** run `tools/llama-subfolder.sh`; a new upstream workflow under `.github/workflows/` would land at the top and should go to `llama.cpp/.github/workflows/`.
 - **Tests:** `ci/check-paths.sh` (fails on any other top-level entry and on a broken front README link), `ci/check-no-data-out.sh`, a CPU build from `llama.cpp/`.
 
+### 0454-replay-first-parent: moving to a newer llama.cpp goes one merged pull request at a time (no engine change)
+- **Why:** a plain `git rebase` (and plain `format-patch`) flattens the 54 merges in Lamplight's history and replays side-branch commits alone, before the fixes their merges carried. So the weekly check stopped on commits that need no hand, and plain patch 0152 (0203 vulkan-upstream-fixes) didn't apply in order on b12359.
+- **Files:** `tools/replay.sh` (new): one cherry-pick per main-line commit (`git log --first-parent`), merges with `-m 1`, `merge.directoryRenames=true` for 0452; a stop leaves the files and a to-do list in the git folder, `--continue` goes on. `tools/try-newer.sh` and `ci/try-newer-ci.sh` call it instead of `git rebase`. `tools/export-patches.sh` writes one patch per main-line commit (a merge is its diff against its first parent), so the series always applies in order.
+- **Checked:** the 161 plain patches apply in order on b12359 and give Lamplight's llama.cpp files exactly (paths left out on purpose: `.github/`, `CLAUDE.md`); replay onto b12359 plus a test change: all 181 steps go on with nothing to fix. Onto b13645 (Dec 23) the first real conflict is 0001 itself (`include/llama.h`, `src/llama-model.cpp`, `tools/server/server-task.h`): upstream changed those lines, a real port.
+- **On a rebase:** nothing. **Tests:** run `tools/replay.sh` onto `lamplight/BASE`'s own commit: every step must go on.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
