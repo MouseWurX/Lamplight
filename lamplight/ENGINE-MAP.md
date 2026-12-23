@@ -2149,6 +2149,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0071 `ip_begin`/`ip_end`, 0351).
 - **Tests:** `lamplight/tests/moe-route-ahead.py` (0365 row).
 
+### 0476-guppi-vk-whole-spare: on Vulkan, a whole-card plan keeps room for the driver's share (on with GUPPI)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`: `vk_whole_spare` and `minus_spare` before the "all on the card" block; `fits_all` checks with the spare taken off; right after that block (`!experts_home`) the spare goes onto `margin` and `avail`, with a note. Key `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` (512, 0 off); a hand-set `LLAMA_GUPPI_MARGIN_MIB` wins.
+- **Words:** placement and chat size only; same words.
+- **Re-check on rebase:** with the experts in RAM, 0383/0392's fill spare holds the driver's share instead (unchanged).
+- **Tests:** `lamplight/tests/guppi.py` (0476 rows).
+
 ### 0469-gemma4-prune-mask-pos: Gemma 4 keeps every row when the attention mask is positions (on)
 - **Where:** `src/models/gemma4.cpp` graph, right after `prune_shared` is worked out: `prune_shared = false` when `inp_attn_full.self_attn_mask(_swa).raw` is the 0026 positions list (I32), with one log line. The pruning is upstream's (rows before the first KV-shared layer, one chat only); it calls `ggml_get_rows` on the mask tables.
 - **Words:** same words (the pruned rows were never read for outputs).
