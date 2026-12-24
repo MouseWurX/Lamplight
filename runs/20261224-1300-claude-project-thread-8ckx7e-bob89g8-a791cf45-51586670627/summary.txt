@@ -1,0 +1,21 @@
+PASS - card size test, pod A (NVIDIA GeForce RTX 3090): every row ran (rows marked FAIL are results, see tier-sweep.md)
+result path: first live delta written (97f75c22be82); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: NVIDIA GeForce RTX 3090, 24576 MiB, 595.112.13, 8.6
+pod: 256 vCPU, 503 GB RAM, disk free 90G, rate $?/h, cap $1.75
+vulkan: no NVIDIA ICD file in the image; wrote one for the mounted driver /lib/x86_64-linux-gnu/libGLX_nvidia.so.0
+vulkan: NVIDIA GeForce RTX 3090, driver 595.112.13, 2 Vulkan device(s)
+vulkan: NOTE more than one Vulkan device; the engine uses the first, which must be the card (checked in each row)
+engine: the kit pins lamplight-55b12359 in this pod's Bob (Bob dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224 pins lamplight-55b12359)
+Bob 1.5.256 at dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224, engine pin MouseWurX/Lamplight lamplight-55b12359
+tool jobs per row: 12 job(s) x 3 run(s)
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+throttle reasons field: clocks_event_reasons.active
+t08-sim: simulated 8 GB: {"pid": 3212, "held_mib": 15936, "free_mib": 8189, "total_mib": 24126, "sim_mib": 8192.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA GeForce RTX 3090, 8192, 2
+t08-sim: Bob got ready (Gemma 4 E4B, set mid)
+t08-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-55b12359","base":"b12359"}
+t08-sim-vulkan engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
+t08-sim-vulkan (8 GB card (simulated)): FAIL
+t08-sim-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
+t08-sim-cuda (8 GB card (simulated)): FAIL
+table: tier-sweep.md
+TIER SWEEP DONE

@@ -20,3 +20,11 @@ t08-sim: Bob got ready (Gemma 4 E4B, set mid)
 t08-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-55b12359","base":"b12359"}
 t08-sim-vulkan engine parts: 0339 not reached (GUPPI did not turn it on: nothing read from RAM on this card?); 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table)
 t08-sim-vulkan (8 GB card (simulated)): FAIL
+t08-sim-cuda engine parts: 0344 off (GUPPI turns it on only for Qwen 4 brains with a word table); 0359 used
+t08-sim-cuda (8 GB card (simulated)): FAIL
+table: tier-sweep.md
+TIER SWEEP DONE
+PASS pod A
+pin-done 13:34:32
+bench exited 13:34:42
+DONE 13:34:42
