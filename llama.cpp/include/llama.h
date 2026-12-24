@@ -1340,6 +1340,7 @@ extern "C" {
         bool    copying;      // a table is being copied back
         char    why[96];      // when nothing changed: why
         int64_t stuck_mib;    // in buffers of their own that can't move (off the file's alignment, changed at load)
+        bool    ready;        // Lamplight 0501: the copy is done; the next call with mib > 0 puts it in place
     };
     LLAMA_API struct llama_pin_live llama_pin_experts_live(struct llama_context * ctx, int64_t mib);
 

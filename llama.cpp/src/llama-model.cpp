@@ -36,6 +36,7 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include <chrono>
 #include <cassert>
 #include <cfloat>
 #include <cstdint>
@@ -5153,6 +5154,9 @@ size_t llama_model::pin_take_back(size_t bytes, bool may_swap, std::string & why
             n += w.n;
         }
         LLAMA_LOG_INFO("llama_model::pin_take_back: %.0f MiB read back in %.2f s (%d tables through the map)\n", n/1048576.0, (ggml_time_us() - t0)/1e6, by_map.load());
+        if (const char * e = getenv("LLAMA_PIN_TEST_READ_MS"); e && atoi(e) > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(atoi(e))); // tests only (0501): a slow read
+        }
         m.pin_job.done = true;
     });
     return back;

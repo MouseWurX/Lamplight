@@ -415,6 +415,25 @@ try:
           'moved onto the brain\'s file map' in t_moved and w0[1] == w1[1] and w1[0] == 24, (w0, w1, t_moved[-1500:]))
     check('0423/0497: with room again they come home, all in one copy when the room allows, same words',
           t.count('home again in their own RAM') == 1 and '"pin_mapped_tables":0' in t and w2[1] == w0[1] and '(0 tables through the map)' in t, (t.count('home again in their own RAM'), w2[1] == w0[1]))
+    # 0501: the read-back's buffers take the room the come-home rule waited for (pin3c on npc): they still go in place
+    open(trf, 'w').write('100000\n')
+    p, log = serve(18398, {**penv, 'LLAMA_PIN_TEST_READ_MS': '1500'}, ['-np', '1', '-lm', 'none'])
+    time.sleep(0.8)
+    w0, _ = ask(18398, 24)
+    open(trf, 'w').write('1000\n'); time.sleep(1.0)
+    open(trf, 'w').write('100000\n')
+    for _ in range(100):
+        time.sleep(0.05)
+        if 'are read back from the brain' in text(log): break
+    open(trf, 'w').write('3572\n') # over the free line (3072), under it + the gap (1000): no come-home by room
+    for _ in range(40):
+        time.sleep(0.25)
+        if 'home again in their own RAM' in text(log): break
+    w2, _ = ask(18398, 24)
+    stop(p)
+    t = text(log)
+    check('0501: tables read back go in place without more room, same words',
+          'are read back from the brain' in t and 'home again in their own RAM' in t and 'read back: they go in place' in t and w2[1] == w0[1], (t.count('home again'), t[-1500:]))
     # a file whose expert tables sit 32 but not 64 bytes aligned, as real GGUF files can (npc pin1, Dec 24)
     odd = os.path.join(WORK, 'moe8-odd.gguf')
     if not os.path.exists(odd):

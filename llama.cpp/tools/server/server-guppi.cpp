@@ -2309,6 +2309,13 @@ guppi_live_out guppi_live::tick(const guppi_live_in & in) {
             pin_cut_at = in.now_ms;
             pin_room_since = -1;
             rc_acted = true;
+        } else if (in.pin_ready) {
+            // Lamplight 0501: the read-back's buffers already hold their RAM, so the room rule below no longer sees the
+            // room it saw (pin3c on npc: 4202 MiB read back in 2.6 s, then never put in place); putting them in place
+            // costs nothing more and lets the map's pages go
+            out.pin_live_mib = 1;
+            out.why = "expert tables read back: they go in place";
+            rc_acted = true;
         } else if (in.pin_mapped_mib > 0 && in.ram_avail_mib > ram_free_mib + rc_grow_gap_mib) {
             if (pin_room_since < 0) {
                 pin_room_since = in.now_ms;
