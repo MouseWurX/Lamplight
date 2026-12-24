@@ -75,7 +75,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (77)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (25)
-- [Server and API](#server-and-api) (52)
+- [Server and API](#server-and-api) (53)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
 - [Loading, RAM and power](#loading-ram-and-power) (12)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (22)
@@ -359,6 +359,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0463 upstream-server-fixes | server and chat fixes from newer llama.cpp | - | on | - | all | tests only (no card noted) | upstream #33777, #30367, #30997 | next only |
 | 0476 guppi-vk-whole-spare | on Vulkan, a whole-card plan keeps room for the driver's share (on with GUPPI) | `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` | off (its key turns it on) | - | Vulkan | not on a card yet | Lamplight | next only |
 | 0486 guppi-tensor-split | GUPPI plans split mode tensor card by card, and counts DFlash guessers (on, fixes) | `GGML_ASSERT`, `LLAMA_GUPPI=0`, `--split-mode`, `--fit` | on | - | all | card | Lamplight | not in a commit (notes only) |
+| 0496 guppi-pin-cap | GUPPI plans for the driver's pinned-memory cap (half of the RAM on Windows) | `LLAMA_GUPPI_TEST_PIN_CAP_MIB` | ? | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -514,7 +515,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0477 rollback-slots | chats that share a step can always take their guesses back (on) | - | on | - | all | card | upstream | next only |
 | 0478 guesser-room | the plan counts the guesser's hidden rows and draft head (on) | `LLAMA_DRAFT_HEAD=full` | on | - | all | card | Lamplight | next only |
 | 0481 old-paths | test tools and the stockrace kit find the code root after 0452 (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
-| 0495 pin-live-align | 0423 moves tables that the file aligns at 32 bytes, and stands down only when one can move | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
+| 0495 pin-live-align | 0423 moves tables that the file aligns at 32 bytes, and stands down only when one can move | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 
 ## Removed patches
 
