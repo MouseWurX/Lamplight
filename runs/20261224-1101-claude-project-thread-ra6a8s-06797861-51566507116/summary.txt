@@ -30,3 +30,23 @@ wc pass words and speed, CUDA, GUPPI off (exit 0)
    PASS 2 loops, story: the reference's words (all the same)
    long: 11597 words read at 5209/s, written at 65.2/s; reference 5524/s, 65.1/s
    PASS 2 loops, long: the reference's words (all the same)
+gc pass words and speed, CUDA, GUPPI (exit 0)
+   PASS 2 loops: llama-server answers
+   short: 15 words read at 210/s, written at 67.5/s; reference 196/s, 67.4/s
+   PASS 2 loops, short: the reference's words (all the same)
+   story: 9 words read at 149/s, written at 67.2/s; reference 137/s, 67.5/s
+   PASS 2 loops, story: the reference's words (all the same)
+   long: 11597 words read at 6144/s, written at 65.4/s; reference 5271/s, 65.3/s
+   PASS 2 loops, long: the reference's words (all the same)
+   PASS 4 loops: llama-server answers
+   short: 15 words read at 123/s, written at 42.7/s; reference 133/s, 42.9/s
+   PASS 4 loops, short: the reference's words (all the same)
+   story: 9 words read at 95/s, written at 42.7/s; reference 86/s, 43.0/s
+   PASS 4 loops, story: the reference's words (all the same)
+   long: 11597 words read at 3878/s, written at 40.9/s; reference 3633/s, 41.3/s
+   PASS 4 loops, long: the reference's words (all the same)
+tv pass delta-net kernel checks, Vulkan (exit 0)
+   GATED_DELTA_NET(type=f32,head_count=4,head_size=64,n_seq_tokens=3,n_seqs=1,v_repeat=1,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=0,permuted_k=0,key_size=32): not supported [Vulkan0]
+   163/163 tests passed
+av pass tiny random Dory 2.0, Vulkan (exit 0)
+   Summary: all 2 test(s) passed
