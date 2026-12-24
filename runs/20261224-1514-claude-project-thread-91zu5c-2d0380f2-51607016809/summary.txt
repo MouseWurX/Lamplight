@@ -1,4 +1,4 @@
-RUNNING hy4 2d0380f next to llama.cpp  NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 - kc, pc, u1
+RUNNING hy4 2d0380f next to llama.cpp  NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 - kc, pc, kv, u1
 tc pass kernel and tiny-brain checks, CUDA
    2/2 backends passed
    2/2 backends passed
@@ -11,6 +11,14 @@ pc FAIL a picture against llama.cpp, CUDA
    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tv pass kernel and tiny-brain checks, Vulkan
+   2/2 backends passed
+   2/2 backends passed
+   Summary: all 2 test(s) passed
+kv FAIL odds against llama.cpp, Vulkan
+   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
 g1   Lamplight CUDA, GUPPI                  19.6/20.2/18.4         376 / 607            45       43916 MiB, 46068 MiB MemAvailable: 1422292648 kB
 gp   g1 + the word table read ahead         19.6/20.4/18.4         343 / 593            43       43916 MiB, 46068 MiB MemAvailable: 1418232712 kB
