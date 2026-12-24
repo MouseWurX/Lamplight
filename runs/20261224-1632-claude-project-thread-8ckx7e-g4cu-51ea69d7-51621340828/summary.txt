@@ -1,0 +1,35 @@
+CHECK - no rows
+gemma4cu: Gemma 4 E4B Q4_0 (ggml-org 8903cb40), greedy, 256 tokens. lamplight: lamplight-55b12359 at /workspace/w/lamplight/lamplight-55b12359-linux-x64; version: 1.0.0-dev (build 12359, commit 5a88413); built with GNU 11.4.0 for Linux x86_64; stock: b12359 at /workspace/w/stock/llama-b12359; version: 1.0.0-dev (build 12359, commit b1b770d90); built with GNU 13.3.0 for Linux x86_64; 
+PASS = every row ran; read the replies for broken words.
+
+== OPS (position-mask flash attention, CUDA against the processor)
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=2560,nb=1,n_swa=0,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=2560,nb=512,n_swa=0,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=2560,nb=1024,n_swa=0,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=2560,nb=1536,n_swa=0,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=2560,nb=2048,n_swa=0,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=3584,nb=2048,n_swa=0,rot=1500): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=8448,nb=8192,n_swa=0,rot=3000): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=2560,nb=1,n_swa=512,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=2560,nb=512,n_swa=512,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=2560,nb=1024,n_swa=512,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=2560,nb=1536,n_swa=512,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=2560,nb=2048,n_swa=512,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=3584,nb=2048,n_swa=512,rot=1500): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=256,nh=2,nr2=4,kv=8448,nb=8192,n_swa=512,rot=3000): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=2560,nb=1,n_swa=0,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=2560,nb=512,n_swa=0,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=2560,nb=1024,n_swa=0,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=2560,nb=1536,n_swa=0,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=2560,nb=2048,n_swa=0,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=3584,nb=2048,n_swa=0,rot=1500): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=8448,nb=8192,n_swa=0,rot=3000): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=2560,nb=1,n_swa=512,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=2560,nb=512,n_swa=512,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=2560,nb=1024,n_swa=512,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=2560,nb=1536,n_swa=512,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=2560,nb=2048,n_swa=512,rot=777): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=3584,nb=2048,n_swa=512,rot=1500): [1;32mOK[0m
+  FLASH_ATTN_EXT(hs=512,nh=2,nr2=4,kv=8448,nb=8192,n_swa=512,rot=3000): [1;32mOK[0m
+  28/28 tests passed
+

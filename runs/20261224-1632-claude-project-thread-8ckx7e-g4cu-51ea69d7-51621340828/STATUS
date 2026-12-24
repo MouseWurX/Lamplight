@@ -3,3 +3,6 @@ host: cpu: AMD Ryzen Threadripper PRO 3955WX 16-Cores; cores the pod sees: 32; c
 kit-gemma4cu 16:32:35
 g4-setup 16:32:36
 g4-ops 16:33:21
+g4-done 16:52:18
+bench exited 16:52:23
+DONE 16:52:23
