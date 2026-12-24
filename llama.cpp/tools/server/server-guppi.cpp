@@ -73,6 +73,8 @@ static std::string env_str(const char * k) {
 // most half of the RAM (cudaMallocHost / cudaHostRegister refuse past it; NVIDIA forums), so the experts past that
 // half lie in plain RAM, which the in-graph lookup (0366) can't read at their host address. Tests set
 // LLAMA_GUPPI_TEST_PIN_CAP_MIB.
+// Lamplight 0518: the Vulkan driver stops at about the same place (npc, 32 GB, iq2-11: 14679 MiB pinned, then refused;
+// 0517 sends the rest to plain RAM), so the cap counts on Vulkan too. LLAMA_GUPPI_VK_PIN_CAP=0 keeps it CUDA only.
 static double guppi_pin_cap_mib(bool cuda) {
     if (const char * t = getenv("LLAMA_GUPPI_TEST_PIN_CAP_MIB"); t != nullptr) {
         return atof(t);
@@ -80,7 +82,9 @@ static double guppi_pin_cap_mib(bool cuda) {
 #ifdef _WIN32
     MEMORYSTATUSEX ms = {};
     ms.dwLength = sizeof(ms);
-    if (cuda && GlobalMemoryStatusEx(&ms)) {
+    const char * vk_cap = getenv("LLAMA_GUPPI_VK_PIN_CAP");
+    const bool counts = cuda || vk_cap == nullptr || atoi(vk_cap) != 0;
+    if (counts && GlobalMemoryStatusEx(&ms)) {
         return ms.ullTotalPhys/2.0/1048576.0;
     }
 #endif
