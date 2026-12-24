@@ -2122,6 +2122,9 @@ private:
             did["pin_home_mib"]   = pl.home_mib;
             did["pin_mapped_mib"] = pl.mapped_mib;
             did["pin_mapped_tables"] = pl.n_mapped;
+            if (pl.copying) {
+                did["pin_copying"] = true; // 0498: tables are being read back
+            }
             if (pl.stuck_mib > 0) {
                 did["pin_stuck_mib"] = pl.stuck_mib;
             }
