@@ -100,6 +100,17 @@
    "lines": [
     "Summary: all 2 test(s) passed"
    ]
+  },
+  "kv": {
+   "pass": true,
+   "exit": "0",
+   "lines": [
+    "PASS 1 loops, per_loop: the reference's odds (KLD 5.8e-05, same top word 99.412%)",
+    "PASS 2 loops, per_loop: the reference's odds (KLD 5.1e-05, same top word 99.608%)",
+    "PASS 2 loops, last_loop: the reference's odds (KLD 5.1e-05, same top word 99.608%)",
+    "PASS 4 loops, per_loop: the reference's odds (KLD 6.1e-05, same top word 99.51%)",
+    "PASS 4 loops, last_loop: the reference's odds (KLD 6.1e-05, same top word 99.51%)"
+   ]
   }
  }
 }
