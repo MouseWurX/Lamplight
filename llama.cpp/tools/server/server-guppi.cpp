@@ -1507,6 +1507,21 @@ void guppi_plan_load(common_params & p) {
         env_set("LLAMA_MOE_CACHE_BORROW", "0");
         notes.push_back("reading steps use their own memory, no borrowing from the expert cache (0425, 0422: faster writing on CUDA, card-tested; LLAMA_GUPPI_CUDA_BORROW=1 borrows)");
     }
+    // Lamplight 0513: the working memory only big reading steps use holds experts while writing (0511), for brains that
+    // read with their own step on CUDA (borrowed reading already shares that memory). npc, Mistral 5 Nano IQ2_XXS on a
+    // 5070 Ti 16 GB, Dec 24, step 2048: writing 60.0/58.2/58.3 (long 63.0) -> 65.2/62.2/62.3 (67.7) tok/s, reading 1210
+    // -> 1212, same words, same card peak. With it on 0503 keeps the reading step. Only the brains card-tested so far;
+    // LLAMA_GUPPI_SCRATCH_LEND_ARCHS (comma list, "all" for every brain) widens it, LLAMA_GUPPI_SCRATCH_LEND=0 is off,
+    // =1 also asks for it on other backends
+    const std::string lend_archs = env_str("LLAMA_GUPPI_SCRATCH_LEND_ARCHS").empty() ? std::string("nemochonk")
+                                                                                    : env_str("LLAMA_GUPPI_SCRATCH_LEND_ARCHS");
+    const bool lend_arch = lend_archs == "all" || ("," + lend_archs + ",").find("," + b.arch + ",") != std::string::npos;
+    if (on_card && experts_home && expert_cache && lend_arch && env_str("LLAMA_MOE_CACHE_BORROW") == "0" &&
+        env_str("LLAMA_MOE_CACHE_SCRATCH").empty() && env_str("LLAMA_GUPPI_SCRATCH_LEND") != "0" &&
+        (cuda_card || env_str("LLAMA_GUPPI_SCRATCH_LEND") == "1")) {
+        env_set("LLAMA_MOE_CACHE_SCRATCH", "1");
+        notes.push_back("the reading memory holds experts while writing (0513, 0511: faster writing, same reading, card-tested on CUDA; LLAMA_GUPPI_SCRATCH_LEND=0 off)");
+    }
     // Lamplight 0503: the reading step halves at load when its working memory would take more than half of the expert
     // cache (npc, Mistral 5 Nano IQ2_XXS, 5070 Ti 16 GB, Dec 24: writes +6-9%, reads 1215 -> 884 tok/s). CUDA only so
     // far (card-tested there); LLAMA_GUPPI_STEP_SQUEEZE=0 keeps the step, =1 asks for it on other backends too

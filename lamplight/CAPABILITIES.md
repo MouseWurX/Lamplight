@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (25)
-- [Other](#other) (60)
+- [Other](#other) (61)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -273,8 +273,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0438 expert-tiles | off unless GGML_CUDA_EXPERT_TILES=1. While reading a prompt on CUDA, the work on an expert's words is cut into tiles; the leftover tile of... | `GGML_CUDA_EXPERT_TILES=1` | off | - | all | card | upstream #34805 | next only |
 | 0472 minicpm5-moe | MiniCPM5 MoE | - | ? | - | all | not on a card yet | upstream #32644, #35397, #35450 | not in a commit (notes only) |
 | 0500 pinned-refused-honest | plain RAM handed back under the pinned name is counted as plain | - | on | - | all | tests only (no card noted) | Lamplight | next only |
-| 0511 moe-scratch-lend | the working memory only big reading steps use holds experts while writing | `LLAMA_MOE_CACHE_SCRATCH=1`, `LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB` | off | - | all | tests only (no card noted) | upstream #33473 (idea) | next only |
-| 0512 moe-scratch-alias | the lent slots of 0511 count as weights, so CUDA runs them | `LLAMA_MOE_CACHE_SCRATCH=1` | off (its key turns it on) | - | all | tests only (no card noted) | Lamplight | next only |
+| 0511 moe-scratch-lend | the working memory only big reading steps use holds experts while writing | `LLAMA_MOE_CACHE_SCRATCH=1`, `LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB` | off (GUPPI turns it on, 0513) | - | all | card | upstream #33473 (idea) | next only |
+| 0512 moe-scratch-alias | the lent slots of 0511 count as weights, so CUDA runs them | `LLAMA_MOE_CACHE_SCRATCH=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 
@@ -531,6 +531,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0499 crash-report | Windows crashes write their code and stack to the server log (LLAMA_CRASH_REPORT=1, off) | `LLAMA_CRASH_REPORT=1`, `LLAMA_GUPPI_STATIC_EXPS=0` | off | - | all | card | Lamplight | next only |
 | 0501 pin-live-swap | tables read back go in place without waiting for more room | `LLAMA_PIN_TEST_READ_MS` | ? | - | all | card | Lamplight | next only |
 | 0503 step-squeeze | the reading step halves at load when it would take over half of the expert cache | `LLAMA_GUPPI_STEP_SQUEEZE=0`, `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card | Lamplight | next only |
+| 0513 guppi-scratch-lend | GUPPI lends the reading memory to the expert cache while writing (Mistral 5 Nano on CUDA) | `LLAMA_GUPPI_SCRATCH_LEND=0`, `LLAMA_GUPPI_SCRATCH_LEND_ARCHS` | on (Mistral 5 Nano, CUDA) | - | CUDA | card | Lamplight | next only |
 | 0494 plain-mask-reuse | brains with plain attention masks keep their work plan from word to word with several chat slots | - | on | - | all | tests only (no card noted) | Lamplight | next only |
 
 ## Removed patches

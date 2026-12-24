@@ -257,6 +257,16 @@ try:
         plq, _ = plan_at(home_at[0], {**cu, 'LLAMA_GUPPI_STEP_SQUEEZE': '0'})
         check('CUDA, experts in RAM: the step may halve when the cache is squeezed (0503)', sq(pld) and sq(pla), pld.get('notes'))
         check('CUDA: LLAMA_GUPPI_STEP_SQUEEZE=0 keeps the step; not CUDA: no halving (0503)', not sq(plq) and not sq(home_at[1]), plq.get('notes'))
+        # 0513: on CUDA the reading memory holds experts while writing (0511) for the card-tested brain (nemochonk);
+        # LLAMA_GUPPI_SCRATCH_LEND_ARCHS widens it, LLAMA_GUPPI_SCRATCH_LEND=0 is off; never with borrowed reading
+        ln = lambda pl: any('the reading memory holds experts while writing (0513' in n for n in pl.get('notes', []))
+        le = {**cu, 'LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS': 'all', 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'all'}
+        pll, _ = plan_at(home_at[0], le)
+        pln, _ = plan_at(home_at[0], {**le, 'LLAMA_GUPPI_SCRATCH_LEND': '0'})
+        plb, _ = plan_at(home_at[0], {**le, 'LLAMA_GUPPI_CUDA_BORROW': '1'})
+        check('CUDA, own reading step, LLAMA_GUPPI_SCRATCH_LEND_ARCHS=all: the reading memory is lent (0513)', ln(pll), pll.get('notes'))
+        check('CUDA, a brain not card-tested, or LLAMA_GUPPI_SCRATCH_LEND=0, or borrowed reading: not lent (0513)', not ln(pla) and not ln(pln) and not ln(plb), plb.get('notes'))
+        check('not CUDA: not lent (0513)', not ln(home_at[1]), home_at[1].get('notes'))
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')
