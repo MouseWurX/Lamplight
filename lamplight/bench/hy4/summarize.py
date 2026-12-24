@@ -4,14 +4,15 @@ First line PASS when every row that ran passed, else CHECK (RUNNING while PARTIA
 import json, os, re, sys
 
 out = sys.argv[1] if len(sys.argv) > 1 else sys.exit(__doc__)
-STEPS = {'tc': 'kernel and tiny-brain checks, CUDA', 'kc': 'odds against llama.cpp, CUDA', 'pc': 'a picture against llama.cpp, CUDA',
+STEPS = {'tc': 'kernel and tiny-brain checks, CUDA', 'ks': 'llama.cpp against itself, only the step changed', 'kc': 'odds against llama.cpp, CUDA', 'pc': 'a picture against llama.cpp, CUDA',
          'tv': 'kernel and tiny-brain checks, Vulkan', 'kv': 'odds against llama.cpp, Vulkan'}
 SPEED = {'g1': 'Lamplight CUDA, GUPPI', 'gp': 'g1 + the word table read ahead', 'go': 'g1, long reads with their own memory',
-         'gc': 'g1, missed experts on the processor',
-         'v1': 'Lamplight Vulkan, GUPPI', 'vp': 'v1 + the word table read ahead', 'u1': 'llama.cpp, its own expert cache',
+         'gb': 'g1, borrowed reading (0048)',
+         'n1': 'g1, one chat slot', 's5': 'g1, reading in steps of 512', 'gc': 'g1, missed experts on the processor',
+         'v1': 'Lamplight Vulkan, GUPPI', 'v2': "v1, 512 MiB left for the driver", 'vp': 'v1 + the word table read ahead', 'u1': 'llama.cpp, its own expert cache',
          'd7': 'g1 + its own guesser, 7 guesses', 'd3': 'g1 + its own guesser, 3 guesses', 'dq': 'd7, unsure guesses cut',
          'dv': 'v1 + its own guesser, 7 guesses'}
-SAME = {'gp': 'g1', 'vp': 'v1', 'go': 'g1', 'gc': 'g1', 'v1': 'g1', 'u1': 'g1', 'd7': 'g1', 'd3': 'g1', 'dq': 'g1', 'dv': 'v1'}   # words compared; gp and vp must match
+SAME = {'gp': 'g1', 'vp': 'v1', 'go': 'g1', 'gb': 'g1', 'n1': 'g1', 's5': 'g1', 'v2': 'v1', 'gc': 'g1', 'v1': 'g1', 'u1': 'g1', 'd7': 'g1', 'd3': 'g1', 'dq': 'g1', 'dv': 'v1'}   # words compared; gp and vp must match
 MUST = ('gp', 'vp')
 
 
@@ -34,7 +35,7 @@ for r, what in STEPS.items():
     code = re.search(r'exit (\d+)', read(f'{r}.meta.txt'))
     if not code:
         continue
-    keep = [x.strip()[:240] for x in read(f'{r}.log').splitlines() if re.match(r'(PASS|FAIL|     )', x) or re.search(r'backends passed|Summary:|FAIL', x)]
+    keep = [x.strip()[:240] for x in read(f'{r}.log').splitlines() if re.match(r'(PASS|FAIL|     [A-Za-z])', x) or re.search(r'backends passed|Summary:|FAIL', x)]
     if code[1] != '0':
         bad.append(r)
     res['rows'][r] = {'pass': code[1] == '0', 'lines': keep[-20:]}
@@ -67,10 +68,14 @@ for r, ref in SAME.items():
         if diff and r in MUST:
             bad.append(f'{r} words')
 for r in SPEED:
-    for key in ('guppi: hy_v4_flash', "don't fit free RAM", 'ubatch <= 8', 'NOT USED'):
+    for key in ('guppi: hy_v4_flash', "don't fit free RAM", 'ubatch <= 8', 'cache size =', 'NOT USED'):
         hit = [x for x in read(f'{r}.notes.txt').splitlines() if key in x]
         if hit:
             lines.append(f'{r}: {hit[-1].strip()[-260:]}')
+for r in words:
+    n = re.findall(r'graphs reused = +(\d+)', read(f'{r}.err.txt'))
+    if n:
+        lines.append(f'{r}: graphs kept from word to word {max(map(int, n))}')
 ok = bool(res['rows']) and not bad
 print(('RUNNING' if partial else 'PASS' if ok else 'CHECK') + f" hy4 {res['commit']} next to llama.cpp {res['llama.cpp']} {' '.join(res['gpu'])}" + (f" - {', '.join(bad)}" if bad else ''))
 print('\n'.join(lines))

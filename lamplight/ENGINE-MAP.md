@@ -1845,6 +1845,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `common_init`.
 - **Tests:** none here (Windows only); the npc s2 rerun.
 
+### 0494-plain-mask-reuse: masks without cell lists no longer refuse graph reuse with several chat slots
+- **Where:** `src/llama-graph.h` `llm_attn_mask::may_rows` (set in `build_attn_inp_attn_mask`), `src/llama-graph.cpp` `can_reuse_attn_mask`. The dsa, iswa, msa and hybrid inputs fill `attn_mask.raw` with `build_attn_inp_kq_mask` themselves, so `may_rows` stays false and `can_reuse_kq_mask` decides.
+- **Key:** none (`LLAMA_GRAPH_REUSE_DISABLE=1` is llama.cpp's own switch for all reuse).
+- **Words:** same.
+- **Re-check on rebase:** upstream has the fault in 3eb48dc7; drop this if it is fixed there. A new place that makes `rows` must set `may_rows`.
+- **Tests:** `lamplight/tests/hy4-flash.py` step `reuse`; `graphs reused` in the server log.
+
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
 - **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.
@@ -1901,7 +1908,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Tests:** `lamplight/tests/guppi.py` (0423 row "tables 32-byte aligned").
 
 ### 0422-guppi-cuda-own-step-all: Mistral 5 Nano on CUDA reads too with its own step, no borrowed reading
-- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0425's check before the 0048 borrowed-reading block: the `b.arch == "qwen4exp"` test is now `own_arch` (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`, default `qwen4exp,nemochonk`, `all` = every brain), so `cuda_card` + experts in RAM -> `LLAMA_MOE_CACHE_BORROW=0` (note names 0425, 0422).
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0425's check before the 0048 borrowed-reading block: the `b.arch == "qwen4exp"` test is now `own_arch` (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`, default `qwen4exp,nemochonk,hy_v4_flash` (the last since 0509), `all` = every brain), so `cuda_card` + experts in RAM -> `LLAMA_MOE_CACHE_BORROW=0` (note names 0425, 0422).
 - **Key:** `LLAMA_GUPPI_CUDA_BORROW=1` borrows again; a hand-set `LLAMA_MOE_CACHE_BORROW` wins.
 - **Why:** `src/llama-moe-cache.cpp` `get_slot_map`: in-place long reads (0069) need `!bw_on`, so borrowing brings back the layer copy and its working memory; `src/llama-context.cpp` 0072 fill check shrinks the cache by it.
 - **Words:** follow the step size; same words on the Nano rows (prompts under 2048 tokens).
@@ -2963,10 +2970,11 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Word table:** `per_layer_token_embd` (`TENSOR_READ_LAZY`), 96 values x 660 million rows; 4 modules x 16 heads = 64 rows a word, hashed from this word and the two before through the file's token map (`engram_token_map`; picture words use the pad id). `prompt_prefetch_rows_hy4` copies that hash.
 - **Limits:** Vulkan needs a chat layer's memory to fit one binding (`maxStorageBufferRange`): 1.2 GB for the full 1M chat, under the 4 GB that graphics cards usually allow, but over the software card's 128 MB, where GUPPI's plan stops at an abort. DFly layers in the original weights are skipped by the converter.
 - **Re-check on rebase:** upstream has it from c9433313 on; keep the "ours on top" list. The hash in `set_input` and in `prompt_prefetch_rows_hy4` must match.
-- **Tests:** `lamplight/tests/hy4-flash.py <bin> <gguf> [reference bin]` (steps kld words prefetch maskpos guppi picture), `test-llama-archs -a hy_v4_flash`, `test-backend-ops -o LIGHTNING_INDEXER`.
+- **Tests:** `lamplight/tests/hy4-flash.py <bin> <gguf> [reference bin]` (steps kld words reuse prefetch maskpos guppi picture), `test-llama-archs -a hy_v4_flash`, `test-backend-ops -o LIGHTNING_INDEXER`.
 ### 0491-hy4-bench: Hy4.1 flash on a rented card, and a pod's disk size (no engine change)
 - **Where:** `lamplight/bench/hy4/{pod-bench.sh,summarize.py}`, steps from `lamplight/tests/hy4-flash.py`; `Standin-Disk` in `.github/workflows/standin.yml` (request field `disk`) and `lamplight/bench/standin/dispatch.mjs` (`diskOf`, `lifeFor`). A dispatcher from before this gives 90 GB; the kit checks the disk first and stops.
 - **0493-hy4-bench-ref:** `UP_REF` in `pod-bench.sh` is a whole commit id, and row `gc`; no engine change.
+- **0510-hy4-bench-control:** row `ks` runs `hy4-flash.py` with `HY4_CONTROL=256` and llama.cpp as both builds; it leaves `control.json` in the kit's work folder, which rows `kc` and `kv` read.
 ### 0492-dfly21: Hy4.1 flash's own guess-ahead helper (DFly 2.1)
 - **What it reads:** for the word at the end of a chat: the word itself (not read by the main brain yet), the main brain's last hidden state of the word before it, and the cached keys (`cache_k`: 512 latent + 64 rotary values a word) of 5 main layers. A chat of up to `indexer_top_k` (2048) words is read whole; a longer one through the cells each of those layers picked for the word before. No key or value of its own is kept between runs.
 - **Main side:** `src/models/hy-v4-flash.cpp` `build_pool_select` puts the picked cells of the output words in `res->t_dfly_cells[il]` when `cparams.dfly_layers` holds the layer; `src/llama-context.cpp` `set_dfly_guesser` (turns that on, called through `llama_set_dfly_guesser` in `src/llama-ext.h`), `dfly_capture` (after each step with outputs: picks and hidden state, kept by chat and position in `dfly_rows`).

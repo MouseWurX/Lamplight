@@ -5,12 +5,16 @@
 #   - llama-server writes the same words as the reference, one chat and three chats at once, GUPPI off and on
 #   - 0344 LLAMA_PROMPT_PREFETCH=1 reads exactly the word-table rows the reading steps look up, and the words stay
 #   - LLAMA_KQ_MASK_POS=1 (GUPPI's default) is turned down, not a crash
+#   - 0494: a server with four chat slots keeps its graph from word to word, and the words stay
 #   python3 lamplight/tests/hy4-flash.py <build>/bin <gguf> [reference build/bin or ''] [work folder] [-- extra engine flags]
 # The extra flags go to our side only, e.g. `-- --device Vulkan0 -ngl 99`.
 # A tiny random brain's odds are nearly flat: with a KLD under 0.0001 its top word may still move.
-#   HY4_STEPS    what to do, default "kld words prefetch maskpos guppi"
+#   HY4_STEPS    what to do, default "kld words reuse prefetch maskpos guppi"
 #                (and "picture" with HY4_MMPROJ=<mmproj gguf>: the same words about a picture)
 #   HY4_CTX, HY4_CHUNKS, HY4_UBATCH   the scored text, default 1 piece of 3072 words in steps of 512
+#   HY4_CONTROL=<step>  kld only: how far the first build is from the reference's odds when only its reading step changes.
+#                Give the reference as both builds: that is the rounding of this brain on this card. It is kept in the work
+#                folder, and a later kld there passes within 1.5 times of it
 #   HY4_REF_ARGS  flags for the reference side, e.g. "-ngl 99"; HY4_WORDS how many words each reply has (default 24)
 import json, os, re, shlex, signal, socket, subprocess, sys, tempfile, threading, time, urllib.request
 args, extra = sys.argv[1:], []
@@ -21,7 +25,7 @@ REF  = args[2] if len(args) > 2 else ''
 WORK = args[3] if len(args) > 3 else tempfile.mkdtemp(prefix='hy4-')
 os.makedirs(WORK, exist_ok=True)
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-STEPS = os.environ.get('HY4_STEPS', 'kld words prefetch maskpos guppi').split()
+STEPS = os.environ.get('HY4_STEPS', 'kld words reuse prefetch maskpos guppi').split()
 CTX, CHUNKS, UB, NW = (os.environ.get(k, d) for k, d in (('HY4_CTX', '3072'), ('HY4_CHUNKS', '1'), ('HY4_UBATCH', '512'), ('HY4_WORDS', '24')))
 REF_ARGS = shlex.split(os.environ.get('HY4_REF_ARGS', ''))
 DEV = '--device' in extra or '-ngl' in extra   # on a card the last digits differ from the reference's
@@ -43,11 +47,22 @@ if REF and 'kld' in STEPS:
         return p.returncode, p.stdout
     rc, out = (0, '') if os.path.exists(base) else run(REF, *size, *REF_ARGS, '--chunks', CHUNKS, '-f', text, '--kl-divergence-base', base)
     if rc: print(out[-3000:])
+    control, kept = os.environ.get('HY4_CONTROL', ''), os.path.join(WORK, 'control.json')
+    if control: size[-1] = control
     rc, out = run(BIN, *size, *extra, '--kl-divergence-base', base, '--kl-divergence') if rc == 0 else (1, '')
     m, t = re.search(r'Mean +KLD: +(-?[\d.]+)', out), re.search(r'Same top p: +([\d.]+)', out)
     if not (m and t): print(out[-3000:])
-    check(f'the reference\'s odds over {CTX} words', bool(rc == 0 and m and t and abs(float(m[1])) < 2e-3 and (float(t[1]) > 98 or abs(float(m[1])) < 1e-4)),
-          f'KLD {m[1]}, same top word {t[1]}%' if m and t else 'no result')
+    got = f'KLD {m[1]}, same top word {t[1]}%' if m and t else 'no result'
+    ok  = bool(rc == 0 and m and t)
+    if control:
+        if ok: json.dump({'kld': abs(float(m[1])), 'top': float(t[1])}, open(kept, 'w'))
+        check(f'control: step {control} next to {UB} ran', ok, got)
+    else:
+        kld, top = 2e-3, 98.0
+        if os.path.exists(kept):
+            c = json.load(open(kept)); kld, top = max(kld, 1.5*c['kld']), min(top, 100 - 1.5*(100 - c['top']))
+        check(f'the reference\'s odds over {CTX} words', ok and abs(float(m[1])) < kld and (float(t[1]) > top or abs(float(m[1])) < 1e-4),
+              f'{got}; passes under {kld:.4f} and over {top:.1f}%')
 
 class Server:
     def __init__(self, bin_dir, tag, flags, env={}, np=1):
@@ -90,7 +105,7 @@ same = lambda a, b: ', '.join(str(next((i for i, (x, y) in enumerate(zip(p, q)) 
 
 OFF = {'LLAMA_GUPPI': '0'}
 plain = None
-if {'words', 'prefetch', 'maskpos', 'guppi'} & set(STEPS):
+if {'words', 'reuse', 'prefetch', 'maskpos', 'guppi'} & set(STEPS):
     plain, _ = words(BIN, 'plain', FLAGS + extra, OFF)
 if 'words' in STEPS:
     if REF:
@@ -103,6 +118,15 @@ if 'words' in STEPS:
         r, _ = words(REF, 'reference-three-chats', FLAGS + REF_ARGS, together=True)
         print('     three chats at once next to the reference (steps are cut differently, so a word can move):', same(r, t))
     check('three chats at once: every reply is whole', all(len(x) == int(NW) for x in t), same(plain, t) + ' as alone')
+if 'reuse' in STEPS:
+    got = {}
+    for tag, env in (('slots', OFF), ('slots-no-reuse', {**OFF, 'LLAMA_GRAPH_REUSE_DISABLE': '1'})):
+        s = Server(BIN, tag, FLAGS + extra + ['-lv', '4'], env, np=4)
+        try: w = [s.ask(p)[0] for p in PROMPT]
+        finally: log = s.stop()
+        got[tag] = (w, max([int(x) for x in re.findall(r'graphs reused = +(\d+)', log)] or [0]))
+    check('0494: four slots keep the graph from word to word', got['slots'][1] >= int(NW) and got['slots-no-reuse'][1] == 0, f"{got['slots'][1]} reused")
+    check('0494: the same words as with every graph made again', got['slots'][0] == got['slots-no-reuse'][0], same(got['slots'][0], got['slots-no-reuse'][0]))
 if 'maskpos' in STEPS:
     w, log = words(BIN, 'maskpos', FLAGS + extra + ['-lv', '4'], {**OFF, 'LLAMA_KQ_MASK_POS': '1'})
     check('LLAMA_KQ_MASK_POS=1 is turned down, same words', w == plain and 'LLAMA_KQ_MASK_POS not used' in log, same(plain, w))
