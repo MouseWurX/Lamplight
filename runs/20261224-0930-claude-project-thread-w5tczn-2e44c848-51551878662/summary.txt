@@ -3,6 +3,7 @@ cards: NVIDIA RTX A5000, 595.112.13, 24564 MiB, 8.6 | NVIDIA RTX A5000, 595.112.
 commit: 2e44c84
 
 row      what                                         write tok/s code/explain/summary/count   together read, 1st / 2nd         kept  words
+cu-t0    split by tensor, no guesser                  53.6 / 53.8 / 53.1 / 53.2                    50.2     1217 / 1203            -  -
 
 
 checks: nothing wrong
