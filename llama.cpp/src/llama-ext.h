@@ -192,6 +192,23 @@ LLAMA_API uint32_t llama_model_get_tok_embd(const struct llama_model * model, fl
 // returns the number of elements written or 0 on error
 LLAMA_API uint32_t llama_model_get_tok_embd_rows(const struct llama_model * model, const llama_token * tokens, uint32_t n_tokens, float * out);
 
+// Lamplight 0492 dfly21: Hy4.1 flash's own guesser (DFly 2.1, GGUF architecture "dfly"). Its context needs the main brain's
+// as llama_context_params::ctx_other and has no chat memory; decode and encode refuse it.
+
+// on the main brain's context: from now on keep what this guesser reads (nullptr: stop). false if they don't fit together
+LLAMA_API bool llama_set_dfly_guesser(struct llama_context * ctx_tgt, const struct llama_model * model_dft);
+
+// the most guesses of one draft, 0 if the model is not a DFly guesser
+LLAMA_API int32_t llama_model_dfly_n_draft_max(const struct llama_model * model);
+
+// n_draft guesses for each of n_seqs chats, in one run. A chat goes on from the last word the main brain read, whose output
+// it must have given; id_last[i] is the word after that one, not read yet
+//   out  [n_draft*n_seqs]: the guesses chat by chat, LLAMA_TOKEN_NULL for a chat that can't be gone on from
+//   conf [n_draft*n_seqs]: how likely the main brain takes each (1 if the guesser can't tell)
+// returns 0 on success
+LLAMA_API int32_t llama_dfly_draft(struct llama_context * ctx, const llama_seq_id * seq_ids, const llama_token * id_last,
+        int32_t n_seqs, int32_t n_draft, llama_token * out, float * conf);
+
 // Lamplight 0193: the reservation of the compute graphs that a setting asked for since the last one (a backend sampler,
 // the nextn outputs), made now instead of at the next decode (a server: when it is loaded, not in its first request)
 LLAMA_API void llama_reserve_pending(struct llama_context * ctx);

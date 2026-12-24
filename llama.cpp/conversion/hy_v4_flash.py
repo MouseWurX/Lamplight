@@ -20,7 +20,8 @@ ENGRAM_SEED_STRIDE = 10007
 class HYV4FlashModel(HYV4Model):
     """hy_v4 with sparse and sliding-window MLA layers, sandwich norms, latent routed experts, Engram and a k-pool indexer.
 
-    The MTP draft block is exported as one extra sparse layer. The vision tower and the dfly draft layers are not converted.
+    The MTP draft block is exported as one extra sparse layer. The vision tower (--mmproj) and the DFly guesser (--dfly) go to
+    files of their own.
     """
 
     model_arch = gguf.MODEL_ARCH.HY_V4_FLASH
@@ -586,6 +587,156 @@ class HYV4FlashModel(HYV4Model):
             return
 
         yield from super().modify_tensors(data_torch, name, bid)
+
+
+class HYV4DFlyModel(HYV4Model):
+    """The DFly 2.1 guesser inside Hy4.1 flash, written to its own file (--dfly), arch "dfly".
+
+    Lamplight 0492. The recipe is the one in vLLM (vllm/models/hy_v4, Apache-2.0). The guesser has no token embedding and
+    no output of its own, it shares the main model's, and it reads the main model's key cache.
+    """
+
+    model_arch = gguf.MODEL_ARCH.DFLY
+
+    PREFIX = "model.dfly_layers."
+
+    # everything outside the layers
+    ROOT_MAP = {
+        "final_norm.weight":                   gguf.MODEL_TENSOR.OUTPUT_NORM,
+        "mtp_fusion.enorm.weight":             gguf.MODEL_TENSOR.DFLY_FUSION_ENORM,
+        "mtp_fusion.hnorm.weight":             gguf.MODEL_TENSOR.DFLY_FUSION_HNORM,
+        "mtp_fusion.eh_proj.weight":           gguf.MODEL_TENSOR.DFLY_FUSION_EH_PROJ,
+        "mtp_fusion.gate":                     gguf.MODEL_TENSOR.DFLY_FUSION_GATE,
+        "mtp_fusion.gate1":                    gguf.MODEL_TENSOR.DFLY_FUSION_GATE1,
+        "mtp_fusion.gate2":                    gguf.MODEL_TENSOR.DFLY_FUSION_GATE2,
+        "logit_correction.hidden_norm.weight": gguf.MODEL_TENSOR.DFLY_CORR_HNORM,
+        "logit_correction.embed_norm.weight":  gguf.MODEL_TENSOR.DFLY_CORR_ENORM,
+        "logit_correction.gate_proj.weight":   gguf.MODEL_TENSOR.DFLY_CORR_GATE,
+        "logit_correction.up_proj.weight":     gguf.MODEL_TENSOR.DFLY_CORR_UP,
+        "logit_correction.down_proj.weight":   gguf.MODEL_TENSOR.DFLY_CORR_DOWN,
+        "logit_correction.out_proj.weight":    gguf.MODEL_TENSOR.DFLY_CORR_OUT,
+        "logit_correction.slot_scale":         gguf.MODEL_TENSOR.DFLY_CORR_SCALE,
+        "confidence_head.proj.weight":         gguf.MODEL_TENSOR.DFLY_CONF,
+        "confidence_head.proj.bias":           gguf.MODEL_TENSOR.DFLY_CONF,
+    }
+
+    LAYER_MAP = {
+        "input_layernorm.weight":              gguf.MODEL_TENSOR.ATTN_NORM,
+        "self_attn.learnable_sink_param":      gguf.MODEL_TENSOR.ATTN_SINKS,
+        "self_attn.q_a_proj.weight":           gguf.MODEL_TENSOR.ATTN_Q_A,
+        "self_attn.q_a_layernorm.weight":      gguf.MODEL_TENSOR.ATTN_Q_A_NORM,
+        "self_attn.q_b_proj.weight":           gguf.MODEL_TENSOR.ATTN_Q_B,
+        "self_attn.kv_a_proj_with_mqa.weight": gguf.MODEL_TENSOR.ATTN_KV_A_MQA,
+        "self_attn.kv_a_layernorm.weight":     gguf.MODEL_TENSOR.ATTN_KV_A_NORM,
+        "self_attn.o_proj.weight":             gguf.MODEL_TENSOR.ATTN_OUT,
+        "self_attn.linear_gate.weight":        gguf.MODEL_TENSOR.ATTN_GATE,
+        "self_attn.post_proj_norm.weight":     gguf.MODEL_TENSOR.ATTN_POST_NORM,
+        "post_attention_layernorm.weight":     gguf.MODEL_TENSOR.FFN_NORM,
+        "mlp.gate_proj.weight":                gguf.MODEL_TENSOR.FFN_GATE,
+        "mlp.down_proj.weight":                gguf.MODEL_TENSOR.FFN_DOWN,
+        "mlp.up_proj.weight":                  gguf.MODEL_TENSOR.FFN_UP,
+    }
+
+    # what the graph implements
+    EXPECTED = {
+        "dfly_sample_from_anchor":       True,
+        "dfly_attn_causal":              True,
+        "dfly_enable_logit_correction":  True,
+        "dfly_enable_hidden_correction": False,
+        "dfly_enable_ihc":               False,
+        "dfly_has_own_lm_head":          False,
+        "dfly_mlp_type":                 "dense",
+        "dfly_context_local_window":     None,
+    }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.block_count = self.hparams["dfly_num_hidden_layers"]
+        self.tensor_map = gguf.get_tensor_name_map(self.model_arch, self.block_count)
+
+    @classmethod
+    def filter_tensors(cls, item):
+        return item if item[0].startswith(cls.PREFIX) else None
+
+    def set_gguf_parameters(self):
+        hparams = self.hparams
+        for key, want in self.EXPECTED.items():
+            if hparams.get(key, want) != want:
+                raise NotImplementedError(f"DFly: {key} = {hparams[key]!r} is not supported, only {want!r}")
+        fusion = hparams.get("dfly_mtp_fusion", "slot0")
+        if fusion not in ("slot0", "fuse012"):
+            raise NotImplementedError(f"DFly: dfly_mtp_fusion = {fusion!r} is not supported")
+
+        layers = hparams["dfly_target_kv_layers"]
+        if layers != hparams.get("dfly_target_index_layer", layers):
+            raise NotImplementedError("DFly: the layers whose keys are read must be the ones whose indexer picks them")
+        if len(layers) != self.block_count:
+            raise ValueError(f"DFly: {len(layers)} target layers for {self.block_count} layers")
+        types = hparams.get("layer_types") or []
+        if any(types[i] == "sliding_attention" for i in layers):
+            raise NotImplementedError("DFly: a target layer is a sliding-window layer")
+        top_k = hparams["dfly_target_index_topk"]
+        if top_k != hparams["index_topk"]:
+            raise NotImplementedError(f"DFly: dfly_target_index_topk {top_k} is not the model's index_topk {hparams['index_topk']}")
+
+        rope, lora = hparams["qk_rope_head_dim"], hparams["kv_lora_rank"]
+        w = self.gguf_writer
+        w.add_block_count(self.block_count)
+        w.add_context_length(hparams["max_position_embeddings"])
+        w.add_embedding_length(hparams["hidden_size"])
+        w.add_feed_forward_length(hparams["dfly_intermediate_size"])
+        w.add_head_count(hparams["num_attention_heads"])
+        w.add_head_count_kv(1)
+        w.add_vocab_size(hparams["vocab_size"])
+        w.add_layer_norm_rms_eps(hparams.get("dfly_rms_norm_eps", hparams["rms_norm_eps"]))
+        w.add_q_lora_rank(hparams["q_lora_rank"])
+        w.add_kv_lora_rank(lora)
+        w.add_key_length(lora + rope)
+        w.add_value_length(lora)
+        w.add_key_length_mla(hparams["qk_nope_head_dim"] + rope)
+        w.add_value_length_mla(hparams["v_head_dim"])
+        w.add_rope_dimension_count(rope)
+        w.add_indexer_top_k(top_k)
+        w.add_block_size(hparams["dfly_block_size"])
+        w.add_target_layers(layers)
+        w.add_mask_token_id(hparams["dfly_mask_token_id"])
+        w.add_file_type(self.ftype)
+
+    def prepare_tensors(self):
+        if not self.model_tensors:
+            raise ValueError("this checkpoint has no DFly tensors (model.dfly_layers.*)")
+        # hy_v4's checks are about the main model's layers
+        ModelBase.prepare_tensors(self)
+
+    def tensor_force_quant(self, name: str, new_name: str, bid: int | None, n_dims: int):
+        # one row each, and the bias next to it
+        if new_name.startswith("confidence."):
+            return gguf.GGMLQuantizationType.F32
+        return ModelBase.tensor_force_quant(self, name, new_name, bid, n_dims)
+
+    def modify_tensors(self, data_torch: torch.Tensor, name: str, bid: int | None) -> Iterable[tuple[str, torch.Tensor]]:
+        tail = name.removeprefix(self.PREFIX)
+        tn = self.format_tensor_name
+
+        if tail in self.ROOT_MAP:
+            yield tn(self.ROOT_MAP[tail], suffix=".bias" if tail.endswith(".bias") else ".weight"), data_torch
+            return
+
+        index, _, tail = tail.partition(".")
+        if not index.isdigit() or int(index) >= self.block_count:
+            raise ValueError(f"DFly: unexpected tensor {name}")
+        bid = int(index)
+
+        if tail == "self_attn.kv_b_proj.weight":
+            n_head, k, v = self.hparams["num_attention_heads"], self.hparams["qk_nope_head_dim"], self.hparams["v_head_dim"]
+            k_b, v_b = torch.split(data_torch.view(n_head, k + v, data_torch.shape[-1]), [k, v], dim=1)
+            yield tn(gguf.MODEL_TENSOR.ATTN_K_B, bid), k_b.transpose(1, 2)
+            yield tn(gguf.MODEL_TENSOR.ATTN_V_B, bid), v_b
+            return
+
+        if tail not in self.LAYER_MAP:
+            raise ValueError(f"DFly: unexpected tensor {name}")
+        yield tn(self.LAYER_MAP[tail], bid), data_torch
 
 
 @ModelBase.register("HYV4FlashForCausalLM", "HYV4FlashForConditionalGeneration")

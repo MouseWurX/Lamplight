@@ -7,8 +7,10 @@ out = sys.argv[1] if len(sys.argv) > 1 else sys.exit(__doc__)
 STEPS = {'tc': 'kernel and tiny-brain checks, CUDA', 'kc': 'odds against llama.cpp, CUDA', 'pc': 'a picture against llama.cpp, CUDA',
          'tv': 'kernel and tiny-brain checks, Vulkan', 'kv': 'odds against llama.cpp, Vulkan'}
 SPEED = {'g1': 'Lamplight CUDA, GUPPI', 'gp': 'g1 + the word table read ahead', 'go': 'g1, long reads with their own memory',
-         'v1': 'Lamplight Vulkan, GUPPI', 'vp': 'v1 + the word table read ahead', 'u1': 'llama.cpp, its own expert cache'}
-SAME = {'gp': 'g1', 'vp': 'v1', 'go': 'g1', 'v1': 'g1', 'u1': 'g1'}   # words compared; gp and vp must match
+         'v1': 'Lamplight Vulkan, GUPPI', 'vp': 'v1 + the word table read ahead', 'u1': 'llama.cpp, its own expert cache',
+         'd7': 'g1 + its own guesser, 7 guesses', 'd3': 'g1 + its own guesser, 3 guesses', 'dq': 'd7, unsure guesses cut',
+         'dv': 'v1 + its own guesser, 7 guesses'}
+SAME = {'gp': 'g1', 'vp': 'v1', 'go': 'g1', 'v1': 'g1', 'u1': 'g1', 'd7': 'g1', 'd3': 'g1', 'dq': 'g1', 'dv': 'v1'}   # words compared; gp and vp must match
 MUST = ('gp', 'vp')
 
 
@@ -22,7 +24,7 @@ def read(name):
 
 partial = os.environ.get('PARTIAL') == '1'
 res = {'kit': 'hy4', 'commit': read('lamplight-commit.txt'), 'llama.cpp': read('upstream-commit.txt'), 'gpu': read('gpu.txt').splitlines()[:1], 'rows': {}}
-lines, bad, words = [], [], {}
+lines, bad, words, rounds = [], [], {}, {}
 if read('too-small.txt'):
     bad.append('the pod was too small'); lines.append(read('too-small.txt'))
 for r, what in STEPS.items():
@@ -48,10 +50,15 @@ for r, what in SPEED.items():
         continue
     g = lambda k, f: (p.get(k) or [{}])[-1].get(f) or 0
     words[r] = {k: p[k][-1]['content'] for k in p}
+    rounds[r] = p
     res['rows'][r] = {'write': [round(g(k, 'eng_gen_tps'), 1) for k in 'abc'], 'read': [round(g(k, 'eng_pp_tps')) for k in 'cd']}
     load = re.search(r'load_s (\d+)', read(f'{r}.meta.txt'))
     lines.append(f"{r}   {what:38} {'/'.join(f'{x:.1f}' for x in res['rows'][r]['write']):22} {' / '.join(map(str, res['rows'][r]['read'])):20} "
                  f"{load[1] if load else '?':8} {' '.join(read(f'{r}.mem.txt').split())}")
+for r in SPEED:
+    g = [(k, x[-1].get('draft_acc'), x[-1].get('draft_n')) for k, x in rounds.get(r, {}).items() if x[-1].get('draft_n')]
+    if g:
+        lines.append(f'{r}: guesses kept ' + ', '.join(f'{k} {a or 0} of {n}' for k, a, n in g))
 for r, ref in SAME.items():
     if r in words and ref in words:
         diff = [k for k in words[r] if words[r][k] != words[ref].get(k)]

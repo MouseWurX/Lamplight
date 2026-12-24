@@ -1740,6 +1740,9 @@ char * common_get_model_or_exit(int argc, char * argv[]) {
 
 common_context_seq_rm_type common_context_can_seq_rm(llama_context * ctx) {
     auto * mem = llama_get_memory(ctx);
+    if (llama_model_dfly_n_draft_max(llama_get_model(ctx)) > 0) {
+        return COMMON_CONTEXT_SEQ_RM_TYPE_PART; // Lamplight 0492: it reads the main brain's chat memory, nothing of its own to remove
+    }
     if (mem == nullptr) {
         return COMMON_CONTEXT_SEQ_RM_TYPE_NO;
     }

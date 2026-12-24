@@ -2445,6 +2445,51 @@ struct llama_model_hy_v4 : public llama_model_base {
 };
 
 // hy_v4 iHC, gated MLA and sinks, with sparse and sliding-window layers, sandwich norms and latent routed experts
+class llama_kv_cache;
+
+// the weights keep the reference's interleaved rope pairs, the M-RoPE kernels need NeoX halves
+ggml_tensor * hy_v4_flash_rope_to_neox(ggml_context * ctx, ggml_tensor * x);
+
+// Lamplight 0492 dfly21: the guesser inside Hy4.1 flash, see llama-dfly.h
+struct llama_model_dfly : public llama_model_base {
+    llama_model_dfly(const struct llama_model_params & params) : llama_model_base(params) {}
+    void load_arch_hparams(llama_model_loader & ml) override;
+    void load_arch_tensors(llama_model_loader & ml) override;
+
+    // the main brain's cache of compressed keys, nullptr if it has none
+    static const llama_kv_cache * target_cache(llama_context * ctx_tgt);
+
+    // why this guesser can't work with that main brain, nullptr if it can
+    const char * check_target(llama_context * ctx_tgt) const;
+
+    // the most guesses of one block
+    uint32_t n_draft_max() const { return std::min(n_slots, hparams.dflash_block_size); }
+
+    ggml_tensor * fusion_enorm   = nullptr;
+    ggml_tensor * fusion_hnorm   = nullptr;
+    ggml_tensor * fusion_eh_proj = nullptr;
+    ggml_tensor * fusion_gate[3] = {};
+
+    ggml_tensor * corr_hnorm = nullptr;
+    ggml_tensor * corr_enorm = nullptr;
+    ggml_tensor * corr_gate  = nullptr;
+    ggml_tensor * corr_up    = nullptr;
+    ggml_tensor * corr_down  = nullptr;
+    ggml_tensor * corr_out   = nullptr;
+    ggml_tensor * corr_scale = nullptr;
+
+    ggml_tensor * conf   = nullptr;
+    ggml_tensor * conf_b = nullptr;
+
+    uint32_t n_slots = 0;
+
+    struct graph : public llm_graph_context {
+        graph(const llama_model & model, const llm_graph_params & params);
+    };
+
+    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+};
+
 struct llama_model_hy_v4_flash : public llama_model_base {
     llama_model_hy_v4_flash(const struct llama_model_params & params) : llama_model_base(params) {}
     void load_arch_hparams(llama_model_loader & ml) override;
@@ -2492,6 +2537,8 @@ struct llama_model_hy_v4_flash : public llama_model_base {
                 ggml_tensor * hc_fn,
                 ggml_tensor * hc_scale,
                 ggml_tensor * hc_base) const;
+
+        ggml_tensor * inp_out_ids = nullptr;
 
         ggml_tensor * build_attention(
                 const llama_model & model,

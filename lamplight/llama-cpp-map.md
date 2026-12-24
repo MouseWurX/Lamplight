@@ -129,6 +129,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/models/aion.cpp`, `src/models/qwen3.cpp` Aion Instruct (0468).
 - `src/models/dory2.cpp` Dory 2.0, `src/models/delta-net-base.cpp` and `ggml/src/{ggml-cpu/ops.cpp,ggml-cuda/gated_delta_net.cu,ggml-vulkan/vulkan-shaders/gated_delta_net.comp}` its 64 x 32 delta-net state (0487); `tools/imatrix/imatrix.cpp` its loop matrices (0488).
 - `src/models/hy-v4-flash.cpp` Hy4 flash and Hy4.1 flash, its word table's read-ahead in `src/llama-prompt-prefetch.cpp`, its pictures in `tools/mtmd/models/hy-v4.cpp`, where squeezed per-head matrices may live in `src/llama-model-loader.cpp` (0490).
+- `src/models/dfly.cpp`, `src/llama-dfly.h` Hy4.1 flash's guesser DFly 2.1, run by `src/llama-context.cpp` `dfly_draft` on the picks `dfly_capture` keeps, `common/speculative.cpp` `draft-dfly` (0492).
 - `src/models/quark.cpp` Quark, its memory in `src/llama-model.cpp` (0474).
 - `src/models/domyn-edge.cpp` Domyn Edge 4B (0473).
 - `src/models/minicpm5-moe.cpp` MiniCPM5 MoE (0472).

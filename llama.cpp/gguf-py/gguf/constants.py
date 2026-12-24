@@ -778,6 +778,7 @@ class MODEL_ARCH(IntEnum):
     MISTRAL3         = auto()
     EAGLE3           = auto()
     DFLASH           = auto()
+    DFLY             = auto()
     MISTRAL4         = auto()
     MISTRAL_LARGE4   = auto()
     NEMOCHONK        = auto()
@@ -1519,6 +1520,20 @@ class MODEL_TENSOR(IntEnum):
     ENGRAM_LOOKUP_NORM     = auto()
     ENGRAM_PRE_GAMMA       = auto()
     ENGRAM_HC_SCALE        = auto()
+    DFLY_FUSION_ENORM      = auto()
+    DFLY_FUSION_HNORM      = auto()
+    DFLY_FUSION_EH_PROJ    = auto()
+    DFLY_FUSION_GATE       = auto()
+    DFLY_FUSION_GATE1      = auto()
+    DFLY_FUSION_GATE2      = auto()
+    DFLY_CORR_HNORM        = auto()
+    DFLY_CORR_ENORM        = auto()
+    DFLY_CORR_GATE         = auto()
+    DFLY_CORR_UP           = auto()
+    DFLY_CORR_DOWN         = auto()
+    DFLY_CORR_OUT          = auto()
+    DFLY_CORR_SCALE        = auto()
+    DFLY_CONF              = auto()
     DFLASH_ATTN_CONV_BASE  = auto()
     DFLASH_ATTN_CONV_PROJ  = auto()
     DFLASH_FFN_CONV_BASE   = auto()
@@ -1758,6 +1773,7 @@ MODEL_ARCH_NAMES: dict[MODEL_ARCH, str] = {
     MODEL_ARCH.MISTRAL3:         "mistral3",
     MODEL_ARCH.EAGLE3:           "eagle3",
     MODEL_ARCH.DFLASH:           "dflash",
+    MODEL_ARCH.DFLY:             "dfly",
     MODEL_ARCH.MISTRAL4:         "mistral4",
     MODEL_ARCH.MISTRAL_LARGE4:   "mistral-large4",
     MODEL_ARCH.NEMOCHONK:        "nemochonk",
@@ -2537,6 +2553,20 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.ENGRAM_LOOKUP_NORM:        "blk.{bid}.engram_lookup_norm",
     MODEL_TENSOR.ENGRAM_PRE_GAMMA:          "blk.{bid}.engram_pre_gamma",
     MODEL_TENSOR.ENGRAM_HC_SCALE:           "blk.{bid}.engram_hc_scale",
+    MODEL_TENSOR.DFLY_FUSION_ENORM:         "fusion.enorm",
+    MODEL_TENSOR.DFLY_FUSION_HNORM:         "fusion.hnorm",
+    MODEL_TENSOR.DFLY_FUSION_EH_PROJ:       "fusion.eh_proj",
+    MODEL_TENSOR.DFLY_FUSION_GATE:          "fusion.gate",
+    MODEL_TENSOR.DFLY_FUSION_GATE1:         "fusion.gate1",
+    MODEL_TENSOR.DFLY_FUSION_GATE2:         "fusion.gate2",
+    MODEL_TENSOR.DFLY_CORR_HNORM:           "corr.hidden_norm",
+    MODEL_TENSOR.DFLY_CORR_ENORM:           "corr.embed_norm",
+    MODEL_TENSOR.DFLY_CORR_GATE:            "corr.ffn_gate",
+    MODEL_TENSOR.DFLY_CORR_UP:              "corr.ffn_up",
+    MODEL_TENSOR.DFLY_CORR_DOWN:            "corr.ffn_down",
+    MODEL_TENSOR.DFLY_CORR_OUT:             "corr.output",
+    MODEL_TENSOR.DFLY_CORR_SCALE:           "corr.slot_scale",
+    MODEL_TENSOR.DFLY_CONF:                 "confidence",
     MODEL_TENSOR.DFLASH_ATTN_CONV_BASE:     "blk.{bid}.attn_conv_base",
     MODEL_TENSOR.DFLASH_ATTN_CONV_PROJ:     "blk.{bid}.attn_conv_proj",
     MODEL_TENSOR.DFLASH_FFN_CONV_BASE:      "blk.{bid}.ffn_conv_base",
@@ -6534,6 +6564,39 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.D2T,
         MODEL_TENSOR.CAND_DOWN,
         MODEL_TENSOR.CAND_UP,
+    ],
+    MODEL_ARCH.DFLY: [
+        MODEL_TENSOR.OUTPUT_NORM,
+        MODEL_TENSOR.ATTN_NORM,
+        MODEL_TENSOR.ATTN_SINKS,
+        MODEL_TENSOR.ATTN_Q_A,
+        MODEL_TENSOR.ATTN_Q_A_NORM,
+        MODEL_TENSOR.ATTN_Q_B,
+        MODEL_TENSOR.ATTN_KV_A_MQA,
+        MODEL_TENSOR.ATTN_KV_A_NORM,
+        MODEL_TENSOR.ATTN_K_B,
+        MODEL_TENSOR.ATTN_V_B,
+        MODEL_TENSOR.ATTN_OUT,
+        MODEL_TENSOR.ATTN_GATE,
+        MODEL_TENSOR.ATTN_POST_NORM,
+        MODEL_TENSOR.FFN_NORM,
+        MODEL_TENSOR.FFN_GATE,
+        MODEL_TENSOR.FFN_DOWN,
+        MODEL_TENSOR.FFN_UP,
+        MODEL_TENSOR.DFLY_FUSION_ENORM,
+        MODEL_TENSOR.DFLY_FUSION_HNORM,
+        MODEL_TENSOR.DFLY_FUSION_EH_PROJ,
+        MODEL_TENSOR.DFLY_FUSION_GATE,
+        MODEL_TENSOR.DFLY_FUSION_GATE1,
+        MODEL_TENSOR.DFLY_FUSION_GATE2,
+        MODEL_TENSOR.DFLY_CORR_HNORM,
+        MODEL_TENSOR.DFLY_CORR_ENORM,
+        MODEL_TENSOR.DFLY_CORR_GATE,
+        MODEL_TENSOR.DFLY_CORR_UP,
+        MODEL_TENSOR.DFLY_CORR_DOWN,
+        MODEL_TENSOR.DFLY_CORR_OUT,
+        MODEL_TENSOR.DFLY_CORR_SCALE,
+        MODEL_TENSOR.DFLY_CONF,
     ],
     MODEL_ARCH.DFLASH: [
         MODEL_TENSOR.ATTN_POST_NORM,

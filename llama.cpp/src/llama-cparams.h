@@ -115,6 +115,8 @@ struct llama_cparams {
     ggml_backend_sched_eval_callback cb_eval;
     void * cb_eval_user_data;
 
+    std::vector<int32_t> dfly_layers; // Lamplight 0492: layers whose picked cells a DFly guesser reads, empty = no guesser
+
     llama_context * ctx_other;
 
     // context whose h_nextn device buffer holds the state rows of a batch, see llama_set_ctx_state_src()
