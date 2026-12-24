@@ -7,9 +7,11 @@ row  engine                                 write tok/s a/b/c      read tok/s c 
 g1   Lamplight CUDA, GUPPI                  21.4/22.9/20.3         337 / 592            48       44426 MiB, 46068 MiB MemAvailable: 797349652 kB
 n1   g1, one chat slot                      21.5/23.0/20.4         329 / 579            50       44432 MiB, 46068 MiB MemAvailable: 800317272 kB
 s5   g1, reading in steps of 512            21.5/22.9/20.3         325 / 611            45       44426 MiB, 46068 MiB MemAvailable: 800419152 kB
+v1   Lamplight Vulkan, GUPPI                13.3/13.9/13.1         294 / 342            53       43176 MiB, 46068 MiB MemAvailable: 797679476 kB
 u1   llama.cpp, its own expert cache        25.4/26.7/24.2         412 / 685            41       43852 MiB, 46068 MiB MemAvailable: 800335336 kB
 words n1 next to g1: all the same
 words s5 next to g1: all the same
+words v1 next to g1: different on a, b, c
 words u1 next to g1: different on a, b, c
 g1: .918.468 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 994 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 2645 ms
 g1: 2.44.819.155 I llama_moe_cache: ubatch <= 8: hits = 628332, misses = 449783 (0 on the CPU), hit rate = 58.28%, uploaded = 993020.50 MiB
@@ -20,9 +22,14 @@ n1: 0.47.216.676 I impl:      CUDA0 MoE cache size =  4228.54 MiB for 46017.00 M
 s5: .890.946 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 994 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 2617 ms
 s5: 2.40.467.154 I llama_moe_cache: ubatch <= 8: hits = 628332, misses = 449783 (0 on the CPU), hit rate = 58.28%, uploaded = 993020.50 MiB
 s5: 0.43.789.699 I impl:      CUDA0 MoE cache size =  4197.78 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
+v1: .603.048 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 984 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 14295 MiB room on the card(s) after a 1024 MiB margin; planned in 2282 ms
+v1: 4.05.036.599 I llama_moe_cache: ubatch <= 8: hits = 338307, misses = 738670 (0 on the CPU), hit rate = 31.41%, uploaded = 1624285.58 MiB
+v1: 0.26.656.683 I impl:    Vulkan0 MoE cache size =  1264.76 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
+v1: 0.26.307.058 W llama_ram_register: !!! LLAMA_MOE_REGISTER_RAM NOT USED: Vulkan0 can't register host memory
 u1: 2.19.668.778 I llama_moe_cache: ubatch <= 8: hits = 697474, misses = 379466 (0 on the CPU), hit rate = 64.76%, uploaded = 841079.25 MiB
 u1: 0.39.186.214 I impl:      CUDA0 MoE cache size =  4064.92 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
 g1: graphs kept from word to word 1617
 n1: graphs kept from word to word 1617
 s5: graphs kept from word to word 1617
+v1: graphs kept from word to word 1616
 u1: graphs kept from word to word 1616
