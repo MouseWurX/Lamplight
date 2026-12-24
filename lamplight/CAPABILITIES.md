@@ -73,7 +73,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
 - [Brain families and file types](#brain-families-and-file-types) (36)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (77)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (78)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (25)
 - [Server and API](#server-and-api) (53)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
@@ -272,6 +272,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0436 moe-down-sum | off unless GGML_CUDA_MOE_DOWN_SUM=1. On CUDA an expert layer ended with two kernels: the down products of the picked experts, written to... | `GGML_CUDA_MOE_DOWN_SUM=1` | off | - | all | card | upstream #33745, FLYX, Avalon | next only |
 | 0438 expert-tiles | off unless GGML_CUDA_EXPERT_TILES=1. While reading a prompt on CUDA, the work on an expert's words is cut into tiles; the leftover tile of... | `GGML_CUDA_EXPERT_TILES=1` | off | - | all | card | upstream #34805 | next only |
 | 0472 minicpm5-moe | MiniCPM5 MoE | - | ? | - | all | not on a card yet | upstream #32644, #35397, #35450 | not in a commit (notes only) |
+| 0500 pinned-refused-honest | plain RAM handed back under the pinned name is counted as plain | - | on | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Chat memory (KV cache) and context
 
@@ -520,7 +521,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0495 pin-live-align | 0423 moves tables that the file aligns at 32 bytes, and stands down only when one can move | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0497 pin-live-batch | pinned tables come home in one copy, as much as the room allows | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0498 pin-live-read | pinned tables come home by plain file reads, not through the map | - | ? | - | all | card | Lamplight | next only |
-| 0499 crash-report | Windows crashes write their code and stack to the server log (LLAMA_CRASH_REPORT=1, off) | `LLAMA_CRASH_REPORT=1`, `LLAMA_GUPPI_STATIC_EXPS=0` | off | - | all | card | Lamplight | not in a commit (notes only) |
+| 0499 crash-report | Windows crashes write their code and stack to the server log (LLAMA_CRASH_REPORT=1, off) | `LLAMA_CRASH_REPORT=1`, `LLAMA_GUPPI_STATIC_EXPS=0` | off | - | all | card | Lamplight | next only |
 
 ## Removed patches
 

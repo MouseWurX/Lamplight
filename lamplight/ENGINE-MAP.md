@@ -1845,6 +1845,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `common_init`.
 - **Tests:** none here (Windows only); the npc s2 rerun.
 
+### 0500-pinned-refused-honest: plain RAM handed back under the pinned name is counted as plain
+- **Where:** `src/llama-moe-cache.cpp` drive tier staging ring (`dr_stage_buf`, `dr_pinned`) and `rc_add_chunk` (`rc_pin_ok`, the "pinned / plain" count): `ggml_backend_buffer_get_type(buf) != host` -> refused.
+- **Key:** none (a fix).
+- **Words:** no change.
+- **Re-check on rebase:** ggml-cuda's host buffer fallback to `ggml_backend_cpu_buffer_type()`.
+- **Tests:** `lamplight/tests/moe-ram-cache.py`, `moe-drive.py`.
+
 ### 0498-pin-live-read: pinned tables come home by plain file reads, not through the map
 - **Where:** `src/llama-model.cpp` `llama_model::pin_take_back`: the worker reads each table from `pin_paths[idx]` at `offs` (`llama_file`, 4 threads, one file handle each), and falls back to the map; log lines "are read back from the brain's file" and "read back in". `tools/server/server-context.cpp` `guppi_tick` JSON `pin_copying`.
 - **Key:** 0423's.

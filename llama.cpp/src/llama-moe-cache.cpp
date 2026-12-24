@@ -4635,6 +4635,9 @@ struct llama_moe_cache::impl {
             ggml_backend_buffer_type_t host = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
             if (host != nullptr) {
                 dr_stage_buf.reset(ggml_backend_buft_alloc_buffer(host, dr_size));
+                if (dr_stage_buf && ggml_backend_buffer_get_type(dr_stage_buf.get()) != host) {
+                    dr_stage_buf.reset(); // Lamplight 0500: the driver refused and gave plain RAM under the pinned name
+                }
                 if (dr_stage_buf) {
                     dr_base = (uint8_t *) ggml_backend_buffer_get_base(dr_stage_buf.get());
                     dr_pinned = true;
@@ -5046,6 +5049,9 @@ struct llama_moe_cache::impl {
         *pinned = false;
         if (rc_pin_ok) {
             ch.buf.reset(ggml_backend_buft_alloc_buffer(rc_host, ch.bytes));
+            if (ch.buf && ggml_backend_buffer_get_type(ch.buf.get()) != rc_host) {
+                ch.buf.reset(); // Lamplight 0500: refused (Windows pins at most half of the RAM); plain RAM, counted as such
+            }
             if (ch.buf) {
                 base = (uint8_t *) ggml_backend_buffer_get_base(ch.buf.get());
                 *pinned = true;
