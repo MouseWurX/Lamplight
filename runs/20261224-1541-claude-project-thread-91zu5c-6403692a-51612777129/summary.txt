@@ -1,4 +1,4 @@
-RUNNING hy4 6403692 next to llama.cpp 3eb48dc NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 - kc, kv
+CHECK hy4 6403692 next to llama.cpp 3eb48dc NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 - kc, kv
 kc FAIL odds against llama.cpp, CUDA
    FAIL the reference's odds over 3072 words (KLD 0.042154, same top word 94.463%)
    1 FAILED
@@ -14,15 +14,18 @@ gc   g1, missed experts on the processor    11.7/10.2/11.5         303 / 539    
 v1   Lamplight Vulkan, GUPPI                9.9/10.4/9.9           272 / 326            52       43176 MiB, 46068 MiB MemAvailable: 920522172 kB
 u1   llama.cpp, its own expert cache        25.4/26.8/24.0         430 / 673            48       43852 MiB, 46068 MiB MemAvailable: 877182920 kB
 d7   g1 + its own guesser, 7 guesses        10.7/9.2/15.5          328 / 582            43       43908 MiB, 46068 MiB MemAvailable: 847548968 kB
+d3   g1 + its own guesser, 3 guesses        16.1/14.2/18.9         328 / 578            46       43909 MiB, 46068 MiB MemAvailable: 920313352 kB
 dq   d7, unsure guesses cut                 16.2/15.2/17.1         326 / 577            44       43908 MiB, 46068 MiB MemAvailable: 855142364 kB
 dv   v1 + its own guesser, 7 guesses        5.7/4.6/9.6            254 / 380            29       43230 MiB, 46068 MiB MemAvailable: 920390680 kB
 d7: guesses kept a 331 of 1255, b 286 of 1558, c 395 of 811, d 21 of 64
+d3: guesses kept a 303 of 621, b 261 of 747, c 345 of 498, d 19 of 35
 dq: guesses kept a 309 of 591, b 290 of 708, c 391 of 681, d 21 of 59
 dv: guesses kept a 324 of 1290, b 277 of 1627, c 401 of 767, d 21 of 64
 words gc next to g1: different on a, b, c
 words v1 next to g1: different on a, b, c
 words u1 next to g1: different on a, b, c
 words d7 next to g1: different on a, b, c
+words d3 next to g1: different on a, b, c
 words dq next to g1: different on a, b, c
 words dv next to v1: different on a, b, c
 g1: .351.105 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 994 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 2136 ms
@@ -34,6 +37,8 @@ v1: 4.47.471.689 I llama_moe_cache: ubatch <= 8: hits = 338307, misses = 738670 
 v1: 0.25.525.860 W llama_ram_register: !!! LLAMA_MOE_REGISTER_RAM NOT USED: Vulkan0 can't register host memory
 d7: 327.804 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 1185 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 3122 ms
 d7: 3.48.938.137 I llama_moe_cache: ubatch <= 8: hits = 251966, misses = 1318367 (0 on the CPU), hit rate = 16.05%, uploaded = 2908254.67 MiB
+d3: 280.400 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 1185 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13903 MiB room on the card(s) after a 1024 MiB margin; planned in 3082 ms
+d3: 3.07.721.986 I llama_moe_cache: ubatch <= 8: hits = 330920, misses = 849630 (0 on the CPU), hit rate = 28.03%, uploaded = 1873259.82 MiB
 dq: 529.454 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 1185 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 3319 ms
 dq: 3.08.210.542 I llama_moe_cache: ubatch <= 8: hits = 256615, misses = 871787 (0 on the CPU), hit rate = 22.74%, uploaded = 1922114.13 MiB
 dv: 472.547 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 1175 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 14293 MiB room on the card(s) after a 1024 MiB margin; planned in 3206 ms

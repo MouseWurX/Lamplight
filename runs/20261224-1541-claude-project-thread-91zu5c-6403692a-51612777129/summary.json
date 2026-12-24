@@ -1,0 +1,119 @@
+{
+ "kit": "hy4",
+ "commit": "6403692",
+ "llama.cpp": "3eb48dc",
+ "gpu": [
+  "NVIDIA L40S, 595.112.07, 46068 MiB, 8.9"
+ ],
+ "rows": {
+  "kc": {
+   "pass": false,
+   "lines": [
+    "FAIL the reference's odds over 3072 words (KLD 0.042154, same top word 94.463%)",
+    "1 FAILED"
+   ]
+  },
+  "pc": {
+   "pass": true,
+   "lines": [
+    "reference-picture: 364 words read with the picture: ''",
+    "PASS a picture: the reference's words (24 of 24, first word's log odds -0.0104 / -0.0099)"
+   ]
+  },
+  "kv": {
+   "pass": false,
+   "lines": [
+    "FAIL the reference's odds over 3072 words (KLD 0.037812, same top word 94.723%)",
+    "1 FAILED"
+   ]
+  },
+  "g1": {
+   "write": [
+    18.6,
+    19.8,
+    17.8
+   ],
+   "read": [
+    317,
+    558
+   ]
+  },
+  "gc": {
+   "write": [
+    11.7,
+    10.2,
+    11.5
+   ],
+   "read": [
+    303,
+    539
+   ]
+  },
+  "v1": {
+   "write": [
+    9.9,
+    10.4,
+    9.9
+   ],
+   "read": [
+    272,
+    326
+   ]
+  },
+  "u1": {
+   "write": [
+    25.4,
+    26.8,
+    24.0
+   ],
+   "read": [
+    430,
+    673
+   ]
+  },
+  "d7": {
+   "write": [
+    10.7,
+    9.2,
+    15.5
+   ],
+   "read": [
+    328,
+    582
+   ]
+  },
+  "d3": {
+   "write": [
+    16.1,
+    14.2,
+    18.9
+   ],
+   "read": [
+    328,
+    578
+   ]
+  },
+  "dq": {
+   "write": [
+    16.2,
+    15.2,
+    17.1
+   ],
+   "read": [
+    326,
+    577
+   ]
+  },
+  "dv": {
+   "write": [
+    5.7,
+    4.6,
+    9.6
+   ],
+   "read": [
+    254,
+    380
+   ]
+  }
+ }
+}
