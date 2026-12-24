@@ -1845,6 +1845,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `common_init`.
 - **Tests:** none here (Windows only); the npc s2 rerun.
 
+### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
+- **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
+- **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.
+- **Words:** follow the step size.
+- **Re-check on rebase:** `sched_reserve`'s n_tokens and the borrow block that also changes `n_ubatch`.
+- **Tests:** `lamplight/tests/moe-cache-fill.py`, `guppi.py` 0503 rows.
+
 ### 0502-rc-class-reserve: the RAM cache's size classes never move after their lists are made
 - **Where:** `src/llama-moe-cache.cpp` RAM cache setup (`rc_classes.reserve` before the class loop); `rc_class::pos` holds iterators into `rc_class::lru`.
 - **Key:** none (a fix).

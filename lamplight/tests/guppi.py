@@ -252,6 +252,11 @@ try:
         check('CUDA: LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS=all: no borrowed reading steps (0422)', nb(pla) and not bw(pla), pla.get('notes'))
         check('CUDA: LLAMA_GUPPI_CUDA_BORROW=1 borrows again (0422)', not nb(plb), plb.get('notes'))
         check('not CUDA: the plan keeps borrowing (0422)', not nb(home_at[1]), home_at[1].get('notes'))
+        # 0503: on CUDA with the experts in RAM the step may halve at load; LLAMA_GUPPI_STEP_SQUEEZE=0 keeps it
+        sq = lambda pl: any('the reading step halves at load' in n for n in pl.get('notes', []))
+        plq, _ = plan_at(home_at[0], {**cu, 'LLAMA_GUPPI_STEP_SQUEEZE': '0'})
+        check('CUDA, experts in RAM: the step may halve when the cache is squeezed (0503)', sq(pld) and sq(pla), pld.get('notes'))
+        check('CUDA: LLAMA_GUPPI_STEP_SQUEEZE=0 keeps the step; not CUDA: no halving (0503)', not sq(plq) and not sq(home_at[1]), plq.get('notes'))
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')
