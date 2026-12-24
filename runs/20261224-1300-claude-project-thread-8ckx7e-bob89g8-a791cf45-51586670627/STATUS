@@ -5,3 +5,14 @@ pin-fetch 13:01:11
 pin-run 13:01:12
 card size test: pod A, card NVIDIA GeForce RTX 3090, tiers t08-sim, cap $1.75, kit and Bob dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224, engine lamplight-55b12359, tool jobs all x 3
 result path: first live delta written (97f75c22be82); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: NVIDIA GeForce RTX 3090, 24576 MiB, 595.112.13, 8.6
+pod: 256 vCPU, 503 GB RAM, disk free 90G, rate $?/h, cap $1.75
+vulkan: no NVIDIA ICD file in the image; wrote one for the mounted driver /lib/x86_64-linux-gnu/libGLX_nvidia.so.0
+vulkan: NVIDIA GeForce RTX 3090, driver 595.112.13, 2 Vulkan device(s)
+vulkan: NOTE more than one Vulkan device; the engine uses the first, which must be the card (checked in each row)
+engine: the kit pins lamplight-55b12359 in this pod's Bob (Bob dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224 pins lamplight-55b12359)
+Bob 1.5.256 at dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224, engine pin MouseWurX/Lamplight lamplight-55b12359
+tool jobs per row: 12 job(s) x 3 run(s)
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+throttle reasons field: clocks_event_reasons.active
+t08-sim: simulated 8 GB: {"pid": 3212, "held_mib": 15936, "free_mib": 8189, "total_mib": 24126, "sim_mib": 8192.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA GeForce RTX 3090, 8192, 2
