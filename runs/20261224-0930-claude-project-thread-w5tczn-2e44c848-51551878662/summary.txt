@@ -31,6 +31,7 @@ cu-sg    GUPPI default, one card, guesser             108.3 / 67.0 / 109.1 / 167
          loaded guesser CUDA0: model 1950, ctx 42, cmp 2156 MiB
          the plan measured 22356 MiB for the card(s); the load holds 22156 MiB (-200)
          cards hold: 0, 22609 MiB | 1, 4 MiB
+vk-s0    one card, no guesser                         28.8 / 28.9 / 28.5 / 28.5                    15.6        25 / 693            -  -
 
 
 checks: nothing wrong
