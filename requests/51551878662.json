@@ -1,0 +1,13 @@
+{
+ "run": "51551878662",
+ "branch": "claude/project-thread-w5tczn",
+ "ref": "2e44c848c9b4b026d0bc3b001264ad9ce515708e",
+ "runs": "kit:dflash-split cu-t0 cu-tg cu-tp cu-sg vk-s0 vk-t0 vk-tg vk-tp vk-sg toy-cu toy-vk toy-vk32",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": false,
+ "max_price": 0.0,
+ "where": "auto",
+ "card": "a5000x2|3090x2|a40x2|a6000x2|4090x2|5090x2|l4x2@1.4",
+ "queued": "2026-12-24T09:30:39.334390+00:00"
+}
