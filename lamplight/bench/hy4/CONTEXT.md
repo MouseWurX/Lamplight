@@ -9,3 +9,4 @@
   `summary.json`, per row `<row>.json`, `<row>.notes.txt`, `<row>.log`.
 - **Rules:** bench only. The number to beat at 16 GB is Strata's published 36.8 tok/s (prose) and 37.5 (code) without guessing
   ahead, on the Q4_K_M file (`HY4_QUANT=Q4_K_M`, `Standin-Disk: 220`, `H4_NEED_GIB=110`).
+- **Stops:** the dispatcher deletes the pod at the cost cap; the kit starts no new row after `H4_MAX_MIN` (180) minutes.

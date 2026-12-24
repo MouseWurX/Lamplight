@@ -139,7 +139,11 @@ check() { # name bin steps: the engine test next to llama.cpp on CUDA, both with
 kernels() { # name bin device
   step "$1" 900 /bin/bash -c "set -e; '$2/test-backend-ops' -o LIGHTNING_INDEXER -b $3; '$2/test-backend-ops' -o TOP_K_MASK -b $3; '$2/test-llama-archs' -a '^hy_v4_flash\$'"
 }
-for r in $H4_ROWS; do case $r in *v|v*) [ "$HAVE_VK" = 1 ] || { echo "no Vulkan on this pod" > "$OUT/$r.fail.txt"; continue; };; esac; case $r in
+# a stop of the kit's own next to the dispatcher's (which ends the pod at the cost cap): no new row after H4_MAX_MIN minutes
+MAXM="${H4_MAX_MIN:-180}"
+for r in $H4_ROWS; do
+  if [ $((SECONDS / 60)) -ge "$MAXM" ]; then echo "not started: the kit's limit of $MAXM minutes" > "$OUT/$r.fail.txt"; phase "h4-time-up-$r"; continue; fi
+  case $r in *v|v*) [ "$HAVE_VK" = 1 ] || { echo "no Vulkan on this pod" > "$OUT/$r.fail.txt"; continue; };; esac; case $r in
   tc) kernels tc "$LC" CUDA0 ;;
   tv) kernels tv "$LV" Vulkan0 ;;
   kc) check kc "$LC" "kld" ;;
