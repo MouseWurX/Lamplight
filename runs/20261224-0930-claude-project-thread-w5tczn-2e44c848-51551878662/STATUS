@@ -3,3 +3,5 @@ host: cpu: Intel(R) Xeon(R) Gold 6342 CPU @ 2.80GHz; cores the pod sees: 96; cgr
 kit-dflash-split 09:31:07
 ds-setup 09:31:07
 ds-building 09:31:27
+ds-built 09:46:32
+run-cu-t0 09:46:33
