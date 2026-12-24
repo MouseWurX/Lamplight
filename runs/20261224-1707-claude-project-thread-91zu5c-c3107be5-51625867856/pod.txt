@@ -1,0 +1,4 @@
+pod dv6wdroxtru3w6
+price 1.09
+minutes 29.1
+spent_usd_about 0.53
