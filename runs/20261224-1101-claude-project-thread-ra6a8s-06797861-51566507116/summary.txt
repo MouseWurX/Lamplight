@@ -9,3 +9,12 @@ tc pass delta-net kernel checks, CUDA (exit 0)
    158/158 tests passed
 ac pass tiny random Dory 2.0, CUDA (exit 0)
    Summary: all 2 test(s) passed
+kc pass odds against the reference, CUDA (exit 0)
+   PASS 1 loops, per_loop: the reference's odds (KLD -0.0, same top word 100.0%)
+   PASS 2 loops, per_loop: the reference's odds (KLD 0.0, same top word 100.0%)
+   PASS 2 loops, last_loop: the reference's odds (KLD 0.0, same top word 100.0%)
+   PASS 4 loops, per_loop: the reference's odds (KLD 0.0, same top word 100.0%)
+   PASS 4 loops, last_loop: the reference's odds (KLD 0.0, same top word 100.0%)
+ic pass imatrix, CUDA (exit 0)
+   PASS imatrix: an entry for each of the 467 matrices (0 missing [])
+   PASS imatrix: every loop is summed (1024 rows in an input layer, 4096 in state_update)
