@@ -39,7 +39,7 @@ words = lambda w, n: ' '.join(f'{w}{i}' for i in range(n))
 port = 18510
 
 # one server: a write, a long read, a write, a long read again, then two or more chats at once
-def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2'), chats=0):
+def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2'), chats=0, shorts=0):
     global port
     port += 1
     log = os.path.join(WORK, f'srv-{port}.log')
@@ -60,6 +60,7 @@ def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2
                 if p.poll() is not None: break
                 time.sleep(0.5)
         outs = [post(words('word', 8), 40), post(words('long ', 300), 40), post(words('word', 8), 40), post(words('thing ', 260), 24)]
+        outs += [post(words(f'short{i} ', 6), 1) for i in range(shorts)]  # batches of about 26 tokens
         if chats:
             res = [None]*chats
             def one(i): res[i] = post(words(f'chat{i} ', 4 + 40*i), 24)
@@ -117,6 +118,17 @@ check('with borrowed reading it stands down', len(out) == 4 and LENT not in text
 # small batches that need more than was kept for them: it says so, stops lending, and the words stay
 out, text, _ = serve({**ON, 'LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB': '-3'})
 check('a small batch that needs more than was kept: more is kept, the same words', out == base and 'more is kept from now on' in text and text.count(LENT) > 1, (out, base, text[-600:]))
+
+# Lamplight 0515: with fewer slots than a layer has experts, a batch of 32 copies whole layers, and what that needs is no
+# longer kept free. Batches of such sizes that keep coming get it back
+SMALL = {'mib': '1', 'shorts': 12}
+b4, _, h4 = serve({}, **SMALL)
+for name, env in (('host plan', ON), ('in the graph', {**ON, **IG}), ('copied reads', {**ON, 'LLAMA_MOE_CACHE_READ_IN_PLACE': '0'})):
+    out, text, h = serve(env, **SMALL)
+    ref = b4 if name != 'copied reads' else serve({'LLAMA_MOE_CACHE_READ_IN_PLACE': '0'}, **SMALL)[0]
+    m = re.search(LENT + r'.*?for batches of up to (\d+) tokens', text)
+    check(f'few slots, {name}: lent for small batches only, the same words, more hits', out == ref and m is not None and int(m.group(1)) < 16 and h[0] > h4[0], (out == ref, m and m.group(0), h, h4, text[-600:]))
+    check(f'few slots, {name}: batches in between that keep coming get their room back', 'keep emptying the slots' in text or m is None, text[-600:])
 
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

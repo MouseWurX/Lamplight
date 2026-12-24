@@ -3507,28 +3507,54 @@ ggml_backend_t llama_context::moe_scratch_backend(size_t cache_size) const {
     return moe_cache->scratch_backend(cache_size);
 }
 
-// the bytes of the card's working memory that batches of up to 32 tokens need, 0 if nothing is to be lent
+// the bytes of the card's working memory that small batches need, 0 if nothing is to be lent
 size_t llama_context::moe_scratch_measure(uint32_t n_tokens, uint32_t n_seqs, const llama_memory_context_i * mctx) {
+    moe_scratch_from_32 = 0;
+    moe_scratch_tokens  = 32;
+    moe_scratch_between = 0;
     ggml_backend_t backend = n_tokens > 32 ? moe_scratch_backend(SIZE_MAX) : nullptr;
     if (backend == nullptr) {
         return 0;
     }
+    const char * mm = getenv("LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB"); // small graphs differ a little from the measured ones
     size_t need = 0;
-    for (uint32_t nt : { 32/n_seqs*n_seqs, n_seqs }) {
+    const auto measure = [&](uint32_t nt) {
         std::vector<size_t> sz(backend_ptrs.size(), 0);
         if (!graph_reserve(nt, n_seqs, std::max<uint32_t>(1, std::min(nt, cparams.n_outputs_max)), mctx, true, sz.data())) {
             LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_CACHE_SCRATCH NOT USED: couldn't measure a small batch\n", __func__);
-            return 0;
+            return false;
         }
         for (size_t i = 0; i < sz.size(); ++i) {
             if (backend_ptrs[i] == backend) {
                 need = std::max(need, sz[i]);
             }
         }
+        return true;
+    };
+    const auto kept = [&]() {
+        const double margin = mm != nullptr && *mm != 0 ? atof(mm)*1024*1024 : std::max(need/8.0, 16.0*1024*1024);
+        return GGML_PAD((size_t) std::max(1.0, need + margin), 4096); // a margin below 0 is for tests
+    };
+    // Lamplight 0515: a batch of 32 can pick more experts than a group of layers has slots. It then copies those layers
+    // whole, which is most of what it needs (Hy4.1 flash and Mistral 5 Nano at 16 GB: 500 to 900 MiB). Keep only what
+    // batches need that find a slot for every pick; bigger ones are rare while writing and run without the lent slots
+    const uint32_t fit = std::max(moe_cache->scratch_fit_tokens()/n_seqs*n_seqs, n_seqs);
+    if (!measure(n_seqs) || !measure(fit)) {
+        return 0;
     }
-    const char * mm = getenv("LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB"); // small graphs differ a little from the measured ones
-    const double margin = mm != nullptr && *mm != 0 ? atof(mm)*1024*1024 : std::max(need/8.0, 16.0*1024*1024);
-    return GGML_PAD((size_t) std::max(1.0, need + margin), 4096); // a margin below 0 is for tests
+    const size_t from = kept();
+    if (fit < 32/n_seqs*n_seqs) {
+        if (!measure(32/n_seqs*n_seqs)) {
+            return 0;
+        }
+        if (kept() > from) {
+            moe_scratch_from_32 = kept();
+            moe_scratch_tokens  = fit;
+        }
+    }
+    LLAMA_LOG_INFO("%s: small batches (up to %u tokens) keep %.2f MiB of the working memory, up to 32 tokens would need %.2f\n",
+            __func__, fit, from/1048576.0, std::max(from, kept())/1048576.0);
+    return from;
 }
 
 void llama_context::moe_scratch_begin(size_t from) {
@@ -3557,8 +3583,9 @@ void llama_context::moe_scratch_begin(size_t from) {
         LLAMA_LOG_INFO("%s: the working memory (%.2f MiB) has no room to lend: small batches keep %.2f MiB\n", __func__, all/1048576.0, from/1048576.0);
         return;
     }
-    moe_cache->scratch_begin(parts);
+    moe_cache->scratch_begin(parts, moe_scratch_tokens);
     moe_scratch_from    = moe_cache->scratch_on() ? from : 0;
+    moe_scratch_lent_tokens = moe_cache->scratch_tokens();
     moe_scratch_buffers = ggml_backend_sched_get_buffers_gen(sched.get());
 }
 
@@ -3697,10 +3724,36 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 
     const int64_t t_start_us = graph_times_every > 0 ? ggml_time_us() : 0;
 
-    // Lamplight 0511: lent again after moe_scratch_before_graph ended it
-    if (moe_cache && moe_scratch_from > 0 && !moe_cache->scratch_on() && ubatch.n_tokens <= 32) {
+    // Lamplight 0515: a batch of up to 32 tokens too big for the lent slots runs without them, so each layer is read the
+    // way it is without lending: a layer copied whole instead of read from its slots can round differently (Mistral 5
+    // Nano on CUDA, iq2-13). When such batches keep coming while writing (a guesser with long guesses, many chats), less
+    // is lent, so they fit too
+    if (moe_cache && moe_scratch_from > 0 && ubatch.n_tokens <= 32) {
+        if (ubatch.n_tokens <= moe_scratch_lent_tokens) {
+            moe_scratch_between = std::max(moe_scratch_between - 1, 0);
+        } else {
+            if (moe_cache->scratch_on()) {
+                synchronize();
+                moe_scratch_drop();
+            }
+            if (moe_scratch_from_32 > 0 && (moe_scratch_between += 4) >= 32) {
+                LLAMA_LOG_INFO("%s: batches of up to 32 tokens keep emptying the slots in the working memory: %.2f MiB are kept for them instead of %.2f\n",
+                        __func__, std::max(moe_scratch_from, moe_scratch_from_32)/1048576.0, moe_scratch_from/1048576.0);
+                moe_scratch_from        = std::max(moe_scratch_from, moe_scratch_from_32);
+                moe_scratch_from_32     = 0;
+                moe_scratch_tokens      = 32;
+                moe_scratch_lent_tokens = 32; // tried below; what fits is known then
+            }
+        }
+    }
+
+    // Lamplight 0511: lent again after it ended
+    if (moe_cache && moe_scratch_from > 0 && !moe_cache->scratch_on() && ubatch.n_tokens <= moe_scratch_lent_tokens) {
         synchronize();
         moe_scratch_begin(moe_scratch_from);
+        if (moe_cache->scratch_on() && ubatch.n_tokens > moe_scratch_lent_tokens) {
+            moe_scratch_drop();
+        }
         gf_res_prev_active = nullptr;
         graph_slots_drop();
     }
