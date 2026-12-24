@@ -86,5 +86,30 @@ toy-cu: ok, 0 FAIL lines
   word scores off by 0.00036, guesses by 7e-05, card against processor 0.0015
   word scores off by 0, guesses by 0, card against processor 0.0015
   word scores off by 1.2e-06, guesses by 6.6e-07, card against processor 0.0015
+toy-vk: ok, 0 FAIL lines
+  word scores off by 0.003, guesses by 0, card against processor 0.0021
+  word scores off by 0, guesses by 0, card against processor 0.0021
+  word scores off by 0.0006, guesses by 0, card against processor 0.0021
+  word scores off by 0.003, guesses by 0, card against processor 0.0027
+  word scores off by 0, guesses by 0, card against processor 0.0027
+  word scores off by 0.0006, guesses by 0, card against processor 0.0027
+  word scores off by 0.0057, guesses by 0.0038, card against processor 0.0098
+  word scores off by 0, guesses by 0, card against processor 0.0098
+  word scores off by 0.00068, guesses by 4.2e-06, card against processor 0.0098
+  word scores off by 0.0055, guesses by 0.0043, card against processor 0.0076
+  word scores off by 0, guesses by 0, card against processor 0.0076
+  word scores off by 0.00047, guesses by 0.00053, card against processor 0.0076
+  word scores off by 0.0037, guesses by 0.001, card against processor 0.0036
+  word scores off by 0, guesses by 0, card against processor 0.0036
+  word scores off by 0.00067, guesses by 1.3e-06, card against processor 0.0036
+  word scores off by 0.0037, guesses by 0.001, card against processor 0.0037
+  word scores off by 0, guesses by 0, card against processor 0.0037
+  word scores off by 0.00067, guesses by 1.4e-06, card against processor 0.0037
+  word scores off by 0.0027, guesses by 0.0015, card against processor 0.0024
+  word scores off by 0, guesses by 0, card against processor 0.0024
+  word scores off by 8.8e-06, guesses by 4e-06, card against processor 0.0024
+  word scores off by 0.0027, guesses by 0.0019, card against processor 0.0026
+  word scores off by 0, guesses by 0, card against processor 0.0026
+  word scores off by 8.8e-06, guesses by 4e-06, card against processor 0.0026
 
 checks: nothing wrong
