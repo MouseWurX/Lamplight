@@ -1,0 +1,11 @@
+RUNNING dory2 0679786 NVIDIA GeForce RTX 4090, 595.112.13, 24564 MiB, 8.9
+tc pass delta-net kernel checks, CUDA (exit 0)
+   GATED_DELTA_NET(type=f32,head_count=2,head_size=128,n_seq_tokens=4,n_seqs=2,v_repeat=2,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=1,permuted_k=0): not supported [CUDA0]
+   GATED_DELTA_NET(type=f32,head_count=2,head_size=128,n_seq_tokens=4,n_seqs=2,v_repeat=2,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=0,permuted_k=1): not supported [CUDA0]
+   GATED_DELTA_NET(type=f32,head_count=2,head_size=128,n_seq_tokens=65,n_seqs=2,v_repeat=2,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=1,permuted_k=0): not supported [CUDA0]
+   GATED_DELTA_NET(type=f32,head_count=2,head_size=128,n_seq_tokens=65,n_seqs=2,v_repeat=2,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=0,permuted_k=1): not supported [CUDA0]
+   GATED_DELTA_NET(type=f32,head_count=4,head_size=32,n_seq_tokens=3,n_seqs=1,v_repeat=1,permuted=0,kda=1,K=1,correlated=0,padded_v=0,padded_q=0,permuted_k=0,key_size=64): not supported [CUDA0]
+   GATED_DELTA_NET(type=f32,head_count=4,head_size=64,n_seq_tokens=3,n_seqs=1,v_repeat=1,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=0,permuted_k=0,key_size=32): not supported [CUDA0]
+   158/158 tests passed
+ac pass tiny random Dory 2.0, CUDA (exit 0)
+   Summary: all 2 test(s) passed

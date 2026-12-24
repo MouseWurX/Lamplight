@@ -3,3 +3,7 @@ host: cpu: AMD EPYC 75F3 32-Core Processor; cores the pod sees: 128; cgroup cpu.
 kit-dory2 11:02:09
 d2-setup 11:02:10
 d2-building 11:02:42
+d2-built 11:17:46
+run-tc 11:17:46
+run-ac 11:17:53
+run-kc 11:17:55
