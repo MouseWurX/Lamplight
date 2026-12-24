@@ -1,0 +1,13 @@
+{
+ "run": "51533531872",
+ "branch": "claude/project-thread-8ckx7e-bob89g8",
+ "ref": "e931d8772bf7b089f95f66fd7ec80cc9218f5340",
+ "runs": "kit:pinned",
+ "rows": "pin|https://raw.githubusercontent.com/MouseWurX/Bob/b252f1ea1525f3da91485b5f9ed55bfecb410e68/app/model-lab/forge/pod/tier/standin-run.sh|43632f0402b299b2f790d12c0510ea060fa5963bd32fed88d74efffcffe2f58c|standin-run.sh;bobkit|b252f1ea1525f3da91485b5f9ed55bfecb410e68;engine|lamplight-55b12359|aac9391c981ae2f321e1c93cc046b29ecd868aa23336833c04ade125c49247b1;tiers|t08-sim",
+ "cap": 1.75,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "auto",
+ "card": "a5000|3090@1.75",
+ "queued": "2026-12-24T07:37:12.151739+00:00"
+}
