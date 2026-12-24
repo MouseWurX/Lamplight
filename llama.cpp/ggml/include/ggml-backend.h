@@ -470,6 +470,17 @@ extern "C" {
     GGML_API ggml_backend_dev_t ggml_backend_meta_device(
         ggml_backend_dev_t * devs, size_t n_devs, ggml_backend_meta_get_split_state_t get_split_state, void * get_split_state_ud);
 
+    // Lamplight 0486: what a split puts on each of its cards, for the memory reports
+    // the number of cards behind a meta device or buffer type, 0 for any other
+    GGML_API size_t                     ggml_backend_meta_dev_n_cards (ggml_backend_dev_t dev);
+    GGML_API ggml_backend_dev_t         ggml_backend_meta_dev_card    (ggml_backend_dev_t dev, size_t index);
+    GGML_API size_t                     ggml_backend_meta_buft_n_cards(ggml_backend_buffer_type_t buft);
+    GGML_API ggml_backend_buffer_type_t ggml_backend_meta_buft_card   (ggml_backend_buffer_type_t buft, size_t index);
+    // the bytes a meta buffer holds on each card
+    GGML_API void ggml_backend_meta_buffer_card_sizes(ggml_backend_buffer_t buffer, size_t * sizes);
+    // the bytes the tensors of ctx would take on each card, without allocating anything
+    GGML_API void ggml_backend_meta_ctx_card_sizes(struct ggml_context * ctx, ggml_backend_buffer_type_t buft, size_t * sizes);
+
     //
     // Utils
     //

@@ -3507,7 +3507,10 @@ common_params common_base_params_to_speculative(const common_params & params) {
         // (the device list is null-terminated, so a single device means size 2)
         const size_t n_devs = std::count_if(params_spec.devices.begin(), params_spec.devices.end(),
                 [](ggml_backend_dev_t d) { return d != nullptr; });
-        if (n_devs == 1) {
+        // Lamplight 0483 (upstream #34901, Daniel Suárez Labena, open): -devd none is { nullptr }, an empty list is the
+        // target's devices; a draft on the processor has no devices to split over
+        const bool cpu_only = !params_spec.devices.empty() && n_devs == 0;
+        if (n_devs == 1 || (cpu_only && result.split_mode == LLAMA_SPLIT_MODE_TENSOR)) {
             result.split_mode = LLAMA_SPLIT_MODE_LAYER;
         }
 

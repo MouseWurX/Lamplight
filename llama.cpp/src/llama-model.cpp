@@ -566,6 +566,11 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
             // aliased cache slots cannot satisfy the meta-split invariants, so replicate all tensors
             return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, tensor, 0, 0};
         }
+        if (ud->model->arch == LLM_ARCH_DFLASH && hparams.lilicorr_layers > 0 && tensor_name.compare(0, 4, "blk.") == 0 &&
+                std::stoul(tensor_name.substr(4)) >= hparams.n_layer_all) {
+            // Lamplight 0482: the layers of the LiLiCorr head come after the draft's own; its attention mixes all heads
+            return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, tensor, 0, 0};
+        }
         if (is_dsv4) {
             if (std::regex_match(tensor_name, pattern_kv_cache) ||
                     std::regex_match(tensor_name, pattern_dsv4_state)) {
@@ -3220,14 +3225,11 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_model::memory_breakdown() con
     for (const auto & [ctx, bufs] : pimpl->ctxs_bufs) {
         if (no_alloc()) {
             GGML_ASSERT(bufs.size() == 1);
-            ggml_backend_buffer_t buf = bufs[0].get();
-            GGML_ASSERT(ggml_backend_buffer_get_base(buf) == nullptr);
-            ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf);
-            ret[buft] += ggml_backend_alloc_ctx_tensors_from_buft_size(ctx.get(), buft);
+            llama_memory_bufs::add_breakdown(ret, ctx.get(), bufs[0].get(), /*no_alloc =*/ true);
         } else {
             for (const auto & buf : bufs) {
                 // GGML_ASSERT(ggml_backend_buffer_get_base(buf.get()) != nullptr); // multi_buffer does not have a defined base
-                ret[ggml_backend_buffer_get_type(buf.get())] += ggml_backend_buffer_get_size(buf.get());
+                llama_memory_bufs::add_breakdown(ret, ctx.get(), buf.get(), /*no_alloc =*/ false);
             }
         }
     }
