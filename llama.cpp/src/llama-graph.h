@@ -405,6 +405,9 @@ struct llm_attn_mask {
     ggml_tensor * rows = nullptr; // I32 [n_kv_rows, n_slices]
     uint32_t      n_kv = 0;
 
+    // Lamplight 0494: made where cell lists (rows) are possible. The plain masks (dsa, iswa, msa, hybrid) never use them
+    bool may_rows = false;
+
     // fill every token of a sequence with the mask row of its first token (dspark draft blocks)
     bool block_uniform = false;
 
