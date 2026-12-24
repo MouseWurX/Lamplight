@@ -1065,7 +1065,7 @@ struct llama_model {
     // Lamplight 0423: expert tables in buffers of their own (LLAMA_PINNED_PIECES=1, --load-mode none), moved onto a
     // read-only map of the brain's file and back while running (llama_pin_experts_live). The caller has every backend
     // synchronized and nothing reading the tables; pin_to_map and pin_take_back return the bytes moved
-    struct pin_state_t { bool on = false; size_t home = 0, mapped = 0; int32_t n = 0, n_mapped = 0; bool copying = false; };
+    struct pin_state_t { bool on = false; size_t home = 0, movable = 0, mapped = 0; int32_t n = 0, n_mapped = 0; bool copying = false; };
     pin_state_t pin_state() const;
     size_t pin_to_map(size_t bytes, std::string & why);
     size_t pin_take_back(size_t bytes, bool may_swap, std::string & why); // may_swap: the caller synchronized

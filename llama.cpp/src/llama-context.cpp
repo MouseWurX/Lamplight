@@ -7840,7 +7840,7 @@ llama_pin_live llama_pin_experts_live(llama_context * ctx, int64_t mib) {
     if (mib < 0) {
         const size_t want = (size_t) (-mib) << 20;
         size_t moved = 0;
-        if (rg_on > 0 || model.pin_state().on) {
+        if (rg_on > 0 || model.pin_state().movable > 0) { // nothing that can move: no stand-down either
             quiet();
             if (mc) {
                 mc->in_graph_pause(true); // before the move: its state comes back while the tables are still pinned
@@ -7855,7 +7855,7 @@ llama_pin_live llama_pin_experts_live(llama_context * ctx, int64_t mib) {
                 why = "no registered run of ours to let go (the driver had them before us)";
             }
         }
-        if (moved < want && model.pin_state().on) {
+        if (moved < want && model.pin_state().movable > 0) {
             const size_t m = model.pin_to_map(want - moved, why);
             moved += m;
             if (m > 0) {
@@ -7894,7 +7894,8 @@ llama_pin_live llama_pin_experts_live(llama_context * ctx, int64_t mib) {
         mc->in_graph_pause(false);
     }
     r.on         = on;
-    r.home_mib   = (int64_t) ((st.home + rg_on) >> 20);
+    r.home_mib   = (int64_t) ((st.movable + rg_on) >> 20);
+    r.stuck_mib  = (int64_t) ((st.home - st.movable) >> 20);
     r.mapped_mib = (int64_t) ((st.mapped + rg_off) >> 20);
     r.n_pieces   = st.n + rg_n;
     r.n_mapped   = st.n_mapped + rg_nr;

@@ -1332,13 +1332,14 @@ extern "C" {
     // are registered again, one run a call; the fields below count them with the tables.
     struct llama_pin_live {
         bool    on;           // the brain loaded in pieces, or experts registered in RAM
-        int64_t home_mib;     // in buffers of their own now
+        int64_t home_mib;     // in buffers of their own now, that can move
         int64_t mapped_mib;   // read from the file map now
         int64_t changed_mib;  // moved to the map (-) or put back (+) by this call
         int32_t n_pieces;     // expert tables in pieces
         int32_t n_mapped;     // of them on the map now
         bool    copying;      // a table is being copied back
         char    why[96];      // when nothing changed: why
+        int64_t stuck_mib;    // in buffers of their own that can't move (off the file's alignment, changed at load)
     };
     LLAMA_API struct llama_pin_live llama_pin_experts_live(struct llama_context * ctx, int64_t mib);
 

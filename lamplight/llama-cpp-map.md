@@ -121,7 +121,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-context.cpp` `decode`, `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp` (0464): fixes from newer llama.cpp.
 - `src/llama-context.cpp` `set_embeddings_layer_inp_attn`, `src/models/qwen4exp.cpp` layer loop, `common/speculative.cpp`, `conversion/qwen.py` (0465): DFlash drafts that read the attention input.
 - `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`); since 0422 Mistral 5 Nano too (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`).
-- `src/llama-model.cpp` loader host-buffer branch, `include/llama.h` `llama_pin_experts_live`, `src/llama-context.cpp`, `src/llama-moe-cache.cpp` (0109 runs let go), GUPPI tick (0423): pinned and registered experts give RAM back under GUPPI's free line.
+- `src/llama-model.cpp` loader host-buffer branch, `include/llama.h` `llama_pin_experts_live`, `src/llama-context.cpp`, `src/llama-moe-cache.cpp` (0109 runs let go), GUPPI tick (0423): pinned and registered experts give RAM back under GUPPI's free line; 0495 fixes the alignment check.
 - `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp`, `src/llama-context.cpp` a guesser in the main brain's compute buffers, `tools/server/server-guppi.cpp` its count (0466) and where it is on (0475).
 - `ggml/src/ggml-vulkan/vulkan-shaders/gated_delta_net_cm2_v2.comp` newer delta-net shader for RTX cards, `GGML_VK_GDN_CM2_V2` (0467).
 - `src/models/aion.cpp`, `src/models/qwen3.cpp` Aion Instruct (0468).
