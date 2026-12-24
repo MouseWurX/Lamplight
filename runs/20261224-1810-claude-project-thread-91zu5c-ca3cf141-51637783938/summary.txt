@@ -1,7 +1,13 @@
 RUNNING hy4 ca3cf14 next to llama.cpp 3eb48dc NVIDIA L40S, 595.112.07, 46068 MiB, 8.9
 row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
 g1   Lamplight CUDA, GUPPI                  21.4/22.9/20.2         204 / 504            57       44426 MiB, 46068 MiB MemAvailable: 876630636 kB
+sl   g1, reading memory lent to the expert cache 22.8/24.4/21.5         262 / 485            49       44426 MiB, 46068 MiB MemAvailable: 879908756 kB
+words sl next to g1: all the same
 g1: .753.674 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 994 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 2566 ms
 g1: 3.04.587.666 I llama_moe_cache: ubatch <= 8: hits = 628332, misses = 449783 (0 on the CPU), hit rate = 58.28%, uploaded = 993020.50 MiB
 g1: 0.54.964.458 I impl:      CUDA0 MoE cache size =  4197.78 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
+sl: .742.097 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 994 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 2559 ms
+sl: 2.49.847.687 I llama_moe_cache: ubatch <= 8: hits = 679695, misses = 398420 (0 on the CPU), hit rate = 63.04%, uploaded = 881968.08 MiB
+sl: 0.46.918.907 I impl:      CUDA0 MoE cache size =  4197.78 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
 g1: graphs kept from word to word 1617
+sl: graphs kept from word to word 1617
