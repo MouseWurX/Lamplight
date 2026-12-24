@@ -77,7 +77,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (25)
 - [Server and API](#server-and-api) (53)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
-- [Loading, RAM and power](#loading-ram-and-power) (12)
+- [Loading, RAM and power](#loading-ram-and-power) (13)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (23)
 - [Other](#other) (57)
 - [Removed patches](#removed-patches) (8)
@@ -433,6 +433,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0393 ram-cache-pressure | the RAM cache gives RAM back by itself mid-step (LLAMA_MOE_RAM_CACHE_FREE_MIB) | `LLAMA_GUPPI_RAM_CACHE_LIVE=0`, `LLAMA_MOE_RAM_CACHE_FREE_MIB`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_CACHE_HOLD_MS`, `LLAMA_MOE_RAM_CACHE_FREE_TEST_AVAIL_MIB` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0394 ram-cache-pressure-log | 0393's report line once per give-back | - | ? | - | all | card | Lamplight | next only |
 | 0479 table-window-maps | the word-table window stays one mapping (on with 0030) | `LLAMA_TABLE_DIRECT=1` | off (its key turns it on) | - | all | tests only (no card noted) | Lamplight | next only |
+| 0502 rc-class-reserve | the RAM cache's size classes never move after their lists are made | - | on | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Tools, maps and test kits
 
@@ -523,7 +524,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0497 pin-live-batch | pinned tables come home in one copy, as much as the room allows | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0498 pin-live-read | pinned tables come home by plain file reads, not through the map | - | ? | - | all | card | Lamplight | next only |
 | 0499 crash-report | Windows crashes write their code and stack to the server log (LLAMA_CRASH_REPORT=1, off) | `LLAMA_CRASH_REPORT=1`, `LLAMA_GUPPI_STATIC_EXPS=0` | off | - | all | card | Lamplight | next only |
-| 0501 pin-live-swap | tables read back go in place without waiting for more room | `LLAMA_PIN_TEST_READ_MS` | ? | - | all | card | Lamplight | not in a commit (notes only) |
+| 0501 pin-live-swap | tables read back go in place without waiting for more room | `LLAMA_PIN_TEST_READ_MS` | ? | - | all | card | Lamplight | next only |
 
 ## Removed patches
 
