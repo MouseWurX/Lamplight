@@ -1,0 +1,14 @@
+{
+ "run": "51612866836",
+ "branch": "claude/project-thread-91zu5c",
+ "ref": "553e2d93729d5a9830b6b0f3caa1068b95ad247d",
+ "runs": "kit:hy4 g1 u1 gc kc pc kv",
+ "rows": "",
+ "cap": 2.0,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "l40s",
+ "disk": 180,
+ "queued": "2026-12-24T15:38:00.556636+00:00"
+}
