@@ -190,7 +190,11 @@ public:
     ggml_backend_t scratch_backend(size_t cache_size) const;
     // the working memory's free parts are the cache's until scratch_end(). Between them no graph may use those parts
     // unless scratch_lose() was called first
-    void scratch_begin(const std::vector<scratch_part> & parts);
+    // max_tokens: the biggest batch the parts were kept free of
+    void scratch_begin(const std::vector<scratch_part> & parts, uint32_t max_tokens);
+    // Lamplight 0515: the biggest batch, up to 32 tokens, that reads every cached layer from its slots. A bigger one copies
+    // whole layers of the groups with too few slots into the working memory
+    uint32_t scratch_fit_tokens() const;
     void scratch_end();
     bool scratch_on() const;
     // the biggest batch whose graph reads the lent slots
