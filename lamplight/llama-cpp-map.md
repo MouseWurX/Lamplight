@@ -126,6 +126,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-vulkan/vulkan-shaders/gated_delta_net_cm2_v2.comp` newer delta-net shader for RTX cards, `GGML_VK_GDN_CM2_V2` (0467).
 - `src/models/aion.cpp`, `src/models/qwen3.cpp` Aion Instruct (0468).
 - `src/models/dory2.cpp` Dory 2.0, `src/models/delta-net-base.cpp` and `ggml/src/{ggml-cpu/ops.cpp,ggml-cuda/gated_delta_net.cu,ggml-vulkan/vulkan-shaders/gated_delta_net.comp}` its 64 x 32 delta-net state (0487); `tools/imatrix/imatrix.cpp` its loop matrices (0488).
+- `src/models/hy-v4-flash.cpp` Hy4 flash and Hy4.1 flash, its word table's read-ahead in `src/llama-prompt-prefetch.cpp`, its pictures in `tools/mtmd/models/hy-v4.cpp`, where squeezed per-head matrices may live in `src/llama-model-loader.cpp` (0490).
 - `src/models/quark.cpp` Quark, its memory in `src/llama-model.cpp` (0474).
 - `src/models/domyn-edge.cpp` Domyn Edge 4B (0473).
 - `src/models/minicpm5-moe.cpp` MiniCPM5 MoE (0472).
