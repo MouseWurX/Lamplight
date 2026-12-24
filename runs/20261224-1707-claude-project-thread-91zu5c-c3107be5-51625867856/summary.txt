@@ -4,3 +4,7 @@ ks pass llama.cpp against itself, only the step changed
 kc pass odds against llama.cpp, CUDA
    PASS the reference's odds over 3072 words (KLD 0.042154, same top word 94.463%; passes under 0.0627 and over 92.0%)
 row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
+u1   llama.cpp, its own expert cache        25.4/26.7/24.2         412 / 685            41       43852 MiB, 46068 MiB MemAvailable: 800335336 kB
+u1: 2.19.668.778 I llama_moe_cache: ubatch <= 8: hits = 697474, misses = 379466 (0 on the CPU), hit rate = 64.76%, uploaded = 841079.25 MiB
+u1: 0.39.186.214 I impl:      CUDA0 MoE cache size =  4064.92 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
+u1: graphs kept from word to word 1616
