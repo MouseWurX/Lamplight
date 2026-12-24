@@ -1,2 +1,10 @@
-RUNNING hy4 41be14f next to llama.cpp  NVIDIA L40S, 595.112.07, 46068 MiB, 8.9
+RUNNING hy4 41be14f next to llama.cpp  NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 - kc
+tc pass kernel and tiny-brain checks, CUDA
+   2/2 backends passed
+   2/2 backends passed
+   Summary: all 2 test(s) passed
+kc FAIL odds against llama.cpp, CUDA
+   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
