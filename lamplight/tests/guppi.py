@@ -690,6 +690,12 @@ try:
               'LLAMA_GUPPI_VK_PINNED_DEFAULT=0 keeps Vulkan mapped unless LLAMA_GUPPI_PINNED=1',
               pin(plpd) and igr(plpd) and not spare(plpd) and pin(plpv) and spare(plpv) and pin(plpvm) and not spare(plpvm) and not pin(plpv0) and pin(plpv1),
               (plpd.get('notes'), plpv.get('notes'), plpv0.get('notes'), plpv1.get('notes')))
+        # 0496: past the driver's pinning cap (Windows: half of the RAM) the in-graph lookup stays off; the pinned load stays
+        plcap, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_PIN_CAP_MIB': '100'})
+        plcap2, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_PIN_CAP_MIB': '1000000'})
+        check('0496: experts past the pinning cap: pinned, no in-graph lookup, a note says why; under the cap the lookup is on',
+              pin(plcap) and not igr(plcap) and any('in-graph lookup stays off' in n for n in plcap.get('notes', [])) and pin(plcap2) and igr(plcap2),
+              (plcap.get('notes'), plcap2.get('notes')))
         plpm, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1'}, ('-np', '1', '-lm', 'mmap'))
         plpg, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1', 'LLAMA_GUPPI_IN_GRAPH': '0'})
         plps, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_PINNED': '1'})

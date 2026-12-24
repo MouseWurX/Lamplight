@@ -2391,6 +2391,11 @@ static ggml_backend_buffer_t ggml_backend_cuda_host_buffer_type_alloc_buffer(ggm
 
     if (ptr == nullptr) {
         // fallback to cpu buffer
+        // Lamplight 0496: said out loud; the card can't read this part at its host address (0366's in-graph lookup)
+        // and its uploads are not asynchronous. On Windows the driver pins at most half of the RAM.
+        if (!ggml_cuda_pinned_memory_disabled() && size > 0) {
+            GGML_LOG_WARN("%s: !!! %.2f MiB of pinned memory refused by the driver: plain RAM instead\n", __func__, size/1024.0/1024.0);
+        }
         return ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), size);
     }
 
