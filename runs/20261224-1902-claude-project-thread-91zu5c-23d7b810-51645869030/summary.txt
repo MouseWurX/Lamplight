@@ -1,2 +1,7 @@
 RUNNING hy4 23d7b81 next to llama.cpp 3eb48dc NVIDIA L40S, 595.112.13, 46068 MiB, 8.9
 row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
+g1   Lamplight CUDA, GUPPI                  19.7/21.1/18.5         342 / 563            30       44424 MiB, 46068 MiB MemAvailable: 961158772 kB
+g1: .762.184 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 994 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 3486 ms
+g1: 2.37.561.019 I llama_moe_cache: ubatch <= 8: hits = 628332, misses = 449783 (0 on the CPU), hit rate = 58.28%, uploaded = 993020.50 MiB
+g1: 0.27.981.386 I impl:      CUDA0 MoE cache size =  4197.78 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
+g1: graphs kept from word to word 1617
