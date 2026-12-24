@@ -439,6 +439,11 @@ private:
     size_t         moe_scratch_from    = 0; // small batches use less of the card's working memory than this
     uint64_t       moe_scratch_buffers = 0; // the working memory the slots lie in
     int            moe_scratch_tries   = 0; // how many more times a small batch may need more than was kept
+    // Lamplight 0515: what batches of up to 32 tokens need, when less was kept (from) for smaller ones only, and how often
+    // batches between the two emptied the slots
+    size_t         moe_scratch_from_32 = 0;
+    uint32_t       moe_scratch_tokens  = 32; // the biggest batch from was measured with
+    int            moe_scratch_between = 0;
     void           moe_scratch_drop();
     ggml_backend_t moe_scratch_backend(size_t cache_size) const;
     size_t         moe_scratch_measure(uint32_t n_tokens, uint32_t n_seqs, const llama_memory_context_i * mctx);

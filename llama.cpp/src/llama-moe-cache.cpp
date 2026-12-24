@@ -4496,7 +4496,18 @@ struct llama_moe_cache::impl {
         return res;
     }
 
-    void sl_begin(const std::vector<llama_moe_cache::scratch_part> & parts) {
+    // Lamplight 0515: see scratch_fit_tokens
+    uint32_t sl_fit_tokens() const {
+        int64_t res = max_batch;
+        for (const group & g : groups) {
+            if (g.n_slots > 0 && g.n_slots < g.ref[0]->ne[2]) {
+                res = std::min<int64_t>(res, g.n_slots/n_expert_used);
+            }
+        }
+        return (uint32_t) res;
+    }
+
+    void sl_begin(const std::vector<llama_moe_cache::scratch_part> & parts, uint32_t max_tokens) {
         GGML_ASSERT(sl_group < 0);
         const char * why = nullptr;
         const int32_t is = sl_source(&why);
@@ -4533,10 +4544,10 @@ struct llama_moe_cache::impl {
         n = std::min(n, m*E);
         // batches up to this many tokens find a slot for every pick
         uint32_t nt = 0;
-        while (n > 0 && nt < (uint32_t) max_batch && std::min<int64_t>((int64_t) (nt + 1)*n_expert_used, E) <= n) {
+        while (n > 0 && nt < max_tokens && std::min<int64_t>((int64_t) (nt + 1)*n_expert_used, E) <= n) {
             nt++;
         }
-        const uint32_t nt_min = !in_place ? (uint32_t) max_batch : ig_on ? (uint32_t) ig_tokens : 1;
+        const uint32_t nt_min = std::min(max_tokens, !in_place ? (uint32_t) max_batch : ig_on ? (uint32_t) ig_tokens : 1);
         if (m < 1 || m >= L || nt < std::max<uint32_t>(nt_min, 1)) {
             LLAMA_LOG_INFO("llama_moe_cache: the working memory lends nothing: %.2f MiB of it are free while writing, too few slots for one layer or a batch of %u\n",
                 total/1048576.0, nt_min);
@@ -8033,7 +8044,8 @@ const void * llama_moe_cache::ram_lookup(const ggml_tensor * w, int32_t e) {
 }
 
 ggml_backend_t llama_moe_cache::scratch_backend(size_t cache_size) const { return pimpl->sl_backend(cache_size); }
-void           llama_moe_cache::scratch_begin(const std::vector<scratch_part> & parts) { pimpl->sl_begin(parts); }
+void           llama_moe_cache::scratch_begin(const std::vector<scratch_part> & parts, uint32_t max_tokens) { pimpl->sl_begin(parts, max_tokens); }
+uint32_t       llama_moe_cache::scratch_fit_tokens() const { return pimpl->sl_fit_tokens(); }
 void           llama_moe_cache::scratch_end() { pimpl->sl_end(); }
 bool           llama_moe_cache::scratch_on() const { return pimpl->sl_group >= 0; }
 uint32_t       llama_moe_cache::scratch_tokens() const { return pimpl->sl_tokens; }
