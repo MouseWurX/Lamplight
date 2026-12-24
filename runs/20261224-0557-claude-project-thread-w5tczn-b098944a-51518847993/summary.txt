@@ -1,0 +1,8 @@
+Lamplight dflash-split bench: RUNNING (so far)
+cards: NVIDIA GeForce RTX 3090, 580.65.06, 24576 MiB, 8.6 | NVIDIA GeForce RTX 3090, 580.65.06, 24576 MiB, 8.6 | cards: 2 for CUDA, 2 for Vulkan; cores 80 | build jobs: 9 each, card arch 86, memory 60546872 KiB
+commit: b098944
+
+row      what                                         write tok/s code/explain/summary/count   together   read         kept  words
+
+
+checks: nothing wrong
