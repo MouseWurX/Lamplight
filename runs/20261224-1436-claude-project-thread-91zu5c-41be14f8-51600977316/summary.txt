@@ -22,9 +22,14 @@ kv FAIL odds against llama.cpp, Vulkan
 row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
 g1   Lamplight CUDA, GUPPI                  19.2/20.7/18.6         337 / 602            42       43916 MiB, 46068 MiB MemAvailable: 1425316388 kB
 gp   g1 + the word table read ahead         19.6/20.8/18.6         362 / 578            38       43916 MiB, 46068 MiB MemAvailable: 1434202796 kB
+v1   Lamplight Vulkan, GUPPI                10.7/11.1/10.5         303 / 347            56       43176 MiB, 46068 MiB MemAvailable: 1428869180 kB
 u1   llama.cpp, its own expert cache        NOT RUN: u1: no server build
 words gp next to g1: all the same
+words v1 next to g1: different on a, b, c
 g1: .005.078 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 994 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 1845 ms
 g1: 2.46.333.517 I llama_moe_cache: ubatch <= 8: hits = 595979, misses = 482138 (0 on the CPU), hit rate = 55.28%, uploaded = 1063841.06 MiB
 gp: .894.278 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 994 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 1718 ms
 gp: 2.42.223.469 I llama_moe_cache: ubatch <= 8: hits = 595979, misses = 482138 (0 on the CPU), hit rate = 55.28%, uploaded = 1063841.06 MiB
+v1: .119.705 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 984 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 14295 MiB room on the card(s) after a 1024 MiB margin; planned in 1951 ms
+v1: 4.36.240.706 I llama_moe_cache: ubatch <= 8: hits = 338307, misses = 738670 (0 on the CPU), hit rate = 31.41%, uploaded = 1624285.58 MiB
+v1: 0.32.284.147 W llama_ram_register: !!! LLAMA_MOE_REGISTER_RAM NOT USED: Vulkan0 can't register host memory
