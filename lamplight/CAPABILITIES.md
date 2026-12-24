@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (25)
-- [Other](#other) (61)
+- [Other](#other) (62)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -532,6 +532,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0501 pin-live-swap | tables read back go in place without waiting for more room | `LLAMA_PIN_TEST_READ_MS` | ? | - | all | card | Lamplight | next only |
 | 0503 step-squeeze | the reading step halves at load when it would take over half of the expert cache | `LLAMA_GUPPI_STEP_SQUEEZE=0`, `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0513 guppi-scratch-lend | GUPPI lends the reading memory to the expert cache while writing (Mistral 5 Nano on CUDA) | `LLAMA_GUPPI_SCRATCH_LEND=0`, `LLAMA_GUPPI_SCRATCH_LEND_ARCHS` | on (Mistral 5 Nano, CUDA) | - | CUDA | card | Lamplight | next only |
+| 0514 guppi-lend-hy4 | GUPPI lends the reading memory for Hy4.1 flash too, on CUDA and Vulkan | `LLAMA_GUPPI_SCRATCH_LEND=0` | on (Hy4.1 flash) | - | all | card | Lamplight | next only |
 | 0494 plain-mask-reuse | brains with plain attention masks keep their work plan from word to word with several chat slots | - | on | - | all | tests only (no card noted) | Lamplight | next only |
 
 ## Removed patches

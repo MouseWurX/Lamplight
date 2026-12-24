@@ -1510,17 +1510,26 @@ void guppi_plan_load(common_params & p) {
     // Lamplight 0513: the working memory only big reading steps use holds experts while writing (0511), for brains that
     // read with their own step on CUDA (borrowed reading already shares that memory). npc, Mistral 5 Nano IQ2_XXS on a
     // 5070 Ti 16 GB, Dec 24, step 2048: writing 60.0/58.2/58.3 (long 63.0) -> 65.2/62.2/62.3 (67.7) tok/s, reading 1210
-    // -> 1212, same words, same card peak. With it on 0503 keeps the reading step. Only the brains card-tested so far;
-    // LLAMA_GUPPI_SCRATCH_LEND_ARCHS (comma list, "all" for every brain) widens it, LLAMA_GUPPI_SCRATCH_LEND=0 is off,
-    // =1 also asks for it on other backends
-    const std::string lend_archs = env_str("LLAMA_GUPPI_SCRATCH_LEND_ARCHS").empty() ? std::string("nemochonk")
-                                                                                    : env_str("LLAMA_GUPPI_SCRATCH_LEND_ARCHS");
+    // -> 1212, same words, same card peak. With it on 0503 keeps the reading step. Lamplight 0514: Hy4.1 flash
+    // (hy_v4_flash) too, on CUDA and on Vulkan (rented L40S held to 16 GB, Dec 24, IQ2_M: writing 19.7/21.1/18.5 ->
+    // 21.0/22.5/19.8 tok/s on CUDA, 12.9/13.4/12.7 -> 14.4/15.2/14.3 on Vulkan, same reading, same words). Only the
+    // brains card-tested so far, per backend; LLAMA_GUPPI_SCRATCH_LEND_ARCHS (comma list, "all" for every brain) widens
+    // both lists, LLAMA_GUPPI_SCRATCH_LEND=0 is off, =1 asks for it for every brain on any backend
+    bool vk_lend_card = !gpus.empty();
+    for (ggml_backend_dev_t d : gpus) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        vk_lend_card = vk_lend_card && ((reg != nullptr && ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr") != nullptr) ||
+                                        env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan"); // tests: rpc stands in
+    }
+    const std::string lend_key   = env_str("LLAMA_GUPPI_SCRATCH_LEND");
+    const std::string lend_archs = !env_str("LLAMA_GUPPI_SCRATCH_LEND_ARCHS").empty() ? env_str("LLAMA_GUPPI_SCRATCH_LEND_ARCHS") :
+                                   cuda_card ? "nemochonk,hy_v4_flash" : "hy_v4_flash";
     const bool lend_arch = lend_archs == "all" || ("," + lend_archs + ",").find("," + b.arch + ",") != std::string::npos;
-    if (on_card && experts_home && expert_cache && lend_arch && env_str("LLAMA_MOE_CACHE_BORROW") == "0" &&
-        env_str("LLAMA_MOE_CACHE_SCRATCH").empty() && env_str("LLAMA_GUPPI_SCRATCH_LEND") != "0" &&
-        (cuda_card || env_str("LLAMA_GUPPI_SCRATCH_LEND") == "1")) {
+    const bool borrows   = can_lend ? env_str("LLAMA_MOE_CACHE_BORROW") != "0" : env_num("LLAMA_MOE_CACHE_BORROW", 0) != 0;
+    if (on_card && experts_home && expert_cache && !borrows && env_str("LLAMA_MOE_CACHE_SCRATCH").empty() && lend_key != "0" &&
+        (lend_key == "1" || (lend_arch && (cuda_card || vk_lend_card)))) {
         env_set("LLAMA_MOE_CACHE_SCRATCH", "1");
-        notes.push_back("the reading memory holds experts while writing (0513, 0511: faster writing, same reading, card-tested on CUDA; LLAMA_GUPPI_SCRATCH_LEND=0 off)");
+        notes.push_back("the reading memory holds experts while writing (0513, 0511: faster writing, same reading, card-tested; LLAMA_GUPPI_SCRATCH_LEND=0 off)");
     }
     // Lamplight 0503: the reading step halves at load when its working memory would take more than half of the expert
     // cache (npc, Mistral 5 Nano IQ2_XXS, 5070 Ti 16 GB, Dec 24: writes +6-9%, reads 1215 -> 884 tok/s). CUDA only so

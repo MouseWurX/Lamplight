@@ -1873,6 +1873,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** must stay after the block that sets `LLAMA_MOE_CACHE_BORROW=0`.
 - **Tests:** `lamplight/tests/guppi.py` 0513 rows.
 
+### 0514-guppi-lend-hy4: the same for Hy4.1 flash, on CUDA and Vulkan
+- **Where:** `tools/server/server-guppi.cpp` the 0513 block (`vk_lend_card`, `lend_archs` per backend, `borrows`).
+- **Key:** 0513's. **Words:** same.
+- **Re-check on rebase:** `ggml_backend_vk_buffer_from_ptr` is what tells a Vulkan card.
+- **Tests:** `lamplight/tests/guppi.py` 0514 row.
+
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
 - **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.

@@ -267,6 +267,11 @@ try:
         check('CUDA, own reading step, LLAMA_GUPPI_SCRATCH_LEND_ARCHS=all: the reading memory is lent (0513)', ln(pll), pll.get('notes'))
         check('CUDA, a brain not card-tested, or LLAMA_GUPPI_SCRATCH_LEND=0, or borrowed reading: not lent (0513)', not ln(pla) and not ln(pln) and not ln(plb), plb.get('notes'))
         check('not CUDA: not lent (0513)', not ln(home_at[1]), home_at[1].get('notes'))
+        # 0514: Vulkan too, for its own card-tested brain (hy_v4_flash)
+        lv = {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_MOE_CACHE_BORROW': '0'}  # the rpc stand-in can borrow, Vulkan can't by default
+        plv, _ = plan_at(home_at[0], {**lv, 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'qwen3moe'})
+        plw, _ = plan_at(home_at[0], {**lv, 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'nemochonk'})
+        check('Vulkan: a listed brain lends the reading memory, others not (0514)', ln(plv) and not ln(plw), plv.get('notes'))
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')
