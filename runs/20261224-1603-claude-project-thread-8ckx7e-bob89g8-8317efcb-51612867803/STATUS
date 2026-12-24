@@ -15,3 +15,4 @@ Bob 1.5.256 at dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224, engine pin MouseWurX/La
 tool jobs per row: 12 job(s) x 3 run(s), then on stock llama.cpp b12359: cuda,vulkan
 tool job: repo-h-find-photo (first of 12 held-out repo jobs)
 throttle reasons field: clocks_event_reasons.active
+stock: llama-b12359-bin-ubuntu-cuda-12.8-x64.tar.gz checked and unpacked (248M)
