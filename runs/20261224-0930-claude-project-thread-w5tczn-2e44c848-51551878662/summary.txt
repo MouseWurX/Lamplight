@@ -22,6 +22,15 @@ cu-tp    GUPPI default, split by tensor               53.4 / 53.5 / 52.9 / 53.2 
          loaded brain CUDA1: model 7386, ctx 8266, cmp 3184 MiB
          the plan measured 37674 MiB for the card(s); the load holds 37674 MiB (+0)
          cards hold: 0, 19209 MiB | 1, 19209 MiB
+cu-sg    GUPPI default, one card, guesser             108.3 / 67.0 / 109.1 / 167.0                 92.4     1074 / 1107    1505/3003  -
+         qwen35: chat 43008 tokens (native 262144) at q8_0, about 1428 MiB; reading step 2048; the whole brain on the card; 22877 MiB room on the card(s) after a 1024 MiB margin; planned in 7993 ms
+           reading step 4096 not taken: it needs 3081 MiB more working memory (over the step share)
+           the guesser (draft brain) counted: 4349 MiB on the card(s)
+           reading step 512 -> 2048
+         loaded brain CUDA0: model 14769, ctx 2629, cmp 608 MiB
+         loaded guesser CUDA0: model 1950, ctx 42, cmp 2156 MiB
+         the plan measured 22356 MiB for the card(s); the load holds 22156 MiB (-200)
+         cards hold: 0, 22609 MiB | 1, 4 MiB
 
 
 checks: nothing wrong
