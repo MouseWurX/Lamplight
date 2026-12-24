@@ -299,7 +299,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0256 vulkan-q2_kv-dmmv | Vulkan vector products for q2_kv and q3_0 (on) | - | on | - | Vulkan | tests only (no card noted) | Strata | in 50 + next |
 | 0447 sparse-quant-kv | sparse attention over a quantized chat memory (GGML_CUDA_SPARSE_QUANT_KV=1; Vulkan with 0445) | `GGML_CUDA_SPARSE_QUANT_KV=1` | off | - | all | card (partly; note says some is unmeasured) | upstream #33682, #34421 | next only |
 | 0484 one-kv-head-split | split mode tensor with a single key/value head (on, a fix) | `--split-mode` | on | - | all | tests only (no card noted) | Lamplight | next only |
-| 0486 guppi-tensor-split | GUPPI plans split mode tensor card by card, and counts DFlash guessers (on, fixes) | `GGML_ASSERT`, `LLAMA_GUPPI`, `--split-mode` | on | - | all | tests only (no card noted) | Lamplight | next only |
+| 0486 guppi-tensor-split | GUPPI plans split mode tensor card by card, and counts DFlash guessers (on, fixes) | `GGML_ASSERT`, `LLAMA_GUPPI`, `--split-mode` | on | - | all | card | Lamplight | next only |
 
 ## Server and API
 
