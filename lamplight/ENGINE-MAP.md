@@ -2888,7 +2888,7 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Not done:** no chunked prefill kernel for 64 x 32 (CUDA's MMA and Vulkan's matrix kernels need 128 x 128), so long prompts run word by word inside the kernel; the inputs fusion (0417/0418) needs 128 too. No rollback (`llm_arch_supports_rs_rollback`), so no guess-ahead yet.
 - **Re-check on rebase:** drop once upstream merges #32766, but keep the Vulkan part, the replay and the narrow keys.
 - **Also:** `tests/test-llama-archs.cpp` has Dory 1.0's settings now, so a full run no longer stops there.
-- **Tests:** `lamplight/tests/dory2-check.py`, `test-llama-archs -a dory2` (loops, both cache modes, against the processor), `test-backend-ops -o GATED_DELTA_NET` (`head_size_v=32`).
+- **Tests:** `lamplight/tests/dory2-check.py`, `test-llama-archs -a dory2` (loops, both cache modes, against the processor), `test-backend-ops -o GATED_DELTA_NET` (`head_size_v=32`). Card: 0489's run, RTX 4090, CUDA and Vulkan, all pass (Dec 24).
 
 ### 0489-dory2-bench: Dory 2.0 on a rented card (no engine change)
 - **Where:** `lamplight/bench/dory2/{pod-bench.sh,summarize.py}`, steps from `lamplight/tests/dory2-check.py`.
