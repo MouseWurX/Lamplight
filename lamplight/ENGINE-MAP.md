@@ -1838,6 +1838,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the loader's per-ctx alloc branch and `ggml_backend_alloc_ctx_tensors_from_buft`, `ml.get_weight`, `llama_mmap`, `ggml_backend_view_init`; ours 0109, 0366, 0387.
 - **Tests:** `lamplight/tests/guppi.py` (0423 rows), `lamplight/tests/moe-register-ram.py` (0423 rows).
 
+### 0497-pin-live-batch: pinned tables come home in one copy, as much as the room allows
+- **Where:** `src/llama-model.cpp` `pin_job_t` (`pieces`, `bufs`, `drop`), `llama_model::pin_take_back` (collects mapped tables up to the asked bytes, at least one; one worker copies them all; all swapped in at the next call), `pin_to_map` (`drop`), `pin_state` (`copying`).
+- **Key:** 0423's.
+- **Words:** same bytes; the same words.
+- **Re-check on rebase:** ours only (0423).
+- **Tests:** `lamplight/tests/guppi.py` (0423/0497 row).
+
 ### 0496-guppi-pin-cap: GUPPI plans for the driver's pinned-memory cap (half of the RAM on Windows)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_pin_cap_mib` (GlobalMemoryStatusEx on Windows with CUDA; `LLAMA_GUPPI_TEST_PIN_CAP_MIB`), used before the 0371 in-graph block in `guppi_plan_load` (`pin_short`: experts in RAM + 1 GiB > cap -> no `LLAMA_MOE_CACHE_IN_GRAPH`, a note). `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_backend_cuda_host_buffer_type_alloc_buffer`: a WARN when the driver refuses (not with `GGML_CUDA_NO_PINNED`).
 - **Key:** follows `LLAMA_GUPPI_PINNED` / `LLAMA_GUPPI_IN_GRAPH`; a hand-set `LLAMA_MOE_CACHE_IN_GRAPH` wins.

@@ -1492,13 +1492,16 @@ struct llama_model::impl {
     std::vector<std::unique_ptr<llama_file>>  pin_files;
     std::vector<llama_mmap *>                 pin_maps;  // owned by mappings
     mutable std::mutex                        pin_mtx;
+    // Lamplight 0497: one job copies as many tables as the call asks for (pin2 on npc: one 110 MiB table a tick
+    // took 2.5 s each, so only 660 MiB of 3486 came home in two minutes)
     struct pin_job_t {
-        std::thread           th;
-        int32_t               piece = -1;
-        ggml_backend_buffer_t buf   = nullptr; // copied, not yet in place
-        std::atomic<bool>     done{false};
+        std::thread                        th;
+        std::vector<int32_t>               pieces;
+        std::vector<ggml_backend_buffer_t> bufs; // copied, not yet in place
+        std::atomic<bool>                  done{false};
         void join() { if (th.joinable()) { th.join(); } }
-        ~pin_job_t() { join(); if (buf) { ggml_backend_buffer_free(buf); } }
+        void drop() { join(); for (auto b : bufs) { if (b) { ggml_backend_buffer_free(b); } } bufs.clear(); pieces.clear(); done = false; }
+        ~pin_job_t() { drop(); }
     } pin_job;
 
     buft_list_t cpu_buft_list;
@@ -4930,7 +4933,7 @@ llama_model::pin_state_t llama_model::pin_state() const {
             st.n_mapped++;
         }
     }
-    st.copying = pimpl->pin_job.piece >= 0;
+    st.copying = !pimpl->pin_job.pieces.empty();
     return st;
 }
 
@@ -4967,13 +4970,7 @@ size_t llama_model::pin_to_map(size_t bytes, std::string & why) {
         return 0;
     }
     // a table being copied back stays where it is: the copy is dropped
-    m.pin_job.join();
-    if (m.pin_job.buf != nullptr) {
-        ggml_backend_buffer_free(m.pin_job.buf);
-        m.pin_job.buf = nullptr;
-    }
-    m.pin_job.piece = -1;
-    m.pin_job.done  = false;
+    m.pin_job.drop();
     ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     if (cpu == nullptr) {
         why = "no CPU device to read the map";
@@ -5043,57 +5040,69 @@ size_t llama_model::pin_take_back(size_t bytes, bool may_swap, std::string & why
     std::lock_guard<std::mutex> lock(pimpl->pin_mtx);
     auto & m = *pimpl;
     size_t back = 0;
-    // a copied table goes in place (the caller synchronized)
-    if (may_swap && m.pin_job.piece >= 0 && m.pin_job.done.load()) {
+    // the copied tables go in place (the caller synchronized)
+    if (may_swap && !m.pin_job.pieces.empty() && m.pin_job.done.load()) {
         m.pin_job.join();
-        auto & p = m.pins[m.pin_job.piece];
-        ggml_backend_buffer_t b = m.pin_job.buf;
-        if (b != nullptr && p.own == nullptr) {
-            ggml_backend_buffer_set_usage(b, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-            p.t->data   = ggml_backend_buffer_get_base(b);
-            p.t->buffer = b;
-            p.own = b;
-            m.ctxs_bufs.front().second.emplace_back(b); // the brain owns it again
-            pin_views_follow(m, p.t);
-            p.map_buf.reset();
-            back += ggml_nbytes(p.t);
-        } else if (b != nullptr) {
-            ggml_backend_buffer_free(b);
+        for (size_t j = 0; j < m.pin_job.pieces.size(); ++j) {
+            auto & p = m.pins[m.pin_job.pieces[j]];
+            ggml_backend_buffer_t b = m.pin_job.bufs[j];
+            if (b != nullptr && p.own == nullptr) {
+                ggml_backend_buffer_set_usage(b, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+                p.t->data   = ggml_backend_buffer_get_base(b);
+                p.t->buffer = b;
+                p.own = b;
+                m.ctxs_bufs.front().second.emplace_back(b); // the brain owns it again
+                pin_views_follow(m, p.t);
+                p.map_buf.reset();
+                back += ggml_nbytes(p.t);
+            } else if (b != nullptr) {
+                ggml_backend_buffer_free(b);
+            }
         }
-        m.pin_job.buf   = nullptr;
-        m.pin_job.piece = -1;
-        m.pin_job.done  = false;
+        m.pin_job.bufs.clear();
+        m.pin_job.pieces.clear();
+        m.pin_job.done = false;
     }
-    if (back >= bytes || m.pin_job.piece >= 0) {
+    if (back >= bytes || !m.pin_job.pieces.empty()) {
         return back;
     }
-    // the next table on the map is copied back in a worker, into a buffer of its own
-    int32_t next = -1;
+    // the tables on the map, the first layers first, up to what is asked (at least one), are copied back in a worker,
+    // each into a buffer of its own
+    std::vector<std::pair<const void *, size_t>> work;
+    size_t want = 0;
     for (size_t k = 0; k < m.pins.size(); ++k) {
-        if (m.pins[k].own == nullptr) {
-            next = (int32_t) k;
+        const auto & p = m.pins[k];
+        if (p.own != nullptr) {
+            continue;
+        }
+        if (want > 0 && want + ggml_nbytes(p.t) > bytes - back) {
             break;
         }
+        ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(p.buft, ggml_backend_buft_get_alloc_size(p.buft, p.t));
+        if (b == nullptr) {
+            why = "no room for a table's own buffer";
+            break;
+        }
+        m.pin_job.pieces.push_back((int32_t) k);
+        m.pin_job.bufs.push_back(b);
+        work.emplace_back(p.t->data, ggml_nbytes(p.t));
+        want += ggml_nbytes(p.t);
     }
-    if (next < 0) {
-        if (back == 0) {
+    if (work.empty()) {
+        if (back == 0 && why.empty()) {
             why = "every table is home";
         }
         return back;
     }
-    const auto & p = m.pins[next];
-    ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(p.buft, ggml_backend_buft_get_alloc_size(p.buft, p.t));
-    if (b == nullptr) {
-        why = "no room for a table's own buffer";
-        return back;
+    std::vector<void *> dst;
+    for (auto b : m.pin_job.bufs) {
+        dst.push_back(ggml_backend_buffer_get_base(b));
     }
-    m.pin_job.piece = next;
-    m.pin_job.buf   = b;
-    m.pin_job.done  = false;
-    const void * src = p.t->data;
-    const size_t n   = ggml_nbytes(p.t);
-    m.pin_job.th = std::thread([&m, b, src, n] {
-        memcpy(ggml_backend_buffer_get_base(b), src, n);
+    m.pin_job.done = false;
+    m.pin_job.th = std::thread([&m, work, dst] {
+        for (size_t j = 0; j < work.size(); ++j) {
+            memcpy(dst[j], work[j].first, work[j].second);
+        }
         m.pin_job.done = true;
     });
     return back;
