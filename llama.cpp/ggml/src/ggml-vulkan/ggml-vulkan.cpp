@@ -1422,8 +1422,12 @@ static vk_fa_tuning_params get_fa_tuning_params_coopmat2(const vk_device& device
 
 vk_fa_tuning_params get_fa_tuning_params(const vk_device& device, uint32_t hsk, uint32_t hsv, uint32_t n_rows, uint32_t n_kv, ggml_type k_type, ggml_type v_type, bool f32acc, uint32_t qk_ratio, bool kv_rows, bool allow_flip, bool force_scalar) {
     // Lamplight 0135: force_scalar for flash attention that hands back its log-sum-exp (only the scalar shader writes it)
+    // Lamplight 0519: GGML_VK_FA_NO_COOPMAT2=1 keeps flash attention off the coopmat2 shader while the matrix products
+    // keep it. Read at the first attention (after GUPPI's plan, so GUPPI can set it). On npc (5070 Ti, Mistral 5 Nano,
+    // iq2-17) the driver took about 2.2 GB of the card outside every buffer with coopmat2 on, about 0.3 GB with it off.
+    static const bool fa_no_cm2 = getenv("GGML_VK_FA_NO_COOPMAT2") != nullptr && atoi(getenv("GGML_VK_FA_NO_COOPMAT2")) != 0;
     FaCodePath path = force_scalar ? FA_SCALAR :
-                      device->coopmat2 ? FA_COOPMAT2 :
+                      (device->coopmat2 && !fa_no_cm2) ? FA_COOPMAT2 :
                       device->coopmat1_fa_support ? FA_COOPMAT1 : FA_SCALAR;
 
     if (path == FA_COOPMAT2 && k_type == GGML_TYPE_BF16 && !device->coopmat2_bf16_support) {
