@@ -1,0 +1,6 @@
+booting 07:37:46
+host: cpu: Intel(R) Xeon(R) Gold 6342 CPU @ 2.80GHz; cores the pod sees: 96; cgroup cpu.max: 765000 100000;ram: 504 GB in the host; cgroup memory.max: 46 GB;card, PCIe gen now, gen max, width now, width max (at start, idle): NVIDIA RTX A5000, 1, 4, 16, 16;host to card copy: no bandwidth tool on this pod;
+kit-pinned 07:37:46
+pin-fetch 07:37:46
+pin-run 07:37:46
+card size test: pod A, card NVIDIA RTX A5000, tiers t08-sim, cap $1.75, kit and Bob b252f1ea1525f3da91485b5f9ed55bfecb410e68, engine lamplight-55b12359
