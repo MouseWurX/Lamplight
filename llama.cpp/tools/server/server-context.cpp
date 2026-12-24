@@ -1949,7 +1949,7 @@ private:
         if (gup.pin_live) { // Lamplight 0423
             const llama_pin_live pl = llama_pin_experts_live(ctx_tgt, 0);
             // a table under 1 MiB still counts (tiny brains in the tests)
-            in.pin_home_mib   = !pl.on ? -1 : pl.n_pieces > pl.n_mapped ? std::max<int64_t>(1, pl.home_mib) : 0;
+            in.pin_home_mib   = !pl.on ? -1 : pl.home_mib > 0 ? pl.home_mib : pl.n_pieces > pl.n_mapped && pl.stuck_mib == 0 ? 1 : 0;
             in.pin_mapped_mib = !pl.on ?  0 : pl.n_mapped > 0 ? std::max<int64_t>(1, pl.mapped_mib) : 0;
         }
         in.heat_c        = gup.heat ? guppi_heat_c() : -1;
@@ -2122,6 +2122,9 @@ private:
             did["pin_home_mib"]   = pl.home_mib;
             did["pin_mapped_mib"] = pl.mapped_mib;
             did["pin_mapped_tables"] = pl.n_mapped;
+            if (pl.stuck_mib > 0) {
+                did["pin_stuck_mib"] = pl.stuck_mib;
+            }
             if (pl.changed_mib == 0 && pl.why[0]) {
                 did["pin_why"] = pl.why;
             }

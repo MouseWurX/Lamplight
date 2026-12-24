@@ -1838,6 +1838,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the loader's per-ctx alloc branch and `ggml_backend_alloc_ctx_tensors_from_buft`, `ml.get_weight`, `llama_mmap`, `ggml_backend_view_init`; ours 0109, 0366, 0387.
 - **Tests:** `lamplight/tests/guppi.py` (0423 rows), `lamplight/tests/moe-register-ram.py` (0423 rows).
 
+### 0495-pin-live-align: 0423 moves tables that the file aligns at 32 bytes, and stands down only when one can move
+- **Where:** `src/llama-model.cpp` loader pieces branch (`pc.offs` only when `w->offs % 32 == 0`), `pin_to_map` (32-byte check, `why` set), `pin_state` (`movable`); `src/llama-model.h` `pin_state_t::movable`; `src/llama-context.cpp` `llama_pin_experts_live` (quiet + in-graph pause only with `movable > 0`, `stuck_mib`); `include/llama.h` `llama_pin_live::stuck_mib`; `tools/server/server-context.cpp` `guppi_tick` (`pin_home_mib` from movable tables, JSON `pin_stuck_mib`).
+- **Key:** 0423's (`LLAMA_GUPPI_PIN_LIVE=1`).
+- **Words:** same bytes; the same words.
+- **Re-check on rebase:** GGUF `general.alignment`, the CPU backend's `TENSOR_ALIGNMENT` (32).
+- **Tests:** `lamplight/tests/guppi.py` (0423 row "tables 32-byte aligned").
+
 ### 0422-guppi-cuda-own-step-all: Mistral 5 Nano on CUDA reads too with its own step, no borrowed reading
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0425's check before the 0048 borrowed-reading block: the `b.arch == "qwen4exp"` test is now `own_arch` (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`, default `qwen4exp,nemochonk`, `all` = every brain), so `cuda_card` + experts in RAM -> `LLAMA_MOE_CACHE_BORROW=0` (note names 0425, 0422).
 - **Key:** `LLAMA_GUPPI_CUDA_BORROW=1` borrows again; a hand-set `LLAMA_MOE_CACHE_BORROW` wins.

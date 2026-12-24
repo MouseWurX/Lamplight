@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.join(SRC, 'gguf-py'))
 import numpy as np
 import gguf
 
-def make_moe(out, ctx=262144, E=16, L=8, D=64, H=4, HKV=2, HD=32, FF=128):
+def make_moe(out, ctx=262144, E=16, L=8, D=64, H=4, HKV=2, HD=32, FF=128, pad=None):
     toks = ['<unk>', '<s>', '</s>'] + [f'<0x{i:02X}>' for i in range(256)] + [chr(ord('a') + i % 26) * (1 + i // 26) for i in range(64)]
     w = gguf.GGUFWriter(out, 'qwen3moe')
     w.add_context_length(ctx); w.add_embedding_length(D); w.add_block_count(L)
@@ -49,6 +49,7 @@ def make_moe(out, ctx=262144, E=16, L=8, D=64, H=4, HKV=2, HD=32, FF=128):
     w.add_expert_count(E); w.add_expert_used_count(2); w.add_expert_feed_forward_length(FF); w.add_file_type(0)
     w.add_tokenizer_model('llama'); w.add_token_list(toks); w.add_token_scores([0.0] * len(toks))
     w.add_token_types([2, 3, 3] + [6] * 256 + [1] * 64); w.add_bos_token_id(1); w.add_eos_token_id(2); w.add_unk_token_id(0)
+    if pad is not None: w.add_string('lamplight.test.pad', 'x' * pad) # shifts the data section (0423: tables 32 but not 64 aligned)
     rng = np.random.default_rng(1)
     def r(*shape, s=0.08): return (rng.standard_normal(shape) * s).astype(np.float32)
     w.add_tensor('token_embd.weight', r(len(toks), D, s=0.5)); w.add_tensor('output_norm.weight', np.ones(D, np.float32))
@@ -414,6 +415,29 @@ try:
           'moved onto the brain\'s file map' in t_moved and w0[1] == w1[1] and w1[0] == 24, (w0, w1, t_moved[-1500:]))
     check('0423: with room again they come home one a tick, same words',
           t.count('home again in their own RAM') >= 2 and '"pin_mapped_tables":0' in t and w2[1] == w0[1], (t.count('home again in their own RAM'), w2[1] == w0[1]))
+    # a file whose expert tables sit 32 but not 64 bytes aligned, as real GGUF files can (npc pin1, Dec 24)
+    odd = os.path.join(WORK, 'moe8-odd.gguf')
+    if not os.path.exists(odd):
+        for pad in range(0, 64, 4):
+            make_moe(odd, pad=pad)
+            if {t.data_offset % 64 for t in gguf.GGUFReader(odd).tensors if '_exps' in t.name} == {32}: break
+    open(trf, 'w').write('100000\n')
+    p, log = serve(18398, penv, ['-np', '1', '-lm', 'none'], model=odd)
+    time.sleep(0.8)
+    o0, _ = ask(18398, 24)
+    open(trf, 'w').write('1000\n'); time.sleep(1.0)
+    o1, _ = ask(18398, 24)
+    open(trf, 'w').write('100000\n')
+    for _ in range(60):
+        time.sleep(0.5)
+        if '"pin_mapped_tables":0' in text(log): break
+    stop(p)
+    t = text(log)
+    check('0423: tables 32-byte aligned in the file (not 64) move too and come home, same words',
+          {x.data_offset % 64 for x in gguf.GGUFReader(odd).tensors if '_exps' in x.name} == {32}
+          and 'moved onto the brain\'s file map' in t and '"pin_mapped_tables":0' in t and o0[1] == o1[1],
+          (t.count('moved onto'), [l for l in t.splitlines() if 'pin_why' in l][-1:]))
+    open(trf, 'w').write('100000\n')
     p, log = serve(18398, {**penv, 'LLAMA_GUPPI_PIN_LIVE': '0'}, ['-np', '1', '-lm', 'none'])
     time.sleep(0.5)
     open(trf, 'w').write('1000\n'); time.sleep(1.0)
