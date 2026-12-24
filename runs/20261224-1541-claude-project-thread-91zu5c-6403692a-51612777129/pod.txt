@@ -1,0 +1,4 @@
+pod aald0oodxdxht1
+price 1.09
+minutes 44.1
+spent_usd_about 0.80
