@@ -9,6 +9,7 @@ from .base import ModelBase, TextModel, gguf
 @ModelBase.example("nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16")
 class Dory2Model(TextModel):
     model_arch = gguf.MODEL_ARCH.DORY2
+    fast_tokenizer_only = True
 
     def set_vocab(self):
         self._set_vocab_gpt2()

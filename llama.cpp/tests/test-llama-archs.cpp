@@ -269,6 +269,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
     uint32_t n_layer = 2;
     if (arch == LLM_ARCH_DORY2) {
         n_layer = 5;
+    } else if (arch == LLM_ARCH_DORY) {
+        n_layer = 6;
     } else if (arch == LLM_ARCH_LLAMA4) {
         n_layer = 4; // hparams.n_no_rope_layer_step is hard-coded to 4
     } else if (arch == LLM_ARCH_MAION_CODER) {
@@ -923,6 +925,21 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
     ms.add_kv(LLM_KV_ACTIVATION_SITU_LINEAR_BETA, 25.0f);
     ms.add_kv(LLM_KV_KDA_GATE_LOWER_BOUND,        -5.0f);
 
+    // Lamplight 0487: Dory 1.0 had no settings here, which stopped the whole test
+    if (arch == LLM_ARCH_DORY) {
+        ms.add_kv(LLM_KV_INPUT_LAYER_COUNT, uint32_t(2));
+        ms.add_kv(LLM_KV_RECURRENT_LAYER_COUNT, uint32_t(2));
+        ms.add_kv(LLM_KV_OUTPUT_LAYER_COUNT, uint32_t(2));
+        ms.add_kv(LLM_KV_NUM_LOOPS, uint32_t(2));
+        ms.add_kv(LLM_KV_LAYER_PATTERN, "*-S-*-");
+        ms.add_kv(LLM_KV_RECURRENT_KV_CACHE_MODE, "per_loop");
+        ms.add_kv(LLM_KV_ROPE_PROFILE, std::vector<uint32_t>({1, 1, 2, 1, 1, 1}));
+        ms.add_kv(LLM_KV_ROPE_FREQ_BASE, 1e7f);
+        ms.add_kv(LLM_KV_ROPE_FREQ_BASE_2, 1e4f);
+        ms.add_kv(LLM_KV_INIT_STD, 0.0177f);
+        ms.add_kv(LLM_KV_ALPHA_INIT, 0.05f);
+        ms.add_kv(LLM_KV_GATE_INIT, sqrtf(float(n_embd)));
+    }
     if (arch == LLM_ARCH_DORY2) {
         ms.add_kv(LLM_KV_INPUT_LAYER_COUNT, uint32_t(1));
         ms.add_kv(LLM_KV_RECURRENT_LAYER_COUNT, uint32_t(3));
