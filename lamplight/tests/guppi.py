@@ -741,6 +741,23 @@ try:
         check('0518: on Vulkan too, experts past the pinning cap: pinned, no in-graph lookup, a note says why; under the cap the lookup is on',
               pin(plvc) and not igr(plvc) and any('in-graph lookup stays off' in n for n in plvc.get('notes', [])) and pin(plvc2) and igr(plvc2),
               (plvc.get('notes'), plvc2.get('notes')))
+        # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
+        # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
+        vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}
+        tight = lambda pl: any('go off coopmat2' in n for n in pl.get('notes', []))
+        sp1k = lambda pl: any('pinned spare is 1024' in n for n in pl.get('notes', []))
+        made = lambda pl: any('card was made before the plan' in n for n in pl.get('notes', []))
+        plt, _ = plan_at(home_at[0], vkt)
+        plt0, _ = plan_at(home_at[0], {**vkt, 'LLAMA_GUPPI_VK_TIGHT': '0'})
+        pltm, _ = plan_at(home_at[0], {**vkt, 'LLAMA_GUPPI_TEST_VK_MADE': '1'})
+        plth, _ = plan_at(home_at[0], {**vkt, 'LLAMA_GUPPI_VK_PINNED_SPARE_MIB': '2048'})
+        pltb, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''})
+        pltc, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_MARGIN_MIB': ''})
+        check('0520: Vulkan, RAM short: coopmat2 off + 1024 spare; off with LLAMA_GUPPI_VK_TIGHT=0; card made: both stay; '
+              'hand-set spare kept; not with RAM to spare; not on CUDA',
+              tight(plt) and sp1k(plt) and not tight(plt0) and not sp1k(plt0) and made(pltm) and not tight(pltm) and not sp1k(pltm) and
+              tight(plth) and not sp1k(plth) and not tight(pltb) and not tight(pltc) and not made(pltc),
+              (plt.get('notes'), plt0.get('notes'), pltm.get('notes'), plth.get('notes'), pltb.get('notes'), pltc.get('notes')))
         plpm, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1'}, ('-np', '1', '-lm', 'mmap'))
         plpg, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1', 'LLAMA_GUPPI_IN_GRAPH': '0'})
         plps, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_PINNED': '1'})

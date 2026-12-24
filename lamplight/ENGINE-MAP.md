@@ -1896,6 +1896,18 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Key:** `LLAMA_GUPPI_VK_PIN_CAP=0` CUDA only. **Words:** same.
 - **Tests:** `lamplight/tests/guppi.py` 0518 row.
 
+### 0519-vk-fa-no-cm2: a lab key that keeps flash attention off coopmat2
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `get_fa_tuning_params` (the `FaCodePath` pick).
+- **Key:** `GGML_VK_FA_NO_COOPMAT2=1` (off by default). **Words:** other shader, check per card.
+- **Re-check on rebase:** upstream's FA path pick.
+- **Tests:** npc iq2-20 (no gain).
+
+### 0520-guppi-vk-tight: Vulkan off coopmat2 with a small spare when RAM is short of the experts
+- **Where:** `tools/server/server-guppi.cpp` after `llama_host_ram_mib` (before the first `guppi_measure_at`, which makes the card); `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_device_made` (proc in `ggml_backend_vk_reg_get_proc_address`). The spare it sets is read by the 0383/0392 block (`LLAMA_GUPPI_VK_PINNED_SPARE_MIB`).
+- **Key:** `LLAMA_GUPPI_VK_TIGHT=0` off; test-only `LLAMA_GUPPI_TEST_VK_MADE=1`. **Words:** coopmat1 shaders instead of coopmat2 (same words run to run on npc).
+- **Re-check on rebase:** `GGML_VK_DISABLE_COOPMAT2` must still be read at device creation (`ggml_vk_get_device`, `ggml_vk_print_gpu_info`); anything new that makes the card before GUPPI's plan turns 0520 into a note only.
+- **Tests:** `lamplight/tests/guppi.py` 0520 row; npc Nano Vulkan check.
+
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
 - **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.
