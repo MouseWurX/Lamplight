@@ -16,3 +16,5 @@ tool jobs per row: 12 job(s) x 3 run(s)
 tool job: repo-h-find-photo (first of 12 held-out repo jobs)
 throttle reasons field: clocks_event_reasons.active
 t08-sim: simulated 8 GB: {"pid": 3212, "held_mib": 15936, "free_mib": 8189, "total_mib": 24126, "sim_mib": 8192.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA GeForce RTX 3090, 8192, 2
+t08-sim: Bob got ready (Gemma 4 E4B, set mid)
+t08-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-55b12359","base":"b12359"}
