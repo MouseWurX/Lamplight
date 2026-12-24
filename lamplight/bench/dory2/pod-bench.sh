@@ -26,7 +26,7 @@ live() { PARTIAL=1 python3 -I "$HERE/summarize.py" "$OUT" > "$OUT/summary.part" 
 phase d2-setup
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq > "$OUT/apt.log" 2>&1
-apt-get install -y -qq curl python3 python3-numpy git cmake ninja-build xz-utils libgomp1 libvulkan1 libvulkan-dev vulkan-tools \
+apt-get install -y -qq curl python3 python3-numpy python3-yaml git cmake ninja-build xz-utils libgomp1 libvulkan1 libvulkan-dev vulkan-tools \
   libegl1 libgl1 libglvnd0 libx11-6 libxext6 libxcb1 > /dev/null 2>>"$OUT/apt.log"
 if ! ls /usr/share/vulkan/icd.d/nvidia_icd.json /etc/vulkan/icd.d/nvidia_icd.json > /dev/null 2>&1; then
   LIB=$(ldconfig -p | grep -o '/[^ ]*libGLX_nvidia.so.0' | head -1)
@@ -52,6 +52,8 @@ echo "build jobs: $J each (cores $(nproc), memory $MEMK KiB, card arch $CARCH)" 
 fetch() { mkdir -p "$3" && git -C "$3" init -q && git -C "$3" fetch -q --depth 1 "https://github.com/$1" "$2" && git -C "$3" checkout -q FETCH_HEAD; }
 COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF"
 fetch "$REPO" "${LAMPLIGHT_REF:?}" "$W/lamp" && git -C "$W/lamp" rev-parse --short HEAD > "$OUT/lamplight-commit.txt" || { echo "fetch failed"; exit 1; }
+# what dory2-check.py reads GGUF files with: stop here, before the builds, when a package is missing
+PYTHONPATH="$W/lamp/llama.cpp/gguf-py" python3 -c 'from gguf import GGUFReader' || { echo "gguf-py does not load"; phase d2-no-python; exit 1; }
 ( cmake -S "$(code_dir "$W/lamp")" -B "$W/b-cu" $COMMON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH "-DGGML_CUDA_FA_QUANTS=f16-f16;q8_0-q8_0" > "$OUT/cmake-cu.log" 2>&1 &&
   cmake --build "$W/b-cu" -j$J --target llama-server llama-perplexity llama-imatrix llama-quantize test-backend-ops test-llama-archs > "$OUT/build-cu.log" 2>&1 ) & bl=$!
 ( fetch "$REF_REPO" "$REF_SHA" "$W/ref" &&
