@@ -1,1 +1,1 @@
-waiting: no card free on RunPod yet; trying again every 10 min until the request is 6 h old (last answer: COMMUNITY NVIDIA GeForce RTX 4090 x2: HTTP 400 {"detail":"There are no longer any instances available with the requested specifications. Please refresh and try again.","status":400,"title":"Bad Request"})
+not run: replaced by run 51551878662, a newer commit (2e44c848) on the same branch
