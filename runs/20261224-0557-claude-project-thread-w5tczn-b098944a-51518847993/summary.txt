@@ -1,4 +1,4 @@
-Lamplight dflash-split bench: RUNNING (so far)
+Lamplight dflash-split bench: CHECK
 cards: NVIDIA GeForce RTX 3090, 580.65.06, 24576 MiB, 8.6 | NVIDIA GeForce RTX 3090, 580.65.06, 24576 MiB, 8.6 | cards: 2 for CUDA, 2 for Vulkan; cores 80 | build jobs: 9 each, card arch 86, memory 60546872 KiB
 commit: b098944
 
@@ -47,8 +47,12 @@ toy-vk: exit 1, 8 FAIL lines
   FAIL dspark-d2t, 1 chat(s): both split: the guesses of the unsplit run (lattice 0.000821)
   FAIL dspark-d2t, 3 chat(s): both split: the guesses of the unsplit run (lattice 0.00155)
 arch-cu: ok, 0 FAIL lines
+arch-vk: exit 1, 2 FAIL lines
+  |       raon1nano|             NVIDIA GeForce RTX 3090 (Vulkan0)| Dense|[1;31mFAIL[0m (1.28e-04)|       [1;32mOK[0m|  [1;32mOK[0m (0.00e+00)|
+  |       raon1nano|             NVIDIA GeForce RTX 3090 (Vulkan1)| Dense|[1;31mFAIL[0m (1.28e-04)|       [1;32mOK[0m|  [1;32mOK[0m (0.00e+00)|
 
 checks: cu-tg: did not start: /workspace/w/b-cu/bin/libggml-base.so.1(ggml_abort+0x15b)[0x7459449ee4cb]
 checks: vk-tg: did not start: /workspace/w/b-vk/bin/libggml-base.so.1(ggml_abort+0x15b)[0x735668f134cb]
 checks: toy-cu: exit 1
 checks: toy-vk: exit 1
+checks: arch-vk: exit 1
