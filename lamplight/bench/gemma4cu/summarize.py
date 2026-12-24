@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # gemma4cu: summary.txt (stdout) and summary.json from the rows' <row>.json. PARTIAL=1: first line RUNNING.
 import json, os, sys, hashlib
-out = sys.argv[1]; ROWS = ["L", "L0", "LP", "LT", "S", "SA"]
+out = sys.argv[1]; ROWS = ["L", "L0", "LP", "LT", "S", "SA", "P1", "P2", "P8", "T2", "T8"]
 def rd(p, j=False):
     try:
         with open(os.path.join(out, p), encoding="utf-8", errors="replace") as f: return json.load(f) if j else f.read()

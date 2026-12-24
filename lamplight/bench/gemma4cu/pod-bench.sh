@@ -11,6 +11,8 @@
 #   LT  GUPPI default + LLAMA_KQ_MASK_POS=0 (GUPPI with the mask as a table)
 #   S   stock llama.cpp (STOCK_TAG, default b12359, ggml-org's Ubuntu CUDA 12 build), -fa on -c 32768
 #   SA  stock, -c 32768 (flash attention auto)
+#   P1/P2/P8  LP with -ub/-b 1024 / 2048 / 8192 (CUDA scans the mask for skippable tiles from 1024 query rows on)
+#   T2/T8     L0 (mask as a table) with -ub/-b 2048 / 8192
 set -uo pipefail
 OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; HERE="$(cd "$(dirname "$0")" && pwd)"; mkdir -p "$OUT" "$W"
 REL="${G4_REL:-lamplight-55b12359}"; REL_SHA="${G4_REL_SHA:-aac9391c981ae2f321e1c93cc046b29ecd868aa23336833c04ade125c49247b1}"
@@ -66,6 +68,11 @@ for r in $ROWS; do case $r in
   LT) row LT "$LBIN" "LLAMA_GUPPI=1 LLAMA_KQ_MASK_POS=0" "";;
   S)  row S  "$SBIN" "X=1" "-fa on -c 32768";;
   SA) row SA "$SBIN" "X=1" "-c 32768";;
+  P1) row P1 "$LBIN" "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1" "-fa on -c 32768 -ub 1024 -b 1024";;
+  P2) row P2 "$LBIN" "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1" "-fa on -c 32768 -ub 2048 -b 2048";;
+  P8) row P8 "$LBIN" "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1" "-fa on -c 32768 -ub 8192 -b 8192";;
+  T2) row T2 "$LBIN" "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=0" "-fa on -c 32768 -ub 2048 -b 2048";;
+  T8) row T8 "$LBIN" "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=0" "-fa on -c 32768 -ub 8192 -b 8192";;
   *) echo "unknown row $r";;
 esac; done
 phase g4-done
