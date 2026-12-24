@@ -5,6 +5,7 @@
 #include "llama-kv-cache-dsa-iswa.h"
 #include "llama-table-keep.h"
 
+#include <algorithm>
 #include <cmath>
 
 // hy_v4 iHC, gated MLA and sinks, plus: sparse and sliding-window layers over one MLA geometry,
@@ -18,7 +19,7 @@ static constexpr float HY_V4_FLASH_ENGRAM_EPS = 1.1920929e-07f;
 
 // the weights keep the reference's interleaved rope pairs, the M-RoPE kernels need NeoX halves
 // q and k get the same reorder, so their dot product does not change
-static ggml_tensor * hy_v4_flash_rope_to_neox(ggml_context * ctx, ggml_tensor * x) {
+ggml_tensor * hy_v4_flash_rope_to_neox(ggml_context * ctx, ggml_tensor * x) {
     const int64_t n_rot = x->ne[0];
     x = ggml_reshape_4d(ctx, ggml_cont(ctx, x), 2, n_rot/2, x->ne[1], x->ne[2]);
     x = ggml_cont(ctx, ggml_permute(ctx, x, 1, 0, 2, 3));
@@ -790,6 +791,22 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_pool_select(
 
     ggml_tensor * tail = hparams.indexer_kpool_select_tail ? inp_pool->tail_idxs : nullptr;
 
+    // Lamplight 0492: the guesser reads the same cells as this layer; the cells of the output words go back to the host.
+    // Picks scored -inf are among them, llama_context::dfly_draft drops what is not of the word's chat
+    if (inp_out_ids && n_kv > (int64_t) hparams.indexer_top_k &&
+            std::find(cparams.dfly_layers.begin(), cparams.dfly_layers.end(), il) != cparams.dfly_layers.end()) {
+        ggml_tensor * picks = ggml_get_rows(ctx0, ggml_cont(ctx0, top_k), inp_out_ids);
+        picks = ggml_get_rows(ctx0, inp_pool->pool_idxs, ggml_reshape_1d(ctx0, picks, n_top_pool*n_outputs));
+        picks = ggml_reshape_2d(ctx0, picks, kpool*n_top_pool, n_outputs);
+        if (tail) {
+            picks = ggml_concat(ctx0, picks, ggml_get_rows(ctx0, tail, inp_out_ids), 0);
+        }
+        cb(picks, "dfly_cells", il);
+        ggml_set_output(picks);
+        ggml_build_forward_expand(gf, picks);
+        res->t_dfly_cells[il] = picks;
+    }
+
     if (cparams.fused_top_k_mask) {
         // a pick scored -inf (another sequence, a later or unused pool) is dropped
         ggml_tensor * sel = ggml_top_k_mask(ctx0, kq_mask, top_k, score, inp_pool->pool_idxs, tail);
@@ -978,7 +995,7 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
 
     llm_graph_input_pool * inp_pool = build_inp_pool(inp_attn);
 
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    inp_out_ids = build_inp_out_ids();
 
     // Engram gathers go before the token embeddings, so the mixed embd copies after them land on the GPU
     // and the host split keeps only small single threaded lookups

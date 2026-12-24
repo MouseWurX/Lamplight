@@ -5,6 +5,7 @@
 #include "llama-cparams.h"
 #include "llama-graph.h"
 #include "llama-adapter.h"
+#include "llama-dfly.h"
 #include "llama-impl.h"
 #include "llama-memory.h"
 #include "llama-moe-cache.h"
@@ -213,6 +214,10 @@ struct llama_context {
     int decode(const llama_batch_ext & batch_inp);
 
     // compat version
+    // Lamplight 0492 dfly21, see llama-ext.h
+    bool    set_dfly_guesser(const llama_model * model_dft);
+    int32_t dfly_draft(const llama_seq_id * seq_ids, const llama_token * id_last, int32_t n_seqs, int32_t n_draft, llama_token * out, float * conf);
+
     int encode(const llama_batch & batch_inp);
     int decode(const llama_batch & batch_inp);
 
@@ -489,6 +494,12 @@ private:
     };
 
     std::vector<swap_info> output_swaps;
+
+    // Lamplight 0492 dfly21: on the main brain's context what its guesser reads, on the guesser's the step it runs
+    llama_dfly_rows                  dfly_rows;
+    std::unique_ptr<llama_dfly_step> dfly_step;
+
+    void dfly_capture(const llm_graph_result * res, const llama_ubatch & ubatch);
 
     ggml_backend_sched_ptr sched;
 

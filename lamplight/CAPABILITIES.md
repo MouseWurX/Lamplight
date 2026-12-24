@@ -518,6 +518,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0478 guesser-room | the plan counts the guesser's hidden rows and draft head (on) | `LLAMA_DRAFT_HEAD=full` | on | - | all | card | Lamplight | next only |
 | 0481 old-paths | test tools and the stockrace kit find the code root after 0452 (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0490 hy4-flash | Tencent's Hy4 flash and Hy4.1 flash | `LLAMA_PROMPT_PREFETCH=1`, `LLAMA_GUPPI_PROMPT_PREFETCH=1`, `LLAMA_TABLE_COUNT`, `LLAMA_KQ_MASK_POS=1`, `--mmproj` | ? | - | all | card (partly; note says some is unmeasured) | upstream #32960, #33644 | next only |
+| 0492 dfly21 | Hy4.1 flash's own guess-ahead helper (DFly 2.1) | `--spec-type`, `-md`, `--dfly`, `LLAMA_DFLY_DUMP` | off | - | all | not on a card yet | vLLM, upstream #33656 | next only |
 | 0495 pin-live-align | 0423 moves tables that the file aligns at 32 bytes, and stands down only when one can move | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0497 pin-live-batch | pinned tables come home in one copy, as much as the room allows | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0498 pin-live-read | pinned tables come home by plain file reads, not through the map | - | ? | - | all | card | Lamplight | next only |

@@ -2952,6 +2952,19 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Tests:** `lamplight/tests/hy4-flash.py <bin> <gguf> [reference bin]` (steps kld words prefetch maskpos guppi picture), `test-llama-archs -a hy_v4_flash`, `test-backend-ops -o LIGHTNING_INDEXER`.
 ### 0491-hy4-bench: Hy4.1 flash on a rented card, and a pod's disk size (no engine change)
 - **Where:** `lamplight/bench/hy4/{pod-bench.sh,summarize.py}`, steps from `lamplight/tests/hy4-flash.py`; `Standin-Disk` in `.github/workflows/standin.yml` (request field `disk`) and `lamplight/bench/standin/dispatch.mjs` (`diskOf`, `lifeFor`). A dispatcher from before this gives 90 GB; the kit checks the disk first and stops.
+### 0492-dfly21: Hy4.1 flash's own guess-ahead helper (DFly 2.1)
+- **What it reads:** for the word at the end of a chat: the word itself (not read by the main brain yet), the main brain's last hidden state of the word before it, and the cached keys (`cache_k`: 512 latent + 64 rotary values a word) of 5 main layers. A chat of up to `indexer_top_k` (2048) words is read whole; a longer one through the cells each of those layers picked for the word before. No key or value of its own is kept between runs.
+- **Main side:** `src/models/hy-v4-flash.cpp` `build_pool_select` puts the picked cells of the output words in `res->t_dfly_cells[il]` when `cparams.dfly_layers` holds the layer; `src/llama-context.cpp` `set_dfly_guesser` (turns that on, called through `llama_set_dfly_guesser` in `src/llama-ext.h`), `dfly_capture` (after each step with outputs: picks and hidden state, kept by chat and position in `dfly_rows`).
+- **Guesser side:** `src/models/dfly.cpp` (loader, `target_cache`, `check_target` with the reason a main brain can't serve, `llm_graph_input_dfly`, graph), `src/llama-dfly.h` (what one run reads: B chats, W words, T rows padded to 256), `llama_context::dfly_draft` through `llama_dfly_draft`. A picked cell that no longer belongs to the chat is dropped. The guesser's context must be made with `ctx_other` = the main context (as DFlash); `encode` and `decode` refuse it.
+- **Graph:** the word tables are the main brain's. Fusion of word and hidden state goes into the first three slots; each layer gathers the main rows and adds its own causal block; the base odds are worked out once for all slots, then slot after slot adds a rank-128 correction from the slot before's word, takes the top word and a confidence, all on the card, so one run gives a chat's whole guess.
+- **Rounds:** `common/speculative.cpp` `common_speculative_impl_draft_dfly`; `common/common.cpp` `common_context_can_seq_rm` (nothing of its own to roll back). GUPPI counts its file and working memory like DFlash's (0486: `guppi_add_guesser`).
+- **Squeezed files:** its `attn_k_b` and `attn_v_b` need the strided-src1 probe of 0490 too (`src/llama-model-loader.cpp`).
+- **Converter:** `conversion/hy_v4_flash.py` `HYV4DFlyModel`, `--dfly` in `convert_hf_to_gguf.py`; the rotary halves are put in NeoX order with the same helper as the main brain's (`hy_v4_flash_rope_to_neox`), since the cached keys are.
+- **Limits:** main brain and guesser on one card is what was checked; a brain spread over several cards is untested. A chat brought back from a save file is guessed for only after the first new step.
+- **Dump:** `LLAMA_DFLY_DUMP=<file>` writes what each run read and gave; `dfly21.py recompute` works it out again in PyTorch.
+- **Re-check on rebase:** ours alone. If upstream takes #33656, keep ours for 2.1 and check the names (`dfly`) don't collide.
+- **Tests:** `lamplight/tests/dfly21.py <bin> <main gguf> <guesser gguf>`.
+
 ### 0488-dory2-lab: imatrix sees every Dory 2.0 matrix and every loop
 - **Hooks:** `tools/imatrix/imatrix.cpp`: `collect_imatrix` (`is_loop`, `is_loop_cond`, the check for steps without a source), `counts_chunks`.
 - **Re-check on rebase:** the name filter and the 16-row floor in `collect_imatrix`.

@@ -2040,6 +2040,10 @@ void llm_graph_result::reset() {
     t_gate_c.clear(); // Lamplight 0440
     gate_latch_inp = nullptr; // Lamplight 0449
 
+    t_dfly_cells.clear(); // Lamplight 0492
+    t_dfly_guess.clear();
+    t_dfly_conf.clear();
+
     t_sampled.clear();
     t_sampled_probs.clear();
     t_sampled_logits.clear();

@@ -102,6 +102,7 @@ struct llama_cross {
 };
 
 struct llm_graph_params;
+struct llama_dfly_step; // Lamplight 0492
 
 //
 // llm_graph_input
@@ -951,6 +952,8 @@ struct llm_graph_params {
     ggml_tensor * h_nextn_dev   = nullptr; // own h_nextn device buffer (write)
     ggml_tensor * h_nextn_src   = nullptr; // ctx_state_src's h_nextn device buffer (read)
 
+    const llama_dfly_step * dfly = nullptr; // Lamplight 0492: what this run of a DFly guesser reads
+
     std::map<llama_seq_id, llama_sampler *> samplers;
 
     static bool samplers_equal(
@@ -1046,6 +1049,7 @@ struct llm_graph_params {
             cparams.keep_expert_ids         == other.cparams.keep_expert_ids         &&
             cparams.expert_ids_keep_gen     == other.cparams.expert_ids_keep_gen     &&
             cparams.expert_used_gen         == other.cparams.expert_used_gen         &&
+            cparams.dfly_layers             == other.cparams.dfly_layers             && // Lamplight 0492
             layer_inp_dev == other.layer_inp_dev &&
             layer_inp_src == other.layer_inp_src &&
             h_nextn_dev   == other.h_nextn_dev   &&
@@ -1134,6 +1138,11 @@ public:
     };
     std::vector<gate_lean> t_gate_c;
     llm_graph_input_gate_latch * gate_latch_inp = nullptr; // Lamplight 0449
+
+    // Lamplight 0492 dfly21
+    std::map<int32_t, ggml_tensor *> t_dfly_cells; // main brain: layer -> I32 [n_cells, n_outputs], the cells each output word read
+    std::vector<ggml_tensor *>       t_dfly_guess; // guesser: for each place of the block I32 [n_chats]
+    std::vector<ggml_tensor *>       t_dfly_conf;  // and F32 [1, n_chats], how likely the main brain takes it
 
     std::vector<ggml_tensor *> t_sampled;
     std::vector<ggml_tensor *> t_sampled_probs;

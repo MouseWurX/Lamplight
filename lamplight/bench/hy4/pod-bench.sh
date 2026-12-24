@@ -8,6 +8,8 @@
 #   g1  CUDA: GUPPI, nothing hand-set: write speed on prompts a b c and a 16K read (d)          v1  Vulkan's
 #   gp  g1 + the word table read ahead (0344)                                                   vp  v1 + the same
 #   u1  newer llama.cpp with its own expert cache (--moe-cache-fit)                             pc  CUDA: a picture, against llama.cpp
+#   d7  g1 + the brain's own guesser DFly 2.1 (0492), 7 guesses a round      d3  3 guesses      dq  7, cut under a confidence of 0.5
+#   dv  v1 + the guesser, 7 guesses. Its file (Q8_0) is made on the pod from the one original file that holds it (1.7 GB)
 #   go  g1 with LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS=all (long reads with their own memory, 0422)
 # HY4_QUANT=Q4_K_M (133.5 GB: Standin-Disk: 220, H4_NEED_GIB=110) is the file Strata's published numbers use.
 set -uo pipefail
@@ -19,7 +21,7 @@ HY4_QUANT="${HY4_QUANT:-IQ2_M}"
 HF="${HY4_HF:-https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF/resolve/317f5cdf295aa5651bc3a64958ebbffcc6d5282b}"
 UP_REF="${UP_REF:-3eb48dc7}"
 ASKED=$(printf '%s\n' ${RUNS_LIST:-} | grep -v '^kit:' | tr '\n' ' ')
-H4_ROWS="${H4_ROWS:-${ASKED:-tc kc g1 u1 gp pc tv kv v1 vp go}}"
+H4_ROWS="${H4_ROWS:-${ASKED:-tc kc g1 d7 u1 dq gp pc tv kv v1 dv vp d3 go}}"
 echo "hy4 kit start $(date -u +%FT%TZ)"
 PIDS=(); SP=""
 cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
@@ -66,6 +68,17 @@ dl() { [ -s "$2" ] && return 0; curl -fL --retry 5 -C - -s -o "$2.part" "$1" && 
 ( dl "$HF/$N-00002-of-00002.gguf" "$W/$N-00002-of-00002.gguf"; echo "part 2 (the word table) done $(date -u +%T)" ) >> "$OUT/download.log" 2>&1 & d2=$!
 ( dl "$HF/mmproj-Hy4.1-flash-Q8_0.gguf" "$MM"; echo "mmproj done $(date -u +%T)" ) >> "$OUT/download.log" 2>&1 & d3=$!
 
+# the guesser: the last of the original's 132 files holds its layers and nothing else
+DF="$W/dfly-q8.gguf"; DHF="${HY4_DFLY_HF:-https://huggingface.co/tencent/Hy4.1-flash/resolve/e08355106a4203e212bc512c809912a28d2509ff}"; d4=""
+case " $H4_ROWS " in *" d"[37qv]" "*)
+  ( mkdir -p "$W/dfly" && for f in config.json tokenizer.json tokenizer_config.json generation_config.json chat_template.jinja model-00132-of-00132.safetensors; do dl "$DHF/$f" "$W/dfly/$f"; done
+    apt-get install -y -qq python3-venv > /dev/null 2>>"$OUT/apt.log"
+    python3 -m venv "$W/py" && "$W/py/bin/pip" -q install torch --index-url https://download.pytorch.org/whl/cpu && "$W/py/bin/pip" -q install numpy safetensors transformers sentencepiece pyyaml
+    for i in $(seq 1 120); do [ -s "$OUT/lamplight-commit.txt" ] && break; sleep 5; done
+    cd "$(code_dir "$W/lamp")" && "$W/py/bin/python" convert_hf_to_gguf.py "$W/dfly" --dfly --outtype q8_0 --outfile "$DF"
+    echo "guesser done $(date -u +%T)" ) > "$OUT/dfly-convert.log" 2>&1 & d4=$! ;;
+esac
+
 phase h4-building
 CARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d " .")
 case "$CARCH" in ""|*[!0-9]*) CARCH=120;; esac
@@ -98,7 +111,7 @@ wait $bl || { echo "Lamplight CUDA build failed"; tail -20 "$OUT/build-cu.log" "
 wait $bu || { echo "upstream build failed"; tail -20 "$OUT/build-up.log" "$OUT/cmake-up.log"; }
 [ -n "$bv" ] && { wait $bv || { echo "Vulkan build failed"; tail -20 "$OUT/build-vk.log"; }; }
 phase h4-built
-wait $d1 $d2 $d3; ls -l "$W"/*.gguf; cat "$OUT/download.log"
+wait $d1 $d2 $d3 $d4; ls -l "$W"/*.gguf; cat "$OUT/download.log"
 live
 # hold the card to the owner's free memory (16 GB card)
 if [ -x "$W/vram-hold" ]; then "$W/vram-hold" "$FREE_MIB" > "$OUT/hold.txt" 2>&1 & PIDS+=($!)
@@ -132,6 +145,11 @@ step() { # name timeout_s command...
   local name=$1 to=$2; shift 2; phase "run-$name"; echo "cmd: $*" > "$OUT/$name.meta.txt"
   timeout "$to" "$@" > "$OUT/$name.log" 2>&1; echo "exit $?" >> "$OUT/$name.meta.txt"; live
 }
+guess() { # name bin guesses more-flags...: GUPPI with the brain's own guesser
+  local name=$1 bin=$2 n=$3; shift 3
+  [ -s "$DF" ] || { echo "no guesser file: $(tail -1 "$OUT/dfly-convert.log")" > "$OUT/$name.fail.txt"; return 0; }
+  run "$name" "$bin" "LLAMA_GUPPI=1" -lv 4 -md "$DF" --spec-type draft-dfly --spec-draft-n-max "$n" "$@"
+}
 LC="$W/b-cu/bin"; LV="$W/b-vk/bin"; UC="$W/b-up/bin"; CK="$W/lamp/lamplight/tests/hy4-flash.py"
 check() { # name bin steps: the engine test next to llama.cpp on CUDA, both with the experts in RAM
   step "$1" 1800 env PYTHONUNBUFFERED=1 HY4_STEPS="$3" HY4_CHUNKS=2 HY4_MMPROJ="$MM" HY4_REF_ARGS="-ngl 99 -cmoe --moe-cache-mib 4096" python3 "$CK" "$2" "$M" "$UC" "$W/work" -- -ngl 99 -cmoe --moe-cache-mib 4096
@@ -139,7 +157,11 @@ check() { # name bin steps: the engine test next to llama.cpp on CUDA, both with
 kernels() { # name bin device
   step "$1" 900 /bin/bash -c "set -e; '$2/test-backend-ops' -o LIGHTNING_INDEXER -b $3; '$2/test-backend-ops' -o TOP_K_MASK -b $3; '$2/test-llama-archs' -a '^hy_v4_flash\$'"
 }
-for r in $H4_ROWS; do case $r in *v|v*) [ "$HAVE_VK" = 1 ] || { echo "no Vulkan on this pod" > "$OUT/$r.fail.txt"; continue; };; esac; case $r in
+# a stop of the kit's own next to the dispatcher's (which ends the pod at the cost cap): no new row after H4_MAX_MIN minutes
+MAXM="${H4_MAX_MIN:-180}"
+for r in $H4_ROWS; do
+  if [ $((SECONDS / 60)) -ge "$MAXM" ]; then echo "not started: the kit's limit of $MAXM minutes" > "$OUT/$r.fail.txt"; phase "h4-time-up-$r"; continue; fi
+  case $r in *v|v*) [ "$HAVE_VK" = 1 ] || { echo "no Vulkan on this pod" > "$OUT/$r.fail.txt"; continue; };; esac; case $r in
   tc) kernels tc "$LC" CUDA0 ;;
   tv) kernels tv "$LV" Vulkan0 ;;
   kc) check kc "$LC" "kld" ;;
@@ -148,6 +170,10 @@ for r in $H4_ROWS; do case $r in *v|v*) [ "$HAVE_VK" = 1 ] || { echo "no Vulkan 
   g1) run g1 "$LC" "LLAMA_GUPPI=1" -lv 4 ;;
   gp) run gp "$LC" "LLAMA_GUPPI=1 LLAMA_GUPPI_PROMPT_PREFETCH=1" -lv 4 ;;
   go) run go "$LC" "LLAMA_GUPPI=1 LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS=all" -lv 4 ;;
+  d7) guess d7 "$LC" 7 ;;
+  d3) guess d3 "$LC" 3 ;;
+  dq) guess dq "$LC" 7 --spec-draft-p-min 0.5 ;;
+  dv) guess dv "$LV" 7 ;;
   v1) run v1 "$LV" "LLAMA_GUPPI=1" -lv 4 ;;
   vp) run vp "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_PROMPT_PREFETCH=1" -lv 4 ;;
   u1) run u1 "$UC" "LLAMA_H4_STOCK=1" -ngl all -fit off -fa on -ctk q8_0 -ctv q8_0 -c 32768 -b 2048 -ub 2048 -np 1 -t 8 -tb 8 --cache-ram 0 --no-warmup -cmoe -lm none --moe-cache-fit -fitt 1638 ;;

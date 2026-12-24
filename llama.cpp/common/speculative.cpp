@@ -86,6 +86,7 @@ const std::map<std::string, common_speculative_type> common_speculative_type_fro
     {"draft-mtp",     COMMON_SPECULATIVE_TYPE_DRAFT_MTP},
     {"draft-dflash",  COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH},
     {"draft-dspark",  COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK},
+    {"draft-dfly",    COMMON_SPECULATIVE_TYPE_DRAFT_DFLY},
     {"ngram-simple",  COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE},
     {"ngram-map-k",   COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K},
     {"ngram-map-k4v", COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V},
@@ -489,6 +490,102 @@ struct common_speculative_impl_draft_simple : public common_speculative_impl {
     }
 };
 
+
+// Lamplight 0492 dfly21: the guesser inside Hy4.1 flash. It has no chat memory of its own: it reads the main brain's, so
+// there is nothing to feed, to roll back or to keep. All drafting chats go through one graph, which picks the words too
+struct common_speculative_impl_draft_dfly : public common_speculative_impl {
+    common_params_speculative_draft params;
+
+    std::vector<llama_seq_id> seq_ids;
+    std::vector<llama_token>  id_last;
+    std::vector<llama_token>  guess;
+    std::vector<float>        conf;
+
+    common_speculative_impl_draft_dfly(const common_params_speculative & params, uint32_t n_seq)
+        : common_speculative_impl(COMMON_SPECULATIVE_TYPE_DRAFT_DFLY, n_seq, params.draft.n_max)
+        , params(params.draft)
+    {
+        auto * ctx_tgt = this->params.ctx_tgt;
+        auto * ctx_dft = this->params.ctx_dft;
+        GGML_ASSERT(ctx_tgt && ctx_dft && "DFly requires ctx_tgt and ctx_dft to be set");
+
+        const int32_t n_block = llama_model_dfly_n_draft_max(llama_get_model(ctx_dft));
+        if (n_block == 0) {
+            throw std::runtime_error("draft model is not a DFly guesser");
+        }
+        if (this->params.n_max > n_block) {
+            SPC_WRN("this guesser gives at most %d words at a time, --spec-draft-n-max %d is cut to that\n", n_block, this->params.n_max);
+            this->params.n_max = n_block;
+            this->n_max        = n_block;
+        }
+        if (!llama_set_dfly_guesser(ctx_tgt, llama_get_model(ctx_dft))) {
+            throw std::runtime_error("this DFly guesser doesn't fit the main brain");
+        }
+
+        SPC_TRC("%s", "adding speculative implementation 'draft-dfly'\n");
+        SPC_TRC("- n_max=%d, n_min=%d, p_min=%f\n", this->params.n_max, this->params.n_min, this->params.p_min);
+    }
+
+    ~common_speculative_impl_draft_dfly() override {
+        llama_set_dfly_guesser(params.ctx_tgt, nullptr);
+    }
+
+    void begin(llama_seq_id /*seq_id*/, const llama_tokens & /*prompt*/) override {
+        // noop
+    }
+
+    bool process(const common_batch & /*batch*/) override {
+        return true;
+    }
+
+    void draft(common_speculative_draft_params_vec & dparams) override {
+        seq_ids.clear();
+        id_last.clear();
+
+        int32_t n_draft = 0;
+        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+            const auto & dp = dparams[seq_id];
+            if (dp.drafting) {
+                seq_ids.push_back(seq_id);
+                id_last.push_back(dp.id_last);
+                n_draft = std::max(n_draft, dp.n_max < 0 ? params.n_max : std::min(params.n_max, dp.n_max));
+            }
+        }
+        if (seq_ids.empty() || n_draft < 1) {
+            return;
+        }
+        // the guesses do not depend on how many are asked for, and one block size keeps one graph
+        n_draft = params.n_max;
+
+        guess.resize(seq_ids.size()*n_draft);
+        conf .resize(seq_ids.size()*n_draft);
+
+        const int32_t ret = llama_dfly_draft(params.ctx_dft, seq_ids.data(), id_last.data(), (int32_t) seq_ids.size(), n_draft, guess.data(), conf.data());
+        if (ret != 0) {
+            SPC_WRN("llama_dfly_draft returned %d\n", ret);
+            return;
+        }
+
+        for (size_t i = 0; i < seq_ids.size(); ++i) {
+            auto & dp = dparams[seq_ids[i]];
+            for (int32_t s = 0; s < n_draft; ++s) {
+                const llama_token id = guess[i*n_draft + s];
+                LOG_DBG(" - seq_id %d, draft %d: %6d (%8.3f)\n", seq_ids[i], s, id, conf[i*n_draft + s]);
+                if (id == LLAMA_TOKEN_NULL || conf[i*n_draft + s] < params.p_min) {
+                    break;
+                }
+                dp.result->push_back(id);
+            }
+            if (dp.result->size() < (size_t) params.n_min) {
+                dp.result->clear();
+            }
+        }
+    }
+
+    void accept(llama_seq_id /*seq_id*/, uint16_t /*n_accepted*/, bool /*is_other*/) override {
+        // noop
+    }
+};
 
 // EAGLE3 speculative decoding state
 //
@@ -3272,6 +3369,7 @@ std::string common_speculative_type_to_str(common_speculative_type type) {
         case COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3:  return "draft-eagle3";
         case COMMON_SPECULATIVE_TYPE_DRAFT_MTP:     return "draft-mtp";
         case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH:  return "draft-dflash";
+        case COMMON_SPECULATIVE_TYPE_DRAFT_DFLY:    return "draft-dfly";
         case COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK:  return "draft-dspark";
         case COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE:  return "ngram-simple";
         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K:   return "ngram-map-k";
@@ -3326,6 +3424,10 @@ std::vector<common_speculative_type> common_speculative_types_from_gguf(const st
     }
 
     const std::string arch = gguf_get_val_str(gguf_ctx.get(), arch_id);
+    if (arch == "dfly") { // Lamplight 0492
+        SPC_INF("auto-detected speculative type '%s' from the draft model metadata\n", common_speculative_type_to_str(COMMON_SPECULATIVE_TYPE_DRAFT_DFLY).c_str());
+        return { COMMON_SPECULATIVE_TYPE_DRAFT_DFLY };
+    }
     if (arch != "dflash") {
         const uint32_t block_count = gguf_get_val_u32(gguf_ctx.get(), gguf_find_key(gguf_ctx.get(), (arch + ".block_count").c_str()));
 
@@ -3364,6 +3466,7 @@ int32_t common_speculative_n_max(const common_params_speculative * spec) {
             case COMMON_SPECULATIVE_TYPE_DRAFT_MTP:
             case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH:
             case COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK:
+            case COMMON_SPECULATIVE_TYPE_DRAFT_DFLY:
                 n_max = std::max(n_max, std::max(0, spec->draft.n_max));
                 break;
             case COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE:
@@ -3760,7 +3863,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
         };
 
         // when adding a new type - update here the logic above
-        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 11);
+        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 12);
 
         // this list here defines the priority of the speculators
         // the one with highest priority are listed first
@@ -3775,6 +3878,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_MTP,    params.draft.ctx_dft != nullptr);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH, params.draft.ctx_dft != nullptr);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK, params.draft.ctx_dft != nullptr);
+        add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_DFLY,   params.draft.ctx_dft != nullptr);
     }
 
     std::vector<std::unique_ptr<common_speculative_impl>> impls = {};
@@ -3797,6 +3901,10 @@ common_speculative * common_speculative_init(common_params_speculative & params,
             }
             case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH: {
                 impls.push_back(std::make_unique<common_speculative_impl_draft_dflash>(config.params, n_seq));
+                break;
+            }
+            case COMMON_SPECULATIVE_TYPE_DRAFT_DFLY: {
+                impls.push_back(std::make_unique<common_speculative_impl_draft_dfly>(config.params, n_seq));
                 break;
             }
             case COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK: {

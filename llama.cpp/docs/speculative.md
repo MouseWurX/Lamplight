@@ -78,6 +78,20 @@ See:
 
 - #22105
 
+### DFly 2.1 (`draft-dfly`, Lamplight)
+
+Hy4.1 flash carries its own draft layers: they read the target's cached keys and last hidden state and
+guess up to 7 tokens in one run, without a memory of their own. The draft file holds only those layers and is
+made from the original weights:
+
+```bash
+python convert_hf_to_gguf.py tencent/Hy4.1-flash --dfly --outtype bf16 --outfile Hy4.1-flash-DFly.gguf
+
+llama-server -m Hy4.1-flash.gguf -md Hy4.1-flash-DFly.gguf --spec-type draft-dfly --spec-draft-n-max 7
+```
+
+`--spec-draft-p-min P` cuts a guess at the first token whose confidence falls below `P` (default 0 = off).
+
 ### DSpark (`draft-dspark`)
 
 DSpark extends DFlash with a semi-autoregressive _Markov head_: the draft still emits a whole
@@ -225,7 +239,7 @@ Use exactly one of these options:
 ### General Speculative Parameters
 
 ```
---spec-type [none|draft-simple|draft-eagle3|draft-dflash|draft-dspark|draft-mtp|ngram-cache|ngram-simple|ngram-map-k|ngram-map-k4v|ngram-mod]
+--spec-type [none|draft-simple|draft-eagle3|draft-dflash|draft-dfly|draft-dspark|draft-mtp|ngram-cache|ngram-simple|ngram-map-k|ngram-map-k4v|ngram-mod]
                                         comma-separated list of types of speculative decoding to use
                                         (default: none)
                                         (env: LLAMA_ARG_SPEC_TYPE)
@@ -369,6 +383,7 @@ Specifies a comma-separated list of speculative decoding types to use.
 | `draft-simple` | Use a simple draft model for speculation |
 | `draft-eagle3` | Use an EAGLE-3 draft model that reads the target's hidden states |
 | `draft-dflash` | Use a DFlash block-diffusion draft model that emits a block per step |
+| `draft-dfly` | Use the DFly 2.1 layers of Hy4.1 flash (their own file) |
 | `draft-dspark` | Use a DSpark draft model (DFlash backbone + semi-autoregressive Markov head) |
 | `draft-mtp` | Use Multi Token Prediction (MTP) heads from the main model |
 | `ngram-cache` | Use n-gram cache lookup |
