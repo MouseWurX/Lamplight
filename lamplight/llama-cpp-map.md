@@ -152,6 +152,11 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `lamplight/bench/standin/dispatch.mjs` (0456): own-cap card requests get one pod only, no retry pod (`onePod`); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `lamplight/tests/{act-experts,moe-lora-share,replay-long,qwen4-prep}.py`, `lamplight/bench/stockrace/pod-bench.sh` (0481): find llama.cpp's files in `llama.cpp/` after 0452. No llama.cpp file changes.
 - `lamplight/bench/standin/start.sh` (0480): each pod logs its host (CPU, cores, RAM limits, PCIe link, copy speed) into host.txt and host-pcie.csv. No llama.cpp file changes.
+- `src/models/dflash.cpp` `dflash_head_is_split`, `dflash_on_host`, `dflash_gather_scores`; `src/llama-model.cpp` `llama_meta_device_get_split_state`; `ggml/src/ggml-backend-meta.cpp` `handle_per_row` (0482): guessers that search the word scores, with split mode tensor.
+- `src/llama-context.cpp` `supports_embd_row`, `src/models/dflash.cpp` `build_inp_target_features`, `common/speculative.cpp` `common_base_params_to_speculative` (0483): a guesser on one card or the processor beside a split target.
+- `ggml/src/ggml-backend-meta.cpp` `is_one_row_on_one_card` (0484): split mode tensor with one key/value head.
+- `ggml/src/ggml-backend-meta.cpp` `ggml_backend_meta_ctx_card_sizes`, `src/llama-memory.cpp` `add_breakdown`, `src/llama-context.cpp` `memory_breakdown`, `common/fit.cpp` `common_memory_breakdown_rows`, `tools/server/server-guppi.cpp` (0486): split mode tensor counted and planned card by card, DFlash guessers measured beside their brain.
+- `lamplight/bench/dflash-split/` (0482): the two-card kit; no llama.cpp file changes.
 - `lamplight/bench/standin/dispatch.mjs` (0485): `Standin-Card: a5000x2` rents a pod with several cards, priced for all of them; tests `lamplight/tests/standin-cards.mjs`, `standin-life.mjs`. No llama.cpp file changes.
 - `lamplight/bench/standin/dispatch.mjs` (0458): CPU pods ask for 80 GB disk (RunPod's limit); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).

@@ -100,7 +100,12 @@ static std::vector<llama_device_memory_data> common_get_device_memory_data_impl(
             continue;
         }
         for (size_t i = 0; i < nd; i++) {
-            if (dev == llama_model_get_device(model, i)) {
+            ggml_backend_dev_t dev_i = llama_model_get_device(model, i);
+            bool same = dev == dev_i;
+            for (size_t k = 0; k < ggml_backend_meta_dev_n_cards(dev_i); k++) { // Lamplight 0486: a tensor split, all its cards
+                same = same || dev == ggml_backend_meta_dev_card(dev_i, k);
+            }
+            if (same) {
                 ret[i].mb.model   += mb.model;
                 ret[i].mb.context += mb.context;
                 ret[i].mb.compute += mb.compute;
@@ -172,7 +177,8 @@ std::vector<common_memory_breakdown_row> common_fit_measure(
         const llama_context_params * cparams,
         uint32_t * n_ctx_train,
         uint32_t * n_ctx,
-        ggml_log_level log_level) {
+        ggml_log_level log_level,
+        common_fit_kept * keep) {
     common_fit_log_scope log_scope(log_level);
 
     llama_model_params mparams_copy = *mparams;
@@ -196,7 +202,12 @@ std::vector<common_memory_breakdown_row> common_fit_measure(
         *n_ctx = llama_n_ctx(ctx.get());
     }
 
-    return common_memory_breakdown_rows(ctx.get());
+    auto rows = common_memory_breakdown_rows(ctx.get());
+    if (keep != nullptr) {
+        keep->ctx   = std::move(ctx); // the old context goes before its model
+        keep->model = std::move(model);
+    }
+    return rows;
 }
 
 common_memory_reports common_measure_memory(common_params & params) {
@@ -1029,7 +1040,14 @@ std::vector<common_memory_breakdown_row> common_memory_breakdown_rows(const stru
 
     std::vector<ggml_backend_dev_t> devices;
     for (int i = 0; i < llama_model_n_devices(model); i++) {
-        devices.push_back(llama_model_get_device(model, i));
+        ggml_backend_dev_t dev = llama_model_get_device(model, i);
+        const size_t n_cards = ggml_backend_meta_dev_n_cards(dev);
+        for (size_t k = 0; k < n_cards; k++) { // Lamplight 0486: a tensor split has a row for each of its cards
+            devices.push_back(ggml_backend_meta_dev_card(dev, k));
+        }
+        if (n_cards == 0) {
+            devices.push_back(dev);
+        }
     }
 
     llama_memory_breakdown memory_breakdown = llama_get_memory_breakdown(ctx);

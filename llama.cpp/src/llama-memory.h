@@ -43,6 +43,9 @@ struct llama_memory_bufs {
     // the memory used by the tensors: the buffer sizes, or the simulated sizes if no_alloc is set
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
 
+    // Lamplight 0486: add what ctx takes on buft (buf, or simulated if no_alloc is set) to mb; a tensor split counts on each card
+    static void add_breakdown(std::map<ggml_backend_buffer_type_t, size_t> & mb, ggml_context * ctx, ggml_backend_buffer_t buf, bool no_alloc);
+
     // allocate a single ctx buffer - for the memory instances that keep their own buffer layout
     static ggml_backend_buffer_ptr alloc_buf(ggml_context * ctx, ggml_backend_buffer_type_t buft, bool no_alloc, const char * name);
 
