@@ -10,6 +10,7 @@
 #   u1  newer llama.cpp with its own expert cache (--moe-cache-fit)                             pc  CUDA: a picture, against llama.cpp
 #   d7  g1 + the brain's own guesser DFly 2.1 (0492), 7 guesses a round      d3  3 guesses      dq  7, cut under a confidence of 0.5
 #   dv  v1 + the guesser, 7 guesses. Its file (Q8_0) is made on the pod from the one original file that holds it (1.7 GB)
+#   gc  g1 with the missed experts worked out on the processor instead of sent up (cpu share 1, the doorbell 0042)
 #   go  g1 with LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS=all (long reads with their own memory, 0422)
 # HY4_QUANT=Q4_K_M (133.5 GB: Standin-Disk: 220, H4_NEED_GIB=110) is the file Strata's published numbers use.
 set -uo pipefail
@@ -19,9 +20,9 @@ mkdir -p "$OUT" "$W"
 REPO="${REPO:-MouseWurX/Lamplight}"; FREE_MIB="${STANDIN_FREE_MIB:-15360}"
 HY4_QUANT="${HY4_QUANT:-IQ2_M}"
 HF="${HY4_HF:-https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF/resolve/317f5cdf295aa5651bc3a64958ebbffcc6d5282b}"
-UP_REF="${UP_REF:-3eb48dc7}"
+UP_REF="${UP_REF:-3eb48dc7ea7bfedc76724ce88c37ac02825f268d}"   # the whole id: GitHub gives no commit for a short one
 ASKED=$(printf '%s\n' ${RUNS_LIST:-} | grep -v '^kit:' | tr '\n' ' ')
-H4_ROWS="${H4_ROWS:-${ASKED:-tc kc g1 d7 u1 dq gp pc tv kv v1 dv vp d3 go}}"
+H4_ROWS="${H4_ROWS:-${ASKED:-tc kc g1 d7 u1 dq gp pc tv kv gc v1 dv vp d3 go}}"
 echo "hy4 kit start $(date -u +%FT%TZ)"
 PIDS=(); SP=""
 cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
@@ -73,7 +74,7 @@ DF="$W/dfly-q8.gguf"; DHF="${HY4_DFLY_HF:-https://huggingface.co/tencent/Hy4.1-f
 case " $H4_ROWS " in *" d"[37qv]" "*)
   ( mkdir -p "$W/dfly" && for f in config.json tokenizer.json tokenizer_config.json generation_config.json chat_template.jinja model-00132-of-00132.safetensors; do dl "$DHF/$f" "$W/dfly/$f"; done
     apt-get install -y -qq python3-venv > /dev/null 2>>"$OUT/apt.log"
-    python3 -m venv "$W/py" && "$W/py/bin/pip" -q install torch --index-url https://download.pytorch.org/whl/cpu && "$W/py/bin/pip" -q install numpy safetensors transformers sentencepiece pyyaml
+    python3 -m venv "$W/py" && "$W/py/bin/pip" -q install torch --index-url https://download.pytorch.org/whl/cpu && "$W/py/bin/pip" -q install numpy safetensors transformers==5.27.1 sentencepiece pyyaml
     for i in $(seq 1 120); do [ -s "$OUT/lamplight-commit.txt" ] && break; sleep 5; done
     cd "$(code_dir "$W/lamp")" && "$W/py/bin/python" convert_hf_to_gguf.py "$W/dfly" --dfly --outtype q8_0 --outfile "$DF"
     echo "guesser done $(date -u +%T)" ) > "$OUT/dfly-convert.log" 2>&1 & d4=$! ;;
@@ -174,6 +175,7 @@ for r in $H4_ROWS; do
   d3) guess d3 "$LC" 3 ;;
   dq) guess dq "$LC" 7 --spec-draft-p-min 0.5 ;;
   dv) guess dv "$LV" 7 ;;
+  gc) run gc "$LC" "LLAMA_GUPPI=1 LLAMA_MOE_DOORBELL=1" -lv 4 --moe-cache-cpu-share 1 -t 12 ;;
   v1) run v1 "$LV" "LLAMA_GUPPI=1" -lv 4 ;;
   vp) run vp "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_PROMPT_PREFETCH=1" -lv 4 ;;
   u1) run u1 "$UC" "LLAMA_H4_STOCK=1" -ngl all -fit off -fa on -ctk q8_0 -ctv q8_0 -c 32768 -b 2048 -ub 2048 -np 1 -t 8 -tb 8 --cache-ram 0 --no-warmup -cmoe -lm none --moe-cache-fit -fitt 1638 ;;

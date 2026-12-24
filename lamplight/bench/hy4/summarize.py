@@ -7,10 +7,11 @@ out = sys.argv[1] if len(sys.argv) > 1 else sys.exit(__doc__)
 STEPS = {'tc': 'kernel and tiny-brain checks, CUDA', 'kc': 'odds against llama.cpp, CUDA', 'pc': 'a picture against llama.cpp, CUDA',
          'tv': 'kernel and tiny-brain checks, Vulkan', 'kv': 'odds against llama.cpp, Vulkan'}
 SPEED = {'g1': 'Lamplight CUDA, GUPPI', 'gp': 'g1 + the word table read ahead', 'go': 'g1, long reads with their own memory',
+         'gc': 'g1, missed experts on the processor',
          'v1': 'Lamplight Vulkan, GUPPI', 'vp': 'v1 + the word table read ahead', 'u1': 'llama.cpp, its own expert cache',
          'd7': 'g1 + its own guesser, 7 guesses', 'd3': 'g1 + its own guesser, 3 guesses', 'dq': 'd7, unsure guesses cut',
          'dv': 'v1 + its own guesser, 7 guesses'}
-SAME = {'gp': 'g1', 'vp': 'v1', 'go': 'g1', 'v1': 'g1', 'u1': 'g1', 'd7': 'g1', 'd3': 'g1', 'dq': 'g1', 'dv': 'v1'}   # words compared; gp and vp must match
+SAME = {'gp': 'g1', 'vp': 'v1', 'go': 'g1', 'gc': 'g1', 'v1': 'g1', 'u1': 'g1', 'd7': 'g1', 'd3': 'g1', 'dq': 'g1', 'dv': 'v1'}   # words compared; gp and vp must match
 MUST = ('gp', 'vp')
 
 
