@@ -1,0 +1,4 @@
+pod n3xpk4n24rh70b
+price 0.89
+minutes 24.0
+spent_usd_about 0.36
