@@ -10,6 +10,8 @@ cu-tc    split by tensor, guesser on the processor    30.6 / 16.7 / 23.6 / 44.1 
 cu-s0    one card, no guesser                         43.7 / 43.7 / 43.5 / 43.6                    41.6   1222            -  -
 cu-s1    one card, guesser                            134.8 / 78.3 / 122.4 / 188.3                105.2   1186    1511/2950  not s0: code at letter 80 of 1715; explain at letter 580 of 1801; summary at letter 978 of 1938
 cu-l1    split by layer, guesser                      135.7 / 79.0 / 122.7 / 191.6                104.2   1163    1511/2950  not s0: code at letter 80 of 1715; explain at letter 580 of 1801; summary at letter 978 of 1938
+cu-t0x4  4 chats, no guesser                          28.5 / 36.4 / 28.9 / 33.7                    95.9    584            -  not t0: code at letter 80 of 1495; explain at letter 1041 of 1934; summary at letter 822 of 1954
+cu-tsx4  4 chats, guesser split too                   46.1 / 30.2 / 40.8 / 61.9                   107.8    406    1510/2957  not t0: code at letter 80 of 1495; explain at letter 1041 of 1934; summary at letter 301 of 1954
 
 
 checks: nothing wrong
