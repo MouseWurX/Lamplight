@@ -2993,6 +2993,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** the name filter and the 16-row floor in `collect_imatrix`.
 - **Tests:** `lamplight/tests/dory2-check.py`.
 
+### 0506-guppi-mask-swa: GUPPI keeps the mask table for brains with a sliding window (on with GUPPI)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, where GUPPI sets `LLAMA_KQ_MASK_POS` (0026) before the measures: skipped with a note when `guppi_brain::swa` (the GGUF's `<arch>.attention.sliding_window` > 0) unless `LLAMA_GUPPI_MASK_POS_SWA=1`; `g_mask_pos_by_guppi` stays false then, so the later ring/no-ring toggles leave it alone.
+- **Words:** fixes broken words on CUDA (Gemma 4 E4B at steps of 2048 and up); with the table the words are stock's rules.
+- **Re-check on rebase:** remove once the 0026 CUDA kernels are fixed for big steps (the gemma4cu kit's OPS row and P2/P8 rows show it).
+- **Tests:** `lamplight/tests/guppi-mask-swa.sh`; card: `lamplight/bench/gemma4cu/` (rows L, P2, P8, T2, T8).
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.

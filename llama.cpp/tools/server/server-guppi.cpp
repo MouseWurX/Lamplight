@@ -679,10 +679,17 @@ void guppi_plan_load(common_params & p) {
     // 32K with a 4096 step. Set before the measures, so the plan counts the room. It falls back to the table by itself
     // where it can't run (Vulkan, Metal, no flash attention, layers split). A hand-set value stays.
     // Progressive Memory's rings need the table (0039), so a layout with rings is measured and run without it.
+    // Lamplight 0506: not for a brain with a sliding window on CUDA (Gemma 4 E4B, Bob #89, Dec 24): there the position
+    // mask wrote broken words at reading steps of 2048 and up (release 55; the table, the processor and steps of 512 and
+    // 1024 were clean). The table until the kernel is fixed; LLAMA_GUPPI_MASK_POS_SWA=1 sets it anyway.
     g_mask_pos_by_guppi = false;
     if (env_str("LLAMA_KQ_MASK_POS").empty()) {
-        env_set("LLAMA_KQ_MASK_POS", "1");
-        g_mask_pos_by_guppi = true;
+        if (b.swa && env_str("LLAMA_GUPPI_MASK_POS_SWA") != "1") {
+            GUP_INF("%s", "  the position mask (0026) stays off: this brain has a sliding window (LLAMA_GUPPI_MASK_POS_SWA=1 sets it)\n");
+        } else {
+            env_set("LLAMA_KQ_MASK_POS", "1");
+            g_mask_pos_by_guppi = true;
+        }
     }
     bool mtp_by_guppi = false;
     // Qwen 4's MTP head drafts by default when the brain's file carries one (the owner, Dec 8: words repeat exactly with
