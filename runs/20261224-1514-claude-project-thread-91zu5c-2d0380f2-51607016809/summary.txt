@@ -23,6 +23,7 @@ row  engine                                 write tok/s a/b/c      read tok/s c 
 g1   Lamplight CUDA, GUPPI                  19.6/20.2/18.4         376 / 607            45       43916 MiB, 46068 MiB MemAvailable: 1422292648 kB
 gp   g1 + the word table read ahead         19.6/20.4/18.4         343 / 593            43       43916 MiB, 46068 MiB MemAvailable: 1418232712 kB
 v1   Lamplight Vulkan, GUPPI                10.5/11.2/10.3         277 / 336            44       43176 MiB, 46068 MiB MemAvailable: 1438861228 kB
+vp   v1 + the word table read ahead         10.7/10.9/10.4         283 / 384            23       43176 MiB, 46068 MiB MemAvailable: 1437069356 kB
 u1   llama.cpp, its own expert cache        NOT RUN: u1: no server build
 d7   g1 + its own guesser, 7 guesses        10.8/9.2/15.5          356 / 602            38       43908 MiB, 46068 MiB MemAvailable: 1414020200 kB
 dq   d7, unsure guesses cut                 16.3/15.0/17.1         336 / 591            41       43908 MiB, 46068 MiB MemAvailable: 1411210744 kB
@@ -31,6 +32,7 @@ d7: guesses kept a 331 of 1255, b 286 of 1558, c 395 of 811, d 21 of 64
 dq: guesses kept a 309 of 591, b 290 of 708, c 391 of 681, d 21 of 58
 dv: guesses kept a 324 of 1290, b 277 of 1627, c 401 of 767, d 21 of 64
 words gp next to g1: all the same
+words vp next to v1: all the same
 words v1 next to g1: different on a, b, c
 words d7 next to g1: different on a, b, c
 words dq next to g1: different on a, b, c
@@ -42,6 +44,9 @@ gp: 2.47.684.329 I llama_moe_cache: ubatch <= 8: hits = 595979, misses = 482138 
 v1: .957.362 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 984 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 14295 MiB room on the card(s) after a 1024 MiB margin; planned in 1773 ms
 v1: 4.28.306.230 I llama_moe_cache: ubatch <= 8: hits = 338307, misses = 738670 (0 on the CPU), hit rate = 31.41%, uploaded = 1624285.58 MiB
 v1: 0.21.451.062 W llama_ram_register: !!! LLAMA_MOE_REGISTER_RAM NOT USED: Vulkan0 can't register host memory
+vp: .937.785 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 984 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 14292 MiB room on the card(s) after a 1024 MiB margin; planned in 1772 ms
+vp: 3.55.845.619 I llama_moe_cache: ubatch <= 8: hits = 338307, misses = 738670 (0 on the CPU), hit rate = 31.41%, uploaded = 1624285.58 MiB
+vp: 0.19.656.847 W llama_ram_register: !!! LLAMA_MOE_REGISTER_RAM NOT USED: Vulkan0 can't register host memory
 d7: 092.694 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 1185 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 2934 ms
 d7: 3.41.966.781 I llama_moe_cache: ubatch <= 8: hits = 251966, misses = 1318367 (0 on the CPU), hit rate = 16.05%, uploaded = 2908254.67 MiB
 dq: 763.280 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 1185 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 2607 ms
