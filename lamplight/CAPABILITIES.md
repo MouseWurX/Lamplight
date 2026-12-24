@@ -71,15 +71,15 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
-- [Brain families and file types](#brain-families-and-file-types) (38)
+- [Brain families and file types](#brain-families-and-file-types) (36)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (77)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (25)
 - [Server and API](#server-and-api) (53)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
 - [Loading, RAM and power](#loading-ram-and-power) (12)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (22)
-- [Other](#other) (54)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (23)
+- [Other](#other) (56)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -159,8 +159,6 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0487 dory2 | NVIDIA's looped Dory 2.0 | `--override-kv` | on request (route, request field or flag) | - | all | card | upstream #32766 | next only |
 | 0488 dory2-lab | imatrix sees every Dory 2.0 matrix and every loop | - | on | - | all | card | Lamplight | next only |
 | 0489 dory2-bench | Dory 2.0 on a rented card (no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
-| 0490 hy4-flash | Tencent's Hy4 flash and Hy4.1 flash | `LLAMA_PROMPT_PREFETCH=1`, `LLAMA_GUPPI_PROMPT_PREFETCH=1`, `LLAMA_TABLE_COUNT`, `--mmproj` | on for that brain's files | - | all | not on a card yet | upstream #32960, #33644 | next only |
-| 0491 hy4-bench | Hy4.1 flash test kit for a rented card, `Standin-Disk` (no engine change) | - | no engine change | - | all | not on a card yet | Lamplight | next only |
 
 ## Guessing ahead (MTP, drafts, n-gram, trees)
 
@@ -461,6 +459,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0458 standin-cpu-disk | a CPU pod asks for 80 GB of container disk (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0480 standin-host-log | each stand-in pod logs its host (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0485 standin-two-cards | a stand-in pod can have several cards (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
+| 0491 hy4-bench | Hy4.1 flash on a rented card, and a pod's disk size (no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 
 ## Other
 
@@ -517,9 +516,11 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0477 rollback-slots | chats that share a step can always take their guesses back (on) | - | on | - | all | card | upstream | next only |
 | 0478 guesser-room | the plan counts the guesser's hidden rows and draft head (on) | `LLAMA_DRAFT_HEAD=full` | on | - | all | card | Lamplight | next only |
 | 0481 old-paths | test tools and the stockrace kit find the code root after 0452 (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
+| 0490 hy4-flash | Tencent's Hy4 flash and Hy4.1 flash | `LLAMA_PROMPT_PREFETCH=1`, `LLAMA_GUPPI_PROMPT_PREFETCH=1`, `LLAMA_TABLE_COUNT`, `LLAMA_KQ_MASK_POS=1`, `--mmproj` | ? | - | all | card (partly; note says some is unmeasured) | upstream #32960, #33644 | next only |
 | 0495 pin-live-align | 0423 moves tables that the file aligns at 32 bytes, and stands down only when one can move | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0497 pin-live-batch | pinned tables come home in one copy, as much as the room allows | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
-| 0498 pin-live-read | pinned tables come home by plain file reads, not through the map | - | ? | - | all | card | Lamplight | not in a commit (notes only) |
+| 0498 pin-live-read | pinned tables come home by plain file reads, not through the map | - | ? | - | all | card | Lamplight | next only |
+| 0499 crash-report | Windows crashes write their code and stack to the server log (LLAMA_CRASH_REPORT=1, off) | `LLAMA_CRASH_REPORT=1`, `LLAMA_GUPPI_STATIC_EXPS=0` | off | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 

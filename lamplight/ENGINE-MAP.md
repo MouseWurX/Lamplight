@@ -1838,6 +1838,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the loader's per-ctx alloc branch and `ggml_backend_alloc_ctx_tensors_from_buft`, `ml.get_weight`, `llama_mmap`, `ggml_backend_view_init`; ours 0109, 0366, 0387.
 - **Tests:** `lamplight/tests/guppi.py` (0423 rows), `lamplight/tests/moe-register-ram.py` (0423 rows).
 
+### 0499-crash-report: Windows crashes write their code and stack to the server log (LLAMA_CRASH_REPORT=1, off)
+- **Where:** `common/common.cpp` `lamplight_crash_filter` / `lamplight_crash_where`, set in `common_init` (every tool that calls it).
+- **Key:** `LLAMA_CRASH_REPORT=1`.
+- **Words:** no change.
+- **Re-check on rebase:** `common_init`.
+- **Tests:** none here (Windows only); the npc s2 rerun.
+
 ### 0498-pin-live-read: pinned tables come home by plain file reads, not through the map
 - **Where:** `src/llama-model.cpp` `llama_model::pin_take_back`: the worker reads each table from `pin_paths[idx]` at `offs` (`llama_file`, 4 threads, one file handle each), and falls back to the map; log lines "are read back from the brain's file" and "read back in". `tools/server/server-context.cpp` `guppi_tick` JSON `pin_copying`.
 - **Key:** 0423's.
