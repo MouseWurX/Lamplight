@@ -2294,6 +2294,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Safety:** read-only checks; `bandwidthTest` only if the image has it, 60 s at most. Nothing leaves the pod but the results.
 - **Tests:** the function was run in this container (CPU and RAM lines); the PCIe lines show on the next card pod (unproven in our lab, as we have yet to test).
 
+### 0485-standin-two-cards: a stand-in pod can have several cards (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs`: `cardCount`, `cardId` (`a5000x2` becomes `<RunPod id> x2`), `rent` (listed price times the cards, `gpu.count`, `podCards`).
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/standin-cards.mjs`, `lamplight/tests/standin-life.mjs` (0485 rows).
+
 ### 0458-standin-cpu-disk: a CPU pod asks for 80 GB of container disk (no engine change)
 - **Where:** `lamplight/bench/standin/dispatch.mjs` `rent`: the POST's `disk` (80 for `cpu:` cards, 90 for cards).
 - **Re-check:** RunPod's CPU pod disk limit (HTTP 400 "Container Disk must be less than or equal to 80", Dec 23).
