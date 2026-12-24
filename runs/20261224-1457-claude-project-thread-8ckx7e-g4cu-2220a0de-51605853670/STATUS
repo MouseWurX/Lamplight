@@ -2,3 +2,4 @@ booting 14:57:38
 host: cpu: AMD EPYC 7642 48-Core Processor; cores the pod sees: 96; cgroup cpu.max: 1020000 100000;ram: 252 GB in the host; cgroup memory.max: 28 GB;card, PCIe gen now, gen max, width now, width max (at start, idle): NVIDIA GeForce RTX 4090, 1, 4, 4, 16;host to card copy: no bandwidth tool on this pod;
 kit-gemma4cu 14:57:39
 g4-setup 14:57:39
+g4-L 14:58:16

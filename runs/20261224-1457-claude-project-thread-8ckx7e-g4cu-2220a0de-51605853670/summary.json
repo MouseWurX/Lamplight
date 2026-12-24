@@ -1,0 +1,35 @@
+{
+ "kit": "gemma4cu",
+ "rows": {
+  "L": {
+   "meta": "LLAMA_GUPPI=1 |",
+   "steps": [
+    {
+     "name": "short",
+     "prompt_n": 27,
+     "n": 256,
+     "secs": 1.7,
+     "reasoning": "Here's a thinking process to fulfill the request:\n1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each.\n2.  **Select Three European Rivers (Variety is good):**\n    *   *Option 1:* Danube (Very famous, long, crosses many countries).\n    *   *Option 2:* Rhine (Crucial for trade, historically significant).\n    *   *Option 3:* Volga (Longest in Europe, major cultural/historical significance).\n    *   *(Self-Correction/Alternative check: Seine, Thames, Po, etc., are also good, but the chosen three offer broad geographical and historical scope.)*\n3.  **Determine a Unique Fact for Each River:**\n    *   **Danube:** Needs a fact about its length, its path, or its cultural importance. *Fact idea: It flows through the most countries in Europe.*\n    *   **Rhine:** Needs a fact about its function or history. *Fact idea: It is one of Europe's most important commercial shipping routes.*\n    *   **Volga:** Needs a fact about its size or origin. *Fact idea: It is",
+     "content": ""
+    },
+    {
+     "name": "long3k",
+     "prompt_n": 3291,
+     "n": 256,
+     "secs": 2.0,
+     "reasoning": "The user has provided a list of lines, each containing a repetitive sentence: \"the river [N flows north past the river flows north past the town of Oldbridge and the mill.\n\nThe user asks for a short sentence that describes what a compiler does.\n\nThe user asks for the mill.\n\nThe user.\n\nThe user.\n\nThe river.\n\nThe user.\n\nThe mill.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\n",
+     "content": ""
+    },
+    {
+     "name": "long6k",
+     "prompt_n": 6299,
+     "n": 5,
+     "secs": 0.3,
+     "reasoning": "",
+     "content": "19.\n\n"
+    }
+   ]
+  }
+ },
+ "bad": []
+}
