@@ -1,0 +1,5 @@
+booting 09:21:51
+host: cpu: Intel(R) Xeon(R) Gold 6342 CPU @ 2.80GHz; cores the pod sees: 96; cgroup cpu.max: 765000 100000;ram: 504 GB in the host; cgroup memory.max: 46 GB;card, PCIe gen now, gen max, width now, width max (at start, idle): NVIDIA RTX A5000, 1, 4, 16, 16;host to card copy: no bandwidth tool on this pod;
+kit-dory2 09:21:51
+d2-setup 09:21:51
+d2-building 09:22:07
