@@ -4,6 +4,17 @@ commit: 2e44c84
 
 row      what                                         write tok/s code/explain/summary/count   together read, 1st / 2nd         kept  words
 cu-t0    split by tensor, no guesser                  53.6 / 53.8 / 53.1 / 53.2                    50.2     1217 / 1203            -  -
+cu-tg    GUPPI default, split by tensor, guesser      94.9 / 57.3 / 94.7 / 150.8                   80.7     1377 / 1239    1510/2939  not t0: code at letter 958 of 1471; explain at letter 1041 of 1982; summary at letter 978 of 1965
+         qwen35: chat 262144 tokens (native 262144) at q8_0, about 10752 MiB; reading step 2048; the whole brain on the card; 45563 MiB room on the card(s) after a 1024 MiB margin; planned in 14536 ms
+           reading step 4096 not taken: it needs 11653 MiB more working memory (over the step share)
+           the guesser (draft brain) counted: 10916 MiB on the card(s)
+           reading step 512 -> 2048
+         loaded brain CUDA0: model 7386, ctx 4954, cmp 2448 MiB
+         loaded brain CUDA1: model 7386, ctx 4954, cmp 2448 MiB
+         loaded guesser CUDA0: model 1140, ctx 21, cmp 2155 MiB
+         loaded guesser CUDA1: model 1140, ctx 21, cmp 2155 MiB
+         the plan measured 40494 MiB for the card(s); the load holds 36212 MiB (-4282)
+         cards hold: 0, 18697 MiB | 1, 18697 MiB
 
 
 checks: nothing wrong
