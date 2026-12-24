@@ -1,0 +1,35 @@
+{
+ "kit": "gemma4cu",
+ "rows": {
+  "LP": {
+   "meta": "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1 | -fa on -c 32768",
+   "steps": [
+    {
+     "name": "short",
+     "prompt_n": 27,
+     "n": 256,
+     "secs": 1.9,
+     "reasoning": "Here's a thinking process to fulfill the request:\n1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each.\n2.  **Select Three European Rivers (Variety is good):**\n    *   *Option 1:* Danube (Very famous, long, crosses many countries).\n    *   *Option 2:* Rhine (Crucial for trade, historically significant).\n    *   *Option 3:* Volga (Longest in Europe, major cultural/historical importance).\n    *   *(Self-Correction/Alternative Check: Seine, Thames, Po, etc., are also good, but the chosen three offer broad geographical and historical scope.)*\n3.  **Determine a Unique Fact for Each River:**\n    *   **Danube:** Needs a fact about its length, its path, or its cultural significance. *Fact idea: It flows through the most countries in Europe.*\n    *   **Rhine:** Needs a fact about its function or history. *Fact idea: It is one of Europe's most important commercial shipping routes.*\n    *   **Volga:** Needs a fact about its size or origin. *Fact idea: It is",
+     "content": ""
+    },
+    {
+     "name": "long3k",
+     "prompt_n": 3291,
+     "n": 256,
+     "secs": 2.4,
+     "reasoning": "Thinking Process:\n\n1.  **Analyze the Request:** The user provided a massive list of repetitive lines (describing rivers flowing past Oldbridge) and then explicitly instructed me to \"Ignore the lines above.\" The actual task is to explain what a compiler does in two sentences.\n2.  **Define \"Compiler\":** A compiler is a program that translates source code written in a high-level programming language (like C++, Java, etc.) into low-level machine code or bytecode that a computer's processor can execute directly.\n3.  **Draft Sentence 1 (Function/Process):** Focus on the translation aspect. A compiler takes human-readable source code and converts it into machine code.\n4.  **Draft Sentence 2 (Output/Goal):** Focus on the result. This process ensures that the instructions are executable by the computer's hardware, allowing the program to run efficiently.\n5.  **Review and Refine (Two Sentences):** Combine and polish for clarity and conciseness.\n\n    *Draft 1:* A compiler is a program that translates source code, written in a high-level language, into machine code that a computer can understand. It performs various checks and optimizations during",
+     "content": ""
+    },
+    {
+     "name": "long6k",
+     "prompt_n": 6299,
+     "n": 256,
+     "secs": 2.3,
+     "reasoning": "Here's a thinking process to arrive at the desired output:\n\n1.  **Analyze the Request:** The user has provided a massive list of lines (1 to 259). The instruction is to \"Ignore the lines above. Which town do the rivers flow past. Then list the numbers of the first three lines.\"\n\n2.  **Examine the Input Data (The Lines):** I need to read the provided lines to identify the town mentioned.\n    *   Line 1: \"the river number 1 flows north flows north past the town of **Oldbridge** and the mill.\"\n    *   Line 2: \"the river number 2 flows north flows north past the town of **Oldbridge** and the mill.\"\n    *   ... (and so on, all the way to Line 259).\n\n3.  **Identify the Town:** The town mentioned consistently in every single line is \"Oldbridge.\"\n\n4.  **Identify the First Three Lines:** The request asks for the numbers of the first three lines.\n    *   Line 1\n    *   Line 2\n    *   Line 3\n\n5.  **Format the Output:** Structure the answer",
+     "content": ""
+    }
+   ]
+  }
+ },
+ "bad": []
+}
