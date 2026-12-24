@@ -1803,6 +1803,14 @@ void guppi_plan_load(common_params & p) {
                 notes.push_back("LLAMA_LOAD_STREAM=1: the pinned experts are read past the file cache, so the word table's pages stay in RAM "
                                 "(LLAMA_GUPPI_PINNED_STREAM=0 off)");
             }
+            // Lamplight 0423: the pinned experts in a buffer per table, so their RAM can go back table by table when
+            // another program needs it, and come back after (LLAMA_GUPPI_PIN_LIVE=1, off until a card run shows it)
+            if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && env_str("LLAMA_PINNED_PIECES").empty() &&
+                    env_str("LLAMA_GUPPI_PIN_LIVE") == "1") {
+                env_set("LLAMA_PINNED_PIECES", "1");
+                notes.push_back("LLAMA_PINNED_PIECES=1: the pinned experts sit in a buffer per table; under the free line they move onto "
+                                "the brain's file map and their RAM goes back, then come home (0423, LLAMA_GUPPI_PIN_LIVE=1)");
+            }
         }
         // Lamplight 0362: with every layer on the card and no expert misses computed on the processor, the processor
         // threads only wait on the card, and many of them cost time in every step's sync (rented L40S, 128 cores, Mistral
@@ -1981,6 +1989,8 @@ void guppi_live::init_from_env() {
     rc_live       = env_str("LLAMA_GUPPI_RAM_CACHE_LIVE") != "0" && env_num("LLAMA_MOE_RAM_CACHE_MIB", 0) > 0;
     rc_grow_gap_mib = env_num("LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB", 4096);
     trim_live     = env_str("LLAMA_GUPPI_RAM_TRIM") != "0";
+    // Lamplight 0423: pinned tables in pieces, or (with the key) experts registered in RAM by 0109
+    pin_live      = env_str("LLAMA_GUPPI_PIN_LIVE") == "1" || (env_str("LLAMA_PINNED_PIECES") == "1" && env_str("LLAMA_GUPPI_PIN_LIVE") != "0");
     trim_live_ms  = (int64_t) env_num("LLAMA_GUPPI_RAM_TRIM_EVERY_MS", 10000);
     rc_hold_ms    = (int64_t) env_num("LLAMA_GUPPI_RAM_CACHE_HOLD_MS", 60000);
     rc_step_mib   = (int64_t) env_num("LLAMA_GUPPI_RAM_CACHE_STEP_MIB", 1024);
@@ -2210,6 +2220,29 @@ guppi_live_out guppi_live::tick(const guppi_live_in & in) {
             rc_room_since = -1;
         }
     }
+    // Lamplight 0423: pinned expert tables move onto the file's map under the free line (their own RAM goes back at
+    // once), and come home one a tick after rc_hold_ms with rc_grow_gap_mib more than the line free. Same bytes: the
+    // same words
+    if (pin_live && !rc_acted && in.pin_home_mib >= 0 && in.ram_avail_mib >= 0) {
+        if (in.ram_avail_mib < ram_free_mib - 256 && in.pin_home_mib > 0) {
+            out.pin_live_mib = -std::min<int64_t>(in.pin_home_mib, (int64_t) (ram_free_mib - in.ram_avail_mib) + 512);
+            out.why = "RAM under the free line: pinned expert tables move onto the file's map";
+            pin_cut_at = in.now_ms;
+            pin_room_since = -1;
+            rc_acted = true;
+        } else if (in.pin_mapped_mib > 0 && in.ram_avail_mib > ram_free_mib + rc_grow_gap_mib) {
+            if (pin_room_since < 0) {
+                pin_room_since = in.now_ms;
+            }
+            if (in.now_ms - pin_room_since >= rc_hold_ms && (pin_cut_at < 0 || in.now_ms - pin_cut_at >= rc_hold_ms)) {
+                out.pin_live_mib = (int64_t) (in.ram_avail_mib - ram_free_mib - rc_grow_gap_mib) + 1;
+                out.why = "RAM to spare for a while: expert tables come home to their own RAM";
+                rc_acted = true;
+            }
+        } else {
+            pin_room_since = -1;
+        }
+    }
     // Lamplight 0387: the brain's mapped expert pages go back to the system under the free line, mid-reply too
     if (trim_live && !ram && !rc_acted && in.ram_avail_mib >= 0 && in.ram_avail_mib < ram_free_mib - 256 &&
         (trim_at < 0 || in.now_ms - trim_at >= trim_live_ms)) {
@@ -2333,6 +2366,7 @@ common_json guppi_live::to_json() const {
         {"game",         game},
         {"ram_cache_live", rc_live},
         {"ram_trim_live", trim_live},
+        {"pin_live", pin_live},
         {"ram_free_mib", ram_free_mib},
         {"in_game",      in_game},
         {"base_free_mib", base_free},

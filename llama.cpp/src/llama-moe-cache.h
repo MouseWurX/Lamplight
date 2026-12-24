@@ -100,6 +100,10 @@ public:
     void in_graph_sync(bool in_graph);
     // the host takes the state back (before the backends go)
     void in_graph_flush();
+    // Lamplight 0423: the host experts move (onto the file's map and back): every read of them is finished first, and
+    // the in-graph lookup (0366), which reads them at their pinned address, stands down until they are all home
+    void host_experts_quiesce();
+    void in_graph_pause(bool pause);
 
     // for large batches: copy the experts of w that are in the cache, starting at expert e and up to expert last, to the copy dst of w
     // returns the number of experts copied, 0 if expert e is not in the cache
@@ -208,3 +212,8 @@ bool llama_ram_registered(const void * p, size_t n);
 // bytes of RAM this program has registered with a card (0109). Windows counts them as the card's shared memory, so the
 // spill watch (0175) takes them off (desktop 5070 Ti, Dec 13: 8576 MiB of registered experts read as a spill). Lamplight 0325.
 size_t llama_ram_registered_bytes();
+// Lamplight 0423: registered runs of a brain let go under the free line (the last first; the caller synchronized every
+// backend and nothing reads them), so the trim can drop their pages, and registered again one run a call
+size_t llama_ram_register_release(const llama_model & model, size_t bytes);
+size_t llama_ram_register_take(const llama_model & model, size_t bytes);
+void   llama_ram_register_state(const llama_model & model, size_t * reg_bytes, size_t * released_bytes, int32_t * n_runs, int32_t * n_released);

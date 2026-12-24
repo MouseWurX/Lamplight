@@ -24,6 +24,7 @@ struct llama_host_mem {
 };
 
 bool           llama_load_stream_on();
+bool           llama_pin_pieces_wanted(); // Lamplight 0423: LLAMA_PINNED_PIECES=1, read at every call
 bool           llama_load_mem_report_on();
 llama_host_mem llama_host_mem_now();
 void           llama_load_mem_report(const char * stage);

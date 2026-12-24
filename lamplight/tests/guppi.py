@@ -392,6 +392,36 @@ try:
     stop(p)
     check('0387: LLAMA_GUPPI_RAM_TRIM=0 drops nothing', t2.get('ram_trim_live') is False and 'mapped expert tables from the working set' not in text(log), t2)
 
+    # ---- 0423: pinned expert tables (-lm none, in pieces) move onto the file's map under the free line and come home ----
+    open(trf, 'w').write('100000\n')
+    penv = {**env, 'LLAMA_PINNED_PIECES': '1', 'LLAMA_GUPPI_RAM_CACHE_HOLD_MS': '600', 'LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB': '1000'}
+    p, log = serve(18398, penv, ['-np', '1', '-lm', 'none'])
+    time.sleep(0.8)
+    w0, _ = ask(18398, 24)
+    l0 = plan_of(18398).get('live', {})
+    open(trf, 'w').write('1000\n'); time.sleep(1.0)
+    w1, _ = ask(18398, 24)
+    t_moved = text(log)
+    open(trf, 'w').write('100000\n')
+    for _ in range(60):
+        time.sleep(0.5)
+        if '"pin_mapped_tables":0' in text(log): break
+    w2, _ = ask(18398, 24)
+    stop(p)
+    t = text(log)
+    check('0423: pin_live on with LLAMA_PINNED_PIECES=1', l0.get('pin_live') is True, l0)
+    check('0423: under the free line the pinned tables move onto the file map, same words',
+          'moved onto the brain\'s file map' in t_moved and w0[1] == w1[1] and w1[0] == 24, (w0, w1, t_moved[-1500:]))
+    check('0423: with room again they come home one a tick, same words',
+          t.count('home again in their own RAM') >= 2 and '"pin_mapped_tables":0' in t and w2[1] == w0[1], (t.count('home again in their own RAM'), w2[1] == w0[1]))
+    p, log = serve(18398, {**penv, 'LLAMA_GUPPI_PIN_LIVE': '0'}, ['-np', '1', '-lm', 'none'])
+    time.sleep(0.5)
+    open(trf, 'w').write('1000\n'); time.sleep(1.0)
+    l3 = plan_of(18398).get('live', {})
+    stop(p)
+    check('0423: LLAMA_GUPPI_PIN_LIVE=0 moves nothing', l3.get('pin_live') is False and 'moved onto the brain\'s file map' not in text(log), l3)
+    open(trf, 'w').write('100000\n')
+
     # ---- spill into shared RAM: the expert cache leaves more room and the context is made again ----
     spillf = os.path.join(WORK, 'spill.txt'); open(spillf, 'w').write('0\n')
     # 0335: a real spill comes with a full card (800 MiB free: over the 512 kept, under the 1024 that rules a spill out)
