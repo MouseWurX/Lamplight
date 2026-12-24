@@ -49,6 +49,36 @@
    "pass": false,
    "exit": "1",
    "lines": []
+  },
+  "tv": {
+   "pass": true,
+   "exit": "0",
+   "lines": [
+    "  GATED_DELTA_NET(type=f32,head_count=4,head_size=64,n_seq_tokens=3,n_seqs=1,v_repeat=1,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=0,permuted_k=0,key_size=32): not supported [Vulkan0]",
+    "  163/163 tests passed"
+   ]
+  },
+  "av": {
+   "pass": true,
+   "exit": "0",
+   "lines": [
+    "Summary: all 2 test(s) passed"
+   ]
+  },
+  "kv": {
+   "pass": false,
+   "exit": "1",
+   "lines": []
+  },
+  "wv": {
+   "pass": false,
+   "exit": "1",
+   "lines": []
+  },
+  "gv": {
+   "pass": false,
+   "exit": "1",
+   "lines": []
   }
  }
 }

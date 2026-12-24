@@ -1,4 +1,4 @@
-RUNNING dory2 1fc2d24 NVIDIA RTX A5000, 595.112.07, 24564 MiB, 8.6
+CHECK dory2 1fc2d24 NVIDIA RTX A5000, 595.112.07, 24564 MiB, 8.6
 tc pass delta-net kernel checks, CUDA (exit 0)
    GATED_DELTA_NET(type=f32,head_count=2,head_size=128,n_seq_tokens=4,n_seqs=2,v_repeat=2,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=1,permuted_k=0): not supported [CUDA0]
    GATED_DELTA_NET(type=f32,head_count=2,head_size=128,n_seq_tokens=4,n_seqs=2,v_repeat=2,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=0,permuted_k=1): not supported [CUDA0]
@@ -26,6 +26,23 @@ wc FAIL words and speed, CUDA, GUPPI off (exit 1)
        import yaml
    ModuleNotFoundError: No module named 'yaml'
 gc FAIL words and speed, CUDA, GUPPI (exit 1)
+     File "/workspace/w/lamp/llama.cpp/gguf-py/gguf/metadata.py", line 5, in <module>
+       import yaml
+   ModuleNotFoundError: No module named 'yaml'
+tv pass delta-net kernel checks, Vulkan (exit 0)
+   GATED_DELTA_NET(type=f32,head_count=4,head_size=64,n_seq_tokens=3,n_seqs=1,v_repeat=1,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=0,permuted_k=0,key_size=32): not supported [Vulkan0]
+   163/163 tests passed
+av pass tiny random Dory 2.0, Vulkan (exit 0)
+   Summary: all 2 test(s) passed
+kv FAIL odds against the reference, Vulkan (exit 1)
+     File "/workspace/w/lamp/llama.cpp/gguf-py/gguf/metadata.py", line 5, in <module>
+       import yaml
+   ModuleNotFoundError: No module named 'yaml'
+wv FAIL words and speed, Vulkan, GUPPI off (exit 1)
+     File "/workspace/w/lamp/llama.cpp/gguf-py/gguf/metadata.py", line 5, in <module>
+       import yaml
+   ModuleNotFoundError: No module named 'yaml'
+gv FAIL words and speed, Vulkan, GUPPI (exit 1)
      File "/workspace/w/lamp/llama.cpp/gguf-py/gguf/metadata.py", line 5, in <module>
        import yaml
    ModuleNotFoundError: No module named 'yaml'

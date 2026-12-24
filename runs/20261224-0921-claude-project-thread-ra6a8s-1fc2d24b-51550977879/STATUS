@@ -12,3 +12,10 @@ run-qc 09:50:04
 run-wc 09:50:04
 run-gc 09:50:04
 run-tv 09:50:05
+run-av 09:50:16
+run-kv 09:50:27
+run-wv 09:50:27
+run-gv 09:50:27
+d2-done 09:50:27
+bench exited 09:50:32
+DONE 09:50:32
