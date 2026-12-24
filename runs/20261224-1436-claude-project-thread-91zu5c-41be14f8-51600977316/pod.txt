@@ -1,0 +1,4 @@
+pod ipwwp3v75w4vvd
+price 1.09
+minutes 28.8
+spent_usd_about 0.52
