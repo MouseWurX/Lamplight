@@ -1885,6 +1885,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `get_slot_map`'s rule for which batches read a group from its slots; `sl_fit_tokens` must follow it.
 - **Tests:** `lamplight/tests/moe-scratch-lend.py` "few slots" rows.
 
+### 0516-guppi-lend-nano-vk: Mistral 5 Nano lends its reading memory on Vulkan too
+- **Where:** `tools/server/server-guppi.cpp` the 0513 block (`lend_archs`, one list for both backends).
+- **Key:** 0513's. **Words:** same.
+- **Tests:** `lamplight/tests/guppi.py` 0514 row.
+
 ### 0517-vk-host-not-device: pinned host memory never lands on the card's own memory
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp` `ggml_vk_host_malloc`, after the host-visible check: `!dev0->uma && eDeviceLocal` -> destroy, warn once, return nullptr; callers (`ggml_backend_vk_host_buffer_type_alloc_buffer` -> CPU buffer, 0339's `ggml_backend_vk_pinned_alloc`) already handle nullptr.
 - **Key:** `GGML_VK_HOST_DEVICE_LOCAL=1` old way. **Words:** same.
