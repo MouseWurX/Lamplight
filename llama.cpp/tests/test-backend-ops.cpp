@@ -10741,6 +10741,46 @@ struct test_flash_attn_ext_lse : public test_flash_attn_ext {
     }
 };
 
+// Lamplight 0026: flash attention with the mask as positions (ggml_flash_attn_ext_pos_mask_init): the query rows'
+// positions, then the cells' (INT32_MAX = hidden), a sliding window of n_swa (0 = none). The cells hold a wrapped ring
+// of positions with a few empty ones, as a sliding-window cache does after a long prompt; the queries are the newest.
+// Gemma 4 E4B on CUDA (Bob #89): 512 / 256-wide heads, GQA 4, window 512, steps of 2048 and up.
+struct test_flash_attn_ext_pos : public test_case {
+    const int64_t hs, nh, nr2, kv, nb; const int32_t n_swa; const int32_t rot;
+    std::string vars() override { return VARS_TO_STR7(hs, nh, nr2, kv, nb, n_swa, rot); }
+    double max_nmse_err() override { return 5e-4; }
+    test_flash_attn_ext_pos(int64_t hs = 256, int64_t nh = 2, int64_t nr2 = 4, int64_t kv = 2560, int64_t nb = 2048,
+                            int32_t n_swa = 512, int32_t rot = 777)
+        : hs(hs), nh(nh), nr2(nr2), kv(kv), nb(nb), n_swa(n_swa), rot(rot) {}
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, hs, nb, nh*nr2, 1); ggml_set_name(q, "q");
+        ggml_tensor * k0 = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, hs, 2*kv, nh, 1);
+        ggml_tensor * k = ggml_view_4d(ctx, k0, hs, kv, nh, 1, k0->nb[1], k0->nb[2], k0->nb[3], 0); ggml_set_name(k, "k");
+        ggml_tensor * v0 = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, hs, 2*kv, nh, 1);
+        ggml_tensor * v = ggml_view_4d(ctx, v0, hs, kv, nh, 1, v0->nb[1], v0->nb[2], v0->nb[3], 0); ggml_set_name(v, "v");
+        ggml_tensor * m = ggml_new_tensor_4d(ctx, GGML_TYPE_I32, nb + kv, 1, 1, 1); ggml_set_name(m, "m");
+        ggml_flash_attn_ext_pos_mask_init(m, (int32_t) kv, (int32_t) nb, n_swa);
+        ggml_tensor * out = ggml_flash_attn_ext(ctx, q, k, v, m, 1.0f/sqrtf(hs), 0.0f, 0.0f);
+        ggml_prec_set_acc(out, GGML_PREC_F32);
+        ggml_set_name(out, "out");
+        return out;
+    }
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (strcmp(t->name, "m") != 0) { init_tensor_uniform(t); continue; }
+            // the newest position is P = rot + kv - 1 (rot words before the cache's oldest); queries are the last nb
+            std::vector<int32_t> d(nb + kv);
+            const int32_t P = rot + (int32_t) kv - 1;
+            for (int64_t i = 0; i < nb; ++i) d[i] = P - (int32_t) (nb - 1 - i);
+            for (int64_t c = 0; c < kv; ++c) {
+                // a ring: cell c holds position rot + (c + rot) % kv; every 97th cell empty
+                d[nb + c] = (c % 97 == 96) ? INT32_MAX : rot + (int32_t) ((c + rot) % kv);
+            }
+            ggml_backend_tensor_set(t, d.data(), 0, d.size()*sizeof(int32_t));
+        }
+    }
+};
+
 // large Q values, so the online softmax has to rescale the partial results
 struct test_flash_attn_ext_large_logits : public test_flash_attn_ext {
     static constexpr int q_range = 20;
@@ -15059,6 +15099,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                     }
                 }
             }
+        }
+    }
+    // Lamplight 0026: position masks, Gemma 4 E4B's shapes (512 / 256 heads, GQA 4, window 512), steps 1 to 8192
+    for (int64_t hs : {256, 512}) {
+        for (int32_t swa : {0, 512}) {
+            for (int64_t nb : {1, 512, 1024, 1536, 2048}) {
+                test_cases.emplace_back(new test_flash_attn_ext_pos(hs, 2, 4, 2560, nb, swa, 777));
+            }
+            test_cases.emplace_back(new test_flash_attn_ext_pos(hs, 2, 4, 3584, 2048, swa, 1500));
+            test_cases.emplace_back(new test_flash_attn_ext_pos(hs, 2, 4, 8448, 8192, swa, 3000));
         }
     }
 
