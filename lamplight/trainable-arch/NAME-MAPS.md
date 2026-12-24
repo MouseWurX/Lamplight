@@ -5176,3 +5176,122 @@ Tiny config used: num_hidden_layers=2, hidden_size=64, tie_word_embeddings=True
 | `model.layers.{L}.self_attn.q_b_proj.weight` | `blk.{L}.attn_q_b.weight` | same order |  |
 | `model.norm.weight` | `output_norm.weight` | same order |  |
 
+
+## Dory2ForCausalLM (GGUF arch `dory2`): NEAR-EXACT
+
+Added by hand (0489, Dec 24): transformers has no class, so this is NVIDIA's real release (BF16, revision d6a003a0), converted
+and compared with NVIDIA's own GGUF: every tensor bit for bit, `ssm_a` within 1.2e-7. `{L}` is the real layer (0 to 51), not the pass.
+
+| HF tensor | GGUF tensor | layout | transform |
+|---|---|---|---|
+| `lm_head.weight` | `output.weight` | same order |  |
+| `model.embed_tokens.weight` | `token_embd.weight` | same order |  |
+| `model.layers.{L}.mixer.A_log` | `blk.{L}.ssm_a` | same order | -exp(x),inverse: log(-y) |
+| `model.layers.{L}.mixer.a_proj.weight` | `blk.{L}.ssm_alpha.weight` | same order |  |
+| `model.layers.{L}.mixer.b_proj.weight` | `blk.{L}.ssm_beta.weight` | same order |  |
+| `model.layers.{L}.mixer.conv1d.weight` | `blk.{L}.ssm_conv1d.weight` | same order | squeeze(1) |
+| `model.layers.{L}.mixer.dt_bias` | `blk.{L}.ssm_dt.bias` | same order |  |
+| `model.layers.{L}.mixer.k_proj.weight` | `blk.{L}.attn_k.weight` | same order |  |
+| `model.layers.{L}.mixer.norm.weight` | `blk.{L}.ssm_norm.weight` | same order |  |
+| `model.layers.{L}.mixer.out_proj.weight` | `blk.{L}.ssm_out.weight` | same order |  |
+| `model.layers.{L}.mixer.q_proj.weight` | `blk.{L}.attn_q.weight` | same order |  |
+| `model.layers.{L}.mixer.v_proj.weight` | `blk.{L}.attn_v.weight` | same order |  |
+| `model.layers.{L}.mixer.z_proj.weight` | `blk.{L}.attn_gate.weight` | same order |  |
+| `model.layers.{L}.norm.weight` | `blk.{L}.attn_norm.weight` | same order |  |
+| `model.layers.{L}.mixer.down_proj.weight` | `blk.{L}.ffn_down.weight` | same order |  |
+| `model.layers.{L}.mixer.up_proj.weight` | `blk.{L}.ffn_up.weight` | same order |  |
+| `model.layers.{L}.mixer.o_proj.weight` | `blk.{L}.attn_output.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.adapter_gate.bias` | `blk.{L}.loop_adapter_gate.bias` | same order |  |
+| `model.layers.{L}.loop_conditioning.adapter_gate.weight` | `blk.{L}.loop_adapter_gate.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.beta_head.bias` | `blk.{L}.loop_beta.bias` | same order |  |
+| `model.layers.{L}.loop_conditioning.beta_head.weight` | `blk.{L}.loop_beta.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.down_proj.weight` | `blk.{L}.loop_adapter_down.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.gamma_head.bias` | `blk.{L}.loop_gamma.bias` | same order |  |
+| `model.layers.{L}.loop_conditioning.gamma_head.weight` | `blk.{L}.loop_gamma.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.gate_head.bias` | `blk.{L}.loop_gate.bias` | same order |  |
+| `model.layers.{L}.loop_conditioning.gate_head.weight` | `blk.{L}.loop_gate.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.up_proj.weight` | `blk.{L}.loop_adapter_up.weight` | same order |  |
+| `model.loop_conditioner.mlp.0.bias` | `loop_cond_up.bias` | same order |  |
+| `model.loop_conditioner.mlp.0.weight` | `loop_cond_up.weight` | same order |  |
+| `model.loop_conditioner.mlp.2.bias` | `loop_cond_down.bias` | same order |  |
+| `model.loop_conditioner.mlp.2.weight` | `loop_cond_down.weight` | same order |  |
+| `model.loop_seam.entry_beta.bias` | `loop_entry_beta.bias` | same order |  |
+| `model.loop_seam.entry_beta.weight` | `loop_entry_beta.weight` | same order |  |
+| `model.loop_seam.entry_gamma.bias` | `loop_entry_gamma.bias` | same order |  |
+| `model.loop_seam.entry_gamma.weight` | `loop_entry_gamma.weight` | same order |  |
+| `model.loop_seam.entry_norm.weight` | `loop_entry_norm.weight` | same order |  |
+| `model.loop_seam.exit_gate.bias` | `loop_exit_gate.bias` | same order |  |
+| `model.loop_seam.exit_gate.weight` | `loop_exit_gate.weight` | same order |  |
+| `model.loop_seam.input_mix.bias` | `loop_input_mix.bias` | same order |  |
+| `model.loop_seam.input_mix.weight` | `loop_input_mix.weight` | same order |  |
+| `model.norm_f.weight` | `output_norm.weight` | same order |  |
+| `model.state_update.base_alpha_raw` | `state_alpha.weight` | same order |  |
+| `model.state_update.proj.bias` | `state_update.bias` | same order |  |
+| `model.state_update.proj.weight` | `state_update.weight` | same order |  |
+
+## HYV4FlashForConditionalGeneration (GGUF arch `hy_v4_flash`): NEAR-EXACT
+
+Added by hand (0490, Dec 24): transformers has no class, so the rows come from the converter itself on a tiny random brain with
+the real layout. Experts: 512, stacked in both; a shared expert. `ffn_*_exps` work in the latent width, the router and the
+shared expert at full width.
+
+| HF tensor | GGUF tensor | layout | transform |
+|---|---|---|---|
+| `lm_head.weight` | `output.weight` | same order |  |
+| `model.embed_tokens.weight` | `token_embd.weight` | same order |  |
+| `model.hc_head.hc_head_base` | `output_hc_base.weight` | same order |  |
+| `model.hc_head.hc_head_fn` | `output_hc_fn.weight` | same order |  |
+| `model.hc_head.hc_head_scale` | `output_hc_scale.weight` | same order |  |
+| `model.layers.{L}.engram_layer.lookup_per_head_norms.{0..15}.weight` | `blk.{L}.engram_lookup_norm.weight` | merged | stacked by head |
+| `model.layers.{L}.engram_layer.norm_key.{0..3}.weight, norm_query.{0..3}.weight` | `blk.{L}.engram_gate.weight` | merged | key x query for each stream (folded: only the product is used, so any split with the same product runs the same) |
+| `model.layers.{L}.engram_layer.unified_per_hc_scales.{0..3}` | `blk.{L}.engram_hc_scale.weight` | merged | stacked by stream |
+| `model.layers.{L}.engram_layer.unified_pre_gamma` | `blk.{L}.engram_pre_gamma.weight` | same order |  |
+| `model.layers.{L}.engram_layer.key_projs.{0..3}.bias, value_proj.bias` | `blk.{L}.engram_kv_b.weight` | merged | stacked in this order |
+| `model.layers.{L}.engram_layer.key_projs.{0..3}.weight, value_proj.weight` | `blk.{L}.engram_kv.weight` | merged | joined by row in this order |
+| `model.layers.{L}.hc_attn_layer.hc_pre.hc_base` | `blk.{L}.hc_attn_base.weight` | same order |  |
+| `model.layers.{L}.hc_attn_layer.hc_pre.hc_fn` | `blk.{L}.hc_attn_fn.weight` | same order |  |
+| `model.layers.{L}.hc_attn_layer.hc_pre.hc_scale` | `blk.{L}.hc_attn_scale.weight` | same order |  |
+| `model.layers.{L}.hc_mlp_layer.hc_pre.hc_base` | `blk.{L}.hc_ffn_base.weight` | same order |  |
+| `model.layers.{L}.hc_mlp_layer.hc_pre.hc_fn` | `blk.{L}.hc_ffn_fn.weight` | same order |  |
+| `model.layers.{L}.hc_mlp_layer.hc_pre.hc_scale` | `blk.{L}.hc_ffn_scale.weight` | same order |  |
+| `model.layers.{L}.input_layernorm.weight` | `blk.{L}.attn_norm.weight` | same order |  |
+| `model.layers.{L}.mlp.combine_output_norm.weight` | `blk.{L}.post_ffw_norm.weight` | same order |  |
+| `model.layers.{L}.mlp.down_proj.weight` | `blk.{L}.ffn_down.weight` | same order |  |
+| `model.layers.{L}.mlp.experts.down_proj` | `blk.{L}.ffn_down_exps.weight` | same order |  |
+| `model.layers.{L}.mlp.experts.gate_up_proj` | `blk.{L}.ffn_gate_exps.weight` | split | rows [0:n_ff_exp] of each expert |
+| `model.layers.{L}.mlp.experts.gate_up_proj` | `blk.{L}.ffn_up_exps.weight` | split | rows [n_ff_exp:] of each expert |
+| `model.layers.{L}.mlp.gate.e_score_correction.bias` | `blk.{L}.exp_probs_b.bias` | same order |  |
+| `model.layers.{L}.mlp.gate.weight` | `blk.{L}.ffn_gate_inp.weight` | same order |  |
+| `model.layers.{L}.mlp.gate_proj.weight` | `blk.{L}.ffn_gate.weight` | same order |  |
+| `model.layers.{L}.mlp.post_fc2_norm.weight` | `blk.{L}.post_ffw_norm.weight` | same order |  |
+| `model.layers.{L}.mlp.routed_expert_down_proj.weight` | `blk.{L}.ffn_routed_down.weight` | same order |  |
+| `model.layers.{L}.mlp.routed_expert_up_proj.weight` | `blk.{L}.ffn_routed_up.weight` | same order |  |
+| `model.layers.{L}.mlp.shared_experts.down_proj.weight` | `blk.{L}.ffn_down_shexp.weight` | same order |  |
+| `model.layers.{L}.mlp.shared_experts.gate_proj.weight` | `blk.{L}.ffn_gate_shexp.weight` | same order |  |
+| `model.layers.{L}.mlp.shared_experts.up_proj.weight` | `blk.{L}.ffn_up_shexp.weight` | same order |  |
+| `model.layers.{L}.mlp.up_proj.weight` | `blk.{L}.ffn_up.weight` | same order |  |
+| `model.layers.{L}.post_attention_layernorm.weight` | `blk.{L}.ffn_norm.weight` | same order |  |
+| `model.layers.{L}.self_attn.compressed_indexer.head_weight_projection.weight` | `blk.{L}.indexer.proj.weight` | same order |  |
+| `model.layers.{L}.self_attn.compressed_indexer.intra_group_ape` | `blk.{L}.indexer_compressor_ape.weight` | same order |  |
+| `model.layers.{L}.self_attn.compressed_indexer.key_gate_projection.weight` | `blk.{L}.indexer_compressor_gate.weight` | same order |  |
+| `model.layers.{L}.self_attn.compressed_indexer.key_norm.weight` | `blk.{L}.indexer_compressor_norm.weight` | same order |  |
+| `model.layers.{L}.self_attn.compressed_indexer.key_value_projection.weight` | `blk.{L}.indexer_compressor_value.weight` | same order |  |
+| `model.layers.{L}.self_attn.compressed_indexer.query_projection.weight` | `blk.{L}.indexer.attn_q_b.weight` | same order |  |
+| `model.layers.{L}.self_attn.compressed_indexer.token_key_norm.weight` | `blk.{L}.indexer.k_norm.weight` | same order |  |
+| `model.layers.{L}.self_attn.compressed_indexer.token_key_projection.weight` | `blk.{L}.indexer.attn_k.weight` | same order |  |
+| `model.layers.{L}.self_attn.kv_a_layernorm.weight` | `blk.{L}.attn_kv_a_norm.weight` | same order |  |
+| `model.layers.{L}.self_attn.kv_a_proj_with_mqa.weight` | `blk.{L}.attn_kv_a_mqa.weight` | same order |  |
+| `model.layers.{L}.self_attn.kv_b_proj.weight` | `blk.{L}.attn_k_b.weight` | split | 3-D: the rest of the rows, one matrix a head, transposed |
+| `model.layers.{L}.self_attn.kv_b_proj.weight` | `blk.{L}.attn_v_b.weight` | split | 3-D: rows [0:n_head*v_head_dim], one matrix a head |
+| `model.layers.{L}.self_attn.learnable_sink_param` | `blk.{L}.attn_sinks.weight` | same order |  |
+| `model.layers.{L}.self_attn.linear_gate.weight` | `blk.{L}.attn_gate.weight` | same order |  |
+| `model.layers.{L}.self_attn.o_proj.weight` | `blk.{L}.attn_output.weight` | same order |  |
+| `model.layers.{L}.self_attn.post_proj_norm.weight` | `blk.{L}.post_attention_norm.weight` | same order |  |
+| `model.layers.{L}.self_attn.q_a_layernorm.weight` | `blk.{L}.attn_q_a_norm.weight` | same order |  |
+| `model.layers.{L}.self_attn.q_a_proj.weight` | `blk.{L}.attn_q_a.weight` | same order |  |
+| `model.layers.{L}.self_attn.q_b_proj.weight` | `blk.{L}.attn_q_b.weight` | same order |  |
+| `model.norm.weight` | `output_norm.weight` | same order |  |
+| `model.layers.{L}.engram_layer.multi_head_embedding.embedding.weight` | `per_layer_token_embd.weight` | merged | the tables of all Engram layers by row, in layer order; split back by `ple_head_vocab_sizes` |
+| `model.layers.{L}.engram_layer.lookup_table` | `(metadata `engram_token_map`)` | not trained | the token to compressed id map |
+| `vit.*` | `mmproj file` | see `conversion/hy_v4_flash.py` | the picture reader (`--mmproj`) |
+| `model.dfly_layers.*` | `(left out)` | - | the DFly guess-ahead helper: not converted |

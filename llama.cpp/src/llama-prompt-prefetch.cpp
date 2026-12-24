@@ -25,10 +25,57 @@ static int prompt_prefetch_threads() {
     return n > 0 ? std::min(n, 64) : 16;
 }
 
+// Lamplight 0490: Hy4 flash's Engram table, the rows of llama_model_hy_v4_flash::engram_hash() for every module: ids go
+// through the file's token map first, and a missing or picture token counts as the pad token
+static void prompt_prefetch_rows_hy4(const llama_model & model, const llama_token * tokens, int32_t n, int32_t i0,
+                                     std::vector<int32_t> & rows) {
+    const auto & hp  = model.hparams;
+    const auto & map = model.engram_token_map;
+
+    const size_t  n_gram = hp.ple_ngram_size;
+    const size_t  n_head = hp.ple_heads_per_ngram;
+    const size_t  n_cols = hp.ple_n_heads;
+    const size_t  n_mod  = hp.ple_n_modules;
+    const int64_t n_rows = model.per_layer_tok_embd->ne[1];
+    if (hp.engram_pad_id >= map.size() || model.engram_multipliers.size() != n_mod*n_gram || n_cols != (n_gram - 1)*n_head) {
+        return;
+    }
+    const auto cid = [&](int64_t k) -> uint64_t {
+        const bool known = k >= 0 && tokens[k] >= 0 && (size_t) tokens[k] < map.size();
+        const int64_t id = known ? map[(size_t) tokens[k]] : -1;
+        return (uint64_t) (id == -1 ? (int64_t) map[hp.engram_pad_id] : id);
+    };
+
+    std::unordered_set<int32_t> seen;
+    seen.reserve((size_t) (n - i0)*n_cols*n_mod);
+    for (int64_t i = i0; i < n; ++i) {
+        for (size_t e = 0; e < n_mod; ++e) {
+            const uint64_t * mult = model.engram_multipliers.data() + e*n_gram;
+            uint64_t rolling = cid(i)*mult[0];
+            for (size_t o = 1; o < n_gram; ++o) {
+                rolling ^= cid(i - (int64_t) o)*mult[o];
+                for (size_t h = 0; h < n_head; ++h) {
+                    const size_t  c = e*n_cols + (o - 1)*n_head + h;
+                    const int32_t r = (int32_t) (rolling % hp.ple_head_vocab_sizes[c] + hp.ple_head_offsets[c]);
+                    if (r >= 0 && r < n_rows && seen.insert(r).second) {
+                        rows.push_back(r);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void llama_prompt_prefetch_rows(const llama_model & model, const llama_token * tokens, int32_t n, int32_t i0,
                                 std::vector<int32_t> & rows) {
     rows.clear();
     const auto & hp = model.hparams;
+    if (model.arch == LLM_ARCH_HY_V4_FLASH) {
+        if (model.per_layer_tok_embd && hp.ple_n_heads > 0 && hp.ple_ngram_size >= 2 && tokens && n > 0) {
+            prompt_prefetch_rows_hy4(model, tokens, n, std::max<int32_t>(0, std::min(i0, n)), rows);
+        }
+        return;
+    }
     if (model.arch != LLM_ARCH_QWEN4EXP || !model.per_layer_tok_embd || hp.ple_n_heads == 0 || hp.ple_ngram_size < 2 ||
         !tokens || n <= 0) {
         return;

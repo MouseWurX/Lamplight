@@ -571,7 +571,11 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
 
     // Some ops process data on a per-row bases:
     auto handle_per_row = [&](const std::vector<ggml_backend_meta_split_state> & src_ss) -> ggml_backend_meta_split_state {
-        GGML_ASSERT(src_ss[0].axis != GGML_BACKEND_SPLIT_AXIS_0);
+        // Lamplight 0482: say which node it is
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_0) {
+            GGML_ABORT("%s needs whole rows, but split mode tensor spreads them over the cards: node=%s src0=%s",
+                ggml_op_name(tensor->op), tensor->name, tensor->src[0]->name);
+        }
         return src_ss[0];
     };
 
@@ -633,9 +637,38 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                 src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
             return src_ss[0];
         }
+        // Lamplight 0486: rows that sit whole on one card (a single K/V head) times a matrix every card has, e.g. the
+        // rotation of a quantized K/V cache: that card does it all
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_0 &&
+                src_ss[1].n_segments == 1 && src_ss[1].nr[0] == 1 && tensor->ne[0] == tensor->src[1]->ne[0]) {
+            bool whole = true;
+            for (size_t j = 0; j < n_bufs; j++) {
+                whole = whole && (src_ss[1].ne[j] == 0 || src_ss[1].ne[j] == tensor->src[1]->ne[0]);
+            }
+            if (whole) {
+                return src_ss[1];
+            }
+        }
         GGML_ABORT("unsupported mul_mat split states: node=%s src0=%s axis=%d src1=%s axis=%d",
             tensor->name, tensor->src[0]->name, (int) src_ss[0].axis, tensor->src[1]->name, (int) src_ss[1].axis);
         //return {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+    };
+
+    // Lamplight 0484: a model with one K/V head has it whole on one card, so {n_embd_head, 1, ...} can count as split in
+    // dimension 0 or 1. It has to be 1, the heads, as with more heads: the norm and FLASH_ATTN_EXT abort on 0.
+    // Checked before the rules that go by the last dimension or the strides, which pick 0 for a single token or for
+    // the K/V views of several streams.
+    auto is_one_row_on_one_card = [&](const ggml_backend_meta_split_state & ss) -> bool {
+        if (ss.axis != GGML_BACKEND_SPLIT_AXIS_0 || ss.n_segments != 1 || ss.nr[0] != 1 ||
+                tensor->ne[0] != tensor->src[0]->ne[0] || tensor->ne[1] != 1) {
+            return false;
+        }
+        for (size_t j = 0; j < n_bufs; j++) {
+            if (ss.ne[j] != 0 && ss.ne[j] != tensor->src[0]->ne[0]) {
+                return false;
+            }
+        }
+        return true;
     };
 
     auto handle_reshape = [&](const std::vector<ggml_backend_meta_split_state> & src_ss) -> ggml_backend_meta_split_state {
@@ -650,20 +683,11 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                 }
                 if (src_ss[0].n_segments == 1) {
                     base_ne_in /= src_ss[0].nr[0];
+                    if (is_one_row_on_one_card(src_ss[0])) {
+                        return {GGML_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
+                    }
                     if (src_ss[0].axis == ggml_n_dims(tensor->src[0]) - 1 && src_ss[0].nr[0] == 1) {
                         return {ggml_backend_meta_split_axis(ggml_n_dims(tensor) - 1), {0}, {1}, 1};
-                    }
-                    if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_0 && tensor->ne[0] == tensor->src[0]->ne[0] &&
-                            tensor->ne[1] == 1 && src_ss[0].nr[0] == 1) {
-                        bool complete_rows = true;
-                        for (size_t j = 0; j < n_bufs; j++) {
-                            const int64_t ne = src_ss[0].ne[j];
-                            complete_rows = complete_rows && (ne == 0 || ne == tensor->src[0]->ne[0]);
-                        }
-                        if (complete_rows) {
-                            // Move a complete dim-0 split to the following singleton dimension.
-                            return {GGML_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
-                        }
                     }
                 }
                 // Reshape outputs use one segment; split-state propagation merges source segments.
@@ -720,6 +744,9 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
             }
         }
         if (!ggml_is_permuted(tensor) && !ggml_is_permuted(tensor->src[0]) && axis >= 0 && axis < GGML_MAX_DIMS-1) {
+            if (is_one_row_on_one_card(src_ss[0])) {
+                return {GGML_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
+            }
             for (int dim = 0; dim < GGML_MAX_DIMS-1; dim++) {
                 if (tensor->nb[dim+1] == tensor->src[0]->nb[axis+1]) {
                     return {ggml_backend_meta_split_axis(dim), {0}, {1}, 1};
@@ -895,7 +922,7 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
         GGML_ASSERT(src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_1);
         GGML_ASSERT(src_ss[3].axis == GGML_BACKEND_SPLIT_AXIS_1);
         GGML_ASSERT(src_ss[4].axis == GGML_BACKEND_SPLIT_AXIS_1);
-        // state shape is [S_v, S_v, H_v, n_seqs] (s0 only); the heads dim is its own axis 2,
+        // state shape is [S_k, S_v, H_v, n_seqs] (s0 only); the heads dim is its own axis 2,
         // so a head-aligned split on the input cache lands on axis 2 here.
         GGML_ASSERT(src_ss[5].axis == GGML_BACKEND_SPLIT_AXIS_2 || src_ss[5].axis == GGML_BACKEND_SPLIT_AXIS_1 || src_ss[5].axis == GGML_BACKEND_SPLIT_AXIS_0);
         return {GGML_BACKEND_SPLIT_AXIS_0, {0}, {1}, 1};
@@ -1869,6 +1896,66 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer_n(ggml_b
         meta_buf->size = std::max(meta_buf->size, ggml_backend_buffer_get_size(meta_buf_ctx->bufs[i].get()));
     }
     return meta_buf;
+}
+
+// Lamplight 0486
+
+size_t ggml_backend_meta_dev_n_cards(ggml_backend_dev_t dev) {
+    return dev != nullptr && ggml_backend_dev_is_meta(dev) ? ggml_backend_meta_dev_n_devs(dev) : 0;
+}
+
+ggml_backend_dev_t ggml_backend_meta_dev_card(ggml_backend_dev_t dev, size_t index) {
+    return ggml_backend_meta_dev_simple_dev(dev, index);
+}
+
+size_t ggml_backend_meta_buft_n_cards(ggml_backend_buffer_type_t buft) {
+    return ggml_backend_buft_is_meta(buft) ? ggml_backend_meta_buft_n_bufts(buft) : 0;
+}
+
+ggml_backend_buffer_type_t ggml_backend_meta_buft_card(ggml_backend_buffer_type_t buft, size_t index) {
+    return ggml_backend_meta_buft_simple_buft(buft, index);
+}
+
+void ggml_backend_meta_buffer_card_sizes(ggml_backend_buffer_t buffer, size_t * sizes) {
+    const size_t n = ggml_backend_meta_buffer_n_bufs(buffer);
+    for (size_t i = 0; i < n; i++) {
+        ggml_backend_buffer_t buf = ggml_backend_meta_buffer_simple_buffer(buffer, i);
+        sizes[i] = buf != nullptr ? ggml_backend_buffer_get_size(buf) : 0;
+    }
+}
+
+void ggml_backend_meta_ctx_card_sizes(ggml_context * ctx, ggml_backend_buffer_type_t buft, size_t * sizes) {
+    const size_t n_cards = ggml_backend_meta_buft_n_bufts(buft);
+
+    // views hold no memory of their own
+    std::vector<ggml_tensor *> tensors;
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+        if (t->view_src == nullptr) {
+            tensors.push_back(t);
+        }
+    }
+
+    // the slices are made as ggml_backend_meta_buffer_type_alloc_buffer_n makes them, in a buffer without memory
+    const ggml_init_params params = {
+        /*.mem_size   =*/ std::max<size_t>(tensors.size(), 1) * ggml_tensor_overhead(),
+        /*.mem_buffer =*/ nullptr,
+        /*.no_alloc   =*/ true,
+    };
+    ggml_backend_meta_simple_tensor_container stc_static(params, n_cards);
+    ggml_backend_meta_simple_tensor_container stc_compute_0;
+    ggml_backend_meta_simple_tensor_container stc_compute_1;
+    const std::vector<ggml_backend_buffer_t> bufs(n_cards, nullptr);
+    ggml_backend_meta_buffer_context * buf_ctx = new ggml_backend_meta_buffer_context(stc_static, stc_compute_0, stc_compute_1, bufs);
+    ggml_backend_buffer_ptr tmp(ggml_backend_buffer_init(buft, ggml_backend_meta_buffer_iface, buf_ctx, 0));
+    for (ggml_tensor * t : tensors) {
+        ggml_backend_buffer_t old = t->buffer;
+        t->buffer = tmp.get();
+        ggml_backend_meta_buffer_init_tensor_impl(buf_ctx->stc_static, t);
+        t->buffer = old;
+    }
+    for (size_t i = 0; i < n_cards; i++) {
+        sizes[i] = ggml_backend_alloc_ctx_tensors_from_buft_size(buf_ctx->stc_static.ctxs[i].get(), ggml_backend_meta_buft_simple_buft(buft, i));
+    }
 }
 
 //

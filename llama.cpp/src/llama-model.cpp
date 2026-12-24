@@ -30,7 +30,13 @@
 #include "ggml.h"
 #include "ggml-cpp.h"
 
+#include "ggml-alloc.h"
+
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <chrono>
 #include <cassert>
 #include <cfloat>
 #include <cstdint>
@@ -51,6 +57,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_clip(params);
         case LLM_ARCH_DORY:
             return new llama_model_dory(params);
+        case LLM_ARCH_DORY2:
+            return new llama_model_dory2(params);
         case LLM_ARCH_LLAMA:
             return new llama_model_llama(params);
         case LLM_ARCH_LLAMA4:
@@ -325,6 +333,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_hy_v3(params);
         case LLM_ARCH_HY_V4:
             return new llama_model_hy_v4(params);
+        case LLM_ARCH_HY_V4_FLASH:
+            return new llama_model_hy_v4_flash(params);
         case LLM_ARCH_SMOLLM3:
             return new llama_model_smollm3(params);
         case LLM_ARCH_OPENAI_MOE:
@@ -387,6 +397,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_eagle3(params);
         case LLM_ARCH_DFLASH:
             return new llama_model_dflash(params);
+        case LLM_ARCH_DFLY:
+            return new llama_model_dfly(params);
         case LLM_ARCH_MIMO2:
             return new llama_model_mimo2(params);
         case LLM_ARCH_KIMI_LINEAR:
@@ -557,6 +569,11 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
     auto get_tensor_config = [&]() -> tensor_config {
         if (ud->model->arch == LLM_ARCH_HRM_TEXT || ud->model->arch == LLM_ARCH_METIS16) {
             // aliased cache slots cannot satisfy the meta-split invariants, so replicate all tensors
+            return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, tensor, 0, 0};
+        }
+        if (ud->model->arch == LLM_ARCH_DFLASH && hparams.lilicorr_layers > 0 && tensor_name.compare(0, 4, "blk.") == 0 &&
+                std::stoul(tensor_name.substr(4)) >= hparams.n_layer_all) {
+            // Lamplight 0482: the layers of the LiLiCorr head come after the draft's own; its attention mixes all heads
             return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, tensor, 0, 0};
         }
         if (is_dsv4) {
@@ -1465,6 +1482,33 @@ struct llama_model::impl {
     // contexts where the model tensors metadata is stored as well as the corresponding buffers:
     std::vector<std::pair<ggml_context_ptr, std::vector<ggml_backend_buffer_ptr>>> ctxs_bufs;
 
+    // Lamplight 0423: the expert tables in buffers of their own, and the job that copies one back. Declared after
+    // the buffers and the mappings, so the job is joined before they go
+    struct pin_piece {
+        ggml_tensor *              t    = nullptr;
+        uint32_t                   idx  = 0;        // file
+        size_t                     offs = SIZE_MAX; // in the file (SIZE_MAX: can't be moved)
+        ggml_backend_buffer_type_t buft = nullptr;
+        ggml_backend_buffer_t      own  = nullptr;  // its own buffer (owned by ctxs_bufs), null while on the map
+        ggml_backend_buffer_ptr    map_buf;         // the map's buffer while on the map
+    };
+    std::vector<pin_piece>                    pins;
+    std::vector<std::string>                  pin_paths;
+    std::vector<std::unique_ptr<llama_file>>  pin_files;
+    std::vector<llama_mmap *>                 pin_maps;  // owned by mappings
+    mutable std::mutex                        pin_mtx;
+    // Lamplight 0497: one job copies as many tables as the call asks for (pin2 on npc: one 110 MiB table a tick
+    // took 2.5 s each, so only 660 MiB of 3486 came home in two minutes)
+    struct pin_job_t {
+        std::thread                        th;
+        std::vector<int32_t>               pieces;
+        std::vector<ggml_backend_buffer_t> bufs; // copied, not yet in place
+        std::atomic<bool>                  done{false};
+        void join() { if (th.joinable()) { th.join(); } }
+        void drop() { join(); for (auto b : bufs) { if (b) { ggml_backend_buffer_free(b); } } bufs.clear(); pieces.clear(); done = false; }
+        ~pin_job_t() { drop(); }
+    } pin_job;
+
     buft_list_t cpu_buft_list;
     std::map<ggml_backend_dev_t, buft_list_t> gpu_buft_list;
 
@@ -2062,10 +2106,17 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
         // generic pass: load optional per-tensor/per-expert ".scale" tensors (e.g. NVFP4 scale2)
         // this avoids having to add scale loading to every architecture
-        for (int i = 0; i < n_layer_all; ++i) {
-            auto & layer = layers[i];
+        std::vector<int> first(n_layer_physical, -1);
+        for (int il = 0; il < n_layer_all; ++il) {
+            auto & layer = layers[il];
+            const int i = layer_physical(il);
+            if (first[i] >= 0) {
+                layer = layers[first[i]];
+                continue;
+            }
+            first[i] = il;
 
-            if (hparams.has_kv(i)) {
+            if (hparams.has_kv(il)) {
                 layer.k_cache_s = create_tensor(tn(LLM_TENSOR_ATTN_K, "k_scale", i), {1}, TENSOR_NOT_REQUIRED);
                 layer.v_cache_s = create_tensor(tn(LLM_TENSOR_ATTN_V, "v_scale", i), {1}, TENSOR_NOT_REQUIRED);
 
@@ -2321,6 +2372,63 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                     bufs.emplace_back(buf);
                 }
             }
+        } else if (!ml.no_alloc && !use_mlock && llama_pin_pieces_wanted() && ggml_backend_buft_is_host(buft) && [&] {
+                for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+                    if (strstr(ggml_get_name(t), "_exps") != nullptr) { return true; }
+                }
+                return false; }()) {
+            // Lamplight 0423: each expert table in a buffer of its own, the rest in one, so a table's RAM can be given
+            // back (and taken again) on its own while running (llama_pin_experts_live)
+            pimpl->pin_paths = ml.file_paths;
+            const size_t align = ggml_backend_buft_get_alignment(buft);
+            std::vector<ggml_tensor *> others;
+            size_t rest = 0;
+            for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+                if (t->view_src != nullptr) {
+                    continue; // allocated with its source
+                }
+                if (strstr(ggml_get_name(t), "_exps") == nullptr) {
+                    others.push_back(t);
+                    rest += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
+                    continue;
+                }
+                ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(buft, ggml_backend_buft_get_alloc_size(buft, t));
+                if (b == nullptr) {
+                    throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
+                }
+                if (ggml_backend_tensor_alloc(b, t, ggml_backend_buffer_get_base(b)) != GGML_STATUS_SUCCESS) {
+                    throw std::runtime_error(format("unable to place %s in its own %s buffer", ggml_get_name(t), ggml_backend_buft_name(buft)));
+                }
+                bufs.emplace_back(b);
+                llama_model::impl::pin_piece pc;
+                pc.t    = t;
+                pc.buft = buft;
+                pc.own  = b;
+                if (const auto * w = ml.get_weight(ggml_get_name(t)); w != nullptr && w->offs % 32 == 0) {
+                    pc.idx  = w->idx; // the map starts on a page, so its tables sit as the file aligns them (GGUF: 32)
+                    pc.offs = w->offs;
+                }
+                pimpl->pins.push_back(std::move(pc));
+            }
+            if (!others.empty()) {
+                ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(buft, rest + align);
+                if (b == nullptr) {
+                    throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
+                }
+                ggml_tallocr ta = ggml_tallocr_new(b);
+                for (ggml_tensor * t : others) {
+                    if (ggml_tallocr_alloc(&ta, t) != GGML_STATUS_SUCCESS) {
+                        throw std::runtime_error(format("unable to place %s in the %s buffer", ggml_get_name(t), ggml_backend_buft_name(buft)));
+                    }
+                }
+                bufs.emplace_back(b);
+            }
+            // views share their source's memory
+            for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+                if (t->view_src != nullptr && t->data == nullptr) {
+                    ggml_backend_view_init(t);
+                }
+            }
         } else {
             ggml_backend_buffer_t buf;
             if (ml.no_alloc) {
@@ -2494,10 +2602,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     // Lamplight 0305: a live row mask for the word-pair table (Models ask A11)
     if (const char * tc = getenv("LLAMA_TABLE_COUNT"); tc && *tc) {
-        if (arch == LLM_ARCH_QWEN4EXP && per_layer_tok_embd) {
+        if ((arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_HY_V4_FLASH) && per_layer_tok_embd) {
             per_layer_tok_embd_count = llama_table_count_from_env(ggml_get_name(per_layer_tok_embd), per_layer_tok_embd->ne[1]);
         } else {
-            LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_COUNT NOT USED: only a qwen4exp brain's word-pair table (per_layer_token_embd) is counted\n", __func__);
+            LLAMA_LOG_WARN("%s: !!! LLAMA_TABLE_COUNT NOT USED: only the word table (per_layer_token_embd) of a qwen4exp or hy_v4_flash brain is counted\n", __func__);
         }
     }
     if (const char * tk = getenv("LLAMA_TABLE_KEEP"); tk && *tk) {
@@ -3125,14 +3233,11 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_model::memory_breakdown() con
     for (const auto & [ctx, bufs] : pimpl->ctxs_bufs) {
         if (no_alloc()) {
             GGML_ASSERT(bufs.size() == 1);
-            ggml_backend_buffer_t buf = bufs[0].get();
-            GGML_ASSERT(ggml_backend_buffer_get_base(buf) == nullptr);
-            ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf);
-            ret[buft] += ggml_backend_alloc_ctx_tensors_from_buft_size(ctx.get(), buft);
+            llama_memory_bufs::add_breakdown(ret, ctx.get(), bufs[0].get(), /*no_alloc =*/ true);
         } else {
             for (const auto & buf : bufs) {
                 // GGML_ASSERT(ggml_backend_buffer_get_base(buf.get()) != nullptr); // multi_buffer does not have a defined base
-                ret[ggml_backend_buffer_get_type(buf.get())] += ggml_backend_buffer_get_size(buf.get());
+                llama_memory_bufs::add_breakdown(ret, ctx.get(), buf.get(), /*no_alloc =*/ false);
             }
         }
     }
@@ -3294,7 +3399,8 @@ void llama_model::print_info() const {
         if (arch == LLM_ARCH_DEEPSEEK2 || arch == LLM_ARCH_DEEPSEEK2OCR ||
                 arch == LLM_ARCH_DEEPSEEK32 || arch == LLM_ARCH_GLM_DSA ||
                 arch == LLM_ARCH_DOTS3NOTE || arch == LLM_ARCH_MISTRAL4 ||
-                arch == LLM_ARCH_MISTRAL_LARGE4 || arch == LLM_ARCH_HY_V4) {
+                arch == LLM_ARCH_MISTRAL_LARGE4 || arch == LLM_ARCH_HY_V4 ||
+                arch == LLM_ARCH_HY_V4_FLASH) {
             LLAMA_LOG_INFO("%s: n_layer_dense_lead    = %d\n",     __func__, hparams.n_layer_dense_lead);
             LLAMA_LOG_INFO("%s: n_lora_q              = %d\n",     __func__, hparams.n_lora_q);
             LLAMA_LOG_INFO("%s: n_lora_kv             = %d\n",     __func__, hparams.n_lora_kv);
@@ -3840,6 +3946,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                 }
             } break;
         case LLM_ARCH_DOTS3NOTE:
+        case LLM_ARCH_HY_V4_FLASH:
             {
                 GGML_ASSERT(hparams.swa_type != LLAMA_SWA_TYPE_NONE);
 
@@ -4013,8 +4120,11 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         // the local layers keep a SWA KV cache and a conv state, the global layers a full KV cache
                         filter_attn = [&](uint32_t)    { return true; };
                         filter_recr = [&](uint32_t il) { return hparams.is_recr(il); };
-                    } else if (arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE) {
+                    } else if (arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE || arch == LLM_ARCH_DORY2) {
                         filter_attn = [&](uint32_t il) {
+                            if (arch == LLM_ARCH_DORY2 && static_cast<const llama_model_dory2 &>(*this).cache_layer[il] != (int) il) {
+                                return false;
+                            }
                             return !hparams.is_recr(il) && hparams.n_ff(il) == 0;
                         };
                         filter_recr = [&](uint32_t il) {
@@ -4403,6 +4513,7 @@ const char * llama_model_decision_label(const struct llama_model * model, uint32
 llama_rope_type llama_model_rope_type(const llama_model * model) {
     switch (model->arch) {
         // these models do not use RoPE
+        case LLM_ARCH_DORY2:
         case LLM_ARCH_CLIP:
         case LLM_ARCH_GPT2:
         case LLM_ARCH_GPTJ:
@@ -4475,6 +4586,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_ERNIE4_5_MOE:
         case LLM_ARCH_MISTRAL3:
         case LLM_ARCH_EAGLE3:
+        case LLM_ARCH_DFLY:
         case LLM_ARCH_MISTRAL4:
         case LLM_ARCH_MISTRAL_LARGE4:
         case LLM_ARCH_LLAMA_EMBED:
@@ -4492,6 +4604,9 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         // HY_V4 rotates consecutive pairs, matching the reference implementation
         case LLM_ARCH_HY_V4:
             return LLAMA_ROPE_TYPE_NORM;
+        // HY_V4_FLASH keeps the interleaved rope rows and reorders them in the graph for M-RoPE (see src/models/hy-v4-flash.cpp)
+        case LLM_ARCH_HY_V4_FLASH:
+            return model->hparams.use_mrope() ? LLAMA_ROPE_TYPE_IMROPE : LLAMA_ROPE_TYPE_NORM;
 
         // the pairs of head values are offset by n_rot/2
         case LLM_ARCH_DORY:
@@ -4730,6 +4845,7 @@ bool llama_model_has_encoder(const llama_model * model) {
 bool llama_model_has_decoder(const llama_model * model) {
     switch (model->arch) {
         case LLM_ARCH_T5ENCODER: return false;
+        case LLM_ARCH_DFLY:      return false; // Lamplight 0492: runs only through llama_dfly_draft
         default:                 return true;
     }
 }
@@ -4809,6 +4925,245 @@ llama_ram_trim llama_model_trim_ram(const llama_model * model, bool experts_only
         __func__, (long long) r.asked_mib, experts_only ? "expert tables" : "weights", r.resident_mib_before, r.resident_mib_after,
         r.avail_mib_before, r.avail_mib_after, ok ? "" : " (the system refused part of it)");
     return r;
+}
+
+// Lamplight 0423: see llama-model.h
+llama_model::pin_state_t llama_model::pin_state() const {
+    std::lock_guard<std::mutex> lock(pimpl->pin_mtx);
+    pin_state_t st;
+    st.on = !pimpl->pins.empty();
+    st.n  = (int32_t) pimpl->pins.size();
+    for (const auto & p : pimpl->pins) {
+        const size_t n = ggml_nbytes(p.t);
+        if (p.own != nullptr) {
+            st.home += n;
+            if (p.offs != SIZE_MAX) {
+                st.movable += n;
+            }
+        } else {
+            st.mapped += n;
+            st.n_mapped++;
+        }
+    }
+    st.copying = !pimpl->pin_job.pieces.empty();
+    return st;
+}
+
+// the tensors that view a moved table follow it
+void llama_model::pin_views_follow(impl & m, ggml_tensor * t) {
+    for (auto & [ctx, bufs] : m.ctxs_bufs) {
+        for (ggml_tensor * v = ggml_get_first_tensor(ctx.get()); v != nullptr; v = ggml_get_next_tensor(ctx.get(), v)) {
+            if (v->view_src == t) {
+                v->data   = (char *) t->data + v->view_offs;
+                v->buffer = t->buffer;
+            }
+        }
+    }
+}
+
+// a buffer of the brain's goes: its owner lets go of it
+void llama_model::pin_free_own(impl & m, ggml_backend_buffer_t b) {
+    for (auto & [ctx, bufs] : m.ctxs_bufs) {
+        for (auto it = bufs.begin(); it != bufs.end(); ++it) {
+            if (it->get() == b) {
+                bufs.erase(it);
+                return;
+            }
+        }
+    }
+    ggml_backend_buffer_free(b); // not found: ours alone
+}
+
+size_t llama_model::pin_to_map(size_t bytes, std::string & why) {
+    std::lock_guard<std::mutex> lock(pimpl->pin_mtx);
+    auto & m = *pimpl;
+    if (m.pins.empty()) {
+        why = "the brain was not loaded in pieces (LLAMA_PINNED_PIECES=1 with --load-mode none)";
+        return 0;
+    }
+    // a table being copied back stays where it is: the copy is dropped
+    m.pin_job.drop();
+    ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    if (cpu == nullptr) {
+        why = "no CPU device to read the map";
+        return 0;
+    }
+    size_t moved = 0;
+    for (size_t k = m.pins.size(); k-- > 0 && moved < bytes; ) { // the last layers first
+        auto & p = m.pins[k];
+        if (p.own == nullptr || p.offs == SIZE_MAX || p.idx >= m.pin_paths.size()) {
+            continue;
+        }
+        if (m.pin_maps.size() < m.pin_paths.size()) {
+            m.pin_maps.resize(m.pin_paths.size(), nullptr);
+            m.pin_files.resize(m.pin_paths.size());
+        }
+        if (m.pin_maps[p.idx] == nullptr) {
+            try {
+                m.pin_files[p.idx] = std::make_unique<llama_file>(m.pin_paths[p.idx].c_str(), "rb");
+                auto map = std::make_unique<llama_mmap>(m.pin_files[p.idx].get(), /*prefetch*/ 0, /*numa*/ false);
+                m.pin_maps[p.idx] = map.get();
+                m.mappings.emplace_back(std::move(map)); // 0387's trim drops its pages too
+            } catch (const std::exception & e) {
+                why = std::string("the brain's file could not be mapped: ") + e.what();
+                break;
+            }
+        }
+        const size_t n = ggml_nbytes(p.t);
+        uint8_t * at = (uint8_t *) m.pin_maps[p.idx]->addr() + p.offs;
+        if (p.offs + n > m.pin_maps[p.idx]->size() || ((uintptr_t) at % 32) != 0) {
+            p.offs = SIZE_MAX;
+            why = "a table lies past the file's end or off its alignment on the map: it stays";
+            continue;
+        }
+        // the same bytes as the file (nothing changed them at load): the first and last pages
+        const size_t probe = std::min<size_t>(n, 4096);
+        if (memcmp(p.t->data, at, probe) != 0 || memcmp((const uint8_t *) p.t->data + n - probe, at + n - probe, probe) != 0) {
+            p.offs = SIZE_MAX;
+            why = "a table in RAM differs from the file (changed at load): it stays";
+            continue;
+        }
+        ggml_backend_buffer_t mb = ggml_backend_dev_buffer_from_host_ptr(cpu, at, n, n);
+        if (mb == nullptr) {
+            why = "the CPU device can't wrap the map";
+            break;
+        }
+        ggml_backend_buffer_set_usage(mb, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        ggml_backend_buffer_t old = p.own;
+        p.t->data   = at;
+        p.t->buffer = mb;
+        p.map_buf.reset(mb);
+        p.own = nullptr;
+        pin_views_follow(m, p.t);
+        pin_free_own(m, old);
+        moved += n;
+    }
+    if (moved == 0 && why.empty()) {
+        why = "every table that can move is on the map already";
+    }
+    return moved;
+}
+
+bool llama_model::pin_swap_ready() const {
+    return pimpl->pin_job.done.load();
+}
+
+size_t llama_model::pin_take_back(size_t bytes, bool may_swap, std::string & why) {
+    std::lock_guard<std::mutex> lock(pimpl->pin_mtx);
+    auto & m = *pimpl;
+    size_t back = 0;
+    // the copied tables go in place (the caller synchronized)
+    if (may_swap && !m.pin_job.pieces.empty() && m.pin_job.done.load()) {
+        m.pin_job.join();
+        for (size_t j = 0; j < m.pin_job.pieces.size(); ++j) {
+            auto & p = m.pins[m.pin_job.pieces[j]];
+            ggml_backend_buffer_t b = m.pin_job.bufs[j];
+            if (b != nullptr && p.own == nullptr) {
+                ggml_backend_buffer_set_usage(b, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+                p.t->data   = ggml_backend_buffer_get_base(b);
+                p.t->buffer = b;
+                p.own = b;
+                m.ctxs_bufs.front().second.emplace_back(b); // the brain owns it again
+                pin_views_follow(m, p.t);
+                p.map_buf.reset();
+                back += ggml_nbytes(p.t);
+            } else if (b != nullptr) {
+                ggml_backend_buffer_free(b);
+            }
+        }
+        m.pin_job.bufs.clear();
+        m.pin_job.pieces.clear();
+        m.pin_job.done = false;
+    }
+    if (back >= bytes || !m.pin_job.pieces.empty()) {
+        return back;
+    }
+    // the tables on the map, the first layers first, up to what is asked (at least one), are copied back in a worker,
+    // each into a buffer of its own
+    struct copy_t { const void * src; size_t n; std::string path; size_t offs; };
+    std::vector<copy_t> work;
+    size_t want = 0;
+    for (size_t k = 0; k < m.pins.size(); ++k) {
+        const auto & p = m.pins[k];
+        if (p.own != nullptr) {
+            continue;
+        }
+        if (want > 0 && want + ggml_nbytes(p.t) > bytes - back) {
+            break;
+        }
+        ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(p.buft, ggml_backend_buft_get_alloc_size(p.buft, p.t));
+        if (b == nullptr) {
+            why = "no room for a table's own buffer";
+            break;
+        }
+        m.pin_job.pieces.push_back((int32_t) k);
+        m.pin_job.bufs.push_back(b);
+        work.push_back({ p.t->data, ggml_nbytes(p.t), p.idx < m.pin_paths.size() ? m.pin_paths[p.idx] : std::string(), p.offs });
+        want += ggml_nbytes(p.t);
+    }
+    if (work.empty()) {
+        if (back == 0 && why.empty()) {
+            why = "every table is home";
+        }
+        return back;
+    }
+    std::vector<void *> dst;
+    for (auto b : m.pin_job.bufs) {
+        dst.push_back(ggml_backend_buffer_get_base(b));
+    }
+    m.pin_job.done = false;
+    LLAMA_LOG_INFO("%s: %zu expert tables (%.0f MiB) are read back from the brain's file\n", __func__, work.size(), want/1048576.0);
+    // Lamplight 0498: plain file reads in 4 threads, not page faults through the map (pin3 on npc: the trimmed map's
+    // pages came back from the drive 4 KiB at a time, and 6.5 GB had not come home 30 s later); the map is the fallback
+    m.pin_job.th = std::thread([&m, work, dst] {
+        const int64_t t0 = ggml_time_us();
+        std::atomic<size_t> next{0};
+        std::atomic<int> by_map{0};
+        auto run = [&] {
+            std::unique_ptr<llama_file> f;
+            std::string fpath;
+            for (size_t j; (j = next.fetch_add(1)) < work.size(); ) {
+                const copy_t & w = work[j];
+                bool ok = false;
+                if (!w.path.empty() && w.offs != SIZE_MAX) {
+                    try {
+                        if (fpath != w.path) {
+                            f = std::make_unique<llama_file>(w.path.c_str(), "rb");
+                            fpath = w.path;
+                        }
+                        f->seek(w.offs, SEEK_SET);
+                        f->read_raw(dst[j], w.n);
+                        ok = true;
+                    } catch (const std::exception &) {
+                        f.reset();
+                        fpath.clear();
+                    }
+                }
+                if (!ok) {
+                    memcpy(dst[j], w.src, w.n);
+                    by_map++;
+                }
+            }
+        };
+        std::vector<std::thread> ths;
+        for (int i = 1; i < 4; ++i) {
+            ths.emplace_back(run);
+        }
+        run();
+        for (auto & t : ths) {
+            t.join();
+        }
+        size_t n = 0;
+        for (const auto & w : work) {
+            n += w.n;
+        }
+        LLAMA_LOG_INFO("llama_model::pin_take_back: %.0f MiB read back in %.2f s (%d tables through the map)\n", n/1048576.0, (ggml_time_us() - t0)/1e6, by_map.load());
+        if (const char * e = getenv("LLAMA_PIN_TEST_READ_MS"); e && atoi(e) > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(atoi(e))); // tests only (0501): a slow read
+        }
+        m.pin_job.done = true;
+    });
+    return back;
 }
 
 bool llama_model_is_diffusion(const llama_model * model) {

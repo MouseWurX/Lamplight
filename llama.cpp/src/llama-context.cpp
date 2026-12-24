@@ -16,6 +16,7 @@
 #include "llama-moe-cache.h"
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
+#include "models/models.h"
 #include "llama-memory-hybrid.h"
 #include "llama-expert-tiers.h"
 #include "llama-ext.h"
@@ -27,6 +28,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -291,6 +293,16 @@ llama_context::llama_context(
         cparams.ctx_other = params.ctx_other;
     }
 
+    if (model.arch == LLM_ARCH_DFLY) { // Lamplight 0492
+        if (params.ctx_other == nullptr) {
+            throw std::runtime_error(model.arch_name() + " requires ctx_other to be set (this warning is normal during memory fitting)");
+        }
+        if (const char * why = static_cast<const llama_model_dfly &>(model).check_target(params.ctx_other)) {
+            throw std::runtime_error(model.arch_name() + " can't guess here: " + why);
+        }
+        cparams.ctx_other = params.ctx_other;
+    }
+
     if (model.arch == LLM_ARCH_EAGLE3 || model.arch == LLM_ARCH_DFLASH) {
         if (model.tok_embd == nullptr || model.output == nullptr) {
             if (params.ctx_other == nullptr) {
@@ -467,7 +479,8 @@ llama_context::llama_context(
         // Lamplight 0364: Mistral Nano 5's indexer and its top-k mask read the mask table itself (cells x words), which
         // 0026 replaces with a list of positions; GUPPI sets the key on CUDA and the processor (npc run 1, Dec 20: an
         // assert at load, ggml_lightning_indexer mask->ne[0] == k->ne[2])
-        if (cparams.kq_mask_pos && (model.arch == LLM_ARCH_NEMOCHONK || model.arch == LLM_ARCH_KIMI_K31)) { // Kimi K3.1's indexer too
+        if (cparams.kq_mask_pos && (model.arch == LLM_ARCH_NEMOCHONK || model.arch == LLM_ARCH_KIMI_K31 ||
+                model.arch == LLM_ARCH_HY_V4_FLASH)) { // Kimi K3.1's and Hy4 flash's indexers too
             LLAMA_LOG_INFO("%s: LLAMA_KQ_MASK_POS not used: this brain's indexer reads the mask table\n", __func__);
             cparams.kq_mask_pos = false;
         }
@@ -479,6 +492,13 @@ llama_context::llama_context(
             cparams.kq_mask_build = true;
         }
     }
+
+    // the Hy4 flash pools gather their members from a single KV stream
+    if (model.arch == LLM_ARCH_HY_V4_FLASH && !cparams.kv_unified && cparams.n_seq_max > 1) {
+        LLAMA_LOG_WARN("%s: %s needs a unified KV cache, the sequences share n_ctx\n", __func__, llm_arch_name(model.arch));
+        cparams.kv_unified = true;
+    }
+
     cparams.moe_cache_size      = params.moe_cache_size;
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
 
@@ -915,7 +935,9 @@ llama_context::llama_context(
             for (uint32_t il = 1; ok && il < model.hparams.n_layer(); ++il) {
                 ok = model.dev_layer(il) == dev;
             }
-            const char * reg = ok ? ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)) : "";
+            // Lamplight 0486: the device of split mode tensor belongs to no backend registry
+            ggml_backend_reg_t dev_reg = ok ? ggml_backend_dev_backend_reg(dev) : nullptr;
+            const char * reg = dev_reg ? ggml_backend_reg_name(dev_reg) : "";
             ok = ok && (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU || strncmp(reg, "CUDA", 4) == 0);
             if (ok) {
                 LLAMA_LOG_INFO("%s: attention mask as positions (no table) on %s, with flash attention\n", __func__, ggml_backend_dev_name(dev));
@@ -1356,36 +1378,78 @@ void llama_context::sched_reserve() {
             std::vector<size_t> sz(backend_ptrs.size(), 0);
             std::vector<size_t> need(backend_ptrs.size(), 0);
             bool ok = true;
-            uint32_t nt_fill = n_tokens;
-            if (const char * fs = getenv("LLAMA_MOE_CACHE_FILL_STEP"); fs != nullptr && atol(fs) > 0) {
-                nt_fill = std::max<uint32_t>(nt_fill, std::min<uint32_t>(cparams.n_ctx, (uint32_t) atol(fs)));
-            }
-            for (uint32_t nt : { nt_fill, n_seqs }) {
-                std::fill(sz.begin(), sz.end(), 0);
-                const uint32_t no = std::max<uint32_t>(1, std::min(nt, cparams.n_outputs_max));
-                if (!graph_reserve(nt, n_seqs, nt == n_seqs ? n_seqs : no, mctx.get(), true, sz.data())) {
-                    ok = false;
-                    break;
-                }
-                for (size_t i = 0; i < sz.size(); ++i) {
-                    need[i] = std::max(need[i], sz[i]);
-                }
-            }
             size_t short_by = 0;
             size_t work     = 0;
-            for (size_t i = 0; ok && i < backend_ptrs.size(); ++i) {
-                ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
-                if (dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_ACCEL) {
-                    continue;
+            const char * fill_step = getenv("LLAMA_MOE_CACHE_FILL_STEP");
+            auto measure_fill = [&](uint32_t nt0) {
+                std::fill(need.begin(), need.end(), 0);
+                ok       = true;
+                short_by = 0;
+                work     = 0;
+                uint32_t nt_fill = nt0;
+                if (fill_step != nullptr && atol(fill_step) > 0) {
+                    nt_fill = std::max<uint32_t>(nt_fill, std::min<uint32_t>(cparams.n_ctx, (uint32_t) atol(fill_step)));
                 }
-                size_t fr = 0, tot = 0;
-                ggml_backend_dev_memory(dev, &fr, &tot);
-                if (const char * tf = getenv("LLAMA_MOE_CACHE_FILL_TEST_FREE_MIB"); tf != nullptr && atof(tf) >= 0) {
-                    fr = (size_t) (atof(tf)*1024*1024); // for the engine test only: the stand-in card's free memory doesn't move
+                for (uint32_t nt : { nt_fill, n_seqs }) {
+                    std::fill(sz.begin(), sz.end(), 0);
+                    const uint32_t no = std::max<uint32_t>(1, std::min(nt, cparams.n_outputs_max));
+                    if (!graph_reserve(nt, n_seqs, nt == n_seqs ? n_seqs : no, mctx.get(), true, sz.data())) {
+                        ok = false;
+                        break;
+                    }
+                    for (size_t i = 0; i < sz.size(); ++i) {
+                        need[i] = std::max(need[i], sz[i]);
+                    }
                 }
-                work += need[i];
-                if (need[i] + spare > fr) {
-                    short_by += need[i] + spare - fr;
+                for (size_t i = 0; ok && i < backend_ptrs.size(); ++i) {
+                    ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
+                    if (dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_ACCEL) {
+                        continue;
+                    }
+                    size_t fr = 0, tot = 0;
+                    ggml_backend_dev_memory(dev, &fr, &tot);
+                    if (const char * tf = getenv("LLAMA_MOE_CACHE_FILL_TEST_FREE_MIB"); tf != nullptr && atof(tf) >= 0) {
+                        fr = (size_t) (atof(tf)*1024*1024); // for the engine test only: the stand-in card's free memory doesn't move
+                    }
+                    work += need[i];
+                    if (need[i] + spare > fr) {
+                        short_by += need[i] + spare - fr;
+                    }
+                }
+            };
+            measure_fill(n_tokens);
+            // Lamplight 0503: when the reading step's working memory would take more than half of the cache, the step
+            // halves once if that keeps more of it (GUPPI sets LLAMA_MOE_CACHE_FILL_HALVE_STEP=1). npc, Mistral 5 Nano
+            // IQ2_XXS on a 5070 Ti 16 GB (iq2-4/iq2-5, Dec 24): the cache went 3957 -> 1976 MiB at step 2048 and
+            // writing ran 60.0/58.2/58.4 tok/s (long 62.5), read 1215; at 1024 it kept 3392 MiB, wrote 65.2/61.8/63.3
+            // (long 67.7) and read 884. The words follow the step size
+            if (ok && short_by > 0 && moe_cache_fill_asked < cparams.moe_cache_size && n_tokens >= 1024 &&
+                (fill_step == nullptr || atol(fill_step) <= 0) &&
+                getenv("LLAMA_MOE_CACHE_FILL_HALVE_STEP") && atoi(getenv("LLAMA_MOE_CACHE_FILL_HALVE_STEP")) > 0) {
+                const size_t now  = cparams.moe_cache_size;
+                // what the cache holds on the cards (the asked size can be more than the brain's experts)
+                size_t real = 0;
+                for (const auto & [bt, n] : moe_cache->memory_breakdown()) {
+                    if (!ggml_backend_buft_is_host(bt)) {
+                        real += n;
+                    }
+                }
+                real = std::min(real, now);
+                const auto cut_of = [&]() { return now - (now > moe_cache_fill_asked + short_by ? now - short_by : moe_cache_fill_asked); };
+                const size_t cut0 = cut_of();
+                if (2*cut0 > real) {
+                    const uint32_t half = n_tokens / 2;
+                    measure_fill(half);
+                    const size_t cut1 = ok ? cut_of() : cut0;
+                    if (ok && cut1 < cut0) {
+                        LLAMA_LOG_INFO("%s: MoE cache fill: reading step %u -> %u, so the cache keeps %.0f MiB instead of %.0f "
+                                "(LLAMA_MOE_CACHE_FILL_HALVE_STEP=0 keeps the step)\n", __func__, n_tokens, half,
+                                (real > cut1 ? real - cut1 : 0)/1048576.0, (real > cut0 ? real - cut0 : 0)/1048576.0);
+                        n_tokens         = half;
+                        cparams.n_ubatch = half;
+                    } else {
+                        measure_fill(n_tokens);
+                    }
                 }
             }
             if (!ok) {
@@ -2616,8 +2680,25 @@ bool llama_context::supports_embd_row() const {
         return false;
     }
 
-    // one of our backends must be able to read the buffer, e.g. not a draft on another GPU than the target output
+    // Lamplight 0483 (upstream #35226 by Sanker and #35642 by Aman Gupta): a device of the draft itself, or the
+    // processor, reads the buffer
     ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(src->buffer);
+    for (const auto & dev : model.devices) {
+        if (ggml_backend_dev_supports_buft(dev.dev, buft)) {
+            return true;
+        }
+    }
+    if (backend_cpu && ggml_backend_supports_buft(backend_cpu, buft)) {
+        return true;
+    }
+
+    // backends also has the devices added only for ctx_other, e.g. the target's card when the draft is on another one:
+    // the rows are gathered there and only they are copied. A buffer split by tensor would be copied whole every round,
+    // host copies are faster then
+    ggml_backend_dev_t src_dev = ggml_backend_buft_get_device(buft);
+    if (src_dev == nullptr || ggml_backend_dev_type(src_dev) == GGML_BACKEND_DEVICE_TYPE_META) {
+        return false;
+    }
     for (const auto & backend : backends) {
         if (ggml_backend_supports_buft(backend.get(), buft)) {
             return true;
@@ -3610,7 +3691,275 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     return res;
 }
 
+// Lamplight 0492 dfly21: Hy4.1 flash's guesser reads the main brain's cached keys and last hidden state. This is the main
+// brain's side: what each output word leaves behind for it
+bool llama_context::set_dfly_guesser(const llama_model * model_dft) {
+    std::vector<int32_t> layers;
+    if (model_dft != nullptr) {
+        if (model_dft->arch != LLM_ARCH_DFLY) {
+            return false;
+        }
+        if (const char * why = static_cast<const llama_model_dfly *>(model_dft)->check_target(this)) {
+            LLAMA_LOG_ERROR("%s: the DFly guesser can't be used: %s\n", __func__, why);
+            return false;
+        }
+        layers = model_dft->target_layer_ids;
+    }
+    if (layers != cparams.dfly_layers) {
+        synchronize();
+        cparams.dfly_layers = std::move(layers);
+        sched_need_reserve = true; // the picked cells are copied out of the graph
+    }
+    dfly_rows.clear();
+    return true;
+}
+
+void llama_context::dfly_capture(const llm_graph_result * res, const llama_ubatch & ubatch) {
+    ggml_tensor * t_h = res->get_embd();
+    GGML_ASSERT(t_h != nullptr && t_h->ne[1] == (int64_t) n_outputs);
+
+    // the words are picked from the output right after this, so waiting here costs nothing
+    ggml_backend_sched_synchronize(sched_last());
+
+    const size_t n_embd = t_h->ne[0];
+    std::vector<float> h(n_embd*n_outputs);
+    ggml_backend_tensor_get(t_h, h.data(), 0, h.size()*sizeof(float));
+
+    // all the layers have picks, or none (the chat is short enough to be read whole)
+    size_t n_cells = 0;
+    std::vector<std::vector<int32_t>> cells;
+    for (const int32_t il : cparams.dfly_layers) {
+        const auto it = res->t_dfly_cells.find(il);
+        if (it == res->t_dfly_cells.end()) {
+            GGML_ASSERT(cells.empty());
+            break;
+        }
+        n_cells = it->second->ne[0];
+        cells.emplace_back(n_cells*n_outputs);
+        ggml_backend_tensor_get(it->second, cells.back().data(), 0, cells.back().size()*sizeof(int32_t));
+    }
+
+    // a chat that goes back and writes other words: the old ones after them are gone
+    for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
+        for (int32_t s = 0; s < ubatch.n_seq_id[i]; ++s) {
+            auto it = dfly_rows.find(ubatch.seq_id[i][s]);
+            if (it != dfly_rows.end()) {
+                it->second.erase(it->second.lower_bound(ubatch.pos[i]), it->second.end());
+            }
+        }
+    }
+
+    const bool all = n_outputs == ubatch.n_tokens;
+    uint32_t   o   = 0;
+    for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
+        if (!all && !ubatch.output[i]) {
+            continue;
+        }
+        llama_dfly_row row;
+        row.h.assign(h.begin() + o*n_embd, h.begin() + (o + 1)*n_embd);
+        for (const auto & c : cells) {
+            row.cells.insert(row.cells.end(), c.begin() + o*n_cells, c.begin() + (o + 1)*n_cells);
+        }
+        for (int32_t s = 0; s < ubatch.n_seq_id[i]; ++s) {
+            auto & rows = dfly_rows[ubatch.seq_id[i][s]];
+            rows[ubatch.pos[i]] = row;
+            while (rows.size() > 32) { // a guess goes on from one of the words of the last batch
+                rows.erase(rows.begin());
+            }
+        }
+        ++o;
+    }
+}
+
+// the guesser's side: W guesses for each of the chats, in one graph. 0 = ok; a chat the guesser can't go on from gets -1s
+int32_t llama_context::dfly_draft(const llama_seq_id * seq_ids, const llama_token * id_last, int32_t n_seqs, int32_t n_draft, llama_token * out, float * conf) {
+    if (model.arch != LLM_ARCH_DFLY) {
+        LLAMA_LOG_ERROR("%s: not a DFly guesser\n", __func__);
+        return -1;
+    }
+    const auto & dfly = static_cast<const llama_model_dfly &>(model);
+    if (n_seqs < 1 || n_seqs > (int32_t) cparams.n_seq_max || n_draft < 1 || n_draft > (int32_t) dfly.n_draft_max()) {
+        LLAMA_LOG_ERROR("%s: %d chats, %d guesses: at most %u and %u\n", __func__, n_seqs, n_draft, cparams.n_seq_max, dfly.n_draft_max());
+        return -1;
+    }
+
+    llama_context & tgt = *cparams.ctx_other;
+    tgt.synchronize();
+    sched_reserve();
+
+    std::fill(out,  out  + n_seqs*n_draft, LLAMA_TOKEN_NULL);
+    std::fill(conf, conf + n_seqs*n_draft, 0.0f);
+
+    const llama_kv_cache * kv = llama_model_dfly::target_cache(&tgt);
+    const size_t n_embd  = model.hparams.n_embd;
+    const size_t n_layer = dfly.target_layer_ids.size();
+    const size_t top_k   = model.hparams.indexer_top_k;
+
+    // which chats can be gone on from, and the cells each layer reads
+    struct chat {
+        int32_t                           idx;
+        llama_pos                         pos; // of the last word, which the main brain has not read yet
+        const llama_dfly_row            * row;
+        std::vector<std::vector<int32_t>> cells;
+    };
+    std::vector<chat> chats;
+    size_t n_max = 0;
+    std::vector<uint8_t> seen;
+    for (int32_t i = 0; i < n_seqs; ++i) {
+        const auto it = tgt.dfly_rows.find(seq_ids[i]);
+        const auto & cells = kv->get_cells(seq_ids[i]);
+        const auto & own   = cells.seq_pos_get(seq_ids[i]); // (position, cell)
+        if (it == tgt.dfly_rows.end() || own.empty()) {
+            continue;
+        }
+        const llama_pos last = own.rbegin()->first;
+        const auto row = it->second.find(last);
+        if (row == it->second.end()) {
+            continue;
+        }
+        chat c = { i, last + 1, &row->second, {} };
+        if (own.size() <= top_k) {
+            c.cells.resize(1);
+            for (const auto & [p, cell] : own) {
+                c.cells[0].push_back((int32_t) cell);
+            }
+        } else {
+            if (row->second.cells.empty()) {
+                continue;
+            }
+            const size_t n = row->second.cells.size()/n_layer;
+            c.cells.resize(n_layer);
+            for (size_t il = 0; il < n_layer; ++il) {
+                seen.assign(cells.size(), 0);
+                for (size_t j = 0; j < n; ++j) {
+                    const int32_t cell = row->second.cells[il*n + j];
+                    // picks scored -inf are cells of other chats, or ones that are among the others already
+                    if (cell >= 0 && (uint32_t) cell < cells.size() && !seen[cell] && cells.seq_has(cell, seq_ids[i])) {
+                        seen[cell] = 1;
+                        c.cells[il].push_back(cell);
+                    }
+                }
+            }
+        }
+        for (const auto & v : c.cells) {
+            n_max = std::max(n_max, v.size());
+        }
+        chats.push_back(std::move(c));
+    }
+    if (chats.empty()) {
+        return 0;
+    }
+
+    const uint32_t B = chats.size();
+    const uint32_t W = n_draft;
+
+    if (!dfly_step) {
+        dfly_step = std::make_unique<llama_dfly_step>();
+    }
+    auto & st = *dfly_step;
+    st.B = B;
+    st.W = W;
+    st.T = llama_dfly_step::total(n_max, W);
+    st.tokens.assign((size_t) W*B, model.vocab.token_mask());
+    st.pos.resize((size_t) W*B);
+    st.h.resize(n_embd*B);
+    st.rows.resize(n_layer);
+    st.n_rows.resize(n_layer);
+    const size_t K = st.K();
+    for (uint32_t b = 0; b < B; ++b) {
+        st.tokens[b*W] = id_last[chats[b].idx];
+        for (uint32_t j = 0; j < W; ++j) {
+            st.pos[b*W + j] = chats[b].pos + j;
+        }
+        std::copy(chats[b].row->h.begin(), chats[b].row->h.end(), st.h.begin() + b*n_embd);
+    }
+    for (size_t il = 0; il < n_layer; ++il) {
+        st.rows[il].assign(K*B, 0);
+        st.n_rows[il].resize(B);
+        for (uint32_t b = 0; b < B; ++b) {
+            const auto & v = chats[b].cells.size() == 1 ? chats[b].cells[0] : chats[b].cells[il];
+            std::copy(v.begin(), v.end(), st.rows[il].begin() + b*K);
+            st.n_rows[il][b] = v.size();
+        }
+    }
+
+    llama_batch_allocr alloc(model.hparams.n_pos_per_embd());
+    llama_ubatch ubatch = alloc.ubatch_reserve(W, B);
+
+    n_outputs = W*B;
+    if (t_compute_start_us == 0) {
+        t_compute_start_us = ggml_time_us();
+    }
+    n_queued_tokens += W*B;
+
+    ggml_status status;
+    const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), nullptr, status);
+    if (!res) {
+        return status == GGML_STATUS_ABORTED ? 2 : -3;
+    }
+
+    std::vector<std::vector<llama_token>> guess(W, std::vector<llama_token>(B));
+    std::vector<std::vector<float>>       sure (W, std::vector<float>(B, 1.0f));
+    for (uint32_t s = 0; s < W; ++s) {
+        ggml_tensor * t = res->t_dfly_guess[s];
+        ggml_backend_tensor_get_async(ggml_backend_sched_get_tensor_backend(sched_last(), t), t, guess[s].data(), 0, B*sizeof(llama_token));
+        if (!res->t_dfly_conf.empty()) {
+            t = res->t_dfly_conf[s];
+            ggml_backend_tensor_get_async(ggml_backend_sched_get_tensor_backend(sched_last(), t), t, sure[s].data(), 0, B*sizeof(float));
+        }
+    }
+    ggml_backend_sched_synchronize(sched_last());
+    synchronize();
+
+    // LLAMA_DFLY_DUMP=<file>: what each run read and gave, for lamplight/tests/dfly21.py, which computes it again
+    static const char * dump = getenv("LLAMA_DFLY_DUMP");
+    if (dump && *dump) {
+        if (std::ofstream f(dump, std::ios::binary | std::ios::app); f) {
+            auto put = [&](const auto & v) { f.write((const char *) v.data(), v.size()*sizeof(v[0])); };
+            const ggml_tensor * k0 = kv->get_k_storage(dfly.target_layer_ids[0]);
+            put(std::vector<int32_t> { (int32_t) B, (int32_t) W, (int32_t) n_layer, (int32_t) n_embd, (int32_t) k0->ne[0] });
+            put(st.tokens);
+            put(st.pos);
+            put(st.h);
+            for (size_t il = 0; il < n_layer; ++il) {
+                const ggml_tensor * k = kv->get_k_storage(dfly.target_layer_ids[il]);
+                std::vector<uint8_t> raw(ggml_row_size(k->type, k->ne[0]));
+                std::vector<float>   row(k->ne[0]);
+                for (uint32_t b = 0; b < B; ++b) {
+                    put(std::vector<int32_t> { st.n_rows[il][b] });
+                    for (int32_t j = 0; j < st.n_rows[il][b]; ++j) {
+                        ggml_backend_tensor_get(k, raw.data(), st.rows[il][b*K + j]*k->nb[1], raw.size());
+                        if (k->type == GGML_TYPE_F32) {
+                            memcpy(row.data(), raw.data(), raw.size());
+                        } else {
+                            ggml_get_type_traits(k->type)->to_float(raw.data(), row.data(), row.size());
+                        }
+                        put(row);
+                    }
+                }
+            }
+            for (uint32_t s = 0; s < W; ++s) {
+                put(guess[s]);
+                put(sure[s]);
+            }
+        }
+    }
+
+    for (uint32_t b = 0; b < B; ++b) {
+        for (uint32_t s = 0; s < W; ++s) {
+            out [chats[b].idx*W + s] = guess[s][b];
+            conf[chats[b].idx*W + s] = sure[s][b];
+        }
+    }
+    return 0;
+}
+
 int llama_context::encode(const llama_batch_ext & batch_inp) {
+    if (model.arch == LLM_ARCH_DFLY) {
+        LLAMA_LOG_ERROR("%s: a DFly guesser runs only through llama_dfly_draft\n", __func__);
+        return -1;
+    }
+
     if (batch_inp.tokens.empty()) {
         LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
         return -1;
@@ -4363,6 +4712,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // [TAG_EXTRACT_TARGET_EMBEDDINGS]
         bool extract_all_idxs = extract_layer_inputs(res, n_tokens_prev, ubatch.n_tokens);
 
+        if (!cparams.dfly_layers.empty() && n_outputs > 0) {
+            dfly_capture(res, ubatch);
+        }
+
         // Lamplight 0440 refusal-gate-threshold: count where the refusal gate opened, per sequence
         if (!res->t_gate_c.empty()) {
             gate_count(res, ubatch);
@@ -4799,8 +5152,8 @@ void llama_context::output_reorder() {
 
 uint32_t llama_context::graph_max_nodes() const {
     uint32_t res;
-    if (model.arch == LLM_ARCH_DORY) {
-        // Dory (PR #30306): every loop re-runs the shared block, so the graph grows with the loop count (at most 4)
+    if (model.arch == LLM_ARCH_DORY || model.arch == LLM_ARCH_DORY2) {
+        // Dory (PR #30306, #32766): every loop re-runs the shared block, so the graph grows with the loop count (at most 4)
         res = std::max<uint32_t>(1024u, 32u * 4u * model.n_tensors());
     } else if (model.arch == LLM_ARCH_RAON1) {
         // Raon-1 (BE 0080, from Krafton's fork): the n_tokens*40 budget below is exhausted at ubatch 3840
@@ -4828,6 +5181,8 @@ uint32_t llama_context::graph_max_nodes() const {
         model.arch == LLM_ARCH_MINIMAX_01 ||
         model.arch == LLM_ARCH_MINIMAX_M3 ||
         model.arch == LLM_ARCH_HY_V4 ||
+        model.arch == LLM_ARCH_HY_V4_FLASH ||
+        model.arch == LLM_ARCH_DFLY ||
         model.arch == LLM_ARCH_INKLING2 ||
         model.arch == LLM_ARCH_INKLING2_LOOP) {
         res = std::max<uint32_t>(1024u, 32u * model.n_tensors());
@@ -5066,6 +5421,7 @@ llm_graph_params llama_context::graph_params(
         /*.layer_inp_src =*/ supports_embd_row() ? cparams.ctx_other->get_layer_inp_dev() : nullptr,
         /*.h_nextn_dev   =*/ cparams.embeddings_nextn_dev ? h_nextn_dev : nullptr,
         /*.h_nextn_src   =*/ supports_state_row() ? cparams.ctx_state_src->get_h_nextn_dev() : nullptr,
+        /*.dfly        =*/ dfly_step.get(),
         /*.samplers    =*/ sampling.samplers,
         /*.n_outputs   =*/ n_outputs,
         /*.cb          =*/ graph_get_cb(),
@@ -7208,6 +7564,16 @@ void llama_context::perf_reset() {
 
 llama_memory_breakdown llama_context::memory_breakdown() const {
     std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> ret;
+    // Lamplight 0486: with a tensor split this is held whole on each card
+    auto add = [&ret](ggml_backend_buffer_type_t buft, size_t llama_memory_breakdown_data::* kind, size_t size) {
+        const size_t n_cards = ggml_backend_meta_buft_n_cards(buft);
+        for (size_t i = 0; i < n_cards; ++i) {
+            ret[ggml_backend_meta_buft_card(buft, i)].*kind += size;
+        }
+        if (n_cards == 0) {
+            ret[buft].*kind += size;
+        }
+    };
     for (const auto & [buft, size] : model.memory_breakdown()) {
         ret[buft].model += size;
     }
@@ -7225,34 +7591,45 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
     // (h_nextn, held by the brain's context) and the 1-bit draft head (0225). A measuring load makes neither, so its MTP
     // context counts both. Before, GUPPI's plan missed them (196 MiB for Qwen 4 35B at step 2048)
     if (buf_h_nextn_dev) {
-        ret[ggml_backend_buffer_get_type(buf_h_nextn_dev.get())].context += ggml_backend_buffer_get_size(buf_h_nextn_dev.get());
+        add(ggml_backend_buffer_get_type(buf_h_nextn_dev.get()), &llama_memory_breakdown_data::context, ggml_backend_buffer_get_size(buf_h_nextn_dev.get()));
+    }
+    // Lamplight 0486: the brain's layer inputs a DFlash or DSpark guesser reads on the card (layer_inp_dev_alloc). The brain
+    // holds them, but only once the guesser runs, so a measuring load counts them with the guesser
+    if (buf_layer_inp_dev) {
+        add(ggml_backend_buffer_get_type(buf_layer_inp_dev.get()), &llama_memory_breakdown_data::context, ggml_backend_buffer_get_size(buf_layer_inp_dev.get()));
+    } else if (model.no_alloc() && model.arch == LLM_ARCH_DFLASH && cparams.ctx_other) {
+        const llama_model * other = llama_get_model(cparams.ctx_other);
+        if (ggml_backend_dev_t dev = other->dev_output(); dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+            add(ggml_backend_dev_buffer_type(dev), &llama_memory_breakdown_data::context,
+                model.target_layer_ids.size()*other->hparams.n_embd_layer_inp()*sizeof(float)*cparams.ctx_other->get_cparams().n_batch);
+        }
     }
     if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
         const ggml_tensor * w = model.output;
         const char * dh = getenv("LLAMA_DRAFT_HEAD");
         if (w && w->buffer && (model.output_sign != nullptr || (model.no_alloc() && !(dh && strcmp(dh, "full") == 0))) &&
                 !ggml_backend_buft_is_host(ggml_backend_buffer_get_type(w->buffer))) {
-            ret[ggml_backend_buffer_get_type(w->buffer)].context += model.output_sign_size();
+            add(ggml_backend_buffer_get_type(w->buffer), &llama_memory_breakdown_data::context, model.output_sign_size());
         }
         ggml_backend_dev_t dev = model.dev_output();
         // one trained head with its own chat memory reads the rows on the card (common_speculative, dev_rows)
         if (model.no_alloc() && dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU &&
                 model.hparams.n_layer_nextn == 1 && model.arch != LLM_ARCH_GEMMA4_ASSISTANT) {
-            ret[ggml_backend_dev_buffer_type(dev)].context +=
-                (size_t) model.hparams.n_embd_out()*sizeof(float)*(cparams.n_batch + cparams.n_seq_max);
+            add(ggml_backend_dev_buffer_type(dev), &llama_memory_breakdown_data::context,
+                (size_t) model.hparams.n_embd_out()*sizeof(float)*(cparams.n_batch + cparams.n_seq_max));
         }
     }
     if (model.no_alloc()) {
         for (size_t i = 0; i < backends.size(); ++i) {
             ggml_backend_t             backend = backends[i].get();
             ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched.get(), backend);
-            ret[buft].compute += backend_buf_exp_size[i];
+            add(buft, &llama_memory_breakdown_data::compute, backend_buf_exp_size[i]);
         }
     } else if (sched && !sched_child) { // Lamplight 0466: buffers shared with the main brain are counted there
         for (const auto & backend_ptr : backends) {
             ggml_backend_t             backend = backend_ptr.get();
             ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched.get(), backend);
-            ret[buft].compute += ggml_backend_sched_get_buffer_size(sched.get(), backend);
+            add(buft, &llama_memory_breakdown_data::compute, ggml_backend_sched_get_buffer_size(sched.get(), backend));
         }
     }
     return ret;
@@ -7725,6 +8102,9 @@ llama_live_guard * llama_context::guard() {
         std::vector<ggml_backend_dev_t> gpus;
         for (ggml_backend_t b : backend_ptrs) {
             ggml_backend_dev_t dev = ggml_backend_get_device(b);
+            for (size_t i = 0; i < ggml_backend_meta_dev_n_cards(dev); ++i) { // Lamplight 0486: a tensor split, each of its cards
+                gpus.push_back(ggml_backend_meta_dev_card(dev, i));
+            }
             if (dev != nullptr && (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU)) {
                 gpus.push_back(dev);
             }
@@ -7770,6 +8150,95 @@ llama_ram_cache_live llama_moe_ram_cache_resize(llama_context * ctx, int64_t mib
         ctx->stream_ahead_drain(); // 0067: what it copies from the RAM cache is done
     }
     r.on = mc->ram_cache_resize(mib, &r.changed_mib, &r.now_mib, &r.max_mib);
+    return r;
+}
+
+// Lamplight 0423: see llama.h
+llama_pin_live llama_pin_experts_live(llama_context * ctx, int64_t mib) {
+    llama_pin_live r = {};
+    if (ctx == nullptr) {
+        return r;
+    }
+    llama_model & model = const_cast<llama_model &>(ctx->get_model());
+    llama_moe_cache * mc = ctx->moe_cache_get();
+    std::string why;
+    auto quiet = [&] {
+        ctx->synchronize();
+        ctx->stream_ahead_drain();
+        if (mc) {
+            mc->host_experts_quiesce();
+        }
+    };
+    // registered runs (0109): what is registered now and what was let go
+    size_t rg_on = 0, rg_off = 0;
+    int32_t rg_n = 0, rg_nr = 0;
+    llama_ram_register_state(model, &rg_on, &rg_off, &rg_n, &rg_nr);
+    auto mib_up = [](size_t b) { return (int64_t) ((b + (1u << 20) - 1) >> 20); };
+    if (mib < 0) {
+        const size_t want = (size_t) (-mib) << 20;
+        size_t moved = 0;
+        if (rg_on > 0 || model.pin_state().movable > 0) { // nothing that can move: no stand-down either
+            quiet();
+            if (mc) {
+                mc->in_graph_pause(true); // before the move: its state comes back while the tables are still pinned
+            }
+        }
+        if (rg_on > 0) {
+            const size_t let = llama_ram_register_release(model, want);
+            moved += let;
+            if (let > 0) {
+                LLAMA_LOG_INFO("%s: %.0f MiB of registered expert RAM let go, its pages can be dropped now\n", __func__, let/1048576.0);
+            } else {
+                why = "no registered run of ours to let go (the driver had them before us)";
+            }
+        }
+        if (moved < want && model.pin_state().movable > 0) {
+            const size_t m = model.pin_to_map(want - moved, why);
+            moved += m;
+            if (m > 0) {
+                LLAMA_LOG_INFO("%s: %.0f MiB of expert tables moved onto the brain's file map, their own RAM given back\n", __func__, m/1048576.0);
+            }
+        }
+        r.changed_mib = -mib_up(moved);
+    } else if (mib > 0) {
+        size_t back = 0;
+        if (rg_nr > 0) {
+            back = llama_ram_register_take(model, (size_t) mib << 20);
+            if (back > 0) {
+                LLAMA_LOG_INFO("%s: %.0f MiB of expert RAM registered again\n", __func__, back/1048576.0);
+            } else {
+                why = "the card refused to register the run again now";
+            }
+        } else {
+            const bool swap = model.pin_swap_ready();
+            if (swap) {
+                quiet();
+            }
+            back = model.pin_take_back((size_t) mib << 20, swap, why);
+            if (back > 0) {
+                LLAMA_LOG_INFO("%s: %.0f MiB of expert tables home again in their own RAM\n", __func__, back/1048576.0);
+            }
+        }
+        r.changed_mib = mib_up(back);
+    }
+    llama_ram_register_state(model, &rg_on, &rg_off, &rg_n, &rg_nr);
+    const llama_model::pin_state_t st = model.pin_state();
+    const bool on = st.on || rg_n > 0;
+    if (!on && why.empty()) {
+        why = "the brain was not loaded in pieces (LLAMA_PINNED_PIECES=1 with --load-mode none) and has no registered RAM";
+    }
+    if (on && st.n_mapped == 0 && !st.copying && rg_nr == 0 && mc) {
+        mc->in_graph_pause(false);
+    }
+    r.on         = on;
+    r.home_mib   = (int64_t) ((st.movable + rg_on) >> 20);
+    r.stuck_mib  = (int64_t) ((st.home - st.movable) >> 20);
+    r.mapped_mib = (int64_t) ((st.mapped + rg_off) >> 20);
+    r.n_pieces   = st.n + rg_n;
+    r.n_mapped   = st.n_mapped + rg_nr;
+    r.copying    = st.copying;
+    r.ready      = st.copying && model.pin_swap_ready();
+    snprintf(r.why, sizeof(r.why), "%s", why.c_str());
     return r;
 }
 
@@ -7919,6 +8388,19 @@ void llama_set_embeddings_nextn(llama_context * ctx, bool value, bool masked) {
 }
 
 // Lamplight 0193 (after Avalon 525aff21): the reservation a setting asked for since the last one, made now
+bool llama_set_dfly_guesser(llama_context * ctx_tgt, const llama_model * model_dft) {
+    return ctx_tgt->set_dfly_guesser(model_dft);
+}
+
+int32_t llama_model_dfly_n_draft_max(const llama_model * model) {
+    return model->arch == LLM_ARCH_DFLY ? (int32_t) static_cast<const llama_model_dfly *>(model)->n_draft_max() : 0;
+}
+
+int32_t llama_dfly_draft(llama_context * ctx, const llama_seq_id * seq_ids, const llama_token * id_last, int32_t n_seqs,
+        int32_t n_draft, llama_token * out, float * conf) {
+    return ctx->dfly_draft(seq_ids, id_last, n_seqs, n_draft, out, conf);
+}
+
 void llama_reserve_pending(llama_context * ctx) {
     ctx->sched_reserve();
 }

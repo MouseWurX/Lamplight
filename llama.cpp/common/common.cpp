@@ -403,10 +403,56 @@ bool parse_cpu_mask(const std::string & mask, bool (&boolmask)[GGML_MAX_N_THREAD
     return true;
 }
 
+#if defined(_WIN32)
+// Lamplight 0499: LLAMA_CRASH_REPORT=1 writes a crash's code, address and stack (module + offset per frame) to stderr,
+// where the server log catches it. npc keeps no Windows crash records (no event 1000, no dumps), so a crash in the
+// drive tier's first reads (Mistral 5 Nano IQ2, Dec 24) left only its exit code. Plain Win32 calls, no allocation.
+static void lamplight_crash_put(const char * s) {
+    DWORD n = 0;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), s, (DWORD) strlen(s), &n, nullptr);
+}
+
+static void lamplight_crash_where(const char * what, const void * addr) {
+    char line[600];
+    HMODULE mod = nullptr;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR) addr, &mod) && mod) {
+        GetModuleFileNameA(mod, path, sizeof(path));
+    }
+    const char * base = strrchr(path, '\\');
+    snprintf(line, sizeof(line), "lamplight crash: %s %p = %s+0x%llx\n", what, addr, base ? base + 1 : path,
+             mod ? (unsigned long long) ((const char *) addr - (const char *) mod) : 0ull);
+    lamplight_crash_put(line);
+}
+
+static LONG WINAPI lamplight_crash_filter(EXCEPTION_POINTERS * ep) {
+    char line[200];
+    const EXCEPTION_RECORD * er = ep->ExceptionRecord;
+    snprintf(line, sizeof(line), "lamplight crash: exception 0x%08lx, thread %lu", (unsigned long) er->ExceptionCode, (unsigned long) GetCurrentThreadId());
+    lamplight_crash_put(line);
+    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2) {
+        snprintf(line, sizeof(line), ", %s address %p", er->ExceptionInformation[0] == 0 ? "reading" : er->ExceptionInformation[0] == 1 ? "writing" : "running",
+                 (void *) er->ExceptionInformation[1]);
+        lamplight_crash_put(line);
+    }
+    lamplight_crash_put("\n");
+    lamplight_crash_where("at", er->ExceptionAddress);
+    void * frames[62];
+    const USHORT n = CaptureStackBackTrace(0, 62, frames, nullptr);
+    for (USHORT i = 0; i < n; ++i) {
+        lamplight_crash_where("frame", frames[i]);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 void common_init() {
 #if defined(_WIN32)
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
+    if (const char * cr = getenv("LLAMA_CRASH_REPORT"); cr != nullptr && atoi(cr) > 0) {
+        SetUnhandledExceptionFilter(lamplight_crash_filter);
+    }
 #endif
 
     common_log_set_prefix(common_log_main(), true);
@@ -1694,6 +1740,9 @@ char * common_get_model_or_exit(int argc, char * argv[]) {
 
 common_context_seq_rm_type common_context_can_seq_rm(llama_context * ctx) {
     auto * mem = llama_get_memory(ctx);
+    if (llama_model_dfly_n_draft_max(llama_get_model(ctx)) > 0) {
+        return COMMON_CONTEXT_SEQ_RM_TYPE_PART; // Lamplight 0492: it reads the main brain's chat memory, nothing of its own to remove
+    }
     if (mem == nullptr) {
         return COMMON_CONTEXT_SEQ_RM_TYPE_NO;
     }

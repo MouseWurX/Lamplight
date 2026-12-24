@@ -2079,6 +2079,8 @@ class TextModel(ModelBase):
 
         return seems_special
 
+    fast_tokenizer_only = False
+
     # used for GPT-2 BPE and WordPiece vocabs
     def get_vocab_base(self) -> tuple[list[str], list[int], str]:
         tokens: list[str] = []
@@ -2087,7 +2089,8 @@ class TextModel(ModelBase):
         from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
         try:
-            tokenizer = AutoTokenizer.from_pretrained(self.dir_model)
+            # Lamplight 0487: AutoTokenizer also reads config.json, whose layer types newer transformers refuse for an unknown model
+            tokenizer = (PreTrainedTokenizerFast if self.fast_tokenizer_only else AutoTokenizer).from_pretrained(self.dir_model)
         except ValueError as exc:
             if "Tokenizer class TokenizersBackend does not exist" not in str(exc):
                 raise

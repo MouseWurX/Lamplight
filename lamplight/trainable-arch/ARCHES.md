@@ -178,3 +178,5 @@
 | `ricursive` | UNPROVEN | - | dense |  | transformers has no class for RicursiveForCausalLM |
 | `inkling2` | NO CONVERTER | - | ? (not in gguf-py) |  | no HF to GGUF converter in Lamplight: GGUFs come from elsewhere |
 | `inkling2_loop` | NO CONVERTER | - | ? (not in gguf-py) |  | no HF to GGUF converter in Lamplight: GGUFs come from elsewhere |
+| `dory2` | NEAR-EXACT | Dory2ForCausalLM | dense | ssm_a = -exp(A_log), conv1d squeezed | real release, by hand (0489): same as NVIDIA's GGUF bit for bit, ssm_a within 1.2e-7 |
+| `hy_v4_flash` | NEAR-EXACT | HYV4FlashForConditionalGeneration | stacked gate/up/down + shared | Engram key and query norms stored as their product; sparse-attention indexer; hyper-connections | tiny random brain, by hand (0490); no transformers class, the real weights were not converted |

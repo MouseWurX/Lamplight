@@ -97,17 +97,30 @@ ggml_backend_buffer_t llama_memory_bufs::emplace(ggml_context_ptr ctx, ggml_back
     return bufs.back().second.get();
 }
 
+void llama_memory_bufs::add_breakdown(
+        std::map<ggml_backend_buffer_type_t, size_t> & mb, ggml_context * ctx, ggml_backend_buffer_t buf, bool no_alloc) {
+    ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf);
+    if (const size_t n_cards = ggml_backend_meta_buft_n_cards(buft); n_cards > 0) {
+        std::vector<size_t> sizes(n_cards, 0);
+        if (no_alloc) {
+            ggml_backend_meta_ctx_card_sizes(ctx, buft, sizes.data());
+        } else {
+            ggml_backend_meta_buffer_card_sizes(buf, sizes.data());
+        }
+        for (size_t i = 0; i < n_cards; ++i) {
+            mb[ggml_backend_meta_buft_card(buft, i)] += sizes[i];
+        }
+    } else if (no_alloc) {
+        mb[buft] += ggml_backend_alloc_ctx_tensors_from_buft_size(ctx, buft);
+    } else {
+        mb[buft] += ggml_backend_buffer_get_size(buf);
+    }
+}
+
 std::map<ggml_backend_buffer_type_t, size_t> llama_memory_bufs::memory_breakdown() const {
     std::map<ggml_backend_buffer_type_t, size_t> ret;
     for (const auto & [ctx, buf] : bufs) {
-        ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf.get());
-
-        if (no_alloc) {
-            GGML_ASSERT(ggml_backend_buffer_get_base(buf.get()) == nullptr);
-            ret[buft] += ggml_backend_alloc_ctx_tensors_from_buft_size(ctx.get(), buft);
-        } else {
-            ret[buft] += ggml_backend_buffer_get_size(buf.get());
-        }
+        add_breakdown(ret, ctx.get(), buf.get(), no_alloc);
     }
     return ret;
 }

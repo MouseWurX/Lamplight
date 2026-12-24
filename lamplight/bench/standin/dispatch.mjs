@@ -34,7 +34,9 @@ const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 10), MAXP = +(E.MA
 const DEFAULT_CAP = +(E.DEFAULT_CAP || 1.5), HARD_MIN = +(E.HARD_MIN || 90);
 // Lamplight 0453: a pod with its own cap on its own cards lives cap / (its real price + disk), not cap / MAX_PRICE.
 const MAX_CAP = +(E.MAX_CAP || 4), DISK_H = +(E.DISK_USD_H ?? 0.015), MIN_MS = +(E.MIN_MS || 60000);
-const lifeFor = (cap, price) => (price > 0 ? Math.floor(cap / (price + DISK_H) * 60) : 0);   // minutes, 0 = price unknown
+const lifeFor = (cap, price, disk = 90) => (price > 0 ? Math.floor(cap / (price + DISK_H * disk / 90) * 60) : 0);   // minutes, 0 = price unknown
+// 0491: "Standin-Disk: <GB>" for a model bigger than the usual 90 GB, at most 300; 0458: RunPod caps a CPU pod's disk at 80
+const diskOf = (req, cpu) => (cpu ? 80 : Math.min(Math.max(Math.floor(+req.disk) || 90, 90), 300));
 const MAX_AGE_H = +(E.MAX_AGE_H || 6), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 0), REQUEUE_MIN = +(E.REQUEUE_MIN || 10);
 // RTX 5090 and RTX 5080 (Blackwell like the desktop), then L40S (Ada, often free), then RTX PRO 5000 / 6000 Blackwell.
 // The pod builds for the card it gets; the memory hold keeps 16 GB free on any of them; the desktop estimate uses that
@@ -50,6 +52,11 @@ const CARD_ALIAS = { a5000: "NVIDIA RTX A5000", a6000: "NVIDIA RTX A6000", a40: 
   l40s: "NVIDIA L40S", l40: "NVIDIA L40", "3090": "NVIDIA GeForce RTX 3090", "4090": "NVIDIA GeForce RTX 4090", "4080": "NVIDIA GeForce RTX 4080",
   "5090": "NVIDIA GeForce RTX 5090", "5080": "NVIDIA GeForce RTX 5080", a100: "NVIDIA A100 80GB PCIe", h100: "NVIDIA H100 PCIe" };
 const CPU_FLAVORS = (E.CPU_FLAVORS || "cpu5c:8,cpu3c:8").split(",").map((s) => s.trim()).filter(Boolean);
+// Lamplight 0485: "a5000x2" = a pod with two of that card (x2 to x4), kept as "<RunPod id> x2" in the card list. Every price
+// (the hourly limit, the life, the cap) is then for all its cards together. A dispatcher from before this takes the
+// whole word as a card name, which RunPod does not know, so it rents nothing.
+const cardCount = (c) => { const m = String(c).trim().match(/^(.*\S)\s*x([2-4])$/i); return m ? { name: m[1], count: +m[2] } : { name: String(c).trim(), count: 1 }; };
+const cardId = (c) => { const { name, count } = cardCount(c); return cardName(name) + (count > 1 ? ` x${count}` : ""); };
 const cardName = (c) => { const k = c.trim().toLowerCase().replace(/^(nvidia\s+)?(geforce\s+)?(rtx\s+)?/, ""); return CARD_ALIAS[k] || c.trim(); };
 function expandCards(req) {
   const spec = String(req.card || "").trim();
@@ -280,7 +287,7 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP, byPrice = false)
   // Try every card type on both clouds (every 3 minutes for RETRY_MIN minutes, 0 = one round). When none is free the
   // request stays queued: the main loop tries it again every REQUEUE_MIN minutes until it is MAX_AGE_H old.
   // The real RunPod answer goes into the summary, so a thread can see why it got no card.
-  let pod = null, why = "", last = "", nocard = false, podLife = capMin, podListed = null;
+  let pod = null, why = "", last = "", nocard = false, podLife = capMin, podListed = null, podCards = 1;
   // A branch whose kit predates the L40S fallback (PR 87) builds CUDA for sm_120 only, so on an L40S (sm_89) every CUDA
   // row fails with "no kernel image" (Dec 8, run 47986544545). Such a branch gets Blackwell cards only.
   const kit = await fetch(`${raw}/pod-bench.sh`, { signal: AbortSignal.timeout(30000) }).then((r) => (r.ok ? r.text() : "")).catch(() => "");
@@ -288,7 +295,7 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP, byPrice = false)
   if (!anyArch) log(`run ${run}: its kit builds for Blackwell only (merge lamplight for the L40S); Blackwell cards only`);
   let cards = GPUS.filter((g) => (maxp >= 2.7 || !/RTX PRO/.test(g)) && (anyArch || /RTX (50|PRO)/.test(g)));
   if (req.cards) {   // 0360: the request's own cards, in its order; "none" = a pod with no card
-    cards = req.cards.flatMap((c) => (/^(none|cpu)$/i.test(c) ? CPU_FLAVORS.map((f) => `cpu:${f}`) : /^cpu:/i.test(c) ? [c] : [cardName(c)]));
+    cards = req.cards.flatMap((c) => (/^(none|cpu)$/i.test(c) ? CPU_FLAVORS.map((f) => `cpu:${f}`) : /^cpu:/i.test(c) ? [c] : [cardId(c)]));
     log(`run ${run}: cards asked: ${cards.join(" / ")}`);
   }
   const until = Date.now() + RETRY_MIN * 60000;
@@ -301,13 +308,16 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP, byPrice = false)
         const cpu = /^cpu:/.test(gpu) ? gpu.split(":") : null;   // 0360: cpu:<flavor>:<vcpus>
         // 0453: the pod is told its life from the card's listed price (it stops itself at CAP_MIN + 5 if this dispatcher
         // is gone); no listed price (a CPU pod, or the lookup failed) = the old life, cap / MAX_PRICE
-        const listed = byPrice && !cpu ? await priceOf(gpu, cloud) : null;
+        const { name: gpuId, count } = cpu ? { name: gpu, count: 1 } : cardCount(gpu);   // 0485
+        const listed1 = !cpu && (byPrice || count > 1) ? await priceOf(gpuId, cloud) : null;   // RunPod lists the price of one card
+        const listed = listed1 ? listed1 * count : null;
+        if (count > 1 && !listed) { last = `${cloud} ${gpu}: no listed price`; log(`run ${run}: try ${attempt}: ${last}; skipped (several cards need one)`); continue; }
         if (listed && listed > maxp) { last = `${cloud} ${gpu}: listed at $${listed}/h, over $${maxp}`; log(`run ${run}: try ${attempt}: ${last}; skipped`); continue; }
-        podLife = listed ? lifeFor(cap, listed) : capMin; podListed = listed;
+        podLife = byPrice && listed ? lifeFor(cap, listed, diskOf(req, cpu)) : capMin; podListed = listed;
         env.CAP_MIN = String(podLife);
-        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, ...(cpu ? { cpu: { id: cpu[1], vcpuCount: +(cpu[2] || 8) } } : { gpu: { id: gpu, count: 1 } }), disk: cpu ? 80 : 90,   // 0458: RunPod caps a CPU pod's container disk at 80 GB
+        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, ...(cpu ? { cpu: { id: cpu[1], vcpuCount: +(cpu[2] || 8) } } : { gpu: { id: gpuId, count } }), disk: diskOf(req, cpu),
           ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
-        if (r.s === 200 || r.s === 201) { pod = r.j; break rent; }
+        if (r.s === 200 || r.s === 201) { pod = r.j; podCards = count; break rent; }
         last = `${cloud} ${gpu}: HTTP ${r.s} ${JSON.stringify(r.j || r.e || "").slice(0, 300)}`;
         log(`run ${run}: try ${attempt}: ${last}`);
         if (r.s === 0) { why = `the RunPod API could not be reached (${last})`; break rent; }
@@ -325,10 +335,12 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP, byPrice = false)
   }
   waiting.delete(run);
   if (!pod) { pushResults(folder, { "summary.txt": `not run: ${why}\n` }, `stand-in ${run}: not run`); return; }
-  const id = pod.id, price = +((pod.cost && pod.cost.perHour) ?? (typeof pod.cost === "number" ? pod.cost : null) ?? pod.costPerHr ?? pod.adjustedCostPerHr ?? 0), t0 = Date.now();
+  const id = pod.id, said = +((pod.cost && pod.cost.perHour) ?? (typeof pod.cost === "number" ? pod.cost : null) ?? pod.costPerHr ?? pod.adjustedCostPerHr ?? 0), t0 = Date.now();
+  // 0485: with several cards, a price well under the listed total (or none) could be one card's: count the listed total
+  const price = podCards > 1 && podListed && !(said > podListed * 0.75) ? podListed : said;
   running.set(run, id);
   // 0453: the dispatcher's own stop: the real price when RunPod says it, never past what the pod was told; unknown = old life
-  const life = byPrice && price > 0 ? Math.min(lifeFor(cap, price), podLife) : capMin;
+  const life = byPrice && price > 0 ? Math.min(lifeFor(cap, price, diskOf(req)), podLife) : capMin;
   log(`run ${run}: pod ${id} at $${price}/h, life at most ${life} min${byPrice ? ` (cap $${cap} / ($${price || "?"} + $${DISK_H} disk) per hour)` : ""}`);
   pushResults(folder, { "CLAIMED": `pod ${id} at $${price}/h, started ${new Date().toISOString()}\n` }, `stand-in ${run}: started`);
   const files = {}; let again = false;

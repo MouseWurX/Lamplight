@@ -1320,6 +1320,30 @@ extern "C" {
     };
     LLAMA_API struct llama_warm_pin llama_model_warm_pin(const struct llama_model * model, int64_t mib);
 
+    // Lamplight 0423: the brain's own copy of its expert tables in RAM (--load-mode none, pinned on CUDA) given back
+    // and taken again while running, between decodes. Needs LLAMA_PINNED_PIECES=1 at load (GUPPI sets it): each expert
+    // table then sits in a buffer of its own. mib < 0 moves tables (the last layers first) until -mib MiB are moved onto
+    // a read-only map of the brain's file and frees their buffers, so the system can drop the pages again (0387's trim);
+    // mib > 0 copies moved tables back into buffers of their own, in a worker thread, at most one table per call, and
+    // puts each one in place at the next call once it is copied; 0 only reads. Same bytes, so the same words; the
+    // in-graph lookup (0366) stands down while a table is moved and comes back when all are home.
+    // Experts registered in place on the file map (0109, LLAMA_MOE_REGISTER_RAM) are let go the same way: under -mib
+    // their registered runs (the last first) are unregistered so the trim can drop their pages, and with mib > 0 they
+    // are registered again, one run a call; the fields below count them with the tables.
+    struct llama_pin_live {
+        bool    on;           // the brain loaded in pieces, or experts registered in RAM
+        int64_t home_mib;     // in buffers of their own now, that can move
+        int64_t mapped_mib;   // read from the file map now
+        int64_t changed_mib;  // moved to the map (-) or put back (+) by this call
+        int32_t n_pieces;     // expert tables in pieces
+        int32_t n_mapped;     // of them on the map now
+        bool    copying;      // a table is being copied back
+        char    why[96];      // when nothing changed: why
+        int64_t stuck_mib;    // in buffers of their own that can't move (off the file's alignment, changed at load)
+        bool    ready;        // Lamplight 0501: the copy is done; the next call with mib > 0 puts it in place
+    };
+    LLAMA_API struct llama_pin_live llama_pin_experts_live(struct llama_context * ctx, int64_t mib);
+
     // Lamplight 0386: the drive tier's RAM cache (LLAMA_MOE_RAM_CACHE_MIB, 0060) resized while running, between decodes.
     // mib < 0 gives back up to -mib MiB to the system, the least used pieces first; mib > 0 takes up to mib MiB again,
     // never past the size it was made with; 0 only reads. The words never change: fewer experts wait in RAM.

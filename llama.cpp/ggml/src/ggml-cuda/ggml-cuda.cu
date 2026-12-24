@@ -2391,6 +2391,11 @@ static ggml_backend_buffer_t ggml_backend_cuda_host_buffer_type_alloc_buffer(ggm
 
     if (ptr == nullptr) {
         // fallback to cpu buffer
+        // Lamplight 0496: said out loud; the card can't read this part at its host address (0366's in-graph lookup)
+        // and its uploads are not asynchronous. On Windows the driver pins at most half of the RAM.
+        if (!ggml_cuda_pinned_memory_disabled() && size > 0) {
+            GGML_LOG_WARN("%s: !!! %.2f MiB of pinned memory refused by the driver: plain RAM instead\n", __func__, size/1024.0/1024.0);
+        }
         return ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), size);
     }
 
@@ -4365,11 +4370,12 @@ static int ggml_cuda_try_gdn_cache_fusion(
     }
 
     const ggml_tensor * src_v     = gdn->src[2];
+    const int64_t       S_k       = gdn->src[0]->ne[0];
     const int64_t       S_v       = src_v->ne[0];
     const int64_t       H         = src_v->ne[1];
     const int64_t       n_tokens  = src_v->ne[2];
     const int64_t       n_seqs    = src_v->ne[3];
-    const int64_t       D         = S_v * S_v * H;
+    const int64_t       D         = S_k * S_v * H;
     const int64_t       K         = ggml_get_op_params_i32(gdn, 0); // snapshot slot count
     const int64_t       n_written = std::min<int64_t>(n_tokens, K); // newest n_written slots are written
 
@@ -9014,7 +9020,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_RWKV_WKV7:
             return true;
         case GGML_OP_GATED_DELTA_NET:
-            return ggml_are_same_stride(op->src[0], op->src[1]);
+            return ggml_are_same_stride(op->src[0], op->src[1]) &&
+                   (op->src[0]->ne[0] == op->src[2]->ne[0] ||
+                    (op->src[0]->ne[0] == 64 && op->src[2]->ne[0] == 32 && op->src[3]->ne[0] == 1));
         case GGML_OP_SSM_CONV_BACK:        // Lamplight 0401
         case GGML_OP_SSM_SCAN_BACK:
         case GGML_OP_GATED_DELTA_NET_BACK:

@@ -2,6 +2,7 @@
 
 #include "ggml.h"
 #include "llama.h"
+#include "llama-cpp.h"
 
 #include <string>
 #include <vector>
@@ -72,15 +73,23 @@ struct common_memory_reports {
 // rows of common_memory_breakdown_print: model devices first, then host
 std::vector<common_memory_breakdown_row> common_memory_breakdown_rows(const llama_context * ctx);
 
+// Lamplight 0486: a measured brain kept alive, so a guesser that reads it (cparams->ctx_other) can be measured next
+struct common_fit_kept {
+    llama_model_ptr   model;
+    llama_context_ptr ctx;
+};
+
 // load model + context with no_alloc and return the memory breakdown, params are used as-is
 // n_ctx_train and n_ctx are optional outputs; throws on failure
+// keep, if set, takes the measured model and context (Lamplight 0486)
 std::vector<common_memory_breakdown_row> common_fit_measure(
      const std::vector<std::string> & paths_model,
            const llama_model_params * mparams,
          const llama_context_params * cparams,
                            uint32_t * n_ctx_train,
                            uint32_t * n_ctx,
-                     ggml_log_level   log_level);
+                     ggml_log_level   log_level,
+                    common_fit_kept * keep = nullptr);
 
 struct common_params;
 

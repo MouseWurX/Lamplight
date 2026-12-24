@@ -310,6 +310,13 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
     // Engram gate is an elementwise weight (ggml_mul), not a matmul operand
     quantize &= name.find("engram_gate.weight") == std::string::npos;
 
+    // hy_v4_flash: these are ggml_add operands
+    if (arch == LLM_ARCH_HY_V4_FLASH) {
+        quantize &= name.find("engram_kv_b.weight")            == std::string::npos;
+        quantize &= name.find("engram_hc_scale.weight")        == std::string::npos;
+        quantize &= name.find("indexer_compressor_ape.weight") == std::string::npos;
+    }
+
     // these are very small (e.g. 4x4)
     quantize &= name.find("altup")  == std::string::npos;
     quantize &= name.find("laurel") == std::string::npos;
@@ -3213,7 +3220,7 @@ static void init_quantize_state_counters(quantize_state_impl & qs, std::vector<t
     }
 
     qs.n_ffn_down = qs.n_ffn_gate = qs.n_ffn_up = (int)qs.model.hparams.n_layer_all;
-    if (qs.model.arch == LLM_ARCH_DORY) {
+    if (qs.model.arch == LLM_ARCH_DORY || qs.model.arch == LLM_ARCH_DORY2) {
         // The mixed recipe counts physical FFNs, not recurrent cache slots.
         qs.n_ffn_down = qs.n_ffn_gate = qs.n_ffn_up = 0;
         for (const auto & tm : metadata) {

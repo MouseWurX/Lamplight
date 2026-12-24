@@ -52,7 +52,7 @@ Run on Dec 7 2026 in the cloud container (4 cores, CPU only, about 10 minutes fo
 | NO CONVERTER | Lamplight has no HF to GGUF converter for it: its GGUFs come from someone else's tool. |
 
 Count over the 177 GGUF architectures of Dec 7: 54 LOSSLESS, 1 LOSSLESS-BF16, 12 NEAR-EXACT, 3 TEXT-only, 96 UNPROVEN
-(62 of them have no transformers class), 11 NO CONVERTER. Added since: `ergo` (Dec 8, 0312), NEAR-EXACT-GATES. No trunk expert is lost in any architecture that
+(62 of them have no transformers class), 11 NO CONVERTER. Added since: `ergo` (Dec 8, 0312), NEAR-EXACT-GATES; `dory2` (Dec 24, 0489), NEAR-EXACT; `hy_v4_flash` (Dec 24, 0490), NEAR-EXACT. No trunk expert is lost in any architecture that
 converted (DeepSeek V3's MTP layer, experts included, is the one dropped block; see flags).
 
 ## The lab's architectures
@@ -70,6 +70,8 @@ converted (DeepSeek V3's MTP layer, experts included, is the one dropped block; 
 | `deepseek4`, `deepseek41` | DeepSeek V4 / V4.1 | UNPROVEN (see flags) | MXFP4, repacked bit for bit | Hash routing (`tid2eid`), hyper-connections, sparse-attention indexer, Engram n-gram tables (V4.1), sinks |
 | `inkling2`, `inkling2_loop` | Inkling 2, Inkling 2 Mini | NO CONVERTER | (transformers config: 384 or 128 routed experts, 8 used) | Short convolutions, relative-position bias, looped layers (Mini) |
 | `ergo` | Amazon Ergo and cut Ergo (0312, Dec 8) | NEAR-EXACT-GATES | HF stacks experts `feed_forward.{up,down}_proj [E, in, out]`, stored transposed in `ffn_{up,down}_exps`; per-expert output norms `ffn_post_exp_norm [n_embd, E]`; router `gate_kernel` transposed into `ffn_gate_inp`, `router_bias` into `exp_probs_b`; shared expert `*_shexp` + `ffn_post_shexp_norm`. A cut Ergo stores only its kept experts, E per layer (`ergo.expert_count` array) | Residual gates (merged), per-expert output norm, global no-RoPE layers |
+| `dory2` | NVIDIA Dory 2.0, looped (0487, Dec 24) | NEAR-EXACT | dense; one set of weights for all loops | `ssm_a` = `-exp(A_log)`; gated delta product with 3 steps a word; loop conditioning (`loop_*`, `state_update`). No transformers class: checked on the real release against NVIDIA's GGUF, no training run (unproven in our lab, as we have yet to test) |
+| `hy_v4_flash` | Tencent Hy4 flash and Hy4.1 flash (0490, Dec 24) | NEAR-EXACT | 512 stacked experts in a latent width + a shared one, none lost | experts' gate and up are one HF tensor (split); keys and values split by head; Engram: every layer's table joined into `per_layer_token_embd`, the key and query norms kept only as their product (same results, not the same two rows back); DFly layers in a file of their own (`--dfly`, 0492). No transformers class, no training run (unproven in our lab, as we have yet to test) |
 | `nemochonk` | Mistral 5 Nano / Flash (0349, Dec 20) | UNPROVEN (Mistral's native files only, no transformers class) | `layers.N.experts` MXFP4 stacked into `ffn_{up,down}_exps` (no gate); latent `routed_expert_{down,up}_proj`; shared `shared_experts.w1/w2`; router `router_biases` | Gated DeltaProduct (3 Householder steps), sparse-attention indexer, 3-stream wide residual (`hc_*`), shortcut MoE, MTP sidecar, Pixtral vision |
 | `raon1`, `raon1nano` | KRAFTON Raon-1 mini, nano | UNPROVEN (no transformers class) | | Linear attention, hyper-connections, MTP (nano) |
 

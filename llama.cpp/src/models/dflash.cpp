@@ -578,13 +578,46 @@ static ggml_tensor * build_inp_target_features(llm_graph_context & g, llm_graph_
         inp.embd_rows = ggml_new_tensor_1d(g.ctx0, GGML_TYPE_I32, g.n_tokens);
         ggml_set_input(inp.embd_rows);
 
-        return ggml_get_rows(g.ctx0, g.layer_inp_src, inp.embd_rows);
+        ggml_tensor * rows = ggml_get_rows(g.ctx0, g.layer_inp_src, inp.embd_rows);
+
+        // Lamplight 0483 (upstream #35642): gather on the device of the target's buffer, so a draft on another device
+        // copies the rows only
+        ggml_backend_dev_t dev_src = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(g.layer_inp_src->buffer));
+        for (int i = 0; i < ggml_backend_sched_get_n_backends(g.sched); ++i) {
+            ggml_backend_t backend = ggml_backend_sched_get_backend(g.sched, i);
+            if (ggml_backend_get_device(backend) == dev_src) {
+                ggml_backend_sched_set_tensor_backend(g.sched, rows, backend);
+                break;
+            }
+        }
+
+        return rows;
     }
 
     inp.embd = ggml_new_tensor_2d(g.ctx0, GGML_TYPE_F32, n_embd_inp, g.n_tokens);
     ggml_set_input(inp.embd);
 
     return inp.embd;
+}
+
+// Lamplight 0482 dflash-tensor-split: with split mode tensor each card holds the word scores of its part of the
+// vocabulary only, and the ops that look for the best words need whole rows. The scores are gathered on the processor
+// once; the search for the best words runs there too, so only the few winners go back to the cards.
+static bool dflash_head_is_split(const llm_graph_context & g, const llama_model & model) {
+    // the head can be the target's, on other cards than the draft
+    const llama_model * owner = model.output != nullptr || g.cparams.ctx_other == nullptr ? &model : llama_get_model(g.cparams.ctx_other);
+    return owner->split_mode() == LLAMA_SPLIT_MODE_TENSOR;
+}
+
+static ggml_tensor * dflash_on_host(const llm_graph_context & g, ggml_tensor * cur) {
+    ggml_backend_sched_set_tensor_backend(g.sched, cur, g.backend_cpu);
+    return cur;
+}
+
+static ggml_tensor * dflash_gather_scores(const llm_graph_context & g, ggml_tensor * cur) {
+    cur = dflash_on_host(g, ggml_cont(g.ctx0, cur));
+    g.cb(cur, "result_output_gathered", -1);
+    return cur;
 }
 
 // DSpark (DFlash + Markov & Confidence head): Markov bias on the draft logits, chained per block position
@@ -604,6 +637,18 @@ static void build_dspark_markov_head(llm_graph_context & g, const llama_model & 
     GGML_ASSERT(!is_rnn || hidden != nullptr);
 
     ggml_tensor * base = res->t_logits; // [n_vocab, n_tokens]
+    if (dflash_head_is_split(g, model)) {
+        // Lamplight 0482: gather once and send whole rows back: every step of the chain below reads them on the card
+        base = ggml_cont(ctx0, dflash_gather_scores(g, base));
+        for (int i = 0; i < ggml_backend_sched_get_n_backends(g.sched); ++i) {
+            ggml_backend_t backend = ggml_backend_sched_get_backend(g.sched, i);
+            if (ggml_backend_get_device(backend) == model.dev_output()) {
+                ggml_backend_sched_set_tensor_backend(g.sched, base, backend);
+                break;
+            }
+        }
+        res->t_logits = base;
+    }
     const int64_t n_vocab = base->ne[0];
     const int64_t n_tok   = base->ne[1];
 
@@ -819,10 +864,13 @@ static void build_dflash2_selector(llm_graph_context & g, const llama_model & mo
     const int64_t block_size = std::min<int64_t>(tokens_per_block, hparams.dflash_block_size);
     const int64_t row_used   = top_k + top_k * top_k;
 
-    ggml_tensor * candidates  = ggml_top_k(ctx0, res->t_logits, top_k);
+    const bool split = dflash_head_is_split(g, model); // Lamplight 0482: the scores are gathered on the processor
+    const auto on_host = [&](ggml_tensor * t) { return split ? dflash_on_host(g, t) : t; };
+
+    ggml_tensor * candidates  = on_host(ggml_top_k(ctx0, res->t_logits, top_k));
     ggml_tensor * logits_rows = ggml_reshape_3d(ctx0, res->t_logits, 1, res->t_logits->ne[0], n_tokens);
     ggml_tensor * unary       = ggml_reshape_2d(ctx0,
-            ggml_get_rows(ctx0, logits_rows, candidates), top_k, n_tokens);
+            on_host(ggml_get_rows(ctx0, logits_rows, candidates)), top_k, n_tokens);
     ggml_tensor * gate        = g.build_lora_mm(model.dflash_selector_hidden, res->t_embd);
 
     // Everything below indexes [.., tokens_per_block, n_blocks]: the block
@@ -919,17 +967,20 @@ static void build_lilicorr_scores(llm_graph_context & g, const llama_model & mod
     const int64_t factor_dim = model.lilicorr_out_head->ne[1];
     GGML_ASSERT(tokens_per_block == block_size);
 
-    ggml_tensor * candidates = ggml_top_k(ctx0, res->t_logits, top_k);
+    const bool split = dflash_head_is_split(g, model); // Lamplight 0482: the scores are gathered on the processor
+    const auto on_host = [&](ggml_tensor * t) { return split ? dflash_on_host(g, t) : t; };
+
+    ggml_tensor * candidates = on_host(ggml_top_k(ctx0, res->t_logits, top_k));
     ggml_tensor * logits_rows = ggml_reshape_3d(ctx0, res->t_logits, 1, res->t_logits->ne[0], n_tokens);
     ggml_tensor * candidate_logits = ggml_reshape_2d(ctx0,
-            ggml_get_rows(ctx0, logits_rows, candidates), top_k, n_tokens);
+            on_host(ggml_get_rows(ctx0, logits_rows, candidates)), top_k, n_tokens);
     // Rank features and embeddings require candidates in descending logit order.
-    ggml_tensor * order = ggml_argsort(ctx0, candidate_logits, GGML_SORT_ORDER_DESC);
+    ggml_tensor * order = on_host(ggml_argsort(ctx0, candidate_logits, GGML_SORT_ORDER_DESC));
     ggml_tensor * candidate_rows = ggml_reshape_3d(ctx0, candidates, 1, top_k, n_tokens);
-    candidates = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, candidate_rows, order), top_k, n_tokens);
-    ggml_tensor * prob_rows   = ggml_reshape_3d(ctx0, ggml_soft_max(ctx0, res->t_logits), 1, res->t_logits->ne[0], n_tokens);
+    candidates = ggml_reshape_2d(ctx0, on_host(ggml_get_rows(ctx0, candidate_rows, order)), top_k, n_tokens);
+    ggml_tensor * prob_rows   = ggml_reshape_3d(ctx0, on_host(ggml_soft_max(ctx0, res->t_logits)), 1, res->t_logits->ne[0], n_tokens);
     ggml_tensor * probs       = ggml_reshape_2d(ctx0,
-            ggml_get_rows(ctx0, prob_rows, candidates), top_k, n_tokens);
+            on_host(ggml_get_rows(ctx0, prob_rows, candidates)), top_k, n_tokens);
 
     ggml_tensor * cand_run  = ggml_reshape_3d(ctx0, candidates, top_k, n_tokens / n_blocks, n_blocks);
     ggml_tensor * probs_run = ggml_reshape_3d(ctx0, probs,      top_k, n_tokens / n_blocks, n_blocks);
@@ -1828,6 +1879,18 @@ llama_model_dflash::graph<false>::graph(const llm_graph_params & params) : llm_g
             cur = ggml_scale(ctx0, cur, 1.0f / hparams.f_final_logit_softcapping);
             cur = ggml_tanh(ctx0, cur);
             cur = ggml_scale(ctx0, cur, hparams.f_final_logit_softcapping);
+        }
+    }
+
+    // Lamplight 0482: everything below that reads whole rows of scores gets them gathered (the Markov head gathers itself)
+    if (dflash_head_is_split(*this, model)) {
+        if (dspine) {
+            // its walk also scores rows of the head itself, which would have to be gathered every round
+            throw std::runtime_error("a DSpine draft cannot use an output head split by tensor: use --split-mode layer");
+        }
+        if (model.d2t || model.dflash_selector_hidden || model.lilicorr_pass_hidden_proj ||
+                (!samplers.empty() && !model.dspark_markov_w1)) {
+            cur = dflash_gather_scores(*this, cur);
         }
     }
 

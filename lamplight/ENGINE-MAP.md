@@ -1831,8 +1831,84 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** with 0344; the loader's `get_weight` / `file_paths`.
 - **Tests:** `lamplight/tests/prompt-prefetch.py` (rows `read: ...`).
 
+### 0423-guppi-pin-live: pinned and registered experts give RAM back under GUPPI's free line, for any brain
+- **Where:** `src/llama-model.cpp` loader, before the plain host alloc: with `llama_pin_pieces_wanted()` (`src/llama-load-stream.cpp`, `LLAMA_PINNED_PIECES`), no mlock, a host buffer type and a `_exps` tensor in the ctx, each expert tensor gets its own buffer (`pin_piece`, file idx/offs from `ml.get_weight`), the rest share one (`ggml_tallocr`). `llama_model::pin_to_map` (maps the file lazily into `mappings`, bounds + 64-byte alignment + first/last 4 KiB compared, `ggml_backend_dev_buffer_from_host_ptr` on the CPU device, re-points `data`/`buffer` and views, frees the own buffer), `pin_take_back` (worker thread copies one table; swapped in at the next call), `pin_state`. `src/llama-moe-cache.cpp`: `llama_ram_register_release/take/state` (0109's runs, `rr_brain.released`), `llama_moe_cache::host_experts_quiesce`, `in_graph_pause`. `src/llama-context.cpp` `llama_pin_experts_live` (synchronize, stream-ahead drain, quiesce, pause in-graph; registered runs first, then tables). `tools/server/server-guppi.cpp` `guppi_live::tick` block before 0387 (`pin_live_mib`), `init_from_env` (`pin_live`), plan after the 0377 PINNED_STREAM block (`LLAMA_PINNED_PIECES=1`). `tools/server/server-context.cpp` `guppi_tick` (fills `pin_home_mib`/`pin_mapped_mib`, acts, trims after a move; JSON `pin_moved_mib`, `pin_mapped_tables`).
+- **Key:** `LLAMA_GUPPI_PIN_LIVE=1` (off by default; `=0` off even with `LLAMA_PINNED_PIECES=1`). Uses 0386's `LLAMA_GUPPI_RAM_CACHE_HOLD_MS` and `LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB`.
+- **Words:** same bytes from the file; the same words (checked before, during and after).
+- **Re-check on rebase:** the loader's per-ctx alloc branch and `ggml_backend_alloc_ctx_tensors_from_buft`, `ml.get_weight`, `llama_mmap`, `ggml_backend_view_init`; ours 0109, 0366, 0387.
+- **Tests:** `lamplight/tests/guppi.py` (0423 rows), `lamplight/tests/moe-register-ram.py` (0423 rows).
+
+### 0499-crash-report: Windows crashes write their code and stack to the server log (LLAMA_CRASH_REPORT=1, off)
+- **Where:** `common/common.cpp` `lamplight_crash_filter` / `lamplight_crash_where`, set in `common_init` (every tool that calls it).
+- **Key:** `LLAMA_CRASH_REPORT=1`.
+- **Words:** no change.
+- **Re-check on rebase:** `common_init`.
+- **Tests:** none here (Windows only); the npc s2 rerun.
+
+### 0494-plain-mask-reuse: masks without cell lists no longer refuse graph reuse with several chat slots
+- **Where:** `src/llama-graph.h` `llm_attn_mask::may_rows` (set in `build_attn_inp_attn_mask`), `src/llama-graph.cpp` `can_reuse_attn_mask`. The dsa, iswa, msa and hybrid inputs fill `attn_mask.raw` with `build_attn_inp_kq_mask` themselves, so `may_rows` stays false and `can_reuse_kq_mask` decides.
+- **Key:** none (`LLAMA_GRAPH_REUSE_DISABLE=1` is llama.cpp's own switch for all reuse).
+- **Words:** same.
+- **Re-check on rebase:** upstream has the fault in 3eb48dc7; drop this if it is fixed there. A new place that makes `rows` must set `may_rows`.
+- **Tests:** `lamplight/tests/hy4-flash.py` step `reuse`; `graphs reused` in the server log.
+
+### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
+- **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
+- **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.
+- **Words:** follow the step size.
+- **Re-check on rebase:** `sched_reserve`'s n_tokens and the borrow block that also changes `n_ubatch`.
+- **Tests:** `lamplight/tests/moe-cache-fill.py`, `guppi.py` 0503 rows.
+
+### 0502-rc-class-reserve: the RAM cache's size classes never move after their lists are made
+- **Where:** `src/llama-moe-cache.cpp` RAM cache setup (`rc_classes.reserve` before the class loop); `rc_class::pos` holds iterators into `rc_class::lru`.
+- **Key:** none (a fix).
+- **Words:** no change.
+- **Re-check on rebase:** anything that adds to `rc_classes` after setup must not let the vector grow.
+- **Tests:** `lamplight/tests/moe-ram-cache.py`, `moe-drive.py`; npc iq2 s2 (`LLAMA_GUPPI_STATIC_EXPS=0`).
+
+### 0501-pin-live-swap: tables read back go in place without waiting for more room
+- **Where:** `include/llama.h` `llama_pin_live.ready`; `src/llama-context.cpp` `llama_pin_experts_live` (`r.ready`); `tools/server/server-guppi.h` `guppi_in.pin_ready`; `tools/server/server-context.cpp` `guppi_tick` input; `tools/server/server-guppi.cpp` the 0423 block (`in.pin_ready` -> `pin_live_mib = 1`); `src/llama-model.cpp` `pin_take_back` worker (`LLAMA_PIN_TEST_READ_MS`).
+- **Key:** none (follows 0423's `LLAMA_GUPPI_PIN_LIVE`). Test-only `LLAMA_PIN_TEST_READ_MS`.
+- **Words:** no change (same bytes).
+- **Tests:** `lamplight/tests/guppi.py` 0501 row.
+
+### 0500-pinned-refused-honest: plain RAM handed back under the pinned name is counted as plain
+- **Where:** `src/llama-moe-cache.cpp` drive tier staging ring (`dr_stage_buf`, `dr_pinned`) and `rc_add_chunk` (`rc_pin_ok`, the "pinned / plain" count): `ggml_backend_buffer_get_type(buf) != host` -> refused.
+- **Key:** none (a fix).
+- **Words:** no change.
+- **Re-check on rebase:** ggml-cuda's host buffer fallback to `ggml_backend_cpu_buffer_type()`.
+- **Tests:** `lamplight/tests/moe-ram-cache.py`, `moe-drive.py`.
+
+### 0498-pin-live-read: pinned tables come home by plain file reads, not through the map
+- **Where:** `src/llama-model.cpp` `llama_model::pin_take_back`: the worker reads each table from `pin_paths[idx]` at `offs` (`llama_file`, 4 threads, one file handle each), and falls back to the map; log lines "are read back from the brain's file" and "read back in". `tools/server/server-context.cpp` `guppi_tick` JSON `pin_copying`.
+- **Key:** 0423's.
+- **Words:** the bytes the move compared with the file; the same words.
+- **Re-check on rebase:** `llama_file` (`seek`, `read_raw`).
+- **Tests:** `lamplight/tests/guppi.py` (0423/0497 row: "(0 tables through the map)").
+
+### 0497-pin-live-batch: pinned tables come home in one copy, as much as the room allows
+- **Where:** `src/llama-model.cpp` `pin_job_t` (`pieces`, `bufs`, `drop`), `llama_model::pin_take_back` (collects mapped tables up to the asked bytes, at least one; one worker copies them all; all swapped in at the next call), `pin_to_map` (`drop`), `pin_state` (`copying`).
+- **Key:** 0423's.
+- **Words:** same bytes; the same words.
+- **Re-check on rebase:** ours only (0423).
+- **Tests:** `lamplight/tests/guppi.py` (0423/0497 row).
+
+### 0496-guppi-pin-cap: GUPPI plans for the driver's pinned-memory cap (half of the RAM on Windows)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_pin_cap_mib` (GlobalMemoryStatusEx on Windows with CUDA; `LLAMA_GUPPI_TEST_PIN_CAP_MIB`), used before the 0371 in-graph block in `guppi_plan_load` (`pin_short`: experts in RAM + 1 GiB > cap -> no `LLAMA_MOE_CACHE_IN_GRAPH`, a note). `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_backend_cuda_host_buffer_type_alloc_buffer`: a WARN when the driver refuses (not with `GGML_CUDA_NO_PINNED`).
+- **Key:** follows `LLAMA_GUPPI_PINNED` / `LLAMA_GUPPI_IN_GRAPH`; a hand-set `LLAMA_MOE_CACHE_IN_GRAPH` wins.
+- **Words:** no change (the lookup is exact either way).
+- **Re-check on rebase:** upstream's CUDA host buffer type (4 GiB max size, fallback to CPU buffers).
+- **Tests:** `lamplight/tests/guppi.py` (0496 row).
+
+### 0495-pin-live-align: 0423 moves tables that the file aligns at 32 bytes, and stands down only when one can move
+- **Where:** `src/llama-model.cpp` loader pieces branch (`pc.offs` only when `w->offs % 32 == 0`), `pin_to_map` (32-byte check, `why` set), `pin_state` (`movable`); `src/llama-model.h` `pin_state_t::movable`; `src/llama-context.cpp` `llama_pin_experts_live` (quiet + in-graph pause only with `movable > 0`, `stuck_mib`); `include/llama.h` `llama_pin_live::stuck_mib`; `tools/server/server-context.cpp` `guppi_tick` (`pin_home_mib` from movable tables, JSON `pin_stuck_mib`).
+- **Key:** 0423's (`LLAMA_GUPPI_PIN_LIVE=1`).
+- **Words:** same bytes; the same words.
+- **Re-check on rebase:** GGUF `general.alignment`, the CPU backend's `TENSOR_ALIGNMENT` (32).
+- **Tests:** `lamplight/tests/guppi.py` (0423 row "tables 32-byte aligned").
+
 ### 0422-guppi-cuda-own-step-all: Mistral 5 Nano on CUDA reads too with its own step, no borrowed reading
-- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0425's check before the 0048 borrowed-reading block: the `b.arch == "qwen4exp"` test is now `own_arch` (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`, default `qwen4exp,nemochonk`, `all` = every brain), so `cuda_card` + experts in RAM -> `LLAMA_MOE_CACHE_BORROW=0` (note names 0425, 0422).
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, 0425's check before the 0048 borrowed-reading block: the `b.arch == "qwen4exp"` test is now `own_arch` (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`, default `qwen4exp,nemochonk,hy_v4_flash` (the last since 0509), `all` = every brain), so `cuda_card` + experts in RAM -> `LLAMA_MOE_CACHE_BORROW=0` (note names 0425, 0422).
 - **Key:** `LLAMA_GUPPI_CUDA_BORROW=1` borrows again; a hand-set `LLAMA_MOE_CACHE_BORROW` wins.
 - **Why:** `src/llama-moe-cache.cpp` `get_slot_map`: in-place long reads (0069) need `!bw_on`, so borrowing brings back the layer copy and its working memory; `src/llama-context.cpp` 0072 fill check shrinks the cache by it.
 - **Words:** follow the step size; same words on the Nano rows (prompts under 2048 tokens).
@@ -2287,6 +2363,34 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Safety:** read-only checks; `bandwidthTest` only if the image has it, 60 s at most. Nothing leaves the pod but the results.
 - **Tests:** the function was run in this container (CPU and RAM lines); the PCIe lines show on the next card pod (unproven in our lab, as we have yet to test).
 
+### 0482-dflash-tensor-split: DFlash2, DSpark and LiLiCorr guessers with split mode tensor (on, a fix)
+- **Why:** `TOP_K`, `ARGSORT`, `SOFT_MAX` and `GET_ROWS` over the word scores need whole rows; the meta backend splits the output head by vocabulary (`GGML_BACKEND_SPLIT_AXIS_0` on the scores).
+- **Where:** `src/models/dflash.cpp`: `dflash_head_is_split` (the owner of the head, the draft's or the target's through `ctx_other`), `dflash_on_host`, `dflash_gather_scores`; used in `graph<false>` before the d2t scatter, `build_dflash2_selector`, `build_lilicorr_scores`, `build_dspark_markov_head` (also the DeepSeek V4, V4.1 and Mistral Large 4 drafts). `src/llama-model.cpp` `llama_meta_device_get_split_state`: LiLiCorr's own layers mirrored. `ggml/src/ggml-backend-meta.cpp` `handle_per_row`: the abort names the node.
+- **Words:** with no split nothing changes; with it, the guesses of an unsplit run, and the target checks every guess.
+- **Not covered:** DSpine is refused. The meta backend skips `graph_optimize` (llama.cpp #35367 and #35486 pass it through; not taken yet, it has to be checked against our own fusions).
+- **Re-check on rebase:** upstream #27858 may land with its own version; keep one. A new guesser head that searches the word scores needs `dflash_on_host` too.
+- **Tests:** `lamplight/tests/dflash-split.py` (with `dflash-split.cpp`), `lamplight/tests/dspine.py`, `lamplight/tests/inkling-dspark.py`; two real cards: `lamplight/bench/dflash-split/`.
+
+### 0483-draft-one-card: a guesser on one card or on the processor beside a split target (on, fixes)
+- **Where:** `src/llama-context.cpp` `supports_embd_row`; `src/models/dflash.cpp` `build_inp_target_features`; `common/speculative.cpp` `common_base_params_to_speculative` (`cpu_only`).
+- **Re-check on rebase:** upstream has #35226 and #35642; #34901 is open.
+- **Tests:** `lamplight/tests/dflash-split.py` (card0 and cpu rows), `test-arg-parser`.
+
+### 0484-one-kv-head-split: split mode tensor with a single key/value head (on, a fix)
+- **Where:** `ggml/src/ggml-backend-meta.cpp` `is_one_row_on_one_card`, in `handle_reshape` (before the last-dimension rule) and `handle_view`.
+- **Re-check on rebase:** upstream has a later, narrower check in `handle_reshape` (`complete_rows`); ours replaces it.
+- **Tests:** `lamplight/tests/dflash-split.py` (rows without a guesser), `test-llama-archs` on two devices.
+
+### 0485-standin-two-cards: a stand-in pod can have several cards (no engine change)
+- **Where:** `lamplight/bench/standin/dispatch.mjs`: `cardCount`, `cardId` (`a5000x2` becomes `<RunPod id> x2`), `rent` (listed price times the cards, `gpu.count`, `podCards`).
+- **Re-check on rebase:** ours only.
+- **Tests:** `lamplight/tests/standin-cards.mjs`, `lamplight/tests/standin-life.mjs` (0485 rows).
+
+### 0486-guppi-tensor-split: GUPPI plans split mode tensor card by card, and counts DFlash guessers (on, fixes)
+- **Where:** `ggml/src/ggml-backend-meta.cpp` `ggml_backend_meta_{dev,buft}_n_cards`, `_card`, `ggml_backend_meta_buffer_card_sizes`, `ggml_backend_meta_ctx_card_sizes` (the slices `alloc_buffer_n` would make, without memory), declared in `ggml/include/ggml-backend.h`; `handle_mul_mat` (a mirrored matrix times rows that sit whole on one card: the turned quantized chat memory). `src/llama-memory.cpp` `llama_memory_bufs::add_breakdown`, used by `src/llama-model.cpp` `memory_breakdown`; `src/llama-context.cpp` `memory_breakdown` (`add`, the DFlash layer inputs), `guard()` and the `LLAMA_KQ_MASK_POS` device check (a split's device has no registry). `common/fit.cpp` `common_memory_breakdown_rows` (a row for each card), `common_fit_measure` (`common_fit_kept`). `tools/server/server-guppi.cpp`: `split_tensor`, `expert_cache`, `guppi_add_guesser` (`ctx_other`), the step cap before `step_cap`.
+- **Re-check on rebase:** the slices in `ggml_backend_meta_ctx_card_sizes` must be made as `ggml_backend_meta_buffer_type_alloc_buffer_n` makes them; any new place that fills a memory breakdown must go through `add_breakdown` or `add`; when upstream teaches `--fit` tensor splits, drop our step cap note and let it move layers.
+- **Tests:** `lamplight/tests/dflash-split.py` (part 3 and the q8_0/q4_0 rows), `lamplight/tests/guppi.py`; two real cards: `lamplight/bench/dflash-split/` rows `tg`, `tp`, `sg`.
+
 ### 0458-standin-cpu-disk: a CPU pod asks for 80 GB of container disk (no engine change)
 - **Where:** `lamplight/bench/standin/dispatch.mjs` `rent`: the POST's `disk` (80 for `cpu:` cards, 90 for cards).
 - **Re-check:** RunPod's CPU pod disk limit (HTTP 400 "Container Disk must be less than or equal to 80", Dec 23).
@@ -2363,7 +2467,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 ### 0344-prompt-prefetch: the word-table rows of a whole prompt are read in the background (LLAMA_PROMPT_PREFETCH=1, off)
 - **Where:** `src/llama-prompt-prefetch.{h,cpp}` (`llama_prompt_prefetch_rows`, `llama_prompt_prefetch_start` / `_stop`, struct `llama_prompt_prefetch`); `src/llama-context.{h,cpp}` member `prompt_prefetch`, `llama_context::prefetch_prompt`, public `llama_prefetch_prompt` (`include/llama.h`, next to `llama_set_step_use`); `~llama_context` stops it right after `synchronize()`. Called from `tools/server/server-context.cpp` right after `slot.prompt.tokens.keep_first(n_past)` (the `SLOT_STATE_STARTED` branch), with the whole prompt and `n_past` as the start.
 - **How:** only for `LLM_ARCH_QWEN4EXP` with `per_layer_tok_embd` read lazily (`model.can_prefetch`) and no table window (0030 reads its own rows). The rows are the first head's: the same n-gram hash as `llm_graph_input_qwen4exp_ple::set_input` (`src/models/qwen4exp.cpp`), predecessors from the prompt itself, an EOS or the prompt start cuts the window; each row once, in prompt order. One `llama_prefetch` for all of them, then `LLAMA_PROMPT_PREFETCH_THREADS` (16) threads read one byte per 4 KiB page, 64 rows per claim; a new prompt or the context's end stops it. The second head (0331 ple2) is not read ahead.
-- **GUPPI:** `tools/server/server-guppi.cpp`, before the live-guard turn-on: sets `LLAMA_PROMPT_PREFETCH=1` when `b.arch == "qwen4exp"` and the key is unset (`LLAMA_GUPPI_PROMPT_PREFETCH=0` off). Desktop Dec 19: cold read Vulkan 718 -> 869 / 832, CUDA 1,195 -> 1,402, same words.
+- **GUPPI:** `tools/server/server-guppi.cpp`, before the live-guard turn-on: sets `LLAMA_PROMPT_PREFETCH=1` when `b.arch == "qwen4exp"` and the key is unset (`LLAMA_GUPPI_PROMPT_PREFETCH=0` off; `hy_v4_flash` only with `=1`, 0490). Desktop Dec 19: cold read Vulkan 718 -> 869 / 832, CUDA 1,195 -> 1,402, same words.
 - **Words:** reads only; same words.
 - **Re-check on rebase:** the hash in `set_input` (any change there must be copied to `llama_prompt_prefetch_rows`); the server's prompt start (`keep_first(n_past)`).
 - **Tests:** `lamplight/tests/prompt-prefetch.py <checkout>` (needs `LLAMA_BUILD_TESTS=ON` for `test-llama-archs`; test key `LLAMA_PROMPT_PREFETCH_DUMP=file` writes each call's rows).
@@ -2842,6 +2946,58 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Hooks:** `src/models/quark.cpp`, `conversion/quark.py`; `src/llama-model.cpp` which layers keep a conv state (upstream has `get_memory_layers()` for that).
 - **Re-check on rebase:** upstream has it.
 - **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
+
+### 0487-dory2: NVIDIA's looped Dory 2.0
+- **How:** ggml-org/llama.cpp #32766 at c7a2009 (its commits d1c1171 rectangular delta net, 20af26f model, 36e0581, a3bf0b8; the Metal kernel 57fb665 is not taken, Metal and the other backends refuse the 64 x 32 state).
+- **Hooks:** `src/models/dory2.cpp` (new), `src/models/models.h`, `src/llama-arch.{h,cpp}`, `src/llama-hparams.{h,cpp}` (`ssm_d_value`, 0 = as `ssm_d_state`), `src/llama-model.{h,cpp}` (0138's `n_layer_physical`/`layer_physical`; NVFP4 scales are read once per real layer and shared by the loops), `src/llama-memory-recurrent.cpp` (pending rows), `src/llama-context.cpp` (`graph_max_nodes`), `src/llama-quant.cpp`, `src/models/delta-net-base.cpp`, `conversion/dory2.py`, `conversion/base.py` (`fast_tokenizer_only`), `gguf-py`.
+- **Conversion:** the BF16 safetensors give NVIDIA's GGUF bit for bit, but for the 23 `ssm_a` rows (`-exp(A_log)`, off by one last place, 1.2e-7).
+- **Delta-net step:** state [S_k, S_v, H, n_seqs], scale 1/sqrt(S_k), gate of 1 or S_k. `ggml/src/ggml.c`, `ggml-cpu/ops.cpp`, `ggml-cuda/gated_delta_net.cu` (template `<S_k, S_v>`, 64 x 32 without KDA), `ggml-vulkan/vulkan-shaders/gated_delta_net.comp` (spec constant 6 `S_K`) and `pipeline_gated_delta_net[4]` = 64 x 32.
+- **Head order:** the kernel pairs value head h with key head h % 8, the weights with h / 12. `build_gdp` reorders values, gates, betas and the output, not the weights, so files stay as NVIDIA's. The per-chat state is therefore in the kernel's order.
+- **Householder steps:** 3 steps a word go through one kernel call of 3 x n_tokens: the decay on the first, the read on the last.
+- **Not done:** no chunked prefill kernel for 64 x 32 (CUDA's MMA and Vulkan's matrix kernels need 128 x 128), so long prompts run word by word inside the kernel; the inputs fusion (0417/0418) needs 128 too. No rollback (`llm_arch_supports_rs_rollback`), so no guess-ahead yet.
+- **Re-check on rebase:** drop once upstream merges #32766, but keep the Vulkan part, the replay and the narrow keys.
+- **Also:** `tests/test-llama-archs.cpp` has Dory 1.0's settings now, so a full run no longer stops there.
+- **Tests:** `lamplight/tests/dory2-check.py`, `test-llama-archs -a dory2` (loops, both cache modes, against the processor), `test-backend-ops -o GATED_DELTA_NET` (`head_size_v=32`). Card: 0489's run, RTX 4090, CUDA and Vulkan, all pass (Dec 24).
+
+### 0489-dory2-bench: Dory 2.0 on a rented card (no engine change)
+- **Where:** `lamplight/bench/dory2/{pod-bench.sh,summarize.py}`, steps from `lamplight/tests/dory2-check.py`.
+
+### 0490-hy4-flash: Tencent's Hy4 flash and Hy4.1 flash
+- **How:** ggml-org/llama.cpp c9433313 (#32960: text, converter, vision, CUDA indexer for 16 heads) and 8b42ea7e (#33644: control vectors in hy_v4 and hy_v4_flash).
+- **Hooks:** `src/models/hy-v4-flash.cpp` (new: loader, graph, Engram input), `src/models/hy-v4.cpp`, `src/models/models.h`, `src/llama-arch.{h,cpp}`, `src/llama-model.{h,cpp}`, `src/llama-graph.cpp`, `src/llama-kv-cache.{h,cpp}`, `src/llama-kv-cache-dsa.cpp`, `src/llama-model-saver.cpp`, `src/llama-quant.cpp`, `ggml/src/ggml-cuda/lightning-indexer.cu` (16 heads), `tools/mtmd/models/hy-v4.cpp` (new) and the other `tools/mtmd` files, `conversion/hy_v4_flash.py` (new), `gguf-py`.
+- **Ours on top:** `hy-v4-flash.cpp` passes every `.scale` tensor (`wqkv_gate_s`, `wo_s`, `output_s`, the experts' `_s`); `src/llama-context.cpp`: 32 nodes a tensor in `graph_max_nodes` (upstream overrides `graph_nodes_per_tensor`, which we don't have), one chat memory for all chats, `kq_mask_pos = false` (with NemoChonk's and Kimi K3.1's); `src/llama-prompt-prefetch.cpp` `prompt_prefetch_rows_hy4` (0344); `LLAMA_TABLE_COUNT` in `llama-model.cpp` and the Engram `set_input`; `src/llama-model-loader.cpp` the strided-src1 probe (BE 0080) also for `hy_v4` and `hy_v4_flash`; `tools/server/server-guppi.cpp` next to 0344's turn-on.
+- **Why the probe:** `attn_k_b` and `attn_v_b` are one matrix a head and multiply a permuted (non-contiguous) input. Squeezed, they went to the processor's AMX or repack memory, whose product refuses such an input, and no other backend may take the node: `GGML_ASSERT(*cur_backend_id != -1)`. Upstream has the fault too (`--no-repack` avoids it).
+- **Word table:** `per_layer_token_embd` (`TENSOR_READ_LAZY`), 96 values x 660 million rows; 4 modules x 16 heads = 64 rows a word, hashed from this word and the two before through the file's token map (`engram_token_map`; picture words use the pad id). `prompt_prefetch_rows_hy4` copies that hash.
+- **Limits:** Vulkan needs a chat layer's memory to fit one binding (`maxStorageBufferRange`): 1.2 GB for the full 1M chat, under the 4 GB that graphics cards usually allow, but over the software card's 128 MB, where GUPPI's plan stops at an abort. DFly layers in the original weights are skipped by the converter.
+- **Re-check on rebase:** upstream has it from c9433313 on; keep the "ours on top" list. The hash in `set_input` and in `prompt_prefetch_rows_hy4` must match.
+- **Tests:** `lamplight/tests/hy4-flash.py <bin> <gguf> [reference bin]` (steps kld words reuse prefetch maskpos guppi picture), `test-llama-archs -a hy_v4_flash`, `test-backend-ops -o LIGHTNING_INDEXER`.
+### 0491-hy4-bench: Hy4.1 flash on a rented card, and a pod's disk size (no engine change)
+- **Where:** `lamplight/bench/hy4/{pod-bench.sh,summarize.py}`, steps from `lamplight/tests/hy4-flash.py`; `Standin-Disk` in `.github/workflows/standin.yml` (request field `disk`) and `lamplight/bench/standin/dispatch.mjs` (`diskOf`, `lifeFor`). A dispatcher from before this gives 90 GB; the kit checks the disk first and stops.
+- **0493-hy4-bench-ref:** `UP_REF` in `pod-bench.sh` is a whole commit id, and row `gc`; no engine change.
+- **0510-hy4-bench-control:** row `ks` runs `hy4-flash.py` with `HY4_CONTROL=256` and llama.cpp as both builds; it leaves `control.json` in the kit's work folder, which rows `kc` and `kv` read.
+### 0492-dfly21: Hy4.1 flash's own guess-ahead helper (DFly 2.1)
+- **What it reads:** for the word at the end of a chat: the word itself (not read by the main brain yet), the main brain's last hidden state of the word before it, and the cached keys (`cache_k`: 512 latent + 64 rotary values a word) of 5 main layers. A chat of up to `indexer_top_k` (2048) words is read whole; a longer one through the cells each of those layers picked for the word before. No key or value of its own is kept between runs.
+- **Main side:** `src/models/hy-v4-flash.cpp` `build_pool_select` puts the picked cells of the output words in `res->t_dfly_cells[il]` when `cparams.dfly_layers` holds the layer; `src/llama-context.cpp` `set_dfly_guesser` (turns that on, called through `llama_set_dfly_guesser` in `src/llama-ext.h`), `dfly_capture` (after each step with outputs: picks and hidden state, kept by chat and position in `dfly_rows`).
+- **Guesser side:** `src/models/dfly.cpp` (loader, `target_cache`, `check_target` with the reason a main brain can't serve, `llm_graph_input_dfly`, graph), `src/llama-dfly.h` (what one run reads: B chats, W words, T rows padded to 256), `llama_context::dfly_draft` through `llama_dfly_draft`. A picked cell that no longer belongs to the chat is dropped. The guesser's context must be made with `ctx_other` = the main context (as DFlash); `encode` and `decode` refuse it.
+- **Graph:** the word tables are the main brain's. Fusion of word and hidden state goes into the first three slots; each layer gathers the main rows and adds its own causal block; the base odds are worked out once for all slots, then slot after slot adds a rank-128 correction from the slot before's word, takes the top word and a confidence, all on the card, so one run gives a chat's whole guess.
+- **Rounds:** `common/speculative.cpp` `common_speculative_impl_draft_dfly`; `common/common.cpp` `common_context_can_seq_rm` (nothing of its own to roll back). GUPPI counts its file and working memory like DFlash's (0486: `guppi_add_guesser`).
+- **Squeezed files:** its `attn_k_b` and `attn_v_b` need the strided-src1 probe of 0490 too (`src/llama-model-loader.cpp`).
+- **Converter:** `conversion/hy_v4_flash.py` `HYV4DFlyModel`, `--dfly` in `convert_hf_to_gguf.py`; the rotary halves are put in NeoX order with the same helper as the main brain's (`hy_v4_flash_rope_to_neox`), since the cached keys are.
+- **Limits:** main brain and guesser on one card is what was checked; a brain spread over several cards is untested. A chat brought back from a save file is guessed for only after the first new step.
+- **Dump:** `LLAMA_DFLY_DUMP=<file>` writes what each run read and gave; `dfly21.py recompute` works it out again in PyTorch.
+- **Re-check on rebase:** ours alone. If upstream takes #33656, keep ours for 2.1 and check the names (`dfly`) don't collide.
+- **Tests:** `lamplight/tests/dfly21.py <bin> <main gguf> <guesser gguf>`.
+
+### 0488-dory2-lab: imatrix sees every Dory 2.0 matrix and every loop
+- **Hooks:** `tools/imatrix/imatrix.cpp`: `collect_imatrix` (`is_loop`, `is_loop_cond`, the check for steps without a source), `counts_chunks`.
+- **Re-check on rebase:** the name filter and the 16-row floor in `collect_imatrix`.
+- **Tests:** `lamplight/tests/dory2-check.py`.
+
+### 0506-guppi-mask-swa: GUPPI keeps the mask table for brains with a sliding window (on with GUPPI)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, where GUPPI sets `LLAMA_KQ_MASK_POS` (0026) before the measures: skipped with a note when `guppi_brain::swa` (the GGUF's `<arch>.attention.sliding_window` > 0) unless `LLAMA_GUPPI_MASK_POS_SWA=1`; `g_mask_pos_by_guppi` stays false then, so the later ring/no-ring toggles leave it alone.
+- **Words:** fixes broken words on CUDA (Gemma 4 E4B at steps of 2048 and up); with the table the words are stock's rules.
+- **Re-check on rebase:** remove once the 0026 CUDA kernels are fixed for big steps (the gemma4cu kit's OPS row and P2/P8 rows show it).
+- **Tests:** `lamplight/tests/guppi-mask-swa.sh`; card: `lamplight/bench/gemma4cu/` (rows L, P2, P8, T2, T8).
 
 ## Removed patches
 

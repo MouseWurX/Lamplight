@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.join(SRC, 'gguf-py'))
 import numpy as np
 import gguf
 
-def make_moe(out, ctx=262144, E=16, L=8, D=64, H=4, HKV=2, HD=32, FF=128):
+def make_moe(out, ctx=262144, E=16, L=8, D=64, H=4, HKV=2, HD=32, FF=128, pad=None):
     toks = ['<unk>', '<s>', '</s>'] + [f'<0x{i:02X}>' for i in range(256)] + [chr(ord('a') + i % 26) * (1 + i // 26) for i in range(64)]
     w = gguf.GGUFWriter(out, 'qwen3moe')
     w.add_context_length(ctx); w.add_embedding_length(D); w.add_block_count(L)
@@ -49,6 +49,7 @@ def make_moe(out, ctx=262144, E=16, L=8, D=64, H=4, HKV=2, HD=32, FF=128):
     w.add_expert_count(E); w.add_expert_used_count(2); w.add_expert_feed_forward_length(FF); w.add_file_type(0)
     w.add_tokenizer_model('llama'); w.add_token_list(toks); w.add_token_scores([0.0] * len(toks))
     w.add_token_types([2, 3, 3] + [6] * 256 + [1] * 64); w.add_bos_token_id(1); w.add_eos_token_id(2); w.add_unk_token_id(0)
+    if pad is not None: w.add_string('lamplight.test.pad', 'x' * pad) # shifts the data section (0423: tables 32 but not 64 aligned)
     rng = np.random.default_rng(1)
     def r(*shape, s=0.08): return (rng.standard_normal(shape) * s).astype(np.float32)
     w.add_tensor('token_embd.weight', r(len(toks), D, s=0.5)); w.add_tensor('output_norm.weight', np.ones(D, np.float32))
@@ -251,6 +252,11 @@ try:
         check('CUDA: LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS=all: no borrowed reading steps (0422)', nb(pla) and not bw(pla), pla.get('notes'))
         check('CUDA: LLAMA_GUPPI_CUDA_BORROW=1 borrows again (0422)', not nb(plb), plb.get('notes'))
         check('not CUDA: the plan keeps borrowing (0422)', not nb(home_at[1]), home_at[1].get('notes'))
+        # 0503: on CUDA with the experts in RAM the step may halve at load; LLAMA_GUPPI_STEP_SQUEEZE=0 keeps it
+        sq = lambda pl: any('the reading step halves at load' in n for n in pl.get('notes', []))
+        plq, _ = plan_at(home_at[0], {**cu, 'LLAMA_GUPPI_STEP_SQUEEZE': '0'})
+        check('CUDA, experts in RAM: the step may halve when the cache is squeezed (0503)', sq(pld) and sq(pla), pld.get('notes'))
+        check('CUDA: LLAMA_GUPPI_STEP_SQUEEZE=0 keeps the step; not CUDA: no halving (0503)', not sq(plq) and not sq(home_at[1]), plq.get('notes'))
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')
@@ -391,6 +397,78 @@ try:
     t2 = plan_of(18397).get('live', {})
     stop(p)
     check('0387: LLAMA_GUPPI_RAM_TRIM=0 drops nothing', t2.get('ram_trim_live') is False and 'mapped expert tables from the working set' not in text(log), t2)
+
+    # ---- 0423: pinned expert tables (-lm none, in pieces) move onto the file's map under the free line and come home ----
+    open(trf, 'w').write('100000\n')
+    penv = {**env, 'LLAMA_PINNED_PIECES': '1', 'LLAMA_GUPPI_RAM_CACHE_HOLD_MS': '600', 'LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB': '1000'}
+    p, log = serve(18398, penv, ['-np', '1', '-lm', 'none'])
+    time.sleep(0.8)
+    w0, _ = ask(18398, 24)
+    l0 = plan_of(18398).get('live', {})
+    open(trf, 'w').write('1000\n'); time.sleep(1.0)
+    w1, _ = ask(18398, 24)
+    t_moved = text(log)
+    open(trf, 'w').write('100000\n')
+    for _ in range(60):
+        time.sleep(0.5)
+        if '"pin_mapped_tables":0' in text(log): break
+    w2, _ = ask(18398, 24)
+    stop(p)
+    t = text(log)
+    check('0423: pin_live on with LLAMA_PINNED_PIECES=1', l0.get('pin_live') is True, l0)
+    check('0423: under the free line the pinned tables move onto the file map, same words',
+          'moved onto the brain\'s file map' in t_moved and w0[1] == w1[1] and w1[0] == 24, (w0, w1, t_moved[-1500:]))
+    check('0423/0497: with room again they come home, all in one copy when the room allows, same words',
+          t.count('home again in their own RAM') == 1 and '"pin_mapped_tables":0' in t and w2[1] == w0[1] and '(0 tables through the map)' in t, (t.count('home again in their own RAM'), w2[1] == w0[1]))
+    # 0501: the read-back's buffers take the room the come-home rule waited for (pin3c on npc): they still go in place
+    open(trf, 'w').write('100000\n')
+    p, log = serve(18398, {**penv, 'LLAMA_PIN_TEST_READ_MS': '1500'}, ['-np', '1', '-lm', 'none'])
+    time.sleep(0.8)
+    w0, _ = ask(18398, 24)
+    open(trf, 'w').write('1000\n'); time.sleep(1.0)
+    open(trf, 'w').write('100000\n')
+    for _ in range(100):
+        time.sleep(0.05)
+        if 'are read back from the brain' in text(log): break
+    open(trf, 'w').write('3572\n') # over the free line (3072), under it + the gap (1000): no come-home by room
+    for _ in range(40):
+        time.sleep(0.25)
+        if 'home again in their own RAM' in text(log): break
+    w2, _ = ask(18398, 24)
+    stop(p)
+    t = text(log)
+    check('0501: tables read back go in place without more room, same words',
+          'are read back from the brain' in t and 'home again in their own RAM' in t and 'read back: they go in place' in t and w2[1] == w0[1], (t.count('home again'), t[-1500:]))
+    # a file whose expert tables sit 32 but not 64 bytes aligned, as real GGUF files can (npc pin1, Dec 24)
+    odd = os.path.join(WORK, 'moe8-odd.gguf')
+    if not os.path.exists(odd):
+        for pad in range(0, 64, 4):
+            make_moe(odd, pad=pad)
+            if {t.data_offset % 64 for t in gguf.GGUFReader(odd).tensors if '_exps' in t.name} == {32}: break
+    open(trf, 'w').write('100000\n')
+    p, log = serve(18398, penv, ['-np', '1', '-lm', 'none'], model=odd)
+    time.sleep(0.8)
+    o0, _ = ask(18398, 24)
+    open(trf, 'w').write('1000\n'); time.sleep(1.0)
+    o1, _ = ask(18398, 24)
+    open(trf, 'w').write('100000\n')
+    for _ in range(60):
+        time.sleep(0.5)
+        if '"pin_mapped_tables":0' in text(log): break
+    stop(p)
+    t = text(log)
+    check('0423: tables 32-byte aligned in the file (not 64) move too and come home, same words',
+          {x.data_offset % 64 for x in gguf.GGUFReader(odd).tensors if '_exps' in x.name} == {32}
+          and 'moved onto the brain\'s file map' in t and '"pin_mapped_tables":0' in t and o0[1] == o1[1],
+          (t.count('moved onto'), [l for l in t.splitlines() if 'pin_why' in l][-1:]))
+    open(trf, 'w').write('100000\n')
+    p, log = serve(18398, {**penv, 'LLAMA_GUPPI_PIN_LIVE': '0'}, ['-np', '1', '-lm', 'none'])
+    time.sleep(0.5)
+    open(trf, 'w').write('1000\n'); time.sleep(1.0)
+    l3 = plan_of(18398).get('live', {})
+    stop(p)
+    check('0423: LLAMA_GUPPI_PIN_LIVE=0 moves nothing', l3.get('pin_live') is False and 'moved onto the brain\'s file map' not in text(log), l3)
+    open(trf, 'w').write('100000\n')
 
     # ---- spill into shared RAM: the expert cache leaves more room and the context is made again ----
     spillf = os.path.join(WORK, 'spill.txt'); open(spillf, 'w').write('0\n')
@@ -636,6 +714,12 @@ try:
               'LLAMA_GUPPI_VK_PINNED_DEFAULT=0 keeps Vulkan mapped unless LLAMA_GUPPI_PINNED=1',
               pin(plpd) and igr(plpd) and not spare(plpd) and pin(plpv) and spare(plpv) and pin(plpvm) and not spare(plpvm) and not pin(plpv0) and pin(plpv1),
               (plpd.get('notes'), plpv.get('notes'), plpv0.get('notes'), plpv1.get('notes')))
+        # 0496: past the driver's pinning cap (Windows: half of the RAM) the in-graph lookup stays off; the pinned load stays
+        plcap, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_PIN_CAP_MIB': '100'})
+        plcap2, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_PIN_CAP_MIB': '1000000'})
+        check('0496: experts past the pinning cap: pinned, no in-graph lookup, a note says why; under the cap the lookup is on',
+              pin(plcap) and not igr(plcap) and any('in-graph lookup stays off' in n for n in plcap.get('notes', [])) and pin(plcap2) and igr(plcap2),
+              (plcap.get('notes'), plcap2.get('notes')))
         plpm, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1'}, ('-np', '1', '-lm', 'mmap'))
         plpg, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1', 'LLAMA_GUPPI_IN_GRAPH': '0'})
         plps, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_PINNED': '1'})

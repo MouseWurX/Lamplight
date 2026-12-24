@@ -1946,6 +1946,13 @@ private:
             in.rc_now_mib = rc.on ? rc.now_mib : -1;
             in.rc_max_mib = rc.on ? rc.max_mib : -1;
         }
+        if (gup.pin_live) { // Lamplight 0423
+            const llama_pin_live pl = llama_pin_experts_live(ctx_tgt, 0);
+            // a table under 1 MiB still counts (tiny brains in the tests)
+            in.pin_home_mib   = !pl.on ? -1 : pl.home_mib > 0 ? pl.home_mib : pl.n_pieces > pl.n_mapped && pl.stuck_mib == 0 ? 1 : 0;
+            in.pin_mapped_mib = !pl.on ?  0 : pl.n_mapped > 0 ? std::max<int64_t>(1, pl.mapped_mib) : 0;
+            in.pin_ready      = pl.on && pl.ready;
+        }
         in.heat_c        = gup.heat ? guppi_heat_c() : -1;
         in.write_steps   = gup_write_steps;
         in.write_ms      = gup_write_us / 1000.0;
@@ -2110,6 +2117,26 @@ private:
             did["ram_cache_changed_mib"] = rc.changed_mib;
             did["ram_cache_mib"]         = rc.now_mib;
         }
+        if (out.pin_live_mib != 0) { // Lamplight 0423
+            const llama_pin_live pl = llama_pin_experts_live(ctx_tgt, out.pin_live_mib);
+            did["pin_moved_mib"]  = pl.changed_mib;
+            did["pin_home_mib"]   = pl.home_mib;
+            did["pin_mapped_mib"] = pl.mapped_mib;
+            did["pin_mapped_tables"] = pl.n_mapped;
+            if (pl.copying) {
+                did["pin_copying"] = true; // 0498: tables are being read back
+            }
+            if (pl.stuck_mib > 0) {
+                did["pin_stuck_mib"] = pl.stuck_mib;
+            }
+            if (pl.changed_mib == 0 && pl.why[0]) {
+                did["pin_why"] = pl.why;
+            }
+            if (out.pin_live_mib < 0 && pl.changed_mib < 0) {
+                const llama_ram_trim tr = llama_model_trim_ram(model_tgt, true); // the probe pages and any read since go too
+                did["trimmed_mib"] = std::max(0.0, tr.resident_mib_before - tr.resident_mib_after);
+            }
+        }
         if (out.unpin_mib > 0) {
             const llama_warm_pin r = llama_model_warm_pin(model_tgt, -out.unpin_mib);
             did["unpinned_mib"] = -r.changed_mib;
@@ -2170,7 +2197,7 @@ private:
             gup_pause = false;
         }
         const bool spill_watch = getenv("LLAMA_MOE_CACHE_FILL") != nullptr; // GUPPI filled the card: watch for spill
-        if (!gup.ram && !gup.game && !spill_watch && !gup.heat && !gup.rc_live && !gup.trim_live) {
+        if (!gup.ram && !gup.game && !spill_watch && !gup.heat && !gup.rc_live && !gup.trim_live && !gup.pin_live) {
             return;
         }
         gup_on = true;

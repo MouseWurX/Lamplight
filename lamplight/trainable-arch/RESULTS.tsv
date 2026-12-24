@@ -174,3 +174,5 @@ VoxtralRealtimeForConditionalGeneration	mistral3	TEXT-LOSSLESS	vision/audio towe
 XLMRobertaForSequenceClassification	bert	CHECK	not carried: roberta.embeddings.position_embeddings.weight; bf16: 1 tensors off by at most inf
 XLMRobertaModel	bert	CHECK	not carried: embeddings.position_embeddings.weight, pooler.dense.bias, pooler.dense.weight; bf16: 1 tensors off by at most inf
 YoutuForCausalLM	deepseek2	LOSSLESS	
+Dory2ForCausalLM	dory2	NEAR-EXACT	real release, by hand (0489): ssm_a within 1.2e-7
+HYV4FlashForConditionalGeneration	hy_v4_flash	NEAR-EXACT	tiny random brain, by hand (0490): Engram key and query norms folded into their product

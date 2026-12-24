@@ -93,6 +93,35 @@ def serve(tag, env, ub='512', b='2048', cache='24', port=50262, extra=()):
     try: p.wait(timeout=20)
     except Exception: p.kill()
     return words, open(log, errors='replace').read()
+def serve_live(tag, env, steps, port=50263):
+    """Lamplight 0423: one server; each step sets the test's free RAM, waits for a log line, then asks P1."""
+    log = os.path.join(WORK, f'{tag}.log')
+    args = [os.path.join(BIN, 'llama-server'), '-m', brain, '--rpc', f'127.0.0.1:{RPORT}', '-ngl', '99', '--n-cpu-moe', '4',
+            '-c', '4096', '-np', '1', '-t', '2', '-b', '2048', '-ub', '512', '--port', str(port), '-lv', '4', '--no-warmup',
+            '--moe-cache-mib', '24', '--moe-cache-cpu-share', '0']
+    p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=open(log, 'w'), env={**os.environ, 'GGML_RPC_TEST_OFFLOAD': '1', **env})
+    for _ in range(300):
+        try:
+            urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=1).read(); break
+        except Exception:
+            if p.poll() is not None: break
+            time.sleep(0.3)
+    words = []
+    try:
+        for free, wait_for in steps:
+            if free is not None: open(env['LLAMA_GUPPI_TEST_RAM_FREE'], 'w').write(f'{free}\n')
+            for _ in range(80):
+                if wait_for is None or wait_for in open(log, errors='replace').read(): break
+                time.sleep(0.25)
+            body = json.dumps({'prompt': P1, 'n_predict': 40, 'temperature': 0, 'cache_prompt': False}).encode()
+            req = urllib.request.Request(f'http://127.0.0.1:{port}/completion', data=body, headers={'Content-Type': 'application/json'})
+            words.append(json.loads(urllib.request.urlopen(req, timeout=300).read())['content'])
+    except Exception as e:
+        words.append(f'ERROR {e}')
+    p.terminate()
+    try: p.wait(timeout=20)
+    except Exception: p.kill()
+    return words, open(log, errors='replace').read()
 def ring(err):
     m = re.findall(r'llama_pinned_upload: ([\d.]+) MiB in (\d+) pieces', err)
     return (float(m[-1][0]), int(m[-1][1])) if m else (0.0, 0)
@@ -134,6 +163,17 @@ try:
     check('without the MoE cache: straight up, the same words', straight(ncerr) > 1 and nc_on == nc_plain, f'{straight(ncerr)} MiB, {nc_on} vs {nc_plain}')
     dr, drerr = serve('drive', {**ON, 'LLAMA_MOE_DRIVE': '1'})
     check('next to the drive tier: NOT USED', 'NOT USED: not together with the drive tier' in drerr and registered(drerr)[2] == 0, drerr[-300:])
+    # ---- 0423: GUPPI lets registered runs go under its free line (the trim can drop their pages) and registers them again ----
+    trf = os.path.join(WORK, 'ram-free.txt'); open(trf, 'w').write('100000\n')
+    LIVE = {**ON, 'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_PIN_LIVE': '1', 'LLAMA_GUPPI_TICK_MS': '200', 'LLAMA_GUPPI_TEST_RAM_FREE': trf,
+            'LLAMA_GUPPI_RAM_CACHE_HOLD_MS': '600', 'LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB': '1000'}
+    lv, lverr = serve_live('live', LIVE, [(None, None), (1000, 'registered expert RAM let go'), (100000, '"pin_mapped_tables":0')])
+    check('0423: under the free line the registered runs are let go, then registered again, the same words',
+          'registered expert RAM let go' in lverr and 'expert RAM registered again' in lverr and '"pin_mapped_tables":0' in lverr
+          and len(lv) == 3 and lv[0] == lv[1] == lv[2] == plain[0], f'{lv} vs {plain[0]} ' + lverr[-1200:])
+    off, offerr = serve_live('live-off', {**LIVE, 'LLAMA_GUPPI_PIN_LIVE': '0'}, [(None, None), (1000, 'given back'), (100000, None)])
+    check('0423: LLAMA_GUPPI_PIN_LIVE=0 lets nothing go', 'registered expert RAM let go' not in offerr and off[0] == plain[0], offerr[-600:])
+    open(trf, 'w').write('100000\n')
     nm, nmerr = serve('no-map', ON, extra=('--load-mode', 'none'))
     check('--load-mode none: NOT USED, plain words', 'no expert tensor is read through the brain' in nmerr and nm == plain, nmerr[-400:])
     print(f'info: {got} of {total} MiB registered; {straight(roerr)} MiB straight up next to the ring')

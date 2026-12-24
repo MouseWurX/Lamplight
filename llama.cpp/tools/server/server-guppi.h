@@ -53,6 +53,9 @@ struct guppi_live_in {
     double  heat_c        = -1;    // the hottest reading (card or processor), -1 unknown
     int64_t rc_now_mib    = -1;    // Lamplight 0386: the drive tier's RAM cache now, -1 none
     int64_t rc_max_mib    = -1;    // and the size it was made with
+    int64_t pin_home_mib  = -1;    // Lamplight 0423: expert tables in their own RAM now, -1 not loaded in pieces
+    int64_t pin_mapped_mib = 0;    // and on the file's map
+    bool    pin_ready     = false; // Lamplight 0501: tables read back, waiting to be put in place
     int64_t write_steps   = 0;     // writing steps (small batches) since the last tick
     double  write_ms      = 0;     // their compute time, ms (the heat guard's own waits not counted)
 };
@@ -62,6 +65,7 @@ struct guppi_live_out {
     int64_t pin_mib    = 0;     // pin this much more
     bool    trim       = false; // drop the brain's mapped pages from RAM (they come back from the file)
     int64_t rc_mib     = 0;     // Lamplight 0386: give back (-) or take again (+) this much of the RAM cache
+    int64_t pin_live_mib = 0;   // Lamplight 0423: move this much of the expert tables onto the map (-) or take back (+)
     bool    game_start = false; // move off the card now (even mid-job)
     bool    game_end   = false; // come back onto the card
     int     heat_level = 0;     // 0 full speed; 1 rest as long as each step works (half speed); 2 rest 4x (a fifth)
@@ -100,6 +104,10 @@ struct guppi_live {
     // trim_live_ms (LLAMA_GUPPI_RAM_TRIM=0 off; LLAMA_GUPPI_RAM=1's own trim waits for an idle moment)
     bool    trim_live   = false;
     int64_t trim_live_ms = 10000;    // LLAMA_GUPPI_RAM_TRIM_EVERY_MS
+    // Lamplight 0423: pinned expert tables (--load-mode none, loaded in pieces) follow free RAM: under the free line
+    // they move onto the brain's file map and their RAM goes back; with rc_grow_gap_mib more than the line free for
+    // rc_hold_ms they come home one table a tick (LLAMA_GUPPI_PIN_LIVE=1 turns it on; off until a card run)
+    bool    pin_live    = false;
     double  rc_grow_gap_mib = 4096;  // LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB
     int64_t rc_hold_ms  = 60000;     // LLAMA_GUPPI_RAM_CACHE_HOLD_MS
     int64_t rc_step_mib = 1024;      // LLAMA_GUPPI_RAM_CACHE_STEP_MIB: the most taken again a tick
@@ -124,6 +132,8 @@ struct guppi_live {
     int64_t rc_cut_at   = -1;    // 0386: when the RAM cache last gave RAM back
     int64_t rc_room_since = -1;  // 0386: since when there has been room to take it again
     int64_t rc_seen_mib = -1;    // 0393: the RAM cache's size at the last tick (the engine gives back mid-step too)
+    int64_t pin_cut_at  = -1;    // 0423: when tables last moved onto the map
+    int64_t pin_room_since = -1; // 0423: since when there has been room to take them back
     int     n_low       = 0;     // ticks in a row under the game line
     bool    in_game     = false;
     bool    trimmed     = false; // trimmed since the last job

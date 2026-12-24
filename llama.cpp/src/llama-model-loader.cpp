@@ -1442,7 +1442,10 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         ggml_backend_buffer_type_t buft = nullptr;
 
         // BE 0080: the strided-src1 probe is used for Raon-1 only, so other MLA brains keep their buffer types
-        const bool src1_noncont = info.src1_noncont && (get_arch() == LLM_ARCH_RAON1 || get_arch() == LLM_ARCH_RAON1_NANO);
+        // Lamplight 0490: Hy4 and Hy4 flash too: on a processor with AMX a squeezed attn_k_b went to AMX memory, whose
+        // product refuses this src1, and the context stopped at an assert (upstream llama.cpp does the same)
+        const bool src1_noncont = info.src1_noncont && (get_arch() == LLM_ARCH_RAON1 || get_arch() == LLM_ARCH_RAON1_NANO ||
+                get_arch() == LLM_ARCH_HY_V4 || get_arch() == LLM_ARCH_HY_V4_FLASH || get_arch() == LLM_ARCH_DFLY);
 
         // check overrides
         if (tensor_buft_overrides) {

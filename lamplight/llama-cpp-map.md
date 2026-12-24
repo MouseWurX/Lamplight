@@ -78,6 +78,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-table-keep.{h,cpp}` (0305): a live row mask for the word-pair table (`LLAMA_TABLE_KEEP`) and its read counts (`LLAMA_TABLE_COUNT`); hooks in `src/models/qwen4exp.cpp` (`set_input`, `build_inp_ple`).
 - `src/llama-prompt-prefetch.{h,cpp}` (0344): reads the word-table rows of a whole prompt into memory in the background (`LLAMA_PROMPT_PREFETCH=1`); the same hash as `set_input` in `src/models/qwen4exp.cpp`; started by `llama_prefetch_prompt` from `tools/server/server-context.cpp`. 0426: `LLAMA_PROMPT_PREFETCH_READ=1` reads the rows' pages with plain file reads first (file and offset in `llama_model::can_prefetch_file`).
 - `tools/server/server-guppi.cpp` (0476): Vulkan whole-card plans keep `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` (512) more free for the driver's share; test `lamplight/tests/guppi.py`.
+- `tools/server/server-guppi.cpp` (0506): GUPPI leaves `LLAMA_KQ_MASK_POS` (0026) off for brains with a sliding window (`LLAMA_GUPPI_MASK_POS_SWA=1` sets it); test `lamplight/tests/guppi-mask-swa.sh`.
 - `src/llama-context.cpp` `memory_breakdown`, `src/llama-model.{h,cpp}` `can_output_sign`, `output_sign_size` (0478): a measuring load counts the MTP guesser's hidden rows and 1-bit head.
 - `src/llama-memory-recurrent.{h,cpp}` `prepare`, `src/llama-memory-hybrid{,-iswa,-idx}.cpp` `init_batch` (0477): a step is cut again with one chat per part when a chat would lose its rollback snapshots.
 - `src/models/gemma4.cpp` (0469): no row pruning before the KV-shared layers when the mask is positions (0026); test `lamplight/tests/gemma4-prune-mask-pos.sh`.
@@ -120,10 +121,17 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `tools/server/server-context.cpp` `abort_all_slots`, `cache_idle_slots`; `tools/server/server-chat.cpp`; `common/parsers/qwen3-coder.cpp`; `src/llama-grammar.cpp` (0463): fixes from newer llama.cpp.
 - `src/llama-context.cpp` `decode`, `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp` (0464): fixes from newer llama.cpp.
 - `src/llama-context.cpp` `set_embeddings_layer_inp_attn`, `src/models/qwen4exp.cpp` layer loop, `common/speculative.cpp`, `conversion/qwen.py` (0465): DFlash drafts that read the attention input.
-- `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`); since 0422 Mistral 5 Nano too (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`).
+- `tools/server/server-guppi.cpp` GUPPI plan, before the borrowed-reading block (0425): Qwen 4 on CUDA reads with its own step (`LLAMA_MOE_CACHE_BORROW=0`); since 0422 Mistral 5 Nano and since 0509 Hy4.1 flash too (`LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS`).
+- `src/llama-model.cpp` loader host-buffer branch, `include/llama.h` `llama_pin_experts_live`, `src/llama-context.cpp`, `src/llama-moe-cache.cpp` (0109 runs let go), GUPPI tick (0423): pinned and registered experts give RAM back under GUPPI's free line; 0495 fixes the alignment check. 0497: take-back in one copy; 0498: by file reads.
+- `ggml/src/ggml-cuda/ggml-cuda.cu` CUDA host buffer type: a warning when pinned memory is refused; `tools/server/server-guppi.cpp` pinned-memory cap in the plan (0496).
+- `common/common.cpp` `common_init`: Windows crash report (0499). `src/llama-moe-cache.cpp` drive ring and RAM cache count refused pinned memory as plain (0500). `tools/server/server-guppi.cpp` puts read-back pinned tables in place at once (0501). RAM cache classes reserved before their lists are made (0502). `src/llama-context.cpp` `sched_reserve` halves a reading step that would take over half of the expert cache (0503).
 - `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp`, `src/llama-context.cpp` a guesser in the main brain's compute buffers, `tools/server/server-guppi.cpp` its count (0466) and where it is on (0475).
 - `ggml/src/ggml-vulkan/vulkan-shaders/gated_delta_net_cm2_v2.comp` newer delta-net shader for RTX cards, `GGML_VK_GDN_CM2_V2` (0467).
+- `src/llama-graph.{h,cpp}` `can_reuse_attn_mask`: masks that never have cell lists keep their graph with several chat slots (0494).
 - `src/models/aion.cpp`, `src/models/qwen3.cpp` Aion Instruct (0468).
+- `src/models/dory2.cpp` Dory 2.0, `src/models/delta-net-base.cpp` and `ggml/src/{ggml-cpu/ops.cpp,ggml-cuda/gated_delta_net.cu,ggml-vulkan/vulkan-shaders/gated_delta_net.comp}` its 64 x 32 delta-net state (0487); `tools/imatrix/imatrix.cpp` its loop matrices (0488).
+- `src/models/hy-v4-flash.cpp` Hy4 flash and Hy4.1 flash, its word table's read-ahead in `src/llama-prompt-prefetch.cpp`, its pictures in `tools/mtmd/models/hy-v4.cpp`, where squeezed per-head matrices may live in `src/llama-model-loader.cpp` (0490).
+- `src/models/dfly.cpp`, `src/llama-dfly.h` Hy4.1 flash's guesser DFly 2.1, run by `src/llama-context.cpp` `dfly_draft` on the picks `dfly_capture` keeps, `common/speculative.cpp` `draft-dfly` (0492).
 - `src/models/quark.cpp` Quark, its memory in `src/llama-model.cpp` (0474).
 - `src/models/domyn-edge.cpp` Domyn Edge 4B (0473).
 - `src/models/minicpm5-moe.cpp` MiniCPM5 MoE (0472).
@@ -151,6 +159,12 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `lamplight/bench/standin/dispatch.mjs` (0456): own-cap card requests get one pod only, no retry pod (`onePod`); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `lamplight/tests/{act-experts,moe-lora-share,replay-long,qwen4-prep}.py`, `lamplight/bench/stockrace/pod-bench.sh` (0481): find llama.cpp's files in `llama.cpp/` after 0452. No llama.cpp file changes.
 - `lamplight/bench/standin/start.sh` (0480): each pod logs its host (CPU, cores, RAM limits, PCIe link, copy speed) into host.txt and host-pcie.csv. No llama.cpp file changes.
+- `src/models/dflash.cpp` `dflash_head_is_split`, `dflash_on_host`, `dflash_gather_scores`; `src/llama-model.cpp` `llama_meta_device_get_split_state`; `ggml/src/ggml-backend-meta.cpp` `handle_per_row` (0482): guessers that search the word scores, with split mode tensor.
+- `src/llama-context.cpp` `supports_embd_row`, `src/models/dflash.cpp` `build_inp_target_features`, `common/speculative.cpp` `common_base_params_to_speculative` (0483): a guesser on one card or the processor beside a split target.
+- `ggml/src/ggml-backend-meta.cpp` `is_one_row_on_one_card` (0484): split mode tensor with one key/value head.
+- `ggml/src/ggml-backend-meta.cpp` `ggml_backend_meta_ctx_card_sizes`, `src/llama-memory.cpp` `add_breakdown`, `src/llama-context.cpp` `memory_breakdown`, `common/fit.cpp` `common_memory_breakdown_rows`, `tools/server/server-guppi.cpp` (0486): split mode tensor counted and planned card by card, DFlash guessers measured beside their brain.
+- `lamplight/bench/dflash-split/` (0482): the two-card kit; no llama.cpp file changes.
+- `lamplight/bench/standin/dispatch.mjs` (0485): `Standin-Card: a5000x2` rents a pod with several cards, priced for all of them; tests `lamplight/tests/standin-cards.mjs`, `standin-life.mjs`. No llama.cpp file changes.
 - `lamplight/bench/standin/dispatch.mjs` (0458): CPU pods ask for 80 GB disk (RunPod's limit); test `lamplight/tests/standin-life.mjs`. No llama.cpp file changes.
 - `tools/server/server-http.cpp` (0303): `LAMPLIGHT_HEALTH_LOADING` lets `/health` answer 204 while the model loads (the `middleware_server_state` check in `init_listener`).
 - `tools/act-dump/act-dump.cpp` (0315; 0327 `--act-tensors` per-expert files, `--act-step`; 0332 qwen4exp `l_last` hc mean, `--act-at in` = `layer_inp`) and the `ffn_moe_in` name in `build_moe_ffn` (0327).
