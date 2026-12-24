@@ -2855,6 +2855,21 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** upstream has it.
 - **Tests:** `lamplight/tests/upstream-small-models.py`, `test-llama-archs`.
 
+### 0487-dory2: NVIDIA's looped Dory 2.0
+- **How:** ggml-org/llama.cpp #32766 at c7a2009 (its commits d1c1171 rectangular delta net, 20af26f model, 36e0581, a3bf0b8; the Metal kernel 57fb665 is not taken, Metal and the other backends refuse the 64 x 32 state).
+- **Hooks:** `src/models/dory2.cpp` (new), `src/models/models.h`, `src/llama-arch.{h,cpp}`, `src/llama-hparams.{h,cpp}` (`ssm_d_value`, 0 = as `ssm_d_state`), `src/llama-model.{h,cpp}` (0138's `n_layer_physical`/`layer_physical`; NVFP4 scales are read once per real layer and shared by the loops), `src/llama-memory-recurrent.cpp` (pending rows), `src/llama-context.cpp` (`graph_max_nodes`), `src/llama-quant.cpp`, `src/models/delta-net-base.cpp`, `conversion/dory2.py`, `gguf-py`.
+- **Delta-net step:** state [S_k, S_v, H, n_seqs], scale 1/sqrt(S_k), gate of 1 or S_k. `ggml/src/ggml.c`, `ggml-cpu/ops.cpp`, `ggml-cuda/gated_delta_net.cu` (template `<S_k, S_v>`, 64 x 32 without KDA), `ggml-vulkan/vulkan-shaders/gated_delta_net.comp` (spec constant 6 `S_K`) and `pipeline_gated_delta_net[4]` = 64 x 32.
+- **Head order:** the kernel pairs value head h with key head h % 8, the weights with h / 12. `build_gdp` reorders values, gates, betas and the output, not the weights, so files stay as NVIDIA's. The per-chat state is therefore in the kernel's order.
+- **Householder steps:** 3 steps a word go through one kernel call of 3 x n_tokens: the decay on the first, the read on the last.
+- **Not done:** no chunked prefill kernel for 64 x 32 (CUDA's MMA and Vulkan's matrix kernels need 128 x 128), so long prompts run word by word inside the kernel; the inputs fusion (0417/0418) needs 128 too. No rollback (`llm_arch_supports_rs_rollback`), so no guess-ahead yet.
+- **Re-check on rebase:** drop once upstream merges #32766, but keep the Vulkan part, the replay and the narrow keys.
+- **Tests:** `lamplight/tests/dory2-check.py`, `test-llama-archs -a dory2` (loops, both cache modes, against the processor), `test-backend-ops -o GATED_DELTA_NET` (`head_size_v=32`).
+
+### 0488-dory2-lab: imatrix sees every Dory 2.0 matrix and every loop
+- **Hooks:** `tools/imatrix/imatrix.cpp`: `collect_imatrix` (`is_loop`, `is_loop_cond`, the check for steps without a source), `counts_chunks`.
+- **Re-check on rebase:** the name filter and the 16-row floor in `collect_imatrix`.
+- **Tests:** `lamplight/tests/dory2-check.py`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.

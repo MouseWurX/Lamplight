@@ -186,6 +186,49 @@ struct llama_model_dory : public llama_model_base {
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
+struct llama_model_dory2 : public llama_model_base {
+    llama_model_dory2(const llama_model_params & params) : llama_model_base(params) {}
+
+    struct linear {
+        ggml_tensor * weight = nullptr;
+        ggml_tensor * bias = nullptr;
+        ggml_tensor * scale = nullptr; // NVFP4 weights only
+    };
+
+    struct conditioning {
+        linear gamma, beta, gate, adapter_gate;
+        linear adapter_up, adapter_down; // no bias
+    };
+
+    uint32_t n_input = 0, n_recurrent = 0, n_output = 0, n_loops = 0;
+    uint32_t n_cond = 0, max_loops = 0, adapter_rank = 0;
+    bool input_mixing = false;
+    std::string pattern;
+    std::vector<int> physical;
+    std::vector<int> cache_layer;
+    std::vector<conditioning> cond;
+    linear cond_up, cond_down, entry_gamma, entry_beta, exit_gate, input_mix, state_update;
+    ggml_tensor * entry_norm = nullptr;
+    ggml_tensor * state_alpha = nullptr;
+
+    uint32_t n_layer_physical() const override { return n_input + n_recurrent + n_output; }
+    int layer_physical(int il) const override { return physical.at(il); }
+
+    void load_arch_hparams(llama_model_loader & ml) override;
+    void load_arch_tensors(llama_model_loader & ml) override;
+    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+
+    struct graph : public llm_build_delta_net_base {
+        const llama_model_dory2 & model;
+
+        graph(const llama_model_dory2 & model, const llm_graph_params & params);
+        ggml_tensor * build_linear(const linear & layer, ggml_tensor * cur);
+        ggml_tensor * build_condition(float progress, float budget);
+        ggml_tensor * build_layer(llm_graph_input_mem_hybrid * inp, ggml_tensor * cur, ggml_tensor * condition, int il);
+        ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * cur, int il);
+    };
+};
+
 struct llama_model_llama : public llama_model_base {
     llama_model_llama(const struct llama_model_params & params) : llama_model_base(params) {}
     void load_arch_hparams(llama_model_loader & ml) override;

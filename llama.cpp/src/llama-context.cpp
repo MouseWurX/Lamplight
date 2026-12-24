@@ -4799,8 +4799,8 @@ void llama_context::output_reorder() {
 
 uint32_t llama_context::graph_max_nodes() const {
     uint32_t res;
-    if (model.arch == LLM_ARCH_DORY) {
-        // Dory (PR #30306): every loop re-runs the shared block, so the graph grows with the loop count (at most 4)
+    if (model.arch == LLM_ARCH_DORY || model.arch == LLM_ARCH_DORY2) {
+        // Dory (PR #30306, #32766): every loop re-runs the shared block, so the graph grows with the loop count (at most 4)
         res = std::max<uint32_t>(1024u, 32u * 4u * model.n_tensors());
     } else if (model.arch == LLM_ARCH_RAON1) {
         // Raon-1 (BE 0080, from Krafton's fork): the n_tokens*40 budget below is exhausted at ubatch 3840

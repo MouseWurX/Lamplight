@@ -167,6 +167,7 @@ TEXT_MODEL_MAP: dict[str, str] = {
     "KimiLinearForCausalLM": "kimi_linear",
     "KimiLinearModel": "kimi_linear",
     "KimiVLForConditionalGeneration": "deepseek",
+    "Dory2ForCausalLM": "dory2",
     "LFM2ForCausalLM": "lfm2",
     "LLaDAMoEModel": "llada",
     "LLaDAMoEModelLM": "llada",
