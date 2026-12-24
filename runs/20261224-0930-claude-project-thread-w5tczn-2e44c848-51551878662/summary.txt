@@ -44,6 +44,13 @@ vk-tg    GUPPI default, split by tensor, guesser      47.6 / 26.3 / 22.1 / 77.0 
          loaded guesser Vulkan1: model 1140, ctx 21, cmp 2630 MiB
          the plan measured 39730 MiB for the card(s); the load holds 35450 MiB (-4280)
          cards hold: 0, 18121 MiB | 1, 18105 MiB
+vk-tp    GUPPI default, split by tensor               34.0 / 32.6 / 33.1 / 32.8                    23.3       58 / 1097            -  not t0: summary at letter 1366 of 1962
+         qwen35: chat 262144 tokens (native 262144) at f16, about 18432 MiB; reading step 2048; the whole brain on the card; 45580 MiB room on the card(s) after a 1536 MiB margin; planned in 2517 ms
+           reading step 512 -> 4096
+         loaded brain Vulkan0: model 7386, ctx 8266, cmp 3184 MiB
+         loaded brain Vulkan1: model 7386, ctx 8266, cmp 3184 MiB
+         the plan measured 37674 MiB for the card(s); the load holds 37674 MiB (+0)
+         cards hold: 0, 19105 MiB | 1, 19090 MiB
 
 
 checks: nothing wrong
