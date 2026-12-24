@@ -1,0 +1,4 @@
+booting 05:58:22
+host: cpu: Intel(R) Xeon(R) Gold 6138 CPU @ 2.00GHz; cores the pod sees: 80; cgroup cpu.max: 1700000 100000;ram: 252 GB in the host; cgroup memory.max: 57 GB;card, PCIe gen now, gen max, width now, width max (at start, idle): NVIDIA GeForce RTX 3090, 1, 3, 16, 16;card, PCIe gen now, gen max, width now, width max (at start, idle): NVIDIA GeForce RTX 3090, 1, 3, 16, 16;host to card copy: no bandwidth tool
+kit-dflash-split 05:58:23
+ds-setup 05:58:23
