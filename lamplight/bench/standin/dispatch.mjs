@@ -34,7 +34,9 @@ const MAX_PODS = +(E.MAX_PODS || 3), FLOOR = +(E.FLOOR_USD || 10), MAXP = +(E.MA
 const DEFAULT_CAP = +(E.DEFAULT_CAP || 1.5), HARD_MIN = +(E.HARD_MIN || 90);
 // Lamplight 0453: a pod with its own cap on its own cards lives cap / (its real price + disk), not cap / MAX_PRICE.
 const MAX_CAP = +(E.MAX_CAP || 4), DISK_H = +(E.DISK_USD_H ?? 0.015), MIN_MS = +(E.MIN_MS || 60000);
-const lifeFor = (cap, price) => (price > 0 ? Math.floor(cap / (price + DISK_H) * 60) : 0);   // minutes, 0 = price unknown
+const lifeFor = (cap, price, disk = 90) => (price > 0 ? Math.floor(cap / (price + DISK_H * disk / 90) * 60) : 0);   // minutes, 0 = price unknown
+// 0491: "Standin-Disk: <GB>" for a model bigger than the usual 90 GB, at most 300; 0458: RunPod caps a CPU pod's disk at 80
+const diskOf = (req, cpu) => (cpu ? 80 : Math.min(Math.max(Math.floor(+req.disk) || 90, 90), 300));
 const MAX_AGE_H = +(E.MAX_AGE_H || 6), POLL_S = +(E.POLL_S || 60), RETRY_MIN = +(E.RETRY_MIN ?? 0), REQUEUE_MIN = +(E.REQUEUE_MIN || 10);
 // RTX 5090 and RTX 5080 (Blackwell like the desktop), then L40S (Ada, often free), then RTX PRO 5000 / 6000 Blackwell.
 // The pod builds for the card it gets; the memory hold keeps 16 GB free on any of them; the desktop estimate uses that
@@ -311,9 +313,9 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP, byPrice = false)
         const listed = listed1 ? listed1 * count : null;
         if (count > 1 && !listed) { last = `${cloud} ${gpu}: no listed price`; log(`run ${run}: try ${attempt}: ${last}; skipped (several cards need one)`); continue; }
         if (listed && listed > maxp) { last = `${cloud} ${gpu}: listed at $${listed}/h, over $${maxp}`; log(`run ${run}: try ${attempt}: ${last}; skipped`); continue; }
-        podLife = byPrice && listed ? lifeFor(cap, listed) : capMin; podListed = listed;
+        podLife = byPrice && listed ? lifeFor(cap, listed, diskOf(req, cpu)) : capMin; podListed = listed;
         env.CAP_MIN = String(podLife);
-        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, ...(cpu ? { cpu: { id: cpu[1], vcpuCount: +(cpu[2] || 8) } } : { gpu: { id: gpuId, count } }), disk: cpu ? 80 : 90,   // 0458: RunPod caps a CPU pod's container disk at 80 GB
+        const r = await rp("POST", "/pods", { name: `lamplight-standin-${run}`, image: IMAGE, cloud, ...(cpu ? { cpu: { id: cpu[1], vcpuCount: +(cpu[2] || 8) } } : { gpu: { id: gpuId, count } }), disk: diskOf(req, cpu),
           ports: ["8000/http"], entrypoint: ["/bin/bash", "-c"], cmd: [start], env });
         if (r.s === 200 || r.s === 201) { pod = r.j; podCards = count; break rent; }
         last = `${cloud} ${gpu}: HTTP ${r.s} ${JSON.stringify(r.j || r.e || "").slice(0, 300)}`;
@@ -338,7 +340,7 @@ async function rent(req, run, cap, capMin, folder, maxp = MAXP, byPrice = false)
   const price = podCards > 1 && podListed && !(said > podListed * 0.75) ? podListed : said;
   running.set(run, id);
   // 0453: the dispatcher's own stop: the real price when RunPod says it, never past what the pod was told; unknown = old life
-  const life = byPrice && price > 0 ? Math.min(lifeFor(cap, price), podLife) : capMin;
+  const life = byPrice && price > 0 ? Math.min(lifeFor(cap, price, diskOf(req)), podLife) : capMin;
   log(`run ${run}: pod ${id} at $${price}/h, life at most ${life} min${byPrice ? ` (cap $${cap} / ($${price || "?"} + $${DISK_H} disk) per hour)` : ""}`);
   pushResults(folder, { "CLAIMED": `pod ${id} at $${price}/h, started ${new Date().toISOString()}\n` }, `stand-in ${run}: started`);
   const files = {}; let again = false;

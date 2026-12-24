@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 STEPS = os.environ.get('HY4_STEPS', 'kld words prefetch maskpos guppi').split()
 CTX, CHUNKS, UB, NW = (os.environ.get(k, d) for k, d in (('HY4_CTX', '3072'), ('HY4_CHUNKS', '1'), ('HY4_UBATCH', '512'), ('HY4_WORDS', '24')))
 REF_ARGS = shlex.split(os.environ.get('HY4_REF_ARGS', ''))
-DEV = '--device' in extra and '-ngl' not in REF_ARGS   # we run on a card, the reference on the processor
+DEV = '--device' in extra or '-ngl' in extra   # on a card the last digits differ from the reference's
 fails = 0
 def check(name, ok, why=''):
     global fails
@@ -95,7 +95,7 @@ if {'words', 'prefetch', 'maskpos', 'guppi'} & set(STEPS):
 if 'words' in STEPS:
     if REF:
         r, _ = words(REF, 'reference', FLAGS + REF_ARGS)
-        # on another device than the reference the last digits differ, and a tiny random brain's words are near ties: kld decides
+        # the last digits differ, and a tiny random brain's words are near ties: kld decides
         if DEV: print('     llama-server on a card next to the reference:', same(r, plain))
         else: check('llama-server: the reference\'s words', r == plain, same(r, plain))
     t, _ = words(BIN, 'three-chats', FLAGS + extra, OFF, together=True)

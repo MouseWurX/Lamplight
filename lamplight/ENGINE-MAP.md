@@ -2916,6 +2916,8 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Limits:** Vulkan needs a chat layer's memory to fit one binding (`maxStorageBufferRange`): 1.2 GB for the full 1M chat, fine on 4 GB cards' limit, too big for the software card (128 MB), where the plan stops at an abort. DFly layers in the original weights are skipped by the converter.
 - **Re-check on rebase:** upstream has it from c9433313 on; keep the "ours on top" list. The hash in `set_input` and in `prompt_prefetch_rows_hy4` must match.
 - **Tests:** `lamplight/tests/hy4-flash.py <bin> <gguf> [reference bin]` (steps kld words prefetch maskpos guppi picture), `test-llama-archs -a hy_v4_flash`, `test-backend-ops -o LIGHTNING_INDEXER`.
+### 0491-hy4-bench: Hy4.1 flash on a rented card, and a pod's disk size (no engine change)
+- **Where:** `lamplight/bench/hy4/{pod-bench.sh,summarize.py}`, steps from `lamplight/tests/hy4-flash.py`; `Standin-Disk` in `.github/workflows/standin.yml` (request field `disk`) and `lamplight/bench/standin/dispatch.mjs` (`diskOf`, `lifeFor`). A dispatcher from before this gives 90 GB; the kit checks the disk first and stops.
 ### 0488-dory2-lab: imatrix sees every Dory 2.0 matrix and every loop
 - **Hooks:** `tools/imatrix/imatrix.cpp`: `collect_imatrix` (`is_loop`, `is_loop_cond`, the check for steps without a source), `counts_chunks`.
 - **Re-check on rebase:** the name filter and the 16-row floor in `collect_imatrix`.
