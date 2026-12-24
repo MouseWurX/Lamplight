@@ -21,6 +21,9 @@ vk-tc    split by tensor, guesser on the processor    21.6 / 11.5 / 10.8 / 29.9 
 vk-s0    one card, no guesser                         35.3 / 35.2 / 34.7 / 35.0                    14.2     17            -  -
 vk-s1    one card, guesser                            50.9 / 26.2 / 46.8 / 72.3                    14.5     16    1501/3053  not s0: code at letter 80 of 1407; explain at letter 580 of 1894; summary at letter 1833 of 1986
 vk-t0x4  4 chats, no guesser                          14.3 / 14.9 / 20.2 / 15.5                     7.5      6            -  not t0: explain at letter 1041 of 2000; summary at letter 1366 of 1969
+vk-tsx4  4 chats, guesser split too                   27.3 / 18.8 / 26.9 / 39.0                     9.1      7    1507/2957  not t0: code at letter 80 of 1484; explain at letter 1059 of 2000; summary at letter 1724 of 1969
+vk-tg    GUPPI default, split by tensor, guesser      did not start: /workspace/w/b-vk/bin/libggml-base.so.1(ggml_abort+0x15b)[0x735668f134cb]
 
 
 checks: cu-tg: did not start: /workspace/w/b-cu/bin/libggml-base.so.1(ggml_abort+0x15b)[0x7459449ee4cb]
+checks: vk-tg: did not start: /workspace/w/b-vk/bin/libggml-base.so.1(ggml_abort+0x15b)[0x735668f134cb]
