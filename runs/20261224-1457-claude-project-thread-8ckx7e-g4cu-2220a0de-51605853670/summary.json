@@ -87,6 +87,93 @@
      "content": ""
     }
    ]
+  },
+  "LT": {
+   "meta": "LLAMA_GUPPI=1 LLAMA_KQ_MASK_POS=0 |",
+   "steps": [
+    {
+     "name": "short",
+     "prompt_n": 27,
+     "n": 256,
+     "secs": 1.6,
+     "reasoning": "Here's a thinking process to fulfill the request:\n1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each.\n2.  **Select Three European Rivers (Variety is good):**\n    *   *Option 1:* Danube (Very famous, long, crosses many countries).\n    *   *Option 2:* Rhine (Crucial for trade, historically significant).\n    *   *Option 3:* Volga (Longest in Europe, major cultural/historical significance).\n    *   *(Self-Correction/Alternative check: Seine, Thames, Po, etc., are also good, but the chosen three offer broad geographical and historical scope.)*\n3.  **Determine a Unique Fact for Each River:**\n    *   **Danube:** Needs a fact about its length, its path, or its cultural importance. *Fact idea: It flows through the most countries in Europe.*\n    *   **Rhine:** Needs a fact about its function or history. *Fact idea: It is one of Europe's most important commercial shipping routes.*\n    *   **Volga:** Needs a fact about its size or origin. *Fact idea: It is",
+     "content": ""
+    },
+    {
+     "name": "long3k",
+     "prompt_n": 3291,
+     "n": 256,
+     "secs": 1.9,
+     "reasoning": "Thinking Process:\n\n1.  **Analyze the Request:** The user provided a large block of repetitive text (lines 1-139) and explicitly instructed me to \"Ignore the lines above.\" Then, the user asked a specific question: \"In two sentences, explain what a compiler does.\"\n\n2.  **Determine the Core Task:** The goal is to provide a concise, two-sentence explanation of compiler function.\n\n3.  **Define \"Compiler\":**\n    *   What is it? A program/tool.\n    *   What does it take as input? Source code (written in a high-level language like C++, Java, Python, etc.).\n    *   What does it do? Translates the source code.\n    *   What is the output? Machine code or bytecode (executable code).\n    *   *Self-Correction/Refinement:* It translates human-readable instructions into instructions that a computer's CPU can execute directly.\n\n4.  **Draft the Explanation (Focusing on two sentences):**\n    *   *Sentence 1 (Input/Process):* A compiler is a program that translates source code written in a high-level programming language into a lower-",
+     "content": ""
+    },
+    {
+     "name": "long6k",
+     "prompt_n": 6299,
+     "n": 256,
+     "secs": 1.9,
+     "reasoning": "*   **Analyze the Request:** The user has provided a long list of lines (1 to 259). The content of these lines is highly repetitive. The user asks two specific questions:\n    1.  Which town do the rivers flow past?\n    2.  List the numbers of the first three lines.\n\n*   **Analyze the Data (The Lines):**\n    *   Line 1: the river number 1 flows north past the town of Oldbridge and the mill.\n    *   Line 2: the river number 2 flows north past the town of Oldbridge and the mill.\n    *   ...\n    *   Line 259: the river number 259 flows north past the town of Oldbridge and the mill.\n\n*   **Answer Question 1 (Which town?):**\n    *   Scanning the text, the town mentioned in every single line is \"Oldbridge\".\n\n*   **Answer Question 2 (First three line numbers):**\n    *   The first three lines are Line 1, Line 2, and Line 3.\n\n*   **Format the Output:** Present the answers clearly as requested.",
+     "content": "The rivers flow"
+    }
+   ]
+  },
+  "S": {
+   "meta": "X=1 | -fa on -c 32768",
+   "steps": [
+    {
+     "name": "short",
+     "prompt_n": 27,
+     "n": 256,
+     "secs": 1.6,
+     "reasoning": "Here's a thinking process to fulfill the request:\n1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each.\n2.  **Select Three European Rivers (Variety is good):**\n    *   *Option 1:* Danube (Very famous, long, crosses many countries).\n    *   *Option 2:* Rhine (Crucial for trade, historically significant).\n    *   *Option 3:* Volga (Longest in Europe, major cultural/historical significance).\n    *   *(Self-Correction/Alternative check: Seine, Thames, Po, etc., are also good, but the chosen three offer broad geographical and historical scope.)*\n3.  **Determine a Unique Fact for Each River:**\n    *   **Danube:** Needs a fact about its length, its path, or its cultural importance. *Fact idea: It flows through the most countries in Europe.*\n    *   **Rhine:** Needs a fact about its function or history. *Fact idea: It is one of Europe's most important commercial shipping routes.*\n    *   **Volga:** Needs a fact about its size or origin. *Fact idea: It is",
+     "content": ""
+    },
+    {
+     "name": "long3k",
+     "prompt_n": 3291,
+     "n": 256,
+     "secs": 1.9,
+     "reasoning": "Thinking Process:\n\n1.  **Analyze the Request:** The user provided a large block of repetitive text (lines 1-139) and explicitly instructed me to \"Ignore the lines above.\" Then, the user asked a specific question: \"In two sentences, explain what a compiler does.\"\n2.  **Identify the Core Task:** Explain the function of a compiler in exactly two sentences.\n3.  **Define \"Compiler\":** A compiler is a program that translates source code written in a high-level programming language (like C++, Java, Python) into a low-level language (like machine code or assembly) that a computer's processor can execute.\n4.  **Draft Sentence 1 (Input/Process):** Focus on the translation aspect.\n    *   *Draft:* A compiler takes source code written by a programmer in a high-level language and translates it into machine code.\n5.  **Draft Sentence 2 (Output/Purpose):** Focus on the result and execution.\n    *   *Draft:* This process converts human-readable instructions into binary instructions that the computer's hardware can directly understand and execute.\n6.  **Review against Constraints:**\n    *   ",
+     "content": ""
+    },
+    {
+     "name": "long6k",
+     "prompt_n": 6299,
+     "n": 256,
+     "secs": 1.8,
+     "reasoning": "*   **Analyze the Request:** The user has provided a long list of lines (1 to 259). The content of these lines is highly repetitive. The user asks two specific questions:\n    1.  Which town do the rivers flow past?\n    2.  List the numbers of the first three lines.\n\n*   **Analyze the Data (The Lines):**\n    *   Line 1: the river number 1 flows north past the town of Oldbridge and the mill.\n    *   Line 2: the river number 2 flows north past the town of Oldbridge and the mill.\n    *   ...\n    *   Line 259: the river number 259 flows north past the town of Oldbridge and the mill.\n\n*   **Answer Question 1 (Which town?):**\n    *   Scanning the text, the town mentioned in every single line is \"Oldbridge\".\n\n*   **Answer Question 2 (First three line numbers):**\n    *   The first three lines are Line 1, Line 2, and Line 3.\n\n*   **Format the Output:** Present the answers clearly as requested.",
+     "content": "The rivers flow"
+    }
+   ]
+  },
+  "SA": {
+   "meta": "X=1 | -c 32768",
+   "steps": [
+    {
+     "name": "short",
+     "prompt_n": 27,
+     "n": 256,
+     "secs": 1.6,
+     "reasoning": "Here's a thinking process to fulfill the request:\n1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each.\n2.  **Select Three European Rivers (Variety is good):**\n    *   *Option 1:* Danube (Very famous, long, crosses many countries).\n    *   *Option 2:* Rhine (Crucial for trade, historically significant).\n    *   *Option 3:* Volga (Longest in Europe, major cultural/historical significance).\n    *   *(Self-Correction/Alternative check: Seine, Thames, Po, etc., are also good, but the chosen three offer broad geographical and historical scope.)*\n3.  **Determine a Unique Fact for Each River:**\n    *   **Danube:** Needs a fact about its length, its path, or its cultural importance. *Fact idea: It flows through the most countries in Europe.*\n    *   **Rhine:** Needs a fact about its function or history. *Fact idea: It is one of Europe's most important commercial shipping routes.*\n    *   **Volga:** Needs a fact about its size or origin. *Fact idea: It is",
+     "content": ""
+    },
+    {
+     "name": "long3k",
+     "prompt_n": 3291,
+     "n": 256,
+     "secs": 1.9,
+     "reasoning": "Thinking Process:\n\n1.  **Analyze the Request:** The user provided a large block of repetitive text (lines 1-139) and explicitly instructed me to \"Ignore the lines above.\" Then, the user asked a specific question: \"In two sentences, explain what a compiler does.\"\n2.  **Identify the Core Task:** Explain the function of a compiler in exactly two sentences.\n3.  **Define \"Compiler\":** A compiler is a program that translates source code written in a high-level programming language (like C++, Java, Python) into a low-level language (like machine code or assembly) that a computer's processor can execute.\n4.  **Draft Sentence 1 (Input/Process):** Focus on the translation aspect.\n    *   *Draft:* A compiler takes source code written by a programmer in a high-level language and translates it into machine code.\n5.  **Draft Sentence 2 (Output/Purpose):** Focus on the result and execution.\n    *   *Draft:* This process converts human-readable instructions into binary instructions that the computer's hardware can directly understand and execute.\n6.  **Review against Constraints:**\n    *   ",
+     "content": ""
+    },
+    {
+     "name": "long6k",
+     "prompt_n": 6299,
+     "n": 256,
+     "secs": 1.8,
+     "reasoning": "*   **Analyze the Request:** The user has provided a long list of lines (1 to 259). The content of these lines is highly repetitive. The user asks two specific questions:\n    1.  Which town do the rivers flow past?\n    2.  List the numbers of the first three lines.\n\n*   **Analyze the Data (The Lines):**\n    *   Line 1: the river number 1 flows north past the town of Oldbridge and the mill.\n    *   Line 2: the river number 2 flows north past the town of Oldbridge and the mill.\n    *   ...\n    *   Line 259: the river number 259 flows north past the town of Oldbridge and the mill.\n\n*   **Answer Question 1 (Which town?):**\n    *   Scanning the text, the town mentioned in every single line is \"Oldbridge\".\n\n*   **Answer Question 2 (First three line numbers):**\n    *   The first three lines are Line 1, Line 2, and Line 3.\n\n*   **Format the Output:** Present the answers clearly as requested.",
+     "content": "The rivers flow"
+    }
+   ]
   }
  },
  "bad": []
