@@ -1,0 +1,13 @@
+{
+ "run": "51612867803",
+ "branch": "claude/project-thread-8ckx7e-bob89g8",
+ "ref": "8317efcb7cbc097dfee3bb5f8edbc502b86341a7",
+ "runs": "kit:pinned",
+ "rows": "pin|https://raw.githubusercontent.com/MouseWurX/Bob/dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224/app/model-lab/forge/pod/tier/standin-run.sh|75d84f7285f6c1b98be8f565f3f10fca4e5f92b3a657ab21c9aec15b9bcc3773|standin-run.sh;bobkit|dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224;engine|lamplight-55b12359|aac9391c981ae2f321e1c93cc046b29ecd868aa23336833c04ade125c49247b1;tiers|t08-sim;jobs|all|3;stock|cuda,vulkan",
+ "cap": 4.0,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "auto",
+ "card": "a5000|3090@4",
+ "queued": "2026-12-24T15:48:11.084263+00:00"
+}
