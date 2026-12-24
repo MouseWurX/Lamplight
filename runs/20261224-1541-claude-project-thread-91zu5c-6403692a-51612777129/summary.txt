@@ -1,4 +1,7 @@
-RUNNING hy4 6403692 next to llama.cpp 3eb48dc NVIDIA L40S, 595.112.07, 46068 MiB, 8.9
+RUNNING hy4 6403692 next to llama.cpp 3eb48dc NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 - kc
+kc FAIL odds against llama.cpp, CUDA
+   FAIL the reference's odds over 3072 words (KLD 0.042154, same top word 94.463%)
+   1 FAILED
 row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
 g1   Lamplight CUDA, GUPPI                  18.6/19.8/17.8         317 / 558            52       43916 MiB, 46068 MiB MemAvailable: 869693996 kB
 gc   g1, missed experts on the processor    11.7/10.2/11.5         303 / 539            51       43920 MiB, 46068 MiB MemAvailable: 899709684 kB
