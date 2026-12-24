@@ -1,4 +1,4 @@
-RUNNING hy4 c3107be next to llama.cpp 3eb48dc NVIDIA L40S, 595.112.07, 46068 MiB, 8.9
+RUNNING hy4 c3107be next to llama.cpp 3eb48dc NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 - v2
 ks pass llama.cpp against itself, only the step changed
    PASS control: step 256 next to 512 ran (KLD 0.041796, same top word 94.691%)
 kc pass odds against llama.cpp, CUDA
@@ -8,6 +8,7 @@ g1   Lamplight CUDA, GUPPI                  21.4/22.9/20.3         337 / 592    
 n1   g1, one chat slot                      21.5/23.0/20.4         329 / 579            50       44432 MiB, 46068 MiB MemAvailable: 800317272 kB
 s5   g1, reading in steps of 512            21.5/22.9/20.3         325 / 611            45       44426 MiB, 46068 MiB MemAvailable: 800419152 kB
 v1   Lamplight Vulkan, GUPPI                13.3/13.9/13.1         294 / 342            53       43176 MiB, 46068 MiB MemAvailable: 797679476 kB
+v2   v1, 512 MiB left for the driver        NOT RUN: no-start
 u1   llama.cpp, its own expert cache        25.4/26.7/24.2         412 / 685            41       43852 MiB, 46068 MiB MemAvailable: 800335336 kB
 words n1 next to g1: all the same
 words s5 next to g1: all the same
@@ -26,6 +27,10 @@ v1: .603.048 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, a
 v1: 4.05.036.599 I llama_moe_cache: ubatch <= 8: hits = 338307, misses = 738670 (0 on the CPU), hit rate = 31.41%, uploaded = 1624285.58 MiB
 v1: 0.26.656.683 I impl:    Vulkan0 MoE cache size =  1264.76 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
 v1: 0.26.307.058 W llama_ram_register: !!! LLAMA_MOE_REGISTER_RAM NOT USED: Vulkan0 can't register host memory
+v2: .519.395 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 984 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 14293 MiB room on the card(s) after a 1024 MiB margin; planned in 2246 ms
+v2: 0.55.133.236 I llama_moe_cache: ubatch <= 8: hits = 0, misses = 940 (0 on the CPU), hit rate = 0.00%, uploaded = 2061.42 MiB
+v2: 0.55.783.388 I impl:    Vulkan0 MoE cache size =  2667.71 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
+v2: 0.55.289.472 W llama_ram_register: !!! LLAMA_MOE_REGISTER_RAM NOT USED: Vulkan0 can't register host memory
 u1: 2.19.668.778 I llama_moe_cache: ubatch <= 8: hits = 697474, misses = 379466 (0 on the CPU), hit rate = 64.76%, uploaded = 841079.25 MiB
 u1: 0.39.186.214 I impl:      CUDA0 MoE cache size =  4064.92 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
 g1: graphs kept from word to word 1617
