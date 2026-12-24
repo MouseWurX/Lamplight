@@ -443,6 +443,7 @@ private:
     // batches between the two emptied the slots
     size_t         moe_scratch_from_32 = 0;
     uint32_t       moe_scratch_tokens  = 32; // the biggest batch from was measured with
+    uint32_t       moe_scratch_lent_tokens = 0; // the biggest batch that read the lent slots, also after they were given back
     int            moe_scratch_between = 0;
     void           moe_scratch_drop();
     ggml_backend_t moe_scratch_backend(size_t cache_size) const;
