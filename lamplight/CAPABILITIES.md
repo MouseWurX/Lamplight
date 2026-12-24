@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (24)
-- [Other](#other) (57)
+- [Other](#other) (59)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -433,7 +433,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0393 ram-cache-pressure | the RAM cache gives RAM back by itself mid-step (LLAMA_MOE_RAM_CACHE_FREE_MIB) | `LLAMA_GUPPI_RAM_CACHE_LIVE=0`, `LLAMA_MOE_RAM_CACHE_FREE_MIB`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_CACHE_HOLD_MS`, `LLAMA_MOE_RAM_CACHE_FREE_TEST_AVAIL_MIB` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0394 ram-cache-pressure-log | 0393's report line once per give-back | - | ? | - | all | card | Lamplight | next only |
 | 0479 table-window-maps | the word-table window stays one mapping (on with 0030) | `LLAMA_TABLE_DIRECT=1` | off (its key turns it on) | - | all | tests only (no card noted) | Lamplight | next only |
-| 0502 rc-class-reserve | the RAM cache's size classes never move after their lists are made | - | on | - | all | card | Lamplight | not in a commit (notes only) |
+| 0502 rc-class-reserve | the RAM cache's size classes never move after their lists are made | - | on | - | all | card | Lamplight | next only |
 
 ## Tools, maps and test kits
 
@@ -462,7 +462,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0480 standin-host-log | each stand-in pod logs its host (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0485 standin-two-cards | a stand-in pod can have several cards (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0491 hy4-bench | Hy4.1 flash on a rented card, and a pod's disk size (no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
-| 0493 hy4-bench-ref | the Hy4.1 flash kit builds its llama.cpp reference again; row `gc` (no engine change) | - | no engine change | - | all | no | Lamplight | next only |
+| 0493 hy4-bench-ref | no engine change. The Hy4.1 flash kit asked GitHub for newer llama.cpp by a short commit id, which it refuses, so its first run had no... | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Other
 
@@ -520,12 +520,13 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0478 guesser-room | the plan counts the guesser's hidden rows and draft head (on) | `LLAMA_DRAFT_HEAD=full` | on | - | all | card | Lamplight | next only |
 | 0481 old-paths | test tools and the stockrace kit find the code root after 0452 (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0490 hy4-flash | Tencent's Hy4 flash and Hy4.1 flash | `LLAMA_PROMPT_PREFETCH=1`, `LLAMA_GUPPI_PROMPT_PREFETCH=1`, `LLAMA_TABLE_COUNT`, `LLAMA_KQ_MASK_POS=1`, `--mmproj` | ? | - | all | card (partly; note says some is unmeasured) | upstream #32960, #33644 | next only |
-| 0492 dfly21 | Hy4.1 flash's own guess-ahead helper (DFly 2.1) | `--spec-type`, `-md`, `--dfly`, `LLAMA_DFLY_DUMP` | off | - | all | not on a card yet | vLLM, upstream #33656 | next only |
+| 0492 dfly21 | Hy4.1 flash's own guess-ahead helper (DFly 2.1) | `--spec-type`, `--spec-draft-n-max`, `--spec-draft-p-min` | off | - | all | card (partly; note says some is unmeasured) | upstream #33656 | next only |
 | 0495 pin-live-align | 0423 moves tables that the file aligns at 32 bytes, and stands down only when one can move | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0497 pin-live-batch | pinned tables come home in one copy, as much as the room allows | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0498 pin-live-read | pinned tables come home by plain file reads, not through the map | - | ? | - | all | card | Lamplight | next only |
 | 0499 crash-report | Windows crashes write their code and stack to the server log (LLAMA_CRASH_REPORT=1, off) | `LLAMA_CRASH_REPORT=1`, `LLAMA_GUPPI_STATIC_EXPS=0` | off | - | all | card | Lamplight | next only |
 | 0501 pin-live-swap | tables read back go in place without waiting for more room | `LLAMA_PIN_TEST_READ_MS` | ? | - | all | card | Lamplight | next only |
+| 0503 step-squeeze | the reading step halves at load when it would take over half of the expert cache | `LLAMA_GUPPI_STEP_SQUEEZE=0`, `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card | Lamplight | next only |
 
 ## Removed patches
 

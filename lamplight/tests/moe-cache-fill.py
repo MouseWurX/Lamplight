@@ -69,7 +69,7 @@ def serve(tag, env, extra=(), port=50282):
                           '--moe-cache-mib', '24', '--moe-cache-cpu-share', '0', '-c', '4096', '-np', '1', '-t', '2',
                           '-b', '2048', '-ub', '64', '--port', str(port), '-lv', '4', '--no-warmup', *extra],
                          stdout=subprocess.DEVNULL, stderr=open(log, 'w'),
-                         env={**os.environ, 'LLAMA_MOE_CACHE_LOG_EVERY': '200', **env})
+                         env={**os.environ, 'LLAMA_GUPPI': '0', 'LLAMA_MOE_CACHE_LOG_EVERY': '200', **env})  # the engine alone (GUPPI is on by default)
     for _ in range(300):
         try:
             urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=1).read(); break
@@ -118,6 +118,15 @@ try:
     w2 = re.search(r'the working memory \((\d+) MiB\)', sterr)
     check('LLAMA_MOE_CACHE_FILL_STEP=2048 at -ub 512 measures the bigger step, the same words', w1 is not None and w2 is not None and
           int(w2.group(1)) > int(w1.group(1)) and st == plain, f'{w1 and w1.group(1)} vs {w2 and w2.group(1)}')
+    # Lamplight 0503: a step whose working memory would take more than half of the cache halves once (GUPPI's key)
+    hv, herr = serve('fill-halve', {'LLAMA_MOE_CACHE_FILL': '1', 'LLAMA_MOE_CACHE_FILL_SPARE_MIB': '0', 'LLAMA_MOE_CACHE_FILL_TEST_FREE_MIB': '0',
+                                    'LLAMA_MOE_CACHE_FILL_HALVE_STEP': '1'}, ('-ub', '2048', '--moe-cache-mib', '2'))
+    mh = re.search(r'MoE cache fill: reading step (\d+) -> (\d+), so the cache keeps (\d+) MiB instead of (\d+)', herr)
+    check('0503: the step halves when its working memory would take more than half of the cache, and the cache keeps more',
+          mh is not None and int(mh.group(2)) * 2 == int(mh.group(1)) and int(mh.group(3)) > int(mh.group(4)) and not any(w.startswith('ERROR') for w in hv), herr[-900:])
+    hn, hnerr = serve('fill-halve-off', {'LLAMA_MOE_CACHE_FILL': '1', 'LLAMA_MOE_CACHE_FILL_SPARE_MIB': '0', 'LLAMA_MOE_CACHE_FILL_TEST_FREE_MIB': '0'},
+                      ('-ub', '2048', '--moe-cache-mib', '2'))
+    check('0503: without the key the step stays', 'reading step 2048 ->' not in hnerr and re.search(r'doesn.t fit beside the cache', hnerr) is not None, hnerr[-600:])
     kept, kerr = serve('fill-kept', {'LLAMA_MOE_CACHE_FILL': '1', 'LLAMA_MOE_CACHE_FILL_SPARE_MIB': '100000000'})
     check('a spare bigger than the card keeps the size asked for, same words', 'MoE cache fill: no more card memory free' in kerr and kept == plain, kerr[-400:])
 finally:

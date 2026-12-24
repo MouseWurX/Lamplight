@@ -1498,6 +1498,14 @@ void guppi_plan_load(common_params & p) {
         env_set("LLAMA_MOE_CACHE_BORROW", "0");
         notes.push_back("reading steps use their own memory, no borrowing from the expert cache (0425, 0422: faster writing on CUDA, card-tested; LLAMA_GUPPI_CUDA_BORROW=1 borrows)");
     }
+    // Lamplight 0503: the reading step halves at load when its working memory would take more than half of the expert
+    // cache (npc, Mistral 5 Nano IQ2_XXS, 5070 Ti 16 GB, Dec 24: writes +6-9%, reads 1215 -> 884 tok/s). CUDA only so
+    // far (card-tested there); LLAMA_GUPPI_STEP_SQUEEZE=0 keeps the step, =1 asks for it on other backends too
+    if (on_card && experts_home && expert_cache && env_str("LLAMA_MOE_CACHE_FILL_HALVE_STEP").empty() &&
+        env_str("LLAMA_GUPPI_STEP_SQUEEZE") != "0" && (cuda_card || env_str("LLAMA_GUPPI_STEP_SQUEEZE") == "1")) {
+        env_set("LLAMA_MOE_CACHE_FILL_HALVE_STEP", "1");
+        notes.push_back("the reading step halves at load if its working memory would take more than half of the expert cache (0503: faster writing, slower long reads; LLAMA_GUPPI_STEP_SQUEEZE=0 keeps it)");
+    }
     if (on_card && experts_home && can_lend && env_str("LLAMA_MOE_CACHE_BORROW").empty() && env_str("LLAMA_GUPPI_STEP_TUNE") != "0") {
         ub_max = std::max<int32_t>(ub, std::min<int32_t>(16384, step_cap));
         env_set("LLAMA_MOE_CACHE_BORROW", "1");

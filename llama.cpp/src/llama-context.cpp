@@ -1378,36 +1378,78 @@ void llama_context::sched_reserve() {
             std::vector<size_t> sz(backend_ptrs.size(), 0);
             std::vector<size_t> need(backend_ptrs.size(), 0);
             bool ok = true;
-            uint32_t nt_fill = n_tokens;
-            if (const char * fs = getenv("LLAMA_MOE_CACHE_FILL_STEP"); fs != nullptr && atol(fs) > 0) {
-                nt_fill = std::max<uint32_t>(nt_fill, std::min<uint32_t>(cparams.n_ctx, (uint32_t) atol(fs)));
-            }
-            for (uint32_t nt : { nt_fill, n_seqs }) {
-                std::fill(sz.begin(), sz.end(), 0);
-                const uint32_t no = std::max<uint32_t>(1, std::min(nt, cparams.n_outputs_max));
-                if (!graph_reserve(nt, n_seqs, nt == n_seqs ? n_seqs : no, mctx.get(), true, sz.data())) {
-                    ok = false;
-                    break;
-                }
-                for (size_t i = 0; i < sz.size(); ++i) {
-                    need[i] = std::max(need[i], sz[i]);
-                }
-            }
             size_t short_by = 0;
             size_t work     = 0;
-            for (size_t i = 0; ok && i < backend_ptrs.size(); ++i) {
-                ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
-                if (dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_ACCEL) {
-                    continue;
+            const char * fill_step = getenv("LLAMA_MOE_CACHE_FILL_STEP");
+            auto measure_fill = [&](uint32_t nt0) {
+                std::fill(need.begin(), need.end(), 0);
+                ok       = true;
+                short_by = 0;
+                work     = 0;
+                uint32_t nt_fill = nt0;
+                if (fill_step != nullptr && atol(fill_step) > 0) {
+                    nt_fill = std::max<uint32_t>(nt_fill, std::min<uint32_t>(cparams.n_ctx, (uint32_t) atol(fill_step)));
                 }
-                size_t fr = 0, tot = 0;
-                ggml_backend_dev_memory(dev, &fr, &tot);
-                if (const char * tf = getenv("LLAMA_MOE_CACHE_FILL_TEST_FREE_MIB"); tf != nullptr && atof(tf) >= 0) {
-                    fr = (size_t) (atof(tf)*1024*1024); // for the engine test only: the stand-in card's free memory doesn't move
+                for (uint32_t nt : { nt_fill, n_seqs }) {
+                    std::fill(sz.begin(), sz.end(), 0);
+                    const uint32_t no = std::max<uint32_t>(1, std::min(nt, cparams.n_outputs_max));
+                    if (!graph_reserve(nt, n_seqs, nt == n_seqs ? n_seqs : no, mctx.get(), true, sz.data())) {
+                        ok = false;
+                        break;
+                    }
+                    for (size_t i = 0; i < sz.size(); ++i) {
+                        need[i] = std::max(need[i], sz[i]);
+                    }
                 }
-                work += need[i];
-                if (need[i] + spare > fr) {
-                    short_by += need[i] + spare - fr;
+                for (size_t i = 0; ok && i < backend_ptrs.size(); ++i) {
+                    ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
+                    if (dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_ACCEL) {
+                        continue;
+                    }
+                    size_t fr = 0, tot = 0;
+                    ggml_backend_dev_memory(dev, &fr, &tot);
+                    if (const char * tf = getenv("LLAMA_MOE_CACHE_FILL_TEST_FREE_MIB"); tf != nullptr && atof(tf) >= 0) {
+                        fr = (size_t) (atof(tf)*1024*1024); // for the engine test only: the stand-in card's free memory doesn't move
+                    }
+                    work += need[i];
+                    if (need[i] + spare > fr) {
+                        short_by += need[i] + spare - fr;
+                    }
+                }
+            };
+            measure_fill(n_tokens);
+            // Lamplight 0503: when the reading step's working memory would take more than half of the cache, the step
+            // halves once if that keeps more of it (GUPPI sets LLAMA_MOE_CACHE_FILL_HALVE_STEP=1). npc, Mistral 5 Nano
+            // IQ2_XXS on a 5070 Ti 16 GB (iq2-4/iq2-5, Dec 24): the cache went 3957 -> 1976 MiB at step 2048 and
+            // writing ran 60.0/58.2/58.4 tok/s (long 62.5), read 1215; at 1024 it kept 3392 MiB, wrote 65.2/61.8/63.3
+            // (long 67.7) and read 884. The words follow the step size
+            if (ok && short_by > 0 && moe_cache_fill_asked < cparams.moe_cache_size && n_tokens >= 1024 &&
+                (fill_step == nullptr || atol(fill_step) <= 0) &&
+                getenv("LLAMA_MOE_CACHE_FILL_HALVE_STEP") && atoi(getenv("LLAMA_MOE_CACHE_FILL_HALVE_STEP")) > 0) {
+                const size_t now  = cparams.moe_cache_size;
+                // what the cache holds on the cards (the asked size can be more than the brain's experts)
+                size_t real = 0;
+                for (const auto & [bt, n] : moe_cache->memory_breakdown()) {
+                    if (!ggml_backend_buft_is_host(bt)) {
+                        real += n;
+                    }
+                }
+                real = std::min(real, now);
+                const auto cut_of = [&]() { return now - (now > moe_cache_fill_asked + short_by ? now - short_by : moe_cache_fill_asked); };
+                const size_t cut0 = cut_of();
+                if (2*cut0 > real) {
+                    const uint32_t half = n_tokens / 2;
+                    measure_fill(half);
+                    const size_t cut1 = ok ? cut_of() : cut0;
+                    if (ok && cut1 < cut0) {
+                        LLAMA_LOG_INFO("%s: MoE cache fill: reading step %u -> %u, so the cache keeps %.0f MiB instead of %.0f "
+                                "(LLAMA_MOE_CACHE_FILL_HALVE_STEP=0 keeps the step)\n", __func__, n_tokens, half,
+                                (real > cut1 ? real - cut1 : 0)/1048576.0, (real > cut0 ? real - cut0 : 0)/1048576.0);
+                        n_tokens         = half;
+                        cparams.n_ubatch = half;
+                    } else {
+                        measure_fill(n_tokens);
+                    }
                 }
             }
             if (!ok) {
