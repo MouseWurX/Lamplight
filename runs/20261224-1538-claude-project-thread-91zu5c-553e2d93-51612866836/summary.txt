@@ -1,0 +1,2 @@
+RUNNING hy4 553e2d9 next to llama.cpp 3eb48dc NVIDIA L40S, 595.112.13, 46068 MiB, 8.9
+row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
