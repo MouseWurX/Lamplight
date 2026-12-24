@@ -12,3 +12,6 @@ vulkan: NVIDIA RTX A5000, driver 595.112.07, 2 Vulkan device(s)
 vulkan: NOTE more than one Vulkan device; the engine uses the first, which must be the card (checked in each row)
 engine: the kit pins lamplight-55b12359 in this pod's Bob (Bob b252f1ea1525f3da91485b5f9ed55bfecb410e68 pins lamplight-55b12359)
 Bob 1.5.256 at b252f1ea1525f3da91485b5f9ed55bfecb410e68, engine pin MouseWurX/Lamplight lamplight-55b12359
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+throttle reasons field: clocks_event_reasons.active
+t08-sim: simulated 8 GB: {"pid": 2654, "held_mib": 15924, "free_mib": 8189, "total_mib": 24114, "sim_mib": 8192.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA RTX A5000, 8192, 1
