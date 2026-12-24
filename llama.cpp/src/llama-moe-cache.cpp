@@ -4982,6 +4982,10 @@ struct llama_moe_cache::impl {
         rc_pin_ok = host != nullptr && !(getenv("LLAMA_MOE_RAM_CACHE_PLAIN") && atoi(getenv("LLAMA_MOE_RAM_CACHE_PLAIN")) > 0);
         size_t n_pinned = 0, n_plain = 0;
         std::map<size_t, int32_t> class_id;
+        // Lamplight 0502: room for every class first. Each class keeps iterators into its own list (pos), and MSVC's
+        // std::list move isn't noexcept, so a growing vector copied the classes made before and left their iterators
+        // pointing into freed lists (npc iq2-3: a read of address 8 in rc_take at the first warm-up upload)
+        rc_classes.reserve(rc_classes.size() + class_bytes.size());
         for (auto & [sz, b] : class_bytes) {
             rc_class c;
             c.size   = sz;
