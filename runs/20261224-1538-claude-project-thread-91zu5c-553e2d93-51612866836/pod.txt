@@ -1,0 +1,4 @@
+pod tswipyqj6d4xy9
+price 1.09
+minutes 33.1
+spent_usd_about 0.60
