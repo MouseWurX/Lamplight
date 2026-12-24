@@ -1,4 +1,4 @@
-RUNNING dory2 0679786 NVIDIA GeForce RTX 4090, 595.112.13, 24564 MiB, 8.9
+PASS dory2 0679786 NVIDIA GeForce RTX 4090, 595.112.13, 24564 MiB, 8.9
 tc pass delta-net kernel checks, CUDA (exit 0)
    GATED_DELTA_NET(type=f32,head_count=2,head_size=128,n_seq_tokens=4,n_seqs=2,v_repeat=2,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=1,permuted_k=0): not supported [CUDA0]
    GATED_DELTA_NET(type=f32,head_count=2,head_size=128,n_seq_tokens=4,n_seqs=2,v_repeat=2,permuted=0,kda=0,K=1,correlated=0,padded_v=0,padded_q=0,permuted_k=1): not supported [CUDA0]
@@ -64,3 +64,18 @@ wv pass words and speed, Vulkan, GUPPI off (exit 0)
    PASS 2 loops, story: the reference's words (all the same)
    long: 11597 words read at 1167/s, written at 63.7/s; reference 6031/s, 64.9/s
    PASS 2 loops, long: the reference's words (all the same)
+gv pass words and speed, Vulkan, GUPPI (exit 0)
+   PASS 2 loops: llama-server answers
+   short: 15 words read at 4/s, written at 51.6/s; reference 192/s, 67.0/s
+   PASS 2 loops, short: the reference's words (all the same)
+   story: 9 words read at 50/s, written at 66.4/s; reference 113/s, 67.6/s
+   PASS 2 loops, story: the reference's words (all the same)
+   long: 11597 words read at 5584/s, written at 62.7/s; reference 5811/s, 64.8/s
+   PASS 2 loops, long: the reference's words (all the same)
+   PASS 4 loops: llama-server answers
+   short: 15 words read at 4/s, written at 35.7/s; reference 142/s, 42.8/s
+   PASS 4 loops, short: the reference's words (all the same)
+   story: 9 words read at 39/s, written at 42.3/s; reference 90/s, 42.8/s
+   PASS 4 loops, story: the reference's words (all the same)
+   long: 11597 words read at 2169/s, written at 41.1/s; reference 3712/s, 41.2/s
+   PASS 4 loops, long: the reference's words (all the same)
