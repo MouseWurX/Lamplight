@@ -5176,3 +5176,55 @@ Tiny config used: num_hidden_layers=2, hidden_size=64, tie_word_embeddings=True
 | `model.layers.{L}.self_attn.q_b_proj.weight` | `blk.{L}.attn_q_b.weight` | same order |  |
 | `model.norm.weight` | `output_norm.weight` | same order |  |
 
+
+## Dory2ForCausalLM (GGUF arch `dory2`): NEAR-EXACT
+
+Added by hand (0489, Dec 24): transformers has no class, so this is NVIDIA's real release (BF16, revision d6a003a0), converted
+and compared with NVIDIA's own GGUF: every tensor bit for bit, `ssm_a` within 1.2e-7. `{L}` is the real layer (0 to 51), not the pass.
+
+| HF tensor | GGUF tensor | layout | transform |
+|---|---|---|---|
+| `lm_head.weight` | `output.weight` | same order |  |
+| `model.embed_tokens.weight` | `token_embd.weight` | same order |  |
+| `model.layers.{L}.mixer.A_log` | `blk.{L}.ssm_a` | same order | -exp(x),inverse: log(-y) |
+| `model.layers.{L}.mixer.a_proj.weight` | `blk.{L}.ssm_alpha.weight` | same order |  |
+| `model.layers.{L}.mixer.b_proj.weight` | `blk.{L}.ssm_beta.weight` | same order |  |
+| `model.layers.{L}.mixer.conv1d.weight` | `blk.{L}.ssm_conv1d.weight` | same order | squeeze(1) |
+| `model.layers.{L}.mixer.dt_bias` | `blk.{L}.ssm_dt.bias` | same order |  |
+| `model.layers.{L}.mixer.k_proj.weight` | `blk.{L}.attn_k.weight` | same order |  |
+| `model.layers.{L}.mixer.norm.weight` | `blk.{L}.ssm_norm.weight` | same order |  |
+| `model.layers.{L}.mixer.out_proj.weight` | `blk.{L}.ssm_out.weight` | same order |  |
+| `model.layers.{L}.mixer.q_proj.weight` | `blk.{L}.attn_q.weight` | same order |  |
+| `model.layers.{L}.mixer.v_proj.weight` | `blk.{L}.attn_v.weight` | same order |  |
+| `model.layers.{L}.mixer.z_proj.weight` | `blk.{L}.attn_gate.weight` | same order |  |
+| `model.layers.{L}.norm.weight` | `blk.{L}.attn_norm.weight` | same order |  |
+| `model.layers.{L}.mixer.down_proj.weight` | `blk.{L}.ffn_down.weight` | same order |  |
+| `model.layers.{L}.mixer.up_proj.weight` | `blk.{L}.ffn_up.weight` | same order |  |
+| `model.layers.{L}.mixer.o_proj.weight` | `blk.{L}.attn_output.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.adapter_gate.bias` | `blk.{L}.loop_adapter_gate.bias` | same order |  |
+| `model.layers.{L}.loop_conditioning.adapter_gate.weight` | `blk.{L}.loop_adapter_gate.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.beta_head.bias` | `blk.{L}.loop_beta.bias` | same order |  |
+| `model.layers.{L}.loop_conditioning.beta_head.weight` | `blk.{L}.loop_beta.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.down_proj.weight` | `blk.{L}.loop_adapter_down.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.gamma_head.bias` | `blk.{L}.loop_gamma.bias` | same order |  |
+| `model.layers.{L}.loop_conditioning.gamma_head.weight` | `blk.{L}.loop_gamma.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.gate_head.bias` | `blk.{L}.loop_gate.bias` | same order |  |
+| `model.layers.{L}.loop_conditioning.gate_head.weight` | `blk.{L}.loop_gate.weight` | same order |  |
+| `model.layers.{L}.loop_conditioning.up_proj.weight` | `blk.{L}.loop_adapter_up.weight` | same order |  |
+| `model.loop_conditioner.mlp.0.bias` | `loop_cond_up.bias` | same order |  |
+| `model.loop_conditioner.mlp.0.weight` | `loop_cond_up.weight` | same order |  |
+| `model.loop_conditioner.mlp.2.bias` | `loop_cond_down.bias` | same order |  |
+| `model.loop_conditioner.mlp.2.weight` | `loop_cond_down.weight` | same order |  |
+| `model.loop_seam.entry_beta.bias` | `loop_entry_beta.bias` | same order |  |
+| `model.loop_seam.entry_beta.weight` | `loop_entry_beta.weight` | same order |  |
+| `model.loop_seam.entry_gamma.bias` | `loop_entry_gamma.bias` | same order |  |
+| `model.loop_seam.entry_gamma.weight` | `loop_entry_gamma.weight` | same order |  |
+| `model.loop_seam.entry_norm.weight` | `loop_entry_norm.weight` | same order |  |
+| `model.loop_seam.exit_gate.bias` | `loop_exit_gate.bias` | same order |  |
+| `model.loop_seam.exit_gate.weight` | `loop_exit_gate.weight` | same order |  |
+| `model.loop_seam.input_mix.bias` | `loop_input_mix.bias` | same order |  |
+| `model.loop_seam.input_mix.weight` | `loop_input_mix.weight` | same order |  |
+| `model.norm_f.weight` | `output_norm.weight` | same order |  |
+| `model.state_update.base_alpha_raw` | `state_alpha.weight` | same order |  |
+| `model.state_update.proj.bias` | `state_update.bias` | same order |  |
+| `model.state_update.proj.weight` | `state_update.weight` | same order |  |
