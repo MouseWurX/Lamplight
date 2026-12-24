@@ -1845,6 +1845,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `common_init`.
 - **Tests:** none here (Windows only); the npc s2 rerun.
 
+### 0502-rc-class-reserve: the RAM cache's size classes never move after their lists are made
+- **Where:** `src/llama-moe-cache.cpp` RAM cache setup (`rc_classes.reserve` before the class loop); `rc_class::pos` holds iterators into `rc_class::lru`.
+- **Key:** none (a fix).
+- **Words:** no change.
+- **Re-check on rebase:** anything that adds to `rc_classes` after setup must not let the vector grow.
+- **Tests:** `lamplight/tests/moe-ram-cache.py`, `moe-drive.py`; npc iq2 s2 (`LLAMA_GUPPI_STATIC_EXPS=0`).
+
 ### 0501-pin-live-swap: tables read back go in place without waiting for more room
 - **Where:** `include/llama.h` `llama_pin_live.ready`; `src/llama-context.cpp` `llama_pin_experts_live` (`r.ready`); `tools/server/server-guppi.h` `guppi_in.pin_ready`; `tools/server/server-context.cpp` `guppi_tick` input; `tools/server/server-guppi.cpp` the 0423 block (`in.pin_ready` -> `pin_live_mib = 1`); `src/llama-model.cpp` `pin_take_back` worker (`LLAMA_PIN_TEST_READ_MS`).
 - **Key:** none (follows 0423's `LLAMA_GUPPI_PIN_LIVE`). Test-only `LLAMA_PIN_TEST_READ_MS`.
