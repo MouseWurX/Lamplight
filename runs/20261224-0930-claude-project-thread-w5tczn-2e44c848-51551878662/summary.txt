@@ -33,6 +33,17 @@ cu-sg    GUPPI default, one card, guesser             108.3 / 67.0 / 109.1 / 167
          cards hold: 0, 22609 MiB | 1, 4 MiB
 vk-s0    one card, no guesser                         28.8 / 28.9 / 28.5 / 28.5                    15.6        25 / 693            -  -
 vk-t0    split by tensor, no guesser                  32.5 / 32.8 / 31.8 / 32.0                    11.0        12 / 875            -  not s0: code at letter 1128 of 1411; explain at letter 1041 of 1894; summary at letter 822 of 1959
+vk-tg    GUPPI default, split by tensor, guesser      47.6 / 26.3 / 22.1 / 77.0                    28.1      130 / 1060    1466/3054  not t0: code at letter 80 of 1484; explain at letter 1023 of 2000; summary at letter 137 of 1962
+         qwen35: chat 262144 tokens (native 262144) at q8_0, about 10752 MiB; reading step 2048; the whole brain on the card; 45580 MiB room on the card(s) after a 1536 MiB margin; planned in 6547 ms
+           reading step 4096 not taken: it needs 12777 MiB more working memory (over the step share)
+           the guesser (draft brain) counted: 11864 MiB on the card(s)
+           reading step 512 -> 2048
+         loaded brain Vulkan0: model 7386, ctx 4954, cmp 1592 MiB
+         loaded brain Vulkan1: model 7386, ctx 4954, cmp 1592 MiB
+         loaded guesser Vulkan0: model 1140, ctx 21, cmp 2630 MiB
+         loaded guesser Vulkan1: model 1140, ctx 21, cmp 2630 MiB
+         the plan measured 39730 MiB for the card(s); the load holds 35450 MiB (-4280)
+         cards hold: 0, 18121 MiB | 1, 18105 MiB
 
 
 checks: nothing wrong
