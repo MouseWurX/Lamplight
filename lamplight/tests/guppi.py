@@ -735,6 +735,12 @@ try:
         check('0496: experts past the pinning cap: pinned, no in-graph lookup, a note says why; under the cap the lookup is on',
               pin(plcap) and not igr(plcap) and any('in-graph lookup stays off' in n for n in plcap.get('notes', [])) and pin(plcap2) and igr(plcap2),
               (plcap.get('notes'), plcap2.get('notes')))
+        # 0518: the same cap on Vulkan (its driver also stops pinning at about half of the RAM; 0517 sends the rest to plain RAM)
+        plvc, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': '', 'LLAMA_GUPPI_TEST_PIN_CAP_MIB': '100'})
+        plvc2, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': '', 'LLAMA_GUPPI_TEST_PIN_CAP_MIB': '1000000'})
+        check('0518: on Vulkan too, experts past the pinning cap: pinned, no in-graph lookup, a note says why; under the cap the lookup is on',
+              pin(plvc) and not igr(plvc) and any('in-graph lookup stays off' in n for n in plvc.get('notes', [])) and pin(plvc2) and igr(plvc2),
+              (plvc.get('notes'), plvc2.get('notes')))
         plpm, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1'}, ('-np', '1', '-lm', 'mmap'))
         plpg, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1', 'LLAMA_GUPPI_IN_GRAPH': '0'})
         plps, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_PINNED': '1'})
