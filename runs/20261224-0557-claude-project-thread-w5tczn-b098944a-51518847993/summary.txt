@@ -24,6 +24,20 @@ vk-t0x4  4 chats, no guesser                          14.3 / 14.9 / 20.2 / 15.5 
 vk-tsx4  4 chats, guesser split too                   27.3 / 18.8 / 26.9 / 39.0                     9.1      7    1507/2957  not t0: code at letter 80 of 1484; explain at letter 1059 of 2000; summary at letter 1724 of 1969
 vk-tg    GUPPI default, split by tensor, guesser      did not start: /workspace/w/b-vk/bin/libggml-base.so.1(ggml_abort+0x15b)[0x735668f134cb]
 
+toy-cu: exit 1, 18 FAIL lines
+  FAIL dflash, 1 chat(s): both split (/bin/libllama.so.1(_ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_status+0x5b4)[0x74a38d4ee184]
+  FAIL dflash, 3 chat(s): both split (/bin/libllama.so.1(_ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_status+0x5b4)[0x7d0b219af184]
+  FAIL dflash2, 1 chat(s): both split (/bin/libllama.so.1(_ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_status+0x5b4)[0x72d6a122f184]
+  FAIL dflash2, 3 chat(s): both split (/bin/libllama.so.1(_ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_status+0x5b4)[0x79afb8d61184]
+  FAIL dspark, 1 chat(s): both split (/bin/libllama.so.1(_ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_status+0x5b4)[0x75c749501184]
+  FAIL dspark, 3 chat(s): both split (/bin/libllama.so.1(_ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_status+0x5b4)[0x7e6738172184]
+  FAIL dspark-d2t, 1 chat(s): both split (/bin/libllama.so.1(_ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_status+0x5b4)[0x75366783b184]
+  FAIL dspark-d2t, 3 chat(s): both split (/bin/libllama.so.1(_ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_status+0x5b4)[0x7ff596d54184]
+  FAIL server, 1 chat(s), split, dflash, guesser split: drafts, one card's words (0 drafted; no answer can_seq_rmP13llama_context+0x1da)[0x782839b68a1a]
+  FAIL server, 1 chat(s), split, dflash2, guesser split: drafts, one card's words (0 drafted; no answer can_seq_rmP13llama_context+0x1da)[0x7471020e6a1a]
+  FAIL server, 1 chat(s), split, dspark, guesser split: drafts, one card's words (0 drafted; no answer can_seq_rmP13llama_context+0x1da)[0x7b0719893a1a]
+  FAIL server, 1 chat(s), split, dspark-d2t, guesser split: drafts, one card's words (0 drafted; no answer can_seq_rmP13llama_context+0x1da)[0x754601775a1a]
 
 checks: cu-tg: did not start: /workspace/w/b-cu/bin/libggml-base.so.1(ggml_abort+0x15b)[0x7459449ee4cb]
 checks: vk-tg: did not start: /workspace/w/b-vk/bin/libggml-base.so.1(ggml_abort+0x15b)[0x735668f134cb]
+checks: toy-cu: exit 1
