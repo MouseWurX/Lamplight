@@ -909,6 +909,53 @@ void guppi_plan_load(common_params & p) {
         ram_avail = tr; // tests only: a pretended free RAM for the plan (0341)
     }
 
+    // Lamplight 0520 guppi-vk-tight: on Vulkan, when free RAM can't hold every expert (so 0341 keeps some expert layers
+    // on the card and the expert cache gets what is left), the matrix shaders go off coopmat2 and the pinned spare falls
+    // from 3072 to 1024 MiB. With coopmat2 the driver takes ~2 GB of the card outside our buffers at once (0385 trace:
+    // +2020 MiB in one graph after warm-up), and with the static layers and the 3072 spare that overfills the card: the
+    // device is lost (npc Dec 24, 5070 Ti, 32 GB RAM, Mistral 5 Nano WICK-2-R IQ2_XXS, iq2-12/14/20: every default
+    // row). With GGML_VK_DISABLE_COOPMAT2=1 the driver takes 163-345 MiB, and 1024 spare ran twice with the same words in
+    // all four writes (iq2-17 g3, iq2-20 h3: writes 42.2-45.3 tok/s, reads 653/683). Flash attention alone off coopmat2
+    // (0519) still let the driver take 1.1-2.1 GB and lost the device in 2 of 3 rows. A card picks its shaders when it is
+    // made, so this is decided before GUPPI's first measure; if the card is made already, coopmat2 and the 3072 spare
+    // stay. LLAMA_GUPPI_VK_TIGHT=0: old; a hand-set GGML_VK_DISABLE_COOPMAT2 or LLAMA_GUPPI_VK_PINNED_SPARE_MIB is kept.
+    {
+        bool vk_dev = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan";
+        ggml_backend_reg_t vk_reg = nullptr;
+        for (ggml_backend_dev_t d : gpus) {
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+            if (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan") {
+                vk_dev = true;
+                vk_reg = reg;
+            }
+        }
+        const double ram_keep = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
+        const double exps_mib = (double) b.exps_bytes/1048576.0;
+        const bool ram_short = ram_avail >= 0 && exps_mib > 0 && exps_mib > ram_avail - ram_keep;
+        if (vk_dev && on_card && ram_short && env_str("LLAMA_GUPPI_VK_TIGHT") != "0") {
+            bool made = env_str("LLAMA_GUPPI_TEST_VK_MADE") == "1"; // tests only: a card made already
+            if (vk_reg != nullptr) {
+                auto fn = (bool (*)(void)) ggml_backend_reg_get_proc_address(vk_reg, "ggml_backend_vk_device_made");
+                made = made || (fn != nullptr && fn());
+            }
+            bool cm2_off = getenv("GGML_VK_DISABLE_COOPMAT2") != nullptr;
+            if (!cm2_off && !made) {
+                env_set("GGML_VK_DISABLE_COOPMAT2", "1");
+                cm2_off = true;
+                notes.push_back("Vulkan with free RAM short of the experts (" + std::to_string((int64_t) exps_mib) + " MiB, " +
+                                std::to_string((int64_t) ram_avail) + " MiB free): the matrix shaders go off coopmat2, so the "
+                                "driver keeps ~0.3 GB of the card instead of ~2 GB (LLAMA_GUPPI_VK_TIGHT=0 off, 0520)");
+            } else if (!cm2_off) {
+                notes.push_back("Vulkan with free RAM short of the experts: the card was made before the plan, so coopmat2 "
+                                "and the 3072 MiB spare stay (0520)");
+            }
+            if (cm2_off && env_str("LLAMA_GUPPI_VK_PINNED_SPARE_MIB").empty()) {
+                env_set("LLAMA_GUPPI_VK_PINNED_SPARE_MIB", "1024");
+                notes.push_back("Vulkan off coopmat2: the pinned spare is 1024 MiB, not 3072 (0520)");
+            }
+        }
+    }
+
     // the reading step: 2048 beat FLYX on the 5070 Ti (16 GB); smaller cards get smaller steps, and the live guard
     // takes a step down live when the card can't hold it at the moment
     int32_t ub = 512;

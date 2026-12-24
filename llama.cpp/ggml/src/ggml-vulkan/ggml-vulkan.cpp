@@ -18039,6 +18039,17 @@ static int64_t ggml_backend_vk_driver_mib(int device) {
     return std::max<int64_t>(0, gap >> 20);
 }
 
+// Lamplight 0520 guppi-vk-tight: whether any card of this backend is made yet. A card picks its shaders when it is made
+// (coopmat2 or not, GGML_VK_DISABLE_COOPMAT2), so GUPPI can only choose for it before that.
+static bool ggml_backend_vk_device_made(void) {
+    for (size_t i = 0; i < GGML_VK_MAX_DEVICES; ++i) {
+        if (vk_instance.devices[i] != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Command buffer reuse. The first computation of a graph is recorded normally and the second one is captured.
 // Later computations replay the capture while the graph's nodes stay the same.
 
@@ -20544,6 +20555,9 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
     }
     if (strcmp(name, "ggml_backend_vk_driver_mib") == 0) { // Lamplight 0392: the driver's share of the card (GUPPI)
         return (void *) ggml_backend_vk_driver_mib;
+    }
+    if (strcmp(name, "ggml_backend_vk_device_made") == 0) { // Lamplight 0520: GUPPI picks coopmat2 before a card is made
+        return (void *) ggml_backend_vk_device_made;
     }
     if (strcmp(name, "ggml_backend_vk_host_bytes") == 0) { // Lamplight 0373: the upload rings' host memory (spill watch)
         return (void *) ggml_backend_vk_host_bytes;

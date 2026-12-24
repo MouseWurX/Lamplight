@@ -365,6 +365,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0486 guppi-tensor-split | GUPPI plans split mode tensor card by card, and counts DFlash guessers (on, fixes) | `GGML_ASSERT`, `LLAMA_GUPPI=0`, `--split-mode`, `--fit` | on | - | all | card | Lamplight | not in a commit (notes only) |
 | 0496 guppi-pin-cap | GUPPI plans for the driver's pinned-memory cap (half of the RAM on Windows) | `LLAMA_GUPPI_TEST_PIN_CAP_MIB` | ? | - | all | card | Lamplight | next only |
 | 0518 guppi-vk-pin-cap | GUPPI counts the pinning cap on Vulkan too | `LLAMA_GUPPI_VK_PIN_CAP=0` | on (GUPPI, Windows) | - | Vulkan | tests only (no card noted) | Lamplight | next only |
+| 0519 vk-fa-no-cm2 | lab key: flash attention off coopmat2 on Vulkan | `GGML_VK_FA_NO_COOPMAT2=1` | off (its key turns it on) | - | Vulkan | card (no gain) | Lamplight | next only |
+| 0520 guppi-vk-tight | GUPPI turns coopmat2 off with a 1024 MiB spare on Vulkan when RAM is short of the experts | `LLAMA_GUPPI_VK_TIGHT=0` | on (GUPPI) | - | Vulkan | card | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
