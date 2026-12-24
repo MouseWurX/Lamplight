@@ -3,3 +3,5 @@ host: cpu: AMD EPYC 7B13 64-Core Processor; cores the pod sees: 128; cgroup cpu.
 kit-pinned 16:45:00
 pin-fetch 16:45:00
 pin-run 16:45:00
+card size test: pod A, card NVIDIA RTX A5000, tiers t08-sim, cap $1.75, kit and Bob dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224, engine lamplight-55b12359, tool jobs all x 3, stock cuda,vulkan
+result path: first live delta written (12c2abb83316); the launcher pulls /workspace/out/tier-sweep.live/
