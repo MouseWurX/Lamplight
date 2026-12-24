@@ -1,4 +1,4 @@
-RUNNING (so far) PASS
+PASS
 gemma4cu: Gemma 4 E4B Q4_0 (ggml-org 8903cb40), greedy, 256 tokens. lamplight: lamplight-55b12359 at /workspace/w/lamplight/lamplight-55b12359-linux-x64; version: 1.0.0-dev (build 12359, commit 5a88413); built with GNU 11.4.0 for Linux x86_64; stock: b12359 at /workspace/w/stock/llama-b12359; version: 1.0.0-dev (build 12359, commit b1b770d90); built with GNU 13.3.0 for Linux x86_64; 
 PASS = every row ran; read the replies for broken words.
 
