@@ -15,3 +15,5 @@ Bob 1.5.256 at b252f1ea1525f3da91485b5f9ed55bfecb410e68, engine pin MouseWurX/La
 tool job: repo-h-find-photo (first of 12 held-out repo jobs)
 throttle reasons field: clocks_event_reasons.active
 t08-sim: simulated 8 GB: {"pid": 2654, "held_mib": 15924, "free_mib": 8189, "total_mib": 24114, "sim_mib": 8192.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA RTX A5000, 8192, 1
+t08-sim: Bob got ready (Gemma 4 E4B, set mid)
+t08-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-55b12359","base":"b12359"}
