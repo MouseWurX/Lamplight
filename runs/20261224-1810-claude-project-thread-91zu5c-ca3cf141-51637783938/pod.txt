@@ -1,0 +1,4 @@
+pod rmj10c3i94wuuz
+price 1.09
+minutes 57.6
+spent_usd_about 1.05
