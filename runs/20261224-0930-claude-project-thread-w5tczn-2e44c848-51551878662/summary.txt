@@ -61,5 +61,30 @@ vk-sg    GUPPI default, one card, guesser             38.9 / 22.4 / 24.6 / 57.2 
          the plan measured 22748 MiB for the card(s); the load holds 22548 MiB (-200)
          cards hold: 0, 22934 MiB | 1, 2 MiB
 
+toy-cu: ok, 0 FAIL lines
+  word scores off by 0.00052, guesses by 0, card against processor 0.0025
+  word scores off by 0, guesses by 0, card against processor 0.0025
+  word scores off by 3.1e-05, guesses by 0, card against processor 0.0025
+  word scores off by 0.00054, guesses by 0, card against processor 0.0021
+  word scores off by 0, guesses by 0, card against processor 0.0021
+  word scores off by 5.7e-05, guesses by 0, card against processor 0.0021
+  word scores off by 0.00069, guesses by 0.00064, card against processor 0.0037
+  word scores off by 0, guesses by 0, card against processor 0.0037
+  word scores off by 0.00011, guesses by 4.6e-05, card against processor 0.0037
+  word scores off by 0.00087, guesses by 0.00074, card against processor 0.006
+  word scores off by 0, guesses by 0, card against processor 0.006
+  word scores off by 0.00011, guesses by 4.9e-05, card against processor 0.006
+  word scores off by 0.00036, guesses by 0.00026, card against processor 0.0014
+  word scores off by 0, guesses by 0, card against processor 0.0014
+  word scores off by 4.8e-05, guesses by 5.7e-07, card against processor 0.0014
+  word scores off by 0.00039, guesses by 0.00026, card against processor 0.1
+  word scores off by 0, guesses by 0, card against processor 0.1
+  word scores off by 4.9e-05, guesses by 2.3e-06, card against processor 0.1
+  word scores off by 0.00036, guesses by 7e-05, card against processor 0.0015
+  word scores off by 0, guesses by 0, card against processor 0.0015
+  word scores off by 4.1e-07, guesses by 1.2e-07, card against processor 0.0015
+  word scores off by 0.00036, guesses by 7e-05, card against processor 0.0015
+  word scores off by 0, guesses by 0, card against processor 0.0015
+  word scores off by 1.2e-06, guesses by 6.6e-07, card against processor 0.0015
 
 checks: nothing wrong
