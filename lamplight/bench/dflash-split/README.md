@@ -1,0 +1,13 @@
+# DFlash2 with the brain split over two cards
+
+Does guess-ahead work, and pay, when `--split-mode tensor` spreads the brain over two cards? Patches 0482 to 0484.
+
+Start it with a pushed commit whose message has:
+
+    Standin: go
+    Standin-Runs: kit:dflash-split
+    Standin-Card: a5000x2|3090x2|4090x2@3
+
+`@3` is the most the pod may cost in USD. The rows are listed at the top of `pod-bench.sh`. Rows of one group share the
+split, so the guesser rows are compared with the row without a guesser. `s1` against `s0` shows how much words move on
+one card, where checking several guesses in one pass already rounds differently from writing one word at a time.

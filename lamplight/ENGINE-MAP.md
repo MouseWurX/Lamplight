@@ -2294,6 +2294,24 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Safety:** read-only checks; `bandwidthTest` only if the image has it, 60 s at most. Nothing leaves the pod but the results.
 - **Tests:** the function was run in this container (CPU and RAM lines); the PCIe lines show on the next card pod (unproven in our lab, as we have yet to test).
 
+### 0482-dflash-tensor-split: DFlash2, DSpark and LiLiCorr guessers with split mode tensor (on, a fix)
+- **Why:** `TOP_K`, `ARGSORT`, `SOFT_MAX` and `GET_ROWS` over the word scores need whole rows; the meta backend splits the output head by vocabulary (`GGML_BACKEND_SPLIT_AXIS_0` on the scores).
+- **Where:** `src/models/dflash.cpp`: `dflash_head_is_split` (the owner of the head, the draft's or the target's through `ctx_other`), `dflash_on_host`, `dflash_gather_scores`; used in `graph<false>` before the d2t scatter, `build_dflash2_selector`, `build_lilicorr_scores`, `build_dspark_markov_head` (also the DeepSeek V4, V4.1 and Mistral Large 4 drafts). `src/llama-model.cpp` `llama_meta_device_get_split_state`: LiLiCorr's own layers mirrored. `ggml/src/ggml-backend-meta.cpp` `handle_per_row`: the abort names the node.
+- **Words:** with no split nothing changes; with it, the guesses of an unsplit run, and the target checks every guess.
+- **Not covered:** DSpine is refused. The meta backend skips `graph_optimize` (llama.cpp #35367 and #35486 pass it through; not taken yet, it has to be checked against our own fusions).
+- **Re-check on rebase:** upstream #27858 may land with its own version; keep one. A new guesser head that searches the word scores needs `dflash_on_host` too.
+- **Tests:** `lamplight/tests/dflash-split.py` (with `dflash-split.cpp`), `lamplight/tests/dspine.py`, `lamplight/tests/inkling-dspark.py`; two real cards: `lamplight/bench/dflash-split/`.
+
+### 0483-draft-one-card: a guesser on one card or on the processor beside a split target (on, fixes)
+- **Where:** `src/llama-context.cpp` `supports_embd_row`; `src/models/dflash.cpp` `build_inp_target_features`; `common/speculative.cpp` `common_base_params_to_speculative` (`cpu_only`).
+- **Re-check on rebase:** upstream has #35226 and #35642; #34901 is open.
+- **Tests:** `lamplight/tests/dflash-split.py` (card0 and cpu rows), `test-arg-parser`.
+
+### 0484-one-kv-head-split: split mode tensor with a single key/value head (on, a fix)
+- **Where:** `ggml/src/ggml-backend-meta.cpp` `is_one_row_on_one_card`, in `handle_reshape` (before the last-dimension rule) and `handle_view`.
+- **Re-check on rebase:** upstream has a later, narrower check in `handle_reshape` (`complete_rows`); ours replaces it.
+- **Tests:** `lamplight/tests/dflash-split.py` (rows without a guesser), `test-llama-archs` on two devices.
+
 ### 0485-standin-two-cards: a stand-in pod can have several cards (no engine change)
 - **Where:** `lamplight/bench/standin/dispatch.mjs`: `cardCount`, `cardId` (`a5000x2` becomes `<RunPod id> x2`), `rent` (listed price times the cards, `gpu.count`, `podCards`).
 - **Re-check on rebase:** ours only.

@@ -72,13 +72,13 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
 - [Brain families and file types](#brain-families-and-file-types) (33)
-- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (24)
+- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (77)
-- [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (24)
+- [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (25)
 - [Server and API](#server-and-api) (51)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
 - [Loading, RAM and power](#loading-ram-and-power) (12)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (21)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (22)
 - [Other](#other) (51)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
@@ -185,6 +185,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0414 server-tree-slots | every writing chat gets a guess tree, checked in one batch beside prompts (off unless LLAMA_SPEC_TREE) | `LLAMA_SPEC_TREE` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0415 tree-min-worth | guesses worth less than LLAMA_SPEC_TREE_MIN stay out of an MTP tree (off) | `LLAMA_SPEC_TREE_MIN=0..1`, `LLAMA_SPEC_TREE`, `--spec-draft-p-min` | off | - | all | card | Lamplight | next only |
 | 0465 dflash-attn-tap | DFlash drafts that read the attention's input (qwen4exp) | - | ? | - | all | not on a card yet | upstream #33695, #34791, #29286 | next only |
+| 0482 dflash-tensor-split | DFlash2, DSpark and LiLiCorr guessers with split mode tensor (on, a fix) | `GGML_ASSERT`, `GGML_BACKEND_SPLIT_AXIS_0`, `--split-mode` | on | - | all | not on a card yet | upstream #28777, #27819, #27858 | next only |
+| 0483 draft-one-card | a guesser on one card or on the processor beside a split target (on, fixes) | `--split-mode` | on | - | all | tests only (no card noted) | upstream #35226, #35642, #34901 | next only |
 
 ## Expert cache and expert memory (MoE)
 
@@ -296,6 +298,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0255 cuda-q2_kv-mmvq | a CUDA vector kernel for the 2-bit copy (on, speed only) | - | on | - | CUDA | not on a card yet | Lamplight | in 50 + next |
 | 0256 vulkan-q2_kv-dmmv | Vulkan vector products for q2_kv and q3_0 (on) | - | on | - | Vulkan | tests only (no card noted) | Strata | in 50 + next |
 | 0447 sparse-quant-kv | sparse attention over a quantized chat memory (GGML_CUDA_SPARSE_QUANT_KV=1; Vulkan with 0445) | `GGML_CUDA_SPARSE_QUANT_KV=1` | off | - | all | card (partly; note says some is unmeasured) | upstream #33682, #34421 | next only |
+| 0484 one-kv-head-split | split mode tensor with a single key/value head (on, a fix) | `--split-mode` | on | - | all | tests only (no card noted) | Lamplight | next only |
 
 ## Server and API
 
@@ -450,6 +453,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0456 standin-one-pod | a chosen-card pod with its own cap gets no second pod (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0458 standin-cpu-disk | a CPU pod asks for 80 GB of container disk (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0480 standin-host-log | each stand-in pod logs its host (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
+| 0485 standin-two-cards | a stand-in pod can have several cards (no engine change) | - | no engine change | - | all | not on a card yet | Lamplight | next only |
 
 ## Other
 

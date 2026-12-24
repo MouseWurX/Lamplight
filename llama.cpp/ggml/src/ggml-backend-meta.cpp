@@ -571,7 +571,11 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
 
     // Some ops process data on a per-row bases:
     auto handle_per_row = [&](const std::vector<ggml_backend_meta_split_state> & src_ss) -> ggml_backend_meta_split_state {
-        GGML_ASSERT(src_ss[0].axis != GGML_BACKEND_SPLIT_AXIS_0);
+        // Lamplight 0482: say which node it is
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_0) {
+            GGML_ABORT("%s needs whole rows, but split mode tensor spreads them over the cards: node=%s src0=%s",
+                ggml_op_name(tensor->op), tensor->name, tensor->src[0]->name);
+        }
         return src_ss[0];
     };
 
@@ -638,6 +642,23 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
         //return {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
     };
 
+    // Lamplight 0484: a model with one K/V head has it whole on one card, so {n_embd_head, 1, ...} can count as split in
+    // dimension 0 or 1. It has to be 1, the heads, as with more heads: the norm and FLASH_ATTN_EXT abort on 0.
+    // Checked before the rules that go by the last dimension or the strides, which pick 0 for a single token or for
+    // the K/V views of several streams.
+    auto is_one_row_on_one_card = [&](const ggml_backend_meta_split_state & ss) -> bool {
+        if (ss.axis != GGML_BACKEND_SPLIT_AXIS_0 || ss.n_segments != 1 || ss.nr[0] != 1 ||
+                tensor->ne[0] != tensor->src[0]->ne[0] || tensor->ne[1] != 1) {
+            return false;
+        }
+        for (size_t j = 0; j < n_bufs; j++) {
+            if (ss.ne[j] != 0 && ss.ne[j] != tensor->src[0]->ne[0]) {
+                return false;
+            }
+        }
+        return true;
+    };
+
     auto handle_reshape = [&](const std::vector<ggml_backend_meta_split_state> & src_ss) -> ggml_backend_meta_split_state {
         switch (src_ss[0].axis) {
             case GGML_BACKEND_SPLIT_AXIS_0:
@@ -650,20 +671,11 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                 }
                 if (src_ss[0].n_segments == 1) {
                     base_ne_in /= src_ss[0].nr[0];
+                    if (is_one_row_on_one_card(src_ss[0])) {
+                        return {GGML_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
+                    }
                     if (src_ss[0].axis == ggml_n_dims(tensor->src[0]) - 1 && src_ss[0].nr[0] == 1) {
                         return {ggml_backend_meta_split_axis(ggml_n_dims(tensor) - 1), {0}, {1}, 1};
-                    }
-                    if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_0 && tensor->ne[0] == tensor->src[0]->ne[0] &&
-                            tensor->ne[1] == 1 && src_ss[0].nr[0] == 1) {
-                        bool complete_rows = true;
-                        for (size_t j = 0; j < n_bufs; j++) {
-                            const int64_t ne = src_ss[0].ne[j];
-                            complete_rows = complete_rows && (ne == 0 || ne == tensor->src[0]->ne[0]);
-                        }
-                        if (complete_rows) {
-                            // Move a complete dim-0 split to the following singleton dimension.
-                            return {GGML_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
-                        }
                     }
                 }
                 // Reshape outputs use one segment; split-state propagation merges source segments.
@@ -720,6 +732,9 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
             }
         }
         if (!ggml_is_permuted(tensor) && !ggml_is_permuted(tensor->src[0]) && axis >= 0 && axis < GGML_MAX_DIMS-1) {
+            if (is_one_row_on_one_card(src_ss[0])) {
+                return {GGML_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
+            }
             for (int dim = 0; dim < GGML_MAX_DIMS-1; dim++) {
                 if (tensor->nb[dim+1] == tensor->src[0]->nb[axis+1]) {
                     return {ggml_backend_meta_split_axis(dim), {0}, {1}, 1};
