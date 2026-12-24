@@ -1,0 +1,13 @@
+{
+ "run": "51518847993",
+ "branch": "claude/project-thread-w5tczn",
+ "ref": "b098944a34c05d8c8c6d04b64b21b6d7dada869e",
+ "runs": "kit:dflash-split",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": false,
+ "max_price": 0.0,
+ "where": "auto",
+ "card": "a5000x2|3090x2|4090x2@3",
+ "queued": "2026-12-24T05:57:15.161686+00:00"
+}
