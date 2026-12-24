@@ -1,0 +1,4 @@
+pod fikbzaknz4ve0i
+price 0.5
+minutes 34.5
+spent_usd_about 0.29
