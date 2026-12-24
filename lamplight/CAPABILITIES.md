@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
 - [Loading, RAM and power](#loading-ram-and-power) (12)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (22)
-- [Other](#other) (53)
+- [Other](#other) (54)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -518,7 +518,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0478 guesser-room | the plan counts the guesser's hidden rows and draft head (on) | `LLAMA_DRAFT_HEAD=full` | on | - | all | card | Lamplight | next only |
 | 0481 old-paths | test tools and the stockrace kit find the code root after 0452 (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0495 pin-live-align | 0423 moves tables that the file aligns at 32 bytes, and stands down only when one can move | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
-| 0497 pin-live-batch | pinned tables come home in one copy, as much as the room allows | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
+| 0497 pin-live-batch | pinned tables come home in one copy, as much as the room allows | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
+| 0498 pin-live-read | pinned tables come home by plain file reads, not through the map | - | ? | - | all | card | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 
