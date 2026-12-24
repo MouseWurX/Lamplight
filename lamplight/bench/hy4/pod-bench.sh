@@ -17,6 +17,8 @@
 #   n1  g1 with one chat slot, as u1 runs     s5  g1 reading in steps of 512: what a bigger expert cache gives to writing
 #   sl  g1 with the reading memory lent to the expert cache while writing (0511)     vl  v1 with the same
 #   v2  v1 leaving only 512 MiB for the Vulkan driver's share (0392 found that share on Windows)
+#   vi  v2 without in-place long reads     vg  v2 without the lookup in the graph: which of them hangs the card in v2's
+#       start-up read (run 4, a bigger expert cache than v1's) (0512)
 # HY4_QUANT=Q4_K_M (133.5 GB: Standin-Disk: 220, H4_NEED_GIB=110) is the file Strata's published numbers use.
 set -uo pipefail
 code_dir() { if [ -f "$1/llama.cpp/CMakeLists.txt" ]; then echo "$1/llama.cpp"; else echo "$1"; fi; }  # Lamplight 0452: llama.cpp's files live in llama.cpp/
@@ -189,6 +191,8 @@ for r in $H4_ROWS; do
   gc) run gc "$LC" "LLAMA_GUPPI=1 LLAMA_MOE_DOORBELL=1" -lv 4 --moe-cache-cpu-share 1 -t 12 ;;
   v1) run v1 "$LV" "LLAMA_GUPPI=1" -lv 4 ;;
   v2) run v2 "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_VK_PINNED_SPARE_MIB=512" -lv 4 ;;
+  vi) run vi "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_VK_PINNED_SPARE_MIB=512 LLAMA_MOE_CACHE_READ_IN_PLACE=0" -lv 4 ;;
+  vg) run vg "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_VK_PINNED_SPARE_MIB=512 LLAMA_GUPPI_IN_GRAPH=0" -lv 4 ;;
   vp) run vp "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_PROMPT_PREFETCH=1" -lv 4 ;;
   u1) run u1 "$UC" "LLAMA_H4_STOCK=1" -ngl all -fit off -fa on -ctk q8_0 -ctv q8_0 -c 32768 -b 2048 -ub 2048 -np 1 -t 8 -tb 8 --cache-ram 0 --no-warmup -cmoe -lm none --moe-cache-fit -fitt 1638 -lv 4 ;;
 esac; done

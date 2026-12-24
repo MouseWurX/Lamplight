@@ -4389,6 +4389,8 @@ struct llama_moe_cache::impl {
     uint64_t sl_gen      = 0;
     size_t   sl_losses = 0, sl_lost = 0;
     std::vector<int32_t> sl_empty_map; // the lent layers' slot map in the group they came from: nothing cached
+    bool     sl_pad_dirty = false; // a big step may have written over the banks since they were cleared
+    std::vector<ggml_backend_buffer_ptr> sl_bufs; // the parts of the working memory as weights: to the backends the banks are what the cache's are
     ggml_context_ptr sl_ctx;
 
     int32_t read_group(int32_t il) const { return layers[il].ig_read >= 0 ? layers[il].ig_read : layers[il].ig; }
@@ -4468,7 +4470,10 @@ struct llama_moe_cache::impl {
         }
         std::vector<std::pair<size_t, size_t>> res(g.ref.size());
         for (size_t ip : order) {
-            const size_t need = GGML_PAD(g.ref[ip]->nb[2]*(size_t) (n + 1), align); // one more: CUDA can read past the last expert
+            // one more slot: CUDA can read past the last expert; and what the backend adds to a tensor
+            const ggml_tensor * t = g.ref[ip];
+            const size_t extra = ggml_backend_buft_get_alloc_size(devices[g.id].buft, t) - ggml_nbytes(t);
+            const size_t need = GGML_PAD(t->nb[2]*(size_t) (n + 1) + extra, align);
             size_t k = 0;
             while (k < parts.size() && at[k] + need > parts[k].off + parts[k].size) {
                 k++;
@@ -4549,13 +4554,17 @@ struct llama_moe_cache::impl {
         }
         ggml_init_params params = { b.ref.size()*(size_t) (1 + m)*ggml_tensor_overhead(), nullptr, true };
         sl_ctx.reset(ggml_init(params));
+        sl_bufs.clear();
+        for (const auto & p : parts) {
+            sl_bufs.emplace_back(ggml_backend_buffer_new_alias(p.buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS));
+        }
         const int32_t ib = (int32_t) groups.size();
         for (size_t ip = 0; ip < b.ref.size(); ++ip) {
             const ggml_tensor * t = b.ref[ip];
             ggml_tensor * bank = ggml_new_tensor_3d(sl_ctx.get(), t->type, t->ne[0], t->ne[1], n + 1);
             GGML_ASSERT(bank->nb[2] == t->nb[2]);
             ggml_format_name(bank, "moe_cache.%d.%s", ib, t->name);
-            ggml_backend_buffer_t buf = parts[place[ip].first].buf;
+            ggml_backend_buffer_t buf = sl_bufs[place[ip].first].get();
             ggml_backend_tensor_alloc(buf, bank, (char *) ggml_backend_buffer_get_base(buf) + place[ip].second);
             b.banks.push_back(bank);
         }
@@ -4609,6 +4618,7 @@ struct llama_moe_cache::impl {
         sl_from     = is;
         sl_tokens   = nt;
         sl_in_place = in_place;
+        sl_pad_dirty = true;
         sl_gen++;
         if (!ig.empty() && !ig_buf.back()) {
             LLAMA_LOG_WARN("llama_moe_cache: !!! LLAMA_MOE_CACHE_SCRATCH NOT USED: no room for the cache's state on the card\n");
@@ -4665,16 +4675,41 @@ struct llama_moe_cache::impl {
             ig_ctx.resize(devices.size());
         }
         sl_ctx.reset();
+        sl_bufs.clear();
         sl_group = sl_from = -1;
         sl_tokens = 0;
         sl_build  = sl_run = false;
         sl_gen++;
     }
 
+    // before a graph runs
+    void sl_set_run(bool reads) {
+        sl_run = reads;
+        if (!reads || !sl_pad_dirty || sl_group < 0) {
+            return;
+        }
+        // CUDA's kernels read rows rounded up to 256 columns, so from an expert's last row into the next slot: what a big
+        // step left there times the input's zeros could be NaN. The regular banks start as zeros too. The slots are empty now
+        group & g = groups[sl_group];
+        bool synced = false;
+        for (ggml_tensor * bank : g.banks) {
+            if (ggml_backend_buffer_get_alloc_size(bank->buffer, bank) == ggml_nbytes(bank)) {
+                continue; // this backend (Vulkan) or this width reads no further than the row
+            }
+            if (!synced) {
+                ggml_backend_synchronize(devices[g.id].backend); // a big step may still write there
+                synced = true;
+            }
+            ggml_backend_tensor_memset(bank, 0, 0, ggml_nbytes(bank));
+        }
+        sl_pad_dirty = false;
+    }
+
     void sl_lose() {
         if (sl_group < 0) {
             return;
         }
+        sl_pad_dirty = true;
         group & g = groups[sl_group];
         if (g.lru.n_filled == 0 && (ig.empty() || !ig[sl_group].dev_newer)) {
             return; // nothing in them
@@ -7994,14 +8029,10 @@ bool           llama_moe_cache::scratch_on() const { return pimpl->sl_group >= 0
 uint32_t       llama_moe_cache::scratch_tokens() const { return pimpl->sl_tokens; }
 uint64_t       llama_moe_cache::scratch_gen() const { return pimpl->sl_gen; }
 void           llama_moe_cache::scratch_lose() { pimpl->sl_lose(); }
-void           llama_moe_cache::scratch_run(bool reads) { pimpl->sl_run = reads; }
+void           llama_moe_cache::scratch_run(bool reads) { pimpl->sl_set_run(reads); }
 bool           llama_moe_cache::scratch_build(int64_t n_tokens) const {
     pimpl->sl_build = pimpl->sl_group >= 0 && n_tokens <= (int64_t) pimpl->sl_tokens;
     return pimpl->sl_build;
-}
-ggml_backend_t llama_moe_cache::scratch_matmul_backend(const ggml_tensor * w) const {
-    const auto it = pimpl->bindings.find(w);
-    return it != pimpl->bindings.end() && it->second.lent != nullptr && pimpl->sl_build ? backend(it->second.il) : nullptr;
 }
 
 bool llama_moe_cache::borrow_on() const {

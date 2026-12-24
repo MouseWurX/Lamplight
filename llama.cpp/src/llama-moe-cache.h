@@ -203,9 +203,6 @@ public:
     uint64_t scratch_gen() const;
     // before something else uses the lent parts: the experts in them are gone
     void scratch_lose();
-    // the card that must compute a matmul with get_experts(w), nullptr if the scheduler finds it by itself: a bank in the
-    // working memory is no weight to it
-    ggml_backend_t scratch_matmul_backend(const ggml_tensor * w) const;
 
     // Lamplight 0049 (LLAMA_MOE_CACHE_TAIL=1): the shelf. The chat memory's cells past `keep` (rows of tensors, each
     // with size rows) hold evicted experts until the chat takes them back with tail_take(from, to); tail_lost() after
