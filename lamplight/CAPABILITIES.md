@@ -78,7 +78,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Server and API](#server-and-api) (53)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (23)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (24)
 - [Other](#other) (59)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
@@ -462,6 +462,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0480 standin-host-log | each stand-in pod logs its host (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0485 standin-two-cards | a stand-in pod can have several cards (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0491 hy4-bench | Hy4.1 flash on a rented card, and a pod's disk size (no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0493 hy4-bench-ref | no engine change. The Hy4.1 flash kit asked GitHub for newer llama.cpp by a short commit id, which it refuses, so its first run had no... | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Other
 
@@ -525,7 +526,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0498 pin-live-read | pinned tables come home by plain file reads, not through the map | - | ? | - | all | card | Lamplight | next only |
 | 0499 crash-report | Windows crashes write their code and stack to the server log (LLAMA_CRASH_REPORT=1, off) | `LLAMA_CRASH_REPORT=1`, `LLAMA_GUPPI_STATIC_EXPS=0` | off | - | all | card | Lamplight | next only |
 | 0501 pin-live-swap | tables read back go in place without waiting for more room | `LLAMA_PIN_TEST_READ_MS` | ? | - | all | card | Lamplight | next only |
-| 0503 step-squeeze | the reading step halves at load when it would take over half of the expert cache | `LLAMA_GUPPI_STEP_SQUEEZE=0`, `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
+| 0503 step-squeeze | the reading step halves at load when it would take over half of the expert cache | `LLAMA_GUPPI_STEP_SQUEEZE=0`, `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card | Lamplight | next only |
 
 ## Removed patches
 
