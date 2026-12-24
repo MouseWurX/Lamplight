@@ -1,1 +1,17 @@
-waiting: no card free on RunPod yet; trying again every 10 min until the request is 6 h old (last answer: COMMUNITY NVIDIA GeForce RTX 3090: HTTP 400 {"detail":"There are no longer any instances available with the requested specifications. Please refresh and try again.","status":400,"title":"Bad Request"})
+CHECK - card size test: pod A stopped (exit 143): t08-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-55b12359","base":"b12359"}
+result path: first live delta written (12c2abb83316); the launcher pulls /workspace/out/tier-sweep.live/
+node v22.23.5, python 3.12.3, card: NVIDIA RTX A5000, 24564 MiB, 595.112.07, 8.6
+pod: 128 vCPU, 503 GB RAM, disk free 90G, rate $?/h, cap $1.75
+vulkan: no NVIDIA ICD file in the image; wrote one for the mounted driver /lib/x86_64-linux-gnu/libGLX_nvidia.so.0
+vulkan: NVIDIA RTX A5000, driver 595.112.07, 2 Vulkan device(s)
+vulkan: NOTE more than one Vulkan device; the engine uses the first, which must be the card (checked in each row)
+engine: the kit pins lamplight-55b12359 in this pod's Bob (Bob dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224 pins lamplight-55b12359)
+Bob 1.5.256 at dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224, engine pin MouseWurX/Lamplight lamplight-55b12359
+tool jobs per row: 12 job(s) x 3 run(s), then on stock llama.cpp b12359: cuda,vulkan
+tool job: repo-h-find-photo (first of 12 held-out repo jobs)
+throttle reasons field: clocks_event_reasons.active
+stock: llama-b12359-bin-ubuntu-cuda-12.8-x64.tar.gz checked and unpacked (248M)
+stock: llama-b12359-bin-ubuntu-vulkan-x64.tar.gz checked and unpacked (96M)
+t08-sim: simulated 8 GB: {"pid": 2808, "held_mib": 15924, "free_mib": 8189, "total_mib": 24114, "sim_mib": 8192.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA RTX A5000, 8192, 1
+t08-sim: Bob got ready (Gemma 4 E4B, set mid)
+t08-sim: vk-engine: /workspace/tier-work/home/brain-engine: backend vulkan; lamplight-vulkan.json yes; marker {"version":"lamplight-55b12359","base":"b12359"}
