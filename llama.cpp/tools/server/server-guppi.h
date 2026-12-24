@@ -55,6 +55,7 @@ struct guppi_live_in {
     int64_t rc_max_mib    = -1;    // and the size it was made with
     int64_t pin_home_mib  = -1;    // Lamplight 0423: expert tables in their own RAM now, -1 not loaded in pieces
     int64_t pin_mapped_mib = 0;    // and on the file's map
+    bool    pin_ready     = false; // Lamplight 0501: tables read back, waiting to be put in place
     int64_t write_steps   = 0;     // writing steps (small batches) since the last tick
     double  write_ms      = 0;     // their compute time, ms (the heat guard's own waits not counted)
 };

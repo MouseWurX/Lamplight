@@ -1845,6 +1845,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `common_init`.
 - **Tests:** none here (Windows only); the npc s2 rerun.
 
+### 0501-pin-live-swap: tables read back go in place without waiting for more room
+- **Where:** `include/llama.h` `llama_pin_live.ready`; `src/llama-context.cpp` `llama_pin_experts_live` (`r.ready`); `tools/server/server-guppi.h` `guppi_in.pin_ready`; `tools/server/server-context.cpp` `guppi_tick` input; `tools/server/server-guppi.cpp` the 0423 block (`in.pin_ready` -> `pin_live_mib = 1`); `src/llama-model.cpp` `pin_take_back` worker (`LLAMA_PIN_TEST_READ_MS`).
+- **Key:** none (follows 0423's `LLAMA_GUPPI_PIN_LIVE`). Test-only `LLAMA_PIN_TEST_READ_MS`.
+- **Words:** no change (same bytes).
+- **Tests:** `lamplight/tests/guppi.py` 0501 row.
+
 ### 0500-pinned-refused-honest: plain RAM handed back under the pinned name is counted as plain
 - **Where:** `src/llama-moe-cache.cpp` drive tier staging ring (`dr_stage_buf`, `dr_pinned`) and `rc_add_chunk` (`rc_pin_ok`, the "pinned / plain" count): `ggml_backend_buffer_get_type(buf) != host` -> refused.
 - **Key:** none (a fix).

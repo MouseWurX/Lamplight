@@ -7909,6 +7909,7 @@ llama_pin_live llama_pin_experts_live(llama_context * ctx, int64_t mib) {
     r.n_pieces   = st.n + rg_n;
     r.n_mapped   = st.n_mapped + rg_nr;
     r.copying    = st.copying;
+    r.ready      = st.copying && model.pin_swap_ready();
     snprintf(r.why, sizeof(r.why), "%s", why.c_str());
     return r;
 }
