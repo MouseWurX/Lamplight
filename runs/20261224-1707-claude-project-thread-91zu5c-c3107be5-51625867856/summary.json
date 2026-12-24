@@ -1,0 +1,83 @@
+{
+ "kit": "hy4",
+ "commit": "c3107be",
+ "llama.cpp": "3eb48dc",
+ "gpu": [
+  "NVIDIA L40S, 595.112.07, 46068 MiB, 8.9"
+ ],
+ "rows": {
+  "ks": {
+   "pass": true,
+   "lines": [
+    "PASS control: step 256 next to 512 ran (KLD 0.041796, same top word 94.691%)"
+   ]
+  },
+  "kc": {
+   "pass": true,
+   "lines": [
+    "PASS the reference's odds over 3072 words (KLD 0.042154, same top word 94.463%; passes under 0.0627 and over 92.0%)"
+   ]
+  },
+  "kv": {
+   "pass": true,
+   "lines": [
+    "PASS the reference's odds over 3072 words (KLD 0.037812, same top word 94.723%; passes under 0.0627 and over 92.0%)"
+   ]
+  },
+  "g1": {
+   "write": [
+    21.4,
+    22.9,
+    20.3
+   ],
+   "read": [
+    337,
+    592
+   ]
+  },
+  "n1": {
+   "write": [
+    21.5,
+    23.0,
+    20.4
+   ],
+   "read": [
+    329,
+    579
+   ]
+  },
+  "s5": {
+   "write": [
+    21.5,
+    22.9,
+    20.3
+   ],
+   "read": [
+    325,
+    611
+   ]
+  },
+  "v1": {
+   "write": [
+    13.3,
+    13.9,
+    13.1
+   ],
+   "read": [
+    294,
+    342
+   ]
+  },
+  "u1": {
+   "write": [
+    25.4,
+    26.7,
+    24.2
+   ],
+   "read": [
+    412,
+    685
+   ]
+  }
+ }
+}
