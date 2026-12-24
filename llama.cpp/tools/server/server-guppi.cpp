@@ -69,6 +69,25 @@ static std::string env_str(const char * k) {
     return v ? std::string(v) : std::string();
 }
 
+// Lamplight 0496: how much RAM the card's driver pins at most, MiB, -1 no known cap. On Windows the CUDA driver pins at
+// most half of the RAM (cudaMallocHost / cudaHostRegister refuse past it; NVIDIA forums), so the experts past that
+// half lie in plain RAM, which the in-graph lookup (0366) can't read at their host address. Tests set
+// LLAMA_GUPPI_TEST_PIN_CAP_MIB.
+static double guppi_pin_cap_mib(bool cuda) {
+    if (const char * t = getenv("LLAMA_GUPPI_TEST_PIN_CAP_MIB"); t != nullptr) {
+        return atof(t);
+    }
+#ifdef _WIN32
+    MEMORYSTATUSEX ms = {};
+    ms.dwLength = sizeof(ms);
+    if (cuda && GlobalMemoryStatusEx(&ms)) {
+        return ms.ullTotalPhys/2.0/1048576.0;
+    }
+#endif
+    (void) cuda;
+    return -1.0;
+}
+
 static bool env_on(const char * k) {
     const std::string v = env_str(k);
     return v == "1" || v == "on" || v == "true";
@@ -1827,7 +1846,19 @@ void guppi_plan_load(common_params & p) {
                                     " MiB more of the card free for the pinned reads (LLAMA_GUPPI_VK_PINNED_SPARE_MIB)");
                 }
             }
-            if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && p.moe_cache_cpu_share <= 0.0f &&
+            // Lamplight 0496: the in-graph lookup needs every expert in RAM pinned. npc (Dec 24, 5070 Ti, 32 GB, Mistral 5
+            // Nano WICK-2-R IQ2_XXS): 17160 MiB of experts in RAM, the driver pinned about half of the RAM, the rest went to
+            // plain RAM, and the lookup refused at blk.19 after the load. Other pinned memory (the upload ring, the
+            // host-side step buffer, ~1 GiB) counts against the cap too.
+            const double pin_cap = guppi_pin_cap_mib(!vk_dev);
+            const double pin_need = (double) exps_home_bytes/1048576.0 + 1024.0;
+            const bool pin_short = p.load_mode == LLAMA_LOAD_MODE_NONE && pin_cap >= 0 && pin_need > pin_cap;
+            if (pin_short && env_str("LLAMA_MOE_CACHE_IN_GRAPH").empty() && env_str("LLAMA_GUPPI_IN_GRAPH") != "0") {
+                notes.push_back("the in-graph lookup stays off: the driver pins at most " + std::to_string((int64_t) pin_cap) +
+                                " MiB of RAM (half of it on Windows) and the experts in RAM need " + std::to_string((int64_t) pin_need) +
+                                "; the pinned part still uploads at full speed (0496)");
+            }
+            if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && p.moe_cache_cpu_share <= 0.0f && !pin_short &&
                     env_str("LLAMA_MOE_CACHE_IN_GRAPH").empty() && env_str("LLAMA_GUPPI_IN_GRAPH") != "0") { // with PINNED=1 or -lm none
                 env_set("LLAMA_MOE_CACHE_IN_GRAPH", "1");
                 notes.push_back("LLAMA_MOE_CACHE_IN_GRAPH=1: the card plans the expert cache and copies its misses inside the graph "

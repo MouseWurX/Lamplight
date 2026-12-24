@@ -2398,8 +2398,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 pc.t    = t;
                 pc.buft = buft;
                 pc.own  = b;
-                if (const auto * w = ml.get_weight(ggml_get_name(t)); w != nullptr) {
-                    pc.idx  = w->idx;
+                if (const auto * w = ml.get_weight(ggml_get_name(t)); w != nullptr && w->offs % 32 == 0) {
+                    pc.idx  = w->idx; // the map starts on a page, so its tables sit as the file aligns them (GGUF: 32)
                     pc.offs = w->offs;
                 }
                 pimpl->pins.push_back(std::move(pc));
@@ -4929,6 +4929,9 @@ llama_model::pin_state_t llama_model::pin_state() const {
         const size_t n = ggml_nbytes(p.t);
         if (p.own != nullptr) {
             st.home += n;
+            if (p.offs != SIZE_MAX) {
+                st.movable += n;
+            }
         } else {
             st.mapped += n;
             st.n_mapped++;
@@ -5006,8 +5009,9 @@ size_t llama_model::pin_to_map(size_t bytes, std::string & why) {
         }
         const size_t n = ggml_nbytes(p.t);
         uint8_t * at = (uint8_t *) m.pin_maps[p.idx]->addr() + p.offs;
-        if (p.offs + n > m.pin_maps[p.idx]->size() || ((uintptr_t) at % 64) != 0) {
+        if (p.offs + n > m.pin_maps[p.idx]->size() || ((uintptr_t) at % 32) != 0) {
             p.offs = SIZE_MAX;
+            why = "a table lies past the file's end or off its alignment on the map: it stays";
             continue;
         }
         // the same bytes as the file (nothing changed them at load): the first and last pages
