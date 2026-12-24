@@ -29,6 +29,93 @@
      "content": ""
     }
    ]
+  },
+  "P1": {
+   "meta": "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1 | -fa on -c 32768 -ub 1024 -b 1024",
+   "steps": [
+    {
+     "name": "short",
+     "prompt_n": 27,
+     "n": 256,
+     "secs": 1.9,
+     "reasoning": "Here's a thinking process to fulfill the request:\n1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each.\n2.  **Select Three European Rivers (Variety is good):**\n    *   *Option 1:* Danube (Very famous, long, crosses many countries).\n    *   *Option 2:* Rhine (Crucial for trade, historically significant).\n    *   *Option 3:* Volga (Longest in Europe, major cultural/historical importance).\n    *   *(Self-Correction/Alternative Check: Seine, Thames, Po, etc., are also good, but the chosen three offer broad geographical and historical scope.)*\n3.  **Determine a Unique Fact for Each River:**\n    *   **Danube:** Needs a fact about its length, its path, or its cultural significance. *Fact idea: It flows through the most countries in Europe.*\n    *   **Rhine:** Needs a fact about its function or history. *Fact idea: It is one of Europe's most important commercial shipping routes.*\n    *   **Volga:** Needs a fact about its size or origin. *Fact idea: It is",
+     "content": ""
+    },
+    {
+     "name": "long3k",
+     "prompt_n": 3291,
+     "n": 256,
+     "secs": 2.5,
+     "reasoning": "*   **Analyze the Request:** The user has provided a long list of repetitive lines (lines 1-139) and then explicitly instructed me to \"Ignore the lines above.\" The final instruction is to explain what a compiler does in two sentences.\n\n*   **Define \"Compiler\":** A compiler is a program that translates source code written in a high-level programming language (like C, Java, Python, etc.) into low-level code (like machine code or assembly code) that a computer's processor can execute.\n\n*   **Draft the explanation (Sentence 1):** Focus on the translation process (source to machine code).\n*   **Draft the explanation (Sentence 2):** Focus on the result/output (executable program/efficiency/optimization).\n\n*   **Review and Refine:** Ensure the explanation is clear and concise and meets the two-sentence constraint.\n\n*   *Self-Check:* The request is simple and the instruction is clear. The irrelevant data (the list of lines) must be ignored.\n\n*   *Final Output Generation.*",
+     "content": "A compiler is a program that translates source code written in a high-level programming language, such as C or Java, into low-level"
+    },
+    {
+     "name": "long6k",
+     "prompt_n": 6299,
+     "n": 256,
+     "secs": 2.3,
+     "reasoning": "Here's a thinking process to arrive at the answer:\n\n1.  **Analyze the Request:** The user has provided a massive list of lines (1 to 259). The lines all contain the exact same information: \"the river [X flows north past the town of Oldbridge.\" The user asks two specific questions:\n    *   \"Which town do the rivers flow?\"\n    *   \"List the numbers of the first three lines.\"\n\n2.\n3.  **Identify the Town:** I need to scan the provided text to find the name of the town mentioned in the lines.\n    *   The text states: \"...flows past the town of **Oldbridge**.\n    *   *Conclusion:* The town is Oldbridge.\n\n4.\n5.  **Identify the First Three Lines:** I need to look at the beginning of the list.\n    *   Line 1: \"Line 1: the river number 1 flows...\"\n    *   Line 2: \"Line 2: the river number 2...\"\n    *   Line 3: \"Line 3: the river number 3...\"\n    *   *Conclusion:* The first three lines are Line ",
+     "content": ""
+    }
+   ]
+  },
+  "P2": {
+   "meta": "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1 | -fa on -c 32768 -ub 2048 -b 2048",
+   "steps": [
+    {
+     "name": "short",
+     "prompt_n": 27,
+     "n": 256,
+     "secs": 1.9,
+     "reasoning": "Here's a thinking process to fulfill the request:\n1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each.\n2.  **Select Three European Rivers (Variety is good):**\n    *   *Option 1:* Danube (Very famous, long, crosses many countries).\n    *   *Option 2:* Rhine (Crucial for trade, historically significant).\n    *   *Option 3:* Volga (Longest in Europe, major cultural/historical importance).\n    *   *(Self-Correction/Alternative Check: Seine, Thames, Po, etc., are also good, but the chosen three offer broad geographical and historical scope.)*\n3.  **Determine a Unique Fact for Each River:**\n    *   **Danube:** Needs a fact about its length, its path, or its cultural significance. *Fact idea: It flows through the most countries in Europe.*\n    *   **Rhine:** Needs a fact about its function or history. *Fact idea: It is one of Europe's most important commercial shipping routes.*\n    *   **Volga:** Needs a fact about its size or origin. *Fact idea: It is",
+     "content": ""
+    },
+    {
+     "name": "long3k",
+     "prompt_n": 3291,
+     "n": 256,
+     "secs": 2.4,
+     "reasoning": "The user has provided a list of lines, each stating a repetitive sentence: \"the river [X flows north past the town of Oldbridge and the mill and the mill.\n\nThe user asks for a summary of what a compiler does.\n\nThe user is asking for a compiler.\n\nThe user is asking for the mill.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nLine \n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.",
+     "content": ""
+    },
+    {
+     "name": "long6k",
+     "prompt_n": 6299,
+     "n": 256,
+     "secs": 2.3,
+     "reasoning": "The user has provided a list of lines, each stating a river number and a description of the river's flow. The request asks for the town that the first three lines flow past.\n\nThe first three lines are:\nLine 1: \"the river number 1 flows north flows north past the town of Oldbridge flows north past the town of Oldbridge and the mill.\n\nThe town mentioned in the first line is \"Oldbridge\".\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe mill.\n\nThe",
+     "content": ""
+    }
+   ]
+  },
+  "P8": {
+   "meta": "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1 | -fa on -c 32768 -ub 8192 -b 8192",
+   "steps": [
+    {
+     "name": "short",
+     "prompt_n": 27,
+     "n": 256,
+     "secs": 1.8,
+     "reasoning": "Here's a thinking process to fulfill the request:\n1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each.\n2.  **Select Three European Rivers (Variety is good):**\n    *   *Option 1:* Danube (Very famous, long, crosses many countries).\n    *   *Option 2:* Rhine (Crucial for trade, historically significant).\n    *   *Option 3:* Volga (Longest in Europe, major cultural/historical importance).\n    *   *(Self-Correction/Alternative Check: Seine, Thames, Po, etc., are also good, but the chosen three offer broad geographical and historical scope.)*\n3.  **Determine a Unique Fact for Each River:**\n    *   **Danube:** Needs a fact about its length, its path, or its cultural significance. *Fact idea: It flows through the most countries in Europe.*\n    *   **Rhine:** Needs a fact about its function or history. *Fact idea: It is one of Europe's most important commercial shipping routes.*\n    *   **Volga:** Needs a fact about its size or origin. *Fact idea: It is",
+     "content": ""
+    },
+    {
+     "name": "long3k",
+     "prompt_n": 3291,
+     "n": 256,
+     "secs": 2.5,
+     "reasoning": "The user has provided a list of lines, each containing a repetitive sentence: \"the river [N flows north past the river flows north past the town of Oldbridge and the mill.\n\nThe user asks for a short sentence that describes what a compiler does.\n\nThe user asks for the mill.\n\nThe user.\n\nThe user.\n\nThe river.\n\nThe user.\n\nThe mill.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\nThe user.\n\n",
+     "content": ""
+    },
+    {
+     "name": "long6k",
+     "prompt_n": 6299,
+     "n": 5,
+     "secs": 0.5,
+     "reasoning": "",
+     "content": "19.\n\n"
+    }
+   ]
   }
  },
  "bad": []

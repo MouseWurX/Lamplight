@@ -12,3 +12,36 @@ PASS = every row ran; read the replies for broken words.
   long6k (6299 in, 256 out, 2.3 s, md5 a618a13a)
     thinking: Here's a thinking process to arrive at the desired output:  1.  **Analyze the Request:** The user has provided a massive list of lines (1 to 259). The instruction is to "Ignore the lines above. Which town do the rivers flow past. Then list the numbers of the first three lines."  2.  **Examine the In
     answer:   
+
+== P1 (LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1 | -fa on -c 32768 -ub 1024 -b 1024)
+  short (27 in, 256 out, 1.9 s, md5 862c9148)
+    thinking: Here's a thinking process to fulfill the request: 1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each. 2.  **Select Three European Rivers (Variety is good):**     *   *Option 1:* Danube (Very famous, long, crosses many countries).     *   *Opti
+    answer:   
+  long3k (3291 in, 256 out, 2.5 s, md5 22315af8)
+    thinking: *   **Analyze the Request:** The user has provided a long list of repetitive lines (lines 1-139) and then explicitly instructed me to "Ignore the lines above." The final instruction is to explain what a compiler does in two sentences.  *   **Define "Compiler":** A compiler is a program that translat
+    answer:   A compiler is a program that translates source code written in a high-level programming language, such as C or Java, into low-level
+  long6k (6299 in, 256 out, 2.3 s, md5 231ded97)
+    thinking: Here's a thinking process to arrive at the answer:  1.  **Analyze the Request:** The user has provided a massive list of lines (1 to 259). The lines all contain the exact same information: "the river [X flows north past the town of Oldbridge." The user asks two specific questions:     *   "Which tow
+    answer:   
+
+== P2 (LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1 | -fa on -c 32768 -ub 2048 -b 2048)
+  short (27 in, 256 out, 1.9 s, md5 862c9148)
+    thinking: Here's a thinking process to fulfill the request: 1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each. 2.  **Select Three European Rivers (Variety is good):**     *   *Option 1:* Danube (Very famous, long, crosses many countries).     *   *Opti
+    answer:   
+  long3k (3291 in, 256 out, 2.4 s, md5 45432e91)
+    thinking: The user has provided a list of lines, each stating a repetitive sentence: "the river [X flows north past the town of Oldbridge and the mill and the mill.  The user asks for a summary of what a compiler does.  The user is asking for a compiler.  The user is asking for the mill.  The user.  The user.
+    answer:   
+  long6k (6299 in, 256 out, 2.3 s, md5 6688e4cc)
+    thinking: The user has provided a list of lines, each stating a river number and a description of the river's flow. The request asks for the town that the first three lines flow past.  The first three lines are: Line 1: "the river number 1 flows north flows north past the town of Oldbridge flows north past th
+    answer:   
+
+== P8 (LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1 | -fa on -c 32768 -ub 8192 -b 8192)
+  short (27 in, 256 out, 1.8 s, md5 862c9148)
+    thinking: Here's a thinking process to fulfill the request: 1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each. 2.  **Select Three European Rivers (Variety is good):**     *   *Option 1:* Danube (Very famous, long, crosses many countries).     *   *Opti
+    answer:   
+  long3k (3291 in, 256 out, 2.5 s, md5 61f0f7dc)
+    thinking: The user has provided a list of lines, each containing a repetitive sentence: "the river [N flows north past the river flows north past the town of Oldbridge and the mill.  The user asks for a short sentence that describes what a compiler does.  The user asks for the mill.  The user.  The user.  The
+    answer:   
+  long6k (6299 in, 5 out, 0.5 s, md5 7d58f9db)
+    thinking: 
+    answer:   19.  
