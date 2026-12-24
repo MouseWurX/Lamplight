@@ -16,3 +16,5 @@ tool jobs per row: 12 job(s) x 3 run(s), then on stock llama.cpp b12359: cuda,vu
 tool job: repo-h-find-photo (first of 12 held-out repo jobs)
 throttle reasons field: clocks_event_reasons.active
 stock: llama-b12359-bin-ubuntu-cuda-12.8-x64.tar.gz checked and unpacked (248M)
+stock: llama-b12359-bin-ubuntu-vulkan-x64.tar.gz checked and unpacked (96M)
+t08-sim: simulated 8 GB: {"pid": 2808, "held_mib": 15924, "free_mib": 8189, "total_mib": 24114, "sim_mib": 8192.0, "other_mib": 1.0}; Bob's nvidia-smi says: NVIDIA RTX A5000, 8192, 1
