@@ -511,6 +511,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0477 rollback-slots | chats that share a step can always take their guesses back (on) | - | on | - | all | card | upstream | next only |
 | 0478 guesser-room | the plan counts the guesser's hidden rows and draft head (on) | `LLAMA_DRAFT_HEAD=full` | on | - | all | card | Lamplight | next only |
 | 0481 old-paths | test tools and the stockrace kit find the code root after 0452 (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
+| 0487 dory2 | NVIDIA's looped Dory 2.0 | `--override-kv` | on for that brain's files | - | CPU, CUDA, Vulkan | card | upstream #32766 | next only |
+| 0488 dory2-lab | imatrix covers every Dory 2.0 matrix, over all loops | - | on | - | all | card | Lamplight | next only |
+| 0489 dory2-bench | Dory 2.0 test kit for a rented card (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 
 ## Removed patches
 

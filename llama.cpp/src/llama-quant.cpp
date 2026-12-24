@@ -3213,7 +3213,7 @@ static void init_quantize_state_counters(quantize_state_impl & qs, std::vector<t
     }
 
     qs.n_ffn_down = qs.n_ffn_gate = qs.n_ffn_up = (int)qs.model.hparams.n_layer_all;
-    if (qs.model.arch == LLM_ARCH_DORY) {
+    if (qs.model.arch == LLM_ARCH_DORY || qs.model.arch == LLM_ARCH_DORY2) {
         // The mixed recipe counts physical FFNs, not recurrent cache slots.
         qs.n_ffn_down = qs.n_ffn_gate = qs.n_ffn_up = 0;
         for (const auto & tm : metadata) {

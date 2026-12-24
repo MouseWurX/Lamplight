@@ -86,6 +86,10 @@ private:
     int32_t                                 m_n_layer_nextn = 0;
     std::vector<char>                       m_src1_data;
     std::vector<char>                       m_ids; // the expert ids from ggml_mul_mat_id
+    // Lamplight 0487: the looped layers of Dory 2.0 count every loop, so its chunks are counted on the first layer
+    bool counts_chunks(const std::string & name) const {
+        return name.rfind("blk.0.", 0) == 0 || m_stats.count("state_update.weight") == 0;
+    }
     int32_t e_chunk_size() const {
         return m_chunk_size > 0 ? m_chunk_size : m_params.n_ctx / m_params.n_parallel;
     }
@@ -562,6 +566,7 @@ bool IMatrixCollector::collect_imatrix(struct ggml_tensor * t, bool ask, void * 
 
     const struct ggml_tensor * src0 = t->src[0];
     const struct ggml_tensor * src1 = t->src[1];
+    if (src0 == nullptr) { return false; } // Lamplight 0487: Dory 2.0's graph has nodes without a source (arange)
     std::string wname = filter_tensor_name(src0->name);
 
     const int32_t chunk_size = m_params.n_ctx / m_params.n_parallel;
@@ -571,11 +576,16 @@ bool IMatrixCollector::collect_imatrix(struct ggml_tensor * t, bool ask, void * 
     if (ask) {
         if (t->op == GGML_OP_MUL_MAT_ID) { return true; } // collect all indirect matrix multiplications
         if (t->op != GGML_OP_MUL_MAT) { return false; }
+        // Lamplight 0487: Dory 2.0's loop conditioning reads one row per batch and per loop, and part of it is outside the layers
+        const bool is_loop      = wname.rfind("loop_", 0) == 0 || wname == "state_update.weight";
+        const bool is_loop_cond = (is_loop && wname != "state_update.weight") ||
+            string_ends_with(wname, ".loop_gamma.weight") || string_ends_with(wname, ".loop_beta.weight") ||
+            string_ends_with(wname, ".loop_gate.weight")  || string_ends_with(wname, ".loop_adapter_gate.weight");
         // why are small batches ignored (<16 tokens)?
-        if (src1->ne[1] < 16 || src1->type != GGML_TYPE_F32) { return false; }
+        if ((src1->ne[1] < 16 && !is_loop_cond) || src1->type != GGML_TYPE_F32) { return false; }
         const bool is_output = wname == "output.weight" || wname == "token_embd.weight" || wname == "nextn.post_projection.weight";
         const bool is_nextn  = wname == "nextn.pre_projection.weight";
-        if (!(wname.substr(0, 4) == "blk." || (m_params.process_output && is_output) || (m_params.load_mtp && is_nextn))) { return false; }
+        if (!(wname.substr(0, 4) == "blk." || is_loop || (m_params.process_output && is_output) || (m_params.load_mtp && is_nextn))) { return false; }
 
         return true;
     }
@@ -673,7 +683,7 @@ bool IMatrixCollector::collect_imatrix(struct ggml_tensor * t, bool ask, void * 
 
         for (int64_t ex = 0; ex < n_as; ++ex) {
             const int32_t n_chunk = rows_to_chunks(e.counts[ex], chunk_size);
-            if (n_chunk > m_last_chunk) {
+            if (n_chunk > m_last_chunk && counts_chunks(wname)) {
                 const int32_t chunk_step = n_chunk - m_last_chunk;
                 m_last_chunk = n_chunk;
                 if ((m_last_chunk % m_params.n_out_freq) / chunk_step == 0) {
@@ -742,7 +752,7 @@ bool IMatrixCollector::collect_imatrix(struct ggml_tensor * t, bool ask, void * 
         for (size_t i = 0; i < e.counts.size(); ++i) {
             e.counts[i] += ggml_nrows(src1) / n_mat;
             const int32_t n_chunk = rows_to_chunks(e.counts[i], chunk_size);
-            if (n_chunk > m_last_chunk) {
+            if (n_chunk > m_last_chunk && counts_chunks(wname)) {
                 const int32_t chunk_step = n_chunk - m_last_chunk;
                 m_last_chunk = n_chunk;
                 if ((m_last_chunk % m_params.n_out_freq) / chunk_step == 0) {
@@ -1144,6 +1154,7 @@ bool IMatrixCollector::load_imatrix(const char * file_name) {
     // Calculate the last chunk count
     int64_t max_count = 0;
     for (const auto & stats : m_stats) {
+        if (!counts_chunks(stats.first)) { continue; }
         for (int64_t count : stats.second.counts) {
             if (count > max_count) {
                 max_count = count;

@@ -56,6 +56,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_clip(params);
         case LLM_ARCH_DORY:
             return new llama_model_dory(params);
+        case LLM_ARCH_DORY2:
+            return new llama_model_dory2(params);
         case LLM_ARCH_LLAMA:
             return new llama_model_llama(params);
         case LLM_ARCH_LLAMA4:
@@ -2096,10 +2098,17 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
         // generic pass: load optional per-tensor/per-expert ".scale" tensors (e.g. NVFP4 scale2)
         // this avoids having to add scale loading to every architecture
-        for (int i = 0; i < n_layer_all; ++i) {
-            auto & layer = layers[i];
+        std::vector<int> first(n_layer_physical, -1);
+        for (int il = 0; il < n_layer_all; ++il) {
+            auto & layer = layers[il];
+            const int i = layer_physical(il);
+            if (first[i] >= 0) {
+                layer = layers[first[i]];
+                continue;
+            }
+            first[i] = il;
 
-            if (hparams.has_kv(i)) {
+            if (hparams.has_kv(il)) {
                 layer.k_cache_s = create_tensor(tn(LLM_TENSOR_ATTN_K, "k_scale", i), {1}, TENSOR_NOT_REQUIRED);
                 layer.v_cache_s = create_tensor(tn(LLM_TENSOR_ATTN_V, "v_scale", i), {1}, TENSOR_NOT_REQUIRED);
 
@@ -4101,8 +4110,11 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         // the local layers keep a SWA KV cache and a conv state, the global layers a full KV cache
                         filter_attn = [&](uint32_t)    { return true; };
                         filter_recr = [&](uint32_t il) { return hparams.is_recr(il); };
-                    } else if (arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE) {
+                    } else if (arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE || arch == LLM_ARCH_DORY2) {
                         filter_attn = [&](uint32_t il) {
+                            if (arch == LLM_ARCH_DORY2 && static_cast<const llama_model_dory2 &>(*this).cache_layer[il] != (int) il) {
+                                return false;
+                            }
                             return !hparams.is_recr(il) && hparams.n_ff(il) == 0;
                         };
                         filter_recr = [&](uint32_t il) {
@@ -4491,6 +4503,7 @@ const char * llama_model_decision_label(const struct llama_model * model, uint32
 llama_rope_type llama_model_rope_type(const llama_model * model) {
     switch (model->arch) {
         // these models do not use RoPE
+        case LLM_ARCH_DORY2:
         case LLM_ARCH_CLIP:
         case LLM_ARCH_GPT2:
         case LLM_ARCH_GPTJ:

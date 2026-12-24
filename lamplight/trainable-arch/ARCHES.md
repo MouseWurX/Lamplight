@@ -178,3 +178,4 @@
 | `ricursive` | UNPROVEN | - | dense |  | transformers has no class for RicursiveForCausalLM |
 | `inkling2` | NO CONVERTER | - | ? (not in gguf-py) |  | no HF to GGUF converter in Lamplight: GGUFs come from elsewhere |
 | `inkling2_loop` | NO CONVERTER | - | ? (not in gguf-py) |  | no HF to GGUF converter in Lamplight: GGUFs come from elsewhere |
+| `dory2` | NEAR-EXACT | Dory2ForCausalLM | dense | ssm_a = -exp(A_log), conv1d squeezed | real release, by hand (0489): same as NVIDIA's GGUF bit for bit, ssm_a within 1.2e-7 |

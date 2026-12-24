@@ -1664,6 +1664,9 @@ static ggml_openvino_op_support is_op_supported_case(const ggml_tensor * op) {
         //     // CVS-186471
         //     return true;
         // }
+        if (op->src[0]->ne[0] != op->src[2]->ne[0]) {
+            return {false, "GATED_DELTA_NET with unequal key/value widths is not supported"};
+        }
         if (op->src[2]->op == GGML_OP_PERMUTE) {
             return {false, "GATED_DELTA_NET with PERMUTE src2 is not supported"};
         }
