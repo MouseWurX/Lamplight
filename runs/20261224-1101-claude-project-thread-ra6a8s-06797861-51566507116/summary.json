@@ -43,6 +43,15 @@
     "PASS imatrix: an entry for each of the 467 matrices (0 missing [])",
     "PASS imatrix: every loop is summed (1024 rows in an input layer, 4096 in state_update)"
    ]
+  },
+  "qc": {
+   "pass": true,
+   "exit": "0",
+   "lines": [
+    "PASS quantize: every matrix kind takes its own type ([])",
+    "PASS quantize: norms, biases and conv kernels stay F32 ([])",
+    "PASS the mixed file scores against the full one (KLD 0.01099, same top word 94.559%)"
+   ]
   }
  }
 }
