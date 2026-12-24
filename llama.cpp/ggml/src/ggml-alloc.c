@@ -1477,6 +1477,19 @@ size_t ggml_gallocr_get_plan_size(ggml_gallocr_t galloc, int buffer_id) {
     return res;
 }
 
+// Lamplight 0511
+ggml_backend_buffer_t ggml_gallocr_get_chunk(ggml_gallocr_t galloc, int buffer_id, int chunk, size_t * plan_size) {
+    GGML_ASSERT(buffer_id >= 0 && buffer_id < galloc->n_buffers);
+    struct ggml_dyn_tallocr * talloc = galloc->buf_tallocs[buffer_id];
+    if (plan_size != NULL) {
+        *plan_size = talloc != NULL ? ggml_dyn_tallocr_max_size(talloc, chunk) : 0;
+    }
+    if (galloc->buffers[buffer_id] == NULL || chunk < 0 || chunk >= GGML_VBUFFER_MAX_CHUNKS) {
+        return NULL;
+    }
+    return galloc->buffers[buffer_id]->chunks[chunk];
+}
+
 size_t ggml_gallocr_get_buffer_size(ggml_gallocr_t galloc, int buffer_id) {
     GGML_ASSERT(buffer_id >= 0 && buffer_id < galloc->n_buffers);
 

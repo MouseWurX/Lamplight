@@ -377,6 +377,8 @@ extern "C" {
     GGML_API void                       ggml_backend_buft_free_alloc_from(ggml_backend_buffer_type_t buft);
     // Lamplight 0048: the bytes of the backend's compute buffer the current graph uses, counted from its start
     GGML_API size_t                     ggml_backend_sched_get_plan_size(ggml_backend_sched_t sched, ggml_backend_t backend);
+    // Lamplight 0511: ggml_gallocr_get_chunk of the backend's compute buffer
+    GGML_API ggml_backend_buffer_t      ggml_backend_sched_get_chunk(ggml_backend_sched_t sched, ggml_backend_t backend, int chunk, size_t * plan_size);
 
     // Lamplight 0416: a second scheduler for small graphs of the same backends, which keeps its last graph ready to run
     // again. It has no memory of its own: its graphs lie in the owner's compute buffers (ggml_gallocr_set_owner), so the

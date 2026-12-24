@@ -73,7 +73,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
 - [Brain families and file types](#brain-families-and-file-types) (36)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (78)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (79)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (25)
 - [Server and API](#server-and-api) (54)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
@@ -273,6 +273,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0438 expert-tiles | off unless GGML_CUDA_EXPERT_TILES=1. While reading a prompt on CUDA, the work on an expert's words is cut into tiles; the leftover tile of... | `GGML_CUDA_EXPERT_TILES=1` | off | - | all | card | upstream #34805 | next only |
 | 0472 minicpm5-moe | MiniCPM5 MoE | - | ? | - | all | not on a card yet | upstream #32644, #35397, #35450 | not in a commit (notes only) |
 | 0500 pinned-refused-honest | plain RAM handed back under the pinned name is counted as plain | - | on | - | all | tests only (no card noted) | Lamplight | next only |
+| 0511 moe-scratch-lend | the working memory only big reading steps use holds experts while writing | `LLAMA_MOE_CACHE_SCRATCH=1`, `LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB` | off | - | all | tests only (no card noted) | upstream #33473 (idea) | next only |
 
 ## Chat memory (KV cache) and context
 

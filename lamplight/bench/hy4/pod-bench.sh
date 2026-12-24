@@ -15,6 +15,7 @@
 #   ks  llama.cpp next to itself with only the reading step changed (512, 256): this brain's own rounding on this card;
 #       run it before kc and kv, which then pass within 1.5 times of it (0510)
 #   n1  g1 with one chat slot, as u1 runs     s5  g1 reading in steps of 512: what a bigger expert cache gives to writing
+#   sl  g1 with the reading memory lent to the expert cache while writing (0511)     vl  v1 with the same
 #   v2  v1 leaving only 512 MiB for the Vulkan driver's share (0392 found that share on Windows)
 # HY4_QUANT=Q4_K_M (133.5 GB: Standin-Disk: 220, H4_NEED_GIB=110) is the file Strata's published numbers use.
 set -uo pipefail
@@ -26,7 +27,7 @@ HY4_QUANT="${HY4_QUANT:-IQ2_M}"
 HF="${HY4_HF:-https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF/resolve/317f5cdf295aa5651bc3a64958ebbffcc6d5282b}"
 UP_REF="${UP_REF:-3eb48dc7ea7bfedc76724ce88c37ac02825f268d}"   # the whole id: GitHub gives no commit for a short one
 ASKED=$(printf '%s\n' ${RUNS_LIST:-} | grep -v '^kit:' | tr '\n' ' ')
-H4_ROWS="${H4_ROWS:-${ASKED:-tc ks kc g1 u1 n1 d7 dq gp pc tv kv gc v1 dv vp d3 s5 v2 gb}}"
+H4_ROWS="${H4_ROWS:-${ASKED:-tc ks kc g1 sl u1 n1 d7 dq gp pc tv kv gc v1 vl dv vp d3 s5 v2 gb}}"
 echo "hy4 kit start $(date -u +%FT%TZ)"
 PIDS=(); SP=""
 cleanup() { [ -n "$SP" ] && kill "$SP" 2>/dev/null; for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
@@ -179,6 +180,8 @@ for r in $H4_ROWS; do
   gb) run gb "$LC" "LLAMA_GUPPI=1 LLAMA_GUPPI_CUDA_BORROW=1" -lv 4 ;;
   n1) run n1 "$LC" "LLAMA_GUPPI=1" -lv 4 -np 1 ;;
   s5) run s5 "$LC" "LLAMA_GUPPI=1" -lv 4 -ub 512 ;;
+  sl) run sl "$LC" "LLAMA_GUPPI=1 LLAMA_MOE_CACHE_SCRATCH=1" -lv 4 ;;
+  vl) run vl "$LV" "LLAMA_GUPPI=1 LLAMA_MOE_CACHE_SCRATCH=1" -lv 4 ;;
   d7) guess d7 "$LC" 7 ;;
   d3) guess d3 "$LC" 3 ;;
   dq) guess dq "$LC" 7 --spec-draft-p-min 0.5 ;;

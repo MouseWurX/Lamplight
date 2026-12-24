@@ -2552,6 +2552,11 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
     ggml_tensor * res = slots == nullptr ?
         ggml_mul_mat_id(ctx0, w, cur_mm, ids) :
         ggml_mul_mat_id(ctx0, cached ? moe_cache->get_experts(w) : w, cur_mm, slots);
+    if (slots != nullptr && cached) {
+        if (ggml_backend_t where = moe_cache->scratch_matmul_backend(w)) {
+            ggml_backend_sched_set_tensor_backend(sched, res, where); // Lamplight 0511
+        }
+    }
 
     if (prec_policy) {
         prec_policy->apply(res);
@@ -3771,19 +3776,22 @@ void llm_graph_context::place_kq_mask(const llm_attn_mask & m) const {
 // Lamplight 0366: before each graph, the side that looks up the MoE cache in it (the card or the host) gets the cache's state
 class llm_graph_input_moe_cache : public llm_graph_input_i {
 public:
-    llm_graph_input_moe_cache(llama_moe_cache * mc, bool in_graph) : mc(mc), in_graph(in_graph) {}
+    llm_graph_input_moe_cache(llama_moe_cache * mc, bool in_graph, bool scratch) : mc(mc), in_graph(in_graph), scratch(scratch), scratch_gen(mc->scratch_gen()) {}
 
     void set_input(const llama_ubatch * ubatch) override {
         GGML_UNUSED(ubatch);
+        mc->scratch_run(scratch); // Lamplight 0511
         mc->in_graph_sync(in_graph);
     }
 
     bool can_reuse(const llm_graph_params & params) override {
-        return mc->in_graph_wanted(params.ubatch.n_tokens, params.cparams.cb_eval != nullptr) == in_graph;
+        return mc->in_graph_wanted(params.ubatch.n_tokens, params.cparams.cb_eval != nullptr) == in_graph && mc->scratch_gen() == scratch_gen;
     }
 
     llama_moe_cache * mc;
     bool in_graph;
+    bool scratch;         // Lamplight 0511: the graph reads the slots in the working memory
+    uint64_t scratch_gen;
 };
 
 llm_graph_moe_cache_slots llm_graph_context::build_moe_cache_slots(
@@ -3802,7 +3810,8 @@ llm_graph_moe_cache_slots llm_graph_context::build_moe_cache_slots(
     const bool in_graph = moe_cache->in_graph_wanted(ubatch.n_tokens, cparams.cb_eval != nullptr);
     if (!moe_in_graph_input) {
         moe_in_graph_input = true;
-        res->add_input(std::make_unique<llm_graph_input_moe_cache>(const_cast<llama_moe_cache *>(moe_cache), in_graph));
+        const bool scratch = moe_cache->scratch_build(ubatch.n_tokens); // Lamplight 0511
+        res->add_input(std::make_unique<llm_graph_input_moe_cache>(const_cast<llama_moe_cache *>(moe_cache), in_graph, scratch));
         std::vector<ggml_tensor *> none;
         moe_cache->in_graph_lookup(ctx0, true, -1, nullptr, none); // a new graph: no plan before this one
     }
