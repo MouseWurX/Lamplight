@@ -37,6 +37,7 @@ toy-cu: exit 1, 18 FAIL lines
   FAIL server, 1 chat(s), split, dflash2, guesser split: drafts, one card's words (0 drafted; no answer can_seq_rmP13llama_context+0x1da)[0x7471020e6a1a]
   FAIL server, 1 chat(s), split, dspark, guesser split: drafts, one card's words (0 drafted; no answer can_seq_rmP13llama_context+0x1da)[0x7b0719893a1a]
   FAIL server, 1 chat(s), split, dspark-d2t, guesser split: drafts, one card's words (0 drafted; no answer can_seq_rmP13llama_context+0x1da)[0x754601775a1a]
+arch-cu: ok, 0 FAIL lines
 
 checks: cu-tg: did not start: /workspace/w/b-cu/bin/libggml-base.so.1(ggml_abort+0x15b)[0x7459449ee4cb]
 checks: vk-tg: did not start: /workspace/w/b-vk/bin/libggml-base.so.1(ggml_abort+0x15b)[0x735668f134cb]
