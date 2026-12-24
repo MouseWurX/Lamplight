@@ -52,6 +52,19 @@
     "PASS quantize: norms, biases and conv kernels stay F32 ([])",
     "PASS the mixed file scores against the full one (KLD 0.01099, same top word 94.559%)"
    ]
+  },
+  "wc": {
+   "pass": true,
+   "exit": "0",
+   "lines": [
+    "PASS 2 loops: llama-server answers",
+    "     short: 15 words read at 201/s, written at 67.7/s; reference 201/s, 67.3/s",
+    "PASS 2 loops, short: the reference's words (all the same)",
+    "     story: 9 words read at 134/s, written at 67.5/s; reference 133/s, 67.4/s",
+    "PASS 2 loops, story: the reference's words (all the same)",
+    "     long: 11597 words read at 5209/s, written at 65.2/s; reference 5524/s, 65.1/s",
+    "PASS 2 loops, long: the reference's words (all the same)"
+   ]
   }
  }
 }
