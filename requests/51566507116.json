@@ -1,0 +1,13 @@
+{
+ "run": "51566507116",
+ "branch": "claude/project-thread-ra6a8s",
+ "ref": "06797861ad12ca53a663e0bc9e8425d809cf1525",
+ "runs": "kit:dory2",
+ "rows": "",
+ "cap": 1.5,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "cloud",
+ "card": "a5000|3090|4090@1.5",
+ "queued": "2026-12-24T11:00:53.712524+00:00"
+}
