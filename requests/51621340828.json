@@ -1,0 +1,14 @@
+{
+ "run": "51621340828",
+ "branch": "claude/project-thread-8ckx7e-g4cu",
+ "ref": "51ea69d7209587b8fba4c4806ac45c1edf790f41",
+ "runs": "kit:gemma4cu OPS",
+ "rows": "",
+ "cap": 1.0,
+ "cap_set": true,
+ "max_price": 0.0,
+ "where": "auto",
+ "card": "a5000|3090|4090@1",
+ "disk": 0,
+ "queued": "2026-12-24T16:31:56.413900+00:00"
+}
