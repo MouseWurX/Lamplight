@@ -249,6 +249,16 @@ ggml_backend_buffer_t ggml_backend_buffer_init(
     return buffer;
 }
 
+// Lamplight 0511
+ggml_backend_buffer_t ggml_backend_buffer_new_alias(ggml_backend_buffer_t buffer, enum ggml_backend_buffer_usage usage) {
+    GGML_ASSERT(buffer);
+    struct ggml_backend_buffer_i iface = buffer->iface;
+    iface.free_buffer = NULL;
+    ggml_backend_buffer_t res = ggml_backend_buffer_init(buffer->buft, iface, buffer->context, buffer->size);
+    res->usage = usage;
+    return res;
+}
+
 const char * ggml_backend_buffer_name(ggml_backend_buffer_t buffer) {
     return ggml_backend_buft_name(ggml_backend_buffer_get_type(buffer));
 }

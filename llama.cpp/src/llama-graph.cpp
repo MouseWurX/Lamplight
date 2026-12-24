@@ -2552,11 +2552,6 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
     ggml_tensor * res = slots == nullptr ?
         ggml_mul_mat_id(ctx0, w, cur_mm, ids) :
         ggml_mul_mat_id(ctx0, cached ? moe_cache->get_experts(w) : w, cur_mm, slots);
-    if (slots != nullptr && cached) {
-        if (ggml_backend_t where = moe_cache->scratch_matmul_backend(w)) {
-            ggml_backend_sched_set_tensor_backend(sched, res, where); // Lamplight 0511
-        }
-    }
 
     if (prec_policy) {
         prec_policy->apply(res);
