@@ -30,7 +30,12 @@
 #include "ggml.h"
 #include "ggml-cpp.h"
 
+#include "ggml-alloc.h"
+
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <cassert>
 #include <cfloat>
 #include <cstdint>
@@ -1465,6 +1470,30 @@ struct llama_model::impl {
     // contexts where the model tensors metadata is stored as well as the corresponding buffers:
     std::vector<std::pair<ggml_context_ptr, std::vector<ggml_backend_buffer_ptr>>> ctxs_bufs;
 
+    // Lamplight 0423: the expert tables in buffers of their own, and the job that copies one back. Declared after
+    // the buffers and the mappings, so the job is joined before they go
+    struct pin_piece {
+        ggml_tensor *              t    = nullptr;
+        uint32_t                   idx  = 0;        // file
+        size_t                     offs = SIZE_MAX; // in the file (SIZE_MAX: can't be moved)
+        ggml_backend_buffer_type_t buft = nullptr;
+        ggml_backend_buffer_t      own  = nullptr;  // its own buffer (owned by ctxs_bufs), null while on the map
+        ggml_backend_buffer_ptr    map_buf;         // the map's buffer while on the map
+    };
+    std::vector<pin_piece>                    pins;
+    std::vector<std::string>                  pin_paths;
+    std::vector<std::unique_ptr<llama_file>>  pin_files;
+    std::vector<llama_mmap *>                 pin_maps;  // owned by mappings
+    mutable std::mutex                        pin_mtx;
+    struct pin_job_t {
+        std::thread           th;
+        int32_t               piece = -1;
+        ggml_backend_buffer_t buf   = nullptr; // copied, not yet in place
+        std::atomic<bool>     done{false};
+        void join() { if (th.joinable()) { th.join(); } }
+        ~pin_job_t() { join(); if (buf) { ggml_backend_buffer_free(buf); } }
+    } pin_job;
+
     buft_list_t cpu_buft_list;
     std::map<ggml_backend_dev_t, buft_list_t> gpu_buft_list;
 
@@ -2319,6 +2348,63 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                         throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
                     }
                     bufs.emplace_back(buf);
+                }
+            }
+        } else if (!ml.no_alloc && !use_mlock && llama_pin_pieces_wanted() && ggml_backend_buft_is_host(buft) && [&] {
+                for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+                    if (strstr(ggml_get_name(t), "_exps") != nullptr) { return true; }
+                }
+                return false; }()) {
+            // Lamplight 0423: each expert table in a buffer of its own, the rest in one, so a table's RAM can be given
+            // back (and taken again) on its own while running (llama_pin_experts_live)
+            pimpl->pin_paths = ml.file_paths;
+            const size_t align = ggml_backend_buft_get_alignment(buft);
+            std::vector<ggml_tensor *> others;
+            size_t rest = 0;
+            for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+                if (t->view_src != nullptr) {
+                    continue; // allocated with its source
+                }
+                if (strstr(ggml_get_name(t), "_exps") == nullptr) {
+                    others.push_back(t);
+                    rest += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
+                    continue;
+                }
+                ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(buft, ggml_backend_buft_get_alloc_size(buft, t));
+                if (b == nullptr) {
+                    throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
+                }
+                if (ggml_backend_tensor_alloc(b, t, ggml_backend_buffer_get_base(b)) != GGML_STATUS_SUCCESS) {
+                    throw std::runtime_error(format("unable to place %s in its own %s buffer", ggml_get_name(t), ggml_backend_buft_name(buft)));
+                }
+                bufs.emplace_back(b);
+                llama_model::impl::pin_piece pc;
+                pc.t    = t;
+                pc.buft = buft;
+                pc.own  = b;
+                if (const auto * w = ml.get_weight(ggml_get_name(t)); w != nullptr) {
+                    pc.idx  = w->idx;
+                    pc.offs = w->offs;
+                }
+                pimpl->pins.push_back(std::move(pc));
+            }
+            if (!others.empty()) {
+                ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(buft, rest + align);
+                if (b == nullptr) {
+                    throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
+                }
+                ggml_tallocr ta = ggml_tallocr_new(b);
+                for (ggml_tensor * t : others) {
+                    if (ggml_tallocr_alloc(&ta, t) != GGML_STATUS_SUCCESS) {
+                        throw std::runtime_error(format("unable to place %s in the %s buffer", ggml_get_name(t), ggml_backend_buft_name(buft)));
+                    }
+                }
+                bufs.emplace_back(b);
+            }
+            // views share their source's memory
+            for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+                if (t->view_src != nullptr && t->data == nullptr) {
+                    ggml_backend_view_init(t);
                 }
             }
         } else {
@@ -4809,6 +4895,189 @@ llama_ram_trim llama_model_trim_ram(const llama_model * model, bool experts_only
         __func__, (long long) r.asked_mib, experts_only ? "expert tables" : "weights", r.resident_mib_before, r.resident_mib_after,
         r.avail_mib_before, r.avail_mib_after, ok ? "" : " (the system refused part of it)");
     return r;
+}
+
+// Lamplight 0423: see llama-model.h
+llama_model::pin_state_t llama_model::pin_state() const {
+    std::lock_guard<std::mutex> lock(pimpl->pin_mtx);
+    pin_state_t st;
+    st.on = !pimpl->pins.empty();
+    st.n  = (int32_t) pimpl->pins.size();
+    for (const auto & p : pimpl->pins) {
+        const size_t n = ggml_nbytes(p.t);
+        if (p.own != nullptr) {
+            st.home += n;
+        } else {
+            st.mapped += n;
+            st.n_mapped++;
+        }
+    }
+    st.copying = pimpl->pin_job.piece >= 0;
+    return st;
+}
+
+// the tensors that view a moved table follow it
+void llama_model::pin_views_follow(impl & m, ggml_tensor * t) {
+    for (auto & [ctx, bufs] : m.ctxs_bufs) {
+        for (ggml_tensor * v = ggml_get_first_tensor(ctx.get()); v != nullptr; v = ggml_get_next_tensor(ctx.get(), v)) {
+            if (v->view_src == t) {
+                v->data   = (char *) t->data + v->view_offs;
+                v->buffer = t->buffer;
+            }
+        }
+    }
+}
+
+// a buffer of the brain's goes: its owner lets go of it
+void llama_model::pin_free_own(impl & m, ggml_backend_buffer_t b) {
+    for (auto & [ctx, bufs] : m.ctxs_bufs) {
+        for (auto it = bufs.begin(); it != bufs.end(); ++it) {
+            if (it->get() == b) {
+                bufs.erase(it);
+                return;
+            }
+        }
+    }
+    ggml_backend_buffer_free(b); // not found: ours alone
+}
+
+size_t llama_model::pin_to_map(size_t bytes, std::string & why) {
+    std::lock_guard<std::mutex> lock(pimpl->pin_mtx);
+    auto & m = *pimpl;
+    if (m.pins.empty()) {
+        why = "the brain was not loaded in pieces (LLAMA_PINNED_PIECES=1 with --load-mode none)";
+        return 0;
+    }
+    // a table being copied back stays where it is: the copy is dropped
+    m.pin_job.join();
+    if (m.pin_job.buf != nullptr) {
+        ggml_backend_buffer_free(m.pin_job.buf);
+        m.pin_job.buf = nullptr;
+    }
+    m.pin_job.piece = -1;
+    m.pin_job.done  = false;
+    ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    if (cpu == nullptr) {
+        why = "no CPU device to read the map";
+        return 0;
+    }
+    size_t moved = 0;
+    for (size_t k = m.pins.size(); k-- > 0 && moved < bytes; ) { // the last layers first
+        auto & p = m.pins[k];
+        if (p.own == nullptr || p.offs == SIZE_MAX || p.idx >= m.pin_paths.size()) {
+            continue;
+        }
+        if (m.pin_maps.size() < m.pin_paths.size()) {
+            m.pin_maps.resize(m.pin_paths.size(), nullptr);
+            m.pin_files.resize(m.pin_paths.size());
+        }
+        if (m.pin_maps[p.idx] == nullptr) {
+            try {
+                m.pin_files[p.idx] = std::make_unique<llama_file>(m.pin_paths[p.idx].c_str(), "rb");
+                auto map = std::make_unique<llama_mmap>(m.pin_files[p.idx].get(), /*prefetch*/ 0, /*numa*/ false);
+                m.pin_maps[p.idx] = map.get();
+                m.mappings.emplace_back(std::move(map)); // 0387's trim drops its pages too
+            } catch (const std::exception & e) {
+                why = std::string("the brain's file could not be mapped: ") + e.what();
+                break;
+            }
+        }
+        const size_t n = ggml_nbytes(p.t);
+        uint8_t * at = (uint8_t *) m.pin_maps[p.idx]->addr() + p.offs;
+        if (p.offs + n > m.pin_maps[p.idx]->size() || ((uintptr_t) at % 64) != 0) {
+            p.offs = SIZE_MAX;
+            continue;
+        }
+        // the same bytes as the file (nothing changed them at load): the first and last pages
+        const size_t probe = std::min<size_t>(n, 4096);
+        if (memcmp(p.t->data, at, probe) != 0 || memcmp((const uint8_t *) p.t->data + n - probe, at + n - probe, probe) != 0) {
+            p.offs = SIZE_MAX;
+            why = "a table in RAM differs from the file (changed at load): it stays";
+            continue;
+        }
+        ggml_backend_buffer_t mb = ggml_backend_dev_buffer_from_host_ptr(cpu, at, n, n);
+        if (mb == nullptr) {
+            why = "the CPU device can't wrap the map";
+            break;
+        }
+        ggml_backend_buffer_set_usage(mb, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        ggml_backend_buffer_t old = p.own;
+        p.t->data   = at;
+        p.t->buffer = mb;
+        p.map_buf.reset(mb);
+        p.own = nullptr;
+        pin_views_follow(m, p.t);
+        pin_free_own(m, old);
+        moved += n;
+    }
+    if (moved == 0 && why.empty()) {
+        why = "every table that can move is on the map already";
+    }
+    return moved;
+}
+
+bool llama_model::pin_swap_ready() const {
+    return pimpl->pin_job.done.load();
+}
+
+size_t llama_model::pin_take_back(size_t bytes, bool may_swap, std::string & why) {
+    std::lock_guard<std::mutex> lock(pimpl->pin_mtx);
+    auto & m = *pimpl;
+    size_t back = 0;
+    // a copied table goes in place (the caller synchronized)
+    if (may_swap && m.pin_job.piece >= 0 && m.pin_job.done.load()) {
+        m.pin_job.join();
+        auto & p = m.pins[m.pin_job.piece];
+        ggml_backend_buffer_t b = m.pin_job.buf;
+        if (b != nullptr && p.own == nullptr) {
+            ggml_backend_buffer_set_usage(b, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            p.t->data   = ggml_backend_buffer_get_base(b);
+            p.t->buffer = b;
+            p.own = b;
+            m.ctxs_bufs.front().second.emplace_back(b); // the brain owns it again
+            pin_views_follow(m, p.t);
+            p.map_buf.reset();
+            back += ggml_nbytes(p.t);
+        } else if (b != nullptr) {
+            ggml_backend_buffer_free(b);
+        }
+        m.pin_job.buf   = nullptr;
+        m.pin_job.piece = -1;
+        m.pin_job.done  = false;
+    }
+    if (back >= bytes || m.pin_job.piece >= 0) {
+        return back;
+    }
+    // the next table on the map is copied back in a worker, into a buffer of its own
+    int32_t next = -1;
+    for (size_t k = 0; k < m.pins.size(); ++k) {
+        if (m.pins[k].own == nullptr) {
+            next = (int32_t) k;
+            break;
+        }
+    }
+    if (next < 0) {
+        if (back == 0) {
+            why = "every table is home";
+        }
+        return back;
+    }
+    const auto & p = m.pins[next];
+    ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(p.buft, ggml_backend_buft_get_alloc_size(p.buft, p.t));
+    if (b == nullptr) {
+        why = "no room for a table's own buffer";
+        return back;
+    }
+    m.pin_job.piece = next;
+    m.pin_job.buf   = b;
+    m.pin_job.done  = false;
+    const void * src = p.t->data;
+    const size_t n   = ggml_nbytes(p.t);
+    m.pin_job.th = std::thread([&m, b, src, n] {
+        memcpy(ggml_backend_buffer_get_base(b), src, n);
+        m.pin_job.done = true;
+    });
+    return back;
 }
 
 bool llama_model_is_diffusion(const llama_model * model) {

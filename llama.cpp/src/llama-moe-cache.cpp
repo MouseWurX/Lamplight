@@ -3826,6 +3826,7 @@ struct llama_moe_cache::impl {
         int64_t hits = 0, misses = 0; // the card's counters as of the last download
     };
     bool ig_on = false;
+    bool ig_paused = false; // Lamplight 0423: stood down while host experts sit on the map
     int64_t ig_tokens = ig_max_tokens; // the biggest batch that plans on the card
     std::vector<ig_group> ig;
     std::vector<ggml_context_ptr> ig_ctx;        // per device
@@ -7759,6 +7760,36 @@ void llama_moe_cache::in_graph_sync(bool in_graph) {
     pimpl->in_graph_sync(in_graph);
 }
 
+void llama_moe_cache::host_experts_quiesce() {
+    for (const auto & d : pimpl->devices) {
+        if (d.backend) {
+            ggml_backend_synchronize(d.backend);
+        }
+    }
+    if (pimpl->rp_drain != nullptr) {
+        pimpl->rp_drain(pimpl->rp_drain_ud);
+    }
+    pimpl->ia_wait();
+    pimpl->la_drain();
+}
+
+void llama_moe_cache::in_graph_pause(bool pause) {
+    auto & m = *pimpl;
+    if (pause && m.ig_on) {
+        m.ig_host(); // the state comes back to the host, which plans from now on
+        m.ig_on     = false;
+        m.ig_paused = true;
+        LLAMA_LOG_INFO("llama_moe_cache: the in-graph lookup stands down: host experts sit on the file's map (0423)\n");
+    } else if (!pause && m.ig_paused) {
+        m.ig_on     = true;
+        m.ig_paused = false;
+        for (auto & g : m.ig) {
+            g.host_newer = true; // the host's state goes up before the next graph that plans on the card
+        }
+        LLAMA_LOG_INFO("llama_moe_cache: the in-graph lookup is back: every host expert is home (0423)\n");
+    }
+}
+
 void llama_moe_cache::in_graph_flush() {
     if (pimpl->ig_on) {
         pimpl->ig_host();
@@ -7824,6 +7855,9 @@ struct rr_brain {
     int users = 0;
     std::vector<rr_run> runs; // sorted, not overlapping
     void (*unreg)(void *) = nullptr;
+    int  (*reg)(void *, size_t) = nullptr; // Lamplight 0423: to register a released run again
+    bool test = false;                     // bookkeeping only (LLAMA_MOE_REGISTER_RAM_TEST)
+    std::vector<rr_run> released;          // Lamplight 0423: given back under the free line, the last first
 };
 std::mutex rr_mutex;
 std::map<const llama_model *, rr_brain> rr_brains;
@@ -7974,6 +8008,8 @@ void llama_ram_register_open(const llama_model & model, const std::vector<ggml_b
     rr_brain br;
     br.users = 1;
     br.unreg = unreg;
+    br.reg   = reg;
+    br.test  = test && reg == nullptr;
     size_t done = 0, already = 0;
     bool refused = false, capped = false;
     for (rr_run r : merged) {
@@ -8043,6 +8079,59 @@ void llama_ram_register_close(const llama_model & model, const std::vector<ggml_
     }
     rr_brains.erase(it);
     rr_count--;
+}
+
+// Lamplight 0423: see llama-moe-cache.h
+size_t llama_ram_register_release(const llama_model & model, size_t bytes) {
+    std::lock_guard<std::mutex> lock(rr_mutex);
+    auto it = rr_brains.find(&model);
+    if (it == rr_brains.end()) {
+        return 0;
+    }
+    rr_brain & br = it->second;
+    size_t done = 0;
+    for (size_t k = br.runs.size(); k-- > 0 && done < bytes; ) {
+        const rr_run r = br.runs[k];
+        if (!r.own || (br.unreg == nullptr && !br.test)) {
+            continue; // the driver had it before us: not ours to let go
+        }
+        if (br.unreg) {
+            br.unreg((void *) r.begin);
+        }
+        br.released.push_back(r);
+        br.runs.erase(br.runs.begin() + (std::ptrdiff_t) k);
+        done += r.end - r.begin;
+    }
+    return done;
+}
+
+size_t llama_ram_register_take(const llama_model & model, size_t bytes) {
+    std::lock_guard<std::mutex> lock(rr_mutex);
+    auto it = rr_brains.find(&model);
+    if (it == rr_brains.end() || it->second.released.empty() || bytes == 0) {
+        return 0;
+    }
+    rr_brain & br = it->second;
+    const rr_run r = br.released.back(); // the last given back comes first: one run a call (registering faults its pages in)
+    if (br.reg && br.reg((void *) r.begin, r.end - r.begin) < 0) {
+        return 0; // refused now: it stays released
+    }
+    br.released.pop_back();
+    br.runs.insert(std::upper_bound(br.runs.begin(), br.runs.end(), r, [](const rr_run & a, const rr_run & b) { return a.begin < b.begin; }), r);
+    return r.end - r.begin;
+}
+
+void llama_ram_register_state(const llama_model & model, size_t * reg_bytes, size_t * released_bytes, int32_t * n_runs, int32_t * n_released) {
+    std::lock_guard<std::mutex> lock(rr_mutex);
+    *reg_bytes = 0; *released_bytes = 0; *n_runs = 0; *n_released = 0;
+    auto it = rr_brains.find(&model);
+    if (it == rr_brains.end()) {
+        return;
+    }
+    for (const rr_run & r : it->second.runs)     { *reg_bytes      += r.end - r.begin; }
+    for (const rr_run & r : it->second.released) { *released_bytes += r.end - r.begin; }
+    *n_runs     = (int32_t) (it->second.runs.size() + it->second.released.size());
+    *n_released = (int32_t) it->second.released.size();
 }
 
 size_t llama_ram_registered_bytes() {

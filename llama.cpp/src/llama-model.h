@@ -1062,6 +1062,15 @@ struct llama_model {
     // Lamplight 0426: the file and offset of each of those tables, so a prompt's rows can be read with plain file reads
     std::unordered_map<const ggml_tensor *, std::pair<std::string, size_t>> can_prefetch_file;
 
+    // Lamplight 0423: expert tables in buffers of their own (LLAMA_PINNED_PIECES=1, --load-mode none), moved onto a
+    // read-only map of the brain's file and back while running (llama_pin_experts_live). The caller has every backend
+    // synchronized and nothing reading the tables; pin_to_map and pin_take_back return the bytes moved
+    struct pin_state_t { bool on = false; size_t home = 0, mapped = 0; int32_t n = 0, n_mapped = 0; bool copying = false; };
+    pin_state_t pin_state() const;
+    size_t pin_to_map(size_t bytes, std::string & why);
+    size_t pin_take_back(size_t bytes, bool may_swap, std::string & why); // may_swap: the caller synchronized
+    bool   pin_swap_ready() const; // a copied table waits to be put in place (the caller synchronizes first)
+
     // Lamplight 0050 (LLAMA_MOE_DRIVE=1): the file and offset of each expert tensor read through the memory map, so the
     // MoE cache can read cold experts straight from the drive (unbuffered); empty unless asked for
     std::unordered_map<std::string, std::pair<std::string, size_t>> expert_file_of;
@@ -1159,6 +1168,9 @@ protected:
 
     struct impl;
     std::unique_ptr<impl> pimpl;
+
+    static void pin_views_follow(impl & m, ggml_tensor * t);         // Lamplight 0423
+    static void pin_free_own(impl & m, ggml_backend_buffer_t b);     // Lamplight 0423
 
     friend llama_ram_trim llama_model_trim_ram(const llama_model * model, bool experts_only); // Lamplight 0201
 };

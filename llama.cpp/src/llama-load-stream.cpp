@@ -30,6 +30,11 @@ bool llama_load_stream_on() {
     return env_on("LLAMA_LOAD_STREAM");
 }
 
+// Lamplight 0423: the expert tables in buffers of their own (read at every call, as GUPPI sets it after its own pass)
+bool llama_pin_pieces_wanted() {
+    return env_on("LLAMA_PINNED_PIECES");
+}
+
 bool llama_load_mem_report_on() {
     return env_on("LLAMA_LOAD_MEM_REPORT") || llama_load_stream_on();
 }

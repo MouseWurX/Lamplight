@@ -7773,6 +7773,93 @@ llama_ram_cache_live llama_moe_ram_cache_resize(llama_context * ctx, int64_t mib
     return r;
 }
 
+// Lamplight 0423: see llama.h
+llama_pin_live llama_pin_experts_live(llama_context * ctx, int64_t mib) {
+    llama_pin_live r = {};
+    if (ctx == nullptr) {
+        return r;
+    }
+    llama_model & model = const_cast<llama_model &>(ctx->get_model());
+    llama_moe_cache * mc = ctx->moe_cache_get();
+    std::string why;
+    auto quiet = [&] {
+        ctx->synchronize();
+        ctx->stream_ahead_drain();
+        if (mc) {
+            mc->host_experts_quiesce();
+        }
+    };
+    // registered runs (0109): what is registered now and what was let go
+    size_t rg_on = 0, rg_off = 0;
+    int32_t rg_n = 0, rg_nr = 0;
+    llama_ram_register_state(model, &rg_on, &rg_off, &rg_n, &rg_nr);
+    auto mib_up = [](size_t b) { return (int64_t) ((b + (1u << 20) - 1) >> 20); };
+    if (mib < 0) {
+        const size_t want = (size_t) (-mib) << 20;
+        size_t moved = 0;
+        if (rg_on > 0 || model.pin_state().on) {
+            quiet();
+            if (mc) {
+                mc->in_graph_pause(true); // before the move: its state comes back while the tables are still pinned
+            }
+        }
+        if (rg_on > 0) {
+            const size_t let = llama_ram_register_release(model, want);
+            moved += let;
+            if (let > 0) {
+                LLAMA_LOG_INFO("%s: %.0f MiB of registered expert RAM let go, its pages can be dropped now\n", __func__, let/1048576.0);
+            } else {
+                why = "no registered run of ours to let go (the driver had them before us)";
+            }
+        }
+        if (moved < want && model.pin_state().on) {
+            const size_t m = model.pin_to_map(want - moved, why);
+            moved += m;
+            if (m > 0) {
+                LLAMA_LOG_INFO("%s: %.0f MiB of expert tables moved onto the brain's file map, their own RAM given back\n", __func__, m/1048576.0);
+            }
+        }
+        r.changed_mib = -mib_up(moved);
+    } else if (mib > 0) {
+        size_t back = 0;
+        if (rg_nr > 0) {
+            back = llama_ram_register_take(model, (size_t) mib << 20);
+            if (back > 0) {
+                LLAMA_LOG_INFO("%s: %.0f MiB of expert RAM registered again\n", __func__, back/1048576.0);
+            } else {
+                why = "the card refused to register the run again now";
+            }
+        } else {
+            const bool swap = model.pin_swap_ready();
+            if (swap) {
+                quiet();
+            }
+            back = model.pin_take_back((size_t) mib << 20, swap, why);
+            if (back > 0) {
+                LLAMA_LOG_INFO("%s: %.0f MiB of expert tables home again in their own RAM\n", __func__, back/1048576.0);
+            }
+        }
+        r.changed_mib = mib_up(back);
+    }
+    llama_ram_register_state(model, &rg_on, &rg_off, &rg_n, &rg_nr);
+    const llama_model::pin_state_t st = model.pin_state();
+    const bool on = st.on || rg_n > 0;
+    if (!on && why.empty()) {
+        why = "the brain was not loaded in pieces (LLAMA_PINNED_PIECES=1 with --load-mode none) and has no registered RAM";
+    }
+    if (on && st.n_mapped == 0 && !st.copying && rg_nr == 0 && mc) {
+        mc->in_graph_pause(false);
+    }
+    r.on         = on;
+    r.home_mib   = (int64_t) ((st.home + rg_on) >> 20);
+    r.mapped_mib = (int64_t) ((st.mapped + rg_off) >> 20);
+    r.n_pieces   = st.n + rg_n;
+    r.n_mapped   = st.n_mapped + rg_nr;
+    r.copying    = st.copying;
+    snprintf(r.why, sizeof(r.why), "%s", why.c_str());
+    return r;
+}
+
 void llama_set_step_use(llama_context * ctx, uint32_t step) {
     ctx->step_use = step;
 }
