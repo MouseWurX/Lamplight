@@ -1879,6 +1879,17 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `ggml_backend_vk_buffer_from_ptr` is what tells a Vulkan card.
 - **Tests:** `lamplight/tests/guppi.py` 0514 row.
 
+### 0517-vk-host-not-device: pinned host memory never lands on the card's own memory
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp` `ggml_vk_host_malloc`, after the host-visible check: `!dev0->uma && eDeviceLocal` -> destroy, warn once, return nullptr; callers (`ggml_backend_vk_host_buffer_type_alloc_buffer` -> CPU buffer, 0339's `ggml_backend_vk_pinned_alloc`) already handle nullptr.
+- **Key:** `GGML_VK_HOST_DEVICE_LOCAL=1` old way. **Words:** same.
+- **Re-check on rebase:** the memory-type list passed to `ggml_vk_create_buffer` there; upstream may add its own check.
+- **Tests:** npc Nano Vulkan check.
+
+### 0518-guppi-vk-pin-cap: GUPPI counts the pinning cap on Vulkan too
+- **Where:** `tools/server/server-guppi.cpp` `guppi_pin_cap_mib` (Windows: half of the RAM, now also for Vulkan); used by the 0496 note before `LLAMA_MOE_CACHE_IN_GRAPH`.
+- **Key:** `LLAMA_GUPPI_VK_PIN_CAP=0` CUDA only. **Words:** same.
+- **Tests:** `lamplight/tests/guppi.py` 0518 row.
+
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
 - **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.

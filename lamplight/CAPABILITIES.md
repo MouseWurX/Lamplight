@@ -75,8 +75,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (80)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (25)
-- [Server and API](#server-and-api) (54)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
+- [Server and API](#server-and-api) (55)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (51)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (25)
 - [Other](#other) (62)
@@ -364,6 +364,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0476 guppi-vk-whole-spare | on Vulkan, a whole-card plan keeps room for the driver's share (on with GUPPI) | `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` | off (its key turns it on) | - | Vulkan | not on a card yet | Lamplight | next only |
 | 0486 guppi-tensor-split | GUPPI plans split mode tensor card by card, and counts DFlash guessers (on, fixes) | `GGML_ASSERT`, `LLAMA_GUPPI=0`, `--split-mode`, `--fit` | on | - | all | card | Lamplight | not in a commit (notes only) |
 | 0496 guppi-pin-cap | GUPPI plans for the driver's pinned-memory cap (half of the RAM on Windows) | `LLAMA_GUPPI_TEST_PIN_CAP_MIB` | ? | - | all | card | Lamplight | next only |
+| 0518 guppi-vk-pin-cap | GUPPI counts the pinning cap on Vulkan too | `LLAMA_GUPPI_VK_PIN_CAP=0` | on (GUPPI, Windows) | - | Vulkan | tests only (no card noted) | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -419,6 +420,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0464 upstream-host-fixes | planner and scheduler fixes from newer llama.cpp | - | on | - | all | card | upstream #30523, #34898, #33716 | next only |
 | 0467 vk-gdn-cm2-v2 | llama.cpp's newer delta-net shader for RTX cards | `GGML_VK_GDN_CM2_V2=1` | off | - | Vulkan | card | upstream #32860 | not in a commit (notes only) |
 | 0475 share-work-vulkan | GUPPI turns 0466 on for Qwen 4 with MTP on Vulkan | `LLAMA_GUPPI_SHARE_WORK=0` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0517 vk-host-not-device | pinned host memory never lands on the card's own memory | `GGML_VK_HOST_DEVICE_LOCAL=1` | on | - | Vulkan | npc check pending | Lamplight | next only |
 
 ## Loading, RAM and power
 
