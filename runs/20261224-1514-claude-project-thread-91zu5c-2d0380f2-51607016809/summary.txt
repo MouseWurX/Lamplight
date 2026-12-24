@@ -26,12 +26,15 @@ v1   Lamplight Vulkan, GUPPI                10.5/11.2/10.3         277 / 336    
 u1   llama.cpp, its own expert cache        NOT RUN: u1: no server build
 d7   g1 + its own guesser, 7 guesses        10.8/9.2/15.5          356 / 602            38       43908 MiB, 46068 MiB MemAvailable: 1414020200 kB
 dq   d7, unsure guesses cut                 16.3/15.0/17.1         336 / 591            41       43908 MiB, 46068 MiB MemAvailable: 1411210744 kB
+dv   v1 + its own guesser, 7 guesses        6.5/5.2/11.1           279 / 383            23       43230 MiB, 46068 MiB MemAvailable: 1431641824 kB
 d7: guesses kept a 331 of 1255, b 286 of 1558, c 395 of 811, d 21 of 64
 dq: guesses kept a 309 of 591, b 290 of 708, c 391 of 681, d 21 of 58
+dv: guesses kept a 324 of 1290, b 277 of 1627, c 401 of 767, d 21 of 64
 words gp next to g1: all the same
 words v1 next to g1: different on a, b, c
 words d7 next to g1: different on a, b, c
 words dq next to g1: different on a, b, c
+words dv next to v1: different on a, b, c
 g1: .979.490 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 994 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 1807 ms
 g1: 2.48.522.182 I llama_moe_cache: ubatch <= 8: hits = 595979, misses = 482138 (0 on the CPU), hit rate = 55.28%, uploaded = 1063841.06 MiB
 gp: .846.449 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 994 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 1666 ms
@@ -43,3 +46,6 @@ d7: 092.694 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, ab
 d7: 3.41.966.781 I llama_moe_cache: ubatch <= 8: hits = 251966, misses = 1318367 (0 on the CPU), hit rate = 16.05%, uploaded = 2908254.67 MiB
 dq: 763.280 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 1185 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 2607 ms
 dq: 3.04.316.841 I llama_moe_cache: ubatch <= 8: hits = 256789, misses = 870704 (0 on the CPU), hit rate = 22.78%, uploaded = 1919740.57 MiB
+dv: 889.824 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 1175 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 14293 MiB room on the card(s) after a 1024 MiB margin; planned in 2716 ms
+dv: 5.22.123.899 I llama_moe_cache: ubatch <= 8: hits = 30, misses = 17882 (0 on the CPU), hit rate = 0.17%, uploaded = 38662.84 MiB
+dv: 0.22.312.970 W llama_context: LLAMA_KQ_MASK_POS NOT USED: needs every layer on one CUDA card (or the processor)
