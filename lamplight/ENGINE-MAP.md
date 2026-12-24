@@ -1852,6 +1852,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream has the fault in 3eb48dc7; drop this if it is fixed there. A new place that makes `rows` must set `may_rows`.
 - **Tests:** `lamplight/tests/hy4-flash.py` step `reuse`; `graphs reused` in the server log.
 
+### 0511-moe-scratch-lend: the working memory only big reading steps use holds experts while writing
+- **Where:** `ggml/src/ggml-alloc.c` `ggml_gallocr_get_chunk`, `ggml/src/ggml-backend.cpp` `ggml_backend_sched_get_chunk` (a compute buffer's parts and what the last plan uses of each). `src/llama-moe-cache.cpp` the `sl_*` members (section before the drive tier): `sl_begin` appends a group whose banks sit at fixed places in the compute buffer, `sl_end` gives the layers back, `sl_lose` empties the slots; `layer::ig_read` / `read_group()` is the group a big step reads a lent layer through (used by `ip_*`, `ia_*`, `copy`), `binding::lent` the view small graphs read, `sl_build` / `sl_run` whether a graph reads the lent slots. `src/llama-graph.cpp` `llm_graph_input_moe_cache` (carries that flag and the lending's generation, so older graphs aren't reused) and `build_lora_mm_id` (names the card for the matmul: a bank in a compute buffer is no weight to the scheduler). `src/llama-context.cpp` `moe_scratch_*`: measured in `sched_reserve` before the worst-case graph, lent at its end; `process_ubatch` calls `moe_scratch_before_graph` after the graph is planned and before its inputs are set; `memory_update` empties the slots.
+- **Key:** `LLAMA_MOE_CACHE_SCRATCH=1` (off), `LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB`.
+- **Words:** same.
+- **Re-check on rebase:** anything new that computes on the context's scheduler must go through `process_ubatch` or call `scratch_lose()` first; chunks in `ggml-alloc.c`; llama.cpp's own #33473 if its cache is ever taken.
+- **Tests:** `lamplight/tests/moe-scratch-lend.py` (a Vulkan device; `LAMPLIGHT_TEST_BRAIN` for another small brain).
+
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
 - **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.

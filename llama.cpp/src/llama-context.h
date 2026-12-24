@@ -435,6 +435,15 @@ private:
     // Lamplight 0072: set when LLAMA_MOE_CACHE_FILL grew the cache; the first reserve checks the working memory fits
     size_t moe_cache_fill_asked = 0;
     size_t moe_cache_fill_spare = 0;
+    // Lamplight 0511: see moe_scratch_drop in llama-context.cpp
+    size_t         moe_scratch_from    = 0; // small batches use less of the card's working memory than this
+    uint64_t       moe_scratch_buffers = 0; // the working memory the slots lie in
+    int            moe_scratch_tries   = 0; // how many more times a small batch may need more than was kept
+    void           moe_scratch_drop();
+    ggml_backend_t moe_scratch_backend(size_t cache_size) const;
+    size_t         moe_scratch_measure(uint32_t n_tokens, uint32_t n_seqs, const llama_memory_context_i * mctx);
+    void           moe_scratch_begin(size_t from);
+    bool           moe_scratch_before_graph(uint32_t n_tokens); // false: the graph must be made again without the lent slots
     bool   moe_cache_fill_check = false;
 
     // decode output (2-dimensional array: [n_outputs][n_vocab])

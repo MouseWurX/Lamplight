@@ -177,6 +177,36 @@ public:
     // before a graph that uses peak bytes of the working memory (from its start): empties the slots it runs over
     void borrow_before_graph(size_t peak);
 
+    // Lamplight 0511 (LLAMA_MOE_CACHE_SCRATCH=1, off unless set): the part of the card's working memory that only big
+    // reading steps use holds more experts while writing. The last layers of the biggest group move into it, with slots of
+    // their own; a graph that runs over it empties them, and they fill again as words are written. While reading, those
+    // layers read as if they had no slots. From llama.cpp #33473 (ggml-org/llama.cpp, MIT)
+    struct scratch_part {
+        ggml_backend_buffer_t buf;
+        size_t                off;
+        size_t                size;
+    };
+    // the card that could lend its working memory to a cache of cache_size bytes, nullptr if off or something refuses it
+    ggml_backend_t scratch_backend(size_t cache_size) const;
+    // the working memory's free parts are the cache's until scratch_end(). Between them no graph may use those parts
+    // unless scratch_lose() was called first
+    void scratch_begin(const std::vector<scratch_part> & parts);
+    void scratch_end();
+    bool scratch_on() const;
+    // the biggest batch whose graph reads the lent slots
+    uint32_t scratch_tokens() const;
+    // while a graph is built: sets whether it reads the lent slots (a batch of n_tokens), and returns it
+    bool scratch_build(int64_t n_tokens) const;
+    // before a graph runs: whether it was built to read them
+    void scratch_run(bool reads);
+    // changes when graphs built before can't run any more
+    uint64_t scratch_gen() const;
+    // before something else uses the lent parts: the experts in them are gone
+    void scratch_lose();
+    // the card that must compute a matmul with get_experts(w), nullptr if the scheduler finds it by itself: a bank in the
+    // working memory is no weight to it
+    ggml_backend_t scratch_matmul_backend(const ggml_tensor * w) const;
+
     // Lamplight 0049 (LLAMA_MOE_CACHE_TAIL=1): the shelf. The chat memory's cells past `keep` (rows of tensors, each
     // with size rows) hold evicted experts until the chat takes them back with tail_take(from, to); tail_lost() after
     // the chat memory was wiped. tail_wanted: asked for, and nothing here refuses it.
