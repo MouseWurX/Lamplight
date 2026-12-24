@@ -637,6 +637,18 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                 src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
             return src_ss[0];
         }
+        // Lamplight 0486: rows that sit whole on one card (a single K/V head) times a matrix every card has, e.g. the
+        // rotation of a quantized K/V cache: that card does it all
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_0 &&
+                src_ss[1].n_segments == 1 && src_ss[1].nr[0] == 1 && tensor->ne[0] == tensor->src[1]->ne[0]) {
+            bool whole = true;
+            for (size_t j = 0; j < n_bufs; j++) {
+                whole = whole && (src_ss[1].ne[j] == 0 || src_ss[1].ne[j] == tensor->src[1]->ne[0]);
+            }
+            if (whole) {
+                return src_ss[1];
+            }
+        }
         GGML_ABORT("unsupported mul_mat split states: node=%s src0=%s axis=%d src1=%s axis=%d",
             tensor->name, tensor->src[0]->name, (int) src_ss[0].axis, tensor->src[1]->name, (int) src_ss[1].axis);
         //return {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
@@ -1884,6 +1896,66 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer_n(ggml_b
         meta_buf->size = std::max(meta_buf->size, ggml_backend_buffer_get_size(meta_buf_ctx->bufs[i].get()));
     }
     return meta_buf;
+}
+
+// Lamplight 0486
+
+size_t ggml_backend_meta_dev_n_cards(ggml_backend_dev_t dev) {
+    return dev != nullptr && ggml_backend_dev_is_meta(dev) ? ggml_backend_meta_dev_n_devs(dev) : 0;
+}
+
+ggml_backend_dev_t ggml_backend_meta_dev_card(ggml_backend_dev_t dev, size_t index) {
+    return ggml_backend_meta_dev_simple_dev(dev, index);
+}
+
+size_t ggml_backend_meta_buft_n_cards(ggml_backend_buffer_type_t buft) {
+    return ggml_backend_buft_is_meta(buft) ? ggml_backend_meta_buft_n_bufts(buft) : 0;
+}
+
+ggml_backend_buffer_type_t ggml_backend_meta_buft_card(ggml_backend_buffer_type_t buft, size_t index) {
+    return ggml_backend_meta_buft_simple_buft(buft, index);
+}
+
+void ggml_backend_meta_buffer_card_sizes(ggml_backend_buffer_t buffer, size_t * sizes) {
+    const size_t n = ggml_backend_meta_buffer_n_bufs(buffer);
+    for (size_t i = 0; i < n; i++) {
+        ggml_backend_buffer_t buf = ggml_backend_meta_buffer_simple_buffer(buffer, i);
+        sizes[i] = buf != nullptr ? ggml_backend_buffer_get_size(buf) : 0;
+    }
+}
+
+void ggml_backend_meta_ctx_card_sizes(ggml_context * ctx, ggml_backend_buffer_type_t buft, size_t * sizes) {
+    const size_t n_cards = ggml_backend_meta_buft_n_bufts(buft);
+
+    // views hold no memory of their own
+    std::vector<ggml_tensor *> tensors;
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+        if (t->view_src == nullptr) {
+            tensors.push_back(t);
+        }
+    }
+
+    // the slices are made as ggml_backend_meta_buffer_type_alloc_buffer_n makes them, in a buffer without memory
+    const ggml_init_params params = {
+        /*.mem_size   =*/ std::max<size_t>(tensors.size(), 1) * ggml_tensor_overhead(),
+        /*.mem_buffer =*/ nullptr,
+        /*.no_alloc   =*/ true,
+    };
+    ggml_backend_meta_simple_tensor_container stc_static(params, n_cards);
+    ggml_backend_meta_simple_tensor_container stc_compute_0;
+    ggml_backend_meta_simple_tensor_container stc_compute_1;
+    const std::vector<ggml_backend_buffer_t> bufs(n_cards, nullptr);
+    ggml_backend_meta_buffer_context * buf_ctx = new ggml_backend_meta_buffer_context(stc_static, stc_compute_0, stc_compute_1, bufs);
+    ggml_backend_buffer_ptr tmp(ggml_backend_buffer_init(buft, ggml_backend_meta_buffer_iface, buf_ctx, 0));
+    for (ggml_tensor * t : tensors) {
+        ggml_backend_buffer_t old = t->buffer;
+        t->buffer = tmp.get();
+        ggml_backend_meta_buffer_init_tensor_impl(buf_ctx->stc_static, t);
+        t->buffer = old;
+    }
+    for (size_t i = 0; i < n_cards; i++) {
+        sizes[i] = ggml_backend_alloc_ctx_tensors_from_buft_size(buf_ctx->stc_static.ctxs[i].get(), ggml_backend_meta_buft_simple_buft(buft, i));
+    }
 }
 
 //

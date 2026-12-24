@@ -5,7 +5,8 @@
 # Standin-Runs, or all), each as cu-<row> and vk-<row>, a fresh server each:
 #   s0/s1 one card, without / with the guesser     l1 split by layer, guesser      t0 split by tensor, no guesser
 #   ts split by tensor, the guesser too            t1 guesser on card 0            tc guesser on the processor
-#   tg GUPPI default with -sm tensor and the guesser (the other rows are set by hand, GUPPI off)
+#   tg / tp GUPPI default with -sm tensor, with / without the guesser; sg GUPPI default on one card with the guesser
+#     (the other rows are set by hand, GUPPI off); a tg/tp/sg row's summary line shows GUPPI's plan against what each card holds
 #   t0x4 tsx4 t1x4 four chats at once
 # Then the tiny-brain checks for every kind of guesser (lamplight/tests/dflash-split.py) and test-llama-archs on both cards.
 set -uo pipefail
@@ -15,7 +16,7 @@ REPO="${REPO:-MouseWurX/Lamplight}"
 MODEL_URL="${MODEL_URL:-https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-UD-Q4_K_M.gguf}"
 DRAFT_URL="${DRAFT_URL:-https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2-GGUF/resolve/main/Qwen3.8-27B-DFlash2-Q8_0.gguf}"
 ASKED=$(printf '%s\n' ${RUNS_LIST:-} | grep -v '^kit:' | tr '\n' ' ')
-ROWS="${ASKED:-cu-t0 cu-ts cu-t1 cu-tc cu-s0 cu-s1 cu-l1 cu-t0x4 cu-tsx4 cu-t1x4 cu-tg vk-t0 vk-ts vk-t1 vk-tc vk-s0 vk-s1 vk-t0x4 vk-tsx4 vk-tg toy-cu arch-cu toy-vk arch-vk}"
+ROWS="${ASKED:-cu-t0 cu-ts cu-t1 cu-tc cu-s0 cu-s1 cu-l1 cu-t0x4 cu-tsx4 cu-t1x4 cu-tg cu-tp cu-sg vk-t0 vk-ts vk-t1 vk-tc vk-s0 vk-s1 vk-t0x4 vk-tsx4 vk-tg vk-tp vk-sg toy-cu arch-cu toy-vk toy-vk32 arch-vk}"
 printf '%s\n' $ROWS | grep -E '^(cu|vk)-' > "$OUT/rows.txt"
 SP=""
 trap '[ -n "$SP" ] && kill $SP 2>/dev/null; pkill -f llama-server; python3 -I "$HERE/summarize.py" "$OUT" > "$OUT/summary.part" 2>&1; mv "$OUT/summary.part" "$OUT/summary.txt"' EXIT
@@ -90,6 +91,8 @@ for r in $ROWS; do
   b=${r%%-*}; k=${r#*-}; C=CUDA; [ "$b" = vk ] && C=Vulkan
   H="LLAMA_GUPPI=0"; F="-ngl 99 --fit off -fa on -t 8"; one="$F -c 8192 -sm layer -dev ${C}0"; two="$F -c 8192 -sm tensor -dev ${C}0,${C}1"; four="$F -c 32768 -sm tensor -dev ${C}0,${C}1"
   case $r in
+    toy-vk32) [ -x "$W/b-vk/bin/llama-server" ] || continue; phase "$r"   # blocks only, 32 bit arithmetic: what is left is not rounding
+      GGML_VK_DISABLE_F16=1 CHATS= timeout 600 python3 "$L/lamplight/tests/dflash-split.py" "$W/b-vk" "$W/$r" > "$OUT/$r.txt" 2>&1; echo "exit $?" >> "$OUT/$r.txt"; live; continue;;
     toy-*) [ -x "$W/b-$k/bin/llama-server" ] || continue; phase "$r"   # real cards round a split product differently, so near-ties may flip
       EXACT=0 timeout 1500 python3 "$L/lamplight/tests/dflash-split.py" "$W/b-$k" "$W/toy-$k" > "$OUT/$r.txt" 2>&1; echo "exit $?" >> "$OUT/$r.txt"; live; continue;;
     arch-*) [ -x "$W/b-$k/bin/test-llama-archs" ] || continue; phase "$r"; mkdir -p "$W/$r"
@@ -103,7 +106,9 @@ for r in $ROWS; do
     ts) run $r "$H" 1 $two $G -ngld 99 ;;
     t1) run $r "$H" 1 $two $G -ngld 99 -devd ${C}0 ;;
     tc) run $r "$H" 1 $two $G -devd none ;;
-    tg) run $r "LLAMA_GUPPI=1" 1 -sm tensor $G ;;
+    tg) run $r "LLAMA_GUPPI=1 LLAMA_GUPPI_DEBUG=1" 1 -sm tensor $G ;;
+    tp) run $r "LLAMA_GUPPI=1 LLAMA_GUPPI_DEBUG=1" 1 -sm tensor ;;
+    sg) run $r "LLAMA_GUPPI=1 LLAMA_GUPPI_DEBUG=1" 1 -dev ${C}0 $G ;;
     t0x4) run $r "$H" 4 $four ;;
     tsx4) run $r "$H" 4 $four $G -ngld 99 ;;
     t1x4) run $r "$H" 4 $four $G -ngld 99 -devd ${C}0 ;;

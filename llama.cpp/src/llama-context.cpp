@@ -915,7 +915,9 @@ llama_context::llama_context(
             for (uint32_t il = 1; ok && il < model.hparams.n_layer(); ++il) {
                 ok = model.dev_layer(il) == dev;
             }
-            const char * reg = ok ? ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)) : "";
+            // Lamplight 0486: the device of split mode tensor belongs to no backend registry
+            ggml_backend_reg_t dev_reg = ok ? ggml_backend_dev_backend_reg(dev) : nullptr;
+            const char * reg = dev_reg ? ggml_backend_reg_name(dev_reg) : "";
             ok = ok && (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU || strncmp(reg, "CUDA", 4) == 0);
             if (ok) {
                 LLAMA_LOG_INFO("%s: attention mask as positions (no table) on %s, with flash attention\n", __func__, ggml_backend_dev_name(dev));
@@ -7225,6 +7227,16 @@ void llama_context::perf_reset() {
 
 llama_memory_breakdown llama_context::memory_breakdown() const {
     std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> ret;
+    // Lamplight 0486: with a tensor split this is held whole on each card
+    auto add = [&ret](ggml_backend_buffer_type_t buft, size_t llama_memory_breakdown_data::* kind, size_t size) {
+        const size_t n_cards = ggml_backend_meta_buft_n_cards(buft);
+        for (size_t i = 0; i < n_cards; ++i) {
+            ret[ggml_backend_meta_buft_card(buft, i)].*kind += size;
+        }
+        if (n_cards == 0) {
+            ret[buft].*kind += size;
+        }
+    };
     for (const auto & [buft, size] : model.memory_breakdown()) {
         ret[buft].model += size;
     }
@@ -7242,34 +7254,45 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
     // (h_nextn, held by the brain's context) and the 1-bit draft head (0225). A measuring load makes neither, so its MTP
     // context counts both. Before, GUPPI's plan missed them (196 MiB for Qwen 4 35B at step 2048)
     if (buf_h_nextn_dev) {
-        ret[ggml_backend_buffer_get_type(buf_h_nextn_dev.get())].context += ggml_backend_buffer_get_size(buf_h_nextn_dev.get());
+        add(ggml_backend_buffer_get_type(buf_h_nextn_dev.get()), &llama_memory_breakdown_data::context, ggml_backend_buffer_get_size(buf_h_nextn_dev.get()));
+    }
+    // Lamplight 0486: the brain's layer inputs a DFlash or DSpark guesser reads on the card (layer_inp_dev_alloc). The brain
+    // holds them, but only once the guesser runs, so a measuring load counts them with the guesser
+    if (buf_layer_inp_dev) {
+        add(ggml_backend_buffer_get_type(buf_layer_inp_dev.get()), &llama_memory_breakdown_data::context, ggml_backend_buffer_get_size(buf_layer_inp_dev.get()));
+    } else if (model.no_alloc() && model.arch == LLM_ARCH_DFLASH && cparams.ctx_other) {
+        const llama_model * other = llama_get_model(cparams.ctx_other);
+        if (ggml_backend_dev_t dev = other->dev_output(); dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+            add(ggml_backend_dev_buffer_type(dev), &llama_memory_breakdown_data::context,
+                model.target_layer_ids.size()*other->hparams.n_embd_layer_inp()*sizeof(float)*cparams.ctx_other->get_cparams().n_batch);
+        }
     }
     if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
         const ggml_tensor * w = model.output;
         const char * dh = getenv("LLAMA_DRAFT_HEAD");
         if (w && w->buffer && (model.output_sign != nullptr || (model.no_alloc() && !(dh && strcmp(dh, "full") == 0))) &&
                 !ggml_backend_buft_is_host(ggml_backend_buffer_get_type(w->buffer))) {
-            ret[ggml_backend_buffer_get_type(w->buffer)].context += model.output_sign_size();
+            add(ggml_backend_buffer_get_type(w->buffer), &llama_memory_breakdown_data::context, model.output_sign_size());
         }
         ggml_backend_dev_t dev = model.dev_output();
         // one trained head with its own chat memory reads the rows on the card (common_speculative, dev_rows)
         if (model.no_alloc() && dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU &&
                 model.hparams.n_layer_nextn == 1 && model.arch != LLM_ARCH_GEMMA4_ASSISTANT) {
-            ret[ggml_backend_dev_buffer_type(dev)].context +=
-                (size_t) model.hparams.n_embd_out()*sizeof(float)*(cparams.n_batch + cparams.n_seq_max);
+            add(ggml_backend_dev_buffer_type(dev), &llama_memory_breakdown_data::context,
+                (size_t) model.hparams.n_embd_out()*sizeof(float)*(cparams.n_batch + cparams.n_seq_max));
         }
     }
     if (model.no_alloc()) {
         for (size_t i = 0; i < backends.size(); ++i) {
             ggml_backend_t             backend = backends[i].get();
             ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched.get(), backend);
-            ret[buft].compute += backend_buf_exp_size[i];
+            add(buft, &llama_memory_breakdown_data::compute, backend_buf_exp_size[i]);
         }
     } else if (sched && !sched_child) { // Lamplight 0466: buffers shared with the main brain are counted there
         for (const auto & backend_ptr : backends) {
             ggml_backend_t             backend = backend_ptr.get();
             ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched.get(), backend);
-            ret[buft].compute += ggml_backend_sched_get_buffer_size(sched.get(), backend);
+            add(buft, &llama_memory_breakdown_data::compute, ggml_backend_sched_get_buffer_size(sched.get(), backend));
         }
     }
     return ret;
@@ -7742,6 +7765,9 @@ llama_live_guard * llama_context::guard() {
         std::vector<ggml_backend_dev_t> gpus;
         for (ggml_backend_t b : backend_ptrs) {
             ggml_backend_dev_t dev = ggml_backend_get_device(b);
+            for (size_t i = 0; i < ggml_backend_meta_dev_n_cards(dev); ++i) { // Lamplight 0486: a tensor split, each of its cards
+                gpus.push_back(ggml_backend_meta_dev_card(dev, i));
+            }
             if (dev != nullptr && (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU)) {
                 gpus.push_back(dev);
             }

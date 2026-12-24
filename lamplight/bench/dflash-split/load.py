@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Lamplight 0482 dflash-split bench client: the same greedy prompts to one server, one after the other or several at once.
 # Usage: load.py <port> <out.json> <chats> <readme-excerpt.txt>
-# With one chat the first prompt is asked twice (does the answer repeat?). Speed with several chats is all words over the
+# With one chat the first and the long prompt are asked twice (does the answer repeat? how fast is a read that isn't the first?). Speed with several chats is all words over the
 # wall time. Every answer keeps its words, so summarize.py can compare rows.
 import json, sys, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +31,7 @@ if chats == 1:
     for k, p in PROMPTS.items(): res["answers"][k] = ask(p)
     res["wall"] = time.time() - t0
     res["again"] = ask(PROMPTS["code"])
+    res["again_long"] = ask(PROMPTS["summary"])   # the long prompt a second time: the first one can wait for the card's programs to be made
 else:
     with ThreadPoolExecutor(chats) as ex:
         res["answers"] = dict(zip(PROMPTS, ex.map(ask, PROMPTS.values())))

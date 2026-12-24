@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Lamplight 0482 dflash-tensor-split and 0483 draft-one-card test. Tiny random brains, nothing downloaded.
+# Lamplight 0482 dflash-tensor-split, 0483 draft-one-card and 0486 guppi-tensor-split test. Tiny random brains, nothing downloaded.
 #   python3 lamplight/tests/dflash-split.py <build folder with bin/> [work folder]
 # It needs two cards, or one that shows up twice: with a Vulkan build and no card at all, Mesa's llvmpipe does
 # (GGML_VK_VISIBLE_DEVICES=0,0, set here when neither it nor CUDA_VISIBLE_DEVICES is set and only one card is found).
@@ -8,10 +8,12 @@
 #     guesser on one card beside a split target, are the ones of the same run without the split, for 1 and for 3 chats
 #   - llama-server with --split-mode tensor writes one card's greedy words, without a guesser and with each guesser,
 #     split, on card 0 and on the processor. One chat: exactly. 4 chats at once: batches differ from run to run, so a
-#     word may differ where the two best words score within TIE of each other (checking 8 words in one pass rounds
+#     word may differ where the same two words are the best and neither score moved by more than MOVE (checking 8 words in one pass rounds
 #     differently from 1, on one card too); any other difference fails. Ties are printed.
-#     EXACT=0 gives one-chat runs that rule too: two real cards add up a split product in another order.
-import json, os, re, subprocess, sys, tempfile, time, urllib.request
+#   - GUPPI (its settings, not hand-set ones) starts with --split-mode tensor, without a guesser and with one, measures
+#     what each card then holds, and the words stay the same
+#     KINDS, CHATS (1,4) and BLOCKS=0 pick a part of it. EXACT=0 gives one-chat runs that rule too: two real cards add up a split product in another order.
+import json, os, re, shutil, socket, subprocess, sys, tempfile, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..', '..', 'llama.cpp')
@@ -33,6 +35,10 @@ if len(CARDS) < 2 and 'GGML_VK_VISIBLE_DEVICES' not in os.environ and 'CUDA_VISI
 print('cards:', CARDS)
 if len(CARDS) < 2: sys.exit('SKIP: needs two cards')
 
+def cause(log):
+    """the lines that say why it stopped, not the stack trace under them"""
+    lines = [l for l in log.splitlines() if re.search(r'GGML_ASSERT|GGML_ABORT|ggml-.*:\d+: |unsupported|error|failed', l, re.I)]
+    return ' | '.join(lines[:3])[:600] or log[-500:]
 fails = 0
 def check(name, ok, why=''):
     global fails
@@ -46,7 +52,7 @@ tr = GGUFReader(target)
 E = int(tr.fields['qwen3.embedding_length'].contents())
 V = len(tr.fields['tokenizer.ggml.tokens'].data)
 NL = int(tr.fields['qwen3.block_count'].contents())
-L, FF, H, KV, HD, BLOCK, K, R = 2, 96, 4, 2, 32, 8, 6, 12
+L, FF, H, KV, HD, BLOCK, K, R = 2, 96, 4, 2, 64, 8, 6, 12
 TAPS = [0, NL - 1]     # ascending, so the target's features can stay on the card
 
 def write_draft(kind):
@@ -118,6 +124,7 @@ def write_draft(kind):
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
     return path
 
+EXACT = os.environ.get('EXACT', '1') == '1'   # 0: one-chat split runs get the near-tie rule too (real cards)
 KINDS = os.environ.get('KINDS', 'dflash,dflash2,dspark,dspark-d2t,lilicorr,dspine').split(',')
 drafts = {k: write_draft(k) for k in KINDS}
 
@@ -129,15 +136,27 @@ subprocess.run(['c++', '-O2', '-std=c++17', '-I', os.path.join(ROOT, 'include'),
 def block(kind, n_seq, dt, dd):
     out = os.path.join(WORK, 'block.bin')
     r = subprocess.run([exe, target, drafts[kind], out, str(n_seq), str(BLOCK), dt, dd], capture_output=True, text=True)
-    if r.returncode: return None, (r.stderr or str(r.returncode))[-500:]
+    if r.returncode: return None, cause(r.stderr) or str(r.returncode)
     raw = open(out, 'rb').read(); s, rows, e, v = np.frombuffer(raw[:16], np.int32)
     a = np.frombuffer(raw[16:], np.float32).astype(np.float64)
     n = s * rows
     return (a[:n * e].reshape(n, e), a[n * e:].reshape(n, v)), ''
-def close(a, b):
+def off(a, b):
+    """the largest difference, as a part of the largest value"""
     m = np.isfinite(a) & np.isfinite(b)
-    return bool((np.isfinite(a) == np.isfinite(b)).all()) and np.abs(a[m] - b[m]).max() < 2e-3 * max(1.0, np.abs(a[m]).max())
-for kind in KINDS:
+    if (np.isfinite(a) != np.isfinite(b)).any(): return np.inf
+    return np.abs(a[m] - b[m]).max() / max(1.0, np.abs(a[m]).max()) if m.any() else 0.0
+def off_picks(h, hr, words, tol):
+    """DFlash2: K candidates per row, then their K x K scores. Rows may hold other candidates only where the K-th best word is a near-tie"""
+    worst = 0.0
+    for x, y, w in zip(h, hr, words):
+        if set(x[:K].astype(int)) != set(y[:K].astype(int)):
+            top = np.sort(w[np.isfinite(w)])[::-1]
+            if top[K - 1] - top[K] > 2 * tol * max(1.0, np.abs(top).max()): return np.inf
+            continue
+        worst = max(worst, off(np.sort(x[K:K + K * K]), np.sort(y[K:K + K * K])))
+    return worst
+for kind in KINDS if os.environ.get('BLOCKS', '1') == '1' else []:
     if kind == 'lilicorr': continue     # its lattice needs the server's context rows: checked below
     for n_seq in (1, 3):
         refs = {}
@@ -151,27 +170,30 @@ for kind in KINDS:
                 continue
             if ref is None or got is None:
                 check(f'{kind}, {n_seq} chat(s): {tag}', False, why); continue
-            h, hr = got[0], ref[0]
-            if kind == 'dflash2':       # candidates as sets per row: near-equal scores may swap places
-                c = [set(x[:K].astype(int)) == set(y[:K].astype(int)) for x, y in zip(h, hr)]
-                same = all(c) and close(np.sort(h[:, K:K + K * K]), np.sort(hr[:, K:K + K * K]))
-            else:
-                same = close(h, hr)
-            check(f'{kind}, {n_seq} chat(s): {tag}: the guesses of the unsplit run', same and close(got[1], ref[1]),
-                  f'lattice {np.nanmax(np.abs(h - hr)):.3g}')
+            # a real card may round more coarsely than the processor (Vulkan multiplies in 16 bit), and a split adds the
+            # parts up in another order: with EXACT=0 a split may be off by twice what the card is off from the processor
+            rounding = off(refs['0'][1], refs['cpu'][1]) if refs['0'] and refs['cpu'] else 0.0
+            tol = 2e-3 if EXACT else max(2e-3, 2 * rounding)
+            words = off(got[1], ref[1])
+            picks = off_picks(got[0], ref[0], ref[1], tol) if kind == 'dflash2' else off(got[0], ref[0])
+            why = f'word scores off by {words:.2g}, guesses by {picks:.2g}, card against processor {rounding:.2g}'
+            check(f'{kind}, {n_seq} chat(s): {tag}: the guesses of the unsplit run', words < tol and picks < tol, why)
+            if not EXACT: print('   ' + why)
 
 # ---- 2. the server --------------------------------------------------------------------------------------------------
 PROMPTS = ['hello world this is', 'one two three four five six seven eight nine ten eleven twelve', 'a b c a b c a b', 'the quick brown fox']
-port = [int(os.environ.get('PORT', 19400))]
-TIE = 0.01
-EXACT = os.environ.get('EXACT', '1') == '1'   # 0: one-chat split runs get the near-tie rule too (real cards)
-def run(tag, np_, args, split=True):
-    port[0] += 1
-    base = f'http://127.0.0.1:{port[0]}'
+def free_port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
+MOVE = 0.02   # one card without a split, 4 chats, with against without a guesser: a word's score moves by up to 0.0155
+def run(tag, np_, args, split=True, guppi=False, brain=target):
+    port = free_port()
+    base = f'http://127.0.0.1:{port}'
     log = os.path.join(WORK, f'{tag}.log')
-    p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', target, '-c', str(1024 * np_), '-np', str(np_), '-t', '2', '-fa', 'on',
-                          '-ngl', '99', '--fit', 'off', *(['-sm', 'tensor'] if split else ['-sm', 'layer', '-dev', CARDS[0]]), '--port', str(port[0])] + args,
-                         stdout=subprocess.DEVNULL, stderr=open(log, 'w'))
+    p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, '-np', str(np_), '-t', '2',
+                          *([] if guppi else ['-c', str(1024 * np_), '-fa', 'on', '-ngl', '99', '--fit', 'off']), *(['-sm', 'tensor'] if split else ['-sm', 'layer', '-dev', CARDS[0]]), '--port', str(port)] + args,
+                         stdout=subprocess.DEVNULL, stderr=open(log, 'w'),
+                         env={**os.environ, 'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_DEBUG': '1', 'LLAMA_GUPPI_STEP_MAX': '2048'} if guppi else None)
     out = None
     try:
         for _ in range(400):
@@ -200,14 +222,20 @@ def same(got, want, exact):
         if len(g) != len(w): return f'prompt {i}: {len(g)} words, not {len(w)}'
         k = next((k for k in range(len(w)) if g[k][0] != w[k][0]), None)
         if k is None: continue
-        gap = max(abs(t[1][0]['logprob'] - t[1][1]['logprob']) for t in (g[k], w[k]))
-        pair = {c['id'] for c in g[k][1]} == {c['id'] for c in w[k][1]}
-        if exact or not pair or gap > TIE: return f'prompt {i}, word {k}: {g[k]} not {w[k]}'
-        print(f'  near-tie: prompt {i}, word {k}, the two best words {gap:.4f} apart')
+        a, b = ({c['id']: c['logprob'] for c in t[1]} for t in (g[k], w[k]))
+        moved = max(abs(a[t] - b[t]) for t in a) if set(a) == set(b) else 9.0
+        if exact or moved > MOVE: return f'prompt {i}, word {k}: {g[k]} not {w[k]}'
+        print(f'  near-tie: prompt {i}, word {k}, scores moved by {moved:.4f}, the best two {abs(w[k][1][0]["logprob"] - w[k][1][1]["logprob"]):.4f} apart')
     return ''
 one = {}
 one[''], log = run('one-ref', 1, [], split=False)
-check('server, one card, no guesser', one[''] is not None, log[-600:])
+check('server, one card, no guesser', one[''] is not None, cause(log))
+for t in ('q8_0', 'q4_0'):         # 0486: a quantized chat memory with one K/V head
+    kv = ['-ctk', t, '-ctv', t]
+    want, _ = run(f'one-{t}', 1, kv, split=False)
+    got, log = run(f'split-{t}', 1, kv)
+    why = same(got, want, EXACT)
+    check(f'server, {t} chat memory, split: one card\'s words', not why, why + cause(log))
 SERVER = [k for k in KINDS if k != 'dspine']
 def spec(kind):
     return ['-md', drafts[kind], '--spec-type', 'draft-dspark' if kind.startswith('dspark') else 'draft-dflash',
@@ -216,16 +244,32 @@ for kind in SERVER:
     for dd in ('0', 'cpu'):
         one[kind + dd], log = run(f'one-{kind}-{dd}', 1, spec(kind) + (['-devd', 'none'] if dd == 'cpu' else []), split=False)
         why = same(one[kind + dd], one[''], False)
-        check(f'server, one card, {kind}, guesser on {dd}: the words without a guesser', not why, why + log[-400:])
-for np_ in (1, 4):
+        check(f'server, one card, {kind}, guesser on {dd}: the words without a guesser', not why, why + cause(log))
+for np_ in [int(c) for c in os.environ.get('CHATS', '1,4').split(',') if c]:
     o, log = run(f'ref-{np_}', np_, [])
     why = same(o, one[''], EXACT and np_ == 1)
-    check(f'server, {np_} chat(s), split, no guesser: one card\'s words', not why, why + log[-600:])
+    check(f'server, {np_} chat(s), split, no guesser: one card\'s words', not why, why + cause(log))
     for kind in SERVER:
         for tag, extra in (('split', []), ('card0', ['-devd', CARDS[0]]), ('cpu', ['-devd', 'none'])):
             o, log = run(f'{kind}-{tag}-{np_}', np_, spec(kind) + extra)
             n = sum(d for _, d in o) if o else 0
             why = same(o, one[kind + ('cpu' if tag == 'cpu' else '0')], EXACT and np_ == 1)
-            check(f'server, {np_} chat(s), split, {kind}, guesser {tag}: drafts, one card\'s words', n > 0 and not why, f'{n} drafted; {why} ' + log[-600:])
+            check(f'server, {np_} chat(s), split, {kind}, guesser {tag}: drafts, one card\'s words', n > 0 and not why, f'{n} drafted; {why} ' + cause(log))
+# ---- 3. GUPPI plans the split ----------------------------------------------------------------------------------------
+# the same brain with a longer native chat (GUPPI plans no f16 chat for one under 4096)
+long_ = os.path.join(WORK, 'qwen3-long.gguf')
+shutil.copy(target, long_)
+r = GGUFReader(long_, 'r+')
+f = r.fields['qwen3.context_length']; f.parts[f.data[0]][0] = 32768
+r.data.flush(); del r, f
+for tag, extra, ref in [('no guesser', [], '')] + [
+        (f'{k}, {w}', spec(k) + x, k + '0') for k in SERVER for w, x in (('split', []), ('guesser on card 0', ['-devd', CARDS[0]]))]:
+    o, log = run('guppi-' + re.sub(r'\W+', '-', tag), 1, extra, guppi=True, brain=long_)
+    why = same(o, one[ref], False)
+    m = re.search(r'the plan measured (\d+) MiB for the card\(s\); the load holds (\d+) MiB', log)
+    rows = {c for c in CARDS if re.search(rf'loaded brain {c}:', log)}
+    check(f'GUPPI, split, {tag}: planned, counted on every card, the same words',
+          not why and 'LLAMA_GUPPI NOT USED' not in log and 'measuring' not in ''.join(re.findall(r'.*failed.*', log)) and rows == set(CARDS)
+          and m is not None and abs(int(m[1]) - int(m[2])) <= 40, f'{why} {m and m[0]} {sorted(rows)} ' + cause(log))
 print('FAILED' if fails else 'ALL PASSED', fails)
 sys.exit(fails > 0)

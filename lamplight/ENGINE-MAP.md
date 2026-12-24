@@ -2317,6 +2317,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only.
 - **Tests:** `lamplight/tests/standin-cards.mjs`, `lamplight/tests/standin-life.mjs` (0485 rows).
 
+### 0486-guppi-tensor-split: GUPPI plans split mode tensor card by card, and counts DFlash guessers (on, fixes)
+- **Where:** `ggml/src/ggml-backend-meta.cpp` `ggml_backend_meta_{dev,buft}_n_cards`, `_card`, `ggml_backend_meta_buffer_card_sizes`, `ggml_backend_meta_ctx_card_sizes` (the slices `alloc_buffer_n` would make, without memory), declared in `ggml/include/ggml-backend.h`; `handle_mul_mat` (a mirrored matrix times rows that sit whole on one card: the turned quantized chat memory). `src/llama-memory.cpp` `llama_memory_bufs::add_breakdown`, used by `src/llama-model.cpp` `memory_breakdown`; `src/llama-context.cpp` `memory_breakdown` (`add`, the DFlash layer inputs), `guard()` and the `LLAMA_KQ_MASK_POS` device check (a split's device has no registry). `common/fit.cpp` `common_memory_breakdown_rows` (a row for each card), `common_fit_measure` (`common_fit_kept`). `tools/server/server-guppi.cpp`: `split_tensor`, `expert_cache`, `guppi_add_guesser` (`ctx_other`), the step cap before `step_cap`.
+- **Re-check on rebase:** the slices in `ggml_backend_meta_ctx_card_sizes` must be made as `ggml_backend_meta_buffer_type_alloc_buffer_n` makes them; any new place that fills a memory breakdown must go through `add_breakdown` or `add`; when upstream teaches `--fit` tensor splits, drop our step cap note and let it move layers.
+- **Tests:** `lamplight/tests/dflash-split.py` (part 3 and the q8_0/q4_0 rows), `lamplight/tests/guppi.py`; two real cards: `lamplight/bench/dflash-split/` rows `tg`, `tp`, `sg`.
+
 ### 0458-standin-cpu-disk: a CPU pod asks for 80 GB of container disk (no engine change)
 - **Where:** `lamplight/bench/standin/dispatch.mjs` `rent`: the POST's `disk` (80 for `cpu:` cards, 90 for cards).
 - **Re-check:** RunPod's CPU pod disk limit (HTTP 400 "Container Disk must be less than or equal to 80", Dec 23).

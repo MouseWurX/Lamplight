@@ -1,6 +1,7 @@
 # DFlash2 with the brain split over two cards
 
-Does guess-ahead work, and pay, when `--split-mode tensor` spreads the brain over two cards? Patches 0482 to 0484.
+Does guess-ahead work, and pay, when `--split-mode tensor` spreads the brain over two cards? Patches 0482 to 0484, and 0486:
+GUPPI's own plan for the split (rows `tg`, `tp`, and `sg` on one card), shown with what each card then holds.
 
 Start it with a pushed commit whose message has:
 
@@ -10,4 +11,5 @@ Start it with a pushed commit whose message has:
 
 `@3` is the most the pod may cost in USD. The rows are listed at the top of `pod-bench.sh`. Rows of one group share the
 split, so the guesser rows are compared with the row without a guesser. `s1` against `s0` shows how much words move on
-one card, where checking several guesses in one pass already rounds differently from writing one word at a time.
+one card, where checking several guesses in one pass already rounds differently from writing one word at a time. The long
+prompt is read twice: on Vulkan the first big read of a fresh server also waits for the driver to make the card's programs.
