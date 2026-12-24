@@ -13,6 +13,8 @@
 #   SA  stock, -c 32768 (flash attention auto)
 #   P1/P2/P8  LP with -ub/-b 1024 / 2048 / 8192 (CUDA scans the mask for skippable tiles from 1024 query rows on)
 #   T2/T8     L0 (mask as a table) with -ub/-b 2048 / 8192
+#   OPS  builds the tested commit's test-backend-ops for this card and runs the position-mask flash attention cases
+#        against the processor (test_flash_attn_ext_pos: Gemma 4's 256 / 512 heads, GQA 4, window 0 / 512)
 set -uo pipefail
 OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; HERE="$(cd "$(dirname "$0")" && pwd)"; mkdir -p "$OUT" "$W"
 REL="${G4_REL:-lamplight-55b12359}"; REL_SHA="${G4_REL_SHA:-aac9391c981ae2f321e1c93cc046b29ecd868aa23336833c04ade125c49247b1}"
@@ -73,6 +75,16 @@ for r in $ROWS; do case $r in
   P8) row P8 "$LBIN" "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1" "-fa on -c 32768 -ub 8192 -b 8192";;
   T2) row T2 "$LBIN" "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=0" "-fa on -c 32768 -ub 2048 -b 2048";;
   T8) row T8 "$LBIN" "LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=0" "-fa on -c 32768 -ub 8192 -b 8192";;
+  OPS) phase g4-ops
+    apt-get install -y -qq git cmake ninja-build > /dev/null 2>>"$OUT/apt.log"
+    CARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d " ."); J=$(( $(nproc) > 48 ? 48 : $(nproc) ))
+    mkdir -p "$W/src" && git -C "$W/src" init -q && git -C "$W/src" fetch -q --depth 1 "https://github.com/${REPO:-MouseWurX/Lamplight}" "${LAMPLIGHT_REF:?}" &&
+      git -C "$W/src" checkout -q FETCH_HEAD; C="$W/src"; [ -f "$W/src/llama.cpp/CMakeLists.txt" ] && C="$W/src/llama.cpp"
+    ( cmake -S "$C" -B "$W/ops" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CARCH \
+        -DLLAMA_BUILD_TESTS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_UI=OFF > "$OUT/ops-cmake.log" 2>&1 &&
+      cmake --build "$W/ops" -j$J --target test-backend-ops > "$OUT/ops-build.log" 2>&1 ) || echo "ops build failed: $(tail -3 "$OUT/ops-build.log")" | tee "$OUT/OPS.fail.txt"
+    [ -x "$W/ops/bin/test-backend-ops" ] && timeout 1200 "$W/ops/bin/test-backend-ops" test -b CUDA0 -o FLASH_ATTN_EXT -p 'n_swa=' > "$OUT/OPS.txt" 2>&1
+    grep -E 'FLASH_ATTN_EXT\(|tests passed|FAIL' "$OUT/OPS.txt" | head -60 > "$OUT/OPS.short.txt"; cat "$OUT/OPS.short.txt"; live;;
   *) echo "unknown row $r";;
 esac; done
 phase g4-done

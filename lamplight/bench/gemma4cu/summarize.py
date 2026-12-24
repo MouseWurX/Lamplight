@@ -24,5 +24,7 @@ for r, x in rows.items():
         L.append(f"  {s['name']} ({s['prompt_n']} in, {s['n']} out, {s['secs']} s, md5 {md5(s['reasoning'] + '|' + s['content'])})")
         L.append("    thinking: " + s["reasoning"][:300].replace("\n", " "))
         L.append("    answer:   " + s["content"][:300].replace("\n", " "))
+ops = rd("OPS.short.txt")
+if ops: L.append("\n== OPS (position-mask flash attention, CUDA against the processor)\n" + ops)
 print("\n".join(L))
 json.dump({"kit": "gemma4cu", "rows": rows, "bad": bad}, open(os.path.join(out, "summary.json"), "w"), indent=1)
