@@ -3,3 +3,12 @@ host: cpu: Intel(R) Xeon(R) Gold 6342 CPU @ 2.80GHz; cores the pod sees: 96; cgr
 kit-dory2 09:21:51
 d2-setup 09:21:51
 d2-building 09:22:07
+d2-built 09:49:53
+run-tc 09:49:53
+run-ac 09:50:01
+run-kc 09:50:03
+run-ic 09:50:04
+run-qc 09:50:04
+run-wc 09:50:04
+run-gc 09:50:04
+run-tv 09:50:05
