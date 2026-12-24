@@ -1,0 +1,5 @@
+booting 09:31:07
+host: cpu: Intel(R) Xeon(R) Gold 6342 CPU @ 2.80GHz; cores the pod sees: 96; cgroup cpu.max: none;ram: 504 GB in the host; cgroup memory.max: none;card, PCIe gen now, gen max, width now, width max (at start, idle): NVIDIA RTX A5000, 1, 4, 16, 16;card, PCIe gen now, gen max, width now, width max (at start, idle): NVIDIA RTX A5000, 1, 4, 16, 16;host to card copy: no bandwidth tool on this pod;
+kit-dflash-split 09:31:07
+ds-setup 09:31:07
+ds-building 09:31:27
