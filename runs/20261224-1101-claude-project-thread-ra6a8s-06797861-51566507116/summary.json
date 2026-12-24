@@ -111,6 +111,19 @@
     "PASS 4 loops, per_loop: the reference's odds (KLD 6.1e-05, same top word 99.51%)",
     "PASS 4 loops, last_loop: the reference's odds (KLD 6.1e-05, same top word 99.51%)"
    ]
+  },
+  "wv": {
+   "pass": true,
+   "exit": "0",
+   "lines": [
+    "PASS 2 loops: llama-server answers",
+    "     short: 15 words read at 4/s, written at 54.8/s; reference 204/s, 67.5/s",
+    "PASS 2 loops, short: the reference's words (all the same)",
+    "     story: 9 words read at 38/s, written at 66.2/s; reference 139/s, 67.2/s",
+    "PASS 2 loops, story: the reference's words (all the same)",
+    "     long: 11597 words read at 1167/s, written at 63.7/s; reference 6031/s, 64.9/s",
+    "PASS 2 loops, long: the reference's words (all the same)"
+   ]
   }
  }
 }
