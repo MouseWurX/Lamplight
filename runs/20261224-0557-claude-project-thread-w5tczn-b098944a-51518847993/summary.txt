@@ -4,6 +4,7 @@ commit: b098944
 
 row      what                                         write tok/s code/explain/summary/count   together   read         kept  words
 cu-t0    split by tensor, no guesser                  57.7 / 58.0 / 57.4 / 57.9                    52.5    939            -  -
+cu-ts    split by tensor, guesser split too           113.2 / 60.4 / 105.2 / 157.6                 83.2    878    1499/3000  not t0: code at letter 80 of 1495; explain at letter 1041 of 1934; summary at letter 822 of 1954
 
 
 checks: nothing wrong
