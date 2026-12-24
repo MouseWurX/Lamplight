@@ -12,3 +12,25 @@ PASS = every row ran; read the replies for broken words.
   long6k (6299 in, 5 out, 0.3 s, md5 7d58f9db)
     thinking: 
     answer:   19.  
+
+== L0 (LLAMA_GUPPI=0 | -fa on -c 32768)
+  short (27 in, 256 out, 1.6 s, md5 f4e9e230)
+    thinking: Here's a thinking process to fulfill the request: 1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each. 2.  **Select Three European Rivers (Variety is good):**     *   *Option 1:* Danube (Very famous, long, crosses many countries).     *   *Opti
+    answer:   
+  long3k (3291 in, 256 out, 2.1 s, md5 0b5e015c)
+    thinking: Thinking Process:  1.  **Analyze the Request:** The user provided a large block of repetitive text (lines 1-139) and explicitly instructed me to "Ignore the lines above." Then, the user asked a specific question: "In two sentences, explain what a compiler does." 2.  **Identify the Core Task:** Expla
+    answer:   
+  long6k (6299 in, 256 out, 2.0 s, md5 eb142634)
+    thinking: *   **Analyze the Request:** The user has provided a long list of lines (1 to 259). The content of these lines is highly repetitive. The user asks two specific questions:     1.  Which town do the rivers flow past?     2.  List the numbers of the first three lines.  *   **Analyze the Data (The Lines
+    answer:   The rivers flow
+
+== LP (LLAMA_GUPPI=0 LLAMA_KQ_MASK_POS=1 | -fa on -c 32768)
+  short (27 in, 256 out, 1.6 s, md5 f4e9e230)
+    thinking: Here's a thinking process to fulfill the request: 1.  **Analyze the Request:** The user wants three rivers located in Europe and one specific fact about each. 2.  **Select Three European Rivers (Variety is good):**     *   *Option 1:* Danube (Very famous, long, crosses many countries).     *   *Opti
+    answer:   
+  long3k (3291 in, 256 out, 2.1 s, md5 4a048ac2)
+    thinking: Thinking Process:  1.  **Analyze the Request:** The user provided a massive list of repetitive lines (describing rivers flowing past Oldbridge) and then explicitly instructed me to "Ignore the lines above." The actual task is to explain what a compiler does in two sentences. 2.  **Define "Compiler":
+    answer:   
+  long6k (6299 in, 256 out, 2.0 s, md5 a618a13a)
+    thinking: Here's a thinking process to arrive at the desired output:  1.  **Analyze the Request:** The user has provided a massive list of lines (1 to 259). The instruction is to "Ignore the lines above. Which town do the rivers flow past. Then list the numbers of the first three lines."  2.  **Examine the In
+    answer:   

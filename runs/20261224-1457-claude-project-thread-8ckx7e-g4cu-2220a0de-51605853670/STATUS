@@ -3,3 +3,6 @@ host: cpu: AMD EPYC 7642 48-Core Processor; cores the pod sees: 96; cgroup cpu.m
 kit-gemma4cu 14:57:39
 g4-setup 14:57:39
 g4-L 14:58:16
+g4-L0 14:58:33
+g4-LP 14:58:46
+g4-LT 14:58:59
