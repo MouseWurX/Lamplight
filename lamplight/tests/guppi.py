@@ -414,7 +414,7 @@ try:
     check('0423: under the free line the pinned tables move onto the file map, same words',
           'moved onto the brain\'s file map' in t_moved and w0[1] == w1[1] and w1[0] == 24, (w0, w1, t_moved[-1500:]))
     check('0423/0497: with room again they come home, all in one copy when the room allows, same words',
-          t.count('home again in their own RAM') == 1 and '"pin_mapped_tables":0' in t and w2[1] == w0[1], (t.count('home again in their own RAM'), w2[1] == w0[1]))
+          t.count('home again in their own RAM') == 1 and '"pin_mapped_tables":0' in t and w2[1] == w0[1] and '(0 tables through the map)' in t, (t.count('home again in their own RAM'), w2[1] == w0[1]))
     # a file whose expert tables sit 32 but not 64 bytes aligned, as real GGUF files can (npc pin1, Dec 24)
     odd = os.path.join(WORK, 'moe8-odd.gguf')
     if not os.path.exists(odd):

@@ -5068,7 +5068,8 @@ size_t llama_model::pin_take_back(size_t bytes, bool may_swap, std::string & why
     }
     // the tables on the map, the first layers first, up to what is asked (at least one), are copied back in a worker,
     // each into a buffer of its own
-    std::vector<std::pair<const void *, size_t>> work;
+    struct copy_t { const void * src; size_t n; std::string path; size_t offs; };
+    std::vector<copy_t> work;
     size_t want = 0;
     for (size_t k = 0; k < m.pins.size(); ++k) {
         const auto & p = m.pins[k];
@@ -5085,7 +5086,7 @@ size_t llama_model::pin_take_back(size_t bytes, bool may_swap, std::string & why
         }
         m.pin_job.pieces.push_back((int32_t) k);
         m.pin_job.bufs.push_back(b);
-        work.emplace_back(p.t->data, ggml_nbytes(p.t));
+        work.push_back({ p.t->data, ggml_nbytes(p.t), p.idx < m.pin_paths.size() ? m.pin_paths[p.idx] : std::string(), p.offs });
         want += ggml_nbytes(p.t);
     }
     if (work.empty()) {
@@ -5099,10 +5100,52 @@ size_t llama_model::pin_take_back(size_t bytes, bool may_swap, std::string & why
         dst.push_back(ggml_backend_buffer_get_base(b));
     }
     m.pin_job.done = false;
+    LLAMA_LOG_INFO("%s: %zu expert tables (%.0f MiB) are read back from the brain's file\n", __func__, work.size(), want/1048576.0);
+    // Lamplight 0498: plain file reads in 4 threads, not page faults through the map (pin3 on npc: the trimmed map's
+    // pages came back from the drive 4 KiB at a time, and 6.5 GB had not come home 30 s later); the map is the fallback
     m.pin_job.th = std::thread([&m, work, dst] {
-        for (size_t j = 0; j < work.size(); ++j) {
-            memcpy(dst[j], work[j].first, work[j].second);
+        const int64_t t0 = ggml_time_us();
+        std::atomic<size_t> next{0};
+        std::atomic<int> by_map{0};
+        auto run = [&] {
+            std::unique_ptr<llama_file> f;
+            std::string fpath;
+            for (size_t j; (j = next.fetch_add(1)) < work.size(); ) {
+                const copy_t & w = work[j];
+                bool ok = false;
+                if (!w.path.empty() && w.offs != SIZE_MAX) {
+                    try {
+                        if (fpath != w.path) {
+                            f = std::make_unique<llama_file>(w.path.c_str(), "rb");
+                            fpath = w.path;
+                        }
+                        f->seek(w.offs, SEEK_SET);
+                        f->read_raw(dst[j], w.n);
+                        ok = true;
+                    } catch (const std::exception &) {
+                        f.reset();
+                        fpath.clear();
+                    }
+                }
+                if (!ok) {
+                    memcpy(dst[j], w.src, w.n);
+                    by_map++;
+                }
+            }
+        };
+        std::vector<std::thread> ths;
+        for (int i = 1; i < 4; ++i) {
+            ths.emplace_back(run);
         }
+        run();
+        for (auto & t : ths) {
+            t.join();
+        }
+        size_t n = 0;
+        for (const auto & w : work) {
+            n += w.n;
+        }
+        LLAMA_LOG_INFO("llama_model::pin_take_back: %.0f MiB read back in %.2f s (%d tables through the map)\n", n/1048576.0, (ggml_time_us() - t0)/1e6, by_map.load());
         m.pin_job.done = true;
     });
     return back;
