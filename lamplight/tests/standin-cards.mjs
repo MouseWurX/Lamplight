@@ -24,4 +24,10 @@ check("one card stays one card", ["a5000", "3090", "NVIDIA RTX PRO 6000 Blackwel
 check("an older dispatcher reads a5000x2 as a name RunPod does not know, not as one A5000", cardName("a5000x2") === "a5000x2", cardName("a5000x2"));
 const two = expandCards({ run: "6", card: "a5000x2|3090x2@2.5, a40" });
 check("x2 works with alternatives and caps", two.length === 2 && JSON.stringify(two[0].cards) === '["a5000x2","3090x2"]' && two[0].cap === 2.5);
+// 0491
+const line = (k) => src.split("\n").find((l) => l.startsWith(`const ${k} =`));
+const { diskOf, lifeFor } = new Function(`const DISK_H = 0.015; ${line("lifeFor")}\n${line("diskOf")}\nreturn { diskOf, lifeFor };`)();
+check("Standin-Disk: 90 unless asked, 90 to 300, a CPU pod 80", [{}, { disk: 0 }, { disk: 180 }, { disk: 40 }, { disk: 900 }].map((q) => diskOf(q)).join() === "90,90,180,90,300" && diskOf({ disk: 180 }, ["cpu"]) === 80);
+check("a bigger disk's price shortens the pod's life", lifeFor(1.5, 1) === Math.floor(1.5 / 1.015 * 60) && lifeFor(1.5, 1, 180) === Math.floor(1.5 / 1.03 * 60));
+check("the request's disk stays with every card group", expandCards({ run: "4", card: "4090, l40s", disk: 180 }).every((q) => q.disk === 180));
 console.log(fails ? `${fails} FAILED` : "ALL PASS"); process.exit(fails ? 1 : 0);

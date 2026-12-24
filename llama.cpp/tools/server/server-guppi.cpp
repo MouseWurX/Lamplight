@@ -1949,9 +1949,13 @@ void guppi_plan_load(common_params & p) {
     // when the prompt arrives; nothing for other brains. Desktop 5070 Ti, Dec 19 (Qwen 4 35B GSQ-RCO IQ3_XXS + MTP, 64K
     // chat, 48K read, cold brain): Vulkan 718 -> 869 / 832 tok/s, CUDA 1195 -> 1402, the same words.
     // LLAMA_GUPPI_PROMPT_PREFETCH=0 turns it off.
-    if (b.arch == "qwen4exp" && env_str("LLAMA_PROMPT_PREFETCH").empty() && env_str("LLAMA_GUPPI_PROMPT_PREFETCH") != "0") {
+    // Lamplight 0490: Hy4 flash's word table (64 rows a word, read lazily too) the same way, but only with
+    // LLAMA_GUPPI_PROMPT_PREFETCH=1 until a card run shows the gain.
+    const std::string pf_key = env_str("LLAMA_GUPPI_PROMPT_PREFETCH");
+    if (((b.arch == "qwen4exp" && pf_key != "0") || (b.arch == "hy_v4_flash" && pf_key == "1")) && env_str("LLAMA_PROMPT_PREFETCH").empty()) {
         env_set("LLAMA_PROMPT_PREFETCH", "1");
-        notes.push_back("a prompt's word-table rows are read ahead in the background (LLAMA_PROMPT_PREFETCH=1, card-tested; LLAMA_GUPPI_PROMPT_PREFETCH=0 off)");
+        notes.push_back(std::string("a prompt's word-table rows are read ahead in the background (LLAMA_PROMPT_PREFETCH=1") +
+                        (b.arch == "qwen4exp" ? ", card-tested" : "") + "; LLAMA_GUPPI_PROMPT_PREFETCH=0 off)");
     }
     // Lamplight 0416: small graphs of the last sizes stay ready. Card runs (16 GB card, Qwen 4 GSQ-RCO, MTP chain of 3, 4 runs
     // each way in a balanced order), write tok/s: CUDA one chat 153.2 -> 158.1 and four chats together 112 -> 130, Vulkan one

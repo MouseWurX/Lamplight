@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Lamplight 0491 hy4-bench summary: summarize.py <out folder> -> text on stdout and <out>/summary.json.
+First line PASS when every row that ran passed, else CHECK (RUNNING while PARTIAL=1)."""
+import json, os, re, sys
+
+out = sys.argv[1] if len(sys.argv) > 1 else sys.exit(__doc__)
+STEPS = {'tc': 'kernel and tiny-brain checks, CUDA', 'kc': 'odds against llama.cpp, CUDA', 'pc': 'a picture against llama.cpp, CUDA',
+         'tv': 'kernel and tiny-brain checks, Vulkan', 'kv': 'odds against llama.cpp, Vulkan'}
+SPEED = {'g1': 'Lamplight CUDA, GUPPI', 'gp': 'g1 + the word table read ahead', 'go': 'g1, long reads with their own memory',
+         'v1': 'Lamplight Vulkan, GUPPI', 'vp': 'v1 + the word table read ahead', 'u1': 'llama.cpp, its own expert cache'}
+SAME = {'gp': 'g1', 'vp': 'v1', 'go': 'g1', 'v1': 'g1', 'u1': 'g1'}   # words compared; gp and vp must match
+MUST = ('gp', 'vp')
+
+
+def read(name):
+    try:
+        with open(os.path.join(out, name), errors='replace') as f:
+            return f.read().strip()
+    except OSError:
+        return ''
+
+
+partial = os.environ.get('PARTIAL') == '1'
+res = {'kit': 'hy4', 'commit': read('lamplight-commit.txt'), 'llama.cpp': read('upstream-commit.txt'), 'gpu': read('gpu.txt').splitlines()[:1], 'rows': {}}
+lines, bad, words = [], [], {}
+if read('too-small.txt'):
+    bad.append('the pod was too small'); lines.append(read('too-small.txt'))
+for r, what in STEPS.items():
+    if read(f'{r}.fail.txt'):
+        bad.append(r); lines.append(f'{r} NOT RUN {what}: {read(f"{r}.fail.txt")}'); continue
+    code = re.search(r'exit (\d+)', read(f'{r}.meta.txt'))
+    if not code:
+        continue
+    keep = [x.strip()[:240] for x in read(f'{r}.log').splitlines() if re.match(r'(PASS|FAIL|     )', x) or re.search(r'backends passed|Summary:|FAIL', x)]
+    if code[1] != '0':
+        bad.append(r)
+    res['rows'][r] = {'pass': code[1] == '0', 'lines': keep[-20:]}
+    lines.append(f'{r} {"pass" if code[1] == "0" else "FAIL"} {what}')
+    lines += ['   ' + x for x in keep[-20:]] or ['   ' + x[:240] for x in read(f'{r}.log').splitlines()[-3:]]
+lines.append('row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load')
+for r, what in SPEED.items():
+    try:
+        with open(os.path.join(out, f'{r}.json')) as f:
+            p = json.load(f)['prompts']
+    except (OSError, ValueError, KeyError):
+        if read(f'{r}.fail.txt') or (read(f'{r}.meta.txt') and not partial):
+            bad.append(r); lines.append(f'{r}   {what:38} NOT RUN: {read(f"{r}.fail.txt") or "no result"}')
+        continue
+    g = lambda k, f: (p.get(k) or [{}])[-1].get(f) or 0
+    words[r] = {k: p[k][-1]['content'] for k in p}
+    res['rows'][r] = {'write': [round(g(k, 'eng_gen_tps'), 1) for k in 'abc'], 'read': [round(g(k, 'eng_pp_tps')) for k in 'cd']}
+    load = re.search(r'load_s (\d+)', read(f'{r}.meta.txt'))
+    lines.append(f"{r}   {what:38} {'/'.join(f'{x:.1f}' for x in res['rows'][r]['write']):22} {' / '.join(map(str, res['rows'][r]['read'])):20} "
+                 f"{load[1] if load else '?':8} {' '.join(read(f'{r}.mem.txt').split())}")
+for r, ref in SAME.items():
+    if r in words and ref in words:
+        diff = [k for k in words[r] if words[r][k] != words[ref].get(k)]
+        lines.append(f"words {r} next to {ref}: " + ('all the same' if not diff else 'different on ' + ', '.join(diff)))
+        if diff and r in MUST:
+            bad.append(f'{r} words')
+for r in SPEED:
+    for key in ('guppi: hy_v4_flash', "don't fit free RAM", 'ubatch <= 8', 'NOT USED'):
+        hit = [x for x in read(f'{r}.notes.txt').splitlines() if key in x]
+        if hit:
+            lines.append(f'{r}: {hit[-1].strip()[-260:]}')
+ok = bool(res['rows']) and not bad
+print(('RUNNING' if partial else 'PASS' if ok else 'CHECK') + f" hy4 {res['commit']} next to llama.cpp {res['llama.cpp']} {' '.join(res['gpu'])}" + (f" - {', '.join(bad)}" if bad else ''))
+print('\n'.join(lines))
+if not partial:
+    with open(os.path.join(out, 'summary.json'), 'w') as f:
+        json.dump(res, f, indent=1)
