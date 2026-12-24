@@ -275,7 +275,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0500 pinned-refused-honest | plain RAM handed back under the pinned name is counted as plain | - | on | - | all | tests only (no card noted) | Lamplight | next only |
 | 0511 moe-scratch-lend | the working memory only big reading steps use holds experts while writing | `LLAMA_MOE_CACHE_SCRATCH=1`, `LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB` | off (GUPPI turns it on, 0513) | - | all | card | upstream #33473 (idea) | next only |
 | 0512 moe-scratch-alias | the lent slots of 0511 count as weights, so CUDA runs them | `LLAMA_MOE_CACHE_SCRATCH=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
-| 0515 scratch-lend-more | small batches keep only what cached reading needs, so more of the working memory holds experts | `LLAMA_MOE_CACHE_SCRATCH=1` | off (GUPPI turns it on, 0513, 0514) | - | all | tests only (no card noted) | Lamplight | next only |
+| 0515 scratch-lend-more | small batches keep only what cached reading needs, so more of the working memory holds experts | `LLAMA_MOE_CACHE_SCRATCH=1` | off (GUPPI turns it on, 0513, 0514) | - | all | npc (5070 Ti, CUDA) | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 
