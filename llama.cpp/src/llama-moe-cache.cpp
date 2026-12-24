@@ -4388,6 +4388,7 @@ struct llama_moe_cache::impl {
     bool     sl_run      = false; // the graph that runs does
     uint64_t sl_gen      = 0;
     size_t   sl_losses = 0, sl_lost = 0;
+    mutable size_t sl_logged = 0; // 0513: log_stats said this many
     std::vector<int32_t> sl_empty_map; // the lent layers' slot map in the group they came from: nothing cached
     bool     sl_pad_dirty = false; // a big step may have written over the banks since they were cleared
     std::vector<ggml_backend_buffer_ptr> sl_bufs; // the parts of the working memory as weights: to the backends the banks are what the cache's are
@@ -4452,6 +4453,14 @@ struct llama_moe_cache::impl {
             return nullptr;
         }
         const device & d = devices[groups[is].id];
+        // 0513: the slots lie in a second handle on the working memory (0512); a borrowed card (RPC) only knows its own
+        // buffers and drops such a tensor's link
+        const ggml_backend_dev_t dev = ggml_backend_get_device(d.backend);
+        const std::string reg = dev != nullptr ? ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)) : "";
+        if (reg != "CUDA" && reg != "ROCm" && reg != "Vulkan") {
+            LLAMA_LOG_WARN("llama_moe_cache: !!! LLAMA_MOE_CACHE_SCRATCH NOT USED: it works with CUDA, ROCm and Vulkan cards, not %s\n", reg.c_str());
+            return nullptr;
+        }
         // a cache made smaller next must still hold a word's experts in every layer's share
         const double share = d.buf_size > 0 ? std::min(1.0, (double) cache_size/d.buf_size) : 1.0;
         return share*groups[is].n_slots >= n_expert_used ? d.backend : nullptr;
@@ -7514,7 +7523,8 @@ struct llama_moe_cache::impl {
         if (stats_copy.hits > 0) {
             LLAMA_LOG_INFO("llama_moe_cache: large batches: %zu experts copied from the cache, %.2f MiB\n", stats_copy.hits, stats_copy.bytes/1024.0/1024.0);
         }
-        if (sl_losses > 0) { // Lamplight 0511
+        if (sl_losses > sl_logged) { // Lamplight 0511; 0513: only when it changed
+            sl_logged = sl_losses;
             LLAMA_LOG_INFO("llama_moe_cache: the slots in the working memory: emptied %zu times by bigger steps, %zu experts gone\n", sl_losses, sl_lost);
         }
         if (ip_reads > 0) {
