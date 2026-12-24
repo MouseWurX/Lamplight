@@ -3,3 +3,5 @@ host: cpu: AMD EPYC 7H12 64-Core Processor; cores the pod sees: 256; cgroup cpu.
 kit-pinned 13:01:10
 pin-fetch 13:01:11
 pin-run 13:01:12
+card size test: pod A, card NVIDIA GeForce RTX 3090, tiers t08-sim, cap $1.75, kit and Bob dfd681b4d798f307a5ba34cdc6fcf7bc93c1e224, engine lamplight-55b12359, tool jobs all x 3
+result path: first live delta written (97f75c22be82); the launcher pulls /workspace/out/tier-sweep.live/
