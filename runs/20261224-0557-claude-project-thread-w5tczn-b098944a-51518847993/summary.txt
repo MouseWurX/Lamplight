@@ -3,6 +3,7 @@ cards: NVIDIA GeForce RTX 3090, 580.65.06, 24576 MiB, 8.6 | NVIDIA GeForce RTX 3
 commit: b098944
 
 row      what                                         write tok/s code/explain/summary/count   together   read         kept  words
+cu-t0    split by tensor, no guesser                  57.7 / 58.0 / 57.4 / 57.9                    52.5    939            -  -
 
 
 checks: nothing wrong
