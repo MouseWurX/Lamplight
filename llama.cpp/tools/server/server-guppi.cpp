@@ -1489,8 +1489,10 @@ void guppi_plan_load(common_params & p) {
     // step's working memory holds copies of a layer's experts again (Mistral 5 Nano 95B, rented 5090 held to 16 GB,
     // Dec 23: 1984 MiB at step 2048 against 1168 in place); the fill check took that from the cache (7548 -> 6292 MiB,
     // hits 76.1% -> 72.4%) and writing ran 55.7/60.2/54.9 tok/s against 60.3/65.8/59.1 without borrowing, same words.
+    // Lamplight 0509: Hy4.1 flash (hy_v4_flash) too (rented L40S held to 16 GB, Dec 24, IQ2_M: the expert cache 3687 ->
+    // 4196 MiB, writing 19.6/20.2/18.4 -> 20.2/21.6/19.2 tok/s, same words).
     // Only the brains card-tested so far; LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS (comma list, "all" for every brain) widens it
-    const std::string own_archs = env_str("LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS").empty() ? std::string("qwen4exp,nemochonk")
+    const std::string own_archs = env_str("LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS").empty() ? std::string("qwen4exp,nemochonk,hy_v4_flash")
                                                                                    : env_str("LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS");
     const bool own_arch = own_archs == "all" || ("," + own_archs + ",").find("," + b.arch + ",") != std::string::npos;
     if (on_card && experts_home && can_lend && cuda_card && own_arch && env_str("LLAMA_MOE_CACHE_BORROW").empty() &&
