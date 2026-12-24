@@ -1,4 +1,4 @@
-Lamplight dflash-split bench: RUNNING (so far)
+Lamplight dflash-split bench: PASS
 cards: NVIDIA RTX A5000, 595.112.13, 24564 MiB, 8.6 | NVIDIA RTX A5000, 595.112.13, 24564 MiB, 8.6 | cards: 2 for CUDA, 2 for Vulkan; cores 96 | build jobs: 48 each, card arch 86, memory 455753652 KiB
 commit: 2e44c84
 
@@ -111,5 +111,6 @@ toy-vk: ok, 0 FAIL lines
   word scores off by 0.0027, guesses by 0.0019, card against processor 0.0026
   word scores off by 0, guesses by 0, card against processor 0.0026
   word scores off by 8.8e-06, guesses by 4e-06, card against processor 0.0026
+toy-vk32: ok, 0 FAIL lines
 
 checks: nothing wrong
