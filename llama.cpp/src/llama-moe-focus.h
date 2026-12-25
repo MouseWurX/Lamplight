@@ -10,8 +10,11 @@
 //      picked, until the part of the answer given up reaches LLAMA_MOE_FOCUS_LOSS. What matters more than that keeps
 //      being streamed. While writing, a stopped expert still comes in for a word whose router scores it
 //      LLAMA_MOE_FOCUS_MARGIN times over the one that would take its place; a big reading step never picks it.
-// The router's own (unbiased) picks are counted all along, so when the chat moves to something else the choice is made
-// again.
+// The router's own (unbiased) picks are counted all along. Lamplight 0531: two records are kept, what this topic uses (it
+// fades in 1024 tokens and a new prompt nearly clears it) and what this brain used over all its chats; the choice, made
+// again every 32 written tokens, leans on the second until the first has seen enough. The first step of a new prompt is
+// read whole, the first LLAMA_MOE_FOCUS_RAMP written tokens stop little, and if more of the answer is lost than allowed
+// less is stopped.
 
 #include "ggml-cpp.h"
 
@@ -28,9 +31,10 @@ struct llama_moe_focus_in {
     struct expert {
         int32_t il;
         int32_t e;
-        double  n;     // steps that need it: one a token while writing, one a reading step however many tokens want it
-        double  d;     // its part of the layer's answers, summed over the tokens (a written one weighs write_weight)
+        double  n;     // steps that need it
+        double  d;     // its part of the layer's answers, summed over the tokens
         size_t  bytes;
+        double  lead = 1; // of an expert kept so far, for the place only: two that are close don't take turns
     };
     std::vector<expert> experts;  // every expert of every layer that streams
     std::vector<int32_t> n_min;   // per layer: at least this many are never stopped (0: the layer doesn't stream)
@@ -55,7 +59,8 @@ public:
 
     // ---- while a graph is built ----
     static constexpr int64_t small_max = 32; // a batch above this is a reading step
-    static constexpr double  write_weight = 4.0; // a written token's error goes straight into the answer
+    static constexpr double  prior_tokens = 128; // what all the chats used weighs as much as this many tokens of this topic
+    static constexpr double  keep_lead    = 1.5;
 
     bool has(int32_t il) const { return il >= 0 && il < (int32_t) layers.size() && layers[il].want != nullptr; }
     // the factor on a pick's score (or what is added to it when the brain picks by raw scores), nullptr: hard stop
@@ -77,7 +82,8 @@ public:
     void start();
     // what the next graph must do
     bool measure(int64_t n_tokens) const;
-    bool stopping() const { return n_stopped > 0; }
+    // a new prompt's first step is read whole: it says what the topic needs, and the question must not suffer
+    bool stopping(int64_t n_tokens) const { return n_tokens > small_max ? n_stopped_read > 0 && small_run < fresh_after : n_stopped > 0; }
     // after the graph was sent off: true if finish() must run (with the cards synchronized)
     bool after(int64_t n_tokens, bool measured);
     void finish();
@@ -93,22 +99,27 @@ public:
 
 private:
     llama_moe_focus() = default;
+    static constexpr int64_t fresh_after = 16; // a reading step after this many small batches is a new prompt
 
     struct layer {
         ggml_tensor * want = nullptr;
         ggml_tensor * got  = nullptr;
         ggml_tensor * mul  = nullptr; // F32 [n_expert]
         ggml_tensor * add  = nullptr;
-        ggml_tensor * off  = nullptr;
-        std::vector<double>  n, w2, gw2, gd; // the counts, aged
-        std::vector<uint8_t> state;
+        ggml_tensor * off  = nullptr; // reading steps
+        ggml_tensor * offw = nullptr; // writing, when that stop is hard too
+        std::vector<double>  n, d;    // this topic: steps that needed the expert, and its part of the answers
+        std::vector<double>  ln, ld;  // all chats
+        std::vector<double>  gw2, gd; // measured on the card
+        std::vector<uint8_t> state;      // while writing
+        std::vector<uint8_t> state_read; // in reading steps
         size_t  bytes = 0;
         int32_t n_min = 0;
     };
 
     void collect(double * lost); // reads the counters and clears them
     void decide(const char * why);
-    double part(const layer & l, size_t e, double w2) const;
+    static double mean_part(const layer & l);
     void save() const;
     bool load();
 
@@ -119,7 +130,8 @@ private:
 
     int64_t n_expert    = 0;
     int64_t learn       = 1024;
-    int64_t every       = 512;
+    int64_t every       = 32;
+    int64_t ramp        = 128;  // LLAMA_MOE_FOCUS_RAMP
     double  loss_max    = 0.05;
     double  margin      = 4.0;  // while writing; 0 = a hard stop
     double  read_margin = 0.0;  // in a reading step
@@ -127,13 +139,17 @@ private:
     std::string trace; // Lamplight 0529: LLAMA_MOE_FOCUS_TRACE, a file each count is added to
     std::string path;           // LLAMA_MOE_FOCUS_SAVE
 
-    size_t  n_stopped = 0;
-    int64_t tokens    = 0;      // in the counts, not aged
-    double  aged      = 0;      // in the counts, aged
+    size_t  n_stopped = 0, n_stopped_read = 0;
+    int64_t tokens    = 0;      // learned from
+    double  recent    = 0;      // tokens in n and d, aged
+    double  total     = 0;      // tokens in ln and ld, aged
+    double  lost_avg  = -1;     // the part of the answer given up of late (-1: not known)
+    int64_t wrote     = 0;      // tokens since the last reading step
     int64_t since     = 0;      // tokens since the last choice
     int64_t pending   = 0;      // measured since the last collect
     int64_t steps     = 0;      // the batches of pending
-    int64_t small_run = 0;      // small batches so far, for the measuring windows
+    int64_t small_run = fresh_after; // small batches since the last reading step
+    bool    new_prompt = false;
     bool    big_step  = false;
     bool    loaded    = false;
     status  st;

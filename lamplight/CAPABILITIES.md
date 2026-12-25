@@ -285,6 +285,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0535 guppi-vk-fill-async | GUPPI turns 0534 on | `LLAMA_GUPPI_VK_FILL_ASYNC=0` | on (Vulkan, experts in RAM) | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
 | 0527 moe-focus | learn which experts carry the answers, keep those near, stop streaming the least important (lossy, Turbo only) | `LLAMA_MOE_FOCUS=1`, `LLAMA_MOE_FOCUS_LOSS`, `LLAMA_MOE_FOCUS_LEARN`, `LLAMA_MOE_FOCUS_SAVE` | off (Turbo only) | - | all | npc (5070 Ti, CUDA), quality unproven | Lamplight | next only |
 | 0529 focus-trace | 0527 writes down which experts each count saw | `LLAMA_MOE_FOCUS_TRACE` | off (lab) | - | all | not on a card yet | Lamplight | next only |
+| 0531 focus-topics | 0527's choice follows the topic: this topic's record plus all chats', new prompts read whole, less stopped when too much is lost | `LLAMA_MOE_FOCUS_RAMP`, `LLAMA_MOE_FOCUS_EVERY` | off (with 0527) | - | all | not on a card yet | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 

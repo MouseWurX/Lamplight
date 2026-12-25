@@ -33,7 +33,7 @@ llama_moe_focus_out llama_moe_focus_decide(const llama_moe_focus_in & in) {
         order[i] = i;
     }
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-        const double pa = part(a)/in.experts[a].bytes, pb = part(b)/in.experts[b].bytes;
+        const double pa = part(a)*in.experts[a].lead/in.experts[a].bytes, pb = part(b)*in.experts[b].lead/in.experts[b].bytes;
         if (pa != pb) {
             return pa > pb;
         }
@@ -134,7 +134,8 @@ std::unique_ptr<llama_moe_focus> llama_moe_focus::make(const llama_model & model
     f->cache        = cache;
     f->n_expert     = hparams.n_expert;
     f->learn        = (int64_t) focus_num("LLAMA_MOE_FOCUS_LEARN", 1024, 1, 1e9);
-    f->every        = (int64_t) focus_num("LLAMA_MOE_FOCUS_EVERY", 512, 1, 1e9);
+    f->every        = (int64_t) focus_num("LLAMA_MOE_FOCUS_EVERY", 32, 1, 1e9);
+    f->ramp         = (int64_t) focus_num("LLAMA_MOE_FOCUS_RAMP", 128, 0, 1e9);
     f->loss_max     = focus_num("LLAMA_MOE_FOCUS_LOSS", 0.05, 0.0, 1.0);
     f->margin       = focus_num("LLAMA_MOE_FOCUS_MARGIN", 4.0, 0.0, 1e6);
     f->read_margin  = focus_num("LLAMA_MOE_FOCUS_READ_MARGIN", 0.0, 0.0, 1e6);
@@ -171,7 +172,7 @@ std::unique_ptr<llama_moe_focus> llama_moe_focus::make(const llama_model & model
         }
         ggml_context *& ctx = by_buft[buft];
         if (ctx == nullptr) {
-            const ggml_init_params ip = { /*.mem_size =*/ 5*n_layer*ggml_tensor_overhead(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+            const ggml_init_params ip = { /*.mem_size =*/ 6*n_layer*ggml_tensor_overhead(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
             ctx = ggml_init(ip);
             if (ctx == nullptr) {
                 return refuse("no memory for its counters");
@@ -186,12 +187,14 @@ std::unique_ptr<llama_moe_focus> llama_moe_focus::make(const llama_model & model
         l.mul   = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, f->n_expert);
         l.add   = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, f->n_expert);
         l.off   = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, f->n_expert);
+        l.offw  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, f->n_expert);
         ggml_format_name(l.want, "moe_focus.want-%zu", il);
         ggml_format_name(l.got,  "moe_focus.got-%zu",  il);
-        for (auto * v : { &l.n, &l.w2, &l.gw2, &l.gd }) {
+        for (auto * v : { &l.n, &l.d, &l.ln, &l.ld, &l.gw2, &l.gd }) {
             v->assign(f->n_expert, 0.0);
         }
         l.state.assign(f->n_expert, 0);
+        l.state_read.assign(f->n_expert, 0);
         n_on++;
     }
     if (n_on == 0) {
@@ -227,7 +230,10 @@ ggml_tensor * llama_moe_focus::factor(int32_t il, bool add, int64_t n_tokens) co
 }
 
 ggml_tensor * llama_moe_focus::stop(int32_t il, int64_t n_tokens) const {
-    return (n_tokens > small_max ? read_margin : margin) <= 0 ? layers[il].off : nullptr;
+    if (n_tokens > small_max) {
+        return read_margin <= 0 ? layers[il].off : nullptr;
+    }
+    return margin <= 0 ? layers[il].offw : nullptr;
 }
 
 bool llama_moe_focus::measure(int64_t n_tokens) const {
@@ -235,16 +241,23 @@ bool llama_moe_focus::measure(int64_t n_tokens) const {
         return true;
     }
     // once the choice is made: the first 128 small batches (what is written differs from what was read), then 16 of every
-    // 64, so the rest cost nothing
-    return small_run < 128 || small_run % 64 >= 48;
+    // 32, so the rest cost nothing
+    return small_run < 128 || small_run % 32 >= 16;
 }
 
 bool llama_moe_focus::after(int64_t n_tokens, bool measured) {
     since += n_tokens;
     if (n_tokens > small_max) {
         big_step = true;
+        if (small_run >= fresh_after) {
+            new_prompt = true;
+            lost_avg   = -1;
+        }
+        small_run = 0;
+        wrote     = 0;
     } else {
         small_run++;
+        wrote += n_tokens;
     }
     if (measured) {
         pending += n_tokens;
@@ -257,7 +270,7 @@ bool llama_moe_focus::after(int64_t n_tokens, bool measured) {
         return true; // a fine-grained record
     }
     // a reading step may bring in something new, and its counts weigh differently; else when a measuring window closes
-    return big_step || small_run % (small_run <= 128 ? 32 : 64) == 0 || (st.rounds == 0 && tokens + pending >= learn);
+    return big_step || small_run % 32 == 0 || (st.rounds == 0 && tokens + pending >= learn);
 }
 
 void llama_moe_focus::start() {
@@ -271,22 +284,20 @@ void llama_moe_focus::start() {
     }
 }
 
-double llama_moe_focus::part(const layer & l, size_t e, double w2) const {
-    // what a unit of squared weight of this expert carried when it was picked; the layer's mean for one never measured
-    if (l.gw2[e] > 0) {
-        return w2*l.gd[e]/l.gw2[e];
-    }
+double llama_moe_focus::mean_part(const layer & l) {
+    // what a unit of squared weight carries in this layer, for an expert never measured
     double a = 0, b = 0;
     for (size_t i = 0; i < l.gw2.size(); ++i) {
         a += l.gd[i];
         b += l.gw2[i];
     }
-    return b > 0 ? w2*a/b : w2;
+    return b > 0 ? a/b : 1.0;
 }
 
 void llama_moe_focus::collect(double * lost) {
     std::vector<float> want(2*n_expert), got(2*n_expert);
     const std::vector<float> zero(2*n_expert, 0.0f);
+    std::vector<double> now(n_expert);
     double sum_lost = 0;
     size_t n_lost   = 0;
     // text: "count <reading step> <tokens> <steps>", then "<layer> <expert> <picks> <w2> <gw2> <gd>" a line, as counted
@@ -294,9 +305,14 @@ void llama_moe_focus::collect(double * lost) {
     if (tf != nullptr) {
         fprintf(tf, "count %d %" PRId64 " %" PRId64 "\n", big_step ? 1 : 0, pending, steps);
     }
-    // the counts fade with a half-life of 8192 tokens, so they follow the chat
-    const double fade = std::exp2(-(double) pending/8192.0);
-    const double weight = big_step ? 1.0 : write_weight;
+    // this topic's record fades with a half-life of 1024 written tokens; a new prompt leaves a tenth of it. A prompt
+    // counts as at most 128 tokens there, whatever its length, and as at most 64 in the record of all chats
+    const double t      = (double) std::max<int64_t>(pending, 1);
+    const double fade   = big_step ? (new_prompt ? 0.1 : 1.0) : std::exp2(-t/1024.0);
+    const double as     = big_step ? std::min(t, 128.0) : t;
+    const double as_l   = big_step ? std::min(t,  64.0) : t;
+    const double fade_l = std::exp2(-as_l/65536.0);
+    const double fade_g = std::exp2(-t/8192.0);
     for (size_t il = 0; il < layers.size(); ++il) {
         layer & l = layers[il];
         if (l.want == nullptr) {
@@ -313,17 +329,24 @@ void llama_moe_focus::collect(double * lost) {
         }
         double all = 0, gone = 0;
         for (int64_t e = 0; e < n_expert; ++e) {
-            l.n  [e] = l.n  [e]*fade + std::min<double>(want[2*e], steps); // one read serves a whole batch
-            l.w2 [e] = l.w2 [e]*fade + weight*want[2*e + 1];
-            l.gw2[e] = l.gw2[e]*fade + weight*got [2*e];
-            l.gd [e] = l.gd [e]*fade + weight*got [2*e + 1];
+            l.gw2[e] = l.gw2[e]*fade_g + got[2*e];
+            l.gd [e] = l.gd [e]*fade_g + got[2*e + 1];
+        }
+        const double mean = mean_part(l);
+        const auto & gone_now = big_step ? l.state_read : l.state;
+        for (int64_t e = 0; e < n_expert; ++e) {
+            now[e] = want[2*e + 1] > 0 ? want[2*e + 1]*(l.gw2[e] > 0 ? l.gd[e]/l.gw2[e] : mean) : 0.0;
+            all  += now[e];
+            gone += gone_now[e] == 2 ? now[e] : 0.0;
         }
         for (int64_t e = 0; e < n_expert; ++e) {
-            if (want[2*e + 1] > 0) {
-                const double p = part(l, e, want[2*e + 1]);
-                all  += p;
-                gone += l.state[e] == 2 ? p : 0.0;
-            }
+            // a token of each layer's answer is worth one; a reading step's picks are counted a token
+            const double p = all > 0 ? now[e]/all : 0.0;
+            const double n = (big_step ? want[2*e] : std::min<double>(want[2*e], steps))/t;
+            l.n [e] = l.n [e]*fade   + n*as;
+            l.d [e] = l.d [e]*fade   + p*as;
+            l.ln[e] = l.ln[e]*fade_l + n*as_l;
+            l.ld[e] = l.ld[e]*fade_l + p*as_l;
         }
         if (all > 0) {
             sum_lost += gone/all;
@@ -335,41 +358,34 @@ void llama_moe_focus::collect(double * lost) {
     }
     *lost = n_lost > 0 ? sum_lost/n_lost : 0.0;
     tokens += pending;
-    aged    = aged*fade + steps;
+    recent  = recent*fade   + as;
+    total   = total *fade_l + as_l;
+    if (big_step) {
+        new_prompt = false;
+    }
     pending = 0;
     steps   = 0;
 }
 
 void llama_moe_focus::finish() {
-    const bool first   = st.rounds == 0;
-    const bool settling = !big_step && small_run <= 128;
-    const int64_t got_now = pending;
+    const bool read = big_step;
+    const double t  = (double) pending;
     double lost = 0;
     collect(&lost);
-    big_step  = false;
-    if (first) {
+    big_step = false;
+    if (st.rounds == 0) {
         if (tokens >= learn) {
             decide("learned");
         }
         return;
     }
-    if (lost > 1.5*loss_max && got_now >= 16) {
-        // the chat moved to something the counts don't know: what was learned before counts for a quarter
-        const double keep = 0.25;
-        for (layer & l : layers) {
-            for (auto * v : { &l.n, &l.w2, &l.gw2, &l.gd }) {
-                for (double & x : *v) {
-                    x *= keep;
-                }
-            }
-        }
-        aged *= keep;
-        char why[96];
-        snprintf(why, sizeof(why), "the chat moved on: %.1f%% of the answer was given up", 100.0*lost);
-        decide(why);
-    } else if (settling) {
-        decide("the writing began");
-    } else if (since >= every) {
+    if (read) {
+        decide("something new was read");
+        return;
+    }
+    const double a = lost_avg < 0 ? 1.0 : 1.0 - std::exp2(-t/32.0);
+    lost_avg = lost_avg < 0 ? lost : lost_avg*(1.0 - a) + lost*a;
+    if (since >= every) {
         decide("on time");
     }
 }
@@ -386,23 +402,31 @@ void llama_moe_focus::decide(const char * why) {
             continue;
         }
         in.n_min[il] = l.n_min;
-        // an expert counts as if it had been needed half a time more than it was, at the layer's usual part: one not seen
-        // yet may still be picked by the next word, and the fewer words were read, the more that is worth
+        // this topic, and all chats as if they were prior_tokens of it; there, an expert counts as if it had been needed
+        // half a time more than it was, at the layer's usual part: one not seen yet may still be picked by the next word
+        const double w = total > 0 ? prior_tokens/total : 0.0;
         double sum_d = 0, sum_n = 0;
         for (int64_t e = 0; e < n_expert; ++e) {
-            sum_d += part(l, e, l.w2[e]);
-            sum_n += l.n[e];
+            sum_d += l.ld[e];
+            sum_n += l.ln[e];
         }
         const double prior = sum_n > 0 ? 0.5*sum_d/sum_n : 0.0;
         for (int64_t e = 0; e < n_expert; ++e) {
-            // an expert kept so far has a small lead, so two that are close don't take turns
-            const double lead = st.rounds > 0 && l.state[e] == 0 ? 1.1 : 1.0;
-            in.experts.push_back({ (int32_t) il, (int32_t) e, l.n[e], lead*(part(l, e, l.w2[e]) + prior), l.bytes });
+            const double lead = st.rounds > 0 && l.state[e] == 0 ? keep_lead : 1.0;
+            in.experts.push_back({ (int32_t) il, (int32_t) e, l.n[e] + w*l.ln[e], l.d[e] + w*(l.ld[e] + prior), l.bytes, lead });
         }
     }
-    const llama_moe_focus_out out = llama_moe_focus_decide(in);
+    const llama_moe_focus_out out_read = llama_moe_focus_decide(in);
+    // while writing: little is stopped until the answer has shown what it needs, and less if too much is being lost
+    if (lost_avg > loss_max) {
+        in.loss *= loss_max/lost_avg*loss_max/lost_avg;
+    }
+    if (ramp > 0) {
+        in.loss = std::min(in.loss, loss_max*wrote/ramp);
+    }
+    const llama_moe_focus_out out = in.loss < loss_max ? llama_moe_focus_decide(in) : out_read;
 
-    std::vector<float> mul(n_expert), add(n_expert), off(n_expert);
+    std::vector<float> mul(n_expert), add(n_expert), off(n_expert), offw(n_expert);
     // one factor for both sizes of batch: a hard stop has a tensor of its own
     const double m = margin > 0 ? margin : read_margin;
     const float  f = m > 0 ? (float) (1.0/m) : 1.0f;
@@ -414,20 +438,24 @@ void llama_moe_focus::decide(const char * why) {
             continue;
         }
         for (int64_t e = 0; e < n_expert; ++e, ++i) {
-            l.state[e] = out.state[i];
+            l.state[e]      = out.state[i];
+            l.state_read[e] = read_margin > 0 ? out.state[i] : out_read.state[i]; // one factor serves both sizes of batch
             const bool gone = out.state[i] == 2;
             mul[e] = gone ? f : 1.0f;
             add[e] = gone ? std::log(f) : 0.0f;
-            off[e] = gone ? -INFINITY : 0.0f;
+            offw[e] = gone ? -INFINITY : 0.0f;
+            off[e]  = l.state_read[e] == 2 ? -INFINITY : 0.0f;
             if (out.state[i] == 0) {
-                keep.push_back({ (int32_t) il, (int32_t) e, l.n[e] });
+                keep.push_back({ (int32_t) il, (int32_t) e, in.experts[i].n });
             }
         }
         ggml_backend_tensor_set(l.mul, mul.data(), 0, ggml_nbytes(l.mul));
         ggml_backend_tensor_set(l.add, add.data(), 0, ggml_nbytes(l.add));
-        ggml_backend_tensor_set(l.off, off.data(), 0, ggml_nbytes(l.off));
+        ggml_backend_tensor_set(l.off,  off.data(),  0, ggml_nbytes(l.off));
+        ggml_backend_tensor_set(l.offw, offw.data(), 0, ggml_nbytes(l.offw));
     }
-    n_stopped = out.n_stopped;
+    n_stopped      = out.n_stopped;
+    n_stopped_read = read_margin > 0 ? out.n_stopped : out_read.n_stopped;
     cache->focus_place(keep);
 
     st.rounds++;
@@ -438,11 +466,12 @@ void llama_moe_focus::decide(const char * why) {
     st.loss     = out.loss;
     st.learning = false;
     since       = 0;
-    const double t = std::max(1.0, aged);
+    const double t = std::max(1.0, recent + (total > 0 ? prior_tokens : 0.0));
     LLAMA_LOG_WARN("llama_moe_focus: choice %d (%s, %" PRId64 " tokens): %zu experts stay on the card and in RAM (%.0f of %.0f MiB), %zu are still "
-                   "streamed, %zu stopped; %.2f%% of the answer given up; experts a step from outside the card and RAM %.2f -> %.2f of %.2f\n",
+                   "streamed, %zu stopped; %.2f%% of the answer given up; experts a step from outside the card and RAM %.2f -> %.2f of %.2f; %zu stopped "
+                   "in reading steps; %.2f%% was given up of late\n",
                    st.rounds, why, tokens, out.n_kept, out.kept_bytes/1048576.0, in.resident/1048576.0, out.n_streamed, out.n_stopped,
-                   100.0*out.loss, out.picks_out/t, out.picks_drive/t, out.picks/t);
+                   100.0*out.loss, out.picks_out/t, out.picks_drive/t, out.picks/t, n_stopped_read, 100.0*std::max(0.0, lost_avg));
     save();
 }
 
@@ -452,7 +481,8 @@ llama_moe_focus::status llama_moe_focus::get_status() const {
     return s;
 }
 
-// text: "lamplight-moe-focus 1 <fingerprint> <tokens> <aged>", then "<layer> <expert> <n> <w2> <gw2> <gd> <state>" a line
+// text: "lamplight-moe-focus 2 <fingerprint> <tokens> <recent> <total>", then "<layer> <expert> <n> <d> <ln> <ld> <gw2> <gd> <state>"
+// a line
 void llama_moe_focus::save() const {
     if (path.empty() || tokens == 0) {
         return;
@@ -463,12 +493,12 @@ void llama_moe_focus::save() const {
         LLAMA_LOG_WARN("llama_moe_focus: !!! what was learned can't be saved to %s\n", path.c_str());
         return;
     }
-    fprintf(f, "lamplight-moe-focus 1 %016" PRIx64 " %" PRId64 " %.3f\n", cache->focus_fingerprint(), tokens, aged);
+    fprintf(f, "lamplight-moe-focus 2 %016" PRIx64 " %" PRId64 " %.3f %.3f\n", cache->focus_fingerprint(), tokens, recent, total);
     for (size_t il = 0; il < layers.size(); ++il) {
         const layer & l = layers[il];
         for (size_t e = 0; e < l.n.size(); ++e) {
-            if (l.n[e] > 1e-3 || l.gw2[e] > 0) {
-                fprintf(f, "%zu %zu %.6g %.6g %.6g %.6g %d\n", il, e, l.n[e], l.w2[e], l.gw2[e], l.gd[e], (int) l.state[e]);
+            if (l.n[e] > 1e-3 || l.ln[e] > 1e-3 || l.gw2[e] > 0) {
+                fprintf(f, "%zu %zu %.6g %.6g %.6g %.6g %.6g %.6g %d\n", il, e, l.n[e], l.d[e], l.ln[e], l.ld[e], l.gw2[e], l.gd[e], (int) l.state[e]);
             }
         }
     }
@@ -492,20 +522,21 @@ bool llama_moe_focus::load() {
     }
     uint64_t fp = 0;
     long long t = 0;
-    double a = 0;
+    double a = 0, b = 0;
     int version = 0;
-    bool ok = fscanf(f, "lamplight-moe-focus %d %" SCNx64 " %lld %lf", &version, &fp, &t, &a) == 4 && version == 1 &&
-        fp == cache->focus_fingerprint() && t > 0 && std::isfinite(a) && a >= 0;
+    bool ok = fscanf(f, "lamplight-moe-focus %d %" SCNx64 " %lld %lf %lf", &version, &fp, &t, &a, &b) == 5 && version == 2 &&
+        fp == cache->focus_fingerprint() && t > 0 && std::isfinite(a) && a >= 0 && std::isfinite(b) && b >= 0;
     std::vector<layer> read = layers;
     int il = 0, e = 0, got = 0, state = 0;
-    double v[4];
-    while (ok && (got = fscanf(f, "%d %d %lf %lf %lf %lf %d", &il, &e, &v[0], &v[1], &v[2], &v[3], &state)) == 7) {
+    double v[6];
+    while (ok && (got = fscanf(f, "%d %d %lf %lf %lf %lf %lf %lf %d", &il, &e, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &state)) == 9) {
         ok = il >= 0 && il < (int) read.size() && e >= 0 && e < n_expert;
         for (double x : v) {
             ok = ok && std::isfinite(x) && x >= 0;
         }
         if (ok && read[il].want != nullptr) {
-            read[il].n[e] = v[0]; read[il].w2[e] = v[1]; read[il].gw2[e] = v[2]; read[il].gd[e] = v[3];
+            read[il].n [e] = v[0]; read[il].d [e] = v[1]; read[il].ln [e] = v[2];
+            read[il].ld[e] = v[3]; read[il].gw2[e] = v[4]; read[il].gd[e] = v[5];
         }
     }
     ok = ok && got == EOF;
@@ -516,6 +547,7 @@ bool llama_moe_focus::load() {
     }
     layers = std::move(read);
     tokens = t;
-    aged   = a;
+    recent = a;
+    total  = b;
     return tokens >= learn;
 }

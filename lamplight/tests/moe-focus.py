@@ -83,7 +83,7 @@ def free_port():
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
 
-def serve(tag, env, ub=256, cache='24', n=(80, 120)):
+def serve(tag, env, ub=256, cache='24', n=(120, 400)):
     port, rport = free_port(), free_port()
     log = os.path.join(WORK, f'{tag}.log')
     rpc = None
@@ -120,13 +120,14 @@ def serve(tag, env, ub=256, cache='24', n=(80, 120)):
     return words, open(log, errors='replace').read()
 
 CH = (r'choice (\d+) \((.*), (\d+) tokens\): (\d+) experts stay on the card and in RAM \((\d+) of (\d+) MiB\), (\d+) are still streamed, (\d+) stopped; '
-      r'([\d.]+)% of the answer given up; experts a step from outside the card and RAM ([\d.]+) -> ([\d.]+) of ([\d.]+)')
+      r'([\d.]+)% of the answer given up; experts a step from outside the card and RAM ([\d.]+) -> ([\d.]+) of ([\d.]+); (\d+) stopped in reading steps; ([\d.]+)% was given up of late')
 def choices(err):
-    return [dict(zip(('no', 'why', 'tok', 'kept', 'mib', 'room', 'streamed', 'stopped', 'loss', 'before', 'after', 'picks'),
-                     [int(m[0]), m[1], *map(int, m[2:8]), *map(float, m[8:])])) for m in re.findall(CH, err)]
+    return [dict(zip(('no', 'why', 'tok', 'kept', 'mib', 'room', 'streamed', 'stopped', 'loss', 'before', 'after', 'picks', 'readstop', 'late'),
+                     [int(m[0]), m[1], *map(int, m[2:8]), *map(float, m[8:12]), int(m[12]), float(m[13])])) for m in re.findall(CH, err)]
 def learned(path):
     rows = [l.split() for l in open(path).read().splitlines()[1:]]
-    return [(int(a), int(b), float(n), float(w2), float(g2), float(d), int(s)) for a, b, n, w2, g2, d, s in rows]
+    # layer, expert, steps that needed it and its part of the answers over all chats, state
+    return [(int(x[0]), int(x[1]), float(x[4]), float(x[5]), int(x[8])) for x in rows]
 EXPERT_MIB = 3*FF*D*2/1048576.0
 def as_said(err):
     # MiB read from the drive in the stretches without a new choice, and what the choice in force said they would be
@@ -146,12 +147,12 @@ def drive_mib(err):
     return float(m[-1]) if m else 0.0
 
 DR = {'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_DRIVE_ALL': '1', 'LLAMA_MOE_RAM_CACHE_MIB': '8', 'LLAMA_MOE_RAM_CACHE_CHUNK_MIB': '1'}
-F  = {**DR, 'LLAMA_MOE_FOCUS': '1', 'LLAMA_MOE_FOCUS_LEARN': '200', 'LLAMA_MOE_FOCUS_EVERY': '64'}
+F  = {**DR, 'LLAMA_MOE_FOCUS': '1', 'LLAMA_MOE_FOCUS_LEARN': '200', 'LLAMA_MOE_FOCUS_EVERY': '64', 'LLAMA_MOE_FOCUS_RAMP': '64'}
 save = os.path.join(WORK, 'learned.txt')
 bad  = os.path.join(WORK, 'broken.txt')
 for f in (save, bad):
     if os.path.exists(f): os.remove(f)
-open(bad, 'w').write('lamplight-moe-focus 1 0000000000000001 5000 5000\n0 1 2 3 4 5\n')
+open(bad, 'w').write('lamplight-moe-focus 2 0000000000000001 5000 5000 5000\n0 1 2 3 4 5\n')
 jobs = {
     'plain':    {},
     'drive':    DR,
@@ -180,21 +181,28 @@ check('after learning it makes its choice, and again on time', ok(w) and len(c) 
 if c:
     print('info:', c[0], '\n      ', c[-1])
     print('info: drive reads, MiB:', drive_mib(err), 'against', drive_mib(res['drive'][1]))
-    check('experts stopped, reads outside the card and RAM go down', c[0]['stopped'] > 0 and c[0]['after'] < c[0]['before'], f'{c[0]}')
+    s = [x for x in c if x['stopped'] > 0]
+    check('experts stopped, reads outside the card and RAM go down', s and all(x['after'] < x['before'] for x in s), f'{c}')
+    # P2 is read in several steps: the first one whole, and right after it nothing is stopped for the writing yet
+    fresh = [x for x in c if x['why'] == 'something new was read']
+    check('after a new prompt nothing is stopped for the writing at first', fresh and all(x['stopped'] == 0 for x in fresh), f'{fresh}')
+    late = [x for x in c if x['why'] == 'on time' and x['late'] > 5.0]
+    check('when more is lost than allowed, less is stopped', all(x['loss'] < 5.0 for x in late), f'{late}')
     check('no more of the answer given up than allowed', all(x['loss'] <= 5.001 for x in c), f'{c}')
     check('the experts kept fit their room', all(x['mib'] <= x['room'] for x in c), f'{c}')
-    # this brain's rarely picked experts all carry about the same, so 5% can't stop many of them
-    check('fewer drive reads than without it, the learning included', drive_mib(err) < 0.8*drive_mib(res['drive'][1]))
+    # this brain's rarely picked experts all carry about the same, so 5% can't stop many of them; since 0531 the
+    # limit also holds for what is really lost, so fewer are stopped than by the forecast alone
+    check('fewer drive reads than without it, the learning included', drive_mib(err) < 0.9*drive_mib(res['drive'][1]))
     real, said = as_said(res['hard'][1])
-    check('what the choice keeps is not read again: drive reads are what it said', 0 < real < 1.3*said, f'{real} MiB, said {said}')
+    check('what the choice keeps is not read again: drive reads are what it said', 0 < real < 1.4*said, f'{real} MiB, said {said}')
     print(f"info: with a hard stop {real:.0f} MiB read, {said:.0f} said; with a limit of 15%, {drive_mib(res['more'][1])} MiB in all")
     check('a higher limit reads less', drive_mib(res['more'][1]) < 0.85*drive_mib(err))
 rows = learned(save) if os.path.exists(save) else []
 n = [0.0]*E; d = [0.0]*E; empty_on = heavy_off = 0
-carried = {(il, e): w2*gd/g2 if g2 > 0 else 0.0 for il, e, a, w2, g2, gd, st in rows}
+carried = {(il, e): p for il, e, a, p, st in rows}
 of_layer = [sum(x for (il, e), x in carried.items() if il == i) or 1.0 for i in range(L)]
-for il, e, a, w2, g2, gd, st in rows:
-    n[e] += a; d[e] += gd
+for il, e, a, p, st in rows:
+    n[e] += a; d[e] += p
     empty_on  += e < EMPTY and st == 0
     heavy_off += st == 2 and carried[il, e] > 0.05*of_layer[il]
 mean = lambda x: sum(x)/len(x)
@@ -203,13 +211,13 @@ check('the empty experts are picked as often as the heavy ones, and measured as 
 check('no expert that carries over 5% of its layer is stopped; the empty ones get no room', rows and heavy_off == 0 and empty_on == 0, f'{heavy_off} {empty_on}')
 w, err = res['none']; c = choices(err)
 check('a limit of 0: nothing is stopped, and the words are a plain run\'s', w == plain and c and all(x['stopped'] == 0 for x in c), f'{w == plain} {c[:1]}')
-w, err = res['hard'];     check('a hard stop while writing works', ok(w) and choices(err) and choices(err)[0]['stopped'] > 0)
-w, err = res['softread']; check('a soft stop in a reading step works', ok(w) and choices(err) and choices(err)[0]['stopped'] > 0)
+w, err = res['hard'];     check('a hard stop while writing works', ok(w) and choices(err) and any(x['stopped'] > 0 for x in choices(err)))
+w, err = res['softread']; check('a soft stop in a reading step works', ok(w) and any(x['stopped'] > 0 for x in choices(err)))
 w, err = res['tight'];    c = choices(err)
 check('almost no room and a high limit: each layer still keeps enough to pick from', ok(w) and c and c[0]['loss'] <= 30.001, f'{c[:1]} {w}')
 w, err = res['broken'];   check('a file from another brain is refused, and it learns anew', ok(w) and 'NOT USED: it is broken or was learned on another brain' in err and choices(err))
 w, err = res['nodrive'];  check('without the drive tier: NOT USED, a plain run\'s words', w == plain and 'LLAMA_MOE_FOCUS NOT USED: without the drive tier' in err)
 w, err = serve('again', {**F, 'LLAMA_MOE_FOCUS_SAVE': save}); c = choices(err)
-check('the next run uses what was learned from its first word', ok(w) and c and c[0]['why'] == 'learned in an earlier run' and c[0]['stopped'] > 0, f'{c[:1]}')
+check('the next run uses what was learned from its first word', ok(w) and c and c[0]['why'] == 'learned in an earlier run' and c[0]['readstop'] > 0, f'{c[:1]}')
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

@@ -3808,7 +3808,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             moe_focus->start();
         }
         cparams.moe_focus_measure = moe_focus->measure(ubatch.n_tokens);
-        cparams.moe_focus_stop    = moe_focus->stopping();
+        cparams.moe_focus_stop    = moe_focus->stopping(ubatch.n_tokens);
     }
 
     // Lamplight 0042 (LLAMA_MOE_DOORBELL): between two words the card and the cache's thread are done; what the last

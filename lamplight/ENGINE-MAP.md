@@ -1942,6 +1942,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Key:** `LLAMA_GUPPI_CHECK_ALL=0` three tries as before; test-only `LLAMA_GUPPI_TEST_CHECK_OVER=N`. **Words:** same (a smaller chat).
 - **Tests:** `lamplight/tests/guppi.py` 0530 row.
 
+### 0531-focus-topics: the choice follows the topic
+- **Hooks:** `src/llama-moe-focus.cpp`: `after()` (a reading step after 16 small batches is a new prompt), `stopping()` (its first step stops nothing), `collect()` (two records: `n`/`d` this topic, `ln`/`ld` all chats), `finish()` (`lost_avg`), `decide()` (one choice for reading steps, a gentler one for writing: tensors `off` and `offw`, `mul`/`add`); `src/llama-context.cpp` `process_ubatch` passes the batch size to `stopping()`.
+- **Rebase:** nothing outside 0527's own files but that one call.
+- **Tests:** `lamplight/tests/moe-focus.py`.
+
 ### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
 - **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).
 - **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` (off by default). **Words:** changed.
