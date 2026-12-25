@@ -7398,6 +7398,11 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
 // Lamplight 0533: true if the kernel that starts at node i is the gate + up kernel of cached experts for one token: it
 // waits for the copies of its banks itself, after a pass over the experts that were cached (ggml_cuda_mul_mat_vec_q)
 static bool ggml_cuda_moe_async_can_split(const ggml_cgraph * cgraph, int i) {
+    // GGML_CUDA_MOE_FILL_ASYNC=2: one pass only, the kernel waits for its copies first (the second pass costs a launch a layer)
+    static const bool two_passes = getenv("GGML_CUDA_MOE_FILL_ASYNC") != nullptr && atoi(getenv("GGML_CUDA_MOE_FILL_ASYNC")) != 2;
+    if (!two_passes) {
+        return false;
+    }
     const ggml_tensor * node = cgraph->nodes[i];
     if (ggml_cuda_fusion_disabled() || node->op != GGML_OP_MUL_MAT_ID || i + 2 >= cgraph->n_nodes || node->src[2]->ne[1] != 1 || node->ne[3] != 1 ||
             !ggml_is_quantized(node->src[0]->type) || !ggml_cuda_can_fuse(cgraph, i, { GGML_OP_MUL_MAT_ID, GGML_OP_MUL_MAT_ID, GGML_OP_GLU }, {})) {
