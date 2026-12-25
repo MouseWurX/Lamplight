@@ -383,6 +383,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0536 fill-slow-scratch | the filled cache leaves the scratch of experts without a fast batch kernel | `LLAMA_MOE_CACHE_FILL_SCRATCH=0` | on (CUDA, with the filled cache) | - | CUDA | not on a card yet | Lamplight | next only |
 | 0537 guppi-guesser-share | no guesser file when most experts can't be on the card | `LLAMA_GUPPI_GUESSER_RAM_SHARE=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 | 0528 guppi-focus | GUPPI turns 0527 on with Turbo when the drive tier is on | `LLAMA_GUPPI_FOCUS=1`, `LLAMA_GUPPI_TURBO=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
+| 0530 guppi-check-until-fits | GUPPI makes a chat that is over smaller until it fits, not three times at most | `LLAMA_GUPPI_CHECK_ALL=0` | on (GUPPI, a fix) | - | all | not on a card yet | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 

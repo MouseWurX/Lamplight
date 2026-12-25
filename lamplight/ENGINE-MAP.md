@@ -1937,6 +1937,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `src/llama-moe-focus.cpp` `collect` (writes), `after` and `measure` (every batch, every 16 words).
 - **Key:** `LLAMA_MOE_FOCUS_TRACE=<file>` (off, lab). **Words:** no change by itself.
 
+### 0530-guppi-check-until-fits: the plan's real check goes on until the chat fits
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, the "check the pick with the real measure" loop.
+- **Key:** `LLAMA_GUPPI_CHECK_ALL=0` three tries as before; test-only `LLAMA_GUPPI_TEST_CHECK_OVER=N`. **Words:** same (a smaller chat).
+- **Tests:** `lamplight/tests/guppi.py` 0530 row.
+
 ### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
 - **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).
 - **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` (off by default). **Words:** changed.

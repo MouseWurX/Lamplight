@@ -1558,7 +1558,12 @@ void guppi_plan_load(common_params & p) {
     // check the pick with the real measure (rings and their working memory included); smaller if it doesn't fit
     int64_t guesser_mib = 0;
     int64_t guesser_shared_mib = 0;
-    for (int tries = 0; tries < 3; ++tries) {
+    // Lamplight 0530: until it fits, not three times at most. A Turbo plan whose working memory grows with the chat was
+    // still over after three (npc, Dec 25, 5070 Ti 16 GB, Mistral 5 Nano WICK-2-R: 1M -> 442368 tokens, 18897 MiB for
+    // 14013), and the load then moved 34 of 41 layers off the card: 3.1 tok/s, and free RAM ran out
+    const int check_tries = env_str("LLAMA_GUPPI_CHECK_ALL") == "0" ? 3 : 24;
+    const int test_over   = (int) env_num("LLAMA_GUPPI_TEST_CHECK_OVER", 0); // tests only: this many checks count as over
+    for (int tries = 0; tries < check_tries; ++tries) {
         guppi_measure m = guppi_measure_at(p, mp, n, pick, ub);
         // Lamplight 0524: a chat the card has room for can still be past its limit for one buffer (Vulkan's
         // maxStorageBufferRange), and then no context can be made at it: the biggest halving that works
@@ -1594,8 +1599,11 @@ void guppi_plan_load(common_params & p) {
         } else {
             need = { (double) m.host_need };
         }
-        if (guppi_fits(need, avail, cache_floor) && !host_over(m)) {
+        if (tries >= test_over && guppi_fits(need, avail, cache_floor) && !host_over(m)) {
             break;
+        }
+        if (n <= 4096) {
+            break; // no smaller chat to try
         }
         stretch = 1.0;
         n = std::max<int64_t>(4096, round_down(n*3/4, 1024));

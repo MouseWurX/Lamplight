@@ -687,6 +687,12 @@ try:
         check('0350/0363: experts short of RAM: drive tier on by default, off with LLAMA_GUPPI_DRIVE=0',
               not any('LLAMA_MOE_DRIVE=1' in n for n in pld0.get('notes', [])) and
               any('LLAMA_MOE_DRIVE=1' in n for n in pld1.get('notes', [])), (pld0.get('notes'), pld1.get('notes')))
+        # 0530: the plan's check goes on until the chat fits, not three times at most
+        over = lambda pl: sum('the check measure was over' in n for n in pl.get('notes', []))
+        plc1, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_CHECK_OVER': '5'})
+        plc0, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_CHECK_OVER': '5', 'LLAMA_GUPPI_CHECK_ALL': '0'})
+        check('0530: a plan that is over five times is made smaller five times (three with LLAMA_GUPPI_CHECK_ALL=0)',
+              over(plc1) == 5 and over(plc0) == 3, (plc1.get('notes'), plc0.get('notes')))
         # 0528: Turbo and LLAMA_GUPPI_FOCUS=1 with the drive tier on: learn which experts matter, stop streaming the rest (0527)
         foc = {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_FOCUS': '1'}
         has = lambda pl: any('LLAMA_MOE_FOCUS=1' in n for n in pl.get('notes', []))
