@@ -280,7 +280,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0515 scratch-lend-more | small batches keep only what cached reading needs | `LLAMA_MOE_CACHE_SCRATCH=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0516 guppi-lend-nano-vk | Mistral 5 Nano lends its reading memory on Vulkan too | `LLAMA_MOE_CACHE_SCRATCH=1` | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0521 hy4-lend-off-rows | no engine change. Two new rows in the Hy4.1 flash kit, g0 (CUDA) and v0 (Vulkan): g1 and v1 without the reading memory lent, which GUPPI... | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
-| 0533 moe-fill-async | CUDA copies missing experts while it computes other parts of the layer | `GGML_CUDA_MOE_FILL_ASYNC=1` | off | - | CUDA | npc (5070 Ti), no clear gain yet | llama.cpp #34267, #35512 | next only |
+| 0533 moe-fill-async | CUDA copies missing experts while it computes other parts of the layer | `GGML_CUDA_MOE_FILL_ASYNC=1` | off | - | CUDA | npc (5070 Ti), at most 2% faster | llama.cpp #34267, #35512 | next only |
 | 0534 vk-moe-fill-async | Vulkan copies missing experts while it computes other parts of the layer | `GGML_VK_MOE_FILL_ASYNC=1` | off | on Vulkan with the in-graph plan | Vulkan | npc (5070 Ti) | Lamplight | next only |
 | 0535 guppi-vk-fill-async | GUPPI turns 0534 on | `LLAMA_GUPPI_VK_FILL_ASYNC=0` | on (Vulkan, experts in RAM) | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
 
