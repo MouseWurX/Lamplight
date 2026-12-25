@@ -2,3 +2,5 @@ booting 14:57:02
 host: cpu: INTEL(R) XEON(R) PLATINUM 8558; cores the pod sees: 192; cgroup cpu.max: 2040000 100000;ram: 2015 GB in the host; cgroup memory.max: 233 GB;card, PCIe gen now, gen max, width now, width max (at start, idle): NVIDIA L40S, 1, 4, 16, 16;host to card copy: no bandwidth tool on this pod;
 kit-hy4 14:57:02
 h4-setup 14:57:03
+h4-ram-233g-disk-188g 14:57:29
+h4-building 14:57:31
