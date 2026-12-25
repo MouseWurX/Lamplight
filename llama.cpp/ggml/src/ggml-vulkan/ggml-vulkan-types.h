@@ -1530,6 +1530,9 @@ struct ggml_backend_vk_context {
     // Track which nodes have been used since the last sync, and whether they were written to
     std::vector<const ggml_tensor *> unsynced_nodes_written;
     std::vector<const ggml_tensor *> unsynced_nodes_read;
+    // Lamplight 0534: the banks that copies of missing experts wrote since the last sync, and the plan they came from
+    std::set<const ggml_tensor *> unsynced_fill_banks;
+    const ggml_tensor * unsynced_fill_plan = nullptr;
     // Track which prealloc buffers have pending reads that need to be synchronized.
     // These are checked before writing to the buffer (and call ggml_vk_sync_buffers if set),
     // and set to true after the buffer contents are consumed.
@@ -1579,6 +1582,7 @@ struct ggml_backend_vk_context {
     vk_moe_fusion fused_moe {VK_MOE_NONE};
     // Lamplight 0433: GGML_VK_MOE_FUSE and GGML_VK_MOE_GATE_UP_TOKENS as they were when this context was made
     bool moe_fuse {};
+    bool moe_fill_async {}; // Lamplight 0534, GGML_VK_MOE_FILL_ASYNC
     int64_t moe_gate_up_max_tokens {};
     // for GGML_VK_PERF_LOGGER
     std::unique_ptr<vk_perf_logger> perf_logger;

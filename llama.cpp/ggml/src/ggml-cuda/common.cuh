@@ -1465,6 +1465,8 @@ struct ggml_tensor_extra_gpu {
 struct ggml_cuda_graph;
 struct ggml_cuda_stream_context;
 
+struct ggml_cuda_moe_async; // Lamplight 0533, moe-plan.cuh
+
 struct ggml_backend_cuda_context {
     int device;
     std::string name;
@@ -1505,6 +1507,7 @@ struct ggml_backend_cuda_context {
     explicit ggml_backend_cuda_context(int device);
 
     std::unique_ptr<ggml_cuda_stream_context> concurrent_stream_context;
+    std::unique_ptr<ggml_cuda_moe_async>      moe_async; // Lamplight 0533
 
     ~ggml_backend_cuda_context();
 
@@ -1595,6 +1598,8 @@ struct ggml_cuda_mm_fusion_args_device {
     float * shared_dst = nullptr;
     uint32_t shared_stride_col_dst = 0;
     bool split_gate = false; // Lamplight 0437
+    const int32_t * miss = nullptr; // Lamplight 0533: for each expert, >= 0 if it is copied to its slot next to this kernel
+    int  miss_pass = 0;             // 1: only the cached experts (and the shared one), 2: only the copied ones
 };
 
 struct ggml_cuda_kernel_launch_params {
