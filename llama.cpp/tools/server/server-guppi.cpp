@@ -1861,6 +1861,18 @@ void guppi_plan_load(common_params & p) {
                 }
             }
         }
+        // Lamplight 0528: learn which experts carry the answers, give them the card and RAM, then stop reading the least
+        // important ones from the drive (0527). It changes the words, so Turbo only, and behind a key of its own until a
+        // card run shows a gain and unhurt jobs. A hand-set LLAMA_MOE_FOCUS stays as set.
+        if (env_on("LLAMA_GUPPI_FOCUS") && env_str("LLAMA_MOE_FOCUS").empty() && on_card && env_str("LLAMA_MOE_DRIVE") == "1") {
+            if (turbo) {
+                env_set("LLAMA_MOE_FOCUS", "1");
+                notes.push_back("LLAMA_MOE_FOCUS=1: the experts that carry the answers get the card and RAM once it has learned which, and the "
+                                "least important ones are no longer read from the drive (Turbo; LLAMA_GUPPI_FOCUS=0 off)");
+            } else {
+                notes.push_back("LLAMA_GUPPI_FOCUS=1 does nothing without Turbo (LLAMA_GUPPI_TURBO=1): it changes the words");
+            }
+        }
         // Lamplight 0393: the RAM cache (0060, planned above or set by hand) gives RAM back by itself mid-step under
         // GUPPI's free line. The live tick (0386) runs only between decode steps, and one long prompt step can last
         // 100 s: npc run 1m (Dec 21, 5070 Ti 16 GB, 32 GB RAM, Mistral Nano 5) let a 6 GB program in mid-read and free

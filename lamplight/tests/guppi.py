@@ -687,6 +687,16 @@ try:
         check('0350/0363: experts short of RAM: drive tier on by default, off with LLAMA_GUPPI_DRIVE=0',
               not any('LLAMA_MOE_DRIVE=1' in n for n in pld0.get('notes', [])) and
               any('LLAMA_MOE_DRIVE=1' in n for n in pld1.get('notes', [])), (pld0.get('notes'), pld1.get('notes')))
+        # 0528: Turbo and LLAMA_GUPPI_FOCUS=1 with the drive tier on: learn which experts matter, stop streaming the rest (0527)
+        foc = {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_FOCUS': '1'}
+        has = lambda pl: any('LLAMA_MOE_FOCUS=1' in n for n in pl.get('notes', []))
+        plo1, _ = plan_at(home_at[0], {**foc, 'LLAMA_GUPPI_TURBO': '1'})
+        plo2, _ = plan_at(home_at[0], foc)
+        plo3, _ = plan_at(home_at[0], {**foc, 'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_DRIVE': '0'})
+        plo4, _ = plan_at(home_at[0], {**foc, 'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_FOCUS': '0'})
+        check('0528: the drive tier with Turbo and LLAMA_GUPPI_FOCUS=1 stops streaming the least important experts; not without any of the three',
+              has(plo1) and not has(plo2) and any('nothing without Turbo' in n for n in plo2.get('notes', [])) and not has(plo3) and not has(plo4),
+              [x.get('notes') for x in (plo1, plo2, plo3, plo4)])
         # 0372: with the drive tier the card's weights are read past the mapped view (0200), LLAMA_GUPPI_LOAD_STREAM=0 off
         plds, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_LOAD_STREAM': '0'})
         lst = lambda pl: any('LLAMA_LOAD_STREAM=1' in n for n in pl.get('notes', []))
