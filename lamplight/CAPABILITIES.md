@@ -73,7 +73,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
 - [Brain families and file types](#brain-families-and-file-types) (36)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (88)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (90)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (26)
 - [Server and API](#server-and-api) (61)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (54)
@@ -286,6 +286,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0527 moe-focus | learn which experts carry the answers, keep those near, stop streaming the least important (lossy, Turbo only) | `LLAMA_MOE_FOCUS=1`, `LLAMA_MOE_FOCUS_LOSS`, `LLAMA_MOE_FOCUS_LEARN`, `LLAMA_MOE_FOCUS_SAVE` | off (Turbo only) | - | all | npc (5070 Ti, CUDA), quality unproven | Lamplight | next only |
 | 0529 focus-trace | 0527 writes down which experts each count saw | `LLAMA_MOE_FOCUS_TRACE` | off (lab) | - | all | not on a card yet | Lamplight | next only |
 | 0531 focus-topics | 0527's choice follows the topic: this topic's record plus all chats', new prompts read whole, less stopped when too much is lost | `LLAMA_MOE_FOCUS_RAMP`, `LLAMA_MOE_FOCUS_EVERY` | off (with 0527) | - | all | npc (5070 Ti, CUDA): writes 15-62% faster, 8 jobs held | Lamplight | next only |
+| 0539 hy4-lookahead | Hy4.1 flash copies the next layer's likely experts while a layer computes, also with the lent reading memory | `LLAMA_MOE_LOOKAHEAD=M` | off | - | all | llvmpipe; speed not measured yet | Strata-HotRod (0041) | next only |
+| 0538 hy4-profile | no engine change. Hy4.1 flash kit: rows with 0533 on and 0534 off, and a kernel-by-kernel profile of our CUDA next to llama.cpp | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 

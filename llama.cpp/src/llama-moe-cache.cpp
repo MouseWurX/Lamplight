@@ -624,6 +624,7 @@ struct llama_moe_cache::impl {
         // Lamplight 0041: I32 [la_k, max_batch] on the device, the guessed experts of this layer; Lamplight 0106:
         // guess[di] is the guess made la_depth[di] layers before (0041's is guess[0], one layer before)
         ggml_tensor * guess[3] = { nullptr, nullptr, nullptr };
+        mutable bool guessed[3] = { false, false, false }; // Lamplight 0539: a graph was built that writes guess[di]
         // Lamplight 0106 (LLAMA_MOE_LOOKAHEAD_LEARN): this layer as a source: per depth, the learned correction's
         // A (F32 [n_embd, rank]) and B (F32 [rank, n_expert]), and where a one-word batch copies the plain guess's scores
         // (F32 [n_expert]); and its expert input (F32 [n_embd])
@@ -1376,6 +1377,7 @@ struct llama_moe_cache::impl {
     int32_t la_max    = 0;     // most uploads ahead per layer, 0 = off
     int32_t la_k      = 0;     // guesses per token
     int32_t la_deep_max = 1;   // Lamplight 0108: most uploads ahead per layer for a guess 2 or more layers deep
+    mutable bool la_told = false; // Lamplight 0539: said once that a brain makes no guess
     bool    la_inline = false;
     bool    la_scramble = false; // tests: guess wrong on purpose // upload on the compute stream (tests: the words and the bookkeeping, not the speed)
     // Lamplight 0106 (LLAMA_MOE_LOOKAHEAD_DEPTH): each layer guesses the layers la_depth[0..la_nd) ahead (0041: 1)
@@ -1597,6 +1599,16 @@ struct llama_moe_cache::impl {
         if (t < 0 || layers[t].ig < 0 || layers[t].guess[di] == nullptr) {
             return -1;
         }
+        if (!layers[t].guessed[di]) { // Lamplight 0539: no graph writes this guess, so there is nothing to read
+            if (!la_told) {
+                la_told = true;
+                LLAMA_LOG_WARN("llama_moe_cache: !!! LLAMA_MOE_LOOKAHEAD NOT USED for layer %d: this brain's graph makes no guess of its experts\n", t);
+            }
+            return -1;
+        }
+        if (layers[t].ig == sl_group && !sl_run) {
+            return -1; // Lamplight 0539: this graph's working memory lies over the lent slots (0511)
+        }
         return devices[groups[layers[t].ig].id].backend == backend ? t : -1;
     }
 
@@ -1623,6 +1635,9 @@ struct llama_moe_cache::impl {
             return false;
         }
         const layer & ln = layers[la_layer_at(il, di)];
+        if (ln.ig >= 0 && ln.ig == sl_group && !sl_build) {
+            return false; // Lamplight 0539: see la_next
+        }
         return ln.ig >= 0 && ln.guess[di] != nullptr && n_tokens > 0 && n_tokens <= max_batch && groups[ln.ig].id == groups[layers[il].ig].id;
     }
 
@@ -1632,6 +1647,7 @@ struct llama_moe_cache::impl {
         }
         const layer & ln = layers[la_layer_at(il, di)];
         *k = la_k;
+        ln.guessed[di] = true;
         return ggml_view_2d(ctx, ln.guess[di], la_k, n_tokens, ln.guess[di]->nb[1], 0);
     }
 
@@ -4437,8 +4453,8 @@ struct llama_moe_cache::impl {
             *why = "not together with borrowed reading (LLAMA_MOE_CACHE_BORROW), which lends the other way";
         } else if (cpu_share > 0.0f || n_zero > 0 || cpu_read > 0) {
             *why = "the processor computes part of the misses";
-        } else if (la_max > 0 || ra_on || sp_mode != SP_OFF || db_on || tl_on || trace != nullptr) {
-            *why = "not together with the look-ahead, route ahead, stand-ins, the doorbell, the shelf or a trace";
+        } else if (ra_on || sp_mode != SP_OFF || db_on || tl_on || trace != nullptr) { // 0539: the look-ahead may
+            *why = "not together with route ahead, stand-ins, the doorbell, the shelf or a trace";
         } else if (getenv("LLAMA_MOE_CACHE_LEND") != nullptr || getenv("LLAMA_MOE_CACHE_READ_LAYERS") != nullptr) {
             *why = "not together with LLAMA_MOE_CACHE_LEND or LLAMA_MOE_CACHE_READ_LAYERS";
         } else {
@@ -4572,6 +4588,7 @@ struct llama_moe_cache::impl {
         place = sl_place(groups[is], parts, n, align);
         GGML_ASSERT(!place.empty());
 
+        la_drain(); // Lamplight 0539: uploads ahead name their slots by the layer's group, which changes here
         ggml_backend_synchronize(d.backend);
         if (ig_on) {
             ig_host();
@@ -4683,6 +4700,7 @@ struct llama_moe_cache::impl {
             return;
         }
         device & d = devices[groups[sl_from].id];
+        la_drain(); // Lamplight 0539
         ggml_backend_synchronize(d.backend);
         if (ig_on) {
             ig_host();
@@ -4746,6 +4764,7 @@ struct llama_moe_cache::impl {
             return;
         }
         sl_pad_dirty = true;
+        la_drain(); // Lamplight 0539: nothing may still be on its way into the slots on the second stream
         group & g = groups[sl_group];
         if (g.lru.n_filled == 0 && (ig.empty() || !ig[sl_group].dev_newer)) {
             return; // nothing in them

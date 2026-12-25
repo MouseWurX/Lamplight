@@ -3369,7 +3369,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // Lamplight 0106: also la_depth layers ahead (LLAMA_MOE_LOOKAHEAD_DEPTH), each with the target layer's router, and
     // with HotRod's learned correction (LLAMA_MOE_LOOKAHEAD_LEARN) added to its scores. None of it feeds the picks.
     bool x_done = false; // the learner's copy of cur, once a layer
-    for (int32_t di = 0; moe_cache != nullptr && il >= 0 && probs_in == nullptr && selected_experts_in == nullptr; ++di) {
+    // Lamplight 0539: a brain that scores its experts itself (Hy4.1 flash: the router reads the full width, the experts a
+    // latent one) hands over the router's input in moe_router_inp; without it there is no guess, as before
+    ggml_tensor * guess_inp = probs_in == nullptr ? cur : moe_router_inp;
+    for (int32_t di = 0; moe_cache != nullptr && il >= 0 && guess_inp != nullptr && selected_experts_in == nullptr; ++di) {
         const int32_t depth = moe_cache->get_guess_depth(di);
         const int32_t il_next = depth > 0 ? moe_cache->guess_target(il, di) : -1; // 0091: in run order
         if (il_next < 0) {
@@ -3377,20 +3380,25 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         }
         ggml_tensor * next_inp = model.layers[il_next].ffn_gate_inp;
         int32_t k = 0;
-        if (next_inp != nullptr && next_inp->ne[0] == cur->ne[0] && next_inp->ne[1] == n_expert && cur->ne[1] == n_tokens) {
+        if (next_inp != nullptr && next_inp->ne[0] == guess_inp->ne[0] && next_inp->ne[1] == n_expert && guess_inp->ne[1] == n_tokens) {
             if (ggml_tensor * dst = moe_cache->get_guess(ctx0, il, n_tokens, &k, di)) {
-                ggml_tensor * scores = ggml_mul_mat(ctx0, next_inp, cur); // [n_expert, n_tokens]
+                ggml_tensor * scores = ggml_mul_mat(ctx0, next_inp, guess_inp); // [n_expert, n_tokens]
                 llama_moe_cache::guess_learn gl;
-                if (moe_cache->get_guess_learn(il, di, n_tokens, &gl) && gl.a->ne[0] == cur->ne[0] && gl.b->ne[1] == n_expert) {
-                    ggml_tensor * u = ggml_mul_mat(ctx0, gl.a, cur); // [rank, n_tokens]
+                if (moe_cache->get_guess_learn(il, di, n_tokens, &gl) && gl.a->ne[0] == guess_inp->ne[0] && gl.b->ne[1] == n_expert) {
+                    ggml_tensor * u = ggml_mul_mat(ctx0, gl.a, guess_inp); // [rank, n_tokens]
                     if (gl.plain != nullptr) {
                         ggml_build_forward_expand(gf, ggml_cpy(ctx0, scores, gl.plain));
                     }
                     if (gl.x != nullptr && !x_done) {
                         x_done = true;
-                        ggml_build_forward_expand(gf, ggml_cpy(ctx0, cur, gl.x));
+                        ggml_build_forward_expand(gf, ggml_cpy(ctx0, guess_inp, gl.x));
                     }
                     scores = ggml_add(ctx0, scores, ggml_mul_mat(ctx0, gl.b, u));
+                }
+                // Lamplight 0539: the target layer picks on its scores plus a bias of its own, so the guess does too
+                ggml_tensor * next_b = model.layers[il_next].ffn_exp_probs_b;
+                if (probs_in != nullptr && next_b != nullptr && gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID) {
+                    scores = ggml_add(ctx0, ggml_sigmoid(ctx0, scores), next_b);
                 }
                 ggml_tensor * guess = ggml_argsort_top_k(ctx0, scores, k); // [k, n_tokens]
                 cb(guess, depth == 1 ? "ffn_moe_guess_next" : "ffn_moe_guess_ahead", il);
