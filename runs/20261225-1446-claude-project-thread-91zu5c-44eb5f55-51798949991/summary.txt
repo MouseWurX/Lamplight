@@ -1,1 +1,2 @@
-waiting: no card free on RunPod yet; trying again every 10 min until the request is 6 h old (last answer: COMMUNITY NVIDIA L40S: HTTP 400 {"detail":"There are no longer any instances available with the requested specifications. Please refresh and try again.","status":400,"title":"Bad Request"})
+RUNNING hy4 44eb5f5 next to llama.cpp 3eb48dc NVIDIA L40S, 580.196.11, 46068 MiB, 8.9
+row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
