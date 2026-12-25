@@ -1308,6 +1308,8 @@ void llama_context::sched_reserve() {
 
     share_sync(); // Lamplight 0466
 
+    moe_scratch_drop(); // Lamplight 0511: made again at the end, over the new working memory
+
     const int64_t t_start_us = ggml_time_us();
 
     const uint32_t n_seqs = cparams.n_seq_max;
@@ -1425,6 +1427,7 @@ void llama_context::sched_reserve() {
             // (long 67.7) and read 884. The words follow the step size
             if (ok && short_by > 0 && moe_cache_fill_asked < cparams.moe_cache_size && n_tokens >= 1024 &&
                 (fill_step == nullptr || atol(fill_step) <= 0) &&
+                !moe_scratch_backend(cparams.moe_cache_size - short_by) && // 0511 gives most of it back while writing
                 getenv("LLAMA_MOE_CACHE_FILL_HALVE_STEP") && atoi(getenv("LLAMA_MOE_CACHE_FILL_HALVE_STEP")) > 0) {
                 const size_t now  = cparams.moe_cache_size;
                 // what the cache holds on the cards (the asked size can be more than the brain's experts)
@@ -1697,6 +1700,8 @@ void llama_context::sched_reserve() {
 
     resolve_fused_ops(mctx.get(), n_seqs);
 
+    const size_t scratch_from = moe_scratch_measure(n_tokens, n_seqs, mctx.get()); // Lamplight 0511
+
     // reserve worst-case graph
     int n_splits_pp        = -1;
     int n_nodes_pp         = -1;
@@ -1776,6 +1781,9 @@ void llama_context::sched_reserve() {
             throw std::runtime_error("failed to allocate compute pp buffers");
         }
     }
+
+    moe_scratch_tries = 8; // Lamplight 0511
+    moe_scratch_begin(scratch_from);
 
     for (size_t i = 0; i < backend_ptrs.size(); ++i) {
         ggml_backend_t             backend = backend_ptrs[i];
@@ -1932,6 +1940,9 @@ bool llama_context::memory_update(bool optimize) {
         }
         gf_res_prev_active = nullptr;
         graph_slots_drop();
+        if (moe_cache) {
+            moe_cache->scratch_lose(); // Lamplight 0511: the update may compute in the working memory
+        }
 
         if (!mctx->apply()) {
             LLAMA_LOG_ERROR("%s: failed to apply memory update\n", __func__);
@@ -3475,6 +3486,134 @@ bool llama_context::set_dials(const struct llama_dial * d, size_t n) {
     return res;
 }
 
+// Lamplight 0511 moe-scratch: the working memory that only big reading steps use holds experts while writing
+void llama_context::moe_scratch_drop() {
+    if (!moe_cache || !moe_cache->scratch_on()) {
+        return;
+    }
+    moe_cache->scratch_end();
+    gf_res_prev_active = nullptr;
+    graph_slots_drop();
+}
+
+ggml_backend_t llama_context::moe_scratch_backend(size_t cache_size) const {
+    if (!moe_cache || model.no_alloc() || cparams.pipeline_parallel || cparams.training || sched_child || cparams.moe_cache_borrow ||
+            cparams.moe_cache_lend_ub > 0 || std::min(cparams.n_ctx, cparams.n_ubatch) <= 32 || cparams.n_seq_max > 32) {
+        return nullptr;
+    }
+    if (const char * v = getenv("LLAMA_SHARE_COMPUTE_BUFFERS"); v != nullptr && atoi(v) != 0) {
+        return nullptr; // 0466: a guesser's graphs would run over the slots every round
+    }
+    return moe_cache->scratch_backend(cache_size);
+}
+
+// the bytes of the card's working memory that small batches need, 0 if nothing is to be lent
+size_t llama_context::moe_scratch_measure(uint32_t n_tokens, uint32_t n_seqs, const llama_memory_context_i * mctx) {
+    moe_scratch_from_32 = 0;
+    moe_scratch_tokens  = 32;
+    moe_scratch_between = 0;
+    ggml_backend_t backend = n_tokens > 32 ? moe_scratch_backend(SIZE_MAX) : nullptr;
+    if (backend == nullptr) {
+        return 0;
+    }
+    const char * mm = getenv("LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB"); // small graphs differ a little from the measured ones
+    size_t need = 0;
+    const auto measure = [&](uint32_t nt) {
+        std::vector<size_t> sz(backend_ptrs.size(), 0);
+        if (!graph_reserve(nt, n_seqs, std::max<uint32_t>(1, std::min(nt, cparams.n_outputs_max)), mctx, true, sz.data())) {
+            LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_CACHE_SCRATCH NOT USED: couldn't measure a small batch\n", __func__);
+            return false;
+        }
+        for (size_t i = 0; i < sz.size(); ++i) {
+            if (backend_ptrs[i] == backend) {
+                need = std::max(need, sz[i]);
+            }
+        }
+        return true;
+    };
+    const auto kept = [&]() {
+        const double margin = mm != nullptr && *mm != 0 ? atof(mm)*1024*1024 : std::max(need/8.0, 16.0*1024*1024);
+        return GGML_PAD((size_t) std::max(1.0, need + margin), 4096); // a margin below 0 is for tests
+    };
+    // Lamplight 0515: a batch of 32 can pick more experts than a group of layers has slots. It then copies those layers
+    // whole, which is most of what it needs (Hy4.1 flash and Mistral 5 Nano at 16 GB: 500 to 900 MiB). Keep only what
+    // batches need that find a slot for every pick; bigger ones are rare while writing and run without the lent slots
+    const uint32_t fit = std::max(moe_cache->scratch_fit_tokens()/n_seqs*n_seqs, n_seqs);
+    if (!measure(n_seqs) || !measure(fit)) {
+        return 0;
+    }
+    const size_t from = kept();
+    if (fit < 32/n_seqs*n_seqs) {
+        if (!measure(32/n_seqs*n_seqs)) {
+            return 0;
+        }
+        if (kept() > from) {
+            moe_scratch_from_32 = kept();
+            moe_scratch_tokens  = fit;
+        }
+    }
+    LLAMA_LOG_INFO("%s: small batches (up to %u tokens) keep %.2f MiB of the working memory, up to 32 tokens would need %.2f\n",
+            __func__, fit, from/1048576.0, std::max(from, kept())/1048576.0);
+    return from;
+}
+
+void llama_context::moe_scratch_begin(size_t from) {
+    if (from == 0) {
+        return;
+    }
+    moe_scratch_from = 0;
+    ggml_backend_t backend = moe_scratch_backend(SIZE_MAX);
+    std::vector<llama_moe_cache::scratch_part> parts;
+    size_t all = 0;
+    for (int c = 0; backend != nullptr; ++c) {
+        ggml_backend_buffer_t buf = ggml_backend_sched_get_chunk(sched.get(), backend, c, nullptr);
+        if (buf == nullptr) {
+            break;
+        }
+        const size_t size = ggml_backend_buffer_get_size(buf);
+        const size_t off  = c == 0 ? from : 0; // a small batch stays in the first buffer
+        all += size;
+        if (size > off) {
+            parts.push_back({ buf, off, size - off });
+        } else if (c == 0) {
+            break;
+        }
+    }
+    if (parts.empty() || parts.front().off != from) {
+        LLAMA_LOG_INFO("%s: the working memory (%.2f MiB) has no room to lend: small batches keep %.2f MiB\n", __func__, all/1048576.0, from/1048576.0);
+        return;
+    }
+    moe_cache->scratch_begin(parts, moe_scratch_tokens);
+    moe_scratch_from    = moe_cache->scratch_on() ? from : 0;
+    moe_scratch_lent_tokens = moe_cache->scratch_tokens();
+    moe_scratch_buffers = ggml_backend_sched_get_buffers_gen(sched.get());
+}
+
+bool llama_context::moe_scratch_before_graph(uint32_t n_tokens) {
+    if (ggml_backend_sched_get_buffers_gen(sched.get()) != moe_scratch_buffers) {
+        LLAMA_LOG_INFO("%s: the working memory was made again, its slots with it\n", __func__);
+        return false;
+    }
+    ggml_backend_t backend = moe_scratch_backend(SIZE_MAX);
+    if (backend == nullptr) {
+        return false;
+    }
+    size_t first = 0;
+    ggml_backend_sched_get_chunk(sched_last(), backend, 0, &first);
+    if (first <= moe_scratch_from && ggml_backend_sched_get_plan_size(sched_last(), backend) <= first) {
+        return true;
+    }
+    if (n_tokens <= moe_cache->scratch_tokens()) {
+        const size_t plan = ggml_backend_sched_get_plan_size(sched_last(), backend);
+        LLAMA_LOG_INFO("%s: a batch of %u tokens needs %.2f MiB of working memory, %.2f MiB were kept for it: more is kept from now on\n",
+                __func__, n_tokens, plan/1048576.0, moe_scratch_from/1048576.0);
+        moe_scratch_from = moe_scratch_tries-- > 0 ? GGML_PAD(std::max(plan, moe_scratch_from) + plan/16, 4096) : 0;
+        return false;
+    }
+    moe_cache->scratch_lose();
+    return true;
+}
+
 // Lamplight 0416 graph-slots
 void llama_context::graph_slots_drop() {
     graph_slot_active = nullptr;
@@ -3585,6 +3724,40 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 
     const int64_t t_start_us = graph_times_every > 0 ? ggml_time_us() : 0;
 
+    // Lamplight 0515: a batch of up to 32 tokens too big for the lent slots runs without them, so each layer is read the
+    // way it is without lending: a layer copied whole instead of read from its slots can round differently (Mistral 5
+    // Nano on CUDA, iq2-13). When such batches keep coming while writing (a guesser with long guesses, many chats), less
+    // is lent, so they fit too
+    if (moe_cache && moe_scratch_from > 0 && ubatch.n_tokens <= 32) {
+        if (ubatch.n_tokens <= moe_scratch_lent_tokens) {
+            moe_scratch_between = std::max(moe_scratch_between - 1, 0);
+        } else {
+            if (moe_cache->scratch_on()) {
+                synchronize();
+                moe_scratch_drop();
+            }
+            if (moe_scratch_from_32 > 0 && (moe_scratch_between += 4) >= 32) {
+                LLAMA_LOG_INFO("%s: batches of up to 32 tokens keep emptying the slots in the working memory: %.2f MiB are kept for them instead of %.2f\n",
+                        __func__, std::max(moe_scratch_from, moe_scratch_from_32)/1048576.0, moe_scratch_from/1048576.0);
+                moe_scratch_from        = std::max(moe_scratch_from, moe_scratch_from_32);
+                moe_scratch_from_32     = 0;
+                moe_scratch_tokens      = 32;
+                moe_scratch_lent_tokens = 32; // tried below; what fits is known then
+            }
+        }
+    }
+
+    // Lamplight 0511: lent again after it ended
+    if (moe_cache && moe_scratch_from > 0 && !moe_cache->scratch_on() && ubatch.n_tokens <= moe_scratch_lent_tokens) {
+        synchronize();
+        moe_scratch_begin(moe_scratch_from);
+        if (moe_cache->scratch_on() && ubatch.n_tokens > moe_scratch_lent_tokens) {
+            moe_scratch_drop();
+        }
+        gf_res_prev_active = nullptr;
+        graph_slots_drop();
+    }
+
     // Lamplight 0416: a small batch runs the ready graph of its shape
     llm_graph_result * res_slot = graph_slot_get(ubatch, gtype, mctx);
     bool built = res_slot != nullptr && !graph_slot_active->ready;
@@ -3642,6 +3815,25 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             return nullptr;
         }
 
+        gf_res_prev_active = res;
+        gf_res_prev_gen    = ggml_backend_sched_get_buffers_gen(sched.get());
+        built = true;
+    }
+
+    // Lamplight 0511: a graph that runs over the slots in the working memory empties them; one that also reads them (it
+    // needs more than the small batches measured at the start) or that moved the working memory ends the lending
+    if (moe_cache && moe_cache->scratch_on() && !moe_scratch_before_graph(ubatch.n_tokens)) {
+        moe_scratch_drop();
+        res = get_gf_res_prev();
+        res->reset();
+        ggml_backend_sched_reset(sched.get());
+        ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
+        gf = model.build_graph(graph_params(res, ubatch, mctx, gtype));
+        if (!gf || !ggml_backend_sched_alloc_graph(sched.get(), gf)) {
+            LLAMA_LOG_ERROR("%s: failed to allocate graph\n", __func__);
+            ret = GGML_STATUS_ALLOC_FAILED;
+            return nullptr;
+        }
         gf_res_prev_active = res;
         gf_res_prev_gen    = ggml_backend_sched_get_buffers_gen(sched.get());
         built = true;

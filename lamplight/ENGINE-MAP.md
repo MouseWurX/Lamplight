@@ -1852,6 +1852,67 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream has the fault in 3eb48dc7; drop this if it is fixed there. A new place that makes `rows` must set `may_rows`.
 - **Tests:** `lamplight/tests/hy4-flash.py` step `reuse`; `graphs reused` in the server log.
 
+### 0511-moe-scratch-lend: the working memory only big reading steps use holds experts while writing
+- **Where:** `ggml/src/ggml-alloc.c` `ggml_gallocr_get_chunk`, `ggml/src/ggml-backend.cpp` `ggml_backend_sched_get_chunk` (a compute buffer's parts and what the last plan uses of each). `src/llama-moe-cache.cpp` the `sl_*` members (section before the drive tier): `sl_begin` appends a group whose banks sit at fixed places in the compute buffer, `sl_end` gives the layers back, `sl_lose` empties the slots; `layer::ig_read` / `read_group()` is the group a big step reads a lent layer through (used by `ip_*`, `ia_*`, `copy`), `binding::lent` the view small graphs read, `sl_build` / `sl_run` whether a graph reads the lent slots. `src/llama-graph.cpp` `llm_graph_input_moe_cache` (carries that flag and the lending's generation, so older graphs aren't reused) and. `src/llama-context.cpp` `moe_scratch_*`: measured in `sched_reserve` before the worst-case graph, lent at its end; `process_ubatch` calls `moe_scratch_before_graph` after the graph is planned and before its inputs are set; `memory_update` empties the slots.
+- **Key:** `LLAMA_MOE_CACHE_SCRATCH=1` (off), `LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB`.
+- **Words:** same.
+- **Re-check on rebase:** anything new that computes on the context's scheduler must go through `process_ubatch` or call `scratch_lose()` first; chunks in `ggml-alloc.c`; llama.cpp's own #33473 if its cache is ever taken.
+- **Tests:** `lamplight/tests/moe-scratch-lend.py` (a Vulkan device; `LAMPLIGHT_TEST_BRAIN` for another small brain).
+
+### 0512-moe-scratch-alias: 0511's slots count as weights to the backends
+- **Where:** `ggml/src/ggml-backend.cpp` `ggml_backend_buffer_new_alias`; `src/llama-moe-cache.cpp` `sl_bufs` (made in `sl_begin`, freed in `sl_end`), `sl_set_run` (clears the banks before the first small graph after a big one, only where the backend pads tensors: CUDA).
+- **Key:** `LLAMA_MOE_CACHE_SCRATCH=1`.
+- **Words:** same.
+- **Re-check on rebase:** a backend that compares `iface.free_buffer` to know its own buffers (RPC does).
+- **Tests:** `lamplight/tests/moe-scratch-lend.py`; the CUDA part needs a card.
+
+### 0513-guppi-scratch-lend: GUPPI lends the reading memory to the expert cache on CUDA
+- **Where:** `tools/server/server-guppi.cpp` between the 0422/0425 own-step note and 0503's (sets `LLAMA_MOE_CACHE_SCRATCH=1`, list `lend_archs`); `src/llama-moe-cache.cpp` `log_stats` (`sl_logged`).
+- **Key:** `LLAMA_GUPPI_SCRATCH_LEND` (0 off, 1 any backend; default CUDA only), `LLAMA_GUPPI_SCRATCH_LEND_ARCHS` (default nemochonk).
+- **Words:** same.
+- **Re-check on rebase:** must stay after the block that sets `LLAMA_MOE_CACHE_BORROW=0`.
+- **Tests:** `lamplight/tests/guppi.py` 0513 rows.
+
+### 0514-guppi-lend-hy4: the same for Hy4.1 flash, on CUDA and Vulkan
+- **Where:** `tools/server/server-guppi.cpp` the 0513 block (`vk_lend_card`, `lend_archs` per backend, `borrows`).
+- **Key:** 0513's. **Words:** same.
+- **Re-check on rebase:** `ggml_backend_vk_buffer_from_ptr` is what tells a Vulkan card.
+- **Tests:** `lamplight/tests/guppi.py` 0514 row.
+
+### 0515-scratch-lend-more: small batches keep only what cached reading needs
+- **Where:** `src/llama-context.cpp` `moe_scratch_measure` (measures one batch size that fits every group's slots, and 32), `process_ubatch` before the graph is made (ends the lending for a batch too big for it, `moe_scratch_lent_tokens`; `moe_scratch_between` falls back to `moe_scratch_from_32`); `src/llama-moe-cache.cpp` `sl_fit_tokens`, `sl_begin`'s `max_tokens`.
+- **Key:** `LLAMA_MOE_CACHE_SCRATCH=1`. **Words:** same.
+- **Re-check on rebase:** `get_slot_map`'s rule for which batches read a group from its slots; `sl_fit_tokens` must follow it.
+- **Tests:** `lamplight/tests/moe-scratch-lend.py` "few slots" rows.
+
+### 0516-guppi-lend-nano-vk: Mistral 5 Nano lends its reading memory on Vulkan too
+- **Where:** `tools/server/server-guppi.cpp` the 0513 block (`lend_archs`, one list for both backends).
+- **Key:** 0513's. **Words:** same.
+- **Tests:** `lamplight/tests/guppi.py` 0514 row.
+
+### 0517-vk-host-not-device: pinned host memory never lands on the card's own memory
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp` `ggml_vk_host_malloc`, after the host-visible check: `!dev0->uma && eDeviceLocal` -> destroy, warn once, return nullptr; callers (`ggml_backend_vk_host_buffer_type_alloc_buffer` -> CPU buffer, 0339's `ggml_backend_vk_pinned_alloc`) already handle nullptr.
+- **Key:** `GGML_VK_HOST_DEVICE_LOCAL=1` old way. **Words:** same.
+- **Re-check on rebase:** the memory-type list passed to `ggml_vk_create_buffer` there; upstream may add its own check.
+- **Tests:** npc Nano Vulkan check.
+
+### 0518-guppi-vk-pin-cap: GUPPI counts the pinning cap on Vulkan too
+- **Where:** `tools/server/server-guppi.cpp` `guppi_pin_cap_mib` (Windows: half of the RAM, now also for Vulkan); used by the 0496 note before `LLAMA_MOE_CACHE_IN_GRAPH`.
+- **Key:** `LLAMA_GUPPI_VK_PIN_CAP=0` CUDA only. **Words:** same.
+- **Tests:** `lamplight/tests/guppi.py` 0518 row.
+
+### 0519-vk-fa-no-cm2: a lab key that keeps flash attention off coopmat2
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `get_fa_tuning_params` (the `FaCodePath` pick).
+- **Key:** `GGML_VK_FA_NO_COOPMAT2=1` (off by default). **Words:** other shader, check per card.
+- **Re-check on rebase:** upstream's FA path pick.
+- **Tests:** npc iq2-20 (no gain).
+
+### 0520-guppi-vk-tight: Vulkan off coopmat2 with a small spare when RAM is short of the experts
+- **Where:** `tools/server/server-guppi.cpp` after `llama_host_ram_mib` (before the first `guppi_measure_at`, which makes the card); `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_device_made` (proc in `ggml_backend_vk_reg_get_proc_address`). The spare it sets is read by the 0383/0392 block (`LLAMA_GUPPI_VK_PINNED_SPARE_MIB`).
+- **Key:** `LLAMA_GUPPI_VK_TIGHT=0` off; test-only `LLAMA_GUPPI_TEST_VK_MADE=1`. **Words:** coopmat1 shaders instead of coopmat2 (same words run to run on npc).
+- **Re-check on rebase:** `GGML_VK_DISABLE_COOPMAT2` must still be read at device creation (`ggml_vk_get_device`, `ggml_vk_print_gpu_info`); anything new that makes the card before GUPPI's plan turns 0520 into a note only.
+- **Tests:** `lamplight/tests/guppi.py` 0520 row; npc Nano Vulkan check.
+
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
 - **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.
@@ -2975,6 +3036,7 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Where:** `lamplight/bench/hy4/{pod-bench.sh,summarize.py}`, steps from `lamplight/tests/hy4-flash.py`; `Standin-Disk` in `.github/workflows/standin.yml` (request field `disk`) and `lamplight/bench/standin/dispatch.mjs` (`diskOf`, `lifeFor`). A dispatcher from before this gives 90 GB; the kit checks the disk first and stops.
 - **0493-hy4-bench-ref:** `UP_REF` in `pod-bench.sh` is a whole commit id, and row `gc`; no engine change.
 - **0510-hy4-bench-control:** row `ks` runs `hy4-flash.py` with `HY4_CONTROL=256` and llama.cpp as both builds; it leaves `control.json` in the kit's work folder, which rows `kc` and `kv` read.
+- **0512-moe-scratch-alias:** rows `vi`, `vg` next to `v2`, to find which part hangs the card there.
 ### 0492-dfly21: Hy4.1 flash's own guess-ahead helper (DFly 2.1)
 - **What it reads:** for the word at the end of a chat: the word itself (not read by the main brain yet), the main brain's last hidden state of the word before it, and the cached keys (`cache_k`: 512 latent + 64 rotary values a word) of 5 main layers. A chat of up to `indexer_top_k` (2048) words is read whole; a longer one through the cells each of those layers picked for the word before. No key or value of its own is kept between runs.
 - **Main side:** `src/models/hy-v4-flash.cpp` `build_pool_select` puts the picked cells of the output words in `res->t_dfly_cells[il]` when `cparams.dfly_layers` holds the layer; `src/llama-context.cpp` `set_dfly_guesser` (turns that on, called through `llama_set_dfly_guesser` in `src/llama-ext.h`), `dfly_capture` (after each step with outputs: picks and hidden state, kept by chat and position in `dfly_rows`).

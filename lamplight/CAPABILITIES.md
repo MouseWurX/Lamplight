@@ -73,13 +73,13 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
 - [Brain families and file types](#brain-families-and-file-types) (36)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (78)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (81)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (25)
-- [Server and API](#server-and-api) (54)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (50)
+- [Server and API](#server-and-api) (55)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (51)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (25)
-- [Other](#other) (60)
+- [Other](#other) (63)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -273,6 +273,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0438 expert-tiles | off unless GGML_CUDA_EXPERT_TILES=1. While reading a prompt on CUDA, the work on an expert's words is cut into tiles; the leftover tile of... | `GGML_CUDA_EXPERT_TILES=1` | off | - | all | card | upstream #34805 | next only |
 | 0472 minicpm5-moe | MiniCPM5 MoE | - | ? | - | all | not on a card yet | upstream #32644, #35397, #35450 | not in a commit (notes only) |
 | 0500 pinned-refused-honest | plain RAM handed back under the pinned name is counted as plain | - | on | - | all | tests only (no card noted) | Lamplight | next only |
+| 0511 moe-scratch-lend | the working memory only big reading steps use holds experts while writing | `LLAMA_MOE_CACHE_SCRATCH=1`, `LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB` | off (GUPPI turns it on, 0513) | - | all | card | upstream #33473 (idea) | next only |
+| 0512 moe-scratch-alias | the lent slots of 0511 count as weights, so CUDA runs them | `LLAMA_MOE_CACHE_SCRATCH=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
+| 0515 scratch-lend-more | small batches keep only what cached reading needs, so more of the working memory holds experts | `LLAMA_MOE_CACHE_SCRATCH=1` | off (GUPPI turns it on, 0513, 0514) | - | all | npc (5070 Ti, CUDA) | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 
@@ -362,6 +365,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0476 guppi-vk-whole-spare | on Vulkan, a whole-card plan keeps room for the driver's share (on with GUPPI) | `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` | off (its key turns it on) | - | Vulkan | not on a card yet | Lamplight | next only |
 | 0486 guppi-tensor-split | GUPPI plans split mode tensor card by card, and counts DFlash guessers (on, fixes) | `GGML_ASSERT`, `LLAMA_GUPPI=0`, `--split-mode`, `--fit` | on | - | all | card | Lamplight | not in a commit (notes only) |
 | 0496 guppi-pin-cap | GUPPI plans for the driver's pinned-memory cap (half of the RAM on Windows) | `LLAMA_GUPPI_TEST_PIN_CAP_MIB` | ? | - | all | card | Lamplight | next only |
+| 0518 guppi-vk-pin-cap | GUPPI counts the pinning cap on Vulkan too | `LLAMA_GUPPI_VK_PIN_CAP=0` | on (GUPPI, Windows) | - | Vulkan | tests only (no card noted) | Lamplight | next only |
+| 0519 vk-fa-no-cm2 | lab key: flash attention off coopmat2 on Vulkan | `GGML_VK_FA_NO_COOPMAT2=1` | off (its key turns it on) | - | Vulkan | card (no gain) | Lamplight | next only |
+| 0520 guppi-vk-tight | GUPPI turns coopmat2 off with a 1024 MiB spare on Vulkan when RAM is short of the experts | `LLAMA_GUPPI_VK_TIGHT=0` | on (GUPPI) | - | Vulkan | card | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -417,6 +423,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0464 upstream-host-fixes | planner and scheduler fixes from newer llama.cpp | - | on | - | all | card | upstream #30523, #34898, #33716 | next only |
 | 0467 vk-gdn-cm2-v2 | llama.cpp's newer delta-net shader for RTX cards | `GGML_VK_GDN_CM2_V2=1` | off | - | Vulkan | card | upstream #32860 | not in a commit (notes only) |
 | 0475 share-work-vulkan | GUPPI turns 0466 on for Qwen 4 with MTP on Vulkan | `LLAMA_GUPPI_SHARE_WORK=0` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0517 vk-host-not-device | pinned host memory never lands on the card's own memory | `GGML_VK_HOST_DEVICE_LOCAL=1` | on | - | Vulkan | npc check pending | Lamplight | next only |
 
 ## Loading, RAM and power
 
@@ -529,6 +536,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0499 crash-report | Windows crashes write their code and stack to the server log (LLAMA_CRASH_REPORT=1, off) | `LLAMA_CRASH_REPORT=1`, `LLAMA_GUPPI_STATIC_EXPS=0` | off | - | all | card | Lamplight | next only |
 | 0501 pin-live-swap | tables read back go in place without waiting for more room | `LLAMA_PIN_TEST_READ_MS` | ? | - | all | card | Lamplight | next only |
 | 0503 step-squeeze | the reading step halves at load when it would take over half of the expert cache | `LLAMA_GUPPI_STEP_SQUEEZE=0`, `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card | Lamplight | next only |
+| 0513 guppi-scratch-lend | GUPPI lends the reading memory to the expert cache while writing (Mistral 5 Nano on CUDA) | `LLAMA_GUPPI_SCRATCH_LEND=0`, `LLAMA_GUPPI_SCRATCH_LEND_ARCHS` | on (Mistral 5 Nano, CUDA) | - | CUDA | card | Lamplight | next only |
+| 0514 guppi-lend-hy4 | GUPPI lends the reading memory for Hy4.1 flash too, on CUDA and Vulkan | `LLAMA_GUPPI_SCRATCH_LEND=0` | on (Hy4.1 flash) | - | all | card | Lamplight | next only |
+| 0516 guppi-lend-nano-vk | GUPPI lends the reading memory for Mistral 5 Nano on Vulkan too | `LLAMA_GUPPI_SCRATCH_LEND=0` | on (Mistral 5 Nano) | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
 | 0494 plain-mask-reuse | brains with plain attention masks keep their work plan from word to word with several chat slots | - | on | - | all | tests only (no card noted) | Lamplight | next only |
 
 ## Removed patches

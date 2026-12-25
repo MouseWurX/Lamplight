@@ -257,6 +257,21 @@ try:
         plq, _ = plan_at(home_at[0], {**cu, 'LLAMA_GUPPI_STEP_SQUEEZE': '0'})
         check('CUDA, experts in RAM: the step may halve when the cache is squeezed (0503)', sq(pld) and sq(pla), pld.get('notes'))
         check('CUDA: LLAMA_GUPPI_STEP_SQUEEZE=0 keeps the step; not CUDA: no halving (0503)', not sq(plq) and not sq(home_at[1]), plq.get('notes'))
+        # 0513: on CUDA the reading memory holds experts while writing (0511) for the card-tested brain (nemochonk);
+        # LLAMA_GUPPI_SCRATCH_LEND_ARCHS widens it, LLAMA_GUPPI_SCRATCH_LEND=0 is off; never with borrowed reading
+        ln = lambda pl: any('the reading memory holds experts while writing (0513' in n for n in pl.get('notes', []))
+        le = {**cu, 'LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS': 'all', 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'all'}
+        pll, _ = plan_at(home_at[0], le)
+        pln, _ = plan_at(home_at[0], {**le, 'LLAMA_GUPPI_SCRATCH_LEND': '0'})
+        plb, _ = plan_at(home_at[0], {**le, 'LLAMA_GUPPI_CUDA_BORROW': '1'})
+        check('CUDA, own reading step, LLAMA_GUPPI_SCRATCH_LEND_ARCHS=all: the reading memory is lent (0513)', ln(pll), pll.get('notes'))
+        check('CUDA, a brain not card-tested, or LLAMA_GUPPI_SCRATCH_LEND=0, or borrowed reading: not lent (0513)', not ln(pla) and not ln(pln) and not ln(plb), plb.get('notes'))
+        check('not CUDA: not lent (0513)', not ln(home_at[1]), home_at[1].get('notes'))
+        # 0514: Vulkan too, for its own card-tested brain (hy_v4_flash)
+        lv = {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_MOE_CACHE_BORROW': '0'}  # the rpc stand-in can borrow, Vulkan can't by default
+        plv, _ = plan_at(home_at[0], {**lv, 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'qwen3moe'})
+        plw, _ = plan_at(home_at[0], {**lv, 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'nemochonk'})
+        check('Vulkan: a listed brain lends the reading memory, others not (0514)', ln(plv) and not ln(plw), plv.get('notes'))
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')
@@ -720,6 +735,29 @@ try:
         check('0496: experts past the pinning cap: pinned, no in-graph lookup, a note says why; under the cap the lookup is on',
               pin(plcap) and not igr(plcap) and any('in-graph lookup stays off' in n for n in plcap.get('notes', [])) and pin(plcap2) and igr(plcap2),
               (plcap.get('notes'), plcap2.get('notes')))
+        # 0518: the same cap on Vulkan (its driver also stops pinning at about half of the RAM; 0517 sends the rest to plain RAM)
+        plvc, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': '', 'LLAMA_GUPPI_TEST_PIN_CAP_MIB': '100'})
+        plvc2, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': '', 'LLAMA_GUPPI_TEST_PIN_CAP_MIB': '1000000'})
+        check('0518: on Vulkan too, experts past the pinning cap: pinned, no in-graph lookup, a note says why; under the cap the lookup is on',
+              pin(plvc) and not igr(plvc) and any('in-graph lookup stays off' in n for n in plvc.get('notes', [])) and pin(plvc2) and igr(plvc2),
+              (plvc.get('notes'), plvc2.get('notes')))
+        # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
+        # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
+        vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}
+        tight = lambda pl: any('go off coopmat2' in n for n in pl.get('notes', []))
+        sp1k = lambda pl: any('pinned spare is 1024' in n for n in pl.get('notes', []))
+        made = lambda pl: any('card was made before the plan' in n for n in pl.get('notes', []))
+        plt, _ = plan_at(home_at[0], vkt)
+        plt0, _ = plan_at(home_at[0], {**vkt, 'LLAMA_GUPPI_VK_TIGHT': '0'})
+        pltm, _ = plan_at(home_at[0], {**vkt, 'LLAMA_GUPPI_TEST_VK_MADE': '1'})
+        plth, _ = plan_at(home_at[0], {**vkt, 'LLAMA_GUPPI_VK_PINNED_SPARE_MIB': '2048'})
+        pltb, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''})
+        pltc, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_MARGIN_MIB': ''})
+        check('0520: Vulkan, RAM short: coopmat2 off + 1024 spare; off with LLAMA_GUPPI_VK_TIGHT=0; card made: both stay; '
+              'hand-set spare kept; not with RAM to spare; not on CUDA',
+              tight(plt) and sp1k(plt) and not tight(plt0) and not sp1k(plt0) and made(pltm) and not tight(pltm) and not sp1k(pltm) and
+              tight(plth) and not sp1k(plth) and not tight(pltb) and not tight(pltc) and not made(pltc),
+              (plt.get('notes'), plt0.get('notes'), pltm.get('notes'), plth.get('notes'), pltb.get('notes'), pltc.get('notes')))
         plpm, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1'}, ('-np', '1', '-lm', 'mmap'))
         plpg, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_PINNED': '1', 'LLAMA_GUPPI_IN_GRAPH': '0'})
         plps, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_PINNED': '1'})

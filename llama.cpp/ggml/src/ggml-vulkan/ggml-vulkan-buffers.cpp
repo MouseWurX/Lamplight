@@ -1,5 +1,6 @@
 #include "ggml-vulkan-common.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
@@ -317,6 +318,24 @@ void * ggml_vk_host_malloc(size_t size) {
 
     if (!(buf->memory_property_flags & vk::MemoryPropertyFlagBits::eHostVisible)) {
         fprintf(stderr, "WARNING: failed to allocate %.2f MB of pinned memory\n", size / 1024.0 / 1024.0);
+        ggml_vk_destroy_buffer(buf);
+        return nullptr;
+    }
+
+    // Lamplight 0517: once Windows stops pinning more RAM (about 14 GiB on a 32 GB desktop), the second choice above
+    // (host visible + coherent) lands on a memory type that is also device local: the card's own memory seen through
+    // the BAR. The "pinned RAM" then eats the card without showing in the card's buffers (npc, Mistral 5 Nano on
+    // Vulkan, iq2-11: 3312 MiB of experts went there, the expert cache and the working memory no longer fit, the
+    // card ran out or was lost). On a card with its own memory that is refused, so the caller falls back to plain
+    // RAM. GGML_VK_HOST_DEVICE_LOCAL=1 keeps the old behaviour.
+    static const bool allow_device_local = getenv("GGML_VK_HOST_DEVICE_LOCAL") && atoi(getenv("GGML_VK_HOST_DEVICE_LOCAL")) != 0;
+    if (!dev0->uma && !allow_device_local && (buf->memory_property_flags & vk::MemoryPropertyFlagBits::eDeviceLocal)) {
+        static std::atomic<int> warned{0};
+        if (warned.fetch_add(1) == 0) {
+            GGML_LOG_WARN("ggml_vulkan: the driver pins no more RAM, and %.2f MiB of \"pinned\" memory would sit on the card; "
+                          "plain RAM is used instead from here on (Lamplight 0517, GGML_VK_HOST_DEVICE_LOCAL=1 old)\n",
+                          size / 1024.0 / 1024.0);
+        }
         ggml_vk_destroy_buffer(buf);
         return nullptr;
     }

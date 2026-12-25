@@ -73,6 +73,8 @@ static std::string env_str(const char * k) {
 // most half of the RAM (cudaMallocHost / cudaHostRegister refuse past it; NVIDIA forums), so the experts past that
 // half lie in plain RAM, which the in-graph lookup (0366) can't read at their host address. Tests set
 // LLAMA_GUPPI_TEST_PIN_CAP_MIB.
+// Lamplight 0518: the Vulkan driver stops at about the same place (npc, 32 GB, iq2-11: 14679 MiB pinned, then refused;
+// 0517 sends the rest to plain RAM), so the cap counts on Vulkan too. LLAMA_GUPPI_VK_PIN_CAP=0 keeps it CUDA only.
 static double guppi_pin_cap_mib(bool cuda) {
     if (const char * t = getenv("LLAMA_GUPPI_TEST_PIN_CAP_MIB"); t != nullptr) {
         return atof(t);
@@ -80,7 +82,9 @@ static double guppi_pin_cap_mib(bool cuda) {
 #ifdef _WIN32
     MEMORYSTATUSEX ms = {};
     ms.dwLength = sizeof(ms);
-    if (cuda && GlobalMemoryStatusEx(&ms)) {
+    const char * vk_cap = getenv("LLAMA_GUPPI_VK_PIN_CAP");
+    const bool counts = cuda || vk_cap == nullptr || atoi(vk_cap) != 0;
+    if (counts && GlobalMemoryStatusEx(&ms)) {
         return ms.ullTotalPhys/2.0/1048576.0;
     }
 #endif
@@ -905,6 +909,53 @@ void guppi_plan_load(common_params & p) {
         ram_avail = tr; // tests only: a pretended free RAM for the plan (0341)
     }
 
+    // Lamplight 0520 guppi-vk-tight: on Vulkan, when free RAM can't hold every expert (so 0341 keeps some expert layers
+    // on the card and the expert cache gets what is left), the matrix shaders go off coopmat2 and the pinned spare falls
+    // from 3072 to 1024 MiB. With coopmat2 the driver takes ~2 GB of the card outside our buffers at once (0385 trace:
+    // +2020 MiB in one graph after warm-up), and with the static layers and the 3072 spare that overfills the card: the
+    // device is lost (npc Dec 24, 5070 Ti, 32 GB RAM, Mistral 5 Nano WICK-2-R IQ2_XXS, iq2-12/14/20: every default
+    // row). With GGML_VK_DISABLE_COOPMAT2=1 the driver takes 163-345 MiB, and 1024 spare ran twice with the same words in
+    // all four writes (iq2-17 g3, iq2-20 h3: writes 42.2-45.3 tok/s, reads 653/683). Flash attention alone off coopmat2
+    // (0519) still let the driver take 1.1-2.1 GB and lost the device in 2 of 3 rows. A card picks its shaders when it is
+    // made, so this is decided before GUPPI's first measure; if the card is made already, coopmat2 and the 3072 spare
+    // stay. LLAMA_GUPPI_VK_TIGHT=0: old; a hand-set GGML_VK_DISABLE_COOPMAT2 or LLAMA_GUPPI_VK_PINNED_SPARE_MIB is kept.
+    {
+        bool vk_dev = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan";
+        ggml_backend_reg_t vk_reg = nullptr;
+        for (ggml_backend_dev_t d : gpus) {
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+            if (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan") {
+                vk_dev = true;
+                vk_reg = reg;
+            }
+        }
+        const double ram_keep = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
+        const double exps_mib = (double) b.exps_bytes/1048576.0;
+        const bool ram_short = ram_avail >= 0 && exps_mib > 0 && exps_mib > ram_avail - ram_keep;
+        if (vk_dev && on_card && ram_short && env_str("LLAMA_GUPPI_VK_TIGHT") != "0") {
+            bool made = env_str("LLAMA_GUPPI_TEST_VK_MADE") == "1"; // tests only: a card made already
+            if (vk_reg != nullptr) {
+                auto fn = (bool (*)(void)) ggml_backend_reg_get_proc_address(vk_reg, "ggml_backend_vk_device_made");
+                made = made || (fn != nullptr && fn());
+            }
+            bool cm2_off = getenv("GGML_VK_DISABLE_COOPMAT2") != nullptr;
+            if (!cm2_off && !made) {
+                env_set("GGML_VK_DISABLE_COOPMAT2", "1");
+                cm2_off = true;
+                notes.push_back("Vulkan with free RAM short of the experts (" + std::to_string((int64_t) exps_mib) + " MiB, " +
+                                std::to_string((int64_t) ram_avail) + " MiB free): the matrix shaders go off coopmat2, so the "
+                                "driver keeps ~0.3 GB of the card instead of ~2 GB (LLAMA_GUPPI_VK_TIGHT=0 off, 0520)");
+            } else if (!cm2_off) {
+                notes.push_back("Vulkan with free RAM short of the experts: the card was made before the plan, so coopmat2 "
+                                "and the 3072 MiB spare stay (0520)");
+            }
+            if (cm2_off && env_str("LLAMA_GUPPI_VK_PINNED_SPARE_MIB").empty()) {
+                env_set("LLAMA_GUPPI_VK_PINNED_SPARE_MIB", "1024");
+                notes.push_back("Vulkan off coopmat2: the pinned spare is 1024 MiB, not 3072 (0520)");
+            }
+        }
+    }
+
     // the reading step: 2048 beat FLYX on the 5070 Ti (16 GB); smaller cards get smaller steps, and the live guard
     // takes a step down live when the card can't hold it at the moment
     int32_t ub = 512;
@@ -1506,6 +1557,31 @@ void guppi_plan_load(common_params & p) {
         env_str("LLAMA_GUPPI_CUDA_BORROW") != "1") {
         env_set("LLAMA_MOE_CACHE_BORROW", "0");
         notes.push_back("reading steps use their own memory, no borrowing from the expert cache (0425, 0422: faster writing on CUDA, card-tested; LLAMA_GUPPI_CUDA_BORROW=1 borrows)");
+    }
+    // Lamplight 0513: the working memory only big reading steps use holds experts while writing (0511), for brains that
+    // read with their own step on CUDA (borrowed reading already shares that memory). npc, Mistral 5 Nano IQ2_XXS on a
+    // 5070 Ti 16 GB, Dec 24, step 2048: writing 60.0/58.2/58.3 (long 63.0) -> 65.2/62.2/62.3 (67.7) tok/s, reading 1210
+    // -> 1212, same words, same card peak. With it on 0503 keeps the reading step. Lamplight 0514: Hy4.1 flash
+    // (hy_v4_flash) too, on CUDA and on Vulkan (rented L40S held to 16 GB, Dec 24, IQ2_M: writing 19.7/21.1/18.5 ->
+    // 21.0/22.5/19.8 tok/s on CUDA, 12.9/13.4/12.7 -> 14.4/15.2/14.3 on Vulkan, same reading, same words). Lamplight
+    // 0516: Mistral 5 Nano on Vulkan too (npc, Dec 24, means of 4 runs without and 3 with: 43.1/43.8/43.7 (long 45.9) ->
+    // 44.9/45.1/45.7 (48.2) tok/s, reading 717 -> 720, same words). Only the brains card-tested so far;
+    // LLAMA_GUPPI_SCRATCH_LEND_ARCHS (comma list, "all" for every brain) widens the list, LLAMA_GUPPI_SCRATCH_LEND=0 is off, =1 asks for it for every brain on any backend
+    bool vk_lend_card = !gpus.empty();
+    for (ggml_backend_dev_t d : gpus) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        vk_lend_card = vk_lend_card && ((reg != nullptr && ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr") != nullptr) ||
+                                        env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan"); // tests: rpc stands in
+    }
+    const std::string lend_key   = env_str("LLAMA_GUPPI_SCRATCH_LEND");
+    const std::string lend_archs = !env_str("LLAMA_GUPPI_SCRATCH_LEND_ARCHS").empty() ? env_str("LLAMA_GUPPI_SCRATCH_LEND_ARCHS") :
+                                   "nemochonk,hy_v4_flash";
+    const bool lend_arch = lend_archs == "all" || ("," + lend_archs + ",").find("," + b.arch + ",") != std::string::npos;
+    const bool borrows   = can_lend ? env_str("LLAMA_MOE_CACHE_BORROW") != "0" : env_num("LLAMA_MOE_CACHE_BORROW", 0) != 0;
+    if (on_card && experts_home && expert_cache && !borrows && env_str("LLAMA_MOE_CACHE_SCRATCH").empty() && lend_key != "0" &&
+        (lend_key == "1" || (lend_arch && (cuda_card || vk_lend_card)))) {
+        env_set("LLAMA_MOE_CACHE_SCRATCH", "1");
+        notes.push_back("the reading memory holds experts while writing (0513, 0511: faster writing, same reading, card-tested; LLAMA_GUPPI_SCRATCH_LEND=0 off)");
     }
     // Lamplight 0503: the reading step halves at load when its working memory would take more than half of the expert
     // cache (npc, Mistral 5 Nano IQ2_XXS, 5070 Ti 16 GB, Dec 24: writes +6-9%, reads 1215 -> 884 tok/s). CUDA only so

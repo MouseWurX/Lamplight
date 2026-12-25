@@ -74,6 +74,9 @@ GGML_API bool ggml_gallocr_alloc_graph(ggml_gallocr_t galloc, struct ggml_cgraph
 GGML_API size_t ggml_gallocr_get_buffer_size(ggml_gallocr_t galloc, int buffer_id);
 // Lamplight 0048: the bytes of the buffer the last planned graph uses, counted from its start
 GGML_API size_t ggml_gallocr_get_plan_size(ggml_gallocr_t galloc, int buffer_id);
+// Lamplight 0511: a buffer is one or more backend buffers (chunks, when the buffer type has a size limit). Chunk's backend
+// buffer (NULL past the last), and in plan_size (may be NULL) the bytes of it the last planned graph uses, from its start
+GGML_API ggml_backend_buffer_t ggml_gallocr_get_chunk(ggml_gallocr_t galloc, int buffer_id, int chunk, size_t * plan_size);
 // Lamplight 0416: galloc (new, same buffer types) keeps no memory: its graphs lie in owner's buffers, so only one of them
 // can run at a time. A reservation that doesn't fit in them fails. The owner's generation changes when it allocates a
 // buffer again: graphs allocated by galloc before that are gone

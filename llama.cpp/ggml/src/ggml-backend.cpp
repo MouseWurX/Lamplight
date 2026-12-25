@@ -249,6 +249,16 @@ ggml_backend_buffer_t ggml_backend_buffer_init(
     return buffer;
 }
 
+// Lamplight 0511
+ggml_backend_buffer_t ggml_backend_buffer_new_alias(ggml_backend_buffer_t buffer, enum ggml_backend_buffer_usage usage) {
+    GGML_ASSERT(buffer);
+    struct ggml_backend_buffer_i iface = buffer->iface;
+    iface.free_buffer = NULL;
+    ggml_backend_buffer_t res = ggml_backend_buffer_init(buffer->buft, iface, buffer->context, buffer->size);
+    res->usage = usage;
+    return res;
+}
+
 const char * ggml_backend_buffer_name(ggml_backend_buffer_t buffer) {
     return ggml_backend_buft_name(ggml_backend_buffer_get_type(buffer));
 }
@@ -2867,6 +2877,15 @@ size_t ggml_backend_sched_get_plan_size(ggml_backend_sched_t sched, ggml_backend
     GGML_ASSERT(backend_index >= 0 && backend_index < sched->n_backends);
 
     return ggml_gallocr_get_plan_size(sched->galloc, backend_index);
+}
+
+// Lamplight 0511
+ggml_backend_buffer_t ggml_backend_sched_get_chunk(ggml_backend_sched_t sched, ggml_backend_t backend, int chunk, size_t * plan_size) {
+    GGML_ASSERT(sched);
+    int backend_index = ggml_backend_sched_backend_id(sched, backend);
+    GGML_ASSERT(backend_index >= 0 && backend_index < sched->n_backends);
+
+    return ggml_gallocr_get_chunk(sched->galloc, backend_index, chunk, plan_size);
 }
 
 void ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node, ggml_backend_t backend) {
