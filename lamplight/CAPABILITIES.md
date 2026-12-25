@@ -75,11 +75,11 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (81)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (26)
-- [Server and API](#server-and-api) (57)
+- [Server and API](#server-and-api) (59)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (52)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (26)
-- [Other](#other) (66)
+- [Other](#other) (64)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
