@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (52)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (26)
-- [Other](#other) (64)
+- [Other](#other) (66)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -371,6 +371,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0520 guppi-vk-tight | GUPPI turns coopmat2 off with a 1024 MiB spare on Vulkan when RAM is short of the experts | `LLAMA_GUPPI_VK_TIGHT=0` | on (GUPPI) | - | Vulkan | card | Lamplight | next only |
 | 0525 guppi-split-files | GUPPI reads every file of a split brain | `LLAMA_GUPPI_SPLIT_FILES=0` | on (GUPPI) | - | all | tests only (no card noted) | Lamplight | next only |
 | 0526 guppi-guesser-home | a guesser's experts go to RAM when the card is short | `LLAMA_GUPPI_GUESSER_HOME=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
+| 0536 fill-slow-scratch | the filled cache leaves the scratch of experts without a fast batch kernel | `LLAMA_MOE_CACHE_FILL_SCRATCH=0` | on (CUDA, with the filled cache) | - | CUDA | not on a card yet | Lamplight | next only |
+| 0537 guppi-guesser-share | no guesser file when most experts can't be on the card | `LLAMA_GUPPI_GUESSER_RAM_SHARE=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
