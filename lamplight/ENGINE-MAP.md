@@ -1954,7 +1954,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 
 ### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
 - **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).
-- **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` ; since 0532 Turbo alone is enough on CUDA, `LLAMA_GUPPI_FOCUS=0` off. **Words:** changed.
+- **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` ; since 0532 Turbo alone is enough on CUDA, since 0541 on Vulkan too, `LLAMA_GUPPI_FOCUS=0` off. **Words:** changed.
 - **Tests:** `lamplight/tests/guppi.py` 0528 and 0532 rows.
 
 ### 0504-cuda-top-k-ties: a top-k of one or two rows is the same run to run on CUDA

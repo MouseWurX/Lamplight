@@ -703,15 +703,16 @@ try:
         check('0528: the drive tier with Turbo and LLAMA_GUPPI_FOCUS=1 stops streaming the least important experts; not without any of the three',
               has(plo1) and not has(plo2) and any('nothing without Turbo' in n for n in plo2.get('notes', [])) and not has(plo3) and not has(plo4),
               [x.get('notes') for x in (plo1, plo2, plo3, plo4)])
-        # 0532: on a CUDA card Turbo alone turns it on; elsewhere the key is needed; LLAMA_GUPPI_FOCUS=0 keeps it off
+        # 0532, 0541: on a CUDA or Vulkan card Turbo alone turns it on; elsewhere the key is needed; LLAMA_GUPPI_FOCUS=0 keeps it off
         fod = {k: v for k, v in foc.items() if k != 'LLAMA_GUPPI_FOCUS'}
         cud = {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}
         pld5, _ = plan_at(home_at[0], {**fod, **cud, 'LLAMA_GUPPI_TURBO': '1'})
         pld6, _ = plan_at(home_at[0], {**fod, **cud})
         pld7, _ = plan_at(home_at[0], {**fod, 'LLAMA_GUPPI_TURBO': '1'})
         pld8, _ = plan_at(home_at[0], {**foc, **cud, 'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_FOCUS': '0'})
-        check('0532: Turbo with the drive tier turns it on by itself on CUDA only; never without Turbo, nor with LLAMA_GUPPI_FOCUS=0',
-              has(pld5) and not has(pld6) and not has(pld7) and not has(pld8), [x.get('notes') for x in (pld5, pld6, pld7, pld8)])
+        pld9, _ = plan_at(home_at[0], {**fod, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_TURBO': '1'})
+        check('0532, 0541: Turbo with the drive tier turns it on by itself on CUDA and Vulkan only; never without Turbo, nor with LLAMA_GUPPI_FOCUS=0',
+              has(pld5) and has(pld9) and not has(pld6) and not has(pld7) and not has(pld8), [x.get('notes') for x in (pld5, pld6, pld7, pld8, pld9)])
         # 0372: with the drive tier the card's weights are read past the mapped view (0200), LLAMA_GUPPI_LOAD_STREAM=0 off
         plds, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_LOAD_STREAM': '0'})
         lst = lambda pl: any('LLAMA_LOAD_STREAM=1' in n for n in pl.get('notes', []))
