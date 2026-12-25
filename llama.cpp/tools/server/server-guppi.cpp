@@ -2008,14 +2008,17 @@ void guppi_plan_load(common_params & p) {
         }
         // Lamplight 0528: learn which experts carry the answers, give them the card and RAM, then stop reading the least
         // important ones from the drive (0527). It changes the words, so Turbo only. Lamplight 0532: on with Turbo on CUDA
-        // cards (npc focus3, Mistral Nano 5: writes 15-62% faster, eight jobs still right); elsewhere it needs
+        // and (0541) Vulkan cards (npc focus3 and focus4, Mistral Nano 5: writes 15-62% and 12-64% faster, eight jobs
+        // still right); elsewhere it needs
         // LLAMA_GUPPI_FOCUS=1 until a card run there. A hand-set LLAMA_MOE_FOCUS stays as set.
         bool focus = env_on("LLAMA_GUPPI_FOCUS");
         if (turbo && env_str("LLAMA_GUPPI_FOCUS").empty()) {
-            focus = env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA";
+            const std::string test = env_str("LLAMA_GUPPI_TEST_BACKEND");
+            focus = test == "CUDA" || test == "Vulkan";
             for (ggml_backend_dev_t dev : gpus) {
                 ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
-                focus = focus || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "CUDA");
+                const std::string name = reg != nullptr ? ggml_backend_reg_name(reg) : "";
+                focus = focus || name == "CUDA" || name == "Vulkan"; // Lamplight 0541: Vulkan too
             }
         }
         if (focus && env_str("LLAMA_MOE_FOCUS").empty() && on_card && env_str("LLAMA_MOE_DRIVE") == "1") {

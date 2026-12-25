@@ -387,6 +387,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0537 guppi-guesser-share | no guesser file when most experts can't be on the card | `LLAMA_GUPPI_GUESSER_RAM_SHARE=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 | 0528 guppi-focus | GUPPI turns 0527 on with Turbo when the drive tier is on | `LLAMA_GUPPI_FOCUS=1`, `LLAMA_GUPPI_TURBO=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
 | 0530 guppi-check-until-fits | GUPPI makes a chat that is over smaller until it fits, not three times at most | `LLAMA_GUPPI_CHECK_ALL=0` | on (GUPPI, a fix) | - | all | not on a card yet | Lamplight | next only |
+| 0540 focus-warmup | 0527 learns nothing from the warm-up's words | - | with 0527 | - | all | not on a card yet | Lamplight | next only |
+| 0541 guppi-focus-vulkan | 0532 on Vulkan cards too | `LLAMA_GUPPI_FOCUS=0` | on with Turbo (Vulkan) | - | Vulkan | npc (5070 Ti, Vulkan): writes 12-64% faster, 8 jobs held | Lamplight | next only |
 | 0532 guppi-focus-on | GUPPI turns 0527 on by itself with Turbo on CUDA when the drive tier is on | `LLAMA_GUPPI_FOCUS=0` | on with Turbo (CUDA) | - | all | npc (5070 Ti, CUDA) | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
