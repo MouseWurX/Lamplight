@@ -294,6 +294,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BE_GGML: ${{ needs.detect.outputs.ggml }}
+          BE_CUDA_LINUX: ${{ needs.detect.outputs.cuda == 'true' && needs.detect.outputs.cudaverlinux || '' }}
+          BE_CUDA_WIN: ${{ needs.detect.outputs.cuda == 'true' && needs.detect.outputs.cudaver || '' }}
         run: bash lamplight/ci/publish.sh "$BEV" "$TAG" lamplight-*-win-x64.zip
 
   # Nov 26: Linux is built inside Ubuntu 22.04 (glibc 2.35), as upstream builds its Ubuntu downloads. On the runner's own
@@ -412,6 +414,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BE_GGML: ${{ needs.detect.outputs.ggml }}
+          BE_CUDA_LINUX: ${{ needs.detect.outputs.cuda == 'true' && needs.detect.outputs.cudaverlinux || '' }}
+          BE_CUDA_WIN: ${{ needs.detect.outputs.cuda == 'true' && needs.detect.outputs.cudaver || '' }}
         run: bash lamplight/ci/publish.sh "$BEV" "$TAG" "$OUT.tar.gz"
       - name: Replace the Linux file on the named test pre-release (linux_release)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.linux_release != '' }}
