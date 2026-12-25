@@ -305,7 +305,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
 void llama_model_nemochonk::graph::build_route_ahead(ggml_tensor * routed, int il) {
     const auto & l = model.layers[il];
     ggml_tensor * map = moe_cache ? moe_cache->get_route_ahead_map(il, n_tokens) : nullptr;
-    if (map == nullptr || !l.ffn_gate_inp || !l.ffn_exp_probs_b) {
+    if (map == nullptr || !l.ffn_gate_inp || !l.ffn_exp_probs_b || cparams.moe_focus_stop) { // 0527: the picks differ
         return;
     }
     auto * logits = build_lora_mm(l.ffn_gate_inp, routed);                          // [n_expert, n_tokens]

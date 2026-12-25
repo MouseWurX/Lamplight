@@ -1927,6 +1927,31 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `GGML_VK_DISABLE_COOPMAT2` must still be read at device creation (`ggml_vk_get_device`, `ggml_vk_print_gpu_info`); anything new that makes the card before GUPPI's plan turns 0520 into a note only.
 - **Tests:** `lamplight/tests/guppi.py` 0520 row; npc Nano Vulkan check.
 
+### 0527-moe-focus: learn which experts matter, then stop streaming the others
+- **Where:** `src/llama-moe-focus.{h,cpp}` (counters on the card, the choice `llama_moe_focus_decide`, saving); `src/llama-graph.cpp` `build_moe_ffn` (the bias on the picks right before "select top n_group_used expert groups"; `build_moe_focus_counts` after `ffn_moe_weighted`) and `can_reuse` in `src/llama-graph.h`; `src/llama-context.cpp` (made after the MoE cache, `sched_reserve`, the start of `process_ubatch` and after its `graph_compute`); `src/llama-moe-cache.cpp` `focus_place`, `focus_resident`, `focus_swap`, `rc_fill`, `lru.home` in `victim`, `rc_class::stay` in `rc_victim`; `src/models/nemochonk.cpp` (no route-ahead 0351 while experts are stopped); `include/llama.h` `llama_moe_focus_get`, shown in `/context`'s GUPPI part (`focus`) by `tools/server/server-context.cpp`.
+- **Key:** `LLAMA_MOE_FOCUS=1` (off by default), `_LEARN`, `_EVERY`, `_LOSS`, `_MARGIN`, `_READ_MARGIN`, `_RESIDENT_MIB`, `_SAVE`. **Words:** the same while learning and with `_LOSS=0`; else changed (Turbo only).
+- **Re-check on rebase:** how `build_moe_ffn` makes `selection_probs` for each gating function (a new one needs its own bias), the MoE cache's victim pick, and that the counters' graph (measuring or not, stopping or not) is part of graph reuse.
+- **Tests:** `lamplight/tests/moe-focus.py` (`FOCUS_DEV=Vulkan0`, `LT_BIN` for another build); `moe-ram-cache.py`, `moe-drive.py`, `moe-drive-standin.py`, `moe-cache-lfru.py`, `moe-learn.py` for the cache it edits.
+
+### 0529-focus-trace: a record of what each count saw
+- **Where:** `src/llama-moe-focus.cpp` `collect` (writes), `after` and `measure` (every batch, every 16 words).
+- **Key:** `LLAMA_MOE_FOCUS_TRACE=<file>` (off, lab). **Words:** no change by itself.
+
+### 0530-guppi-check-until-fits: the plan's real check goes on until the chat fits
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, the "check the pick with the real measure" loop.
+- **Key:** `LLAMA_GUPPI_CHECK_ALL=0` three tries as before; test-only `LLAMA_GUPPI_TEST_CHECK_OVER=N`. **Words:** same (a smaller chat).
+- **Tests:** `lamplight/tests/guppi.py` 0530 row.
+
+### 0531-focus-topics: the choice follows the topic
+- **Hooks:** `src/llama-moe-focus.cpp`: `after()` (a reading step after 16 small batches is a new prompt), `stopping()` (its first step stops nothing), `collect()` (two records: `n`/`d` this topic, `ln`/`ld` all chats), `finish()` (`lost_avg`), `decide()` (one choice for reading steps, a gentler one for writing: tensors `off` and `offw`, `mul`/`add`); `src/llama-context.cpp` `process_ubatch` passes the batch size to `stopping()`.
+- **Rebase:** nothing outside 0527's own files but that one call.
+- **Tests:** `lamplight/tests/moe-focus.py`.
+
+### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
+- **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).
+- **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` ; since 0532 Turbo alone is enough on CUDA, `LLAMA_GUPPI_FOCUS=0` off. **Words:** changed.
+- **Tests:** `lamplight/tests/guppi.py` 0528 and 0532 rows.
+
 ### 0504-cuda-top-k-ties: a top-k of one or two rows is the same run to run on CUDA
 - **Where:** `ggml/src/ggml-cuda/top-k.cu` `ggml_cuda_op_top_k` (`cub_top_k`; the `bitonic_short` test and the radix call before `top_k_cub`).
 - **Key:** `GGML_CUDA_TOP_K_CUB=1` takes CUB's DeviceTopK again.

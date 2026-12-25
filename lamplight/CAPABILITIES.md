@@ -283,6 +283,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0533 moe-fill-async | CUDA copies missing experts while it computes other parts of the layer | `GGML_CUDA_MOE_FILL_ASYNC=1` | off | - | CUDA | npc (5070 Ti), at most 2% faster | llama.cpp #34267, #35512 | next only |
 | 0534 vk-moe-fill-async | Vulkan copies missing experts while it computes other parts of the layer | `GGML_VK_MOE_FILL_ASYNC=1` | off | on Vulkan with the in-graph plan | Vulkan | npc (5070 Ti) | Lamplight | next only |
 | 0535 guppi-vk-fill-async | GUPPI turns 0534 on | `LLAMA_GUPPI_VK_FILL_ASYNC=0` | on (Vulkan, experts in RAM) | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
+| 0527 moe-focus | learn which experts carry the answers, keep those near, stop streaming the least important (lossy, Turbo only) | `LLAMA_MOE_FOCUS=1`, `LLAMA_MOE_FOCUS_LOSS`, `LLAMA_MOE_FOCUS_LEARN`, `LLAMA_MOE_FOCUS_SAVE` | off (Turbo only) | - | all | npc (5070 Ti, CUDA), quality unproven | Lamplight | next only |
+| 0529 focus-trace | 0527 writes down which experts each count saw | `LLAMA_MOE_FOCUS_TRACE` | off (lab) | - | all | not on a card yet | Lamplight | next only |
+| 0531 focus-topics | 0527's choice follows the topic: this topic's record plus all chats', new prompts read whole, less stopped when too much is lost | `LLAMA_MOE_FOCUS_RAMP`, `LLAMA_MOE_FOCUS_EVERY` | off (with 0527) | - | all | npc (5070 Ti, CUDA): writes 15-62% faster, 8 jobs held | Lamplight | next only |
 | 0539 hy4-lookahead | Hy4.1 flash copies the next layer's likely experts while a layer computes, also with the lent reading memory | `LLAMA_MOE_LOOKAHEAD=M` | off | - | all | llvmpipe; speed not measured yet | Strata-HotRod (0041) | next only |
 | 0538 hy4-profile | no engine change. Hy4.1 flash kit: rows with 0533 on and 0534 off, and a kernel-by-kernel profile of our CUDA next to llama.cpp | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
 
@@ -382,6 +385,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0526 guppi-guesser-home | a guesser's experts go to RAM when the card is short | `LLAMA_GUPPI_GUESSER_HOME=0`, `LLAMA_GUPPI_SCRATCH_LEND_ARCHS=deepseek41`, `LLAMA_MOE_CACHE_BORROW=0` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0536 fill-slow-scratch | the filled cache leaves the scratch of experts without a fast batch kernel | `LLAMA_MOE_CACHE_FILL_SCRATCH=0` | on (CUDA, with the filled cache) | - | CUDA | not on a card yet | Lamplight | next only |
 | 0537 guppi-guesser-share | no guesser file when most experts can't be on the card | `LLAMA_GUPPI_GUESSER_RAM_SHARE=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
+| 0528 guppi-focus | GUPPI turns 0527 on with Turbo when the drive tier is on | `LLAMA_GUPPI_FOCUS=1`, `LLAMA_GUPPI_TURBO=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
+| 0530 guppi-check-until-fits | GUPPI makes a chat that is over smaller until it fits, not three times at most | `LLAMA_GUPPI_CHECK_ALL=0` | on (GUPPI, a fix) | - | all | not on a card yet | Lamplight | next only |
+| 0532 guppi-focus-on | GUPPI turns 0527 on by itself with Turbo on CUDA when the drive tier is on | `LLAMA_GUPPI_FOCUS=0` | on with Turbo (CUDA) | - | all | npc (5070 Ti, CUDA) | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 

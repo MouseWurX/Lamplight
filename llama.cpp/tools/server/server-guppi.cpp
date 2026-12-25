@@ -1558,7 +1558,12 @@ void guppi_plan_load(common_params & p) {
     // check the pick with the real measure (rings and their working memory included); smaller if it doesn't fit
     int64_t guesser_mib = 0;
     int64_t guesser_shared_mib = 0;
-    for (int tries = 0; tries < 3; ++tries) {
+    // Lamplight 0530: until it fits, not three times at most. A Turbo plan whose working memory grows with the chat was
+    // still over after three (npc, Dec 25, 5070 Ti 16 GB, Mistral 5 Nano WICK-2-R: 1M -> 442368 tokens, 18897 MiB for
+    // 14013), and the load then moved 34 of 41 layers off the card: 3.1 tok/s, and free RAM ran out
+    const int check_tries = env_str("LLAMA_GUPPI_CHECK_ALL") == "0" ? 3 : 24;
+    const int test_over   = (int) env_num("LLAMA_GUPPI_TEST_CHECK_OVER", 0); // tests only: this many checks count as over
+    for (int tries = 0; tries < check_tries; ++tries) {
         guppi_measure m = guppi_measure_at(p, mp, n, pick, ub);
         // Lamplight 0524: a chat the card has room for can still be past its limit for one buffer (Vulkan's
         // maxStorageBufferRange), and then no context can be made at it: the biggest halving that works
@@ -1594,8 +1599,11 @@ void guppi_plan_load(common_params & p) {
         } else {
             need = { (double) m.host_need };
         }
-        if (guppi_fits(need, avail, cache_floor) && !host_over(m)) {
+        if (tries >= test_over && guppi_fits(need, avail, cache_floor) && !host_over(m)) {
             break;
+        }
+        if (n <= 4096) {
+            break; // no smaller chat to try
         }
         stretch = 1.0;
         n = std::max<int64_t>(4096, round_down(n*3/4, 1024));
@@ -1996,6 +2004,27 @@ void guppi_plan_load(common_params & p) {
                     notes.push_back("LLAMA_LOAD_STREAM=1: the card's weights are read past the mapped view, so they don't stay in RAM "
                                     "(LLAMA_GUPPI_LOAD_STREAM=0 off)");
                 }
+            }
+        }
+        // Lamplight 0528: learn which experts carry the answers, give them the card and RAM, then stop reading the least
+        // important ones from the drive (0527). It changes the words, so Turbo only. Lamplight 0532: on with Turbo on CUDA
+        // cards (npc focus3, Mistral Nano 5: writes 15-62% faster, eight jobs still right); elsewhere it needs
+        // LLAMA_GUPPI_FOCUS=1 until a card run there. A hand-set LLAMA_MOE_FOCUS stays as set.
+        bool focus = env_on("LLAMA_GUPPI_FOCUS");
+        if (turbo && env_str("LLAMA_GUPPI_FOCUS").empty()) {
+            focus = env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA";
+            for (ggml_backend_dev_t dev : gpus) {
+                ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+                focus = focus || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "CUDA");
+            }
+        }
+        if (focus && env_str("LLAMA_MOE_FOCUS").empty() && on_card && env_str("LLAMA_MOE_DRIVE") == "1") {
+            if (turbo) {
+                env_set("LLAMA_MOE_FOCUS", "1");
+                notes.push_back("LLAMA_MOE_FOCUS=1: the experts that carry the answers get the card and RAM once it has learned which, and the "
+                                "least important ones are no longer read from the drive (Turbo; LLAMA_GUPPI_FOCUS=0 off)");
+            } else {
+                notes.push_back("LLAMA_GUPPI_FOCUS=1 does nothing without Turbo (LLAMA_GUPPI_TURBO=1): it changes the words");
             }
         }
         // Lamplight 0393: the RAM cache (0060, planned above or set by hand) gives RAM back by itself mid-step under

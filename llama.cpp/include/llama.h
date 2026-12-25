@@ -1355,6 +1355,19 @@ extern "C" {
     };
     LLAMA_API struct llama_ram_cache_live llama_moe_ram_cache_resize(struct llama_context * ctx, int64_t mib);
 
+    // Lamplight 0527 (LLAMA_MOE_FOCUS=1): what it has learned and chosen so far
+    struct llama_moe_focus_state {
+        bool    on;
+        bool    learning;     // no choice made yet: every expert the router picks still runs
+        int64_t tokens;       // learned from
+        int32_t rounds;       // choices made
+        int64_t n_kept;       // experts that stay on the card or in RAM
+        int64_t n_streamed;   // others that still come from the drive
+        int64_t n_stopped;    // others that are no longer picked
+        double  loss;         // the part of the answer given up, as measured
+    };
+    LLAMA_API struct llama_moe_focus_state llama_moe_focus_get(const struct llama_context * ctx);
+
     // Wait until all computations are finished
     // This is automatically done when using one of the functions below to obtain the computation results
     // and is not necessary to call it explicitly in most cases

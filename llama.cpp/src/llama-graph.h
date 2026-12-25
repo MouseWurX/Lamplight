@@ -25,6 +25,7 @@ struct llama_prec_policy;
 struct llama_hadamard;
 
 class llama_moe_cache;
+class llama_moe_focus;
 
 struct llama_memory_context_i;
 
@@ -940,6 +941,7 @@ struct llm_graph_params {
 
     const llama_adapter_cvec     * cvec;
     const llama_adapter_emask    * emask;
+    const llama_moe_focus        * moe_focus; // Lamplight 0527
     const llama_adapter_dials    * dials;
     const llama_adapter_loras    * loras;
     const llama_memory_context_i * mctx;
@@ -1052,6 +1054,8 @@ struct llm_graph_params {
             cparams.keep_expert_ids         == other.cparams.keep_expert_ids         &&
             cparams.expert_ids_keep_gen     == other.cparams.expert_ids_keep_gen     &&
             cparams.expert_used_gen         == other.cparams.expert_used_gen         &&
+            cparams.moe_focus_measure       == other.cparams.moe_focus_measure       && // Lamplight 0527
+            cparams.moe_focus_stop          == other.cparams.moe_focus_stop          &&
             cparams.dfly_layers             == other.cparams.dfly_layers             && // Lamplight 0492
             layer_inp_dev == other.layer_inp_dev &&
             layer_inp_src == other.layer_inp_src &&
@@ -1261,6 +1265,7 @@ struct llm_graph_context {
 
     const llama_adapter_cvec     * cvec;
     const llama_adapter_emask    * emask;
+    const llama_moe_focus        * moe_focus; // Lamplight 0527
     const llama_adapter_dials    * dials;
     const llama_adapter_loras    * loras;
     const llama_memory_context_i * mctx;
@@ -1468,6 +1473,16 @@ struct llm_graph_context {
     // with cpu_part, also the misses computed from the host experts, if the cache leaves any to the CPU
     // Lamplight 0025: put the made attention mask on the card (no-op when it isn't made in the graph)
     void place_kq_mask(const llm_attn_mask & m) const;
+
+    // Lamplight 0527: counts what each picked expert of layer il carries of the answer
+    void build_moe_focus_counts(
+             ggml_tensor * scores,
+             ggml_tensor * probs,
+             ggml_tensor * selected,
+             ggml_tensor * weights,
+             ggml_tensor * weighted,
+             llama_expert_gating_func_type gating_op,
+                     int   il) const;
 
     llm_graph_moe_cache_slots build_moe_cache_slots(
              ggml_tensor * selected_experts,

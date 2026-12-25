@@ -2182,6 +2182,17 @@ private:
             j["live"]["ram_cache_mib"]     = rc.on ? rc.now_mib : -1;
             j["live"]["ram_cache_max_mib"] = rc.on ? rc.max_mib : -1;
         }
+        if (const llama_moe_focus_state fs = llama_moe_focus_get(ctx_tgt); fs.on) { // Lamplight 0527
+            j["live"]["focus"] = {
+                {"learning",   fs.learning},
+                {"tokens",     fs.tokens},
+                {"choices",    fs.rounds},
+                {"kept",       fs.n_kept},
+                {"streamed",   fs.n_streamed},
+                {"stopped",    fs.n_stopped},
+                {"given_up",   fs.loss},
+            };
+        }
         j["live"]["last"] = gup_last;
         j["live"]["steps"] = gup_steps.to_json(ggml_time_us()/1000);
         return j;
