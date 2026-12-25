@@ -1913,6 +1913,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `GGML_VK_DISABLE_COOPMAT2` must still be read at device creation (`ggml_vk_get_device`, `ggml_vk_print_gpu_info`); anything new that makes the card before GUPPI's plan turns 0520 into a note only.
 - **Tests:** `lamplight/tests/guppi.py` 0520 row; npc Nano Vulkan check.
 
+### 0504-cuda-top-k-ties: a top-k of one or two rows is the same run to run on CUDA
+- **Where:** `ggml/src/ggml-cuda/top-k.cu` `ggml_cuda_op_top_k` (`cub_top_k`; the `bitonic_short` test and the radix call before `top_k_cub`).
+- **Key:** `GGML_CUDA_TOP_K_CUB=1` takes CUB's DeviceTopK again.
+- **Words:** the same run to run (the fix); ties go to the lowest columns.
+- **Re-check on rebase:** upstream's thresholds in `top-k.cu` and any new DeviceTopK use (it is asked for `determinism::not_guaranteed`).
+- **Tests:** npc only (no card here): iq2-27 (Dec 25), 6 of 6 explain passes gave one md5.
+
 ### 0522-sched-names-node: the scheduler names the step no backend can run
 - **Where:** `ggml/src/ggml-backend.cpp` `ggml_backend_sched_require_backend`, called from pass 4 of `ggml_backend_sched_split_graph` in place of its two asserts.
 - **Re-check on rebase:** any new `GGML_ASSERT(*cur_backend_id != -1)` in pass 4.
