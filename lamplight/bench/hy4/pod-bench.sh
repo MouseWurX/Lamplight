@@ -20,6 +20,9 @@
 #   v2  v1 leaving only 512 MiB for the Vulkan driver's share (0392 found that share on Windows)
 #   vi  v2 without in-place long reads     vg  v2 without the lookup in the graph: which of them hangs the card in v2's
 #       start-up read (run 4, a bigger expert cache than v1's) (0512)
+#   ga  g1 with the missing experts copied next to the kernels (0533)     vf  v1 without that, which GUPPI turns on since 0535
+#   pg pa pu  what the card does for each word of g1, ga and u1: a short reply under NVIDIA's nsys (kernels.py) (0538).
+#       The tracer slows the writing, so their tok/s stay out of the speed table
 # HY4_QUANT=Q4_K_M (133.5 GB: Standin-Disk: 220, H4_NEED_GIB=110) is the file Strata's published numbers use.
 set -uo pipefail
 code_dir() { if [ -f "$1/llama.cpp/CMakeLists.txt" ]; then echo "$1/llama.cpp"; else echo "$1"; fi; }  # Lamplight 0452: llama.cpp's files live in llama.cpp/
@@ -150,6 +153,39 @@ run() { # name bindir env args...
   grep -iE "guppi|routed ahead|moe.cache|expert|NOT USED|error|fail|draft" "$OUT/$name.err.txt" | grep -v "log_server_r" | head -100 > "$OUT/$name.notes.txt"
   live
 }
+U1_ARGS="-ngl all -fit off -fa on -ctk q8_0 -ctv q8_0 -c 32768 -b 2048 -ub 2048 -np 1 -t 8 -tb 8 --cache-ram 0 --no-warmup -cmoe -lm none --moe-cache-fit -fitt 1638 -lv 4"
+nsys_get() { # nsys comes from the CUDA image's own package list
+  command -v nsys > /dev/null && return 0
+  local n cv; cv=$(nvcc --version | grep -o 'release [0-9]*[.][0-9]*' | awk '{print $2}' | tr . -)
+  apt-get install -y -qq "cuda-nsight-systems-$cv" > "$OUT/nsys-install.log" 2>&1 || apt-get install -y -qq nsight-systems-cli >> "$OUT/nsys-install.log" 2>&1
+  n=$(find /opt/nvidia /usr/local/cuda* -name nsys -perm -u+x ! -type d 2>/dev/null | head -1); [ -n "$n" ] && export PATH="$(dirname "$n"):$PATH"
+  command -v nsys > /dev/null
+}
+prof() { # name bin env args...: one short reply under nsys
+  local name=$1 bin=$2 envs=$3 f=""; shift 3
+  [ -x "$bin/llama-server" ] && [ -s "$M" ] || { echo "no server build or no model" > "$OUT/$name.fail.txt"; return 0; }
+  nsys_get || { echo "no nsys: $(tail -1 "$OUT/nsys-install.log")" > "$OUT/$name.fail.txt"; return 0; }
+  phase "run-$name"; printf 'env: %s\nargs: %s\nnsys: %s\n' "$envs" "$*" "$(nsys --version)" > "$OUT/$name.meta.txt"
+  nsys profile --help 2>&1 | grep -q cuda-graph-trace && f="--cuda-graph-trace=node"
+  env $envs nsys profile -o "$W/$name" --force-overwrite=true -t cuda --sample=none --cpuctxsw=none --stats=false --export=none $f \
+    "$bin/llama-server" -m "$M" --host 127.0.0.1 --port $PORT --no-webui "$@" > "$OUT/$name.out.txt" 2> "$OUT/$name.err.txt" < /dev/null &
+  SP=$!
+  local ok=0; for i in $(seq 1 400); do curl -fs localhost:$PORT/health > /dev/null && { ok=1; break; }; kill -0 $SP 2>/dev/null || break; sleep 1.5; done
+  if [ $ok = 1 ]; then KEYS=b MAXTOK=128 timeout 300 python3 -I "$KIT/client.py" "$name" $PORT "$OUT/$name.json" "$KIT/readme-excerpt.txt" > "$OUT/$name.client.txt" 2>&1 || echo "$name client failed"
+  else echo "$name server did not start"; tail -8 "$OUT/$name.err.txt"; echo "no-start" > "$OUT/$name.fail.txt"; fi
+  pkill -INT -f "$bin/llama-server -m" # the server ends, then nsys writes its file
+  for i in $(seq 1 120); do kill -0 $SP 2>/dev/null || break; sleep 1; done
+  kill -0 $SP 2>/dev/null && { pkill -KILL -x llama-server; sleep 60; kill $SP 2>/dev/null; }
+  wait $SP 2>/dev/null; SP=""
+  if [ -s "$W/$name.nsys-rep" ] && [ -s "$OUT/$name.json" ]; then
+    timeout 300 nsys export --type=sqlite --force-overwrite=true -o "$W/$name.sqlite" "$W/$name.nsys-rep" > "$OUT/$name.export.log" 2>&1
+    timeout 300 python3 -I "$HERE/kernels.py" "$W/$name.sqlite" "$OUT/$name.json" "$OUT/$name" > "$OUT/$name.log" 2>&1; echo "exit $?" >> "$OUT/$name.meta.txt"
+    # the whole trace too when it is small: what kernels.py leaves out can't be measured again without another card
+    [ "$(stat -c %s "$W/$name.nsys-rep")" -lt 12000000 ] && cp "$W/$name.nsys-rep" "$OUT/"
+    rm -f "$W/$name.sqlite"
+  else echo "no trace" > "$OUT/$name.fail.txt"; fi
+  live
+}
 step() { # name timeout_s command...
   local name=$1 to=$2; shift 2; phase "run-$name"; echo "cmd: $*" > "$OUT/$name.meta.txt"
   timeout "$to" "$@" > "$OUT/$name.log" 2>&1; echo "exit $?" >> "$OUT/$name.meta.txt"; live
@@ -185,6 +221,11 @@ for r in $H4_ROWS; do
   s5) run s5 "$LC" "LLAMA_GUPPI=1" -lv 4 -ub 512 ;;
   sl) run sl "$LC" "LLAMA_GUPPI=1 LLAMA_MOE_CACHE_SCRATCH=1" -lv 4 ;;
   g0) run g0 "$LC" "LLAMA_GUPPI=1 LLAMA_GUPPI_SCRATCH_LEND=0" -lv 4 ;;
+  ga) run ga "$LC" "LLAMA_GUPPI=1 GGML_CUDA_MOE_FILL_ASYNC=1" -lv 4 ;;
+  vf) run vf "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_VK_FILL_ASYNC=0" -lv 4 ;;
+  pg) prof pg "$LC" "LLAMA_GUPPI=1" -lv 4 ;;
+  pa) prof pa "$LC" "LLAMA_GUPPI=1 GGML_CUDA_MOE_FILL_ASYNC=1" -lv 4 ;;
+  pu) prof pu "$UC" "LLAMA_H4_STOCK=1" $U1_ARGS ;;
   v0) run v0 "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_SCRATCH_LEND=0" -lv 4 ;;
   vl) run vl "$LV" "LLAMA_GUPPI=1 LLAMA_MOE_CACHE_SCRATCH=1" -lv 4 ;;
   d7) guess d7 "$LC" 7 ;;
@@ -197,7 +238,7 @@ for r in $H4_ROWS; do
   vi) run vi "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_VK_PINNED_SPARE_MIB=512 LLAMA_MOE_CACHE_READ_IN_PLACE=0" -lv 4 ;;
   vg) run vg "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_VK_PINNED_SPARE_MIB=512 LLAMA_GUPPI_IN_GRAPH=0" -lv 4 ;;
   vp) run vp "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_PROMPT_PREFETCH=1" -lv 4 ;;
-  u1) run u1 "$UC" "LLAMA_H4_STOCK=1" -ngl all -fit off -fa on -ctk q8_0 -ctv q8_0 -c 32768 -b 2048 -ub 2048 -np 1 -t 8 -tb 8 --cache-ram 0 --no-warmup -cmoe -lm none --moe-cache-fit -fitt 1638 -lv 4 ;;
+  u1) run u1 "$UC" "LLAMA_H4_STOCK=1" $U1_ARGS ;;
 esac; done
 phase h4-done
 echo "done $(date -u +%FT%TZ)"

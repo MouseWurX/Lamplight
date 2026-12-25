@@ -7,6 +7,8 @@
   to 16 GB, then runs `../../tests/hy4-flash.py` (odds, a picture) and the stand-in's client (speeds) on each.
 - **Guesser rows** (`d7`, `d3`, `dq`, `dv`, 0492): the brain's own DFly 2.1 helper, made on the pod from the original weights'
   one file that holds it. To beat with guessing at 16 GB: Strata's published 38.7 (prose) and 47.6 (code).
+- **Profile rows** (`pg`, `pa`, `pu`, 0538): one short reply under NVIDIA's nsys; `kernels.py` writes the card's time per word by
+  kernel to `<row>.log` and the last words' kernels in order to `<row>.last.csv.gz`. Not speeds to quote.
 - **Out:** the stand-in results folder (branch `standin-results`): `summary.txt` (first line PASS/CHECK/RUNNING),
   `summary.json`, per row `<row>.json`, `<row>.notes.txt`, `<row>.log`.
 - **Rules:** bench only. The number to beat at 16 GB is Strata's published 36.8 tok/s (prose) and 37.5 (code) without guessing
