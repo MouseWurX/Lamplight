@@ -78,7 +78,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Server and API](#server-and-api) (55)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (51)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (25)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (26)
 - [Other](#other) (63)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
@@ -471,6 +471,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0485 standin-two-cards | a stand-in pod can have several cards (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0491 hy4-bench | Hy4.1 flash on a rented card, and a pod's disk size (no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0493 hy4-bench-ref | no engine change. The Hy4.1 flash kit asked GitHub for newer llama.cpp by a short commit id, which it refuses, so its first run had no... | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0521 hy4-lend-off-rows | no engine change: Hy4.1 flash kit rows without the lent reading memory | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
 | 0510 hy4-bench-control | no engine change. The Hy4.1 flash kit measures llama.cpp against itself | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Other

@@ -8,13 +8,13 @@ STEPS = {'tc': 'kernel and tiny-brain checks, CUDA', 'ks': 'llama.cpp against it
          'tv': 'kernel and tiny-brain checks, Vulkan', 'kv': 'odds against llama.cpp, Vulkan'}
 SPEED = {'g1': 'Lamplight CUDA, GUPPI', 'gp': 'g1 + the word table read ahead', 'go': 'g1, long reads with their own memory',
          'gb': 'g1, borrowed reading (0048)',
-         'sl': 'g1, reading memory lent to the expert cache', 'vl': 'v1, the same lending',
+         'sl': 'g1, reading memory lent to the expert cache', 'vl': 'v1, the same lending', 'g0': 'g1, reading memory not lent', 'v0': 'v1, reading memory not lent',
          'n1': 'g1, one chat slot', 's5': 'g1, reading in steps of 512', 'gc': 'g1, missed experts on the processor',
          'v1': 'Lamplight Vulkan, GUPPI', 'v2': "v1, 512 MiB left for the driver", 'vi': 'v2, long reads copy layers', 'vg': 'v2, no lookup in the graph', 'vp': 'v1 + the word table read ahead', 'u1': 'llama.cpp, its own expert cache',
          'd7': 'g1 + its own guesser, 7 guesses', 'd3': 'g1 + its own guesser, 3 guesses', 'dq': 'd7, unsure guesses cut',
          'dv': 'v1 + its own guesser, 7 guesses'}
-SAME = {'gp': 'g1', 'vp': 'v1', 'sl': 'g1', 'vl': 'v1', 'go': 'g1', 'gb': 'g1', 'n1': 'g1', 's5': 'g1', 'v2': 'v1', 'vi': 'v1', 'vg': 'v1', 'gc': 'g1', 'v1': 'g1', 'u1': 'g1', 'd7': 'g1', 'd3': 'g1', 'dq': 'g1', 'dv': 'v1'}   # words compared; those in MUST must match
-MUST = ('gp', 'vp', 'sl', 'vl')
+SAME = {'gp': 'g1', 'g0': 'g1', 'v0': 'v1', 'vp': 'v1', 'sl': 'g1', 'vl': 'v1', 'go': 'g1', 'gb': 'g1', 'n1': 'g1', 's5': 'g1', 'v2': 'v1', 'vi': 'v1', 'vg': 'v1', 'gc': 'g1', 'v1': 'g1', 'u1': 'g1', 'd7': 'g1', 'd3': 'g1', 'dq': 'g1', 'dv': 'v1'}   # words compared; those in MUST must match
+MUST = ('gp', 'vp', 'sl', 'vl', 'g0', 'v0')
 
 
 def read(name):
