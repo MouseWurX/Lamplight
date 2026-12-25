@@ -91,6 +91,28 @@ static uint32_t rot_size_env(const char * key, uint32_t dflt, int64_t head) {
     return (uint32_t) want;
 }
 
+// Lamplight 0524: whether the device behind buft can write rows into t, as cpy_k and cpy_v do. Host memory always can
+// (the processor writes it)
+static bool kv_can_store(const ggml_tensor * t, ggml_backend_buffer_type_t buft) {
+    ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
+    if (dev == nullptr || ggml_backend_buft_is_host(buft)) {
+        return true;
+    }
+    ggml_init_params params = {
+        /*.mem_size   =*/ ggml_tensor_overhead()*8,
+        /*.mem_buffer =*/ nullptr,
+        /*.no_alloc   =*/ true,
+    };
+    ggml_context_ptr ctx { ggml_init(params) };
+    if (!ctx) {
+        throw std::runtime_error("failed to create ggml context for the kv cache probe");
+    }
+    ggml_tensor * dst  = ggml_new_tensor_2d(ctx.get(), t->type, t->ne[0], t->ne[1]*t->ne[2]);
+    ggml_tensor * rows = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, t->ne[0], 1);
+    ggml_tensor * idxs = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I64, 1);
+    return ggml_backend_dev_supports_op(dev, ggml_set_rows(ctx.get(), dst, rows, idxs));
+}
+
 llama_kv_cache::llama_kv_cache(
         const llama_model & model,
                      bool   no_alloc,
@@ -474,6 +496,15 @@ llama_kv_cache::llama_kv_cache(
 
         has_k && ggml_format_name(k, "cache_%sk_l%d", name_tag, il);
         has_v && ggml_format_name(v, "cache_%sv_l%d", name_tag, il);
+
+        // Lamplight 0524: a layer's memory past the card's limit for one buffer (Vulkan's maxStorageBufferRange) can't be
+        // written there, and the scheduler stopped the whole program at the first graph
+        for (const ggml_tensor * t : { k, v_trans ? nullptr : v }) {
+            if (t != nullptr && !kv_can_store(t, buft)) {
+                throw std::runtime_error(format("%s: %s can't store %s of chat memory in one tensor (%s, %u tokens, %.0f MiB): use a smaller chat (-c) or another cache type",
+                    __func__, ggml_backend_buft_name(buft), ggml_type_name(t->type), t->name, kv_size, ggml_nbytes(t)/1048576.0));
+            }
+        }
 
         std::vector<ggml_tensor *> k_stream;
         std::vector<ggml_tensor *> v_stream;

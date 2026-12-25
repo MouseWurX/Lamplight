@@ -14,6 +14,7 @@
 #include "ggml-impl.h"
 
 #include <assert.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1512,6 +1513,28 @@ static void ggml_backend_sched_print_assignments(ggml_backend_sched_t sched, str
     }
 }
 
+// Lamplight 0522: says which node no device can run and where its inputs live, before the graph is given up
+static void ggml_backend_sched_require_backend(ggml_backend_sched_t sched, const struct ggml_tensor * node, int backend_id) {
+    if (backend_id != -1) {
+        return;
+    }
+    GGML_LOG_ERROR("%s: no backend can run %s '%s' (%s, %s)\n", __func__, ggml_op_desc(node), node->name, ggml_type_name(node->type),
+        node->view_src ? node->view_src->name : "not a view");
+    for (int j = 0; j < GGML_MAX_SRC; j++) {
+        const struct ggml_tensor * src = node->src[j];
+        if (src == NULL) {
+            continue;
+        }
+        const ggml_backend_buffer_t buf = src->view_src ? src->view_src->buffer : src->buffer;
+        GGML_LOG_ERROR("%s:   src%d %s '%s' %s [%" PRId64 ", %" PRId64 ", %" PRId64 ", %" PRId64 "] in %s\n", __func__, j, ggml_op_name(src->op), src->name,
+            ggml_type_name(src->type), src->ne[0], src->ne[1], src->ne[2], src->ne[3], buf ? ggml_backend_buffer_name(buf) : "no buffer");
+    }
+    for (int b = 0; b < sched->n_backends; b++) {
+        GGML_LOG_ERROR("%s:   %s: supports_op = %d\n", __func__, ggml_backend_name(sched->backends[b]), ggml_backend_supports_op(sched->backends[b], node));
+    }
+    GGML_ABORT("no backend can run %s '%s'", ggml_op_desc(node), node->name);
+}
+
 static bool ggml_backend_sched_buffer_supported(ggml_backend_sched_t sched, struct ggml_tensor * t, int backend_id) {
     ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
     ggml_backend_buffer_type_t buft = NULL;
@@ -1755,7 +1778,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                         ggml_backend_sched_set_if_supported(sched, node, b, cur_backend_id);
                     }
                 }
-                GGML_ASSERT(*cur_backend_id != -1);
+                ggml_backend_sched_require_backend(sched, node, *cur_backend_id);
                 SET_CAUSE(node, "4.vsrc");
             }
         }
@@ -1780,7 +1803,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
         for (int b = 0; b < sched->n_backends && *cur_backend_id == -1; b++) {
             ggml_backend_sched_set_if_supported(sched, node, b, cur_backend_id);
         }
-        GGML_ASSERT(*cur_backend_id != -1);
+        ggml_backend_sched_require_backend(sched, node, *cur_backend_id);
     }
 
     // pass 5: split graph, find tensors that need to be copied

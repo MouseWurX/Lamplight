@@ -1444,7 +1444,9 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         // BE 0080: the strided-src1 probe is used for Raon-1 only, so other MLA brains keep their buffer types
         // Lamplight 0490: Hy4 and Hy4 flash too: on a processor with AMX a squeezed attn_k_b went to AMX memory, whose
         // product refuses this src1, and the context stopped at an assert (upstream llama.cpp does the same)
-        const bool src1_noncont = info.src1_noncont && (get_arch() == LLM_ARCH_RAON1 || get_arch() == LLM_ARCH_RAON1_NANO ||
+        // Lamplight 0523: the grouped attn_output_a (DeepSeek V4, V4.1 and their DSpark helper) reads permuted rows in every
+        // brain that has one, so on a processor with AMX it stopped the same way
+        const bool src1_noncont = info.src1_noncont && (tn.tensor == LLM_TENSOR_ATTN_OUT_A || get_arch() == LLM_ARCH_RAON1 || get_arch() == LLM_ARCH_RAON1_NANO ||
                 get_arch() == LLM_ARCH_HY_V4 || get_arch() == LLM_ARCH_HY_V4_FLASH || get_arch() == LLM_ARCH_DFLY);
 
         // check overrides
