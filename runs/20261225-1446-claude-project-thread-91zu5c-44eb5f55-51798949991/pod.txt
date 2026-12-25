@@ -1,0 +1,4 @@
+pod qoxmx6ldckxyn1
+price 0.79
+minutes 57.6
+spent_usd_about 0.76

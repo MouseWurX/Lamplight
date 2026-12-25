@@ -1,4 +1,4 @@
-RUNNING hy4 44eb5f5 next to llama.cpp 3eb48dc NVIDIA L40S, 580.196.11, 46068 MiB, 8.9 - pg, pu
+CHECK hy4 44eb5f5 next to llama.cpp 3eb48dc NVIDIA L40S, 580.196.11, 46068 MiB, 8.9 - pg, pa, pu
 row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
 g1   Lamplight CUDA, GUPPI                  23.0/24.7/21.8         435 / 706            17       44424 MiB, 46068 MiB MemAvailable: 1980543132 kB
 ga   g1, misses copied next to the kernels  23.1/24.6/21.9         438 / 710            13       44424 MiB, 46068 MiB MemAvailable: 1968400984 kB
@@ -26,6 +26,8 @@ v1: 0.31.378.311 W llama_ram_register: !!! LLAMA_MOE_REGISTER_RAM NOT USED: Vulk
 u1: 2.05.810.440 I llama_moe_cache: ubatch <= 8: hits = 681710, misses = 395232 (0 on the CPU), hit rate = 63.30%, uploaded = 837388.44 MiB
 u1: 0.28.571.452 I impl:      CUDA0 MoE cache size =  4175.43 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
 pg what the card does for a word, g1
+   python3: can't open file '/workspace/w/kit-hy4/kernels.py': [Errno 2] No such file or directory
+pa what the card does for a word, ga
    python3: can't open file '/workspace/w/kit-hy4/kernels.py': [Errno 2] No such file or directory
 pu what the card does for a word, u1
    python3: can't open file '/workspace/w/kit-hy4/kernels.py': [Errno 2] No such file or directory
