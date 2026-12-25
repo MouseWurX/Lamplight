@@ -277,6 +277,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0512 moe-scratch-alias | the lent slots of 0511 count as weights, so CUDA runs them | `LLAMA_MOE_CACHE_SCRATCH=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0515 scratch-lend-more | small batches keep only what cached reading needs, so more of the working memory holds experts | `LLAMA_MOE_CACHE_SCRATCH=1` | off (GUPPI turns it on, 0513, 0514) | - | all | npc (5070 Ti, CUDA) | Lamplight | next only |
 | 0527 moe-focus | learn which experts carry the answers, keep those near, stop streaming the least important (lossy, Turbo only) | `LLAMA_MOE_FOCUS=1`, `LLAMA_MOE_FOCUS_LOSS`, `LLAMA_MOE_FOCUS_LEARN`, `LLAMA_MOE_FOCUS_SAVE` | off (Turbo only) | - | all | not on a card yet | Lamplight | next only |
+| 0529 focus-trace | 0527 writes down which experts each count saw | `LLAMA_MOE_FOCUS_TRACE` | off (lab) | - | all | not on a card yet | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 

@@ -148,6 +148,9 @@ std::unique_ptr<llama_moe_focus> llama_moe_focus::make(const llama_model & model
     if (const char * p = getenv("LLAMA_MOE_FOCUS_SAVE"); p != nullptr) {
         f->path = p;
     }
+    if (const char * p = getenv("LLAMA_MOE_FOCUS_TRACE"); p != nullptr) {
+        f->trace = p;
+    }
     if (f->resident_set == 0 && cache->focus_resident() == 0) {
         return refuse("without the drive tier (LLAMA_MOE_DRIVE=1) nothing is streamed from the drive");
     }
@@ -228,7 +231,7 @@ ggml_tensor * llama_moe_focus::stop(int32_t il, int64_t n_tokens) const {
 }
 
 bool llama_moe_focus::measure(int64_t n_tokens) const {
-    if (n_tokens > small_max || st.rounds == 0) {
+    if (n_tokens > small_max || st.rounds == 0 || !trace.empty()) {
         return true;
     }
     // once the choice is made: the first 128 small batches (what is written differs from what was read), then 16 of every
@@ -249,6 +252,9 @@ bool llama_moe_focus::after(int64_t n_tokens, bool measured) {
     }
     if (pending == 0) {
         return false;
+    }
+    if (!trace.empty() && small_run % 16 == 0) {
+        return true; // a fine-grained record
     }
     // a reading step may bring in something new, and its counts weigh differently; else when a measuring window closes
     return big_step || small_run % (small_run <= 128 ? 32 : 64) == 0 || (st.rounds == 0 && tokens + pending >= learn);
@@ -283,6 +289,11 @@ void llama_moe_focus::collect(double * lost) {
     const std::vector<float> zero(2*n_expert, 0.0f);
     double sum_lost = 0;
     size_t n_lost   = 0;
+    // text: "count <reading step> <tokens> <steps>", then "<layer> <expert> <picks> <w2> <gw2> <gd>" a line, as counted
+    FILE * tf = trace.empty() ? nullptr : fopen(trace.c_str(), "a");
+    if (tf != nullptr) {
+        fprintf(tf, "count %d %" PRId64 " %" PRId64 "\n", big_step ? 1 : 0, pending, steps);
+    }
     // the counts fade with a half-life of 8192 tokens, so they follow the chat
     const double fade = std::exp2(-(double) pending/8192.0);
     const double weight = big_step ? 1.0 : write_weight;
@@ -295,6 +306,11 @@ void llama_moe_focus::collect(double * lost) {
         ggml_backend_tensor_get(l.got,  got.data(),  0, ggml_nbytes(l.got));
         ggml_backend_tensor_set(l.want, zero.data(), 0, ggml_nbytes(l.want));
         ggml_backend_tensor_set(l.got,  zero.data(), 0, ggml_nbytes(l.got));
+        for (int64_t e = 0; tf != nullptr && e < n_expert; ++e) {
+            if (want[2*e] > 0 || got[2*e] > 0) {
+                fprintf(tf, "%zu %d %g %.4g %.4g %.4g\n", il, (int) e, want[2*e], want[2*e + 1], got[2*e], got[2*e + 1]);
+            }
+        }
         double all = 0, gone = 0;
         for (int64_t e = 0; e < n_expert; ++e) {
             l.n  [e] = l.n  [e]*fade + std::min<double>(want[2*e], steps); // one read serves a whole batch
@@ -313,6 +329,9 @@ void llama_moe_focus::collect(double * lost) {
             sum_lost += gone/all;
             n_lost++;
         }
+    }
+    if (tf != nullptr) {
+        fclose(tf);
     }
     *lost = n_lost > 0 ? sum_lost/n_lost : 0.0;
     tokens += pending;

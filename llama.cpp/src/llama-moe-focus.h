@@ -124,6 +124,7 @@ private:
     double  margin      = 4.0;  // while writing; 0 = a hard stop
     double  read_margin = 0.0;  // in a reading step
     size_t  resident_set = 0;   // LLAMA_MOE_FOCUS_RESIDENT_MIB
+    std::string trace; // Lamplight 0529: LLAMA_MOE_FOCUS_TRACE, a file each count is added to
     std::string path;           // LLAMA_MOE_FOCUS_SAVE
 
     size_t  n_stopped = 0;
