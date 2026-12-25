@@ -79,6 +79,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-prompt-prefetch.{h,cpp}` (0344): reads the word-table rows of a whole prompt into memory in the background (`LLAMA_PROMPT_PREFETCH=1`); the same hash as `set_input` in `src/models/qwen4exp.cpp`; started by `llama_prefetch_prompt` from `tools/server/server-context.cpp`. 0426: `LLAMA_PROMPT_PREFETCH_READ=1` reads the rows' pages with plain file reads first (file and offset in `llama_model::can_prefetch_file`).
 - `tools/server/server-guppi.cpp` (0476): Vulkan whole-card plans keep `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` (512) more free for the driver's share; test `lamplight/tests/guppi.py`.
 - `tools/server/server-guppi.cpp` (0506): GUPPI leaves `LLAMA_KQ_MASK_POS` (0026) off for brains with a sliding window (`LLAMA_GUPPI_MASK_POS_SWA=1` sets it); test `lamplight/tests/guppi-mask-swa.sh`.
+- `tests/test-llama-archs.cpp` (0507): the Dory 2.0 rows name keys with `llama_arch_kv_name`, not `LLM_KV` (not exported from the Windows `llama.dll`).
 - `src/llama-context.cpp` `memory_breakdown`, `src/llama-model.{h,cpp}` `can_output_sign`, `output_sign_size` (0478): a measuring load counts the MTP guesser's hidden rows and 1-bit head.
 - `src/llama-memory-recurrent.{h,cpp}` `prepare`, `src/llama-memory-hybrid{,-iswa,-idx}.cpp` `init_batch` (0477): a step is cut again with one chat per part when a chat would lose its rollback snapshots.
 - `src/models/gemma4.cpp` (0469): no row pruning before the KV-shared layers when the mask is positions (0026); test `lamplight/tests/gemma4-prune-mask-pos.sh`.
