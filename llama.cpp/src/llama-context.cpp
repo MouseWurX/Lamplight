@@ -3801,7 +3801,10 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     }
 
     // Lamplight 0527 (LLAMA_MOE_FOCUS)
-    if (moe_focus) {
+    if (moe_focus && moe_focus_paused) { // Lamplight 0540
+        cparams.moe_focus_measure = false;
+        cparams.moe_focus_stop    = false;
+    } else if (moe_focus) {
         if (moe_focus->before(ubatch.n_tokens)) {
             synchronize();
             stream_ahead_drain();
@@ -3959,7 +3962,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         return nullptr;
     }
 
-    if (moe_focus && moe_focus->after(ubatch.n_tokens, cparams.moe_focus_measure)) { // Lamplight 0527
+    if (moe_focus && !moe_focus_paused && moe_focus->after(ubatch.n_tokens, cparams.moe_focus_measure)) { // Lamplight 0527
         ggml_backend_sched_synchronize(sched_last());
         stream_ahead_drain(); // it may still copy from the RAM cache
         moe_focus->finish();
@@ -8449,6 +8452,12 @@ llama_ram_cache_live llama_moe_ram_cache_resize(llama_context * ctx, int64_t mib
 }
 
 // Lamplight 0527: see llama.h
+void llama_moe_focus_pause(llama_context * ctx, bool pause) {
+    if (ctx) {
+        ctx->moe_focus_pause(pause);
+    }
+}
+
 llama_moe_focus_state llama_moe_focus_get(const llama_context * ctx) {
     llama_moe_focus_state r = {};
     if (const llama_moe_focus * f = ctx ? ctx->moe_focus_get() : nullptr) {

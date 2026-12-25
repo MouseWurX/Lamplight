@@ -73,6 +73,7 @@ struct llama_context {
     void prefetch_prompt(const llama_token * tokens, int32_t n_tokens, int32_t i0); // Lamplight 0344
     llama_moe_cache * moe_cache_get() const; // Lamplight 0386
     const llama_moe_focus * moe_focus_get() const { return moe_focus.get(); } // Lamplight 0527
+    void moe_focus_pause(bool pause) { moe_focus_paused = pause; } // Lamplight 0540
     void stream_ahead_drain();              // Lamplight 0386
     const llama_cparams & get_cparams() const;
 
@@ -428,6 +429,7 @@ private:
     llama_memory_ptr memory;
     llama_moe_cache_ptr moe_cache;
     std::unique_ptr<llama_moe_focus> moe_focus; // Lamplight 0527, nullptr unless LLAMA_MOE_FOCUS=1
+    bool moe_focus_paused = false;              // Lamplight 0540
     // Lamplight 0175: the live guard (LLAMA_LIVE_GUARD=1), made at the first use
     std::unique_ptr<llama_live_guard> live_guard;
 public:

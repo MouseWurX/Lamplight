@@ -1367,6 +1367,8 @@ extern "C" {
         double  loss;         // the part of the answer given up, as measured
     };
     LLAMA_API struct llama_moe_focus_state llama_moe_focus_get(const struct llama_context * ctx);
+    // Lamplight 0540: while paused nothing is learned and no expert is stopped (the warm-up's words mean nothing)
+    LLAMA_API void llama_moe_focus_pause(struct llama_context * ctx, bool pause);
 
     // Wait until all computations are finished
     // This is automatically done when using one of the functions below to obtain the computation results

@@ -11,6 +11,7 @@
 #   - with a limit of 0 nothing is stopped and the words are a plain run's
 #   - a hard and a soft stop both work, in small and big steps
 #   - what was learned is saved, and used from the first word of the next run; a broken file is refused
+#   - the warm-up teaches it nothing (0540)
 #   - without the drive tier, or without the cache, it says NOT USED
 #   python3 lamplight/tests/moe-focus.py <checkout, built with GGML_RPC=ON> [work folder]
 import json, os, re, socket, subprocess, sys, tempfile, time, urllib.request
@@ -83,7 +84,7 @@ def free_port():
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
 
-def serve(tag, env, ub=256, cache='24', n=(120, 400)):
+def serve(tag, env, ub=256, cache='24', n=(120, 400), warm=False):
     port, rport = free_port(), free_port()
     log = os.path.join(WORK, f'{tag}.log')
     rpc = None
@@ -95,7 +96,7 @@ def serve(tag, env, ub=256, cache='24', n=(120, 400)):
         dev = ['--rpc', f'127.0.0.1:{rport}']
     p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, *dev, '-ngl', '99', '--n-cpu-moe', '4',
                           '--moe-cache-mib', cache, '--moe-cache-cpu-share', '0', '-c', '4096', '-np', '1', '-t', '1',
-                          '-b', '2048', '-ub', str(ub), '--port', str(port), '-lv', '4', '--no-warmup'],
+                          '-b', '2048', '-ub', str(ub), '--port', str(port), '-lv', '4', *([] if warm else ['--no-warmup'])],
                          stdout=subprocess.DEVNULL, stderr=open(log, 'w'),
                          env={**os.environ, 'LLAMA_GUPPI': '0', 'LLAMA_MOE_CACHE_LOG_EVERY': '40', **env})
     words = []
@@ -219,5 +220,8 @@ w, err = res['broken'];   check('a file from another brain is refused, and it le
 w, err = res['nodrive'];  check('without the drive tier: NOT USED, a plain run\'s words', w == plain and 'LLAMA_MOE_FOCUS NOT USED: without the drive tier' in err)
 w, err = serve('again', {**F, 'LLAMA_MOE_FOCUS_SAVE': save}); c = choices(err)
 check('the next run uses what was learned from its first word', ok(w) and c and c[0]['why'] == 'learned in an earlier run' and c[0]['readstop'] > 0, f'{c[:1]}')
+# 0540: a warm-up that reads a whole step (256 tokens, more than the 200 it learns for) teaches it nothing
+w, err = serve('warm', {**F, 'LLAMA_WARMUP_FULL_STEP': '1'}, warm=True); c = choices(err); c0 = choices(res['focus'][1])
+check('nothing is learned from the warm-up', ok(w) and 'warm-up reads one whole step' in err and c and c0 and c[0]['tok'] == c0[0]['tok'], f'{c[:1]} {c0[:1]}')
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)
