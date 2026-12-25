@@ -38,11 +38,12 @@ def check(name, ok, why=''):
     print(('PASS ' if ok else 'FAIL ') + name + (f' ({why})' if why and not ok else ''))
     fails += not ok
 
+DL = {'GGML_VK_HOST_DEVICE_LOCAL': '1'}  # llvmpipe has one kind of memory, 0517 would refuse to pin it
 def run(env, extra=(), p=prompt, mib='2', share='0', lm='none', n='48'):
     args = [os.path.join(BIN, 'llama-completion'), '-m', brain, '-f', p, '-n', n, '-c', '2048', '-no-cnv', '--temp', '0', '-t', '2',
             '-ngl', '99', '--n-cpu-moe', '4', '--moe-cache-mib', mib, '--moe-cache-cpu-share', share, '-lm', lm, '-lv', '4', *extra]
     r = subprocess.run(args, capture_output=True, text=True, errors='replace', timeout=900,
-                       env={**os.environ, 'LLAMA_GUPPI': '0', 'GGML_VK_VISIBLE_DEVICES': os.environ.get('GGML_VK_VISIBLE_DEVICES', '0'), **env})
+                       env={**os.environ, 'LLAMA_GUPPI': '0', 'GGML_VK_VISIBLE_DEVICES': os.environ.get('GGML_VK_VISIBLE_DEVICES', '0'), **DL, **env})
     tot = re.findall(r'ubatch <= 8: hits = (\d+), misses = (\d+) \(\d+ on the CPU\), hit rate = [\d.]+%, uploaded = ([\d.]+) MiB', r.stderr)
     ig = re.findall(r'planned inside the graph: (\d+) hits, (\d+) misses', r.stderr)
     return r.returncode, r.stdout, r.stderr, (tot[-1] if tot else None), ((int(ig[-1][0]), int(ig[-1][1])) if ig else None)
@@ -89,7 +90,7 @@ def serve(env, port):
     logf = open(os.path.join(WORK, f'srv-{port}.log'), 'w')
     p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, '-c', '2048', '-t', '2', '-ngl', '99', '--n-cpu-moe', '4',
         '--moe-cache-mib', '8', '--moe-cache-cpu-share', '0', '-lm', 'none', '-lv', '4', '-b', '256', '-ub', '64', '--port', str(port), '-np', '1'],
-        env={**os.environ, 'LLAMA_GUPPI': '0', 'GGML_VK_VISIBLE_DEVICES': os.environ.get('GGML_VK_VISIBLE_DEVICES', '0'), **env},
+        env={**os.environ, 'LLAMA_GUPPI': '0', 'GGML_VK_VISIBLE_DEVICES': os.environ.get('GGML_VK_VISIBLE_DEVICES', '0'), **DL, **env},
         stdout=logf, stderr=subprocess.STDOUT)
     def post(prompt, n):
         req = urllib.request.Request(f'http://127.0.0.1:{port}/completion', headers={'Content-Type': 'application/json'},
@@ -118,6 +119,18 @@ if os.path.exists(os.path.join(BIN, 'llama-server')):
           len(sb) == 3 and so == sb and 'planned inside the graph' in slog and 'lent' in slog, (so, sb, slog[-600:]))
 else:
     print('SKIP the server check: no llama-server in', BIN)
+
+# Lamplight 0534: the copies run next to each other and next to what does not read their banks
+AS = {**ON, 'GGML_VK_MOE_FILL_ASYNC': '1'}
+code, out, err, tot, ig = run(AS)
+check('copies next to other work (0534): the same words and totals', code == 0 and out == base and tot == tot1 and ig is not None, (tot, tot1, err[-400:]))
+code, out, err, tot, ig = run(AS, ('-b', '4', '-ub', '4'))
+check('0534, batches of 4: the same words', code == 0 and out == base4 and ig is not None and ig[0] > 0, (ig, err[-400:]))
+code, out, err, tot, ig = run({**AS, 'GGML_VK_MOE_FILL_PART_SLOTS': '3'})
+check('0534, the bank in parts of 3 slots: the same words and totals', code == 0 and out == base and tot == tot1, (tot, tot1, err[-400:]))
+if os.path.exists(os.path.join(BIN, 'llama-server')):
+    so, slog = serve({**BW, **AS}, 18377)
+    check('0534, one server with borrowed reading (striped banks): the same words for every request', len(sb) == 3 and so == sb, (so, sb, slog[-600:]))
 
 code, out, err, _, ig = run(ON, share='0.5')
 check('with a processor share it says NOT USED and answers', code == 0 and 'LLAMA_MOE_CACHE_IN_GRAPH NOT USED' in err and ig is None, err[-400:])

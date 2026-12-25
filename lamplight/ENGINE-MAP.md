@@ -1885,6 +1885,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `get_slot_map`'s rule for which batches read a group from its slots; `sl_fit_tokens` must follow it.
 - **Tests:** `lamplight/tests/moe-scratch-lend.py` "few slots" rows.
 
+### 0534-vk-moe-fill-async: Vulkan copies missing experts next to the other kernels
+
+- **What:** `GGML_VK_MOE_FILL_ASYNC=1` (off). The fill (0366) has no waits of its own any more; the graph's dependency search places them.
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_moe_fill_async`, `ggml_vk_is_moe_fill`, `ggml_vk_moe_fill` (its two `ggml_vk_sync_buffers`); `ggml_vk_build_graph` (a fill reads its `src[0]`, the plan, and writes its `src[1]`, the bank; fills of one plan never clash); `ggml_vk_graph_optimize` (`is_src_of`: fills of one plan are independent; the window grows from 20 to 48 nodes at a fill, to reach the shared expert). `ggml-vulkan-types.h` `unsynced_fill_banks`, `unsynced_fill_plan`.
+- **Look at it:** `GGML_VK_SYNC_LOGGER=1` prints every node and every wait.
+- **Test:** `lamplight/tests/moe-in-graph.py`, rows 0534.
+
 ### 0533-moe-fill-async: CUDA copies missing experts next to the other kernels
 
 - **What:** `GGML_CUDA_MOE_FILL_ASYNC=1` (off). `lamplight_moe_fill` (0366) runs on a side stream; the main stream waits per bank.
