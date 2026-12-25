@@ -1,12 +1,19 @@
 RUNNING hy4 003d00d next to llama.cpp 3eb48dc NVIDIA L40S, 595.112.07, 46068 MiB, 8.9
 row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
 g1   Lamplight CUDA, GUPPI                  23.0/24.5/21.6         353 / 571            54       44426 MiB, 46068 MiB MemAvailable: 1406655828 kB
+v1   Lamplight Vulkan, GUPPI                14.3/15.2/14.2         203 / 256            66       43177 MiB, 46068 MiB MemAvailable: 1399608504 kB
 u1   llama.cpp, its own expert cache        24.6/25.7/23.3         390 / 624            54       43852 MiB, 46068 MiB MemAvailable: 1401605252 kB
+words v1 next to g1: different on a, b, c
 words u1 next to g1: different on a, b, c
 g1: .355.314 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 994 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13906 MiB room on the card(s) after a 1024 MiB margin; planned in 3111 ms
 g1: 2.46.742.241 I llama_moe_cache: ubatch <= 8: hits = 698532, misses = 379583 (0 on the CPU), hit rate = 64.79%, uploaded = 841240.42 MiB
 g1: 0.52.059.997 I impl:      CUDA0 MoE cache size =  4197.78 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
+v1: .066.975 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 984 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 14295 MiB room on the card(s) after a 1024 MiB margin; planned in 2782 ms
+v1: 4.31.181.616 I llama_moe_cache: ubatch <= 8: hits = 509469, misses = 567508 (0 on the CPU), hit rate = 47.31%, uploaded = 1254214.62 MiB
+v1: 0.32.477.739 I impl:    Vulkan0 MoE cache size =  1264.76 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
+v1: 0.32.091.483 W llama_ram_register: !!! LLAMA_MOE_REGISTER_RAM NOT USED: Vulkan0 can't register host memory
 u1: 2.38.543.208 I llama_moe_cache: ubatch <= 8: hits = 697474, misses = 379466 (0 on the CPU), hit rate = 64.76%, uploaded = 841079.25 MiB
 u1: 0.52.050.041 I impl:      CUDA0 MoE cache size =  4064.92 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
 g1: graphs kept from word to word 1617
+v1: graphs kept from word to word 1616
 u1: graphs kept from word to word 1616
