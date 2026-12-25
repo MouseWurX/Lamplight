@@ -3059,6 +3059,7 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 ### 0491-hy4-bench: Hy4.1 flash on a rented card, and a pod's disk size (no engine change)
 - **Where:** `lamplight/bench/hy4/{pod-bench.sh,summarize.py}`, steps from `lamplight/tests/hy4-flash.py`; `Standin-Disk` in `.github/workflows/standin.yml` (request field `disk`) and `lamplight/bench/standin/dispatch.mjs` (`diskOf`, `lifeFor`). A dispatcher from before this gives 90 GB; the kit checks the disk first and stops.
 - **0493-hy4-bench-ref:** `UP_REF` in `pod-bench.sh` is a whole commit id, and row `gc`; no engine change.
+- **0521-hy4-lend-off-rows:** rows `g0` and `v0` in `pod-bench.sh`, compared in `summarize.py` (`SAME`, `MUST`); no engine change.
 - **0510-hy4-bench-control:** row `ks` runs `hy4-flash.py` with `HY4_CONTROL=256` and llama.cpp as both builds; it leaves `control.json` in the kit's work folder, which rows `kc` and `kv` read.
 - **0512-moe-scratch-alias:** rows `vi`, `vg` next to `v2`, to find which part hangs the card there.
 ### 0492-dfly21: Hy4.1 flash's own guess-ahead helper (DFly 2.1)
