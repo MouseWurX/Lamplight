@@ -30,7 +30,7 @@ OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; KIT="${KIT:-/workspace/kit
 mkdir -p "$OUT" "$W"
 REPO="${REPO:-MouseWurX/Lamplight}"; FREE_MIB="${STANDIN_FREE_MIB:-15360}"
 HY4_QUANT="${HY4_QUANT:-IQ2_M}"
-HF="${HY4_HF:-https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF/resolve/317f5cdf295aa5651bc3a64958ebbffcc6d5282b}"
+HF="${HY4_HF:-https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF/resolve/0ae931e3a7aa20fc261a473268574b54d087a0fb}"
 UP_REF="${UP_REF:-3eb48dc7ea7bfedc76724ce88c37ac02825f268d}"   # the whole id: GitHub gives no commit for a short one
 ASKED=$(printf '%s\n' ${RUNS_LIST:-} | grep -v '^kit:' | tr '\n' ' ')
 H4_ROWS="${H4_ROWS:-${ASKED:-tc ks kc g1 sl u1 n1 d7 dq gp pc tv kv gc v1 vl dv vp d3 s5 v2 gb}}"
@@ -76,6 +76,14 @@ fi
 # the model first (the longest wait), alongside the builds
 N="Hy4.1-flash-$HY4_QUANT"; M="$W/$N-00001-of-00002.gguf"; MM="$W/mmproj.gguf"
 dl() { [ -s "$2" ] && return 0; curl -fL --retry 5 -C - -s -o "$2.part" "$1" && mv "$2.part" "$2" || echo "download failed: $1"; }
+# the files must be there before the build costs money: on Dec 25 their owner replaced the repo's history and the pinned commit was gone
+here() { curl -sfIL --retry 3 -m 60 -o /dev/null "$1"; }
+if ! here "$HF/$N-00001-of-00002.gguf"; then
+  HF="${HF%/resolve/*}/resolve/main"; echo "the pinned commit is gone, taking the newest: $(curl -sIL --retry 3 --retry-all-errors -m 60 "$HF/README.md" | tr -d '\r' | awk 'tolower($1)=="x-repo-commit:" {print $2; exit}')" | tee "$OUT/model-moved.txt"
+fi
+for f in "$N-00001-of-00002.gguf" "$N-00002-of-00002.gguf"; do
+  here "$HF/$f" || { echo "the brain's file $f is not at $HF: stopped before the build" > "$OUT/too-small.txt"; phase h4-no-model; cat "$OUT/too-small.txt"; exit 0; }
+done
 ( dl "$HF/$N-00001-of-00002.gguf" "$M"; echo "part 1 done $(date -u +%T)" ) > "$OUT/download.log" 2>&1 & d1=$!
 ( dl "$HF/$N-00002-of-00002.gguf" "$W/$N-00002-of-00002.gguf"; echo "part 2 (the word table) done $(date -u +%T)" ) >> "$OUT/download.log" 2>&1 & d2=$!
 ( dl "$HF/mmproj-Hy4.1-flash-Q8_0.gguf" "$MM"; echo "mmproj done $(date -u +%T)" ) >> "$OUT/download.log" 2>&1 & d3=$!

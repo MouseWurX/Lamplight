@@ -31,7 +31,7 @@ partial = os.environ.get('PARTIAL') == '1'
 res = {'kit': 'hy4', 'commit': read('lamplight-commit.txt'), 'llama.cpp': read('upstream-commit.txt'), 'gpu': read('gpu.txt').splitlines()[:1], 'rows': {}}
 lines, bad, words, rounds = [], [], {}, {}
 if read('too-small.txt'):
-    bad.append('the pod was too small'); lines.append(read('too-small.txt'))
+    bad.append('stopped before the build'); lines.append(read('too-small.txt'))
 for r, what in STEPS.items():
     if read(f'{r}.fail.txt'):
         bad.append(r); lines.append(f'{r} NOT RUN {what}: {read(f"{r}.fail.txt")}'); continue
@@ -75,6 +75,8 @@ for r in SPEED:
         hit = [x for x in read(f'{r}.notes.txt').splitlines() if key in x]
         if hit:
             lines.append(f'{r}: {hit[-1].strip()[-260:]}')
+if read('model-moved.txt'):
+    lines.append(read('model-moved.txt'))
 for r, what in PROFILE.items():
     if read(f'{r}.fail.txt'):
         bad.append(r); lines.append(f'{r} NOT RUN {what}: {read(f"{r}.fail.txt")}')
