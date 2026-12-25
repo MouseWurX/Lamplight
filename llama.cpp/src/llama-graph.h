@@ -1266,6 +1266,9 @@ struct llm_graph_context {
     const llama_memory_context_i * mctx;
     const llama_cross            * cross;
     const llama_moe_cache        * moe_cache;
+
+    // Lamplight 0539: the router's input of a brain that gives build_moe_ffn its own scores (probs_in), for the look-ahead
+    mutable ggml_tensor * moe_router_inp = nullptr;
     mutable bool moe_in_graph_input = false; // Lamplight 0366: the graph has the MoE cache's sync input
 
     const llama_prec_policy * prec_policy;
