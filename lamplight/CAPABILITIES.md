@@ -73,7 +73,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
 - [Brain families and file types](#brain-families-and-file-types) (36)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (89)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (90)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (26)
 - [Server and API](#server-and-api) (61)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (54)
@@ -283,6 +283,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0533 moe-fill-async | CUDA copies missing experts while it computes other parts of the layer | `GGML_CUDA_MOE_FILL_ASYNC=1` | off | - | CUDA | npc (5070 Ti), at most 2% faster | llama.cpp #34267, #35512 | next only |
 | 0534 vk-moe-fill-async | Vulkan copies missing experts while it computes other parts of the layer | `GGML_VK_MOE_FILL_ASYNC=1` | off | on Vulkan with the in-graph plan | Vulkan | npc (5070 Ti) | Lamplight | next only |
 | 0535 guppi-vk-fill-async | GUPPI turns 0534 on | `LLAMA_GUPPI_VK_FILL_ASYNC=0` | on (Vulkan, experts in RAM) | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
+| 0539 hy4-lookahead | Hy4.1 flash copies the next layer's likely experts while a layer computes, also with the lent reading memory | `LLAMA_MOE_LOOKAHEAD=M` | off | - | all | llvmpipe; speed not measured yet | Strata-HotRod (0041) | next only |
 | 0538 hy4-profile | no engine change. Hy4.1 flash kit: rows with 0533 on and 0534 off, and a kernel-by-kernel profile of our CUDA next to llama.cpp | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
 
 ## Chat memory (KV cache) and context

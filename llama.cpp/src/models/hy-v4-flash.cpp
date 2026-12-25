@@ -946,6 +946,7 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_latent_moe(
         ? build_lora_mm(layer.ffn_routed_down, cur)
         : cur;
 
+    moe_router_inp = cur; // Lamplight 0539: what the next layer's router is tried on, for the look-ahead
     ggml_tensor * moe_out = build_moe_ffn(routed_in,
             nullptr,
             layer.ffn_up_exps,
@@ -962,6 +963,7 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_latent_moe(
             layer.ffn_up_exps_s,
             layer.ffn_gate_exps_s,
             layer.ffn_down_exps_s);
+    moe_router_inp = nullptr;
     cb(moe_out, "ffn_moe_out", il);
 
     if (layer.ffn_routed_up) {

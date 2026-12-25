@@ -21,12 +21,16 @@
 #   vi  v2 without in-place long reads     vg  v2 without the lookup in the graph: which of them hangs the card in v2's
 #       start-up read (run 4, a bigger expert cache than v1's) (0512)
 #   ga  g1 with the missing experts copied next to the kernels (0533)     vf  v1 without that, which GUPPI turns on since 0535
+#   l3 l5 l8  g1 with the look-ahead (0539): up to 3, 5 or 8 of the next layer's likely experts go up while a layer computes
+#   ld  l5 with guesses two layers ahead as well     lv  v1 with the look-ahead, up to 5     pl  the profile of l5
 #   pg pa pu  what the card does for each word of g1, ga and u1: a short reply under NVIDIA's nsys (kernels.py) (0538).
 #       The tracer slows the writing, so their tok/s stay out of the speed table
 # HY4_QUANT=Q4_K_M (133.5 GB: Standin-Disk: 220, H4_NEED_GIB=110) is the file Strata's published numbers use.
 set -uo pipefail
 code_dir() { if [ -f "$1/llama.cpp/CMakeLists.txt" ]; then echo "$1/llama.cpp"; else echo "$1"; fi; }  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 OUT="${OUT:-/workspace/out}"; W="${W:-/workspace/w}"; KIT="${KIT:-/workspace/kit}"; HERE="$(cd "$(dirname "$0")" && pwd)"
+# the stand-in brings pod-bench.sh and summarize.py only
+[ -s "$HERE/kernels.py" ] || curl -fsSL --retry 4 "https://raw.githubusercontent.com/${REPO:-MouseWurX/Lamplight}/${LAMPLIGHT_REF:-lamplight}/lamplight/bench/hy4/kernels.py" -o "$HERE/kernels.py"
 mkdir -p "$OUT" "$W"
 REPO="${REPO:-MouseWurX/Lamplight}"; FREE_MIB="${STANDIN_FREE_MIB:-15360}"
 HY4_QUANT="${HY4_QUANT:-IQ2_M}"
@@ -231,6 +235,12 @@ for r in $H4_ROWS; do
   g0) run g0 "$LC" "LLAMA_GUPPI=1 LLAMA_GUPPI_SCRATCH_LEND=0" -lv 4 ;;
   ga) run ga "$LC" "LLAMA_GUPPI=1 GGML_CUDA_MOE_FILL_ASYNC=1" -lv 4 ;;
   vf) run vf "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_VK_FILL_ASYNC=0" -lv 4 ;;
+  l3) run l3 "$LC" "LLAMA_GUPPI=1 LLAMA_MOE_LOOKAHEAD=3" -lv 4 ;;
+  l5) run l5 "$LC" "LLAMA_GUPPI=1 LLAMA_MOE_LOOKAHEAD=5" -lv 4 ;;
+  l8) run l8 "$LC" "LLAMA_GUPPI=1 LLAMA_MOE_LOOKAHEAD=8" -lv 4 ;;
+  ld) run ld "$LC" "LLAMA_GUPPI=1 LLAMA_MOE_LOOKAHEAD=5 LLAMA_MOE_LOOKAHEAD_DEPTH=1,2" -lv 4 ;;
+  lv) run lv "$LV" "LLAMA_GUPPI=1 LLAMA_MOE_LOOKAHEAD=5" -lv 4 ;;
+  pl) prof pl "$LC" "LLAMA_GUPPI=1 LLAMA_MOE_LOOKAHEAD=5" -lv 4 ;;
   pg) prof pg "$LC" "LLAMA_GUPPI=1" -lv 4 ;;
   pa) prof pa "$LC" "LLAMA_GUPPI=1 GGML_CUDA_MOE_FILL_ASYNC=1" -lv 4 ;;
   pu) prof pu "$UC" "LLAMA_H4_STOCK=1" $U1_ARGS ;;
