@@ -186,6 +186,66 @@ static const llm_fused_op_probe llm_fused_op_top_k_mask_probe = {
     /*.n_tokens_per_seq =*/ 1,
 };
 
+// Lamplight 0536 fill-slow-scratch: ggml-cuda has no batch kernel (MMQ) for a few squeezed types, IQ1_M among them. A read
+// through such experts sorts its rows by expert into scratch taken from the card's pool (ggml_cuda_mul_mat_id, the path that
+// syncs): the rows in and out as F32, then one expert and its rows as F16. Keep the list in step with ggml_cuda_should_use_mmq.
+static bool moe_slow_type(ggml_type t) {
+    switch (t) {
+        case GGML_TYPE_Q1_0:
+        case GGML_TYPE_PTQ1_0:
+        case GGML_TYPE_Q2_0:
+        case GGML_TYPE_Q4_0:
+        case GGML_TYPE_Q4_1:
+        case GGML_TYPE_Q5_0:
+        case GGML_TYPE_Q5_1:
+        case GGML_TYPE_Q8_0:
+        case GGML_TYPE_Q2_K:
+        case GGML_TYPE_Q3_K:
+        case GGML_TYPE_Q4_K:
+        case GGML_TYPE_Q5_K:
+        case GGML_TYPE_Q6_K:
+        case GGML_TYPE_IQ1_S:
+        case GGML_TYPE_IQ2_XXS:
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_S:
+        case GGML_TYPE_IQ3_XXS:
+        case GGML_TYPE_IQ3_S:
+        case GGML_TYPE_IQ4_XS:
+        case GGML_TYPE_IQ4_NL:
+        case GGML_TYPE_MXFP4:
+        case GGML_TYPE_NVFP4:
+            return false;
+        default:
+            return ggml_is_quantized(t);
+    }
+}
+
+// the most scratch one such step of the graph takes; the pool reuses it from step to step
+static size_t moe_slow_scratch(ggml_cgraph * gf) {
+    size_t res = 0;
+    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+        const ggml_tensor * t = ggml_graph_node(gf, i);
+        if (t->op != GGML_OP_MUL_MAT_ID || !moe_slow_type(t->src[0]->type)) {
+            continue;
+        }
+        const ggml_tensor * w    = t->src[0];
+        const size_t        n_in = w->ne[0], n_out = w->ne[1], n_tok = t->ne[2], n_row = t->ne[1]*n_tok;
+        const size_t sorted = n_row*(n_in + n_out)*sizeof(float) + 2*n_row*sizeof(int32_t);
+        const size_t one    = (n_in*n_out + n_tok*(n_in + n_out))*sizeof(ggml_fp16_t); // at worst every word picks it
+        res = std::max(res, sorted + one);
+    }
+    return res;
+}
+
+// CUDA only; LLAMA_MOE_CACHE_FILL_SCRATCH=0 turns it off, 1 counts it on any card (the engine test)
+static bool moe_slow_scratch_on(ggml_backend_dev_t dev) {
+    const char * e = getenv("LLAMA_MOE_CACHE_FILL_SCRATCH");
+    if (e != nullptr && *e != 0) {
+        return atoi(e) != 0;
+    }
+    return strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)), "CUDA") == 0;
+}
+
 llama_context::llama_context(
         const llama_model & model,
               llama_context_params params) :
@@ -1388,6 +1448,7 @@ void llama_context::sched_reserve() {
                 ok       = true;
                 short_by = 0;
                 work     = 0;
+                size_t scratch = 0; // Lamplight 0536
                 uint32_t nt_fill = nt0;
                 if (fill_step != nullptr && atol(fill_step) > 0) {
                     nt_fill = std::max<uint32_t>(nt_fill, std::min<uint32_t>(cparams.n_ctx, (uint32_t) atol(fill_step)));
@@ -1395,13 +1456,15 @@ void llama_context::sched_reserve() {
                 for (uint32_t nt : { nt_fill, n_seqs }) {
                     std::fill(sz.begin(), sz.end(), 0);
                     const uint32_t no = std::max<uint32_t>(1, std::min(nt, cparams.n_outputs_max));
-                    if (!graph_reserve(nt, n_seqs, nt == n_seqs ? n_seqs : no, mctx.get(), true, sz.data())) {
+                    ggml_cgraph * gf = graph_reserve(nt, n_seqs, nt == n_seqs ? n_seqs : no, mctx.get(), true, sz.data());
+                    if (!gf) {
                         ok = false;
                         break;
                     }
                     for (size_t i = 0; i < sz.size(); ++i) {
                         need[i] = std::max(need[i], sz[i]);
                     }
+                    scratch = std::max(scratch, moe_slow_scratch(gf));
                 }
                 for (size_t i = 0; ok && i < backend_ptrs.size(); ++i) {
                     ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
@@ -1413,7 +1476,15 @@ void llama_context::sched_reserve() {
                     if (const char * tf = getenv("LLAMA_MOE_CACHE_FILL_TEST_FREE_MIB"); tf != nullptr && atof(tf) >= 0) {
                         fr = (size_t) (atof(tf)*1024*1024); // for the engine test only: the stand-in card's free memory doesn't move
                     }
-                    work += need[i];
+                    // Lamplight 0536: the scratch comes from the card's pool in the middle of the read, outside the buffers
+                    // measured above, and nothing gives cache memory back in the middle of a step
+                    const size_t extra = moe_slow_scratch_on(dev) ? scratch : 0;
+                    if (extra > 0) {
+                        LLAMA_LOG_INFO("%s: MoE cache fill: leaves %.0f MiB more on %s for reading experts of a type without a fast "
+                                "batch kernel (LLAMA_MOE_CACHE_FILL_SCRATCH=0 off)\n", __func__, extra/1048576.0, ggml_backend_dev_name(dev));
+                    }
+                    need[i] += extra;
+                    work    += need[i];
                     if (need[i] + spare > fr) {
                         short_by += need[i] + spare - fr;
                     }

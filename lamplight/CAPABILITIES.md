@@ -73,13 +73,13 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
 - [Brain families and file types](#brain-families-and-file-types) (36)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (81)
-- [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (25)
-- [Server and API](#server-and-api) (55)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (51)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (88)
+- [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (26)
+- [Server and API](#server-and-api) (61)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (54)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (26)
-- [Other](#other) (66)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (25)
+- [Other](#other) (62)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -273,9 +273,16 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0438 expert-tiles | off unless GGML_CUDA_EXPERT_TILES=1. While reading a prompt on CUDA, the work on an expert's words is cut into tiles; the leftover tile of... | `GGML_CUDA_EXPERT_TILES=1` | off | - | all | card | upstream #34805 | next only |
 | 0472 minicpm5-moe | MiniCPM5 MoE | - | ? | - | all | not on a card yet | upstream #32644, #35397, #35450 | not in a commit (notes only) |
 | 0500 pinned-refused-honest | plain RAM handed back under the pinned name is counted as plain | - | on | - | all | tests only (no card noted) | Lamplight | next only |
-| 0511 moe-scratch-lend | the working memory only big reading steps use holds experts while writing | `LLAMA_MOE_CACHE_SCRATCH=1`, `LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB` | off (GUPPI turns it on, 0513) | - | all | card | upstream #33473 (idea) | next only |
-| 0512 moe-scratch-alias | the lent slots of 0511 count as weights, so CUDA runs them | `LLAMA_MOE_CACHE_SCRATCH=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
-| 0515 scratch-lend-more | small batches keep only what cached reading needs, so more of the working memory holds experts | `LLAMA_MOE_CACHE_SCRATCH=1` | off (GUPPI turns it on, 0513, 0514) | - | all | npc (5070 Ti, CUDA) | Lamplight | next only |
+| 0511 moe-scratch-lend | the working memory only big reading steps use holds experts while writing | `LLAMA_MOE_CACHE_SCRATCH=1`, `LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB` | off (its key turns it on) | - | all | card | upstream #33473 | next only |
+| 0512 moe-scratch-alias | 0511's slots count as weights to the backends | `LLAMA_MOE_CACHE_SCRATCH=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
+| 0513 guppi-scratch-lend | GUPPI lends the reading memory to the expert cache on CUDA | `LLAMA_GUPPI_SCRATCH_LEND=0`, `LLAMA_GUPPI_SCRATCH_LEND_ARCHS`, `LLAMA_MOE_CACHE_SCRATCH=1` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0514 guppi-lend-hy4 | the same for Hy4.1 flash, on CUDA and Vulkan | `LLAMA_GUPPI_SCRATCH_LEND=1`, `LLAMA_GUPPI_SCRATCH_LEND_ARCHS` | ? | - | all | card | Lamplight | next only |
+| 0515 scratch-lend-more | small batches keep only what cached reading needs | `LLAMA_MOE_CACHE_SCRATCH=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
+| 0516 guppi-lend-nano-vk | Mistral 5 Nano lends its reading memory on Vulkan too | `LLAMA_MOE_CACHE_SCRATCH=1` | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0521 hy4-lend-off-rows | no engine change. Two new rows in the Hy4.1 flash kit, g0 (CUDA) and v0 (Vulkan): g1 and v1 without the reading memory lent, which GUPPI... | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
+| 0533 moe-fill-async | CUDA copies missing experts while it computes other parts of the layer | `GGML_CUDA_MOE_FILL_ASYNC=1` | off | - | CUDA | npc (5070 Ti), no clear gain yet | llama.cpp #34267, #35512 | next only |
+| 0534 vk-moe-fill-async | Vulkan copies missing experts while it computes other parts of the layer | `GGML_VK_MOE_FILL_ASYNC=1` | off | on Vulkan with the in-graph plan | Vulkan | npc (5070 Ti) | Lamplight | next only |
+| 0535 guppi-vk-fill-async | GUPPI turns 0534 on | `LLAMA_GUPPI_VK_FILL_ASYNC=0` | on (Vulkan, experts in RAM) | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 
@@ -306,6 +313,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0256 vulkan-q2_kv-dmmv | Vulkan vector products for q2_kv and q3_0 (on) | - | on | - | Vulkan | tests only (no card noted) | Strata | in 50 + next |
 | 0447 sparse-quant-kv | sparse attention over a quantized chat memory (GGML_CUDA_SPARSE_QUANT_KV=1; Vulkan with 0445) | `GGML_CUDA_SPARSE_QUANT_KV=1` | off | - | all | card (partly; note says some is unmeasured) | upstream #33682, #34421 | next only |
 | 0484 one-kv-head-split | split mode tensor with a single key/value head (on, a fix) | `--split-mode` | on | - | all | tests only (no card noted) | Lamplight | next only |
+| 0524 kv-one-buffer | chat memory past a card's limit for one buffer | - | ? | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 
 ## Server and API
 
@@ -356,7 +364,6 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0387 guppi-ram-trim-live | mapped expert pages go back under the free line, any brain (LLAMA_GUPPI_RAM_TRIM) | `LLAMA_GUPPI_RAM_TRIM=0`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_TRIM_EVERY_MS`, `LLAMA_GUPPI_RAM=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
 | 0392 guppi-vk-driver-share | the spare held for the Vulkan driver goes back to the expert cache once its share is in | `LLAMA_GUPPI_VK_DRIVER_GIVE=0`, `LLAMA_GUPPI_VK_PINNED_SPARE_MIB`, `LLAMA_GUPPI_VK_DRIVER_SEEN_MIB`, `LLAMA_GUPPI_VK_DRIVER_MAX_MIB` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0422 guppi-cuda-own-step-all | Mistral 5 Nano on CUDA reads too with its own step, no borrowed reading | `LLAMA_GUPPI_CUDA_BORROW=1`, `LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS` | on | - | CUDA | card | Lamplight | next only |
-| 0509 guppi-own-step-hy4 | Hy4.1 flash on CUDA reads with its own step, no borrowed reading | `LLAMA_GUPPI_CUDA_BORROW=1`, `LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS` | on | - | CUDA | card | Lamplight | next only |
 | 0423 guppi-pin-live | pinned and registered experts give RAM back under GUPPI's free line, for any brain | `LLAMA_GUPPI_PIN_LIVE=1`, `LLAMA_PINNED_PIECES=1`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_RAM_CACHE_HOLD_MS`, `LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB` | off | - | all | not on a card yet | Lamplight | next only |
 | 0424 guppi-idx-slot-pools | GUPPI turns 0420 on with several slots | `LLAMA_GUPPI_IDX_SLOT_POOLS=0`, `LLAMA_IDX_SLOT_POOLS=1` | on | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0425 guppi-cuda-own-step | Qwen 4 on CUDA reads with its own step, no borrowed reading | `LLAMA_GUPPI_CUDA_BORROW=1`, `LLAMA_MOE_CACHE_BORROW=0`, `LLAMA_MOE_CACHE_BORROW`, `LLAMA_GUPPI_TEST_BACKEND=CUDA` | on | - | CUDA | card | Lamplight | next only |
@@ -365,9 +372,14 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0476 guppi-vk-whole-spare | on Vulkan, a whole-card plan keeps room for the driver's share (on with GUPPI) | `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` | off (its key turns it on) | - | Vulkan | not on a card yet | Lamplight | next only |
 | 0486 guppi-tensor-split | GUPPI plans split mode tensor card by card, and counts DFlash guessers (on, fixes) | `GGML_ASSERT`, `LLAMA_GUPPI=0`, `--split-mode`, `--fit` | on | - | all | card | Lamplight | not in a commit (notes only) |
 | 0496 guppi-pin-cap | GUPPI plans for the driver's pinned-memory cap (half of the RAM on Windows) | `LLAMA_GUPPI_TEST_PIN_CAP_MIB` | ? | - | all | card | Lamplight | next only |
-| 0518 guppi-vk-pin-cap | GUPPI counts the pinning cap on Vulkan too | `LLAMA_GUPPI_VK_PIN_CAP=0` | on (GUPPI, Windows) | - | Vulkan | tests only (no card noted) | Lamplight | next only |
-| 0519 vk-fa-no-cm2 | lab key: flash attention off coopmat2 on Vulkan | `GGML_VK_FA_NO_COOPMAT2=1` | off (its key turns it on) | - | Vulkan | card (no gain) | Lamplight | next only |
-| 0520 guppi-vk-tight | GUPPI turns coopmat2 off with a 1024 MiB spare on Vulkan when RAM is short of the experts | `LLAMA_GUPPI_VK_TIGHT=0` | on (GUPPI) | - | Vulkan | card | Lamplight | next only |
+| 0506 guppi-mask-swa | GUPPI keeps the mask table for brains with a sliding window (on with GUPPI) | `LLAMA_GUPPI_MASK_POS_SWA=1`, `LLAMA_KQ_MASK_POS` | off (its key turns it on) | - | all | card | Lamplight | next only |
+| 0509 guppi-own-step-hy4 | on by default; LLAMA_GUPPI_CUDA_BORROW=1 borrows again. Hy4.1 flash joins 0422's list: on a CUDA card with the experts in RAM it reads... | `LLAMA_GUPPI_CUDA_BORROW=1` | on | - | all | card | Lamplight | not in a commit (notes only) |
+| 0518 guppi-vk-pin-cap | GUPPI counts the pinning cap on Vulkan too | `LLAMA_GUPPI_VK_PIN_CAP=0` | off (its key turns it on) | - | Vulkan | tests only (no card noted) | Lamplight | next only |
+| 0520 guppi-vk-tight | Vulkan off coopmat2 with a small spare when RAM is short of the experts | `LLAMA_GUPPI_VK_TIGHT=0`, `GGML_VK_DISABLE_COOPMAT2=1`, `GGML_VK_DISABLE_COOPMAT2`, `LLAMA_GUPPI_VK_PINNED_SPARE_MIB` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0525 guppi-split-files | GUPPI reads every file of a split brain | `LLAMA_GUPPI_SPLIT_FILES=0` | off (its key turns it on) | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
+| 0526 guppi-guesser-home | a guesser's experts go to RAM when the card is short | `LLAMA_GUPPI_GUESSER_HOME=0`, `LLAMA_GUPPI_SCRATCH_LEND_ARCHS=deepseek41`, `LLAMA_MOE_CACHE_BORROW=0` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0536 fill-slow-scratch | the filled cache leaves the scratch of experts without a fast batch kernel | `LLAMA_MOE_CACHE_FILL_SCRATCH=0` | on (CUDA, with the filled cache) | - | CUDA | not on a card yet | Lamplight | next only |
+| 0537 guppi-guesser-share | no guesser file when most experts can't be on the card | `LLAMA_GUPPI_GUESSER_RAM_SHARE=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -423,7 +435,10 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0464 upstream-host-fixes | planner and scheduler fixes from newer llama.cpp | - | on | - | all | card | upstream #30523, #34898, #33716 | next only |
 | 0467 vk-gdn-cm2-v2 | llama.cpp's newer delta-net shader for RTX cards | `GGML_VK_GDN_CM2_V2=1` | off | - | Vulkan | card | upstream #32860 | not in a commit (notes only) |
 | 0475 share-work-vulkan | GUPPI turns 0466 on for Qwen 4 with MTP on Vulkan | `LLAMA_GUPPI_SHARE_WORK=0` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
-| 0517 vk-host-not-device | pinned host memory never lands on the card's own memory | `GGML_VK_HOST_DEVICE_LOCAL=1` | on | - | Vulkan | npc check pending | Lamplight | next only |
+| 0504 cuda-top-k-ties | a top-k of one or two rows is the same run to run on CUDA | `GGML_CUDA_TOP_K_CUB=1` | on | - | CUDA | card | Lamplight | next only |
+| 0517 vk-host-not-device | pinned host memory never lands on the card's own memory | `GGML_VK_HOST_DEVICE_LOCAL=1` | on | - | Vulkan | card | Lamplight | next only |
+| 0519 vk-fa-no-cm2 | a lab key that keeps flash attention off coopmat2 | `GGML_VK_FA_NO_COOPMAT2=1` | off | - | Vulkan | card | Lamplight | next only |
+| 0522 sched-names-node | the scheduler names the step no backend can run | `GGML_ASSERT` | off (its key turns it on) | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 
 ## Loading, RAM and power
 
@@ -470,9 +485,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0480 standin-host-log | each stand-in pod logs its host (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0485 standin-two-cards | a stand-in pod can have several cards (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0491 hy4-bench | Hy4.1 flash on a rented card, and a pod's disk size (no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
-| 0493 hy4-bench-ref | no engine change. The Hy4.1 flash kit asked GitHub for newer llama.cpp by a short commit id, which it refuses, so its first run had no... | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
-| 0521 hy4-lend-off-rows | no engine change: Hy4.1 flash kit rows without the lent reading memory | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
-| 0510 hy4-bench-control | no engine change. The Hy4.1 flash kit measures llama.cpp against itself | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0493 hy4-bench-ref | no engine change. The Hy4.1 flash kit asked GitHub for newer llama.cpp by a short commit id, which it refuses, so its first run had no... | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
+| 0510 hy4-bench-control | no engine change. The Hy4.1 flash kit's new row ks measures llama.cpp against itself with only the reading step changed; the odds check... | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Other
 
@@ -531,19 +545,15 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0481 old-paths | test tools and the stockrace kit find the code root after 0452 (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0490 hy4-flash | Tencent's Hy4 flash and Hy4.1 flash | `LLAMA_PROMPT_PREFETCH=1`, `LLAMA_GUPPI_PROMPT_PREFETCH=1`, `LLAMA_TABLE_COUNT`, `LLAMA_KQ_MASK_POS=1`, `--mmproj` | ? | - | all | card (partly; note says some is unmeasured) | upstream #32960, #33644 | next only |
 | 0492 dfly21 | Hy4.1 flash's own guess-ahead helper (DFly 2.1) | `--spec-type`, `--spec-draft-n-max`, `--spec-draft-p-min` | off | - | all | card (partly; note says some is unmeasured) | upstream #33656 | next only |
+| 0494 plain-mask-reuse | masks without cell lists no longer refuse graph reuse with several chat slots | - | ? | - | all | not on a card yet | Lamplight | next only |
 | 0495 pin-live-align | 0423 moves tables that the file aligns at 32 bytes, and stands down only when one can move | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0497 pin-live-batch | pinned tables come home in one copy, as much as the room allows | `LLAMA_GUPPI_PIN_LIVE=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0498 pin-live-read | pinned tables come home by plain file reads, not through the map | - | ? | - | all | card | Lamplight | next only |
 | 0499 crash-report | Windows crashes write their code and stack to the server log (LLAMA_CRASH_REPORT=1, off) | `LLAMA_CRASH_REPORT=1`, `LLAMA_GUPPI_STATIC_EXPS=0` | off | - | all | card | Lamplight | next only |
 | 0501 pin-live-swap | tables read back go in place without waiting for more room | `LLAMA_PIN_TEST_READ_MS` | ? | - | all | card | Lamplight | next only |
 | 0503 step-squeeze | the reading step halves at load when it would take over half of the expert cache | `LLAMA_GUPPI_STEP_SQUEEZE=0`, `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card | Lamplight | next only |
-| 0513 guppi-scratch-lend | GUPPI lends the reading memory to the expert cache while writing (Mistral 5 Nano on CUDA) | `LLAMA_GUPPI_SCRATCH_LEND=0`, `LLAMA_GUPPI_SCRATCH_LEND_ARCHS` | on (Mistral 5 Nano, CUDA) | - | CUDA | card | Lamplight | next only |
-| 0514 guppi-lend-hy4 | GUPPI lends the reading memory for Hy4.1 flash too, on CUDA and Vulkan | `LLAMA_GUPPI_SCRATCH_LEND=0` | on (Hy4.1 flash) | - | all | card | Lamplight | next only |
-| 0535 guppi-vk-fill-async | GUPPI turns 0534 on | `LLAMA_GUPPI_VK_FILL_ASYNC=0` | on (Vulkan, experts in RAM) | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
-| 0534 vk-moe-fill-async | Vulkan copies missing experts while it computes other parts of the layer | `GGML_VK_MOE_FILL_ASYNC=1` | off | on Vulkan with the in-graph plan | Vulkan | npc (5070 Ti) | Lamplight | next only |
-| 0533 moe-fill-async | CUDA copies missing experts while it computes other parts of the layer | `GGML_CUDA_MOE_FILL_ASYNC=1` | off | - | CUDA | npc (5070 Ti), no clear gain yet | llama.cpp #34267, #35512 | next only |
-| 0516 guppi-lend-nano-vk | GUPPI lends the reading memory for Mistral 5 Nano on Vulkan too | `LLAMA_GUPPI_SCRATCH_LEND=0` | on (Mistral 5 Nano) | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
-| 0494 plain-mask-reuse | brains with plain attention masks keep their work plan from word to word with several chat slots | - | on | - | all | tests only (no card noted) | Lamplight | next only |
+| 0507 archs-test-win-link | the Dory 2.0 test rows link on Windows (test only) | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
+| 0523 amx-grouped-out | DeepSeek V4's grouped output weight stays out of AMX memory | `--no-repack` | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 
