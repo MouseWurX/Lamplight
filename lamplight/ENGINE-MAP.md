@@ -1885,6 +1885,20 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `get_slot_map`'s rule for which batches read a group from its slots; `sl_fit_tokens` must follow it.
 - **Tests:** `lamplight/tests/moe-scratch-lend.py` "few slots" rows.
 
+### 0534-vk-moe-fill-async: Vulkan copies missing experts next to the other kernels
+
+- **What:** `GGML_VK_MOE_FILL_ASYNC=1` (off; GUPPI sets it, 0535: `tools/server/server-guppi.cpp`, right after `LLAMA_MOE_CACHE_IN_GRAPH`). The fill (0366) has no waits of its own any more; the graph's dependency search places them.
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ctx->moe_fill_async` (read in `ggml_vk_moe_read_keys`, once a context, because GUPPI measures before it sets keys), `ggml_vk_is_moe_fill`, `ggml_vk_moe_fill` (its two `ggml_vk_sync_buffers`); `ggml_vk_build_graph` (a fill reads its `src[0]`, the plan, and writes its `src[1]`, the bank; fills of one plan never clash); `ggml_vk_graph_optimize` (`is_src_of`: fills of one plan are independent; the window grows from 20 to 48 nodes at a fill, to reach the shared expert). `ggml-vulkan-types.h` `unsynced_fill_banks`, `unsynced_fill_plan`.
+- **Look at it:** `GGML_VK_SYNC_LOGGER=1` prints every node and every wait.
+- **Test:** `lamplight/tests/moe-in-graph.py`, rows 0534.
+
+### 0533-moe-fill-async: CUDA copies missing experts next to the other kernels
+
+- **What:** `GGML_CUDA_MOE_FILL_ASYNC=1` (off). `lamplight_moe_fill` (0366) runs on a side stream; the main stream waits per bank.
+- **Where:** `ggml/src/ggml-cuda/moe-plan.{cu,cuh}` `ggml_cuda_moe_async` (stream, `fork` event, one `done` event for each open copy), `_join`, `_join_banks`, `_reads`, `_miss`, `moe_async_needs`; `ggml_cuda_moe_fill` launches there. `common.cuh`: `moe_async` in `ggml_backend_cuda_context`, `miss` / `miss_pass` in `ggml_cuda_mm_fusion_args_device`. `mmvq.cu`: `mul_mat_vec_q` returns early for the experts of the other pass; `ggml_cuda_mul_mat_vec_q` launches pass 1, waits for the banks, launches pass 2 with the same launch parameters. `ggml-cuda.cu`: `ggml_cuda_moe_async_can_split`, the join before `ggml_cuda_try_fuse`, the assert after it, the join at the end of the graph; `ggml_cuda_moe_fill_hoist` in `ggml_backend_cuda_graph_optimize`.
+- **Mind:** a new fusion that starts before a node that reads a bank must wait for that bank's copy (the assert catches it). A captured chunk (CUDA graphs cut in chunks) does not end while a copy is open. HIP and MUSA keep the old way.
+- **Rebase:** upstream has its own version in `internal-ops.cu`; ours stays while the plan (0366) is ours.
+
 ### 0516-guppi-lend-nano-vk: Mistral 5 Nano lends its reading memory on Vulkan too
 - **Where:** `tools/server/server-guppi.cpp` the 0513 block (`lend_archs`, one list for both backends).
 - **Key:** 0513's. **Words:** same.
@@ -1927,6 +1941,47 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).
 - **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` (off by default). **Words:** changed.
 - **Tests:** `lamplight/tests/guppi.py` 0528 row.
+
+### 0504-cuda-top-k-ties: a top-k of one or two rows is the same run to run on CUDA
+- **Where:** `ggml/src/ggml-cuda/top-k.cu` `ggml_cuda_op_top_k` (`cub_top_k`; the `bitonic_short` test and the radix call before `top_k_cub`).
+- **Key:** `GGML_CUDA_TOP_K_CUB=1` takes CUB's DeviceTopK again.
+- **Words:** the same run to run (the fix); ties go to the lowest columns.
+- **Re-check on rebase:** upstream's thresholds in `top-k.cu` and any new DeviceTopK use (it is asked for `determinism::not_guaranteed`).
+- **Tests:** npc only (no card here): iq2-27 (Dec 25), 6 of 6 explain passes gave one md5.
+
+### 0522-sched-names-node: the scheduler names the step no backend can run
+- **Where:** `ggml/src/ggml-backend.cpp` `ggml_backend_sched_require_backend`, called from pass 4 of `ggml_backend_sched_split_graph` in place of its two asserts.
+- **Re-check on rebase:** any new `GGML_ASSERT(*cur_backend_id != -1)` in pass 4.
+
+### 0523-amx-grouped-out: DeepSeek V4's grouped output weight stays out of AMX memory
+- **Where:** `src/llama-arch.cpp` `LLM_TENSOR_ATTN_OUT_A` has `src1_noncont`; `src/llama-model-loader.cpp` `buft_for_tensor` honors it for that tensor in every architecture (0080 and 0490 list architectures for `attn_k_b`, `attn_v_b`).
+- **Loader:** `src/llama-model-loader.cpp` `stream_read` (0200) sends a weight in one piece to a buffer that belongs to the processor (AMX, repacked).
+- **Graphs:** `src/models/deepseek4.cpp`, `deepseek41.cpp`, `dflash.cpp`: `ggml_mul_mat(layer.wo_a, permuted rows)`.
+- **Re-check on rebase:** drop it if AMX learns strided src1 (`ggml/src/ggml-cpu/amx/amx.cpp` `supports_op`).
+- **Tests:** `lamplight/tests/dsv41-guppi.py`, first row (only fails without the fix on a processor with AMX).
+
+### 0524-kv-one-buffer: chat memory past a card's limit for one buffer
+- **Where:** `src/llama-kv-cache.cpp` `kv_can_store`, asked for each layer's K and V in the constructor, throws; `tools/server/server-guppi.cpp`: the check measure halves the chat when no context can be made at it; `on_cards` in the whole-brain test (experts measured in RAM are not on the card); `host_base`, `host_over` keep the working memory in RAM of a chat or a reading step inside free RAM.
+- **Re-check on rebase:** `cpy_k`, `cpy_v` still write with `ggml_set_rows` from F32 rows with I64 indices.
+- **Tests:** the sparse DeepSeek files of handoffs #140 on software Vulkan (`GGML_VK_VISIBLE_DEVICES=0`).
+
+### 0525-guppi-split-files: GUPPI reads every file of a split brain
+- **Where:** `tools/server/server-guppi.cpp` `guppi_all_files`, used by `guppi_read_brain`; a word table in a later part stays out of the hand-set RAM count (`b.tensors`). `attn_kv.weight` (DeepSeek V4) counts as a layer with chat memory.
+- **Tests:** `lamplight/tests/dsv41-guppi.py`.
+
+### 0526-guppi-guesser-home: a guesser's experts go to RAM when the card is short
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after the plan with the experts home is measured: sets `speculative.draft.tensor_buft_overrides`, takes them off `ram_avail`, measures again. Never with hand-set `-otd`, `--cpu-moe-draft` or `-sm tensor`.
+- **Re-check on rebase:** `common_base_params_to_speculative` still hands the draft its own overrides.
+
+### 0536-fill-slow-scratch: the filled cache leaves the scratch of experts without a fast batch kernel
+- **Where:** `src/llama-context.cpp` `moe_slow_type`, `moe_slow_scratch`, `moe_slow_scratch_on` (above the constructor), used in `sched_reserve`'s `measure_fill` (0072). The scratch itself: `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_cuda_mul_mat_id`, the path that syncs (`src1_sorted`, `dst_sorted`), then `ggml_cuda_mul_mat_cublas`.
+- **Rebase:** keep `moe_slow_type` in step with `ggml_cuda_should_use_mmq` (`ggml-cuda/mmq.cu`).
+- **Not covered:** a borrowed read (0048) with a step bigger than the measured one takes more of this scratch; GUPPI's own spare holds it (1533 MiB at 16 GB for this brain).
+- **Tests:** `lamplight/tests/moe-cache-fill.py` (0536 rows, TQ1_0 experts).
+
+### 0537-guppi-guesser-share: no guesser file when most experts can't be on the card
+- **Where:** `tools/server/server-guppi.cpp`, right before 0526's block (clears `p.speculative.types` and `p.speculative.draft.mparams`, measures again).
+- **Tests:** `lamplight/tests/dsv41-guppi.py` (0537 rows).
 
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
@@ -3050,6 +3105,7 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 ### 0491-hy4-bench: Hy4.1 flash on a rented card, and a pod's disk size (no engine change)
 - **Where:** `lamplight/bench/hy4/{pod-bench.sh,summarize.py}`, steps from `lamplight/tests/hy4-flash.py`; `Standin-Disk` in `.github/workflows/standin.yml` (request field `disk`) and `lamplight/bench/standin/dispatch.mjs` (`diskOf`, `lifeFor`). A dispatcher from before this gives 90 GB; the kit checks the disk first and stops.
 - **0493-hy4-bench-ref:** `UP_REF` in `pod-bench.sh` is a whole commit id, and row `gc`; no engine change.
+- **0521-hy4-lend-off-rows:** rows `g0` and `v0` in `pod-bench.sh`, compared in `summarize.py` (`SAME`, `MUST`); no engine change.
 - **0510-hy4-bench-control:** row `ks` runs `hy4-flash.py` with `HY4_CONTROL=256` and llama.cpp as both builds; it leaves `control.json` in the kit's work folder, which rows `kc` and `kv` read.
 - **0512-moe-scratch-alias:** rows `vi`, `vg` next to `v2`, to find which part hangs the card there.
 ### 0492-dfly21: Hy4.1 flash's own guess-ahead helper (DFly 2.1)

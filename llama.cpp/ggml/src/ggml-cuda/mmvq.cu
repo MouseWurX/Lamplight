@@ -1,9 +1,11 @@
+#include "moe-plan.cuh"
 #include "mmvq.cuh"
 #include "quantize.cuh"
 #include "unary.cuh"
 #include "vecdotq.cuh"
 
 #include <cstdint>
+#include <mutex>
 #include <type_traits>
 
 // only enabled on DGX Spark, where it is a gain on every type below. On the higher-bandwidth parts the kernel
@@ -722,6 +724,12 @@ static __global__ void mul_mat_vec_q(
     uint32_t sample_dst;
 
     ggml_cuda_pdl_sync();
+    // Lamplight 0533: one pass over the cached experts and the shared one, another over those copied next to it
+    if constexpr (has_fusion) {
+        if (fusion.miss != nullptr && (!shared_expert && fusion.miss[channel_dst] >= 0) != (fusion.miss_pass == 2)) {
+            return;
+        }
+    }
     channel_x  = shared_expert ? 0 : ncols_dst == 1 && ids ? ids[channel_dst] : fastdiv(channel_dst, channel_ratio);
     channel_y  = ncols_dst == 1 && ids ? fastmodulo(channel_dst, nchannels_y) : channel_dst;
     sample_dst = blockIdx.z;
@@ -2025,6 +2033,25 @@ void ggml_cuda_mul_mat_vec_q(
     const int64_t stride_channel_y   = ids ? s11  : s12;
 
     const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
+
+    // Lamplight 0533: the cached experts while the missing ones are copied, then those
+    if (ids && fusion && fusion->gate && ncols_dst == 1 && ne3 == 1) {
+        fusion_local.miss = ggml_cuda_moe_async_miss(ctx, ids);
+    }
+    if (fusion_local.miss != nullptr) {
+        static std::once_flag said;
+        std::call_once(said, [] { GGML_LOG_INFO("moe-fill-async: the cached experts of a one-token batch run while the missing ones are copied\n"); });
+        fusion_local.miss_pass = 1;
+        mul_mat_vec_q_switch_type(
+            src0->data, src0->type, src1_q8_1.get(), ids_d, fusion_local, dst_d, ne00,
+            ne01,              ncols_dst,     s01, stride_col_y,     stride_col_dst,
+            ne02, nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst,
+            ne03,              ne3,           s03, s13,              s3,               ids_stride, stream);
+        fusion_local.miss_pass = 2;
+    }
+    if (ids && ctx.moe_async->split) {
+        ggml_cuda_moe_async_join_banks(ctx, src0, fusion ? fusion->gate : nullptr);
+    }
 
     mul_mat_vec_q_switch_type(
         src0->data, src0->type, src1_q8_1.get(), ids_d, fusion_local, dst_d, ne00,

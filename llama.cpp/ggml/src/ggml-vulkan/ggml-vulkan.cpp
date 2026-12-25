@@ -9501,6 +9501,7 @@ static void ggml_vk_moe_read_keys(ggml_backend_vk_context * ctx) {
     };
     const int64_t n = num("GGML_VK_MOE_GATE_UP_TOKENS");
     ctx->moe_fuse = num("GGML_VK_MOE_FUSE") != 0;
+    ctx->moe_fill_async = num("GGML_VK_MOE_FILL_ASYNC") != 0; // Lamplight 0534
     ctx->moe_gate_up_max_tokens = ggml_vk_exact_rounds() ? VK_MOE_SUM_MAX_TOKENS :
                                   n > 0                  ? std::min(n, VK_MOE_SUM_MAX_TOKENS) : VK_MOE_GATE_UP_MAX_TOKENS;
 }
@@ -13187,6 +13188,14 @@ void ggml_vk_gated_delta_net(ggml_backend_vk_context * ctx, vk_context& subctx, 
 #define VK_MOE_PLAN_MAX_IDS    1024
 #define VK_MOE_FILL_GROUPS     32 // 0356 run 6, L40S: 8 groups 21.3 tok/s, 32 43.7
 
+// Lamplight 0534 vk-moe-fill-async: off unless GGML_VK_MOE_FILL_ASYNC=1. The copies of the missing experts (0366) take part in
+// the graph's own search for dependencies: a node waits for them only if it reads their banks, the copies of one layer run
+// next to each other, and next to a shared expert that the graph moves there (ctx->moe_fill_async)
+static bool ggml_vk_is_moe_fill(const ggml_tensor * node) {
+    const char * id = ggml_internal_op_id(node);
+    return id != nullptr && strcmp(id, "lamplight_moe_fill") == 0;
+}
+
 static const char * ggml_vk_moe_fill_host(const ggml_tensor * op, size_t * size, size_t * expert_size = nullptr) {
     int64_t addr[3];
     memcpy(addr, op->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(addr));
@@ -13334,8 +13343,10 @@ static void ggml_vk_moe_fill(ggml_backend_vk_context * ctx, vk_context & subctx,
     static const uint32_t n_groups = getenv("GGML_VK_MOE_FILL_GROUPS") && atoi(getenv("GGML_VK_MOE_FILL_GROUPS")) > 0 ?
         (uint32_t) atoi(getenv("GGML_VK_MOE_FILL_GROUPS")) : VK_MOE_FILL_GROUPS;
     // the fill writes the bank, which the graph does not see: the reads of the layers before are done first, and the
-    // matmuls after it wait for it (they take their slots from it)
-    ggml_vk_sync_buffers(ctx, subctx);
+    // matmuls after it wait for it (they take their slots from it). 0534: ggml_vk_build_graph sees to both
+    if (!ctx->moe_fill_async) {
+        ggml_vk_sync_buffers(ctx, subctx);
+    }
     for (int64_t lo = 0; lo < rows->ne[2]; lo += per) {
         const int64_t hi    = std::min<int64_t>(rows->ne[2], lo + per);
         const size_t  first = rows_off + (size_t) lo*row;
@@ -13348,7 +13359,9 @@ static void ggml_vk_moe_fill(ggml_backend_vk_context * ctx, vk_context & subctx,
         };
         ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { plan_buf, src_buf, dst_buf }, pc, { 256*n_groups, 1, 1 });
     }
-    ggml_vk_sync_buffers(ctx, subctx);
+    if (!ctx->moe_fill_async) {
+        ggml_vk_sync_buffers(ctx, subctx);
+    }
 }
 
 // Lamplight 0402: linear-attention backward (shaders ssm_conv_back.comp, ssm_scan_back.comp, gated_delta_net_back.comp;
@@ -15720,6 +15733,19 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         // nodes require synchronization.
         for (int32_t i = 0; i < ctx->num_additional_fused_ops + 1 && !need_sync; ++i) {
             const ggml_tensor *cur_node = cgraph->nodes[node_idx + i];
+            // Lamplight 0534: a copy of missing experts reads the plan and writes the bank (its src[1]). The slots that the
+            // copies of one plan write never overlap, also if their banks are striped (0051)
+            if (ctx->moe_fill_async && ggml_vk_is_moe_fill(cur_node)) {
+                std::vector<const ggml_tensor *> written;
+                for (const ggml_tensor * w : ctx->unsynced_nodes_written) {
+                    if (ctx->unsynced_fill_plan != cur_node->view_src || !ctx->unsynced_fill_banks.count(w)) {
+                        written.push_back(w);
+                    }
+                }
+                need_sync = overlaps_unsynced(cur_node->src[1], ctx->unsynced_nodes_read) || overlaps_unsynced(cur_node->src[1], written) ||
+                    overlaps_unsynced(cur_node->src[0], written);
+                continue;
+            }
             // If the node actually writes to memory, then check if it needs to sync
             if (ctx->fused_ops_write_mask & (1 << i)) {
                 if (overlaps_unsynced(cur_node, ctx->unsynced_nodes_read) || overlaps_unsynced(cur_node, ctx->unsynced_nodes_written)) {
@@ -15744,6 +15770,7 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
             }
             ctx->unsynced_nodes_written.clear();
             ctx->unsynced_nodes_read.clear();
+            ctx->unsynced_fill_banks.clear();
             ggml_vk_sync_buffers(ctx, compute_ctx);
 
             if (vk_perf_logger_enabled && vk_perf_logger_concurrent) {
@@ -15755,6 +15782,16 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         // Add all fused nodes to the unsynchronized lists.
         for (int32_t i = 0; i < ctx->num_additional_fused_ops + 1; ++i) {
             const ggml_tensor *cur_node = cgraph->nodes[node_idx + i];
+            if (ctx->moe_fill_async && ggml_vk_is_moe_fill(cur_node)) { // Lamplight 0534
+                if (ctx->unsynced_fill_plan != cur_node->view_src) {
+                    ctx->unsynced_fill_banks.clear();
+                    ctx->unsynced_fill_plan = cur_node->view_src;
+                }
+                ctx->unsynced_fill_banks.insert(cur_node->src[1]);
+                ctx->unsynced_nodes_written.push_back(cur_node->src[1]);
+                ctx->unsynced_nodes_read.push_back(cur_node->src[0]);
+                continue;
+            }
             // Multiple outputs could be written, e.g. in topk_moe. Add them all to the list.
             if (ctx->fused_ops_write_mask & (1 << i)) {
                 ctx->unsynced_nodes_written.push_back(cur_node);
@@ -16237,6 +16274,11 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         const char * id = ggml_internal_op_id(node);
         if (id != nullptr && strcmp(id, "lamplight_moe_plan") == 0) {
             ggml_vk_moe_plan(ctx, compute_ctx, node);
+            if (ctx->moe_fill_async) { // Lamplight 0534: it ends with a sync, so the copies need none before them
+                ctx->unsynced_nodes_written.clear();
+                ctx->unsynced_nodes_read.clear();
+                ctx->unsynced_fill_banks.clear();
+            }
         } else if (id != nullptr && strcmp(id, "lamplight_moe_fill") == 0) {
             ggml_vk_moe_fill(ctx, compute_ctx, node);
         } else if (id != nullptr && strcmp(id, "ggml_internal_top_k_rows") == 0) {
@@ -16370,6 +16412,7 @@ void ggml_vk_graph_cleanup(ggml_backend_vk_context * ctx) {
 
     ctx->unsynced_nodes_written.clear();
     ctx->unsynced_nodes_read.clear();
+    ctx->unsynced_fill_banks.clear();
     ctx->prealloc_x_need_sync = ctx->prealloc_y_need_sync = ctx->prealloc_split_k_need_sync = false;
 
     ggml_vk_command_pool_cleanup(ctx->device, ctx->compute_cmd_pool);
@@ -18851,10 +18894,14 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
         return node->op == GGML_OP_NONE || node->op == GGML_OP_RESHAPE || node->op == GGML_OP_TRANSPOSE || node->op == GGML_OP_VIEW || node->op == GGML_OP_PERMUTE;
     };
 
-    auto const &is_src_of = [&is_empty](const ggml_tensor *dst, const ggml_tensor *src) -> bool {
+    auto const &is_src_of = [&is_empty, ctx](const ggml_tensor *dst, const ggml_tensor *src) -> bool {
         auto const &base = [](const ggml_tensor * tensor) {
             return tensor->view_src ? tensor->view_src : tensor;
         };
+        // Lamplight 0534: the copies of a layer's missing experts hand the plan on unchanged, they can run together
+        if (ctx->moe_fill_async && ggml_vk_is_moe_fill(dst) && ggml_vk_is_moe_fill(src) && dst->view_src == src->view_src) {
+            return false;
+        }
         for (uint32_t s = 0; s < GGML_MAX_SRC; ++s) {
             if (dst->src[s] == src) {
                 return true;
@@ -19088,7 +19135,12 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
         // that we support (e.g. RMS_NORM + MUL).
         // This first pass only grabs "real" (non-view nodes). Second pass grabs view nodes.
         // The goal is to not interleave real and view nodes in a way that breaks fusion.
-        const int NUM_TO_CHECK = 20;
+        int NUM_TO_CHECK = 20;
+        // Lamplight 0534: look further when the next node is a copy of missing experts, up to the shared expert's products
+        // behind the routed ones: they can run while the copies arrive
+        if (ctx->moe_fill_async && ggml_vk_is_moe_fill(graph->nodes[first_unused])) {
+            NUM_TO_CHECK = 48;
+        }
         for (int j = first_unused+1; j < std::min(first_unused + NUM_TO_CHECK, graph->n_nodes); ++j) {
             if (used[j] || in_gdn_run[j]) {
                 continue;

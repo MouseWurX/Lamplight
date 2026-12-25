@@ -251,6 +251,134 @@ static __global__ void moe_fill_kernel(const int32_t * plan, const char * host, 
     }
 }
 
+static bool moe_overlap(const ggml_tensor * a, const ggml_tensor * b) {
+    const char * a0 = (const char *) a->data;
+    const char * b0 = (const char *) b->data;
+    return a0 != nullptr && b0 != nullptr && a0 < b0 + ggml_nbytes(b) && b0 < a0 + ggml_nbytes(a);
+}
+
+ggml_cuda_moe_async::~ggml_cuda_moe_async() {
+    for (cudaEvent_t e : events) {
+        CUDA_CHECK(cudaEventDestroy(e));
+    }
+    if (fork != nullptr) {
+        CUDA_CHECK(cudaEventDestroy(fork));
+    }
+    if (stream != nullptr) {
+        CUDA_CHECK(cudaStreamDestroy(stream));
+    }
+}
+
+bool ggml_cuda_moe_async_on() {
+#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+    return false; // untested there
+#else
+    static const bool on = getenv("GGML_CUDA_MOE_FILL_ASYNC") != nullptr && atoi(getenv("GGML_CUDA_MOE_FILL_ASYNC")) != 0;
+    return on;
+#endif
+}
+
+// a copy reads the list (its node, in place on the plan) and writes the bank (its src[1])
+static bool moe_async_needs(const ggml_tensor * fill, const ggml_tensor * node) {
+    if (ggml_cuda_is_moe_fill(node)) {
+        return fill->src[1]->data == node->src[1]->data; // the banks of a layer can be striped (0051), their slots never overlap
+    }
+    if (moe_overlap(node, fill->src[1]) || moe_overlap(node, fill)) {
+        return true;
+    }
+    for (int j = 0; j < GGML_MAX_SRC; ++j) {
+        if (node->src[j] != nullptr && moe_overlap(node->src[j], fill->src[1])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ggml_cuda_moe_async_join(ggml_backend_cuda_context & ctx, const ggml_tensor * node) {
+    ggml_cuda_moe_async & as = *ctx.moe_async;
+    for (size_t i = 0; i < as.open.size(); ) {
+        if (node == nullptr || moe_async_needs(as.open[i].node, node)) {
+            CUDA_CHECK(cudaStreamWaitEvent(ctx.stream(), as.open[i].done, 0));
+            as.open.erase(as.open.begin() + i);
+        } else {
+            ++i;
+        }
+    }
+}
+
+void ggml_cuda_moe_async_join_banks(ggml_backend_cuda_context & ctx, const ggml_tensor * up, const ggml_tensor * gate) {
+    ggml_cuda_moe_async & as = *ctx.moe_async;
+    for (size_t i = 0; i < as.open.size(); ) {
+        const ggml_tensor * bank = as.open[i].node->src[1];
+        if (moe_overlap(bank, up) || (gate != nullptr && moe_overlap(bank, gate))) {
+            CUDA_CHECK(cudaStreamWaitEvent(ctx.stream(), as.open[i].done, 0));
+            as.open.erase(as.open.begin() + i);
+        } else {
+            ++i;
+        }
+    }
+}
+
+bool ggml_cuda_moe_async_reads(const ggml_backend_cuda_context & ctx, const ggml_tensor * node) {
+    for (const auto & o : ctx.moe_async->open) {
+        if (moe_async_needs(o.node, node)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const int32_t * ggml_cuda_moe_async_miss(const ggml_backend_cuda_context & ctx, const ggml_tensor * ids) {
+    if (!ctx.moe_async->split) {
+        return nullptr;
+    }
+    for (const auto & o : ctx.moe_async->open) {
+        if (o.node->data == ids->data && o.node->ne[0] == ggml_nelements(ids)) {
+            return (const int32_t *) o.node->data + o.node->ne[0];
+        }
+    }
+    return nullptr;
+}
+
+// the stream a copy runs on, after what the main stream got so far
+static cudaStream_t moe_async_fork(ggml_backend_cuda_context & ctx) {
+    ggml_cuda_moe_async & as = *ctx.moe_async;
+    if (as.stream == nullptr) {
+        CUDA_CHECK(cudaStreamCreateWithFlags(&as.stream, cudaStreamNonBlocking));
+        CUDA_CHECK(cudaEventCreateWithFlags(&as.fork, cudaEventDisableTiming));
+        GGML_LOG_INFO("moe-fill-async: missing experts are copied on a stream of their own (GGML_CUDA_MOE_FILL_ASYNC=1)\n");
+    }
+    CUDA_CHECK(cudaEventRecord(as.fork, ctx.stream()));
+    CUDA_CHECK(cudaStreamWaitEvent(as.stream, as.fork, 0));
+    return as.stream;
+}
+
+static void moe_async_opened(ggml_backend_cuda_context & ctx, const ggml_tensor * fill) {
+    ggml_cuda_moe_async & as = *ctx.moe_async;
+    cudaEvent_t done = nullptr;
+    for (cudaEvent_t e : as.events) {
+        bool used = false;
+        for (const auto & o : as.open) {
+            used = used || o.done == e;
+        }
+        if (!used) {
+            done = e;
+            break;
+        }
+    }
+    if (done == nullptr) {
+        CUDA_CHECK(cudaEventCreateWithFlags(&done, cudaEventDisableTiming));
+        as.events.push_back(done);
+    }
+    CUDA_CHECK(cudaEventRecord(done, as.stream));
+    as.open.push_back({ fill, done });
+}
+
+bool ggml_cuda_is_moe_fill(const ggml_tensor * node) {
+    const char * id = ggml_internal_op_id(node);
+    return id != nullptr && strcmp(id, "lamplight_moe_fill") == 0;
+}
+
 static const char * moe_fill_host(const ggml_tensor * op, int64_t * expert_size = nullptr) {
     int64_t addr[3];
     memcpy(addr, op->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(addr));
@@ -299,9 +427,14 @@ static void ggml_cuda_moe_fill(ggml_backend_cuda_context & ctx, ggml_tensor * ds
     // GGML_CUDA_MOE_FILL_BLOCKS: how many blocks read the host experts over the bus (default 32)
     static const int n_blocks = getenv("GGML_CUDA_MOE_FILL_BLOCKS") && atoi(getenv("GGML_CUDA_MOE_FILL_BLOCKS")) > 0 ?
         atoi(getenv("GGML_CUDA_MOE_FILL_BLOCKS")) : CUDA_MOE_FILL_BLOCKS;
-    moe_fill_kernel<<<n_blocks, CUDA_MOE_FILL_BLOCK, 0, ctx.stream()>>>(
+    const bool async = ggml_cuda_moe_async_on(); // Lamplight 0533
+    cudaStream_t stream = async ? moe_async_fork(ctx) : ctx.stream();
+    moe_fill_kernel<<<n_blocks, CUDA_MOE_FILL_BLOCK, 0, stream>>>(
         (const int32_t *) dst->data, host, (char *) rows->data, (int) dst->ne[0], expert_size, (int64_t) rows->nb[2]);
     CUDA_CHECK(cudaGetLastError());
+    if (async) {
+        moe_async_opened(ctx, dst);
+    }
 }
 
 // Lamplight 0444, see ggml_compute_forward_top_k_rows: top_k, score, blocks, extra -> cell lists (I32) or their masks (F16, F32)

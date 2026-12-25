@@ -908,7 +908,8 @@ std::unique_ptr<ggml_cuda_pool> ggml_backend_cuda_context::new_pool_for_device(g
 ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
     device(device),
     name(GGML_CUDA_NAME + std::to_string(device)),
-    concurrent_stream_context(std::make_unique<ggml_cuda_stream_context>()) {
+    concurrent_stream_context(std::make_unique<ggml_cuda_stream_context>()),
+    moe_async(std::make_unique<ggml_cuda_moe_async>()) {
 }
 
 #ifdef USE_CUDA_GRAPH
@@ -7394,6 +7395,27 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
     return 0;
 }
 
+// Lamplight 0533: true if the kernel that starts at node i is the gate + up kernel of cached experts for one token: it
+// waits for the copies of its banks itself, after a pass over the experts that were cached (ggml_cuda_mul_mat_vec_q)
+static bool ggml_cuda_moe_async_can_split(const ggml_cgraph * cgraph, int i) {
+    // GGML_CUDA_MOE_FILL_ASYNC=2: one pass only, the kernel waits for its copies first (the second pass costs a launch a layer)
+    static const bool two_passes = getenv("GGML_CUDA_MOE_FILL_ASYNC") != nullptr && atoi(getenv("GGML_CUDA_MOE_FILL_ASYNC")) != 2;
+    if (!two_passes) {
+        return false;
+    }
+    const ggml_tensor * node = cgraph->nodes[i];
+    if (ggml_cuda_fusion_disabled() || node->op != GGML_OP_MUL_MAT_ID || i + 2 >= cgraph->n_nodes || node->src[2]->ne[1] != 1 || node->ne[3] != 1 ||
+            !ggml_is_quantized(node->src[0]->type) || !ggml_cuda_can_fuse(cgraph, i, { GGML_OP_MUL_MAT_ID, GGML_OP_MUL_MAT_ID, GGML_OP_GLU }, {})) {
+        return false;
+    }
+    const ggml_tensor * next = cgraph->nodes[i + 1];
+    const ggml_tensor * glu  = cgraph->nodes[i + 2];
+    const ggml_tensor * gate = glu->src[0];
+    const ggml_tensor * up   = glu->src[1];
+    return ((gate == node && up == next) || (gate == next && up == node)) && gate->src[2]->data == up->src[2]->data &&
+        !ggml_cuda_should_fuse_mul_mat_vec_f(up, gate) && ggml_cuda_should_fuse_mul_mat_vec_q(up);
+}
+
 static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
     bool graph_evaluated_or_captured = false;
 
@@ -7504,7 +7526,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
 #ifdef USE_CUDA_GRAPH
                 // fused nodes are skipped together, so a cut never splits a fusion
                 // a concurrent region must join before its capture can end
-                if (use_cuda_graph && chunk_size > 0 && i >= chunk_end && !is_concurrent_event_active) {
+                if (use_cuda_graph && chunk_size > 0 && i >= chunk_end && !is_concurrent_event_active && cuda_ctx->moe_async->open.empty()) {
                     ggml_cuda_graph_launch_chunk(cuda_ctx, graph, n_chunks++);
                     CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
                     chunk_end = i + chunk_size;
@@ -7550,7 +7572,32 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     continue;
                 }
 
+                // Lamplight 0533: wait for the copies of the experts that this node reads. A gate + up kernel does it itself
+                ggml_cuda_moe_async & moe_async = *cuda_ctx->moe_async;
+                if (!moe_async.open.empty()) {
+                    moe_async.split = ggml_cuda_moe_async_can_split(cgraph, i);
+                    if (!moe_async.split) {
+                        ggml_cuda_moe_async_join(*cuda_ctx, node);
+                        // the products of the experts are fused with each other: wait for them together
+                        for (int j = i + 1; node->op == GGML_OP_MUL_MAT_ID && j < std::min(i + 12, cgraph->n_nodes); ++j) {
+                            if (cgraph->nodes[j]->op == GGML_OP_MUL_MAT_ID) {
+                                ggml_cuda_moe_async_join(*cuda_ctx, cgraph->nodes[j]);
+                            }
+                        }
+                    }
+                }
+
                 int nodes_to_skip = ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
+
+                if (moe_async.split) {
+                    moe_async.split = false;
+                    if (nodes_to_skip == 0) {
+                        ggml_cuda_moe_async_join(*cuda_ctx, node); // nothing ran: the node waits like any other
+                    }
+                }
+                for (int j = i; nodes_to_skip > 0 && !moe_async.open.empty() && j <= i + nodes_to_skip; ++j) {
+                    GGML_ASSERT(!ggml_cuda_moe_async_reads(*cuda_ctx, cgraph->nodes[j]));
+                }
 
                 if (nodes_to_skip != 0) {
                     ggml_cuda_note_cache_gate_up(cgraph, i, nodes_to_skip); // Lamplight 0435
@@ -7590,6 +7637,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     try_launch_concurrent_event(node);
                }
             }
+            ggml_cuda_moe_async_join(*cuda_ctx, nullptr); // Lamplight 0533
         }
 
 #ifdef USE_CUDA_GRAPH
@@ -7745,6 +7793,99 @@ static void ggml_backend_cuda_event_wait(ggml_backend_t backend, ggml_backend_ev
     }
 }
 
+// Lamplight 0533: computes a shared expert next to the copies of the routed ones: its nodes move before the first product
+// of the routed experts. After upstream llama.cpp's ggml_cuda_internal_async_reorder (#35512, MIT). Not if a kernel fuses
+// it with the routed experts (then it already runs next to the copies, in the pass over the cached experts).
+static void ggml_cuda_moe_fill_hoist(ggml_cgraph * cgraph) {
+    if (!ggml_cuda_moe_async_on()) {
+        return;
+    }
+    const auto base = [](const ggml_tensor * t) {
+        while (t->view_src != nullptr) {
+            t = t->view_src;
+        }
+        return t;
+    };
+    const auto reads_fill = [](const ggml_tensor * node) {
+        for (int j = 0; j < GGML_MAX_SRC; ++j) {
+            for (const ggml_tensor * s = node->src[j]; s != nullptr; s = ggml_cuda_is_view_or_noop(s) ? s->src[0] : nullptr) {
+                if (ggml_cuda_is_moe_fill(s)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    bool open = false;
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        const ggml_tensor * node = cgraph->nodes[i];
+        if (ggml_cuda_is_moe_fill(node)) {
+            open = true;
+            continue;
+        }
+        if (!open || ggml_cuda_is_view_or_noop(node) || !reads_fill(node)) {
+            continue;
+        }
+        open = false;
+
+        // the nodes after i that need nothing from i on, and the first node that joins them with the routed experts
+        const int end = std::min(cgraph->n_nodes, i + 64);
+        std::unordered_set<const ggml_tensor *> blocked = { node };
+        std::unordered_set<const ggml_tensor *> free_nodes;
+        std::unordered_set<const ggml_tensor *> written = { base(node) };
+        const ggml_tensor * merge = nullptr;
+        bool fused = false;
+        for (int k = i + 1; k < end && merge == nullptr; ++k) {
+            const ggml_tensor * t = cgraph->nodes[k];
+            if (t->op == GGML_OP_CUSTOM) {
+                break; // the next layer's plan
+            }
+            fused = fused || (t->op == GGML_OP_MUL_MAT && node->op == GGML_OP_MUL_MAT_ID && ggml_cuda_match_shared_expert(cgraph, i, k));
+            bool can = (t->flags & GGML_TENSOR_FLAG_OUTPUT) == 0 && !reads_fill(t);
+            // a node that writes in place stays where it is, and what reads its memory too
+            const bool writes = t->op == GGML_OP_CPY || t->op == GGML_OP_SET || t->op == GGML_OP_SET_ROWS || t->op == GGML_OP_FILL ||
+                (t->view_src != nullptr && !ggml_cuda_is_view_or_noop(t));
+            can = can && !writes && (t->view_src == nullptr || (!blocked.count(t->view_src) && !written.count(base(t))));
+            bool joins = false;
+            for (int j = 0; j < GGML_MAX_SRC; ++j) {
+                if (t->src[j] != nullptr) {
+                    can   = can && !blocked.count(t->src[j]) && !written.count(base(t->src[j]));
+                    joins = joins || free_nodes.count(t->src[j]);
+                }
+            }
+            if (can) {
+                free_nodes.insert(t);
+            } else {
+                merge = joins ? t : nullptr;
+                blocked.insert(t);
+                if (writes) {
+                    written.insert(base(t));
+                }
+            }
+        }
+        if (merge == nullptr || fused) {
+            continue;
+        }
+
+        // of those, what the joining node needs
+        std::unordered_set<const ggml_tensor *> needed;
+        std::vector<const ggml_tensor *> stack = { merge };
+        while (!stack.empty()) {
+            const ggml_tensor * t = stack.back();
+            stack.pop_back();
+            for (int j = -1; j < GGML_MAX_SRC; ++j) {
+                const ggml_tensor * s = j < 0 ? t->view_src : t->src[j];
+                if (s != nullptr && free_nodes.count(s) && needed.insert(s).second) {
+                    stack.push_back(s);
+                }
+            }
+        }
+        std::stable_partition(cgraph->nodes + i, cgraph->nodes + end, [&](const ggml_tensor * t) { return needed.count(t) > 0; });
+        i += (int) needed.size();
+    }
+}
+
 static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
@@ -7768,6 +7909,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
         // TODO: consolidate fusion paths in graph_optimize and graph_compute
         ggml_cuda_set_device(cuda_ctx->device);
         ggml_cuda_put_expert_views_first(cgraph); // Lamplight 0435
+        ggml_cuda_moe_fill_hoist(cgraph);         // Lamplight 0533
         // Lamplight 0434: before the other gathers, so that they see the final order; not with GGML_CUDA_GRAPH_OPT's streams
         if (ggml_cuda_mv_group_on() && !ggml_cuda_env_flag("GGML_CUDA_GRAPH_OPT")) {
             ggml_cuda_fusion_reorder_mul_mat_vec_q(cuda_ctx, cgraph);
