@@ -3123,6 +3123,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** any new test row that names keys must use `llama_arch_kv_name`; the Windows job in `.github/workflows/lamplight.yml` links `test-llama-archs.exe` against the shared `llama.dll`.
 - **Tests:** the Windows build of `lamplight.yml` (it failed at the link in run 51695391418).
 
+### 0508-release-cuda-note: release notes say which CUDA each download needs
+- **Where:** `lamplight/ci/publish.sh` adds a "CUDA versions" paragraph from `BE_CUDA_LINUX` and `BE_CUDA_WIN`; `.github/workflows/lamplight.yml` passes both (the `detect` job's `cudaverlinux` and `cudaver`, only when a patch changes the CUDA backend) to both publish steps, so either step writes the same note.
+- **Words:** no engine change.
+- **Re-check on rebase:** if the Linux or Windows CUDA pick in `detect` changes, the note follows on its own.
+- **Tests:** none; the next published release shows the paragraph.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
