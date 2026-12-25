@@ -741,6 +741,12 @@ try:
         check('0518: on Vulkan too, experts past the pinning cap: pinned, no in-graph lookup, a note says why; under the cap the lookup is on',
               pin(plvc) and not igr(plvc) and any('in-graph lookup stays off' in n for n in plvc.get('notes', [])) and pin(plvc2) and igr(plvc2),
               (plvc.get('notes'), plvc2.get('notes')))
+        # 0535: with the in-graph lookup on Vulkan the misses are copied next to the kernels (0534); not on CUDA
+        fas = lambda pl: any('GGML_VK_MOE_FILL_ASYNC=1' in n for n in pl.get('notes', []))
+        plfa, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_FILL_ASYNC': '0'})
+        check('0535: Vulkan with the in-graph lookup copies misses next to the kernels; not with LLAMA_GUPPI_VK_FILL_ASYNC=0, not without the lookup, not on CUDA',
+              fas(plpvm) and igr(plfa) and not fas(plfa) and not fas(plpv0) and not fas(plpd),
+              (plpvm.get('notes'), plfa.get('notes'), plpv0.get('notes'), plpd.get('notes')))
         # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
         # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
         vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}

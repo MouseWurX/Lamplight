@@ -1956,6 +1956,14 @@ void guppi_plan_load(common_params & p) {
                 env_set("LLAMA_MOE_CACHE_IN_GRAPH", "1");
                 notes.push_back("LLAMA_MOE_CACHE_IN_GRAPH=1: the card plans the expert cache and copies its misses inside the graph "
                                 "(LLAMA_GUPPI_IN_GRAPH=0 off)");
+                // Lamplight 0535: on Vulkan those copies run next to the kernels that don't need them (0534). Desktop 5070 Ti,
+                // Dec 25 (Qwen 4 35B GSQ-RCO IQ3_XXS, one token a round): code 91.8 -> 99.0 tok/s, other writes 90.1 -> 90.9,
+                // the same words. LLAMA_GUPPI_VK_FILL_ASYNC=0 off; a hand-set key wins.
+                if (vk_dev && env_str("GGML_VK_MOE_FILL_ASYNC").empty() && env_str("LLAMA_GUPPI_VK_FILL_ASYNC") != "0") {
+                    env_set("GGML_VK_MOE_FILL_ASYNC", "1");
+                    notes.push_back("Vulkan: missing experts are copied while the card computes (GGML_VK_MOE_FILL_ASYNC=1, card-tested; "
+                                    "LLAMA_GUPPI_VK_FILL_ASYNC=0 off)");
+                }
             }
             // Lamplight 0377: a pinned load (load mode none) read the experts through the file cache, so on a 32 GB desktop
             // that second copy pushed the word table's pages (Qwen 4's 20 GB per-layer table, read lazily) out of RAM, and

@@ -1887,8 +1887,8 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 
 ### 0534-vk-moe-fill-async: Vulkan copies missing experts next to the other kernels
 
-- **What:** `GGML_VK_MOE_FILL_ASYNC=1` (off). The fill (0366) has no waits of its own any more; the graph's dependency search places them.
-- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_moe_fill_async`, `ggml_vk_is_moe_fill`, `ggml_vk_moe_fill` (its two `ggml_vk_sync_buffers`); `ggml_vk_build_graph` (a fill reads its `src[0]`, the plan, and writes its `src[1]`, the bank; fills of one plan never clash); `ggml_vk_graph_optimize` (`is_src_of`: fills of one plan are independent; the window grows from 20 to 48 nodes at a fill, to reach the shared expert). `ggml-vulkan-types.h` `unsynced_fill_banks`, `unsynced_fill_plan`.
+- **What:** `GGML_VK_MOE_FILL_ASYNC=1` (off; GUPPI sets it, 0535: `tools/server/server-guppi.cpp`, right after `LLAMA_MOE_CACHE_IN_GRAPH`). The fill (0366) has no waits of its own any more; the graph's dependency search places them.
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ctx->moe_fill_async` (read in `ggml_vk_moe_read_keys`, once a context, because GUPPI measures before it sets keys), `ggml_vk_is_moe_fill`, `ggml_vk_moe_fill` (its two `ggml_vk_sync_buffers`); `ggml_vk_build_graph` (a fill reads its `src[0]`, the plan, and writes its `src[1]`, the bank; fills of one plan never clash); `ggml_vk_graph_optimize` (`is_src_of`: fills of one plan are independent; the window grows from 20 to 48 nodes at a fill, to reach the shared expert). `ggml-vulkan-types.h` `unsynced_fill_banks`, `unsynced_fill_plan`.
 - **Look at it:** `GGML_VK_SYNC_LOGGER=1` prints every node and every wait.
 - **Test:** `lamplight/tests/moe-in-graph.py`, rows 0534.
 
