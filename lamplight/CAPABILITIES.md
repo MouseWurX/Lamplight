@@ -74,12 +74,12 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Brain families and file types](#brain-families-and-file-types) (36)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (85)
-- [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (25)
-- [Server and API](#server-and-api) (57)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (53)
+- [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (26)
+- [Server and API](#server-and-api) (59)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (54)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (25)
-- [Other](#other) (61)
+- [Other](#other) (62)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -310,6 +310,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0256 vulkan-q2_kv-dmmv | Vulkan vector products for q2_kv and q3_0 (on) | - | on | - | Vulkan | tests only (no card noted) | Strata | in 50 + next |
 | 0447 sparse-quant-kv | sparse attention over a quantized chat memory (GGML_CUDA_SPARSE_QUANT_KV=1; Vulkan with 0445) | `GGML_CUDA_SPARSE_QUANT_KV=1` | off | - | all | card (partly; note says some is unmeasured) | upstream #33682, #34421 | next only |
 | 0484 one-kv-head-split | split mode tensor with a single key/value head (on, a fix) | `--split-mode` | on | - | all | tests only (no card noted) | Lamplight | next only |
+| 0524 kv-one-buffer | chat memory past a card's limit for one buffer | - | ? | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 
 ## Server and API
 
@@ -372,6 +373,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0509 guppi-own-step-hy4 | on by default; LLAMA_GUPPI_CUDA_BORROW=1 borrows again. Hy4.1 flash joins 0422's list: on a CUDA card with the experts in RAM it reads... | `LLAMA_GUPPI_CUDA_BORROW=1` | on | - | all | card | Lamplight | not in a commit (notes only) |
 | 0518 guppi-vk-pin-cap | GUPPI counts the pinning cap on Vulkan too | `LLAMA_GUPPI_VK_PIN_CAP=0` | off (its key turns it on) | - | Vulkan | tests only (no card noted) | Lamplight | next only |
 | 0520 guppi-vk-tight | Vulkan off coopmat2 with a small spare when RAM is short of the experts | `LLAMA_GUPPI_VK_TIGHT=0`, `GGML_VK_DISABLE_COOPMAT2=1`, `GGML_VK_DISABLE_COOPMAT2`, `LLAMA_GUPPI_VK_PINNED_SPARE_MIB` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0525 guppi-split-files | GUPPI reads every file of a split brain | `LLAMA_GUPPI_SPLIT_FILES=0` | off (its key turns it on) | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
+| 0526 guppi-guesser-home | a guesser's experts go to RAM when the card is short | `LLAMA_GUPPI_GUESSER_HOME=0`, `LLAMA_GUPPI_SCRATCH_LEND_ARCHS=deepseek41`, `LLAMA_MOE_CACHE_BORROW=0` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -430,6 +433,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0504 cuda-top-k-ties | a top-k of one or two rows is the same run to run on CUDA | `GGML_CUDA_TOP_K_CUB=1` | on | - | CUDA | card | Lamplight | next only |
 | 0517 vk-host-not-device | pinned host memory never lands on the card's own memory | `GGML_VK_HOST_DEVICE_LOCAL=1` | on | - | Vulkan | card | Lamplight | next only |
 | 0519 vk-fa-no-cm2 | a lab key that keeps flash attention off coopmat2 | `GGML_VK_FA_NO_COOPMAT2=1` | off | - | Vulkan | card | Lamplight | next only |
+| 0522 sched-names-node | the scheduler names the step no backend can run | `GGML_ASSERT` | off (its key turns it on) | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
 
 ## Loading, RAM and power
 
@@ -544,6 +548,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0501 pin-live-swap | tables read back go in place without waiting for more room | `LLAMA_PIN_TEST_READ_MS` | ? | - | all | card | Lamplight | next only |
 | 0503 step-squeeze | the reading step halves at load when it would take over half of the expert cache | `LLAMA_GUPPI_STEP_SQUEEZE=0`, `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`, `LLAMA_GUPPI=0` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0507 archs-test-win-link | the Dory 2.0 test rows link on Windows (test only) | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
+| 0523 amx-grouped-out | DeepSeek V4's grouped output weight stays out of AMX memory | `--no-repack` | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 
 ## Removed patches
 

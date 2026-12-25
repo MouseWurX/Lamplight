@@ -39,6 +39,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <regex>
 #include <set>
@@ -282,7 +283,46 @@ static int64_t gguf_int(const gguf_context * g, const std::string & key, int64_t
     }
 }
 
-static guppi_brain guppi_read_brain(const std::vector<std::string> & paths) {
+// Lamplight 0525: a brain split over several files is asked for by its first one, and the loader finds the rest. GUPPI
+// read only that first file, which may hold no weights at all (DeepSeek V4.1 Flash 1214 GSQ-RCO, 5 files): it saw no
+// experts, planned "the whole brain on the card" and never sent them to RAM or turned the expert cache on
+static std::vector<std::string> guppi_all_files(const std::vector<std::string> & paths) {
+    std::vector<std::string> res;
+    auto add = [&](const std::string & path) {
+        if (std::find(res.begin(), res.end(), path) == res.end()) {
+            res.push_back(path);
+        }
+    };
+    if (env_str("LLAMA_GUPPI_SPLIT_FILES") == "0") {
+        return paths; // the old way, for an A/B
+    }
+    for (const auto & path : paths) {
+        add(path);
+        gguf_init_params ip = { /*no_alloc =*/ true, /*ctx =*/ nullptr };
+        gguf_context * g = gguf_init_from_file(path.c_str(), ip);
+        if (g == nullptr) {
+            continue; // guppi_read_brain says so
+        }
+        int n_split = 0;
+        if (const int64_t id = gguf_find_key(g, "split.count"); id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_UINT16) {
+            n_split = gguf_get_val_u16(g, id);
+        }
+        gguf_free(g);
+        std::vector<char> prefix(path.size() + 64, 0), part(path.size() + 64, 0);
+        if (n_split > 1 && llama_split_prefix(prefix.data(), prefix.size(), path.c_str(), 0, n_split) > 0) {
+            for (int i = 1; i < n_split; ++i) {
+                // a part that isn't there (a word table given by --ple from elsewhere) is the loader's to judge
+                if (llama_split_path(part.data(), part.size(), prefix.data(), i, n_split) > 0 && std::ifstream(part.data()).good()) {
+                    add(part.data());
+                }
+            }
+        }
+    }
+    return res;
+}
+
+static guppi_brain guppi_read_brain(const std::vector<std::string> & paths_given) {
+    const std::vector<std::string> paths = guppi_all_files(paths_given);
     guppi_brain b;
     std::set<int> kv_layers;
     for (size_t f = 0; f < paths.size(); ++f) {
@@ -310,7 +350,11 @@ static guppi_brain guppi_read_brain(const std::vector<std::string> & paths) {
             const std::string name = gguf_get_tensor_name(g, i);
             const uint64_t sz = gguf_get_tensor_size(g, i);
             b.bytes += sz;
-            b.tensors.emplace_back(name, sz);
+            // 0525: a word table in a later part (Qwen 4 GSQ-RCO: 21 GB) is read from the drive row by row; it stays out of the
+            // hand-set RAM count as before, so such a brain's plan is the same
+            if (f < paths_given.size() || name.find("per_layer_token_embd") == std::string::npos) {
+                b.tensors.emplace_back(name, sz);
+            }
             int il = -1;
             char rest[96] = {0};
             const bool in_blk = sscanf(name.c_str(), "blk.%d.%95s", &il, rest) == 2;
@@ -326,7 +370,8 @@ static guppi_brain guppi_read_brain(const std::vector<std::string> & paths) {
                     b.mtp_head = true;
                     b.mtp_layer = il;
                 }
-                if (r == "attn_k.weight" || r == "attn_qkv.weight" || r == "attn_kv_a_mqa.weight" || r == "attn_k_b.weight") {
+                if (r == "attn_k.weight" || r == "attn_qkv.weight" || r == "attn_kv_a_mqa.weight" || r == "attn_k_b.weight" ||
+                    r == "attn_kv.weight") { // DeepSeek V4, V4.1 (0525)
                     kv_layers.insert(il);
                 }
             }
@@ -596,10 +641,10 @@ static guppi_measure guppi_measure_at(const common_params & p, const llama_model
     guppi_add_guesser(p, n_ctx, L.main, ub, kept.ctx.get(), m);
     if (env_str("LLAMA_GUPPI_DEBUG") == "1") {
         for (size_t i = 0; i < m.need.size(); ++i) {
-            GUP_INF("measure %s n=%lld ub=%d: need %lld MiB (main %lld, ctx %lld, cmp %lld), guesser total %lld MiB\n",
+            GUP_INF("measure %s n=%lld ub=%d: need %lld MiB (main %lld, ctx %lld, cmp %lld), guesser total %lld MiB, RAM %lld MiB\n",
                     L.name().c_str(), (long long) n_ctx, ub, (long long) (m.need[i] >> 20),
                     (long long) (i < need_main.size() ? need_main[i] >> 20 : -1), (long long) (m.ctx[i] >> 20),
-                    (long long) (m.cmp[i] >> 20), (long long) m.extra_mib);
+                    (long long) (m.cmp[i] >> 20), (long long) m.extra_mib, (long long) (m.host_need >> 20));
         }
     }
     if (tiers_old.empty()) {
@@ -1027,10 +1072,17 @@ void guppi_plan_load(common_params & p) {
     guppi_line   line;
     std::vector<int64_t> avail;
     bool have_line = false;
+    int64_t host_base = 0; // Lamplight 0524: the RAM the brain asks for at the smallest chat (its weights, most of it)
+    // whether what a chat or step works with in RAM past that is over the free RAM (what the card can't run runs there)
+    auto host_over = [&](const guppi_measure & m) {
+        return on_card && ram_avail >= 0 &&
+               (double) (m.host_need - host_base)/1048576.0 > std::max(0.0, ram_avail - env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072));
+    };
 
     auto measure_line = [&]() {
         const guppi_measure a = guppi_measure_at(p, mp, na, sharp, ub);
         const guppi_measure c = guppi_measure_at(p, mp, nb, sharp, ub);
+        host_base = a.host_need;
         avail.clear();
         if (on_card) {
             have_line = guppi_fit_line(a, na, c, nb, line);
@@ -1105,7 +1157,12 @@ void guppi_plan_load(common_params & p) {
         // 140 with MTP, where the 64K floor had sent its experts to RAM)
         const int64_t whole_min0 = std::min<int64_t>(chat_floor, (int64_t) env_num("LLAMA_GUPPI_WHOLE_CHAT_MIN", 32768) * n_seq);
         const int64_t whole_min  = shelf ? target : whole_min0; // with the shelf: the most room to move, the native chat with the experts in RAM lent its unused part
-        const bool fits_all = guppi_fits(guppi_predict(line, layouts.back(), whole_min, b.n_kv_layers), minus_spare(avail), 0); // 0476
+        // Lamplight 0524: experts the card refuses (a table past its limit for one buffer) were measured in RAM already, so
+        // the brain only looks like it fits whole (a hand-set -ngl leaves layers in RAM on purpose)
+        double on_cards = 0;
+        for (const double v : line.base) { on_cards += v; }
+        const bool fits_all = (p.n_gpu_layers >= 0 || on_cards >= (double) b.exps_bytes) &&
+                              guppi_fits(guppi_predict(line, layouts.back(), whole_min, b.n_kv_layers), minus_spare(avail), 0); // 0476
         if (!fits_all) {
             experts_home = true;
             // the first free entry of the padded list (arg.cpp pads it for the fit), keeping the end marker
@@ -1220,6 +1277,32 @@ void guppi_plan_load(common_params & p) {
             if (!have_line) {
                 GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain couldn't be measured with its experts in RAM\n");
                 return;
+            }
+            // Lamplight 0526: a mixture-of-experts guesser with a file of its own goes home too when it leaves the card no room for
+            // the chat floor and the expert cache's floor (DeepSeek V4.1 Flash's DSpark helper, 8.1 GB of which 6.9 GB experts,
+            // on a 12 or 16 GB card: 4096 tokens of chat, no expert cache, and --fit moved the brain's layers to RAM). The
+            // processor runs its experts then. LLAMA_GUPPI_GUESSER_HOME=0: it stays on the card. Unproven on a card so far
+            if (p.speculative.has_dft() && p.speculative.draft.tensor_buft_overrides.empty() && !split_tensor &&
+                env_str("LLAMA_GUPPI_GUESSER_HOME") != "0") {
+                const guppi_brain d     = guppi_read_brain(p.speculative.draft.mparams.get_paths());
+                const double      d_mib = (double) d.exps_bytes/1048576.0;
+                const auto        homes = guppi_layouts_for(b, chat_floor, false, floor_f16, false);
+                const double      room  = std::min<double>((double) b.exps_bytes, card_total/4.0);
+                if (d.ok && d.exps_bytes > 0 && !homes.empty() &&
+                    (ram_avail < 0 || ram_avail - env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072) > d_mib) &&
+                    !guppi_fits(guppi_predict(line, homes.back(), chat_floor, b.n_kv_layers), avail, room)) {
+                    p.speculative.draft.tensor_buft_overrides = { llm_ffn_exps_cpu_override(), { nullptr, nullptr } };
+                    if (ram_avail >= 0) {
+                        ram_avail -= d_mib; // what is left for the main brain's experts
+                    }
+                    notes.push_back("the guesser's experts (" + std::to_string((int64_t) d_mib) + " MiB) go to RAM and the processor runs them: "
+                                    "on the card they leave no room for the chat and the expert cache (LLAMA_GUPPI_GUESSER_HOME=0 keeps them there)");
+                    measure_line();
+                    if (!have_line) {
+                        GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain couldn't be measured with the guesser's experts in RAM\n");
+                        return;
+                    }
+                }
             }
         }
     } else if (experts_by_hand) {
@@ -1449,7 +1532,28 @@ void guppi_plan_load(common_params & p) {
     int64_t guesser_mib = 0;
     int64_t guesser_shared_mib = 0;
     for (int tries = 0; tries < 3; ++tries) {
-        const guppi_measure m = guppi_measure_at(p, mp, n, pick, ub);
+        guppi_measure m = guppi_measure_at(p, mp, n, pick, ub);
+        // Lamplight 0524: a chat the card has room for can still be past its limit for one buffer (Vulkan's
+        // maxStorageBufferRange), and then no context can be made at it: the biggest halving that works
+        if (!m.ok && on_card) {
+            for (int64_t nn = round_down(n/2, 1024); nn >= 4096; nn = round_down(nn/2, 1024)) {
+                guppi_layout Ln = pick;
+                if (!pick.rings.empty()) {
+                    for (const auto & c : guppi_layouts_for(b, nn, turbo, floor_f16, tiers_ok)) {
+                        if (c.main == pick.main && c.rings.size() == pick.rings.size()) { Ln = c; break; }
+                    }
+                }
+                const guppi_measure mm = guppi_measure_at(p, mp, nn, Ln, ub);
+                if (mm.ok) {
+                    notes.push_back("the card can't hold the chat memory of " + std::to_string(n) + " tokens in its buffers; chat made smaller");
+                    m       = mm;
+                    n       = nn;
+                    pick    = Ln;
+                    stretch = 1.0;
+                    break;
+                }
+            }
+        }
         guesser_mib = m.extra_mib;
         guesser_shared_mib = m.shared_mib;
         if (!m.ok || (on_card && m.need.size() != avail.size())) {
@@ -1463,7 +1567,7 @@ void guppi_plan_load(common_params & p) {
         } else {
             need = { (double) m.host_need };
         }
-        if (guppi_fits(need, avail, cache_floor)) {
+        if (guppi_fits(need, avail, cache_floor) && !host_over(m)) {
             break;
         }
         stretch = 1.0;
@@ -1627,6 +1731,12 @@ void guppi_plan_load(common_params & p) {
             if (!guppi_fits(need, avail, cache_floor) || sum - need0 > share) {
                 notes.push_back("reading step " + std::to_string(u) + " not taken: it needs " + std::to_string((int64_t) ((sum - need0)/1048576.0)) +
                                 " MiB more working memory" + (sum - need0 > share ? " (over the step share)" : " (no room)"));
+                break;
+            }
+            // Lamplight 0524: steps the card can't run (past its limit for one buffer) work in RAM; they must fit there
+            if (host_over(m)) {
+                notes.push_back("reading step " + std::to_string(u) + " not taken: it needs " + std::to_string((m.host_need - host_base) >> 20) +
+                                " MiB of working memory in RAM (no room)");
                 break;
             }
             ub_max = u;
