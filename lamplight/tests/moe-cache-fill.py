@@ -3,7 +3,8 @@
 # still free after the weights and the chat memory, less a spare. The stand-in card (ggml-rpc-server) says it has this
 # machine's free memory, so a spare of 0 grows the cache and a spare bigger than any machine keeps the size asked for.
 # It checks that the cache grows, the words stay a plain run's, and a huge spare keeps the size. 0072: the first
-# reserve measures the working memory and, on a card with no room left for it, shrinks the cache by that much.
+# reserve measures the working memory and, on a card with no room left for it, shrinks the cache by that much. 0536: a brain
+# whose experts have no fast batch kernel on CUDA leaves the scratch of such a read free too (needs llama-quantize).
 #   python3 lamplight/tests/moe-cache-fill.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-cache-fill.py <llama.cpp checkout, built> [work folder]')
@@ -63,9 +64,9 @@ def check(name, ok, why=''):
     global fails
     print(('PASS ' if ok else 'FAIL ') + name + (f' ({why})' if why and not ok else ''))
     fails += not ok
-def serve(tag, env, extra=(), port=50282):
+def serve(tag, env, extra=(), port=50282, model=None):
     log = os.path.join(WORK, f'{tag}.log')
-    p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, '--rpc', f'127.0.0.1:{RPORT}', '-ngl', '99', '--n-cpu-moe', '4',
+    p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', model or brain, '--rpc', f'127.0.0.1:{RPORT}', '-ngl', '99', '--n-cpu-moe', '4',
                           '--moe-cache-mib', '24', '--moe-cache-cpu-share', '0', '-c', '4096', '-np', '1', '-t', '2',
                           '-b', '2048', '-ub', '64', '--port', str(port), '-lv', '4', '--no-warmup', *extra],
                          stdout=subprocess.DEVNULL, stderr=open(log, 'w'),
@@ -127,6 +128,22 @@ try:
     hn, hnerr = serve('fill-halve-off', {'LLAMA_MOE_CACHE_FILL': '1', 'LLAMA_MOE_CACHE_FILL_SPARE_MIB': '0', 'LLAMA_MOE_CACHE_FILL_TEST_FREE_MIB': '0'},
                       ('-ub', '2048', '--moe-cache-mib', '2'))
     check('0503: without the key the step stays', 'reading step 2048 ->' not in hnerr and re.search(r'doesn.t fit beside the cache', hnerr) is not None, hnerr[-600:])
+    # Lamplight 0536: TQ1_0, like IQ1_M, has no batch kernel on CUDA. The stand-in card is not CUDA, so the key turns the count on
+    slow = os.path.join(WORK, 'moe-wide-tq1.gguf')
+    if not os.path.exists(slow):
+        subprocess.run([os.path.join(BIN, 'llama-quantize'), brain, slow, 'TQ1_0'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    full = {'LLAMA_MOE_CACHE_FILL': '1', 'LLAMA_MOE_CACHE_FILL_SPARE_MIB': '0', 'LLAMA_MOE_CACHE_FILL_TEST_FREE_MIB': '0'}
+    def shrunk(e):
+        m = re.search(r'the working memory \((\d+) MiB\) doesn.t fit beside the cache, so the cache shrinks from (\d+) to (\d+) MiB', e)
+        return [int(x) for x in m.groups()] if m else [0, 0, 0]
+    n0, e0 = serve('slow-off', full, ('-ub', '512'), model=slow)
+    n1, e1 = serve('slow-on', {**full, 'LLAMA_MOE_CACHE_FILL_SCRATCH': '1'}, ('-ub', '512'), model=slow)
+    want = (512*4*(256 + 512)*4 + 2*512*4*4 + (256*512 + 512*(256 + 512))*2) / 1048576
+    check('0536: experts without a fast batch kernel: the fill leaves their scratch too, same words',
+          'leaves' not in ''.join(x for x in e0.splitlines() if 'cache fill' in x) and shrunk(e1)[0] > 0 and abs(shrunk(e1)[0] - shrunk(e0)[0] - want) <= 1.5
+          and n0 == n1 and not any(w.startswith('ERROR') for w in n0), f'{shrunk(e0)} {shrunk(e1)} want +{want:.1f}')
+    _, e2 = serve('fast-on', {**full, 'LLAMA_MOE_CACHE_FILL_SCRATCH': '1'}, ('-ub', '512'))
+    check('0536: experts with a fast batch kernel: nothing more is left', shrunk(e2) == shrunk(serr) and shrunk(e2)[0] > 0, f'{shrunk(serr)} {shrunk(e2)}')
     kept, kerr = serve('fill-kept', {'LLAMA_MOE_CACHE_FILL': '1', 'LLAMA_MOE_CACHE_FILL_SPARE_MIB': '100000000'})
     check('a spare bigger than the card keeps the size asked for, same words', 'MoE cache fill: no more card memory free' in kerr and kept == plain, kerr[-400:])
 finally:

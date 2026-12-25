@@ -1944,6 +1944,16 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after the plan with the experts home is measured: sets `speculative.draft.tensor_buft_overrides`, takes them off `ram_avail`, measures again. Never with hand-set `-otd`, `--cpu-moe-draft` or `-sm tensor`.
 - **Re-check on rebase:** `common_base_params_to_speculative` still hands the draft its own overrides.
 
+### 0536-fill-slow-scratch: the filled cache leaves the scratch of experts without a fast batch kernel
+- **Where:** `src/llama-context.cpp` `moe_slow_type`, `moe_slow_scratch`, `moe_slow_scratch_on` (above the constructor), used in `sched_reserve`'s `measure_fill` (0072). The scratch itself: `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_cuda_mul_mat_id`, the path that syncs (`src1_sorted`, `dst_sorted`), then `ggml_cuda_mul_mat_cublas`.
+- **Rebase:** keep `moe_slow_type` in step with `ggml_cuda_should_use_mmq` (`ggml-cuda/mmq.cu`).
+- **Not covered:** a borrowed read (0048) with a step bigger than the measured one takes more of this scratch; GUPPI's own spare holds it (1533 MiB at 16 GB for this brain).
+- **Tests:** `lamplight/tests/moe-cache-fill.py` (0536 rows, TQ1_0 experts).
+
+### 0537-guppi-guesser-share: no guesser file when most experts can't be on the card
+- **Where:** `tools/server/server-guppi.cpp`, right before 0526's block (clears `p.speculative.types` and `p.speculative.draft.mparams`, measures again).
+- **Tests:** `lamplight/tests/dsv41-guppi.py` (0537 rows).
+
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
 - **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.

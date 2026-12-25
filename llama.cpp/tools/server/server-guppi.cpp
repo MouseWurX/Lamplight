@@ -1278,6 +1278,33 @@ void guppi_plan_load(common_params & p) {
                 GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain couldn't be measured with its experts in RAM\n");
                 return;
             }
+            // Lamplight 0537: no guesser from a file of its own while most of the brain's experts can't be on the card: every
+            // guessed word the brain checks reads its experts from RAM too, and the guesser takes room from the expert cache
+            // (0342's rule for the MTP head, with its share). DeepSeek V4.1 Flash with its DSpark helper on a 3090 held to 16 GB
+            // (Models, Dec 25, expert cache off in those rows): 12.8/9.8/9.8 tok/s, without it (cache on) 18.6/19.2/17.0; Hy4.1
+            // flash's DFly helper lost at 16 GB too. LLAMA_GUPPI_GUESSER_RAM_SHARE (default 0.5) sets the share; 0 keeps it
+            if (p.speculative.has_dft() && !split_tensor && b.exps_bytes > 0) {
+                double room = 0; // all of the free card, before the chat: the most the experts could get
+                for (const int64_t v : avail) {
+                    room += (double) v;
+                }
+                const double share     = std::min(1.0, room / (double) b.exps_bytes);
+                const double share_min = env_num("LLAMA_GUPPI_GUESSER_RAM_SHARE", 0.5);
+                if (share_min > 0 && share < share_min) {
+                    p.speculative.types         = { COMMON_SPECULATIVE_TYPE_NONE };
+                    p.speculative.draft.mparams = {};
+                    char buf[64];
+                    snprintf(buf, sizeof(buf), "%.0f%%", 100.0*share);
+                    notes.push_back(std::string("the guesser is left out: at most ") + buf + " of the experts fit the card, each guessed word "
+                                    "checked reads the rest from RAM, and its room goes to the expert cache (LLAMA_GUPPI_GUESSER_RAM_SHARE=0 keeps it)");
+                    GUP_WRN("LLAMA_GUPPI: %s\n", notes.back().c_str());
+                    measure_line();
+                    if (!have_line) {
+                        GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain couldn't be measured without the guesser\n");
+                        return;
+                    }
+                }
+            }
             // Lamplight 0526: a mixture-of-experts guesser with a file of its own goes home too when it leaves the card no room for
             // the chat floor and the expert cache's floor (DeepSeek V4.1 Flash's DSpark helper, 8.1 GB of which 6.9 GB experts,
             // on a 12 or 16 GB card: 4096 tokens of chat, no expert cache, and --fit moved the brain's layers to RAM). The

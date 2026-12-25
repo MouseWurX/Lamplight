@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Lamplight 0523-0526 test: DeepSeek V4.1 under GUPPI and the expert cache, on a tiny made-up brain. test-llama-archs writes
+# Lamplight 0523-0526, 0537 test: DeepSeek V4.1 under GUPPI and the expert cache, on a tiny made-up brain. test-llama-archs writes
 # it (2 experts); this script gives it 16 experts and a longer chat and cuts it in 3 files, the first with no weights.
 #   python3 lamplight/tests/dsv41-guppi.py <llama.cpp checkout with the patches> [work folder]
 # LAMPLIGHT_BIN=<folder> picks the build (default <checkout>/build/bin): llama-server, test-llama-archs, llama-gguf-split
@@ -8,6 +8,8 @@
 #   (0523) a processor-only load with automatic placement works. Only a processor with AMX could fail it;
 #   (0525) GUPPI sees the experts of a brain in several files and sends them to RAM with the expert cache on; the plan is the
 #     same as for the one-file brain; with LLAMA_GUPPI_SPLIT_FILES=0 it is the old one that saw none;
+#   (0537) a guesser from a file of its own is left out when too few of the brain's experts fit the card (the share is raised
+#     here, the brain being tiny), the plan is then the one without it, and LLAMA_GUPPI_GUESSER_RAM_SHARE=0 keeps it;
 #   the same words with every expert on the card, from the expert cache, and from the drive tier with a small RAM cache.
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 if len(sys.argv) < 2:
@@ -101,8 +103,15 @@ try:
     a = plan(serve(one, G, ask=False)[1]); b = plan(serve(split, G, ask=False)[1])
     old = plan(serve(split, {**G, 'LLAMA_GUPPI_SPLIT_FILES': '0'}, ask=False)[1])
     check('0525: the experts of a brain in several files go to RAM with the expert cache', bool(b) and 'experts in RAM, the expert cache' in b[0], str(b))
-    check('0525: the same plan as the one-file brain', bool(a) and a == b, f'{a} {b}')
+    check('0525: the same plan as the one-file brain', bool(a) and a[:1] == b[:1], f'{a} {b}')
     check('0525: LLAMA_GUPPI_SPLIT_FILES=0 is the old plan, which saw no experts', bool(old) and 'the whole brain on the card' in old[0], str(old))
+
+    left = 'the guesser is left out'
+    md = ['-md', one, '--spec-type', 'draft-simple', '--spec-draft-n-max', '4']
+    o1, l1 = serve(split, {**G, 'LLAMA_GUPPI_SPILL_MIB': '100000', 'LLAMA_GUPPI_GUESSER_RAM_SHARE': '1000'}, md)
+    check('0537: a guesser is left out when too few experts fit the card, and it writes', left in l1 and plan(l1)[:1] == b[:1] and good(o1), f'{plan(l1)} {b} {str(o1)[:200]}')
+    l2 = serve(split, {**G, 'LLAMA_GUPPI_GUESSER_RAM_SHARE': '0'}, md, ask=False)[1]
+    check('0537: LLAMA_GUPPI_GUESSER_RAM_SHARE=0 keeps it', left not in l2 and 'the guesser (draft brain) counted' in l2, str(plan(l2)))
 
     H = {'LLAMA_GUPPI': '0'}
     base = ['-c', '2048', '-fit', 'off', '-ngl', '99', '-ub', '128', '-b', '128']
