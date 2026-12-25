@@ -1885,6 +1885,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `get_slot_map`'s rule for which batches read a group from its slots; `sl_fit_tokens` must follow it.
 - **Tests:** `lamplight/tests/moe-scratch-lend.py` "few slots" rows.
 
+### 0533-moe-fill-async: CUDA copies missing experts next to the other kernels
+
+- **What:** `GGML_CUDA_MOE_FILL_ASYNC=1` (off). `lamplight_moe_fill` (0366) runs on a side stream; the main stream waits per bank.
+- **Where:** `ggml/src/ggml-cuda/moe-plan.{cu,cuh}` `ggml_cuda_moe_async` (stream, `fork` event, one `done` event for each open copy), `_join`, `_join_banks`, `_reads`, `_miss`, `moe_async_needs`; `ggml_cuda_moe_fill` launches there. `common.cuh`: `moe_async` in `ggml_backend_cuda_context`, `miss` / `miss_pass` in `ggml_cuda_mm_fusion_args_device`. `mmvq.cu`: `mul_mat_vec_q` returns early for the experts of the other pass; `ggml_cuda_mul_mat_vec_q` launches pass 1, waits for the banks, launches pass 2 with the same launch parameters. `ggml-cuda.cu`: `ggml_cuda_moe_async_can_split`, the join before `ggml_cuda_try_fuse`, the assert after it, the join at the end of the graph; `ggml_cuda_moe_fill_hoist` in `ggml_backend_cuda_graph_optimize`.
+- **Mind:** a new fusion that starts before a node that reads a bank must wait for that bank's copy (the assert catches it). A captured chunk (CUDA graphs cut in chunks) does not end while a copy is open. HIP and MUSA keep the old way.
+- **Rebase:** upstream has its own version in `internal-ops.cu`; ours stays while the plan (0366) is ours.
+
 ### 0516-guppi-lend-nano-vk: Mistral 5 Nano lends its reading memory on Vulkan too
 - **Where:** `tools/server/server-guppi.cpp` the 0513 block (`lend_archs`, one list for both backends).
 - **Key:** 0513's. **Words:** same.
