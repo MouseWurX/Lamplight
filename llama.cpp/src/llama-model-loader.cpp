@@ -1968,7 +1968,10 @@ bool llama_model_loader::load_all_data(
             f->read_raw(cur->data, n_size);
             n_stream_host += n_size;
         } else {
-            const size_t chunk = std::min<size_t>(n_size, LLAMA_DIRECT_IO_BUFFER_SIZE);
+            // Lamplight 0523: the processor's repacked and AMX memory only take a weight in one piece
+            ggml_backend_dev_t buf_dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(cur->buffer));
+            const bool whole = buf_dev != nullptr && ggml_backend_dev_type(buf_dev) == GGML_BACKEND_DEVICE_TYPE_CPU;
+            const size_t chunk = whole ? n_size : std::min<size_t>(n_size, LLAMA_DIRECT_IO_BUFFER_SIZE);
             if (stream_buf.size() < chunk) {
                 stream_buf.resize(chunk);
             }

@@ -1919,12 +1919,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 
 ### 0523-amx-grouped-out: DeepSeek V4's grouped output weight stays out of AMX memory
 - **Where:** `src/llama-arch.cpp` `LLM_TENSOR_ATTN_OUT_A` has `src1_noncont`; `src/llama-model-loader.cpp` `buft_for_tensor` honors it for that tensor in every architecture (0080 and 0490 list architectures for `attn_k_b`, `attn_v_b`).
+- **Loader:** `src/llama-model-loader.cpp` `stream_read` (0200) sends a weight in one piece to a buffer that belongs to the processor (AMX, repacked).
 - **Graphs:** `src/models/deepseek4.cpp`, `deepseek41.cpp`, `dflash.cpp`: `ggml_mul_mat(layer.wo_a, permuted rows)`.
 - **Re-check on rebase:** drop it if AMX learns strided src1 (`ggml/src/ggml-cpu/amx/amx.cpp` `supports_op`).
 - **Tests:** `lamplight/tests/dsv41-guppi.py`, first row (only fails without the fix on a processor with AMX).
 
 ### 0524-kv-one-buffer: chat memory past a card's limit for one buffer
-- **Where:** `src/llama-kv-cache.cpp` `kv_can_store`, asked for each layer's K and V in the constructor, throws; `tools/server/server-guppi.cpp`: the check measure halves the chat when no context can be made at it; `host_base`, `host_over` keep the working memory in RAM of a chat or a reading step inside free RAM.
+- **Where:** `src/llama-kv-cache.cpp` `kv_can_store`, asked for each layer's K and V in the constructor, throws; `tools/server/server-guppi.cpp`: the check measure halves the chat when no context can be made at it; `on_cards` in the whole-brain test (experts measured in RAM are not on the card); `host_base`, `host_over` keep the working memory in RAM of a chat or a reading step inside free RAM.
 - **Re-check on rebase:** `cpy_k`, `cpy_v` still write with `ggml_set_rows` from F32 rows with I64 indices.
 - **Tests:** the sparse DeepSeek files of handoffs #140 on software Vulkan (`GGML_VK_VISIBLE_DEVICES=0`).
 

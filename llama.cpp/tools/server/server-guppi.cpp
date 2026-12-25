@@ -1157,7 +1157,12 @@ void guppi_plan_load(common_params & p) {
         // 140 with MTP, where the 64K floor had sent its experts to RAM)
         const int64_t whole_min0 = std::min<int64_t>(chat_floor, (int64_t) env_num("LLAMA_GUPPI_WHOLE_CHAT_MIN", 32768) * n_seq);
         const int64_t whole_min  = shelf ? target : whole_min0; // with the shelf: the most room to move, the native chat with the experts in RAM lent its unused part
-        const bool fits_all = guppi_fits(guppi_predict(line, layouts.back(), whole_min, b.n_kv_layers), minus_spare(avail), 0); // 0476
+        // Lamplight 0524: experts the card refuses (a table past its limit for one buffer) were measured in RAM already, so
+        // the brain only looks like it fits whole (a hand-set -ngl leaves layers in RAM on purpose)
+        double on_cards = 0;
+        for (const double v : line.base) { on_cards += v; }
+        const bool fits_all = (p.n_gpu_layers >= 0 || on_cards >= (double) b.exps_bytes) &&
+                              guppi_fits(guppi_predict(line, layouts.back(), whole_min, b.n_kv_layers), minus_spare(avail), 0); // 0476
         if (!fits_all) {
             experts_home = true;
             // the first free entry of the padded list (arg.cpp pads it for the fit), keeping the end marker
