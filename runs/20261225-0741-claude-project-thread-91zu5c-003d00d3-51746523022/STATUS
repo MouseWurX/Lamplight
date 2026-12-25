@@ -1,0 +1,6 @@
+booting 07:41:41
+host: cpu: AMD EPYC 9354 32-Core Processor; cores the pod sees: 128; cgroup cpu.max: none;ram: 1512 GB in the host; cgroup memory.max: none;card, PCIe gen now, gen max, width now, width max (at start, idle): NVIDIA L40S, 1, 4, 16, 16;host to card copy: no bandwidth tool on this pod;
+kit-hy4 07:41:41
+h4-setup 07:41:41
+h4-ram-175g-disk-188g 07:42:00
+h4-building 07:42:00
