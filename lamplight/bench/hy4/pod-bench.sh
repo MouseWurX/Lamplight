@@ -16,6 +16,7 @@
 #       run it before kc and kv, which then pass within 1.5 times of it (0510)
 #   n1  g1 with one chat slot, as u1 runs     s5  g1 reading in steps of 512: what a bigger expert cache gives to writing
 #   sl  g1 with the reading memory lent to the expert cache while writing (0511)     vl  v1 with the same
+#   g0  g1 without that lending, which GUPPI turns on by itself since 0514 (0521)     v0  v1 without it
 #   v2  v1 leaving only 512 MiB for the Vulkan driver's share (0392 found that share on Windows)
 #   vi  v2 without in-place long reads     vg  v2 without the lookup in the graph: which of them hangs the card in v2's
 #       start-up read (run 4, a bigger expert cache than v1's) (0512)
@@ -183,6 +184,8 @@ for r in $H4_ROWS; do
   n1) run n1 "$LC" "LLAMA_GUPPI=1" -lv 4 -np 1 ;;
   s5) run s5 "$LC" "LLAMA_GUPPI=1" -lv 4 -ub 512 ;;
   sl) run sl "$LC" "LLAMA_GUPPI=1 LLAMA_MOE_CACHE_SCRATCH=1" -lv 4 ;;
+  g0) run g0 "$LC" "LLAMA_GUPPI=1 LLAMA_GUPPI_SCRATCH_LEND=0" -lv 4 ;;
+  v0) run v0 "$LV" "LLAMA_GUPPI=1 LLAMA_GUPPI_SCRATCH_LEND=0" -lv 4 ;;
   vl) run vl "$LV" "LLAMA_GUPPI=1 LLAMA_MOE_CACHE_SCRATCH=1" -lv 4 ;;
   d7) guess d7 "$LC" 7 ;;
   d3) guess d3 "$LC" 3 ;;
