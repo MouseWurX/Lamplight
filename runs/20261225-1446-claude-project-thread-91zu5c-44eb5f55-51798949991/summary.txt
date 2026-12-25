@@ -2,8 +2,10 @@ RUNNING hy4 44eb5f5 next to llama.cpp 3eb48dc NVIDIA L40S, 580.196.11, 46068 MiB
 row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
 g1   Lamplight CUDA, GUPPI                  23.0/24.7/21.8         435 / 706            17       44424 MiB, 46068 MiB MemAvailable: 1980543132 kB
 ga   g1, misses copied next to the kernels  23.1/24.6/21.9         438 / 710            13       44424 MiB, 46068 MiB MemAvailable: 1968400984 kB
+v1   Lamplight Vulkan, GUPPI                15.7/15.8/15.1         228 / 302            59       41672 MiB, 46068 MiB MemAvailable: 1917873068 kB
 u1   llama.cpp, its own expert cache        25.5/26.9/24.4         474 / 747            29       43854 MiB, 46068 MiB MemAvailable: 1924950352 kB
 words ga next to g1: all the same
+words v1 next to g1: different on a, b, c
 words u1 next to g1: different on a, b, c
 g1: .402.975 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 984 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13920 MiB room on the card(s) after a 1024 MiB margin; planned in 3215 ms
 g1: 2.03.229.093 I llama_moe_cache: ubatch <= 8: hits = 684183, misses = 393899 (0 on the CPU), hit rate = 63.46%, uploaded = 834189.70 MiB
@@ -11,6 +13,10 @@ g1: 0.15.054.110 I impl:      CUDA0 MoE cache size =  4213.20 MiB for 46017.00 M
 ga: .742.075 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 984 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 13920 MiB room on the card(s) after a 1024 MiB margin; planned in 3524 ms
 ga: 1.58.906.013 I llama_moe_cache: ubatch <= 8: hits = 684183, misses = 393899 (0 on the CPU), hit rate = 63.46%, uploaded = 834189.70 MiB
 ga: 0.12.036.626 I impl:      CUDA0 MoE cache size =  4213.20 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
+v1: 300.862 I guppi: hy_v4_flash: chat 65536 tokens (native 1048576) at q8_0, about 1368 MiB; reading step 2048; experts in RAM, the expert cache fills the rest of the card (at least 0 MiB); 14309 MiB room on the card(s) after a 1024 MiB margin; planned in 2139 ms
+v1: 4.05.193.646 I llama_moe_cache: ubatch <= 8: hits = 455442, misses = 621480 (0 on the CPU), hit rate = 42.29%, uploaded = 1324182.62 MiB
+v1: 0.31.782.597 I impl:    Vulkan0 MoE cache size =  1288.90 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
+v1: 0.31.378.311 W llama_ram_register: !!! LLAMA_MOE_REGISTER_RAM NOT USED: Vulkan0 can't register host memory
 u1: 2.05.810.440 I llama_moe_cache: ubatch <= 8: hits = 681710, misses = 395232 (0 on the CPU), hit rate = 63.30%, uploaded = 837388.44 MiB
 u1: 0.28.571.452 I impl:      CUDA0 MoE cache size =  4175.43 MiB for 46017.00 MiB of host experts, 0% of the misses on the CPU
 pg what the card does for a word, g1
@@ -19,4 +25,5 @@ pu what the card does for a word, u1
    python3: can't open file '/workspace/w/kit-hy4/kernels.py': [Errno 2] No such file or directory
 g1: graphs kept from word to word 1617
 ga: graphs kept from word to word 1617
+v1: graphs kept from word to word 1616
 u1: graphs kept from word to word 1616
