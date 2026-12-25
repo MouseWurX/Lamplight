@@ -1913,6 +1913,30 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `GGML_VK_DISABLE_COOPMAT2` must still be read at device creation (`ggml_vk_get_device`, `ggml_vk_print_gpu_info`); anything new that makes the card before GUPPI's plan turns 0520 into a note only.
 - **Tests:** `lamplight/tests/guppi.py` 0520 row; npc Nano Vulkan check.
 
+### 0522-sched-names-node: the scheduler names the step no backend can run
+- **Where:** `ggml/src/ggml-backend.cpp` `ggml_backend_sched_require_backend`, called from pass 4 of `ggml_backend_sched_split_graph` in place of its two asserts.
+- **Re-check on rebase:** any new `GGML_ASSERT(*cur_backend_id != -1)` in pass 4.
+
+### 0523-amx-grouped-out: DeepSeek V4's grouped output weight stays out of AMX memory
+- **Where:** `src/llama-arch.cpp` `LLM_TENSOR_ATTN_OUT_A` has `src1_noncont`; `src/llama-model-loader.cpp` `buft_for_tensor` honors it for that tensor in every architecture (0080 and 0490 list architectures for `attn_k_b`, `attn_v_b`).
+- **Loader:** `src/llama-model-loader.cpp` `stream_read` (0200) sends a weight in one piece to a buffer that belongs to the processor (AMX, repacked).
+- **Graphs:** `src/models/deepseek4.cpp`, `deepseek41.cpp`, `dflash.cpp`: `ggml_mul_mat(layer.wo_a, permuted rows)`.
+- **Re-check on rebase:** drop it if AMX learns strided src1 (`ggml/src/ggml-cpu/amx/amx.cpp` `supports_op`).
+- **Tests:** `lamplight/tests/dsv41-guppi.py`, first row (only fails without the fix on a processor with AMX).
+
+### 0524-kv-one-buffer: chat memory past a card's limit for one buffer
+- **Where:** `src/llama-kv-cache.cpp` `kv_can_store`, asked for each layer's K and V in the constructor, throws; `tools/server/server-guppi.cpp`: the check measure halves the chat when no context can be made at it; `on_cards` in the whole-brain test (experts measured in RAM are not on the card); `host_base`, `host_over` keep the working memory in RAM of a chat or a reading step inside free RAM.
+- **Re-check on rebase:** `cpy_k`, `cpy_v` still write with `ggml_set_rows` from F32 rows with I64 indices.
+- **Tests:** the sparse DeepSeek files of handoffs #140 on software Vulkan (`GGML_VK_VISIBLE_DEVICES=0`).
+
+### 0525-guppi-split-files: GUPPI reads every file of a split brain
+- **Where:** `tools/server/server-guppi.cpp` `guppi_all_files`, used by `guppi_read_brain`; a word table in a later part stays out of the hand-set RAM count (`b.tensors`). `attn_kv.weight` (DeepSeek V4) counts as a layer with chat memory.
+- **Tests:** `lamplight/tests/dsv41-guppi.py`.
+
+### 0526-guppi-guesser-home: a guesser's experts go to RAM when the card is short
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after the plan with the experts home is measured: sets `speculative.draft.tensor_buft_overrides`, takes them off `ram_avail`, measures again. Never with hand-set `-otd`, `--cpu-moe-draft` or `-sm tensor`.
+- **Re-check on rebase:** `common_base_params_to_speculative` still hands the draft its own overrides.
+
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
 - **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.

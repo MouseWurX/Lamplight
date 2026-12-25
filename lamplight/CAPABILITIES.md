@@ -74,12 +74,12 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Brain families and file types](#brain-families-and-file-types) (36)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (81)
-- [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (25)
-- [Server and API](#server-and-api) (55)
-- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (51)
+- [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (26)
+- [Server and API](#server-and-api) (57)
+- [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (52)
 - [Loading, RAM and power](#loading-ram-and-power) (13)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (26)
-- [Other](#other) (63)
+- [Other](#other) (64)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -306,6 +306,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0256 vulkan-q2_kv-dmmv | Vulkan vector products for q2_kv and q3_0 (on) | - | on | - | Vulkan | tests only (no card noted) | Strata | in 50 + next |
 | 0447 sparse-quant-kv | sparse attention over a quantized chat memory (GGML_CUDA_SPARSE_QUANT_KV=1; Vulkan with 0445) | `GGML_CUDA_SPARSE_QUANT_KV=1` | off | - | all | card (partly; note says some is unmeasured) | upstream #33682, #34421 | next only |
 | 0484 one-kv-head-split | split mode tensor with a single key/value head (on, a fix) | `--split-mode` | on | - | all | tests only (no card noted) | Lamplight | next only |
+| 0524 kv-one-buffer | chat memory past a card's limit for one buffer: a smaller chat, no crash | - | on | - | Vulkan | tests only (no card noted) | Lamplight | next only |
 
 ## Server and API
 
@@ -368,6 +369,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0518 guppi-vk-pin-cap | GUPPI counts the pinning cap on Vulkan too | `LLAMA_GUPPI_VK_PIN_CAP=0` | on (GUPPI, Windows) | - | Vulkan | tests only (no card noted) | Lamplight | next only |
 | 0519 vk-fa-no-cm2 | lab key: flash attention off coopmat2 on Vulkan | `GGML_VK_FA_NO_COOPMAT2=1` | off (its key turns it on) | - | Vulkan | card (no gain) | Lamplight | next only |
 | 0520 guppi-vk-tight | GUPPI turns coopmat2 off with a 1024 MiB spare on Vulkan when RAM is short of the experts | `LLAMA_GUPPI_VK_TIGHT=0` | on (GUPPI) | - | Vulkan | card | Lamplight | next only |
+| 0525 guppi-split-files | GUPPI reads every file of a split brain | `LLAMA_GUPPI_SPLIT_FILES=0` | on (GUPPI) | - | all | tests only (no card noted) | Lamplight | next only |
+| 0526 guppi-guesser-home | a guesser's experts go to RAM when the card is short | `LLAMA_GUPPI_GUESSER_HOME=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -424,6 +427,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0467 vk-gdn-cm2-v2 | llama.cpp's newer delta-net shader for RTX cards | `GGML_VK_GDN_CM2_V2=1` | off | - | Vulkan | card | upstream #32860 | not in a commit (notes only) |
 | 0475 share-work-vulkan | GUPPI turns 0466 on for Qwen 4 with MTP on Vulkan | `LLAMA_GUPPI_SHARE_WORK=0` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0517 vk-host-not-device | pinned host memory never lands on the card's own memory | `GGML_VK_HOST_DEVICE_LOCAL=1` | on | - | Vulkan | npc check pending | Lamplight | next only |
+| 0522 sched-names-node | the scheduler names the step no backend can run | - | on | - | all | tests only (no card noted) | Lamplight | next only |
 
 ## Loading, RAM and power
 
@@ -541,6 +545,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0514 guppi-lend-hy4 | GUPPI lends the reading memory for Hy4.1 flash too, on CUDA and Vulkan | `LLAMA_GUPPI_SCRATCH_LEND=0` | on (Hy4.1 flash) | - | all | card | Lamplight | next only |
 | 0516 guppi-lend-nano-vk | GUPPI lends the reading memory for Mistral 5 Nano on Vulkan too | `LLAMA_GUPPI_SCRATCH_LEND=0` | on (Mistral 5 Nano) | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
 | 0494 plain-mask-reuse | brains with plain attention masks keep their work plan from word to word with several chat slots | - | on | - | all | tests only (no card noted) | Lamplight | next only |
+| 0523 amx-grouped-out | DeepSeek V4's grouped output weight stays out of AMX memory | - | on | - | CPU | tests only (no card noted) | Lamplight | next only |
 
 ## Removed patches
 
