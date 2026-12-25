@@ -336,8 +336,13 @@ void ggml_cuda_op_top_k(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const int device = ggml_cuda_get_device();
 
 #ifdef CUB_TOP_K_AVAILABLE
-    // a single row always uses DeviceTopK if available
-    const bool bitonic_short    = nrows > 1 && ncols <= GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC;
+    // Lamplight 0504: DeviceTopK is asked for no determinism, so which of the tied values it keeps changes run to run.
+    // A lightning indexer's top-k (Mistral 5 Nano) picked other keys among ties while writing, and the same prompt gave
+    // other words from the 5th written token on (npc, iq2-22 to iq2-26). Rows go to the radix path instead, where ties
+    // go to the lowest columns, as reading many rows already did. GGML_CUDA_TOP_K_CUB=1 takes DeviceTopK again
+    static const bool cub_top_k = getenv("GGML_CUDA_TOP_K_CUB") != nullptr && atoi(getenv("GGML_CUDA_TOP_K_CUB")) != 0;
+    // a single row always uses DeviceTopK if available (with GGML_CUDA_TOP_K_CUB=1)
+    const bool bitonic_short    = (nrows > 1 || !cub_top_k) && ncols <= GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC;
 #else
     const bool bitonic_short    = ncols <= GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC;
 #endif // CUB_TOP_K_AVAILABLE
@@ -360,6 +365,10 @@ void ggml_cuda_op_top_k(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     }
 
 #ifdef CUB_TOP_K_AVAILABLE
+    if (!cub_top_k) {
+        top_k_radix_cuda(pool, src0_d, dst_d, ncols, nrows, k, stream);
+        return;
+    }
     // TODO: Assess perf of `DeviceBatchedTopK` for multi-row TopK & CCCL >= 3.5.0, re-running perf sweep of https://github.com/ggml-org/llama.cpp/pull/28713
     for (int64_t i = 0; i < nrows; i++) {
         top_k_cub(pool, src0_d + i * ncols, dst_d + i * k, ncols, k, stream);
