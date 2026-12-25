@@ -1,0 +1,10 @@
+CHECK hy4 497fa0f next to llama.cpp 3eb48dc NVIDIA L40S, 595.112.07, 46068 MiB, 8.9 - g1, ga, vf, v1, u1, pg, pa, pu
+row  engine                                 write tok/s a/b/c      read tok/s c / 16K   load s   card + RAM after load
+g1   Lamplight CUDA, GUPPI                  NOT RUN: g1: no model
+ga   g1, misses copied next to the kernels  NOT RUN: ga: no model
+vf   v1, misses copied between waits        NOT RUN: vf: no model
+v1   Lamplight Vulkan, GUPPI                NOT RUN: v1: no model
+u1   llama.cpp, its own expert cache        NOT RUN: u1: no model
+pg NOT RUN what the card does for a word, g1: no server build or no model
+pa NOT RUN what the card does for a word, ga: no server build or no model
+pu NOT RUN what the card does for a word, u1: no server build or no model

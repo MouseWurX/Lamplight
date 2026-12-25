@@ -1,0 +1,9 @@
+{
+ "kit": "hy4",
+ "commit": "497fa0f",
+ "llama.cpp": "3eb48dc",
+ "gpu": [
+  "NVIDIA L40S, 595.112.07, 46068 MiB, 8.9"
+ ],
+ "rows": {}
+}
