@@ -31,6 +31,7 @@ set(LLAMA_CORE_SOURCES
     llama-kv-cache-dsv4.cpp
     llama-memory.cpp
     llama-moe-cache.cpp
+    llama-moe-focus.cpp
     llama-live-guard.cpp
     llama-load-stream.cpp
     llama-expert-tiers.cpp

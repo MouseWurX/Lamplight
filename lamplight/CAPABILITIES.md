@@ -276,6 +276,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0511 moe-scratch-lend | the working memory only big reading steps use holds experts while writing | `LLAMA_MOE_CACHE_SCRATCH=1`, `LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB` | off (GUPPI turns it on, 0513) | - | all | card | upstream #33473 (idea) | next only |
 | 0512 moe-scratch-alias | the lent slots of 0511 count as weights, so CUDA runs them | `LLAMA_MOE_CACHE_SCRATCH=1` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0515 scratch-lend-more | small batches keep only what cached reading needs, so more of the working memory holds experts | `LLAMA_MOE_CACHE_SCRATCH=1` | off (GUPPI turns it on, 0513, 0514) | - | all | npc (5070 Ti, CUDA) | Lamplight | next only |
+| 0527 moe-focus | learn which experts carry the answers, keep those near, stop streaming the least important (lossy, Turbo only) | `LLAMA_MOE_FOCUS=1`, `LLAMA_MOE_FOCUS_LOSS`, `LLAMA_MOE_FOCUS_LEARN`, `LLAMA_MOE_FOCUS_SAVE` | off (Turbo only) | - | all | not on a card yet | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 
@@ -368,6 +369,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0518 guppi-vk-pin-cap | GUPPI counts the pinning cap on Vulkan too | `LLAMA_GUPPI_VK_PIN_CAP=0` | on (GUPPI, Windows) | - | Vulkan | tests only (no card noted) | Lamplight | next only |
 | 0519 vk-fa-no-cm2 | lab key: flash attention off coopmat2 on Vulkan | `GGML_VK_FA_NO_COOPMAT2=1` | off (its key turns it on) | - | Vulkan | card (no gain) | Lamplight | next only |
 | 0520 guppi-vk-tight | GUPPI turns coopmat2 off with a 1024 MiB spare on Vulkan when RAM is short of the experts | `LLAMA_GUPPI_VK_TIGHT=0` | on (GUPPI) | - | Vulkan | card | Lamplight | next only |
+| 0528 guppi-focus | GUPPI turns 0527 on with Turbo when the drive tier is on | `LLAMA_GUPPI_FOCUS=1`, `LLAMA_GUPPI_TURBO=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 

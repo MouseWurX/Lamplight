@@ -39,7 +39,7 @@ def serve(tag, env, ub=64, port=50252):
     p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, '--rpc', f'127.0.0.1:{RPORT}', '-ngl', '99', '--n-cpu-moe', '4',
                           '--moe-cache-mib', '24', '--moe-cache-cpu-share', '0', '-c', '4096', '-np', '1', '-t', '2',
                           '-b', '2048', '-ub', str(ub), '--port', str(port), '-lv', '4', '--no-warmup'],
-                         stdout=subprocess.DEVNULL, stderr=open(log, 'w'), env={**os.environ, 'LLAMA_MOE_CACHE_LOG_EVERY': '200', **env})
+                         stdout=subprocess.DEVNULL, stderr=open(log, 'w'), env={**os.environ, 'LLAMA_MOE_CACHE_LOG_EVERY': '200', 'LLAMA_GUPPI': '0', **env})
     for _ in range(300):
         try:
             urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=1).read(); break

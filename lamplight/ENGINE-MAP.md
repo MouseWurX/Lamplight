@@ -1913,6 +1913,17 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `GGML_VK_DISABLE_COOPMAT2` must still be read at device creation (`ggml_vk_get_device`, `ggml_vk_print_gpu_info`); anything new that makes the card before GUPPI's plan turns 0520 into a note only.
 - **Tests:** `lamplight/tests/guppi.py` 0520 row; npc Nano Vulkan check.
 
+### 0527-moe-focus: learn which experts matter, then stop streaming the others
+- **Where:** `src/llama-moe-focus.{h,cpp}` (counters on the card, the choice `llama_moe_focus_decide`, saving); `src/llama-graph.cpp` `build_moe_ffn` (the bias on the picks right before "select top n_group_used expert groups"; `build_moe_focus_counts` after `ffn_moe_weighted`) and `can_reuse` in `src/llama-graph.h`; `src/llama-context.cpp` (made after the MoE cache, `sched_reserve`, the start of `process_ubatch` and after its `graph_compute`); `src/llama-moe-cache.cpp` `focus_place`, `focus_resident`, `focus_swap`, `rc_fill`, `lru.home` in `victim`, `rc_class::stay` in `rc_victim`; `src/models/nemochonk.cpp` (no route-ahead 0351 while experts are stopped); `include/llama.h` `llama_moe_focus_get`, shown in `/context`'s GUPPI part (`focus`) by `tools/server/server-context.cpp`.
+- **Key:** `LLAMA_MOE_FOCUS=1` (off by default), `_LEARN`, `_EVERY`, `_LOSS`, `_MARGIN`, `_READ_MARGIN`, `_RESIDENT_MIB`, `_SAVE`. **Words:** the same while learning and with `_LOSS=0`; else changed (Turbo only).
+- **Re-check on rebase:** how `build_moe_ffn` makes `selection_probs` for each gating function (a new one needs its own bias), the MoE cache's victim pick, and that the counters' graph (measuring or not, stopping or not) is part of graph reuse.
+- **Tests:** `lamplight/tests/moe-focus.py` (`FOCUS_DEV=Vulkan0`, `LT_BIN` for another build); `moe-ram-cache.py`, `moe-drive.py`, `moe-drive-standin.py`, `moe-cache-lfru.py`, `moe-learn.py` for the cache it edits.
+
+### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
+- **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).
+- **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` (off by default). **Words:** changed.
+- **Tests:** `lamplight/tests/guppi.py` 0528 row.
+
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
 - **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.

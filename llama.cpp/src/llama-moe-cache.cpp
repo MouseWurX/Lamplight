@@ -330,14 +330,21 @@ struct moe_cache_lru {
         return seen[key_expert(key)] == seen_gen;
     }
 
+    // Lamplight 0527: per key, 1 for the experts that matter and are picked most: they stay in their slots while any
+    // other slot can go. Empty: no such experts
+    std::vector<uint8_t> home;
+
     // the least recently used slot of list c that this plan() does not select, -1 if none
-    int32_t candidate(int c, int32_t il) const {
+    int32_t candidate(int c, int32_t il, bool keep_home) const {
         for (int32_t s = head[c]; s >= 0; s = next[s]) {
             if (s < lent_below) {
                 continue; // 0063: the graph running now keeps its working memory there
             }
             if (busy[s]) {
                 continue; // 0106: still going up for a later layer
+            }
+            if (keep_home && key_of[s] >= 0 && home[key_of[s]]) {
+                continue;
             }
             if (!is_selected(il, key_of[s])) {
                 return s;
@@ -347,15 +354,27 @@ struct moe_cache_lru {
     }
 
     int32_t victim(int32_t il) const {
-        if (lf_on) {
+        if (!home.empty()) {
+            if (const int32_t s = victim(il, true); s >= 0) {
+                return s;
+            }
+        } else if (lf_on) {
             if (const int32_t s = lf_victim(il); s >= 0) {
                 return s; // Lamplight 0107
             }
         }
+        const int32_t res = victim(il, false);
+        if (res < 0) {
+            GGML_ABORT("no MoE cache victim");
+        }
+        return res;
+    }
+
+    int32_t victim(int32_t il, bool keep_home) const {
         int32_t res = -1;
         double res_score = -1.0;
         for (int c = 0; c < n_class; ++c) {
-            const int32_t s = candidate(c, il);
+            const int32_t s = candidate(c, il, keep_home);
             if (s < 0) {
                 continue;
             }
@@ -369,9 +388,6 @@ struct moe_cache_lru {
                 res       = s;
                 res_score = score;
             }
-        }
-        if (res < 0) {
-            GGML_ABORT("no MoE cache victim");
         }
         return res;
     }
@@ -5270,6 +5286,7 @@ struct llama_moe_cache::impl {
         std::list<int32_t>     lru;     // front = most recent
         std::vector<std::list<int32_t>::iterator> pos;
         std::unordered_map<int64_t, int32_t> slot_of;
+        std::unordered_set<int64_t> stay; // Lamplight 0527: the keys that go last (experts that matter and live in RAM)
         // Lamplight 0107 (lfru): uses since the entry came in, and the protected ones (after a second use)
         std::vector<uint32_t> uses;
         std::vector<uint8_t>  prot;
@@ -5669,6 +5686,14 @@ struct llama_moe_cache::impl {
 
     // the least recently used entry not uploaded by this call and not being filled, or -1; under rc_mutex
     int32_t rc_victim(rc_class & c) {
+        if (!c.stay.empty()) {
+            for (auto it = c.lru.rbegin(); it != c.lru.rend(); ++it) {
+                const int32_t s = *it;
+                if (c.gen_of[s] != rc_gen && c.gen_of[s] != UINT64_MAX && (c.key_of[s] < 0 || c.stay.count(c.key_of[s]) == 0)) {
+                    return s;
+                }
+            }
+        }
         if (lf_mode && c.uses.size() == c.key_of.size()) {
             // Lamplight 0107: of the oldest lf_window entries on probation, the least used; protected entries passed
             // over go back to probation while more than lf_protect of the entries are protected
@@ -5831,7 +5856,14 @@ struct llama_moe_cache::impl {
         }
         fclose(f);
         std::sort(cand.begin(), cand.end(), [](const auto & a, const auto & b) { return std::get<0>(a) > std::get<0>(b); });
+        rc_fill(cand);
+    }
+
+    // reads the experts of cand (score, layer, expert), in order, into empty entries, skipping what the card or the RAM
+    // cache holds (the start fill; 0527: a new placement)
+    void rc_fill(const std::vector<std::tuple<double, int32_t, int32_t>> & cand) {
         const int64_t t0 = ggml_time_us();
+        const size_t n_before = rc_prefilled;
         std::vector<std::unique_ptr<llama_file>> files(dr_paths.size());
         size_t n_full = 0, bytes = 0;
         for (const auto & [cnt, cl, ce] : cand) {
@@ -5902,7 +5934,97 @@ struct llama_moe_cache::impl {
             }
         }
         LLAMA_LOG_INFO("llama_moe_cache: RAM cache start fill: %zu expert matrices (%.0f MiB) in %.1f s\n",
-            rc_prefilled, bytes/1048576.0, (ggml_time_us() - t0)/1e6);
+            rc_prefilled - n_before, bytes/1048576.0, (ggml_time_us() - t0)/1e6);
+    }
+
+    // Lamplight 0527: see llama-moe-cache.h
+    // the slots left for experts that come and go: a fifth, and enough for a few words of one layer
+    int32_t focus_swap(const group & g) const {
+        return std::min(g.n_slots, std::max(g.n_slots/5, 4*n_expert_used));
+    }
+
+    size_t focus_resident() const {
+        if (!dr_on) {
+            return 0;
+        }
+        size_t res = 0;
+        for (const group & g : groups) {
+            for (const ggml_tensor * t : g.ref) {
+                res += (size_t) (g.n_slots - focus_swap(g))*t->nb[2];
+            }
+        }
+        return res + rc_bytes/100*97; // some of it is always the reads going through
+    }
+
+    void focus_place(const std::vector<llama_moe_cache::focus_expert> & keep) {
+        // on the card: the ones picked most, whatever their layer
+        for (group & g : groups) {
+            g.lru.home.assign(g.lru.crf.size(), 0);
+        }
+        std::vector<int32_t> room(groups.size());
+        for (size_t ig = 0; ig < groups.size(); ++ig) {
+            room[ig] = groups[ig].n_slots - focus_swap(groups[ig]);
+        }
+        std::vector<const llama_moe_cache::focus_expert *> by_picks;
+        for (const auto & x : keep) {
+            by_picks.push_back(&x);
+        }
+        std::stable_sort(by_picks.begin(), by_picks.end(), [](const auto * a, const auto * b) { return a->picks > b->picks; });
+        std::vector<std::tuple<double, int32_t, int32_t>> cand;
+        size_t n_home = 0;
+        for (const auto * x : by_picks) {
+            group & g = groups[layers[x->il].ig];
+            if (room[layers[x->il].ig] > 0) {
+                room[layers[x->il].ig]--;
+                g.lru.home[g.lru.make_key(x->il, x->e)] = 1;
+                n_home++;
+            } else {
+                cand.emplace_back(x->picks, x->il, x->e);
+            }
+        }
+        if (!rc_on) {
+            return;
+        }
+        rc_stop = true;
+        if (rc_filler.joinable()) {
+            rc_filler.join();
+        }
+        // in RAM: the others that matter. Everything else there goes first from now on, and right away where a read can
+        // use the room
+        size_t n_drop = 0;
+        {
+            std::lock_guard<std::mutex> lock(rc_mutex);
+            for (rc_class & c : rc_classes) {
+                c.stay.clear();
+            }
+            for (const auto & [picks, il, e] : cand) {
+                for (const ggml_tensor * w : layers[il].experts) {
+                    if (const auto it = rc_tensor.find(w); it != rc_tensor.end()) {
+                        rc_classes[it->second.first].stay.insert(rc_key(it->second.second, e));
+                    }
+                }
+            }
+            for (rc_class & c : rc_classes) {
+                for (int32_t s = 0; s < (int32_t) c.key_of.size(); ++s) {
+                    const int64_t key = c.key_of[s];
+                    if (key < 0 || c.stay.count(key) > 0) {
+                        continue; // empty, given back (0386), or it stays
+                    }
+                    c.slot_of.erase(key);
+                    c.key_of[s] = -1;
+                    if (s < (int32_t) c.prot.size()) { // 0107
+                        c.n_prot -= c.prot[s];
+                        c.prot[s] = 0;
+                        c.uses[s] = 0;
+                    }
+                    c.lru.splice(c.lru.end(), c.lru, c.pos[s]);
+                    n_drop++;
+                }
+            }
+        }
+        LLAMA_LOG_INFO("llama_moe_cache: placed: %zu experts stay on the card, %zu in RAM; %zu expert matrices let go from RAM\n", n_home, cand.size(), n_drop);
+        rc_stop = false;
+        rc_filler = std::thread([this, cand = std::move(cand)] { rc_fill(cand); });
     }
 
     void rc_shutdown() {
@@ -8137,6 +8259,40 @@ void llama_moe_cache::end_read_layout() {
 
 bool llama_moe_cache::is_reading() const {
     return pimpl->reading;
+}
+
+size_t llama_moe_cache::focus_expert_bytes(int32_t il) const {
+    if (il < 0 || il >= (int32_t) pimpl->layers.size() || pimpl->layers[il].ig < 0) {
+        return 0;
+    }
+    size_t res = 0;
+    for (const ggml_tensor * w : pimpl->layers[il].experts) {
+        res += w->nb[2];
+    }
+    return res;
+}
+
+size_t llama_moe_cache::focus_resident() const {
+    return pimpl->focus_resident();
+}
+
+uint64_t llama_moe_cache::focus_fingerprint() const {
+    return pimpl->fingerprint;
+}
+
+bool llama_moe_cache::looped() const {
+    for (const auto & g : pimpl->groups) {
+        for (size_t il = 0; il < g.lru.phys.size(); ++il) {
+            if (g.lru.phys[il] != (int32_t) il) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void llama_moe_cache::focus_place(const std::vector<focus_expert> & keep) {
+    pimpl->focus_place(keep);
 }
 
 void llama_moe_cache::set_ram_drain(void (*fn)(void *), void * user_data) {

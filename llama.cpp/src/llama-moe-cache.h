@@ -158,6 +158,16 @@ public:
     // still copy from it (the context's second stream, 0067)
     void set_ram_drain(void (*fn)(void * user_data), void * user_data);
     bool ram_cache_resize(int64_t mib, int64_t * changed_mib, int64_t * now_mib, int64_t * max_mib);
+    // Lamplight 0527 (LLAMA_MOE_FOCUS): bytes of one expert of layer il (0: the cache has none of the layer), and the bytes
+    // of experts that can stay on the card and in the RAM cache together now (0 without the drive tier)
+    size_t   focus_expert_bytes(int32_t il) const;
+    size_t   focus_resident() const;
+    uint64_t focus_fingerprint() const;
+    bool     looped() const; // 0091: a layer runs an earlier layer's experts again
+    // a new placement: of keep, the ones picked most stay in the card's slots and the others in the RAM cache, for as long
+    // as anything else can go; a thread reads those that are nowhere yet. Between steps, with every card synchronized
+    struct focus_expert { int32_t il; int32_t e; double picks; };
+    void     focus_place(const std::vector<focus_expert> & keep);
     // Lamplight 0067: true if copy() acts on this weight (a slot map's; it may then replace RAM cache entries)
     bool copies(const struct ggml_tensor * src) const;
     // the card whose working memory borrows (nullptr if off)
