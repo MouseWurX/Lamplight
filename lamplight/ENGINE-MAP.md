@@ -3058,8 +3058,14 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 ### 0506-guppi-mask-swa: GUPPI keeps the mask table for brains with a sliding window (on with GUPPI)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, where GUPPI sets `LLAMA_KQ_MASK_POS` (0026) before the measures: skipped with a note when `guppi_brain::swa` (the GGUF's `<arch>.attention.sliding_window` > 0) unless `LLAMA_GUPPI_MASK_POS_SWA=1`; `g_mask_pos_by_guppi` stays false then, so the later ring/no-ring toggles leave it alone.
 - **Words:** fixes broken words on CUDA (Gemma 4 E4B at steps of 2048 and up); with the table the words are stock's rules.
-- **Re-check on rebase:** remove once the 0026 CUDA kernels are fixed for big steps (the gemma4cu kit's OPS row and P2/P8 rows show it).
+- **Re-check on rebase:** remove once the cause is found and fixed. The position-mask flash attention op test (`test_flash_attn_ext_pos` in `tests/test-backend-ops.cpp`) passes on CUDA, so look past the kernel: the gemma4cu kit's P2/P8 rows (broken) against T2/T8 (clean) show it.
 - **Tests:** `lamplight/tests/guppi-mask-swa.sh`; card: `lamplight/bench/gemma4cu/` (rows L, P2, P8, T2, T8).
+
+### 0507-archs-test-win-link: the Dory 2.0 test rows link on Windows (test only)
+- **Where:** `tests/test-llama-archs.cpp`, the Dory 2.0 loop rows (0487-0489): GGUF key names come from `llama_arch_kv_name` (`src/llama-ext.h`, exported) instead of `LLM_KV` (`src/llama-arch.h`, not exported from the Windows `llama.dll`).
+- **Words:** no engine change.
+- **Re-check on rebase:** any new test row that names keys must use `llama_arch_kv_name`; the Windows job in `.github/workflows/lamplight.yml` links `test-llama-archs.exe` against the shared `llama.dll`.
+- **Tests:** the Windows build of `lamplight.yml` (it failed at the link in run 51695391418).
 
 ## Removed patches
 
