@@ -2922,6 +2922,32 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** any new N-dependent choice in `ggml_vk_flash_attn` or `ggml_vk_should_use_mmvq`; matrix-vector shaders whose per-thread split depends on NUM_COLS (run `test-round-rows Vulkan0 --exact`).
 - **Tests:** `test-round-rows Vulkan0 --exact` (fails on any differing bit); `test-backend-ops` with the key on.
 
+### 0552-cuda-exact-rounds: a row's result does not depend on its round on NVIDIA cards (`GGML_CUDA_EXACT_ROUNDS=1`)
+- **Where:** `ggml/src/ggml-cuda/common.cuh` (`ggml_cuda_exact_rounds`, `_products`, `_unfuse`, `GGML_CUDA_EXACT_MAX_ROWS`, `exact_paused`); `fattn-common.cuh` (`ggml_cuda_fattn_exact_rounds`, `exact_split`: 256 K/V positions a block) and `fattn.cu` (kernel and tile choice); `ggml-cuda.cu` (`ggml_cuda_exact_unfused` in every matrix-product fusion check and before 0434's groups, the row split at the top of `ggml_cuda_mul_mat` after the FLYX branch, `ggml_cuda_exact_ids_split` in `ggml_cuda_mul_mat_id` and `_needs_sync`, `ggml_backend_cuda_set_exact_rounds`); `mmvq.cu` `ggml_cuda_mmvq_exact_cols`; `src/llama-context.cpp` (a guesser's context pauses it); `src/llama-model-loader.cpp` (`g_head_may_pack`: the target's head may go in the FLYX buffer); `common/speculative.cpp` (`spec_exact_rows_cap`, 15 guesses).
+- **Key:** `GGML_CUDA_EXACT_ROUNDS=1`; parts: `GGML_CUDA_EXACT_PRODUCTS=0`, `GGML_CUDA_EXACT_UNFUSE=0`. Best with 0232 and 0233.
+- **Relies on:** `calc_nwarps` in `mmvq.cu` deciding the sum order (GB10 and rows of 4096 or less, the small_k kernels, take one row a launch); `ggml_cuda_should_use_mmq_few`.
+- **Re-check on rebase:** new matrix-product fusions (they need the `ggml_cuda_exact_unfused` check), new choices by row count in `fattn.cu`, `mmvq.cu`, `mmid.cu`; new guesser architectures in the `llama-context.cpp` list.
+- **Tests:** `test-round-rows CUDA0 --exact`; `lamplight/tests/round-graph.cpp` (build line in its first comment).
+
+### 0553-vk-exact-8bit: 0243 for 8-bit activations and the norm fusion (`GGML_VK_EXACT_ROUNDS=1`)
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp` (spec constant 4 `EXACT_SUMS`) and `mul_mat_vecq_funcs.glsl` (`mmvq_add_dot_product`, `mul_q8_1`: explicit fma chains under it); `ggml/src/ggml-vulkan/ggml-vulkan.cpp` (`exact_ids` for the MMVQ pipelines; the ADD + RMS_NORM merge skipped under `ggml_vk_exact_rounds()`).
+- **Key:** `GGML_VK_EXACT_ROUNDS=1`.
+- **Re-check on rebase:** a new type in `mul_mat_vecq_funcs.glsl` needs its `EXACT_SUMS` branch; new fusions that fire for one row only.
+- **Tests:** `test-round-rows Vulkan0 --exact`; `test-backend-ops -o MUL_MAT` with the key on and off.
+
+### 0554-vk-rounds-q8: 8-bit activations for IQ2 and IQ3 rounds (`GGML_VK_ROUNDS_Q8=1`)
+- **Where:** new `ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_iq23.comp`; `vulkan-shaders-gen.cpp` (`is_iq23_quant`, `arr_dmmv_<type>_q8_1_f32_*`); `ggml/src/ggml-vulkan/ggml-vulkan.cpp` (`ggml_vk_rounds_q8`, `ggml_vk_should_use_mmvq` before 0244's table, the five pipelines beside the other MMVQ ones, the Q8_1 type list in `ggml_vk_get_dequantize_mul_mat_vec`).
+- **Key:** `GGML_VK_ROUNDS_Q8=1`; `GGML_VK_FORCE_MMVQ` and `GGML_VK_DISABLE_MMVQ` win.
+- **Relies on:** the grids in `types.glsl` (`iq2xxs_grid`, `iq3s_grid` ...), `block_q8_1_x4`, `reduce_result` in `mul_mat_vec_base.glsl`. A shader compiler without `GL_EXT_integer_dot_product` (Ubuntu 24.04's glslc) builds none of the 8-bit shaders and tests pass without running them: look for "GL_EXT_integer_dot_product supported" in the configure log.
+- **Re-check on rebase:** upstream adding its own IQ2/IQ3 MMVQ shaders (drop ours if they win); no expert (`_id`) version here.
+- **Tests:** `test-round-rows Vulkan0 --exact -v` (the "row 0 alone" line changes with the key), `test-backend-ops test|perf -o MUL_MAT`.
+
+### 0555-guppi-dense-rounds: GUPPI turns the exact rounds on for dense brains with a DFlash guesser (CUDA 0552 + 0232 + 0233; Vulkan 0243 + 0554)
+- **Where:** `tools/server/server-guppi.cpp`, `guppi_plan_load`, after the share-work block (0466).
+- **Key:** `LLAMA_GUPPI_ROUNDS=0` off, `=1` for every guesser; a hand-set key of the three wins.
+- **Relies on:** the keys being read once, at the first tensor placed or product run (CUDA) or when the card is made (Vulkan, `ggml_backend_vk_device_made`), so the block must stay before the picture reader's and GUPPI's first measure.
+- **Tests:** `lamplight/tests/guppi.py` (0555 lines).
+
 ### 0244-vk-tuning-tables: per-card Vulkan tuning tables (`GGML_VK_TUNING=<file>`)
 - **Why:** FLYX (enwove/flyx, Apache-2.0) keeps measured kernel choices per card (`variants/<arch>/tables/<sku>.toml`, written by `cuda_bench tune`; +4.4% plain on the 5070 Ti per its notes). ggml-vulkan's equivalents are guesses by vendor.
 - **How:** new header `ggml-vulkan-tuning.h` (parser, no new dependency); `vk_device_struct::tuning` loaded at device init from `GGML_VK_TUNING` for sections whose `device =` is part of the card's name. Hooks: `ggml_vk_should_use_mmvq` (after FORCE/DISABLE and exact rounds, before the guesses), both matrix-vector workgroup heuristics (`dmmv_wg`), `ggml_vk_mul_mat_vec_max_cols` (`round_rows`, after `GGML_VK_ROUND_ROWS`). `lamplight/tools/vk-tune.py` times choices with `test-backend-ops perf`.
