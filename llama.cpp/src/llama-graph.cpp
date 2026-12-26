@@ -2334,6 +2334,12 @@ void llm_graph_context::build_trace_mass(ggml_tensor * experts, ggml_tensor * we
             outs = outs->src[0];
         }
     }
+    const ggml_tensor * norm = nullptr;
+    if (!vulkan && outs->op == GGML_OP_RMS_NORM) {
+        // Muse Spark: CUDA merges this norm with the weighting, so its input is read, and the size of its output worked out
+        norm = outs;
+        outs = outs->src[0];
+    }
     const char * e = getenv("GGML_VK_MOE_FUSE");
     if (vulkan && e != nullptr && atoi(e) != 0 && n_tok <= LLM_TRACE_VK_FUSE_TOKENS) {
         // 0433 merges all three for a few tokens, and rounds differently: a down projection of its own, for the sizes only.
@@ -2367,7 +2373,19 @@ void llm_graph_context::build_trace_mass(ggml_tensor * experts, ggml_tensor * we
     for (size_t i = 0; i < scales.size(); i++) {
         res->trace_nodes.push_back({ il, ggml_cpy(ctx0, scales[i], ggml_view_3d(ctx0, keep, 1, k, n_tok, w, keep->nb[1], (i + 1)*k*w)) });
     }
-    build_trace_keep(ggml_sum_sqr_runs(ctx0, outs, outs->ne[0], ggml_view_3d(ctx0, keep, 1, k, n_tok, w, keep->nb[1], 0)), "trace_vals_kept", res->vals_kept, (1 + scales.size())*k, n_tok, il);
+    ggml_tensor * kept = ggml_view_3d(ctx0, keep, 1, k, n_tok, w, keep->nb[1], 0);
+    if (norm) {
+        // of a row of n numbers with the sum of squares s, the norm's output has s/(s/n + eps)
+        float eps;
+        memcpy(&eps, norm->op_params, sizeof(eps));
+        size_t offs = 0;
+        ggml_tensor * sums = ggml_sum_sqr_runs(ctx0, outs, outs->ne[0], trace_place(ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, k, n_tok), offs, il));
+        ggml_tensor * mean = trace_place(ggml_scale_bias(ctx0, sums, 1.0f/outs->ne[0], eps), offs, il);
+        kept = ggml_cpy(ctx0, trace_place(ggml_div(ctx0, sums, mean), offs, il), kept);
+    } else {
+        kept = ggml_sum_sqr_runs(ctx0, outs, outs->ne[0], kept);
+    }
+    build_trace_keep(kept, "trace_vals_kept", res->vals_kept, (1 + scales.size())*k, n_tok, il);
 }
 
 void llm_graph_result::place_trace_nodes() {

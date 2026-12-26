@@ -2514,7 +2514,7 @@ bool llama_context::ids_keep_ensure() {
         }
         need[il]      = (int32_t) k;
         need_vals[il] = what == LLAMA_KEEP_TRACE_MASS ? LLM_TRACE_MASS_VALS*(int32_t) k : 0;
-        scratch[il]   = what == LLAMA_KEEP_TRACE_MASS ? 2*GGML_PAD(LLM_TRACE_VK_FUSE_TOKENS*k*hparams.n_embd*sizeof(float), 256) : 0;
+        scratch[il]   = what == LLAMA_KEEP_TRACE_MASS ? std::max(2*GGML_PAD(LLM_TRACE_VK_FUSE_TOKENS*k*hparams.n_embd*sizeof(float), 256), 3*GGML_PAD(k*cparams.n_ubatch*sizeof(float), 256)) : 0;
     }
     const bool with_vals = what != LLAMA_KEEP_TRACE_EXPERTS;
     if (!small(ids_keep, need) && !(with_vals && small(vals_keep, need_vals))) {
