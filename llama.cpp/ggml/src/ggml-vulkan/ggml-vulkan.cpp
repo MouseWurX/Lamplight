@@ -18089,6 +18089,10 @@ static void ggml_vk_mem_trace_graph(ggml_backend_vk_context * ctx, const ggml_cg
         if (t->op == GGML_OP_FLASH_ATTN_EXT && t->src[1]) {
             key += "/kv" + std::to_string(t->src[1]->ne[1] >= 32768 ? 32768 : t->src[1]->ne[1] >= 8192 ? 8192 : t->src[1]->ne[1] >= 2048 ? 2048 : 0) + "+";
         }
+        if ((t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_FLASH_ATTN_EXT) && t->src[1]) { // Lamplight 0567: a check of 1-16 rows has kernels of its own
+            const int64_t rows = t->op == GGML_OP_MUL_MAT ? t->src[1]->ne[1] : t->src[0]->ne[1];
+            key += rows <= 16 ? "/rows" + std::to_string(rows) : "/rows17+";
+        }
         if (seen.insert(key).second) {
             fresh += (fresh.empty() ? "" : ", ") + key;
         }
