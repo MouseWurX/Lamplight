@@ -3168,6 +3168,16 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on a llama.cpp update:** the server's `timings` fields (`predicted_per_second`, `draft_n`, `draft_n_accepted`) and the spec flags (`--spec-type`, `--spec-draft-n-max`, `--spec-draft-p-min`).
 - **Open work:** `handoffs/amd-bench.md`.
 
+### 0168-dense-node-room: more graph room for dense brains with few tensors a layer (a fix, on)
+- **Why:** Phi-4 14B (`phi3`, fused qkv and gate+up, 6 tensors a layer) stopped while loading with flash attention and a quantized KV cache: the scheduler's node table filled (`ggml_hash_insert` "fatal error"). Stock b12359 too.
+- **Hook:** `src/llama-context.cpp` `graph_max_nodes`, the plain `8 x tensors` branch: `res += 16 * n_layer`. Brains with their own budget (Dory, Raon-1, Kimi K3 ...) are unchanged.
+- **Re-check on rebase:** upstream changing `graph_max_nodes`' default branch. **Tests:** `lamplight/tests/dense-node-room.py`.
+
+### 0169-glm-turn-ends: `<|user|>` and `<|observation|>` end a GLM turn (off; `LLAMA_GLM_TURN_ENDS=1`)
+- **Why:** GLM-4.6V Flash names only one end token, so after a tool call it kept writing (past 11,000 tokens).
+- **Hook:** `src/llama-vocab.cpp` `llama_vocab::impl::load`, the end-of-generation list: for `LLAMA_VOCAB_PRE_TYPE_CHATGLM4` with the key set, both tokens join `special_eog_ids` (upstream does this only for FLINT). Logs one INFO line when on.
+- **Re-check on rebase:** the EOG token list in `load`. **Tests:** `lamplight/tests/glm-turn-ends.py`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
