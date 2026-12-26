@@ -10,12 +10,13 @@
 #   - without _ALL, misses in RAM are copied in from the map, same words
 #   - a start fill from a saved hot set reads experts into it before the first word, same words
 #   - without the drive tier it says NOT USED
+#   - LLAMA_MOE_DRIVE_TRIM=1 (0574): an expert copied in from the map doesn't stay in RAM a second time, same words
 #   python3 lamplight/tests/moe-ram-cache.py <llama.cpp checkout with the patches, built with GGML_RPC=ON> [work folder]
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: moe-ram-cache.py <llama.cpp checkout, built> [work folder]')
 if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='ramc-')
-BIN = os.path.join(SRC, 'build', 'bin')
+BIN = os.environ.get('LAMPLIGHT_BIN') or os.path.join(SRC, 'build', 'bin')
 sys.path.insert(0, os.path.join(SRC, 'gguf-py'))
 import numpy as np
 from gguf import GGUFReader, GGUFWriter, GGUFValueType
@@ -69,6 +70,7 @@ def check(name, ok, why=''):
     global fails
     print(('PASS ' if ok else 'FAIL ') + name + (f' ({why})' if why and not ok else ''))
     fails += not ok
+file_mib = {}
 def serve(tag, env, extra=(), port=50272):
     log = os.path.join(WORK, f'{tag}.log')
     p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, '--rpc', f'127.0.0.1:{RPORT}', '-ngl', '99', '--n-cpu-moe', '4',
@@ -90,6 +92,8 @@ def serve(tag, env, extra=(), port=50272):
             words.append(json.loads(urllib.request.urlopen(req, timeout=600).read())['content'])
     except Exception as e:
         words.append(f'ERROR {e}')
+    try: file_mib[tag] = int(re.search(r'RssFile:\s+(\d+) kB', open(f'/proc/{p.pid}/status').read()).group(1))/1024 # Linux only
+    except Exception: pass
     p.terminate()
     try: p.wait(timeout=20)
     except Exception: p.kill()
@@ -118,6 +122,17 @@ try:
     mp, merr = serve('ram-map', {'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_RAM_CACHE_MIB': '256'})
     rm = rc(merr)
     check('without _ALL, misses in RAM are copied in from the map, same words', len(rm) > 0 and rm[-1][3] > 0 and mp == plain, f'{rm} {mp == plain}')
+    # 0574: the map pages of what is copied into the RAM cache go back; the free line takes the rest before the cache
+    check('0574: without its key nothing is said or given back', 'map pages given back' not in merr and 'LLAMA_MOE_DRIVE_TRIM' not in merr)
+    tr, trerr = serve('ram-map-trim', {'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_RAM_CACHE_MIB': '256', 'LLAMA_MOE_DRIVE_TRIM': '1'})
+    gb = re.findall(r'map pages given back: ([\d.]+) MiB of experts \((\d+) right after', trerr)
+    check('0574: experts copied in from the map give their map pages back, same words', len(gb) > 0 and int(gb[-1][1]) > 0 and tr == plain, f'{gb[-1:]} {tr == plain}')
+    if 'ram-map' in file_mib:
+        check('0574: fewer file pages stay in RAM', file_mib['ram-map-trim'] < file_mib['ram-map'] - 16, f'{file_mib}')
+    ts, tserr = serve('ram-trim-short', {'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_RAM_CACHE_MIB': '48', 'LLAMA_MOE_RAM_CACHE_CHUNK_MIB': '1', 'LLAMA_MOE_DRIVE_TRIM': '1',
+                                         'LLAMA_MOE_RAM_CACHE_FREE_MIB': '3072', 'LLAMA_MOE_RAM_CACHE_FREE_TEST_AVAIL_MIB': '2700'})
+    check('0574: still short after the map pages: the RAM cache gives RAM back as before, same words',
+          'gave RAM back to the system mid-step' in tserr and re.search(r'free RAM ran short [1-9]', tserr) is not None and ts == plain, tserr[-600:])
     hot = os.path.join(WORK, 'hot-set.txt')
     if os.path.exists(hot): os.remove(hot)
     serve('save', {'LLAMA_MOE_CACHE_SAVE': hot, 'LLAMA_MOE_CACHE_SAVE_EVERY': '50'})
@@ -146,6 +161,7 @@ try:
     check('free RAM over the line less 256: nothing given back, same words', 'gave RAM back to the system mid-step' not in oerr and ok == plain, oerr[-600:])
     _, nerr = serve('ram-nodrive', {'LLAMA_MOE_RAM_CACHE_MIB': '256'})
     check('without the drive tier it says NOT USED', 'LLAMA_MOE_RAM_CACHE_MIB NOT USED' in nerr)
+    print(f'info: file pages at the end, MiB: ' + ', '.join(f'{k} {v:.0f}' for k, v in file_mib.items() if 'map' in k))
     print(f'info: on {r[-1:]}, tiny {rt[-1:]}, plain {rp[-1:]}, map {rm[-1:]}, fill {fill}')
 finally:
     rpc.kill()

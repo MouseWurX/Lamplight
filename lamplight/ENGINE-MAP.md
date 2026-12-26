@@ -2033,6 +2033,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Not moved over:** `tools/server/server-context.cpp` `server_expert_trace` in mass, neuron and head modes (still stops; the mass value is inside 0436's merged kernel in one-word steps), `mtmd` debug, `examples/eval-callback`.
 - **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
 
+### 0574-moe-drive-trim: the drive tier leaves no second copy of experts in RAM
+- **Where:** `src/llama-moe-cache.cpp`: `dt_on`, `dt_release` (experts in `rf_ring`, then the word table through `llama_trim_pages`), the inner-page check in `dr_resident`, `rc_take` (map pages go back after the copy), `rf_note` (a range pushed out of the full list goes back), `rp_tick` and `ram_cache_resize` (map pages before the cache is cut), a report line `map pages given back`.
+- **Key:** `LLAMA_MOE_DRIVE_TRIM`. Off, every path is the old one.
+- **Words:** unchanged: the same bytes, read from the file instead of its map.
+- **Watch:** on Windows `VirtualUnlock` over the whole word table (103 GiB for DeepSeek V4.1 Flash) has not been timed.
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (0574 rows; `LAMPLIGHT_BIN` picks the build).
+
 ### 0570-ckpt-fork: a context checkpoint where two prompts part
 - **Where:** `tools/server/server-context.cpp`: `server_slot::ckpt_fork_pos` (reset where the slot state becomes `SLOT_STATE_PROCESSING_PROMPT`); set right after the checkpoint search, before the invalid ones are erased (`n_prefix` against `n_past`); the prompt loop breaks there next to the user-message break; `is_fork` in the two `do_checkpoint` conditions.
 - **Key:** `LLAMA_CKPT_FORK` (`server_context_impl::ckpt_fork`). Only acts when a checkpoint restore gave back at least 96 tokens less than the shared prefix, so a brain that can go back to any token never gets one.
