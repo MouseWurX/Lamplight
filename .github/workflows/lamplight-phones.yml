@@ -125,6 +125,7 @@ jobs:
           curl -fsSL -o m.gguf "$MODEL"
           echo "$MODEL_SHA  m.gguf" | shasum -a 256 -c
           PHONE_THREADS=3 python3 lamplight/tests/phone-build.py phone llama.cpp/build-ios-mac/bin m.gguf work -- -ngl 0
-      - name: The real Dory 2.0 file, Metal
+      # GitHub's virtual Mac graphics lacks simdgroup reduction, so this proves the hand-over to the processor, not Metal's kernels
+      - name: The real Dory 2.0 file, Metal where the virtual card can
         if: ${{ !cancelled() }}
         run: PHONE_THREADS=3 python3 lamplight/tests/phone-build.py phone llama.cpp/build-ios-mac/bin m.gguf work -- -ngl 99

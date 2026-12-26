@@ -2006,7 +2006,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Chat memory of Dory 2.0 at 2 loops:** 36 KB a word per_loop, 24 KB last_loop (4,096 words: 144 and 96 MiB), plus 30 MiB of state. `last_loop` works, but read in steps of 32 its odds sit at KLD 0.011 from per_loop's, about as far as the 2.4 GB file is from the full one.
 - **The check's limit:** one PC scores KLD 0.0031 against itself with `--no-repack` on the 2.4 GB file, so the phone build is held to twice that control, not to a fixed number.
 - **File type:** `ggml-cpu/repack.cpp` has grouped arm kernels for Q4_K, Q5_K and Q6_K but none for IQ4_XS, so Q4_K_M reads 1.5 times as fast on arm.
-- **Metal:** refuses the 64 x 32 delta-net state (`ggml-metal-device.m`), so that step runs on the processor and every looped layer hands over twice; the likely reason writing is six times slower with Metal on (not profiled, and a virtual card). NVIDIA's kernel for it (57fb665 of ggml-org/llama.cpp #32766) is not ported yet. `test-backend-ops -o GATED_DELTA_NET` runs 0 tests on the Mac; the odds check covers that step there.
+- **Metal:** refuses the 64 x 32 delta-net state (`ggml-metal-device.m`), so that step runs on the processor. GitHub's Mac can't check Metal: its virtual graphics reports `simdgroup reduction = false` and `simdgroup matrix mul. = false`, so `ggml-metal-device.m` refuses nearly every step (`test-backend-ops -o GATED_DELTA_NET` runs 0 tests there) and the odds check with `-ngl 99` says little about Metal.
 - **Re-check on rebase:** the variant names in `ggml/src/CMakeLists.txt`.
 
 ### 0550-nemotron-l-out: `l_out` and the control vector after every Nemotron-H layer
