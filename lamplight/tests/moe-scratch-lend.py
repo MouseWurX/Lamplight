@@ -111,7 +111,7 @@ check('a working memory of several buffers: the same words', out == base and LEN
 # a read (on Windows the new ones can then land in shared RAM); placed into the ones that are there, they stay
 AGAIN = 'working memory made again'
 SMALL = {'GGML_VK_SUBALLOCATION_BLOCK_SIZE': str(2*1024*1024)}
-_, text, _ = serve({**ON, **SMALL}, long=330)
+_, text, _ = serve({**ON, **SMALL, 'GGML_ALLOC_KEEP_CHUNKS': '0'}, long=330)
 n0 = text.count(AGAIN)
 long_base, _, _ = serve({}, long=330)
 out, text, _ = serve({**ON, **SMALL, 'GGML_ALLOC_KEEP_CHUNKS': '1'}, long=330)
