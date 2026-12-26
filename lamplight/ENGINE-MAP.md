@@ -3246,7 +3246,7 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Tests:** `lamplight/tests/grow-load.py <tree built with GGML_RPC=ON>` (20 of 20 again Dec 26 after the update, with GUPPI off in its rows; Dec 7, cloud CPU + ggml-rpc-server stand-in card, a slow local web server): 20 of 20. Real card, real link and Windows: unproven in our lab, as we have yet to test. Real-card bench: `lamplight/bench/grow-load/` (`Standin-Runs: kit:grow-load` on a stand-in request: plain download then full load vs grow-load, Qwen4-35B-A3B UD-Q4_K_XL, words compared).
 - **Open work:** `handoffs/grow-load.md`.
 
-### 0558-release-lab-tools: the downloads carry llama-imatrix and llama-act-dump
+### 0566-release-lab-tools: the downloads carry llama-imatrix and llama-act-dump
 - **Where:** `.github/workflows/lamplight.yml` (Windows build targets and Pack, Linux Pack) and `lamplight/ci/linux-build.sh` (`cpu` targets): `llama-imatrix` and `llama-act-dump` are built in the main (shared, backends loaded at run time) build and packed beside `llama-cvector-generator`.
 - **Words:** no engine change.
 - **Re-check on rebase:** both tools must keep to the public headers (`llama.h`, `common.h`, `ggml-backend.h`): the Windows build links them against `llama.dll` (see 0507).

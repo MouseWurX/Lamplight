@@ -238,7 +238,7 @@ jobs:
           # the four tools Bob uses beside the server: speed test, split/join, brain sharing over Tailscale, diffusion brains.
           # ggml-rpc-server and the card-sharing backend (patch 0004) are copied by name (the ggml filter above is for the card backends, which stay the official ones).
           cp llama-bench.exe llama-gguf-split.exe ggml-rpc-server.exe ggml-rpc.dll llama-diffusion-cli.exe "../../../../$out/"
-          # Lamplight 0558: the lab tools Models runs on the engine (imatrix, act-dump); 0549 changed how both collect
+          # Lamplight 0566: the lab tools Models runs on the engine (imatrix, act-dump); 0549 changed how both collect
           cp llama-imatrix.exe llama-act-dump.exe "../../../../$out/"
           cd ../../../..
           cp llama.cpp/build-cv/bin/llama-cvector-generator.exe llama.cpp/build-cv/bin/llama-export-lora.exe "$out/"
