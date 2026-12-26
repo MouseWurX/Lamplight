@@ -72,7 +72,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
 - [Brain families and file types](#brain-families-and-file-types) (36)
-- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
+- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (28)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (90)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (26)
 - [Server and API](#server-and-api) (62)
@@ -187,6 +187,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0413 mtp-trees | trees of guesses from an MTP head, likeliest branches first, learned as it goes (off unless LLAMA_SPEC_TREE) | `LLAMA_SPEC_TREE=<guesses>`, `LLAMA_RS_REPLAY=1`, `LLAMA_TREE_GDN=1`, `LLAMA_MTP_TREE=BEAM`, `LLAMA_SPEC_TREE` +4 | off | - | all | card | FLYX | next only |
 | 0414 server-tree-slots | every writing chat gets a guess tree, checked in one batch beside prompts (off unless LLAMA_SPEC_TREE) | `LLAMA_SPEC_TREE` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0415 tree-min-worth | guesses worth less than LLAMA_SPEC_TREE_MIN stay out of an MTP tree (off) | `LLAMA_SPEC_TREE_MIN=0..1`, `LLAMA_SPEC_TREE`, `--spec-draft-p-min` | off | - | all | card | Lamplight | next only |
+| 0556 spec-suffix | the repeat guesser: guesses from all text read or written since the server started, beside MTP | `--spec-type ngram-suffix`, `LLAMA_SPEC_SUFFIX_N_MAX`, `LLAMA_SPEC_SUFFIX_COST=row,step`, `LLAMA_SPEC_SUFFIX_TOKENS` | off | - | all | not on a card yet | idea: Arctic Inference (Apache-2.0) | next only |
+| 0557 guppi-repeat | GUPPI puts the repeat guesser beside Qwen 4's MTP head | `LLAMA_GUPPI_REPEAT=1` | off | - | all | not on a card yet | Lamplight | next only |
 | 0465 dflash-attn-tap | DFlash drafts that read the attention's input (qwen4exp) | - | ? | - | all | not on a card yet | upstream #33695, #34791, #29286 | next only |
 | 0482 dflash-tensor-split | DFlash2, DSpark and LiLiCorr guessers with split mode tensor (on, a fix) | `GGML_ASSERT`, `GGML_BACKEND_SPLIT_AXIS_0`, `--split-mode` | on | - | all | card | upstream #28777, #27819, #27858 | next only |
 | 0483 draft-one-card | a guesser on one card or on the processor beside a split target (on, fixes) | `--split-mode` | on | - | all | tests only (no card noted) | upstream #35226, #35642, #34901 | next only |
