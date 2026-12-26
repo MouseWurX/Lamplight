@@ -2005,6 +2005,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Settings that matter:** `GGML_NATIVE=OFF`; `GGML_BACKEND_DL=ON` with `GGML_CPU_ALL_VARIANTS=ON` (`ggml/src/CMakeLists.txt`, `android_armv*`: the app picks the best `libggml-cpu-*.so` for the chip when it starts; a build with one plain armv8 `ggml-cpu` lacks the dot-product and i8mm kernels); `GGML_OPENMP=OFF`; `LLAMA_BUILD_APP=OFF` (without the tools the command-line app does not compile: no `build-info.h`); `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`.
 - **Chat memory of Dory 2.0 at 2 loops:** 36 KB a word per_loop, 24 KB last_loop (4,096 words: 144 and 96 MiB), plus 30 MiB of state. `last_loop` works, but read in steps of 32 its odds sit at KLD 0.011 from per_loop's, about as far as the 2.4 GB file is from the full one.
 - **The check's limit:** one PC scores KLD 0.0031 against itself with `--no-repack` on the 2.4 GB file, so the phone build is held to twice that control, not to a fixed number.
+- **File type:** `ggml-cpu/repack.cpp` has grouped arm kernels for Q4_K, Q5_K and Q6_K but none for IQ4_XS, so Q4_K_M reads 1.5 times as fast on arm.
 - **Metal:** refuses the 64 x 32 delta-net state (`ggml-metal-device.m`), so that step runs on the processor.
 - **Re-check on rebase:** the variant names in `ggml/src/CMakeLists.txt`.
 
