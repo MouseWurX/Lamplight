@@ -7512,7 +7512,7 @@ static bool ggml_cuda_moe_async_can_split(const ggml_cgraph * cgraph, int i) {
         !ggml_cuda_should_fuse_mul_mat_vec_f(up, gate) && ggml_cuda_should_fuse_mul_mat_vec_q(up);
 }
 
-static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
+static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_t backend, ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
     bool graph_evaluated_or_captured = false;
 
     // flag used to determine whether it is an integrated_gpu
@@ -7529,6 +7529,14 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
     int               chunk_end  = chunk_size;
     size_t            n_chunks   = 0;
 #endif // USE_CUDA_GRAPH
+
+    // Lamplight 0549 eval-tap: the results of the step just queued are read on the stream that computes them
+    // no waiting while several streams run: a wait only covers one of them
+    const auto tap_done = [&](int first, int count) {
+        if (cgraph->tap) {
+            cgraph->tap->done(cgraph->tap, backend, cgraph, first, count, !is_concurrent_event_active);
+        }
+    };
 
     const auto try_launch_concurrent_event = [&](const ggml_tensor * node) {
         if (stream_ctx.concurrent_events.find(node) != stream_ctx.concurrent_events.end()) {
@@ -7661,6 +7669,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 prev_i = i;
 
                 if (ggml_cuda_is_view_or_noop(node)) {
+                    tap_done(i, 1);
                     continue;
                 }
 
@@ -7703,6 +7712,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                             nodes_to_skip + 1, ggml_op_name(node->op), node->name,
                             ggml_op_name(cgraph->nodes[last_fused]->op), cgraph->nodes[last_fused]->name);
 #endif
+                    tap_done(i, nodes_to_skip + 1);
                     i += nodes_to_skip;
                     continue;
                 }
@@ -7728,6 +7738,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     GGML_LOG_ERROR("%s: op not supported %s (%s)\n", __func__, node->name, ggml_op_name(node->op));
                 }
                 GGML_ASSERT(ok);
+                tap_done(i, 1);
 
                 if (!is_concurrent_event_active) {
                     try_launch_concurrent_event(node);
@@ -7815,7 +7826,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
     ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
 
     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
-    if (graph->is_enabled()) {
+    if (graph->is_enabled() && cgraph->tap == nullptr) { // Lamplight 0549: a tapped graph is computed step by step
         // graph->uid is set only for a compatible graph (see ggml_cuda_graph_update_required), so a reused graph needs no new check
         const bool graph_reused     = cgraph->uid != 0 && cgraph->uid == graph->uid;
         const bool graph_compatible = graph_reused || ggml_cuda_graph_check_compability(cgraph);
@@ -7860,7 +7871,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
         CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
     }
 
-    ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, use_cuda_graph, cuda_graph_update_required, graph_key);
+    ggml_cuda_graph_evaluate_and_capture(backend, cuda_ctx, cgraph, use_cuda_graph, cuda_graph_update_required, graph_key);
 
     return GGML_STATUS_SUCCESS;
 }
@@ -9498,6 +9509,9 @@ static ggml_backend_buffer_type_t * ggml_backend_cuda_flyx_get_extra_bufts(ggml_
 
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
+    if (strcmp(name, GGML_GRAPH_TAP_PROC) == 0) { // Lamplight 0549
+        return (void *) ggml_backend_cuda_reg_get_proc_address;
+    }
     if (strcmp(name, "ggml_backend_comm_init") == 0) {
         return (void *)ggml_backend_cuda_comm_init;
     }

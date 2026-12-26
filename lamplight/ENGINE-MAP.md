@@ -1999,6 +1999,25 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `tools/server/server-guppi.cpp`, right before 0526's block (clears `p.speculative.types` and `p.speculative.draft.mparams`, measures again).
 - **Tests:** `lamplight/tests/dsv41-guppi.py` (0537 rows).
 
+### 0550-nemotron-l-out: `l_out` and the control vector after every Nemotron-H layer
+- **Where:** `src/models/nemotron-h.cpp`, the layer loop after the residual add (`build_cvec`, `cb "l_out"`); both taken out of `build_ffn_layer`.
+- **Words:** unchanged without a control vector. **Key:** none (a fix).
+- **Re-check on rebase:** upstream has both at the end of `build_ffn_layer`.
+- **Tests:** `lamplight/tests/nemotron-l-out.py`.
+
+### 0549-eval-tap: collect values beside a normal run, without stopping it
+- **Why:** the eval callback cuts the graph at every wanted node, so merged kernels run apart and round differently.
+- **Hook:** `ggml/src/ggml-impl.h` `struct ggml_graph_tap` and `ggml_cgraph::tap` (last field; both initialisers in `ggml.c`). A backend that supports it answers the proc address `GGML_GRAPH_TAP_PROC` and calls `tap->done(tap, backend, cgraph, first, count, can_wait)` after every step it queues (a node, or all nodes of a merged kernel).
+- **Scheduler:** `ggml/src/ggml-backend.cpp` `ggml_sched_tap` (which values are wanted, `written()` = is it in memory after a merged step, host memory chunks, `hand_over()` to the callback); the tap branch in `ggml_backend_sched_compute_splits`; `ggml_backend_sched_set_eval_tap`, `..._get_eval_tap_hidden`.
+- **CUDA:** `ggml-cuda.cu` `ggml_cuda_graph_evaluate_and_capture` (`tap_done` after views, merged steps and single nodes); no captured CUDA graph with a tap. **Vulkan:** `ggml-vulkan.cpp` graph loop (after each step, then `ggml_vk_sync_buffers`), no replay with a tap, `in_tap` guards the copy path that waits. **Processor:** `ggml-cpu.c` `ggml_cpu_tap`.
+- **llama:** `llama_set_eval_tap`, `llama_get_eval_tap_hidden`; `src/llama-context.cpp` `sched_set_eval` replaces every direct call that sets the scheduler's callback; `common/common.cpp` `common_collect_tap`.
+- **Tools:** `tools/imatrix/imatrix.cpp` (`IMATRIX_TAP`), `tools/act-dump/act-dump.cpp` (`on_tensor`, one-word steps in the decode loop), `tools/cvector-generator/cvector-generator.cpp`.
+- **Keys:** `LLAMA_COLLECT=stop`, `LLAMA_EVAL_TAP_MIB`.
+- **Words:** a plain run's.
+- **Re-check on rebase:** a new way out of a backend's node loop that skips `done`; new places that set the scheduler's callback; positional initialisers of `ggml_cgraph`.
+- **Not moved over:** `tools/server/server-context.cpp` `server_expert_trace` in mass, neuron and head modes (still stops; the mass value is inside 0436's merged kernel in one-word steps), `mtmd` debug, `examples/eval-callback`.
+- **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
+
 ### 0547-guppi-drive-cpu-share: no processor share of the misses beside the drive tier
 - **Where:** `tools/server/server-guppi.cpp`, in the "experts don't fit free RAM" branch, right before 0350's drive tier block (sets `p.moe_cache_cpu_share` to 0, so 0362's thread cap applies too). The share itself: `src/llama-moe-cache.cpp` `cpu_share`, `cpu_share_q`.
 - **Tests:** `lamplight/tests/guppi.py` (0547 row).
@@ -3006,7 +3025,7 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 ### 0327-act-experts: what each expert really sees, per layer and per expert files (lab only, off)
 - **Why:** Bob's ask (handoffs #35 item 1): real expert inputs and outputs for training heal adapters (0326).
 - **Graph:** `build_moe_ffn` names the reshaped expert input `ffn_moe_in` (`cb`), right before `weight_before_ffn`. Nothing else in the engine changes.
-- **Tool:** `tools/act-dump/act-dump.cpp`: `--act-tensors` (stream, in, act, out, experts), `--act-step`. The eval callback (`on_tensor` -> `ex_wanted` / `on_expert_tensor`) reads, per asked layer and step, `ffn_moe_topk`, the last `ffn_moe_weights*` tensor, `ffn_moe_in`, the activation feeding the down projection (`is_moe_act`: swiglu, swiglu_limited, silu, situ, geglu, gelu, swiglu_oai, reglu, relu, relu_sqr) and `ffn_moe_down`; at `ffn_moe_down` (`ex_emit`) every (token, pick) row goes to that expert's buffer, appended to its files by `ex_flush` every 256 MiB and at the end. A second `ffn_moe_down` in one step (a processor share) stops the tool.
+- **Tool:** `tools/act-dump/act-dump.cpp`: `--act-tensors` (stream, in, act, out, experts), `--act-step`. The eval callback (`on_tensor` -> `ex_wanted` / `on_expert_tensor`) reads, per asked layer and step, `ffn_moe_topk`, the last `ffn_moe_weights*` tensor (since 0549 the normalised one too), `ffn_moe_in`, the activation feeding the down projection (`is_moe_act`: swiglu, swiglu_limited, silu, situ, geglu, gelu, swiglu_oai, reglu, relu, relu_sqr) and `ffn_moe_down`; at `ffn_moe_down` (`ex_emit`) every (token, pick) row goes to that expert's buffer, appended to its files by `ex_flush` every 256 MiB and at the end. A second `ffn_moe_down` in one step (a processor share) stops the tool.
 - **Re-check on rebase:** the `cb` names in `build_moe_ffn` (topk, weights*, the activation names, `ffn_moe_down`); a new activation needs its name in `is_moe_act`.
 - **Tests:** `lamplight/tests/act-experts.py`; `lamplight/tests/live-cvec.py` (the stream part).
 
@@ -3252,6 +3271,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** any new read of a host tensor's mapped bytes in the MoE cache (grep `w->data` and `ggml_backend_tensor_set` with a weight as source) needs `llama_grow_wait_ptr`; any new feature that reads experts outside the cache belongs in `grow_served`'s refusals; `load_all_data`'s tensor order and branches.
 - **Tests:** `lamplight/tests/grow-load.py <tree built with GGML_RPC=ON>` (20 of 20 again Dec 26 after the update, with GUPPI off in its rows; Dec 7, cloud CPU + ggml-rpc-server stand-in card, a slow local web server): 20 of 20. Real card, real link and Windows: unproven in our lab, as we have yet to test. Real-card bench: `lamplight/bench/grow-load/` (`Standin-Runs: kit:grow-load` on a stand-in request: plain download then full load vs grow-load, Qwen4-35B-A3B UD-Q4_K_XL, words compared).
 - **Open work:** `handoffs/grow-load.md`.
+
+### 0566-release-lab-tools: the downloads carry llama-imatrix and llama-act-dump
+- **Where:** `.github/workflows/lamplight.yml` (Windows build targets and Pack, Linux Pack) and `lamplight/ci/linux-build.sh` (`cpu` targets): `llama-imatrix` and `llama-act-dump` are built in the main (shared, backends loaded at run time) build and packed beside `llama-cvector-generator`.
+- **Words:** no engine change.
+- **Re-check on rebase:** both tools must keep to the public headers (`llama.h`, `common.h`, `ggml-backend.h`): the Windows build links them against `llama.dll` (see 0507).
+- **Tests:** the release build; a download must list both files.
 
 ## Removed patches
 

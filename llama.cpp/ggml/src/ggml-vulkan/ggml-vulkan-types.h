@@ -1577,6 +1577,7 @@ struct ggml_backend_vk_context {
     bool fused_topk_qsa {};
     bool fused_hc_post_gate {};
     bool fused_gdn {}; // Lamplight 0418: a run of ggml-gdn-fuse.h
+    bool in_tap {}; // Lamplight 0549: an eval tap is queueing its copies
     rms_norm_mode fused_rms_norm_mode {RMS_NORM_COUNT};
 
     vk_moe_fusion fused_moe {VK_MOE_NONE};
