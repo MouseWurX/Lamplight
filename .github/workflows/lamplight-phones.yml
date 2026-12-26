@@ -11,6 +11,7 @@ on:
       - lamplight/ci/android-build.sh
       - lamplight/ci/ios-build.sh
       - lamplight/tests/phone-build.py
+      - llama.cpp/ggml/src/ggml-metal/**
 concurrency:
   group: phones-${{ github.ref }}
   cancel-in-progress: true
@@ -125,7 +126,15 @@ jobs:
           curl -fsSL -o m.gguf "$MODEL"
           echo "$MODEL_SHA  m.gguf" | shasum -a 256 -c
           PHONE_THREADS=3 python3 lamplight/tests/phone-build.py phone llama.cpp/build-ios-mac/bin m.gguf work -- -ngl 0
-      # GitHub's virtual Mac graphics lacks simdgroup reduction, so this proves the hand-over to the processor, not Metal's kernels
-      - name: The real Dory 2.0 file, Metal where the virtual card can
+      # GitHub's virtual Mac graphics reports no simdgroup support, though the chip has it; GGML_METAL_SIMD_ENABLE=1 (0563) uses it anyway
+      - name: Metal, delta-net step and small Dory 2.0 brains
         if: ${{ !cancelled() }}
+        env: { GGML_METAL_SIMD_ENABLE: 1 }
+        run: |
+          ./llama.cpp/build-ios-mac/bin/test-backend-ops -b MTL0 -o GATED_DELTA_NET,GATED_DELTA_NET_CACHE_FUSION | tee ops.txt
+          ! grep -q ' 0/0 tests passed' ops.txt
+          ./llama.cpp/build-ios-mac/bin/test-llama-archs -a dory2
+      - name: The real Dory 2.0 file, Metal
+        if: ${{ !cancelled() }}
+        env: { GGML_METAL_SIMD_ENABLE: 1 }
         run: PHONE_THREADS=3 python3 lamplight/tests/phone-build.py phone llama.cpp/build-ios-mac/bin m.gguf work -- -ngl 99

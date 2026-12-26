@@ -4,7 +4,9 @@ constant short FC_gated_delta_net_ne20 [[function_constant(FC_GATED_DELTA_NET + 
 constant short FC_gated_delta_net_ne30 [[function_constant(FC_GATED_DELTA_NET + 1)]];
 constant short FC_gated_delta_net_K    [[function_constant(FC_GATED_DELTA_NET + 2)]];
 constant bool  FC_gated_delta_net_rep  [[function_constant(FC_GATED_DELTA_NET + 3)]];
+constant short FC_gated_delta_net_ne00 [[function_constant(FC_GATED_DELTA_NET + 4)]];
 
+// Lamplight 0563: the state is [S_k, S_v] (equal but for Dory 2.0's 64 x 32); NSG = S_k/32, and S_v is a multiple of NSG
 #if 1
 template<short NSG>
 kernel void kernel_gated_delta_net_impl(
@@ -25,6 +27,7 @@ kernel void kernel_gated_delta_net_impl(
         uint3 tpitg[[thread_position_in_threadgroup]],
         uint3   ntg[[threads_per_threadgroup]])  {
 #define S_v FC_gated_delta_net_ne20
+#define S_k FC_gated_delta_net_ne00
 #define G   FC_gated_delta_net_ne30
 #define K   FC_gated_delta_net_K
 
@@ -38,11 +41,11 @@ kernel void kernel_gated_delta_net_impl(
     const uint i01 = i21 % args.ne01;
     const uint i11 = i21 % args.ne11;
 
-    const float scale = 1.0f / sqrt((float)S_v);
+    const float scale = 1.0f / sqrt((float)S_k);
 
-    // input state layout [S_v, S_v, H, n_seqs] (s0 only): per-seq stride is H*D.
+    // input state layout [S_k, S_v, H, n_seqs] (s0 only): per-seq stride is H*D.
     // state is stored transposed: M[i20][is] = S[is][i20], so row i20 is contiguous
-    const uint state_in_base = (i23*args.ne21 + i21)*S_v*S_v + i20*S_v;
+    const uint state_in_base = (i23*args.ne21 + i21)*S_k*S_v + i20*S_k;
     device const float * s_ptr = (device const float *) (s) + state_in_base;
 
     float ls[NSG];
@@ -66,10 +69,10 @@ kernel void kernel_gated_delta_net_impl(
 
     // output state base offset: after attention scores
     const uint attn_size = args.ne22 * args.ne21 * S_v * args.ne23;
-    // output state per-slot size: S_v * S_v * H * n_seqs
-    const uint state_size_per_snap = S_v * S_v * args.ne21 * args.ne23;
+    // output state per-slot size: S_k * S_v * H * n_seqs
+    const uint state_size_per_snap = S_k * S_v * args.ne21 * args.ne23;
     // per-(seq,head) offset within a slot
-    const uint state_out_base = (i23*args.ne21 + i21)*S_v*S_v + i20*S_v;
+    const uint state_out_base = (i23*args.ne21 + i21)*S_k*S_v + i20*S_k;
 
     // when fused with the cache cpy, write the snapshots straight into the cache buffer using
     // the slot stride; otherwise append them after the attn scores (nb_out == 0)
@@ -203,6 +206,7 @@ kernel void kernel_gated_delta_net_impl(
     }
 
 #undef S_v
+#undef S_k
 #undef G
 #undef K
 }
