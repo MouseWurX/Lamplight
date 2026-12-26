@@ -11,6 +11,9 @@ on:
       - lamplight/ci/android-build.sh
       - lamplight/ci/ios-build.sh
       - lamplight/tests/phone-build.py
+concurrency:
+  group: phones-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 env:
