@@ -36,15 +36,16 @@ def check(name, ok, why=''):
     fails += not ok
 
 words = lambda w, n: ' '.join(f'{w}{i}' for i in range(n))
-port = 18510
+port = int(os.environ.get('LAMPLIGHT_TEST_PORT', '18510'))
 
+more = []  # more arguments for the server
 # one server: a write, a long read, a write, a long read again, then two or more chats at once
 def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2'), chats=0, shorts=0):
     global port
     port += 1
     log = os.path.join(WORK, f'srv-{port}.log')
     p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, '-c', str(2048*np), '-t', '2', '-ngl', '99', '--n-cpu-moe', '99',
-        '--moe-cache-mib', mib, '--moe-cache-cpu-share', '0', '-lm', 'none', '-lv', '4', '-b', '256', '-ub', ub, '--port', str(port), '-np', str(np)],
+        '--moe-cache-mib', mib, '--moe-cache-cpu-share', '0', '-lm', 'none', '-lv', '4', '-b', '256', '-ub', ub, '--port', str(port), '-np', str(np), *more],
         env={**os.environ, 'LLAMA_GUPPI': '0', 'GGML_VK_VISIBLE_DEVICES': os.environ.get('GGML_VK_VISIBLE_DEVICES', '0'), **env},
         stdout=open(log, 'w'), stderr=subprocess.STDOUT)
     def post(prompt, n):
@@ -114,6 +115,42 @@ for name, env in (('host plan', ON), ('in the graph', {**ON, **IG})):
 
 out, text, _ = serve({**ON, 'LLAMA_MOE_CACHE_BORROW': '1'}, ub='64', mib='8')
 check('with borrowed reading it stands down', len(out) == 4 and LENT not in text and 'LLAMA_MOE_CACHE_SCRATCH' not in text.replace('LLAMA_MOE_CACHE_SCRATCH NOT USED', ''), text[-600:])
+
+# Lamplight 0539: the look-ahead (0041) next to it: the next layer's guessed experts go into the lent slots too, and none may
+# still be on its way when a long read takes the memory back. Mistral Nano 5 scores its experts itself, so its graph makes no
+# guess: the engine must say so and send nothing. The brain of moe-lookahead.py (qwen3moe) does guess
+LA = {'LLAMA_MOE_LOOKAHEAD': '3'}
+def ahead(text):
+    m = re.findall(r'looked ahead: (\d+) experts uploaded ahead \([\d.]+ MiB\), (\d+) of them used', text)
+    return tuple(map(int, m[-1])) if m else (0, 0)
+out, text, _ = serve({**ON, **LA})
+check('with the look-ahead, a brain that makes no guess: it says so, sends nothing, the same words', out == base and LENT in text and 'makes no guess' in text and ahead(text)[0] == 0, (out == base, ahead(text), text[-900:]))
+
+nano, epw_path = brain, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'experts-per-word.py')
+epw = open(epw_path, encoding='utf-8').read().replace('\r\n', '\n')
+sys.path.insert(0, os.path.join(SRC, 'gguf-py'))
+import numpy as np
+from gguf import GGUFReader, GGUFWriter, GGUFValueType
+exec(epw[epw.index('def make_moe'):epw.index('MODEL = ')])
+brain = os.path.join(WORK, 'moe-k2.gguf')
+if not os.path.exists(brain):
+    make_moe(brain)
+more = ['--override-kv', 'qwen3moe.context_length=int:2048']  # it is written for 512
+ON2 = {**ON, 'LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB': '0.02'}
+g0, _, gh0 = serve({}, mib='1')
+sent = {}
+for name, env in (('one layer ahead', LA), ('wrong guesses', {**LA, 'LLAMA_MOE_LOOKAHEAD_SCRAMBLE': '1'}), ('one and two layers ahead', {**LA, 'LLAMA_MOE_LOOKAHEAD_DEPTH': '1,2'}),
+                  ('on the compute stream', {**LA, 'LLAMA_MOE_LOOKAHEAD_INLINE': '1'})):
+    out, text, gh = serve({**ON2, **env}, mib='1')
+    sent[name] = up = ahead(text)
+    check(f'with the look-ahead, {name}: lent, experts sent ahead, the same words', out == g0 and len(g0) == 4 and LENT + ' nothing' not in text and LENT in text and up[0] > 0, (out == g0, up, text[-900:]))
+    print('     sent ahead, used:', up, '| hits, misses without:', gh0, 'with:', gh)
+a, b = sent['one layer ahead'], sent['wrong guesses']
+check('with the look-ahead: the guesses are used more than wrong ones', a[1]*max(b[0], 1) > b[1]*max(a[0], 1), (a, b))
+g3, _, _ = serve({}, np=3, chats=3, mib='1')
+out, text, _ = serve({**ON2, **LA}, np=3, chats=3, mib='1')
+check('with the look-ahead, three slots: the same words alone, and three chats at once answer', out[:4] == g3[:4] and len(out) == 7 and all(out) and ahead(text)[0] > 0, (out, g3, text[-900:]))
+brain, more = nano, []
 
 # small batches that need more than was kept for them: it says so, stops lending, and the words stay
 out, text, _ = serve({**ON, 'LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB': '-3'})

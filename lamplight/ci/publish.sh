@@ -22,6 +22,16 @@ if [ "${BE_GGML:-}" = "true" ]; then notes="$notes
 else notes="$notes
 
 The patches in this build change only llama and the server; the ggml and card files are the official ones."; fi
+# Lamplight 0508 (Lightsmith #134, Dec 25): say which CUDA each download needs, so installers pair the right runtime.
+# Both publish steps pass both versions, so whichever runs last writes the same note.
+if [ -n "${BE_CUDA_LINUX:-}${BE_CUDA_WIN:-}" ]; then notes="$notes
+
+**CUDA versions.**"
+  if [ -n "${BE_CUDA_LINUX:-}" ]; then notes="$notes
+- Linux (\`linux-x64.tar.gz\`): built with CUDA ${BE_CUDA_LINUX}. Its \`libggml-cuda.so\` needs the CUDA ${BE_CUDA_LINUX%%.*} runtime (\`libcudart.so.${BE_CUDA_LINUX%%.*}\`, \`libcublas.so.${BE_CUDA_LINUX%%.*}\`): put it over the official llama.cpp $tag Ubuntu CUDA ${BE_CUDA_LINUX} download, not one for another CUDA major version."; fi
+  if [ -n "${BE_CUDA_WIN:-}" ]; then notes="$notes
+- Windows (\`win-x64.zip\`): built with CUDA ${BE_CUDA_WIN}. Its \`ggml-cuda.dll\` needs the CUDA ${BE_CUDA_WIN%%.*} runtime (\`cudart64_${BE_CUDA_WIN%%.*}.dll\`, \`cublas64_${BE_CUDA_WIN%%.*}.dll\`): put it over the official llama.cpp $tag Windows CUDA ${BE_CUDA_WIN} download and its cudart zip."; fi
+fi
 for i in 1 2 3; do
   # Nov 20: a rebuild under the same number refreshes the note and the commit it points at, so they never name older patches.
   if gh release view "$rel" -R "$repo" > /dev/null 2>&1; then gh release edit "$rel" --target "$GITHUB_SHA" --notes "$notes" -R "$repo" || true; break; fi

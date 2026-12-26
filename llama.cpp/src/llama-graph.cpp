@@ -3,6 +3,7 @@
 #include "llama-impl.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
+#include "llama-moe-focus.h"
 #include "llama-batch.h"
 #include "llama-cparams.h"
 #include "llama-sampler.h"
@@ -2207,6 +2208,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     backend_cpu      (params.backend_cpu),
     cvec             (params.cvec),
     emask            (params.emask),
+    moe_focus        (params.moe_focus),
     dials            (params.dials),
     loras            (params.loras),
     mctx             (params.mctx),
@@ -3032,6 +3034,57 @@ ggml_tensor * llm_graph_context::build_ffn(
     return cur;
 }
 
+// Lamplight 0527 (LLAMA_MOE_FOCUS): adds this batch to the layer's counters on the card.
+//   want: for the router's own picks (before any expert was left out), how many tokens and their squared weight
+//   got:  for the experts that ran, their squared weight and their part of the token's answer, |weight * output|^2 over
+//         the sum of the token's picks; of at most small_max tokens, evenly spread, so a big step needs no room for it
+// probs [1, n_expert, n_tokens], selected [n_used, n_tokens], weights [1, n_used, n_tokens], weighted [n_embd, n_used, n_tokens]
+void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor * probs, ggml_tensor * selected,
+        ggml_tensor * weights, ggml_tensor * weighted, llama_expert_gating_func_type gating_op, int il) const {
+    const int64_t n_used = selected->ne[0];
+    const int64_t n_tok  = selected->ne[1];
+    // the weights of a token's picks, summing to 1, squared
+    auto share_sqr = [&](ggml_tensor * w, int64_t n) {
+        w = ggml_div(ctx0, w, ggml_clamp(ctx0, ggml_sum_rows(ctx0, w), 1e-12f, INFINITY));
+        return ggml_reshape_2d(ctx0, ggml_sqr(ctx0, w), 1, n_used*n);
+    };
+    auto count = [&](ggml_tensor * dst, ggml_tensor * a, ggml_tensor * b, ggml_tensor * ids, const char * name) {
+        ggml_tensor * rows = ggml_concat(ctx0, a, b, 0); // [2, n]
+        ggml_tensor * sum  = ggml_get_rows_back(ctx0, rows, ids, dst);
+        ggml_tensor * out  = ggml_cpy(ctx0, ggml_add(ctx0, sum, dst), dst);
+        cb(out, name, il);
+        ggml_build_forward_expand(gf, out);
+    };
+
+    {
+        ggml_tensor * ids = selected;
+        if (cparams.moe_focus_stop) {
+            ids = ggml_argsort_top_k(ctx0, scores, n_used);
+        }
+        ids = ggml_cont(ctx0, ids);
+        ggml_tensor * w = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, probs, ids), n_used, n_tok);
+        if (gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX_WEIGHT) {
+            w = ggml_soft_max(ctx0, w);
+        }
+        w = share_sqr(w, n_tok);
+        count(moe_focus->want(il), ggml_fill(ctx0, w, 1.0f), w, ggml_reshape_1d(ctx0, ids, n_used*n_tok), "ffn_moe_focus_want");
+    }
+    {
+        const int64_t n    = std::min<int64_t>(n_tok, llama_moe_focus::small_max);
+        const int64_t step = n_tok/n;
+        // rows [ne0, n_used] of n tokens, step apart
+        auto some = [&](ggml_tensor * t) {
+            return ggml_cont(ctx0, ggml_view_3d(ctx0, t, t->ne[0], t->ne[1], n, t->nb[1], step*t->nb[2], 0));
+        };
+        ggml_tensor * ids  = ggml_cont(ctx0, ggml_view_2d(ctx0, selected, n_used, n, step*selected->nb[1], 0));
+        ggml_tensor * w    = ggml_reshape_2d(ctx0, some(weights), n_used, n);
+        ggml_tensor * e    = ggml_sum_rows(ctx0, ggml_sqr(ctx0, some(weighted))); // [1, n_used, n]
+        e = ggml_reshape_2d(ctx0, e, n_used, n);
+        e = ggml_div(ctx0, e, ggml_clamp(ctx0, ggml_sum_rows(ctx0, e), 1e-20f, INFINITY));
+        count(moe_focus->got(il), share_sqr(w, n), ggml_reshape_2d(ctx0, e, 1, n_used*n), ggml_reshape_1d(ctx0, ids, n_used*n), "ffn_moe_focus_got");
+    }
+}
+
 ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * cur,
          ggml_tensor * gate_inp,
@@ -3191,6 +3244,32 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(selection_probs, "ffn_moe_probs_biased", il);
     }
 
+    // Lamplight 0527 (LLAMA_MOE_FOCUS): the experts no longer streamed score lower (or not at all) in the picks; the
+    // weights below stay the router's own. The router's own picks are still counted
+    ggml_tensor * focus_probs = nullptr; // the scores as the router made them
+    if (moe_focus != nullptr && moe_focus->has(il) && n_expert == hparams.n_expert && selected_experts_in == nullptr && n_tokens > 0) {
+        focus_probs = selection_probs;
+        if (cparams.moe_focus_stop) {
+            const bool by_logits = gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX_WEIGHT || (exp_probs_b != nullptr && hparams.router_bias_on_logits);
+            if (ggml_tensor * f = moe_focus->factor(il, by_logits, n_tokens)) {
+                if (by_logits) {
+                    selection_probs = ggml_add(ctx0, selection_probs, f);
+                } else if (exp_probs_b == nullptr) {
+                    selection_probs = ggml_mul(ctx0, selection_probs, f);
+                } else {
+                    selection_probs = ggml_add(ctx0, ggml_mul(ctx0, probs, f), exp_probs_b);
+                    if (expert_mask) {
+                        selection_probs = ggml_add(ctx0, selection_probs, expert_mask);
+                    }
+                }
+            }
+            if (ggml_tensor * off = moe_focus->stop(il, n_tokens)) {
+                selection_probs = ggml_add(ctx0, selection_probs, off);
+            }
+            cb(selection_probs, "ffn_moe_probs_focus", il);
+        }
+    }
+
     // select top n_group_used expert groups
     // https://huggingface.co/deepseek-ai/DeepSeek-V3/blob/e815299b0bcbac849fa540c768ef21845365c9eb/modeling_deepseek.py#L440-L457
     if (hparams.n_expert_groups > 1 && n_tokens > 0) {
@@ -3290,7 +3369,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // Lamplight 0106: also la_depth layers ahead (LLAMA_MOE_LOOKAHEAD_DEPTH), each with the target layer's router, and
     // with HotRod's learned correction (LLAMA_MOE_LOOKAHEAD_LEARN) added to its scores. None of it feeds the picks.
     bool x_done = false; // the learner's copy of cur, once a layer
-    for (int32_t di = 0; moe_cache != nullptr && il >= 0 && probs_in == nullptr && selected_experts_in == nullptr; ++di) {
+    // Lamplight 0539: a brain that scores its experts itself (Hy4.1 flash: the router reads the full width, the experts a
+    // latent one) hands over the router's input in moe_router_inp; without it there is no guess, as before
+    ggml_tensor * guess_inp = probs_in == nullptr ? cur : moe_router_inp;
+    for (int32_t di = 0; moe_cache != nullptr && il >= 0 && guess_inp != nullptr && selected_experts_in == nullptr; ++di) {
         const int32_t depth = moe_cache->get_guess_depth(di);
         const int32_t il_next = depth > 0 ? moe_cache->guess_target(il, di) : -1; // 0091: in run order
         if (il_next < 0) {
@@ -3298,20 +3380,25 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         }
         ggml_tensor * next_inp = model.layers[il_next].ffn_gate_inp;
         int32_t k = 0;
-        if (next_inp != nullptr && next_inp->ne[0] == cur->ne[0] && next_inp->ne[1] == n_expert && cur->ne[1] == n_tokens) {
+        if (next_inp != nullptr && next_inp->ne[0] == guess_inp->ne[0] && next_inp->ne[1] == n_expert && guess_inp->ne[1] == n_tokens) {
             if (ggml_tensor * dst = moe_cache->get_guess(ctx0, il, n_tokens, &k, di)) {
-                ggml_tensor * scores = ggml_mul_mat(ctx0, next_inp, cur); // [n_expert, n_tokens]
+                ggml_tensor * scores = ggml_mul_mat(ctx0, next_inp, guess_inp); // [n_expert, n_tokens]
                 llama_moe_cache::guess_learn gl;
-                if (moe_cache->get_guess_learn(il, di, n_tokens, &gl) && gl.a->ne[0] == cur->ne[0] && gl.b->ne[1] == n_expert) {
-                    ggml_tensor * u = ggml_mul_mat(ctx0, gl.a, cur); // [rank, n_tokens]
+                if (moe_cache->get_guess_learn(il, di, n_tokens, &gl) && gl.a->ne[0] == guess_inp->ne[0] && gl.b->ne[1] == n_expert) {
+                    ggml_tensor * u = ggml_mul_mat(ctx0, gl.a, guess_inp); // [rank, n_tokens]
                     if (gl.plain != nullptr) {
                         ggml_build_forward_expand(gf, ggml_cpy(ctx0, scores, gl.plain));
                     }
                     if (gl.x != nullptr && !x_done) {
                         x_done = true;
-                        ggml_build_forward_expand(gf, ggml_cpy(ctx0, cur, gl.x));
+                        ggml_build_forward_expand(gf, ggml_cpy(ctx0, guess_inp, gl.x));
                     }
                     scores = ggml_add(ctx0, scores, ggml_mul_mat(ctx0, gl.b, u));
+                }
+                // Lamplight 0539: the target layer picks on its scores plus a bias of its own, so the guess does too
+                ggml_tensor * next_b = model.layers[il_next].ffn_exp_probs_b;
+                if (probs_in != nullptr && next_b != nullptr && gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID) {
+                    scores = ggml_add(ctx0, ggml_sigmoid(ctx0, scores), next_b);
                 }
                 ggml_tensor * guess = ggml_argsort_top_k(ctx0, scores, k); // [k, n_tokens]
                 cb(guess, depth == 1 ? "ffn_moe_guess_next" : "ffn_moe_guess_ahead", il);
@@ -3717,6 +3804,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
 
     ggml_build_forward_expand(gf, experts);
+
+    if (focus_probs != nullptr && cparams.moe_focus_measure && !weight_before_ffn) {
+        build_moe_focus_counts(focus_probs, probs, selected_experts, weights, experts, gating_op, il);
+    }
 
     ggml_tensor * cur_experts[LLAMA_MAX_EXPERTS] = { nullptr };
 

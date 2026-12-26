@@ -687,6 +687,32 @@ try:
         check('0350/0363: experts short of RAM: drive tier on by default, off with LLAMA_GUPPI_DRIVE=0',
               not any('LLAMA_MOE_DRIVE=1' in n for n in pld0.get('notes', [])) and
               any('LLAMA_MOE_DRIVE=1' in n for n in pld1.get('notes', [])), (pld0.get('notes'), pld1.get('notes')))
+        # 0530: the plan's check goes on until the chat fits, not three times at most
+        over = lambda pl: sum('the check measure was over' in n for n in pl.get('notes', []))
+        plc1, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_CHECK_OVER': '5'})
+        plc0, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_CHECK_OVER': '5', 'LLAMA_GUPPI_CHECK_ALL': '0'})
+        check('0530: a plan that is over five times is made smaller five times (three with LLAMA_GUPPI_CHECK_ALL=0)',
+              over(plc1) == 5 and over(plc0) == 3, (plc1.get('notes'), plc0.get('notes')))
+        # 0528: Turbo and LLAMA_GUPPI_FOCUS=1 with the drive tier on: learn which experts matter, stop streaming the rest (0527)
+        foc = {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_FOCUS': '1'}
+        has = lambda pl: any('LLAMA_MOE_FOCUS=1' in n for n in pl.get('notes', []))
+        plo1, _ = plan_at(home_at[0], {**foc, 'LLAMA_GUPPI_TURBO': '1'})
+        plo2, _ = plan_at(home_at[0], foc)
+        plo3, _ = plan_at(home_at[0], {**foc, 'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_DRIVE': '0'})
+        plo4, _ = plan_at(home_at[0], {**foc, 'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_FOCUS': '0'})
+        check('0528: the drive tier with Turbo and LLAMA_GUPPI_FOCUS=1 stops streaming the least important experts; not without any of the three',
+              has(plo1) and not has(plo2) and any('nothing without Turbo' in n for n in plo2.get('notes', [])) and not has(plo3) and not has(plo4),
+              [x.get('notes') for x in (plo1, plo2, plo3, plo4)])
+        # 0532, 0541: on a CUDA or Vulkan card Turbo alone turns it on; elsewhere the key is needed; LLAMA_GUPPI_FOCUS=0 keeps it off
+        fod = {k: v for k, v in foc.items() if k != 'LLAMA_GUPPI_FOCUS'}
+        cud = {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}
+        pld5, _ = plan_at(home_at[0], {**fod, **cud, 'LLAMA_GUPPI_TURBO': '1'})
+        pld6, _ = plan_at(home_at[0], {**fod, **cud})
+        pld7, _ = plan_at(home_at[0], {**fod, 'LLAMA_GUPPI_TURBO': '1'})
+        pld8, _ = plan_at(home_at[0], {**foc, **cud, 'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_FOCUS': '0'})
+        pld9, _ = plan_at(home_at[0], {**fod, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_TURBO': '1'})
+        check('0532, 0541: Turbo with the drive tier turns it on by itself on CUDA and Vulkan only; never without Turbo, nor with LLAMA_GUPPI_FOCUS=0',
+              has(pld5) and has(pld9) and not has(pld6) and not has(pld7) and not has(pld8), [x.get('notes') for x in (pld5, pld6, pld7, pld8, pld9)])
         # 0372: with the drive tier the card's weights are read past the mapped view (0200), LLAMA_GUPPI_LOAD_STREAM=0 off
         plds, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_LOAD_STREAM': '0'})
         lst = lambda pl: any('LLAMA_LOAD_STREAM=1' in n for n in pl.get('notes', []))
@@ -741,6 +767,12 @@ try:
         check('0518: on Vulkan too, experts past the pinning cap: pinned, no in-graph lookup, a note says why; under the cap the lookup is on',
               pin(plvc) and not igr(plvc) and any('in-graph lookup stays off' in n for n in plvc.get('notes', [])) and pin(plvc2) and igr(plvc2),
               (plvc.get('notes'), plvc2.get('notes')))
+        # 0535: with the in-graph lookup on Vulkan the misses are copied next to the kernels (0534); not on CUDA
+        fas = lambda pl: any('GGML_VK_MOE_FILL_ASYNC=1' in n for n in pl.get('notes', []))
+        plfa, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_FILL_ASYNC': '0'})
+        check('0535: Vulkan with the in-graph lookup copies misses next to the kernels; not with LLAMA_GUPPI_VK_FILL_ASYNC=0, not without the lookup, not on CUDA',
+              fas(plpvm) and igr(plfa) and not fas(plfa) and not fas(plpv0) and not fas(plpd),
+              (plpvm.get('notes'), plfa.get('notes'), plpv0.get('notes'), plpd.get('notes')))
         # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
         # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
         vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}

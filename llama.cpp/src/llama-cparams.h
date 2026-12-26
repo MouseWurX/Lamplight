@@ -67,6 +67,10 @@ struct llama_cparams {
     const uint32_t * expert_used     = nullptr;
     uint32_t         expert_used_n   = 0;
     uint32_t         expert_used_gen = 0;
+    // Lamplight 0527 (LLAMA_MOE_FOCUS): what the graph does for it: count each expert's part of the answer, and leave the
+    // stopped experts out of the picks
+    bool moe_focus_measure = false;
+    bool moe_focus_stop    = false;
     bool op_offload;
     bool kv_unified;
     bool kv_quantized;       // quantized K or V cache: the cache may rotate Q/K/V and the attention output

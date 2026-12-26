@@ -14,6 +14,7 @@
 #include "llama-mmap.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
+#include "llama-moe-focus.h"
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
 #include "models/models.h"
@@ -185,6 +186,66 @@ static const llm_fused_op_probe llm_fused_op_top_k_mask_probe = {
     /*.name             =*/ "fused top-k mask",
     /*.n_tokens_per_seq =*/ 1,
 };
+
+// Lamplight 0536 fill-slow-scratch: ggml-cuda has no batch kernel (MMQ) for a few squeezed types, IQ1_M among them. A read
+// through such experts sorts its rows by expert into scratch taken from the card's pool (ggml_cuda_mul_mat_id, the path that
+// syncs): the rows in and out as F32, then one expert and its rows as F16. Keep the list in step with ggml_cuda_should_use_mmq.
+static bool moe_slow_type(ggml_type t) {
+    switch (t) {
+        case GGML_TYPE_Q1_0:
+        case GGML_TYPE_PTQ1_0:
+        case GGML_TYPE_Q2_0:
+        case GGML_TYPE_Q4_0:
+        case GGML_TYPE_Q4_1:
+        case GGML_TYPE_Q5_0:
+        case GGML_TYPE_Q5_1:
+        case GGML_TYPE_Q8_0:
+        case GGML_TYPE_Q2_K:
+        case GGML_TYPE_Q3_K:
+        case GGML_TYPE_Q4_K:
+        case GGML_TYPE_Q5_K:
+        case GGML_TYPE_Q6_K:
+        case GGML_TYPE_IQ1_S:
+        case GGML_TYPE_IQ2_XXS:
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_S:
+        case GGML_TYPE_IQ3_XXS:
+        case GGML_TYPE_IQ3_S:
+        case GGML_TYPE_IQ4_XS:
+        case GGML_TYPE_IQ4_NL:
+        case GGML_TYPE_MXFP4:
+        case GGML_TYPE_NVFP4:
+            return false;
+        default:
+            return ggml_is_quantized(t);
+    }
+}
+
+// the most scratch one such step of the graph takes; the pool reuses it from step to step
+static size_t moe_slow_scratch(ggml_cgraph * gf) {
+    size_t res = 0;
+    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+        const ggml_tensor * t = ggml_graph_node(gf, i);
+        if (t->op != GGML_OP_MUL_MAT_ID || !moe_slow_type(t->src[0]->type)) {
+            continue;
+        }
+        const ggml_tensor * w    = t->src[0];
+        const size_t        n_in = w->ne[0], n_out = w->ne[1], n_tok = t->ne[2], n_row = t->ne[1]*n_tok;
+        const size_t sorted = n_row*(n_in + n_out)*sizeof(float) + 2*n_row*sizeof(int32_t);
+        const size_t one    = (n_in*n_out + n_tok*(n_in + n_out))*sizeof(ggml_fp16_t); // at worst every word picks it
+        res = std::max(res, sorted + one);
+    }
+    return res;
+}
+
+// CUDA only; LLAMA_MOE_CACHE_FILL_SCRATCH=0 turns it off, 1 counts it on any card (the engine test)
+static bool moe_slow_scratch_on(ggml_backend_dev_t dev) {
+    const char * e = getenv("LLAMA_MOE_CACHE_FILL_SCRATCH");
+    if (e != nullptr && *e != 0) {
+        return atoi(e) != 0;
+    }
+    return strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)), "CUDA") == 0;
+}
 
 llama_context::llama_context(
         const llama_model & model,
@@ -832,6 +893,12 @@ llama_context::llama_context(
             // Lamplight 0393: the RAM cache waits for the second stream before it gives RAM back mid-step
             moe_cache->set_ram_drain([](void * ud) { static_cast<llama_context *>(ud)->stream_ahead_drain(); }, this);
 
+            // Lamplight 0527 (LLAMA_MOE_FOCUS=1): learn which experts matter, then stop streaming the others. The main
+            // brain's own context only: a guesser's few layers are not worth it
+            if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !model.no_alloc()) {
+                moe_focus = llama_moe_focus::make(model, moe_cache.get());
+            }
+
             // Lamplight 0022: LLAMA_MOE_CACHE_LEND=<tokens> lends the cache to prompt reading. Up to that many tokens a
             // decode reads with the cache in place, in working memory laid out for that step; a bigger decode frees the
             // cache, reads in steps of -ub, and the cache comes back (the same experts, uploaded again) when writing starts.
@@ -1310,6 +1377,10 @@ void llama_context::sched_reserve() {
 
     moe_scratch_drop(); // Lamplight 0511: made again at the end, over the new working memory
 
+    // Lamplight 0527: room for the graph that counts and leaves experts out; process_ubatch sets what each graph does
+    cparams.moe_focus_measure = moe_focus != nullptr;
+    cparams.moe_focus_stop    = moe_focus != nullptr;
+
     const int64_t t_start_us = ggml_time_us();
 
     const uint32_t n_seqs = cparams.n_seq_max;
@@ -1388,6 +1459,7 @@ void llama_context::sched_reserve() {
                 ok       = true;
                 short_by = 0;
                 work     = 0;
+                size_t scratch = 0; // Lamplight 0536
                 uint32_t nt_fill = nt0;
                 if (fill_step != nullptr && atol(fill_step) > 0) {
                     nt_fill = std::max<uint32_t>(nt_fill, std::min<uint32_t>(cparams.n_ctx, (uint32_t) atol(fill_step)));
@@ -1395,13 +1467,15 @@ void llama_context::sched_reserve() {
                 for (uint32_t nt : { nt_fill, n_seqs }) {
                     std::fill(sz.begin(), sz.end(), 0);
                     const uint32_t no = std::max<uint32_t>(1, std::min(nt, cparams.n_outputs_max));
-                    if (!graph_reserve(nt, n_seqs, nt == n_seqs ? n_seqs : no, mctx.get(), true, sz.data())) {
+                    ggml_cgraph * gf = graph_reserve(nt, n_seqs, nt == n_seqs ? n_seqs : no, mctx.get(), true, sz.data());
+                    if (!gf) {
                         ok = false;
                         break;
                     }
                     for (size_t i = 0; i < sz.size(); ++i) {
                         need[i] = std::max(need[i], sz[i]);
                     }
+                    scratch = std::max(scratch, moe_slow_scratch(gf));
                 }
                 for (size_t i = 0; ok && i < backend_ptrs.size(); ++i) {
                     ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
@@ -1413,7 +1487,15 @@ void llama_context::sched_reserve() {
                     if (const char * tf = getenv("LLAMA_MOE_CACHE_FILL_TEST_FREE_MIB"); tf != nullptr && atof(tf) >= 0) {
                         fr = (size_t) (atof(tf)*1024*1024); // for the engine test only: the stand-in card's free memory doesn't move
                     }
-                    work += need[i];
+                    // Lamplight 0536: the scratch comes from the card's pool in the middle of the read, outside the buffers
+                    // measured above, and nothing gives cache memory back in the middle of a step
+                    const size_t extra = moe_slow_scratch_on(dev) ? scratch : 0;
+                    if (extra > 0) {
+                        LLAMA_LOG_INFO("%s: MoE cache fill: leaves %.0f MiB more on %s for reading experts of a type without a fast "
+                                "batch kernel (LLAMA_MOE_CACHE_FILL_SCRATCH=0 off)\n", __func__, extra/1048576.0, ggml_backend_dev_name(dev));
+                    }
+                    need[i] += extra;
+                    work    += need[i];
                     if (need[i] + spare > fr) {
                         short_by += need[i] + spare - fr;
                     }
@@ -1479,6 +1561,9 @@ void llama_context::sched_reserve() {
                     moe_cache.reset();
                     moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft,
                             cparams.moe_cache_size, cparams.moe_cache_cpu_share);
+                    if (moe_focus) {
+                        moe_focus->set_cache(moe_cache.get()); // Lamplight 0527
+                    }
                     moe_cache->set_ram_drain([](void * ud) { static_cast<llama_context *>(ud)->stream_ahead_drain(); }, this); // 0393
                     if (cparams.moe_cache_borrow) {
                         for (size_t i = 0; i < backend_ptrs.size(); ++i) {
@@ -3715,6 +3800,20 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         return nullptr;
     }
 
+    // Lamplight 0527 (LLAMA_MOE_FOCUS)
+    if (moe_focus && moe_focus_paused) { // Lamplight 0540
+        cparams.moe_focus_measure = false;
+        cparams.moe_focus_stop    = false;
+    } else if (moe_focus) {
+        if (moe_focus->before(ubatch.n_tokens)) {
+            synchronize();
+            stream_ahead_drain();
+            moe_focus->start();
+        }
+        cparams.moe_focus_measure = moe_focus->measure(ubatch.n_tokens);
+        cparams.moe_focus_stop    = moe_focus->stopping(ubatch.n_tokens);
+    }
+
     // Lamplight 0042 (LLAMA_MOE_DOORBELL): between two words the card and the cache's thread are done; what the last
     // word decided goes up now, and when the doorbell goes on or off the graph is made again
     if (moe_cache && moe_cache->doorbell_between_words(ubatch.n_tokens > 1 ? cparams.n_threads_batch : cparams.n_threads)) {
@@ -3861,6 +3960,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
         ret = status;
         return nullptr;
+    }
+
+    if (moe_focus && !moe_focus_paused && moe_focus->after(ubatch.n_tokens, cparams.moe_focus_measure)) { // Lamplight 0527
+        ggml_backend_sched_synchronize(sched_last());
+        stream_ahead_drain(); // it may still copy from the RAM cache
+        moe_focus->finish();
     }
 
     if (graph_times_every > 0) { // LLAMA_GRAPH_TIMES: what making graphs costs, by batch size
@@ -5602,6 +5707,7 @@ llm_graph_params llama_context::graph_params(
         /*.backend_cpu =*/ backend_cpu,
         /*.cvec        =*/ cvec.get(),
         /*.emask       =*/ emask.get(),
+        /*.moe_focus   =*/ moe_focus.get(),
         /*.dials       =*/ dials.get(),
         /*.loras       =*/ loras.get(),
         /*.mctx        =*/ mctx,
@@ -8342,6 +8448,22 @@ llama_ram_cache_live llama_moe_ram_cache_resize(llama_context * ctx, int64_t mib
         ctx->stream_ahead_drain(); // 0067: what it copies from the RAM cache is done
     }
     r.on = mc->ram_cache_resize(mib, &r.changed_mib, &r.now_mib, &r.max_mib);
+    return r;
+}
+
+// Lamplight 0527: see llama.h
+void llama_moe_focus_pause(llama_context * ctx, bool pause) {
+    if (ctx) {
+        ctx->moe_focus_pause(pause);
+    }
+}
+
+llama_moe_focus_state llama_moe_focus_get(const llama_context * ctx) {
+    llama_moe_focus_state r = {};
+    if (const llama_moe_focus * f = ctx ? ctx->moe_focus_get() : nullptr) {
+        const auto s = f->get_status();
+        r = { true, s.learning, s.tokens, s.rounds, s.kept, s.streamed, s.stopped, s.loss };
+    }
     return r;
 }
 
