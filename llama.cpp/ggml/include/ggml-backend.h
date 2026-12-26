@@ -414,6 +414,20 @@ extern "C" {
     // Set a callback to be called for each resulting node during graph compute
     GGML_API void                 ggml_backend_sched_set_eval_callback(ggml_backend_sched_t sched, ggml_backend_sched_eval_callback callback, void * user_data);
 
+    // Lamplight 0549 eval-tap: serve the eval callback without cutting the graph. The callback above stops the backend after
+    // every node it wants, so kernels that are merged in a normal run are not merged under it and round differently. With a tap
+    // the graph runs whole, as in a normal run; the wanted values are copied to host memory behind the kernels that write
+    // them, and the callback gets them (ask == false) when the split is done, in graph order.
+    // what: GGML_EVAL_TAP_NODE for the node itself, GGML_EVAL_TAP_SRC(i) for its source i; 0 turns the tap off.
+    // The callback gets copies of the node and of those sources: read them with ggml_backend_tensor_get. A value with
+    // buffer == NULL was not copied: either it was not in what, or a merged kernel never writes it (ggml_backend_sched_get_eval_tap_hidden
+    // counts these).
+    // Returns false, with no tap set, if a backend of the scheduler can't do it (CUDA, Vulkan and the CPU can).
+#define GGML_EVAL_TAP_NODE   1u
+#define GGML_EVAL_TAP_SRC(i) (2u << (i))
+    GGML_API bool                 ggml_backend_sched_set_eval_tap(ggml_backend_sched_t sched, uint32_t what);
+    GGML_API int64_t              ggml_backend_sched_get_eval_tap_hidden(ggml_backend_sched_t sched);
+
     // Lamplight 0029: which kind of graph comes next, for the split timing (GGML_SCHED_TIMING); no effect when off
     GGML_API void                 ggml_backend_sched_set_timing_kind(ggml_backend_sched_t sched, int n_tokens);
 
