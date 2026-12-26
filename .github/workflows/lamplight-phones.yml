@@ -80,7 +80,9 @@ jobs:
       - name: The real Dory 2.0 file
         run: |
           curl -fsSL -o m.gguf "$MODEL" && echo "$MODEL_SHA  m.gguf" | sha256sum -c
-          python3 lamplight/tests/phone-build.py phone phone-bin m.gguf work
+          # the same brain at 2.7 GB: Q4_K has the grouped arm kernels, IQ4_XS does not (0561)
+          curl -fsSL -o q4km.gguf "${MODEL/2.4GB-IQ4_XS/2.7GB-Q4_K_M}"
+          PHONE_BENCH=q4km.gguf python3 lamplight/tests/phone-build.py phone phone-bin m.gguf work
   iphone-build:
     runs-on: macos-15
     timeout-minutes: 90
