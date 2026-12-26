@@ -2028,6 +2028,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Not moved over:** `tools/server/server-context.cpp` `server_expert_trace` in mass, neuron and head modes (still stops; the mass value is inside 0436's merged kernel in one-word steps), `mtmd` debug, `examples/eval-callback`.
 - **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
 
+### 0570-ckpt-fork: a context checkpoint where two prompts part
+- **Where:** `tools/server/server-context.cpp`: `server_slot::ckpt_fork_pos` (reset where the slot state becomes `SLOT_STATE_PROCESSING_PROMPT`); set right after the checkpoint search, before the invalid ones are erased (`n_prefix` against `n_past`); the prompt loop breaks there next to the user-message break; `is_fork` in the two `do_checkpoint` conditions.
+- **Key:** `LLAMA_CKPT_FORK` (`server_context_impl::ckpt_fork`). Only acts when a checkpoint restore gave back at least 96 tokens less than the shared prefix, so a brain that can go back to any token never gets one.
+- **Words:** unchanged in the tests; the prompt is cut into other batches, as every checkpoint does.
+- **Re-check on rebase:** the names `n_prefix`, `do_checkpoint`, `near_prompt_end`.
+- **Tests:** `lamplight/tests/ckpt-fork.py`.
+
 ### 0547-guppi-drive-cpu-share: no processor share of the misses beside the drive tier
 - **Where:** `tools/server/server-guppi.cpp`, in the "experts don't fit free RAM" branch, right before 0350's drive tier block (sets `p.moe_cache_cpu_share` to 0, so 0362's thread cap applies too). The share itself: `src/llama-moe-cache.cpp` `cpu_share`, `cpu_share_q`.
 - **Tests:** `lamplight/tests/guppi.py` (0547 row).
