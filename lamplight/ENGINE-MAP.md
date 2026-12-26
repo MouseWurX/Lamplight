@@ -1963,7 +1963,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `src/llama-graph.cpp` `build_moe_focus_counts` (the part that measures the energy: `scale`, `norm`).
 - **Why:** `ggml_cuda_match_moe_weighted_reduction` also matches `(experts * expert_scale) * router_weight`, and `ggml_cuda_can_fuse` RMS_NORM + MUL; both need the tensor in between to have one reader.
 - **Rebase:** if upstream lets the merged weighted sum take in another step before the weighting, the count must read before that one too.
-- **Tests:** `lamplight/tests/moe-focus-reads.py` (Vulkan's count of the weighted outputs is the reference).
+- **Tests:** `lamplight/tests/moe-focus-reads.py` (Vulkan's count of the weighted outputs is the reference; `FOCUS_DEV=CUDA0` checks the words on a CUDA card).
 
 ### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
 - **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).

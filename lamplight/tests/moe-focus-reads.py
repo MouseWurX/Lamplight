@@ -7,11 +7,15 @@
 # the expert's scale and before the norm of the outputs. On Vulkan it reads the weighted outputs themselves. So the same
 # tiny brain is run both ways, and the energies learned must agree. The brains (from test-llama-archs): Muse Spark (a
 # norm), Qwen 4 and Hy4.1 flash (scales). The words must be a plain run's in both. Software Vulkan needs
-# GGML_VK_VISIBLE_DEVICES=0 GGML_VK_ALLOW_CPU=1. CUDA's merges themselves can only be checked on a card.
+# GGML_VK_VISIBLE_DEVICES=0 GGML_VK_ALLOW_CPU=1.
+#
+# On a CUDA card, FOCUS_DEV=CUDA0 checks the merges themselves (a CUDA build, no rpc needed): the words with the count on
+# and their odds must be a plain run's. It also says whether the odds change with the merged sum off: only where they do
+# could a broken merge have shown. The tiny brains are removed at the end, the logs stay.
 import json, os, socket, subprocess, sys, tempfile, time, urllib.request
 
 if len(sys.argv) < 2:
-    sys.exit('usage: moe-focus-reads.py <checkout, built with Vulkan> [work folder]')
+    sys.exit('usage: moe-focus-reads.py <checkout, built with Vulkan or CUDA> [work folder]')
 ROOT = os.path.abspath(sys.argv[1])
 CODE = os.path.join(ROOT, 'llama.cpp') if os.path.exists(os.path.join(ROOT, 'llama.cpp', 'CMakeLists.txt')) else ROOT
 BIN  = os.environ.get('LAMPLIGHT_BIN', os.path.join(CODE, 'build', 'bin'))
@@ -30,10 +34,10 @@ def free_port():
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
 
-def serve(tag, brain, vulkan, env):
+def serve(tag, brain, card, env, odds=False):
     port, rport, rpc = free_port(), free_port(), None
     env = {**os.environ, 'LLAMA_GUPPI': '0', **env}
-    if vulkan:
+    if card:
         dev = ['--device', DEV]
     else:
         # the rpc server's processor stands in for a card that isn't Vulkan
@@ -50,9 +54,10 @@ def serve(tag, brain, vulkan, env):
             except Exception:
                 if p.poll() is not None: return 'the server stopped'
                 time.sleep(0.2)
-        body = json.dumps({'prompt': list(range(5, 85)), 'n_predict': 60, 'temperature': 0, 'ignore_eos': True, 'return_tokens': True}).encode()
+        body = json.dumps({'prompt': list(range(5, 85)), 'n_predict': 60, 'temperature': 0, 'ignore_eos': True, 'return_tokens': True, **({'n_probs': 5} if odds else {})}).encode()
         req = urllib.request.Request(f'http://127.0.0.1:{port}/completion', data=body, headers={'Content-Type': 'application/json'})
-        return json.loads(urllib.request.urlopen(req, timeout=600).read())['tokens']
+        res = json.loads(urllib.request.urlopen(req, timeout=600).read())
+        return [[t['id'], [x['logprob'] for x in t['top_logprobs']]] for t in res['completion_probabilities']] if odds else res['tokens']
     except Exception as e:
         return f'ERROR {e}'
     finally:
@@ -65,8 +70,31 @@ FOCUS = {'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_DRIVE_ALL': '1', 'LLAMA_MOE_RAM_CACH
          'LLAMA_MOE_FOCUS': '1', 'LLAMA_MOE_FOCUS_LEARN': '60', 'LLAMA_MOE_FOCUS_LOSS': '0'}
 subprocess.run([os.path.join(BIN, 'test-llama-archs'), '-a', '^(muse-spark|qwen4exp|hy_v4_flash)$', '-s', '7', '-d', '0.5', '-o', WORK],
                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-for name in ('muse-spark', 'qwen4exp', 'hy_v4_flash'):
-    brain, rows = os.path.join(WORK, f'{name}-moe.gguf'), {}
+NAMES  = ('muse-spark', 'qwen4exp', 'hy_v4_flash')
+brains = {name: os.path.join(WORK, f'{name}-moe.gguf') for name in NAMES}
+def finish():
+    for f in brains.values():
+        if os.path.exists(f): os.remove(f)
+    sys.exit(fails > 0)
+if DEV.startswith('CUDA'):
+    # the drive tier is on in every run, so that only the count differs; the odds show a change of rounding long before a word does
+    drive = {k: v for k, v in FOCUS.items() if 'FOCUS' not in k}
+    words = lambda run: [t[0] for t in run] if isinstance(run, list) else run
+    for name, brain in brains.items():
+        plain = serve(f'{name}-plain', brain, True, drive, True)
+        again = serve(f'{name}-again', brain, True, drive, True)
+        count = serve(f'{name}-count', brain, True, FOCUS, True)
+        apart = serve(f'{name}-apart', brain, True, {**drive, 'GGML_CUDA_FUSION_OFF': 'reduce'}, True)
+        good  = isinstance(plain, list) and len(plain) == 60 and all(len(t[1]) == 5 for t in plain)
+        check(f'{name}, {DEV}: the words are a plain run\'s', good and words(plain) == words(count), '' if good else str(plain)[:80])
+        if good and plain == again:
+            check(f'{name}, {DEV}: the odds are a plain run\'s', plain == count)
+        else:
+            print(f'SKIP {name}: two plain runs don\'t give the same odds')
+        print(f'info: {name}: with the merged sum off the odds ' + ('are the same, so this brain could not show a broken merge' if plain == apart else 'change, so a broken merge would show'), flush=True)
+    finish()
+for name, brain in brains.items():
+    rows = {}
     for side in ('raw', 'weighted'):
         save = os.path.join(WORK, f'{name}-{side}.txt')
         if os.path.exists(save): os.remove(save)
@@ -82,4 +110,4 @@ for name in ('muse-spark', 'qwen4exp', 'hy_v4_flash'):
         continue
     far = max((abs(x - y)/max(abs(x), abs(y), 1e-9) for p, q in zip(a, b) for x, y in zip(p, q)), default=1.0)
     check(f'{name}: both ways learn the same', len(a) > 0 and len(a) == len(b) and far < 0.005, f'largest difference {100*far:.3f}%')
-sys.exit(fails > 0)
+finish()
