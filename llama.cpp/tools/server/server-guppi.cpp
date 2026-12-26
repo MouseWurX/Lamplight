@@ -883,6 +883,24 @@ void guppi_plan_load(common_params & p) {
             notes.push_back("the guesser runs in the main brain's working memory (LLAMA_SHARE_COMPUTE_BUFFERS=1, 0466; LLAMA_GUPPI_SHARE_WORK=0 off)");
         }
     }
+    // Lamplight 0555: a dense brain with a DFlash guesser on one CUDA card checks its guesses with plain
+    // decoding's bits (0552) and one read of each weight for the whole round (0232, 0233). Desktop 5070 Ti, Dec 26 (Muse
+    // Glimmer 1.5 30B IQ3_XXS, DFlash): plain 61/56/61 tok/s, 7 guesses 113/97/125 with all three keys, 65/61/69 without
+    // the last two, so they go together. The kernels read the keys once, at the first tensor placed, so this comes before the
+    // first measure. A hand-set key of the three leaves all of them alone; LLAMA_GUPPI_ROUNDS=0 off,
+    // =1 for the other guessers too (MTP, a small brain: not measured on this port).
+    const auto & sp_types = p.speculative.types;
+    const bool dflash = std::find(sp_types.begin(), sp_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != sp_types.end();
+    if (on_card && !on_vk && gpus.size() == 1 && b.exps_bytes == 0 && guppi_has_guesser(p) && env_num("LLAMA_GUPPI_ROUNDS", dflash ? 1 : 0) != 0 &&
+        env_str("GGML_CUDA_EXACT_ROUNDS").empty() && env_str("GGML_CUDA_FLYX_ROUNDS").empty() && env_str("GGML_CUDA_FLYX_STAGE_ONCE").empty()) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(gpus[0]);
+        if (env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA" || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "CUDA")) {
+            env_set("GGML_CUDA_EXACT_ROUNDS", "1");
+            env_set("GGML_CUDA_FLYX_ROUNDS", "1");
+            env_set("GGML_CUDA_FLYX_STAGE_ONCE", "1");
+            notes.push_back("guesses are checked with plain decoding's bits and one weight read a round (0552, 0232, 0233; LLAMA_GUPPI_ROUNDS=0 off)");
+        }
+    }
     // Lamplight 0444: on CUDA, Qwen 4's attention reads lists of the picked cells instead of a mask over the whole chat. Desktop
     // 5070 Ti, Dec 23 (Qwen 4 35B GSQ-RCO IQ3_XXS, MTP n-max 3, the server's default slots, one chat, 20 replies a run at a 45K chat, 3 runs each way): 103-105
     // -> 108-118 tok/s, reads 2645-2797 -> 2875-2921. The words change with it (another summing order) and repeat, so it goes

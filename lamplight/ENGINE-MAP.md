@@ -2923,6 +2923,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream adding its own IQ2/IQ3 MMVQ shaders (drop ours if they win); no expert (`_id`) version here.
 - **Tests:** `test-round-rows Vulkan0 --exact -v` (the "row 0 alone" line changes with the key), `test-backend-ops test|perf -o MUL_MAT`.
 
+### 0555-guppi-dense-rounds: GUPPI turns 0552 + 0232 + 0233 on for dense brains with a DFlash guesser
+- **Where:** `tools/server/server-guppi.cpp`, `guppi_plan_load`, after the share-work block (0466).
+- **Key:** `LLAMA_GUPPI_ROUNDS=0` off, `=1` for every guesser; a hand-set key of the three wins.
+- **Relies on:** the three keys being read once, at the first tensor placed or product run, so the block must stay before GUPPI's first measure.
+- **Tests:** `lamplight/tests/guppi.py` (0555 lines).
+
 ### 0244-vk-tuning-tables: per-card Vulkan tuning tables (`GGML_VK_TUNING=<file>`)
 - **Why:** FLYX (enwove/flyx, Apache-2.0) keeps measured kernel choices per card (`variants/<arch>/tables/<sku>.toml`, written by `cuda_bench tune`; +4.4% plain on the 5070 Ti per its notes). ggml-vulkan's equivalents are guesses by vendor.
 - **How:** new header `ggml-vulkan-tuning.h` (parser, no new dependency); `vk_device_struct::tuning` loaded at device init from `GGML_VK_TUNING` for sections whose `device =` is part of the card's name. Hooks: `ggml_vk_should_use_mmvq` (after FORCE/DISABLE and exact rounds, before the guesses), both matrix-vector workgroup heuristics (`dmmv_wg`), `ggml_vk_mul_mat_vec_max_cols` (`round_rows`, after `GGML_VK_ROUND_ROWS`). `lamplight/tools/vk-tune.py` times choices with `test-backend-ops perf`.
