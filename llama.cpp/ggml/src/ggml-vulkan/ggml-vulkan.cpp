@@ -17017,6 +17017,8 @@ static void ggml_backend_vk_get_tensor_2d_async(ggml_backend_t backend, const gg
     bool ret = ggml_vk_buffer_read_2d_async(compute_ctx, buf, src_offset, data, stride_tensor, stride_data, size, n_copies);
 
     if (!ret) {
+        // Lamplight 0549: the wait below would break a graph that is still being recorded
+        GGML_ASSERT(!ctx->in_tap && "eval tap: this device can't copy to host memory by itself, use LLAMA_COLLECT=stop");
         const size_t staging_size = size * n_copies;
         ggml_vk_ensure_sync_staging_buffer(ctx, staging_size);
         ggml_vk_sync_buffers(nullptr, compute_ctx);
@@ -18282,7 +18284,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
     vk_cached_graph * cached = nullptr;
     bool vk_graph_replay = false;
     bool vk_graph_capture = false;
-    if (cgraph->n_nodes > 0 && ggml_vk_graph_reuse_enabled(ctx)) {
+    if (cgraph->n_nodes > 0 && cgraph->tap == nullptr && ggml_vk_graph_reuse_enabled(ctx)) { // Lamplight 0549: no replay with a tap
         cached = ggml_vk_graph_get(ctx, cgraph->nodes[0]);
         if (ggml_vk_graph_update_required(ctx, cgraph, cached)) {
             // a different graph: drop the old capture and allow capturing again
@@ -18799,6 +18801,18 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
 
         if (submit && enqueued) {
             submit_after(submit_node_idx, i + (int)ctx->num_additional_fused_ops);
+        }
+        if (cgraph->tap && (enqueued || ggml_vk_is_empty(cgraph->nodes[i]))) {
+            // Lamplight 0549 eval-tap: copies of the step's results to host memory, recorded behind it. No waiting here:
+            // it would reset the descriptor sets in use
+            ctx->in_tap = true;
+            const int n_copies = cgraph->tap->done(cgraph->tap, backend, cgraph, i, ctx->num_additional_fused_ops + 1, false);
+            ctx->in_tap = false;
+            if (n_copies > 0) {
+                // a later kernel may write the same memory: it must wait for the copies
+                vk_context tap_ctx = ggml_vk_get_compute_ctx(ctx);
+                ggml_vk_sync_buffers(ctx, tap_ctx);
+            }
         }
         i += ctx->num_additional_fused_ops;
         ctx->num_additional_fused_ops = 0;
@@ -20588,6 +20602,9 @@ static void ggml_backend_vk_pinned_free(void * ptr) {
 
 static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     UNUSED(reg);
+    if (strcmp(name, GGML_GRAPH_TAP_PROC) == 0) { // Lamplight 0549
+        return (void *) ggml_backend_vk_reg_get_proc_address;
+    }
 #if !defined(_WIN32)
     if (strcmp(name, "ggml_backend_comm_init") == 0) {
         return (void *) ggml_backend_vk_comm_init;

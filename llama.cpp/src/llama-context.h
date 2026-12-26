@@ -138,6 +138,9 @@ struct llama_context {
 
     void set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data);
     void set_eval_callback(ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data);
+    bool set_eval_tap(uint32_t what);
+    int64_t get_eval_tap_hidden() const;
+    void sched_set_eval(); // the callback and the tap of cparams, on the scheduler of now
     void set_keep_expert_ids(bool keep);
     int32_t get_kept_expert_ids(int32_t il, const int32_t ** ids, int32_t * k);
     void clear_kept_expert_ids();
