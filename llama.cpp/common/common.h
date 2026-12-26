@@ -476,6 +476,12 @@ struct lr_opt {
 
 struct ggml_opt_optimizer_params common_opt_lr_pars(void * userdata);
 
+// Lamplight 0549 eval-tap: how the tools that collect values from a running model (llama-imatrix, llama-act-dump,
+// llama-cvector-generator) get them: copied out beside a normal run, or, with LLAMA_COLLECT=stop, by llama.cpp's own way of
+// stopping after every wanted step, which keeps merged kernels apart and so rounds differently from a normal run.
+// Call it on every context made with a cb_eval; what: see ggml_backend_sched_set_eval_tap. Says which way is used.
+bool common_collect_tap(struct llama_context * ctx, uint32_t what, const char * tool);
+
 struct common_params {
     int32_t n_predict             =    -1; // max. number of new tokens to predict, -1 == no limit
     int32_t n_ctx                 =     0; // context size, 0 == context the model was trained with

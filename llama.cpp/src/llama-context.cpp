@@ -707,6 +707,19 @@ llama_context::llama_context(
         }
         backends.emplace_back(backend_cpu);
 
+        // Lamplight 0552: a draft (MTP) context's graphs never reach the words, so with exact rounds on
+        // (GGML_CUDA_EXACT_ROUNDS=1) its backends keep their fastest kernels; likewise a drafter brain's (DFlash, EAGLE-3)
+        if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP || model.arch == LLM_ARCH_DFLASH || model.arch == LLM_ARCH_EAGLE3) {
+            for (auto & backend : backends) {
+                ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
+                ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+                auto * set_exact_fn = reg ? (void (*)(ggml_backend_t, bool)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_set_exact_rounds") : nullptr;
+                if (set_exact_fn) {
+                    set_exact_fn(backend.get(), false);
+                }
+            }
+        }
+
         // create a list of the set_n_threads functions in the backends
         for (auto & backend : backends) {
             ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
@@ -2378,8 +2391,28 @@ void llama_context::set_eval_callback(ggml_backend_sched_eval_callback cb_eval, 
 
     // a reused graph keeps the scheduler's callback, so set it there too
     if (sched) { // Lamplight 0466: gone while the main brain's buffers are made again
-        ggml_backend_sched_set_eval_callback(sched.get(), cb_eval, cb_eval_user_data);
+        sched_set_eval();
     }
+}
+
+// Lamplight 0549 eval-tap
+void llama_context::sched_set_eval() {
+    ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
+    ggml_backend_sched_set_eval_tap(sched.get(), cparams.eval_tap);
+}
+
+bool llama_context::set_eval_tap(uint32_t what) {
+    synchronize();
+    if (sched && !ggml_backend_sched_set_eval_tap(sched.get(), what)) {
+        cparams.eval_tap = 0;
+        return false;
+    }
+    cparams.eval_tap = what;
+    return true;
+}
+
+int64_t llama_context::get_eval_tap_hidden() const {
+    return sched ? ggml_backend_sched_get_eval_tap_hidden(sched.get()) : 0;
 }
 
 void llama_context::set_keep_expert_ids(bool keep) {
@@ -3896,7 +3929,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         res->reset();
 
         ggml_backend_sched_reset(sched.get());
-        ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
+        sched_set_eval();
 
         //const auto t_start_us = ggml_time_us();
 
@@ -3915,7 +3948,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             sched_unshare();
             res->reset();
             ggml_backend_sched_reset(sched.get());
-            ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
+            sched_set_eval();
             gf = model.build_graph(graph_params(res, ubatch, mctx, gtype));
             allocated = gf != nullptr && ggml_backend_sched_alloc_graph(sched.get(), gf);
         }
@@ -3937,7 +3970,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         res = get_gf_res_prev();
         res->reset();
         ggml_backend_sched_reset(sched.get());
-        ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
+        sched_set_eval();
         gf = model.build_graph(graph_params(res, ubatch, mctx, gtype));
         if (!gf || !ggml_backend_sched_alloc_graph(sched.get(), gf)) {
             LLAMA_LOG_ERROR("%s: failed to allocate graph\n", __func__);
@@ -8629,6 +8662,14 @@ int32_t llama_n_threads_batch(llama_context * ctx) {
 
 void llama_set_eval_callback(llama_context * ctx, ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data) {
     ctx->set_eval_callback(cb_eval, cb_eval_user_data);
+}
+
+bool llama_set_eval_tap(llama_context * ctx, uint32_t what) {
+    return ctx->set_eval_tap(what);
+}
+
+int64_t llama_get_eval_tap_hidden(llama_context * ctx) {
+    return ctx->get_eval_tap_hidden();
 }
 
 void llama_set_keep_expert_ids(llama_context * ctx, bool keep) {

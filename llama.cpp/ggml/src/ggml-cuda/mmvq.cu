@@ -630,6 +630,25 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
     return 1;
 }
 
+// Lamplight 0552 (GGML_CUDA_EXACT_ROUNDS=1): how many of a round's rows (at most max_cols) one MMVQ launch may take
+// and still give each row the bits of a one-row launch. A row's sum depends only on the warps a block has (the K loop's
+// stride and the warps' reduction), never on how many rows the launch has; so any row count whose warp count equals
+// the one-row launch's will do. GB10 may widen the one-row block at run time, and a short row (ncols_x) may take the
+// small_k kernel, which one row and several choose differently: one row a launch there.
+int ggml_cuda_mmvq_exact_cols(enum ggml_type type, int cc, int64_t ncols_x, int64_t max_cols) {
+    const mmvq_parameter_table_id table_id = get_device_table_id(cc);
+    if (table_id == MMVQ_PARAMETERS_GB10 || ncols_x <= 4096) {
+        return 1;
+    }
+    const int n1 = calc_nwarps(type, 1, table_id);
+    for (int c = (int) std::min<int64_t>(max_cols, MMVQ_MAX_BATCH_SIZE); c > 1; --c) {
+        if (calc_nwarps(type, c, table_id) == n1) {
+            return c;
+        }
+    }
+    return 1;
+}
+
 // Lamplight 0434: the weights and outputs of MUL_MATs on one src1; matrix m owns the row blocks [m > 0 ? block_end[m - 1] : 0, block_end[m]).
 struct mmvq_group_args {
     const void * x[MMVQ_MAX_GROUP_SIZE];

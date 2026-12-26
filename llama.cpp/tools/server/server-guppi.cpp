@@ -883,6 +883,41 @@ void guppi_plan_load(common_params & p) {
             notes.push_back("the guesser runs in the main brain's working memory (LLAMA_SHARE_COMPUTE_BUFFERS=1, 0466; LLAMA_GUPPI_SHARE_WORK=0 off)");
         }
     }
+    // Lamplight 0555: a dense brain with a DFlash guesser on one card checks its guesses with plain decoding's bits and one read
+    // of each weight for the whole round. Desktop 5070 Ti, Dec 26, Muse Glimmer 1.5 30B IQ3_XXS, code/explain/summary tok/s:
+    //   CUDA (0552 with 0232 and 0233): plain 61/56/61, 3 guesses 109/102/115, 7 guesses 113/97/125; 0552 alone 65/61/69 at 7,
+    //     so the three keys go together
+    //   Vulkan (0243 with 0554): plain 48/49/50, 3 guesses 69/75/78 (45/46/51 without 0554). Past 4 guesses the card filled up
+    //     and Windows moved the guesser to RAM (24-51 tok/s), so more guesses leave the keys alone
+    // The kernels read the keys once, at the first tensor placed (CUDA) or when the card is made (Vulkan), so this comes before
+    // the first measure. A hand-set key leaves them all alone; LLAMA_GUPPI_ROUNDS=0 off, =1 for the other guessers too (MTP,
+    // a small brain: not measured with these keys on today's engine).
+    {
+        const auto & sp_types = p.speculative.types;
+        const bool dflash = std::find(sp_types.begin(), sp_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != sp_types.end();
+        if (on_card && gpus.size() == 1 && b.exps_bytes == 0 && guppi_has_guesser(p) && env_num("LLAMA_GUPPI_ROUNDS", dflash ? 1 : 0) != 0) {
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(gpus[0]);
+            const std::string  backend = reg != nullptr ? ggml_backend_reg_name(reg) : "";
+            const char * off = "(LLAMA_GUPPI_ROUNDS=0 off, 0555)";
+            if (!on_vk && (backend == "CUDA" || env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA") && env_str("GGML_CUDA_EXACT_ROUNDS").empty() &&
+                env_str("GGML_CUDA_FLYX_ROUNDS").empty() && env_str("GGML_CUDA_FLYX_STAGE_ONCE").empty()) {
+                env_set("GGML_CUDA_EXACT_ROUNDS", "1");
+                env_set("GGML_CUDA_FLYX_ROUNDS", "1");
+                env_set("GGML_CUDA_FLYX_STAGE_ONCE", "1");
+                notes.push_back(std::string("guesses are checked with plain decoding's bits and one weight read a round ") + off);
+            }
+            if (on_vk && p.speculative.draft.n_max <= 4 && env_str("GGML_VK_EXACT_ROUNDS").empty() && env_str("GGML_VK_ROUNDS_Q8").empty()) {
+                auto fn = backend == "Vulkan" ? (bool (*)(void)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_device_made") : nullptr;
+                if (fn != nullptr && fn()) {
+                    notes.push_back("the card was made before the plan, so guesses are checked the old way (0555)");
+                } else {
+                    env_set("GGML_VK_EXACT_ROUNDS", "1");
+                    env_set("GGML_VK_ROUNDS_Q8", "1");
+                    notes.push_back(std::string("guesses are checked with plain decoding's bits and one weight read a round, 8-bit activations ") + off);
+                }
+            }
+        }
+    }
     // Lamplight 0444: on CUDA, Qwen 4's attention reads lists of the picked cells instead of a mask over the whole chat. Desktop
     // 5070 Ti, Dec 23 (Qwen 4 35B GSQ-RCO IQ3_XXS, MTP n-max 3, the server's default slots, one chat, 20 replies a run at a 45K chat, 3 runs each way): 103-105
     // -> 108-118 tok/s, reads 2645-2797 -> 2875-2921. The words change with it (another summing order) and repeat, so it goes
