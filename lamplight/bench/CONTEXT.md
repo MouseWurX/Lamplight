@@ -8,6 +8,7 @@
 - `nemochonk/`: Mistral 5 Nano, Lamplight against stock llama.cpp and chonk.cpp on one card held to 16 GB (0356); runs on the stand-in.
 - `dflash-split/`: DFlash2 guess-ahead with the brain split by tensor over two cards, CUDA and Vulkan (0482); runs on the stand-in with a two-card pod (0485).
 - `amd/`: Lamplight on AMD graphics, ROCm pods and Windows Vulkan (the Legion Go's 780M) (0542).
+- `kv-tiers-qsa/`: Progressive Memory on Qwen 4 at 256K and 1M, one NVIDIA pod (0543).
 - `gemma4cu/`: Gemma 4 E4B words on CUDA, Lamplight release against stock, and the position-mask op test (handoffs #89, 0506).
 - **Rules:** money caps live in the kit (`standin/budget-limit.txt` can only lower what is left). Results stream back
   live to branch `standin-results`, never only at the end. Every kit stops the processes it starts.
