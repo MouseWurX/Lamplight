@@ -1958,6 +1958,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** what a card merges around the experts: `ggml_cuda_topk_moe_fusion`, `ggml_cuda_match_moe_weighted_reduction`, Vulkan's `TOPK_MOE_*` and `MUL_MAT_ID_MUL`. The count may read only what such a kernel reads or writes, never what lies inside it.
 - **Tests:** `lamplight/tests/moe-focus.py` (0548 row, Vulkan: the merged kernels are counted). CUDA: a run with `LLAMA_MOE_FOCUS_LEARN=1000000000` must write a plain run's words.
 
+### 0573-focus-reads-before: the count reads before a scale or norm that CUDA merges
+
+- **Where:** `src/llama-graph.cpp` `build_moe_focus_counts` (the part that measures the energy: `scale`, `norm`).
+- **Why:** `ggml_cuda_match_moe_weighted_reduction` also matches `(experts * expert_scale) * router_weight`, and `ggml_cuda_can_fuse` RMS_NORM + MUL; both need the tensor in between to have one reader.
+- **Rebase:** if upstream lets the merged weighted sum take in another step before the weighting, the count must read before that one too.
+- **Tests:** `lamplight/tests/moe-focus-reads.py` (Vulkan's count of the weighted outputs is the reference).
+
 ### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
 - **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).
 - **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` ; since 0532 Turbo alone is enough on CUDA, since 0541 on Vulkan too, `LLAMA_GUPPI_FOCUS=0` off. **Words:** changed.

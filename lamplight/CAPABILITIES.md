@@ -404,6 +404,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0530 guppi-check-until-fits | GUPPI makes a chat that is over smaller until it fits, not three times at most | `LLAMA_GUPPI_CHECK_ALL=0` | on (GUPPI, a fix) | - | all | not on a card yet | Lamplight | next only |
 | 0540 focus-warmup | 0527 learns nothing from the warm-up's words | - | with 0527 | - | all | not on a card yet | Lamplight | next only |
 | 0548 focus-same-words | 0527's counting leaves the merged kernels merged, so the words stay a plain run's until an expert is stopped | - | with 0527 | - | all | npc (5070 Ti, CUDA and Vulkan): same words | Lamplight | next only |
+| 0573 focus-reads-before | 0527's counting also leaves a merged expert scale or output norm merged on CUDA (Muse Spark, brains with expert scales) | - | with 0527 | - | all | not on a card yet | Lamplight | next only |
 | 0541 guppi-focus-vulkan | 0532 on Vulkan cards too | `LLAMA_GUPPI_FOCUS=0` | on with Turbo (Vulkan) | - | Vulkan | npc (5070 Ti, Vulkan): writes 12-64% faster, 8 jobs held | Lamplight | next only |
 | 0532 guppi-focus-on | GUPPI turns 0527 on by itself with Turbo on CUDA when the drive tier is on | `LLAMA_GUPPI_FOCUS=0` | on with Turbo (CUDA) | - | all | npc (5070 Ti, CUDA) | Lamplight | next only |
 
