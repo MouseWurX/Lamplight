@@ -1,6 +1,7 @@
 #include "llama-graph.h"
 
 #include "llama-impl.h"
+#include "../ggml/src/ggml-impl.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
 #include "llama-moe-focus.h"
@@ -26,6 +27,7 @@
 #include <numeric>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 // dedup helpers
@@ -2083,6 +2085,55 @@ void llm_graph_result::set_inputs(const llama_ubatch * ubatch) {
     for (auto & input : inputs) {
         input->set_input(ubatch);
     }
+}
+
+bool llama_dflash_rows_early() {
+    static const bool on = [] { const char * v = getenv("LLAMA_DFLASH_ROWS_EARLY"); return v != nullptr && atoi(v) != 0; }();
+    return on;
+}
+
+void llm_graph_result::rows_early(int first, const std::function<bool(int il)> & same_dev) {
+    // the new nodes come in groups that end at a SET_ROWS, one per tapped layer in ascending order
+    std::unordered_map<const ggml_tensor *, std::vector<ggml_tensor *>> after;
+    std::vector<ggml_tensor *> rest;
+    std::vector<ggml_tensor *> group;
+    std::vector<int> layers;
+    for (int il = 0; il < (int) t_layer_inp.size(); ++il) {
+        if (t_layer_inp[il] != nullptr) {
+            layers.push_back(il);
+        }
+    }
+    std::unordered_set<const ggml_tensor *> old(gf->nodes, gf->nodes + first);
+    for (int i = first; i < gf->n_nodes; ++i) {
+        ggml_tensor * t = gf->nodes[i];
+        group.push_back(t);
+        if (t->op != GGML_OP_SET_ROWS) {
+            continue;
+        }
+        const ggml_tensor * tap = t->src[0] != nullptr && t->src[0]->op == GGML_OP_RESHAPE ? t->src[0]->src[0] : nullptr;
+        const auto it = std::find_if(layers.begin(), layers.end(), [&](int il) { return t_layer_inp[il] == tap; });
+        const bool move = tap != nullptr && old.count(tap) > 0 && it != layers.end() && same_dev(*it);
+        auto & to = move ? after[tap] : rest;
+        to.insert(to.end(), group.begin(), group.end());
+        group.clear();
+    }
+    rest.insert(rest.end(), group.begin(), group.end());
+    if (after.empty()) {
+        return;
+    }
+
+    std::vector<ggml_tensor *> nodes;
+    nodes.reserve(gf->n_nodes);
+    for (int i = 0; i < first; ++i) {
+        nodes.push_back(gf->nodes[i]);
+        const auto it = after.find(gf->nodes[i]);
+        if (it != after.end()) {
+            nodes.insert(nodes.end(), it->second.begin(), it->second.end());
+        }
+    }
+    nodes.insert(nodes.end(), rest.begin(), rest.end());
+    GGML_ASSERT((int) nodes.size() == gf->n_nodes);
+    std::copy(nodes.begin(), nodes.end(), gf->nodes);
 }
 
 void llm_graph_result::set_outputs(const llm_graph_params & params) {

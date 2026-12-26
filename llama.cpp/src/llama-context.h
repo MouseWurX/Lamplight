@@ -543,6 +543,7 @@ private:
     void share_sync();                                 // before this context uses the buffers: the one that used them last is done
 
     bool sched_need_reserve = true;
+    bool layer_inp_changed  = false; // Lamplight 0568: only the layer inputs kept for a guesser changed since the last reserve
 
     // whether the reserve graph has a logits tensor, set in sched_reserve()
     // true until then, because the first output_reserve() runs before any graph is reserved
