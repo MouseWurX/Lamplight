@@ -944,6 +944,11 @@ void guppi_plan_load(common_params & p) {
             if (env_str("LLAMA_SHARE_COMPUTE_BUFFERS").empty() && env_str("LLAMA_GUPPI_SHARE_WORK") != "0") {
                 env_set("LLAMA_SHARE_COMPUTE_BUFFERS", "1");
             }
+            // Lamplight 0568: the plan measures the brain without the rows it keeps for the guesser; with this the working memory
+            // stays that size and is not made again on the full card at the first prompt
+            if (env_str("LLAMA_DFLASH_ROWS_EARLY").empty()) {
+                env_set("LLAMA_DFLASH_ROWS_EARLY", "1");
+            }
             notes.push_back("the guesser reads in steps of " + std::to_string(p.speculative.draft.n_ubatch) + " and works in the main brain's memory (LLAMA_GUPPI_GUESSER_LEAN=0 off, 0567)");
         }
     }
@@ -1583,9 +1588,9 @@ void guppi_plan_load(common_params & p) {
             squeezed = true;
         }
     }
-    // Lamplight 0567: beside a DFlash guesser a step also has to leave 32K of chat (or the native size): the desktop got 18432
-    // tokens at step 1024 and 91136 at 512 (Dec 26), and reads were 2137 against 1750 tok/s
-    const int64_t step_chat_min = guesser_lean ? std::min<int64_t>(target, (int64_t) env_num("LLAMA_GUPPI_STEP_CHAT_MIN", 32768)) : 0;
+    // Lamplight 0567: beside a DFlash guesser a step also has to leave 64K of chat (or the native size). With 32K asked, the
+    // desktop got 33792 tokens at step 2048 where 512 gives more than 100K, for reads 11% faster (1939 against 1751 tok/s, Dec 26)
+    const int64_t step_chat_min = guesser_lean ? std::min<int64_t>(target, (int64_t) env_num("LLAMA_GUPPI_STEP_CHAT_MIN", 65536)) : 0;
     if ((squeezed || n < step_chat_min) && on_card && !experts_home && ub > 512 && env_str("LLAMA_GUPPI_UBATCH").empty()) {
         notes.push_back("reading step " + std::to_string(ub) + " -> " + std::to_string(ub/2) + ": not even " +
                         std::to_string(squeezed ? 4096 : step_chat_min) + " tokens of chat fit beside the whole brain at " + std::to_string(ub));

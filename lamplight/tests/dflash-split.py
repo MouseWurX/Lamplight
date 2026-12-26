@@ -271,7 +271,8 @@ for tag, extra, ref in [('no guesser', [], '')] + [
     check(f'GUPPI, split, {tag}: planned, counted on every card, the same words',
           not why and 'LLAMA_GUPPI NOT USED' not in log and 'measuring' not in ''.join(re.findall(r'.*failed.*', log)) and rows == set(CARDS)
           and m is not None and abs(int(m[1]) - int(m[2])) <= 40, f'{why} {m and m[0]} {sorted(rows)} ' + cause(log))
-# ---- 4. 0567: GUPPI on one card: a DFlash guesser reads in small steps inside the brain's working memory --------------
+# ---- 4. 0567, 0568: GUPPI on one card: a DFlash guesser reads in small steps inside the brain's working memory --------------
+os.environ.pop('LLAMA_DFLASH_ROWS_EARLY', None)   # GUPPI sets it
 for kind in [k for k in SERVER if not k.startswith('dspark')]:
     for lean in ('1', '0'):
         os.environ['LLAMA_GUPPI_GUESSER_LEAN'] = lean
@@ -279,8 +280,9 @@ for kind in [k for k in SERVER if not k.startswith('dspark')]:
         why = same(o, one[kind + '0'], False)
         shared = "this context runs in the main brain's working memory" in log and "working memory NOT SHARED" not in log
         said = 'works in the main brain\'s memory' in log
+        kept = 'the working memory stays as it is' in log   # 0568: not made again at the first prompt
         check(f'GUPPI, one card, {kind}, lean {lean}: ' + ('shared, ' if lean == '1' else 'not shared, ') + 'drafts, the same words',
-              not why and sum(d for _, d in o or []) > 0 and shared == said == (lean == '1'), f'{why} shared {shared} said {said} ' + cause(log))
+              not why and sum(d for _, d in o or []) > 0 and shared == said == kept == (lean == '1'), f'{why} shared {shared} said {said} kept {kept} ' + cause(log))
     del os.environ['LLAMA_GUPPI_GUESSER_LEAN']
 print('FAILED' if fails else 'ALL PASSED', fails)
 sys.exit(fails > 0)

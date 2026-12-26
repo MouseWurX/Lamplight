@@ -4361,7 +4361,18 @@ ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
     // TODO: move reranking logic here and generalize
     llm->build_dense_out(dense_2_out_layers, dense_2_out_layers_b, dense_3_out_layers);
 
+    const int n_nodes_before = ggml_graph_n_nodes(llm->res->get_gf());
+
     llm->build_layer_inp_dev();
+
+    // Lamplight 0568 dflash-rows-early (LLAMA_DFLASH_ROWS_EARLY=1): the rows kept for a DFlash guesser are copied right after
+    // the layer that makes them. At the end of the graph every tapped layer's rows live until there, and the brain's working
+    // memory grows past what was reserved and planned (331 MiB for Muse Glimmer 1.5 30B at step 2048)
+    if (params.cparams.embeddings_layer_inp_dev && llama_dflash_rows_early()) {
+        llm->res->rows_early(n_nodes_before, [this](int il) {
+            return il < (int) hparams.n_layer() && dev_layer(il) == dev_output();
+        });
+    }
 
     llm->build_h_nextn_dev();
 

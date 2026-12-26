@@ -2953,6 +2953,16 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Relies on:** `llama_context::layer_inp_dev_alloc` sizing its buffer by `n_batch`; the DFlash `process` in `common/speculative.cpp` splitting by the guesser's own `n_ubatch`; 0466's rule that a guesser shares only what fits.
 - **Tests:** `lamplight/tests/dflash-split.py` part 4; `lamplight/tests/guppi.py`.
 
+### 0568-dflash-rows-early: the rows kept for a DFlash guesser are copied as soon as they exist (`LLAMA_DFLASH_ROWS_EARLY=1`, GUPPI sets it with 0567)
+- **Where:** `src/llama-graph.cpp` `llm_graph_result::rows_early` (moves the `SET_ROWS` groups `build_layer_inp_dev` adds) and `llama_dflash_rows_early`; `src/llama-model.cpp` `llama_model::build_graph` calls it; `src/llama-context.cpp` `sched_reserve` (`layer_inp_changed`: only the graphs go), `set_embeddings_layer_inp`, `set_embeddings_layer_inp_dev`; `tools/server/server-guppi.cpp`, 0567's block.
+- **Relies on:** `build_layer_inp_dev` adding one view, reshape and `SET_ROWS` per tapped layer, after the rest of the graph; `t_layer_inp[il]` being the tapped node; the scheduler growing its buffers by itself if a graph still needs more.
+- **Tests:** `lamplight/tests/dflash-split.py`.
+
+### 0569-vk-keep-home: tell the Vulkan driver what to keep on the card (`GGML_VK_KEEP_HOME=1`)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `ggml_vk_keep_home`, called at the end of `ggml_backend_vk_graph_compute`; the extensions in `ggml_vk_get_device` (`keep_home`); `ggml_vk_mem_trace_usage` (budget). `ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer` (trace line). `ggml-vulkan-types.h` `vk_buffer_struct::home_priority`.
+- **Relies on:** the scheduler marking its buffers `GGML_BACKEND_BUFFER_USAGE_COMPUTE`; upstream's `memory_priority` (`GGML_VK_ENABLE_MEMORY_PRIORITY`, one priority for all).
+- **Tests:** `lamplight/tests/dflash-split.py` with the key on.
+
 ### 0244-vk-tuning-tables: per-card Vulkan tuning tables (`GGML_VK_TUNING=<file>`)
 - **Why:** FLYX (enwove/flyx, Apache-2.0) keeps measured kernel choices per card (`variants/<arch>/tables/<sku>.toml`, written by `cuda_bench tune`; +4.4% plain on the 5070 Ti per its notes). ggml-vulkan's equivalents are guesses by vendor.
 - **How:** new header `ggml-vulkan-tuning.h` (parser, no new dependency); `vk_device_struct::tuning` loaded at device init from `GGML_VK_TUNING` for sections whose `device =` is part of the card's name. Hooks: `ggml_vk_should_use_mmvq` (after FORCE/DISABLE and exact rounds, before the guesses), both matrix-vector workgroup heuristics (`dmmv_wg`), `ggml_vk_mul_mat_vec_max_cols` (`round_rows`, after `GGML_VK_ROUND_ROWS`). `lamplight/tools/vk-tune.py` times choices with `test-backend-ops perf`.

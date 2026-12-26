@@ -1387,6 +1387,26 @@ void llama_context::share_sync() {
 }
 
 void llama_context::sched_reserve() {
+    // Lamplight 0568 dflash-rows-early: a guesser that reads the brain's rows on the card adds copies that fit in the working
+    // memory as it is, so only the ready graphs go. Making it again here, at the first prompt, freed it on a card the guesser
+    // had just filled, and on Windows the new one landed in shared RAM
+    if (layer_inp_changed) {
+        layer_inp_changed = false;
+        if (!sched_need_reserve && sched && !sched_child && layer_inp_dev != nullptr && llama_dflash_rows_early() &&
+                model.n_devices() == 1 && !moe_cache && !cparams.pipeline_parallel && !cparams.training) {
+            LLAMA_LOG_INFO("%s: the working memory stays as it is, only the graphs are made again (0568)\n", __func__);
+            synchronize();
+            share_sync();
+            gf_res_prev_active = nullptr;
+            graph_slots_drop();
+            for (auto & res : gf_res_prev) {
+                res->reset();
+            }
+            ggml_backend_sched_reset(sched.get());
+            return;
+        }
+        sched_need_reserve = true;
+    }
     if (!sched_need_reserve) {
         return;
     }
@@ -2773,7 +2793,7 @@ void llama_context::set_embeddings_layer_inp(uint32_t lid, bool enable) {
     cparams.embeddings_layer_inp[lid] = enable;
 
     // note: without this reserve, the draft acceptance drops to zero. not sure why - this is unexpected
-    sched_need_reserve = true;
+    layer_inp_changed = true; // Lamplight 0568: sched_reserve decides
 
     if (cparams.embeddings_layer_inp_dev) {
         layer_inp_dev_alloc();
@@ -2801,7 +2821,7 @@ void llama_context::set_embeddings_layer_inp_dev(bool value) {
     LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
 
     if (cparams.embeddings_layer_inp_dev != value) {
-        sched_need_reserve = true;
+        layer_inp_changed = true; // Lamplight 0568
     }
 
     cparams.embeddings_layer_inp_dev = value;
