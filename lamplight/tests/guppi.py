@@ -687,6 +687,15 @@ try:
         check('0350/0363: experts short of RAM: drive tier on by default, off with LLAMA_GUPPI_DRIVE=0',
               not any('LLAMA_MOE_DRIVE=1' in n for n in pld0.get('notes', [])) and
               any('LLAMA_MOE_DRIVE=1' in n for n in pld1.get('notes', [])), (pld0.get('notes'), pld1.get('notes')))
+        # 0547: beside the drive tier a hand-set processor share of the misses goes to 0, and the log says so
+        sh = {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'}
+        share_off = lambda pl: any(n.startswith('--moe-cache-cpu-share 1.00 -> 0') for n in pl.get('notes', []))
+        arg = ('-np', '1', '--moe-cache-cpu-share', '1')
+        pls1, tls1 = plan_at(home_at[0], sh, extra=arg)
+        pls2, _ = plan_at(home_at[0], {**sh, 'LLAMA_GUPPI_DRIVE': '0'}, extra=arg)
+        pls3, _ = plan_at(home_at[0], {**sh, 'LLAMA_GUPPI_DRIVE_CPU_SHARE': '1'}, extra=arg)
+        check('0547: the drive tier turns a hand-set --moe-cache-cpu-share off; not without the tier, nor with LLAMA_GUPPI_DRIVE_CPU_SHARE=1',
+              share_off(pls1) and not share_off(pls2) and not share_off(pls3), (pls1.get('notes'), pls2.get('notes'), pls3.get('notes')))
         # 0530: the plan's check goes on until the chat fits, not three times at most
         over = lambda pl: sum('the check measure was over' in n for n in pl.get('notes', []))
         plc1, _ = plan_at(home_at[0], {'LLAMA_GUPPI_TEST_CHECK_OVER': '5'})

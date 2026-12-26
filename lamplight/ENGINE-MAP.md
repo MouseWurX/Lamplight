@@ -421,6 +421,7 @@ Then run `lamplight/tools/try-newer.sh <tag>`. Every patch must go on, and the L
 - **Log:** `Progressive Memory: every word at K/V, again at T for the newest W ...`, then once each: `reading: the newest words' sharp copies laid over the cache`, `writing: each word attends to the sharpest copy of every word, merged`, and `a batch bigger than LLAMA_KV_TIERS_SLACK reads the main cache only`.
 - **Re-check on rebase:** the KV cache constructor and `apply_ubatch`, `prepare`, `seq_rm`/`seq_add`/`seq_div`, `state_read`, `build_attn_inp_kv_impl`, `build_attn` for `llm_graph_input_attn_kv`, both `set_input`/`can_reuse` of the plain and hybrid attention inputs, and `graph_max_nodes`.
 - **Tests:** `engine/tests/kv-tiers.py` (a tiny brain, head size 64, on the processor and the stand-in card): an f16 step holding the whole chat gives f16's words over a q3_0 cache, on both; a q8_0 step over a q8_0 cache gives the plain words (the merge is exact); three steps (f16, q8_0, then q3_0) answer with the same words on both; a batch bigger than the slack; four NOT USED reasons; drift q8_0 < q3_0 with a q8_0 step < plain q3_0. 15 of 15 pass. The exact checks turn rotation off: rotated numbers rounded to f16 differ by a hair, and the random brain has near-ties a hair flips. The CUDA files build for sm_120 here (pip nvcc); no real card has run them. Windows, CUDA on a card and Android: unproven in our lab, as we have yet to test.
+- **Qwen 4 (qwen4exp QSA and its MTP block):** read the rings their own way, see 0543.
 
 ### 0040-moe-cpu-round: the expert cache's processor part rounds like the card
 - **On by default** (a reliability fix: it changes no setting, only how close the processor's numbers are to the card's). `LLAMA_MOE_CACHE_CPU_ROUND=0` turns it off, for comparing. It logs `the expert cache's processor part rounds like the card (blocks of 32): on` once.
@@ -1998,6 +1999,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `tools/server/server-guppi.cpp`, right before 0526's block (clears `p.speculative.types` and `p.speculative.draft.mparams`, measures again).
 - **Tests:** `lamplight/tests/dsv41-guppi.py` (0537 rows).
 
+### 0547-guppi-drive-cpu-share: no processor share of the misses beside the drive tier
+- **Where:** `tools/server/server-guppi.cpp`, in the "experts don't fit free RAM" branch, right before 0350's drive tier block (sets `p.moe_cache_cpu_share` to 0, so 0362's thread cap applies too). The share itself: `src/llama-moe-cache.cpp` `cpu_share`, `cpu_share_q`.
+- **Tests:** `lamplight/tests/guppi.py` (0547 row).
+
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
 - **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.
@@ -3160,6 +3165,67 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Words:** no engine change.
 - **Re-check on rebase:** if the Linux or Windows CUDA pick in `detect` changes, the note follows on its own.
 - **Tests:** none; the next published release shows the paragraph.
+
+### 0542-amd-bench-kit: Lamplight on AMD graphics, ROCm and Vulkan (no engine change; from PR 56)
+- **What:** the npc tests (Qwen3.8-27B UD-IQ3_XXS + its MTP file, prompts code / explain / summary, ctx 4096, greedy, 512 tokens) on AMD cards: plain, MTP n3 / n7, the npc best mix, 0242 (`GGML_VK_ROUND_ROWS=16`) and 0243 (`GGML_VK_EXACT_ROUNDS=1`), every drafted answer compared word for word with plain.
+- **Note:** on a PC whose only card is built-in graphics (the Go's 780M), run `test-round-rows Vulkan0`: with no name it asks for a discrete GPU and skips.
+- **Files:** `lamplight/bench/amd/`: `start.sh` + `pod-bench.sh` (a RunPod ROCm pod: builds HIP and Vulkan from `llama.cpp/`, money cap, serves results on port 8000), `client.py`, `summarize.py`; `go-bench.ps1` (Windows, Vulkan, no Python or Node); `run-go-bench.ps1` + `watch-heat.ps1` (headless, cools below 60 C before each config, stops at 95 C or a held halving of speed); `readme-excerpt.txt` (prompt c). `.github/workflows/amd-bench-vulkan.yml` builds a self-contained Windows Vulkan set (llama-server, test-round-rows, DLLs) by hand, as an artifact only.
+- **Re-check on a llama.cpp update:** the server's `timings` fields (`predicted_per_second`, `draft_n`, `draft_n_accepted`) and the spec flags (`--spec-type`, `--spec-draft-n-max`, `--spec-draft-p-min`).
+- **Open work:** `handoffs/amd-bench.md`.
+
+### 0168-dense-node-room: more graph room for dense brains with few tensors a layer (a fix, on)
+- **Why:** Phi-4 14B (`phi3`, fused qkv and gate+up, 6 tensors a layer) stopped while loading with flash attention and a quantized KV cache: the scheduler's node table filled (`ggml_hash_insert` "fatal error"). Stock b12359 too.
+- **Hook:** `src/llama-context.cpp` `graph_max_nodes`, the plain `8 x tensors` branch: `res += 16 * n_layer`. Brains with their own budget (Dory, Raon-1, Kimi K3 ...) are unchanged.
+- **Re-check on rebase:** upstream changing `graph_max_nodes`' default branch. **Tests:** `lamplight/tests/dense-node-room.py`.
+
+### 0169-glm-turn-ends: `<|user|>` and `<|observation|>` end a GLM turn (off; `LLAMA_GLM_TURN_ENDS=1`)
+- **Why:** GLM-4.6V Flash names only one end token, so after a tool call it kept writing (past 11,000 tokens).
+- **Hook:** `src/llama-vocab.cpp` `llama_vocab::impl::load`, the end-of-generation list: for `LLAMA_VOCAB_PRE_TYPE_CHATGLM4` with the key set, both tokens join `special_eog_ids` (upstream does this only for FLINT). Logs one INFO line when on.
+- **Re-check on rebase:** the EOG token list in `load`. **Tests:** `lamplight/tests/glm-turn-ends.py`.
+
+### 0278-cache-ram-live: the RAM cache of chats sized live (POST /context `cache_ram_mib`)
+- **Why:** the conductor's memory ladder gives the prompt cache back first: up to 8 GiB, full in every 35B run we logged.
+- **How:** `SERVER_TASK_TYPE_CONTEXT` reads `cache_ram_mib` after `trim_ram`: sets `server_prompt_cache::limit_size` (0 = one byte, so nothing fits, since 0 means no limit to the cache) and calls `update()`, which evicts the oldest through `evict_oldest` (0253's disk cache when on). Makes the cache when there was none and the size is above 0. Alone it answers at once; with other keys it runs first and the full answer carries `prompt_cache`. `live_guard_json` callers add `free_ram_mib` (`llama_host_ram_mib`) and `prompt_cache_mib`.
+- **Words:** unchanged (a chat not in the cache is read again).
+- **Upstream files:** `tools/server/server-context.cpp`.
+- **Tests:** `lamplight/tests/prompt-cache.py` (the 0278 checks; all 16 pass on CPU, Dec 26).
+
+### 0543-kv-tiers-qsa: Progressive Memory on Qwen 4's QSA attention and MTP block (with `LLAMA_KV_TIERS`)
+- **What:** 0039's rings for qwen4exp. QSA (`build_qsa_sel`, `build_attn_qsa` in `src/models/qwen4exp.cpp`) used its own mask and never touched the rings, and its cache writes left them stale (`split_mark_write`), so `LLAMA_KV_TIERS` did nothing there.
+- **Keys:** `LLAMA_KV_TIERS` (0039) turns it on. `LLAMA_KV_TIERS_QSA_ROUND` (default 8 words), `LLAMA_KV_TIERS_QSA_OVERLAY` (default 65536 cells), `LLAMA_KV_TIERS_QSA=gather|overlay` (tests). `LLAMA_KV_IDX_TYPE=<type>`: the indexer cache's type (unset: `-ctk`).
+- **How:**
+  - `build_attn_qsa` writes the main cache inside `split_write_begin/end` and every ring from the same turned K/V (as `build_attn` does), so the rings stay current.
+  - `qsa_tiers_way()` picks per graph: 1 gather (n_tokens <= ROUND), 2 overlay (n_kv <= OVERLAY), 0 main only (logged once). Mode 3 (past the slack) reads main only.
+  - Gather: `build_qsa_sel(..., qsa_gather *)` returns, instead of the [n_kv, n_tokens] mask, each word's picked cells (top pools + tail, liveness as the mask path) padded to 256 (`idxs`, dead slots read cell 0) and an F16 mask (0 / -inf), plus a spare entry (`idxs_ext`). Per tier, a cell -> ring slot map `F32 [1, n_kv]` is built once a graph (`qsa_tier_maps`: fill -1, `set_rows` of the tier's `tier_slots` at `tier_cells`). Per layer: `get_rows` of the main cache at `idxs_ext` (F32), then for each ring, widest first, `set_rows` of its rows into row j where the map has the cell, else into the spare row; cast to F16; `build_attn_mha` with K/V `[D, h_kv, n, n_tokens]` (one stream a word) and the gather mask.
+  - Overlay: as 0039 mode 2 (`ggml_cast` to F16, rings' rows `set_rows` over it), then QSA's mask with `n_kv_max`.
+  - `build_attn_inp_kv_impl` (`src/llama-graph.cpp`) makes `tier_slots`/`tier_cells` in mode 1 too; plain attention leaves them unallocated.
+  - `llama_kv_cache::set_input_tier_fill` scans cells from the top down and stops once every window position present is found (one chat: `seq_pos_min(0)`).
+  - The kv cache constructor drops a ring whose bits per value are below both `type_k` and `type_v` (log: `ring ... skipped: duller than the cache`).
+  - `llama_memory_hybrid_idx` (`src/llama-memory-hybrid-idx.cpp`) reads `LLAMA_KV_IDX_TYPE` for the `idx_` cache.
+  - MTP: `graph_mtp` calls the same `build_layer_attn`; the draft memory is its own `llama_memory_hybrid_idx` whose attention cache reads `LLAMA_KV_TIERS` like the trunk's.
+- **Why:** the owner's ask (Dec 6): Progressive Memory on Qwen 4 at 256K and 1M on the 16 GB card, less card memory than flat q4_0. Gathering keeps QSA sparse (it reads n_sel cells a word, not n_kv) and needs no f16 copy, so 0039 mode 2's per-batch copy cost (found by GUPPI on brains with few KV layers) is gone for writing and MTP rounds.
+- **Log:** `build_attn_qsa: Progressive Memory: QSA picks its cells, then reads each from the sharpest copy that holds it`; overlay: 0039's `reading: ... laid over the cache`; `QSA: a batch of more than N words in a chat past M cells reads the main cache`; `indexer keys kept at T (LLAMA_KV_IDX_TYPE)`; the indexer cache still says `LLAMA_KV_TIERS ... NOT USED for the idx_`.
+- **Upstream files:** `src/models/qwen4exp.cpp`, `src/models/models.h`, `src/llama-graph.{h,cpp}`, `src/llama-kv-cache.cpp`, `src/llama-memory-hybrid-idx.cpp`.
+- **Limits (brought up to date Dec 26, from PR 60):** `qsa_tiers_way` returns 0 (main cache only; words still go into the rings) when QSA uses several slot tables (0420) or lists of picked cells (0444, which GUPPI turns on for Qwen 4 with MTP on CUDA), since gather and overlay were written for one table and the full mask. So on GUPPI's CUDA MTP setup the rings are written but not read until that is joined up.
+- **Re-check on rebase:** qwen4exp's `build_qsa_sel` (the liveness and dead-slot logic is mirrored in the gather branch), `build_attn_qsa`'s cache writes, `build_attn_mha`'s stream split, and 0039's points.
+- **Tests:** `lamplight/tests/kv-tiers-qsa.py` (needs `tests/tiny-qwen4-mtp-brain.py`); see PATCHES.md.
+- **Open work:** `handoffs/kv-tiers-qsa.md`.
+
+### 0299-grow-load: a brain loaded while it downloads (`LLAMA_LOAD_GROW=1`)
+- **Off unless set.** `LLAMA_LOAD_GROW=1` only (from PR 69, brought up to date Dec 26; GUPPI no longer turns it on, since it plans from a file it can't read yet). Only acts on a brain whose `<path>.lamplight-have` exists and doesn't say `done`.
+- **Why:** the owner (Dec 7): loading takes longer than downloading; stream the brain onto the card as it arrives, answer once the shared core is in, and bring the other experts in as they're needed. Serverless pods (RunPod, Lightsmith's case) pay from the first second.
+- **How:**
+  - `src/llama-grow.{h,cpp}` (new): the side-file protocol (have: `lamplight-have 1 <size>`, `header <bytes>`, `<off> <len>`, `done`, `error <text>`; want: `<off> <len>`), a merged range set per file, `llama_grow_wait` (asks once, then polls the have file, 0.2 to 5 ms; `LLAMA_LOAD_GROW_TIMEOUT_S`, default 1800), a registry of mappings so `llama_grow_wait_ptr(p, n)` works from a pointer (one atomic load when nothing grows), `llama_grow_settle`.
+  - `src/llama-model-loader.cpp`: the constructor calls `llama_grow_open` for the main file and every split before `gguf_init_from_file` (waits for the header); `init_mappings` skips the prefetch of a growing file and registers its mapping; `load_all_data` sorts a growing brain's tensors by file and offset and waits for each one, except `*_exps.weight` tensors that keep the mapping's memory (host buffer, not lazy, no `--check-tensors`), which go to `grow_deferred`.
+  - `src/llama-model.{h,cpp}`: `llama_model::grow_deferred`, filled after `load_all_data`. `src/llama-mmap.cpp`: the destructor unregisters the mapping.
+  - `src/llama-moe-cache.{h,cpp}`: `llama_moe_cache::grow_served(why)`: the cached layers' expert tensors when only the cache reads them (share 0, no CPU read, no doorbell, in-place long reads on, no borrowing, no look-ahead, no drive tier, no lend/read-layers, no 0019 prefetch, every group holds a whole layer). Every copy from the mapping (upload_fills, read-ahead, look-ahead, doorbell, the ranked fill, refills, the RAM cache's map copies, the read layout) calls `llama_grow_wait_ptr` first; so does the brain fingerprint for host weights. The ranked fill at load is skipped while a brain grows.
+  - `src/llama-context.cpp`: at the end of the constructor, `llama_grow_settle(model.grow_deferred, moe_cache->grow_served(why))` waits for the deferred weights the cache doesn't serve.
+  - `tools/grow-get/` (new, `llama-grow-get`): HEAD-less resolve with a 1-byte range (redirects by hand, the token only to the first host), the file made at full size (sparse on Windows), the header in growing prefixes parsed with `gguf_init_from_file`, then the plan: fingerprint bytes, core (merged, `--chunk-mib` pieces), experts (ranking order per layer and expert, then file order), the rest. `--jobs` workers plus `--urgent` workers that only take the want file's asks (each ask brings the same expert of the layer's other expert weights). Content-Range and ETag checked on every piece; resumes from the have file.
+- **Words:** the same bytes reach the same places as a load of the finished file. The cache path on the card numbers like a full load (test 0 below).
+- **Upstream files:** `src/llama-model-loader.{h,cpp}`, `src/llama-model.{h,cpp}`, `src/llama-mmap.cpp`, `src/llama-context.cpp`, `src/llama-moe-cache.{h,cpp}`, `src/CMakeLists.txt`, `tools/CMakeLists.txt`.
+- **Re-check on rebase:** any new read of a host tensor's mapped bytes in the MoE cache (grep `w->data` and `ggml_backend_tensor_set` with a weight as source) needs `llama_grow_wait_ptr`; any new feature that reads experts outside the cache belongs in `grow_served`'s refusals; `load_all_data`'s tensor order and branches.
+- **Tests:** `lamplight/tests/grow-load.py <tree built with GGML_RPC=ON>` (20 of 20 again Dec 26 after the update, with GUPPI off in its rows; Dec 7, cloud CPU + ggml-rpc-server stand-in card, a slow local web server): 20 of 20. Real card, real link and Windows: unproven in our lab, as we have yet to test. Real-card bench: `lamplight/bench/grow-load/` (`Standin-Runs: kit:grow-load` on a stand-in request: plain download then full load vs grow-load, Qwen4-35B-A3B UD-Q4_K_XL, words compared).
+- **Open work:** `handoffs/grow-load.md`.
 
 ## Removed patches
 

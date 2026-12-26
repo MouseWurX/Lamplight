@@ -1070,6 +1070,17 @@ llama_context::llama_context(
         }
     }
 
+    // Lamplight 0299 grow-load: the brain's mapped expert weights may still be downloading. The MoE cache brings them to
+    // the card one expert at a time and waits for each one; where something else could read them, wait for all here.
+    if (!model.no_alloc() && !model.grow_deferred.empty() && llama_grow_active()) {
+        std::string why = "no MoE cache (--moe-cache-mib) to bring them in one expert at a time";
+        std::set<const ggml_tensor *> served;
+        if (moe_cache) {
+            served = moe_cache->grow_served(why);
+        }
+        llama_grow_settle(model.grow_deferred, served, why.c_str());
+    }
+
     // Lamplight 0466: last, so a constructor that throws leaves nothing behind in the parent
     if (ctx_parent) {
         ctx_parent->ctx_children.push_back(this);
@@ -5489,6 +5500,10 @@ uint32_t llama_context::graph_max_nodes() const {
         res = std::max<uint32_t>(1024u, 12u*model.n_tensors());
     } else {
         res = std::max<uint32_t>(1024u, 8u*model.n_tensors());
+        // Lamplight 0168: a dense brain with few tensors per layer (Phi-4 14B: fused qkv and gate+up, 6 a layer) ran out of
+        // room with flash attention and a quantized KV cache (ggml_hash_insert "fatal error" in the scheduler, stock
+        // llama.cpp b12359 too). 16 more nodes a layer covers it with room to spare.
+        res += 16u*model.hparams.n_layer();
         for (const auto & lora : model.loras) {
             res += lora->get_n_nodes();
         }
