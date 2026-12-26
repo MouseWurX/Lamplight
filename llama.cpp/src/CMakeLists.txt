@@ -34,6 +34,7 @@ set(LLAMA_CORE_SOURCES
     llama-moe-focus.cpp
     llama-live-guard.cpp
     llama-load-stream.cpp
+    llama-grow.cpp
     llama-expert-tiers.cpp
     llama-memory-hybrid.cpp
     llama-memory-hybrid-iswa.cpp
