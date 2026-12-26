@@ -1138,6 +1138,12 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                 dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
 
                 dev->props.has_simdgroup_mm = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
+                // Lamplight 0563, for tests only: a virtual Mac's graphics (GitHub's) reports an older family than the chip
+                // under it, and would refuse nearly every kernel
+                if (getenv("GGML_METAL_SIMD_ENABLE") != NULL) {
+                    dev->props.has_simdgroup_reduction = true;
+                    dev->props.has_simdgroup_mm        = true;
+                }
                 dev->props.has_unified_memory = dev->mtl_device.hasUnifiedMemory;
 
                 dev->props.has_bfloat  = [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
@@ -1922,7 +1928,11 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
         case GGML_OP_RWKV_WKV7:
             return true;
         case GGML_OP_GATED_DELTA_NET:
-            return has_simdgroup_reduction && op->src[0]->ne[0] == op->src[2]->ne[0] && op->src[2]->ne[0] % 32 == 0;
+            {
+                // Lamplight 0563: [S_k, S_v] states, S_k = 32, 64 or 128 (one kernel each)
+                const int64_t S_k = op->src[0]->ne[0];
+                return has_simdgroup_reduction && (S_k == 32 || S_k == 64 || S_k == 128) && op->src[2]->ne[0] % (S_k/32) == 0;
+            }
         case GGML_OP_SOLVE_TRI:
             return has_simdgroup_reduction && op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_MUL_MAT:
