@@ -6,7 +6,8 @@
 // rows on a device and compares row r against the same row computed alone.
 //
 // usage: test-round-rows [device name, e.g. Vulkan0] [--exact] [-v]
-//   --exact  sets GGML_VK_EXACT_ROUNDS=1 first and fails on any differing bit
+//   --exact  sets GGML_VK_EXACT_ROUNDS=1 and GGML_CUDA_EXACT_ROUNDS=1 (Lamplight 0552) first and fails on any differing bit
+//   --only TEXT  runs only the cases whose name holds TEXT (mul_mat-iq3_xxs-6656, mul_mat_id-q4_K, flash_attn-q8_0)
 //   without --exact the differences are only counted (upstream's paths are not row-count independent)
 // With no device given, the first GPU is used; with none, the test is skipped.
 
@@ -23,6 +24,11 @@
 #include <vector>
 
 static bool g_verbose = false;
+static std::string g_only; // --only TEXT: run the cases whose name holds TEXT
+
+static bool wanted(const std::string & name) {
+    return g_only.empty() || name.find(g_only) != std::string::npos;
+}
 
 struct runner {
     ggml_backend_t backend;
@@ -76,13 +82,18 @@ static std::vector<uint8_t> quantize(ggml_type type, const std::vector<float> & 
     } else if (type == GGML_TYPE_F16) {
         ggml_fp32_to_fp16_row(w.data(), (ggml_fp16_t *) q.data(), rows * k);
     } else {
-        ggml_quantize_chunk(type, w.data(), q.data(), 0, rows, k, nullptr);
+        // a flat importance matrix, so that iq2 and iq1 (which need one) are tested too
+        const std::vector<float> imatrix(k, 1.0f);
+        ggml_quantize_chunk(type, w.data(), q.data(), 0, rows, k, ggml_quantize_requires_imatrix(type) ? imatrix.data() : nullptr);
     }
     return q;
 }
 
 // MUL_MAT: W [k, m] (type) x X [k, n] f32
 static int test_mul_mat(runner & R, ggml_type type, int64_t m, int64_t k, std::mt19937 & rng) {
+    if (!wanted(std::string("mul_mat-") + ggml_type_name(type) + "-" + std::to_string(k))) {
+        return 0;
+    }
     std::normal_distribution<float> nd(0.0f, 1.0f);
     std::vector<float> w(m * k), x(16 * k);
     for (auto & v : w) v = nd(rng) * 0.05f;
@@ -115,6 +126,9 @@ static int test_mul_mat(runner & R, ggml_type type, int64_t m, int64_t k, std::m
 
 // MUL_MAT_ID: experts W [k, m, E] x X [k, 1, n] picked by ids [used, n]
 static int test_mul_mat_id(runner & R, ggml_type type, int64_t m, int64_t k, std::mt19937 & rng) {
+    if (!wanted(std::string("mul_mat_id-") + ggml_type_name(type))) {
+        return 0;
+    }
     const int E = 4, used = 2;
     std::normal_distribution<float> nd(0.0f, 1.0f);
     std::vector<float> w(m * k * E), x(16 * k);
@@ -156,6 +170,9 @@ static int test_mul_mat_id(runner & R, ggml_type type, int64_t m, int64_t k, std
 // short_kv: a token alone sees a cache view 256 positions shorter than the round's (llama.cpp pads n_kv to 256, so a
 // round that crosses a padding step sees one more step than its first token would alone)
 static int test_flash_attn(runner & R, int64_t D, int64_t H, int64_t Hkv, int64_t KV, ggml_type kv_type, std::mt19937 & rng, bool short_kv = false) {
+    if (!wanted(std::string("flash_attn-") + ggml_type_name(kv_type) + "-" + std::to_string(D) + "-" + std::to_string(KV))) {
+        return 0;
+    }
     const int64_t p0 = short_kv ? KV - 256 - 16 - 37 : KV - 16 - 37; // the round's first position; the rest is masked
     std::normal_distribution<float> nd(0.0f, 1.0f);
     std::vector<float> q(16 * H * D), kf(KV * Hkv * D), vf(KV * Hkv * D);
@@ -217,6 +234,8 @@ int main(int argc, char ** argv) {
             exact = true;
         } else if (a == "-v") {
             g_verbose = true;
+        } else if (a == "--only" && i + 1 < argc) {
+            g_only = argv[++i];
         } else {
             dev_name = argv[i];
         }
@@ -224,8 +243,10 @@ int main(int argc, char ** argv) {
     if (exact) {
 #ifdef _WIN32
         _putenv_s("GGML_VK_EXACT_ROUNDS", "1");
+        _putenv_s("GGML_CUDA_EXACT_ROUNDS", "1");
 #else
         setenv("GGML_VK_EXACT_ROUNDS", "1", 1);
+        setenv("GGML_CUDA_EXACT_ROUNDS", "1", 1);
 #endif
     }
 
@@ -243,10 +264,16 @@ int main(int argc, char ** argv) {
     int bad = 0;
     const ggml_type types[] = { GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
                                 GGML_TYPE_Q6_K, GGML_TYPE_Q3_K, GGML_TYPE_Q2_K, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ3_XXS,
-                                GGML_TYPE_IQ3_S };
+                                GGML_TYPE_IQ3_S, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S,
+                                GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M };
     for (ggml_type t : types) {
-        if (ggml_quantize_requires_imatrix(t)) continue;
         bad += test_mul_mat(R, t, 256, 2048, rng);
+    }
+    // Lamplight 0553: inputs wider than 4096 take 8-bit activations (MMVQ) on NVIDIA through Vulkan (6656: Muse Glimmer)
+    for (ggml_type t : { GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q5_1, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
+                         GGML_TYPE_Q6_K, GGML_TYPE_Q3_K, GGML_TYPE_Q2_K, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S,
+                         GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M }) {
+        bad += test_mul_mat(R, t, 128, 6656, rng);
     }
     for (ggml_type t : { GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_IQ3_XXS }) {
         bad += test_mul_mat_id(R, t, 128, 1024, rng);
@@ -256,6 +283,11 @@ int main(int argc, char ** argv) {
     bad += test_flash_attn(R, 128, 8, 2, 512, GGML_TYPE_Q8_0, rng); // quantized cache
     bad += test_flash_attn(R, 128, 8, 2, 1280, GGML_TYPE_F16, rng, true); // a round one cache padding step longer
     bad += test_flash_attn(R, 128, 4, 4, 1280, GGML_TYPE_F16, rng, true);
+    bad += test_flash_attn(R, 256, 24, 4, 2048, GGML_TYPE_F16, rng);  // Lamplight 0552: the 27B's full-attention layers
+    bad += test_flash_attn(R, 256, 24, 4, 2048, GGML_TYPE_F16, rng, true); // Lamplight 0552: past 16 K/V tiles, one step longer
+    bad += test_flash_attn(R, 128, 8, 2, 4096, GGML_TYPE_F16, rng, true);
+    bad += test_flash_attn(R, 128, 32, 2, 2048, GGML_TYPE_F16, rng, true); // Lamplight 0553: Muse Glimmer's shape
+    bad += test_flash_attn(R, 128, 32, 2, 2048, GGML_TYPE_Q8_0, rng, true);
 
     ggml_backend_free(backend);
     ggml_quantize_free();
