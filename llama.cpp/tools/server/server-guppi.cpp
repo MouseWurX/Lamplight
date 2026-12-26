@@ -1978,6 +1978,19 @@ void guppi_plan_load(common_params & p) {
             if (env_str("LLAMA_MOE_REGISTER_RAM").empty()) {
                 notes.push_back("LLAMA_MOE_REGISTER_RAM stays off: the experts don't fit free RAM, locked pages would push the rest to the drive");
             }
+            // Lamplight 0547: no expert misses computed on the processor beside the drive tier. The processor reads them through the
+            // memory map, past the drive tier and its RAM cache, and those file pages fill RAM (Lightsmith, Dec 26, handoffs #145,
+            // DeepSeek V4.1 Flash on a 32 GB desktop with a share of 1: the RAM cache gave all of its 7957 MiB back and free RAM
+            // still fell to 443 MiB). LLAMA_GUPPI_DRIVE_CPU_SHARE=1 keeps a hand-set share
+            if (on_card && p.moe_cache_cpu_share > 0.0f && env_num("LLAMA_GUPPI_DRIVE_CPU_SHARE", 0) == 0 &&
+                (env_str("LLAMA_MOE_DRIVE").empty() ? env_str("LLAMA_GUPPI_DRIVE") != "0" && ram_avail >= 0 : env_num("LLAMA_MOE_DRIVE", 0) > 0)) {
+                char buf[32];
+                snprintf(buf, sizeof(buf), "%.2f", (double) p.moe_cache_cpu_share);
+                notes.push_back(std::string("--moe-cache-cpu-share ") + buf + " -> 0: with the drive tier the processor would read the missed experts "
+                                "through the file map, and their pages fill the RAM (LLAMA_GUPPI_DRIVE_CPU_SHARE=1 keeps the share)");
+                GUP_WRN("LLAMA_GUPPI: %s\n", notes.back().c_str());
+                p.moe_cache_cpu_share = 0.0f;
+            }
             // Lamplight 0350: a brain bigger than RAM plus card (Mistral Nano 5, 53 GB, on a 16 GB card with 32 GB of RAM).
             // With LLAMA_GUPPI_DRIVE=1 (off until a card run shows it beats the memory map's own paging) GUPPI turns on the
             // drive tier (0050: misses read unbuffered from the file, several at once) with a RAM cache of its own (0060)
