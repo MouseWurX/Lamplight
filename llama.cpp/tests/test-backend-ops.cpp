@@ -10023,6 +10023,38 @@ struct test_sum_rows : public test_case {
     }
 };
 
+// Lamplight 0551: ggml_sum_sqr_runs, written into every second row of a bigger tensor
+struct test_sum_sqr_runs : public test_case {
+    const std::array<int64_t, 3> ne;
+    const int n_run;
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "SUM_SQR_RUNS";
+    }
+
+    std::string vars() override {
+        return VARS_TO_STR2(ne, n_run);
+    }
+
+    double max_nmse_err() override {
+        return 1e-6;
+    }
+
+    test_sum_sqr_runs(std::array<int64_t, 3> ne, int n_run) : ne(ne), n_run(n_run) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, ne[0], ne[1], ne[2]);
+        ggml_set_name(a, "a");
+        const int64_t n = (ne[0] + n_run - 1)/n_run;
+        ggml_tensor * big = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n, 2*ne[1], ne[2]);
+        ggml_set_name(big, "big");
+        ggml_tensor * out = ggml_sum_sqr_runs(ctx, a, n_run, ggml_view_3d(ctx, big, n, ne[1], ne[2], 2*big->nb[1], big->nb[2], big->nb[1]));
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
 // GGML_OP_MEAN
 struct test_mean : public test_case {
     const ggml_type type;
@@ -14847,6 +14879,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, { 11,  5,  6, 3 }, { 2, 0, 1, 3 })); // rotated dims, nb[0] != sizeof(float)
     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, {11, 5, 6, 3}, {0, 0, 0, 0}, true)); // sliced view (gaps)
     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, {11, 5, 6, 3}, {1, 0, 2, 3}, true)); // sliced + non-contiguous rows
+    test_cases.emplace_back(new test_sum_sqr_runs({ 6001, 5, 1 }, 24));
+    test_cases.emplace_back(new test_sum_sqr_runs({ 2048, 7, 3 }, 2048));
+    test_cases.emplace_back(new test_sum_sqr_runs({ 2048, 600, 1 }, 128));
+    test_cases.emplace_back(new test_sum_sqr_runs({ 33, 4, 5 }, 1));
+    test_cases.emplace_back(new test_sum_sqr_runs({ 100, 4, 5 }, 7));
     test_cases.emplace_back(new test_sum_rows());
     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 11, 5, 6, 3 }, true, false));
     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 11, 5, 6, 3 }, false, true));

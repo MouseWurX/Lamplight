@@ -2436,31 +2436,95 @@ int64_t llama_context::get_eval_tap_hidden() const {
 }
 
 void llama_context::set_keep_expert_ids(bool keep) {
+    set_keep_trace(keep ? LLAMA_KEEP_TRACE_EXPERTS : LLAMA_KEEP_TRACE_NONE);
+}
+
+bool llama_context::set_keep_trace(int32_t what) {
+    if (what < LLAMA_KEEP_TRACE_EXPERTS || what > LLAMA_KEEP_TRACE_HEADS) {
+        what = LLAMA_KEEP_TRACE_NONE;
+    }
+    if (what > LLAMA_KEEP_TRACE_EXPERTS) {
+        for (const auto & b : backends) { // the ones that know ggml_sum_sqr_runs
+            ggml_backend_dev_t dev = ggml_backend_get_device(b.get());
+            const std::string reg = ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev));
+            if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_ACCEL && reg != "CPU" && reg != "CUDA" && reg != "ROCm" && reg != "Vulkan") {
+                LLAMA_LOG_WARN("%s: %s can't work out the trace\n", __func__, reg.c_str());
+                keep_trace_use(LLAMA_KEEP_TRACE_NONE);
+                return false;
+            }
+        }
+    }
+    const bool changed = cparams.keep_trace != what;
+    keep_trace_use(what);
+    if (what == LLAMA_KEEP_TRACE_NONE) {
+        return true;
+    }
+    if (!ids_keep_ensure()) {
+        keep_trace_use(LLAMA_KEEP_TRACE_NONE);
+        return false;
+    }
+    if (what == LLAMA_KEEP_TRACE_EXPERTS || !changed) {
+        return true; // the picks' copies take no working memory: laid out on the next step
+    }
+    // Lamplight 0551: the numbers need a little working memory. A full card is found out here, not in the middle of an answer
+    try {
+        sched_reserve();
+    } catch (const std::exception & e) {
+        LLAMA_LOG_WARN("%s: no room to work out the trace on the card: %s\n", __func__, e.what());
+        keep_trace_use(LLAMA_KEEP_TRACE_NONE);
+        sched_need_reserve = true;
+        return false;
+    }
+    return true;
+}
+
+void llama_context::keep_trace_use(int32_t what) {
     synchronize();
+    const bool keep = what != LLAMA_KEEP_TRACE_NONE;
 
     // the graph is rebuilt on the next step (graph reuse compares this) with or without the copies into the kept
     // tensors, and the scheduler lays out its memory again
-    if (cparams.keep_expert_ids != keep) {
+    if (cparams.keep_trace != what) {
         sched_need_reserve = true;
     }
-    cparams.keep_expert_ids = keep;
-    clear_kept_expert_ids();
-    if (keep) {
-        ids_keep_ensure();
-    } else if (moe_cache) {
-        moe_cache->set_ids_sink(nullptr, nullptr);
+    if (keep && cparams.keep_trace != what) {
+        // the picks and the busiest groups differ in number and in place: made again for what is kept now
+        cparams.expert_ids_keep   = nullptr;
+        cparams.trace_vals_keep   = nullptr;
+        cparams.trace_scratch     = nullptr;
+        cparams.expert_ids_keep_n = 0;
+        cparams.expert_ids_keep_gen++;
+        ids_keep  = {};
+        vals_keep = {};
     }
+    cparams.keep_expert_ids = keep;
+    cparams.keep_trace      = what;
+    clear_kept_expert_ids();
 }
 
 bool llama_context::ids_keep_ensure() {
     const auto & hparams = model.hparams;
     const uint32_t n_layer = hparams.n_layer();
-    auto & st = ids_keep;
+    const int32_t what = cparams.keep_trace;
 
     // what each layer needs now: k picks (the live experts-per-word count, or the brain's own) for n_ubatch tokens
     std::vector<int32_t> need(n_layer, 0);
-    bool remake = st.t.size() != n_layer || st.n_ubatch < cparams.n_ubatch || st.n_batch < cparams.n_batch;
+    std::vector<int32_t> need_vals(n_layer, 0); // Lamplight 0551
+    std::vector<size_t>  scratch(n_layer, 0);
+    auto small = [&](const ids_keep_state & st, const std::vector<int32_t> & need) {
+        bool res = st.t.size() != n_layer || st.n_ubatch < cparams.n_ubatch || st.n_batch < cparams.n_batch;
+        for (uint32_t il = 0; il < n_layer && !res; il++) {
+            res = st.k_alloc[il] < need[il];
+        }
+        return res;
+    };
     for (uint32_t il = 0; il < n_layer; il++) {
+        if (what == LLAMA_KEEP_TRACE_NEURONS || what == LLAMA_KEEP_TRACE_HEADS) {
+            need[il]      = what == LLAMA_KEEP_TRACE_HEADS ? llm_trace_heads_used(hparams.n_head(il)) : LLM_TRACE_N_USED;
+            need_vals[il] = need[il] > 0 ? 1 : 0;
+            scratch[il]   = 2*GGML_PAD((what == LLAMA_KEEP_TRACE_HEADS ? hparams.n_head(il) : LLM_TRACE_N_GROUP)*cparams.n_ubatch*sizeof(float), 256);
+            continue;
+        }
         if (model.layers[il].ffn_gate_inp == nullptr || hparams.n_expert_used(il) == 0) {
             continue;
         }
@@ -2468,20 +2532,41 @@ bool llama_context::ids_keep_ensure() {
         if (cparams.expert_used && il < cparams.expert_used_n && cparams.expert_used[il] > 0) {
             k = cparams.expert_used[il];
         }
-        need[il] = (int32_t) k;
-        remake = remake || il >= st.k_alloc.size() || st.k_alloc[il] < (int32_t) k;
+        need[il]      = (int32_t) k;
+        need_vals[il] = what == LLAMA_KEEP_TRACE_MASS ? LLM_TRACE_MASS_VALS*(int32_t) k : 0;
+        scratch[il]   = what == LLAMA_KEEP_TRACE_MASS ? std::max(2*GGML_PAD(LLM_TRACE_VK_FUSE_TOKENS*k*hparams.n_embd*sizeof(float), 256), 3*GGML_PAD(k*cparams.n_ubatch*sizeof(float), 256)) : 0;
     }
-    if (!remake) {
+    const bool with_vals = what != LLAMA_KEEP_TRACE_EXPERTS;
+    if (!small(ids_keep, need) && !(with_vals && small(vals_keep, need_vals))) {
         return true;
     }
 
     synchronize();
     cparams.expert_ids_keep   = nullptr;
+    cparams.trace_vals_keep   = nullptr;
+    cparams.trace_scratch     = nullptr;
     cparams.expert_ids_keep_n = 0;
     cparams.expert_ids_keep_gen++;
     sched_need_reserve = true;
+    if (!keep_make(ids_keep, need, {}, GGML_TYPE_I32, "expert_ids_kept") ||
+            (with_vals && !keep_make(vals_keep, need_vals, scratch, GGML_TYPE_F32, "trace_vals_kept"))) {
+        ids_keep  = {};
+        vals_keep = {};
+        return false;
+    }
+    cparams.expert_ids_keep   = ids_keep.t.data();
+    cparams.trace_vals_keep   = with_vals ? vals_keep.t.data() : nullptr;
+    cparams.trace_scratch     = with_vals ? vals_keep.scratch.data() : nullptr;
+    cparams.expert_ids_keep_n = n_layer;
+    cparams.expert_ids_keep_gen++;
+    return true;
+}
+
+bool llama_context::keep_make(ids_keep_state & st, const std::vector<int32_t> & need, const std::vector<size_t> & scratch, ggml_type type, const char * name) {
+    const uint32_t n_layer = need.size();
     st = {};
     st.t.assign(n_layer, nullptr);
+    st.scratch.assign(n_layer, nullptr);
     st.dev_of.assign(n_layer, -1);
     st.slot.assign(n_layer, -1);
     st.k_alloc.assign(n_layer, 0);
@@ -2498,7 +2583,8 @@ bool llama_context::ids_keep_ensure() {
             continue;
         }
         const ggml_tensor * router = model.layers[il].ffn_gate_inp;
-        ggml_backend_dev_t dev = router->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(router->buffer)) : nullptr;
+        ggml_backend_dev_t dev = router && router->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(router->buffer)) :
+            router ? nullptr : model.dev_layer(il);
         ggml_backend_t backend = nullptr;
         for (auto & b : backends) {
             if (dev && ggml_backend_get_device(b.get()) == dev) {
@@ -2530,26 +2616,37 @@ bool llama_context::ids_keep_ensure() {
     }
     for (size_t d = 0; d < st.devs.size(); d++) {
         auto & D = st.devs[d];
-        ggml_init_params ip = { /*.mem_size =*/ ggml_tensor_overhead()*(n_layer + 1), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        ggml_init_params ip = { /*.mem_size =*/ ggml_tensor_overhead()*(n_layer + 2), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
         ggml_context * c = ggml_init(ip);
         if (!c) {
-            LLAMA_LOG_ERROR("%s: could not make the kept expert picks\n", __func__);
+            LLAMA_LOG_ERROR("%s: could not make %s\n", __func__, name);
             st = {};
             return false;
         }
         st.ctxs.emplace_back(c);
-        D.big = ggml_new_tensor_3d(c, GGML_TYPE_I32, D.k_max, D.n_slots, cparams.n_ubatch);
-        ggml_format_name(D.big, "expert_ids_kept_dev%zu", d);
+        D.big = ggml_new_tensor_3d(c, type, D.k_max, D.n_slots, cparams.n_ubatch);
+        ggml_format_name(D.big, "%s_dev%zu", name, d);
         for (uint32_t il = 0; il < n_layer; il++) {
             if (st.dev_of[il] == (int32_t) d) {
                 st.t[il] = ggml_view_2d(c, D.big, need[il], cparams.n_ubatch, D.big->nb[2], st.slot[il]*D.big->nb[1]);
-                ggml_format_name(st.t[il], "expert_ids_kept-%u", il);
+                ggml_format_name(st.t[il], "%s-%u", name, il);
+            }
+        }
+        size_t n_scratch = 0;
+        for (uint32_t il = 0; il < scratch.size(); il++) {
+            n_scratch = st.dev_of[il] == (int32_t) d ? std::max(n_scratch, scratch[il]) : n_scratch;
+        }
+        if (n_scratch > 0) {
+            D.scratch = ggml_new_tensor_1d(c, GGML_TYPE_F32, n_scratch/sizeof(float));
+            ggml_format_name(D.scratch, "%s_scratch_dev%zu", name, d);
+            for (uint32_t il = 0; il < n_layer; il++) {
+                st.scratch[il] = st.dev_of[il] == (int32_t) d ? D.scratch : st.scratch[il];
             }
         }
         ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev_list[d]);
         ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(c, buft);
         if (!buf) {
-            LLAMA_LOG_ERROR("%s: no room for the kept expert picks on %s\n", __func__, ggml_backend_buft_name(buft));
+            LLAMA_LOG_ERROR("%s: no room for %s on %s\n", __func__, name, ggml_backend_buft_name(buft));
             st = {};
             return false;
         }
@@ -2569,50 +2666,37 @@ bool llama_context::ids_keep_ensure() {
             D.stage = D.stage_vec.data();
         }
     }
-    cparams.expert_ids_keep   = st.t.data();
-    cparams.expert_ids_keep_n = n_layer;
-    cparams.expert_ids_keep_gen++;
-    if (moe_cache) {
-        moe_cache->set_ids_sink(ids_keep_sink, this);
-    }
     return true;
 }
 
 void llama_context::ids_keep_room(uint32_t n_tokens) {
-    auto & st = ids_keep;
-    for (const auto & D : st.devs) {
-        if (D.stage_at + (size_t) n_tokens*D.k_max*D.n_slots > D.stage_n) {
-            ids_keep_drain(); // nobody read the earlier batches yet: sort them out first (waits)
-            return;
+    for (const auto * st : { &ids_keep, &vals_keep }) {
+        for (const auto & D : st->devs) {
+            if (D.stage_at + (size_t) n_tokens*D.k_max*D.n_slots > D.stage_n) {
+                ids_keep_drain(); // nobody read the earlier batches yet: sort them out first (waits)
+                return;
+            }
         }
     }
 }
 
-void llama_context::ids_keep_sink(void * user_data, int32_t il, const int32_t * ids, size_t n, int32_t n_used) {
-    // called by the MoE cache while the graph computes, with the ids it has just read (and waited for) on the host
-    auto * lctx = (llama_context *) user_data;
-    auto & st = lctx->ids_keep;
-    if (!lctx->cparams.keep_expert_ids || il < 0 || (size_t) il >= st.t.size() || !st.t[il] || n_used <= 0) {
-        return;
+void llama_context::ids_keep_read(const llm_graph_result * res) {
+    keep_read(ids_keep, res->ids_kept);
+    keep_read(vals_keep, res->vals_kept);
+    trace_shape.resize(model.hparams.n_layer(), { 0, 0 });
+    for (const auto & e : res->trace_shape) {
+        trace_shape[e[0]] = { e[1], e[2] };
     }
-    ids_keep_state::pending p;
-    p.at = st.side.size();
-    p.il = il;
-    p.k  = n_used;
-    p.n  = (int32_t) (n / n_used);
-    st.side.insert(st.side.end(), ids, ids + n);
-    st.queued.push_back(std::move(p));
 }
 
-void llama_context::ids_keep_read(const llm_graph_result * res) {
-    auto & st = ids_keep;
+void llama_context::keep_read(ids_keep_state & st, const std::vector<std::array<int32_t, 3>> & kept) {
     // one block per device: the first n tokens of all its layers, n the most any of its layers computed
     for (size_t d = 0; d < st.devs.size(); d++) {
         auto & D = st.devs[d];
         ids_keep_state::pending p;
         p.dev = (int32_t) d;
         int32_t n = 0;
-        for (const auto & e : res->ids_kept) {
+        for (const auto & e : kept) {
             const int32_t il = e[0];
             if (il >= 0 && (size_t) il < st.t.size() && st.dev_of[il] == (int32_t) d) {
                 p.layers.push_back(e);
@@ -2638,11 +2722,16 @@ void llama_context::ids_keep_read(const llm_graph_result * res) {
 }
 
 void llama_context::ids_keep_drain() {
-    auto & st = ids_keep;
-    if (st.queued.empty()) {
+    if (ids_keep.queued.empty() && vals_keep.queued.empty()) {
         return;
     }
     synchronize();
+    for (auto * st : { &ids_keep, &vals_keep }) {
+        keep_sort(*st);
+    }
+}
+
+void llama_context::keep_sort(ids_keep_state & st) {
     auto put = [&](int32_t il, int32_t k, const int32_t * src, int32_t n, size_t stride) {
         if (st.bad[il]) {
             return;
@@ -2658,10 +2747,6 @@ void llama_context::ids_keep_drain() {
         }
     };
     for (const auto & p : st.queued) {
-        if (p.dev < 0) {
-            put(p.il, p.k, st.side.data() + p.at, p.n, p.k);
-            continue;
-        }
         const auto & D = st.devs[p.dev];
         const size_t tok = (size_t) D.k_max*D.n_slots;
         for (const auto & e : p.layers) {
@@ -2669,7 +2754,6 @@ void llama_context::ids_keep_drain() {
         }
     }
     st.queued.clear();
-    st.side.clear();
     for (auto & D : st.devs) {
         D.stage_at = 0;
     }
@@ -2702,18 +2786,83 @@ int32_t llama_context::get_kept_expert_ids(int32_t il, const int32_t ** ids, int
     return (int32_t) (st.host[il].size()/st.k[il]);
 }
 
+int32_t llama_context::get_kept_trace_values(int32_t il, const float ** values, int32_t * k) {
+    auto & st = vals_keep;
+    ids_keep_drain();
+    if (values) {
+        *values = nullptr;
+    }
+    if (k) {
+        *k = 0;
+    }
+    if (il < 0 || (size_t) il >= st.t.size() || !st.t[il] || st.k[il] == 0) {
+        return 0;
+    }
+    if (st.bad[il]) {
+        return -1;
+    }
+    const auto & h = st.host[il];
+    const size_t w = st.k[il];
+    const size_t n = h.size()/w;
+    auto val = [&](size_t i) {
+        float v;
+        memcpy(&v, &h[i], sizeof(v));
+        return v;
+    };
+    // the card keeps sums of squares. With MASS those of the picks' outputs, followed by what they are weighted by where the
+    // weighted outputs lie inside a merged kernel (build_trace_mass)
+    const bool   mass   = cparams.keep_trace == LLAMA_KEEP_TRACE_MASS;
+    const size_t n_pick = !mass ? 1 : (size_t) il < ids_keep.k.size() ? ids_keep.k[il] : 0;
+    if (n_pick == 0 || w % n_pick != 0) {
+        return -1;
+    }
+    const float width = !mass && (size_t) il < trace_shape.size() ? (float) std::max(1, trace_shape[il][0]) : 1.0f;
+    vals_out.resize(n*n_pick);
+    for (size_t i = 0; i < n; i++) {
+        for (size_t j = 0; j < n_pick; j++) {
+            float v = val(i*w + j);
+            v = mass ? std::sqrt(v) : v/width;
+            for (size_t m = n_pick; m < w; m += n_pick) {
+                v *= std::fabs(val(i*w + m + j));
+            }
+            vals_out[i*n_pick + j] = v;
+        }
+    }
+    if (values) {
+        *values = vals_out.data();
+    }
+    if (k) {
+        *k = (int32_t) n_pick;
+    }
+    return (int32_t) n;
+}
+
+void llama_context::get_kept_trace_shape(int32_t * n_width, int32_t * n_group) const {
+    std::array<int32_t, 2> widest = { 0, 0 };
+    for (const auto & e : trace_shape) {
+        widest = std::max(widest, e);
+    }
+    if (n_width) {
+        *n_width = widest[0];
+    }
+    if (n_group) {
+        *n_group = widest[1];
+    }
+}
+
 void llama_context::clear_kept_expert_ids() {
     synchronize();
-    auto & st = ids_keep;
-    st.queued.clear();
-    st.side.clear();
-    for (auto & D : st.devs) {
-        D.stage_at = 0;
-    }
-    for (size_t il = 0; il < st.host.size(); il++) {
-        st.host[il].clear();
-        st.k[il]   = 0;
-        st.bad[il] = 0;
+    trace_shape.clear();
+    for (auto * st : { &ids_keep, &vals_keep }) {
+        st->queued.clear();
+        for (auto & D : st->devs) {
+            D.stage_at = 0;
+        }
+        for (size_t il = 0; il < st->host.size(); il++) {
+            st->host[il].clear();
+            st->k[il]   = 0;
+            st->bad[il] = 0;
+        }
     }
 }
 
@@ -5512,6 +5661,14 @@ void llama_context::output_reorder() {
 //
 
 uint32_t llama_context::graph_max_nodes() const {
+    if (cparams.keep_trace > LLAMA_KEEP_TRACE_EXPERTS) {
+        // Lamplight 0551: the nodes that work the numbers out
+        return graph_max_nodes_plain() + 16u*model.hparams.n_layer();
+    }
+    return graph_max_nodes_plain();
+}
+
+uint32_t llama_context::graph_max_nodes_plain() const {
     uint32_t res;
     if (model.arch == LLM_ARCH_DORY || model.arch == LLM_ARCH_DORY2) {
         // Dory (PR #30306, #32766): every loop re-runs the shared block, so the graph grows with the loop count (at most 4)
@@ -8694,6 +8851,18 @@ int64_t llama_get_eval_tap_hidden(llama_context * ctx) {
 
 void llama_set_keep_expert_ids(llama_context * ctx, bool keep) {
     ctx->set_keep_expert_ids(keep);
+}
+
+bool llama_set_keep_trace(llama_context * ctx, enum llama_keep_trace what) {
+    return ctx->set_keep_trace(what);
+}
+
+int32_t llama_get_kept_trace_values(llama_context * ctx, int32_t il, const float ** values, int32_t * k) {
+    return ctx->get_kept_trace_values(il, values, k);
+}
+
+void llama_get_kept_trace_shape(llama_context * ctx, int32_t * n_width, int32_t * n_group) {
+    ctx->get_kept_trace_shape(n_width, n_group);
 }
 
 int32_t llama_get_kept_expert_ids(llama_context * ctx, int32_t il, const int32_t ** ids, int32_t * k) {
