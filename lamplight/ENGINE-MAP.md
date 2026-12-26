@@ -2041,6 +2041,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `ggml_dyn_tallocr_new_chunk`, the last-block choice in `ggml_dyn_tallocr_alloc`, the reallocation loop at the end of `ggml_gallocr_reserve_n_impl`.
 - **Tests:** `lamplight/tests/alloc-keep-chunks.cpp` (5400 random graphs), `lamplight/tests/moe-scratch-lend.py` (0572 row), llama.cpp's `test-alloc` with the key on.
 
+### 0574-moe-drive-trim: the drive tier leaves no second copy of experts in RAM
+- **Where:** `src/llama-moe-cache.cpp`: `dt_on`, `dt_release` (experts in `rf_ring`, then the word table through `llama_trim_pages`), the inner-page check in `dr_resident`, `rc_take` (map pages go back after the copy), `rf_note` (a range pushed out of the full list goes back), `rp_tick` and `ram_cache_resize` (map pages before the cache is cut), a report line `map pages given back`.
+- **Key:** `LLAMA_MOE_DRIVE_TRIM`. Off, every path is the old one.
+- **Words:** unchanged: the same bytes, read from the file instead of its map.
+- **Watch:** on Windows `VirtualUnlock` over the whole word table (103 GiB for DeepSeek V4.1 Flash) has not been timed.
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (0574 rows; `LAMPLIGHT_BIN` picks the build).
+
 ### 0570-ckpt-fork: a context checkpoint where two prompts part
 - **Where:** `tools/server/server-context.cpp`: `server_slot::ckpt_fork_pos` (reset where the slot state becomes `SLOT_STATE_PROCESSING_PROMPT`); set right after the checkpoint search, before the invalid ones are erased (`n_prefix` against `n_past`); the prompt loop breaks there next to the user-message break; `is_fork` in the two `do_checkpoint` conditions.
 - **Key:** `LLAMA_CKPT_FORK` (`server_context_impl::ckpt_fork`). Only acts when a checkpoint restore gave back at least 96 tokens less than the shared prefix, so a brain that can go back to any token never gets one.
@@ -2977,6 +2984,21 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Key:** `LLAMA_GUPPI_ROUNDS=0` off, `=1` for every guesser; a hand-set key of the three wins.
 - **Relies on:** the keys being read once, at the first tensor placed or product run (CUDA) or when the card is made (Vulkan, `ggml_backend_vk_device_made`), so the block must stay before the picture reader's and GUPPI's first measure.
 - **Tests:** `lamplight/tests/guppi.py` (0555 lines).
+
+### 0567-guppi-lean-guesser: a DFlash guesser takes less of the card (`LLAMA_GUPPI_GUESSER_LEAN=0` off)
+- **Where:** `tools/server/server-guppi.cpp`, `guppi_plan_load`: after 0555's block (`guesser_lean`: draft `n_ubatch` 256, `n_batch` no longer than the step, `LLAMA_SHARE_COMPUTE_BUFFERS`), the step loop (`step_chat_min`), and 0555's CUDA branch (`LLAMA_GUPPI_ROUNDS_SPARE_MIB`). `ggml-vulkan.cpp` `ggml_vk_mem_trace_graph`: rows in the trace's keys.
+- **Relies on:** `llama_context::layer_inp_dev_alloc` sizing its buffer by `n_batch`; the DFlash `process` in `common/speculative.cpp` splitting by the guesser's own `n_ubatch`; 0466's rule that a guesser shares only what fits.
+- **Tests:** `lamplight/tests/dflash-split.py` part 4; `lamplight/tests/guppi.py`.
+
+### 0568-dflash-rows-early: the rows kept for a DFlash guesser are copied as soon as they exist (`LLAMA_DFLASH_ROWS_EARLY=1`, GUPPI sets it with 0567)
+- **Where:** `src/llama-graph.cpp` `llm_graph_result::rows_early` (moves the `SET_ROWS` groups `build_layer_inp_dev` adds) and `llama_dflash_rows_early`; `src/llama-model.cpp` `llama_model::build_graph` calls it; `src/llama-context.cpp` `sched_reserve` (`layer_inp_changed`: only the graphs go), `set_embeddings_layer_inp`, `set_embeddings_layer_inp_dev`; `tools/server/server-guppi.cpp`, 0567's block.
+- **Relies on:** `build_layer_inp_dev` adding one view, reshape and `SET_ROWS` per tapped layer, after the rest of the graph; `t_layer_inp[il]` being the tapped node; the scheduler growing its buffers by itself if a graph still needs more.
+- **Tests:** `lamplight/tests/dflash-split.py`.
+
+### 0569-vk-keep-home: tell the Vulkan driver what to keep on the card (`GGML_VK_KEEP_HOME=1`)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `ggml_vk_keep_home`, called at the end of `ggml_backend_vk_graph_compute`; the extensions in `ggml_vk_get_device` (`keep_home`); `ggml_vk_mem_trace_usage` (budget). `ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer` (trace line). `ggml-vulkan-types.h` `vk_buffer_struct::home_priority`.
+- **Relies on:** the scheduler marking its buffers `GGML_BACKEND_BUFFER_USAGE_COMPUTE`; upstream's `memory_priority` (`GGML_VK_ENABLE_MEMORY_PRIORITY`, one priority for all).
+- **Tests:** `lamplight/tests/dflash-split.py` with the key on.
 
 ### 0244-vk-tuning-tables: per-card Vulkan tuning tables (`GGML_VK_TUNING=<file>`)
 - **Why:** FLYX (enwove/flyx, Apache-2.0) keeps measured kernel choices per card (`variants/<arch>/tables/<sku>.toml`, written by `cuda_bench tune`; +4.4% plain on the 5070 Ti per its notes). ggml-vulkan's equivalents are guesses by vendor.

@@ -1077,6 +1077,9 @@ struct llm_graph_fused_node {
     int il;
 };
 
+// Lamplight 0568: LLAMA_DFLASH_ROWS_EARLY=1
+bool llama_dflash_rows_early();
+
 class llm_graph_result {
 public:
     llm_graph_result(int64_t max_nodes);
@@ -1090,6 +1093,9 @@ public:
     ggml_tensor * get_h_nextn()     const { return t_h_nextn; }
 
     ggml_tensor * get_layer_inp(int il) const { return t_layer_inp[il]; }
+
+    // Lamplight 0568: move the copies of the tapped layer inputs (the nodes from first on) to right after the tapped node
+    void rows_early(int first, const std::function<bool(int il)> & same_dev);
 
     ggml_cgraph  * get_gf()  const { return gf; }
     ggml_context * get_ctx() const { return ctx_compute.get(); }

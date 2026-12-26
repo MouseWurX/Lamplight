@@ -177,6 +177,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0553 vk-exact-8bit | 0243 for 8-bit activations and the norm fusion (`GGML_VK_EXACT_ROUNDS=1`) | `GGML_VK_EXACT_ROUNDS=1` | off | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0554 vk-rounds-q8 | 8-bit activations for IQ2 and IQ3 rounds (`GGML_VK_ROUNDS_Q8=1`) | `GGML_VK_ROUNDS_Q8=1` | off (0555 sets it) | - | Vulkan | card | Lamplight | next only |
 | 0555 guppi-dense-rounds | GUPPI turns the exact rounds on for dense brains with a DFlash guesser | `LLAMA_GUPPI_ROUNDS=0` | on with GUPPI | - | CUDA, Vulkan | card | Lamplight | next only |
+| 0567 guppi-lean-guesser | a DFlash guesser takes less of the card, more chat | `LLAMA_GUPPI_GUESSER_LEAN=0` | on with GUPPI | - | CUDA, Vulkan | card | Lamplight | next only |
+| 0568 dflash-rows-early | a DFlash guesser no longer makes the brain's working memory grow or be made again | `LLAMA_DFLASH_ROWS_EARLY=1` | on with GUPPI | - | CUDA, Vulkan | card | Lamplight | next only |
+| 0569 vk-keep-home | tells the driver which memory to keep on a nearly full card | `GGML_VK_KEEP_HOME=1` | off | - | Vulkan | card | Lamplight | next only |
 | 0260 tree-rounds | guess trees checked in one pass (no caller yet; delta-net brains behind LLAMA_TREE_GDN=1) | `LLAMA_TREE_GDN=1`, `LLAMA_RS_REPLAY=1` | off (only 0262's key uses it) | - | all | card (partly; note says some is unmeasured) | FLYX | in 50 + next |
 | 0261 dflash2-trees | DFlash2 guesses as a tree (a caller asks: 0262) | `LLAMA_SPEC_TREE` | off | - | all | not on a card yet | FLYX | in 50 + next |
 | 0262 server-tree-rounds | llama-server checks guess trees (off unless LLAMA_SPEC_TREE) | `LLAMA_SPEC_TREE=<guesses>`, `LLAMA_RS_REPLAY=1`, `LLAMA_TREE_GDN=1`, `LLAMA_TRACE=1`, `LLAMA_SPEC_TREE_TEST_TRUTH=<file>` | off | - | all | not on a card yet | Lamplight | in 50 + next |
@@ -392,6 +395,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0547 guppi-drive-cpu-share | no processor share of the expert misses beside the drive tier | `LLAMA_GUPPI_DRIVE_CPU_SHARE=1` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 | 0572 keep-chunks | Vulkan's working memory isn't freed and made again in the middle of a read | `GGML_ALLOC_KEEP_CHUNKS=1` | off | - | all | not on a card yet | Lamplight | next only |
 | 0570 ckpt-fork | a resume point where a prompt parts from the last one, so later questions don't read the shared part again | `LLAMA_CKPT_FORK=1` | off | - | all | not on a card yet | Lamplight | next only |
+| 0574 moe-drive-trim | experts read through the memory map don't stay in RAM twice, so the RAM cache keeps its size | `LLAMA_MOE_DRIVE_TRIM=1` | off | - | all | not on a card yet | Lamplight | next only |
 | 0549 eval-tap | data for squeezing and tuning collected without stopping the run | `LLAMA_COLLECT=stop`, `LLAMA_EVAL_TAP_MIB` | on (the collecting tools) | - | all | card | Lamplight | next only |
 | 0550 nemotron-l-out | control vectors and hidden states on every Nemotron-H layer | - | on (a fix) | - | all | not on a card yet | Lamplight | next only |
 | 0561 android-build | builds for an Android phone's processor | - | no engine change | - | CPU (arm64) | arm64 server, not a phone | Lamplight | next only |

@@ -905,6 +905,11 @@ void guppi_plan_load(common_params & p) {
                 env_set("GGML_CUDA_FLYX_ROUNDS", "1");
                 env_set("GGML_CUDA_FLYX_STAGE_ONCE", "1");
                 notes.push_back(std::string("guesses are checked with plain decoding's bits and one weight read a round ") + off);
+                // Lamplight 0567: these kernels and the guesser's own scratch take 0.4-0.5 GB no plan sees; 1024 MiB left 459-720 free,
+                // and under 512 the live guard halves the reading step in the middle of a prompt (5 of 8 long reads, Dec 26)
+                if (env_str("LLAMA_GUPPI_MARGIN_MIB").empty()) {
+                    margin += (int64_t) (env_num("LLAMA_GUPPI_ROUNDS_SPARE_MIB", 256) * 1048576.0);
+                }
             }
             if (on_vk && p.speculative.draft.n_max <= 4 && env_str("GGML_VK_EXACT_ROUNDS").empty() && env_str("GGML_VK_ROUNDS_Q8").empty()) {
                 auto fn = backend == "Vulkan" ? (bool (*)(void)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_device_made") : nullptr;
@@ -916,6 +921,35 @@ void guppi_plan_load(common_params & p) {
                     notes.push_back(std::string("guesses are checked with plain decoding's bits and one weight read a round, 8-bit activations ") + off);
                 }
             }
+        }
+    }
+    // Lamplight 0567: a DFlash guesser beside a dense brain takes less of the card. (1) It reads the brain's rows in steps of 256
+    // instead of the brain's own step, so its working memory (0.2 GB at step 512, 0.5 GB at 2048 for a 6656-wide brain) is small
+    // enough to live inside the brain's (0466). (2) The rows kept for it are one batch of 5 x 6656 floats a word (260 MiB at the
+    // default batch of 2048): the batch is no longer than the reading step. Measured for Muse Glimmer 1.5 30B: 420 MiB less at
+    // step 512, 555 MiB at 2048. Only the guesses are read in other steps, so the words stay. A hand-set
+    // --spec-draft-n-ubatch, -b or LLAMA_SHARE_COMPUTE_BUFFERS stays; LLAMA_GUPPI_GUESSER_LEAN=0 off.
+    bool guesser_lean = false;
+    {
+        const auto & sp_types = p.speculative.types;
+        const bool dflash = std::find(sp_types.begin(), sp_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != sp_types.end();
+        guesser_lean = dflash && on_card && gpus.size() == 1 && b.exps_bytes == 0 && env_str("LLAMA_GUPPI_GUESSER_LEAN") != "0";
+        if (guesser_lean) {
+            if (p.speculative.draft.n_ubatch <= 0) {
+                p.speculative.draft.n_ubatch = 256;
+            }
+            if (p.n_batch == common_params().n_batch) {
+                p.n_batch = 512; // raised to the reading step below
+            }
+            if (env_str("LLAMA_SHARE_COMPUTE_BUFFERS").empty() && env_str("LLAMA_GUPPI_SHARE_WORK") != "0") {
+                env_set("LLAMA_SHARE_COMPUTE_BUFFERS", "1");
+            }
+            // Lamplight 0568: the plan measures the brain without the rows it keeps for the guesser; with this the working memory
+            // stays that size and is not made again on the full card at the first prompt
+            if (env_str("LLAMA_DFLASH_ROWS_EARLY").empty()) {
+                env_set("LLAMA_DFLASH_ROWS_EARLY", "1");
+            }
+            notes.push_back("the guesser reads in steps of " + std::to_string(p.speculative.draft.n_ubatch) + " and works in the main brain's memory (LLAMA_GUPPI_GUESSER_LEAN=0 off, 0567)");
         }
     }
     // Lamplight 0444: on CUDA, Qwen 4's attention reads lists of the picked cells instead of a mask over the whole chat. Desktop
@@ -1554,9 +1588,12 @@ void guppi_plan_load(common_params & p) {
             squeezed = true;
         }
     }
-    if (squeezed && on_card && !experts_home && ub > 512 && env_str("LLAMA_GUPPI_UBATCH").empty()) {
-        notes.push_back("reading step " + std::to_string(ub) + " -> " + std::to_string(ub/2) +
-                        ": not even 4096 tokens of chat fit beside the whole brain at " + std::to_string(ub));
+    // Lamplight 0567: beside a DFlash guesser a step also has to leave 64K of chat (or the native size). With 32K asked, the
+    // desktop got 33792 tokens at step 2048 on CUDA; with 64K it takes step 1024 and 99328 tokens, and reads 1890 tok/s, not 1935 (Dec 26)
+    const int64_t step_chat_min = guesser_lean ? std::min<int64_t>(target, (int64_t) env_num("LLAMA_GUPPI_STEP_CHAT_MIN", 65536)) : 0;
+    if ((squeezed || n < step_chat_min) && on_card && !experts_home && ub > 512 && env_str("LLAMA_GUPPI_UBATCH").empty()) {
+        notes.push_back("reading step " + std::to_string(ub) + " -> " + std::to_string(ub/2) + ": not even " +
+                        std::to_string(squeezed ? 4096 : step_chat_min) + " tokens of chat fit beside the whole brain at " + std::to_string(ub));
         ub /= 2;
         lines.clear();
         measure_line();

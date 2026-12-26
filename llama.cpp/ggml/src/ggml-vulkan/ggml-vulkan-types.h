@@ -804,6 +804,7 @@ struct vk_device_struct {
     bool bf16;
     bool pipeline_robustness;
     bool memory_priority;
+    bool keep_home = false; // Lamplight 0569: GGML_VK_KEEP_HOME=1
     vk::Device device;
     uint32_t vendor_id;
     vk::DriverId driver_id;
@@ -1231,6 +1232,7 @@ struct vk_buffer_struct {
     size_t size = 0;
     vk::DeviceAddress bda_addr {};
     bool counted_dev_local = false; // Lamplight 0385
+    float home_priority = -1.0f;    // Lamplight 0569: what the driver was last told, -1: nothing
 
     vk_device device;
 
