@@ -158,6 +158,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `tests/test-table-read.cpp`, `tests/CMakeLists.txt` (0457): lab probe timing scattered reads of a GGUF table (map, map + prefetch hint, buffered, unbuffered); no engine change.
 - `ggml/src/ggml-vulkan/vulkan-shaders/topk_nary_search.comp`, `ggml-vulkan.cpp` (nary top-k pipelines, device open), `ggml-vulkan-types.h`; `tests/test-backend-ops.cpp` `test_top_k_relu` (0450): Vulkan top-k counts its search ranges with subgroup ballots, off by default.
 - `common/arg.cpp` `--nextn` (0428): also for `test-export-graph-ops`, so MTP-in-file brains export their graph ops.
+- `lamplight/bench/amd/`, `.github/workflows/amd-bench-vulkan.yml` (0542): AMD bench kit; no llama.cpp file changes (it exercises `ggml/src/ggml-vulkan/` and `ggml/src/ggml-hip/`).
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.

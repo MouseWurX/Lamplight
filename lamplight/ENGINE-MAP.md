@@ -3161,6 +3161,13 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** if the Linux or Windows CUDA pick in `detect` changes, the note follows on its own.
 - **Tests:** none; the next published release shows the paragraph.
 
+### 0542-amd-bench-kit: Lamplight on AMD graphics, ROCm and Vulkan (no engine change; from PR 56)
+- **What:** the npc tests (Qwen3.8-27B UD-IQ3_XXS + its MTP file, prompts code / explain / summary, ctx 4096, greedy, 512 tokens) on AMD cards: plain, MTP n3 / n7, the npc best mix, 0242 (`GGML_VK_ROUND_ROWS=16`) and 0243 (`GGML_VK_EXACT_ROUNDS=1`), every drafted answer compared word for word with plain.
+- **Note:** on a PC whose only card is built-in graphics (the Go's 780M), run `test-round-rows Vulkan0`: with no name it asks for a discrete GPU and skips.
+- **Files:** `lamplight/bench/amd/`: `start.sh` + `pod-bench.sh` (a RunPod ROCm pod: builds HIP and Vulkan from `llama.cpp/`, money cap, serves results on port 8000), `client.py`, `summarize.py`; `go-bench.ps1` (Windows, Vulkan, no Python or Node); `run-go-bench.ps1` + `watch-heat.ps1` (headless, cools below 60 C before each config, stops at 95 C or a held halving of speed); `readme-excerpt.txt` (prompt c). `.github/workflows/amd-bench-vulkan.yml` builds a self-contained Windows Vulkan set (llama-server, test-round-rows, DLLs) by hand, as an artifact only.
+- **Re-check on a llama.cpp update:** the server's `timings` fields (`predicted_per_second`, `draft_n`, `draft_n_accepted`) and the spec flags (`--spec-type`, `--spec-draft-n-max`, `--spec-draft-p-min`).
+- **Open work:** `handoffs/amd-bench.md`.
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
