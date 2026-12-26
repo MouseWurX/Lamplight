@@ -247,6 +247,11 @@ bool is_iq_quant(const std::string& type_name) {
     return string_starts_with(type_name, "iq");
 }
 
+// Lamplight 0554: the grid types with 8-bit round shaders (mul_mat_vecq_iq23.comp)
+bool is_iq23_quant(const std::string& type_name) {
+    return type_name == "iq2_xxs" || type_name == "iq2_xs" || type_name == "iq2_s" || type_name == "iq3_xxs" || type_name == "iq3_s";
+}
+
 bool is_lut_quant(const std::string& type_name) {
     return is_iq_quant(type_name) || type_name == "mxfp4" || type_name == "nvfp4";
 }
@@ -845,6 +850,13 @@ void process_shaders() {
 
         // mul mat vec with integer dot product
 #if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
+        // Lamplight 0554: IQ2 and IQ3 rounds with 8-bit activations (no _id: experts keep the float shaders)
+        if (is_iq23_quant(tname)) {
+            const std::map<std::string, std::string> iq23_dict = merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}});
+            string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32",                   "mul_mat_vecq_iq23.comp", iq23_dict);
+            string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32_subgroup",          "mul_mat_vecq_iq23.comp", merge_maps(iq23_dict, {{"USE_SUBGROUP_ADD", "1"}}));
+            string_to_spv("mul_mat_vec_" + tname + "_q8_1_f32_subgroup_no_shmem", "mul_mat_vecq_iq23.comp", merge_maps(iq23_dict, {{"USE_SUBGROUP_ADD_NO_SHMEM", "1"}}));
+        }
         if (is_legacy_quant(tname) || tname == "mxfp4" || is_k_quant(tname) || tname == "iq1_s" || tname == "iq1_m" || tname == "iq4_xs" || tname == "ptq1_0") {
             // PTQ1_0 has its own integer-dot shader (two lanes per 128-element block)
             const std::string mmvq_shader = (tname == "ptq1_0") ? "mul_mat_vecq_ptq1_0.comp" : "mul_mat_vecq.comp";
@@ -1506,6 +1518,19 @@ void write_output_files() {
         }
     }
     }
+
+#if defined(GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT)
+    // Lamplight 0554
+    for (const std::string& tname : {"iq2_xxs", "iq2_xs", "iq2_s", "iq3_xxs", "iq3_s"}) {
+        const std::string name = "mul_mat_vec_" + tname + "_q8_1_f32";
+        hdr << "extern const void * arr_dmmv_"   << tname << "_q8_1_f32_data[3];\n";
+        hdr << "extern const uint64_t arr_dmmv_" << tname << "_q8_1_f32_len[3];\n";
+        if (basename(input_filepath) == "mul_mat_vec.comp") {
+            src << "const void * arr_dmmv_"   << tname << "_q8_1_f32_data[3] = {" << name << "_data, " << name << "_subgroup_data, " << name << "_subgroup_no_shmem_data};\n";
+            src << "const uint64_t arr_dmmv_" << tname << "_q8_1_f32_len[3] =  {" << name << "_len,  " << name << "_subgroup_len, "  << name << "_subgroup_no_shmem_len};\n";
+        }
+    }
+#endif
 
     // Lamplight 0256: the chat memory types' vector products (no _id: they are never expert weights)
     for (const std::string& btype : {"f16", "f32"}) {

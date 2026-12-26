@@ -3213,9 +3213,13 @@ ggml_tensor * llm_graph_context::build_ffn(
 //   want: for the router's own picks (before any expert was left out), how many tokens and their squared weight
 //   got:  for the experts that ran, their squared weight and their part of the token's answer, |weight * output|^2 over
 //         the sum of the token's picks; of at most small_max tokens, evenly spread, so a big step needs no room for it
-// probs [1, n_expert, n_tokens], selected [n_used, n_tokens], weights [1, n_used, n_tokens], weighted [n_embd, n_used, n_tokens]
-void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor * probs, ggml_tensor * selected,
-        ggml_tensor * weights, ggml_tensor * weighted, llama_expert_gating_func_type gating_op, int il) const {
+// router [1, n_used, n_tokens]: the weights as the router made them; outs [n_embd, n_used, n_tokens]: what the experts gave,
+// times weights (outs_weighted) or not
+// Lamplight 0548: it must not read a tensor from inside a merged kernel (the router's top-k, the weighted sum of the
+// experts), or that kernel is not merged, the rounding differs and the words change: so while nothing is stopped the
+// router's scores are not read, only its picks and their weights, which the kernel writes
+void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor * probs, ggml_tensor * selected, ggml_tensor * router,
+        ggml_tensor * weights, ggml_tensor * outs, bool outs_weighted, llama_expert_gating_func_type gating_op, int il) const {
     const int64_t n_used = selected->ne[0];
     const int64_t n_tok  = selected->ne[1];
     // the weights of a token's picks, summing to 1, squared
@@ -3232,14 +3236,18 @@ void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor
     };
 
     {
-        ggml_tensor * ids = selected;
+        ggml_tensor * ids = nullptr;
+        ggml_tensor * w   = nullptr;
         if (cparams.moe_focus_stop) {
-            ids = ggml_argsort_top_k(ctx0, scores, n_used);
-        }
-        ids = ggml_cont(ctx0, ids);
-        ggml_tensor * w = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, probs, ids), n_used, n_tok);
-        if (gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX_WEIGHT) {
-            w = ggml_soft_max(ctx0, w);
+            ids = ggml_cont(ctx0, ggml_argsort_top_k(ctx0, scores, n_used));
+            w   = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, probs, ids), n_used, n_tok);
+            if (gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX_WEIGHT) {
+                w = ggml_soft_max(ctx0, w);
+            }
+        } else {
+            // the picks are the router's own; share_sqr makes the weights sum to 1, so a norm or scale in them changes nothing
+            ids = ggml_cont(ctx0, selected);
+            w   = ggml_reshape_2d(ctx0, router, n_used, n_tok);
         }
         w = share_sqr(w, n_tok);
         count(moe_focus->want(il), ggml_fill(ctx0, w, 1.0f), w, ggml_reshape_1d(ctx0, ids, n_used*n_tok), "ffn_moe_focus_want");
@@ -3253,8 +3261,11 @@ void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor
         };
         ggml_tensor * ids  = ggml_cont(ctx0, ggml_view_2d(ctx0, selected, n_used, n, step*selected->nb[1], 0));
         ggml_tensor * w    = ggml_reshape_2d(ctx0, some(weights), n_used, n);
-        ggml_tensor * e    = ggml_sum_rows(ctx0, ggml_sqr(ctx0, some(weighted))); // [1, n_used, n]
+        ggml_tensor * e    = ggml_sum_rows(ctx0, ggml_sqr(ctx0, some(outs))); // [1, n_used, n]
         e = ggml_reshape_2d(ctx0, e, n_used, n);
+        if (!outs_weighted) {
+            e = ggml_mul(ctx0, e, ggml_sqr(ctx0, w));
+        }
         e = ggml_div(ctx0, e, ggml_clamp(ctx0, ggml_sum_rows(ctx0, e), 1e-20f, INFINITY));
         count(moe_focus->got(il), share_sqr(w, n), ggml_reshape_2d(ctx0, e, 1, n_used*n), ggml_reshape_1d(ctx0, ids, n_used*n), "ffn_moe_focus_got");
     }
@@ -3526,6 +3537,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         weights = ggml_scale(ctx0, weights, w_scale);
         cb(weights, "ffn_moe_weights_scaled", il);
     }
+    ggml_tensor * router_weights = weights; // Lamplight 0548
 
     // Lamplight dials: each picked expert's share is multiplied by its dial (1 = as built)
     if (ggml_tensor * dial = n_expert == hparams.n_expert && n_tokens > 0 ? dials->expert_for(il) : nullptr) {
@@ -3965,7 +3977,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(experts, "ffn_moe_post_exp_norm", il);
     }
 
-    ggml_tensor * experts_plain = experts; // Lamplight 0551
+    ggml_tensor * experts_raw = experts; // Lamplight 0548, 0551
     if (!weight_before_ffn) {
         experts = ggml_mul(ctx0, experts, weights);
         cb(experts, "ffn_moe_weighted", il);
@@ -3973,12 +3985,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     ggml_build_forward_expand(gf, experts);
 
-    if (focus_probs != nullptr && cparams.moe_focus_measure && !weight_before_ffn) {
-        build_moe_focus_counts(focus_probs, probs, selected_experts, weights, experts, gating_op, il);
-    }
-
     if (keep_mass) {
-        build_trace_mass(experts_plain, experts, weights, il);
+        build_trace_mass(experts_raw, experts, weights, il); // Lamplight 0551
     }
 
     ggml_tensor * cur_experts[LLAMA_MAX_EXPERTS] = { nullptr };
@@ -4011,6 +4019,15 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
 
     cb(moe_out, "ffn_moe_out", il);
+
+    // Lamplight 0527, 0548: counted after the sum, so that none of its nodes stand between the ones a card merges. CUDA
+    // merges the weighting with the sum over the experts, so there the unweighted outputs are read; Vulkan merges the
+    // down projection with the weighting, so there the weighted ones
+    if (focus_probs != nullptr && cparams.moe_focus_measure && !weight_before_ffn) {
+        ggml_build_forward_expand(gf, moe_out);
+        const bool weighted = moe_focus->on_vulkan(il);
+        build_moe_focus_counts(focus_probs, probs, selected_experts, router_weights, weights, weighted ? experts : experts_raw, weighted, gating_op, il);
+    }
 
     if (ggml_tensor * dial = dials->ffn_for(il)) {
         moe_out = ggml_mul(ctx0, moe_out, dial);
