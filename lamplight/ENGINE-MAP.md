@@ -2033,6 +2033,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Not moved over:** `tools/server/server-context.cpp` `server_expert_trace` in mass, neuron and head modes (still stops; the mass value is inside 0436's merged kernel in one-word steps), `mtmd` debug, `examples/eval-callback`.
 - **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
 
+### 0572-keep-chunks: a new graph goes into the working memory there is (`GGML_ALLOC_KEEP_CHUNKS=1`)
+- **Why:** with a backend whose buffers have a largest size (Vulkan, `suballocation_block_size`, 1 GiB) the compute buffer is several chunks. `ggml_gallocr_reserve_n_impl` compared chunk by chunk, so a graph whose split falls elsewhere had every chunk freed and allocated again, though the total fitted. In a long read that happens between steps, and it also ended 0511's lending each time (`moe_scratch_before_graph`).
+- **How:** after the walk, `ggml_gallocr_keep_chunks` looks for allocators whose layout doesn't fit their buffers, gives them those sizes (`keep`, `n_keep`), opens those chunks first and walks again. A kept chunk is as large as its buffer, only the last may grow, and `ggml_dyn_tallocr_alloc` counts all of a kept chunk as there already (best fit among them). More than `own_most` + 1/16 in all: back to the graph's own layout. `ggml_vbuffer_grow` makes only the chunks that are too small again. Measuring (`no_alloc`), allocators inside another's buffers (0416, 0466) and `GGML_ALLOC_PLAN=1` (0197) are left alone.
+- **Words:** the same: only addresses change. The Vulkan backend checks memory ranges before it merges kernels, as with any layout.
+- **Upstream files:** `ggml/src/ggml-alloc.c`.
+- **Re-check on rebase:** `ggml_dyn_tallocr_new_chunk`, the last-block choice in `ggml_dyn_tallocr_alloc`, the reallocation loop at the end of `ggml_gallocr_reserve_n_impl`.
+- **Tests:** `lamplight/tests/alloc-keep-chunks.cpp` (5400 random graphs), `lamplight/tests/moe-scratch-lend.py` (0572 row), llama.cpp's `test-alloc` with the key on.
+
 ### 0570-ckpt-fork: a context checkpoint where two prompts part
 - **Where:** `tools/server/server-context.cpp`: `server_slot::ckpt_fork_pos` (reset where the slot state becomes `SLOT_STATE_PROCESSING_PROMPT`); set right after the checkpoint search, before the invalid ones are erased (`n_prefix` against `n_past`); the prompt loop breaks there next to the user-message break; `is_fork` in the two `do_checkpoint` conditions.
 - **Key:** `LLAMA_CKPT_FORK` (`server_context_impl::ckpt_fork`). Only acts when a checkpoint restore gave back at least 96 tokens less than the shared prefix, so a brain that can go back to any token never gets one.

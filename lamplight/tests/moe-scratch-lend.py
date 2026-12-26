@@ -40,7 +40,7 @@ port = int(os.environ.get('LAMPLIGHT_TEST_PORT', '18510'))
 
 more = []  # more arguments for the server
 # one server: a write, a long read, a write, a long read again, then two or more chats at once
-def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2'), chats=0, shorts=0):
+def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2'), chats=0, shorts=0, long=300):
     global port
     port += 1
     log = os.path.join(WORK, f'srv-{port}.log')
@@ -60,7 +60,7 @@ def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2
             except Exception:
                 if p.poll() is not None: break
                 time.sleep(0.5)
-        outs = [post(words('word', 8), 40), post(words('long ', 300), 40), post(words('word', 8), 40), post(words('thing ', 260), 24)]
+        outs = [post(words('word', 8), 40), post(words('long ', long), 40), post(words('word', 8), 40), post(words('thing ', 260), 24)]
         outs += [post(words(f'short{i} ', 6), 1) for i in range(shorts)]  # batches of about 26 tokens
         if chats:
             res = [None]*chats
@@ -106,6 +106,18 @@ check('long reads that copy layers instead of reading in place: the same words',
 
 out, text, _ = serve({**ON, **IG, 'GGML_VK_SUBALLOCATION_BLOCK_SIZE': str(4*1024*1024)})
 check('a working memory of several buffers: the same words', out == base and LENT in text, (out, base, text[-900:]))
+
+# Lamplight 0572: where those buffers end moves a little with every step, so they were freed and made again in the middle of
+# a read (on Windows the new ones can then land in shared RAM); placed into the ones that are there, they stay
+AGAIN = 'working memory made again'
+SMALL = {'GGML_VK_SUBALLOCATION_BLOCK_SIZE': str(2*1024*1024)}
+_, text, _ = serve({**ON, **SMALL}, long=330)
+n0 = text.count(AGAIN)
+long_base, _, _ = serve({}, long=330)
+out, text, _ = serve({**ON, **SMALL, 'GGML_ALLOC_KEEP_CHUNKS': '1'}, long=330)
+check('0572: a longer read in several buffers: the same words, and they are made again less often than without the key',
+      out == long_base and len(out) == 4 and LENT in text and text.count(AGAIN) < n0, (out == long_base, n0, text.count(AGAIN), text[-900:]))
+print('     made again:', n0, 'times without GGML_ALLOC_KEEP_CHUNKS,', text.count(AGAIN), 'with')
 
 b3, _, _ = serve({}, np=3, chats=3)
 for name, env in (('host plan', ON), ('in the graph', {**ON, **IG})):
