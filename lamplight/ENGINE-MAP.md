@@ -1929,7 +1929,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Tests:** `lamplight/tests/guppi.py` 0520 row; npc Nano Vulkan check.
 
 ### 0527-moe-focus: learn which experts matter, then stop streaming the others
-- **Where:** `src/llama-moe-focus.{h,cpp}` (counters on the card, the choice `llama_moe_focus_decide`, saving); `src/llama-graph.cpp` `build_moe_ffn` (the bias on the picks right before "select top n_group_used expert groups"; `build_moe_focus_counts` after `ffn_moe_weighted`) and `can_reuse` in `src/llama-graph.h`; `src/llama-context.cpp` (made after the MoE cache, `sched_reserve`, the start of `process_ubatch` and after its `graph_compute`); `src/llama-moe-cache.cpp` `focus_place`, `focus_resident`, `focus_swap`, `rc_fill`, `lru.home` in `victim`, `rc_class::stay` in `rc_victim`; `src/models/nemochonk.cpp` (no route-ahead 0351 while experts are stopped); `include/llama.h` `llama_moe_focus_get`, shown in `/context`'s GUPPI part (`focus`) by `tools/server/server-context.cpp`.
+- **Where:** `src/llama-moe-focus.{h,cpp}` (counters on the card, the choice `llama_moe_focus_decide`, saving); `src/llama-graph.cpp` `build_moe_ffn` (the bias on the picks right before "select top n_group_used expert groups"; `build_moe_focus_counts` after `ffn_moe_out`, 0548) and `can_reuse` in `src/llama-graph.h`; `src/llama-context.cpp` (made after the MoE cache, `sched_reserve`, the start of `process_ubatch` and after its `graph_compute`); `src/llama-moe-cache.cpp` `focus_place`, `focus_resident`, `focus_swap`, `rc_fill`, `lru.home` in `victim`, `rc_class::stay` in `rc_victim`; `src/models/nemochonk.cpp` (no route-ahead 0351 while experts are stopped); `include/llama.h` `llama_moe_focus_get`, shown in `/context`'s GUPPI part (`focus`) by `tools/server/server-context.cpp`.
 - **Key:** `LLAMA_MOE_FOCUS=1` (off by default), `_LEARN`, `_EVERY`, `_LOSS`, `_MARGIN`, `_READ_MARGIN`, `_RESIDENT_MIB`, `_SAVE`. **Words:** the same while learning and with `_LOSS=0`; else changed (Turbo only).
 - **Re-check on rebase:** how `build_moe_ffn` makes `selection_probs` for each gating function (a new one needs its own bias), the MoE cache's victim pick, and that the counters' graph (measuring or not, stopping or not) is part of graph reuse.
 - **Tests:** `lamplight/tests/moe-focus.py` (`FOCUS_DEV=Vulkan0`, `LT_BIN` for another build); `moe-ram-cache.py`, `moe-drive.py`, `moe-drive-standin.py`, `moe-cache-lfru.py`, `moe-learn.py` for the cache it edits.
@@ -1952,6 +1952,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Hooks:** `common/common.cpp` (`llama_moe_focus_pause` around the warm-up), `src/llama-context.cpp` `process_ubatch` (paused: no measuring, no stopping, no `after()`), `include/llama.h`.
 - **Rebase:** both pause calls must stay around every warm-up decode.
 - **Tests:** `lamplight/tests/moe-focus.py`.
+
+### 0548-focus-same-words: the count leaves the merged kernels merged
+- **Hooks:** `src/llama-graph.cpp` `build_moe_ffn` (`router_weights` before the dials, `experts_raw` before the weighting, the call after `ffn_moe_out`) and `build_moe_focus_counts`; `src/llama-moe-focus.h` `on_vulkan`.
+- **Re-check on rebase:** what a card merges around the experts: `ggml_cuda_topk_moe_fusion`, `ggml_cuda_match_moe_weighted_reduction`, Vulkan's `TOPK_MOE_*` and `MUL_MAT_ID_MUL`. The count may read only what such a kernel reads or writes, never what lies inside it.
+- **Tests:** `lamplight/tests/moe-focus.py` (0548 row, Vulkan: the merged kernels are counted). CUDA: a run with `LLAMA_MOE_FOCUS_LEARN=1000000000` must write a plain run's words.
 
 ### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
 - **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).
@@ -2027,6 +2032,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** a new way out of a backend's node loop that skips `done`; new places that set the scheduler's callback; positional initialisers of `ggml_cgraph`.
 - **Not moved over:** `tools/server/server-context.cpp` `server_expert_trace` in mass, neuron and head modes (still stops; the mass value is inside 0436's merged kernel in one-word steps), `mtmd` debug, `examples/eval-callback`.
 - **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
+
+### 0574-moe-drive-trim: the drive tier leaves no second copy of experts in RAM
+- **Where:** `src/llama-moe-cache.cpp`: `dt_on`, `dt_release` (experts in `rf_ring`, then the word table through `llama_trim_pages`), the inner-page check in `dr_resident`, `rc_take` (map pages go back after the copy), `rf_note` (a range pushed out of the full list goes back), `rp_tick` and `ram_cache_resize` (map pages before the cache is cut), a report line `map pages given back`.
+- **Key:** `LLAMA_MOE_DRIVE_TRIM`. Off, every path is the old one.
+- **Words:** unchanged: the same bytes, read from the file instead of its map.
+- **Watch:** on Windows `VirtualUnlock` over the whole word table (103 GiB for DeepSeek V4.1 Flash) has not been timed.
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (0574 rows; `LAMPLIGHT_BIN` picks the build).
 
 ### 0570-ckpt-fork: a context checkpoint where two prompts part
 - **Where:** `tools/server/server-context.cpp`: `server_slot::ckpt_fork_pos` (reset where the slot state becomes `SLOT_STATE_PROCESSING_PROMPT`); set right after the checkpoint search, before the invalid ones are erased (`n_prefix` against `n_past`); the prompt loop breaks there next to the user-message break; `is_fork` in the two `do_checkpoint` conditions.

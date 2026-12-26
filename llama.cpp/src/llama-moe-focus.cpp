@@ -5,6 +5,7 @@
 #include "llama-moe-cache.h"
 
 #include <algorithm>
+#include <cstring>
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
@@ -182,6 +183,8 @@ std::unique_ptr<llama_moe_focus> llama_moe_focus::make(const llama_model & model
         layer & l = f->layers[il];
         l.bytes = bytes;
         l.n_min = (int32_t) std::min<int64_t>(f->n_expert, 2*(int64_t) hparams.n_expert_used(il));
+        ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
+        l.vulkan = dev != nullptr && strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)), "Vulkan") == 0;
         l.want  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2, f->n_expert);
         l.got   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2, f->n_expert);
         l.mul   = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, f->n_expert);
