@@ -78,7 +78,7 @@ def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2
     return outs, text, (tuple(map(int, hit[-1])) if hit else None)
 
 ON  = {'LLAMA_MOE_CACHE_SCRATCH': '1', 'LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB': '0.25'}
-IG  = {'LLAMA_MOE_CACHE_IN_GRAPH': '1'}
+IG  = {'LLAMA_MOE_CACHE_IN_GRAPH': '1', 'GGML_VK_HOST_DEVICE_LOCAL': '1'}  # llvmpipe has one kind of memory, 0517 would refuse to pin it
 LENT = 'the working memory lends'
 GONE = 'the slots in the working memory: emptied'
 
