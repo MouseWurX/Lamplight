@@ -21,6 +21,7 @@ CODE = os.path.join(ROOT, 'llama.cpp') if os.path.exists(os.path.join(ROOT, 'lla
 BIN  = os.environ.get('LAMPLIGHT_BIN', os.path.join(CODE, 'build', 'bin'))
 WORK = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.mkdtemp()
 DEV  = os.environ.get('FOCUS_DEV', 'Vulkan0')
+EXE  = '.exe' if os.name == 'nt' else ''
 os.makedirs(WORK, exist_ok=True)
 
 fails = 0
@@ -41,10 +42,10 @@ def serve(tag, brain, card, env, odds=False):
         dev = ['--device', DEV]
     else:
         # the rpc server's processor stands in for a card that isn't Vulkan
-        rpc = subprocess.Popen([os.path.join(BIN, 'ggml-rpc-server'), '-d', 'CPU', '-p', str(rport), '-t', '1'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+        rpc = subprocess.Popen([os.path.join(BIN, 'ggml-rpc-server' + EXE), '-d', 'CPU', '-p', str(rport), '-t', '1'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         time.sleep(1.0)
         dev = ['--rpc', f'127.0.0.1:{rport}', '--device', 'RPC0']
-    p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, *dev, '-ngl', '99', '--n-cpu-moe', '99', '--moe-cache-mib', '6',
+    p = subprocess.Popen([os.path.join(BIN, 'llama-server' + EXE), '-m', brain, *dev, '-ngl', '99', '--n-cpu-moe', '99', '--moe-cache-mib', '6',
                           '--moe-cache-cpu-share', '0', '-c', '2048', '-np', '1', '-t', '1', '-ub', '64', '--port', str(port), '-lv', '4', '--no-warmup'],
                          stdout=subprocess.DEVNULL, stderr=open(os.path.join(WORK, f'{tag}.log'), 'w'), env=env)
     try:
@@ -68,7 +69,7 @@ def serve(tag, brain, card, env, odds=False):
 
 FOCUS = {'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_DRIVE_ALL': '1', 'LLAMA_MOE_RAM_CACHE_MIB': '8', 'LLAMA_MOE_RAM_CACHE_CHUNK_MIB': '1',
          'LLAMA_MOE_FOCUS': '1', 'LLAMA_MOE_FOCUS_LEARN': '60', 'LLAMA_MOE_FOCUS_LOSS': '0'}
-subprocess.run([os.path.join(BIN, 'test-llama-archs'), '-a', '^(muse-spark|qwen4exp|hy_v4_flash)$', '-s', '7', '-d', '0.5', '-o', WORK],
+subprocess.run([os.path.join(BIN, 'test-llama-archs' + EXE), '-a', '^(muse-spark|qwen4exp|hy_v4_flash)$', '-s', '7', '-d', '0.5', '-o', WORK],
                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 NAMES  = ('muse-spark', 'qwen4exp', 'hy_v4_flash')
 brains = {name: os.path.join(WORK, f'{name}-moe.gguf') for name in NAMES}
