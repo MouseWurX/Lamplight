@@ -291,7 +291,7 @@ struct server_expert_trace {
     static int neuron_layer(const char * name) {
         static const char * const names[] = {
             "ffn_swiglu_limited-", "ffn_swiglu_oai-", "ffn_swiglu-", "ffn_gate_par-", "ffn_geglu_erf-", "ffn_reglu-",
-            "ffn_gelu_erf-", "ffn_gelu-", "ffn_relu-", "ffn_silu-",
+            "ffn_gelu_erf-", "ffn_gelu-", "ffn_relu-", "ffn_silu-", "ffn_geglu-", "ffn_situ-", "ffn_sqr(relu)-",
         };
         for (const char * p : names) {
             const size_t n = strlen(p);
@@ -318,7 +318,13 @@ struct server_expert_trace {
             return true;
         }
         n_ff    = (int32_t) n;
-        n_group = heads ? n_head : (int32_t) std::min<int64_t>(N_NEURON_GROUP, n);
+        // Lamplight 0551: runs of the same length (the last one may be shorter), as the card cuts them
+        const int64_t n_run = heads ? n/n_head : (n + N_NEURON_GROUP - 1)/N_NEURON_GROUP;
+        n_group = (int32_t) ((n + n_run - 1)/n_run);
+        if (n_group < N_NEURON_USED && !heads) {
+            bad = true;
+            return true;
+        }
         n_used  = heads ? std::max(1, std::min(N_NEURON_USED, n_head/4)) : N_NEURON_USED;
         if (il < last_il) {
             pass++;
@@ -344,13 +350,13 @@ struct server_expert_trace {
             const float * v = fbuf.data() + i*n;
             double all = 0.0;
             for (int32_t g = 0; g < n_group; g++) {
-                const int64_t b = g*n/n_group, e = (g + 1)*n/n_group;
+                const int64_t b = g*n_run, e = std::min(n, b + n_run);
                 double sum = 0.0;
                 for (int64_t j = b; j < e; j++) {
                     sum += (double) v[j]*v[j];
                 }
                 all += sum;
-                rank[g] = { (float) (sum/(double) (e - b)), g };
+                rank[g] = { (float) sum, g };
             }
             acts[il].push_back((float) (all/(double) n));
             std::partial_sort(rank.begin(), rank.begin() + n_used, rank.end(), [](const auto & a, const auto & b) {
@@ -8269,13 +8275,20 @@ private:
             etrace.clear(want ? llama_model_n_layer(model_tgt) : 0);
         }
         {
-            // Lamplight: with experts, read the picks once per step (see server_expert_trace::keep). The mass
-            // reads every layer's outputs anyway, so it keeps the old way.
+            // Lamplight: with experts, read the picks once per step (see server_expert_trace::keep). 0551: mass, neurons
+            // and heads too, worked out on the card. LLAMA_EXPERT_TRACE=stop: those the old way, stopping at every layer
+            const char * e    = getenv("LLAMA_EXPERT_TRACE");
+            const bool   stop = e != nullptr && strcmp(e, "stop") == 0;
             std::lock_guard<std::mutex> lock(etrace.mutex);
             etrace.ctx  = ctx_tgt;
-            etrace.keep = want && !etrace.neurons && !etrace.heads && !etrace.mass;
+            etrace.keep = want && (!stop || (!etrace.neurons && !etrace.heads && !etrace.mass));
         }
-        llama_set_keep_expert_ids(ctx_tgt, etrace.keep);
+        if (!llama_set_keep_trace(ctx_tgt, !etrace.keep ? LLAMA_KEEP_TRACE_NONE : etrace.heads ? LLAMA_KEEP_TRACE_HEADS :
+                etrace.neurons ? LLAMA_KEEP_TRACE_NEURONS : etrace.mass ? LLAMA_KEEP_TRACE_MASS : LLAMA_KEEP_TRACE_EXPERTS)) {
+            SRV_WRN("%s", "the card has no room for the trace or can't work it out: read by stopping at every layer, so the words may differ a little\n");
+            std::lock_guard<std::mutex> lock(etrace.mutex);
+            etrace.keep = false;
+        }
         // with the picks kept, the context copies them out itself after each micro-batch: no eval callback, so the
         // graph is computed whole, the fused router kernel and CUDA graphs stay on, and the words don't change
         if (want && !etrace.keep) {
@@ -8604,6 +8617,31 @@ private:
                             etrace.cols[il].insert(etrace.cols[il].end(), ids, ids + (size_t) n*k);
                             etrace.n_cols[il] += n;
                         }
+                        if (n <= 0 || !(etrace.mass || etrace.neurons || etrace.heads)) {
+                            continue;
+                        }
+                        // Lamplight 0551: the values that go with them
+                        const float * vals = nullptr;
+                        int32_t kv = 0;
+                        const int32_t nv = llama_get_kept_trace_values(ctx_tgt, il, &vals, &kv);
+                        if (etrace.mass) {
+                            if (nv == n && kv == k) {
+                                etrace.norms[il].insert(etrace.norms[il].end(), vals, vals + (size_t) nv*kv);
+                            } else {
+                                etrace.mass_bad = etrace.mass_bad || nv == 0; // no weighted outputs in this brain's graph
+                            }
+                        } else if (nv == n && kv == 1) {
+                            etrace.acts[il].insert(etrace.acts[il].end(), vals, vals + nv);
+                        } else {
+                            etrace.bad = true;
+                            break;
+                        }
+                    }
+                    if (etrace.neurons || etrace.heads) {
+                        int32_t n_width = 0, n_group = 0;
+                        llama_get_kept_trace_shape(ctx_tgt, &n_width, &n_group);
+                        etrace.n_ff    = std::max(etrace.n_ff, n_width);
+                        etrace.n_group = std::max(etrace.n_group, n_group);
                     }
                 }
             }

@@ -203,6 +203,7 @@ llama_model_ricursive::graph::graph(const llm_graph_params & params) : llm_graph
                 ? ggml_swiglu_clamp(ctx0, gate, up, hparams.swiglu_clamp[il])
                 : ggml_swiglu_split(ctx0, gate, up);
             cb(cur, "ffn_swiglu", il);
+            build_trace_neurons(cur, il); // Lamplight 0551
             cur = build_lora_mm(layer.ffn_down, cur, layer.ffn_down_s);
             cb(cur, "ffn_out", il);
         }

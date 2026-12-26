@@ -517,6 +517,7 @@ extern "C" {
         GGML_TENSOR_FLAG_PARAM   =  4, // ...contains trainable parameters
         GGML_TENSOR_FLAG_LOSS    =  8, // ...defines loss for numerical optimization (multiple loss tensors add up)
         GGML_TENSOR_FLAG_COMPUTE = 16, // ...must be computed
+        GGML_TENSOR_FLAG_ASIDE   = 64, // Lamplight 0551: ...only watches: backends order and merge the graph as if it weren't there (its memory must not come from the graph)
         GGML_TENSOR_FLAG_SPLIT   = 32, // Lamplight 0038: ...a weight in another backend's memory whose first reader always starts a new split
     };
 
@@ -897,6 +898,15 @@ extern "C" {
     GGML_API struct ggml_tensor * ggml_sum_rows(
             struct ggml_context * ctx,
             struct ggml_tensor  * a);
+
+    // Lamplight 0551: the sum of the squares of each run of n_run neighbours of a row (the last run may be shorter):
+    // [a,b,c] gives [ceil(a/n_run),b,c]. Written to dst, f32 of that shape with rows at any distance. A SUM_ROWS with n_run
+    // in op_params[0]; only the CPU, CUDA and Vulkan backends know it.
+    GGML_API struct ggml_tensor * ggml_sum_sqr_runs(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a,
+            int                   n_run,
+            struct ggml_tensor  * dst);
 
     GGML_API struct ggml_tensor * ggml_cumsum(
         struct ggml_context * ctx,
@@ -2984,6 +2994,8 @@ extern "C" {
     GGML_API int                   ggml_graph_size   (struct ggml_cgraph * cgraph);
     GGML_API struct ggml_tensor *  ggml_graph_node   (struct ggml_cgraph * cgraph, int i); // if i < 0, returns nodes[n_nodes + i]
     GGML_API struct ggml_tensor ** ggml_graph_nodes  (struct ggml_cgraph * cgraph);
+    // Lamplight 0551: puts each node with GGML_TENSOR_FLAG_ASIDE right behind the last node it reads
+    GGML_API void                  ggml_graph_place_aside(struct ggml_cgraph * cgraph);
     GGML_API int                   ggml_graph_n_nodes(struct ggml_cgraph * cgraph);
 
     GGML_API void   ggml_graph_add_node(struct ggml_cgraph * cgraph, struct ggml_tensor * tensor);

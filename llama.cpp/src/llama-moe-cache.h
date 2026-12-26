@@ -116,11 +116,6 @@ public:
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
 
-    // Lamplight: called with every layer's selected experts as the cache reads them (n ids, n_used per token), so
-    // a kept expert trace can take them from here instead of copying them out of the graph; nullptr turns it off
-    using ids_sink_t = void (*)(void * user_data, int32_t il, const int32_t * ids, size_t n, int32_t n_used);
-    void set_ids_sink(ids_sink_t sink, void * user_data);
-
     // Lamplight 0022: lend() frees the device banks so prompt reading can use their memory (no graph may read the
     // cache until restore()); restore() allocates them again and uploads the experts each slot held, so the cache is
     // as it was. lend() returns false if the cache was already lent.

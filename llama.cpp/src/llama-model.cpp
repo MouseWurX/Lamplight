@@ -4367,6 +4367,8 @@ ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
 
     llm->res->set_outputs(params);
 
+    llm->res->place_trace_nodes(); // Lamplight 0551
+
     return llm->res->get_gf();
 }
 
