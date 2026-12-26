@@ -633,6 +633,9 @@ struct server_slot {
     bool      refusal_reread      = false; // the prompt is being read again, latched
     llama_pos refusal_answer_scan = -1;    // answer positions from here on are not checked yet (-1: prompt not done)
 
+    // Lamplight 0570 ckpt-fork: save a context checkpoint once this many prompt tokens are read (-1: no such place)
+    int32_t ckpt_fork_pos = -1;
+
     llama_context * ctx_tgt = nullptr;
     llama_context * ctx_dft = nullptr;
 
@@ -1627,6 +1630,9 @@ private:
     // Lamplight 0270 (LLAMA_SUPERSEDE=1, after FLYX core/exec/scheduler.cpp, Apache-2.0): a new request for the same
     // session whose prompt continues a running or waiting one's (a retry, or a follow-up sent without waiting) ends it
     bool supersede = false;
+
+    // Lamplight 0570: LLAMA_CKPT_FORK, see server_slot::ckpt_fork_pos
+    bool ckpt_fork = false;
 
     // Lamplight 0269 (after FLYX SchedulerOptions queue_limit / queue_timeout_ms, Apache-2.0): at most queue_limit
     // requests wait for a slot (more: 503 "server busy"), none waits longer than queue_timeout_ms (503). 0 = no limit.
@@ -2913,6 +2919,13 @@ private:
             session_keys = v && atoi(v) > 0;
             if (session_keys) {
                 SRV_INF("%s", "session keys on (LLAMA_SESSION_KEY): a request that names its session keeps a slot of its own\n");
+            }
+        }
+        {
+            const char * v = getenv("LLAMA_CKPT_FORK");
+            ckpt_fork = v && atoi(v) > 0;
+            if (ckpt_fork) {
+                SRV_INF("%s", "a context checkpoint is saved where a prompt parts from the one before it (LLAMA_CKPT_FORK)\n");
             }
         }
         {
@@ -7436,6 +7449,7 @@ private:
                         refusal_gate_begin(slot); // Lamplight 0440
 
                         slot.state = SLOT_STATE_PROCESSING_PROMPT;
+                        slot.ckpt_fork_pos = -1; // Lamplight 0570
 
                         SLT_TRC(slot, "new prompt, n_ctx_slot = %d, n_keep = %d, task.n_tokens = %d\n",
                                 slot.n_ctx, slot.task->params.n_keep, slot.task->n_tokens());
@@ -7730,6 +7744,19 @@ private:
                                 }
                             }
 
+                            // Lamplight 0570 (LLAMA_CKPT_FORK=1): this prompt shares more with the last one than the
+                            // checkpoints could give back. Save one just before the place where the two part, so the
+                            // next prompt that parts there does not read the shared tokens again. A few tokens early,
+                            // because what changes there (a clock time) can begin with tokens that happen to match.
+                            if (ckpt_fork) {
+                                constexpr int n_early = 32;
+                                constexpr int n_min   = 64; // fewer tokens are not worth a batch of their own
+                                if (n_prefix - n_early - n_past >= n_min) {
+                                    slot.ckpt_fork_pos = n_prefix - n_early;
+                                    SLT_TRC(slot, "will save a context checkpoint at n_tokens = %d, where this prompt parts from the last one\n", slot.ckpt_fork_pos);
+                                }
+                            }
+
                             {
                                 // erase any checkpoints with pos_max > pos_next, or that cover tokens not shared with the new prompt
                                 for (auto it = slot.prompt.checkpoints.begin(); it != slot.prompt.checkpoints.end();) {
@@ -7957,6 +7984,11 @@ private:
                             }
                         }
 
+                        // Lamplight 0570: break where this prompt parts from the last one
+                        if (do_checkpoint && slot.prompt.n_tokens() == slot.ckpt_fork_pos) {
+                            break;
+                        }
+
                         // process the last few tokens of the prompt separately in order to allow for a checkpoint to be created.
                         // create checkpoints that many tokens before the end of the prompt:
                         //  - 4 + n_ubatch
@@ -7988,6 +8020,7 @@ private:
 
                     const bool is_user_start = spans.is_user_start(n_tokens_start);
                     const bool is_last_user_message = n_tokens_start == last_user_pos;
+                    const bool is_fork = n_tokens_start == slot.ckpt_fork_pos; // Lamplight 0570
 
                     // entire prompt has been processed
                     if (slot.prompt.n_tokens() == slot.task->n_tokens()) {
@@ -8004,8 +8037,8 @@ private:
                         slot.init_sampler();
                     } else {
                         // skip ordinary mid-prompt checkpoints, unless the batch starts a user
-                        // message or we are near the end of the prompt
-                        if (!is_user_start && !near_prompt_end) {
+                        // message, we are near the end of the prompt or two prompts part here
+                        if (!is_user_start && !near_prompt_end && !is_fork) {
                             do_checkpoint = false;
                         }
                     }
@@ -8025,7 +8058,7 @@ private:
                     // no need to create checkpoints that are too close together, unless it's the last user message
                     do_checkpoint = do_checkpoint && (
                             slot.prompt.checkpoints.empty() ||
-                            is_last_user_message || near_prompt_end ||
+                            is_last_user_message || near_prompt_end || is_fork ||
                             n_tokens_start > slot.prompt.checkpoints.back()->n_tokens + params_base.checkpoint_min_step);
                     SLT_DBG(slot, "main/do_checkpoint = %s, pos_min = %d, pos_max = %d\n", do_checkpoint ? "yes" : "no", pos_min, pos_max);
 
