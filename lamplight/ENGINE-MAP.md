@@ -3178,6 +3178,13 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Hook:** `src/llama-vocab.cpp` `llama_vocab::impl::load`, the end-of-generation list: for `LLAMA_VOCAB_PRE_TYPE_CHATGLM4` with the key set, both tokens join `special_eog_ids` (upstream does this only for FLINT). Logs one INFO line when on.
 - **Re-check on rebase:** the EOG token list in `load`. **Tests:** `lamplight/tests/glm-turn-ends.py`.
 
+### 0278-cache-ram-live: the RAM cache of chats sized live (POST /context `cache_ram_mib`)
+- **Why:** the conductor's memory ladder gives the prompt cache back first: up to 8 GiB, full in every 35B run we logged.
+- **How:** `SERVER_TASK_TYPE_CONTEXT` reads `cache_ram_mib` after `trim_ram`: sets `server_prompt_cache::limit_size` (0 = one byte, so nothing fits, since 0 means no limit to the cache) and calls `update()`, which evicts the oldest through `evict_oldest` (0253's disk cache when on). Makes the cache when there was none and the size is above 0. Alone it answers at once; with other keys it runs first and the full answer carries `prompt_cache`. `live_guard_json` callers add `free_ram_mib` (`llama_host_ram_mib`) and `prompt_cache_mib`.
+- **Words:** unchanged (a chat not in the cache is read again).
+- **Upstream files:** `tools/server/server-context.cpp`.
+- **Tests:** `lamplight/tests/prompt-cache.py` (the 0278 checks; all 16 pass on CPU, Dec 26).
+
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.

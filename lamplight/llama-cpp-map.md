@@ -120,6 +120,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-cuda/ggml-cuda.cu` norm-scale-rotate fusion, batched products, `cumsum.cu`, `out-prod.cu` (0461): fixes from newer llama.cpp.
 - `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp`, `ggml-vulkan.cpp`, shaders `topk_radix_select.comp`, `mul_mm_cm2.comp`, `mul_mat_vec_base.glsl`, `rms_norm.comp`, `unary.comp` (0462): fixes from newer llama.cpp.
 - `tools/server/server-context.cpp` `abort_all_slots`, `cache_idle_slots`; `tools/server/server-chat.cpp`; `common/parsers/qwen3-coder.cpp`; `src/llama-grammar.cpp` (0463): fixes from newer llama.cpp.
+- `tools/server/server-context.cpp` POST /context `cache_ram_mib` (0278): the RAM cache of chats sized live.
 - `src/llama-context.cpp` `graph_max_nodes` (0168): 16 more graph nodes a layer for brains on the default budget. `src/llama-vocab.cpp` `load` (0169, off): GLM turn-end tokens.
 - `src/llama-context.cpp` `decode`, `ggml/src/ggml-alloc.c`, `ggml/src/ggml-backend.cpp` (0464): fixes from newer llama.cpp.
 - `src/llama-context.cpp` `set_embeddings_layer_inp_attn`, `src/models/qwen4exp.cpp` layer loop, `common/speculative.cpp`, `conversion/qwen.py` (0465): DFlash drafts that read the attention input.
