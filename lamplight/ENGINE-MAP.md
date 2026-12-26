@@ -1999,6 +1999,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `tools/server/server-guppi.cpp`, right before 0526's block (clears `p.speculative.types` and `p.speculative.draft.mparams`, measures again).
 - **Tests:** `lamplight/tests/dsv41-guppi.py` (0537 rows).
 
+### 0550-nemotron-l-out: `l_out` and the control vector after every Nemotron-H layer
+- **Where:** `src/models/nemotron-h.cpp`, the layer loop after the residual add (`build_cvec`, `cb "l_out"`); both taken out of `build_ffn_layer`.
+- **Words:** unchanged without a control vector. **Key:** none (a fix).
+- **Re-check on rebase:** upstream has both at the end of `build_ffn_layer`.
+- **Tests:** `lamplight/tests/nemotron-l-out.py`.
+
 ### 0549-eval-tap: collect values beside a normal run, without stopping it
 - **Why:** the eval callback cuts the graph at every wanted node, so merged kernels run apart and round differently.
 - **Hook:** `ggml/src/ggml-impl.h` `struct ggml_graph_tap` and `ggml_cgraph::tap` (last field; both initialisers in `ggml.c`). A backend that supports it answers the proc address `GGML_GRAPH_TAP_PROC` and calls `tap->done(tap, backend, cgraph, first, count, can_wait)` after every step it queues (a node, or all nodes of a merged kernel).
