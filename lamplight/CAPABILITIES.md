@@ -393,8 +393,11 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0536 fill-slow-scratch | the filled cache leaves the scratch of experts without a fast batch kernel | `LLAMA_MOE_CACHE_FILL_SCRATCH=0` | on (CUDA, with the filled cache) | - | CUDA | not on a card yet | Lamplight | next only |
 | 0537 guppi-guesser-share | no guesser file when most experts can't be on the card | `LLAMA_GUPPI_GUESSER_RAM_SHARE=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 | 0547 guppi-drive-cpu-share | no processor share of the expert misses beside the drive tier | `LLAMA_GUPPI_DRIVE_CPU_SHARE=1` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
+| 0570 ckpt-fork | a resume point where a prompt parts from the last one, so later questions don't read the shared part again | `LLAMA_CKPT_FORK=1` | off | - | all | not on a card yet | Lamplight | next only |
 | 0549 eval-tap | data for squeezing and tuning collected without stopping the run | `LLAMA_COLLECT=stop`, `LLAMA_EVAL_TAP_MIB` | on (the collecting tools) | - | all | card | Lamplight | next only |
 | 0550 nemotron-l-out | control vectors and hidden states on every Nemotron-H layer | - | on (a fix) | - | all | not on a card yet | Lamplight | next only |
+| 0561 android-build | builds for an Android phone's processor | - | no engine change | - | CPU (arm64) | arm64 server, not a phone | Lamplight | next only |
+| 0562 iphone-build | builds for an iPhone | - | no engine change | - | CPU, Metal | Mac processor, not Metal, not a phone | Lamplight | next only |
 | 0528 guppi-focus | GUPPI turns 0527 on with Turbo when the drive tier is on | `LLAMA_GUPPI_FOCUS=1`, `LLAMA_GUPPI_TURBO=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
 | 0530 guppi-check-until-fits | GUPPI makes a chat that is over smaller until it fits, not three times at most | `LLAMA_GUPPI_CHECK_ALL=0` | on (GUPPI, a fix) | - | all | not on a card yet | Lamplight | next only |
 | 0540 focus-warmup | 0527 learns nothing from the warm-up's words | - | with 0527 | - | all | not on a card yet | Lamplight | next only |

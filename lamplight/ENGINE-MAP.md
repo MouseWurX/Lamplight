@@ -1999,6 +1999,16 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `tools/server/server-guppi.cpp`, right before 0526's block (clears `p.speculative.types` and `p.speculative.draft.mparams`, measures again).
 - **Tests:** `lamplight/tests/dsv41-guppi.py` (0537 rows).
 
+### 0561-android-build, 0562-iphone-build: Lamplight for phones (no engine change)
+- **Where:** `lamplight/ci/android-build.sh`, `lamplight/ci/ios-build.sh`, `.github/workflows/lamplight-phones.yml`, `lamplight/tests/phone-build.py`.
+- **How an app uses it:** compile `llama.cpp/` with the script's `app` settings. Loops are a model setting: `llama_model_params.kv_overrides` with `dory2.num_loops` (int, 2 is NVIDIA's advice; the file says 4).
+- **Settings that matter:** `GGML_NATIVE=OFF`; `GGML_BACKEND_DL=ON` with `GGML_CPU_ALL_VARIANTS=ON` (`ggml/src/CMakeLists.txt`, `android_armv*`: the app picks the best `libggml-cpu-*.so` for the chip when it starts; a build with one plain armv8 `ggml-cpu` lacks the dot-product and i8mm kernels); `GGML_OPENMP=OFF`; `LLAMA_BUILD_APP=OFF` (without the tools the command-line app does not compile: no `build-info.h`); `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`.
+- **Chat memory of Dory 2.0 at 2 loops:** 36 KB a word per_loop, 24 KB last_loop (4,096 words: 144 and 96 MiB), plus 30 MiB of state. `last_loop` works, but read in steps of 32 its odds sit at KLD 0.011 from per_loop's, about as far as the 2.4 GB file is from the full one.
+- **The check's limit:** one PC scores KLD 0.0031 against itself with `--no-repack` on the 2.4 GB file, so the phone build is held to twice that control, not to a fixed number.
+- **File type:** `ggml-cpu/repack.cpp` has grouped arm kernels for Q4_K, Q5_K and Q6_K but none for IQ4_XS, so Q4_K_M reads 1.5 times as fast on arm.
+- **Metal:** refuses the 64 x 32 delta-net state (`ggml-metal-device.m`), so that step runs on the processor. GitHub's Mac can't check Metal: its virtual graphics reports `simdgroup reduction = false` and `simdgroup matrix mul. = false`, so `ggml-metal-device.m` refuses nearly every step (`test-backend-ops -o GATED_DELTA_NET` runs 0 tests there) and the odds check with `-ngl 99` says little about Metal.
+- **Re-check on rebase:** the variant names in `ggml/src/CMakeLists.txt`.
+
 ### 0550-nemotron-l-out: `l_out` and the control vector after every Nemotron-H layer
 - **Where:** `src/models/nemotron-h.cpp`, the layer loop after the residual add (`build_cvec`, `cb "l_out"`); both taken out of `build_ffn_layer`.
 - **Words:** unchanged without a control vector. **Key:** none (a fix).
@@ -2017,6 +2027,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** a new way out of a backend's node loop that skips `done`; new places that set the scheduler's callback; positional initialisers of `ggml_cgraph`.
 - **Not moved over:** `tools/server/server-context.cpp` `server_expert_trace` in mass, neuron and head modes (still stops; the mass value is inside 0436's merged kernel in one-word steps), `mtmd` debug, `examples/eval-callback`.
 - **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
+
+### 0570-ckpt-fork: a context checkpoint where two prompts part
+- **Where:** `tools/server/server-context.cpp`: `server_slot::ckpt_fork_pos` (reset where the slot state becomes `SLOT_STATE_PROCESSING_PROMPT`); set right after the checkpoint search, before the invalid ones are erased (`n_prefix` against `n_past`); the prompt loop breaks there next to the user-message break; `is_fork` in the two `do_checkpoint` conditions.
+- **Key:** `LLAMA_CKPT_FORK` (`server_context_impl::ckpt_fork`). Only acts when a checkpoint restore gave back at least 96 tokens less than the shared prefix, so a brain that can go back to any token never gets one.
+- **Words:** unchanged in the tests; the prompt is cut into other batches, as every checkpoint does.
+- **Re-check on rebase:** the names `n_prefix`, `do_checkpoint`, `near_prompt_end`.
+- **Tests:** `lamplight/tests/ckpt-fork.py`.
 
 ### 0547-guppi-drive-cpu-share: no processor share of the misses beside the drive tier
 - **Where:** `tools/server/server-guppi.cpp`, in the "experts don't fit free RAM" branch, right before 0350's drive tier block (sets `p.moe_cache_cpu_share` to 0, so 0362's thread cap applies too). The share itself: `src/llama-moe-cache.cpp` `cpu_share`, `cpu_share_q`.
