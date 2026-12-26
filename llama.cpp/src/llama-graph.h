@@ -1479,8 +1479,10 @@ struct llm_graph_context {
              ggml_tensor * scores,
              ggml_tensor * probs,
              ggml_tensor * selected,
+             ggml_tensor * router,
              ggml_tensor * weights,
-             ggml_tensor * weighted,
+             ggml_tensor * outs,
+                    bool   outs_weighted,
              llama_expert_gating_func_type gating_op,
                      int   il) const;
 

@@ -12,6 +12,8 @@
 #   - a hard and a soft stop both work, in small and big steps
 #   - what was learned is saved, and used from the first word of the next run; a broken file is refused
 #   - the warm-up teaches it nothing (0540)
+#   - on Vulkan (FOCUS_DEV=Vulkan0), the counting leaves every merged kernel merged (0548); CUDA can't be asked that, there
+#     the words of a run that only counts (LLAMA_MOE_FOCUS_LEARN=1000000000) must be a plain run's
 #   - without the drive tier, or without the cache, it says NOT USED
 #   python3 lamplight/tests/moe-focus.py <checkout, built with GGML_RPC=ON> [work folder]
 import json, os, re, socket, subprocess, sys, tempfile, time, urllib.request
@@ -223,5 +225,14 @@ check('the next run uses what was learned from its first word', ok(w) and c and 
 # 0540: a warm-up that reads a whole step (256 tokens, more than the 200 it learns for) teaches it nothing
 w, err = serve('warm', {**F, 'LLAMA_WARMUP_FULL_STEP': '1'}, warm=True); c = choices(err); c0 = choices(res['focus'][1])
 check('nothing is learned from the warm-up', ok(w) and 'warm-up reads one whole step' in err and c and c0 and c[0]['tok'] == c0[0]['tok'], f'{c[:1]} {c0[:1]}')
+# 0548: the counting must not read from inside a merged kernel, or the card runs its parts one by one and rounds differently
+if DEV.startswith('Vulkan'):
+    def merged(tag, env):
+        w, err = serve(tag, {**env, 'GGML_VK_PERF_LOGGER': '1'}, n=(24, 24))
+        got = {}
+        for name, k in re.findall(r'\b(TOPK_MOE\w*|MUL_MAT_ID_MUL|MOE_DOWN_SUM)\b.*?: (\d+) x', err): got[name] = got.get(name, 0) + int(k)
+        return w, got
+    (w0, m0), (w1, m1) = merged('merged-plain', DR), merged('merged-count', jobs['learning'])
+    check('while counting, the same kernels are merged and the words are the same', ok(w1) and w0 == w1 and any(k.startswith('TOPK_MOE') for k in m0) and m0 == m1, f'{m0} {m1}')
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(1 if fails else 0)
