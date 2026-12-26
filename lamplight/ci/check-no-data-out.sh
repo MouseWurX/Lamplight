@@ -21,6 +21,8 @@ need "$C"/common/download.cpp 'return "Lamplight";' 'User-Agent carries no build
 need "$C"/common/download.cpp 'LAMPLIGHT_NET_REFRESH' 'cached -hf start asks the Hub nothing'
 need "$C"/common/hf-cache.cpp 'common_download_user_agent' 'Hub calls use the plain User-Agent'
 need "$C"/tools/server/server-common.cpp 'LAMPLIGHT_REMOTE_MEDIA' 'server fetches no web-address media'
+need "$C"/tools/grow-get/grow-get.cpp 'common_download_user_agent()' 'grow-get uses the plain User-Agent'
+need lamplight/llama-cpp-map.md 'tools/grow-get/grow-get.cpp' 'grow-get is on the outbound-path map'
 need "$C"/tools/ui/src/lib/components/app/content/MarkdownContent/markdown-processor.ts 'rehypeBlockRemoteMedia' 'web pictures become links'
 need "$C"/tools/ui/src/lib/components/app/content/MarkdownContent/plugins/rehype/block-remote-media.ts 'export' 'web pictures become links'
 need "$C"/tools/ui/src/lib/components/app/content/MarkdownContent/safe-html-config.ts 'addHook' 'raw HTML loses remote src and CSS url()'
