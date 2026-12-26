@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Lamplight 0561 test: Dory 2.0 on the phone build's own code, run on an arm64 Linux machine (no phone needed).
-#   python3 lamplight/tests/android-dory2.py base  <x86 build>/bin   <gguf> <work folder>   the PC build's odds and words
-#   python3 lamplight/tests/android-dory2.py phone <phone build>/bin <gguf> <work folder>   the phone build against them, and speeds
+#   python3 lamplight/tests/android-build.py base  <x86 build>/bin   <gguf> <work folder>   the PC build's odds and words
+#   python3 lamplight/tests/android-build.py phone <phone build>/bin <gguf> <work folder>   the phone build against them, and speeds
 # 2 loops, NVIDIA's own advice and what a phone would use. A different processor adds in another order, so the odds
 # differ a little; a fault shows as a large KLD or a low share of the same top word.
 import os, re, subprocess, sys

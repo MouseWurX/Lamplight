@@ -19,7 +19,7 @@ case "$mode" in
   app)
     # 16 KB pages: Google Play asks for them, and newer phones use them
     cmake -S . -B build-android-app "${common[@]}" -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
-      -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=OFF
+      -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=OFF
     cmake --build build-android-app -j "$(nproc)"
     strip=("$ndk"/toolchains/llvm/prebuilt/*/bin/llvm-strip)
     "${strip[0]}" build-android-app/bin/*.so
