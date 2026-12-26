@@ -119,6 +119,9 @@ static int test_mul_mat(runner & R, ggml_type type, int64_t m, int64_t k, std::m
         const int bad = compare_rows("mul_mat", n, run_n(n, 0), alone, m);
         bad_rounds += bad != 0;
     }
+    if (g_verbose) {
+        printf("    mul_mat row 0 alone starts %.9g %.9g (which kernel ran shows here)\n", alone[0][0], alone[0][1]);
+    }
     printf("  MUL_MAT     %-8s m=%lld k=%lld: %s (%d of 15 round sizes differ)\n", ggml_type_name(type),
            (long long) m, (long long) k, bad_rounds ? "DIFFERS" : "exact", bad_rounds);
     return bad_rounds;

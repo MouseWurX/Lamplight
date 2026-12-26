@@ -1,0 +1,172 @@
+#version 450
+
+// Lamplight 0554: IQ2 and IQ3 weights times 1 to 16 rows of 8-bit activations (GGML_VK_ROUNDS_Q8=1).
+// The float shaders read 32 floats of every row for each 32 weights; here a row's 32 activations are 8 words, and the
+// products are packed integer dots. Each thread decodes 32 weights of NUM_ROWS weight rows once and uses them for all
+// NUM_COLS activation rows, as FLYX's round kernels do on CUDA (enwove/flyx, Apache-2.0). Every sum is an explicit
+// fma chain that does not depend on NUM_COLS, so a row of a round gets the bits it gets alone (exact rounds, 0243).
+
+#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_integer_dot_product : require
+
+#define MMQ
+#define B_TYPE block_q8_1_x4
+
+#include "mul_mat_vec_base.glsl"
+
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+#define GROUP 32 // weights (and activations) a thread takes at a time: one q8_1 block
+
+#include "types.glsl"
+
+// IQ2_XS and IQ2_S have a scale for each 16 weights, the others one for all 32
+#if defined(DATA_A_IQ2_XS) || defined(DATA_A_IQ2_S)
+#define N_SCALES 2
+#else
+#define N_SCALES 1
+#endif
+
+// four grid bytes (each 1 to 127), negated where the low four bits of sign are set
+int32_t with_signs(const uint grid, const uint sign) {
+    const uint neg = ((sign & 0xFu) * 0x00204081u) & 0x01010101u;
+    return int32_t((grid ^ (neg * 0xFFu)) + neg);
+}
+
+// the 32 weights of group g (of 8) in block ib, and the scale of each of their N_SCALES parts
+void load_group(const uint ib, const uint g, out int32_t q[8], out float s[N_SCALES]) {
+    const float d = float(data_a[ib].d);
+
+#if defined(DATA_A_IQ3_XXS)
+    const uint signscale = pack32(u16vec2(data_a_packed16[ib].qs[QUANT_K / 8 + 2 * g],
+                                          data_a_packed16[ib].qs[QUANT_K / 8 + 2 * g + 1]));
+    s[0] = d * 0.25 * float(2 * (signscale >> 28) + 1);
+    [[unroll]] for (uint l = 0; l < 4; ++l) {
+        const uint idx   = uint(data_a_packed16[ib].qs[4 * g + l]);
+        const uint sign7 = bitfieldExtract(signscale, 7 * int(l), 7);
+        const uint sign  = sign7 | (uint(bitCount(sign7) & 1) << 7);
+        q[2 * l    ] = with_signs(iq3xxs_grid[idx & 0xFFu], sign);
+        q[2 * l + 1] = with_signs(iq3xxs_grid[idx >> 8],    sign >> 4);
+    }
+#elif defined(DATA_A_IQ3_S)
+    const uint scale = (uint(data_a[ib].scales[g / 2]) >> (4 * (g & 1))) & 0xFu;
+    s[0] = d * float(2 * scale + 1);
+    const uint qh = uint(data_a[ib].qh[g]);
+    [[unroll]] for (uint l = 0; l < 4; ++l) {
+        const uint idx  = uint(data_a_packed16[ib].qs[4 * g + l]);
+        const uint sign = uint(data_a[ib].signs[4 * g + l]);
+        q[2 * l    ] = with_signs(iq3s_grid[(idx & 0xFFu) | ((qh << (8 - 2 * l)) & 0x100u)], sign);
+        q[2 * l + 1] = with_signs(iq3s_grid[(idx >> 8)    | ((qh << (7 - 2 * l)) & 0x100u)], sign >> 4);
+    }
+#elif defined(DATA_A_IQ2_XXS)
+    const uint signscale = pack32(u16vec2(data_a_packed16[ib].qs[4 * g + 2], data_a_packed16[ib].qs[4 * g + 3]));
+    const uint idx4      = pack32(u16vec2(data_a_packed16[ib].qs[4 * g    ], data_a_packed16[ib].qs[4 * g + 1]));
+    s[0] = d * 0.125 * float(2 * (signscale >> 28) + 1);
+    [[unroll]] for (uint l = 0; l < 4; ++l) {
+        const uint sign7 = bitfieldExtract(signscale, 7 * int(l), 7);
+        const uint sign  = sign7 | (uint(bitCount(sign7) & 1) << 7);
+        const uvec2 grid = iq2xxs_grid[(idx4 >> (8 * l)) & 0xFFu];
+        q[2 * l    ] = with_signs(grid.x, sign);
+        q[2 * l + 1] = with_signs(grid.y, sign >> 4);
+    }
+#elif defined(DATA_A_IQ2_XS)
+    const uint scales = uint(data_a[ib].scales[g]);
+    s[0] = d * 0.125 * float(2 * (scales & 0xFu) + 1);
+    s[1] = d * 0.125 * float(2 * (scales >> 4)   + 1);
+    [[unroll]] for (uint l = 0; l < 4; ++l) {
+        const uint qs    = uint(data_a[ib].qs[4 * g + l]);
+        const uint sign7 = qs >> 9;
+        const uint sign  = sign7 | (uint(bitCount(sign7) & 1) << 7);
+        const uvec2 grid = iq2xs_grid[qs & 511u];
+        q[2 * l    ] = with_signs(grid.x, sign);
+        q[2 * l + 1] = with_signs(grid.y, sign >> 4);
+    }
+#elif defined(DATA_A_IQ2_S)
+    const uint scales = uint(data_a[ib].scales[g]);
+    s[0] = d * 0.125 * float(2 * (scales & 0xFu) + 1);
+    s[1] = d * 0.125 * float(2 * (scales >> 4)   + 1);
+    const uint qh = uint(data_a[ib].qh[g]);
+    [[unroll]] for (uint l = 0; l < 4; ++l) {
+        const uint sign  = uint(data_a[ib].qs[QUANT_K / 8 + 4 * g + l]);
+        const uvec2 grid = iq2s_grid[uint(data_a[ib].qs[4 * g + l]) | ((qh << (8 - 2 * l)) & 0x300u)];
+        q[2 * l    ] = with_signs(grid.x, sign);
+        q[2 * l + 1] = with_signs(grid.y, sign >> 4);
+    }
+#else
+#error unimplemented
+#endif
+}
+
+void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+    const uint tid = gl_LocalInvocationID.x;
+
+    uint a_offset, b_offset, d_offset;
+    get_offsets(a_offset, b_offset, d_offset);
+    b_offset /= GROUP;
+
+    FLOAT_TYPE temp[NUM_COLS][NUM_ROWS];
+    [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+        [[unroll]] for (uint n = 0; n < NUM_ROWS; ++n) {
+            temp[j][n] = FLOAT_TYPE(0.0f);
+        }
+    }
+
+    const uint blocks_per_row = p.ncols / QUANT_K;
+    const uint groups_per_row = p.ncols / GROUP;
+
+    for (uint group = tid; group < groups_per_row; group += BLOCK_SIZE) {
+        int32_t qa[NUM_ROWS][8];
+        float   sa[NUM_ROWS][N_SCALES];
+
+        uint ib = a_offset + first_row * blocks_per_row + group / 8;
+        [[unroll]] for (uint n = 0; n < num_rows; ++n) {
+            load_group(ib, group % 8, qa[n], sa[n]);
+            ib += blocks_per_row;
+        }
+
+        [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+            const uint b_idx = j * p.batch_stride_b / GROUP + b_offset + group;
+            const uint outer = b_idx / 4;
+            const uint inner = b_idx % 4;
+
+            int32_t qb[8];
+            [[unroll]] for (uint l = 0; l < 8; ++l) {
+                qb[l] = data_b[outer].qs[inner * 8 + l];
+            }
+            const float db = float(data_b[outer].ds[inner].x);
+
+            [[unroll]] for (uint n = 0; n < num_rows; ++n) {
+                int32_t lo = 0, hi = 0;
+                [[unroll]] for (uint l = 0; l < 4; ++l) {
+                    lo += dotPacked4x8EXT(qa[n][l],     qb[l]);
+                    hi += dotPacked4x8EXT(qa[n][l + 4], qb[l + 4]);
+                }
+#if N_SCALES == 2
+                temp[j][n] = FLOAT_TYPE(fma(db, fma(sa[n][0], float(lo), sa[n][1] * float(hi)), float(temp[j][n])));
+#else
+                temp[j][n] = FLOAT_TYPE(fma(db * sa[n][0], float(lo + hi), float(temp[j][n])));
+#endif
+            }
+        }
+    }
+
+    reduce_result(temp, d_offset, first_row, num_rows, tid);
+}
+
+void main() {
+    const uint first_row = NUM_ROWS * (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.z);
+
+    init_iq_shmem(gl_WorkGroupSize);
+
+    // do NUM_ROWS at a time, unless there aren't enough remaining rows
+    if (first_row + NUM_ROWS <= p.stride_d) {
+        compute_outputs(first_row, NUM_ROWS);
+    } else {
+        if (first_row >= p.stride_d) {
+            return;
+        }
+        compute_outputs(first_row, p.stride_d - first_row);
+    }
+}

@@ -2916,6 +2916,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** a new type in `mul_mat_vecq_funcs.glsl` needs its `EXACT_SUMS` branch; new fusions that fire for one row only.
 - **Tests:** `test-round-rows Vulkan0 --exact`; `test-backend-ops -o MUL_MAT` with the key on and off.
 
+### 0554-vk-rounds-q8: 8-bit activations for IQ2 and IQ3 rounds (`GGML_VK_ROUNDS_Q8=1`)
+- **Where:** new `ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_iq23.comp`; `vulkan-shaders-gen.cpp` (`is_iq23_quant`, `arr_dmmv_<type>_q8_1_f32_*`); `ggml/src/ggml-vulkan/ggml-vulkan.cpp` (`ggml_vk_rounds_q8`, `ggml_vk_should_use_mmvq` before 0244's table, the five pipelines beside the other MMVQ ones, the Q8_1 type list in `ggml_vk_get_dequantize_mul_mat_vec`).
+- **Key:** `GGML_VK_ROUNDS_Q8=1`; `GGML_VK_FORCE_MMVQ` and `GGML_VK_DISABLE_MMVQ` win.
+- **Relies on:** the grids in `types.glsl` (`iq2xxs_grid`, `iq3s_grid` ...), `block_q8_1_x4`, `reduce_result` in `mul_mat_vec_base.glsl`. A shader compiler without `GL_EXT_integer_dot_product` (Ubuntu 24.04's glslc) builds none of the 8-bit shaders and tests pass without running them: look for "GL_EXT_integer_dot_product supported" in the configure log.
+- **Re-check on rebase:** upstream adding its own IQ2/IQ3 MMVQ shaders (drop ours if they win); no expert (`_id`) version here.
+- **Tests:** `test-round-rows Vulkan0 --exact -v` (the "row 0 alone" line changes with the key), `test-backend-ops test|perf -o MUL_MAT`.
+
 ### 0244-vk-tuning-tables: per-card Vulkan tuning tables (`GGML_VK_TUNING=<file>`)
 - **Why:** FLYX (enwove/flyx, Apache-2.0) keeps measured kernel choices per card (`variants/<arch>/tables/<sku>.toml`, written by `cuda_bench tune`; +4.4% plain on the 5070 Ti per its notes). ggml-vulkan's equivalents are guesses by vendor.
 - **How:** new header `ggml-vulkan-tuning.h` (parser, no new dependency); `vk_device_struct::tuning` loaded at device init from `GGML_VK_TUNING` for sections whose `device =` is part of the card's name. Hooks: `ggml_vk_should_use_mmvq` (after FORCE/DISABLE and exact rounds, before the guesses), both matrix-vector workgroup heuristics (`dmmv_wg`), `ggml_vk_mul_mat_vec_max_cols` (`round_rows`, after `GGML_VK_ROUND_ROWS`). `lamplight/tools/vk-tune.py` times choices with `test-backend-ops perf`.
