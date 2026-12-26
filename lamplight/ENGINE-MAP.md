@@ -2923,10 +2923,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream adding its own IQ2/IQ3 MMVQ shaders (drop ours if they win); no expert (`_id`) version here.
 - **Tests:** `test-round-rows Vulkan0 --exact -v` (the "row 0 alone" line changes with the key), `test-backend-ops test|perf -o MUL_MAT`.
 
-### 0555-guppi-dense-rounds: GUPPI turns 0552 + 0232 + 0233 on for dense brains with a DFlash guesser
+### 0555-guppi-dense-rounds: GUPPI turns the exact rounds on for dense brains with a DFlash guesser (CUDA 0552 + 0232 + 0233; Vulkan 0243 + 0554)
 - **Where:** `tools/server/server-guppi.cpp`, `guppi_plan_load`, after the share-work block (0466).
 - **Key:** `LLAMA_GUPPI_ROUNDS=0` off, `=1` for every guesser; a hand-set key of the three wins.
-- **Relies on:** the three keys being read once, at the first tensor placed or product run, so the block must stay before GUPPI's first measure.
+- **Relies on:** the keys being read once, at the first tensor placed or product run (CUDA) or when the card is made (Vulkan, `ggml_backend_vk_device_made`), so the block must stay before the picture reader's and GUPPI's first measure.
 - **Tests:** `lamplight/tests/guppi.py` (0555 lines).
 
 ### 0244-vk-tuning-tables: per-card Vulkan tuning tables (`GGML_VK_TUNING=<file>`)
