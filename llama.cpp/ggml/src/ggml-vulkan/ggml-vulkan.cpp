@@ -5041,6 +5041,8 @@ vk_device ggml_vk_get_device(size_t idx) {
         bool sm_builtins = false;
         bool amd_shader_core_properties2 = false;
         bool pipeline_robustness = false;
+        bool memory_priority_extension = false; // Lamplight 0569
+        bool pageable_extension = false;        // Lamplight 0569
         bool coopmat2_support = false;
         bool coopmat2_decode_vector_support = false;
         bool pipeline_executable_properties_support = false;
@@ -5117,9 +5119,12 @@ vk_device ggml_vk_get_device(size_t idx) {
             } else if (strcmp("VK_KHR_workgroup_memory_explicit_layout", properties.extensionName) == 0) {
                 workgroup_memory_explicit_layout_support = true;
 #endif
-            } else if (strcmp("VK_EXT_memory_priority", properties.extensionName) == 0 &&
-                       getenv("GGML_VK_ENABLE_MEMORY_PRIORITY")) {
-                device->memory_priority = true;
+            } else if (strcmp("VK_EXT_memory_priority", properties.extensionName) == 0) {
+                memory_priority_extension = true;
+#if defined(VK_EXT_pageable_device_local_memory)
+            } else if (strcmp("VK_EXT_pageable_device_local_memory", properties.extensionName) == 0) {
+                pageable_extension = true;
+#endif
             } else if (strcmp("VK_EXT_external_memory_host", properties.extensionName) == 0) {
                 device->external_memory_host = true;
             } else if (strcmp("VK_KHR_external_semaphore_fd", properties.extensionName) == 0) {
@@ -5371,11 +5376,24 @@ vk_device ggml_vk_get_device(size_t idx) {
         memory_priority_features.pNext = nullptr;
         memory_priority_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT;
         memory_priority_features.memoryPriority = VK_FALSE;
+        // Lamplight 0569 vk-keep-home: with GGML_VK_KEEP_HOME=1 the driver hears which memory to keep on the card (ggml_vk_keep_home)
+        const char * keep_home = getenv("GGML_VK_KEEP_HOME");
+        device->keep_home       = memory_priority_extension && pageable_extension && keep_home != nullptr && atoi(keep_home) != 0;
+        device->memory_priority = memory_priority_extension && (device->keep_home || getenv("GGML_VK_ENABLE_MEMORY_PRIORITY"));
         if (device->memory_priority) {
             last_struct->pNext = (VkBaseOutStructure *)&memory_priority_features;
             last_struct = (VkBaseOutStructure *)&memory_priority_features;
             device_extensions.push_back("VK_EXT_memory_priority");
         }
+#if defined(VK_EXT_pageable_device_local_memory)
+        VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageable_features {};
+        pageable_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT;
+        if (device->keep_home) {
+            last_struct->pNext = (VkBaseOutStructure *)&pageable_features;
+            last_struct = (VkBaseOutStructure *)&pageable_features;
+            device_extensions.push_back("VK_EXT_pageable_device_local_memory");
+        }
+#endif
 
         VkPhysicalDeviceSubgroupSizeControlFeaturesEXT subgroup_size_control_features;
         subgroup_size_control_features.pNext = nullptr;
@@ -18047,12 +18065,54 @@ static int32_t find_first_set(uint32_t x) {
 // vk-ra10, Dec 21) the backend's own buffers stayed at 11.5-12 GB through a 48K read while the card filled to 15.3 GB:
 // 0.5-2.2 GB that no ggml buffer holds appeared in the read's first steps. After each graph (waited for) this logs every
 // rise of that gap of 64 MiB or more, with the graph's step size and the (op, weight type) pairs it ran for the first time.
+// Lamplight 0569 vk-keep-home (GGML_VK_KEEP_HOME=1): when the card is nearly full, Windows moves some of a program's card memory
+// to RAM, and without a hint it picks any of it. The graphs' working memory out there is the worst pick: every word's values
+// go over PCIe several times (desktop 5070 Ti, Dec 26: reads fell from 928-1926 to 112-130 tok/s, with and without a guesser).
+// So the driver is told: working memory first, then the weights, then the chat memory, of which a pass reads little. Told
+// once a buffer, at the first graph that uses it.
+static void ggml_vk_keep_home(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph) {
+#if defined(VK_EXT_pageable_device_local_memory)
+    const vk_device & device = ctx->device;
+    auto tell = [&](const vk_buffer & buf, float priority) {
+        if (buf && buf->counted_dev_local && buf->home_priority != priority) {
+            device->device.setMemoryPriorityEXT(buf->device_memory, priority);
+            buf->home_priority = priority;
+        }
+    };
+    tell(ctx->prealloc_x, 1.0f);
+    tell(ctx->prealloc_y, 1.0f);
+    tell(ctx->prealloc_split_k, 1.0f);
+    tell(ctx->prealloc_add_rms_partials, 1.0f);
+
+    const ggml_backend_buffer * last = nullptr;
+    auto look = [&](const ggml_tensor * t) {
+        ggml_backend_buffer_t b = t == nullptr ? nullptr : t->view_src ? t->view_src->buffer : t->buffer;
+        if (b == nullptr || b == last || !ggml_backend_buffer_is_vk(b)) {
+            return;
+        }
+        last = b;
+        const auto usage = ggml_backend_buffer_get_usage(b);
+        tell(((ggml_backend_vk_buffer_context *) b->context)->dev_buffer,
+             usage == GGML_BACKEND_BUFFER_USAGE_COMPUTE ? 1.0f : usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS ? 0.8f : 0.6f);
+    };
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        look(cgraph->nodes[i]);
+        for (int j = 0; j < GGML_MAX_SRC; ++j) {
+            look(cgraph->nodes[i]->src[j]);
+        }
+    }
+#else
+    GGML_UNUSED(ctx);
+    GGML_UNUSED(cgraph);
+#endif
+}
+
 static bool ggml_vk_mem_trace_on() {
     static const bool on = [] { const char * v = getenv("GGML_VK_MEM_TRACE"); return v && v[0] == '1'; }();
     return on;
 }
 
-static int64_t ggml_vk_mem_trace_usage(const vk_device & device) {
+static int64_t ggml_vk_mem_trace_usage(const vk_device & device, int64_t * budget = nullptr) {
     vk::PhysicalDeviceMemoryBudgetPropertiesEXT budgetprops;
     vk::PhysicalDeviceMemoryProperties2 memprops = {};
     memprops.pNext = &budgetprops;
@@ -18061,6 +18121,9 @@ static int64_t ggml_vk_mem_trace_usage(const vk_device & device) {
     for (uint32_t i = 0; i < memprops.memoryProperties.memoryHeapCount; ++i) {
         if (memprops.memoryProperties.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
             used += (int64_t) budgetprops.heapUsage[i];
+            if (budget != nullptr) {
+                *budget += (int64_t) budgetprops.heapBudget[i]; // Lamplight 0569
+            }
         }
     }
     return used;
@@ -18099,13 +18162,14 @@ static void ggml_vk_mem_trace_graph(ggml_backend_vk_context * ctx, const ggml_cg
     }
     ggml_vk_synchronize(ctx);
     n_graphs++;
-    const int64_t used = ggml_vk_mem_trace_usage(ctx->device);
+    int64_t budget = 0;
+    const int64_t used = ggml_vk_mem_trace_usage(ctx->device, &budget);
     const int64_t own  = ctx->device->dev_local_bytes.load();
     const int64_t gap  = used - own;
     if (gap_max < 0 || gap >= gap_max + ((int64_t) 64 << 20)) {
-        GGML_LOG_WARN("ggml_vulkan: mem trace (0385): graph %lld (%d nodes, step %lld): the card holds %lld MiB for this process, "
+        GGML_LOG_WARN("ggml_vulkan: mem trace (0385): graph %lld (%d nodes, step %lld): the card holds %lld MiB for this process of the %lld it may use, "
                       "%lld MiB of it in this backend's buffers, %lld MiB outside them (%+lld MiB); first used here: %s\n",
-                      (long long) n_graphs, cgraph->n_nodes, (long long) n_tok, (long long) (used >> 20), (long long) (own >> 20),
+                      (long long) n_graphs, cgraph->n_nodes, (long long) n_tok, (long long) (used >> 20), (long long) (budget >> 20), (long long) (own >> 20),
                       (long long) (gap >> 20), (long long) (gap_max < 0 ? 0 : (gap - gap_max) >> 20), fresh.empty() ? "nothing new" : fresh.c_str());
         gap_max = std::max(gap_max, gap);
     }
@@ -18928,6 +18992,10 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
 
     if (!ctx->device->support_async) {
         ggml_vk_synchronize(ctx);
+    }
+
+    if (ctx->device->keep_home) { // Lamplight 0569: after the graph, when its scratch is there too
+        ggml_vk_keep_home(ctx, cgraph);
     }
 
     if (ggml_vk_mem_trace_on()) {
