@@ -1,21 +1,23 @@
-# Lamplight 0561: does this source build for an Android phone (arm64), and does the phone build run Dory 2.0 right?
-# Runs on a pull request that touches the phone build's own files, and by hand. Nothing is published, nothing is rented.
-# The test runs the phone's programs on GitHub's arm64 Linux machine: real arm cores, not a phone.
-name: Lamplight Android
+# Lamplight 0561, 0562: does this source build for an Android phone and an iPhone, and does it run Dory 2.0 right there?
+# Runs on a pull request that touches the phone builds' own files, and by hand. Nothing is published, nothing is rented.
+# The tests run on GitHub's own arm64 Linux machine (the Android programs) and Mac (the iPhone code built for the Mac):
+# real arm cores, not phones, so their speeds are not a phone's.
+name: Lamplight phones
 on:
   workflow_dispatch:
   pull_request:
     paths:
-      - .github/workflows/lamplight-android.yml
+      - .github/workflows/lamplight-phones.yml
       - lamplight/ci/android-build.sh
-      - lamplight/tests/android-build.py
+      - lamplight/ci/ios-build.sh
+      - lamplight/tests/phone-build.py
 permissions:
   contents: read
 env:
   MODEL: https://huggingface.co/MouseWurX/Wicked-Dory2.0-4B-Nvidia-GGUF/resolve/main/Wicked-Dory2.0-4B-Nvidia-2.4GB-IQ4_XS.gguf
   MODEL_SHA: bdd5aae3441956ea0390fb9d43e4711a83a90ada505bbaeae2f010b919db50cf
 jobs:
-  build:
+  android-build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -50,14 +52,14 @@ jobs:
       - name: The PC build's odds
         run: |
           curl -fsSL -o m.gguf "$MODEL" && echo "$MODEL_SHA  m.gguf" | sha256sum -c
-          python3 lamplight/tests/android-build.py base build-pc/bin m.gguf work
+          python3 lamplight/tests/phone-build.py base build-pc/bin m.gguf work
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pc-odds
           path: work/
           retention-days: 7
-  phone-code:
-    needs: [build, pc-odds]
+  android-dory2:
+    needs: [android-build, pc-odds]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -78,4 +80,39 @@ jobs:
       - name: The real Dory 2.0 file
         run: |
           curl -fsSL -o m.gguf "$MODEL" && echo "$MODEL_SHA  m.gguf" | sha256sum -c
-          python3 lamplight/tests/android-build.py phone phone-bin m.gguf work
+          python3 lamplight/tests/phone-build.py phone phone-bin m.gguf work
+  iphone-build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build for the iPhone
+        run: |
+          command -v ninja || brew install ninja
+          bash lamplight/ci/ios-build.sh app
+  iphone-dory2:
+    needs: pc-odds
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pc-odds
+          path: work
+      - name: Build the same code for the Mac
+        run: |
+          command -v ninja || brew install ninja
+          bash lamplight/ci/ios-build.sh mac
+      - name: Small Dory 2.0 brains and the delta-net step, processor and Metal
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.memsize
+          ./llama.cpp/build-ios-mac/bin/test-llama-archs -a dory2
+          ./llama.cpp/build-ios-mac/bin/test-backend-ops -o GATED_DELTA_NET
+      - name: The real Dory 2.0 file, processor
+        run: |
+          curl -fsSL -o m.gguf "$MODEL" && echo "$MODEL_SHA  m.gguf" | shasum -a 256 -c
+          PHONE_THREADS=3 python3 lamplight/tests/phone-build.py phone llama.cpp/build-ios-mac/bin m.gguf work -- -ngl 0
+      - name: The real Dory 2.0 file, Metal
+        if: ${{ !cancelled() }}
+        run: PHONE_THREADS=3 python3 lamplight/tests/phone-build.py phone llama.cpp/build-ios-mac/bin m.gguf work -- -ngl 99
