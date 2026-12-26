@@ -3137,8 +3137,30 @@ void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor
         };
         ggml_tensor * ids  = ggml_cont(ctx0, ggml_view_2d(ctx0, selected, n_used, n, step*selected->nb[1], 0));
         ggml_tensor * w    = ggml_reshape_2d(ctx0, some(weights), n_used, n);
+        // Lamplight 0573: CUDA can merge the step that makes the plain outputs with the weighting as well: a scale for each
+        // expert (the file's own, or the one that undoes build_amax_src1_f16), or a norm (Muse Spark). Then what that step
+        // reads is read here, and the energy after it is worked out
+        ggml_tensor * scale = nullptr;
+        ggml_tensor * norm  = nullptr;
+        if (!outs_weighted && outs->op == GGML_OP_MUL && outs->src[1]->ne[0] == 1 && outs->src[1]->ne[1] == n_used && outs->src[1]->ne[2] == n_tok) {
+            scale = outs->src[1];
+            outs  = outs->src[0];
+        }
+        if (!outs_weighted && outs->op == GGML_OP_RMS_NORM) {
+            norm = outs;
+            outs = outs->src[0];
+        }
         ggml_tensor * e    = ggml_sum_rows(ctx0, ggml_sqr(ctx0, some(outs))); // [1, n_used, n]
         e = ggml_reshape_2d(ctx0, e, n_used, n);
+        if (norm) {
+            // a row of m numbers with the sum of squares e has e/(e/m + eps) after the norm
+            float eps;
+            memcpy(&eps, norm->op_params, sizeof(eps));
+            e = ggml_div(ctx0, e, ggml_scale_bias(ctx0, e, 1.0f/outs->ne[0], eps));
+        }
+        if (scale) {
+            e = ggml_mul(ctx0, e, ggml_sqr(ctx0, ggml_reshape_2d(ctx0, some(scale), n_used, n)));
+        }
         if (!outs_weighted) {
             e = ggml_mul(ctx0, e, ggml_sqr(ctx0, w));
         }

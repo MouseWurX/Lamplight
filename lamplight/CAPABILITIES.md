@@ -393,6 +393,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0536 fill-slow-scratch | the filled cache leaves the scratch of experts without a fast batch kernel | `LLAMA_MOE_CACHE_FILL_SCRATCH=0` | on (CUDA, with the filled cache) | - | CUDA | not on a card yet | Lamplight | next only |
 | 0537 guppi-guesser-share | no guesser file when most experts can't be on the card | `LLAMA_GUPPI_GUESSER_RAM_SHARE=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 | 0547 guppi-drive-cpu-share | no processor share of the expert misses beside the drive tier | `LLAMA_GUPPI_DRIVE_CPU_SHARE=1` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
+| 0572 keep-chunks | Vulkan's working memory isn't freed and made again in the middle of a read when it still fits; a rest before it is made again | `GGML_ALLOC_KEEP_CHUNKS=1`, `GGML_ALLOC_REST_MS=<ms>` | off | - | all | npc (5070 Ti, Vulkan): same words, no cure for slow reads; the rest not on a card yet | Lamplight | next only |
 | 0570 ckpt-fork | a resume point where a prompt parts from the last one, so later questions don't read the shared part again | `LLAMA_CKPT_FORK=1` | off | - | all | not on a card yet | Lamplight | next only |
 | 0574 moe-drive-trim | experts read through the memory map don't stay in RAM twice, so the RAM cache keeps its size | `LLAMA_MOE_DRIVE_TRIM=1` | off | - | all | not on a card yet | Lamplight | next only |
 | 0549 eval-tap | data for squeezing and tuning collected without stopping the run | `LLAMA_COLLECT=stop`, `LLAMA_EVAL_TAP_MIB` | on (the collecting tools) | - | all | card | Lamplight | next only |
@@ -403,6 +404,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0530 guppi-check-until-fits | GUPPI makes a chat that is over smaller until it fits, not three times at most | `LLAMA_GUPPI_CHECK_ALL=0` | on (GUPPI, a fix) | - | all | not on a card yet | Lamplight | next only |
 | 0540 focus-warmup | 0527 learns nothing from the warm-up's words | - | with 0527 | - | all | not on a card yet | Lamplight | next only |
 | 0548 focus-same-words | 0527's counting leaves the merged kernels merged, so the words stay a plain run's until an expert is stopped | - | with 0527 | - | all | npc (5070 Ti, CUDA and Vulkan): same words | Lamplight | next only |
+| 0573 focus-reads-before | 0527's counting also leaves a merged expert scale or output norm merged on CUDA (Muse Spark, brains with expert scales) | - | with 0527 | - | all | not on a card yet | Lamplight | next only |
 | 0541 guppi-focus-vulkan | 0532 on Vulkan cards too | `LLAMA_GUPPI_FOCUS=0` | on with Turbo (Vulkan) | - | Vulkan | npc (5070 Ti, Vulkan): writes 12-64% faster, 8 jobs held | Lamplight | next only |
 | 0532 guppi-focus-on | GUPPI turns 0527 on by itself with Turbo on CUDA when the drive tier is on | `LLAMA_GUPPI_FOCUS=0` | on with Turbo (CUDA) | - | all | npc (5070 Ti, CUDA) | Lamplight | next only |
 

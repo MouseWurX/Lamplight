@@ -1958,6 +1958,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** what a card merges around the experts: `ggml_cuda_topk_moe_fusion`, `ggml_cuda_match_moe_weighted_reduction`, Vulkan's `TOPK_MOE_*` and `MUL_MAT_ID_MUL`. The count may read only what such a kernel reads or writes, never what lies inside it.
 - **Tests:** `lamplight/tests/moe-focus.py` (0548 row, Vulkan: the merged kernels are counted). CUDA: a run with `LLAMA_MOE_FOCUS_LEARN=1000000000` must write a plain run's words.
 
+### 0573-focus-reads-before: the count reads before a scale or norm that CUDA merges
+
+- **Where:** `src/llama-graph.cpp` `build_moe_focus_counts` (the part that measures the energy: `scale`, `norm`).
+- **Why:** `ggml_cuda_match_moe_weighted_reduction` also matches `(experts * expert_scale) * router_weight`, and `ggml_cuda_can_fuse` RMS_NORM + MUL; both need the tensor in between to have one reader.
+- **Rebase:** if upstream lets the merged weighted sum take in another step before the weighting, the count must read before that one too.
+- **Tests:** `lamplight/tests/moe-focus-reads.py` (Vulkan's count of the weighted outputs is the reference; `FOCUS_DEV=CUDA0` checks the words on a CUDA card).
+
 ### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
 - **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).
 - **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` ; since 0532 Turbo alone is enough on CUDA, since 0541 on Vulkan too, `LLAMA_GUPPI_FOCUS=0` off. **Words:** changed.
@@ -2032,6 +2039,15 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** a new way out of a backend's node loop that skips `done`; new places that set the scheduler's callback; positional initialisers of `ggml_cgraph`.
 - **Not moved over:** `tools/server/server-context.cpp` `server_expert_trace` in mass, neuron and head modes (still stops; the mass value is inside 0436's merged kernel in one-word steps), `mtmd` debug, `examples/eval-callback`.
 - **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
+
+### 0572-keep-chunks: a new graph goes into the working memory there is (`GGML_ALLOC_KEEP_CHUNKS=1`)
+- **Why:** with a backend whose buffers have a largest size (Vulkan, `suballocation_block_size`, 1 GiB) the compute buffer is several chunks. `ggml_gallocr_reserve_n_impl` compared chunk by chunk, so a graph whose split falls elsewhere had every chunk freed and allocated again, though the total fitted. In a long read that happens between steps, and it also ended 0511's lending each time (`moe_scratch_before_graph`).
+- **How:** after the walk, `ggml_gallocr_keep_chunks` looks for allocators whose layout doesn't fit their buffers, gives them those sizes (`keep`, `n_keep`), opens those chunks first and walks again. A kept chunk is as large as its buffer, only the last may grow, and `ggml_dyn_tallocr_alloc` counts all of a kept chunk as there already (best fit among them). More than `own_most` + 1/16 in all: back to the graph's own layout. `ggml_vbuffer_grow` makes only the chunks that are too small again. Measuring (`no_alloc`), allocators inside another's buffers (0416, 0466) and `GGML_ALLOC_PLAN=1` (0197) are left alone.
+- **Rest:** `ggml_vbuffer_rest` (`GGML_ALLOC_REST_MS`), between freeing 128 MiB or more and allocating again, in both the plain path and `ggml_vbuffer_grow`.
+- **Words:** the same: only addresses change. The Vulkan backend checks memory ranges before it merges kernels, as with any layout.
+- **Upstream files:** `ggml/src/ggml-alloc.c`.
+- **Re-check on rebase:** `ggml_dyn_tallocr_new_chunk`, the last-block choice in `ggml_dyn_tallocr_alloc`, the reallocation loop at the end of `ggml_gallocr_reserve_n_impl`.
+- **Tests:** `lamplight/tests/alloc-keep-chunks.cpp` (5400 random graphs), `lamplight/tests/moe-scratch-lend.py` (0572 row), llama.cpp's `test-alloc` with the key on; `lamplight/tests/vk-home-probe.cpp` (on a card: does memory made again land in RAM).
 
 ### 0574-moe-drive-trim: the drive tier leaves no second copy of experts in RAM
 - **Where:** `src/llama-moe-cache.cpp`: `dt_on`, `dt_release` (experts in `rf_ring`, then the word table through `llama_trim_pages`), the inner-page check in `dr_resident`, `rc_take` (map pages go back after the copy), `rf_note` (a range pushed out of the full list goes back), `rp_tick` and `ram_cache_resize` (map pages before the cache is cut), a report line `map pages given back`.
