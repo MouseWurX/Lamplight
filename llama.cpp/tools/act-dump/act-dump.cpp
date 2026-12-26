@@ -57,6 +57,7 @@ struct ex_layer {
     std::vector<float>   in;   // [n_tok][n_embd]
     std::vector<float>   act;  // [n_tok][n_used][n_ff]
     int64_t n_used = 0, n_tok = 0, n_ff = 0;
+    bool w_inner = false; // Lamplight 0549: the last weights tensor seen was never written
     bool has_ids = false, has_w = false, has_in = false, has_act = false;
 };
 // rows waiting to be appended to one expert's files
@@ -223,6 +224,9 @@ bool ex_emit(act_state * st, int il, const ggml_tensor * t) {
         return fail(std::string("no ") + (!L.has_in && st->ex_kinds[EX_IN] ? "expert input (ffn_moe_in)" : "activation before the down projection") +
                     " in this brain's graph");
     }
+    if (L.w_inner) { // Lamplight 0549
+        return fail("the router weights it uses exist only inside a merged kernel: collect with LLAMA_COLLECT=stop");
+    }
     std::vector<float> out;
     if (t->type != GGML_TYPE_F32 || !read_rows(t, out) || t->ne[1] != L.n_used || t->ne[2] != L.n_tok) {
         return fail("unexpected down output shape");
@@ -273,8 +277,11 @@ bool on_expert_tensor(act_state * st, ggml_tensor * t, int il, const std::string
         }
         L.n_used = t->ne[0]; L.n_tok = t->ne[1]*t->ne[2]; L.has_ids = true;
     } else if (is_moe_weights(b)) {
-        if (t->type == GGML_TYPE_F32 && t->ne[0] == 1 && read_rows(t, L.w)) {
+        // the last one seen is the one the layer uses; normalised ones come as [picks, tokens] (Lamplight 0549: they were
+        // passed over before, so the raw router share was saved for the brains that normalise)
+        if (t->type == GGML_TYPE_F32 && (t->ne[0] == 1 || b == "ffn_moe_weights_norm") && read_rows(t, L.w)) {
             L.has_w = true;
+            L.w_inner = false;
         }
     } else if (b == "ffn_moe_in") {
         if (t->type != GGML_TYPE_F32 || !read_rows(t, L.in)) {
@@ -305,6 +312,21 @@ int layer_of(const char * name, const std::string & prefix) {
 // the scheduler asks first (ask = true) whether we want a tensor, then hands it over once computed
 bool on_tensor(struct ggml_tensor * t, bool ask, void * user_data) {
     auto * st = (act_state *) user_data;
+    if (!ask && t->buffer == nullptr) { // Lamplight 0549
+        // the router weights on their way (softmax, before normalising or scaling) can be inside the merged router kernel:
+        // only the last ones count, the ones the layer uses, and those are always written
+        std::string base;
+        const int el = ex_wanted(st, t->name, &base);
+        if (el >= 0 && is_moe_weights(base)) {
+            st->ex_cur[el].has_w   = false;
+            st->ex_cur[el].w_inner = true;
+            return true;
+        }
+        st->bad = true;
+        st->why = std::string(t->name) + " exists only inside a merged kernel in a normal run: collect it with LLAMA_COLLECT=stop "
+                  "(kernels then run apart and round a little differently)";
+        return false;
+    }
     {
         std::string base;
         const int el = ex_wanted(st, t->name, &base);
@@ -520,6 +542,9 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "act-dump: could not load the model\n");
         return 1;
     }
+    const bool can_tap = common_collect_tap(ctx, GGML_EVAL_TAP_NODE, "act-dump"); // Lamplight 0549
+    bool tap_on     = can_tap;
+    bool stops_said = false;
     const int n_layer = llama_model_n_layer(model);
     st.n_embd = llama_model_n_embd(model);
     // Lamplight 0332: which stream tensor to read
@@ -619,6 +644,17 @@ int main(int argc, char ** argv) {
                 batch.n_seq_id[i - s0]  = 1;
                 batch.seq_id[i - s0][0] = 0;
                 batch.logits[i - s0]    = want_last || i + 1 == s1;
+            }
+            // a step of one word on a card adds the experts' outputs up in the kernel that makes them (0436), so each expert's
+            // own output is never written: those steps, and only those, are collected with stops
+            const bool tap = can_tap && !(st.ex_on && batch.n_tokens == 1);
+            if (tap != tap_on) {
+                if (!tap && !stops_said) {
+                    fprintf(stderr, "act-dump: steps of one word are collected with stops: a normal run never writes one expert's own output there\n");
+                    stops_said = true;
+                }
+                llama_set_eval_tap(ctx, tap ? GGML_EVAL_TAP_NODE : 0);
+                tap_on = tap;
             }
             st.tok_base = (int64_t) (total + s0);
             st.ex_cur.clear();

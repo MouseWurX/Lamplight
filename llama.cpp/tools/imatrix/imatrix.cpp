@@ -592,6 +592,12 @@ bool IMatrixCollector::collect_imatrix(struct ggml_tensor * t, bool ask, void * 
 
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    // Lamplight 0549: a value that a merged kernel never writes. No matrix product is known to read one
+    if (src1->buffer == nullptr || (t->op == GGML_OP_MUL_MAT_ID && t->src[2]->buffer == nullptr)) {
+        LOG_ERR("%s: the input of %s exists only inside a merged kernel; collect with LLAMA_COLLECT=stop\n", __func__, wname.c_str());
+        exit(1);
+    }
+
     // copy the data from the GPU memory if needed
     const bool is_host = ggml_backend_buffer_is_host(src1->buffer);
 
@@ -1166,6 +1172,9 @@ bool IMatrixCollector::load_imatrix(const char * file_name) {
 
     return true;
 }
+
+// Lamplight 0549: what the collector reads of a matrix product: its input and, for experts, their ids
+static constexpr uint32_t IMATRIX_TAP = GGML_EVAL_TAP_SRC(1) | GGML_EVAL_TAP_SRC(2);
 
 static IMatrixCollector g_collector;
 
@@ -1984,6 +1993,7 @@ int main(int argc, char ** argv) {
         LOG_ERR("%s : failed to init\n", __func__);
         return 1;
     }
+    common_collect_tap(ctx, IMATRIX_TAP, __func__); // Lamplight 0549
 
     const int n_ctx_train = llama_model_n_ctx_train(model);
     if (params.n_ctx > n_ctx_train) {
@@ -2033,6 +2043,7 @@ int main(int argc, char ** argv) {
         } else {
             nextn = nextn_collector_init(model_src, params, info.own_lm_head[0]);
             if (nextn == nullptr) { return 1; }
+            common_collect_tap(nextn->ctx.get(), IMATRIX_TAP, __func__);
             llama_set_embeddings_nextn(ctx, true, /*masked*/ false);
             g_collector.set_n_layer_nextn(n_heads);
 

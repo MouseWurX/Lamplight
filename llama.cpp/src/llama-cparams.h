@@ -118,6 +118,7 @@ struct llama_cparams {
 
     ggml_backend_sched_eval_callback cb_eval;
     void * cb_eval_user_data;
+    uint32_t eval_tap = 0; // Lamplight 0549: see llama_set_eval_tap
 
     std::vector<int32_t> dfly_layers; // Lamplight 0492: layers whose picked cells a DFly guesser reads, empty = no guesser
 

@@ -1246,6 +1246,13 @@ extern "C" {
     // The callback sees every graph node; while one is set, the graph is computed step by step, which is slower.
     LLAMA_API void llama_set_eval_callback(struct llama_context * ctx, ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data);
 
+    // Lamplight 0549 eval-tap: serve the context's eval callback without stopping: the graph runs whole, with the merged
+    // kernels of a normal run, and the values are copied out beside it. what: see ggml_backend_sched_set_eval_tap.
+    // Returns false (the callback then works as before) if one of the context's backends can't do it.
+    LLAMA_API bool llama_set_eval_tap(struct llama_context * ctx, uint32_t what);
+    // values asked for so far that a merged kernel never writes; the callback got them with buffer == NULL
+    LLAMA_API int64_t llama_get_eval_tap_hidden(struct llama_context * ctx);
+
     // Lamplight: keep every layer's expert picks. Each micro-batch copies its picks into a small tensor per layer
     // that lives on the layer's device, and the context queues a copy of them to host memory right after it, so no
     // eval callback is needed, the fused router kernel and CUDA graphs stay on, and the words don't change. Read them
