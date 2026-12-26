@@ -10,6 +10,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#    define WIN32_LEAN_AND_MEAN
+#    ifndef NOMINMAX
+#        define NOMINMAX
+#    endif
+#    include <windows.h>
+#else
+#    include <time.h>
+#endif
 
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define MAX_FREE_BLOCKS 256
@@ -485,14 +494,43 @@ static struct vbuffer * ggml_vbuffer_alloc(ggml_backend_buffer_type_t buft, cons
     return buf;
 }
 
+// Lamplight 0572 (GGML_ALLOC_REST_MS, 0): the time between freeing big working memory and making it again. On a nearly full
+// card under Windows the new memory can end up in the PC's RAM, though it fits on the card once the old one is gone
+static void ggml_vbuffer_rest(size_t freed) {
+    static int ms = -1;
+    if (ms < 0) {
+        const char * e = getenv("GGML_ALLOC_REST_MS");
+        ms = e != NULL ? MIN(MAX(atoi(e), 0), 10000) : 0;
+    }
+    if (ms == 0 || freed < (size_t) 128*1024*1024) {
+        return;
+    }
+    GGML_LOG_INFO("%s: %.2f MiB freed, new working memory in %d ms\n", __func__, freed/1048576.0, ms);
+#ifdef _WIN32
+    Sleep(ms);
+#else
+    struct timespec ts = { ms/1000, (long) (ms%1000)*1000000 };
+    nanosleep(&ts, NULL);
+#endif
+}
+
 // Lamplight 0572: only the chunks that are too small are made again
 static bool ggml_vbuffer_grow(struct vbuffer * buf, ggml_backend_buffer_type_t buft, const struct ggml_dyn_tallocr * talloc, enum ggml_backend_buffer_usage usage) {
+    size_t freed = 0;
+    for (int n = 0; n < talloc->n_chunks; n++) {
+        const size_t have = ggml_vbuffer_chunk_size(buf, n);
+        if (buf->chunks[n] != NULL && talloc->chunks[n]->max_size > have) {
+            freed += have;
+            ggml_backend_buffer_free(buf->chunks[n]);
+            buf->chunks[n] = NULL;
+        }
+    }
+    ggml_vbuffer_rest(freed);
     for (int n = 0; n < talloc->n_chunks; n++) {
         const size_t size = talloc->chunks[n]->max_size;
-        if (buf->chunks[n] != NULL && size <= ggml_backend_buffer_get_size(buf->chunks[n])) {
+        if (buf->chunks[n] != NULL) {
             continue;
         }
-        ggml_backend_buffer_free(buf->chunks[n]);
         buf->chunks[n] = ggml_backend_buft_alloc_buffer(buft, size);
         if (buf->chunks[n] == NULL) {
             return false;
@@ -1420,11 +1458,13 @@ static bool ggml_gallocr_reserve_n_impl(
                 }
                 continue;
             }
+            const size_t freed = galloc->buffers[i] ? ggml_vbuffer_size(galloc->buffers[i]) : 0;
             ggml_vbuffer_free(galloc->buffers[i]);
             galloc->buffers_gen++;
             if (no_alloc) {
                 galloc->buffers[i] = NULL;
             } else {
+                ggml_vbuffer_rest(freed);
                 galloc->buffers[i] = ggml_vbuffer_alloc(galloc->bufts[i], galloc->buf_tallocs[i], GGML_BACKEND_BUFFER_USAGE_COMPUTE);
                 if (galloc->buffers[i] == NULL) {
                     GGML_LOG_ERROR("%s: failed to allocate %s buffer of size %zu\n", __func__, ggml_backend_buft_name(galloc->bufts[i]), new_size);
