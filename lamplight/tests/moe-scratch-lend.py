@@ -110,12 +110,11 @@ check('a working memory of several buffers: the same words', out == base and LEN
 # Lamplight 0572 vk-home-check: a big new card buffer that fills slowly sits in the PC's RAM, so another is asked for. No
 # device here does that, so the test key says how many checks come out slow; the words must stay the same whatever happens
 HOME = {**ON, 'GGML_VK_HOME_CHECK_MIB': '1'}
-for name, env, now, ram in (('one more try', {'GGML_VK_HOME_CHECK': '1', 'GGML_VK_HOME_CHECK_TEST': '1'}, 'after 1 more try', False),
-                            ('two more tries', {'GGML_VK_HOME_CHECK': '1', 'GGML_VK_HOME_CHECK_TEST': '2'}, 'after 2 more tries', False),
-                            ('three slow ones', {'GGML_VK_HOME_CHECK': '1', 'GGML_VK_HOME_CHECK_TEST': '3'}, None, True),
-                            ('only looking', {'GGML_VK_HOME_CHECK': '2', 'GGML_VK_HOME_CHECK_TEST': '1'}, None, True)):
+for name, env, now, ram in (('the second is good', {'GGML_VK_HOME_CHECK': '1', 'GGML_VK_HOME_CHECK_TEST': '1'}, True, False),
+                            ('both slow', {'GGML_VK_HOME_CHECK': '1', 'GGML_VK_HOME_CHECK_TEST': '2'}, False, True),
+                            ('only looking', {'GGML_VK_HOME_CHECK': '2', 'GGML_VK_HOME_CHECK_TEST': '1'}, False, True)):
     out, text, _ = serve({**HOME, **env})
-    check(f'0572, {name}: the same words', out == base and ('is on the card now, ' + (now or 'after') in text) == (now is not None)
+    check(f'0572, {name}: the same words', out == base and ('is on the card now' in text) == now
           and ("stays in the PC's RAM" in text) == ram, (out == base, re.findall('home check[^\n]*', text)[:8]))
 
 b3, _, _ = serve({}, np=3, chats=3)

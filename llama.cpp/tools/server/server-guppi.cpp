@@ -869,6 +869,16 @@ void guppi_plan_load(common_params & p) {
             notes.push_back("Vulkan: the warm-up reads one whole step so the card's real use shows before the first prompt (LLAMA_GUPPI_VK_WARM=0 off)");
         }
     }
+    // Lamplight 0571 guppi-vk-home: Windows can put a new card buffer into the PC's RAM though the card has room, and every word
+    // then works over PCIe; 0572 times each big one and gets another. Desktop 5070 Ti, Dec 27 (Mistral 5 Nano IQ2_XXS, 3929
+    // tokens read): 142-156 tok/s with it, 57 and 113 when only looking (writes 18-24, and 3 once most of the cache was out
+    // there), all 30 buffers came back, the same words. Read once, at the first card buffer, so this comes before the first
+    // measure. LLAMA_GUPPI_VK_HOME=0 off; a hand-set GGML_VK_HOME_CHECK wins.
+    if (on_card && on_vk && env_str("GGML_VK_HOME_CHECK").empty() && env_str("LLAMA_GUPPI_VK_HOME") != "0") {
+        env_set("GGML_VK_HOME_CHECK", "1");
+        notes.push_back("Vulkan: card memory that lands in the PC's RAM is noticed and asked for again (GGML_VK_HOME_CHECK=1, card-tested; "
+                        "LLAMA_GUPPI_VK_HOME=0 off)");
+    }
     // Lamplight 0466, 0475: the guesser runs in the main brain's working memory (llama-context.cpp share-work), and the plan
     // counts it so; the room goes to the expert cache. On by default for Qwen 4 with MTP and one chat on Vulkan. Desktop
     // 5070 Ti, Dec 23 (Qwen 4 35B GSQ-RCO IQ3_XXS, 48K read, 2 runs each way): 638 MiB more expert cache, reads 1871-1880

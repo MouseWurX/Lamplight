@@ -272,7 +272,9 @@ static vk_buffer ggml_vk_create_buffer_device_any(vk_device& device, size_t size
 // over PCIe (desktop 5070 Ti, Dec 26: one 835 MiB piece of the working memory out there reads 95 tok/s, not 165). Vulkan's
 // and DXGI's figures count such a buffer as on the card. What it can't hide is its speed: the card fills its own memory
 // many times faster than RAM behind PCIe. So each big new buffer is filled with zeros and timed against the fastest one
-// so far. A slow one is held on to while another is asked for (so the same place can't come back), then the slow one goes.
+// so far. In place of a slow one, card memory that the processor can't map is asked for: on that desktop mapped memory came
+// back slow in 30 of 30 second tries and the other kind was on the card in 30 of 30, so it looks like only so much of the
+// card can be mapped. The slow one goes once the new one is there.
 static int ggml_vk_home_check_mode() {
     static const int mode = [] { const char * v = getenv("GGML_VK_HOME_CHECK"); return v ? atoi(v) : 0; }();
     return mode;
@@ -336,28 +338,24 @@ vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size) {
         return buf;
     }
 
-    std::vector<vk_buffer> held = { buf };
-    for (int i = 0; i < 2 && ggml_vk_home_check_mode() == 1; i++) {
+    while (ggml_vk_home_check_mode() == 1) { // once
         int64_t may = 0; // stays 0 where the driver doesn't say
         const int64_t used = ggml_vk_mem_trace_usage(device, &may);
-        if (may > 0 && may - used + (int64_t) (held.size()*size) < (int64_t) size) { // the held ones count as on the card, but take none of it
+        if (may > 0 && may < used) { // the slow one counts as on the card but takes none of it, so its size is there for another
             GGML_LOG_INFO("ggml_vulkan: home check (0572): the card has no room for it\n");
             break;
         }
         vk_buffer other;
         try {
-            other = ggml_vk_create_buffer_device_any(device, size, i == 1); // the second time from the card's other kind of memory
+            other = ggml_vk_create_buffer_device_any(device, size, true);
         } catch (const vk::SystemError &) {
             break;
         }
-        if (!other->counted_dev_local) { // allow_sysmem_fallback
+        if (!other->counted_dev_local || is_away(other)) { // not counted: allow_sysmem_fallback
             break;
         }
-        if (!is_away(other)) {
-            GGML_LOG_INFO("ggml_vulkan: home check (0572): %.2f MiB is on the card now, after %d more %s\n", size/1048576.0, i + 1, i == 0 ? "try" : "tries");
-            return other;
-        }
-        held.push_back(other);
+        GGML_LOG_INFO("ggml_vulkan: home check (0572): %.2f MiB is on the card now\n", size/1048576.0);
+        return other;
     }
     buf->away = true;
     device->away_bytes.fetch_add((int64_t) buf->size);

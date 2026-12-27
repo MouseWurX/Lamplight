@@ -2040,6 +2040,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Not moved over:** `tools/server/server-context.cpp` `server_expert_trace` in mass, neuron and head modes (still stops; the mass value is inside 0436's merged kernel in one-word steps), `mtmd` debug, `examples/eval-callback`.
 - **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
 
+### 0571-guppi-vk-home: GUPPI turns 0572 on for Vulkan (`LLAMA_GUPPI_VK_HOME=0` off)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the share-work block (0466). It must stay before the first measure: the key is read once, at the first card buffer.
+- **Tests:** `lamplight/tests/guppi.py` (0571 row).
+
 ### 0572-vk-home-check: is a new card buffer really on the card (`GGML_VK_HOME_CHECK=1`)
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer_device` (upstream's body is `ggml_vk_create_buffer_device_any` now; `ggml_vk_fill_speed`); `ggml-vulkan-types.h` `away_bytes`, `fill_best`, `vk_buffer_struct::away`; `ggml-vulkan.cpp` `ggml_backend_vk_away_mib` (proc address). `src/llama-live-guard.cpp` `vk_away_mib`, `llama_live_guard_state::away_mib`; `tools/server/server-context.cpp` `guppi_tick`, the spill block. `ggml/src/ggml-alloc.c`: one log line when working memory is made again.
 - **Relies on:** a new buffer's content being nobody's yet (the check writes zeros); `device->fence` and the compute queue's own command pool, as `ggml_vk_buffer_memset` uses the transfer queue's; `ggml_vk_mem_trace_usage` (0385, 0569) for the room left.

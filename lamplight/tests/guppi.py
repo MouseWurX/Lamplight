@@ -799,6 +799,13 @@ try:
         check('0535: Vulkan with the in-graph lookup copies misses next to the kernels; not with LLAMA_GUPPI_VK_FILL_ASYNC=0, not without the lookup, not on CUDA',
               fas(plpvm) and igr(plfa) and not fas(plfa) and not fas(plpv0) and not fas(plpd),
               (plpvm.get('notes'), plfa.get('notes'), plpv0.get('notes'), plpd.get('notes')))
+        # 0571: card memory that lands in RAM is asked for again, on Vulkan only
+        hom = lambda pl: any('GGML_VK_HOME_CHECK=1' in n for n in pl.get('notes', []))
+        plho, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_HOME': '0'})
+        plhh, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'GGML_VK_HOME_CHECK': '2'})
+        check('0571: Vulkan checks where its card memory sits; not with LLAMA_GUPPI_VK_HOME=0, not over a hand-set key, not on CUDA',
+              hom(plfa) and not hom(plho) and not hom(plhh) and not hom(plpd),
+              (plfa.get('notes'), plho.get('notes'), plhh.get('notes'), plpd.get('notes')))
         # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
         # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
         vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}
