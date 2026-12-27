@@ -2043,7 +2043,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 ### 0570-ckpt-fork: a context checkpoint where two prompts part
 - **Where:** `tools/server/server-context.cpp`: `server_slot::ckpt_fork_pos` (reset where the slot state becomes `SLOT_STATE_PROCESSING_PROMPT`); set right after the checkpoint search, before the invalid ones are erased (`n_prefix` against `n_past`); the prompt loop breaks there next to the user-message break; `is_fork` in the two `do_checkpoint` conditions.
 - **Key:** `LLAMA_CKPT_FORK` (`server_context_impl::ckpt_fork`). Only acts when a checkpoint restore gave back at least 96 tokens less than the shared prefix, so a brain that can go back to any token never gets one.
-- **Words:** unchanged in the tests; the prompt is cut into other batches, as every checkpoint does.
+- **Words:** a few change on a real card (npc, Qwen 4): the prompt is cut into other batches, as every checkpoint does.
 - **Re-check on rebase:** the names `n_prefix`, `do_checkpoint`, `near_prompt_end`.
 - **Tests:** `lamplight/tests/ckpt-fork.py`.
 
