@@ -893,7 +893,11 @@ void guppi_plan_load(common_params & p) {
     // tokens read): 142-156 tok/s with it, 57 and 113 when only looking (writes 18-24, and 3 once most of the cache was out
     // there), all 30 buffers came back, the same words. Read once, at the first card buffer, so this comes before the first
     // measure. LLAMA_GUPPI_VK_HOME=0 off; a hand-set GGML_VK_HOME_CHECK wins.
-    if (on_card && on_vk && env_str("GGML_VK_HOME_CHECK").empty() && env_str("LLAMA_GUPPI_VK_HOME") != "0") {
+    // Lamplight 0591 guppi-vk-home-experts: only for brains with experts, whose cache can give the room back. A dense brain fills the
+    // card, and a piece brought home from RAM leaves no room for what the driver takes later: Glimmer 1.5 30B with its guesser on
+    // that desktop (npc dense4 to dense7) fell to about 20 tok/s after the first answer in 7 of 10 runs with the check and in none of
+    // 6 without, same plan. LLAMA_GUPPI_VK_HOME=1 sets it for those too.
+    if (on_card && on_vk && env_str("GGML_VK_HOME_CHECK").empty() && env_num("LLAMA_GUPPI_VK_HOME", b.exps_bytes > 0 ? 1 : 0) != 0) {
         env_set("GGML_VK_HOME_CHECK", "1");
         notes.push_back("Vulkan: card memory that lands in the PC's RAM is noticed and asked for again (GGML_VK_HOME_CHECK=1, card-tested; "
                         "LLAMA_GUPPI_VK_HOME=0 off)");

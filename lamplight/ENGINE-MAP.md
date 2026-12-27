@@ -2054,9 +2054,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Not moved over:** `mtmd` debug (the server's trace got a way of its own, 0551), `examples/eval-callback`.
 - **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
 
-### 0571-guppi-vk-home: GUPPI turns 0572 on for Vulkan (`LLAMA_GUPPI_VK_HOME=0` off)
+### 0571-guppi-vk-home, 0591-guppi-vk-home-experts: GUPPI turns 0572 on for brains with experts on Vulkan (`LLAMA_GUPPI_VK_HOME` 0 never, 1 always)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the share-work block (0466). It must stay before the first measure: the key is read once, at the first card buffer.
-- **Tests:** `lamplight/tests/guppi.py` (0571 row).
+- **Dense brains (0591):** left out (`b.exps_bytes` is 0): they fill the card, and a buffer brought home leaves no room for the driver's own share.
+- **Tests:** `lamplight/tests/guppi.py` (0571 and 0591 rows).
 
 ### 0572-vk-home-check: is a new card buffer really on the card (`GGML_VK_HOME_CHECK=1`)
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer_device` (upstream's body is `ggml_vk_create_buffer_device_any` now; `ggml_vk_fill_speed`); `ggml-vulkan-types.h` `away_bytes`, `fill_best`, `vk_buffer_struct::away`; `ggml-vulkan.cpp` `ggml_backend_vk_away_mib` (proc address). `src/llama-live-guard.cpp` `vk_away_mib`, `llama_live_guard_state::away_mib`; `tools/server/server-context.cpp` `guppi_tick`, the spill block. `ggml/src/ggml-alloc.c`: one log line when working memory is made again.

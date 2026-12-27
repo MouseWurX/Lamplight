@@ -806,6 +806,11 @@ try:
         check('0571: Vulkan checks where its card memory sits; not with LLAMA_GUPPI_VK_HOME=0, not over a hand-set key, not on CUDA',
               hom(plfa) and not hom(plho) and not hom(plhh) and not hom(plpd),
               (plfa.get('notes'), plho.get('notes'), plhh.get('notes'), plpd.get('notes')))
+        # 0591: a dense brain on Vulkan goes without that check, unless asked for by hand
+        plhd, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'}, model=dense)
+        plhf, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_HOME': '1'}, model=dense)
+        check('0591: no check of where card memory sits for a dense brain; LLAMA_GUPPI_VK_HOME=1 sets it', plhd.get('n_ctx') and not hom(plhd) and hom(plhf),
+              (plhd.get('notes'), plhf.get('notes')))
         # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
         # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
         vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}
