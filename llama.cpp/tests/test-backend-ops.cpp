@@ -15900,6 +15900,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     std::vector<std::unique_ptr<test_case>> test_cases;
 
+    // Lamplight 0585: what Qwen 4's memory search costs in a reading step of 512 words (4 heads of 128 against one key per 4 words
+    // of a 16K, 64K and 128K chat, then the 512 best), and its hyper-connection weights in rounds of 1 to 4 words
+    for (int64_t kv : {4096, 16384, 32768}) {
+        test_cases.emplace_back(new test_lightning_indexer(128, 4, kv, 512, 1, 1, GGML_TYPE_F16));
+        test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {kv, 512, 1, 1}, 512));
+    }
+    for (int64_t n : {1, 2, 4}) {
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 256, n, 8192, {1, 1}, {1, 1}));
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 8192, n, 256, {1, 1}, {1, 1}));
+    }
+
     // Lamplight 0139: NariQ coded linears against plain GGUF weights of about the same size, at Qwen3.8-27B's MLP shape
     // (5120 -> 17408 and back), one token (decode) to 512 (prefill); the speed bar is "not slower than the plain type"
     for (int t : {1, 4, 16, 32, 64, 128, 512}) {

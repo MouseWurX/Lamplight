@@ -4601,12 +4601,15 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             const uint32_t cols_per_wg = gdn_subgroup_size / lanes_per_column;
             const std::array<uint32_t, 3> wg_denoms = {1u, 1u, cols_per_wg};
 
+            // Lamplight 0585 vk-gdn-one-sum, from llama.cpp #35618 (MIT): GGML_VK_GDN_ONE_SUM=1
+            const char * one_sum_env = getenv("GGML_VK_GDN_ONE_SUM");
+            const uint32_t gdn_one_sum = one_sum_env != nullptr && atoi(one_sum_env) != 0;
             for (uint32_t kda = 0; kda < 2; kda++) {
                 for (uint32_t rep = 0; rep < 2; rep++) {
                     const std::string name = std::string(gdn_names[si][kda]) + (rep ? "_rep" : "");
                     ggml_vk_create_pipeline(device, device->pipeline_gated_delta_net[si][kda][rep],
                         name.c_str(), gdn_len, gdn_data, "main", 11, sizeof(vk_op_gated_delta_net_push_constants),
-                        wg_denoms, {S_V, kda, gdn_subgroup_size, lanes_per_column, uint32_t(gdn_packed_rows), rep, S_K}, 1, true, use_subgroup_ops, gdn_subgroup_size);
+                        wg_denoms, {S_V, kda, gdn_subgroup_size, lanes_per_column, uint32_t(gdn_packed_rows), rep, S_K, gdn_one_sum}, 1, true, use_subgroup_ops, gdn_subgroup_size);
                 }
             }
         }
