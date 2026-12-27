@@ -3733,7 +3733,8 @@ static void ggml_backend_rpc_device_event_synchronize(ggml_backend_dev_t dev, gg
 static bool ggml_backend_rpc_device_offload_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
     GGML_UNUSED(dev);
     static const bool on = getenv("GGML_RPC_TEST_OFFLOAD") && atoi(getenv("GGML_RPC_TEST_OFFLOAD")) != 0;
-    return on && op->op == GGML_OP_MUL_MAT_ID && op->ne[2] >= 32;
+    static const int moe_min_batch = getenv("GGML_MOE_OFFLOAD_MIN_BATCH") ? atoi(getenv("GGML_MOE_OFFLOAD_MIN_BATCH")) : 0; // Lamplight 0578
+    return on && op->op == GGML_OP_MUL_MAT_ID && op->ne[2] >= (moe_min_batch > 0 ? moe_min_batch : 32);
 }
 
 static const struct ggml_backend_device_i ggml_backend_rpc_device_i = {

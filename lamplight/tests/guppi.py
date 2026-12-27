@@ -742,6 +742,11 @@ try:
         # 0372: with the drive tier the card's weights are read past the mapped view (0200), LLAMA_GUPPI_LOAD_STREAM=0 off
         plds, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_LOAD_STREAM': '0'})
         lst = lambda pl: any('LLAMA_LOAD_STREAM=1' in n for n in pl.get('notes', []))
+        # 0578: LLAMA_GUPPI_DRIVE_TRIM=1 turns on 0574 and the small reads with the drive tier
+        pldt, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_DRIVE_TRIM': '1'})
+        small = lambda pl: any('GGML_MOE_OFFLOAD_MIN_BATCH=2' in n for n in pl.get('notes', []))
+        check('0578: LLAMA_GUPPI_DRIVE_TRIM=1 turns the small reads on with the drive tier, off without the key',
+              small(pldt) and not small(plds), (pldt.get('notes'), plds.get('notes')))
         check('0372: drive tier on: load stream on too; off with LLAMA_GUPPI_LOAD_STREAM=0 or without the drive tier',
               lst(pld1) and not lst(plds) and not lst(pld0), (pld1.get('notes'), plds.get('notes'), pld0.get('notes')))
         p, log = serve(18353, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'}, ['-np', '1'])

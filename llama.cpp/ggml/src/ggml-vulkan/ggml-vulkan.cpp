@@ -20567,7 +20567,11 @@ static bool ggml_backend_vk_device_supports_buft(ggml_backend_dev_t dev, ggml_ba
 static bool ggml_backend_vk_device_offload_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
     ggml_backend_vk_device_context * dev_ctx = (ggml_backend_vk_device_context *)dev->context;
 
-    return ggml_vk_get_op_batch_size(op) >= dev_ctx->op_offload_min_batch_size;
+    // Lamplight 0578: expert products have their own smallest batch (GGML_MOE_OFFLOAD_MIN_BATCH)
+    static const int moe_min_batch = getenv("GGML_MOE_OFFLOAD_MIN_BATCH") ? atoi(getenv("GGML_MOE_OFFLOAD_MIN_BATCH")) : 0;
+    const int min_batch = op->op == GGML_OP_MUL_MAT_ID && moe_min_batch > 0 ? moe_min_batch : dev_ctx->op_offload_min_batch_size;
+
+    return ggml_vk_get_op_batch_size(op) >= min_batch;
 }
 
 static ggml_backend_event_t ggml_backend_vk_device_event_new(ggml_backend_dev_t dev) {

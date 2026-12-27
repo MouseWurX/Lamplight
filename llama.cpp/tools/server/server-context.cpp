@@ -1643,6 +1643,11 @@ private:
     // Lamplight 0570: LLAMA_CKPT_FORK, see server_slot::ckpt_fork_pos
     bool ckpt_fork = false;
 
+    // Lamplight 0578 (LLAMA_CKPT_MIN_PIECE=N): a prompt is not cut at a user message when the piece before it, since the
+    // prompt's start or the last checkpoint, is shorter than N tokens. The checkpoint would save reading only those few
+    // tokens again, and a step of its own can cost as much as a far bigger one (0: always cut)
+    int32_t ckpt_min_piece = 0;
+
     // Lamplight 0269 (after FLYX SchedulerOptions queue_limit / queue_timeout_ms, Apache-2.0): at most queue_limit
     // requests wait for a slot (more: 503 "server busy"), none waits longer than queue_timeout_ms (503). 0 = no limit.
     int     queue_limit      = 0;
@@ -2962,6 +2967,13 @@ private:
             ckpt_fork = v && atoi(v) > 0;
             if (ckpt_fork) {
                 SRV_INF("%s", "a context checkpoint is saved where a prompt parts from the one before it (LLAMA_CKPT_FORK)\n");
+            }
+        }
+        {
+            const char * v = getenv("LLAMA_CKPT_MIN_PIECE");
+            ckpt_min_piece = v ? std::max(0, atoi(v)) : 0;
+            if (ckpt_min_piece > 0) {
+                SRV_INF("a prompt is not cut for a context checkpoint less than %d tokens after the last one (LLAMA_CKPT_MIN_PIECE)\n", ckpt_min_piece);
             }
         }
         {
@@ -8015,7 +8027,12 @@ private:
                             const auto pos = slot.prompt.n_tokens();
                             const auto & checkpoints = slot.prompt.checkpoints;
 
-                            if (pos == last_user_pos || checkpoints.empty() || pos > checkpoints.back()->n_tokens + params_base.checkpoint_min_step) {
+                            // Lamplight 0578: a tiny piece stays with the text after it
+                            const bool tiny = pos < (checkpoints.empty() ? 0 : checkpoints.back()->n_tokens) + ckpt_min_piece;
+
+                            if (tiny) {
+                                // no cut here
+                            } else if (pos == last_user_pos || checkpoints.empty() || pos > checkpoints.back()->n_tokens + params_base.checkpoint_min_step) {
                                 break;
                             }
                         }

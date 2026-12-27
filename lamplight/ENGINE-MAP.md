@@ -2072,6 +2072,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream adding a memory choice to `ggml_vk_create_buffer_device`.
 - **Tests:** `lamplight/tests/moe-scratch-lend.py`, `lamplight/tests/guppi.py` (0572 rows), `lamplight/tests/vk-home-probe.cpp`.
 
+### 0578-small-reads: small prompt pieces stay off the memory map
+- **Where:** `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_backend_cuda_device_offload_op`, `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_device_offload_op`, `ggml/src/ggml-rpc/ggml-rpc.cpp` (the stand-in card's `GGML_RPC_TEST_OFFLOAD`): `MUL_MAT_ID` has its own smallest batch. `tools/server/server-context.cpp` `ckpt_min_piece`: the user-message break in the prompt loop. `tools/server/server-guppi.cpp`: the drive tier part of the plan, after 0372.
+- **Keys:** `GGML_MOE_OFFLOAD_MIN_BATCH`, `LLAMA_CKPT_MIN_PIECE`, `LLAMA_GUPPI_DRIVE_TRIM`. Unset, every path is the old one.
+- **Why there:** `llama-moe-cache.cpp` `get_slot_map` gives no map to a step that needs more experts than a layer's slots, so the scheduler decides who computes it, and below the smallest batch it picks the processor. The layer copies (`sched_copy_experts`) already look in the RAM cache, then the drive.
+- **Watch:** with `--moe-cache-cpu-share` above 0, `get_cpu_map` asks `offload_op` too, so the processor's share ends at the new smallest batch.
+- **Tests:** `lamplight/tests/small-reads.py`, `lamplight/tests/guppi.py` (0578 row).
+
 ### 0574-moe-drive-trim: the drive tier leaves no second copy of experts in RAM
 - **Where:** `src/llama-moe-cache.cpp`: `dt_on`, `dt_release` (experts in `rf_ring`, then the word table through `llama_trim_pages`), the inner-page check in `dr_resident`, `rc_take` (map pages go back after the copy), `rf_note` (a range pushed out of the full list goes back), `rp_tick` and `ram_cache_resize` (map pages before the cache is cut), a report line `map pages given back`.
 - **Key:** `LLAMA_MOE_DRIVE_TRIM`. Off, every path is the old one.
