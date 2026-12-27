@@ -3649,7 +3649,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // with HotRod's learned correction (LLAMA_MOE_LOOKAHEAD_LEARN) added to its scores. None of it feeds the picks.
     bool x_done = false; // the learner's copy of cur, once a layer
     // Lamplight 0539: a brain that scores its experts itself (Hy4.1 flash: the router reads the full width, the experts a
-    // latent one) hands over the router's input in moe_router_inp; without it there is no guess, as before
+    // latent one; Mistral Nano 5, 0605) hands over the router's input in moe_router_inp; without it there is no guess, as before
     ggml_tensor * guess_inp = probs_in == nullptr ? cur : moe_router_inp;
     for (int32_t di = 0; moe_cache != nullptr && il >= 0 && guess_inp != nullptr && selected_experts_in == nullptr; ++di) {
         const int32_t depth = moe_cache->get_guess_depth(di);
@@ -3677,7 +3677,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 // Lamplight 0539: the target layer picks on its scores plus a bias of its own, so the guess does too
                 ggml_tensor * next_b = model.layers[il_next].ffn_exp_probs_b;
                 if (probs_in != nullptr && next_b != nullptr && gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID) {
-                    scores = ggml_add(ctx0, ggml_sigmoid(ctx0, scores), next_b);
+                    // 0605: on the plain scores where the brain adds it there (Mistral Nano 5)
+                    scores = ggml_add(ctx0, hparams.router_bias_on_logits ? scores : ggml_sigmoid(ctx0, scores), next_b);
                 }
                 ggml_tensor * guess = ggml_argsort_top_k(ctx0, scores, k); // [k, n_tokens]
                 cb(guess, depth == 1 ? "ffn_moe_guess_next" : "ffn_moe_guess_ahead", il);
