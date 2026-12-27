@@ -200,6 +200,11 @@ static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std
     if (!import_ptr && (buf->memory_property_flags & vk::MemoryPropertyFlagBits::eDeviceLocal)) {
         buf->counted_dev_local = true; // Lamplight 0385
         device->dev_local_bytes.fetch_add((int64_t) size);
+        // Lamplight 0569: a plan that misses card memory misses a buffer, so the trace names the big ones
+        static const bool trace = [] { const char * v = getenv("GGML_VK_MEM_TRACE"); return v && v[0] == '1'; }();
+        if (trace && size >= ((size_t) 8 << 20)) {
+            GGML_LOG_WARN("ggml_vulkan: mem trace (0569): new card buffer of %zu MiB, %lld MiB in all\n", size >> 20, (long long) (device->dev_local_bytes.load() >> 20));
+        }
     }
 
     if (device->buffer_device_address) {

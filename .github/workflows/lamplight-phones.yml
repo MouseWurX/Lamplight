@@ -1,0 +1,131 @@
+# Lamplight 0561, 0562: does this source build for an Android phone and an iPhone, and does it run Dory 2.0 right there?
+# Runs on a pull request that touches the phone builds' own files, and by hand. Nothing is published, nothing is rented.
+# The tests run on GitHub's own arm64 Linux machine (the Android programs) and Mac (the iPhone code built for the Mac):
+# real arm cores, not phones, so their speeds are not a phone's.
+name: Lamplight phones
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/lamplight-phones.yml
+      - lamplight/ci/android-build.sh
+      - lamplight/ci/ios-build.sh
+      - lamplight/tests/phone-build.py
+concurrency:
+  group: phones-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  # pinned to one commit of the model page, so a renamed file or page does not break the check
+  MODEL: https://huggingface.co/MouseWurX/Wicked-Dory2.0-4B-GGUF/resolve/cc2e38dbe955790390372c3b45bf067acd8aafb7/Wicked-Dory2.0-4B-2.4GB-IQ4_XS.gguf
+  MODEL_Q4: https://huggingface.co/MouseWurX/Wicked-Dory2.0-4B-GGUF/resolve/cc2e38dbe955790390372c3b45bf067acd8aafb7/Wicked-Dory2.0-4B-2.7GB-Q4_K_M.gguf
+  MODEL_Q4_SHA: 495d2f3d10298e14d205b0118217460b32b32097b8027f6ae26a70f36af599f0
+  MODEL_SHA: bdd5aae3441956ea0390fb9d43e4711a83a90ada505bbaeae2f010b919db50cf
+jobs:
+  android-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [app, static]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 400
+      - name: Prepare
+        run: sudo apt-get install -y -qq ninja-build > /dev/null && bash lamplight/ci/prepare.sh
+      - name: Build
+        run: bash lamplight/ci/android-build.sh ${{ matrix.mode }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-${{ matrix.mode }}
+          path: llama.cpp/build-android-${{ matrix.mode }}/bin/
+          retention-days: 7
+  pc-odds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 400
+      - name: Build for the PC
+        run: |
+          sudo apt-get install -y -qq ninja-build > /dev/null && bash lamplight/ci/prepare.sh
+          cmake -S llama.cpp -B build-pc -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_SERVER=OFF
+          cmake --build build-pc -j 4 --target llama-perplexity
+      - name: The PC build's odds
+        run: |
+          curl -fsSL -o m.gguf "$MODEL"
+          echo "$MODEL_SHA  m.gguf" | sha256sum -c
+          python3 lamplight/tests/phone-build.py base build-pc/bin m.gguf work
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pc-odds
+          path: work/
+          retention-days: 7
+  android-dory2:
+    needs: [android-build, pc-odds]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-static
+          path: phone-bin
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pc-odds
+          path: work
+      - name: Small Dory 2.0 brains, all loops and cache modes, and the delta-net step
+        run: |
+          chmod +x phone-bin/*; lscpu | sed -n 1,20p
+          ./phone-bin/test-llama-archs -a dory2
+          ./phone-bin/test-backend-ops -b CPU -o GATED_DELTA_NET
+      - name: The real Dory 2.0 file
+        run: |
+          curl -fsSL -o m.gguf "$MODEL"
+          echo "$MODEL_SHA  m.gguf" | sha256sum -c
+          # the same brain at 2.7 GB: Q4_K has the grouped arm kernels, IQ4_XS does not (0561)
+          curl -fsSL -o q4km.gguf "$MODEL_Q4"
+          echo "$MODEL_Q4_SHA  q4km.gguf" | sha256sum -c
+          PHONE_BENCH=q4km.gguf python3 lamplight/tests/phone-build.py phone phone-bin m.gguf work
+  iphone-build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build for the iPhone
+        run: |
+          command -v ninja || brew install ninja
+          bash lamplight/ci/ios-build.sh app
+  iphone-dory2:
+    needs: pc-odds
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pc-odds
+          path: work
+      - name: Build the same code for the Mac
+        run: |
+          command -v ninja || brew install ninja
+          bash lamplight/ci/ios-build.sh mac
+      - name: Small Dory 2.0 brains and the delta-net step, processor and Metal
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.memsize
+          ./llama.cpp/build-ios-mac/bin/test-llama-archs -a dory2
+          ./llama.cpp/build-ios-mac/bin/test-backend-ops -o GATED_DELTA_NET
+      - name: The real Dory 2.0 file, processor
+        run: |
+          curl -fsSL -o m.gguf "$MODEL"
+          echo "$MODEL_SHA  m.gguf" | shasum -a 256 -c
+          PHONE_THREADS=3 python3 lamplight/tests/phone-build.py phone llama.cpp/build-ios-mac/bin m.gguf work -- -ngl 0
+      # GitHub's virtual Mac graphics lacks simdgroup reduction, so this proves the hand-over to the processor, not Metal's kernels
+      - name: The real Dory 2.0 file, Metal where the virtual card can
+        if: ${{ !cancelled() }}
+        run: PHONE_THREADS=3 python3 lamplight/tests/phone-build.py phone llama.cpp/build-ios-mac/bin m.gguf work -- -ngl 99

@@ -1210,6 +1210,303 @@ struct ggml_backend_sched_split {
     struct ggml_cgraph graph;
 };
 
+// Lamplight 0549 eval-tap (see ggml_backend_sched_set_eval_tap)
+// A wanted value is copied right behind the step that writes it: it is alive there, whatever the allocator does later with
+// its memory. A value inside a fused group exists only if something outside the group reads it (that is what the fusions
+// check before they leave it out) or if it is the group's last node.
+struct ggml_sched_tap : ggml_graph_tap {
+    struct chunk {
+        ggml_backend_dev_t    dev  = nullptr;
+        ggml_backend_buffer_t buf  = nullptr;
+        size_t                size = 0;
+        size_t                used = 0;
+        int                   live = 0; // values not handed over yet
+    };
+    enum value_state { WAITING, COPIED, HIDDEN };
+    struct value {
+        const ggml_tensor * t;
+        value_state         state = WAITING;
+        int                 chunk = -1;
+        void *              data  = nullptr;
+        int                 users = 0;
+    };
+    struct item {
+        ggml_tensor *                    t;
+        std::vector<std::pair<int, int>> vals; // place (0: the node, 1 + i: source i), value
+    };
+
+    static constexpr size_t align     = 128;
+    static constexpr size_t chunk_max = (size_t) 64 << 20;
+
+    const uint32_t what;
+    int64_t        n_hidden = 0;
+
+    size_t             chunk_size;
+    std::vector<chunk> chunks;
+    std::vector<value> values;
+    std::vector<item>  items;
+    std::unordered_map<const ggml_tensor *, int> index;
+    size_t             next_item = 0; // the items before it are handed over
+
+    ggml_backend_t                   backend = nullptr;
+    ggml_backend_sched_eval_callback cb      = nullptr;
+    void *                           cb_data = nullptr;
+    bool                             stopped = false; // the callback returned false
+
+    explicit ggml_sched_tap(uint32_t what) : what(what) {
+        done = [](ggml_graph_tap * tap, ggml_backend *, const ggml_cgraph * cgraph, int first, int count, bool can_wait) {
+            return static_cast<ggml_sched_tap *>(tap)->step(cgraph, first, count, can_wait);
+        };
+        // host memory a card's copies wait in before they are handed over; past it the card is waited for (CUDA, between two
+        // steps, which changes no kernel) or more is taken (Vulkan)
+        const char * v = getenv("LLAMA_EVAL_TAP_MIB");
+        chunk_size = (size_t) std::max(1, v ? atoi(v) : 512) << 20;
+    }
+    ~ggml_sched_tap() {
+        for (auto & c : chunks) {
+            ggml_backend_buffer_free(c.buf);
+        }
+    }
+
+    void begin(ggml_backend_t backend_, ggml_cgraph * graph, ggml_backend_sched_eval_callback cb_, void * cb_data_) {
+        backend = backend_;
+        cb      = cb_;
+        cb_data = cb_data_;
+        stopped = false;
+        values.clear();
+        items.clear();
+        index.clear();
+        next_item = 0;
+        for (auto & c : chunks) {
+            c.used = 0;
+            c.live = 0;
+        }
+        for (int i = 0; i < graph->n_nodes; i++) {
+            ggml_tensor * t = graph->nodes[i];
+            if (!cb(t, true, cb_data)) {
+                continue;
+            }
+            item it;
+            it.t = t;
+            for (int p = 0; p <= GGML_MAX_SRC; p++) {
+                const ggml_tensor * x = p == 0 ? t : t->src[p - 1];
+                if (!(what & (1u << p)) || !x) {
+                    continue;
+                }
+                const auto ins = index.emplace(x, (int) values.size());
+                if (ins.second) {
+                    values.emplace_back();
+                    values.back().t = x;
+                }
+                values[ins.first->second].users++;
+                it.vals.push_back({ p, ins.first->second });
+            }
+            items.push_back(std::move(it));
+        }
+        if (values.empty()) {
+            return;
+        }
+        // what this split doesn't compute (its inputs, weights) is there already
+        std::vector<char> computed(values.size(), 0);
+        for (int i = 0; i < graph->n_nodes; i++) {
+            const auto it = index.find(graph->nodes[i]);
+            if (it != index.end()) {
+                computed[it->second] = 1;
+            }
+        }
+        bool synced = false;
+        for (size_t v = 0; v < values.size(); v++) {
+            if (!computed[v]) {
+                if (!synced) {
+                    ggml_backend_synchronize(backend);
+                    synced = true;
+                }
+                copy(values[v], /*now =*/ true, /*can_wait =*/ true);
+            }
+        }
+    }
+
+    int step(const ggml_cgraph * graph, int first, int count, bool can_wait) {
+        int n_copied = 0;
+        if (values.empty()) {
+            return n_copied;
+        }
+        for (int i = first; i < first + count; i++) {
+            const auto it = index.find(graph->nodes[i]);
+            if (it == index.end() || values[it->second].state != WAITING) {
+                continue;
+            }
+            const ggml_tensor * x = graph->nodes[i];
+            if (!written(graph, i, first + count)) {
+                values[it->second].state = HIDDEN;
+                n_hidden++;
+                continue;
+            }
+            copy(values[it->second], false, can_wait);
+            n_copied++;
+        }
+        return n_copied;
+    }
+
+    void end(ggml_backend_t backend_, bool ok) {
+        GGML_ASSERT(backend_ == backend);
+        if (!items.empty()) {
+            ggml_backend_synchronize(backend);
+            for (auto & v : values) {
+                if (v.state == WAITING) { // not computed in this run
+                    v.state = HIDDEN;
+                    n_hidden++;
+                }
+            }
+            if (ok) {
+                hand_over();
+            }
+        }
+        items.clear();
+        values.clear();
+        index.clear();
+    }
+
+private:
+    // whether node i of a step that ends before `last` is in memory after it: not when only the step itself reads it, unless
+    // what the step does write is that same memory under another shape
+    static bool written(const ggml_cgraph * graph, int i, int last) {
+        const ggml_tensor * x = graph->nodes[i];
+        if (i + 1 >= last || (x->flags & GGML_TENSOR_FLAG_OUTPUT)) {
+            return true;
+        }
+        int inside = 0;
+        for (int j = i + 1; j < last; j++) {
+            const ggml_tensor * n = graph->nodes[j];
+            for (int s = 0; s < GGML_MAX_SRC; s++) {
+                inside += n->src[s] == x;
+            }
+            if (n->op == GGML_OP_RESHAPE && n->src[0] == x && written(graph, j, last)) {
+                return true;
+            }
+        }
+        const int uses = ggml_node_get_use_count(graph, i);
+        return uses == 0 || uses > inside;
+    }
+
+    bool sync_backend() const {
+        return ggml_backend_dev_type(ggml_backend_get_device(backend)) == GGML_BACKEND_DEVICE_TYPE_CPU;
+    }
+
+    void copy(value & v, bool now, bool can_wait) {
+        const size_t size = ggml_nbytes(v.t);
+        place(v, size, can_wait);
+        v.state = COPIED;
+        if (size == 0) {
+            return;
+        }
+        if (now || sync_backend()) {
+            ggml_backend_tensor_get(v.t, v.data, 0, size);
+        } else {
+            ggml_backend_tensor_get_async(backend, v.t, v.data, 0, size);
+        }
+    }
+
+    // room for a value in host memory the backend can copy to while it runs
+    void place(value & v, size_t size, bool can_wait) {
+        size = GGML_PAD(std::max<size_t>(size, 1), align);
+        ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+        for (int pass = 0; pass < 2; pass++) {
+            size_t total = 0;
+            for (size_t c = 0; c < chunks.size(); c++) {
+                if (chunks[c].dev != dev) {
+                    continue;
+                }
+                if (chunks[c].live == 0) {
+                    chunks[c].used = 0;
+                }
+                if (chunks[c].used + size <= chunks[c].size) {
+                    put(v, (int) c, size);
+                    return;
+                }
+                total += chunks[c].size;
+            }
+            if (pass > 0 || !can_wait || total + size <= chunk_size) {
+                break;
+            }
+            ggml_backend_synchronize(backend);
+            hand_over();
+        }
+        chunk c;
+        c.dev = dev;
+        ggml_backend_buffer_type_t buft = sync_backend() ? nullptr : ggml_backend_dev_host_buffer_type(dev);
+        // some drivers refuse big pieces of memory they can copy to: ask for less, down to what the value needs
+        for (size_t want = std::max(size, std::min(chunk_max, chunk_size)); ; want = std::max(size, want/2)) {
+            c.size = want;
+            c.buf  = ggml_backend_buft_alloc_buffer(buft ? buft : ggml_backend_cpu_buffer_type(), want);
+            // a refused host buffer comes back as a plain one. Copying to that makes Vulkan wait in the middle of the graph,
+            // which breaks the graph; where waiting is allowed it is only slower
+            const bool plain = buft && c.buf && ggml_backend_buffer_get_type(c.buf) != buft;
+            if (c.buf && (!plain || (want == size && can_wait))) {
+                break;
+            }
+            ggml_backend_buffer_free(c.buf);
+            c.buf = nullptr;
+            GGML_ASSERT(want > size && "eval tap: the driver gives no host memory for the copies (use a smaller -ub, or LLAMA_COLLECT=stop)");
+        }
+        chunks.push_back(c);
+        put(v, (int) chunks.size() - 1, size);
+    }
+
+    void put(value & v, int c, size_t size) {
+        v.chunk = c;
+        v.data  = (char *) ggml_backend_buffer_get_base(chunks[c].buf) + chunks[c].used;
+        chunks[c].used += size;
+        chunks[c].live++;
+    }
+
+    // give the callback every node whose values are all here (the backend has been waited for), in graph order
+    void hand_over() {
+        for (size_t i = next_item; i < items.size(); i++) {
+            item & it = items[i];
+            for (const auto & p : it.vals) {
+                if (values[p.second].state == WAITING) {
+                    return;
+                }
+            }
+            ggml_tensor t = *it.t;
+            t.buffer = nullptr;
+            t.data   = nullptr;
+            ggml_tensor src[GGML_MAX_SRC];
+            for (int s = 0; s < GGML_MAX_SRC; s++) {
+                // the shape, type and name of every source stay readable; the value only where it was copied
+                if (it.t->src[s]) {
+                    src[s]   = *it.t->src[s];
+                    t.src[s] = &src[s];
+                    src[s].buffer = nullptr;
+                    src[s].data   = nullptr;
+                }
+            }
+            for (const auto & p : it.vals) {
+                value & v = values[p.second];
+                if (v.state == COPIED) {
+                    ggml_tensor & x = p.first == 0 ? t : src[p.first - 1];
+                    x.view_src  = nullptr;
+                    x.view_offs = 0;
+                    x.extra     = nullptr;
+                    x.buffer    = chunks[v.chunk].buf;
+                    x.data      = v.data;
+                }
+            }
+            if (!stopped && !cb(&t, false, cb_data)) {
+                stopped = true;
+            }
+            for (const auto & p : it.vals) {
+                value & v = values[p.second];
+                if (--v.users == 0 && v.state == COPIED) {
+                    chunks[v.chunk].live--;
+                }
+            }
+            next_item = i + 1;
+        }
+    }
+};
+
 struct ggml_backend_sched {
     bool is_reset; // true if the scheduler has been reset since the last graph split
     bool is_alloc;
@@ -1253,6 +1550,7 @@ struct ggml_backend_sched {
 
     ggml_backend_sched_eval_callback callback_eval;
     void * callback_eval_user_data;
+    struct ggml_sched_tap * tap; // Lamplight 0549
 
     ggml_backend_sched_copy_callback callback_copy;
     void * callback_copy_user_data;
@@ -2420,7 +2718,17 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             }
         }
 
-        if (!sched->callback_eval) {
+        if (sched->callback_eval && sched->tap) {
+            // Lamplight 0549: the graph whole, the wanted values copied out beside it
+            sched->tap->begin(split_backend, &split->graph, sched->callback_eval, sched->callback_eval_user_data);
+            split->graph.tap = sched->tap;
+            enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
+            split->graph.tap = NULL;
+            sched->tap->end(split_backend, ec == GGML_STATUS_SUCCESS);
+            if (ec != GGML_STATUS_SUCCESS) {
+                return ec;
+            }
+        } else if (!sched->callback_eval) {
             enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
             if (ec != GGML_STATUS_SUCCESS) {
                 return ec;
@@ -2707,6 +3015,7 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
     free(sched->context_buffer);
     free(sched->graph.nodes);
     free(sched->graph.leafs);
+    delete sched->tap;
     free(sched);
 }
 
@@ -2814,6 +3123,42 @@ void ggml_backend_sched_set_eval_callback(ggml_backend_sched_t sched, ggml_backe
     GGML_ASSERT(sched);
     sched->callback_eval = callback;
     sched->callback_eval_user_data = user_data;
+}
+
+bool ggml_backend_sched_set_eval_tap(ggml_backend_sched_t sched, uint32_t what) {
+    GGML_ASSERT(sched);
+    if (sched->tap && sched->tap->what == what) {
+        return true;
+    }
+    delete sched->tap;
+    sched->tap = NULL;
+    if (what == 0) {
+        return true;
+    }
+    for (int i = 0; i < sched->n_backends; i++) {
+        ggml_backend_dev_t dev = ggml_backend_get_device(sched->backends[i]);
+        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : NULL;
+        if (!reg || !ggml_backend_reg_get_proc_address(reg, GGML_GRAPH_TAP_PROC)) {
+            return false;
+        }
+        // the copies need host memory that the card writes by itself
+        ggml_backend_buffer_type_t buft = ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU ? NULL : ggml_backend_dev_host_buffer_type(dev);
+        if (buft) {
+            ggml_backend_buffer_t probe = ggml_backend_buft_alloc_buffer(buft, 1 << 20);
+            const bool pinned = probe && ggml_backend_buffer_get_type(probe) == buft;
+            ggml_backend_buffer_free(probe);
+            if (!pinned) {
+                return false;
+            }
+        }
+    }
+    sched->tap = new ggml_sched_tap(what);
+    return true;
+}
+
+int64_t ggml_backend_sched_get_eval_tap_hidden(ggml_backend_sched_t sched) {
+    GGML_ASSERT(sched);
+    return sched->tap ? sched->tap->n_hidden : 0;
 }
 
 void ggml_backend_sched_set_copy_callback(ggml_backend_sched_t sched, ggml_backend_sched_copy_callback callback, void * user_data) {

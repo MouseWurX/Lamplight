@@ -3777,6 +3777,17 @@ static int ggml_cpu_try_fuse_ops(
     return 0;
 }
 
+// Lamplight 0549 eval-tap: one thread hands the finished step over while the others wait
+static void ggml_cpu_tap(struct ggml_compute_state * state, const struct ggml_cgraph * cgraph, int first, int count) {
+    if (cgraph->tap == NULL) {
+        return;
+    }
+    if (state->ith == 0) {
+        cgraph->tap->done(cgraph->tap, NULL, cgraph, first, count, true);
+    }
+    ggml_barrier(state->threadpool);
+}
+
 static thread_ret_t ggml_graph_compute_thread(void * data) {
     struct ggml_compute_state * state = (struct ggml_compute_state *) data;
     struct ggml_threadpool    * tp    = state->threadpool;
@@ -3810,6 +3821,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
 
         if (ggml_op_is_empty(node->op)) {
             // skip NOPs
+            ggml_cpu_tap(state, cgraph, node_n, 1);
             continue;
         }
 
@@ -3817,6 +3829,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             continue;
         }
 
+        const int tap_first = node_n; // Lamplight 0549
         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
         // Try fused ops, fall back to normal compute
         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
@@ -3832,7 +3845,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             tp->ec    = GGML_STATUS_ABORTED;
         }
 
-        if (node_n + 1 < cgraph->n_nodes) {
+        if (cgraph->tap) {
+            ggml_barrier(state->threadpool); // every thread's part of the result is written
+            ggml_cpu_tap(state, cgraph, tap_first, node_n + 1 - tap_first);
+        } else if (node_n + 1 < cgraph->n_nodes) {
             ggml_barrier(state->threadpool);
         }
     }

@@ -1929,7 +1929,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Tests:** `lamplight/tests/guppi.py` 0520 row; npc Nano Vulkan check.
 
 ### 0527-moe-focus: learn which experts matter, then stop streaming the others
-- **Where:** `src/llama-moe-focus.{h,cpp}` (counters on the card, the choice `llama_moe_focus_decide`, saving); `src/llama-graph.cpp` `build_moe_ffn` (the bias on the picks right before "select top n_group_used expert groups"; `build_moe_focus_counts` after `ffn_moe_weighted`) and `can_reuse` in `src/llama-graph.h`; `src/llama-context.cpp` (made after the MoE cache, `sched_reserve`, the start of `process_ubatch` and after its `graph_compute`); `src/llama-moe-cache.cpp` `focus_place`, `focus_resident`, `focus_swap`, `rc_fill`, `lru.home` in `victim`, `rc_class::stay` in `rc_victim`; `src/models/nemochonk.cpp` (no route-ahead 0351 while experts are stopped); `include/llama.h` `llama_moe_focus_get`, shown in `/context`'s GUPPI part (`focus`) by `tools/server/server-context.cpp`.
+- **Where:** `src/llama-moe-focus.{h,cpp}` (counters on the card, the choice `llama_moe_focus_decide`, saving); `src/llama-graph.cpp` `build_moe_ffn` (the bias on the picks right before "select top n_group_used expert groups"; `build_moe_focus_counts` after `ffn_moe_out`, 0548) and `can_reuse` in `src/llama-graph.h`; `src/llama-context.cpp` (made after the MoE cache, `sched_reserve`, the start of `process_ubatch` and after its `graph_compute`); `src/llama-moe-cache.cpp` `focus_place`, `focus_resident`, `focus_swap`, `rc_fill`, `lru.home` in `victim`, `rc_class::stay` in `rc_victim`; `src/models/nemochonk.cpp` (no route-ahead 0351 while experts are stopped); `include/llama.h` `llama_moe_focus_get`, shown in `/context`'s GUPPI part (`focus`) by `tools/server/server-context.cpp`.
 - **Key:** `LLAMA_MOE_FOCUS=1` (off by default), `_LEARN`, `_EVERY`, `_LOSS`, `_MARGIN`, `_READ_MARGIN`, `_RESIDENT_MIB`, `_SAVE`. **Words:** the same while learning and with `_LOSS=0`; else changed (Turbo only).
 - **Re-check on rebase:** how `build_moe_ffn` makes `selection_probs` for each gating function (a new one needs its own bias), the MoE cache's victim pick, and that the counters' graph (measuring or not, stopping or not) is part of graph reuse.
 - **Tests:** `lamplight/tests/moe-focus.py` (`FOCUS_DEV=Vulkan0`, `LT_BIN` for another build); `moe-ram-cache.py`, `moe-drive.py`, `moe-drive-standin.py`, `moe-cache-lfru.py`, `moe-learn.py` for the cache it edits.
@@ -1952,6 +1952,11 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Hooks:** `common/common.cpp` (`llama_moe_focus_pause` around the warm-up), `src/llama-context.cpp` `process_ubatch` (paused: no measuring, no stopping, no `after()`), `include/llama.h`.
 - **Rebase:** both pause calls must stay around every warm-up decode.
 - **Tests:** `lamplight/tests/moe-focus.py`.
+
+### 0548-focus-same-words: the count leaves the merged kernels merged
+- **Hooks:** `src/llama-graph.cpp` `build_moe_ffn` (`router_weights` before the dials, `experts_raw` before the weighting, the call after `ffn_moe_out`) and `build_moe_focus_counts`; `src/llama-moe-focus.h` `on_vulkan`.
+- **Re-check on rebase:** what a card merges around the experts: `ggml_cuda_topk_moe_fusion`, `ggml_cuda_match_moe_weighted_reduction`, Vulkan's `TOPK_MOE_*` and `MUL_MAT_ID_MUL`. The count may read only what such a kernel reads or writes, never what lies inside it.
+- **Tests:** `lamplight/tests/moe-focus.py` (0548 row, Vulkan: the merged kernels are counted). CUDA: a run with `LLAMA_MOE_FOCUS_LEARN=1000000000` must write a plain run's words.
 
 ### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
 - **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).
@@ -1998,6 +2003,49 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 ### 0537-guppi-guesser-share: no guesser file when most experts can't be on the card
 - **Where:** `tools/server/server-guppi.cpp`, right before 0526's block (clears `p.speculative.types` and `p.speculative.draft.mparams`, measures again).
 - **Tests:** `lamplight/tests/dsv41-guppi.py` (0537 rows).
+
+### 0561-android-build, 0562-iphone-build: Lamplight for phones (no engine change)
+- **Where:** `lamplight/ci/android-build.sh`, `lamplight/ci/ios-build.sh`, `.github/workflows/lamplight-phones.yml`, `lamplight/tests/phone-build.py`.
+- **How an app uses it:** compile `llama.cpp/` with the script's `app` settings. Loops are a model setting: `llama_model_params.kv_overrides` with `dory2.num_loops` (int, 2 is NVIDIA's advice; the file says 4).
+- **Settings that matter:** `GGML_NATIVE=OFF`; `GGML_BACKEND_DL=ON` with `GGML_CPU_ALL_VARIANTS=ON` (`ggml/src/CMakeLists.txt`, `android_armv*`: the app picks the best `libggml-cpu-*.so` for the chip when it starts; a build with one plain armv8 `ggml-cpu` lacks the dot-product and i8mm kernels); `GGML_OPENMP=OFF`; `LLAMA_BUILD_APP=OFF` (without the tools the command-line app does not compile: no `build-info.h`); `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`.
+- **Chat memory of Dory 2.0 at 2 loops:** 36 KB a word per_loop, 24 KB last_loop (4,096 words: 144 and 96 MiB), plus 30 MiB of state. `last_loop` works, but read in steps of 32 its odds sit at KLD 0.011 from per_loop's, about as far as the 2.4 GB file is from the full one.
+- **The check's limit:** one PC scores KLD 0.0031 against itself with `--no-repack` on the 2.4 GB file, so the phone build is held to twice that control, not to a fixed number.
+- **File type:** `ggml-cpu/repack.cpp` has grouped arm kernels for Q4_K, Q5_K and Q6_K but none for IQ4_XS, so Q4_K_M reads 1.5 times as fast on arm.
+- **Metal:** refuses the 64 x 32 delta-net state (`ggml-metal-device.m`), so that step runs on the processor. GitHub's Mac can't check Metal: its virtual graphics reports `simdgroup reduction = false` and `simdgroup matrix mul. = false`, so `ggml-metal-device.m` refuses nearly every step (`test-backend-ops -o GATED_DELTA_NET` runs 0 tests there) and the odds check with `-ngl 99` says little about Metal.
+- **Re-check on rebase:** the variant names in `ggml/src/CMakeLists.txt`.
+
+### 0550-nemotron-l-out: `l_out` and the control vector after every Nemotron-H layer
+- **Where:** `src/models/nemotron-h.cpp`, the layer loop after the residual add (`build_cvec`, `cb "l_out"`); both taken out of `build_ffn_layer`.
+- **Words:** unchanged without a control vector. **Key:** none (a fix).
+- **Re-check on rebase:** upstream has both at the end of `build_ffn_layer`.
+- **Tests:** `lamplight/tests/nemotron-l-out.py`.
+
+### 0549-eval-tap: collect values beside a normal run, without stopping it
+- **Why:** the eval callback cuts the graph at every wanted node, so merged kernels run apart and round differently.
+- **Hook:** `ggml/src/ggml-impl.h` `struct ggml_graph_tap` and `ggml_cgraph::tap` (last field; both initialisers in `ggml.c`). A backend that supports it answers the proc address `GGML_GRAPH_TAP_PROC` and calls `tap->done(tap, backend, cgraph, first, count, can_wait)` after every step it queues (a node, or all nodes of a merged kernel).
+- **Scheduler:** `ggml/src/ggml-backend.cpp` `ggml_sched_tap` (which values are wanted, `written()` = is it in memory after a merged step, host memory chunks, `hand_over()` to the callback); the tap branch in `ggml_backend_sched_compute_splits`; `ggml_backend_sched_set_eval_tap`, `..._get_eval_tap_hidden`.
+- **CUDA:** `ggml-cuda.cu` `ggml_cuda_graph_evaluate_and_capture` (`tap_done` after views, merged steps and single nodes); no captured CUDA graph with a tap. **Vulkan:** `ggml-vulkan.cpp` graph loop (after each step, then `ggml_vk_sync_buffers`), no replay with a tap, `in_tap` guards the copy path that waits. **Processor:** `ggml-cpu.c` `ggml_cpu_tap`.
+- **llama:** `llama_set_eval_tap`, `llama_get_eval_tap_hidden`; `src/llama-context.cpp` `sched_set_eval` replaces every direct call that sets the scheduler's callback; `common/common.cpp` `common_collect_tap`.
+- **Tools:** `tools/imatrix/imatrix.cpp` (`IMATRIX_TAP`), `tools/act-dump/act-dump.cpp` (`on_tensor`, one-word steps in the decode loop), `tools/cvector-generator/cvector-generator.cpp`.
+- **Keys:** `LLAMA_COLLECT=stop`, `LLAMA_EVAL_TAP_MIB`.
+- **Words:** a plain run's.
+- **Re-check on rebase:** a new way out of a backend's node loop that skips `done`; new places that set the scheduler's callback; positional initialisers of `ggml_cgraph`.
+- **Not moved over:** `tools/server/server-context.cpp` `server_expert_trace` in mass, neuron and head modes (still stops; the mass value is inside 0436's merged kernel in one-word steps), `mtmd` debug, `examples/eval-callback`.
+- **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
+
+### 0574-moe-drive-trim: the drive tier leaves no second copy of experts in RAM
+- **Where:** `src/llama-moe-cache.cpp`: `dt_on`, `dt_release` (experts in `rf_ring`, then the word table through `llama_trim_pages`), the inner-page check in `dr_resident`, `rc_take` (map pages go back after the copy), `rf_note` (a range pushed out of the full list goes back), `rp_tick` and `ram_cache_resize` (map pages before the cache is cut), a report line `map pages given back`.
+- **Key:** `LLAMA_MOE_DRIVE_TRIM`. Off, every path is the old one.
+- **Words:** unchanged: the same bytes, read from the file instead of its map.
+- **Watch:** on Windows `VirtualUnlock` over the whole word table (103 GiB for DeepSeek V4.1 Flash) has not been timed.
+- **Tests:** `lamplight/tests/moe-ram-cache.py` (0574 rows; `LAMPLIGHT_BIN` picks the build).
+
+### 0570-ckpt-fork: a context checkpoint where two prompts part
+- **Where:** `tools/server/server-context.cpp`: `server_slot::ckpt_fork_pos` (reset where the slot state becomes `SLOT_STATE_PROCESSING_PROMPT`); set right after the checkpoint search, before the invalid ones are erased (`n_prefix` against `n_past`); the prompt loop breaks there next to the user-message break; `is_fork` in the two `do_checkpoint` conditions.
+- **Key:** `LLAMA_CKPT_FORK` (`server_context_impl::ckpt_fork`). Only acts when a checkpoint restore gave back at least 96 tokens less than the shared prefix, so a brain that can go back to any token never gets one.
+- **Words:** a few change on a real card (npc, Qwen 4): the prompt is cut into other batches, as every checkpoint does.
+- **Re-check on rebase:** the names `n_prefix`, `do_checkpoint`, `near_prompt_end`.
+- **Tests:** `lamplight/tests/ckpt-fork.py`.
 
 ### 0547-guppi-drive-cpu-share: no processor share of the misses beside the drive tier
 - **Where:** `tools/server/server-guppi.cpp`, in the "experts don't fit free RAM" branch, right before 0350's drive tier block (sets `p.moe_cache_cpu_share` to 0, so 0362's thread cap applies too). The share itself: `src/llama-moe-cache.cpp` `cpu_share`, `cpu_share_q`.
@@ -2923,6 +2971,47 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** any new N-dependent choice in `ggml_vk_flash_attn` or `ggml_vk_should_use_mmvq`; matrix-vector shaders whose per-thread split depends on NUM_COLS (run `test-round-rows Vulkan0 --exact`).
 - **Tests:** `test-round-rows Vulkan0 --exact` (fails on any differing bit); `test-backend-ops` with the key on.
 
+### 0552-cuda-exact-rounds: a row's result does not depend on its round on NVIDIA cards (`GGML_CUDA_EXACT_ROUNDS=1`)
+- **Where:** `ggml/src/ggml-cuda/common.cuh` (`ggml_cuda_exact_rounds`, `_products`, `_unfuse`, `GGML_CUDA_EXACT_MAX_ROWS`, `exact_paused`); `fattn-common.cuh` (`ggml_cuda_fattn_exact_rounds`, `exact_split`: 256 K/V positions a block) and `fattn.cu` (kernel and tile choice); `ggml-cuda.cu` (`ggml_cuda_exact_unfused` in every matrix-product fusion check and before 0434's groups, the row split at the top of `ggml_cuda_mul_mat` after the FLYX branch, `ggml_cuda_exact_ids_split` in `ggml_cuda_mul_mat_id` and `_needs_sync`, `ggml_backend_cuda_set_exact_rounds`); `mmvq.cu` `ggml_cuda_mmvq_exact_cols`; `src/llama-context.cpp` (a guesser's context pauses it); `src/llama-model-loader.cpp` (`g_head_may_pack`: the target's head may go in the FLYX buffer); `common/speculative.cpp` (`spec_exact_rows_cap`, 15 guesses).
+- **Key:** `GGML_CUDA_EXACT_ROUNDS=1`; parts: `GGML_CUDA_EXACT_PRODUCTS=0`, `GGML_CUDA_EXACT_UNFUSE=0`. Best with 0232 and 0233.
+- **Relies on:** `calc_nwarps` in `mmvq.cu` deciding the sum order (GB10 and rows of 4096 or less, the small_k kernels, take one row a launch); `ggml_cuda_should_use_mmq_few`.
+- **Re-check on rebase:** new matrix-product fusions (they need the `ggml_cuda_exact_unfused` check), new choices by row count in `fattn.cu`, `mmvq.cu`, `mmid.cu`; new guesser architectures in the `llama-context.cpp` list.
+- **Tests:** `test-round-rows CUDA0 --exact`; `lamplight/tests/round-graph.cpp` (build line in its first comment).
+
+### 0553-vk-exact-8bit: 0243 for 8-bit activations and the norm fusion (`GGML_VK_EXACT_ROUNDS=1`)
+- **Where:** `ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp` (spec constant 4 `EXACT_SUMS`) and `mul_mat_vecq_funcs.glsl` (`mmvq_add_dot_product`, `mul_q8_1`: explicit fma chains under it); `ggml/src/ggml-vulkan/ggml-vulkan.cpp` (`exact_ids` for the MMVQ pipelines; the ADD + RMS_NORM merge skipped under `ggml_vk_exact_rounds()`).
+- **Key:** `GGML_VK_EXACT_ROUNDS=1`.
+- **Re-check on rebase:** a new type in `mul_mat_vecq_funcs.glsl` needs its `EXACT_SUMS` branch; new fusions that fire for one row only.
+- **Tests:** `test-round-rows Vulkan0 --exact`; `test-backend-ops -o MUL_MAT` with the key on and off.
+
+### 0554-vk-rounds-q8: 8-bit activations for IQ2 and IQ3 rounds (`GGML_VK_ROUNDS_Q8=1`)
+- **Where:** new `ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_iq23.comp`; `vulkan-shaders-gen.cpp` (`is_iq23_quant`, `arr_dmmv_<type>_q8_1_f32_*`); `ggml/src/ggml-vulkan/ggml-vulkan.cpp` (`ggml_vk_rounds_q8`, `ggml_vk_should_use_mmvq` before 0244's table, the five pipelines beside the other MMVQ ones, the Q8_1 type list in `ggml_vk_get_dequantize_mul_mat_vec`).
+- **Key:** `GGML_VK_ROUNDS_Q8=1`; `GGML_VK_FORCE_MMVQ` and `GGML_VK_DISABLE_MMVQ` win.
+- **Relies on:** the grids in `types.glsl` (`iq2xxs_grid`, `iq3s_grid` ...), `block_q8_1_x4`, `reduce_result` in `mul_mat_vec_base.glsl`. A shader compiler without `GL_EXT_integer_dot_product` (Ubuntu 24.04's glslc) builds none of the 8-bit shaders and tests pass without running them: look for "GL_EXT_integer_dot_product supported" in the configure log.
+- **Re-check on rebase:** upstream adding its own IQ2/IQ3 MMVQ shaders (drop ours if they win); no expert (`_id`) version here.
+- **Tests:** `test-round-rows Vulkan0 --exact -v` (the "row 0 alone" line changes with the key), `test-backend-ops test|perf -o MUL_MAT`.
+
+### 0555-guppi-dense-rounds: GUPPI turns the exact rounds on for dense brains with a DFlash guesser (CUDA 0552 + 0232 + 0233; Vulkan 0243 + 0554)
+- **Where:** `tools/server/server-guppi.cpp`, `guppi_plan_load`, after the share-work block (0466).
+- **Key:** `LLAMA_GUPPI_ROUNDS=0` off, `=1` for every guesser; a hand-set key of the three wins.
+- **Relies on:** the keys being read once, at the first tensor placed or product run (CUDA) or when the card is made (Vulkan, `ggml_backend_vk_device_made`), so the block must stay before the picture reader's and GUPPI's first measure.
+- **Tests:** `lamplight/tests/guppi.py` (0555 lines).
+
+### 0567-guppi-lean-guesser: a DFlash guesser takes less of the card (`LLAMA_GUPPI_GUESSER_LEAN=0` off)
+- **Where:** `tools/server/server-guppi.cpp`, `guppi_plan_load`: after 0555's block (`guesser_lean`: draft `n_ubatch` 256, `n_batch` no longer than the step, `LLAMA_SHARE_COMPUTE_BUFFERS`), the step loop (`step_chat_min`), and 0555's CUDA branch (`LLAMA_GUPPI_ROUNDS_SPARE_MIB`). `ggml-vulkan.cpp` `ggml_vk_mem_trace_graph`: rows in the trace's keys.
+- **Relies on:** `llama_context::layer_inp_dev_alloc` sizing its buffer by `n_batch`; the DFlash `process` in `common/speculative.cpp` splitting by the guesser's own `n_ubatch`; 0466's rule that a guesser shares only what fits.
+- **Tests:** `lamplight/tests/dflash-split.py` part 4; `lamplight/tests/guppi.py`.
+
+### 0568-dflash-rows-early: the rows kept for a DFlash guesser are copied as soon as they exist (`LLAMA_DFLASH_ROWS_EARLY=1`, GUPPI sets it with 0567)
+- **Where:** `src/llama-graph.cpp` `llm_graph_result::rows_early` (moves the `SET_ROWS` groups `build_layer_inp_dev` adds) and `llama_dflash_rows_early`; `src/llama-model.cpp` `llama_model::build_graph` calls it; `src/llama-context.cpp` `sched_reserve` (`layer_inp_changed`: only the graphs go), `set_embeddings_layer_inp`, `set_embeddings_layer_inp_dev`; `tools/server/server-guppi.cpp`, 0567's block.
+- **Relies on:** `build_layer_inp_dev` adding one view, reshape and `SET_ROWS` per tapped layer, after the rest of the graph; `t_layer_inp[il]` being the tapped node; the scheduler growing its buffers by itself if a graph still needs more.
+- **Tests:** `lamplight/tests/dflash-split.py`.
+
+### 0569-vk-keep-home: tell the Vulkan driver what to keep on the card (`GGML_VK_KEEP_HOME=1`)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: `ggml_vk_keep_home`, called at the end of `ggml_backend_vk_graph_compute`; the extensions in `ggml_vk_get_device` (`keep_home`); `ggml_vk_mem_trace_usage` (budget). `ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer` (trace line). `ggml-vulkan-types.h` `vk_buffer_struct::home_priority`.
+- **Relies on:** the scheduler marking its buffers `GGML_BACKEND_BUFFER_USAGE_COMPUTE`; upstream's `memory_priority` (`GGML_VK_ENABLE_MEMORY_PRIORITY`, one priority for all).
+- **Tests:** `lamplight/tests/dflash-split.py` with the key on.
+
 ### 0244-vk-tuning-tables: per-card Vulkan tuning tables (`GGML_VK_TUNING=<file>`)
 - **Why:** FLYX (enwove/flyx, Apache-2.0) keeps measured kernel choices per card (`variants/<arch>/tables/<sku>.toml`, written by `cuda_bench tune`; +4.4% plain on the 5070 Ti per its notes). ggml-vulkan's equivalents are guesses by vendor.
 - **How:** new header `ggml-vulkan-tuning.h` (parser, no new dependency); `vk_device_struct::tuning` loaded at device init from `GGML_VK_TUNING` for sections whose `device =` is part of the card's name. Hooks: `ggml_vk_should_use_mmvq` (after FORCE/DISABLE and exact rounds, before the guesses), both matrix-vector workgroup heuristics (`dmmv_wg`), `ggml_vk_mul_mat_vec_max_cols` (`round_rows`, after `GGML_VK_ROUND_ROWS`). `lamplight/tools/vk-tune.py` times choices with `test-backend-ops perf`.
@@ -3000,7 +3089,7 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 ### 0327-act-experts: what each expert really sees, per layer and per expert files (lab only, off)
 - **Why:** Bob's ask (handoffs #35 item 1): real expert inputs and outputs for training heal adapters (0326).
 - **Graph:** `build_moe_ffn` names the reshaped expert input `ffn_moe_in` (`cb`), right before `weight_before_ffn`. Nothing else in the engine changes.
-- **Tool:** `tools/act-dump/act-dump.cpp`: `--act-tensors` (stream, in, act, out, experts), `--act-step`. The eval callback (`on_tensor` -> `ex_wanted` / `on_expert_tensor`) reads, per asked layer and step, `ffn_moe_topk`, the last `ffn_moe_weights*` tensor, `ffn_moe_in`, the activation feeding the down projection (`is_moe_act`: swiglu, swiglu_limited, silu, situ, geglu, gelu, swiglu_oai, reglu, relu, relu_sqr) and `ffn_moe_down`; at `ffn_moe_down` (`ex_emit`) every (token, pick) row goes to that expert's buffer, appended to its files by `ex_flush` every 256 MiB and at the end. A second `ffn_moe_down` in one step (a processor share) stops the tool.
+- **Tool:** `tools/act-dump/act-dump.cpp`: `--act-tensors` (stream, in, act, out, experts), `--act-step`. The eval callback (`on_tensor` -> `ex_wanted` / `on_expert_tensor`) reads, per asked layer and step, `ffn_moe_topk`, the last `ffn_moe_weights*` tensor (since 0549 the normalised one too), `ffn_moe_in`, the activation feeding the down projection (`is_moe_act`: swiglu, swiglu_limited, silu, situ, geglu, gelu, swiglu_oai, reglu, relu, relu_sqr) and `ffn_moe_down`; at `ffn_moe_down` (`ex_emit`) every (token, pick) row goes to that expert's buffer, appended to its files by `ex_flush` every 256 MiB and at the end. A second `ffn_moe_down` in one step (a processor share) stops the tool.
 - **Re-check on rebase:** the `cb` names in `build_moe_ffn` (topk, weights*, the activation names, `ffn_moe_down`); a new activation needs its name in `is_moe_act`.
 - **Tests:** `lamplight/tests/act-experts.py`; `lamplight/tests/live-cvec.py` (the stream part).
 
@@ -3246,6 +3335,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** any new read of a host tensor's mapped bytes in the MoE cache (grep `w->data` and `ggml_backend_tensor_set` with a weight as source) needs `llama_grow_wait_ptr`; any new feature that reads experts outside the cache belongs in `grow_served`'s refusals; `load_all_data`'s tensor order and branches.
 - **Tests:** `lamplight/tests/grow-load.py <tree built with GGML_RPC=ON>` (20 of 20 again Dec 26 after the update, with GUPPI off in its rows; Dec 7, cloud CPU + ggml-rpc-server stand-in card, a slow local web server): 20 of 20. Real card, real link and Windows: unproven in our lab, as we have yet to test. Real-card bench: `lamplight/bench/grow-load/` (`Standin-Runs: kit:grow-load` on a stand-in request: plain download then full load vs grow-load, Qwen4-35B-A3B UD-Q4_K_XL, words compared).
 - **Open work:** `handoffs/grow-load.md`.
+
+### 0566-release-lab-tools: the downloads carry llama-imatrix and llama-act-dump
+- **Where:** `.github/workflows/lamplight.yml` (Windows build targets and Pack, Linux Pack) and `lamplight/ci/linux-build.sh` (`cpu` targets): `llama-imatrix` and `llama-act-dump` are built in the main (shared, backends loaded at run time) build and packed beside `llama-cvector-generator`.
+- **Words:** no engine change.
+- **Re-check on rebase:** both tools must keep to the public headers (`llama.h`, `common.h`, `ggml-backend.h`): the Windows build links them against `llama.dll` (see 0507).
+- **Tests:** the release build; a download must list both files.
 
 ## Removed patches
 

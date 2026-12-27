@@ -2689,3 +2689,18 @@ void common_prompt_checkpoint::clear_dft() {
     data_dft.clear();
     data_spec.clear();
 }
+
+// Lamplight 0549 eval-tap
+bool common_collect_tap(llama_context * ctx, uint32_t what, const char * tool) {
+    const char * v = getenv("LLAMA_COLLECT");
+    if (v && strcmp(v, "stop") == 0) {
+        LOG_INF("%s: collecting with stops (LLAMA_COLLECT=stop): merged kernels run apart, values round differently from a normal run\n", tool);
+        return false;
+    }
+    if (!llama_set_eval_tap(ctx, what)) {
+        LOG_WRN("%s: a backend here can't copy values out of a running graph: collecting with stops, values round differently from a normal run\n", tool);
+        return false;
+    }
+    LOG_INF("%s: collecting beside a normal run (Lamplight 0549), no stops\n", tool);
+    return true;
+}

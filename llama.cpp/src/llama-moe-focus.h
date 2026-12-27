@@ -71,6 +71,8 @@ public:
     ggml_tensor * want(int32_t il) const { return layers[il].want; }
     // F32 [2, n_expert]: of the picks measured, the sum of the squared weight and of the part of the answer
     ggml_tensor * got(int32_t il) const { return layers[il].got; }
+    // Lamplight 0548: which kernels the card of this layer merges decides what the count may read
+    bool on_vulkan(int32_t il) const { return layers[il].vulkan; }
 
     // the cache was made again (another size)
     void set_cache(llama_moe_cache * c) { cache = c; }
@@ -115,6 +117,7 @@ private:
         std::vector<uint8_t> state_read; // in reading steps
         size_t  bytes = 0;
         int32_t n_min = 0;
+        bool    vulkan = false;
     };
 
     void collect(double * lost); // reads the counters and clears them

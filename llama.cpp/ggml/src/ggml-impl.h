@@ -373,6 +373,21 @@ struct ggml_cgraph {
     // an optional identifier that can be utilized to recognize same graphs if two non-zero values match
     // a value of 0 means it is not set and should be ignored
     uint64_t uid;
+
+    // Lamplight 0549: set by the scheduler for one compute (see ggml_backend_sched_set_eval_tap), NULL otherwise
+    struct ggml_graph_tap * tap;
+};
+
+// Lamplight 0549 eval-tap: a backend that sees cgraph->tap calls done() after every step it runs, a step being the nodes
+// [first, first + count) that one kernel (or one fused group) computed, views and no-ops included. done() may queue reads
+// of the step's results on the backend, so it must be called before anything later in the graph is queued. can_wait: done()
+// may also wait for the backend at this point. A backend with a tap computes the graph itself: no captured graph is replayed.
+// Backends that do this answer to GGML_GRAPH_TAP_PROC in get_proc_address.
+#define GGML_GRAPH_TAP_PROC "ggml_backend_graph_tap"
+struct ggml_backend;
+struct ggml_graph_tap {
+    // returns the number of reads it queued
+    int (*done)(struct ggml_graph_tap * tap, struct ggml_backend * backend, const struct ggml_cgraph * cgraph, int first, int count, bool can_wait);
 };
 
 // returns a slice of cgraph with nodes [i0, i1)

@@ -26,6 +26,7 @@
 #   (0476) with the whole brain on the card, Vulkan keeps LLAMA_GUPPI_VK_WHOLE_SPARE_MIB (512) more free (0 off);
 #   Vulkan driver share (0392): once in, the spare held for it goes back to the expert cache (LLAMA_GUPPI_VK_DRIVER_GIVE=0 off);
 #   picture reader (0353): its card memory comes off the room the plan sizes in (LLAMA_GUPPI_MMPROJ=0 off);
+#   (0555) a dense brain with a guesser on CUDA gets the exact, once-read rounds (LLAMA_GUPPI_ROUNDS=0 off);
 #   (0361) a dense brain that doesn't fit beside it sends the reader to RAM (LLAMA_GUPPI_MMPROJ_RAM=0 off);
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
@@ -873,6 +874,19 @@ try:
     check('0361: LLAMA_GUPPI_MMPROJ_RAM=0 keeps the reader on the card', not pdo.get('mmproj_ram') and pdo.get('mmproj_mib') == 5000, pdo)
     pds, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_MMPROJ_MIB': '8'}, model=dense)
     check('0361: a reader that fits beside the brain stays on the card', not pds.get('mmproj_ram') and pds.get('mmproj_mib') == 8, pds)
+    # ---- 0555: a dense brain with a guesser on CUDA or Vulkan checks its guesses with exact, once-read rounds ----
+    def rounds(pl): return any('one weight read a round' in n for n in pl.get('notes', []))
+    cu5, gs = {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA', 'LLAMA_GUPPI_ROUNDS': '1'}, ['-np', '1', '-md', dense, '--spec-type', 'draft-simple']
+    pr1, _ = plan_at(4_000_000, cu5, gs, model=dense)
+    check('0555: a dense brain with a guesser on CUDA gets the three round keys', rounds(pr1), pr1)
+    pr2, _ = plan_at(4_000_000, {**cu5, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'}, gs, model=dense)
+    check('0555: and on Vulkan with 3 guesses, with 8-bit activations', rounds(pr2) and any('8-bit activations' in n for n in pr2.get('notes', [])), pr2)
+    for why, env5, ex5, br5 in (('no guesser', cu5, ['-np', '1'], dense), ('a brain with experts', cu5, gs, None),
+                                ('a guesser not measured yet', {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}, gs, dense),
+                                ('Vulkan and 7 guesses', {**cu5, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'}, [*gs, '--spec-draft-n-max', '7'], dense),
+                                ('a hand-set key', {**cu5, 'GGML_CUDA_FLYX_ROUNDS': '0'}, gs, dense)):
+        prn, _ = plan_at(4_000_000, env5, ex5, model=br5)
+        check('0555: not with ' + why, bool(prn) and not rounds(prn), prn)
     # ---- weights first (rival bench, Dec 6: gpt-oss-20b kept its native chat at f16 with the experts in RAM on 16 GB) ----
     if home_at:
         plf, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '0'})

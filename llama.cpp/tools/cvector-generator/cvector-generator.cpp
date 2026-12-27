@@ -448,6 +448,10 @@ static bool cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
     if (ask) {
         return il >= 0 && il < (int) cb_data->pos_rows.size();
     }
+    if (il >= 0 && t->buffer == nullptr) { // Lamplight 0549
+        fprintf(stderr, "%s: %s exists only inside a merged kernel; collect with LLAMA_COLLECT=stop\n", __func__, t->name);
+        exit(1);
+    }
     if (il >= 0) {
         cb_data->save_layer(t, il, wide);
     }
@@ -541,6 +545,8 @@ int main(int argc, char ** argv) {
 
     auto * model = llama_init->model();
     auto * ctx   = llama_init->context();
+
+    common_collect_tap(ctx, GGML_EVAL_TAP_NODE, __func__); // Lamplight 0549
 
     // int n_ctx = llama_n_ctx(ctx);
     int n_layers = llama_model_n_layer(model);

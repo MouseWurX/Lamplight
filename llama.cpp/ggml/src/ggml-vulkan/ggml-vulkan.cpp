@@ -3547,26 +3547,34 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             if (device->integer_dot_product) {
                 const uint32_t subgroup_size_int = (device->vendor_id == VK_VENDOR_ID_INTEL && device->subgroup_size_control) ? device->subgroup_min_size : device->subgroup_size;
                 const uint32_t wg_size_subgroup_int = (w == DMMV_WG_SIZE_SUBGROUP) ? subgroup_size_int : (subgroup_size_int * 4);
+                const uint32_t exact_ids[2] = { ggml_vk_exact_rounds() ? 16u : 0u, ggml_vk_exact_rounds() ? 1u : 0u }; // 0553: spec constants 3 (unused here) and 4
 
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q2_0][i], "mul_mat_vec_q2_0_q8_1_f32", arr_dmmv_q2_0_q8_1_f32_len[reduc], arr_dmmv_q2_0_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(2*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(2*rm_kq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q2_0][i], "mul_mat_vec_q2_0_q8_1_f32", arr_dmmv_q2_0_q8_1_f32_len[reduc], arr_dmmv_q2_0_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(2*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(2*rm_kq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_PTQ1_0][i], "mul_mat_vec_ptq1_0_q8_1_f32", arr_dmmv_ptq1_0_q8_1_f32_len[reduc], arr_dmmv_ptq1_0_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {4*rm_kq_int, 1, 1}, {wg_size_subgroup_int, 4*rm_kq_int, i+1, 3}, 1, true, use_subgroups, subgroup_size_int);
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q4_0][i], "mul_mat_vec_q4_0_q8_1_f32", arr_dmmv_q4_0_q8_1_f32_len[reduc], arr_dmmv_q4_0_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q4_1][i], "mul_mat_vec_q4_1_q8_1_f32", arr_dmmv_q4_1_q8_1_f32_len[reduc], arr_dmmv_q4_1_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q5_0][i], "mul_mat_vec_q5_0_q8_1_f32", arr_dmmv_q5_0_q8_1_f32_len[reduc], arr_dmmv_q5_0_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q5_1][i], "mul_mat_vec_q5_1_q8_1_f32", arr_dmmv_q5_1_q8_1_f32_len[reduc], arr_dmmv_q5_1_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q8_0][i], "mul_mat_vec_q8_0_q8_1_f32", arr_dmmv_q8_0_q8_1_f32_len[reduc], arr_dmmv_q8_0_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q4_0][i], "mul_mat_vec_q4_0_q8_1_f32", arr_dmmv_q4_0_q8_1_f32_len[reduc], arr_dmmv_q4_0_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q4_1][i], "mul_mat_vec_q4_1_q8_1_f32", arr_dmmv_q4_1_q8_1_f32_len[reduc], arr_dmmv_q4_1_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q5_0][i], "mul_mat_vec_q5_0_q8_1_f32", arr_dmmv_q5_0_q8_1_f32_len[reduc], arr_dmmv_q5_0_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q5_1][i], "mul_mat_vec_q5_1_q8_1_f32", arr_dmmv_q5_1_q8_1_f32_len[reduc], arr_dmmv_q5_1_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q8_0][i], "mul_mat_vec_q8_0_q8_1_f32", arr_dmmv_q8_0_q8_1_f32_len[reduc], arr_dmmv_q8_0_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
 
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_MXFP4][i], "mul_mat_vec_mxfp4_q8_1_f32", arr_dmmv_mxfp4_q8_1_f32_len[reduc], arr_dmmv_mxfp4_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(2*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(2*rm_stdq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_MXFP4][i], "mul_mat_vec_mxfp4_q8_1_f32", arr_dmmv_mxfp4_q8_1_f32_len[reduc], arr_dmmv_mxfp4_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(2*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(2*rm_stdq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
 
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q2_K][i], "mul_mat_vec_q2_k_q8_1_f32", arr_dmmv_q2_k_q8_1_f32_len[reduc], arr_dmmv_q2_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(2*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(2*rm_kq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q3_K][i], "mul_mat_vec_q3_k_q8_1_f32", arr_dmmv_q3_k_q8_1_f32_len[reduc], arr_dmmv_q3_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_kq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q4_K][i], "mul_mat_vec_q4_k_q8_1_f32", arr_dmmv_q4_k_q8_1_f32_len[reduc], arr_dmmv_q4_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_kq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q5_K][i], "mul_mat_vec_q5_k_q8_1_f32", arr_dmmv_q5_k_q8_1_f32_len[reduc], arr_dmmv_q5_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_kq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q6_K][i], "mul_mat_vec_q6_k_q8_1_f32", arr_dmmv_q6_k_q8_1_f32_len[reduc], arr_dmmv_q6_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_kq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q2_K][i], "mul_mat_vec_q2_k_q8_1_f32", arr_dmmv_q2_k_q8_1_f32_len[reduc], arr_dmmv_q2_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(2*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(2*rm_kq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q3_K][i], "mul_mat_vec_q3_k_q8_1_f32", arr_dmmv_q3_k_q8_1_f32_len[reduc], arr_dmmv_q3_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_kq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q4_K][i], "mul_mat_vec_q4_k_q8_1_f32", arr_dmmv_q4_k_q8_1_f32_len[reduc], arr_dmmv_q4_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_kq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q5_K][i], "mul_mat_vec_q5_k_q8_1_f32", arr_dmmv_q5_k_q8_1_f32_len[reduc], arr_dmmv_q5_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_kq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q6_K][i], "mul_mat_vec_q6_k_q8_1_f32", arr_dmmv_q6_k_q8_1_f32_len[reduc], arr_dmmv_q6_k_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_kq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_kq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
 
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ1_S][i], "mul_mat_vec_iq1_s_q8_1_f32", arr_dmmv_iq1_s_q8_1_f32_len[reduc], arr_dmmv_iq1_s_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1*rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ1_M][i], "mul_mat_vec_iq1_m_q8_1_f32", arr_dmmv_iq1_m_q8_1_f32_len[reduc], arr_dmmv_iq1_m_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1*rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
-                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ4_XS][i], "mul_mat_vec_iq4_xs_q8_1_f32", arr_dmmv_iq4_xs_q8_1_f32_len[reduc], arr_dmmv_iq4_xs_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ1_S][i], "mul_mat_vec_iq1_s_q8_1_f32", arr_dmmv_iq1_s_q8_1_f32_len[reduc], arr_dmmv_iq1_s_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1*rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ1_M][i], "mul_mat_vec_iq1_m_q8_1_f32", arr_dmmv_iq1_m_q8_1_f32_len[reduc], arr_dmmv_iq1_m_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1*rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ4_XS][i], "mul_mat_vec_iq4_xs_q8_1_f32", arr_dmmv_iq4_xs_q8_1_f32_len[reduc], arr_dmmv_iq4_xs_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1, exact_ids[0], exact_ids[1]}, 1, true, use_subgroups, subgroup_size_int);
+
+                // Lamplight 0554: GGML_VK_ROUNDS_Q8
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ2_XXS][i], "mul_mat_vec_iq2_xxs_q8_1_f32", arr_dmmv_iq2_xxs_q8_1_f32_len[reduc], arr_dmmv_iq2_xxs_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ2_XS][i],  "mul_mat_vec_iq2_xs_q8_1_f32",  arr_dmmv_iq2_xs_q8_1_f32_len[reduc],  arr_dmmv_iq2_xs_q8_1_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ2_S][i],   "mul_mat_vec_iq2_s_q8_1_f32",   arr_dmmv_iq2_s_q8_1_f32_len[reduc],   arr_dmmv_iq2_s_q8_1_f32_data[reduc],   "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ3_XXS][i], "mul_mat_vec_iq3_xxs_q8_1_f32", arr_dmmv_iq3_xxs_q8_1_f32_len[reduc], arr_dmmv_iq3_xxs_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ3_S][i],   "mul_mat_vec_iq3_s_q8_1_f32",   arr_dmmv_iq3_s_q8_1_f32_len[reduc],   arr_dmmv_iq3_s_q8_1_f32_data[reduc],   "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
 
             }
 #endif // GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT
@@ -5033,6 +5041,8 @@ vk_device ggml_vk_get_device(size_t idx) {
         bool sm_builtins = false;
         bool amd_shader_core_properties2 = false;
         bool pipeline_robustness = false;
+        bool memory_priority_extension = false; // Lamplight 0569
+        bool pageable_extension = false;        // Lamplight 0569
         bool coopmat2_support = false;
         bool coopmat2_decode_vector_support = false;
         bool pipeline_executable_properties_support = false;
@@ -5109,9 +5119,12 @@ vk_device ggml_vk_get_device(size_t idx) {
             } else if (strcmp("VK_KHR_workgroup_memory_explicit_layout", properties.extensionName) == 0) {
                 workgroup_memory_explicit_layout_support = true;
 #endif
-            } else if (strcmp("VK_EXT_memory_priority", properties.extensionName) == 0 &&
-                       getenv("GGML_VK_ENABLE_MEMORY_PRIORITY")) {
-                device->memory_priority = true;
+            } else if (strcmp("VK_EXT_memory_priority", properties.extensionName) == 0) {
+                memory_priority_extension = true;
+#if defined(VK_EXT_pageable_device_local_memory)
+            } else if (strcmp("VK_EXT_pageable_device_local_memory", properties.extensionName) == 0) {
+                pageable_extension = true;
+#endif
             } else if (strcmp("VK_EXT_external_memory_host", properties.extensionName) == 0) {
                 device->external_memory_host = true;
             } else if (strcmp("VK_KHR_external_semaphore_fd", properties.extensionName) == 0) {
@@ -5288,7 +5301,10 @@ vk_device ggml_vk_get_device(size_t idx) {
             device->coopmat_support = false;
         }
 
-        device->integer_dot_signed = shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated;
+        // Lamplight 0553: GGML_VK_SLOW_INT_DOT=1 (a test key) takes the dot where it is not accelerated too, so software
+        // Vulkan can run the 8-bit activation (MMVQ) shaders
+        device->integer_dot_signed = shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated ||
+                                     (getenv("GGML_VK_SLOW_INT_DOT") != nullptr && atoi(getenv("GGML_VK_SLOW_INT_DOT")) != 0);
         // Lamplight 0131 (upstream #31045): integer MMQ through the mixed-signedness dot only with GGML_VK_MIXED_DOT=1
         // (off unless set; it changes numbers on cards that accelerate only that dot, not on ones with the signed dot)
         device->integer_dot_mixed = shader_integer_dot_product_props.integerDotProduct4x8BitPackedMixedSignednessAccelerated &&
@@ -5360,11 +5376,24 @@ vk_device ggml_vk_get_device(size_t idx) {
         memory_priority_features.pNext = nullptr;
         memory_priority_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT;
         memory_priority_features.memoryPriority = VK_FALSE;
+        // Lamplight 0569 vk-keep-home: with GGML_VK_KEEP_HOME=1 the driver hears which memory to keep on the card (ggml_vk_keep_home)
+        const char * keep_home = getenv("GGML_VK_KEEP_HOME");
+        device->keep_home       = memory_priority_extension && pageable_extension && keep_home != nullptr && atoi(keep_home) != 0;
+        device->memory_priority = memory_priority_extension && (device->keep_home || getenv("GGML_VK_ENABLE_MEMORY_PRIORITY"));
         if (device->memory_priority) {
             last_struct->pNext = (VkBaseOutStructure *)&memory_priority_features;
             last_struct = (VkBaseOutStructure *)&memory_priority_features;
             device_extensions.push_back("VK_EXT_memory_priority");
         }
+#if defined(VK_EXT_pageable_device_local_memory)
+        VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageable_features {};
+        pageable_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT;
+        if (device->keep_home) {
+            last_struct->pNext = (VkBaseOutStructure *)&pageable_features;
+            last_struct = (VkBaseOutStructure *)&pageable_features;
+            device_extensions.push_back("VK_EXT_pageable_device_local_memory");
+        }
+#endif
 
         VkPhysicalDeviceSubgroupSizeControlFeaturesEXT subgroup_size_control_features;
         subgroup_size_control_features.pNext = nullptr;
@@ -6699,6 +6728,11 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context * 
             case GGML_TYPE_Q6_K:
             case GGML_TYPE_IQ1_S:
             case GGML_TYPE_IQ1_M:
+            case GGML_TYPE_IQ2_XXS: // Lamplight 0554
+            case GGML_TYPE_IQ2_XS:
+            case GGML_TYPE_IQ2_S:
+            case GGML_TYPE_IQ3_XXS:
+            case GGML_TYPE_IQ3_S:
             case GGML_TYPE_IQ4_XS:
                 break;
             default:
@@ -7835,6 +7869,15 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
     }
 }
 
+// Lamplight 0554: GGML_VK_ROUNDS_Q8=1 multiplies IQ2 and IQ3 weights with 8-bit activations for 1 to 16 rows, as CUDA does
+static bool ggml_vk_rounds_q8() {
+    static const bool on = [] {
+        const char * e = getenv("GGML_VK_ROUNDS_Q8");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    return on;
+}
+
 static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_t n, uint32_t k, ggml_type src0_type) {
     if (device->mmvq_mode == 1) {
         return true;
@@ -7845,6 +7888,18 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
     // Lamplight 0243: exact rounds pick 8-bit activations or not as for one row, so every row of a round sums alike
     if (ggml_vk_exact_rounds() && n <= mul_mat_vec_max_cols) {
         n = 1;
+    }
+
+    // Lamplight 0554: IQ2 and IQ3 take 8-bit activations only when asked to
+    switch (src0_type) {
+    case GGML_TYPE_IQ2_XXS:
+    case GGML_TYPE_IQ2_XS:
+    case GGML_TYPE_IQ2_S:
+    case GGML_TYPE_IQ3_XXS:
+    case GGML_TYPE_IQ3_S:
+        return ggml_vk_rounds_q8();
+    default:
+        break;
     }
 
     // Lamplight 0244: a tuning table's measured choice wins over the guesses below
@@ -15680,6 +15735,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
             cgraph->nodes[next_node_idx]->op == GGML_OP_RMS_NORM &&
             cgraph->nodes[next_node_idx]->src[0] == cgraph->nodes[next_node_idx - 1] &&
             ggml_nrows(cgraph->nodes[next_node_idx]) == 1 &&
+            // Lamplight 0553: this merge fires for one row only, so under exact rounds a lone token would sum its norm in
+            // another order (the add's partial sums) than the same token in a round (the norm's own sum)
+            !ggml_vk_exact_rounds() &&
             ctx->device->add_rms_fusion && !ctx->device->disable_fusion) {
             uint32_t size = ggml_vk_rms_partials_size(ctx, cgraph->nodes[node_idx]);
             ctx->do_add_rms_partials_offset_calculation = true;
@@ -17017,6 +17075,8 @@ static void ggml_backend_vk_get_tensor_2d_async(ggml_backend_t backend, const gg
     bool ret = ggml_vk_buffer_read_2d_async(compute_ctx, buf, src_offset, data, stride_tensor, stride_data, size, n_copies);
 
     if (!ret) {
+        // Lamplight 0549: the wait below would break a graph that is still being recorded
+        GGML_ASSERT(!ctx->in_tap && "eval tap: this device can't copy to host memory by itself, use LLAMA_COLLECT=stop");
         const size_t staging_size = size * n_copies;
         ggml_vk_ensure_sync_staging_buffer(ctx, staging_size);
         ggml_vk_sync_buffers(nullptr, compute_ctx);
@@ -18005,12 +18065,54 @@ static int32_t find_first_set(uint32_t x) {
 // vk-ra10, Dec 21) the backend's own buffers stayed at 11.5-12 GB through a 48K read while the card filled to 15.3 GB:
 // 0.5-2.2 GB that no ggml buffer holds appeared in the read's first steps. After each graph (waited for) this logs every
 // rise of that gap of 64 MiB or more, with the graph's step size and the (op, weight type) pairs it ran for the first time.
+// Lamplight 0569 vk-keep-home (GGML_VK_KEEP_HOME=1): when the card is nearly full, Windows moves some of a program's card memory
+// to RAM, and without a hint it picks any of it. The graphs' working memory out there is the worst pick: every word's values
+// go over PCIe several times (desktop 5070 Ti, Dec 26: reads fell from 928-1926 to 112-130 tok/s, with and without a guesser).
+// So the driver is told: working memory first, then the weights, then the chat memory, of which a pass reads little. Told
+// once a buffer, at the first graph that uses it.
+static void ggml_vk_keep_home(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph) {
+#if defined(VK_EXT_pageable_device_local_memory)
+    const vk_device & device = ctx->device;
+    auto tell = [&](const vk_buffer & buf, float priority) {
+        if (buf && buf->counted_dev_local && buf->home_priority != priority) {
+            device->device.setMemoryPriorityEXT(buf->device_memory, priority);
+            buf->home_priority = priority;
+        }
+    };
+    tell(ctx->prealloc_x, 1.0f);
+    tell(ctx->prealloc_y, 1.0f);
+    tell(ctx->prealloc_split_k, 1.0f);
+    tell(ctx->prealloc_add_rms_partials, 1.0f);
+
+    const ggml_backend_buffer * last = nullptr;
+    auto look = [&](const ggml_tensor * t) {
+        ggml_backend_buffer_t b = t == nullptr ? nullptr : t->view_src ? t->view_src->buffer : t->buffer;
+        if (b == nullptr || b == last || !ggml_backend_buffer_is_vk(b)) {
+            return;
+        }
+        last = b;
+        const auto usage = ggml_backend_buffer_get_usage(b);
+        tell(((ggml_backend_vk_buffer_context *) b->context)->dev_buffer,
+             usage == GGML_BACKEND_BUFFER_USAGE_COMPUTE ? 1.0f : usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS ? 0.8f : 0.6f);
+    };
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        look(cgraph->nodes[i]);
+        for (int j = 0; j < GGML_MAX_SRC; ++j) {
+            look(cgraph->nodes[i]->src[j]);
+        }
+    }
+#else
+    GGML_UNUSED(ctx);
+    GGML_UNUSED(cgraph);
+#endif
+}
+
 static bool ggml_vk_mem_trace_on() {
     static const bool on = [] { const char * v = getenv("GGML_VK_MEM_TRACE"); return v && v[0] == '1'; }();
     return on;
 }
 
-static int64_t ggml_vk_mem_trace_usage(const vk_device & device) {
+static int64_t ggml_vk_mem_trace_usage(const vk_device & device, int64_t * budget = nullptr) {
     vk::PhysicalDeviceMemoryBudgetPropertiesEXT budgetprops;
     vk::PhysicalDeviceMemoryProperties2 memprops = {};
     memprops.pNext = &budgetprops;
@@ -18019,6 +18121,9 @@ static int64_t ggml_vk_mem_trace_usage(const vk_device & device) {
     for (uint32_t i = 0; i < memprops.memoryProperties.memoryHeapCount; ++i) {
         if (memprops.memoryProperties.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
             used += (int64_t) budgetprops.heapUsage[i];
+            if (budget != nullptr) {
+                *budget += (int64_t) budgetprops.heapBudget[i]; // Lamplight 0569
+            }
         }
     }
     return used;
@@ -18047,19 +18152,24 @@ static void ggml_vk_mem_trace_graph(ggml_backend_vk_context * ctx, const ggml_cg
         if (t->op == GGML_OP_FLASH_ATTN_EXT && t->src[1]) {
             key += "/kv" + std::to_string(t->src[1]->ne[1] >= 32768 ? 32768 : t->src[1]->ne[1] >= 8192 ? 8192 : t->src[1]->ne[1] >= 2048 ? 2048 : 0) + "+";
         }
+        if ((t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_FLASH_ATTN_EXT) && t->src[1]) { // Lamplight 0567: a check of 1-16 rows has kernels of its own
+            const int64_t rows = t->op == GGML_OP_MUL_MAT ? t->src[1]->ne[1] : t->src[0]->ne[1];
+            key += rows <= 16 ? "/rows" + std::to_string(rows) : "/rows17+";
+        }
         if (seen.insert(key).second) {
             fresh += (fresh.empty() ? "" : ", ") + key;
         }
     }
     ggml_vk_synchronize(ctx);
     n_graphs++;
-    const int64_t used = ggml_vk_mem_trace_usage(ctx->device);
+    int64_t budget = 0;
+    const int64_t used = ggml_vk_mem_trace_usage(ctx->device, &budget);
     const int64_t own  = ctx->device->dev_local_bytes.load();
     const int64_t gap  = used - own;
     if (gap_max < 0 || gap >= gap_max + ((int64_t) 64 << 20)) {
-        GGML_LOG_WARN("ggml_vulkan: mem trace (0385): graph %lld (%d nodes, step %lld): the card holds %lld MiB for this process, "
+        GGML_LOG_WARN("ggml_vulkan: mem trace (0385): graph %lld (%d nodes, step %lld): the card holds %lld MiB for this process of the %lld it may use, "
                       "%lld MiB of it in this backend's buffers, %lld MiB outside them (%+lld MiB); first used here: %s\n",
-                      (long long) n_graphs, cgraph->n_nodes, (long long) n_tok, (long long) (used >> 20), (long long) (own >> 20),
+                      (long long) n_graphs, cgraph->n_nodes, (long long) n_tok, (long long) (used >> 20), (long long) (budget >> 20), (long long) (own >> 20),
                       (long long) (gap >> 20), (long long) (gap_max < 0 ? 0 : (gap - gap_max) >> 20), fresh.empty() ? "nothing new" : fresh.c_str());
         gap_max = std::max(gap_max, gap);
     }
@@ -18282,7 +18392,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
     vk_cached_graph * cached = nullptr;
     bool vk_graph_replay = false;
     bool vk_graph_capture = false;
-    if (cgraph->n_nodes > 0 && ggml_vk_graph_reuse_enabled(ctx)) {
+    if (cgraph->n_nodes > 0 && cgraph->tap == nullptr && ggml_vk_graph_reuse_enabled(ctx)) { // Lamplight 0549: no replay with a tap
         cached = ggml_vk_graph_get(ctx, cgraph->nodes[0]);
         if (ggml_vk_graph_update_required(ctx, cgraph, cached)) {
             // a different graph: drop the old capture and allow capturing again
@@ -18800,6 +18910,18 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
         if (submit && enqueued) {
             submit_after(submit_node_idx, i + (int)ctx->num_additional_fused_ops);
         }
+        if (cgraph->tap && (enqueued || ggml_vk_is_empty(cgraph->nodes[i]))) {
+            // Lamplight 0549 eval-tap: copies of the step's results to host memory, recorded behind it. No waiting here:
+            // it would reset the descriptor sets in use
+            ctx->in_tap = true;
+            const int n_copies = cgraph->tap->done(cgraph->tap, backend, cgraph, i, ctx->num_additional_fused_ops + 1, false);
+            ctx->in_tap = false;
+            if (n_copies > 0) {
+                // a later kernel may write the same memory: it must wait for the copies
+                vk_context tap_ctx = ggml_vk_get_compute_ctx(ctx);
+                ggml_vk_sync_buffers(ctx, tap_ctx);
+            }
+        }
         i += ctx->num_additional_fused_ops;
         ctx->num_additional_fused_ops = 0;
         ctx->fused_ops_write_mask = 0;
@@ -18870,6 +18992,10 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
 
     if (!ctx->device->support_async) {
         ggml_vk_synchronize(ctx);
+    }
+
+    if (ctx->device->keep_home) { // Lamplight 0569: after the graph, when its scratch is there too
+        ggml_vk_keep_home(ctx, cgraph);
     }
 
     if (ggml_vk_mem_trace_on()) {
@@ -20588,6 +20714,9 @@ static void ggml_backend_vk_pinned_free(void * ptr) {
 
 static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     UNUSED(reg);
+    if (strcmp(name, GGML_GRAPH_TAP_PROC) == 0) { // Lamplight 0549
+        return (void *) ggml_backend_vk_reg_get_proc_address;
+    }
 #if !defined(_WIN32)
     if (strcmp(name, "ggml_backend_comm_init") == 0) {
         return (void *) ggml_backend_vk_comm_init;
