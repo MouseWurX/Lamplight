@@ -72,7 +72,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
 - [Brain families and file types](#brain-families-and-file-types) (36)
-- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (32)
+- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (34)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (90)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (26)
 - [Server and API](#server-and-api) (63)
@@ -176,9 +176,11 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0552 cuda-exact-rounds | a row's result does not depend on its round on NVIDIA cards (`GGML_CUDA_EXACT_ROUNDS=1`) | `GGML_CUDA_EXACT_ROUNDS=1`, `GGML_CUDA_EXACT_PRODUCTS=0`, `GGML_CUDA_EXACT_UNFUSE=0` | off | - | CUDA | card (partly; note says some is unmeasured) | FLYX | next only |
 | 0553 vk-exact-8bit | 0243 for 8-bit activations and the norm fusion (`GGML_VK_EXACT_ROUNDS=1`) | `GGML_VK_EXACT_ROUNDS=1` | off | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0554 vk-rounds-q8 | 8-bit activations for IQ2 and IQ3 rounds (`GGML_VK_ROUNDS_Q8=1`) | `GGML_VK_ROUNDS_Q8=1` | off (0555 sets it) | - | Vulkan | card | Lamplight | next only |
-| 0581 vk-grid-q8 | 8-bit activations for IQ4_NL weights and for IQ2, IQ3 and IQ4_NL experts | `GGML_VK_ROUNDS_Q8=1` | off (0555 sets it for dense brains) | - | Vulkan | software Vulkan | llama.cpp #34121 (IQ4_NL) | next only |
-| 0582 vk-moe-fuse-q8 | the merged expert kernels of 0433 with 8-bit activations | `GGML_VK_MOE_FUSE=1 GGML_VK_ROUNDS_Q8=1` | off | - | Vulkan | software Vulkan | Lamplight | next only |
-| 0584 spec-prompt-skip | a DFlash guesser with a window reads only the end of a prompt | `LLAMA_SPEC_PROMPT_SKIP=1` | off | - | all | processor | Avalon (MIT) | next only |
+| 0581 vk-grid-q8 | 8-bit activations for IQ4_NL weights and for IQ2, IQ3 and IQ4_NL experts | `GGML_VK_ROUNDS_Q8=1` | off (0555 and 0587 set it) | - | Vulkan | npc (5070 Ti): Nano +6% | llama.cpp #34121 (IQ4_NL) | next only |
+| 0582 vk-moe-fuse-q8 | the merged expert kernels of 0433 with 8-bit activations | `GGML_VK_MOE_FUSE=1 GGML_VK_ROUNDS_Q8=1` | off (0587 sets it) | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
+| 0584 spec-prompt-skip | a DFlash guesser with a window reads only the end of a prompt | `LLAMA_SPEC_PROMPT_SKIP=1` | off (0588 sets it) | - | all | npc (5070 Ti, CUDA): 25K read +2% | Avalon (MIT) | next only |
+| 0587 guppi-vk-q8 | GUPPI turns 8-bit activations on for experts and for dense brains without a guesser | `LLAMA_GUPPI_VK_Q8=0` | on with GUPPI | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
+| 0588 guppi-prompt-skip | GUPPI turns 0584 on for DFlash guessers | `LLAMA_GUPPI_PROMPT_SKIP=0` | on with GUPPI | - | all | npc (5070 Ti) | Lamplight | next only |
 | 0555 guppi-dense-rounds | GUPPI turns the exact rounds on for dense brains with a DFlash guesser | `LLAMA_GUPPI_ROUNDS=0` | on with GUPPI | - | CUDA, Vulkan | card | Lamplight | next only |
 | 0567 guppi-lean-guesser | a DFlash guesser takes less of the card, more chat | `LLAMA_GUPPI_GUESSER_LEAN=0` | on with GUPPI | - | CUDA, Vulkan | card | Lamplight | next only |
 | 0568 dflash-rows-early | a DFlash guesser no longer makes the brain's working memory grow or be made again | `LLAMA_DFLASH_ROWS_EARLY=1` | on with GUPPI | - | CUDA, Vulkan | card | Lamplight | next only |
@@ -485,7 +487,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0517 vk-host-not-device | pinned host memory never lands on the card's own memory | `GGML_VK_HOST_DEVICE_LOCAL=1` | on | - | Vulkan | card | Lamplight | next only |
 | 0519 vk-fa-no-cm2 | a lab key that keeps flash attention off coopmat2 | `GGML_VK_FA_NO_COOPMAT2=1` | off | - | Vulkan | card | Lamplight | next only |
 | 0522 sched-names-node | the scheduler names the step no backend can run | `GGML_ASSERT` | off (its key turns it on) | - | all | ? (note says nothing) | Lamplight | not in a commit (notes only) |
-| 0585 vk-gdn-one-sum | the delta net on Vulkan adds up once a token instead of twice | `GGML_VK_GDN_ONE_SUM=1` | off | - | Vulkan | software Vulkan | llama.cpp #35618 | next only |
+| 0585 vk-gdn-one-sum | the delta net on Vulkan adds up once a token instead of twice | `GGML_VK_GDN_ONE_SUM=1` | off | - | Vulkan | npc (5070 Ti): no gain | llama.cpp #35618 | next only |
 | 0586 cpu-softmax-passes | softmax on the processor goes over a row fewer times, the same bits | none | on | - | CPU | processor: 5 to 35% less time | llama.cpp #26468 | next only |
 
 ## Loading, RAM and power
