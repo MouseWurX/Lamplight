@@ -2081,7 +2081,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Ids:** the place in `params_base.lora_adapters`. An unloaded one leaves an empty entry (no path, no `ptr`), skipped by `GET /lora-adapters`.
 - **Watch:** each switch between LoRA sets makes the working memory again; two chats at once with different LoRAs do so every step, as upstream. Layers moved live onto the card (`card_layers`) keep their LoRA parts where they were loaded.
 - **Re-check on rebase:** upstream's LoRA handling in `launch_slot_with_task`, the prompt cache's signatures, the adapter loop in `common_init_result`.
-- **Tests:** `lamplight/tests/live-lora.py`.
+- **Tests:** `lamplight/tests/live-lora.py`; `lamplight/tests/live-lora-real.py` (a real brain and card, GUPPI on).
 
 ### 0594-guppi-drive-trim: 0574 and the uncut small pieces on by themselves
 - **Where:** `tools/server/server-guppi.cpp`, the drive tier part of the plan, after 0372 (`drive_trim`).
