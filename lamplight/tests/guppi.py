@@ -1089,6 +1089,14 @@ try:
           (b.get('live') or {}).get('card_free_mib') == 120 and (c.get('live') or {}).get('card_free_mib') == 900, (b.get('live'), c.get('live')))
     check('0579: and the server goes on with the same words', w1 == w2 == w3 and w1[0] > 0, (w1, w2, w3))
     stop(p)
+    true_free(900)  # by itself only for experts on CUDA
+    note = 'leaves out what other programs hold'
+    on = {}
+    for k, be, mdl in (('experts on CUDA', 'CUDA', None), ('experts on Vulkan', 'Vulkan', None), ('dense on CUDA', 'CUDA', dense)):
+        p, log = serve(18348, {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_MARGIN_MIB': '256', 'LLAMA_GUPPI_TEST_BACKEND': be, 'GGML_CARD_TRUE_FREE_TEST': tf}, ['-np', '1'], model=mdl)
+        on[k] = note in text(log)
+        stop(p)
+    check('0579: GUPPI turns it on for experts on CUDA, not on Vulkan, not for a dense brain', list(on.values()) == [True, False, False], on)
     true_free(100_000_000)  # the backend already counts the others: its lower figure stands, nothing comes off twice
     p, log = serve(18347, T, ['-np', '1'])
     pl2 = plan_of(18347).get('plan') or {}

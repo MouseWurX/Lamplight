@@ -850,10 +850,20 @@ void guppi_plan_load(common_params & p) {
         notes.push_back("built-in graphics left out of the plan (the brain uses the separate card" + std::string(gpus.size() > 1 ? "s" : "") + ")");
     }
     // Lamplight 0579 guppi-true-free: plan, cache fill, live guard and game check all read the card's free memory with what other
-    // programs really hold taken off. Off until a card run shows a gain: LLAMA_GUPPI_TRUE_FREE=1; a hand-set GGML_CARD_TRUE_FREE wins.
-    if (!gpus.empty() && env_str("GGML_CARD_TRUE_FREE").empty() && env_on("LLAMA_GUPPI_TRUE_FREE")) {
-        env_set("GGML_CARD_TRUE_FREE", "1");
-        notes.push_back("the card's free memory leaves out what other programs hold (GGML_CARD_TRUE_FREE=1)");
+    // programs really hold taken off. Desktop 5070 Ti with 3 GB of the card held by another program (npc dense6, Dec 27, two runs
+    // each): Qwen 4 on CUDA read 4K at 2628 and 2638 tok/s with it, 737 and 743 without, in the words of an empty card. Only there:
+    // Qwen 4 on Vulkan was level, and a dense brain that no longer fits went from 99K of chat to 4K and gained nothing.
+    // LLAMA_GUPPI_TRUE_FREE=1 sets it for every brain and card, 0 never; a hand-set GGML_CARD_TRUE_FREE wins.
+    if (!gpus.empty() && env_str("GGML_CARD_TRUE_FREE").empty()) {
+        bool cuda = env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA";
+        for (ggml_backend_dev_t d : gpus) {
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+            cuda = cuda || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "CUDA");
+        }
+        if (env_num("LLAMA_GUPPI_TRUE_FREE", cuda && b.exps_bytes > 0 ? 1 : 0) != 0) {
+            env_set("GGML_CARD_TRUE_FREE", "1");
+            notes.push_back("the card's free memory leaves out what other programs hold (GGML_CARD_TRUE_FREE=1, card-tested; LLAMA_GUPPI_TRUE_FREE=0 off)");
+        }
     }
     for (ggml_backend_dev_t d : gpus) {
         size_t fr = 0, tot = 0;

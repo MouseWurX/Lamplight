@@ -2059,7 +2059,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Tests:** `lamplight/tests/guppi.py` (0571 row).
 
 ### 0579-card-true-free: free card memory without what other programs hold (`GGML_CARD_TRUE_FREE=1`)
-- **Where:** `ggml/src/ggml-backend.cpp` `ggml_backend_dev_true_free` (NVML loaded at run time, card found by the PCI id in the device's props), called by `ggml_backend_dev_memory` and `ggml_backend_dev_get_props`; `ggml/src/CMakeLists.txt` links `ggml-base` with `CMAKE_DL_LIBS`. `tools/server/server-guppi.cpp` `guppi_plan_load` sets the key with `LLAMA_GUPPI_TRUE_FREE=1`, before the first reading of the cards.
+- **Where:** `ggml/src/ggml-backend.cpp` `ggml_backend_dev_true_free` (NVML loaded at run time, card found by the PCI id in the device's props), called by `ggml_backend_dev_memory` and `ggml_backend_dev_get_props`; `ggml/src/CMakeLists.txt` links `ggml-base` with `CMAKE_DL_LIBS`. `tools/server/server-guppi.cpp` `guppi_plan_load` sets the key for brains with experts on CUDA (`LLAMA_GUPPI_TRUE_FREE` 0 never, 1 always), before the first reading of the cards.
 - **Relies on:** everyone asking for free card memory through those two calls. It only lowers the figure, so 0068's WDDM budget isn't counted twice.
 - **With the live guard (0175) and game check (0287):** both read the same figure, so a program that opens later counts for them. The game check is off unless `LLAMA_GUPPI_GAME=1`.
 - **Re-check on rebase:** a direct `iface.get_memory` call, or a backend whose props lose `device_id`.
