@@ -1264,6 +1264,18 @@ static bool ggml_gallocr_reserve_n_impl(
                 }
             }
 #endif
+            if (!no_alloc && galloc->buffers[i] != NULL) { // Lamplight 0572: seen in the log, it can cost speed
+                char sizes[512] = "";
+                size_t len = 0;
+                for (int c = 0; c < GGML_VBUFFER_MAX_CHUNKS && len < sizeof(sizes); c++) {
+                    const size_t cur = ggml_vbuffer_chunk_size(galloc->buffers[i], c);
+                    const size_t req = ggml_dyn_tallocr_max_size(galloc->buf_tallocs[i], c);
+                    if (cur > 0 || req > 0) {
+                        len += snprintf(sizes + len, sizeof(sizes) - len, "%s%.2f -> %.2f", c > 0 ? ", " : "", cur/1048576.0, req/1048576.0);
+                    }
+                }
+                GGML_LOG_INFO("%s: %s working memory made again: %s MiB\n", __func__, ggml_backend_buft_name(galloc->bufts[i]), sizes);
+            }
             ggml_vbuffer_free(galloc->buffers[i]);
             galloc->buffers_gen++;
             if (no_alloc) {

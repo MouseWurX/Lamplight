@@ -4,6 +4,10 @@
 
 #include "types.glsl"
 
+// Lamplight 0553: under exact rounds (EXACT_SUMS, spec constant 4) a product is added to a row's sum by fma() alone, as
+// 0243 does for float activations, so the compiler has nothing left to fuse differently at another NUM_COLS and every
+// column of a round gets the bits a lone token gets. Without the key the sums are as before.
+
 #if defined(DATA_A_Q2_0)
 FLOAT_TYPE get_dm(uint ib) {
     return FLOAT_TYPE(data_a[ib / 2].d);
@@ -50,8 +54,11 @@ i32vec4 repack4(uint ib, uint iqs) {
                    unpack_q2_0(bits >> 16u), unpack_q2_0(bits >> 24u));
 }
 
-FLOAT_TYPE mul_q8_1(const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
-    return FLOAT_TYPE(da * (float(q_sum) * dsb.x - dsb.y / float(sum_divisor)));
+FLOAT_TYPE mul_q8_1(const FLOAT_TYPE acc, const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(da, fma(float(q_sum), dsb.x, -dsb.y / float(sum_divisor)), float(acc)));
+    }
+    return acc + FLOAT_TYPE(da * (float(q_sum) * dsb.x - dsb.y / float(sum_divisor)));
 }
 #endif
 
@@ -65,8 +72,11 @@ i32vec2 repack(uint ib, uint iqs) {
                    (vui >> 4) & 0x0F0F0F0F);
 }
 
-FLOAT_TYPE mul_q8_1(const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
-    return FLOAT_TYPE(da * (float(q_sum) * dsb.x - (8 / sum_divisor) * dsb.y));
+FLOAT_TYPE mul_q8_1(const FLOAT_TYPE acc, const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(da, fma(float(q_sum), dsb.x, -float(8 / sum_divisor) * dsb.y), float(acc)));
+    }
+    return acc + FLOAT_TYPE(da * (float(q_sum) * dsb.x - (8 / sum_divisor) * dsb.y));
 }
 #endif
 
@@ -78,8 +88,11 @@ i32vec2 repack(uint ib, uint iqs) {
                    (vui >> 4) & 0x0F0F0F0F);
 }
 
-FLOAT_TYPE mul_q8_1(const int32_t q_sum, const vec2 dma, const vec2 dsb, const int32_t sum_divisor) {
-    return FLOAT_TYPE(float(q_sum) * dma.x * dsb.x + dma.y * dsb.y / sum_divisor);
+FLOAT_TYPE mul_q8_1(const FLOAT_TYPE acc, const int32_t q_sum, const vec2 dma, const vec2 dsb, const int32_t sum_divisor) {
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(float(q_sum) * dma.x, dsb.x, fma(dma.y, dsb.y / float(sum_divisor), float(acc))));
+    }
+    return acc + FLOAT_TYPE(float(q_sum) * dma.x * dsb.x + dma.y * dsb.y / sum_divisor);
 }
 #endif
 
@@ -99,8 +112,11 @@ i32vec2 repack(uint ib, uint iqs) {
     return i32vec2(v0, v1);
 }
 
-FLOAT_TYPE mul_q8_1(const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
-    return FLOAT_TYPE(da * (float(q_sum) * dsb.x - (16 / sum_divisor) * dsb.y));
+FLOAT_TYPE mul_q8_1(const FLOAT_TYPE acc, const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(da, fma(float(q_sum), dsb.x, -float(16 / sum_divisor) * dsb.y), float(acc)));
+    }
+    return acc + FLOAT_TYPE(da * (float(q_sum) * dsb.x - (16 / sum_divisor) * dsb.y));
 }
 #endif
 
@@ -120,8 +136,11 @@ i32vec2 repack(uint ib, uint iqs) {
     return i32vec2(v0, v1);
 }
 
-FLOAT_TYPE mul_q8_1(const int32_t q_sum, const vec2 dma, const vec2 dsb, const int32_t sum_divisor) {
-    return FLOAT_TYPE(float(q_sum) * dma.x * dsb.x + dma.y * dsb.y / sum_divisor);
+FLOAT_TYPE mul_q8_1(const FLOAT_TYPE acc, const int32_t q_sum, const vec2 dma, const vec2 dsb, const int32_t sum_divisor) {
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(float(q_sum) * dma.x, dsb.x, fma(dma.y, dsb.y / float(sum_divisor), float(acc))));
+    }
+    return acc + FLOAT_TYPE(float(q_sum) * dma.x * dsb.x + dma.y * dsb.y / sum_divisor);
 }
 #endif
 
@@ -132,8 +151,11 @@ int32_t repack(uint ib, uint iqs) {
                           data_a_packed16[ib].qs[iqs * 2 + 1]));
 }
 
-FLOAT_TYPE mul_q8_1(const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
-    return FLOAT_TYPE(float(q_sum) * da * dsb.x);
+FLOAT_TYPE mul_q8_1(const FLOAT_TYPE acc, const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(float(q_sum) * da, dsb.x, float(acc)));
+    }
+    return acc + FLOAT_TYPE(float(q_sum) * da * dsb.x);
 }
 #endif
 
@@ -152,13 +174,16 @@ i32vec2 repack(uint ib, uint iqs) {
                    pack32(i8vec4(kvalues_mxfp4[i_a1.x], kvalues_mxfp4[i_a1.y], kvalues_mxfp4[i_a1.z], kvalues_mxfp4[i_a1.w])));
 }
 
-FLOAT_TYPE mul_q8_1(const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
-    return FLOAT_TYPE(da * dsb.x * float(q_sum) * 0.5);
+FLOAT_TYPE mul_q8_1(const FLOAT_TYPE acc, const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(da * dsb.x, float(q_sum) * 0.5, float(acc)));
+    }
+    return acc + FLOAT_TYPE(da * dsb.x * float(q_sum) * 0.5);
 }
 #endif
 
 #if defined(DATA_A_Q2_0)
-FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+FLOAT_TYPE mmvq_add_dot_product(const FLOAT_TYPE acc, const uint ib_a, const uint iqs) {
     int32_t q_sum = 0;
     const i32vec4 qs_a = repack4(ib_a, iqs);
     q_sum += dotPacked4x8EXT(qs_a.x, cache_b_qs[0]);
@@ -167,10 +192,10 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
     q_sum += dotPacked4x8EXT(qs_a.w, cache_b_qs[3]);
 
     // 16 quants per call => divide sums by 32/16 = 2
-    return mul_q8_1(q_sum, get_dm(ib_a), cache_b_ds, 2);
+    return mul_q8_1(acc, q_sum, get_dm(ib_a), cache_b_ds, 2);
 }
 #elif defined(DATA_A_QUANT_LEGACY) || defined(DATA_A_MXFP4)
-FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+FLOAT_TYPE mmvq_add_dot_product(const FLOAT_TYPE acc, const uint ib_a, const uint iqs) {
     int32_t q_sum = 0;
 #if QUANT_R == 2
     const i32vec2 data_a_qs = repack(ib_a, iqs);
@@ -188,7 +213,7 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
 #endif
 
     // 2 quants per call => divide sums by 8/2 = 4
-    return mul_q8_1(q_sum, get_dm(ib_a), cache_b_ds, 4);
+    return mul_q8_1(acc, q_sum, get_dm(ib_a), cache_b_ds, 4);
 }
 #endif
 
@@ -214,7 +239,7 @@ uint8_t get_scale(uint ib, uint iqs) {
     return data_a[ib_k].scales[iqs_k / 4];
 }
 
-FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+FLOAT_TYPE mmvq_add_dot_product(const FLOAT_TYPE acc, const uint ib_a, const uint iqs) {
     int32_t sum_d = 0;
     int32_t sum_m = 0;
 
@@ -235,7 +260,10 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
     sum_d += dotPacked4x8EXT(qs_a.w, cache_b_qs[3]) * (scale & 0xF);
     sum_m += dotPacked4x8EXT(scale_m, cache_b_qs[3]);
 
-    return FLOAT_TYPE(float(cache_b_ds.x) * (float(dm.x) * float(sum_d) - float(dm.y) * float(sum_m)));
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(float(cache_b_ds.x), fma(float(dm.x), float(sum_d), -float(dm.y) * float(sum_m)), float(acc)));
+    }
+    return acc + FLOAT_TYPE(float(cache_b_ds.x) * (float(dm.x) * float(sum_d) - float(dm.y) * float(sum_m)));
 }
 #endif
 
@@ -295,7 +323,7 @@ float get_d_scale(uint ib, uint iqs) {
     return float(data_a[ib_k].d) * float(scale - 32);
 }
 
-FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+FLOAT_TYPE mmvq_add_dot_product(const FLOAT_TYPE acc, const uint ib_a, const uint iqs) {
     int32_t q_sum = 0;
 
     const i32vec4 qs_a = repack4(ib_a, iqs * 4);
@@ -306,7 +334,10 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
     q_sum += dotPacked4x8EXT(qs_a.z, cache_b_qs[2]);
     q_sum += dotPacked4x8EXT(qs_a.w, cache_b_qs[3]);
 
-    return FLOAT_TYPE(float(cache_b_ds.x) * d_scale * float(q_sum));
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(float(cache_b_ds.x) * d_scale, float(q_sum), float(acc)));
+    }
+    return acc + FLOAT_TYPE(float(cache_b_ds.x) * d_scale * float(q_sum));
 }
 #endif
 
@@ -365,7 +396,7 @@ vec2 get_dm_scale(uint ib, uint iqs) {
     return FLOAT_TYPEV2(data_a_packed32[ib_k].dm) * FLOAT_TYPEV2(scale_dm);
 }
 
-FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+FLOAT_TYPE mmvq_add_dot_product(const FLOAT_TYPE acc, const uint ib_a, const uint iqs) {
     int32_t q_sum = 0;
 
     const i32vec4 qs_a = repack4(ib_a, iqs * 4);
@@ -376,7 +407,10 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
     q_sum += dotPacked4x8EXT(qs_a.z, cache_b_qs[2]);
     q_sum += dotPacked4x8EXT(qs_a.w, cache_b_qs[3]);
 
-    return FLOAT_TYPE(float(cache_b_ds.x) * float(dm_scale.x) * float(q_sum) - float(dm_scale.y) * float(cache_b_ds.y / 2));
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(float(cache_b_ds.x) * float(dm_scale.x), float(q_sum), fma(-float(dm_scale.y), float(cache_b_ds.y / 2), float(acc))));
+    }
+    return acc + FLOAT_TYPE(float(cache_b_ds.x) * float(dm_scale.x) * float(q_sum) - float(dm_scale.y) * float(cache_b_ds.y / 2));
 }
 #endif
 
@@ -433,7 +467,7 @@ float get_d_scale(uint ib, uint iqs) {
     return float(data_a[ib_k].d) * float(data_a[ib_k].scales[iqs_k / 4]);
 }
 
-FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+FLOAT_TYPE mmvq_add_dot_product(const FLOAT_TYPE acc, const uint ib_a, const uint iqs) {
     int32_t q_sum = 0;
 
     const i32vec4 qs_a = repack4(ib_a, iqs * 4);
@@ -444,12 +478,15 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
     q_sum += dotPacked4x8EXT(qs_a.z, cache_b_qs[2]);
     q_sum += dotPacked4x8EXT(qs_a.w, cache_b_qs[3]);
 
-    return FLOAT_TYPE(float(cache_b_ds.x) * float(d_scale) * float(q_sum));
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(float(cache_b_ds.x) * float(d_scale), float(q_sum), float(acc)));
+    }
+    return acc + FLOAT_TYPE(float(cache_b_ds.x) * float(d_scale) * float(q_sum));
 }
 #endif
 
 #if defined(DATA_A_IQ4_XS)
-FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+FLOAT_TYPE mmvq_add_dot_product(const FLOAT_TYPE acc, const uint ib_a, const uint iqs) {
     const uint ib = ib_a / 8;
     const uint ib32 = ib_a % 8;
 
@@ -466,7 +503,10 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
     const uint sh = (data_a_packed32[ib].scales_h >> (2 * ib32)) & 3;
     const float d = float(data_a[ib].d) * float(int(sl | (sh << 4)) - 32);
 
-    return FLOAT_TYPE(float(cache_b_ds.x) * d * float(q_sum));
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(float(cache_b_ds.x) * d, float(q_sum), float(acc)));
+    }
+    return acc + FLOAT_TYPE(float(cache_b_ds.x) * d * float(q_sum));
 }
 #endif
 
@@ -517,7 +557,7 @@ vec2 get_dm(uint ib, uint iqs) {
     return FLOAT_TYPEV2(dl, dl * (delta - 1));
 }
 
-FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+FLOAT_TYPE mmvq_add_dot_product(const FLOAT_TYPE acc, const uint ib_a, const uint iqs) {
     int32_t q_sum = 0;
 
     const uint ib_k = ib_a / 8;
@@ -538,12 +578,15 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
     q_sum += dotPacked4x8EXT(qs_a1.z, cache_b_qs[6]);
     q_sum += dotPacked4x8EXT(qs_a1.w, cache_b_qs[7]);
 
-    return FLOAT_TYPE(float(cache_b_ds.x) * float(dm.x) * float(q_sum) + float(dm.y) * float(cache_b_ds.y));
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(float(cache_b_ds.x) * float(dm.x), float(q_sum), fma(float(dm.y), float(cache_b_ds.y), float(acc))));
+    }
+    return acc + FLOAT_TYPE(float(cache_b_ds.x) * float(dm.x) * float(q_sum) + float(dm.y) * float(cache_b_ds.y));
 }
 #endif
 
 #if defined(DATA_A_IQ1_M)
-FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+FLOAT_TYPE mmvq_add_dot_product(const FLOAT_TYPE acc, const uint ib_a, const uint iqs) {
     const uint ib_k = ib_a / 8;
     const uint iqs_k = (ib_a % 8) * 32 + iqs * 32;
 
@@ -577,10 +620,17 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
         y_sum += dotPacked4x8EXT(int(0x01010101), cache_b_qs[2 * l + 1]);
 
         // the -1 cancels out the bias in iq1s_grid_gpu
-        sum += dl * (q_sum + y_sum * (delta - 1));
+        if (EXACT_SUMS != 0) {
+            sum = fma(dl, fma(float(y_sum), delta - 1, float(q_sum)), sum);
+        } else {
+            sum += dl * (q_sum + y_sum * (delta - 1));
+        }
+    }
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(sum, float(cache_b_ds.x), float(acc)));
     }
     sum *= float(cache_b_ds.x);
 
-    return sum;
+    return acc + FLOAT_TYPE(sum);
 }
 #endif

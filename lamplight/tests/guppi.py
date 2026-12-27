@@ -26,6 +26,7 @@
 #   (0476) with the whole brain on the card, Vulkan keeps LLAMA_GUPPI_VK_WHOLE_SPARE_MIB (512) more free (0 off);
 #   Vulkan driver share (0392): once in, the spare held for it goes back to the expert cache (LLAMA_GUPPI_VK_DRIVER_GIVE=0 off);
 #   picture reader (0353): its card memory comes off the room the plan sizes in (LLAMA_GUPPI_MMPROJ=0 off);
+#   (0555) a dense brain with a guesser on CUDA gets the exact, once-read rounds (LLAMA_GUPPI_ROUNDS=0 off);
 #   (0361) a dense brain that doesn't fit beside it sends the reader to RAM (LLAMA_GUPPI_MMPROJ_RAM=0 off);
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
@@ -537,6 +538,22 @@ try:
     stop(p)
     check('shared use of 600 MiB with 4000 MiB of the card free is not a spill (0335)', 'spilled 600' not in text(log), '')
 
+    # ---- 0572: working memory that landed in RAM though the card has room: the context is made again, the cache keeps its size ----
+    awayf = os.path.join(WORK, 'away.txt'); open(awayf, 'w').write('0\n')
+    open(spillf, 'w').write('0\n')
+    p, log = serve(18390, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '150',
+                           'LLAMA_GUPPI_TEST_FREE': freef, 'LLAMA_GUPPI_TEST_SPILL': spillf, 'LLAMA_GUPPI_TEST_AWAY': awayf}, ['-np', '1'])
+    time.sleep(0.8)
+    st0 = plan_of(18390).get('live', {}).get('last') or {}
+    open(awayf, 'w').write('835\n'); time.sleep(1.5)
+    st = plan_of(18390).get('live', {}).get('last') or {}
+    (n_tok, _, _), _ = ask(18390, 16)
+    stop(p)
+    check('0572: nothing away, nothing done', not st0.get('away_mib'), st0)
+    check('0572: 835 MiB away with 4000 MiB of the card free: context made again (twice at most), no more kept free, still answers',
+          st.get('away_mib') == 835 and st.get('remade') is True and 'spare_mib' not in st and n_tok == 16 and
+          len(re.findall("835 MiB meant for the card sat in the PC's RAM", text(log))) == 2, st)
+
     # ---- 0392: once the Vulkan driver's share of the card is in, the spare held for it goes back to the expert cache ----
     drvf = os.path.join(WORK, 'driver.txt'); open(drvf, 'w').write('0\n')
     open(freef, 'w').write('6000\n')
@@ -782,6 +799,13 @@ try:
         check('0535: Vulkan with the in-graph lookup copies misses next to the kernels; not with LLAMA_GUPPI_VK_FILL_ASYNC=0, not without the lookup, not on CUDA',
               fas(plpvm) and igr(plfa) and not fas(plfa) and not fas(plpv0) and not fas(plpd),
               (plpvm.get('notes'), plfa.get('notes'), plpv0.get('notes'), plpd.get('notes')))
+        # 0571: card memory that lands in RAM is asked for again, on Vulkan only
+        hom = lambda pl: any('GGML_VK_HOME_CHECK=1' in n for n in pl.get('notes', []))
+        plho, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_HOME': '0'})
+        plhh, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'GGML_VK_HOME_CHECK': '2'})
+        check('0571: Vulkan checks where its card memory sits; not with LLAMA_GUPPI_VK_HOME=0, not over a hand-set key, not on CUDA',
+              hom(plfa) and not hom(plho) and not hom(plhh) and not hom(plpd),
+              (plfa.get('notes'), plho.get('notes'), plhh.get('notes'), plpd.get('notes')))
         # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
         # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
         vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}
@@ -873,6 +897,19 @@ try:
     check('0361: LLAMA_GUPPI_MMPROJ_RAM=0 keeps the reader on the card', not pdo.get('mmproj_ram') and pdo.get('mmproj_mib') == 5000, pdo)
     pds, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_MMPROJ_MIB': '8'}, model=dense)
     check('0361: a reader that fits beside the brain stays on the card', not pds.get('mmproj_ram') and pds.get('mmproj_mib') == 8, pds)
+    # ---- 0555: a dense brain with a guesser on CUDA or Vulkan checks its guesses with exact, once-read rounds ----
+    def rounds(pl): return any('one weight read a round' in n for n in pl.get('notes', []))
+    cu5, gs = {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA', 'LLAMA_GUPPI_ROUNDS': '1'}, ['-np', '1', '-md', dense, '--spec-type', 'draft-simple']
+    pr1, _ = plan_at(4_000_000, cu5, gs, model=dense)
+    check('0555: a dense brain with a guesser on CUDA gets the three round keys', rounds(pr1), pr1)
+    pr2, _ = plan_at(4_000_000, {**cu5, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'}, gs, model=dense)
+    check('0555: and on Vulkan with 3 guesses, with 8-bit activations', rounds(pr2) and any('8-bit activations' in n for n in pr2.get('notes', [])), pr2)
+    for why, env5, ex5, br5 in (('no guesser', cu5, ['-np', '1'], dense), ('a brain with experts', cu5, gs, None),
+                                ('a guesser not measured yet', {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}, gs, dense),
+                                ('Vulkan and 7 guesses', {**cu5, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'}, [*gs, '--spec-draft-n-max', '7'], dense),
+                                ('a hand-set key', {**cu5, 'GGML_CUDA_FLYX_ROUNDS': '0'}, gs, dense)):
+        prn, _ = plan_at(4_000_000, env5, ex5, model=br5)
+        check('0555: not with ' + why, bool(prn) and not rounds(prn), prn)
     # ---- weights first (rival bench, Dec 6: gpt-oss-20b kept its native chat at f16 with the experts in RAM on 16 GB) ----
     if home_at:
         plf, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '0'})

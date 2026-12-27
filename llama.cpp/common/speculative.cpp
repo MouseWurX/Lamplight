@@ -11,6 +11,7 @@
 #include "ngram-cache.h"
 #include "ngram-map.h"
 #include "ngram-mod.h"
+#include "ngram-suffix.h"
 #include "sampling.h"
 #include "gguf.h"
 
@@ -91,7 +92,8 @@ const std::map<std::string, common_speculative_type> common_speculative_type_fro
     {"ngram-map-k",   COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K},
     {"ngram-map-k4v", COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V},
     {"ngram-mod",     COMMON_SPECULATIVE_TYPE_NGRAM_MOD},
-    {"ngram-cache",   COMMON_SPECULATIVE_TYPE_NGRAM_CACHE}
+    {"ngram-cache",   COMMON_SPECULATIVE_TYPE_NGRAM_CACHE},
+    {"ngram-suffix",  COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX}
 };
 
 static std::string common_speculative_get_devices_str(const std::vector<ggml_backend_dev_t> & devices) {
@@ -105,6 +107,8 @@ static std::string common_speculative_get_devices_str(const std::vector<ggml_bac
     }
     return result.empty() ? "default" : result;
 }
+
+static bool spec_type_is_lookup(common_speculative_type t); // Lamplight 0226
 
 struct common_speculative_config {
     common_speculative_type type;
@@ -223,6 +227,9 @@ struct common_speculative_impl {
 
     // Lamplight 0413 (optional): the guesses of the last tree draft that the check kept, see common_speculative_tree_kept()
     virtual void tree_kept(llama_seq_id /*seq_id*/, const std::vector<int32_t> & /*path*/, bool /*end_tested*/) {}
+
+    // Lamplight 0556 (optional): more lines for common_speculative_print_stats()
+    virtual void print_stats() const {}
 
     // (optional) serialize/restore per-seq internal state (e.g. eagle3's deferred boundary).
     virtual bool get_state(llama_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) const { return false; }
@@ -2980,6 +2987,22 @@ struct common_speculative_impl_ngram_map_k : public common_speculative_impl {
     }
 };
 
+// Lamplight 0552: with exact rounds on (GGML_CUDA_EXACT_ROUNDS=1; GGML_VK_EXACT_ROUNDS=1, 0243) a check
+// gives every row plain decoding's bits only up to 16 rows, so a draft is cut to 15 guesses (ngram-mod drafts 48-64 by
+// default: those rounds ran on the prompt kernels and changed words). 0 when neither key is on.
+static int spec_exact_rows_cap() {
+    static const int cap = [] {
+        for (const char * k : {"GGML_CUDA_EXACT_ROUNDS", "GGML_VK_EXACT_ROUNDS"}) {
+            const char * e = getenv(k);
+            if (e != nullptr && atoi(e) != 0) {
+                return 15;
+            }
+        }
+        return 0;
+    }();
+    return cap;
+}
+
 struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     common_params_speculative_ngram_mod params;
 
@@ -3079,16 +3102,24 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
             sinfo.i_last = cur_len - n;
         }
 
-        result.resize(n + params.n_max);
+        // Lamplight 0552: with exact rounds the draft is cut to 15; draft only that much (and want no more), so the
+        // acceptance check below sees the real draft (15 of 64 kept read as a low-acceptance streak and reset the table)
+        int n_max = params.n_max, n_min = params.n_min;
+        if (spec_exact_rows_cap() > 0 && dparams.n_max > 0 && dparams.n_max < n_max) {
+            n_max = dparams.n_max;
+            n_min = std::min(n_min, n_max);
+        }
+
+        result.resize(n + n_max);
         for (size_t i = 0; i < n - 1; ++i) {
             result[i] = prompt.at(cur_len - n + 1 + i);
         }
         result[n - 1] = dparams.id_last;
 
-        for (int i = 0; i < params.n_max; ++i) {
+        for (int i = 0; i < n_max; ++i) {
             const llama_token token = mod.get(result.data() + i);
             if (token == common_ngram_mod::EMPTY) {
-                if (i < params.n_min) {
+                if (i < n_min) {
                     result.clear();
                     return;
                 }
@@ -3152,6 +3183,272 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
                 sinfo.n_low = 0;
             }
         }
+    }
+};
+
+// Lamplight 0556: the repeat guesser (common/ngram-suffix.h). One store for every chat since the server started, in RAM
+// only, so a tool name, a file path or a reply from another chat can be guessed here.
+//
+// A guess costs a row in the check, and a round it takes is one the model drafter (MTP, DFlash, ...) doesn't get, so it
+// guesses only when the round is worth more: the words it should bring by what it costs, against the same for the model
+// drafter. What it should bring is learned as the chats go: every round the store says what it would guess, taken or not,
+// and the words that follow show how often a match of that length is right. What a round costs is given, not measured,
+// so that the same chats give the same rounds. A round is one of a few sizes, so the graphs of all of them stay ready (0416).
+//
+//   LLAMA_SPEC_SUFFIX_N_MAX=15       most guesses a round (16 rows with the anchor)
+//   LLAMA_SPEC_SUFFIX_COST=row,step  cost of one more row in the check, and of one step of the model drafter, in rounds
+//                                    of one row (0.15,0.1)
+//   LLAMA_SPEC_SUFFIX_TOKENS=N       tokens the store holds (1048576, about 28 MB)
+//   LLAMA_SPEC_SUFFIX_ALWAYS=1       tests: guess whenever something matches
+static double spec_suffix_env(const char * key, double def, double lo, double hi) {
+    const char * e = std::getenv(key);
+    if (e == nullptr || *e == 0) {
+        return def;
+    }
+    char * end = nullptr;
+    const double v = std::strtod(e, &end);
+    if (end == e || *end != 0 || !(v >= lo && v <= hi)) {
+        SPC_WRN("!!! %s=%s NOT USED: it must be a number from %g to %g\n", key, e, lo, hi);
+        return def;
+    }
+    return v;
+}
+
+int32_t common_ngram_suffix_n_max() {
+    return (int32_t) spec_suffix_env("LLAMA_SPEC_SUFFIX_N_MAX", 15, 1, 63);
+}
+
+struct common_speculative_impl_ngram_suffix : public common_speculative_impl {
+    using guesses = std::vector<common_ngram_suffix::guess>;
+
+    common_ngram_suffix store;
+
+    struct seq_info {
+        common_ngram_suffix::cursor at;
+        guesses pred;               // what the store would have guessed last round, taken or not
+        size_t  pred_at      = 0;   // the chat's length then
+        float   model_kept   = 0;   // guesses the model drafter's rounds keep, averaged
+    };
+    std::vector<seq_info> sinfos;
+
+    // how often a guess was right, by the length of its match and by whether the votes agreed
+    static constexpr int N_LEN = 6;
+    struct tally { float right, seen; };
+    tally learned[N_LEN][2];
+
+    int32_t n_model   = 0;    // guesses a round of the model drafter (0: there is none)
+    double  cost_row  = 0.15;
+    double  cost_step = 0.1;
+    bool    always    = false;
+
+    // for the statistics: rounds of one chat alone, by the guesses taken (0: the others' rounds)
+    struct round_stat { int64_t n = 0, kept = 0, us = 0; };
+    std::vector<round_stat> rounds;
+    int64_t t_round = 0;
+    int32_t i_round = -1;
+    int64_t n_left  = 0; // rounds with a guess that were left to the others
+
+    common_speculative_impl_ngram_suffix(const common_params_speculative & params, uint32_t n_seq)
+        : common_speculative_impl(COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX, n_seq, common_ngram_suffix_n_max())
+        , store((size_t) spec_suffix_env("LLAMA_SPEC_SUFFIX_TOKENS", 1 << 20, 1024, 1 << 28)) {
+        const bool has_model = params.draft.ctx_dft != nullptr && std::any_of(params.types.begin(), params.types.end(),
+                [](common_speculative_type t) { return t != COMMON_SPECULATIVE_TYPE_NONE && !spec_type_is_lookup(t); });
+        n_model = has_model ? std::max(1, params.draft.n_max) : 0;
+
+        if (const char * e = std::getenv("LLAMA_SPEC_SUFFIX_COST"); e && *e) {
+            double r = 0, s = 0;
+            if (std::sscanf(e, "%lf,%lf", &r, &s) == 2 && r > 0 && r <= 1 && s >= 0 && s <= 1) {
+                cost_row  = r;
+                cost_step = s;
+            } else {
+                SPC_WRN("!!! LLAMA_SPEC_SUFFIX_COST=%s NOT USED: it must be row,step, each from 0 to 1\n", e);
+            }
+        }
+        always = spec_suffix_env("LLAMA_SPEC_SUFFIX_ALWAYS", 0, 0, 1) != 0;
+
+        // a memory that rolls back by states (delta nets, Mamba) goes back only as far as it keeps them; a longer guess
+        // would need a checkpoint and a second pass
+        if (params.draft.ctx_tgt != nullptr) {
+            if (const int32_t n_rs = (int32_t) llama_n_rs_seq(params.draft.ctx_tgt); n_rs > 0 && n_rs < n_max) {
+                SPC_WRN("ngram-suffix guesses up to %d tokens a round, not %d: the memory can't go back further (LLAMA_RS_REPLAY=1 lets it)\n", n_rs, n_max);
+                n_max = n_rs;
+            }
+        }
+
+        // where the learning starts; worth 16 guesses seen
+        static const float start[N_LEN] = { 0.40f, 0.55f, 0.70f, 0.82f, 0.90f, 0.95f };
+        for (int i = 0; i < N_LEN; ++i) {
+            learned[i][0] = { 16*0.6f*start[i], 16 };
+            learned[i][1] = { 16*start[i],      16 };
+        }
+        sinfos.resize(n_seq);
+        for (auto & s : sinfos) {
+            s.model_kept = 0.5f*n_model;
+        }
+        rounds.resize(n_max + 1);
+
+        SPC_INF("repeat guesser on: up to %d guesses a round, %zu MB of RAM for what was read and written (kept in memory only)\n",
+                n_max, store.bytes()/1000000);
+        SPC_TRC("- cost of a row %.2f, of a model drafter's step %.2f, the model drafter's guesses a round %d\n", cost_row, cost_step, n_model);
+    }
+
+    static int len_class(int len) {
+        return len < 5 ? 0 : len < 8 ? 1 : len < 12 ? 2 : len < 20 ? 3 : len < 40 ? 4 : 5;
+    }
+
+    tally & cell(const common_ngram_suffix::guess & g) {
+        return learned[len_class(g.len)][g.share > 0.8f];
+    }
+
+    // take in what the chat holds now, and learn from what followed the last guess
+    void sync(seq_info & s, const llama_tokens & prompt, llama_token id_last) {
+        const size_t have = s.at.toks.size();
+        const size_t n    = prompt.size() + (id_last != LLAMA_TOKEN_NULL ? 1 : 0);
+        auto tok = [&](size_t i) { return i < prompt.size() ? prompt[i] : id_last; };
+
+        bool grown = have > 0 && have <= n;
+        for (size_t i = have > 16 ? have - 16 : 0; grown && i < have; ++i) {
+            grown = s.at.toks[i] == tok(i);
+        }
+        if (!grown) {
+            // the chat was cut (a context shift)
+            store.read(s.at, prompt.data(), prompt.size());
+            if (id_last != LLAMA_TOKEN_NULL) {
+                store.write(s.at, &id_last, 1);
+            }
+            s.pred.clear();
+            return;
+        }
+        for (size_t i = 0; i < s.pred.size() && s.pred_at + i < n; ++i) {
+            auto & c = cell(s.pred[i]);
+            const bool right = s.pred[i].tok == tok(s.pred_at + i);
+            c.seen  += 1;
+            c.right += right;
+            if (c.seen >= 512) { // what was seen last counts more
+                c.seen  *= 0.5f;
+                c.right *= 0.5f;
+            }
+            if (!right) {
+                break;
+            }
+        }
+        s.pred.clear();
+        if (have < prompt.size()) {
+            store.write(s.at, prompt.data() + have, prompt.size() - have);
+        }
+        if (id_last != LLAMA_TOKEN_NULL && have < n) {
+            store.write(s.at, &id_last, 1);
+        }
+    }
+
+    void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
+        auto & s = sinfos[seq_id];
+        s.pred.clear();
+        s.model_kept = 0.5f*n_model;
+        store.read(s.at, prompt.data(), prompt.size());
+        i_round = -1;
+    }
+
+    bool process(const common_batch & /*batch*/) override {
+        return true;
+    }
+
+    // how many of the guesses to take; 0 leaves the round to the others. n_chats write together and share its fixed cost
+    int choose(const seq_info & s, int limit, int n_chats) {
+        limit = std::min(limit, (int) s.pred.size());
+        if (always) {
+            return limit;
+        }
+        const double base = 1.0/n_chats;
+
+        double best   = 1.0/base; // a round without guesses
+        int    best_n = 0;
+        if (n_model > 0) {
+            best = 1.05*(1.0 + s.model_kept)/(base + cost_row*n_model + cost_step*n_model*base);
+        }
+        double p = 1;
+        double e = 1;
+        for (int n = 1; n <= limit; ++n) {
+            const auto & c = cell(s.pred[n - 1]);
+            p *= c.right/c.seen;
+            e += p;
+            const bool size = n == 3 || n == 7 || n == 15 || n == 31 || n == 63 || (n == 1 && n_model == 0);
+            if (!size) {
+                continue;
+            }
+            const double worth = e/(base + cost_row*n);
+            if (worth > best) {
+                best   = worth;
+                best_n = n;
+            }
+        }
+        return best_n;
+    }
+
+    void draft(common_speculative_draft_params_vec & dparams) override {
+        assert(dparams.size() == n_seq);
+
+        int n_chats = 0;
+        for (const auto & dp : dparams) {
+            n_chats += dp.drafting;
+        }
+
+        const int64_t t = ggml_time_us();
+        if (i_round >= 0 && t - t_round < 1000000) {
+            rounds[i_round].n++;
+            rounds[i_round].us += t - t_round;
+        }
+        t_round = t;
+        i_round = n_chats == 1 ? 0 : -1;
+
+        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+            auto & dp = dparams[seq_id];
+            if (!dp.drafting) {
+                continue;
+            }
+            auto & s = sinfos[seq_id];
+
+            sync(s, *dp.prompt, dp.id_last);
+            store.draft(s.at, n_max, s.pred);
+            s.pred_at = s.at.toks.size();
+
+            const int n = choose(s, dp.n_max > 0 ? std::min(dp.n_max, n_max) : n_max, n_chats);
+            for (int i = 0; i < n; ++i) {
+                dp.result->push_back(s.pred[i].tok);
+            }
+            n_left += n == 0 && !s.pred.empty();
+            if (i_round >= 0) {
+                i_round = n;
+            }
+        }
+    }
+
+    void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
+        // the words themselves come with the next draft() (sync)
+        if (is_other && n_model > 0) {
+            auto & s = sinfos[seq_id];
+            s.model_kept += 0.1f*((float) std::min<int>(n_accepted, n_model) - s.model_kept);
+        }
+        if (i_round >= 0) {
+            rounds[i_round].kept += n_accepted;
+        }
+    }
+
+    void print_stats() const override {
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(2);
+        for (size_t i = 0; i < rounds.size(); ++i) {
+            if (rounds[i].n > 0) {
+                oss << ' ' << i << ':' << rounds[i].n << 'x' << (double) rounds[i].kept/rounds[i].n << '@' << rounds[i].us/1000.0/rounds[i].n << "ms";
+            }
+        }
+        std::ostringstream lrn;
+        lrn << std::fixed << std::setprecision(2);
+        for (int i = 0; i < N_LEN; ++i) {
+            lrn << ' ' << learned[i][0].right/learned[i][0].seen << '/' << learned[i][1].right/learned[i][1].seen;
+        }
+        SPC_TRC("repeat guesser: %zu tokens held, %lld rounds left to the others; one chat's rounds, guesses:rounds x kept @ time (0 = the others'):%s; right by match length (votes split/agreed):%s\n",
+                store.size(), (long long) n_left, oss.str().c_str(), lrn.str().c_str());
     }
 };
 
@@ -3376,6 +3673,7 @@ std::string common_speculative_type_to_str(common_speculative_type type) {
         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V: return "ngram-map-k4v";
         case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:     return "ngram-mod";
         case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:   return "ngram-cache";
+        case COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX:  return "ngram-suffix";
         default:                                    return "unknown";
     }
 }
@@ -3483,6 +3781,9 @@ int32_t common_speculative_n_max(const common_params_speculative * spec) {
                 break;
             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:
                 n_max = std::max(n_max, (int32_t) 8);
+                break;
+            case COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX:
+                n_max = std::max(n_max, common_ngram_suffix_n_max());
                 break;
             case COMMON_SPECULATIVE_TYPE_NONE:
             case COMMON_SPECULATIVE_TYPE_COUNT:
@@ -3863,10 +4164,11 @@ common_speculative * common_speculative_init(common_params_speculative & params,
         };
 
         // when adding a new type - update here the logic above
-        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 12);
+        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 13);
 
         // this list here defines the priority of the speculators
         // the one with highest priority are listed first
+        add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX); // Lamplight 0556: first, it leaves a round to the others when they are worth more
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V);
@@ -3958,6 +4260,10 @@ common_speculative * common_speculative_init(common_params_speculative & params,
             }
             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE: {
                 impls.push_back(create_state_ngram_cache(config, n_seq));
+                break;
+            }
+            case COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX: {
+                impls.push_back(std::make_unique<common_speculative_impl_ngram_suffix>(config.params, n_seq));
                 break;
             }
             default:
@@ -4053,7 +4359,7 @@ bool common_speculative_process(common_speculative * spec, const common_batch & 
 static bool spec_type_is_lookup(common_speculative_type t) {
     return t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K ||
            t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V || t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD ||
-           t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
+           t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE || t == COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX;
 }
 
 static bool spec_lookup_rest_on() {
@@ -4121,6 +4427,9 @@ void common_speculative_draft(common_speculative * spec) {
                 continue;
             }
             dp.n_max = lookup && dp.n_max_lookup > 0 ? dp.n_max_lookup : n_max_model[s];
+            if (spec_exact_rows_cap() > 0 && (dp.n_max <= 0 || dp.n_max > spec_exact_rows_cap())) {
+                dp.n_max = spec_exact_rows_cap(); // Lamplight 0552: a check stays within the exact rounds' rows
+            }
             if (lookup && rest_on && spec->lookup_rest[s] > 0) {
                 dp.drafting = false; // resting: this drafter skips the sequence, the next one may draft
                 held[s] = true;
@@ -4320,5 +4629,6 @@ void common_speculative_print_stats(const common_speculative * spec) {
                 impl->n_acc_tokens,
                 str_stats.c_str(),
                 str_perf.c_str());
+        impl->print_stats();
     }
 }

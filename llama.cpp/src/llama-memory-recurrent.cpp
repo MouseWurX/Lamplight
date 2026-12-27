@@ -162,6 +162,15 @@ llama_memory_recurrent::llama_memory_recurrent(
         LLAMA_LOG_INFO("%s: %10s RS buffer size = %8.2f MiB\n", __func__, ggml_backend_buffer_name(buf), ggml_backend_buffer_get_size(buf)/1024.0/1024.0);
     }
 
+    // Lamplight 0558: these brains' rows are [window | pending] in r and p, [pending] in k and v, [gates | betas] in gb.
+    // A tensor split over cards takes whole rows only
+    state_trim = this->rs_replay && hparams.ssm_householder_count == 0 && hparams.ssm_d_conv > 1 &&
+        (model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN4EXP);
+    for (const auto & [ctx, buf] : ctxs_bufs) {
+        ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buf.get()));
+        state_trim = state_trim && !(dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_META);
+    }
+
     if (is_empty()) {
         if (n_rs_seq > 0) {
             n_rs_seq  = 0;
@@ -889,7 +898,9 @@ size_t llama_memory_recurrent::size_p_bytes() const {
 }
 
 void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) const {
-    GGML_UNUSED(flags);
+    // Lamplight 0558: a copy on the card keeps whole rows, so that its buffer keeps its size from round to round
+    const bool trim = state_trim && !(flags & LLAMA_STATE_SEQ_FLAGS_ON_DEVICE);
+    std::vector<state_row> rows;
 
     std::vector<std::pair<uint32_t, uint32_t>> cell_ranges; // ranges, from inclusive, to exclusive
     std::vector<std::pair<uint32_t, uint32_t>> cell_ranges_data; // logical source row ranges
@@ -926,6 +937,13 @@ void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq
             }
 
             const uint32_t cell_id = rs_idx_cur * size + (cell.src >= 0 ? cell.src : (int32_t) i);
+            if (trim) {
+                state_row row = { cell_id, cell.rs_path };
+                for (uint32_t t = 0; cell.rs_path.empty() && t < cell.rs_pend; ++t) {
+                    row.pend.push_back((int32_t) t);
+                }
+                rows.push_back(std::move(row));
+            }
             if (cell_ranges_data.empty() || cell_ranges_data.back().second != cell_id) {
                 cell_ranges_data.emplace_back(cell_id, cell_id + 1);
             } else {
@@ -966,6 +984,10 @@ void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq
     io.write(&cell_count, sizeof(cell_count));
 
     state_write_meta(io, cell_ranges, seq_id);
+    if (trim) {
+        state_write_trim(io, rows);
+        return;
+    }
     state_write_data(io, cell_ranges_data);
 }
 
@@ -1021,6 +1043,117 @@ void llama_memory_recurrent::state_write_meta(llama_io_write_i & io, const std::
             }
         }
     }
+}
+
+// Lamplight 0558: stands where s_trans does, so that a build without 0558 turns the state down instead of misreading it
+static constexpr uint32_t STATE_TRIMMED = 2;
+
+// the bytes of `row` that tensor t of layer il has to keep, as { offset, size } from the start of t
+void llama_memory_recurrent::state_rows_trim(ggml_tensor * t, int il, const state_row & row, std::vector<std::pair<size_t, size_t>> & pieces) const {
+    pieces.clear();
+    const size_t n_pend = n_rs_seq + 1;
+    const size_t start  = row.cell*t->nb[1];
+
+    // `n_part` parts, each of `n_fix` columns always kept and n_pend columns kept as they are pending
+    size_t n_fix  = 0;
+    size_t n_part = 1;
+    if (t == r_l[il]) {
+        n_fix = hparams.ssm_d_conv - 1;
+    } else if (t == p_l[il]) {
+        n_fix = (size_t) (hparams.ple_conv_kernel - 1)*hparams.ple_ngram_size;
+    } else if (t == s_l[il]) {
+        pieces.push_back({ start, t->nb[1] });
+        return;
+    } else if (t == spgb_l[il]) {
+        n_part = 2;
+    }
+    const size_t n_cols = n_part*(n_fix + n_pend);
+    GGML_ASSERT(t->nb[1] % n_cols == 0);
+    const size_t col = t->nb[1]/n_cols;
+
+    const auto add = [&](size_t c, size_t n) {
+        if (n == 0) {
+            return;
+        }
+        if (!pieces.empty() && pieces.back().first + pieces.back().second == start + c*col) {
+            pieces.back().second += n*col;
+        } else {
+            pieces.push_back({ start + c*col, n*col });
+        }
+    };
+    for (size_t k = 0; k < n_part; ++k) {
+        const size_t c0 = k*(n_fix + n_pend);
+        add(c0, n_fix);
+        for (const int32_t j : row.pend) {
+            GGML_ASSERT(j >= 0 && (size_t) j < n_pend);
+            add(c0 + n_fix + j, 1);
+        }
+    }
+}
+
+void llama_memory_recurrent::state_write_trim(llama_io_write_i & io, const std::vector<state_row> & rows) const {
+    const uint32_t n_layer = hparams.n_layer();
+
+    io.write(&STATE_TRIMMED, sizeof(STATE_TRIMMED));
+    io.write(&n_layer, sizeof(n_layer));
+
+    std::vector<std::pair<size_t, size_t>> pieces;
+    for (uint32_t il = 0; il < n_layer; ++il) {
+        for (ggml_tensor * t : { r_l[il], p_l[il], s_l[il], spk_l[il], spv_l[il], spgb_l[il] }) {
+            if (t == nullptr) continue;
+
+            const int32_t  type     = (int32_t) t->type;
+            const uint64_t size_row = t->nb[1];
+            io.write(&type,     sizeof(type));
+            io.write(&size_row, sizeof(size_row));
+
+            for (const auto & row : rows) {
+                state_rows_trim(t, il, row, pieces);
+                for (const auto & [offs, n] : pieces) {
+                    io.write_tensor(t, offs, n);
+                }
+            }
+        }
+    }
+}
+
+// state_read_meta() has set each cell's rs_pend; the kept rows become its first ones
+bool llama_memory_recurrent::state_read_trim(llama_io_read_i & io, uint32_t cell_count) {
+    std::vector<state_row> rows(cell_count);
+    for (uint32_t i = 0; i < cell_count; ++i) {
+        rows[i].cell = head + i;
+        if (cells[head + i].rs_pend > n_rs_seq + 1) {
+            LLAMA_LOG_ERROR("%s: %u pending rows, at most %u fit\n", __func__, cells[head + i].rs_pend, n_rs_seq + 1);
+            return false;
+        }
+        for (uint32_t t = 0; t < cells[head + i].rs_pend; ++t) {
+            rows[i].pend.push_back((int32_t) t);
+        }
+    }
+
+    std::vector<std::pair<size_t, size_t>> pieces;
+    for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+        for (ggml_tensor * t : { r_l[il], p_l[il], s_l[il], spk_l[il], spv_l[il], spgb_l[il] }) {
+            if (t == nullptr) continue;
+
+            int32_t  type_ref;
+            uint64_t size_row_ref;
+            io.read(&type_ref,     sizeof(type_ref));
+            io.read(&size_row_ref, sizeof(size_row_ref));
+            if (type_ref != (int32_t) t->type || size_row_ref != t->nb[1]) {
+                LLAMA_LOG_ERROR("%s: mismatched row of %s: type %d and %zu bytes, not %d and %zu\n", __func__, t->name, type_ref, (size_t) size_row_ref, (int) t->type, t->nb[1]);
+                return false;
+            }
+
+            for (const auto & row : rows) {
+                state_rows_trim(t, il, row, pieces);
+                for (const auto & [offs, n] : pieces) {
+                    io.read_tensor(t, offs, n);
+                }
+            }
+        }
+    }
+    return true;
 }
 
 void llama_memory_recurrent::state_write_data(llama_io_write_i & io, const std::vector<std::pair<uint32_t, uint32_t>> & cell_ranges) const {
@@ -1256,6 +1389,7 @@ bool llama_memory_recurrent::state_read_data(llama_io_read_i & io, uint32_t cell
     io.read(&s_trans, sizeof(s_trans));
     io.read(&n_layer, sizeof(n_layer));
 
+    const bool trimmed = s_trans == STATE_TRIMMED; // Lamplight 0558
     if (n_layer != hparams.n_layer()) {
         LLAMA_LOG_ERROR("%s: mismatched layer count (%u instead of %u)\n", __func__, n_layer, hparams.n_layer());
         return false;
@@ -1263,6 +1397,13 @@ bool llama_memory_recurrent::state_read_data(llama_io_read_i & io, uint32_t cell
     if (cell_count > size) {
         LLAMA_LOG_ERROR("%s: not enough cells in kv cache to restore state (%u > %u)\n", __func__, cell_count, size);
         return false;
+    }
+    if (trimmed) {
+        if (!state_trim) {
+            LLAMA_LOG_ERROR("%s: the state holds only the pending rows in use, which this context can't take\n", __func__);
+            return false;
+        }
+        return state_read_trim(io, cell_count);
     }
     if (false != (bool) s_trans) {
         LLAMA_LOG_ERROR("%s: incompatible s transposition\n", __func__);

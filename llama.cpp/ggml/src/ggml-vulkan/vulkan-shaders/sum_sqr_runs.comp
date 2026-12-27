@@ -1,0 +1,56 @@
+#version 450
+
+// Lamplight 0551: ggml_sum_sqr_runs: the sum of the squares of each run of n_run neighbours of a row, one workgroup for each.
+// The push constants are those of sum_rows, with n_run in ne03 and the runs of a row in nb13 (one 3D input).
+
+#include "types.glsl"
+#include "sum_rows.glsl"
+
+#extension GL_EXT_control_flow_attributes : enable
+
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+layout (binding = 0) readonly buffer A {A_TYPE data_a[];};
+layout (binding = 1) writeonly buffer D {D_TYPE data_d[];};
+
+layout (constant_id = 0) const uint BLOCK_SIZE = 32;
+
+shared FLOAT_TYPE tmp[BLOCK_SIZE];
+
+void main() {
+    const uint n_run = p.ne03;
+    const uint n_out = p.nb13;
+
+    const uint idx = gl_WorkGroupID.z * 262144 + gl_WorkGroupID.y * 512 + gl_WorkGroupID.x;
+    const uint col = gl_LocalInvocationID.x;
+
+    if (idx >= n_out * p.ne01 * p.ne02) { return; }
+
+    const uint g   = idx % n_out;
+    const uint row = idx / n_out;
+    const uint i01 = row % p.ne01;
+    const uint i02 = row / p.ne01;
+
+    const uint src_idx = get_aoffset() + i01 * p.nb01 + i02 * p.nb02;
+    const uint dst_idx = get_doffset() + i01 * p.nb11 + i02 * p.nb12 + g;
+    const uint end     = min((g + 1) * n_run, p.n_cols);
+
+    FLOAT_TYPE sum = FLOAT_TYPE(0.0);
+    for (uint i = g * n_run + col; i < end; i += BLOCK_SIZE) {
+        const FLOAT_TYPE v = FLOAT_TYPE(data_a[src_idx + i]);
+        sum += v * v;
+    }
+    tmp[col] = sum;
+
+    barrier();
+    [[unroll]] for (int s = int(BLOCK_SIZE) / 2; s > 0; s >>= 1) {
+        if (col < s) {
+            tmp[col] += tmp[col + s];
+        }
+        barrier();
+    }
+
+    if (col == 0) {
+        data_d[dst_idx] = D_TYPE(tmp[0]);
+    }
+}

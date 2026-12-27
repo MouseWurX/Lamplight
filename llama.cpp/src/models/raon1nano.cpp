@@ -495,6 +495,7 @@ llama_model_raon1_nano::graph_mtp::graph_mtp(const llama_model & model, const ll
     const float ffn_scale = 64.0f;
     cur = ggml_swiglu(ctx0, build_lora_mm(layer.ffn_up, cur));
     cb(cur, "ffn_swiglu", il);
+    build_trace_neurons(cur, il); // Lamplight 0551
     cur = build_lora_mm(layer.ffn_down, ggml_scale(ctx0, cur, 1.0f/ffn_scale));
     ggml_prec_set_acc(cur, GGML_PREC_F32);
     cur = ggml_scale(ctx0, cur, ffn_scale);

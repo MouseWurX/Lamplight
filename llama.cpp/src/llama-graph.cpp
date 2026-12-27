@@ -1,6 +1,7 @@
 #include "llama-graph.h"
 
 #include "llama-impl.h"
+#include "../ggml/src/ggml-impl.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
 #include "llama-moe-focus.h"
@@ -23,9 +24,11 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <numeric>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 // dedup helpers
@@ -2059,6 +2062,9 @@ void llm_graph_result::reset() {
     inputs.clear();
     fused_nodes.clear();
     ids_kept.clear();
+    vals_kept.clear();
+    trace_shape.clear();
+    trace_nodes.clear();
     hdmd_inputs.clear();
 
     const size_t meta_size = ggml_tensor_overhead()*max_nodes + ggml_graph_overhead_custom(max_nodes, false);
@@ -2083,6 +2089,55 @@ void llm_graph_result::set_inputs(const llama_ubatch * ubatch) {
     for (auto & input : inputs) {
         input->set_input(ubatch);
     }
+}
+
+bool llama_dflash_rows_early() {
+    static const bool on = [] { const char * v = getenv("LLAMA_DFLASH_ROWS_EARLY"); return v != nullptr && atoi(v) != 0; }();
+    return on;
+}
+
+void llm_graph_result::rows_early(int first, const std::function<bool(int il)> & same_dev) {
+    // the new nodes come in groups that end at a SET_ROWS, one per tapped layer in ascending order
+    std::unordered_map<const ggml_tensor *, std::vector<ggml_tensor *>> after;
+    std::vector<ggml_tensor *> rest;
+    std::vector<ggml_tensor *> group;
+    std::vector<int> layers;
+    for (int il = 0; il < (int) t_layer_inp.size(); ++il) {
+        if (t_layer_inp[il] != nullptr) {
+            layers.push_back(il);
+        }
+    }
+    std::unordered_set<const ggml_tensor *> old(gf->nodes, gf->nodes + first);
+    for (int i = first; i < gf->n_nodes; ++i) {
+        ggml_tensor * t = gf->nodes[i];
+        group.push_back(t);
+        if (t->op != GGML_OP_SET_ROWS) {
+            continue;
+        }
+        const ggml_tensor * tap = t->src[0] != nullptr && t->src[0]->op == GGML_OP_RESHAPE ? t->src[0]->src[0] : nullptr;
+        const auto it = std::find_if(layers.begin(), layers.end(), [&](int il) { return t_layer_inp[il] == tap; });
+        const bool move = tap != nullptr && old.count(tap) > 0 && it != layers.end() && same_dev(*it);
+        auto & to = move ? after[tap] : rest;
+        to.insert(to.end(), group.begin(), group.end());
+        group.clear();
+    }
+    rest.insert(rest.end(), group.begin(), group.end());
+    if (after.empty()) {
+        return;
+    }
+
+    std::vector<ggml_tensor *> nodes;
+    nodes.reserve(gf->n_nodes);
+    for (int i = 0; i < first; ++i) {
+        nodes.push_back(gf->nodes[i]);
+        const auto it = after.find(gf->nodes[i]);
+        if (it != after.end()) {
+            nodes.insert(nodes.end(), it->second.begin(), it->second.end());
+        }
+    }
+    nodes.insert(nodes.end(), rest.begin(), rest.end());
+    GGML_ASSERT((int) nodes.size() == gf->n_nodes);
+    std::copy(nodes.begin(), nodes.end(), gf->nodes);
 }
 
 void llm_graph_result::set_outputs(const llm_graph_params & params) {
@@ -2231,6 +2286,193 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
 void llm_graph_context::cb(ggml_tensor * cur, const char * name, int il) const {
     if (cb_func) {
         cb_func(ubatch, cur, name, il);
+    }
+    // Lamplight 0551: every attention builder names its heads' output so, right before the output projection
+    if (cparams.keep_trace == LLAMA_KEEP_TRACE_HEADS && il >= 0 && strcmp(name, "kqv_out") == 0) {
+        const int64_t n_head_il = hparams.n_head(il);
+        if (n_head_il > 0 && cur->ne[0] % n_head_il == 0) {
+            build_trace_groups(cur, cur->ne[0]/n_head_il, llm_trace_heads_used(n_head_il), il);
+        }
+    }
+}
+
+// Lamplight 0551 trace-whole. The server's trace of masses, neurons and heads used to stop the card at every layer and copy
+// whole layers out (gigabytes for a long read); kernels that a normal run merges then ran apart and the words changed. Here
+// the card works out the small numbers itself, in nodes that only watch (GGML_TENSOR_FLAG_ASIDE). The brain's own nodes must
+// round as they do without them, and that depends on more than their order: a backend also decides by where the graph's
+// memory lies whether a merge is safe, and Vulkan reorders within a window. So these nodes
+//   - write to memory of their own, never the graph's (the kept tensors and trace_scratch),
+//   - join the graph when it is complete, each right behind what it reads, and the backends never see them when they reorder,
+//   - read only what a merged kernel reads or writes, never what lies inside it (0548).
+
+// gives t (a new node) a place of its own in the layer's scratch memory
+ggml_tensor * llm_graph_context::trace_place(ggml_tensor * t, size_t & offs, int il) const {
+    ggml_tensor * mem = cparams.trace_scratch[il];
+    GGML_ASSERT(offs + ggml_nbytes(t) <= ggml_nbytes(mem));
+    t->view_src  = mem;
+    t->view_offs = offs;
+    t->data      = (char *) mem->data + offs;
+    offs += GGML_PAD(ggml_nbytes(t), 256);
+    return t;
+}
+
+void llm_graph_context::build_trace_keep(ggml_tensor * kept, const char * name, std::vector<std::array<int32_t, 3>> & list, int32_t k, int32_t n, int il) const {
+    ggml_format_name(kept, "%s-%d", name, il);
+    res->trace_nodes.push_back({ il, kept });
+    // a layer that comes by again in the same graph writes over what it kept before
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const auto & e) { return e[0] == il; }), list.end());
+    list.push_back({ il, k, n });
+}
+
+// picks [k, n_tokens] i32. after: the node that they wait for, where they lie inside a merged kernel that ends later
+void llm_graph_context::build_trace_picks(ggml_tensor * picks, ggml_tensor * after, int il) const {
+    ggml_tensor * keep = cparams.expert_ids_keep && il >= 0 && (uint32_t) il < cparams.expert_ids_keep_n ? cparams.expert_ids_keep[il] : nullptr;
+    if (keep == nullptr || picks->type != GGML_TYPE_I32 || picks->ne[2] != 1 || picks->ne[3] != 1 || picks->ne[1] <= 0 ||
+            picks->ne[0] > keep->ne[0] || picks->ne[1] > keep->ne[1]) {
+        return;
+    }
+    // keep is a view into its device's [k_max, n_slots, n_ubatch] tensor: its rows are a token apart
+    ggml_tensor * kept = ggml_cpy(ctx0, picks, ggml_view_2d(ctx0, keep, picks->ne[0], picks->ne[1], keep->nb[1], 0));
+    if (after) {
+        kept->src[2] = after; // not read
+    }
+    build_trace_keep(kept, "trace_ids_kept", res->ids_kept, picks->ne[0], picks->ne[1], il);
+}
+
+// x [n, n_tokens] cut into runs of n_run: keeps the k with the biggest sum of squares, and that of the whole row
+void llm_graph_context::build_trace_groups(ggml_tensor * x, int64_t n_run, int32_t k, int il) const {
+    ggml_tensor * keep = cparams.trace_vals_keep && il >= 0 && (uint32_t) il < cparams.expert_ids_keep_n ? cparams.trace_vals_keep[il] : nullptr;
+    const int64_t n = x->ne[0], n_tok = x->ne[1], n_group = (n + n_run - 1)/n_run;
+    if (keep == nullptr || x->type != GGML_TYPE_F32 || !ggml_is_contiguous_rows(x) || ggml_nelements(x) != n*n_tok || n_group < k || n_tok <= 0 || n_tok > keep->ne[1]) {
+        return;
+    }
+    size_t offs = 0;
+    ggml_tensor * sums = ggml_sum_sqr_runs(ctx0, x, n_run, trace_place(ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_group, n_tok), offs, il));
+    ggml_tensor * rank = ggml_argsort_top_k(ctx0, sums, k);
+    trace_place(rank->src[0], offs, il);
+    rank->view_src  = rank->src[0]->view_src;
+    rank->view_offs = rank->src[0]->view_offs;
+    rank->data      = rank->src[0]->data;
+    build_trace_picks(rank, nullptr, il);
+    build_trace_keep(ggml_sum_sqr_runs(ctx0, x, n, ggml_view_2d(ctx0, keep, 1, n_tok, keep->nb[1], 0)), "trace_vals_kept", res->vals_kept, 1, n_tok, il);
+    auto & shape = res->trace_shape;
+    shape.erase(std::remove_if(shape.begin(), shape.end(), [&](const auto & e) { return e[0] == il; }), shape.end());
+    shape.push_back({ il, (int32_t) n, (int32_t) n_group });
+}
+
+// experts [n_embd, k, n_tokens]: the picks' outputs, weighted: the same times weights [1, k, n_tokens]
+void llm_graph_context::build_trace_mass(ggml_tensor * experts, ggml_tensor * weighted, ggml_tensor * weights, int il) const {
+    ggml_tensor * keep = cparams.trace_vals_keep && il >= 0 && (uint32_t) il < cparams.expert_ids_keep_n ? cparams.trace_vals_keep[il] : nullptr;
+    const int64_t k = weighted->ne[1], n_tok = weighted->ne[2];
+    if (keep == nullptr || LLM_TRACE_MASS_VALS*k > keep->ne[0] || n_tok <= 0 || n_tok > keep->ne[1]) {
+        return;
+    }
+    ggml_backend_dev_t dev = model.dev_layer(il);
+    if ((dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) && !model.devices.empty()) {
+        dev = model.devices[0].dev; // experts in RAM are still weighted and summed on the card that holds the rest
+    }
+    const bool vulkan = dev != nullptr && strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)), "Vulkan") == 0;
+
+    // Vulkan merges the down projection with the weighting, so the weighted outputs are read. CUDA merges the weighting with
+    // the sum over the experts, so there the plain outputs are read, and the weights kept beside their sizes. (0436 merges all
+    // three; it leaves outputs that are read alone, and adds up the same bit for bit then.)
+    ggml_tensor * outs = vulkan ? weighted : experts;
+    std::vector<ggml_tensor *> scales; // what the sizes are still to be multiplied by, one number for each pick
+    if (!vulkan) {
+        scales.push_back(weights);
+        if (outs->op == GGML_OP_MUL && outs->src[1]->ne[0] == 1 && outs->src[1]->ne[1] == k) {
+            scales.push_back(outs->src[1]); // amax_src1: CUDA's merged kernel starts at this product
+            outs = outs->src[0];
+        }
+    }
+    const ggml_tensor * norm = nullptr;
+    if (!vulkan && outs->op == GGML_OP_RMS_NORM) {
+        // Muse Spark: CUDA merges this norm with the weighting, so its input is read, and the size of its output worked out
+        norm = outs;
+        outs = outs->src[0];
+    }
+    const char * e = getenv("GGML_VK_MOE_FUSE");
+    if (vulkan && e != nullptr && atoi(e) != 0 && n_tok <= LLM_TRACE_VK_FUSE_TOKENS) {
+        // 0433 merges all three for a few tokens, and rounds differently: a down projection of its own, for the sizes only.
+        // The key is read here each time: GUPPI may set it while the engine runs
+        size_t offs = 0;
+        std::function<ggml_tensor * (ggml_tensor *)> again = [&](ggml_tensor * t) -> ggml_tensor * {
+            if (t->op != GGML_OP_MUL_MAT_ID && t->op != GGML_OP_ADD_ID) {
+                return t;
+            }
+            ggml_tensor * copy = ggml_dup_tensor(ctx0, t);
+            copy->op = t->op;
+            memcpy(copy->op_params, t->op_params, sizeof(t->op_params));
+            std::copy(std::begin(t->src), std::end(t->src), std::begin(copy->src));
+            if (t->op == GGML_OP_ADD_ID) {
+                copy->src[0] = again(t->src[0]);
+            }
+            return trace_place(copy, offs, il);
+        };
+        outs   = again(experts);
+        scales = { weights };
+    }
+    const size_t w = ggml_element_size(keep);
+    if (outs->type != GGML_TYPE_F32 || !ggml_is_contiguous(outs)) {
+        return;
+    }
+    for (const ggml_tensor * t : scales) {
+        if (t->type != GGML_TYPE_F32 || t->ne[0] != 1 || t->ne[1] != k || t->ne[2] != n_tok || t->ne[3] != 1) {
+            return;
+        }
+    }
+    for (size_t i = 0; i < scales.size(); i++) {
+        res->trace_nodes.push_back({ il, ggml_cpy(ctx0, scales[i], ggml_view_3d(ctx0, keep, 1, k, n_tok, w, keep->nb[1], (i + 1)*k*w)) });
+    }
+    ggml_tensor * kept = ggml_view_3d(ctx0, keep, 1, k, n_tok, w, keep->nb[1], 0);
+    if (norm) {
+        // of a row of n numbers with the sum of squares s, the norm's output has s/(s/n + eps)
+        float eps;
+        memcpy(&eps, norm->op_params, sizeof(eps));
+        size_t offs = 0;
+        ggml_tensor * sums = ggml_sum_sqr_runs(ctx0, outs, outs->ne[0], trace_place(ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, k, n_tok), offs, il));
+        ggml_tensor * mean = trace_place(ggml_scale_bias(ctx0, sums, 1.0f/outs->ne[0], eps), offs, il);
+        kept = ggml_cpy(ctx0, trace_place(ggml_div(ctx0, sums, mean), offs, il), kept);
+    } else {
+        kept = ggml_sum_sqr_runs(ctx0, outs, outs->ne[0], kept);
+    }
+    build_trace_keep(kept, "trace_vals_kept", res->vals_kept, (1 + scales.size())*k, n_tok, il);
+}
+
+void llm_graph_result::place_trace_nodes() {
+    if (trace_nodes.empty()) {
+        return;
+    }
+    const int n_main = ggml_graph_n_nodes(gf);
+    const std::unordered_set<const ggml_tensor *> main(ggml_graph_nodes(gf), ggml_graph_nodes(gf) + n_main);
+    // what isn't in the graph must be the trace's own, in memory of its own: a node that the brain left out would take the graph's
+    std::function<bool(const ggml_tensor *)> ok = [&](const ggml_tensor * t) {
+        if (main.count(t) > 0 || t->op == GGML_OP_NONE) {
+            return true;
+        }
+        return t->view_src != nullptr && std::all_of(std::begin(t->src), std::end(t->src), [&](const ggml_tensor * s) { return s == nullptr || ok(s); });
+    };
+    for (const auto & [il, t] : trace_nodes) {
+        if (ok(t)) {
+            ggml_build_forward_expand(gf, t);
+            continue;
+        }
+        for (auto * list : { &ids_kept, &vals_kept }) {
+            list->erase(std::remove_if(list->begin(), list->end(), [il = il](const auto & e) { return e[0] == il; }), list->end());
+        }
+    }
+    ggml_tensor ** nodes = ggml_graph_nodes(gf);
+    const int n = ggml_graph_n_nodes(gf);
+    for (int i = n_main; i < n; i++) {
+        nodes[i]->flags |= GGML_TENSOR_FLAG_ASIDE;
+    }
+    ggml_graph_place_aside(gf);
+}
+
+// the hidden neurons of a feed-forward block without experts, after the activation and before the down projection
+void llm_graph_context::build_trace_neurons(ggml_tensor * x, int il) const {
+    if (cparams.keep_trace == LLAMA_KEEP_TRACE_NEURONS) {
+        build_trace_groups(x, (x->ne[0] + LLM_TRACE_N_GROUP - 1)/LLM_TRACE_N_GROUP, LLM_TRACE_N_USED, il);
     }
 }
 
@@ -3000,6 +3242,8 @@ ggml_tensor * llm_graph_context::build_ffn(
         cb(cur, "ffn_gate_par", il);
     }
 
+    build_trace_neurons(cur, il); // Lamplight 0551
+
     if (down) {
         cur = build_lora_mm(down, cur);
         if (arch == LLM_ARCH_GLM4 || arch == LLM_ARCH_GLM4_MOE || arch == LLM_ARCH_JAIS2) {
@@ -3038,9 +3282,13 @@ ggml_tensor * llm_graph_context::build_ffn(
 //   want: for the router's own picks (before any expert was left out), how many tokens and their squared weight
 //   got:  for the experts that ran, their squared weight and their part of the token's answer, |weight * output|^2 over
 //         the sum of the token's picks; of at most small_max tokens, evenly spread, so a big step needs no room for it
-// probs [1, n_expert, n_tokens], selected [n_used, n_tokens], weights [1, n_used, n_tokens], weighted [n_embd, n_used, n_tokens]
-void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor * probs, ggml_tensor * selected,
-        ggml_tensor * weights, ggml_tensor * weighted, llama_expert_gating_func_type gating_op, int il) const {
+// router [1, n_used, n_tokens]: the weights as the router made them; outs [n_embd, n_used, n_tokens]: what the experts gave,
+// times weights (outs_weighted) or not
+// Lamplight 0548: it must not read a tensor from inside a merged kernel (the router's top-k, the weighted sum of the
+// experts), or that kernel is not merged, the rounding differs and the words change: so while nothing is stopped the
+// router's scores are not read, only its picks and their weights, which the kernel writes
+void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor * probs, ggml_tensor * selected, ggml_tensor * router,
+        ggml_tensor * weights, ggml_tensor * outs, bool outs_weighted, llama_expert_gating_func_type gating_op, int il) const {
     const int64_t n_used = selected->ne[0];
     const int64_t n_tok  = selected->ne[1];
     // the weights of a token's picks, summing to 1, squared
@@ -3057,14 +3305,18 @@ void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor
     };
 
     {
-        ggml_tensor * ids = selected;
+        ggml_tensor * ids = nullptr;
+        ggml_tensor * w   = nullptr;
         if (cparams.moe_focus_stop) {
-            ids = ggml_argsort_top_k(ctx0, scores, n_used);
-        }
-        ids = ggml_cont(ctx0, ids);
-        ggml_tensor * w = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, probs, ids), n_used, n_tok);
-        if (gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX_WEIGHT) {
-            w = ggml_soft_max(ctx0, w);
+            ids = ggml_cont(ctx0, ggml_argsort_top_k(ctx0, scores, n_used));
+            w   = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, probs, ids), n_used, n_tok);
+            if (gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX_WEIGHT) {
+                w = ggml_soft_max(ctx0, w);
+            }
+        } else {
+            // the picks are the router's own; share_sqr makes the weights sum to 1, so a norm or scale in them changes nothing
+            ids = ggml_cont(ctx0, selected);
+            w   = ggml_reshape_2d(ctx0, router, n_used, n_tok);
         }
         w = share_sqr(w, n_tok);
         count(moe_focus->want(il), ggml_fill(ctx0, w, 1.0f), w, ggml_reshape_1d(ctx0, ids, n_used*n_tok), "ffn_moe_focus_want");
@@ -3078,8 +3330,33 @@ void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor
         };
         ggml_tensor * ids  = ggml_cont(ctx0, ggml_view_2d(ctx0, selected, n_used, n, step*selected->nb[1], 0));
         ggml_tensor * w    = ggml_reshape_2d(ctx0, some(weights), n_used, n);
-        ggml_tensor * e    = ggml_sum_rows(ctx0, ggml_sqr(ctx0, some(weighted))); // [1, n_used, n]
+        // Lamplight 0573: CUDA can merge the step that makes the plain outputs with the weighting as well: a scale for each
+        // expert (the file's own, or the one that undoes build_amax_src1_f16), or a norm (Muse Spark). Then what that step
+        // reads is read here, and the energy after it is worked out
+        ggml_tensor * scale = nullptr;
+        ggml_tensor * norm  = nullptr;
+        if (!outs_weighted && outs->op == GGML_OP_MUL && outs->src[1]->ne[0] == 1 && outs->src[1]->ne[1] == n_used && outs->src[1]->ne[2] == n_tok) {
+            scale = outs->src[1];
+            outs  = outs->src[0];
+        }
+        if (!outs_weighted && outs->op == GGML_OP_RMS_NORM) {
+            norm = outs;
+            outs = outs->src[0];
+        }
+        ggml_tensor * e    = ggml_sum_rows(ctx0, ggml_sqr(ctx0, some(outs))); // [1, n_used, n]
         e = ggml_reshape_2d(ctx0, e, n_used, n);
+        if (norm) {
+            // a row of m numbers with the sum of squares e has e/(e/m + eps) after the norm
+            float eps;
+            memcpy(&eps, norm->op_params, sizeof(eps));
+            e = ggml_div(ctx0, e, ggml_scale_bias(ctx0, e, 1.0f/outs->ne[0], eps));
+        }
+        if (scale) {
+            e = ggml_mul(ctx0, e, ggml_sqr(ctx0, ggml_reshape_2d(ctx0, some(scale), n_used, n)));
+        }
+        if (!outs_weighted) {
+            e = ggml_mul(ctx0, e, ggml_sqr(ctx0, w));
+        }
         e = ggml_div(ctx0, e, ggml_clamp(ctx0, ggml_sum_rows(ctx0, e), 1e-20f, INFINITY));
         count(moe_focus->got(il), share_sqr(w, n), ggml_reshape_2d(ctx0, e, 1, n_used*n), ggml_reshape_1d(ctx0, ids, n_used*n), "ffn_moe_focus_got");
     }
@@ -3351,6 +3628,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         weights = ggml_scale(ctx0, weights, w_scale);
         cb(weights, "ffn_moe_weights_scaled", il);
     }
+    ggml_tensor * router_weights = weights; // Lamplight 0548
 
     // Lamplight dials: each picked expert's share is multiplied by its dial (1 = as built)
     if (ggml_tensor * dial = n_expert == hparams.n_expert && n_tokens > 0 ? dials->expert_for(il) : nullptr) {
@@ -3362,6 +3640,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     //call early so that topk-moe can be used
     ggml_build_forward_expand(gf, weights);
+    ggml_tensor * router_end = weights; // Lamplight 0551: the last node of the fused kernel
 
     // Lamplight 0041 (LLAMA_MOE_LOOKAHEAD): guess the next layer's experts with its own router on this layer's expert
     // input, for the MoE cache to upload them ahead while this layer computes. Only the guess is new: the picks and
@@ -3497,22 +3776,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // Lamplight: copy the picks into this layer's kept tensor. The copy comes after the router's last node, so the
     // fused top-k kernel and CUDA graphs stay on, nothing in the graph is marked as an output, and no eval callback
     // is needed: the context reads the kept tensors after each micro-batch
-    // A layer read through the MoE cache slots gets no copy: the cache reads the same ids to the host for its lookup and
-    // hands them over (llama_moe_cache::set_ids_sink), and a copy there would move the graph's splits around the lookup
-    // With the doorbell (0042) there is no lookup split, so the copy is made as for an uncached layer
-    if (cache.slots == nullptr && cparams.keep_expert_ids && cparams.expert_ids_keep && il >= 0 && (uint32_t) il < cparams.expert_ids_keep_n) {
-        ggml_tensor * keep = cparams.expert_ids_keep[il];
-        if (keep && picks_made->type == GGML_TYPE_I32 && picks_made->ne[2] == 1 && picks_made->ne[3] == 1 &&
-                picks_made->ne[0] <= keep->ne[0] && picks_made->ne[1] <= keep->ne[1] && picks_made->ne[1] > 0) {
-            // keep is a view into its device's [k_max, n_slots, n_ubatch] tensor: its rows are a token apart
-            ggml_tensor * dst = ggml_view_2d(ctx0, keep, picks_made->ne[0], picks_made->ne[1], keep->nb[1], 0);
-            ggml_tensor * kept = ggml_cpy(ctx0, picks_made, dst);
-            cb(kept, "ffn_moe_topk_kept", il);
-            ggml_build_forward_expand(gf, kept);
-            res->ids_kept.push_back({ il, (int32_t) picks_made->ne[0], (int32_t) picks_made->ne[1] });
-        }
+    // Lamplight 0551: the backends don't see the copy when they order the graph. A layer read through the MoE cache is copied
+    // the same way (the cache used to hand over what it read for its lookup, which it doesn't read when it is planned inside
+    // the graph or shares the misses with the processor: then there was no trace)
+    const bool keep_mass = cparams.keep_trace == LLAMA_KEEP_TRACE_MASS && !weight_before_ffn && n_tokens > 0;
+    if (cparams.keep_trace == LLAMA_KEEP_TRACE_EXPERTS || cparams.keep_trace == LLAMA_KEEP_TRACE_MASS) {
+        build_trace_picks(picks_made, router_end, il);
     }
-
 
     cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
     cb(cur, "ffn_moe_in", il); // Lamplight 0327: what every picked expert reads (llama-act-dump --act-tensors in)
@@ -3798,6 +4068,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(experts, "ffn_moe_post_exp_norm", il);
     }
 
+    ggml_tensor * experts_raw = experts; // Lamplight 0548, 0551
     if (!weight_before_ffn) {
         experts = ggml_mul(ctx0, experts, weights);
         cb(experts, "ffn_moe_weighted", il);
@@ -3805,8 +4076,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     ggml_build_forward_expand(gf, experts);
 
-    if (focus_probs != nullptr && cparams.moe_focus_measure && !weight_before_ffn) {
-        build_moe_focus_counts(focus_probs, probs, selected_experts, weights, experts, gating_op, il);
+    if (keep_mass) {
+        build_trace_mass(experts_raw, experts, weights, il); // Lamplight 0551
     }
 
     ggml_tensor * cur_experts[LLAMA_MAX_EXPERTS] = { nullptr };
@@ -3839,6 +4110,15 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
 
     cb(moe_out, "ffn_moe_out", il);
+
+    // Lamplight 0527, 0548: counted after the sum, so that none of its nodes stand between the ones a card merges. CUDA
+    // merges the weighting with the sum over the experts, so there the unweighted outputs are read; Vulkan merges the
+    // down projection with the weighting, so there the weighted ones
+    if (focus_probs != nullptr && cparams.moe_focus_measure && !weight_before_ffn) {
+        ggml_build_forward_expand(gf, moe_out);
+        const bool weighted = moe_focus->on_vulkan(il);
+        build_moe_focus_counts(focus_probs, probs, selected_experts, router_weights, weights, weighted ? experts : experts_raw, weighted, gating_op, il);
+    }
 
     if (ggml_tensor * dial = dials->ffn_for(il)) {
         moe_out = ggml_mul(ctx0, moe_out, dial);

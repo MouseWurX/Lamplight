@@ -1052,6 +1052,7 @@ struct llm_graph_params {
             cparams.embeddings_nextn_masked == other.cparams.embeddings_nextn_masked &&
             cparams.causal_attn             == other.cparams.causal_attn             &&
             cparams.keep_expert_ids         == other.cparams.keep_expert_ids         &&
+            cparams.keep_trace              == other.cparams.keep_trace              && // Lamplight 0551
             cparams.expert_ids_keep_gen     == other.cparams.expert_ids_keep_gen     &&
             cparams.expert_used_gen         == other.cparams.expert_used_gen         &&
             cparams.moe_focus_measure       == other.cparams.moe_focus_measure       && // Lamplight 0527
@@ -1071,11 +1072,23 @@ struct llm_graph_params {
     }
 };
 
+// Lamplight 0551: a layer's hidden neurons are cut into runs of neighbours, at most this many, and the busiest are reported
+static constexpr int32_t LLM_TRACE_N_GROUP = 256;
+static constexpr int32_t LLM_TRACE_N_USED  = 8;
+static constexpr int32_t LLM_TRACE_MASS_VALS = 3; // kept for each pick: the size of its output, up to two numbers it is weighted by
+static constexpr int32_t LLM_TRACE_VK_FUSE_TOKENS = 8; // VK_MOE_SUM_MAX_TOKENS of ggml-vulkan (0433)
+static inline int32_t llm_trace_heads_used(int32_t n_head) { // of a layer's attention heads
+    return n_head <= 0 ? 0 : std::max(1, std::min(LLM_TRACE_N_USED, n_head/4));
+}
+
 struct llm_graph_fused_node {
     llm_fused_op op;
     ggml_tensor * tensor;
     int il;
 };
+
+// Lamplight 0568: LLAMA_DFLASH_ROWS_EARLY=1
+bool llama_dflash_rows_early();
 
 class llm_graph_result {
 public:
@@ -1090,6 +1103,9 @@ public:
     ggml_tensor * get_h_nextn()     const { return t_h_nextn; }
 
     ggml_tensor * get_layer_inp(int il) const { return t_layer_inp[il]; }
+
+    // Lamplight 0568: move the copies of the tapped layer inputs (the nodes from first on) to right after the tapped node
+    void rows_early(int first, const std::function<bool(int il)> & same_dev);
 
     ggml_cgraph  * get_gf()  const { return gf; }
     ggml_context * get_ctx() const { return ctx_compute.get(); }
@@ -1122,6 +1138,11 @@ public:
 
     // Lamplight: the layers whose picks this graph copies into the kept tensors: {layer, k, n_tokens}
     std::vector<std::array<int32_t, 3>> ids_kept;
+    // Lamplight 0551: the same for the values that go with them
+    std::vector<std::array<int32_t, 3>> vals_kept;
+    std::vector<std::array<int32_t, 3>> trace_shape; // a layer cut into groups: {layer, width, groups}
+    std::vector<std::pair<int32_t, ggml_tensor *>> trace_nodes; // {layer, node} of what works them out: joined to the graph when it is built
+    void place_trace_nodes();
 
     void set_params(const llm_graph_params & params);
 
@@ -1475,12 +1496,22 @@ struct llm_graph_context {
     void place_kq_mask(const llm_attn_mask & m) const;
 
     // Lamplight 0527: counts what each picked expert of layer il carries of the answer
+    // Lamplight 0551 trace-whole: the trace's numbers, worked out beside the graph (llama_set_keep_trace)
+    void build_trace_keep(ggml_tensor * kept, const char * name, std::vector<std::array<int32_t, 3>> & list, int32_t k, int32_t n, int il) const;
+    void build_trace_picks(ggml_tensor * picks, ggml_tensor * after, int il) const;
+    void build_trace_groups(ggml_tensor * x, int64_t n_run, int32_t k, int il) const;
+    void build_trace_neurons(ggml_tensor * x, int il) const;
+    void build_trace_mass(ggml_tensor * experts, ggml_tensor * weighted, ggml_tensor * weights, int il) const;
+    ggml_tensor * trace_place(ggml_tensor * t, size_t & offs, int il) const;
+
     void build_moe_focus_counts(
              ggml_tensor * scores,
              ggml_tensor * probs,
              ggml_tensor * selected,
+             ggml_tensor * router,
              ggml_tensor * weights,
-             ggml_tensor * weighted,
+             ggml_tensor * outs,
+                    bool   outs_weighted,
              llama_expert_gating_func_type gating_op,
                      int   il) const;
 

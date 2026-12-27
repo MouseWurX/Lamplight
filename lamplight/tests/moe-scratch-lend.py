@@ -78,7 +78,7 @@ def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2
     return outs, text, (tuple(map(int, hit[-1])) if hit else None)
 
 ON  = {'LLAMA_MOE_CACHE_SCRATCH': '1', 'LLAMA_MOE_CACHE_SCRATCH_MARGIN_MIB': '0.25'}
-IG  = {'LLAMA_MOE_CACHE_IN_GRAPH': '1'}
+IG  = {'LLAMA_MOE_CACHE_IN_GRAPH': '1', 'GGML_VK_HOST_DEVICE_LOCAL': '1'}  # llvmpipe has one kind of memory, 0517 would refuse to pin it
 LENT = 'the working memory lends'
 GONE = 'the slots in the working memory: emptied'
 
@@ -106,6 +106,16 @@ check('long reads that copy layers instead of reading in place: the same words',
 
 out, text, _ = serve({**ON, **IG, 'GGML_VK_SUBALLOCATION_BLOCK_SIZE': str(4*1024*1024)})
 check('a working memory of several buffers: the same words', out == base and LENT in text, (out, base, text[-900:]))
+
+# Lamplight 0572 vk-home-check: a big new card buffer that fills slowly sits in the PC's RAM, so another is asked for. No
+# device here does that, so the test key says how many checks come out slow; the words must stay the same whatever happens
+HOME = {**ON, 'GGML_VK_HOME_CHECK_MIB': '1'}
+for name, env, now, ram in (('the second is good', {'GGML_VK_HOME_CHECK': '1', 'GGML_VK_HOME_CHECK_TEST': '1'}, True, False),
+                            ('both slow', {'GGML_VK_HOME_CHECK': '1', 'GGML_VK_HOME_CHECK_TEST': '2'}, False, True),
+                            ('only looking', {'GGML_VK_HOME_CHECK': '2', 'GGML_VK_HOME_CHECK_TEST': '1'}, False, True)):
+    out, text, _ = serve({**HOME, **env})
+    check(f'0572, {name}: the same words', out == base and ('is on the card now' in text) == now
+          and ("stays in the PC's RAM" in text) == ram, (out == base, re.findall('home check[^\n]*', text)[:8]))
 
 b3, _, _ = serve({}, np=3, chats=3)
 for name, env in (('host plan', ON), ('in the graph', {**ON, **IG})):

@@ -86,6 +86,9 @@ static json live_guard_json(const llama_context * ctx) {
     if (st.spill_mib >= 0) {
         j["spill_mib"] = st.spill_mib;
     }
+    if (st.away_mib >= 0) {
+        j["away_mib"] = st.away_mib; // Lamplight 0572
+    }
     return j;
 }
 
@@ -291,7 +294,7 @@ struct server_expert_trace {
     static int neuron_layer(const char * name) {
         static const char * const names[] = {
             "ffn_swiglu_limited-", "ffn_swiglu_oai-", "ffn_swiglu-", "ffn_gate_par-", "ffn_geglu_erf-", "ffn_reglu-",
-            "ffn_gelu_erf-", "ffn_gelu-", "ffn_relu-", "ffn_silu-",
+            "ffn_gelu_erf-", "ffn_gelu-", "ffn_relu-", "ffn_silu-", "ffn_geglu-", "ffn_situ-", "ffn_sqr(relu)-",
         };
         for (const char * p : names) {
             const size_t n = strlen(p);
@@ -318,7 +321,13 @@ struct server_expert_trace {
             return true;
         }
         n_ff    = (int32_t) n;
-        n_group = heads ? n_head : (int32_t) std::min<int64_t>(N_NEURON_GROUP, n);
+        // Lamplight 0551: runs of the same length (the last one may be shorter), as the card cuts them
+        const int64_t n_run = heads ? n/n_head : (n + N_NEURON_GROUP - 1)/N_NEURON_GROUP;
+        n_group = (int32_t) ((n + n_run - 1)/n_run);
+        if (n_group < N_NEURON_USED && !heads) {
+            bad = true;
+            return true;
+        }
         n_used  = heads ? std::max(1, std::min(N_NEURON_USED, n_head/4)) : N_NEURON_USED;
         if (il < last_il) {
             pass++;
@@ -344,13 +353,13 @@ struct server_expert_trace {
             const float * v = fbuf.data() + i*n;
             double all = 0.0;
             for (int32_t g = 0; g < n_group; g++) {
-                const int64_t b = g*n/n_group, e = (g + 1)*n/n_group;
+                const int64_t b = g*n_run, e = std::min(n, b + n_run);
                 double sum = 0.0;
                 for (int64_t j = b; j < e; j++) {
                     sum += (double) v[j]*v[j];
                 }
                 all += sum;
-                rank[g] = { (float) (sum/(double) (e - b)), g };
+                rank[g] = { (float) sum, g };
             }
             acts[il].push_back((float) (all/(double) n));
             std::partial_sort(rank.begin(), rank.begin() + n_used, rank.end(), [](const auto & a, const auto & b) {
@@ -632,6 +641,9 @@ struct server_slot {
     int32_t   refusal_trip_place  = -1;
     bool      refusal_reread      = false; // the prompt is being read again, latched
     llama_pos refusal_answer_scan = -1;    // answer positions from here on are not checked yet (-1: prompt not done)
+
+    // Lamplight 0570 ckpt-fork: save a context checkpoint once this many prompt tokens are read (-1: no such place)
+    int32_t ckpt_fork_pos = -1;
 
     llama_context * ctx_tgt = nullptr;
     llama_context * ctx_dft = nullptr;
@@ -1628,6 +1640,9 @@ private:
     // session whose prompt continues a running or waiting one's (a retry, or a follow-up sent without waiting) ends it
     bool supersede = false;
 
+    // Lamplight 0570: LLAMA_CKPT_FORK, see server_slot::ckpt_fork_pos
+    bool ckpt_fork = false;
+
     // Lamplight 0269 (after FLYX SchedulerOptions queue_limit / queue_timeout_ms, Apache-2.0): at most queue_limit
     // requests wait for a slot (more: 503 "server busy"), none waits longer than queue_timeout_ms (503). 0 = no limit.
     int     queue_limit      = 0;
@@ -1935,6 +1950,7 @@ private:
     json guppi_tick() {
         guppi_live_in in;
         in.now_ms        = ggml_time_us()/1000;
+        const int chats_left = prompt_cache ? prompt_cache->keep_line(256) : 0; // Lamplight 0576: before the experts give RAM back
         in.ram_avail_mib = guppi_ram_free_mib();
         in.card_free_mib = guppi_card_free_mib();
         const llama_warm_pin wp = llama_model_warm_pin(model_tgt, 0);
@@ -1967,6 +1983,9 @@ private:
         }
         const guppi_live_out out = gup.tick(in);
         json did = json::object();
+        if (chats_left > 0) {
+            did["saved_chats_left"] = chats_left;
+        }
         {
             // strain drops the step tuner to the tiny step for a while (heat, the card's edge, a spill)
             llama_live_guard_state st = {};
@@ -1993,6 +2012,7 @@ private:
         // too little room. Keep that much more free and make the context again, while nothing works (at most twice).
         if (!gup.in_game && !in.busy && gup_spill_fixes < 2 && getenv("LLAMA_MOE_CACHE_FILL") != nullptr) {
             int64_t spill = -1;
+            int64_t away = -1; // Lamplight 0572: card memory that landed in the PC's RAM though the card had room
             const double ts = guppi_test_read("LLAMA_GUPPI_TEST_SPILL");
             if (ts > -2) {
                 spill = (int64_t) ts;
@@ -2000,6 +2020,11 @@ private:
                 llama_live_guard_state st = {};
                 llama_live_guard_get(ctx_tgt, &st);
                 spill = st.on ? st.spill_mib : -1;
+                away  = st.on ? st.away_mib : -1;
+            }
+            const double ta = guppi_test_read("LLAMA_GUPPI_TEST_AWAY");
+            if (ta > -2) {
+                away = (int64_t) ta;
             }
             const char * sl = getenv("LLAMA_GUPPI_SPILL_MIB");
             const int64_t limit = sl && atoll(sl) > 0 ? atoll(sl) : 256;
@@ -2022,6 +2047,17 @@ private:
                 if (free_now >= 0 && free_now >= keep + 512) {
                     spill = 0;
                 }
+            }
+            if (spill <= limit && short_mib == 0 && away > limit) { // making it again is the cure, more free memory isn't
+                gup_spill_fixes++;
+                json mv = json::object();
+                const bool ok = guppi_move(params_base, mv);
+                did["away_mib"] = away;
+                did["remade"]   = ok;
+                SRV_INF("guppi: %lld MiB meant for the card sat in the PC's RAM; context made again: %s\n", (long long) away, ok ? "yes" : "FAILED");
+                gup.rebase();
+                gup_last = did;
+                return did;
             }
             if (spill > limit || short_mib > 0) {
                 const char * sp = getenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB");
@@ -2203,6 +2239,12 @@ private:
             return;
         }
         gup.init_from_env();
+        // Lamplight 0576 guppi-chats-line: saved chats keep GUPPI's free RAM too, not only the 512 MiB floor of 0121
+        // (desktop 5070 Ti, Dec 26, four chats: 16 saved chats took free RAM to 1.2 GB). LLAMA_GUPPI_CHATS_LINE=0 off
+        if (const char * cl = getenv("LLAMA_GUPPI_CHATS_LINE"); prompt_cache && gup.ram_free_mib > 0 && (cl == nullptr || strcmp(cl, "0") != 0)) {
+            prompt_cache->ram_line_mib = gup.ram_free_mib;
+            SRV_INF("guppi: the oldest saved chats leave RAM while less than %.0f MiB is free (LLAMA_GUPPI_CHATS_LINE=0 off)\n", gup.ram_free_mib);
+        }
         if (const char * gm = getenv("LLAMA_GUPPI_GAME"); gm != nullptr && strcmp(gm, "cpu") == 0) {
             gup.game  = true;
             gup_pause = false;
@@ -2913,6 +2955,13 @@ private:
             session_keys = v && atoi(v) > 0;
             if (session_keys) {
                 SRV_INF("%s", "session keys on (LLAMA_SESSION_KEY): a request that names its session keeps a slot of its own\n");
+            }
+        }
+        {
+            const char * v = getenv("LLAMA_CKPT_FORK");
+            ckpt_fork = v && atoi(v) > 0;
+            if (ckpt_fork) {
+                SRV_INF("%s", "a context checkpoint is saved where a prompt parts from the one before it (LLAMA_CKPT_FORK)\n");
             }
         }
         {
@@ -7436,6 +7485,7 @@ private:
                         refusal_gate_begin(slot); // Lamplight 0440
 
                         slot.state = SLOT_STATE_PROCESSING_PROMPT;
+                        slot.ckpt_fork_pos = -1; // Lamplight 0570
 
                         SLT_TRC(slot, "new prompt, n_ctx_slot = %d, n_keep = %d, task.n_tokens = %d\n",
                                 slot.n_ctx, slot.task->params.n_keep, slot.task->n_tokens());
@@ -7730,6 +7780,19 @@ private:
                                 }
                             }
 
+                            // Lamplight 0570 (LLAMA_CKPT_FORK=1): this prompt shares more with the last one than the
+                            // checkpoints could give back. Save one just before the place where the two part, so the
+                            // next prompt that parts there does not read the shared tokens again. A few tokens early,
+                            // because what changes there (a clock time) can begin with tokens that happen to match.
+                            if (ckpt_fork) {
+                                constexpr int n_early = 32;
+                                constexpr int n_min   = 64; // fewer tokens are not worth a batch of their own
+                                if (n_prefix - n_early - n_past >= n_min) {
+                                    slot.ckpt_fork_pos = n_prefix - n_early;
+                                    SLT_TRC(slot, "will save a context checkpoint at n_tokens = %d, where this prompt parts from the last one\n", slot.ckpt_fork_pos);
+                                }
+                            }
+
                             {
                                 // erase any checkpoints with pos_max > pos_next, or that cover tokens not shared with the new prompt
                                 for (auto it = slot.prompt.checkpoints.begin(); it != slot.prompt.checkpoints.end();) {
@@ -7957,6 +8020,11 @@ private:
                             }
                         }
 
+                        // Lamplight 0570: break where this prompt parts from the last one
+                        if (do_checkpoint && slot.prompt.n_tokens() == slot.ckpt_fork_pos) {
+                            break;
+                        }
+
                         // process the last few tokens of the prompt separately in order to allow for a checkpoint to be created.
                         // create checkpoints that many tokens before the end of the prompt:
                         //  - 4 + n_ubatch
@@ -7988,6 +8056,7 @@ private:
 
                     const bool is_user_start = spans.is_user_start(n_tokens_start);
                     const bool is_last_user_message = n_tokens_start == last_user_pos;
+                    const bool is_fork = n_tokens_start == slot.ckpt_fork_pos; // Lamplight 0570
 
                     // entire prompt has been processed
                     if (slot.prompt.n_tokens() == slot.task->n_tokens()) {
@@ -8004,8 +8073,8 @@ private:
                         slot.init_sampler();
                     } else {
                         // skip ordinary mid-prompt checkpoints, unless the batch starts a user
-                        // message or we are near the end of the prompt
-                        if (!is_user_start && !near_prompt_end) {
+                        // message, we are near the end of the prompt or two prompts part here
+                        if (!is_user_start && !near_prompt_end && !is_fork) {
                             do_checkpoint = false;
                         }
                     }
@@ -8025,7 +8094,7 @@ private:
                     // no need to create checkpoints that are too close together, unless it's the last user message
                     do_checkpoint = do_checkpoint && (
                             slot.prompt.checkpoints.empty() ||
-                            is_last_user_message || near_prompt_end ||
+                            is_last_user_message || near_prompt_end || is_fork ||
                             n_tokens_start > slot.prompt.checkpoints.back()->n_tokens + params_base.checkpoint_min_step);
                     SLT_DBG(slot, "main/do_checkpoint = %s, pos_min = %d, pos_max = %d\n", do_checkpoint ? "yes" : "no", pos_min, pos_max);
 
@@ -8269,13 +8338,20 @@ private:
             etrace.clear(want ? llama_model_n_layer(model_tgt) : 0);
         }
         {
-            // Lamplight: with experts, read the picks once per step (see server_expert_trace::keep). The mass
-            // reads every layer's outputs anyway, so it keeps the old way.
+            // Lamplight: with experts, read the picks once per step (see server_expert_trace::keep). 0551: mass, neurons
+            // and heads too, worked out on the card. LLAMA_EXPERT_TRACE=stop: those the old way, stopping at every layer
+            const char * e    = getenv("LLAMA_EXPERT_TRACE");
+            const bool   stop = e != nullptr && strcmp(e, "stop") == 0;
             std::lock_guard<std::mutex> lock(etrace.mutex);
             etrace.ctx  = ctx_tgt;
-            etrace.keep = want && !etrace.neurons && !etrace.heads && !etrace.mass;
+            etrace.keep = want && (!stop || (!etrace.neurons && !etrace.heads && !etrace.mass));
         }
-        llama_set_keep_expert_ids(ctx_tgt, etrace.keep);
+        if (!llama_set_keep_trace(ctx_tgt, !etrace.keep ? LLAMA_KEEP_TRACE_NONE : etrace.heads ? LLAMA_KEEP_TRACE_HEADS :
+                etrace.neurons ? LLAMA_KEEP_TRACE_NEURONS : etrace.mass ? LLAMA_KEEP_TRACE_MASS : LLAMA_KEEP_TRACE_EXPERTS)) {
+            SRV_WRN("%s", "the card has no room for the trace or can't work it out: read by stopping at every layer, so the words may differ a little\n");
+            std::lock_guard<std::mutex> lock(etrace.mutex);
+            etrace.keep = false;
+        }
         // with the picks kept, the context copies them out itself after each micro-batch: no eval callback, so the
         // graph is computed whole, the fused router kernel and CUDA graphs stay on, and the words don't change
         if (want && !etrace.keep) {
@@ -8604,6 +8680,31 @@ private:
                             etrace.cols[il].insert(etrace.cols[il].end(), ids, ids + (size_t) n*k);
                             etrace.n_cols[il] += n;
                         }
+                        if (n <= 0 || !(etrace.mass || etrace.neurons || etrace.heads)) {
+                            continue;
+                        }
+                        // Lamplight 0551: the values that go with them
+                        const float * vals = nullptr;
+                        int32_t kv = 0;
+                        const int32_t nv = llama_get_kept_trace_values(ctx_tgt, il, &vals, &kv);
+                        if (etrace.mass) {
+                            if (nv == n && kv == k) {
+                                etrace.norms[il].insert(etrace.norms[il].end(), vals, vals + (size_t) nv*kv);
+                            } else {
+                                etrace.mass_bad = etrace.mass_bad || nv == 0; // no weighted outputs in this brain's graph
+                            }
+                        } else if (nv == n && kv == 1) {
+                            etrace.acts[il].insert(etrace.acts[il].end(), vals, vals + nv);
+                        } else {
+                            etrace.bad = true;
+                            break;
+                        }
+                    }
+                    if (etrace.neurons || etrace.heads) {
+                        int32_t n_width = 0, n_group = 0;
+                        llama_get_kept_trace_shape(ctx_tgt, &n_width, &n_group);
+                        etrace.n_ff    = std::max(etrace.n_ff, n_width);
+                        etrace.n_group = std::max(etrace.n_group, n_group);
                     }
                 }
             }

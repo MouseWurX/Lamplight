@@ -699,8 +699,6 @@ struct llama_moe_cache::impl {
 
     // LLAMA_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
     FILE * trace = nullptr;
-    llama_moe_cache::ids_sink_t ids_sink = nullptr;
-    void * ids_sink_ud = nullptr;
 
     // Lamplight 0022: while lent, the device banks are freed so a bigger prompt-reading step can use their memory;
     // the LRU keeps what each slot held, and restore() uploads those experts again
@@ -2172,7 +2170,6 @@ struct llama_moe_cache::impl {
             fwrite(rec, sizeof(int32_t), 3, trace);
             fwrite(ids_in, sizeof(int32_t), n_ids, trace);
         }
-        // no ids_sink here: it isn't safe from this thread, and the doorbell's graph keeps its own copy of the picks
         const uint32_t share_q = g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
         auto n_cpu = [&](size_t n_miss) {
             const uint64_t acc = (uint64_t) n_miss*share_q + l.cpu_acc;
@@ -3626,9 +3623,6 @@ struct llama_moe_cache::impl {
         }
         rp_tick(); // Lamplight 0393
         rc_gen++;
-        if (ids_sink != nullptr) {
-            ids_sink(ids_sink_ud, il, ids.data(), ids.size(), l.n_used);
-        }
         const int32_t n_exp = (int32_t) l.slot_map->ne[1];
         const int32_t * slots = g.lru.slot_map[il];
         // 0071: with read ahead the layer reads from its half, and what went up ahead for it is already there
@@ -4313,12 +4307,6 @@ struct llama_moe_cache::impl {
 
         if (reading) {
             // the read layout's slot map is fixed: nothing to plan or upload, only the map itself
-            if (ids_sink != nullptr && !has_cpu) {
-                ids.resize(ggml_nelements(sel));
-                ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
-                ggml_backend_synchronize(backend);
-                ids_sink(ids_sink_ud, il, ids.data(), ids.size(), n_used);
-            }
             ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
             return true;
         }
@@ -4376,9 +4364,6 @@ struct llama_moe_cache::impl {
         }
         if (trace != nullptr) {
             write_trace(il, n_used);
-        }
-        if (ids_sink != nullptr && !has_cpu) {
-            ids_sink(ids_sink_ud, il, ids.data(), ids.size(), n_used);
         }
         const int32_t n_sp = sp_on ? sp_choose(il, l, g, n_used) : 0;
 
@@ -4888,7 +4873,54 @@ struct llama_moe_cache::impl {
 #endif
     }
 
-    // are the first and last page of [p, p + n) in RAM?
+    // Lamplight 0574 (LLAMA_MOE_DRIVE_TRIM=1): experts bigger than RAM leave no second copy in RAM through the memory map.
+    // An expert shares its first and last page with its neighbours, so one read through the map made the next one look
+    // like it was in RAM, and that one was paged in whole too. Those pages stayed, and the RAM cache (0393) paid for
+    // them: Lightsmith's DeepSeek V4.1 Flash run on release 58 (handoffs #145) went from 14573 to 1276 MiB in two
+    // answers. With the key: (1) an expert is in RAM only when pages inside it are too; (2) one copied from the map into
+    // the RAM cache gives its map pages back at once; (3) under the free line the other map pages (experts sent up
+    // from the map, the word table's rows) go back before the RAM cache does.
+    static bool dt_on() {
+        static const bool on = [] { const char * v = getenv("LLAMA_MOE_DRIVE_TRIM"); return v != nullptr && atoi(v) > 0; }();
+        return on;
+    }
+    ggml_tensor * dt_table = nullptr;  // the word table, when it is read through the map
+    size_t  dt_copied = 0, dt_bytes = 0, dt_times = 0, dt_saved = 0;
+    int64_t dt_table_us = 0;
+
+    static bool dt_mapped(const ggml_tensor * w) {
+        return w->data != nullptr && w->buffer != nullptr && ggml_backend_buffer_is_host(w->buffer) &&
+               strstr(ggml_backend_buffer_name(w->buffer), "Mapped") != nullptr;
+    }
+
+    // Every upload from the map must be done (the caller synchronizes). Gives the map pages back and returns free RAM after it.
+    double dt_release(double avail, double line) {
+        if (!dt_on() || !dr_on) {
+            return avail;
+        }
+        size_t bytes = 0;
+        for (const rf_range & r : rf_ring) {
+            rf_release(r.p, r.n);
+            bytes += r.n;
+        }
+        rf_ring.clear();
+        rf_ring_bytes = 0;
+        dt_bytes += bytes;
+        double now = bytes > 0 ? rf_avail_mib() : avail;
+        const int64_t t = ggml_time_us();
+        if (dt_table != nullptr && now < line && (dt_table_us == 0 || t - dt_table_us > 10000000)) {
+            dt_table_us = t;
+            llama_trim_pages(dt_table->data, ggml_nbytes(dt_table));
+            now = rf_avail_mib();
+        }
+        if (now >= line) {
+            dt_saved++;
+        }
+        dt_times++;
+        return now;
+    }
+
+    // is the first and last page of [p, p + n) in RAM? 0574: and up to 14 pages between them
     static bool dr_resident(const void * p, size_t n) {
         static const size_t page = dr_page();
         const uintptr_t first = (uintptr_t) p & ~(uintptr_t) (page - 1);
@@ -4900,7 +4932,26 @@ struct llama_moe_cache::impl {
         if (!QueryWorkingSetEx(GetCurrentProcess(), info, sizeof(info))) {
             return true; // can't tell: the map, as before
         }
-        return info[0].VirtualAttributes.Valid && info[1].VirtualAttributes.Valid;
+        if (!info[0].VirtualAttributes.Valid || !info[1].VirtualAttributes.Valid) {
+            return false;
+        }
+        const size_t n_in = dt_on() && last > first + page ? std::min<size_t>(14, (last - first)/page - 1) : 0;
+        if (n_in > 0) {
+            PSAPI_WORKING_SET_EX_INFORMATION in[14] = {};
+            const size_t span = (last - first)/page - 1;
+            for (size_t i = 0; i < n_in; ++i) {
+                in[i].VirtualAddress = (PVOID) (first + (1 + (2*i + 1)*span/(2*n_in))*page);
+            }
+            if (!QueryWorkingSetEx(GetCurrentProcess(), in, (DWORD) (n_in*sizeof(in[0])))) {
+                return true;
+            }
+            for (size_t i = 0; i < n_in; ++i) {
+                if (!in[i].VirtualAttributes.Valid) {
+                    return false;
+                }
+            }
+        }
+        return true;
 #elif defined(__linux__) || defined(__APPLE__)
 #if defined(__APPLE__)
         char v[2] = {};
@@ -4910,7 +4961,22 @@ struct llama_moe_cache::impl {
         if (mincore((void *) first, page, &v[0]) != 0 || mincore((void *) last, page, &v[1]) != 0) {
             return true;
         }
-        return (v[0] & 1) && (v[1] & 1);
+        if (!(v[0] & 1) || !(v[1] & 1)) {
+            return false;
+        }
+        if (dt_on() && last > first + page) {
+            const size_t span = (last - first)/page - 1;
+            const size_t n_in = std::min<size_t>(14, span);
+            for (size_t i = 0; i < n_in; ++i) {
+                if (mincore((void *) (first + (1 + (2*i + 1)*span/(2*n_in))*page), page, &v[0]) != 0) {
+                    return true;
+                }
+                if (!(v[0] & 1)) {
+                    return false;
+                }
+            }
+        }
+        return true;
 #else
         GGML_UNUSED(p); GGML_UNUSED(n);
         return true;
@@ -5020,6 +5086,9 @@ struct llama_moe_cache::impl {
         rf_ring.push_back({ p, n, rf_gen });
         rf_ring_bytes += n;
         while (rf_ring.size() > 65536) {
+            if (dt_on()) { // Lamplight 0574: tens of thousands of uploads ago; forgotten here, its pages would stay for good
+                rf_release(rf_ring.front().p, rf_ring.front().n);
+            }
             rf_ring_bytes -= rf_ring.front().n;
             rf_ring.pop_front();
         }
@@ -5142,6 +5211,12 @@ struct llama_moe_cache::impl {
             dr_pool.emplace_back([this, i] { dr_worker(i); });
         }
         dr_on = true;
+        if (dt_on()) {
+            ggml_tensor * t = model.per_layer_tok_embd;
+            dt_table = t != nullptr && dt_mapped(t) ? t : nullptr;
+            LLAMA_LOG_INFO("llama_moe_cache: experts read through the memory map leave no second copy in RAM (LLAMA_MOE_DRIVE_TRIM)%s\n",
+                dt_table != nullptr ? "; the word table's pages go back too when RAM runs short" : "");
+        }
         LLAMA_LOG_INFO("llama_moe_cache: drive tier on: misses not in RAM are read unbuffered from %zu file(s), %d at once, through a %s staging ring of %.0f MiB%s\n",
             dr_paths.size(), dr_n_threads, dr_pinned ? "pinned" : "plain", dr_size/1048576.0, dr_all ? " (every miss: LLAMA_MOE_DRIVE_ALL)" : "");
     }
@@ -5609,7 +5684,7 @@ struct llama_moe_cache::impl {
             return;
         }
         rp_last_us = now;
-        const double avail = rp_test_mib >= 0 ? rp_test_mib : rf_avail_mib();
+        double avail = rp_test_mib >= 0 ? rp_test_mib : rf_avail_mib();
         if (avail < 0 || avail >= (double) (rp_line_mib - 256)) {
             return;
         }
@@ -5622,6 +5697,10 @@ struct llama_moe_cache::impl {
             rp_drain(rp_drain_ud);
         }
         ia_wait();
+        avail = dt_release(avail, (double) (rp_line_mib - 256)); // Lamplight 0574: the map's pages first
+        if (rp_test_mib < 0 && avail >= (double) (rp_line_mib - 256)) {
+            return;
+        }
         const size_t was   = rc_bytes;
         const size_t freed = rc_shrink((size_t) ((double) rp_line_mib - avail + 512.0)*1048576ull);
         if (freed > 0) {
@@ -5867,7 +5946,11 @@ struct llama_moe_cache::impl {
         }
         if (!dr_all && dr_resident(src, c.size)) {
             memcpy(c.at[s], src, c.size);
-            if (rf_on) {
+            if (dt_on() && dt_mapped(w)) {
+                rf_release(src, c.size); // Lamplight 0574: the RAM cache holds it now
+                dt_copied++;
+                dt_bytes += c.size;
+            } else if (rf_on) {
                 rf_note(w, src, c.size);
             }
             ggml_backend_tensor_set_async(backend, bank, c.at[s], dst, c.size);
@@ -7716,6 +7799,10 @@ struct llama_moe_cache::impl {
             LLAMA_LOG_INFO("llama_moe_cache: RAM cache: %zu misses came from it (%.2f MiB not read from the drive), %zu read from the drive into it, "
                 "%zu copied in from the map, %zu passed by (full), %zu from the start fill\n", rc_hits, rc_hit_bytes/1048576.0, rc_from_drive,
                 rc_from_map, rc_full, rc_prefilled);
+            if (dt_on()) {
+                LLAMA_LOG_INFO("llama_moe_cache: map pages given back: %.2f MiB of experts (%zu right after a copy into the RAM cache), "
+                    "free RAM ran short %zu times, %zu times that was enough\n", dt_bytes/1048576.0, dt_copied, dt_times, dt_saved);
+            }
             // Lamplight 0394: only when it gave back again since the last report, and at the end (npc run 1o printed it
             // 287 times, once per running report)
             if (rp_times > 0 && (rp_times != rp_logged || last)) {
@@ -8216,6 +8303,12 @@ bool llama_moe_cache::ram_cache_resize(int64_t mib, int64_t * changed_mib, int64
             }
         }
         p.ia_wait();
+        if (llama_moe_cache::impl::dt_on()) {
+            // Lamplight 0574: what the map's pages give back needn't come from the cache
+            const double before = p.rf_avail_mib();
+            const double after  = p.dt_release(before, before - (double) mib);
+            mib = before >= 0 && after > before ? std::min<int64_t>(0, mib + (int64_t) (after - before)) : mib;
+        }
         const size_t was = p.rc_bytes;
         const size_t freed = p.rc_shrink((size_t) (-mib)*1048576ull);
         *changed_mib = -(int64_t) (freed >> 20);
@@ -8378,11 +8471,6 @@ void llama_moe_cache::focus_place(const std::vector<focus_expert> & keep) {
 void llama_moe_cache::set_ram_drain(void (*fn)(void *), void * user_data) {
     pimpl->rp_drain    = fn;
     pimpl->rp_drain_ud = user_data;
-}
-
-void llama_moe_cache::set_ids_sink(ids_sink_t sink, void * user_data) {
-    pimpl->ids_sink    = sink;
-    pimpl->ids_sink_ud = user_data;
 }
 
 bool llama_moe_cache::doorbell_on(int32_t il, int64_t n_tokens, int64_t n_used, int64_t n_embd) const {
