@@ -2058,6 +2058,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the share-work block (0466). It must stay before the first measure: the key is read once, at the first card buffer.
 - **Tests:** `lamplight/tests/guppi.py` (0571 row).
 
+### 0579-card-true-free: free card memory without what other programs hold (`GGML_CARD_TRUE_FREE=1`)
+- **Where:** `ggml/src/ggml-backend.cpp` `ggml_backend_dev_true_free` (NVML loaded at run time, card found by the PCI id in the device's props), called by `ggml_backend_dev_memory` and `ggml_backend_dev_get_props`; `ggml/src/CMakeLists.txt` links `ggml-base` with `CMAKE_DL_LIBS`. `tools/server/server-guppi.cpp` `guppi_plan_load` sets the key for brains with experts on CUDA (`LLAMA_GUPPI_TRUE_FREE` 0 never, 1 always), before the first reading of the cards.
+- **Relies on:** everyone asking for free card memory through those two calls. It only lowers the figure, so 0068's WDDM budget isn't counted twice.
+- **With the live guard (0175) and game check (0287):** both read the same figure, so a program that opens later counts for them. The game check is off unless `LLAMA_GUPPI_GAME=1`.
+- **Re-check on rebase:** a direct `iface.get_memory` call, or a backend whose props lose `device_id`.
+- **Tests:** `lamplight/tests/guppi.py` (0579 rows; `GGML_CARD_TRUE_FREE_TEST=<file>` stands in for NVML).
+
 ### 0572-vk-home-check: is a new card buffer really on the card (`GGML_VK_HOME_CHECK=1`)
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer_device` (upstream's body is `ggml_vk_create_buffer_device_any` now; `ggml_vk_fill_speed`); `ggml-vulkan-types.h` `away_bytes`, `fill_best`, `vk_buffer_struct::away`; `ggml-vulkan.cpp` `ggml_backend_vk_away_mib` (proc address). `src/llama-live-guard.cpp` `vk_away_mib`, `llama_live_guard_state::away_mib`; `tools/server/server-context.cpp` `guppi_tick`, the spill block. `ggml/src/ggml-alloc.c`: one log line when working memory is made again.
 - **Relies on:** a new buffer's content being nobody's yet (the check writes zeros); `device->fence` and the compute queue's own command pool, as `ggml_vk_buffer_memset` uses the transfer queue's; `ggml_vk_mem_trace_usage` (0385, 0569) for the room left.
