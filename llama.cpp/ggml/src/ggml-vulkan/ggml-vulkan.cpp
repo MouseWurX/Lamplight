@@ -18121,7 +18121,7 @@ static bool ggml_vk_mem_trace_on() {
     return on;
 }
 
-static int64_t ggml_vk_mem_trace_usage(const vk_device & device, int64_t * budget = nullptr) {
+int64_t ggml_vk_mem_trace_usage(const vk_device & device, int64_t * budget) {
     vk::PhysicalDeviceMemoryBudgetPropertiesEXT budgetprops;
     vk::PhysicalDeviceMemoryProperties2 memprops = {};
     memprops.pNext = &budgetprops;
@@ -18199,6 +18199,21 @@ static int64_t ggml_backend_vk_driver_mib(int device) {
     const vk_device & dev = vk_instance.devices[idx];
     const int64_t gap = ggml_vk_mem_trace_usage(dev) - dev->dev_local_bytes.load();
     return std::max<int64_t>(0, gap >> 20);
+}
+
+// Lamplight 0572 vk-home-check: MiB asked for on the card (all cards) that sit in the PC's RAM, as the check at each big
+// buffer's making found; -1 when nothing checks. No Windows figure this program can read cheaply shows it.
+static int64_t ggml_backend_vk_away_mib() {
+    if (!ggml_vk_home_check_on()) {
+        return -1;
+    }
+    int64_t n = 0;
+    for (const auto & dev : vk_instance.devices) {
+        if (dev != nullptr) {
+            n += dev->away_bytes.load();
+        }
+    }
+    return n >> 20;
 }
 
 // Lamplight 0520 guppi-vk-tight: whether any card of this backend is made yet. A card picks its shaders when it is made
@@ -20745,6 +20760,9 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
     }
     if (strcmp(name, "ggml_backend_vk_driver_mib") == 0) { // Lamplight 0392: the driver's share of the card (GUPPI)
         return (void *) ggml_backend_vk_driver_mib;
+    }
+    if (strcmp(name, "ggml_backend_vk_away_mib") == 0) { // Lamplight 0572: working memory that isn't on the card (spill watch)
+        return (void *) ggml_backend_vk_away_mib;
     }
     if (strcmp(name, "ggml_backend_vk_device_made") == 0) { // Lamplight 0520: GUPPI picks coopmat2 before a card is made
         return (void *) ggml_backend_vk_device_made;

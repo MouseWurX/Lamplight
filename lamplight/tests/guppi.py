@@ -538,6 +538,22 @@ try:
     stop(p)
     check('shared use of 600 MiB with 4000 MiB of the card free is not a spill (0335)', 'spilled 600' not in text(log), '')
 
+    # ---- 0572: working memory that landed in RAM though the card has room: the context is made again, the cache keeps its size ----
+    awayf = os.path.join(WORK, 'away.txt'); open(awayf, 'w').write('0\n')
+    open(spillf, 'w').write('0\n')
+    p, log = serve(18390, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '150',
+                           'LLAMA_GUPPI_TEST_FREE': freef, 'LLAMA_GUPPI_TEST_SPILL': spillf, 'LLAMA_GUPPI_TEST_AWAY': awayf}, ['-np', '1'])
+    time.sleep(0.8)
+    st0 = plan_of(18390).get('live', {}).get('last') or {}
+    open(awayf, 'w').write('835\n'); time.sleep(1.5)
+    st = plan_of(18390).get('live', {}).get('last') or {}
+    (n_tok, _, _), _ = ask(18390, 16)
+    stop(p)
+    check('0572: nothing away, nothing done', not st0.get('away_mib'), st0)
+    check('0572: 835 MiB away with 4000 MiB of the card free: context made again (twice at most), no more kept free, still answers',
+          st.get('away_mib') == 835 and st.get('remade') is True and 'spare_mib' not in st and n_tok == 16 and
+          len(re.findall("835 MiB meant for the card sat in the PC's RAM", text(log))) == 2, st)
+
     # ---- 0392: once the Vulkan driver's share of the card is in, the spare held for it goes back to the expert cache ----
     drvf = os.path.join(WORK, 'driver.txt'); open(drvf, 'w').write('0\n')
     open(freef, 'w').write('6000\n')
@@ -783,6 +799,13 @@ try:
         check('0535: Vulkan with the in-graph lookup copies misses next to the kernels; not with LLAMA_GUPPI_VK_FILL_ASYNC=0, not without the lookup, not on CUDA',
               fas(plpvm) and igr(plfa) and not fas(plfa) and not fas(plpv0) and not fas(plpd),
               (plpvm.get('notes'), plfa.get('notes'), plpv0.get('notes'), plpd.get('notes')))
+        # 0571: card memory that lands in RAM is asked for again, on Vulkan only
+        hom = lambda pl: any('GGML_VK_HOME_CHECK=1' in n for n in pl.get('notes', []))
+        plho, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_HOME': '0'})
+        plhh, _ = plan_at(home_at[0], {**big, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'GGML_VK_HOME_CHECK': '2'})
+        check('0571: Vulkan checks where its card memory sits; not with LLAMA_GUPPI_VK_HOME=0, not over a hand-set key, not on CUDA',
+              hom(plfa) and not hom(plho) and not hom(plhh) and not hom(plpd),
+              (plfa.get('notes'), plho.get('notes'), plhh.get('notes'), plpd.get('notes')))
         # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
         # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
         vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}

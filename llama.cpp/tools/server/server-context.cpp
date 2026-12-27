@@ -86,6 +86,9 @@ static json live_guard_json(const llama_context * ctx) {
     if (st.spill_mib >= 0) {
         j["spill_mib"] = st.spill_mib;
     }
+    if (st.away_mib >= 0) {
+        j["away_mib"] = st.away_mib; // Lamplight 0572
+    }
     return j;
 }
 
@@ -2009,6 +2012,7 @@ private:
         // too little room. Keep that much more free and make the context again, while nothing works (at most twice).
         if (!gup.in_game && !in.busy && gup_spill_fixes < 2 && getenv("LLAMA_MOE_CACHE_FILL") != nullptr) {
             int64_t spill = -1;
+            int64_t away = -1; // Lamplight 0572: card memory that landed in the PC's RAM though the card had room
             const double ts = guppi_test_read("LLAMA_GUPPI_TEST_SPILL");
             if (ts > -2) {
                 spill = (int64_t) ts;
@@ -2016,6 +2020,11 @@ private:
                 llama_live_guard_state st = {};
                 llama_live_guard_get(ctx_tgt, &st);
                 spill = st.on ? st.spill_mib : -1;
+                away  = st.on ? st.away_mib : -1;
+            }
+            const double ta = guppi_test_read("LLAMA_GUPPI_TEST_AWAY");
+            if (ta > -2) {
+                away = (int64_t) ta;
             }
             const char * sl = getenv("LLAMA_GUPPI_SPILL_MIB");
             const int64_t limit = sl && atoll(sl) > 0 ? atoll(sl) : 256;
@@ -2038,6 +2047,17 @@ private:
                 if (free_now >= 0 && free_now >= keep + 512) {
                     spill = 0;
                 }
+            }
+            if (spill <= limit && short_mib == 0 && away > limit) { // making it again is the cure, more free memory isn't
+                gup_spill_fixes++;
+                json mv = json::object();
+                const bool ok = guppi_move(params_base, mv);
+                did["away_mib"] = away;
+                did["remade"]   = ok;
+                SRV_INF("guppi: %lld MiB meant for the card sat in the PC's RAM; context made again: %s\n", (long long) away, ok ? "yes" : "FAILED");
+                gup.rebase();
+                gup_last = did;
+                return did;
             }
             if (spill > limit || short_mib > 0) {
                 const char * sp = getenv("LLAMA_MOE_CACHE_FILL_SPARE_MIB");

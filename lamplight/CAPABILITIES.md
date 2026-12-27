@@ -397,6 +397,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0537 guppi-guesser-share | no guesser file when most experts can't be on the card | `LLAMA_GUPPI_GUESSER_RAM_SHARE=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 | 0547 guppi-drive-cpu-share | no processor share of the expert misses beside the drive tier | `LLAMA_GUPPI_DRIVE_CPU_SHARE=1` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 | 0570 ckpt-fork | a resume point where a prompt parts from the last one, so later questions don't read the shared part again | `LLAMA_CKPT_FORK=1` | off | - | all | npc (5070 Ti, CUDA): 0.2 s sooner on Qwen 4, a few words change | Lamplight | next only |
+| 0571 guppi-vk-home | GUPPI turns 0572 on | `LLAMA_GUPPI_VK_HOME=0` | on with GUPPI | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
+| 0572 vk-home-check | Vulkan: notices card memory that Windows put into the PC's RAM and gets other card memory for it; GUPPI makes the context again if that fails | `GGML_VK_HOME_CHECK=1` | off (0571 sets it) | - | Vulkan | npc (5070 Ti): reads 142-156 against 57-113 tok/s, same words | Lamplight | next only |
 | 0574 moe-drive-trim | experts read through the memory map don't stay in RAM twice, so the RAM cache keeps its size | `LLAMA_MOE_DRIVE_TRIM=1` | off | - | all | npc (5070 Ti, CUDA): same words, level on Nano | Lamplight | next only |
 | 0575 guppi-repeat-ram | GUPPI's plan keeps RAM for the repeat guesser, and leaves it out where the experts need that RAM | `LLAMA_GUPPI_REPEAT_RAM_MIB=512` | on with GUPPI | - | all | npc (5070 Ti), CUDA and Vulkan | Lamplight | next only |
 | 0576 guppi-chats-line | the oldest chats saved in RAM leave it while less than GUPPI's 3 GB is free | `LLAMA_GUPPI_CHATS_LINE=0` turns it off | on with GUPPI | - | all | npc (5070 Ti): least free RAM 0.65-1.2 -> 2.7-2.9 GB; a dropped chat costs 1.5-5 s | Lamplight | next only |
@@ -410,6 +412,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0530 guppi-check-until-fits | GUPPI makes a chat that is over smaller until it fits, not three times at most | `LLAMA_GUPPI_CHECK_ALL=0` | on (GUPPI, a fix) | - | all | not on a card yet | Lamplight | next only |
 | 0540 focus-warmup | 0527 learns nothing from the warm-up's words | - | with 0527 | - | all | not on a card yet | Lamplight | next only |
 | 0548 focus-same-words | 0527's counting leaves the merged kernels merged, so the words stay a plain run's until an expert is stopped | - | with 0527 | - | all | npc (5070 Ti, CUDA and Vulkan): same words | Lamplight | next only |
+| 0573 focus-reads-before | 0527's counting also leaves a merged expert scale or output norm merged on CUDA (Muse Spark, brains with expert scales) | - | with 0527 | - | all | npc (5070 Ti, CUDA): same words and odds, tiny brains | Lamplight | next only |
 | 0541 guppi-focus-vulkan | 0532 on Vulkan cards too | `LLAMA_GUPPI_FOCUS=0` | on with Turbo (Vulkan) | - | Vulkan | npc (5070 Ti, Vulkan): writes 12-64% faster, 8 jobs held | Lamplight | next only |
 | 0532 guppi-focus-on | GUPPI turns 0527 on by itself with Turbo on CUDA when the drive tier is on | `LLAMA_GUPPI_FOCUS=0` | on with Turbo (CUDA) | - | all | npc (5070 Ti, CUDA) | Lamplight | next only |
 

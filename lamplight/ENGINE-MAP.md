@@ -1958,6 +1958,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** what a card merges around the experts: `ggml_cuda_topk_moe_fusion`, `ggml_cuda_match_moe_weighted_reduction`, Vulkan's `TOPK_MOE_*` and `MUL_MAT_ID_MUL`. The count may read only what such a kernel reads or writes, never what lies inside it.
 - **Tests:** `lamplight/tests/moe-focus.py` (0548 row, Vulkan: the merged kernels are counted). CUDA: a run with `LLAMA_MOE_FOCUS_LEARN=1000000000` must write a plain run's words.
 
+### 0573-focus-reads-before: the count reads before a scale or norm that CUDA merges
+
+- **Where:** `src/llama-graph.cpp` `build_moe_focus_counts` (the part that measures the energy: `scale`, `norm`).
+- **Why:** `ggml_cuda_match_moe_weighted_reduction` also matches `(experts * expert_scale) * router_weight`, and `ggml_cuda_can_fuse` RMS_NORM + MUL; both need the tensor in between to have one reader.
+- **Rebase:** if upstream lets the merged weighted sum take in another step before the weighting, the count must read before that one too.
+- **Tests:** `lamplight/tests/moe-focus-reads.py` (Vulkan's count of the weighted outputs is the reference; `FOCUS_DEV=CUDA0` checks the words on a CUDA card).
+
 ### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
 - **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).
 - **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` ; since 0532 Turbo alone is enough on CUDA, since 0541 on Vulkan too, `LLAMA_GUPPI_FOCUS=0` off. **Words:** changed.
@@ -2046,6 +2053,17 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** a new way out of a backend's node loop that skips `done`; new places that set the scheduler's callback; positional initialisers of `ggml_cgraph`.
 - **Not moved over:** `mtmd` debug (the server's trace got a way of its own, 0551), `examples/eval-callback`.
 - **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
+
+### 0571-guppi-vk-home: GUPPI turns 0572 on for Vulkan (`LLAMA_GUPPI_VK_HOME=0` off)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the share-work block (0466). It must stay before the first measure: the key is read once, at the first card buffer.
+- **Tests:** `lamplight/tests/guppi.py` (0571 row).
+
+### 0572-vk-home-check: is a new card buffer really on the card (`GGML_VK_HOME_CHECK=1`)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer_device` (upstream's body is `ggml_vk_create_buffer_device_any` now; `ggml_vk_fill_speed`); `ggml-vulkan-types.h` `away_bytes`, `fill_best`, `vk_buffer_struct::away`; `ggml-vulkan.cpp` `ggml_backend_vk_away_mib` (proc address). `src/llama-live-guard.cpp` `vk_away_mib`, `llama_live_guard_state::away_mib`; `tools/server/server-context.cpp` `guppi_tick`, the spill block. `ggml/src/ggml-alloc.c`: one log line when working memory is made again.
+- **Relies on:** a new buffer's content being nobody's yet (the check writes zeros); `device->fence` and the compute queue's own command pool, as `ggml_vk_buffer_memset` uses the transfer queue's; `ggml_vk_mem_trace_usage` (0385, 0569) for the room left.
+- **Not a step cap:** `away_mib` doesn't go into `check_edge`, a smaller step reads slower still.
+- **Re-check on rebase:** upstream adding a memory choice to `ggml_vk_create_buffer_device`.
+- **Tests:** `lamplight/tests/moe-scratch-lend.py`, `lamplight/tests/guppi.py` (0572 rows), `lamplight/tests/vk-home-probe.cpp`.
 
 ### 0574-moe-drive-trim: the drive tier leaves no second copy of experts in RAM
 - **Where:** `src/llama-moe-cache.cpp`: `dt_on`, `dt_release` (experts in `rf_ring`, then the word table through `llama_trim_pages`), the inner-page check in `dr_resident`, `rc_take` (map pages go back after the copy), `rf_note` (a range pushed out of the full list goes back), `rp_tick` and `ram_cache_resize` (map pages before the cache is cut), a report line `map pages given back`.
