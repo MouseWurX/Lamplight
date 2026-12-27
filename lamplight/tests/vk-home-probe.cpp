@@ -137,7 +137,7 @@ int main(int argc, char ** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     const int    rounds = argc > 2 ? atoi(argv[2]) : 6;
     const double pinned = argc > 3 ? atof(argv[3]) : 5400;
-    const double small  = getenv("PROBE_SCALE") ? atof(getenv("PROBE_SCALE")) : 1.0; // for a try without a card
+    const double part  = getenv("PROBE_SCALE") ? atof(getenv("PROBE_SCALE")) : 1.0; // for a try without a card
     ggml_backend_load_all();
     ggml_backend_dev_t dev = ggml_backend_dev_by_name(argv[1]);
     if (dev == nullptr || (backend = ggml_backend_dev_init(dev, nullptr)) == nullptr) {
@@ -151,18 +151,18 @@ int main(int argc, char ** argv) {
         return (double) fr/MiB;
     };
     std::vector<ggml_backend_buffer_t> host;
-    for (double left = pinned*small; left > 0 && ggml_backend_dev_host_buffer_type(dev) != nullptr; left -= 512) { // as the RAM cache holds
+    for (double left = pinned*part; left > 0 && ggml_backend_dev_host_buffer_type(dev) != nullptr; left -= 512) { // as the RAM cache holds
         host.push_back(ggml_backend_buft_alloc_buffer(ggml_backend_dev_host_buffer_type(dev), (size_t) (std::min(left, 512.0)*MiB)));
     }
-    const double a[2] = { 1008.05*small, 681.69*small };
-    const double b[2] = { 957.55*small,  835.50*small };
+    const double a[2] = { 1008.05*part, 681.69*part };
+    const double b[2] = { 957.55*part,  835.50*part };
     printf("%s: %.0f MiB free, on the card %.0f, in shared RAM %.0f (Windows)\n", argv[1], free_mib(), windows_mib(L"Dedicated Usage"), windows_mib(L"Shared Usage"));
 
     for (const double left : { 2000.0, 1500.0, 1000.0, 600.0, 300.0 }) {
         std::vector<block> work = { make(b[0]), make(b[1]) };
         std::vector<block> rest;
-        while (small == 1.0 ? free_mib() > left + 64 : rest.size() < 3) {
-            rest.push_back(make(small == 1.0 ? std::min(1000.0, free_mib() - left) : 32));
+        while (part == 1.0 ? free_mib() > left + 64 : rest.size() < 3) {
+            rest.push_back(make(part == 1.0 ? std::min(1000.0, free_mib() - left) : 32));
             if (rest.back().buf == nullptr) {
                 rest.pop_back();
                 break;

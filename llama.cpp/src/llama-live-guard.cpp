@@ -253,6 +253,17 @@ static int64_t shared_use_mib() {
 #endif
 }
 
+// Lamplight 0572: card memory the Vulkan backend found in the PC's RAM as it was made (GGML_VK_HOME_CHECK). DXGI counts it as
+// on the card, so the figure above misses it. It caps no step (a smaller one reads slower still); GUPPI makes the context again.
+// -1 = nobody looks
+static int64_t vk_away_mib() {
+    static const auto fn = [] {
+        ggml_backend_reg_t reg = ggml_backend_reg_by_name("Vulkan");
+        return reg ? (int64_t (*)()) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_away_mib") : nullptr;
+    }();
+    return fn ? fn() : -1;
+}
+
 // ---- the guard ------------------------------------------------------------------------------------------------------
 
 bool llama_live_guard::enabled() {
@@ -450,6 +461,7 @@ void llama_live_guard::state(llama_live_guard_state * out) const {
     out->last_step     = last_used;
     out->min_free_mib  = min_free;
     out->spill_mib     = spill;
+    out->away_mib      = vk_away_mib();
     out->n_hot         = n_hot;
     out->n_edge        = n_edge;
     snprintf(out->why, sizeof(out->why), "%s", why.c_str());

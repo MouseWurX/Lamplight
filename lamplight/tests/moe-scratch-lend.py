@@ -40,7 +40,7 @@ port = int(os.environ.get('LAMPLIGHT_TEST_PORT', '18510'))
 
 more = []  # more arguments for the server
 # one server: a write, a long read, a write, a long read again, then two or more chats at once
-def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2'), chats=0, shorts=0, long=300):
+def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2'), chats=0, shorts=0):
     global port
     port += 1
     log = os.path.join(WORK, f'srv-{port}.log')
@@ -60,7 +60,7 @@ def serve(env, np=1, ub='256', mib=os.environ.get('LAMPLIGHT_TEST_CACHE_MIB', '2
             except Exception:
                 if p.poll() is not None: break
                 time.sleep(0.5)
-        outs = [post(words('word', 8), 40), post(words('long ', long), 40), post(words('word', 8), 40), post(words('thing ', 260), 24)]
+        outs = [post(words('word', 8), 40), post(words('long ', 300), 40), post(words('word', 8), 40), post(words('thing ', 260), 24)]
         outs += [post(words(f'short{i} ', 6), 1) for i in range(shorts)]  # batches of about 26 tokens
         if chats:
             res = [None]*chats
@@ -107,17 +107,16 @@ check('long reads that copy layers instead of reading in place: the same words',
 out, text, _ = serve({**ON, **IG, 'GGML_VK_SUBALLOCATION_BLOCK_SIZE': str(4*1024*1024)})
 check('a working memory of several buffers: the same words', out == base and LENT in text, (out, base, text[-900:]))
 
-# Lamplight 0572: where those buffers end moves a little with every step, so they were freed and made again in the middle of
-# a read (on Windows the new ones can then land in shared RAM); placed into the ones that are there, they stay
-AGAIN = 'working memory made again'
-SMALL = {'GGML_VK_SUBALLOCATION_BLOCK_SIZE': str(2*1024*1024)}
-_, text, _ = serve({**ON, **SMALL, 'GGML_ALLOC_KEEP_CHUNKS': '0'}, long=330)
-n0 = text.count(AGAIN)
-long_base, _, _ = serve({}, long=330)
-out, text, _ = serve({**ON, **SMALL, 'GGML_ALLOC_KEEP_CHUNKS': '1'}, long=330)
-check('0572: a longer read in several buffers: the same words, and they are made again less often than without the key',
-      out == long_base and len(out) == 4 and LENT in text and text.count(AGAIN) < n0, (out == long_base, n0, text.count(AGAIN), text[-900:]))
-print('     made again:', n0, 'times without GGML_ALLOC_KEEP_CHUNKS,', text.count(AGAIN), 'with')
+# Lamplight 0572 vk-home-check: a big new card buffer that fills slowly sits in the PC's RAM, so another is asked for. No
+# device here does that, so the test key says how many checks come out slow; the words must stay the same whatever happens
+HOME = {**ON, 'GGML_VK_HOME_CHECK_MIB': '1'}
+for name, env, now, ram in (('one more try', {'GGML_VK_HOME_CHECK': '1', 'GGML_VK_HOME_CHECK_TEST': '1'}, 'after 1 more try', False),
+                            ('two more tries', {'GGML_VK_HOME_CHECK': '1', 'GGML_VK_HOME_CHECK_TEST': '2'}, 'after 2 more tries', False),
+                            ('three slow ones', {'GGML_VK_HOME_CHECK': '1', 'GGML_VK_HOME_CHECK_TEST': '3'}, None, True),
+                            ('only looking', {'GGML_VK_HOME_CHECK': '2', 'GGML_VK_HOME_CHECK_TEST': '1'}, None, True)):
+    out, text, _ = serve({**HOME, **env})
+    check(f'0572, {name}: the same words', out == base and ('is on the card now, ' + (now or 'after') in text) == (now is not None)
+          and ("stays in the PC's RAM" in text) == ram, (out == base, re.findall('home check[^\n]*', text)[:8]))
 
 b3, _, _ = serve({}, np=3, chats=3)
 for name, env in (('host plan', ON), ('in the graph', {**ON, **IG})):

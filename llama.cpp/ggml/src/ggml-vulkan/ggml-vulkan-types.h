@@ -1195,6 +1195,9 @@ struct vk_device_struct {
     std::atomic<uint64_t> buffer_destroy_count {};
     // Lamplight 0385: card-local bytes this backend allocated itself (GGML_VK_MEM_TRACE compares the driver's use with it)
     std::atomic<int64_t> dev_local_bytes {0};
+    // Lamplight 0572 vk-home-check: card buffers that turned out to sit in the PC's RAM, and the fastest fill seen, bytes/s
+    std::atomic<int64_t> away_bytes {0};
+    double fill_best = 0.0;
     bool disable_host_visible_vidmem;
     bool allow_sysmem_fallback;
     bool disable_graph_optimize;
@@ -1233,6 +1236,7 @@ struct vk_buffer_struct {
     vk::DeviceAddress bda_addr {};
     bool counted_dev_local = false; // Lamplight 0385
     float home_priority = -1.0f;    // Lamplight 0569: what the driver was last told, -1: nothing
+    bool away = false;              // Lamplight 0572: asked for on the card, but it sits in the PC's RAM
 
     vk_device device;
 
@@ -1246,6 +1250,9 @@ struct vk_buffer_struct {
         device->buffer_destroy_count.fetch_add(1, std::memory_order_release);
         if (counted_dev_local) {
             device->dev_local_bytes.fetch_sub((int64_t) size);
+        }
+        if (away) {
+            device->away_bytes.fetch_sub((int64_t) size);
         }
         device->device.freeMemory(device_memory);
         device->device.destroyBuffer(buffer);

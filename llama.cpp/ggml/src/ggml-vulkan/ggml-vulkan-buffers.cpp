@@ -1,6 +1,7 @@
 #include "ggml-vulkan-common.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
@@ -227,7 +228,7 @@ vk_buffer ggml_vk_create_buffer_check(vk_device& device, size_t size, vk::Memory
     }
 }
 
-vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size) {
+static vk_buffer ggml_vk_create_buffer_device_any(vk_device& device, size_t size, bool hidden) { // hidden: memory the processor can't map
     vk_buffer buf;
     try {
         if (device->prefer_host_memory) {
@@ -239,7 +240,7 @@ vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size) {
             buf = ggml_vk_create_buffer(device, size, {vk::MemoryPropertyFlagBits::eDeviceLocal | vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
                                                        vk::MemoryPropertyFlagBits::eDeviceLocal,
                                                        vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent});
-        } else if (!device->rebar || device->disable_host_visible_vidmem) {
+        } else if (!device->rebar || device->disable_host_visible_vidmem || hidden) {
             if (device->allow_sysmem_fallback) {
                 buf = ggml_vk_create_buffer(device, size, {vk::MemoryPropertyFlagBits::eDeviceLocal,
                                                            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent});
@@ -263,6 +264,103 @@ vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size) {
         throw e;
     }
 
+    return buf;
+}
+
+// Lamplight 0572 vk-home-check (GGML_VK_HOME_CHECK=1: look and ask again, =2: only look; off unless set): Windows may put a
+// card buffer into the PC's RAM as it is made, though the card has room for it, and leave it there. Every step then works
+// over PCIe (desktop 5070 Ti, Dec 26: one 835 MiB piece of the working memory out there reads 95 tok/s, not 165). Vulkan's
+// and DXGI's figures count such a buffer as on the card. What it can't hide is its speed: the card fills its own memory
+// many times faster than RAM behind PCIe. So each big new buffer is filled with zeros and timed against the fastest one
+// so far. A slow one is held on to while another is asked for (so the same place can't come back), then the slow one goes.
+static int ggml_vk_home_check_mode() {
+    static const int mode = [] { const char * v = getenv("GGML_VK_HOME_CHECK"); return v ? atoi(v) : 0; }();
+    return mode;
+}
+
+bool ggml_vk_home_check_on() {
+    return ggml_vk_home_check_mode() > 0;
+}
+
+static void ggml_vk_submit_sync(vk_device & device, vk_context & subctx);
+static vk_context ggml_vk_begin_sync_ctx(vk_device & device, vk_command_pool & pool);
+
+// bytes a second the card fills this new buffer with
+static double ggml_vk_fill_speed(vk_device & device, vk_buffer & buf) {
+    const vk::DeviceSize size = buf->size & ~(size_t) 3;
+    const auto fill = [&](int times) {
+        vk_context subctx = ggml_vk_begin_sync_ctx(device, device->compute_queue->cmd_pool);
+        const vk::MemoryBarrier again { vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eTransferWrite };
+        for (int i = 0; i < times; i++) {
+            if (i > 0) {
+                subctx->s->buffer->buf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer, {}, again, {}, {});
+            }
+            subctx->s->buffer->buf.fillBuffer(buf->buffer, 0, size, 0);
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        ggml_vk_submit_sync(device, subctx);
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        return (double) size*times/std::max(s, 1e-9);
+    };
+    fill(1); // the first touch also gives it its pages
+    const int times = (int) std::min<size_t>(8, std::max<size_t>(1, ((size_t) 1 << 30)/buf->size));
+    double best = fill(times);
+    if (best*4 < device->fill_best) { // something else may have kept the card busy
+        best = std::max(best, fill(times));
+    }
+    return best;
+}
+
+vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size) {
+    vk_buffer buf = ggml_vk_create_buffer_device_any(device, size, false);
+
+    static const size_t least = [] { const char * v = getenv("GGML_VK_HOME_CHECK_MIB"); return (size_t) std::max(1, v ? atoi(v) : 128) << 20; }();
+    static std::atomic<int> test_slow { [] { const char * v = getenv("GGML_VK_HOME_CHECK_TEST"); return v ? atoi(v) : 0; }() }; // so many checks come out slow
+    static const bool test = test_slow.load() > 0;
+    if (!ggml_vk_home_check_on() || size < least || !buf->counted_dev_local || ((device->uma || device->prefer_host_memory) && !test)) {
+        return buf;
+    }
+
+    std::lock_guard<std::recursive_mutex> guard(device->mutex);
+    const auto is_away = [&](vk_buffer & b) {
+        const double speed = ggml_vk_fill_speed(device, b);
+        device->fill_best = std::max(device->fill_best, speed);
+        const bool slow = speed*4 < device->fill_best || (test && test_slow.fetch_sub(1) > 0);
+        GGML_LOG_INFO("ggml_vulkan: home check (0572): new card buffer of %.2f MiB (%s) fills at %.1f GB/s, best %.1f%s\n", b->size/1048576.0,
+                (b->memory_property_flags & vk::MemoryPropertyFlagBits::eHostVisible) ? "mapped" : "not mapped", speed/1e9, device->fill_best/1e9,
+                slow ? ": it sits in the PC's RAM" : "");
+        return slow;
+    };
+    if (!is_away(buf)) {
+        return buf;
+    }
+
+    std::vector<vk_buffer> held = { buf };
+    for (int i = 0; i < 2 && ggml_vk_home_check_mode() == 1; i++) {
+        int64_t may = 0; // stays 0 where the driver doesn't say
+        const int64_t used = ggml_vk_mem_trace_usage(device, &may);
+        if (may > 0 && may - used + (int64_t) (held.size()*size) < (int64_t) size) { // the held ones count as on the card, but take none of it
+            GGML_LOG_INFO("ggml_vulkan: home check (0572): the card has no room for it\n");
+            break;
+        }
+        vk_buffer other;
+        try {
+            other = ggml_vk_create_buffer_device_any(device, size, i == 1); // the second time from the card's other kind of memory
+        } catch (const vk::SystemError &) {
+            break;
+        }
+        if (!other->counted_dev_local) { // allow_sysmem_fallback
+            break;
+        }
+        if (!is_away(other)) {
+            GGML_LOG_INFO("ggml_vulkan: home check (0572): %.2f MiB is on the card now, after %d more %s\n", size/1048576.0, i + 1, i == 0 ? "try" : "tries");
+            return other;
+        }
+        held.push_back(other);
+    }
+    buf->away = true;
+    device->away_bytes.fetch_add((int64_t) buf->size);
+    GGML_LOG_WARN("ggml_vulkan: home check (0572): !!! %.2f MiB meant for the card stays in the PC's RAM, so work on it is slow\n", size/1048576.0);
     return buf;
 }
 

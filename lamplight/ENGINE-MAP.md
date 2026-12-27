@@ -2040,14 +2040,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Not moved over:** `tools/server/server-context.cpp` `server_expert_trace` in mass, neuron and head modes (still stops; the mass value is inside 0436's merged kernel in one-word steps), `mtmd` debug, `examples/eval-callback`.
 - **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
 
-### 0572-keep-chunks: a new graph goes into the working memory there is (`GGML_ALLOC_KEEP_CHUNKS=1`)
-- **Why:** with a backend whose buffers have a largest size (Vulkan, `suballocation_block_size`, 1 GiB) the compute buffer is several chunks. `ggml_gallocr_reserve_n_impl` compared chunk by chunk, so a graph whose split falls elsewhere had every chunk freed and allocated again, though the total fitted. In a long read that happens between steps, and it also ended 0511's lending each time (`moe_scratch_before_graph`).
-- **How:** after the walk, `ggml_gallocr_keep_chunks` looks for allocators whose layout doesn't fit their buffers, gives them those sizes (`keep`, `n_keep`), opens those chunks first and walks again. A kept chunk is as large as its buffer, only the last may grow, and `ggml_dyn_tallocr_alloc` counts all of a kept chunk as there already (best fit among them). More than `own_most` + 1/16 in all: back to the graph's own layout. `ggml_vbuffer_grow` makes only the chunks that are too small again. Measuring (`no_alloc`), allocators inside another's buffers (0416, 0466) and `GGML_ALLOC_PLAN=1` (0197) are left alone.
-- **Rest:** `ggml_vbuffer_rest` (`GGML_ALLOC_REST_MS`), between freeing 128 MiB or more and allocating again, in both the plain path and `ggml_vbuffer_grow`.
-- **Words:** the same: only addresses change. The Vulkan backend checks memory ranges before it merges kernels, as with any layout.
-- **Upstream files:** `ggml/src/ggml-alloc.c`.
-- **Re-check on rebase:** `ggml_dyn_tallocr_new_chunk`, the last-block choice in `ggml_dyn_tallocr_alloc`, the reallocation loop at the end of `ggml_gallocr_reserve_n_impl`.
-- **Tests:** `lamplight/tests/alloc-keep-chunks.cpp` (5400 random graphs), `lamplight/tests/moe-scratch-lend.py` (0572 row), llama.cpp's `test-alloc` with the key on; `lamplight/tests/vk-home-probe.cpp` (on a card: does memory made again land in RAM).
+### 0572-vk-home-check: is a new card buffer really on the card (`GGML_VK_HOME_CHECK=1`)
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer_device` (upstream's body is `ggml_vk_create_buffer_device_any` now; `ggml_vk_fill_speed`); `ggml-vulkan-types.h` `away_bytes`, `fill_best`, `vk_buffer_struct::away`; `ggml-vulkan.cpp` `ggml_backend_vk_away_mib` (proc address). `src/llama-live-guard.cpp` `vk_away_mib`, `llama_live_guard_state::away_mib`; `tools/server/server-context.cpp` `guppi_tick`, the spill block. `ggml/src/ggml-alloc.c`: one log line when working memory is made again.
+- **Relies on:** a new buffer's content being nobody's yet (the check writes zeros); `device->fence` and the compute queue's own command pool, as `ggml_vk_buffer_memset` uses the transfer queue's; `ggml_vk_mem_trace_usage` (0385, 0569) for the room left.
+- **Not a step cap:** `away_mib` doesn't go into `check_edge`, a smaller step reads slower still.
+- **Re-check on rebase:** upstream adding a memory choice to `ggml_vk_create_buffer_device`.
+- **Tests:** `lamplight/tests/moe-scratch-lend.py`, `lamplight/tests/guppi.py` (0572 rows), `lamplight/tests/vk-home-probe.cpp`.
 
 ### 0574-moe-drive-trim: the drive tier leaves no second copy of experts in RAM
 - **Where:** `src/llama-moe-cache.cpp`: `dt_on`, `dt_release` (experts in `rf_ring`, then the word table through `llama_trim_pages`), the inner-page check in `dr_resident`, `rc_take` (map pages go back after the copy), `rf_note` (a range pushed out of the full list goes back), `rp_tick` and `ram_cache_resize` (map pages before the cache is cut), a report line `map pages given back`.

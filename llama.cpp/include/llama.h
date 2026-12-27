@@ -1284,6 +1284,7 @@ extern "C" {
         uint32_t n_hot;         // decodes read at the chat step for heat
         uint32_t n_edge;        // times the edge lowered the cap
         char     why[96];
+        int64_t  away_mib;      // Lamplight 0572: card memory that sits in the PC's RAM (Vulkan with GGML_VK_HOME_CHECK, -1 = unknown)
     };
     LLAMA_API void    llama_live_guard_get(const struct llama_context * ctx, struct llama_live_guard_state * out);
     // the lowest free memory over the context's cards (MiB) as the guard reads it, -1 = unknown or the guard is off

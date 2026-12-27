@@ -538,6 +538,22 @@ try:
     stop(p)
     check('shared use of 600 MiB with 4000 MiB of the card free is not a spill (0335)', 'spilled 600' not in text(log), '')
 
+    # ---- 0572: working memory that landed in RAM though the card has room: the context is made again, the cache keeps its size ----
+    awayf = os.path.join(WORK, 'away.txt'); open(awayf, 'w').write('0\n')
+    open(spillf, 'w').write('0\n')
+    p, log = serve(18390, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])) if home_at else '40000', 'LLAMA_GUPPI_TICK_MS': '150',
+                           'LLAMA_GUPPI_TEST_FREE': freef, 'LLAMA_GUPPI_TEST_SPILL': spillf, 'LLAMA_GUPPI_TEST_AWAY': awayf}, ['-np', '1'])
+    time.sleep(0.8)
+    st0 = plan_of(18390).get('live', {}).get('last') or {}
+    open(awayf, 'w').write('835\n'); time.sleep(1.5)
+    st = plan_of(18390).get('live', {}).get('last') or {}
+    (n_tok, _, _), _ = ask(18390, 16)
+    stop(p)
+    check('0572: nothing away, nothing done', not st0.get('away_mib'), st0)
+    check('0572: 835 MiB away with 4000 MiB of the card free: context made again (twice at most), no more kept free, still answers',
+          st.get('away_mib') == 835 and st.get('remade') is True and 'spare_mib' not in st and n_tok == 16 and
+          len(re.findall("835 MiB meant for the card sat in the PC's RAM", text(log))) == 2, st)
+
     # ---- 0392: once the Vulkan driver's share of the card is in, the spare held for it goes back to the expert cache ----
     drvf = os.path.join(WORK, 'driver.txt'); open(drvf, 'w').write('0\n')
     open(freef, 'w').write('6000\n')

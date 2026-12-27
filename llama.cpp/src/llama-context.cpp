@@ -8484,6 +8484,7 @@ void llama_live_guard_get(const llama_context * ctx, llama_live_guard_state * ou
     memset(out, 0, sizeof(*out));
     out->min_free_mib = -1;
     out->spill_mib    = -1;
+    out->away_mib     = -1;
     if (const llama_live_guard * g = ctx->guard_if_made()) {
         g->state(out);
     } else if (llama_live_guard::enabled()) {
