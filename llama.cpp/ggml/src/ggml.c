@@ -2550,6 +2550,26 @@ struct ggml_tensor * ggml_sum_rows(
     return result;
 }
 
+// ggml_sum_sqr_runs
+
+struct ggml_tensor * ggml_sum_sqr_runs(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        int                   n_run,
+        struct ggml_tensor  * dst) {
+    GGML_ASSERT(a->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+    GGML_ASSERT(n_run > 0 && a->ne[3] == 1);
+    GGML_ASSERT(dst->ne[0] == (a->ne[0] + n_run - 1)/n_run && dst->ne[1] == a->ne[1] && dst->ne[2] == a->ne[2] && dst->ne[3] == 1);
+
+    struct ggml_tensor * result = ggml_view_tensor(ctx, dst);
+
+    result->op     = GGML_OP_SUM_ROWS;
+    result->src[0] = a;
+    ggml_set_op_params_i32(result, 0, n_run);
+
+    return result;
+}
+
 // ggml_cumsum
 
 struct ggml_tensor * ggml_cumsum(
@@ -8383,6 +8403,79 @@ struct ggml_tensor * ggml_graph_node(struct ggml_cgraph * cgraph, int i) {
 
 struct ggml_tensor ** ggml_graph_nodes(struct ggml_cgraph * cgraph) {
     return cgraph->nodes;
+}
+
+void ggml_graph_place_aside(struct ggml_cgraph * cgraph) {
+    const int n = cgraph->n_nodes;
+    int n_aside = 0;
+    for (int i = 0; i < n; i++) {
+        n_aside += (cgraph->nodes[i]->flags & GGML_TENSOR_FLAG_ASIDE) != 0;
+    }
+    if (n_aside == 0) {
+        return;
+    }
+    struct ggml_hash_set places = ggml_hash_set_new(2*n); // of the nodes: at[] is the main node that each one follows
+    int * at                    = malloc(places.size*sizeof(int));
+    struct ggml_tensor ** nodes = malloc(n*sizeof(struct ggml_tensor *));
+    struct ggml_tensor ** aside = malloc(n_aside*sizeof(struct ggml_tensor *));
+    int * next                  = malloc(n_aside*sizeof(int));   // lists: what follows each main node
+    int * first                 = malloc((n + 1)*sizeof(int));
+    int * last                  = malloc((n + 1)*sizeof(int));
+    GGML_ASSERT(at && nodes && aside && next && first && last);
+    int n_main = 0;
+    int k      = 0;
+    for (int i = 0; i < n; i++) {
+        struct ggml_tensor * node = cgraph->nodes[i];
+        if (node->flags & GGML_TENSOR_FLAG_ASIDE) {
+            aside[k++] = node;
+        } else {
+            nodes[n_main] = node;
+            at[ggml_hash_insert(&places, node)] = n_main++;
+        }
+    }
+    for (int i = 0; i <= n_main; i++) {
+        first[i] = -1;
+    }
+    int prev = -1;
+    for (int i = 0; i < n_aside; i++) {
+        int after = -1;
+        for (int j = 0; j < GGML_MAX_SRC; j++) {
+            const struct ggml_tensor * src = aside[i]->src[j];
+            const size_t pos = src ? ggml_hash_find(&places, src) : GGML_HASHSET_FULL;
+            if (pos != GGML_HASHSET_FULL && ggml_bitset_get(places.used, pos)) {
+                after = MAX(after, at[pos]);
+            }
+        }
+        if (after < 0) {
+            after = prev; // it reads no node of this graph (a view of kept memory)
+        }
+        prev = after;
+        at[ggml_hash_insert(&places, aside[i])] = after;
+        next[i] = -1;
+        if (first[after + 1] < 0) {
+            first[after + 1] = i;
+        } else {
+            next[last[after + 1]] = i;
+        }
+        last[after + 1] = i;
+    }
+    int out = 0;
+    for (int i = -1; i < n_main; i++) {
+        if (i >= 0) {
+            cgraph->nodes[out++] = nodes[i];
+        }
+        for (int j = first[i + 1]; j >= 0; j = next[j]) {
+            cgraph->nodes[out++] = aside[j];
+        }
+    }
+    GGML_ASSERT(out == n);
+    free(last);
+    free(first);
+    free(next);
+    free(aside);
+    free(nodes);
+    free(at);
+    ggml_hash_set_free(&places);
 }
 
 int ggml_graph_n_nodes(struct ggml_cgraph * cgraph) {

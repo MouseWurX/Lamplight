@@ -699,8 +699,6 @@ struct llama_moe_cache::impl {
 
     // LLAMA_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
     FILE * trace = nullptr;
-    llama_moe_cache::ids_sink_t ids_sink = nullptr;
-    void * ids_sink_ud = nullptr;
 
     // Lamplight 0022: while lent, the device banks are freed so a bigger prompt-reading step can use their memory;
     // the LRU keeps what each slot held, and restore() uploads those experts again
@@ -2172,7 +2170,6 @@ struct llama_moe_cache::impl {
             fwrite(rec, sizeof(int32_t), 3, trace);
             fwrite(ids_in, sizeof(int32_t), n_ids, trace);
         }
-        // no ids_sink here: it isn't safe from this thread, and the doorbell's graph keeps its own copy of the picks
         const uint32_t share_q = g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
         auto n_cpu = [&](size_t n_miss) {
             const uint64_t acc = (uint64_t) n_miss*share_q + l.cpu_acc;
@@ -3626,9 +3623,6 @@ struct llama_moe_cache::impl {
         }
         rp_tick(); // Lamplight 0393
         rc_gen++;
-        if (ids_sink != nullptr) {
-            ids_sink(ids_sink_ud, il, ids.data(), ids.size(), l.n_used);
-        }
         const int32_t n_exp = (int32_t) l.slot_map->ne[1];
         const int32_t * slots = g.lru.slot_map[il];
         // 0071: with read ahead the layer reads from its half, and what went up ahead for it is already there
@@ -4313,12 +4307,6 @@ struct llama_moe_cache::impl {
 
         if (reading) {
             // the read layout's slot map is fixed: nothing to plan or upload, only the map itself
-            if (ids_sink != nullptr && !has_cpu) {
-                ids.resize(ggml_nelements(sel));
-                ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
-                ggml_backend_synchronize(backend);
-                ids_sink(ids_sink_ud, il, ids.data(), ids.size(), n_used);
-            }
             ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
             return true;
         }
@@ -4376,9 +4364,6 @@ struct llama_moe_cache::impl {
         }
         if (trace != nullptr) {
             write_trace(il, n_used);
-        }
-        if (ids_sink != nullptr && !has_cpu) {
-            ids_sink(ids_sink_ud, il, ids.data(), ids.size(), n_used);
         }
         const int32_t n_sp = sp_on ? sp_choose(il, l, g, n_used) : 0;
 
@@ -8486,11 +8471,6 @@ void llama_moe_cache::focus_place(const std::vector<focus_expert> & keep) {
 void llama_moe_cache::set_ram_drain(void (*fn)(void *), void * user_data) {
     pimpl->rp_drain    = fn;
     pimpl->rp_drain_ud = user_data;
-}
-
-void llama_moe_cache::set_ids_sink(ids_sink_t sink, void * user_data) {
-    pimpl->ids_sink    = sink;
-    pimpl->ids_sink_ud = user_data;
 }
 
 bool llama_moe_cache::doorbell_on(int32_t il, int64_t n_tokens, int64_t n_used, int64_t n_embd) const {

@@ -142,6 +142,9 @@ struct llama_context {
     int64_t get_eval_tap_hidden() const;
     void sched_set_eval(); // the callback and the tap of cparams, on the scheduler of now
     void set_keep_expert_ids(bool keep);
+    bool set_keep_trace(int32_t what); // Lamplight 0551
+    int32_t get_kept_trace_values(int32_t il, const float ** values, int32_t * k);
+    void    get_kept_trace_shape(int32_t * n_width, int32_t * n_group) const;
     int32_t get_kept_expert_ids(int32_t il, const int32_t ** ids, int32_t * k);
     void clear_kept_expert_ids();
     void get_tensors(ggml_tensor * const * ts, void * const * dsts, const size_t * sizes, int32_t n);
@@ -350,6 +353,7 @@ private:
 
 public:
     uint32_t graph_max_nodes() const;
+    uint32_t graph_max_nodes_plain() const; // Lamplight 0551: without a trace
 
     // can reuse the llm_graph_result instance of the context (for example to update a memory module)
     llm_graph_result * get_gf_res_reserve() const;
@@ -594,6 +598,7 @@ private:
         struct device {
             ggml_backend_t            backend = nullptr;
             ggml_tensor             * big     = nullptr;
+            ggml_tensor             * scratch = nullptr;  // Lamplight 0551: what one layer needs to work its numbers out
             int32_t                   k_max   = 0;
             int32_t                   n_slots = 0;
             ggml_backend_buffer_ptr   stage_buf;          // pinned when the device has a host buffer type
@@ -603,31 +608,38 @@ private:
             size_t                    stage_at = 0;       // ints queued so far
         };
         struct pending {
-            int32_t dev = -1;      // >= 0: a block in that device's stage; -1: ids handed over by the MoE cache
-            size_t  at  = 0;       // where in the stage, or in side
-            int32_t il = -1, k = 0, n = 0; // the cache's layer (dev -1)
+            int32_t dev = -1;      // a block in that device's stage
+            size_t  at  = 0;       // where in the stage
             std::vector<std::array<int32_t, 3>> layers; // a stage block's layers: {il, k, n}
         };
         std::vector<ggml_context_ptr>        ctxs;
         std::vector<ggml_backend_buffer_ptr> bufs;
         std::vector<device>                  devs;
         std::vector<ggml_tensor *>           t;       // per layer, a [k_alloc, n_ubatch] view into its device's tensor
+        std::vector<ggml_tensor *>           scratch; // per layer, its device's
         std::vector<int32_t>                 dev_of;  // per layer
         std::vector<int32_t>                 slot;    // per layer, its place among its device's layers
         std::vector<int32_t>                 k_alloc;
         uint32_t                             n_ubatch = 0;
         uint32_t                             n_batch  = 0;
         std::vector<pending>                 queued;  // in the order computed
-        std::vector<int32_t>                 side;    // ids handed over by the MoE cache, not yet sorted
         std::vector<std::vector<int32_t>>    host;    // per layer, the picks read since the last clear
         std::vector<int32_t>                 k;       // per layer, picks per token in host (0 = none yet)
         std::vector<uint8_t>                 bad;     // per layer
-    } ids_keep;
+    };
+    ids_keep_state ids_keep;
+    // Lamplight 0551: the numbers that go with the picks, kept the same way; the 32 bits of each are a float
+    ids_keep_state vals_keep;
+    std::vector<float> vals_out;               // what get_kept_trace_values last gave
+    std::vector<std::array<int32_t, 2>> trace_shape; // per layer, the values it has for a token and the groups they are cut into
+    void keep_trace_use(int32_t what);
+    bool keep_make(ids_keep_state & st, const std::vector<int32_t> & need, const std::vector<size_t> & scratch, enum ggml_type type, const char * name);
     bool ids_keep_ensure();                    // (re)make the kept tensors when missing or too small
     void ids_keep_room(uint32_t n_tokens);     // sort what is queued first if the stages can't take n_tokens more
     void ids_keep_read(const llm_graph_result * res);
+    void keep_read(ids_keep_state & st, const std::vector<std::array<int32_t, 3>> & kept);
+    static void keep_sort(ids_keep_state & st);
     void ids_keep_drain();                     // wait, then sort every queued block into the layers
-    static void ids_keep_sink(void * user_data, int32_t il, const int32_t * ids, size_t n, int32_t n_used);
 
     // training
     ggml_opt_context_t opt_ctx = nullptr;
