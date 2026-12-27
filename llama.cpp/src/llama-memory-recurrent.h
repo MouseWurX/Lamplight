@@ -176,6 +176,16 @@ private:
     bool state_read_meta(llama_io_read_i & io, uint32_t cell_count, llama_seq_id dest_seq_id = -1);
     bool state_read_data(llama_io_read_i & io, uint32_t cell_count);
 
+    // Lamplight 0558: a saved cell carries only the pending rows that wait for their replay, not the empty ones
+    struct state_row {
+        uint32_t              cell;    // where the data is
+        std::vector<int32_t>  pend;    // the pending rows to keep, in replay order
+    };
+    bool state_trim = false;           // the rows' layout is known and their buffers take parts of a row
+    void state_rows_trim(ggml_tensor * t, int il, const state_row & row, std::vector<std::pair<size_t, size_t>> & pieces) const;
+    void state_write_trim(llama_io_write_i & io, const std::vector<state_row> & rows) const;
+    bool state_read_trim (llama_io_read_i  & io, uint32_t cell_count);
+
     void state_clear(llama_seq_id seq_id, uint32_t cell_head, uint32_t cell_count);
 };
 

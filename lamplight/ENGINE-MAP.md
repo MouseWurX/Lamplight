@@ -363,7 +363,7 @@ Then run `lamplight/tools/try-newer.sh <tag>`. Every patch must go on, and the L
 - **Log:** `drafts paused for N words: X% of drafted words kept, under R% (pause K)`.
 - **Found on the way:** on the tiny Flash-Next shaped brain, upstream's n-gram drafting by itself changes the words at temperature 0 (its batch of several words computes slightly differently from one word at a time). The gate doesn't add to that; with it on, these replies match writing without drafts.
 - **Re-check on rebase:** the draft loop in `server-context.cpp` (where `get_n_draft_max` is called, and the check after `accepted`).
-- **Tests:** `engine/tests/spec-gate.py` (llama-server on the tiny brain): drafts mostly thrown away without the gate; with it, pauses, growing pauses, far fewer drafts but not none, the same words twice; NOT USED for 2. The tiny brain's weights come from a seed, now fixed at 4: on seeds 1 to 7 the gate cut drafts by more than half only on seed 4 (7% to 39% on the others), and on four seeds most drafts were kept anyway, so this test shows the gate works, not how much it saves. Windows: compiled by the engine build, unproven in our lab, as we have yet to test.
+- **Tests:** `lamplight/tests/spec-gate.py` (llama-server on the tiny brain). Since 0560 it uses two kinds of text: drawn at temperature 1 (4 of about 640 drafted words kept), where the gate must pause, with growing pauses and few drafts left (33 to 40 on seeds 1, 4, 5 and 6), the same words twice and as without drafts; and greedy text that loops, where drafts pay and the gate must not pause. NOT USED for 2. Until 0560 it leaned on the greedy text of seed 4 being mostly thrown away; that brain now loops (288 of 315 kept), so two checks failed though the gate worked. How much it saves on a real brain: unproven in our lab, as we have yet to test.
 
 ### 0035-context-change: a new context size without loading the brain again
 - **Switch:** a request, not a key: `POST /context` with `{"n_ctx": N}` and/or `{"moe_cache_mib": M}`. Nothing changes until something asks, so it is off by default. Servers without the patch answer 404, and Bob falls back to a restart.
@@ -2050,6 +2050,26 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 ### 0547-guppi-drive-cpu-share: no processor share of the misses beside the drive tier
 - **Where:** `tools/server/server-guppi.cpp`, in the "experts don't fit free RAM" branch, right before 0350's drive tier block (sets `p.moe_cache_cpu_share` to 0, so 0362's thread cap applies too). The share itself: `src/llama-moe-cache.cpp` `cpu_share`, `cpu_share_q`.
 - **Tests:** `lamplight/tests/guppi.py` (0547 row).
+
+### 0556-spec-suffix: the repeat guesser (`--spec-type ngram-suffix`)
+- **Where:** `common/ngram-suffix.{h,cpp}` (new: the store, a ring of linked tokens with two look-up tables); `common/speculative.cpp` `common_speculative_impl_ngram_suffix` (`sync` feeds the store and learns, `choose` weighs a round, `print_stats` one log line), first in `common_speculative_init`'s order, in the type map, `common_speculative_type_to_str`, `common_speculative_n_max`, `spec_type_is_lookup` (0226); `common/common.h` the type and `need_n_rs_seq` (15 pending rows with `LLAMA_RS_REPLAY=1`); `common/CMakeLists.txt`.
+- **Keys:** `LLAMA_SPEC_SUFFIX_N_MAX`, `LLAMA_SPEC_SUFFIX_COST`, `LLAMA_SPEC_SUFFIX_TOKENS`, `LLAMA_SPEC_SUFFIX_ALWAYS`. Rounds, times and what was learned: the `repeat guesser:` line with `LLAMA_TRACE=1` or `-lv 4`.
+- **Relies on:** `common_speculative_draft` asking the guessers in order and stopping at the first that answers; the MTP guesser's `process()` and `accept(is_other)` keeping it in step through rounds it didn't guess; `dp.n_max` as the cap; the prompt handed to `draft()` growing by the kept words only.
+- **Re-check on rebase:** the `COMMON_SPECULATIVE_TYPE_COUNT` assert, and that a new model guesser is not listed in `spec_type_is_lookup`.
+- **Tests:** `lamplight/tests/spec-suffix.py` (tiny Qwen 4, Qwen 3.5 MoE and dense brains, one chat and four), `lamplight/tests/spec-suffix-store.cpp`.
+
+### 0557-guppi-repeat, 0559-guppi-repeat-on: GUPPI puts the repeat guesser beside Qwen 4's MTP head (on)
+- **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after the block that turns MTP on, before anything is measured.
+- **Key:** `LLAMA_GUPPI_REPEAT` (on; 0 turns it off). When the plan turns MTP off (0342), the repeat guesser goes with it.
+- **Tests:** `lamplight/tests/spec-suffix.py` (GUPPI row).
+
+### 0558-rs-replay-state: a saved chat state carries only the pending rows in use (on with `LLAMA_RS_REPLAY=1`)
+- **Upstream files:** `src/llama-memory-recurrent.{h,cpp}`.
+- **Hook:** `state_write()` hands over to `state_write_trim()` when `state_trim` is set (constructor: replay on, Qwen 3.5 / 3.5 MoE / Qwen 4, no householder steps, no tensor split over cards) and the copy isn't one kept on the card (`LLAMA_STATE_SEQ_FLAGS_ON_DEVICE`: its buffer would be made anew each time the size changes). `state_read_data()` hands over to `state_read_trim()` when the state says so (`STATE_TRIMMED` stands where `s_trans` does, so a build without 0558 turns the state down). `state_rows_trim()` lists the bytes of a row to keep.
+- **Relies on:** the rows' layout of 0130: r and p are [window | pending], spk and spv [pending], spgb [gates | betas], columns last. A tree round's path (`rs_path`, 0260) is saved in replay order, so the loaded rows are a plain run.
+- **Why:** 15 guesses a round (0556) make 16 pending rows, 27 MiB a state on Qwen 4 35B; the server keeps two states for each cached prompt.
+- **Re-check on rebase:** a new recurrent tensor in a cell, or another order of the pending rows (`build_conv_state_replay`, `build_recurrent_attn_replay`), has to go into `state_rows_trim()`; `rs-replay-state.py` fails if it doesn't.
+- **Tests:** `lamplight/tests/rs-replay-state.py` (tiny Qwen 4 and Qwen 3.5 MoE, processor: whole states and checkpoints with 0 to 16 pending rows go on with the same numbers to the last bit). On npc: PATCHES.md 0558.
 
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).

@@ -174,6 +174,8 @@ enum common_params_sampling_config : uint64_t {
     COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_ETA    = 1 << 11,
 };
 
+int32_t common_ngram_suffix_n_max(); // Lamplight 0556: most guesses a round of the repeat guesser (LLAMA_SPEC_SUFFIX_N_MAX)
+
 enum common_speculative_type {
     COMMON_SPECULATIVE_TYPE_NONE,          // no speculative decoding
     COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE,  // standalone draft model speculative decoding
@@ -187,6 +189,7 @@ enum common_speculative_type {
     COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V, // self-speculative decoding with n-gram keys and 4 m-gram values
     COMMON_SPECULATIVE_TYPE_NGRAM_MOD,
     COMMON_SPECULATIVE_TYPE_NGRAM_CACHE,   // self-speculative decoding with 3-level n-gram cache
+    COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX,  // Lamplight 0556: guesses from all text read or written since the server started
     COMMON_SPECULATIVE_TYPE_COUNT          // number of types, unknown type
 };
 
@@ -421,13 +424,18 @@ struct common_params_speculative {
                    t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLY;
         });
 
+        // Lamplight 0556: the repeat guesser's rounds, where going back that far needs no state for each guess
+        const char * replay = getenv("LLAMA_RS_REPLAY");
+        const bool   repeat = replay && atoi(replay) != 0 && std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX) != types.end();
+        const uint32_t n_repeat = repeat ? (uint32_t) common_ngram_suffix_n_max() : 0u;
+
         if (!needs_rs_seq) {
-            return 0u;
+            return n_repeat;
         }
         // Lamplight 0262: a tree round of LLAMA_SPEC_TREE guesses keeps its rows (and the anchor's) pending
         const char * tree = getenv("LLAMA_SPEC_TREE");
         const int    w    = tree ? atoi(tree) : 0;
-        return std::max<uint32_t>(draft.n_max, w > 0 ? (uint32_t) std::min(w, 254) + 1 : 0u);
+        return std::max<uint32_t>(std::max<uint32_t>(draft.n_max, n_repeat), w > 0 ? (uint32_t) std::min(w, 254) + 1 : 0u);
     }
 };
 
