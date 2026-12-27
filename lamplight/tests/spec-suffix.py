@@ -139,7 +139,7 @@ def brain_checks(job):
                   ('four chats with MTP', 4, mtp, M, R), ('four chats with MTP in one memory, always', 4, mtp, M + ['--kv-unified'], {**R, **A}),
                   ('with MTP, ready graphs', 1, mtp, M, {**R, 'LLAMA_GRAPH_SLOTS': '8'})]
     if name == 'q4':
-        cases += [('GUPPI', 1, mtp, [], {'LLAMA_GUPPI': '1'}), ('GUPPI, off', 1, mtp, [], {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_REPEAT': '0'})]
+        cases += [('GUPPI', 1, mtp, [], {'LLAMA_GUPPI': '1'}), ('GUPPI, MTP by hand', 1, mtp, ['--spec-type', 'draft-mtp', '--spec-draft-n-max', '1'], {'LLAMA_GUPPI': '1'}), ('GUPPI, off', 1, mtp, [], {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_REPEAT': '0'})]
     for i, (what, slots, model, args, env) in enumerate(cases):
         got, log = run(f'{name}-{i}', port + 1 + i, model, args, env, slots)
         bad = [j for j, (x, y) in enumerate(zip(ref, got or [('', 0, 0)] * len(ref))) if x[0] != y[0]]
@@ -155,8 +155,8 @@ def brain_checks(job):
         add(f'{what}: rounds of at most {most} guesses', slots > 1 or (max(rd, default=0) <= most and max(rd, default=0) >= min(most, 7)), str(rd))
         if what == 'alone, always':
             add('a chat another one wrote before is guessed from it', all(g[2] >= 0.6 * (60 + 7 * (j % 4)) for j, g in enumerate(got[4:])), str(got[4:]))
-        if what == 'GUPPI':
-            add('GUPPI says that it is on', 'the repeat guesser is on beside MTP' in log, log[-600:])
+        if what in ('GUPPI', 'GUPPI, MTP by hand'):
+            add(f'{what}: GUPPI says that it is on', 'the repeat guesser is on beside MTP' in log, log[-600:])
         if what == 'with MTP':
             add('MTP writes too', rd.get(0, 0) > 0, str(rd))
     return res, note
