@@ -2303,7 +2303,27 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
         struct ggml_backend_sched_split * split = &sched->splits[i];
         split->graph = ggml_graph_view(graph, split->i_start, split->i_end);
 
+        // Lamplight 0551: the backend never sees the nodes that only watch. They are put back behind what they read.
+        const int n_nodes = split->graph.n_nodes;
+        std::vector<ggml_tensor *> aside;
+        for (int j = 0; j < n_nodes; j++) {
+            ggml_tensor * node = split->graph.nodes[j];
+            if (node->flags & GGML_TENSOR_FLAG_ASIDE) {
+                aside.push_back(node);
+            } else {
+                split->graph.nodes[j - aside.size()] = node;
+            }
+        }
+        split->graph.n_nodes = n_nodes - (int) aside.size();
+
         ggml_backend_graph_optimize(sched->backends[split->backend_id], &split->graph, &opt_params);
+
+        if (!aside.empty()) {
+            GGML_ASSERT(split->graph.n_nodes == n_nodes - (int) aside.size());
+            std::copy(aside.begin(), aside.end(), split->graph.nodes + split->graph.n_nodes);
+            split->graph.n_nodes = n_nodes;
+            ggml_graph_place_aside(&split->graph);
+        }
     }
 
     // each dep is added to graph_copy as a GGML_OP_NONE node with the kept tensors as srcs

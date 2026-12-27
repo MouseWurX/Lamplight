@@ -59,6 +59,11 @@ struct llama_cparams {
     // Lamplight: with keep_expert_ids, per layer a tensor that each step copies its picks into ([k, n_ubatch] i32,
     // nullptr for a layer without experts); the generation changes whenever they are made again
     struct ggml_tensor * const * expert_ids_keep = nullptr;
+    // Lamplight 0551: what else is kept (llama_keep_trace; the picks' tensors then hold the busiest groups or heads), and
+    // per layer the tensor for the values that go with them ([w, n_ubatch] f32, nullptr for none)
+    int32_t keep_trace = 0;
+    struct ggml_tensor * const * trace_vals_keep = nullptr;
+    struct ggml_tensor * const * trace_scratch   = nullptr; // per layer, working memory of its device
     uint32_t expert_ids_keep_n   = 0;
     uint32_t expert_ids_keep_gen = 0;
 

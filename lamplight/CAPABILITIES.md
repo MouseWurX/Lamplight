@@ -403,6 +403,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0577 guppi-repeat-asked | the repeat guesser also comes on when MTP was asked for with `--spec-type draft-mtp` | - | on with GUPPI (a fix) | - | all | tests only (no card noted) | Lamplight | next only |
 | 0549 eval-tap | data for squeezing and tuning collected without stopping the run | `LLAMA_COLLECT=stop`, `LLAMA_EVAL_TAP_MIB` | on (the collecting tools) | - | all | card | Lamplight | next only |
 | 0550 nemotron-l-out | control vectors and hidden states on every Nemotron-H layer | - | on (a fix) | - | all | not on a card yet | Lamplight | next only |
+| 0551 trace-whole | expert mass, neurons and heads in the live trace without stopping the card | `LLAMA_EXPERT_TRACE=stop` | on request (request field) | - | all | card | Lamplight | next only |
 | 0561 android-build | builds for an Android phone's processor | - | no engine change | - | CPU (arm64) | arm64 server, not a phone | Lamplight | next only |
 | 0562 iphone-build | builds for an iPhone | - | no engine change | - | CPU, Metal | Mac processor, not Metal, not a phone | Lamplight | next only |
 | 0528 guppi-focus | GUPPI turns 0527 on with Turbo when the drive tier is on | `LLAMA_GUPPI_FOCUS=1`, `LLAMA_GUPPI_TURBO=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
