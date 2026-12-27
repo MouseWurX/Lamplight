@@ -759,8 +759,11 @@ void guppi_plan_load(common_params & p) {
     bool   repeat_on  = false;
     double repeat_mib = 0;        // Lamplight 0575: the RAM the plan keeps for it
     bool   repeat_replay = false; // and whether LLAMA_RS_REPLAY is ours to take back
+    // Lamplight 0577: --spec-type adds to the default list, so MTP asked for by hand reads "none, draft-mtp"
+    std::vector<common_speculative_type> types_asked = p.speculative.types;
+    types_asked.erase(std::remove(types_asked.begin(), types_asked.end(), COMMON_SPECULATIVE_TYPE_NONE), types_asked.end());
     if (b.arch == "qwen4exp" && env_str("LLAMA_GUPPI_REPEAT") != "0" &&
-        p.speculative.types == std::vector<common_speculative_type>{ COMMON_SPECULATIVE_TYPE_DRAFT_MTP }) {
+        types_asked == std::vector<common_speculative_type>{ COMMON_SPECULATIVE_TYPE_DRAFT_MTP }) {
         p.speculative.types = { COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX, COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
         if (env_str("LLAMA_RS_REPLAY").empty()) {
             env_set("LLAMA_RS_REPLAY", "1");
