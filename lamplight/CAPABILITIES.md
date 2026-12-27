@@ -393,9 +393,14 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0536 fill-slow-scratch | the filled cache leaves the scratch of experts without a fast batch kernel | `LLAMA_MOE_CACHE_FILL_SCRATCH=0` | on (CUDA, with the filled cache) | - | CUDA | not on a card yet | Lamplight | next only |
 | 0537 guppi-guesser-share | no guesser file when most experts can't be on the card | `LLAMA_GUPPI_GUESSER_RAM_SHARE=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 | 0547 guppi-drive-cpu-share | no processor share of the expert misses beside the drive tier | `LLAMA_GUPPI_DRIVE_CPU_SHARE=1` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
+<<<<<<< HEAD
 | 0572 vk-home-check | Vulkan: notices card memory that Windows put into the PC's RAM and asks for it again; GUPPI makes the context again if that fails | `GGML_VK_HOME_CHECK=1` | off | - | all | software Vulkan (same words); not on a card yet | Lamplight | next only |
 | 0570 ckpt-fork | a resume point where a prompt parts from the last one, so later questions don't read the shared part again | `LLAMA_CKPT_FORK=1` | off | - | all | not on a card yet | Lamplight | next only |
 | 0574 moe-drive-trim | experts read through the memory map don't stay in RAM twice, so the RAM cache keeps its size | `LLAMA_MOE_DRIVE_TRIM=1` | off | - | all | not on a card yet | Lamplight | next only |
+=======
+| 0570 ckpt-fork | a resume point where a prompt parts from the last one, so later questions don't read the shared part again | `LLAMA_CKPT_FORK=1` | off | - | all | npc (5070 Ti, CUDA): 0.2 s sooner on Qwen 4, a few words change | Lamplight | next only |
+| 0574 moe-drive-trim | experts read through the memory map don't stay in RAM twice, so the RAM cache keeps its size | `LLAMA_MOE_DRIVE_TRIM=1` | off | - | all | npc (5070 Ti, CUDA): same words, level on Nano | Lamplight | next only |
+>>>>>>> origin/lamplight
 | 0549 eval-tap | data for squeezing and tuning collected without stopping the run | `LLAMA_COLLECT=stop`, `LLAMA_EVAL_TAP_MIB` | on (the collecting tools) | - | all | card | Lamplight | next only |
 | 0550 nemotron-l-out | control vectors and hidden states on every Nemotron-H layer | - | on (a fix) | - | all | not on a card yet | Lamplight | next only |
 | 0561 android-build | builds for an Android phone's processor | - | no engine change | - | CPU (arm64) | arm64 server, not a phone | Lamplight | next only |
