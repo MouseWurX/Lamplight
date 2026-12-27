@@ -312,6 +312,7 @@ int main(int argc, char ** argv) {
             llama_set_adapter_cvec_gate(ctx, nullptr, nullptr, 0, n_embd, true);
             return run();
         }();
+        auto gstr = [](double v) { char b[32]; snprintf(b, sizeof(b), "%.3g", v); return std::string(b); };
         auto max_diff = [&](const std::vector<float> & x, const std::vector<float> & y) {
             double d = 0;
             for (size_t i = 0; i < x.size() && i < y.size(); i++) {
@@ -323,14 +324,14 @@ int main(int argc, char ** argv) {
             // a control: the same run twice with the dial off (a backend that is not the same run to run fails here too)
             const auto again = run();
             check("one output row, dial off twice = the same scores bit for bit", again == base_last,
-                  "max diff " + std::to_string(max_diff(again, base_last)));
+                  "max diff " + gstr(max_diff(again, base_last)));
         }
         llama_set_adapter_cvec_gate(ctx, dirs.data(), all.data(), n_place, n_embd, true);
         llama_set_adapter_cvec_gate_thresholds(ctx, shut.data(), n_place, false);
         llama_reset_adapter_cvec_gate_stats(ctx, -1);
         const auto shut_last = run();
         check("held shut, one output row = plain scores bit for bit", shut_last == base_last,
-              "max diff " + std::to_string(max_diff(shut_last, base_last)));
+              "max diff " + gstr(max_diff(shut_last, base_last)));
         if (shut_last != base_last) {
             // find the place: held shut at one place only
             for (size_t p = 0; p < n_place; p++) {
@@ -400,10 +401,10 @@ int main(int argc, char ** argv) {
         llama_set_adapter_cvec_gate_seq_latched(ctx, 0, true);
         const auto both = run2();
         check("two sequences, one batch: the unlatched one = plain bit for bit", one.first == both_plain.first,
-              "max diff " + std::to_string(max_diff(one.first, both_plain.first)));
+              "max diff " + gstr(max_diff(one.first, both_plain.first)));
         check("two sequences, one batch: the latched one moves", one.second != both_plain.second);
         check("two sequences, one batch: the latched one is the same whatever its neighbour", one.second == both.second,
-              "max diff " + std::to_string(max_diff(one.second, both.second)));
+              "max diff " + gstr(max_diff(one.second, both.second)));
         check("two sequences, one batch, both latched: the same scores", both.first == both.second);
         llama_set_adapter_cvec_gate_latch(ctx, false);
         llama_set_adapter_cvec_gate(ctx, nullptr, nullptr, 0, n_embd, true);
