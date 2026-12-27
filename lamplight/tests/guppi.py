@@ -742,11 +742,13 @@ try:
         # 0372: with the drive tier the card's weights are read past the mapped view (0200), LLAMA_GUPPI_LOAD_STREAM=0 off
         plds, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_LOAD_STREAM': '0'})
         lst = lambda pl: any('LLAMA_LOAD_STREAM=1' in n for n in pl.get('notes', []))
-        # 0578: LLAMA_GUPPI_DRIVE_TRIM=1 turns on 0574 and the small reads with the drive tier
-        pldt, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_DRIVE_TRIM': '1'})
-        small = lambda pl: any('GGML_MOE_OFFLOAD_MIN_BATCH=2' in n for n in pl.get('notes', []))
-        check('0578: LLAMA_GUPPI_DRIVE_TRIM=1 turns the small reads on with the drive tier, off without the key',
-              small(pldt) and not small(plds), (pldt.get('notes'), plds.get('notes')))
+        # 0594: with the drive tier, 0574 and the uncut small pieces (0578) come on by themselves on CUDA; elsewhere with the key
+        pldt = [plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', **e})[0] for e in (
+            {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}, {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA', 'LLAMA_GUPPI_DRIVE_TRIM': '0'}, {'LLAMA_GUPPI_DRIVE_TRIM': '1'},
+            {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA', 'LLAMA_GUPPI_DRIVE': '0'})]
+        trim = lambda pl: any('LLAMA_MOE_DRIVE_TRIM=1' in n for n in pl.get('notes', []))
+        check('0594: drive trim on by itself with the drive tier on CUDA, elsewhere with the key; LLAMA_GUPPI_DRIVE_TRIM=0 off',
+              [trim(pl) for pl in pldt] == [True, False, True, False] and not trim(plds), [pl.get('notes') for pl in (*pldt, plds)])
         check('0372: drive tier on: load stream on too; off with LLAMA_GUPPI_LOAD_STREAM=0 or without the drive tier',
               lst(pld1) and not lst(plds) and not lst(pld0), (pld1.get('notes'), plds.get('notes'), pld0.get('notes')))
         p, log = serve(18353, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(home_at[0])), **ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0'}, ['-np', '1'])
@@ -811,6 +813,11 @@ try:
         check('0571: Vulkan checks where its card memory sits; not with LLAMA_GUPPI_VK_HOME=0, not over a hand-set key, not on CUDA',
               hom(plfa) and not hom(plho) and not hom(plhh) and not hom(plpd),
               (plfa.get('notes'), plho.get('notes'), plhh.get('notes'), plpd.get('notes')))
+        # 0591: a dense brain on Vulkan goes without that check, unless asked for by hand
+        plhd, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'}, model=dense)
+        plhf, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_HOME': '1'}, model=dense)
+        check('0591: no check of where card memory sits for a dense brain; LLAMA_GUPPI_VK_HOME=1 sets it', plhd.get('n_ctx') and not hom(plhd) and hom(plhf),
+              (plhd.get('notes'), plhf.get('notes')))
         # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
         # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
         vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}
@@ -1067,6 +1074,47 @@ try:
     stop(p)
     check('over the card with GUPPI: planned again with the overage added to the margin, and it runs',
           up and 'planning again with a 1212 MiB margin (was 0)' in text(log) and pl.get('margin_mib') == 1212, (pl.get('margin_mib'), text(log)[-1200:]))
+
+    # ---- 0579: what other programs hold on the card comes off its free memory (a file stands in for NVIDIA's library) ----
+    tf = os.path.join(WORK, 'true-free.txt')
+    T = {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_MARGIN_MIB': '256', 'LLAMA_GUPPI_TRUE_FREE': '1', 'GGML_CARD_TRUE_FREE_TEST': tf}
+    said = 'card-true-free (0579)'
+    def true_free(mib):
+        with open(tf + '.new', 'w') as f: f.write(str(mib))
+        os.replace(tf + '.new', tf)
+    true_free(900)
+    p, log = serve(18345, {**T, 'LLAMA_GUPPI_TRUE_FREE': '0'}, ['-np', '1'])
+    pl0 = plan_of(18345).get('plan') or {}
+    stop(p)
+    check('0579 off: the backend\'s own figure', pl0.get('card_room_mib', 0) > 1000 and said not in text(log), pl0.get('card_room_mib'))
+    p, log = serve(18346, T, ['-np', '1'])
+    a = plan_of(18346); pl1 = a.get('plan') or {}
+    w1 = ask(18346)[0]
+    check('0579 on: the plan has what the card really has left, less the margin', pl1.get('card_room_mib') == 900 - 256 and said in text(log), pl1.get('card_room_mib'))
+    check('0579 on: a smaller plan than without', pl1.get('n_ctx', 0) < pl0.get('n_ctx', 0) or pl1.get('cache_type') != pl0.get('cache_type') or pl1.get('experts_in_ram'), (pl1, pl0))
+    check('0579: the live reading is the same figure', (a.get('live') or {}).get('card_free_mib') == 900, a.get('live'))
+    true_free(120)  # a program opens after loading, then closes
+    b = plan_of(18346); w2 = ask(18346)[0]
+    true_free(900)
+    c = plan_of(18346); w3 = ask(18346)[0]
+    check('0579: a program that opens and closes later shows in the live reading',
+          (b.get('live') or {}).get('card_free_mib') == 120 and (c.get('live') or {}).get('card_free_mib') == 900, (b.get('live'), c.get('live')))
+    check('0579: and the server goes on with the same words', w1 == w2 == w3 and w1[0] > 0, (w1, w2, w3))
+    stop(p)
+    true_free(900)  # by itself only for experts on CUDA
+    note = 'leaves out what other programs hold'
+    on = {}
+    for k, be, mdl in (('experts on CUDA', 'CUDA', None), ('experts on Vulkan', 'Vulkan', None), ('dense on CUDA', 'CUDA', dense)):
+        p, log = serve(18348, {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_MARGIN_MIB': '256', 'LLAMA_GUPPI_TEST_BACKEND': be, 'GGML_CARD_TRUE_FREE_TEST': tf}, ['-np', '1'], model=mdl)
+        on[k] = note in text(log)
+        stop(p)
+    check('0579: GUPPI turns it on for experts on CUDA, not on Vulkan, not for a dense brain', list(on.values()) == [True, False, False], on)
+    true_free(100_000_000)  # the backend already counts the others: its lower figure stands, nothing comes off twice
+    p, log = serve(18347, T, ['-np', '1'])
+    pl2 = plan_of(18347).get('plan') or {}
+    stop(p)
+    check('0579: never raises the figure, never counts twice', abs(pl2.get('card_room_mib', 0) - pl0.get('card_room_mib', 0)) < 1024 and said not in text(log),
+          (pl2.get('card_room_mib'), pl0.get('card_room_mib')))
 
     # ---- over the card: always warned; refused with LLAMA_CARD_OVER=refuse (GUPPI off, --fit off, every layer on) ----
     over = ['-np', '1', '-c', str(NATIVE), '--fit', 'off', '-ngl', '99']

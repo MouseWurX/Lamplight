@@ -19,6 +19,7 @@
 #include "fit.h"
 #include "llama.h"
 #include "gguf.h" // Lamplight 0440
+#include "ggml-cpp.h" // Lamplight 0597
 #include "../../src/llama-ext.h" // Lamplight 0193: llama_reserve_pending
 #include "log.h"
 #include "sampling.h"
@@ -790,8 +791,8 @@ struct server_slot {
         return true;
     }
 
-    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens) {
-        bool res = prompt_cache.load(prompt, tokens, ctx_tgt, ctx_dft, id);
+    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::string & lora_key) {
+        bool res = prompt_cache.load(prompt, tokens, lora_key, ctx_tgt, ctx_dft, id);
         if (!res || prompt_cache.replaced) {
             refusal_kv_mode = 0; // Lamplight 0449: only memory read with the gate shut is ever saved there
             refusal_kv_trip = -1;
@@ -1858,6 +1859,7 @@ private:
             s.spec_i_batch.clear();
             s.spec_ckpt = {};
             s.i_batch = -1;
+            lora_refresh(s.lora); // Lamplight 0596
             llama_set_sampler(ctx_tgt, id, nullptr); // host sampling for the rest of this reply
             const size_t got = llama_state_seq_set_data_ext(ctx_tgt, state.data(), state.size(), id, LLAMA_STATE_SEQ_FLAGS_NONE);
             slots[id] = std::move(s);
@@ -3417,6 +3419,9 @@ private:
 
         bool update_cache = false;
 
+        const auto        loras_new = loras_of(task); // Lamplight 0595
+        const std::string lora_key  = lora_memory_key(loras_new);
+
         // if a specific slot is requested, use it (still goes through cache update logic below)
         if (task.id_slot != -1) {
             ret = get_slot_by_id(task.id_slot);
@@ -3462,6 +3467,12 @@ private:
                 // skip the slot if it does not contains cached tokens
                 if (tokens.empty()) {
                     SLT_TRC(slot, "%s", " - skipping, slot is empty\n");
+                    continue;
+                }
+
+                // Lamplight 0595: nor one whose memory was read with other LoRAs
+                if (lora_memory_stale(slot, loras_new, lora_key)) {
+                    SLT_TRC(slot, "%s", " - skipping, read with other LoRAs\n");
                     continue;
                 }
 
@@ -3514,9 +3525,12 @@ private:
             // cache prompts only for the tasks that reuse them
             update_cache = update_cache && !task.is_stateless();
 
+            // Lamplight 0595: a chat read with other LoRAs is about to go, so it is saved for when they come back
+            update_cache = update_cache || (prompt_cache && !task.is_stateless() && lora_memory_stale(*ret, loras_new, lora_key));
+
             // upstream #28992 (Lamplight 0129): the checks above only say whether the slot's chat is worth saving;
             // the cache can still hold a better start for this task (another chat that shares the system prompt)
-            update_cache = update_cache || (prompt_cache && !task.is_stateless() && prompt_cache->has_better(ret->prompt, task.tokens));
+            update_cache = update_cache || (prompt_cache && !task.is_stateless() && prompt_cache->has_better(ret->prompt, task.tokens, lora_key));
 
             if (update_cache) {
                 SRV_TRC("%s", "updating prompt cache\n");
@@ -3525,7 +3539,7 @@ private:
 
                 ret->prompt_save(*prompt_cache);
 
-                if (!ret->prompt_load(*prompt_cache, task.tokens)) {
+                if (!ret->prompt_load(*prompt_cache, task.tokens, lora_key)) {
                     ret->prompt_clear();
 
                     // Lamplight 0463 (upstream #30997): with a unified KV cache the restore can fail because idle slots
@@ -3536,7 +3550,7 @@ private:
 
                         SLT_INF(*ret, "%s", "retrying prompt restore after clearing idle slots\n");
 
-                        if (!ret->prompt_load(*prompt_cache, task.tokens)) {
+                        if (!ret->prompt_load(*prompt_cache, task.tokens, lora_key)) {
                             ret->prompt_clear();
                         }
                     }
@@ -3587,7 +3601,7 @@ private:
         std::vector<common_adapter_lora_info> output = params_base.lora_adapters; // copy
         for (size_t i = 0; i < output.size(); ++i) {
             auto it = config.find(i);
-            if (it != config.end()) {
+            if (it != config.end() && output[i].ptr != nullptr && !output[i].leaving) {
                 output[i].scale = it->second;
             } else {
                 output[i].scale = 0.0f;
@@ -3596,24 +3610,184 @@ private:
         return output;
     }
 
+    // the LoRAs a request runs with: its own if given, otherwise the global ones
+    std::vector<common_adapter_lora_info> loras_of(const server_task & task) const {
+        return task.params.lora.empty() ? params_base.lora_adapters : construct_lora_list(task.params.lora);
+    }
+
+    // Lamplight 0595: true if the slot's memory can't be used by a request with these LoRAs
+    static bool lora_memory_stale(const server_slot & slot, const std::vector<common_adapter_lora_info> & next, const std::string & key) {
+        if (slot.prompt.tokens.empty() || slot.prompt.lora == key) {
+            return false;
+        }
+        // aLoRAs only: what was read before their start is the brain's own
+        return are_lora_equal(slot.lora, next) || lora_should_clear_cache(slot.lora, next);
+    }
+
+    // Lamplight 0597: an id nobody holds any more is said, not skipped ("" = fine)
+    std::string lora_ids_check(const std::map<int, float> & config) const {
+        if (!params_base.live_lora) {
+            return "";
+        }
+        for (const auto & [id, scale] : config) {
+            const auto & l = params_base.lora_adapters;
+            if (scale != 0.0f && (id < 0 || id >= (int) l.size() || l[id].ptr == nullptr || l[id].leaving)) {
+                return "no LoRA with id " + std::to_string(id) + " is loaded (GET /lora-adapters lists them)";
+            }
+        }
+        return "";
+    }
+
+    // Lamplight 0596: after a context was made again the adapters may live elsewhere; the working slots follow by number
+    void lora_refresh(std::vector<common_adapter_lora_info> & l) const {
+        for (size_t i = 0; i < l.size(); ++i) {
+            const bool there = i < params_base.lora_adapters.size() && params_base.lora_adapters[i].ptr != nullptr;
+            l[i].ptr = there ? params_base.lora_adapters[i].ptr : nullptr;
+            if (!there) {
+                l[i].scale = 0.0f;
+            }
+        }
+    }
+
+    // Lamplight 0597 live-lora: read a LoRA file into the running brain. It is one more entry at the end of the list, so
+    // its id never moves. When GUPPI filled the card with experts, the context is made again with the LoRA in place: the
+    // fill then takes what is left, and working replies go on where they were (guppi_move).
+    std::string live_lora_load(const json & body, json & info) {
+        const std::string path = body.at("load").get<std::string>();
+        const float scale = json_value(body, "scale", 1.0f);
+        if (!std::isfinite(scale)) {
+            return "\"scale\" must be a number";
+        }
+        int64_t size_mib = 0;
+        {
+            // a wrong file is refused before anything moves
+            const gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+            gguf_context_ptr g(gguf_init_from_file(path.c_str(), gp));
+            if (!g) {
+                return "\"" + path + "\" can't be read as a .gguf file";
+            }
+            const int64_t k = gguf_find_key(g.get(), "general.type");
+            if (k < 0 || gguf_get_kv_type(g.get(), k) != GGUF_TYPE_STRING || std::string(gguf_get_val_str(g.get(), k)) != "adapter") {
+                return "\"" + path + "\" is not a LoRA (.gguf made by convert_lora_to_gguf.py)";
+            }
+            size_t n = 0;
+            for (int64_t i = 0; i < gguf_get_n_tensors(g.get()); i++) {
+                n += gguf_get_tensor_size(g.get(), i);
+            }
+            size_mib = (int64_t) (n >> 20) + 1;
+        }
+        const int64_t t0 = ggml_time_us();
+        common_adapter_lora_info la = { path, scale, "", "", nullptr };
+        la.uid  = common_lora_next_uid();
+        la.live = true;
+
+        const char *  fill     = getenv("LLAMA_MOE_CACHE_FILL");
+        const int64_t free_mib = guppi_free_now_mib();
+        const bool    tight    = fill != nullptr && atoi(fill) != 0 && params_base.moe_cache_size > 0 && !gup.in_game &&
+                                 free_mib >= 0 && free_mib < size_mib + (int64_t) llama_live_guard_margin_mib(ctx_tgt);
+        const char * why = "the LoRA doesn't fit this brain or its memory; the server log says why";
+        if (tight) {
+            la.made_room = true;
+            common_params next = params_base;
+            next.lora_adapters.push_back(la);
+            json mv = json::object();
+            const bool ok = guppi_move(next, mv);
+            info["room"] = mv;
+            auto & l = params_base.lora_adapters;
+            if (!ok || l.empty() || l.back().uid != la.uid || l.back().ptr == nullptr) {
+                if (!l.empty() && l.back().uid == la.uid) {
+                    l.pop_back();
+                }
+                return mv.contains("why") ? mv.at("why").get<std::string>() : why;
+            }
+        } else {
+            if (!llama_init->lora_load(la)) {
+                return why;
+            }
+            params_base.lora_adapters.push_back(la);
+        }
+        const auto & now = params_base.lora_adapters.back();
+        info["id"]        = params_base.lora_adapters.size() - 1;
+        info["path"]      = now.path;
+        info["scale"]     = now.scale;
+        info["task_name"] = now.task_name;
+        info["size_mib"]  = size_mib;
+        info["seconds"]   = (ggml_time_us() - t0)/1e6;
+        SRV_INF("live LoRA %zu loaded: '%s', strength %g, %lld MiB%s\n", params_base.lora_adapters.size() - 1, now.path.c_str(),
+                (double) now.scale, (long long) size_mib, now.made_room ? ", the expert cache made room" : "");
+        return "";
+    }
+
+    // Lamplight 0597: free a LoRA. New requests stop using it at once; false while a working reply still does.
+    bool live_lora_unload(size_t id, json & info) {
+        auto & la = params_base.lora_adapters[id];
+        la.leaving = true;
+        la.scale   = 0.0f;
+        auto uses = [&](const server_slot & s) { return id < s.lora.size() && s.lora[id].scale != 0.0f; };
+        for (const auto & slot : slots) {
+            if (slot.is_processing() && uses(slot)) {
+                return false;
+            }
+        }
+        for (const auto & pk : gup_parked) {
+            if (uses(pk.first)) {
+                return false;
+            }
+        }
+        llama_synchronize(ctx_tgt);
+        llama_set_adapters_lora(ctx_tgt, nullptr, 0, nullptr); // the next batch puts back the ones it needs
+        const std::string mark = ";" + std::to_string(la.uid) + ":";
+        auto forget = [&](server_slot & s) {
+            if (id < s.lora.size()) {
+                s.lora[id].ptr   = nullptr;
+                s.lora[id].scale = 0.0f;
+            }
+        };
+        for (auto & slot : slots) {
+            if (!slot.is_processing() && slot.prompt.lora.find(mark) != std::string::npos) {
+                slot.prompt_clear();
+            }
+            forget(slot);
+        }
+        for (auto & pk : gup_parked) {
+            forget(pk.first);
+        }
+        const int  n_chats = prompt_cache ? prompt_cache->drop_lora(la.uid) : 0;
+        const bool room    = la.made_room;
+        llama_init->lora_free(la.ptr);
+        info["id"]            = id;
+        info["path"]          = la.path;
+        info["chats_dropped"] = n_chats;
+        SRV_INF("live LoRA %zu unloaded: '%s', %d saved chats read with it dropped\n", id, la.path.c_str(), n_chats);
+        la = { "", 0.0f, "", "", nullptr };
+        la.uid = common_lora_next_uid();
+        if (room && !gup.in_game) {
+            json mv = json::object(); // the expert cache takes its room back
+            guppi_move(params_base, mv);
+            info["room"] = mv;
+        }
+        return true;
+    }
+
     bool launch_slot_with_task(server_slot & slot, server_task && task) {
         if (session_keys) {
             slot.session_owner = task.params.session_key; // Lamplight 0268: the key of the request it last ran
         }
 
+        if (std::string err = lora_ids_check(task.params.lora); !err.empty()) { // Lamplight 0597
+            send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+            return false;
+        }
+
         // per-request lora if given, otherwise the global config
         // Lamplight 0463 (upstream #30367): a change of the global one clears the slot's cache too
-        auto task_loras = task.params.lora.empty() ? params_base.lora_adapters : construct_lora_list(task.params.lora);
-        if (!are_lora_equal(task_loras, slot.lora)) {
-            // if lora has changed, check to see if the cache should be cleared
-            if (lora_should_clear_cache(slot.lora, task_loras)) {
-                SLT_TRC(slot, "clearing cache for lora change. %zu loras -> %zu loras\n", slot.lora.size(), task_loras.size());
-                slot.prompt.clear();
-            } else {
-                SLT_TRC(slot, "keeping cache for alora. %zu target loras\n", task_loras.size());
-            }
-            slot.lora = task_loras;
+        // Lamplight 0595: what counts is what the memory was read with; a saved chat that just came back has it right
+        auto task_loras = loras_of(task);
+        if (lora_memory_stale(slot, task_loras, lora_memory_key(task_loras))) {
+            SLT_TRC(slot, "clearing cache for lora change. %zu loras -> %zu loras\n", slot.lora.size(), task_loras.size());
+            slot.prompt.clear();
         }
+        slot.lora = task_loras;
 
         // if using alora, make sure it's only a single one requested and active
         size_t alora_invocation_start = task.tokens.size();
@@ -3662,6 +3836,8 @@ private:
                 slot.alora_invocation_start = alora_invocation_start;
             }
         }
+
+        slot.prompt.lora = lora_memory_key(slot.lora); // Lamplight 0595
 
         if (!task.tokens.validate(ctx_tgt)) {
             send_error(task, "Prompt contains invalid tokens", ERROR_TYPE_INVALID_REQUEST);
@@ -5268,6 +5444,9 @@ private:
                     res->id = task.id;
                     for (size_t i = 0; i < loras.size(); ++i) {
                         auto & lora = loras[i];
+                        if (lora.ptr == nullptr || lora.leaving) {
+                            continue; // Lamplight 0597: unloaded
+                        }
                         std::string alora_invocation_string = "";
                         const uint64_t n_alora_tokens = llama_adapter_get_alora_n_invocation_tokens(lora.ptr);
                         llama_tokens alora_invocation_tokens;
@@ -5279,6 +5458,7 @@ private:
                             }
                         }
                         res->loras.push_back(server_task_result_get_lora::lora{
+                            i,
                             lora,
                             alora_invocation_string,
                             alora_invocation_tokens,
@@ -5288,6 +5468,10 @@ private:
                 } break;
             case SERVER_TASK_TYPE_SET_LORA:
                 {
+                    if (std::string err = lora_ids_check(task.set_lora); !err.empty()) { // Lamplight 0597
+                        send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+                        break;
+                    }
                     auto new_loras = construct_lora_list(task.set_lora);
                     // logging
                     for (size_t i = 0; i < new_loras.size(); ++i) {
@@ -5297,6 +5481,38 @@ private:
                     params_base.lora_adapters = new_loras;
                     auto res = std::make_unique<server_task_result_apply_lora>();
                     res->id = task.id;
+                    queue_results.send(std::move(res));
+                } break;
+            case SERVER_TASK_TYPE_LIVE_LORA: // Lamplight 0597
+                {
+                    if (!params_base.live_lora) {
+                        send_error(task, "loading and unloading LoRAs live is off: start llama-server with --live-lora "
+                                         "(or LAMPLIGHT_LIVE_LORA=1)", ERROR_TYPE_NOT_SUPPORTED);
+                        break;
+                    }
+                    json info = {{"success", true}};
+                    std::string err;
+                    if (task.live_lora.contains("load")) {
+                        err = live_lora_load(task.live_lora, info);
+                    } else {
+                        const int64_t id = task.live_lora.at("unload").get<int64_t>();
+                        const auto &  l  = params_base.lora_adapters;
+                        if (id < 0 || id >= (int64_t) l.size() || l[id].ptr == nullptr) {
+                            err = "no LoRA with id " + std::to_string(id) + " is loaded (GET /lora-adapters lists them)";
+                        } else if (!live_lora_unload((size_t) id, info)) {
+                            // a reply still uses it: tried again each time a slot gets free
+                            SRV_INF("live LoRA %lld goes as soon as the replies that use it are done\n", (long long) id);
+                            queue_tasks.defer(std::move(task));
+                            break;
+                        }
+                    }
+                    if (!err.empty()) {
+                        send_error(task, err, ERROR_TYPE_INVALID_REQUEST);
+                        break;
+                    }
+                    auto res = std::make_unique<server_task_result_expert_mask>();
+                    res->id   = task.id;
+                    res->data = std::move(info);
                     queue_results.send(std::move(res));
                 } break;
             case SERVER_TASK_TYPE_EXPERT_MASK:
@@ -10890,6 +11106,52 @@ void server_routes::init_routes() {
         GGML_ASSERT(dynamic_cast<server_task_result_apply_lora*>(result.get()) != nullptr);
         res->ok(result->to_json());
         return res;
+    };
+
+    // Lamplight 0597 live-lora: POST /lora-adapters/load and /lora-adapters/unload (an error unless --live-lora)
+    auto live_lora_handler = [this](const server_http_req & req, json what) {
+        auto res = create_response();
+        auto & rd = res->rd;
+        {
+            server_task task(SERVER_TASK_TYPE_LIVE_LORA);
+            task.id = rd.get_new_id();
+            task.live_lora = std::move(what);
+            rd.post_task(std::move(task));
+        }
+
+        auto result = rd.next(req.should_stop);
+        if (!result) {
+            GGML_ASSERT(req.should_stop());
+            return res;
+        }
+
+        if (result->is_error()) {
+            res->error(result->to_json());
+            return res;
+        }
+
+        res->ok(result->to_json());
+        return res;
+    };
+
+    this->post_lora_load = [this, live_lora_handler](const server_http_req & req) {
+        const json body = json::parse(req.body);
+        if (!body.is_object() || !body.contains("path") || !body.at("path").is_string() || (body.contains("scale") && !body.at("scale").is_number())) {
+            auto res = create_response();
+            res->error(format_error_response("send {\"path\": \"file.gguf\", \"scale\": 1}", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        return live_lora_handler(req, json {{"load", body.at("path")}, {"scale", json_value(body, "scale", 1.0f)}});
+    };
+
+    this->post_lora_unload = [this, live_lora_handler](const server_http_req & req) {
+        const json body = json::parse(req.body);
+        if (!body.is_object() || !body.contains("id") || !body.at("id").is_number_integer()) {
+            auto res = create_response();
+            res->error(format_error_response("send {\"id\": n}, a number from GET /lora-adapters", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        return live_lora_handler(req, json {{"unload", body.at("id")}});
     };
 
     auto expert_mask_handler = [this](const server_http_req & req, json body) {

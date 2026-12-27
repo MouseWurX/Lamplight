@@ -15,6 +15,7 @@
 #include "unicode.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <climits>
 #include <cmath>
@@ -1205,9 +1206,12 @@ struct common_init_result::impl {
 // Lamplight 0035: a brain kept between two contexts, and what its placement depended on
 static llama_model * g_kept_model = nullptr;
 static std::string   g_kept_placement;
+// Lamplight 0596 lora-kept: the kept brain's LoRAs stay in memory with it, so a new context neither loads the brain again nor
+// reads their files again (before, any --lora made every context change a full load)
+static std::vector<llama_adapter_lora_ptr> g_kept_lora;
 
 static std::string common_model_placement(const common_params & params, const llama_model_params & mp) {
-    if (!params.lora_adapters.empty() || mp.vocab_only || mp.no_alloc || mp.kv_overrides != nullptr) {
+    if (mp.vocab_only || mp.no_alloc || mp.kv_overrides != nullptr) {
         return "";
     }
     std::string s;
@@ -1244,10 +1248,13 @@ bool common_init_result::keep_model_for_next() {
         return false;
     }
     if (g_kept_model != nullptr && g_kept_model != pimpl->model.get()) {
+        g_kept_lora.clear(); // before their brain
         llama_model_free(g_kept_model);
     }
     // the context goes now; the rest is freed with this object, the brain stays
     pimpl->context.reset();
+    g_kept_lora      = std::move(pimpl->lora); // Lamplight 0596
+    pimpl->lora.clear();
     g_kept_model     = pimpl->model.release();
     g_kept_placement = pimpl->placement;
     return true;
@@ -1420,6 +1427,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
             pimpl->reused = true;
         } else {
             COM_INF("%s", "brain loaded again: its placement changed (layers, devices or overrides)\n");
+            g_kept_lora.clear(); // Lamplight 0596: before their brain
             llama_model_free(g_kept_model);
         }
         g_kept_model = nullptr;
@@ -1476,21 +1484,38 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
 
     // load and optionally apply lora adapters
     for (auto & la : params.lora_adapters) {
-        llama_adapter_lora_ptr lora;
-        lora.reset(llama_adapter_lora_init(model, la.path.c_str()));
-        if (lora == nullptr) {
-            COM_ERR("failed to load lora adapter '%s'\n", la.path.c_str());
+        if (la.uid == 0) {
+            la.uid = common_lora_next_uid();
+            if (params.lora_init_without_apply) {
+                la.scale = 0.0f; // Lamplight 0596: the server starts every chat from these strengths, so off has to be written here
+            }
+        }
+        if (la.path.empty()) {
+            la.ptr = nullptr; // Lamplight 0597: unloaded, its number stays taken
+            continue;
+        }
+        if (pimpl->reused && la.ptr != nullptr) {
+            const auto kept = std::find_if(g_kept_lora.begin(), g_kept_lora.end(),
+                    [&](const llama_adapter_lora_ptr & l) { return l.get() == la.ptr; });
+            if (kept != g_kept_lora.end()) {
+                pimpl->lora.emplace_back(std::move(*kept)); // Lamplight 0596
+                g_kept_lora.erase(kept);
+                continue;
+            }
+        }
+        if (!lora_load(la)) {
+            if (la.live) {
+                // Lamplight 0597: a file that went away since it was loaded live must not stop the server
+                COM_ERR("the LoRA '%s' can't be read again, it is unloaded\n", la.path.c_str());
+                la.path.clear();
+                la.scale = 0.0f;
+                continue;
+            }
+            g_kept_lora.clear();
             return;
         }
-
-        char buf[1024];
-        la.ptr = lora.get();
-        llama_adapter_meta_val_str(la.ptr, "adapter.lora.task_name", buf, sizeof(buf));
-        la.task_name = buf;
-        llama_adapter_meta_val_str(la.ptr, "adapter.lora.prompt_prefix", buf, sizeof(buf));
-        la.prompt_prefix = buf;
-        pimpl->lora.emplace_back(std::move(lora)); // copy to list of loaded adapters
     }
+    g_kept_lora.clear();
 
     // updates params.sampling
     // TODO: fix naming
@@ -1562,6 +1587,37 @@ void common_init_result::reset_samplers() {
     for (int i = 0; i < (int) pimpl->samplers.size(); ++i) {
         llama_sampler_reset(common_sampler_get(pimpl->samplers[i].get()));
     }
+}
+
+uint64_t common_lora_next_uid() {
+    static std::atomic<uint64_t> n{0};
+    return ++n;
+}
+
+bool common_init_result::lora_load(common_adapter_lora_info & la) {
+    la.ptr = nullptr;
+    llama_adapter_lora_ptr lora;
+    lora.reset(llama_adapter_lora_init(pimpl->model.get(), la.path.c_str()));
+    if (lora == nullptr) {
+        COM_ERR("failed to load lora adapter '%s'\n", la.path.c_str());
+        return false;
+    }
+
+    char buf[1024];
+    la.ptr = lora.get();
+    buf[0] = '\0';
+    llama_adapter_meta_val_str(la.ptr, "adapter.lora.task_name", buf, sizeof(buf));
+    la.task_name = buf;
+    buf[0] = '\0';
+    llama_adapter_meta_val_str(la.ptr, "adapter.lora.prompt_prefix", buf, sizeof(buf));
+    la.prompt_prefix = buf;
+    pimpl->lora.emplace_back(std::move(lora)); // copy to list of loaded adapters
+    return true;
+}
+
+void common_init_result::lora_free(const llama_adapter_lora * ptr) {
+    auto & l = pimpl->lora;
+    l.erase(std::remove_if(l.begin(), l.end(), [&](const llama_adapter_lora_ptr & x) { return x.get() == ptr; }), l.end());
 }
 
 std::vector<llama_adapter_lora_ptr> & common_init_result::lora() {

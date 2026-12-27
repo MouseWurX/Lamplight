@@ -2054,9 +2054,17 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Not moved over:** `mtmd` debug (the server's trace got a way of its own, 0551), `examples/eval-callback`.
 - **Tests:** `lamplight/tests/eval-tap.py`, `eval-tap-step.cpp`, `act-experts.py`.
 
-### 0571-guppi-vk-home: GUPPI turns 0572 on for Vulkan (`LLAMA_GUPPI_VK_HOME=0` off)
+### 0571-guppi-vk-home, 0591-guppi-vk-home-experts: GUPPI turns 0572 on for brains with experts on Vulkan (`LLAMA_GUPPI_VK_HOME` 0 never, 1 always)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the share-work block (0466). It must stay before the first measure: the key is read once, at the first card buffer.
-- **Tests:** `lamplight/tests/guppi.py` (0571 row).
+- **Dense brains (0591):** left out (`b.exps_bytes` is 0): they fill the card, and a buffer brought home leaves no room for the driver's own share.
+- **Tests:** `lamplight/tests/guppi.py` (0571 and 0591 rows).
+
+### 0579-card-true-free: free card memory without what other programs hold (`GGML_CARD_TRUE_FREE=1`)
+- **Where:** `ggml/src/ggml-backend.cpp` `ggml_backend_dev_true_free` (NVML loaded at run time, card found by the PCI id in the device's props), called by `ggml_backend_dev_memory` and `ggml_backend_dev_get_props`; `ggml/src/CMakeLists.txt` links `ggml-base` with `CMAKE_DL_LIBS`. `tools/server/server-guppi.cpp` `guppi_plan_load` sets the key for brains with experts on CUDA (`LLAMA_GUPPI_TRUE_FREE` 0 never, 1 always), before the first reading of the cards.
+- **Relies on:** everyone asking for free card memory through those two calls. It only lowers the figure, so 0068's WDDM budget isn't counted twice.
+- **With the live guard (0175) and game check (0287):** both read the same figure, so a program that opens later counts for them. The game check is off unless `LLAMA_GUPPI_GAME=1`.
+- **Re-check on rebase:** a direct `iface.get_memory` call, or a backend whose props lose `device_id`.
+- **Tests:** `lamplight/tests/guppi.py` (0579 rows; `GGML_CARD_TRUE_FREE_TEST=<file>` stands in for NVML).
 
 ### 0572-vk-home-check: is a new card buffer really on the card (`GGML_VK_HOME_CHECK=1`)
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp` `ggml_vk_create_buffer_device` (upstream's body is `ggml_vk_create_buffer_device_any` now; `ggml_vk_fill_speed`); `ggml-vulkan-types.h` `away_bytes`, `fill_best`, `vk_buffer_struct::away`; `ggml-vulkan.cpp` `ggml_backend_vk_away_mib` (proc address). `src/llama-live-guard.cpp` `vk_away_mib`, `llama_live_guard_state::away_mib`; `tools/server/server-context.cpp` `guppi_tick`, the spill block. `ggml/src/ggml-alloc.c`: one log line when working memory is made again.
@@ -2065,12 +2073,28 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream adding a memory choice to `ggml_vk_create_buffer_device`.
 - **Tests:** `lamplight/tests/moe-scratch-lend.py`, `lamplight/tests/guppi.py` (0572 rows), `lamplight/tests/vk-home-probe.cpp`.
 
+### 0595-lora-chat-memory, 0596-lora-kept, 0597-live-lora: LoRAs on a running server
+- **0595 where:** `tools/server/server-common.cpp` `lora_memory_key` (uid and strength of every LoRA that is on), `are_lora_equal` (only those that are on count). `server-task.h` `server_prompt::lora`; `server-task.cpp` `server_prompt_cache::{alloc,find_better,has_better,load}` compare it. `server-context.cpp` `lora_memory_stale` (slot choice, save before a switch, `launch_slot_with_task`), which sets `slot.prompt.lora`. `server_prompt::clear()` leaves the key alone: the prompt is cleared during a request too.
+- **0596 where:** `common/common.cpp`: `common_model_placement` no longer refuses LoRAs, `g_kept_lora` holds them beside `g_kept_model` between two contexts (freed before it), the constructor takes them back by pointer; `common_init_result::lora_load` / `lora_free`; `common_adapter_lora_info::uid`. `server-context.cpp` `lora_refresh` in `guppi_move`'s `put_back`. `server-guppi.cpp` `lora_bytes`.
+- **0597 where:** `server-context.cpp` `live_lora_load`, `live_lora_unload`, `lora_ids_check`, `SERVER_TASK_TYPE_LIVE_LORA`; routes in `server.cpp` / `server-context.h`; flag in `common/arg.cpp`, `common_params::live_lora`.
+- **Relies on:** `llama_context::set_adapters_lora` setting `sched_need_reserve`, so the graphs (and `graph_max_nodes`, which counts `model.loras`) are made again before the next step; an adapter is taken off the context and the card is waited for before it is freed. The expert cache's fill (`LLAMA_MOE_CACHE_FILL`) measuring free card memory after the LoRAs are loaded.
+- **Ids:** the place in `params_base.lora_adapters`. An unloaded one leaves an empty entry (no path, no `ptr`), skipped by `GET /lora-adapters`.
+- **Watch:** each switch between LoRA sets makes the working memory again; two chats at once with different LoRAs do so every step, as upstream. Layers moved live onto the card (`card_layers`) keep their LoRA parts where they were loaded.
+- **Re-check on rebase:** upstream's LoRA handling in `launch_slot_with_task`, the prompt cache's signatures, the adapter loop in `common_init_result`.
+- **Tests:** `lamplight/tests/live-lora.py`; `lamplight/tests/live-lora-real.py` (a real brain and card, GUPPI on).
+
+### 0594-guppi-drive-trim: 0574 and the uncut small pieces on by themselves
+- **Where:** `tools/server/server-guppi.cpp`, the drive tier part of the plan, after 0372 (`drive_trim`).
+- **Key:** `LLAMA_GUPPI_DRIVE_TRIM` (on with CUDA; 0 off; 1 for other cards). Keys set by hand win.
+- **Watch:** a `GGML_*` key the card reads once is read during `common_fit_measure`, so GUPPI can't set it after that.
+- **Tests:** `lamplight/tests/guppi.py` (0594 row).
+
 ### 0578-small-reads: small prompt pieces stay off the memory map
-- **Where:** `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_backend_cuda_device_offload_op`, `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_device_offload_op`, `ggml/src/ggml-rpc/ggml-rpc.cpp` (the stand-in card's `GGML_RPC_TEST_OFFLOAD`): `MUL_MAT_ID` has its own smallest batch. `tools/server/server-context.cpp` `ckpt_min_piece`: the user-message break in the prompt loop. `tools/server/server-guppi.cpp`: the drive tier part of the plan, after 0372.
-- **Keys:** `GGML_MOE_OFFLOAD_MIN_BATCH`, `LLAMA_CKPT_MIN_PIECE`, `LLAMA_GUPPI_DRIVE_TRIM`. Unset, every path is the old one.
+- **Where:** `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_backend_cuda_device_offload_op`, `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_device_offload_op`, `ggml/src/ggml-rpc/ggml-rpc.cpp` (the stand-in card's `GGML_RPC_TEST_OFFLOAD`): `MUL_MAT_ID` has its own smallest batch. `tools/server/server-context.cpp` `ckpt_min_piece`: the user-message break in the prompt loop.
+- **Keys:** `GGML_MOE_OFFLOAD_MIN_BATCH`, `LLAMA_CKPT_MIN_PIECE` (GUPPI sets the second, 0594). Unset, every path is the old one.
 - **Why there:** `llama-moe-cache.cpp` `get_slot_map` gives no map to a step that needs more experts than a layer's slots, so the scheduler decides who computes it, and below the smallest batch it picks the processor. The layer copies (`sched_copy_experts`) already look in the RAM cache, then the drive.
 - **Watch:** with `--moe-cache-cpu-share` above 0, `get_cpu_map` asks `offload_op` too, so the processor's share ends at the new smallest batch.
-- **Tests:** `lamplight/tests/small-reads.py`, `lamplight/tests/guppi.py` (0578 row).
+- **Tests:** `lamplight/tests/small-reads.py`.
 
 ### 0583-tokenize-threads: long texts become tokens on several threads (`LLAMA_TOKENIZE_THREADS`)
 
