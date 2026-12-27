@@ -139,12 +139,15 @@ def brain_checks(job):
                   ('four chats with MTP', 4, mtp, M, R), ('four chats with MTP in one memory, always', 4, mtp, M + ['--kv-unified'], {**R, **A}),
                   ('with MTP, ready graphs', 1, mtp, M, {**R, 'LLAMA_GRAPH_SLOTS': '8'})]
     if name == 'q4':
-        cases += [('GUPPI', 1, mtp, [], {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_REPEAT': '1'})]
+        cases += [('GUPPI', 1, mtp, [], {'LLAMA_GUPPI': '1'}), ('GUPPI, off', 1, mtp, [], {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_REPEAT': '0'})]
     for i, (what, slots, model, args, env) in enumerate(cases):
         got, log = run(f'{name}-{i}', port + 1 + i, model, args, env, slots)
         bad = [j for j, (x, y) in enumerate(zip(ref, got or [('', 0, 0)] * len(ref))) if x[0] != y[0]]
         add(f'{what}: the same greedy words', got is not None and not bad, f'prompts {bad}; {log[-500:] if got is None else ""}')
         if got is None: continue
+        if what == 'GUPPI, off':
+            add('LLAMA_GUPPI_REPEAT=0 turns it off', 'repeat guesser' not in log, log[-600:])
+            continue
         rd = rounds_of(log)
         note += f' {what} {sum(g[1] for g in got)}/{sum(g[2] for g in got)} {rd or ""};'
         add(f'{what}: guesses are kept', sum(g[2] for g in got) > 0)

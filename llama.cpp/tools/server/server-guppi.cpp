@@ -755,14 +755,14 @@ void guppi_plan_load(common_params & p) {
     }
     // Lamplight 0556: the repeat guesser beside Qwen 4's MTP head: it takes the rounds of text that was read or written
     // before. Its rounds go back up to 15 words, which the delta-net memory does by replay (0130), not by 15 more states.
-    // LLAMA_GUPPI_REPEAT=1 turns it on.
-    if (b.arch == "qwen4exp" && env_str("LLAMA_GUPPI_REPEAT") == "1" &&
+    // Lamplight 0559: card-tested on CUDA and Vulkan, one chat and four; LLAMA_GUPPI_REPEAT=0 turns it off.
+    if (b.arch == "qwen4exp" && env_str("LLAMA_GUPPI_REPEAT") != "0" &&
         p.speculative.types == std::vector<common_speculative_type>{ COMMON_SPECULATIVE_TYPE_DRAFT_MTP }) {
         p.speculative.types = { COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX, COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
         if (env_str("LLAMA_RS_REPLAY").empty()) {
             env_set("LLAMA_RS_REPLAY", "1");
         }
-        notes.push_back("the repeat guesser is on beside MTP (LLAMA_GUPPI_REPEAT=1)");
+        notes.push_back("the repeat guesser is on beside MTP (card-tested; LLAMA_GUPPI_REPEAT=0 turns it off)");
     }
 
     const bool turbo     = env_on("LLAMA_GUPPI_TURBO");

@@ -2058,9 +2058,9 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the `COMMON_SPECULATIVE_TYPE_COUNT` assert, and that a new model guesser is not listed in `spec_type_is_lookup`.
 - **Tests:** `lamplight/tests/spec-suffix.py` (tiny Qwen 4, Qwen 3.5 MoE and dense brains, one chat and four), `lamplight/tests/spec-suffix-store.cpp`.
 
-### 0557-guppi-repeat: GUPPI puts the repeat guesser beside Qwen 4's MTP head
+### 0557-guppi-repeat, 0559-guppi-repeat-on: GUPPI puts the repeat guesser beside Qwen 4's MTP head (on)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after the block that turns MTP on, before anything is measured.
-- **Key:** `LLAMA_GUPPI_REPEAT=1`. When the plan turns MTP off (0342), the repeat guesser goes with it.
+- **Key:** `LLAMA_GUPPI_REPEAT` (on; 0 turns it off). When the plan turns MTP off (0342), the repeat guesser goes with it.
 - **Tests:** `lamplight/tests/spec-suffix.py` (GUPPI row).
 
 ### 0558-rs-replay-state: a saved chat state carries only the pending rows in use (on with `LLAMA_RS_REPLAY=1`)
@@ -2069,7 +2069,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Relies on:** the rows' layout of 0130: r and p are [window | pending], spk and spv [pending], spgb [gates | betas], columns last. A tree round's path (`rs_path`, 0260) is saved in replay order, so the loaded rows are a plain run.
 - **Why:** 15 guesses a round (0556) make 16 pending rows, 27 MiB a state on Qwen 4 35B; the server keeps two states for each cached prompt.
 - **Re-check on rebase:** a new recurrent tensor in a cell, or another order of the pending rows (`build_conv_state_replay`, `build_recurrent_attn_replay`), has to go into `state_rows_trim()`; `rs-replay-state.py` fails if it doesn't.
-- **Tests:** `lamplight/tests/rs-replay-state.py` (tiny Qwen 4 and Qwen 3.5 MoE, processor: whole states and checkpoints with 0 to 16 pending rows go on with the same numbers to the last bit). RAM saved on a real brain: unproven in our lab, as we have yet to test.
+- **Tests:** `lamplight/tests/rs-replay-state.py` (tiny Qwen 4 and Qwen 3.5 MoE, processor: whole states and checkpoints with 0 to 16 pending rows go on with the same numbers to the last bit). On npc: PATCHES.md 0558.
 
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
