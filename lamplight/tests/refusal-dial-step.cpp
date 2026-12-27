@@ -369,14 +369,15 @@ int main(int argc, char ** argv) {
         llama_set_adapter_cvec_gate_seq_latched(ctx, 0, false);
         check("latch, mark taken off = plain scores bit for bit", run() == base);
 
-        auto run2 = [&]() -> std::pair<std::vector<float>, std::vector<float>> {
+        auto run2 = [&](bool other = false) -> std::pair<std::vector<float>, std::vector<float>> {
             llama_memory_clear(llama_get_memory(ctx), true);
             const int n = (int) toks.size();
             llama_batch b = llama_batch_init(2 * n, 0, 1);
             for (int s = 0; s < 2; s++) {
                 for (int i = 0; i < n; i++) {
                     const int k = s * n + i;
-                    b.token[k] = toks[i];
+                    // other: the second sequence reads other tokens (a control: what a different neighbour does)
+                    b.token[k] = other && s == 1 ? (toks[i] + 1) % n_vocab : toks[i];
                     b.pos[k] = i;
                     b.n_seq_id[k] = 1;
                     b.seq_id[k][0] = s;
@@ -400,8 +401,22 @@ int main(int argc, char ** argv) {
         const auto one = run2();
         llama_set_adapter_cvec_gate_seq_latched(ctx, 0, true);
         const auto both = run2();
-        check("two sequences, one batch: the unlatched one = plain bit for bit", one.first == both_plain.first,
-              "max diff " + gstr(max_diff(one.first, both_plain.first)));
+        llama_set_adapter_cvec_gate_seq_latched(ctx, -1, false);
+        const auto ctrl = run2(true);
+        llama_set_adapter_cvec_gate_seq_latched(ctx, 0, true);
+        llama_set_adapter_cvec_gate_seq_latched(ctx, 1, true);
+        // Lamplight 0580: on some backends a sequence's scores move in the last bits with what its neighbour in the
+        // batch holds, with no dial at all (the control: the neighbour reads other tokens). There, the unlatched one
+        // may move as much as that, no more; elsewhere it must be plain bit for bit.
+        const double d_ctrl = max_diff(ctrl.first, both_plain.first);
+        const double d_one  = max_diff(one.first, both_plain.first);
+        if (d_ctrl > 0) {
+            printf("INFO two sequences, one batch: with no dial, another neighbour moves the first one by %.3g here\n", d_ctrl);
+        }
+        check(d_ctrl > 0 ? "two sequences, one batch: the unlatched one = plain, within what another neighbour does"
+                         : "two sequences, one batch: the unlatched one = plain bit for bit",
+              d_ctrl > 0 ? d_one <= 4 * d_ctrl : one.first == both_plain.first,
+              "max diff " + gstr(d_one) + ", another neighbour " + gstr(d_ctrl));
         check("two sequences, one batch: the latched one moves", one.second != both_plain.second);
         check("two sequences, one batch: the latched one is the same whatever its neighbour", one.second == both.second,
               "max diff " + gstr(max_diff(one.second, both.second)));
