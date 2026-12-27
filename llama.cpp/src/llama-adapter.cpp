@@ -25,13 +25,13 @@ ggml_tensor * llama_adapter_cvec::tensor_for(int il) const {
 }
 
 ggml_tensor * llama_adapter_cvec::apply_to(ggml_context * ctx, ggml_tensor * cur, int  il, ggml_tensor ** c_out,
-                                          ggml_tensor * latch, int32_t per) const {
+                                          ggml_tensor * latch, int32_t per, int32_t lstate) const {
     ggml_tensor * layer_dir = tensor_for(il);
     if (layer_dir != nullptr) {
         cur = ggml_add(ctx, cur, layer_dir);
     }
 
-    return gate_apply(ctx, cur, il, c_out, latch, per); // Lamplight 0329
+    return gate_apply(ctx, cur, il, c_out, latch, per, lstate); // Lamplight 0329
 }
 
 // Lamplight 0329 refusal-dial: c = x.r for every row x of cur (each token, and each copy of a wide residual);
@@ -41,7 +41,7 @@ ggml_tensor * llama_adapter_cvec::apply_to(ggml_context * ctx, ggml_tensor * cur
 // with whole, x -= scale * c * r where c > t. A row whose c stays at or below t gets x - 0 = x, so it is exactly what it
 // was without the gate.
 ggml_tensor * llama_adapter_cvec::gate_apply(ggml_context * ctx, ggml_tensor * cur, int il, ggml_tensor ** c_out,
-                                            ggml_tensor * latch, int32_t per) const {
+                                            ggml_tensor * latch, int32_t per, int32_t lstate) const {
     if (c_out) {
         *c_out = nullptr;
     }
@@ -54,16 +54,28 @@ ggml_tensor * llama_adapter_cvec::gate_apply(ggml_context * ctx, ggml_tensor * c
         return cur;
     }
 
+    // Lamplight 0580 refusal-latch-lean: with the latch cut and no latched token in this ubatch (lstate 0), a place that
+    // never decides (threshold 1e30) adds nothing at all, and a deciding place only works out the lean to count it;
+    // x is returned untouched, so the graph is the stock graph plus a few dot products. With every token latched
+    // (lstate 2) the gate is 0329's, with no mask, and the lean is not read back (nothing left to decide).
+    if (gate_latch && lstate == 0 && gate_never((size_t) p)) {
+        return cur;
+    }
+
     ggml_tensor * x = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx, cur);
     x = ggml_reshape_2d(ctx, x, ne[0], ggml_nelements(x) / ne[0]);
 
     ggml_tensor * c = ggml_mul_mat(ctx, gate_dir[p], x); // [1, rows]
     ggml_prec_set_acc(c, GGML_PREC_F32);
-    if (c_out) {
+    if (c_out && !(gate_latch && (lstate == 2 || gate_never((size_t) p)))) {
         *c_out = c;
     }
     ggml_tensor * m = c;
-    if (gate_latch) {
+    if (gate_latch && lstate == 0) {
+        return cur; // Lamplight 0580: counted only
+    } else if (gate_latch && lstate == 2) {
+        m = ggml_relu(ctx, c); // Lamplight 0580: every row latched
+    } else if (gate_latch) {
         // Lamplight 0449 refusal-gate-latch: only latched sequences' rows (mask 1) get the 0329 gate; the rest get
         // x - 0 = x. Without a mask (rows that do not map to tokens) nothing is changed here.
         if (latch == nullptr || per <= 0 || c->ne[1] % per != 0 || latch->ne[1] * per != c->ne[1]) {

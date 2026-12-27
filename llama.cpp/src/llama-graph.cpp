@@ -614,7 +614,20 @@ void llm_graph_input_gate_latch::set_input(const llama_ubatch * ubatch) {
 }
 
 bool llm_graph_input_gate_latch::can_reuse(const llm_graph_params & params) {
-    return n_tokens == params.ubatch.n_tokens && n_outputs == params.n_outputs;
+    return n_tokens == params.ubatch.n_tokens && n_outputs == params.n_outputs && lstate == state_of(cvec, params.ubatch);
+}
+
+int32_t llm_graph_input_gate_latch::state_of(const llama_adapter_cvec * cvec, const llama_ubatch & ub) {
+    bool any = false, all = ub.n_tokens > 0;
+    for (uint32_t i = 0; i < ub.n_tokens; ++i) {
+        bool on = false;
+        for (int32_t j = 0; j < ub.n_seq_id[i]; ++j) {
+            on = on || cvec->gate_seq_latched(ub.seq_id[i][j]);
+        }
+        any = any || on;
+        all = all && on;
+    }
+    return all ? 2 : any ? 1 : 0;
 }
 
 bool llm_graph_input_out_ids::can_reuse(const llm_graph_params & params) {
@@ -2501,27 +2514,36 @@ ggml_tensor * llm_graph_context::build_cvec(
         per = 0; // rows that do not map to tokens: not counted
     }
 
-    // Lamplight 0449 refusal-gate-latch: the per-token mask, made once for the graph
-    ggml_tensor * latch = nullptr;
+    // Lamplight 0449 refusal-gate-latch: the per-token mask, made once for the graph. Lamplight 0580: only when some but
+    // not all of the ubatch's tokens are latched; the state is kept either way, so a graph is reused only for the same
+    ggml_tensor * latch  = nullptr;
+    int32_t       lstate = 1;
     if (per > 0 && cvec->gate_latch_on()) {
         if (res->gate_latch_inp == nullptr) {
-            auto inp = std::make_unique<llm_graph_input_gate_latch>(cvec, (uint32_t) n_tokens, (uint32_t) n_outputs);
-            inp->all  = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_tokens);
-            inp->outs = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, std::max<int64_t>(1, n_outputs));
-            ggml_set_input(inp->all);
-            ggml_set_input(inp->outs);
-            ggml_set_name(inp->all,  "gate_latch");
-            ggml_set_name(inp->outs, "gate_latch_out");
+            const int32_t st = llm_graph_input_gate_latch::state_of(cvec, ubatch);
+            auto inp = std::make_unique<llm_graph_input_gate_latch>(cvec, (uint32_t) n_tokens, (uint32_t) n_outputs, st);
+            if (st == 1) {
+                inp->all  = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_tokens);
+                inp->outs = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, std::max<int64_t>(1, n_outputs));
+                ggml_set_input(inp->all);
+                ggml_set_input(inp->outs);
+                ggml_set_name(inp->all,  "gate_latch");
+                ggml_set_name(inp->outs, "gate_latch_out");
+            }
             res->gate_latch_inp = inp.get();
             res->add_input(std::move(inp));
         }
-        latch = outs ? res->gate_latch_inp->outs : res->gate_latch_inp->all;
+        lstate = res->gate_latch_inp->lstate;
+        latch  = outs ? res->gate_latch_inp->outs : res->gate_latch_inp->all;
     }
 
     ggml_tensor * c = nullptr;
-    ggml_tensor * out = cvec->apply_to(ctx0, cur, il, &c, latch, per);
+    ggml_tensor * out = cvec->apply_to(ctx0, cur, il, &c, latch, per, lstate);
     if (c != nullptr && per > 0) {
         ggml_set_output(c);
+        if (out == cur) {
+            ggml_build_forward_expand(gf, c); // Lamplight 0580: a lean only counted is not on the way to the result
+        }
         res->t_gate_c.push_back({ il + 1, c, per, outs });
     }
     return out;
