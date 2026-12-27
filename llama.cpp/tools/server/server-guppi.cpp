@@ -756,13 +756,18 @@ void guppi_plan_load(common_params & p) {
     // Lamplight 0556: the repeat guesser beside Qwen 4's MTP head: it takes the rounds of text that was read or written
     // before. Its rounds go back up to 15 words, which the delta-net memory does by replay (0130), not by 15 more states.
     // Lamplight 0559: card-tested on CUDA and Vulkan, one chat and four; LLAMA_GUPPI_REPEAT=0 turns it off.
+    bool   repeat_on  = false;
+    double repeat_mib = 0;        // Lamplight 0575: the RAM the plan keeps for it
+    bool   repeat_replay = false; // and whether LLAMA_RS_REPLAY is ours to take back
     if (b.arch == "qwen4exp" && env_str("LLAMA_GUPPI_REPEAT") != "0" &&
         p.speculative.types == std::vector<common_speculative_type>{ COMMON_SPECULATIVE_TYPE_DRAFT_MTP }) {
         p.speculative.types = { COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX, COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
         if (env_str("LLAMA_RS_REPLAY").empty()) {
             env_set("LLAMA_RS_REPLAY", "1");
+            repeat_replay = true;
         }
-        notes.push_back("the repeat guesser is on beside MTP (card-tested; LLAMA_GUPPI_REPEAT=0 turns it off)");
+        repeat_on  = true;
+        repeat_mib = std::max(0.0, env_num("LLAMA_GUPPI_REPEAT_RAM_MIB", 512));
     }
 
     const bool turbo     = env_on("LLAMA_GUPPI_TURBO");
@@ -1034,6 +1039,35 @@ void guppi_plan_load(common_params & p) {
         ram_avail = tr; // tests only: a pretended free RAM for the plan (0341)
     }
 
+    // Lamplight 0575 guppi-repeat-ram: the plan counts the repeat guesser's RAM: 29 MiB for the text it holds, the pending
+    // rows in saved chats and what its longer rounds work with. On the desktop 5070 Ti (Dec 26, Qwen 4 35B WICK-3-R) free RAM
+    // was at most 444 MiB lower with it, one chat or four, CUDA or Vulkan. It comes off the free RAM before anything is
+    // placed. Where free RAM can't hold the experts and the guesser both, the experts come first and it stays off.
+    // LLAMA_GUPPI_REPEAT_RAM_MIB sets the room (default 512, 0: not counted, and never left out for RAM).
+    const double ram_whole = ram_avail; // before the guesser's room
+    auto repeat_fits = [&](double experts_mib) {
+        return repeat_mib <= 0 || ram_avail < 0 || ram_avail - env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072) >= experts_mib;
+    };
+    auto repeat_off = [&](double experts_mib) {
+        p.speculative.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
+        if (repeat_replay) {
+            env_unset("LLAMA_RS_REPLAY");
+        }
+        notes.push_back("the repeat guesser stays off: free RAM (" + std::to_string((int64_t) ram_whole) + " MiB, " +
+                        std::to_string((int64_t) env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072)) + " kept free) can't hold the experts (" +
+                        std::to_string((int64_t) experts_mib) + " MiB) and its " + std::to_string((int64_t) repeat_mib) +
+                        " MiB, and the experts come first (LLAMA_GUPPI_REPEAT_RAM_MIB=0 keeps it on)");
+        ram_avail  = ram_whole;
+        repeat_mib = 0;
+        repeat_on  = false;
+    };
+    if (repeat_mib > 0 && ram_avail >= 0) {
+        ram_avail = std::max(0.0, ram_avail - repeat_mib);
+        if (!on_card && !repeat_fits((double) b.exps_bytes/1048576.0)) {
+            repeat_off((double) b.exps_bytes/1048576.0);
+        }
+    }
+
     // Lamplight 0520 guppi-vk-tight: on Vulkan, when free RAM can't hold every expert (so 0341 keeps some expert layers
     // on the card and the expert cache gets what is left), the matrix shaders go off coopmat2 and the pinned spare falls
     // from 3072 to 1024 MiB. With coopmat2 the driver takes ~2 GB of the card outside our buffers at once (0385 trace:
@@ -1056,7 +1090,8 @@ void guppi_plan_load(common_params & p) {
         }
         const double ram_keep = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
         const double exps_mib = (double) b.exps_bytes/1048576.0;
-        const bool ram_short = ram_avail >= 0 && exps_mib > 0 && exps_mib > ram_avail - ram_keep;
+        // 0575: when RAM is short the repeat guesser goes first, so its room doesn't count here
+        const bool ram_short = ram_whole >= 0 && exps_mib > 0 && exps_mib > ram_whole - ram_keep;
         if (vk_dev && on_card && ram_short && env_str("LLAMA_GUPPI_VK_TIGHT") != "0") {
             bool made = env_str("LLAMA_GUPPI_TEST_VK_MADE") == "1"; // tests only: a card made already
             if (vk_reg != nullptr) {
@@ -1068,7 +1103,7 @@ void guppi_plan_load(common_params & p) {
                 env_set("GGML_VK_DISABLE_COOPMAT2", "1");
                 cm2_off = true;
                 notes.push_back("Vulkan with free RAM short of the experts (" + std::to_string((int64_t) exps_mib) + " MiB, " +
-                                std::to_string((int64_t) ram_avail) + " MiB free): the matrix shaders go off coopmat2, so the "
+                                std::to_string((int64_t) ram_whole) + " MiB free): the matrix shaders go off coopmat2, so the "
                                 "driver keeps ~0.3 GB of the card instead of ~2 GB (LLAMA_GUPPI_VK_TIGHT=0 off, 0520)");
             } else if (!cm2_off) {
                 notes.push_back("Vulkan with free RAM short of the experts: the card was made before the plan, so coopmat2 "
@@ -1286,6 +1321,9 @@ void guppi_plan_load(common_params & p) {
                     }
                 }
                 hand_host_mib = hand_host / 1048576.0;
+                if (repeat_on && !repeat_fits((double) exps_home_bytes/1048576.0)) { // 0575, measured again below
+                    repeat_off((double) exps_home_bytes/1048576.0);
+                }
                 const double ram_keep = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
                 double want_mib = 0;
                 if (env_str("LLAMA_GUPPI_STATIC_EXPS") != "0" && ram_avail >= 0) {
@@ -1963,11 +2001,22 @@ void guppi_plan_load(common_params & p) {
         if (share_min > 0 && mtp_share < share_min) {
             p.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
             mtp_by_guppi = false;
+            if (repeat_on) { // 0575: the repeat guesser goes with it, and its RAM comes back
+                if (ram_avail >= 0) {
+                    ram_avail += std::min(repeat_mib, ram_whole);
+                }
+                repeat_on = false;
+            }
             notes.push_back(std::string("MTP drafting off: only ") + buf + " of the experts sit on the card (kept or cached), and "
                             "each drafted word checked reads the rest from RAM (LLAMA_GUPPI_MTP_RAM_SHARE=0 keeps it on)");
         } else {
             notes.push_back(std::string("MTP drafting stays on: ") + buf + " of the experts sit on the card (kept or cached)");
         }
+    }
+    if (repeat_on) {
+        notes.push_back("the repeat guesser is on beside MTP" +
+                        (repeat_mib > 0 ? ", " + std::to_string((int64_t) repeat_mib) + " MiB of RAM kept for it" : std::string()) +
+                        " (card-tested; LLAMA_GUPPI_REPEAT=0 turns it off)");
     }
     if (qsa_rows_by_guppi) { // Lamplight 0444: without the guesser the words stay those of plain decoding; rings (0039) need the mask
         if (guppi_has_guesser(p) && pick.rings.empty()) {

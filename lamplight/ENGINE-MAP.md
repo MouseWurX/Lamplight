@@ -2061,7 +2061,8 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 ### 0557-guppi-repeat, 0559-guppi-repeat-on: GUPPI puts the repeat guesser beside Qwen 4's MTP head (on)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after the block that turns MTP on, before anything is measured.
 - **Key:** `LLAMA_GUPPI_REPEAT` (on; 0 turns it off). When the plan turns MTP off (0342), the repeat guesser goes with it.
-- **Tests:** `lamplight/tests/spec-suffix.py` (GUPPI row).
+- **RAM (0575 guppi-repeat-ram):** `repeat_mib` (`LLAMA_GUPPI_REPEAT_RAM_MIB`, 512) comes off `ram_avail` right after free RAM is read, so everything that places by RAM sees it; `ram_whole` is the free RAM without it (0520 uses that). `repeat_off()` drops the guesser and gives the RAM back: before the measure with no card, else in the experts-in-RAM block before 0341, which measures again after. Anything new that reads free RAM in `guppi_plan_load` should use `ram_avail`.
+- **Tests:** `lamplight/tests/spec-suffix.py` (GUPPI rows), `lamplight/tests/guppi-mtp.py` (RAM).
 
 ### 0558-rs-replay-state: a saved chat state carries only the pending rows in use (on with `LLAMA_RS_REPLAY=1`)
 - **Upstream files:** `src/llama-memory-recurrent.{h,cpp}`.

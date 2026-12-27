@@ -230,6 +230,22 @@ try:
     plan, t, d, _ = run(name + ', LLAMA_GUPPI_MTP_RAM_NMAX=1', 18804, [], model=q4, card_kib='20000', env_more={**keep_mtp, 'LLAMA_GUPPI_MTP_RAM_NMAX': '1'})
     check(f'{name}: LLAMA_GUPPI_MTP_RAM_NMAX=1 drafts 1 word a round', plan.get('experts_in_ram') and
           any('n-max (experts in RAM) 3 -> 1' in n for n in plan.get('notes', [])), plan.get('notes'))
+    # 0575: the plan keeps 512 MiB of RAM for the repeat guesser (0559); where RAM can't hold the experts and that, it stays off
+    name = 'Qwen 4, experts in RAM, the repeat guesser'
+    rep_on  = lambda pl: any('the repeat guesser is on beside MTP' in n for n in pl.get('notes', []))
+    rep_off = lambda pl: any('the repeat guesser stays off: free RAM' in n for n in pl.get('notes', []))
+    ram = lambda mib, **kw: {**keep_mtp, 'LLAMA_GUPPI_RAM_FREE_MIB': '0', 'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': str(mib), **kw}
+    free_of = lambda pl: [int(m[1]) for n in pl.get('notes', []) for m in [re.search(r'half of free RAM \((\d+) MiB free\)', n)] if m]
+    plan, t, d, _ = run(name + ', RAM for both', 18826, [], model=q4, card_kib='20000', env_more=ram(4600))
+    check(f'{name}: on, and 512 MiB less RAM for the experts', rep_on(plan) and not rep_off(plan) and free_of(plan) == [4600 - 512] and
+          'repeat guesser on: up to' in t, plan.get('notes'))
+    plan, t, d, _ = run(name + ', RAM short', 18827, [], model=q4, card_kib='20000', env_more=ram(400))
+    check(f'{name}: RAM holds the experts but not the guesser too: off, MTP stays, the experts keep their place', rep_off(plan) and not rep_on(plan) and
+          plan.get('experts_in_ram') and 'repeat guesser on: up to' not in t and not any("LLAMA_MOE_DRIVE=1" in n for n in plan.get('notes', [])), plan.get('notes'))
+    plan, t, d, _ = run(name + ', LLAMA_GUPPI_REPEAT_RAM_MIB=0', 18828, [], model=q4, card_kib='20000', env_more=ram(400, LLAMA_GUPPI_REPEAT_RAM_MIB='0'))
+    check(f'{name}: LLAMA_GUPPI_REPEAT_RAM_MIB=0 keeps it on, uncounted', rep_on(plan) and not rep_off(plan), plan.get('notes'))
+    plan, t, d, _ = run(name + ', the whole brain on the card', 18829, [], model=q4, env_more=ram(400))
+    check(f'{name}: a brain whole on the card keeps it', not plan.get('experts_in_ram') and rep_on(plan), plan.get('notes'))
     # 0425: on CUDA (rpc stands in with LLAMA_GUPPI_TEST_BACKEND=CUDA), Qwen 4 with its experts in RAM reads with its own
     # step instead of borrowing (npc, Dec 22: faster reads and writes); LLAMA_GUPPI_CUDA_BORROW=1 borrows again
     name = 'Qwen 4, experts in RAM, CUDA'
