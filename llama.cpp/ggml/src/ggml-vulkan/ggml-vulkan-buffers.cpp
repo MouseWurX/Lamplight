@@ -290,10 +290,11 @@ static double ggml_vk_fill_speed(vk_device & device, vk_buffer & buf) {
     const vk::DeviceSize size = buf->size & ~(size_t) 3;
     const auto fill = [&](int times) {
         vk_context subctx = ggml_vk_begin_sync_ctx(device, device->compute_queue->cmd_pool);
-        const vk::MemoryBarrier again { vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eTransferWrite };
+        // not vk::MemoryBarrier: Windows' headers have a macro of that name
+        const vk::BufferMemoryBarrier again { vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eTransferWrite, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, buf->buffer, 0, VK_WHOLE_SIZE };
         for (int i = 0; i < times; i++) {
             if (i > 0) {
-                subctx->s->buffer->buf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer, {}, again, {}, {});
+                subctx->s->buffer->buf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer, {}, {}, again, {});
             }
             subctx->s->buffer->buf.fillBuffer(buf->buffer, 0, size, 0);
         }
