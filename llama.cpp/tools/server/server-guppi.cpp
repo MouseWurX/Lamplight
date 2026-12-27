@@ -39,6 +39,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <regex>
@@ -1066,6 +1067,20 @@ void guppi_plan_load(common_params & p) {
         }
     }
 
+    // Lamplight 0596: LoRAs named at start (--lora) load before the chat and the expert cache, so the plan leaves their room
+    // on each card. By file size: the part of a LoRA on experts kept in RAM goes there, so this can only be too careful.
+    int64_t lora_bytes = 0;
+    if (on_card) {
+        for (const auto & la : p.lora_adapters) {
+            std::error_code ec;
+            const auto n = la.path.empty() ? 0 : std::filesystem::file_size(std::filesystem::u8path(la.path), ec);
+            lora_bytes += ec ? 0 : (int64_t) n;
+        }
+        if (lora_bytes > 0) {
+            notes.push_back("the LoRAs keep " + std::to_string((lora_bytes >> 20) + 1) + " MiB of the card");
+        }
+    }
+
     double ram_res = -1, ram_avail = -1, ram_commit = -1;
     llama_host_ram_mib(&ram_res, &ram_avail, &ram_commit);
     if (const double tr = env_num("LLAMA_GUPPI_TEST_RAM_AVAIL_MIB", -1); tr >= 0) {
@@ -1237,7 +1252,7 @@ void guppi_plan_load(common_params & p) {
             for (size_t i = 0; have_line && i < a.free.size(); ++i) {
                 const int64_t fr = test_card_kib >= 0 ? (int64_t) (test_card_kib*1024) : a.free[i];
                 const auto mm = i < a.name.size() ? mm_on_card.find(a.name[i]) : mm_on_card.end();
-                avail.push_back(std::max<int64_t>(0, fr - margin - (mm != mm_on_card.end() ? mm->second : 0))); // 0353
+                avail.push_back(std::max<int64_t>(0, fr - margin - lora_bytes - (mm != mm_on_card.end() ? mm->second : 0))); // 0353, 0596
             }
         } else {
             // no card: the chat memory lives in RAM, and LLAMA_GUPPI_RAM_FREE_MIB stays free for the rest of the computer
@@ -2502,6 +2517,7 @@ void guppi_plan_load(common_params & p) {
     plan["card_room_mib"]  = (int64_t) card_free;
     plan["margin_mib"]     = (int64_t) (margin >> 20);
     plan["mmproj_mib"]     = mm_mib; // 0353
+    plan["lora_mib"]       = lora_bytes >> 20; // 0596
     plan["mmproj_ram"]     = (!p.mmproj.path.empty() && !p.mmproj_use_gpu) || mm_moved; // 0361: the picture reader reads from RAM
     plan["turbo"]          = turbo;
     if (slot_unified) {

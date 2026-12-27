@@ -1331,6 +1331,10 @@ If an adapter is disabled, the scale will be set to 0.
 ]
 ```
 
+### POST `/lora-adapters/load` and `/lora-adapters/unload`: Lamplight 0597, needs `--live-lora`
+
+Loads a LoRA `.gguf` into the running server, `{"path": "my_adapter.gguf", "scale": 1.0}`, and answers its `id`. `scale` (default 1) is the global strength, as set by `POST /lora-adapters`; 0 loads it switched off. `{"id": 0}` to `/lora-adapters/unload` frees it, once the replies that use it are done. Ids don't move and are not used again.
+
 ### POST `/lora-adapters`: Set list of LoRA adapters
 
 This sets the global scale for LoRA adapters. Please note that this value will be overwritten by the `lora` field for each request.

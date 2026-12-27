@@ -2073,6 +2073,16 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream adding a memory choice to `ggml_vk_create_buffer_device`.
 - **Tests:** `lamplight/tests/moe-scratch-lend.py`, `lamplight/tests/guppi.py` (0572 rows), `lamplight/tests/vk-home-probe.cpp`.
 
+### 0595-lora-chat-memory, 0596-lora-kept, 0597-live-lora: LoRAs on a running server
+- **0595 where:** `tools/server/server-common.cpp` `lora_memory_key` (uid and strength of every LoRA that is on), `are_lora_equal` (only those that are on count). `server-task.h` `server_prompt::lora`; `server-task.cpp` `server_prompt_cache::{alloc,find_better,has_better,load}` compare it. `server-context.cpp` `lora_memory_stale` (slot choice, save before a switch, `launch_slot_with_task`), which sets `slot.prompt.lora`. `server_prompt::clear()` leaves the key alone: the prompt is cleared during a request too.
+- **0596 where:** `common/common.cpp`: `common_model_placement` no longer refuses LoRAs, `g_kept_lora` holds them beside `g_kept_model` between two contexts (freed before it), the constructor takes them back by pointer; `common_init_result::lora_load` / `lora_free`; `common_adapter_lora_info::uid`. `server-context.cpp` `lora_refresh` in `guppi_move`'s `put_back`. `server-guppi.cpp` `lora_bytes`.
+- **0597 where:** `server-context.cpp` `live_lora_load`, `live_lora_unload`, `lora_ids_check`, `SERVER_TASK_TYPE_LIVE_LORA`; routes in `server.cpp` / `server-context.h`; flag in `common/arg.cpp`, `common_params::live_lora`.
+- **Relies on:** `llama_context::set_adapters_lora` setting `sched_need_reserve`, so the graphs (and `graph_max_nodes`, which counts `model.loras`) are made again before the next step; an adapter is taken off the context and the card is waited for before it is freed. The expert cache's fill (`LLAMA_MOE_CACHE_FILL`) measuring free card memory after the LoRAs are loaded.
+- **Ids:** the place in `params_base.lora_adapters`. An unloaded one leaves an empty entry (no path, no `ptr`), skipped by `GET /lora-adapters`.
+- **Watch:** each switch between LoRA sets makes the working memory again; two chats at once with different LoRAs do so every step, as upstream. Layers moved live onto the card (`card_layers`) keep their LoRA parts where they were loaded.
+- **Re-check on rebase:** upstream's LoRA handling in `launch_slot_with_task`, the prompt cache's signatures, the adapter loop in `common_init_result`.
+- **Tests:** `lamplight/tests/live-lora.py`; `lamplight/tests/live-lora-real.py` (a real brain and card, GUPPI on).
+
 ### 0594-guppi-drive-trim: 0574 and the uncut small pieces on by themselves
 - **Where:** `tools/server/server-guppi.cpp`, the drive tier part of the plan, after 0372 (`drive_trim`).
 - **Key:** `LLAMA_GUPPI_DRIVE_TRIM` (on with CUDA; 0 off; 1 for other cards). Keys set by hand win.
