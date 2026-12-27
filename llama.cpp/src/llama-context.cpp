@@ -910,6 +910,9 @@ llama_context::llama_context(
             // brain's own context only: a guesser's few layers are not worth it
             if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !model.no_alloc()) {
                 moe_focus = llama_moe_focus::make(model, moe_cache.get());
+                if (llama_moe_standin::asked() && moe_focus == nullptr) { // Lamplight 0608
+                    LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_STANDIN=score NOT USED: it needs expert focus (LLAMA_MOE_FOCUS=1) on\n", __func__);
+                }
             }
 
             // Lamplight 0022: LLAMA_MOE_CACHE_LEND=<tokens> lends the cache to prompt reading. Up to that many tokens a
@@ -1424,6 +1427,7 @@ void llama_context::sched_reserve() {
     // Lamplight 0527: room for the graph that counts and leaves experts out; process_ubatch sets what each graph does
     cparams.moe_focus_measure = moe_focus != nullptr;
     cparams.moe_focus_stop    = moe_focus != nullptr;
+    cparams.moe_standin       = moe_focus != nullptr && moe_focus->has_standin();
 
     const int64_t t_start_us = ggml_time_us();
 
@@ -4017,6 +4021,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     if (moe_focus && moe_focus_paused) { // Lamplight 0540
         cparams.moe_focus_measure = false;
         cparams.moe_focus_stop    = false;
+        cparams.moe_standin       = false;
     } else if (moe_focus) {
         if (moe_focus->before(ubatch.n_tokens)) {
             synchronize();
@@ -4025,6 +4030,10 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         }
         cparams.moe_focus_measure = moe_focus->measure(ubatch.n_tokens);
         cparams.moe_focus_stop    = moe_focus->stopping(ubatch.n_tokens);
+        cparams.moe_standin       = moe_focus->standing_in(ubatch.n_tokens); // Lamplight 0608
+    }
+    if (moe_cache) {
+        moe_cache->standin_run(cparams.moe_standin);
     }
 
     // Lamplight 0042 (LLAMA_MOE_DOORBELL): between two words the card and the cache's thread are done; what the last
@@ -4175,7 +4184,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         return nullptr;
     }
 
-    if (moe_focus && !moe_focus_paused && moe_focus->after(ubatch.n_tokens, cparams.moe_focus_measure)) { // Lamplight 0527
+    if (moe_focus && !moe_focus_paused && moe_focus->after(ubatch.n_tokens, cparams.moe_focus_measure, cparams.moe_standin)) { // Lamplight 0527
         ggml_backend_sched_synchronize(sched_last());
         stream_ahead_drain(); // it may still copy from the RAM cache
         moe_focus->finish();

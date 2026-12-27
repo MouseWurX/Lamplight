@@ -17,6 +17,7 @@
 // less is stopped.
 
 #include "ggml-cpp.h"
+#include "llama-moe-standin.h"
 
 #include <cstdint>
 #include <memory>
@@ -54,6 +55,7 @@ llama_moe_focus_out llama_moe_focus_decide(const llama_moe_focus_in & in);
 
 class llama_moe_focus {
 public:
+    ~llama_moe_focus();
     // nullptr when it is not asked for, or something refuses it (logged)
     static std::unique_ptr<llama_moe_focus> make(const llama_model & model, llama_moe_cache * cache);
 
@@ -75,7 +77,12 @@ public:
     bool on_vulkan(int32_t il) const { return layers[il].vulkan; }
 
     // the cache was made again (another size)
-    void set_cache(llama_moe_cache * c) { cache = c; }
+    void set_cache(llama_moe_cache * c);
+
+    // Lamplight 0608 (LLAMA_MOE_STANDIN=score): while writing, once the first choice is made
+    bool standing_in(int64_t n_tokens) const { return standin != nullptr && st.rounds > 0 && n_tokens <= llama_moe_standin::max_tokens; }
+    bool has_standin() const { return standin != nullptr; }
+    llama_moe_standin::layer * standin_layer(int32_t il) const { return standin ? standin->at(il) : nullptr; }
 
     // ---- around a step ----
     // before the graph is built: true if start() must run (with the cards synchronized)
@@ -87,7 +94,7 @@ public:
     // a new prompt's first step is read whole: it says what the topic needs, and the question must not suffer
     bool stopping(int64_t n_tokens) const { return n_tokens > small_max ? n_stopped_read > 0 && small_run < fresh_after : n_stopped > 0; }
     // after the graph was sent off: true if finish() must run (with the cards synchronized)
-    bool after(int64_t n_tokens, bool measured);
+    bool after(int64_t n_tokens, bool measured, bool standin = false);
     void finish();
 
     struct status {
@@ -125,6 +132,9 @@ private:
     static double mean_part(const layer & l);
     void save() const;
     bool load();
+    bool load_scores();       // Lamplight 0609
+    void save_scores() const;
+    void set_sizes();         // what the stand-ins know of the experts' outputs
 
     llama_moe_cache * cache = nullptr;
     std::vector<layer> layers;
@@ -141,6 +151,9 @@ private:
     size_t  resident_set = 0;   // LLAMA_MOE_FOCUS_RESIDENT_MIB
     std::string trace; // Lamplight 0529: LLAMA_MOE_FOCUS_TRACE, a file each count is added to
     std::string path;           // LLAMA_MOE_FOCUS_SAVE
+    std::string scores_path;    // Lamplight 0609: LLAMA_MOE_SCORES
+    std::string scores_save;    // LLAMA_MOE_SCORES_SAVE
+    std::unique_ptr<llama_moe_standin> standin; // Lamplight 0608
 
     size_t  n_stopped = 0, n_stopped_read = 0;
     int64_t tokens    = 0;      // learned from

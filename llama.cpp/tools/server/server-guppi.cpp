@@ -2251,6 +2251,18 @@ void guppi_plan_load(common_params & p) {
                 notes.push_back("LLAMA_GUPPI_FOCUS=1 does nothing without Turbo (LLAMA_GUPPI_TURBO=1): it changes the words");
             }
         }
+        // Lamplight 0610: with expert focus on, an expert that can't be loaded in time is played by a loaded one where little
+        // is lost (0608). It takes no room of the plan's: about n_expert^2 x 16 bytes of RAM a layer. LLAMA_GUPPI_STANDIN=1
+        // until a card run shows a gain. A hand-set LLAMA_MOE_STANDIN stays as set.
+        if (env_on("LLAMA_GUPPI_STANDIN") && env_str("LLAMA_MOE_STANDIN").empty()) {
+            if (turbo && on_card && env_str("LLAMA_MOE_FOCUS") == "1" && env_str("LLAMA_MOE_DRIVE") == "1") {
+                env_set("LLAMA_MOE_STANDIN", "score");
+                notes.push_back("LLAMA_MOE_STANDIN=score: while writing, an expert that is not loaded is waited for only if it is worth it; else a "
+                                "loaded one plays it (Turbo, LLAMA_GUPPI_STANDIN=1)");
+            } else {
+                notes.push_back("LLAMA_GUPPI_STANDIN=1 does nothing without Turbo and expert focus (LLAMA_MOE_FOCUS): it changes the words");
+            }
+        }
         // Lamplight 0393: the RAM cache (0060, planned above or set by hand) gives RAM back by itself mid-step under
         // GUPPI's free line. The live tick (0386) runs only between decode steps, and one long prompt step can last
         // 100 s: npc run 1m (Dec 21, 5070 Ti 16 GB, 32 GB RAM, Mistral Nano 5) let a 6 GB program in mid-read and free

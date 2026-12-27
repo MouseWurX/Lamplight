@@ -1057,6 +1057,7 @@ struct llm_graph_params {
             cparams.expert_used_gen         == other.cparams.expert_used_gen         &&
             cparams.moe_focus_measure       == other.cparams.moe_focus_measure       && // Lamplight 0527
             cparams.moe_focus_stop          == other.cparams.moe_focus_stop          &&
+            cparams.moe_standin             == other.cparams.moe_standin             && // Lamplight 0608
             cparams.dfly_layers             == other.cparams.dfly_layers             && // Lamplight 0492
             layer_inp_dev == other.layer_inp_dev &&
             layer_inp_src == other.layer_inp_src &&
@@ -1513,7 +1514,8 @@ struct llm_graph_context {
              ggml_tensor * outs,
                     bool   outs_weighted,
              llama_expert_gating_func_type gating_op,
-                     int   il) const;
+                     int   il,
+             ggml_tensor * own) const;
 
     llm_graph_moe_cache_slots build_moe_cache_slots(
              ggml_tensor * selected_experts,
