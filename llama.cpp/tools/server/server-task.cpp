@@ -2053,6 +2053,25 @@ static bool server_prompt_cache_keep_floor(server_prompt_cache & pc, size_t held
     return true;
 }
 
+int server_prompt_cache::keep_line(double slack) {
+    int n_left = 0;
+    while (ram_line_mib > 0) {
+        const auto n_ram = std::count_if(states.begin(), states.end(), [](const server_prompt_cache_state & st) { return !st.on_disk(); });
+        // read again each time: entries can share checkpoints, so one may give back less than its size
+        const double avail = n_ram > 1 ? server_prompt_cache_avail_mib(size()) : -1.0;
+        if (avail < 0.0 || avail >= ram_line_mib - slack) {
+            break;
+        }
+        SRV_INF(" - free RAM %.0f MiB is under the %.0f MiB GUPPI keeps: the oldest of %d saved chats leaves RAM (LLAMA_GUPPI_CHATS_LINE=0 off)\n",
+                avail, ram_line_mib, (int) n_ram);
+        if (!evict_oldest()) {
+            break;
+        }
+        n_left++;
+    }
+    return n_left;
+}
+
 server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & prompt, size_t state_size_tgt, size_t state_size_dft) {
     // first check if the current state is contained fully in the cache
     for (auto it = states.begin(); it != states.end(); ++it) {
@@ -2249,6 +2268,7 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
 
 void server_prompt_cache::update() {
     server_prompt_cache_keep_floor(*this, size(), 0); // Lamplight 0121: RAM got tight since: the oldest go first
+    keep_line(); // Lamplight 0576: here, not in alloc, so a chat that is about to be loaded isn't the one that goes
 
     if (limit_size > 0) {
         while (!states.empty() && size() > limit_size) {

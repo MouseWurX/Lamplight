@@ -2092,9 +2092,17 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 
 ### 0557-guppi-repeat, 0559-guppi-repeat-on: GUPPI puts the repeat guesser beside Qwen 4's MTP head (on)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, right after the block that turns MTP on, before anything is measured.
-- **Key:** `LLAMA_GUPPI_REPEAT` (on; 0 turns it off). When the plan turns MTP off (0342), the repeat guesser goes with it.
+- **Key:** `LLAMA_GUPPI_REPEAT` (on; 0 turns it off). It comes on when nothing or only `draft-mtp` was asked for (0577: the `none` that `--spec-type` leaves in front of the list doesn't count). When the plan turns MTP off (0342), the repeat guesser goes with it.
+- **With `LLAMA_SPEC_GATE` (0034):** a pause stops every guesser, this one too, so text that repeats during a pause is written word by word. The repeat guesser weighs its own rounds and needs no gate. Tiny Qwen 4 with a gate of 0.3 and a draft length of 1: 188 guessed words kept, 249 without the gate.
 - **RAM (0575 guppi-repeat-ram):** `repeat_mib` (`LLAMA_GUPPI_REPEAT_RAM_MIB`, 512) comes off `ram_avail` right after free RAM is read, so everything that places by RAM sees it; `ram_whole` is the free RAM without it (0520 uses that). `repeat_off()` drops the guesser and gives the RAM back: before the measure with no card, else in the experts-in-RAM block before 0341, which measures again after. Anything new that reads free RAM in `guppi_plan_load` should use `ram_avail`.
 - **Tests:** `lamplight/tests/spec-suffix.py` (GUPPI rows), `lamplight/tests/guppi-mtp.py` (RAM).
+
+### 0576-guppi-chats-line: saved chats keep GUPPI's free RAM (on with GUPPI)
+- **Where:** `tools/server/server-task.{h,cpp}` `server_prompt_cache::ram_line_mib`, `keep_line()` (reads free RAM again after each entry, because entries can share checkpoints), called in `update()` after 0121's floor; `tools/server/server-context.cpp` `guppi_start` sets the line, `guppi_tick` calls `keep_line(256)` before it reads free RAM, so chats go before the experts give RAM back.
+- **Key:** `LLAMA_GUPPI_CHATS_LINE` (on; 0 off).
+- **Not covered:** checkpoints of the chats in the slots (up to `--ctx-checkpoints` each) aren't saved chats and stay.
+- **Relies on:** `update()` running after a save and the load that follows it, so the chat about to be loaded isn't the one that goes.
+- **Tests:** `lamplight/tests/prompt-cache.py` 4a.
 
 ### 0558-rs-replay-state: a saved chat state carries only the pending rows in use (on with `LLAMA_RS_REPLAY=1`)
 - **Upstream files:** `src/llama-memory-recurrent.{h,cpp}`.

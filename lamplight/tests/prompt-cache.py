@@ -76,7 +76,7 @@ def slot(action, name):
 rng = np.random.default_rng(7)
 def words(n):  # token ids of plain words, so every brain reads them the same
     return [int(x) for x in rng.integers(300, 20000, n)]
-A = words(1500); B = words(1200); Q = words(40)
+A = words(1500); B = words(1200); Q = words(40); C = words(900)
 
 for name, model in brains.items():
     print(f'--- {name}', flush=True)
@@ -145,6 +145,21 @@ for name, model in brains.items():
     stop(p)
     check(f'{name}: 0121 with the floor off keeps it as upstream does', same(got, ref) and got['read'] == ref['read'], f"read {got['read']}")
 
+    # 4a. 0576: under GUPPI's free line the oldest saved chat goes and the newest stays; the hard floor (0121) is far off here
+    line = {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_RAM_FREE_MIB': '1000', 'LLAMA_PROMPT_CACHE_TEST_AVAIL_MIB': '1000', 'LLAMA_MOE_RAM_FLOOR_MIB': '10'}
+    for what, env in (('on', line), ('off', {**line, 'LLAMA_GUPPI_CHATS_LINE': '0'})):
+        p = start(model, env=env, log=f'{name}-line-{what}')
+        gen(A); b1 = gen(B); gen(C)
+        back_b = gen(B + b1['tokens'] + Q)
+        back_a = gen(a2_prompt)
+        stop(p)
+        logtxt = open(os.path.join(WORK, f'{name}-line-{what}.log'), errors='replace').read()
+        check(f'{name}: 0576 {what}: the chat just left comes back without reading it again', back_b['read'] <= len(b1['tokens']) + len(Q) + 1, f"read {back_b['read']}")
+        if what == 'on':
+            check(f'{name}: 0576 on: the older one left RAM and is read again', 'saved chats leaves RAM' in logtxt and back_a['read'] == len(a2_prompt), f"read {back_a['read']}")
+        else:
+            check(f'{name}: 0576 off: the older one is kept', 'saved chats leaves RAM' not in logtxt and back_a['read'] == ref['read'], f"read {back_a['read']}")
+
     # 4b. 0278: POST /context {"cache_ram_mib": N} sizes the RAM cache live, the brain kept loaded
     p = start(model, log=f'{name}-live')
     gen(A); gen(B)
@@ -178,7 +193,7 @@ for name, model in brains.items():
     check(f'{name}: after a refused file the chat is read whole, with a fresh engine\'s tokens', got['read'] == len(a2_prompt) and same(got, cold), f"read {got['read']}")
 
     # 6. another chat-memory type (f32 keys) refuses a file saved with f16 keys
-    p = start(model, extra=('-ctk', 'f32'), log=f'{name}-f32')
+    p = start(model, extra=('-ctk', 'f32'), env={'LLAMA_GUPPI': '0'}, log=f'{name}-f32')  # GUPPI (on since 0324) picks the type itself
     r = slot('restore', 'a.bin')
     stop(p)
     check(f'{name}: a file from another chat-memory type is refused', r.get('_status', 200) >= 400 or r.get('n_restored', 0) == 0, json.dumps(r)[:200])

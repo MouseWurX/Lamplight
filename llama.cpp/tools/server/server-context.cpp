@@ -1950,6 +1950,7 @@ private:
     json guppi_tick() {
         guppi_live_in in;
         in.now_ms        = ggml_time_us()/1000;
+        const int chats_left = prompt_cache ? prompt_cache->keep_line(256) : 0; // Lamplight 0576: before the experts give RAM back
         in.ram_avail_mib = guppi_ram_free_mib();
         in.card_free_mib = guppi_card_free_mib();
         const llama_warm_pin wp = llama_model_warm_pin(model_tgt, 0);
@@ -1982,6 +1983,9 @@ private:
         }
         const guppi_live_out out = gup.tick(in);
         json did = json::object();
+        if (chats_left > 0) {
+            did["saved_chats_left"] = chats_left;
+        }
         {
             // strain drops the step tuner to the tiny step for a while (heat, the card's edge, a spill)
             llama_live_guard_state st = {};
@@ -2235,6 +2239,12 @@ private:
             return;
         }
         gup.init_from_env();
+        // Lamplight 0576 guppi-chats-line: saved chats keep GUPPI's free RAM too, not only the 512 MiB floor of 0121
+        // (desktop 5070 Ti, Dec 26, four chats: 16 saved chats took free RAM to 1.2 GB). LLAMA_GUPPI_CHATS_LINE=0 off
+        if (const char * cl = getenv("LLAMA_GUPPI_CHATS_LINE"); prompt_cache && gup.ram_free_mib > 0 && (cl == nullptr || strcmp(cl, "0") != 0)) {
+            prompt_cache->ram_line_mib = gup.ram_free_mib;
+            SRV_INF("guppi: the oldest saved chats leave RAM while less than %.0f MiB is free (LLAMA_GUPPI_CHATS_LINE=0 off)\n", gup.ram_free_mib);
+        }
         if (const char * gm = getenv("LLAMA_GUPPI_GAME"); gm != nullptr && strcmp(gm, "cpu") == 0) {
             gup.game  = true;
             gup_pause = false;
