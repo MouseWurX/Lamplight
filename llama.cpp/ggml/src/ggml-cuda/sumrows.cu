@@ -21,6 +21,8 @@ static __global__ void sum_sqr_runs_f32(const char * __restrict__ x, char * __re
         const int64_t n_out, const int64_t ne1, const size_t nb01, const size_t nb02, const size_t nb1, const size_t nb2) {
     __shared__ float part[128];
 
+    ggml_cuda_pdl_sync(); // before the first read: a kernel launched so may start while the one before it still writes
+
     const int64_t block = blockIdx.x;
     const int     tid   = threadIdx.x;
     const int64_t g     = block % n_out;

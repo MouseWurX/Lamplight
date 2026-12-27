@@ -111,7 +111,7 @@ def run(label, model, args=(), env={}, modes=('mass', 'heads'), must=None, stop_
             hit = sum(len(x & y) for x, y in cells)/max(1, sum(len(x) for x, _ in cells))
             exact = off2 == on2 and off2 == off # the stops changed nothing here: the same picks in the same order
             pure = sum(x['e'] == y['e'] for x, y in zip(a, b))/max(1, len(a))
-            check(f'{name}: the picks of the old way ({hit:.4%} of them, {pure:.2%} of the tokens in the same order, stops {"changed nothing" if exact else "changed the odds"})', hit > (0.999 if exact else 0.95 if not GIVEN else 0.5))
+            check(f'{name}: the picks of the old way ({hit:.4%} of them, {pure:.2%} of the tokens in the same order, stops {"changed nothing" if exact else "changed the odds"})', hit > ((0.99 if GIVEN and m == 'heads' else 0.999) if exact else 0.95 if not GIVEN else 0.5)) # a real brain has heads that tie to rounding
             if m == 'mass' and 'plain' in modes: # the picks don't change with what else is kept
                 check(f'{name}: the picks of the plain trace', [r['e'] for r in tr['rows']] == [r['e'] for r in got[False, pname, 'plain'][2]['rows']])
             if m == 'mass':
@@ -122,14 +122,25 @@ def run(label, model, args=(), env={}, modes=('mass', 'heads'), must=None, stop_
                 g = gap(sa, sb); each = gap(sum(la, []), sum(lb, [])) if exact else 0
                 check(f'{name}: the masses of the old way (gap {g:.1e} a layer, {each:.1e} an expert)', len(sa) == len(sb) and min(sa) > 0 and (g < 2e-3 and each < 2e-2 if exact else g < 5e-2 or same < N))
             elif m != 'plain' or tr['kind'] == 'neurons':
-                g = gap(sum((r['a'] for r in a[:tr['n_prompt'] - 1]), []), sum((r['a'] for r in b[:tr['n_prompt'] - 1]), []))
+                n = len(a) if exact else tr['n_prompt'] - 1
+                g = gap(sum((r['a'] for r in a[:n]), []), sum((r['a'] for r in b[:n]), []))
                 check(f'{name}: the activity of the old way (gap {g:.1e})', max(a[0]['a']) > 0 and g < (2e-3 if exact else 0.5))
+
+def early(model):
+    # CUDA: a kernel that starts before the one it reads from has ended gives other numbers when nothing may start early
+    got = []
+    for env in ({}, {'GGML_CUDA_PDL': '0', 'GGML_CUDA_DISABLE_GRAPHS': '1'}):
+        p, _ = serve(model, ('-b', '1024', '-ub', '1024'), env, False)
+        try: got.append([ask(q, expert_trace=True, **MODES[m]) for q in (SHORT, LONG) for m in (('mass', 'heads') if EXPERTS else ('plain', 'heads'))])
+        finally: p.terminate(); p.wait()
+    check('model: the same numbers, every digit, when no kernel may start early', got[0] == got[1])
 
 if GIVEN:
     EXPERTS = 'mass' in os.environ.get('TRACE_MODES', 'mass')
     run('model', GIVEN, args=('-b', '1024', '-ub', '1024'), modes=os.environ.get('TRACE_MODES', 'mass,heads').split(','))
     if EXPERTS and DEV.startswith('Vulkan'):
         run('model, merged down projections', GIVEN, args=('-b', '1024', '-ub', '1024'), env={'GGML_VK_MOE_FUSE': '1'}, modes=('mass',))
+    if DEV.startswith('CUDA'): early(GIVEN)
     if EXPERTS and DEV.startswith('CUDA'):
         run('model, merged down projections', GIVEN, args=('-b', '1024', '-ub', '1024'), env={'GGML_CUDA_MOE_DOWN_SUM': '1'}, modes=('mass',))
 else:
