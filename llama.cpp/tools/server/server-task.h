@@ -823,6 +823,11 @@ struct server_prompt_cache {
     std::list<server_prompt_cache_state>::iterator drop(std::list<server_prompt_cache_state>::iterator it); // its file too
     bool   evict_oldest(); // the oldest entry in RAM goes to disk, or away; false when no entry holds RAM
     void   clear();        // every entry and file
+
+    // Lamplight 0576 (GUPPI): the free RAM saved chats leave alone, in MiB; 0 = only the floor of 0121. The oldest go while
+    // free RAM is more than `slack` MiB under it; the newest stays (the chat just left is the likeliest to come back).
+    double ram_line_mib = 0;
+    int    keep_line(double slack = 0); // how many left
 };
 
 // used exclusively by router mode

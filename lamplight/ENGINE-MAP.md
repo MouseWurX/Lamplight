@@ -2064,6 +2064,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **RAM (0575 guppi-repeat-ram):** `repeat_mib` (`LLAMA_GUPPI_REPEAT_RAM_MIB`, 512) comes off `ram_avail` right after free RAM is read, so everything that places by RAM sees it; `ram_whole` is the free RAM without it (0520 uses that). `repeat_off()` drops the guesser and gives the RAM back: before the measure with no card, else in the experts-in-RAM block before 0341, which measures again after. Anything new that reads free RAM in `guppi_plan_load` should use `ram_avail`.
 - **Tests:** `lamplight/tests/spec-suffix.py` (GUPPI rows), `lamplight/tests/guppi-mtp.py` (RAM).
 
+### 0576-guppi-chats-line: saved chats keep GUPPI's free RAM (on with GUPPI)
+- **Where:** `tools/server/server-task.{h,cpp}` `server_prompt_cache::ram_line_mib`, `keep_line()` (reads free RAM again after each entry, because entries can share checkpoints), called in `update()` after 0121's floor; `tools/server/server-context.cpp` `guppi_start` sets the line, `guppi_tick` calls `keep_line(256)` before it reads free RAM, so chats go before the experts give RAM back.
+- **Key:** `LLAMA_GUPPI_CHATS_LINE` (on; 0 off).
+- **Not covered:** checkpoints of the chats in the slots (up to `--ctx-checkpoints` each) aren't saved chats and stay.
+- **Relies on:** `update()` running after a save and the load that follows it, so the chat about to be loaded isn't the one that goes.
+- **Tests:** `lamplight/tests/prompt-cache.py` 4a.
+
 ### 0558-rs-replay-state: a saved chat state carries only the pending rows in use (on with `LLAMA_RS_REPLAY=1`)
 - **Upstream files:** `src/llama-memory-recurrent.{h,cpp}`.
 - **Hook:** `state_write()` hands over to `state_write_trim()` when `state_trim` is set (constructor: replay on, Qwen 3.5 / 3.5 MoE / Qwen 4, no householder steps, no tensor split over cards) and the copy isn't one kept on the card (`LLAMA_STATE_SEQ_FLAGS_ON_DEVICE`: its buffer would be made anew each time the size changes). `state_read_data()` hands over to `state_read_trim()` when the state says so (`STATE_TRIMMED` stands where `s_trans` does, so a build without 0558 turns the state down). `state_rows_trim()` lists the bytes of a row to keep.
