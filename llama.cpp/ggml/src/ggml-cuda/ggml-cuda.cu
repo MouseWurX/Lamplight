@@ -47,6 +47,7 @@
 #include "ggml-cuda/moe-weighted-reduction.cuh"
 #include "ggml-cuda/norm.cuh"
 #include "ggml-cuda/inkling2.cuh"
+#include "ggml-cuda/lora-b.cuh"
 #include "ggml-cuda/opt-step-adamw.cuh"
 #include "ggml-cuda/opt-step-sgd.cuh"
 #include "ggml-cuda/out-prod.cuh"
@@ -3343,6 +3344,45 @@ static bool ggml_cuda_exact_ids_split(const ggml_tensor * dst) {
         src1->ne[2] == dst->ne[2] && src1->ne[3] == 1 && ids->ne[1] == dst->ne[2];
 }
 
+// Lamplight 0598 lora-expert-products: a LoRA on the experts has a table per expert that is tiny on one side (its rank). MMF wants
+// both sides in whole blocks, so on NVIDIA cards such a product took the fallback below: read the picks back to the host, then one
+// small product per picked expert, and no CUDA graph for the whole split. GGML_CUDA_LORA_EXPERTS=0 turns the way round it off.
+enum ggml_cuda_lora_id_path {
+    GGML_CUDA_LORA_ID_NONE,
+    GGML_CUDA_LORA_ID_A, // few rows:    mul_mat_vec_f with ids, for any number of tokens
+    GGML_CUDA_LORA_ID_B, // few columns: ggml_cuda_op_lora_b
+};
+
+static ggml_cuda_lora_id_path ggml_cuda_get_lora_id_path(const ggml_tensor * dst) {
+    static const bool on = ggml_cuda_env_int("GGML_CUDA_LORA_EXPERTS", 1) != 0;
+    const ggml_tensor * src0 = dst->src[0];
+    const ggml_tensor * src1 = dst->src[1];
+    const ggml_tensor * ids  = dst->src[2];
+
+    if (!on || src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) {
+        return GGML_CUDA_LORA_ID_NONE;
+    }
+    if (ggml_cuda_lora_b_supported(dst)) {
+        return GGML_CUDA_LORA_ID_B;
+    }
+
+    if (src0->type != GGML_TYPE_F32 && src0->type != GGML_TYPE_F16 && src0->type != GGML_TYPE_BF16) {
+        return GGML_CUDA_LORA_ID_NONE;
+    }
+    const size_t ts = ggml_type_size(src0->type);
+    if (src0->ne[1] > MMVF_MAX_ROWS_ANY_BATCH || src0->ne[0] % 2 != 0 || src0->ne[3] != 1 || src1->ne[3] != 1 || dst->ne[2] > UINT16_MAX ||
+            src0->nb[0] != ts || src1->nb[0] != sizeof(float) || ids->nb[0] != sizeof(int32_t)) {
+        return GGML_CUDA_LORA_ID_NONE;
+    }
+    // the kernel reads pairs
+    for (int i = 1; i < 3; ++i) {
+        if (src0->nb[i] % (2*ts) != 0 || src1->nb[i] % (2*sizeof(float)) != 0) {
+            return GGML_CUDA_LORA_ID_NONE;
+        }
+    }
+    return GGML_CUDA_LORA_ID_A;
+}
+
 // returns true when ggml_cuda_mul_mat_id takes the fallback path that requires stream synchronization
 // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
 static bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int cc) {
@@ -3386,7 +3426,7 @@ static bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int c
         return false;
     }
 
-    return true;
+    return ggml_cuda_get_lora_id_path(dst) == GGML_CUDA_LORA_ID_NONE; // Lamplight 0598
 }
 
 static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
@@ -3463,6 +3503,17 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
         if (ggml_cuda_should_use_mmf(src0->type, cc, warp_size, src0->ne, src0->nb, src1->ne[2], /*mul_mat_id=*/true)) {
             ggml_cuda_mul_mat_f(ctx, src0, src1, ids, dst);
             return;
+        }
+
+        switch (ggml_cuda_get_lora_id_path(dst)) { // Lamplight 0598
+            case GGML_CUDA_LORA_ID_A:
+                ggml_cuda_mul_mat_vec_f(ctx, src0, src1, ids, dst);
+                return;
+            case GGML_CUDA_LORA_ID_B:
+                ggml_cuda_op_lora_b(ctx, dst, /*tail =*/ nullptr);
+                return;
+            case GGML_CUDA_LORA_ID_NONE:
+                break;
         }
     }
 
@@ -6578,10 +6629,92 @@ static int ggml_cuda_try_fuse_moe_down_sum(ggml_backend_cuda_context * cuda_ctx,
     return match.node_count;
 }
 
+// Lamplight 0599 lora-tail: the end of a LoRA's part of a product, B -> SCALE -> [MUL by the own-picks mask, 0326] -> ADD, in one
+// kernel. Same numbers as the separate kernels. GGML_CUDA_LORA_TAIL=0 turns it off.
+static int ggml_cuda_try_fuse_lora_tail(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    static const bool on = ggml_cuda_env_int("GGML_CUDA_LORA_TAIL", 1) != 0;
+
+    ggml_tensor * mm = cgraph->nodes[i];
+    if (!on || (mm->op != GGML_OP_MUL_MAT && mm->op != GGML_OP_MUL_MAT_ID) || i + 2 >= cgraph->n_nodes ||
+            cgraph->nodes[i + 1]->op != GGML_OP_SCALE || !ggml_cuda_lora_b_supported(mm) || ggml_cuda_exact_unfused(mm)) {
+        return 0;
+    }
+
+    const int     cc        = ggml_cuda_info().devices[cuda_ctx->device].cc;
+    const int     warp_size = ggml_cuda_info().devices[cuda_ctx->device].warp_size;
+    const int64_t n_cols    = mm->op == GGML_OP_MUL_MAT_ID ? mm->src[1]->ne[2] : mm->src[1]->ne[1];
+    if (mm->op == GGML_OP_MUL_MAT_ID) {
+        // an expert product that MMF takes stays there
+        if (ggml_cuda_get_lora_id_path(mm) != GGML_CUDA_LORA_ID_B ||
+                ggml_cuda_should_use_mmf(mm->src[0]->type, cc, warp_size, mm->src[0]->ne, mm->src[0]->nb, n_cols, /*mul_mat_id =*/ true)) {
+            return 0;
+        }
+    } else if (!ggml_cuda_should_use_mmvf(mm->src[0], cc, warp_size, n_cols)) {
+        return 0; // cuBLAS or MMF add up in an order of their own
+    }
+
+    const bool has_mask = cgraph->nodes[i + 2]->op == GGML_OP_MUL;
+    const int  n        = has_mask ? 4 : 3;
+    const int  out      = i + n - 1;
+    const ggml_op ops[] = { mm->op, GGML_OP_SCALE, has_mask ? GGML_OP_MUL : GGML_OP_ADD, GGML_OP_ADD };
+    if (!ggml_can_fuse_subgraph(cgraph, i, n, ops, &out, 1)) {
+        return 0;
+    }
+
+    const ggml_tensor * scale = cgraph->nodes[i + 1];
+    ggml_tensor       * add   = cgraph->nodes[out];
+    if (scale->src[0] != mm || ggml_get_op_params_f32(scale, 1) != 0.0f) {
+        return 0;
+    }
+
+    ggml_cuda_lora_tail tail;
+    tail.scale = ggml_get_op_params_f32(scale, 0);
+    tail.dst   = add;
+
+    const ggml_tensor * delta = scale;
+    if (has_mask) {
+        const ggml_tensor * mul = cgraph->nodes[i + 2];
+        tail.mask = mul->src[1];
+        if (mul->src[0] != scale || tail.mask->type != GGML_TYPE_F32 || tail.mask->ne[0] != 1 || tail.mask->ne[1] != mm->ne[1] ||
+                tail.mask->ne[2] != mm->ne[2] || tail.mask->ne[3] != 1) {
+            return 0;
+        }
+        delta = mul;
+    }
+    tail.base = add->src[0];
+    if (add->src[1] != delta || tail.base == delta || tail.base->type != GGML_TYPE_F32 || add->type != GGML_TYPE_F32 ||
+            !ggml_are_same_shape(tail.base, mm) || !ggml_are_same_shape(add, mm) || !ggml_is_contiguous_rows(tail.base) || !ggml_is_contiguous_rows(add)) {
+        return 0;
+    }
+
+    // the kernel writes while it reads: only the sum may sit where its own base sits
+    const auto overlap = [](const ggml_tensor * a, const ggml_tensor * b) {
+        const char * a0 = (const char *) a->data;
+        const char * b0 = (const char *) b->data;
+        return a0 < b0 + ggml_nbytes(b) && b0 < a0 + ggml_nbytes(a);
+    };
+    if ((overlap(add, tail.base) && (add->data != tail.base->data || !ggml_are_same_stride(add, tail.base))) || overlap(add, mm->src[1]) ||
+            (mm->op == GGML_OP_MUL_MAT_ID && overlap(add, mm->src[2])) || (tail.mask != nullptr && overlap(add, tail.mask))) {
+        return 0;
+    }
+
+    static std::once_flag noted[2];
+    std::call_once(noted[mm->op == GGML_OP_MUL_MAT_ID], [&] {
+        GGML_LOG_INFO("Lamplight 0599 lora-tail: a LoRA's %s end in one kernel (%s, rank %d, %s)\n", mm->op == GGML_OP_MUL_MAT_ID ? "expert" : "plain",
+                mm->src[0]->name, (int) mm->src[0]->ne[0], ggml_type_name(mm->src[0]->type));
+    });
+    ggml_cuda_op_lora_b(*cuda_ctx, mm, &tail);
+    return n - 1;
+}
+
 static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
 
     if (ggml_cuda_fusion_disabled()) {
         return 0;
+    }
+
+    if (int n = ggml_cuda_try_fuse_lora_tail(cuda_ctx, cgraph, i)) {
+        return n;
     }
 
 #ifdef GGML_CUDA_FLYX

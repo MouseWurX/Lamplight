@@ -29,6 +29,7 @@ struct vk_mat_vec_push_constants {
     uint32_t ne12;
     uint32_t broadcast2;
     uint32_t broadcast3;
+    float    lora_scale; // Lamplight 0600
 };
 
 struct vk_mat_vec_p021_push_constants {
@@ -79,6 +80,7 @@ struct vk_mat_vec_id_push_constants {
     uint32_t ne11;
     uint32_t expert_i1;
     uint32_t ids_row_offset;
+    float    lora_scale; // Lamplight 0600
 };
 
 struct vk_flash_attn_push_constants {

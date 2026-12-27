@@ -1305,6 +1305,11 @@ typedef std::vector<vk_submission> vk_sequence;
 
 #define MAT_VEC_FUSION_FLAGS_SCALE1 0x8
 
+// Lamplight 0600: the end of a LoRA's part, base (fuse0) + scale*result [*mask (fuse1), expert products only]
+#define MAT_VEC_FUSION_FLAGS_LORA 0x10
+
+#define MAT_VEC_FUSION_FLAGS_LORA_MASK 0x20
+
 struct vk_staging_memcpy {
     vk_staging_memcpy(void * _dst, const void * _src, size_t _n) : dst(_dst), src(_src), n(_n) {}
 
