@@ -82,6 +82,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `tests/test-llama-archs.cpp` (0507): the Dory 2.0 rows name keys with `llama_arch_kv_name`, not `LLM_KV` (not exported from the Windows `llama.dll`).
 - `src/llama-context.cpp` `memory_breakdown`, `src/llama-model.{h,cpp}` `can_output_sign`, `output_sign_size` (0478): a measuring load counts the MTP guesser's hidden rows and 1-bit head.
 - `src/llama-memory-recurrent.{h,cpp}` `prepare`, `src/llama-memory-hybrid{,-iswa,-idx}.cpp` `init_batch` (0477): a step is cut again with one chat per part when a chat would lose its rollback snapshots.
+- `src/llama-memory-recurrent.{h,cpp}` `state_write_trim`, `state_read_trim`, `state_rows_trim` (0558): a saved chat state carries only the pending rows in use.
 - `src/models/gemma4.cpp` (0469): no row pruning before the KV-shared layers when the mask is positions (0026); test `lamplight/tests/gemma4-prune-mask-pos.sh`.
 - `src/models/qwen4exp.cpp`, `src/models/models.h`, `src/llama-model.{h,cpp}`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py/gguf/{constants,gguf_writer}.py`, `conversion/qwen4exp.py` (0331): qwen4exp's second hash head `ple2` (keys `qwen4exp.ple2.*`, tensors `ple2_rows`, `ple2_token_mask`, `blk.N.ple2_proj`, `blk.N.ple2_gate`); off unless the file has it.
 - `src/models/qwen4exp.cpp` (`build_ple2_add`, the layer loop), `src/models/models.h`, `src/llama-hparams.h`, `src/llama-arch.{h,cpp}`, `gguf-py`, `conversion/qwen4exp.py` (0333): `qwen4exp.ple2.layers`, the second head on many layers.

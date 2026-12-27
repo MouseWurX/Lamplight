@@ -2015,6 +2015,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Key:** `LLAMA_GUPPI_REPEAT=1`. When the plan turns MTP off (0342), the repeat guesser goes with it.
 - **Tests:** `lamplight/tests/spec-suffix.py` (GUPPI row).
 
+### 0558-rs-replay-state: a saved chat state carries only the pending rows in use (on with `LLAMA_RS_REPLAY=1`)
+- **Upstream files:** `src/llama-memory-recurrent.{h,cpp}`.
+- **Hook:** `state_write()` hands over to `state_write_trim()` when `state_trim` is set (constructor: replay on, Qwen 3.5 / 3.5 MoE / Qwen 4, no householder steps, no tensor split over cards) and the copy isn't one kept on the card (`LLAMA_STATE_SEQ_FLAGS_ON_DEVICE`: its buffer would be made anew each time the size changes). `state_read_data()` hands over to `state_read_trim()` when the state says so (`STATE_TRIMMED` stands where `s_trans` does, so a build without 0558 turns the state down). `state_rows_trim()` lists the bytes of a row to keep.
+- **Relies on:** the rows' layout of 0130: r and p are [window | pending], spk and spv [pending], spgb [gates | betas], columns last. A tree round's path (`rs_path`, 0260) is saved in replay order, so the loaded rows are a plain run.
+- **Why:** 15 guesses a round (0556) make 16 pending rows, 27 MiB a state on Qwen 4 35B; the server keeps two states for each cached prompt.
+- **Re-check on rebase:** a new recurrent tensor in a cell, or another order of the pending rows (`build_conv_state_replay`, `build_recurrent_attn_replay`), has to go into `state_rows_trim()`; `rs-replay-state.py` fails if it doesn't.
+- **Tests:** `lamplight/tests/rs-replay-state.py` (tiny Qwen 4 and Qwen 3.5 MoE, processor: whole states and checkpoints with 0 to 16 pending rows go on with the same numbers to the last bit). RAM saved on a real brain: unproven in our lab, as we have yet to test.
+
 ### 0503-step-squeeze: the reading step halves at load when it would take over half of the expert cache
 - **Where:** `src/llama-context.cpp` `sched_reserve`, the 0072 fill check (`measure_fill`, `cut_of`, `moe_cache->memory_breakdown()` for the real cache size; sets `cparams.n_ubatch` and `n_tokens`); `tools/server/server-guppi.cpp` after the 0422/0425 own-step note (sets `LLAMA_MOE_CACHE_FILL_HALVE_STEP=1`).
 - **Key:** `LLAMA_GUPPI_STEP_SQUEEZE` (0 off, 1 any backend; default CUDA only); engine `LLAMA_MOE_CACHE_FILL_HALVE_STEP`. Not with `LLAMA_MOE_CACHE_FILL_STEP`.
