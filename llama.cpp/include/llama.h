@@ -1264,6 +1264,27 @@ extern "C" {
     // without experts or with nothing kept, -1 when the picks couldn't be kept); *ids stays valid until the next
     // decode or clear.
     LLAMA_API int32_t llama_get_kept_expert_ids(struct llama_context * ctx, int32_t il, const int32_t ** ids, int32_t * k);
+
+    // Lamplight 0551 trace-whole: the same, for more than the picks. The card works out the small numbers itself, in the graph
+    // of the step, and they are kept and copied out like the picks: no eval callback, nothing stops, the same words.
+    enum llama_keep_trace {
+        LLAMA_KEEP_TRACE_NONE    = 0,
+        LLAMA_KEEP_TRACE_EXPERTS = 1, // as llama_set_keep_expert_ids(true)
+        LLAMA_KEEP_TRACE_MASS    = 2, // the picks, and for each pick the router's weight times the size (L2 norm) of its output
+        LLAMA_KEEP_TRACE_NEURONS = 3, // the busiest groups of neighbouring hidden neurons, and how hard the layer worked
+        LLAMA_KEEP_TRACE_HEADS   = 4, // the busiest attention heads, and how hard the layer worked
+    };
+    // Returns false when there is no room for it; the context then keeps nothing.
+    LLAMA_API bool llama_set_keep_trace(struct llama_context * ctx, enum llama_keep_trace what);
+
+    // The picks (experts, neuron groups or heads, busiest first) are read with llama_get_kept_expert_ids. This gives the
+    // numbers that go with them: with MASS k for each token, in the order of its picks; with NEURONS and HEADS one for each
+    // token, the mean square of the whole layer. Returns the number of tokens: 0 where the brain has no such numbers.
+    LLAMA_API int32_t llama_get_kept_trace_values(struct llama_context * ctx, int32_t il, const float ** values, int32_t * k);
+    // with NEURONS and HEADS: the values a layer has for a token, and the groups they are cut into (the widest layer's)
+    LLAMA_API void    llama_get_kept_trace_shape(struct llama_context * ctx, int32_t * n_width, int32_t * n_group);
+
+    // clears the values too
     LLAMA_API void    llama_clear_kept_expert_ids(struct llama_context * ctx);
 
     // Lamplight: copy n tensors of the step being computed (from inside an eval callback) to host memory, queued

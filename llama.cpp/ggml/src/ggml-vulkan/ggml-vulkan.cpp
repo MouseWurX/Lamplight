@@ -4265,6 +4265,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_argmax_f32, "argmax_f32", argmax_f32_len, argmax_f32_data, "main", 2, sizeof(vk_op_push_constants), {1, 1, 1}, { device->subgroup_size }, 1);
 
     ggml_vk_create_pipeline(device, device->pipeline_sum_rows_f32, "sum_rows_f32", sum_rows_f32_len, sum_rows_f32_data, "main", 2, sizeof(vk_op_sum_rows_push_constants), {1, 1, 1}, { device->subgroup_size }, 1, true);
+    ggml_vk_create_pipeline(device, device->pipeline_sum_sqr_runs_f32, "sum_sqr_runs_f32", sum_sqr_runs_f32_len, sum_sqr_runs_f32_data, "main", 2, sizeof(vk_op_sum_rows_push_constants), {1, 1, 1}, { device->subgroup_size }, 1, true);
     ggml_vk_create_pipeline(device, device->pipeline_sum_rows_short_f32, "sum_rows_short_f32", sum_rows_short_f32_len, sum_rows_short_f32_data, "main", 2, sizeof(vk_op_sum_rows_push_constants), {256, 1, 1}, { 256 }, 1, true);
     ggml_vk_create_pipeline(device, device->pipeline_cross_entropy_loss_f32, "cross_entropy_loss_f32", cross_entropy_loss_f32_len, cross_entropy_loss_f32_data, "main", 3, sizeof(vk_op_push_constants), {1, 1, 1}, { device->subgroup_size }, 1);
     ggml_vk_create_pipeline(device, device->pipeline_cross_entropy_loss_f32_wg512, "cross_entropy_loss_f32_wg512", cross_entropy_loss_f32_len, cross_entropy_loss_f32_data, "main", 3, sizeof(vk_op_push_constants), {1, 1, 1}, { 512 }, 1);
@@ -11699,6 +11700,9 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
     case GGML_OP_SUM_ROWS:
     case GGML_OP_MEAN:
         if (src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+            if (op == GGML_OP_SUM_ROWS && ggml_get_op_params_i32(dst, 0) != 0) { // Lamplight 0551: ggml_sum_sqr_runs
+                return ctx->device->pipeline_sum_sqr_runs_f32;
+            }
             if (op != GGML_OP_SUM && src0->ne[0] <= 8) {
                 return ctx->device->pipeline_sum_rows_short_f32;
             }
@@ -12100,7 +12104,8 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
     case GGML_OP_MEAN:
     case GGML_OP_ARGMAX:
         {
-            const uint32_t nr = ggml_nrows(src0);
+            const bool     runs = op == GGML_OP_SUM_ROWS && ggml_get_op_params_i32(dst, 0) != 0; // Lamplight 0551
+            const uint32_t nr   = runs ? ggml_nelements(dst) : ggml_nrows(src0);
             if (nr > 262144) {
                 elements = { 512, 512, CEIL_DIV(nr, 262144) };
             } else if (nr > 512) {
@@ -15000,6 +15005,10 @@ void ggml_vk_sum(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_t
 
 void ggml_vk_sum_rows(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, ggml_tensor * dst) {
     vk_op_sum_rows_push_constants p = vk_op_sum_rows_push_constants_init(src0, dst, src0->ne[0]);
+    if (const int32_t n_run = ggml_get_op_params_i32(dst, 0); n_run != 0) { // Lamplight 0551: see sum_sqr_runs.comp
+        p.ne03 = (uint32_t) n_run;
+        p.nb13 = (uint32_t) dst->ne[0];
+    }
     ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_SUM_ROWS, p);
 }
 

@@ -72,7 +72,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (17)
 - [Brain families and file types](#brain-families-and-file-types) (36)
-- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (26)
+- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (29)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (90)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (26)
 - [Server and API](#server-and-api) (62)
@@ -194,6 +194,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0413 mtp-trees | trees of guesses from an MTP head, likeliest branches first, learned as it goes (off unless LLAMA_SPEC_TREE) | `LLAMA_SPEC_TREE=<guesses>`, `LLAMA_RS_REPLAY=1`, `LLAMA_TREE_GDN=1`, `LLAMA_MTP_TREE=BEAM`, `LLAMA_SPEC_TREE` +4 | off | - | all | card | FLYX | next only |
 | 0414 server-tree-slots | every writing chat gets a guess tree, checked in one batch beside prompts (off unless LLAMA_SPEC_TREE) | `LLAMA_SPEC_TREE` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0415 tree-min-worth | guesses worth less than LLAMA_SPEC_TREE_MIN stay out of an MTP tree (off) | `LLAMA_SPEC_TREE_MIN=0..1`, `LLAMA_SPEC_TREE`, `--spec-draft-p-min` | off | - | all | card | Lamplight | next only |
+| 0556 spec-suffix | the repeat guesser: guesses from all text read or written since the server started, beside MTP | `--spec-type ngram-suffix`, `LLAMA_SPEC_SUFFIX_N_MAX`, `LLAMA_SPEC_SUFFIX_COST=row,step`, `LLAMA_SPEC_SUFFIX_TOKENS` | on with GUPPI (0559) | - | all | card | idea: Arctic Inference (Apache-2.0) | next only |
+| 0557 guppi-repeat | GUPPI puts the repeat guesser beside Qwen 4's MTP head (on since 0559) | `LLAMA_GUPPI_REPEAT=0` turns it off | on with GUPPI | - | all | card | Lamplight | next only |
+| 0558 rs-replay-state | saved chat states carry only the delta nets' pending rows in use, so guessing far ahead costs less RAM | - | on with `LLAMA_RS_REPLAY=1` | lossless | all | card | Lamplight | next only |
 | 0465 dflash-attn-tap | DFlash drafts that read the attention's input (qwen4exp) | - | ? | - | all | not on a card yet | upstream #33695, #34791, #29286 | next only |
 | 0482 dflash-tensor-split | DFlash2, DSpark and LiLiCorr guessers with split mode tensor (on, a fix) | `GGML_ASSERT`, `GGML_BACKEND_SPLIT_AXIS_0`, `--split-mode` | on | - | all | card | upstream #28777, #27819, #27858 | next only |
 | 0483 draft-one-card | a guesser on one card or on the processor beside a split target (on, fixes) | `--split-mode` | on | - | all | tests only (no card noted) | upstream #35226, #35642, #34901 | next only |
@@ -393,17 +396,14 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0536 fill-slow-scratch | the filled cache leaves the scratch of experts without a fast batch kernel | `LLAMA_MOE_CACHE_FILL_SCRATCH=0` | on (CUDA, with the filled cache) | - | CUDA | not on a card yet | Lamplight | next only |
 | 0537 guppi-guesser-share | no guesser file when most experts can't be on the card | `LLAMA_GUPPI_GUESSER_RAM_SHARE=0` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
 | 0547 guppi-drive-cpu-share | no processor share of the expert misses beside the drive tier | `LLAMA_GUPPI_DRIVE_CPU_SHARE=1` | on (GUPPI) | - | all | not on a card yet | Lamplight | next only |
-<<<<<<< HEAD
+| 0570 ckpt-fork | a resume point where a prompt parts from the last one, so later questions don't read the shared part again | `LLAMA_CKPT_FORK=1` | off | - | all | npc (5070 Ti, CUDA): 0.2 s sooner on Qwen 4, a few words change | Lamplight | next only |
 | 0571 guppi-vk-home | GUPPI turns 0572 on | `LLAMA_GUPPI_VK_HOME=0` | on with GUPPI | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
 | 0572 vk-home-check | Vulkan: notices card memory that Windows put into the PC's RAM and gets other card memory for it; GUPPI makes the context again if that fails | `GGML_VK_HOME_CHECK=1` | off (0571 sets it) | - | Vulkan | npc (5070 Ti): reads 142-156 against 57-113 tok/s, same words | Lamplight | next only |
-| 0570 ckpt-fork | a resume point where a prompt parts from the last one, so later questions don't read the shared part again | `LLAMA_CKPT_FORK=1` | off | - | all | not on a card yet | Lamplight | next only |
-| 0574 moe-drive-trim | experts read through the memory map don't stay in RAM twice, so the RAM cache keeps its size | `LLAMA_MOE_DRIVE_TRIM=1` | off | - | all | not on a card yet | Lamplight | next only |
-=======
-| 0570 ckpt-fork | a resume point where a prompt parts from the last one, so later questions don't read the shared part again | `LLAMA_CKPT_FORK=1` | off | - | all | npc (5070 Ti, CUDA): 0.2 s sooner on Qwen 4, a few words change | Lamplight | next only |
 | 0574 moe-drive-trim | experts read through the memory map don't stay in RAM twice, so the RAM cache keeps its size | `LLAMA_MOE_DRIVE_TRIM=1` | off | - | all | npc (5070 Ti, CUDA): same words, level on Nano | Lamplight | next only |
->>>>>>> origin/lamplight
+| 0575 guppi-repeat-ram | GUPPI's plan keeps RAM for the repeat guesser, and leaves it out where the experts need that RAM | `LLAMA_GUPPI_REPEAT_RAM_MIB=512` | on with GUPPI | - | all | room measured on npc (5070 Ti); the plan in tests only | Lamplight | next only |
 | 0549 eval-tap | data for squeezing and tuning collected without stopping the run | `LLAMA_COLLECT=stop`, `LLAMA_EVAL_TAP_MIB` | on (the collecting tools) | - | all | card | Lamplight | next only |
 | 0550 nemotron-l-out | control vectors and hidden states on every Nemotron-H layer | - | on (a fix) | - | all | not on a card yet | Lamplight | next only |
+| 0551 trace-whole | expert mass, neurons and heads in the live trace without stopping the card | `LLAMA_EXPERT_TRACE=stop` | on request (request field) | - | all | card | Lamplight | next only |
 | 0561 android-build | builds for an Android phone's processor | - | no engine change | - | CPU (arm64) | arm64 server, not a phone | Lamplight | next only |
 | 0562 iphone-build | builds for an iPhone | - | no engine change | - | CPU, Metal | Mac processor, not Metal, not a phone | Lamplight | next only |
 | 0528 guppi-focus | GUPPI turns 0527 on with Turbo when the drive tier is on | `LLAMA_GUPPI_FOCUS=1`, `LLAMA_GUPPI_TURBO=1` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |

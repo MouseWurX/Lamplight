@@ -1541,11 +1541,39 @@ static void ggml_compute_forward_sum_rows_f32(
     }
 }
 
+// Lamplight 0551: ggml_sum_sqr_runs
+static void ggml_compute_forward_sum_sqr_runs(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    const ggml_tensor * src0 = dst->src[0];
+
+    const int64_t n_run = ggml_get_op_params_i32(dst, 0);
+    const int64_t n     = src0->ne[0];
+    const int64_t nr    = src0->ne[1]*src0->ne[2];
+
+    GGML_ASSERT(src0->type == GGML_TYPE_F32 && src0->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float));
+
+    for (int64_t ir = nr*params->ith/params->nth; ir < nr*(params->ith + 1)/params->nth; ir++) {
+        const int64_t i1 = ir % src0->ne[1], i2 = ir / src0->ne[1];
+        const float * x = (const float *) ((const char *) src0->data + i1*src0->nb[1] + i2*src0->nb[2]);
+        float       * y = (float *) ((char *) dst->data + i1*dst->nb[1] + i2*dst->nb[2]);
+        for (int64_t g = 0; g < dst->ne[0]; g++) {
+            const int64_t b = g*n_run;
+            ggml_vec_dot_f32((int) std::min(n_run, n - b), y + g, 0, x + b, 0, x + b, 0, 1);
+        }
+    }
+}
+
 void ggml_compute_forward_sum_rows(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
 
     const ggml_tensor * src0 = dst->src[0];
+
+    if (ggml_get_op_params_i32(dst, 0) != 0) {
+        ggml_compute_forward_sum_sqr_runs(params, dst);
+        return;
+    }
 
     switch (src0->type) {
         case GGML_TYPE_F32:
