@@ -2182,15 +2182,24 @@ void guppi_plan_load(common_params & p) {
                     notes.push_back("LLAMA_LOAD_STREAM=1: the card's weights are read past the mapped view, so they don't stay in RAM "
                                     "(LLAMA_GUPPI_LOAD_STREAM=0 off)");
                 }
-                // Lamplight 0578: nothing reads experts through the memory map behind the drive tier's back (npc trim2, Dec 27,
-                // DeepSeek V4.1 Flash on a 32 GB desktop: the prompt's first 27 tokens ran on the processor, through the map,
-                // for 44 s, and cost the RAM cache 6.8 GB). The map's pages go back (0574), small steps run on the card, a
-                // prompt isn't cut for a few tokens, and the RAM cache takes free RAM back sooner. Off until a card run
-                if (env_on("LLAMA_GUPPI_DRIVE_TRIM")) {
+                // Lamplight 0578: experts read through the memory map don't stay in RAM twice (0574), a prompt isn't cut for a few
+                // tokens (that small step ran on the processor, through the map), and the RAM cache takes free RAM back sooner.
+                // Lamplight 0594: on by itself on CUDA cards (npc trim3, Dec 27, DeepSeek V4.1 Flash on a 32 GB desktop, off/on
+                // twice: writes 1.3 -> 1.9 and 1.7 -> 2.0 tok/s, the RAM cache ends at 11 to 13 GB instead of under 1);
+                // LLAMA_GUPPI_DRIVE_TRIM=0 off, =1 on other cards too. GGML_MOE_OFFLOAD_MIN_BATCH is not set here: that run was
+                // without it, and the card reads the key once, during GUPPI's own measuring, before it could be set
+                bool drive_trim = env_on("LLAMA_GUPPI_DRIVE_TRIM");
+                if (env_str("LLAMA_GUPPI_DRIVE_TRIM").empty()) {
+                    drive_trim = env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA";
+                    for (ggml_backend_dev_t dev : gpus) {
+                        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+                        drive_trim = drive_trim || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "CUDA");
+                    }
+                }
+                if (drive_trim) {
                     const std::pair<const char *, const char *> keys[] = {
-                        { "LLAMA_MOE_DRIVE_TRIM",              "1"    },
-                        { "GGML_MOE_OFFLOAD_MIN_BATCH",        "2"    },
-                        { "LLAMA_CKPT_MIN_PIECE",              "64"   },
+                        { "LLAMA_MOE_DRIVE_TRIM",               "1"    },
+                        { "LLAMA_CKPT_MIN_PIECE",               "64"   },
                         { "LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB", "2048" },
                     };
                     for (const auto & [key, value] : keys) {
@@ -2198,8 +2207,8 @@ void guppi_plan_load(common_params & p) {
                             env_set(key, value);
                         }
                     }
-                    notes.push_back("LLAMA_MOE_DRIVE_TRIM=1, GGML_MOE_OFFLOAD_MIN_BATCH=2, LLAMA_CKPT_MIN_PIECE=64: small prompt pieces read their "
-                                    "experts from the RAM cache and the drive too, not through the memory map (LLAMA_GUPPI_DRIVE_TRIM)");
+                    notes.push_back("LLAMA_MOE_DRIVE_TRIM=1, LLAMA_CKPT_MIN_PIECE=64: experts don't stay in RAM twice and a prompt isn't cut for "
+                                    "a few tokens, so the RAM cache keeps its size (LLAMA_GUPPI_DRIVE_TRIM=0 off)");
                 }
             }
         }
