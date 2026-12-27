@@ -75,7 +75,8 @@ guessing. Every other number, with its date, card and method, is in [All the spe
 - **Speed fixes don't.** A speed fix must give exactly the words that plain decoding gives, or it doesn't count as one.
 - **Guessing ahead on Qwen 4 can word things differently.** With Qwen 4's built-in guesser we ask only that the same
   question gives the same words each time, which may not be the words of plain decoding. `LLAMA_GUPPI_MTP=0` keeps GUPPI from
-  turning it on.
+  turning it on. The repeat guesser beside it copies from text the server has already read or written (in RAM only), so the same
+  question asked later in a session may be worded differently; `LLAMA_GUPPI_REPEAT=0` turns that one off.
 - **Turbo can.** Smaller chat memory and stand-in experts can change an answer, so they stay off unless you turn them on.
 
 New tricks start switched off. A key or flag turns each one on, and it becomes the default only after a test on a real card
