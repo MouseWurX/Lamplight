@@ -1063,6 +1063,39 @@ try:
     check('over the card with GUPPI: planned again with the overage added to the margin, and it runs',
           up and 'planning again with a 1212 MiB margin (was 0)' in text(log) and pl.get('margin_mib') == 1212, (pl.get('margin_mib'), text(log)[-1200:]))
 
+    # ---- 0579: what other programs hold on the card comes off its free memory (a file stands in for NVIDIA's library) ----
+    tf = os.path.join(WORK, 'true-free.txt')
+    T = {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_MARGIN_MIB': '256', 'LLAMA_GUPPI_TRUE_FREE': '1', 'GGML_CARD_TRUE_FREE_TEST': tf}
+    said = 'card-true-free (0579)'
+    def true_free(mib):
+        with open(tf + '.new', 'w') as f: f.write(str(mib))
+        os.replace(tf + '.new', tf)
+    true_free(900)
+    p, log = serve(18345, {**T, 'LLAMA_GUPPI_TRUE_FREE': '0'}, ['-np', '1'])
+    pl0 = plan_of(18345).get('plan') or {}
+    stop(p)
+    check('0579 off: the backend\'s own figure', pl0.get('card_room_mib', 0) > 1000 and said not in text(log), pl0.get('card_room_mib'))
+    p, log = serve(18346, T, ['-np', '1'])
+    a = plan_of(18346); pl1 = a.get('plan') or {}
+    w1 = ask(18346)[0]
+    check('0579 on: the plan has what the card really has left, less the margin', pl1.get('card_room_mib') == 900 - 256 and said in text(log), pl1.get('card_room_mib'))
+    check('0579 on: a smaller plan than without', pl1.get('n_ctx', 0) < pl0.get('n_ctx', 0) or pl1.get('cache_type') != pl0.get('cache_type') or pl1.get('experts_in_ram'), (pl1, pl0))
+    check('0579: the live reading is the same figure', (a.get('live') or {}).get('card_free_mib') == 900, a.get('live'))
+    true_free(120)  # a program opens after loading, then closes
+    b = plan_of(18346); w2 = ask(18346)[0]
+    true_free(900)
+    c = plan_of(18346); w3 = ask(18346)[0]
+    check('0579: a program that opens and closes later shows in the live reading',
+          (b.get('live') or {}).get('card_free_mib') == 120 and (c.get('live') or {}).get('card_free_mib') == 900, (b.get('live'), c.get('live')))
+    check('0579: and the server goes on with the same words', w1 == w2 == w3 and w1[0] > 0, (w1, w2, w3))
+    stop(p)
+    true_free(100_000_000)  # the backend already counts the others: its lower figure stands, nothing comes off twice
+    p, log = serve(18347, T, ['-np', '1'])
+    pl2 = plan_of(18347).get('plan') or {}
+    stop(p)
+    check('0579: never raises the figure, never counts twice', abs(pl2.get('card_room_mib', 0) - pl0.get('card_room_mib', 0)) < 1024 and said not in text(log),
+          (pl2.get('card_room_mib'), pl0.get('card_room_mib')))
+
     # ---- over the card: always warned; refused with LLAMA_CARD_OVER=refuse (GUPPI off, --fit off, every layer on) ----
     over = ['-np', '1', '-c', str(NATIVE), '--fit', 'off', '-ngl', '99']
     p, log = serve(18340, {'LLAMA_GUPPI': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '2000'}, over)

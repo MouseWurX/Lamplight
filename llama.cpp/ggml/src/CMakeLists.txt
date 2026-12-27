@@ -628,8 +628,8 @@ elseif (NOT WIN32 AND NOT DEFINED ENV{ONEAPI_ROOT})
     target_link_libraries(ggml-base PRIVATE m)
 endif()
 
-if (CMAKE_SYSTEM_NAME MATCHES "Android")
-    target_link_libraries(ggml-base PRIVATE dl)
+if (NOT WIN32)
+    target_link_libraries(ggml-base PRIVATE ${CMAKE_DL_LIBS}) # Lamplight 0579: NVML at run time
 endif()
 
 if(CMAKE_SYSTEM_NAME MATCHES "visionOS")

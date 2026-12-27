@@ -849,6 +849,12 @@ void guppi_plan_load(common_params & p) {
     } else if (!igpus.empty()) {
         notes.push_back("built-in graphics left out of the plan (the brain uses the separate card" + std::string(gpus.size() > 1 ? "s" : "") + ")");
     }
+    // Lamplight 0579 guppi-true-free: plan, cache fill, live guard and game check all read the card's free memory with what other
+    // programs really hold taken off. Off until a card run shows a gain: LLAMA_GUPPI_TRUE_FREE=1; a hand-set GGML_CARD_TRUE_FREE wins.
+    if (!gpus.empty() && env_str("GGML_CARD_TRUE_FREE").empty() && env_on("LLAMA_GUPPI_TRUE_FREE")) {
+        env_set("GGML_CARD_TRUE_FREE", "1");
+        notes.push_back("the card's free memory leaves out what other programs hold (GGML_CARD_TRUE_FREE=1)");
+    }
     for (ggml_backend_dev_t d : gpus) {
         size_t fr = 0, tot = 0;
         ggml_backend_dev_memory(d, &fr, &tot);
