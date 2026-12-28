@@ -3050,6 +3050,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** any new N-dependent choice in `ggml_vk_flash_attn` or `ggml_vk_should_use_mmvq`; matrix-vector shaders whose per-thread split depends on NUM_COLS (run `test-round-rows Vulkan0 --exact`).
 - **Tests:** `test-round-rows Vulkan0 --exact` (fails on any differing bit); `test-backend-ops` with the key on.
 
+### 0624-float-mul-f32: products of float weights in 32 bits, for measuring (`GGML_FLOAT_MUL_F32=1`)
+
+- **CUDA:** `ggml-cuda/common.cuh` `ggml_cuda_float_mul_f32` (the key) and `cublas_handle` (no TF32); `mmf.cu` `ggml_cuda_should_use_mmf` says no; `ggml-cuda.cu` `ggml_cuda_mul_mat_cublas` (compute type) and `ggml_cuda_mul_mat_id` (`type_src1_sorted`); `mmvf.cu` (accumulation type, twice); `solve_tri.cu` sets the math mode back.
+- **Vulkan:** `ggml-vulkan.cpp` `ggml_vk_float_mul_f32` (the key), the block ahead of the tile selectors in `ggml_vk_load_shaders`, `ggml_vk_float_f32_pipelines`, `f32_map` in `ggml_vk_mul_mat_q_f16` and `ggml_vk_mul_mat_id_q_f16`; `ggml-vulkan-types.h` `vk_matmul_pipeline_key::float_f32`; shaders `matmul_bf16_f32_fp32` and `matmul_id_bf16_f32_fp32` (`vulkan-shaders-gen.cpp`), `B_TO_FLOAT_TYPE` in `mul_mm_funcs.glsl`.
+- **Off:** every path is as before.
+- **Re-check on rebase:** a new CUDA float kernel or a new caller of `ggml_cuda_should_use_mmf`; `ggml_cuda_mul_mat_id_needs_sync` must agree with `ggml_cuda_mul_mat_id` (both ask `ggml_cuda_should_use_mmf`); new uses of `f16_type` or of the staged input's size in the two Vulkan functions.
+- **Test:** `lamplight/tests/float-mul-f32.py`, `float-mul-f32-step.cpp`.
+
 ### 0552-cuda-exact-rounds: a row's result does not depend on its round on NVIDIA cards (`GGML_CUDA_EXACT_ROUNDS=1`)
 - **Where:** `ggml/src/ggml-cuda/common.cuh` (`ggml_cuda_exact_rounds`, `_products`, `_unfuse`, `GGML_CUDA_EXACT_MAX_ROWS`, `exact_paused`); `fattn-common.cuh` (`ggml_cuda_fattn_exact_rounds`, `exact_split`: 256 K/V positions a block) and `fattn.cu` (kernel and tile choice); `ggml-cuda.cu` (`ggml_cuda_exact_unfused` in every matrix-product fusion check and before 0434's groups, the row split at the top of `ggml_cuda_mul_mat` after the FLYX branch, `ggml_cuda_exact_ids_split` in `ggml_cuda_mul_mat_id` and `_needs_sync`, `ggml_backend_cuda_set_exact_rounds`); `mmvq.cu` `ggml_cuda_mmvq_exact_cols`; `src/llama-context.cpp` (a guesser's context pauses it); `src/llama-model-loader.cpp` (`g_head_may_pack`: the target's head may go in the FLYX buffer); `common/speculative.cpp` (`spec_exact_rows_cap`, 15 guesses).
 - **Key:** `GGML_CUDA_EXACT_ROUNDS=1`; parts: `GGML_CUDA_EXACT_PRODUCTS=0`, `GGML_CUDA_EXACT_UNFUSE=0`. Best with 0232 and 0233.
