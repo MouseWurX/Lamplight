@@ -34,6 +34,7 @@
 #include "ggml-cuda/trellis.cuh"
 #include "ggml-cuda/getrows.cuh"
 #include "ggml-cuda/mmid-back.cuh"
+#include "ggml-cuda/add-gram.cuh"
 #include "ggml-cuda/im2col.cuh"
 #include "ggml-cuda/mmf.cuh"
 #include "ggml-cuda/mmq.cuh"
@@ -3622,6 +3623,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
             ggml_cuda_op_mul_mat_id_back(ctx, dst);
+            break;
+        case GGML_OP_ADD_GRAM: // Lamplight 0625
+            ggml_cuda_op_add_gram(ctx, dst);
             break;
         case GGML_OP_SET_ROWS:
             ggml_cuda_op_set_rows(ctx, dst);
@@ -8989,6 +8993,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             }
         case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
             return ggml_cuda_mul_mat_id_back_supported(op);
+        case GGML_OP_ADD_GRAM: // Lamplight 0625
+            return ggml_cuda_add_gram_supported(op);
         case GGML_OP_GET_ROWS_BACK: // Lamplight 0406: batched, strided gradient and row ids (packed gradient rows)
             return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 &&
                 op->src[0]->nb[0] == sizeof(float) && op->src[1]->nb[0] % sizeof(int32_t) == 0;

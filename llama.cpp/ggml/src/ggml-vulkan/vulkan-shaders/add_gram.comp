@@ -1,0 +1,115 @@
+#version 450
+
+// Lamplight 0625: GGML_OP_ADD_GRAM (ggml_add_gram), the sums of x x^T of a matrix's inputs. Two passes.
+// ADD_GRAM_LIST lists each expert's rows in the order of the tokens, one invocation for each expert, and counts them.
+// The other makes the lower triangle in tiles of 32 x 32: a workgroup reads both sides of its tile from every row of the
+// list, 2 x 2 elements an invocation, and adds to the sums once at the end. Always in 32 bits, whatever the card has for
+// 16. Nothing is atomic, so the result is the same every run.
+
+layout (push_constant) uniform parameter
+{
+    uint n; uint n_exp; uint expert0;
+    uint k;   // picks of a token; without picks 0
+    uint cap; // the most rows an expert can get: one for each token; without picks all rows
+    uint ne1; uint ne2;
+    uint s1; uint s2; uint s3; // x's steps, in floats
+    uint si0; uint si1;        // the picks' steps, in ints
+    uint x_offset; uint i_offset; uint d_offset; // misaligned starts, in their units
+} p;
+
+// each expert's row count, then a list of cap rows for each expert: where the row starts in x, in floats
+layout (binding = 0) buffer L {uint data_l[];};
+
+#ifdef ADD_GRAM_LIST
+
+layout (binding = 1) readonly buffer I {int data_ids[];};
+layout (binding = 2) buffer D {uint data_d[];};
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+void main() {
+    const uint e = gl_GlobalInvocationID.x;
+    if (e >= p.n_exp) {
+        return;
+    }
+    const uint base = p.n_exp + e*p.cap;
+    uint c = 0;
+    if (p.k == 0) {
+        for (uint r = 0; r < p.cap; r++) {
+            data_l[base + r] = (r % p.ne1)*p.s1 + ((r/p.ne1) % p.ne2)*p.s2 + (r/p.ne1/p.ne2)*p.s3;
+        }
+        c = p.cap;
+    } else {
+        const int want = int(p.expert0 + e);
+        for (uint t = 0; t < p.cap; t++) {
+            for (uint i = 0; i < p.k; i++) {
+                if (data_ids[p.i_offset + i*p.si0 + t*p.si1] == want && c < p.cap) {
+                    data_l[base + c] = (i % p.ne1)*p.s1 + t*p.s2;
+                    c++;
+                }
+            }
+        }
+    }
+    data_l[e] = c;
+    data_d[p.d_offset + e*p.n*(p.n + 1) + p.n*p.n] += c;
+}
+
+#else
+
+layout (binding = 1) readonly buffer X {float data_x[];};
+layout (binding = 2) buffer D {float data_d[];};
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+void main() {
+    const uint e = gl_WorkGroupID.y;
+    const uint c = data_l[e];
+    if (c == 0) {
+        return;
+    }
+    // the tile's place in the triangle: ti*(ti + 1)/2 + tj, tj <= ti
+    const uint tile = gl_WorkGroupID.z*gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint ti = uint((sqrt(8.0f*float(tile) + 1.0f) - 1.0f)*0.5f);
+    while (ti*(ti + 1)/2 > tile) { ti--; }
+    while ((ti + 1)*(ti + 2)/2 <= tile) { ti++; }
+    const uint tj = tile - ti*(ti + 1)/2;
+
+    const uint j = tj*32 + gl_LocalInvocationID.x*2;
+    const uint i = ti*32 + gl_LocalInvocationID.y*2;
+    if (i >= p.n || j > i + 1) {
+        return; // outside, or all above the diagonal
+    }
+    const bool i_two = i + 1 < p.n;
+    const bool j_one = j < p.n;
+    const bool j_two = j + 1 < p.n;
+
+    float s00 = 0.0f, s01 = 0.0f, s10 = 0.0f, s11 = 0.0f;
+    const uint base = p.n_exp + e*p.cap;
+    for (uint r = 0; r < c; r++) {
+        const uint v = p.x_offset + data_l[base + r];
+        const float a0 = data_x[v + i];
+        const float a1 = i_two ? data_x[v + i + 1] : 0.0f;
+        const float b0 = j_one ? data_x[v + j] : 0.0f;
+        const float b1 = j_two ? data_x[v + j + 1] : 0.0f;
+        s00 += a0*b0;
+        s01 += a0*b1;
+        s10 += a1*b0;
+        s11 += a1*b1;
+    }
+
+    const uint d = p.d_offset + e*p.n*(p.n + 1) + i*p.n + j;
+    if (j <= i) {
+        data_d[d] += s00;
+    }
+    if (j + 1 <= i) {
+        data_d[d + 1] += s01;
+    }
+    if (i_two && j <= i + 1) {
+        data_d[d + p.n] += s10;
+    }
+    if (i_two && j_two && j + 1 <= i + 1) {
+        data_d[d + p.n + 1] += s11;
+    }
+}
+
+#endif

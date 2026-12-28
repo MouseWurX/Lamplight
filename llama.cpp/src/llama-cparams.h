@@ -3,9 +3,17 @@
 #include "llama.h"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #define LLAMA_MAX_SEQ 256
+
+// Lamplight 0625: see llama_input_sum
+struct llama_input_sum_entry {
+    std::string          weight;
+    struct ggml_tensor * sums;
+    int32_t              expert0;
+};
 
 struct llama_cparams {
     uint32_t n_ctx;           // context size used during inference
@@ -66,6 +74,10 @@ struct llama_cparams {
     struct ggml_tensor * const * trace_scratch   = nullptr; // per layer, working memory of its device
     uint32_t expert_ids_keep_n   = 0;
     uint32_t expert_ids_keep_gen = 0;
+
+    // Lamplight 0625 (llama_set_input_sums): the context's own list, nullptr for none; the generation changes with it
+    const std::vector<struct llama_input_sum_entry> * input_sums = nullptr;
+    uint32_t input_sums_gen = 0;
 
     // Lamplight: experts per word set live (llama_set_expert_used), one count per layer, 0 = the model's own.
     // Points into the context's own list; expert_used_gen changes with every change, so a graph is never reused across one.

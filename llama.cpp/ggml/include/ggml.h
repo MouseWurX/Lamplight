@@ -452,6 +452,7 @@ extern "C" {
         GGML_OP_SSM_CONV_BACK,        // Lamplight 0400-0402: grads of GGML_OP_SSM_CONV
         GGML_OP_SSM_SCAN_BACK,        // Lamplight 0400-0402: grads of GGML_OP_SSM_SCAN (Mamba-2)
         GGML_OP_GATED_DELTA_NET_BACK, // Lamplight 0400-0402: grads of GGML_OP_GATED_DELTA_NET
+        GGML_OP_ADD_GRAM,             // Lamplight 0625: adds up x x^T of a matrix's inputs, in place (ggml_add_gram)
 
         GGML_OP_COUNT,
     };
@@ -1364,6 +1365,20 @@ extern "C" {
             struct ggml_tensor  * g,
             struct ggml_tensor  * ids,
             struct ggml_tensor  * b);
+
+    // Lamplight 0625: adds x x^T of every row x that a matrix reads to sums, in place.
+    //   x:    f32, what ggml_mul_mat (ids NULL: any shape, every row counts) or ggml_mul_mat_id reads as b [n, n_x, n_tokens]
+    //   ids:  i32 [k, n_tokens], the picks: row i % n_x of token t goes to expert ids[i, t]. A token's picks must differ; a
+    //         pick below 0 or outside expert0 .. expert0 + n_expert - 1 is left out, so big sums can be cut into several tensors
+    //   sums: f32 [n, n + 1, n_expert]. Of each expert's n x n matrix only the lower triangle is written (row i, column j <= i:
+    //         element j of row i). The first number of its last row counts the rows added, as a u32
+    // returns a view of sums
+    GGML_API struct ggml_tensor * ggml_add_gram(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * x,
+            struct ggml_tensor  * ids,
+            struct ggml_tensor  * sums,
+            int                   expert0);
 
     // A: m columns, n rows,
     // B: p columns, n rows,

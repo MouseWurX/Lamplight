@@ -946,6 +946,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_get_rows_fast[2][3][GGML_TYPE_COUNT];
     vk_pipeline pipeline_get_rows_back_f32;
     vk_pipeline pipeline_mul_mat_id_back[GGML_TYPE_COUNT]; // Lamplight 0406
+    vk_pipeline pipeline_add_gram_list, pipeline_add_gram; // Lamplight 0625
     vk_pipeline pipeline_acc_f32;
     vk_pipeline pipeline_set_f32;
 
