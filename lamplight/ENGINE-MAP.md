@@ -1970,6 +1970,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` ; since 0532 Turbo alone is enough on CUDA, since 0541 on Vulkan too, `LLAMA_GUPPI_FOCUS=0` off. **Words:** changed.
 - **Tests:** `lamplight/tests/guppi.py` 0528 and 0532 rows.
 
+### 0618-nano-mtp-rollback: the rollback keeps the state at the end of each word for Nano's 3 updates per word
+- **Where:** `src/models/delta-net-base.cpp` `build_recurrent_attn` (`steps_per_token`, `K_op`, the snapshot view's stride `r * state_size_per_snap`); `src/models/models.h` its declaration; `src/models/nemochonk.cpp` `build_gdp` passes `r`.
+- **Key:** none (a fix). `LLAMA_RS_REPLAY=1` (0130) was already right and is untouched.
+- **Words:** MTP on Nano = plain.
+- **Re-check on rebase:** upstream's snapshot rollback in `build_recurrent_attn` (slot 0 = newest update) and any other brain that feeds several updates per word to it.
+- **Tests:** `lamplight/tests/nano-mtp-rollback.py <checkout>` (`LT_DEV=Vulkan0` for Vulkan).
+
 ### 0504-cuda-top-k-ties: a top-k of one or two rows is the same run to run on CUDA
 - **Where:** `ggml/src/ggml-cuda/top-k.cu` `ggml_cuda_op_top_k` (`cub_top_k`; the `bitonic_short` test and the radix call before `top_k_cub`).
 - **Key:** `GGML_CUDA_TOP_K_CUB=1` takes CUB's DeviceTopK again.
@@ -3309,6 +3316,7 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **0521-hy4-lend-off-rows:** rows `g0` and `v0` in `pod-bench.sh`, compared in `summarize.py` (`SAME`, `MUST`); no engine change.
 - **0539-hy4-lookahead (kit):** rows `l3`, `l5`, `l8`, `ld`, `lv`, `pl`; engine side: `moe_router_inp` (`llama-graph.h`), set in `build_latent_moe` (`models/hy-v4-flash.cpp`), read by the guess in `build_moe_ffn`; in `llama-moe-cache.cpp` `layer::guessed`, `la_next`, `la_ok`, and `la_drain()` in `sl_begin`, `sl_end`, `sl_lose`. **Re-check on rebase:** any brain that passes `probs_in` to `build_moe_ffn` needs `moe_router_inp` for a look-ahead.
 - **0605-nano-lookahead:** `build_guess_inp` in `models/nemochonk.cpp` (declared in `models/models.h`), its result in `moe_router_inp` around `build_moe` in `build_trunk` (not the MTP layer); `router_bias_on_logits` in the guess block of `build_moe_ffn`. **Re-check on rebase:** upstream changes to the order of `hc_attn_write`, `hc_ffn_mix` and `hc_moe_read`.
+- **0606-guppi-lookahead:** `tools/server/server-guppi.cpp`, the block after 0351's route ahead (after 0366's in-graph choice, which it must follow). **Re-check on rebase:** ours only.
 - **0538-hy4-profile:** rows `ga`, `vf` (`run`) and `pg`, `pa`, `pu` (`prof`, `nsys_get`) in `pod-bench.sh`; `kernels.py` reads the nsys sqlite file; `PROFILE` in `summarize.py`; no engine change.
 - **0510-hy4-bench-control:** row `ks` runs `hy4-flash.py` with `HY4_CONTROL=256` and llama.cpp as both builds; it leaves `control.json` in the kit's work folder, which rows `kc` and `kv` read.
 - **0512-moe-scratch-alias:** rows `vi`, `vg` next to `v2`, to find which part hangs the card there.

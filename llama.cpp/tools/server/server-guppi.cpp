@@ -2399,6 +2399,25 @@ void guppi_plan_load(common_params & p) {
             env_set("LLAMA_MOE_ROUTE_AHEAD", "1");
             notes.push_back("LLAMA_MOE_ROUTE_AHEAD=1: Mistral Nano 5 picks its experts before the mixer; the misses go up while it runs");
         }
+        // Lamplight 0606: the look-ahead (0041, 0605) for brains whose misses are many and guessed well: the next layer's
+        // likely experts go up while this layer computes. npc (5070 Ti 16 GB, Dec 27,
+        // Mistral 5 Nano WICK-2-R IQ2_XXS, means of 3 rows off and 4 at M=5): writing 59.3/57.9/60.3 -> 63.5/61.2/63.5 tok/s,
+        // reading level, hits 63 -> 77%, the same words; M=4 +7-9% in single rows, M=8 no gain.
+        // Not with the in-graph lookup (it stands down for the look-ahead and is worth more where few experts miss), the
+        // drive tier, a guesser or several chats, none of them card-tested with it, nor on Vulkan (npc: 6% slower).
+        // LLAMA_GUPPI_LOOKAHEAD=0 is off, =M sends up to M a layer; LLAMA_GUPPI_LOOKAHEAD_ARCHS (comma list, "all") widens the list.
+        {
+            const std::string la_archs = env_str("LLAMA_GUPPI_LOOKAHEAD_ARCHS").empty() ? "nemochonk" : env_str("LLAMA_GUPPI_LOOKAHEAD_ARCHS");
+            const int  la_m    = (int) env_num("LLAMA_GUPPI_LOOKAHEAD", 5);
+            const bool la_arch = la_archs == "all" || ("," + la_archs + ",").find("," + b.arch + ",") != std::string::npos;
+            if (la_m > 0 && la_arch && on_card && cuda_card && experts_home && expert_cache && p.n_parallel == 1 && p.moe_cache_cpu_share <= 0.0f &&
+                    !guppi_has_guesser(p) && env_num("LLAMA_MOE_DRIVE", 0) <= 0 && env_num("LLAMA_MOE_CACHE_IN_GRAPH", 0) <= 0 &&
+                    env_num("LLAMA_MOE_ROUTE_AHEAD", 0) <= 0 && env_str("LLAMA_MOE_LOOKAHEAD").empty()) {
+                env_set("LLAMA_MOE_LOOKAHEAD", std::to_string(la_m));
+                notes.push_back("LLAMA_MOE_LOOKAHEAD=" + std::to_string(la_m) + ": the next layer's likely experts go to the card while this "
+                                "layer computes (card-tested; LLAMA_GUPPI_LOOKAHEAD=0 off)");
+            }
+        }
         // Lamplight 0339: on Vulkan 0057's ring takes Vulkan's pinned memory. Desktop 5070 Ti, Dec 18 (Qwen 4 35B GSQ-RCO
         // IQ3_XXS + MTP, 64K chat, 48K read, three 256-token writes, two runs): read 651 -> 1127 / 1143 tok/s, writes
         // 47.7 / 65.8 / 75.4 -> 55.6-57.5 / 70.7-71.4 / 79.7-81.1, the same words. LLAMA_GUPPI_VK_PINNED=0 turns it off.
