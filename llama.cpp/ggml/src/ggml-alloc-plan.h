@@ -1,5 +1,8 @@
 #pragma once
 
+// From Avalon (https://github.com/freriadoc/Avalon, as of 07b22954; MIT, Copyright (c) 2023-2026 The ggml authors, the
+// same licence text as llama.cpp's LICENSE). Lamplight 0197 only made two unused helpers static inline.
+
 // Offline placement of a graph's buffer blocks (ggml-alloc's reservation): every block's size and lifetime are known
 // once the graph has been walked, so the blocks are placed in a set order (from the largest down, or one of ggml_alloc_plan's others), each at the lowest address free of
 // the blocks already placed that are alive at the same time, never across a chunk boundary (a chunk is a backend
