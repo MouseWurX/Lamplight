@@ -9654,8 +9654,33 @@ static ggml_backend_buffer_type_t * ggml_backend_cuda_flyx_get_extra_bufts(ggml_
 }
 #endif
 
+// Lamplight 0634: give back what the kernels' scratch pool keeps between graphs (it is asked for again when needed): after
+// the chat memory grows, every scratch buffer of the old size is too small and would lie there unused. Returns the bytes
+static size_t ggml_backend_cuda_trim_pool(ggml_backend_t backend) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return 0;
+    }
+    ggml_backend_synchronize(backend);
+    ggml_backend_cuda_context * ctx = (ggml_backend_cuda_context *) backend->context;
+#ifdef USE_CUDA_GRAPH
+    ctx->cuda_graphs.clear(); // captured graphs name those buffers
+#endif
+    size_t free0 = 0;
+    size_t free1 = 0;
+    size_t total = 0;
+    ggml_backend_cuda_get_device_memory(ctx->device, &free0, &total);
+    for (auto & pool : ctx->pools[ctx->device]) {
+        pool.reset();
+    }
+    ggml_backend_cuda_get_device_memory(ctx->device, &free1, &total);
+    return free1 > free0 ? free1 - free0 : 0;
+}
+
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
+    if (strcmp(name, "ggml_backend_cuda_trim_pool") == 0) { // Lamplight 0634
+        return (void *) ggml_backend_cuda_trim_pool;
+    }
     if (strcmp(name, GGML_GRAPH_TAP_PROC) == 0) { // Lamplight 0549
         return (void *) ggml_backend_cuda_reg_get_proc_address;
     }

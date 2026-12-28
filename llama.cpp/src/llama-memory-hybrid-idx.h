@@ -72,6 +72,11 @@ public:
     const char * tree_unsupported() const override;
     bool tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) override;
 
+    // Lamplight 0634: the indexer's cells are the attention's, so both grow or neither does
+    const char * grow_refuse(uint32_t n_max) const override;
+    size_t       grow_bytes(uint32_t n) const override;
+    bool         grow_to(uint32_t n) override;
+
     // state write/load
 
     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;

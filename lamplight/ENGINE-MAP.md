@@ -808,7 +808,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `src/llama-moe-cache.{h,cpp}`, `src/llama-graph.cpp` (`build_moe_ffn`, the guess block), `src/llama-context.cpp` (`graph_max_nodes`), `common/arg.cpp` (help line).
 - **Hook:** layer L's graph adds, for each depth d, `argsort_top_k(mul_mat(ffn_gate_inp[L+d], cur), k)` into a guess tensor the target layer owns per depth (0041's is depth 1). With learning, the scores are `plain + mul_mat(B, mul_mat(A, cur))`, A `[n_embd, rank]` and B `[rank, n_expert]` per source layer and depth on the card (B starts at 0, so the guess starts as the plain router); for a one-word batch the graph also copies `cur` and the plain scores into small card tensors. In L's copy callback every depth's guess is read with the picks (same sync), and after L's own plan up to M guessed misses per depth go into victims that L doesn't read, all as one batch on the second stream with one event from a ring of 16 per card. With more than one depth, those slots are marked busy in the LRU (`candidate()` skips them, so no plan of an earlier layer fills or reads them) until the target layer's callback waits on its event; at most a quarter of a group's slots are busy at once. A target the pass went past without reaching (a large batch in between) is waited for on the side stream and forgotten. The learner (a thread of the cache): at the target's callback the source's copy and plain scores and the target's real picks make one sample; the thread scores the plain and the learned guess on it (how many picks are in each top-|picks|), then learns from it (a softmax over the guess's scores towards the picks, AdamW, lr 1e-3). Per source layer and depth, the learned guess goes to the card only after 200 words and while it beats the plain router by 1% over about the last 200 words (decay 0.995), as a snapshot every 32 words, uploaded in the source layer's own callback after its sync (the next word reads it); when it falls behind, B goes back to 0. The learner never blocks the callback (`try_lock`); it drops the oldest word past 1,024 waiting. Its card tensors come out of the cache's budget before the slots are counted, so the plan up front holds.
 - **Fix:** `class_of` of a key with a CRF below 1 is class 0. 0041 puts guessed experts in slots without using them, so their CRF is 0 and `log2(0)` made the class negative; 0069's `ip_end` then moved the slot into list -2147483648 and the engine crashed (segfault) on the first word after an in-place long read, whenever `LLAMA_MOE_LOOKAHEAD` was set. In BE43 too, but look-ahead is off there unless set.
-- **Why:** on the PC a third of each written word is copying missed experts (BE19/BE21 where-time), and one layer ahead leaves one layer's compute to hide a copy behind. Strata-HotRod (MIT, sangharshadhyeta/Strata-HotRod) guesses 1, 2 and 4 layers ahead with a correction learned live and reports 89/81/74% of the needed experts guessed on Qwen3.8 IQ3_S against the plain router's 78/64/56% (their numbers, their PC). The ideas are theirs; the code is ours. Differences: one rank, not a contest of ranks 4, 8 and 16; learned on the processor from the picks, not on the card from the router's top 32; no saved file yet, so it learns again at every start.
+- **Why:** on the PC a third of each written word is copying missed experts (BE19/BE21 where-time), and one layer ahead leaves one layer's compute to hide a copy behind. Strata-HotRod (MIT, sangharshadhyeta/Strata-HotRod) guesses 1, 2 and 4 layers ahead with a correction learned live and reports 89/81/74% of the needed experts guessed on Qwen3.8 IQ3_S against the plain router's 78/64/56% (their numbers, their PC). The ideas are theirs, and so are `rnd`, the AdamW step, most of its settings and the seeding, adapted from `src/kernels/cuda/native_router.cu` (0642; `licenses/LICENSE-strata-hotrod`). Differences: one rank, not a contest of ranks 4, 8 and 16; learned on the processor from the picks, not on the card from the router's top 32; no saved file yet, so it learns again at every start.
 - **Words:** only where experts sit changes, never which are used or how, so the words can't change. On a real CUDA card the new nodes read `cur`, as 0041's guess already does; the doorbell's word drift (0073/0078) came from fusions, and none of these nodes join one. Unproven on a real card until the test PC compares them.
 - **With 0091 (looped brains, BE44):** the guesses target `guess_target(il, di)`: depth 1 is 0091's next layer in run order, deeper ones count in index order. A looped brain (Inkling 2 Mini) runs its layers in its own order, so on it `LLAMA_MOE_LOOKAHEAD_DEPTH` and `_LEARN` are NOT USED (a log line says so) and it keeps 0041's one layer ahead. The slot budget counts physical layers (0091) and the learned tensors (0106) together.
 - **Re-check on rebase:** 0041's list; `moe_cache_lru::candidate` and `class_of`; the guess block in `build_moe_ffn`; `graph_max_nodes`.
@@ -2064,7 +2064,8 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 ### 0571-guppi-vk-home, 0591-guppi-vk-home-experts: GUPPI turns 0572 on for brains with experts on Vulkan (`LLAMA_GUPPI_VK_HOME` 0 never, 1 always)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the share-work block (0466). It must stay before the first measure: the key is read once, at the first card buffer.
 - **Dense brains (0591):** left out (`b.exps_bytes` is 0): they fill the card, and a buffer brought home leaves no room for the driver's own share.
-- **Tests:** `lamplight/tests/guppi.py` (0571 and 0591 rows).
+- **Dense brains with a DFlash guesser (0592, 0593):** `vk_guesser_room`, in the same block, gives them the check and makes the default of `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` 1024 (`vk_whole_spare`, further down). `LLAMA_GUPPI_VK_GUESSER=0` clears the guesser there, before anything reads it.
+- **Tests:** `lamplight/tests/guppi.py` (0571, 0591, 0592 and 0593 rows).
 
 ### 0579-card-true-free: free card memory without what other programs hold (`GGML_CARD_TRUE_FREE=1`)
 - **Where:** `ggml/src/ggml-backend.cpp` `ggml_backend_dev_true_free` (NVML loaded at run time, card found by the PCI id in the device's props), called by `ggml_backend_dev_memory` and `ggml_backend_dev_get_props`; `ggml/src/CMakeLists.txt` links `ggml-base` with `CMAKE_DL_LIBS`. `tools/server/server-guppi.cpp` `guppi_plan_load` sets the key for brains with experts on CUDA (`LLAMA_GUPPI_TRUE_FREE` 0 never, 1 always), before the first reading of the cards.
@@ -2113,6 +2114,19 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Why there:** `llama-moe-cache.cpp` `get_slot_map` gives no map to a step that needs more experts than a layer's slots, so the scheduler decides who computes it, and below the smallest batch it picks the processor. The layer copies (`sched_copy_experts`) already look in the RAM cache, then the drive.
 - **Watch:** with `--moe-cache-cpu-share` above 0, `get_cpu_map` asks `offload_op` too, so the processor's share ends at the new smallest batch.
 - **Tests:** `lamplight/tests/small-reads.py`.
+
+### 0583-tokenize-threads: long texts become tokens on several threads (`LLAMA_TOKENIZE_THREADS`)
+
+- `src/llama-vocab.cpp` `llama_vocab::impl::tokenize_threads`: where to cut, which splitters allow it, joining the parts.
+- **Rebase:** a new or changed splitter rule in `unicode.cpp` for one of the covered types: check that no token can cross a line break followed by a printable ASCII character other than `/`.
+- **Tests:** `lamplight/tests/tokenize-threads.py` (with `tokenize-threads-step.cpp`).
+
+### 0584-spec-prompt-skip: a DFlash guesser reads only the end of a prompt (`LLAMA_SPEC_PROMPT_SKIP=1`)
+
+- `common/speculative.cpp`: `common_speculative_process(..., n_rest)`, `common_speculative_prompt_skip`, `window()` of an implementation, the row cut in `common_speculative_impl_draft_dflash::process`.
+- `src/llama-model.cpp` + `llama-ext.h` `llama_model_swa_window_all`: the window when every layer has it.
+- `tools/server/server-context.cpp`, before `common_speculative_process`: how many prompt positions each slot still has to read.
+- **Tests:** `lamplight/tests/spec-prompt-skip.py`.
 
 ### 0574-moe-drive-trim: the drive tier leaves no second copy of experts in RAM
 - **Where:** `src/llama-moe-cache.cpp`: `dt_on`, `dt_release` (experts in `rf_ring`, then the word table through `llama_trim_pages`), the inner-page check in `dr_resident`, `rc_take` (map pages go back after the copy), `rf_note` (a range pushed out of the full list goes back), `rp_tick` and `ram_cache_resize` (map pages before the cache is cut), a report line `map pages given back`.
@@ -2383,6 +2397,35 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Words:** tool only.
 - **Re-check on rebase:** ours only (0398).
 - **Tests:** `lamplight/tests/grad-stats.py` ("save, many weights").
+
+### 0642-ported-credits: credits and licence texts for ported code
+- **Why:** Models (handoffs #181): 0106 and 0197 carry code from Strata-HotRod and Avalon without saying so in the files.
+- **How:** comments at `la_learner` in `src/llama-moe-cache.cpp` and at the top of `ggml/src/ggml-alloc-plan.h`;
+  `licenses/LICENSE-strata-hotrod`; `lamplight/ci/copy-licenses.sh`, called by the three Pack steps of
+  `.github/workflows/lamplight.yml`. New ported code: its notice goes in `licenses/` (copied by itself) or in its own
+  folder (add a line to that script).
+- **Words:** no engine change.
+- **Re-check on rebase:** ours only.
+
+### 0641-refusal-latch-default: the refusal dial's default cut is latch (the dial stays off)
+- **Why:** Models (handoffs #104): latch kept every code reply at stock and stopped refusals; 0580 removed its cost.
+- **How:** `tools/server/server-context.cpp` `set_refusal`: `latch = gated` before the `cut` key is read; the echo's
+  `cut_in_use` (`latch`, `gate` when `thresholds_from` is none, `above`, `whole`, `ungated`). No engine change.
+- **Tool:** `lamplight/tools/refusal-calibrate.py` measures with `"cut": "above"`.
+- **Re-check on rebase:** ours only (0329, 0440, 0449, 0580).
+- **Tests:** `lamplight/tests/refusal-dial.py`.
+
+### 0580-refusal-latch-lean: the latch cut adds nothing while nothing is latched, beyond the leans it decides on
+- **Why:** Models (handoffs #104): latch cost about 7% of writing speed on a 4090 even when it never tripped.
+- **How:** `src/llama-adapter.{h,cpp}` `gate_apply(..., lstate)`, `gate_never` (threshold 1e30): lstate 0 returns `cur`
+  untouched (a never place adds no node; a deciding place hands back only the lean), lstate 2 is 0329's gate with no mask
+  and no lean handed back, lstate 1 is 0449's mask. `src/llama-graph.{h,cpp}`: `llm_graph_input_gate_latch::state_of`
+  (0 none, 1 some, 2 all of the ubatch's tokens latched), kept in the input so `can_reuse` drops a graph of another
+  state; the mask tensors are made only for state 1; `build_cvec` expands a counted-only lean into `gf`.
+- **Upstream files:** `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`.
+- **Re-check on rebase:** the graph reuse check still asks every input's `can_reuse`; the reserve graph is built with no
+  token latched (a mixed ubatch's few extra tensors are allocated when first needed).
+- **Tests:** `lamplight/tests/refusal-dial.py`, `lamplight/tests/refusal-latch-speed.py`.
 
 ### 0449-refusal-gate-latch: the refusal dial decides once from the prompt, then the whole reply has the gate or none (off)
 - **Why:** Models (handoffs #104): 0440's cuts did not stop refusals, but its thresholds told harmful from harmless prompts.
@@ -3111,6 +3154,35 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Relies on:** the keys being read once, at the first tensor placed or product run (CUDA) or when the card is made (Vulkan, `ggml_backend_vk_device_made`), so the block must stay before the picture reader's and GUPPI's first measure.
 - **Tests:** `lamplight/tests/guppi.py` (0555 lines).
 
+### 0581-vk-grid-q8: 8-bit activations for IQ4_NL and for IQ2, IQ3 and IQ4_NL experts (`GGML_VK_ROUNDS_Q8=1`)
+
+- **Shaders:** `vulkan-shaders/mul_mat_vecq.comp` + `mul_mat_vecq_funcs.glsl` (IQ4_NL, 32 weights an iteration), `mul_mat_vecq_iq23.comp` with `MUL_MAT_ID`; the code that decodes one group of 8 weights moved to `mul_mat_vecq_iq23_group.glsl`, which 0582 includes too. `vulkan-shaders-gen.cpp`: the `_id` variants and the IQ4_NL ones.
+- **Host:** `ggml-vulkan.cpp` pipelines in `ggml_vk_load_shaders`, type lists in `ggml_vk_get_dequantize_mul_mat_vec` and `_id`, `ggml_vk_should_use_mmvq` (the key).
+- **Tests:** `test-backend-ops -o MUL_MAT_ID` / `MUL_MAT` with the key; software Vulkan needs `GGML_VK_SLOW_INT_DOT=1` and a glslc with integer dot products (see 0554).
+- **Rebase:** upstream has its own IQ2 / IQ3 kernels since #34121; keep ours unless theirs wins on a card.
+
+### 0582-vk-moe-fuse-q8: 0433's merged expert kernels with 8-bit activations (`GGML_VK_MOE_FUSE=1 GGML_VK_ROUNDS_Q8=1`)
+
+- **Shaders:** `mul_mat_vec_moe.comp` (`MOE_Q8`: binding 0 holds the 8-bit rows), `mul_mat_vec_moe_dot.glsl` `rows_dot`.
+- **Host:** `ggml-vulkan-types.h` `vk_moe_vec_key.q8`; `ggml-vulkan.cpp` `ggml_vk_moe_q8` (does this product take it), `ggml_vk_moe_vec_q8_shader`, `ggml_vk_moe_activations` (converts a layer's input once, into `prealloc_y`), and the gate + up check in `ggml_vk_moe_tensors_ok`.
+- **Tests:** `lamplight/tests/vk-moe-fuse.py` section 3; `test-backend-ops -o MOE_GATE_UP` / `MOE_DOWN_SUM`.
+
+### 0587-guppi-vk-q8, 0588-guppi-prompt-skip: GUPPI turns 0581/0582 and 0584 on (`LLAMA_GUPPI_VK_Q8=0`, `LLAMA_GUPPI_PROMPT_SKIP=0` off)
+
+- **Where:** `tools/server/server-guppi.cpp`, right after 0555's block and before 0567's: the Vulkan key is read once, when the card is made, so it is set before the first measure (`ggml_backend_vk_device_made` guards it, as for 0555).
+- **On a rebase:** keep the block ahead of anything that makes the Vulkan device.
+- **Test:** `lamplight/tests/guppi.py`, rows 0587 and 0588.
+
+### 0585-vk-gdn-one-sum: one reduction a token in the delta net (`GGML_VK_GDN_ONE_SUM=1`)
+
+- **Shader:** `gated_delta_net.comp`, spec constant 7 `ONE_SUM`; `reduce_partial` also takes a `vec3`. The replay loop (0130) keeps its single sum.
+- **Host:** `ggml-vulkan.cpp`, where `pipeline_gated_delta_net` is made.
+- **Rebase:** upstream (#35618) does it always.
+
+### 0586-cpu-softmax-passes: fewer passes over a softmax row on the processor
+
+- `ggml-cpu/ops.cpp` `ggml_compute_forward_soft_max_f32`, no scratch row in `ggml-cpu.c` any more. Upstream #26468 unchanged: drop it at the next rebase.
+
 ### 0567-guppi-lean-guesser: a DFlash guesser takes less of the card (`LLAMA_GUPPI_GUESSER_LEAN=0` off)
 - **Where:** `tools/server/server-guppi.cpp`, `guppi_plan_load`: after 0555's block (`guesser_lean`: draft `n_ubatch` 256, `n_batch` no longer than the step, `LLAMA_SHARE_COMPUTE_BUFFERS`), the step loop (`step_chat_min`), and 0555's CUDA branch (`LLAMA_GUPPI_ROUNDS_SPARE_MIB`). `ggml-vulkan.cpp` `ggml_vk_mem_trace_graph`: rows in the trace's keys.
 - **Relies on:** `llama_context::layer_inp_dev_alloc` sizing its buffer by `n_batch`; the DFlash `process` in `common/speculative.cpp` splitting by the guesser's own `n_ubatch`; 0466's rule that a guesser shares only what fits.
@@ -3174,8 +3246,8 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 ### 0320-capabilities: every patch's capability in one list (no engine change)
 
 - Files: `lamplight/CAPABILITIES.md` (generated tables plus a hand-written guide), `lamplight/tools/capabilities.py` (the generator).
-- Reads: `lamplight/PATCHES.md` (each patch's note, keys, default), this file's `### NNNN-name: title` headings (the plain title), git subjects `Lamplight NNNN` between `upstream-b12359` and the release tag / HEAD (where each patch is), and the GUPPI branch's diff (keys GUPPI sets).
-- On a rebase: nothing to move. After a merge or a release: re-run it. A new patch shows up once PATCHES.md has its `- `NNNN-name`` line and this file its heading.
+- Reads: `lamplight/PATCHES.md` (each patch's note, keys, default), this file's `### 0641-name: title` headings (the plain title), git subjects `Lamplight 0641` between `upstream-b12359` and the release tag / HEAD (where each patch is), and the GUPPI branch's diff (keys GUPPI sets).
+- On a rebase: nothing to move. After a merge or a release: re-run it. A new patch shows up once PATCHES.md has its `- `0641-name`` line and this file its heading.
 - Hand-kept parts of the script: `DEFAULT_FIX` (defaults the note doesn't state early), `AREA_FIX`, `CARD_LATER` (card results recorded after a note was written).
 
 ### 0321-no-data-out-guard: no build or push without 0298 (no engine change)
@@ -3461,3 +3533,19 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
+
+### 0634-chat-grow: a chat memory that starts small and grows on the card (`LLAMA_KV_GROW=1`)
+
+- **Why:** the shelf (0049, 0328) made the whole chat memory and lent the empty part to the experts. On a 16 GB card that left them 6230 MiB instead of the 7736 MiB of a plain 64K chat, because the parts that can't be lent (the indexer's rows, the guesser's memory, a bigger working memory) were full size from the start.
+- **Chat memory:** `src/llama-memory.h` `grow_refuse`, `grow_size`, `grow_used`, `grow_last`, `grow_bytes`, `grow_to`, `grow_ask`, `grow_shares`: refused by default. `src/llama-kv-cache.cpp` does the work (a new buffer for each layer, `ggml_backend_tensor_copy` of the rows, back to the old size when one can't be made) with `llama_kv_cells::resize_keep`. `src/llama-memory-hybrid.h`, `src/llama-memory-hybrid-idx.cpp` (attention and indexer together) and `src/llama-kv-cache-iswa.h` pass it on. `state_read` asks for room before a saved chat looks for its cells.
+- **Expert cache:** `src/llama-moe-cache.cpp` `use_take` and `use_put` carry the use counts into the next cache and upload the most used experts; `size_least` is the smallest cache that holds one token's experts; `remake_refuse` says when a cache can't be made again.
+- **Context:** `src/llama-context.cpp` `grow_from` (the keys, read at every context), `grow_make_whole` (the fallback), `grow_room` (how far), `grow_to` (the move). `grow_have` is what the cache, the chat memories and the working memories share, added up and not measured. `decode` asks before the batch looks for its cells. 0072's check runs in the move with `grow_work` in place of the card's free memory. A guesser's context grows with its parent (`grow_root`).
+- **CUDA:** `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_backend_cuda_trim_pool` lets go of captured graphs and the scratch pool before the move (found by `get_proc_address`).
+- **Server:** `include/llama.h` `llama_chat_room`, `llama_chat_room_now`; `tools/server/server-context.cpp` `chat_room_tell` when a new prompt starts.
+- **On a rebase:** the memory classes' constructors, `state_read_sinfo` in the KV cache, and where `decode` calls `sched_reserve`.
+- **Test:** `lamplight/tests/chat-grow.py`.
+
+### 0635-guppi-grow: GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW=1`)
+
+- **Where:** `tools/server/server-guppi.cpp`, just before the plan's numbers are written (`n_grow`), after everything that sets an environment key, so it sees borrowing and the drive tier. `guppi_measure_at` checks the size found on the straight line. Sets `LLAMA_KV_GROW`, `LLAMA_KV_GROW_FROM`, `LLAMA_KV_GROW_CACHE_MIN_MIB`, `p.n_ctx` and `p.fit_params_min_ctx`.
+- **Test:** `lamplight/tests/guppi.py`, the 0635 rows.

@@ -224,7 +224,8 @@ try:
     open(freef, 'w').write('1')
     code, r = s.post('/lora-adapters/load', {'path': wrong})
     check('no room: a LoRA of the wrong shape is refused, the old settings are back', code == 400 and s.gen(P1) == c_plain, (code, r))
-    long_plain = s.gen(P2, n=300)
+    # twice with P1 between: the second time the prompt comes from the saved chat, as in the reply below, so a real card rounds alike
+    s.gen(P2, n=300); s.gen(P1); long_plain = s.gen(P2, n=300)
     out = {}
     s.gen(P1)
     th = threading.Thread(target=lambda: out.__setitem__('t', s.gen(P2, n=300))); th.start()

@@ -277,8 +277,11 @@ public:
 // for the output tokens ([1, n_outputs])
 class llm_graph_input_gate_latch : public llm_graph_input_i {
 public:
-    llm_graph_input_gate_latch(const llama_adapter_cvec * cvec, uint32_t n_tokens, uint32_t n_outputs) :
-        cvec(cvec), n_tokens(n_tokens), n_outputs(n_outputs) {}
+    llm_graph_input_gate_latch(const llama_adapter_cvec * cvec, uint32_t n_tokens, uint32_t n_outputs, int32_t lstate) :
+        cvec(cvec), n_tokens(n_tokens), n_outputs(n_outputs), lstate(lstate) {}
+
+    // Lamplight 0580: 0 no token of the ubatch latched, 1 some, 2 all (the graph differs, so it is kept for reuse)
+    static int32_t state_of(const llama_adapter_cvec * cvec, const llama_ubatch & ub);
     virtual ~llm_graph_input_gate_latch() = default;
 
     void set_input(const llama_ubatch * ubatch) override;
@@ -291,6 +294,7 @@ public:
     const llama_adapter_cvec * cvec;
     const uint32_t n_tokens;
     const uint32_t n_outputs;
+    const int32_t  lstate;
 };
 
 class llm_graph_input_mean : public llm_graph_input_i {

@@ -645,6 +645,7 @@ struct server_slot {
 
     // Lamplight 0570 ckpt-fork: save a context checkpoint once this many prompt tokens are read (-1: no such place)
     int32_t ckpt_fork_pos = -1;
+    bool    tell_room = false; // Lamplight 0634: a new prompt, its length not told to the chat memory yet
 
     llama_context * ctx_tgt = nullptr;
     llama_context * ctx_dft = nullptr;
@@ -1892,6 +1893,22 @@ private:
         info["jobs_lost"]   = n_lost;
         info["brain_kept"]  = kept && llama_init && llama_init->model_was_kept();
         return ok;
+    }
+
+    // Lamplight 0634 (LLAMA_KV_GROW=1, else nothing): a new prompt's length is known before it is read, so a chat memory
+    // that starts small grows once for it, not a step at a time in the middle of the read, and gets smaller again when the
+    // chats got shorter. A little room for the reply too, so a chat near the edge doesn't stop for it while writing
+    void chat_room_tell() {
+        int64_t need = 0;
+        for (const auto & slot : slots) {
+            int64_t n = slot.prompt.n_tokens();
+            if (slot.is_processing() && slot.task) {
+                const int32_t reply = slot.task->params.n_predict;
+                n = std::max<int64_t>(n, slot.task->n_tokens()) + (reply >= 0 ? std::min(reply, 2048) : 2048);
+            }
+            need += n;
+        }
+        llama_chat_room(ctx_tgt, (uint32_t) std::clamp<int64_t>(need, 0, llama_n_ctx(ctx_tgt)), true);
     }
 
     // Lamplight 0287: off the card for a game (to_card false) or back (true)
@@ -6562,7 +6579,9 @@ private:
                     }
                 }
             }
-            // Lamplight 0440: "cut": "above" (default: the lean above t) or "whole" (the whole lean once c > t)
+            // Lamplight 0440: "cut": "above" (the lean above t) or "whole" (the whole lean once c > t). Lamplight 0641:
+            // left out, a gated dial takes "latch" (Models, handoffs #104); with no thresholds that is 0329's gate
+            latch = gated;
             if (body.contains("cut")) {
                 if (body.at("cut") != "above" && body.at("cut") != "whole" && body.at("cut") != "latch") {
                     return "\"cut\" is \"above\" (the lean above the threshold), \"whole\" (the whole lean) or "
@@ -6636,6 +6655,9 @@ private:
                 {"thresholds", t_list.empty() ? json(0.0f) : json(t_list)},
                 {"thresholds_from", t_from},
                 {"cut",       latch ? "latch" : whole ? "whole" : "above"},
+                // Lamplight 0641: what the dial really does: latch, or 0329's gate on every reply when latch has no
+                // thresholds to decide with, or above/whole, or every row when the gate is off
+                {"cut_in_use", !gated ? "ungated" : latch ? (t_from == "none" ? "gate" : "latch") : whole ? "whole" : "above"},
                 {"n_layer",   n_layer},
                 {"places",    places},
             };
@@ -7714,6 +7736,7 @@ private:
 
                         slot.state = SLOT_STATE_PROCESSING_PROMPT;
                         slot.ckpt_fork_pos = -1; // Lamplight 0570
+                        slot.tell_room     = true; // Lamplight 0634
 
                         SLT_TRC(slot, "new prompt, n_ctx_slot = %d, n_keep = %d, task.n_tokens = %d\n",
                                 slot.n_ctx, slot.task->params.n_keep, slot.task->n_tokens());
@@ -8087,6 +8110,11 @@ private:
                     SLT_TRC(slot, "cached n_tokens = %d, memory_seq_rm [%d, end)\n", slot.prompt.n_tokens(), p0);
 
                     slot.mem.seq_rm(slot.id, p0, -1);
+
+                    if (slot.tell_room) { // Lamplight 0634
+                        slot.tell_room = false;
+                        chat_room_tell();
+                    }
 
                     // shared prompt prefix: once it is processed, the children continue from it with their own prompt
                     bool wait_shared = false;
@@ -9007,9 +9035,19 @@ private:
             tree_rounds_settle(off);
         }
         if (spec) {
+            // Lamplight 0584: the prompt positions of each slot that come after this batch
+            std::vector<int32_t> n_rest;
+            if (common_speculative_prompt_skip(spec.get())) {
+                n_rest.assign(slots.size(), 0);
+                for (const auto & slot : slots) {
+                    if (slot.state == SLOT_STATE_PROCESSING_PROMPT && slot.task) {
+                        n_rest[slot.id] = std::max<int32_t>(0, slot.task->tokens.pos_next() - slot.prompt.tokens.pos_next());
+                    }
+                }
+            }
             bool ok = true;
             queue_tasks.yield_to_queue([&]() {
-                ok = common_speculative_process(spec.get(), batch.view);
+                ok = common_speculative_process(spec.get(), batch.view, n_rest.empty() ? nullptr : &n_rest);
             });
 
             if (!ok) {

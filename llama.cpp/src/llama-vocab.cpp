@@ -8,6 +8,7 @@
 #include "unicode.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cctype>
 #include <cfloat>
@@ -21,6 +22,7 @@
 #include <map>
 #include <queue>
 #include <set>
+#include <thread>
 #include <unordered_map>
 
 //
@@ -2197,6 +2199,10 @@ struct llama_vocab::impl {
 
     void tokenizer_st_partition(std::forward_list<fragment_buffer_variant> & buffer, bool parse_special) const;
 
+    // Lamplight 0583: tokenizes a long text's fragments on several threads, false if it does not apply
+    bool tokenize_threads(const std::forward_list<fragment_buffer_variant> & fragments, const llm_tokenizer_bpe & tok_bpe,
+            std::vector<llama_token> & output) const;
+
     std::string token_to_piece_for_cache(
                   llama_token   token,
                          bool   special) const;
@@ -3822,6 +3828,108 @@ static std::string llama_decode_text(const std::string & text) {
     return decoded_text;
 }
 
+// Lamplight 0583 tokenize-threads, from Avalon 5567245 (MIT). A long text is cut into pieces that end after a newline followed
+// by a printable ASCII character other than '/'. In the pre-tokenizers listed here a newline is only ever the end of a word (in
+// some, slashes may follow it), so no word crosses a cut and the tokens are those of the whole text.
+// LLAMA_TOKENIZE_THREADS=n: the most threads (default 8), 1: off.
+bool llama_vocab::impl::tokenize_threads(
+        const std::forward_list<fragment_buffer_variant> & fragments,
+        const llm_tokenizer_bpe & tok_bpe,
+        std::vector<llama_token> & output) const {
+    constexpr size_t min_text  = 64*1024; // bytes, about 15K tokens; below this one thread is as fast
+    constexpr size_t min_piece = 16*1024;
+
+    switch (pre_type) {
+        case LLAMA_VOCAB_PRE_TYPE_QWEN2:
+        case LLAMA_VOCAB_PRE_TYPE_QWEN35:
+        case LLAMA_VOCAB_PRE_TYPE_LLAMA3:
+        case LLAMA_VOCAB_PRE_TYPE_TEKKEN:
+        case LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3:
+        case LLAMA_VOCAB_PRE_TYPE_GPT4O:
+            break;
+        default:
+            return false;
+    }
+    if (escape_whitespaces || metaspace_prepend_scheme == LLAMA_METASPACE_PREPEND_SCHEME_FIRST ||
+        vocab.get_tokenizer_model() == "hybriddna" || vocab.get_tokenizer_model() == "whitespace") {
+        return false;
+    }
+
+    size_t n_text = 0;
+    for (const auto & fragment : fragments) {
+        if (fragment.type == FRAGMENT_BUFFER_VARIANT_TYPE_RAW_TEXT) {
+            n_text += fragment.length;
+        }
+    }
+    if (n_text < min_text) {
+        return false;
+    }
+
+    const char * env = getenv("LLAMA_TOKENIZE_THREADS");
+    const size_t n_max = env ? std::max(1, atoi(env)) : std::min(8u, std::max(1u, std::thread::hardware_concurrency()));
+    if (n_max == 1) {
+        return false;
+    }
+
+    struct item {
+        const std::string * text; // nullptr: a special token
+        size_t offset;
+        size_t length;
+        llama_token token;
+    };
+    std::vector<item> items;
+    size_t n_pieces = 0;
+    const size_t piece = std::max(min_piece, n_text/(4*n_max));
+    for (const auto & fragment : fragments) {
+        if (fragment.type != FRAGMENT_BUFFER_VARIANT_TYPE_RAW_TEXT) {
+            items.push_back({ nullptr, 0, 0, fragment.token });
+            continue;
+        }
+        const std::string & text = fragment.raw_text;
+        const size_t end = fragment.offset + fragment.length;
+        for (size_t pos = fragment.offset; pos < end; ) {
+            size_t cut = end;
+            for (size_t i = pos + piece; i < end; ++i) {
+                if (text[i - 1] == '\n' && text[i] > ' ' && text[i] < 0x7f && text[i] != '/') {
+                    cut = i;
+                    break;
+                }
+            }
+            items.push_back({ &text, pos, cut - pos, LLAMA_TOKEN_NULL });
+            n_pieces++;
+            pos = cut;
+        }
+    }
+
+    std::vector<std::vector<llama_token>> tokens(items.size());
+    std::atomic<size_t> next { 0 };
+    const auto work = [&]() {
+        llm_tokenizer_bpe_session session(vocab, tok_bpe);
+        for (size_t i = next++; i < items.size(); i = next++) {
+            if (items[i].text) {
+                session.tokenize(items[i].text->substr(items[i].offset, items[i].length), tokens[i]);
+            }
+        }
+    };
+    std::vector<std::thread> threads;
+    for (size_t i = 1; i < std::min(n_max, n_pieces); ++i) {
+        threads.emplace_back(work);
+    }
+    work();
+    for (auto & thread : threads) {
+        thread.join();
+    }
+
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (items[i].text) {
+            output.insert(output.end(), tokens[i].begin(), tokens[i].end());
+        } else {
+            output.push_back(items[i].token);
+        }
+    }
+    return true;
+}
+
 std::vector<llama_token> llama_vocab::impl::tokenize(
         const std::string & raw_text,
         bool add_special,
@@ -3907,7 +4015,11 @@ std::vector<llama_token> llama_vocab::impl::tokenize(
                 if (add_special) {
                     session->append_bos(output);
                 }
+                const bool done = tokenize_threads(fragment_buffer, *tok_bpe, output); // Lamplight 0583
                 for (const auto & fragment : fragment_buffer) {
+                    if (done) {
+                        break;
+                    }
                     if (fragment.type == FRAGMENT_BUFFER_VARIANT_TYPE_RAW_TEXT) {
                         std::string text = fragment.raw_text.substr(fragment.offset, fragment.length);
 

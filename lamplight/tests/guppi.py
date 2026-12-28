@@ -27,8 +27,10 @@
 #   Vulkan driver share (0392): once in, the spare held for it goes back to the expert cache (LLAMA_GUPPI_VK_DRIVER_GIVE=0 off);
 #   picture reader (0353): its card memory comes off the room the plan sizes in (LLAMA_GUPPI_MMPROJ=0 off);
 #   (0555) a dense brain with a guesser on CUDA gets the exact, once-read rounds (LLAMA_GUPPI_ROUNDS=0 off);
+#   (0587) Vulkan multiplies IQ2, IQ3 and IQ4_NL weights with 8-bit activations (LLAMA_GUPPI_VK_Q8=0 off);
 #   (0361) a dense brain that doesn't fit beside it sends the reader to RAM (LLAMA_GUPPI_MMPROJ_RAM=0 off);
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
+#   (0635) LLAMA_GUPPI_GROW=1: the chat starts at its floor and grows into the expert cache, else the same plan;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
 #     goes on; the reply has every word and the same words as a reply that never moved; the card coming back moves it
 #     back; asked by POST /context {"guppi_game": true/false} too.
@@ -86,9 +88,34 @@ def make_dense(out, ctx=32768, L=4, D=64, H=4, HKV=2, HD=16, FF=128):
         w.add_tensor(p+'ffn_gate.weight', r(FF, D)); w.add_tensor(p+'ffn_up.weight', r(FF, D)); w.add_tensor(p+'ffn_down.weight', r(D, FF))
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
 
+def make_dflash(out, target, L=1, D=64, H=4, HKV=2, HD=16, FF=128): # 0592: a guesser for the dense brain
+    tr = gguf.GGUFReader(target); V = len(tr.fields['tokenizer.ggml.tokens'].data)
+    w = gguf.GGUFWriter(out, 'dflash'); P = 'dflash.'
+    for k, v in (('context_length', 4096), ('embedding_length', D), ('block_count', L), ('feed_forward_length', FF), ('attention.head_count', H),
+                 ('attention.head_count_kv', HKV), ('attention.key_length', HD), ('attention.value_length', HD), ('rope.dimension_count', HD), ('block_size', 8)):
+        w.add_uint32(P + k, v)
+    w.add_float32(P + 'attention.layer_norm_rms_epsilon', 1e-6); w.add_float32(P + 'rope.freq_base', 10000.0)
+    w.add_array(P + 'target_layers', [1, 3])
+    for t in tr.fields.values():
+        if t.name.startswith('tokenizer.'):
+            k = t.types[0]
+            w.add_array(t.name, t.contents()) if k == gguf.GGUFValueType.ARRAY else w.add_key_value(t.name, t.contents(), k)
+    w.add_uint32('tokenizer.ggml.mask_token_id', V - 1)
+    g = np.random.default_rng(7)
+    def T(name, *shape, one=False): w.add_tensor(name, ((1.0 if one else 0.0) + g.standard_normal(shape) * 0.08).astype(np.float32))
+    T('fc.weight', D, 2*D); T('enc.output_norm.weight', D, one=True); T('output_norm.weight', D, one=True)
+    for i in range(L):
+        p = f'blk.{i}.'
+        T(p+'attn_norm.weight', D, one=True); T(p+'attn_q.weight', H*HD, D); T(p+'attn_k.weight', HKV*HD, D); T(p+'attn_v.weight', HKV*HD, D)
+        T(p+'attn_output.weight', D, H*HD); T(p+'attn_q_norm.weight', HD, one=True); T(p+'attn_k_norm.weight', HD, one=True)
+        T(p+'ffn_norm.weight', D, one=True); T(p+'ffn_gate.weight', FF, D); T(p+'ffn_up.weight', FF, D); T(p+'ffn_down.weight', D, FF)
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+
 os.makedirs(WORK, exist_ok=True)
 dense = os.path.join(WORK, 'dense4.gguf')
 if not os.path.exists(dense): make_dense(dense)
+dflash = os.path.join(WORK, 'dflash1.gguf')
+if not os.path.exists(dflash): make_dflash(dflash, dense)
 brain = os.path.join(WORK, 'moe8.gguf')
 if not os.path.exists(brain): make_moe(brain)
 E, L = 16, 8
@@ -282,6 +309,34 @@ try:
         plv, _ = plan_at(home_at[0], {**lv, 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'qwen3moe'})
         plw, _ = plan_at(home_at[0], {**lv, 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'nemochonk'})
         check('Vulkan: a listed brain lends the reading memory, others not (0514)', ln(plv) and not ln(plw), plv.get('notes'))
+    # ---- 0635: the chat starts at its floor and may grow into the expert cache (LLAMA_GUPPI_GROW=1) ----
+    big = os.path.join(WORK, 'moe8-ff1024.gguf')  # 96 MiB of experts
+    if not os.path.exists(big): make_moe(big, FF=1024)
+    ge = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(80 * 1024), 'LLAMA_GUPPI_CHAT_FLOOR': '4096', 'LLAMA_MOE_CACHE_BORROW': '0', 'LLAMA_GUPPI_UBATCH': '256'}
+    LONG = [1] + [3 + (i * 37 + i * i) % 300 for i in range(6000)]
+    def grow_run(port, env, long=True):
+        p, log = serve(port, {**ge, **env}, ['-np', '1'], model=big)
+        pl = plan_of(port).get('plan') or {}
+        size = get(port, '/props').get('default_generation_settings', {}).get('n_ctx')
+        out = [ask(port, 16)[0][1]]
+        if long:
+            out.append(post(port, '/completion', {'prompt': LONG, 'n_predict': 16, 'temperature': 0, 'cache_prompt': False, 'ignore_eos': True, 'return_tokens': True}).get('tokens'))
+        stop(p)
+        return pl, size, out, text(log)
+    pl0, sz0, out0, t0 = grow_run(18331, {}, long=False)
+    pl1, sz1, out1, t1 = grow_run(18332, {'LLAMA_GUPPI_GROW': '1'})
+    pl2, sz2, out2, t2 = grow_run(18333, {'LLAMA_GUPPI_GROW': '1', 'LLAMA_KV_GROW': '0'})  # the same plan, set by hand to stay fixed
+    pl3, sz3, out3, t3 = grow_run(18334, {'LLAMA_GUPPI_GROW': '1', 'LLAMA_MOE_CACHE_BORROW': '1'}, long=False)
+    n0 = pl0.get('n_ctx', 0)
+    gnote = lambda pl: [n for n in pl.get('notes', []) if 'LLAMA_KV_GROW=1' in n or 'LLAMA_GUPPI_GROW' in n]
+    print('  0635: chat', n0, '->', pl1.get('chat_start'), 'to', pl1.get('n_ctx'), gnote(pl1), gnote(pl3))
+    check('0635: off by default, the plan is the same fixed one', pl0.get('experts_in_ram') and not gnote(pl0) and pl0.get('chat_start') == n0 == sz0 and 'the chat memory starts' not in t0, pl0)
+    check('0635: the chat starts as big as the fixed plan and may get bigger', pl1.get('chat_start') == n0 and pl1.get('n_ctx', 0) >= n0 + 8192 and sz1 == pl1.get('n_ctx') and gnote(pl1), pl1)
+    check('0635: all else in the plan is the same', all(pl0.get(k) == pl1.get(k) for k in ('cache_type', 'n_ubatch', 'fill_spare_mib', 'moe_cache_fill', 'experts_in_ram')), (pl0, pl1))
+    check('0635: the engine starts at that size and grows for a longer chat', f'starts with room for {n0} tokens' in t1 and f'grew from {n0} to' in t1 and len(out1[1] or []) == 16, (out1, t1[-1500:]))
+    check('0635: the same first words as the fixed plan', out0[0] == out1[0] and len(out0[0] or []) == 16, (out0, out1))
+    check('0635: LLAMA_KV_GROW=0 by hand keeps the fixed plan', pl2.get('n_ctx') == n0 and not gnote(pl2), pl2)
+    check('0635: with borrowed reading the plan stays fixed and says why', pl3.get('n_ctx') == pl3.get('chat_start') and any('borrowed reading' in n for n in gnote(pl3)), pl3)
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')
@@ -827,6 +882,24 @@ try:
         plhf, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_HOME': '1'}, model=dense)
         check('0591: no check of where card memory sits for a dense brain; LLAMA_GUPPI_VK_HOME=1 sets it', plhd.get('n_ctx') and not hom(plhd) and hom(plhf),
               (plhd.get('notes'), plhf.get('notes')))
+        # 0592: with a DFlash guesser a dense brain gets the check and 1024 MiB for the driver; 0593: LLAMA_GUPPI_VK_GUESSER=0 leaves the guesser out
+        gs = ('-np', '1', '-md', dflash, '--spec-type', 'draft-dflash')
+        vkd = {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}
+        spare = lambda pl, n: any(f'{n} MiB more of the card free for the driver' in x for x in pl.get('notes', []))
+        lean = lambda pl: any('the guesser reads in steps of' in x for x in pl.get('notes', []))
+        pg1, _ = plan_at(8_000_000, vkd, gs, model=dense)
+        pg0, _ = plan_at(8_000_000, {**vkd, 'LLAMA_GUPPI_VK_GUESSER_ROOM': '0'}, gs, model=dense)
+        pgs, _ = plan_at(8_000_000, {**vkd, 'LLAMA_GUPPI_VK_HOME': '0', 'LLAMA_GUPPI_VK_WHOLE_SPARE_MIB': '768'}, gs, model=dense)
+        pgc, _ = plan_at(8_000_000, {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA', 'LLAMA_GUPPI_MARGIN_MIB': ''}, gs, model=dense)
+        pgn, _ = plan_at(8_000_000, vkd, model=dense)
+        pgx, _ = plan_at(8_000_000, {**vkd, 'LLAMA_GUPPI_VK_GUESSER': '0'}, gs, model=dense)
+        check('0592: a dense brain with a DFlash guesser on Vulkan: the check and 1024 MiB spare; LLAMA_GUPPI_VK_GUESSER_ROOM=0 as before; hand-set keys win; not on CUDA, not without a guesser',
+              lean(pg1) and hom(pg1) and spare(pg1, 1024) and lean(pg0) and not hom(pg0) and spare(pg0, 512) and not hom(pgs) and spare(pgs, 768) and
+              lean(pgc) and not hom(pgc) and not spare(pgc, 1024) and not hom(pgn) and spare(pgn, 512),
+              [x.get('notes') for x in (pg1, pg0, pgs, pgc, pgn)])
+        check('0593: LLAMA_GUPPI_VK_GUESSER=0 leaves the guesser out and plans as without one',
+              pgx.get('n_ctx') == pgn.get('n_ctx') and not lean(pgx) and not hom(pgx) and spare(pgx, 512) and any('0593' in x for x in pgx.get('notes', [])),
+              (pgx.get('n_ctx'), pgn.get('n_ctx'), pgx.get('notes')))
         # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
         # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
         vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}
@@ -931,6 +1004,19 @@ try:
                                 ('a hand-set key', {**cu5, 'GGML_CUDA_FLYX_ROUNDS': '0'}, gs, dense)):
         prn, _ = plan_at(4_000_000, env5, ex5, model=br5)
         check('0555: not with ' + why, bool(prn) and not rounds(prn), prn)
+    # ---- 0587: IQ2, IQ3 and IQ4_NL weights with 8-bit activations on Vulkan, for experts and for dense brains without a guesser ----
+    def q8(pl): return any('GGML_VK_ROUNDS_Q8=1' in n for n in pl.get('notes', []))
+    vk7 = {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'}
+    for why, env7, ex7, br7, want in (('a brain with experts on Vulkan', vk7, ['-np', '1'], None, True),
+                                      ('a dense brain on Vulkan', vk7, ['-np', '1'], dense, True),
+                                      ('not on CUDA', {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}, ['-np', '1'], None, False),
+                                      ('not with LLAMA_GUPPI_VK_Q8=0', {**vk7, 'LLAMA_GUPPI_VK_Q8': '0'}, ['-np', '1'], None, False),
+                                      ('not with a hand-set key', {**vk7, 'GGML_VK_ROUNDS_Q8': '0'}, ['-np', '1'], None, False),
+                                      ('not for a dense brain with a guesser (0555 decides)', vk7, gs, dense, False)):
+        p7, _ = plan_at(4_000_000, env7, ex7, model=br7)
+        check('0587: ' + why, bool(p7) and q8(p7) == want, p7)
+    p8, _ = plan_at(4_000_000, vk7, gs, model=dense)
+    check('0588: the prompt skip is for DFlash guessers only', bool(p8) and not any('LLAMA_SPEC_PROMPT_SKIP' in n for n in p8.get('notes', [])), p8)
     # ---- weights first (rival bench, Dec 6: gpt-oss-20b kept its native chat at f16 with the experts in RAM on 16 GB) ----
     if home_at:
         plf, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '0'})

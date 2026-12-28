@@ -910,11 +910,28 @@ void guppi_plan_load(common_params & p) {
     // tokens read): 142-156 tok/s with it, 57 and 113 when only looking (writes 18-24, and 3 once most of the cache was out
     // there), all 30 buffers came back, the same words. Read once, at the first card buffer, so this comes before the first
     // measure. LLAMA_GUPPI_VK_HOME=0 off; a hand-set GGML_VK_HOME_CHECK wins.
-    // Lamplight 0591 guppi-vk-home-experts: only for brains with experts, whose cache can give the room back. A dense brain fills the
-    // card, and a piece brought home from RAM leaves no room for what the driver takes later: Glimmer 1.5 30B with its guesser on
-    // that desktop (npc dense4 to dense7) fell to about 20 tok/s after the first answer in 7 of 10 runs with the check and in none of
-    // 6 without, same plan. LLAMA_GUPPI_VK_HOME=1 sets it for those too.
-    if (on_card && on_vk && env_str("GGML_VK_HOME_CHECK").empty() && env_num("LLAMA_GUPPI_VK_HOME", b.exps_bytes > 0 ? 1 : 0) != 0) {
+    // Lamplight 0591 left it off for every dense brain: with it Glimmer 1.5 30B and its guesser on that desktop fell to about 20 tok/s
+    // after the first answer in 7 of 10 runs (npc dense4 to dense7), as the driver's own memory found no room later. But without it all
+    // five runs of dense8 (Dec 28) wrote 26 tok/s from the start: 1783 MiB less was on the card, the size of the brain's and the
+    // guesser's working memory together.
+    // Lamplight 0592 guppi-vk-guesser-room: so a dense brain with a DFlash guesser gets the check AND a bigger spare for the driver
+    // (1024 MiB, not 512, see LLAMA_GUPPI_VK_WHOLE_SPARE_MIB below). LLAMA_GUPPI_VK_GUESSER_ROOM=0: as 0591 left it.
+    // Same desktop, dense9 (Dec 28), three runs each, tok/s: this 72-79 (57K chat), as 0591 left it 38-41 (106K), the check alone
+    // 20-22 after the first answer, the bigger spare alone 72-79, no guesser 52-54 (234K).
+    // Lamplight 0593 guppi-vk-guesser-out: LLAMA_GUPPI_VK_GUESSER=0 leaves a DFlash guesser out beside a dense brain on Vulkan.
+    const auto & vk_types = p.speculative.types;
+    bool vk_dense_dflash = on_card && on_vk && gpus.size() == 1 && b.exps_bytes == 0 &&
+        std::find(vk_types.begin(), vk_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != vk_types.end();
+    if (vk_dense_dflash && env_str("LLAMA_GUPPI_VK_GUESSER") == "0") {
+        p.speculative.types         = { COMMON_SPECULATIVE_TYPE_NONE };
+        p.speculative.draft.mparams = {};
+        vk_dense_dflash = false;
+        notes.push_back("the guesser is left out beside a dense brain on Vulkan (LLAMA_GUPPI_VK_GUESSER=0, 0593)");
+        GUP_WRN("LLAMA_GUPPI: %s\n", notes.back().c_str());
+    }
+    const bool vk_guesser_room = vk_dense_dflash && env_str("LLAMA_GUPPI_VK_GUESSER_ROOM") != "0";
+    if (on_card && on_vk && env_str("GGML_VK_HOME_CHECK").empty() &&
+        env_num("LLAMA_GUPPI_VK_HOME", b.exps_bytes > 0 || vk_guesser_room ? 1 : 0) != 0) {
         env_set("GGML_VK_HOME_CHECK", "1");
         notes.push_back("Vulkan: card memory that lands in the PC's RAM is noticed and asked for again (GGML_VK_HOME_CHECK=1, card-tested; "
                         "LLAMA_GUPPI_VK_HOME=0 off)");
@@ -971,6 +988,34 @@ void guppi_plan_load(common_params & p) {
                     notes.push_back(std::string("guesses are checked with plain decoding's bits and one weight read a round, 8-bit activations ") + off);
                 }
             }
+        }
+    }
+    // Lamplight 0587: on Vulkan, IQ2, IQ3 and IQ4_NL weights are multiplied with 8-bit activations (0554, 0581, 0582), as CUDA does.
+    // Desktop 5070 Ti, Dec 27 and 28, writing tok/s without -> with: Nano 95B WICK-2-R 36-39 -> 39-40, Glimmer 1.5 30B WICK without a
+    // guesser 48-50 -> 53-54; Qwen 4 35B WICK-3-R spends 4-5% less time a round of guesses. The words are another rounding's and
+    // repeat. A dense brain with a guesser is 0555's business. The key is read when the card is made, so this comes before the first
+    // measure. LLAMA_GUPPI_VK_Q8=0 off; a hand-set key wins.
+    if (on_card && on_vk && gpus.size() <= 1 && (b.exps_bytes > 0 || !guppi_has_guesser(p)) && env_str("GGML_VK_ROUNDS_Q8").empty() &&
+        env_str("LLAMA_GUPPI_VK_Q8") != "0") {
+        ggml_backend_reg_t reg = gpus.empty() ? nullptr : ggml_backend_dev_backend_reg(gpus[0]);
+        auto fn = reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan" ?
+            (bool (*)(void)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_device_made") : nullptr;
+        if (fn != nullptr && fn()) {
+            notes.push_back("the card was made before the plan, so IQ2 and IQ3 weights keep the float kernels (0587)");
+        } else {
+            env_set("GGML_VK_ROUNDS_Q8", "1");
+            notes.push_back("Vulkan: IQ2, IQ3 and IQ4_NL weights are multiplied with 8-bit activations (GGML_VK_ROUNDS_Q8=1, card-tested; "
+                            "LLAMA_GUPPI_VK_Q8=0 off)");
+        }
+    }
+    // Lamplight 0588: a DFlash guesser with a window reads only the end of a prompt (0584): the same guesses and words. Desktop
+    // 5070 Ti, Dec 27, Glimmer 1.5 30B on CUDA: a 25K prompt 1805-1812 -> 1840-1849 tok/s. LLAMA_GUPPI_PROMPT_SKIP=0 off.
+    {
+        const auto & sp_types = p.speculative.types;
+        const bool dflash = std::find(sp_types.begin(), sp_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != sp_types.end();
+        if (on_card && dflash && env_str("LLAMA_SPEC_PROMPT_SKIP").empty() && env_str("LLAMA_GUPPI_PROMPT_SKIP") != "0") {
+            env_set("LLAMA_SPEC_PROMPT_SKIP", "1");
+            notes.push_back("the guesser reads only the end of a prompt that it can see (LLAMA_SPEC_PROMPT_SKIP=1, 0584; LLAMA_GUPPI_PROMPT_SKIP=0 off)");
         }
     }
     // Lamplight 0567: a DFlash guesser beside a dense brain takes less of the card. (1) It reads the brain's rows in steps of 256
@@ -1304,7 +1349,7 @@ void guppi_plan_load(common_params & p) {
     // step at 256. So on Vulkan a whole-card plan keeps LLAMA_GUPPI_VK_WHOLE_SPARE_MIB (512) more free, taken from the chat
     // (no expert cache to give up). A hand-set LLAMA_GUPPI_MARGIN_MIB wins; 0 turns it off.
     const int64_t vk_whole_spare = on_vk && on_card && env_str("LLAMA_GUPPI_MARGIN_MIB").empty() ?
-        (int64_t) (std::max(0.0, env_num("LLAMA_GUPPI_VK_WHOLE_SPARE_MIB", 512)) * 1048576.0) : 0;
+        (int64_t) (std::max(0.0, env_num("LLAMA_GUPPI_VK_WHOLE_SPARE_MIB", vk_guesser_room ? 1024 : 512)) * 1048576.0) : 0; // 0592
     auto minus_spare = [&](const std::vector<int64_t> & v) {
         std::vector<int64_t> o(v);
         for (auto & x : o) {
@@ -2502,6 +2547,58 @@ void guppi_plan_load(common_params & p) {
         env_set("LLAMA_LIVE_GUARD", "1");
     }
 
+    // Lamplight 0635 guppi-grow: the plan above is the best one for a short chat, but it stops the chat at its floor. With the
+    // chat memory that grows (0634) the same plan gets the biggest chat the card can hold: it is loaded for the floor, and
+    // what the chat takes as it grows comes out of the expert cache, which goes no lower than LLAMA_GUPPI_GROW_CACHE_MIB
+    // (default an eighth of the card). This is what the shelf (0049, 0328) was for; it made the chat memory whole and lent it back,
+    // which left the cache less room from the start. Off until a card run shows a short chat is as fast: LLAMA_GUPPI_GROW=1
+    int64_t n_grow = 0;
+    if (env_on("LLAMA_GUPPI_GROW") && env_str("LLAMA_KV_GROW").empty() && expert_cache && !shelf && n < target) {
+        const auto on = [](const char * key) { return env_num(key, 0) > 0; };
+        const char * why = turbo ? "Turbo plans the whole chat already" : !pick.rings.empty() ? "it can't be used with KV tiers" :
+            avail.size() != 1 ? "it works with one card" : b.mla ? "this brain keeps another kind of chat memory" :
+            p.n_parallel > 1 && !p.kv_unified ? "the slots need one shared chat memory" :
+            on("LLAMA_MOE_CACHE_BORROW") ? "not together with borrowed reading" :
+            on("LLAMA_MOE_DRIVE") || on("LLAMA_MOE_RAM_CACHE_MIB") ? "the experts don't all sit in RAM" :
+            on("LLAMA_MOE_CACHE_TAIL") || on("LLAMA_KV_SPLIT") || !env_str("LLAMA_KV_TIERS").empty() ? "a chat memory key set by hand" : nullptr;
+        const double grow_floor = std::min((double) b.exps_bytes, env_num("LLAMA_GUPPI_GROW_CACHE_MIB", (double) (card_total >> 20)/8.0)*1048576.0);
+        if (why == nullptr) {
+            const double extra = guesser_mib*1048576.0; // the line doesn't count the guesser; the check below does, at its real size
+            int64_t lo = n, hi = target;
+            while (hi - lo > 1024) {
+                const int64_t mid = round_down((lo + hi)/2, 1024);
+                (guppi_fits(predict(pick, mid), avail, grow_floor + extra) ? lo : hi) = mid;
+            }
+            if (guppi_fits(predict(pick, target), avail, grow_floor + extra)) {
+                lo = target;
+            }
+            for (int tries = 0; tries < 8 && lo > n; ++tries) {
+                const guppi_measure m = guppi_measure_at(p, mp, lo, pick, ub);
+                if (m.ok && m.need.size() == 1 && guppi_fits({ (double) m.need[0] }, avail, grow_floor) && !host_over(m)) {
+                    n_grow = lo;
+                    break;
+                }
+                lo = round_down(lo - std::max<int64_t>(lo/8, 1024), 1024);
+            }
+            if (n_grow < n + 8192) {
+                n_grow = 0;
+                why = "the card has no room for a longer chat";
+            }
+        }
+        if (n_grow > 0) {
+            env_set("LLAMA_KV_GROW", "1");
+            env_set("LLAMA_KV_GROW_FROM", std::to_string(n));
+            // the plan is an estimate: the engine may go a little lower before it stops the chat
+            env_set("LLAMA_KV_GROW_CACHE_MIN_MIB", std::to_string((int64_t) (grow_floor*0.75/1048576.0)));
+            p.n_ctx              = (int32_t) n_grow;
+            p.fit_params_min_ctx = (uint32_t) n_grow;
+            notes.push_back("the chat starts with room for " + std::to_string(n) + " tokens and grows up to " + std::to_string(n_grow) +
+                            " when it needs them; the expert cache gives the room, its least used experts first (LLAMA_KV_GROW=1)");
+        } else if (why != nullptr) {
+            notes.push_back(std::string("a chat memory that grows (LLAMA_GUPPI_GROW=1) not used: ") + why);
+        }
+    }
+
     double kv_mib = 0, card_free = 0;
     {
         const std::vector<double> need = predict(pick, n);
@@ -2515,7 +2612,8 @@ void guppi_plan_load(common_params & p) {
     }
     plan["brain"]          = b.arch;
     plan["native_ctx"]     = native;
-    plan["n_ctx"]          = n;
+    plan["n_ctx"]          = n_grow > 0 ? n_grow : n;
+    plan["chat_start"]     = n; // 0635: the chat memory made at load, which grows up to n_ctx
     plan["yarn"]           = stretch;
     plan["chat_memory"]    = pick.name();
     plan["cache_type"]     = ggml_type_name(pick.main);

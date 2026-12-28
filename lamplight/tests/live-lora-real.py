@@ -21,8 +21,10 @@ r = GGUFReader(BRAIN); arch = r.fields['general.architecture'].contents()
 lora = os.path.join(WORK, f'made-up-r{RANK}.gguf')
 w = GGUFWriter(lora, arch); w.add_type('adapter'); w.add_string('adapter.type', 'lora'); w.add_float32('adapter.lora.alpha', float(RANK))
 rng = np.random.default_rng(5); n = mib = 0
+num = lambda key: int(r.fields[f'{arch}.{key}'].contents()) if f'{arch}.{key}' in r.fields else 0
+body = num('block_count') - num('nextn_predict_layers') # the MTP head's layer is only there when it guesses
 for t in r.tensors:
-    if t.name.endswith('.attn_output.weight') and len(t.shape) == 2:
+    if t.name.endswith('.attn_output.weight') and len(t.shape) == 2 and int(t.name.split('.')[1]) < body:
         n_in, n_out = int(t.shape[0]), int(t.shape[1])
         a = (rng.standard_normal((RANK, n_in)) / n_in ** 0.5).astype(np.float32); b = (rng.standard_normal((n_out, RANK)) * 0.3 / RANK ** 0.5).astype(np.float32)
         w.add_tensor(t.name + '.lora_a', a); w.add_tensor(t.name + '.lora_b', b); n += 1; mib += (a.nbytes + b.nbytes) / 1048576

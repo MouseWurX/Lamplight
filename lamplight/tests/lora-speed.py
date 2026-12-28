@@ -9,7 +9,8 @@
 # words: they are for speed only. The words of the other rows are compared, after checking that a row repeats itself.
 # --kld <text file> [--chunks N, 6 of 256 words]: on CUDA the old way rounds each expert's F16 product to 16 bits and the new way adds up in 32, so words can part.
 # This measures the odds one word at a time (llama-perplexity): both ways must agree when all float products run in 32 bits (0624),
-# and the new way must not be further from that than the old way is.
+# and the new way must not be further from that than the old way is. A squeezed brain can turn a last-bit change into other odds by
+# itself, so the same text is also read with the LoRA at a 1,000th and a 10,000th of its strength against no LoRA at all.
 import argparse, hashlib, json, os, re, subprocess, sys, threading, time, urllib.request
 ap = argparse.ArgumentParser()
 ap.add_argument('bin'); ap.add_argument('brain'); ap.add_argument('work'); ap.add_argument('kind', choices=['cuda', 'vk', 'cpu'])
@@ -86,7 +87,8 @@ ROWS = [('none', None, {}, N), ('all-old', 'all', OFF, N), ('all-new', 'all', {}
         ('rest-old', 'rest', OFF, N), ('rest-new', 'rest', {}, N), ('card-none', None, {}, 0), ('card-all-old', 'all', OFF, 0), ('card-all-new', 'all', {}, 0),
         ('guppi-none', None, {'LLAMA_GUPPI': '1'}, 0), ('guppi-all-old', 'all', {**OFF, 'LLAMA_GUPPI': '1'}, 0), ('guppi-all-new', 'all', {'LLAMA_GUPPI': '1'}, 0)]
 if A.kind == 'cuda': ROWS.insert(3, ('all-experts-key', 'all', {'GGML_CUDA_LORA_TAIL': '0'}, N))
-if A.kind == 'vk': ROWS += [('perf-none', None, {'GGML_VK_PERF_LOGGER': '1'}, N), ('perf-all-old', 'all', {**OFF, 'GGML_VK_PERF_LOGGER': '1'}, N), ('perf-all-new', 'all', {'GGML_VK_PERF_LOGGER': '1'}, N)]
+if A.kind == 'vk': ROWS += [('guppi-none-nofuse', None, {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_VK_MOE_FUSE': '0'}, 0), # a LoRA keeps an expert layer out of its two merged kernels: what that costs alone
+    ('perf-none', None, {'GGML_VK_PERF_LOGGER': '1'}, N), ('perf-all-old', 'all', {**OFF, 'GGML_VK_PERF_LOGGER': '1'}, N), ('perf-all-new', 'all', {'GGML_VK_PERF_LOGGER': '1'}, N)]
 pick = [x for x in A.rows.split(',') if x]; words = {}; fails = 0
 for name, lora, env, ncmoe in ROWS:
     if pick and name not in pick: continue
@@ -101,29 +103,33 @@ for name in [n for n in words if n.endswith('-old') and not n.startswith(('perf'
     elif first is None or A.kind != 'cuda': check(f'{new}: the words of {name}', first is None)
     else: print(f'  INFO {new}: other words than {name} from word {first} on; the odds below judge it', flush=True)
 if words.get('none') and words.get('all-new'): check('the LoRA changes the words (else the checks above say nothing)', words['none'] != words['all-new'])
-def odds(base, lora, env, save=False):
+def odds(base, lora, env, save=False, scale=1):
     e = {k: v for k, v in os.environ.items() if k not in KEYS}; e.update({'LLAMA_GUPPI': '0', **env})
     cmd = [os.path.join(BIN, 'llama-perplexity' + ('.exe' if os.name == 'nt' else '')), '-m', BRAIN, '-f', A.kld, '-c', '256', '--chunks', A.chunks, '-b', '1', '-ub', '1', '-ngl', '99',
-           '-ncmoe', str(N), *(('--lora', lora) if lora else ()), *EXTRA, '--kl-divergence-base', base, *(() if save else ('--kl-divergence',))]
+           '-ncmoe', str(N), *((('--lora', lora) if scale == 1 else ('--lora-scaled', f'{lora}:{scale}')) if lora else ()), *EXTRA, '--kl-divergence-base', base, *(() if save else ('--kl-divergence',))]
     p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', env=e, timeout=1200); out = p.stdout + p.stderr
     kld = re.findall(r'Mean\s+KLD:\s*([-\d.e]+)', out); top = re.findall(r'Same top p:\s*([\d.]+)', out)
     if p.returncode or (not save and not kld): print('  odds failed:', out[-600:], flush=True); return None
     return True if save else (float(kld[-1]), float(top[-1]) if top else 0.0)
 if A.kld:
     A.kld = os.path.abspath(A.kld); F32 = {'GGML_FLOAT_MUL_F32': '1'}; K = {}
+    # the last two rows ask how far any nudge in the last bits moves this brain: the LoRA at a 10,000th and a 1,000th of its strength
+    NUDGE = {'nudge 1e-4': 1e-4, 'nudge 1e-3': 1e-3}
     for base, env, rows in (('32-bit', {**OFF, **F32}, [('old, 32-bit', 'all', {**OFF, **F32}), ('new, 32-bit', 'all', F32), ('old', 'all', OFF), ('new', 'all', {})]),
-                            ('old', OFF, [('old', 'all', OFF), ('new', 'all', {}), ('no LoRA', None, {})])):
+                            ('old', OFF, [('old', 'all', OFF), ('new', 'all', {}), ('no LoRA', None, {})]),
+                            ('plain', OFF, [('plain', None, {}), *((n, 'all', {}) for n in NUDGE)])):
         f = os.path.join(WORK, 'odds.kld')
-        if not odds(f, F['all'], env, save=True): continue
+        if not odds(f, None if base == 'plain' else F['all'], env, save=True): continue
         for name, lora, e in rows:
-            K[base, name] = odds(f, F[lora] if lora else None, e)
+            K[base, name] = odds(f, F[lora] if lora else None, e, scale=NUDGE.get(name, 1))
             if K[base, name]: print(f'  odds against {base:6} {name:12} mean KLD {K[base, name][0]:.7f} | same top word {K[base, name][1]:.2f}%', flush=True)
         os.remove(f)
-    if len(K) == 7 and all(K.values()):
+    if len(K) == 10 and all(K.values()):
         floor = max(abs(K['32-bit', 'old, 32-bit'][0]), 1e-6); effect = K['old', 'no LoRA'][0]
         check('odds: old and new are the same sum in 32 bits (within 10 times the floor)', K['32-bit', 'new, 32-bit'][0] <= 10 * floor)
         check('odds: new is no further from 32 bits than old', K['32-bit', 'new'][0] <= 1.1 * K['32-bit', 'old'][0] + floor)
-        check('odds: new against old is under 2% of what the LoRA does', K['old', 'new'][0] < 0.02 * effect)
+        nudge = max(K['plain', n][0] for n in NUDGE); moved = K['old', 'new'][0]
+        check(f'odds: new against old ({moved:.5f}) is under 2% of what the LoRA does ({effect:.5f}), or no more than a nudge in the last bits does to this brain ({nudge:.5f}, up to 1.5 times)', moved < max(0.02 * effect, 1.5 * nudge))
     else: check('odds: every row ran', False)
 need = [n for n in ('none', 'all-old', 'all-new') if n in words and not words[n]]
 check('the main rows ran', not need)

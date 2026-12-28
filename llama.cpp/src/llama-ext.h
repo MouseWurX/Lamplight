@@ -218,3 +218,6 @@ LLAMA_API uint32_t llama_model_n_tokens_delay(const struct llama_model * model);
 
 // each sequence is paired with an unconditional one at n_seq_max / 2 + seq_id, in a unified KV cache
 LLAMA_API bool llama_model_classifier_free_guidance(const struct llama_model * model);
+
+// Lamplight 0584: the window of a model whose layers all read the last n positions only (a standard sliding window), else 0
+LLAMA_API int32_t llama_model_swa_window_all(const struct llama_model * model);
