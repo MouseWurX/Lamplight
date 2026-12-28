@@ -317,10 +317,12 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
         ggml_tensor *        g,
         ggml_tensor *        b,
         ggml_tensor *        s,
-        int                  il) {
+        int                  il,
+        int64_t              steps_per_token) {
     if (cparams.rs_replay) {
         return build_recurrent_attn_replay(inp, ssm_states_all, q, k, v, g, b, s, il);
     }
+    GGML_ASSERT(steps_per_token >= 1 && q->ne[2] % steps_per_token == 0);
 
     const auto    kv_head = inp->mctx->get_head();
     const int64_t n_seqs  = s->ne[3];
@@ -333,6 +335,12 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
         const int64_t  n_seq_tokens = q->ne[2];
         const int64_t  D            = S_v * S_v * H_v;
         const int64_t  K            = cparams.n_rs_seq + 1;
+        // Lamplight 0618: a brain that runs several updates per word (Mistral 5 Nano's delta product: 3) needs the state
+        // at the end of each word, not of each update. Slot 0 is the newest update, so the word ends are slots 0, r, 2r..:
+        // the op keeps (K - 1)*r + 1 and every r-th goes to the rollback groups. With r snapshots of single updates the
+        // rollback after a refused guess restored a state from inside a word, and MTP gave other words than plain
+        const int64_t  r            = steps_per_token;
+        const int64_t  K_op         = (K - 1)*r + 1;
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -342,7 +350,7 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
 #pragma warning(disable: 4996)
 #endif
         // state s is 4D [S_v, S_v, H_v, n_seqs]; K snapshot slots are written into the output
-        ggml_tensor * gdn_out = ggml_gated_delta_net(ctx0, q, k, v, g, b, s, K);
+        ggml_tensor * gdn_out = ggml_gated_delta_net(ctx0, q, k, v, g, b, s, K_op);
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #elif defined(_MSC_VER)
@@ -362,13 +370,14 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
         const size_t row_size = hparams.n_embd_s() * ggml_element_size(ssm_states_all);
 
         // the op writes the last min(n_seq_tokens, K) snapshots; trailing slots are left unwritten
-        const int64_t n_written = std::min<int64_t>(n_seq_tokens, K);
+        // (the words of the step, each r updates: snapshot slot i*r is the end of the word i back)
+        const int64_t n_written = std::min<int64_t>(n_seq_tokens / r, K);
 
-        // snapshot slot i -> rollback group i
+        // snapshot slot i*r -> rollback group i
         ggml_tensor * src = ggml_view_3d(ctx0, gdn_out,
             D, n_seqs, n_written,
             ggml_row_size(gdn_out->type, D),
-            ggml_row_size(gdn_out->type, state_size_per_snap),
+            ggml_row_size(gdn_out->type, r * state_size_per_snap),
             ggml_row_size(gdn_out->type, attn_score_elems));
 
         ggml_tensor * dst = ggml_view_3d(ctx0, ssm_states_all,

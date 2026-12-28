@@ -13,6 +13,7 @@
 #include <set>
 #include <functional>
 #include <map>
+#include <unordered_map>
 
 struct ggml_cgraph;
 struct ggml_context;
@@ -1054,6 +1055,7 @@ struct llm_graph_params {
             cparams.keep_expert_ids         == other.cparams.keep_expert_ids         &&
             cparams.keep_trace              == other.cparams.keep_trace              && // Lamplight 0551
             cparams.expert_ids_keep_gen     == other.cparams.expert_ids_keep_gen     &&
+            cparams.input_sums_gen          == other.cparams.input_sums_gen          && // Lamplight 0625
             cparams.expert_used_gen         == other.cparams.expert_used_gen         &&
             cparams.moe_focus_measure       == other.cparams.moe_focus_measure       && // Lamplight 0527
             cparams.moe_focus_stop          == other.cparams.moe_focus_stop          &&
@@ -1143,6 +1145,8 @@ public:
     std::vector<std::array<int32_t, 3>> trace_shape; // a layer cut into groups: {layer, width, groups}
     std::vector<std::pair<int32_t, ggml_tensor *>> trace_nodes; // {layer, node} of what works them out: joined to the graph when it is built
     void place_trace_nodes();
+    std::unordered_map<const ggml_tensor *, ggml_tensor *> picks_end; // Lamplight 0625: the last node of the router that made these picks
+    void place_input_sums(const std::vector<llama_input_sum_entry> & list);
 
     void set_params(const llm_graph_params & params);
 

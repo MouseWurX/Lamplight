@@ -543,6 +543,15 @@ struct vk_op_mul_mat_id_back_push_constants {
     uint32_t a_offset; uint32_t g_offset; uint32_t i_offset; uint32_t d_offset; // misaligned starts, in their units
 };
 
+// Lamplight 0625: GGML_OP_ADD_GRAM (add_gram.comp)
+struct vk_op_add_gram_push_constants {
+    uint32_t n; uint32_t n_exp; uint32_t expert0; uint32_t k; uint32_t cap;
+    uint32_t ne1; uint32_t ne2;
+    uint32_t s1; uint32_t s2; uint32_t s3; // x, in floats
+    uint32_t si0; uint32_t si1;            // ids, in ints
+    uint32_t x_offset; uint32_t i_offset; uint32_t d_offset; // misaligned starts, in their units
+};
+
 struct vk_op_add_id_push_constants {
     uint32_t ne0;
     uint32_t ne1;

@@ -5,12 +5,16 @@
 # GUPPI off, for each row: no LoRA, each LoRA with the keys off (as before) and on, and with all experts on the card if they fit.
 #   python3 lamplight/tests/lora-speed.py <folder with llama-server> <brain.gguf> <work folder> <cuda|vk|cpu> [--ncmoe N, 13]
 #       [--rank R, 2] [--type f16|f32, f16] [--tokens N, 200] [--rows a,b,...] [extra server args...]
-# PASS/FAIL covers the words (keys on = keys off, one chat). The speeds are for reading.
-import argparse, hashlib, json, os, subprocess, sys, threading, time, urllib.request
+# GUPPI's rows guess ahead (MTP and the repeat guesser), so their rounds differ in size from run to run and so may a real card's
+# words: they are for speed only. The words of the other rows are compared, after checking that a row repeats itself.
+# --kld <text file> [--chunks N, 6 of 256 words]: on CUDA the old way rounds each expert's F16 product to 16 bits and the new way adds up in 32, so words can part.
+# This measures the odds one word at a time (llama-perplexity): both ways must agree when all float products run in 32 bits (0624),
+# and the new way must not be further from that than the old way is.
+import argparse, hashlib, json, os, re, subprocess, sys, threading, time, urllib.request
 ap = argparse.ArgumentParser()
 ap.add_argument('bin'); ap.add_argument('brain'); ap.add_argument('work'); ap.add_argument('kind', choices=['cuda', 'vk', 'cpu'])
 ap.add_argument('--ncmoe', type=int, default=13); ap.add_argument('--rank', type=int, default=2); ap.add_argument('--type', default='f16')
-ap.add_argument('--tokens', type=int, default=200); ap.add_argument('--rows', default=''); ap.add_argument('--port', type=int, default=50492)
+ap.add_argument('--tokens', type=int, default=200); ap.add_argument('--rows', default=''); ap.add_argument('--kld', default=''); ap.add_argument('--chunks', default='6'); ap.add_argument('--port', type=int, default=50492)
 A, EXTRA = ap.parse_known_args()
 BIN, BRAIN, WORK = (os.path.abspath(p) for p in (A.bin, A.brain, A.work))
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
@@ -23,6 +27,8 @@ PARTS = ('attn_', 'ssm_in', 'ssm_out', 'ssm_beta', 'ssm_alpha', 'ffn_gate', 'ffn
 
 def make_loras():
     r = GGUFReader(BRAIN); arch = r.fields['general.architecture'].contents(); rng = np.random.default_rng(7); files = {}
+    num = lambda key: int(r.fields[f'{arch}.{key}'].contents()) if f'{arch}.{key}' in r.fields else 0
+    body = num('block_count') - num('nextn_predict_layers') # the MTP head's layers are only there when it guesses
     for kind in ('all', 'experts', 'rest'):
         path = os.path.join(WORK, f'made-up-{kind}-r{A.rank}-{A.type}.gguf')
         w = GGUFWriter(path, arch); w.add_type('adapter'); w.add_string('adapter.type', 'lora'); w.add_float32('adapter.lora.alpha', float(A.rank))
@@ -30,7 +36,7 @@ def make_loras():
         for t in r.tensors:
             part = t.name.split('.')[2] if t.name.startswith('blk.') and t.name.count('.') > 2 else ''
             exps = part.endswith('_exps')
-            if not t.name.endswith('.weight') or not part.startswith(PARTS) or 'norm' in part or 'inp' in part or len(t.shape) != (3 if exps else 2): continue
+            if not t.name.endswith('.weight') or not part.startswith(PARTS) or 'norm' in part or 'inp' in part or int(t.name.split('.')[1]) >= body or len(t.shape) != (3 if exps else 2): continue
             if kind == 'experts' and not exps or kind == 'rest' and exps: continue
             shape = [int(x) for x in t.shape]; lead = shape[2:]
             a = (rng.standard_normal((*lead, A.rank, shape[0]), dtype=np.float32) / shape[0] ** 0.5).astype(DT)
@@ -49,6 +55,7 @@ def post(body):
 def ask(i): return post({'prompt': TASKS[i], 'n_predict': A.tokens, 'temperature': 0, 'ignore_eos': True, 'cache_prompt': False, 'return_tokens': True})
 def speed(g): return g['timings']['predicted_per_second']
 
+repeats = {}
 KEYS = ('GGML_CUDA_LORA_EXPERTS', 'GGML_CUDA_LORA_TAIL', 'GGML_VK_LORA_TAIL')
 def row(name, lora, env, ncmoe):
     e = {k: v for k, v in os.environ.items() if k not in KEYS}; e.setdefault('LLAMA_GUPPI', '0'); e.update(env)
@@ -64,11 +71,11 @@ def row(name, lora, env, ncmoe):
             time.sleep(0.5)
         if p.poll() is not None: print(f'  {name:16} did not start (see {name}.log)', flush=True); return None
         post({'prompt': TASKS[1], 'n_predict': 16, 'temperature': 0, 'cache_prompt': False}) # warm up: kernels, graphs
-        one = ask(0); two = [None, None]
+        one = ask(0); again = ask(0); two = [None, None]; repeats[name] = one['tokens'] == again['tokens']
         def run(i): two[i] = ask(i)
         th = [threading.Thread(target=run, args=(i,)) for i in (0, 1)]; [t.start() for t in th]; [t.join() for t in th]
         md5 = hashlib.md5(json.dumps(one['tokens']).encode()).hexdigest()[:8]
-        print(f"  {name:16} one chat {speed(one):6.1f} tok/s | two chats {speed(two[0]):6.1f} + {speed(two[1]):6.1f} | words {md5} {json.dumps(one['content'][:50])}", flush=True)
+        print(f"  {name:16} one chat {speed(one):6.1f} tok/s | two chats {speed(two[0]):6.1f} + {speed(two[1]):6.1f} | words {md5}{'' if repeats[name] else ' (does not repeat)'} {json.dumps(one['content'][:50])}", flush=True)
         return one['tokens']
     except Exception as ex: print(f'  {name:16} failed: {ex}', flush=True); return None
     finally: p.kill(); p.wait()
@@ -87,9 +94,37 @@ for name, lora, env, ncmoe in ROWS:
 def check(name, ok):
     global fails; print(('PASS ' if ok else 'FAIL ') + name, flush=True); fails += not ok
 for name in [n for n in words if n.endswith('-old') and not n.startswith(('perf', 'guppi'))]:
-    new = name[:-3] + 'new'
-    if words.get(name) and words.get(new): check(f'{new}: the words of {name}', words[new] == words[name])
+    new = name[:-3] + 'new'; a, b = words.get(name), words.get(new)
+    if not a or not b: continue
+    first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), None)
+    if not repeats[name] or not repeats[new]: print(f'  INFO {new}: a row does not repeat itself, its words prove nothing', flush=True)
+    elif first is None or A.kind != 'cuda': check(f'{new}: the words of {name}', first is None)
+    else: print(f'  INFO {new}: other words than {name} from word {first} on; the odds below judge it', flush=True)
 if words.get('none') and words.get('all-new'): check('the LoRA changes the words (else the checks above say nothing)', words['none'] != words['all-new'])
+def odds(base, lora, env, save=False):
+    e = {k: v for k, v in os.environ.items() if k not in KEYS}; e.update({'LLAMA_GUPPI': '0', **env})
+    cmd = [os.path.join(BIN, 'llama-perplexity' + ('.exe' if os.name == 'nt' else '')), '-m', BRAIN, '-f', A.kld, '-c', '256', '--chunks', A.chunks, '-b', '1', '-ub', '1', '-ngl', '99',
+           '-ncmoe', str(N), *(('--lora', lora) if lora else ()), *EXTRA, '--kl-divergence-base', base, *(() if save else ('--kl-divergence',))]
+    p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', env=e, timeout=1200); out = p.stdout + p.stderr
+    kld = re.findall(r'Mean\s+KLD:\s*([-\d.e]+)', out); top = re.findall(r'Same top p:\s*([\d.]+)', out)
+    if p.returncode or (not save and not kld): print('  odds failed:', out[-600:], flush=True); return None
+    return True if save else (float(kld[-1]), float(top[-1]) if top else 0.0)
+if A.kld:
+    A.kld = os.path.abspath(A.kld); F32 = {'GGML_FLOAT_MUL_F32': '1'}; K = {}
+    for base, env, rows in (('32-bit', {**OFF, **F32}, [('old, 32-bit', 'all', {**OFF, **F32}), ('new, 32-bit', 'all', F32), ('old', 'all', OFF), ('new', 'all', {})]),
+                            ('old', OFF, [('old', 'all', OFF), ('new', 'all', {}), ('no LoRA', None, {})])):
+        f = os.path.join(WORK, 'odds.kld')
+        if not odds(f, F['all'], env, save=True): continue
+        for name, lora, e in rows:
+            K[base, name] = odds(f, F[lora] if lora else None, e)
+            if K[base, name]: print(f'  odds against {base:6} {name:12} mean KLD {K[base, name][0]:.7f} | same top word {K[base, name][1]:.2f}%', flush=True)
+        os.remove(f)
+    if len(K) == 7 and all(K.values()):
+        floor = max(abs(K['32-bit', 'old, 32-bit'][0]), 1e-6); effect = K['old', 'no LoRA'][0]
+        check('odds: old and new are the same sum in 32 bits (within 10 times the floor)', K['32-bit', 'new, 32-bit'][0] <= 10 * floor)
+        check('odds: new is no further from 32 bits than old', K['32-bit', 'new'][0] <= 1.1 * K['32-bit', 'old'][0] + floor)
+        check('odds: new against old is under 2% of what the LoRA does', K['old', 'new'][0] < 0.02 * effect)
+    else: check('odds: every row ran', False)
 need = [n for n in ('none', 'all-old', 'all-new') if n in words and not words[n]]
 check('the main rows ran', not need)
 print('ALL PASS' if not fails else f'{fails} FAILED'); sys.exit(1 if fails else 0)

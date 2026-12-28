@@ -172,7 +172,7 @@ void ggml_cuda_op_lora_b(ggml_backend_cuda_context & ctx, ggml_tensor * mm, cons
         case GGML_TYPE_F16: {
             // without ids as mul_mat_vec_f sums it; an expert product sums in F32
             const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
-            if (ids == nullptr && fast_fp16_available(cc) && ggml_prec_get_acc(mm) == GGML_PREC_UNDEFINED) {
+            if (ids == nullptr && fast_fp16_available(cc) && !ggml_cuda_float_mul_f32() && ggml_prec_get_acc(mm) == GGML_PREC_UNDEFINED) {
                 lora_b_launch<half, true, 1>(b->data, y_d, ids_d, base_d, mask_d, dst_d, a, ctx.stream());
             } else {
                 lora_b_launch<half, false, 1>(b->data, y_d, ids_d, base_d, mask_d, dst_d, a, ctx.stream());

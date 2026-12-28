@@ -2973,11 +2973,18 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "note: use comma-separated values",
         [](common_params & params, const std::string & value) {
             for (const auto & item : parse_csv_row(value)) {
-                auto parts = string_split<std::string>(item, ':');
-                if (parts.size() != 2) {
+                // Lamplight 0601: split at the last ':' only, so Windows paths (C:\dir\a.gguf:0.8) work
+                const size_t pos = item.rfind(':');
+                if (pos == std::string::npos || pos == 0 || pos + 1 == item.size()) {
                     throw std::invalid_argument("lora-scaled format: FNAME:SCALE");
                 }
-                params.lora_adapters.push_back({ parts[0], std::stof(parts[1]), "", "", nullptr });
+                size_t used = 0;
+                const std::string scale_str = item.substr(pos + 1);
+                const float scale = std::stof(scale_str, &used);
+                if (used != scale_str.size()) {
+                    throw std::invalid_argument("lora-scaled format: FNAME:SCALE");
+                }
+                params.lora_adapters.push_back({ item.substr(0, pos), scale, "", "", nullptr });
             }
         }
         // we define this arg on both COMMON and EXPORT_LORA, so when showing help message of export-lora, it will be categorized as "example-specific" arg

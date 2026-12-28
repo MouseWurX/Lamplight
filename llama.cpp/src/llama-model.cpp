@@ -4379,6 +4379,9 @@ ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
     llm->res->set_outputs(params);
 
     llm->res->place_trace_nodes(); // Lamplight 0551
+    if (params.cparams.input_sums != nullptr) {
+        llm->res->place_input_sums(*params.cparams.input_sums); // Lamplight 0625
+    }
 
     return llm->res->get_gf();
 }
