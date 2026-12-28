@@ -916,6 +916,8 @@ void guppi_plan_load(common_params & p) {
     // guesser's working memory together.
     // Lamplight 0592 guppi-vk-guesser-room: so a dense brain with a DFlash guesser gets the check AND a bigger spare for the driver
     // (1024 MiB, not 512, see LLAMA_GUPPI_VK_WHOLE_SPARE_MIB below). LLAMA_GUPPI_VK_GUESSER_ROOM=0: as 0591 left it.
+    // Same desktop, dense9 (Dec 28), three runs each, tok/s: this 72-79 (57K chat), as 0591 left it 38-41 (106K), the check alone
+    // 20-22 after the first answer, the bigger spare alone 72-79, no guesser 52-54 (234K).
     // Lamplight 0593 guppi-vk-guesser-out: LLAMA_GUPPI_VK_GUESSER=0 leaves a DFlash guesser out beside a dense brain on Vulkan.
     const auto & vk_types = p.speculative.types;
     bool vk_dense_dflash = on_card && on_vk && gpus.size() == 1 && b.exps_bytes == 0 &&

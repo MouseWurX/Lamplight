@@ -298,8 +298,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0574 moe-drive-trim | the drive tier leaves no second copy of experts in RAM | `LLAMA_MOE_DRIVE_TRIM=1`, `LLAMA_MOE_DRIVE=1` | off | - | all | card | Lamplight | next only |
 | 0582 vk-moe-fuse-q8 | 0433's merged expert kernels with 8-bit activations (`GGML_VK_MOE_FUSE=1 GGML_VK_ROUNDS_Q8=1`) | `GGML_VK_MOE_FUSE=1`, `GGML_VK_ROUNDS_Q8=1` | off | - | Vulkan | card | Lamplight | next only |
 | 0591 guppi-vk-home-experts | GUPPI turns 0572 on only for brains with experts; dense brains on Vulkan go without it (LLAMA_GUPPI_VK_HOME=1 sets it for every brain, 0... | `LLAMA_GUPPI_VK_HOME=1`, `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` | off (its key turns it on) | - | Vulkan | card | Lamplight | next only |
-| 0592 guppi-vk-guesser-room | a dense brain with a DFlash guesser on Vulkan gets 0572's check and 1024 MiB for the driver | `LLAMA_GUPPI_VK_GUESSER_ROOM=0` | on with GUPPI | - | Vulkan | not yet (dense9) | Lamplight | next only |
-| 0593 guppi-vk-guesser-out | leaves a DFlash guesser out beside a dense brain on Vulkan | `LLAMA_GUPPI_VK_GUESSER=0` | off (its key turns it on) | - | Vulkan | not yet (dense9) | Lamplight | next only |
+| 0592 guppi-vk-guesser-room | a dense brain with a DFlash guesser on Vulkan gets 0572's check and 1024 MiB for the driver | `LLAMA_GUPPI_VK_GUESSER_ROOM=0` | on with GUPPI | - | Vulkan | npc (dense9) | Lamplight | next only |
+| 0593 guppi-vk-guesser-out | leaves a DFlash guesser out beside a dense brain on Vulkan | `LLAMA_GUPPI_VK_GUESSER=0` | off (its key turns it on) | - | Vulkan | npc (dense9) | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 
