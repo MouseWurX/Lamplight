@@ -85,7 +85,7 @@ guessing. Every other number, with its date, card and method, is in [All the spe
   turning it on. The repeat guesser beside it copies from text the server has already read or written (in RAM only), so the same
   question asked later in a session may be worded differently; `LLAMA_GUPPI_REPEAT=0` turns that one off.
 - **From the next release, two more things can.** GUPPI turns the built-in guesser on for other models that have one, and
-  moves parts of a prompt that were already read instead of reading them again (not on Qwen 4). Both can word an answer a
+  when old messages drop out of a long chat, moves the rest instead of reading it again (not on Qwen 4). Both can word an answer a
   little differently. `LLAMA_GUPPI_MTP=0` and `LLAMA_GUPPI_REUSE=0` turn them off.
 - **Turbo can.** Smaller chat memory and stand-in experts can change an answer, so they stay off unless you turn them on.
 
@@ -110,7 +110,7 @@ fastest on your card. It lives in the engine and is on by default.
 | `LLAMA_GUPPI=0` | GUPPI off: plain llama.cpp settings and your own flags |
 | `LLAMA_GUPPI_MTP=0` | don't turn the model's own guesser on |
 | `LLAMA_GUPPI_GUESS=N` | guess at most N words ahead (0 leaves the limit alone) |
-| `LLAMA_GUPPI_REUSE=0` | always read a changed prompt again |
+| `LLAMA_GUPPI_REUSE=0` | read the rest again when old messages drop out |
 | `LLAMA_GUPPI_HAND=0` | let GUPPI pick over your own flags too |
 | `LLAMA_GUPPI_STEP_TUNE=0` | turn the reading-step ramp off |
 | `LLAMA_GUPPI_RAM=1` | pin busy experts in RAM, keep 3 GB free |

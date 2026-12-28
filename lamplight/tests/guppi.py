@@ -1192,6 +1192,8 @@ try:
         p, log = serve(18343, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000', **env}, ['-np', '1', *extra])
         got = plan_of(18343)['live'].get('prompt_reuse')
         if n == 256:
+            with urllib.request.urlopen('http://127.0.0.1:18343/props', timeout=30) as f:
+                check('/props says GUPPI is on', json.load(f).get('guppi') is True)
             tail = [3 + (i * 53) % 300 for i in range(600)]
             q = lambda pr: post(18343, '/completion', {'prompt': pr, 'n_predict': 4, 'temperature': 0, 'cache_prompt': True})
             q(PROMPT[:40] + [7] * 30 + tail)

@@ -2957,8 +2957,8 @@ private:
             }
         }
 
-        // Lamplight 0633: prompt reuse is GUPPI's too, unless --cache-reuse says it. When a prompt changes in the middle (a tool
-        // that edits or drops old messages, a clock in the first lines), pieces of 256 tokens and more that were read before are
+        // Lamplight 0633: prompt reuse is GUPPI's too, unless --cache-reuse says it. When something is taken out of the middle of a
+        // prompt (an app that drops old messages to make room), the pieces of 256 tokens and more after it that were read before are
         // moved to their new place instead of read again (llama.cpp's --cache-reuse; Lightsmith and Bob passed it). Only where
         // a piece can be moved whole: not for brains with a delta-net or other running memory, whose state can't be cut in the
         // middle, nor with a sliding window or the picture reader. LLAMA_GUPPI_REUSE=0 off, =N sets the shortest piece.
@@ -10215,6 +10215,7 @@ static json get_res_props(const server_context_meta & meta, const common_params 
         { "is_sleeping",                 is_sleeping },
         { "cors_proxy_enabled",          params.ui_mcp_proxy },
         { "refusal_dial",                params.refusal_dial }, // Lamplight 0329: POST /context {"refusal": ...} works
+        { "guppi",                       guppi_enabled() },     // Lamplight 0631: GUPPI picks what the user left open; its plan: POST /context {"guppi": true}
     };
 
     if (!params.server_connect_code.empty()) {
