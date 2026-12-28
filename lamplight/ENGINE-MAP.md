@@ -2103,6 +2103,19 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Watch:** with `--moe-cache-cpu-share` above 0, `get_cpu_map` asks `offload_op` too, so the processor's share ends at the new smallest batch.
 - **Tests:** `lamplight/tests/small-reads.py`.
 
+### 0583-tokenize-threads: long texts become tokens on several threads (`LLAMA_TOKENIZE_THREADS`)
+
+- `src/llama-vocab.cpp` `llama_vocab::impl::tokenize_threads`: where to cut, which splitters allow it, joining the parts.
+- **Rebase:** a new or changed splitter rule in `unicode.cpp` for one of the covered types: check that no token can cross a line break followed by a printable ASCII character other than `/`.
+- **Tests:** `lamplight/tests/tokenize-threads.py` (with `tokenize-threads-step.cpp`).
+
+### 0584-spec-prompt-skip: a DFlash guesser reads only the end of a prompt (`LLAMA_SPEC_PROMPT_SKIP=1`)
+
+- `common/speculative.cpp`: `common_speculative_process(..., n_rest)`, `common_speculative_prompt_skip`, `window()` of an implementation, the row cut in `common_speculative_impl_draft_dflash::process`.
+- `src/llama-model.cpp` + `llama-ext.h` `llama_model_swa_window_all`: the window when every layer has it.
+- `tools/server/server-context.cpp`, before `common_speculative_process`: how many prompt positions each slot still has to read.
+- **Tests:** `lamplight/tests/spec-prompt-skip.py`.
+
 ### 0574-moe-drive-trim: the drive tier leaves no second copy of experts in RAM
 - **Where:** `src/llama-moe-cache.cpp`: `dt_on`, `dt_release` (experts in `rf_ring`, then the word table through `llama_trim_pages`), the inner-page check in `dr_resident`, `rc_take` (map pages go back after the copy), `rf_note` (a range pushed out of the full list goes back), `rp_tick` and `ram_cache_resize` (map pages before the cache is cut), a report line `map pages given back`.
 - **Key:** `LLAMA_MOE_DRIVE_TRIM`. Off, every path is the old one.
@@ -3099,6 +3112,35 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Key:** `LLAMA_GUPPI_ROUNDS=0` off, `=1` for every guesser; a hand-set key of the three wins.
 - **Relies on:** the keys being read once, at the first tensor placed or product run (CUDA) or when the card is made (Vulkan, `ggml_backend_vk_device_made`), so the block must stay before the picture reader's and GUPPI's first measure.
 - **Tests:** `lamplight/tests/guppi.py` (0555 lines).
+
+### 0581-vk-grid-q8: 8-bit activations for IQ4_NL and for IQ2, IQ3 and IQ4_NL experts (`GGML_VK_ROUNDS_Q8=1`)
+
+- **Shaders:** `vulkan-shaders/mul_mat_vecq.comp` + `mul_mat_vecq_funcs.glsl` (IQ4_NL, 32 weights an iteration), `mul_mat_vecq_iq23.comp` with `MUL_MAT_ID`; the code that decodes one group of 8 weights moved to `mul_mat_vecq_iq23_group.glsl`, which 0582 includes too. `vulkan-shaders-gen.cpp`: the `_id` variants and the IQ4_NL ones.
+- **Host:** `ggml-vulkan.cpp` pipelines in `ggml_vk_load_shaders`, type lists in `ggml_vk_get_dequantize_mul_mat_vec` and `_id`, `ggml_vk_should_use_mmvq` (the key).
+- **Tests:** `test-backend-ops -o MUL_MAT_ID` / `MUL_MAT` with the key; software Vulkan needs `GGML_VK_SLOW_INT_DOT=1` and a glslc with integer dot products (see 0554).
+- **Rebase:** upstream has its own IQ2 / IQ3 kernels since #34121; keep ours unless theirs wins on a card.
+
+### 0582-vk-moe-fuse-q8: 0433's merged expert kernels with 8-bit activations (`GGML_VK_MOE_FUSE=1 GGML_VK_ROUNDS_Q8=1`)
+
+- **Shaders:** `mul_mat_vec_moe.comp` (`MOE_Q8`: binding 0 holds the 8-bit rows), `mul_mat_vec_moe_dot.glsl` `rows_dot`.
+- **Host:** `ggml-vulkan-types.h` `vk_moe_vec_key.q8`; `ggml-vulkan.cpp` `ggml_vk_moe_q8` (does this product take it), `ggml_vk_moe_vec_q8_shader`, `ggml_vk_moe_activations` (converts a layer's input once, into `prealloc_y`), and the gate + up check in `ggml_vk_moe_tensors_ok`.
+- **Tests:** `lamplight/tests/vk-moe-fuse.py` section 3; `test-backend-ops -o MOE_GATE_UP` / `MOE_DOWN_SUM`.
+
+### 0587-guppi-vk-q8, 0588-guppi-prompt-skip: GUPPI turns 0581/0582 and 0584 on (`LLAMA_GUPPI_VK_Q8=0`, `LLAMA_GUPPI_PROMPT_SKIP=0` off)
+
+- **Where:** `tools/server/server-guppi.cpp`, right after 0555's block and before 0567's: the Vulkan key is read once, when the card is made, so it is set before the first measure (`ggml_backend_vk_device_made` guards it, as for 0555).
+- **On a rebase:** keep the block ahead of anything that makes the Vulkan device.
+- **Test:** `lamplight/tests/guppi.py`, rows 0587 and 0588.
+
+### 0585-vk-gdn-one-sum: one reduction a token in the delta net (`GGML_VK_GDN_ONE_SUM=1`)
+
+- **Shader:** `gated_delta_net.comp`, spec constant 7 `ONE_SUM`; `reduce_partial` also takes a `vec3`. The replay loop (0130) keeps its single sum.
+- **Host:** `ggml-vulkan.cpp`, where `pipeline_gated_delta_net` is made.
+- **Rebase:** upstream (#35618) does it always.
+
+### 0586-cpu-softmax-passes: fewer passes over a softmax row on the processor
+
+- `ggml-cpu/ops.cpp` `ggml_compute_forward_soft_max_f32`, no scratch row in `ggml-cpu.c` any more. Upstream #26468 unchanged: drop it at the next rebase.
 
 ### 0567-guppi-lean-guesser: a DFlash guesser takes less of the card (`LLAMA_GUPPI_GUESSER_LEAN=0` off)
 - **Where:** `tools/server/server-guppi.cpp`, `guppi_plan_load`: after 0555's block (`guesser_lean`: draft `n_ubatch` 256, `n_batch` no longer than the step, `LLAMA_SHARE_COMPUTE_BUFFERS`), the step loop (`step_chat_min`), and 0555's CUDA branch (`LLAMA_GUPPI_ROUNDS_SPARE_MIB`). `ggml-vulkan.cpp` `ggml_vk_mem_trace_graph`: rows in the trace's keys.

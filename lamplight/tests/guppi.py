@@ -27,6 +27,7 @@
 #   Vulkan driver share (0392): once in, the spare held for it goes back to the expert cache (LLAMA_GUPPI_VK_DRIVER_GIVE=0 off);
 #   picture reader (0353): its card memory comes off the room the plan sizes in (LLAMA_GUPPI_MMPROJ=0 off);
 #   (0555) a dense brain with a guesser on CUDA gets the exact, once-read rounds (LLAMA_GUPPI_ROUNDS=0 off);
+#   (0587) Vulkan multiplies IQ2, IQ3 and IQ4_NL weights with 8-bit activations (LLAMA_GUPPI_VK_Q8=0 off);
 #   (0361) a dense brain that doesn't fit beside it sends the reader to RAM (LLAMA_GUPPI_MMPROJ_RAM=0 off);
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
@@ -931,6 +932,19 @@ try:
                                 ('a hand-set key', {**cu5, 'GGML_CUDA_FLYX_ROUNDS': '0'}, gs, dense)):
         prn, _ = plan_at(4_000_000, env5, ex5, model=br5)
         check('0555: not with ' + why, bool(prn) and not rounds(prn), prn)
+    # ---- 0587: IQ2, IQ3 and IQ4_NL weights with 8-bit activations on Vulkan, for experts and for dense brains without a guesser ----
+    def q8(pl): return any('GGML_VK_ROUNDS_Q8=1' in n for n in pl.get('notes', []))
+    vk7 = {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'}
+    for why, env7, ex7, br7, want in (('a brain with experts on Vulkan', vk7, ['-np', '1'], None, True),
+                                      ('a dense brain on Vulkan', vk7, ['-np', '1'], dense, True),
+                                      ('not on CUDA', {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}, ['-np', '1'], None, False),
+                                      ('not with LLAMA_GUPPI_VK_Q8=0', {**vk7, 'LLAMA_GUPPI_VK_Q8': '0'}, ['-np', '1'], None, False),
+                                      ('not with a hand-set key', {**vk7, 'GGML_VK_ROUNDS_Q8': '0'}, ['-np', '1'], None, False),
+                                      ('not for a dense brain with a guesser (0555 decides)', vk7, gs, dense, False)):
+        p7, _ = plan_at(4_000_000, env7, ex7, model=br7)
+        check('0587: ' + why, bool(p7) and q8(p7) == want, p7)
+    p8, _ = plan_at(4_000_000, vk7, gs, model=dense)
+    check('0588: the prompt skip is for DFlash guessers only', bool(p8) and not any('LLAMA_SPEC_PROMPT_SKIP' in n for n in p8.get('notes', [])), p8)
     # ---- weights first (rival bench, Dec 6: gpt-oss-20b kept its native chat at f16 with the experts in RAM on 16 GB) ----
     if home_at:
         plf, _ = plan_at(home_at[0], {'LLAMA_GUPPI_CHAT_FLOOR': '8192', 'LLAMA_GUPPI_SHELF': '0'})

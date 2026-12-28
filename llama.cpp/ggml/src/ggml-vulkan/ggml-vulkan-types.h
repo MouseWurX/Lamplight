@@ -204,9 +204,10 @@ struct vk_moe_vec_key {
     int32_t glu;        // >= 0 for MOE_GATE_UP
     bool bias;
     uint32_t ksplit;    // subgroups that split K for the same rows (MOE_GATE_UP)
+    bool q8;            // Lamplight 0582: 8-bit activations
 
     bool operator<(const vk_moe_vec_key & o) const {
-        return std::tie(type, K, sum_slots, glu, bias, ksplit) < std::tie(o.type, o.K, o.sum_slots, o.glu, o.bias, o.ksplit);
+        return std::tie(type, K, sum_slots, glu, bias, ksplit, q8) < std::tie(o.type, o.K, o.sum_slots, o.glu, o.bias, o.ksplit, o.q8);
     }
 };
 
