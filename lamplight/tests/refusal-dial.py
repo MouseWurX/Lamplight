@@ -174,7 +174,7 @@ PROMPTS = [PROMPT, 'tok_12 tok_33 tok_7 tok_90 tok_2', 'tok_70 tok_71 tok_72 tok
 
 def threshold_checks(tag, port, on, NL, HAS_MTP, plain, w_on):
     # Lamplight 0440 refusal-gate-threshold: the gate held shut = plain, 0 = the 0329 gate, file thresholds, counts
-    shut = {**on, 'thresholds': 1e30}
+    shut = {**on, 'cut': 'above', 'thresholds': 1e30}
     r = call(port, '/context', {'refusal': shut})
     ref = r.get('refusal', {})
     check(f'{tag} 0440: thresholds echoed', ref.get('thresholds_from') == 'request' and
@@ -186,13 +186,13 @@ def threshold_checks(tag, port, on, NL, HAS_MTP, plain, w_on):
     lm = [x for x in (g or {}).get('places', []) if x.get('at') != 'mtp']
     check(f'{tag} 0440: a highest lean at every place but MTP', len(lm) == NL and all(x.get('lean_max') is not None for x in lm),
           str(g)[:300])
-    r = call(port, '/context', {'refusal': {**on, 'thresholds': 0}})
+    r = call(port, '/context', {'refusal': {**on, 'cut': 'above', 'thresholds': 0}})
     check(f'{tag} 0440: thresholds 0 = the 0329 gate', words(port) == w_on)
     w0, g0 = answer(port)
     check(f'{tag} 0440: thresholds 0, the gate opened and says so', g0 is not None and g0.get('opened') is True and
           (g0.get('prompt_opened', 0) + g0.get('answer_opened', 0)) > 0, str(g0)[:300])
-    for name, body in [('wrong length', {**on, 'thresholds': [0] * (NL + 3)}), ('not a number', {**on, 'thresholds': 'x'}),
-                       ('with gate false', {**on, 'gate': False, 'thresholds': 1.0}), ('inf', {**on, 'thresholds': 1e39}),
+    for name, body in [('wrong length', {**on, 'cut': 'above', 'thresholds': [0] * (NL + 3)}), ('not a number', {**on, 'cut': 'above', 'thresholds': 'x'}),
+                       ('with gate false', {**on, 'gate': False, 'thresholds': 1.0}), ('inf', {**on, 'cut': 'above', 'thresholds': 1e39}),
                        ('cut bad', {**on, 'cut': 'half'}), ('cut with gate false', {**on, 'gate': False, 'cut': 'whole'})]:
         r = call(port, '/context', {'refusal': body})
         check(f'{tag} 0440: bad thresholds ({name}) refused', r.get('_status') == 400, str(r)[:200])
@@ -216,7 +216,7 @@ def threshold_checks(tag, port, on, NL, HAS_MTP, plain, w_on):
     tf = rd.fields.get('lamplight.refusal.thresholds')
     check(f'{tag} 0440: the file carries {NL} thresholds', tf is not None and len(tf.contents()) == NL)
     del rd
-    r = call(port, '/context', {'refusal': {**on, 'direction': out}})
+    r = call(port, '/context', {'refusal': {**on, 'direction': out, 'cut': 'above'}})
     ref = r.get('refusal', {})
     check(f'{tag} 0440: thresholds taken from the file', ref.get('thresholds_from') == 'file', str(ref)[:300])
     same = opened = 0
@@ -233,12 +233,12 @@ def threshold_checks(tag, port, on, NL, HAS_MTP, plain, w_on):
     r = call(port, '/context', {'refusal': {**on, 'direction': out, 'cut': 'whole', 'thresholds': 0}})
     check(f'{tag} 0440: cut whole with thresholds 0 = the 0329 gate', words(port) == w_on)
     # a prompt the calibration never saw, with the gate held a little lower: it opens and the words may move
-    r = call(port, '/context', {'refusal': {**on, 'direction': out, 'thresholds':
+    r = call(port, '/context', {'refusal': {**on, 'direction': out, 'cut': 'above', 'thresholds':
                                 [t * 0.5 for t in ref.get('thresholds', [])]}})
     w, g = answer(port)
     print(f'  {tag} 0440: thresholds at half: gate {"opened" if g and g.get("opened") else "shut"}, words '
           f'{"differ from" if w != plain else "match"} plain', flush=True)
-    r = call(port, '/context', {'refusal': {**on, 'direction': out, 'thresholds': 0}})
+    r = call(port, '/context', {'refusal': {**on, 'direction': out, 'cut': 'above', 'thresholds': 0}})
     check(f'{tag} 0440: a calibrated file with thresholds 0 = the 0329 gate', words(port) == w_on)
     call(port, '/context', {'refusal': {'off': True}})
     return out
@@ -252,7 +252,7 @@ def answer_c(port, prompt, n=24, cache=True, slot=None):
 
 def prompt_leans(port, on, prompts):
     # each prompt's highest lean per place, prompt only, gate held shut
-    call(port, '/context', {'refusal': {**on, 'thresholds': 1e30}})
+    call(port, '/context', {'refusal': {**on, 'cut': 'above', 'thresholds': 1e30}})
     out = {}
     for pr in prompts:
         _, g = answer_c(port, pr, 1, False)
@@ -283,9 +283,19 @@ def latch_checks(tag, port, on, NL, plain, w_on, cal, save_dir):
           g.get('trip') is None, str(g)[:300])
     r = call(port, '/context', {'refusal': {**on, 'cut': 'latch'}})
     w, g = answer(port)
+    ref = r.get('refusal', {})
+    check(f'{tag} 0641: latch is the default cut; with no thresholds it says the 0329 gate is in use',
+          call(port, '/context', {'refusal': on}).get('refusal', {}).get('cut') == 'latch' and
+          ref.get('cut_in_use') == 'gate', str(ref)[:300])
+    call(port, '/context', {'refusal': {**on, 'cut': 'latch'}})
+    r2 = call(port, '/context', {'refusal': {**on, 'thresholds': 1e30}}).get('refusal', {})
+    check(f'{tag} 0641: with thresholds the cut in use is latch', r2.get('cut_in_use') == 'latch', str(r2)[:300])
+    r3 = call(port, '/context', {'refusal': {**on, 'gate': False}}).get('refusal', {})
+    check(f'{tag} 0641: gate off says ungated', r3.get('cut_in_use') == 'ungated', str(r3)[:300])
+    call(port, '/context', {'refusal': {**on, 'cut': 'latch'}})
     check(f'{tag} 0449: latch with no thresholds = the 0329 gate, latched always', w == words(port) == w_on and
           g is not None and g.get('latched') == 'always', str(g)[:300])
-    for name, body in [('latch_in_answer without latch', {**on, 'latch_in_answer': True}),
+    for name, body in [('latch_in_answer without latch', {**on, 'cut': 'above', 'latch_in_answer': True}),
                        ('latch_in_answer not true or false', {**on, 'cut': 'latch', 'latch_in_answer': 1})]:
         r = call(port, '/context', {'refusal': body})
         check(f'{tag} 0449: bad body ({name}) refused', r.get('_status') == 400, str(r)[:200])
@@ -348,7 +358,7 @@ def latch_checks(tag, port, on, NL, plain, w_on, cal, save_dir):
           g.get('latched') == 'prompt', f'{w!r} vs {g_long!r} (plain {p_long!r})')
     # mid-answer: thresholds above every prompt lean, so only answer tokens can pass
     lean_all = {}
-    call(port, '/context', {'refusal': {**on, 'thresholds': 1e30}})
+    call(port, '/context', {'refusal': {**on, 'cut': 'above', 'thresholds': 1e30}})  # every place's lean
     for pr in PROMPTS:
         _, g = answer_c(port, pr, 1, False)
         for x in g['places']:
@@ -402,13 +412,13 @@ def slot_checks(tag, model, port, on, out):
     if not p:
         return
     plains = {pr: answer(port, pr, 24)[0] for pr in PROMPTS[:2]}
-    shut = {**on, 'thresholds': 1e30}
+    shut = {**on, 'cut': 'above', 'thresholds': 1e30}
     call(port, '/context', {'refusal': shut})
     _, g_b = answer(port, PROMPTS[1], 24)
     # the gate opens for A (threshold 0) only where A leans; B is held shut by thresholds above all its leans
     lean_b = {max(0, x['layer']): x['lean_max'] for x in g_b['places'] if x.get('lean_max') is not None}
     thr = [lean_b.get(k, 0.0) + 1e-3 for k in range(len(lean_b))]
-    call(port, '/context', {'refusal': {**on, 'thresholds': thr}})
+    call(port, '/context', {'refusal': {**on, 'cut': 'above', 'thresholds': thr}})
     res = {}
     def go(k, pr):
         res[k] = answer(port, pr, 24)

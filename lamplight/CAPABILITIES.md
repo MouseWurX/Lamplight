@@ -579,6 +579,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0448 lamplight-logo | our own logo in the README and the web UI (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
 | 0449 refusal-gate-latch | the refusal dial decides once from the prompt, then the whole reply has the gate or none (off) | `--refusal-dial`, `--n-predict`, `--min-gap`, `--best`, `--harmful` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0580 refusal-latch-lean | the latch cut adds nothing while nothing is latched, beyond the leans it decides on | with `"cut": "latch"` | on with latch | - | all | tests only (no card noted) | Lamplight | not in a release |
+| 0641 refusal-latch-default | the refusal dial's default cut is latch; the echo says which cut is in use | `--refusal-dial`, `POST /context` | latch (dial off) | - | all | tests only (no card noted) | Lamplight | not in a release |
 | 0452 root-cleanup | llama.cpp's files in `llama.cpp/`, a clean top folder (no engine change) | - | ? | - | all | ? (note says nothing) | upstream | next only |
 | 0454 replay-first-parent | moving to a newer llama.cpp goes one merged pull request at a time (no engine change) | - | no engine change | - | all | ? (note says nothing) | Lamplight | next only |
 | 0457 table-read-probe | test-table-read times scattered table reads (lab tool) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
