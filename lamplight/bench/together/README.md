@@ -40,7 +40,10 @@ A row that crashes, won't load or runs out of RAM doesn't end the job (Squeak's 
 5. The cause is taken out, `fix/<block>-<change>.md` is written for its `owner`, the rest goes back into one mix, and the job
    carries on. Clean rows are kept. With six changes and no clue the search takes 5 or 6 short runs.
 
-Changed words need no extra runs: the mix already shows which change they follow.
+Changed words need no extra runs: the mix already shows which change they follow. A change can still name `tiebreaks`, rows
+that run only when words differ and it may be the cause, to tell a fault from a harmless reason (another split between card
+and RAM, say). Each has `what`, `on` (this change on or off, all others off) and `env`; `from` is a pattern looked up in the
+log of the row with only this change on, and its first group replaces `$1` in `env`. The summary says which rows their words match.
 
 ## The spec
 
@@ -48,6 +51,7 @@ Changed words need no extra runs: the mix already shows which change they follow
 `args` (off = the way it ships without the change). `backends`/`brains` in a change limit where it runs. `pairs` adds pairs to
 watch. `owner` (the thread to
 send a fix to) and `clue` (a pattern in its error text) are optional. `each` is how many rows each side gets at least (4). `lines` keeps matching server log lines per row.
+`show` (`name`, `find`) puts a value from the server log into the table of rows, beside each row's least free RAM.
 
     node run.mjs plan spec.json                                      # the rows, nothing started
     node run.mjs run spec.json results cuda=<llama-server> vk=<llama-server>

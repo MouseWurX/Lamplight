@@ -29,6 +29,8 @@ export function loadSpec(file) {
     if (!s.brains[r.brain] || !s.backends.includes(r.backend)) throw new Error(`rider ${r.id}: its brain or backend is not in this job`);
     r.prompts = at(r.prompts);
   }
+  for (const x of s.show || []) if (!x.name || !x.find) throw new Error('"show" needs name and find'); else new RegExp(x.find);
+  for (const c of s.changes) for (const t of c.tiebreaks || []) if (!t.what || !t.env || typeof t.on !== 'boolean') throw new Error(`change ${c.id}: a tiebreak needs what, on (true or false) and env`); else if (t.from) new RegExp(t.from);
   s.plans = {};
   for (const m of Object.keys(s.brains)) for (const b of s.backends) {
     const ch = s.changes.filter(c => (!c.brains || c.brains.includes(m)) && (!c.backends || c.backends.includes(b)));
@@ -63,8 +65,8 @@ let srv = null;
 const kill = () => { if (!srv || srv.exitCode !== null) return; try { WIN ? execFileSync('taskkill', ['/PID', String(srv.pid), '/T', '/F'], { stdio: 'ignore' }) : srv.kill('SIGKILL'); } catch {} };
 process.on('exit', kill); for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { kill(); process.exit(1); });
 
-async function row(s, out, exe, { tag, b, m, changes, levels, tasks, kind, counts, why, riders = [] }, log) {
-  const { env, args } = mix(s, m, changes, levels), port = s.port || 8098, serverLog = path.join(out, `${tag}-server.log`), T0 = Date.now();
+async function row(s, out, exe, { tag, b, m, changes, levels, tasks, kind, counts, why, riders = [], extra = {} }, log) {
+  const { env, args } = mix(s, m, changes, levels), port = s.port || 8098, serverLog = path.join(out, `${tag}-server.log`), T0 = Date.now(); Object.assign(env, extra);
   const R = { tag, kind, counts, why, backend: b, brain: m, levels, env, args, steps: [], errors: [], source: process.env.TEST_SOURCE || '' };
   const save = () => { fs.writeFileSync(path.join(out, `${tag}.json.part`), JSON.stringify(R, null, 1)); fs.renameSync(path.join(out, `${tag}.json.part`), path.join(out, `${tag}.json`)); };
   let watching = true, busy = false;
@@ -111,6 +113,7 @@ async function row(s, out, exe, { tag, b, m, changes, levels, tasks, kind, count
   if (R.guard && !R.done && !R.errors.includes(R.guard)) R.errors.push(R.guard);
   if (R.errors.length) R.clue = fs.readFileSync(serverLog, 'utf8').split(/\r?\n/).filter(Boolean).slice(-40).join('\n').slice(-6000);
   if (s.lines) { const re = new RegExp(s.lines, 'i'); R.lines = fs.readFileSync(serverLog, 'utf8').split(/\r?\n/).filter(l => re.test(l)).slice(0, 40); }
+  if (s.show) { const t = fs.readFileSync(serverLog, 'utf8'); R.shown = Object.fromEntries(s.show.map(x => { const f = new RegExp(x.find, 'i').exec(t); return [x.name, f ? f[1] ?? 'yes' : '-']; })); }
   R.minutes = (Date.now() - T0) / 60000; R.done = !R.errors.length; save();
   log(`${tag} (${kind === 'warm' ? 'warm-up, ' : ''}${show(levels)}${why ? '; ' + why : ''}): ${R.errors.length ? 'FAILED ' + R.errors.join('; ') : R.steps.map(x => `${x.name} ${x.write_tps?.toFixed(1)}`).join(', ')}`);
   return R;
@@ -140,6 +143,22 @@ export function gather(s, out, key) {
   const step = next(B.changes, all.map(r => ({ on: onOf(r), ok: !!r.done, counts: !!r.counts, clue: [...r.errors, r.clue || ''].join('\n') })), B.opts);
   const kept = all.filter(r => r.done && r.counts && onOf(r).every(id => step.active.includes(id)));
   return { B, all, step, P: step.plan, changes: B.changes.filter(c => step.active.includes(c.id)), main: kept.filter(r => r.kind !== 'again'), again: kept.filter(r => r.kind === 'again') };
+}
+// Tiebreaks: extra rows that tell a fault from a harmless reason when words differ and a change may be behind it. Their files are named
+// apart (<key>-tie-<change>-<n>), so they never count in the mix. fill = the row whose server log gives "$1" its value
+const wordRows = (g, task) => g.all.filter(r => r.done).map(r => ({ r, levels: r.levels, words: r.steps.find(z => z.name === task)?.words })).filter(x => x.words);
+export function ties(s, out, key) {
+  const g = gather(s, out, key), res = [], bad = s.tasks.map(t => words(wordRows(g, t), g.B.changes)).filter(w => !w.ok);
+  for (const c of g.changes) if (bad.some(w => !w.blame.length || w.blame.includes(c.id))) (c.tiebreaks || []).forEach((t, i) => {
+    const tag = `${key}-tie-${c.id}-${i + 1}`, f = path.join(out, `${tag}.json`), x = { c, t, tag, on: t.on ? [c.id] : [], env: { ...t.env }, saved: null };
+    try { x.saved = readJson(f); } catch {}
+    if (t.from) {
+      const src = g.all.find(r => r.done && r.counts && same(onOf(r), [c.id])), log = src && path.join(out, `${src.tag}-server.log`), hit = log && fs.existsSync(log) && new RegExp(t.from).exec(fs.readFileSync(log, 'utf8'));
+      if (hit) for (const k of Object.keys(x.env)) x.env[k] = String(x.env[k]).replace('$1', hit[1]); else x.skip = `not run: the ${c.id} row's log has no such line`;
+    }
+    res.push(x);
+  });
+  return res;
 }
 const MEASURES = [['write_tps', 'writes'], ['rounds_ps', 'guess rounds'], ['read_tps', 'reads']];
 export function tables(s, out, key) {
@@ -180,6 +199,15 @@ export function summary(s, out) {
       wl.push(w.ok ? `${task}: ${w.checked ? 'as they should be' : 'not compared (no two rows should match)'}` : `${task}: ` + (w.repeat ? 'DIFFER between rows with the same settings, so this setup does not repeat itself' : w.blame.length ? `DIFFER, and it follows \`${w.blame.join('` or `')}\`` : 'DIFFER, and no single change explains it'));
     }
     o.push('', `Words: ${wl.join('; ')}.`);
+    for (const x of ties(s, out, key)) {
+      const r = x.saved, told = !r ? x.skip || 'not run yet' : !r.done ? `FAILED: ${r.errors.join('; ')}` : r.steps.map(z => {
+        const side = v => { const q = wordRows({ all }, z.name).filter(y => y.levels[x.c.id] === v); return `${q.filter(y => y.words === z.words).length} of ${q.length}`; };
+        return `${z.name} matches ${side(0)} rows without \`${x.c.id}\` and ${side(1)} with it`;
+      }).join('; ');
+      o.push('', `Tiebreak, ${x.t.what} (${Object.entries(x.env).map(([k, v]) => `${k}=${v}`).join(' ')}): ${told}.`);
+    }
+    const names = (s.show || []).map(x => x.name);
+    if (all.length) { o.push('', `| row | on | least free RAM, MiB |${names.map(x => ` ${x} |`).join('')}`, `|---|---|---|${names.map(() => '---|').join('')}`); for (const r of all) o.push(`| ${r.tag}${r.kind === 'warm' ? ' (warm-up)' : r.done ? '' : ' (failed)'} | ${show(r.levels)} | ${r.ram_least} |${names.map(x => ` ${r.shown?.[x] ?? '-'} |`).join('')}`); }
     const avg = (id, v, k) => { const z = main.filter(r => r.levels[id] === v && r[k]).map(r => r[k]); return z.length ? Math.round(z.reduce((a, b) => a + b, 0) / z.length) : '-'; };
     if (main.length && ids.length) { o.push('', '| MiB, off / on | ' + ids.join(' | ') + ' |', '|---|' + ids.map(() => '---|').join('')); for (const [k, n] of [['ram_least', 'least free RAM'], ['card_most', 'most card memory used']]) o.push(`| ${n} | ${ids.map(id => `${avg(id, 0, k)} / ${avg(id, 1, k)}`).join(' | ')} |`); }
     for (const r of all) for (const x of r.riders || []) o.push(`- Rode along: ${x.project}'s ${x.id}, ${x.answered + x.before} answered, ${x.failed} failed, ${x.left} left. Answers in riders/${x.id}.jsonl.`);
@@ -225,7 +253,7 @@ async function main() {
     const waiting = () => { const had = gather(s, out, key).all.flatMap(r => r.riders || []).map(x => x.id); return s.riders.filter(q => q.brain === B.m && q.backend === B.b && !had.includes(q.id)); };
     const job = async (on, x) => {
       const nr = 1 + Math.max(0, ...fs.readdirSync(out).map(f => +(new RegExp(`^${key}-(\\d+)[.-]`).exec(f)?.[1] || 0)));
-      const rides = on.length || x.kind === 'warm' ? [] : waiting();
+      const rides = on.length || x.kind === 'warm' || x.kind === 'tie' ? [] : waiting();
       const r = await row(s, out, exe[B.b], { tag: `${key}-${String(nr).padStart(2, '0')}`, b: B.b, m: B.m, changes: B.changes, levels: Object.fromEntries(B.changes.map(c => [c.id, +on.includes(c.id)])), tasks: s.tasks, riders: rides, counts: warm && x.kind !== 'warm', ...x }, log);
       if (r.not_ours) throw new Error(r.errors[0]); return r;
     };
@@ -241,6 +269,8 @@ async function main() {
         reruns = []; if (!g.again.length) for (const tag of new Set(tables(s, out, key).map(x => x.e.odd?.tag).filter(Boolean))) { const on = onOf(g.main.find(r => r.tag === tag)); if (reruns.length < 4 && !reruns.some(x => same(x, on))) reruns.push(on, on); }
         if (reruns.length && !warm) { if ((await job(t.active, { kind: 'warm' })).done) warm = true; }
       }
+      const tie = reruns.length ? null : ties(s, out, key).find(x => !x.saved && !x.skip);
+      if (tie) { await job(tie.on, { kind: 'tie', counts: false, tag: tie.tag, extra: tie.env, why: `tiebreak: ${tie.t.what}` }); continue; }
       if (!reruns.length && waiting().length) { await job([], { kind: 'hunt', why: `only for ${waiting().map(q => q.project).join(', ')}'s questions` }); continue; } // a stopped job had left them
       if (!reruns.length) { failed += t.causes.length; break; }
       await job(reruns.shift(), { kind: 'again', why: 'odd row, run again' });

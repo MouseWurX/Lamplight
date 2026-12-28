@@ -86,9 +86,10 @@ if (process.platform !== 'win32') ok('a whole run: summary, odd row run again, a
 const http = require('http'), fs = require('fs'), e = process.env, a = process.argv; fs.appendFileSync('${d}/starts.txt', process.pid + '\\n');
 const n = fs.readFileSync('${d}/starts.txt', 'utf8').split('\\n').length - 1;
 let v = 50 * (e.LLAMA_A === '1' ? 1.10 : 1) * (a.includes('--b') ? 0.95 : 1) * (1 + 0.002 * ((n * 7) % 5 - 2)); if (n === 5) v *= 0.7;
+if (a.includes('--b')) console.error('kept 6500 MiB');
 if (e.LLAMA_C) { console.error('LLAMA_C: boom'); process.exit(3); }
 http.createServer((q, r) => { let b = ''; q.on('data', x => b += x); q.on('end', () => { const j = b ? JSON.parse(b) : {};
-  const o = q.url === '/health' ? {} : q.url === '/apply-template' ? { prompt: j.messages[0].content } : q.url === '/completion' ? { content: 'words ' + (a.includes('--b') ? 'b' : '') + j.prompt.length, timings: { prompt_n: 40, prompt_per_second: 100, predicted_n: 512, predicted_per_second: v } }
+  const o = q.url === '/health' ? {} : q.url === '/apply-template' ? { prompt: j.messages[0].content } : q.url === '/completion' ? { content: 'words ' + ((a.includes('--b') && !e.LLAMA_PLAIN) || e.LLAMA_KEPT === '6500' ? 'b' : '') + j.prompt.length, timings: { prompt_n: 40, prompt_per_second: 100, predicted_n: 512, predicted_per_second: v } }
     : { choices: [{ message: { content: 'hi' }, finish_reason: 'stop' }], timings: {} };
   r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(o)); }); }).listen(+a[a.indexOf('--port') + 1], '127.0.0.1');
 `); fs.chmodSync(srv, 0o755); fs.writeFileSync(path.join(d, 'm.gguf'), 'x'); fs.writeFileSync(path.join(d, 'q.jsonl'), '{"id":"1","messages":[{"role":"user","content":"hey"}]}\n{"id":"2","messages":[{"role":"user","content":"ho"}]}\n');
@@ -105,6 +106,13 @@ http.createServer((q, r) => { let b = ''; q.on('data', x => b += x); q.on('end',
   const s3 = JSON.parse(fs.readFileSync(spec)), spec3 = path.join(d, 'spec3.json'); s3.changes.push({ id: 'c', touches: [], words: 'same', owner: 'Thread C', on: { env: { LLAMA_C: 1 } } }); fs.writeFileSync(spec3, JSON.stringify(s3));
   const bad = go(spec3, 'out3'), sum3 = fs.readFileSync(path.join(d, 'out3/summary.md'), 'utf8'); assert.equal(bad.status, 2, bad.stdout + bad.stderr);
   assert.match(sum3, /Taken out: `c`.*fails on its own.*For Thread C/); assert.match(sum3, /\| code, writes \|/); assert.match(fs.readFileSync(path.join(d, 'out3/fix/cuda-t-c.md'), 'utf8'), /LLAMA_C: boom/);
+  // words differ and follow b: its tiebreaks run once, with a value taken from the log, and stay out of the mix
+  const s4 = JSON.parse(fs.readFileSync(spec)), spec4 = path.join(d, 'spec4.json'); s4.show = [{ name: 'kept', find: 'kept (\\d+) MiB' }];
+  s4.changes[1].tiebreaks = [{ what: 'replay', on: true, env: { LLAMA_PLAIN: 1 } }, { what: 'same split', on: false, env: { LLAMA_KEPT: '$1' }, from: 'kept (\\d+) MiB' }, { what: 'nothing to find', on: false, env: { LLAMA_X: '$1' }, from: 'no such (\\d+)' }]; fs.writeFileSync(spec4, JSON.stringify(s4));
+  const tie = go(spec4, 'out4'), sum4 = fs.readFileSync(path.join(d, 'out4/summary.md'), 'utf8'); assert.equal(tie.status, 0, tie.stdout + tie.stderr);
+  assert.match(sum4, /Tiebreak, replay \(LLAMA_PLAIN=1\): code matches (\d+) of \1 rows without `b` and 0 of/, sum4); assert.match(sum4, /same split \(LLAMA_KEPT=6500\): code matches 0 of \d+ rows without `b` and (\d+) of \1 with it/, sum4);
+  assert.match(sum4, /nothing to find .*not run/); assert.match(sum4, /\| cuda-t-01 \(warm-up\) \| a\+b \| \d+ \| 6500 \|/, sum4); assert.ok(!/Tiebreak/.test(sum));
+  const starts = () => fs.readFileSync(path.join(d, 'starts.txt'), 'utf8').length, was = starts(); assert.equal(go(spec4, 'out4').status, 0); assert.equal(starts(), was, 'tiebreaks run once');
   fs.rmSync(d, { recursive: true });
 });
 console.log(`ALL PASS (${n})`);
