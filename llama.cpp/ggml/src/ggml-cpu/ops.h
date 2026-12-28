@@ -55,6 +55,8 @@ void ggml_compute_forward_cont(const struct ggml_compute_params * params, struct
 void ggml_compute_forward_get_rows(const struct ggml_compute_params * params, struct ggml_tensor * dst);
 void ggml_compute_forward_get_rows_back(const struct ggml_compute_params * params, struct ggml_tensor * dst);
 void ggml_compute_forward_mul_mat_id_back(const struct ggml_compute_params * params, struct ggml_tensor * dst); // Lamplight 0406
+void ggml_compute_forward_add_gram(const struct ggml_compute_params * params, struct ggml_tensor * dst); // Lamplight 0625
+size_t ggml_add_gram_wsize(const struct ggml_tensor * dst);
 void ggml_compute_forward_set_rows(const struct ggml_compute_params * params, struct ggml_tensor * dst);
 void ggml_compute_forward_diag(const struct ggml_compute_params * params, struct ggml_tensor * dst);
 void ggml_compute_forward_soft_max(const struct ggml_compute_params * params, struct ggml_tensor * dst);

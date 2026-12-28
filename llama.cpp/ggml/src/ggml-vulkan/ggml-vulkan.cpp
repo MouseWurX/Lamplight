@@ -3839,6 +3839,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     }
 
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_back_f32, "get_rows_back_f32", get_rows_back_f32_len, get_rows_back_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1, true);
+    // Lamplight 0625: ggml_add_gram
+    ggml_vk_create_pipeline(device, device->pipeline_add_gram_list, "add_gram_list", add_gram_list_len, add_gram_list_data, "main", 3, sizeof(vk_op_add_gram_push_constants), {64, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_add_gram, "add_gram", add_gram_len, add_gram_data, "main", 3, sizeof(vk_op_add_gram_push_constants), {1, 1, 1}, {}, 1);
     // Lamplight 0406: the gradient of MUL_MAT_ID for its input, one pipeline per expert type
 #define LT_MMID_BACK(T, t) ggml_vk_create_pipeline(device, device->pipeline_mul_mat_id_back[GGML_TYPE_##T], "mul_mat_id_back_" #t, mul_mat_id_back_##t##_len, mul_mat_id_back_##t##_data, "main", 4, sizeof(vk_op_mul_mat_id_back_push_constants), {128, 1, 1}, {}, 1)
     LT_MMID_BACK(F32, f32);
@@ -12571,6 +12574,67 @@ static void ggml_vk_mul_mat_id_back(ggml_backend_vk_context * ctx, vk_context& s
     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { a_buf, g_buf, i_buf, d_buf }, pc, elements);
 }
 
+// Lamplight 0625: the sums of x x^T of a matrix's inputs (add_gram.comp)
+static size_t ggml_vk_add_gram_list_size(const ggml_tensor * op) {
+    const uint64_t cap = op->src[1] ? op->src[1]->ne[1] : ggml_nrows(op->src[0]);
+    return op->ne[2]*(1 + cap)*sizeof(uint32_t);
+}
+
+static bool ggml_vk_add_gram_supported(const vk_device & device, const ggml_tensor * op) {
+    const ggml_tensor * x   = op->src[0];
+    const ggml_tensor * ids = op->src[1];
+    const auto & limits = device->properties.limits;
+    return op->type == GGML_TYPE_F32 && x->type == GGML_TYPE_F32 && x->nb[0] == sizeof(float) &&
+        (ids == nullptr || (ids->type == GGML_TYPE_I32 && ids->nb[0] % sizeof(int32_t) == 0)) &&
+        op->ne[2] <= limits.maxComputeWorkGroupCount[1] && ggml_nbytes(op) <= limits.maxStorageBufferRange && ggml_nbytes(x) <= limits.maxStorageBufferRange &&
+        ggml_vk_add_gram_list_size(op) <= limits.maxStorageBufferRange;
+}
+
+static void ggml_vk_add_gram(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst) {
+    const ggml_tensor * x   = dst->src[0];
+    const ggml_tensor * ids = dst->src[1];
+
+    const uint32_t cap = ids ? ids->ne[1] : ggml_nrows(x);
+    if (cap == 0) {
+        return;
+    }
+
+    const size_t list_size = ggml_vk_add_gram_list_size(dst);
+    if (ctx->prealloc_size_split_k < list_size) {
+        ctx->prealloc_size_split_k = list_size;
+        ggml_vk_preallocate_buffers(ctx, subctx);
+    }
+    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_add_gram_list, 1);
+    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_add_gram, 1);
+
+    const vk_subbuffer x_buf = ggml_vk_tensor_subbuffer(ctx, x, true);
+    const vk_subbuffer i_buf = ggml_vk_tensor_subbuffer(ctx, ids ? ids : x, true); // without picks it isn't read
+    const vk_subbuffer d_buf = ggml_vk_tensor_subbuffer(ctx, dst, true);
+    const vk_subbuffer l_buf = { ctx->prealloc_split_k, 0, list_size };
+
+    const vk_op_add_gram_push_constants pc = {
+        (uint32_t) x->ne[0], (uint32_t) dst->ne[2], (uint32_t) ggml_get_op_params_i32(dst, 0), ids ? (uint32_t) ids->ne[0] : 0, cap,
+        (uint32_t) x->ne[1], (uint32_t) x->ne[2],
+        (uint32_t) (x->nb[1]/sizeof(float)), (uint32_t) (x->nb[2]/sizeof(float)), (uint32_t) (x->nb[3]/sizeof(float)),
+        ids ? (uint32_t) (ids->nb[0]/sizeof(int32_t)) : 0, ids ? (uint32_t) (ids->nb[1]/sizeof(int32_t)) : 0,
+        (uint32_t) (get_misalign_bytes(ctx, x)/sizeof(float)), ids ? (uint32_t) (get_misalign_bytes(ctx, ids)/sizeof(int32_t)) : 0,
+        (uint32_t) (get_misalign_bytes(ctx, dst)/sizeof(float)),
+    };
+
+    if (ctx->prealloc_split_k_need_sync) {
+        ggml_vk_sync_buffers(ctx, subctx);
+    }
+    ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_add_gram_list, { l_buf, i_buf, d_buf }, pc, { pc.n_exp, 1, 1 });
+    ggml_vk_sync_buffers(ctx, subctx);
+
+    const uint32_t side    = CEIL_DIV(pc.n, 32u);
+    const uint32_t n_tiles = side*(side + 1)/2;
+    const uint32_t nx      = std::min(n_tiles, 32768u);
+    // tiles past the last one start outside the matrix and return at once
+    ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_add_gram, { l_buf, x_buf, d_buf }, pc, { nx, pc.n_exp, CEIL_DIV(n_tiles, nx) });
+    ctx->prealloc_split_k_need_sync = true;
+}
+
 void ggml_vk_acc(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     const uint32_t src0_type_size = ggml_type_size(src0->type);
     const uint32_t src1_type_size = ggml_type_size(src1->type);
@@ -15959,6 +16023,10 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         break;
     case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
         ggml_vk_mul_mat_id_back(ctx, compute_ctx, node);
+
+        break;
+    case GGML_OP_ADD_GRAM: // Lamplight 0625
+        ggml_vk_add_gram(ctx, compute_ctx, node);
 
         break;
     case GGML_OP_ADD:
@@ -20085,6 +20153,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
             return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
             return ggml_vk_mul_mat_id_back_supported(device, op);
+        case GGML_OP_ADD_GRAM: // Lamplight 0625
+            return ggml_vk_add_gram_supported(device, op);
         case GGML_OP_SET_ROWS:
             {
                 if ((op->src[0]->type != GGML_TYPE_F32 && op->src[0]->type != GGML_TYPE_F16) ||

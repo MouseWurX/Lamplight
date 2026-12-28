@@ -1154,9 +1154,10 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "SSM_CONV_BACK",
     "SSM_SCAN_BACK",
     "GATED_DELTA_NET_BACK",
+    "ADD_GRAM",
 };
 
-static_assert(GGML_OP_COUNT == 107, "GGML_OP_COUNT != 107");
+static_assert(GGML_OP_COUNT == 108, "GGML_OP_COUNT != 108");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1278,9 +1279,10 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "ssm_conv_back(sx, c, dy)",
     "ssm_scan_back(s, x, dt, A, B, C, dout)",
     "gated_delta_net_back(q, k, v, g, beta, s, dout)",
+    "sums+=x*x^T(x,ids)",
 };
 
-static_assert(GGML_OP_COUNT == 107, "GGML_OP_COUNT != 107");
+static_assert(GGML_OP_COUNT == 108, "GGML_OP_COUNT != 108");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -3526,6 +3528,34 @@ struct ggml_tensor * ggml_mul_mat_id_back(
     result->src[0] = as;
     result->src[1] = g;
     result->src[2] = ids;
+
+    return result;
+}
+
+// ggml_add_gram (Lamplight 0625)
+
+struct ggml_tensor * ggml_add_gram(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * x,
+        struct ggml_tensor  * ids,
+        struct ggml_tensor  * sums,
+        int                   expert0) {
+    GGML_ASSERT(x->type == GGML_TYPE_F32 && sums->type == GGML_TYPE_F32);
+    GGML_ASSERT(sums->ne[0] == x->ne[0] && sums->ne[1] == x->ne[0] + 1 && sums->ne[3] == 1 && ggml_is_contiguous(sums));
+    if (ids) {
+        GGML_ASSERT(ids->type == GGML_TYPE_I32 && ids->ne[2] == 1 && ids->ne[3] == 1);
+        GGML_ASSERT(x->ne[3] == 1 && ids->ne[1] == x->ne[2] && ids->ne[0] % x->ne[1] == 0);
+        GGML_ASSERT(expert0 >= 0);
+    } else {
+        GGML_ASSERT(sums->ne[2] == 1 && expert0 == 0);
+    }
+
+    struct ggml_tensor * result = ggml_view_tensor(ctx, sums);
+
+    result->op     = GGML_OP_ADD_GRAM;
+    result->src[0] = x;
+    result->src[1] = ids;
+    ggml_set_op_params_i32(result, 0, expert0);
 
     return result;
 }
