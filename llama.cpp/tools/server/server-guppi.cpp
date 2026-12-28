@@ -1084,11 +1084,28 @@ void guppi_plan_load(common_params & p) {
     // tokens read): 142-156 tok/s with it, 57 and 113 when only looking (writes 18-24, and 3 once most of the cache was out
     // there), all 30 buffers came back, the same words. Read once, at the first card buffer, so this comes before the first
     // measure. LLAMA_GUPPI_VK_HOME=0 off; a hand-set GGML_VK_HOME_CHECK wins.
-    // Lamplight 0591 guppi-vk-home-experts: only for brains with experts, whose cache can give the room back. A dense brain fills the
-    // card, and a piece brought home from RAM leaves no room for what the driver takes later: Glimmer 1.5 30B with its guesser on
-    // that desktop (npc dense4 to dense7) fell to about 20 tok/s after the first answer in 7 of 10 runs with the check and in none of
-    // 6 without, same plan. LLAMA_GUPPI_VK_HOME=1 sets it for those too.
-    if (on_card && on_vk && env_str("GGML_VK_HOME_CHECK").empty() && env_num("LLAMA_GUPPI_VK_HOME", b.exps_bytes > 0 ? 1 : 0) != 0) {
+    // Lamplight 0591 left it off for every dense brain: with it Glimmer 1.5 30B and its guesser on that desktop fell to about 20 tok/s
+    // after the first answer in 7 of 10 runs (npc dense4 to dense7), as the driver's own memory found no room later. But without it all
+    // five runs of dense8 (Dec 28) wrote 26 tok/s from the start: 1783 MiB less was on the card, the size of the brain's and the
+    // guesser's working memory together.
+    // Lamplight 0592 guppi-vk-guesser-room: so a dense brain with a DFlash guesser gets the check AND a bigger spare for the driver
+    // (1024 MiB, not 512, see LLAMA_GUPPI_VK_WHOLE_SPARE_MIB below). LLAMA_GUPPI_VK_GUESSER_ROOM=0: as 0591 left it.
+    // Same desktop, dense9 (Dec 28), three runs each, tok/s: this 72-79 (57K chat), as 0591 left it 38-41 (106K), the check alone
+    // 20-22 after the first answer, the bigger spare alone 72-79, no guesser 52-54 (234K).
+    // Lamplight 0593 guppi-vk-guesser-out: LLAMA_GUPPI_VK_GUESSER=0 leaves a DFlash guesser out beside a dense brain on Vulkan.
+    const auto & vk_types = p.speculative.types;
+    bool vk_dense_dflash = on_card && on_vk && gpus.size() == 1 && b.exps_bytes == 0 &&
+        std::find(vk_types.begin(), vk_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != vk_types.end();
+    if (vk_dense_dflash && env_str("LLAMA_GUPPI_VK_GUESSER") == "0") {
+        p.speculative.types         = { COMMON_SPECULATIVE_TYPE_NONE };
+        p.speculative.draft.mparams = {};
+        vk_dense_dflash = false;
+        notes.push_back("the guesser is left out beside a dense brain on Vulkan (LLAMA_GUPPI_VK_GUESSER=0, 0593)");
+        GUP_WRN("LLAMA_GUPPI: %s\n", notes.back().c_str());
+    }
+    const bool vk_guesser_room = vk_dense_dflash && env_str("LLAMA_GUPPI_VK_GUESSER_ROOM") != "0";
+    if (on_card && on_vk && env_str("GGML_VK_HOME_CHECK").empty() &&
+        env_num("LLAMA_GUPPI_VK_HOME", b.exps_bytes > 0 || vk_guesser_room ? 1 : 0) != 0) {
         env_set("GGML_VK_HOME_CHECK", "1");
         notes.push_back("Vulkan: card memory that lands in the PC's RAM is noticed and asked for again (GGML_VK_HOME_CHECK=1, card-tested; "
                         "LLAMA_GUPPI_VK_HOME=0 off)");
@@ -1586,7 +1603,7 @@ void guppi_plan_load(common_params & p) {
     // step at 256. So on Vulkan a whole-card plan keeps LLAMA_GUPPI_VK_WHOLE_SPARE_MIB (512) more free, taken from the chat
     // (no expert cache to give up). A hand-set LLAMA_GUPPI_MARGIN_MIB wins; 0 turns it off.
     const int64_t vk_whole_spare = on_vk && on_card && env_str("LLAMA_GUPPI_MARGIN_MIB").empty() ?
-        (int64_t) (std::max(0.0, env_num("LLAMA_GUPPI_VK_WHOLE_SPARE_MIB", 512)) * 1048576.0) : 0;
+        (int64_t) (std::max(0.0, env_num("LLAMA_GUPPI_VK_WHOLE_SPARE_MIB", vk_guesser_room ? 1024 : 512)) * 1048576.0) : 0; // 0592
     auto minus_spare = [&](const std::vector<int64_t> & v) {
         std::vector<int64_t> o(v);
         for (auto & x : o) {
