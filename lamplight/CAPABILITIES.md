@@ -73,7 +73,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (19)
 - [Brain families and file types](#brain-families-and-file-types) (37)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (33)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (91)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (93)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (28)
 - [Server and API](#server-and-api) (75)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (58)
@@ -595,6 +595,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0536 fill-slow-scratch | the filled cache leaves the scratch of experts without a fast batch kernel | `LLAMA_MOE_CACHE_FILL=1`, `LLAMA_MOE_CACHE_FILL_SCRATCH=0` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
 | 0538 hy4-profile | no engine change. New rows in the Hy4.1 flash kit. ga is g1 with 0533's key, vf is v1 without 0534 (GUPPI turns it on since 0535); the kit... | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
 | 0539 hy4-lookahead | off unless LLAMA_MOE_LOOKAHEAD=M. The look-ahead (0041, 0106) now works for Hy4.1 flash, and next to the lent reading memory (0511). Three... | `LLAMA_MOE_LOOKAHEAD=M` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0605 nano-lookahead | Mistral Nano 5 copies the next layer's likely experts while a layer computes, also with the lent reading memory | `LLAMA_MOE_LOOKAHEAD=M` | off (0606 turns it on on CUDA) | - | all | npc (5070 Ti): CUDA 5-7% faster, Vulkan slower | Strata-HotRod (0041) | next only |
+| 0606 guppi-lookahead | GUPPI turns the look-ahead on for Mistral Nano 5 on CUDA | `LLAMA_GUPPI_LOOKAHEAD=0` off, `=M`; `LLAMA_GUPPI_LOOKAHEAD_ARCHS` | on for that brain on CUDA | - | CUDA | npc (5070 Ti) | Lamplight | next only |
 | 0548 focus-same-words | the count leaves the merged kernels merged | `GGML_VK_MOE_FUSE=1`, `GGML_CUDA_MOE_DOWN_SUM=1`, `GGML_CUDA_FUSION_OFF=topk` | ? | - | all | card | Lamplight | next only |
 | 0549 eval-tap | collect values beside a normal run, without stopping it | `LLAMA_COLLECT=stop`, `LLAMA_EVAL_TAP_MIB` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0550 nemotron-l-out | `l_out` and the control vector after every Nemotron-H layer | - | ? | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
