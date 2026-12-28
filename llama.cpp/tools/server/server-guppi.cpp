@@ -2530,6 +2530,58 @@ void guppi_plan_load(common_params & p) {
         env_set("LLAMA_LIVE_GUARD", "1");
     }
 
+    // Lamplight 0635 guppi-grow: the plan above is the best one for a short chat, but it stops the chat at its floor. With the
+    // chat memory that grows (0634) the same plan gets the biggest chat the card can hold: it is loaded for the floor, and
+    // what the chat takes as it grows comes out of the expert cache, which goes no lower than LLAMA_GUPPI_GROW_CACHE_MIB
+    // (default an eighth of the card). This is what the shelf (0049, 0328) was for; it made the chat memory whole and lent it back,
+    // which left the cache less room from the start. Off until a card run shows a short chat is as fast: LLAMA_GUPPI_GROW=1
+    int64_t n_grow = 0;
+    if (env_on("LLAMA_GUPPI_GROW") && env_str("LLAMA_KV_GROW").empty() && expert_cache && !shelf && n < target) {
+        const auto on = [](const char * key) { return env_num(key, 0) > 0; };
+        const char * why = turbo ? "Turbo plans the whole chat already" : !pick.rings.empty() ? "it can't be used with KV tiers" :
+            avail.size() != 1 ? "it works with one card" : b.mla ? "this brain keeps another kind of chat memory" :
+            p.n_parallel > 1 && !p.kv_unified ? "the slots need one shared chat memory" :
+            on("LLAMA_MOE_CACHE_BORROW") ? "not together with borrowed reading" :
+            on("LLAMA_MOE_DRIVE") || on("LLAMA_MOE_RAM_CACHE_MIB") ? "the experts don't all sit in RAM" :
+            on("LLAMA_MOE_CACHE_TAIL") || on("LLAMA_KV_SPLIT") || !env_str("LLAMA_KV_TIERS").empty() ? "a chat memory key set by hand" : nullptr;
+        const double grow_floor = std::min((double) b.exps_bytes, env_num("LLAMA_GUPPI_GROW_CACHE_MIB", (double) (card_total >> 20)/8.0)*1048576.0);
+        if (why == nullptr) {
+            const double extra = guesser_mib*1048576.0; // the line doesn't count the guesser; the check below does, at its real size
+            int64_t lo = n, hi = target;
+            while (hi - lo > 1024) {
+                const int64_t mid = round_down((lo + hi)/2, 1024);
+                (guppi_fits(predict(pick, mid), avail, grow_floor + extra) ? lo : hi) = mid;
+            }
+            if (guppi_fits(predict(pick, target), avail, grow_floor + extra)) {
+                lo = target;
+            }
+            for (int tries = 0; tries < 8 && lo > n; ++tries) {
+                const guppi_measure m = guppi_measure_at(p, mp, lo, pick, ub);
+                if (m.ok && m.need.size() == 1 && guppi_fits({ (double) m.need[0] }, avail, grow_floor) && !host_over(m)) {
+                    n_grow = lo;
+                    break;
+                }
+                lo = round_down(lo - std::max<int64_t>(lo/8, 1024), 1024);
+            }
+            if (n_grow < n + 8192) {
+                n_grow = 0;
+                why = "the card has no room for a longer chat";
+            }
+        }
+        if (n_grow > 0) {
+            env_set("LLAMA_KV_GROW", "1");
+            env_set("LLAMA_KV_GROW_FROM", std::to_string(n));
+            // the plan is an estimate: the engine may go a little lower before it stops the chat
+            env_set("LLAMA_KV_GROW_CACHE_MIN_MIB", std::to_string((int64_t) (grow_floor*0.75/1048576.0)));
+            p.n_ctx              = (int32_t) n_grow;
+            p.fit_params_min_ctx = (uint32_t) n_grow;
+            notes.push_back("the chat starts with room for " + std::to_string(n) + " tokens and grows up to " + std::to_string(n_grow) +
+                            " when it needs them; the expert cache gives the room, its least used experts first (LLAMA_KV_GROW=1)");
+        } else if (why != nullptr) {
+            notes.push_back(std::string("a chat memory that grows (LLAMA_GUPPI_GROW=1) not used: ") + why);
+        }
+    }
+
     double kv_mib = 0, card_free = 0;
     {
         const std::vector<double> need = predict(pick, n);
@@ -2543,7 +2595,8 @@ void guppi_plan_load(common_params & p) {
     }
     plan["brain"]          = b.arch;
     plan["native_ctx"]     = native;
-    plan["n_ctx"]          = n;
+    plan["n_ctx"]          = n_grow > 0 ? n_grow : n;
+    plan["chat_start"]     = n; // 0635: the chat memory made at load, which grows up to n_ctx
     plan["yarn"]           = stretch;
     plan["chat_memory"]    = pick.name();
     plan["cache_type"]     = ggml_type_name(pick.main);
