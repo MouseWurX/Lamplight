@@ -510,6 +510,27 @@ FLOAT_TYPE mmvq_add_dot_product(const FLOAT_TYPE acc, const uint ib_a, const uin
 }
 #endif
 
+#if defined(DATA_A_IQ4_NL)
+// Lamplight 0581, from upstream llama.cpp #34121 (MIT): one iq4_nl block holds one q8_1 block
+FLOAT_TYPE mmvq_add_dot_product(const FLOAT_TYPE acc, const uint ib_a, const uint iqs) {
+    int32_t q_sum = 0;
+    [[unroll]] for (uint j = 0; j < 4; ++j) {
+        const uint32_t vui = pack32(u16vec2(data_a_packed16[ib_a].qs[2 * j], data_a_packed16[ib_a].qs[2 * j + 1]));
+        const i32vec2 qs_a = iq4nl_to_i8x8(vui);
+
+        q_sum += dotPacked4x8EXT(qs_a.x, cache_b_qs[j]);
+        q_sum += dotPacked4x8EXT(qs_a.y, cache_b_qs[j + 4]);
+    }
+
+    const float d = float(data_a[ib_a].d);
+
+    if (EXACT_SUMS != 0) {
+        return FLOAT_TYPE(fma(float(cache_b_ds.x) * d, float(q_sum), float(acc)));
+    }
+    return acc + FLOAT_TYPE(float(cache_b_ds.x) * d * float(q_sum));
+}
+#endif
+
 #if defined(DATA_A_IQ1_S)
 void repack8(uint ib, uint iqs, out i32vec4 out0, out i32vec4 out1) {
     const uint ib32 = iqs / 32;

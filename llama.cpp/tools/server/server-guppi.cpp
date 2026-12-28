@@ -973,6 +973,34 @@ void guppi_plan_load(common_params & p) {
             }
         }
     }
+    // Lamplight 0587: on Vulkan, IQ2, IQ3 and IQ4_NL weights are multiplied with 8-bit activations (0554, 0581, 0582), as CUDA does.
+    // Desktop 5070 Ti, Dec 27 and 28, writing tok/s without -> with: Nano 95B WICK-2-R 36-39 -> 39-40, Glimmer 1.5 30B WICK without a
+    // guesser 48-50 -> 53-54; Qwen 4 35B WICK-3-R spends 4-5% less time a round of guesses. The words are another rounding's and
+    // repeat. A dense brain with a guesser is 0555's business. The key is read when the card is made, so this comes before the first
+    // measure. LLAMA_GUPPI_VK_Q8=0 off; a hand-set key wins.
+    if (on_card && on_vk && gpus.size() <= 1 && (b.exps_bytes > 0 || !guppi_has_guesser(p)) && env_str("GGML_VK_ROUNDS_Q8").empty() &&
+        env_str("LLAMA_GUPPI_VK_Q8") != "0") {
+        ggml_backend_reg_t reg = gpus.empty() ? nullptr : ggml_backend_dev_backend_reg(gpus[0]);
+        auto fn = reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan" ?
+            (bool (*)(void)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_device_made") : nullptr;
+        if (fn != nullptr && fn()) {
+            notes.push_back("the card was made before the plan, so IQ2 and IQ3 weights keep the float kernels (0587)");
+        } else {
+            env_set("GGML_VK_ROUNDS_Q8", "1");
+            notes.push_back("Vulkan: IQ2, IQ3 and IQ4_NL weights are multiplied with 8-bit activations (GGML_VK_ROUNDS_Q8=1, card-tested; "
+                            "LLAMA_GUPPI_VK_Q8=0 off)");
+        }
+    }
+    // Lamplight 0588: a DFlash guesser with a window reads only the end of a prompt (0584): the same guesses and words. Desktop
+    // 5070 Ti, Dec 27, Glimmer 1.5 30B on CUDA: a 25K prompt 1805-1812 -> 1840-1849 tok/s. LLAMA_GUPPI_PROMPT_SKIP=0 off.
+    {
+        const auto & sp_types = p.speculative.types;
+        const bool dflash = std::find(sp_types.begin(), sp_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != sp_types.end();
+        if (on_card && dflash && env_str("LLAMA_SPEC_PROMPT_SKIP").empty() && env_str("LLAMA_GUPPI_PROMPT_SKIP") != "0") {
+            env_set("LLAMA_SPEC_PROMPT_SKIP", "1");
+            notes.push_back("the guesser reads only the end of a prompt that it can see (LLAMA_SPEC_PROMPT_SKIP=1, 0584; LLAMA_GUPPI_PROMPT_SKIP=0 off)");
+        }
+    }
     // Lamplight 0567: a DFlash guesser beside a dense brain takes less of the card. (1) It reads the brain's rows in steps of 256
     // instead of the brain's own step, so its working memory (0.2 GB at step 512, 0.5 GB at 2048 for a 6656-wide brain) is small
     // enough to live inside the brain's (0466). (2) The rows kept for it are one batch of 5 x 6656 floats a word (260 MiB at the

@@ -5658,6 +5658,99 @@ void ggml_compute_forward_mul_mat_id_back(
     }
 }
 
+// ggml_compute_forward_add_gram (Lamplight 0625)
+// work memory: each expert's row count, then where its rows start in one list of all rows, then the list
+
+static int64_t ggml_add_gram_max_rows(const ggml_tensor * dst) {
+    return dst->src[1] ? ggml_nelements(dst->src[1]) : ggml_nrows(dst->src[0]);
+}
+
+size_t ggml_add_gram_wsize(const ggml_tensor * dst) {
+    return (2*dst->ne[2] + 1)*sizeof(int64_t) + ggml_add_gram_max_rows(dst)*sizeof(const float *);
+}
+
+void ggml_compute_forward_add_gram(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    const ggml_tensor * x   = dst->src[0];
+    const ggml_tensor * ids = dst->src[1];
+
+    GGML_ASSERT(x->type == GGML_TYPE_F32 && x->nb[0] == sizeof(float) && dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst));
+
+    const int64_t n       = x->ne[0];
+    const int64_t n_exp   = dst->ne[2];
+    const int64_t expert0 = ggml_get_op_params_i32(dst, 0);
+
+    int64_t      * count = (int64_t *) params->wdata;
+    int64_t      * start = count + n_exp;
+    const float ** list  = (const float **) (start + n_exp + 1);
+
+    // row i of the lower triangle costs i + 1, so the threads take small bands of rows
+    const int64_t band   = 16;
+    const int64_t n_band = (n + band - 1)/band;
+
+    if (params->ith == 0) {
+        GGML_ASSERT(params->wsize >= ggml_add_gram_wsize(dst));
+        memset(count, 0, n_exp*sizeof(int64_t));
+        if (ids) {
+            const int64_t k = ids->ne[0];
+            const auto pick = [&](int64_t i, int64_t t) {
+                const int64_t e = *(const int32_t *) ((const char *) ids->data + i*ids->nb[0] + t*ids->nb[1]);
+                return e < expert0 || e >= expert0 + n_exp ? (int64_t) -1 : e - expert0;
+            };
+            for (int64_t t = 0; t < ids->ne[1]; t++) {
+                for (int64_t i = 0; i < k; i++) {
+                    const int64_t e = pick(i, t);
+                    if (e >= 0) {
+                        count[e]++;
+                    }
+                }
+            }
+            start[0] = 0;
+            for (int64_t e = 0; e < n_exp; e++) {
+                start[e + 1] = start[e] + count[e];
+                count[e] = 0;
+            }
+            for (int64_t t = 0; t < ids->ne[1]; t++) {
+                for (int64_t i = 0; i < k; i++) {
+                    const int64_t e = pick(i, t);
+                    if (e >= 0) {
+                        list[start[e] + count[e]++] = (const float *) ((const char *) x->data + (i % x->ne[1])*x->nb[1] + t*x->nb[2]);
+                    }
+                }
+            }
+        } else {
+            start[0] = 0;
+            for (int64_t i3 = 0; i3 < x->ne[3]; i3++) {
+                for (int64_t i2 = 0; i2 < x->ne[2]; i2++) {
+                    for (int64_t i1 = 0; i1 < x->ne[1]; i1++) {
+                        list[count[0]++] = (const float *) ((const char *) x->data + i1*x->nb[1] + i2*x->nb[2] + i3*x->nb[3]);
+                    }
+                }
+            }
+        }
+        for (int64_t e = 0; e < n_exp; e++) {
+            GGML_ASSERT(count[e] <= UINT32_MAX);
+            uint32_t * total = (uint32_t *) ((char *) dst->data + e*dst->nb[2] + n*dst->nb[1]);
+            *total += (uint32_t) count[e];
+        }
+        ggml_threadpool_chunk_set(params->threadpool, 0);
+    }
+    ggml_barrier(params->threadpool);
+
+    for (int64_t c = ggml_threadpool_chunk_add(params->threadpool, 1); c < n_exp*n_band; c = ggml_threadpool_chunk_add(params->threadpool, 1)) {
+        const int64_t e  = c / n_band;
+        const int64_t i0 = (c % n_band)*band;
+        const int64_t i1 = MIN(i0 + band, n);
+        for (int64_t r = 0; r < count[e]; r++) {
+            const float * v = list[start[e] + r];
+            for (int64_t i = i0; i < i1; i++) {
+                ggml_vec_mad_f32(i + 1, (float *) ((char *) dst->data + e*dst->nb[2] + i*dst->nb[1]), v, v[i]);
+            }
+        }
+    }
+}
+
 // ggml_compute_forward_get_rows_back
 
 static void ggml_compute_forward_get_rows_back_f32_f16(
@@ -5877,8 +5970,6 @@ static void ggml_compute_forward_soft_max_f32(
     const float m0 = powf(2.0f, -(max_bias       ) / n_head_log2);
     const float m1 = powf(2.0f, -(max_bias / 2.0f) / n_head_log2);
 
-    float * wp = (float *) params->wdata + (ne00 + CACHE_LINE_SIZE_F32) * ith;
-
     const bool use_f16 = (src1 && src1->type == GGML_TYPE_F16);
 
     // sinks
@@ -5902,36 +5993,67 @@ static void ggml_compute_forward_soft_max_f32(
                 ggml_fp16_t * mp_f16 = src1 ? (ggml_fp16_t *)((char *) src1->data + i11*nb11 + i12*nb12 + i13*nb13) : NULL;
                 float       * mp_f32 = src1 ? (float       *)((char *) src1->data + i11*nb11 + i12*nb12 + i13*nb13) : NULL;
 
-                ggml_vec_cpy_f32  (ne00, wp, sp);
-                ggml_vec_scale_f32(ne00, wp, scale);
+                // scale src0 and add the mask/ALiBi bias straight into dst, saving the per-thread workspace and one to two sweeps per row.
                 if (mp_f32) {
                     if (use_f16) {
+                        // f16 mask: f16->f32 blocks SIMD, keep scalar
+                        // one expression: two statements store dp[i] twice
                         for (int i = 0; i < ne00; ++i) {
-                            wp[i] += slope*GGML_CPU_FP16_TO_FP32(mp_f16[i]);
+                            dp[i] = sp[i]*scale + slope*GGML_CPU_FP16_TO_FP32(mp_f16[i]);
                         }
                     } else {
-                        for (int i = 0; i < ne00; ++i) {
-                            wp[i] += slope*mp_f32[i];
+#if defined(GGML_SIMD)
+                        // f32 mask: one vectorized scale + mask pass
+#if defined(__ARM_FEATURE_SVE)
+                        const int f32_epr  = svcntw();
+                        const int f32_arr  = 2;
+                        const int f32_step = f32_epr * f32_arr;
+#else
+                        const int f32_epr  = GGML_F32_EPR;
+                        const int f32_arr  = GGML_F32_ARR;
+                        const int f32_step = GGML_F32_STEP;
+#endif
+                        const int np = (ne00 / f32_step) * f32_step;
+                        const GGML_F32_VEC vscale = GGML_F32_VEC_SET1(scale);
+                        const GGML_F32_VEC vslope = GGML_F32_VEC_SET1(slope);
+                        for (int i = 0; i < np; i += f32_step) {
+                            for (int j = 0; j < f32_arr; j++) {
+                                GGML_F32_VEC va = GGML_F32_VEC_LOAD(sp + i + j*f32_epr);
+                                va = GGML_F32_VEC_MUL(va, vscale);
+                                GGML_F32_VEC vm = GGML_F32_VEC_LOAD(mp_f32 + i + j*f32_epr);
+                                va = GGML_F32_VEC_FMA(va, vm, vslope);
+                                GGML_F32_VEC_STORE(dp + i + j*f32_epr, va);
+                            }
                         }
+                        for (int i = np; i < ne00; ++i) {
+                            dp[i] = sp[i]*scale + slope*mp_f32[i];
+                        }
+#else
+                        for (int i = 0; i < ne00; ++i) {
+                            dp[i] = sp[i]*scale + slope*mp_f32[i];
+                        }
+#endif
                     }
+                } else {
+                    ggml_vec_mad1_f32(ne00, dp, sp, scale, 0.0f);
                 }
 
 #ifndef NDEBUG
                 for (int i = 0; i < ne00; ++i) {
-                    //printf("p[%d] = %f\n", i, p[i]);
-                    assert(!isnan(wp[i]));
+                    assert(!isnan(dp[i]));
                 }
 #endif // NDEBUG
 
                 float max = -INFINITY;
-                ggml_vec_max_f32(ne00, &max, wp);
+                ggml_vec_max_f32(ne00, &max, dp);
 
                 // if we have sinks, make a correction as if they were included in the softmax
                 if (sk) {
                     max = MAX(max, sk[i02]);
                 }
 
-                ggml_float sum = ggml_vec_soft_max_f32(ne00, dp, wp, max);
+                // y == x is safe: each output only depends on the scalar max
+                ggml_float sum = ggml_vec_soft_max_f32(ne00, dp, dp, max);
                 assert(sum > 0.0);
 
                 if (sk) {

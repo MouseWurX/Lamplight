@@ -2528,6 +2528,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_mul_mat_id_back(params, tensor);
             } break;
+        case GGML_OP_ADD_GRAM: // Lamplight 0625
+            {
+                ggml_compute_forward_add_gram(params, tensor);
+            } break;
         case GGML_OP_SET_ROWS:
             {
                 ggml_compute_forward_set_rows(params, tensor);
@@ -3017,6 +3021,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
         case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
+        case GGML_OP_ADD_GRAM:        // Lamplight 0625
         case GGML_OP_OUT_PROD:
         case GGML_OP_SET_ROWS:
         case GGML_OP_TRELLIS_GET_ROWS:
@@ -3576,6 +3581,10 @@ struct ggml_cplan ggml_graph_plan(
                     {
                         cur = ggml_type_size(GGML_TYPE_F32) * (node->src[0]->ne[0] + CACHE_LINE_SIZE_F32) * n_tasks;
                     } break;
+                case GGML_OP_ADD_GRAM: // Lamplight 0625
+                    {
+                        cur = ggml_add_gram_wsize(node);
+                    } break;
                 case GGML_OP_OUT_PROD:
                     {
                         if (ggml_is_quantized(node->src[0]->type) || node->src[0]->type == GGML_TYPE_F8_E4M3 ||
@@ -3589,7 +3598,6 @@ struct ggml_cplan ggml_graph_plan(
                             cur = ggml_type_size(GGML_TYPE_F32) * node->src[0]->ne[0] * n_tasks;
                         }
                     } break;
-                case GGML_OP_SOFT_MAX:
                 case GGML_OP_ROPE:
                 case GGML_OP_ROPE_BACK:
                     {

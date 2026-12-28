@@ -4379,6 +4379,9 @@ ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
     llm->res->set_outputs(params);
 
     llm->res->place_trace_nodes(); // Lamplight 0551
+    if (params.cparams.input_sums != nullptr) {
+        llm->res->place_input_sums(*params.cparams.input_sums); // Lamplight 0625
+    }
 
     return llm->res->get_gf();
 }
@@ -4495,6 +4498,19 @@ int32_t llama_model_n_head(const llama_model * model) {
 
 int32_t llama_model_n_head_kv(const llama_model * model) {
     return model->hparams.n_head_kv();
+}
+
+int32_t llama_model_swa_window_all(const llama_model * model) {
+    const auto & hparams = model->hparams;
+    if (hparams.swa_type != LLAMA_SWA_TYPE_STANDARD || llama_model_n_swa(model) <= 0) {
+        return 0;
+    }
+    for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+        if (!hparams.is_swa(il)) {
+            return 0;
+        }
+    }
+    return hparams.n_swa;
 }
 
 int32_t llama_model_n_swa(const llama_model * model) {
