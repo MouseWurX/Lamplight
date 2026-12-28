@@ -380,6 +380,30 @@ bool llama_memory_hybrid_idx::tree_commit(llama_seq_id seq_id, const int32_t * k
     return a && b;
 }
 
+// Lamplight 0634
+const char * llama_memory_hybrid_idx::grow_refuse(uint32_t n_max) const {
+    const char * why = llama_memory_hybrid::grow_refuse(n_max);
+    return why == nullptr && mem_idx ? mem_idx->grow_refuse(n_max) : why;
+}
+
+size_t llama_memory_hybrid_idx::grow_bytes(uint32_t n) const {
+    return llama_memory_hybrid::grow_bytes(n) + (mem_idx ? mem_idx->grow_bytes(n) : 0);
+}
+
+bool llama_memory_hybrid_idx::grow_to(uint32_t n) {
+    const uint32_t n_old = grow_size();
+    if (!llama_memory_hybrid::grow_to(n)) {
+        return false;
+    }
+    if (mem_idx && !mem_idx->grow_to(n)) {
+        if (!llama_memory_hybrid::grow_to(n_old)) {
+            throw std::runtime_error("the chat memory couldn't go back to its size");
+        }
+        return false;
+    }
+    return true;
+}
+
 llama_kv_cache * llama_memory_hybrid_idx::get_mem_idx() const {
     return mem_idx.get();
 }

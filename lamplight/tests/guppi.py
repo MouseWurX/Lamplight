@@ -30,6 +30,7 @@
 #   (0587) Vulkan multiplies IQ2, IQ3 and IQ4_NL weights with 8-bit activations (LLAMA_GUPPI_VK_Q8=0 off);
 #   (0361) a dense brain that doesn't fit beside it sends the reader to RAM (LLAMA_GUPPI_MMPROJ_RAM=0 off);
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
+#   (0635) LLAMA_GUPPI_GROW=1: the chat starts at its floor and grows into the expert cache, else the same plan;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
 #     goes on; the reply has every word and the same words as a reply that never moved; the card coming back moves it
 #     back; asked by POST /context {"guppi_game": true/false} too.
@@ -308,6 +309,34 @@ try:
         plv, _ = plan_at(home_at[0], {**lv, 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'qwen3moe'})
         plw, _ = plan_at(home_at[0], {**lv, 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'nemochonk'})
         check('Vulkan: a listed brain lends the reading memory, others not (0514)', ln(plv) and not ln(plw), plv.get('notes'))
+    # ---- 0635: the chat starts at its floor and may grow into the expert cache (LLAMA_GUPPI_GROW=1) ----
+    big = os.path.join(WORK, 'moe8-ff1024.gguf')  # 96 MiB of experts
+    if not os.path.exists(big): make_moe(big, FF=1024)
+    ge = {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(80 * 1024), 'LLAMA_GUPPI_CHAT_FLOOR': '4096', 'LLAMA_MOE_CACHE_BORROW': '0', 'LLAMA_GUPPI_UBATCH': '256'}
+    LONG = [1] + [3 + (i * 37 + i * i) % 300 for i in range(6000)]
+    def grow_run(port, env, long=True):
+        p, log = serve(port, {**ge, **env}, ['-np', '1'], model=big)
+        pl = plan_of(port).get('plan') or {}
+        size = get(port, '/props').get('default_generation_settings', {}).get('n_ctx')
+        out = [ask(port, 16)[0][1]]
+        if long:
+            out.append(post(port, '/completion', {'prompt': LONG, 'n_predict': 16, 'temperature': 0, 'cache_prompt': False, 'ignore_eos': True, 'return_tokens': True}).get('tokens'))
+        stop(p)
+        return pl, size, out, text(log)
+    pl0, sz0, out0, t0 = grow_run(18331, {}, long=False)
+    pl1, sz1, out1, t1 = grow_run(18332, {'LLAMA_GUPPI_GROW': '1'})
+    pl2, sz2, out2, t2 = grow_run(18333, {'LLAMA_GUPPI_GROW': '1', 'LLAMA_KV_GROW': '0'})  # the same plan, set by hand to stay fixed
+    pl3, sz3, out3, t3 = grow_run(18334, {'LLAMA_GUPPI_GROW': '1', 'LLAMA_MOE_CACHE_BORROW': '1'}, long=False)
+    n0 = pl0.get('n_ctx', 0)
+    gnote = lambda pl: [n for n in pl.get('notes', []) if 'LLAMA_KV_GROW=1' in n or 'LLAMA_GUPPI_GROW' in n]
+    print('  0635: chat', n0, '->', pl1.get('chat_start'), 'to', pl1.get('n_ctx'), gnote(pl1), gnote(pl3))
+    check('0635: off by default, the plan is the same fixed one', pl0.get('experts_in_ram') and not gnote(pl0) and pl0.get('chat_start') == n0 == sz0 and 'the chat memory starts' not in t0, pl0)
+    check('0635: the chat starts as big as the fixed plan and may get bigger', pl1.get('chat_start') == n0 and pl1.get('n_ctx', 0) >= n0 + 8192 and sz1 == pl1.get('n_ctx') and gnote(pl1), pl1)
+    check('0635: all else in the plan is the same', all(pl0.get(k) == pl1.get(k) for k in ('cache_type', 'n_ubatch', 'fill_spare_mib', 'moe_cache_fill', 'experts_in_ram')), (pl0, pl1))
+    check('0635: the engine starts at that size and grows for a longer chat', f'starts with room for {n0} tokens' in t1 and f'grew from {n0} to' in t1 and len(out1[1] or []) == 16, (out1, t1[-1500:]))
+    check('0635: the same first words as the fixed plan', out0[0] == out1[0] and len(out0[0] or []) == 16, (out0, out1))
+    check('0635: LLAMA_KV_GROW=0 by hand keeps the fixed plan', pl2.get('n_ctx') == n0 and not gnote(pl2), pl2)
+    check('0635: with borrowed reading the plan stays fixed and says why', pl3.get('n_ctx') == pl3.get('chat_start') and any('borrowed reading' in n for n in gnote(pl3)), pl3)
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])
         props = get(18304, '/props')

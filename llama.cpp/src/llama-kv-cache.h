@@ -464,6 +464,16 @@ public:
     // a batch (reading): for the newest `window` words, the tier slot and the cell it goes over
     void set_input_tier_fill(ggml_tensor * slots, ggml_tensor * cells_dst, const llama_ubatch * ubatch, uint32_t t, uint32_t n_kv) const;
 
+    // Lamplight 0634 (LLAMA_KV_GROW)
+    const char * grow_refuse(uint32_t n_max) const override;
+    uint32_t grow_size() const override { return get_size(); }
+    uint32_t grow_used() const override;
+    uint32_t grow_last() const override;
+    size_t   grow_bytes(uint32_t n) const override;
+    bool     grow_to(uint32_t n) override;
+    void     grow_ask(std::function<void(uint32_t need)> cb) override { grow_cb = std::move(cb); }
+    bool     grow_shares() const override { return other != nullptr; }
+
     // Lamplight 0049 (LLAMA_MOE_CACHE_TAIL): the cells from tail_lim to the end are lent to the MoE cache while the
     // chat is short. take(from, to) is called before cells [from, to) are used again (the lender empties them and
     // writes zeros there); lost() when the whole cache was cleared (the lender forgets what it kept there).
@@ -482,6 +492,9 @@ private:
     tail_hooks tail_cb;
     bool       tail_share = false; // layers share or reuse tensors, or another cache's cells
     bool tail_grow(uint32_t need); // cells up to need (padded) are the chat's again; false if all of them already are
+
+    std::function<void(uint32_t need)> grow_cb; // Lamplight 0634
+    bool grow_own = false; // Lamplight 0634: ctxs_bufs holds one buffer per layer, in the order of layers
 
     bool v_trans = true;  // the value tensor is transposed
 
