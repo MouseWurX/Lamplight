@@ -910,15 +910,14 @@ void guppi_plan_load(common_params & p) {
     // a tie on Vulkan). Only when no guesser was asked for; LLAMA_GUPPI_MTP=0 keeps it off. It is measured as the
     // guesser below like a hand-set one.
     // Lamplight 0629: the head may also sit in its own file beside the brain, and LLAMA_GUPPI_MTP_ARCHS (comma list, "all")
-    // names the brains it goes on for. It goes on for every brain with a head (as Lightsmith and Bob do), paused while under 30%
-    // of the guesses are kept (0034); all but Qwen 4, whose repeat guesser weighs each round.
+    // names the brains it goes on for: Qwen 4, the only one measured on a card. Others wait for a card run (0034's gate pauses them
+    // while under 30% of the guesses are kept; all but Qwen 4, whose repeat guesser weighs each round).
     bool        mtp_file_by_guppi = false;
     const bool  mtp_asked_none = !hand("--spec-type") && !p.speculative.has_dft() && (p.speculative.types.empty() ||
          p.speculative.types == std::vector<common_speculative_type>{ COMMON_SPECULATIVE_TYPE_NONE });
-    // All but Mistral 5 Nano, which writes slower with its head on a 16 GB card. What the plan can't place comes off again
-    // below, and the guess limit (0632) goes to none where guessing doesn't pay on this computer.
+    // Mistral 5 Nano was measured too and writes slower with its head on a 16 GB card. What the plan can't place comes off again below.
     const std::string mtp_archs = env_str("LLAMA_GUPPI_MTP_ARCHS");
-    const bool mtp_arch = mtp_archs.empty() ? b.arch != "nemochonk" :
+    const bool mtp_arch = mtp_archs.empty() ? b.arch == "qwen4exp" :
                           mtp_archs == "all" || ("," + mtp_archs + ",").find("," + b.arch + ",") != std::string::npos;
     if (mtp_asked_none && env_str("LLAMA_GUPPI_MTP") != "0" && mtp_arch) {
         std::string beside;
@@ -1153,11 +1152,13 @@ void guppi_plan_load(common_params & p) {
     // it may take (7 for a dense brain on CUDA, whose exact rounds hold 8 rows; 4 on Vulkan, where more filled a 16 GB card,
     // 0555; 3 with experts, where each guessed word reads its own), less where the card is short; while writing, the server
     // times rounds of different lengths once and then picks each round's length from how many guesses are kept (guppi_guess).
-    // Qwen 4 keeps 3: card-tested, and its repeat guesser weighs the rounds. LLAMA_GUPPI_GUESS=0 off, =N sets the most.
+    // Qwen 4 keeps 3: card-tested, and its repeat guesser weighs the rounds. Off until a card run shows a gain:
+    // LLAMA_GUPPI_GUESS=1 turns it on, =2 to 7 also sets the most.
     bool guess_tune = false;
     if (types_asked == std::vector<common_speculative_type>{ COMMON_SPECULATIVE_TYPE_DRAFT_MTP } && b.arch != "qwen4exp" &&
-        !hand("--spec-draft-n-max") && env_str("LLAMA_GUPPI_GUESS") != "0" && env_str("LLAMA_SPEC_TREE").empty() && env_str("LLAMA_SPEC_TUNE").empty()) {
-        const int most = (int) env_num("LLAMA_GUPPI_GUESS", !on_card || b.exps_bytes > 0 || split_tensor ? 3 : on_vk ? 4 : 7);
+        !hand("--spec-draft-n-max") && env_num("LLAMA_GUPPI_GUESS", 0) > 0 && env_str("LLAMA_SPEC_TREE").empty() && env_str("LLAMA_SPEC_TUNE").empty()) {
+        const int asked = (int) env_num("LLAMA_GUPPI_GUESS", 0);
+        const int most  = asked > 1 ? asked : !on_card || b.exps_bytes > 0 || split_tensor ? 3 : on_vk ? 4 : 7;
         p.speculative.draft.n_max = std::max(1, std::min(7, most));
         env_set("LLAMA_SPEC_TUNE", "1");
         guess_tune = true;

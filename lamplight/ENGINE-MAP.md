@@ -3162,7 +3162,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **On a rebase:** keep the block ahead of anything that makes the Vulkan device.
 - **Test:** `lamplight/tests/guppi.py`, rows 0587 and 0588.
 
-### 0629-guppi-mtp-any: GUPPI turns MTP on for every brain with a head (`LLAMA_GUPPI_MTP=0` off)
+### 0629-guppi-mtp-any: MTP heads in a file beside the brain, and for brains other than Qwen 4 (`LLAMA_GUPPI_MTP_ARCHS=all`, off)
 
 - **Where:** `tools/server/server-guppi.cpp`: `guppi_mtp_beside` (finds the head's file), the `mtp_arch` block near the top of the plan, `mtp_off` after the first `measure_line()` (takes MTP back out), the gate and 0555's exact rounds. `guppi_mtp_check` (called in `tools/server/server.cpp` before the plan): MTP asked for but no MTP weights in the file. `src/llama-context.cpp` `llama_init_from_model`: an MTP context without its weights is refused instead of stopping in the graph.
 - **Keys:** `LLAMA_GUPPI_MTP`, `LLAMA_GUPPI_MTP_ARCHS`, `LLAMA_GUPPI_MTP_FILE`, `LLAMA_GUPPI_MTP_CHAT_MIN`.
@@ -3181,7 +3181,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** `by_hand` holds every spelling of an option; if upstream renames one (`--ctx-size`, `--ubatch-size`, ...), change the `hand("...")` calls. A new place that reads options must fill `by_hand` too.
 - **Tests:** `lamplight/tests/guppi.py`, `lamplight/tests/guppi-mtp.py`.
 
-### 0632-guppi-guess-limit: the server times its own guessing limit (`LLAMA_GUPPI_GUESS=0` off)
+### 0632-guppi-guess-limit: the server times its own guessing limit (`LLAMA_GUPPI_GUESS=1`, off unless set)
 
 - **Where:** `struct guppi_guess` in `tools/server/server-guppi.{h,cpp}` (no server types, so the test builds it alone); `server-context.cpp`: `guess_tune`, the slot's `guess` seat, `round_start` before the generating loop, `limit` in `get_n_draft_max`, `drafted` and `kept`. The plan sets the most and `LLAMA_SPEC_TUNE=1`. `common/speculative.cpp`: the MTP loop stops at `dp.n_max`.
 - **Relies on:** 0034's gate leaving rounds alone while `in_charge()`; one chat writing (rounds with several chats aren't timed).

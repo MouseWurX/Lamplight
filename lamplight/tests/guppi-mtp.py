@@ -350,12 +350,23 @@ try:
     plan, t, d, w = run(name + ', LLAMA_GUPPI_MTP_FILE=0', 18831, [], model=q4_t, env_more={'LLAMA_GUPPI_MTP_FILE': '0'}, want_drafts=False)
     check(f'{name}: LLAMA_GUPPI_MTP_FILE=0 leaves it out', 'MTP drafting on' not in t and d == 0, t[-800:])
     name = 'Another brain with an MTP head, nothing asked'
-    plan, t, d, w = run(name, 18832, [])
+    plan, t, d, w = run(name, 18832, [], want_drafts=False)
+    # (the tiny file's MTP block doesn't load without MTP, so the plan's log is read here, and a trunk with its head beside it runs)
+    check(f'{name}: no MTP, only Qwen 4 is card-tested', 'guppi: ' in t and 'MTP drafting on' not in t, t[-800:])
+    apart = os.path.join(WORK, 'apart'); os.makedirs(apart, exist_ok=True)
+    split(brain, os.path.join(apart, 'Tiny35.gguf'), lambda n: block(n) != n_layer); shutil.copy(mtp_only, os.path.join(apart, 'mtp-Tiny35.gguf'))
+    plan, t, d, w = run(name + ', the head beside it', 18838, [], model=os.path.join(apart, 'Tiny35.gguf'), want_drafts=False)
+    check(f'{name}, the head beside it: it answers, no MTP', len(w) == 2 and w[0] and w[0] == w[1] and d == 0 and 'MTP drafting on' not in t, (w, d, t[-800:]))
+    plan, t, d, w = run(name + ', MTP asked for', 18837, ['--spec-type', 'draft-mtp'])
+    check(f'{name}, MTP asked for: the length stays, nothing is timed', not has(plan, 'from timed rounds'), plan.get('notes'))
+    every = {'LLAMA_GUPPI_MTP_ARCHS': 'all', 'LLAMA_GUPPI_GUESS': '1'}
+    name = 'Another brain with an MTP head, LLAMA_GUPPI_MTP_ARCHS=all LLAMA_GUPPI_GUESS=1'
+    plan, t, d, w = run(name, 18832, [], env_more=every)
     check(f'{name}: MTP on, the server finds the length, up to 3 with experts', has(plan, 'MTP drafting on') and has(plan, 'up to 3, from timed rounds') and
           has(plan, 'LLAMA_SPEC_GATE=0.3'), plan.get('notes'))
-    plan, t, d, w = run(name + ', --spec-type none', 18833, ['--spec-type', 'none'], env_more={'LLAMA_GUPPI_HAND': '1'}, want_drafts=False)
+    plan, t, d, w = run(name + ', --spec-type none', 18833, ['--spec-type', 'none'], env_more={**every, 'LLAMA_GUPPI_HAND': '1'}, want_drafts=False)
     check(f'{name}: --spec-type none by hand keeps guessing off (0631)', 'MTP drafting on' not in t and d == 0, t[-800:])
-    plan, t, d, w = run(name + ', --spec-draft-n-max 2', 18834, ['--spec-draft-n-max', '2'])
+    plan, t, d, w = run(name + ', --spec-draft-n-max 2', 18834, ['--spec-draft-n-max', '2'], env_more=every)
     check(f'{name}: --spec-draft-n-max by hand stays (0631)', has(plan, 'guesses a round 2') and has(plan, 'draft n-max 2') and not has(plan, 'from timed rounds'), plan.get('notes'))
     plan, t, d, w = run(name + ', LLAMA_GUPPI_MTP_ARCHS=qwen4exp', 18835, [], env_more={'LLAMA_GUPPI_MTP_ARCHS': 'qwen4exp'}, want_drafts=False)
     check(f'{name}: LLAMA_GUPPI_MTP_ARCHS keeps it to the brains named', 'MTP drafting on' not in t, t[-800:])
@@ -381,7 +392,7 @@ try:
     name = 'The guess limit settles'
     log = os.path.join(WORK, 'guess.log')
     p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, '--port', '18836', '-t', '2', '--rpc', f'127.0.0.1:{RPC}'], stdout=subprocess.DEVNULL, stderr=open(log, 'w'),
-                         env={**os.environ, 'LLAMA_GUPPI_MARGIN_MIB': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000'})
+                         env={**os.environ, 'LLAMA_GUPPI_MARGIN_MIB': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000', **every})
     procs.append(p)
     for _ in range(150):
         try: urllib.request.urlopen('http://127.0.0.1:18836/health', timeout=1).read(); break
