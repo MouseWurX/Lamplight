@@ -269,5 +269,6 @@ writes every commit as a plain `.patch` file.
 MIT, like llama.cpp. llama.cpp is Copyright (c) 2023-2026 The ggml authors, and its licence is [LICENSE](LICENSE),
 unchanged. Lamplight's changes are by MouseWurX under the same licence. Some code comes from other projects under
 their own licences, kept next to it: FLYX's kernels (Apache-2.0, `llama.cpp/ggml/src/ggml-cuda/flyx/`), libtrellis (Apache-2.0,
-`llama.cpp/ggml/src/ggml-cuda/libtrellis/`) and exllamav3 (MIT, `llama.cpp/licenses/LICENSE-exllamav3`). [PATCHES.md](lamplight/PATCHES.md) credits each idea we
+`llama.cpp/ggml/src/ggml-cuda/libtrellis/`), exllamav3 (MIT, `llama.cpp/licenses/LICENSE-exllamav3`) and
+Strata-HotRod (MIT, `llama.cpp/licenses/LICENSE-strata-hotrod`). [PATCHES.md](lamplight/PATCHES.md) credits each idea we
 ported.

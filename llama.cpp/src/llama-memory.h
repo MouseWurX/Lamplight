@@ -160,6 +160,22 @@ struct llama_memory_i {
     virtual bool tree_can_grow() const { return tree_unsupported() == nullptr; }
     virtual bool tree_commit(llama_seq_id /*seq_id*/, const int32_t * /*keep*/, int32_t /*n_keep*/) { return false; }
 
+    // Lamplight 0634 chat-grow: a memory made with fewer cells than the chat may reach, made bigger (or smaller) in place
+    // while it holds a chat. grow_refuse: nullptr if it can grow up to n_max cells, else why not
+    virtual const char * grow_refuse(uint32_t /*n_max*/) const { return "this kind of chat memory has a fixed size"; }
+    virtual uint32_t grow_size() const { return 0; } // cells now
+    virtual uint32_t grow_used() const { return 0; } // cells that hold something
+    virtual uint32_t grow_last() const { return 0; } // the last of them + 1: it can't get smaller than that
+    // bytes on the devices at n cells: what is kept, plus what reading it needs (a quantized layer is read as f16)
+    virtual size_t grow_bytes(uint32_t /*n*/) const { return 0; }
+    // all or nothing: false if there is no room, then it is as it was. The devices must be done with it, and graphs
+    // made before must not run again
+    virtual bool grow_to(uint32_t /*n*/) { return false; }
+    // called when a saved chat being read back needs `need` cells in all
+    virtual void grow_ask(std::function<void(uint32_t need)> /*cb*/) {}
+    // whether it reads another memory's cells or tensors, which then can't move
+    virtual bool grow_shares() const { return false; }
+
     //
     // state write/read
     //
