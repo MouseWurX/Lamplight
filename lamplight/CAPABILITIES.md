@@ -78,7 +78,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Server and API](#server-and-api) (76)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (60)
 - [Loading, RAM and power](#loading-ram-and-power) (15)
-- [Tools, maps and test kits](#tools-maps-and-test-kits) (26)
+- [Tools, maps and test kits](#tools-maps-and-test-kits) (27)
 - [Other](#other) (79)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
@@ -534,6 +534,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0493 hy4-bench-ref | no engine change. The Hy4.1 flash kit asked GitHub for newer llama.cpp by a short commit id, which it refuses, so its first run had no... | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
 | 0510 hy4-bench-control | no engine change. The Hy4.1 flash kit's new row ks measures llama.cpp against itself with only the reading step changed; the odds check... | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0542 amd-bench-kit | Lamplight on AMD graphics, ROCm and Vulkan (no engine change; from PR 56) | - | no engine change | - | all | card | Lamplight | next only |
+| 0642 ported-credits | credits and licence texts for ported code, also in the downloads | - | on | - | - | no engine change | Models | not in a release |
 
 ## Other
 

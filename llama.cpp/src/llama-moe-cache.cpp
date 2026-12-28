@@ -7845,10 +7845,12 @@ struct llama_moe_cache::impl {
 
 // Lamplight 0106 (LLAMA_MOE_LOOKAHEAD_LEARN=1): the learned look-ahead, after Strata-HotRod (MIT,
 // github sangharshadhyeta/Strata-HotRod: "the router's own score plus a small correction learned live from the real
-// routing", with a contest against the plain router). The code is ours: one rank (LLAMA_MOE_LOOKAHEAD_RANK, default 8)
-// instead of HotRod's three, learned on the processor instead of the card, from the picks (a softmax over the guess's
-// scores towards the picked experts) instead of the router's top 32. It only moves which experts go up ahead, never
-// which are used, so the words cannot change.
+// routing", with a contest against the plain router). Adapted from it: rnd() (its la_rand_pm), the seeding, the AdamW
+// step and most of its settings (src/kernels/cuda/native_router.cu; notice in licenses/LICENSE-strata-hotrod, 0642). The
+// rest is written for this cache: one rank (LLAMA_MOE_LOOKAHEAD_RANK, default 8) instead of HotRod's three, learned on
+// the processor instead of the card, from the picks (a softmax over the guess's scores towards the picked experts)
+// instead of the router's top 32. It only moves which experts go up ahead, never which are used, so the words cannot
+// change.
 struct llama_moe_cache::impl::la_learner {
     int32_t n_embd = 0, n_exp = 0, r = 0, nd = 0, n_layer = 0;
     int32_t depth[3] = { 0, 0, 0 };
@@ -7882,6 +7884,8 @@ struct llama_moe_cache::impl::la_learner {
     size_t dropped = 0;
     std::thread th;
 
+    // from Strata-HotRod's la_rand_pm (MIT, Copyright (c) 2026 Niko1221 and the Strata contributors, Copyright (c) 2026
+    // Sangharsh Adhyeta and Strata-HotRod contributors; licenses/LICENSE-strata-hotrod)
     static float rnd(uint64_t key) {
         key ^= key >> 33; key *= 0xff51afd7ed558ccdULL; key ^= key >> 33; key *= 0xc4ceb9fe1a85ec53ULL; key ^= key >> 33;
         return 2.0f*(float) (key >> 40)*(1.0f/16777216.0f) - 1.0f;
@@ -7939,6 +7943,7 @@ struct llama_moe_cache::impl::la_learner {
         return h;
     }
 
+    // AdamW, after Strata-HotRod's la_adam (see rnd)
     static void adam(std::vector<float> & w, std::vector<float> & m, std::vector<float> & v, const std::vector<float> & g, float c1, float c2) {
         for (size_t i = 0; i < w.size(); ++i) {
             m[i] = b1*m[i] + (1.0f - b1)*g[i];
