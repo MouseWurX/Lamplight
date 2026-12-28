@@ -7,15 +7,14 @@
 #       [--rank R, 2] [--type f16|f32, f16] [--tokens N, 200] [--rows a,b,...] [extra server args...]
 # GUPPI's rows guess ahead (MTP and the repeat guesser), so their rounds differ in size from run to run and so may a real card's
 # words: they are for speed only. The words of the other rows are compared, after checking that a row repeats itself.
-# --kld <text file> [--chunks N, 6 of 256 words]: on CUDA the old way rounds each expert's F16 product to 16 bits and the new way adds up in 32, so words can part.
-# This measures the odds one word at a time (llama-perplexity): both ways must agree when all float products run in 32 bits (0624),
-# and the new way must not be further from that than the old way is. A squeezed brain can turn a last-bit change into other odds by
-# itself, so the same text is also read with the LoRA at a 1,000th and a 10,000th of its strength against no LoRA at all.
+# --kld <text file>, more than once for more texts [--chunks N, 40 pieces of 256 words, the second half of each judged] [--odds-ncmoe N]:
+# on CUDA the old way rounds each expert's F16 product to 16 bits and the new way adds up in 32, so words can part. This reads the text
+# one word at a time (llama-perplexity) and judges both ways against the same products in 32 bits (0624); the rule is beside the code.
 import argparse, hashlib, json, os, re, subprocess, sys, threading, time, urllib.request
 ap = argparse.ArgumentParser()
 ap.add_argument('bin'); ap.add_argument('brain'); ap.add_argument('work'); ap.add_argument('kind', choices=['cuda', 'vk', 'cpu'])
 ap.add_argument('--ncmoe', type=int, default=13); ap.add_argument('--rank', type=int, default=2); ap.add_argument('--type', default='f16')
-ap.add_argument('--tokens', type=int, default=200); ap.add_argument('--rows', default=''); ap.add_argument('--kld', default=''); ap.add_argument('--chunks', default='6'); ap.add_argument('--port', type=int, default=50492)
+ap.add_argument('--tokens', type=int, default=200); ap.add_argument('--rows', default=''); ap.add_argument('--kld', action='append', default=[]); ap.add_argument('--odds-ncmoe', type=int, default=-1); ap.add_argument('--chunks', default='40'); ap.add_argument('--port', type=int, default=50492)
 A, EXTRA = ap.parse_known_args()
 BIN, BRAIN, WORK = (os.path.abspath(p) for p in (A.bin, A.brain, A.work))
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
@@ -103,34 +102,43 @@ for name in [n for n in words if n.endswith('-old') and not n.startswith(('perf'
     elif first is None or A.kind != 'cuda': check(f'{new}: the words of {name}', first is None)
     else: print(f'  INFO {new}: other words than {name} from word {first} on; the odds below judge it', flush=True)
 if words.get('none') and words.get('all-new'): check('the LoRA changes the words (else the checks above say nothing)', words['none'] != words['all-new'])
-def odds(base, lora, env, save=False, scale=1):
+def odds(text, base, lora, env, save=False, scale=1):
     e = {k: v for k, v in os.environ.items() if k not in KEYS}; e.update({'LLAMA_GUPPI': '0', **env})
-    cmd = [os.path.join(BIN, 'llama-perplexity' + ('.exe' if os.name == 'nt' else '')), '-m', BRAIN, '-f', A.kld, '-c', '256', '--chunks', A.chunks, '-b', '1', '-ub', '1', '-ngl', '99',
-           '-ncmoe', str(N), *((('--lora', lora) if scale == 1 else ('--lora-scaled', f'{lora}:{scale}')) if lora else ()), *EXTRA, '--kl-divergence-base', base, *(() if save else ('--kl-divergence',))]
-    p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', env=e, timeout=1200); out = p.stdout + p.stderr
+    cmd = [os.path.join(BIN, 'llama-perplexity' + ('.exe' if os.name == 'nt' else '')), '-m', BRAIN, '-f', text, '-c', '256', '--chunks', A.chunks, '-b', '1', '-ub', '1', '-ngl', '99',
+           '-ncmoe', str(N if A.odds_ncmoe < 0 else A.odds_ncmoe), *((('--lora', lora) if scale == 1 else ('--lora-scaled', f'{lora}:{scale}')) if lora else ()), *EXTRA,
+           '--kl-divergence-base', base, *(() if save else ('--kl-divergence',))]
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', env=e, timeout=3000); out = p.stdout + p.stderr
     kld = re.findall(r'Mean\s+KLD:\s*([-\d.e]+)', out); top = re.findall(r'Same top p:\s*([\d.]+)', out)
-    if p.returncode or (not save and not kld): print('  odds failed:', out[-600:], flush=True); return None
-    return True if save else (float(kld[-1]), float(top[-1]) if top else 0.0)
-if A.kld:
-    A.kld = os.path.abspath(A.kld); F32 = {'GGML_FLOAT_MUL_F32': '1'}; K = {}
-    # the last two rows ask how far any nudge in the last bits moves this brain: the LoRA at a 10,000th and a 1,000th of its strength
-    NUDGE = {'nudge 1e-4': 1e-4, 'nudge 1e-3': 1e-3}
-    for base, env, rows in (('32-bit', {**OFF, **F32}, [('old, 32-bit', 'all', {**OFF, **F32}), ('new, 32-bit', 'all', F32), ('old', 'all', OFF), ('new', 'all', {})]),
-                            ('old', OFF, [('old', 'all', OFF), ('new', 'all', {}), ('no LoRA', None, {})]),
-                            ('plain', OFF, [('plain', None, {}), *((n, 'all', {}) for n in NUDGE)])):
-        f = os.path.join(WORK, 'odds.kld')
-        if not odds(f, None if base == 'plain' else F['all'], env, save=True): continue
-        for name, lora, e in rows:
-            K[base, name] = odds(f, F[lora] if lora else None, e, scale=NUDGE.get(name, 1))
-            if K[base, name]: print(f'  odds against {base:6} {name:12} mean KLD {K[base, name][0]:.7f} | same top word {K[base, name][1]:.2f}%', flush=True)
+    if p.returncode or (not save and not (kld and top)): print('  odds failed:', out[-600:], flush=True); return None
+    if save: return True
+    # a line per piece: piece, PPL, ln(PPL/PPL of the base), KLD, ...; each is the mean so far, so the piece's own loss is worked
+    # back out. The base file cuts off very unlikely words, so the loss has an offset; it is the same in every row and drops out of new - old.
+    so_far = [float(m) for m in re.findall(r'^\s*\d+\s+[-\d.]+\s+\S+\s+[-\d.]+\s+([-\d.]+)\s+\S+\s+[-\d.]+\s+[-\d.]+\s+\S+\s+[-\d.]+.*%', out, re.M)]
+    loss = [(k + 1) * v - k * (so_far[k - 1] if k else 0) for k, v in enumerate(so_far)]
+    return dict(kld=float(kld[-1]), top=float(top[-1]), loss=loss)
+# The rule for a LoRA kernel that rounds differently, agreed with the Models project before the run. Every text must pass:
+# (0) a LoRA at strength 0 gives the odds of no LoRA; (1) mean KLD from the 32-bit result: new at most 1.1 times old; (2) loss on the
+# text: new no further above 32 bits than old, within the spread between pieces (one standard error of the difference); (3) the same
+# likeliest word as 32 bits at least as often as old, within 0.5 points; (4) the rule only counts if a nudge in the last bits (the LoRA
+# at a 1,000th or a 10,000th of its strength) moves the odds at least half as far as new is from 32 bits. If not, 2% of the LoRA's own effect holds.
+for text in map(os.path.abspath, A.kld):
+    F32 = {'GGML_FLOAT_MUL_F32': '1'}; f = os.path.join(WORK, 'odds.kld'); K = {}; title = os.path.basename(text); full = F['all']
+    for base, lora, env, rows in (('32-bit', full, F32, [('old', full, OFF, 1), ('new', full, {}, 1), ('no LoRA', None, {}, 1)]),
+                                  ('no LoRA', None, {}, [('strength 0', full, {}, 0), ('nudge 1e-4', full, {}, 1e-4), ('nudge 1e-3', full, {}, 1e-3)])):
+        if not odds(text, f, lora, env, save=True): continue
+        for name, l, e, scale in rows:
+            k = K[name if base == '32-bit' else base + name] = odds(text, f, l, e, scale=scale)
+            if k: print(f"  odds, {title}, against {base:7} {name:10} mean KLD {k['kld']:.6f} | loss {sum(k['loss'])/max(len(k['loss']), 1):+.5f} over {len(k['loss'])} pieces | same top word {k['top']:.2f}%", flush=True)
         os.remove(f)
-    if len(K) == 10 and all(K.values()):
-        floor = max(abs(K['32-bit', 'old, 32-bit'][0]), 1e-6); effect = K['old', 'no LoRA'][0]
-        check('odds: old and new are the same sum in 32 bits (within 10 times the floor)', K['32-bit', 'new, 32-bit'][0] <= 10 * floor)
-        check('odds: new is no further from 32 bits than old', K['32-bit', 'new'][0] <= 1.1 * K['32-bit', 'old'][0] + floor)
-        nudge = max(K['plain', n][0] for n in NUDGE); moved = K['old', 'new'][0]
-        check(f'odds: new against old ({moved:.5f}) is under 2% of what the LoRA does ({effect:.5f}), or no more than a nudge in the last bits does to this brain ({nudge:.5f}, up to 1.5 times)', moved < max(0.02 * effect, 1.5 * nudge))
-    else: check('odds: every row ran', False)
+    if len(K) != 6 or not all(K.values()) or len({len(k['loss']) for k in K.values()}) != 1 or len(K['old']['loss']) != int(A.chunks): check(f'odds, {title}: every row ran', False); continue
+    old, new, zero = K['old'], K['new'], K['no LoRAstrength 0']; nudge = max(K['no LoRAnudge 1e-4']['kld'], K['no LoRAnudge 1e-3']['kld'])
+    d = np.array(new['loss']) - np.array(old['loss']); spread = float(d.std(ddof=1) / len(d) ** 0.5) if len(d) > 1 else 0.0
+    check(f'odds, {title}: strength 0 is no LoRA at all', abs(zero['kld']) < 1e-6 and zero['top'] == 100)
+    check(f"odds, {title}: KLD from 32 bits, new {new['kld']:.6f}, old {old['kld']:.6f} (at most 1.1 times)", new['kld'] <= 1.1 * old['kld'] + 1e-6)
+    check(f'odds, {title}: loss, new minus old {d.mean():+.5f} (spread {spread:.5f})', d.mean() <= spread + 1e-5)
+    check(f"odds, {title}: same top word as 32 bits, new {new['top']:.2f}%, old {old['top']:.2f}% (within 0.5 points)", new['top'] >= old['top'] - 0.5)
+    small = new['kld'] < 0.02 * K['no LoRA']['kld']
+    check(f"odds, {title}: a nudge in the last bits moves this brain {nudge:.6f}, new is {new['kld']:.6f} from 32 bits (the LoRA itself {K['no LoRA']['kld']:.6f})", small or nudge >= 0.5 * new['kld'])
 need = [n for n in ('none', 'all-old', 'all-new') if n in words and not words[n]]
 check('the main rows ran', not need)
 print('ALL PASS' if not fails else f'{fails} FAILED'); sys.exit(1 if fails else 0)
