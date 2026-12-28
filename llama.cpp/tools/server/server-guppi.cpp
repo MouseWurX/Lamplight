@@ -844,6 +844,21 @@ void guppi_plan_load(common_params & p) {
         if (!kept.empty()) {
             notes.push_back("set by hand and kept: " + kept + " (LLAMA_GUPPI_HAND=0 lets GUPPI pick them)");
         }
+        // for apps that show who chose what: the options that were passed and stay; everything else in the plan is GUPPI's pick.
+        // Placement and the number of chats stay by any way of starting
+        common_json by_hand = common_json::array();
+        for (const char * o : { "--ctx-size", "--cache-type-k", "--cache-type-v", "--ubatch-size", "--batch-size", "--fit", "--flash-attn",
+                                "--moe-cache-mib", "--spec-type", "--spec-draft-n-max", "--cache-reuse" }) {
+            if (hand(o) && !(std::string(o) == "--ctx-size" && hand_ctx == 0)) {
+                by_hand.push_back(o);
+            }
+        }
+        for (const char * o : { "--n-gpu-layers", "--n-cpu-moe", "--cpu-moe", "--override-tensor", "--parallel", "--cache-ram" }) {
+            if (p.is_by_hand(o)) {
+                by_hand.push_back(o);
+            }
+        }
+        plan["by_hand"] = by_hand;
     }
 
     // 0026: flash attention reads each word's and each cell's position instead of a mask table, so a step's mask
@@ -2841,6 +2856,8 @@ void guppi_plan_load(common_params & p) {
     plan["kv_layers"]      = b.n_kv_layers;
     plan["guesser"]        = guppi_has_guesser(p);
     plan["guesser_mib"]    = guesser_mib;
+    plan["mtp"]            = std::find(p.speculative.types.begin(), p.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != p.speculative.types.end();
+    plan["guess_max"]      = guppi_has_guesser(p) ? p.speculative.draft.n_max : 0; // 0632 finds the limit under it: live.guess
     plan["plan_need_mib"]  = plan_need_mib;
     plan["fill_spare_mib"] = expert_cache ? (int64_t) env_num("LLAMA_MOE_CACHE_FILL_SPARE_MIB", 0) : (int64_t) 0;
     plan["notes"]          = notes;

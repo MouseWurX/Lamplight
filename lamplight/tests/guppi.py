@@ -1168,6 +1168,10 @@ try:
         check(f'-c {want} by hand: that chat, no bigger and no smaller', pl.get('n_ctx') == want and kept(pl, f'chat size {want}') and f'n_ctx_slot = {want}' in t, (pl.get('n_ctx'), pl.get('notes')))
     pl, t = plan_at(4_000_000, extra=('-np', '1', '-c', '0'))
     check('-c 0 leaves the chat size to GUPPI', pl.get('n_ctx') == NATIVE, pl.get('n_ctx'))
+    p, log = serve(18345, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000'}, ['-np', '1', '-c', '32768'])
+    pl = plan_of(18345)['plan']
+    check('the plan names what was set by hand, and only that', sorted(pl.get('by_hand', [])) == ['--ctx-size', '--parallel'] and pl['n_ctx'] == 32768 and pl['mtp'] is False, pl.get('by_hand'))
+    stop(p)
     # (the fit reads the stand-in's real size, not the pretended one, so this load is refused in the end; the plan is what counts)
     p, log = serve(18344, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '60000'}, ['-np', '1', '-c', str(NATIVE)])
     stop(p)
