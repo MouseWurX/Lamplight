@@ -3521,3 +3521,19 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 ## Removed patches
 
 See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 0282 (Lamplight 0318, Dec 7 2026). Their sections were deleted here; the code is in the commits listed there.
+
+### 0634-chat-grow: a chat memory that starts small and grows on the card (`LLAMA_KV_GROW=1`)
+
+- **Why:** the shelf (0049, 0328) made the whole chat memory and lent the empty part to the experts. On a 16 GB card that left them 6230 MiB instead of the 7736 MiB of a plain 64K chat, because the parts that can't be lent (the indexer's rows, the guesser's memory, a bigger working memory) were full size from the start.
+- **Chat memory:** `src/llama-memory.h` `grow_refuse`, `grow_size`, `grow_used`, `grow_last`, `grow_bytes`, `grow_to`, `grow_ask`, `grow_shares`: refused by default. `src/llama-kv-cache.cpp` does the work (a new buffer for each layer, `ggml_backend_tensor_copy` of the rows, back to the old size when one can't be made) with `llama_kv_cells::resize_keep`. `src/llama-memory-hybrid.h`, `src/llama-memory-hybrid-idx.cpp` (attention and indexer together) and `src/llama-kv-cache-iswa.h` pass it on. `state_read` asks for room before a saved chat looks for its cells.
+- **Expert cache:** `src/llama-moe-cache.cpp` `use_take` and `use_put` carry the use counts into the next cache and upload the most used experts; `size_least` is the smallest cache that holds one token's experts; `remake_refuse` says when a cache can't be made again.
+- **Context:** `src/llama-context.cpp` `grow_from` (the keys, read at every context), `grow_make_whole` (the fallback), `grow_room` (how far), `grow_to` (the move). `grow_have` is what the cache, the chat memories and the working memories share, added up and not measured. `decode` asks before the batch looks for its cells. 0072's check runs in the move with `grow_work` in place of the card's free memory. A guesser's context grows with its parent (`grow_root`).
+- **CUDA:** `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_backend_cuda_trim_pool` lets go of captured graphs and the scratch pool before the move (found by `get_proc_address`).
+- **Server:** `include/llama.h` `llama_chat_room`, `llama_chat_room_now`; `tools/server/server-context.cpp` `chat_room_tell` when a new prompt starts.
+- **On a rebase:** the memory classes' constructors, `state_read_sinfo` in the KV cache, and where `decode` calls `sched_reserve`.
+- **Test:** `lamplight/tests/chat-grow.py`.
+
+### 0635-guppi-grow: GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW=1`)
+
+- **Where:** `tools/server/server-guppi.cpp`, just before the plan's numbers are written (`n_grow`), after everything that sets an environment key, so it sees borrowing and the drive tier. `guppi_measure_at` checks the size found on the straight line. Sets `LLAMA_KV_GROW`, `LLAMA_KV_GROW_FROM`, `LLAMA_KV_GROW_CACHE_MIN_MIB`, `p.n_ctx` and `p.fit_params_min_ctx`.
+- **Test:** `lamplight/tests/guppi.py`, the 0635 rows.

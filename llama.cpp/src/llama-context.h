@@ -465,6 +465,31 @@ private:
     bool           moe_scratch_before_graph(uint32_t n_tokens); // false: the graph must be made again without the lent slots
     bool   moe_cache_fill_check = false;
 
+    // Lamplight 0634 chat-grow (LLAMA_KV_GROW=1): the chat memory starts with fewer cells than n_ctx and grows on the card
+    // when the chat needs them. What it takes comes out of the expert cache, which is made again smaller and gets its most
+    // used experts back. See grow_to in llama-context.cpp
+    uint32_t grow_max     = 0; // cells it may reach (n_ctx), 0: the size is fixed
+    uint32_t grow_first   = 0; // cells it was made with; it never gets smaller
+    uint32_t grow_step    = 0; // it grows by multiples of this
+    uint32_t grow_refused = 0; // the smallest size there was no room for
+    size_t   grow_have    = 0; // card memory that the expert cache, the chat memories and the working memories share
+    size_t   grow_family  = 0; // how many contexts were counted in it
+    size_t   grow_cache_min = 0; // the cache doesn't get smaller than this
+    size_t   grow_work    = 0; // while growing: the working memory this context may use before the cache gets smaller
+    bool     grow_moving  = false;
+    std::map<uint32_t, size_t> grow_works; // the working memories as they were at each size
+    void     grow_make_whole(const llama_context_params & params);
+    llama_context * grow_root();
+    size_t   card_work() const; // the card's part of this context's working memory
+    void     moe_cache_make(bool ranked_fill);
+public:
+    // room for n_cells tokens in all chats together; shrink: also get smaller if fewer are enough
+    bool     grow_room(uint32_t n_cells, bool shrink);
+    bool     grow_on() const { return grow_max > 0; }
+    uint32_t grow_cells() const { return grow_max > 0 ? memory->grow_size() : cparams.n_ctx; }
+private:
+    bool     grow_to(uint32_t n_cells);
+
     // decode output (2-dimensional array: [n_outputs][n_vocab])
     buffer_view<float> logits = {nullptr, 0};
 

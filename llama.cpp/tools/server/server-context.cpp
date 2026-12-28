@@ -645,6 +645,7 @@ struct server_slot {
 
     // Lamplight 0570 ckpt-fork: save a context checkpoint once this many prompt tokens are read (-1: no such place)
     int32_t ckpt_fork_pos = -1;
+    bool    tell_room = false; // Lamplight 0634: a new prompt, its length not told to the chat memory yet
 
     llama_context * ctx_tgt = nullptr;
     llama_context * ctx_dft = nullptr;
@@ -1892,6 +1893,22 @@ private:
         info["jobs_lost"]   = n_lost;
         info["brain_kept"]  = kept && llama_init && llama_init->model_was_kept();
         return ok;
+    }
+
+    // Lamplight 0634 (LLAMA_KV_GROW=1, else nothing): a new prompt's length is known before it is read, so a chat memory
+    // that starts small grows once for it, not a step at a time in the middle of the read, and gets smaller again when the
+    // chats got shorter. A little room for the reply too, so a chat near the edge doesn't stop for it while writing
+    void chat_room_tell() {
+        int64_t need = 0;
+        for (const auto & slot : slots) {
+            int64_t n = slot.prompt.n_tokens();
+            if (slot.is_processing() && slot.task) {
+                const int32_t reply = slot.task->params.n_predict;
+                n = std::max<int64_t>(n, slot.task->n_tokens()) + (reply >= 0 ? std::min(reply, 2048) : 2048);
+            }
+            need += n;
+        }
+        llama_chat_room(ctx_tgt, (uint32_t) std::clamp<int64_t>(need, 0, llama_n_ctx(ctx_tgt)), true);
     }
 
     // Lamplight 0287: off the card for a game (to_card false) or back (true)
@@ -7719,6 +7736,7 @@ private:
 
                         slot.state = SLOT_STATE_PROCESSING_PROMPT;
                         slot.ckpt_fork_pos = -1; // Lamplight 0570
+                        slot.tell_room     = true; // Lamplight 0634
 
                         SLT_TRC(slot, "new prompt, n_ctx_slot = %d, n_keep = %d, task.n_tokens = %d\n",
                                 slot.n_ctx, slot.task->params.n_keep, slot.task->n_tokens());
@@ -8092,6 +8110,11 @@ private:
                     SLT_TRC(slot, "cached n_tokens = %d, memory_seq_rm [%d, end)\n", slot.prompt.n_tokens(), p0);
 
                     slot.mem.seq_rm(slot.id, p0, -1);
+
+                    if (slot.tell_room) { // Lamplight 0634
+                        slot.tell_room = false;
+                        chat_room_tell();
+                    }
 
                     // shared prompt prefix: once it is processed, the children continue from it with their own prompt
                     bool wait_shared = false;
