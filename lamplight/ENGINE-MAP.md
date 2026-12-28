@@ -3452,6 +3452,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** if the Linux or Windows CUDA pick in `detect` changes, the note follows on its own.
 - **Tests:** none; the next published release shows the paragraph.
 
+### 0645-together: several changes in one set of runs (no engine change)
+
+- **Files:** `lamplight/bench/together/`: `design.mjs` (`plan` picks the mix and the row order, `effects` the sums, `words`), `hunt.mjs` (`next`: the next row from the saved ones, and the search for what spoiled a row), `run.mjs` (servers, tasks, riders, `summary.md`, `fix/`), `run-together.ps1` (one build on a Windows PC, then `run.mjs`), `nano-example.json`. Test: `lamplight/tests/together.mjs`.
+- **Reads from the engine:** `/health`, `/apply-template`, `/completion` (`timings`), `/v1/chat/completions`. If upstream renames a `timings` field, fix `row` in `run.mjs`.
+- **Rebase:** nothing to do.
+
 ### 0542-amd-bench-kit: Lamplight on AMD graphics, ROCm and Vulkan (no engine change; from PR 56)
 - **What:** the npc tests (Qwen3.8-27B UD-IQ3_XXS + its MTP file, prompts code / explain / summary, ctx 4096, greedy, 512 tokens) on AMD cards: plain, MTP n3 / n7, the npc best mix, 0242 (`GGML_VK_ROUND_ROWS=16`) and 0243 (`GGML_VK_EXACT_ROUNDS=1`), every drafted answer compared word for word with plain.
 - **Note:** on a PC whose only card is built-in graphics (the Go's 780M), run `test-round-rows Vulkan0`: with no name it asks for a discrete GPU and skips.
