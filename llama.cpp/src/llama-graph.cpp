@@ -2078,6 +2078,7 @@ void llm_graph_result::reset() {
     vals_kept.clear();
     trace_shape.clear();
     trace_nodes.clear();
+    picks_end.clear();
     hdmd_inputs.clear();
 
     const size_t meta_size = ggml_tensor_overhead()*max_nodes + ggml_graph_overhead_custom(max_nodes, false);
@@ -2478,6 +2479,41 @@ void llm_graph_result::place_trace_nodes() {
     const int n = ggml_graph_n_nodes(gf);
     for (int i = n_main; i < n; i++) {
         nodes[i]->flags |= GGML_TENSOR_FLAG_ASIDE;
+    }
+    ggml_graph_place_aside(gf);
+}
+
+// Lamplight 0625 (llama_set_input_sums): behind each input that a listed weight reads, a node that adds x x^T of its rows to
+// the weight's sums. They only watch, as the trace's nodes do: memory of their own, and unseen when the backends reorder
+void llm_graph_result::place_input_sums(const std::vector<llama_input_sum_entry> & list) {
+    const int n_main = ggml_graph_n_nodes(gf);
+    std::vector<ggml_tensor *> adds;
+    for (int i = 0; i < n_main; i++) {
+        ggml_tensor * t = ggml_graph_node(gf, i);
+        if ((t->op != GGML_OP_MUL_MAT && t->op != GGML_OP_MUL_MAT_ID) || (t->flags & GGML_TENSOR_FLAG_ASIDE)) {
+            continue;
+        }
+        const ggml_tensor * w = t->src[0];
+        ggml_tensor * x   = t->src[1];
+        ggml_tensor * ids = t->op == GGML_OP_MUL_MAT_ID ? t->src[2] : nullptr;
+        for (const auto & e : list) {
+            if (e.weight != w->name || x->type != GGML_TYPE_F32 || e.sums->ne[0] != x->ne[0] || (ids == nullptr && e.sums->ne[2] != 1)) {
+                continue;
+            }
+            ggml_tensor * add = ggml_add_gram(ctx_compute.get(), x, ids, e.sums, e.expert0);
+            const auto end = ids ? picks_end.find(ids) : picks_end.end();
+            if (end != picks_end.end()) {
+                add->src[2] = end->second; // not read: the picks may lie inside a merged kernel that ends here
+            }
+            ggml_format_name(add, "input_sums-%s", w->name);
+            adds.push_back(add);
+        }
+    }
+    for (ggml_tensor * add : adds) {
+        ggml_build_forward_expand(gf, add);
+    }
+    for (int i = n_main; i < ggml_graph_n_nodes(gf); i++) {
+        ggml_graph_node(gf, i)->flags |= GGML_TENSOR_FLAG_ASIDE;
     }
     ggml_graph_place_aside(gf);
 }
@@ -3671,7 +3707,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // with HotRod's learned correction (LLAMA_MOE_LOOKAHEAD_LEARN) added to its scores. None of it feeds the picks.
     bool x_done = false; // the learner's copy of cur, once a layer
     // Lamplight 0539: a brain that scores its experts itself (Hy4.1 flash: the router reads the full width, the experts a
-    // latent one) hands over the router's input in moe_router_inp; without it there is no guess, as before
+    // latent one; Mistral Nano 5, 0605) hands over the router's input in moe_router_inp; without it there is no guess, as before
     ggml_tensor * guess_inp = probs_in == nullptr ? cur : moe_router_inp;
     for (int32_t di = 0; moe_cache != nullptr && il >= 0 && guess_inp != nullptr && selected_experts_in == nullptr; ++di) {
         const int32_t depth = moe_cache->get_guess_depth(di);
@@ -3699,7 +3735,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 // Lamplight 0539: the target layer picks on its scores plus a bias of its own, so the guess does too
                 ggml_tensor * next_b = model.layers[il_next].ffn_exp_probs_b;
                 if (probs_in != nullptr && next_b != nullptr && gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID) {
-                    scores = ggml_add(ctx0, ggml_sigmoid(ctx0, scores), next_b);
+                    // 0605: on the plain scores where the brain adds it there (Mistral Nano 5)
+                    scores = ggml_add(ctx0, hparams.router_bias_on_logits ? scores : ggml_sigmoid(ctx0, scores), next_b);
                 }
                 ggml_tensor * guess = ggml_argsort_top_k(ctx0, scores, k); // [k, n_tokens]
                 cb(guess, depth == 1 ? "ffn_moe_guess_next" : "ffn_moe_guess_ahead", il);
@@ -3804,6 +3841,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     const bool keep_mass = cparams.keep_trace == LLAMA_KEEP_TRACE_MASS && !weight_before_ffn && n_tokens > 0;
     if (cparams.keep_trace == LLAMA_KEEP_TRACE_EXPERTS || cparams.keep_trace == LLAMA_KEEP_TRACE_MASS) {
         build_trace_picks(picks_made, router_end, il);
+    }
+    if (cparams.input_sums != nullptr) {
+        res->picks_end[selected_experts] = router_end; // Lamplight 0625
     }
 
     cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);

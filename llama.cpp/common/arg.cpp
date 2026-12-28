@@ -3905,6 +3905,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
+        {"--live-lora"},
+        "Lamplight 0597 (off by default): load LoRA files on the running server and free them again, no reload.\n"
+        "POST /lora-adapters/load {\"path\": \"my.gguf\", \"scale\": 1} answers its id; POST /lora-adapters/unload {\"id\": n}.\n"
+        "Anyone who can reach the server can then have it read a .gguf path. Off: both routes answer an error",
+        [](common_params & params) {
+            params.live_lora = true;
+        }
+    ).set_env("LAMPLIGHT_LIVE_LORA").set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
         {"--lora-init-without-apply"},
         string_format("load LoRA adapters without applying them (apply later via POST /lora-adapters) (default: %s)", params.lora_init_without_apply ? "enabled" : "disabled"),
         [](common_params & params) {

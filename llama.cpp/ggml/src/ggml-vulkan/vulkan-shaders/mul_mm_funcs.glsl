@@ -651,6 +651,12 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
 #endif
 }
 
+#if defined(DATA_B_F32)
+#define B_TO_FLOAT_TYPE(x) FLOAT_TYPE(x) // Lamplight 0624: BF16 weights (TO_FLOAT_TYPE decodes them) with F32 inputs
+#else
+#define B_TO_FLOAT_TYPE(x) TO_FLOAT_TYPE(x)
+#endif
+
 #if !defined(MUL_MAT_ID)
 void load_b_to_shmem(const uint pos_b, const uint row, const uint col, const uint idx_n, const uint block, const uint end_k) {
 #if LOAD_VEC_B == 8
@@ -682,10 +688,10 @@ void load_b_to_shmem(const uint pos_b, const uint row, const uint col, const uin
     const uint idx = pos_b + col * p.stride_b + row * 2;
     const uint buf_idx = col * SHMEM_STRIDE + row;
     if (idx_n < p.N && block + row * 2 + 1 < end_k) {
-        buf_b[buf_idx] = FLOAT_TYPEV2(TO_FLOAT_TYPE(data_b_scalar[idx]),
-                                        TO_FLOAT_TYPE(data_b_scalar[idx + 1]));
+        buf_b[buf_idx] = FLOAT_TYPEV2(B_TO_FLOAT_TYPE(data_b_scalar[idx]),
+                                        B_TO_FLOAT_TYPE(data_b_scalar[idx + 1]));
     } else if (idx_n < p.N && block + row * 2 < end_k) {
-        buf_b[buf_idx] = FLOAT_TYPEV2(TO_FLOAT_TYPE(data_b_scalar[idx]), 0.0f);
+        buf_b[buf_idx] = FLOAT_TYPEV2(B_TO_FLOAT_TYPE(data_b_scalar[idx]), 0.0f);
     } else {
         buf_b[buf_idx] = FLOAT_TYPEV2(0.0f);
     }
@@ -725,12 +731,12 @@ void load_b_to_shmem(const uint pos_b, const uint row, const uint col, const uin
     if (row_i < _ne1 && block + row * 2 + 1 < end_k) {
         const u16vec2 row_idx = row_ids[col];
         const uint idx = pos_b + row_idx.y * p.batch_stride_b + (row_idx.x % p.ne11) * p.stride_b + row * 2;
-        buf_b[buf_idx] = FLOAT_TYPEV2(TO_FLOAT_TYPE(data_b_scalar[idx]),
-                                        TO_FLOAT_TYPE(data_b_scalar[idx + 1]));
+        buf_b[buf_idx] = FLOAT_TYPEV2(B_TO_FLOAT_TYPE(data_b_scalar[idx]),
+                                        B_TO_FLOAT_TYPE(data_b_scalar[idx + 1]));
     } else if (row_i < _ne1 && block + row * 2 < end_k) {
         const u16vec2 row_idx = row_ids[col];
         const uint idx = pos_b + row_idx.y * p.batch_stride_b + (row_idx.x % p.ne11) * p.stride_b + row * 2;
-        buf_b[buf_idx] = FLOAT_TYPEV2(TO_FLOAT_TYPE(data_b_scalar[idx]), 0.0f);
+        buf_b[buf_idx] = FLOAT_TYPEV2(B_TO_FLOAT_TYPE(data_b_scalar[idx]), 0.0f);
     } else {
         buf_b[buf_idx] = FLOAT_TYPEV2(0.0f);
     }

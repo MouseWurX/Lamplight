@@ -5658,6 +5658,99 @@ void ggml_compute_forward_mul_mat_id_back(
     }
 }
 
+// ggml_compute_forward_add_gram (Lamplight 0625)
+// work memory: each expert's row count, then where its rows start in one list of all rows, then the list
+
+static int64_t ggml_add_gram_max_rows(const ggml_tensor * dst) {
+    return dst->src[1] ? ggml_nelements(dst->src[1]) : ggml_nrows(dst->src[0]);
+}
+
+size_t ggml_add_gram_wsize(const ggml_tensor * dst) {
+    return (2*dst->ne[2] + 1)*sizeof(int64_t) + ggml_add_gram_max_rows(dst)*sizeof(const float *);
+}
+
+void ggml_compute_forward_add_gram(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    const ggml_tensor * x   = dst->src[0];
+    const ggml_tensor * ids = dst->src[1];
+
+    GGML_ASSERT(x->type == GGML_TYPE_F32 && x->nb[0] == sizeof(float) && dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst));
+
+    const int64_t n       = x->ne[0];
+    const int64_t n_exp   = dst->ne[2];
+    const int64_t expert0 = ggml_get_op_params_i32(dst, 0);
+
+    int64_t      * count = (int64_t *) params->wdata;
+    int64_t      * start = count + n_exp;
+    const float ** list  = (const float **) (start + n_exp + 1);
+
+    // row i of the lower triangle costs i + 1, so the threads take small bands of rows
+    const int64_t band   = 16;
+    const int64_t n_band = (n + band - 1)/band;
+
+    if (params->ith == 0) {
+        GGML_ASSERT(params->wsize >= ggml_add_gram_wsize(dst));
+        memset(count, 0, n_exp*sizeof(int64_t));
+        if (ids) {
+            const int64_t k = ids->ne[0];
+            const auto pick = [&](int64_t i, int64_t t) {
+                const int64_t e = *(const int32_t *) ((const char *) ids->data + i*ids->nb[0] + t*ids->nb[1]);
+                return e < expert0 || e >= expert0 + n_exp ? (int64_t) -1 : e - expert0;
+            };
+            for (int64_t t = 0; t < ids->ne[1]; t++) {
+                for (int64_t i = 0; i < k; i++) {
+                    const int64_t e = pick(i, t);
+                    if (e >= 0) {
+                        count[e]++;
+                    }
+                }
+            }
+            start[0] = 0;
+            for (int64_t e = 0; e < n_exp; e++) {
+                start[e + 1] = start[e] + count[e];
+                count[e] = 0;
+            }
+            for (int64_t t = 0; t < ids->ne[1]; t++) {
+                for (int64_t i = 0; i < k; i++) {
+                    const int64_t e = pick(i, t);
+                    if (e >= 0) {
+                        list[start[e] + count[e]++] = (const float *) ((const char *) x->data + (i % x->ne[1])*x->nb[1] + t*x->nb[2]);
+                    }
+                }
+            }
+        } else {
+            start[0] = 0;
+            for (int64_t i3 = 0; i3 < x->ne[3]; i3++) {
+                for (int64_t i2 = 0; i2 < x->ne[2]; i2++) {
+                    for (int64_t i1 = 0; i1 < x->ne[1]; i1++) {
+                        list[count[0]++] = (const float *) ((const char *) x->data + i1*x->nb[1] + i2*x->nb[2] + i3*x->nb[3]);
+                    }
+                }
+            }
+        }
+        for (int64_t e = 0; e < n_exp; e++) {
+            GGML_ASSERT(count[e] <= UINT32_MAX);
+            uint32_t * total = (uint32_t *) ((char *) dst->data + e*dst->nb[2] + n*dst->nb[1]);
+            *total += (uint32_t) count[e];
+        }
+        ggml_threadpool_chunk_set(params->threadpool, 0);
+    }
+    ggml_barrier(params->threadpool);
+
+    for (int64_t c = ggml_threadpool_chunk_add(params->threadpool, 1); c < n_exp*n_band; c = ggml_threadpool_chunk_add(params->threadpool, 1)) {
+        const int64_t e  = c / n_band;
+        const int64_t i0 = (c % n_band)*band;
+        const int64_t i1 = MIN(i0 + band, n);
+        for (int64_t r = 0; r < count[e]; r++) {
+            const float * v = list[start[e] + r];
+            for (int64_t i = i0; i < i1; i++) {
+                ggml_vec_mad_f32(i + 1, (float *) ((char *) dst->data + e*dst->nb[2] + i*dst->nb[1]), v, v[i]);
+            }
+        }
+    }
+}
+
 // ggml_compute_forward_get_rows_back
 
 static void ggml_compute_forward_get_rows_back_f32_f16(

@@ -127,14 +127,20 @@ out, text, _ = serve({**ON, 'LLAMA_MOE_CACHE_BORROW': '1'}, ub='64', mib='8')
 check('with borrowed reading it stands down', len(out) == 4 and LENT not in text and 'LLAMA_MOE_CACHE_SCRATCH' not in text.replace('LLAMA_MOE_CACHE_SCRATCH NOT USED', ''), text[-600:])
 
 # Lamplight 0539: the look-ahead (0041) next to it: the next layer's guessed experts go into the lent slots too, and none may
-# still be on its way when a long read takes the memory back. Mistral Nano 5 scores its experts itself, so its graph makes no
-# guess: the engine must say so and send nothing. The brain of moe-lookahead.py (qwen3moe) does guess
+# still be on its way when a long read takes the memory back. Tried on the brain of moe-lookahead.py (qwen3moe) and, since
+# 0605, on Mistral Nano 5, which scores its experts itself and hands over what the next layer's router is tried on
 LA = {'LLAMA_MOE_LOOKAHEAD': '3'}
 def ahead(text):
     m = re.findall(r'looked ahead: (\d+) experts uploaded ahead \([\d.]+ MiB\), (\d+) of them used', text)
     return tuple(map(int, m[-1])) if m else (0, 0)
-out, text, _ = serve({**ON, **LA})
-check('with the look-ahead, a brain that makes no guess: it says so, sends nothing, the same words', out == base and LENT in text and 'makes no guess' in text and ahead(text)[0] == 0, (out == base, ahead(text), text[-900:]))
+nsent = {}
+for name, env in (('one layer ahead', LA), ('wrong guesses', {**LA, 'LLAMA_MOE_LOOKAHEAD_SCRAMBLE': '1'}), ('without lending', None)):
+    out, text, gh = serve({**ON, **env} if env else LA)
+    nsent[name] = up = ahead(text)
+    check(f'0605, Mistral Nano 5 with the look-ahead, {name}: experts sent ahead, the same words', out == base and (LENT in text) == (env is not None) and up[0] > 0 and 'makes no guess' not in text, (out == base, up, text[-900:]))
+    print('     sent ahead, used:', up, '| hits, misses without:', h0, 'with:', gh)
+a, b = nsent['one layer ahead'], nsent['wrong guesses']
+check('0605: the guesses are used more than wrong ones', a[1]*max(b[0], 1) > b[1]*max(a[0], 1), (a, b))
 
 nano, epw_path = brain, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'experts-per-word.py')
 epw = open(epw_path, encoding='utf-8').read().replace('\r\n', '\n')

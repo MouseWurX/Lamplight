@@ -6,6 +6,8 @@
 #   define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 #include "ggml-backend.h"
@@ -21,6 +23,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <mutex>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -999,9 +1003,105 @@ const char * ggml_backend_dev_description(ggml_backend_dev_t device) {
     return device->iface.get_description(device);
 }
 
+// Lamplight 0579 card-true-free (GGML_CARD_TRUE_FREE=1, off unless set): on Windows a backend's free figure is what Windows
+// allows this program, less what this program holds. It leaves about 1.1 GB of a 16 GB card out for everyone else and never
+// says when other programs hold more than that. NVIDIA's own library (it comes with the driver) knows the whole card, so the
+// free figure is held to what the card really has left. It only ever lowers the figure, so a backend that already counts other
+// programs (Linux, or CUDA with GGML_CUDA_WDDM_BUDGET=1) isn't cut twice. Cards NVML doesn't know keep their figure.
+// Tests: GGML_CARD_TRUE_FREE_TEST=<file> stands in for NVML (MiB, read each time).
+namespace {
+struct nvml_memory { unsigned long long total, free, used; };
+
+struct card_nvml {
+    int (*by_pci)(const char *, void **)  = nullptr;
+    int (*memory)(void *, nvml_memory *) = nullptr;
+
+    card_nvml() {
+#ifdef _WIN32
+        HMODULE h = LoadLibraryExA("nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (h == nullptr) {
+            char dir[MAX_PATH];
+            const DWORD n = GetEnvironmentVariableA("ProgramW6432", dir, MAX_PATH);
+            if (n > 0 && n < MAX_PATH) {
+                h = LoadLibraryA((std::string(dir) + "\\NVIDIA Corporation\\NVSMI\\nvml.dll").c_str());
+            }
+        }
+        auto sym = [&](const char * s) { return h ? (void *) GetProcAddress(h, s) : nullptr; };
+#else
+        void * h = dlopen("libnvidia-ml.so.1", RTLD_LAZY | RTLD_LOCAL);
+        auto sym = [&](const char * s) { return h ? dlsym(h, s) : nullptr; };
+#endif
+        auto init = (int (*)()) sym("nvmlInit_v2");
+        by_pci    = (int (*)(const char *, void **)) sym("nvmlDeviceGetHandleByPciBusId_v2");
+        memory    = (int (*)(void *, nvml_memory *)) sym("nvmlDeviceGetMemoryInfo");
+        if (init == nullptr || by_pci == nullptr || memory == nullptr || init() != 0) {
+            memory = nullptr;
+        }
+    }
+};
+}
+
+static void ggml_backend_dev_true_free(ggml_backend_dev_t device, size_t * free) {
+    const char * on = getenv("GGML_CARD_TRUE_FREE");
+    if (on == nullptr || atoi(on) == 0) {
+        return;
+    }
+    const enum ggml_backend_dev_type type = device->iface.get_type(device);
+    const char * test = getenv("GGML_CARD_TRUE_FREE_TEST");
+    if (type != GGML_BACKEND_DEVICE_TYPE_GPU) {
+        return;
+    }
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> lock(mutex);
+    size_t real = SIZE_MAX;
+    if (test != nullptr && *test) {
+        double mib = -1;
+        if (FILE * f = fopen(test, "r")) {
+            if (fscanf(f, "%lf", &mib) == 1 && mib >= 0) {
+                real = (size_t) (mib*1024.0*1024.0);
+            }
+            fclose(f);
+        }
+    } else {
+        static card_nvml nvml;
+        static std::unordered_map<ggml_backend_dev_t, void *> cards; // nullptr: NVML doesn't know this one
+        if (nvml.memory == nullptr) {
+            return;
+        }
+        auto it = cards.find(device);
+        if (it == cards.end()) {
+            struct ggml_backend_dev_props props;
+            memset(&props, 0, sizeof(props));
+            device->iface.get_props(device, &props);
+            void * card = nullptr;
+            if (props.device_id == nullptr || nvml.by_pci(props.device_id, &card) != 0) {
+                card = nullptr;
+            }
+            it = cards.emplace(device, card).first;
+        }
+        nvml_memory m = {};
+        if (it->second != nullptr && nvml.memory(it->second, &m) == 0) {
+            real = (size_t) m.free;
+        }
+    }
+    if (real >= *free) {
+        return;
+    }
+    static std::unordered_map<ggml_backend_dev_t, size_t> said;
+    const size_t cut = *free - real;
+    size_t & last = said[device];
+    if (cut >= last + (256u << 20)) {
+        last = cut;
+        GGML_LOG_INFO("card-true-free (0579): %s has %zu MiB free, not the %zu MiB the backend allows: the rest is held outside this program's count\n",
+            device->iface.get_name(device), real >> 20, *free >> 20);
+    }
+    *free = real;
+}
+
 void ggml_backend_dev_memory(ggml_backend_dev_t device, size_t * free, size_t * total) {
     GGML_ASSERT(device);
     device->iface.get_memory(device, free, total);
+    ggml_backend_dev_true_free(device, free); // Lamplight 0579
 }
 
 enum ggml_backend_dev_type ggml_backend_dev_type(ggml_backend_dev_t device) {
@@ -1013,6 +1113,7 @@ void ggml_backend_dev_get_props(ggml_backend_dev_t device, struct ggml_backend_d
     GGML_ASSERT(device);
     memset(props, 0, sizeof(*props));
     device->iface.get_props(device, props);
+    ggml_backend_dev_true_free(device, &props->memory_free); // Lamplight 0579
 }
 
 ggml_backend_reg_t ggml_backend_dev_backend_reg(ggml_backend_dev_t device) {

@@ -402,16 +402,28 @@ std::map<int, float> parse_lora_request(const json & data) {
 bool are_lora_equal(
         const std::vector<common_adapter_lora_info> & l1,
         const std::vector<common_adapter_lora_info> & l2) {
-    if (l1.size() != l2.size()) {
-        return false;
-    }
-    for (size_t i = 0; i < l1.size(); ++i) {
+    // Lamplight 0595: one that is off, or not in the list, changes nothing: only those with a strength count
+    for (size_t i = 0; i < std::max(l1.size(), l2.size()); ++i) {
+        const float s1 = i < l1.size() ? l1[i].scale : 0.0f;
+        const float s2 = i < l2.size() ? l2[i].scale : 0.0f;
         // we don't check lora.path to reduce the time complexity
-        if (l1[i].scale != l2[i].scale || l1[i].ptr != l2[i].ptr) {
+        if (s1 != s2 || (s1 != 0.0f && l1[i].ptr != l2[i].ptr)) {
             return false;
         }
     }
     return true;
+}
+
+std::string lora_memory_key(const std::vector<common_adapter_lora_info> & loras) {
+    std::string key;
+    for (const auto & la : loras) {
+        if (la.scale != 0.0f) {
+            char buf[64];
+            snprintf(buf, sizeof(buf), ";%llu:%a;", (unsigned long long) la.uid, (double) la.scale);
+            key += buf;
+        }
+    }
+    return key;
 }
 
 std::vector<size_t> lora_get_enabled_ids(const std::vector<common_adapter_lora_info> & loras) {

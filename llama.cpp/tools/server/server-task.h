@@ -31,6 +31,7 @@ enum server_task_type {
     SERVER_TASK_TYPE_SLOT_ERASE,
     SERVER_TASK_TYPE_GET_LORA,
     SERVER_TASK_TYPE_SET_LORA,
+    SERVER_TASK_TYPE_LIVE_LORA, // Lamplight 0597
     SERVER_TASK_TYPE_EXPERT_MASK,
     SERVER_TASK_TYPE_DIALS,
     SERVER_TASK_TYPE_CVEC, // Lamplight 0315 live-cvec
@@ -258,6 +259,9 @@ struct server_task {
 
     // used by SERVER_TASK_TYPE_SET_LORA
     std::map<int, float> set_lora; // mapping adapter ID -> scale
+
+    // Lamplight 0597: used by SERVER_TASK_TYPE_LIVE_LORA, {"load": path, "scale": s} or {"unload": id}
+    json live_lora = nullptr;
 
     // used by SERVER_TASK_TYPE_EXPERT_MASK, null = only read the mask
     json expert_mask;
@@ -709,6 +713,7 @@ struct server_task_result_control : server_task_result {
 
 struct server_task_result_get_lora : server_task_result {
     struct lora {
+        size_t id; // Lamplight 0597: unloaded ones leave a gap
         common_adapter_lora_info info;
         std::string  alora_invocation_string;
         llama_tokens alora_invocation_tokens;
@@ -733,6 +738,10 @@ struct server_prompt {
     // a checkpoint does not change after it is created, so the prompt cache shares it with the slot instead of a copy
     std::list<std::shared_ptr<const common_prompt_checkpoint>> checkpoints;
 
+    // Lamplight 0595 lora-chat-memory: the LoRAs this memory was read with (lora_memory_key); a saved chat goes back only
+    // to a request with the same ones. clear() leaves it: it is set when a request starts, and says nothing while tokens is empty
+    std::string lora = {};
+
     void clear() {
         tokens.clear();
         checkpoints.clear();
@@ -746,6 +755,7 @@ struct server_prompt {
         return server_prompt {
             tokens.clone(),
             checkpoints,
+            lora,
         };
     }
 };
@@ -803,10 +813,11 @@ struct server_prompt_cache {
 
     server_prompt_cache_state * alloc(const server_prompt & prompt, size_t state_size_main, size_t state_size_drft);
 
-    bool load(server_prompt & prompt, const server_tokens & tokens_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot);
+    bool load(server_prompt & prompt, const server_tokens & tokens_new, const std::string & lora, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot);
     bool replaced = false; // Lamplight 0449: the last load put a cached prompt in the slot
-    std::list<server_prompt_cache_state>::iterator find_better(const server_prompt & prompt, const server_tokens & tokens_new, int & lcp_best);
-    bool has_better(const server_prompt & prompt, const server_tokens & tokens_new);
+    std::list<server_prompt_cache_state>::iterator find_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::string & lora, int & lcp_best);
+    bool has_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::string & lora);
+    int  drop_lora(uint64_t uid); // Lamplight 0597: the chats read with this LoRA go; how many
 
     void update();
 

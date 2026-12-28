@@ -178,6 +178,7 @@ static constexpr int bob_wire_ops[] = {
     GGML_OP_SSM_CONV_BACK,          // 107, Lamplight 0400: linear-attention backward
     GGML_OP_SSM_SCAN_BACK,          // 108
     GGML_OP_GATED_DELTA_NET_BACK,   // 109
+    GGML_OP_ADD_GRAM,               // 110, Lamplight 0625: sums of x x^T of a matrix's inputs
 };
 static constexpr uint32_t BOB_WIRE_OP_COUNT = sizeof(bob_wire_ops) / sizeof(bob_wire_ops[0]);
 static constexpr bool bob_wire_covers_every_op() {
