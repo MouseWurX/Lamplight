@@ -224,6 +224,8 @@ These aren't in llama.cpp at all; they come only from our patches.
   `tools/server/server-context.cpp`, `tools/server/server-task.{h,cpp}` (0449): the refusal gate's latch cut, a per-token
   mask from the latched sequences; the server re-reads a prompt that trips, keeps cache, checkpoints and saved slots in one
   mode, and logs `latched`/`trip`.
+- `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}` (0580): the latch cut's graph follows whether none, some or all
+  of the ubatch's tokens are latched (nothing added while none is, beyond the deciding places' leans).
 - `tools/cvector-generator/cvector-generator.cpp` (0336): reads Qwen 4's `l_last-<il>` (hc mean), as act-dump (0332); (0347) keeps each layer by the number in its name, puts a prompt read in several steps
   together, and names a short layer instead of asserting.
 - `lamplight/TRAINABLE-ARCH-MAP.md`, `lamplight/trainable-arch/`, `lamplight/tests/trainable-roundtrip.py`: how every

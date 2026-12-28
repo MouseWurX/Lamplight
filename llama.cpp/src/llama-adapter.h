@@ -21,7 +21,7 @@ struct llama_adapter_cvec {
     // c_out (may be NULL): set to the gate's lean c = x.r for every row at this place, or NULL when the place is off
     // Lamplight 0449: latch (may be NULL) = a per-token 0/1 mask [per, T] broadcast over the rows, see gate_latch
     ggml_tensor * apply_to(ggml_context * ctx, ggml_tensor * cur, int  il, ggml_tensor ** c_out = nullptr,
-                           ggml_tensor * latch = nullptr, int32_t per = 1) const;
+                           ggml_tensor * latch = nullptr, int32_t per = 1, int32_t lstate = 1) const;
 
     bool apply(
             const llama_model & model,
@@ -61,7 +61,10 @@ struct llama_adapter_cvec {
 private:
     bool init(const llama_model & model);
 
-    ggml_tensor * gate_apply(ggml_context * ctx, ggml_tensor * cur, int il, ggml_tensor ** c_out, ggml_tensor * latch, int32_t per) const;
+    ggml_tensor * gate_apply(ggml_context * ctx, ggml_tensor * cur, int il, ggml_tensor ** c_out, ggml_tensor * latch, int32_t per,
+                             int32_t lstate = 1) const;
+    // Lamplight 0580: a latch threshold at the top (1e30) never decides there
+    bool gate_never(size_t p) const { return gate_threshold(p) >= 1e30f; }
     bool gate_init(const llama_model & model, size_t n_place);
 
     bool gate_on    = false;
