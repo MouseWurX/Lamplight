@@ -333,10 +333,11 @@ struct vk_matmul_pipeline_key {
     ggml_type type_b;
     bool mul_mat_id;
     bool f16acc;
+    bool float_f32 = false; // Lamplight 0624: the whole product in 32 bits, for float weights
 
     bool operator<(const vk_matmul_pipeline_key & o) const {
-        return std::tie(type_a, type_b, mul_mat_id, f16acc)
-             < std::tie(o.type_a, o.type_b, o.mul_mat_id, o.f16acc);
+        return std::tie(type_a, type_b, mul_mat_id, f16acc, float_f32)
+             < std::tie(o.type_a, o.type_b, o.mul_mat_id, o.f16acc, o.float_f32);
     }
 };
 
