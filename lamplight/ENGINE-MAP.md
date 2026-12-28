@@ -3175,6 +3175,19 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream's own checks around `n_cache_reuse` and `llama_memory_can_shift`.
 - **Tests:** `lamplight/tests/guppi.py` (0633 rows).
 
+### 0643-window-step: a sliding window with room for borrowed reading steps (`LLAMA_KV_WINDOW_STEP=0` off)
+
+- **Where:** `src/llama-context.cpp`, just before `model.create_memory` (sizes the window through a copy of `cparams` with a bigger `n_ubatch`) and where `moe_cache_borrow_max_ub` is set (stops at `cparams.window_ub`).
+- **Relies on:** `create_memory` using `cparams.n_ubatch` only to size sliding windows (`llama-kv-cache-iswa.cpp` `size_swa` and its `dsa`, `dsv4` and hybrid relatives).
+- **Re-check on rebase:** any new use of `n_ubatch` in `create_memory`; the borrowing keys read here are the ones read further down.
+- **Tests:** `lamplight/tests/window-step.py`.
+
+### 0644-trace-why: the expert trace lives through a read done again, and a missing one says why
+
+- **Where:** `tools/server/server-context.cpp`: the `etrace` block after `llama_process`, `expert_trace_end`; `server-task.{h,cpp}` `expert_trace_why` in the three reply forms.
+- **Relies on:** `llama_decode` returning 1 only before anything is computed (`LLAMA_MEMORY_STATUS_FAILED_PREPARE`).
+- **Tests:** `lamplight/tests/window-step.py`.
+
 ### 0585-vk-gdn-one-sum: one reduction a token in the delta net (`GGML_VK_GDN_ONE_SUM=1`)
 
 - **Shader:** `gated_delta_net.comp`, spec constant 7 `ONE_SUM`; `reduce_partial` also takes a `vec3`. The replay loop (0130) keeps its single sum.

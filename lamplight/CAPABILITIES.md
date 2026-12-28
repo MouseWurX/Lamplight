@@ -74,8 +74,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Brain families and file types](#brain-families-and-file-types) (37)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (39)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (93)
-- [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (28)
-- [Server and API](#server-and-api) (78)
+- [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (29)
+- [Server and API](#server-and-api) (79)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (60)
 - [Loading, RAM and power](#loading-ram-and-power) (15)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (26)
@@ -338,6 +338,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0524 kv-one-buffer | chat memory past a card's limit for one buffer | - | ? | - | all | ? (note says nothing) | Lamplight | next only |
 | 0543 kv-tiers-qsa | Progressive Memory on Qwen 4's QSA attention and MTP block (with `LLAMA_KV_TIERS`) | `LLAMA_KV_TIERS`, `LLAMA_KV_TIERS_QSA_ROUND`, `LLAMA_KV_TIERS_QSA_OVERLAY`, `LLAMA_KV_TIERS_QSA=gather\|overlay`, `LLAMA_KV_IDX_TYPE=<type>` | off | - | all | not on a card yet | Lamplight | next only |
 | 0570 ckpt-fork | a context checkpoint where two prompts part | `LLAMA_CKPT_FORK=1`, `--ctx-checkpoints` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0643 window-step | a sliding window has room for the reading steps that borrow from the expert cache, so long reads don't fail first | `LLAMA_KV_WINDOW_STEP=0` | on | - | all | tests only (no card noted) | Lamplight (found by Models) | next only |
 
 ## Server and API
 
@@ -421,6 +422,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0594 guppi-drive-trim | 0574 and the uncut small pieces on by themselves | `LLAMA_GUPPI_DRIVE_TRIM=0`, `LLAMA_CKPT_MIN_PIECE=64`, `GGML_MOE_OFFLOAD_MIN_BATCH` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0632 guppi-guess-limit | the server times its own guessing limit (`LLAMA_GUPPI_GUESS=0` off) | `LLAMA_GUPPI_GUESS=0`, `--spec-draft-n-max`, `POST /context` | on request (route, request field or flag) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0633 guppi-prompt-reuse | llama.cpp's prompt reuse, turned on by GUPPI (`LLAMA_GUPPI_REUSE=0` off) | `LLAMA_GUPPI_REUSE=0`, `--cache-reuse` | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | next only |
+| 0644 trace-why | the expert trace survives a read that is done again; a missing one says why (`expert_trace_why`) | - | on | - | all | tests only (no card noted) | Lamplight (found by Models) | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 

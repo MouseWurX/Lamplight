@@ -207,6 +207,7 @@ struct server_slot; // forward declaration
 struct server_expert_trace {
     std::mutex mutex;
     bool on  = false;
+    std::string why;  // Lamplight 0644: what made it bad
     bool bad = false; // a decode failed or a layer was seen in a shape we don't follow: no trace for this run
     int32_t n_used = 0; // the most experts any layer picked for a token
     std::vector<int32_t> k_of;              // per layer, the experts it picks for each token (experts per word can differ by layer)
@@ -244,6 +245,7 @@ struct server_expert_trace {
 
     void clear(int32_t n_layer) {
         bad = false;
+        why.clear();
         n_used = 0;
         k_of.assign(n_layer, 0);
         n_group = 0;
@@ -4327,7 +4329,7 @@ private:
         }
         res->prompt          = slot.task->tokens.detokenize(ctx_tgt, true);
         res->response_fields = std::move(slot.task->params.response_fields);
-        res->expert_trace    = expert_trace_end(slot);
+        res->expert_trace    = expert_trace_end(slot, res->expert_trace_why);
         res->prompt_odds     = prompt_odds_end(slot);
 
         res->truncated             = slot.truncated;
@@ -8657,9 +8659,13 @@ private:
     // rows = every token this slot read, in order: {"t": the token's text, "e": [[expert ids] per layer]}.
     // The first n_prompt rows are the prompt; the rest are the answer's own tokens being read back. The experts
     // lit while reading a token are the ones that wrote the next one; "last" is the final token written (never read).
-    json expert_trace_end(server_slot & slot) {
+    json expert_trace_end(server_slot & slot, std::string & why) {
         json out = nullptr;
-        if (!slot.task->params.expert_trace || !etrace.on) {
+        if (!slot.task->params.expert_trace) {
+            return out;
+        }
+        if (!etrace.on) {
+            why = "the trace was not on for this request";
             return out;
         }
         llama_synchronize(ctx_tgt);
@@ -8788,6 +8794,11 @@ private:
                     }
                 }
             }
+        }
+        if (out.is_null()) { // Lamplight 0644: say why instead of leaving it out
+            std::lock_guard<std::mutex> lock(etrace.mutex);
+            why = etrace.bad && !etrace.why.empty() ? etrace.why : etrace.n_used <= 0 ? "no layer of this model gave anything to trace" :
+                "a layer's picks didn't line up with the tokens read";
         }
         if (!expert_trace_wanted(&slot)) {
             llama_set_eval_callback(ctx_tgt, nullptr, nullptr);
@@ -8948,14 +8959,19 @@ private:
 
         if (etrace.on) {
             std::lock_guard<std::mutex> lock(etrace.mutex);
-            if (ret != 0) {
+            if (ret == 1) {
+                // Lamplight 0644: no free place in the chat memory for the whole batch. Nothing was computed (the places are
+                // looked up before the first graph), and the same tokens are read again in smaller batches: the trace goes on
+            } else if (ret != 0) {
                 etrace.bad = true;
+                etrace.why = "a read failed while it was computed";
             } else {
                 for (int i = off; i < off + batch.view.size(); ++i) {
                     // with more than one request in a batch, llama may compute the tokens in another order
                     // than they were submitted, so the trace is only given to a request that ran alone
                     if (batch.tokens[i].id_slot != batch.tokens[off].id_slot) {
                         etrace.bad = true;
+                        etrace.why = "another request was read in the same step, so the tokens can't be told apart: ask one at a time";
                     }
                     etrace.tags.push_back({ batch.tokens[i].id_slot, batch.tokens[i].token, batch.tokens[i].is_prompt, batch.tokens[i].output });
                 }

@@ -997,7 +997,8 @@ void guppi_plan_load(common_params & p) {
             asked.push_back(d);
         }
     }
-    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+    const bool no_card = !p.devices.empty() && asked.empty(); // 0631: --device none by hand, planned as if the card were there before
+    for (size_t i = 0; i < ggml_backend_dev_count() && !no_card; ++i) {
         ggml_backend_dev_t d = ggml_backend_dev_get(i);
         const auto t = ggml_backend_dev_type(d);
         if (t != GGML_BACKEND_DEVICE_TYPE_GPU && t != GGML_BACKEND_DEVICE_TYPE_IGPU) {

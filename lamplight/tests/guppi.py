@@ -1172,6 +1172,10 @@ try:
     pl = plan_of(18345)['plan']
     check('the plan names what was set by hand, and only that', sorted(pl.get('by_hand', [])) == ['--ctx-size', '--parallel'] and pl['n_ctx'] == 32768 and pl['mtp'] is False, pl.get('by_hand'))
     stop(p)
+    p, log = serve(18346, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000'}, ['-np', '1', '--device', 'none'])
+    stop(p)
+    t = text(log)
+    check('--device none: the plan has no card', 'no card' in t and 'room on the card' not in t, t[:1500])
     # (the fit reads the stand-in's real size, not the pretended one, so this load is refused in the end; the plan is what counts)
     p, log = serve(18344, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '60000'}, ['-np', '1', '-c', str(NATIVE)])
     stop(p)
