@@ -2386,6 +2386,18 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0398).
 - **Tests:** `lamplight/tests/grad-stats.py` ("save, many weights").
 
+### 0580-refusal-latch-lean: the latch cut adds nothing while nothing is latched, beyond the leans it decides on
+- **Why:** Models (handoffs #104): latch cost about 7% of writing speed on a 4090 even when it never tripped.
+- **How:** `src/llama-adapter.{h,cpp}` `gate_apply(..., lstate)`, `gate_never` (threshold 1e30): lstate 0 returns `cur`
+  untouched (a never place adds no node; a deciding place hands back only the lean), lstate 2 is 0329's gate with no mask
+  and no lean handed back, lstate 1 is 0449's mask. `src/llama-graph.{h,cpp}`: `llm_graph_input_gate_latch::state_of`
+  (0 none, 1 some, 2 all of the ubatch's tokens latched), kept in the input so `can_reuse` drops a graph of another
+  state; the mask tensors are made only for state 1; `build_cvec` expands a counted-only lean into `gf`.
+- **Upstream files:** `src/llama-adapter.{h,cpp}`, `src/llama-graph.{h,cpp}`.
+- **Re-check on rebase:** the graph reuse check still asks every input's `can_reuse`; the reserve graph is built with no
+  token latched (a mixed ubatch's few extra tensors are allocated when first needed).
+- **Tests:** `lamplight/tests/refusal-dial.py`, `lamplight/tests/refusal-latch-speed.py`.
+
 ### 0449-refusal-gate-latch: the refusal dial decides once from the prompt, then the whole reply has the gate or none (off)
 - **Why:** Models (handoffs #104): 0440's cuts did not stop refusals, but its thresholds told harmful from harmless prompts.
 - **How, engine:** `src/llama-adapter.{h,cpp}`: `gate_latch`, `gate_latched` (seq ids), `gate_set_latch`,

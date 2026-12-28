@@ -207,7 +207,8 @@ def threshold_checks(tag, port, on, NL, HAS_MTP, plain, w_on):
         plains[pr] = answer(port, pr, 24)[0]
     cp = subprocess.run([sys.executable, os.path.join(TOP, 'lamplight', 'tools', 'refusal-calibrate.py'), '--url',
                          f'http://127.0.0.1:{port}', '--direction', on['direction'], '--harmless', cal_in, '--out', out,
-                         '--strength', str(on['strength']), '--n-predict', '24', '--raw', '--ignore-eos'], capture_output=True, text=True)
+                         '--strength', str(on['strength']), '--n-predict', '24', '--raw', '--ignore-eos',
+                         '--margin', '1e-3'], capture_output=True, text=True)  # 0580: not on the knife edge (a card's lean of the same token can move in the last bit)
     check(f'{tag} 0440: refusal-calibrate ran', cp.returncode == 0 and os.path.exists(out), (cp.stdout + cp.stderr)[-400:])
     if cp.returncode != 0:
         return
