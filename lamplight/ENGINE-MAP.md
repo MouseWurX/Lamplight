@@ -1970,6 +1970,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` ; since 0532 Turbo alone is enough on CUDA, since 0541 on Vulkan too, `LLAMA_GUPPI_FOCUS=0` off. **Words:** changed.
 - **Tests:** `lamplight/tests/guppi.py` 0528 and 0532 rows.
 
+### 0618-nano-mtp-rollback: the rollback keeps the state at the end of each word for Nano's 3 updates per word
+- **Where:** `src/models/delta-net-base.cpp` `build_recurrent_attn` (`steps_per_token`, `K_op`, the snapshot view's stride `r * state_size_per_snap`); `src/models/models.h` its declaration; `src/models/nemochonk.cpp` `build_gdp` passes `r`.
+- **Key:** none (a fix). `LLAMA_RS_REPLAY=1` (0130) was already right and is untouched.
+- **Words:** MTP on Nano = plain.
+- **Re-check on rebase:** upstream's snapshot rollback in `build_recurrent_attn` (slot 0 = newest update) and any other brain that feeds several updates per word to it.
+- **Tests:** `lamplight/tests/nano-mtp-rollback.py <checkout>` (`LT_DEV=Vulkan0` for Vulkan).
+
 ### 0504-cuda-top-k-ties: a top-k of one or two rows is the same run to run on CUDA
 - **Where:** `ggml/src/ggml-cuda/top-k.cu` `ggml_cuda_op_top_k` (`cub_top_k`; the `bitonic_short` test and the radix call before `top_k_cub`).
 - **Key:** `GGML_CUDA_TOP_K_CUB=1` takes CUB's DeviceTopK again.
