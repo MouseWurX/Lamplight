@@ -2750,13 +2750,15 @@ void guppi_plan_load(common_params & p) {
         // Mistral 5 Nano WICK-2-R IQ2_XXS, means of 3 rows off and 4 at M=5): writing 59.3/57.9/60.3 -> 63.5/61.2/63.5 tok/s,
         // reading level, hits 63 -> 77%, the same words; M=4 +7-9% in single rows, M=8 no gain.
         // Not with the in-graph lookup (it stands down for the look-ahead and is worth more where few experts miss), the
-        // drive tier, a guesser or several chats, none of them card-tested with it, nor on Vulkan (npc: 6% slower).
+        // drive tier, a guesser or several chats asked for by hand, none of them card-tested with it, nor on Vulkan (npc: 6%
+        // slower). The server's own four slots are fine: one chat that writes makes the same steps there as with -np 1. Without
+        // that a plain start wrote 60.9/59.1/61.8 tok/s against 66.9/63.3/66.4 with -np 1 (npc, Dec 28).
         // LLAMA_GUPPI_LOOKAHEAD=0 is off, =M sends up to M a layer; LLAMA_GUPPI_LOOKAHEAD_ARCHS (comma list, "all") widens the list.
         {
             const std::string la_archs = env_str("LLAMA_GUPPI_LOOKAHEAD_ARCHS").empty() ? "nemochonk" : env_str("LLAMA_GUPPI_LOOKAHEAD_ARCHS");
             const int  la_m    = (int) env_num("LLAMA_GUPPI_LOOKAHEAD", 5);
             const bool la_arch = la_archs == "all" || ("," + la_archs + ",").find("," + b.arch + ",") != std::string::npos;
-            if (la_m > 0 && la_arch && on_card && cuda_card && experts_home && expert_cache && p.n_parallel == 1 && p.moe_cache_cpu_share <= 0.0f &&
+            if (la_m > 0 && la_arch && on_card && cuda_card && experts_home && expert_cache && (p.n_parallel == 1 || p.n_parallel_auto) && p.moe_cache_cpu_share <= 0.0f &&
                     !guppi_has_guesser(p) && env_num("LLAMA_MOE_DRIVE", 0) <= 0 && env_num("LLAMA_MOE_CACHE_IN_GRAPH", 0) <= 0 &&
                     env_num("LLAMA_MOE_ROUTE_AHEAD", 0) <= 0 && env_str("LLAMA_MOE_LOOKAHEAD").empty()) {
                 env_set("LLAMA_MOE_LOOKAHEAD", std::to_string(la_m));

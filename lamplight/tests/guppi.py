@@ -306,6 +306,10 @@ try:
         plx, _ = plan_at(home_at[0], {**lk, 'LLAMA_GUPPI_LOOKAHEAD': '3'})
         check('CUDA, LLAMA_GUPPI_LOOKAHEAD_ARCHS=all: the look-ahead is on, =3 sends up to 3 (0606)', la(pls) and la(plx) and la(plx)[0].startswith('LLAMA_MOE_LOOKAHEAD=3:'), (pls.get('notes'), la(plx)))
         check('a brain not card-tested, LLAMA_GUPPI_LOOKAHEAD=0, or Vulkan: no look-ahead (0606)', not la(pld) and not la(plt) and not la(plu), (la(pld), la(plt), la(plu)))
+        # the server's own four slots (no -np) keep it; several chats asked for don't
+        pla, _ = plan_at(home_at[0], lk, extra=())
+        plm, _ = plan_at(home_at[0], lk, extra=('-np', '4'))
+        check('the look-ahead is on without -np, off with -np 4 (0606)', la(pla) and plm.get('notes') and not la(plm), (pla.get('notes'), plm.get('notes')))
         # 0514: Vulkan too, for its own card-tested brain (hy_v4_flash)
         lv = {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_MOE_CACHE_BORROW': '0'}  # the rpc stand-in can borrow, Vulkan can't by default
         plv, _ = plan_at(home_at[0], {**lv, 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'qwen3moe'})
