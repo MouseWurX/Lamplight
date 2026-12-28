@@ -3164,7 +3164,7 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 
 ### 0629-guppi-mtp-any: GUPPI turns MTP on for every brain with a head (`LLAMA_GUPPI_MTP=0` off)
 
-- **Where:** `tools/server/server-guppi.cpp`: `guppi_mtp_beside` (finds the head's file), the `mtp_arch` block near the top of the plan, `mtp_off` after the first `measure_line()` (takes MTP back out), the gate and 0555's exact rounds.
+- **Where:** `tools/server/server-guppi.cpp`: `guppi_mtp_beside` (finds the head's file), the `mtp_arch` block near the top of the plan, `mtp_off` after the first `measure_line()` (takes MTP back out), the gate and 0555's exact rounds. `guppi_mtp_check` (called in `tools/server/server.cpp` before the plan): MTP asked for but no MTP weights in the file. `src/llama-context.cpp` `llama_init_from_model`: an MTP context without its weights is refused instead of stopping in the graph.
 - **Keys:** `LLAMA_GUPPI_MTP`, `LLAMA_GUPPI_MTP_ARCHS`, `LLAMA_GUPPI_MTP_FILE`, `LLAMA_GUPPI_MTP_CHAT_MIN`.
 - **Re-check on rebase:** how upstream stores MTP heads (`nextn_predict_layers`, separate files) and whether `common_speculative` still takes the head from `draft.mparams.path`.
 - **Tests:** `lamplight/tests/guppi-mtp.py`.

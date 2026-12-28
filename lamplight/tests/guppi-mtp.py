@@ -359,6 +359,24 @@ try:
     check(f'{name}: --spec-draft-n-max by hand stays (0631)', has(plan, 'guesses a round 2') and has(plan, 'draft n-max 2') and not has(plan, 'from timed rounds'), plan.get('notes'))
     plan, t, d, w = run(name + ', LLAMA_GUPPI_MTP_ARCHS=qwen4exp', 18835, [], env_more={'LLAMA_GUPPI_MTP_ARCHS': 'qwen4exp'}, want_drafts=False)
     check(f'{name}: LLAMA_GUPPI_MTP_ARCHS keeps it to the brains named', 'MTP drafting on' not in t, t[-800:])
+    # a header that names an MTP block whose weights are not in the file (Qwen3.5 4B WickTrim): loads and answers without MTP,
+    # also when an app or a person asks for MTP, with GUPPI off too (the MTP graph stopped the program there)
+    os.makedirs(os.path.join(WORK, 'alone'), exist_ok=True)  # a folder of its own: GUPPI would use the head file beside it
+    no_head = os.path.join(WORK, 'alone', 'q35-header-only.gguf')
+    if not os.path.exists(no_head):
+        split(brain, no_head, lambda n: block(n) != n_layer)
+    name = 'The header names MTP, the weights are missing'
+    for i, (how, args, env) in enumerate([('nothing asked', [], {}), ('MTP asked', ['--spec-type', 'draft-mtp'], {}),
+                                          ('MTP asked by an app', ['--spec-type', 'draft-mtp'], {'LAMPLIGHT_REFUSAL_DIAL': '1'}),
+                                          ('MTP asked, GUPPI off', ['--spec-type', 'draft-mtp', '-c', '4096'], {'LLAMA_GUPPI': '0'})]):
+        plan, t, d, w = run(f'{name}, {how}', 18840 + i, args, model=no_head, env_more=env, want_drafts=False)
+        check(f'{name}, {how}: it answers, no MTP', len(w) == 2 and w[0] and w[0] == w[1] and d == 0 and 'MTP drafting on' not in t and
+              ('draft-mtp NOT USED' in t) == ('asked' in how and how != 'nothing asked'), (w, d, t[-800:]))
+    os.makedirs(os.path.join(WORK, 'beside2'), exist_ok=True)
+    nb, nh = os.path.join(WORK, 'beside2', 'Tiny35.gguf'), os.path.join(WORK, 'beside2', 'mtp-Tiny35.gguf')
+    shutil.copy(no_head, nb); shutil.copy(mtp_only, nh)
+    plan, t, d, w = run(f'{name}, MTP asked, a head beside it', 18844, ['--spec-type', 'draft-mtp'], model=nb)
+    check(f'{name}, MTP asked, a head beside it: used', 'the MTP head beside it is used' in t and d > 0, t[-800:])
     # 0632: the rounds are timed once, and the length settles; the same question then gets the same words
     name = 'The guess limit settles'
     log = os.path.join(WORK, 'guess.log')

@@ -21,6 +21,10 @@ bool guppi_enabled();
 // sets params for the first load; logs what it chose and why
 void guppi_plan_load(common_params & params);
 
+// Lamplight 0629: MTP asked for (by hand or by an app) for a brain whose file holds no MTP weights, whatever its header says: a
+// head in a file beside it is used (with GUPPI on), else MTP is left out with a warning, so the brain loads. Before the plan
+void guppi_mtp_check(common_params & params);
+
 // what GUPPI chose at load (null when off)
 common_json guppi_plan_json();
 

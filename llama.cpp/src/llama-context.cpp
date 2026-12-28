@@ -8991,6 +8991,17 @@ llama_context * llama_init_from_model(
         LLAMA_LOG_WARN("%s: context type MTP requested but model doesn't contain MTP layers\n", __func__);
         return nullptr;
     }
+    // Lamplight 0629: a header can name MTP layers whose weights were left out of the file; the MTP graph stopped the program there
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+        bool found = false;
+        for (uint32_t il = model->hparams.n_layer(); il < model->hparams.n_layer_all && !found; ++il) {
+            found = model->layers[il].nextn.eh_proj != nullptr || model->layers[il].attn_norm != nullptr;
+        }
+        if (!found) {
+            LLAMA_LOG_WARN("%s: context type MTP requested, the header names MTP layers, but their weights are not loaded\n", __func__);
+            return nullptr;
+        }
+    }
 
     try {
         auto * ctx = new llama_context(*model, params);

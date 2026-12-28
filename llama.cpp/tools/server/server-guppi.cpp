@@ -455,6 +455,31 @@ static std::string guppi_mtp_beside(const std::string & brain_path, const guppi_
     return best;
 }
 
+void guppi_mtp_check(common_params & p) {
+    auto & types = p.speculative.types;
+    const auto it = std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
+    if (it == types.end() || p.speculative.has_dft() || p.model.path.empty()) {
+        return;
+    }
+    const guppi_brain b = guppi_read_brain(p.model.get_paths());
+    if (!b.ok || b.mtp_head) {
+        return; // an unreadable file is the loader's to report
+    }
+    if (guppi_enabled() && env_str("LLAMA_GUPPI_MTP_FILE") != "0") {
+        const std::string beside = guppi_mtp_beside(p.model.get_paths().front(), b);
+        if (!beside.empty()) {
+            p.speculative.draft.mparams.path = beside;
+            GUP_INF("the brain's file holds no MTP weights; the MTP head beside it is used: %s (LLAMA_GUPPI_MTP_FILE=0 leaves it out)\n", beside.c_str());
+            return;
+        }
+    }
+    types.erase(std::remove(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP), types.end());
+    if (types.empty()) {
+        types = { COMMON_SPECULATIVE_TYPE_NONE };
+    }
+    GUP_WRN("%s", "!!! --spec-type draft-mtp NOT USED: the brain's file holds no MTP weights (a header can still name them); it runs without MTP\n");
+}
+
 // ---- chat memory layouts ----
 
 struct guppi_layout {
