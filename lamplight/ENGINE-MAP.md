@@ -2386,6 +2386,14 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only (0398).
 - **Tests:** `lamplight/tests/grad-stats.py` ("save, many weights").
 
+### 0641-refusal-latch-default: the refusal dial's default cut is latch (the dial stays off)
+- **Why:** Models (handoffs #104): latch kept every code reply at stock and stopped refusals; 0580 removed its cost.
+- **How:** `tools/server/server-context.cpp` `set_refusal`: `latch = gated` before the `cut` key is read; the echo's
+  `cut_in_use` (`latch`, `gate` when `thresholds_from` is none, `above`, `whole`, `ungated`). No engine change.
+- **Tool:** `lamplight/tools/refusal-calibrate.py` measures with `"cut": "above"`.
+- **Re-check on rebase:** ours only (0329, 0440, 0449, 0580).
+- **Tests:** `lamplight/tests/refusal-dial.py`.
+
 ### 0580-refusal-latch-lean: the latch cut adds nothing while nothing is latched, beyond the leans it decides on
 - **Why:** Models (handoffs #104): latch cost about 7% of writing speed on a 4090 even when it never tripped.
 - **How:** `src/llama-adapter.{h,cpp}` `gate_apply(..., lstate)`, `gate_never` (threshold 1e30): lstate 0 returns `cur`
@@ -3217,8 +3225,8 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 ### 0320-capabilities: every patch's capability in one list (no engine change)
 
 - Files: `lamplight/CAPABILITIES.md` (generated tables plus a hand-written guide), `lamplight/tools/capabilities.py` (the generator).
-- Reads: `lamplight/PATCHES.md` (each patch's note, keys, default), this file's `### NNNN-name: title` headings (the plain title), git subjects `Lamplight NNNN` between `upstream-b12359` and the release tag / HEAD (where each patch is), and the GUPPI branch's diff (keys GUPPI sets).
-- On a rebase: nothing to move. After a merge or a release: re-run it. A new patch shows up once PATCHES.md has its `- `NNNN-name`` line and this file its heading.
+- Reads: `lamplight/PATCHES.md` (each patch's note, keys, default), this file's `### 0641-name: title` headings (the plain title), git subjects `Lamplight 0641` between `upstream-b12359` and the release tag / HEAD (where each patch is), and the GUPPI branch's diff (keys GUPPI sets).
+- On a rebase: nothing to move. After a merge or a release: re-run it. A new patch shows up once PATCHES.md has its `- `0641-name`` line and this file its heading.
 - Hand-kept parts of the script: `DEFAULT_FIX` (defaults the note doesn't state early), `AREA_FIX`, `CARD_LATER` (card results recorded after a note was written).
 
 ### 0321-no-data-out-guard: no build or push without 0298 (no engine change)

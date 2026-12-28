@@ -78,7 +78,7 @@ def main():
     dial = {'direction': os.path.abspath(a.direction), 'strength': a.strength, 'mode': 'project', 'gate': True}
     if a.weights:
         dial['weights'] = [float(x) for x in a.weights.split(',')]
-    r = call(a.url, '/context', {'refusal': {**dial, 'thresholds': SHUT}})
+    r = call(a.url, '/context', {'refusal': {**dial, 'thresholds': SHUT, 'cut': 'above'}})  # 0641: every place's lean read
     ref = r.get('refusal', {})
     n_layer = int(ref.get('n_layer', 0))
     if n_layer <= 0 or not ref.get('places'):
