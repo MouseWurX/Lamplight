@@ -2368,9 +2368,36 @@ void guppi_plan_load(common_params & p) {
                                 "(LLAMA_GUPPI_PINNED_STREAM=0 off)");
             }
             // Lamplight 0423: the pinned experts in a buffer per table, so their RAM can go back table by table when
-            // another program needs it, and come back after (LLAMA_GUPPI_PIN_LIVE=1, off until a card run shows it)
+            // another program needs it, and come back after (LLAMA_GUPPI_PIN_LIVE=1, off until a card run shows it).
+            // Lamplight 0621: on by itself when RAM is tight. The plan above counts only the experts it pins, but the
+            // process holds more: the word table (token_embd stays in RAM), the host side of the reading step, the
+            // driver's own share and saved chats. npc (Dec 27, 5070 Ti, 32 GB, Mistral 5 Nano WICK-2-R, look1/look2, 24
+            // rows): 17160 MiB of experts pinned from 20352 MiB free left 0.7-1.1 GB free, not the 3072 GUPPI keeps, and
+            // the test's 700 MB guard stopped three rows. When the free RAM after the experts, the word table and
+            // LLAMA_GUPPI_RAM_RUN_MIB (default 2048) is under the free line, the last tables move onto the file map
+            // until the line holds, and come home when room comes back (0423, card-tested on npc pin2/pin3d). Same bytes:
+            // the same words. LLAMA_GUPPI_PIN_LIVE=0 never, =1 always
+            bool pin_tight = false;
+            if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && ram_avail >= 0 && env_str("LLAMA_GUPPI_PIN_LIVE").empty()) {
+                double embd_mib = 0;
+                for (const auto & t : b.tensors) {
+                    if (t.first.rfind("token_embd", 0) == 0) {
+                        embd_mib += (double) t.second/1048576.0;
+                    }
+                }
+                const double host_mib = (double) exps_home_bytes/1048576.0 + hand_host_mib + embd_mib +
+                                        env_num("LLAMA_GUPPI_RAM_RUN_MIB", 2048);
+                const double left_mib = ram_avail - host_mib;
+                pin_tight = left_mib < env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
+                if (pin_tight && env_str("LLAMA_PINNED_PIECES").empty()) {
+                    notes.push_back("RAM is tight: free RAM (" + std::to_string((int64_t) ram_avail) + " MiB) less the pinned experts, the word table and " +
+                                    std::to_string((int64_t) env_num("LLAMA_GUPPI_RAM_RUN_MIB", 2048)) + " MiB for the rest leaves " +
+                                    std::to_string((int64_t) left_mib) + " MiB, under the " + std::to_string((int64_t) env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072)) +
+                                    " kept free; the last expert tables move onto the file map until it holds (0621, LLAMA_GUPPI_PIN_LIVE=0 off)");
+                }
+            }
             if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && env_str("LLAMA_PINNED_PIECES").empty() &&
-                    env_str("LLAMA_GUPPI_PIN_LIVE") == "1") {
+                    (env_str("LLAMA_GUPPI_PIN_LIVE") == "1" || pin_tight)) {
                 env_set("LLAMA_PINNED_PIECES", "1");
                 notes.push_back("LLAMA_PINNED_PIECES=1: the pinned experts sit in a buffer per table; under the free line they move onto "
                                 "the brain's file map and their RAM goes back, then come home (0423, LLAMA_GUPPI_PIN_LIVE=1)");

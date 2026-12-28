@@ -73,13 +73,13 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (19)
 - [Brain families and file types](#brain-families-and-file-types) (37)
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (33)
-- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (93)
+- [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (91)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (28)
-- [Server and API](#server-and-api) (75)
+- [Server and API](#server-and-api) (77)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (58)
 - [Loading, RAM and power](#loading-ram-and-power) (15)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (26)
-- [Other](#other) (79)
+- [Other](#other) (80)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -199,7 +199,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0556 spec-suffix | the repeat guesser (`--spec-type ngram-suffix`) | `LLAMA_SPEC_SUFFIX_TOKENS`, `LLAMA_RS_REPLAY=1`, `LLAMA_SPEC_SUFFIX_N_MAX`, `LLAMA_SPEC_SUFFIX_COST=row`, `LLAMA_SPEC_SUFFIX_ALWAYS=1` +1 | off | - | all | tests only (no card noted) | Lamplight | next only |
 | 0560 spec-gate-test | the test of 0034's draft gate, brought up to date; no engine code changes. The tiny brain it used now loops, so its drafts were mostly... | - | ? | - | all | tests only (no card noted) | Lamplight | next only |
 | 0568 dflash-rows-early | the rows kept for a DFlash guesser are copied as soon as they exist (`LLAMA_DFLASH_ROWS_EARLY=1`, GUPPI sets it with 0567) | `LLAMA_DFLASH_ROWS_EARLY=1` | off | - | all | card | Lamplight | next only |
-| 0618 nano-mtp-rollback | the rollback keeps the state at the end of each word for Nano's 3 updates per word | `LLAMA_RS_REPLAY=1`, `--spec-type` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0618 nano-mtp-rollback | the rollback keeps the state at the end of each word for Nano's 3 updates per word | `LLAMA_RS_REPLAY=1`, `--spec-type` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 
 ## Expert cache and expert memory (MoE)
 
@@ -409,6 +409,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0576 guppi-chats-line | saved chats keep GUPPI's free RAM (on with GUPPI) | `LLAMA_GUPPI_CHATS_LINE=0`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_CACHE_DISK`, `--cache-ram` | on request (route, request field or flag) | - | all | card | upstream | next only |
 | 0577 guppi-repeat-asked | on with GUPPI, a fix. --spec-type draft-mtp set by hand (or LLAMA_ARG_SPEC_TYPE) kept GUPPI from adding the repeat guesser (0559), because... | `LLAMA_ARG_SPEC_TYPE`, `--spec-type`, `--spec-draft-n-max` | on request (route, request field or flag) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0594 guppi-drive-trim | 0574 and the uncut small pieces on by themselves | `LLAMA_GUPPI_DRIVE_TRIM=0`, `LLAMA_CKPT_MIN_PIECE=64`, `GGML_MOE_OFFLOAD_MIN_BATCH` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0606 guppi-lookahead | on for Mistral Nano 5 on CUDA with one chat (LLAMA_GUPPI_LOOKAHEAD=0 off, =M another number a layer; LLAMA_GUPPI_LOOKAHEAD_ARCHS widens... | `LLAMA_GUPPI_LOOKAHEAD=0`, `LLAMA_GUPPI_LOOKAHEAD_ARCHS`, `LLAMA_MOE_LOOKAHEAD=5`, `LLAMA_MOE_LOOKAHEAD` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0621 guppi-pin-tight | GUPPI keeps its 3 GB of RAM when the pinned experts leave too little | `LLAMA_GUPPI_PIN_LIVE=0`, `LLAMA_GUPPI_RAM_RUN_MIB` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -595,8 +597,6 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0536 fill-slow-scratch | the filled cache leaves the scratch of experts without a fast batch kernel | `LLAMA_MOE_CACHE_FILL=1`, `LLAMA_MOE_CACHE_FILL_SCRATCH=0` | off (its key turns it on) | - | all | not on a card yet | Lamplight | next only |
 | 0538 hy4-profile | no engine change. New rows in the Hy4.1 flash kit. ga is g1 with 0533's key, vf is v1 without 0534 (GUPPI turns it on since 0535); the kit... | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
 | 0539 hy4-lookahead | off unless LLAMA_MOE_LOOKAHEAD=M. The look-ahead (0041, 0106) now works for Hy4.1 flash, and next to the lent reading memory (0511). Three... | `LLAMA_MOE_LOOKAHEAD=M` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
-| 0605 nano-lookahead | Mistral Nano 5 copies the next layer's likely experts while a layer computes, also with the lent reading memory | `LLAMA_MOE_LOOKAHEAD=M` | off (0606 turns it on on CUDA) | - | all | npc (5070 Ti): CUDA 5-7% faster, Vulkan slower | Strata-HotRod (0041) | next only |
-| 0606 guppi-lookahead | GUPPI turns the look-ahead on for Mistral Nano 5 on CUDA | `LLAMA_GUPPI_LOOKAHEAD=0` off, `=M`; `LLAMA_GUPPI_LOOKAHEAD_ARCHS` | on for that brain on CUDA | - | CUDA | npc (5070 Ti) | Lamplight | next only |
 | 0548 focus-same-words | the count leaves the merged kernels merged | `GGML_VK_MOE_FUSE=1`, `GGML_CUDA_MOE_DOWN_SUM=1`, `GGML_CUDA_FUSION_OFF=topk` | ? | - | all | card | Lamplight | next only |
 | 0549 eval-tap | collect values beside a normal run, without stopping it | `LLAMA_COLLECT=stop`, `LLAMA_EVAL_TAP_MIB` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0550 nemotron-l-out | `l_out` and the control vector after every Nemotron-H layer | - | ? | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
@@ -609,6 +609,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0595 lora-chat-memory | on (a fix). A chat saved in the RAM cache now remembers which LoRAs, at which strengths, it was read with, and comes back only to a... | - | on | - | all | tests only (no card noted) | Lamplight | next only |
 | 0596 lora-kept | on (a fix). With any LoRA loaded, every context change (POST /context, GUPPI's own moves) loaded the whole brain and the LoRA files again.... | `--lora-init-without-apply`, `POST /context` | on | - | all | tests only (no card noted) | Lamplight | next only |
 | 0597 live-lora | off (--live-lora or LAMPLIGHT_LIVE_LORA=1). Asked by Squeak (Dec 27, for training and trying out LoRAs): load a LoRA file into the running... | `LAMPLIGHT_LIVE_LORA=1`, `--live-lora`, `POST /lora-adapters` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0605 nano-lookahead | off unless LLAMA_MOE_LOOKAHEAD=M. The look-ahead (0041) now works for Mistral Nano 5, which 0539 left with makes no guess. Nano routes... | `LLAMA_MOE_LOOKAHEAD=M` | off | - | all | card (partly; note says some is unmeasured) | Strata | next only |
 
 ## Removed patches
 

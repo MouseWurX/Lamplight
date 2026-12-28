@@ -1970,6 +1970,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` ; since 0532 Turbo alone is enough on CUDA, since 0541 on Vulkan too, `LLAMA_GUPPI_FOCUS=0` off. **Words:** changed.
 - **Tests:** `lamplight/tests/guppi.py` 0528 and 0532 rows.
 
+### 0621-guppi-pin-tight: GUPPI keeps its 3 GB of RAM when the pinned experts leave too little
+- **Where:** `tools/server/server-guppi.cpp`, the 0423 block (`pin_tight`, before `LLAMA_PINNED_PIECES=1` is set); the live side is 0423's `pin_live` in `guppi_live::init_from_env` and `tick`.
+- **Keys:** `LLAMA_GUPPI_PIN_LIVE` (empty: on when tight; 0 never; 1 always), `LLAMA_GUPPI_RAM_RUN_MIB` (2048), `LLAMA_GUPPI_RAM_FREE_MIB` (3072).
+- **Words:** the same (the same bytes, read from the file map).
+- **Re-check on rebase:** what stays in RAM by default besides the experts (`token_embd`), and 0423's table order (last layers first).
+- **Tests:** `lamplight/tests/guppi.py` rows "0621".
+
 ### 0618-nano-mtp-rollback: the rollback keeps the state at the end of each word for Nano's 3 updates per word
 - **Where:** `src/models/delta-net-base.cpp` `build_recurrent_attn` (`steps_per_token`, `K_op`, the snapshot view's stride `r * state_size_per_snap`); `src/models/models.h` its declaration; `src/models/nemochonk.cpp` `build_gdp` passes `r`.
 - **Key:** none (a fix). `LLAMA_RS_REPLAY=1` (0130) was already right and is untouched.

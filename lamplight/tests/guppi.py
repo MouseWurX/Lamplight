@@ -494,6 +494,30 @@ try:
     stop(p)
     check('0423: LLAMA_GUPPI_PIN_LIVE=0 moves nothing', l3.get('pin_live') is False and 'moved onto the brain\'s file map' not in text(log), l3)
     open(trf, 'w').write('100000\n')
+    # 0621: tight RAM at plan time turns 0423 on by itself (npc look1/look2: Nano ran at 0.7-1.1 GB free, not 3 GB)
+    tenv = {k: v for k, v in penv.items() if k != 'LLAMA_PINNED_PIECES'}
+    tight = lambda lg: 'RAM is tight' in text(lg)
+    p, log = serve(18398, {**tenv, 'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '3500'}, ['-np', '1', '-lm', 'none'])
+    time.sleep(0.8)
+    k0, _ = ask(18398, 24)
+    pl4 = plan_of(18398); l4 = pl4.get('live', {})
+    open(trf, 'w').write('1000\n'); time.sleep(1.0)
+    k1, _ = ask(18398, 24)
+    stop(p)
+    check('0621: RAM tight at plan time: pieces + live moves on by themselves, under the line tables move, same words',
+          tight(log) and l4.get('pin_live') is True and 'moved onto the brain\'s file map' in text(log) and k0[1] == k1[1] and k1[0] == 24,
+          (text(log)[-1500:], l4.get('pin_live')))
+    open(trf, 'w').write('100000\n')
+    p, log = serve(18398, {**tenv, 'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '100000'}, ['-np', '1', '-lm', 'none'])
+    time.sleep(0.5)
+    pl5 = plan_of(18398)
+    stop(p)
+    check('0621: plenty of RAM: no pieces, no live moves', not tight(log) and pl5.get('live', {}).get('pin_live') is False, pl5.get('live'))
+    p, log = serve(18398, {**tenv, 'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '3500', 'LLAMA_GUPPI_PIN_LIVE': '0'}, ['-np', '1', '-lm', 'none'])
+    time.sleep(0.5)
+    pl6 = plan_of(18398)
+    stop(p)
+    check('0621: LLAMA_GUPPI_PIN_LIVE=0 keeps it off when tight', not tight(log) and pl6.get('live', {}).get('pin_live') is False, pl6.get('live'))
 
     # ---- spill into shared RAM: the expert cache leaves more room and the context is made again ----
     spillf = os.path.join(WORK, 'spill.txt'); open(spillf, 'w').write('0\n')
