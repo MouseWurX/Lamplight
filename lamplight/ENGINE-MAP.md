@@ -3144,6 +3144,37 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **On a rebase:** keep the block ahead of anything that makes the Vulkan device.
 - **Test:** `lamplight/tests/guppi.py`, rows 0587 and 0588.
 
+### 0629-guppi-mtp-any: GUPPI turns MTP on for every brain with a head (`LLAMA_GUPPI_MTP=0` off)
+
+- **Where:** `tools/server/server-guppi.cpp`: `guppi_mtp_beside` (finds the head's file), the `mtp_arch` block near the top of the plan, `mtp_off` after the first `measure_line()` (takes MTP back out), the gate and 0555's exact rounds.
+- **Keys:** `LLAMA_GUPPI_MTP`, `LLAMA_GUPPI_MTP_ARCHS`, `LLAMA_GUPPI_MTP_FILE`, `LLAMA_GUPPI_MTP_CHAT_MIN`.
+- **Re-check on rebase:** how upstream stores MTP heads (`nextn_predict_layers`, separate files) and whether `common_speculative` still takes the head from `draft.mparams.path`.
+- **Tests:** `lamplight/tests/guppi-mtp.py`.
+
+### 0630-one-card-once: one card seen by two backends counts once (`LLAMA_GUPPI_ONE_CARD=0` off)
+
+- **Where:** `guppi_same_card` in `tools/server/server-guppi.{h,cpp}`; used where the plan lists its cards and in `server-context.cpp` `guppi_card_free_mib`.
+- **Relies on:** `ggml_backend_dev_props.device_id` holding the PCI address on CUDA and Vulkan.
+- **Tests:** none on a real card yet.
+
+### 0631-by-hand-wins: the user's own flags stay (`LLAMA_GUPPI_HAND=0` off)
+
+- **Where:** `common/common.h` `common_params::by_hand`, `is_by_hand`; filled in `common/arg.cpp` (environment loop and command line loop) and `common/preset.cpp` `apply_to_params`; read through `hand()` in `server-guppi.cpp`. `hand_app` there knows today's apps by `LAMPLIGHT_REFUSAL_DIAL`.
+- **Re-check on rebase:** `by_hand` holds every spelling of an option; if upstream renames one (`--ctx-size`, `--ubatch-size`, ...), change the `hand("...")` calls. A new place that reads options must fill `by_hand` too.
+- **Tests:** `lamplight/tests/guppi.py`, `lamplight/tests/guppi-mtp.py`.
+
+### 0632-guppi-guess-limit: the server times its own guessing limit (`LLAMA_GUPPI_GUESS=0` off)
+
+- **Where:** `struct guppi_guess` in `tools/server/server-guppi.{h,cpp}` (no server types, so the test builds it alone); `server-context.cpp`: `guess_tune`, the slot's `guess` seat, `round_start` before the generating loop, `limit` in `get_n_draft_max`, `drafted` and `kept`. The plan sets the most and `LLAMA_SPEC_TUNE=1`. `common/speculative.cpp`: the MTP loop stops at `dp.n_max`.
+- **Relies on:** 0034's gate leaving rounds alone while `in_charge()`; one chat writing (rounds with several chats aren't timed).
+- **Tests:** `lamplight/tests/guess-limit.cpp`, `lamplight/tests/guppi-mtp.py`.
+
+### 0633-guppi-prompt-reuse: llama.cpp's prompt reuse, turned on by GUPPI (`LLAMA_GUPPI_REUSE=0` off)
+
+- **Where:** `server-context.cpp`, at the end of the load where upstream checks `n_cache_reuse`; `live.prompt_reuse` in `/context`.
+- **Re-check on rebase:** upstream's own checks around `n_cache_reuse` and `llama_memory_can_shift`.
+- **Tests:** `lamplight/tests/guppi.py` (0633 rows).
+
 ### 0585-vk-gdn-one-sum: one reduction a token in the delta net (`GGML_VK_GDN_ONE_SUM=1`)
 
 - **Shader:** `gated_delta_net.comp`, spec constant 7 `ONE_SUM`; `reduce_partial` also takes a `vec3`. The replay loop (0130) keeps its single sum.

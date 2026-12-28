@@ -72,14 +72,14 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Card sharing (RPC, SCUT)](#card-sharing-rpc-scut) (9)
 - [Lab: look inside and steer](#lab-look-inside-and-steer) (19)
 - [Brain families and file types](#brain-families-and-file-types) (37)
-- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (38)
+- [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (39)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (93)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (28)
-- [Server and API](#server-and-api) (76)
+- [Server and API](#server-and-api) (78)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (60)
 - [Loading, RAM and power](#loading-ram-and-power) (15)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (26)
-- [Other](#other) (79)
+- [Other](#other) (81)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -208,6 +208,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0587 guppi-vk-q8 | GUPPI turns 8-bit activations on for experts and for dense brains without a guesser | `LLAMA_GUPPI_VK_Q8=0` | on with GUPPI | - | Vulkan | npc (5070 Ti) | Lamplight | next only |
 | 0588 guppi-prompt-skip | GUPPI turns 0584 on for DFlash guessers | `LLAMA_GUPPI_PROMPT_SKIP=0` | on with GUPPI | - | all | npc (5070 Ti) | Lamplight | next only |
 | 0618 nano-mtp-rollback | the rollback keeps the state at the end of each word for Nano's 3 updates per word | `LLAMA_RS_REPLAY=1`, `--spec-type` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0629 guppi-mtp-any | GUPPI turns MTP on for every brain with a head (`LLAMA_GUPPI_MTP=0` off) | `LLAMA_GUPPI_MTP=0`, `LLAMA_GUPPI_MTP_FILE=0`, `LLAMA_GUPPI_MTP_ARCHS=a`, `LLAMA_GUPPI_MTP_CHAT_MIN`, `--spec-type` | on request (route, request field or flag) | - | all | card (partly; note says some is unmeasured) | Strata | next only |
 
 ## Expert cache and expert memory (MoE)
 
@@ -418,6 +419,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0577 guppi-repeat-asked | on with GUPPI, a fix. --spec-type draft-mtp set by hand (or LLAMA_ARG_SPEC_TYPE) kept GUPPI from adding the repeat guesser (0559), because... | `LLAMA_ARG_SPEC_TYPE`, `--spec-type`, `--spec-draft-n-max` | on request (route, request field or flag) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0583 tokenize-threads | long texts become tokens on several processor threads, the same tokens | `LLAMA_TOKENIZE_THREADS=1` | on | - | all | processor: 1 MB of code 203 to 57 ms | Avalon (MIT) | next only |
 | 0594 guppi-drive-trim | 0574 and the uncut small pieces on by themselves | `LLAMA_GUPPI_DRIVE_TRIM=0`, `LLAMA_CKPT_MIN_PIECE=64`, `GGML_MOE_OFFLOAD_MIN_BATCH` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0632 guppi-guess-limit | the server times its own guessing limit (`LLAMA_GUPPI_GUESS=0` off) | `LLAMA_GUPPI_GUESS=0`, `--spec-draft-n-max`, `POST /context` | on request (route, request field or flag) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0633 guppi-prompt-reuse | llama.cpp's prompt reuse, turned on by GUPPI (`LLAMA_GUPPI_REUSE=0` off) | `LLAMA_GUPPI_REUSE=0`, `--cache-reuse` | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -621,6 +624,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0595 lora-chat-memory | on (a fix). A chat saved in the RAM cache now remembers which LoRAs, at which strengths, it was read with, and comes back only to a... | - | on | - | all | tests only (no card noted) | Lamplight | next only |
 | 0596 lora-kept | on (a fix). With any LoRA loaded, every context change (POST /context, GUPPI's own moves) loaded the whole brain and the LoRA files again.... | `--lora-init-without-apply`, `POST /context` | on | - | all | tests only (no card noted) | Lamplight | next only |
 | 0597 live-lora | off (--live-lora or LAMPLIGHT_LIVE_LORA=1). Asked by Squeak (Dec 27, for training and trying out LoRAs): load a LoRA file into the running... | `LAMPLIGHT_LIVE_LORA=1`, `--live-lora`, `POST /lora-adapters` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0630 one-card-once | one card seen by two backends counts once (`LLAMA_GUPPI_ONE_CARD=0` off) | `LLAMA_GUPPI_ONE_CARD=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0631 by-hand-wins | the user's own flags stay (`LLAMA_GUPPI_HAND=0` off) | `LLAMA_GUPPI_HAND=0`, `LLAMA_ARG`, `LAMPLIGHT_REFUSAL_DIAL=1`, `LLAMA_GUPPI_HAND=1`, `--fit` +4 | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | next only |
 
 ## Removed patches
 

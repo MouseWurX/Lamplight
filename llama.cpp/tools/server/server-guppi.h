@@ -36,6 +36,9 @@ bool guppi_card_check(const llama_context * ctx_tgt, const llama_context * ctx_d
 int64_t guppi_card_over_mib();
 void guppi_env_restore();
 
+// Lamplight 0630: one card seen by two backends (CUDA and Vulkan in one folder)
+bool guppi_same_card(ggml_backend_dev_t a, ggml_backend_dev_t b);
+
 // the hottest temperature this machine lets us read (NVIDIA cards, Linux sensors, LLAMA_GUPPI_HEAT_FILE), -1 if none
 double guppi_heat_c();
 
@@ -90,6 +93,43 @@ struct guppi_steps {
     bool     feed(uint32_t s, int32_t n_tokens, double ms); // a read at step s; true when the step changed
     void     strain(int64_t now_ms, int64_t hold_ms);
     common_json to_json(int64_t now_ms) const;
+};
+
+// Lamplight 0632: how many words MTP guesses a round (LLAMA_SPEC_TUNE=1, set by GUPPI). A round costs more with each guess and
+// brings the guesses that are kept, so the best length depends on the brain, the computer and the text. The first rounds of a
+// chat writing alone take turns at the most guesses, a few and none, and are timed; the costs are then fixed until the brain
+// is loaded again. From there each round's length follows from those costs and the reply's own guesses kept, counted anew for
+// every reply, so the same question gets the same rounds. No length pays: no guesses for 16 to 256 words, then a new try.
+struct guppi_guess {
+    static constexpr int MOST   = 7;
+    static constexpr int WARM   = 2;  // turns not timed (the graphs of each size are made)
+    static constexpr int ROUNDS = 8;  // timed rounds of each size; the middle one counts
+
+    struct seat { // one reply
+        float q[MOST] = { 0.75f, 0.75f, 0.75f, 0.75f, 0.75f, 0.75f, 0.75f }; // how often guess i is kept when those before it were
+        int now = -1, skip = 0, back = 16, probe = 0, good = 0;
+    };
+
+    bool   on = false, settled = false, timed = false;
+    int    top = 0;
+    int    size[3] = { 0, 0, 0 };
+    double cost[MOST + 1] = { 1 }; // of a round with n guesses, in rounds of one word
+    double plain_ms = 0;
+
+    void init(int n_top);
+    void round_start(int64_t now_us, bool alone); // a round begins: the one before it took this long
+    void drafted(int n) { n_prev = n; }           // what the round just begun guesses
+    bool in_charge() const { return on && (settled || alone_prev); } // 0034's pause stands aside
+    int  limit(seat & s, int chats);              // the most guesses this chat takes this round
+    void kept(seat & s, int n_drafted, int n_kept);
+    common_json to_json() const;
+
+private:
+    int     turn = 0, tried = 0, n_prev = -1;
+    int64_t t_prev = 0;
+    bool    alone_prev = false;
+    std::vector<double> took[3];
+    void settle();
 };
 
 struct guppi_live {
