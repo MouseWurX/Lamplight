@@ -77,6 +77,16 @@ public:
     bool tree_can_grow() const override { return tree_unsupported() == nullptr && mem_recr->tree_can_grow(); } // Lamplight 0412
     bool tree_commit(llama_seq_id seq_id, const int32_t * keep, int32_t n_keep) override;
 
+    // Lamplight 0634: the attention part grows, the recurrent one doesn't depend on the chat's length
+    const char * grow_refuse(uint32_t n_max) const override { return mem_attn->grow_refuse(n_max); }
+    uint32_t grow_size() const override { return mem_attn->grow_size(); }
+    uint32_t grow_used() const override { return mem_attn->grow_used(); }
+    uint32_t grow_last() const override { return mem_attn->grow_last(); }
+    size_t   grow_bytes(uint32_t n) const override { return mem_attn->grow_bytes(n); }
+    bool     grow_to(uint32_t n) override { return mem_attn->grow_to(n); }
+    void     grow_ask(std::function<void(uint32_t need)> cb) override { mem_attn->grow_ask(std::move(cb)); }
+    bool     grow_shares() const override { return mem_attn->grow_shares(); }
+
     // state write/load
 
     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;

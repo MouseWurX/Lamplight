@@ -3870,6 +3870,16 @@ const slot_info_vec_t *   sinfos_in) {
 
         const uint32_t strm = seq_id == -1 ? s : seq_to_stream[seq_id];
 
+        if (grow_cb) { // Lamplight 0634: room for the saved chat beside the others, before it asks for cells
+            uint32_t n_others = 0;
+            for (uint32_t i = 0; seq_id != -1 && i < v_cells[strm].size(); ++i) {
+                n_others += !v_cells[strm].is_empty(i) && !(v_cells[strm].seq_has(i, seq_id) && v_cells[strm].seq_count(i) == 1);
+            }
+            if (n_others + cell_count > get_size()) {
+                grow_cb(n_others + cell_count);
+            }
+        }
+
         slot_info sinfo;
 
         bool res = true;
@@ -4538,6 +4548,164 @@ bool llama_kv_cache::tail_grow(uint32_t need) {
         tail_cb.take(tail_lim, to);
     }
     tail_lim = to;
+    return true;
+}
+
+// Lamplight 0634 chat-grow (LLAMA_KV_GROW=1)
+
+const char * llama_kv_cache::grow_refuse(uint32_t n_max) const {
+    if (n_stream > 1) {
+        return "each chat has a part of its own (it needs one shared chat memory, -kvu)";
+    }
+    if (v_trans) {
+        return "it needs flash attention";
+    }
+    if (tail_share) {
+        return "its cells or tensors are shared with another chat memory";
+    }
+    if (split_hot > 0 || !tiers.empty() || body_on() || strata_on() || tail_lim > 0) {
+        return "not together with LLAMA_KV_SPLIT, LLAMA_KV_TIERS, LLAMA_KV_SINK, LLAMA_KV_BODY, LLAMA_KV_STRATA or LLAMA_MOE_CACHE_TAIL";
+    }
+    for (const auto & l : layers) {
+        for (const ggml_tensor * t : { l.k, l.v }) {
+            if (t == nullptr) {
+                continue;
+            }
+            ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(t->buffer);
+            if (ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft); dev != nullptr && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_META) {
+                return "not with split mode tensor";
+            }
+            ggml_tensor big = *t; // 0524's check, at the biggest size
+            big.ne[1] = n_max;
+            big.nb[2] = big.nb[1]*n_max;
+            big.nb[3] = big.nb[2];
+            if (!kv_can_store(&big, buft)) {
+                return "the card can't hold a layer of the biggest chat in one tensor";
+            }
+        }
+    }
+    return nullptr;
+}
+
+uint32_t llama_kv_cache::grow_used() const {
+    return v_cells[0].get_used();
+}
+
+uint32_t llama_kv_cache::grow_last() const {
+    return v_cells[0].used_max_p1();
+}
+
+size_t llama_kv_cache::grow_bytes(uint32_t n) const {
+    size_t res  = 0;
+    size_t read = 0;
+    for (const auto & l : layers) {
+        size_t as_f16 = 0;
+        for (const ggml_tensor * t : { l.k, l.v }) {
+            if (t == nullptr || ggml_backend_buffer_is_host(t->buffer)) {
+                continue;
+            }
+            res += t->nb[1]*(size_t) n;
+            if (ggml_is_quantized(t->type)) {
+                as_f16 += (size_t) t->ne[0]*n*sizeof(ggml_fp16_t);
+            }
+        }
+        read = std::max(read, as_f16);
+    }
+    return res + read;
+}
+
+bool llama_kv_cache::grow_to(uint32_t n) {
+    const uint32_t n_old = get_size();
+    if (n == n_old) {
+        return true;
+    }
+    auto & cells = v_cells[0];
+    const uint32_t n_keep = cells.used_max_p1();
+    if (n < n_keep || ctxs_bufs.no_alloc) {
+        return false;
+    }
+
+    // one buffer per layer, so the card holds the old and the new rows of one layer at a time, not of all of them. The
+    // first time they come out of the one buffer they were made in, which goes at the end
+    std::vector<std::pair<ggml_context_ptr, ggml_backend_buffer_ptr>> made(layers.size());
+    const bool own = grow_own;
+    GGML_ASSERT(!own || ctxs_bufs.bufs.size() == layers.size());
+
+    auto move_layer = [&](size_t i, uint32_t to) -> bool {
+        kv_layer & l = layers[i];
+        ggml_init_params params = {
+            /*.mem_size   =*/ 4*ggml_tensor_overhead(),
+            /*.mem_buffer =*/ nullptr,
+            /*.no_alloc   =*/ true,
+        };
+        ggml_context_ptr ctx { ggml_init(params) };
+        ggml_context_ptr tmp { ggml_init(params) };
+        if (!ctx || !tmp) {
+            return false;
+        }
+        ggml_tensor * now[2] = { l.k, l.v };
+        ggml_tensor * big[2] = { nullptr, nullptr };
+        for (int j = 0; j < 2; ++j) {
+            if (now[j] != nullptr) {
+                big[j] = ggml_new_tensor_3d(ctx.get(), now[j]->type, now[j]->ne[0], to, 1);
+                ggml_set_name(big[j], now[j]->name);
+            }
+        }
+        ggml_backend_buffer_ptr buf { ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_buffer_get_type(l.k->buffer)) };
+        if (!buf) {
+            return false;
+        }
+        ggml_backend_buffer_clear(buf.get(), 0); // no NaNs in the padding
+        ggml_tensor * view[2] = { nullptr, nullptr };
+        for (int j = 0; j < 2; ++j) {
+            if (now[j] == nullptr) {
+                continue;
+            }
+            view[j] = ggml_view_2d(ctx.get(), big[j], big[j]->ne[0], to, big[j]->nb[1], 0);
+            GGML_ASSERT(ggml_backend_view_init(view[j]) == GGML_STATUS_SUCCESS);
+            if (n_keep > 0) {
+                ggml_tensor * a = ggml_view_2d(tmp.get(), now[j], now[j]->ne[0], n_keep, now[j]->nb[1], 0);
+                ggml_tensor * b = ggml_view_2d(tmp.get(), big[j], big[j]->ne[0], n_keep, big[j]->nb[1], 0);
+                GGML_ASSERT(ggml_backend_view_init(a) == GGML_STATUS_SUCCESS);
+                GGML_ASSERT(ggml_backend_view_init(b) == GGML_STATUS_SUCCESS);
+                ggml_backend_tensor_copy(a, b);
+            }
+        }
+        l.k = big[0];
+        l.v = big[1];
+        l.k_stream[0] = view[0];
+        l.v_stream[0] = view[1];
+        auto & at = own ? ctxs_bufs.bufs[i] : made[i];
+        at = { std::move(ctx), std::move(buf) }; // the layer's old rows go here
+        return true;
+    };
+
+    const std::vector<kv_layer> before = own ? std::vector<kv_layer>() : layers;
+    for (size_t i = 0; i < layers.size(); ++i) {
+        if (move_layer(i, n)) {
+            continue;
+        }
+        LLAMA_LOG_WARN("%s: no room for %u cells (layer %zu of %zu); back to %u\n", __func__, n, i, layers.size(), n_old);
+        if (!own) {
+            layers = before; // still in the buffer they were made in
+            return false;
+        }
+        for (size_t j = i; j-- > 0; ) {
+            if (!move_layer(j, n_old)) {
+                throw std::runtime_error("the chat memory couldn't go back to its size");
+            }
+        }
+        return false;
+    }
+    if (!own) {
+        ctxs_bufs.bufs = std::move(made);
+        grow_own = true;
+    }
+
+    cells.resize_keep(n);
+    if (v_heads[0] >= n) {
+        v_heads[0] = 0;
+    }
     return true;
 }
 
