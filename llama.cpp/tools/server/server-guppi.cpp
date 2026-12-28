@@ -2412,6 +2412,34 @@ void guppi_plan_load(common_params & p) {
                 notes.push_back("LLAMA_LOAD_STREAM=1: the pinned experts are read past the file cache, so the word table's pages stay in RAM "
                                 "(LLAMA_GUPPI_PINNED_STREAM=0 off)");
             }
+            // Lamplight 0623: when RAM is tight, the word table reads from the file's map rather than sitting in the
+            // process's own RAM (0622). The plan above counts only the experts it pins, but the word table (token_embd
+            // stays in RAM), the host side of the reading step and the driver's share live there too. npc look1/look2
+            // and nmem1 (Dec 27-28, 5070 Ti, 32 GB, Mistral 5 Nano WICK-2-R): 17160 MiB of experts pinned from about
+            // 20.4 GB free left 0.7-1.1 GB, not the 3072 GUPPI keeps. A step reads only its words' rows, so the word
+            // table's 0.8 GB mostly stays out of RAM, at no cost to speed or words (the same bytes). Moving expert
+            // tables onto the map instead (0423 live, PR 295) cost CUDA writes 69 -> 35-60 tok/s and was dropped; the
+            // owner chose speed (Dec 28). Tight: free RAM less the pinned experts, the word table and
+            // LLAMA_GUPPI_RAM_RUN_MIB (2048) is under the free line. LLAMA_GUPPI_EMBD_MAP=0 never, =1 always
+            if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && env_str("LLAMA_EMBD_MAP").empty() &&
+                    env_str("LLAMA_GUPPI_EMBD_MAP") != "0") {
+                double embd_mib = 0;
+                for (const auto & t : b.tensors) {
+                    if (t.first == "token_embd.weight") {
+                        embd_mib += (double) t.second/1048576.0;
+                    }
+                }
+                const double keep_mib = env_num("LLAMA_GUPPI_RAM_FREE_MIB", 3072);
+                const double left_mib = ram_avail - ((double) exps_home_bytes/1048576.0 + hand_host_mib + embd_mib +
+                                                     env_num("LLAMA_GUPPI_RAM_RUN_MIB", 2048));
+                if (embd_mib > 0 && (env_str("LLAMA_GUPPI_EMBD_MAP") == "1" || (ram_avail >= 0 && left_mib < keep_mib))) {
+                    env_set("LLAMA_EMBD_MAP", "1");
+                    notes.push_back("RAM is tight (" + std::to_string((int64_t) left_mib) + " MiB left after the pinned experts, the word table and " +
+                                    std::to_string((int64_t) env_num("LLAMA_GUPPI_RAM_RUN_MIB", 2048)) + " for the rest, " +
+                                    std::to_string((int64_t) keep_mib) + " kept free): the word table (" + std::to_string((int64_t) embd_mib) +
+                                    " MiB) reads from the file's map (LLAMA_EMBD_MAP=1, 0623; LLAMA_GUPPI_EMBD_MAP=0 off)");
+                }
+            }
             // Lamplight 0423: the pinned experts in a buffer per table, so their RAM can go back table by table when
             // another program needs it, and come back after (LLAMA_GUPPI_PIN_LIVE=1, off until a card run shows it)
             if (on_card && p.load_mode == LLAMA_LOAD_MODE_NONE && env_str("LLAMA_PINNED_PIECES").empty() &&

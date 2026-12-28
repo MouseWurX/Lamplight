@@ -1970,6 +1970,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` ; since 0532 Turbo alone is enough on CUDA, since 0541 on Vulkan too, `LLAMA_GUPPI_FOCUS=0` off. **Words:** changed.
 - **Tests:** `lamplight/tests/guppi.py` 0528 and 0532 rows.
 
+### 0622-embd-map / 0623-guppi-embd-map: the word table reads from the file's map when RAM is tight
+- **Where:** `src/llama-model.cpp` the 0423 host-buffer branch in `load_tensors` (`is_embd`, `pimpl->embd`), the move right after `load_all_data` ("word table on the map"), `llama_model::pin_move_to_map` (shared with `pin_to_map`); `src/llama-load-stream.cpp` `llama_embd_map_wanted`; `tools/server/server-guppi.cpp` the 0623 block before 0423's.
+- **Keys:** `LLAMA_EMBD_MAP=1` (engine, `--load-mode none`); `LLAMA_GUPPI_EMBD_MAP` (empty: on when tight; 0 never; 1 always), `LLAMA_GUPPI_RAM_RUN_MIB` (2048).
+- **Words:** the same (the same bytes).
+- **Re-check on rebase:** the word table's name and that nothing repacks it at load (the move compares the first and last pages with the file).
+- **Tests:** `lamplight/tests/guppi.py` rows "0622"/"0623".
+
 ### 0618-nano-mtp-rollback: the rollback keeps the state at the end of each word for Nano's 3 updates per word
 - **Where:** `src/models/delta-net-base.cpp` `build_recurrent_attn` (`steps_per_token`, `K_op`, the snapshot view's stride `r * state_size_per_snap`); `src/models/models.h` its declaration; `src/models/nemochonk.cpp` `build_gdp` passes `r`.
 - **Key:** none (a fix). `LLAMA_RS_REPLAY=1` (0130) was already right and is untouched.

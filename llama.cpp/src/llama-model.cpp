@@ -1493,6 +1493,7 @@ struct llama_model::impl {
         ggml_backend_buffer_ptr    map_buf;         // the map's buffer while on the map
     };
     std::vector<pin_piece>                    pins;
+    pin_piece                                 embd;      // Lamplight 0622: the word table, moved onto the map at load
     std::vector<std::string>                  pin_paths;
     std::vector<std::unique_ptr<llama_file>>  pin_files;
     std::vector<llama_mmap *>                 pin_maps;  // owned by mappings
@@ -2372,13 +2373,17 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                     bufs.emplace_back(buf);
                 }
             }
-        } else if (!ml.no_alloc && !use_mlock && llama_pin_pieces_wanted() && ggml_backend_buft_is_host(buft) && [&] {
+        } else if (!ml.no_alloc && !use_mlock && ggml_backend_buft_is_host(buft) && [&] {
                 for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
-                    if (strstr(ggml_get_name(t), "_exps") != nullptr) { return true; }
+                    if (llama_pin_pieces_wanted() && strstr(ggml_get_name(t), "_exps") != nullptr) { return true; }
+                    if (llama_embd_map_wanted() && strncmp(ggml_get_name(t), "token_embd", 10) == 0) { return true; }
                 }
                 return false; }()) {
             // Lamplight 0423: each expert table in a buffer of its own, the rest in one, so a table's RAM can be given
-            // back (and taken again) on its own while running (llama_pin_experts_live)
+            // back (and taken again) on its own while running (llama_pin_experts_live).
+            // Lamplight 0622: the word table too (LLAMA_EMBD_MAP=1), so it can go onto the file's map after the load
+            const bool pieces = llama_pin_pieces_wanted();
+            const bool embd   = llama_embd_map_wanted();
             pimpl->pin_paths = ml.file_paths;
             const size_t align = ggml_backend_buft_get_alignment(buft);
             std::vector<ggml_tensor *> others;
@@ -2387,7 +2392,16 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 if (t->view_src != nullptr) {
                     continue; // allocated with its source
                 }
-                if (strstr(ggml_get_name(t), "_exps") == nullptr) {
+                const bool is_embd = embd && pimpl->embd.t == nullptr && strcmp(ggml_get_name(t), "token_embd.weight") == 0;
+                if (is_embd) {
+                    const auto * w = ml.get_weight(ggml_get_name(t));
+                    if (w == nullptr || w->offs % 32 != 0) {
+                        others.push_back(t);
+                        rest += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
+                        continue;
+                    }
+                }
+                if (!is_embd && (!pieces || strstr(ggml_get_name(t), "_exps") == nullptr)) {
                     others.push_back(t);
                     rest += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
                     continue;
@@ -2408,7 +2422,11 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                     pc.idx  = w->idx; // the map starts on a page, so its tables sit as the file aligns them (GGUF: 32)
                     pc.offs = w->offs;
                 }
-                pimpl->pins.push_back(std::move(pc));
+                if (is_embd) {
+                    pimpl->embd = std::move(pc);
+                } else {
+                    pimpl->pins.push_back(std::move(pc));
+                }
             }
             if (!others.empty()) {
                 ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(buft, rest + align);
@@ -2519,6 +2537,19 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         if (!ml.load_all_data(ctx, bufs, use_mlock ? &pimpl->mlock_mmaps : NULL, params.progress_callback, params.progress_callback_user_data)) {
             return false;
         }
+    }
+    // Lamplight 0622: the word table goes onto the file's map: a step reads only the rows of its words, so most of its
+    // pages never come in, and GUPPI's trim (0387) gives the rest back under the free line
+    if (pimpl->embd.t != nullptr && pimpl->embd.own != nullptr) {
+        std::lock_guard<std::mutex> lock(pimpl->pin_mtx);
+        std::string why;
+        const size_t n = pin_move_to_map(*pimpl, SIZE_MAX, why);
+        if (n > 0) {
+            LLAMA_LOG_INFO("%s: the word table (%.0f MiB) reads from the file's map; its RAM goes back (0622, LLAMA_EMBD_MAP=1)\n", __func__, n/1048576.0);
+        } else {
+            LLAMA_LOG_WARN("%s: the word table stays in RAM: %s\n", __func__, why.c_str());
+        }
+        llama_load_mem_report("word table on the map");
     }
     grow_deferred = std::move(ml.grow_deferred); // Lamplight 0299
     if (ml.grow) {
@@ -5007,6 +5038,67 @@ void llama_model::pin_free_own(impl & m, ggml_backend_buffer_t b) {
     ggml_backend_buffer_free(b); // not found: ours alone
 }
 
+// Lamplight 0423/0622: one table onto the brain's file map; its own buffer goes. Returns the bytes moved; *stop: the
+// map or the CPU device failed, so no other table can move either. The caller holds pin_mtx
+size_t llama_model::pin_move_to_map(impl & m, size_t k, std::string & why, bool * stop) {
+    auto & p = k == SIZE_MAX ? m.embd : m.pins[k];
+    if (p.own == nullptr || p.offs == SIZE_MAX || p.idx >= m.pin_paths.size()) {
+        why = "the table can't move (no own buffer or no place in the file)";
+        return 0;
+    }
+    ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    if (cpu == nullptr) {
+        why = "no CPU device to read the map";
+        if (stop) { *stop = true; }
+        return 0;
+    }
+    if (m.pin_maps.size() < m.pin_paths.size()) {
+        m.pin_maps.resize(m.pin_paths.size(), nullptr);
+        m.pin_files.resize(m.pin_paths.size());
+    }
+    if (m.pin_maps[p.idx] == nullptr) {
+        try {
+            m.pin_files[p.idx] = std::make_unique<llama_file>(m.pin_paths[p.idx].c_str(), "rb");
+            auto map = std::make_unique<llama_mmap>(m.pin_files[p.idx].get(), /*prefetch*/ 0, /*numa*/ false);
+            m.pin_maps[p.idx] = map.get();
+            m.mappings.emplace_back(std::move(map)); // 0387's trim drops its pages too
+        } catch (const std::exception & e) {
+            why = std::string("the brain's file could not be mapped: ") + e.what();
+            if (stop) { *stop = true; }
+            return 0;
+        }
+    }
+    const size_t n = ggml_nbytes(p.t);
+    uint8_t * at = (uint8_t *) m.pin_maps[p.idx]->addr() + p.offs;
+    if (p.offs + n > m.pin_maps[p.idx]->size() || ((uintptr_t) at % 32) != 0) {
+        p.offs = SIZE_MAX;
+        why = "a table lies past the file's end or off its alignment on the map: it stays";
+        return 0;
+    }
+    // the same bytes as the file (nothing changed them at load): the first and last pages
+    const size_t probe = std::min<size_t>(n, 4096);
+    if (memcmp(p.t->data, at, probe) != 0 || memcmp((const uint8_t *) p.t->data + n - probe, at + n - probe, probe) != 0) {
+        p.offs = SIZE_MAX;
+        why = "a table in RAM differs from the file (changed at load): it stays";
+        return 0;
+    }
+    ggml_backend_buffer_t mb = ggml_backend_dev_buffer_from_host_ptr(cpu, at, n, n);
+    if (mb == nullptr) {
+        why = "the CPU device can't wrap the map";
+        if (stop) { *stop = true; }
+        return 0;
+    }
+    ggml_backend_buffer_set_usage(mb, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    ggml_backend_buffer_t old = p.own;
+    p.t->data   = at;
+    p.t->buffer = mb;
+    p.map_buf.reset(mb);
+    p.own = nullptr;
+    pin_views_follow(m, p.t);
+    pin_free_own(m, old);
+    return n;
+}
+
 size_t llama_model::pin_to_map(size_t bytes, std::string & why) {
     std::lock_guard<std::mutex> lock(pimpl->pin_mtx);
     auto & m = *pimpl;
@@ -5027,49 +5119,11 @@ size_t llama_model::pin_to_map(size_t bytes, std::string & why) {
         if (p.own == nullptr || p.offs == SIZE_MAX || p.idx >= m.pin_paths.size()) {
             continue;
         }
-        if (m.pin_maps.size() < m.pin_paths.size()) {
-            m.pin_maps.resize(m.pin_paths.size(), nullptr);
-            m.pin_files.resize(m.pin_paths.size());
-        }
-        if (m.pin_maps[p.idx] == nullptr) {
-            try {
-                m.pin_files[p.idx] = std::make_unique<llama_file>(m.pin_paths[p.idx].c_str(), "rb");
-                auto map = std::make_unique<llama_mmap>(m.pin_files[p.idx].get(), /*prefetch*/ 0, /*numa*/ false);
-                m.pin_maps[p.idx] = map.get();
-                m.mappings.emplace_back(std::move(map)); // 0387's trim drops its pages too
-            } catch (const std::exception & e) {
-                why = std::string("the brain's file could not be mapped: ") + e.what();
-                break;
-            }
-        }
-        const size_t n = ggml_nbytes(p.t);
-        uint8_t * at = (uint8_t *) m.pin_maps[p.idx]->addr() + p.offs;
-        if (p.offs + n > m.pin_maps[p.idx]->size() || ((uintptr_t) at % 32) != 0) {
-            p.offs = SIZE_MAX;
-            why = "a table lies past the file's end or off its alignment on the map: it stays";
-            continue;
-        }
-        // the same bytes as the file (nothing changed them at load): the first and last pages
-        const size_t probe = std::min<size_t>(n, 4096);
-        if (memcmp(p.t->data, at, probe) != 0 || memcmp((const uint8_t *) p.t->data + n - probe, at + n - probe, probe) != 0) {
-            p.offs = SIZE_MAX;
-            why = "a table in RAM differs from the file (changed at load): it stays";
-            continue;
-        }
-        ggml_backend_buffer_t mb = ggml_backend_dev_buffer_from_host_ptr(cpu, at, n, n);
-        if (mb == nullptr) {
-            why = "the CPU device can't wrap the map";
+        bool stop = false;
+        moved += pin_move_to_map(m, k, why, &stop);
+        if (stop) {
             break;
         }
-        ggml_backend_buffer_set_usage(mb, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-        ggml_backend_buffer_t old = p.own;
-        p.t->data   = at;
-        p.t->buffer = mb;
-        p.map_buf.reset(mb);
-        p.own = nullptr;
-        pin_views_follow(m, p.t);
-        pin_free_own(m, old);
-        moved += n;
     }
     if (moved == 0 && why.empty()) {
         why = "every table that can move is on the map already";
