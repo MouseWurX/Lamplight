@@ -61,7 +61,14 @@ struct common_adapter_lora_info {
     std::string prompt_prefix;
 
     struct llama_adapter_lora * ptr;
+
+    uint64_t uid       = 0;     // Lamplight 0595: which load this is (0 = not loaded yet), kept when the context is made again
+    bool     live      = false; // Lamplight 0597: loaded on the running server (POST /lora-adapters/load)
+    bool     leaving   = false; // Lamplight 0597: being unloaded, new requests can't use it
+    bool     made_room = false; // Lamplight 0597: the expert cache was made smaller for it
 };
+
+uint64_t common_lora_next_uid(); // Lamplight 0595
 
 using llama_tokens = std::vector<llama_token>;
 
@@ -572,6 +579,7 @@ struct common_params {
     std::vector<llama_model_kv_override> kv_overrides;
     std::vector<llama_model_tensor_buft_override> tensor_buft_overrides;
 
+    bool live_lora               = false; // Lamplight 0597: llama-server's POST /lora-adapters/load and /unload (off)
     bool lora_init_without_apply = false; // only load lora to memory, but do not apply it to ctx (user can manually apply lora later using llama_adapter_lora_apply)
     std::vector<common_adapter_lora_info> lora_adapters; // lora adapter path with user defined scale
 
@@ -1045,6 +1053,8 @@ struct common_init_result {
     void reset_samplers();
 
     std::vector<llama_adapter_lora_ptr> & lora();
+    bool lora_load(common_adapter_lora_info & la);        // Lamplight 0596: reads la.path, fills ptr and the names; false if it can't
+    void lora_free(const struct llama_adapter_lora * ptr); // Lamplight 0596
 
     // Lamplight 0035: hand the loaded brain over to the next common_init_result made with the same placement
     // (same files, layers, devices, overrides, load mode), so a new context doesn't load the weights again. The

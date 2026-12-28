@@ -39,6 +39,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <regex>
@@ -849,6 +850,22 @@ void guppi_plan_load(common_params & p) {
     } else if (!igpus.empty()) {
         notes.push_back("built-in graphics left out of the plan (the brain uses the separate card" + std::string(gpus.size() > 1 ? "s" : "") + ")");
     }
+    // Lamplight 0579 guppi-true-free: plan, cache fill, live guard and game check all read the card's free memory with what other
+    // programs really hold taken off. Desktop 5070 Ti with 3 GB of the card held by another program (npc dense6, Dec 27, two runs
+    // each): Qwen 4 on CUDA read 4K at 2628 and 2638 tok/s with it, 737 and 743 without, in the words of an empty card. Only there:
+    // Qwen 4 on Vulkan was level, and a dense brain that no longer fits went from 99K of chat to 4K and gained nothing.
+    // LLAMA_GUPPI_TRUE_FREE=1 sets it for every brain and card, 0 never; a hand-set GGML_CARD_TRUE_FREE wins.
+    if (!gpus.empty() && env_str("GGML_CARD_TRUE_FREE").empty()) {
+        bool cuda = env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA";
+        for (ggml_backend_dev_t d : gpus) {
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+            cuda = cuda || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "CUDA");
+        }
+        if (env_num("LLAMA_GUPPI_TRUE_FREE", cuda && b.exps_bytes > 0 ? 1 : 0) != 0) {
+            env_set("GGML_CARD_TRUE_FREE", "1");
+            notes.push_back("the card's free memory leaves out what other programs hold (GGML_CARD_TRUE_FREE=1, card-tested; LLAMA_GUPPI_TRUE_FREE=0 off)");
+        }
+    }
     for (ggml_backend_dev_t d : gpus) {
         size_t fr = 0, tot = 0;
         ggml_backend_dev_memory(d, &fr, &tot);
@@ -956,6 +973,34 @@ void guppi_plan_load(common_params & p) {
             }
         }
     }
+    // Lamplight 0587: on Vulkan, IQ2, IQ3 and IQ4_NL weights are multiplied with 8-bit activations (0554, 0581, 0582), as CUDA does.
+    // Desktop 5070 Ti, Dec 27 and 28, writing tok/s without -> with: Nano 95B WICK-2-R 36-39 -> 39-40, Glimmer 1.5 30B WICK without a
+    // guesser 48-50 -> 53-54; Qwen 4 35B WICK-3-R spends 4-5% less time a round of guesses. The words are another rounding's and
+    // repeat. A dense brain with a guesser is 0555's business. The key is read when the card is made, so this comes before the first
+    // measure. LLAMA_GUPPI_VK_Q8=0 off; a hand-set key wins.
+    if (on_card && on_vk && gpus.size() <= 1 && (b.exps_bytes > 0 || !guppi_has_guesser(p)) && env_str("GGML_VK_ROUNDS_Q8").empty() &&
+        env_str("LLAMA_GUPPI_VK_Q8") != "0") {
+        ggml_backend_reg_t reg = gpus.empty() ? nullptr : ggml_backend_dev_backend_reg(gpus[0]);
+        auto fn = reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan" ?
+            (bool (*)(void)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_device_made") : nullptr;
+        if (fn != nullptr && fn()) {
+            notes.push_back("the card was made before the plan, so IQ2 and IQ3 weights keep the float kernels (0587)");
+        } else {
+            env_set("GGML_VK_ROUNDS_Q8", "1");
+            notes.push_back("Vulkan: IQ2, IQ3 and IQ4_NL weights are multiplied with 8-bit activations (GGML_VK_ROUNDS_Q8=1, card-tested; "
+                            "LLAMA_GUPPI_VK_Q8=0 off)");
+        }
+    }
+    // Lamplight 0588: a DFlash guesser with a window reads only the end of a prompt (0584): the same guesses and words. Desktop
+    // 5070 Ti, Dec 27, Glimmer 1.5 30B on CUDA: a 25K prompt 1805-1812 -> 1840-1849 tok/s. LLAMA_GUPPI_PROMPT_SKIP=0 off.
+    {
+        const auto & sp_types = p.speculative.types;
+        const bool dflash = std::find(sp_types.begin(), sp_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != sp_types.end();
+        if (on_card && dflash && env_str("LLAMA_SPEC_PROMPT_SKIP").empty() && env_str("LLAMA_GUPPI_PROMPT_SKIP") != "0") {
+            env_set("LLAMA_SPEC_PROMPT_SKIP", "1");
+            notes.push_back("the guesser reads only the end of a prompt that it can see (LLAMA_SPEC_PROMPT_SKIP=1, 0584; LLAMA_GUPPI_PROMPT_SKIP=0 off)");
+        }
+    }
     // Lamplight 0567: a DFlash guesser beside a dense brain takes less of the card. (1) It reads the brain's rows in steps of 256
     // instead of the brain's own step, so its working memory (0.2 GB at step 512, 0.5 GB at 2048 for a 6656-wide brain) is small
     // enough to live inside the brain's (0466). (2) The rows kept for it are one batch of 5 x 6656 floats a word (260 MiB at the
@@ -1047,6 +1092,20 @@ void guppi_plan_load(common_params & p) {
         }
         if (mm_mib > 0) {
             notes.push_back("the picture reader keeps " + std::to_string(mm_mib) + " MiB of the card for itself (LLAMA_GUPPI_MMPROJ=0 off)");
+        }
+    }
+
+    // Lamplight 0596: LoRAs named at start (--lora) load before the chat and the expert cache, so the plan leaves their room
+    // on each card. By file size: the part of a LoRA on experts kept in RAM goes there, so this can only be too careful.
+    int64_t lora_bytes = 0;
+    if (on_card) {
+        for (const auto & la : p.lora_adapters) {
+            std::error_code ec;
+            const auto n = la.path.empty() ? 0 : std::filesystem::file_size(std::filesystem::u8path(la.path), ec);
+            lora_bytes += ec ? 0 : (int64_t) n;
+        }
+        if (lora_bytes > 0) {
+            notes.push_back("the LoRAs keep " + std::to_string((lora_bytes >> 20) + 1) + " MiB of the card");
         }
     }
 
@@ -1221,7 +1280,7 @@ void guppi_plan_load(common_params & p) {
             for (size_t i = 0; have_line && i < a.free.size(); ++i) {
                 const int64_t fr = test_card_kib >= 0 ? (int64_t) (test_card_kib*1024) : a.free[i];
                 const auto mm = i < a.name.size() ? mm_on_card.find(a.name[i]) : mm_on_card.end();
-                avail.push_back(std::max<int64_t>(0, fr - margin - (mm != mm_on_card.end() ? mm->second : 0))); // 0353
+                avail.push_back(std::max<int64_t>(0, fr - margin - lora_bytes - (mm != mm_on_card.end() ? mm->second : 0))); // 0353, 0596
             }
         } else {
             // no card: the chat memory lives in RAM, and LLAMA_GUPPI_RAM_FREE_MIB stays free for the rest of the computer
@@ -2166,6 +2225,34 @@ void guppi_plan_load(common_params & p) {
                     notes.push_back("LLAMA_LOAD_STREAM=1: the card's weights are read past the mapped view, so they don't stay in RAM "
                                     "(LLAMA_GUPPI_LOAD_STREAM=0 off)");
                 }
+                // Lamplight 0578: experts read through the memory map don't stay in RAM twice (0574), a prompt isn't cut for a few
+                // tokens (that small step ran on the processor, through the map), and the RAM cache takes free RAM back sooner.
+                // Lamplight 0594: on by itself on CUDA cards (npc trim3, Dec 27, DeepSeek V4.1 Flash on a 32 GB desktop, off/on
+                // twice: writes 1.3 -> 1.9 and 1.7 -> 2.0 tok/s, the RAM cache ends at 11 to 13 GB instead of under 1);
+                // LLAMA_GUPPI_DRIVE_TRIM=0 off, =1 on other cards too. GGML_MOE_OFFLOAD_MIN_BATCH is not set here: that run was
+                // without it, and the card reads the key once, during GUPPI's own measuring, before it could be set
+                bool drive_trim = env_on("LLAMA_GUPPI_DRIVE_TRIM");
+                if (env_str("LLAMA_GUPPI_DRIVE_TRIM").empty()) {
+                    drive_trim = env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA";
+                    for (ggml_backend_dev_t dev : gpus) {
+                        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+                        drive_trim = drive_trim || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "CUDA");
+                    }
+                }
+                if (drive_trim) {
+                    const std::pair<const char *, const char *> keys[] = {
+                        { "LLAMA_MOE_DRIVE_TRIM",               "1"    },
+                        { "LLAMA_CKPT_MIN_PIECE",               "64"   },
+                        { "LLAMA_GUPPI_RAM_CACHE_GROW_GAP_MIB", "2048" },
+                    };
+                    for (const auto & [key, value] : keys) {
+                        if (env_str(key).empty()) {
+                            env_set(key, value);
+                        }
+                    }
+                    notes.push_back("LLAMA_MOE_DRIVE_TRIM=1, LLAMA_CKPT_MIN_PIECE=64: experts don't stay in RAM twice and a prompt isn't cut for "
+                                    "a few tokens, so the RAM cache keeps its size (LLAMA_GUPPI_DRIVE_TRIM=0 off)");
+                }
             }
         }
         // Lamplight 0528: learn which experts carry the answers, give them the card and RAM, then stop reading the least
@@ -2340,6 +2427,25 @@ void guppi_plan_load(common_params & p) {
             env_set("LLAMA_MOE_ROUTE_AHEAD", "1");
             notes.push_back("LLAMA_MOE_ROUTE_AHEAD=1: Mistral Nano 5 picks its experts before the mixer; the misses go up while it runs");
         }
+        // Lamplight 0606: the look-ahead (0041, 0605) for brains whose misses are many and guessed well: the next layer's
+        // likely experts go up while this layer computes. npc (5070 Ti 16 GB, Dec 27,
+        // Mistral 5 Nano WICK-2-R IQ2_XXS, means of 3 rows off and 4 at M=5): writing 59.3/57.9/60.3 -> 63.5/61.2/63.5 tok/s,
+        // reading level, hits 63 -> 77%, the same words; M=4 +7-9% in single rows, M=8 no gain.
+        // Not with the in-graph lookup (it stands down for the look-ahead and is worth more where few experts miss), the
+        // drive tier, a guesser or several chats, none of them card-tested with it, nor on Vulkan (npc: 6% slower).
+        // LLAMA_GUPPI_LOOKAHEAD=0 is off, =M sends up to M a layer; LLAMA_GUPPI_LOOKAHEAD_ARCHS (comma list, "all") widens the list.
+        {
+            const std::string la_archs = env_str("LLAMA_GUPPI_LOOKAHEAD_ARCHS").empty() ? "nemochonk" : env_str("LLAMA_GUPPI_LOOKAHEAD_ARCHS");
+            const int  la_m    = (int) env_num("LLAMA_GUPPI_LOOKAHEAD", 5);
+            const bool la_arch = la_archs == "all" || ("," + la_archs + ",").find("," + b.arch + ",") != std::string::npos;
+            if (la_m > 0 && la_arch && on_card && cuda_card && experts_home && expert_cache && p.n_parallel == 1 && p.moe_cache_cpu_share <= 0.0f &&
+                    !guppi_has_guesser(p) && env_num("LLAMA_MOE_DRIVE", 0) <= 0 && env_num("LLAMA_MOE_CACHE_IN_GRAPH", 0) <= 0 &&
+                    env_num("LLAMA_MOE_ROUTE_AHEAD", 0) <= 0 && env_str("LLAMA_MOE_LOOKAHEAD").empty()) {
+                env_set("LLAMA_MOE_LOOKAHEAD", std::to_string(la_m));
+                notes.push_back("LLAMA_MOE_LOOKAHEAD=" + std::to_string(la_m) + ": the next layer's likely experts go to the card while this "
+                                "layer computes (card-tested; LLAMA_GUPPI_LOOKAHEAD=0 off)");
+            }
+        }
         // Lamplight 0339: on Vulkan 0057's ring takes Vulkan's pinned memory. Desktop 5070 Ti, Dec 18 (Qwen 4 35B GSQ-RCO
         // IQ3_XXS + MTP, 64K chat, 48K read, three 256-token writes, two runs): read 651 -> 1127 / 1143 tok/s, writes
         // 47.7 / 65.8 / 75.4 -> 55.6-57.5 / 70.7-71.4 / 79.7-81.1, the same words. LLAMA_GUPPI_VK_PINNED=0 turns it off.
@@ -2458,6 +2564,7 @@ void guppi_plan_load(common_params & p) {
     plan["card_room_mib"]  = (int64_t) card_free;
     plan["margin_mib"]     = (int64_t) (margin >> 20);
     plan["mmproj_mib"]     = mm_mib; // 0353
+    plan["lora_mib"]       = lora_bytes >> 20; // 0596
     plan["mmproj_ram"]     = (!p.mmproj.path.empty() && !p.mmproj_use_gpu) || mm_moved; // 0361: the picture reader reads from RAM
     plan["turbo"]          = turbo;
     if (slot_unified) {

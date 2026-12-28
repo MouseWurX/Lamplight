@@ -96,7 +96,12 @@ common_speculative_draft_params & common_speculative_get_draft_params(common_spe
 void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & prompt);
 
 // process the batch and update the internal state of the speculative context
-bool common_speculative_process(common_speculative * spec, const common_batch & batch);
+// Lamplight 0584: n_rest (optional): for each seq, how many prompt positions are still to be decoded after this batch. A drafter
+// that only reads the last positions (a sliding window in every layer) leaves out the rows that its first draft can't see
+bool common_speculative_process(common_speculative * spec, const common_batch & batch, const std::vector<int32_t> * n_rest = nullptr);
+
+// Lamplight 0584: whether a drafter here leaves out such rows (LLAMA_SPEC_PROMPT_SKIP=1)
+bool common_speculative_prompt_skip(const common_speculative * spec);
 
 // generate drafts for the sequences specified with `common_speculative_get_draft_params`
 void common_speculative_draft(common_speculative * spec);

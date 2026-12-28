@@ -204,9 +204,10 @@ struct vk_moe_vec_key {
     int32_t glu;        // >= 0 for MOE_GATE_UP
     bool bias;
     uint32_t ksplit;    // subgroups that split K for the same rows (MOE_GATE_UP)
+    bool q8;            // Lamplight 0582: 8-bit activations
 
     bool operator<(const vk_moe_vec_key & o) const {
-        return std::tie(type, K, sum_slots, glu, bias, ksplit) < std::tie(o.type, o.K, o.sum_slots, o.glu, o.bias, o.ksplit);
+        return std::tie(type, K, sum_slots, glu, bias, ksplit, q8) < std::tie(o.type, o.K, o.sum_slots, o.glu, o.bias, o.ksplit, o.q8);
     }
 };
 
@@ -333,10 +334,11 @@ struct vk_matmul_pipeline_key {
     ggml_type type_b;
     bool mul_mat_id;
     bool f16acc;
+    bool float_f32 = false; // Lamplight 0624: the whole product in 32 bits, for float weights
 
     bool operator<(const vk_matmul_pipeline_key & o) const {
-        return std::tie(type_a, type_b, mul_mat_id, f16acc)
-             < std::tie(o.type_a, o.type_b, o.mul_mat_id, o.f16acc);
+        return std::tie(type_a, type_b, mul_mat_id, f16acc, float_f32)
+             < std::tie(o.type_a, o.type_b, o.mul_mat_id, o.f16acc, o.float_f32);
     }
 };
 
@@ -945,6 +947,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_get_rows_fast[2][3][GGML_TYPE_COUNT];
     vk_pipeline pipeline_get_rows_back_f32;
     vk_pipeline pipeline_mul_mat_id_back[GGML_TYPE_COUNT]; // Lamplight 0406
+    vk_pipeline pipeline_add_gram_list, pipeline_add_gram; // Lamplight 0625
     vk_pipeline pipeline_acc_f32;
     vk_pipeline pipeline_set_f32;
 

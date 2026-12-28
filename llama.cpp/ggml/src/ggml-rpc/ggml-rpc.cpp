@@ -178,6 +178,7 @@ static constexpr int bob_wire_ops[] = {
     GGML_OP_SSM_CONV_BACK,          // 107, Lamplight 0400: linear-attention backward
     GGML_OP_SSM_SCAN_BACK,          // 108
     GGML_OP_GATED_DELTA_NET_BACK,   // 109
+    GGML_OP_ADD_GRAM,               // 110, Lamplight 0625: sums of x x^T of a matrix's inputs
 };
 static constexpr uint32_t BOB_WIRE_OP_COUNT = sizeof(bob_wire_ops) / sizeof(bob_wire_ops[0]);
 static constexpr bool bob_wire_covers_every_op() {
@@ -3733,7 +3734,8 @@ static void ggml_backend_rpc_device_event_synchronize(ggml_backend_dev_t dev, gg
 static bool ggml_backend_rpc_device_offload_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
     GGML_UNUSED(dev);
     static const bool on = getenv("GGML_RPC_TEST_OFFLOAD") && atoi(getenv("GGML_RPC_TEST_OFFLOAD")) != 0;
-    return on && op->op == GGML_OP_MUL_MAT_ID && op->ne[2] >= 32;
+    static const int moe_min_batch = getenv("GGML_MOE_OFFLOAD_MIN_BATCH") ? atoi(getenv("GGML_MOE_OFFLOAD_MIN_BATCH")) : 0; // Lamplight 0578
+    return on && op->op == GGML_OP_MUL_MAT_ID && op->ne[2] >= (moe_min_batch > 0 ? moe_min_batch : 32);
 }
 
 static const struct ggml_backend_device_i ggml_backend_rpc_device_i = {

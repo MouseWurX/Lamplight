@@ -10055,6 +10055,52 @@ struct test_sum_sqr_runs : public test_case {
     }
 };
 
+// Lamplight 0625: ggml_add_gram, onto sums that hold something already. n_mats 0: without picks
+struct test_add_gram : public test_case {
+    const int64_t n;
+    const int64_t n_x;    // rows of a token (0: one for each pick)
+    const int64_t n_tok;
+    const int n_mats;
+    const int n_used;
+    const int expert0;
+    const int n_sums;     // experts summed, from expert0 on
+    const bool skip;      // some picks below 0
+
+    std::string vars() override {
+        return VARS_TO_STR8(n, n_x, n_tok, n_mats, n_used, expert0, n_sums, skip);
+    }
+
+    double max_nmse_err() override {
+        return 1e-10;
+    }
+
+    test_add_gram(int64_t n, int64_t n_x, int64_t n_tok, int n_mats = 0, int n_used = 0, int expert0 = 0, int n_sums = 1, bool skip = false)
+        : n(n), n_x(n_x), n_tok(n_tok), n_mats(n_mats), n_used(n_used), expert0(expert0), n_sums(n_sums), skip(skip) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * ids = nullptr;
+        if (n_mats > 0) {
+            ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_mats, n_tok);
+            ggml_set_name(ids, "ids");
+            if (n_used != n_mats) {
+                ids = ggml_view_2d(ctx, ids, n_used, n_tok, ids->nb[1], 0);
+                ggml_set_name(ids, "view_of_ids");
+            }
+        }
+        ggml_tensor * x = ids ? ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n, n_x, n_tok) : ggml_new_tensor_4d(ctx, GGML_TYPE_F32, n, n_x, n_tok, 2);
+        ggml_set_name(x, "x");
+        ggml_tensor * sums = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n, n + 1, n_sums);
+        ggml_set_name(sums, "sums");
+        ggml_tensor * out = ggml_add_gram(ctx, x, ids, sums, expert0);
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        init_mul_mat_id_tensors(ctx, n_mats, skip);
+    }
+};
+
 // GGML_OP_MEAN
 struct test_mean : public test_case {
     const ggml_type type;
@@ -14879,6 +14925,15 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, { 11,  5,  6, 3 }, { 2, 0, 1, 3 })); // rotated dims, nb[0] != sizeof(float)
     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, {11, 5, 6, 3}, {0, 0, 0, 0}, true)); // sliced view (gaps)
     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, {11, 5, 6, 3}, {1, 0, 2, 3}, true)); // sliced + non-contiguous rows
+    // Lamplight 0625
+    test_cases.emplace_back(new test_add_gram(1, 1, 3));
+    test_cases.emplace_back(new test_add_gram(33, 5, 3));
+    test_cases.emplace_back(new test_add_gram(256, 40, 1));
+    test_cases.emplace_back(new test_add_gram(777, 9, 2));
+    test_cases.emplace_back(new test_add_gram(64,  1, 50, 16, 4, 0, 16));
+    test_cases.emplace_back(new test_add_gram(65,  4, 50, 16, 4, 0, 16));
+    test_cases.emplace_back(new test_add_gram(130, 4, 21, 32, 8, 5, 20, true));
+    test_cases.emplace_back(new test_add_gram(200, 1, 70, 128, 8, 64, 64));
     test_cases.emplace_back(new test_sum_sqr_runs({ 6001, 5, 1 }, 24));
     test_cases.emplace_back(new test_sum_sqr_runs({ 2048, 7, 3 }, 2048));
     test_cases.emplace_back(new test_sum_sqr_runs({ 2048, 600, 1 }, 128));
@@ -15899,6 +15954,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 // Test cases for performance evaluation: should be representative of real-world use cases
 static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     std::vector<std::unique_ptr<test_case>> test_cases;
+
+    // Lamplight 0585: what Qwen 4's memory search costs in a reading step of 512 words (4 heads of 128 against one key per 4 words
+    // of a 16K, 64K and 128K chat, then the 512 best), and its hyper-connection weights in rounds of 1 to 4 words
+    for (int64_t kv : {4096, 16384, 32768}) {
+        test_cases.emplace_back(new test_lightning_indexer(128, 4, kv, 512, 1, 1, GGML_TYPE_F16));
+        test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {kv, 512, 1, 1}, 512));
+    }
+    for (int64_t n : {1, 2, 4}) {
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 256, n, 8192, {1, 1}, {1, 1}));
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 8192, n, 256, {1, 1}, {1, 1}));
+    }
 
     // Lamplight 0139: NariQ coded linears against plain GGUF weights of about the same size, at Qwen3.8-27B's MLP shape
     // (5120 -> 17408 and back), one token (decode) to 512 (prefill); the speed bar is "not slower than the plain type"

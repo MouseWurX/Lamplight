@@ -17,7 +17,7 @@ if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.pa
 UP, DOWN = 'vk-moe-fuse: MOE_GATE_UP', 'vk-moe-fuse: MOE_DOWN_SUM'
 os.makedirs(WORK, exist_ok=True)
 os.environ.setdefault('GGML_VK_VISIBLE_DEVICES', '0')
-for k in ('GGML_VK_MOE_FUSE', 'GGML_VK_MOE_GATE_UP_TOKENS', 'GGML_VK_GRAPH_REPLAY'):
+for k in ('GGML_VK_SLOW_INT_DOT', 'GGML_VK_ROUNDS_Q8', 'GGML_VK_MOE_FUSE', 'GGML_VK_MOE_GATE_UP_TOKENS', 'GGML_VK_GRAPH_REPLAY'):
     os.environ.pop(k, None)
 
 fails = 0
@@ -105,6 +105,19 @@ if not os.path.exists(wide):
 wide_q = os.path.join(WORK, 'moe-wide-q4_0.gguf')
 if not os.path.exists(wide_q):
     subprocess.run([os.path.join(BIN, 'llama-quantize'), wide, wide_q, 'Q4_0'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+wide_iq = os.path.join(WORK, 'moe-wide-iq3_xxs.gguf')
+if not os.path.exists(wide_iq):
+    import numpy as np   # IQ3_XXS needs an importance file: one where every column counts the same
+    flat = os.path.join(WORK, 'flat-imatrix.gguf')
+    w = GGUFWriter(flat, 'imatrix'); w.add_type('imatrix')
+    w.add_array('imatrix.datasets', ['flat']); w.add_uint32('imatrix.chunk_count', 1); w.add_uint32('imatrix.chunk_size', 512)
+    for t in GGUFReader(wide).tensors:
+        if len(t.shape) >= 2 and t.name.endswith('.weight'):
+            n3 = int(t.shape[2]) if len(t.shape) > 2 else 1
+            w.add_tensor(t.name + '.in_sum2', np.ones((n3, int(t.shape[0])), np.float32))
+            w.add_tensor(t.name + '.counts', np.ones((n3, 1), np.float32))
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+    subprocess.run([os.path.join(BIN, 'llama-quantize'), '--imatrix', flat, wide, wide_iq, 'IQ3_XXS'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 run, longp = ns['run'], ns['longp']
 ON, BW = {'LLAMA_MOE_CACHE_IN_GRAPH': '1'}, {'LLAMA_MOE_CACHE_BORROW': '1'}
 small = dict(mib='24')
@@ -117,6 +130,17 @@ for what, brain, want in [('Mistral Nano 5, no gate', ns['brain'], (DOWN,)), ('Q
         check(f'expert cache, {what}, {name}: the kernels ran, the same words twice',
               off[0] == a[0] == b[0] == 0 and a[1] == b[1] and all(x in a[2] for x in want) and 'vk-moe-fuse' not in off[2],
               f'exit {off[0]} {a[0]} {b[0]}, repeat {a[1] == b[1]}, gate+up {UP in a[2]}, down {DOWN in a[2]}, words as key off: {a[1] == off[1]}')
+
+# Lamplight 0582: the same with 8-bit activations (GGML_VK_ROUNDS_Q8=1). A card without a fast integer dot needs GGML_VK_SLOW_INT_DOT=1
+os.environ['GGML_VK_SLOW_INT_DOT'] = '1'
+ns['brain'] = wide_iq
+Q8 = {**FUSE, 'GGML_VK_ROUNDS_Q8': '1'}
+for name, env, kw in [('the host plans the cache', {}, small), ('planned inside the graph', ON, small),
+                      ('borrowed reading (striped banks), then writing', {**BW, **ON}, big)]:
+    a, b, c = run({**env, **Q8}, **kw), run({**env, **Q8}, **kw), run({**env, 'GGML_VK_ROUNDS_Q8': '1'}, **kw)
+    check(f'8-bit activations, Qwen 3 MoE IQ3_XXS, {name}: the kernels ran, the same words twice',
+          a[0] == b[0] == c[0] == 0 and a[1] == b[1] and a[2].count('8-bit activations') == 2,
+          f'exit {a[0]} {b[0]} {c[0]}, repeat {a[1] == b[1]}, words as the separate kernels: {a[1] == c[1]}')
 
 print('all passed' if fails == 0 else f'{fails} failed')
 sys.exit(1 if fails else 0)

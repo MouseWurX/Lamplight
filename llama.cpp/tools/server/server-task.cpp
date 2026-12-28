@@ -1735,7 +1735,7 @@ json server_task_result_get_lora::to_json() {
     for (size_t i = 0; i < loras.size(); ++i) {
         auto & lora = loras[i];
         json entry = {
-            {"id",            i},
+            {"id",            lora.id},
             {"path",          lora.info.path},
             {"scale",         lora.info.scale},
             {"task_name",     lora.info.task_name},
@@ -2077,7 +2077,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     for (auto it = states.begin(); it != states.end(); ++it) {
         const int cur_lcp_len = it->prompt.tokens.get_common_prefix(prompt.tokens);
 
-        if (cur_lcp_len == (int) prompt.tokens.size()) {
+        if (cur_lcp_len == (int) prompt.tokens.size() && it->prompt.lora == prompt.lora) {
             SRV_TRC("%s", " - prompt is already in the cache, skipping\n");
             return nullptr;
         }
@@ -2103,7 +2103,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     for (auto it = states.begin(); it != states.end();) {
         const int len = it->prompt.tokens.get_common_prefix(prompt.tokens);
 
-        if (len == (int) it->prompt.tokens.size()) {
+        if (len == (int) it->prompt.tokens.size() && it->prompt.lora == prompt.lora) {
             SRV_TRC(" - removing obsolete cached prompt with length %d\n", len);
 
             it = drop(it); // Lamplight 0253: its file too
@@ -2151,6 +2151,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
         /*.prompt =*/ {
             /*.tokens      =*/ prompt.tokens.clone(),
             /*.checkpoints =*/ prompt.checkpoints,
+            /*.lora        =*/ prompt.lora,
         },
         /*.data   =*/ {
             /*.main =*/ std::move(state_data_tgt),
@@ -2165,10 +2166,13 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
 
 // upstream #28992 (Lamplight 0129): the search is its own step, so a slot picked by similarity can ask whether the
 // cache holds a better start for the new prompt
-std::list<server_prompt_cache_state>::iterator server_prompt_cache::find_better(const server_prompt & prompt, const server_tokens & tokens_new, int & lcp_best) {
-    lcp_best = prompt.tokens.get_common_prefix(tokens_new);
+std::list<server_prompt_cache_state>::iterator server_prompt_cache::find_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::string & lora, int & lcp_best) {
+    // Lamplight 0595: memory read with other LoRAs is worth nothing to this request
+    const bool usable = prompt.lora == lora;
 
-    float f_keep_best = prompt.tokens.size() > 0 ? float(lcp_best) / prompt.tokens.size() : -1.0f; // empty slot: any cache entry wins
+    lcp_best = usable ? prompt.tokens.get_common_prefix(tokens_new) : 0;
+
+    float f_keep_best = usable && prompt.tokens.size() > 0 ? float(lcp_best) / prompt.tokens.size() : -1.0f; // empty slot: any cache entry wins
     float f_sim_best  = float(lcp_best) / tokens_new.size();
 
     SRV_TRC(" - looking for better prompt, base f_keep = %.3f, f_sim = %.3f\n", f_keep_best, f_sim_best);
@@ -2177,6 +2181,10 @@ std::list<server_prompt_cache_state>::iterator server_prompt_cache::find_better(
 
     // find the most similar cached prompt, that would also preserve the most context
     for (auto it = states.begin(); it != states.end(); ++it) {
+        if (it->prompt.lora != lora) {
+            continue; // Lamplight 0595
+        }
+
         const int lcp_cur = it->prompt.tokens.get_common_prefix(tokens_new);
 
         const float f_keep_cur = float(lcp_cur) / it->prompt.tokens.size();
@@ -2201,21 +2209,21 @@ std::list<server_prompt_cache_state>::iterator server_prompt_cache::find_better(
     return it_best;
 }
 
-bool server_prompt_cache::has_better(const server_prompt & prompt, const server_tokens & tokens_new) {
+bool server_prompt_cache::has_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::string & lora) {
     int lcp = 0;
 
-    return find_better(prompt, tokens_new, lcp) != states.end();
+    return find_better(prompt, tokens_new, lora, lcp) != states.end();
 }
 
-bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot) {
+bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, const std::string & lora, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot) {
     int lcp_best = 0;
     replaced = false;
 
-    const auto it_best = find_better(prompt, tokens_new, lcp_best);
+    const auto it_best = find_better(prompt, tokens_new, lora, lcp_best);
 
     if (it_best != states.end() && !unspill(*it_best)) { // Lamplight 0253: back from disk first
         drop(it_best);
-        return load(prompt, tokens_new, ctx_tgt, ctx_dft, id_slot);
+        return load(prompt, tokens_new, lora, ctx_tgt, ctx_dft, id_slot);
     }
 
     if (it_best != states.end()) {
@@ -2264,6 +2272,20 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
     }
 
     return true;
+}
+
+int server_prompt_cache::drop_lora(uint64_t uid) {
+    const std::string mark = ";" + std::to_string(uid) + ":";
+    int n = 0;
+    for (auto it = states.begin(); it != states.end();) {
+        if (it->prompt.lora.find(mark) != std::string::npos) {
+            it = drop(it);
+            n++;
+        } else {
+            ++it;
+        }
+    }
+    return n;
 }
 
 void server_prompt_cache::update() {
