@@ -118,9 +118,11 @@ def odds(text, base, lora, env, save=False, scale=1):
     return dict(kld=float(kld[-1]), top=float(top[-1]), loss=loss)
 # The rule for a LoRA kernel that rounds differently, agreed with the Models project before the run. Every text must pass:
 # (0) a LoRA at strength 0 gives the odds of no LoRA; (1) mean KLD from the 32-bit result: new at most 1.1 times old; (2) loss on the
-# text: new no further above 32 bits than old, within the spread between pieces (one standard error of the difference); (3) the same
-# likeliest word as 32 bits at least as often as old, within 0.5 points; (4) the rule only counts if a nudge in the last bits (the LoRA
-# at a 1,000th or a 10,000th of its strength) moves the odds at least half as far as new is from 32 bits. If not, 2% of the LoRA's own effect holds.
+# text: new no further above 32 bits than old, within one standard error of the paired differences (new - old on the same piece); (3) the
+# same likeliest word as 32 bits at least as often as old, within 0.5 points; (4) the rule only counts if a nudge in the last bits, the
+# LoRA at a 10,000th of its strength, moves the odds at least half as far as new is from 32 bits. If not, new against old must stay under
+# 2% of the LoRA's own effect, and the cause must be found. If a 1,000th moves them clearly further (over 1.5 times) than a 10,000th,
+# something besides rounding is in the nudge: the text is OPEN, not passed.
 for text in map(os.path.abspath, A.kld):
     F32 = {'GGML_FLOAT_MUL_F32': '1'}; f = os.path.join(WORK, 'odds.kld'); K = {}; title = os.path.basename(text); full = F['all']
     for base, lora, env, rows in (('32-bit', full, F32, [('old', full, OFF, 1), ('new', full, {}, 1), ('no LoRA', None, {}, 1)]),
@@ -131,14 +133,15 @@ for text in map(os.path.abspath, A.kld):
             if k: print(f"  odds, {title}, against {base:7} {name:10} mean KLD {k['kld']:.6f} | loss {sum(k['loss'])/max(len(k['loss']), 1):+.5f} over {len(k['loss'])} pieces | same top word {k['top']:.2f}%", flush=True)
         os.remove(f)
     if len(K) != 6 or not all(K.values()) or len({len(k['loss']) for k in K.values()}) != 1 or len(K['old']['loss']) != int(A.chunks): check(f'odds, {title}: every row ran', False); continue
-    old, new, zero = K['old'], K['new'], K['no LoRAstrength 0']; nudge = max(K['no LoRAnudge 1e-4']['kld'], K['no LoRAnudge 1e-3']['kld'])
+    old, new, zero = K['old'], K['new'], K['no LoRAstrength 0']; nudge, nudge3 = K['no LoRAnudge 1e-4']['kld'], K['no LoRAnudge 1e-3']['kld']
     d = np.array(new['loss']) - np.array(old['loss']); spread = float(d.std(ddof=1) / len(d) ** 0.5) if len(d) > 1 else 0.0
     check(f'odds, {title}: strength 0 is no LoRA at all', abs(zero['kld']) < 1e-6 and zero['top'] == 100)
     check(f"odds, {title}: KLD from 32 bits, new {new['kld']:.6f}, old {old['kld']:.6f} (at most 1.1 times)", new['kld'] <= 1.1 * old['kld'] + 1e-6)
-    check(f'odds, {title}: loss, new minus old {d.mean():+.5f} (spread {spread:.5f})', d.mean() <= spread + 1e-5)
+    check(f'odds, {title}: loss, new minus old {d.mean():+.5f} (one standard error of the paired differences {spread:.5f})', d.mean() <= spread + 1e-5)
     check(f"odds, {title}: same top word as 32 bits, new {new['top']:.2f}%, old {old['top']:.2f}% (within 0.5 points)", new['top'] >= old['top'] - 0.5)
-    small = new['kld'] < 0.02 * K['no LoRA']['kld']
-    check(f"odds, {title}: a nudge in the last bits moves this brain {nudge:.6f}, new is {new['kld']:.6f} from 32 bits (the LoRA itself {K['no LoRA']['kld']:.6f})", small or nudge >= 0.5 * new['kld'])
+    check(f"odds, {title}: a 10,000th of the LoRA moves this brain {nudge:.6f}, at least half of the {new['kld']:.6f} between new and 32 bits (the LoRA itself {K['no LoRA']['kld']:.6f})", nudge >= 0.5 * new['kld'])
+    if nudge3 > 1.5 * nudge + 1e-6: check(f'odds, {title}: OPEN, a 1,000th moves it {nudge3:.6f}, clearly more than a 10,000th: not only rounding', False)
+    else: print(f'  INFO odds, {title}: a 1,000th moves it {nudge3:.6f}', flush=True)
 need = [n for n in ('none', 'all-old', 'all-new') if n in words and not words[n]]
 check('the main rows ran', not need)
 print('ALL PASS' if not fails else f'{fails} FAILED'); sys.exit(1 if fails else 0)
