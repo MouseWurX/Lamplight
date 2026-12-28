@@ -269,6 +269,15 @@ try:
         check('CUDA, own reading step, LLAMA_GUPPI_SCRATCH_LEND_ARCHS=all: the reading memory is lent (0513)', ln(pll), pll.get('notes'))
         check('CUDA, a brain not card-tested, or LLAMA_GUPPI_SCRATCH_LEND=0, or borrowed reading: not lent (0513)', not ln(pla) and not ln(pln) and not ln(plb), plb.get('notes'))
         check('not CUDA: not lent (0513)', not ln(home_at[1]), home_at[1].get('notes'))
+        # 0606: the look-ahead on CUDA for the card-tested brain (nemochonk); LLAMA_GUPPI_LOOKAHEAD_ARCHS widens it, =0 is off
+        la = lambda pl: [n for n in pl.get('notes', []) if n.startswith('LLAMA_MOE_LOOKAHEAD=')]
+        lk = {**cu, 'LLAMA_GUPPI_LOOKAHEAD_ARCHS': 'all', 'LLAMA_GUPPI_IN_GRAPH': '0'}
+        pls, _ = plan_at(home_at[0], lk)
+        plt, _ = plan_at(home_at[0], {**lk, 'LLAMA_GUPPI_LOOKAHEAD': '0'})
+        plu, _ = plan_at(home_at[0], {**lk, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'})
+        plx, _ = plan_at(home_at[0], {**lk, 'LLAMA_GUPPI_LOOKAHEAD': '3'})
+        check('CUDA, LLAMA_GUPPI_LOOKAHEAD_ARCHS=all: the look-ahead is on, =3 sends up to 3 (0606)', la(pls) and la(plx) and la(plx)[0].startswith('LLAMA_MOE_LOOKAHEAD=3:'), (pls.get('notes'), la(plx)))
+        check('a brain not card-tested, LLAMA_GUPPI_LOOKAHEAD=0, or Vulkan: no look-ahead (0606)', not la(pld) and not la(plt) and not la(plu), (la(pld), la(plt), la(plu)))
         # 0514: Vulkan too, for its own card-tested brain (hy_v4_flash)
         lv = {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_MOE_CACHE_BORROW': '0'}  # the rpc stand-in can borrow, Vulkan can't by default
         plv, _ = plan_at(home_at[0], {**lv, 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'qwen3moe'})

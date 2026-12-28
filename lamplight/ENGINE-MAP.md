@@ -1970,6 +1970,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Key:** `LLAMA_GUPPI_FOCUS=1` with `LLAMA_GUPPI_TURBO=1` ; since 0532 Turbo alone is enough on CUDA, since 0541 on Vulkan too, `LLAMA_GUPPI_FOCUS=0` off. **Words:** changed.
 - **Tests:** `lamplight/tests/guppi.py` 0528 and 0532 rows.
 
+### 0618-nano-mtp-rollback: the rollback keeps the state at the end of each word for Nano's 3 updates per word
+- **Where:** `src/models/delta-net-base.cpp` `build_recurrent_attn` (`steps_per_token`, `K_op`, the snapshot view's stride `r * state_size_per_snap`); `src/models/models.h` its declaration; `src/models/nemochonk.cpp` `build_gdp` passes `r`.
+- **Key:** none (a fix). `LLAMA_RS_REPLAY=1` (0130) was already right and is untouched.
+- **Words:** MTP on Nano = plain.
+- **Re-check on rebase:** upstream's snapshot rollback in `build_recurrent_attn` (slot 0 = newest update) and any other brain that feeds several updates per word to it.
+- **Tests:** `lamplight/tests/nano-mtp-rollback.py <checkout>` (`LT_DEV=Vulkan0` for Vulkan).
+
 ### 0504-cuda-top-k-ties: a top-k of one or two rows is the same run to run on CUDA
 - **Where:** `ggml/src/ggml-cuda/top-k.cu` `ggml_cuda_op_top_k` (`cub_top_k`; the `bitonic_short` test and the radix call before `top_k_cub`).
 - **Key:** `GGML_CUDA_TOP_K_CUB=1` takes CUB's DeviceTopK again.
@@ -3056,6 +3063,30 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** any new N-dependent choice in `ggml_vk_flash_attn` or `ggml_vk_should_use_mmvq`; matrix-vector shaders whose per-thread split depends on NUM_COLS (run `test-round-rows Vulkan0 --exact`).
 - **Tests:** `test-round-rows Vulkan0 --exact` (fails on any differing bit); `test-backend-ops` with the key on.
 
+### 0624-float-mul-f32: products of float weights in 32 bits, for measuring (`GGML_FLOAT_MUL_F32=1`)
+
+- **CUDA:** `ggml-cuda/common.cuh` `ggml_cuda_float_mul_f32` (the key) and `cublas_handle` (no TF32); `mmf.cu` `ggml_cuda_should_use_mmf` says no; `ggml-cuda.cu` `ggml_cuda_mul_mat_cublas` (compute type) and `ggml_cuda_mul_mat_id` (`type_src1_sorted`); `mmvf.cu` (accumulation type, twice); `solve_tri.cu` sets the math mode back.
+- **Vulkan:** `ggml-vulkan.cpp` `ggml_vk_float_mul_f32` (the key), the block ahead of the tile selectors in `ggml_vk_load_shaders`, `ggml_vk_float_f32_pipelines`, `f32_map` in `ggml_vk_mul_mat_q_f16` and `ggml_vk_mul_mat_id_q_f16`; `ggml-vulkan-types.h` `vk_matmul_pipeline_key::float_f32`; shaders `matmul_bf16_f32_fp32` and `matmul_id_bf16_f32_fp32` (`vulkan-shaders-gen.cpp`), `B_TO_FLOAT_TYPE` in `mul_mm_funcs.glsl`.
+- **Off:** every path is as before.
+- **Re-check on rebase:** a new CUDA float kernel or a new caller of `ggml_cuda_should_use_mmf`; `ggml_cuda_mul_mat_id_needs_sync` must agree with `ggml_cuda_mul_mat_id` (both ask `ggml_cuda_should_use_mmf`); new uses of `f16_type` or of the staged input's size in the two Vulkan functions.
+- **Test:** `lamplight/tests/float-mul-f32.py`, `float-mul-f32-step.cpp`.
+
+### 0625-input-sums-op: sums of x x^T of what a matrix reads, beside the graph (`llama_set_input_sums`, `ggml_add_gram`)
+
+- **ggml:** `GGML_OP_ADD_GRAM` at the END of the op list (`ggml.h`, `ggml.c`; RPC wire number 110 in `ggml-rpc.cpp`, `ggml-rpc.h`). src[0] = x, src[1] = picks or none, op_params[0] = the first expert of these sums; the result is a view of the sums [n, n + 1, experts]. Lower triangle only; the last row's first number is the row count, a u32.
+- **Kernels:** `ggml-cpu/ops.cpp` `ggml_compute_forward_add_gram`; `ggml-cuda/add-gram.{cu,cuh}`; `vulkan-shaders/add_gram.comp` (`ADD_GRAM_LIST` = the first pass) with `ggml_vk_add_gram` in `ggml-vulkan.cpp`. Card kernels: pass one lists each expert's rows (at most one a token, so a token's picks must differ), pass two makes tiles of 32 x 32.
+- **Engine:** `include/llama.h` `llama_input_sum`, `llama_set_input_sums`; `src/llama-context.cpp` `set_input_sums` (also `graph_max_nodes`); `src/llama-cparams.h` `input_sums`, `input_sums_gen` (graph reuse); `src/llama-graph.cpp` `llm_graph_result::place_input_sums`, called last in `llama_model::build_graph`: finds the listed weights by name in `MUL_MAT` and `MUL_MAT_ID` nodes, so no architecture needs code. `picks_end` (set in `build_moe_ffn`): a node that reads picks waits for the end of the router's merged kernel.
+- **Off:** `cparams.input_sums` is null and nothing is added.
+- **Limits:** other backends don't know the op. Weights read through the MoE cache go by the cache's names and slots, so they are not found.
+- **Re-check on rebase:** new ops upstream go before ours in the wire list (`bob_wire_ops`), `GGML_OP_COUNT` asserts; what 0551 says about nodes that only watch.
+- **Tests:** `test-backend-ops -o ADD_GRAM`; 0626's.
+
+### 0626-input-sums-tool: `llama-input-sums` writes those sums for a text (lab only)
+
+- **Where:** new `tools/input-sums/`; `tools/CMakeLists.txt`; in the downloads: `.github/workflows/lamplight.yml`, `lamplight/ci/linux-build.sh` (as 0566).
+- **How:** the first step runs under an eval callback that stops at nothing (`on_node`): it notes which weights are read, which of them read the same input, and where that input lies. `sums_piece` = some experts of one input, at most 1 GiB; each pass takes as many as there is room for. `biggest_layer` makes `-fit` leave room before the brain loads. `probe_rows`: the first step asks for one output, so inputs with fewer rows belong to layers that need all outputs.
+- **Tests:** `lamplight/tests/input-sums.py`, `input-sums-step.cpp` (`compare` sets two runs side by side).
+
 ### 0552-cuda-exact-rounds: a row's result does not depend on its round on NVIDIA cards (`GGML_CUDA_EXACT_ROUNDS=1`)
 - **Where:** `ggml/src/ggml-cuda/common.cuh` (`ggml_cuda_exact_rounds`, `_products`, `_unfuse`, `GGML_CUDA_EXACT_MAX_ROWS`, `exact_paused`); `fattn-common.cuh` (`ggml_cuda_fattn_exact_rounds`, `exact_split`: 256 K/V positions a block) and `fattn.cu` (kernel and tile choice); `ggml-cuda.cu` (`ggml_cuda_exact_unfused` in every matrix-product fusion check and before 0434's groups, the row split at the top of `ggml_cuda_mul_mat` after the FLYX branch, `ggml_cuda_exact_ids_split` in `ggml_cuda_mul_mat_id` and `_needs_sync`, `ggml_backend_cuda_set_exact_rounds`); `mmvq.cu` `ggml_cuda_mmvq_exact_cols`; `src/llama-context.cpp` (a guesser's context pauses it); `src/llama-model-loader.cpp` (`g_head_may_pack`: the target's head may go in the FLYX buffer); `common/speculative.cpp` (`spec_exact_rows_cap`, 15 guesses).
 - **Key:** `GGML_CUDA_EXACT_ROUNDS=1`; parts: `GGML_CUDA_EXACT_PRODUCTS=0`, `GGML_CUDA_EXACT_UNFUSE=0`. Best with 0232 and 0233.
@@ -3350,6 +3381,8 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **0493-hy4-bench-ref:** `UP_REF` in `pod-bench.sh` is a whole commit id, and row `gc`; no engine change.
 - **0521-hy4-lend-off-rows:** rows `g0` and `v0` in `pod-bench.sh`, compared in `summarize.py` (`SAME`, `MUST`); no engine change.
 - **0539-hy4-lookahead (kit):** rows `l3`, `l5`, `l8`, `ld`, `lv`, `pl`; engine side: `moe_router_inp` (`llama-graph.h`), set in `build_latent_moe` (`models/hy-v4-flash.cpp`), read by the guess in `build_moe_ffn`; in `llama-moe-cache.cpp` `layer::guessed`, `la_next`, `la_ok`, and `la_drain()` in `sl_begin`, `sl_end`, `sl_lose`. **Re-check on rebase:** any brain that passes `probs_in` to `build_moe_ffn` needs `moe_router_inp` for a look-ahead.
+- **0605-nano-lookahead:** `build_guess_inp` in `models/nemochonk.cpp` (declared in `models/models.h`), its result in `moe_router_inp` around `build_moe` in `build_trunk` (not the MTP layer); `router_bias_on_logits` in the guess block of `build_moe_ffn`. **Re-check on rebase:** upstream changes to the order of `hc_attn_write`, `hc_ffn_mix` and `hc_moe_read`.
+- **0606-guppi-lookahead:** `tools/server/server-guppi.cpp`, the block after 0351's route ahead (after 0366's in-graph choice, which it must follow). **Re-check on rebase:** ours only.
 - **0538-hy4-profile:** rows `ga`, `vf` (`run`) and `pg`, `pa`, `pu` (`prof`, `nsys_get`) in `pod-bench.sh`; `kernels.py` reads the nsys sqlite file; `PROFILE` in `summarize.py`; no engine change.
 - **0510-hy4-bench-control:** row `ks` runs `hy4-flash.py` with `HY4_CONTROL=256` and llama.cpp as both builds; it leaves `control.json` in the kit's work folder, which rows `kc` and `kv` read.
 - **0512-moe-scratch-alias:** rows `vi`, `vg` next to `v2`, to find which part hangs the card there.
