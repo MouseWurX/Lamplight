@@ -139,6 +139,7 @@ struct llama_context {
     void set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data);
     void set_eval_callback(ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data);
     bool set_eval_tap(uint32_t what);
+    void set_input_sums(const llama_input_sum * list, size_t n); // Lamplight 0625
     int64_t get_eval_tap_hidden() const;
     void sched_set_eval(); // the callback and the tap of cparams, on the scheduler of now
     void set_keep_expert_ids(bool keep);
@@ -635,6 +636,7 @@ private:
     std::vector<float> vals_out;               // what get_kept_trace_values last gave
     std::vector<std::array<int32_t, 2>> trace_shape; // per layer, the values it has for a token and the groups they are cut into
     void keep_trace_use(int32_t what);
+    std::vector<llama_input_sum_entry> input_sums; // Lamplight 0625: what cparams.input_sums points to
     bool keep_make(ids_keep_state & st, const std::vector<int32_t> & need, const std::vector<size_t> & scratch, enum ggml_type type, const char * name);
     bool ids_keep_ensure();                    // (re)make the kept tensors when missing or too small
     void ids_keep_room(uint32_t n_tokens);     // sort what is queued first if the stages can't take n_tokens more

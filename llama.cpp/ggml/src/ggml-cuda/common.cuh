@@ -70,6 +70,13 @@ static inline bool ggml_cuda_exact_unfuse() {
     return on && ggml_cuda_exact_products();
 }
 
+// Lamplight 0624 (GGML_FLOAT_MUL_F32=1): products of float weights (F32, F16, BF16) keep weights and inputs in 32 bits, experts
+// too: no MMF (it rounds the inputs to the weight's type, F32 to TF32), no TF32 in cuBLAS, F32 accumulation in MMVF
+static inline bool ggml_cuda_float_mul_f32() {
+    static const bool on = [] { const char * e = getenv("GGML_FLOAT_MUL_F32"); return e != nullptr && atoi(e) != 0; }();
+    return on;
+}
+
 #define STRINGIZE_IMPL(...) #__VA_ARGS__
 #define STRINGIZE(...) STRINGIZE_IMPL(__VA_ARGS__)
 
@@ -1558,7 +1565,8 @@ struct ggml_backend_cuda_context {
         if (cublas_handles[device][curr_stream_no] == nullptr) {
             ggml_cuda_set_device(device);
             CUBLAS_CHECK(cublasCreate(&cublas_handles[device][curr_stream_no]));
-            CUBLAS_CHECK(cublasSetMathMode(cublas_handles[device][curr_stream_no], CUBLAS_TF32_TENSOR_OP_MATH));
+            CUBLAS_CHECK(cublasSetMathMode(cublas_handles[device][curr_stream_no],
+                ggml_cuda_float_mul_f32() ? CUBLAS_DEFAULT_MATH : CUBLAS_TF32_TENSOR_OP_MATH));
             CUBLAS_CHECK(cublasSetStream(cublas_handles[device][curr_stream_no], stream()));
 #if (defined(GGML_USE_HIP) && HIP_VERSION >= 70000000) || (!defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && (CUBLAS_VER_MAJOR > 11 || (CUBLAS_VER_MAJOR == 11 && CUBLAS_VER_MINOR >= 2)))
             if (cublas_workspace_sizes[device] == 0) {

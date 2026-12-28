@@ -247,7 +247,9 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
         if (l.ffn_norm) {
             cur = read(l.hc_ffn_read, l.ffn_norm, il);
             if (shortcut) {
+                moe_router_inp = build_guess_inp(streams, il);
                 cur = build_moe(cur, shortcut, il);
+                moe_router_inp = nullptr;
             } else {
                 cur = build_ffn(cur,
                         l.ffn_up,   nullptr, nullptr,
@@ -328,6 +330,19 @@ void llama_model_nemochonk::graph::build_route_ahead(ggml_tensor * routed, int i
     ggml_backend_sched_set_tensor_backend(sched, ahead, moe_cache->backend(il));
     cb(ahead, "ffn_moe_route_ahead", il);
     ggml_build_forward_expand(gf, ahead);
+}
+
+// Lamplight 0605 (LLAMA_MOE_LOOKAHEAD=M, 0041): what the next layer's router is tried on, to guess its experts while this
+// layer computes. The next layer routes from its own reading of the streams, so the guess is that reading of the streams as
+// they will be but for this layer's own answer, which isn't known yet. Only for the guess, so the words are the same.
+ggml_tensor * llama_model_nemochonk::graph::build_guess_inp(ggml_tensor * streams, int il) {
+    const int32_t il_next = moe_cache && moe_cache->get_guess_depth(0) > 0 ? moe_cache->guess_target(il, 0) : -1;
+    if (il_next < 0 || !model.layers[il_next].hc_moe_read) {
+        return nullptr;
+    }
+    const auto & next = model.layers[il_next];
+    auto * sum = build_lora_mm(next.hc_moe_read, build_lora_mm(model.layers[il].hc_ffn_mix, streams));
+    return build_norm(ggml_reshape_2d(ctx0, sum, n_embd, n_tokens), next.ffn_pre_exp_norm, nullptr, LLM_NORM_RMS, il_next);
 }
 
 ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * routed, int il) {
@@ -432,7 +447,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp, 
             ggml_reshape_4d(ctx0, k,     d, h, t*r, s),
             ggml_reshape_4d(ctx0, value, d, h, t*r, s),
             ggml_reshape_4d(ctx0, g,     1, h, t*r, s),
-            ggml_reshape_4d(ctx0, beta,  1, h, t*r, s), state, il);
+            ggml_reshape_4d(ctx0, beta,  1, h, t*r, s), state, il, r);
     out = ggml_view_3d(ctx0, out, v, h, n_tokens, out->nb[1], r*out->nb[2], (r - 1)*out->nb[2]);
     out = ggml_cont_2d(ctx0, out, v*h, n_tokens);
     out = ggml_mul(ctx0, out, ggml_silu(ctx0, build_lora_mm(l.wg, x)));

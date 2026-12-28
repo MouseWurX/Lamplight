@@ -13,6 +13,7 @@
 #include <set>
 #include <functional>
 #include <map>
+#include <unordered_map>
 
 struct ggml_cgraph;
 struct ggml_context;
@@ -276,8 +277,11 @@ public:
 // for the output tokens ([1, n_outputs])
 class llm_graph_input_gate_latch : public llm_graph_input_i {
 public:
-    llm_graph_input_gate_latch(const llama_adapter_cvec * cvec, uint32_t n_tokens, uint32_t n_outputs) :
-        cvec(cvec), n_tokens(n_tokens), n_outputs(n_outputs) {}
+    llm_graph_input_gate_latch(const llama_adapter_cvec * cvec, uint32_t n_tokens, uint32_t n_outputs, int32_t lstate) :
+        cvec(cvec), n_tokens(n_tokens), n_outputs(n_outputs), lstate(lstate) {}
+
+    // Lamplight 0580: 0 no token of the ubatch latched, 1 some, 2 all (the graph differs, so it is kept for reuse)
+    static int32_t state_of(const llama_adapter_cvec * cvec, const llama_ubatch & ub);
     virtual ~llm_graph_input_gate_latch() = default;
 
     void set_input(const llama_ubatch * ubatch) override;
@@ -290,6 +294,7 @@ public:
     const llama_adapter_cvec * cvec;
     const uint32_t n_tokens;
     const uint32_t n_outputs;
+    const int32_t  lstate;
 };
 
 class llm_graph_input_mean : public llm_graph_input_i {
@@ -1054,6 +1059,7 @@ struct llm_graph_params {
             cparams.keep_expert_ids         == other.cparams.keep_expert_ids         &&
             cparams.keep_trace              == other.cparams.keep_trace              && // Lamplight 0551
             cparams.expert_ids_keep_gen     == other.cparams.expert_ids_keep_gen     &&
+            cparams.input_sums_gen          == other.cparams.input_sums_gen          && // Lamplight 0625
             cparams.expert_used_gen         == other.cparams.expert_used_gen         &&
             cparams.moe_focus_measure       == other.cparams.moe_focus_measure       && // Lamplight 0527
             cparams.moe_focus_stop          == other.cparams.moe_focus_stop          &&
@@ -1143,6 +1149,8 @@ public:
     std::vector<std::array<int32_t, 3>> trace_shape; // a layer cut into groups: {layer, width, groups}
     std::vector<std::pair<int32_t, ggml_tensor *>> trace_nodes; // {layer, node} of what works them out: joined to the graph when it is built
     void place_trace_nodes();
+    std::unordered_map<const ggml_tensor *, ggml_tensor *> picks_end; // Lamplight 0625: the last node of the router that made these picks
+    void place_input_sums(const std::vector<llama_input_sum_entry> & list);
 
     void set_params(const llm_graph_params & params);
 

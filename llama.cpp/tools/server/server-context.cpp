@@ -6598,7 +6598,9 @@ private:
                     }
                 }
             }
-            // Lamplight 0440: "cut": "above" (default: the lean above t) or "whole" (the whole lean once c > t)
+            // Lamplight 0440: "cut": "above" (the lean above t) or "whole" (the whole lean once c > t). Lamplight 0641:
+            // left out, a gated dial takes "latch" (Models, handoffs #104); with no thresholds that is 0329's gate
+            latch = gated;
             if (body.contains("cut")) {
                 if (body.at("cut") != "above" && body.at("cut") != "whole" && body.at("cut") != "latch") {
                     return "\"cut\" is \"above\" (the lean above the threshold), \"whole\" (the whole lean) or "
@@ -6684,6 +6686,9 @@ private:
                 {"thresholds", t_list.empty() ? json(0.0f) : json(t_list)},
                 {"thresholds_from", t_from},
                 {"cut",       latch ? "latch" : whole ? "whole" : "above"},
+                // Lamplight 0641: what the dial really does: latch, or 0329's gate on every reply when latch has no
+                // thresholds to decide with, or above/whole, or every row when the gate is off
+                {"cut_in_use", !gated ? "ungated" : latch ? (t_from == "none" ? "gate" : "latch") : whole ? "whole" : "above"},
                 {"n_layer",   n_layer},
                 {"places",    places},
             };
@@ -9055,9 +9060,19 @@ private:
             tree_rounds_settle(off);
         }
         if (spec) {
+            // Lamplight 0584: the prompt positions of each slot that come after this batch
+            std::vector<int32_t> n_rest;
+            if (common_speculative_prompt_skip(spec.get())) {
+                n_rest.assign(slots.size(), 0);
+                for (const auto & slot : slots) {
+                    if (slot.state == SLOT_STATE_PROCESSING_PROMPT && slot.task) {
+                        n_rest[slot.id] = std::max<int32_t>(0, slot.task->tokens.pos_next() - slot.prompt.tokens.pos_next());
+                    }
+                }
+            }
             bool ok = true;
             queue_tasks.yield_to_queue([&]() {
-                ok = common_speculative_process(spec.get(), batch.view);
+                ok = common_speculative_process(spec.get(), batch.view, n_rest.empty() ? nullptr : &n_rest);
             });
 
             if (!ok) {

@@ -1285,6 +1285,17 @@ extern "C" {
     // Returns false when there is no room for it; the context then keeps nothing.
     LLAMA_API bool llama_set_keep_trace(struct llama_context * ctx, enum llama_keep_trace what);
 
+    // Lamplight 0625 input-sums: while the context runs, every product with one of these weights also adds x x^T of each
+    // input row x to its sums (ggml_add_gram: [n_in, n_in + 1, n_expert] f32, the caller's own memory, on any device). The
+    // sums are worked out beside the graph, so they take no copies out. Weights that read the same input need one entry.
+    // Experts expert0 .. expert0 + sums->ne[2] - 1 only, so one weight may have several entries. n = 0 turns it off.
+    struct llama_input_sum {
+        const char         * weight; // the tensor's name, as in blk.0.ffn_down.weight
+        struct ggml_tensor * sums;
+        int32_t              expert0;
+    };
+    LLAMA_API void llama_set_input_sums(struct llama_context * ctx, const struct llama_input_sum * list, size_t n);
+
     // The picks (experts, neuron groups or heads, busiest first) are read with llama_get_kept_expert_ids. This gives the
     // numbers that go with them: with MASS k for each token, in the order of its picks; with NEURONS and HEADS one for each
     // token, the mean square of the whole layer. Returns the number of tokens: 0 where the brain has no such numbers.

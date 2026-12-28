@@ -2431,6 +2431,18 @@ bool llama_context::set_eval_tap(uint32_t what) {
     return true;
 }
 
+// Lamplight 0625 input-sums
+void llama_context::set_input_sums(const llama_input_sum * list, size_t n) {
+    synchronize();
+    input_sums.clear();
+    for (size_t i = 0; i < n; i++) {
+        input_sums.push_back({ list[i].weight, list[i].sums, list[i].expert0 });
+    }
+    cparams.input_sums = n > 0 ? &input_sums : nullptr;
+    cparams.input_sums_gen++;
+    sched_need_reserve = true;
+}
+
 int64_t llama_context::get_eval_tap_hidden() const {
     return sched ? ggml_backend_sched_get_eval_tap_hidden(sched.get()) : 0;
 }
@@ -5669,6 +5681,10 @@ void llama_context::output_reorder() {
 //
 
 uint32_t llama_context::graph_max_nodes() const {
+    if (cparams.input_sums != nullptr) {
+        // Lamplight 0625: a loop may read a weight a few times over
+        return graph_max_nodes_plain() + 8u*(uint32_t) cparams.input_sums->size();
+    }
     if (cparams.keep_trace > LLAMA_KEEP_TRACE_EXPERTS) {
         // Lamplight 0551: the nodes that work the numbers out
         return graph_max_nodes_plain() + 16u*model.hparams.n_layer();
@@ -8864,6 +8880,10 @@ void llama_set_keep_expert_ids(llama_context * ctx, bool keep) {
 
 bool llama_set_keep_trace(llama_context * ctx, enum llama_keep_trace what) {
     return ctx->set_keep_trace(what);
+}
+
+void llama_set_input_sums(llama_context * ctx, const llama_input_sum * list, size_t n) {
+    ctx->set_input_sums(list, n);
 }
 
 int32_t llama_get_kept_trace_values(llama_context * ctx, int32_t il, const float ** values, int32_t * k) {

@@ -614,7 +614,20 @@ void llm_graph_input_gate_latch::set_input(const llama_ubatch * ubatch) {
 }
 
 bool llm_graph_input_gate_latch::can_reuse(const llm_graph_params & params) {
-    return n_tokens == params.ubatch.n_tokens && n_outputs == params.n_outputs;
+    return n_tokens == params.ubatch.n_tokens && n_outputs == params.n_outputs && lstate == state_of(cvec, params.ubatch);
+}
+
+int32_t llm_graph_input_gate_latch::state_of(const llama_adapter_cvec * cvec, const llama_ubatch & ub) {
+    bool any = false, all = ub.n_tokens > 0;
+    for (uint32_t i = 0; i < ub.n_tokens; ++i) {
+        bool on = false;
+        for (int32_t j = 0; j < ub.n_seq_id[i]; ++j) {
+            on = on || cvec->gate_seq_latched(ub.seq_id[i][j]);
+        }
+        any = any || on;
+        all = all && on;
+    }
+    return all ? 2 : any ? 1 : 0;
 }
 
 bool llm_graph_input_out_ids::can_reuse(const llm_graph_params & params) {
@@ -2065,6 +2078,7 @@ void llm_graph_result::reset() {
     vals_kept.clear();
     trace_shape.clear();
     trace_nodes.clear();
+    picks_end.clear();
     hdmd_inputs.clear();
 
     const size_t meta_size = ggml_tensor_overhead()*max_nodes + ggml_graph_overhead_custom(max_nodes, false);
@@ -2469,6 +2483,41 @@ void llm_graph_result::place_trace_nodes() {
     ggml_graph_place_aside(gf);
 }
 
+// Lamplight 0625 (llama_set_input_sums): behind each input that a listed weight reads, a node that adds x x^T of its rows to
+// the weight's sums. They only watch, as the trace's nodes do: memory of their own, and unseen when the backends reorder
+void llm_graph_result::place_input_sums(const std::vector<llama_input_sum_entry> & list) {
+    const int n_main = ggml_graph_n_nodes(gf);
+    std::vector<ggml_tensor *> adds;
+    for (int i = 0; i < n_main; i++) {
+        ggml_tensor * t = ggml_graph_node(gf, i);
+        if ((t->op != GGML_OP_MUL_MAT && t->op != GGML_OP_MUL_MAT_ID) || (t->flags & GGML_TENSOR_FLAG_ASIDE)) {
+            continue;
+        }
+        const ggml_tensor * w = t->src[0];
+        ggml_tensor * x   = t->src[1];
+        ggml_tensor * ids = t->op == GGML_OP_MUL_MAT_ID ? t->src[2] : nullptr;
+        for (const auto & e : list) {
+            if (e.weight != w->name || x->type != GGML_TYPE_F32 || e.sums->ne[0] != x->ne[0] || (ids == nullptr && e.sums->ne[2] != 1)) {
+                continue;
+            }
+            ggml_tensor * add = ggml_add_gram(ctx_compute.get(), x, ids, e.sums, e.expert0);
+            const auto end = ids ? picks_end.find(ids) : picks_end.end();
+            if (end != picks_end.end()) {
+                add->src[2] = end->second; // not read: the picks may lie inside a merged kernel that ends here
+            }
+            ggml_format_name(add, "input_sums-%s", w->name);
+            adds.push_back(add);
+        }
+    }
+    for (ggml_tensor * add : adds) {
+        ggml_build_forward_expand(gf, add);
+    }
+    for (int i = n_main; i < ggml_graph_n_nodes(gf); i++) {
+        ggml_graph_node(gf, i)->flags |= GGML_TENSOR_FLAG_ASIDE;
+    }
+    ggml_graph_place_aside(gf);
+}
+
 // the hidden neurons of a feed-forward block without experts, after the activation and before the down projection
 void llm_graph_context::build_trace_neurons(ggml_tensor * x, int il) const {
     if (cparams.keep_trace == LLAMA_KEEP_TRACE_NEURONS) {
@@ -2505,27 +2554,36 @@ ggml_tensor * llm_graph_context::build_cvec(
         per = 0; // rows that do not map to tokens: not counted
     }
 
-    // Lamplight 0449 refusal-gate-latch: the per-token mask, made once for the graph
-    ggml_tensor * latch = nullptr;
+    // Lamplight 0449 refusal-gate-latch: the per-token mask, made once for the graph. Lamplight 0580: only when some but
+    // not all of the ubatch's tokens are latched; the state is kept either way, so a graph is reused only for the same
+    ggml_tensor * latch  = nullptr;
+    int32_t       lstate = 1;
     if (per > 0 && cvec->gate_latch_on()) {
         if (res->gate_latch_inp == nullptr) {
-            auto inp = std::make_unique<llm_graph_input_gate_latch>(cvec, (uint32_t) n_tokens, (uint32_t) n_outputs);
-            inp->all  = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_tokens);
-            inp->outs = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, std::max<int64_t>(1, n_outputs));
-            ggml_set_input(inp->all);
-            ggml_set_input(inp->outs);
-            ggml_set_name(inp->all,  "gate_latch");
-            ggml_set_name(inp->outs, "gate_latch_out");
+            const int32_t st = llm_graph_input_gate_latch::state_of(cvec, ubatch);
+            auto inp = std::make_unique<llm_graph_input_gate_latch>(cvec, (uint32_t) n_tokens, (uint32_t) n_outputs, st);
+            if (st == 1) {
+                inp->all  = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_tokens);
+                inp->outs = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, std::max<int64_t>(1, n_outputs));
+                ggml_set_input(inp->all);
+                ggml_set_input(inp->outs);
+                ggml_set_name(inp->all,  "gate_latch");
+                ggml_set_name(inp->outs, "gate_latch_out");
+            }
             res->gate_latch_inp = inp.get();
             res->add_input(std::move(inp));
         }
-        latch = outs ? res->gate_latch_inp->outs : res->gate_latch_inp->all;
+        lstate = res->gate_latch_inp->lstate;
+        latch  = outs ? res->gate_latch_inp->outs : res->gate_latch_inp->all;
     }
 
     ggml_tensor * c = nullptr;
-    ggml_tensor * out = cvec->apply_to(ctx0, cur, il, &c, latch, per);
+    ggml_tensor * out = cvec->apply_to(ctx0, cur, il, &c, latch, per, lstate);
     if (c != nullptr && per > 0) {
         ggml_set_output(c);
+        if (out == cur) {
+            ggml_build_forward_expand(gf, c); // Lamplight 0580: a lean only counted is not on the way to the result
+        }
         res->t_gate_c.push_back({ il + 1, c, per, outs });
     }
     return out;
@@ -3653,7 +3711,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // with HotRod's learned correction (LLAMA_MOE_LOOKAHEAD_LEARN) added to its scores. None of it feeds the picks.
     bool x_done = false; // the learner's copy of cur, once a layer
     // Lamplight 0539: a brain that scores its experts itself (Hy4.1 flash: the router reads the full width, the experts a
-    // latent one) hands over the router's input in moe_router_inp; without it there is no guess, as before
+    // latent one; Mistral Nano 5, 0605) hands over the router's input in moe_router_inp; without it there is no guess, as before
     ggml_tensor * guess_inp = probs_in == nullptr ? cur : moe_router_inp;
     for (int32_t di = 0; moe_cache != nullptr && il >= 0 && guess_inp != nullptr && selected_experts_in == nullptr; ++di) {
         const int32_t depth = moe_cache->get_guess_depth(di);
@@ -3681,7 +3739,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 // Lamplight 0539: the target layer picks on its scores plus a bias of its own, so the guess does too
                 ggml_tensor * next_b = model.layers[il_next].ffn_exp_probs_b;
                 if (probs_in != nullptr && next_b != nullptr && gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID) {
-                    scores = ggml_add(ctx0, ggml_sigmoid(ctx0, scores), next_b);
+                    // 0605: on the plain scores where the brain adds it there (Mistral Nano 5)
+                    scores = ggml_add(ctx0, hparams.router_bias_on_logits ? scores : ggml_sigmoid(ctx0, scores), next_b);
                 }
                 ggml_tensor * guess = ggml_argsort_top_k(ctx0, scores, k); // [k, n_tokens]
                 cb(guess, depth == 1 ? "ffn_moe_guess_next" : "ffn_moe_guess_ahead", il);
@@ -3786,6 +3845,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     const bool keep_mass = cparams.keep_trace == LLAMA_KEEP_TRACE_MASS && !weight_before_ffn && n_tokens > 0;
     if (cparams.keep_trace == LLAMA_KEEP_TRACE_EXPERTS || cparams.keep_trace == LLAMA_KEEP_TRACE_MASS) {
         build_trace_picks(picks_made, router_end, il);
+    }
+    if (cparams.input_sums != nullptr) {
+        res->picks_end[selected_experts] = router_end; // Lamplight 0625
     }
 
     cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
