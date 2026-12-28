@@ -87,9 +87,34 @@ def make_dense(out, ctx=32768, L=4, D=64, H=4, HKV=2, HD=16, FF=128):
         w.add_tensor(p+'ffn_gate.weight', r(FF, D)); w.add_tensor(p+'ffn_up.weight', r(FF, D)); w.add_tensor(p+'ffn_down.weight', r(D, FF))
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
 
+def make_dflash(out, target, L=1, D=64, H=4, HKV=2, HD=16, FF=128): # 0592: a guesser for the dense brain
+    tr = gguf.GGUFReader(target); V = len(tr.fields['tokenizer.ggml.tokens'].data)
+    w = gguf.GGUFWriter(out, 'dflash'); P = 'dflash.'
+    for k, v in (('context_length', 4096), ('embedding_length', D), ('block_count', L), ('feed_forward_length', FF), ('attention.head_count', H),
+                 ('attention.head_count_kv', HKV), ('attention.key_length', HD), ('attention.value_length', HD), ('rope.dimension_count', HD), ('block_size', 8)):
+        w.add_uint32(P + k, v)
+    w.add_float32(P + 'attention.layer_norm_rms_epsilon', 1e-6); w.add_float32(P + 'rope.freq_base', 10000.0)
+    w.add_array(P + 'target_layers', [1, 3])
+    for t in tr.fields.values():
+        if t.name.startswith('tokenizer.'):
+            k = t.types[0]
+            w.add_array(t.name, t.contents()) if k == gguf.GGUFValueType.ARRAY else w.add_key_value(t.name, t.contents(), k)
+    w.add_uint32('tokenizer.ggml.mask_token_id', V - 1)
+    g = np.random.default_rng(7)
+    def T(name, *shape, one=False): w.add_tensor(name, ((1.0 if one else 0.0) + g.standard_normal(shape) * 0.08).astype(np.float32))
+    T('fc.weight', D, 2*D); T('enc.output_norm.weight', D, one=True); T('output_norm.weight', D, one=True)
+    for i in range(L):
+        p = f'blk.{i}.'
+        T(p+'attn_norm.weight', D, one=True); T(p+'attn_q.weight', H*HD, D); T(p+'attn_k.weight', HKV*HD, D); T(p+'attn_v.weight', HKV*HD, D)
+        T(p+'attn_output.weight', D, H*HD); T(p+'attn_q_norm.weight', HD, one=True); T(p+'attn_k_norm.weight', HD, one=True)
+        T(p+'ffn_norm.weight', D, one=True); T(p+'ffn_gate.weight', FF, D); T(p+'ffn_up.weight', FF, D); T(p+'ffn_down.weight', D, FF)
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+
 os.makedirs(WORK, exist_ok=True)
 dense = os.path.join(WORK, 'dense4.gguf')
 if not os.path.exists(dense): make_dense(dense)
+dflash = os.path.join(WORK, 'dflash1.gguf')
+if not os.path.exists(dflash): make_dflash(dflash, dense)
 brain = os.path.join(WORK, 'moe8.gguf')
 if not os.path.exists(brain): make_moe(brain)
 E, L = 16, 8
@@ -828,6 +853,24 @@ try:
         plhf, _ = plan_at(4_000_000, {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_VK_HOME': '1'}, model=dense)
         check('0591: no check of where card memory sits for a dense brain; LLAMA_GUPPI_VK_HOME=1 sets it', plhd.get('n_ctx') and not hom(plhd) and hom(plhf),
               (plhd.get('notes'), plhf.get('notes')))
+        # 0592: with a DFlash guesser a dense brain gets the check and 1024 MiB for the driver; 0593: LLAMA_GUPPI_VK_GUESSER=0 leaves the guesser out
+        gs = ('-np', '1', '-md', dflash, '--spec-type', 'draft-dflash')
+        vkd = {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}
+        spare = lambda pl, n: any(f'{n} MiB more of the card free for the driver' in x for x in pl.get('notes', []))
+        lean = lambda pl: any('the guesser reads in steps of' in x for x in pl.get('notes', []))
+        pg1, _ = plan_at(8_000_000, vkd, gs, model=dense)
+        pg0, _ = plan_at(8_000_000, {**vkd, 'LLAMA_GUPPI_VK_GUESSER_ROOM': '0'}, gs, model=dense)
+        pgs, _ = plan_at(8_000_000, {**vkd, 'LLAMA_GUPPI_VK_HOME': '0', 'LLAMA_GUPPI_VK_WHOLE_SPARE_MIB': '768'}, gs, model=dense)
+        pgc, _ = plan_at(8_000_000, {'LLAMA_GUPPI_TEST_BACKEND': 'CUDA', 'LLAMA_GUPPI_MARGIN_MIB': ''}, gs, model=dense)
+        pgn, _ = plan_at(8_000_000, vkd, model=dense)
+        pgx, _ = plan_at(8_000_000, {**vkd, 'LLAMA_GUPPI_VK_GUESSER': '0'}, gs, model=dense)
+        check('0592: a dense brain with a DFlash guesser on Vulkan: the check and 1024 MiB spare; LLAMA_GUPPI_VK_GUESSER_ROOM=0 as before; hand-set keys win; not on CUDA, not without a guesser',
+              lean(pg1) and hom(pg1) and spare(pg1, 1024) and lean(pg0) and not hom(pg0) and spare(pg0, 512) and not hom(pgs) and spare(pgs, 768) and
+              lean(pgc) and not hom(pgc) and not spare(pgc, 1024) and not hom(pgn) and spare(pgn, 512),
+              [x.get('notes') for x in (pg1, pg0, pgs, pgc, pgn)])
+        check('0593: LLAMA_GUPPI_VK_GUESSER=0 leaves the guesser out and plans as without one',
+              pgx.get('n_ctx') == pgn.get('n_ctx') and not lean(pgx) and not hom(pgx) and spare(pgx, 512) and any('0593' in x for x in pgx.get('notes', [])),
+              (pgx.get('n_ctx'), pgn.get('n_ctx'), pgx.get('notes')))
         # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
         # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
         vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}
