@@ -185,6 +185,8 @@ struct llama_context {
                 int32_t   il_end);
 
     // Lamplight 0329 refusal-dial
+    bool has_adapter_cvec_place(int32_t place); // Lamplight 0616
+
     bool set_adapter_cvec_gate(
             const float * dirs,
             const float * scales,

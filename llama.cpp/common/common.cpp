@@ -1667,6 +1667,11 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
             return res;
         }
 
+        // Lamplight 0616 cvec-refuse: llama-server stops here with an error (see load_model), other tools go on without
+        if (!common_can_control_vector(lctx)) {
+            COM_ERR("%s", "this model type can't use a control vector: it would change nothing\n");
+        }
+
         int err = llama_set_adapter_cvec(
                 lctx,
                 cvec.data.data(),
@@ -1795,6 +1800,16 @@ char * common_get_model_or_exit(int argc, char * argv[]) {
     }
 
     return path;
+}
+
+bool common_can_control_vector(llama_context * ctx) {
+    const int32_t n_layer = llama_model_n_layer(llama_get_model(ctx));
+    for (int32_t il = 1; il < n_layer; il++) {
+        if (llama_adapter_cvec_has_place(ctx, il + 1)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 common_context_seq_rm_type common_context_can_seq_rm(llama_context * ctx) {

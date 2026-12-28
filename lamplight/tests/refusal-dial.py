@@ -3,6 +3,7 @@
 #   python3 lamplight/tests/refusal-dial.py <llama.cpp checkout, built with LLAMA_BUILD_TESTS=ON> [work folder] [extra server args...]
 # Tiny made-up brains from tests/test-llama-archs: qwen35moe (the Qwen 3.5/3.6/3.8 family's graph, which the 27B shares)
 # and qwen4exp (Qwen 4, a wide residual), made 6 layers deep with one MTP block each, and inkling2 (8 layers, no MTP; 0330).
+# Since 0615 also Mistral 5 Nano (nemochonk) and Dory 2 (dory2), made by cvec-nano-dory.py. LT_ARCHS=a,b runs only those.
 #   step:   lamplight/tests/refusal-dial-step.cpp, built against the tree, checks the projection inside the engine at
 #           the word lookup and at single layers against x - s*max(0, x.r)*r (and ungated), rows with x.r <= 0
 #           untouched, the place before unchanged, strength 0 and off = plain scores bit for bit
@@ -23,7 +24,7 @@
 #   calibration tool's file keeps every harmless prompt it saw at plain words with the gate never open, and two slots
 #   side by side keep their own counts (step: the formula, rows at or below t untouched, counts per token).
 # Every server is stopped on any outcome.
-import json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import importlib.util, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else sys.exit('usage: refusal-dial.py <checkout, built> [work] [server args]')
 TOP = SRC  # the checkout's top folder, where lamplight/ is
 if os.path.isfile(os.path.join(SRC, 'llama.cpp', 'CMakeLists.txt')): SRC = os.path.join(SRC, 'llama.cpp')  # Lamplight 0452: llama.cpp's files live in llama.cpp/
@@ -78,8 +79,8 @@ def deepen_with_mtp(src, dst, arch):
             put(w, t.name, t); continue
         il = int(t.name.split('.')[1]); rest = t.name.split('.', 2)[2]
         targets = [il] if '.ple_' in t.name else list(range(il, LAYERS, n))
-        # the MTP block takes no quantization scales (qwen35moe's MTP loader reads the plain weights only)
-        if il == (LAYERS - 1) % n and '.ple_' not in t.name and not (arch == 'qwen35moe' and 'scale' in rest):
+        # the MTP block takes no quantization scales (the MTP loaders leave them unread, and the load then stops)
+        if il == (LAYERS - 1) % n and '.ple_' not in t.name and 'scale' not in rest:
             targets.append(LAYERS)  # the MTP block
         for j in targets:
             put(w, f'blk.{j}.{rest}', t)
@@ -516,6 +517,13 @@ try:
     brains['inkling2'] = ('l_out', raw, raw, int(rd.fields['inkling2.embedding_length'].contents()),
                           int(rd.fields['inkling2.block_count'].contents()), False)
     del rd
+    # Lamplight 0615: Mistral 5 Nano (3 streams, with MTP) and Dory 2 (looped, no MTP)
+    spec = importlib.util.spec_from_file_location('cvec_nano_dory', os.path.join(HERE, 'cvec-nano-dory.py'))
+    cnd = importlib.util.module_from_spec(spec); spec.loader.exec_module(cnd)
+    for arch, (plain, mtp, E, NL) in cnd.make_brains(SRC, WORK, np, gguf).items():
+        brains[arch] = ('l_out', plain, mtp or plain, E, NL, mtp is not None)
+    only = os.environ.get('LT_ARCHS')
+    brains = {k: v for k, v in brains.items() if not only or k in only.split(',')}
 
     # --- step: inside the engine
     exe = os.path.join(BIN, 'test-refusal-dial')  # built by CMake with LLAMA_BUILD_TESTS (static builds too)
@@ -615,7 +623,9 @@ try:
         # the MTP layer: drafting with the dial on
         if not HAS_MTP:
             continue
-        p = start(f'{tag}-mtp', port, mtp, ['--refusal-dial', '--spec-type', 'draft-mtp', '-b', '256', '-ub', '256'])
+        p = start(f'{tag}-mtp', port, mtp, ['--refusal-dial', '--spec-type', 'draft-mtp', '-b', '256', '-ub', '256'],
+                  # without it Nano's words with the guesser differ from plain, dial or not (0130's rollback, seen Dec 27)
+                  {'LLAMA_RS_REPLAY': '1'} if arch == 'nemochonk' else None)
         check(f'{tag}: server up with draft-mtp', p is not None)
         if p:
             check(f'{tag} mtp: plain words = without the guesser', words(port) == plain)
@@ -631,6 +641,8 @@ try:
         stop(p)
 
     # --- --control-vector-scaled with a ':' in the path
+    if 'qwen35moe' not in brains:
+        raise SystemExit
     lname, plain, mtp, E, NL, HAS_MTP = brains['qwen35moe']
     cdir = os.path.join(WORK, 'c:colon'); os.makedirs(cdir, exist_ok=True)
     make_dir(os.path.join(WORK, 'cv.gguf'), E, range(1, NL), 5, 0.5)

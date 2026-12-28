@@ -54,6 +54,15 @@ struct llama_adapter_cvec {
     bool gate_latch_on() const { return gate_on && gate_latch; }
     bool gate_seq_latched(llama_seq_id seq) const { return gate_latched.count(seq) > 0; }
 
+    // Lamplight 0615 cvec-nano-dory: does anything (the control vector or the dial) act at il right now
+    bool active(int il) const;
+
+    // Lamplight 0616 cvec-refuse: the places (il + 1) the context's graphs pass through, noted while a graph is built.
+    // A model type whose graph never calls build_cvec has none, and neither a control vector nor the dial can act on it
+    void graph_place_note(int il) const { graph_places.insert(il + 1); }
+    bool graph_place_has(int32_t place) const { return graph_places.count(place) > 0; }
+    bool graph_place_any() const { return !graph_places.empty(); }
+
     bool  gate_is_on() const { return gate_on; }
     float gate_threshold(size_t p) const { return p < gate_thr.size() ? gate_thr[p] : 0.0f; }
     size_t gate_n_place() const { return gate_scale.size(); }
@@ -63,6 +72,8 @@ private:
 
     ggml_tensor * gate_apply(ggml_context * ctx, ggml_tensor * cur, int il, ggml_tensor ** c_out, ggml_tensor * latch, int32_t per) const;
     bool gate_init(const llama_model & model, size_t n_place);
+
+    mutable std::set<int32_t> graph_places; // Lamplight 0616
 
     bool gate_on    = false;
     bool gate_gated = true;

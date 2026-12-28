@@ -1127,6 +1127,9 @@ enum common_context_seq_rm_type {
     COMMON_CONTEXT_SEQ_RM_TYPE_RS = 3, // can seq_rm partial sequences, bounded by n_rs_seq
 };
 
+// Lamplight 0616 cvec-refuse: does this context's graph have a layer a control vector can act after
+bool common_can_control_vector(llama_context * ctx);
+
 // check if the llama_context can remove sequences
 // note: clears the memory of the context
 common_context_seq_rm_type common_context_can_seq_rm(llama_context * ctx);

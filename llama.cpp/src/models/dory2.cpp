@@ -184,6 +184,8 @@ ggml_tensor * llama_model_dory2::graph::build_condition(float progress, float bu
 llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph_params & params) :
     llm_build_delta_net_base(params), model(model) {
     auto * cur = build_inp_embd(model.tok_embd);
+    cur = build_cvec(cur, -1); // Lamplight 0615: the refusal dial's place after the word lookup (off: nothing added)
+    cb(cur, "model.input_embed", -1);
     auto * out_ids = build_inp_out_ids();
     auto * inp = build_inp_mem_hybrid();
     const float budget = float(std::min(model.n_loops, model.max_loops))/model.max_loops;
@@ -264,6 +266,7 @@ ggml_tensor * llama_model_dory2::graph::build_layer(llm_graph_input_mem_hybrid *
         cur = ggml_mul(ctx0, cur, gate);
     }
     cur = ggml_add(ctx0, residual, cur);
+    cur = build_cvec(cur, il); // Lamplight 0615: control vectors and the refusal dial (off: nothing added)
     cb(cur, "l_out", il);
     return cur;
 }
