@@ -557,13 +557,13 @@ try:
     e0, _ = ask(18398, 24)
     stop(p)
     check('0623: plenty of RAM: the word table stays in RAM', not mapped(log), text(log)[-800:])
-    p, log = serve(18398, {**eenv, 'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '3500'}, ['-np', '1', '-lm', 'none'])
+    p, log = serve(18398, {**eenv, 'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '3500', 'LLAMA_GUPPI_EMBD_MAP': '1'}, ['-np', '1', '-lm', 'none'])
     time.sleep(0.5)
     e1, _ = ask(18398, 24)
     stop(p)
     check('0622/0623: RAM tight: the word table reads from the file map, same words',
           'RAM is tight' in text(log) and mapped(log) and e1[1] == e0[1] and e1[0] == 24, (e0, e1, text(log)[-1500:]))
-    p, log = serve(18398, {**eenv, 'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '3500', 'LLAMA_PINNED_PIECES': '1'}, ['-np', '1', '-lm', 'none'])
+    p, log = serve(18398, {**eenv, 'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '3500', 'LLAMA_GUPPI_EMBD_MAP': '1', 'LLAMA_PINNED_PIECES': '1'}, ['-np', '1', '-lm', 'none'])
     time.sleep(0.5)
     e2, _ = ask(18398, 24)
     open(trf, 'w').write('1000\n'); time.sleep(1.0)
@@ -572,10 +572,10 @@ try:
     stop(p)
     check('0622 with 0423 pieces: the word table on the map, the expert tables still move, same words',
           mapped(log) and 'moved onto the brain\'s file map' in text(log) and e2[1] == e0[1] and e3[1] == e0[1], (e2, e3))
-    p, log = serve(18398, {**eenv, 'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '3500', 'LLAMA_GUPPI_EMBD_MAP': '0'}, ['-np', '1', '-lm', 'none'])
+    p, log = serve(18398, {**eenv, 'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '3500'}, ['-np', '1', '-lm', 'none'])
     time.sleep(0.5)
     stop(p)
-    check('0623: LLAMA_GUPPI_EMBD_MAP=0 keeps the word table in RAM', not mapped(log), '')
+    check('0623: off by default: RAM tight, the word table stays in RAM', not mapped(log) and 'RAM is tight' not in text(log), '')
 
     # ---- spill into shared RAM: the expert cache leaves more room and the context is made again ----
     spillf = os.path.join(WORK, 'spill.txt'); open(spillf, 'w').write('0\n')
