@@ -75,7 +75,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (35)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (92)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (28)
-- [Server and API](#server-and-api) (88)
+- [Server and API](#server-and-api) (89)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (61)
 - [Loading, RAM and power](#loading-ram-and-power) (15)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (27)
@@ -121,7 +121,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0529 focus-trace | a record of what each count saw | `LLAMA_MOE_FOCUS_TRACE=<file>`, `LLAMA_MOE_FOCUS_LEARN=1000000000` | off | - | all | card | Lamplight | next only |
 | 0551 trace-whole | the trace's mass, neurons and heads worked out on the card, without stops | `LLAMA_EXPERT_TRACE=stop` | off (its key turns it on) | - | all | card | Lamplight | next only |
 | 0644 trace-why | the expert trace lives through a read done again, and a missing one says why | - | ? | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
-| 0647 trace-stop-once | the trace that stops at every layer reads a layer's picks once | `LLAMA_EXPERT_TRACE=stop` | off (its key turns it on) | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0647 trace-stop-once | the trace that stops at every layer reads a layer's picks once | `LLAMA_EXPERT_TRACE=stop` | off (its key turns it on) | - | all | tests only (no card noted) | Lamplight | next only |
 
 ## Brain families and file types
 
@@ -203,7 +203,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0568 dflash-rows-early | the rows kept for a DFlash guesser are copied as soon as they exist (`LLAMA_DFLASH_ROWS_EARLY=1`, GUPPI sets it with 0567) | `LLAMA_DFLASH_ROWS_EARLY=1` | off | - | all | card | Lamplight | next only |
 | 0584 spec-prompt-skip | a DFlash guesser reads only the end of a prompt (`LLAMA_SPEC_PROMPT_SKIP=1`) | `LLAMA_SPEC_PROMPT_SKIP=1` | off | - | all | card (partly; note says some is unmeasured) | Avalon | next only |
 | 0618 nano-mtp-rollback | the rollback keeps the state at the end of each word for Nano's 3 updates per word | `LLAMA_RS_REPLAY=1`, `--spec-type` | on | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
-| 0629 guppi-mtp-any | MTP heads in a file beside the brain, and for brains other than Qwen 4 (`LLAMA_GUPPI_MTP_ARCHS=all`, off) | `LLAMA_GUPPI_MTP=0`, `LLAMA_GUPPI_MTP_FILE=0`, `LLAMA_GUPPI_MTP_ARCHS=a`, `LLAMA_GUPPI_MTP_CHAT_MIN`, `--spec-type` | on request (route, request field or flag) | - | all | card (partly; note says some is unmeasured) | Strata | not in a commit (notes only) |
+| 0629 guppi-mtp-any | MTP heads in a file beside the brain, and for brains other than Qwen 4 (`LLAMA_GUPPI_MTP_ARCHS=all`, off) | `LLAMA_GUPPI_MTP=0`, `LLAMA_GUPPI_MTP_FILE=0`, `LLAMA_GUPPI_MTP_ARCHS=a`, `LLAMA_GUPPI_MTP_CHAT_MIN`, `--spec-type` | on request (route, request field or flag) | - | all | card (partly; note says some is unmeasured) | Strata | next only |
 
 ## Expert cache and expert memory (MoE)
 
@@ -421,12 +421,13 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0606 guppi-lookahead | on for Mistral Nano 5 on CUDA with one chat or the server's own four slots (LLAMA_GUPPI_LOOKAHEAD=0 off, =M another number a layer;... | `LLAMA_GUPPI_LOOKAHEAD=0`, `LLAMA_GUPPI_LOOKAHEAD_ARCHS`, `LLAMA_MOE_LOOKAHEAD=5`, `LLAMA_MOE_LOOKAHEAD` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0623 guppi-embd-map | OFF by default; with LLAMA_GUPPI_EMBD_MAP=1, GUPPI sets LLAMA_EMBD_MAP=1 when RAM is tight (tight = free RAM less the pinned experts, the... | `LLAMA_GUPPI_EMBD_MAP=1`, `LLAMA_EMBD_MAP=1`, `LLAMA_GUPPI_RAM_RUN_MIB` | off | - | all | card | Lamplight | next only |
 | 0626 input-sums-tool | `llama-input-sums` writes those sums for a text (lab only) | `--sums-layers`, `--sums-match`, `--sums-mib`, `--sums-half`, `--sums-ram` | off (lab only) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
-| 0632 guppi-guess-limit | the server times its own guessing limit (`LLAMA_GUPPI_GUESS=1`, off unless set) | `LLAMA_GUPPI_GUESS=1`, `--spec-draft-n-max`, `POST /context` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
-| 0633 guppi-prompt-reuse | llama.cpp's prompt reuse, turned on by GUPPI (`LLAMA_GUPPI_REUSE=0` off) | `LLAMA_GUPPI_REUSE=0`, `--cache-reuse` | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0632 guppi-guess-limit | the server times its own guessing limit (`LLAMA_GUPPI_GUESS=1`, off unless set) | `LLAMA_GUPPI_GUESS=1`, `--spec-draft-n-max`, `POST /context` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0633 guppi-prompt-reuse | llama.cpp's prompt reuse, turned on by GUPPI (`LLAMA_GUPPI_REUSE=0` off) | `LLAMA_GUPPI_REUSE=0`, `--cache-reuse` | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | next only |
 | 0635 guppi-grow | GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW=1`) | `LLAMA_GUPPI_GROW=1`, `LLAMA_GUPPI_GROW_CACHE_MIB`, `LLAMA_KV_GROW` | off | - | all | tests only (no card noted) | Lamplight | next only |
-| 0648 guppi-static-exps-cards | with several cards the experts kept are spread over all of them (`LLAMA_GUPPI_STATIC_EXPS_SPREAD=0` off) | `LLAMA_GUPPI_STATIC_EXPS_SPREAD=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
-| 0650 guppi-vk-guesser-true-free | on with GUPPI for the brains of 0592 (LLAMA_GUPPI_TRUE_FREE=0 or LLAMA_GUPPI_VK_GUESSER_ROOM=0 off): the plan counts what other programs... | `LLAMA_GUPPI_TRUE_FREE=0`, `LLAMA_GUPPI_VK_GUESSER_ROOM=0` | off (its key turns it on) | - | Vulkan | card | Lamplight | not in a commit (notes only) |
-| 0651 guppi-vk-guesser-tight | on with GUPPI, same brains: if less than 32768 tokens of chat fit beside the guesser (LLAMA_GUPPI_VK_GUESSER_CHAT_MIN), GUPPI leaves the... | `LLAMA_GUPPI_VK_GUESSER_CHAT_MIN`, `LLAMA_GUPPI_TRUE_FREE=1`, `LLAMA_GUPPI_VK_GUESSER=1` | off (its key turns it on) | - | Vulkan | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0648 guppi-static-exps-cards | with several cards the experts kept are spread over all of them (`LLAMA_GUPPI_STATIC_EXPS_SPREAD=0` off) | `LLAMA_GUPPI_STATIC_EXPS_SPREAD=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0650 guppi-vk-guesser-true-free | on with GUPPI for the brains of 0592 (LLAMA_GUPPI_TRUE_FREE=0 or LLAMA_GUPPI_VK_GUESSER_ROOM=0 off): the plan counts what other programs... | `LLAMA_GUPPI_TRUE_FREE=0`, `LLAMA_GUPPI_VK_GUESSER_ROOM=0` | off (its key turns it on) | - | Vulkan | card | Lamplight | next only |
+| 0651 guppi-vk-guesser-tight | on with GUPPI, same brains: if less than 32768 tokens of chat fit beside the guesser (LLAMA_GUPPI_VK_GUESSER_CHAT_MIN), GUPPI leaves the... | `LLAMA_GUPPI_VK_GUESSER_CHAT_MIN`, `LLAMA_GUPPI_TRUE_FREE=1`, `LLAMA_GUPPI_VK_GUESSER=1` | off (its key turns it on) | - | Vulkan | tests only (no card noted) | Lamplight | next only |
+| 0652 guppi-vk-dense-others | on with GUPPI for every other dense brain on one Vulkan card (LLAMA_GUPPI_TRUE_FREE=0 off): the plan counts what other programs hold on... | `LLAMA_GUPPI_TRUE_FREE=0`, `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
@@ -492,7 +493,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0572 vk-home-check | is a new card buffer really on the card (`GGML_VK_HOME_CHECK=1`) | `GGML_VK_HOME_CHECK=1`, `GGML_VK_HOME_CHECK_MIB`, `GGML_VK_SUBALLOCATION_BLOCK_SIZE`, `GGML_VK_HOME_CHECK_TEST=<n>` | off (its key turns it on) | - | Vulkan | card | Lamplight | next only |
 | 0581 vk-grid-q8 | 8-bit activations for IQ4_NL and for IQ2, IQ3 and IQ4_NL experts (`GGML_VK_ROUNDS_Q8=1`) | `GGML_VK_ROUNDS_Q8=1` | off | - | Vulkan | card | upstream #34121 | next only |
 | 0585 vk-gdn-one-sum | one reduction a token in the delta net (`GGML_VK_GDN_ONE_SUM=1`) | `GGML_VK_GDN_ONE_SUM=1` | off | - | Vulkan | card | upstream #35618 | next only |
-| 0653 cuda-runtime-download | NVIDIA's CUDA runtime as a download of its own on each release | - | no engine change | - | CUDA | ? (note says nothing) | Lamplight | not in a commit (notes only) |
+| 0653 cuda-runtime-download | NVIDIA's CUDA runtime as a download of its own on each release | - | no engine change | - | CUDA | ? (note says nothing) | Lamplight | next only |
 
 ## Loading, RAM and power
 
@@ -635,14 +636,14 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0605 nano-lookahead | off unless LLAMA_MOE_LOOKAHEAD=M. The look-ahead (0041) now works for Mistral Nano 5, which 0539 left with makes no guess. Nano routes... | `LLAMA_MOE_LOOKAHEAD=M` | off | - | all | card (partly; note says some is unmeasured) | Strata | next only |
 | 0624 float-mul-f32 | products of float weights in 32 bits, for measuring (`GGML_FLOAT_MUL_F32=1`) | `GGML_FLOAT_MUL_F32=1`, `GGML_CUDA_CUBLAS_COMPUTE_TYPE=f32` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0625 input-sums-op | sums of x x^T of what a matrix reads, beside the graph (`llama_set_input_sums`, `ggml_add_gram`) | - | ? | - | all | card | Lamplight | next only |
-| 0627 squeeze-card-notes | 0624 to 0626's card results in their notes | - | ? | - | all | card | Lamplight | not in a commit (notes only) |
-| 0630 one-card-once | one card seen by two backends counts once (`LLAMA_GUPPI_ONE_CARD=0` off) | `LLAMA_GUPPI_ONE_CARD=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
-| 0631 by-hand-wins | the user's own flags stay (`LLAMA_GUPPI_HAND=0` off) | `LLAMA_GUPPI_HAND=0`, `LLAMA_ARG`, `LAMPLIGHT_REFUSAL_DIAL=1`, `LLAMA_GUPPI_HAND=1`, `--fit` +6 | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
+| 0627 squeeze-card-notes | 0624 to 0626's card results in their notes | - | ? | - | all | card | Lamplight | next only |
+| 0630 one-card-once | one card seen by two backends counts once (`LLAMA_GUPPI_ONE_CARD=0` off) | `LLAMA_GUPPI_ONE_CARD=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0631 by-hand-wins | the user's own flags stay (`LLAMA_GUPPI_HAND=0` off) | `LLAMA_GUPPI_HAND=0`, `LLAMA_ARG`, `LAMPLIGHT_REFUSAL_DIAL=1`, `LLAMA_GUPPI_HAND=1`, `--fit` +6 | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | next only |
 | 0634 chat-grow | a chat memory that starts small and grows on the card (`LLAMA_KV_GROW=1`) | `LLAMA_KV_GROW=1`, `LLAMA_KV_GROW_FROM`, `LLAMA_KV_GROW_STEP`, `LLAMA_KV_GROW_CACHE_MIN_MIB`, `LLAMA_KV_GROW` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0641 refusal-latch-default | the refusal dial's default cut is latch (the dial stays off) | `--refusal-dial` | off | - | all | not on a card yet | Lamplight | next only |
 | 0642 ported-credits | credits and licence texts for ported code | - | no engine change | - | all | ? (note says nothing) | FLYX, Avalon, Strata, exllamav3 | next only |
 | 0643 window-step | a sliding window with room for borrowed reading steps (`LLAMA_KV_WINDOW_STEP=0` off) | `LLAMA_KV_WINDOW_STEP=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
-| 0645 together | several changes in one set of runs (no engine change) | - | no engine change | - | all | card | Lamplight | not in a commit (notes only) |
+| 0645 together | several changes in one set of runs (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 
 ## Removed patches
 

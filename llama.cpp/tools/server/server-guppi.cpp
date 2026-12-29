@@ -1087,6 +1087,7 @@ void guppi_plan_load(common_params & p) {
     // long read the driver takes up to 1.6 GB outside our buffers there. Same desktop, npc dense9 and dense10 (Dec 28, Glimmer 1.5 30B):
     // with 2 GB or more of the card really free beside the plan every run kept 72-79 tok/s; with another program holding 1.2 GB (1.8 GB
     // free) one of three fell to 21 after the first answer, with 1.8 GB held (1.2 GB free) both did.
+    bool vk_others = false; // 0652: a dense brain on Vulkan beside programs that hold a good part of the card
     if (!gpus.empty() && env_str("GGML_CARD_TRUE_FREE").empty()) {
         bool cuda = env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA";
         bool vk   = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan"; // 0650
@@ -1099,9 +1100,21 @@ void guppi_plan_load(common_params & p) {
         const bool vk_guesser = vk && gpus.size() == 1 && p.n_gpu_layers != 0 && b.exps_bytes == 0 && env_str("LLAMA_GUPPI_VK_GUESSER_ROOM") != "0" &&
             (g_vk_guesser_left || (env_str("LLAMA_GUPPI_VK_GUESSER") != "0" &&
              std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != types.end()));
-        if (env_num("LLAMA_GUPPI_TRUE_FREE", (cuda && b.exps_bytes > 0) || vk_guesser ? 1 : 0) != 0) {
+        // Lamplight 0652 guppi-vk-dense-others: and for every other dense brain on one Vulkan card. When others hold more than the
+        // share Windows keeps back anyway, the plan also leaves the driver 1024 MiB of its own, not 512, as 0592 does. Same desktop,
+        // Glimmer 1.5 30B without a guesser and 1.8 GB held (dense11, Dec 29): 15 tok/s after the first answer in two runs of two with
+        // a plan that didn't see it; 51-53 in three of three with this room (the runs whose guesser was left out). A card nobody
+        // else uses keeps its plan.
+        const bool vk_dense = vk && gpus.size() == 1 && p.n_gpu_layers != 0 && b.exps_bytes == 0 && !vk_guesser &&
+            (env_str("LLAMA_GUPPI_VK_GUESSER_ROOM") != "0" ||
+             std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) == types.end());
+        size_t free0 = 0, free1 = 0, tot0 = 0;
+        ggml_backend_dev_memory(gpus[0], &free0, &tot0);
+        if (env_num("LLAMA_GUPPI_TRUE_FREE", (cuda && b.exps_bytes > 0) || vk_guesser || vk_dense ? 1 : 0) != 0) {
             env_set("GGML_CARD_TRUE_FREE", "1");
             notes.push_back("the card's free memory leaves out what other programs hold (GGML_CARD_TRUE_FREE=1, card-tested; LLAMA_GUPPI_TRUE_FREE=0 off)");
+            ggml_backend_dev_memory(gpus[0], &free1, &tot0);
+            vk_others = vk_dense && free1 + (64u << 20) < free0;
         }
     }
     for (ggml_backend_dev_t d : gpus) {
@@ -1678,7 +1691,7 @@ void guppi_plan_load(common_params & p) {
     // step at 256. So on Vulkan a whole-card plan keeps LLAMA_GUPPI_VK_WHOLE_SPARE_MIB (512) more free, taken from the chat
     // (no expert cache to give up). A hand-set LLAMA_GUPPI_MARGIN_MIB wins; 0 turns it off.
     const int64_t vk_whole_spare = on_vk && on_card && env_str("LLAMA_GUPPI_MARGIN_MIB").empty() ?
-        (int64_t) (std::max(0.0, env_num("LLAMA_GUPPI_VK_WHOLE_SPARE_MIB", vk_guesser_room ? 1024 : 512)) * 1048576.0) : 0; // 0592
+        (int64_t) (std::max(0.0, env_num("LLAMA_GUPPI_VK_WHOLE_SPARE_MIB", vk_guesser_room || vk_others ? 1024 : 512)) * 1048576.0) : 0; // 0592, 0652
     auto minus_spare = [&](const std::vector<int64_t> & v) {
         std::vector<int64_t> o(v);
         for (auto & x : o) {
