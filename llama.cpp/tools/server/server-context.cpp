@@ -207,6 +207,7 @@ struct server_slot; // forward declaration
 struct server_expert_trace {
     std::mutex mutex;
     bool on  = false;
+    std::string why;  // Lamplight 0644: what made it bad
     bool bad = false; // a decode failed or a layer was seen in a shape we don't follow: no trace for this run
     int32_t n_used = 0; // the most experts any layer picked for a token
     std::vector<int32_t> k_of;              // per layer, the experts it picks for each token (experts per word can differ by layer)
@@ -244,6 +245,7 @@ struct server_expert_trace {
 
     void clear(int32_t n_layer) {
         bad = false;
+        why.clear();
         n_used = 0;
         k_of.assign(n_layer, 0);
         n_group = 0;
@@ -702,6 +704,7 @@ struct server_slot {
     int32_t spec_gate_skip    = 0;     // words left to write without drafts
     int32_t spec_gate_backoff = 8;
     int32_t spec_gate_steps   = 0;     // drafts checked since the last pause
+    guppi_guess::seat guess;           // Lamplight 0632: this reply's guess limit
     std::mt19937 spec_synth_rng;
 
     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
@@ -860,6 +863,7 @@ struct server_slot {
         spec_gate_skip    = 0;
         spec_gate_backoff = 8;
         spec_gate_steps   = 0;
+        guess             = guppi_guess::seat(); // 0632
 
         last_nl_pos    = 0;
         generated      = {};
@@ -1500,6 +1504,7 @@ public:
     // Lamplight 0034: LLAMA_SPEC_GATE, the share of drafted words that must be kept for drafting to go on (0 = off)
     float  spec_gate_rate   = 0.0f;
     size_t spec_gate_pauses = 0;
+    guppi_guess guess_tune; // Lamplight 0632: LLAMA_SPEC_TUNE=1, how many words to guess a round
     int    spec_tree_width  = 0;     // Lamplight 0262: LLAMA_SPEC_TREE=<guesses a round>, 0 = chains
     bool   spec_tree_logged = false; // the first tree round is logged (every one with tracing)
 
@@ -1712,6 +1717,13 @@ private:
             ggml_backend_dev_t dev = ggml_backend_dev_get(i);
             const auto ty = ggml_backend_dev_type(dev);
             if (ty != GGML_BACKEND_DEVICE_TYPE_GPU && ty != GGML_BACKEND_DEVICE_TYPE_IGPU) {
+                continue;
+            }
+            bool twin = false; // Lamplight 0630: a card that an earlier backend shows too is read once
+            for (size_t k = 0; k < i && !twin; k++) {
+                twin = guppi_same_card(ggml_backend_dev_get(k), dev);
+            }
+            if (twin) {
                 continue;
             }
             size_t fr = 0, tot = 0;
@@ -2253,6 +2265,8 @@ private:
                 {"given_up",   fs.loss},
             };
         }
+        j["live"]["guess"] = guess_tune.to_json(); // Lamplight 0632
+        j["live"]["prompt_reuse"] = params_base.n_cache_reuse; // Lamplight 0633
         j["live"]["last"] = gup_last;
         j["live"]["steps"] = gup_steps.to_json(ggml_time_us()/1000);
         return j;
@@ -2962,6 +2976,24 @@ private:
             }
         }
 
+        // Lamplight 0633: prompt reuse is GUPPI's too, unless --cache-reuse says it. When something is taken out of the middle of a
+        // prompt (an app that drops old messages to make room), the pieces of 256 tokens and more after it that were read before are
+        // moved to their new place instead of read again (llama.cpp's --cache-reuse; Lightsmith and Bob passed it). Only where
+        // a piece can be moved whole: not for brains with a delta-net or other running memory, whose state can't be cut in the
+        // middle, nor with a sliding window or the picture reader. LLAMA_GUPPI_REUSE=0 off, =N sets the shortest piece.
+        if (guppi_enabled() && params_base.n_cache_reuse == 0 && !params_base.is_by_hand("--cache-reuse") && mctx == nullptr &&
+                llama_memory_can_shift(llama_get_memory(ctx_tgt)) && !llama_model_is_recurrent(model_tgt) && !llama_model_is_hybrid(model_tgt) &&
+                llama_model_n_swa(model_tgt) == 0) {
+            const char * e = getenv("LLAMA_GUPPI_REUSE");
+            const int    n = e && *e ? atoi(e) : 256;
+            char arch[64] = "";
+            llama_model_meta_val_str(model_tgt, "general.architecture", arch, sizeof(arch));
+            if (n > 0 && strcmp(arch, "qwen4exp") != 0) { // Qwen 4's picks of cells hang on where they were read
+                params_base.n_cache_reuse = n;
+                SRV_INF("guppi: prompt pieces of %d tokens and more that were read before are moved, not read again (LLAMA_GUPPI_REUSE=0 off)\n", n);
+            }
+        }
+
         if (llama_model_n_swa(model_tgt) == 0) {
             if (params_base.swa_full) {
                 params_base.swa_full = false;
@@ -3108,6 +3140,13 @@ private:
             spec_init.reset();
             ctx_dft   = nullptr;
             model_dft = nullptr;
+        }
+
+        { // Lamplight 0632
+            const char * e = getenv("LLAMA_SPEC_TUNE");
+            const auto & types = params_base.speculative.types;
+            guess_tune.init(e && atoi(e) != 0 && spec && ctx_dft && spec_tree_width == 0 && !params_base.speculative.has_synth() &&
+                std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != types.end() ? params_base.speculative.draft.n_max : 0);
         }
 
         if (!spec && params_base.speculative.has_synth()) {
@@ -4307,7 +4346,7 @@ private:
         }
         res->prompt          = slot.task->tokens.detokenize(ctx_tgt, true);
         res->response_fields = std::move(slot.task->params.response_fields);
-        res->expert_trace    = expert_trace_end(slot);
+        res->expert_trace    = expert_trace_end(slot, res->expert_trace_why);
         res->prompt_odds     = prompt_odds_end(slot);
 
         res->truncated             = slot.truncated;
@@ -7496,6 +7535,23 @@ private:
         std::vector<server_slot *> generating;
         std::vector<server_slot *> drafting;
 
+        // Lamplight 0632: rounds are timed only while one chat writes and nothing else is worked on
+        int n_writing = 0;
+        if (guess_tune.on) {
+            int n_busy = 0;
+            for (const auto & slot : slots) {
+                n_busy    += slot.state != SLOT_STATE_IDLE;
+                n_writing += slot.state == SLOT_STATE_GENERATING;
+            }
+            const bool was = guess_tune.settled;
+            guess_tune.round_start(ggml_time_us(), n_writing == 1 && n_busy == 1);
+            if (guess_tune.settled && !was) {
+                SRV_INF("guppi: guess limit: a word alone takes %.1f ms; a round with 1, 3 and %d guesses costs %.2f, %.2f and %.2f of it%s\n",
+                        guess_tune.plain_ms, guess_tune.top, guess_tune.cost[std::min(1, guess_tune.top)], guess_tune.cost[std::min(3, guess_tune.top)],
+                        guess_tune.cost[guess_tune.top], guess_tune.timed ? "" : " (not timed)");
+            }
+        }
+
         // determine which slots are generating and drafting
         iterate(slots, [&](server_slot & slot) {
             if (slot.state != SLOT_STATE_GENERATING || slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
@@ -7523,7 +7579,10 @@ private:
                 const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
                 const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
 
-                const int n_draft_max = slot.get_n_draft_max();
+                int n_draft_max = slot.get_n_draft_max();
+                if (guess_tune.on && n_draft_max > 0 && slot.spec_draft.empty()) {
+                    n_draft_max = std::min(n_draft_max, guess_tune.limit(slot.guess, n_writing)); // Lamplight 0632
+                }
                 if (slot.spec_gate_skip > 0) {
                     slot.spec_gate_skip--; // Lamplight 0034: one word written without a draft
                 }
@@ -7589,6 +7648,11 @@ private:
             queue_tasks.yield_to_queue([&]() {
                 common_speculative_draft(spec.get());
             });
+        }
+
+        if (guess_tune.on && generating.size() == 1) { // Lamplight 0632: the replay of a kept part is no round of its own
+            const auto & slot = *generating.front();
+            guess_tune.drafted(slot.spec_is_replay ? -1 : (int) slot.spec_draft.size());
         }
 
         // make checkpoints if needed
@@ -8623,9 +8687,13 @@ private:
     // rows = every token this slot read, in order: {"t": the token's text, "e": [[expert ids] per layer]}.
     // The first n_prompt rows are the prompt; the rest are the answer's own tokens being read back. The experts
     // lit while reading a token are the ones that wrote the next one; "last" is the final token written (never read).
-    json expert_trace_end(server_slot & slot) {
+    json expert_trace_end(server_slot & slot, std::string & why) {
         json out = nullptr;
-        if (!slot.task->params.expert_trace || !etrace.on) {
+        if (!slot.task->params.expert_trace) {
+            return out;
+        }
+        if (!etrace.on) {
+            why = "the trace was not on for this request";
             return out;
         }
         llama_synchronize(ctx_tgt);
@@ -8754,6 +8822,11 @@ private:
                     }
                 }
             }
+        }
+        if (out.is_null()) { // Lamplight 0644: say why instead of leaving it out
+            std::lock_guard<std::mutex> lock(etrace.mutex);
+            why = etrace.bad && !etrace.why.empty() ? etrace.why : etrace.n_used <= 0 ? "no layer of this model gave anything to trace" :
+                "a layer's picks didn't line up with the tokens read";
         }
         if (!expert_trace_wanted(&slot)) {
             llama_set_eval_callback(ctx_tgt, nullptr, nullptr);
@@ -8914,14 +8987,19 @@ private:
 
         if (etrace.on) {
             std::lock_guard<std::mutex> lock(etrace.mutex);
-            if (ret != 0) {
+            if (ret == 1) {
+                // Lamplight 0644: no free place in the chat memory for the whole batch. Nothing was computed (the places are
+                // looked up before the first graph), and the same tokens are read again in smaller batches: the trace goes on
+            } else if (ret != 0) {
                 etrace.bad = true;
+                etrace.why = "a read failed while it was computed";
             } else {
                 for (int i = off; i < off + batch.view.size(); ++i) {
                     // with more than one request in a batch, llama may compute the tokens in another order
                     // than they were submitted, so the trace is only given to a request that ran alone
                     if (batch.tokens[i].id_slot != batch.tokens[off].id_slot) {
                         etrace.bad = true;
+                        etrace.why = "another request was read in the same step, so the tokens can't be told apart: ask one at a time";
                     }
                     etrace.tags.push_back({ batch.tokens[i].id_slot, batch.tokens[i].token, batch.tokens[i].is_prompt, batch.tokens[i].output });
                 }
@@ -9381,7 +9459,10 @@ private:
                 GGML_ASSERT(accepted.size() >= 1);
 
                 // Lamplight 0034: a new draft (not the replay of a kept part) counts toward the gate
-                if (spec_gate_rate > 0.0f && !slot.spec_is_replay) {
+                if (guess_tune.on && !slot.spec_is_replay && !is_tree) {
+                    guess_tune.kept(slot.guess, (int) n_draft, (int) accepted.size() - 1); // Lamplight 0632
+                }
+                if (spec_gate_rate > 0.0f && !slot.spec_is_replay && !guess_tune.in_charge()) {
                     // of a tree, only one path can be kept: its share is of the longest one
                     const float kept = (float) (accepted.size() - 1) / (float) (is_tree ? slot.spec_tree_depth : n_draft);
                     slot.spec_gate_avg = slot.spec_gate_avg < 0.0f ? kept : 0.75f*slot.spec_gate_avg + 0.25f*kept;
@@ -10178,6 +10259,7 @@ static json get_res_props(const server_context_meta & meta, const common_params 
         { "is_sleeping",                 is_sleeping },
         { "cors_proxy_enabled",          params.ui_mcp_proxy },
         { "refusal_dial",                params.refusal_dial }, // Lamplight 0329: POST /context {"refusal": ...} works
+        { "guppi",                       guppi_enabled() },     // Lamplight 0631: GUPPI picks what the user left open; its plan: POST /context {"guppi": true}
     };
 
     if (!params.server_connect_code.empty()) {

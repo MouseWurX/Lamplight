@@ -782,8 +782,40 @@ llama_context::llama_context(
             /*.no_alloc  =*/ model.no_alloc(),
         };
 
-        // Lamplight 0634 chat-grow (LLAMA_KV_GROW=1, off unless set)
+        // Lamplight 0643: a sliding window is made with room for one reading step. Borrowed steps (0048) grow past the step it
+        // is made with here, and each such read failed first ("n_tokens = 3496 > size = 2304") and was then read in pieces.
+        // The window now has room for the biggest step borrowing may take, as long as that costs LLAMA_KV_WINDOW_STEP MiB
+        // or less (256; 0: the window and the steps as before), and borrowing stops at the step it has room for
         llama_cparams cparams_mem = cparams;
+        const char *  ws_env  = getenv("LLAMA_KV_WINDOW_STEP");
+        const int64_t ws_mib  = ws_env != nullptr && *ws_env ? atoll(ws_env) : 256;
+        const char *  bo_env  = getenv("LLAMA_MOE_CACHE_BORROW");
+        const uint32_t n_win  = hparams.n_swa*(cparams.kv_unified ? cparams.n_seq_max : 1);
+        if (ws_mib > 0 && bo_env != nullptr && atoi(bo_env) > 0 && cparams.moe_cache_size > 0 && hparams.n_swa > 0 &&
+                hparams.swa_type != LLAMA_SWA_TYPE_NONE && !params.swa_full && n_win + cparams.n_ubatch < cparams.n_ctx_seq) {
+            uint32_t want = 16384;
+            if (const char * bu = getenv("LLAMA_MOE_CACHE_BORROW_UB"); bu != nullptr && atol(bu) > 0) {
+                want = (uint32_t) atol(bu);
+            }
+            want = std::max(std::min({ want, cparams.n_batch, cparams.n_ctx }), cparams.n_ubatch);
+            size_t cell = 0;
+            for (uint32_t il = 0; il < hparams.n_layer(); il++) {
+                if (hparams.is_swa(il)) {
+                    cell += ggml_row_size(params.type_k, hparams.n_embd_k_gqa(il)) + ggml_row_size(params.type_v, hparams.n_embd_v_gqa(il));
+                }
+            }
+            cell *= cparams.kv_unified ? 1 : cparams.n_seq_max;
+            uint32_t ub = cparams.n_ubatch;
+            while (ub < want && (std::min(2*ub, want) - cparams.n_ubatch)*cell <= (size_t) ws_mib*1024*1024) {
+                ub = std::min(2*ub, want);
+            }
+            cparams.window_ub    = ub;
+            cparams_mem.n_ubatch = ub;
+            LLAMA_LOG_INFO("%s: sliding window: room for reading steps up to %u (own step %u, %.1f MiB more; LLAMA_KV_WINDOW_STEP=0 off)\n",
+                    __func__, ub, cparams.n_ubatch, (ub - cparams.n_ubatch)*cell/1048576.0);
+        }
+
+        // Lamplight 0634 chat-grow (LLAMA_KV_GROW=1, off unless set)
         const uint32_t from = grow_from(cparams, ctx_parent != nullptr,
                 ctx_parent != nullptr && ctx_parent->grow_max > 0 ? ctx_parent->memory->grow_size() : 0, &grow_step);
         if (from > 0) {
@@ -992,6 +1024,9 @@ llama_context::llama_context(
                     max_ub = (uint32_t) atol(bu);
                 }
                 max_ub = std::min({ max_ub, cparams.n_batch, cparams.n_ctx });
+                if (cparams.window_ub > 0) {
+                    max_ub = std::min(max_ub, cparams.window_ub); // Lamplight 0643
+                }
                 cparams.moe_cache_borrow        = true;
                 cparams.moe_cache_borrow_own_ub = cparams.n_ubatch;
                 cparams.moe_cache_borrow_max_ub = std::max(max_ub, cparams.n_ubatch);
@@ -1502,7 +1537,11 @@ void llama_context::grow_make_whole(const llama_context_params & params) {
     };
     grow_max = 0;
     memory.reset();
-    memory.reset(model.create_memory(params_mem, cparams));
+    llama_cparams cparams_mem = cparams;
+    if (cparams.window_ub > 0) {
+        cparams_mem.n_ubatch = cparams.window_ub; // 0643: the sliding window keeps its room for borrowed steps
+    }
+    memory.reset(model.create_memory(params_mem, cparams_mem));
 }
 
 size_t llama_context::card_work() const {
@@ -8951,6 +8990,17 @@ llama_context * llama_init_from_model(
         (model->hparams.n_layer_nextn == 0 || model->hparams.router_layer >= 0)) {
         LLAMA_LOG_WARN("%s: context type MTP requested but model doesn't contain MTP layers\n", __func__);
         return nullptr;
+    }
+    // Lamplight 0629: a header can name MTP layers whose weights were left out of the file; the MTP graph stopped the program there
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+        bool found = false;
+        for (uint32_t il = model->hparams.n_layer(); il < model->hparams.n_layer_all && !found; ++il) {
+            found = model->layers[il].nextn.eh_proj != nullptr || model->layers[il].attn_norm != nullptr;
+        }
+        if (!found) {
+            LLAMA_LOG_WARN("%s: context type MTP requested, the header names MTP layers, but their weights are not loaded\n", __func__);
+            return nullptr;
+        }
     }
 
     try {

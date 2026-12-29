@@ -370,6 +370,9 @@ json server_task_result_cmpl_final::to_json_non_oaicompat() {
     if (!expert_trace.is_null()) {
         res["expert_trace"] = expert_trace;
     }
+    if (!expert_trace_why.empty()) {
+        res["expert_trace_why"] = expert_trace_why; // Lamplight 0644
+    }
     if (!prompt_odds.is_null()) {
         res["prompt_odds"] = prompt_odds; // Lamplight
     }
@@ -469,6 +472,9 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat() {
     if (!expert_trace.is_null()) {
         res["expert_trace"] = expert_trace; // Lamplight: the chat endpoint carries the trace too
     }
+    if (!expert_trace_why.empty()) {
+        res["expert_trace_why"] = expert_trace_why; // Lamplight 0644
+    }
     if (!prompt_odds.is_null()) {
         res["prompt_odds"] = prompt_odds; // Lamplight: and the prompt's odds
     }
@@ -535,6 +541,9 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat_stream() {
 
     if (!expert_trace.is_null() && !deltas.empty()) {
         deltas.back()["expert_trace"] = expert_trace; // with the last piece of a streamed chat reply
+    }
+    if (!expert_trace_why.empty() && !deltas.empty()) {
+        deltas.back()["expert_trace_why"] = expert_trace_why; // Lamplight 0644
     }
     if (stats.is_set()) {
         deltas.back()["timings"] = stats.to_json();

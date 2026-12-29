@@ -27,6 +27,8 @@
 #   Vulkan driver share (0392): once in, the spare held for it goes back to the expert cache (LLAMA_GUPPI_VK_DRIVER_GIVE=0 off);
 #   picture reader (0353): its card memory comes off the room the plan sizes in (LLAMA_GUPPI_MMPROJ=0 off);
 #   (0555) a dense brain with a guesser on CUDA gets the exact, once-read rounds (LLAMA_GUPPI_ROUNDS=0 off);
+#   (0631) what the user sets by hand stays; LLAMA_GUPPI_HAND=0, or an app from before it, and GUPPI picks over it;
+#   (0633) prompt reuse is on by itself (LLAMA_GUPPI_REUSE=0 off);
 #   (0587) Vulkan multiplies IQ2, IQ3 and IQ4_NL weights with 8-bit activations (LLAMA_GUPPI_VK_Q8=0 off);
 #   (0361) a dense brain that doesn't fit beside it sends the reader to RAM (LLAMA_GUPPI_MMPROJ_RAM=0 off);
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
@@ -181,9 +183,9 @@ try:
     t = text(log)
     check('off (LLAMA_GUPPI=0): no guppi lines', 'guppi' not in t.replace(WORK, ''))
     # 0324: on by default (the owner, Dec 13)
-    p, log = serve(18302, {'LLAMA_GUPPI_MARGIN_MIB': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000'}, ['-c', '4096'])
+    p, log = serve(18302, {'LLAMA_GUPPI_MARGIN_MIB': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000'}, [])
     stop(p)
-    check('on by default: no key set, GUPPI plans', 'guppi: ' in text(log) and 'chat size 4096 ->' in text(log), text(log)[-1500:])
+    check('on by default: no key set, GUPPI plans', 'guppi: ' in text(log) and 'chat size 0 ->' in text(log), text(log)[-1500:])
 
     # ---- plans ----
     pl, t = plan_at(4_000_000)
@@ -304,6 +306,10 @@ try:
         plx, _ = plan_at(home_at[0], {**lk, 'LLAMA_GUPPI_LOOKAHEAD': '3'})
         check('CUDA, LLAMA_GUPPI_LOOKAHEAD_ARCHS=all: the look-ahead is on, =3 sends up to 3 (0606)', la(pls) and la(plx) and la(plx)[0].startswith('LLAMA_MOE_LOOKAHEAD=3:'), (pls.get('notes'), la(plx)))
         check('a brain not card-tested, LLAMA_GUPPI_LOOKAHEAD=0, or Vulkan: no look-ahead (0606)', not la(pld) and not la(plt) and not la(plu), (la(pld), la(plt), la(plu)))
+        # the server's own four slots (no -np) keep it; several chats asked for don't
+        pla, _ = plan_at(home_at[0], lk, extra=())
+        plm, _ = plan_at(home_at[0], lk, extra=('-np', '4'))
+        check('the look-ahead is on without -np, off with -np 4 (0606)', la(pla) and plm.get('notes') and not la(plm), (pla.get('notes'), plm.get('notes')))
         # 0514: Vulkan too, for its own card-tested brain (hy_v4_flash)
         lv = {'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_MOE_CACHE_BORROW': '0'}  # the rpc stand-in can borrow, Vulkan can't by default
         plv, _ = plan_at(home_at[0], {**lv, 'LLAMA_GUPPI_SCRATCH_LEND_ARCHS': 'qwen3moe'})
@@ -1225,7 +1231,60 @@ try:
     p, log = serve(18342, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '60000'}, ['-np', '1', '--fit', 'off', '-ngl', '99'])
     pl = plan_of(18342).get('plan') or {}
     stop(p)
-    check('GUPPI turns a hand-set --fit off back on', any('--fit off overridden' in n for n in pl.get('notes', [])), pl.get('notes'))
+    check('--fit off by hand is kept, with a warning (0631)', any('--fit off kept' in n for n in pl.get('notes', [])), pl.get('notes'))
+    p, log = serve(18342, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '60000', 'LLAMA_GUPPI_HAND': '0'}, ['-np', '1', '--fit', 'off', '-ngl', '99'])
+    pl = plan_of(18342).get('plan') or {}
+    stop(p)
+    check('LLAMA_GUPPI_HAND=0: GUPPI turns a hand-set --fit off back on', any('--fit off overridden' in n for n in pl.get('notes', [])), pl.get('notes'))
+
+    # ---- 0631: what the user sets by hand stays, and the rest is planned around it ----
+    kept = lambda pl, s: any(n.startswith('set by hand and kept:') and s in n for n in pl.get('notes', []))
+    for want in (2048, 4096, 20480):
+        pl, t = plan_at(4_000_000, extra=('-np', '1', '-c', str(want)))
+        check(f'-c {want} by hand: that chat, no bigger and no smaller', pl.get('n_ctx') == want and kept(pl, f'chat size {want}') and f'n_ctx_slot = {want}' in t, (pl.get('n_ctx'), pl.get('notes')))
+    pl, t = plan_at(4_000_000, extra=('-np', '1', '-c', '0'))
+    check('-c 0 leaves the chat size to GUPPI', pl.get('n_ctx') == NATIVE, pl.get('n_ctx'))
+    p, log = serve(18345, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000'}, ['-np', '1', '-c', '32768'])
+    pl = plan_of(18345)['plan']
+    check('the plan names what was set by hand, and only that', sorted(pl.get('by_hand', [])) == ['--ctx-size', '--parallel'] and pl['n_ctx'] == 32768 and pl['mtp'] is False, pl.get('by_hand'))
+    stop(p)
+    p, log = serve(18346, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000'}, ['-np', '1', '--device', 'none'])
+    stop(p)
+    t = text(log)
+    check('--device none: the plan has no card', 'no card' in t and 'room on the card' not in t, t[:1500])
+    # (the fit reads the stand-in's real size, not the pretended one, so this load is refused in the end; the plan is what counts)
+    p, log = serve(18344, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '60000'}, ['-np', '1', '-c', str(NATIVE)])
+    stop(p)
+    t = text(log)
+    check('-c past what the card holds: it stays, and the log says so', f'chat {NATIVE} tokens' in t and 'more than the memory holds' in t, t[:3000])
+    pl, t = plan_at(4_000_000, extra=('-np', '1', '-ctk', 'q8_0', '-ctv', 'q8_0'))
+    check('-ctk/-ctv q8_0 by hand on a roomy card: stays q8_0', pl.get('cache_type') == 'q8_0' and kept(pl, 'q8_0/q8_0'), (pl.get('cache_type'), pl.get('notes')))
+    pl, t = plan_at(60000, extra=('-np', '1', '-ctk', 'f16'))
+    check('-ctk f16 by hand on a small card: stays f16', pl.get('cache_type') == 'f16', (pl.get('cache_type'), pl.get('notes')))
+    pl, t = plan_at(4_000_000, extra=('-np', '1', '-ub', '512'))
+    check('-ub 512 by hand: the step stays, nothing climbs', pl.get('n_ubatch') == 512 and pl.get('step_max') == 512 and kept(pl, 'reading step 512'), (pl.get('n_ubatch'), pl.get('step_max')))
+    pl, t = plan_at(60000, env={'LLAMA_ARG_CTX_SIZE': '8192'})
+    check('a chat size from the environment counts as set by hand', pl.get('n_ctx') == 8192, pl.get('n_ctx'))
+    app = {'LAMPLIGHT_REFUSAL_DIAL': '1'}
+    pl, t = plan_at(4_000_000, env=app, extra=('-np', '1', '-c', '4096', '-ub', '512'))
+    check('an app from before 0631: GUPPI picks over its defaults, and says so', pl.get('n_ctx') == NATIVE and any('passes its own defaults' in n for n in pl.get('notes', [])), (pl.get('n_ctx'), pl.get('notes')))
+    pl, t = plan_at(4_000_000, env={**app, 'LLAMA_GUPPI_HAND': '1'}, extra=('-np', '1', '-c', '4096'))
+    check('the app says LLAMA_GUPPI_HAND=1: what it passes stays', pl.get('n_ctx') == 4096, pl.get('n_ctx'))
+
+    # ---- 0633: prompt reuse is on by itself where pieces can be moved, by hand it stays as set ----
+    for extra, env, n in ((), {}, 256), (('--cache-reuse', '0'), {}, 0), (('--cache-reuse', '64'), {}, 64), ((), {'LLAMA_GUPPI_REUSE': '0'}, 0):
+        p, log = serve(18343, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000', **env}, ['-np', '1', *extra])
+        got = plan_of(18343)['live'].get('prompt_reuse')
+        if n == 256:
+            with urllib.request.urlopen('http://127.0.0.1:18343/props', timeout=30) as f:
+                check('/props says GUPPI is on', json.load(f).get('guppi') is True)
+            tail = [3 + (i * 53) % 300 for i in range(600)]
+            q = lambda pr: post(18343, '/completion', {'prompt': pr, 'n_predict': 4, 'temperature': 0, 'cache_prompt': True})
+            q(PROMPT[:40] + [7] * 30 + tail)
+            r = q(PROMPT[:40] + tail)
+            check('prompt reuse: a piece left out in the middle, the rest is not read again', (r.get('timings') or {}).get('prompt_n', 9999) < 100, r.get('timings'))
+        stop(p)
+        check(f'prompt reuse with {extra or env or "nothing set"}: {n}', got == n, got)
 finally:
     for p in procs:
         stop(p)
