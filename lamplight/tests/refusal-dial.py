@@ -39,6 +39,7 @@ import gguf
 os.makedirs(WORK, exist_ok=True)
 LAYERS = 6
 
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')  # made-up brains write any character; a Windows log is cp1252
 fails = 0
 def check(name, ok, why=''):
     global fails

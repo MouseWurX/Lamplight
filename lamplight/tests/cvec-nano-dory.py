@@ -98,6 +98,7 @@ def make_brains(src, work, np, gguf):
     return {'nemochonk': (nano, mtp, *add_nano_mtp(nano, mtp, np, gguf)), 'dory2': (dory, None, *make_dory2(dory, np, gguf))}
 
 def main():
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')  # a Windows log is cp1252
     if len(sys.argv) < 2: sys.exit('usage: cvec-nano-dory.py <checkout, built> [work folder] [extra args]')
     src = os.path.abspath(sys.argv[1])
     if os.path.isfile(os.path.join(src, 'llama.cpp', 'CMakeLists.txt')): src = os.path.join(src, 'llama.cpp')
