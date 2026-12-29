@@ -620,6 +620,22 @@ llama_adapter_lora_weight * llama_adapter_lora::get_weight(ggml_tensor * w) {
     return nullptr;
 }
 
+// Lamplight 0602 lora-expert-card (LLAMA_LORA_EXPERTS_CARD=1, off unless set): the part of a LoRA on experts kept in RAM goes to
+// the card of their layer. With the expert cache those experts run on the card, and the scheduler copied the LoRA's six tensors a
+// layer from RAM to the card for every step. nullptr = leave the pair where its weight is
+static ggml_backend_buffer_type_t llama_lora_expert_card_buft(const llama_model & model, const std::string & name, const ggml_tensor * w) {
+    int il = -1;
+    if (name.find("_exps.") == std::string::npos || sscanf(name.c_str(), "blk.%d.", &il) != 1 || il < 0 || il >= (int) model.layers.size() ||
+            !ggml_backend_buffer_is_host(w->buffer)) {
+        return nullptr;
+    }
+    ggml_backend_dev_t dev = model.dev_layer(il);
+    if (dev == nullptr || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) {
+        return nullptr;
+    }
+    return ggml_backend_dev_buffer_type(dev);
+}
+
 static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama_adapter_lora & adapter) {
     if (!model.trellis.weights.empty() || !model.trellis.bands.empty() || !model.trellis.embed_bands.empty()) {
         throw std::runtime_error("trellis: LoRA adapters are not supported for trellis-coded models");
@@ -813,6 +829,32 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
         }
     }
 
+    // Lamplight 0602: all of the experts' part or none of it on a card, and only with 512 MiB left there (Vulkan on Windows
+    // would put what doesn't fit in the PC's RAM without a word)
+    std::map<ggml_backend_buffer_type_t, size_t> card_bytes;
+    if (const char * ec = getenv("LLAMA_LORA_EXPERTS_CARD"); ec != nullptr && atoi(ec) > 0) {
+        for (const auto & [name, w] : ab_map) {
+            const auto * mt = model.get_tensor(name.c_str());
+            if (w.a && w.b && mt != nullptr && mt->buffer != nullptr) {
+                if (auto * card = llama_lora_expert_card_buft(model, name, mt)) {
+                    card_bytes[card] += ggml_nbytes(w.a) + ggml_nbytes(w.b);
+                }
+            }
+        }
+        for (auto it = card_bytes.begin(); it != card_bytes.end();) {
+            size_t free = 0, total = 0;
+            ggml_backend_dev_memory(ggml_backend_buft_get_device(it->first), &free, &total);
+            const bool fits = free >= it->second + ((size_t) 512 << 20);
+            if (fits) {
+                LLAMA_LOG_INFO("%s: the LoRA's part on experts in RAM goes to the card: %.0f MiB on %s\n", __func__, it->second/1048576.0, ggml_backend_buft_name(it->first));
+            } else {
+                LLAMA_LOG_WARN("%s: !!! LLAMA_LORA_EXPERTS_CARD NOT USED on %s: the LoRA's part on experts needs %.0f MiB and 512 MiB to spare, %.0f MiB are free\n",
+                        __func__, ggml_backend_buft_name(it->first), it->second/1048576.0, free/1048576.0);
+            }
+            it = fits ? std::next(it) : card_bytes.erase(it);
+        }
+    }
+
     // add tensors
     for (auto & it : ab_map) {
         const std::string & name = it.first;
@@ -848,6 +890,12 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
                 buft = ggml_backend_dev_buffer_type(cpu_dev);
 
                 break;
+            }
+        }
+
+        if (!card_bytes.empty()) {
+            if (auto * card = llama_lora_expert_card_buft(model, name, model_tensor); card != nullptr && card_bytes.count(card)) {
+                buft = card;
             }
         }
 

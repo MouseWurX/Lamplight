@@ -625,6 +625,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0599 lora-tail | the last steps of a LoRA run as one kernel | `GGML_CUDA_LORA_TAIL=0` | on | - | CUDA | npc (5070 Ti), with 0598 | Lamplight | next only |
 | 0600 vk-lora-tail | the same on Vulkan | `GGML_VK_LORA_TAIL=0` | on | - | Vulkan | npc (5070 Ti): 51.3 -> 58.3 tok/s, experts on the card, same words | Lamplight | next only |
 | 0601 lora-scaled-paths | `--lora-scaled` takes Windows paths | `--lora-scaled` | on (a fix) | - | all | tests only (no card noted) | Lamplight | next only |
+| 0602 lora-expert-card | with the expert cache, a LoRA's part on experts in RAM stays on the card instead of being copied up every step | `LLAMA_LORA_EXPERTS_CARD=1` | off | - | all | unproven in our lab, as we have yet to test | Lamplight | next only |
 | 0605 nano-lookahead | off unless LLAMA_MOE_LOOKAHEAD=M. The look-ahead (0041) now works for Mistral Nano 5, which 0539 left with makes no guess. Nano routes... | `LLAMA_MOE_LOOKAHEAD=M` | off | - | all | card (partly; note says some is unmeasured) | Strata | next only |
 | 0624 float-mul-f32 | products of float weights in 32 bits, for measuring (`GGML_FLOAT_MUL_F32=1`) | `GGML_FLOAT_MUL_F32=1`, `GGML_CUDA_CUBLAS_COMPUTE_TYPE=f32` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0625 input-sums-op | sums of x x^T of what a matrix reads, beside the graph (`llama_set_input_sums`, `ggml_add_gram`) | - | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |

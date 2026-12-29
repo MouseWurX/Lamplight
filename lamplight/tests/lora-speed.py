@@ -84,7 +84,8 @@ F = make_loras(); N = A.ncmoe
 OFF = {'GGML_CUDA_LORA_EXPERTS': '0', 'GGML_CUDA_LORA_TAIL': '0', 'GGML_VK_LORA_TAIL': '0'}
 ROWS = [('none', None, {}, N), ('all-old', 'all', OFF, N), ('all-new', 'all', {}, N), ('experts-old', 'experts', OFF, N), ('experts-new', 'experts', {}, N),
         ('rest-old', 'rest', OFF, N), ('rest-new', 'rest', {}, N), ('card-none', None, {}, 0), ('card-all-old', 'all', OFF, 0), ('card-all-new', 'all', {}, 0),
-        ('guppi-none', None, {'LLAMA_GUPPI': '1'}, 0), ('guppi-all-old', 'all', {**OFF, 'LLAMA_GUPPI': '1'}, 0), ('guppi-all-new', 'all', {'LLAMA_GUPPI': '1'}, 0)]
+        ('guppi-none', None, {'LLAMA_GUPPI': '1'}, 0), ('guppi-all-old', 'all', {**OFF, 'LLAMA_GUPPI': '1'}, 0), ('guppi-all-new', 'all', {'LLAMA_GUPPI': '1'}, 0),
+        ('guppi-all-card', 'all', {'LLAMA_GUPPI': '1', 'LLAMA_LORA_EXPERTS_CARD': '1'}, 0)] # 0602: the LoRA's part on experts in RAM on the card
 if A.kind == 'cuda': ROWS.insert(3, ('all-experts-key', 'all', {'GGML_CUDA_LORA_TAIL': '0'}, N))
 if A.kind == 'vk': ROWS += [('guppi-none-nofuse', None, {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_VK_MOE_FUSE': '0'}, 0), # a LoRA keeps an expert layer out of its two merged kernels: what that costs alone
     ('perf-none', None, {'GGML_VK_PERF_LOGGER': '1'}, N), ('perf-all-old', 'all', {**OFF, 'GGML_VK_PERF_LOGGER': '1'}, N), ('perf-all-new', 'all', {'GGML_VK_PERF_LOGGER': '1'}, N)]

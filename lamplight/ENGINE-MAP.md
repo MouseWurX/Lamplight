@@ -2086,9 +2086,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **0599 where:** `ggml-cuda.cu` `ggml_cuda_try_fuse_lora_tail`, first in `ggml_cuda_try_fuse`; `struct ggml_cuda_lora_tail` in `lora-b.cuh`.
 - **0600 where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_lora_tail_nodes`, `ggml_vk_lora_tail_ok`, `ggml_vk_fused_lora_scale`, the branches in `ggml_vk_mul_mat_vec_q_f16` and `ggml_vk_mul_mat_vec_id_q_f16`, `lora_tail` in `ggml_vk_graph_optimize` (keeps the nodes together); `lora_scale` at the end of both push-constant structs; flags in `ggml-vulkan-types.h` and `vulkan-shaders/mul_mat_vec_iface.glsl`; `lora_tail()` in `mul_mat_vec_base.glsl`.
 - **0601 where:** `common/arg.cpp` `--lora-scaled`.
+- **0602 where:** `src/llama-adapter.cpp` `llama_lora_expert_card_buft` and the `card_bytes` part of `llama_adapter_lora_init_impl` (which buffer each LoRA pair goes to).
 - **Words (0598):** the old fallback stores the sorted inputs in the weight's type (`type_src1_sorted`), F16 for an F16 LoRA, and multiplies with cuBLAS or MMF; the new kernels keep F32. With `GGML_FLOAT_MUL_F32=1` (0624) both work in 32 bits.
 - **Relies on:** the shape `llama-graph.cpp` `build_lora_mm` / `build_lora_mm_id` builds: `B x (A x cur)`, scale, (own-picks mask), add. If that changes, the single steps run as before.
-- **Not done:** the fusions of the brain's own weights that a LoRA breaks (gate + up, shared expert, delta net) stay broken; LoRA parts of layers kept in RAM run on the processor, since they live beside their weight.
+- **Not done:** the fusions of the brain's own weights that a LoRA breaks (gate + up, shared expert, delta net) stay broken; LoRA parts of layers kept in RAM live beside their weight: without the expert cache they run on the processor, with it they are copied to the card every step unless 0602 is on.
 - **Re-check on rebase:** upstream's id handling in `mmvf.cu`, the push constants and binding flags of `mul_mat_vec`, upstream adding a LoRA fusion of its own.
 - **Tests:** `test-backend-ops -o LORA_DELTA` (test and perf); `lamplight/tests/lora-speed.py` (a real brain, before and after, same words).
 
