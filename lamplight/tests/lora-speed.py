@@ -110,10 +110,12 @@ def odds(text, base, lora, env, save=False, scale=1):
     p = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', env=e, timeout=3000); out = p.stdout + p.stderr
     kld = re.findall(r'Mean\s+KLD:\s*([-\d.e]+)', out); top = re.findall(r'Same top p:\s*([\d.]+)', out)
     if p.returncode or (not save and not (kld and top)): print('  odds failed:', out[-600:], flush=True); return None
+    open(os.path.join(WORK, 'odds.log'), 'a', encoding='utf-8').write(f'==== {os.path.basename(text)} lora {lora} scale {scale} env {env} save {save}\n{out}\n')
     if save: return True
     # a line per piece: piece, PPL, ln(PPL/PPL of the base), KLD, ...; each is the mean so far, so the piece's own loss is worked
     # back out. The base file cuts off very unlikely words, so the loss has an offset; it is the same in every row and drops out of new - old.
-    so_far = [float(m) for m in re.findall(r'^\s*\d+\s+[-\d.]+\s+\S+\s+[-\d.]+\s+([-\d.]+)\s+\S+\s+[-\d.]+\s+[-\d.]+\s+\S+\s+[-\d.]+.*%', out, re.M)]
+    # A piece without any difference prints its uncertainty as nan (Windows: -nan(ind)), so only the numbers needed are read as numbers.
+    so_far = [float(m) for m in re.findall(r'^\s*\d+\s+\S+\s+±\s+\S+\s+([-\d.]+)\s+±\s+\S+\s+[-\d.]+\s+±.*%', out, re.M)]
     loss = [(k + 1) * v - k * (so_far[k - 1] if k else 0) for k, v in enumerate(so_far)]
     return dict(kld=float(kld[-1]), top=float(top[-1]), loss=loss)
 # The rule for a LoRA kernel that rounds differently, agreed with the Models project before the run. Every text must pass:
@@ -132,6 +134,8 @@ for text in map(os.path.abspath, A.kld):
             k = K[name if base == '32-bit' else base + name] = odds(text, f, l, e, scale=scale)
             if k: print(f"  odds, {title}, against {base:7} {name:10} mean KLD {k['kld']:.6f} | loss {sum(k['loss'])/max(len(k['loss']), 1):+.5f} over {len(k['loss'])} pieces | same top word {k['top']:.2f}%", flush=True)
         os.remove(f)
+    old, new = K.get('old'), K.get('new') # printed also when another row fails, so no run is lost
+    if old and new: print(f"  INFO odds, {title}: loss of each piece, new - old: {' '.join(f'{b - a:+.4f}' for a, b in zip(old['loss'], new['loss']))}", flush=True)
     if len(K) != 6 or not all(K.values()) or len({len(k['loss']) for k in K.values()}) != 1 or len(K['old']['loss']) != int(A.chunks): check(f'odds, {title}: every row ran', False); continue
     old, new, zero = K['old'], K['new'], K['no LoRAstrength 0']; nudge, nudge3 = K['no LoRAnudge 1e-4']['kld'], K['no LoRAnudge 1e-3']['kld']
     d = np.array(new['loss']) - np.array(old['loss']); spread = float(d.std(ddof=1) / len(d) ** 0.5) if len(d) > 1 else 0.0
