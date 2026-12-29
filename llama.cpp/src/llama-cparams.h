@@ -3,9 +3,17 @@
 #include "llama.h"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #define LLAMA_MAX_SEQ 256
+
+// Lamplight 0625: see llama_input_sum
+struct llama_input_sum_entry {
+    std::string          weight;
+    struct ggml_tensor * sums;
+    int32_t              expert0;
+};
 
 struct llama_cparams {
     uint32_t n_ctx;           // context size used during inference
@@ -67,6 +75,10 @@ struct llama_cparams {
     uint32_t expert_ids_keep_n   = 0;
     uint32_t expert_ids_keep_gen = 0;
 
+    // Lamplight 0625 (llama_set_input_sums): the context's own list, nullptr for none; the generation changes with it
+    const std::vector<struct llama_input_sum_entry> * input_sums = nullptr;
+    uint32_t input_sums_gen = 0;
+
     // Lamplight: experts per word set live (llama_set_expert_used), one count per layer, 0 = the model's own.
     // Points into the context's own list; expert_used_gen changes with every change, so a graph is never reused across one.
     const uint32_t * expert_used     = nullptr;
@@ -102,6 +114,7 @@ struct llama_cparams {
     bool     moe_cache_borrow        = false;
     uint32_t moe_cache_borrow_own_ub = 0;
     uint32_t moe_cache_borrow_max_ub = 0;
+    uint32_t window_ub = 0; // Lamplight 0643: the biggest step the sliding window has room for (0: any)
     ggml_backend_buffer_type_t moe_cache_borrow_real_buft = nullptr; // the card's own buffer type, if borrowing goes off
 
     // Lamplight 0025 (LLAMA_KQ_MASK_BUILD): make the attention mask in the graph from each cache cell's position and

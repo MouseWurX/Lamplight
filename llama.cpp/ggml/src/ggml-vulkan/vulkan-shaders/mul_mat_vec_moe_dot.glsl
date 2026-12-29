@@ -1,4 +1,41 @@
 // Included for each weight binding with its buffer and function names set by mul_mat_vec_moe.comp.
+#ifdef MOE_Q8
+// Lamplight 0582: IQ2 and IQ3 weights times 8-bit activations. A lane takes 32 weights a step, one q8_1 block, and packed integer
+// dots do the products. The sum is an explicit fma chain, so a row gets the same bits however many tokens the batch has.
+#include "mul_mat_vecq_iq23_group.glsl"
+
+void rows_dot(const uint ib_first, const uint b_base, const uint lane, inout float acc[MAX_ROWS]) {
+    const uint groups = K / 32;                     // K is a multiple of QUANT_K, 256
+    [[unroll]] for (uint step = 0; step < (groups + ROW_LANES - 1) / ROW_LANES; ++step) {
+        const uint group = step * ROW_LANES + lane;
+        if (groups % ROW_LANES != 0 && group >= groups) {
+            continue;
+        }
+        const uint outer = (b_base + group) / 4;
+        const uint inner = (b_base + group) % 4;
+        int32_t qb[8];
+        [[unroll]] for (uint l = 0; l < 8; ++l) {
+            qb[l] = data_bq[outer].qs[inner * 8 + l];
+        }
+        const float db = float(data_bq[outer].ds[inner].x);
+        [[unroll]] for (uint i = 0; i < ROWS; ++i) {
+            int32_t qa[8];
+            float   sa[N_SCALES];
+            load_group(ib_first + i * (K / QUANT_K) + group / 8, group % 8, qa, sa);
+            int32_t lo = 0, hi = 0;
+            [[unroll]] for (uint l = 0; l < 4; ++l) {
+                lo += dotPacked4x8EXT(qa[l],     qb[l]);
+                hi += dotPacked4x8EXT(qa[l + 4], qb[l + 4]);
+            }
+#if N_SCALES == 2
+            acc[i] = fma(db, fma(sa[0], float(lo), sa[1] * float(hi)), acc[i]);
+#else
+            acc[i] = fma(db * sa[0], float(lo + hi), acc[i]);
+#endif
+        }
+    }
+}
+#else
 #include "dequant_funcs.glsl"
 
 #if !defined(DATA_A_Q4_K) && !defined(DATA_A_Q5_K) && !defined(DATA_A_Q6_K) // these only use their own layouts, below
@@ -152,3 +189,4 @@ void rows_dot(const uint ib_first, const uint b_base, const uint lane, inout flo
     rows_dot_generic(ib_first, b_base, lane, acc);
 }
 #endif
+#endif // MOE_Q8

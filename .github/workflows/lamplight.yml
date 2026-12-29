@@ -156,6 +156,27 @@ jobs:
         with:
           name: ggml-cuda-win-x64
           path: out/ggml-cuda.dll
+      # Lamplight 0653 (Bob, handoffs #198): NVIDIA's own runtime files beside ggml-cuda.dll, unchanged, from the same CUDA
+      # parts it was built with (NVIDIA's EULA, Attachment A, lets cudart and cuBLAS go out with an application). The release
+      # carries them as a download of their own, as llama.cpp does, so a Lamplight update doesn't fetch them again.
+      - name: Keep NVIDIA's CUDA runtime (cudart, cuBLAS, cuBLASLt) and its licence
+        shell: pwsh
+        run: |
+          $maj = ('${{ needs.detect.outputs.cudaver }}' -split '\.')[0]
+          New-Item -ItemType Directory -Force rt | Out-Null
+          foreach ($n in "cudart64_$maj.dll", "cublas64_$maj.dll", "cublasLt64_$maj.dll") {
+            $f = Get-ChildItem $env:CUDA_PATH -Recurse -Filter $n | Select-Object -First 1
+            if (-not $f) { throw "$n is not in the CUDA parts" }
+            Copy-Item $f.FullName rt\
+          }
+          $lic = Get-ChildItem parts -Directory -Filter 'cuda_cudart*' | ForEach-Object { Join-Path $_.FullName 'LICENSE' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $lic) { throw "NVIDIA's licence is not in the cuda_cudart part" }
+          Copy-Item $lic rt\LICENSE-nvidia-cuda.txt
+          Get-ChildItem rt | Select-Object Name, Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cuda-runtime-win-x64
+          path: rt/
 
   windows:
     needs: [detect, cuda, vulkan]
@@ -187,7 +208,7 @@ jobs:
           set "CFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
           set "CXXFLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
           cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DLLAMA_BUILD_BORINGSSL=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON -DGGML_RPC=ON -DLLAMA_BUILD_EXAMPLES=ON -DLLAMA_BUILD_TESTS=ON -DLLAMA_USE_PREBUILT_UI=OFF
-          cmake --build build --config Release --target llama-server llama-bench llama-gguf-split ggml-rpc-server llama-diffusion-cli test-llama-archs llama-imatrix llama-act-dump
+          cmake --build build --config Release --target llama-server llama-bench llama-gguf-split ggml-rpc-server llama-diffusion-cli test-llama-archs llama-imatrix llama-act-dump llama-input-sums
           rem Nov 18: the engine's card check (0026), against ggml only; it loads every backend beside it.
           rem Delayed expansion: inside ( ) a plain %VAR% is read before the set runs.
           setlocal EnableDelayedExpansion
@@ -223,6 +244,12 @@ jobs:
         with:
           name: ggml-cuda-win-x64
           path: ggml-cuda
+      - name: Get NVIDIA's CUDA runtime (0653, only with our own ggml-cuda.dll)
+        if: ${{ needs.detect.outputs.cuda == 'true' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: cuda-runtime-win-x64
+          path: cuda-runtime
       - name: Get our ggml-vulkan.dll (AMD and Intel graphics, built from the same patched tree)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -238,11 +265,11 @@ jobs:
           # the four tools Bob uses beside the server: speed test, split/join, brain sharing over Tailscale, diffusion brains.
           # ggml-rpc-server and the card-sharing backend (patch 0004) are copied by name (the ggml filter above is for the card backends, which stay the official ones).
           cp llama-bench.exe llama-gguf-split.exe ggml-rpc-server.exe ggml-rpc.dll llama-diffusion-cli.exe "../../../../$out/"
-          # Lamplight 0566: the lab tools Models runs on the engine (imatrix, act-dump); 0549 changed how both collect
-          cp llama-imatrix.exe llama-act-dump.exe "../../../../$out/"
+          # Lamplight 0566, 0626: the lab tools Models runs on the engine (imatrix, act-dump, input-sums); 0549 changed how both collect
+          cp llama-imatrix.exe llama-act-dump.exe llama-input-sums.exe "../../../../$out/"
           cd ../../../..
           cp llama.cpp/build-cv/bin/llama-cvector-generator.exe llama.cpp/build-cv/bin/llama-export-lora.exe "$out/"
-          cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
+          bash lamplight/ci/copy-licenses.sh "$out" # 0642: llama.cpp's licence and those of the ported code
           cp README.md "$out/README-Lamplight.md"; cp lamplight/PATCHES.md "$out/PATCHES-Lamplight.md"
           # Nov 18 (0026): a patch changes ggml, so our own ggml.dll, ggml-base.dll and every ggml-cpu variant go in too
           # (and ggml-cuda.dll from the CUDA job): never a mix with the official ones.
@@ -285,11 +312,23 @@ jobs:
         run: node lamplight/ci/check-signed.mjs "lamplight-$BEV-win-x64" --summary "$GITHUB_STEP_SUMMARY" ${{ vars.REQUIRE_SIGNED == 'true' && '--require' || '' }}
       - name: Zip
         shell: bash
-        run: 7z a "lamplight-$BEV-win-x64.zip" "./lamplight-$BEV-win-x64/*"
+        run: |
+          7z a "lamplight-$BEV-win-x64.zip" "./lamplight-$BEV-win-x64/*"
+          # 0653: NVIDIA's runtime as its own zip, its files at the top like the main zip's, to unpack into the same folder
+          if [ -d cuda-runtime ]; then
+            rt="lamplight-$BEV-cudart-win-cuda-${{ needs.detect.outputs.cudaver }}-x64.zip"
+            7z a "$rt" ./cuda-runtime/*
+            ls -la "$rt"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lamplight-win-x64
           path: lamplight-*-win-x64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ needs.detect.outputs.cuda == 'true' }}
+        with:
+          name: cudart-win-x64
+          path: lamplight-*-cudart-win-cuda-*-x64.zip
       - name: Publish to the test pre-release (by hand only)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
         shell: bash
@@ -298,7 +337,9 @@ jobs:
           BE_GGML: ${{ needs.detect.outputs.ggml }}
           BE_CUDA_LINUX: ${{ needs.detect.outputs.cuda == 'true' && needs.detect.outputs.cudaverlinux || '' }}
           BE_CUDA_WIN: ${{ needs.detect.outputs.cuda == 'true' && needs.detect.outputs.cudaver || '' }}
-        run: bash lamplight/ci/publish.sh "$BEV" "$TAG" lamplight-*-win-x64.zip
+        run: |
+          bash lamplight/ci/publish.sh "$BEV" "$TAG" "lamplight-$BEV-win-x64.zip"
+          for f in lamplight-*-cudart-win-cuda-*-x64.zip; do [ -f "$f" ] && bash lamplight/ci/publish.sh "$BEV" "$TAG" "$f"; done # 0653
 
   # Nov 26: Linux is built inside Ubuntu 22.04 (glibc 2.35), as upstream builds its Ubuntu downloads. On the runner's own
   # newer Ubuntu the files needed glibc 2.43 and llama-server wouldn't start on Ubuntu 22.04 or 24.04. And when a patch
@@ -327,10 +368,19 @@ jobs:
           mkdir out
           cp -P llama.cpp/build-cuda/bin/libggml-cuda.so* out/
           ls -la out
+          # 0653: NVIDIA's runtime files from the same CUDA parts (lamplight/ci/linux-build.sh keeps them), for their own download
+          # only the real files: the artifact upload would turn each soname link into a second full copy (the linux job makes the links again)
+          mkdir rt
+          find llama.cpp/build-cuda/cuda-runtime -maxdepth 1 -type f -exec cp {} rt/ \;
+          ls -la rt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ggml-cuda-linux-x64
           path: out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cuda-runtime-linux-x64
+          path: rt/
 
   linux:
     needs: [detect, linux-cuda, linux-vulkan]
@@ -359,6 +409,11 @@ jobs:
         with:
           name: ggml-cuda-linux-x64
           path: cuda-out
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ needs.linux-cuda.result == 'success' }}
+        with:
+          name: cuda-runtime-linux-x64
+          path: cuda-runtime
       - name: Get our libggml-vulkan.so
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -371,7 +426,7 @@ jobs:
           echo "OUT=$out" >> "$GITHUB_ENV"
           sudo chown -R "$(id -u):$(id -g)" llama.cpp
           mkdir "$out"
-          cp llama.cpp/build/bin/llama-server llama.cpp/build/bin/llama-bench llama.cpp/build/bin/llama-gguf-split llama.cpp/build/bin/ggml-rpc-server llama.cpp/build/bin/llama-diffusion-cli llama.cpp/build/bin/test-llama-archs llama.cpp/build/bin/llama-imatrix llama.cpp/build/bin/llama-act-dump llama.cpp/build-cv/bin/llama-cvector-generator llama.cpp/build-cv/bin/llama-export-lora $(ls llama.cpp/build/bin/*.so* | grep -v '/libggml') llama.cpp/build/bin/libggml-rpc.so* "$out/"
+          cp llama.cpp/build/bin/llama-server llama.cpp/build/bin/llama-bench llama.cpp/build/bin/llama-gguf-split llama.cpp/build/bin/ggml-rpc-server llama.cpp/build/bin/llama-diffusion-cli llama.cpp/build/bin/test-llama-archs llama.cpp/build/bin/llama-imatrix llama.cpp/build/bin/llama-act-dump llama.cpp/build/bin/llama-input-sums llama.cpp/build-cv/bin/llama-cvector-generator llama.cpp/build-cv/bin/llama-export-lora $(ls llama.cpp/build/bin/*.so* | grep -v '/libggml') llama.cpp/build/bin/libggml-rpc.so* "$out/"
           if [ "${{ needs.detect.outputs.ggml }}" = "true" ]; then cp -P llama.cpp/build/bin/libggml*.so* "$out/"; fi # Nov 18 (0026): our own ggml set
           if [ -d cuda-out ]; then cp -P cuda-out/libggml-cuda.so* "$out/"; fi # Nov 26: our own CUDA backend, built from the same tree
           # Nov 26: our own Vulkan backend (job linux-vulkan), like Windows; Bob leaves it out on an NVIDIA card
@@ -387,7 +442,7 @@ jobs:
             export BE_CUDA="${{ needs.detect.outputs.cudaverlinux }}"
           fi
           bash lamplight/ci/brainengine-json.sh "$out" "$BEV" "$TAG" "$GITHUB_SHA" # 0337: Bob reads the true build (handoffs #69)
-          cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
+          bash lamplight/ci/copy-licenses.sh "$out" # 0642: llama.cpp's licence and those of the ported code
           cp README.md "$out/README-Lamplight.md"; cp lamplight/PATCHES.md "$out/PATCHES-Lamplight.md"
           # Nov 26: nothing in the download may need a glibc newer than Ubuntu 22.04's (2.35)
           bad=0
@@ -407,10 +462,36 @@ jobs:
           [ "$bad" = 0 ]
           ls -la "$out"
           tar czf "$out.tar.gz" "$out"
+          # 0653: NVIDIA's runtime as its own download, in a folder of the same name, so both unpack into one folder.
+          # Check that libggml-cuda.so then finds cudart and cuBLAS, and cuBLAS finds cuBLASLt, beside it ($ORIGIN).
+          if [ -d cuda-runtime ] && [ -f "$out/libggml-cuda.so" ]; then
+            rtdir=rt-pack/$out; mkdir -p "$rtdir"
+            cp -P cuda-runtime/* "$rtdir/"
+            # the artifact upload drops symlinks: give back each soname link NVIDIA's packages carry
+            for f in "$rtdir"/*.so.*.*; do
+              so=$(objdump -p "$f" | awk '/SONAME/ {print $2}')
+              [ -n "$so" ] && [ "$so" != "$(basename "$f")" ] && [ ! -e "$rtdir/$so" ] && ln -s "$(basename "$f")" "$rtdir/$so"
+            done
+            mkdir -p rt-check; tar xzf "$out.tar.gz" -C rt-check; cp -P "$rtdir"/* "rt-check/$out/"
+            ldd "rt-check/$out/libggml-cuda.so" | tee ldd.txt
+            for l in libcudart libcublas libcublasLt; do
+              grep -q "^\s*$l\.so.* => .*rt-check/$out/" ldd.txt || { echo "::error::libggml-cuda.so doesn't find $l beside it"; exit 1; }
+            done
+            rt="lamplight-$BEV-cudart-linux-cuda-${{ needs.detect.outputs.cudaverlinux }}-x64.tar.gz"
+            if [ -n "${{ inputs.linux_release }}" ]; then rt="${{ inputs.linux_release }}-cudart-linux-cuda-${{ needs.detect.outputs.cudaverlinux }}-x64.tar.gz"; fi
+            tar czf "$rt" -C rt-pack "$out"
+            ls -la "$rt"
+            echo "RT=$rt" >> "$GITHUB_ENV"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lamplight-linux-x64
           path: ${{ env.OUT }}.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ env.RT != '' }}
+        with:
+          name: cudart-linux-x64
+          path: ${{ env.RT }}
       - name: Publish to the test pre-release (by hand only)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && inputs.linux_release == '' }}
         env:
@@ -418,7 +499,9 @@ jobs:
           BE_GGML: ${{ needs.detect.outputs.ggml }}
           BE_CUDA_LINUX: ${{ needs.detect.outputs.cuda == 'true' && needs.detect.outputs.cudaverlinux || '' }}
           BE_CUDA_WIN: ${{ needs.detect.outputs.cuda == 'true' && needs.detect.outputs.cudaver || '' }}
-        run: bash lamplight/ci/publish.sh "$BEV" "$TAG" "$OUT.tar.gz"
+        run: |
+          bash lamplight/ci/publish.sh "$BEV" "$TAG" "$OUT.tar.gz"
+          if [ -n "${RT:-}" ]; then bash lamplight/ci/publish.sh "$BEV" "$TAG" "$RT"; fi # 0653
       - name: Replace the Linux file on the named test pre-release (linux_release)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.linux_release != '' }}
         env:
@@ -504,7 +587,7 @@ jobs:
           out=lamplight-vulkan-win-x64
           mkdir "$out"
           cp llama.cpp/build/bin/Release/ggml-vulkan.dll "$out/"
-          cp llama.cpp/LICENSE "$out/LICENSE-llama.cpp"
+          bash lamplight/ci/copy-licenses.sh "$out" # 0642: llama.cpp's licence and those of the ported code
           printf 'ggml-vulkan.dll built from llama.cpp %s with the Lamplight commits (commit %s).\nPut it beside the Lamplight files of the same build (over a copy of the official %s Vulkan or CPU zip), replacing the official ggml-vulkan.dll.\nTest build only.\n' "$TAG" "$GITHUB_SHA" "$TAG" > "$out/README.txt"
           7z a "$out.zip" "./$out/*"
           ls -la "$out"

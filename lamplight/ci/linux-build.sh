@@ -31,7 +31,7 @@ case "$mode" in
     cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_RPC=ON -DLLAMA_BUILD_EXAMPLES=ON -DLLAMA_BUILD_TESTS=ON -DLLAMA_USE_PREBUILT_UI=OFF
     # Lamplight 0298: tools/ui/dist is built on the host first (lamplight/ci/build-ui.sh); the build fails if it is missing
     test -f tools/ui/dist/index.html || { echo 'tools/ui/dist missing: run lamplight/ci/build-ui.sh first'; exit 1; }
-    cmake --build build -j4 --target llama-server llama-bench llama-gguf-split ggml-rpc-server llama-diffusion-cli test-llama-archs llama-imatrix llama-act-dump # 0566: the lab tools
+    cmake --build build -j4 --target llama-server llama-bench llama-gguf-split ggml-rpc-server llama-diffusion-cli test-llama-archs llama-imatrix llama-act-dump llama-input-sums # 0566, 0626: the lab tools
     # upstream skips cvector-generator and export-lora when the backends load at run time, so it gets its own CPU-only, static build
     cmake -B build-cv -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BACKEND_DL=OFF -DBUILD_SHARED_LIBS=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
     cmake --build build-cv -j4 --target llama-cvector-generator llama-export-lora
@@ -74,6 +74,17 @@ PY
     cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU=OFF -DGGML_CUDA=ON -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF -DCMAKE_CUDA_COMPILER="$cuda/bin/nvcc"
     cmake --build build-cuda -j4 --target ggml-cuda
     ls -la build-cuda/bin/
+    # Lamplight 0653 (Bob, handoffs #198): keep NVIDIA's own runtime files that libggml-cuda.so needs (cudart, cuBLAS,
+    # cuBLASLt; NVIDIA's EULA, Attachment A, lets them go out with an application), unchanged, with NVIDIA's licence.
+    # The release carries them as a download of their own (the workflow's linux job packs it).
+    maj="${want%%.*}"
+    rt=build-cuda/cuda-runtime; rm -rf "$rt"; mkdir -p "$rt"
+    cp -P "$cuda"/lib/libcudart.so."$maj"* "$cuda"/lib/libcublas.so."$maj"* "$cuda"/lib/libcublasLt.so."$maj"* "$rt/"
+    lic=$(ls ../parts/cuda_cudart*/LICENSE 2>/dev/null | head -1)
+    [ -n "$lic" ] || { echo "NVIDIA's licence not found in the cuda_cudart part"; exit 1; }
+    cp "$lic" "$rt/LICENSE-nvidia-cuda.txt"
+    for f in "$rt"/*.so.*; do [ -L "$f" ] || echo "$(basename "$f"): $(objdump -p "$f" | awk '/RUNPATH|RPATH/ {print $2}')"; done
+    ls -la "$rt"
     ;;
   vulkan)
     deps

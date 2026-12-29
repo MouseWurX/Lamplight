@@ -67,7 +67,8 @@ struct llm_build_delta_net_base : public llm_graph_context {
             ggml_tensor *        g,
             ggml_tensor *        b,
             ggml_tensor *        s,
-            int                  il);
+            int                  il,
+            int64_t              steps_per_token = 1);
 
     // rs_replay variants: replay the kept pending tokens, then keep or commit the new ones [TAG_RECURRENT_REPLAY]
     // x: [channels, n_seq_tokens, n_seqs] new conv inputs; returns [n_conv + n_seq_tokens, channels, n_seqs]
@@ -1670,6 +1671,7 @@ struct llama_model_nemochonk : public llama_model_base {
         ggml_tensor * build_mtp(llm_graph_input_mem_hybrid * inp);
         ggml_tensor * build_mqa(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         void build_route_ahead(ggml_tensor * routed, int il); // Lamplight 0351
+        ggml_tensor * build_guess_inp(ggml_tensor * streams, int il); // Lamplight 0605
         ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * routed, int il);
         ggml_tensor * build_indexer_mask(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * x, int il);

@@ -18,8 +18,27 @@ class llama_moe_cache {
 public:
     // backends are all the backends of the context, each GPU gets its own cache of the given size for the layers assigned to it
     // cpu_share is the share of the misses computed on the CPU instead of uploaded
-    llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share);
+    llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share,
+            bool ranked_fill = true); // Lamplight 0634: false leaves out LLAMA_MOE_CACHE_RANKING's fill, use_put() comes next
     ~llama_moe_cache();
+
+    // Lamplight 0634 chat-grow: how much each expert was used, taken out of one cache and put into the next one of the
+    // same brain with another size. use_put also uploads the most used experts, as many as the new cache holds, so it
+    // goes on where the old one was. Returns the experts and bytes uploaded
+    struct use_counts {
+        struct layer {
+            std::vector<float>   crf;
+            std::vector<int64_t> last_use;
+            int64_t              clock = 0;
+        };
+        std::vector<layer> layers; // empty for a layer that isn't cached
+    };
+    use_counts use_take();
+    std::pair<size_t, size_t> use_put(const use_counts & uses);
+    // why this cache can't be made again at another size, nullptr if it can
+    const char * remake_refuse() const;
+    // the smallest size this cache can be made with and still hold the experts of one token in each of its groups
+    size_t least_size() const;
 
     // the device that caches layer il
     ggml_backend_t backend(int32_t il) const;

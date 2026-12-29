@@ -139,6 +139,7 @@ struct llama_context {
     void set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data);
     void set_eval_callback(ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data);
     bool set_eval_tap(uint32_t what);
+    void set_input_sums(const llama_input_sum * list, size_t n); // Lamplight 0625
     int64_t get_eval_tap_hidden() const;
     void sched_set_eval(); // the callback and the tap of cparams, on the scheduler of now
     void set_keep_expert_ids(bool keep);
@@ -464,6 +465,31 @@ private:
     bool           moe_scratch_before_graph(uint32_t n_tokens); // false: the graph must be made again without the lent slots
     bool   moe_cache_fill_check = false;
 
+    // Lamplight 0634 chat-grow (LLAMA_KV_GROW=1): the chat memory starts with fewer cells than n_ctx and grows on the card
+    // when the chat needs them. What it takes comes out of the expert cache, which is made again smaller and gets its most
+    // used experts back. See grow_to in llama-context.cpp
+    uint32_t grow_max     = 0; // cells it may reach (n_ctx), 0: the size is fixed
+    uint32_t grow_first   = 0; // cells it was made with; it never gets smaller
+    uint32_t grow_step    = 0; // it grows by multiples of this
+    uint32_t grow_refused = 0; // the smallest size there was no room for
+    size_t   grow_have    = 0; // card memory that the expert cache, the chat memories and the working memories share
+    size_t   grow_family  = 0; // how many contexts were counted in it
+    size_t   grow_cache_min = 0; // the cache doesn't get smaller than this
+    size_t   grow_work    = 0; // while growing: the working memory this context may use before the cache gets smaller
+    bool     grow_moving  = false;
+    std::map<uint32_t, size_t> grow_works; // the working memories as they were at each size
+    void     grow_make_whole(const llama_context_params & params);
+    llama_context * grow_root();
+    size_t   card_work() const; // the card's part of this context's working memory
+    void     moe_cache_make(bool ranked_fill);
+public:
+    // room for n_cells tokens in all chats together; shrink: also get smaller if fewer are enough
+    bool     grow_room(uint32_t n_cells, bool shrink);
+    bool     grow_on() const { return grow_max > 0; }
+    uint32_t grow_cells() const { return grow_max > 0 ? memory->grow_size() : cparams.n_ctx; }
+private:
+    bool     grow_to(uint32_t n_cells);
+
     // decode output (2-dimensional array: [n_outputs][n_vocab])
     buffer_view<float> logits = {nullptr, 0};
 
@@ -633,6 +659,7 @@ private:
     std::vector<float> vals_out;               // what get_kept_trace_values last gave
     std::vector<std::array<int32_t, 2>> trace_shape; // per layer, the values it has for a token and the groups they are cut into
     void keep_trace_use(int32_t what);
+    std::vector<llama_input_sum_entry> input_sums; // Lamplight 0625: what cparams.input_sums points to
     bool keep_make(ids_keep_state & st, const std::vector<int32_t> & need, const std::vector<size_t> & scratch, enum ggml_type type, const char * name);
     bool ids_keep_ensure();                    // (re)make the kept tensors when missing or too small
     void ids_keep_room(uint32_t n_tokens);     // sort what is queued first if the stages can't take n_tokens more

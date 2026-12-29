@@ -113,6 +113,22 @@ public:
         reset();
     }
 
+    // Lamplight 0634: more or fewer cells, the ones that stay keep what they hold. Cells that go must be empty
+    void resize_keep(uint32_t n) {
+        GGML_ASSERT(used_max_p1() <= n);
+
+        pos.resize(n, -1);
+        ext.resize(n);
+        shift.resize(n, 0);
+        seq.resize(n);
+
+        for (uint32_t s = 0; s < LLAMA_MAX_SEQ; ++s) {
+            if (!seq_bits[s].empty()) {
+                seq_bits[s].resize((n + 63)/64, 0);
+            }
+        }
+    }
+
     bool is_empty(uint32_t i) const {
         assert(i < pos.size());
         assert((pos[i] < 0 && pos[i] == -1) || pos[i] >= 0);

@@ -34,6 +34,7 @@
 #include "ggml-cuda/trellis.cuh"
 #include "ggml-cuda/getrows.cuh"
 #include "ggml-cuda/mmid-back.cuh"
+#include "ggml-cuda/add-gram.cuh"
 #include "ggml-cuda/im2col.cuh"
 #include "ggml-cuda/mmf.cuh"
 #include "ggml-cuda/mmq.cuh"
@@ -2794,6 +2795,10 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
         compute_type = GGML_TYPE_F32;
     }
 
+    if (ggml_cuda_float_mul_f32() && (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16)) {
+        compute_type = GGML_TYPE_F32; // Lamplight 0624
+    }
+
     const char * env_c = getenv("GGML_CUDA_CUBLAS_COMPUTE_TYPE");
     if (env_c != nullptr) {
         std::string env_cpp = env_c;
@@ -3474,7 +3479,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
     GGML_ASSERT(nb2  % nb1  == 0);
 
     const ggml_type type_src1_sorted = (src0->type == GGML_TYPE_F16 && !fast_fp16_hardware_available(cc))
-        || ggml_is_quantized(src0->type) || src0->type == GGML_TYPE_F8_E4M3 ? GGML_TYPE_F32 : src0->type;
+        || ggml_is_quantized(src0->type) || src0->type == GGML_TYPE_F8_E4M3 || ggml_cuda_float_mul_f32() ? GGML_TYPE_F32 : src0->type;
     const ggml_type type_dst_sorted  = GGML_TYPE_F32;
     const size_t ts_src1_sorted = ggml_type_size(type_src1_sorted);
     const size_t ts_dst_sorted  = ggml_type_size(type_dst_sorted);
@@ -3618,6 +3623,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
             ggml_cuda_op_mul_mat_id_back(ctx, dst);
+            break;
+        case GGML_OP_ADD_GRAM: // Lamplight 0625
+            ggml_cuda_op_add_gram(ctx, dst);
             break;
         case GGML_OP_SET_ROWS:
             ggml_cuda_op_set_rows(ctx, dst);
@@ -8985,6 +8993,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             }
         case GGML_OP_MUL_MAT_ID_BACK: // Lamplight 0406
             return ggml_cuda_mul_mat_id_back_supported(op);
+        case GGML_OP_ADD_GRAM: // Lamplight 0625
+            return ggml_cuda_add_gram_supported(op);
         case GGML_OP_GET_ROWS_BACK: // Lamplight 0406: batched, strided gradient and row ids (packed gradient rows)
             return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 &&
                 op->src[0]->nb[0] == sizeof(float) && op->src[1]->nb[0] % sizeof(int32_t) == 0;
@@ -9511,8 +9521,33 @@ static ggml_backend_buffer_type_t * ggml_backend_cuda_flyx_get_extra_bufts(ggml_
 }
 #endif
 
+// Lamplight 0634: give back what the kernels' scratch pool keeps between graphs (it is asked for again when needed): after
+// the chat memory grows, every scratch buffer of the old size is too small and would lie there unused. Returns the bytes
+static size_t ggml_backend_cuda_trim_pool(ggml_backend_t backend) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return 0;
+    }
+    ggml_backend_synchronize(backend);
+    ggml_backend_cuda_context * ctx = (ggml_backend_cuda_context *) backend->context;
+#ifdef USE_CUDA_GRAPH
+    ctx->cuda_graphs.clear(); // captured graphs name those buffers
+#endif
+    size_t free0 = 0;
+    size_t free1 = 0;
+    size_t total = 0;
+    ggml_backend_cuda_get_device_memory(ctx->device, &free0, &total);
+    for (auto & pool : ctx->pools[ctx->device]) {
+        pool.reset();
+    }
+    ggml_backend_cuda_get_device_memory(ctx->device, &free1, &total);
+    return free1 > free0 ? free1 - free0 : 0;
+}
+
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
+    if (strcmp(name, "ggml_backend_cuda_trim_pool") == 0) { // Lamplight 0634
+        return (void *) ggml_backend_cuda_trim_pool;
+    }
     if (strcmp(name, GGML_GRAPH_TAP_PROC) == 0) { // Lamplight 0549
         return (void *) ggml_backend_cuda_reg_get_proc_address;
     }

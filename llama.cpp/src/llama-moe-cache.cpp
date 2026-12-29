@@ -728,7 +728,7 @@ struct llama_moe_cache::impl {
     // views used by copy_experts
     ggml_context_ptr ctx_views;
 
-    impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share) :
+    impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, bool ranked_fill) :
             n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)) {
         for (size_t i = 0; i < backends.size(); ++i) {
             const auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backends[i]));
@@ -1106,6 +1106,10 @@ struct llama_moe_cache::impl {
                 g.n_slots = 0;
                 continue;
             }
+            if (budget > 0) {
+                // the size's share this group gets, turned around
+                size_least = std::max(size_least, (size_t) std::ceil((double) size/budget*(alloc_size(g, n_expert_used) + ll_need)) + 1);
+            }
             g.lru.init(model.layers.size(), n_expert, g.n_slots);
             // 0091: a layer shares its physical layer's keys only when both are in this group (same device and layout)
             g.lru.phys.resize(model.layers.size());
@@ -1324,7 +1328,7 @@ struct llama_moe_cache::impl {
             }
             LLAMA_LOG_INFO("%s: MoE cache brain fingerprint = %016llx\n", __func__, (unsigned long long) fingerprint);
             ip_init(); // Lamplight 0069
-            if (const char * path = getenv("LLAMA_MOE_CACHE_RANKING"); path != nullptr && *path != '\0') {
+            if (const char * path = getenv("LLAMA_MOE_CACHE_RANKING"); ranked_fill && path != nullptr && *path != '\0') {
                 if (llama_grow_active()) {
                     // Lamplight 0299: the fill would wait for every ranked expert to download before the first answer;
                     // the downloader fetches them in this order anyway, and each comes in at its first use
@@ -2948,6 +2952,107 @@ struct llama_moe_cache::impl {
         }
         hs_saves += n > 0;
     }
+
+    // Lamplight 0634 chat-grow: see use_take in the header
+    const char * remake_refuse() const {
+        int n_dev = 0;
+        for (const device & d : devices) {
+            n_dev += d.ctx != nullptr;
+        }
+        return n_dev > 1 ? "the expert cache is on more than one card" :
+            bw_on ? "not together with borrowed reading (LLAMA_MOE_CACHE_BORROW)" :
+            tl_on ? "not together with the shelf (LLAMA_MOE_CACHE_TAIL)" :
+            dr_on ? "not together with the drive tier (LLAMA_MOE_DRIVE)" :
+            rc_on ? "not together with the RAM cache (LLAMA_MOE_RAM_CACHE_MIB)" : nullptr;
+    }
+
+    llama_moe_cache::use_counts use_take() {
+        ig_host();
+        la_drain();
+        finish_fill();
+        ip_end();
+        llama_moe_cache::use_counts res;
+        res.layers.resize(layers.size());
+        for (size_t il = 0; il < layers.size(); ++il) {
+            if (layers[il].ig < 0 || phys_of[il] != (int32_t) il) {
+                continue;
+            }
+            const moe_cache_lru & lru = groups[layers[il].ig].lru;
+            const size_t a = il*lru.n_expert;
+            auto & l = res.layers[il];
+            l.crf.assign(lru.crf.begin() + a, lru.crf.begin() + a + lru.n_expert);
+            l.last_use.assign(lru.last_use.begin() + a, lru.last_use.begin() + a + lru.n_expert);
+            l.clock = lru.clock[il];
+        }
+        return res;
+    }
+
+    std::pair<size_t, size_t> use_put(const llama_moe_cache::use_counts & uses) {
+        ig_host();
+        db_dirty = true;
+        struct seat {
+            float   heat;
+            int64_t ago;
+            int32_t key;
+        };
+        std::vector<std::vector<seat>> seats(groups.size());
+        for (size_t il = 0; il < layers.size() && il < uses.layers.size(); ++il) {
+            const auto & l = uses.layers[il];
+            if (layers[il].ig < 0 || l.crf.empty()) {
+                continue;
+            }
+            // 0511: a layer whose slots lie in the working memory counts there, and in the group it came from it has none
+            moe_cache_lru & lru = groups[layers[il].ig].lru;
+            GGML_ASSERT((int32_t) l.crf.size() == lru.n_expert);
+            const size_t a = il*lru.n_expert;
+            std::copy(l.crf.begin(), l.crf.end(), lru.crf.begin() + a);
+            std::copy(l.last_use.begin(), l.last_use.end(), lru.last_use.begin() + a);
+            lru.clock[il] = l.clock;
+            for (int32_t e = 0; e < lru.n_expert; ++e) {
+                if (l.last_use[e] >= 0) {
+                    const int32_t key = lru.make_key((int32_t) il, e);
+                    seats[layers[il].ig].push_back({ lru.decayed_crf((int32_t) il, key), l.clock - l.last_use[e], key });
+                }
+            }
+        }
+        for (size_t ig = 0; ig < groups.size(); ++ig) {
+            moe_cache_lru & lru = groups[ig].lru;
+            auto & c = seats[ig];
+            if (lru.n_slots == 0 || c.empty()) {
+                continue;
+            }
+            GGML_ASSERT(lru.n_filled == 0 && "use_put needs an empty cache");
+            const size_t n = std::min<size_t>(c.size(), lru.n_slots);
+            std::sort(c.begin(), c.end(), [](const seat & x, const seat & y) { return x.heat != y.heat ? x.heat > y.heat : x.key < y.key; });
+            c.resize(n);
+            // neighbours sit next to each other, so they go up in one copy
+            std::sort(c.begin(), c.end(), [](const seat & x, const seat & y) { return x.key < y.key; });
+            std::vector<std::pair<int64_t, int32_t>> order; // (tokens since the last use, slot)
+            for (size_t s = 0; s < n; ++s) {
+                const int32_t key = c[s].key;
+                lru.slot_map[lru.key_layer(key)][lru.key_expert(key)] = (int32_t) s;
+                lru.key_of[s] = key;
+                order.emplace_back(c[s].ago, (int32_t) s);
+            }
+            lru.n_filled = (int32_t) n;
+            // the lists as they were: in each class the one not used for longest leaves first
+            std::sort(order.begin(), order.end(), [](const auto & x, const auto & y) { return x.first != y.first ? x.first > y.first : x.second < y.second; });
+            for (const auto & [ago, s] : order) {
+                lru.move(s, lru.class_of(lru.key_of[s]));
+            }
+        }
+        if (sl_group >= 0) {
+            // 0511: the first graph that reads the lent slots clears their banks; that must come before the uploads
+            const bool run = sl_run;
+            sl_set_run(true);
+            sl_run = run;
+        }
+        const auto [up, n_up] = upload_slots([&](int32_t id) { return devices[id].backend; });
+        return { n_up, up };
+    }
+
+    // Lamplight 0634: the smallest size that still holds one token's experts in every group cached now
+    size_t size_least = 0;
 
     void fill_from_ranking(const char * path) {
         auto refuse = [&](const std::string & why) {
@@ -8040,10 +8145,12 @@ struct llama_moe_cache::impl {
 
 // Lamplight 0106 (LLAMA_MOE_LOOKAHEAD_LEARN=1): the learned look-ahead, after Strata-HotRod (MIT,
 // github sangharshadhyeta/Strata-HotRod: "the router's own score plus a small correction learned live from the real
-// routing", with a contest against the plain router). The code is ours: one rank (LLAMA_MOE_LOOKAHEAD_RANK, default 8)
-// instead of HotRod's three, learned on the processor instead of the card, from the picks (a softmax over the guess's
-// scores towards the picked experts) instead of the router's top 32. It only moves which experts go up ahead, never
-// which are used, so the words cannot change.
+// routing", with a contest against the plain router). Adapted from it: rnd() (its la_rand_pm), the seeding, the AdamW
+// step and most of its settings (src/kernels/cuda/native_router.cu; notice in licenses/LICENSE-strata-hotrod, 0642). The
+// rest is written for this cache: one rank (LLAMA_MOE_LOOKAHEAD_RANK, default 8) instead of HotRod's three, learned on
+// the processor instead of the card, from the picks (a softmax over the guess's scores towards the picked experts)
+// instead of the router's top 32. It only moves which experts go up ahead, never which are used, so the words cannot
+// change.
 struct llama_moe_cache::impl::la_learner {
     int32_t n_embd = 0, n_exp = 0, r = 0, nd = 0, n_layer = 0;
     int32_t depth[3] = { 0, 0, 0 };
@@ -8077,6 +8184,8 @@ struct llama_moe_cache::impl::la_learner {
     size_t dropped = 0;
     std::thread th;
 
+    // from Strata-HotRod's la_rand_pm (MIT, Copyright (c) 2026 Niko1221 and the Strata contributors, Copyright (c) 2026
+    // Sangharsh Adhyeta and Strata-HotRod contributors; licenses/LICENSE-strata-hotrod)
     static float rnd(uint64_t key) {
         key ^= key >> 33; key *= 0xff51afd7ed558ccdULL; key ^= key >> 33; key *= 0xc4ceb9fe1a85ec53ULL; key ^= key >> 33;
         return 2.0f*(float) (key >> 40)*(1.0f/16777216.0f) - 1.0f;
@@ -8134,6 +8243,7 @@ struct llama_moe_cache::impl::la_learner {
         return h;
     }
 
+    // AdamW, after Strata-HotRod's la_adam (see rnd)
     static void adam(std::vector<float> & w, std::vector<float> & m, std::vector<float> & v, const std::vector<float> & g, float c1, float c2) {
         for (size_t i = 0; i < w.size(); ++i) {
             m[i] = b1*m[i] + (1.0f - b1)*g[i];
@@ -8387,8 +8497,24 @@ void llama_moe_cache::impl::ll_log() const {
     }
 }
 
-llama_moe_cache::llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share) :
-    pimpl(new impl(model, no_alloc, backends, bufts, size, cpu_share)) {
+llama_moe_cache::llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, bool ranked_fill) :
+    pimpl(new impl(model, no_alloc, backends, bufts, size, cpu_share, ranked_fill)) {
+}
+
+llama_moe_cache::use_counts llama_moe_cache::use_take() {
+    return pimpl->use_take();
+}
+
+std::pair<size_t, size_t> llama_moe_cache::use_put(const use_counts & uses) {
+    return pimpl->use_put(uses);
+}
+
+size_t llama_moe_cache::least_size() const {
+    return pimpl->size_least;
+}
+
+const char * llama_moe_cache::remake_refuse() const {
+    return pimpl->remake_refuse();
 }
 
 llama_moe_cache::~llama_moe_cache() = default;

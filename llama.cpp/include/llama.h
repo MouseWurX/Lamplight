@@ -1277,6 +1277,17 @@ extern "C" {
     // Returns false when there is no room for it; the context then keeps nothing.
     LLAMA_API bool llama_set_keep_trace(struct llama_context * ctx, enum llama_keep_trace what);
 
+    // Lamplight 0625 input-sums: while the context runs, every product with one of these weights also adds x x^T of each
+    // input row x to its sums (ggml_add_gram: [n_in, n_in + 1, n_expert] f32, the caller's own memory, on any device). The
+    // sums are worked out beside the graph, so they take no copies out. Weights that read the same input need one entry.
+    // Experts expert0 .. expert0 + sums->ne[2] - 1 only, so one weight may have several entries. n = 0 turns it off.
+    struct llama_input_sum {
+        const char         * weight; // the tensor's name, as in blk.0.ffn_down.weight
+        struct ggml_tensor * sums;
+        int32_t              expert0;
+    };
+    LLAMA_API void llama_set_input_sums(struct llama_context * ctx, const struct llama_input_sum * list, size_t n);
+
     // The picks (experts, neuron groups or heads, busiest first) are read with llama_get_kept_expert_ids. This gives the
     // numbers that go with them: with MASS k for each token, in the order of its picks; with NEURONS and HEADS one for each
     // token, the mean square of the whole layer. Returns the number of tokens: 0 where the brain has no such numbers.
@@ -1316,6 +1327,12 @@ extern "C" {
     // Lamplight 0344 (LLAMA_PROMPT_PREFETCH=1, else nothing): start reading into memory, in the background, the lazily
     // read word-table rows (qwen4exp) that tokens[i0, n_tokens) will look up; tokens[0, i0) are already in the chat memory
     LLAMA_API void     llama_prefetch_prompt(struct llama_context * ctx, const llama_token * tokens, int32_t n_tokens, int32_t i0);
+
+    // Lamplight 0634 (LLAMA_KV_GROW=1, else nothing): the chat memory starts small and grows by itself when a batch needs
+    // more. Say beforehand how many tokens all chats together will need, and it grows once, not step by step. shrink: fewer
+    // may do from now on, so give the rest back to the expert cache if no chat lies there. False: no room for that many
+    LLAMA_API bool     llama_chat_room(struct llama_context * ctx, uint32_t n_tokens, bool shrink);
+    LLAMA_API uint32_t llama_chat_room_now(const struct llama_context * ctx); // tokens it has room for now
 
     // Lamplight 0201: give RAM back while the brain stays loaded and nothing changes. The pages of the brain's weights
     // that are read from the mapped file into RAM (with mmap on) are dropped from this process's working set; they stay

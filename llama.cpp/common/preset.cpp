@@ -147,6 +147,7 @@ void common_preset::apply_to_params(common_params & params, const std::set<std::
             }
         }
         // apply each option to params
+        params.by_hand.insert(opt.args.begin(), opt.args.end()); // Lamplight 0631
         if (opt.handler_string) {
             opt.handler_string(params, val);
         } else if (opt.handler_int) {

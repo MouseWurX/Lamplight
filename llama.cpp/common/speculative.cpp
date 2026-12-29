@@ -221,6 +221,11 @@ struct common_speculative_impl {
 
     virtual bool process(const common_batch & batch) = 0;
 
+    // Lamplight 0584 (optional): the last positions that this drafter reads, 0: all of them. n_rest, set around process(): see
+    // common_speculative_process()
+    virtual int32_t window() const { return 0; }
+    const std::vector<int32_t> * n_rest = nullptr;
+
     virtual void draft(common_speculative_draft_params_vec & dparams) = 0;
 
     virtual void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) = 0;
@@ -1348,6 +1353,12 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     std::vector<float> context_embd;
     std::vector<llama_pos> context_pos;
 
+    int32_t n_window = 0; // Lamplight 0584
+
+    int32_t window() const override {
+        return n_window;
+    }
+
     void store_context_features(llama_seq_id seq_id, int32_t n_chunk) {
         if (!context_rows) {
             return;
@@ -1468,6 +1479,11 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
 
         // embd batches on an M-RoPE draft carry 4 position rows per token
         is_mrope = llama_model_rope_type(model_dft) == LLAMA_ROPE_TYPE_MROPE;
+
+        n_window = llama_model_swa_window_all(model_dft); // Lamplight 0584
+        if (n_window > 0) {
+            LOG_INF("%s: - the draft reads the last %d positions\n", __func__, n_window);
+        }
 
         smpls.resize(n_seq);
         for (auto & s : smpls) {
@@ -1609,6 +1625,22 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
             if (i_batch_beg[seq_id] < 0) {
                 continue;
+            }
+            // Lamplight 0584 spec-prompt-skip, from Avalon 15c56c6 and 77baff8 (MIT): of a prompt, only the rows inside the window
+            // of the first draft are read. Rows left out make a hole, and the draft's memory takes consecutive positions only:
+            // what it holds is then outside the window too, and goes
+            if (n_rest != nullptr && n_window > 0 && (*n_rest)[seq_id] > 0) {
+                const int32_t n_all  = i_batch_end[seq_id] - i_batch_beg[seq_id] + 1;
+                const int32_t n_keep = std::max(0, n_window - (*n_rest)[seq_id]);
+                const bool in_order = batch_in.tokens[i_batch_end[seq_id]].pos[0] - batch_in.tokens[i_batch_beg[seq_id]].pos[0] == n_all - 1;
+                if (n_keep < n_all && in_order) {
+                    SPC_DBG("seq_id %d: %d of %d prompt rows left out, outside the draft's window\n", seq_id, n_all - n_keep, n_all);
+                    llama_memory_seq_rm(llama_get_memory(ctx_dft), seq_id, -1, -1);
+                    if (n_keep == 0) {
+                        continue;
+                    }
+                    i_batch_beg[seq_id] = i_batch_end[seq_id] + 1 - n_keep;
+                }
             }
             const int32_t n_rows = i_batch_end[seq_id] - i_batch_beg[seq_id] + 1;
 
@@ -2778,7 +2810,9 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                     dp.result_q->emplace_back(cur_p->data, cur_p->data + cur_p->size);
                 }
 
-                if (params.n_max <= (int) result.size()) {
+                // Lamplight 0632: this round's own limit too (words left to write, the guess limit); before, the steps past it
+                // were computed and thrown away
+                if (params.n_max <= (int) result.size() || (dp.n_max > 0 && dp.n_max <= (int) result.size())) {
                     drafting[seq_id] = false;
                     n_drafting--;
                     continue;
@@ -4341,7 +4375,7 @@ void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, co
     }
 }
 
-bool common_speculative_process(common_speculative * spec, const common_batch & batch) {
+bool common_speculative_process(common_speculative * spec, const common_batch & batch, const std::vector<int32_t> * n_rest) {
     bool result = true;
 
     if (spec == nullptr) {
@@ -4349,10 +4383,29 @@ bool common_speculative_process(common_speculative * spec, const common_batch & 
     }
 
     for (auto & impl : spec->impls) {
+        impl->n_rest = n_rest;
         result = result && impl->process(batch);
+        impl->n_rest = nullptr;
     }
 
     return result;
+}
+
+// Lamplight 0584
+bool common_speculative_prompt_skip(const common_speculative * spec) {
+    static const bool on = [] {
+        const char * e = getenv("LLAMA_SPEC_PROMPT_SKIP");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    if (!on || spec == nullptr) {
+        return false;
+    }
+    for (const auto & impl : spec->impls) {
+        if (impl->window() > 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Lamplight 0226
