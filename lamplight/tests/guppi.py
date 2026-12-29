@@ -906,6 +906,22 @@ try:
         check('0593: LLAMA_GUPPI_VK_GUESSER=0 leaves the guesser out and plans as without one',
               pgx.get('n_ctx') == pgn.get('n_ctx') and not lean(pgx) and not hom(pgx) and spare(pgx, 512) and any('0593' in x for x in pgx.get('notes', [])),
               (pgx.get('n_ctx'), pgn.get('n_ctx'), pgx.get('notes')))
+        # 0650, 0651: that brain's plan counts what other programs hold; too little chat beside the guesser: planned again without it
+        tru = lambda pl: any('GGML_CARD_TRUE_FREE=1' in x for x in pl.get('notes', []))
+        out = lambda pl: any('the guesser is left out' in x for x in pl.get('notes', []))
+        check('0650: free memory without what other programs hold, for a dense brain with a DFlash guesser on Vulkan only; not with LLAMA_GUPPI_TRUE_FREE=0',
+              tru(pg1) and not tru(pg0) and not tru(pgc) and not tru(pgn) and not tru(pgx) and
+              not tru(plan_at(8_000_000, {**vkd, 'LLAMA_GUPPI_TRUE_FREE': '0'}, gs, model=dense)[0]), [x.get('notes') for x in (pg1, pg0, pgc, pgn, pgx)])
+        tight_at = None
+        for kib in range(2_200_000, 2_100_000, -2_000):
+            pt, _ = plan_at(kib, vkd, gs, model=dense)
+            if out(pt): tight_at = kib; break
+        ptk, ltk = plan_at(tight_at or 2_100_000, {**vkd, 'LLAMA_GUPPI_VK_GUESSER': '1'}, gs, model=dense)
+        ptm, _ = plan_at(tight_at or 2_100_000, {**vkd, 'LLAMA_GUPPI_VK_GUESSER_CHAT_MIN': '0'}, gs, model=dense)
+        check('0651: too little chat beside the guesser: left out, more chat, the same room for the driver; LLAMA_GUPPI_VK_GUESSER=1 or CHAT_MIN=0 keeps it',
+              tight_at and not lean(pt) and hom(pt) and tru(pt) and spare(pt, 1024) and not out(pg1) and
+              lean(ptk) and not out(ptk) and lean(ptm) and not out(ptm) and pt.get('n_ctx', 0) > ptk.get('n_ctx', 0),
+              (tight_at, pt.get('n_ctx'), ptk.get('n_ctx'), pt.get('notes'), ptk.get('notes')))
         # 0520: Vulkan with RAM short of the experts: matrix shaders off coopmat2 and a 1024 MiB pinned spare, decided
         # before the card is made; not on CUDA, not with RAM to spare, not with LLAMA_GUPPI_VK_TIGHT=0, not once the card is made
         vkt = {**ram_env, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_MARGIN_MIB': ''}

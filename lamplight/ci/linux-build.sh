@@ -74,6 +74,17 @@ PY
     cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU=OFF -DGGML_CUDA=ON -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF -DCMAKE_CUDA_COMPILER="$cuda/bin/nvcc"
     cmake --build build-cuda -j4 --target ggml-cuda
     ls -la build-cuda/bin/
+    # Lamplight 0653 (Bob, handoffs #198): keep NVIDIA's own runtime files that libggml-cuda.so needs (cudart, cuBLAS,
+    # cuBLASLt; NVIDIA's EULA, Attachment A, lets them go out with an application), unchanged, with NVIDIA's licence.
+    # The release carries them as a download of their own (the workflow's linux job packs it).
+    maj="${want%%.*}"
+    rt=build-cuda/cuda-runtime; rm -rf "$rt"; mkdir -p "$rt"
+    cp -P "$cuda"/lib/libcudart.so."$maj"* "$cuda"/lib/libcublas.so."$maj"* "$cuda"/lib/libcublasLt.so."$maj"* "$rt/"
+    lic=$(ls ../parts/cuda_cudart*/LICENSE 2>/dev/null | head -1)
+    [ -n "$lic" ] || { echo "NVIDIA's licence not found in the cuda_cudart part"; exit 1; }
+    cp "$lic" "$rt/LICENSE-nvidia-cuda.txt"
+    for f in "$rt"/*.so.*; do [ -L "$f" ] || echo "$(basename "$f"): $(objdump -p "$f" | awk '/RUNPATH|RPATH/ {print $2}')"; done
+    ls -la "$rt"
     ;;
   vulkan)
     deps
