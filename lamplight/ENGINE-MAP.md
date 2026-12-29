@@ -3579,7 +3579,23 @@ See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 028
 - **On a rebase:** the memory classes' constructors, `state_read_sinfo` in the KV cache, and where `decode` calls `sched_reserve`.
 - **Test:** `lamplight/tests/chat-grow.py`.
 
-### 0635-guppi-grow: GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW=1`)
+### 0635-guppi-grow: GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW`, on by itself on CUDA)
 
 - **Where:** `tools/server/server-guppi.cpp`, just before the plan's numbers are written (`n_grow`), after everything that sets an environment key, so it sees borrowing and the drive tier. `guppi_measure_at` checks the size found on the straight line. Sets `LLAMA_KV_GROW`, `LLAMA_KV_GROW_FROM`, `LLAMA_KV_GROW_CACHE_MIN_MIB`, `p.n_ctx` and `p.fit_params_min_ctx`.
 - **Test:** `lamplight/tests/guppi.py`, the 0635 rows.
+
+### 0636-share-fit: a guesser's graphs lie in the pieces the brain's working memory has (`LLAMA_SHARE_FIT=0` off)
+
+- **Where:** `ggml/src/ggml-alloc.c`: `caps`/`n_caps` in `ggml_dyn_tallocr`, set in `ggml_gallocr_reserve_n_impl` from the owner's chunks before the walk; `ggml_dyn_tallocr_new_chunk` makes chunks of those sizes, `ggml_dyn_tallocr_alloc` steps past the ones too small for a tensor, `ggml_gallocr_plan` (0197) keeps its plan only when it fits them. Not with `owner_max` (borrowed reading), which allows one chunk.
+- **On a rebase:** upstream's chunk code in `ggml-alloc.c`.
+- **Test:** `lamplight/tests/chat-grow.py` (0636 rows), `lamplight/tests/share-work.py`.
+
+### 0637-grow-settle: a growth makes the expert cache once and starts afresh
+
+- **Where:** `src/llama-context.cpp` `grow_to` (the measuring pass with `least_size()`; `share_failed` cleared; `live_guard->remade()`), `sched_reserve` (`grow_probe` ends it after 0072's measuring, `grow_probed` is the figure); `src/llama-live-guard.h` `remade`.
+- **Test:** `lamplight/tests/chat-grow.py`, the 0637 rows.
+
+### 0638-guppi-grow-on: the growing chat is GUPPI's plan on CUDA (`LLAMA_GUPPI_GROW=0` off)
+
+- **Where:** `tools/server/server-guppi.cpp` `grow_on`, beside 0635's block; `cuda_card` says which backend.
+- **Test:** `lamplight/tests/guppi.py`, the 0638 rows.
