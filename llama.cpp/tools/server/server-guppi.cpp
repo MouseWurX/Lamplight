@@ -2896,6 +2896,14 @@ void guppi_plan_load(common_params & p) {
                                 ": the experts run on the card, the threads only wait on it (LLAMA_GUPPI_THREADS=0 keeps them)");
             }
         }
+        // Lamplight 0603: the part of a LoRA on experts in RAM stays on the card (0602) instead of going up with every step, for
+        // LoRAs named at start and loaded live. npc (5070 Ti, Dec 29, Qwen 4 35B WICK-3-R, a rank-2 LoRA on every weight, one
+        // run): Vulkan 51.9 -> 115.0 tok/s, CUDA 88.3 -> 165.9 (its guesses differ from run to run).
+        if (expert_cache && on_card && p.moe_cache_cpu_share <= 0.0f && (!p.lora_adapters.empty() || p.live_lora) &&
+                env_str("LLAMA_LORA_EXPERTS_CARD").empty() && env_str("LLAMA_GUPPI_LORA_CARD") != "0") {
+            env_set("LLAMA_LORA_EXPERTS_CARD", "1");
+            notes.push_back("LLAMA_LORA_EXPERTS_CARD=1: a LoRA's part on experts in RAM stays on the card (card-tested; LLAMA_GUPPI_LORA_CARD=0 off)");
+        }
         // Lamplight 0351: a brain that picks its experts before the mixer (Mistral Nano 5's shortcut MoE) uploads the
         // misses while the mixer runs. Off until a card run shows a gain: LLAMA_GUPPI_ROUTE_AHEAD=1 turns it on here.
         if (b.arch == "nemochonk" && on_card && env_str("LLAMA_GUPPI_ROUTE_AHEAD") == "1" && env_str("LLAMA_MOE_ROUTE_AHEAD").empty()) {

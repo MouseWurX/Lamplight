@@ -56,7 +56,7 @@ def ask(i): return post({'prompt': TASKS[i], 'n_predict': A.tokens, 'temperature
 def speed(g): return g['timings']['predicted_per_second']
 
 repeats = {}
-KEYS = ('GGML_CUDA_LORA_EXPERTS', 'GGML_CUDA_LORA_TAIL', 'GGML_VK_LORA_TAIL')
+KEYS = ('GGML_CUDA_LORA_EXPERTS', 'GGML_CUDA_LORA_TAIL', 'GGML_VK_LORA_TAIL', 'LLAMA_LORA_EXPERTS_CARD', 'LLAMA_GUPPI_LORA_CARD')
 def row(name, lora, env, ncmoe):
     e = {k: v for k, v in os.environ.items() if k not in KEYS}; e.setdefault('LLAMA_GUPPI', '0'); e.update(env)
     cmd = [os.path.join(BIN, 'llama-server' + ('.exe' if os.name == 'nt' else '')), '-m', BRAIN, '--port', str(A.port), '-np', '2', '-c', '8192', '-ngl', '99',
@@ -82,11 +82,12 @@ def row(name, lora, env, ncmoe):
 
 F = make_loras(); N = A.ncmoe
 OFF = {'GGML_CUDA_LORA_EXPERTS': '0', 'GGML_CUDA_LORA_TAIL': '0', 'GGML_VK_LORA_TAIL': '0'}
-ROWS = [('none', None, {}, N), ('all-old', 'all', OFF, N), ('all-new', 'all', {}, N), ('experts-old', 'experts', OFF, N), ('experts-new', 'experts', {}, N),
-        ('rest-old', 'rest', OFF, N), ('rest-new', 'rest', {}, N), ('card-none', None, {}, 0), ('card-all-old', 'all', OFF, 0), ('card-all-new', 'all', {}, 0),
-        ('guppi-none', None, {'LLAMA_GUPPI': '1'}, 0), ('guppi-all-old', 'all', {**OFF, 'LLAMA_GUPPI': '1'}, 0), ('guppi-all-new', 'all', {'LLAMA_GUPPI': '1'}, 0),
-        ('guppi-all-card', 'all', {'LLAMA_GUPPI': '1', 'LLAMA_LORA_EXPERTS_CARD': '1'}, 0)] # 0602: the LoRA's part on experts in RAM on the card
-if A.kind == 'cuda': ROWS.insert(3, ('all-experts-key', 'all', {'GGML_CUDA_LORA_TAIL': '0'}, N))
+NEW = {'GGML_CUDA_LORA_EXPERTS': '1'} # 0598 is off unless set
+ROWS = [('none', None, {}, N), ('all-old', 'all', OFF, N), ('all-new', 'all', NEW, N), ('experts-old', 'experts', OFF, N), ('experts-new', 'experts', NEW, N),
+        ('rest-old', 'rest', OFF, N), ('rest-new', 'rest', NEW, N), ('card-none', None, {}, 0), ('card-all-old', 'all', OFF, 0), ('card-all-new', 'all', NEW, 0),
+        ('guppi-none', None, {'LLAMA_GUPPI': '1'}, 0), ('guppi-all-old', 'all', {**OFF, 'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_LORA_CARD': '0'}, 0), ('guppi-all-new', 'all', {**NEW, 'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_LORA_CARD': '0'}, 0),
+        ('guppi-all-card', 'all', {**NEW, 'LLAMA_GUPPI': '1'}, 0)] # 0603: the LoRA's part on experts in RAM on the card
+if A.kind == 'cuda': ROWS.insert(3, ('all-experts-key', 'all', {**NEW, 'GGML_CUDA_LORA_TAIL': '0'}, N))
 if A.kind == 'vk': ROWS += [('guppi-none-nofuse', None, {'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_VK_MOE_FUSE': '0'}, 0), # a LoRA keeps an expert layer out of its two merged kernels: what that costs alone
     ('perf-none', None, {'GGML_VK_PERF_LOGGER': '1'}, N), ('perf-all-old', 'all', {**OFF, 'GGML_VK_PERF_LOGGER': '1'}, N), ('perf-all-new', 'all', {'GGML_VK_PERF_LOGGER': '1'}, N)]
 pick = [x for x in A.rows.split(',') if x]; words = {}; fails = 0
@@ -128,8 +129,8 @@ def odds(text, base, lora, env, save=False, scale=1):
 # something besides rounding is in the nudge: the text is OPEN, not passed.
 for text in map(os.path.abspath, A.kld):
     F32 = {'GGML_FLOAT_MUL_F32': '1'}; f = os.path.join(WORK, 'odds.kld'); K = {}; title = os.path.basename(text); full = F['all']
-    for base, lora, env, rows in (('32-bit', full, F32, [('old', full, OFF, 1), ('new', full, {}, 1), ('no LoRA', None, {}, 1)]),
-                                  ('no LoRA', None, {}, [('strength 0', full, {}, 0), ('nudge 1e-4', full, {}, 1e-4), ('nudge 1e-3', full, {}, 1e-3)])):
+    for base, lora, env, rows in (('32-bit', full, F32, [('old', full, OFF, 1), ('new', full, NEW, 1), ('no LoRA', None, {}, 1)]),
+                                  ('no LoRA', None, {}, [('strength 0', full, NEW, 0), ('nudge 1e-4', full, NEW, 1e-4), ('nudge 1e-3', full, NEW, 1e-3)])):
         if not odds(text, f, lora, env, save=True): continue
         for name, l, e, scale in rows:
             k = K[name if base == '32-bit' else base + name] = odds(text, f, l, e, scale=scale)
