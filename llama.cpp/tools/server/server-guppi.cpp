@@ -2323,7 +2323,8 @@ void guppi_plan_load(common_params & p) {
     // Lamplight 0651 guppi-vk-guesser-tight: a DFlash guesser that leaves a dense brain on Vulkan under LLAMA_GUPPI_VK_GUESSER_CHAT_MIN
     // (32768) tokens of chat stays out, and the plan is made again without it, with the same room for the driver. Glimmer 1.5 30B with
     // 1.2 GB of a 16 GB card held by another program had 4096 tokens of chat left beside its guesser (dense10); without the guesser it
-    // writes 52-54 tok/s on that desktop, and its 2 GB go to the chat. LLAMA_GUPPI_VK_GUESSER=1 keeps the guesser.
+    // kept 51-53 tok/s
+    // with 1.2 and with 1.8 GB held, in all six runs (dense11), and its 2 GB went to the chat. LLAMA_GUPPI_VK_GUESSER=1 keeps the guesser.
     if (vk_dense_dflash && vk_guesser_room && env_str("LLAMA_GUPPI_VK_GUESSER") != "1" &&
         n < std::min<int64_t>(target, (int64_t) env_num("LLAMA_GUPPI_VK_GUESSER_CHAT_MIN", 32768) * n_seq)) {
         // the card is made by now and has read these two keys for good, so the second plan has to know them
