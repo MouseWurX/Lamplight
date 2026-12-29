@@ -24,13 +24,14 @@ else notes="$notes
 The patches in this build change only llama and the server; the ggml and card files are the official ones."; fi
 # Lamplight 0508 (Lightsmith #134, Dec 25): say which CUDA each download needs, so installers pair the right runtime.
 # Both publish steps pass both versions, so whichever runs last writes the same note.
+# 0653 (Bob, handoffs #198): each CUDA runtime is a download of its own on the release, named here.
 if [ -n "${BE_CUDA_LINUX:-}${BE_CUDA_WIN:-}" ]; then notes="$notes
 
 **CUDA versions.**"
   if [ -n "${BE_CUDA_LINUX:-}" ]; then notes="$notes
-- Linux (\`linux-x64.tar.gz\`): built with CUDA ${BE_CUDA_LINUX}. Its \`libggml-cuda.so\` needs the CUDA ${BE_CUDA_LINUX%%.*} runtime (\`libcudart.so.${BE_CUDA_LINUX%%.*}\`, \`libcublas.so.${BE_CUDA_LINUX%%.*}\`), from NVIDIA's CUDA ${BE_CUDA_LINUX%%.*} packages or the official llama.cpp $tag Ubuntu CUDA ${BE_CUDA_LINUX} download. Another CUDA major version won't do."; fi
+- Linux (\`linux-x64.tar.gz\`): built with CUDA ${BE_CUDA_LINUX}. Its \`libggml-cuda.so\` needs the CUDA ${BE_CUDA_LINUX%%.*} runtime (\`libcudart.so.${BE_CUDA_LINUX%%.*}\`, \`libcublas.so.${BE_CUDA_LINUX%%.*}\`), in \`lamplight-$ver-cudart-linux-cuda-${BE_CUDA_LINUX}-x64.tar.gz\` on this release (NVIDIA's own files, unchanged, with NVIDIA's licence): unpack it where you unpacked Lamplight, and its files land in the same folder. NVIDIA's CUDA ${BE_CUDA_LINUX%%.*} packages work too. Another CUDA major version won't do."; fi
   if [ -n "${BE_CUDA_WIN:-}" ]; then notes="$notes
-- Windows (\`win-x64.zip\`): built with CUDA ${BE_CUDA_WIN}. Its \`ggml-cuda.dll\` needs the CUDA ${BE_CUDA_WIN%%.*} runtime (\`cudart64_${BE_CUDA_WIN%%.*}.dll\`, \`cublas64_${BE_CUDA_WIN%%.*}.dll\`): unpack the cudart zip for CUDA ${BE_CUDA_WIN} from the official [llama.cpp $tag release](https://github.com/ggml-org/llama.cpp/releases/tag/$tag) into the same folder."; fi
+- Windows (\`win-x64.zip\`): built with CUDA ${BE_CUDA_WIN}. Its \`ggml-cuda.dll\` needs the CUDA ${BE_CUDA_WIN%%.*} runtime (\`cudart64_${BE_CUDA_WIN%%.*}.dll\`, \`cublas64_${BE_CUDA_WIN%%.*}.dll\`): they are in \`lamplight-$ver-cudart-win-cuda-${BE_CUDA_WIN}-x64.zip\` on this release (NVIDIA's own files, unchanged, with NVIDIA's licence): unpack it into the Lamplight folder."; fi
 fi
 for i in 1 2 3; do
   # Nov 20: a rebuild under the same number refreshes the note and the commit it points at, so they never name older patches.

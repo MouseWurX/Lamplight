@@ -105,6 +105,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml/src/ggml-vulkan/vulkan-shaders/` (4 files): Vulkan shaders.
 - `conversion/raon.py`, `raon1_nano.py`, `models/templates/KRAFTON-Raon-1-mini-preview.jinja`: KRAFTON's Raon-1.
 - `lamplight/bench/standin/`, `.github/workflows/standin.yml` (0291): the cloud stand-in bench; no llama.cpp file changes (Dec 8: `q4-heads.sh`/`q4-heads.py` make old/new Qwen 4 MTP-only files on the pod with `convert_hf_to_gguf.py --mtp` and `llama-quantize`, both unchanged).
+- `lamplight/ci/linux-build.sh`, `.github/workflows/lamplight.yml`, `lamplight/ci/publish.sh` (0653): NVIDIA's CUDA runtime as its own release download; no llama.cpp file changes.
 - `lamplight/tools/mtp-head-id.py`, `.github/workflows/mtp-head-id.yml` (0319): which MTP head a GGUF carries; no llama.cpp file changes.
 - `models/templates/nvidia-Nemotron-Labs-Cascade-3-30B-A3B.jinja` (0395): Nemotron-Labs Cascade 3's chat template (the brain runs on `nemotron_h_moe` unchanged); checked in `tests/test-chat.cpp`.
 - `conversion/nemotron.py`, `src/models/nemotron-h.cpp` (0396): cut Nemotron-H MoE brains (per-layer expert counts from config or router rows; the loader checks router rows against the count array).
@@ -155,7 +156,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `ggml-cuda.cu`, `ggml-vulkan.cpp` `*_device_offload_op`: expert products have their own smallest batch; `server-context.cpp` `ckpt_min_piece`: no cut for a tiny prompt piece (0578).
 - `src/llama-vocab.cpp` `tokenize_threads`: long texts on several threads (0583). `common/speculative.cpp` `n_rest`, `window()` and `server-context.cpp`: a DFlash guesser with a window skips the start of a prompt (0584; `server-guppi.cpp` turns it on, 0588, and 8-bit activations on Vulkan, 0587).
 - `common/common.h` `by_hand`, `common/arg.cpp`, `common/preset.cpp`: which options the user set (0631). `tools/server/server-guppi.{h,cpp}` `guppi_mtp_beside`, `guppi_mtp_check` (0629), `guppi_same_card` (0630), `hand()` (0631), `guppi_guess` (0632, hooks in `server-context.cpp`); `server-context.cpp` prompt reuse (0633).
-- `src/llama-context.cpp` before `create_memory`: a sliding window with room for borrowed reading steps (0643). `tools/server/server-context.cpp` `expert_trace_end`: why a trace is missing (0644).
+- `src/llama-context.cpp` before `create_memory`: a sliding window with room for borrowed reading steps (0643). `tools/server/server-context.cpp` `expert_trace_end`: why a trace is missing (0644). `server_expert_trace::cb_eval`: only the node itself, not what is made from it (0647). `tools/server/server-guppi.cpp` `guppi_layer_cards`: the loader's rule for which card a layer goes to, repeated (0648).
 - Phones: no llama.cpp file is changed; `lamplight/ci/android-build.sh` and `lamplight/ci/ios-build.sh` hold the settings, `ggml/src/CMakeLists.txt` (`android_armv*`) the processor variants (0561, 0562).
 - `src/llama-moe-focus.{h,cpp}`: measures which experts carry the answers, keeps those on the card and in RAM and stops streaming the least important (0527), with a lab trace (0529) and a choice that follows the topic (0531), paused in the warm-up (0540, `common/common.cpp`), counted without splitting a merged kernel (0548); hooks in `src/llama-graph.cpp` `build_moe_ffn`, `src/llama-context.cpp` `process_ubatch`, `src/llama-moe-cache.cpp` `focus_place`. `tools/server/server-guppi.cpp` turns it on with Turbo (0528, by itself on CUDA since 0532 and on Vulkan since 0541); its plan check goes on until the chat fits (0530).
 - `src/models/aion.cpp`, `src/models/qwen3.cpp` Aion Instruct (0468).
@@ -186,6 +187,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/models/qwen4exp.cpp` `qsa_tiers_way`, `build_qsa_sel` (gather), `build_attn_qsa`, `build_layer_attn`, `src/models/models.h`; `src/llama-graph.{h,cpp}` `build_attn_inp_kv_impl` (tier slots in mode 1); `src/llama-kv-cache.cpp` ring skip and `set_input_tier_fill`; `src/llama-memory-hybrid-idx.cpp` `LLAMA_KV_IDX_TYPE` (0543): Progressive Memory on Qwen 4's QSA and MTP block; kit `lamplight/bench/kv-tiers-qsa/`.
 - `src/llama-grow.{h,cpp}`, `tools/grow-get/` (0299): loading a brain while it downloads, and the downloader that feeds it
   (`lamplight/handoffs/grow-load.md`). The loader (`src/llama-model-loader.cpp`) and the expert cache wait for each byte range.
+- `lamplight/bench/together/` (0645): the shared test runner; no llama.cpp file changes (it reads `timings` from `tools/server/`).
 - `lamplight/bench/amd/`, `.github/workflows/amd-bench-vulkan.yml` (0542): AMD bench kit; no llama.cpp file changes (it exercises `ggml/src/ggml-vulkan/` and `ggml/src/ggml-hip/`).
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
