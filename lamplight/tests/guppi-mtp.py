@@ -53,9 +53,9 @@ def add_mtp(src, dst):
     w.add_tensor(L + 'hnorm.weight', np.ones(n_embd, np.float32))
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
 
-def split(src, dst, keep):
+def split(src, dst, keep, arch='qwen35moe'):
     r = gguf.GGUFReader(src)
-    w = gguf.GGUFWriter(dst, 'qwen35moe')
+    w = gguf.GGUFWriter(dst, arch)
     for k, f in r.fields.items():
         if k.startswith('GGUF.') or k == 'general.architecture':
             continue
@@ -334,6 +334,77 @@ try:
     plan, t, d, _ = run(name, 18802, [], model=q4, env_more={'LLAMA_GUPPI_MTP': '0'}, want_drafts=False)
     # (the tiny test file's MTP block doesn't load without MTP, so only the plan's log is read here)
     check(f'{name}: GUPPI leaves MTP off', 'guppi: ' in t and 'MTP drafting on' not in t, t[-800:])
+    # ---- 0629: the head in a file of its own beside the brain, and heads of other brains ----
+    own = os.path.join(WORK, 'beside'); os.makedirs(own, exist_ok=True)
+    q4_n = int(gguf.GGUFReader(q4).fields['qwen4exp.block_count'].contents()) - 1
+    q4_t, q4_h = os.path.join(own, 'Tiny-Qwen4-IQ3.gguf'), os.path.join(own, 'mtp-Tiny-Qwen4-IQ3.gguf')
+    block = lambda n: int(n.split('.')[1]) if n.startswith('blk.') else -1
+    if not os.path.exists(q4_h):
+        split(q4, q4_t, lambda n: block(n) < q4_n, 'qwen4exp')
+        split(q4, q4_h, lambda n: block(n) in (-1, q4_n), 'qwen4exp')
+        shutil.copy(mtp_only, os.path.join(own, 'mtp-Tiny-Qwen4-IQ3-other.gguf'))  # a decoy: another brain's head, a name as near
+    has = lambda pl, s: any(s in n for n in pl.get('notes', []))
+    name = 'Qwen 4, its head in a file beside it'
+    plan, t, d, w = run(name, 18830, [], model=q4_t)
+    check(f'{name}: found, not the decoy, words repeat', has(plan, 'mtp-Tiny-Qwen4-IQ3.gguf (LLAMA_GUPPI_MTP_FILE=0') and w and w[0] is not None and w[0] == w[1], plan.get('notes'))
+    plan, t, d, w = run(name + ', LLAMA_GUPPI_MTP_FILE=0', 18831, [], model=q4_t, env_more={'LLAMA_GUPPI_MTP_FILE': '0'}, want_drafts=False)
+    check(f'{name}: LLAMA_GUPPI_MTP_FILE=0 leaves it out', 'MTP drafting on' not in t and d == 0, t[-800:])
+    name = 'Another brain with an MTP head, nothing asked'
+    plan, t, d, w = run(name, 18832, [], want_drafts=False)
+    # (the tiny file's MTP block doesn't load without MTP, so the plan's log is read here, and a trunk with its head beside it runs)
+    check(f'{name}: no MTP, only Qwen 4 is card-tested', 'guppi: ' in t and 'MTP drafting on' not in t, t[-800:])
+    apart = os.path.join(WORK, 'apart'); os.makedirs(apart, exist_ok=True)
+    split(brain, os.path.join(apart, 'Tiny35.gguf'), lambda n: block(n) != n_layer); shutil.copy(mtp_only, os.path.join(apart, 'mtp-Tiny35.gguf'))
+    plan, t, d, w = run(name + ', the head beside it', 18838, [], model=os.path.join(apart, 'Tiny35.gguf'), want_drafts=False)
+    check(f'{name}, the head beside it: it answers, no MTP', len(w) == 2 and w[0] and w[0] == w[1] and d == 0 and 'MTP drafting on' not in t, (w, d, t[-800:]))
+    plan, t, d, w = run(name + ', MTP asked for', 18837, ['--spec-type', 'draft-mtp'])
+    check(f'{name}, MTP asked for: the length stays, nothing is timed', not has(plan, 'from timed rounds'), plan.get('notes'))
+    every = {'LLAMA_GUPPI_MTP_ARCHS': 'all', 'LLAMA_GUPPI_GUESS': '1'}
+    name = 'Another brain with an MTP head, LLAMA_GUPPI_MTP_ARCHS=all LLAMA_GUPPI_GUESS=1'
+    plan, t, d, w = run(name, 18832, [], env_more=every)
+    check(f'{name}: MTP on, the server finds the length, up to 3 with experts', has(plan, 'MTP drafting on') and has(plan, 'up to 3, from timed rounds') and
+          has(plan, 'LLAMA_SPEC_GATE=0.3'), plan.get('notes'))
+    plan, t, d, w = run(name + ', --spec-type none', 18833, ['--spec-type', 'none'], env_more={**every, 'LLAMA_GUPPI_HAND': '1'}, want_drafts=False)
+    check(f'{name}: --spec-type none by hand keeps guessing off (0631)', 'MTP drafting on' not in t and d == 0, t[-800:])
+    plan, t, d, w = run(name + ', --spec-draft-n-max 2', 18834, ['--spec-draft-n-max', '2'], env_more=every)
+    check(f'{name}: --spec-draft-n-max by hand stays (0631)', has(plan, 'guesses a round 2') and has(plan, 'draft n-max 2') and not has(plan, 'from timed rounds'), plan.get('notes'))
+    plan, t, d, w = run(name + ', LLAMA_GUPPI_MTP_ARCHS=qwen4exp', 18835, [], env_more={'LLAMA_GUPPI_MTP_ARCHS': 'qwen4exp'}, want_drafts=False)
+    check(f'{name}: LLAMA_GUPPI_MTP_ARCHS keeps it to the brains named', 'MTP drafting on' not in t, t[-800:])
+    # a header that names an MTP block whose weights are not in the file (Qwen3.5 4B WickTrim): loads and answers without MTP,
+    # also when an app or a person asks for MTP, with GUPPI off too (the MTP graph stopped the program there)
+    os.makedirs(os.path.join(WORK, 'alone'), exist_ok=True)  # a folder of its own: GUPPI would use the head file beside it
+    no_head = os.path.join(WORK, 'alone', 'q35-header-only.gguf')
+    if not os.path.exists(no_head):
+        split(brain, no_head, lambda n: block(n) != n_layer)
+    name = 'The header names MTP, the weights are missing'
+    for i, (how, args, env) in enumerate([('nothing asked', [], {}), ('MTP asked', ['--spec-type', 'draft-mtp'], {}),
+                                          ('MTP asked by an app', ['--spec-type', 'draft-mtp'], {'LAMPLIGHT_REFUSAL_DIAL': '1'}),
+                                          ('MTP asked, GUPPI off', ['--spec-type', 'draft-mtp', '-c', '4096'], {'LLAMA_GUPPI': '0'})]):
+        plan, t, d, w = run(f'{name}, {how}', 18840 + i, args, model=no_head, env_more=env, want_drafts=False)
+        check(f'{name}, {how}: it answers, no MTP', len(w) == 2 and w[0] and w[0] == w[1] and d == 0 and 'MTP drafting on' not in t and
+              ('draft-mtp NOT USED' in t) == ('asked' in how and how != 'nothing asked'), (w, d, t[-800:]))
+    os.makedirs(os.path.join(WORK, 'beside2'), exist_ok=True)
+    nb, nh = os.path.join(WORK, 'beside2', 'Tiny35.gguf'), os.path.join(WORK, 'beside2', 'mtp-Tiny35.gguf')
+    shutil.copy(no_head, nb); shutil.copy(mtp_only, nh)
+    plan, t, d, w = run(f'{name}, MTP asked, a head beside it', 18844, ['--spec-type', 'draft-mtp'], model=nb)
+    check(f'{name}, MTP asked, a head beside it: used', 'the MTP head beside it is used' in t and d > 0, t[-800:])
+    # 0632: the rounds are timed once, and the length settles; the same question then gets the same words
+    name = 'The guess limit settles'
+    log = os.path.join(WORK, 'guess.log')
+    p = subprocess.Popen([os.path.join(BIN, 'llama-server'), '-m', brain, '--port', '18836', '-t', '2', '--rpc', f'127.0.0.1:{RPC}'], stdout=subprocess.DEVNULL, stderr=open(log, 'w'),
+                         env={**os.environ, 'LLAMA_GUPPI_MARGIN_MIB': '0', 'LLAMA_GUPPI_TEST_CARD_KIB': '4000000', **every})
+    procs.append(p)
+    for _ in range(150):
+        try: urllib.request.urlopen('http://127.0.0.1:18836/health', timeout=1).read(); break
+        except Exception: time.sleep(0.2)
+    say = lambda n=200: post(18836, '/completion', {'prompt': 'a b c d e f g h', 'n_predict': n, 'temperature': 0, 'ignore_eos': True, 'cache_prompt': False})
+    say()
+    g = post(18836, '/context', {'guppi': True})['live']['guess']
+    check(f'{name}: timed in the first reply of a plain start (4 slots)', g.get('on') and g.get('settled') and g.get('timed') and len(g['cost']) == 4 and g['cost'][3] >= g['cost'][1] >= 1, g)
+    a, b2 = say(), say()
+    check(f'{name}: then the same words and rounds each time', a['content'] == b2['content'] and a['timings'].get('draft_n') == b2['timings'].get('draft_n'), (a['timings'], b2['timings']))
+    check(f'{name}: and the costs stay', post(18836, '/context', {'guppi': True})['live']['guess'] == g)
+    p.terminate(); p.wait(timeout=20)
 finally:
     for p in procs:
         if p.poll() is None: p.kill()

@@ -2072,7 +2072,8 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, before the share-work block (0466). It must stay before the first measure: the key is read once, at the first card buffer.
 - **Dense brains (0591):** left out (`b.exps_bytes` is 0): they fill the card, and a buffer brought home leaves no room for the driver's own share.
 - **Dense brains with a DFlash guesser (0592, 0593):** `vk_guesser_room`, in the same block, gives them the check and makes the default of `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` 1024 (`vk_whole_spare`, further down). `LLAMA_GUPPI_VK_GUESSER=0` clears the guesser there, before anything reads it.
-- **Tests:** `lamplight/tests/guppi.py` (0571, 0591, 0592 and 0593 rows).
+- **Other programs on the card (0650, 0651):** `vk_guesser` beside 0579's key counts what they hold. Just before `---- apply ----`, too little chat makes `guppi_plan_load` call itself once with `g_vk_guesser_left`, from the settings as asked (`p_asked`); the two rounds keys the made card has already read are set again.
+- **Tests:** `lamplight/tests/guppi.py` (0571, 0591, 0592, 0593, 0650 and 0651 rows).
 
 ### 0579-card-true-free: free card memory without what other programs hold (`GGML_CARD_TRUE_FREE=1`)
 - **Where:** `ggml/src/ggml-backend.cpp` `ggml_backend_dev_true_free` (NVML loaded at run time, card found by the PCI id in the device's props), called by `ggml_backend_dev_memory` and `ggml_backend_dev_get_props`; `ggml/src/CMakeLists.txt` links `ggml-base` with `CMAKE_DL_LIBS`. `tools/server/server-guppi.cpp` `guppi_plan_load` sets the key for brains with experts on CUDA (`LLAMA_GUPPI_TRUE_FREE` 0 never, 1 always), before the first reading of the cards.
@@ -2851,6 +2852,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only; expert tensor names (`LLM_FFN_EXPS_REGEX`).
 - **Tests:** `lamplight/tests/guppi.py` (0341 block).
 
+### 0648-guppi-static-exps-cards: with several cards the experts kept are spread over all of them (`LLAMA_GUPPI_STATIC_EXPS_SPREAD=0` off)
+
+- **Where:** `tools/server/server-guppi.cpp`: `guppi_layer_cards` (which card a block goes to), the `spread` loop in 0341's block of `guppi_plan_load`; `dev_free` from `measure_line`; `guppi_brain::n_blocks`.
+- **Relies on:** the loader's split rule (`src/llama-model.cpp` `load_tensors`, `splits` and `get_layer_buft_list`): `guppi_layer_cards` repeats it. The first measured line having every expert on the cards.
+- **Re-check on rebase:** that split rule.
+- **Tests:** `lamplight/tests/guppi-cards.py`.
+
 ### 0340-guppi-ot-experts: GUPPI sends experts home beside hand-set -ot (Lightsmith, handoffs #77 follow-up)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, after `user_overrides`: `user_places_experts` (each hand-set pattern `std::regex_search`ed against sample expert names; an unreadable pattern counts as placing experts; `LLAMA_GUPPI_OT_EXPERTS=0` forces it), `experts_by_hand`; the "experts stay home" block runs unless `experts_by_hand` and writes its override into the first free entry after the hand-set ones (end marker kept).
 - **Words:** placement only; same words.
@@ -3124,6 +3132,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **How:** the first step runs under an eval callback that stops at nothing (`on_node`): it notes which weights are read, which of them read the same input, and where that input lies. `sums_piece` = some experts of one input, at most 1 GiB; each pass takes as many as there is room for. `biggest_layer` makes `-fit` leave room before the brain loads. `probe_rows`: the first step asks for one output, so inputs with fewer rows belong to layers that need all outputs.
 - **Tests:** `lamplight/tests/input-sums.py`, `input-sums-step.cpp` (`compare` sets two runs side by side).
 
+### 0627-squeeze-card-notes: 0624 to 0626's card results in their notes
+
+- Words only (`PATCHES.md`, `CAPABILITIES.md`). On a rebase: nothing to move.
+
 ### 0552-cuda-exact-rounds: a row's result does not depend on its round on NVIDIA cards (`GGML_CUDA_EXACT_ROUNDS=1`)
 - **Where:** `ggml/src/ggml-cuda/common.cuh` (`ggml_cuda_exact_rounds`, `_products`, `_unfuse`, `GGML_CUDA_EXACT_MAX_ROWS`, `exact_paused`); `fattn-common.cuh` (`ggml_cuda_fattn_exact_rounds`, `exact_split`: 256 K/V positions a block) and `fattn.cu` (kernel and tile choice); `ggml-cuda.cu` (`ggml_cuda_exact_unfused` in every matrix-product fusion check and before 0434's groups, the row split at the top of `ggml_cuda_mul_mat` after the FLYX branch, `ggml_cuda_exact_ids_split` in `ggml_cuda_mul_mat_id` and `_needs_sync`, `ggml_backend_cuda_set_exact_rounds`); `mmvq.cu` `ggml_cuda_mmvq_exact_cols`; `src/llama-context.cpp` (a guesser's context pauses it); `src/llama-model-loader.cpp` (`g_head_may_pack`: the target's head may go in the FLYX buffer); `common/speculative.cpp` (`spec_exact_rows_cap`, 15 guesses).
 - **Key:** `GGML_CUDA_EXACT_ROUNDS=1`; parts: `GGML_CUDA_EXACT_PRODUCTS=0`, `GGML_CUDA_EXACT_UNFUSE=0`. Best with 0232 and 0233.
@@ -3168,6 +3180,56 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `tools/server/server-guppi.cpp`, right after 0555's block and before 0567's: the Vulkan key is read once, when the card is made, so it is set before the first measure (`ggml_backend_vk_device_made` guards it, as for 0555).
 - **On a rebase:** keep the block ahead of anything that makes the Vulkan device.
 - **Test:** `lamplight/tests/guppi.py`, rows 0587 and 0588.
+
+### 0629-guppi-mtp-any: MTP heads in a file beside the brain, and for brains other than Qwen 4 (`LLAMA_GUPPI_MTP_ARCHS=all`, off)
+
+- **Where:** `tools/server/server-guppi.cpp`: `guppi_mtp_beside` (finds the head's file), the `mtp_arch` block near the top of the plan, `mtp_off` after the first `measure_line()` (takes MTP back out), the gate and 0555's exact rounds. `guppi_mtp_check` (called in `tools/server/server.cpp` before the plan): MTP asked for but no MTP weights in the file. `src/llama-context.cpp` `llama_init_from_model`: an MTP context without its weights is refused instead of stopping in the graph.
+- **Keys:** `LLAMA_GUPPI_MTP`, `LLAMA_GUPPI_MTP_ARCHS`, `LLAMA_GUPPI_MTP_FILE`, `LLAMA_GUPPI_MTP_CHAT_MIN`.
+- **Re-check on rebase:** how upstream stores MTP heads (`nextn_predict_layers`, separate files) and whether `common_speculative` still takes the head from `draft.mparams.path`.
+- **Tests:** `lamplight/tests/guppi-mtp.py`.
+
+### 0630-one-card-once: one card seen by two backends counts once (`LLAMA_GUPPI_ONE_CARD=0` off)
+
+- **Where:** `guppi_same_card` in `tools/server/server-guppi.{h,cpp}`; used where the plan lists its cards and in `server-context.cpp` `guppi_card_free_mib`.
+- **Relies on:** `ggml_backend_dev_props.device_id` holding the PCI address on CUDA and Vulkan.
+- **Tests:** none on a real card yet.
+
+### 0631-by-hand-wins: the user's own flags stay (`LLAMA_GUPPI_HAND=0` off)
+
+- **Where:** `common/common.h` `common_params::by_hand`, `is_by_hand`; filled in `common/arg.cpp` (environment loop and command line loop) and `common/preset.cpp` `apply_to_params`; read through `hand()` in `server-guppi.cpp`. `hand_app` there knows today's apps by `LAMPLIGHT_REFUSAL_DIAL`.
+- **Re-check on rebase:** `by_hand` holds every spelling of an option; if upstream renames one (`--ctx-size`, `--ubatch-size`, ...), change the `hand("...")` calls. A new place that reads options must fill `by_hand` too.
+- **Tests:** `lamplight/tests/guppi.py`, `lamplight/tests/guppi-mtp.py`.
+
+### 0632-guppi-guess-limit: the server times its own guessing limit (`LLAMA_GUPPI_GUESS=1`, off unless set)
+
+- **Where:** `struct guppi_guess` in `tools/server/server-guppi.{h,cpp}` (no server types, so the test builds it alone); `server-context.cpp`: `guess_tune`, the slot's `guess` seat, `round_start` before the generating loop, `limit` in `get_n_draft_max`, `drafted` and `kept`. The plan sets the most and `LLAMA_SPEC_TUNE=1`. `common/speculative.cpp`: the MTP loop stops at `dp.n_max`.
+- **Relies on:** 0034's gate leaving rounds alone while `in_charge()`; one chat writing (rounds with several chats aren't timed).
+- **Tests:** `lamplight/tests/guess-limit.cpp`, `lamplight/tests/guppi-mtp.py`.
+
+### 0633-guppi-prompt-reuse: llama.cpp's prompt reuse, turned on by GUPPI (`LLAMA_GUPPI_REUSE=0` off)
+
+- **Where:** `server-context.cpp`, at the end of the load where upstream checks `n_cache_reuse`; `live.prompt_reuse` in `/context`.
+- **Re-check on rebase:** upstream's own checks around `n_cache_reuse` and `llama_memory_can_shift`.
+- **Tests:** `lamplight/tests/guppi.py` (0633 rows).
+
+### 0643-window-step: a sliding window with room for borrowed reading steps (`LLAMA_KV_WINDOW_STEP=0` off)
+
+- **Where:** `src/llama-context.cpp`, just before `model.create_memory` (sizes the window through a copy of `cparams` with a bigger `n_ubatch`) and where `moe_cache_borrow_max_ub` is set (stops at `cparams.window_ub`).
+- **Relies on:** `create_memory` using `cparams.n_ubatch` only to size sliding windows (`llama-kv-cache-iswa.cpp` `size_swa` and its `dsa`, `dsv4` and hybrid relatives).
+- **Re-check on rebase:** any new use of `n_ubatch` in `create_memory`; the borrowing keys read here are the ones read further down.
+- **Tests:** `lamplight/tests/window-step.py`.
+
+### 0644-trace-why: the expert trace lives through a read done again, and a missing one says why
+
+- **Where:** `tools/server/server-context.cpp`: the `etrace` block after `llama_process`, `expert_trace_end`; `server-task.{h,cpp}` `expert_trace_why` in the three reply forms.
+- **Relies on:** `llama_decode` returning 1 only before anything is computed (`LLAMA_MEMORY_STATUS_FAILED_PREPARE`).
+- **Tests:** `lamplight/tests/window-step.py`.
+
+### 0647-trace-stop-once: the trace that stops at every layer reads a layer's picks once
+
+- **Where:** `tools/server/server-context.cpp`: `server_expert_trace::node_layer`, used by `cb_eval` for `ffn_moe_topk-<layer>` and `ffn_moe_weighted-<layer>`; `expert_trace_end` (why, for brains that route twice a token).
+- **Relies on:** ggml naming a derived node "<name> (cont)", "<name> (reshaped)"; `build_moe_ffn` in `src/llama-graph.cpp` naming the picks.
+- **Tests:** `lamplight/tests/trace-stop-archs.py`.
 
 ### 0585-vk-gdn-one-sum: one reduction a token in the delta net (`GGML_VK_GDN_ONE_SUM=1`)
 
@@ -3459,6 +3521,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** if the Linux or Windows CUDA pick in `detect` changes, the note follows on its own.
 - **Tests:** none; the next published release shows the paragraph.
 
+### 0645-together: several changes in one set of runs (no engine change)
+
+- **Files:** `lamplight/bench/together/`: `design.mjs` (`plan` picks the mix and the row order, `effects` the sums, `words`), `hunt.mjs` (`next`: the next row from the saved ones, and the search for what spoiled a row), `run.mjs` (servers, tasks, riders, `summary.md`, `fix/`), `run-together.ps1` (one build on a Windows PC, then `run.mjs`), `nano-example.json`. Test: `lamplight/tests/together.mjs`.
+- **Reads from the engine:** `/health`, `/apply-template`, `/completion` (`timings`), `/v1/chat/completions`. If upstream renames a `timings` field, fix `row` in `run.mjs`.
+- **Rebase:** nothing to do.
+
 ### 0542-amd-bench-kit: Lamplight on AMD graphics, ROCm and Vulkan (no engine change; from PR 56)
 - **What:** the npc tests (Qwen3.8-27B UD-IQ3_XXS + its MTP file, prompts code / explain / summary, ctx 4096, greedy, 512 tokens) on AMD cards: plain, MTP n3 / n7, the npc best mix, 0242 (`GGML_VK_ROUND_ROWS=16`) and 0243 (`GGML_VK_EXACT_ROUNDS=1`), every drafted answer compared word for word with plain.
 - **Note:** on a PC whose only card is built-in graphics (the Go's 780M), run `test-round-rows Vulkan0`: with no name it asks for a discrete GPU and skips.
@@ -3519,6 +3587,12 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 - **Re-check on rebase:** any new read of a host tensor's mapped bytes in the MoE cache (grep `w->data` and `ggml_backend_tensor_set` with a weight as source) needs `llama_grow_wait_ptr`; any new feature that reads experts outside the cache belongs in `grow_served`'s refusals; `load_all_data`'s tensor order and branches.
 - **Tests:** `lamplight/tests/grow-load.py <tree built with GGML_RPC=ON>` (20 of 20 again Dec 26 after the update, with GUPPI off in its rows; Dec 7, cloud CPU + ggml-rpc-server stand-in card, a slow local web server): 20 of 20. Real card, real link and Windows: unproven in our lab, as we have yet to test. Real-card bench: `lamplight/bench/grow-load/` (`Standin-Runs: kit:grow-load` on a stand-in request: plain download then full load vs grow-load, Qwen4-35B-A3B UD-Q4_K_XL, words compared).
 - **Open work:** `handoffs/grow-load.md`.
+
+### 0653-cuda-runtime-download: NVIDIA's CUDA runtime as a download of its own on each release
+- **Where:** `lamplight/ci/linux-build.sh` (`cuda`: keeps `libcudart`, `libcublas`, `libcublasLt` of the CUDA major and the `cuda_cudart` part's LICENSE in `build-cuda/cuda-runtime/`); `.github/workflows/lamplight.yml`: job `cuda` (step "Keep NVIDIA's CUDA runtime", artifact `cuda-runtime-win-x64`), job `windows` (Zip makes `lamplight-<v>-cudart-win-cuda-<ver>-x64.zip`, publish step), job `linux-cuda` (artifact `cuda-runtime-linux-x64`, real files only), job `linux` (Pack makes the soname links again, checks `ldd libggml-cuda.so`, packs `lamplight-<v>-cudart-linux-cuda-<ver>-x64.tar.gz`; publish step); `lamplight/ci/publish.sh` (the CUDA versions paragraph names both files).
+- **Words:** no engine change.
+- **Re-check on rebase:** if a newer CUDA renames or moves the DLLs (CUDA 13 put Windows DLLs in `bin\x64`; the step searches the whole folder) or the backend needs another NVIDIA library, add it here and in the `ldd` check.
+- **Tests:** the release build: the Linux Pack fails if `libggml-cuda.so` doesn't find cudart, cuBLAS or cuBLASLt beside it; Windows fails if a DLL or the licence is missing.
 
 ### 0566-release-lab-tools: the downloads carry llama-imatrix and llama-act-dump
 - **Where:** `.github/workflows/lamplight.yml` (Windows build targets and Pack, Linux Pack) and `lamplight/ci/linux-build.sh` (`cpu` targets): `llama-imatrix` and `llama-act-dump` are built in the main (shared, backends loaded at run time) build and packed beside `llama-cvector-generator`.
