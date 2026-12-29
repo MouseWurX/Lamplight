@@ -301,6 +301,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0591 guppi-vk-home-experts | GUPPI turns 0572 on only for brains with experts; dense brains on Vulkan go without it (LLAMA_GUPPI_VK_HOME=1 sets it for every brain, 0... | `LLAMA_GUPPI_VK_HOME=1`, `LLAMA_GUPPI_VK_WHOLE_SPARE_MIB` | off (its key turns it on) | - | Vulkan | card | Lamplight | next only |
 | 0592 guppi-vk-guesser-room | a dense brain with a DFlash guesser on Vulkan gets 0572's check and 1024 MiB for the driver | `LLAMA_GUPPI_VK_GUESSER_ROOM=0` | on with GUPPI | - | Vulkan | npc (dense9) | Lamplight | next only |
 | 0593 guppi-vk-guesser-out | leaves a DFlash guesser out beside a dense brain on Vulkan | `LLAMA_GUPPI_VK_GUESSER=0` | off (its key turns it on) | - | Vulkan | npc (dense9) | Lamplight | next only |
+| 0650 guppi-vk-guesser-true-free | the plan of a dense brain with a DFlash guesser on Vulkan counts what other programs hold on the card | `LLAMA_GUPPI_TRUE_FREE=0` | on with GUPPI | - | Vulkan | npc (dense11) | Lamplight | next only |
+| 0651 guppi-vk-guesser-tight | leaves that guesser out when under 32K of chat fits beside it | `LLAMA_GUPPI_VK_GUESSER=1`, `LLAMA_GUPPI_VK_GUESSER_CHAT_MIN` | on with GUPPI | - | Vulkan | npc (dense11) | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 
