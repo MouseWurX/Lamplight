@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Lamplight 0608/0609 test: scored stand-ins (LLAMA_MOE_STANDIN=score, with LLAMA_MOE_FOCUS=1; Turbo only).
+# Lamplight 0608/0609/0611 test: scored stand-ins (LLAMA_MOE_STANDIN=score, with LLAMA_MOE_FOCUS=1; Turbo only).
 # The brain here is made up so the right answer is known: expert e+16 of every layer is the twin of expert e, the same
 # but for an output twice as big, and the router likes twins together. So the best stand-in of e is e+16 at a factor of 0.5,
 # that of e+16 is e at 2, and both replace nearly all. A stand-in card runs on this machine (ggml-rpc-server; build with
@@ -12,6 +12,7 @@
 #   - the scores are saved, and used from the first word of the next run; broken files and other brains' are refused
 #   - experts whose stand-ins cost enough are read into RAM in the background
 #   - without expert focus it says NOT USED
+#   - where the file says that a loss in one layer harms more, the others give up more and that one less (0611)
 #   python3 lamplight/tests/moe-standin-score.py <checkout, built with GGML_RPC=ON> [work folder]
 import json, os, re, socket, subprocess, sys, tempfile, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -141,7 +142,7 @@ def same(a, b):  # the part of the words that the answers share from the start
 
 DR = {'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_DRIVE_ALL': '1', 'LLAMA_MOE_RAM_CACHE_MIB': '8', 'LLAMA_MOE_RAM_CACHE_CHUNK_MIB': '1'}
 F  = {**DR, 'LLAMA_MOE_FOCUS': '1', 'LLAMA_MOE_FOCUS_LEARN': '200', 'LLAMA_MOE_FOCUS_EVERY': '64', 'LLAMA_MOE_FOCUS_LOSS': '0'}
-S  = {**F, 'LLAMA_MOE_STANDIN': 'score'}
+S  = {**F, 'LLAMA_MOE_STANDIN': 'score', 'LLAMA_MOE_STANDIN_LOSS': '0.02'}
 save, bad, other = (os.path.join(WORK, x) for x in ('scores.txt', 'broken.txt', 'other.txt'))
 for f in (save, bad, other):
     if os.path.exists(f): os.remove(f)
@@ -216,5 +217,14 @@ for tag, chats in (('one chat', 1), ('four chats', 4)):
     x = stood(ex)
     print('info:', tag, x, 'words as plain', round(same(wx, w0), 3) if ok(wx, len(w0)) else wx)
     check(f'twins alone play, {tag}: nearly a plain run\'s words', ok(wx, len(w0)) and x['stood'] > 100 and x['match'] > 0.99 and same(wx, w0) > 0.6, f'{x}')
+harm, kept = os.path.join(WORK, 'harm.txt'), os.path.join(WORK, 'harm-kept.txt')
+with open(harm, 'w') as f:
+    f.write(f'lamplight-expert-scores 1 {L} {E} 5000\nl 0 40\n' + ''.join(f'l {i} 1\n' for i in range(1, L)))
+wh, eh = serve('harm', {**S, 'LLAMA_MOE_SCORES': harm, 'LLAMA_MOE_SCORES_SAVE': kept})
+raw = re.findall(r'([\d.]+)% of the answers given up .*; losses count by layer, ([\d.]+)% with all layers alike', eh)
+print('info: one layer harms more', stood(eh), 'counted by layer / all alike', raw[-1:] )
+check('losses count by the harm of their layer', ok(wh) and 'losses count by the harm of their layer, from 0.09 to 3.72' in eh and raw and float(raw[-1][1]) > 1.5*float(raw[-1][0]) > 0, f'{raw[-1:]}')
+hl = [x for x in open(kept) if x.startswith('l ')] if os.path.exists(kept) else []
+check('and the file saved keeps it', len(hl) == L and abs(float(hl[0].split()[2])/float(hl[1].split()[2]) - 40) < 0.1, f'{hl}')
 print('ALL PASS' if fails == 0 else f'{fails} FAILED')
 sys.exit(fails != 0)

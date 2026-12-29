@@ -41,6 +41,7 @@ struct llama_moe_focus_in {
     std::vector<int32_t> n_min;   // per layer: at least this many are never stopped (0: the layer doesn't stream)
     size_t resident = 0;          // bytes of experts the card and RAM can hold
     double loss     = 0.05;       // the part of the answers that may be given up, averaged over the layers
+    std::vector<double> harm;     // per layer: what is lost there counts this much (0611); empty: all layers alike
 };
 struct llama_moe_focus_out {
     std::vector<uint8_t> state;   // per entry of experts: 0 stays on the card or in RAM, 1 still streamed, 2 stopped
@@ -133,6 +134,7 @@ private:
     void save() const;
     bool load();
     bool load_scores();       // Lamplight 0609
+    std::vector<double> harm; // per layer, from the scores file (0611); empty: not known
     void save_scores() const;
     void set_sizes();         // what the stand-ins know of the experts' outputs
 

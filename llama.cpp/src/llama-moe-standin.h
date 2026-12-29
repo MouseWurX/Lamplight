@@ -9,7 +9,8 @@
 //     picked both (their outputs for the same input are in the graph already, so nothing extra is computed). For two that
 //     were never seen together the best factor is 0: the pick is left out
 //   - a read from the drive is worth a price, one from RAM a small part of it. A miss that would cost more is waited for. The
-//     price goes up and down so that the part of the answers given up stays at LLAMA_MOE_STANDIN_LOSS (0.02)
+//     price goes up and down so that the part of the answers given up stays at LLAMA_MOE_STANDIN_LOSS (0.005)
+//   - with a file of scores that says how much each layer's losses harm the final answer, they count by that (0611)
 //   - what an expert's stand-ins cost adds up; once that is a drive read's price, it is read into RAM in the background
 // The scores can come from a file made ahead (LLAMA_MOE_SCORES, 0609) and be written to one (LLAMA_MOE_SCORES_SAVE).
 // Measure: REAP (arXiv 2510.13999); a loaded expert in place of a missing one: Strata-HotRod (MIT), as 0043.
@@ -29,6 +30,8 @@ struct llama_moe_scores {
     double  tokens  = 0;             // it was worked out from
     std::vector<double> rate;        // [n_layer*n_expert]: the part of the words that pick it
     std::vector<double> importance;  // any scale, compared within a layer only
+    std::vector<double> harm;        // [n_layer]: what losing a part of this layer's answer does to the final one, against the other
+                                     // layers' (0611), any scale; 0: not known
     std::vector<double> size;        // the mean square of its output before the router's weight, any scale; 0: not known
     struct pair { int32_t il, miss, by; double factor, match, n; };
     std::vector<pair> pairs;
@@ -36,6 +39,8 @@ struct llama_moe_scores {
     // text, see lamplight/PATCHES.md 0609; false with the reason in err
     bool read (const std::string & path, std::string & err);
     bool write(const std::string & path) const;
+    // harm made to average 1 over the layers in on, 1 where it isn't known; empty if none is known
+    std::vector<double> layer_harm(const std::vector<uint8_t> & on) const;
 };
 
 class llama_moe_standin {
@@ -48,6 +53,7 @@ public:
 
     struct layer {
         int32_t       n_used = 0;       // 0: the layer has no stand-ins
+        double        harm   = 1.0;     // what is lost here counts this much (0611)
         ggml_tensor * w   = nullptr;    // F32 [n_used, max_tokens]: the weights of this batch's picks, written before the lookup
         ggml_tensor * f   = nullptr;    // F32 [2, n_expert]: a pick's factor, and 1, or 0 where a stand-in played it
         // F32 [n_used*n_used + 2*n_used, max_tokens]: of each token learned from, the products of its picks' outputs with
@@ -96,12 +102,13 @@ public:
     // the least-squares factor for by in place of miss, and how much of it that replaces (0..1)
     static void fit(const layer::stat & s, double * factor, double * match);
 
+    void set_harm(const std::vector<double> & harm); // per layer, see llama_moe_scores::layer_harm
     void seed(const llama_moe_scores & s);
     void export_pairs(llama_moe_scores & s, int32_t n_best) const;
 
     void log(bool all) const;
 
-    double loss_max = 0.02;   // LLAMA_MOE_STANDIN_LOSS
+    double loss_max = 0.005;  // LLAMA_MOE_STANDIN_LOSS
     double cap      = 0.25;   // LLAMA_MOE_STANDIN_CAP: of one word's answer in one layer
     double ram_cost = 1.0/16; // LLAMA_MOE_STANDIN_RAM: what a copy from RAM is worth against a read from the drive
 
@@ -122,7 +129,8 @@ private:
 
     // totals, for the log
     size_t  n_stood = 0, n_left_out = 0, n_waited = 0, n_ram_copied = 0, n_ram_stood = 0, n_behind = 0;
-    double  sum_lost = 0, sum_match = 0;
+    double  sum_lost = 0, sum_match = 0, sum_raw = 0;
+    bool    by_harm  = false;
     int64_t logged_at = 0;
 
     // scratch of choose()
