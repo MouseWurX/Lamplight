@@ -782,8 +782,40 @@ llama_context::llama_context(
             /*.no_alloc  =*/ model.no_alloc(),
         };
 
-        // Lamplight 0634 chat-grow (LLAMA_KV_GROW=1, off unless set)
+        // Lamplight 0643: a sliding window is made with room for one reading step. Borrowed steps (0048) grow past the step it
+        // is made with here, and each such read failed first ("n_tokens = 3496 > size = 2304") and was then read in pieces.
+        // The window now has room for the biggest step borrowing may take, as long as that costs LLAMA_KV_WINDOW_STEP MiB
+        // or less (256; 0: the window and the steps as before), and borrowing stops at the step it has room for
         llama_cparams cparams_mem = cparams;
+        const char *  ws_env  = getenv("LLAMA_KV_WINDOW_STEP");
+        const int64_t ws_mib  = ws_env != nullptr && *ws_env ? atoll(ws_env) : 256;
+        const char *  bo_env  = getenv("LLAMA_MOE_CACHE_BORROW");
+        const uint32_t n_win  = hparams.n_swa*(cparams.kv_unified ? cparams.n_seq_max : 1);
+        if (ws_mib > 0 && bo_env != nullptr && atoi(bo_env) > 0 && cparams.moe_cache_size > 0 && hparams.n_swa > 0 &&
+                hparams.swa_type != LLAMA_SWA_TYPE_NONE && !params.swa_full && n_win + cparams.n_ubatch < cparams.n_ctx_seq) {
+            uint32_t want = 16384;
+            if (const char * bu = getenv("LLAMA_MOE_CACHE_BORROW_UB"); bu != nullptr && atol(bu) > 0) {
+                want = (uint32_t) atol(bu);
+            }
+            want = std::max(std::min({ want, cparams.n_batch, cparams.n_ctx }), cparams.n_ubatch);
+            size_t cell = 0;
+            for (uint32_t il = 0; il < hparams.n_layer(); il++) {
+                if (hparams.is_swa(il)) {
+                    cell += ggml_row_size(params.type_k, hparams.n_embd_k_gqa(il)) + ggml_row_size(params.type_v, hparams.n_embd_v_gqa(il));
+                }
+            }
+            cell *= cparams.kv_unified ? 1 : cparams.n_seq_max;
+            uint32_t ub = cparams.n_ubatch;
+            while (ub < want && (std::min(2*ub, want) - cparams.n_ubatch)*cell <= (size_t) ws_mib*1024*1024) {
+                ub = std::min(2*ub, want);
+            }
+            cparams.window_ub    = ub;
+            cparams_mem.n_ubatch = ub;
+            LLAMA_LOG_INFO("%s: sliding window: room for reading steps up to %u (own step %u, %.1f MiB more; LLAMA_KV_WINDOW_STEP=0 off)\n",
+                    __func__, ub, cparams.n_ubatch, (ub - cparams.n_ubatch)*cell/1048576.0);
+        }
+
+        // Lamplight 0634 chat-grow (LLAMA_KV_GROW=1, off unless set)
         const uint32_t from = grow_from(cparams, ctx_parent != nullptr,
                 ctx_parent != nullptr && ctx_parent->grow_max > 0 ? ctx_parent->memory->grow_size() : 0, &grow_step);
         if (from > 0) {
@@ -992,6 +1024,9 @@ llama_context::llama_context(
                     max_ub = (uint32_t) atol(bu);
                 }
                 max_ub = std::min({ max_ub, cparams.n_batch, cparams.n_ctx });
+                if (cparams.window_ub > 0) {
+                    max_ub = std::min(max_ub, cparams.window_ub); // Lamplight 0643
+                }
                 cparams.moe_cache_borrow        = true;
                 cparams.moe_cache_borrow_own_ub = cparams.n_ubatch;
                 cparams.moe_cache_borrow_max_ub = std::max(max_ub, cparams.n_ubatch);
@@ -1502,7 +1537,11 @@ void llama_context::grow_make_whole(const llama_context_params & params) {
     };
     grow_max = 0;
     memory.reset();
-    memory.reset(model.create_memory(params_mem, cparams));
+    llama_cparams cparams_mem = cparams;
+    if (cparams.window_ub > 0) {
+        cparams_mem.n_ubatch = cparams.window_ub; // 0643: the sliding window keeps its room for borrowed steps
+    }
+    memory.reset(model.create_memory(params_mem, cparams_mem));
 }
 
 size_t llama_context::card_work() const {
@@ -1621,7 +1660,8 @@ bool llama_context::grow_to(uint32_t n) {
     grow_works[n_old] = work0;
     const size_t work = grow_works.count(n) ? grow_works[n] : work0;
     // a size it had before had room then: its working memory may since have been counted beside a smaller cache
-    const size_t cache_min = std::max(grow_cache_min, moe_cache->least_size());
+    const size_t moe_least = moe_cache->least_size();
+    const size_t cache_min = std::max(grow_cache_min, moe_least);
     if (!grow_works.count(n) && grow_have < chat_bytes(n) + work + cache_min) {
         LLAMA_LOG_WARN("%s: the chat memory stays at %u tokens: %u would leave the expert cache less than %.0f MiB\n", __func__, n_old, n, cache_min/1048576.0);
         return false;
@@ -1643,13 +1683,20 @@ bool llama_context::grow_to(uint32_t n) {
         c->sched_need_reserve = true;
     };
     for (llama_context * c : ctx_children) {
-        if (c->sched_child) {
+        // Lamplight 0637: the brain's working memory is another one now, so a guesser that didn't fit in it tries again
+        const bool retry = c->share_failed && !cparams.moe_cache_borrow;
+        if (c->sched_child || retry) {
             shared.push_back(c);
         }
-        if (c->sched_child || c->grow_max > 0) {
+        if (c->sched_child || retry || c->grow_max > 0) {
             graphs_drop(c);
             c->sched_child = false;
         }
+        c->share_failed = c->share_failed && !retry;
+    }
+    // Lamplight 0637: and so is the room on the card, so a reading step the live guard cut for good is looked at again
+    if (live_guard) {
+        live_guard->remade();
     }
     share_last = nullptr;
     graphs_drop(this);
@@ -1657,12 +1704,15 @@ bool llama_context::grow_to(uint32_t n) {
         moe_focus->set_cache(nullptr);
     }
     moe_cache.reset();
+    size_t scratch = 0;
     for (llama_context * c : family) {
         for (ggml_backend_t b : c->backend_ptrs) {
             ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(b));
             using trim_t = size_t (*)(ggml_backend_t);
-            if (auto trim = reg ? (trim_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_trim_pool") : nullptr) {
-                trim(b);
+            for (const char * name : { "ggml_backend_cuda_trim_pool", "ggml_backend_vk_trim_pool" }) {
+                if (auto trim = reg ? (trim_t) ggml_backend_reg_get_proc_address(reg, name) : nullptr) {
+                    scratch += trim(b);
+                }
             }
         }
     }
@@ -1688,6 +1738,38 @@ bool llama_context::grow_to(uint32_t n) {
     }
     size_t work_now = ok ? work : work0;
     const size_t taken = work_bytes();
+    // Lamplight 0637: at a size it never had, the working memory is measured with the smallest cache there can be. With the
+    // whole one it took two, the second a little smaller, and on Vulkan each is more than a second
+    if (ok && !grow_works.count(n)) {
+        cparams.moe_cache_size = moe_least;
+        bool made = true;
+        try {
+            moe_cache_make(false);
+        } catch (const std::exception &) {
+            made = false; // the loop below finds what there is room for
+        }
+        if (made) {
+            grow_probed          = 0;
+            grow_probe           = true;
+            moe_cache_fill_check = true;
+            try {
+                sched_reserve();
+            } catch (...) {
+                grow_probe = false;
+                throw;
+            }
+            grow_probe = false;
+            if (grow_probed > 0) {
+                work_now = taken + grow_probed;
+            }
+            gf_res_reserve->reset();
+            sched.reset();
+            if (moe_focus) {
+                moe_focus->set_cache(nullptr);
+            }
+            moe_cache.reset();
+        }
+    }
     const auto cache_room = [&]() {
         const size_t used = chat_bytes(n_now) + work_now;
         return std::max(cache_min, grow_have > used ? grow_have - used : 0);
@@ -1747,9 +1829,9 @@ bool llama_context::grow_to(uint32_t n) {
         grow_refused = 0;
     }
     LLAMA_LOG_INFO("%s: the chat memory %s from %u to %u tokens in %.0f ms (%u in use): expert cache now %.0f MiB, its %zu most used experts (%.0f MiB) "
-            "are back; %.0f ms to copy the chat, %.0f for the working memory, %.0f for the experts; card free %.0f -> %.0f MiB\n", __func__,
+            "are back; %.0f ms to copy the chat, %.0f for the working memory, %.0f for the experts; %.0f MiB of scratch let go; card free %.0f -> %.0f MiB\n", __func__,
             ok ? n_now > n_old ? "grew" : "shrank" : "did not go", n_old, n, (t4 - t0)/1000.0, memory->grow_used(), cparams.moe_cache_size/1048576.0,
-            n_put, b_put/1048576.0, (t2 - t1)/1000.0, (t3 - t2)/1000.0, (t4 - t3)/1000.0, free0/1048576.0, card_free()/1048576.0);
+            n_put, b_put/1048576.0, (t2 - t1)/1000.0, (t3 - t2)/1000.0, (t4 - t3)/1000.0, scratch/1048576.0, free0/1048576.0, card_free()/1048576.0);
     return ok;
 }
 
@@ -1864,12 +1946,14 @@ void llama_context::sched_reserve() {
             bool ok = true;
             size_t short_by = 0;
             size_t work     = 0;
+            size_t scratch_all = 0; // the part of `work` that is 0536's
             const char * fill_step = getenv("LLAMA_MOE_CACHE_FILL_STEP");
             auto measure_fill = [&](uint32_t nt0) {
                 std::fill(need.begin(), need.end(), 0);
                 ok       = true;
                 short_by = 0;
                 work     = 0;
+                scratch_all = 0;
                 size_t scratch = 0; // Lamplight 0536
                 uint32_t nt_fill = nt0;
                 if (fill_step != nullptr && atol(fill_step) > 0) {
@@ -1909,6 +1993,7 @@ void llama_context::sched_reserve() {
                                 "batch kernel (LLAMA_MOE_CACHE_FILL_SCRATCH=0 off)\n", __func__, extra/1048576.0, ggml_backend_dev_name(dev));
                     }
                     need[i] += extra;
+                    scratch_all += extra;
                     work    += need[i];
                     if (need[i] + spare > fr) {
                         short_by += need[i] + spare - fr;
@@ -1916,6 +2001,11 @@ void llama_context::sched_reserve() {
                 }
             };
             measure_fill(n_tokens);
+            if (grow_probe) { // Lamplight 0637: only the figure was wanted
+                grow_probed        = ok ? work - scratch_all : 0;
+                sched_need_reserve = true;
+                return;
+            }
             // Lamplight 0503: when the reading step's working memory would take more than half of the cache, the step
             // halves once if that keeps more of it (GUPPI sets LLAMA_MOE_CACHE_FILL_HALVE_STEP=1). npc, Mistral 5 Nano
             // IQ2_XXS on a 5070 Ti 16 GB (iq2-4/iq2-5, Dec 24): the cache went 3957 -> 1976 MiB at step 2048 and
@@ -8951,6 +9041,17 @@ llama_context * llama_init_from_model(
         (model->hparams.n_layer_nextn == 0 || model->hparams.router_layer >= 0)) {
         LLAMA_LOG_WARN("%s: context type MTP requested but model doesn't contain MTP layers\n", __func__);
         return nullptr;
+    }
+    // Lamplight 0629: a header can name MTP layers whose weights were left out of the file; the MTP graph stopped the program there
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+        bool found = false;
+        for (uint32_t il = model->hparams.n_layer(); il < model->hparams.n_layer_all && !found; ++il) {
+            found = model->layers[il].nextn.eh_proj != nullptr || model->layers[il].attn_norm != nullptr;
+        }
+        if (!found) {
+            LLAMA_LOG_WARN("%s: context type MTP requested, the header names MTP layers, but their weights are not loaded\n", __func__);
+            return nullptr;
+        }
     }
 
     try {

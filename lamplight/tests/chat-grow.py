@@ -73,6 +73,8 @@ def serve(brain, steps, env, args=(), np=1):
             elif st[0] == 'all':
                 with ThreadPoolExecutor(len(st[1])) as ex:
                     outs.append(list(ex.map(lambda r: say(*r), st[1])))
+            elif st[0] == 'free':
+                open(env['LLAMA_LIVE_GUARD_TEST_FREE'], 'w').write(st[1])
             else:
                 post(f'/slots/{st[1]}?action={st[0]}', {'filename': 'chat-grow-slot.bin'} if st[0] != 'erase' else {})
     except Exception as e:
@@ -118,6 +120,14 @@ for bn, brain in (('Nano', nano), ('Qwen 4', q4)):
 job(('Qwen 4', 'mtp whole'), q4, CHAT, {}, mtp)
 job(('Qwen 4', 'mtp grows'), q4, CHAT, GROW, mtp)
 job(('Qwen 4', 'mtp grows, shared working memory'), q4, CHAT, {**GROW, 'LLAMA_SHARE_COMPUTE_BUFFERS': '1'}, mtp)
+# 0636: the brain's working memory in more than one piece, as on a big card once the mask passes 512 MiB
+PIECES = {**GROW, 'LLAMA_SHARE_COMPUTE_BUFFERS': '1', 'GGML_VK_SUBALLOCATION_BLOCK_SIZE': str(4 << 20)}
+job(('Qwen 4', 'mtp grows, shared in pieces'), q4, CHAT, PIECES, mtp)
+job(('Qwen 4', 'in pieces, 0636 off'), q4, CHAT, {**PIECES, 'LLAMA_SHARE_FIT': '0'}, mtp)
+# 0637: a card short of memory cuts the reading step until the chat memory is made again
+FREE = os.path.join(WORK, 'free.txt')
+open(FREE, 'w').write('100')
+job(('Nano', 'guard'), nano, [('say', c, 8), ('free', '9000'), ('say', b, 8)], {**GROW, 'LLAMA_LIVE_GUARD': '1', 'LLAMA_LIVE_GUARD_CHAT_STEP': '64', 'LLAMA_LIVE_GUARD_TEST_FREE': FREE})
 job(('Nano', 'no room'), nano, [('say', a, 24), ('say', b, 24), ('say', c, 24)], {**GROW, 'LLAMA_KV_GROW_CACHE_MIN_MIB': '100000'})
 job(('Nano', 'shelf'), nano, [('say', a, 24)], {**GROW, 'LLAMA_MOE_CACHE_BORROW': '1'})
 with ThreadPoolExecutor(int(os.environ.get('LAMPLIGHT_TEST_JOBS', '4'))) as ex:
@@ -154,6 +164,16 @@ for bn in ('Nano', 'Qwen 4'):
     same(bn, 'saved grows', 'saved whole', 2)
 same('Qwen 4', 'mtp grows', 'mtp whole', 4)
 same('Qwen 4', 'mtp grows, shared working memory', 'mtp whole', 4)
+same('Qwen 4', 'mtp grows, shared in pieces', 'mtp whole', 4)
+text = res['Qwen 4', 'mtp grows, shared in pieces'][1]
+check('0636: the guesser stays in the pieces of the working memory', 'NOT SHARED' not in text and "the main brain's (" in text, text[-900:])
+check('0636: LLAMA_SHARE_FIT=0 is as before, and writes the same', 'NOT SHARED' in res['Qwen 4', 'in pieces, 0636 off'][1] and res['Qwen 4', 'in pieces, 0636 off'][0] == res['Qwen 4', 'mtp whole'][0])
+for (bn, name), (_, text) in res.items():  # the first cache of a growth is the last one
+    if 'the chat memory grew' in text:
+        check(f'0637: {bn}, {name}: no second cache for a growth', "doesn't fit beside the cache" not in text[text.index('all slots are idle'):], name)
+out, text = res['Nano', 'guard']
+check('0637: the cut reading step ends with the growth', text.count('the step is capped at 64') == 1 and 'at step 64 (asked 256)' in text and
+      'grew' in text and 'at step 64' not in text.split('the chat memory grew')[-1], (out, [l for l in text.splitlines() if 'live guard' in l or 'chat memory grew' in l]))
 check('Nano, in the graph and lent: both were on', all(s in res['Nano', 'grows, lookup in the graph, slots in the working memory'][1] for s in ('planned inside the graph', 'the working memory lends')))
 check('Qwen 4 with MTP drafted', 'draft acceptance' in res['Qwen 4', 'mtp grows'][1] or 'draft_n' in res['Qwen 4', 'mtp grows'][1])
 

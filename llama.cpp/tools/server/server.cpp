@@ -731,6 +731,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
         });
     }
 
+    guppi_mtp_check(params); // Lamplight 0629: MTP asked for, but no MTP weights in the file
     const common_params params_asked = params; // Lamplight 0328: what the owner asked for, for a second plan
     guppi_plan_load(params); // Lamplight 0287 (LLAMA_GUPPI=1): GUPPI sets the dials before the brain loads
 

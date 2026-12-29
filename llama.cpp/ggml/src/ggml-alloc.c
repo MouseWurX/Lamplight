@@ -126,6 +126,10 @@ struct ggml_dyn_tallocr {
     size_t live;
     size_t live_max;
 
+    // Lamplight 0636: the chunks of the owner's buffer the graph has to lie in (0416, 0466), none: as the backend allows
+    size_t caps[GGML_VBUFFER_MAX_CHUNKS];
+    int n_caps;
+
 #ifdef GGML_ALLOCATOR_DEBUG
     struct {
         const struct ggml_tensor * tensor;
@@ -173,6 +177,9 @@ static int ggml_dyn_tallocr_new_chunk(struct ggml_dyn_tallocr * alloc, size_t mi
     chunk->free_blocks[0].size = MAX(min_size, alloc->max_chunk_size);
     if (alloc->n_chunks == GGML_VBUFFER_MAX_CHUNKS - 1) {
         chunk->free_blocks[0].size = SIZE_MAX/2;
+    }
+    if (alloc->n_chunks < alloc->n_caps) { // Lamplight 0636
+        chunk->free_blocks[0].size = alloc->caps[alloc->n_chunks];
     }
     alloc->chunks[alloc->n_chunks] = chunk;
     alloc->n_chunks++;
@@ -250,6 +257,10 @@ static struct buffer_address ggml_dyn_tallocr_alloc(struct ggml_dyn_tallocr * al
 
     if (best_fit_block == -1) {
         // none of the existing chunks have enough space left
+        // Lamplight 0636: past the owner's chunks that are too small for it, they stay open for smaller tensors
+        while (alloc->n_chunks < alloc->n_caps && alloc->caps[alloc->n_chunks] < size) {
+            ggml_dyn_tallocr_new_chunk(alloc, 0);
+        }
         best_fit_chunk = ggml_dyn_tallocr_new_chunk(alloc, size);
         best_fit_block = 0;
     }
@@ -1068,7 +1079,10 @@ static void ggml_gallocr_plan(ggml_gallocr_t galloc) {
         for (int c = 0; c < n_chunks; c++) {
             plan_total += chunk_sizes[c];
         }
-        const bool keep = n_chunks > 0 && plan_total < walk_total;
+        bool keep = n_chunks > 0 && plan_total < walk_total;
+        for (int c = 0; keep && alloc->n_caps > 0 && c < n_chunks; c++) { // Lamplight 0636: the walk lies in the owner's chunks
+            keep = c < alloc->n_caps && chunk_sizes[c] <= alloc->caps[c];
+        }
         if (keep) {
             // the addresses: every tensor of a block (the block's owner and the children reusing it in place)
             for (size_t h = 0; h < galloc->hash_set.size; h++) {
@@ -1131,6 +1145,28 @@ static bool ggml_gallocr_reserve_n_impl(
     // reset allocators
     for (int i = 0; i < galloc->n_buffers; i++) {
         ggml_dyn_tallocr_reset(galloc->buf_tallocs[i]);
+    }
+
+    // Lamplight 0636 share-fit: a graph that lies in another's buffers is placed in the chunks they have. Before, a long
+    // read's guesser wanted one chunk of 658 MiB where the brain had 654 + 512, and took 770 MiB of its own
+    // (LLAMA_SHARE_FIT=0 as before)
+    static int share_fit = -1;
+    if (share_fit < 0) {
+        const char * v = getenv("LLAMA_SHARE_FIT");
+        share_fit = v == NULL || atoi(v) != 0;
+    }
+    for (int i = 0; i < galloc->n_buffers; i++) {
+        struct ggml_dyn_tallocr * alloc = galloc->buf_tallocs[i];
+        alloc->n_caps = 0;
+        if (!share_fit || no_alloc || galloc->owner == NULL || galloc->owner->buffers[i] == NULL ||
+                (galloc->owner_max != NULL && galloc->owner_max[i] != SIZE_MAX)) {
+            continue;
+        }
+        const struct vbuffer * buf = galloc->owner->buffers[i];
+        for (int c = 0; c < GGML_VBUFFER_MAX_CHUNKS && buf->chunks[c]; c++) {
+            // whole aligned pieces only
+            alloc->caps[alloc->n_caps++] = ggml_backend_buffer_get_size(buf->chunks[c]) / alloc->alignment * alloc->alignment;
+        }
     }
 
     // allocate in hash table; Lamplight 0197 (GGML_ALLOC_PLAN=1): the walk's blocks recorded and placed again offline

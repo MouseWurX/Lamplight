@@ -35,6 +35,11 @@ bool llama_pin_pieces_wanted() {
     return env_on("LLAMA_PINNED_PIECES");
 }
 
+// Lamplight 0622: the word table read from the file's map rather than kept in the process's own RAM (--load-mode none)
+bool llama_embd_map_wanted() {
+    return env_on("LLAMA_EMBD_MAP");
+}
+
 bool llama_load_mem_report_on() {
     return env_on("LLAMA_LOAD_MEM_REPORT") || llama_load_stream_on();
 }

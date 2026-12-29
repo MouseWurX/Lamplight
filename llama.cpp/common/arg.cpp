@@ -795,6 +795,7 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
     for (auto & opt : ctx_arg.options) {
         std::string value;
         if (opt.get_value_from_env(value)) {
+            params.by_hand.insert(opt.args.begin(), opt.args.end()); // Lamplight 0631
             try {
                 if (opt.handler_void && is_truthy(value)) {
                     opt.handler_void(params);
@@ -849,6 +850,7 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
             if (opt.has_value_from_env()) {
                 fprintf(stderr, "warn: %s environment variable is set, but will be overwritten by command line argument %s\n", opt.env, arg.c_str());
             }
+            params.by_hand.insert(opt.args.begin(), opt.args.end()); // Lamplight 0631
             try {
                 if (opt.handler_void) {
                     opt.handler_void(params);
