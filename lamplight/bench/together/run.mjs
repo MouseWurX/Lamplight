@@ -278,4 +278,5 @@ async function main() {
   }
   write(); log(failed ? `done, ${failed} change${failed > 1 ? 's' : ''} or setup${failed > 1 ? 's' : ''} failed, see summary.md` : 'done'); return failed ? 2 : 0;
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().then(c => process.exit(c), e => { console.error('CRASH: ' + (e.message || e)); process.exit(1); });
+const real = p => { const r = fs.realpathSync.native(p); return WIN ? r.toLowerCase() : r; };
+if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) main().then(c => process.exit(c), e => { console.error('CRASH: ' + (e.message || e)); process.exit(1); });

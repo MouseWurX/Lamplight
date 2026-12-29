@@ -4,7 +4,9 @@
 # "<Build> vk" prints "BUILD-OK cuda"). Downloads nothing but the commit, deletes nothing, stops only what it started.
 # Exit 0 ok, 1 build or crash, 2 a row failed.
 param([Parameter(Mandatory)][string]$Spec, [Parameter(Mandatory)][string]$Head, [string]$Branch = 'lamplight', [Parameter(Mandatory)][string]$Out,
-  [string]$Src = "$PSScriptRoot\..\src", [string]$Build = "$PSScriptRoot\..\build.cmd", [double]$KeepFreeGB = 114)
+  [string]$Src = '', [string]$Build = '', [double]$KeepFreeGB = 114)
+# not as defaults above: Windows PowerShell 5.1 leaves $PSScriptRoot empty there when started with -File
+if (-not $Src) { $Src = "$PSScriptRoot\..\src" }; if (-not $Build) { $Build = "$PSScriptRoot\..\build.cmd" }
 $ErrorActionPreference = 'Stop'; $code = 0; New-Item -ItemType Directory -Force $Out | Out-Null
 $Src = (Resolve-Path -LiteralPath $Src).Path; $Build = (Resolve-Path -LiteralPath $Build).Path; $Spec = (Resolve-Path -LiteralPath $Spec).Path; $Out = (Resolve-Path -LiteralPath $Out).Path
 function Say($t) { $l = "$(Get-Date -Format 'HH:mm:ss') $t"; Write-Host $l; Add-Content -LiteralPath "$Out\run.log" -Value $l -Encoding utf8 }
