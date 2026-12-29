@@ -2844,6 +2844,13 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** ours only; expert tensor names (`LLM_FFN_EXPS_REGEX`).
 - **Tests:** `lamplight/tests/guppi.py` (0341 block).
 
+### 0648-guppi-static-exps-cards: with several cards the experts kept are spread over all of them (`LLAMA_GUPPI_STATIC_EXPS_SPREAD=0` off)
+
+- **Where:** `tools/server/server-guppi.cpp`: `guppi_layer_cards` (which card a block goes to), the `spread` loop in 0341's block of `guppi_plan_load`; `dev_free` from `measure_line`; `guppi_brain::n_blocks`.
+- **Relies on:** the loader's split rule (`src/llama-model.cpp` `load_tensors`, `splits` and `get_layer_buft_list`): `guppi_layer_cards` repeats it. The first measured line having every expert on the cards.
+- **Re-check on rebase:** that split rule.
+- **Tests:** `lamplight/tests/guppi-cards.py`.
+
 ### 0340-guppi-ot-experts: GUPPI sends experts home beside hand-set -ot (Lightsmith, handoffs #77 follow-up)
 - **Where:** `tools/server/server-guppi.cpp` `guppi_plan_load`, after `user_overrides`: `user_places_experts` (each hand-set pattern `std::regex_search`ed against sample expert names; an unreadable pattern counts as placing experts; `LLAMA_GUPPI_OT_EXPERTS=0` forces it), `experts_by_hand`; the "experts stay home" block runs unless `experts_by_hand` and writes its override into the first free entry after the hand-set ones (end marker kept).
 - **Words:** placement only; same words.
@@ -3205,6 +3212,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Where:** `tools/server/server-context.cpp`: the `etrace` block after `llama_process`, `expert_trace_end`; `server-task.{h,cpp}` `expert_trace_why` in the three reply forms.
 - **Relies on:** `llama_decode` returning 1 only before anything is computed (`LLAMA_MEMORY_STATUS_FAILED_PREPARE`).
 - **Tests:** `lamplight/tests/window-step.py`.
+
+### 0647-trace-stop-once: the trace that stops at every layer reads a layer's picks once
+
+- **Where:** `tools/server/server-context.cpp`: `server_expert_trace::node_layer`, used by `cb_eval` for `ffn_moe_topk-<layer>` and `ffn_moe_weighted-<layer>`; `expert_trace_end` (why, for brains that route twice a token).
+- **Relies on:** ggml naming a derived node "<name> (cont)", "<name> (reshaped)"; `build_moe_ffn` in `src/llama-graph.cpp` naming the picks.
+- **Tests:** `lamplight/tests/trace-stop-archs.py`.
 
 ### 0585-vk-gdn-one-sum: one reduction a token in the delta net (`GGML_VK_GDN_ONE_SUM=1`)
 
