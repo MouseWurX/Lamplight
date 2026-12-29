@@ -303,6 +303,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0593 guppi-vk-guesser-out | leaves a DFlash guesser out beside a dense brain on Vulkan | `LLAMA_GUPPI_VK_GUESSER=0` | off (its key turns it on) | - | Vulkan | npc (dense9) | Lamplight | next only |
 | 0650 guppi-vk-guesser-true-free | the plan of a dense brain with a DFlash guesser on Vulkan counts what other programs hold on the card | `LLAMA_GUPPI_TRUE_FREE=0` | on with GUPPI | - | Vulkan | npc (dense11) | Lamplight | next only |
 | 0651 guppi-vk-guesser-tight | leaves that guesser out when under 32K of chat fits beside it | `LLAMA_GUPPI_VK_GUESSER=1`, `LLAMA_GUPPI_VK_GUESSER_CHAT_MIN` | on with GUPPI | - | Vulkan | npc (dense11) | Lamplight | next only |
+| 0652 guppi-vk-dense-others | the plan of any other dense brain on Vulkan counts what other programs hold on the card, and leaves the driver more room when they hold much | `LLAMA_GUPPI_TRUE_FREE=0` | on with GUPPI | - | Vulkan | - | Lamplight | next only |
 
 ## Chat memory (KV cache) and context
 

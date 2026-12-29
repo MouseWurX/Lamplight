@@ -909,9 +909,21 @@ try:
         # 0650, 0651: that brain's plan counts what other programs hold; too little chat beside the guesser: planned again without it
         tru = lambda pl: any('GGML_CARD_TRUE_FREE=1' in x for x in pl.get('notes', []))
         out = lambda pl: any('the guesser is left out' in x for x in pl.get('notes', []))
-        check('0650: free memory without what other programs hold, for a dense brain with a DFlash guesser on Vulkan only; not with LLAMA_GUPPI_TRUE_FREE=0',
-              tru(pg1) and not tru(pg0) and not tru(pgc) and not tru(pgn) and not tru(pgx) and
+        check('0650, 0652: free memory without what other programs hold, for a dense brain on Vulkan, with a DFlash guesser or without; not with LLAMA_GUPPI_TRUE_FREE=0',
+              tru(pg1) and not tru(pg0) and not tru(pgc) and tru(pgn) and tru(pgx) and
               not tru(plan_at(8_000_000, {**vkd, 'LLAMA_GUPPI_TRUE_FREE': '0'}, gs, model=dense)[0]), [x.get('notes') for x in (pg1, pg0, pgc, pgn, pgx)])
+        # 0652: without a guesser, 1024 MiB spare once others hold a good part of the card; as before when they don't
+        otf = os.path.join(WORK, 'others.txt')
+        with open(otf, 'w') as f: f.write('900')
+        oth = {**vkd, 'GGML_CARD_TRUE_FREE_TEST': otf}
+        pn1, _ = plan_at(8_000_000, oth, model=dense)
+        pn0, _ = plan_at(8_000_000, {**oth, 'LLAMA_GUPPI_TRUE_FREE': '0'}, model=dense)
+        pnx, _ = plan_at(8_000_000, {**oth, 'LLAMA_GUPPI_VK_GUESSER': '0'}, gs, model=dense)
+        pnh, _ = plan_at(8_000_000, {**oth, 'LLAMA_GUPPI_VK_WHOLE_SPARE_MIB': '768'}, model=dense)
+        pnc, _ = plan_at(8_000_000, {**oth, 'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}, model=dense)
+        check('0652: a dense brain on Vulkan beside programs that hold card memory keeps 1024 MiB spare; 512 on a free card or with LLAMA_GUPPI_TRUE_FREE=0; a hand-set spare wins; not on CUDA',
+              spare(pn1, 1024) and spare(pnx, 1024) and spare(pgn, 512) and spare(pn0, 512) and spare(pnh, 768) and not spare(pnc, 1024) and not tru(pnc),
+              [x.get('notes') for x in (pn1, pnx, pgn, pn0, pnh, pnc)])
         tight_at = None
         for kib in range(2_200_000, 2_100_000, -2_000):
             pt, _ = plan_at(kib, vkd, gs, model=dense)
