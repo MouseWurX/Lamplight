@@ -48,6 +48,7 @@ ok('words: blame follows the change, and a setup that does not repeat is told ap
   const f = [F('a'), F('b'), F('c', [], 'may')], p = plan(f), r = g => p.rows.map(x => ({ levels: x.levels, words: g(x.levels) }));
   assert.equal(words(r(l => 'w' + l.c), f).ok, true);
   assert.deepEqual(words(r(l => 'w' + l.c + l.b), f).blame, ['b']);
+  assert.equal(words(p.rows.map((x, i) => ({ levels: x.levels, words: 'w' + x.levels.c + i % 2, setup: 'kept=' + i % 2 })), f).ok, true);
   const twice = [...r(l => 'w' + l.c), ...r(l => 'w' + l.c).map((x, i) => i ? x : { ...x, words: 'other' })];
   assert.equal(words(twice, f).repeat, true);
 });
@@ -91,6 +92,7 @@ if (e.LLAMA_C) { console.error('LLAMA_C: boom'); process.exit(3); }
 http.createServer((q, r) => { let b = ''; q.on('data', x => b += x); q.on('end', () => { const j = b ? JSON.parse(b) : {};
   const o = q.url === '/health' ? {} : q.url === '/apply-template' ? { prompt: j.messages[0].content } : q.url === '/completion' ? { content: 'words ' + ((a.includes('--b') && !e.LLAMA_PLAIN) || e.LLAMA_KEPT === '6500' ? 'b' : '') + j.prompt.length, timings: { prompt_n: 40, prompt_per_second: 100, predicted_n: 512, predicted_per_second: v } }
     : { choices: [{ message: { content: 'hi' }, finish_reason: 'stop' }], timings: {} };
+  if (a.includes('--fail-summary') && q.url === '/completion' && j.prompt.startsWith('Summarize')) { r.statusCode = 400; return r.end('{}'); }
   r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(o)); }); }).listen(+a[a.indexOf('--port') + 1], '127.0.0.1');
 `); fs.chmodSync(srv, 0o755); fs.writeFileSync(path.join(d, 'm.gguf'), 'x'); fs.writeFileSync(path.join(d, 'q.jsonl'), '{"id":"1","messages":[{"role":"user","content":"hey"}]}\n{"id":"2","messages":[{"role":"user","content":"ho"}]}\n');
   const spec = path.join(d, 'spec.json');
@@ -112,6 +114,10 @@ http.createServer((q, r) => { let b = ''; q.on('data', x => b += x); q.on('end',
   const tie = go(spec4, 'out4'), sum4 = fs.readFileSync(path.join(d, 'out4/summary.md'), 'utf8'); assert.equal(tie.status, 0, tie.stdout + tie.stderr);
   assert.match(sum4, /Tiebreak, replay \(LLAMA_PLAIN=1\): code matches (\d+) of \1 rows without `b` and 0 of/, sum4); assert.match(sum4, /same split \(LLAMA_KEPT=6500\): code matches 0 of \d+ rows without `b` and (\d+) of \1 with it/, sum4);
   assert.match(sum4, /nothing to find .*not run/); assert.match(sum4, /\| cuda-t-01 \(warm-up\) \| a\+b \| \d+ \| 6500 \|/, sum4); assert.ok(!/Tiebreak/.test(sum));
+  // a change that is taken out after its first answer: that answer's words still count, and its tiebreak still runs
+  const s5 = JSON.parse(fs.readFileSync(spec)), spec5 = path.join(d, 'spec5.json'); s5.changes[1].on.args.push('--fail-summary'); s5.changes[1].tiebreaks = [{ what: 'replay', on: true, env: { LLAMA_PLAIN: 1 } }]; fs.writeFileSync(spec5, JSON.stringify(s5));
+  const r5 = go(spec5, 'out5'), sum5 = fs.readFileSync(path.join(d, 'out5/summary.md'), 'utf8'); assert.equal(r5.status, 2, r5.stdout + r5.stderr);
+  assert.match(sum5, /Taken out: `b`/); assert.match(sum5, /code: DIFFER, and it follows `b`/, sum5); assert.match(sum5, /Tiebreak, replay .*code matches (\d+) of \1 rows without `b` and 0 of \d+ with it; then it FAILED/, sum5); assert.match(fs.readFileSync(path.join(d, 'out5/fix/cuda-t-b.md'), 'utf8'), /Before that: code wrote/);
   const starts = () => fs.readFileSync(path.join(d, 'starts.txt'), 'utf8').length, was = starts(); assert.equal(go(spec4, 'out4').status, 0); assert.equal(starts(), was, 'tiebreaks run once');
   fs.rmSync(d, { recursive: true });
 });

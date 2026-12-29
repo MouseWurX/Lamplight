@@ -160,11 +160,12 @@ export function effects(rows, factors, pairs) {
   return out;
 }
 
-// Words: rows with the same "may change words" switches must write the same words. rows: [{ levels, words }]
+// Words: rows with the same "may change words" switches must write the same words. rows: [{ levels, words, setup }]; setup = what the engine
+// chose by itself that also changes words (how many layers sit on the card, say): rows are compared only within the same one
 export function words(rows, factors) {
   const may = factors.filter(f => f.words === 'may').map(f => f.id), same = factors.filter(f => f.words === 'same').map(f => f.id);
   rows = rows.filter(r => r.words); const groups = {};
-  for (const r of rows) (groups[may.map(id => `${id}=${r.levels[id]}`).join(' ') || 'all'] ||= []).push(r);
+  for (const r of rows) (groups[[...may.map(id => `${id}=${r.levels[id]}`), r.setup].filter(Boolean).join(' ') || 'all'] ||= []).push(r);
   const bad = Object.entries(groups).filter(([, g]) => new Set(g.map(r => r.words)).size > 1);
   if (!bad.length) return { ok: true, checked: Object.values(groups).filter(g => g.length > 1).length };
   // a change is to blame only when every group splits cleanly along it

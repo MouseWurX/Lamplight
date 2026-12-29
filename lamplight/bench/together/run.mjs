@@ -78,13 +78,13 @@ async function row(s, out, exe, { tag, b, m, changes, levels, tasks, kind, count
     if (!watching || busy) return; R.ram_least = Math.min(R.ram_least, ram);
     busy = true; const c = await smi(); busy = false; if (c && watching) R.card_most = Math.max(R.card_most, c.used);
   }, 2000);
-  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(LLAMA_|GGML_|LAMPLIGHT_)/.test(k)));
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(LLAMA_|GGML_|LAMPLIGHT_|TZ$)/.test(k)));
   const fd = fs.openSync(serverLog, 'w');
   try {
     const t0 = Date.now(); let died = null;
     try { await call(port, 'GET', '/health', null, 1500); R.not_ours = true; } catch (e) { if (/HTTP/.test(e.message)) R.not_ours = true; }
     if (R.not_ours) throw new Error(`port ${port} is taken by another server`);
-    srv = spawn(exe, ['-m', s.brains[m].path, '--host', '127.0.0.1', '--port', String(port), ...(s.dev === false ? [] : ['-dev', DEV[b]]), ...args], { cwd: path.dirname(exe), stdio: ['ignore', fd, fd], windowsHide: true, env: { ...clean, ...env } });
+    srv = spawn(exe, ['-m', s.brains[m].path, '--host', '127.0.0.1', '--port', String(port), ...(s.dev === false ? [] : ['-dev', DEV[b]]), ...args], { cwd: path.dirname(exe), stdio: ['ignore', fd, fd], windowsHide: true, env: { ...clean, ...env } }); // TZ was only for our own clock
     srv.on('error', e => { died = e.message; });
     for (;;) {
       if (died || srv.exitCode !== null || R.guard) throw new Error(`the server did not load (${died || R.guard || 'exit ' + srv.exitCode})`);
@@ -146,14 +146,16 @@ export function gather(s, out, key) {
 }
 // Tiebreaks: extra rows that tell a fault from a harmless reason when words differ and a change may be behind it. Their files are named
 // apart (<key>-tie-<change>-<n>), so they never count in the mix. fill = the row whose server log gives "$1" its value
-const wordRows = (g, task) => g.all.filter(r => r.done).map(r => ({ r, levels: r.levels, words: r.steps.find(z => z.name === task)?.words })).filter(x => x.words);
+// a row that failed later still counts for the answers it finished
+const setupOf = (s, r) => (s.show || []).filter(x => x.changes_words).map(x => `${x.name}=${r.shown?.[x.name] ?? '-'}`).join(' ');
+const wordRows = (s, g, task) => g.all.map(r => ({ r, levels: r.levels, setup: setupOf(s, r), words: r.steps.find(z => z.name === task)?.words })).filter(x => x.words);
 export function ties(s, out, key) {
-  const g = gather(s, out, key), res = [], bad = s.tasks.map(t => words(wordRows(g, t), g.B.changes)).filter(w => !w.ok);
-  for (const c of g.changes) if (bad.some(w => !w.blame.length || w.blame.includes(c.id))) (c.tiebreaks || []).forEach((t, i) => {
+  const g = gather(s, out, key), res = [], bad = s.tasks.map(t => words(wordRows(s, g, t), g.B.changes)).filter(w => !w.ok);
+  for (const c of g.B.changes) if (bad.some(w => !w.blame.length || w.blame.includes(c.id))) (c.tiebreaks || []).forEach((t, i) => {
     const tag = `${key}-tie-${c.id}-${i + 1}`, f = path.join(out, `${tag}.json`), x = { c, t, tag, on: t.on ? [c.id] : [], env: { ...t.env }, saved: null };
     try { x.saved = readJson(f); } catch {}
     if (t.from) {
-      const src = g.all.find(r => r.done && r.counts && same(onOf(r), [c.id])), log = src && path.join(out, `${src.tag}-server.log`), hit = log && fs.existsSync(log) && new RegExp(t.from).exec(fs.readFileSync(log, 'utf8'));
+      const src = g.all.find(r => r.steps.length && same(onOf(r), [c.id])), log = src && path.join(out, `${src.tag}-server.log`), hit = log && fs.existsSync(log) && new RegExp(t.from).exec(fs.readFileSync(log, 'utf8'));
       if (hit) for (const k of Object.keys(x.env)) x.env[k] = String(x.env[k]).replace('$1', hit[1]); else x.skip = `not run: the ${c.id} row's log has no such line`;
     }
     res.push(x);
@@ -195,15 +197,15 @@ export function summary(s, out) {
     }
     const wl = [];
     for (const task of s.tasks) {
-      const w = words(all.filter(r => r.done).map(r => ({ levels: r.levels, words: r.steps.find(z => z.name === task)?.words })), B.changes);
+      const w = words(wordRows(s, { all }, task), B.changes);
       wl.push(w.ok ? `${task}: ${w.checked ? 'as they should be' : 'not compared (no two rows should match)'}` : `${task}: ` + (w.repeat ? 'DIFFER between rows with the same settings, so this setup does not repeat itself' : w.blame.length ? `DIFFER, and it follows \`${w.blame.join('` or `')}\`` : 'DIFFER, and no single change explains it'));
     }
     o.push('', `Words: ${wl.join('; ')}.`);
     for (const x of ties(s, out, key)) {
-      const r = x.saved, told = !r ? x.skip || 'not run yet' : !r.done ? `FAILED: ${r.errors.join('; ')}` : r.steps.map(z => {
-        const side = v => { const q = wordRows({ all }, z.name).filter(y => y.levels[x.c.id] === v); return `${q.filter(y => y.words === z.words).length} of ${q.length}`; };
-        return `${z.name} matches ${side(0)} rows without \`${x.c.id}\` and ${side(1)} with it`;
-      }).join('; ');
+      const r = x.saved, told = !r ? x.skip || 'not run yet' : r.steps.map(z => {
+        const side = v => { const q = wordRows(s, { all }, z.name).filter(y => y.levels[x.c.id] === v && y.setup === setupOf(s, r)); return `${q.filter(y => y.words === z.words).length} of ${q.length}`; };
+        return `${z.name} matches ${side(0)} rows without \`${x.c.id}\` and ${side(1)} with it${setupOf(s, r) ? ' in the same setup' : ''}`;
+      }).concat(r.done ? [] : [`then it FAILED: ${r.errors.join('; ')}`]).join('; ');
       o.push('', `Tiebreak, ${x.t.what} (${Object.entries(x.env).map(([k, v]) => `${k}=${v}`).join(' ')}): ${told}.`);
     }
     const names = (s.show || []).map(x => x.name);
@@ -222,7 +224,7 @@ function sheets(s, out, key, g, log) {
     const r = [...g.all].reverse().find(r => !r.done && c.ids.every(id => r.levels[id])), smallest = g.all.filter(r => !r.done && c.ids.every(id => r.levels[id])).sort((a, b) => onOf(a).length - onOf(b).length)[0] || r;
     const own = [...new Set(c.ids.map(id => g.B.changes.find(x => x.id === id).owner).filter(Boolean))].join(', ');
     fs.writeFileSync(f, [`# ${c.ids.join(' + ')} fails on ${g.B.b === 'cuda' ? 'CUDA' : 'Vulkan'}`, '', own ? `For: ${own}` : '', `Source: ${smallest.source}`, '', c.ids.length > 1 ? 'Each one runs alone; together they fail.' : 'It fails on its own; the same setup runs without it.', `Fails in ${g.all.filter(r => !r.done && c.ids.every(id => r.levels[id])).length} of ${g.all.filter(r => c.ids.every(id => r.levels[id])).length} rows that had it on.`, '',
-      `Error: ${smallest.errors.join('; ')}`, '', `Row: ${smallest.tag} (${smallest.tag}-server.log)`, `Keys: ${Object.entries(smallest.env).map(([k, v]) => `${k}=${v}`).join(' ') || 'none'}`, `Arguments: ${smallest.args.join(' ') || 'none'}`, '', 'End of the server log:', '', '```', smallest.clue || '', '```', ''].join('\n'));
+      `Error: ${smallest.errors.join('; ')}`, `Before that: ${smallest.steps.map(x => `${x.name} wrote ${x.write_tps?.toFixed(1)} tok/s${x.draft_n ? `, ${x.draft_kept} of ${x.draft_n} guesses kept` : ''}`).join('; ') || 'no answer finished'}`, '', `Row: ${smallest.tag} (${smallest.tag}-server.log)`, `Keys: ${Object.entries(smallest.env).map(([k, v]) => `${k}=${v}`).join(' ') || 'none'}`, `Arguments: ${smallest.args.join(' ') || 'none'}`, '', 'End of the server log:', '', '```', smallest.clue || '', '```', ''].join('\n'));
     log(`${key}: cause found, ${c.ids.join(' + ')}; ${c.out} is taken out, the rest goes back into one mix (fix/${path.basename(f)})`);
   }
 }

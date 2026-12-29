@@ -36,6 +36,8 @@ try {
     }
     $exe += "`"$b=$e`""
   }
+  # node's own time zone list can be older than Windows': some zones changed in 2026
+  $utc = [TimeZoneInfo]::Local.GetUtcOffset((Get-Date)).TotalHours; if ($utc -eq [math]::Floor($utc)) { $env:TZ = 'Etc/GMT' + $(if ($utc -gt 0) { "-$utc" } elseif ($utc -lt 0) { "+$(-$utc)" }) }
   # run.mjs writes the heartbeat itself and stops its own servers
   $p = Start-Process 'node.exe' -ArgumentList "`"$PSScriptRoot\run.mjs`" run `"$Spec`" `"$Out`" $($exe -join ' ')" -NoNewWindow -PassThru
   $null = $p.Handle; $p.WaitForExit(); $code = $p.ExitCode
