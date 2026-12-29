@@ -3125,6 +3125,10 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **How:** the first step runs under an eval callback that stops at nothing (`on_node`): it notes which weights are read, which of them read the same input, and where that input lies. `sums_piece` = some experts of one input, at most 1 GiB; each pass takes as many as there is room for. `biggest_layer` makes `-fit` leave room before the brain loads. `probe_rows`: the first step asks for one output, so inputs with fewer rows belong to layers that need all outputs.
 - **Tests:** `lamplight/tests/input-sums.py`, `input-sums-step.cpp` (`compare` sets two runs side by side).
 
+### 0627-squeeze-card-notes: 0624 to 0626's card results in their notes
+
+- Words only (`PATCHES.md`, `CAPABILITIES.md`). On a rebase: nothing to move.
+
 ### 0552-cuda-exact-rounds: a row's result does not depend on its round on NVIDIA cards (`GGML_CUDA_EXACT_ROUNDS=1`)
 - **Where:** `ggml/src/ggml-cuda/common.cuh` (`ggml_cuda_exact_rounds`, `_products`, `_unfuse`, `GGML_CUDA_EXACT_MAX_ROWS`, `exact_paused`); `fattn-common.cuh` (`ggml_cuda_fattn_exact_rounds`, `exact_split`: 256 K/V positions a block) and `fattn.cu` (kernel and tile choice); `ggml-cuda.cu` (`ggml_cuda_exact_unfused` in every matrix-product fusion check and before 0434's groups, the row split at the top of `ggml_cuda_mul_mat` after the FLYX branch, `ggml_cuda_exact_ids_split` in `ggml_cuda_mul_mat_id` and `_needs_sync`, `ggml_backend_cuda_set_exact_rounds`); `mmvq.cu` `ggml_cuda_mmvq_exact_cols`; `src/llama-context.cpp` (a guesser's context pauses it); `src/llama-model-loader.cpp` (`g_head_may_pack`: the target's head may go in the FLYX buffer); `common/speculative.cpp` (`spec_exact_rows_cap`, 15 guesses).
 - **Key:** `GGML_CUDA_EXACT_ROUNDS=1`; parts: `GGML_CUDA_EXACT_PRODUCTS=0`, `GGML_CUDA_EXACT_UNFUSE=0`. Best with 0232 and 0233.
