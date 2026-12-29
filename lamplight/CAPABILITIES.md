@@ -75,7 +75,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (35)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (92)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (29)
-- [Server and API](#server-and-api) (83)
+- [Server and API](#server-and-api) (85)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (60)
 - [Loading, RAM and power](#loading-ram-and-power) (15)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (26)
@@ -374,6 +374,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0325 guppi-desktop-fixes | on with GUPPI (fixes from the first default-on desktop run, Dec 13, 5070 Ti, 31 GB RAM with ~17 GB free). (1) A whole brain with no room... | `LLAMA_MOE_REGISTER_RAM`, `LLAMA_GUPPI_RAM_FREE_MIB`, `LLAMA_GUPPI_TEST_STEP` | ? | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0335 guppi-vk-parity | GUPPI on Vulkan as on CUDA (the owner, Dec 17) | `LLAMA_GUPPI_HEAT_SLOW_C`, `LLAMA_GUPPI_HEAT_C`, `LLAMA_VK_SCRATCH_LOG=1`, `LLAMA_WARMUP_FULL_STEP=1`, `LLAMA_GUPPI_VK_WARM=0` +7 | off (its key turns it on) | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0341 guppi-static-exps | experts RAM can't hold stay on the card (Lightsmith, handoffs #77 card run) | `LLAMA_GUPPI_STATIC_EXPS=0`, `LLAMA_GUPPI_STATIC_EXPS_MIB=N`, `LLAMA_GUPPI_TEST_RAM_AVAIL_MIB`, `--n-cpu-moe` | off (its key turns it on) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
+| 0648 guppi-static-exps-cards | with several cards the experts kept are spread over all of them, so the chat keeps its size | `LLAMA_GUPPI_STATIC_EXPS_SPREAD=0` | on with GUPPI | on | all | tests only (no card noted) | Lamplight (found by Models) | next only |
 | 0350 guppi-drive | drive tier for a brain bigger than RAM plus card (off, LLAMA_GUPPI_DRIVE=1) | `LLAMA_GUPPI_DRIVE=1`, `LLAMA_MOE_DRIVE=1`, `LLAMA_MOE_RAM_CACHE_MIB`, `LLAMA_GUPPI_RAM_FREE_MIB` | off | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0353 guppi-mmproj | GUPPI leaves the picture reader its room (owner, Dec 20, for Muse Glimmer 1.5) | `LLAMA_GUPPI_MMPROJ=0`, `LLAMA_GUPPI_TEST_MMPROJ_MIB`, `--mmproj` | on request (route, request field or flag) | - | all | not on a card yet | Lamplight | not in a commit (notes only) |
 | 0361 guppi-mmproj-ram | a dense brain that can't fit beside the picture reader sends it to RAM (Dec 20, Glimmer 1.5 card run) | `LLAMA_GUPPI_MMPROJ_RAM=0` | off (its key turns it on) | - | all | card | Lamplight | not in a commit (notes only) |
@@ -425,6 +426,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0633 guppi-prompt-reuse | llama.cpp's prompt reuse, turned on by GUPPI (`LLAMA_GUPPI_REUSE=0` off) | `LLAMA_GUPPI_REUSE=0`, `--cache-reuse` | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | next only |
 | 0635 guppi-grow | GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW=1`) | `LLAMA_GUPPI_GROW=1`, `LLAMA_GUPPI_GROW_CACHE_MIB`, `LLAMA_KV_GROW` | off | - | all | tests only (no card noted) | Lamplight | next only |
 | 0644 trace-why | the expert trace survives a read that is done again; a missing one says why (`expert_trace_why`) | - | on | - | all | tests only (no card noted) | Lamplight (found by Models) | next only |
+| 0647 trace-stop-once | the trace that stops at every layer (no room on the card) works on Ergo too, with mass | `LLAMA_EXPERT_TRACE=stop` | on | - | all | tests only (no card noted) | Lamplight (found by Models) | next only |
 
 ## Kernels and backends (CUDA, Vulkan, CPU)
 
