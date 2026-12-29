@@ -22,6 +22,9 @@ struct llama_live_guard {
     // the lowest free memory over this context's cards in MiB, as the guard reads it (-1: nothing readable)
     int64_t free_mib();
 
+    // the context's memory was made again in place (0634): the edge cap was for the old one
+    void remade() { cap = 0; last_used = 0; }
+
     void state(llama_live_guard_state * out) const;
 
     uint32_t chat_step() const { return chat; }

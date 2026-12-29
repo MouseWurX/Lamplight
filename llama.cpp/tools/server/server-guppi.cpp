@@ -3011,9 +3011,14 @@ void guppi_plan_load(common_params & p) {
     // chat memory that grows (0634) the same plan gets the biggest chat the card can hold: it is loaded for the floor, and
     // what the chat takes as it grows comes out of the expert cache, which goes no lower than LLAMA_GUPPI_GROW_CACHE_MIB
     // (default an eighth of the card). This is what the shelf (0049, 0328) was for; it made the chat memory whole and lent it back,
-    // which left the cache less room from the start. Off until a card run shows a short chat is as fast: LLAMA_GUPPI_GROW=1
+    // which left the cache less room from the start.
+    // Lamplight 0638: on by itself on CUDA. Desktop 5070 Ti 16 GB, Dec 29, Qwen 4 35B GSQ-RCO with its MTP head: a short chat
+    // wrote 185-199 tok/s and read 3540-3590 as with the fixed 64K plan (186-200, the same), the same words; 64K -> 128K took
+    // 0.65 s and nothing was read again. Vulkan was as fast while the chat was short but slower once it had grown (0636, 0637
+    // are for that, not card-tested yet), so there it waits for LLAMA_GUPPI_GROW=1. LLAMA_GUPPI_GROW=0 turns it off
     int64_t n_grow = 0;
-    if (env_on("LLAMA_GUPPI_GROW") && env_str("LLAMA_KV_GROW").empty() && expert_cache && !shelf && n < target) {
+    const bool grow_on = env_str("LLAMA_GUPPI_GROW").empty() ? cuda_card : env_on("LLAMA_GUPPI_GROW");
+    if (grow_on && env_str("LLAMA_KV_GROW").empty() && expert_cache && !shelf && n < target) {
         const auto on = [](const char * key) { return env_num(key, 0) > 0; };
         const char * why = turbo ? "Turbo plans the whole chat already" : !pick.rings.empty() ? "it can't be used with KV tiers" :
             avail.size() != 1 ? "it works with one card" : b.mla ? "this brain keeps another kind of chat memory" :
@@ -3053,9 +3058,9 @@ void guppi_plan_load(common_params & p) {
             p.n_ctx              = (int32_t) n_grow;
             p.fit_params_min_ctx = (uint32_t) n_grow;
             notes.push_back("the chat starts with room for " + std::to_string(n) + " tokens and grows up to " + std::to_string(n_grow) +
-                            " when it needs them; the expert cache gives the room, its least used experts first (LLAMA_KV_GROW=1)");
+                            " when it needs them; the expert cache gives the room, its least used experts first (LLAMA_KV_GROW=1; LLAMA_GUPPI_GROW=0 off)");
         } else if (why != nullptr) {
-            notes.push_back(std::string("a chat memory that grows (LLAMA_GUPPI_GROW=1) not used: ") + why);
+            notes.push_back(std::string("a chat memory that grows (LLAMA_GUPPI_GROW, 0635) not used: ") + why);
         }
     }
 

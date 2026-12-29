@@ -75,11 +75,11 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (35)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (92)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (28)
-- [Server and API](#server-and-api) (89)
+- [Server and API](#server-and-api) (90)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (61)
 - [Loading, RAM and power](#loading-ram-and-power) (15)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (27)
-- [Other](#other) (93)
+- [Other](#other) (96)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -423,7 +423,8 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0626 input-sums-tool | `llama-input-sums` writes those sums for a text (lab only) | `--sums-layers`, `--sums-match`, `--sums-mib`, `--sums-half`, `--sums-ram` | off (lab only) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0632 guppi-guess-limit | the server times its own guessing limit (`LLAMA_GUPPI_GUESS=1`, off unless set) | `LLAMA_GUPPI_GUESS=1`, `--spec-draft-n-max`, `POST /context` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0633 guppi-prompt-reuse | llama.cpp's prompt reuse, turned on by GUPPI (`LLAMA_GUPPI_REUSE=0` off) | `LLAMA_GUPPI_REUSE=0`, `--cache-reuse` | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | next only |
-| 0635 guppi-grow | GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW=1`) | `LLAMA_GUPPI_GROW=1`, `LLAMA_GUPPI_GROW_CACHE_MIB`, `LLAMA_KV_GROW` | off | - | all | tests only (no card noted) | Lamplight | next only |
+| 0635 guppi-grow | GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW`, on by itself on CUDA) | `LLAMA_GUPPI_GROW=1`, `LLAMA_GUPPI_GROW_CACHE_MIB`, `LLAMA_KV_GROW` | on with GUPPI on CUDA | - | all | card (CUDA) | Lamplight | next only |
+| 0638 guppi-grow-on | the growing chat is GUPPI's plan on CUDA (`LLAMA_GUPPI_GROW=0` off) | `LLAMA_GUPPI_GROW=0` | on with GUPPI | - | CUDA | card (CUDA) | Lamplight | next only |
 | 0648 guppi-static-exps-cards | with several cards the experts kept are spread over all of them (`LLAMA_GUPPI_STATIC_EXPS_SPREAD=0` off) | `LLAMA_GUPPI_STATIC_EXPS_SPREAD=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0650 guppi-vk-guesser-true-free | on with GUPPI for the brains of 0592 (LLAMA_GUPPI_TRUE_FREE=0 or LLAMA_GUPPI_VK_GUESSER_ROOM=0 off): the plan counts what other programs... | `LLAMA_GUPPI_TRUE_FREE=0`, `LLAMA_GUPPI_VK_GUESSER_ROOM=0` | off (its key turns it on) | - | Vulkan | card | Lamplight | next only |
 | 0651 guppi-vk-guesser-tight | on with GUPPI, same brains: if less than 32768 tokens of chat fit beside the guesser (LLAMA_GUPPI_VK_GUESSER_CHAT_MIN), GUPPI leaves the... | `LLAMA_GUPPI_VK_GUESSER_CHAT_MIN`, `LLAMA_GUPPI_TRUE_FREE=1`, `LLAMA_GUPPI_VK_GUESSER=1` | off (its key turns it on) | - | Vulkan | tests only (no card noted) | Lamplight | next only |
@@ -639,7 +640,10 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0627 squeeze-card-notes | 0624 to 0626's card results in their notes | - | ? | - | all | card | Lamplight | next only |
 | 0630 one-card-once | one card seen by two backends counts once (`LLAMA_GUPPI_ONE_CARD=0` off) | `LLAMA_GUPPI_ONE_CARD=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0631 by-hand-wins | the user's own flags stay (`LLAMA_GUPPI_HAND=0` off) | `LLAMA_GUPPI_HAND=0`, `LLAMA_ARG`, `LAMPLIGHT_REFUSAL_DIAL=1`, `LLAMA_GUPPI_HAND=1`, `--fit` +6 | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | next only |
-| 0634 chat-grow | a chat memory that starts small and grows on the card (`LLAMA_KV_GROW=1`) | `LLAMA_KV_GROW=1`, `LLAMA_KV_GROW_FROM`, `LLAMA_KV_GROW_STEP`, `LLAMA_KV_GROW_CACHE_MIN_MIB`, `LLAMA_KV_GROW` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
+| 0634 chat-grow | a chat memory that starts small and grows on the card (`LLAMA_KV_GROW=1`) | `LLAMA_KV_GROW=1`, `LLAMA_KV_GROW_FROM`, `LLAMA_KV_GROW_STEP`, `LLAMA_KV_GROW_CACHE_MIN_MIB`, `LLAMA_KV_GROW` | off | - | all | card | Lamplight | next only |
+| 0636 share-fit | a guesser's graphs lie in the pieces the brain's working memory has (`LLAMA_SHARE_FIT=0` off) | `LLAMA_SHARE_FIT=0` | on | - | all | card (Vulkan) | Lamplight | next only |
+| 0637 grow-settle | a growth makes the expert cache once and starts afresh | - | follows its parent patch's key | - | all | card (Vulkan) | Lamplight | next only |
+| 0639 vk-trim | Vulkan lets go of its scratch before the chat memory changes its size | - | follows its parent patch's key | - | Vulkan | not on a card yet | Lamplight | next only |
 | 0641 refusal-latch-default | the refusal dial's default cut is latch (the dial stays off) | `--refusal-dial` | off | - | all | not on a card yet | Lamplight | next only |
 | 0642 ported-credits | credits and licence texts for ported code | - | no engine change | - | all | ? (note says nothing) | FLYX, Avalon, Strata, exllamav3 | next only |
 | 0643 window-step | a sliding window with room for borrowed reading steps (`LLAMA_KV_WINDOW_STEP=0` off) | `LLAMA_KV_WINDOW_STEP=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
