@@ -463,6 +463,7 @@ struct server_task_result_cmpl_final : server_task_result {
     std::vector<std::string>  response_fields;
 
     json expert_trace; // Lamplight: null unless asked for
+    std::string expert_trace_why; // Lamplight 0644: why an asked trace is missing
     json prompt_odds;  // Lamplight: null unless asked for
 
     task_params generation_params;
