@@ -1,0 +1,31 @@
+name: Lamplight shared test runner
+# Lamplight 0645: runs bench/together on Windows PowerShell 5.1 (what a test PC's job queue uses) and on Linux, with a stand-in server.
+# No build, no card, no download. Only when the runner or its tests change.
+on:
+  pull_request:
+    paths:
+      - 'lamplight/bench/together/**'
+      - 'lamplight/tests/together.mjs'
+      - 'lamplight/tests/together-windows.ps1'
+      - '.github/workflows/lamplight-together.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The whole runner on Windows PowerShell 5.1
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File lamplight\tests\together-windows.ps1
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The mixes, the sums and a whole run
+        run: node lamplight/tests/together.mjs

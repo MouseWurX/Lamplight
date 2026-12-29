@@ -187,6 +187,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/models/qwen4exp.cpp` `qsa_tiers_way`, `build_qsa_sel` (gather), `build_attn_qsa`, `build_layer_attn`, `src/models/models.h`; `src/llama-graph.{h,cpp}` `build_attn_inp_kv_impl` (tier slots in mode 1); `src/llama-kv-cache.cpp` ring skip and `set_input_tier_fill`; `src/llama-memory-hybrid-idx.cpp` `LLAMA_KV_IDX_TYPE` (0543): Progressive Memory on Qwen 4's QSA and MTP block; kit `lamplight/bench/kv-tiers-qsa/`.
 - `src/llama-grow.{h,cpp}`, `tools/grow-get/` (0299): loading a brain while it downloads, and the downloader that feeds it
   (`lamplight/handoffs/grow-load.md`). The loader (`src/llama-model-loader.cpp`) and the expert cache wait for each byte range.
+- `lamplight/bench/together/` (0645): the shared test runner; no llama.cpp file changes (it reads `timings` from `tools/server/`).
 - `lamplight/bench/amd/`, `.github/workflows/amd-bench-vulkan.yml` (0542): AMD bench kit; no llama.cpp file changes (it exercises `ggml/src/ggml-vulkan/` and `ggml/src/ggml-hip/`).
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
