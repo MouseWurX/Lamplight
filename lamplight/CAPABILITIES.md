@@ -535,7 +535,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0493 hy4-bench-ref | no engine change. The Hy4.1 flash kit asked GitHub for newer llama.cpp by a short commit id, which it refuses, so its first run had no... | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
 | 0510 hy4-bench-control | no engine change. The Hy4.1 flash kit's new row ks measures llama.cpp against itself with only the reading step changed; the odds check... | - | no engine change | - | all | tests only (no card noted) | Lamplight | not in a commit (notes only) |
 | 0542 amd-bench-kit | Lamplight on AMD graphics, ROCm and Vulkan (no engine change; from PR 56) | - | no engine change | - | all | card | Lamplight | next only |
-| 0622 embd-map | off unless LLAMA_EMBD_MAP=1 (with --load-mode none; GUPPI sets it, 0623). The word table (token_embd.weight) loads into a buffer of its... | `LLAMA_EMBD_MAP=1`, `--load-mode` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0622 embd-map | off unless LLAMA_EMBD_MAP=1 (with --load-mode none; GUPPI sets it, 0623). The word table (token_embd.weight) loads into a buffer of its... | `LLAMA_EMBD_MAP=1`, `LLAMA_EMBD_MAP_WARM=0`, `--load-mode` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 
 ## Other
 

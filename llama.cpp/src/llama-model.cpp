@@ -2545,6 +2545,27 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         std::string why;
         const size_t n = pin_move_to_map(*pimpl, SIZE_MAX, why);
         if (n > 0) {
+            // npc nmem2 (Dec 29, Nano WICK-2-R): with the table cold on the map, each new word's row came from the
+            // drive at first touch, and writing ran 12-15% slower on CUDA, 8% on Vulkan. Read once through the file
+            // cache, its pages wait as standby memory (counted as free) and a first touch is a soft fault.
+            // LLAMA_EMBD_MAP_WARM=0 skips it
+            const char * warm = getenv("LLAMA_EMBD_MAP_WARM");
+            if (!(warm && strcmp(warm, "0") == 0) && pimpl->embd.idx < pimpl->pin_paths.size()) {
+                try {
+                    const int64_t t0 = ggml_time_us();
+                    llama_file f(pimpl->pin_paths[pimpl->embd.idx].c_str(), "rb");
+                    std::vector<uint8_t> tmp(4u << 20);
+                    f.seek(pimpl->embd.offs, SEEK_SET);
+                    for (size_t done = 0; done < n; ) {
+                        const size_t k = std::min(tmp.size(), n - done);
+                        f.read_raw(tmp.data(), k);
+                        done += k;
+                    }
+                    LLAMA_LOG_INFO("%s: the word table's pages read into the file cache in %.2f s (LLAMA_EMBD_MAP_WARM=0 skips)\n", __func__, (ggml_time_us() - t0)/1e6);
+                } catch (const std::exception & e) {
+                    LLAMA_LOG_WARN("%s: the word table's pages could not be read ahead: %s\n", __func__, e.what());
+                }
+            }
             LLAMA_LOG_INFO("%s: the word table (%.0f MiB) reads from the file's map; its RAM goes back (0622, LLAMA_EMBD_MAP=1)\n", __func__, n/1048576.0);
         } else {
             LLAMA_LOG_WARN("%s: the word table stays in RAM: %s\n", __func__, why.c_str());
