@@ -20936,7 +20936,50 @@ static void ggml_backend_vk_pinned_free(void * ptr) {
     ggml_vk_host_free(ptr);
 }
 
+// Lamplight 0639 vk-trim: lets go of the scratch and staging a backend grew for its biggest graphs, they are made again when
+// asked for. Before the chat memory changes its size (0634): after a 92K read each context kept 376 MiB of the card. Returns the
+// bytes on the card
+static size_t ggml_backend_vk_trim_pool(ggml_backend_t backend) {
+    if (!ggml_backend_is_vk(backend)) {
+        return 0;
+    }
+    ggml_backend_synchronize(backend);
+    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *) backend->context;
+    if (!ctx->compute_ctx.expired()) {
+        return 0; // work not submitted yet names these buffers
+    }
+    for (auto & [key, graph] : ctx->vk_graphs) { // and so do the captured graphs
+        ggml_vk_graph_retire(ctx, graph.get());
+    }
+    ctx->vk_graphs.clear();
+    for (auto & r : ctx->vk_graphs_retired) {
+        r.destroy(ctx->device->device);
+    }
+    ctx->vk_graphs_retired.clear();
+    size_t res = 0;
+    for (vk_buffer * b : { &ctx->prealloc_x, &ctx->prealloc_y, &ctx->prealloc_split_k }) {
+        res += *b ? (*b)->size : 0;
+        ggml_vk_destroy_buffer(*b);
+    }
+    ggml_vk_destroy_buffer(ctx->sync_staging);
+    {
+        // the staging every context shares: 1 GiB of RAM after a long chat was saved, and Windows counts it as card memory
+        std::lock_guard<std::recursive_mutex> guard(ctx->device->mutex);
+        ggml_vk_destroy_buffer(ctx->device->sync_staging);
+    }
+    ctx->prealloc_size_x       = 0;
+    ctx->prealloc_size_y       = 0;
+    ctx->prealloc_size_split_k = 0;
+    ctx->prealloc_y_last_pipeline_used = nullptr;
+    ctx->prealloc_y_last_tensor_used   = nullptr;
+    ctx->prealloc_y_last_k_padded      = false;
+    return res;
+}
+
 static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+    if (strcmp(name, "ggml_backend_vk_trim_pool") == 0) { // Lamplight 0639
+        return (void *) ggml_backend_vk_trim_pool;
+    }
     UNUSED(reg);
     if (strcmp(name, GGML_GRAPH_TAP_PROC) == 0) { // Lamplight 0549
         return (void *) ggml_backend_vk_reg_get_proc_address;

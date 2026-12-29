@@ -3599,3 +3599,9 @@ See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 028
 
 - **Where:** `tools/server/server-guppi.cpp` `grow_on`, beside 0635's block; `cuda_card` says which backend.
 - **Test:** `lamplight/tests/guppi.py`, the 0638 rows.
+
+### 0639-vk-trim: Vulkan lets go of its scratch before the chat memory changes its size
+
+- **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_trim_pool` (found by `get_proc_address`): retires the captured graphs, then `prealloc_x`, `prealloc_y`, `prealloc_split_k` and both `sync_staging`. Called from `src/llama-context.cpp` `grow_to` beside `ggml_backend_cuda_trim_pool`.
+- **On a rebase:** any new scratch buffer in `ggml_vk_cleanup` belongs here too.
+- **Test:** `lamplight/tests/chat-grow.py`.

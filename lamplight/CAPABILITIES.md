@@ -79,7 +79,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (60)
 - [Loading, RAM and power](#loading-ram-and-power) (15)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (26)
-- [Other](#other) (92)
+- [Other](#other) (93)
 - [Removed patches](#removed-patches) (8)
 - [In open pull requests, in no build](#in-open-pull-requests-in-no-build)
 
@@ -637,8 +637,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0641 refusal-latch-default | the refusal dial's default cut is latch (the dial stays off) | `--refusal-dial` | off | - | all | not on a card yet | Lamplight | next only |
 | 0642 ported-credits | credits and licence texts for ported code | - | no engine change | - | all | ? (note says nothing) | FLYX, Avalon, Strata, exllamav3 | next only |
 | 0634 chat-grow | a chat memory that starts small and grows on the card (`LLAMA_KV_GROW=1`) | `LLAMA_KV_GROW=1`, `LLAMA_KV_GROW_FROM`, `LLAMA_KV_GROW_STEP`, `LLAMA_KV_GROW_CACHE_MIN_MIB`, `LLAMA_KV_GROW` | off | - | all | card | Lamplight | next only |
-| 0636 share-fit | a guesser's graphs lie in the pieces the brain's working memory has (`LLAMA_SHARE_FIT=0` off) | `LLAMA_SHARE_FIT=0` | on | - | all | not on a card yet | Lamplight | next only |
-| 0637 grow-settle | a growth makes the expert cache once and starts afresh | - | follows its parent patch's key | - | all | not on a card yet | Lamplight | next only |
+| 0636 share-fit | a guesser's graphs lie in the pieces the brain's working memory has (`LLAMA_SHARE_FIT=0` off) | `LLAMA_SHARE_FIT=0` | on | - | all | card (Vulkan) | Lamplight | next only |
+| 0637 grow-settle | a growth makes the expert cache once and starts afresh | - | follows its parent patch's key | - | all | card (Vulkan) | Lamplight | next only |
+| 0639 vk-trim | Vulkan lets go of its scratch before the chat memory changes its size | - | follows its parent patch's key | - | Vulkan | not on a card yet | Lamplight | next only |
 
 ## Removed patches
 

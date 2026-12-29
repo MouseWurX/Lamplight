@@ -1704,12 +1704,15 @@ bool llama_context::grow_to(uint32_t n) {
         moe_focus->set_cache(nullptr);
     }
     moe_cache.reset();
+    size_t scratch = 0;
     for (llama_context * c : family) {
         for (ggml_backend_t b : c->backend_ptrs) {
             ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(b));
             using trim_t = size_t (*)(ggml_backend_t);
-            if (auto trim = reg ? (trim_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_trim_pool") : nullptr) {
-                trim(b);
+            for (const char * name : { "ggml_backend_cuda_trim_pool", "ggml_backend_vk_trim_pool" }) {
+                if (auto trim = reg ? (trim_t) ggml_backend_reg_get_proc_address(reg, name) : nullptr) {
+                    scratch += trim(b);
+                }
             }
         }
     }
@@ -1826,9 +1829,9 @@ bool llama_context::grow_to(uint32_t n) {
         grow_refused = 0;
     }
     LLAMA_LOG_INFO("%s: the chat memory %s from %u to %u tokens in %.0f ms (%u in use): expert cache now %.0f MiB, its %zu most used experts (%.0f MiB) "
-            "are back; %.0f ms to copy the chat, %.0f for the working memory, %.0f for the experts; card free %.0f -> %.0f MiB\n", __func__,
+            "are back; %.0f ms to copy the chat, %.0f for the working memory, %.0f for the experts; %.0f MiB of scratch let go; card free %.0f -> %.0f MiB\n", __func__,
             ok ? n_now > n_old ? "grew" : "shrank" : "did not go", n_old, n, (t4 - t0)/1000.0, memory->grow_used(), cparams.moe_cache_size/1048576.0,
-            n_put, b_put/1048576.0, (t2 - t1)/1000.0, (t3 - t2)/1000.0, (t4 - t3)/1000.0, free0/1048576.0, card_free()/1048576.0);
+            n_put, b_put/1048576.0, (t2 - t1)/1000.0, (t3 - t2)/1000.0, (t4 - t3)/1000.0, scratch/1048576.0, free0/1048576.0, card_free()/1048576.0);
     return ok;
 }
 
