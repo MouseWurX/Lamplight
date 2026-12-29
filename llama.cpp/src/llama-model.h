@@ -1182,6 +1182,7 @@ protected:
 
     static void pin_views_follow(impl & m, ggml_tensor * t);         // Lamplight 0423
     static void pin_free_own(impl & m, ggml_backend_buffer_t b);     // Lamplight 0423
+    static size_t pin_move_to_map(impl & m, size_t k, std::string & why, bool * stop = nullptr); // 0423/0622: pins[k], SIZE_MAX the word table
 
     friend llama_ram_trim llama_model_trim_ram(const llama_model * model, bool experts_only); // Lamplight 0201
 };
