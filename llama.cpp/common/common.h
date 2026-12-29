@@ -684,6 +684,11 @@ struct common_params {
     int32_t sse_ping_interval   = 30;            // SSE ping interval in seconds
     int32_t n_threads_http      = -1;    // number of threads to process HTTP requests (TODO: support threadpool)
     int32_t n_cache_reuse       = 0;     // min chunk size to reuse from the cache via KV shifting
+
+    // Lamplight 0631: the options named on the command line, in the environment or in a config file or preset, by every
+    // name they have, so GUPPI can tell a value the user chose from a default
+    std::set<std::string> by_hand;
+    bool is_by_hand(const char * arg) const { return by_hand.count(arg) != 0; }
     int32_t prompt_odds_max     = 0;     // Lamplight: places a batch may score for prompt_odds (0 = prompt_odds off)
     bool    cache_prompt        = true;  // whether to enable prompt caching
     bool    cache_idle_slots    = true;  // save and clear idle slots upon starting a new task

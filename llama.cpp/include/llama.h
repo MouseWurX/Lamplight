@@ -1336,6 +1336,12 @@ extern "C" {
     // read word-table rows (qwen4exp) that tokens[i0, n_tokens) will look up; tokens[0, i0) are already in the chat memory
     LLAMA_API void     llama_prefetch_prompt(struct llama_context * ctx, const llama_token * tokens, int32_t n_tokens, int32_t i0);
 
+    // Lamplight 0634 (LLAMA_KV_GROW=1, else nothing): the chat memory starts small and grows by itself when a batch needs
+    // more. Say beforehand how many tokens all chats together will need, and it grows once, not step by step. shrink: fewer
+    // may do from now on, so give the rest back to the expert cache if no chat lies there. False: no room for that many
+    LLAMA_API bool     llama_chat_room(struct llama_context * ctx, uint32_t n_tokens, bool shrink);
+    LLAMA_API uint32_t llama_chat_room_now(const struct llama_context * ctx); // tokens it has room for now
+
     // Lamplight 0201: give RAM back while the brain stays loaded and nothing changes. The pages of the brain's weights
     // that are read from the mapped file into RAM (with mmap on) are dropped from this process's working set; they stay
     // in the drive's file and come back on the next touch (from the file cache, else from the drive), so the next words

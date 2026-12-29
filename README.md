@@ -31,20 +31,27 @@ and it works without them too. It is not an official llama.cpp build.
 
 ## How do I run it?
 
-1. **Get llama.cpp.** Download the official [**b12359** release](https://github.com/ggml-org/llama.cpp/releases/tag/b12359)
-   for your card: CUDA for NVIDIA, Vulkan for AMD and Intel, or CPU. On Windows with CUDA take the newest CUDA version
-   listed, and on Linux take CUDA 12.8.
-2. **Get Lamplight.** The newest is [**lamplight-54b12359**](https://github.com/MouseWurX/Lamplight/releases/tag/lamplight-54b12359), for Windows x64
+1. **Get Lamplight.** The newest is [**lamplight-59b12359**](https://github.com/MouseWurX/Lamplight/releases/tag/lamplight-59b12359), for Windows x64
    and Linux x64. It is a test build, like all our releases so far. Check the download against its `.sha256` file.
-3. **Unpack Lamplight over llama.cpp**, replacing the files with the same names. Over the CUDA download, leave out
-   `ggml-vulkan` and `lamplight-vulkan.json`. Over any other download, leave out `ggml-cuda`.
+2. **Unpack it** into a folder of its own. It holds the whole engine, so AMD, Intel and processor-only computers need
+   nothing else.
+3. **On an NVIDIA card, add NVIDIA's CUDA runtime** to use CUDA (without it Lamplight uses the card through Vulkan):
+   - **Windows:** download the `cudart` zip for CUDA 13 from the official [llama.cpp **b12359** release](https://github.com/ggml-org/llama.cpp/releases/tag/b12359)
+     and unpack it into the same folder.
+   - **Linux:** install the CUDA 12 runtime (`libcudart.so.12` and `libcublas.so.12`).
 4. **Start it** with a model file, then open http://127.0.0.1:8080 in your browser:
 
 ```
 llama-server -m your-model.gguf
 ```
 
-Lightsmith and Bob do all of this for you.
+If Windows says that `VCRUNTIME140.dll` is missing, install Microsoft's
+[Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
+That is the whole command. GUPPI sets the rest for your model and your computer. You don't need Lightsmith, Bob or any
+other app, and any app that talks to a llama.cpp server can use it.
+
+Up to release 59, delete `ggml-vulkan` from the folder if you use CUDA, or the same card is counted twice.
 
 ## Will it work on my computer?
 
@@ -77,6 +84,9 @@ guessing. Every other number, with its date, card and method, is in [All the spe
   question gives the same words each time, which may not be the words of plain decoding. `LLAMA_GUPPI_MTP=0` keeps GUPPI from
   turning it on. The repeat guesser beside it copies from text the server has already read or written (in RAM only), so the same
   question asked later in a session may be worded differently; `LLAMA_GUPPI_REPEAT=0` turns that one off.
+- **From the next release, one more thing can.** When old messages drop out of a long chat, GUPPI moves the rest instead of
+  reading it again, on models whose memory allows it (not Qwen 4). That can word an answer a little differently.
+  `LLAMA_GUPPI_REUSE=0` turns it off.
 - **Turbo can.** Smaller chat memory and stand-in experts can change an answer, so they stay off unless you turn them on.
 
 New tricks start switched off. A key or flag turns each one on, and it becomes the default only after a test on a real card
@@ -84,16 +94,25 @@ shows a gain. GUPPI is on from the start because the owner asked for that.
 
 ## What is GUPPI?
 
-GUPPI sets the dials you would otherwise tune by hand: chat size, chat memory type, reading step, expert cache and card
-split. It gives the chat more room as it grows by shrinking the expert cache, and settles on the reading step that is
+GUPPI stands for **Governor of Unified Placement, Paging, and Inference**. It sets the dials you would otherwise tune by
+hand: chat size, chat memory type, reading step, expert cache, card split, guessing ahead and how far to guess, and when to
+reuse a prompt it has already read. It gives the chat more room as it grows by shrinking the expert cache, and settles on the reading step that is
 fastest on your card. It lives in the engine and is on by default.
+
+**Your own settings win.** From the next release, anything you set yourself stays as you set it, such as `-c 32768` or
+`--spec-type none`, and GUPPI plans the rest around it.
 
 <details>
 <summary><b>GUPPI's switches</b></summary>
 
 | Key | What it does |
 |---|---|
-| `LLAMA_GUPPI=0` | GUPPI off: the hand-set flags apply |
+| `LLAMA_GUPPI=0` | GUPPI off: plain llama.cpp settings and your own flags |
+| `LLAMA_GUPPI_MTP=0` | don't turn the model's own guesser on |
+| `LLAMA_GUPPI_MTP_ARCHS=all` | turn it on for other models that have one, not only Qwen 4 (not yet measured on a card) |
+| `LLAMA_GUPPI_GUESS=1` | let the server time how far to guess on those models (not yet measured on a card) |
+| `LLAMA_GUPPI_REUSE=0` | read the rest again when old messages drop out |
+| `LLAMA_GUPPI_HAND=0` | let GUPPI pick over your own flags too |
 | `LLAMA_GUPPI_STEP_TUNE=0` | turn the reading-step ramp off |
 | `LLAMA_GUPPI_RAM=1` | pin busy experts in RAM, keep 3 GB free |
 | `LLAMA_GUPPI_GAME=1` | leave the card when a game needs it, finish with the same words after |
@@ -251,5 +270,6 @@ writes every commit as a plain `.patch` file.
 MIT, like llama.cpp. llama.cpp is Copyright (c) 2023-2026 The ggml authors, and its licence is [LICENSE](LICENSE),
 unchanged. Lamplight's changes are by MouseWurX under the same licence. Some code comes from other projects under
 their own licences, kept next to it: FLYX's kernels (Apache-2.0, `llama.cpp/ggml/src/ggml-cuda/flyx/`), libtrellis (Apache-2.0,
-`llama.cpp/ggml/src/ggml-cuda/libtrellis/`) and exllamav3 (MIT, `llama.cpp/licenses/LICENSE-exllamav3`). [PATCHES.md](lamplight/PATCHES.md) credits each idea we
+`llama.cpp/ggml/src/ggml-cuda/libtrellis/`), exllamav3 (MIT, `llama.cpp/licenses/LICENSE-exllamav3`) and
+Strata-HotRod (MIT, `llama.cpp/licenses/LICENSE-strata-hotrod`). [PATCHES.md](lamplight/PATCHES.md) credits each idea we
 ported.
