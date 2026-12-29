@@ -113,6 +113,7 @@ struct llama_cparams {
     bool     moe_cache_borrow        = false;
     uint32_t moe_cache_borrow_own_ub = 0;
     uint32_t moe_cache_borrow_max_ub = 0;
+    uint32_t window_ub = 0; // Lamplight 0643: the biggest step the sliding window has room for (0: any)
     ggml_backend_buffer_type_t moe_cache_borrow_real_buft = nullptr; // the card's own buffer type, if borrowing goes off
 
     // Lamplight 0025 (LLAMA_KQ_MASK_BUILD): make the attention mask in the graph from each cache cell's position and
