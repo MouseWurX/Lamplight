@@ -820,10 +820,14 @@ bool guppi_same_card(ggml_backend_dev_t a, ggml_backend_dev_t b) {
 
 // ---- the plan ----
 
+// Lamplight 0651: set while GUPPI plans again without the guesser, because its first plan left too little chat beside it
+static bool g_vk_guesser_left = false;
+
 void guppi_plan_load(common_params & p) {
     if (!guppi_enabled()) {
         return;
     }
+    const common_params p_asked = p; // 0651: a second plan starts from what was asked for
     const int64_t t0 = ggml_time_us();
     common_json plan = common_json::object();
     std::vector<std::string> notes;
@@ -1053,13 +1057,23 @@ void guppi_plan_load(common_params & p) {
     // each): Qwen 4 on CUDA read 4K at 2628 and 2638 tok/s with it, 737 and 743 without, in the words of an empty card. Only there:
     // Qwen 4 on Vulkan was level, and a dense brain that no longer fits went from 99K of chat to 4K and gained nothing.
     // LLAMA_GUPPI_TRUE_FREE=1 sets it for every brain and card, 0 never; a hand-set GGML_CARD_TRUE_FREE wins.
+    // Lamplight 0650 guppi-vk-guesser-true-free: also for a dense brain with a DFlash guesser on one Vulkan card (0592). In the first
+    // long read the driver takes up to 1.6 GB outside our buffers there. Same desktop, npc dense9 and dense10 (Dec 28, Glimmer 1.5 30B):
+    // with 2 GB or more of the card really free beside the plan every run kept 72-79 tok/s; with another program holding 1.2 GB (1.8 GB
+    // free) one of three fell to 21 after the first answer, with 1.8 GB held (1.2 GB free) both did.
     if (!gpus.empty() && env_str("GGML_CARD_TRUE_FREE").empty()) {
         bool cuda = env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA";
+        bool vk   = env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan"; // 0650
         for (ggml_backend_dev_t d : gpus) {
             ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
             cuda = cuda || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "CUDA");
+            vk   = vk   || (reg != nullptr && std::string(ggml_backend_reg_name(reg)) == "Vulkan");
         }
-        if (env_num("LLAMA_GUPPI_TRUE_FREE", cuda && b.exps_bytes > 0 ? 1 : 0) != 0) {
+        const auto & types = p.speculative.types;
+        const bool vk_guesser = vk && gpus.size() == 1 && p.n_gpu_layers != 0 && b.exps_bytes == 0 && env_str("LLAMA_GUPPI_VK_GUESSER_ROOM") != "0" &&
+            (g_vk_guesser_left || (env_str("LLAMA_GUPPI_VK_GUESSER") != "0" &&
+             std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != types.end()));
+        if (env_num("LLAMA_GUPPI_TRUE_FREE", (cuda && b.exps_bytes > 0) || vk_guesser ? 1 : 0) != 0) {
             env_set("GGML_CARD_TRUE_FREE", "1");
             notes.push_back("the card's free memory leaves out what other programs hold (GGML_CARD_TRUE_FREE=1, card-tested; LLAMA_GUPPI_TRUE_FREE=0 off)");
         }
@@ -1120,14 +1134,21 @@ void guppi_plan_load(common_params & p) {
     const auto & vk_types = p.speculative.types;
     bool vk_dense_dflash = on_card && on_vk && gpus.size() == 1 && b.exps_bytes == 0 &&
         std::find(vk_types.begin(), vk_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != vk_types.end();
-    if (vk_dense_dflash && env_str("LLAMA_GUPPI_VK_GUESSER") == "0") {
+    if (vk_dense_dflash && g_vk_guesser_left) { // 0651, see the end of the plan
+        p.speculative.types         = { COMMON_SPECULATIVE_TYPE_NONE };
+        p.speculative.draft.mparams = {};
+        vk_dense_dflash = false;
+        notes.push_back("the guesser is left out: beside it, the driver's room and what other programs hold, the card has too little left for "
+                        "the chat (LLAMA_GUPPI_VK_GUESSER=1 keeps it, 0651)");
+        GUP_WRN("LLAMA_GUPPI: %s\n", notes.back().c_str());
+    } else if (vk_dense_dflash && env_str("LLAMA_GUPPI_VK_GUESSER") == "0") {
         p.speculative.types         = { COMMON_SPECULATIVE_TYPE_NONE };
         p.speculative.draft.mparams = {};
         vk_dense_dflash = false;
         notes.push_back("the guesser is left out beside a dense brain on Vulkan (LLAMA_GUPPI_VK_GUESSER=0, 0593)");
         GUP_WRN("LLAMA_GUPPI: %s\n", notes.back().c_str());
     }
-    const bool vk_guesser_room = vk_dense_dflash && env_str("LLAMA_GUPPI_VK_GUESSER_ROOM") != "0";
+    const bool vk_guesser_room = (vk_dense_dflash || g_vk_guesser_left) && env_str("LLAMA_GUPPI_VK_GUESSER_ROOM") != "0";
     if (on_card && on_vk && env_str("GGML_VK_HOME_CHECK").empty() &&
         env_num("LLAMA_GUPPI_VK_HOME", b.exps_bytes > 0 || vk_guesser_room ? 1 : 0) != 0) {
         env_set("GGML_VK_HOME_CHECK", "1");
@@ -2297,6 +2318,26 @@ void guppi_plan_load(common_params & p) {
         notes.push_back("the guesser (" + std::string(p.speculative.has_dft() ? "draft brain" : "MTP head") +
                         ") counted: " + std::to_string(guesser_mib) + " MiB on the card(s)" + (guesser_shared_mib > 0 ?
                         ", its other " + std::to_string(guesser_shared_mib) + " MiB inside the main brain's working memory (0466)" : ""));
+    }
+
+    // Lamplight 0651 guppi-vk-guesser-tight: a DFlash guesser that leaves a dense brain on Vulkan under LLAMA_GUPPI_VK_GUESSER_CHAT_MIN
+    // (32768) tokens of chat stays out, and the plan is made again without it, with the same room for the driver. Glimmer 1.5 30B with
+    // 1.2 GB of a 16 GB card held by another program had 4096 tokens of chat left beside its guesser (dense10); without the guesser it
+    // kept 51-53 tok/s
+    // with 1.2 and with 1.8 GB held, in all six runs (dense11), and its 2 GB went to the chat. LLAMA_GUPPI_VK_GUESSER=1 keeps the guesser.
+    if (vk_dense_dflash && vk_guesser_room && env_str("LLAMA_GUPPI_VK_GUESSER") != "1" &&
+        n < std::min<int64_t>(target, (int64_t) env_num("LLAMA_GUPPI_VK_GUESSER_CHAT_MIN", 32768) * n_seq)) {
+        // the card is made by now and has read these two keys for good, so the second plan has to know them
+        const bool exact = env_on("GGML_VK_EXACT_ROUNDS");
+        const bool q8    = env_on("GGML_VK_ROUNDS_Q8");
+        guppi_env_restore();
+        if (exact) { env_set("GGML_VK_EXACT_ROUNDS", "1"); }
+        if (q8)    { env_set("GGML_VK_ROUNDS_Q8", "1"); }
+        p = p_asked;
+        g_vk_guesser_left = true;
+        guppi_plan_load(p);
+        g_vk_guesser_left = false;
+        return;
     }
 
     // ---- apply ----
