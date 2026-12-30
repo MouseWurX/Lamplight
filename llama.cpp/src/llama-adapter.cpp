@@ -24,6 +24,11 @@ ggml_tensor * llama_adapter_cvec::tensor_for(int il) const {
     return tensors[il];
 }
 
+bool llama_adapter_cvec::active(int il) const {
+    const int p = il + 1;
+    return tensor_for(il) != nullptr || (gate_on && p >= 0 && (size_t) p < gate_scale.size() && gate_scale[p] != 0.0f);
+}
+
 ggml_tensor * llama_adapter_cvec::apply_to(ggml_context * ctx, ggml_tensor * cur, int  il, ggml_tensor ** c_out,
                                           ggml_tensor * latch, int32_t per, int32_t lstate) const {
     ggml_tensor * layer_dir = tensor_for(il);

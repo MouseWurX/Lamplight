@@ -3897,6 +3897,14 @@ bool llama_context::set_adapter_cvec(
     return res;
 }
 
+// Lamplight 0616 cvec-refuse
+bool llama_context::has_adapter_cvec_place(int32_t place) {
+    if (!cvec->graph_place_any()) {
+        sched_reserve(); // makes the graphs when they are due; nothing to do otherwise
+    }
+    return cvec->graph_place_has(place);
+}
+
 // Lamplight 0329 refusal-dial
 bool llama_context::set_adapter_cvec_gate(
             const float * dirs,
@@ -9622,6 +9630,12 @@ int32_t llama_set_adapters_lora(
     ctx->set_adapters_lora(adapters, n_adapters, scales);
 
     return 0;
+}
+
+bool llama_adapter_cvec_has_place(
+        llama_context * ctx,
+              int32_t   place) {
+    return ctx->has_adapter_cvec_place(place);
 }
 
 int32_t llama_set_adapter_cvec_gate(

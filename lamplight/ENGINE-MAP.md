@@ -2091,6 +2091,16 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream adding a memory choice to `ggml_vk_create_buffer_device`.
 - **Tests:** `lamplight/tests/moe-scratch-lend.py`, `lamplight/tests/guppi.py` (0572 rows), `lamplight/tests/vk-home-probe.cpp`.
 
+### 0615-cvec-nano-dory, 0616-cvec-refuse, 0617-cvector-pairs: control vectors and the dial on Nano and Dory 2, and an error elsewhere
+- **0615 where:** `src/models/dory2.cpp`: `build_cvec(cur, -1)` after the word lookup, `build_cvec(cur, il)` at the end of `build_layer` (il counts every loop's layers). `src/models/nemochonk.cpp`: the word lookup in `build_trunk` and `build_mtp`, the MTP layer's output, and after each layer, where the streams `[n_stream, n_embd*T]` are turned to `[n_embd, n_stream, T]` for `build_cvec` and back, only when `cvec_at(il)` says something acts there. Both graphs now name `model.input_embed`.
+- **0615 tools:** `tools/cvector-generator/cvector-generator.cpp` `callback_data::stream_first`, `tools/act-dump/act-dump.cpp` `act_state::stream_first`: on `nemochonk`, `l_out-<il>` is read as `[n_stream, n_embd*rows]` and its stream mean kept.
+- **0616 engine:** `src/llama-adapter.h` `graph_place_note/has/any` (a mutable set of places, il + 1), noted by every `llm_graph_context::build_cvec` and `cvec_at` (`src/llama-graph.cpp`); `llama_context::has_adapter_cvec_place` makes the graphs first when none was built yet; `include/llama.h` `llama_adapter_cvec_has_place`. `common/common.cpp` `common_can_control_vector`: any layer from 1 to n_layer - 1.
+- **0616 server:** `tools/server/server-context.cpp`: `can_cvec`, `can_refusal` set in `load_model` right after the context; `cvec_cannot` (the words); the checks in `SERVER_TASK_TYPE_CONTEXT` and `SERVER_TASK_TYPE_CVEC`; `set_refusal`'s `put` leaves out places the graph lacks (the MTP place asks the guesser's context when there is one). `server_context_meta::can_refusal` for `/props`.
+- **0617 where:** `cvector-generator.cpp` `main`: `prepare_entries`' result is no longer ignored.
+- **Words:** nothing set: the graphs are as before.
+- **Re-check on rebase:** upstream adding its own `build_cvec` to either model (keep one call per layer); a model that holds its stream in another shape and skips `build_cvec` when nothing acts must call `cvec_at`, or 0616 takes it for one that can't; nemochonk's stream layout, which the two tools read by its arch name.
+- **Tests:** `lamplight/tests/cvec-nano-dory.py` (also makes the tiny Dory 2 and Nano-with-MTP brains for others), `lamplight/tests/refusal-dial.py` + `refusal-dial-step.cpp`.
+
 ### 0598-lora-expert-products, 0599-lora-tail, 0600-vk-lora-tail: a LoRA costs less while writing
 - **0598 where:** `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_cuda_get_lora_id_path`, asked at the end of `ggml_cuda_mul_mat_id_needs_sync` (so CUDA graphs stay on) and in `ggml_cuda_mul_mat_id` after the block-wise matrix check. The A part: `ggml_cuda_mul_mat_vec_f` (`mmvf.cu`, `MMVF_MAX_ROWS_ANY_BATCH`: up to 64 rows at any number of tokens; F16 with ids sums in F32). The B part: new `lora-b.{cu,cuh}` `ggml_cuda_op_lora_b`.
 - **0599 where:** `ggml-cuda.cu` `ggml_cuda_try_fuse_lora_tail`, first in `ggml_cuda_try_fuse`; `struct ggml_cuda_lora_tail` in `lora-b.cuh`.

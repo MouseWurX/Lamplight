@@ -75,6 +75,7 @@ struct callback_data {
     // in several steps (ubatches) is put together row by row; anything else (another graph's tensors, cropped rows,
     // MTP head, layers past n_layer - 1) is left alone. A layer that is still short is named in a clear error.
     int n_embd = 0;
+    bool stream_first = false; // Lamplight 0615: Mistral 5 Nano (nemochonk) keeps l_out as [n_stream, n_embd*rows]
     struct layer_rows {
         std::vector<float> data;
         int64_t rows = 0;
@@ -112,10 +113,12 @@ struct callback_data {
     // calls a one-row step [n_embd, hc, 1] two-dimensional (0336 read such a step as hc rows)
     void save_layer(struct ggml_tensor * t, int il, bool wide) {
         GGML_ASSERT(t->type == GGML_TYPE_F32);
-        if (il < 0 || il >= (int) pos_rows.size() || t->ne[0] != n_embd || t->ne[3] != 1) {
+        const bool sf = stream_first && !wide;
+        if (il < 0 || il >= (int) pos_rows.size() || t->ne[3] != 1 ||
+            (sf ? t->ne[1] % n_embd != 0 || t->ne[2] != 1 || !ggml_is_contiguous(t) : t->ne[0] != n_embd)) {
             return;
         }
-        const int64_t rows = wide ? t->ne[2] : t->ne[1];
+        const int64_t rows = sf ? t->ne[1] / n_embd : wide ? t->ne[2] : t->ne[1];
         if (rows <= 0) {
             return;
         }
@@ -139,7 +142,18 @@ struct callback_data {
         const size_t off = L.data.size();
         L.data.resize(off + (size_t) rows * n_embd);
         float * dst = L.data.data() + off;
-        if (wide) {
+        if (sf) {
+            const int64_t hc = t->ne[0];
+            std::vector<float> w(ggml_nelements(t));
+            ggml_backend_tensor_get(t, w.data(), 0, ggml_nbytes(t));
+            for (int64_t i = 0; i < rows*n_embd; i++) {
+                double sum = 0.0;
+                for (int64_t h = 0; h < hc; h++) {
+                    sum += w[i*hc + h];
+                }
+                dst[i] = (float) (sum / hc);
+            }
+        } else if (wide) {
             const int64_t hc = t->ne[1];
             std::vector<float> w(ggml_nelements(t));
             if (ggml_is_contiguous(t)) {
@@ -497,11 +511,12 @@ static int prepare_entries(common_params & params, train_context & ctx_train) {
     std::vector<std::string> positive_prompts = ctrlvec_load_prompt_file(params.cvector_positive_file, true);
     std::vector<std::string> negative_prompts = ctrlvec_load_prompt_file(params.cvector_negative_file, true);
     if (positive_prompts.size() != negative_prompts.size()) {
-        fprintf(stderr, "number of positive and negative prompts must be equal\n");
+        fprintf(stderr, "error: number of positive and negative prompts must be equal: %s has %zu lines, %s has %zu (empty lines don't count)\n",
+            params.cvector_positive_file.c_str(), positive_prompts.size(), params.cvector_negative_file.c_str(), negative_prompts.size());
         return 1;
     }
     if (positive_prompts.empty()) {
-        fprintf(stderr, "must provide at least one prompt pair\n");
+        fprintf(stderr, "error: must provide at least one prompt pair\n");
         return 1;
     }
     ctx_train.positive_entries = positive_prompts;
@@ -555,12 +570,17 @@ int main(int argc, char ** argv) {
     // get model hint param (a.k.a model arch name)
     char model_hint[128];
     llama_model_meta_val_str(model, "general.architecture", model_hint, 128);
+    cb_data.stream_first = strcmp(model_hint, "nemochonk") == 0; // Lamplight 0615
 
     // init train_context
     train_context ctx_train(n_embd, n_layers);
 
     // load and prepare entries for training
-    prepare_entries(params, ctx_train);
+    // Lamplight 0617 cvector-pairs: the result was ignored, so lists of different lengths wrote a file full of nan
+    if (prepare_entries(params, ctx_train) != 0) {
+        llama_backend_free();
+        return 1;
+    }
 
     // we have to pretokenize everything because otherwise we don't know how much overhead to allocate ctx_diffs_wrapped
     std::vector<tokenized_prompt> tokenized_prompts;

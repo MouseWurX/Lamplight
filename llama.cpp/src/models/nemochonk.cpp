@@ -214,6 +214,8 @@ llama_model_nemochonk::graph::graph(const llm_graph_params & params) :
 
 ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybrid * inp) {
     auto * x = build_inp_embd(model.tok_embd);
+    x = build_cvec(x, -1); // Lamplight 0615: the refusal dial's place after the word lookup (off: nothing added)
+    cb(x, "model.input_embed", -1);
 
     const int64_t n_stream = hparams.dsv4_hc_mult;
     auto * streams = ggml_repeat_4d(ctx0, ggml_reshape_2d(ctx0, x, 1, n_embd*n_tokens), n_stream, n_embd*n_tokens, 1, 1);
@@ -258,6 +260,14 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
             }
             write(l.hc_ffn_mix, l.hc_ffn_write, cur);
         }
+        // Lamplight 0615: control vectors and the refusal dial act on every stream, as on Qwen 4's wide residual. The
+        // streams are the first dimension here, so they are turned to [n_embd, n_stream, n_tokens] and back, and only
+        // where something acts (off: nothing added)
+        if (cvec_at(il)) {
+            auto * wide = ggml_reshape_3d(ctx0, streams, n_stream, n_embd, n_tokens);
+            wide = build_cvec(ggml_cont(ctx0, ggml_permute(ctx0, wide, 1, 0, 2, 3)), il);
+            streams = ggml_reshape_2d(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, wide, 1, 0, 2, 3)), n_stream, n_embd*n_tokens);
+        }
         cb(streams, "l_out", il);
     }
     return read(model.hc_head_read, model.output_norm, -1);
@@ -279,6 +289,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_mtp(llm_graph_input_mem_hybrid
     auto * h = input->h;
     res->add_input(std::move(input));
 
+    e = build_cvec(e, -1); // Lamplight 0615: the refusal dial after the MTP's word lookup (off: nothing added)
     e = build_norm(e, l.nextn.enorm, nullptr, LLM_NORM_RMS, il);
     h = build_norm(h, l.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
     auto * x = build_lora_mm(l.nextn.eh_proj, ggml_concat(ctx0, e, h, 0));
@@ -287,6 +298,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_mtp(llm_graph_input_mem_hybrid
     cur = build_norm(residual, l.ffn_norm, nullptr, LLM_NORM_RMS, il);
     auto * routed = l.ffn_pre_exp_norm ? build_norm(x, l.ffn_pre_exp_norm, nullptr, LLM_NORM_RMS, il) : cur;
     cur = ggml_add(ctx0, residual, build_moe(cur, routed, il));
+    cur = build_cvec(cur, il); // Lamplight 0615: the refusal dial's MTP place (no plain control vector here)
     return build_norm(cur, l.nextn.shared_head_norm, nullptr, LLM_NORM_RMS, il);
 }
 

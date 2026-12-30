@@ -77,6 +77,7 @@ struct act_state {
     bool                   f16    = true;
     std::string            prefix = "l_out-"; // Lamplight 0332: "layer_inp-" (--act-at in) or "l_last-" (qwen4exp)
     bool                   hc_mean = false;   // Lamplight 0332: the tensor is hc-wide [n_embd, hc, T]: write the hc mean
+    bool                   stream_first = false; // Lamplight 0615: nemochonk, l_out is [n_stream, n_embd*T]: write the stream mean
     bool                   bad    = false;
     std::string            why;
     std::vector<float>     f32;
@@ -341,7 +342,7 @@ bool on_tensor(struct ggml_tensor * t, bool ask, void * user_data) {
     if (ask) {
         return true;
     }
-    if (t->type != GGML_TYPE_F32 || t->ne[0] != st->n_embd || !ggml_is_contiguous(t) || (!st->hc_mean && t->ne[2] != 1) || t->ne[3] != 1) {
+    if (t->type != GGML_TYPE_F32 || (st->stream_first ? t->ne[1] % st->n_embd != 0 : t->ne[0] != st->n_embd) || !ggml_is_contiguous(t) || (!st->hc_mean && t->ne[2] != 1) || t->ne[3] != 1) {
         st->bad = true;
         st->why = std::string("layer ") + std::to_string(il) + " gave an unexpected tensor (" + ggml_type_name(t->type) +
                   ", " + std::to_string(t->ne[0]) + " x " + std::to_string(t->ne[1]) + ")";
@@ -368,6 +369,18 @@ bool on_tensor(struct ggml_tensor * t, bool ask, void * user_data) {
         }
         n      = (size_t) (ne0 * nt);
         n_rows = nt;
+    }
+    if (st->stream_first) {
+        const int64_t hc = t->ne[0];
+        n      = (size_t) t->ne[1];
+        n_rows = t->ne[1] / st->n_embd;
+        for (size_t i = 0; i < n; i++) {
+            float acc = st->f32[i * hc];
+            for (int64_t s = 1; s < hc; s++) {
+                acc += st->f32[i * hc + s];
+            }
+            st->f32[i] = acc * (1.0f / (float) hc);
+        }
     }
     size_t wrote;
     if (st->f16) {
@@ -556,6 +569,8 @@ int main(int argc, char ** argv) {
     } else if (is_hc) {
         st.prefix  = "l_last-";   // qwen4exp's layer output, hc-wide [n_embd, hc, T]
         st.hc_mean = true;
+    } else if (strcmp(arch, "nemochonk") == 0) {
+        st.stream_first = true;
     }
 
     std::vector<int> layers;
@@ -755,7 +770,7 @@ int main(int argc, char ** argv) {
         fprintf(info, "%s%d", i ? "," : "", layers[i]);
     }
     fprintf(info, "],\"prompts\":%d,\"tokens\":%zu,\"dtype\":\"%s\",\"at\":\"%s\",\"tensor\":\"%s<il>%s\"}\n", p, total, dtype.c_str(),
-            at.c_str(), st.prefix.c_str(), st.hc_mean || (is_hc && at == "in") ? " (hc mean)" : "");
+            at.c_str(), st.prefix.c_str(), st.hc_mean || (is_hc && at == "in") ? " (hc mean)" : st.stream_first ? " (stream mean)" : "");
     fclose(info);
 
     printf("act-dump: %d prompts, %zu tokens, %zu layers -> %s\n", p, total, layers.size(), out_dir.c_str());

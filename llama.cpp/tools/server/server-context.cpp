@@ -1624,6 +1624,9 @@ private:
     int32_t cvec_start = -1;
     int32_t cvec_end   = -1;
     json    cvec_now   = nullptr;
+    // Lamplight 0616 cvec-refuse: does this model type's graph have places for a control vector, and for the dial
+    bool    can_cvec    = false;
+    bool    can_refusal = false;
 
     // Lamplight 0329 refusal-dial: the dial set through POST /context {"refusal": ...} (empty = off), kept so a
     // context remade by POST /context or a wake from sleep gets it again
@@ -2847,6 +2850,21 @@ private:
         if (ctx_tgt == nullptr) {
             SRV_ERR("failed to create_context with model '%s'\n", params_base.model.path.c_str());
             return false;
+        }
+
+        // Lamplight 0616 cvec-refuse: a control vector or the dial on a model type whose graph has no place for them
+        // would change nothing, so say so instead of taking it
+        can_cvec    = common_can_control_vector(ctx_tgt);
+        can_refusal = can_cvec || llama_adapter_cvec_has_place(ctx_tgt, 0) || llama_adapter_cvec_has_place(ctx_tgt, 1);
+        if (!params_base.control_vectors.empty() && !can_cvec) {
+            SRV_ERR("--control-vector: %s\n", cvec_cannot("a control vector").c_str());
+            return false;
+        }
+        if (params_base.live_cvec && !can_cvec) {
+            SRV_WRN("--live-control-vector: %s; POST /control-vector will answer an error\n", cvec_cannot("a control vector").c_str());
+        }
+        if (params_base.refusal_dial && !can_refusal) {
+            SRV_WRN("--refusal-dial: %s; POST /context {\"refusal\"} will answer an error\n", cvec_cannot("the refusal dial").c_str());
         }
 
         vocab = llama_model_get_vocab(model_tgt);
@@ -5639,6 +5657,11 @@ private:
                                              "(or LAMPLIGHT_REFUSAL_DIAL=1)", ERROR_TYPE_NOT_SUPPORTED);
                             break;
                         }
+                        // Lamplight 0616: turning it off is always fine
+                        if (!can_refusal && task.context_change.at("refusal") != json {{"off", true}}) {
+                            send_error(task, cvec_cannot("the refusal dial"), ERROR_TYPE_NOT_SUPPORTED);
+                            break;
+                        }
                         if (task.context_change.size() != 1) {
                             err = "\"refusal\" goes alone in its own POST /context";
                         } else {
@@ -6096,6 +6119,11 @@ private:
                                          "(or LAMPLIGHT_LIVE_CONTROL_VECTOR=1)", ERROR_TYPE_NOT_SUPPORTED);
                         break;
                     }
+                    // Lamplight 0616: reading and clearing are always fine
+                    if (!can_cvec && (task.cvec.contains("file") || task.cvec.contains("entries"))) {
+                        send_error(task, cvec_cannot("a control vector"), ERROR_TYPE_NOT_SUPPORTED);
+                        break;
+                    }
                     if (!task.cvec.is_null()) {
                         std::string err = set_cvec(task.cvec);
                         if (!err.empty()) {
@@ -6189,6 +6217,14 @@ private:
         SRV_INF("dials %s (%zu)\n", dials.empty() ? "cleared" : "set", dials.size());
 
         return "";
+    }
+
+    // Lamplight 0616 cvec-refuse
+    std::string cvec_cannot(const char * what) const {
+        char arch[64] = {0};
+        llama_model_meta_val_str(model_tgt, "general.architecture", arch, sizeof(arch));
+        return std::string("this model type (") + arch + ") can't use " + what +
+               ": this version of Lamplight has no place for it in the model's layers, so nothing would change";
     }
 
     // Lamplight 0329 refusal-dial: sends the kept dial to the target context and, with MTP, to its draft context
@@ -6660,8 +6696,16 @@ private:
             scales.assign(n_place, 0.0f);
             thr.assign(n_place, 0.0f);
             json places = json::array();
+            int32_t n_asked = 0;
             auto put = [&](size_t p, int32_t l, float wl, const char * where) {
                 if (!has_dir(l) || wl == 0.0f || strength == 0.0f) {
+                    return;
+                }
+                n_asked++;
+                // Lamplight 0616 cvec-refuse: only the places the graph has (many models have none after the word lookup)
+                const bool mtp = p == (size_t) n_layer + 1;
+                if (mtp ? ctx_dft != nullptr && !llama_adapter_cvec_has_place(ctx_dft, (int32_t) p)
+                        : !llama_adapter_cvec_has_place(ctx_tgt, (int32_t) p)) {
                     return;
                 }
                 std::copy_n(cv.data.begin() + (size_t) n_embd * (l - 1), n_embd, dirs.begin() + (size_t) n_embd * p);
@@ -6693,6 +6737,10 @@ private:
                 const int32_t l_mtp = has_dir(n_layer) ? n_layer : hi;
                 const float   w_mtp = has_w && w.size() > (size_t) n_layer ? w[n_layer] : weight(n_layer - 1);
                 put((size_t) n_layer + 1, l_mtp, w_mtp, "mtp");
+            }
+            if (n_asked > 0 && places.empty()) {
+                return "this model type has none of the places \"weights\" picks (many have no place after the word lookup, "
+                       "weights[0]), so nothing would change";
             }
             json wl_used = json::array();
             for (int32_t l = 0; l <= n_layer; l++) {
@@ -9833,6 +9881,7 @@ server_context_meta server_context::get_meta() const {
         /* model_n_params          */ llama_model_n_params(impl->model_tgt),
         /* model_size              */ llama_model_size(impl->model_tgt),
         /* model_ftype             */ ftype_name,
+        /* can_refusal             */ impl->can_refusal,
     };
 }
 
@@ -10277,7 +10326,7 @@ static json get_res_props(const server_context_meta & meta, const common_params 
         { "build_info",                  meta.build_info },
         { "is_sleeping",                 is_sleeping },
         { "cors_proxy_enabled",          params.ui_mcp_proxy },
-        { "refusal_dial",                params.refusal_dial }, // Lamplight 0329: POST /context {"refusal": ...} works
+        { "refusal_dial",                params.refusal_dial && meta.can_refusal }, // Lamplight 0329: POST /context {"refusal": ...} works (0616: on this model)
         { "guppi",                       guppi_enabled() },     // Lamplight 0631: GUPPI picks what the user left open; its plan: POST /context {"guppi": true}
     };
 
