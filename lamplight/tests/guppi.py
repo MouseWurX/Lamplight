@@ -118,6 +118,8 @@ dense = os.path.join(WORK, 'dense4.gguf')
 if not os.path.exists(dense): make_dense(dense)
 dflash = os.path.join(WORK, 'dflash1.gguf')
 if not os.path.exists(dflash): make_dflash(dflash, dense)
+dense32 = os.path.join(WORK, 'dense4-hd32.gguf') # 0654: heads 32 wide, so a q8_0 chat fits them
+if not os.path.exists(dense32): make_dense(dense32, D=128, HD=32)
 brain = os.path.join(WORK, 'moe8.gguf')
 if not os.path.exists(brain): make_moe(brain)
 E, L = 16, 8
@@ -961,6 +963,18 @@ try:
         check('0652: a dense brain on Vulkan beside programs that hold card memory keeps 1024 MiB spare; 512 on a free card or with LLAMA_GUPPI_TRUE_FREE=0; a hand-set spare wins; not on CUDA',
               spare(pn1, 1024) and spare(pnx, 1024) and spare(pgn, 512) and spare(pn0, 512) and spare(pnh, 768) and not spare(pnc, 1024) and not tru(pnc),
               [x.get('notes') for x in (pn1, pnx, pgn, pn0, pnh, pnc)])
+        # 0654: with LLAMA_GUPPI_VK_Q8_CHAT=1 a brain of the listed kinds (Dory 2 by default) whole on one Vulkan card takes the q8_0 chat first
+        q8on = {**vkd, 'LLAMA_GUPPI_VK_Q8_CHAT': '1', 'LLAMA_GUPPI_VK_Q8_CHAT_ARCHS': 'llama'}
+        pq1, _ = plan_at(8_000_000, q8on, model=dense32)
+        pq0, _ = plan_at(8_000_000, {**q8on, 'LLAMA_GUPPI_VK_Q8_CHAT': ''}, model=dense32)
+        pqa, _ = plan_at(8_000_000, {**q8on, 'LLAMA_GUPPI_VK_Q8_CHAT_ARCHS': ''}, model=dense32)
+        pqc, _ = plan_at(8_000_000, {**q8on, 'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}, model=dense32)
+        pqh, _ = plan_at(8_000_000, q8on, ('-np', '1', '-ctk', 'f16', '-ctv', 'f16'), model=dense32)
+        q8n = lambda pl: any('(0654' in x for x in pl.get('notes', []))
+        check('0654: LLAMA_GUPPI_VK_Q8_CHAT=1 gives the listed brain on Vulkan the q8_0 chat with a note; off by default, only listed brains (dory2), not on CUDA, a hand-set type wins',
+              pq1.get('cache_type') == 'q8_0' and q8n(pq1) and pq0.get('cache_type') == 'f16' and not q8n(pq0) and pqa.get('cache_type') == 'f16' and
+              pqc.get('cache_type') == 'f16' and not q8n(pqc) and pqh.get('cache_type') == 'f16' and not q8n(pqh),
+              [(x.get('cache_type'), x.get('n_ctx'), x.get('notes')) for x in (pq1, pq0, pqa, pqc, pqh)])
         tight_at = None
         for kib in range(2_200_000, 2_100_000, -2_000):
             pt, _ = plan_at(kib, vkd, gs, model=dense)
