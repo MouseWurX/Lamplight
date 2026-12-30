@@ -3351,8 +3351,8 @@ static bool ggml_cuda_exact_ids_split(const ggml_tensor * dst) {
 
 // Lamplight 0598 lora-expert-products: a LoRA on the experts has a table per expert that is tiny on one side (its rank). MMF wants
 // both sides in whole blocks, so on NVIDIA cards such a product took the fallback below: read the picks back to the host, then one
-// small product per picked expert, and no CUDA graph for the whole split. GGML_CUDA_LORA_EXPERTS=1 goes round it: off unless set, since
-// it keeps the inputs in 32 bits where the fallback rounds them to the LoRA's 16, so words can differ.
+// small product per picked expert, and no CUDA graph for the whole split. GGML_CUDA_LORA_EXPERTS=0 turns the way round it off.
+// It keeps the inputs in 32 bits where the fallback rounds them to the LoRA's 16, so words can differ from the fallback's.
 enum ggml_cuda_lora_id_path {
     GGML_CUDA_LORA_ID_NONE,
     GGML_CUDA_LORA_ID_A, // few rows:    mul_mat_vec_f with ids, for any number of tokens
@@ -3360,7 +3360,7 @@ enum ggml_cuda_lora_id_path {
 };
 
 static ggml_cuda_lora_id_path ggml_cuda_get_lora_id_path(const ggml_tensor * dst) {
-    static const bool on = ggml_cuda_env_int("GGML_CUDA_LORA_EXPERTS", 0) != 0;
+    static const bool on = ggml_cuda_env_int("GGML_CUDA_LORA_EXPERTS", 1) != 0;
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
     const ggml_tensor * ids  = dst->src[2];

@@ -82,7 +82,7 @@ def row(name, lora, env, ncmoe):
 
 F = make_loras(); N = A.ncmoe
 OFF = {'GGML_CUDA_LORA_EXPERTS': '0', 'GGML_CUDA_LORA_TAIL': '0', 'GGML_VK_LORA_TAIL': '0'}
-NEW = {'GGML_CUDA_LORA_EXPERTS': '1'} # 0598 is off unless set
+NEW = {'GGML_CUDA_LORA_EXPERTS': '1'} # 0598, on by default
 ROWS = [('none', None, {}, N), ('all-old', 'all', OFF, N), ('all-new', 'all', NEW, N), ('experts-old', 'experts', OFF, N), ('experts-new', 'experts', NEW, N),
         ('rest-old', 'rest', OFF, N), ('rest-new', 'rest', NEW, N), ('card-none', None, {}, 0), ('card-all-old', 'all', OFF, 0), ('card-all-new', 'all', NEW, 0),
         ('guppi-none', None, {'LLAMA_GUPPI': '1'}, 0), ('guppi-all-old', 'all', {**OFF, 'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_LORA_CARD': '0'}, 0), ('guppi-all-new', 'all', {**NEW, 'LLAMA_GUPPI': '1', 'LLAMA_GUPPI_LORA_CARD': '0'}, 0),
