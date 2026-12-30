@@ -8065,6 +8065,51 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
     GGML_UNUSED(m);
 }
 
+// Lamplight 0600 vk-lora-tail: the end of a LoRA's part of a product, B -> SCALE -> [MUL by the own-picks mask, 0326] -> ADD, in the
+// product's own shader. Same numbers as the separate shaders. GGML_VK_LORA_TAIL=0 turns it off.
+// Returns the number of nodes after node_idx that it covers, 0 if there is none. The same for every batch, for graph_optimize too.
+static int ggml_vk_lora_tail_nodes(const ggml_cgraph * cgraph, int node_idx) {
+    static const bool on = [] {
+        const char * env = getenv("GGML_VK_LORA_TAIL");
+        return env == nullptr || atoi(env) != 0;
+    }();
+    const ggml_tensor * mm = cgraph->nodes[node_idx];
+    if (!on || (mm->op != GGML_OP_MUL_MAT && mm->op != GGML_OP_MUL_MAT_ID) || node_idx + 2 >= cgraph->n_nodes ||
+            cgraph->nodes[node_idx + 1]->op != GGML_OP_SCALE || (mm->src[0]->type != GGML_TYPE_F32 && mm->src[0]->type != GGML_TYPE_F16)) {
+        return 0;
+    }
+
+    const bool    has_mask = mm->op == GGML_OP_MUL_MAT_ID && cgraph->nodes[node_idx + 2]->op == GGML_OP_MUL;
+    const int     n        = has_mask ? 4 : 3;
+    const int     out      = node_idx + n - 1;
+    const ggml_op ops[]    = { mm->op, GGML_OP_SCALE, has_mask ? GGML_OP_MUL : GGML_OP_ADD, GGML_OP_ADD };
+    if (!ggml_can_fuse_subgraph(cgraph, node_idx, n, ops, &out, 1)) {
+        return 0;
+    }
+
+    const ggml_tensor * scale = cgraph->nodes[node_idx + 1];
+    const ggml_tensor * delta = cgraph->nodes[out - 1];
+    const ggml_tensor * add   = cgraph->nodes[out];
+    if (scale->src[0] != mm || ggml_get_op_params_f32(scale, 1) != 0.0f || add->src[1] != delta || add->src[0] == delta ||
+            !ggml_are_same_shape(add->src[0], mm) || !ggml_are_same_shape(add, mm) ||
+            mm->type != GGML_TYPE_F32 || mm->src[1]->type != GGML_TYPE_F32 || add->src[0]->type != GGML_TYPE_F32 || add->type != GGML_TYPE_F32) {
+        return 0;
+    }
+    if (has_mask) {
+        const ggml_tensor * mask = delta->src[1];
+        if (delta->src[0] != scale || mask->type != GGML_TYPE_F32 || mask->ne[0] != 1 || mask->ne[1] != mm->ne[1] || mask->ne[2] != mm->ne[2] ||
+                mask->ne[3] != 1) {
+            return 0;
+        }
+    }
+    return n - 1;
+}
+
+// the SCALE of the LoRA tail fused at node_idx, nullptr if another fusion or none runs there
+static const ggml_tensor * ggml_vk_fused_lora_scale(const ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph, int node_idx) {
+    return ctx->num_additional_fused_ops > 0 && cgraph->nodes[node_idx + 1]->op == GGML_OP_SCALE ? cgraph->nodes[node_idx + 1] : nullptr;
+}
+
 static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx, bool swap_inputs = false) {
     ggml_tensor * dst = cgraph->nodes[node_idx];
     const ggml_tensor * src0 = dst->src[swap_inputs ? 1 : 0];
@@ -8263,7 +8308,11 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
     uint32_t fusion_flags = 0;
 
     vk_subbuffer d_F0 = d_D;
-    if (ctx->num_additional_fused_ops > 0) {
+    const ggml_tensor * lora_scale = ggml_vk_fused_lora_scale(ctx, cgraph, node_idx);
+    if (lora_scale != nullptr) { // Lamplight 0600
+        d_F0 = ggml_vk_tensor_subbuffer(ctx, cgraph->nodes[node_idx + ctx->num_additional_fused_ops]->src[0]);
+        fusion_flags |= MAT_VEC_FUSION_FLAGS_LORA;
+    } else if (ctx->num_additional_fused_ops > 0) {
         const ggml_tensor * add = cgraph->nodes[node_idx + 1];
         const ggml_tensor * bias = add->src[0] == dst ? add->src[1] : add->src[0];
 
@@ -8272,7 +8321,7 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
     }
 
     vk_subbuffer d_F1 = d_D;
-    if (ctx->num_additional_fused_ops == 2) {
+    if (lora_scale == nullptr && ctx->num_additional_fused_ops == 2) {
         const ggml_tensor * add = cgraph->nodes[node_idx + 2];
         const ggml_tensor * bias = add->src[0] == cgraph->nodes[node_idx + 1] ? add->src[1] : add->src[0];
 
@@ -8291,6 +8340,7 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
             stride_batch_x, stride_batch_y, stride_batch_d,
             fusion_flags, base_work_group_y,
             (uint32_t)ne02, (uint32_t)ne12, (uint32_t)r2, (uint32_t)r3,
+            lora_scale != nullptr ? ggml_get_op_params_f32(lora_scale, 0) : 1.0f,
         };
         ggml_vk_dispatch_pipeline(ctx, subctx, dmmv,
                                   {
@@ -10337,7 +10387,11 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
 
     uint32_t fusion_flags = 0;
 
-    if (ctx->num_additional_fused_ops > 0) {
+    const ggml_tensor * lora_scale = ggml_vk_fused_lora_scale(ctx, cgraph, node_idx);
+    if (lora_scale != nullptr) { // Lamplight 0600
+        d_F0 = ggml_vk_tensor_subbuffer(ctx, cgraph->nodes[node_idx + ctx->num_additional_fused_ops]->src[0]);
+        fusion_flags |= MAT_VEC_FUSION_FLAGS_LORA;
+    } else if (ctx->num_additional_fused_ops > 0) {
         const ggml_tensor * bias = cgraph->nodes[node_idx + 1]->src[1];
 
         d_F0 = ggml_vk_tensor_subbuffer(ctx, bias);
@@ -10351,11 +10405,11 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
     }
 
     vk_subbuffer d_F1 = d_D;
-    if (ctx->num_additional_fused_ops > 1) {
+    if (ctx->num_additional_fused_ops > 1 && cgraph->nodes[node_idx + 2]->op == GGML_OP_MUL) {
         const ggml_tensor * scale = cgraph->nodes[node_idx + 2]->src[1];
 
         d_F1 = ggml_vk_tensor_subbuffer(ctx, scale);
-        fusion_flags |= MAT_VEC_FUSION_FLAGS_SCALE1;
+        fusion_flags |= lora_scale != nullptr ? MAT_VEC_FUSION_FLAGS_LORA_MASK : MAT_VEC_FUSION_FLAGS_SCALE1;
     }
 
     // Loop over the batch dimension
@@ -10364,7 +10418,8 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
             (uint32_t)ne00, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)ne01,
             stride_batch_x, stride_batch_y, (uint32_t)(ne20 * ne21),
             fusion_flags,
-            (uint32_t)nei0, (uint32_t)ne11, expert_i1, ids_offset + expert_i1 * nbi1
+            (uint32_t)nei0, (uint32_t)ne11, expert_i1, ids_offset + expert_i1 * nbi1,
+            lora_scale != nullptr ? ggml_get_op_params_f32(lora_scale, 0) : 1.0f,
         };
         ggml_vk_dispatch_pipeline(ctx, subctx, dmmv,
             {
@@ -10396,6 +10451,26 @@ static bool ggml_vk_use_mul_mat_vec_id(const ggml_tensor * dst) {
 
 bool ggml_vk_use_mul_mat_vec_id(const struct ggml_cgraph * cgraph, int node_idx) {
     return ggml_vk_use_mul_mat_vec_id(cgraph->nodes[node_idx]);
+}
+
+// Lamplight 0600: whether this batch and these layouts suit the vector shaders that run the tail ggml_vk_lora_tail_nodes found
+static bool ggml_vk_lora_tail_ok(const ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph, int node_idx, int n) {
+    const ggml_tensor * mm  = cgraph->nodes[node_idx];
+    const ggml_tensor * add = cgraph->nodes[node_idx + n];
+
+    for (const ggml_tensor * t : { (const ggml_tensor *) mm->src[0], (const ggml_tensor *) mm->src[1], (const ggml_tensor *) add->src[0], add }) {
+        if (!ggml_is_contiguous(t) || get_misalign_bytes(ctx, t) != 0) {
+            return false;
+        }
+    }
+    if (mm->op == GGML_OP_MUL_MAT_ID) {
+        const ggml_tensor * mask = n == 3 ? cgraph->nodes[node_idx + 2]->src[1] : nullptr;
+        return ggml_vk_use_mul_mat_vec_id(mm) && (mask == nullptr || (ggml_is_contiguous(mask) && get_misalign_bytes(ctx, mask) == 0));
+    }
+    // the case that ggml_vk_mul_mat gives to ggml_vk_mul_mat_vec_q_f16
+    return mm->src[0]->ne[2]*mm->src[0]->ne[3] == 1 && mm->src[1]->ne[2]*mm->src[1]->ne[3] == 1 && mm->ne[0] > 1 &&
+        (mm->ne[1] == 1 || (mm->ne[1] <= ggml_vk_mul_mat_vec_max_cols(ctx->device) &&
+                            ggml_vk_mul_mat_vec_cols_fit(ctx->device, mm->src[0]->type, (uint32_t) mm->ne[1])));
 }
 
 void ggml_vk_mul_mat_id(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
@@ -18830,6 +18905,11 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
                 fusion_string = "MUL_MAT_ADD";
                 op_srcs_fused_elementwise[0] = false;
                 op_srcs_fused_elementwise[1] = true;
+            } else if (const int lora_n = ggml_vk_lora_tail_nodes(cgraph, i); lora_n > 0 && ggml_vk_lora_tail_ok(ctx, cgraph, i, lora_n)) {
+                ctx->num_additional_fused_ops = lora_n;
+                fusion_string = cgraph->nodes[i]->op == GGML_OP_MUL_MAT_ID ? "LORA_TAIL_ID" : "LORA_TAIL";
+                std::fill_n(op_srcs_fused_elementwise, lora_n, false);
+                op_srcs_fused_elementwise[lora_n] = true; // the sum may take the place of its base
             } else if (moe_ok) {
                 ctx->num_additional_fused_ops = moe_n;
                 ctx->fused_moe = moe;
@@ -19326,6 +19406,17 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
         }
     }
 
+    // Lamplight 0600: the ends of LoRA parts stay together too
+    std::vector<int> lora_tail(graph->n_nodes, 0);
+    for (int i = 0; !ctx->device->disable_fusion && i < graph->n_nodes; ++i) {
+        const int n = in_moe_chain[i] ? 0 : ggml_vk_lora_tail_nodes(graph, i);
+        if (n > 0) {
+            lora_tail[i] = n;
+            std::fill(in_moe_chain.begin() + i, in_moe_chain.begin() + i + n + 1, true);
+            i += n;
+        }
+    }
+
     // scheduled or zero-compute nodes in [lo, hi)
     auto const &empty_or_scheduled_between = [&](int lo, int hi) -> bool {
         for (int v = lo; v < hi; ++v) {
@@ -19466,6 +19557,11 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
         // A fused MoE chain (see moe_chain), like the patterns above. Its length depends on the number of expert slots.
         if (const int n = moe_chain[first_unused]; n > 0) {
             add_pattern_alloc_deps(n + 1, first_unused + n);
+            keep_nodes(n + 1);
+            continue;
+        }
+
+        if (const int n = lora_tail[first_unused]; n > 0) {
             keep_nodes(n + 1);
             continue;
         }

@@ -7239,6 +7239,74 @@ struct test_mul_mat_id_dup : public test_mul_mat_id {
     }
 };
 
+// Lamplight 0598-0600: a product with a LoRA on it, as build_lora_mm_id (n_mats > 0) and build_lora_mm (n_mats == 0) build it:
+// w*x + scale*(B*(A*x)) [*mask]
+struct test_lora_delta : public test_case {
+    const ggml_type type;  // of A and B
+    const int64_t rank;
+    const int n_mats;
+    const int n_used;
+    const int64_t n_in;
+    const int64_t n_out;
+    const int64_t n;       // tokens
+    const bool mask;       // the own-picks mask
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "LORA_DELTA";
+    }
+
+    std::string vars() override {
+        return VARS_TO_STR8(type, rank, n_mats, n_used, n_in, n_out, n, mask);
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    double max_nmse_err() override {
+        return 5e-4;
+    }
+
+    test_lora_delta(ggml_type type, int64_t rank, int n_mats, int n_used, int64_t n_in, int64_t n_out, int64_t n, bool mask = false)
+        : type(type), rank(rank), n_mats(n_mats), n_used(n_used), n_in(n_in), n_out(n_out), n(n), mask(mask) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const bool id = n_mats > 0;
+        ggml_tensor * w = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_in, n_out, id ? n_mats : 1);
+        ggml_tensor * a = ggml_new_tensor_3d(ctx, type, n_in, rank,  id ? n_mats : 1);
+        ggml_tensor * b = ggml_new_tensor_3d(ctx, type, rank, n_out, id ? n_mats : 1);
+        ggml_tensor * x = id ? ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_in, 1, n) : ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_in, n);
+        ggml_set_name(w, "w");
+        ggml_set_name(a, "a");
+        ggml_set_name(b, "b");
+        ggml_set_name(x, "x");
+
+        ggml_tensor * ids = nullptr;
+        if (id) {
+            ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_mats, n);
+            ggml_set_name(ids, "ids");
+            ids = ggml_view_2d(ctx, ids, n_used, n, ids->nb[1], 0);
+        }
+        auto mul = [&](ggml_tensor * m, ggml_tensor * y) {
+            return id ? ggml_mul_mat_id(ctx, m, y, ids) : ggml_mul_mat(ctx, m, y);
+        };
+
+        ggml_tensor * out   = mul(w, x);
+        ggml_tensor * delta = ggml_scale(ctx, mul(b, mul(a, x)), 0.7f);
+        if (mask) {
+            ggml_tensor * m = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, n_used, n);
+            ggml_set_name(m, "m");
+            delta = ggml_mul(ctx, delta, m);
+        }
+        out = ggml_add(ctx, out, delta);
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        init_mul_mat_id_tensors(ctx, n_mats);
+    }
+};
+
 // FP4 W4A8 path on the MoE path (GGML_PREC_Q8 on src1 disallows 4-bit activations)
 struct test_mul_mat_id_w4a8 : public test_mul_mat_id {
     test_mul_mat_id_w4a8(ggml_type type_a = GGML_TYPE_NVFP4, ggml_type type_b = GGML_TYPE_F32,
@@ -14286,6 +14354,19 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         for (int n : {64, 65}) {
             test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 2, 2, false, 33, n, 512));
         }
+    }
+
+    // Lamplight 0598-0600: LoRAs, few rows or few columns per expert
+    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16}) {
+        for (int64_t rank : {1, 2, 3, 8, 20, 64}) {
+            for (int64_t n : {1, 2, 5, 40}) {
+                test_cases.emplace_back(new test_lora_delta(type, rank, 16, 4, 256, 96, n));
+                test_cases.emplace_back(new test_lora_delta(type, rank,  0, 0, 256, 96, n));
+            }
+        }
+        test_cases.emplace_back(new test_lora_delta(type, 2, 16, 4, 256, 96, 1, true));
+        test_cases.emplace_back(new test_lora_delta(type, 2, 16, 4, 256, 96, 2, true));
+        test_cases.emplace_back(new test_lora_delta(type, 2, 16, 4, 256, 96, 40, true));
     }
 
     // as is a view whose experts are strided by more rows than it uses

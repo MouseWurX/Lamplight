@@ -2090,6 +2090,19 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** upstream adding a memory choice to `ggml_vk_create_buffer_device`.
 - **Tests:** `lamplight/tests/moe-scratch-lend.py`, `lamplight/tests/guppi.py` (0572 rows), `lamplight/tests/vk-home-probe.cpp`.
 
+### 0598-lora-expert-products, 0599-lora-tail, 0600-vk-lora-tail: a LoRA costs less while writing
+- **0598 where:** `ggml/src/ggml-cuda/ggml-cuda.cu` `ggml_cuda_get_lora_id_path`, asked at the end of `ggml_cuda_mul_mat_id_needs_sync` (so CUDA graphs stay on) and in `ggml_cuda_mul_mat_id` after the block-wise matrix check. The A part: `ggml_cuda_mul_mat_vec_f` (`mmvf.cu`, `MMVF_MAX_ROWS_ANY_BATCH`: up to 64 rows at any number of tokens; F16 with ids sums in F32). The B part: new `lora-b.{cu,cuh}` `ggml_cuda_op_lora_b`.
+- **0599 where:** `ggml-cuda.cu` `ggml_cuda_try_fuse_lora_tail`, first in `ggml_cuda_try_fuse`; `struct ggml_cuda_lora_tail` in `lora-b.cuh`.
+- **0600 where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_vk_lora_tail_nodes`, `ggml_vk_lora_tail_ok`, `ggml_vk_fused_lora_scale`, the branches in `ggml_vk_mul_mat_vec_q_f16` and `ggml_vk_mul_mat_vec_id_q_f16`, `lora_tail` in `ggml_vk_graph_optimize` (keeps the nodes together); `lora_scale` at the end of both push-constant structs; flags in `ggml-vulkan-types.h` and `vulkan-shaders/mul_mat_vec_iface.glsl`; `lora_tail()` in `mul_mat_vec_base.glsl`.
+- **0601 where:** `common/arg.cpp` `--lora-scaled`.
+- **0602 where:** `src/llama-adapter.cpp` `llama_lora_expert_card_buft` and the `card_bytes` part of `llama_adapter_lora_init_impl` (which buffer each LoRA pair goes to).
+- **0603 where:** `tools/server/server-guppi.cpp`, just before 0351's route-ahead.
+- **Words (0598):** the old fallback stores the sorted inputs in the weight's type (`type_src1_sorted`), F16 for an F16 LoRA, and multiplies with cuBLAS or MMF; the new kernels keep F32. With `GGML_FLOAT_MUL_F32=1` (0624) both work in 32 bits.
+- **Relies on:** the shape `llama-graph.cpp` `build_lora_mm` / `build_lora_mm_id` builds: `B x (A x cur)`, scale, (own-picks mask), add. If that changes, the single steps run as before.
+- **Not done:** the fusions of the brain's own weights that a LoRA breaks (gate + up, shared expert, delta net) stay broken; LoRA parts of layers kept in RAM live beside their weight: without the expert cache they run on the processor, with it they are copied to the card every step unless 0602 is on.
+- **Re-check on rebase:** upstream's id handling in `mmvf.cu`, the push constants and binding flags of `mul_mat_vec`, upstream adding a LoRA fusion of its own.
+- **Tests:** `test-backend-ops -o LORA_DELTA` (test and perf); `lamplight/tests/lora-speed.py` (a real brain, before and after, same words).
+
 ### 0595-lora-chat-memory, 0596-lora-kept, 0597-live-lora: LoRAs on a running server
 - **0595 where:** `tools/server/server-common.cpp` `lora_memory_key` (uid and strength of every LoRA that is on), `are_lora_equal` (only those that are on count). `server-task.h` `server_prompt::lora`; `server-task.cpp` `server_prompt_cache::{alloc,find_better,has_better,load}` compare it. `server-context.cpp` `lora_memory_stale` (slot choice, save before a switch, `launch_slot_with_task`), which sets `slot.prompt.lora`. `server_prompt::clear()` leaves the key alone: the prompt is cleared during a request too.
 - **0596 where:** `common/common.cpp`: `common_model_placement` no longer refuses LoRAs, `g_kept_lora` holds them beside `g_kept_model` between two contexts (freed before it), the constructor takes them back by pointer; `common_init_result::lora_load` / `lora_free`; `common_adapter_lora_info::uid`. `server-context.cpp` `lora_refresh` in `guppi_move`'s `put_back`. `server-guppi.cpp` `lora_bytes`.

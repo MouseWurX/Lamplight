@@ -871,6 +871,12 @@ try:
         thr = lambda pl: any('processor threads' in n for n in pl.get('notes', []))
         check('0362: default threads capped with experts on the card; off with LLAMA_GUPPI_THREADS=0; hand-set -t kept',
               (os.cpu_count() or 1) <= 1 or (thr(plt1) and not thr(plt0) and not thr(plth)), (plt1.get('notes'), plt0.get('notes'), plth.get('notes')))
+        # 0603: live LoRAs allowed: a LoRA's part on experts in RAM stays on the card; not with a processor share, the key at 0, or no LoRA in sight
+        lc = lambda pl: any('LLAMA_LORA_EXPERTS_CARD=1' in n for n in pl.get('notes', []))
+        plc = [plan_at(home_at[0], e, ('-np', '1', *x))[0] for e, x in (({}, ('--live-lora',)), ({}, ()), ({'LLAMA_GUPPI_LORA_CARD': '0'}, ('--live-lora',)),
+                                                                       ({}, ('--live-lora', '--moe-cache-cpu-share', '0.5')))]
+        check('0603: LoRA parts on experts stay on the card with --live-lora; not without LoRAs, with LLAMA_GUPPI_LORA_CARD=0 or a processor share',
+              [lc(pl) for pl in plc] == [True, False, False, False], [pl.get('notes') for pl in plc])
         # 0371: experts that fit free RAM go to pinned RAM (load mode none) unless 0109 registers them, and then the
         # expert cache plans inside the graph (0366)
         big = {'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '100000', 'LLAMA_GUPPI_RAM_FREE_MIB': '0', 'LLAMA_MOE_REGISTER_RAM': '0'}

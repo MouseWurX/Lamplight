@@ -38,6 +38,7 @@ layout (push_constant) uniform parameter
     uint broadcast2;
     uint broadcast3;
 #endif
+    float lora_scale;
 } p;
 
 #ifdef MUL_MAT_ID
@@ -89,6 +90,19 @@ void get_offsets(out uint a_offset, out uint b_offset, out uint d_offset) {
 #endif
 }
 
+// Lamplight 0600: base + scale*v [*mask]. `precise` keeps the compiler from contracting the steps, so that they round as the separate
+// SCALE, MUL and ADD shaders round them. idx is the number's place in the result, which the base shares.
+FLOAT_TYPE lora_tail(const FLOAT_TYPE v, const uint idx) {
+    precise FLOAT_TYPE delta = v * FLOAT_TYPE(p.lora_scale);
+#ifdef MUL_MAT_ID
+    if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_LORA_MASK) != 0) {
+        delta = delta * FLOAT_TYPE(data_fuse1[p.expert_i1*p.nei0 + gl_WorkGroupID.y]);
+    }
+#endif
+    precise FLOAT_TYPE sum = FLOAT_TYPE(data_fuse0[idx]) + delta;
+    return sum;
+}
+
 layout (constant_id = 0) const uint BLOCK_SIZE = 32;
 layout (constant_id = 1) const uint NUM_ROWS = 1;
 layout (constant_id = 2) const uint NUM_COLS = 1;
@@ -127,6 +141,9 @@ void reduce_result(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t 
                     temp[j][n] += FLOAT_TYPE(data_fuse1[j*p.batch_stride_d + d_offset + first_row + n]);
                 }
 #endif
+                if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_LORA) != 0) {
+                    temp[j][n] = lora_tail(temp[j][n], j*p.batch_stride_d + d_offset + first_row + n);
+                }
                 data_d[j*p.batch_stride_d + d_offset + first_row + n] = D_TYPE(temp[j][n]);
             }
         }
@@ -185,6 +202,9 @@ void reduce_result(FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t d_offs
                     temp[j][n] += FLOAT_TYPE(data_fuse1[j*p.batch_stride_d + d_offset + first_row + n]);
                 }
 #endif
+                if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_LORA) != 0) {
+                    temp[j][n] = lora_tail(temp[j][n], j*p.batch_stride_d + d_offset + first_row + n);
+                }
                 data_d[j*p.batch_stride_d + d_offset + first_row + n] = D_TYPE(temp[j][n]);
             }
         }
@@ -233,6 +253,9 @@ void reduce_result(FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t d_offs
                     tmpsh[j][n][0] += FLOAT_TYPE(data_fuse1[j*p.batch_stride_d + d_offset + first_row + n]);
                 }
 #endif
+                if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_LORA) != 0) {
+                    tmpsh[j][n][0] = lora_tail(tmpsh[j][n][0], j*p.batch_stride_d + d_offset + first_row + n);
+                }
                 data_d[j*p.batch_stride_d + d_offset + first_row + n] = D_TYPE(tmpsh[j][n][0]);
             }
         }
