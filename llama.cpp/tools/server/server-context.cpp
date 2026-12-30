@@ -376,6 +376,19 @@ struct server_expert_trace {
         return true;
     }
 
+    // Lamplight 0647: the layer of a node named "<prefix><layer>" and nothing else, or -1. ggml names what is made from a
+    // node after it ("ffn_moe_topk-3 (cont)", "ffn_moe_topk-3 (reshaped)"): a brain that uses its picks a second time
+    // (Ergo's norm per expert) had them counted twice, so no trace came back
+    static int node_layer(const char * name, const char * prefix) {
+        const size_t n = strlen(prefix);
+        if (strncmp(name, prefix, n) != 0 || name[n] < '0' || name[n] > '9') {
+            return -1;
+        }
+        char * end = nullptr;
+        const long il = strtol(name + n, &end, 10);
+        return *end == '\0' ? (int) il : -1;
+    }
+
     // the picked experts' router-weighted outputs of one layer for the tokens of this ubatch, right after their picks
     bool eval_mass(struct ggml_tensor * t, int il) {
         if (mass_bad || bad) {
@@ -422,20 +435,20 @@ struct server_expert_trace {
             std::lock_guard<std::mutex> lock(tr->mutex);
             return tr->on ? tr->eval_neurons(t, il) : true;
         }
-        static const char wname[] = "ffn_moe_weighted-";
         // (the per-expert views of the node, which carry its name, are left alone)
-        if (tr->mass && t->view_src == nullptr && strncmp(t->name, wname, sizeof(wname) - 1) == 0) {
+        const int wl = tr->mass && t->view_src == nullptr ? node_layer(t->name, "ffn_moe_weighted-") : -1;
+        if (wl >= 0) {
             if (ask) {
                 return tr->on;
             }
             std::lock_guard<std::mutex> lock(tr->mutex);
-            return tr->on ? tr->eval_mass(t, atoi(t->name + sizeof(wname) - 1)) : true;
+            return tr->on ? tr->eval_mass(t, wl) : true;
         }
         static const char prefix[] = "ffn_moe_topk-";
-        if (strncmp(t->name, prefix, sizeof(prefix) - 1) != 0) {
+        const int il = node_layer(t->name, prefix);
+        if (il < 0) {
             return ask ? false : true;
         }
-        const int il = atoi(t->name + sizeof(prefix) - 1);
         if (ask) {
             if (!tr->on) {
                 return false;
@@ -8825,7 +8838,13 @@ private:
         }
         if (out.is_null()) { // Lamplight 0644: say why instead of leaving it out
             std::lock_guard<std::mutex> lock(etrace.mutex);
+            // Lamplight 0647: GroveMoE and Metis 16 go through a layer's router more than once for a token
+            bool twice = !etrace.keep && !etrace.tags.empty();
+            for (size_t il = 0; twice && il < etrace.n_cols.size(); il++) {
+                twice = etrace.n_cols[il] == 0 || etrace.n_cols[il] > (int32_t) etrace.tags.size();
+            }
             why = etrace.bad && !etrace.why.empty() ? etrace.why : etrace.n_used <= 0 ? "no layer of this model gave anything to trace" :
+                twice ? "this model's layers pick experts more than once for a token, which can't be followed by stopping at every layer" :
                 "a layer's picks didn't line up with the tokens read";
         }
         if (!expert_trace_wanted(&slot)) {
