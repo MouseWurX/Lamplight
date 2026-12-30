@@ -18,15 +18,14 @@ llama_moe_focus_out llama_moe_focus_decide(const llama_moe_focus_in & in) {
     llama_moe_focus_out out;
     out.state.assign(n, 1);
 
-    // each layer's answers count the same, or by the harm that losing a part of them does (0611)
+    // each layer's answers count the same
     std::vector<double> sum(in.n_min.size(), 0.0);
     for (const auto & x : in.experts) {
         sum[x.il] += x.d;
     }
-    auto harm = [&](int32_t il) { return in.harm.empty() ? 1.0 : in.harm[il]; };
     auto part = [&](size_t i) {
         const double s = sum[in.experts[i].il];
-        return s > 0 ? in.experts[i].d/s*harm(in.experts[i].il) : 0.0;
+        return s > 0 ? in.experts[i].d/s : 0.0;
     };
 
     // place: first what each layer needs to work at all, then whatever carries the most a byte
@@ -87,13 +86,12 @@ llama_moe_focus_out llama_moe_focus_decide(const llama_moe_focus_in & in) {
     for (size_t i : rest) {
         const auto & x = in.experts[i];
         const double p = part(i);
-        // no layer gives up more than twice the average allowed, whatever its harm
-        const double raw = p/harm(x.il);
-        if (n_layers == 0 || total + p > in.loss*n_layers || lost[x.il] + raw > 2.0*in.loss) {
+        // no layer gives up more than twice the average allowed
+        if (n_layers == 0 || total + p > in.loss*n_layers || lost[x.il] + p > 2.0*in.loss) {
             continue;
         }
         total += p;
-        lost[x.il] += raw;
+        lost[x.il] += p;
         out.state[i] = 2;
     }
     out.loss = n_layers > 0 ? total/n_layers : 0.0;
@@ -412,7 +410,7 @@ void llama_moe_focus::collect(double * lost) {
             l.ld[e] = l.ld[e]*fade_l + p*as_l;
         }
         if (all > 0) {
-            sum_lost += gone/all*(harm.empty() ? 1.0 : harm[il]);
+            sum_lost += gone/all;
             n_lost++;
         }
     }
@@ -457,7 +455,6 @@ void llama_moe_focus::finish() {
 void llama_moe_focus::decide(const char * why) {
     llama_moe_focus_in in;
     in.loss     = loss_max;
-    in.harm     = harm;
     in.resident = resident_set > 0 ? resident_set : cache->focus_resident();
     in.n_min.assign(layers.size(), 0);
     for (size_t il = 0; il < layers.size(); ++il) {
@@ -647,25 +644,6 @@ bool llama_moe_focus::load_scores() {
                        scores_path.c_str(), s.n_layer, s.n_expert, layers.size(), n_expert);
         return false;
     }
-    // Lamplight 0611: how much a loss in each layer harms the final answer
-    std::vector<uint8_t> on(layers.size());
-    for (size_t il = 0; il < layers.size(); ++il) {
-        on[il] = layers[il].want != nullptr;
-    }
-    harm = s.layer_harm(on);
-    if (standin) {
-        standin->set_harm(harm);
-    }
-    if (!harm.empty()) {
-        double lo = 1e9, hi = 0;
-        for (size_t il = 0; il < harm.size(); ++il) {
-            if (on[il]) {
-                lo = std::min(lo, harm[il]);
-                hi = std::max(hi, harm[il]);
-            }
-        }
-        LLAMA_LOG_WARN("llama_moe_focus: losses count by the harm of their layer, from %.2f to %.2f of the average\n", lo, hi);
-    }
     const bool fresh = tokens == 0;
     const double t = std::clamp(s.tokens, 1024.0, 65536.0);
     size_t n_scored = 0;
@@ -716,7 +694,6 @@ void llama_moe_focus::save_scores() const {
     s.n_layer  = (int32_t) layers.size();
     s.n_expert = (int32_t) n_expert;
     s.tokens   = total;
-    s.harm     = harm;
     for (auto * v : { &s.rate, &s.importance, &s.size }) {
         v->assign(layers.size()*n_expert, 0.0);
     }

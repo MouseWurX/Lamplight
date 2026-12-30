@@ -50,18 +50,9 @@ bool llama_moe_scores::read(const std::string & path, std::string & err) {
             for (auto * v : { &rate, &importance, &size }) {
                 v->assign((size_t) n_layer*n_expert, 0.0);
             }
-            harm.assign(n_layer, 0.0);
         } else {
             int il = -1, e = -1, by = -1;
             double x[3] = { 0, 0, 0 };
-            if (sscanf(line, "l %d %lf", &il, &x[0]) == 2) {
-                if (il < 0 || il >= n_layer || !std::isfinite(x[0]) || x[0] < 0) {
-                    bad();
-                    break;
-                }
-                harm[il] = x[0];
-                continue;
-            }
             if (sscanf(line, "e %d %d %lf %lf %lf", &il, &e, &x[0], &x[1], &x[2]) == 5) {
                 by = e;
             } else if (sscanf(line, "p %d %d %d %lf %lf %lf", &il, &e, &by, &x[0], &x[1], &x[2]) >= 5) {
@@ -104,12 +95,6 @@ bool llama_moe_scores::write(const std::string & path) const {
     fprintf(f, "lamplight-expert-scores 1 %d %d %.0f\n", n_layer, n_expert, tokens);
     fprintf(f, "# e <layer> <expert> <picked, part of the words> <importance> <mean square of its output>\n");
     fprintf(f, "# p <layer> <missed expert> <stand-in> <factor> <match, 0 to 1> <words seen together>\n");
-    fprintf(f, "# l <layer> <harm to the final answer of losing a part of this layer's>\n");
-    for (int32_t il = 0; il < (int32_t) harm.size(); ++il) {
-        if (harm[il] > 0) {
-            fprintf(f, "l %d %.5g\n", il, harm[il]);
-        }
-    }
     for (int32_t il = 0; il < n_layer; ++il) {
         for (int32_t e = 0; e < n_expert; ++e) {
             const size_t i = (size_t) il*n_expert + e;
@@ -128,27 +113,6 @@ bool llama_moe_scores::write(const std::string & path) const {
     }
     std::filesystem::rename(tmp, path, ec);
     return !ec;
-}
-
-std::vector<double> llama_moe_scores::layer_harm(const std::vector<uint8_t> & on) const {
-    double sum = 0;
-    size_t n   = 0;
-    for (size_t il = 0; il < harm.size() && il < on.size(); ++il) {
-        if (on[il] && harm[il] > 0) {
-            sum += harm[il];
-            n++;
-        }
-    }
-    std::vector<double> res;
-    if (n > 0) {
-        res.assign(on.size(), 1.0);
-        for (size_t il = 0; il < harm.size() && il < on.size(); ++il) {
-            if (harm[il] > 0) {
-                res[il] = std::clamp(harm[il]*n/sum, 0.05, 20.0);
-            }
-        }
-    }
-    return res;
 }
 
 //
@@ -292,9 +256,6 @@ int32_t llama_moe_standin::choose(int32_t il, std::vector<int32_t> & ids, int64_
         return 0;
     }
 
-    // no word loses more than this here; less where it harms more
-    const double cap_l = cap/std::max(1.0, l.harm);
-
     // each pick's part of its word's answer, by expert
     const int32_t nu = l.n_used;
     enum { K_NONE, K_CARD, K_MISS };
@@ -358,15 +319,15 @@ int32_t llama_moe_standin::choose(int32_t il, std::vector<int32_t> & ids, int64_
             return false;
         }
         const double left = 1.0 - best;
-        const double lost = part[m]*left*l.harm; // 0611
+        const double lost = part[m]*left;
         const bool   ram  = v.in_ram(m);
         const double cost = price*(ram ? ram_cost : 1.0);
-        if (lost >= cost || most[m]*left > cap_l || (by < 0 && some_hit < 0)) {
+        if (lost >= cost || most[m]*left > cap || (by < 0 && some_hit < 0)) {
             return false;
         }
         for (int64_t t = 0; t < n_tokens; ++t) {
             for (int32_t k = 0; k < nu; ++k) {
-                if (ids[t*nu + k] == m && tok_lost[t] + tok_part[t*nu + k]*left > cap_l) {
+                if (ids[t*nu + k] == m && tok_lost[t] + tok_part[t*nu + k]*left > cap) {
                     return false;
                 }
             }
@@ -402,7 +363,6 @@ int32_t llama_moe_standin::choose(int32_t il, std::vector<int32_t> & ids, int64_
         l.host_f[2*m]     = (float) factor;
         l.host_f[2*m + 1] = 0.0f;
         step_lost += lost;
-        sum_raw   += part[m]*left/std::max(1, n_on);
         sum_match += best;
         n_stood++;
         n_ram_stood += ram;
@@ -482,13 +442,6 @@ void llama_moe_standin::after(int64_t n_tokens, bool measured, bool standin) {
     }
 }
 
-void llama_moe_standin::set_harm(const std::vector<double> & harm) {
-    for (size_t il = 0; il < layers.size() && il < harm.size(); ++il) {
-        layers[il].harm = harm[il];
-    }
-    by_harm = !harm.empty();
-}
-
 void llama_moe_standin::seed(const llama_moe_scores & s) {
     for (const auto & p : s.pairs) {
         layer * l = at(p.il);
@@ -528,13 +481,9 @@ void llama_moe_standin::export_pairs(llama_moe_scores & s, int32_t n_best) const
 }
 
 void llama_moe_standin::log(bool all) const {
-    char raw[96] = "";
-    if (by_harm) {
-        snprintf(raw, sizeof(raw), "; losses count by layer, %.2f%% with all layers alike", clock > 0 ? 100.0*sum_raw/clock : 0.0);
-    }
     LLAMA_LOG_INFO("llama_moe_standin: %s%" PRId64 " tokens written: %zu misses stood in (%zu of them only left out, %zu were in RAM, mean match %.3f), "
                    "%zu waited for from the drive, %zu copied from RAM, %zu asked for in the background; %.2f%% of the answers given up "
-                   "(%.2f%% of late, limit %.2f%%), a drive read is worth %.3f%%%s\n",
+                   "(%.2f%% of late, limit %.2f%%), a drive read is worth %.3f%%\n",
                    all ? "in all, " : "", clock, n_stood, n_left_out, n_ram_stood, n_stood > 0 ? sum_match/n_stood : 0.0, n_waited, n_ram_copied, n_behind,
-                   clock > 0 ? 100.0*sum_lost/clock : 0.0, 100.0*avg, 100.0*loss_max, 100.0*price, raw);
+                   clock > 0 ? 100.0*sum_lost/clock : 0.0, 100.0*avg, 100.0*loss_max, 100.0*price);
 }
