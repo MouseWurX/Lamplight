@@ -479,6 +479,8 @@ private:
     size_t   grow_cache_min = 0; // the cache doesn't get smaller than this
     size_t   grow_work    = 0; // while growing: the working memory this context may use before the cache gets smaller
     bool     grow_moving  = false;
+    bool     grow_probe  = false; // 0637: sched_reserve only measures the working memory
+    size_t   grow_probed = 0;     // and this is what it found
     std::map<uint32_t, size_t> grow_works; // the working memories as they were at each size
     void     grow_make_whole(const llama_context_params & params);
     llama_context * grow_root();
