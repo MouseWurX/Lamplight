@@ -150,6 +150,12 @@ std::unique_ptr<llama_moe_focus> llama_moe_focus::make(const llama_model & model
     if (const char * p = getenv("LLAMA_MOE_FOCUS_SAVE"); p != nullptr) {
         f->path = p;
     }
+    if (const char * p = getenv("LLAMA_MOE_SCORES"); p != nullptr) {
+        f->scores_path = p;
+    }
+    if (const char * p = getenv("LLAMA_MOE_SCORES_SAVE"); p != nullptr) {
+        f->scores_save = p;
+    }
     if (const char * p = getenv("LLAMA_MOE_FOCUS_TRACE"); p != nullptr) {
         f->trace = p;
     }
@@ -159,6 +165,7 @@ std::unique_ptr<llama_moe_focus> llama_moe_focus::make(const llama_model & model
 
     const size_t n_layer = hparams.n_layer();
     f->layers.resize(n_layer);
+    f->standin = llama_moe_standin::make((int32_t) n_layer, (int32_t) f->n_expert);
     std::map<ggml_backend_buffer_type_t, ggml_context *> by_buft;
     size_t n_on = 0;
     for (size_t il = 0; il < n_layer; ++il) {
@@ -173,7 +180,7 @@ std::unique_ptr<llama_moe_focus> llama_moe_focus::make(const llama_model & model
         }
         ggml_context *& ctx = by_buft[buft];
         if (ctx == nullptr) {
-            const ggml_init_params ip = { /*.mem_size =*/ 6*n_layer*ggml_tensor_overhead(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+            const ggml_init_params ip = { /*.mem_size =*/ 10*n_layer*ggml_tensor_overhead(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
             ctx = ggml_init(ip);
             if (ctx == nullptr) {
                 return refuse("no memory for its counters");
@@ -193,6 +200,20 @@ std::unique_ptr<llama_moe_focus> llama_moe_focus::make(const llama_model & model
         l.offw  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, f->n_expert);
         ggml_format_name(l.want, "moe_focus.want-%zu", il);
         ggml_format_name(l.got,  "moe_focus.got-%zu",  il);
+        // Lamplight 0608: only where the cache's card can write and read them itself, in order with its graphs
+        if (f->standin && ggml_backend_supports_buft(cache->backend((int32_t) il), buft)) {
+            const int64_t nu = hparams.n_expert_used(il), nt = llama_moe_standin::max_tokens;
+            f->standin->add_layer((int32_t) il, (int32_t) nu);
+            llama_moe_standin::layer * s = f->standin->at((int32_t) il);
+            s->w       = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, nu, nt);
+            s->f       = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2, f->n_expert);
+            s->obs     = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, nu*nu + 2*nu, nt);
+            s->obs_ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, nu, nt);
+            ggml_format_name(s->w,       "moe_standin.w-%zu",   il);
+            ggml_format_name(s->f,       "moe_standin.f-%zu",   il);
+            ggml_format_name(s->obs,     "moe_standin.obs-%zu", il);
+            ggml_format_name(s->obs_ids, "moe_standin.ids-%zu", il);
+        }
         for (auto * v : { &l.n, &l.d, &l.ln, &l.ld, &l.gw2, &l.gd }) {
             v->assign(f->n_expert, 0.0);
         }
@@ -220,7 +241,30 @@ std::unique_ptr<llama_moe_focus> llama_moe_focus::make(const llama_model & model
     LLAMA_LOG_WARN("llama_moe_focus: !!! ON (LLAMA_MOE_FOCUS=1): %zu layers run as usual for %" PRId64 " tokens while each expert's part of the answer "
                    "is measured; then the card and RAM go to the experts that carry the most, and experts that cost drive reads for little are no "
                    "longer picked (at most %.1f%% of the answer given up). The words change.\n", n_on, f->learn, 100.0*f->loss_max);
+    if (f->standin) {
+        const std::vector<float> ones(2*f->n_expert, 1.0f);
+        size_t n_s = 0;
+        for (size_t il = 0; il < n_layer; ++il) {
+            if (llama_moe_standin::layer * s = f->standin->at((int32_t) il)) {
+                ggml_backend_tensor_set(s->f, ones.data(), 0, ggml_nbytes(s->f));
+                n_s++;
+            }
+        }
+        if (n_s == 0) {
+            LLAMA_LOG_WARN("llama_moe_focus: !!! LLAMA_MOE_STANDIN=score NOT USED: the card that holds the router can't hold its numbers\n");
+            f->standin.reset();
+        } else {
+            LLAMA_LOG_WARN("llama_moe_focus: !!! scored stand-ins ON (LLAMA_MOE_STANDIN=score): while writing, a picked expert that is not on the card is "
+                           "waited for only if it is worth it; else one on the card plays it, or it is left out (%zu layers, at most %.1f%% of the answers "
+                           "given up on top). The words change.\n", n_s, 100.0*f->standin->loss_max);
+        }
+    }
+    cache->set_standin(f->standin.get());
     f->loaded = f->load();
+    if (!f->scores_path.empty()) {
+        f->loaded = f->load_scores() || f->loaded;
+    }
+    f->set_sizes();
     return f;
 }
 
@@ -248,7 +292,21 @@ bool llama_moe_focus::measure(int64_t n_tokens) const {
     return small_run < 128 || small_run % 32 >= 16;
 }
 
-bool llama_moe_focus::after(int64_t n_tokens, bool measured) {
+llama_moe_focus::~llama_moe_focus() {
+    if (standin && cache != nullptr) {
+        cache->set_standin(nullptr); // the context lets go of this before the cache
+    }
+}
+
+void llama_moe_focus::set_cache(llama_moe_cache * c) {
+    cache = c;
+    cache->set_standin(standin.get());
+}
+
+bool llama_moe_focus::after(int64_t n_tokens, bool measured, bool standin_on) {
+    if (standin) {
+        standin->after(n_tokens, measured, standin_on);
+    }
     since += n_tokens;
     if (n_tokens > small_max) {
         big_step = true;
@@ -359,6 +417,7 @@ void llama_moe_focus::collect(double * lost) {
     if (tf != nullptr) {
         fclose(tf);
     }
+    set_sizes();
     *lost = n_lost > 0 ? sum_lost/n_lost : 0.0;
     tokens += pending;
     recent  = recent*fade   + as;
@@ -476,6 +535,7 @@ void llama_moe_focus::decide(const char * why) {
                    st.rounds, why, tokens, out.n_kept, out.kept_bytes/1048576.0, in.resident/1048576.0, out.n_streamed, out.n_stopped,
                    100.0*out.loss, out.picks_out/t, out.picks_drive/t, out.picks/t, n_stopped_read, 100.0*std::max(0.0, lost_avg));
     save();
+    save_scores();
 }
 
 llama_moe_focus::status llama_moe_focus::get_status() const {
@@ -553,4 +613,102 @@ bool llama_moe_focus::load() {
     recent = a;
     total  = b;
     return tokens >= learn;
+}
+
+// Lamplight 0608: the size of each expert's output (squared, against the layer's others), as measured so far
+void llama_moe_focus::set_sizes() {
+    for (size_t il = 0; standin && il < layers.size(); ++il) {
+        const layer & l = layers[il];
+        llama_moe_standin::layer * s = standin->at((int32_t) il);
+        if (s == nullptr) {
+            continue;
+        }
+        const double mean = mean_part(l);
+        for (int64_t e = 0; e < n_expert; ++e) {
+            s->size[e] = (float) (l.gw2[e] > 0 ? l.gd[e]/l.gw2[e] : mean);
+        }
+    }
+}
+
+// Lamplight 0609: scores worked out ahead (LLAMA_MOE_SCORES) stand for what all chats have shown so far, as far as nothing
+// was learned here yet, so the first word already finds a choice
+bool llama_moe_focus::load_scores() {
+    llama_moe_scores s;
+    std::string err;
+    if (!s.read(scores_path, err)) {
+        LLAMA_LOG_WARN("llama_moe_focus: !!! LLAMA_MOE_SCORES NOT USED: %s: %s\n", scores_path.c_str(), err.c_str());
+        return false;
+    }
+    if (s.n_layer != (int32_t) layers.size() || s.n_expert != n_expert) {
+        LLAMA_LOG_WARN("llama_moe_focus: !!! LLAMA_MOE_SCORES NOT USED: %s is of a brain with %d layers of %d experts, this one has %zu of %" PRId64 "\n",
+                       scores_path.c_str(), s.n_layer, s.n_expert, layers.size(), n_expert);
+        return false;
+    }
+    const bool fresh = tokens == 0;
+    const double t = std::clamp(s.tokens, 1024.0, 65536.0);
+    size_t n_scored = 0;
+    for (size_t il = 0; fresh && il < layers.size(); ++il) {
+        layer & l = layers[il];
+        if (l.want == nullptr) {
+            continue;
+        }
+        const size_t at = il*n_expert;
+        double sum_i = 0, sum_r = 0, sum_s = 0;
+        for (int64_t e = 0; e < n_expert; ++e) {
+            sum_i += s.importance[at + e];
+            sum_r += s.rate[at + e];
+            sum_s += s.rate[at + e]*s.size[at + e];
+        }
+        if (!(sum_i > 0)) {
+            continue;
+        }
+        n_scored++;
+        for (int64_t e = 0; e < n_expert; ++e) {
+            l.ln[e] = t*s.rate[at + e];
+            l.ld[e] = t*s.importance[at + e]/sum_i;
+            if (sum_s > 0 && s.size[at + e] > 0) {
+                // as if the picks of 64 words had been measured, all with the same weight: together one answer a word
+                l.gw2[e] = 64.0*std::max(s.rate[at + e], 1e-3)/(sum_r*sum_r);
+                l.gd [e] = l.gw2[e]*s.size[at + e]*sum_r*sum_r/sum_s;
+            }
+        }
+    }
+    if (standin) {
+        standin->seed(s);
+    }
+    LLAMA_LOG_WARN("llama_moe_focus: scores from %s: %zu layers%s, %zu pairs of experts%s\n", scores_path.c_str(), n_scored,
+                   fresh ? "" : " (what was learned here before goes first)", s.pairs.size(), standin ? "" : " (not used without LLAMA_MOE_STANDIN=score)");
+    if (!fresh || n_scored == 0) {
+        return false;
+    }
+    tokens = std::max<int64_t>(learn, (int64_t) t);
+    total  = t;
+    return true;
+}
+
+void llama_moe_focus::save_scores() const {
+    if (scores_save.empty() || total <= 0) {
+        return;
+    }
+    llama_moe_scores s;
+    s.n_layer  = (int32_t) layers.size();
+    s.n_expert = (int32_t) n_expert;
+    s.tokens   = total;
+    for (auto * v : { &s.rate, &s.importance, &s.size }) {
+        v->assign(layers.size()*n_expert, 0.0);
+    }
+    for (size_t il = 0; il < layers.size(); ++il) {
+        const layer & l = layers[il];
+        for (int64_t e = 0; l.want != nullptr && e < n_expert; ++e) {
+            s.rate      [il*n_expert + e] = l.ln[e]/total;
+            s.importance[il*n_expert + e] = l.ld[e]/total;
+            s.size      [il*n_expert + e] = l.gw2[e] > 0 ? l.gd[e]/l.gw2[e] : 0.0;
+        }
+    }
+    if (standin) {
+        standin->export_pairs(s, 8);
+    }
+    if (!s.write(scores_save)) {
+        LLAMA_LOG_WARN("llama_moe_focus: !!! the scores can't be saved to %s\n", scores_save.c_str());
+    }
 }

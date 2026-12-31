@@ -1,4 +1,5 @@
 #include "llama-moe-cache.h"
+#include "llama-moe-standin.h"
 #include "llama-load-stream.h"
 
 #include "llama-impl.h"
@@ -2381,9 +2382,12 @@ struct llama_moe_cache::impl {
             }
             return;
         }
+        if (llama_moe_standin::asked()) {
+            return; // Lamplight 0608: its own code, handed in by the context (set_standin)
+        }
         sp_mode = strcmp(v, "drop") == 0 ? SP_DROP : strcmp(v, "near") == 0 ? SP_NEAR : strcmp(v, "rank") == 0 ? SP_RANK : strcmp(v, "drive") == 0 ? SP_DRIVE : SP_OFF;
         if (sp_mode == SP_OFF) {
-            LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_STANDIN=%s NOT USED: it must be rank, near, drop or drive\n", __func__, v);
+            LLAMA_LOG_WARN("%s: !!! LLAMA_MOE_STANDIN=%s NOT USED: it must be score, rank, near, drop or drive\n", __func__, v);
             return;
         }
         if (sp_mode == SP_DRIVE) {
@@ -4410,6 +4414,13 @@ struct llama_moe_cache::impl {
         GGML_ASSERT(n_used > 0 && ggml_nelements(sel) % n_used == 0);
         const int64_t n_sel_tok = ggml_nelements(sel)/n_used;
 
+        // Lamplight 0608: the factors of the last batch's stand-ins must not reach picks that are read otherwise
+        llama_moe_standin * sc = sc_run && standin != nullptr && standin->at(il) != nullptr ? standin : nullptr;
+        if (sc != nullptr && (reading || sl_read || n_sel_tok > max_batch)) {
+            sc->none(il, backend);
+            sc = nullptr;
+        }
+
         if (reading) {
             // the read layout's slot map is fixed: nothing to plan or upload, only the map itself
             ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
@@ -4442,6 +4453,9 @@ struct llama_moe_cache::impl {
         if (ll && !has_cpu) {
             ll_read(backend, il, n_tok);
         }
+        if (sc != nullptr) {
+            sc->fetch(il, backend, n_tok); // Lamplight 0608
+        }
         // Lamplight 0043: the router scores of a one-word batch, copied by its graph before the picks were made
         const bool sp_on = sp_mode != SP_OFF && n_tok == 1 && l.sp_hooked && (int64_t) l.sp_score.size() == l.slot_map->ne[1];
         if (sp_on) {
@@ -4471,6 +4485,15 @@ struct llama_moe_cache::impl {
             write_trace(il, n_used);
         }
         const int32_t n_sp = sp_on ? sp_choose(il, l, g, n_used) : 0;
+        // Lamplight 0608: the picks not worth their wait are played by experts on the card
+        if (sc != nullptr) {
+            bg_want.clear();
+            const llama_moe_standin::view v = { g.lru.slot_map[il], g.n_slots, [&](int32_t e) { return rc_holds(l, e); }, rc_on };
+            sc->choose(il, ids, n_tok, v, bg_want);
+            for (int32_t e : bg_want) {
+                bg_queue(il, e);
+            }
+        }
 
         // part of the misses is computed on the CPU once the cache is full, the carry keeps the share right on average
         // Lamplight 0032: a prompt batch of more than max_batch tokens sends every miss to the CPU, full cache or not
@@ -4537,6 +4560,9 @@ struct llama_moe_cache::impl {
 
         // the next copy synchronizes the backend before it changes the slot map again
         const int32_t * sp_map = sp_on ? sp_apply(il, l, g, backend, n_used) : nullptr;
+        if (sc != nullptr) {
+            sp_map = sc->apply(il, backend, g.lru.slot_map[il], l.slot_map->ne[1]); // Lamplight 0608
+        }
         ggml_backend_tensor_set_async(backend, dst, sp_map != nullptr ? (const void *) sp_map : l.slot_map->data, 0, ggml_nbytes(l.slot_map));
 
         // Lamplight 0041: the next layer's guessed misses go up while this layer computes (0106: and the deeper ones')
@@ -5501,6 +5527,7 @@ struct llama_moe_cache::impl {
         if (batch.empty()) {
             return;
         }
+        struct waited { std::atomic<int> & n; waited(std::atomic<int> & n) : n(n) { n++; } ~waited() { n--; } } w(dr_waited); // Lamplight 0608
         {
             std::lock_guard<std::mutex> lock(dr_mutex);
             dr_work.assign(batch.begin(), batch.end());
@@ -5561,8 +5588,8 @@ struct llama_moe_cache::impl {
     size_t rc_chunk_bytes = 256*1048576ull, rc_max_bytes = 0, rc_gave = 0, rc_took = 0;
     std::unordered_map<const ggml_tensor *, std::pair<int32_t, int32_t>> rc_tensor; // -> (class, tensor id)
     std::vector<const ggml_tensor *> rc_tensors;
-    std::mutex rc_mutex;
-    uint64_t rc_gen = 0;
+    mutable std::mutex rc_mutex;
+    std::atomic<uint64_t> rc_gen{0}; // written by the main thread only
     std::thread rc_filler;
     std::atomic<bool> rc_stop{false};
     size_t rc_hits = 0, rc_from_map = 0, rc_from_drive = 0, rc_full = 0, rc_prefilled = 0, rc_hit_bytes = 0;
@@ -5823,6 +5850,8 @@ struct llama_moe_cache::impl {
         if (rc_filler.joinable()) {
             rc_filler.join();
         }
+        bg_wait(); // Lamplight 0608: nor does the background read
+        struct go { impl * p; ~go() { p->bg_go(); } } go_on{ this };
         std::lock_guard<std::mutex> lock(rc_mutex);
         // each entry's place from the most recent (0) back, per class; a piece's mean place says how cold it is
         std::vector<std::vector<int32_t>> rank(rc_classes.size());
@@ -6288,7 +6317,172 @@ struct llama_moe_cache::impl {
         rc_filler = std::thread([this, cand = std::move(cand)] { rc_fill(cand); });
     }
 
+    // Lamplight 0608: scored stand-ins
+    llama_moe_standin * standin = nullptr;
+    bool sc_run = false; // the graph that runs applies the factors
+    std::vector<int32_t> bg_want;
+
+    // every matrix of expert e is in the RAM cache, or in RAM otherwise: no read from the drive
+    bool rc_holds(const layer & l, int32_t e) {
+        for (const ggml_tensor * w : l.experts) {
+            if (dr_of.find(w) == dr_of.end()) {
+                continue; // not read from the drive by the cache
+            }
+            if (rc_on) {
+                const auto it = rc_tensor.find(w);
+                if (it != rc_tensor.end()) {
+                    std::lock_guard<std::mutex> lock(rc_mutex);
+                    if (rc_classes[it->second.first].slot_of.count(rc_key(it->second.second, e)) > 0) {
+                        continue;
+                    }
+                }
+            }
+            if (dr_all || !dr_resident((const uint8_t *) w->data + (size_t) e*w->nb[2], w->nb[2])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Lamplight 0608: experts that stand-ins have played for long enough are read into the RAM cache by a thread of its
+    // own, the latest asked for first, while the drive isn't busy with a read that a word waits for
+    std::thread bg_thread;
+    std::mutex  bg_mutex;
+    std::condition_variable bg_cv, bg_cv_idle;
+    std::deque<std::pair<int32_t, int32_t>> bg_q;
+    bool bg_stop = false, bg_busy = false, bg_hold = false;
+    size_t bg_done = 0, bg_bytes = 0, bg_dropped = 0;
+    std::atomic<int> dr_waited{0}; // a word waits for the drive now
+    static constexpr size_t bg_q_max = 32;
+
+    void standin_log() const {
+        if (standin == nullptr) {
+            return;
+        }
+        standin->log(true);
+        std::lock_guard<std::mutex> lock(rc_mutex);
+        LLAMA_LOG_INFO("llama_moe_cache: read into RAM in the background for stand-ins: %zu expert matrices (%.2f MiB), %zu wishes dropped\n",
+            bg_done, bg_bytes/1048576.0, bg_dropped);
+    }
+
+    void bg_queue(int32_t il, int32_t e) {
+        std::lock_guard<std::mutex> lock(bg_mutex);
+        if (std::find(bg_q.begin(), bg_q.end(), std::make_pair(il, e)) != bg_q.end()) {
+            return;
+        }
+        if (bg_q.size() >= bg_q_max) {
+            bg_q.pop_front(); // the oldest wish
+            bg_dropped++;
+        }
+        bg_q.emplace_back(il, e);
+        if (!bg_thread.joinable()) {
+            bg_thread = std::thread([this] { bg_worker(); });
+        }
+        bg_cv.notify_one();
+    }
+
+    void bg_worker() {
+        std::vector<std::unique_ptr<llama_file>> files(dr_paths.size());
+        for (;;) {
+            std::pair<int32_t, int32_t> x;
+            {
+                std::unique_lock<std::mutex> lock(bg_mutex);
+                bg_busy = false;
+                bg_cv_idle.notify_all();
+                bg_cv.wait(lock, [&] { return bg_stop || (!bg_q.empty() && !bg_hold); });
+                if (bg_stop) {
+                    return;
+                }
+                x = bg_q.back();
+                bg_q.pop_back();
+                bg_busy = true;
+            }
+            if (rf_low.load()) {
+                continue; // 0054: no background reads while free RAM is under the floor
+            }
+            for (const ggml_tensor * w : layers[x.first].experts) {
+                for (int i = 0; i < 200 && dr_waited.load() > 0; ++i) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(250));
+                }
+                if (!bg_read(files, w, x.second)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    // one matrix into an entry nobody holds on to; false: no room, or the drive failed
+    bool bg_read(std::vector<std::unique_ptr<llama_file>> & files, const ggml_tensor * w, int32_t e) {
+        const auto it = rc_tensor.find(w);
+        if (it == rc_tensor.end()) {
+            return true;
+        }
+        rc_class & c = rc_classes[it->second.first];
+        const int64_t key = rc_key(it->second.second, e);
+        int32_t s = -1;
+        uint8_t * to = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(rc_mutex);
+            if (c.slot_of.count(key) > 0) {
+                return true;
+            }
+            s = rc_victim(c);
+            // rc_gen: what this call of the cache uploaded may still be on its way to the card, and so may the last one's
+            if (s < 0 || (c.key_of[s] >= 0 && (c.stay.count(c.key_of[s]) > 0 || c.gen_of[s] + 1 >= rc_gen))) {
+                return false;
+            }
+            rc_place(c, s, -1);
+            c.gen_of[s] = UINT64_MAX;
+            to = c.at[s];
+        }
+        const dr_src & src = dr_of.at(w);
+        bool ok = true;
+        try {
+            if (!files[src.file]) {
+                files[src.file] = std::make_unique<llama_file>(dr_paths[src.file].c_str(), "rb", /*use_direct_io =*/ true);
+            }
+            files[src.file]->seek(src.offs + (size_t) e*w->nb[2], SEEK_SET);
+            files[src.file]->read_raw(to, c.size);
+        } catch (const std::exception & ex) {
+            LLAMA_LOG_WARN("llama_moe_cache: a background read failed: %s\n", ex.what());
+            ok = false;
+        }
+        std::lock_guard<std::mutex> lock(rc_mutex);
+        c.gen_of[s] = 0;
+        if (ok && c.slot_of.count(key) == 0) {
+            rc_place(c, s, key);
+            bg_done++;
+            bg_bytes += c.size;
+        }
+        return ok;
+    }
+
+    // no read of the thread is under way until bg_go()
+    void bg_wait() {
+        std::unique_lock<std::mutex> lock(bg_mutex);
+        bg_hold = true;
+        bg_cv_idle.wait(lock, [&] { return !bg_busy; });
+    }
+    void bg_go() {
+        {
+            std::lock_guard<std::mutex> lock(bg_mutex);
+            bg_hold = false;
+        }
+        bg_cv.notify_one();
+    }
+    void bg_shutdown() {
+        {
+            std::lock_guard<std::mutex> lock(bg_mutex);
+            bg_stop = true;
+        }
+        bg_cv.notify_all();
+        if (bg_thread.joinable()) {
+            bg_thread.join();
+        }
+    }
+
     void rc_shutdown() {
+        bg_shutdown();
         rc_stop = true;
         if (rc_filler.joinable()) {
             rc_filler.join();
@@ -7883,6 +8077,7 @@ struct llama_moe_cache::impl {
                     sd_drive_only, sp_n, sd_from_ram, sd_warm_done, sd_warm_bytes.load()/1048576.0, sd_q.size(), sd_warm_dropped);
             }
         }
+        standin_log(); // Lamplight 0608
         if (learn_every > 0) {
             LLAMA_LOG_INFO("llama_moe_cache: learned while writing: %zu experts came in\n", n_learned);
         }
@@ -8592,6 +8787,17 @@ bool llama_moe_cache::looped() const {
 
 void llama_moe_cache::focus_place(const std::vector<focus_expert> & keep) {
     pimpl->focus_place(keep);
+}
+
+void llama_moe_cache::set_standin(llama_moe_standin * s) {
+    if (pimpl->standin != nullptr && s == nullptr) {
+        pimpl->standin_log();
+    }
+    pimpl->standin = s;
+}
+
+void llama_moe_cache::standin_run(bool on) {
+    pimpl->sc_run = on;
 }
 
 void llama_moe_cache::set_ram_drain(void (*fn)(void *), void * user_data) {

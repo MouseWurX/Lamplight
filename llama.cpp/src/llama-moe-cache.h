@@ -187,6 +187,11 @@ public:
     // as anything else can go; a thread reads those that are nowhere yet. Between steps, with every card synchronized
     struct focus_expert { int32_t il; int32_t e; double picks; };
     void     focus_place(const std::vector<focus_expert> & keep);
+    // Lamplight 0608 (LLAMA_MOE_STANDIN=score): who decides which misses of a small batch a loaded expert plays (nullptr:
+    // nobody). It must outlive the cache or be taken back
+    void     set_standin(class llama_moe_standin * s);
+    // before each graph: whether it applies the factors of the stand-ins
+    void     standin_run(bool on);
     // Lamplight 0067: true if copy() acts on this weight (a slot map's; it may then replace RAM cache entries)
     bool copies(const struct ggml_tensor * src) const;
     // the card whose working memory borrows (nullptr if off)

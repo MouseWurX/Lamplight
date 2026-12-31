@@ -3350,7 +3350,7 @@ ggml_tensor * llm_graph_context::build_ffn(
 // experts), or that kernel is not merged, the rounding differs and the words change: so while nothing is stopped the
 // router's scores are not read, only its picks and their weights, which the kernel writes
 void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor * probs, ggml_tensor * selected, ggml_tensor * router,
-        ggml_tensor * weights, ggml_tensor * outs, bool outs_weighted, llama_expert_gating_func_type gating_op, int il) const {
+        ggml_tensor * weights, ggml_tensor * outs, bool outs_weighted, llama_expert_gating_func_type gating_op, int il, ggml_tensor * own) const {
     const int64_t n_used = selected->ne[0];
     const int64_t n_tok  = selected->ne[1];
     // the weights of a token's picks, summing to 1, squared
@@ -3419,8 +3419,25 @@ void llm_graph_context::build_moe_focus_counts(ggml_tensor * scores, ggml_tensor
         if (!outs_weighted) {
             e = ggml_mul(ctx0, e, ggml_sqr(ctx0, w));
         }
+        // Lamplight 0608: the outputs of a token's picks against each other, read by the host at the next lookup
+        if (const llama_moe_standin::layer * s = moe_focus->standin_layer(il); s != nullptr && s->n_used == n_used) {
+            ggml_tensor * x = some(outs); // [n_embd, n_used, n]
+            ggml_tensor * g = ggml_mul_mat(ctx0, x, x); // a norm or a scale of an expert's whole output cancels out of the match
+            ggml_tensor * o = ggml_concat(ctx0, ggml_reshape_2d(ctx0, g, n_used*n_used, n), ggml_concat(ctx0, e, w, 0), 0);
+            o = ggml_cpy(ctx0, o, ggml_view_2d(ctx0, s->obs, s->obs->ne[0], n, s->obs->nb[1], 0));
+            cb(o, "ffn_moe_standin_obs", il);
+            ggml_build_forward_expand(gf, ggml_cpy(ctx0, ids, ggml_view_2d(ctx0, s->obs_ids, n_used, n, s->obs_ids->nb[1], 0)));
+            ggml_build_forward_expand(gf, o);
+        }
         e = ggml_div(ctx0, e, ggml_clamp(ctx0, ggml_sum_rows(ctx0, e), 1e-20f, INFINITY));
-        count(moe_focus->got(il), share_sqr(w, n), ggml_reshape_2d(ctx0, e, 1, n_used*n), ggml_reshape_1d(ctx0, ids, n_used*n), "ffn_moe_focus_got");
+        ggml_tensor * w2 = share_sqr(w, n);
+        e = ggml_reshape_2d(ctx0, e, 1, n_used*n);
+        if (own != nullptr) {
+            // Lamplight 0608: what a stand-in gave says nothing about the expert it played (n = n_tok: a small batch)
+            w2 = ggml_mul(ctx0, w2, own);
+            e  = ggml_mul(ctx0, e,  own);
+        }
+        count(moe_focus->got(il), w2, e, ggml_reshape_1d(ctx0, ids, n_used*n), "ffn_moe_focus_got");
     }
 }
 
@@ -3801,6 +3818,23 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         }
     }
 
+    // Lamplight 0608 (LLAMA_MOE_STANDIN=score): the cache's lookup reads the weights of the picks to decide which misses are
+    // worth their wait
+    llama_moe_standin::layer * scored = nullptr;
+    if (cparams.moe_standin && moe_focus != nullptr && moe_cache != nullptr && !doorbell && il >= 0 && selected_experts_in == nullptr && !weight_before_ffn &&
+            n_expert == hparams.n_expert && n_tokens > 0 && n_tokens <= llama_moe_standin::max_tokens && (loras->empty() || !can_cpu_share)) {
+        scored = moe_focus->standin_layer(il);
+        if (scored != nullptr && scored->n_used != n_expert_used) {
+            scored = nullptr;
+        }
+    }
+    if (scored != nullptr) {
+        ggml_tensor * w = ggml_cpy(ctx0, ggml_reshape_2d(ctx0, weights, n_expert_used, n_tokens),
+            ggml_view_2d(ctx0, scored->w, n_expert_used, n_tokens, scored->w->nb[1], 0));
+        cb(w, "ffn_moe_standin_w", il);
+        ggml_build_forward_expand(gf, w);
+    }
+
     const llm_graph_moe_cache_slots cache = doorbell ? llm_graph_moe_cache_slots{ nullptr, nullptr } :
         build_moe_cache_slots(selected_experts, up_exps, gate_exps, down_exps, gate_up_exps, can_cpu_share, il);
 
@@ -3812,6 +3846,19 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(f, "ffn_moe_standin_factor", il);
         weights = ggml_mul(ctx0, weights, f);
         cb(weights, "ffn_moe_weights_standin", il);
+    }
+
+    // Lamplight 0608: by expert, not by slot: a stand-in's slot can be read by its own pick too. After the lookup, which sends them
+    ggml_tensor * standin_own = nullptr;
+    if (scored != nullptr && cache.slots != nullptr) {
+        ggml_tensor * ids = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(ctx0, selected_experts);
+        ggml_tensor * f = ggml_get_rows(ctx0, scored->f, ggml_reshape_1d(ctx0, ids, n_expert_used*n_tokens)); // [2, n_expert_used*n_tokens]
+        cb(f, "ffn_moe_standin_factor", il);
+        standin_own = ggml_cont(ctx0, ggml_view_2d(ctx0, f, 1, n_expert_used*n_tokens, f->nb[1], f->nb[0]));
+        f = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_view_2d(ctx0, f, 1, n_expert_used*n_tokens, f->nb[1], 0)), 1, n_expert_used, n_tokens);
+        weights = ggml_mul(ctx0, weights, f);
+        cb(weights, "ffn_moe_weights_standin", il);
+        ggml_build_forward_expand(gf, weights);
     }
 
     // Lamplight 0326: which picks each part's LoRAs touch. The card's part next to a processor share reads the processor's
@@ -4183,7 +4230,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     if (focus_probs != nullptr && cparams.moe_focus_measure && !weight_before_ffn) {
         ggml_build_forward_expand(gf, moe_out);
         const bool weighted = moe_focus->on_vulkan(il);
-        build_moe_focus_counts(focus_probs, probs, selected_experts, router_weights, weights, weighted ? experts : experts_raw, weighted, gating_op, il);
+        build_moe_focus_counts(focus_probs, probs, selected_experts, router_weights, weights, weighted ? experts : experts_raw, weighted, gating_op, il, standin_own);
     }
 
     if (ggml_tensor * dial = dials->ffn_for(il)) {

@@ -842,6 +842,15 @@ try:
         pld9, _ = plan_at(home_at[0], {**fod, 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan', 'LLAMA_GUPPI_TURBO': '1'})
         check('0532, 0541: Turbo with the drive tier turns it on by itself on CUDA and Vulkan only; never without Turbo, nor with LLAMA_GUPPI_FOCUS=0',
               has(pld5) and has(pld9) and not has(pld6) and not has(pld7) and not has(pld8), [x.get('notes') for x in (pld5, pld6, pld7, pld8, pld9)])
+        # 0610: scored stand-ins (0608) with their key only, and only where expert focus is on
+        sta = lambda pl: any('LLAMA_MOE_STANDIN=score' in n for n in pl.get('notes', []))
+        pls = [plan_at(home_at[0], {**fod, **cud, **e})[0] for e in ({'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_STANDIN': '1'}, {'LLAMA_GUPPI_TURBO': '1'},
+              {'LLAMA_GUPPI_STANDIN': '1'}, {'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_STANDIN': '1', 'LLAMA_GUPPI_FOCUS': '0'})]
+        check('0610: LLAMA_GUPPI_STANDIN=1 turns scored stand-ins on with Turbo and expert focus only', [sta(x) for x in pls] == [True, False, False, False],
+              [x.get('notes') for x in pls])
+        # 0612: and then in place of expert focus's stops, which stay without them
+        nos = lambda pl: any('LLAMA_MOE_FOCUS_LOSS=0' in n for n in pl.get('notes', []))
+        check('0612: with stand-ins, expert focus stops nothing itself', [nos(x) for x in pls] == [True, False, False, False], [x.get('notes') for x in pls])
         # 0372: with the drive tier the card's weights are read past the mapped view (0200), LLAMA_GUPPI_LOAD_STREAM=0 off
         plds, _ = plan_at(home_at[0], {**ram_env, 'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_LOAD_STREAM': '0'})
         lst = lambda pl: any('LLAMA_LOAD_STREAM=1' in n for n in pl.get('notes', []))

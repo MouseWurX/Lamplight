@@ -88,6 +88,7 @@ struct llama_cparams {
     // stopped experts out of the picks
     bool moe_focus_measure = false;
     bool moe_focus_stop    = false;
+    bool moe_standin       = false; // Lamplight 0608: the picks take the factors of the stand-ins
     bool op_offload;
     bool kv_unified;
     bool kv_quantized;       // quantized K or V cache: the cache may rotate Q/K/V and the attention output

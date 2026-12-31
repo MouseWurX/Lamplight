@@ -1934,6 +1934,9 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** how `build_moe_ffn` makes `selection_probs` for each gating function (a new one needs its own bias), the MoE cache's victim pick, and that the counters' graph (measuring or not, stopping or not) is part of graph reuse.
 - **Tests:** `lamplight/tests/moe-focus.py` (`FOCUS_DEV=Vulkan0`, `LT_BIN` for another build); `moe-ram-cache.py`, `moe-drive.py`, `moe-drive-standin.py`, `moe-cache-lfru.py`, `moe-learn.py` for the cache it edits.
 
+### 0613-focus-credits: who did something like expert focus before
+- **What:** notes only. Strata's route tail skip and fading counts (also in Strata-HotRod and Basalt) as similar earlier work of 0527 and 0531; the comparison is in PATCHES.md.
+
 ### 0529-focus-trace: a record of what each count saw
 - **Where:** `src/llama-moe-focus.cpp` `collect` (writes), `after` and `measure` (every batch, every 16 words).
 - **Key:** `LLAMA_MOE_FOCUS_TRACE=<file>` (off, lab). **Words:** no change by itself.
@@ -1964,6 +1967,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Why:** `ggml_cuda_match_moe_weighted_reduction` also matches `(experts * expert_scale) * router_weight`, and `ggml_cuda_can_fuse` RMS_NORM + MUL; both need the tensor in between to have one reader.
 - **Rebase:** if upstream lets the merged weighted sum take in another step before the weighting, the count must read before that one too.
 - **Tests:** `lamplight/tests/moe-focus-reads.py` (Vulkan's count of the weighted outputs is the reference; `FOCUS_DEV=CUDA0` checks the words on a CUDA card).
+
+### 0608-0610, 0612 scored stand-ins: a loaded expert plays one that isn't worth the wait
+- **Where:** `src/llama-moe-standin.{h,cpp}` (the choice `choose`, the pair sums `learn` and `fit`, the price in `end_step`, the scores file `llama_moe_scores`); `src/llama-moe-focus.cpp` owns it (`make`, `set_sizes`, `load_scores`, `save_scores`; its tensors lie with 0527's counters); `src/llama-moe-cache.cpp` `copy` (`fetch` before the wait, `choose` before the plan, `apply` after the uploads, `none` for lookups read otherwise), `rc_holds`, `bg_*` (the background reads; `rc_shrink` waits for them), `set_standin`, `standin_run`; `src/llama-graph.cpp` `build_moe_ffn` (`ffn_moe_standin_w` before the lookup, the factors by expert after it) and `build_moe_focus_counts` (the picks' outputs against each other, and `own`); `cparams.moe_standin` in `src/llama-context.cpp` `process_ubatch` and `can_reuse`; `src/models/nemochonk.cpp` (no route-ahead); `tools/server/server-guppi.cpp` after the 0528 block (0610, 0612).
+- **Must hold:** the factors are read after the lookup in the graph's order, because the lookup's copy call sends them. What the host reads of a layer (weights, products) is read in that same call, before its one wait. Any new way out of `copy` before `choose` must call `none`.
+- **Rebase:** with 0527, 0043 and 0060.
+- **Tests:** `lamplight/tests/moe-standin-score.py` (`FOCUS_DEV`, `LT_BIN` as moe-focus.py), `moe-focus.py`, `moe-standins.py`, `moe-ram-cache.py`; `guppi.py` 0610 and 0612 rows.
 
 ### 0528-guppi-focus: GUPPI turns 0527 on, Turbo only
 - **Where:** `tools/server/server-guppi.cpp` right before the 0393 block, after the drive tier's (0350/0363).

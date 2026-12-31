@@ -32,6 +32,7 @@ set(LLAMA_CORE_SOURCES
     llama-memory.cpp
     llama-moe-cache.cpp
     llama-moe-focus.cpp
+    llama-moe-standin.cpp
     llama-live-guard.cpp
     llama-load-stream.cpp
     llama-grow.cpp
