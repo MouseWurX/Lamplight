@@ -75,7 +75,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 - [Guessing ahead (MTP, drafts, n-gram, trees)](#guessing-ahead-mtp-drafts-n-gram-trees) (35)
 - [Expert cache and expert memory (MoE)](#expert-cache-and-expert-memory-moe) (94)
 - [Chat memory (KV cache) and context](#chat-memory-kv-cache-and-context) (28)
-- [Server and API](#server-and-api) (91)
+- [Server and API](#server-and-api) (92)
 - [Kernels and backends (CUDA, Vulkan, CPU)](#kernels-and-backends-cuda-vulkan-cpu) (63)
 - [Loading, RAM and power](#loading-ram-and-power) (15)
 - [Tools, maps and test kits](#tools-maps-and-test-kits) (27)
@@ -432,8 +432,9 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0626 input-sums-tool | `llama-input-sums` writes those sums for a text (lab only) | `--sums-layers`, `--sums-match`, `--sums-mib`, `--sums-half`, `--sums-ram` | off (lab only) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0632 guppi-guess-limit | the server times its own guessing limit (`LLAMA_GUPPI_GUESS=1`, off unless set) | `LLAMA_GUPPI_GUESS=1`, `--spec-draft-n-max`, `POST /context` | off | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0633 guppi-prompt-reuse | llama.cpp's prompt reuse, turned on by GUPPI (`LLAMA_GUPPI_REUSE=0` off) | `LLAMA_GUPPI_REUSE=0`, `--cache-reuse` | on request (route, request field or flag) | - | all | tests only (no card noted) | Lamplight | next only |
-| 0635 guppi-grow | GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW`, on by itself on CUDA) | `LLAMA_GUPPI_GROW=1`, `LLAMA_GUPPI_GROW_CACHE_MIB`, `LLAMA_KV_GROW` | off | - | all | tests only (no card noted) | Lamplight | next only |
+| 0635 guppi-grow | GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW`, on by itself on CUDA and Vulkan) | `LLAMA_GUPPI_GROW=1`, `LLAMA_GUPPI_GROW_CACHE_MIB`, `LLAMA_KV_GROW` | off | - | all | tests only (no card noted) | Lamplight | next only |
 | 0638 guppi-grow-on | the growing chat is GUPPI's plan on CUDA (`LLAMA_GUPPI_GROW=0` off) | `LLAMA_GUPPI_GROW=0` | off (its key turns it on) | - | all | tests only (no card noted) | Lamplight | next only |
+| 0640 guppi-grow-vk | the growing chat is GUPPI's plan on Vulkan too (`LLAMA_GUPPI_GROW=0` off) | `LLAMA_GUPPI_GROW=0` | on with GUPPI | - | Vulkan | card (Vulkan) | Lamplight | next only |
 | 0648 guppi-static-exps-cards | with several cards the experts kept are spread over all of them (`LLAMA_GUPPI_STATIC_EXPS_SPREAD=0` off) | `LLAMA_GUPPI_STATIC_EXPS_SPREAD=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0650 guppi-vk-guesser-true-free | on with GUPPI for the brains of 0592 (LLAMA_GUPPI_TRUE_FREE=0 or LLAMA_GUPPI_VK_GUESSER_ROOM=0 off): the plan counts what other programs... | `LLAMA_GUPPI_TRUE_FREE=0`, `LLAMA_GUPPI_VK_GUESSER_ROOM=0` | off (its key turns it on) | - | Vulkan | card | Lamplight | next only |
 | 0651 guppi-vk-guesser-tight | on with GUPPI, same brains: if less than 32768 tokens of chat fit beside the guesser (LLAMA_GUPPI_VK_GUESSER_CHAT_MIN), GUPPI leaves the... | `LLAMA_GUPPI_VK_GUESSER_CHAT_MIN`, `LLAMA_GUPPI_TRUE_FREE=1`, `LLAMA_GUPPI_VK_GUESSER=1` | off (its key turns it on) | - | Vulkan | tests only (no card noted) | Lamplight | next only |
