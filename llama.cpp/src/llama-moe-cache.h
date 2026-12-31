@@ -18,8 +18,16 @@ class llama_moe_cache {
 public:
     // backends are all the backends of the context, each GPU gets its own cache of the given size for the layers assigned to it
     // cpu_share is the share of the misses computed on the CPU instead of uploaded
+    // Lamplight 0614: the drive tier and the RAM cache (0050, 0060), taken out of one cache and put into the next one of the
+    // same brain (ram, emptied by the constructor). ram_take gives an empty one when there is no drive tier; the cache it is
+    // taken from must not copy experts any more
+    struct ram_tier;
+    struct ram_free { void operator()(ram_tier * t) const; };
+    using ram_ptr = std::unique_ptr<ram_tier, ram_free>;
+    ram_ptr ram_take();
+
     llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share,
-            bool ranked_fill = true); // Lamplight 0634: false leaves out LLAMA_MOE_CACHE_RANKING's fill, use_put() comes next
+            bool ranked_fill = true, ram_ptr * ram = nullptr); // Lamplight 0634: false leaves out LLAMA_MOE_CACHE_RANKING's fill, use_put() comes next
     ~llama_moe_cache();
 
     // Lamplight 0634 chat-grow: how much each expert was used, taken out of one cache and put into the next one of the

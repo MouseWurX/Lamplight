@@ -728,7 +728,8 @@ struct llama_moe_cache::impl {
     // views used by copy_experts
     ggml_context_ptr ctx_views;
 
-    impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, bool ranked_fill) :
+    impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, bool ranked_fill,
+            ram_ptr * ram) :
             n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)) {
         for (size_t i = 0; i < backends.size(); ++i) {
             const auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backends[i]));
@@ -1343,8 +1344,12 @@ struct llama_moe_cache::impl {
         bw_init(no_alloc); // Lamplight 0048
         touch_init(model, no_alloc); // Lamplight 0343
         tl_init(no_alloc); // Lamplight 0049
-        dr_init(model, no_alloc); // Lamplight 0050
-        rc_init(no_alloc);        // Lamplight 0060
+        if (ram != nullptr && *ram && !no_alloc) {
+            ram_put(model, std::move(*ram)); // Lamplight 0614: the one the last cache had
+        } else {
+            dr_init(model, no_alloc); // Lamplight 0050
+            rc_init(no_alloc);        // Lamplight 0060
+        }
         rp_init();                // Lamplight 0393
         rf_init(no_alloc);        // Lamplight 0054
         ia_init(no_alloc);        // Lamplight 0071 (after the drive tier, which it steps aside for)
@@ -2961,9 +2966,7 @@ struct llama_moe_cache::impl {
         }
         return n_dev > 1 ? "the expert cache is on more than one card" :
             bw_on ? "not together with borrowed reading (LLAMA_MOE_CACHE_BORROW)" :
-            tl_on ? "not together with the shelf (LLAMA_MOE_CACHE_TAIL)" :
-            dr_on ? "not together with the drive tier (LLAMA_MOE_DRIVE)" :
-            rc_on ? "not together with the RAM cache (LLAMA_MOE_RAM_CACHE_MIB)" : nullptr;
+            tl_on ? "not together with the shelf (LLAMA_MOE_CACHE_TAIL)" : nullptr;
     }
 
     llama_moe_cache::use_counts use_take() {
@@ -3047,8 +3050,48 @@ struct llama_moe_cache::impl {
             sl_set_run(true);
             sl_run = run;
         }
-        const auto [up, n_up] = upload_slots([&](int32_t id) { return devices[id].backend; });
+        const auto [up, n_up] = dr_on ? upload_slots_drive() : upload_slots([&](int32_t id) { return devices[id].backend; });
         return { n_up, up };
+    }
+
+    // Lamplight 0614: upload_slots for a brain bigger than RAM: from the RAM cache where it has the expert (it keeps its
+    // entries and takes no new ones, as these go to the card), else read from the drive, many at once. Never a page fault at
+    // a time through the file map. Returns the bytes and the experts, as upload_slots does
+    std::pair<size_t, size_t> upload_slots_drive() {
+        size_t bytes = 0, n = 0;
+        rc_gen++; // what the last call uploaded is on the card
+        for (group & g : groups) {
+            ggml_backend_t backend = devices[g.id].backend;
+            dr_jobs.clear();
+            for (int32_t s = 0; s < g.n_slots; ++s) {
+                const int32_t key = g.lru.key_of[s];
+                if (key < 0) {
+                    continue;
+                }
+                const layer & l = layers[g.lru.key_layer(key)];
+                const int32_t e = g.lru.key_expert(key);
+                for (size_t ip = 0; ip < l.experts.size(); ++ip) {
+                    const ggml_tensor * w = l.experts[ip];
+                    const size_t size = w->nb[2], off = (size_t) e*size, dst = (size_t) s*g.banks[ip]->nb[2];
+                    const uint8_t * src = (const uint8_t *) w->data + off;
+                    if (const void * held = rc_lookup(w, e)) {
+                        ggml_backend_tensor_set_async(backend, g.banks[ip], held, dst, size);
+                    } else if (dr_want(w, src, size)) {
+                        dr_jobs.push_back({ w, g.banks[ip], off, dst, size, nullptr });
+                    } else {
+                        ggml_backend_tensor_set_async(backend, g.banks[ip], src, dst, size);
+                    }
+                    bytes += size;
+                }
+                n++;
+            }
+            if (!dr_jobs.empty()) {
+                dr_upload(backend);
+                dr_jobs.clear();
+            }
+            ggml_backend_synchronize(backend);
+        }
+        return { bytes, n };
     }
 
     // Lamplight 0634: the smallest size that still holds one token's experts in every group cached now
@@ -5783,6 +5826,12 @@ struct llama_moe_cache::impl {
         return true;
     }
 
+    // Lamplight 0614: the drive tier and the RAM cache go from one cache to the next when the chat memory grows (0634): the
+    // block stays where it is with what it holds, so nothing in it is read again and RAM is not given back and asked for.
+    // Every card must be synchronized; the threads end here and start again in the next cache
+    ram_ptr ram_take();
+    void ram_put(const llama_model & model, ram_ptr t);
+
     void rp_init() {
         if (!rc_on) {
             return;
@@ -8497,8 +8546,79 @@ void llama_moe_cache::impl::ll_log() const {
     }
 }
 
-llama_moe_cache::llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, bool ranked_fill) :
-    pimpl(new impl(model, no_alloc, backends, bufts, size, cpu_share, ranked_fill)) {
+llama_moe_cache::llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, bool ranked_fill, ram_ptr * ram) :
+    pimpl(new impl(model, no_alloc, backends, bufts, size, cpu_share, ranked_fill, ram)) {
+}
+
+// Lamplight 0614: what ram_take hands on. swap() is its own opposite, so one list of members serves both ways
+struct llama_moe_cache::ram_tier {
+    bool dr_on = false, dr_all = false, dr_pinned = false;
+    std::vector<std::string> dr_paths;
+    std::unordered_map<const ggml_tensor *, impl::dr_src> dr_of;
+    ggml_backend_buffer_ptr dr_stage_buf;
+    std::vector<uint8_t> dr_stage_mem;
+    uint8_t * dr_base = nullptr;
+    size_t dr_size = 0, dr_n = 0, dr_bytes = 0, dr_ram = 0, dr_waits = 0;
+    int64_t dr_us = 0;
+    int dr_n_threads = 4;
+
+    bool rc_on = false, rc_pinned = false, rc_pin_ok = false;
+    std::vector<impl::rc_class> rc_classes; // moved whole: each class holds places in its own list (0502)
+    std::vector<impl::rc_chunk> rc_chunks;
+    std::vector<size_t> rc_class_target;
+    ggml_backend_buffer_type_t rc_host = nullptr;
+    size_t rc_chunk_bytes = 0, rc_max_bytes = 0, rc_gave = 0, rc_took = 0, rc_bytes = 0;
+    std::unordered_map<const ggml_tensor *, std::pair<int32_t, int32_t>> rc_tensor;
+    std::vector<const ggml_tensor *> rc_tensors;
+    uint64_t rc_gen = 0;
+    size_t rc_hits = 0, rc_from_map = 0, rc_from_drive = 0, rc_full = 0, rc_prefilled = 0, rc_hit_bytes = 0;
+    size_t rc_lf_promoted = 0, rc_lf_demoted = 0, rp_times = 0, rp_freed = 0, bg_done = 0, bg_bytes = 0, bg_dropped = 0;
+
+    void swap(impl & c) {
+#define RAM_TIER(x) std::swap(x, c.x)
+        RAM_TIER(dr_on); RAM_TIER(dr_all); RAM_TIER(dr_pinned); RAM_TIER(dr_paths); RAM_TIER(dr_of); RAM_TIER(dr_stage_buf);
+        RAM_TIER(dr_stage_mem); RAM_TIER(dr_base); RAM_TIER(dr_size); RAM_TIER(dr_n); RAM_TIER(dr_bytes); RAM_TIER(dr_ram);
+        RAM_TIER(dr_waits); RAM_TIER(dr_us); RAM_TIER(dr_n_threads);
+        RAM_TIER(rc_on); RAM_TIER(rc_pinned); RAM_TIER(rc_pin_ok); RAM_TIER(rc_classes); RAM_TIER(rc_chunks);
+        RAM_TIER(rc_class_target); RAM_TIER(rc_host); RAM_TIER(rc_chunk_bytes); RAM_TIER(rc_max_bytes); RAM_TIER(rc_gave);
+        RAM_TIER(rc_took); RAM_TIER(rc_bytes); RAM_TIER(rc_tensor); RAM_TIER(rc_tensors);
+        RAM_TIER(rc_hits); RAM_TIER(rc_from_map); RAM_TIER(rc_from_drive); RAM_TIER(rc_full); RAM_TIER(rc_prefilled); RAM_TIER(rc_hit_bytes);
+        RAM_TIER(rc_lf_promoted); RAM_TIER(rc_lf_demoted); RAM_TIER(rp_times); RAM_TIER(rp_freed);
+        RAM_TIER(bg_done); RAM_TIER(bg_bytes); RAM_TIER(bg_dropped);
+#undef RAM_TIER
+        rc_gen = c.rc_gen.exchange(rc_gen);
+    }
+};
+
+llama_moe_cache::ram_ptr llama_moe_cache::impl::ram_take() {
+    if (!dr_on) {
+        return nullptr;
+    }
+    log_stats(true); // the numbers go along
+    rc_shutdown();
+    dr_shutdown();
+    ram_ptr t(new ram_tier());
+    t->swap(*this);
+    return t;
+}
+
+void llama_moe_cache::impl::ram_put(const llama_model & model, ram_ptr t) {
+    t->swap(*this);
+    for (int i = 0; i < dr_n_threads; ++i) {
+        dr_pool.emplace_back([this, i] { dr_worker(i); });
+    }
+    if (dt_on()) {
+        ggml_tensor * w = model.per_layer_tok_embd;
+        dt_table = w != nullptr && dt_mapped(w) ? w : nullptr;
+    }
+}
+
+llama_moe_cache::ram_ptr llama_moe_cache::ram_take() {
+    return pimpl->ram_take();
+}
+
+void llama_moe_cache::ram_free::operator()(ram_tier * t) const {
+    delete t;
 }
 
 llama_moe_cache::use_counts llama_moe_cache::use_take() {

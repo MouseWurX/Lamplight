@@ -2005,6 +2005,69 @@ void guppi_plan_load(common_params & p) {
         return res;
     };
 
+    // Lamplight 0328: borrowing (0048) needs a backend that can lend a buffer from a pointer (CUDA; rpc for tests).
+    // Elsewhere a borrowed step's working memory is the step's own (the desktop, Dec 14: Vulkan planned step 4096 to
+    // borrow, couldn't, and its 3.6 GB read buffers didn't fit or spilled), so steps are measured like a whole brain's
+    bool can_lend = !gpus.empty() && !split_tensor;
+    for (ggml_backend_dev_t d : gpus) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        // Lamplight 0335: Vulkan can lend too, but GUPPI uses it only with LLAMA_GUPPI_VK_LEND=1 until a card run shows a gain
+        const bool vk_lend = env_str("LLAMA_GUPPI_VK_LEND") == "1" &&
+                             (reg != nullptr && ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr") != nullptr);
+        can_lend = can_lend && reg != nullptr && (ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") != nullptr ||
+                                                 ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_buffer_from_ptr") != nullptr || vk_lend);
+    }
+    // 0425, 0422: brains that read with their own step on CUDA (LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS, see below)
+    bool cuda_card = !gpus.empty();
+    for (ggml_backend_dev_t d : gpus) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        cuda_card = cuda_card && reg != nullptr && (ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") != nullptr ||
+                                                   env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA"); // tests: rpc stands in
+    }
+    const std::string own_archs = env_str("LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS").empty() ? std::string("qwen4exp,nemochonk,hy_v4_flash")
+                                                                                   : env_str("LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS");
+    const bool own_arch = own_archs == "all" || ("," + own_archs + ",").find("," + b.arch + ",") != std::string::npos;
+    bool vk_lend_card = !gpus.empty();
+    for (ggml_backend_dev_t d : gpus) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        vk_lend_card = vk_lend_card && ((reg != nullptr && ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr") != nullptr) ||
+                                        env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan"); // tests: rpc stands in
+    }
+
+    // Lamplight 0635, 0614: the biggest chat, up to target, that a chat of n tokens in memory L could grow to while the expert
+    // cache keeps `floor` bytes; 0: none past n. extra: what predict doesn't count
+    const bool grow_on = env_str("LLAMA_GUPPI_GROW").empty() ? cuda_card || vk_lend_card : env_on("LLAMA_GUPPI_GROW");
+    const double grow_floor = std::min((double) b.exps_bytes, env_num("LLAMA_GUPPI_GROW_CACHE_MIB", (double) (card_total >> 20)/8.0)*1048576.0);
+    auto grow_reach = [&](const guppi_layout & L, int64_t from, double extra) -> int64_t {
+        int64_t lo = from, hi = target;
+        while (hi - lo > 1024) {
+            const int64_t mid = round_down((lo + hi)/2, 1024);
+            (guppi_fits(predict(L, mid), avail, grow_floor + extra) ? lo : hi) = mid;
+        }
+        if (guppi_fits(predict(L, target), avail, grow_floor + extra)) {
+            lo = target;
+        }
+        for (int tries = 0; tries < 8 && lo > from; ++tries) {
+            const guppi_measure m = guppi_measure_at(p, mp, lo, L, ub);
+            if (m.ok && m.need.size() == 1 && guppi_fits({ (double) m.need[0] }, avail, grow_floor) && !host_over(m)) {
+                return lo;
+            }
+            lo = round_down(lo - std::max<int64_t>(lo/8, 1024), 1024);
+        }
+        return 0;
+    };
+    // Lamplight 0614 guppi-grow-turbo, on by itself on CUDA (LLAMA_GUPPI_GROW_TURBO=0 off), elsewhere with the key at 1: Turbo planned the most chat it can hold and took
+    // the room for it from the expert cache at the first word (npc, Dec 30, Mistral 5 Nano WICK-2-R on a 5070 Ti 16 GB: a
+    // 248832-token chat, working memory 5100 MiB for 1984, cache 4064 MiB for 7106). Now it starts at the chat
+    // floor like plain does and grows (0634), but only where that reaches about as far as Turbo's own plan would
+    const bool grow_turbo = env_str("LLAMA_GUPPI_GROW_TURBO").empty() ? cuda_card : env_on("LLAMA_GUPPI_GROW_TURBO"); // npc, Dec 31: 32 -> 46 tok/s
+    const bool will_borrow = env_str("LLAMA_MOE_CACHE_BORROW").empty() ? can_lend && !(cuda_card && own_arch && env_str("LLAMA_GUPPI_CUDA_BORROW") != "1") &&
+                                 env_str("LLAMA_GUPPI_STEP_TUNE") != "0" && !step_by_hand : env_num("LLAMA_MOE_CACHE_BORROW", 0) > 0;
+    const bool turbo_may_grow = turbo && grow_turbo && grow_on && on_card && expert_cache && !shelf && avail.size() == 1 && !b.mla && !will_borrow &&
+                                (p.n_parallel <= 1 || p.kv_unified) && env_str("LLAMA_KV_GROW").empty() && env_str("LLAMA_KV_TIERS").empty() &&
+                                env_num("LLAMA_KV_SPLIT", 0) <= 0 && env_num("LLAMA_MOE_CACHE_TAIL", 0) <= 0 && chat_floor < target;
+    bool turbo_home = false; // the plan is for the chat floor, and grows
+
     // the sharpest memory that holds the native chat with the cache's floor. If none does, the memory that holds the
     // most chat (the sharper one on a tie). A family is a body type and a number of rings; its ring windows follow
     // the chat size. Turbo also has plain 4, 3 and 2-bit bodies for chats too small for rings.
@@ -2160,6 +2223,49 @@ void guppi_plan_load(common_params & p) {
                                        "-sm tensor: use -sm layer, a smaller file or fewer layers (-ngl)"
                                      : "even 4096 tokens of chat don't fit beside the brain; --fit moves layers off the card");
     }
+    if (turbo_may_grow && !turbo_home && !squeezed) { // Lamplight 0614
+        // how far it really gets: the check below, on a copy
+        int64_t reach = n;
+        guppi_layout L = pick;
+        for (int tries = 0; tries < 24 && reach > chat_floor; ++tries) {
+            const guppi_measure m = guppi_measure_at(p, mp, reach, L, ub);
+            if (m.ok && m.need.size() == 1 && guppi_fits({ (double) m.need[0] }, avail, cache_floor) && !host_over(m)) {
+                break;
+            }
+            reach = round_down(reach*3/4, 1024);
+            for (const auto & c : guppi_layouts_for(b, reach, turbo, floor_f16, tiers_ok)) {
+                if (!L.rings.empty() && c.main == L.main && c.rings.size() == L.rings.size()) { L = c; break; }
+            }
+        }
+        if (reach > chat_floor) {
+            // the sharpest plain memory (0634 has no tiers) that grows to nine tenths of it
+            std::vector<guppi_layout> plain;
+            for (const ggml_type t : { GGML_TYPE_Q8_0, GGML_TYPE_F16, GGML_TYPE_Q4_0, GGML_TYPE_Q3_0, GGML_TYPE_Q2_KV }) {
+                guppi_layout c;
+                c.main  = t;
+                c.turbo = t != GGML_TYPE_Q8_0 && t != GGML_TYPE_F16;
+                const bool whole = (b.head_k <= 0 || b.head_k % ggml_blck_size(t) == 0) && (b.head_v <= 0 || b.head_v % ggml_blck_size(t) == 0);
+                if (whole && (g_kv_by_hand == GGML_TYPE_COUNT || g_kv_by_hand == t) && !(floor_f16 && t == GGML_TYPE_Q8_0)) {
+                    plain.push_back(c);
+                }
+            }
+            for (const auto & c : plain) {
+                if (guppi_fits(predict(c, chat_floor), avail, cache_floor0) && grow_reach(c, chat_floor, 0.0)*10 >= reach*9) {
+                    turbo_home = true;
+                    pick        = c;
+                    n           = chat_floor;
+                    want        = chat_floor;
+                    cache_floor = cache_floor0;
+                    notes.push_back("Turbo's chat starts at " + std::to_string(n) + " tokens and grows, so the room for the rest of it (about " +
+                                    std::to_string(reach) + ") is expert cache until then (0614, LLAMA_GUPPI_GROW_TURBO=0 off)");
+                    break;
+                }
+            }
+            if (!turbo_home) {
+                notes.push_back("Turbo's chat doesn't start small (0614, LLAMA_GUPPI_GROW_TURBO): no chat memory without tiers grows as far as Turbo's own plan (about " + std::to_string(reach) + " tokens)");
+            }
+        }
+    }
     break;
     }
 
@@ -2287,18 +2393,6 @@ void guppi_plan_load(common_params & p) {
         ub_max = ub;
     }
     const int32_t step_cap = (int32_t) std::min<int64_t>(step_top, round_down(n, 256));
-    // Lamplight 0328: borrowing (0048) needs a backend that can lend a buffer from a pointer (CUDA; rpc for tests).
-    // Elsewhere a borrowed step's working memory is the step's own (the desktop, Dec 14: Vulkan planned step 4096 to
-    // borrow, couldn't, and its 3.6 GB read buffers didn't fit or spilled), so steps are measured like a whole brain's
-    bool can_lend = !gpus.empty() && !split_tensor;
-    for (ggml_backend_dev_t d : gpus) {
-        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
-        // Lamplight 0335: Vulkan can lend too, but GUPPI uses it only with LLAMA_GUPPI_VK_LEND=1 until a card run shows a gain
-        const bool vk_lend = env_str("LLAMA_GUPPI_VK_LEND") == "1" &&
-                             (reg != nullptr && ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr") != nullptr);
-        can_lend = can_lend && reg != nullptr && (ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") != nullptr ||
-                                                 ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_buffer_from_ptr") != nullptr || vk_lend);
-    }
     if (on_card && expert_cache && !can_lend) {
         notes.push_back("this card's backend can't lend the expert cache to reads (0048: CUDA; Vulkan with LLAMA_GUPPI_VK_LEND=1): reading steps are measured instead");
     }
@@ -2306,12 +2400,6 @@ void guppi_plan_load(common_params & p) {
     // 4096 (npc 5070 Ti 16 GB, Qwen 4 35B GSQ-RCO + MTP, 64K chat, 3 runs Dec 22: reads +3-30%, writes +5-30%; the
     // borrowed big steps drop 300-550 cached experts a step and rewarm them before writing). The words follow the step
     // size (2048 instead of 4096), and repeat run to run. LLAMA_GUPPI_CUDA_BORROW=1 borrows again
-    bool cuda_card = !gpus.empty();
-    for (ggml_backend_dev_t d : gpus) {
-        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
-        cuda_card = cuda_card && reg != nullptr && (ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_buffer_from_ptr") != nullptr ||
-                                                   env_str("LLAMA_GUPPI_TEST_BACKEND") == "CUDA"); // tests: rpc stands in
-    }
     // Lamplight 0422: Mistral 5 Nano (nemochonk) too. Borrowing turns off 0069's in-place long reads, so a reading
     // step's working memory holds copies of a layer's experts again (Mistral 5 Nano 95B, rented 5090 held to 16 GB,
     // Dec 23: 1984 MiB at step 2048 against 1168 in place); the fill check took that from the cache (7548 -> 6292 MiB,
@@ -2319,9 +2407,6 @@ void guppi_plan_load(common_params & p) {
     // Lamplight 0509: Hy4.1 flash (hy_v4_flash) too (rented L40S held to 16 GB, Dec 24, IQ2_M: the expert cache 3687 ->
     // 4196 MiB, writing 19.6/20.2/18.4 -> 20.2/21.6/19.2 tok/s, same words).
     // Only the brains card-tested so far; LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS (comma list, "all" for every brain) widens it
-    const std::string own_archs = env_str("LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS").empty() ? std::string("qwen4exp,nemochonk,hy_v4_flash")
-                                                                                   : env_str("LLAMA_GUPPI_CUDA_OWN_STEP_ARCHS");
-    const bool own_arch = own_archs == "all" || ("," + own_archs + ",").find("," + b.arch + ",") != std::string::npos;
     if (on_card && experts_home && can_lend && cuda_card && own_arch && env_str("LLAMA_MOE_CACHE_BORROW").empty() &&
         env_str("LLAMA_GUPPI_CUDA_BORROW") != "1") {
         env_set("LLAMA_MOE_CACHE_BORROW", "0");
@@ -2336,12 +2421,6 @@ void guppi_plan_load(common_params & p) {
     // 0516: Mistral 5 Nano on Vulkan too (npc, Dec 24, means of 4 runs without and 3 with: 43.1/43.8/43.7 (long 45.9) ->
     // 44.9/45.1/45.7 (48.2) tok/s, reading 717 -> 720, same words). Only the brains card-tested so far;
     // LLAMA_GUPPI_SCRATCH_LEND_ARCHS (comma list, "all" for every brain) widens the list, LLAMA_GUPPI_SCRATCH_LEND=0 is off, =1 asks for it for every brain on any backend
-    bool vk_lend_card = !gpus.empty();
-    for (ggml_backend_dev_t d : gpus) {
-        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
-        vk_lend_card = vk_lend_card && ((reg != nullptr && ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_from_ptr") != nullptr) ||
-                                        env_str("LLAMA_GUPPI_TEST_BACKEND") == "Vulkan"); // tests: rpc stands in
-    }
     const std::string lend_key   = env_str("LLAMA_GUPPI_SCRATCH_LEND");
     const std::string lend_archs = !env_str("LLAMA_GUPPI_SCRATCH_LEND_ARCHS").empty() ? env_str("LLAMA_GUPPI_SCRATCH_LEND_ARCHS") :
                                    "nemochonk,hy_v4_flash";
@@ -3067,34 +3146,16 @@ void guppi_plan_load(common_params & p) {
     // it read 25K at 2170-2188 (2154), each the same words where the chats were the same. In 1 row of 4 the card's use rose
     // 1.5 GB outside our buffers and the live guard cut the step, as it would for a fixed plan
     int64_t n_grow = 0;
-    const bool grow_on = env_str("LLAMA_GUPPI_GROW").empty() ? cuda_card || vk_lend_card : env_on("LLAMA_GUPPI_GROW");
     if (grow_on && env_str("LLAMA_KV_GROW").empty() && expert_cache && !shelf && n < target) {
         const auto on = [](const char * key) { return env_num(key, 0) > 0; };
-        const char * why = turbo ? "Turbo plans the whole chat already" : !pick.rings.empty() ? "it can't be used with KV tiers" :
+        const char * why = turbo && !turbo_home ? "Turbo plans the whole chat already" : !pick.rings.empty() ? "it can't be used with KV tiers" :
             avail.size() != 1 ? "it works with one card" : b.mla ? "this brain keeps another kind of chat memory" :
             p.n_parallel > 1 && !p.kv_unified ? "the slots need one shared chat memory" :
             on("LLAMA_MOE_CACHE_BORROW") ? "not together with borrowed reading" :
-            on("LLAMA_MOE_DRIVE") || on("LLAMA_MOE_RAM_CACHE_MIB") ? "the experts don't all sit in RAM" :
+            !turbo_home && (on("LLAMA_MOE_DRIVE") || on("LLAMA_MOE_RAM_CACHE_MIB")) ? "the experts don't all sit in RAM" :
             on("LLAMA_MOE_CACHE_TAIL") || on("LLAMA_KV_SPLIT") || !env_str("LLAMA_KV_TIERS").empty() ? "a chat memory key set by hand" : nullptr;
-        const double grow_floor = std::min((double) b.exps_bytes, env_num("LLAMA_GUPPI_GROW_CACHE_MIB", (double) (card_total >> 20)/8.0)*1048576.0);
         if (why == nullptr) {
-            const double extra = guesser_mib*1048576.0; // the line doesn't count the guesser; the check below does, at its real size
-            int64_t lo = n, hi = target;
-            while (hi - lo > 1024) {
-                const int64_t mid = round_down((lo + hi)/2, 1024);
-                (guppi_fits(predict(pick, mid), avail, grow_floor + extra) ? lo : hi) = mid;
-            }
-            if (guppi_fits(predict(pick, target), avail, grow_floor + extra)) {
-                lo = target;
-            }
-            for (int tries = 0; tries < 8 && lo > n; ++tries) {
-                const guppi_measure m = guppi_measure_at(p, mp, lo, pick, ub);
-                if (m.ok && m.need.size() == 1 && guppi_fits({ (double) m.need[0] }, avail, grow_floor) && !host_over(m)) {
-                    n_grow = lo;
-                    break;
-                }
-                lo = round_down(lo - std::max<int64_t>(lo/8, 1024), 1024);
-            }
+            n_grow = grow_reach(pick, n, guesser_mib*1048576.0); // the line doesn't count the guesser; the check in there does, at its real size
             if (n_grow < n + 8192) {
                 n_grow = 0;
                 why = "the card has no room for a longer chat";

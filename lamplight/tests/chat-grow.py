@@ -130,6 +130,19 @@ open(FREE, 'w').write('100')
 job(('Nano', 'guard'), nano, [('say', c, 8), ('free', '9000'), ('say', b, 8)], {**GROW, 'LLAMA_LIVE_GUARD': '1', 'LLAMA_LIVE_GUARD_CHAT_STEP': '64', 'LLAMA_LIVE_GUARD_TEST_FREE': FREE})
 job(('Nano', 'no room'), nano, [('say', a, 24), ('say', b, 24), ('say', c, 24)], {**GROW, 'LLAMA_KV_GROW_CACHE_MIN_MIB': '100000'})
 job(('Nano', 'shelf'), nano, [('say', a, 24)], {**GROW, 'LLAMA_MOE_CACHE_BORROW': '1'})
+# 0614: a brain bigger than RAM: every miss comes from the drive or the RAM cache, which go on over a growth
+DRIVE = {'LLAMA_MOE_DRIVE': '1', 'LLAMA_MOE_DRIVE_ALL': '1', 'LLAMA_MOE_DRIVE_MIB': '1'}
+RAM   = {**DRIVE, 'LLAMA_MOE_RAM_CACHE_MIB': '3', 'LLAMA_MOE_RAM_CACHE_CHUNK_MIB': '0.5'}
+FOCUS = {**RAM, 'LLAMA_MOE_FOCUS': '1', 'LLAMA_MOE_FOCUS_LEARN': '256', 'LLAMA_MOE_FOCUS_LOSS': '0', 'LLAMA_MOE_STANDIN': 'score', 'LLAMA_MOE_STANDIN_LOSS': '0'}
+MAP = ['-lm', 'mmap']
+for bn, brain in (('Nano', nano), ('Qwen 4', q4)):
+    job((bn, 'drive whole'), brain, CHAT, DRIVE, MAP)
+    job((bn, 'drive grows'), brain, CHAT, {**GROW, **DRIVE}, MAP)
+    job((bn, 'RAM cache whole'), brain, CHAT, RAM, MAP)
+    job((bn, 'RAM cache grows'), brain, CHAT, {**GROW, **RAM}, MAP)
+    job((bn, 'RAM cache grows, slots in the working memory'), brain, CHAT, {**GROW, **RAM, **LEND}, MAP)
+    job((bn, 'focus whole'), brain, CHAT, FOCUS, MAP)
+    job((bn, 'focus grows'), brain, CHAT, {**GROW, **FOCUS}, MAP)
 with ThreadPoolExecutor(int(os.environ.get('LAMPLIGHT_TEST_JOBS', '4'))) as ex:
     futs = {n: ex.submit(serve, *a, **k) for n, (a, k) in jobs.items()}
     res = {n: f.result() for n, f in futs.items()}
@@ -162,6 +175,15 @@ for bn in ('Nano', 'Qwen 4'):
         check(f'{bn}, {name}: the long prompt did not grow it a step at a time', last[-1:] and last[-1][2] >= 2560 and len(last) <= 2, mv)
     same(bn, 'two grow', 'two whole', 2, alone=(0, 2))
     same(bn, 'saved grows', 'saved whole', 2)
+    same(bn, 'drive grows', 'drive whole', 4)
+    same(bn, 'RAM cache grows', 'RAM cache whole', 4)
+    same(bn, 'RAM cache grows, slots in the working memory', 'RAM cache whole', 4)
+    same(bn, 'focus grows', 'focus whole', 4)
+    for name in ('drive grows', 'RAM cache grows', 'focus grows'):
+        text = res[bn, name][1]
+        check(f'0614: {bn}, {name}: the drive tier was made once and goes on', text.count('drive tier on:') == 1 and text.count('RAM cache on:') == ('drive' not in name) and 'NOT USED' not in text,
+              [l for l in text.splitlines() if 'tier on' in l or 'cache on' in l or 'NOT USED' in l])
+    check(f'0614: {bn}: focus and the stand-ins were on', all('scored stand-ins ON' in res[bn, n][1] and 'llama_moe_focus: ' in res[bn, n][1] for n in ('focus whole', 'focus grows')))
 same('Qwen 4', 'mtp grows', 'mtp whole', 4)
 same('Qwen 4', 'mtp grows, shared working memory', 'mtp whole', 4)
 same('Qwen 4', 'mtp grows, shared in pieces', 'mtp whole', 4)
