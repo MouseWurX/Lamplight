@@ -1934,6 +1934,9 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** how `build_moe_ffn` makes `selection_probs` for each gating function (a new one needs its own bias), the MoE cache's victim pick, and that the counters' graph (measuring or not, stopping or not) is part of graph reuse.
 - **Tests:** `lamplight/tests/moe-focus.py` (`FOCUS_DEV=Vulkan0`, `LT_BIN` for another build); `moe-ram-cache.py`, `moe-drive.py`, `moe-drive-standin.py`, `moe-cache-lfru.py`, `moe-learn.py` for the cache it edits.
 
+### 0613-focus-credits: who did something like expert focus before
+- **What:** notes only. Strata's route tail skip and fading counts (also in Strata-HotRod and Basalt) as similar earlier work of 0527 and 0531; the comparison is in PATCHES.md.
+
 ### 0529-focus-trace: a record of what each count saw
 - **Where:** `src/llama-moe-focus.cpp` `collect` (writes), `after` and `measure` (every batch, every 16 words).
 - **Key:** `LLAMA_MOE_FOCUS_TRACE=<file>` (off, lab). **Words:** no change by itself.
