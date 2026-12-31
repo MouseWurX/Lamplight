@@ -2074,13 +2074,17 @@ void guppi_plan_load(common_params & p) {
         // and the step tuner fell back under strain 8 times in a 28K read (2726-2889 tok/s); q8_0 by hand had no strain,
         // read it at 3391 and wrote 95-109 against 87-106. The words differ from f16's, so it waits for a test on real
         // jobs before it is on. LLAMA_GUPPI_VK_Q8_CHAT_ARCHS (comma list, "all") widens it; a hand-set chat type wins.
+        // Lamplight 0655 guppi-vk-q8-chat-on: on by default now, LLAMA_GUPPI_VK_Q8_CHAT=0 turns it off. q8chat1 (Dec 31,
+        // same PC, 32 Python jobs run against their tests + 12 facts recalled from 25K/100K chats, two runs each): q8_0
+        // passed 22/32 code and 12/12 recall against f16's 21/32 and 12/12, both repeat word for word, long reads
+        // 3389/2500 against 3300/2358 tok/s, writes 105 against 105.
         const std::string q8_archs = env_str("LLAMA_GUPPI_VK_Q8_CHAT_ARCHS").empty() ? std::string("dory2") : env_str("LLAMA_GUPPI_VK_Q8_CHAT_ARCHS");
         const bool q8_arch = q8_archs == "all" || ("," + q8_archs + ",").find("," + b.arch + ",") != std::string::npos;
         if (on_vk && on_card && !experts_home && q8_arch && !floor_f16 && g_kv_by_hand == GGML_TYPE_COUNT &&
-            env_str("LLAMA_GUPPI_VK_Q8_CHAT") == "1") {
+            env_str("LLAMA_GUPPI_VK_Q8_CHAT") != "0") {
             std::stable_partition(fams.begin(), fams.end(), [](const guppi_layout & L) {
                 return L.main == GGML_TYPE_Q8_0 && L.rings.empty(); });
-            const std::string q8_note = "Vulkan, " + b.arch + " whole on the card: the q8_0 chat comes first (0654, LLAMA_GUPPI_VK_Q8_CHAT=1)";
+            const std::string q8_note = "Vulkan, " + b.arch + " whole on the card: the q8_0 chat comes first (0654, LLAMA_GUPPI_VK_Q8_CHAT=0 turns it off)";
             if (std::find(notes.begin(), notes.end(), q8_note) == notes.end()) {
                 notes.push_back(q8_note);
             }
