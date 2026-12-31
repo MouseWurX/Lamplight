@@ -7,7 +7,7 @@ when two changes get in each other's way, which one-change jobs can't.
 | Changes | Rows here | Rows one at a time, same precision |
 |---|---|---|
 | 2 | 8 | 12 |
-| 3 | 8 | 16 |
+| 3 | 8 (16 when all three touch the same thing) | 16 |
 | 4 | 8 to 16 | 20 |
 | 5 to 8 | 16 | 24 to 36 |
 
@@ -51,7 +51,9 @@ log of a row with only this change on, and its first group replaces `$1` in `env
 `args` (off = the way it ships without the change). `backends`/`brains` in a change limit where it runs. `pairs` adds pairs to
 watch. `owner` (the thread to
 send a fix to) and `clue` (a pattern in its error text) are optional. `each` is how many rows each side gets at least (4). `lines` keeps matching server log lines per row.
-`show` (`name`, `find`) puts a value from the server log into the table of rows, beside each row's least free RAM; add `"changes_words": true` when that value changes words by itself (how many expert layers the engine
+`tasks` picks the questions in order: `code`, `explain`, `summary`, `long` (24K tokens; it and `explain` need `text`), or your own from
+`questions`: `{ "big": { "ask": "Say what each file is for.", "text": "big.txt", "letters": 300000 } }` (0646; a read long enough to
+make the chat memory grow, say, and the same question again after it). `show` (`name`, `find`) puts a value from the server log into the table of rows, beside each row's least free RAM; add `"changes_words": true` when that value changes words by itself (how many expert layers the engine
 kept on the card), and rows are compared only where it is equal.
 
     node run.mjs plan spec.json                                      # the rows, nothing started

@@ -666,6 +666,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0642 ported-credits | credits and licence texts for ported code | - | no engine change | - | all | ? (note says nothing) | FLYX, Avalon, Strata, exllamav3 | next only |
 | 0643 window-step | a sliding window with room for borrowed reading steps (`LLAMA_KV_WINDOW_STEP=0` off) | `LLAMA_KV_WINDOW_STEP=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0645 together | several changes in one set of runs (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
+| 0646 together-questions | a shared run can bring its own questions (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
 
 ## Removed patches
 

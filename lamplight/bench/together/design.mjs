@@ -1,4 +1,4 @@
-// design.mjs (Lamplight 0645): which on/off mix of several changes to run, and what each change did. No files, no processes: only the sums.
+// design.mjs (Lamplight 0645, 0646): which on/off mix of several changes to run, and what each change did. No files, no processes: only the sums.
 // A "factor" is one change: { id, touches: ["card","ram","drive",...], words: "same"|"may", not_with: [ids] }.
 // Two changes that touch the same thing may interfere, so their pair is measured on its own ("pairs"). Other pairs are taken as
 // not interfering; the sums look for signs that they do.
@@ -71,7 +71,9 @@ export function plan(factors, { minEach = 4, pairs = [], seed = 645 } = {}) {
   for (; p <= 4; p++) { if (p > k) break; cols = assign(k, p, idx); if (cols) break; }
   if (!cols) throw new Error('no mix keeps the watched pairs apart: split the job (at most 16 rows)');
   const base = [...Array(1 << p).keys()].map(r => cols.map(c => bits(r & c) & 1));
-  const reps = Math.max(1, Math.ceil((2 * minEach) / base.length)), all = [];
+  let reps = Math.max(1, Math.ceil((2 * minEach) / base.length)); const all = [];
+  // 0646: with fewer than 2 rows to spare over what is worked out, the error bars say nothing (3 changes, all 3 pairs watched, 8 rows)
+  while (reps * base.length - 1 - k - idx.size < 2) reps++;
   for (let i = 0; i < reps; i++) all.push(...base);
   const rand = rng(seed); let best = null, bestScore = Infinity;
   const time = all.map((_, i) => i), bend = time.map(t => (t - (all.length - 1) / 2) ** 2);

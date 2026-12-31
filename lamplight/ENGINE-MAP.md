@@ -3560,6 +3560,7 @@ Files under `lamplight/` and `.github/` that no patch section names. None change
 
 - **Files:** `lamplight/bench/together/`: `design.mjs` (`plan` picks the mix and the row order, `effects` the sums, `words`), `hunt.mjs` (`next`: the next row from the saved ones, and the search for what spoiled a row), `run.mjs` (servers, tasks, riders, `summary.md`, `fix/`), `run-together.ps1` (one build on a Windows PC, then `run.mjs`), `nano-example.json`. Test: `lamplight/tests/together.mjs`.
 - **Reads from the engine:** `/health`, `/apply-template`, `/completion` (`timings`), `/v1/chat/completions`. If upstream renames a `timings` field, fix `row` in `run.mjs`.
+- **0646:** `questions` in the spec (`loadSpec`, `row`) and at least 2 spare rows (`plan` in `design.mjs`).
 - **Rebase:** nothing to do.
 
 ### 0542-amd-bench-kit: Lamplight on AMD graphics, ROCm and Vulkan (no engine change; from PR 56)
