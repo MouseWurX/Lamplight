@@ -486,6 +486,8 @@ private:
     llama_context * grow_root();
     size_t   card_work() const; // the card's part of this context's working memory
     void     moe_cache_make(bool ranked_fill);
+    llama_moe_cache::ram_ptr grow_ram; // 0614: while it grows: the drive tier and the RAM cache, between two caches
+    void     moe_cache_drop();         // the cache goes, those two stay in grow_ram
 public:
     // room for n_cells tokens in all chats together; shrink: also get smaller if fewer are enough
     bool     grow_room(uint32_t n_cells, bool shrink);

@@ -1493,6 +1493,14 @@ void llama_context::share_sync() {
     root->share_last = root == this || ctx_listed ? this : nullptr; // a constructor may still throw, and reserves only
 }
 
+// Lamplight 0614: for a cache that is made again at once
+void llama_context::moe_cache_drop() {
+    if (auto ram = moe_cache->ram_take()) {
+        grow_ram = std::move(ram);
+    }
+    moe_cache.reset();
+}
+
 // the expert cache again, at the size cparams.moe_cache_size says now (0072, 0634). Nothing may be using it
 void llama_context::moe_cache_make(bool ranked_fill) {
     if (moe_cache && cparams.moe_cache_borrow && cparams.moe_cache_borrow_real_buft) {
@@ -1502,9 +1510,12 @@ void llama_context::moe_cache_make(bool ranked_fill) {
             }
         }
     }
+    if (moe_cache && (grow_moving || grow_probe)) {
+        moe_cache_drop(); // Lamplight 0614
+    }
     moe_cache.reset();
     moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft,
-            cparams.moe_cache_size, cparams.moe_cache_cpu_share, ranked_fill);
+            cparams.moe_cache_size, cparams.moe_cache_cpu_share, ranked_fill, &grow_ram);
     if (moe_focus) {
         moe_focus->set_cache(moe_cache.get()); // Lamplight 0527
     }
@@ -1521,9 +1532,9 @@ void llama_context::moe_cache_make(bool ranked_fill) {
 // Lamplight 0634 chat-grow (LLAMA_KV_GROW=1, off unless set): a big chat costs room from the first word although it is
 // empty then. With this the chat memory (and its guesser's) is made for LLAMA_KV_GROW_FROM tokens (default 65536), so the
 // expert cache, the reading step and everything planned from them are those of a chat that small, and it is as fast. When
-// the chat needs more, the experts leave the card (they all are in RAM too), the chat's rows are copied card to card into
+// the chat needs more, the experts leave the card (RAM has them too, or since 0614 the drive), the chat's rows are copied card to card into
 // bigger tensors, and the cache is made again in what is left, with the use counts it had and its most used experts.
-// Nothing is read again. The words are those of a chat memory made whole: only where things lie changes.
+// The chat is not read again. The words are those of a chat memory made whole: only where things lie changes.
 
 llama_context * llama_context::grow_root() {
     return ctx_parent != nullptr && ctx_parent->grow_max > 0 ? ctx_parent : this;
@@ -1706,7 +1717,7 @@ bool llama_context::grow_to(uint32_t n) {
     if (moe_focus) {
         moe_focus->set_cache(nullptr);
     }
-    moe_cache.reset();
+    moe_cache_drop();
     size_t scratch = 0;
     for (llama_context * c : family) {
         for (ggml_backend_t b : c->backend_ptrs) {
@@ -1770,7 +1781,7 @@ bool llama_context::grow_to(uint32_t n) {
             if (moe_focus) {
                 moe_focus->set_cache(nullptr);
             }
-            moe_cache.reset();
+            moe_cache_drop();
         }
     }
     const auto cache_room = [&]() {

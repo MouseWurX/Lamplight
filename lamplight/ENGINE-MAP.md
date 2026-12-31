@@ -3671,6 +3671,11 @@ See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 028
 - **Where:** `tools/server/server-guppi.cpp` `grow_on`, beside 0635's block; `cuda_card` and `vk_lend_card` say which backend.
 - **Test:** `lamplight/tests/guppi.py`, the 0638 and 0640 rows.
 
+### 0614-guppi-grow-turbo: the growing chat with Turbo, and beside the drive tier (`LLAMA_GUPPI_GROW_TURBO=1`, off)
+- **Where:** `src/llama-moe-cache.cpp`: `ram_tier` (its `swap` lists every member of 0050 and 0060 that goes along: a new one must be added there), `ram_take`, `ram_put`, `upload_slots_drive` (called by `use_put`), `remake_refuse`; `src/llama-context.cpp`: `moe_cache_drop`, `moe_cache_make`, both resets in `grow_to`, `grow_ram` in the header; `src/llama-moe-focus.cpp` `set_cache` (no cache for a moment). `tools/server/server-guppi.cpp`: `grow_reach`, `turbo_may_grow`, `turbo_home` before and at the end of the chat search; `can_lend`, `cuda_card`, `own_arch` and `vk_lend_card` moved up there; `why` in the 0635 block.
+- **Watch:** the threads of 0050, 0060 and 0608 end in `ram_take` and start again in the next cache; a start fill (0060) under way is not taken up again.
+- **Test:** `lamplight/tests/chat-grow.py` and `lamplight/tests/guppi.py`, the 0614 rows; `moe-ram-cache.py`, `moe-focus.py`, `moe-standin-score.py`.
+
 ### 0639-vk-trim: Vulkan lets go of its scratch before the chat memory changes its size
 
 - **Where:** `ggml/src/ggml-vulkan/ggml-vulkan.cpp` `ggml_backend_vk_trim_pool` (found by `get_proc_address`): retires the captured graphs, then `prealloc_x`, `prealloc_y`, `prealloc_split_k` and both `sync_staging`. Called from `src/llama-context.cpp` `grow_to` beside `ggml_backend_cuda_trim_pool`.

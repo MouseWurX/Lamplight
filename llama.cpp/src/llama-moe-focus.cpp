@@ -299,8 +299,13 @@ llama_moe_focus::~llama_moe_focus() {
 }
 
 void llama_moe_focus::set_cache(llama_moe_cache * c) {
+    if (c == nullptr && cache != nullptr) {
+        cache->set_standin(nullptr); // Lamplight 0614: no cache for a moment, while the chat memory grows
+    }
     cache = c;
-    cache->set_standin(standin.get());
+    if (cache != nullptr) {
+        cache->set_standin(standin.get());
+    }
 }
 
 bool llama_moe_focus::after(int64_t n_tokens, bool measured, bool standin_on) {
