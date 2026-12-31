@@ -165,6 +165,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0488 dory2-lab | imatrix sees every Dory 2.0 matrix and every loop | - | on | - | all | card | Lamplight | next only |
 | 0489 dory2-bench | Dory 2.0 on a rented card (no engine change) | - | no engine change | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0654 guppi-vk-dory2-q8 | off unless LLAMA_GUPPI_VK_Q8_CHAT=1. A brain of the listed kinds (LLAMA_GUPPI_VK_Q8_CHAT_ARCHS, a comma list or all; default dory2) whole... | `LLAMA_GUPPI_VK_Q8_CHAT=1`, `LLAMA_GUPPI_VK_Q8_CHAT_ARCHS`, `LLAMA_GUPPI_KV_FLOOR=f16` | off | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
+| 0655 guppi-vk-q8-chat-on | turns 0654 on by default (LLAMA_GUPPI_VK_Q8_CHAT=0 turns it off); still only Dory 2 by default (LLAMA_GUPPI_VK_Q8_CHAT_ARCHS). Why:... | `LLAMA_GUPPI_VK_Q8_CHAT=0`, `LLAMA_GUPPI_VK_Q8_CHAT_ARCHS` | on | - | Vulkan | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 
 ## Guessing ahead (MTP, drafts, n-gram, trees)
 

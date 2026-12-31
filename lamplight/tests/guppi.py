@@ -977,15 +977,16 @@ try:
         # 0654: with LLAMA_GUPPI_VK_Q8_CHAT=1 a brain of the listed kinds (Dory 2 by default) whole on one Vulkan card takes the q8_0 chat first
         q8on = {**vkd, 'LLAMA_GUPPI_VK_Q8_CHAT': '1', 'LLAMA_GUPPI_VK_Q8_CHAT_ARCHS': 'llama'}
         pq1, _ = plan_at(8_000_000, q8on, model=dense32)
-        pq0, _ = plan_at(8_000_000, {**q8on, 'LLAMA_GUPPI_VK_Q8_CHAT': ''}, model=dense32)
+        pq0, _ = plan_at(8_000_000, {**q8on, 'LLAMA_GUPPI_VK_Q8_CHAT': '0'}, model=dense32)
+        pqd, _ = plan_at(8_000_000, {**q8on, 'LLAMA_GUPPI_VK_Q8_CHAT': ''}, model=dense32)
         pqa, _ = plan_at(8_000_000, {**q8on, 'LLAMA_GUPPI_VK_Q8_CHAT_ARCHS': ''}, model=dense32)
         pqc, _ = plan_at(8_000_000, {**q8on, 'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}, model=dense32)
         pqh, _ = plan_at(8_000_000, q8on, ('-np', '1', '-ctk', 'f16', '-ctv', 'f16'), model=dense32)
         q8n = lambda pl: any('(0654' in x for x in pl.get('notes', []))
-        check('0654: LLAMA_GUPPI_VK_Q8_CHAT=1 gives the listed brain on Vulkan the q8_0 chat with a note; off by default, only listed brains (dory2), not on CUDA, a hand-set type wins',
-              pq1.get('cache_type') == 'q8_0' and q8n(pq1) and pq0.get('cache_type') == 'f16' and not q8n(pq0) and pqa.get('cache_type') == 'f16' and
+        check('0654/0655: the listed brain on Vulkan gets the q8_0 chat with a note, on by default (0655), LLAMA_GUPPI_VK_Q8_CHAT=0 off, only listed brains (dory2), not on CUDA, a hand-set type wins',
+              pq1.get('cache_type') == 'q8_0' and q8n(pq1) and pqd.get('cache_type') == 'q8_0' and q8n(pqd) and pq0.get('cache_type') == 'f16' and not q8n(pq0) and pqa.get('cache_type') == 'f16' and
               pqc.get('cache_type') == 'f16' and not q8n(pqc) and pqh.get('cache_type') == 'f16' and not q8n(pqh),
-              [(x.get('cache_type'), x.get('n_ctx'), x.get('notes')) for x in (pq1, pq0, pqa, pqc, pqh)])
+              [(x.get('cache_type'), x.get('n_ctx'), x.get('notes')) for x in (pq1, pqd, pq0, pqa, pqc, pqh)])
         tight_at = None
         for kib in range(2_200_000, 2_100_000, -2_000):
             pt, _ = plan_at(kib, vkd, gs, model=dense)
