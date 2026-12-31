@@ -3649,7 +3649,7 @@ See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 028
 - **On a rebase:** the memory classes' constructors, `state_read_sinfo` in the KV cache, and where `decode` calls `sched_reserve`.
 - **Test:** `lamplight/tests/chat-grow.py`.
 
-### 0635-guppi-grow: GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW`, on by itself on CUDA)
+### 0635-guppi-grow: GUPPI plans the biggest chat the card can grow to (`LLAMA_GUPPI_GROW`, on by itself on CUDA and Vulkan)
 
 - **Where:** `tools/server/server-guppi.cpp`, just before the plan's numbers are written (`n_grow`), after everything that sets an environment key, so it sees borrowing and the drive tier. `guppi_measure_at` checks the size found on the straight line. Sets `LLAMA_KV_GROW`, `LLAMA_KV_GROW_FROM`, `LLAMA_KV_GROW_CACHE_MIN_MIB`, `p.n_ctx` and `p.fit_params_min_ctx`.
 - **Test:** `lamplight/tests/guppi.py`, the 0635 rows.
@@ -3665,10 +3665,10 @@ See PATCHES.md, "Removed patches": 0142, 0194, 0224, 0227, 0229, 0277, 0280, 028
 - **Where:** `src/llama-context.cpp` `grow_to` (the measuring pass with `least_size()`; `share_failed` cleared; `live_guard->remade()`), `sched_reserve` (`grow_probe` ends it after 0072's measuring, `grow_probed` is the figure); `src/llama-live-guard.h` `remade`.
 - **Test:** `lamplight/tests/chat-grow.py`, the 0637 rows.
 
-### 0638-guppi-grow-on: the growing chat is GUPPI's plan on CUDA (`LLAMA_GUPPI_GROW=0` off)
+### 0638-guppi-grow-on, 0640-guppi-grow-vk: the growing chat is GUPPI's plan on CUDA and Vulkan (`LLAMA_GUPPI_GROW=0` off)
 
-- **Where:** `tools/server/server-guppi.cpp` `grow_on`, beside 0635's block; `cuda_card` says which backend.
-- **Test:** `lamplight/tests/guppi.py`, the 0638 rows.
+- **Where:** `tools/server/server-guppi.cpp` `grow_on`, beside 0635's block; `cuda_card` and `vk_lend_card` say which backend.
+- **Test:** `lamplight/tests/guppi.py`, the 0638 and 0640 rows.
 
 ### 0639-vk-trim: Vulkan lets go of its scratch before the chat memory changes its size
 

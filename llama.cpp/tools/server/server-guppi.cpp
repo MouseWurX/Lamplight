@@ -3057,10 +3057,13 @@ void guppi_plan_load(common_params & p) {
     // which left the cache less room from the start.
     // Lamplight 0638: on by itself on CUDA. Desktop 5070 Ti 16 GB, Dec 29, Qwen 4 35B GSQ-RCO with its MTP head: a short chat
     // wrote 185-199 tok/s and read 3540-3590 as with the fixed 64K plan (186-200, the same), the same words; 64K -> 128K took
-    // 0.65 s and nothing was read again. Vulkan was as fast while the chat was short but slower once it had grown (0636, 0637
-    // are for that, not card-tested yet), so there it waits for LLAMA_GUPPI_GROW=1. LLAMA_GUPPI_GROW=0 turns it off
+    // 0.65 s and nothing was read again. LLAMA_GUPPI_GROW=0 turns it off
+    // Lamplight 0640: and on Vulkan. Same desktop and brain, Dec 30, with 0636-0639: a short chat wrote 150-151 tok/s and read
+    // 2011-2037 (fixed 64K plan 149-150, 2017-2046), grown to 128K it read 92K at 1578-1584 (a plain 128K chat 1572), small again
+    // it read 25K at 2170-2188 (2154), each the same words where the chats were the same. In 1 row of 4 the card's use rose
+    // 1.5 GB outside our buffers and the live guard cut the step, as it would for a fixed plan
     int64_t n_grow = 0;
-    const bool grow_on = env_str("LLAMA_GUPPI_GROW").empty() ? cuda_card : env_on("LLAMA_GUPPI_GROW");
+    const bool grow_on = env_str("LLAMA_GUPPI_GROW").empty() ? cuda_card || vk_lend_card : env_on("LLAMA_GUPPI_GROW");
     if (grow_on && env_str("LLAMA_KV_GROW").empty() && expert_cache && !shelf && n < target) {
         const auto on = [](const char * key) { return env_num(key, 0) > 0; };
         const char * why = turbo ? "Turbo plans the whole chat already" : !pick.rings.empty() ? "it can't be used with KV tiers" :
