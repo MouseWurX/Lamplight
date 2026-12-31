@@ -1343,6 +1343,9 @@ struct llm_graph_context {
     // common
     //
 
+    // Lamplight 0615/0616: notes that the graph has this place, and says whether build_cvec would change anything here
+    bool cvec_at(int il) const;
+
     ggml_tensor * build_cvec(
              ggml_tensor * cur,
                      int   il) const;

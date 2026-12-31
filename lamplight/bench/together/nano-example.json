@@ -1,0 +1,15 @@
+{
+  "name": "Mistral 5 Nano: look-ahead, word table on the file map, MTP guesses",
+  "backends": ["cuda", "vk"],
+  "brains": { "nano": { "name": "Mistral 5 Nano 95B WICK-2-R", "path": "C:\\models\\NemoChonk-Nano-95B-A7B-Preview-WICK-2-R-IQ2_XXS.gguf", "bytes": 29827428320 } },
+  "base": { "args": ["-np", "1", "-lv", "4"] },
+  "tasks": ["code", "explain", "summary"],
+  "text": "long.txt",
+  "lines": "RAM is tight|the word table \\(|file map|NOT USED",
+  "changes": [
+    { "id": "ahead", "what": "0606, sends the next layer's experts ahead", "touches": ["card", "ram"], "words": "same", "backends": ["cuda"], "off": { "env": { "LLAMA_GUPPI_LOOKAHEAD": "0" } } },
+    { "id": "map", "what": "0623, the word table reads from the file map when RAM is tight", "touches": ["ram", "drive"], "words": "same", "off": { "env": { "LLAMA_GUPPI_EMBD_MAP": "0" } } },
+    { "id": "mtp", "what": "0618, guesses with the MTP head", "touches": ["card", "ram", "drive"], "words": "same", "on": { "args": ["--spec-type", "draft-mtp", "--spec-draft-model", "C:\\models\\mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf"] } }
+  ],
+  "riders": []
+}

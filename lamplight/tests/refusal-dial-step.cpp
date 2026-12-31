@@ -20,6 +20,7 @@
 
 static std::map<std::string, std::vector<float>> g_seen;
 static std::string g_lname;
+static int64_t g_embd = 0;
 
 static bool want(const char * name) {
     if (strcmp(name, "model.input_embed") == 0) {
@@ -37,6 +38,19 @@ static bool cb_eval(struct ggml_tensor * t, bool ask, void *) {
     if (want(t->name) && t->type == GGML_TYPE_F32) {
         std::vector<float> v(ggml_nelements(t));
         ggml_backend_tensor_get(t, v.data(), 0, v.size() * sizeof(float));
+        // Lamplight 0615: Mistral 5 Nano keeps its streams first, [n_stream, n_embd*T]: turn them to rows of n_embd
+        if (t->ne[0] != g_embd && t->ne[1] % g_embd == 0) {
+            const int64_t hc = t->ne[0], rows = t->ne[1] / g_embd;
+            std::vector<float> w(v.size());
+            for (int64_t r = 0; r < rows; r++) {
+                for (int64_t j = 0; j < g_embd; j++) {
+                    for (int64_t h = 0; h < hc; h++) {
+                        w[(r*hc + h)*g_embd + j] = v[(r*g_embd + j)*hc + h];
+                    }
+                }
+            }
+            v = std::move(w);
+        }
         g_seen[t->name] = std::move(v);
     }
     return true;
@@ -82,6 +96,7 @@ int main(int argc, char ** argv) {
 
     const int n_layer = llama_model_n_layer(model);
     const int n_embd  = llama_model_n_embd(model);
+    g_embd = n_embd;
     const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
     const size_t n_place = (size_t) n_layer + 2;
     printf("n_layer %d, n_embd %d\n", n_layer, n_embd);

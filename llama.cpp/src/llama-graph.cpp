@@ -2525,11 +2525,15 @@ void llm_graph_context::build_trace_neurons(ggml_tensor * x, int il) const {
     }
 }
 
-
+bool llm_graph_context::cvec_at(int il) const {
+    cvec->graph_place_note(il);
+    return cvec->active(il);
+}
 
 ggml_tensor * llm_graph_context::build_cvec(
          ggml_tensor * cur,
                  int   il) const {
+    cvec->graph_place_note(il); // Lamplight 0616
     // Lamplight 0440 refusal-gate-threshold: which tokens the rows at this place belong to (per = rows for each
     // token; outs = the output tokens only), so the gate's lean can be counted and, with 0449, masked per token
     const int64_t rows = cur->ne[0] > 0 ? ggml_nelements(cur) / cur->ne[0] : 0;

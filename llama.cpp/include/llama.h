@@ -769,11 +769,19 @@ extern "C" {
                          int32_t   il_start,
                          int32_t   il_end);
 
+    // Lamplight 0616 cvec-refuse: can a control vector (places 2 .. n_layer: layers 1 .. n_layer - 1) or the refusal dial
+    // below (places as there) act at this place of the context? False at every place for a model type whose graph never
+    // passes its stream through build_cvec: setting either there changes nothing.
+    LLAMA_API bool llama_adapter_cvec_has_place(
+            struct llama_context * ctx,
+                         int32_t   place);
+
     // Lamplight 0329 refusal-dial: a gated projection along one direction per place, without reloading the model.
     // dirs holds n_place x n_embd floats and scales n_place floats. Place 0 is after the word lookup, place 1 + il
     // after layer il (il = n_layer is the MTP layer, in an MTP context). At each place with scale s != 0, with r the
     // unit direction and c = x.r for each row x: if c > 0 (or always, when gated is false) x -= s * c * r.
-    // Every call replaces the whole dial; dirs = NULL turns it off. Only archs whose graph calls build_cvec use it.
+    // Every call replaces the whole dial; dirs = NULL turns it off. Only archs whose graph calls build_cvec use it
+    // (ask llama_adapter_cvec_has_place).
     LLAMA_API int32_t llama_set_adapter_cvec_gate(
             struct llama_context * ctx,
                      const float * dirs,
