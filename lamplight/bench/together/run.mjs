@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// run.mjs (Lamplight 0645): tests several changes in one set of runs, and lets another project's questions ride along.
+// run.mjs (Lamplight 0645, 0646): tests several changes in one set of runs, and lets another project's questions ride along.
 //   node run.mjs plan <spec.json>                              the rows it would run, nothing started
 //   node run.mjs run  <spec.json> <outDir> [cuda=<server>] [vk=<server>]
 //   node run.mjs sums <spec.json> <outDir>                     the summary again from saved rows
@@ -21,7 +21,11 @@ export function loadSpec(file) {
   for (const k of ['name', 'brains', 'backends', 'changes']) if (!s[k]) throw new Error(`the spec has no "${k}"`);
   for (const b of s.backends) if (!DEV[b]) throw new Error(`backend "${b}" is not cuda or vk`);
   s.base ||= {}; s.tasks ||= ['code', 'explain', 'summary']; s.each ||= 4; s.riders ||= [];
-  const known = ['code', 'explain', 'summary', 'long'];
+  const known = ['code', 'explain', 'summary', 'long', ...Object.keys(s.questions || {})];
+  for (const [k, q] of Object.entries(s.questions || {})) { // 0646: the job's own questions
+    if (!/^[a-z0-9]+$/.test(k) || ['warm', 'code', 'explain', 'summary', 'long'].includes(k) || !q.ask) throw new Error(`question "${k}" needs "ask", and a name of small letters and digits that isn't taken`);
+    if (q.text) { q.text = at(q.text); if (!fs.existsSync(q.text)) throw new Error(`question "${k}": no file ${path.basename(q.text)}`); }
+  }
   for (const t of s.tasks) if (!known.includes(t)) throw new Error(`task "${t}" is not one of ${known.join(', ')}`);
   if (s.tasks.some(t => t === 'explain' || t === 'long')) { if (!s.text) throw new Error('"explain" and "long" need "text", a text file of 95,000 letters or more'); s.text = at(s.text); }
   for (const r of s.riders) {
@@ -96,6 +100,7 @@ async function row(s, out, exe, { tag, b, m, changes, levels, tasks, kind, count
     const Q = { warm: 'Say hello and name three colours.', code: 'Write a Python function that parses an ISO 8601 date string without using datetime, with tests.',
       explain: 'Here is part of a C++ source file. Explain in detail, part by part, what it does.\n\n' + text.slice(0, 14000), summary: 'Summarize the history of the printing press in Europe in about 200 words.',
       long: 'Here is part of a C++ source file. List what its functions are for.\n\n' + text.slice(0, 95000) };
+    for (const [k, q] of Object.entries(s.questions || {})) Q[k] = q.ask + (q.text ? '\n\n' + fs.readFileSync(q.text, 'utf8').slice(0, q.letters || undefined) : '');
     for (const name of ['warm', ...tasks]) {
       const t = await call(port, 'POST', '/apply-template', { messages: [{ role: 'user', content: Q[name] }], chat_template_kwargs: { enable_thinking: false } });
       const r = await call(port, 'POST', '/completion', { prompt: t.prompt, n_predict: name === 'warm' ? 64 : (s.write || 512), temperature: 0, top_k: 1, seed: 42, cache_prompt: false, stream: false });

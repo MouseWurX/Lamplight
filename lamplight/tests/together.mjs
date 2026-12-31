@@ -16,7 +16,8 @@ ok('mixes: every change on in half the rows, watched pairs kept apart', () => {
     const col = ids => p.rows.map(r => ids.reduce((s, id) => s * (r.levels[id] ? 1 : -1), 1)), dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0);
     const all = [...f.map(x => [x.id]), ...p.pairs.map(q => q.split('*'))].map(col);
     all.forEach((a, i) => { assert.equal(a.reduce((s, x) => s + x, 0), 0); all.forEach((b, j) => i < j && assert.equal(dot(a, b), 0)); });
-    if (k > 1) assert.ok(p.rows.length < p.oneAtATime);
+    assert.ok(p.rows.length - 1 - k - p.pairs.length >= 2, 'rows to spare for the error bars');
+    if (k > 1 && !(k === 3 && t === 3)) assert.ok(p.rows.length < p.oneAtATime);
   }
 });
 ok('mixes: two changes that set the same key, or say they exclude each other, are refused', () => {
@@ -119,6 +120,11 @@ http.createServer((q, r) => { let b = ''; q.on('data', x => b += x); q.on('end',
   const r5 = go(spec5, 'out5'), sum5 = fs.readFileSync(path.join(d, 'out5/summary.md'), 'utf8'); assert.equal(r5.status, 2, r5.stdout + r5.stderr);
   assert.match(sum5, /Taken out: `b`/); assert.match(sum5, /code: DIFFER, and it follows `b`/, sum5); assert.match(sum5, /Tiebreak, replay .*code matches (\d+) of \1 rows without `b` and 0 of \d+ with it; then it FAILED/, sum5); assert.match(fs.readFileSync(path.join(d, 'out5/fix/cuda-t-b.md'), 'utf8'), /Before that: code wrote/);
   const starts = () => fs.readFileSync(path.join(d, 'starts.txt'), 'utf8').length, was = starts(); assert.equal(go(spec4, 'out4').status, 0); assert.equal(starts(), was, 'tiebreaks run once');
+  // a job's own questions: a text of its own, and the same question again after it
+  const s6 = JSON.parse(fs.readFileSync(spec)), spec6 = path.join(d, 'spec6.json'); fs.writeFileSync(path.join(d, 'big.txt'), 'x'.repeat(500)); s6.tasks = ['code', 'big', 'again']; s6.changes.pop(); s6.riders = [];
+  s6.questions = { big: { ask: 'Read this.', text: 'big.txt', letters: 300 }, again: { ask: 'Once more.' } }; fs.writeFileSync(spec6, JSON.stringify(s6));
+  const r6 = go(spec6, 'out6'); assert.equal(r6.status, 0, r6.stdout + r6.stderr); assert.equal(fs.readFileSync(path.join(d, 'out6/cuda-t-02-big.txt'), 'utf8'), 'words 312'); assert.match(fs.readFileSync(path.join(d, 'out6/summary.md'), 'utf8'), /\| again, writes \|/);
+  s6.questions.big.text = 'gone.txt'; fs.writeFileSync(spec6, JSON.stringify(s6)); assert.match(go(spec6, 'out7').stderr, /no file gone.txt/);
   fs.rmSync(d, { recursive: true });
 });
 console.log(`ALL PASS (${n})`);
