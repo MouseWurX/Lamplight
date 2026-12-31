@@ -410,7 +410,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0541 guppi-focus-vulkan | on with Turbo on Vulkan cards too (LLAMA_GUPPI_FOCUS=0 off), as 0532 on CUDA. Card run (npc focus4, Dec 25, the same test as focus3 on... | `LLAMA_GUPPI_FOCUS=0` | off (its key turns it on) | - | Vulkan | card | Lamplight | next only |
 | 0610 guppi-standin | GUPPI turns 0608 on with Turbo and expert focus | `LLAMA_GUPPI_STANDIN=1` | off | - | all | not on a card yet | Lamplight | next only |
 | 0612 guppi-standin-alone | with 0610, stand-ins take the place of expert focus's stops; 0608's limit is 0.5% | `LLAMA_GUPPI_STANDIN=1` | off (with 0610) | - | all | not on a card yet | Lamplight | next only |
-| 0614 guppi-grow-turbo | with Turbo too the chat starts small and grows into the expert cache; a chat can grow beside the drive tier and the RAM cache | `LLAMA_GUPPI_GROW_TURBO=0` | on with GUPPI and Turbo on CUDA, on request on Vulkan | - | CUDA, Vulkan | card (CUDA) | Lamplight | next only |
+| 0614 guppi-grow-turbo | with Turbo too the chat starts small and grows into the expert cache; a chat can grow beside the drive tier and the RAM cache | `LLAMA_GUPPI_GROW_TURBO=0` | on with GUPPI and Turbo | - | CUDA, Vulkan | card | Lamplight | next only |
 | 0547 guppi-drive-cpu-share | no processor share of the misses beside the drive tier | `LLAMA_GUPPI_DRIVE_CPU_SHARE=1`, `--moe-cache-cpu-share` | on request (route, request field or flag) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
 | 0557 guppi-repeat | on by GUPPI since 0559. GUPPI puts the repeat guesser (0556) beside Qwen 4's MTP head, and lets the delta-net memory go back by replay... | `LLAMA_RS_REPLAY=1` | off (its key turns it on) | - | all | ? (note says nothing) | Lamplight | next only |
 | 0559 guppi-repeat-on | on with GUPPI for Qwen 4 when MTP guesses; LLAMA_GUPPI_REPEAT=0 turns the repeat guesser off. Card-tested on the 5070 Ti with Qwen 4 35B... | `LLAMA_GUPPI_REPEAT=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | next only |
@@ -667,6 +667,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0643 window-step | a sliding window with room for borrowed reading steps (`LLAMA_KV_WINDOW_STEP=0` off) | `LLAMA_KV_WINDOW_STEP=0` | off (its key turns it on) | - | all | card (partly; note says some is unmeasured) | Lamplight | not in a commit (notes only) |
 | 0645 together | several changes in one set of runs (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0646 together-questions | a shared run can bring its own questions (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
+| 0656 guppi-grow-turbo-vk | Turbo's growing chat is GUPPI's plan on Vulkan too (`LLAMA_GUPPI_GROW_TURBO=0` off) | `LLAMA_GUPPI_GROW_TURBO=0` | on with GUPPI and Turbo | - | Vulkan | card (Vulkan) | Lamplight | next only |
 
 ## Removed patches
 
