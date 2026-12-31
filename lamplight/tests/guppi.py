@@ -32,7 +32,7 @@
 #   (0587) Vulkan multiplies IQ2, IQ3 and IQ4_NL weights with 8-bit activations (LLAMA_GUPPI_VK_Q8=0 off);
 #   (0361) a dense brain that doesn't fit beside it sends the reader to RAM (LLAMA_GUPPI_MMPROJ_RAM=0 off);
 #   heat: a hot reading or throttled writing rests between steps (half speed, then a fifth), same words; cools back;
-#   (0614) with Turbo and LLAMA_GUPPI_GROW_TURBO=1 the chat starts at its floor too and grows about as far as before;
+#   (0614) with Turbo and LLAMA_GUPPI_GROW_TURBO=1, by itself on CUDA, the chat starts at its floor too and grows about as far as before;
 #   (0635, 0638) LLAMA_GUPPI_GROW=1, by itself on CUDA and (0640) Vulkan: the chat starts at its floor and grows into the expert cache, else the same plan;
 #   game (LLAMA_GUPPI_GAME=1): the card's free memory falling mid-reply moves the brain off the card while the reply
 #     goes on; the reply has every word and the same words as a reply that never moved; the card coming back moves it
@@ -352,7 +352,7 @@ try:
     check('0638: on CUDA it is on by itself', pl4.get('n_ctx', 0) >= pl4.get('chat_start', 0) + 8192 and any('LLAMA_KV_GROW=1' in n for n in gnote(pl4)) and 'starts with room for' in t4, pl4)
     check('0640: and on Vulkan', pl6.get('n_ctx', 0) >= pl6.get('chat_start', 0) + 8192 and any('LLAMA_KV_GROW=1' in n for n in gnote(pl6)) and 'starts with room for' in t6, pl6)
     check('0638: LLAMA_GUPPI_GROW=0 keeps the fixed plan there', pl5.get('n_ctx') == pl5.get('chat_start') == pl4.get('chat_start') and not gnote(pl5), pl5)
-    # ---- 0614: with Turbo too, off unless LLAMA_GUPPI_GROW_TURBO=1: the chat starts at the floor and grows about as far as Turbo's own plan ----
+    # ---- 0614: with Turbo too, by itself on CUDA, elsewhere with LLAMA_GUPPI_GROW_TURBO=1: the chat starts at the floor and grows about as far as Turbo's own plan ----
     TU = {'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_GROW': '1'}
     GT = {**TU, 'LLAMA_GUPPI_GROW_TURBO': '1'}
     DT = {'LLAMA_GUPPI_STATIC_EXPS': '0', 'LLAMA_GUPPI_TEST_RAM_AVAIL_MIB': '60', 'LLAMA_MOE_DRIVE_ALL': '1', 'LLAMA_GUPPI_RAM_FREE_MIB': '0'}
@@ -362,13 +362,17 @@ try:
     pt3, st3, ot3, tt3 = grow_run(18344, {**GT, 'LLAMA_MOE_CACHE_BORROW': '1'}, long=False)
     pt4, st4, ot4, tt4 = grow_run(18345, {**TU, 'LLAMA_MOE_CACHE_BORROW': '1'}, long=False)
     pt5, st5, ot5, tt5 = grow_run(18346, {**GT, **DT, 'LLAMA_GUPPI_TURBO': '0'}, long=False)
+    pt6, st6, ot6, tt6 = grow_run(18347, {'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_TEST_BACKEND': 'CUDA'}, long=False)
+    pt7, st7, ot7, tt7 = grow_run(18348, {'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_TEST_BACKEND': 'CUDA', 'LLAMA_GUPPI_GROW_TURBO': '0'}, long=False)
+    pt8, st8, ot8, tt8 = grow_run(18349, {'LLAMA_GUPPI_TURBO': '1', 'LLAMA_GUPPI_TEST_BACKEND': 'Vulkan'}, long=False)
     tnote = lambda pl: [n for n in pl.get('notes', []) if 'GROW' in n]
     for name, pl in (('Turbo', pt0), ('grows', pt1), ('grows, drive tier', pt2)): print('  0614:', name, pl.get('chat_start'), 'to', pl.get('n_ctx'), pl.get('chat_memory'), tnote(pl))
-    check('0614: off by default, Turbo plans its whole chat', pt0.get('chat_start') == pt0.get('n_ctx') > 4096 and any('already' in n for n in tnote(pt0)) and 'the chat memory starts' not in tt0, pt0)
+    check('0614: off by default but on CUDA, Turbo plans its whole chat', pt0.get('chat_start') == pt0.get('n_ctx') > 4096 and any('already' in n for n in tnote(pt0)) and 'the chat memory starts' not in tt0, pt0)
     check('0614: with the key it starts at the floor, without tiers, and reaches about as far', pt1.get('chat_start') == 4096 and not pt1.get('kv_tiers') and pt1.get('n_ctx', 0)*10 >= pt0.get('n_ctx', 1)*9, (pt0, pt1))
     check('0614: the engine starts there and grows for a longer chat', 'starts with room for 4096 tokens' in tt1 and 'grew from 4096 to' in tt1 and len(ot1[1] or []) == 16, (ot1, tt1[-1500:]))
     check('0614: and with the drive tier, which goes on', 'LLAMA_KV_GROW NOT USED' not in tt2 and 'drive tier on' in tt2 and 'grew from 4096 to' in tt2 and len(ot2[1] or []) == 16, (pt2, ot2, tt2[-1500:]))
     check('0614: with borrowed reading the plan is as without the key', pt3.get('n_ctx') == pt4.get('n_ctx') == pt3.get('chat_start') and pt3.get('chat_memory') == pt4.get('chat_memory'), (pt3, pt4))
+    check('0614: on CUDA it is on by itself, LLAMA_GUPPI_GROW_TURBO=0 keeps the whole plan, and so does Vulkan', pt6.get('chat_start') == 4096 < pt6.get('n_ctx', 0) and pt7.get('chat_start') == pt7.get('n_ctx') > 4096 and pt8.get('chat_start') == pt8.get('n_ctx') > 4096, (pt6, pt7, pt8))
     check('0614: without Turbo the key does nothing beside the drive tier', pt5.get('n_ctx') == pt5.get('chat_start') and any("don't all sit in RAM" in n for n in tnote(pt5)), pt5)
     if small_at:
         p, log = serve(18304, {**G, 'LLAMA_GUPPI_TEST_CARD_KIB': str(int(small_at[0]))}, ['-np', '1'])

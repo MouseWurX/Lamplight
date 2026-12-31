@@ -2056,11 +2056,11 @@ void guppi_plan_load(common_params & p) {
         }
         return 0;
     };
-    // Lamplight 0614 guppi-grow-turbo, off unless LLAMA_GUPPI_GROW_TURBO=1: Turbo planned the most chat it can hold and took
+    // Lamplight 0614 guppi-grow-turbo, on by itself on CUDA (LLAMA_GUPPI_GROW_TURBO=0 off), elsewhere with the key at 1: Turbo planned the most chat it can hold and took
     // the room for it from the expert cache at the first word (npc, Dec 30, Mistral 5 Nano WICK-2-R on a 5070 Ti 16 GB: a
-    // 248832-token chat, working memory 5100 MiB for 1984, cache 4064 MiB for 7106). With the key it starts at the chat
+    // 248832-token chat, working memory 5100 MiB for 1984, cache 4064 MiB for 7106). Now it starts at the chat
     // floor like plain does and grows (0634), but only where that reaches about as far as Turbo's own plan would
-    const bool grow_turbo = env_on("LLAMA_GUPPI_GROW_TURBO");
+    const bool grow_turbo = env_str("LLAMA_GUPPI_GROW_TURBO").empty() ? cuda_card : env_on("LLAMA_GUPPI_GROW_TURBO"); // npc, Dec 31: 32 -> 46 tok/s
     const bool will_borrow = env_str("LLAMA_MOE_CACHE_BORROW").empty() ? can_lend && !(cuda_card && own_arch && env_str("LLAMA_GUPPI_CUDA_BORROW") != "1") &&
                                  env_str("LLAMA_GUPPI_STEP_TUNE") != "0" && !step_by_hand : env_num("LLAMA_MOE_CACHE_BORROW", 0) > 0;
     const bool turbo_may_grow = turbo && grow_turbo && grow_on && on_card && expert_cache && !shelf && avail.size() == 1 && !b.mla && !will_borrow &&
@@ -2257,12 +2257,12 @@ void guppi_plan_load(common_params & p) {
                     want        = chat_floor;
                     cache_floor = cache_floor0;
                     notes.push_back("Turbo's chat starts at " + std::to_string(n) + " tokens and grows, so the room for the rest of it (about " +
-                                    std::to_string(reach) + ") is expert cache until then (0614, LLAMA_GUPPI_GROW_TURBO=1)");
+                                    std::to_string(reach) + ") is expert cache until then (0614, LLAMA_GUPPI_GROW_TURBO=0 off)");
                     break;
                 }
             }
             if (!turbo_home) {
-                notes.push_back("LLAMA_GUPPI_GROW_TURBO=1 not used: no chat memory without tiers grows as far as Turbo's own plan (about " + std::to_string(reach) + " tokens)");
+                notes.push_back("Turbo's chat doesn't start small (0614, LLAMA_GUPPI_GROW_TURBO): no chat memory without tiers grows as far as Turbo's own plan (about " + std::to_string(reach) + " tokens)");
             }
         }
     }
