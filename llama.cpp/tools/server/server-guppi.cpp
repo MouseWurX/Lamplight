@@ -2804,33 +2804,36 @@ void guppi_plan_load(common_params & p) {
         // and (0541) Vulkan cards (npc focus3 and focus4, Mistral Nano 5: writes 15-62% and 12-64% faster, eight jobs
         // still right); elsewhere it needs
         // LLAMA_GUPPI_FOCUS=1 until a card run there. A hand-set LLAMA_MOE_FOCUS stays as set.
-        bool focus = env_on("LLAMA_GUPPI_FOCUS");
-        if (turbo && env_str("LLAMA_GUPPI_FOCUS").empty()) {
-            const std::string test = env_str("LLAMA_GUPPI_TEST_BACKEND");
-            focus = test == "CUDA" || test == "Vulkan";
-            for (ggml_backend_dev_t dev : gpus) {
-                ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
-                const std::string name = reg != nullptr ? ggml_backend_reg_name(reg) : "";
-                focus = focus || name == "CUDA" || name == "Vulkan"; // Lamplight 0541: Vulkan too
-            }
+        const std::string test_card = env_str("LLAMA_GUPPI_TEST_BACKEND");
+        bool tried_card = test_card == "CUDA" || test_card == "Vulkan";
+        for (ggml_backend_dev_t dev : gpus) {
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+            const std::string name = reg != nullptr ? ggml_backend_reg_name(reg) : "";
+            tried_card = tried_card || name == "CUDA" || name == "Vulkan"; // Lamplight 0541: Vulkan too
         }
+        const bool focus = env_str("LLAMA_GUPPI_FOCUS").empty() ? turbo && tried_card : env_on("LLAMA_GUPPI_FOCUS");
         if (focus && env_str("LLAMA_MOE_FOCUS").empty() && on_card && env_str("LLAMA_MOE_DRIVE") == "1") {
             if (turbo) {
                 env_set("LLAMA_MOE_FOCUS", "1");
-                notes.push_back("LLAMA_MOE_FOCUS=1: the experts that carry the answers get the card and RAM once it has learned which, and the "
-                                "least important ones are no longer read from the drive (Turbo; LLAMA_GUPPI_FOCUS=0 off)");
+                notes.push_back("LLAMA_MOE_FOCUS=1: the experts that carry the answers get the card and RAM once it has learned which, and, unless "
+                                "stand-ins play them, the least important ones are no longer read from the drive (Turbo; LLAMA_GUPPI_FOCUS=0 off)");
             } else {
                 notes.push_back("LLAMA_GUPPI_FOCUS=1 does nothing without Turbo (LLAMA_GUPPI_TURBO=1): it changes the words");
             }
         }
         // Lamplight 0610: with expert focus on, an expert that can't be loaded in time is played by a loaded one where little
-        // is lost (0608). It takes no room of the plan's: about n_expert^2 x 16 bytes of RAM a layer. LLAMA_GUPPI_STANDIN=1
-        // because it writes slower than focus's stops, for smaller changes. A hand-set LLAMA_MOE_STANDIN stays as set.
-        if (env_on("LLAMA_GUPPI_STANDIN") && env_str("LLAMA_MOE_STANDIN").empty()) {
+        // is lost (0608). It takes no room of the plan's: about n_expert^2 x 16 bytes of RAM a layer. Lamplight 0667: on by
+        // itself with Turbo on CUDA and Vulkan cards, by the owner's pick (Dec 31): it writes slower than focus's stops (36 tok/s
+        // for 46; plain 29-30) and changes the answers less. LLAMA_GUPPI_STANDIN=0 goes back to the stops, and so does a
+        // hand-set LLAMA_MOE_FOCUS_LOSS; =1 asks for it on other cards. A hand-set LLAMA_MOE_STANDIN stays as set.
+        const bool standin_by_hand = env_on("LLAMA_GUPPI_STANDIN");
+        const bool standin = standin_by_hand || (env_str("LLAMA_GUPPI_STANDIN").empty() && turbo && tried_card && on_card &&
+                             env_str("LLAMA_MOE_FOCUS") == "1" && env_str("LLAMA_MOE_DRIVE") == "1" && env_str("LLAMA_MOE_FOCUS_LOSS").empty());
+        if (standin && env_str("LLAMA_MOE_STANDIN").empty()) {
             if (turbo && on_card && env_str("LLAMA_MOE_FOCUS") == "1" && env_str("LLAMA_MOE_DRIVE") == "1") {
                 env_set("LLAMA_MOE_STANDIN", "score");
                 notes.push_back("LLAMA_MOE_STANDIN=score: while writing, an expert that is not loaded is waited for only if it is worth it; else a "
-                                "loaded one plays it (Turbo, LLAMA_GUPPI_STANDIN=1)");
+                                "loaded one plays it (Turbo; LLAMA_GUPPI_STANDIN=0 off)");
                 // Lamplight 0612: in place of expert focus's stops, not on top of them: on top they gained nothing, and alone at
                 // a 0.5% limit they changed the answers less than focus did at the same speed (npc, 5070 Ti, Mistral Nano 5,
                 // Dec 28-29). Focus still picks what stays loaded. A hand-set LLAMA_MOE_FOCUS_LOSS stays
