@@ -194,7 +194,7 @@ These aren't in llama.cpp at all; they come only from our patches.
 - `src/llama-grow.{h,cpp}`, `tools/grow-get/` (0299): loading a brain while it downloads, and the downloader that feeds it
   (`lamplight/handoffs/grow-load.md`). The loader (`src/llama-model-loader.cpp`) and the expert cache wait for each byte range.
 - `lamplight/bench/together/` (0645, 0646): the shared test runner; no llama.cpp file changes (it reads `timings` from `tools/server/`).
-- `lamplight/bench/amd/`, `.github/workflows/amd-bench-vulkan.yml` (0542): AMD bench kit; no llama.cpp file changes (it exercises `ggml/src/ggml-vulkan/` and `ggml/src/ggml-hip/`).
+- `lamplight/bench/amd/`, `.github/workflows/amd-bench-vulkan.yml` (0542, 0668 watch-heat closes only its own server): AMD bench kit; no llama.cpp file changes (it exercises `ggml/src/ggml-vulkan/` and `ggml/src/ggml-hip/`).
 - `lamplight/bench/cascade3/` (0409): the Cascade 3 stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/stockrace/` (0391): Lamplight against stock llama.cpp on the main brain, a stand-in kit; no llama.cpp file changes.
 - `lamplight/bench/standin/tool-limits.py` (0297): tool-result and reply limits (row `tl-35b`); no llama.cpp file changes. `tool-limits-desktop.ps1`: the same on the owner's desktop as one job-queue job.
