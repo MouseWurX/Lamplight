@@ -2287,6 +2287,12 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     ml.done_getting_tensors();
 
+    one_copy = ml.one_copy_used; // Lamplight 0669
+    if (!one_copy.empty()) {
+        LLAMA_LOG_INFO("%s: one copy of the layers this brain's file repeats: %zu tensors (%.1f MiB) use an earlier layer's memory\n",
+                __func__, one_copy.size(), ml.one_copy_bytes/1048576.0);
+    }
+
     if (per_layer_tok_embd && ml.lazy.has(per_layer_tok_embd)) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
 

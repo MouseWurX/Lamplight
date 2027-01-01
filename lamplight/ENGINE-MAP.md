@@ -2998,6 +2998,23 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Re-check on rebase:** the merged tensor names follow `conversion/qwen4exp.py` (`_SHARED_INPUT_MERGES`).
 - **Tests:** `lamplight/tests/edge0-pack.py <converted.gguf>` compares a few experts with Qwen's own weights.
 
+### 0669-one-copy: one copy of the layers a file repeats (Agnes)
+- **Why:** Agnes 3.1 Flash uses layers 16-19 three times and its files hold them three times.
+- **How:** `src/llama-one-copy.{h,cpp}` (new): `llama_one_copy_find(paths)` reads the headers, finds repeats by `ffn_gate_inp.weight`, compares every weight and keeps the answer for the program (by path, size and time), so the measuring passes cost nothing more. `src/llama-model-loader.cpp`: `one_copy_init` at the first `create_tensor` (drops a layer's experts where the placement overrides put them in other memory than the first's), then `create_tensor` returns the first one's tensor when it sits in the same buffer type's context; `one_copy_made` lists where each is loaded. Layers point at the same `ggml_tensor`, as in our looped brains, so the MoE cache's `phys_of` (0091) shares slots. Experts are shared only between layers of one card: the cache's `bindings` map a weight to one card's bank (sharing across two cards gave other odds in the test). `llama_model::one_copy` holds the pairs; `src/llama-adapter.cpp` and `src/llama-model-saver.cpp` refuse.
+- **Upstream files:** `src/CMakeLists.txt`, `src/llama-model-loader.{h,cpp}`, `src/llama-model.{h,cpp}`, `src/llama-adapter.cpp`, `src/llama-model-saver.cpp`, `src/llama-ext.h`.
+- **Re-check on rebase:** `create_tensor`'s `TENSOR_DUPLICATED` block (ours sits after it) and that `init_mappings` still adds every tensor of the file to `size_data`.
+- **Tests:** `lamplight/tests/one-copy.py` (`ONE_COPY_DEV=Vulkan0` or `CUDA0` for a real device).
+
+### 0670-guppi-one-copy: GUPPI counts repeated layers once
+- **How:** `tools/server/server-guppi.cpp` `guppi_read_brain` takes the repeats (`llama_model_file_repeats`, `src/llama-ext.h`) out of `exps_bytes`, `exps_layer` and `tensors`, and keeps `exps_again` (layer -> its repeats) for the pattern that keeps layers on the card and for copies on other cards.
+- **Upstream files:** none (our own file).
+- **Tests:** the same.
+
+### 0671-one-rounding: a file whose repeats share one rounding
+- **How:** `lamplight/tools/one-rounding.py`; same rule for a repeat as 0669. Tensors whose type differs between the copies are left and listed.
+- **Upstream files:** none.
+- **Tests:** the same.
+
 ### 0657-agnes-convert: Agnes 3.1 checkpoints convert to qwen4exp
 - **Why:** Agnes 3.1 Flash is the Qwen 4 MoE design under new class and layer type names; our converter didn't know them.
 - **How:** `conversion/qwen4exp.py`: the two Agnes class names on the text model, the ConditionalGeneration one on the vision model, and `_LAYER_TYPE_NAMES`, applied to `layer_types` in `__init__` (before `qwen.py` writes `attention.recurrent_layers` and reorders the V heads from it). `conversion/__init__.py` lists the names.

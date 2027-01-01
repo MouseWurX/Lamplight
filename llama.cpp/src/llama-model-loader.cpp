@@ -1,5 +1,6 @@
 #include "llama-model-loader.h"
 #include "llama-load-stream.h" // Lamplight 0200
+#include "llama-one-copy.h" // Lamplight 0669
 #if defined(__linux__)
 #include <fcntl.h>
 #endif
@@ -1336,6 +1337,46 @@ bool llama_model_loader::lazy_read::add(const std::string & name, const ggml_ten
     return true;
 }
 
+// Lamplight 0669 one-copy
+void llama_model_loader::one_copy_init() {
+    if (one_copy_checked) {
+        return;
+    }
+    one_copy_checked = true;
+    if (!llama_one_copy_on() || files.empty() || file_paths.size() != files.size()) {
+        return;
+    }
+    one_copy = llama_one_copy_find(file_paths);
+    if (one_copy.empty() || tensor_buft_overrides == nullptr) {
+        return;
+    }
+    // a layer's experts are shared together or not at all: with placement overrides that treat one of them differently
+    // in the two layers, all of that layer's stay its own
+    // (the memory is compared, not the pattern: --n-cpu-moe makes one pattern for each layer)
+    std::vector<std::pair<std::regex, ggml_backend_buffer_type_t>> places;
+    for (const auto * o = tensor_buft_overrides; o->pattern != nullptr; ++o) {
+        places.emplace_back(std::regex(o->pattern), o->buft);
+    }
+    const auto placed_by = [&](const std::string & name) -> ggml_backend_buffer_type_t {
+        for (const auto & [pattern, buft] : places) {
+            if (std::regex_search(name, pattern)) {
+                return buft;
+            }
+        }
+        return nullptr;
+    };
+    std::set<std::string> apart; // "blk.N."
+    for (const auto & [name, first] : one_copy) {
+        if (name.find("_exps") != std::string::npos && placed_by(name) != placed_by(first)) {
+            apart.insert(name.substr(0, name.find('.', 4) + 1));
+        }
+    }
+    for (auto it = one_copy.begin(); it != one_copy.end(); ) {
+        const bool drop = it->first.find("_exps") != std::string::npos && apart.count(it->first.substr(0, it->first.find('.', 4) + 1)) > 0;
+        it = drop ? one_copy.erase(it) : std::next(it);
+    }
+}
+
 struct ggml_tensor * llama_model_loader::create_tensor(
         const llama_hparams & hparams, const buft_list_t * buft_list_cpu, const buft_list_t * buft_list_input, const buft_list_t * buft_list_output,
         const buft_list_t * buft_list_layer, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
@@ -1635,10 +1676,38 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         }
     }
 
+    // Lamplight 0669 one-copy: a layer that repeats an earlier one reads that one's weights, when they would sit in the same
+    // memory (the same card, or RAM); else it loads its own. Experts in RAM are shared only between layers of one card: the
+    // MoE cache of each card knows its layers by their expert weights
+    std::vector<one_copy_made_t> * made = nullptr;
+    const ggml_backend_dev_t layer_dev = buft_list_layer != nullptr && !buft_list_layer->empty() ? buft_list_layer->front().first : nullptr;
+    if (one_copy_init(); !one_copy.empty() && !is_lazy && !(flags & TENSOR_DUPLICATED) && tn.bid >= 0) {
+        const std::string name = tn.str();
+        const auto it = one_copy.find(name);
+        made = &one_copy_made[it != one_copy.end() ? it->second : name];
+        if (it != one_copy.end()) {
+            const bool experts = name.find("_exps") != std::string::npos;
+            for (const auto & m : *made) {
+                if (m.ctx != ctx || (experts && m.dev != layer_dev) || m.t->type != t_meta.type || !ggml_are_same_shape(m.t, &t_meta)) {
+                    continue;
+                }
+                const size_t nbytes = ggml_nbytes(&t_meta);
+                size_data      -= nbytes; // init_mappings() counts every tensor of the file
+                one_copy_bytes += nbytes;
+                one_copy_used[name] = ggml_get_name(m.t);
+                n_created++;
+                return m.t;
+            }
+        }
+    }
+
     const bool duplicated = flags & TENSOR_DUPLICATED;
 
     struct ggml_tensor * tensor = ggml_dup_tensor(ctx, &t_meta);
     ggml_set_name(tensor, ggml_get_name(&t_meta));
+    if (made != nullptr) { // Lamplight 0669
+        made->push_back({ ctx, layer_dev, tensor });
+    }
 
     if (duplicated) {
         size_data += ggml_nbytes(&t_meta);

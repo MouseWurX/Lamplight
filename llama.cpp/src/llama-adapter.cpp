@@ -870,6 +870,13 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
             throw std::runtime_error("LoRA tensor pair for '" + name + "' is missing one component");
         }
 
+        // Lamplight 0669: an adapter has its own change for each of the layers; on shared weights they would all act at once
+        for (const auto & [again, first] : model.one_copy) {
+            if (name == again || name == first) {
+                throw std::runtime_error("LoRA tensor '" + name + "' changes a layer this brain shares between passes: start without LLAMA_ONE_COPY=1");
+            }
+        }
+
         // device buft and device ctx
         const auto * model_tensor = model.get_tensor(name.c_str());
         if (!model_tensor) {

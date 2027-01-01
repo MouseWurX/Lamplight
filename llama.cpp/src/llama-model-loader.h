@@ -122,6 +122,20 @@ struct llama_model_loader {
     std::vector<std::string> file_paths; // Lamplight 0030: the path of each file, empty when opened from a FILE*
     bool grow = false;                         // Lamplight 0299: a file is still downloading (LLAMA_LOAD_GROW)
     std::vector<llama_grow_deferred> grow_deferred; // Lamplight 0299: mapped expert weights not waited for at load
+    // Lamplight 0669 one-copy: repeated tensor -> the earlier one with the same bytes, found at the first create_tensor;
+    // one_copy_used: those that were given the earlier one's memory
+    bool one_copy_checked = false;
+    std::map<std::string, std::string> one_copy;
+    std::map<std::string, std::string> one_copy_used; // -> the one whose memory it got
+    struct one_copy_made_t {
+        ggml_context     * ctx;
+        ggml_backend_dev_t dev;
+        ggml_tensor      * t;
+    };
+    std::map<std::string, std::vector<one_copy_made_t>> one_copy_made; // earlier tensor -> where its bytes are loaded
+    size_t one_copy_bytes = 0;
+    void one_copy_init();
+
     llama_ftype ftype;
     llama_fver  fver;
 
