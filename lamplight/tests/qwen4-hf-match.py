@@ -5,6 +5,9 @@ as in transformers (float32 both sides, 2 chunks of 256 tokens with an end-of-te
 sparse pick matters). A negative check (LLAMA_QWEN4_NORM_TOPK=0 on the MoE brain) must show a difference.
 
 usage: qwen4-hf-match.py <build/bin>   (run with a python whose transformers has models/qwen4 and qwen4_moe)
+Lamplight 0657: a third brain, `agnes`: the same Qwen 4 MoE class, its config.json rewritten to the names
+Agnes-AI/Agnes-3.1-Flash publishes (agnes_moe, agnes_delta_attention, agnes_global_attention). Agnes's own model
+code is transformers' Qwen 4 MoE code under other names (compared as text, Jan 2027), so none of it is run here.
 Skips (exit 0) when transformers has no Qwen 4. Needs torch; processor only, ~2 minutes.
 """
 import os, re, runpy, struct, subprocess, sys, tempfile
@@ -44,6 +47,12 @@ if len(sys.argv) > 3 and sys.argv[2] == '--make':  # child: make one brain and i
             if p.dim() >= 2: p.normal_(0, 0.06)
             elif 'norm' in n: p.normal_(0, 0.1)
     m.save_pretrained(out)
+    if kind == 'agnes':
+        import json
+        p = os.path.join(out, 'config.json'); j = json.load(open(p))
+        j['architectures'], j['model_type'] = ['AgnesMoeForCausalLM'], 'agnes_moe_text'
+        j['layer_types'] = ['agnes_delta_attention'] * 3 + ['agnes_global_attention']
+        json.dump(j, open(p, 'w'))
     n_ctx, n_chunk = 256, 2
     toks = np.random.default_rng(3).integers(1000, 30000, size=n_ctx * n_chunk).astype(np.int32)
     toks[100] = toks[306] = 151643  # the n-gram hash restarts after an end-of-text
@@ -103,7 +112,7 @@ def kld(model, base, env=None):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    for kind in ('dense', 'moe'):
+    for kind in ('dense', 'moe', 'agnes'):
         hf, gg = os.path.join(tmp, kind), os.path.join(tmp, kind + '.gguf')
         r = subprocess.run([sys.executable, __file__, BIN, '--make', kind, hf], capture_output=True, text=True)
         check(r.returncode == 0, f'{kind}: transformers brain made'); print(r.stderr[-800:]) if r.returncode else None
