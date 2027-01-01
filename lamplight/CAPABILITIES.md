@@ -671,6 +671,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0645 together | several changes in one set of runs (no engine change) | - | no engine change | - | all | card | Lamplight | next only |
 | 0646 together-questions | a shared run can bring its own questions (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
 | 0656 guppi-grow-turbo-vk | Turbo's growing chat is GUPPI's plan on Vulkan too (`LLAMA_GUPPI_GROW_TURBO=0` off) | `LLAMA_GUPPI_GROW_TURBO=0` | on with GUPPI and Turbo | - | Vulkan | card (Vulkan) | Lamplight | next only |
+| 0668 watch-heat-own | the AMD heat watcher closes only its own llama-server (no engine change) | - | no engine change | - | all | tests only (no card noted) | Lamplight | next only |
 
 ## Removed patches
 

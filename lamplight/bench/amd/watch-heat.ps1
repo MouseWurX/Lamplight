@@ -1,5 +1,5 @@
 # Logs temperature, GPU load and live tok/s every 5 s while go-bench runs; stops the bench on heat or a speed collapse.
-# Stops only the llama-server under -Bin (never another program's engine).
+# Stops only the llama-server under -Bin (never another program's engine); without -Bin it stops only the bench (0668).
 param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)][int]$BenchPid, [string]$Bin = '', [double]$MaxC = 95)
 $csv = Join-Path $Out 'heat-log.csv'
 'time,temp_c,passive_limit_pct,gpu3d_pct,config,tg_3s' | Out-File $csv -Encoding utf8
@@ -35,7 +35,7 @@ while (Get-Process -Id $BenchPid -ErrorAction SilentlyContinue) {
   if ($stop) {
     "STOPPED: $stop" | Tee-Object (Join-Path $Out 'heat-stop.txt')
     Stop-Process -Id $BenchPid -Force -ErrorAction SilentlyContinue
-    Get-Process llama-server -ErrorAction SilentlyContinue | ? { -not $Bin -or $_.Path -like "$Bin*" } | Stop-Process -Force
+    if ($Bin) { Get-Process llama-server -ErrorAction SilentlyContinue | ? { $_.Path -like "$Bin*" } | Stop-Process -Force }   # 0668: without -Bin, stop no server (never by name alone)
     break
   }
   Start-Sleep 5
