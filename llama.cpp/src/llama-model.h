@@ -370,6 +370,7 @@ struct llama_layer {
     // ff MoE latent proj
     struct ggml_tensor * ffn_latent_down = nullptr;
     struct ggml_tensor * ffn_latent_up   = nullptr;
+    struct ggml_tensor * ffn_latent_group = nullptr; // Lamplight 0658: F32 [n_group, n_expert], 1 at each expert's down/up pair
 
     // ff MoE norms around the experts, in latent space
     struct ggml_tensor * ffn_pre_exp_norm  = nullptr;

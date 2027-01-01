@@ -1390,6 +1390,9 @@ class GGUFWriter:
     def add_expert_latent_length(self, value: int) -> None:
         self.add_uint32(Keys.LLM.EXPERT_LATENT_LENGTH.format(arch=self.arch), value)
 
+    def add_expert_latent_groups(self, value: int) -> None:
+        self.add_uint32(Keys.LLM.EXPERT_LATENT_GROUPS.format(arch=self.arch), value)
+
     def add_activation_situ_beta(self, value: float) -> None:
         self.add_float32(Keys.Activation.SITU_BETA.format(arch=self.arch), value)
 

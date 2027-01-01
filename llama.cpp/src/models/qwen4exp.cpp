@@ -62,6 +62,14 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
                                         ml.llm_kv(LLM_KV_HYPER_CONNECTION_COUNT).c_str(), hparams.dsv4_hc_mult));
     }
     qwen4exp_require_nonzero(ml, LLM_KV_HYPER_CONNECTION_LOW_RANK, hparams.hc_low_rank);
+
+    // Lamplight 0658 (Edge0): the trunk's experts at a narrower width behind several down/up pairs. The pair count turns it on
+    ml.get_key(LLM_KV_EXPERT_LATENT_LENGTH, hparams.n_expert_latent,        false);
+    ml.get_key(LLM_KV_EXPERT_LATENT_GROUPS, hparams.n_expert_latent_groups, false);
+    if (hparams.n_expert_latent_groups > 0 && hparams.n_expert_latent == 0) {
+        throw std::runtime_error(format("%s is %u, but %s is missing", ml.llm_kv(LLM_KV_EXPERT_LATENT_GROUPS).c_str(),
+                                        hparams.n_expert_latent_groups, ml.llm_kv(LLM_KV_EXPERT_LATENT_LENGTH).c_str()));
+    }
     hparams.n_embd_out_impl = hparams.dsv4_hc_mult * hparams.n_embd;
 
     ml.get_key(LLM_KV_ATTENTION_INDEXER_HEAD_COUNT, hparams.indexer_n_head);
@@ -423,8 +431,19 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
         }
 
         layer.ffn_gate_inp  = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,  "weight", il), { n_embd, n_expert }, flags);
-        layer.ffn_down_exps = create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS, "weight", il), { n_ff_exp, n_embd, n_expert }, flags);
-        create_tensor_gate_up_exps(layer, il, n_embd, n_ff_exp, n_expert, flags);
+        // Lamplight 0658: the MTP block keeps full-width experts
+        const int64_t n_group      = il < n_layer ? hparams.n_expert_latent_groups : 0;
+        const int64_t n_embd_exp   = n_group > 0 ? hparams.n_expert_latent : n_embd;
+        if (n_group > 0) {
+            layer.ffn_latent_down  = create_tensor(tn(LLM_TENSOR_FFN_LATENT_DOWN,  "weight", il), { n_embd, n_embd_exp*n_group }, flags);
+            layer.ffn_latent_up    = create_tensor(tn(LLM_TENSOR_FFN_LATENT_UP,    "weight", il), { n_embd_exp*n_group, n_embd }, flags);
+            layer.ffn_latent_group = create_tensor(tn(LLM_TENSOR_FFN_LATENT_GROUP, "weight", il), { n_group, n_expert }, flags);
+            if (layer.ffn_latent_group != nullptr && layer.ffn_latent_group->type != GGML_TYPE_F32) {
+                throw std::runtime_error(format("%s must be F32", layer.ffn_latent_group->name));
+            }
+        }
+        layer.ffn_down_exps = create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS, "weight", il), { n_ff_exp, n_embd_exp, n_expert }, flags);
+        create_tensor_gate_up_exps(layer, il, n_embd_exp, n_ff_exp, n_expert, flags);
 
         layer.ffn_gate_inp_shexp = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP_SHEXP, "weight", il), { n_embd }, flags);
         layer.ffn_gate_shexp     = create_tensor(tn(LLM_TENSOR_FFN_GATE_SHEXP,     "weight", il), { n_embd, n_ff_shexp }, flags);
@@ -1708,6 +1727,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
     }
     GGML_ASSERT(model.layers[il].ffn_gate_inp != nullptr);
 
+    const llm_graph_moe_latent latent = { model.layers[il].ffn_latent_down, model.layers[il].ffn_latent_up, model.layers[il].ffn_latent_group }; // Lamplight 0658
+
     ggml_tensor * moe_out =
         build_moe_ffn(cur,
             model.layers[il].ffn_gate_inp,
@@ -1722,7 +1743,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
             nullptr, model.layers[il].ffn_gate_up_exps,
             model.layers[il].ffn_up_exps_s,
             model.layers[il].ffn_gate_exps_s,
-            model.layers[il].ffn_down_exps_s);
+            model.layers[il].ffn_down_exps_s,
+            nullptr, nullptr, 1e-5f,
+            latent.down != nullptr ? &latent : nullptr);
     cb(moe_out, "ffn_moe_out", il);
 
     // shared experts, as in the Qwen3Next reference

@@ -304,6 +304,9 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
     // do not quantize expert gating tensors
     quantize &= name.find("ffn_gate_inp.weight") == std::string::npos;
 
+    // Lamplight 0658: the one-hot table expert -> down/up pair
+    quantize &= name.find("ffn_latent_group.weight") == std::string::npos;
+
     // do not quantize the i32 token-id -> expert-id routing table (DeepSeek-V4)
     quantize &= name.find("ffn_gate_tid2eid.weight") == std::string::npos;
 
