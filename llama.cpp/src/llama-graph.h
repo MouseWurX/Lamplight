@@ -1250,6 +1250,14 @@ struct llm_graph_lora_moe {
     ggml_tensor * heal = nullptr;
 };
 
+// Lamplight 0658: experts at a narrower width, each behind one of several down/up pairs of its layer (Edge0). The router
+// reads the full width. down and up hold the pairs side by side; group is one-hot, one row for each expert
+struct llm_graph_moe_latent {
+    ggml_tensor * down  = nullptr; // [n_embd, n_latent*n_group]
+    ggml_tensor * up    = nullptr; // [n_latent*n_group, n_embd]
+    ggml_tensor * group = nullptr; // F32 [n_group, n_expert]
+};
+
 struct llm_graph_context {
     const llama_model & model;
 
@@ -1472,7 +1480,8 @@ struct llm_graph_context {
              ggml_tensor * down_exps_s = nullptr,
              ggml_tensor * selected_experts_in = nullptr,
              ggml_tensor * post_exp_norm = nullptr,
-                   float   post_exp_norm_eps = 1e-5f) const;
+                   float   post_exp_norm_eps = 1e-5f,
+        const llm_graph_moe_latent * latent = nullptr) const;
 
     ggml_tensor * build_moe_ffn(
              ggml_tensor * cur,
@@ -1500,7 +1509,8 @@ struct llm_graph_context {
              ggml_tensor * down_exps_s = nullptr,
              ggml_tensor * selected_experts_in = nullptr,
              ggml_tensor * post_exp_norm = nullptr,
-                   float   post_exp_norm_eps = 1e-5f) const;
+                   float   post_exp_norm_eps = 1e-5f,
+        const llm_graph_moe_latent * latent = nullptr) const;
 
     // the slots of the selected experts in the MoE cache, nullptr if the experts of the layer are not read from the cache
     // with cpu_part, also the misses computed from the host experts, if the cache leaves any to the CPU

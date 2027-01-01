@@ -134,6 +134,7 @@ class Keys:
         ROUTER_BIAS_SPACE                 = "{arch}.router_bias_space"
         EXPERT_GROUP_SCALE                = "{arch}.expert_group_scale"
         EXPERT_LATENT_LENGTH              = "{arch}.expert_latent_length"
+        EXPERT_LATENT_GROUPS              = "{arch}.expert_latent_groups" # Lamplight 0658
         EXPERTS_PER_GROUP                 = "{arch}.experts_per_group"
         MOE_EVERY_N_LAYERS                = "{arch}.moe_every_n_layers"
         MOE_LATENT_SIZE                   = "{arch}.moe_latent_size"
@@ -912,6 +913,7 @@ class MODEL_TENSOR(IntEnum):
     FFN_GATE_TID2EID     = auto()
     MOE_LATENT_DOWN      = auto() # nemotron 3 super
     MOE_LATENT_UP        = auto() # nemotron 3 super
+    MOE_LATENT_GROUP     = auto() # Lamplight 0658: Edge0, expert -> down/up pair
     STREAM_EMBD          = auto()
     DEPTH_MEM_STATE_WRITE = auto()
     DEPTH_MEM_META_WRITE = auto()
@@ -1907,6 +1909,7 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.FFN_GATE_TID2EID:          "blk.{bid}.ffn_gate_tid2eid",
     MODEL_TENSOR.MOE_LATENT_DOWN:           "blk.{bid}.ffn_latent_down",      # nemotron 3 super
     MODEL_TENSOR.MOE_LATENT_UP:             "blk.{bid}.ffn_latent_up",        # nemotron 3 super
+    MODEL_TENSOR.MOE_LATENT_GROUP:          "blk.{bid}.ffn_latent_group",     # Lamplight 0658
     MODEL_TENSOR.STREAM_EMBD:               "stream_embd",
     MODEL_TENSOR.DEPTH_MEM_STATE_WRITE:     "depth_mem_state_write",
     MODEL_TENSOR.DEPTH_MEM_META_WRITE:      "depth_mem_meta_write",
@@ -3894,6 +3897,9 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.FFN_UP_EXP,
         MODEL_TENSOR.FFN_GATE_EXP,
         MODEL_TENSOR.FFN_GATE_UP_EXP,
+        MODEL_TENSOR.MOE_LATENT_DOWN,    # Lamplight 0658: Edge0
+        MODEL_TENSOR.MOE_LATENT_UP,
+        MODEL_TENSOR.MOE_LATENT_GROUP,
         MODEL_TENSOR.FFN_GATE,       # Lamplight 0192: a dense Qwen 4 block
         MODEL_TENSOR.FFN_UP,
         MODEL_TENSOR.FFN_DOWN,

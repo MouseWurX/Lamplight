@@ -2983,6 +2983,21 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `conversion/qwen4exp.py`, `conversion/__init__.py`.
 - **Re-check on rebase:** when upstream llama.cpp adds its own Qwen 4 arch, compare tensor names and decide whether to read its files too.
 - **Tests:** `lamplight/tests/qwen4-hf-match.py` (needs a transformers with Qwen 4).
+### 0658-latent-groups: latent experts behind several down/up pairs (Edge0)
+- **Why:** Edge0-120B and 145B squeeze Qwen3.8-Flash-Next's experts to a narrower width behind 8 pairs of projections a layer. Kimi K3, Nemotron 3 and Mistral Nano 5 have one pair, which their graph files build around `build_moe_ffn`; with several the input depends on the pick, so it has to happen inside.
+- **How:** `llm_graph_moe_latent` (`src/llama-graph.h`), the last argument of both `build_moe_ffn` overloads. After the picks and the look-ahead (which keep the full-width `cur`): `get_rows(group, picks)` gives one-hot rows, `argmax` the pair of each pick, `down * cur` reshaped to [n_latent, n_group, n_tokens] and `get_rows` by pair gives one input row for each pick, which `mul_mat_id` already takes. After the weights: the outputs times the one-hot rows (a plain product over the picks) sum them by pair, then `up`. Node names `ffn_moe_latent_pick`, `_down`, `_in`, `_sum`. The doorbell is refused (its ring hands over one full-width row). `src/models/qwen4exp.cpp`: the two keys, `ffn_latent_down/up/group` and the narrower expert shapes in `load_block` for trunk layers only (the MTP block keeps full-width experts), `build_layer_ffn`. Keys and names: `src/llama-arch.{h,cpp}`, `src/llama-hparams.h` (`n_expert_latent_groups`), `src/llama-model.h`, `src/llama-model-saver.cpp`, `gguf-py/gguf/{constants,gguf_writer}.py`; `src/llama-quant.cpp` never quantizes the one-hot table.
+- **GUPPI, expert cache:** both go by tensor names (`_exps`) and sizes, so nothing changed; the ways down and up (1.3 or 2.5 GiB) count as part of the brain that stays on the card. The MTP block's full-width experts form their own cache group.
+- **Upstream files:** the ones above.
+- **Re-check on rebase:** `build_moe_ffn`'s order (picks, look-ahead, slot lookup, experts, weights, sum); `if (latent != nullptr)` replaces the views and adds at the end, which CUDA and Vulkan merge with the down product for other brains (not here).
+- **Tests:** `lamplight/tests/latent-groups.py` (needs torch and a transformers with Qwen 4).
+
+### 0659-edge0-convert: Edge0 packs to GGUF
+- **Why:** Edge0 ships only Strata's pack (a skeleton GGUF plus raw expert files).
+- **How:** `lamplight/tools/edge0-to-gguf.py`; its header says how each pack file is laid out. Order facts that cost time to find: gate and up columns hold weight times scale; the ways up are stored pair after pair and go side by side here; the guessing head's 2-bit experts store all codes first and all scales last, gate and up rows by turns.
+- **Upstream files:** none.
+- **Re-check on rebase:** the merged tensor names follow `conversion/qwen4exp.py` (`_SHARED_INPUT_MERGES`).
+- **Tests:** `lamplight/tests/edge0-pack.py <converted.gguf>` compares a few experts with Qwen's own weights.
+
 ### 0657-agnes-convert: Agnes 3.1 checkpoints convert to qwen4exp
 - **Why:** Agnes 3.1 Flash is the Qwen 4 MoE design under new class and layer type names; our converter didn't know them.
 - **How:** `conversion/qwen4exp.py`: the two Agnes class names on the text model, the ConditionalGeneration one on the vision model, and `_LAYER_TYPE_NAMES`, applied to `layer_types` in `__init__` (before `qwen.py` writes `attention.recurrent_layers` and reorders the V heads from it). `conversion/__init__.py` lists the names.

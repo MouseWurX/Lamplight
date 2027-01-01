@@ -236,6 +236,7 @@ struct llama_hparams {
 
     // kimi-k3
     uint32_t n_expert_latent      = 0;      // routed_expert_hidden_size (0 = experts run at n_embd)
+    uint32_t n_expert_latent_groups = 0;    // Lamplight 0658: down/up pairs per layer, each expert reads through one (0 = one pair)
     uint32_t attn_res_block_size  = 0;      // 0 = no cross-layer attention residuals
     float    kda_gate_lower_bound = -INFINITY;
     float    situ_beta            = 1.0f;

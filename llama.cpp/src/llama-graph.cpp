@@ -3462,7 +3462,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * down_exps_s,
          ggml_tensor * selected_experts_in,
          ggml_tensor * post_exp_norm,
-               float   post_exp_norm_eps) const {
+               float   post_exp_norm_eps,
+    const llm_graph_moe_latent * latent) const {
     return build_moe_ffn(
         cur,
         gate_inp,  /* gate_inp_b  */ nullptr,
@@ -3485,7 +3486,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         down_exps_s,
         selected_experts_in,
         post_exp_norm,
-        post_exp_norm_eps
+        post_exp_norm_eps,
+        latent
     );
 }
 
@@ -3515,7 +3517,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * down_exps_s,
          ggml_tensor * selected_experts_in,
          ggml_tensor * post_exp_norm,
-               float   post_exp_norm_eps) const {
+               float   post_exp_norm_eps,
+    const llm_graph_moe_latent * latent) const {
     const llm_arch arch = model.arch;
     const int64_t n_embd   = cur->ne[0];
     const int64_t n_tokens = cur->ne[1];
@@ -3766,6 +3769,27 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         }
     }
 
+    // Lamplight 0658: each pick reads the input through its own pair, so the experts get a row for each pick. All pairs are
+    // computed: ten picks over eight pairs leave few of them out
+    ggml_tensor * latent_onehot = nullptr; // [n_group, n_expert_used*n_tokens]
+    ggml_tensor * latent_inp    = nullptr; // [n_latent*n_group, n_tokens]
+    if (latent != nullptr) {
+        GGML_ASSERT(!weight_before_ffn && post_exp_norm == nullptr);
+        const int64_t n_group  = latent->group->ne[0];
+        const int64_t n_latent = latent->down->ne[1]/n_group;
+        GGML_ASSERT(latent->group->ne[1] == n_expert && n_latent*n_group == latent->down->ne[1] && latent->down->ne[1] == latent->up->ne[0]);
+
+        ggml_tensor * ids = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(ctx0, selected_experts);
+        latent_onehot = ggml_get_rows(ctx0, latent->group, ggml_reshape_1d(ctx0, ids, n_expert_used*n_tokens));
+        ggml_tensor * pick = ggml_reshape_2d(ctx0, ggml_argmax(ctx0, latent_onehot), n_expert_used, n_tokens);
+        cb(pick, "ffn_moe_latent_pick", il);
+
+        cur = build_lora_mm(latent->down, cur); // [n_latent*n_group, n_tokens]
+        cb(cur, "ffn_moe_latent_down", il);
+        latent_inp = cur;
+        cur = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, cur, n_latent, n_group, n_tokens), pick); // [n_latent, n_expert_used, n_tokens]
+    }
+
     // compute the expert input before the slot lookup, so that the scheduler prefetches it for the CPU part (the router can read a different tensor)
     ggml_build_forward_expand(gf, cur);
 
@@ -3781,7 +3805,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // in the cache's own thread (see llama_moe_cache::doorbell_*). Every weight the processor's part reads must be on the host.
     bool doorbell = false;
     // (not with a LoRA: the processor's part runs in the cache's own graph, which has no adapters)
-    if (moe_cache != nullptr && can_cpu_share && loras->empty() && il >= 0 && probs_in == nullptr && moe_cache->get_cpu_map(il, n_tokens) != nullptr &&
+    // (nor with latent experts, 0658: its rings carry one full-width input for all picks)
+    if (moe_cache != nullptr && can_cpu_share && loras->empty() && il >= 0 && probs_in == nullptr && latent == nullptr && moe_cache->get_cpu_map(il, n_tokens) != nullptr &&
             moe_cache->doorbell_on(il, n_tokens, n_expert_used, n_embd)) {
         doorbell = true;
         for (ggml_tensor * w : { up_exps, gate_exps, down_exps, gate_up_exps, up_exps_b, gate_exps_b, gate_up_exps_b, up_exps_s, gate_exps_s, down_exps_s }) {
@@ -3897,8 +3922,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         res->picks_end[selected_experts] = router_end; // Lamplight 0625
     }
 
-    cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
-    cb(cur, "ffn_moe_in", il); // Lamplight 0327: what every picked expert reads (llama-act-dump --act-tensors in)
+    if (latent == nullptr) {
+        cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
+    }
+    cb(cur, latent == nullptr ? "ffn_moe_in" : "ffn_moe_latent_in", il); // Lamplight 0327: what every picked expert reads (llama-act-dump --act-tensors in)
 
     if (weight_before_ffn) {
         // repeat cur to [n_embd, n_expert_used, n_tokens]
@@ -4193,33 +4220,50 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         build_trace_mass(experts_raw, experts, weights, il); // Lamplight 0551
     }
 
-    ggml_tensor * cur_experts[LLAMA_MAX_EXPERTS] = { nullptr };
+    ggml_tensor * moe_out = nullptr;
 
     assert(n_expert_used > 0);
 
-    // order the views before the adds
-    // Use per-layer n_expert_used to bound the graph even during warmup (avoids
-    // the large-add-nodes issue for uniform arches; for Puzzle the per-layer
-    // value is correct). ref: https://github.com/ggml-org/llama.cpp/pull/14753
-    const uint32_t n_expert_used_il = expert_used_live ? (uint32_t) n_expert_used : hparams.n_expert_used(il);
-    for (uint32_t i = 0; i < n_expert_used_il; ++i) {
-        cur_experts[i] = ggml_view_2d(ctx0, experts, n_embd, n_tokens, experts->nb[2], i*experts->nb[1]);
+    if (latent != nullptr) {
+        // Lamplight 0658: the weighted outputs summed by pair, then every pair's way back up
+        const int64_t n_latent = experts->ne[0];
+        const int64_t n_group  = latent_onehot->ne[0];
+        ggml_tensor * sums = latent_inp; // no token: nothing to sum, only its shape counts (a step whose words are not asked for)
+        if (n_tokens > 0) {
+            ggml_tensor * outs = ggml_cont(ctx0, ggml_transpose(ctx0, experts)); // [n_expert_used, n_latent, n_tokens]
+            ggml_tensor * own  = ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_3d(ctx0, latent_onehot, n_group, n_expert_used, n_tokens)));
+            sums = ggml_mul_mat(ctx0, outs, own); // [n_latent, n_group, n_tokens]
+            ggml_prec_set_acc(sums, GGML_PREC_F32);
+            cb(sums, "ffn_moe_latent_sum", il);
+        }
+        moe_out = build_lora_mm(latent->up, ggml_reshape_2d(ctx0, sums, n_latent*n_group, n_tokens));
+    } else {
+        ggml_tensor * cur_experts[LLAMA_MAX_EXPERTS] = { nullptr };
 
-        ggml_build_forward_expand(gf, cur_experts[i]);
-    }
+        // order the views before the adds
+        // Use per-layer n_expert_used to bound the graph even during warmup (avoids
+        // the large-add-nodes issue for uniform arches; for Puzzle the per-layer
+        // value is correct). ref: https://github.com/ggml-org/llama.cpp/pull/14753
+        const uint32_t n_expert_used_il = expert_used_live ? (uint32_t) n_expert_used : hparams.n_expert_used(il);
+        for (uint32_t i = 0; i < n_expert_used_il; ++i) {
+            cur_experts[i] = ggml_view_2d(ctx0, experts, n_embd, n_tokens, experts->nb[2], i*experts->nb[1]);
 
-    // aggregate experts
-    ggml_tensor * moe_out = cur_experts[0];
+            ggml_build_forward_expand(gf, cur_experts[i]);
+        }
 
-    for (uint32_t i = 1; i < n_expert_used_il; ++i) {
-        moe_out = ggml_add(ctx0, moe_out, cur_experts[i]);
+        // aggregate experts
+        moe_out = cur_experts[0];
 
-        ggml_build_forward_expand(gf, moe_out);
-    }
+        for (uint32_t i = 1; i < n_expert_used_il; ++i) {
+            moe_out = ggml_add(ctx0, moe_out, cur_experts[i]);
 
-    if (n_expert_used_il == 1) {
-        // avoid returning a non-contiguous tensor
-        moe_out = ggml_cont(ctx0, moe_out);
+            ggml_build_forward_expand(gf, moe_out);
+        }
+
+        if (n_expert_used_il == 1) {
+            // avoid returning a non-contiguous tensor
+            moe_out = ggml_cont(ctx0, moe_out);
+        }
     }
 
     cb(moe_out, "ffn_moe_out", il);

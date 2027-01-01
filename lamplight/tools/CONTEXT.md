@@ -9,5 +9,6 @@
 - `llama-subfolder.sh`: puts llama.cpp's top-level files into `llama.cpp/` (0452; `git mv` only, safe to run again). `try-newer.sh` runs it after a replay.
 - `replay.sh`: puts Lamplight's main-line history onto another llama.cpp commit, one merged PR per step (0454); `--continue` after fixing a stop. `try-newer.sh` and `ci/try-newer-ci.sh` use it.
 - `merge-lamplight.sh`: merges Lamplight into a work branch across the 0452 move (new files go under `llama.cpp/`, a lost rename is merged into the moved copy). Use it instead of a plain `git merge` on branches made before Dec 23.
+- `edge0-to-gguf.py` (0659): an Edge0 Q3_K pack, from a folder or straight from Hugging Face, to one GGUF.
 - `capabilities.py`: writes `../CAPABILITIES.md`; re-run after merges and releases.
 - **Rules:** tools run from the repo root. A tool a workflow also runs (try-newer.sh) keeps its path.
