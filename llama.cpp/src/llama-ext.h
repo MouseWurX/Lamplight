@@ -221,3 +221,7 @@ LLAMA_API bool llama_model_classifier_free_guidance(const struct llama_model * m
 
 // Lamplight 0584: the window of a model whose layers all read the last n positions only (a standard sliding window), else 0
 LLAMA_API int32_t llama_model_swa_window_all(const struct llama_model * model);
+
+// Lamplight 0669 one-copy (LLAMA_ONE_COPY=1): the tensors of a brain's files that hold an earlier tensor's bytes again,
+// repeated name -> first name; the loader gives both one memory where both would sit in the same place. Empty when off
+LLAMA_API std::map<std::string, std::string> llama_model_file_repeats(const std::vector<std::string> & paths);

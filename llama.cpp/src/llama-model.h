@@ -1066,6 +1066,9 @@ struct llama_model {
     // for quantize-stats only
     std::vector<std::pair<std::string, struct ggml_tensor *>> tensors_by_name;
 
+    // Lamplight 0669 one-copy: repeated tensor -> the earlier one whose memory it uses (empty unless LLAMA_ONE_COPY=1)
+    std::map<std::string, std::string> one_copy;
+
     // for keeping track of associated LoRA adapters
     std::unordered_set<llama_adapter_lora *> loras;
 

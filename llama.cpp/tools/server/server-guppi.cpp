@@ -32,6 +32,7 @@
 #include "speculative.h"
 #include "log.h"
 #include "llama.h"
+#include "../../src/llama-ext.h" // Lamplight 0670: llama_model_file_repeats
 
 #include "ggml.h"
 #include "ggml-backend.h"
@@ -249,6 +250,8 @@ struct guppi_brain {
     int         n_blocks = 0;      // blocks in the file (0648)
     int64_t     n_embd = 0, n_expert_used = 0;
     std::map<int, uint64_t> exps_layer;                      // 0341: each layer's expert tables
+    std::map<int, std::vector<int>> exps_again;              // 0670: a layer -> the later ones that read its expert tables (one copy)
+    uint64_t    again_bytes = 0;   // 0670: bytes of the file that repeat an earlier layer and take no memory of their own
     std::vector<std::pair<std::string, uint64_t>> tensors; // 0341: every tensor's name and size (hand-set RAM placements)
 };
 
@@ -382,6 +385,30 @@ static guppi_brain guppi_read_brain(const std::vector<std::string> & paths_given
             }
         }
         gguf_free(g);
+    }
+    // Lamplight 0670: with one copy of the layers the file repeats (0669, LLAMA_ONE_COPY=1), the repeats take no memory, so
+    // they count neither as experts to place nor as RAM needed. The measuring passes load the same way and see it themselves
+    if (const auto again = llama_model_file_repeats(paths); !again.empty()) {
+        std::vector<std::pair<std::string, uint64_t>> kept;
+        for (const auto & t : b.tensors) {
+            const auto it = again.find(t.first);
+            if (it == again.end()) {
+                kept.push_back(t);
+                continue;
+            }
+            b.again_bytes += t.second;
+            int il = -1, first = -1;
+            if (t.first.find("_exps") != std::string::npos && sscanf(t.first.c_str(), "blk.%d.", &il) == 1 &&
+                    sscanf(it->second.c_str(), "blk.%d.", &first) == 1) {
+                b.exps_bytes -= t.second;
+                b.exps_layer.erase(il); // a layer's experts repeat together or not at all
+                auto & v = b.exps_again[first];
+                if (std::find(v.begin(), v.end(), il) == v.end()) {
+                    v.push_back(il);
+                }
+            }
+        }
+        b.tensors = std::move(kept);
     }
     b.n_kv_layers = (int) kv_layers.size();
     b.ok = !b.arch.empty();
@@ -862,6 +889,9 @@ void guppi_plan_load(common_params & p) {
     if (!b.ok) {
         GUP_WRN("%s", "!!! LLAMA_GUPPI NOT USED: the brain's file can't be read\n");
         return;
+    }
+    if (b.again_bytes > 0) { // 0670
+        notes.push_back("one copy of the layers the brain's file repeats: " + std::to_string(b.again_bytes >> 20) + " MiB less to place");
     }
 
     // Lamplight 0631: what the user set by hand stays, and GUPPI plans the rest around it. "-c 0" means the brain's own size
@@ -1715,6 +1745,19 @@ void guppi_plan_load(common_params & p) {
                               guppi_fits(guppi_predict(line, layouts.back(), whole_min, b.n_kv_layers), minus_spare(avail), 0); // 0476
         if (!fits_all) {
             experts_home = true;
+            // Lamplight 0670: with several cards, a repeat whose layer sits on another card than the first one's keeps experts
+            // of its own in RAM (each card's expert cache knows its layers by their weights)
+            if (!b.exps_again.empty() && avail.size() > 1 && dev_free.size() == avail.size()) {
+                const std::vector<int> card_of = guppi_layer_cards(b.n_blocks, p.n_gpu_layers, p.tensor_split, dev_free);
+                for (const auto & [first, later] : b.exps_again) {
+                    std::set<int> cards = { card_of.at(first) };
+                    for (const int il : later) {
+                        if (cards.insert(card_of.at(il)).second && b.exps_layer.count(first)) {
+                            exps_home_bytes += b.exps_layer.at(first);
+                        }
+                    }
+                }
+            }
             // the first free entry of the padded list (arg.cpp pads it for the fit), keeping the end marker
             auto it = std::find_if(p.tensor_buft_overrides.begin(), p.tensor_buft_overrides.end(),
                                    [](const llama_model_tensor_buft_override & o) { return o.pattern == nullptr; });
@@ -1852,6 +1895,11 @@ void guppi_plan_load(common_params & p) {
                 std::string alt;
                 for (const int il : exps_on_card) {
                     alt += (alt.empty() ? "" : "|") + std::to_string(il);
+                    if (const auto it = b.exps_again.find(il); it != b.exps_again.end()) { // 0670: the layers that read the same experts go with it
+                        for (const int ir : it->second) {
+                            alt += "|" + std::to_string(ir);
+                        }
+                    }
                 }
                 g_exps_cpu_regex = "^blk\\.(?!(?:" + alt + ")\\.)[0-9]+" + std::string(LLM_FFN_EXPS_REGEX);
                 ov.pattern = g_exps_cpu_regex.c_str();
