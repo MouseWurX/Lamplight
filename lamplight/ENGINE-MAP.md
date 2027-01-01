@@ -2983,6 +2983,12 @@ Written Nov 22 before the borrowing work (scope: rebuild Avalon's ideas inside L
 - **Upstream files:** `conversion/qwen4exp.py`, `conversion/__init__.py`.
 - **Re-check on rebase:** when upstream llama.cpp adds its own Qwen 4 arch, compare tensor names and decide whether to read its files too.
 - **Tests:** `lamplight/tests/qwen4-hf-match.py` (needs a transformers with Qwen 4).
+### 0657-agnes-convert: Agnes 3.1 checkpoints convert to qwen4exp
+- **Why:** Agnes 3.1 Flash is the Qwen 4 MoE design under new class and layer type names; our converter didn't know them.
+- **How:** `conversion/qwen4exp.py`: the two Agnes class names on the text model, the ConditionalGeneration one on the vision model, and `_LAYER_TYPE_NAMES`, applied to `layer_types` in `__init__` (before `qwen.py` writes `attention.recurrent_layers` and reorders the V heads from it). `conversion/__init__.py` lists the names.
+- **Upstream files:** `conversion/qwen4exp.py`, `conversion/__init__.py`.
+- **Re-check on rebase:** drop it if upstream registers `AgnesMoe*` itself.
+- **Tests:** `lamplight/tests/qwen4-hf-match.py`, the `agnes` brain.
 ### 0260-tree-rounds: guess trees checked in one pass (no caller yet; delta-net brains behind LLAMA_TREE_GDN=1)
 - **Why:** FLYX (enwove/flyx, Apache-2.0) checks drafters' trees (EAGLE-2 style) in one pass, so a round can try several guesses at a depth. Its kernels are its own; this is the same rule inside llama.cpp.
 - **How:**

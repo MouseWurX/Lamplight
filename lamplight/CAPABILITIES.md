@@ -152,6 +152,7 @@ Unknowns: where the Default or Tested column says `?`, the patch note doesn't sa
 | 0210 moe-cache-loop-tick-once | a looped layer's experts age once a word (`LLAMA_MOE_CACHE_LOOP_TICK_ONCE=1`) | `LLAMA_MOE_CACHE_LOOP_TICK_ONCE=1` | off | - | all | not on a card yet | upstream, ik_llama | in 50 + next |
 | 0223 qwen4-qsa-ratio | trunk QSA ratios kept (converter) and repaired (engine) | `GGML_ASSERT` | on | - | all | card | upstream | in 50 + next |
 | 0276 qwen4-convert | Qwen 4 and Qwen 4 MoE checkpoints convert to qwen4exp | `LLAMA_QWEN4_NORM_TOPK=0`, `--mmproj` | on | - | all | not on a card yet | upstream #51678 | in 50 + next |
+| 0657 agnes-convert | Agnes 3.1 checkpoints convert to qwen4exp | `--mmproj` | on | - | all | not on a card yet | Preyazz (GGUF repo's patch) | next only |
 | 0281 upstream-qwen4 | Qwen4 35B-A3B tokenizer, template and parser (upstream #33626) | - | on for that brain's files | - | all | not on a card yet | upstream #33626 | in 50 + next |
 | 0284 upstream-qwen4-mtp | Qwen4's MTP head as the reference runs it (upstream #33778, #33702) | - | on for that brain's files | - | all | card (partly; note says some is unmeasured) | upstream #33778, #33702, #33734, Avalon | in 50 + next |
 | 0312 ergo | Amazon Ergo, and cut Ergo with a different expert count per layer | - | on for that brain's files | - | all | card (partly; note says some is unmeasured) | upstream #33485, #33735, Forge | next only |

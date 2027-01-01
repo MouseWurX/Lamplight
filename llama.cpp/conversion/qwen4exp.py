@@ -30,7 +30,8 @@ def _get_qwen4_vocab_base_pre(model: TextModel, tokenizer) -> str:
 # Both convert to the qwen4exp arch, so a Qwen 4 file opens in every Lamplight that runs Flash-Next
 @ModelBase.register("Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM",
                     "Qwen4ForConditionalGeneration", "Qwen4ForCausalLM",
-                    "Qwen4MoeForConditionalGeneration", "Qwen4MoeForCausalLM")
+                    "Qwen4MoeForConditionalGeneration", "Qwen4MoeForCausalLM",
+                    "AgnesMoeForConditionalGeneration", "AgnesMoeForCausalLM")
 @ModelBase.example("Qwen/Qwen3.8-Flash-Next")
 class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
     """Qwen3.8-Flash-Next.
@@ -52,8 +53,16 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
         "hyper_connection_mixer": "nextn_hc_head",
     }
 
+    # Lamplight 0657: Agnes 3.1 (agnes_moe) is the Qwen 4 MoE design with its own names for the layer types
+    _LAYER_TYPE_NAMES = {
+        "agnes_delta_attention":  "linear_attention",
+        "agnes_global_attention": "full_attention",
+    }
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if self.hparams.get("layer_types"):
+            self.hparams["layer_types"] = [self._LAYER_TYPE_NAMES.get(t, t) for t in self.hparams["layer_types"]]
         # only the shard names, so the table itself is never held
         self._ple_shards: dict[int, str] = {}
         self._ple_row_dim: int | None = None
@@ -334,7 +343,7 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
 
 
 @ModelBase.register("Qwen4ExpForConditionalGeneration", "Qwen4ForConditionalGeneration",
-                    "Qwen4MoeForConditionalGeneration")
+                    "Qwen4MoeForConditionalGeneration", "AgnesMoeForConditionalGeneration")
 @ModelBase.example("Qwen/Qwen3.8-Flash-Next")
 class Qwen4ExpVisionModel(Qwen3VLVisionModel):
     """The vision tower is an unmodified Qwen3-VL ViT."""
